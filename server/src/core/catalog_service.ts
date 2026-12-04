@@ -69,6 +69,7 @@ export function createCatalogService(engine: DuckDbEngine, terms: Governance["bu
       dimension_groups: c.manifest.dimension_groups.filter((g) =>
         dimensions.some((d) => d.dimension_group === g.id),
       ),
+      ...(p.role === "admin" && { sensitive_domains: c.policies.sensitive_domains }),
       org_directory,
       org_scope: c.manifest.org_scope,
       as_of_month: snapshot.asOfMonth,

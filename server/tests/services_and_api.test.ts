@@ -188,6 +188,11 @@ test("Catalog visibility, term aliases, governance and all seven in-process capa
         s.catalog.getCatalog(viewer).measures.some((m) => m.id === "private_support"),
         false,
       );
+      assert.deepEqual(
+        s.catalog.getCatalog(admin).sensitive_domains,
+        engine.catalog.policies.sensitive_domains,
+      );
+      assert.equal(s.catalog.getCatalog(viewer).sensitive_domains, undefined);
       assert.ok(s.catalog.getCapabilityMap(admin).datasets.length);
       assert.throws(() => s.catalog.getCapabilityMap(viewer), ForbiddenError);
       const t = s.businessTerms.create(admin, {
@@ -266,6 +271,17 @@ test("Catalog visibility, term aliases, governance and all seven in-process capa
       assert.equal(group.count, 2);
       s.feedback.resolve(admin, group.topic_key, { status: "accepted", note: "Planned" });
       assert.equal(s.feedback.listGrouped(admin, { status: "accepted" }).length, 1);
+      const conversion = {
+        name: "Trend coverage",
+        definition: "Monthly",
+        feedback_topic_key: group.topic_key,
+      };
+      assert.throws(() => s.businessTerms.create(admin, conversion), NotFoundError);
+      assert.ok(!s.businessTerms.listActive().some((term) => term.name === conversion.name));
+      s.feedback.submit(viewer, { ask: group.topic_key });
+      s.businessTerms.create(admin, conversion);
+      assert.equal(s.feedback.listGrouped(admin, { status: "open" }).length, 0);
+      assert.equal(s.feedback.listGrouped(admin, { status: "accepted" })[0].count, 3);
       assert.ok(s.usage.summary(admin).length >= 7);
       const app = createHttpApp({ config, db, engine, webDir: dir });
       assert.equal((await app.request("/api/me")).status, 200);

@@ -18,6 +18,7 @@ import {
   type Run,
   type Tile,
 } from "./api.ts";
+import { OrgTree } from "./org_tree.tsx";
 import { TimeBar } from "./time_bar.tsx";
 import { DrillDialog } from "./records.tsx";
 import { ErrorText, Visibility } from "./ui.tsx";
@@ -99,77 +100,6 @@ function ReportContent({
         />
       )}
     </>
-  );
-}
-function OrgPicker({
-  filters,
-  setFilters,
-}: {
-  filters: Filters;
-  setFilters: (f: Filters) => void;
-}) {
-  const data = useResource<Catalog["org_directory"]>("/api/catalog/org-directory");
-  const choices = new Set([
-    ...(filters.organizations ?? []).map((id) => `org:${id}`),
-    ...(filters.department_ids ?? []).map((id) => `dept:${id}`),
-  ]);
-  const toggle = (key: string) => {
-    if (choices.has(key)) choices.delete(key);
-    else choices.add(key);
-    setFilters({
-      ...filters,
-      organizations: [...choices].filter((k) => k.startsWith("org:")).map((k) => k.slice(4)),
-      department_ids: [...choices].filter((k) => k.startsWith("dept:")).map((k) => k.slice(5)),
-    });
-  };
-  return (
-    <details className="orgpicker">
-      <summary>组织范围 · {choices.size ? `${choices.size} 项` : "全部可见"}</summary>
-      <div className="orglist">
-        <button
-          type="button"
-          onClick={() => setFilters({ ...filters, organizations: [], department_ids: [] })}
-        >
-          清除选择
-        </button>
-        <ErrorText error={data.error} />
-        {data.data?.organizations.map((org) => (
-          <div key={org}>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={choices.has(`org:${org}`)}
-                onChange={() => toggle(`org:${org}`)}
-              />
-              {org}
-            </label>
-            {data.data.departments
-              .filter((d) => d.organization === org)
-              .sort((a, b) =>
-                String(a.department_id_path).localeCompare(String(b.department_id_path)),
-              )
-              .map((d) => (
-                <label
-                  className="check"
-                  key={String(d.department_id_path) + String(d.department_id)}
-                  style={{
-                    paddingInlineStart:
-                      Math.min(5, String(d.department_id_path).split("/").filter(Boolean).length) *
-                      12,
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={choices.has(`dept:${d.department_id}`)}
-                    onChange={() => toggle(`dept:${d.department_id}`)}
-                  />
-                  {String(d.department_name ?? d.department_id)}
-                </label>
-              ))}
-          </div>
-        ))}
-      </div>
-    </details>
   );
 }
 const normalize = (b: Board): Board => ({
@@ -397,7 +327,21 @@ function BoardEditor({
             启用组织筛选
           </label>
         )}
-        {filters.org_filter_enabled && <OrgPicker filters={filters} setFilters={setFilters} />}
+        {filters.org_filter_enabled && (
+          <details className="orgpicker">
+            <summary>
+              组织范围 ·{" "}
+              {(filters.organizations?.length ?? 0) + (filters.department_ids?.length ?? 0) ||
+                "全部可见"}
+            </summary>
+            <div className="orglist">
+              <OrgTree
+                value={filters}
+                onChange={(selection) => setFilters({ ...filters, ...selection })}
+              />
+            </div>
+          </details>
+        )}
       </section>
       {edit && (
         <div className="actions">

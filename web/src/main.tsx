@@ -15,6 +15,8 @@ import { Modal, ErrorText } from "./ui.tsx";
 import { Assets } from "./assets.tsx";
 const Workbench = lazy(async () => ({ default: (await import("./workbench.tsx")).Workbench }));
 const BoardPage = lazy(async () => ({ default: (await import("./board.tsx")).BoardPage }));
+const CatalogPage = lazy(() => import("./catalog.tsx"));
+const AdminPage = lazy(() => import("./admin.tsx"));
 import "./styles.css";
 const client = new QueryClient({
   defaultOptions: { queries: { retry: false, staleTime: 30000, refetchOnWindowFocus: false } },
@@ -208,12 +210,14 @@ function Shell({ route, p }: { route: string; p: Principal }) {
               kind={section === "reports" ? "reports" : "boards"}
               principal={p}
             />
+          ) : path === "/catalog" ? (
+            <CatalogPage key={route} admin={p.role === "admin"} />
+          ) : path === "/admin" && p.role === "admin" ? (
+            <AdminPage principal={p} />
           ) : (
             <main className="page">
-              <h1>{nav.find((n) => n.href === path)?.text ?? "页面不可用"}</h1>
-              {nav.some((n) => n.href === path) && (
-                <p className="muted">此功能将在下一阶段开放。</p>
-              )}
+              <h1>{path === "/admin" ? "无权访问管理页面" : "页面不可用"}</h1>
+              <a href="/boards">返回看板</a>
             </main>
           )}
         </Suspense>

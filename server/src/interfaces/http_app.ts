@@ -27,7 +27,7 @@ import {
   reportPatch,
   revision,
 } from "../core/contracts.ts";
-import { feedbackInput, termInput } from "../core/governance_service.ts";
+import { feedbackInput, termCreate } from "../core/governance_service.ts";
 import { createServices } from "../core/services.ts";
 import { createCapabilities } from "../capabilities/registry.ts";
 import { serveMcp } from "./mcp_server.ts";
@@ -255,7 +255,7 @@ export function createHttpApp({ config, db, engine, auth, webDir = config.webDir
     ),
   );
   app.post("/api/terms", async (c) =>
-    c.json(s.businessTerms.create(c.var.principal, termInput.parse(await body(c))), 201),
+    c.json(s.businessTerms.create(c.var.principal, termCreate.parse(await body(c))), 201),
   );
   app.patch("/api/terms/:id", async (c) =>
     c.json(s.businessTerms.update(c.var.principal, c.req.param("id"), await body(c))),

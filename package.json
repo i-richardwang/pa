@@ -26,12 +26,14 @@
     "migrate-package": "bun server/src/cli/migrate_package.ts",
     "check:open-source": "uv run scripts/check_open_source_boundary.py",
     "check": "bun run format:check && bun run lint && bun run typecheck && bun run test && bun run test:python && bun run build && bun run test:node && bun run check:open-source",
+    "test:e2e": "node e2e/acceptance.test.mjs",
     "test:node": "node --test server/tests/*.test.ts packages/result-view/tests/*.test.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.4",
-    "typescript": "5.9.3",
     "@types/bun": "1.3.14",
-    "@types/node": "24.13.3"
+    "@types/node": "24.13.3",
+    "playwright-core": "^1.65.2",
+    "typescript": "5.9.3"
   }
 }

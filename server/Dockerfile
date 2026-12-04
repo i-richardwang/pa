@@ -1,8 +1,24 @@
-FROM oven/bun:1.4.4 AS build
+FROM oven/bun:1.4.4 AS manifests
 WORKDIR /app
+COPY package.json bun.lock ./
+COPY server/package.json server/
+COPY web/package.json web/
+COPY packages/semantic/package.json packages/semantic/
+COPY packages/result-view/package.json packages/result-view/
+
+FROM manifests AS production
+RUN bun ci --production --filter @pa/server --filter @pa/semantic && rm bun.lock
+
+FROM manifests AS build
+RUN bun ci
 COPY . .
-RUN bun ci && bun run build && bun ci --production
+RUN bun run build
+
 FROM node:24-slim
 WORKDIR /app
-COPY --from=build /app /app
+ENV NODE_ENV=production PA_BIND_HOST=0.0.0.0
+COPY --from=production /app/ ./
+COPY --from=build /app/server/dist ./server/dist
+COPY --from=build /app/web/dist ./web/dist
+COPY --from=build /app/packages/semantic/dist ./packages/semantic/dist
 CMD ["node", "server/dist/index.js"]

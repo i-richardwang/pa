@@ -194,6 +194,7 @@ export const policiesSchema = z.strictObject({
     z.strictObject({
       id,
       title: label,
+      description: label.optional(),
       domains: z.array(id).optional(),
       allowed_roles: z.array(z.enum(["viewer", "analyst", "admin"])).optional(),
     }),

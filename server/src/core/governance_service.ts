@@ -4,7 +4,15 @@ import { z } from "zod";
 import type { Principal } from "../engine/access_control.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../engine/errors.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
-import { adminOnly, historyPage, page, name, names, authorization } from "./contracts.ts";
+import {
+  adminOnly,
+  historyPage,
+  page,
+  name,
+  names,
+  authorization,
+  transaction,
+} from "./contracts.ts";
 import { type Auth, userAuthorization } from "./auth.ts";
 
 export const normalize = (s: string) =>
@@ -16,6 +24,7 @@ export const termInput = z.strictObject({
   aliases: names.optional(),
   members: names.optional(),
 });
+export const termCreate = termInput.extend({ feedback_topic_key: name.optional() });
 export const feedbackInput = z.strictObject({
   ask: name,
   detail: z.string().max(8000).default(""),
@@ -91,7 +100,14 @@ export function createGovernance(db: SqliteDatabase, catalog: SemanticCatalog, a
       adminOnly(p);
       return terms(true);
     },
-    create: (p: Principal, input: z.infer<typeof termInput>) => saveTerm(p, randomUUID(), input),
+    create(p: Principal, { feedback_topic_key, ...input }: z.infer<typeof termCreate>) {
+      return transaction(db, () => {
+        const term = saveTerm(p, randomUUID(), input);
+        if (feedback_topic_key)
+          feedback.resolve(p, feedback_topic_key, { status: "accepted", note: term.name });
+        return term;
+      });
+    },
     update: (p: Principal, id: string, input: Partial<z.infer<typeof termInput>>) => {
       adminOnly(p);
       const { name, definition, context, aliases, members } = getTerm(id);
@@ -139,7 +155,7 @@ export function createGovernance(db: SqliteDatabase, catalog: SemanticCatalog, a
         .parse(input);
       return db
         .prepare(
-          "SELECT topic_key,status,COUNT(*) AS count,max(created_at) AS last_seen, max(note) AS note, json_group_array(json_object('ask',ask,'detail',detail)) AS entries FROM feedback WHERE (? IS NULL OR status=?) GROUP BY topic_key,status ORDER BY last_seen DESC,topic_key LIMIT ? OFFSET ?",
+          "SELECT topic_key,status,COUNT(*) AS count,max(created_at) AS last_seen, max(note) AS note, json_group_array(json_object('id',id,'ask',ask,'detail',detail)) AS entries FROM feedback WHERE (? IS NULL OR status=?) GROUP BY topic_key,status ORDER BY last_seen DESC,topic_key LIMIT ? OFFSET ?",
         )
         .all(status ?? null, status ?? null, limit, offset)
         .map((row) => {
@@ -147,9 +163,14 @@ export function createGovernance(db: SqliteDatabase, catalog: SemanticCatalog, a
             entries: string;
             topic_key: string;
             count: number;
+            last_seen: string;
+            note: string | null;
             status: string;
           };
-          return { ...r, entries: JSON.parse(entries) as { ask: string; detail: string }[] };
+          return {
+            ...r,
+            entries: JSON.parse(entries) as { id: string; ask: string; detail: string }[],
+          };
         });
     },
     resolve(p: Principal, key: string, input: unknown) {
@@ -159,7 +180,7 @@ export function createGovernance(db: SqliteDatabase, catalog: SemanticCatalog, a
         .parse(input);
       const rows = db
         .prepare(
-          "UPDATE feedback SET status=?,note=?,resolved_by=?,resolved_at=CURRENT_TIMESTAMP WHERE topic_key=? RETURNING id",
+          "UPDATE feedback SET status=?,note=?,resolved_by=?,resolved_at=CURRENT_TIMESTAMP WHERE topic_key=? AND status='open' RETURNING id",
         )
         .all(status, note, p.userId, normalize(key));
       if (!rows.length) throw new NotFoundError("Feedback unavailable");

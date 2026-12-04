@@ -7,20 +7,21 @@
     "build": "vite build && vite build --mode result && vite build --mode records"
   },
   "dependencies": {
-    "react": "19.2.7",
-    "react-dom": "19.2.7",
-    "@pa/result-view": "workspace:*",
     "@base-ui/react": "^1.6.0",
+    "@modelcontextprotocol/ext-apps": "2.0.4",
+    "@pa/result-view": "workspace:*",
+    "@pa/semantic": "workspace:*",
     "@tanstack/react-query": "5.101.4",
-    "lucide-react": "^1.24.0",
+    "@xyflow/react": "^12.11.2",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "tailwind-merge": "^3.6.0",
+    "lucide-react": "^1.24.0",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
     "react-grid-layout": "^2.2.3",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
-    "@pa/semantic": "workspace:*",
-    "@modelcontextprotocol/ext-apps": "2.0.4"
+    "tailwind-merge": "^3.6.0"
   },
   "devDependencies": {
     "@types/react": "19.2.17",
