@@ -9,7 +9,12 @@ import { z } from "zod";
 import type { Config } from "../config.ts";
 import { createAuthentication, type Auth } from "../core/auth.ts";
 import type { Principal } from "../engine/access_control.ts";
-import { ForbiddenError, NotFoundError, ValidationError } from "../engine/errors.ts";
+import {
+  ForbiddenError,
+  NotFoundError,
+  UnauthorizedError,
+  ValidationError,
+} from "../engine/errors.ts";
 import type { DuckDbEngine } from "../engine/snapshot_manager.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import {
@@ -298,6 +303,31 @@ export function createHttpApp({ config, db, engine, auth, webDir = config.webDir
   app.all("/.well-known/*", () => {
     throw new NotFoundError("Metadata unavailable");
   });
+  if (auth)
+    app.on(
+      "GET",
+      [
+        "/boards",
+        "/boards/:id",
+        "/reports",
+        "/reports/:id",
+        "/explore",
+        "/catalog",
+        "/admin",
+        "/consent",
+        "/",
+      ],
+      async (c, next) => {
+        try {
+          await identity.session(c.req.raw.headers);
+        } catch (e) {
+          if (!(e instanceof UnauthorizedError)) throw e;
+          const u = new URL(c.req.url);
+          return c.redirect(`/login?${new URLSearchParams({ redirect: u.pathname + u.search })}`);
+        }
+        return next();
+      },
+    );
   app.get("*", serveStatic({ root: webDir }));
   app.get("*", async (c) => {
     if (c.req.path.split("/").at(-1)?.includes(".")) throw new NotFoundError("File unavailable");

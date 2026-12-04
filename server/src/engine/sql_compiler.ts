@@ -38,7 +38,8 @@ function collect(c: AuthorizedCatalog, m: Metric, found = new Map<string, Metric
   }
   return found;
 }
-function arithmetic(op: "+" | "-" | "*" | "/", left: string, right: string) {
+function arithmetic(op: "+" | "-" | "*" | "/" | "pct_diff", left: string, right: string): string {
+  if (op === "pct_diff") return arithmetic("/", arithmetic("-", left, right), right);
   return `CAST((${left} ${op} ${op === "/" ? `NULLIF(${right},0)` : right}) AS DOUBLE)`;
 }
 type Value = { sql: string; hidden: string };
@@ -351,37 +352,46 @@ export function compileQuery(
     ].join(",")} FROM ${aligned})`,
   );
   const joins: string[] = [];
+  const masks: string[] = [];
   const fractions = measures.map((col, i) => {
-    if (col.kind !== "percent_of_total") return `a._m${i}`;
+    if (col.kind !== "percent_of_total") {
+      masks.push(`a._h${i} AS _masked${i}`);
+      return `a._m${i}`;
+    }
     const j = dimensions.indexOf(col.over_dimension),
       den = `den${i}`;
     joins.push(
       `LEFT JOIN metrics ${den} ON ${same("a", den, ["_bucket", ...dimKeys.filter((_, idx) => idx !== j)])} AND ${den}._gid=CASE WHEN a._gid=${grand} THEN ${grand} ELSE ${denominator(j)} END`,
     );
+    masks.push(`(COALESCE(a._h${i}, FALSE) OR COALESCE(${den}._h${i}, FALSE)) AS _masked${i}`);
     return arithmetic("/", `a._m${i}`, `${den}._m${i}`);
   });
   ctes.push(
-    `shares AS (SELECT a.*, ${fractions.map((sql, i) => `${sql} AS _v${i}`).join(",")} FROM metrics a ${joins.join(" ")} WHERE a._gid=${detail} ${q.summary ? `OR a._gid=${grand}` : ""})`,
+    `shares AS (SELECT a.*, ${masks.join(",")}, ${fractions.map((sql, i) => `${sql} AS _v${i}`).join(",")} FROM metrics a ${joins.join(" ")} WHERE a._gid=${detail} ${q.summary ? `OR a._gid=${grand}` : ""})`,
   );
-  const cols = new Map(q.columns.map((col, i) => [col.key, { col, alias: `_out${i}` }]));
+  const cols = new Map(
+    q.columns.map((col, i) => [col.key, { col, alias: `_out${i}`, mask: `_hidden${i}` }]),
+  );
   const colAlias = (key: string) => cols.get(key)!.alias;
   const projections = new Map<string, string>();
   function projectColumn(key: string): string {
-    const { col, alias } = cols.get(key)!;
+    const { col, alias, mask } = cols.get(key)!;
     if (!projections.has(key)) {
+      const i = col.kind === "calc" ? -1 : measures.indexOf(col);
       const sql =
         col.kind === "calc"
           ? arithmetic(col.expr.op, projectColumn(col.expr.left), projectColumn(col.expr.right))
-          : `_v${measures.indexOf(col)}`;
-      projections.set(key, `${sql} AS ${alias}`);
+          : `_v${i}`;
+      const hidden =
+        col.kind === "calc"
+          ? `(${cols.get(col.expr.left)!.mask} OR ${cols.get(col.expr.right)!.mask})`
+          : `_masked${i}`;
+      projections.set(key, `${sql} AS ${alias}, ${hidden} AS ${mask}`);
     }
     return alias;
   }
   for (const col of q.columns) projectColumn(col.key);
-  const suppressed = values.map((_, i) => `CAST(_h${i} AS INTEGER)`).join("+");
-  ctes.push(
-    `computed AS (SELECT *, ${[...projections.values()].join(", ")}, ${suppressed} AS _suppressed FROM shares)`,
-  );
+  ctes.push(`computed AS (SELECT *, ${[...projections.values()].join(", ")} FROM shares)`);
   const having = (q.having ?? []).map(
     (h) => `${colAlias(h.column)} ${comparisons[h.op]} ${bind(params, h.value)}`,
   );
@@ -416,7 +426,7 @@ export function compileQuery(
     ...keys,
     ...labels.map((_, i) => `_label${i}`),
     ...q.columns.map((col) => colAlias(col.key)),
-    "_suppressed",
+    ...Array.from(cols.values(), (c) => c.mask),
   ].map((k) => (k === "_gid" ? `CAST(e._gid<>${detail} AS INTEGER) AS _gid` : `e.${k}`));
   if (rowLimit !== undefined) output.push("CAST(count(*) OVER() AS DOUBLE) AS _size");
   const ordering = [

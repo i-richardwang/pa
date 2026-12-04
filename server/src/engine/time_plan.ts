@@ -9,10 +9,8 @@ import {
 import { ValidationError } from "./errors.ts";
 import type { SourceContext, TimeContext, Wave } from "./snapshot_manager.ts";
 
-export interface Bucket extends Period {
-  kind: "primary" | "comparison";
-  observation?: { status: "observed" | "no_release" | "not_observed"; occurrence?: Wave };
-}
+import type { Bucket } from "@pa/semantic";
+export type { Bucket } from "@pa/semantic";
 function observation(period: Period, occurrence?: Wave): Bucket["observation"] {
   return {
     status: !occurrence
@@ -41,7 +39,13 @@ function buckets(time: TimeSpec, context: SourceContext, anchor: string): Bucket
       result.push({ ...period, kind, observation: observation(period, wave) });
     };
     for (const wave of resolved.occurrences) add(wave as Wave, "primary");
-    if (!result.length && time.kind === "observation" && time.selection.kind !== "trend")
+    if (
+      !result.length &&
+      time.kind === "observation" &&
+      time.selection.kind !== "trend" &&
+      time.selection.kind !== "last_n" &&
+      time.selection.kind !== "occurrences"
+    )
       add(undefined, "primary");
     if (resolved.comparison) add(resolved.comparison as Wave, "comparison");
   } else {

@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
-import type { Dataset, SemanticCatalog } from "@pa/semantic";
+import type { Dataset, SemanticCatalog, Wave, SourceContext, TimeContext } from "@pa/semantic";
 import { z } from "zod";
 import {
   authorizeCatalog,
@@ -21,14 +21,8 @@ const publication = z.object({
   as_of_month: z.string().regex(/^[1-9]\d{3}-(0[1-9]|1[0-2])$/),
   files: z.record(z.string(), z.unknown()),
 });
-export type Wave = { id: string; date: string; title: string };
+export type { Wave, SourceContext, TimeContext } from "@pa/semantic";
 type ScopedWave = Wave & { organization: string; path: string | null };
-export type SourceContext = {
-  actualThrough: string | null;
-  availableThrough: string | null;
-  occurrences?: Wave[];
-};
-export type TimeContext = Record<string, SourceContext>;
 export type DataSnapshot = Awaited<ReturnType<typeof loadSnapshot>>;
 type Options = {
   catalog: SemanticCatalog;
@@ -302,7 +296,17 @@ export async function createDuckDbEngine(options: Options) {
       const values = scopedTimeContext(snap, p)[source.id].occurrences!.filter((v) =>
         [v.id, v.title, v.date].some((s) => s?.toLowerCase().includes(contains.toLowerCase())),
       );
-      return { values: structuredClone(values.slice(0, 200)), truncated: values.length > 200 };
+      const wave_field =
+        dimensionId === source.observation.id_dimension
+          ? "id"
+          : dimensionId === source.observation.date_dimension
+            ? "date"
+            : "title";
+      return {
+        values: structuredClone(values.slice(0, 200)),
+        truncated: values.length > 200,
+        wave_field,
+      };
     }
     const params: Params = [];
     const select = (d: Dataset) => {

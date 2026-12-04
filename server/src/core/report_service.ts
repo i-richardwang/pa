@@ -58,11 +58,12 @@ export function createReportService(db: SqliteDatabase, catalog: SemanticCatalog
   function create(p: Principal, input: z.input<typeof reportCreate>) {
     authorOnly(p);
     const data = reportCreate.parse(input);
+    if (data.is_official !== undefined) adminOnly(p);
     validate(p, data.query);
     const id = randomUUID();
     return transaction(db, () => {
       db.prepare(
-        "INSERT INTO report(id,owner_id,name,visibility,query_ir_json,presentation_json) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO report(id,owner_id,name,visibility,query_ir_json,presentation_json,is_official) VALUES(?,?,?,?,?,?,?)",
       ).run(
         id,
         p.userId,
@@ -70,6 +71,7 @@ export function createReportService(db: SqliteDatabase, catalog: SemanticCatalog
         data.visibility ?? "private",
         JSON.stringify(data.query),
         JSON.stringify(data.presentation ?? { type: "table" }),
+        Number(data.is_official ?? false),
       );
       record(p, id);
       return get(p, id);

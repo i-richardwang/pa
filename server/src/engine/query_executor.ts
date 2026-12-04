@@ -1,57 +1,27 @@
-import type { Period, SemanticQuery } from "@pa/semantic";
+import type { ColumnMetadata, QueryResult, ResultRow, SemanticQuery } from "@pa/semantic";
 import { authorizeCatalog, type AuthorizedCatalog, type Principal } from "./access_control.ts";
 import { LimitExceededError } from "./errors.ts";
 import { compileQuery } from "./sql_compiler.ts";
 import type { Scalar } from "./sql_expressions.ts";
-import type { DataSnapshot, DuckDbEngine, TimeContext } from "./snapshot_manager.ts";
+import type { DataSnapshot, DuckDbEngine } from "./snapshot_manager.ts";
 import { evaluationPeriod, type Bucket } from "./time_plan.ts";
 export { projectRecords } from "./record_projection.ts";
 
 export const INTERACTIVE_ROW_LIMIT = 2_000;
 export const EXPORT_ROW_LIMIT = 50_000;
 type Plan = ReturnType<typeof compileQuery>;
-type Format = "integer" | "decimal" | "percent" | "percentage_point" | "currency";
-export interface ColumnMetadata {
-  key: string;
-  title: string;
-  role: "time" | "dimension" | "measure";
-  format?: Format;
-  decimals?: number;
-  value_basis?: string;
-  period?: Period;
-  observation?: Bucket["observation"];
-  periods?: (Bucket & { evaluated?: Period })[];
-  drilldown_available?: boolean;
-  user_note?: string | boolean;
-}
-export type ResultRow = Record<string, Scalar>;
-export interface QueryResult {
-  columns: ColumnMetadata[];
-  rows: ResultRow[];
-  summary_rows: ResultRow[];
-  metadata: {
-    as_of_month: string;
-    time_context: TimeContext;
-    observation_scopes: string[];
-    org_scope_summary: Principal["orgScope"];
-    suppressed_count: number;
-    selection_scope: { anchor_bucket: number; limit?: number };
-    duration_ms: number;
-    snapshot_fingerprint: string;
-    buckets: Bucket[];
-  };
-}
+export type { QueryResult } from "@pa/semantic";
 function columns(c: AuthorizedCatalog, plan: Plan): ColumnMetadata[] {
   const out: ColumnMetadata[] = [{ key: "bucket_idx", title: "期间", role: "time" }];
-  const add = (key: string) => {
+  const add = (key: string, label_for?: string) => {
     if (out.some((col) => col.key === key)) return;
     const d = c.dimensions.get(key)!;
-    out.push({ key, title: d.title ?? key, role: "dimension", user_note: d.user_note });
+    out.push({ key, title: d.title ?? key, role: "dimension", label_for, user_note: d.user_note });
   };
   for (const d of plan.dimensions) {
     add(d);
     const label = c.dimensions.get(d)?.entity_label;
-    if (label) add(label);
+    if (label && !plan.dimensions.includes(label)) add(label, d);
   }
   for (const col of plan.q.columns) {
     const metric = col.kind !== "calc" ? c.metrics.get(col.metric) : undefined;
@@ -73,6 +43,7 @@ function columns(c: AuthorizedCatalog, plan: Plan): ColumnMetadata[] {
           : metric!.format;
     out.push({
       key: col.key,
+      metric: metric?.id,
       title:
         col.title ?? (col.kind === "percent_of_total" ? `${metric!.title}占比` : metric!.title),
       role: "measure",
@@ -129,10 +100,17 @@ export async function executeQuery(
     throw new LimitExceededError(INTERACTIVE_ROW_LIMIT, Number(data[0]._size));
   const rows: ResultRow[] = [],
     summary_rows: ResultRow[] = [];
-  let suppressed_count = 0;
+  const suppressed_cells: NonNullable<QueryResult["metadata"]["suppressed_cells"]> = [];
   for (const row of data) {
-    (row._gid === 0 ? rows : summary_rows).push(rowData(row, plan));
-    suppressed_count += Number(row._suppressed);
+    const target = row._gid === 0 ? rows : summary_rows;
+    for (const [i, col] of plan.q.columns.entries())
+      if (row[`_hidden${i}`])
+        suppressed_cells.push({
+          row: target.length,
+          column: col.key,
+          summary: target === summary_rows,
+        });
+    target.push(rowData(row, plan));
   }
   const result: QueryResult = {
     columns: columns(c, plan),
@@ -143,7 +121,8 @@ export async function executeQuery(
       time_context: plan.timeContext,
       observation_scopes: [...new Set(plan.datasets.map((d) => d.observation_scope))],
       org_scope_summary: c.orgScopeSummary,
-      suppressed_count,
+      suppressed_count: suppressed_cells.length,
+      suppressed_cells,
       selection_scope: {
         anchor_bucket: plan.time.axis.findLastIndex((b) => b.kind === "primary"),
         limit: plan.q.sort?.limit,

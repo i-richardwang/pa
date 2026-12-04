@@ -12,6 +12,8 @@ const columnTime = timeSpec.refine(
     !(
       t.kind === "observation" &&
       (t.selection.kind === "trend" ||
+        t.selection.kind === "last_n" ||
+        t.selection.kind === "occurrences" ||
         (t.selection.kind === "occurrence" && t.selection.compare_id))
     ),
   "Column time must select one period",
@@ -35,7 +37,7 @@ const queryColumn = z.discriminatedUnion("kind", [
     ...output,
     title: label,
     kind: z.literal("calc"),
-    expr: z.strictObject({ op: z.enum(["+", "-", "*", "/"]), left: id, right: id }),
+    expr: z.strictObject({ op: z.enum(["+", "-", "*", "/", "pct_diff"]), left: id, right: id }),
     format: valueFormat.optional(),
     decimals: decimals.optional(),
   }),
@@ -80,7 +82,65 @@ function monthBuckets(t: TimeSpec) {
     (t.kind === "trailing" && t.count === 1 && t.unit === "month")
   );
 }
-export function validateQueryFeasibility(catalog: SemanticCatalog, input: unknown): Diagnostic[] {
+export function metricFeasibility(catalog: SemanticCatalog, metric: Metric) {
+  const incompatible = new Map<string, string>();
+  const visited = new Set<string>();
+  let monthly = false,
+    yearScoped = false,
+    explicit = false,
+    calendar = false;
+  let available: Set<string> | undefined;
+  function visit(m: Metric) {
+    if (visited.has(m.id)) return;
+    visited.add(m.id);
+    for (const rule of m.incompatible_dimensions ?? [])
+      if (catalog.dimensions.has(rule.dimension)) incompatible.set(rule.dimension, rule.reason);
+    const constraints = m.time_contract.time_constraints;
+    monthly ||= constraints?.grain === "month";
+    yearScoped ||= !!constraints?.year_scoped || m.time_contract.window === "ytd";
+    explicit ||= constraints?.comparison === "explicit_only";
+    if ("dataset" in m) {
+      const ds = catalog.datasets.get(m.dataset)!;
+      const source = catalog.manifest.time_sources.find((s) => s.id === ds.time_source)!;
+      calendar ||= source.kind === "calendar";
+      explicit ||= source.kind === "observation" || source.comparison_policy === "explicit_only";
+      const dims = ds.dimensions.filter((d) => !d.internal).map((d) => d.id);
+      available = new Set(dims.filter((id) => !available || available.has(id)));
+    }
+    for (const id of dependencies(m)) visit(catalog.metrics.get(id)!);
+  }
+  visit(metric);
+  return {
+    monthly,
+    year_scoped: yearScoped,
+    explicit,
+    calendar,
+    dimensions: [...(available ?? [])],
+    incompatible_dimensions: [...incompatible].map(([dimension, reason]) => ({
+      dimension,
+      reason,
+    })),
+  };
+}
+export interface FeasibilityCatalog {
+  dimensions: ReadonlyMap<
+    string,
+    { id: string; type: string; internal?: boolean; numeric_filterable?: boolean }
+  >;
+  metrics: ReadonlyMap<
+    string,
+    {
+      id: string;
+      internal?: boolean;
+      capabilities?: { percent_of_total?: boolean };
+      feasibility: ReturnType<typeof metricFeasibility>;
+    }
+  >;
+}
+export function validateQueryFeasibility(
+  catalog: SemanticCatalog | FeasibilityCatalog,
+  input: unknown,
+): Diagnostic[] {
   const parsed = semanticQuery.safeParse(input);
   if (!parsed.success)
     return parsed.error.issues.map((i) => ({
@@ -187,82 +247,57 @@ export function validateQueryFeasibility(catalog: SemanticCatalog, input: unknow
         "The metric or grouping does not support this percentage.",
         "Select an enabled metric and a grouped denominator dimension.",
       );
-    const checked = new Set<string>();
-    function checkMetric(metric: Metric) {
-      if (checked.has(metric.id)) return;
-      checked.add(metric.id);
-      for (const d of metric.incompatible_dimensions ?? [])
-        if (members.has(d.dimension))
-          issue(
-            "incompatible_dimension",
-            field,
-            d.reason,
-            `Remove ${d.dimension} or select another metric.`,
-          );
-      if ("dataset" in metric) {
-        const ds = catalog.datasets.get(metric.dataset)!;
-        for (const key of members)
-          if (!ds.dimensions.some((d) => d.id === key && !d.internal))
-            issue(
-              "dimension_unavailable",
-              field,
-              `${key} unavailable on ${ds.id}`,
-              "Select a dimension shared by all components.",
-            );
-        const src = catalog.manifest.time_sources.find((s) => s.id === ds.time_source)!;
-        if (t.kind === "observation" && src.kind !== "observation")
-          issue(
-            "observation_unavailable",
-            field,
-            `${metric.id} uses calendar time`,
-            "Use a calendar period.",
-          );
-        if (
-          (src.kind === "observation" || src.comparison_policy === "explicit_only") &&
-          "compare" in t &&
-          typeof t.compare === "string"
-        )
-          issue(
-            "explicit_comparison_required",
-            field,
-            "This time source requires explicit comparisons.",
-            "Select an occurrence or a custom baseline.",
-          );
-      }
-      const constraints = metric.time_contract.time_constraints;
-      if (constraints?.grain === "month" && !monthBuckets(t))
+    const rules =
+      "feasibility" in m ? m.feasibility : metricFeasibility(catalog as SemanticCatalog, m);
+    for (const d of rules.incompatible_dimensions)
+      if (members.has(d.dimension))
         issue(
-          "month_required",
+          "incompatible_dimension",
           field,
-          `${metric.id} requires monthly buckets`,
-          "Choose a month or monthly grain.",
+          d.reason,
+          `Remove ${d.dimension} or select another metric.`,
         );
-      if (
-        (constraints?.year_scoped || metric.time_contract.window === "ytd") &&
-        t.kind === "range" &&
-        t.grain === "total" &&
-        t.from.slice(0, 4) !== t.to.slice(0, 4)
-      )
+    for (const key of members)
+      if (!rules.dimensions.includes(key))
         issue(
-          "year_required",
+          "dimension_unavailable",
           field,
-          "The selected total spans natural years.",
-          "Use annual buckets or one natural year.",
+          `${key} unavailable for ${m.id}`,
+          "Select a dimension shared by all components.",
         );
-      if (
-        constraints?.comparison === "explicit_only" &&
-        "compare" in t &&
-        typeof t.compare === "string"
-      )
-        issue(
-          "explicit_comparison_required",
-          field,
-          "Explicit comparison required.",
-          "Use a custom baseline.",
-        );
-      for (const dep of dependencies(metric)) checkMetric(catalog.metrics.get(dep)!);
-    }
-    checkMetric(m);
+    if (t.kind === "observation" && rules.calendar)
+      issue(
+        "observation_unavailable",
+        field,
+        `${m.id} uses calendar time`,
+        "Use a calendar period.",
+      );
+    if (rules.explicit && "compare" in t && typeof t.compare === "string")
+      issue(
+        "explicit_comparison_required",
+        field,
+        "Explicit comparison required.",
+        "Select an occurrence or a custom baseline.",
+      );
+    if (rules.monthly && !monthBuckets(t))
+      issue(
+        "month_required",
+        field,
+        `${m.id} requires monthly buckets`,
+        "Choose a month or monthly grain.",
+      );
+    if (
+      rules.year_scoped &&
+      t.kind === "range" &&
+      t.grain === "total" &&
+      t.from.slice(0, 4) !== t.to.slice(0, 4)
+    )
+      issue(
+        "year_required",
+        field,
+        "The selected total spans natural years.",
+        "Use annual buckets or one natural year.",
+      );
   }
   for (const h of q.having ?? [])
     if (!columns.has(h.column))

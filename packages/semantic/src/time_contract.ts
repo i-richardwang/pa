@@ -15,6 +15,14 @@ const compare = z.union([z.enum(["previous_period", "previous_year"]), custom]).
 const partialGrain = z.enum(["month", "quarter", "total"]);
 export const observationSelection = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("latest") }),
+  z.strictObject({ kind: z.literal("last_n"), count: z.int().positive() }),
+  z.strictObject({
+    kind: z.literal("occurrences"),
+    ids: z
+      .array(z.string().min(1))
+      .min(1)
+      .refine((ids) => new Set(ids).size === ids.length, "Repeated occurrence"),
+  }),
   z.strictObject({
     kind: z.literal("occurrence"),
     id: z.string().min(1),
@@ -145,18 +153,24 @@ export function resolveTimeSpec(
       return match;
     };
     const selected =
-      selection.kind === "trend"
-        ? occurrences.filter(
-            (v) =>
-              (!selection.from || v.date >= selection.from) &&
-              (!selection.to || v.date <= selection.to),
-          )
-        : selection.kind === "occurrence"
-          ? [byId(selection.id)]
-          : (selection.kind === "as_of"
-              ? occurrences.filter((v) => v.date <= selection.date)
-              : occurrences
-            ).slice(-1);
+      selection.kind === "last_n"
+        ? occurrences.slice(-selection.count)
+        : selection.kind === "occurrences"
+          ? selection.ids
+              .map(byId)
+              .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id))
+          : selection.kind === "trend"
+            ? occurrences.filter(
+                (v) =>
+                  (!selection.from || v.date >= selection.from) &&
+                  (!selection.to || v.date <= selection.to),
+              )
+            : selection.kind === "occurrence"
+              ? [byId(selection.id)]
+              : (selection.kind === "as_of"
+                  ? occurrences.filter((v) => v.date <= selection.date)
+                  : occurrences
+                ).slice(-1);
     return {
       kind: "observation" as const,
       occurrences: selected,

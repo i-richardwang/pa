@@ -98,6 +98,27 @@ test("calendar and observation periods resolve independently", () => {
   assert.equal(roundHalfUp(-1.25, 1), -1.3);
   assert.ok(Object.is(roundHalfUp(-0.001, 2), 0));
 });
+test("discrete observation selections follow the latest published waves and preserve date ties", () => {
+  const occurrences = [
+      { id: "a", date: "2025-01-01" },
+      { id: "b", date: "2025-06-01" },
+      { id: "c", date: "2025-06-01" },
+    ],
+    ctx = { as_of_month: "2025-06", occurrences };
+  const latest = resolveTimeSpec(
+    { kind: "observation", selection: { kind: "last_n", count: 1 } },
+    ctx,
+  );
+  assert.deepEqual(latest.kind === "observation" && latest.occurrences, [occurrences[2]]);
+  const subset = resolveTimeSpec(
+    { kind: "observation", selection: { kind: "occurrences", ids: ["c", "a"] } },
+    ctx,
+  );
+  assert.deepEqual(subset.kind === "observation" && subset.occurrences, [
+    occurrences[0],
+    occurrences[2],
+  ]);
+});
 test("editor and compiler receive diagnostics for unsupported combinations", () => {
   const query = {
     time: { kind: "latest_month" },

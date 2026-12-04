@@ -26,7 +26,7 @@
     "migrate-package": "bun server/src/cli/migrate_package.ts",
     "check:open-source": "uv run scripts/check_open_source_boundary.py",
     "check": "bun run format:check && bun run lint && bun run typecheck && bun run test && bun run test:python && bun run build && bun run test:node && bun run check:open-source",
-    "test:node": "node --test server/tests/*.test.ts"
+    "test:node": "node --test server/tests/*.test.ts packages/result-view/tests/*.test.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.4",

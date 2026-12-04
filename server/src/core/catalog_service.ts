@@ -1,3 +1,4 @@
+import { metricFeasibility } from "@pa/semantic";
 import {
   authorizeCatalog,
   metricDatasets,
@@ -30,6 +31,7 @@ export function createCatalogService(engine: DuckDbEngine, terms: Governance["bu
     }));
     const measures = metrics.map((m) => ({
       id: m.id,
+      feasibility: metricFeasibility(c, m),
       title: m.title,
       description: m.description,
       domain: m.domain,
@@ -37,7 +39,7 @@ export function createCatalogService(engine: DuckDbEngine, terms: Governance["bu
       decimals: m.decimals ?? (m.format === "integer" ? 0 : 1),
       value_basis: c.valueBases.get(m.id),
       time_constraints: m.time_contract.time_constraints,
-      capabilities: m.capabilities ?? {},
+      capabilities: { percent_of_total: m.capabilities?.percent_of_total },
       drilldown_available: m.canDrilldown,
       incompatible_dimensions:
         m.incompatible_dimensions?.filter((d) => c.dimensions.has(d.dimension)) ?? [],

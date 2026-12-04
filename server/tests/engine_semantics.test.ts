@@ -205,6 +205,12 @@ test("wave privacy masks small groups and recomputes the total over all response
   assert.ok(small.length);
   assert.ok(small.every((r) => r.rate === null));
   assert.equal(result.metadata.suppressed_count, small.length);
+  assert.deepEqual(
+    result.metadata.suppressed_cells,
+    result.rows.flatMap((row, index) =>
+      Number(row.n) < 5 ? [{ column: "rate", row: index, summary: false }] : [],
+    ),
+  );
   const wave = engine.snapshot.timeContext.survey.occurrences!.at(-1)!;
   const [t] = await truth(
     "SELECT sum(q12_favorable_item_count)/sum(q12_answered_item_count) AS rate, count(*)::INT AS n FROM read_parquet($1) WHERE wave_id=$2",
@@ -240,6 +246,13 @@ test("side-by-side months and releases align on stable department keys, calculat
     ],
     sort: { by: "delta", direction: "desc" },
   };
+  q.columns.push({
+    kind: "calc",
+    key: "change",
+    title: "变化率",
+    expr: { op: "pct_diff", left: "after", right: "before" },
+    format: "percent",
+  });
   const r = await run(q);
   for (const [i, col] of q.columns.entries()) {
     if (col.kind !== "metric") continue;
@@ -262,6 +275,8 @@ test("side-by-side months and releases align on stable department keys, calculat
   for (const [i, row] of r.rows.entries()) {
     assert.ok(row.department_name);
     near(row.delta, Number(row.after) - Number(row.before));
+    if (row.before) near(row.change, (Number(row.after) - Number(row.before)) / Number(row.before));
+    else assert.equal(row.change, null);
     if (i) assert.ok(Number(r.rows[i - 1].delta) >= Number(row.delta));
   }
   const exported = await csv(engine, admin, q);

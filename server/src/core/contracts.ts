@@ -30,8 +30,12 @@ export const queryInput = z.strictObject({
   query: semanticQuery,
   presentation: presentation.optional(),
 });
-export const reportCreate = queryInput.extend({ name, visibility: visibility.optional() });
-export const reportPatch = reportCreate.partial().extend({ is_official: z.boolean().optional() });
+export const reportCreate = queryInput.extend({
+  name,
+  visibility: visibility.optional(),
+  is_official: z.boolean().optional(),
+});
+export const reportPatch = reportCreate.partial();
 export const overrides = z.strictObject({
   time_override: timeSpec.nullish(),
   org_filter: z.union([names, orgSelection]).nullish(),
