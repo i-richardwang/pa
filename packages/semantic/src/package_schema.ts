@@ -437,6 +437,23 @@ export function assembleSemanticPackage(files: PackageFiles) {
 }
 export type SemanticCatalog = ReturnType<typeof assembleSemanticPackage>;
 
+export function aggregateColumns(m: Extract<Metric, { dataset: string }>): Set<string> {
+  const result = new Set<string>();
+  const collectWhere = (clause: WhereClause) => {
+    if ("and" in clause) for (const child of clause.and) collectWhere(child);
+    else if ("or" in clause) for (const child of clause.or) collectWhere(child);
+    else {
+      result.add(clause.column);
+      if ("other_column" in clause) result.add(clause.other_column);
+    }
+  };
+  for (const agg of m.agg.op === "period_average" ? [m.agg, m.agg.value] : [m.agg]) {
+    if ("column" in agg) result.add(agg.column);
+    for (const f of [agg.where ?? []].flat()) collectWhere(f);
+  }
+  return result;
+}
+
 export function referencedColumns(catalog: SemanticCatalog, d: Dataset): Set<string> {
   const mapping =
     catalog.policies.row_level.datasets?.[d.id] ?? catalog.policies.row_level.default_mapping;
@@ -449,20 +466,9 @@ export function referencedColumns(catalog: SemanticCatalog, d: Dataset): Set<str
     ...Object.values(d.time_columns),
     ...(path ? [path] : []),
   ]);
-  const collectWhere = (clause: WhereClause) => {
-    if ("and" in clause) for (const child of clause.and) collectWhere(child);
-    else if ("or" in clause) for (const child of clause.or) collectWhere(child);
-    else {
-      result.add(clause.column);
-      if ("other_column" in clause) result.add(clause.other_column);
-    }
-  };
   for (const m of catalog.metrics.values()) {
-    if (!("dataset" in m) || m.dataset !== d.id) continue;
-    for (const agg of m.agg.op === "period_average" ? [m.agg, m.agg.value] : [m.agg]) {
-      if ("column" in agg) result.add(agg.column);
-      for (const f of [agg.where ?? []].flat()) collectWhere(f);
-    }
+    if ("dataset" in m && m.dataset === d.id)
+      for (const column of aggregateColumns(m)) result.add(column);
   }
   return result;
 }

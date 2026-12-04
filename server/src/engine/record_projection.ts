@@ -1,0 +1,160 @@
+import { semanticQuery } from "@pa/semantic";
+import { z } from "zod";
+import {
+  authorizeCatalog,
+  buildDatasetRlsSql,
+  canInspect,
+  drillLeaf,
+  type Principal,
+} from "./access_control.ts";
+import { ForbiddenError, NotFoundError, ValidationError } from "./errors.ts";
+import { compileQuery } from "./sql_compiler.ts";
+import type { DuckDbEngine } from "./snapshot_manager.ts";
+import {
+  bind,
+  dimensionSql,
+  filterSql,
+  ident,
+  leafConditions,
+  type Params,
+} from "./sql_expressions.ts";
+import { evaluationPeriod } from "./time_plan.ts";
+
+const inputSchema = z.strictObject({
+  query: semanticQuery,
+  metric: z.string().optional(),
+  column: z.string().optional(),
+  bucket_idx: z.int().nonnegative().optional(),
+  cell_coordinates: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])),
+  summary: z.boolean().optional(),
+  search: z.string().optional(),
+  sort: z.strictObject({ member: z.string(), direction: z.enum(["asc", "desc"]) }).optional(),
+  offset: z.int().min(0).max(50_000).default(0),
+  limit: z.int().min(1).max(100).default(50),
+});
+export async function projectRecords(
+  engine: DuckDbEngine,
+  principal: Principal,
+  input: z.input<typeof inputSchema>,
+) {
+  if (!canInspect(engine.catalog, principal)) throw new ForbiddenError();
+  const parsed = inputSchema.safeParse(input);
+  if (!parsed.success) throw new ValidationError(parsed.error.message);
+  const opts = parsed.data,
+    snapshot = engine.snapshot,
+    c = authorizeCatalog(engine.catalog, principal);
+  const plan = compileQuery(c, snapshot, principal, opts.query);
+  const matches = plan.q.columns.filter(
+    (col) =>
+      col.kind === "metric" &&
+      (opts.column === undefined || col.key === opts.column) &&
+      (opts.metric === undefined || col.metric === opts.metric),
+  );
+  const col = matches[0];
+  if (matches.length !== 1 || col.kind !== "metric")
+    throw new ValidationError("Select a single metric column");
+  const m = c.metrics.get(col.metric)!;
+  if (!m.canDrilldown) throw new ForbiddenError("Record projection unavailable");
+  const leaf = drillLeaf(c, m)!,
+    d = c.datasets.get(leaf.dataset)!,
+    rs = d.record_set!;
+  const bucket =
+    opts.bucket_idx ??
+    opts.cell_coordinates.bucket_idx ??
+    (plan.time.axis.length === 1 ? 0 : undefined);
+  if (typeof bucket !== "number" || !Number.isInteger(bucket) || !plan.time.axis[bucket])
+    throw new ValidationError("Select one result bucket");
+  const coords = opts.cell_coordinates;
+  if (coords.bucket_idx !== undefined && coords.bucket_idx !== bucket)
+    throw new ValidationError("Conflicting result bucket");
+  const keys = opts.summary ? [] : plan.dimensions;
+  if (opts.summary && (!plan.q.summary || !plan.dimensions.length))
+    throw new ValidationError("Grand total unavailable");
+  if (
+    keys.some((k) => !Object.hasOwn(coords, k)) ||
+    Object.keys(coords).some((k) => k !== "bucket_idx" && !keys.includes(k))
+  )
+    throw new ValidationError("Exact grouping coordinates required");
+  for (const key of keys) {
+    const type = c.dimensions.get(key)!.type;
+    if (coords[key] !== null && typeof coords[key] !== (type === "date" ? "string" : type))
+      throw new ValidationError(`Invalid coordinate type: ${key}`);
+  }
+  const sort = opts.sort;
+  if (sort && !rs.fields.some((f) => f.member === sort.member))
+    throw new ValidationError("Invalid record sort member");
+  const effective = plan.time.byColumn.get(col.key)![bucket],
+    period = evaluationPeriod(leaf, effective);
+  const params: Params = [];
+  const path = bind(params, snapshot.files.get(d.id)!);
+  const conditions = [
+    buildDatasetRlsSql(c, d, principal, params),
+    ...leafConditions(leaf, params),
+    ...filterSql(d, [...(plan.q.filters ?? []), ...(col.filters ?? [])], params),
+  ];
+  const source = c.manifest.time_sources.find((s) => s.id === d.time_source)!;
+  if (source.kind === "observation") {
+    conditions.push(
+      `${dimensionSql(d, source.observation.id_dimension)}=${bind(params, effective.observation?.occurrence?.id ?? null)}`,
+    );
+  } else
+    conditions.push(
+      `${ident(d.time_columns.period_month)} BETWEEN ${bind(params, `${period.from}-01`)}::DATE AND ${bind(params, `${period.to}-01`)}::DATE`,
+    );
+  const agg = leaf.agg.op === "period_average" ? leaf.agg.value : leaf.agg;
+  if ("column" in agg) conditions.push(`${ident(agg.column)} IS NOT NULL`);
+  for (const k of keys)
+    conditions.push(`${dimensionSql(d, k)} IS NOT DISTINCT FROM ${bind(params, coords[k])}`);
+  const fields = rs.fields.map((f) => ({
+    ...f,
+    title: f.title ?? d.dimensions.find((v) => v.id === f.member)!.title ?? f.member,
+  }));
+  if (opts.search) {
+    const pattern = bind(params, `%${opts.search.replace(/[%_!]/g, (ch) => `!${ch}`)}%`);
+    conditions.push(
+      "(" +
+        fields
+          .map((f) => `CAST(${dimensionSql(d, f.member)} AS VARCHAR) ILIKE ${pattern} ESCAPE '!'`)
+          .join(" OR ") +
+        ")",
+    );
+  }
+  const order = [
+    ...(sort ? [sort] : []),
+    ...rs.default_order,
+    { member: rs.record_key, direction: "asc" },
+  ];
+  const base = `FROM read_parquet(${path}) WHERE ${conditions.filter(Boolean).join(" AND ")}`;
+  const checks = [...plan.params];
+  const cell = [
+    `_bucket=${bind(checks, bucket)}`,
+    opts.summary ? "_gid<>0" : "_gid=0",
+    `_out${plan.q.columns.indexOf(col)} IS NOT NULL`,
+    ...keys.map((k, i) => `_d${i} IS NOT DISTINCT FROM ${bind(checks, coords[k])}`),
+  ];
+  return engine.run(async (conn) => {
+    const exists = await conn.runAndReadAll(
+      `SELECT 1 FROM (${plan.sql}) visible WHERE ${cell.join(" AND ")} LIMIT 1`,
+      checks,
+    );
+    if (!exists.currentRowCount) throw new NotFoundError("Cell unavailable");
+    const [total] = (
+      await conn.runAndReadAll(`SELECT count(*)::DOUBLE AS n ${base}`, params)
+    ).getRowObjectsJson();
+    const projection = fields.map((f) => `${dimensionSql(d, f.member)} AS ${ident(f.member)}`);
+    const sql = `SELECT ${projection} ${base} ORDER BY ${order.map((o) => `${dimensionSql(d, o.member)} ${o.direction}`).join(",")} LIMIT ${bind(params, opts.limit)} OFFSET ${bind(params, opts.offset)}`;
+    const rows = (await conn.runAndReadAll(sql, params)).getRowObjectsJson();
+    return {
+      record_set_id: rs.id,
+      title: rs.title,
+      description: rs.description,
+      fields,
+      rows,
+      total_matched: Number(total.n),
+      offset: opts.offset,
+      limit: opts.limit,
+      has_more: opts.offset + rows.length < Number(total.n),
+      data_as_of: snapshot.asOfMonth,
+    };
+  });
+}
