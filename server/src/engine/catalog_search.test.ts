@@ -1,4 +1,3 @@
-/** 视图级回退的裁决在 catalog_document，这里守匹配原语。 */
 import { describe, expect, test } from "bun:test";
 import { memberFallbackTokens, memberHit, rankMembers } from "./catalog_search.js";
 import type { CubeMember } from "../ports/cube_gateway.js";
@@ -27,7 +26,6 @@ const view = {
   dimensions: [members[8]],
 };
 
-/** 无兜底词的空集：多数用例的检索词都能在 name/title 上命中 */
 const noFallback = new Set<string>();
 
 describe("rankMembers", () => {

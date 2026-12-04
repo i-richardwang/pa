@@ -4,9 +4,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { viteSingleFile } from "vite-plugin-singlefile";
 
-// 服务端用 c.html 整页返回，资源全部内联进单个 HTML。
-// singlefile 插件每次只构建一个入口：package.json 的 build:console 先构建登录页（清空 dist/），
-// 再用 --mode dashboard 构建控制台，两次顺序不能调换。
+// vite-plugin-singlefile 每次只构建单入口，build:console 须先构建登录页清空 dist，再以 --mode dashboard 追加构建。
 export default defineConfig(({ mode }) => {
   const dashboard = mode === "dashboard";
   return {
@@ -51,7 +49,7 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       target: "es2022",
-      // 令牌使用 light-dark()：基线低于原生支持版本时 lightningcss 会把它降级成只跟随系统 prefers-color-scheme 的媒体查询；与 widget/vite.config.ts 同改
+      // 基线低于 light-dark() 原生支持版本时 lightningcss 会降级为系统媒体查询，需与 widget/vite.config.ts 同步。
       cssTarget: ["chrome123", "safari17.5", "firefox120"],
       chunkSizeWarningLimit: 2048,
       emptyOutDir: !dashboard,

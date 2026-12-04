@@ -1,4 +1,3 @@
-/** TimeExecutor 最终行契约：测试产品结果，而不是只给 CubeQuery 拍照。 */
 import { describe, expect, test } from "bun:test";
 import { executeCompletePlanned, outputMembers, resolvePlannedResults } from "./time_executor.js";
 import type { LoadResponse } from "../ports/cube_gateway.js";

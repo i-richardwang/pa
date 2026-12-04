@@ -1,4 +1,3 @@
-/** 私有执行计划；只有 output 节点交付给用户，其余节点是内部子查询。 */
 import {
   analysisSink,
   derivedColumnName,

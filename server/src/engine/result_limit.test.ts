@@ -1,7 +1,3 @@
-/**
- * 返回上限语义纯函数单测：服务交付预算的完整性判定，以及聚合两级上限
- * （卡片交付全量 × 模型头部样本）的注记语义。
- */
 import { describe, expect, test } from "bun:test";
 import {
   AGGREGATE_CARD_ROWS,

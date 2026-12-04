@@ -1,7 +1,4 @@
-/**
- * 按运行时选择 SQLite 驱动：服务（Node）用 node:sqlite，本机脚本（Bun）用 bun:sqlite，
- * 因为 Bun 1.3 还没有 node:sqlite。
- */
+// Bun 1.3 尚无 node:sqlite，因此本机脚本走 bun:sqlite，Node 服务走 node:sqlite。
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -18,7 +15,6 @@ export type SqliteDatabase = {
   close(): void;
 };
 
-/** 只读打开要求文件已存在，文件缺失由调用方处理 */
 export async function openSqlite(
   path: string,
   opts?: { readonly?: boolean },

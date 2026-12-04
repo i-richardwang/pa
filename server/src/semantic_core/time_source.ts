@@ -1,4 +1,3 @@
-/** 时间源是语义包声明的数据时钟，与业务指标域无关。 */
 export type TimeSourceRole = "actual" | "plan";
 export type TimeComparisonPolicy = "calendar" | "explicit_only";
 
@@ -13,7 +12,6 @@ export type TimeSourceDefinition = {
   title: string;
   role: TimeSourceRole;
   primary: boolean;
-  /** 计划时钟指向对应的实际时钟；实际时钟指向自身。 */
   reference_source: string;
   comparison_policy: TimeComparisonPolicy;
   observation?: ObservationSource;
@@ -94,7 +92,7 @@ export function timeSourceDefinition(
   return definition;
 }
 
-/** 返回时间源的业务标题；未知 id 直接报错，不回显内部 id。 */
+// 未知 id 直接报错且不回显内部时间源 key。
 export function timeSourceLabel(registry: TimeSourceRegistry, id: string): string {
   return timeSourceDefinition(registry, id).title;
 }

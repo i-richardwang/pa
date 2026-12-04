@@ -1,7 +1,3 @@
-/**
- * 根据当前语义包的 YAML 生成 Demo 能力地图的参考数据文件，修改模型后需要重新运行。
- * 这个文件只用于前端测试和能力地图投影的一致性测试。
- */
 import { writeFile } from "node:fs/promises";
 import { projectDataCapabilityMap } from "../src/presentation_core/data_capability_map.js";
 import {

@@ -16,7 +16,7 @@ export type PrincipalAttributes = {
   access_scope?: string | null;
 };
 
-/** 把 Better Auth 用户字段解析为 Principal；role 字段是逗号分隔的多个角色。 */
+// Better Auth 的 user.role 以逗号分隔存储多个角色。
 export function principalFromAttributes(
   attributes: PrincipalAttributes,
   accessScope: AccessScopeDefinition,

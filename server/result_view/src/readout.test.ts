@@ -86,7 +86,6 @@ test("对照差值只显示服务端给出的值：数量指标为变化率，�
     ),
     0,
   );
-  // 主期系列没有差值；对照期系列带服务端计算的「主期相对该期」的变化值。
   expect(counts.rows[0].delta).toBeUndefined();
   expect(counts.rows[1].delta).toBe("+20.0%");
 
@@ -149,7 +148,6 @@ test("饼图读数卡列出全部扇区及其占比，标题为指标名，与�
   ];
   expect(readoutModel(chart, 1)).toEqual({ header: "在职人数", rows });
   expect(readoutModel(chart, 0)).toEqual({ header: "在职人数", rows });
-  // 图例的占比与读数卡的占比来自同一个计算
   expect(legendShares(chart.model)).toEqual(["60.0%", "40.0%"]);
 });
 
@@ -161,6 +159,5 @@ test("每行带有对应的明细坐标，钉住后点击行查看该数据点�
     row: 7,
     column: "hr.active_employee_count",
   });
-  // 没有明细的数据点不带坐标，卡片据此不显示为可点击
   expect(readoutModel(chart, 1).rows[0].point).toBeUndefined();
 });

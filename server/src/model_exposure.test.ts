@@ -1,4 +1,3 @@
-/** 公开 Demo 语义包的结构检查：展示产品能力，不包含任何内部源表或公司专属口径。 */
 import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";

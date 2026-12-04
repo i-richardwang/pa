@@ -1,4 +1,3 @@
-// 同一 topic_key 的反馈聚合成一组计数，每条原始提问仍逐行保存。
 import { createHash } from "node:crypto";
 import type {
   FeedbackGroup,
@@ -9,7 +8,6 @@ import type { FeedbackRecord, FeedbackRepository } from "../ports/feedback_repos
 import type { NormalizedFeedbackInput } from "../contracts/feedback_input.js";
 import type { SqliteDatabase } from "../sqlite.js";
 
-/** 按 detail 文本归一化后的摘要聚合同一缺口。 */
 export function feedbackTopicKey(input: NormalizedFeedbackInput): string {
   const identity = input.detail.normalize("NFKC").toLocaleLowerCase().replace(/\s+/g, " ").trim();
   return createHash("sha256")

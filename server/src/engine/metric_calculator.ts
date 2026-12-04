@@ -1,4 +1,3 @@
-/** 正式指标 Calculator：对齐单事实聚合结果并计算声明式指标节点；不接受用户公式。 */
 import type { TopNSelectionSpec } from "../semantic_core/analysis_spec.js";
 import type {
   CubeFilter,
@@ -28,7 +27,6 @@ export type MetricSelectionOutcome = {
   hasMoreGroups: boolean;
 };
 
-/** 一个输出指标被最小支撑量保护置空的结果格统计，用于结果注记披露。 */
 export type MaskedMeasureSummary = {
   member: string;
   threshold: number;
@@ -37,9 +35,7 @@ export type MaskedMeasureSummary = {
 
 export type ResolvedMetricLoad = ResolvedLoad & {
   selection?: MetricSelectionOutcome;
-  /** 选中分组的规范维度过滤，供总体查询和完整展示查询复用。 */
   selectionFilter?: CubeFilter;
-  /** 结果保护实际生效的指标；缺省表示本次结果没有单元格被置空。 */
   masked?: MaskedMeasureSummary[];
 };
 

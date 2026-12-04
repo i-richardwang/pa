@@ -1,7 +1,3 @@
-/**
- * 物理 Cube 绑定和选路只存在于服务端编译器目录（CompilerCatalog）。
- * 浏览器代码和对外公共契约只使用语义 id，不依赖 CompilerCatalog 或编译器选路模块。
- */
 import { describe, expect, it } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -28,7 +24,6 @@ const buildCatalogDocument = (views: CubeView[]) =>
     title: "测试数据范围",
   });
 
-/** 编译器内部模块：只在服务端使用，不能被浏览器代码或公共契约导入。 */
 const FORBIDDEN = [
   "query_intent",
   "semantic_analysis_compiler",
@@ -38,7 +33,6 @@ const FORBIDDEN = [
 
 const importsForbidden = (source: string): string[] =>
   FORBIDDEN.filter((specifier) => {
-    // 只匹配 import/export ... from 语句，不匹配注释或普通字符串。
     const pattern = new RegExp(`(?:import|export)[^;]*from\\s*["'][^"']*${specifier}[^"']*["']`);
     return pattern.test(source);
   });
@@ -82,7 +76,6 @@ describe("编译器目录不外泄", () => {
   });
 });
 
-/** 最小夹具，同时带语义和物理信息；语义 id 由成员类型加标准短名组成。 */
 const DOCUMENT: CatalogDocument = {
   access_scope: { id: "test_scope", title: "测试数据范围" },
   observation_scopes: ["统计口径：测试"],
@@ -108,7 +101,6 @@ const DOCUMENT: CatalogDocument = {
           value_type: "number",
           description: "月末在职",
           time: { contract: { aggregation: "last", window: "selected" }, basis: "bucket_end" },
-          // 模型用物理短名声明互斥维度，公开目录里必须转换成语义 id。
           incompatible_dimensions: ["organization_name"],
         },
       ],
@@ -156,7 +148,6 @@ describe("公开目录不包含物理绑定", () => {
       expect(topic).not.toHaveProperty("time_source");
       expect(topic.time_context_title).toBe("人员数据");
     }
-    // 客户端只拿到可用维度列表；互斥维度规则在组装目录时已经应用。
     expect(semantic.measures[0]?.query_capabilities?.dimension_ids).not.toContain(ORG_ID);
     const wire = JSON.stringify(semantic);
     expect(wire).not.toContain("hc_col");
@@ -170,7 +161,6 @@ describe("公开目录不包含物理绑定", () => {
         workforce: { actualThrough: "2026-06", availableThrough: "2026-07" },
       },
     };
-    // 两个视图使用同一个时间源，结果只有一项。
     const out = publicTimeContext(
       [{ time_source: "workforce" }, { time_source: "workforce" }],
       context,
@@ -237,14 +227,12 @@ describe("按语义 id 解析成员", () => {
       "employee_and_key_talent.active_employee_count",
     );
     expect(active_employee_count?.available_in[0]?.view).toBe("employee_and_key_talent");
-    // 业务术语只用于说明，不参与选路。
     expect(compiler).not.toHaveProperty("business_terms");
   });
 });
 
 const CALIBRE = "统计范围：测试。";
 
-/** 用原始 Cube view 构造夹具，经过真实的 buildCatalogDocument 组装，互斥维度从 meta 读取。 */
 function fixtureView(name: string, _rank: number, over: Partial<CubeView>): CubeView {
   const { meta, ...rest } = over;
   return {
@@ -339,7 +327,6 @@ describe("互斥维度按语义身份解析，不按名称匹配，解析不到�
   });
 
   it("匹配到多个维度（有歧义）时目录组装失败", () => {
-    // 两个不同维度的 name 短名和 aliasMember 短名都是 department_name
     const ambiguous = fixtureView("hc", 1, {
       dimensions: [
         {

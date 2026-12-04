@@ -89,7 +89,6 @@ describe("completeWithChains：补全上级", () => {
       }),
       CHAINS,
     );
-    // O2 同名可挂不同 O1：O2 被单值约束但 O1 仍未约束，须补出 O1 消歧
     expect(r.added).toEqual([{ member: O1, children: [O2] }]);
   });
 

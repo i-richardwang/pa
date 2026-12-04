@@ -9,7 +9,7 @@ export type CompletedHierarchyDimensions = {
   added: { member: string; children: string[] }[];
 };
 
-/** 引用层级子项时，补上既未分组、也未被单值等值筛选固定的上级维度，使子项能唯一识别。 */
+// 引用层级子项时，未分组且未被单值等值筛选固定的上级必须补齐，避免不同上级下的同名子项混叠。
 export function completeHierarchyDimensions(
   dimensions: readonly string[],
   filters: readonly HierarchyCondition[],

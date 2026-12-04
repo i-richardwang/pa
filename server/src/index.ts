@@ -100,14 +100,13 @@ app.get("/healthz", (c) => c.json({ ok: true }));
 const configuredOrigins = [new URL(config.baseUrl).origin, ...config.allowedOrigins];
 const originGuard: MiddlewareHandler = async (c, next) => {
   const origin = c.req.header("Origin");
-  // 原生 MCP/CLI 请求通常不带 Origin；浏览器请求带 Origin，必须在服务端拒绝未允许的来源，CORS 挡不住请求本身。
+  // 原生 MCP/CLI 无 Origin 直接放行；浏览器跨源请求须由服务端 403 拒绝，不能只靠 CORS。
   if (origin && !isAllowedOrigin(origin, configuredOrigins)) {
     return c.json({ error: "不允许的请求来源" }, 403);
   }
   return next();
 };
 
-// 浏览器里的宿主（调试宿主、inspector）跨源访问需要 CORS；Origin 检查和 CORS 使用同一份白名单。
 const localCors = cors({
   origin: (origin) => (isAllowedOrigin(origin, configuredOrigins) ? origin : undefined),
   allowMethods: ["GET", "HEAD", "POST", "DELETE", "OPTIONS"],
@@ -163,7 +162,7 @@ if (auth) {
     c.header("Referrer-Policy", "no-referrer");
     return c.html(await authPageHtml());
   });
-  // 父 app 的 strict 路由设置对子应用不生效，这里显式处理尾斜杠。
+  // Hono 父应用的 strict 设置不透传到 app.route 子应用，需显式重定向尾斜杠。
   app.get("/dashboard/", (c) => c.redirect("/dashboard"));
   app.route(
     "/dashboard",
@@ -205,7 +204,6 @@ const handleMcp = auth
   : (request: Request) => serveMcp(request, LOCAL_PRINCIPAL);
 app.all(MCP_RESOURCE_PATH, (c) => handleMcp(c.req.raw));
 
-// 导出下载时重新验证票据所有者，按当前权限即时生成 CSV；明细数据不写入磁盘。
 const exportDownload = async (c: Context) => {
   const ticket = c.req.param("ticket");
   if (!ticket) return c.text("下载链接无效或已过期，请让助手重新生成。", 403);

@@ -51,7 +51,6 @@ const userAccount = (user: BetterAuthUser, definition: AccessScopeDefinition): U
   banned: user.banned === true,
 });
 
-/** Better Auth 的用户数据只在这里转换成账号结构，其他模块不直接读取 Better Auth 的字段。 */
 export function createBetterAuthUserAccountAdministration(
   auth: Auth,
   definition: AccessScopeDefinition,

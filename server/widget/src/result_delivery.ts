@@ -1,7 +1,3 @@
-/**
- * 把工具结果解析成卡片载荷。数据只从 structuredContent 和私有 `_meta` 读取，各自按契约 schema 解析；
- * content 是给模型和用户看的文本，只用来取错误说明，不从中解析 JSON。
- */
 import { PRESENTATION_META_KEY, type PresentationBlock } from "@charts";
 import { isPresentationBlock } from "@presentation-guard";
 import {
@@ -64,7 +60,6 @@ export function deliverAnalysisResult(result: ToolResult): DeliveredAnalysis {
     return { ok: false, error: "查询结果的数据格式无效。" };
   }
 
-  // schema 只校验形状；全量行的列数还要与本次 payload 的列数一致
   const width = payload.data.view.columns.length;
   const fullRows = FULL_ROWS_BLOCK_SCHEMA.optional().safeParse(result._meta?.[FULL_ROWS_META_KEY]);
   if (!fullRows.success || fullRows.data?.rows.some((row) => row.length !== width)) {
@@ -89,7 +84,7 @@ export function deliverAnalysisResult(result: ToolResult): DeliveredAnalysis {
   };
 }
 
-/** 逐人记录只从私有 `_meta` 读取；structuredContent 和 content 中即使有同名字段也不读。 */
+// 逐人记录仅从私有 _meta 读取，不得回退到 structuredContent 或 content
 export function deliverRecordProjection(result: ToolResult): DeliveredRecords {
   if (result.isError) {
     return { ok: false, error: firstText(result.content) ?? "构成记录加载失败。" };

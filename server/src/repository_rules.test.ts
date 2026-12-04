@@ -199,7 +199,6 @@ function trackedSymlinks(): string[] {
   return entries;
 }
 
-/** Skill 全文：入口文件加所有按需读取的参考文件；泄漏类检查对全文生效。 */
 async function skillCorpus(): Promise<string> {
   const parts = await Promise.all(
     [skillFactSource, skillQueryPatterns, skillDeliveryWorkflows].map((path) =>

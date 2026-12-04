@@ -1,7 +1,3 @@
-/**
- * 页面通过这里向应用外框提交标题栏动作、面包屑和右栏，由外框负责摆放。
- * 写入 hook 卸载时清空对应的槽。
- */
 import {
   createContext,
   useCallback,
@@ -45,9 +41,6 @@ const TitlebarActionsContext = createContext<Slot<React.ReactNode | null>>({
   set: () => {},
 });
 
-/**
- * 标题栏动作的注册处。主区标题栏和设置弹层的标题栏各有一处，页面注册到离它最近的一处。
- */
 export function TitlebarActionsProvider({ children }: { children: React.ReactNode }) {
   const slot = useSlotState<React.ReactNode | null>(null);
   return <TitlebarActionsContext.Provider value={slot}>{children}</TitlebarActionsContext.Provider>;
@@ -79,20 +72,16 @@ export function useDetailCrumb(): DetailCrumb | null {
   return useContext(DetailCrumbContext).value;
 }
 
-/** 详情页把「父级 / 当前」面包屑放进标题栏，内容区不再重复标题和返回链接。 */
 export function useSetDetailCrumb(factory: () => DetailCrumb | null, deps: DependencyList): void {
   useSlotWriter(useContext(DetailCrumbContext), factory, deps, null);
 }
 
 export type StageAside = {
   node: React.ReactNode;
-  /** 右栏用途（配置或详情），决定宽度。 */
   face: InspectorFace;
-  /** 外框在 Esc 和窄屏 Sheet 背景点击时调用它收起右栏，开关状态由页面持有。 */
   dismiss: () => void;
 };
 
-/** 右栏宽度只在这里定义，页面不自己写宽度。 */
 export const STAGE_ASIDE_WIDTH = { settings: 320, profile: 380 } as const;
 
 const StageAsideContext = createContext<Slot<StageAside | null>>({
@@ -104,7 +93,7 @@ export function useStageAside(): StageAside | null {
   return useContext(StageAsideContext).value;
 }
 
-/** `dismiss` 通过 ref 传递、不进依赖数组，换闭包不会让右栏重新挂载。 */
+// dismiss 通过 ref 持有而不进依赖数组，避免回调换引用导致右栏卸载重挂。
 export function useSetStageAside(
   factory: () => React.ReactNode | null,
   deps: DependencyList,
@@ -152,7 +141,6 @@ export function ListPageBody({
   );
 }
 
-/** 清单控制条下方的滚动容器，控制条不随内容滚动。 */
 export function ListScrollBody({
   children,
   className,
@@ -268,7 +256,6 @@ export function ListControlCategory<T extends string>({
   );
 }
 
-/** `absent`：应有的跳转目标不存在时显示虚线边框。 */
 export function ListCategoryPill({
   children,
   className,

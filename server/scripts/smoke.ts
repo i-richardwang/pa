@@ -1,4 +1,3 @@
-/** 用 MCP 客户端依次调用公开 Demo 的目录、维度取值、分析工具，并读取结果卡片资源。 */
 import type { z } from "zod";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { PRODUCT_VERSION } from "../src/contracts/product_metadata.js";

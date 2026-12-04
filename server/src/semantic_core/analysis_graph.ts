@@ -1,11 +1,5 @@
-/**
- * 语义层与物理层共用的派生结果校验（列来源、输出列名、排序列）；
- * 物理层另外校验 views 图的引用与唯一出口。
- */
-
 type GraphNode = { id: string; view_title?: string; from?: readonly string[] };
 
-/** label 用于在错误消息中指明列，可省略。 */
 export type DerivedOperand = { source: string; label?: string };
 
 export type DerivedColumnReader<Column> = {

@@ -27,7 +27,7 @@ export function popoverListCheck(selected: boolean): React.ReactNode {
   return selected ? <CheckIcon aria-hidden="true" className="size-3" /> : undefined;
 }
 
-/** 不用 HTML `inert`：它会把元素移出无障碍树，而不可选的项仍需被读屏读出。 */
+// 不用 inert，避免将不可选项移出无障碍树。
 export function PopoverListRow({
   children,
   icon,

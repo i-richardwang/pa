@@ -1,7 +1,3 @@
-/**
- * 表格只显示了前几行时提供全屏入口，服务端截断结果时提供下载入口；行数本身由表格的行数栏显示。
- * 操作按钮只在宿主通过 CardActions 注入对应能力时显示。
- */
 import { useState } from "react";
 import { Check, Download, ExternalLink, Link2, Maximize2 } from "lucide-react";
 import { ActionButton } from "./action_button.js";
@@ -10,7 +6,6 @@ import { INLINE_ROWS } from "./data_table.js";
 import type { CardActions } from "./view_actions.js";
 import type { ExportLink, ViewBlock } from "../../../src/semantic_core/query_payload.js";
 
-/** 复制导出链接；剪贴板写入失败时改为显示链接供手动复制。MCP widget 不注入此操作。 */
 function CopyLinkButton({
   url,
   copyText,
@@ -54,7 +49,6 @@ function CopyLinkButton({
   );
 }
 
-/** 是否有提示要显示；调用方据此决定是否渲染外层 footer，避免出现空白区域。 */
 export function noticesVisible(
   view: ViewBlock,
   rowCount: number,
@@ -75,12 +69,9 @@ export function Notices({
   allRows,
 }: {
   view: ViewBlock;
-  /** 完整结果的下载链接（结果超出卡片行数上限被截断时提供） */
   exportLink?: ExportLink;
-  /** 表格实际显示的行数（交叉表会少于返回的行数） */
   rowCount: number;
   actions: CardActions;
-  /** 表格是否已渲染全部行；否则提示可全屏查看 */
   allRows: boolean;
 }) {
   const hiddenRows = !allRows && rowCount > INLINE_ROWS;

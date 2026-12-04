@@ -1,4 +1,3 @@
-// 命令面板跳转到字典页时预填的搜索词，由目标页读取一次后清除。
 import { useState } from "react";
 
 const PREFILL_KEY = "pa.catalog.q";

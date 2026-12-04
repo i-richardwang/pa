@@ -19,7 +19,6 @@ export const TEST_TIME_SOURCE_REGISTRY = buildTimeSourceRegistry([
   },
 ]);
 
-/** 通用目录装配夹具；业务默认 taxonomy 只能来自语义包，不能来自核心。 */
 export const TEST_SEMANTIC_TAXONOMY: SemanticTaxonomy = {
   metric_domains: [
     {

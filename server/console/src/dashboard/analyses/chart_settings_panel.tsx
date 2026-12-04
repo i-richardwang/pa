@@ -1,4 +1,3 @@
-/** 成员 id 经目录或 makeTitleOf 转成中文标题后再显示。 */
 import { useId, useState } from "react";
 import {
   ArrowLeftToLineIcon,
@@ -73,7 +72,6 @@ const FORM_ICONS: Record<Form, React.ReactNode> = {
   pie: <ChartPieIcon />,
 };
 
-/** 图型按读图优先级排序：走势、比较、读数、明细、构成。 */
 const FORM_ORDER: readonly Form[] = ["line", "bar", "kpi", "table", "pie"];
 
 function unavailableText(availability: FormAvailability, label: string): string {
@@ -92,7 +90,6 @@ const SUMMARY_TOOLTIP = "总体沿用当前的筛选和时间粒度，去掉分�
 
 const ROWS_CONTENT_CLASS = "px-0 md:px-0";
 
-/** `items` 同时供 SelectValue 显示已选标签和渲染下拉选项。 */
 function SelectRow<K extends string>({
   label,
   items,
@@ -427,12 +424,10 @@ export function ChartOptionsPanel({ draft, replay, onChange, catalog }: PanelPro
   const stackable = chart.type === "bar" ? chart : null;
   const groupBy = splittable?.group_by;
   const series = draft.view_preferences.series ?? {};
-  // 剩余维度必须占用拆分通道，因此没有「不拆分」选项；只有一个候选时不显示选择器。
   const splitOptions = splittable ? splitCandidates(splittable.type, { dimensions, measures }) : [];
   const canSplitSeries = splitOptions.length > 1;
-  // 拆分系列后系列由维度取值决定，不提供逐指标的样式设置。
   const canStyleSeries = splittable !== null && !groupBy;
-  // 系列所在坐标轴以编译结果为准（未声明副轴时按量纲分侧）；预览落后于草稿时只读声明。
+  // 未显式声明副轴时按编译图例推断坐标轴，预览过期则回退读声明。
   const previewChart = "chart" in replay.presentation ? replay.presentation.chart : null;
   const legendOf = (member: string) =>
     previewChart?.model.legend.find((item) => item.name === titleOf(member));
@@ -472,7 +467,7 @@ export function ChartOptionsPanel({ draft, replay, onChange, catalog }: PanelPro
   const updateStyle = (next: AnalysisEditState["view_preferences"]) =>
     onChange(setViewPreferences(draft, next));
 
-  /** 副轴为空时不写 secondary_series，分侧回到按量纲的默认规则。 */
+  // 副轴为空时省略 secondary_series，交回默认量纲分侧规则。
   function setScales(nextY: string[], nextY2: string[]) {
     if (chart.type !== "line" && chart.type !== "bar") return;
     if (!nextY.length) return;
@@ -503,7 +498,7 @@ export function ChartOptionsPanel({ draft, replay, onChange, catalog }: PanelPro
     setScales(next, secondarySeries);
   }
 
-  /** 按当前实际分侧重写两侧：未声明副轴时右侧成员来自量纲默认分侧，移轴后一并写成显式声明。 */
+  // 按当前实际分侧重写两侧，防止原由量纲默认分到右轴的成员在移轴时丢失。
   function moveAxis(member: string, axis: 0 | 1) {
     const side = (target: 0 | 1) =>
       plotted.filter((item) => item !== member && axisOf(item) === target);
@@ -545,7 +540,6 @@ export function ChartOptionsPanel({ draft, replay, onChange, catalog }: PanelPro
             {group.caption ? <Hint className="px-2 pt-1.5">{group.caption}</Hint> : null}
             {group.members.map((member) => {
               const checked = y.includes(member) || secondarySeries.includes(member);
-              // 默认颜色取自编译结果的图例，面板不另行计算。
               const intent = series[member] ?? {};
               const color = intent.color ?? legendOf(member)?.color;
               const styleable = canStyleSeries && checked;

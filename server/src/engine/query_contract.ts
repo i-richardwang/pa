@@ -1,4 +1,3 @@
-/** 物理查询不变量。语义可行性在编译前判定，此层验证授权模型与执行计划保持一致。 */
 import type {
   CubeFilter,
   CubeFilterCondition,
@@ -40,7 +39,7 @@ function singleValueEqualsMembers(filters: CubeFilter[] | undefined): string[] {
       return;
     }
     if ("and" in filter) for (const child of filter.and) visit(child);
-    // OR 中任一分支的单值条件不代表整个查询已把该维度固定为单值。
+    // 不展开 OR 分支：任一分支的单值条件不能将维度固定为单值。
   };
   for (const filter of filters ?? []) visit(filter);
   return members;
@@ -58,7 +57,6 @@ function isTimeAxis(dimension: ReturnType<typeof findDimension>): boolean {
   );
 }
 
-/** 语义可行性已放行的物理查询必须仍满足模型不变量；破裂表示规划或目录投影错误。 */
 export function assertPhysicalQueryInvariants(query: CubeQuery, views: CubeView[]): void {
   const filters = filterMembers(query.filters);
   const dimensions = [...(query.dimensions ?? []), ...filters];

@@ -8,10 +8,7 @@ export type AnalysisLoaderPort = {
   fail(message: string): void;
 };
 
-/**
- * 结果卡的数据加载：工具输入可能在握手完成前到达；重复的 input/result 通知只触发一次加载；
- * view_id 变化后，旧请求的结果不能覆盖当前卡片。
- */
+// MCP 宿主可能在 connect 握手完成前派发 toolinput，须先暂存 view_id 待握手后加载
 export function createAnalysisLoader(port: AnalysisLoaderPort) {
   let connected = false;
   const requests = createRequestCoordinator();

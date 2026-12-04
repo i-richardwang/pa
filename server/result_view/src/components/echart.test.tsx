@@ -35,10 +35,7 @@ const state = (over: Partial<RenderState> = {}): RenderState => ({
 const seriesOf = (chart: ViewChart, over: Partial<RenderState> = {}) =>
   renderOption(chart, state(over)).series as Record<string, unknown>[];
 
-/**
- * document 存根必须在 import 之后设置：zrender 加载时会检测运行环境，发现不完整的 document 会进入
- * 浏览器分支并访问 `documentElement.style` 而报错。渲染时则需要它，因为 isDarkTheme 要读取主题。
- */
+// 须在 import 之后注入 document 存根：zrender 加载时若检测到不完整的 document 会走浏览器分支并访问 documentElement.style 报错
 Object.assign(globalThis, {
   document: { documentElement: { dataset: {} } },
   window: { matchMedia: () => ({ matches: false }) },
@@ -387,7 +384,6 @@ test("数值轴刻度数随绘图区尺寸变化，不固定为编译时的值",
   expect(wide, "横向条形图的数值轴应随容器宽度变长").toBeGreaterThan(narrow);
 });
 
-/** 模拟卸载时实例已 dispose 的情况：此时调用 `getZr()` 会抛错。 */
 function disposableSource() {
   const events: string[] = [];
   const zr = {
@@ -419,7 +415,6 @@ test("读数订阅的清理只使用订阅时拿到的引用，实例 dispose �
     () => {},
   );
   expect(pie.events).toEqual(["on:mouseover", "on:mouseout", "zr.on:globalout"]);
-  // 实例先 dispose（创建实例的 effect 声明在前，卸载时先执行清理）
   pie.dispose();
   release?.();
   expect(pie.events.slice(3)).toEqual([
@@ -429,7 +424,6 @@ test("读数订阅的清理只使用订阅时拿到的引用，实例 dispose �
     "zr.off:globalout",
   ]);
 
-  // 轴指针图订阅的是另一个事件，退订时同样不再调用 getZr
   const axis = disposableSource();
   const releaseAxis = subscribeReadout(axis.source, CHART!, () => {});
   expect(axis.events).toEqual(["on:updateAxisPointer", "zr.on:globalout"]);

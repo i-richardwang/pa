@@ -1,4 +1,3 @@
-/** option 只断言结构性事实，视觉细节不逐键断言。 */
 import { describe, expect, test } from "bun:test";
 import {
   buildViewChart,
@@ -36,7 +35,6 @@ function totalsOf(block: ReturnType<typeof compilePresentationBlock>) {
   return block.totals;
 }
 
-/** 真系列：折线的垫层追加在它们之后，形态断言只看前几条 */
 function realSeries<T>(chart: ViewChart): T[] {
   return (chart.option.series as T[]).slice(0, chart.model.legend.length);
 }
@@ -113,7 +111,6 @@ describe("趋势折线", () => {
     expect(series[0].name).toBe("在职人数");
     expect(series[0].data).toEqual([100, 120, 140]);
     const grid = chart.option.grid as { containLabel: boolean };
-    // verticalAlignMaxLabel：最高一格翻面，不出框
     const yLabel = (chart.option.yAxis as { axisLabel: Record<string, unknown> }[])[0].axisLabel;
     expect(yLabel).toEqual({
       color: "#aaaaaa",
@@ -151,14 +148,12 @@ describe("趋势折线", () => {
       borderWidth: 1.5,
     });
     expect(series[0].lineStyle).toEqual({ width: 1.5, color: "#3b6fdb" });
-    // 渐变由渲染端拼，编译期只落纯色
     expect(series[0].areaStyle).toEqual({ color: "#3b6fdb" });
     expect(series[0].emphasis.itemStyle).toEqual({
       color: "#3b6fdb",
       borderColor: "#ffffff",
       borderWidth: 1,
     });
-    // 焦点保持本色：不重申一遍，echarts 会自动提亮成第四种颜色
     expect(series[0].emphasis.lineStyle.color).toBe(series[0].lineStyle.color);
   });
 
@@ -276,7 +271,6 @@ describe("趋势折线", () => {
   });
 
   test("图例读数取每条系列都有值的那一桶：当月未完时不落在缺数的末行", () => {
-    // 当月存量已有数、流量还空着——最后一行凑不齐一个时间断面
     const ragged = buildViewChart(
       view(
         ["year", "month", "active_employee_count", "new_hire_count"],
@@ -557,12 +551,10 @@ describe("分类条形", () => {
     expect(pa(chart).categories).toEqual(["Band C", "Band B"]);
     expect(pa(chart).legend).toHaveLength(1);
     expect(pa(chart).legend[0].values).toEqual([60, 40]);
-    // 占比仍随 model.share 交付：排行版式把它摆成第四列，读数卡也读同一份
     expect(pa(chart).share).toEqual({ title: "占比", values: [0.6, 0.4] });
     expect(pa(chart).axes.x).toEqual(["number"]);
   });
 
-  /** 多系列横排条形仍走画布版式：一行摆得下多条不同系列的柱，排行那四列摆不下 */
   const grouped = buildViewChart(
     view(
       ["job_level_band", "active_employee_count", "new_hire_count"],
@@ -578,17 +570,14 @@ describe("分类条形", () => {
     const chart = grouped;
     if (!chart) throw new Error("应产出条形配置");
     expect(chart.layout, "多系列不该走排行版式").toBeUndefined();
-    // 柱语言：同类目多柱紧贴、类目带留 40% 白（柱占 60%）
     const bars = chart.option.series as { barGap: number; barCategoryGap: string }[];
     expect(bars[0].barGap).toBe(0);
     expect(bars[0].barCategoryGap).toBe("40%");
-    // 中文长标签进框就压在条上，只能留在框外；栏宽仍归服务端算定，框才画得出来
     expect((chart.option.grid as { containLabel: boolean }).containLabel).toBe(false);
     const gutter = chart.plot_gutter?.left ?? 0;
     expect(gutter, "分类轴标签宽度未计算，边框会盖住标签").toBeGreaterThan(0);
     const yLabel = (chart.option.yAxis as { axisLabel: Record<string, unknown> }).axisLabel;
     expect(yLabel.inside).toBeUndefined();
-    // 放不下就截断——不截断的话栏宽是估的、框缘却是定的，两者迟早对不上
     expect(yLabel.overflow).toBe("truncate");
     expect(yLabel.width).toBe(gutter - 8);
 
@@ -890,7 +879,6 @@ describe("服务端物理呈现声明", () => {
     });
     if (!chart) throw new Error("应产出折线配置");
     const line = realSeries<{ data: unknown[] }>(chart)[0];
-    // 本色只以字面值出现一次，换色没有「第二遍改不到」的残段——焦点换色靠的就是这一点
     expect(JSON.stringify(line)).not.toContain(SERIES_COLORS[0]);
     expect(JSON.stringify(line)).toContain("#123abc");
     expect(pa(chart).legend[0].color).toBe("#123abc");
@@ -946,7 +934,6 @@ describe("服务端物理呈现声明", () => {
         borderColor?: string;
       };
     }[];
-    // 值标签：浅灰底片上的 14px 系列色数字——颜色覆盖后标签跟着换色（同源 model.legend）
     expect(series[0]).toMatchObject({
       type: "bar",
       itemStyle: { color: "#123abc" },
@@ -958,9 +945,7 @@ describe("服务端物理呈现声明", () => {
         borderColor: "#ffffff",
       },
     });
-    // 视觉覆盖必须同步到 HTML 图例的标记色
     expect(pa(chart).legend?.[0]?.color).toBe("#123abc");
-    // 末点标记随最终形态重出：改成柱的不再带点，留作线的带点且末桶坐标不变
     expect(series[0]).not.toHaveProperty("markPoint");
     expect(series[1]).toHaveProperty("markPoint");
     expect(series[1].yAxisIndex).toBe(1);
@@ -981,7 +966,6 @@ describe("服务端物理呈现声明", () => {
     const plain = build();
     expect(plain.pointer).toBe("line");
     expect(plain.series[0].areaStyle).toBeDefined();
-    // 系列改成柱，图里就有了柱，指针改画整条列高亮带
     const withBar = build({ new_hire_count: { type: "bar" } });
     expect(withBar.pointer).toBe("shadow");
     expect(withBar.series[0].areaStyle).toBeUndefined();
@@ -1038,7 +1022,6 @@ describe("服务端物理呈现声明", () => {
     if (!flat) throw new Error("应产出条形配置");
     const flatSeries = flat.option.series as { label?: { position?: string } }[];
     expect(flatSeries.every((s) => s.label?.position === "right")).toBe(true);
-    // 右栏按最宽标签「1,234」算
     const right = flat.plot_inset?.right ?? 0;
     expect(right).toBeGreaterThan(30);
     expect(flat.plot_gutter?.left).toBeGreaterThan(0);
@@ -1170,7 +1153,6 @@ describe("服务端物理呈现声明", () => {
   });
 });
 
-/** 对照叠加折线：期间系列一路走到 option 与下钻点位。 */
 describe("对照叠加折线的交付形态", () => {
   const months = [1, 2, 3, 4, 5, 6, 7, 8];
   const comparisonView: ViewBlock = {
@@ -1219,11 +1201,9 @@ describe("对照叠加折线的交付形态", () => {
       "2026-07",
       "2026-08",
     ]);
-    // 同位对照：主期 8 月 = 8/50，对照期同位 = 8/100。
     const lastValue = (series: (typeof option.series)[number]) => series.data.at(-1);
     expect(lastValue(option.series[0])).toBeCloseTo(0.16, 10);
     expect(lastValue(option.series[1])).toBeCloseTo(0.08, 10);
-    // 身份链：对照系列末点回指结果中的 2025-08 行（前 8 行是 2025）。
     const points = pa(chart).records?.points;
     expect(points?.[0]?.[7]?.row).toBe(15);
     expect(points?.[1]?.[7]?.row).toBe(7);
@@ -1353,7 +1333,6 @@ describe("小数位随系列进呈现模型", () => {
   });
 });
 
-/** 凡画得出图例的图，落选一律换同一失焦色——按形态清单逐一点名。 */
 test("每种形态一律照同一道取色式置灰：折线、双轴、分类柱、堆叠、对照叠加、饼图", () => {
   const comparisonView = {
     ...view(

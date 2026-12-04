@@ -1,6 +1,3 @@
-/** 焦点在可编辑元素上时，全局快捷键不响应。 */
-
-/** DOM Element 满足此结构，测试可用普通对象代替。 */
 export type KeyTarget = {
   closest(selector: string): KeyTarget | null;
   isContentEditable?: boolean;
@@ -25,7 +22,7 @@ export function isEditableTarget(target: AnyTarget): boolean {
 
 const POPUP_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
-/** 右栏容器自身也带浮层角色；事件目标在右栏容器上时，Esc 仍由右栏处理。 */
+// 移动端右栏本身带 dialog 角色，closest 命中 asideRoot 时仍应由右栏响应 Esc。
 export function escapeClaimsAside(
   event: { key: string; target: AnyTarget },
   asideRoot: KeyTarget | null,

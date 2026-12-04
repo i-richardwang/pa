@@ -46,9 +46,7 @@ export function ConsentPage({
     try {
       const result = await authClient.oauth2.consent({ accept });
       if (!result.error && result.data?.redirect) return;
-    } catch {
-      // 网络错误和过期的授权请求都应允许用户重新尝试。
-    }
+    } catch {}
     setError("提交失败，请重试或从客户端重新连接。");
     setPending(false);
   }

@@ -43,7 +43,6 @@ export function createUsageStats(db: SqliteDatabase): UsageStatistics {
     return { days, cells, callers };
   }
 
-  /** 只统计新建 Analysis/View 的执行，重放既有视图不计入。 */
   async function titles(days: number, limit: number, offset: number): Promise<UsageTitlesPayload> {
     const where = `at >= ? AND tool IN ('run_analysis', 'rerun_analysis') AND outcome = 'ok' AND title IS NOT NULL`;
     const rows = db
@@ -67,7 +66,6 @@ export function createUsageStats(db: SqliteDatabase): UsageStatistics {
     };
   }
 
-  /** 统计范围同 titles；caller 须取自 Principal，不能来自调用方入参。 */
   async function mine(
     caller: string,
     days: number,

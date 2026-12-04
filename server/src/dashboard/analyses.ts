@@ -1,4 +1,3 @@
-/** 控制台分析资源：创建 Analysis 会执行 Run；创建 View 只编译和持久化，不执行查询。 */
 import type { Hono } from "hono";
 import type { DashboardDependencies, DashboardEnv } from "./types.js";
 import {

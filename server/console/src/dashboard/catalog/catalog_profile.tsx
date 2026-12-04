@@ -31,7 +31,6 @@ function formatLabel(format: string | undefined): string | null {
 
 export type DimensionGroupRow = { group: string; titles: string[] };
 
-// 目录里找不到的维度 id 直接跳过，不显示 id；组序和组内顺序沿用目录顺序。
 function dimensionGroups(catalog: CatalogPayload | null, ids: string[]): DimensionGroupRow[] {
   const wanted = new Set(ids);
   const rows: DimensionGroupRow[] = [];
@@ -78,7 +77,7 @@ export function useCatalogProfile(catalog: CatalogPayload | null, terms: PublicB
   const [detail, setDetail] = useState<Detail | null>(null);
   const [valuesTarget, setValuesTarget] = useState<ValuesTarget | null>(null);
 
-  // 先关闭右栏再打开弹窗，避免两者同时持有焦点。
+  // 先关闭右栏再打开弹窗，避免两者争抢焦点。
   const openValues = useCallback((target: ValuesTarget) => {
     setDetail(null);
     setValuesTarget(target);

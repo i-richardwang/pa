@@ -1,7 +1,3 @@
-/**
- * 查询记录只含当前用户自己的分析（服务端按 caller 过滤），只记录问题和结果行数。
- * 带 view_id 的记录可以重放，也可以保存为报告。
- */
 import { useState } from "react";
 import { HistoryIcon, SaveIcon } from "lucide-react";
 import { DASHBOARD_PAGE_SIZE } from "@contracts/pagination_contract";
@@ -35,7 +31,6 @@ export function QueryHistoryTab({
 }) {
   const [saveTarget, setSaveTarget] = useState<SaveReportTarget | null>(null);
 
-  // 服务端分页：日志条数不设上限，前端不加载全部。
   const analysesQuery = useMyAnalyses(days, DASHBOARD_PAGE_SIZE, offset);
   const data = analysesQuery.data ?? null;
   const loading = analysesQuery.isFetching;

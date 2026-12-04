@@ -400,8 +400,10 @@ const renderDensity = (scene: ViewScene) =>
 const classOf = (html: string, pattern: RegExp) => html.match(pattern)?.[1] ?? "";
 
 test("瓦片场景的密度只改内边距，字号、线色和底色与整页场景相同", () => {
-  expect(nonSpacing("px-2 py-1.5 text-sm border-pa-line-subtle"), "spacing filter is stale") //
-    .toEqual(["border-pa-line-subtle", "text-sm"]);
+  expect(
+    nonSpacing("px-2 py-1.5 text-sm border-pa-line-subtle"),
+    "spacing filter is stale",
+  ).toEqual(["border-pa-line-subtle", "text-sm"]);
   expect(
     nonSpacing("px-2 py-1.5 border-pa-line-subtle/80"),
     "spacing filter would pass a re-tinted row line",
@@ -431,8 +433,7 @@ test("吸顶的表头和总计行使用不透明底色", () => {
     expect(
       classOf(html, /<th class="([^"]*)"/),
       `${scene} 场景的表头需要不透明背景，否则滚动时会透出明细`,
-    ) //
-      .toContain("bg-pa-bg");
+    ).toContain("bg-pa-bg");
     expect(html).toContain('aria-label="总体" class="sticky z-10 bg-pa-bg"');
     expect(classOf(html, /aria-label="总体"[\s\S]*?<td class="([^"]*)"/)).toContain("bg-pa-bg");
   }

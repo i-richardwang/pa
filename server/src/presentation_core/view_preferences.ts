@@ -1,4 +1,3 @@
-/** Web 报表编辑器里的视觉偏好，只影响同一份聚合结果的画法；不进入 Agent MCP schema。 */
 import { z } from "zod";
 import { ViewIntentError, type SemanticViewIntent } from "../semantic_core/semantic_analysis.js";
 
@@ -19,11 +18,9 @@ export const SERIES_PREFERENCES_INPUT = z.strictObject({
 
 export type SeriesPreferences = z.infer<typeof SERIES_PREFERENCES_INPUT>;
 
-/** 双向色阶名（下限→中点→上限三段颜色）；各段颜色定义在 `table_shading.ts`。 */
 export const SHADING_PALETTE_NAMES = ["traffic_lights", "red_blue", "viridis", "magma"] as const;
 export type ShadingPaletteName = (typeof SHADING_PALETTE_NAMES)[number];
 
-/** 表格热力着色：色阶和是否显示数值，不承载业务阈值或指标口径。 */
 export const TABLE_SHADING_PREFERENCES_INPUT = z.strictObject({
   palette: z.union([
     z
@@ -71,7 +68,7 @@ export type ViewPreferences = z.infer<typeof VIEW_PREFERENCES_INPUT>;
 
 export const EMPTY_VIEW_PREFERENCES: ViewPreferences = Object.freeze({});
 
-/** 去掉空覆盖并稳定成员顺序，保证同一组偏好只有一种持久化表示。 */
+// 移除空配置并按 key 排序，确保相同偏好只有一个规范序列化结果。
 export function parseViewPreferences(value: unknown): ViewPreferences {
   const parsed = VIEW_PREFERENCES_INPUT.safeParse(value);
   if (!parsed.success) {
@@ -93,7 +90,6 @@ export function parseViewPreferences(value: unknown): ViewPreferences {
   };
 }
 
-/** 按图型校验偏好；成员是否属于结果由语义编译器在绑定时校验。 */
 export function validateViewPreferences(
   intent: SemanticViewIntent,
   value: unknown,

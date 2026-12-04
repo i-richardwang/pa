@@ -8,7 +8,6 @@ const BROWSER_SAFE_ROOTS = [
   ["result_view", new URL("../result_view/src/", import.meta.url)],
 ] as const;
 
-/** 设计令牌定义在 presentation_core/tokens.css，两个宿主样式表都必须导入它。 */
 const RENDER_STACK = new URL("../result_view/src/", import.meta.url);
 const HOST_STYLESHEETS = ["../widget/src/styles.css", "../console/src/styles.css"];
 const TOKENS_CSS = new URL("./presentation_core/tokens.css", import.meta.url);
@@ -43,7 +42,6 @@ test("every pa-* token the render stack uses is defined by both host stylesheets
   );
   const source = sources.join("\n");
 
-  // 工具类 bg-pa-surface 需要 @theme inline 里有 --color-pa-surface（透明度修饰符如 /50 不算颜色名的一部分）
   const utilities = new Set(
     [
       ...source.matchAll(
@@ -51,7 +49,6 @@ test("every pa-* token the render stack uses is defined by both host stylesheets
       ),
     ].map((match) => match[1]),
   );
-  // 内联 style 用到的每个 CSS 变量都必须有定义。
   const VAR_PATTERN = /var\(\s*(--pa-[a-z][a-z-]*)/g;
   expect([...'style="color:var(--pa-fg)"'.matchAll(VAR_PATTERN)].map((match) => match[1])).toEqual([
     "--pa-fg",
@@ -72,7 +69,6 @@ test("every pa-* token the render stack uses is defined by both host stylesheets
     expect(tokens.includes(`${variable}:`), `tokens.css lacks ${variable}`).toBe(true);
   }
 
-  // tokens.css 只有被宿主样式表导入才生效，两个宿主都必须显式 @import
   for (const stylesheet of HOST_STYLESHEETS) {
     const css = await readFile(new URL(stylesheet, import.meta.url), "utf8");
     expect(
@@ -82,7 +78,6 @@ test("every pa-* token the render stack uses is defined by both host stylesheets
   }
 });
 
-/** 会产生 Tailwind 类名的源码目录，必须在两个宿主样式表里用 `@source` 登记，否则其中的新类不会被生成。 */
 const CLASS_BEARING_SOURCES = ["../../result_view/src", "../../src/presentation_core"];
 
 test("every source directory that emits class names is registered with both host stylesheets", async () => {
@@ -102,10 +97,6 @@ test("every source directory that emits class names is registered with both host
   }
 });
 
-/**
- * 浏览器工作区的模块别名：tsconfig 和 vite 必须声明同一组别名，每个别名至少被 import 一次；
- * 除工作区自身的根别名外，别名只能指向 contracts、semantic_core 或 presentation_core。
- */
 const BROWSER_WORKSPACES = ["console", "widget"] as const;
 const WORKSPACE_ROOT_ALIASES = new Set(["@", "@widget"]);
 
@@ -118,7 +109,6 @@ const importers = (alias: string, sources: string[]): number =>
   ).length;
 
 test("every browser alias is declared twice and imported at least once", async () => {
-  // 先验证匹配规则本身：能提取别名、不误认普通键，并同时识别 from 和动态 import 两种写法
   expect(
     aliasNames(`"@shape": ["../src/presentation_core/view_shape.ts"]`, /"(@[^"]*)"\s*:\s*\[/g),
   ).toEqual(["@shape"]);

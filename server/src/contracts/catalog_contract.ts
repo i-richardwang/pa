@@ -1,7 +1,3 @@
-/**
- * 业务目录的对外投影：只含语义 id 和可公开给已授权用户的模型字段（含 ai_context 与查询说明），
- * 不含成员的物理绑定。
- */
 import { z } from "zod";
 import { YEAR_MONTH_REGEX } from "../semantic_core/year_month.js";
 import { ACCESS_SCOPE_DEFINITION_SCHEMA, type AccessScopeDefinition } from "./access_scope.js";
@@ -15,7 +11,6 @@ import type { MeasureQueryCapabilities } from "../semantic_core/query_feasibilit
 
 export type CatalogDimensionKind = "categorical" | "overlapping";
 
-/** 率指标的分子与分母标题；该端是公开目录成员时附带其语义 id，否则只有标题。 */
 export type PublicCatalogFormula = {
   numerator: string;
   denominator: string;
@@ -24,37 +19,28 @@ export type PublicCatalogFormula = {
 };
 
 type PublicCatalogMemberBase = {
-  /** 跨视图稳定的语义 id；报告、查询意图与维度候选值查询都用它引用成员。 */
   id: string;
   title: string;
   description: string;
   format?: string;
-  /** 模型的 meta.ai_context，公开给用户核对 Agent 的查询方式。 */
   ai_context?: string;
-  /** 受限成员按数据权限决定是否可见。 */
   sensitivity?: "restricted";
 };
 
 export type PublicCatalogMeasure = PublicCatalogMemberBase & {
   kind: "measure";
-  /** 指标结果可查看构成记录；具体目标由服务端按指标关系解析。 */
   records_available?: true;
-  /** 该指标的相对期间以此月份为终点。 */
   data_as_of?: string;
   query_capabilities: MeasureQueryCapabilities;
-  /** 该正式指标允许在报告中承载的受控临时计算。 */
   report_calculations?: ReportCalculationKind[];
   formula?: PublicCatalogFormula;
-  /** 结构占比指标与其分子指标的关系。 */
   relation?: { kind: "structure_share"; numerator_id: string };
-  /** value_basis 表示值对应的时间，constraints 表示用户可选的时间。 */
   time: MetricTime;
 };
 
 export type PublicCatalogDimension = PublicCatalogMemberBase & {
   kind: "dimension";
   dimension_kind?: CatalogDimensionKind;
-  /** 维度所属的业务属性组，每个公开维度都有；不影响查询来源的选择。 */
   dimension_group: { id: string; title: string };
   entity_label?: string;
 };
@@ -73,18 +59,13 @@ export function isSearchableCatalogDimension(
 export type PublicMetricDomain = {
   id: MetricDomainId;
   title: string;
-  /** 取自模型 description，说明 Agent 应怎样查询该主题。 */
   query_contract?: string;
-  /** 该主题数据时间的业务标签；不暴露内部时间源 key。 */
   time_context_title?: string;
   synonyms: string[];
-  /** 归属本域的指标；指标本身不带域 id。 */
   measure_ids: string[];
-  /** 域内全部指标都能拆分的维度，由服务端按物理可用性计算。 */
   dimension_ids: string[];
 };
 
-/** GET /dashboard/api/catalog */
 export type PublicCatalogDocument = {
   access_scope: AccessScopeDefinition;
   observation_scopes: string[];
@@ -100,7 +81,6 @@ export type PublicCatalogDocument = {
   dimensions: PublicCatalogDimension[];
 };
 
-/** GET /dashboard/api/catalog/values?member&contains */
 export type CatalogDimensionValues = {
   dimension: string;
   title: string;

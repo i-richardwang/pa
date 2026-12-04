@@ -27,7 +27,6 @@ import type { UsageService } from "./usage_service.js";
 
 type BoardReportService = Pick<ReportService, "get" | "ensureOwned" | "summary" | "runShared">;
 
-/** 看板的属主校验、成员关系、报告引用、版本写入和载荷组装都只在这里处理。 */
 export function createBoardService(deps: {
   boards: BoardRepository;
   reports: BoardReportService;
@@ -104,7 +103,6 @@ export function createBoardService(deps: {
     );
   }
 
-  /** 已归档的看板在读写时按不存在处理，只有 restore 能访问。 */
   async function live(id: string): Promise<BoardRecord> {
     assertId(id);
     const board = await deps.boards.get(id);

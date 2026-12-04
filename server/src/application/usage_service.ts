@@ -11,7 +11,6 @@ type UsageSpan<Result> = {
   summarize?: (result: Result) => UsageSummary;
 };
 
-/** 工具调用日志的写入与控制台统计读取；transport 层不直接访问日志存储。 */
 export function createUsageService(deps: {
   log: UsageLog;
   statistics: UsageStatistics;
@@ -62,7 +61,7 @@ export function createUsageService(deps: {
         try {
           summary = span.summarize?.(result) ?? {};
         } catch {
-          // 摘要计算失败时仍记录成功日志。
+          // 摘要提取失败不影响主流程与成功日志。
         }
         await log({
           ...base,

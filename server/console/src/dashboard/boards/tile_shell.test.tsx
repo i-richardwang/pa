@@ -20,7 +20,6 @@ test("瓦片标题字号大于正文，使用中等字重", () => {
   expect(head).not.toContain("font-semibold");
 });
 
-/** Tailwind 间距刻度：1 = 4px。 */
 const px = (cls: string, prefix: string) =>
   Number(new RegExp(`\\b${prefix}-(\\d+)\\b`).exec(cls)?.[1] ?? Number.NaN) * 4;
 

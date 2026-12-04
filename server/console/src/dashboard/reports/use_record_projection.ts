@@ -10,10 +10,6 @@ import {
   recordProjectionTimeCoordinate,
 } from "./record_projection_request";
 
-/**
- * 已保存报告的来源，决定明细请求发往哪个端点（服务端按访问路径授权：自有报告或看板成员）。
- * 没有明细端点的页面（空白草稿、分析回放）传 `none`。
- */
 export type RecordProjectionSource =
   | { kind: "report"; reportId: string }
   | { kind: "board"; boardId: string; reportId: string; timeOverride?: TimeIntent | null }
@@ -21,7 +17,6 @@ export type RecordProjectionSource =
 
 type RecordProjectionInput = {
   source: RecordProjectionSource;
-  /** revision、bindings 与 payload 必须来自同一次重放响应。 */
   replay: ReplayPayload | null;
   disabled: boolean;
   onRequest: (request: RecordProjectionDialogRequest) => void;
@@ -33,7 +28,7 @@ export function useRecordProjection({
   disabled,
   onRequest,
 }: RecordProjectionInput): ViewRendererProps["records"] {
-  // 先展开成原始值再作为 useMemo 依赖：调用方通常在渲染时新建 source 对象。
+  // 拆成原始值作为 useMemo 依赖，避免调用方每次渲染新建 source 对象导致失效。
   const reportId = source.kind === "none" ? null : source.reportId;
   const boardId = source.kind === "board" ? source.boardId : null;
   const timeOverride = source.kind === "board" ? (source.timeOverride ?? null) : null;

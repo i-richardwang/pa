@@ -9,7 +9,7 @@ import {
 } from "./metric_planner.js";
 import { applyValueOrder } from "./value_order.js";
 
-/** Cube REST /v1/load 的默认行上限即 50000，导出档位顶格使用 */
+// 对齐 Cube /v1/load 默认行上限 50000。
 export const EXPORT_MAX_ROWS = 50000;
 
 export const EXPORT_PLAN_SCHEMA = z.union([
@@ -25,13 +25,6 @@ export type MaterializedExport = {
   complete: boolean;
 };
 
-/**
- * 执行导出计划并装配 CSV。与分析执行服务复用同一指标计划、结果计算与序数维度排序——
- * 三处出口（文本/预览/CSV）同数同序。列头与预览卡片共用规范化成员名。
- *
- * 触顶导出上限即置 complete=false：引擎上限无法多取探测，完整性不可确认，
- * 由应用服务拒绝交付。
- */
 export async function runExport(
   cube: CubeGateway,
   plan: MetricQueryPlan,
@@ -69,7 +62,7 @@ export async function runExport(
   };
 }
 
-/** RFC 4180 CSV；UTF-8 BOM 供 Excel 直开中文 */
+// 附加 UTF-8 BOM 避免 Excel 打开中文乱码。
 export function toCsv(columns: string[], rows: (string | number | null)[][]): string {
   const escapeCsv = (v: string | number | null): string => {
     const s = String(v ?? "");

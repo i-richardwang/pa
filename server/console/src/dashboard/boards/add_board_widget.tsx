@@ -51,7 +51,7 @@ export function AddBoardWidget({
       open={open}
       value={query}
     >
-      {/* combobox 角色不从内容计算可访问名称，需要显式 aria-label。 */}
+      {/* combobox 角色不从子节点计算可访问名称，需显式设置 aria-label。 */}
       <AutocompleteTrigger
         aria-label="添加瓦片"
         className="pa-focus flex h-16 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-pa-wash font-normal text-base text-pa-muted hover:bg-pa-surface hover:text-pa-fg"
@@ -67,7 +67,7 @@ export function AddBoardWidget({
       >
         <AutocompleteSearch aria-label="搜索报告" placeholder="搜索…" />
         <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-          {/* Empty 根节点需一直渲染，读屏器靠它播报结果数量的变化。 */}
+          {/* 必须保持挂载，Base UI 依赖它作为读屏 live region 播报筛选结果数。 */}
           <AutocompleteEmpty className="not-empty:px-2.5 not-empty:py-6 text-center text-sm text-pa-faint">
             {error ?? (reports === null ? <LoadingMark size="small" /> : "没有匹配的报告")}
           </AutocompleteEmpty>
@@ -90,7 +90,7 @@ export function AddBoardWidget({
             }}
           </AutocompleteList>
         </div>
-        {/* 这两个操作放在列表外，方向键只在报告候选之间移动。 */}
+        {/* 置于列表外，使方向键仅在报告候选项间移动。 */}
         <div className="flex shrink-0 flex-col gap-0.5 border-t border-pa-line p-1.5">
           <button
             className={FOOTER_ACTION_CLASS}

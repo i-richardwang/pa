@@ -14,7 +14,6 @@ const STORED_USER_SCHEMA = z.object({
   access_scope: z.string().nullish(),
 });
 
-/** MCP 凭证绑定账号；封禁、角色和数据范围按本次请求的账号状态生效。 */
 export async function resolveBetterAuthPrincipal(
   users: BetterAuthUserLookup,
   userId: string,

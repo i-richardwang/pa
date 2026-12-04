@@ -1,4 +1,3 @@
-/** CatalogService 集成测试（桩实现）：目录按授权读取 /meta，维度取值查询用同一 context 调 /load 并遵守数量上限。 */
 import { describe, expect, test } from "bun:test";
 import { DIMENSION_VALUES_CAP, DIMENSION_VALUES_SCAN_LIMIT } from "../engine/dimension_values.js";
 import type { Principal } from "../contracts/principal.js";
@@ -81,7 +80,6 @@ const createService = (
     Partial<Pick<CatalogServiceDependencies, "businessTerms" | "logger">>,
 ) => createCatalogService({ businessTerms: noBusinessTerms, logger: recordingLogger(), ...deps });
 
-// 维度取值查询以语义 id 为参数，服务端再解析成物理成员；这里从编译器目录取稳定 id。
 const catalogDimensions = toCompilerCatalog(buildCatalogDocument(views)).dimensions;
 const dimId = (title: string) => {
   const found = catalogDimensions.find((dimension) => dimension.title === title);

@@ -1,7 +1,3 @@
-/**
- * Demo 能力地图的参考 JSON 必须与 Demo 分类、正式指标依赖图和 Cube 模型组装出的结果一致。
- * 同时测试组装器在维度身份、指标域归属和事实表来源不合规时报错。
- */
 import { expect, test } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";

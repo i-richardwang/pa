@@ -35,7 +35,6 @@ export type BoardTile =
     }
   | { kind: "text"; tile_id: string; md: string; place: Place };
 
-/** 写入只含持久字段；报告名称与呈现类型由服务端读取时补齐。 */
 export type BoardMutationTile =
   | { kind: "report"; tile_id: string; report_id: string; place: Place }
   | { kind: "text"; tile_id: string; md: string; place: Place };

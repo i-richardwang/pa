@@ -72,7 +72,6 @@ function comparisonSummary(time: BusinessTime): string {
   return "自定义对比";
 }
 
-/** 指定月份的单月与自定义范围是固定时间，其余窗口随数据更新。 */
 function fixedWindow(time: BusinessTime): boolean {
   return (
     time.window.kind === "range" ||
@@ -463,7 +462,7 @@ function grainChoiceIssues(
   return issues;
 }
 
-/** 禁用的按钮不派发指针事件，Tooltip 挂在外层元素上。 */
+// 禁用按钮不触发指针事件，Tooltip 需挂在外层包装元素上。
 function GrainSegments({
   time,
   latest,
@@ -483,7 +482,7 @@ function GrainSegments({
       aria-label="序列粒度"
       columns={2}
       onValueChange={(value) => {
-        // 单选组再次点击已选项会返回空值；粒度不能取消，忽略这次操作。
+        // Base UI ToggleGroup 再次点击已选项会返回空数组，粒度不可取消故忽略。
         const choice = value[0] as SeriesGrain | undefined;
         if (choice && choice !== active) onChange(withSeriesGrain(time, choice));
       }}

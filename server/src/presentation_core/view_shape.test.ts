@@ -1,4 +1,3 @@
-/** 表格重排与图表声明彼此独立；任何图表都必须由显式 ChartDecl 触发。 */
 import { describe, expect, test } from "bun:test";
 import type { ColumnFormat, ViewBlock } from "../semantic_core/query_payload.js";
 import { PRESENTATION_TYPE_SCHEMA } from "../semantic_core/presentation_type.js";
@@ -18,7 +17,6 @@ import {
 
 const payload = viewBlock;
 
-/** 可选形态 = 逐个问 formAvailability；产品里没有第二处清单。 */
 const sensibleForms = (view: ViewBlock) =>
   PRESENTATION_TYPE_SCHEMA.options.filter(
     (form) => formAvailability(view, form).state === "available",
@@ -724,7 +722,6 @@ describe("显式呈现能力与形态标签", () => {
       dimensions: 2,
       measures: 1,
     });
-    // 通道装得下六个系列，但超过折线的感知极限，卡在编译那一关
     const manyMeasures = payload(
       ["year", "month", "m1", "m2", "m3", "m4", "m5", "m6"],
       [
@@ -765,7 +762,6 @@ describe("显式呈现能力与形态标签", () => {
         groupBy: "organization_name",
       }),
     ).toBe("line");
-    // 引用不存在的成员仍然 fail-closed
     expect(
       compileChart(view, titleOf, {
         type: "line",
@@ -905,7 +901,6 @@ describe("对照期呈现", () => {
       "较2025年",
     ]);
     expect(compiled.table.columns[2].format).toBe("percentage_point");
-    // 浮点按同尺度比较。
     expect(Number(compiled.table.rows[0][2])).toBeCloseTo(0.03, 10);
     expect(compiled.table.sourceRows?.[0][2]).toBeNull();
     expect(compiled.layout).toEqual({ state: "applied", leafColumns: 3 });
@@ -964,7 +959,6 @@ describe("对照期呈现", () => {
   });
 });
 
-/** 两种载体（桶键数字 / 结果行字符串）各断言一次。 */
 describe("月×年交叉表的时间键归一", () => {
   const crosstab = {
     type: "table" as const,
@@ -993,7 +987,6 @@ describe("月×年交叉表的时间键归一", () => {
       crosstab,
     );
     expect(compiled.table.columns.map((column) => column.label)).toEqual(["month", "2025", "2026"]);
-    // 行头保持结果自身的载体类型，故按字面量比较。
     expect(compiled.table.rows.map(([month, ...values]) => [String(month), ...values])).toEqual([
       ["11", 100, null],
       ["12", 101, null],
@@ -1068,7 +1061,6 @@ describe("整窗读数", () => {
       },
       titleOf,
     );
-    // 副标与下钻坐标同源：label 是读法，from/to 是身份，两者必须指同一段。
     expect(band?.metrics[0].period).toEqual({
       label: "2026年1—8月",
       from: "2026-01",

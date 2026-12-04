@@ -1,10 +1,4 @@
 import type { BusinessTime } from "../semantic_core/time_contract.js";
-/**
- * 结果列的格式化，服务端图表配置、预览卡片和重放页共用。
- * 列格式取载荷 column_formats，未声明时按普通数值或文本处理；percent / percentage_point 的原始值是 0–1 比例。
- * 时间列按成员名 year / month 识别。
- * 小数位默认一位，模型成员可用 meta.decimals 按列声明（载荷 column_decimals）。
- */
 import { memberShortName } from "../semantic_core/member_name.js";
 import type { ColumnFormat } from "../semantic_core/query_payload.js";
 
@@ -20,7 +14,6 @@ export function columnDecimals(column: string, decimals?: Record<string, number>
   return decimals?.[column] ?? DEFAULT_DECIMALS;
 }
 
-/** 率类格式（percent / percentage_point，0–1 比例）：比较时作差得百分点；普通数值比较时算相对变化率。 */
 export function isRateFormat(format: ColumnFormat | undefined): boolean {
   return (format ?? "number") !== "number";
 }
@@ -41,14 +34,11 @@ export function toNumber(value: string | number | null): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-/**
- * 维度取值的显示名。空值、空串和纯空白都显示占位符，不生成名称，以免与真实取值重名。
- * 轴和图例的名称同时用作分组键，都必须经过这里取得。明细表体不经过这里（见 `data_table`）。
- */
 export function isBlankCell(value: string | number | null | undefined): boolean {
   return value === null || value === undefined || String(value).trim() === "";
 }
 
+// 轴与图例的显示名同时作为分组键，空值统一用占位符而非生成文案，避免与真实值重名。
 export function cellLabel(value: string | number | null | undefined): string {
   return isBlankCell(value) ? "—" : String(value);
 }
@@ -69,10 +59,7 @@ export function formatCell(
   return n.toLocaleString("en-US", { maximumFractionDigits: decimals });
 }
 
-/**
- * 带符号的差值，格式与小数位同 formatCell。
- * 只标正负号不着色：模型没有声明指标方向，按涨跌着色会把流失类指标读反。
- */
+// 仅标正负号不区分涨跌语义：模型未声明指标正负方向。
 export function formatSignedDelta(
   value: number | null,
   format: ColumnFormat,
@@ -85,7 +72,6 @@ export function formatSignedDelta(
 
 const compact = new Intl.NumberFormat("zh-CN", { notation: "compact" });
 
-/** 轴刻度：百分比与百分点分别标单位，普通数值用紧凑计数（1.5万）。 */
 export function formatTick(
   value: number,
   format: ColumnFormat,
@@ -96,7 +82,6 @@ export function formatTick(
   return compact.format(value);
 }
 
-/** 读数卡、读数条和数值标签的数值：率带单位并固定小数位，普通数值用千分位。 */
 export function formatSeriesValue(
   value: unknown,
   format: ColumnFormat,
@@ -109,7 +94,6 @@ export function formatSeriesValue(
   return n.toLocaleString("en-US", { maximumFractionDigits: decimals });
 }
 
-/** 排序比较：数值列按数值，其余按 locale 字符串 */
 export function compareCells(a: string | number | null, b: string | number | null): number {
   if (a === null) return b === null ? 0 : 1;
   if (b === null) return -1;
@@ -119,12 +103,10 @@ export function compareCells(a: string | number | null, b: string | number | nul
   return String(a).localeCompare(String(b), "zh-CN");
 }
 
-/** 月份 `YYYY-MM` 的业务写法：`2026年8月`。 */
 export function monthLabel(month: string): string {
   return `${Number(month.slice(0, 4))}年${Number(month.slice(5, 7))}月`;
 }
 
-/** 月份闭区间的业务写法；起止同月时只写一个月。 */
 export function monthRangeLabel(from: string, to: string): string {
   return from === to ? monthLabel(from) : `${monthLabel(from)}—${monthLabel(to)}`;
 }

@@ -273,7 +273,6 @@ test("时间来源锚点从语义包注册表和执行 View 元数据解析", ()
     sales_plan: { view: "plan_execution", measure: "planned_revenue" },
     inventory_count: { view: "inventory_execution", measure: "counted_units" },
   });
-  // 模型中未使用的非主来源不要求锚点
   expect(
     Object.fromEntries(
       resolveTimeSourceAnchors(
@@ -282,7 +281,6 @@ test("时间来源锚点从语义包注册表和执行 View 元数据解析", ()
       ),
     ),
   ).toEqual({ sales_actual: { view: "sales_execution", measure: "revenue" } });
-  // 执行 View 使用了某来源但没有声明锚点时报错
   expect(() =>
     resolveTimeSourceAnchors(
       [
@@ -295,7 +293,6 @@ test("时间来源锚点从语义包注册表和执行 View 元数据解析", ()
       GENERIC_TIME_SOURCES,
     ),
   ).toThrow("sales_plan 缺少唯一时间锚点");
-  // 主来源必须有锚点
   expect(() =>
     resolveTimeSourceAnchors(
       [metricView("plan_execution", "sales_plan", "planned_revenue")],

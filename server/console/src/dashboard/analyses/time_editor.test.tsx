@@ -86,7 +86,6 @@ test("解析摘要显示主期、粒度、对比期以及是否随数据更新",
   expect(summarizeResolvedTime(rolling, "2026-07")).toBe(
     "观察期 2026年2月—2026年7月 · 每月一个结果 · 对比 2025年8月—2026年1月 · 随数据更新",
   );
-  // 写成起止月的范围是固定时间，不随数据更新。
   const frozen: TimeIntent = {
     window: { kind: "range", from: "2024-01", to: "2026-06", grain: "year" },
   };
@@ -188,7 +187,6 @@ test("期间浮层按月滚动和按日历年分节，每行显示实际起止�
       /<span class="min-w-0 truncate[^"]*">([^<]*)<\/span>(?:<span[^>]*data-slot="popover-list-detail">([^<]*)<\/span>)?/g,
     ),
   ].map((m) => [m[1], m[2]]);
-  // 最近 24 个月与最近 2 年（日历年）是不同的时间段。
   expect(rows).toContainEqual(["最近 24 个月", "2024-08 – 2026-07"]);
   expect(rows).toContainEqual(["最近 2 年", "2025-01 – 2026-07"]);
   expect(rows).toContainEqual(["今年至今", "2026-01 – 2026-07"]);
@@ -232,7 +230,6 @@ test("对照期在某一粒度下与主期结果桶重叠时，该粒度禁用�
   );
   expect(segmentAttrs(out, "按年")).toContain('aria-disabled="true"');
   expect(segmentAttrs(out, "按月")).toContain('aria-disabled="false"');
-  // 禁用原因与 timeChangeIssue 的校验结果一致。
   expect(
     issueText(
       timeChangeIssue(
@@ -421,7 +418,6 @@ test("默认窗口不指定锚点月份，随数据更新", () => {
     grain: "year",
   });
   expect(DEFAULT_TIME_WINDOW.current_month).toEqual({ kind: "current_month" });
-  // 去年同期整体比主窗口早一年，随数据更新。
   const aligned = {
     window: { kind: "year_to_date" as const, grain: "year" as const },
     comparison: { kind: "previous_year" as const },

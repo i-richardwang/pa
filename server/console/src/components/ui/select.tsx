@@ -39,7 +39,6 @@ export interface SelectButtonProps extends useRender.ComponentProps<"button"> {
   icon?: React.ReactNode;
 }
 
-/** 打开浮层选择单个值的触发按钮统一用此组件，外观与 `SelectTrigger` 相同。 */
 export function SelectButton({
   className,
   size,
@@ -123,10 +122,7 @@ export function SelectTrigger({
   );
 }
 
-/**
- * Base UI 把它绑定为触发按钮的可访问名称，不带它的下拉没有可读名称。
- * 渲染为 `<span>`：设置行左侧是行内元素（见 `InspectorRow`），放不下 Base UI 默认的 div。
- */
+// 渲染为 span 以适配 InspectorRow 左侧行内容器，避免 Base UI 默认 div 破坏布局。
 export function SelectLabel({
   className,
   ...props
@@ -154,7 +150,7 @@ export function SelectValue({
   );
 }
 
-/** `alignItemWithTrigger` 固定为 false：Base UI 默认让选中项与触发按钮对齐，与其他浮层列表的展开方式不一致。 */
+// 覆盖 Base UI 默认的 alignItemWithTrigger=true，避免弹出层按选中项偏移。
 export function SelectPopup({
   className,
   children,

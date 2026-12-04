@@ -1,4 +1,3 @@
-/** 服务端 limit/offset 分页；浏览器不持有完整结果集。 */
 import { Button } from "@/components/ui/button";
 import { FrameFooter } from "@/components/ui/frame";
 import {
@@ -22,7 +21,6 @@ export function TablePager({
   offset,
   onOffset,
 }: {
-  /** 当前查询窗口内的总条数，不是当前页行数。 */
   total: number;
   offset: number;
   onOffset: (offset: number) => void;
@@ -35,7 +33,7 @@ export function TablePager({
   }));
 
   return (
-    // FrameFooter 自带 justify-end，内层需要 w-full 才能两端对齐。
+    // FrameFooter 默认 justify-end，内层需 w-full 才能两端对齐。
     <FrameFooter className="pt-2">
       <div className="flex w-full items-center justify-between gap-2">
         <div className="flex items-center gap-2 whitespace-nowrap">

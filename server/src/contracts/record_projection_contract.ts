@@ -1,10 +1,9 @@
 import { z } from "zod";
 import { CELL_SCHEMA } from "../semantic_core/query_payload.js";
 
-/** 明细名单最多浏览前 50,000 行。 */
 export const RECORD_PROJECTION_MAX_ROWS = 50_000;
 
-/** 个人明细只放在 MCP App 私有元数据里，不进入模型可见的结构化结果。 */
+// 个人明细只写入 MCP App 私有元数据，不进入模型可见的结构化结果。
 export const RECORD_PROJECTION_META_KEY = "ai.pa/record-projection";
 
 export type RecordProjectionViewBinding = {
@@ -58,9 +57,7 @@ export type RecordProjectionPayload = {
   metric_title: string;
   record_set_title: string;
   record_set_description: string;
-  /** 列显示标题（Cube 注解），与 column_keys / 每行单元格一一对应。 */
   columns: string[];
-  /** 列稳定成员短名，与 columns / 每行单元格一一对应。 */
   column_keys: string[];
   rows: (string | number | null)[][];
   offset: number;

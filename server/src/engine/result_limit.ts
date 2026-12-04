@@ -1,13 +1,5 @@
-/**
- * cap 为交付行数上限，查询一律多取 1 行探知是否仍有更多，事实进 has_more（总数不可知时不谎报）。
- * 业务 Top-N 由独立选择算子表达。聚合两级上限：AGGREGATE_CARD_ROWS 是结果卡交付天花板
- * （超出才算真截断），AGGREGATE_MODEL_ROWS 只收窄 rows 样本，row_count 仍为真实交付行数。
- */
-
-/** 聚合结果的卡片交付上限：结果卡向用户完整展示的行数天花板 */
 export const AGGREGATE_CARD_ROWS = 2000;
 
-/** 聚合结果进模型上下文的样本上限 */
 export const AGGREGATE_MODEL_ROWS = 200;
 
 export class ResultLimitExceededError extends Error {
@@ -21,7 +13,6 @@ export class ResultLimitExceededError extends Error {
   }
 }
 
-/** 模型样本注记：防 agent 把样本内合计/计数当总量，或误以为用户没看到全量 */
 export function modelSampleNote(delivered: number): string {
   return (
     `结果共 ${delivered} 行已全部在结果卡向用户展示，rows 仅为前 ${AGGREGATE_MODEL_ROWS} 行样本。` +
@@ -30,15 +21,12 @@ export function modelSampleNote(delivered: number): string {
 }
 
 export type LimitOutcome = {
-  /** 实际交付行数（探测多取的 1 行已剔除） */
   rowCount: number;
-  /** 结果集是否未被交付预算完整覆盖 */
   hasMore: boolean;
-  /** 交付预算触顶时的重查引导 */
   truncated?: string;
 };
 
-/** fetched 为引擎实际返回行数（含探测多取的 1 行）。 */
+// 调用方需按 cap + 1 查询，fetched 含多取的 1 行探测行，用于判定 hasMore。
 export function resolveLimitOutcome(fetched: number, cap: number): LimitOutcome {
   const hasMore = fetched > cap;
   return {
@@ -54,9 +42,7 @@ export function resolveLimitOutcome(fetched: number, cap: number): LimitOutcome 
   };
 }
 
-/**
- * 顶格导出触引擎上限时完整性不可确认（引擎上限无法多取探测），由路由拒绝交付。
- */
+// 达到引擎行上限时无法多取 1 行探测，命中上限视为不完整。
 export function isBoundedResultComplete(fetched: number, maxRows: number): boolean {
   return fetched < maxRows;
 }

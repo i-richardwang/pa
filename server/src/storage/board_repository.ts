@@ -1,7 +1,3 @@
-/**
- * 瓦片只存引用与网格坐标，report 瓦片的 name/presentation_type 由 application service 组装载荷时解析。
- * 查看与重放权限由 application service 判定。
- */
 import { randomUUID } from "node:crypto";
 import { BOARD_MUTATION_TILES_SCHEMA } from "../contracts/board_contract.js";
 import type { SqliteDatabase } from "../sqlite.js";

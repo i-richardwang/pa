@@ -21,7 +21,6 @@ export const ARCHIVE_REPORT_ACTION = z.strictObject({ type: z.literal("archive")
 
 export const UNARCHIVE_REPORT_ACTION = z.strictObject({ type: z.literal("unarchive") });
 
-/** 报告的全部更新动作；Web 与 MCP 各自从中选取公开子集。 */
 export const REPORT_UPDATE_ACTION = z.discriminatedUnion("type", [
   RENAME_REPORT_ACTION,
   REPLACE_REPORT_VIEW_ACTION,

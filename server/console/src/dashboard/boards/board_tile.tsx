@@ -1,4 +1,3 @@
-/** 以当前浏览者的权限运行报告；单个瓦片失败不影响其他瓦片。 */
 import { type UseQueryOptions, useQuery } from "@tanstack/react-query";
 import {
   ArrowDownIcon,
@@ -56,19 +55,17 @@ export function BoardTile({
   name: string;
   editing?: boolean;
   viewerEmail: string;
-  /** 查看时的看板级时间覆盖；编辑时忽略。 */
   timeOverride?: TimeIntent | null;
   canMoveUp?: boolean;
   canMoveDown?: boolean;
   onMoveUp?: () => void;
   onMoveDown?: () => void;
-  /** 明细对话框由看板页统一渲染。 */
   onRecordProjectionRequest: (request: RecordProjectionDialogRequest) => void;
 
   onRemove?: () => void;
 }) {
   const override = !editing && timeOverride ? timeOverride : null;
-  // 编辑时新加的瓦片尚未保存，看板端点会返回 404，所以编辑时直接重放报告。
+  // 编辑态下未保存的新瓦片在看板端点会 404，因此改走报告重放端点。
   const replayOptions: UseQueryOptions<ReplayPayload, Error, ReplayPayload, readonly unknown[]> =
     editing
       ? reportReplayQueryOptions(reportId)
@@ -86,7 +83,6 @@ export function BoardTile({
 
   const isReportOwner = data?.caller === viewerEmail;
   const hasReportAction = !!data && (isReportOwner || !!data.payload.view_id);
-  /** 非报告所有者只提供「调整并另存」。 */
   const reportMenuItem = hasReportAction ? (
     isReportOwner ? (
       <MenuLinkItem href={reportHash(reportId)}>

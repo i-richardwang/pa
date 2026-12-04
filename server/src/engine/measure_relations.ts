@@ -2,7 +2,6 @@ import { memberViewName } from "../semantic_core/member_name.js";
 import type { CubeMember } from "../ports/cube_gateway.js";
 import type { StructureShare } from "../semantic_core/query_payload.js";
 
-/** 分子不在同一查询中时不生成配对。 */
 export function structureSharesOf(
   memberKeys: string[],
   columns: string[],

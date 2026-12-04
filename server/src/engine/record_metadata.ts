@@ -75,7 +75,6 @@ function allMembers(view: CubeView): CubeMember[] {
   ];
 }
 
-/** 技术明细面可投影的记录集；模型错误在目录装配时即失败，不延迟到用户点击。 */
 export function recordSetsOf(view: CubeView): ReadonlyMap<string, RecordSetDefinition> {
   const raw = view.meta?.record_sets;
   if (raw === undefined) return new Map();
@@ -135,7 +134,6 @@ function referencedRecordMembers(view: CubeView, records: RecordSetDefinition): 
   ].map((member) => qualify(view.name, member));
 }
 
-/** 按成员权限保留字段完整的记录集，并移除指向不可用记录集的指标契约。 */
 export function projectRecordMetadata(
   view: CubeView,
   visibleMembers: ReadonlySet<string>,
@@ -183,10 +181,7 @@ export function projectRecordMetadata(
   };
 }
 
-/**
- * 指标能否投影构成记录只认模型成员自己的 underlying_records 契约；聚合类型、率组件和技术
- * View 的成员存在性均不隐式授予能力。记录选择最终必须落到同时间口径的计数度量。
- */
+// 仅显式声明 underlying_records 的指标可下钻明细，不得按聚合类型或率组件隐式推断。
 export function recordProjectionTargetsOf(
   view: CubeView,
 ): ReadonlyMap<string, RecordProjectionTarget> {

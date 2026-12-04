@@ -1,7 +1,3 @@
-/**
- * 载荷契约纯函数单测：聚合全量行块（_meta / 重放通道）合并回唯一结果——
- * 渲染栈只消费合并后的 QueryPayload，此处是分流与复原的对称性保证。
- */
 import { describe, expect, test } from "bun:test";
 import {
   EXPORT_RESOURCE_LINK_SCHEMA,
@@ -96,18 +92,15 @@ describe("求值基准在结果里只声明一次", () => {
   test("指标列必须声明基准，且只有指标列能声明", () => {
     const valid = payload(view([["a", 1]], 1));
     expect(isQueryPayload(valid)).toBe(true);
-    // 少一个指标列：直查结果里「这个数代表什么时间」不许留空。
     expect(isQueryPayload({ ...valid, view: { ...valid.view, column_time_basis: {} } })).toBe(
       false,
     );
-    // 多一个不存在的列：基准的键面必须就是指标列本身。
     expect(
       isQueryPayload({
         ...valid,
         view: { ...valid.view, column_time_basis: { n: "bucket_end", ghost: "bucket_end" } },
       }),
     ).toBe(false);
-    // 声明在维度列上同样不成立。
     expect(
       isQueryPayload({
         ...valid,
@@ -122,11 +115,8 @@ describe("求值基准在结果里只声明一次", () => {
       ...valid,
       view: { ...valid.view, totals: totals(periods) },
     });
-    // 坐标是 2026-06 单月，时点值展开后仍是这一个月。
     expect(isQueryPayload(withTotals([{ from: "2026-06", to: "2026-06", value: 1 }]))).toBe(true);
-    // 同一列不可能既是时点值又覆盖整年——基准只在列上，写不出这种矛盾，只能写错期间。
     expect(isQueryPayload(withTotals([{ from: "2026-01", to: "2026-06", value: 1 }]))).toBe(false);
-    // 年初累计的期间对时点值列不成立。
     expect(
       isQueryPayload({
         ...valid,

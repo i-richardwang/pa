@@ -87,13 +87,11 @@ export async function parseJsonResponse<T>(res: Response, schema: JsonSchema<T>)
 
 const request = parseJsonResponse;
 
-/** 401 已在 parseJsonResponse 里整页跳转登录，不显示为错误。 */
 export function errorText(error: unknown): string | null {
   if (!error || (error instanceof ApiError && error.status === 401)) return null;
   return error instanceof Error ? error.message : String(error);
 }
 
-/** 控制台所有时间戳都用这个函数格式化。 */
 export function formatAt(at: string | Date | null | undefined): string {
   if (!at) return "—";
   return new Date(at).toLocaleString("zh-CN", {

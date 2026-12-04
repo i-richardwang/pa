@@ -103,7 +103,6 @@ test("单元格坐标只取已声明且该行存在的分组值，null 原样保
   ]);
 });
 
-/** 2024-06 至 2026-07 按年分组，第一个时间桶是不完整的年份。 */
 function partialYearView(overrides: Partial<ViewBlock> = {}): ViewBlock {
   return view({
     columns: ["organization_name", "year", "active_employee_count", "turnover_count"],

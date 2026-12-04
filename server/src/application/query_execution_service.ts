@@ -34,7 +34,6 @@ function toOrderTuples(order: OrderInput): CubeQuery["order"] {
   return order?.map(({ member, direction }): [string, "asc" | "desc"] => [member, direction]);
 }
 
-/** 受控记录字段不在公开查询中，只能通过 Record Projection 端点返回。 */
 async function executeView(
   cube: CubeGateway,
   ctx: {

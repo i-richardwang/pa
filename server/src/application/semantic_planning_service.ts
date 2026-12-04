@@ -1,4 +1,3 @@
-/** 分析与视图规划的唯一入口：查询是否可行、结果如何呈现都由这里判定，客户端不另行判断。 */
 import { memberViewName } from "../semantic_core/member_name.js";
 import type { Principal } from "../contracts/principal.js";
 import { compileAnalysisView } from "../engine/semantic_analysis_compiler.js";
@@ -14,7 +13,6 @@ export type AuthorizedAnalysisPlan = CompiledAnalysisView & {
   access: AuthorizedSemanticContext;
 };
 
-/** 通过当前分析视图重放导出时，期次选择和列期间由同一份计划重新求值。 */
 export function needsReplayExport({ plan, access }: AuthorizedAnalysisPlan): boolean {
   const { operation } = plan.output;
   if (operation.kind !== "query") return operation.kind === "composition";

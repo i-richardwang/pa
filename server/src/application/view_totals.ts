@@ -1,4 +1,3 @@
-/** 整段合计只在这里计算：用一条不分组的 grain=total 子查询单独求值，不对已返回的序列求和或取末值。 */
 import type {
   CubeGateway,
   CubeMember,
@@ -17,7 +16,6 @@ import { totalPeriodOf, type TimeInput, type TotalPeriod } from "../semantic_cor
 
 export type MetricTotals = { member: string; periods: TotalPeriodValue[] };
 
-/** 时点与年初累计指标、降级为按月的指标按截止月份求值，期间指标按整段范围求值。 */
 function legTime(time: MetricTimeResolution, period: TotalPeriod): TimeInput {
   return period.degraded || physicalForm(time.basis) === "endpoint"
     ? { cutoff: period.to, grain: "total" }
@@ -40,7 +38,6 @@ function totalValue(raw: unknown): number | null {
 
 export async function computeMetricTotals(input: {
   cube: Pick<CubeGateway, "load" | "loadMulti">;
-  /** 已完成层级补全的查询；合计只使用其中的筛选条件和指标，不带分组和排序。 */
   query: CubeQuery;
   context: TimeContext;
   views: CubeView[];

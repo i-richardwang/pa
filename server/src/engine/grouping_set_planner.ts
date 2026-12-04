@@ -1,4 +1,3 @@
-/** 把一个语义查询视图展开为共享业务时间的 grouping sets。 */
 import {
   calculationColumnName,
   type GroupingSetsSpec,

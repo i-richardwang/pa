@@ -1,10 +1,7 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
-/**
- * 瓦片卡片自带边框，内容区不再画框（对应 `PLOT_FRAME.tile`）。
- * 拖拽/缩放时隐藏操作按钮的样式在 styles.css 的 `.react-draggable-dragging` 规则里。
- */
+// .pa-tile-card 与 data-dontdrag 被 styles.css 的拖拽/缩放规则及 board_page.tsx 引用。
 export function TileShell({
   title,
   affordance = "hover",

@@ -93,7 +93,6 @@ describe("聚合后结果保护", () => {
       periodic,
     );
 
-    // 支撑指标未被请求，Planner 必须自动带上。
     expect(plan.legs).toHaveLength(1);
     expect(plan.legs[0].plan.query.measures).toContain(sampleCount);
     expect(plan.result_guards).toEqual([

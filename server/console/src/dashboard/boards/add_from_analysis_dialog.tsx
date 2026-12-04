@@ -1,4 +1,3 @@
-/** 本组件只选择记录；命名、归属与持久化由 SaveReportDialog 负责。 */
 import type { MyAnalysisRow } from "@contracts/analysis_contract";
 import {
   Command,
@@ -15,7 +14,6 @@ import { LoadingMark } from "pa-result-view";
 import { errorText, formatAt } from "../api";
 import { useMyAnalyses } from "../dashboard_queries";
 
-/** 只列本人近 90 天的分析；更早的记录在「我的报告 · 查询记录」里保存。 */
 const LOOKBACK_DAYS = 90;
 const MAX_ROWS = 200;
 
@@ -27,7 +25,6 @@ export function AddFromAnalysisDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** 关闭后焦点的归还目标；对话框没有触发按钮，由调用方提供。 */
   finalFocus?: CommandFinalFocus;
   onPick: (row: MyAnalysisRow) => void;
 }) {

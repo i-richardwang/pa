@@ -1,18 +1,11 @@
 @import "tailwindcss";
-/* 使用可变字重版本：静态字重会把令牌里的 420 / 450 / 520 取整为 400 / 500。 */
+/* 须使用可变字重包，静态字重会将令牌中的 420/450/520 取整为 400/500 */
 @import "@fontsource-variable/inter/wght.css";
 @import "../../src/presentation_core/tokens.css";
 
-/* result_view 是独立工作区，Tailwind 不会从 widget 入口自动扫描到，需要显式登记。 */
+/* result_view 与 presentation_core 在本包外，须显式声明 @source 才能生成其中用到的 Tailwind 类 */
 @source "../../result_view/src";
-/* presentation_core 也生成类名（如 legendRowClass），同样需要登记，否则其中的新类不会被生成。 */
 @source "../../src/presentation_core";
-
-/*
- * 本文件只设置宿主侧基线（背景、字体）；颜色、字号、滚动条、加载标记和减少动效都来自共享令牌。
- * 深浅色跟随宿主：applyDocumentTheme 切换 color-scheme 与 data-theme，light-dark() 必须原样保留
- * （见 vite.config.ts 的 cssTarget）。
- */
 
 html,
 body {

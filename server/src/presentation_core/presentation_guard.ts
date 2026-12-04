@@ -235,7 +235,6 @@ const PRESENTATION_BLOCK_SCHEMA = z.discriminatedUnion("type", [
   }),
 ]);
 
-/** 宿主边界校验：浏览器只接受服务端完整编译且形态自洽的呈现块。 */
 export function isPresentationBlock(value: unknown): value is PresentationBlock {
   return PRESENTATION_BLOCK_SCHEMA.safeParse(value).success;
 }

@@ -1,4 +1,3 @@
-/** 用真实 Cube 检查公开 Demo 的比率指标是否按预期拆成单表子查询。 */
 import { createFormalMetricEvalRuntime } from "./formal_metric_eval_runtime.js";
 
 function assert(condition: unknown, message: string): asserts condition {

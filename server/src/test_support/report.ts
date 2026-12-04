@@ -62,7 +62,6 @@ function semanticExpression(
   };
 }
 
-/** 测试夹具只把简单物理时间坐标还原为当前语义输入；复杂时间用例直接构造 AnalysisDefinition。 */
 function testTimeIntent(time: TimeInput): TimeIntent {
   if ("last" in time || time.compare) {
     throw new Error("复杂时间测试必须直接使用 TimeIntent 构造语义规格");
@@ -81,7 +80,6 @@ function testTimeIntent(time: TimeInput): TimeIntent {
   });
 }
 
-/** 为不关心 catalog 路由的存储与 HTTP 测试构造同成员名语义规格。 */
 export function semanticAnalysisOf(
   analysis: AnalysisSpec,
   presentation: PresentationSpec = { type: "table" },

@@ -1,7 +1,3 @@
-/**
- * 正式指标 Executor：执行 Planner 产生的单事实子查询，并把结果交给 Calculator。
- * Top-N 先按选择粒度排名、再按展示粒度查询，预览与导出都走这里。
- */
 import type { TopNSelectionSpec } from "../semantic_core/analysis_spec.js";
 import type { TimeInput } from "../semantic_core/time_contract.js";
 import type {
@@ -31,9 +27,7 @@ import { executeBoundedPlanned, executeCompletePlanned } from "./time_executor.j
 export type PreparedMetricQueryExecution = {
   plan: MetricQueryPlan;
   timePlanning: ResolvedTimePlanning;
-  /** 选择粒度与展示粒度相同时，排名结果本身就是最终结果。 */
   precomputed?: ResolvedMetricLoad;
-  /** 排名结果及选中分组的过滤条件。 */
   selection?: {
     outcome: MetricSelectionOutcome;
     filter: CubeFilter;

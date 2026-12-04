@@ -20,7 +20,6 @@ describe("feedback input", () => {
         detail: " 当前目录没有加班指标 ",
       }),
     ).toEqual({ ask: "能否看加班时长？", detail: "当前目录没有加班指标" });
-    // MCP 入参不经类型检查，运行时仍可能缺 detail
     expect(() => normalizeFeedbackInput({ ask: "问题" } as FeedbackInput)).toThrow("detail");
     expect(() => normalizeFeedbackInput({ ask: " ", detail: "缺口" })).toThrow("ask");
   });

@@ -1,7 +1,6 @@
 import type * as React from "react";
 import { cn } from "@/lib/utils";
 
-/** 色阶停点由 `shadingStops` 计算后传入，本组件不生成颜色。 */
 export function ColorScale({
   stops,
   vertical = false,

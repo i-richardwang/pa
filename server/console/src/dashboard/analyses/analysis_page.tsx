@@ -1,4 +1,3 @@
-/** 查询记录回放页：与报告页共用工作台，保存时新建报告。 */
 import { AnalysisWorkbench } from "./analysis_workbench";
 import { errorText } from "../api";
 import { useAnalysisReplay, useCatalogQuery } from "../dashboard_queries";
@@ -34,7 +33,6 @@ export function AnalysisPage({ id }: { id: string }) {
       catalog={catalog}
       crumb={{ href: reportsHistoryHash(), label: "查询记录" }}
       error={error}
-      // 回放只有 View id，没有报告或看板 id，无法查询单元格明细。
       recordSource={{ kind: "none" }}
       saveLabel="存为报告"
       session={edit}

@@ -11,10 +11,6 @@ export const METRIC_VALUE_BASIS_INPUT = z
 
 export type MetricValueBasis = (typeof METRIC_VALUE_BASES)[number];
 
-/**
- * 求值基准在一个时间桶上对应的实际期间；执行、结果声明与协议校验都调用这里。
- * degraded：按月定义的指标遇到跨月桶时没有整桶值，只取桶末月。
- */
 export function basisPeriod(
   basis: MetricValueBasis,
   bucket: { from: string; to: string },

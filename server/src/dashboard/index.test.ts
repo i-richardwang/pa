@@ -68,7 +68,6 @@ describe("dashboard app routes and access control", () => {
     expect((await app.request("/api/usage/titles")).status).toBe(403);
     expect((await app.request("/api/usage/unanswered")).status).toBe(403);
     expect((await app.request("/api/admin/data-capability-map")).status).toBe(403);
-    // 行权限配置是 admin 专属
     const denied = await app.request("/api/users");
     expect(denied.status).toBe(403);
   });
@@ -341,7 +340,6 @@ describe("dashboard app routes and access control", () => {
       "研发部在职人数",
       "全公司各职级人员结构",
     ]);
-    // 客户端传 caller 无效：仍按会话身份返回（这里会话是无分析记录的账号）
     const asOther = buildApp({ email: "nobody", name: "nobody", role: "user" }, path);
     expect(
       ((await (await asOther.request("/api/usage/mine?caller=alice")).json()) as { rows: [] }).rows,

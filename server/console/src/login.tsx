@@ -1,4 +1,3 @@
-/** OAuth 授权时未登录的用户会被重定向到这里；登录后 authClient 的 redirect 插件跳回授权端点继续授权。 */
 import {
   useEffect,
   useId,
@@ -17,7 +16,7 @@ import { authClient } from "./auth_client";
 
 type LoginView = "gate" | "password";
 
-/** redirect 参数用 URL 解析并校验同源：只判断前缀不够，浏览器会把 \ 和制表符规范化成 //host。 */
+// 必须用 URL 解析校验同源，不能只检前缀（浏览器会将反斜杠和制表符规范化为 //host）。
 function safeRedirect(): string | null {
   const raw = new URLSearchParams(window.location.search).get("redirect");
   if (!raw) return null;
@@ -259,7 +258,7 @@ export function LoginPage() {
       setPending(false);
       return;
     }
-    // 有未完成的授权流程时，插件马上会整页跳转，这里保持 pending 状态
+    // data.url 存在时 Better Auth 重定向插件即将整页跳转，故意保持 pending 状态。
     if (!data?.url) {
       const target = safeRedirect();
       if (target) {

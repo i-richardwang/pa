@@ -19,7 +19,7 @@ function publicMcpError(logger: Logger, label: string, error: unknown): PublicAp
   return safe;
 }
 
-/** 错误 JSON 位于 MCP `isError` 的 content；structuredContent 只承载成功 outputSchema。 */
+// MCP 报错只能放进 isError 的 content，不能写 structuredContent，否则会触发 outputSchema 校验失败。
 export function safeMcpToolHandler<Args extends unknown[], Result extends CallToolResult>(
   logger: Logger,
   label: string,
@@ -45,7 +45,6 @@ export function safeMcpToolHandler<Args extends unknown[], Result extends CallTo
   };
 }
 
-/** 资源读取没有工具错误结果通道，只抛出经过相同应用错误分类的安全消息。 */
 export function safeMcpResourceHandler<Args extends unknown[], Result>(
   logger: Logger,
   label: string,

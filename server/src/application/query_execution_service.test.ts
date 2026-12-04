@@ -347,7 +347,6 @@ test("分组构成占比、总体与基础查询共享一次解析的单月签�
   });
   const pending = service.execute(planned(plan));
   for (let turn = 0; turn < 10 && ungroupedLoads < 2; turn += 1) await Promise.resolve();
-  // 基础结果仍被门控时，占比分母/总体腿与整窗合计已经同时发起。
   expect(ungroupedLoads).toBe(2);
   releaseBase();
   const result = await pending;
@@ -361,7 +360,6 @@ test("分组构成占比、总体与基础查询共享一次解析的单月签�
     { measure: CALCULATION, numerator: METRIC },
   ]);
   expect(result.payload.view.summary?.rows).toEqual([[null, 30, 1]]);
-  // 一个无分组查询供整窗读数，另一个由占比分母与总体共同复用。
   expect(ungroupedLoads).toBe(2);
 });
 
@@ -513,7 +511,6 @@ test("分组 Top-N 按正式指标在最新逻辑时间桶排名，并保留选�
     ),
   );
 
-  // 明细与总体各带两个对照窗口走 loadMulti；合计位逐期间求值，故各自是单窗查询。
   const shown = loads.filter(({ kind }) => kind === "multi");
   expect(loads.filter(({ kind }) => kind === "single")).toHaveLength(2);
   expect(shown).toHaveLength(2);
@@ -678,7 +675,6 @@ test("Top-N 先按选择粒度排名，再展开选中分组的完整展示粒�
     ),
   );
 
-  // 合计位是无分组腿，排名与展示两条粒度腿仍各只发一次。
   const grouped = queries.filter((query) => query.dimensions?.length);
   expect(grouped).toHaveLength(2);
   expect(grouped[0]?.dimensions).toEqual(["test_people_metrics.organization_name"]);
@@ -794,7 +790,6 @@ test("跨年连续期间把期末值、YTD 和流量指标拆成多个子查询�
     planned(
       planExecution(annualSpec, {
         delivery: {
-          // 时间公共列由执行后的 business_time 签名提供。
           columns: {
             organization_name: "organization_name",
             ytd_event_rate: "ytd_event_rate",
@@ -807,7 +802,6 @@ test("跨年连续期间把期末值、YTD 和流量指标拆成多个子查询�
     ),
   );
 
-  // 合计位另走无分组腿；按年展示的拆腿仍是这两条。
   const grouped = calls.filter((query) => query.dimensions?.length);
   expect(grouped).toHaveLength(2);
   expect(grouped.map((query) => query.measures)).toEqual([
@@ -988,7 +982,6 @@ function totalsCube(calls: CubeQuery[], cellOf: (query: CubeQuery, measure: stri
   });
   const answer = (query: CubeQuery) => {
     calls.push(query);
-    // 明细腿只用来占位：本用例断言的是合计供给，不是明细行。
     if (query.dimensions?.length) return { data: [], annotation: annotationOf(query) };
     return {
       data: [
@@ -1044,7 +1037,6 @@ test("合计按各指标的求值基准标明实际覆盖期间，执行时使�
   expect(result.payload.view.totals).toEqual({
     metrics: [
       {
-        // 月末快照的合计就是终点当月的时点值，不覆盖 2025-06 起的十四个月。
         column: "active_employee_count",
         periods: [{ from: "2026-07", to: "2026-07", value: 100 }],
       },
@@ -1053,7 +1045,6 @@ test("合计按各指标的求值基准标明实际覆盖期间，执行时使�
         periods: [{ from: "2026-01", to: "2026-07", value: 0.05 }],
       },
       {
-        // 按月定义的率跨月没有合计，退到终点当月并显式标记降级。
         column: "monthly_turnover_rate",
         periods: [
           {
@@ -1066,12 +1057,9 @@ test("合计按各指标的求值基准标明实际覆盖期间，执行时使�
       },
     ],
   });
-  // 合计恒经查询编译点独立求值：无分组、整段单桶，绝不由明细行加总而来。
   const totalLegs = calls.filter((query) => !query.dimensions?.length);
   expect(totalLegs.length).toBeGreaterThan(0);
   expect(totalLegs.every((query) => !query.timeDimensions?.[0]?.compareDateRange)).toBe(true);
-  // 三个指标都在终点当月上求值，物理窗口完全一样；它们覆盖的业务期间却各不相同（上面的
-  // 断言），差别全在求值基准上——这正是基准必须随结果发出去、不能让消费方从窗口反推的原因。
   expect(
     totalLegs.every(
       (query) =>
@@ -1079,7 +1067,6 @@ test("合计按各指标的求值基准标明实际覆盖期间，执行时使�
         JSON.stringify(["2026-07-01", "2026-07-31"]),
     ),
   ).toBe(true);
-  // 基准同时以自然语言进入指标自己的说明：不加载 Skill 的调用方也拿得到这句口径。
   expect(result.payload.view.column_time_basis).toEqual({
     active_employee_count: "bucket_end",
     ytd_event_rate: "year_start_to_bucket_end",
@@ -1171,7 +1158,6 @@ test("派生结果没有单一业务时间轴，因而没有整窗合计", async
   );
 
   expect(result.payload.view.totals).toBeUndefined();
-  // 来源查询不额外发合计腿。
   expect(calls).toHaveLength(1);
 });
 

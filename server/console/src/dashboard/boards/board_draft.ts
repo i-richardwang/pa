@@ -2,7 +2,7 @@ import type { BoardMutationTile, BoardPayload, BoardTile, Place } from "@contrac
 import type { ReportRow } from "@contracts/report_contract";
 import { reportTileSize, TILE_SIZES } from "./tile_sizing";
 
-/** 用 getRandomValues 生成 UUID v4：crypto.randomUUID 只在安全上下文可用，控制台可能经局域网 http 访问。 */
+// 控制台可能运行在局域网 HTTP（非安全上下文），crypto.randomUUID 不可用。
 function newTileId(): string {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
@@ -39,7 +39,6 @@ export function newTextTile(tiles: BoardTile[]): BoardTile {
   };
 }
 
-/** 只取会保存的字段（不含报告瓦片的名称等派生字段），用于判断是否有未保存的修改。 */
 function persistProjection(tile: BoardTile): string {
   const { x, y, w, h } = tile.place;
   const body = tile.kind === "report" ? `c:${tile.report_id}` : `t:${tile.md}`;
@@ -121,12 +120,10 @@ export function addBoardReport(draft: BoardEditState, report: ReportRow): BoardE
   };
 }
 
-/** 按阅读序（先上后下、同行先左）排列，供上移/下移使用。 */
 export function tilesInReadingOrder(tiles: readonly BoardTile[]): BoardTile[] {
   return [...tiles].sort((a, b) => a.place.y - b.place.y || a.place.x - b.place.x);
 }
 
-/** 交换两块瓦片的完整 `place`（含宽高）；已在顶端或底端时原样返回。 */
 export function moveBoardTile(
   draft: BoardEditState,
   tileId: string,

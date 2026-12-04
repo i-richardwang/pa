@@ -42,7 +42,6 @@ const dimension = (source: PublicCatalogDimension) => ({
   ...(source.entity_label ? { entity_label: source.entity_label } : {}),
 });
 
-/** MCP 目录只输出 Agent 查询需要的字段；Web 导航字段只在 PublicCatalogDocument 中。 */
 export function projectAgentCatalog(source: CatalogQueryPayload): AgentCatalogPayload {
   return CATALOG_OUTPUT_SCHEMA.parse({
     access_scope: source.access_scope,

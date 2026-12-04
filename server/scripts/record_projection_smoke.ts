@@ -1,4 +1,3 @@
-/** 用真实 Cube 检查公开 Demo 的明细查看：保存报告后按单元格取明细，且只返回授权组织内的记录。 */
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

@@ -1,17 +1,11 @@
-/**
- * 查询维度候选值，供 Agent 在过滤前确认标准全名。
- * 成员与行权限由 Cube access_policy 执行，返回值只在授权范围内。
- */
 import type { CubeMember, CubeQuery, CubeView } from "../ports/cube_gateway.js";
 import { memberDisplayTitle } from "./member_presentation.js";
 import { isSearchableDimension } from "./model_contract.js";
 
-/** 单次候选值查询的返回上限；超出时提示用 contains 缩小范围。 */
 export const DIMENSION_VALUES_CAP = 200;
-/** distinct 结果至多包含一个 null 和一个空串，多取三行才能准确判断有效值是否截断。 */
+// 多取 3 行：distinct 最多含 1 个 null 和 1 个空串，加 1 行用于判断截断。
 export const DIMENSION_VALUES_SCAN_LIMIT = DIMENSION_VALUES_CAP + 3;
 
-/** 在已按成员权限裁剪的目录中查找可搜索维度；不可搜索时报错并说明改法。 */
 export function findSearchableDimension(
   views: CubeView[],
   member: string,

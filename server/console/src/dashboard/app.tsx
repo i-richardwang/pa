@@ -1,4 +1,3 @@
-/** 导航按角色隐藏只影响显示，访问控制由各端点的服务端校验负责。 */
 import { useState } from "react";
 import { LoadingMark } from "pa-result-view";
 import { authClient } from "../auth_client";
@@ -20,7 +19,6 @@ import { DashboardShell, resolveRoute } from "./layout/shell";
 import { FeedbackPage } from "./admin/feedback_page";
 import { UsagePage } from "./admin/usage_page";
 
-/** 详情页的导航高亮和角色检查按所属列表页计算。 */
 function navKeyOf(route: Route): RouteKey {
   switch (route.page) {
     case "board":

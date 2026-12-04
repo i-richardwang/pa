@@ -7,10 +7,6 @@ import { createQueryExecutionService } from "./query_execution_service.js";
 import { authorizeTestAnalysisPlan } from "../test_support/dashboard.js";
 import type { PresentationSpec } from "../presentation_core/presentation_spec.js";
 
-/**
- * 公共交付协议的逻辑时间黄金对；物理查询窗口是内部计划，不进 Web 与 Agent 契约。
- * 改契约须同改本文件的黄金值。
- */
 const GOLDEN_PATH = new URL("./query_time_payload.golden.json", import.meta.url);
 
 const principal: Principal = {
@@ -61,7 +57,6 @@ const view: CubeView = {
   dimensions: [{ name: `${VIEW}.organization_name`, title: "组织", type: "string" }],
 };
 
-/** 黄金对不含结果行，桩只返回结构完整的空结果。 */
 const emptyLoad = (query: CubeQuery) => ({
   data: [],
   annotation: {
@@ -89,7 +84,6 @@ const service = createQueryExecutionService({
   cube,
 });
 
-/** 指标组合覆盖三种求值基准、按月定义的降级，以及拆腿路径。 */
 const MEASURE_SETS: Record<string, string[]> = {
   point: [`${VIEW}.active_employee_count`],
   monthly: [`${VIEW}.monthly_event_rate`],
@@ -136,7 +130,6 @@ async function deliverTimeContract(measures: string[], time: TimeInput): Promise
     return JSON.stringify({
       columns: block.columns,
       column_roles: block.column_roles,
-      // 每个指标列覆盖桶里哪一段，以及合计位实际求值的期间：结果的时间口径不止于共享的时间轴。
       column_time_basis: block.column_time_basis,
       totals: block.totals?.metrics.map(({ column, periods }) => ({
         column,
@@ -161,12 +154,10 @@ async function deliverAll(): Promise<Record<string, string>> {
 
 test("公共交付协议的时间口径与黄金对逐字节一致", async () => {
   const actual = await deliverAll();
-  // UPDATE_PAYLOAD_GOLDEN 只录制契约变更前的基线；在变更后运行会覆盖需要审查的协议差异。
   if (process.env.UPDATE_PAYLOAD_GOLDEN) {
     await Bun.write(GOLDEN_PATH, `${JSON.stringify(actual, null, 2)}\n`);
   }
   const golden = (await Bun.file(GOLDEN_PATH).json()) as Record<string, string>;
-  // 用例集键也是黄金对的一部分。
   expect(Object.keys(actual).sort()).toEqual(Object.keys(golden).sort());
   for (const key of Object.keys(golden)) {
     expect(actual[key], `公共时间契约变化：${key}`).toBe(golden[key]);
@@ -199,14 +190,12 @@ test("黄金对覆盖全部时间形态且不泄漏内部求值方式", async ()
     allBuckets.every((buckets) => buckets?.length),
     "每个交付结果都必须声明结果桶",
   ).toBe(true);
-  // 部分年桶的起点必须原样保留——这正是从物理窗口反推时会丢失的信息。
   expect(
     allBuckets.some((buckets) =>
       buckets!.some((bucket) => bucket.key?.month === undefined && !bucket.from.endsWith("-01")),
     ),
     "黄金对缺少非 1 月起点的部分年桶",
   ).toBe(true);
-  // 无时间列的结果恒为单桶且行键为 null，消费方据此判断整份结果同属一个桶。
   expect(
     allBuckets.some((buckets) => buckets!.length === 1 && buckets![0].key === null),
     "黄金对缺少无时间列的单桶结果",

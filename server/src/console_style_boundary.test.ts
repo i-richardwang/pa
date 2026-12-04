@@ -12,7 +12,6 @@ const FORBIDDEN = [
   },
 ];
 
-/** 内联 style 不经过 Tailwind 编译，只能扫描源码检查。 */
 const INLINE_STYLE = /style=\{\{[^}]*\}\}/g;
 const FOREIGN_INLINE_VAR = /var\(\s*--(?!pa-)[\w-]+/g;
 function foreignInlineVars(source: string): string[] {

@@ -33,7 +33,6 @@ function text(
   return clean;
 }
 
-/** ask 是用户问题原话；detail 说明缺什么、已尝试什么、现有目录为何无法满足。 */
 export function normalizeFeedbackInput(input: FeedbackInput): NormalizedFeedbackInput {
   return {
     ask: text("ask", input.ask, true),

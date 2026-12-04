@@ -1,4 +1,3 @@
-/** 用真实 Cube 检查公开 Demo 的 access_policy：权限组映射、组织范围过滤和比率指标的可见性。 */
 import { createCubeGateway } from "../src/adapters/cube_gateway.js";
 import { SERVICE_CUBE_CONTEXT } from "../src/engine/cube_security.js";
 import { withFormalMetricModel } from "../src/engine/formal_metric_gateway.js";

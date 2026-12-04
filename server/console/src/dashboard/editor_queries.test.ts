@@ -7,7 +7,6 @@ test("重放的查询键只含报告 id，不含 revision", () => {
   expect(reportKeys.detail("r1")).toEqual(["report", "r1"]);
   expect(reportKeys.replay("r1")).toEqual(["report_replay", "r1"]);
   expect(reportKeys.revisions("r1")).toEqual(["report_revisions", "r1"]);
-  // 同一份报告各版本共用一个键，保存后由 useUpdateReport 的 resetQueries 刷新
   expect(reportKeys.replay("r1")).toHaveLength(2);
   expect(reportKeys.replay("r1")).not.toEqual(reportKeys.replay("r2"));
 });
@@ -32,7 +31,6 @@ test("预览结果的查询键按会话区分", () => {
   expect(reportKeys.draftPreview("report:r1")).not.toEqual(reportKeys.draftPreview("analysis:a1"));
 });
 
-/** 新建 View 时顶层和 payload 两处 id 都要更新。 */
 const BASE_IDS = { analysis: "a0000000-0000-4000-8000-000000000000", view: "v0000000" };
 const NEXT_IDS = {
   analysis: "11111111-1111-4111-8111-111111111111",

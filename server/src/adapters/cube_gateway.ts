@@ -1,4 +1,3 @@
-/** Cube Core HTTP 适配器：鉴权、缓存和请求调用；Cube 的单窗/多窗应答只在这里转换成产品使用的结构。 */
 import { SignJWT } from "jose";
 import { z } from "zod";
 import { accessScopeValues } from "../contracts/access_scope.js";
@@ -30,13 +29,11 @@ export type CubeGatewayConfig = {
   accessScopeId: string;
   serviceContext: CubeSecurityContext;
   timeSources: TimeSourceRegistry;
-  /** 单次 HTTP 请求超时；Continue wait 的重试轮数由 loadRaw 单独限制。 */
   requestTimeoutMs?: number;
 };
 
 const TOKEN_TTL_S = 3600;
 const META_TTL_MS = 5 * 60 * 1000;
-/** PA_CUBE_REQUEST_TIMEOUT_MS 未设置时的默认值。 */
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 type CubeGatewayState = {
@@ -77,7 +74,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Cube 可能返回非 JSON 应答（如网关 502 页面）。 */
 async function request(
   state: CubeGatewayState,
   path: string,
@@ -122,7 +118,6 @@ async function request(
   return body;
 }
 
-/** meta.internal 成员从公开 measures/dimensions 移到 internal* 字段，只供服务端解析模型契约。 */
 function normalizeMetaViews(cubes: (CubeView & { type: string })[]): CubeView[] {
   const isInternal = (member: CubeMember) => member.meta?.internal === true;
   return cubes
@@ -241,7 +236,7 @@ async function fetchLoad(
   return parse(LOAD_RESPONSE_SCHEMA, body, "/load");
 }
 
-/** compareDateRange 查询的 POST 体须带 queryType=multi；应答 results 的顺序与 compareDateRange 一致。 */
+// Cube 要求 compareDateRange 查询携带 queryType=multi，且应答 results 顺序与 compareDateRange 一致。
 async function fetchLoadMulti(
   state: CubeGatewayState,
   query: CubeQuery,
@@ -276,7 +271,7 @@ function sqlPair(value: unknown): [string, SqlParameter[]] | null {
   return isRecord(value) && "sql" in value ? sqlPair(value.sql) : null;
 }
 
-/** 兼容 Cube /sql 对单期间与多期间查询的两种应答形态。 */
+// Cube /sql 对单窗口返回单个对象、对多窗口返回数组，这里统一按窗口对齐。
 export function normalizeSqlResponse(query: CubeQuery, body: unknown): GeneratedSqlStatement[] {
   const direct = sqlPair(body);
   const rawStatements = direct ? [body] : Array.isArray(body) ? body : [body];
@@ -313,7 +308,6 @@ const TIME_CONTEXT_TTL_MS = 10 * 60 * 1000;
 
 export type TimeSourceAnchor = { view: string; measure: string };
 
-/** 主时间来源必须有锚点；其他来源只要被执行 View 使用，就必须有唯一锚点。 */
 export function resolveTimeSourceAnchors(
   views: CubeView[],
   registry: TimeSourceRegistry,
@@ -347,7 +341,7 @@ export function resolveTimeSourceAnchors(
   return anchors;
 }
 
-/** 取某个公开指标有非零数据的最新月份；year/month 是不对外公开的内部分区维度。 */
+// year、month 为不对外公开的 Cube 内部分区维度，这里用于反查非零数据的最新月份。
 async function latestMonth(
   state: CubeGatewayState,
   view: string,
@@ -386,10 +380,6 @@ async function latestMonth(
   return `${year}-${String(month).padStart(2, "0")}`;
 }
 
-/**
- * actualThrough 取 reference_source 的最新月份，作为默认参考月；
- * availableThrough 取本来源的最新月份，作为显式查询的上界。
- */
 async function fetchTimeContext(state: CubeGatewayState): Promise<TimeContext> {
   if (
     state.timeContextCache &&
@@ -401,7 +391,6 @@ async function fetchTimeContext(state: CubeGatewayState): Promise<TimeContext> {
     await fetchMeta(state, state.config.serviceContext),
     state.config.timeSources,
   );
-  // 当前语义包未使用的时间来源不进入上下文；客户端按目录的 time_sources 判断可用来源
   const present = state.config.timeSources.definitions.filter((source) => anchors.has(source.id));
   const anchorMonths = new Map(
     await Promise.all(

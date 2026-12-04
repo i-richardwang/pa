@@ -170,7 +170,6 @@ function withFilter(
   };
 }
 
-// 筛选行通过 TanStack Query 查询维度候选值，渲染时需要 QueryClientProvider。
 const render = (draft: AnalysisEditState) =>
   renderToStaticMarkup(
     <QueryClientProvider client={new QueryClient()}>
@@ -244,7 +243,6 @@ test("已选成员按行显示，只有筛选取值显示成胶囊", () => {
 
 test("筛选条件在栏内按行显示维度、取值关系和已选值", () => {
   const out = render(withFilter(withMembers(blankDraft()), "one_of"));
-  // 浮层在静态渲染中只输出触发器，这些内容能出现说明它们直接渲染在行内。
   expect(out).toContain('data-slot="filter-row"');
   expect(out).toContain("是其中之一");
   expect(out).toContain("示例组织甲");
@@ -302,7 +300,6 @@ test("范围按钮显示当前设置：限制项数时显示方向和数量，�
     [{ by: "measure:active_employee_count", direction: "asc", max_items: 5 }, "后 5"],
     [{ by: "name", direction: "asc", max_items: 5 }, "A→Z (5)"],
     [{ by: "name", direction: "desc", max_items: 5 }, "Z→A (5)"],
-    // 只排序、不限项数时显示全部分组，按钮显示排序依据。
     [{ by: "measure:active_employee_count", direction: "desc" }, "按数值"],
     [{ by: "name", direction: "asc" }, "按名称"],
   ];
@@ -344,7 +341,6 @@ test("占比在指标节中显示为一行，带计算设置按钮", () => {
   expect(rowAt).toBeLessThan(groupsAt);
   expect(calculated).toContain("组织结构");
   expect(calculated).toContain('aria-label="组织结构怎么算：在职人数按组织的占比"');
-  // 不写成 `A / B`，避免被读成除法。
   expect(calculated).not.toContain("在职人数 / 组织");
   expect(calculated).toContain(">按组织<");
   expect(calculated).toContain('aria-label="移除 组织结构"');

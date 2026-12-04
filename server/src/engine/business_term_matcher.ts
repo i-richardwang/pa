@@ -10,17 +10,13 @@ export type BusinessTermMatch = {
   term_ids: string[];
 };
 
-/** 大小写、全半角与连续空白视为相同；`+` 等业务符号保留。 */
+// 保留 `+` 等业务符号，不做标点清洗。
 export function normalizeBusinessTerm(value: string): string {
   return value.normalize("NFKC").toLocaleLowerCase().replace(/\s+/g, " ").trim();
 }
 
 const labelsOf = (term: MatchableBusinessTerm): string[] => [term.canonical_term, ...term.aliases];
 
-/**
- * 优先精确匹配；否则取输入中包含的最长完整标签，输入只是标签一部分时不匹配。
- * 单字标签只做精确匹配。
- */
 export function matchBusinessTerms(
   inputs: string[],
   terms: MatchableBusinessTerm[],

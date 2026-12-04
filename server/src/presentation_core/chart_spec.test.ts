@@ -242,7 +242,6 @@ describe("绑定错误提示", () => {
     expect(() => bindChartDecl({ type: "table", columns: ["degree"] }, CATEGORY)).toThrow(
       /列轴的「degree」不是时间、指标，也不是这次查询的维度/,
     );
-    // 这里不检查结果是否有时间轴；没有时由呈现层降级并说明。
     expect(bindChartDecl({ type: "table", columns: ["time"] }, CATEGORY)).toMatchObject({
       tableColumns: [{ kind: "metrics" }, { kind: "time", level: "bucket" }],
     });
