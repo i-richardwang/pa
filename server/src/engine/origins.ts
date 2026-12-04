@@ -1,4 +1,4 @@
-/** MCP Origin 校验、CORS 与 Better Auth trustedOrigins 使用同一套规则。 */
+// MCP Origin 校验、CORS 与 Better Auth trustedOrigins 共用此规则。
 
 export function isLocalOrigin(origin: string | null | undefined): origin is string {
   if (typeof origin !== "string") return false;

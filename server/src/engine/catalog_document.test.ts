@@ -329,7 +329,6 @@ describe("CatalogDocument", () => {
         member: "test_people_metrics.organization_name",
       },
     ]);
-    // 合并后的成员只含以下字段
     expect(Object.keys(activeEmployees[0]).sort()).toEqual([
       "available_in",
       "description",
@@ -406,9 +405,7 @@ describe("CatalogDocument", () => {
     const titles = payload.measures.map((m) => m.title);
     expect(titles).toContain("在职人数");
     expect(titles.filter((t) => t === "在职人数")).toHaveLength(1);
-    // scope_denominator 指标不单独公开
     expect(titles).not.toContain("在职人数范围合计");
-    // 但仍作为占比指标公式的分母显示
     expect(payload.measures.find((m) => m.title === "在职人数占比")?.formula).toEqual({
       numerator: "在职人数",
       numerator_id: "measure:active_employee_count",
@@ -451,7 +448,6 @@ describe("CatalogDocument", () => {
     const structure = byId.get("metric_domain:workforce_structure")!;
     const movement = byId.get("metric_domain:workforce_movement")!;
 
-    // 指标不携带域 id，归属只由指标域的 measure_ids 表达
     expect(payload.measures.every((member) => !("metric_domain_id" in member))).toBe(true);
     const owned = [...structure.measure_ids, ...movement.measure_ids];
     expect(owned).toContain("measure:ytd_primary_event_rate");
@@ -460,7 +456,6 @@ describe("CatalogDocument", () => {
       expect(payload.measures.some((member) => member.id === id)).toBe(true);
     }
 
-    // 可拆分维度按各域指标所在视图逐域判定
     const ids = payload.dimensions.map((member) => member.id);
     expect(structure.dimension_ids).toContain("dimension:classification_source");
     expect(movement.dimension_ids).not.toContain("dimension:classification_source");
@@ -538,7 +533,6 @@ describe("CatalogDocument", () => {
       constraints: { grain: "month", year_scoped: true },
     });
     expect(withGrain()).not.toHaveProperty("time_contract");
-    // 没有时间约束时只输出求值基准
     const plain = toSemanticCatalog(buildCatalogDocument(views)).measures.find(
       (member) => member.title.includes("在职人数") && !member.title.includes("YTD"),
     );
@@ -639,7 +633,6 @@ describe("CatalogDocument", () => {
     expect(
       payload.measures.find((measure) => measure.title === "综合得分")?.records_available,
     ).toBeUndefined();
-    // 公式组件写短名、成员是限定名，两种写法都解析为中文标题
     expect(payload.measures.find((measure) => measure.title === "事件率")?.formula).toEqual({
       numerator: "事件数",
       numerator_id: "measure:events",
@@ -678,7 +671,6 @@ describe("CatalogDocument", () => {
   });
 
   test("求值按年初累计但合同声明 window: selected 时目录构建失败", () => {
-    // recompute 指标的求值基准继承组件，公开的时间约束读合同声明，两者须一致
     const withRateWindow = (window: "selected" | "year_to_date"): CubeView[] => [
       {
         name: "flow",
@@ -731,7 +723,6 @@ describe("CatalogDocument", () => {
   });
 
   test("公式分子分母都有中文标题时才输出公式，不用物理名代替", () => {
-    // 分母在另一个视图，组件名按声明视图限定后匹配不到，只能按短名解析
     const rateViews = (denominator: string): CubeView[] => {
       const view = (name: string, measures: CubeView["measures"]): CubeView => ({
         name,
@@ -764,7 +755,6 @@ describe("CatalogDocument", () => {
       return [
         {
           ...leave,
-          // 内部计算输入：不可查询，只有业务标题
           internalMeasures: [
             {
               name: "leave.ytd_answered",
@@ -793,13 +783,11 @@ describe("CatalogDocument", () => {
       denominator: "YTD月均基数",
       denominator_id: "measure:ytd_headcount",
     });
-    // 内部计算输入没有公开 id，公式只带标题
     expect(rateOf("ytd_answered")?.formula).toEqual({
       numerator: "YTD事件数",
       numerator_id: "measure:ytd_event",
       denominator: "YTD答卷人数",
     });
-    // 组件没有标题时不输出公式
     const unnamed = rateOf("ytd_unnamed");
     expect(unnamed?.formula).toBeUndefined();
     expect(unnamed?.title).toBe("YTD事件率");
@@ -847,7 +835,6 @@ describe("CatalogDocument", () => {
     expect(result.metric_domains[0]).not.toHaveProperty("view");
 
     const activeEmployees = searchCatalogDocument(document, ["在职人数"]);
-    // 检索结果只含语义 id，不含物理绑定
     expect(activeEmployees.measures.filter((m) => m.title === "在职人数")).toHaveLength(1);
     expect(
       activeEmployees.measures.find((member) => member.title === "在职人数"),

@@ -18,7 +18,7 @@ const INSPECTOR_SECTION_RULE_CLASS =
   "mx-2 hidden border-pa-line border-b-[0.5px] pt-4 " +
   "group-data-[face=profile]/inspector:group-[&:not(:last-child)]/section:block";
 
-/** 6.5 = 图标宽 4 + 图标与名称间距 2.5（Tailwind spacing 单位）。 */
+// 6.5 = InspectorRow 图标宽 4 + 间距 2.5，用于子行与名称列对齐。
 export const INSPECTOR_ROW_INDENT_CLASS = "ml-6.5";
 
 export function InspectorSection({

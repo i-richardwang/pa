@@ -1,7 +1,7 @@
 import type { CubeMember, CubeView } from "../ports/cube_gateway.js";
 import { dimensionKind } from "./model_contract.js";
 
-/** Cube 的 title 可能带 view 标题前缀；优先用 shortTitle，缺失时只去掉与所属 view 标题完全匹配的前缀。 */
+// Cube 默认在 member.title 前拼接 view.title，优先用 shortTitle 或剥离精确前缀。
 export function memberDisplayTitle(
   views: CubeView[],
   memberName: string,
@@ -17,7 +17,6 @@ export function memberDisplayTitle(
   return prefix && title.startsWith(prefix) ? title.slice(prefix.length) : title;
 }
 
-/** overlapping 维度总是展示口径说明；其他维度只在声明 user_note 时展示。 */
 export function showDimensionNote(member: CubeMember | undefined): boolean {
   return (
     member?.meta?.user_note === true || (member ? dimensionKind(member) === "overlapping" : false)

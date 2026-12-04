@@ -1,13 +1,8 @@
-/**
- * 结果卡和名单卡共用的宿主逻辑：状态存储、App 握手、宿主上下文（深浅色与展示模式）、
- * 全屏请求和连接失败提示。载荷字段和工具名放在各自的 host 文件里。
- */
 import { App, applyDocumentTheme } from "@modelcontextprotocol/ext-apps";
 import type { McpUiHostContext } from "@modelcontextprotocol/ext-apps";
 import { useSyncExternalStore } from "react";
 import { PRODUCT_VERSION, RESULT_WIDGET_NAME } from "@product";
 
-/** 每张卡片状态都包含的宿主字段，取值来自宿主上下文。 */
 export type HostShellState = {
   displayMode: string;
   canFullscreen: boolean;
@@ -18,9 +13,7 @@ export const HOST_SHELL_INITIAL: HostShellState = { displayMode: "inline", canFu
 export type HostStore<S> = {
   get: () => S;
   set: (patch: Partial<S>) => void;
-  /** 供 React 组件订阅（useSyncExternalStore）。 */
   use: () => S;
-  /** 宿主关闭视图时清空订阅。 */
   clear: () => void;
 };
 
@@ -42,7 +35,6 @@ export function createHostStore<S>(initial: S): HostStore<S> {
   };
 }
 
-/** 两张卡都声明 inline 和 fullscreen 两种展示模式；名单卡的名称带 `-records` 后缀。 */
 export function createHostApp(nameSuffix = ""): App {
   return new App(
     { name: `${RESULT_WIDGET_NAME}${nameSuffix}`, version: PRODUCT_VERSION },
@@ -50,7 +42,7 @@ export function createHostApp(nameSuffix = ""): App {
   );
 }
 
-/** 只跟随宿主的深浅色，不使用宿主的调色变量（applyHostStyleVariables）。 */
+// 仅同步深浅色主题，不调用 applyHostStyleVariables 以免覆盖 PA 自身设计令牌
 export function applyHostContext<S extends HostShellState>(
   store: HostStore<S>,
   ctx: McpUiHostContext | undefined,
@@ -71,7 +63,7 @@ export async function requestFullscreen<S extends HostShellState>(
   store: HostStore<S>,
 ): Promise<void> {
   const result = await app.requestDisplayMode({ mode: "fullscreen" });
-  // 部分宿主不会发送 hostcontextchanged，所以先按响应更新
+  // 部分宿主切换后不派发 hostcontextchanged，须先按响应更新状态
   store.set({ displayMode: result.mode } as Partial<S>);
   if (result.mode !== "fullscreen") throw new Error("无法切换到全屏。");
 }

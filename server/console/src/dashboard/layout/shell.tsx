@@ -1,4 +1,3 @@
-/** ⌘/Ctrl+B 由侧栏组件自带处理；侧栏开合只由用户手动切换，偏好存在 localStorage。 */
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIcon,
@@ -152,7 +151,6 @@ export function DashboardShell({
   route: RouteKey;
   navigate: (r: RouteKey) => void;
   onSignOut: () => void;
-  /** 清单页布局：标题栏始终显示页名。详情页和表单页不开启。 */
   listChrome?: boolean;
   mainSurface?: MainSurface;
   settingsOpen?: boolean;
@@ -165,7 +163,6 @@ export function DashboardShell({
   const [open, setOpenState] = useState(() => localStorage.getItem(NAV_OPEN_KEY) !== "0");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  /** 命令面板没有触发按钮，关闭后的焦点目标由 `useOpenerFocus` 在打开时记录。 */
   const paletteFocus = useOpenerFocus();
 
   function openPalette(next: boolean) {
@@ -198,7 +195,6 @@ export function DashboardShell({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-    // paletteOpen 放进依赖：⌘K 要按当前开合状态切换，不能读到注册时的旧值。
   }, [open, paletteOpen]);
 
   const title = routeTitle(route, items);
@@ -251,7 +247,7 @@ export function DashboardShell({
   );
 }
 
-/** 在 document 捕获阶段监听：没有 Trigger 的 Sheet 不处理 Esc，也不保证事件冒泡出来。 */
+// 捕获阶段监听 document：无 Trigger 的 Sheet 不处理 Esc 且不保证冒泡。
 function useStageAsideEscape(
   aside: StageAside | null,
   rootRef: React.RefObject<HTMLElement | null>,
@@ -300,10 +296,7 @@ function StageAsideSheet({
   );
 }
 
-/**
- * 右栏显隐时组件树结构要保持不变：改用 Fragment 会让左列整段重新挂载，
- * 重置工作台的 `useState`（含配置栏开合）。
- */
+// 保持外层结构稳定，避免右栏显隐时左列重挂并重置工作台状态。
 function MainColumn({
   open,
   listChrome,
@@ -358,7 +351,6 @@ function MainColumn({
   );
 }
 
-/** 三种标题栏内容都用 `Titlebar` 的高度，否则页面内容会随侧栏开合上下跳动。 */
 function ShellTitlebar({
   open,
   listChrome,
@@ -372,7 +364,6 @@ function ShellTitlebar({
 }) {
   const detailCrumb = useDetailCrumb();
   const isMobile = useIsMobile();
-  /** 窄屏始终显示导航入口：`open` 是桌面端的展开偏好，不适用于窄屏。 */
   const showTrigger = !open || isMobile;
   const showBar = listChrome || !!detailCrumb || showTrigger;
   if (!showBar) return null;

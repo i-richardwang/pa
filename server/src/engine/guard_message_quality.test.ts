@@ -1,9 +1,3 @@
-/**
- * 拒绝文案质量的横切门禁：分析规格解析、时间规划与目录可见性各自 fail-closed，
- * 判据只有一条——面向用户的文案必须给出可执行的
- * 下一步，调用方读完就知道改哪个参数。故断言落在文案本身，不在是否抛错上；
- * 各护栏的判定逻辑由它们自己的用例覆盖。
- */
 import { describe, expect, test } from "bun:test";
 import type { CubeView, TimeContext } from "../ports/cube_gateway.js";
 import { parseAnalysisSpec } from "../semantic_core/analysis_spec.js";
@@ -150,23 +144,17 @@ describe("拒绝文案", () => {
     }
   });
 
-  /**
-   * 每条用例都来自真实会话里 Agent 走进的死路：文案要么指向唯一正确的改法，
-   * 要么点名当前可用的取值。反向断言保证合法写法不被这些护栏误伤。
-   */
   test("Agent 常见的错误写法，错误信息都指明具体改法", () => {
     const query = {
       measures: ["measure:active_employee_count"],
       time: { window: { kind: "current_month" as const } },
     };
 
-    // 并列两组指标：定义里根本没有这个落脚点，文案要指出合并与 derived.joined 两条出路。
     const parallel = errorMessage(() => parseAnalysisDefinition({ queries: [query, query] }));
     expect(parallel).toMatch(/query\.measures/);
     expect(parallel).toMatch(/derived\.joined/);
     expect(parallel).not.toMatch(/拆成多次 run_analysis 调用$/);
 
-    // 引用不存在的来源角色：文案要说补 derived.joined，而不是只说「来源不存在」。
     expect(
       errorMessage(() =>
         parseAnalysisDefinition({
@@ -181,7 +169,6 @@ describe("拒绝文案", () => {
       ),
     ).toMatch(/没有声明 derived\.joined/);
 
-    // 指标 id 写进表格列轴：文案要说清列轴的词汇，而不是「不在查询中」。
     expect(
       errorMessage(() =>
         parseSemanticViewIntent({
@@ -191,7 +178,6 @@ describe("拒绝文案", () => {
       ),
     ).toMatch(/列轴|分类通道/);
 
-    // 维度画成系列、指标当分类轴：跨通道引用在解析期就点名通道。
     expect(
       errorMessage(() =>
         parseSemanticViewIntent({ type: "bar", series: ["dimension:organization_name"] }),
@@ -203,7 +189,6 @@ describe("拒绝文案", () => {
       ),
     ).toMatch(/分类通道/);
 
-    // 反向：合法写法必须过，省略 dimensions / filters 是正确的「没有」。
     expect(() => parseAnalysisDefinition({ query })).not.toThrow();
     expect(() =>
       parseSemanticViewIntent({ type: "table", columns: ["time", "dimension:org"] }),

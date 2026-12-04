@@ -30,7 +30,7 @@ const MOTION = {
   stateAnimation: { duration: 0 },
 } as const;
 
-/** tool result `_meta` 中完整呈现块的键名（带命名空间前缀，MCP _meta 键名规范） */
+// MCP tool result _meta 键名须带命名空间前缀。
 export const PRESENTATION_META_KEY = "ai.pa/presentation";
 
 export type AxisFormats = {
@@ -160,7 +160,7 @@ const BLURRED = CHART_CHROME.blurred.light;
 export { CHART_CHROME, FONT_FAMILY } from "./design_tokens.js";
 export { DIVERGING_PALETTES, shadingStops } from "./table_shading.js";
 
-/** 渲染端在宿主暗色下递归替换 option 内的已知颜色（键恒为小写亮色原值）。 */
+// 键须为小写浅色值，供渲染端在暗色主题下查表替换。
 export const CHART_DARK_COLORS: Record<string, string> = Object.fromEntries(
   [...CHART_SERIES, ...Object.values(CHART_CHROME)]
     .filter((pair) => pair.light !== pair.dark)
@@ -233,10 +233,7 @@ function labelColumnWidth(labels: string[]): number {
   return Math.ceil(Math.min(widest, LABEL_COLUMN.max));
 }
 
-/**
- * 图例色点与画布系列共用这道取色式。
- * echarts 的 blur/focus 状态机不声明；`emphasis` 只用来把指针所在那一列的点填实。
- */
+// 不使用 ECharts 内置 focus/blur 状态，图例与系列统一通过此函数计算失焦色。
 export function focusedColor(color: string, index: number, focused: number | null): string {
   return focused === null || focused === index ? color : BLURRED;
 }
@@ -252,10 +249,7 @@ function recolor<T>(node: T, from: string, to: string): T {
   return node;
 }
 
-/**
- * 换焦点只重出样式段与层序，`data` 不动；饼图换的是整份调色板。
- * 前提是本色只以字面值出现，故系列在编译期一次建成、不回补（见 `resolveSeries`）。
- */
+// 焦点切换仅下发样式与层级补丁（不传 data），依赖系列样式中以字面量写入 item.color 供精确替换。
 export function focusPatch(
   chart: ViewChart,
   focused: number | null,
@@ -302,10 +296,7 @@ export const SERIES_Z = { focused: 1000 } as const;
 export const seriesZ = (index: number) => 2 * index + 2;
 export const haloZ = (index: number) => 2 * index + 1;
 
-/**
- * 折线的垫层一律追加在真系列之后，真系列的序号因此不动：
- * `model.legend` 与 option.series 按序号对位，真系列条数以 `model.legend.length` 为准。
- */
+// 折线描边底衬须追加在真实系列之后，保持 option.series 前段与 model.legend 索引一一对应。
 function lineHalo(values: (number | null)[], index: number) {
   return {
     type: "line",
@@ -318,10 +309,7 @@ function lineHalo(values: (number | null)[], index: number) {
   };
 }
 
-/**
- * 末点实心标记走 markPoint，`series.data` 保持裸数值。
- * 色显式写在自己的 itemStyle 上：ECharts 的继承只取系列级 `color`，而焦点换色只重出样式段。
- */
+// markPoint 须显式设置 itemStyle.color：焦点补丁只更新样式段，不重写系列级 color。
 function latestMarkPoint(values: (number | null)[], latest: number | undefined, color: string) {
   const value = latest === undefined ? null : values[latest];
   if (value === null || value === undefined) return {};
@@ -338,9 +326,7 @@ function latestMarkPoint(values: (number | null)[], latest: number | undefined, 
   };
 }
 
-/**
- * `showSymbol` 关时 echarts 只在指针命中处现出那一颗点；渲染端按实宽翻这一位。
- */
+// 渲染端会按容器实际宽度动态切换 showSymbol（为 false 时 ECharts 仅在悬停处显示数据点）。
 function lineSeriesPreferences(color: string, multi: boolean) {
   return {
     color,
@@ -352,6 +338,7 @@ function lineSeriesPreferences(color: string, multi: boolean) {
     ...(multi ? {} : { areaStyle: { color } }),
     emphasis: {
       scale: 1.35,
+      // 显式指定线色，防止 ECharts 悬停时自动提亮颜色
       lineStyle: { color },
       itemStyle: { color, borderColor: CHART_SURFACE, borderWidth: 1 },
     },
@@ -368,11 +355,7 @@ function barSeriesPreferences(color: string) {
   };
 }
 
-/**
- * tooltip 组件只留指针与读数索引：整列触发（折线的命中体只有 6px 圆点，逐项触发命不中），
- * `showContent` 关——读数卡是另一层浮层，此处只按 `updateAxisPointer` 报出落在哪一格。
- * 饼图没有类目轴也就没有指针，索引由逐项 mouseover 报出，故整个组件关掉。
- */
+// 启用 tooltip 但关闭 showContent，仅用于驱动 axisPointer 并通过 updateAxisPointer 向自定义读数浮层报出索引。
 function pointerOption(hasBar: boolean) {
   return {
     show: true,
@@ -398,10 +381,7 @@ export const PLOT_PADDING: Record<
   page: { left: 0, right: 0, top: 0, bottom: 30 },
 };
 
-/**
- * 画不画那圈圆角发丝框按宿主场景定、不看形态。
- * 框落在 DOM（`PlotSlab`）而不是 echarts 的 grid：canvas 画不出圆角。
- */
+// 绘图区圆角边框由外层 DOM（PlotSlab）绘制，不由 ECharts grid 绘制（grid 不支持圆角）。
 export const PLOT_FRAME: Record<ViewScene, boolean> = {
   card: true,
   tile: false,
@@ -410,10 +390,7 @@ export const PLOT_FRAME: Record<ViewScene, boolean> = {
 
 export const PLOT_RADIUS = 10;
 
-/**
- * 写成字面量：Tailwind 只扫源码里出现过的类名，拼出来的那种扫不到。
- * 与 `PLOT_PADDING` 的横向档同值，由 echart.test.tsx 逐档对表看住。
- */
+// 须返回静态类名供 Tailwind 扫描，且与 PLOT_PADDING 横向间距保持一致（由 echart.test.tsx 校验）。
 export function sceneInsetClass(scene: ViewScene): "px-0" | "px-4" {
   return PLOT_PADDING[scene].left === 0 ? "px-0" : "px-4";
 }
@@ -530,12 +507,7 @@ function recordPoints(rows: ChartRow[], sourceRows: ChartSourceRow[], series: Se
   };
 }
 
-/**
- * 图级数值标签：main=仅第一主系列，all=全部系列。
- * 每条真系列都配齐形制，`show` 才是开关——焦点期要现出档位未选中的那条。
- * 系列色对底片的对比度两个主题都过 1.45（design_tokens 测试看住），故不带运行时调暗环节。
- * 堆叠段标签进段内，平铺条朝值轴末端画。
- */
+// 所有真实系列均须输出完整 label 样式，焦点切换时仅通过 label.show 控制显隐。
 function valueLabel(show: boolean, color: string, position: "inside" | "top" | "right") {
   return {
     show,
@@ -552,13 +524,12 @@ function valueLabel(show: boolean, color: string, position: "inside" | "top" | "
   };
 }
 
-/** 值标签的顶部余量（px）：间距 6 + 底片 18，余下是描边与最高点自身的缓冲。 */
+// 值标签顶部留白（px）：间距 6 + 标签高 18 + 描边与顶点缓冲 6。
 const VALUE_LABEL_HEADROOM = 30;
 
-/** 标签底片与数据点/条端的间距（px）。 */
 const VALUE_LABEL_GAP = 6;
 
-/** 值标签底片宽（px）：渲染层密度守卫与横排右栏都按它算。 */
+// 估算值标签宽度（px），供渲染层密度控制与横向条形图右侧留白共用。
 export function valueLabelPillWidth(text: string): number {
   const width = [...text].reduce((sum, ch) => {
     if (/\d/.test(ch)) return sum + 8;
@@ -572,7 +543,6 @@ export function valueLabelPillWidth(text: string): number {
   return Math.max(width + 10, 20);
 }
 
-/** 横排条右侧标签要占的框内余量：最宽底片 + 号距 + 描边缓冲。 */
 function valueLabelSpan(series: ResolvedSeries[]): number {
   let widest = 0;
   for (const s of series) {
@@ -653,10 +623,7 @@ const OPTION_BASE = {
   ...MOTION,
 } as const;
 
-/**
- * `containLabel` 恒关，框也不由 grid 画（见 `PLOT_FRAME`）：四缘必须在渲染前算得出，
- * DOM 那层框才对得上。四缘数字由渲染端按 `PLOT_PADDING` 加 `plot_gutter`/`plot_inset` 算定。
- */
+// containLabel 须为 false，确保绘图区边距由渲染端按 PLOT_PADDING 与 plot_gutter/plot_inset 精确对齐 DOM 边框。
 const GRID = { containLabel: false } as const;
 
 type CartesianInput = {
@@ -726,8 +693,7 @@ type ChartStyle = {
 function trendOption(spec: TrendSpec, style: ChartStyle): ViewChart {
   const categories = spec.rows.map((r) => String(r.t ?? ""));
   const series = resolveSeries(spec.series, spec.rows, style.display, markOf(spec.series, "line"));
-  // 「最新」取每条系列都有值的最后一个桶，不是单纯的最后一行：当月未完时存量已有数而流量
-  // 还空着，取最后一行会让同一断面的读数缺几个。
+  // 最新点取所有系列均有值的最后一个时间桶，避免当月未结账时存量有数而流量为空导致截面残缺。
   const latestIndex = lastIndexWhere(spec.rows.length, (i) =>
     series.every((s) => s.values[i] !== null),
   );

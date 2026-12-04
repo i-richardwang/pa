@@ -96,7 +96,6 @@ const tableReplay: ReplayPayload = {
   },
 };
 
-/** 只有折线呈现渲染「系列」节，检查节标题重名要用折线草稿；呈现类型取自草稿规格。 */
 const lineDraft = (): AnalysisEditState => {
   const draft = draftFixture();
   return {
@@ -220,7 +219,6 @@ test("同一栏里没有两个同名节题", () => {
   expect([...new Set(titles)]).toHaveLength(titles.length);
 });
 
-/** 带明细绑定和 revision 的已保存结果，是开放明细的最低条件。 */
 const projectableReplay = (): ReplayPayload => ({
   ...tableReplay,
   revision: 3,

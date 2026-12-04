@@ -26,7 +26,6 @@ function freshPath() {
   return join(tmpdir(), `pa_usage_stats_test_${runId}_${seq}.db`);
 }
 
-/** 写入分析成功（带 title）、重跑、目录命中与未命中、分析报错各一类日志 */
 async function seed(path: string) {
   const usage = createUsage(createTestAppDatabase(path));
   await usage.log({

@@ -1,8 +1,4 @@
-/**
- * 文本瓦片的 Markdown 渲染。创建者写的 md 会在其他成员的浏览器里渲染，开启原生 HTML 会造成存储型 XSS：
- * 保持 react-markdown 默认行为（转义原生 HTML、urlTransform 过滤 javascript:），不要引入 rehype-raw。
- * 不使用 `@/` 别名导入，便于测试直接渲染。
- */
+// 禁止引入 rehype-raw 等原生 HTML 渲染插件：文本瓦片跨成员展示，开启原生 HTML 会导致存储型 XSS。
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 

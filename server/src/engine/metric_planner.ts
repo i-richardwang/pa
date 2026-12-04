@@ -1,4 +1,3 @@
-/** 正式指标 Planner：把逻辑指标查询编译为数量最少的单事实 Cube 子查询。 */
 import type { TopNSelectionSpec } from "../semantic_core/analysis_spec.js";
 import type { TimeSourceRegistry } from "../semantic_core/time_source.js";
 import type { TimeInput } from "../semantic_core/time_contract.js";
@@ -33,18 +32,17 @@ export type ExecutableMetricNode = AggregateMetricNode | MetricNode;
 export type MetricQueryLeg = {
   source_view: string;
   plan: PlannedQueryLeg;
-  /** 来源维度成员到逻辑查询维度成员的映射。 */
+  // 来源维度成员名 -> 逻辑查询维度成员名
   dimensions: Record<string, string>;
-  /** 来源叶子度量到规范指标 id 的映射。 */
+  // 来源叶子度量名 -> 规范指标 id
   measures: Record<string, string>;
 };
 
-/** 聚合后最小支撑量保护；支撑指标的叶子由 Planner 加入子查询。 */
 export type PlannedResultGuard = {
   kind: "minimum_support";
-  /** 受保护的输出指标限定名。 */
+  // 物理限定成员名（view.member）
   measure: string;
-  /** 判定支撑量的指标语义 id。 */
+  // 规范指标 id（measure:...）
   support_measure: string;
   threshold: number;
 };
@@ -240,7 +238,7 @@ export function planMetricQuery(
   return planMetricQueryWithPlanning(query, planning, views, options.timeView, options.selection);
 }
 
-/** 解析一个语义查询视图的业务时间；同一视图展开的排名、总体等 grouping set 共用此结果，不各自重新解析。 */
+// 同一视图展开的所有 grouping set 共用此解析结果，不得各自重新解析业务时间。
 export function resolveMetricQueryPlanning(
   query: CubeQuery,
   time: TimeInput | undefined,
@@ -268,7 +266,7 @@ function metricClockQuery(query: CubeQuery, index: MetricIndex): CubeQuery {
   };
 }
 
-/** 观测指标按投放源选期，日历指标按依赖图中各来源共同覆盖的月份选期。 */
+// 观测指标按投放源选期，日历指标按依赖图中各来源共同覆盖月份选期。
 export function measureDataAsOf(
   views: CubeView[],
   context: TimeContext,
@@ -319,7 +317,6 @@ function metricQueryParts(query: CubeQuery, index: MetricIndex): MetricQueryPart
   return { requested, outputMetricIds, nodes, resultGuards, leaves };
 }
 
-/** 使用视图已解析的业务时间规划一个 grouping set。 */
 export function planMetricQueryWithPlanning(
   query: CubeQuery,
   planning: ResolvedTimePlanning,
@@ -404,7 +401,6 @@ export function planMetricQueryWithPlanning(
   };
 }
 
-/** 从模型声明提取聚合后结果保护规则，并把支撑指标加入执行图。 */
 function resultGuardsOf(
   member: CubeMember,
   index: MetricIndex,

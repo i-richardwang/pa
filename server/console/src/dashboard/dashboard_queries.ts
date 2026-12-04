@@ -1,4 +1,3 @@
-/** 控制台服务端资源查询；报告编辑器相关的查询在 editor_queries.ts。 */
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ADD_BOARD_ITEM_PAYLOAD_SCHEMA,
@@ -67,7 +66,6 @@ export const dashboardKeys = {
   analysisReplay: (id: string) => ["analysis_replay", id] as const,
   boards: ["boards"] as const,
   board: (id: string) => ["board", id] as const,
-  /** TanStack Query 按结构哈希查询键，对象可以直接放进键。 */
   boardReportReplay: (boardId: string, reportId: string, timeOverride: TimeIntent | null) =>
     ["board_report_replay", boardId, reportId, timeOverride] as const,
   users: ["users"] as const,
@@ -77,7 +75,6 @@ export const dashboardKeys = {
   usage: (days: number, offset: number) => ["usage", days, offset] as const,
 };
 
-/** 清单移除的乐观更新：先移除对应行，失败时由 mutation 用 onMutate 保存的快照回滚。 */
 export function withoutRow<T extends { rows: Array<{ id: string }> }>(
   payload: T | undefined,
   id: string,
@@ -128,7 +125,6 @@ export function useAdminBusinessTerms(enabled = true) {
   });
 }
 
-/** 服务端 Catalog 每次解析都读取最新术语，写入后只需失效两份术语缓存。 */
 function useBusinessTermMutation<TInput, TResult>(mutationFn: (input: TInput) => Promise<TResult>) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -193,10 +189,7 @@ export function useRestoreBusinessTerm() {
   );
 }
 
-/**
- * 维度候选值与 MCP values_of 走同一接口和粒度校验；结果随行级权限变化，不缓存。
- * 输入去抖期间保留上一批结果。
- */
+// 候选值受行级权限约束，禁用缓存（staleTime/gcTime 均为 0）。
 export function useDimensionValues(member: string, contains: string, enabled = true) {
   return useQuery({
     queryKey: dashboardKeys.dimensionValues(member, contains),
@@ -240,7 +233,6 @@ export function useMyAnalyses(days: number, limit: number, offset: number, enabl
   });
 }
 
-/** 按当前浏览者权限重新执行，返回最新数据。 */
 export function useAnalysisReplay(id: string) {
   return useQuery({
     queryKey: dashboardKeys.analysisReplay(id),
@@ -294,7 +286,7 @@ export function boardReportReplayQueryOptions(
   };
 }
 
-/** 编辑器以这份载荷为会话基线，窗口重新聚焦时不能重新取数替换它。 */
+// 编辑器以此载荷为会话基线，禁止窗口聚焦时自动重拉。
 export function useBoardReportReplay(boardId: string, reportId: string) {
   return useQuery({
     ...boardReportReplayQueryOptions(boardId, reportId, null),
@@ -432,7 +424,6 @@ export function useApiKeys() {
 
 export type ApiKeyRow = NonNullable<ReturnType<typeof useApiKeys>["data"]>[number];
 
-/** 完整 key 只在创建响应里出现一次，由调用方展示。 */
 export function useCreateApiKey() {
   const queryClient = useQueryClient();
   return useMutation({

@@ -1,7 +1,3 @@
-/**
- * canonical model 的结构能力层：装配规范指标域、规范维度构件、物理事实与正式指标血缘。
- * 它既是能力呈现和仓库模型门禁的共同输入，也是进程级 canonical model 的组成部分；不产生事实 join。
- */
 import { parse } from "yaml";
 import type { MetricDomainId } from "./metric_domain_id.js";
 import type { MetricTimeContract } from "./metric_time_contract.js";
@@ -56,7 +52,6 @@ export type SemanticCatalogDimensionGroupBinding = {
   members: string[];
 };
 
-/** 一个规范维度构件及其物理可用绑定。 */
 export type SemanticCatalogDimensionGroup = {
   name: string;
   title: string;
@@ -69,7 +64,6 @@ export type SemanticCatalogMetric = { name: string; title: string };
 
 export type SemanticCatalogMetricDomainBinding = {
   fact: string;
-  /** 该事实为域内指标提供的叶子指标；内部计算叶子允许存在但不进入用户清单。 */
   includes: string[];
 };
 
@@ -78,7 +72,6 @@ export type SemanticCatalogMetricDomain = {
   title: string;
   description: string;
   metrics: SemanticCatalogMetric[];
-  /** 域内全部指标共同可用的规范维度。 */
   dimensions: string[];
   bindings: SemanticCatalogMetricDomainBinding[];
 };
@@ -95,7 +88,6 @@ export type SemanticModelCatalog = {
   time_sources: SemanticCatalogTimeSource[];
 };
 
-/** 正式指标图给统一目录的最小语义投影；公式仍以运行时正式指标模型为唯一事实源。 */
 export type SemanticCatalogFormalMetric = {
   name: string;
   title: string;
@@ -138,7 +130,7 @@ type RawCube = {
   title?: string;
   description?: string;
   meta?: RawCubeMeta;
-  /** 架构禁运行时 join：本键只为 fail-closed 拒绝而存在，内容一律不解析。 */
+  // 仅用于检测并拒绝 YAML 中的 joins 声明，不做解析。
   joins?: unknown;
   dimensions?: RawMember[];
   measures?: RawMember[];
@@ -240,7 +232,6 @@ function mergeNamed<T extends { name?: string }>(parent: T[] = [], child: T[] = 
   return [...values.values()];
 }
 
-/** Cube extends 只在装配期展开模型复用，不产生运行时 join。 */
 function resolveCubeInheritance(
   name: string,
   rawByName: ReadonlyMap<string, RawCube>,

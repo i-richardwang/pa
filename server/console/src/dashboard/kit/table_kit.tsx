@@ -97,7 +97,7 @@ export function RowMenu({
 export type SortDir = "asc" | "desc";
 export type SortState<K extends string> = { key: K; dir: SortDir } | null;
 
-/** accessors 须是稳定引用（如模块级常量），否则每次渲染都会重新排序。 */
+// accessors 须保持稳定引用（如模块级常量），否则每次渲染都会触发重排。
 export function useTableSort<T, K extends string>(
   rows: readonly T[] | undefined,
   accessors: Record<K, (row: T) => string | number | null | undefined>,

@@ -1,4 +1,3 @@
-/** 把语义分析编译为物理执行计划与呈现声明。 */
 import { memberShortName } from "../semantic_core/member_name.js";
 import {
   isDerivedViewSpec,
@@ -61,7 +60,6 @@ import { planMetricRecordProjection } from "../semantic_core/record_projection_p
 import { projectPresentation } from "../presentation_core/presentation_projection.js";
 import type { ChartDecl } from "../presentation_core/chart_decl.js";
 
-/** 对外公开的结果来源：单来源直查、跨来源组合（来源标题与关联键）或不可行原因；不含物理视图名。 */
 export type SemanticRoute =
   | {
       status: "direct";
@@ -76,10 +74,8 @@ export type SemanticRoute =
   | { status: "incompatible"; result_view_id: string; reason: string };
 
 export type CompiledAnalysisView = {
-  /** 内部执行计划，计算节点与结果视图均已解析；不直接对外返回。 */
   plan: ExecutionPlan;
   presentation: PresentationSpec;
-  /** 面向 Web 渲染的公共列声明；不含物理成员名。 */
   render_decl: ChartDecl;
   routes: SemanticRoute[];
   record_projection_bindings: RecordProjectionBindings;
@@ -146,7 +142,6 @@ function routesForPlans(roles: string[], plans: QueryIntentPlan[]): SemanticRout
   });
 }
 
-/** 派生结果的来源：各来源查询的标题与 join 关联键。 */
 function routeForDerived(
   catalog: CompilerCatalog,
   definition: AnalysisDefinition,
@@ -350,7 +345,7 @@ function compileBoundChart(
   const seriesChannels = {
     y,
     ...(secondary.length ? { y2: secondary.map((id) => bind(id, "measure")) } : {}),
-    // 为空也要输出：呈现层见到 annotations 字段就不再自行推断辅助标注。
+    // 即使为空也必须输出该字段：呈现层以字段是否存在区分显式空标注与自动推断。
     annotations: annotations.map((id) => bind(id, "measure")),
     ...(chart.group_by ? { group_by: bind(chart.group_by, "dimension") } : {}),
     ...(display ? { display } : {}),
@@ -660,7 +655,6 @@ function compileComposition(
   };
 }
 
-/** catalog 须是当前用户可见的目录。 */
 export function compileAnalysisView(
   catalog: CompilerCatalog,
   input: { analysis: AnalysisDefinition; view: SemanticViewIntent },
@@ -697,7 +691,6 @@ export function compileAnalysisView(
     (plan): plan is Extract<QueryIntentPlan, { status: "direct" }> => plan.status === "direct",
   );
   const queryById = new Map(directPlans.map((item) => [item.query.id, item.query]));
-  // query.id 等于意图 id；不可行计划已在上面抛错，每个意图都有 direct 计划。
   const planByIntent = new Map(directPlans.map((item) => [item.query.id, item]));
   const physicalViews: Array<QueryViewSpec | DerivedViewSpec> = sources.map(({ role, query }) => {
     const plan = planByIntent.get(role);

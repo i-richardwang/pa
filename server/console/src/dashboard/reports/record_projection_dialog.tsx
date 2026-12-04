@@ -47,7 +47,6 @@ export type RecordProjectionDialogRequest = Omit<
   "offset" | "limit"
 > & {
   target: RecordProjectionDialogTarget;
-  /** 所点单元格坐标的显示文本，由客户端与请求体一起构造，不需要请求服务端。 */
   display: RecordProjectionCoordinateDisplay;
 };
 
@@ -196,7 +195,6 @@ export function RecordProjectionDialog({
                   <LoadingMark className="py-16" />
                 </div>
               ) : data && !data.rows.length && !data.offset ? (
-                // 值为零的单元格也能打开，空记录集需要显示提示。
                 <div className="flex min-h-48 items-center justify-center text-sm text-pa-muted">
                   当前条件下没有构成记录。
                 </div>

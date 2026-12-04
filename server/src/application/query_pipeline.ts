@@ -33,7 +33,6 @@ export type ExecutedViewResult = {
   block: EngineViewBlock;
   sampleForModel: boolean;
   sourceSemantics?: DerivedSourceSemantics;
-  /** 按执行结果解析出的公共列 id，覆盖 plan.output.columns 中的同名映射。 */
   resolvedDeliveryColumns?: Record<string, string>;
   exportPlan?: MetricQueryPlan;
   groupSelection?: BoundGroupSelection;
@@ -41,9 +40,7 @@ export type ExecutedViewResult = {
 
 export type QueryRunResult = {
   payload: QueryPayload;
-  /** 未按模型样本截断的完整行块。 */
   fullRowViewBlock: ViewBlock;
-  /** 呈现声明，列引用已换成公共列 id。 */
   decl: ChartDecl;
   fullRows?: FullRowsBlock;
   exportPlan?: MetricQueryPlan;
@@ -85,7 +82,6 @@ function projectNotes(notes: EngineViewBlock["query_notes"] | undefined, deliver
   }));
 }
 
-/** 把执行列名换成公共列 id；QueryPayload 中不能出现物理成员名。 */
 function projectOutputBlock(
   block: EngineViewBlock,
   delivery: OutputDelivery,

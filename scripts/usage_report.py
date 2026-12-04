@@ -2,21 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""汇总 app.db 中的使用日志，生成最近 N 天的 MCP 使用报告。
-
-报告分八节：
-1. 调用量：按工具和结果统计，附结果被截断的次数
-2. Agent 查询行为：多概念检索的零命中比例、维度取值查询次数、返回 0 行的分析次数；
-   发布新指标或修改 Skill 后，这些数字变差说明 Agent 的查询方式出了问题
-3. 分析问题：Agent 传入的 title 原文，即用户实际提出的数据问题
-4. 人员明细查看：按结果统计查看次数和返回行数
-5. catalog 未命中术语：逐个术语统计未命中次数
-6. 待处理反馈：Agent 提报的数据缺口
-7. 派生查询排行：按查询指纹统计派生公式，高频的可考虑建成正式指标
-8. 报错调用：按报错文本统计
-
-用法：uv run scripts/usage_report.py [--days 30] [--db server/data/app.db]
-"""
+"""汇总 app.db 中的使用日志，生成最近 N 天的 MCP 使用报告。"""
 
 from __future__ import annotations
 

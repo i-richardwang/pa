@@ -1,4 +1,3 @@
-/** 管理员日志页与 scripts/usage_report.py 消费同一 usage_log。 */
 import { type ReactNode, useState } from "react";
 import type {
   UnansweredPayload,
@@ -130,7 +129,6 @@ function toolLabel(tool: string): string {
   return TOOL_LABELS[tool] ?? tool;
 }
 
-/** 分面只有一张表时不传 title。 */
 function TableSection({
   title,
   description,
@@ -171,7 +169,6 @@ function VolumeCard({ overview }: { overview: UsageOverviewPayload }) {
               <TableRow key={`${c.tool}-${c.outcome}`}>
                 <TableCell>{toolLabel(c.tool)}</TableCell>
                 <TableCell>
-                  {/* 成功用中性徽标，只有报错用彩色状态徽标。 */}
                   {c.outcome === "ok" ? <Badge>成功</Badge> : <Badge variant="error">报错</Badge>}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">{c.n}</TableCell>

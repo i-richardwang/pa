@@ -56,20 +56,17 @@ export function AnalysisWorkbench({
   saveLabel,
 }: {
   crumb: { href: string; label: string };
-  /** 草稿载入前显示的标题。 */
   title: string;
   session: AnalysisEditSession;
   catalog: CatalogPayload | null;
   actions?: ReactNode;
   error?: string | null;
-  /** 工作台据此生成单元格明细弹窗，调用页面无需另行接入。 */
   recordSource: RecordProjectionSource;
-  /** 主保存按钮文案：本人报告为「保存」，未保存过的分析为「存为报告」。 */
   saveLabel: string;
 }) {
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [recordRequest, setRecordRequest] = useState<RecordProjectionDialogRequest | null>(null);
-  // 只在显示已保存结果时开放明细，草稿的查询条件可能与已保存版本不一致。
+  // 仅展示已保存重放时开放明细，草稿预览与服务端已保存版本不一致。
   const records = useRecordProjection({
     source: recordSource,
     replay: session.activeReplay,
@@ -117,7 +114,6 @@ export function AnalysisWorkbench({
             {saveLabel}
           </Button>
         )}
-        {/* 右栏展开时收起按钮在右栏标题栏里，这里只在右栏收起后显示展开按钮。 */}
         {!inspectorOpen ? (
           <HeaderIconButton label="展开配置栏" onClick={() => setInspectorOpen(true)}>
             <PanelRightIcon aria-hidden="true" />

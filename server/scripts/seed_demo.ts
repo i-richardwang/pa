@@ -1,4 +1,3 @@
-/** 基于公开虚构数据写入 Demo 报告、看板和通用业务术语。 */
 import { randomUUID } from "node:crypto";
 import { createBusinessTermRegistry } from "../src/application/business_term_registry.js";
 import { createCatalogService } from "../src/application/catalog_service.js";

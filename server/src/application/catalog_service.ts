@@ -38,7 +38,6 @@ import type { BusinessTermRegistry } from "./business_term_registry.js";
 import type { CubeSecurityContext, TimeContext } from "../ports/cube_gateway.js";
 import { InvalidRequestError, UnavailableError } from "./errors.js";
 
-/** 用户只看到可重试提示；模型装配的完整诊断保留在 cause 和服务端日志中。 */
 export class SemanticModelUnavailableError extends UnavailableError {
   constructor(cause: unknown) {
     super("数据模型暂时不可用，请稍后重试", cause);
@@ -76,7 +75,6 @@ export type CatalogService = {
   ): Promise<CatalogDimensionValues>;
 };
 
-/** 业务术语的相关成员只扩大本次检索结果，不写入目录文档和编译器目录，也不影响查询编译与执行。 */
 export function createCatalogService(deps: {
   logger: Logger;
   cube: Pick<CubeGateway, "meta" | "load" | "timeContext">;
@@ -84,7 +82,7 @@ export function createCatalogService(deps: {
   businessTerms: Pick<BusinessTermRegistry, "resolve">;
 }): CatalogService {
   const model = async (principal: Principal) => {
-    // cubeSecurityContext 的授权错误要原样返回给用户，所以放在 try 之外。
+    // 留在 try 外，避免把 cubeSecurityContext 的授权错误误包成 503。
     const context = cubeSecurityContext(principal);
     try {
       const views = await deps.cube.meta(context);
@@ -195,7 +193,6 @@ export function createCatalogService(deps: {
 
     async dimensionValues(principal, memberId, contains) {
       const { context, views, compiler, time_sources: sources } = await model(principal);
-      // 入参是语义 member id，在服务端解析成物理成员后查询候选值；响应不包含物理成员名。
       const semantic = catalogMember(compiler, memberId, "dimension");
       if (!semantic) {
         throw new InvalidRequestError(`维度 ${memberId} 不在当前目录中`);

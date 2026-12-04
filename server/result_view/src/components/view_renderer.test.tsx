@@ -62,14 +62,12 @@ const render = (props: Partial<ViewRendererProps> & { payload?: QueryPayload }) 
   );
 };
 
-/** 去掉 HTML 标签和多余空白，只保留可读文本。 */
 const text = (html: string) =>
   html
     .replace(/<[^>]*>/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 
-/** 表体各单元格的文本（去掉单元格内的包装标签），用于比较数据内容。 */
 const cells = (html: string) => {
   const body = html.slice(html.indexOf("<tbody"));
   return [...body.matchAll(/<td[^>]*>(.*?)<\/td>/g)].map((m) => m[1].replace(/<[^>]*>/g, ""));
@@ -90,7 +88,6 @@ test("结果卡和瓦片渲染同一份结果时，单元格内容一致，只�
   expect(cells(card)).toEqual(["研发", "120", "市场", "45"]);
   expect(cells(tile)).toEqual(cells(card));
 
-  // 结果卡显示标题和口径说明栏，瓦片不显示
   expect(text(card)).toContain("各组织在职人数");
   expect(text(card)).toContain("口径：在职含试用期");
   expect(text(tile)).not.toContain("各组织在职人数");
@@ -106,7 +103,6 @@ test("整页场景的单元格与结果卡一致；标题由页头显示，行�
   expect(text(page)).not.toContain("数据截至");
   expect(text(page)).not.toContain("口径：在职含试用期");
   expect(page).not.toContain(VIEW_SCENES.page.countBar);
-  // fill 场景高度取容器高度，表格内部滚动
   expect(page).toContain("overflow-auto");
 });
 
@@ -114,10 +110,8 @@ test("瓦片不显示标题栏和口径说明栏，数据内容不受影响", ()
   const card = render({ scene: "card" });
   const tile = render({ scene: "tile" });
   expect(cells(tile)).toEqual(cells(card));
-  // 结果卡显示标题和数据截至时间，瓦片由自己的标题栏显示
   expect(text(card)).toContain("数据截至");
   expect(text(tile)).not.toContain("数据截至");
-  // 行数栏属于表格，两种场景都显示
   expect(text(card)).toContain("共 2 行");
   expect(text(tile)).toContain("共 2 行");
 });
@@ -136,7 +130,6 @@ test("只有一个结果时直接显示，不显示结果切换导航", () => {
   expect(cells(html)).toEqual(["研发", "120", "市场", "45"]);
 });
 
-/** 指标卡标签的 className（见 kpis.tsx），用于定位标签，避免与页面上其他灰色文字混淆 */
 const KPI_LABEL = "mb-2 text-pa-muted text-xs leading-4";
 
 test("指标卡：数值水平垂直居中；单个指标不显示标签，多个指标时标签在数值上方", () => {
@@ -148,14 +141,12 @@ test("指标卡：数值水平垂直居中；单个指标不显示标签，多�
     presentation: compilePresentationBlock(singlePayload.view, KPI_DECL),
     scene: "tile",
   });
-  // 数值字号按容器宽度分档（用容器查询，不内联 style），使用等宽数字，宽度由父容器均分
   expect(single).toContain("@container");
   expect(single).toContain("flex-1");
   expect(single).toContain("text-[24px]");
   expect(single).toContain("@sm:text-[48px]");
   expect(single).toContain("tabular-nums");
   expect(single).not.toContain("font-size:");
-  // 单个指标不显示标签（标题由容器显示）
   expect(single).not.toContain(KPI_LABEL);
 
   const multiPayload = payload({
@@ -172,7 +163,6 @@ test("指标卡：数值水平垂直居中；单个指标不显示标签，多�
 
 test("页面底栏不属于结果内容：任何场景都不渲染它，行数和时间栏由宿主放在底栏里", () => {
   const leading = <span data-testid="time-bar-probe">时间栏占位</span>;
-  // 三个场景的结果内容都不包含底栏，也不渲染时间栏
   for (const scene of ["card", "tile", "page"] as const) {
     expect(render({ scene })).not.toContain("time-bar-probe");
   }
@@ -187,7 +177,6 @@ test("页面底栏不属于结果内容：任何场景都不渲染它，行数�
   expect(footer).toContain("time-bar-probe");
   const footerText = footer.replace(/<[^>]*>/g, " ");
   expect(footerText).toContain("共 2 行");
-  // 数据截至时间由时间栏的 Tooltip 显示；底栏紧挨时间栏，两处都显示时间容易让人以为不一致
   expect(footerText).not.toContain("数据截至");
 });
 
@@ -196,7 +185,6 @@ test("底栏外框可以单独渲染：没有结果时宿主用它放置时间�
     <PageFooterBand leading={<span data-testid="time-bar-probe">时间栏占位</span>} />,
   );
   expect(html).toContain("time-bar-probe");
-  // 底栏占满宽度，不使用结果区域的内边距
   for (const cls of ["border-t", "py-3", "px-3"]) {
     expect(html).toContain(cls);
   }
@@ -212,7 +200,6 @@ test("空状态和错误状态：固定高度的场景中垂直居中，按内�
   const box = (html: string) => html.match(/<div class="flex flex-col[^"]*"/)?.[0] ?? "";
   expect(box(filled), "瓦片中的空状态应垂直居中").toContain("justify-center");
   expect(box(filled)).toContain("flex-1");
-  // 结果卡高度由内容决定，没有多余空间可以居中，只用 emptyPad 加留白
   expect(box(card), "结果卡中的空状态不应垂直居中").not.toContain("justify-center");
   expect(box(card)).toContain(VIEW_SCENES.card.emptyPad);
 });
@@ -223,7 +210,6 @@ test("空结果不渲染空表格，只显示一句说明", () => {
   expect(text(html)).toContain("没有找到符合这些条件的数据");
 });
 
-/** 带整段合计和对照期的时间序列结果。 */
 function totalsPayload(): QueryPayload {
   const columns = ["hr.year", "hr.month", "hr.turnover_count"];
   return payload({
@@ -272,7 +258,6 @@ test("图表和表格上方不显示整段合计，整段合计只在指标卡�
   const card = render({ payload: same, presentation, scene: "card" });
   const tile = render({ payload: same, presentation, scene: "tile" });
 
-  // 三个场景都不显示整段合计；单元格数据保持一致
   for (const html of [page, card, tile]) {
     expect(text(html)).not.toContain("2026年1—2月");
     expect(text(html)).not.toContain("较2025年");
@@ -285,7 +270,6 @@ test("指标卡显示整段合计，而不是某一行的值", () => {
   const kpi = compilePresentationBlock(same.view, KPI_DECL);
   expect(kpi.type).toBe("kpi");
   const page = render({ payload: same, presentation: kpi, scene: "page" });
-  // 显示的是整段合计而非最后一个月的值（12 不出现），期间和差值各只出现一次
   expect(text(page)).toContain("22");
   expect(text(page)).not.toContain("12");
   expect(text(page).match(/2026年1—2月/g)).toHaveLength(1);
@@ -348,7 +332,6 @@ test("结果卡标题字号比正文大一档，字重为 medium 而非 semibold
   expect(title).not.toContain("font-semibold");
 });
 
-/** 调用方标题与服务端生成的结构标题的组合：调用方标题作主标题，结构标题作副标题。 */
 const structured = payload({
   view: view({
     columns: ["hr.job_level_band", "hr.active_employee_count"],

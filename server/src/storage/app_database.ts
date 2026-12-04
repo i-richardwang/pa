@@ -1,13 +1,9 @@
 import { createHash } from "node:crypto";
 import { openSqlite, type SqliteDatabase } from "../sqlite.js";
 
-/**
- * 结构印记：DDL 源文本折叠空白后的摘要，开库时写进 `user_version`。
- * 非空库的印记与当前 DDL 不同时拒绝启动，需以空库重建。
- */
 export function schemaStampOf(ddl: string): number {
   const digest = createHash("sha256").update(ddl.replace(/\s+/g, " ").trim()).digest();
-  // user_version 是有符号 32 位整数，取低 31 位；0 表示空库，因此避开 0。
+  // SQLite user_version 为有符号 32 位整数且 0 表示空库，取低 31 位并避开 0。
   return digest.readUInt32BE(0) & 0x7fff_ffff || 1;
 }
 
@@ -194,7 +190,6 @@ function transact(db: SqliteDatabase, body: () => void): void {
   }
 }
 
-/** 只接受空库或与当前 DDL 印记一致的库。 */
 export function initializeAppDatabase(db: SqliteDatabase): void {
   db.exec("PRAGMA foreign_keys = ON");
   db.exec("PRAGMA busy_timeout = 5000");
@@ -224,7 +219,7 @@ export async function openAppDatabase(path: string): Promise<SqliteDatabase> {
   }
 }
 
-/** 事务体内只能做同步 SQLite 操作，外部 I/O 须在事务开始前完成。 */
+// 事务体须保持同步，避免异步 I/O 在共享连接上交错或提前提交。
 export function inTransaction<T>(db: SqliteDatabase, body: () => T): T {
   db.exec("BEGIN IMMEDIATE");
   try {

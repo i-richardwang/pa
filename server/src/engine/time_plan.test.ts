@@ -745,7 +745,6 @@ describe("TimePlan 输入校验与拒绝规则", () => {
       "test_people_metrics.active_employee_count",
       "test_people_metrics.new_hire_count",
     ];
-    // 按年与合计时，期末值取每个桶的末月、流量取整段，窗口不同。
     expect(() =>
       planTimeQuery(
         { measures: mixed },
@@ -762,7 +761,6 @@ describe("TimePlan 输入校验与拒绝规则", () => {
         views,
       ),
     ).toThrow(/不能混用不同时间窗口/);
-    // 按月与截止月份时每个桶都是单月，两类指标窗口相同。
     expect(() =>
       planTimeQuery(
         { measures: mixed },

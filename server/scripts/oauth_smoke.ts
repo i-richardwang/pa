@@ -1,12 +1,3 @@
-/**
- * 模拟 MCP 客户端走完整个 OAuth 流程和报告生命周期：动态注册客户端 → 密码登录 → 授权码（PKCE S256）
- * → 换取并刷新 token → 用 token 调 MCP 查询 → 重新运行生成新 View → App 展示和加载工具 → 保存为报告 →
- * 查找、改名、归档报告 → 导出结果 → 控制台重放并与 MCP 结果比对 → 未授权请求返回 401。
- * 修改 OAuth 相关代码后必须运行。
- * 前提：服务已启用 OAuth（设置了 PA_AUTH_SECRET），测试用户已创建。
- * 运行：PA_OAUTH_EMAIL=... PA_OAUTH_PASSWORD=... bun run smoke:oauth [-- http://127.0.0.1:8788]
- * 检查受限权限：先给账号设置单个授权值，再加 PA_EXPECT_ACCESS_SCOPE_VALUE=<授权值>，脚本会检查派生分析只返回该范围的数据。
- */
 import { createHash, randomBytes } from "node:crypto";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import {
@@ -64,7 +55,6 @@ const meta = (await (await fetch(discovery)).json()) as {
 if (!meta.registration_endpoint) throw new Error("OAuth 元数据缺少 registration_endpoint");
 console.log("发现:", meta.authorization_endpoint);
 
-// 公共客户端：使用 PKCE，不需要 client secret
 const redirectUri = "http://127.0.0.1:9876/callback";
 const reg = (await (
   await fetch(meta.registration_endpoint, {
@@ -83,10 +73,9 @@ const reg = (await (
 if (!reg.client_id) throw new Error(`注册失败: ${JSON.stringify(reg)}`);
 console.log("注册 client_id:", reg.client_id);
 
-// 与浏览器登录页使用同一个接口
 const signIn = await fetch(`${base}/api/auth/sign-in/email`, {
   method: "POST",
-  // Better Auth 的 CSRF 校验需要 Origin 头（浏览器会自动带上，这里手动设置）
+  // Better Auth CSRF 校验要求携带 Origin 头
   headers: { "Content-Type": "application/json", Origin: base },
   body: JSON.stringify({ email, password }),
 });
@@ -98,7 +87,6 @@ const cookie = signIn.headers
 if (!cookie) throw new Error("登录未返回会话 cookie");
 console.log("登录成功:", email);
 
-// 首次授权须明确同意，拒绝时只返回拒绝状态。
 const verifier = b64url(randomBytes(32));
 const challenge = b64url(createHash("sha256").update(verifier).digest());
 const authorizeURL = new URL(meta.authorization_endpoint);
@@ -216,7 +204,6 @@ if (
   throw new Error("show_records 的 UI 元数据不符合预期");
 }
 
-// run_analysis 分别接收 AnalysisDefinition 和 ViewIntent；成员都用 catalog 返回的语义 id。
 const currentMonthTime = (anchor?: string) => ({
   window: { kind: "current_month", ...(anchor ? { month: anchor } : {}) },
 });
@@ -226,7 +213,6 @@ async function callTool(request: Parameters<typeof client.callTool>[0]) {
   if (result.isError) throw new Error(`${request.name}: ${toolText(result)}`);
   return result;
 }
-// catalog 的 terms 每项是一个完整的业务概念；返回的成员只有语义 id、标题和类型，维度取值要另用 values_of 查询。
 const catalogPayload = CATALOG_OUTPUT_SCHEMA.parse(
   JSON.parse(
     toolText(
@@ -249,7 +235,6 @@ if (
     })}`,
   );
 }
-// 按业务标题和类型，从 catalog 结果里找出唯一的语义 id。
 const resolverCatalog = CATALOG_OUTPUT_SCHEMA.parse(
   JSON.parse(
     toolText(
@@ -280,14 +265,11 @@ function sid(title: string, kind: "measure" | "dimension"): string {
 const ACTIVE_EMPLOYEE = sid("在职人数", "measure");
 const HIRE_COUNT = sid("入职人数", "measure");
 const ORG_NAME = sid("组织", "dimension");
-// values_of 只接受维度的语义 id
 const valuesResult = JSON.parse(
   toolText(await callTool({ name: "values_of", arguments: { dimension: ORG_NAME } })),
 ) as { values?: unknown };
 if (!Array.isArray(valuesResult.values)) throw new Error("values_of 没有返回取值数组");
 console.log("catalog、values_of 和语义 id 查找正常");
-// 这里只验证 OAuth token 能查询数据，所以查全量在职人数，不带筛选值；
-// title 用于稍后在查询记录里找到这次查询。
 const smokeTitle = `oauth-smoke 在职人数 ${Date.now()}`;
 const q = await callTool({
   name: "run_analysis",
@@ -324,7 +306,6 @@ if (typeof queryPayload.analysis_id !== "string") {
   throw new Error("run_analysis 未返回 analysis_id");
 }
 
-// 重新运行会创建新的 View，原 Analysis 不变
 const rerunResult = await callTool({
   name: "rerun_analysis",
   arguments: {
@@ -367,7 +348,6 @@ if (
 }
 console.log("rerun、show、load 流程正常");
 
-// 人员名单从聚合分析直接取得：模型只能看到摘要，逐人记录只放在 App 专用的 _meta 里。
 const recordsResult = await callTool({
   name: "show_records",
   arguments: { view_id: rerunPayload.view_id },
@@ -387,7 +367,6 @@ RECORD_PROJECTION_PAYLOAD_SCHEMA.parse(
 );
 console.log("show_records 正常，人员记录只在 App 中可见");
 
-// 跨年按月查询时，每行都要有 year 和 month 两列。
 const asOfYear = Number(String(queryPayload.data_as_of).slice(0, 4));
 const periodQuery = await callTool({
   name: "run_analysis",
@@ -438,7 +417,6 @@ await callTool({
   },
 });
 
-// 派生分析：检查两个输入、join 和逐行公式；受限账号还要检查结果里只有授权范围内的组织。
 const expectedScopedOrg = process.env.PA_EXPECT_ACCESS_SCOPE_VALUE?.trim();
 const scopedTitle = `oauth-smoke ${expectedScopedOrg ? "受限" : ""}派生 ${Date.now()}`;
 const scopedQuery = await callTool({
@@ -512,7 +490,6 @@ if (expectedScopedOrg) {
   }
   console.log(`受限账号派生分析: ${expectedScopedOrg} 1 行，差值 ${delta}`);
 }
-// MCP 报告流程：保存、查找、改名、导出、归档
 const saved = JSON.parse(
   toolText(
     await callTool({
@@ -575,7 +552,6 @@ await callTool({
 });
 await client.close();
 
-// 控制台通过查询记录找到 View 并重放；查询记录本身只是日志。
 const mine = (await (
   await fetch(`${base}/dashboard/api/usage/mine?days=1`, { headers: { cookie } })
 ).json()) as { rows: { title: string; analysis_id: string | null; view_id: string | null }[] };

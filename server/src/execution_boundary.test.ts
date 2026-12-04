@@ -1,4 +1,3 @@
-/** 源码扫描：所有查询执行都必须经过 ExecutionPlan。这是基于文本匹配的检查，不能证明完全没有绕过。 */
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -52,7 +51,6 @@ describe("执行计划边界", () => {
     for (const file of callers) {
       expect(PLANNER_ENTRIES.has(file), `${file} 不应调用 planExecution`).toBe(true);
     }
-    // 如果扫描漏掉了文件，这里会失败。
     expect(callers).toContain("semantic_core/execution_plan.ts");
     expect(callers).toContain("engine/semantic_analysis_compiler.ts");
   });

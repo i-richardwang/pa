@@ -150,7 +150,6 @@ function resolveInside(root: string, path: string): string {
   return target;
 }
 
-/** 加载只含声明的版本化语义包；包不能执行代码，模型路径不得逃逸包目录。 */
 export async function loadSemanticPackage(root: string): Promise<SemanticPackage> {
   const packageRoot = resolve(root);
   const manifestPath = resolve(packageRoot, "semantic_package.yml");
@@ -210,7 +209,6 @@ export async function loadSemanticPackage(root: string): Promise<SemanticPackage
   };
 }
 
-/** 以包目录为唯一模型输入装配能力目录；运行时地图与离线门禁调用同一条路径。 */
 export async function loadSemanticModelCatalog(
   semanticPackage: SemanticPackage,
 ): Promise<SemanticModelCatalog> {
@@ -234,7 +232,6 @@ export async function loadSemanticModelCatalog(
   );
 }
 
-/** 本地开发默认使用仓库包；容器和内部部署通过同一环境变量挂载外部私有包。 */
 export function configuredSemanticPackageDir(environment: NodeJS.ProcessEnv = process.env): string {
   const repositoryRoot = fileURLToPath(new URL("../../../", import.meta.url));
   const configured = environment.PA_SEMANTIC_PACKAGE_DIR?.trim();

@@ -1,10 +1,3 @@
-/**
- * 语义查询意图到正式指标查询规格的纯编译层。
- *
- * 业务指标域只负责发现；每个指标绑定一个执行 View，维度可被多个执行 View 复用。
- * 编译器按指标解析物理来源，校验所选维度属于各事实的共同语义空间，再生成一份逻辑查询。
- * 后续 Metric Planner 会把指标图展开为事实内 Cube 查询，并在聚合结果上按完整业务键对齐。
- */
 import type { CompilerCatalog, CompilerCatalogMember } from "./compiler_catalog.js";
 import type { QueryViewSpec } from "./analysis_spec.js";
 import { completeHierarchyDimensions } from "./hierarchy_completion.js";
@@ -24,9 +17,7 @@ export type PlannedGroupDimension = {
 
 export type QueryIntentResolution = {
   status: "direct";
-  /** 输出时间列与规范维度命名使用的确定性锚点 View。 */
   view: string;
-  /** 本次查询实际涉及的物理执行 View。 */
   views: string[];
   query: QueryViewSpec;
   group_dimensions: PlannedGroupDimension[];
@@ -56,7 +47,7 @@ function candidates(catalog: CompilerCatalog, kind: MemberKind): CompilerCatalog
   return [...catalog.measures, ...catalog.dimensions];
 }
 
-/** 客户端只引用 catalog 的稳定语义 id，物理 Cube 成员名在此边界 fail-closed。 */
+// 仅按语义 id 匹配，不得回退到物理 Cube 成员名。
 export function catalogMember(
   catalog: CompilerCatalog,
   reference: string,
@@ -138,10 +129,6 @@ function supports(member: CompilerCatalogMember, view: string): boolean {
   return analysisBindings(member).some((binding) => binding.view === view);
 }
 
-/**
- * 指标来源自动规划：指标各自绑定唯一执行 View；所选维度、筛选与分组必须存在于
- * 每个相关执行来源；维度统一绑定到一个确定性锚点，Metric Planner 再映射到每条事实子查询。
- */
 export function planQueryIntent(
   catalog: CompilerCatalog,
   intent: PlannableQuery,

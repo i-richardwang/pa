@@ -11,11 +11,9 @@ describe("public chart declaration", () => {
 
   test("缺少必备通道或使用该图型没有的通道时解析失败", () => {
     const parse = (decl: Record<string, unknown>) => () => CHART_DECL_SCHEMA.parse(decl);
-    // 缺少必备通道
     expect(parse({ type: "bar", y: ["active_employee_count"] })).toThrow();
     expect(parse({ type: "pie", y: ["active_employee_count"] })).toThrow();
     expect(parse({ type: "line", y: [] })).toThrow();
-    // 该图型没有的通道
     expect(parse({ type: "line", x: "organization_name", y: ["active_employee_count"] })).toThrow();
     expect(
       parse({ type: "pie", x: "org", y: ["active_employee_count"], groupBy: "job_level" }),

@@ -8,14 +8,13 @@ export const MOBILE_BREAKPOINT = 752;
 
 export const MIN_ROW_HEIGHT = 40;
 
-/** 格子宽高比：行高由列宽和此比例推导，使格子近似方形。 */
+// 格子宽高比，改动几何常量会导致已保存看板瓦片坐标错位。
 export const CELL_ASPECT = 10 / 9;
 
 export type TileShape = NonNullable<ReportRow["render_shape"]> | "text";
 
 export type TileSize = { w: number; h: number; minW: number; minH: number };
 
-/** 默认格数用于新加瓦片；最小格数只防止缩到无法阅读。 */
 export const TILE_SIZES: Record<TileShape, TileSize> = {
   kpi: { w: 6, h: 3, minW: 2, minH: 2 },
   line: { w: 12, h: 6, minW: 4, minH: 3 },

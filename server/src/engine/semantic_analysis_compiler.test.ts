@@ -830,7 +830,6 @@ describe("semantic analysis compiler", () => {
     };
     try {
       compileAnalysisView(catalog, {
-        // 类型不允许 queries 字段，这里绕过类型检查运行时的错误消息
         analysis: { queries: [view, view] } as unknown as AnalysisDefinition,
         view: { type: "table" },
       });
@@ -1042,7 +1041,6 @@ describe("semantic analysis compiler", () => {
             ],
           },
         },
-        // 类型已不允许该组合，这里绕过类型检查运行时校验
         view: {
           type: "bar",
           columns: ["org_2"],

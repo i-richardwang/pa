@@ -10,9 +10,8 @@ import { PlotSlab } from "./plot_slab.js";
 
 export const INLINE_ROWS = 8;
 
-/** 表头单行高度（px），须与 `headCell` 的 `h-8` 一致；作为总计行吸顶偏移的初值，挂载后改用实测高度。 */
+// 须与下方 headCell 的 h-8 保持一致，用作总计行吸顶偏移的初始值
 const HEAD_ROW_HEIGHT = 32;
-/** 文本单元格的最大宽度（px），超出时截断，悬停时显示展开按钮。 */
 const TEXT_CELL_MAX_WIDTH = 780;
 
 const headCell =
@@ -20,10 +19,7 @@ const headCell =
 const cellText = "whitespace-nowrap font-normal";
 const frozenCell = "sticky left-0 z-[1] bg-pa-bg group-hover:bg-pa-wash-solid";
 const EMPTY_CELL = <span className="text-pa-faint">—</span>;
-/**
- * 总计行和分组边界只用单边 border 工具类：同一元素上有两个 border-color 工具类时，生效的是样式表中
- * 后生成的那个，与 className 里的书写顺序无关。
- */
+// 须使用单边 border 工具类：Tailwind 多个 border-color 类冲突时按样式表生成顺序而非 className 顺序生效
 const groupEdge = "border-l border-l-pa-line";
 const shadeText = { ink: "text-pa-ink", inverse: "text-pa-ink-fg" } as const;
 
@@ -69,14 +65,12 @@ export type TableSort = { column: number; columnKey: string; dir: 1 | -1 };
 const tableColumnKey = (column: TableColumn): string =>
   JSON.stringify([column.formatKey, column.headerPath.map(({ key }) => key)]);
 
-/** 切换模型后，只有原下标仍指向同一列时才保留排序；新模型首次渲染时就丢弃失效的排序。 */
 export function resolveTableSort(sort: TableSort | null, columns: TableColumn[]): TableSort | null {
   if (!sort) return null;
   const column = columns[sort.column];
   return column && tableColumnKey(column) === sort.columnKey ? sort : null;
 }
 
-/** 把相邻列 headerPath 的共同前缀合并成多层表头的单元格。 */
 function tableHeaderRows(columns: TableColumn[]): HeaderCell[][] {
   const depth = Math.max(1, ...columns.map((column) => column.headerPath.length));
   const rows = Array.from({ length: depth }, () => [] as HeaderCell[]);
@@ -112,12 +106,8 @@ export function DataTable({
 }: {
   model: TableModel;
   scene: ViewScene;
-  /** 为 true 时渲染全部行，否则只渲染前 INLINE_ROWS 行；结果卡全屏查看时为 true。 */
   allRows: boolean;
-  /**
-   * 能否查看明细只取决于列，与单元格数值无关。
-   * row 是单元格对应的原始结果行下标（经 sourceRows 映射），不是表格的显示顺序。
-   */
+  // row 为经 sourceRows 映射后的原始结果行下标，非当前排序后的展示行号
   canOpenCell?: (row: number, column: number) => boolean;
   onOpenCell?: (row: number, column: number) => void;
 }) {
@@ -137,9 +127,7 @@ export function DataTable({
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [scrollableRight, setScrollableRight] = useState(false);
   const [headHeight, setHeadHeight] = useState(headerDepth * HEAD_ROW_HEIGHT);
-  /** 用户已取消宽度限制的列 */
   const [uncapped, setUncapped] = useState<Set<number>>(() => new Set());
-  /** 鼠标悬停且内容被截断的单元格，展开按钮只在这里显示 */
   const [expandHint, setExpandHint] = useState<{ row: number; col: number } | null>(null);
   const rows = model.rows.map((row, source) => ({ row, source }));
   if (activeSort) {
@@ -151,12 +139,11 @@ export function DataTable({
   const total = `共 ${rows.length} 行`;
   const footer = shown.length < rows.length ? `已显示前 ${shown.length} 行 · ${total}` : total;
 
-  /** 滚动、尺寸变化和模型切换后，都要重新检查右侧是否还能滚动。 */
   const probeScroll = () => {
     const node = scrollerRef.current;
     setScrollableRight(!!node && node.scrollWidth - node.clientWidth - node.scrollLeft > 1);
   };
-  // observeElementSize 订阅时会立即回调一次，首次检查也在这里完成
+  // observeElementSize 订阅时会立即触发一次回调，无需额外初始化检查
   useEffect(() => {
     const node = scrollerRef.current;
     if (!node) return;
@@ -170,7 +157,7 @@ export function DataTable({
   }, [fill]);
 
   const columns = model.columns;
-  /** 只在列结构变化时重置排序、展开和悬停状态；模型对象换了引用但列不变时保留。 */
+  // 依赖按 columnSchemaKey 而非 model/columns，避免模型引用变化但列结构不变时重置排序与展开态
   useEffect(() => {
     setSort((previous) => resolveTableSort(previous, columns));
     setUncapped((previous) => (previous.size ? new Set() : previous));
@@ -215,7 +202,6 @@ export function DataTable({
     </button>
   );
 
-  /** 多层表头时，在每个顶层分组的第一列左侧画分隔线，贯穿表头、总计行和明细。 */
   const edgeAt = new Set(
     headerDepth <= 1
       ? []
@@ -230,7 +216,6 @@ export function DataTable({
         }),
   );
 
-  /** 单元格对应的原始结果行：交叉表通过 sourceRows 映射（null 表示没有来源行），长表直接用模型行号。 */
   const sourceOf = (modelRow: number, col: number): number | null =>
     model.sourceRows ? (model.sourceRows[modelRow]?.[col] ?? null) : modelRow;
 
@@ -325,7 +310,6 @@ export function DataTable({
               </tr>
             ))}
           </thead>
-          {/* 总计行必须排在明细之前：它的吸顶偏移等于表头实际高度 */}
           {model.summaryRows?.length ? (
             <tbody
               aria-label="总体"
@@ -348,7 +332,6 @@ export function DataTable({
               ))}
             </tbody>
           ) : null}
-          {/* 最后一行不画下边框，由下方行数栏的上边框代替 */}
           <tbody
             className="[&>tr:last-child>td]:border-b-0"
             onMouseLeave={() => setExpandHint((prev) => (prev === null ? prev : null))}
@@ -361,8 +344,7 @@ export function DataTable({
                     className={`${bodyCell} ${
                       col.numeric
                         ? "text-right"
-                        : // sticky 已是定位元素，可作展开按钮的定位参照；再加 relative 会与它冲突，
-                          // 生效的取决于样式表顺序
+                        : // sticky 已是定位上下文，不能与 relative 叠加，否则 Tailwind 生成顺序可能覆盖 position: sticky
                           `text-pa-muted ${i === 0 && frozen ? frozenCell : "relative"}`
                     } ${edgeAt.has(i) ? groupEdge : ""}`}
                     onMouseEnter={probeTruncation(ri, i, !col.numeric && !uncapped.has(i))}
@@ -375,7 +357,6 @@ export function DataTable({
           </tbody>
         </table>
       </div>
-      {/* 右边缘渐隐提示，宽 40px，不遮住最后一列数字 */}
       {scrollableRight && (
         <div
           aria-hidden="true"

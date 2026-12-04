@@ -3,7 +3,6 @@ import type { CubeView, TimeContext } from "../ports/cube_gateway.js";
 import { planMetricQuery } from "../test_support/planning.js";
 import type { TimeInput } from "../semantic_core/time_contract.js";
 
-/** 时间编译快照：每个指标组合 × 每种业务时间输入的编译结果（物理查询或报错文案）。 */
 const GOLDEN_PATH = new URL("./time_plan.golden.json", import.meta.url);
 
 const views: CubeView[] = [
@@ -120,7 +119,6 @@ const TIME_INPUTS: Record<string, TimeInput> = {
     compare: [{ years_ago: 1 }],
     grain: "year",
   },
-  // 省略截止月时，相对窗口与对照以服务端 actual_through 为截止月。
   last_months_default_anchor: { last: { months: 12 }, grain: "month" },
   last_years_default_anchor: { last: { years: 3 }, grain: "year" },
   compare_years_ago_default_anchor: { compare: [{ years_ago: 1 }] },
@@ -152,7 +150,6 @@ function compileAll(): Record<string, string> {
       );
     }
   }
-  // 计划数据可查询到已登记的未来月份。
   const planMeasures = [`${plan}.point_in_time_target_count`, `${plan}.planned_position_count`];
   const planDimension = `${plan}.organization_name`;
   snapshot["plan_point × cutoff_default"] = compile(planMeasures, planDimension, {});
@@ -172,7 +169,6 @@ test("时间编译结果与快照文件一致", async () => {
     await Bun.write(GOLDEN_PATH, `${JSON.stringify(actual, null, 2)}\n`);
   }
   const golden = (await Bun.file(GOLDEN_PATH).json()) as Record<string, string>;
-  // 新增输入组合后需用 UPDATE_TIME_GOLDEN=1 重新生成快照。
   expect(Object.keys(actual).sort()).toEqual(Object.keys(golden).sort());
   for (const key of Object.keys(golden)) {
     expect(actual[key], `编译产物变化：${key}`).toBe(golden[key]);

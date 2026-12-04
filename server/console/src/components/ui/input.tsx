@@ -6,7 +6,6 @@ export type InputProps = Omit<
   InputPrimitive.Props & React.RefAttributes<HTMLInputElement>,
   "size"
 > & {
-  /** `sm` 与小号下拉框同高。 */
   size?: "sm" | "default";
   unstyled?: boolean;
 };

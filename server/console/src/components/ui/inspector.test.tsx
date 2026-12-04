@@ -1,4 +1,3 @@
-/** 右栏密度样式分别挂在栏、段、行三层，缺任何一层都不会报错，只会退回配置栏的默认密度。 */
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -44,7 +43,6 @@ test("字符串值按值样式排版，节点值原样渲染；图标位可以�
   const control = renderToStaticMarkup(
     <InspectorRow icon={<input type="checkbox" />} label="在职人数" />,
   );
-  // 图标位里的控件可交互，不被 aria-hidden 隐藏。
   expect(control).toMatch(/data-slot="inspector-row-icon"><input type="checkbox"/);
   expect(control).not.toContain(
     'aria-hidden="true" class="flex shrink-0 items-center text-pa-faint',
@@ -62,7 +60,6 @@ test("行动作渲染在行框之外；名称只在配置栏使用弱化字色",
   );
   expect(markup).toContain("min-h-11");
   expect(markup).toContain("md:min-h-8");
-  // 详情栏名称不使用弱化字色：text-pa-muted 只带配置栏前缀出现。
   expect(markup).toContain(`${SETTINGS}text-pa-muted`);
   expect(markup).not.toMatch(/(?<!:)\btext-pa-muted\b/);
 });
@@ -81,7 +78,6 @@ test("详情栏密度由 InspectorBody 设置，分节和行按该密度渲染",
   expect(markup).toContain('data-slot="inspector-section-rule"');
   expect(markup).toContain(`${PROFILE}px-0`);
   expect(markup).toContain(`${PROFILE}py-0.5`);
-  // 分节标题使用 font-semibold（PA 中对应字重 520）。
   expect(markup).toContain("font-semibold");
 
   const settings = renderToStaticMarkup(

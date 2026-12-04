@@ -25,18 +25,14 @@ export function registerFeedbackTool(
           .string()
           .min(1)
           .max(FEEDBACK_LIMITS.ask)
-          .describe("用户问题原文；不要放逐条敏感记录、标识符或其他明细信息"),
-        detail: z
-          .string()
-          .min(1)
-          .max(FEEDBACK_LIMITS.detail)
-          .describe("缺少什么、已经尝试过什么、为什么现有目录无法满足"),
+          .describe("用户问题原文，不含姓名、工号等逐人信息"),
+        detail: z.string().min(1).max(FEEDBACK_LIMITS.detail).describe("缺失能力与已尝试路径"),
       }),
       outputSchema: z.strictObject({
-        id: z.int().positive().describe("本次反馈记录编号"),
-        topic_key: z.string().describe("同类反馈的聚合主题编号"),
-        status: z.literal("open").describe("待管理员审核"),
-        message: z.string().describe("提交结果说明：反馈不会直接改变指标或口径"),
+        id: z.int().positive(),
+        topic_key: z.string(),
+        status: z.literal("open"),
+        message: z.string(),
       }),
       annotations: WRITE_ANNOTATIONS,
       _meta: { securitySchemes: OAUTH_SECURITY_SCHEMES },

@@ -1,7 +1,3 @@
-/**
- * 只有宿主声明支持标准文件下载、且结果带 resource_link 时，结果卡才提供导出操作；
- * 不用打开外链代替下载。
- */
 import type {
   McpUiDownloadFileRequest,
   McpUiHostCapabilities,

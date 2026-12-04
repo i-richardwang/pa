@@ -3,7 +3,6 @@ import type { TimeIntent } from "../semantic_core/time_contract.js";
 
 export type BoardTimeOverrideStatus = "applied" | "unsupported";
 
-/** 看板时间覆盖整体替换查询的时间输入；带派生计算的分析不支持覆盖。报告重放与看板明细都调用这里。 */
 export function applyBoardTimeOverride(
   definition: AnalysisDefinition,
   time: TimeIntent,

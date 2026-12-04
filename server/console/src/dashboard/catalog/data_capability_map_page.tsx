@@ -65,7 +65,6 @@ function factsByName(data: DataCapabilityMapData): Map<string, DataCapabilityMap
   return new Map(data.facts.map((fact) => [fact.name, fact]));
 }
 
-/** 事实中已归入属性组的维度：显示在属性组下，不计入事实自身的成员。 */
 function groupedNamesOf(data: DataCapabilityMapData, fact: string): Set<string> {
   return groupedMemberNames(data.dimension_groups, fact);
 }
@@ -227,7 +226,6 @@ const EDGE_TYPES = { capability: CapabilityEdge };
 
 const PRO_OPTIONS = { hideAttribution: true };
 
-/** 初始视图和「回到全景」共用这组参数。 */
 const MAP_FIT_VIEW = { padding: 0.1 };
 
 function MemberRow({ member }: { member: ListedMember }) {
@@ -437,7 +435,6 @@ function MetricDomainInspectorBody({
   );
 }
 
-/** 右栏渲染在本页组件树之外，地图数据需要通过 props 传入。 */
 function CapabilityInspector({
   nodeRef,
   capabilityMap,

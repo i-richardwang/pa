@@ -95,7 +95,6 @@ test("公共 MCP 响应 schema 各层均为 strict，出现未声明字段时解
     },
   };
   expect(RUN_OUTPUT_SCHEMA.safeParse(run).success).toBe(true);
-  // derived 是服务端内部的派生声明，不属于公共输出协议。
   expect(
     RUN_OUTPUT_SCHEMA.safeParse({
       ...run,

@@ -24,7 +24,6 @@ describe("business time intent", () => {
   test("同一 YTD 窗口可选择年度或月度序列", () => {
     const yearly = compileTimeIntent({ window: { kind: "year_to_date", grain: "year" } });
     const monthly = compileTimeIntent({ window: { kind: "year_to_date", grain: "month" } });
-    // 相对窗口不带端点：锚点由数据 actual_through 在展开时给出。
     expect(yearly).toEqual({ last: { years: 1 }, grain: "year" });
     expect(monthly).toEqual({ last: { years: 1 }, grain: "month" });
     expect(expandTimeWindow(monthly, "2026-07")).toEqual({
@@ -41,7 +40,6 @@ describe("business time intent", () => {
       range: { from: "2026-01", to: "2026-07" },
       grain: "month",
     });
-    // 滚动窗口随数据推进改变解，绝对窗口不改变——这正是两种表达式的分工。
     const rolling = expandTimeWindow(
       compileTimeIntent({ window: { kind: "year_to_date", grain: "month" } }),
       "2026-09",
@@ -120,7 +118,6 @@ describe("business time intent", () => {
   });
 
   test("序列粒度只有按年和按月；YTD 只能与去年同期或明确指定的期间对比", () => {
-    // 整段合计不在这条轴上：不可表达的组合不需要事前拒绝。
     expect(
       TIME_INTENT_INPUT.safeParse({
         window: { kind: "year_to_date", grain: "total" },
@@ -305,13 +302,11 @@ describe("整段合计的求值期间", () => {
 
   test("期间指标覆盖整个坐标，时点指标只覆盖终点当月", () => {
     expect(totalPeriodOf(flow, window)).toEqual(window);
-    // 快照指标的合计是终点当月的时点值，不是四年的什么东西。
     expect(totalPeriodOf(snapshot, window)).toEqual({ from: "2026-07", to: "2026-07" });
   });
 
   test("年初累计指标从终点所在年的一月起算，与坐标起点无关", () => {
     expect(totalPeriodOf(ytd, window)).toEqual({ from: "2026-01", to: "2026-07" });
-    // 同一日历年内也一样：值按年初归零，不因为坐标从三月起就少算两个月。
     expect(totalPeriodOf(ytd, { from: "2026-03", to: "2026-07" })).toEqual({
       from: "2026-01",
       to: "2026-07",

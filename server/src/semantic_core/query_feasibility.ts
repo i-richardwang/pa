@@ -1,4 +1,3 @@
-/** 语义查询可行性：只消费公开成员身份与能力，不接触物理 View 或 Cube 成员名。 */
 import { canonicalJson } from "./canonical_json.js";
 import type { ReportCalculationKind } from "./report_calculation.js";
 import type { PlannableQuery } from "./semantic_analysis.js";
@@ -12,11 +11,8 @@ import {
 } from "./time_contract.js";
 
 export type MeasureQueryCapabilities = {
-  /** 可用于分组、筛选与排序的全部语义维度。 */
   dimension_ids: string[];
-  /** 该指标执行空间中的语义层级链，从粗到细。 */
   hierarchies?: string[][];
-  /** 指标成立所需的分组形态；省略表示没有额外要求。 */
   grouping?: { minimum_varying_dimensions: number };
 };
 
@@ -106,7 +102,6 @@ export type QueryFeasibilityIssue =
     };
 
 type DimensionReference = { id: string; usage: QueryDimensionUsage };
-/** 成员引用可以接受的成员类型；either 表示两种都成立。 */
 export type MemberKind = "measure" | "dimension" | "either";
 
 type ReferenceRequirement = {
@@ -420,7 +415,7 @@ function queryFeasibilityIssues(
   return [...structural, ...capabilities, ...(time ? [time] : [])];
 }
 
-/** 可预测的查询冲突只在这里判定；物理 Planner 对同一事实保留不可变量断言。 */
+// 可预测的查询冲突统一在此判定，物理 Planner 仅对同一事实保留不变量断言。
 export function queryFeasibilityIssue(
   catalog: QueryFeasibilityCatalog,
   view: PlannableQuery,
@@ -429,7 +424,7 @@ export function queryFeasibilityIssue(
   return queryFeasibilityIssues(catalog, view, timeSelection)[0];
 }
 
-/** 候选只为自己新增的冲突负责；当前草稿已有的同一冲突不应锁住无关编辑。 */
+// 只拦截候选编辑新引入的冲突，避免草稿中已有冲突锁住其他无关字段的修改。
 export function queryCandidateFeasibilityIssue(
   catalog: QueryFeasibilityCatalog,
   current: PlannableQuery,

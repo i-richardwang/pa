@@ -1,7 +1,3 @@
-/**
- * Analysis 定义、View 意图与视觉偏好拥有独立生命周期。
- * Run 只在需要新数据时执行；仅创建 View 时不得触碰执行器。
- */
 import { describe, expect, test } from "bun:test";
 import type { Principal } from "../contracts/principal.js";
 import {
@@ -318,7 +314,6 @@ describe("analysis service 身份与呈现边界", () => {
     await expect(
       service.run(
         principal,
-        // 定义里没有并列查询的落脚点：越过类型验被拒时仍然留痕。
         { queries: [definition, definition] } as unknown as AnalysisDefinition,
         { type: "table" },
       ),

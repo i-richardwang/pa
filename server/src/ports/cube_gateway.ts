@@ -1,7 +1,5 @@
 import type { AccessScope } from "../contracts/access_scope.js";
 
-// HTTP、JWT、缓存、重试和原始响应归一化在适配器中实现，不放进本端口。
-
 export class CubeGatewayError extends Error {
   override name = "CubeGatewayError";
 
@@ -24,13 +22,11 @@ export interface CubeMember {
   title: string;
   shortTitle?: string;
   description?: string;
-  /** Cube /v1/meta 中度量的 type 固定为 number；聚合类型见 aggType。 */
+  // Cube /v1/meta 中度量的 type 固定为 "number"，真实聚合类型在 aggType。
   type: string;
-  /** Cube /meta 的度量聚合类型（count/countDistinct/sum/number…）。 */
   aggType?: string;
-  /** 度量呈现格式（模型层声明）；percent 标识率指标。 */
   format?: string;
-  /** 视图成员指回底层 cube 成员，用于归并同一规范指标。 */
+  // Cube /v1/meta 视图成员指向底层 cube 成员的原始名，用于跨视图归并同一规范成员。
   aliasMember?: string;
   meta?: Record<string, unknown>;
 }
@@ -38,7 +34,6 @@ export interface CubeMember {
 export interface CubeHierarchy {
   name: string;
   title?: string;
-  /** 层级成员名（view 前缀），从粗到细。 */
   levels: string[];
 }
 
@@ -49,7 +44,6 @@ export interface CubeView {
   meta?: Record<string, unknown>;
   measures: CubeMember[];
   dimensions: CubeMember[];
-  /** 仅供服务端解析模型契约，不进入目录与结构化查询面。 */
   internalMeasures?: CubeMember[];
   internalDimensions?: CubeMember[];
   hierarchies?: CubeHierarchy[];
@@ -61,14 +55,12 @@ export interface CubeFilterCondition {
   values?: string[];
 }
 
-/** 布尔组合过滤只用于服务端内部查询；对外查询只接受扁平条件。 */
 export type CubeFilter = CubeFilterCondition | { or: CubeFilter[] } | { and: CubeFilter[] };
 
 export interface CubeTimeDimension {
   dimension: string;
   granularity?: "month" | "year";
   dateRange?: [string, string];
-  /** 多个对比期间按数组顺序逐个执行。 */
   compareDateRange?: [string, string][];
 }
 
@@ -97,13 +89,10 @@ export type TimeSourceContext = {
 };
 
 export type TimeContext = {
-  /** 当前语义包各时间源合并后的业务截止月，作为回答的 data_as_of。 */
   dataAsOf: string;
-  /** 键为 view.meta.time_source 的取值。 */
   sources: Record<string, TimeSourceContext>;
 };
 
-/** Cube JWT 中的最小授权上下文。 */
 export type CubeSecurityContext = {
   subject: string;
   groups: string[];

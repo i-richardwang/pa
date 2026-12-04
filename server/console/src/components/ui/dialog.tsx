@@ -25,7 +25,6 @@ export function OverlayCloseButton(props: React.ComponentProps<typeof Button>): 
 
 export type DialogVariant = "form" | "stage";
 
-/** `form` 用于提交或确认操作的表单；`stage` 占满视口中央，用于设置和受控明细。 */
 export const dialogViewportVariants = cva(
   "fixed inset-0 z-50 grid grid-rows-[1fr_auto_3fr] justify-items-center p-4",
   {

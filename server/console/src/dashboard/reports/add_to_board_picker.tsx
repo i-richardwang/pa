@@ -17,7 +17,6 @@ import { useAddReportToBoard, useBoards, useCreateBoard } from "../dashboard_que
 import { HeaderTextAction } from "../layout/view_chrome";
 import { boardHash, navigateTo } from "../router";
 
-/** 文档加号图标：lucide 没有对应图标。 */
 function AddToBoardIcon() {
   return (
     <svg
@@ -128,7 +127,7 @@ export function AddToBoardAction({ reportId }: { reportId: string }) {
           </HeaderTextAction>
         </div>
         <AutocompleteSearch aria-label="搜索看板" placeholder="搜索" />
-        {/* Empty 根节点需一直渲染，读屏器靠它播报结果数量的变化。 */}
+        {/* 必须保持挂载，Base UI 依赖它作为读屏 live region 播报筛选结果数。 */}
         <AutocompleteEmpty>
           {rows === null ? (
             <LoadingMark size="small" />

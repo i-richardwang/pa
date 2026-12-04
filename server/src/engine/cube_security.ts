@@ -1,4 +1,3 @@
-/** 成员与行权限只由 view.access_policy 执行；这里只把已认证主体映射为 Cube securityContext。 */
 import type { CubeSecurityContext } from "../ports/cube_gateway.js";
 import type { Principal } from "../contracts/principal.js";
 
@@ -8,10 +7,9 @@ export const CUBE_ACCESS_GROUP = {
   service: "pa_service",
 } as const;
 
-/** 有数据访问权的角色；新增角色前先确认 cubeSecurityContext 的策略组映射仍然成立。 */
+// 策略组仅按 accessScope 映射，新增角色前须确认该映射仍然适用。
 export const DATA_ROLES = new Set(["user", "admin"]);
 
-/** 账号本身没有有效授权时抛出；数据授权拒绝由 Cube 返回。 */
 export class AuthzError extends Error {}
 
 export function cubeSecurityContext(principal: Principal): CubeSecurityContext {
@@ -30,7 +28,7 @@ export function cubeSecurityContext(principal: Principal): CubeSecurityContext {
   };
 }
 
-/** 数据时效查询等非用户请求使用的服务身份，不使用任何调用者的数据范围。 */
+// 仅用于数据时效等系统级查询，不得用于用户请求。
 export const SERVICE_CUBE_CONTEXT: CubeSecurityContext = {
   subject: "pa-service",
   groups: [CUBE_ACCESS_GROUP.service],

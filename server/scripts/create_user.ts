@@ -1,4 +1,3 @@
-/** 本机管理员开通账号并写入当前语义包的数据范围；未设置数据范围的账号可以登录。 */
 import { openLocalAuth } from "./local_auth.js";
 import { createBetterAuthUserAccountAdministration } from "../src/adapters/better_auth_user_account_administration.js";
 import {

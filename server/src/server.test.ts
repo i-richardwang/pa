@@ -253,7 +253,6 @@ test("MCP 提供全部工具和 Apps 资源", async () => {
   const unavailablePivotAnalysisId = "55555555-5555-4555-8555-555555555555";
   const unavailablePivotViewId = "55555555-5555-4555-9555-555555555555";
   const rendered = semanticAnalysisOf({ views: [query("result")] });
-  // 执行器解析出的呈现（柱状图），用于测试 rerun_analysis 的降级说明。
   const renderedPresentation = {
     type: "bar" as const,
     x: "organization_name",
@@ -512,8 +511,6 @@ test("MCP 提供全部工具和 Apps 资源", async () => {
     expect(TOOL_DESCRIPTIONS.run_analysis).toContain("composition");
     expect(TOOL_DESCRIPTIONS.run_analysis).toContain("code/details");
     expect(TOOL_DESCRIPTIONS.run_analysis).toContain("错误 JSON");
-    // 模型最常见的错误是把 view 嵌进 analysis；它只看得到 input schema，
-    // 所以「两者平级」必须写在这两个属性的描述里。
     const runSchema = listed.tools.find((candidate) => candidate.name === "run_analysis")
       ?.inputSchema as { properties: Record<string, { description?: string }> };
     const accepts = new AjvJsonSchemaValidator().getValidator(runSchema);
@@ -578,23 +575,18 @@ test("MCP 提供全部工具和 Apps 资源", async () => {
     expect(runAnalysisInput).not.toContain('"years_ago"');
     expect(runAnalysisInput).not.toContain('"alignment"');
     expect(runAnalysisInput).not.toContain('"windows"');
-    // 客户端只拿得到这份 JSON Schema，schema 里表达不了的约束，客户端无法在本地检查。
     const analysisSchema = findJsonObject(tools.run_analysis?.inputSchema, (candidate) => {
       const properties = candidate.properties;
       return typeof properties === "object" && properties !== null && "derived" in properties;
     });
     const analysisProperties = analysisSchema?.properties as JsonObject;
-    // 只有一个结果，所以只有一个 query 字段；第二个查询只能写在 derived.joined 里。
     expect(Object.keys(analysisProperties).sort()).toEqual(["derived", "query", "title"]);
     expect(analysisSchema?.required).toEqual(["query"]);
     expect(analysisSchema?.additionalProperties).toBe(false);
-    // query 不是联合类型，这样客户端报错能指到具体字段，而不是「不匹配任何分支」。
     expect(analysisProperties.query).not.toHaveProperty("anyOf");
     const derivedProperties = (analysisProperties.derived as JsonObject).properties as JsonObject;
     const joinedSchema = derivedProperties.joined as JsonObject;
-    // joined 的三个键（query、on、how）必须同时提供。
     expect((joinedSchema.required as string[]).sort()).toEqual(["how", "on", "query"]);
-    // 来源角色是枚举，写错来源名在客户端本地就能发现。
     const operandSchema = findJsonObject(tools.run_analysis?.inputSchema, (candidate) => {
       const properties = candidate.properties;
       return (
@@ -822,7 +814,6 @@ test("MCP 提供全部工具和 Apps 资源", async () => {
         view: { type: "table" },
       },
     });
-    // 多个并列查询在 MCP 协议层就被拒绝，请求到不了服务端，所以这里的错误信息也要说明正确写法。
     expect(invalidAnalysis).not.toHaveProperty("structuredContent");
     expect(invalidAnalysis).toMatchObject({ isError: true });
     expect(JSON.stringify(invalidAnalysis)).toContain("query.measures");
@@ -837,7 +828,6 @@ test("MCP 提供全部工具和 Apps 资源", async () => {
     });
     expect(mistypedMeasure.isError).toBe(true);
     expect(JSON.stringify(mistypedMeasure.content)).toContain("query.measures[0]");
-    // 格式正确但语义错误的请求由服务端拒绝，返回 isError 和 JSON 格式的错误。
     const danglingSource = await client.callTool({
       name: "run_analysis",
       arguments: {

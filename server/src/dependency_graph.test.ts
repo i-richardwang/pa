@@ -1,4 +1,3 @@
-/** 用 TypeScript 模块解析检查生产代码的依赖图：没有循环依赖，端口依赖方向正确。 */
 import { expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";

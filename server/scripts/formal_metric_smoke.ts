@@ -1,4 +1,3 @@
-/** 对当前语义包登记的每个正式指标，用 Planner 规划并在真实 Cube 上执行一次，确认能返回数值。 */
 import { createFormalMetricEvalRuntime } from "./formal_metric_eval_runtime.js";
 
 function assert(condition: unknown, message: string): asserts condition {

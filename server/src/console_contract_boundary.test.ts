@@ -378,7 +378,6 @@ test("pages do not set the sheet width", async () => {
 const OPTION_ROW = /<InspectorRow\b([\s\S]*?)<\/InspectorRow>/g;
 const SELECT_TRIGGER = /<SelectTrigger\b([^>]*)>/g;
 
-/** 行内下拉框的可访问名称来自行标签 `label={<SelectLabel>}` 或自身的 `aria-label`。 */
 function unnamedSelectRows(text: string): string[] {
   const bad: string[] = [];
   for (const [block, body] of text.matchAll(OPTION_ROW)) {
@@ -522,12 +521,10 @@ test("alerts render their own level icon; call sites pass only text", async () =
   }
 });
 
-/** 等待内容时显示的加载文字（应改用 LoadingMark）。 */
 const WAITING_WORDS = /(?:正在)?(?:载入|加载)中|正在(?:载入|加载)/g;
 
 const LOADING_MARK_TAG = /<LoadingMark\b[^>]*>/g;
 
-/** 只检查显示在界面上的文字，不算注释和 LoadingMark 给屏幕阅读器的名称。 */
 function waitingWords(text: string): string[] {
   return [...text.replace(COMMENT, "").replace(LOADING_MARK_TAG, "").matchAll(WAITING_WORDS)].map(
     ([hit]) => hit,
@@ -897,7 +894,7 @@ test("keyboard focus uses the pa-focus utilities, not hand-written rings or outl
     ["result_view/src", RESULT_VIEW_SRC, 5],
     ["widget/src", WIDGET_SRC, -1],
   ] as const) {
-    // widget 只渲染结果视图，没有自己的可聚焦组件；floor 为 -1 表示只检查没有手写焦点样式。
+    // widget 无自有可聚焦组件，floor 设为 -1 表示只校验无手写焦点样式。
     const sources = await readSources(base);
     for (const { name, text } of sources) {
       expect(

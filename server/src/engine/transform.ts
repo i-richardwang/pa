@@ -1,18 +1,3 @@
-/**
- * 派生视图：对同一次调用已查得的完整聚合行做 join、逐行标量算式、排序与限行；
- * 不引入新的时间或人群口径，不做跨行聚合或透视。
- *
- * - 两侧 join 键必须各自唯一。left 保留左侧行；inner 只保留两侧都命中的行；
- *   full 保留两侧全部行，并用已有一侧的值补上缺失一侧的 join 键列。未命中的度量为 null，不填 0。
- * - join 键中的 null 作为普通值参与对齐：整组键都相同才合并。
- *   算式任一操作数为 null、除数为 0 或结果不是有限数时，结果为 null。
- * - 任一输入 has_more=true 即拒绝；调用方需传入未截断的完整行。
- * - 派生列不能与目录中标准指标的标题同名；正式指标只在模型层定义。
- * - join 键只能是同源维度、同名维度或同类时间列；算式只能引用度量。
- * - 不同业务时间的度量只有属于同一标准度量且时间可比时才能参与算术；求值基准不同时拒绝。
- * - 输出列顺序和列名由 columns 决定；直接引用的列可用 as 改名，格式和说明沿用来源列。
- * - 任一派生规格或计算失败，整次查询报错。
- */
 import type { ViewBlock, QueryNote } from "../semantic_core/query_payload.js";
 import {
   derivedColumnName,
@@ -32,7 +17,6 @@ type ExpressionColumn = Extract<DerivedViewSpec["columns"][number], { expr: Expr
 type Row = Cell[];
 type RowContext = Map<string, Row | null>;
 
-/** 执行器内部结果：derived.formula 需先与来源的 provenance 合并，不能直接返回给调用方。 */
 export type EngineViewBlock = Omit<ViewBlock, "provenance"> & {
   derived?: { formula: string };
 };
@@ -218,12 +202,10 @@ const monthNumber = (value: string) => {
 };
 const rangeMonths = (from: string, to: string) => monthNumber(to) - monthNumber(from) + 1;
 
-/** 期末值和年初至今指标都在时间桶的末月求值。 */
 function bucketEndpoints(time: BusinessTimeResolution): string[] {
   return time.coordinates.flatMap((coordinate) => coordinate.buckets.map((bucket) => bucket.to));
 }
 
-/** 区间指标按整段期间求值；截止月份坐标的 from 与 to 都是该月。 */
 function intervalRanges(time: BusinessTimeResolution): { from: string; to: string }[] {
   return time.coordinates.map(({ from, to }) => ({ from, to }));
 }
@@ -736,7 +718,7 @@ export function transformDerivedView(
     ]),
   );
 
-  // 算式列不带时间基准，它的期间由 provenance 表达。
+  // 算式列不输出 column_time_basis，其期间由 provenance 表达。
   const columnTimeBasis = Object.fromEntries(
     spec.columns.flatMap((column) => {
       if (!("col" in column)) return [];
@@ -760,7 +742,6 @@ export function transformDerivedView(
     ...(displayNotes.length ? { display_notes: displayNotes } : {}),
   };
   if (!spec.summary) return block;
-  // 结果为空时不生成总体行。
   if (!rows.length) return block;
 
   const summarySources = new Map<string, EngineViewBlock>();

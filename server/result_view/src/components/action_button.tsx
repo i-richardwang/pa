@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 
-/** 结果区域里的小操作按钮（全屏、下载、翻页、复制），控制台和 MCP widget 的结果卡与名单共用。 */
 export function ActionButton({
   onClick,
   disabled = false,

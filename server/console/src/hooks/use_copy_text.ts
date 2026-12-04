@@ -1,4 +1,4 @@
-/** 非安全上下文（局域网 HTTP）没有 Clipboard API，回退 textarea + execCommand。 */
+// 局域网 HTTP 等非安全上下文无 Clipboard API，需保留 execCommand 回退。
 import * as React from "react";
 
 function fallbackCopy(value: string): boolean {

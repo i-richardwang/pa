@@ -33,7 +33,6 @@ export const reportKeys = {
   draftPreview: (sessionKey: string) => ["draft_preview", sessionKey] as const,
 };
 
-/** 重放的 revision 必须与当前报告详情一致；临时预览没有 revision，视为一致。 */
 export function revisionsConsistent(report: ReportDetail, replay: ReplayPayload): boolean {
   return replay.revision === undefined || replay.revision === report.revision;
 }
@@ -46,7 +45,6 @@ function useReportDetail(id: string) {
   });
 }
 
-/** 按报告所有者权限重放；报告页和看板编辑时的瓦片共用这份缓存。 */
 export function reportReplayQueryOptions(id: string) {
   return {
     queryKey: reportKeys.replay(id),
@@ -59,7 +57,6 @@ function useReportReplay(id: string) {
   return useQuery(reportReplayQueryOptions(id));
 }
 
-/** 并行请求报告详情和已保存的重放；两者 revision 不一致时都重新取数。 */
 export function useReportResource(id: string) {
   const queryClient = useQueryClient();
   const detail = useReportDetail(id);
@@ -188,7 +185,6 @@ type DraftRunInput = {
   analysis: AnalysisDefinition;
   view: SemanticViewIntent;
   view_preferences: ViewPreferences;
-  /** null 表示规格已变，需要创建新 Run 并执行；否则只新建 View。 */
   base: ReplayPayload | null;
 };
 
@@ -208,7 +204,7 @@ export async function runDraft(input: DraftRunInput): Promise<ReplayPayload> {
   );
   const resultView = base.render_bundle.view;
   const presentation = compilePresentationBlock(resultView, materialized.render_decl);
-  // 只改呈现时不重新查询，降级说明要和呈现一起按新声明在本地重新计算。
+  // 仅改呈现不重查时，需同步在本地重算降级说明，避免沿用旧呈现的 notes。
   const notes = presentationFallbacks(resultView.id, resultView, materialized.render_decl);
   return {
     ...base,
@@ -233,7 +229,6 @@ export function useRunDraft() {
   return useMutation({ mutationFn: runDraft });
 }
 
-/** 预览结果由调用方写入这个查询键，没有订阅者时立即回收。 */
 export function useDraftPreview(sessionKey: string): ReplayPayload | null {
   const query = useQuery({
     queryKey: reportKeys.draftPreview(sessionKey),

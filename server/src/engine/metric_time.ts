@@ -16,10 +16,6 @@ function componentNames(member: CubeMember): [string, string] | null {
     : null;
 }
 
-/**
- * 从指标合同解析业务求值基准。比率不自己声明基准，按组件推导——组件基准不一致即报错，
- * 因为那样的比率没有单一的业务期间可言。
- */
 export function resolveMetricTime(
   member: CubeMember,
   members: ReadonlyMap<string, CubeMember>,
@@ -61,7 +57,7 @@ export function resolveMetricTime(
   }
 }
 
-/** 物理求值方式：年初累计和月末时点指标都在同一条截止月份子查询上求值。 */
+// 年初累计与期末时点指标均按桶末单月（endpoint）查询求值。
 export type TimeEvalForm = "interval" | "endpoint";
 
 export function physicalForm(basis: MetricValueBasis): TimeEvalForm {

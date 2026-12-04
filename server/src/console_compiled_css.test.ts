@@ -34,16 +34,11 @@ function utility(candidate: string): string {
 
 const NOT_IN_A_CLASS_NAME = /[;"'<{}$`]/;
 
-/**
- * 候选类名取字符串字面量里按空白分隔的片段，与 Tailwind 扫描源码的方式一致
- * （拼接出来的类名两边都扫描不到）。
- */
 function candidates(text: string): string[] {
   const out = new Set<string>();
   for (const match of text.matchAll(/"([^"\n]*)"|'([^'\n]*)'|`([^`\n]*)`/g)) {
     const literal = match[1] ?? match[2] ?? match[3] ?? "";
     for (const token of literal.split(/\s+/)) {
-      // 排除 `--x` 和 `var(--x)` 这类 CSS 变量片段。
       if (token.startsWith("--") || token.startsWith("var(")) continue;
       if (NOT_IN_A_CLASS_NAME.test(token)) continue;
       if (token.length > 1 && /^[\w[!:*&>~.@[\]/-]/.test(token)) out.add(token);
@@ -93,7 +88,7 @@ test("a class name that was written actually compiles to a rule", async () => {
       base: fileURLToPath(new URL(".", entry)),
       onDependency: () => {},
     });
-    // build() 累积候选；输入必须去重，输出长度变化才表示当前候选产生了规则。
+    // Tailwind compile().build() 为累加式输出，输入须去重，输出变长才说明该类名生成了规则。
     let emitted = build([]).length;
     const emits = (candidate: string): boolean => {
       const next = build([candidate]).length;
@@ -148,7 +143,7 @@ test("every colour a class compiles to comes from the pa-* table", async () => {
       base: fileURLToPath(new URL(".", entry)),
       onDependency: () => {},
     });
-    // build() 累积输出：新增候选若引入了 pa-* 以外的颜色变量，引用集合就会长大。
+    // build() 为累加式输出，通过对比新增候选前后非 pa-* 颜色变量集合是否增长来判定。
     const seen = new Set<string>(build([]).match(FOREIGN_COLOR_REF) ?? []);
     const introduces = (candidate: string): string[] => {
       const fresh = (build([candidate]).match(FOREIGN_COLOR_REF) ?? []).filter(

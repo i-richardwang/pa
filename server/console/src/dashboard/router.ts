@@ -1,8 +1,6 @@
-/** 设置是弹层：`#/settings`、`#/users` 在报告列表上打开它。 */
 import { useEffect, useRef, useState } from "react";
 import { TIME_INTENT_INPUT, type TimeIntent } from "@time";
 
-/** 侧栏导航项，也是各清单页的 hash 首段。 */
 export type RouteKey =
   | "boards"
   | "reports"
@@ -32,23 +30,20 @@ const PLAIN_PAGES: ReadonlyArray<
   "boards" | "metrics" | "dimensions" | "terms" | "model" | "feedback"
 > = ["boards", "metrics", "dimensions", "terms", "model", "feedback"];
 
-/** 看板 id 是否存在由服务端校验。 */
 const BOARD_HASH = /^board\/([^/]+)$/;
 const BOARD_REPORT_EDIT_HASH = /^board\/([^/]+)\/report\/([^/]+)\/edit$/;
 const REPORTS_HASH = /^reports(?:\/(history|archived))?$/;
 const USAGE_HASH = /^usage(?:\/(stats|unanswered))?$/;
 const SETTINGS_HASH = /^(settings|users)$/;
 const REPORT_HASH = /^report\/([^/]+)$/;
-/** `analysis/new` 必须在 `analysis/:id` 之前匹配。 */
+// 必须在 ANALYSIS_HASH 之前匹配，否则 "new" 会被当成分析 id。
 const ANALYSIS_NEW_HASH = /^analysis\/new$/;
 const ANALYSIS_HASH = /^analysis\/([^/]+)$/;
 
-/** 应用内写 hash 都经过这里，目标用本文件的 `*Hash()` 生成。 */
 export function navigateTo(hash: string): void {
   window.location.hash = hash;
 }
 
-/** `?t=` 编码看板级时间覆盖。 */
 export function boardHash(id: string, time?: TimeIntent | null): string {
   if (!time) return `#/board/${id}`;
   return `#/board/${id}?t=${encodeURIComponent(JSON.stringify(time))}`;
@@ -126,13 +121,9 @@ export function parseRoute(hash: string): Route {
   return plain ? { page: plain } : { page: "reports", facet: "reports" };
 }
 
-/**
- * 离开守卫是模块级单例，控制台同时最多一个编辑页。只有 hash 的 path 段变化才算离开，
- * 只改 query（如看板 `?t=`）不拦截。是否拦截只看 dirty()，不提供跳过守卫的开关。
- */
 let leaveGuard: { dirty: () => boolean; confirm: () => Promise<boolean> } | null = null;
 
-/** `dirty` 在每次导航时调用，必须反映当前状态：保存完成后立即返回 false。 */
+// dirty 在导航时同步调用，调用方须确保保存/放弃后立即可返回 false。
 export function useLeaveBlocker(dirty: () => boolean, confirm: () => Promise<boolean>): void {
   const live = useRef({ dirty, confirm });
   live.current = { dirty, confirm };
@@ -153,7 +144,7 @@ export function useLeaveBlocker(dirty: () => boolean, confirm: () => Promise<boo
 
 export function useHashRoute(): [Route, (r: RouteKey) => void] {
   const [route, setRoute] = useState<Route>(() => parseRoute(window.location.hash));
-  // 拦截回滚时不更新它，回滚触发的 hashchange 会在相等判断处直接返回
+  // 拦截回滚时不更新 currentRef，让回滚触发的 hashchange 在相等判断处直接退出。
   const currentRef = useRef<string>(window.location.hash);
   useEffect(() => {
     const pathOf = (hash: string) => hash.replace(/^#\/?/, "").split("?")[0];

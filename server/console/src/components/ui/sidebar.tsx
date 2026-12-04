@@ -16,7 +16,6 @@ import {
 } from "@/components/ui/sheet";
 import { PanelLeftIcon, SearchIcon } from "lucide-react";
 
-/** 导航侧栏宽度；设置弹窗的分节栏也使用这个宽度。 */
 export const SIDEBAR_WIDTH = "13.75rem";
 const SIDEBAR_WIDTH_MOBILE = "18rem";
 
@@ -48,7 +47,6 @@ function useSidebar() {
   return context;
 }
 
-/** 开合状态由调用方持有并存入 localStorage；控制台纯客户端渲染，不使用 cookie 持久化。 */
 function SidebarProvider({
   open,
   onOpenChange,

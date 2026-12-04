@@ -27,25 +27,19 @@ import {
   type ChannelPreferences,
 } from "./chart_channels.js";
 
-/** 感知极限：折线超出此系列数缠绕不可读，声明的折线编译失败并退回表格 */
 export const MAX_LINE_SERIES = 5;
 
-/** 感知极限：堆叠段超出此数不可辨，退回交叉表呈现 */
 export const MAX_STACK_SERIES = 5;
 
-/** 感知极限：纵向分类轴上并排柱的系列数上限——类目密集时分组柱超两组即糊，超出退表格 */
 export const MAX_GROUPED_BAR_SERIES = 2;
 
-/** 阅读预算：固定高度纵向分类轴的类目上限，超出后标签与折线点过密，退回表格 */
 export const MAX_VERTICAL_CATEGORIES = 30;
 
-/** 总览预算：条形图自然高度上限（px）——单指标排行 ~30 分类在限内，多指标并列 ~12 分类在限内 */
+// 横向条形图高度上限（px），约覆盖单指标 30 项或多指标并列 12 项分类。
 export const MAX_BAR_CHART_HEIGHT = 1000;
 
-/** 感知极限：饼图切片超出此数不可辨（长尾切片沦为碎屑），退回表格呈现 */
 export const MAX_PIE_SLICES = 12;
 
-/** 浏览器渲染资源上限：属于防失控护栏，不是阅读偏好；超过时明确返回布局不可用。 */
 export const MAX_TABLE_LEAF_COLUMNS = 240;
 
 export function barChartHeight(categories: number, seriesCount: number): number {
@@ -58,7 +52,6 @@ type Cell = string | number | null;
 export type SeriesDef = {
   key: string;
   name: string;
-  /** 度量来源列；分类值派生的系列无此字段。 */
   column?: string;
   format: ColumnFormat;
   decimals?: number;
@@ -102,7 +95,7 @@ export type PieSpec = {
 };
 
 export type TableHeaderPart = {
-  /** 稳定结构键；标题相同的不同成员不得因此被合并。 */
+  /** 用于表头合并的唯一键，避免同名不同成员被误合并。 */
   key: string;
   label: string;
 };
@@ -118,9 +111,9 @@ export type TableColumn = {
 export type TableModel = {
   columns: TableColumn[];
   rows: Cell[][];
-  /** 与明细彻底分离的模型重算总体；不参与排序、截断与记录投影。 */
+  /** 服务端重算的总体行，不参与排序、截断和明细下钻。 */
   summaryRows?: Cell[][];
-  /** 每格回指原始结果行；null 表示无可下钻来源。 */
+  /** 与 rows 对齐的原始结果行索引，null 表示不可下钻。 */
   sourceRows?: (number | null)[][];
   shading?: TableShading;
 };
@@ -155,14 +148,12 @@ export type Roles = {
   valuesOf: Map<number, string[]>;
 };
 
-/** 声明为 time 的年 / 月列下标；无该列为 -1。时间列只按 column_roles 与标准短名认，不看取值。 */
 function timeColumnIndex(view: ViewBlock, level: "year" | "month"): number {
   return view.columns.findIndex(
     (column) => view.column_roles[column] === "time" && memberShortName(column) === level,
   );
 }
 
-/** 成员显示名取服务端规范化后的口径注释 title；呈现层不根据列名猜测。 */
 export function makeTitleOf(view: ViewBlock): (column: string) => string {
   const byKey = new Map(view.query_notes.map((n) => [memberShortName(n.member), n.title]));
   return (column) => byKey.get(memberShortName(column)) ?? memberShortName(column);
@@ -177,7 +168,7 @@ function timeLabel(year: Cell, month: Cell): { label: string; key: number } {
   return { label: `${m}月`, key: m ?? 0 };
 }
 
-/** 角色只认 column_roles；取值唯一的维度是过滤回显，不进入分类轴。 */
+// 列角色仅依据 column_roles；取值唯一的维度视为过滤回显，不计入分类轴。
 export function detectRoles(view: ViewBlock): Roles {
   const timeIdx: number[] = [];
   const measureIdx: number[] = [];
@@ -314,7 +305,6 @@ function coordinatePeriods(time: ResultTime | undefined): CoordinatePeriod[] | n
   return periods;
 }
 
-/** 仅将等长、同月界且相隔整年的窗口叠加为期间系列。 */
 function overlayPeriods(time: ResultTime | undefined): CoordinatePeriod[] | null {
   const periods = coordinatePeriods(time);
   if (!periods || periods.length < 2) return null;
@@ -335,7 +325,7 @@ function periodLabel(period: { from: string; to: string }): string {
     : monthRangeLabel(period.from, period.to);
 }
 
-/** 合计期间须写实到月：图例名可以粗到年，副标不行。 */
+// 合计副标题须精确到月，不能像图例 periodLabel 那样仅显示年份。
 function totalPeriodLabel(period: { from: string; to: string }): string {
   const year = (month: string) => Number(month.slice(0, 4));
   const month = (value: string) => Number(value.slice(5, 7));
@@ -452,7 +442,6 @@ function groupedLine(
   return withScales(rows, sourceRows, series);
 }
 
-/** 每侧只容一种显示单位；启用副轴时主轴柱数受并排上限约束。 */
 function scalesReadable(series: SeriesDef[]): boolean {
   for (const axis of [0, 1] as const) {
     const formats = new Set(series.filter((s) => s.axis === axis).map((s) => s.format));
@@ -472,7 +461,6 @@ function withScales(
 
 type SharePair = { measureIdx: number; numeratorIdx: number };
 
-/** 结构占比与分子的配对关系只认载荷声明（structure_shares），不按命名猜测。 */
 function sharePairs(view: ViewBlock): SharePair[] {
   if (!view.structure_shares) return [];
   return view.structure_shares.flatMap((pair) => {
@@ -500,7 +488,7 @@ function declaredShareIdx(
   return annotations === undefined || annotations.has(shareIdx) ? shareIdx : -1;
 }
 
-/** 同查分子时结构占比是辅助标注；单独查询时仍是主度量。 */
+// 与分子同查时，结构占比作为辅助标注不占主度量；单独查询时视为主度量。
 export function primaryMeasureIndices(view: ViewBlock, measureIdx: number[]): number[] {
   const selected = new Set(measureIdx);
   const auxiliary = new Set(
@@ -577,7 +565,7 @@ function categoryBar(
   };
 }
 
-/** 稀疏分类矩阵中计数缺席为零，率缺席为空；重复坐标不可编译。 */
+// 稀疏分类矩阵中缺失值：计数补 0，率类保留 null；出现重复坐标则放弃编译。
 function categorySeriesBar(
   view: ViewBlock,
   roles: Roles,
@@ -629,7 +617,7 @@ function categorySeriesBar(
     const row = byLabel.get(label);
     if (!sk || !row) return null;
     const pair = `${label}|${sk}`;
-    if (seen.has(pair)) return null; // 同一格多行：结构不成矩阵
+    if (seen.has(pair)) return null;
     seen.add(pair);
     row[sk] = toNumber(r[valIdx]) ?? (isRate ? null : 0);
     const sources = sourcesByLabel.get(label);
@@ -662,7 +650,7 @@ function pieChart(
   const names = roles.valuesOf.get(catIdx) as string[] | undefined;
   if (!names) return null;
   if (names.length > MAX_PIE_SLICES) return null;
-  if (names.length !== view.rows.length) return null; // 每分类恰一行才成构成
+  if (names.length !== view.rows.length) return null;
   const values = view.rows.map((row) => toNumber(row[valIdx]));
   const total = values.reduce<number>((sum, value) => sum + (value ?? 0), 0);
   return {
@@ -709,14 +697,11 @@ type ResolvedTableAxis = {
   valueOf: (row: Cell[], metricIdx: number, rowIndex?: number) => AxisValue | null;
 };
 
-// 类型进键：数字 1 与字符串 "1" 不是同一个坐标。空值先归一。
+// 区分值类型（如数字 1 与字符串 "1"），空白值先统一归一化。
 const cellKey = (value: Cell) =>
   isBlankCell(value) ? '"blank"' : JSON.stringify([typeof value, value]);
 
-/**
- * 年月同一坐标可能以数字（业务桶键）或字符串（结果行）两种载体到达同一张表，
- * 键因此按字面量归一、不带类型。
- */
+// 年月坐标在业务桶键（数字）与结果行（字符串）中类型可能不同，须按字符串归一化。
 const timeAxisKey = (value: Cell) => (value === null || value === undefined ? "" : String(value));
 
 function uniqueAxisValues(values: AxisValue[]): AxisValue[] {
@@ -844,7 +829,7 @@ function resolveTableAxis(
 
 type DeltaColumn = { after: number; primary: number; comparison: number; column: TableColumn };
 
-/** 期间与时间轴取值必须一一对应；月份层级不承载期间身份。 */
+// 仅当期间与时间轴取值一一对应时才派生对照列；月份层级不区分期间。
 function periodOfTimeValue(
   view: ViewBlock,
   axis: ResolvedTableAxis,
@@ -870,7 +855,6 @@ function periodOfTimeValue(
   return owner;
 }
 
-/** 对照差值由服务端计算，且无可下钻来源。 */
 function comparisonDeltas(
   view: ViewBlock,
   columnsResolved: ResolvedTableAxis[],
@@ -924,7 +908,6 @@ function comparisonDeltas(
   });
 }
 
-/** 差值：率按百分点作差，量按相对变化率；任一端缺失或分母为零即无定义。 */
 function deltaValue(primary: Cell, comparison: Cell, rate: boolean): number | null {
   const a = toNumber(primary);
   const b = toNumber(comparison);
@@ -939,7 +922,7 @@ export type TotalBandMetric = {
   value: Cell;
   format: ColumnFormat;
   decimals?: number;
-  /** 指标读数的实际覆盖期，也是记录下钻的时间坐标。 */
+  /** 读数实际覆盖期间，from/to 同时作为明细下钻的时间坐标。 */
   period?: { label: string; from: string; to: string };
   comparisons: { label: string; value: number | null; format: ColumnFormat; decimals?: number }[];
 };
@@ -952,7 +935,7 @@ function isWholeWindowResult(view: ViewBlock, shape: ResultShape): boolean {
   return shape.roles.timeIdx.length === 0 && shape.roles.measureIdx.length === view.columns.length;
 }
 
-/** 派生结果无整窗合计供给：已收敛为单行纯指标时那一行即整窗单值，本层不做算术。 */
+// 无 view.totals 时仅将单行纯指标结果视为整窗值，呈现层不做二次汇总。
 function singleRowBand(
   view: ViewBlock,
   titleOf: (c: string) => string,
@@ -1081,10 +1064,6 @@ export function resolveTableLayout(
   return { rows, columns };
 }
 
-/**
- * 每个轴只负责坐标，指标值始终来自模型结果原值。稀疏矩阵留空；
- * 重复坐标无法忠实表达时返回 unavailable，不做聚合或静默换形。
- */
 function compileTableLayout(
   view: ViewBlock,
   roles: Roles,
@@ -1314,10 +1293,6 @@ function declaredChart(
   return pieChart(view, roles, titleOf, catIdx, measures[0]);
 }
 
-/**
- * 副轴的成员：声明了就照声明（能不能读交给编译裁决），没声明按量纲分侧——量纲只有结果知道，
- * 是「看到结果才知道的缺省」。返回上轴系列（声明了副轴时主在前、副在后）与副轴列下标集。
- */
 function secondaryScale(
   view: ViewBlock,
   roles: Roles,
@@ -1354,7 +1329,6 @@ export function analyzeResultShape(view: ViewBlock): ResultShape {
   return { detected, roles, temporal: roles.timePoints.length >= 2 };
 }
 
-/** 表格确定性编译：只执行输入边界已归一的布局；内部裸调用按原始长表忠实交付。 */
 export function compileTableWithStatus(
   view: ViewBlock,
   titleOf: (c: string) => string,
@@ -1385,7 +1359,6 @@ export function compileTableWithStatus(
   return { ...compiled, table: { ...compiled.table, shading } };
 }
 
-/** 着色刻度的缺省读法及其量纲：指标列的数据极值，格式与小数位在各指标一致时沿用，否则按普通数值。 */
 export type TableShadingDefaults = {
   scale: ShadingScale;
   format: ColumnFormat;
@@ -1420,10 +1393,7 @@ export function compileChart(
   return declaredChart(view, shape.detected, titleOf, decl);
 }
 
-/**
- * KPI 运行时守卫：整窗读数可成、1–4 个指标、无业务分组。
- * 时间序列可成 KPI，大数字读的正是它的整窗合计。
- */
+// 允许含时间列的结果（读取其整窗合计），仅排除含业务维度分组和超过 4 个指标的情况。
 export function canCompileKpi(
   view: ViewBlock,
   shape: ResultShape = analyzeResultShape(view),

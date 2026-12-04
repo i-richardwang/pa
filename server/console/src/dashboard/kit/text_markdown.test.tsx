@@ -24,7 +24,6 @@ test("XSS：javascript: 链接被 urlTransform 过滤，不写入 href", () => {
 
 test("gfm：标题/列表/加粗/链接正确渲染，链接新窗口 + noopener", () => {
   const out = html("# 标题\n\n- 甲\n- 乙\n\n**粗** 与 [x](https://example.com)");
-  // 标题级别下调两级：看板页已有页面标题，md 的 `#` 渲染为 h3
   expect(out).toContain("<h3");
   expect(out).not.toContain("<h1");
   expect(out).toContain("<li");

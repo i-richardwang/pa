@@ -1,12 +1,4 @@
-/**
- * 对仓库里每一份 tsconfig 运行 tsc 类型检查，清单每次由 `git ls-files` 取得，不写进 package.json。
- *
- * 使用本包的 `node_modules/.bin/tsc`：在没有 node_modules 的目录下，`bunx tsc` 会从 npm
- * 临时下载一个大版本不同的编译器。仓库根目录按本文件位置计算：pre-commit 会设置 `GIT_DIR`，
- * 这时 `rev-parse --show-toplevel` 返回的是当前目录而不是仓库根。
- *
- * 加 `--tests` 时只检查 tsconfig.test.json，不加时检查其余 tsconfig；pre-commit 只运行不加参数的那组。
- */
+// 固定使用本包 tsc（避免 bunx 下载不同大版本）；根目录按脚本路径推算（pre-commit 下 GIT_DIR 会干扰 rev-parse）。
 import { $ } from "bun";
 
 const tests = process.argv.includes("--tests");

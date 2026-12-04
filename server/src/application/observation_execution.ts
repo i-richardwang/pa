@@ -167,7 +167,7 @@ async function executeSelectedObservations(
     picks.set(key, result);
     return result;
   }
-  // Keep concurrency bounded when a month series refers to many distinct observations.
+  // 串行加载以限制并发，避免长月序列引用多个观测期时同时打满 Cube。
   for (const { occurrence } of selected.periods) {
     if (occurrence) await load(occurrence);
   }

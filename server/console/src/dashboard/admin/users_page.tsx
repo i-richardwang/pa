@@ -1,4 +1,3 @@
-// 权限由服务端校验，界面上隐藏入口不构成授权。
 import { useEffect, useMemo, useState } from "react";
 import { KeyRoundIcon, PlusIcon, ShieldIcon } from "lucide-react";
 import type { AccessScope } from "@contracts/access_scope";

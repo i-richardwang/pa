@@ -28,7 +28,6 @@ export type PickableMember = {
   canonical_name: string;
   incompatible: boolean;
   incompatible_reason?: string;
-  /** 行首图标；不传时度量用实心菱形、维度用空心菱形。非目录条目（如构成占比）用它指定图标。 */
   icon?: ReactNode;
 };
 
@@ -87,10 +86,6 @@ export function pickableMembers(
   });
 }
 
-/**
- * 指标 id → 指标域标题。归属以域的 measure_ids 为准，一个指标属于多个域时取先出现的域；
- * 分组顺序即目录中域的顺序，与指标页一致。
- */
 export function metricDomainTitles(domains: readonly MetricDomainPayload[]): Map<string, string> {
   const titles = new Map<string, string>();
   for (const domain of domains) {
@@ -124,7 +119,6 @@ export function groupMembers(
     else ungrouped.push(member);
   }
   for (const member of ungrouped) push(UNGROUPED_LABEL, member);
-  // 维度组按成员首次出现排序（属性组没有全局顺序）；指标域按目录顺序；「其他」组排最后。
   const rank = (label: string) => {
     const index = measureOrder.indexOf(label);
     if (label === UNGROUPED_LABEL) return Number.MAX_SAFE_INTEGER;
@@ -136,7 +130,6 @@ export function groupMembers(
     .map(({ group }) => group);
 }
 
-/** 不可选的原因写进可访问名称，鼠标悬停时另用 Tooltip 显示。 */
 function MemberItem({
   member,
   chosen,
@@ -154,7 +147,7 @@ function MemberItem({
   const detail = member.description.trim();
   const item = (
     <AutocompleteItem
-      // 不可选的行也要响应悬停，才能显示 Tooltip 里的原因。
+      // 恢复 disabled 项的指针事件，确保悬停时能触发 Tooltip。
       className={state ? "data-disabled:pointer-events-auto" : undefined}
       disabled={Boolean(state)}
       onClick={() => onPick(member)}
@@ -194,9 +187,7 @@ export function MemberPopover({
   selected?: string[];
   emptyLabel?: string;
   candidateIssue?: (member: CatalogMemberPayload) => string | undefined;
-  /** 非目录条目（如构成占比），与目录成员使用同样的行和不可选原因。 */
   extras?: MemberGroup;
-  /** 指标域列表：指标按它分组；不传则不分组。 */
   metricDomains?: readonly MetricDomainPayload[];
   onPick: (member: PickableMember) => void;
 }) {
@@ -213,7 +204,6 @@ export function MemberPopover({
   const chosen = new Set(selected ?? []);
 
   return (
-    // 搜索也匹配成员 id，用户会照 Agent 回复里的 id 搜索。
     <Autocomplete
       filter={(member, input) =>
         contains((member as PickableMember).title, input) ||
@@ -232,7 +222,7 @@ export function MemberPopover({
       <AutocompleteTrigger render={trigger} />
       <AutocompletePopup width="picker">
         <AutocompleteSearch aria-label="搜索字段" placeholder="搜索指标或维度" />
-        {/* AutocompleteEmpty 须始终挂载，读屏依靠它播报结果数量的变化。 */}
+        {/* 必须保持挂载，Base UI 依赖它作为读屏 live region 播报筛选结果数。 */}
         <AutocompleteEmpty>{emptyLabel}</AutocompleteEmpty>
         <AutocompleteList>
           {(group: MemberGroup) => (

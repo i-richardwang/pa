@@ -9,9 +9,9 @@ import { MCP_ACCESS_SCOPE, mcpResourceUrl } from "./contracts/mcp_access.js";
 import { isAllowedOrigin } from "./engine/origins.js";
 import { openSqlite, type SqliteDatabase } from "./sqlite.js";
 
-/** apiKey 插件的 key 前缀；/mcp 根据它区分 API key 和 OAuth access token。 */
+// Better Auth apiKey 插件与 /mcp 鉴权均据此区分 API Key 和 OAuth Token，须保持一致。
 export const API_KEY_PREFIX = "pa_";
-/** 由 HTTP 入口从 socket 对端地址写入，供 Better Auth 的会话和限流使用。 */
+// 由 HTTP 入口覆写为 socket 对端 IP，供 Better Auth 会话与限流使用，勿信客户端自带值。
 export const AUTH_PEER_IP_HEADER = "x-pa-peer-ip";
 
 type AuthConfig = {
@@ -22,7 +22,7 @@ type AuthConfig = {
 };
 
 function authOptions(cfg: AuthConfig, db: SqliteDatabase) {
-  // Better Auth 适配器直接支持 node:sqlite 和 bun:sqlite 实例
+  // Better Auth 运行时直接兼容 node:sqlite 与 bun:sqlite 实例，仅类型签名未覆盖。
   const database = db as BetterAuthOptions["database"];
   return {
     baseURL: cfg.baseUrl,
@@ -31,7 +31,6 @@ function authOptions(cfg: AuthConfig, db: SqliteDatabase) {
     secret: cfg.secret,
     database,
     telemetry: { enabled: false },
-    // 除 baseURL 外，只信任 loopback 和 PA_ALLOWED_ORIGINS 中声明的来源。
     trustedOrigins: (request: Request | undefined) => {
       const origin = request?.headers.get("origin");
       return isAllowedOrigin(origin, cfg.allowedOrigins) ? [origin] : [];
@@ -40,15 +39,12 @@ function authOptions(cfg: AuthConfig, db: SqliteDatabase) {
       enabled: true,
       disableSignUp: true,
     },
-    // access_scope 以字符串存在 Better Auth 用户表里；应用解析后写进 Cube JWT 的 data_scope。
-    // input:false：用户不能自己修改，只能由管理员或开通命令写入。
+    // 保持 input: false，防止用户通过 Better Auth 自助接口修改自己的 access_scope。
     user: {
       additionalFields: {
         access_scope: { type: "string", required: false, defaultValue: "", input: false },
       },
     },
-    // user.role 决定控制台的访问级别；角色和数据范围在同一次用户管理操作中提交。
-    // apiKey 提供 /mcp bearer 认证用的 key，key 绑定到签发它的登录用户。
     plugins: [
       jwt({ disableSettingJwtHeader: true }),
       mcp({

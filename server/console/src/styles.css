@@ -4,7 +4,7 @@
 @import "@fontsource-variable/inter/wght.css";
 @import "../../src/presentation_core/tokens.css";
 
-/* Tailwind 不扫描 console 目录之外的源码，结果视图与 presentation_core 需显式登记。 */
+/* Tailwind 默认不扫描 console 目录外的源码，此处显式纳入结果视图与 presentation_core。 */
 @source "../../result_view/src";
 
 @source "../../src/presentation_core";
@@ -15,7 +15,7 @@
   --shadow-login: 0 12px 40px 0 var(--pa-shadow);
   --shadow-stage: 0 25px 50px -12px var(--pa-shadow);
   --font-serif: ui-serif, Georgia, "Times New Roman", "Songti SC", "Noto Serif SC", serif;
-  /* toast 进出动效。同一条 toast 更新时按奇偶换动画名：同名动画不会重放。 */
+  /* 同一条 toast 更新时交替切换 odd/even 动画名，绕过浏览器不重放同名动画的行为。 */
   --animate-toast-success-odd: toast-success-odd 0.32s cubic-bezier(0.5, 1, 0.89, 1);
   --animate-toast-success-even: toast-success-even 0.32s cubic-bezier(0.5, 1, 0.89, 1);
   --animate-toast-error-odd: toast-error-odd 0.28s cubic-bezier(0.5, 1, 0.89, 1);
@@ -74,7 +74,6 @@
   }
 }
 
-/* .react-grid-* 是 react-grid-layout 的第三方类名。 */
 .react-grid-item:is(.react-draggable-dragging, .resizing) .pa-tile-card {
   border-color: var(--pa-ink);
   box-shadow: 3px 3px 8px var(--pa-shadow);

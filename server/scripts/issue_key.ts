@@ -1,4 +1,3 @@
-/** 本机管理员为已有账号签发 API Key，明文仅输出一次。 */
 import { openLocalAuth } from "./local_auth.js";
 
 const [email, name] = process.argv.slice(2);

@@ -1,4 +1,3 @@
-/** 全局命令面板，侧栏搜索和 ⌘K 共用。 */
 import { useEffect, useMemo, useState } from "react";
 import { LoadingMark } from "pa-result-view";
 import {
@@ -47,14 +46,12 @@ export function CommandPalette({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** 面板没有触发按钮，关闭后的焦点目标由打开它的调用方（shell）传入。 */
   finalFocus?: CommandFinalFocus;
   navItems: readonly NavEntry[];
   navigate: (r: RouteKey) => void;
   onOpenSettings: () => void;
 }) {
   const [q, setQ] = useState("");
-  // 打开时才取数；某个数据源失败时只让该分组为空，面板其余部分照常可用。
   const boardsQuery = useBoards(open);
   const reportsQuery = useReportsList(open);
   const analysesQuery = useMyAnalyses(90, 30, 0, open);
@@ -168,7 +165,6 @@ export function CommandPalette({
       case "analysis":
         navigateTo(analysisHash(item.id));
         break;
-      // 跳到对应清单页，并预填搜索词。
       case "member":
         prefillCatalogSearch(item.title);
         navigate(item.memberKind === "dimension" ? "dimensions" : "metrics");

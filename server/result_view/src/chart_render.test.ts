@@ -67,7 +67,6 @@ test("绘图区留白按宿主场景（结果卡、整页、瓦片）取值", ()
   expect(tile.left).toBe(PLOT_PADDING.tile.left);
   expect(tile.bottom).toBe(PLOT_PADDING.tile.bottom);
 
-  // 切换场景只改变留白和边框，grid 的其他设置保持不变
   expect(page.containLabel).toBe(false);
 });
 
@@ -172,7 +171,6 @@ test("面积渐变在深色替换后按系列色生成，从顶部 5% 不透明�
       { offset: 0.7, color: "rgba(59, 111, 219, 0)" },
     ],
   });
-  // 深色模式下必须使用替换后的系列色：渐变里的 rgba 无法再通过颜色映射表替换
   const dark = areaOf(areaLineChart("#3b6fdb"), true).color as {
     colorStops: { color: string }[];
   };
@@ -205,7 +203,6 @@ test("刻度和数值标签都使用系列声明的小数位", () => {
   const series = (option.series as { label: { formatter: Formatter } }[])[0];
   expect(series.label.formatter({ value: 0.2349 })).toBe("23%");
 
-  // 未声明小数位时默认一位
   const plain = renderOption(percent(), state());
   expect(
     (plain.yAxis as { axisLabel: { formatter: (value: number) => string } }).axisLabel.formatter(
@@ -218,7 +215,6 @@ test("当前不显示标签的系列也配置格式化函数，聚焦时显示�
   const two = chart(
     [
       { type: "line", name: "在职人数", data: [10, 20], label: { show: true } },
-      // 「仅主指标」模式：该系列配置了标签但不显示，聚焦时才显示
       { type: "line", name: "离职率", data: [0.0234, 0.0312], label: { show: false } },
     ],
     {
@@ -253,18 +249,15 @@ test("空间不足时数值标签按间隔显示并始终显示最后一个点�
       renderOption(c, state({ viewport: { width: plotWidth + rect.left + rect.right, height: 0 } }))
         .series as { label: { formatter: Formatter } }[]
     )[0].label.formatter;
-  // 3 个点：120px 时每点 40 > 37.33，全部显示；90px 时每点 30，间隔 ceil(50/30)=2，显示第 0 个和最后一个
   const wide = run(three("line"), 120);
   expect(wide({ value: 20, dataIndex: 1 })).toBe("20");
   const sparse = run(three("line"), 90);
   expect(sparse({ value: 10, dataIndex: 0 })).toBe("10");
   expect(sparse({ value: 20, dataIndex: 1 })).toBe("");
   expect(sparse({ value: 30, dataIndex: 2 })).toBe("30");
-  // 柱形图按标签宽度算间隔：标签 26+4=30 > 每列 20，间隔为 2
   const barSparse = run(three("bar"), 60);
   expect(barSparse({ value: 20, dataIndex: 1 })).toBe("");
   expect(barSparse({ value: 30, dataIndex: 2 })).toBe("30");
-  // 横向条形图（类目在 y 轴）不会横向拥挤，每个都显示
   const horizontal: ViewChart = {
     ...three("bar"),
     option: {

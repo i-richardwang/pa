@@ -115,7 +115,6 @@ describe("queryFingerprint", () => {
   test("无效或物理规格不产生指纹", () => {
     expect(queryFingerprint({})).toBeUndefined();
     expect(queryFingerprint(spec({}))).toBeUndefined();
-    // 物理 view 限定成员不是语义入口的合法输入
     expect(
       queryFingerprint({
         views: [

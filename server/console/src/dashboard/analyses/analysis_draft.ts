@@ -97,7 +97,6 @@ function queryReadiness(
   return { time, issue: issue && presentQueryIssue(issue) };
 }
 
-/** 返回草稿无法执行的原因和时间解析结果；服务端规划时会再校验一次。 */
 export function analysisReadiness(
   draft: Pick<AnalysisEditState, "analysis">,
   catalog: CatalogPayload,
@@ -165,7 +164,6 @@ export function analysisReadiness(
   return { issues, time };
 }
 
-/** 编辑基线取种子规格，不受运行时图表降级影响；有改动时须重新预览才能保存。 */
 export function beginAnalysisEdit(
   seed: {
     name: string;
@@ -305,7 +303,6 @@ export function semanticViewContext(
   return { measures, dimensions };
 }
 
-/** 结构占比作为分子指标的辅助标注，不占用值通道；仅柱状图使用，派生视图查不到口径关系。 */
 function shareAnnotations(
   type: SemanticViewIntent["type"],
   view: SemanticAnalysisView,
@@ -356,7 +353,7 @@ function normalizeViewIntent(
 ): SemanticViewIntent {
   const { measures, dimensions } = semanticViewContext(view, catalog);
   if (chart.type === "table") {
-    // 列轴里的 time 始终保留，结果是否实际带时间列由结果里解析后的时间信息决定。
+    // time 列是否实际出现由服务端解析结果决定，规范化阶段始终保留。
     const columns = chart.columns?.filter((axis) => {
       if (axis === "time") return true;
       if (axis === "metrics") return measures.length > 0;
@@ -419,7 +416,7 @@ function normalizeViewPreferences(
   if (intent.group_by) {
     return style.value_labels === "all" ? { value_labels: "all" } : {};
   }
-  // 省略 series 表示使用结果的默认指标，此时保留全部系列偏好，由服务端编译器按实际结果成员校验。
+  // 省略 series 表示沿用默认指标，保留全部系列偏好交由服务端校验。
   const selected = intent.series
     ? new Set([...intent.series, ...(intent.secondary_series ?? [])])
     : null;
@@ -500,12 +497,10 @@ export function setSemanticQueryView(
   };
 }
 
-/** 声明了 derived 的分析整体只读，返回 null；时间栏和右栏共用此函数判断能否编辑。 */
 export function semanticEditableQuery(analysis: AnalysisDefinition): SemanticQueryView | null {
   return "query" in analysis && !analysis.derived ? analysis.query : null;
 }
 
-/** 视图的时间能力取所选指标时间约束的并集，与编译器逐指标拒绝的规则一致。 */
 export function timeCapabilitiesOf(
   view: SemanticQueryView,
   catalog: CatalogPayload,
@@ -525,7 +520,7 @@ export function setDraftTime(
   return setSemanticQueryView(draft, { ...view, time }, catalog);
 }
 
-/** 删除成员时同时清理引用它的分组排序和计算；筛选是独立的人群条件，不随分组维度删除。 */
+// filters 是独立的人群条件，不随分组维度删除。
 export function removeSemanticQueryMember(
   view: SemanticQueryView,
   member: string,
@@ -548,7 +543,6 @@ export function removeSemanticQueryMember(
   };
 }
 
-/** 替换分组维度时位置不变，引用它的分组排序改指新维度；新维度已在查询中时等同删除原维度。 */
 export function replaceSemanticQueryDimension(
   view: SemanticQueryView,
   member: string,
@@ -570,10 +564,6 @@ export function replaceSemanticQueryDimension(
   };
 }
 
-/**
- * 切换图型时的默认绑定取自按结果做的通道分配（与判断该图型是否可选的是同一次分配），再映射回语义成员；
- * 没有结果或无法映射时，改按声明的成员分配。
- */
 export function defaultSemanticViewIntent(
   draft: AnalysisEditState,
   type: SemanticViewIntent["type"],
@@ -607,7 +597,6 @@ export function defaultSemanticViewIntent(
       catalog,
     );
   }
-  // 以按结果做的通道分配为准：只有一个取值的维度不能用来拆分系列。
   const annotations = shareAnnotations(type, view, catalog, series);
   return chartIntent(type, {
     ...(category ? { category } : {}),

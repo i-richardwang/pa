@@ -12,7 +12,6 @@ import {
 test("栅格常量取值固定，瓦片横纵间距相同", () => {
   expect(GRID_MARGIN).toEqual([16, 16]);
   expect(MOBILE_GRID_MARGIN).toEqual([16, 16]);
-  // 格子几何决定已保存 place 的坐标含义，修改会让已有看板的瓦片错位
   expect(MOBILE_BREAKPOINT).toBe(752);
   expect(MIN_ROW_HEIGHT).toBe(40);
   expect(CELL_ASPECT).toBeCloseTo(10 / 9);

@@ -1,8 +1,3 @@
-/**
- * 图表声明与结果视图的绑定：核对成员是否在结果里，列名换成载荷列短名，
- * 并补齐要看到结果才能确定的默认值（指标列轴、唯一维度作分类轴）。
- * 不进入 MCP 或持久化合同，也不参与分析指纹的内容哈希。
- */
 import { memberShortName } from "../semantic_core/member_name.js";
 import { ViewIntentError } from "../semantic_core/semantic_analysis.js";
 import type { ChartDecl, SeriesDisplay, TableAxis } from "./chart_decl.js";
@@ -13,7 +8,6 @@ export type { TableAxis } from "./chart_decl.js";
 type ValueLabels = "main" | "all";
 type Display = Record<string, SeriesDisplay>;
 
-/** 编译器产出的图表声明，成员名尚未对照结果视图核对。 */
 export type UnboundChart =
   | { type: "table"; columns?: string[]; shading?: TableShadingPreferences }
   | { type: "kpi" }
@@ -39,7 +33,6 @@ export type UnboundChart =
     }
   | { type: "pie"; x?: string; y?: string[] };
 
-/** 校验呈现声明用到的分析视图度量与维度。 */
 export type ChartSpecContext = {
   measures?: string[];
   dimensions?: string[];
@@ -50,7 +43,6 @@ function resolveMember(name: string, pool: string[]): string | undefined {
   return pool.find((member) => memberShortName(member) === key);
 }
 
-/** 通道引用的成员必须在这次查询的结果里；返回载荷列短名。 */
 function boundMember(channel: string, name: string, pool: string[]): string {
   const resolved = resolveMember(name, pool);
   if (!resolved) throw new ViewIntentError(`${channel}的「${name}」不在这次查询的结果里`);
@@ -62,7 +54,6 @@ const tableFieldAxis = (member: string): TableAxis => ({
   column: memberShortName(member),
 });
 
-/** 归一化列轴：未声明指标轴时自动补上，非法声明报错；行轴由结果中其余的列组成，不在这里处理。 */
 export function normalizeTableColumns(
   columns: string[] | undefined,
   spec: ChartSpecContext,
@@ -83,7 +74,7 @@ export function normalizeTableColumns(
     }
     return tableFieldAxis(resolved);
   });
-  // 语义层已去重；两个语义维度绑定到同一列的情况只能在这里发现。
+  // 语义层仅按语义名去重，不同语义维度映射到同一结果列的情况需在此去重。
   const axisKeys = columnAxes.map((axis) =>
     axis.kind === "field" ? `field:${memberShortName(axis.column)}` : axis.kind,
   );
@@ -97,7 +88,7 @@ export function normalizeTableColumns(
   return columnAxes;
 }
 
-/** 输出时间轴的成员名，须与 time_plan 的原始时间成员一致；全名和短名都识别 */
+// 须与 time_plan 的时间轴成员名保持一致。
 const TIME_AXIS_PARTS = ["year", "month", "period_month"];
 const isTimeAxisRef = (name: string) => TIME_AXIS_PARTS.includes(memberShortName(name));
 
@@ -189,7 +180,6 @@ export function bindChartDecl(chart: UnboundChart, spec: ChartSpecContext): Char
   };
 }
 
-/** bar/pie 必须有分类轴；只有一个候选维度时可以不声明。 */
 function categoryAxis(
   declared: string | undefined,
   dimensions: string[],

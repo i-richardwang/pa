@@ -153,7 +153,6 @@ export function semanticAccessStub(principal: Principal): AuthorizedSemanticCont
   };
 }
 
-/** 测试用的执行服务同样只接受已授权的执行计划。 */
 export function authorizeTestAnalysisPlan(input: {
   principal: Principal;
   plan: ExecutionPlan;
@@ -195,7 +194,6 @@ const testExpression = (node: SemanticExprNode): ExprNode => ({
   right: testExpressionOperand(node.right),
 });
 
-/** 把语义意图转成物理声明的测试替身：输出格式与编译器相同，但不经过 catalog 解析。 */
 function stubPresentation(
   declared: SemanticViewIntent,
   preferences: ViewPreferences,
@@ -242,7 +240,6 @@ function stubPresentation(
   };
 }
 
-/** 派生结果编译的测试替身：输出格式与真实编译器相同，只省去 catalog 绑定。 */
 function derivedStubView(derived: SemanticDerivedView, semantic: AnalysisDefinition) {
   const { joined, ...rest } = derived;
   return {

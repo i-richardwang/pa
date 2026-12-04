@@ -1,6 +1,4 @@
-/**
- * 选择类控件改动后立即写入草稿；文本框在失焦或回车时写入，因此文本框不受控，以外部值作 `key` 重新挂载。
- */
+// 文本框使用非受控 + 外部值作 key，仅在失焦/回车提交，避免逐字改写草稿。
 import type { ReactNode } from "react";
 import {
   ArrowDownWideNarrowIcon,
@@ -65,7 +63,7 @@ import { MemberPopover, type PickableMember } from "./member_picker";
 
 const MEMBER_CONTENT_CLASS = "px-0 pt-0 md:px-0";
 
-/** CSS `auto` 列按整列计算宽度：分组各行共用一张网格，各行的触发按钮才能纵向对齐。 */
+// 各分组行共用同一网格的 auto 列，确保操作按钮纵向对齐。
 const BREAKDOWN_CONTENT_CLASS = cn(
   INSPECTOR_ROW_INDENT_CLASS,
   "grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-y-1.5 px-0 pl-2 md:px-0 md:pl-2",
@@ -73,7 +71,7 @@ const BREAKDOWN_CONTENT_CLASS = cn(
 
 const MAX_ITEMS_LIMIT = 20;
 
-/** 返回元素而非组件：`PopoverTrigger render={...}` 会把事件处理器和 ref 合并到这个元素上。 */
+// 返回元素而非组件，供 Base UI PopoverTrigger render 合并事件与 ref。
 const addButton = (label: string) => (
   <Button aria-label={label} className="text-pa-muted" size="icon-sm" variant="subtle">
     <PlusIcon />
@@ -86,9 +84,7 @@ function RowAction({
   icon,
   onClick,
 }: {
-  /** 无障碍名，包含成员名，读屏靠它区分同一列里外观相同的按钮。 */
   label: string;
-  /** 可见提示，只说明按钮作用，不含成员名。 */
   tip: string;
   icon: ReactNode;
   onClick: () => void;
@@ -130,7 +126,6 @@ function calculationTitle(dimensionTitle: string): string {
   return `${stem}结构`;
 }
 
-/** 成员浮层中「占比」选项的 id，不对应目录成员。 */
 const PERCENT_OF_TOTAL_PICK_ID = "calculation:percent_of_total";
 
 export function percentOfTotalPick({
@@ -255,7 +250,6 @@ function CalculationRow({
                 if (!value) return;
                 const member = dimensions.find((candidate) => candidate.id === value);
                 if (!member) return;
-                // 名称仍是默认值时随维度更新；用户改过名称则保留。
                 const isDefaultTitle = calculation.title === calculationTitle(dimensionTitle);
                 commit({
                   category_dimension: value,
@@ -370,7 +364,7 @@ function BreakdownField({
       : byName
         ? "按名称"
         : "按数值";
-  // 同一个图标同时表示依据和方向：名称升序与数值降序都用「从宽到窄」图标。
+  // 名称 A→Z 与数值降序共用「从宽到窄」图标，此处并非反转笔误。
   const descending = byName ? direction === "asc" : direction === "desc";
   const RangeIcon = !active
     ? ArrowUpDownIcon
@@ -784,7 +778,6 @@ export function ReportQueryRail({
   children,
 }: {
   draft: AnalysisEditState;
-  /** 新建分析尚未运行时为 null，字段标题从目录取。 */
   replay: ReplayPayload | null;
   catalog: CatalogPayload | null;
   onChange: (draft: AnalysisEditState) => void;

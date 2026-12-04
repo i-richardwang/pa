@@ -24,11 +24,9 @@ test("读数卡使用共享浮层背景和卡片档模糊，不另加底色和�
 
 test("只有一个读数时值大、名称小；多个系列时名称在左、值在右", () => {
   const sole = card({ header: "2026-07", rows: rows(1) });
-  // 值用 18px 显示在第一行，名称在第二行
   expect(sole).toContain("text-lg");
   expect(sole).toContain("text-pa-faint");
   expect(sole).not.toContain("min-content");
-  // 色点下移得更多，与大号数值的第一行对齐，与多系列行的色点位置不同
   expect(sole).toContain(chartMarkerClass("lead"));
 
   const many = card({ header: "2026-07", rows: rows(2) });
@@ -44,7 +42,6 @@ test("每栏 17 行，最多四栏，卡片宽度随栏数变化", () => {
   expect(columnsOf(17)).toBe("1");
   expect(columnsOf(18)).toBe("2");
   expect(columnsOf(35)).toBe("3");
-  // 最多四栏，否则卡片会比绘图区还宽
   expect(columnsOf(200)).toBe("4");
 
   expect(card({ header: "", rows: rows(2) })).toContain("max-w-[300px]");
@@ -61,7 +58,6 @@ test("占比和差值显示在值下方，使用中性色", () => {
     rows: [{ series: 0, color: "#3b6fdb", name: "2025 年", value: "1,000", delta: "-200" }],
   });
   expect(html).toContain("-200");
-  // 按涨跌着色会让离职类指标的含义看反，所以统一用中性色
   expect(html).not.toContain("text-pa-success");
   expect(html).not.toContain("text-pa-danger");
 });
@@ -100,6 +96,5 @@ test("宿主判定无法查看明细时，行不显示为可点击", () => {
   };
   const props = { pinned: true, onRowClick: () => {} };
   expect(card(model, { ...props, canOpenRow: () => true })).toContain("cursor-pointer");
-  // 看起来可点击却打不开明细，会误导用户
   expect(card(model, { ...props, canOpenRow: () => false })).not.toContain("cursor-pointer");
 });

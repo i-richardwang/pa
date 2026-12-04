@@ -1,10 +1,4 @@
-/**
- * 运行仓库里的全部 Python 测试。文件清单每次由 `git ls-files` 取得，不写进 package.json。
- * `test_*.py` 和 `*_test.py` 两种命名都包括；git pathspec 的 `*` 要匹配完整路径，
- * 所以 `test_*` 前缀形式另加一条带目录的模式。
- *
- * 每个文件用 `uv run` 单独运行：各脚本在文件头声明自己的依赖（PEP 723），没有共享的虚拟环境。
- */
+// git pathspec 的 `*` 匹配完整路径，故 `test_*` 需补带目录模式；各脚本按 PEP 723 独立由 uv run 执行。
 import { $ } from "bun";
 
 const root = Bun.fileURLToPath(new URL("../..", import.meta.url));

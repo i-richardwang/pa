@@ -32,7 +32,6 @@ describe("report editor member picker", () => {
     expect(pickableMembers([dimension])[0].incompatible).toBe(false);
   });
 
-  // 目录的 dimension_group 格式或归组变化时本用例应失败，而不是让维度全部落进「其他」组。
   test("维度按业务属性组分组，没有分组的成员归入「其他」", () => {
     const dimension = (
       id: string,

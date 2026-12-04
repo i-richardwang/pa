@@ -71,7 +71,6 @@ describe("sortByValueOrder", () => {
       { [LEVEL]: "Band B", [CAMPUS]: "校招", [HC]: 3 },
       { [LEVEL]: "Band C", [CAMPUS]: "社招", [HC]: 4 },
     ];
-    // 次级维度按取值首现序（社招首现于第一行）：各职级组内顺序一致
     const r = sortByValueOrder(data, q([LEVEL, CAMPUS]), ORDER);
     expect(r.map((x) => [x[LEVEL], x[CAMPUS]])).toEqual([
       ["Band C", "社招"],

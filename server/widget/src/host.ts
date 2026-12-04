@@ -1,9 +1,3 @@
-/**
- * 结果卡与宿主的连接：show_analysis 的输入只包含 view_id；握手完成后调用 load_analysis_card，
- * 读取 structuredContent，以及 `_meta` 中不进入模型上下文的完整行数据。
- * 超出卡片行数上限的结果通过限时导出票据下载；只在宿主支持标准下载时才提交 _meta 中的
- * resource_link，不用外链或剪贴板代替。
- */
 import { deliverExport, resolveExportDelivery, type ExportDelivery } from "./host_actions.js";
 import type { PresentationBlock } from "@charts";
 import type { ExportResourceLink, QueryPayload } from "@payload";
@@ -21,10 +15,8 @@ import {
 
 export type HostState = HostShellState & {
   payload: QueryPayload | null;
-  /** 完整呈现配置，只通过 _meta 交付。 */
   presentation: PresentationBlock | null;
   exportResource: ExportResourceLink | null;
-  /** payload 为空时显示的状态文案（等待/错误/取消） */
   status: string;
   exportDelivery: ExportDelivery | null;
 };
@@ -76,13 +68,12 @@ const analysisLoader = createAnalysisLoader({
 
 export const requestFullscreen = (): Promise<void> => requestShellFullscreen(app, store);
 
-/** 执行宿主已经明确声明支持的标准文件下载。 */
 export async function runExport(resource: ExportResourceLink | null): Promise<void> {
   await deliverExport(app, resource ?? undefined);
 }
 
 export async function connectHost(): Promise<void> {
-  // MCP Apps 约定 teardown handler 必须在 connect 前注册，宿主关闭视图时可等待清理完成。
+  // MCP Apps 要求 onteardown 必须在 connect() 之前注册
   app.onteardown = async () => {
     analysisLoader.close();
     store.clear();

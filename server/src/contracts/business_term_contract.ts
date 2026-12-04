@@ -1,4 +1,3 @@
-/** 业务术语只含解释文字和关联成员 id，不含过滤器、数据值、SQL 等可执行查询片段。 */
 import { z } from "zod";
 
 export const BUSINESS_TERM_LIMITS = {

@@ -1,7 +1,3 @@
-/**
- * 卡是编译器时间知识的投影：卡的预测与生产路径（Cube 元数据 → 目录装配 → 语义编译 →
- * 物理时间规划）的接受/拒绝必须逐例等价。用例矩阵只含时间能力一种失败源。
- */
 import { expect, test } from "bun:test";
 import {
   metricTimeSelectionIssue,
@@ -43,7 +39,6 @@ const measure = (name: string, title: string, meta: CubeMember["meta"]): CubeMem
   meta: { metric_domain_id: "metric_domain:workforce_movement", ...meta },
 });
 
-/** 四种时间性格各一枚：无约束求和/期末、按月定义的率、年初累计的率。 */
 const views: CubeView[] = [
   {
     name: "flow",
@@ -87,7 +82,6 @@ const cardOf = (id: string): TimeCapabilities =>
   semantic.measures.find((member) => member.id === id)?.time.constraints ?? {};
 
 const members = new Map(views.flatMap((view) => view.measures).map((m) => [m.name, m]));
-/** 指标的时间解析，与生产同源。 */
 const metricTimeOf = (name: string) => {
   const member = members.get(`flow.${name}`);
   if (!member) throw new Error(`fixture 缺指标 ${name}`);
@@ -107,7 +101,6 @@ function predictedIssue(time: TimeIntent, capabilities: TimeCapabilities) {
     : metricTimeSelectionIssue([{ capabilities }], result.selection);
 }
 
-/** 生产路径：语义规格（带 TimeIntent）→ 编译 → 物理时间规划。抛错即该组合被拒。 */
 function planningFailure(measureId: string, time: TimeIntent): unknown {
   try {
     const plan = compileAnalysisView(compiler, {
@@ -178,7 +171,6 @@ test("时间能力由指标时间合同推导：按月定义和年初累计分�
   expect(cardOf("measure:turnover_count")).toEqual({});
   expect(cardOf("measure:current_month_turnover_rate")).toEqual({ grain: "month" });
   expect(cardOf("measure:ytd_event_rate")).toEqual({ year_scoped: true });
-  // 合同本身绝不上线：卡只是它在消费面的投影。
   expect(JSON.stringify(semantic)).not.toContain("time_contract");
 });
 
@@ -243,14 +235,11 @@ test("时间参数自身冲突时，能力预测与实际查询返回相同的�
 });
 
 test("年初累计指标不因输出粒度被拒绝，合计按求值基准标明实际覆盖期间", () => {
-  // 跨日历年按年/按月均合法；年初归零只影响合计位的覆盖期间。
   expect(rejection("measure:ytd_event_rate", at("跨年期间·按月"))).toBeUndefined();
   expect(rejection("measure:ytd_event_rate", at("跨年期间·按年"))).toBeUndefined();
-  // 目录的两个字段各答各的：基准说数覆盖哪一段，限制位说用户能选什么。
   expect(basisOf("measure:ytd_event_rate")).toBe("year_start_to_bucket_end");
   expect(cardOf("measure:ytd_event_rate")).toEqual({ year_scoped: true });
   const crossYear = { from: "2024-01", to: "2026-07" };
-  // 合计期间走生产同一条路：由指标自己的时间解析展开，不经过能力卡。
   expect(totalPeriodOf(metricTimeOf("ytd_event_rate"), crossYear)).toEqual({
     from: "2026-01",
     to: "2026-07",

@@ -12,7 +12,6 @@ describe("通道装箱", () => {
       y: ["headcount"],
       groupBy: "org",
     });
-    // 两个维度只有一个拆分通道可去，第二个无处安放
     expect(assignChannels("line", pool(["org", "level"], ["headcount"]))).toBeNull();
   });
 
@@ -50,7 +49,6 @@ describe("通道装箱", () => {
       y: ["headcount"],
       groupBy: "org",
     });
-    // 旧的 x 被拆分通道占走，分类轴改由余数承担，而不是两个通道指向同一维度
     expect(assignChannels("bar", two, { x: "org", groupBy: "org" })).toEqual({
       x: "level",
       y: ["headcount"],
@@ -89,12 +87,10 @@ describe("第二把尺子", () => {
     expect(assignChannels("line", { ...pool([], ["headcount", "hires"]), scales })).toEqual({
       y: ["headcount", "hires"],
     });
-    // 量在左不看声明顺序：率排在前面也不占左
     expect(assignChannels("line", { ...pool([], ["attrition", "headcount"]), scales })).toEqual({
       y: ["headcount"],
       y2: ["attrition"],
     });
-    // 没有 number 时首个量纲占左
     expect(assignChannels("line", { ...pool([], ["attrition", "gap"]), scales })).toEqual({
       y: ["attrition"],
       y2: ["gap"],
@@ -102,7 +98,6 @@ describe("第二把尺子", () => {
   });
 
   test("声明的副轴装得下就沿用：同量纲也可硬拆两侧", () => {
-    // 只声明副轴时主系列仍是全部度量；量放右轴留下的左侧混了两种量纲，按缺省分侧
     expect(assignChannels("line", mixed, { y2: ["hires"] })).toEqual({
       y: ["headcount", "hires"],
       y2: ["attrition"],
@@ -110,7 +105,6 @@ describe("第二把尺子", () => {
     expect(
       assignChannels("line", { ...pool([], ["headcount", "hires"]), scales }, { y2: ["hires"] }),
     ).toEqual({ y: ["headcount"], y2: ["hires"] });
-    // 声明违反「每侧一种量纲」时按缺省分侧，不照抄
     expect(assignChannels("bar", { ...mixed, dimensions: ["org"] }, { y2: ["headcount"] })).toEqual(
       {
         x: "org",

@@ -1,9 +1,3 @@
-/**
- * 查询指纹：对归一后的 AnalysisDefinition 生成稳定内容哈希，仅用于使用报告聚合重复分析候选。
- * title/view_title 不进哈希（纯命名）；来源角色是固定词汇，直接进哈希；filters 按序列化排序，
- * measures/dimensions 保持原序——列顺序是表格形态的一部分。
- * 入参先过 canonical AnalysisDefinition 校验；定义无效（含物理 view 限定成员名）返回 undefined。
- */
 import { createHash } from "node:crypto";
 import { canonicalJson } from "../semantic_core/canonical_json.js";
 import {
@@ -16,7 +10,6 @@ import {
   type AnalysisDefinition,
 } from "../semantic_core/semantic_analysis.js";
 
-/** 规格无效（归一失败）时返回 undefined：报错调用没有可统计的分析规格。 */
 export function queryFingerprint(input: unknown): string | undefined {
   let definition: AnalysisDefinition;
   try {
@@ -81,7 +74,6 @@ function renderOperand(
   return nested ? `(${expression})` : expression;
 }
 
-/** 周期报告只持久化派生公式摘要，不保存完整分析筛选与入参。 */
 export function derivedFormulaSummaries(input: unknown): string[] {
   let definition: AnalysisDefinition;
   try {

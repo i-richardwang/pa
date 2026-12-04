@@ -1,4 +1,3 @@
-/** 调整看板里的报告：保存时以当前用户身份新建 Analysis/View 和报告，原报告不变。 */
 import { AnalysisWorkbench } from "../analyses/analysis_workbench";
 import { errorText } from "../api";
 import { useBoard, useBoardReportReplay, useCatalogQuery } from "../dashboard_queries";

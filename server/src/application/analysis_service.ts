@@ -25,7 +25,6 @@ import { derivedFormulaSummaries, queryFingerprint } from "../engine/query_finge
 import type { ExportService } from "./export_service.js";
 import { needsReplayExport, type AuthorizedAnalysisPlan } from "./semantic_planning_service.js";
 
-/** 执行只接收编译结果，不接触持久化的 Analysis/View 身份。 */
 type ExecuteAnalysis = (planned: AuthorizedAnalysisPlan) => Promise<QueryRunResult>;
 
 type PlanAnalysisView = (
@@ -41,7 +40,6 @@ export type MaterializedAnalysisView = OwnedAnalysisView & {
   record_projection_bindings: RecordProjectionBindings;
 };
 
-/** 数据库只保存 analysis/view 引用，不保存执行结果本身。 */
 export type ExecutedAnalysis = Omit<QueryRunResult, "exportPlan"> & {
   exportResource?: ExportResourceLink;
   analysis_id: string;
@@ -65,7 +63,7 @@ export function createAnalysisService(deps: {
   usage: Pick<UsageService, "log">;
   createDelivery: ExportService["createDelivery"];
 }) {
-  /** 工具调用的解析、规划、执行和保存都在这里包裹执行；定义校验失败也要写入一条 error 使用记录。 */
+  // 解析与校验须留在回调内，确保定义校验失败也会写入 error 使用记录。
   async function observed(
     input: {
       principal: Principal;

@@ -3,10 +3,6 @@ import { bindSemanticFilter, catalogMember, type QueryIntentResolution } from ".
 import type { SemanticQueryView } from "./semantic_analysis.js";
 import { compileTimeIntent } from "./time_contract.js";
 
-/**
- * 只在标记为 detail 且可查明细的绑定中寻找记录来源，并要求报告的全部分组与筛选
- * 都能绑定到同一个 View；业务指标域不参与选择。
- */
 export function planMetricRecordProjection(
   catalog: CompilerCatalog,
   intent: SemanticQueryView,
@@ -58,7 +54,7 @@ export function planMetricRecordProjection(
         member: dimensionBindings[index]!.member,
       })),
       query: {
-        // 明细只对直接交付的查询成立，节点 id 使用顶层查询的固定 id。
+        // 固定使用直接查询的节点 id "query"，与 semanticResultViewId 保持一致。
         id: "query",
         ...(intent.view_title ? { view_title: intent.view_title } : {}),
         time_view: binding.view,

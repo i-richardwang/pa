@@ -1,4 +1,3 @@
-/** 执行已规划的单一 Cube 时间查询；多窗只做结果平铺，不重新推断时间语义。 */
 import { compareCells } from "../presentation_core/view_format.js";
 import type {
   CubeGateway,
@@ -37,7 +36,6 @@ export function sortRowsByOrder(
 
 type TimeOutputPart = "year" | "month";
 
-/** 月粒度的完整行键是 year + month；所有出口从这一处派生时间列。 */
 function timeOutputParts(plan: PlannedQuery): TimeOutputPart[] {
   if (plan.businessTime.outputGrain === "year") return ["year"];
   if (plan.businessTime.outputGrain === "month") return ["year", "month"];
@@ -105,7 +103,6 @@ export function outputMembers(plan: PlannedQuery): string[] {
   ];
 }
 
-/** 引擎结果到产品结果的纯转换边界，供执行路径和最终行契约测试共用。 */
 export function resolvePlannedResults(plan: PlannedQuery, results: LoadResponse[]): ResolvedLoad {
   const rows = results.flatMap((result, index) =>
     result.data.map((row) =>
@@ -152,7 +149,6 @@ export async function executePlanned(
   return resolvePlannedResults(plan, results);
 }
 
-/** 完整结果执行：每个物理时间窗口独立使用探测上限，命中即拒绝，不把上限写回业务计划。 */
 export async function executeCompletePlanned(
   cube: Pick<CubeGateway, "load" | "loadMulti">,
   plan: PlannedQuery,
@@ -176,7 +172,6 @@ export async function executeCompletePlanned(
   return resolvePlannedResults(plan, results);
 }
 
-/** 有界完整性探测：供导出使用；返回触顶状态而不是把触顶结果误当完整数据。 */
 export async function executeBoundedPlanned(
   cube: Pick<CubeGateway, "load" | "loadMulti">,
   plan: PlannedQuery,

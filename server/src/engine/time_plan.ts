@@ -1,4 +1,3 @@
-/** 把业务时间坐标编译为 Cube 原生时间查询；业务时间只在本模块解析，其他模块复用解析结果。 */
 import { z } from "zod";
 import { memberShortName } from "../semantic_core/member_name.js";
 import type {
@@ -42,7 +41,6 @@ export type ResolvedTimeCoordinate = {
 
 export type BusinessTimeResolution = {
   outputGrain: TimeOutputGrain;
-  /** 解析后的业务时间坐标及其时间桶。 */
   coordinates: ResolvedTimeCoordinate[];
 };
 
@@ -259,7 +257,7 @@ export function queryTimeBounds(query: CubeQuery, context: TimeContext, views: C
     clocks.push(clock);
   }
   return {
-    // 默认截止月取各来源实际数据都已覆盖的月份；显式上界可到计划数据覆盖的未来月份。
+    // 默认截止月取各来源实际覆盖的最小公共月份，显式上界取最大可用月份（含未来计划数据）。
     defaultThrough: clocks.map((source) => source.actualThrough).sort()[0],
     availableThrough: clocks
       .map((source) => source.availableThrough)
@@ -296,7 +294,6 @@ function emitInterval(time: BusinessTimeResolution): TimeEmission {
   };
 }
 
-/** 期末值指标按每个时间桶的末月生成单月窗口；截止月或逐月输出时用整段窗口按月分组。 */
 function emitEndpoint(time: BusinessTimeResolution): TimeEmission {
   const perMonthBuckets = time.coordinates[0].kind === "cutoff" || time.outputGrain === "month";
   return {
@@ -357,7 +354,7 @@ function yearsOf(windows: TimeWindow[]): number[] {
 }
 
 function partitionFilter(view: string, years: number[]): CubeFilterCondition {
-  // period_month 由 make_date(year, month, 1) 计算；另加 year 谓词，让 parquet 读取按年份下推过滤。
+  // period_month 是计算列，额外加 year 谓词以触发 Parquet 按年分区裁剪。
   return { member: `${view}.year`, operator: "equals", values: years.map(String) };
 }
 
@@ -380,7 +377,6 @@ export type ResolvedTimePlanning = {
   evalForms: ReadonlyMap<string, TimeEvalForm>;
 };
 
-/** 业务时间只通过此函数解析。 */
 export function resolveTimePlanning(
   query: CubeQuery,
   time: TimeInput | undefined,

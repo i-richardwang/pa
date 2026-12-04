@@ -1,7 +1,3 @@
-/**
- * 名单卡与宿主的连接：view_id 来自工具输入，明细记录来自工具结果的私有 `_meta`；
- * 翻页时由卡片调用 load_records_page。
- */
 import type { RecordProjectionPayload } from "@records";
 import {
   viewIdFrom,

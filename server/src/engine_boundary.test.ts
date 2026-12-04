@@ -1,11 +1,3 @@
-/**
- * 源码扫描：指标计算只发生在指定位置（基于文本匹配，不能证明完全没有例外）。
- * - Cube 负责单张事实表内的汇总和 multi-stage 计算；
- * - metric_calculator 只计算正式指标依赖图里的跨事实表指标；
- * - transform 只计算查询里显式声明的结果级表达式；
- * - grouping_set_executor 只负责把粗粒度分组结果填回细粒度分组行；
- * - 其他服务、MCP adapter 和前端不做指标运算。
- */
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";

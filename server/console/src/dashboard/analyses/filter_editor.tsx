@@ -22,7 +22,6 @@ import { useDimensionValues } from "../dashboard_queries";
 
 type Filter = NonNullable<SemanticQueryView["filters"]>[number];
 
-/** 取值可以有多个，关系文案写「是其中之一」，避免被理解成单值比较。 */
 const RELATION_LABELS: Record<Filter["relation"], string> = {
   one_of: "是其中之一",
   none_of: "不是其中之一",
@@ -30,7 +29,6 @@ const RELATION_LABELS: Record<Filter["relation"], string> = {
 
 const VALUES_CLASS = cn(INSPECTOR_ROW_INDENT_CLASS, "px-2");
 
-/** 已有取值的条件默认收起：收起的是编辑控件，已选取值仍然显示。 */
 function FilterRow({
   filter,
   title,
@@ -156,7 +154,7 @@ function FilterRow({
               aria-label={`${title} 取值`}
               onChange={(event) => setTyped(event.target.value)}
               onKeyDown={(event) => {
-                // 回车加入输入的原文：候选列表以外的取值和不可检索维度的取值只能这样加入。
+                // 允许回车直接提交手输值，用于录入候选列表外或不可检索维度的取值。
                 if (event.key === "Enter") {
                   event.preventDefault();
                   add(typed);
@@ -171,7 +169,7 @@ function FilterRow({
               <SearchIcon aria-hidden="true" />
             </InputGroupAddon>
           </InputGroup>
-          {/* max-h-42 是整数行的高度，避免最后一行只显示一半。 */}
+          {/* max-h-42 为整数行高，避免底行被截断。 */}
           <div className="-mx-2 max-h-42 overflow-y-auto">
             {candidates.map((value) => (
               <InspectorRow key={value} label={value} onClick={() => add(value)} />
@@ -192,7 +190,6 @@ function FilterRow({
   );
 }
 
-/** 按语义 dimension id 查目录成员，用于取中文标题。 */
 function filterMeta(catalogDimensions: CatalogMemberPayload[]) {
   return (reference: string) => catalogDimensions.find((item) => item.id === reference);
 }

@@ -1,7 +1,3 @@
-/**
- * 每次 MCP 工具调用写一行 usage_log，只记元数据与结果规模，不存原始入参或结果行。
- * title 保存问题原文；query_fingerprint 用于聚合重复查询。
- */
 import { USAGE_LOG_RETENTION_DAYS, type UsageLog, type UsageRecord } from "../ports/usage_log.js";
 import type { SqliteDatabase } from "../sqlite.js";
 

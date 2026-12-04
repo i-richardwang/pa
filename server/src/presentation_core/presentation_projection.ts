@@ -1,4 +1,3 @@
-/** 呈现声明的列名按交付映射换成公共列名；结果数据用同一份映射。 */
 import { memberShortName } from "../semantic_core/member_name.js";
 import type { OutputDelivery } from "../semantic_core/execution_plan.js";
 import type { ChartDecl } from "./chart_decl.js";

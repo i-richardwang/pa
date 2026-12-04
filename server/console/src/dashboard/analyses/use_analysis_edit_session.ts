@@ -1,10 +1,4 @@
-/**
- * 报告 / 分析工作台的编辑会话。
- *
- * `epoch` = 会话键 + 放弃改动次数（`generation`）：只有切换会话和放弃改动会重新载入种子规格，查询 refetch
- * 换了 `seed` 引用不会。运行返回时 `epoch` 已变化的，丢弃其结果。种子只提供规格，已保存结果由
- * `savedReplay` 单独传入，可能晚于种子到达。
- */
+// epoch 仅在切换会话或放弃改动时变化，防止 seed refetch 覆盖未保存草稿。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ReplayPayload } from "@contracts/replay_contract";
@@ -35,7 +29,6 @@ export type AnalysisEditorSeed = {
   view_preferences?: ViewPreferences;
 
   hasSavedResult: boolean;
-  /** 只有当前用户自己的 View 才能直接被报告引用；从看板分叉时不提供。 */
   ownedViewId?: string;
 };
 
@@ -50,7 +43,6 @@ type AnalysisEditSessionInput = {
   savedReplay?: ReplayPayload | null;
   target: AnalysisEditorTarget;
   catalog: CatalogPayload | null;
-  /** 新建或另存出新报告后跳转到哪里由调用页面决定。 */
   onCreated: (report: { id: string; name: string }) => void;
 };
 
@@ -64,7 +56,7 @@ export function useAnalysisEditSession({
 }: AnalysisEditSessionInput) {
   const queryClient = useQueryClient();
   const [draft, setDraftState] = useState<AnalysisEditState | null>(null);
-  /** 草稿的同步副本：离开守卫读它，保存或放弃后立即反映最新状态，不等重新渲染。 */
+  // 同步镜像 draft，供离开守卫在保存/放弃后立即读取最新状态。
   const draftRef = useRef<AnalysisEditState | null>(null);
   const setDraft = useCallback<typeof setDraftState>((next) => {
     draftRef.current = typeof next === "function" ? next(draftRef.current) : next;
@@ -77,7 +69,7 @@ export function useAnalysisEditSession({
   const [generation, setGeneration] = useState(0);
   const generationRef = useRef(generation);
   const epoch = `${sessionKey}#${generation}`;
-  /** 同步可读的当前 generation：放弃改动时立即更新，用于丢弃进行中运行的结果。 */
+  // 同步追踪当前 epoch，供 discard 立即作废在途 run 请求的结果。
   const liveEpoch = useRef(epoch);
   liveEpoch.current = epoch;
   const sown = useRef<string | null>(null);
@@ -130,7 +122,6 @@ export function useAnalysisEditSession({
     return activeReplay.presentation_notes ?? [];
   }, [draft, activeReplay]);
 
-  /** 在服务端运行草稿并设为当前预览，返回新 View id；分析规格未变时复用当前结果只新建 View。 */
   async function run(current: AnalysisEditState): Promise<string | null> {
     const started = liveEpoch.current;
     try {
@@ -165,7 +156,6 @@ export function useAnalysisEditSession({
     return true;
   }
 
-  /** 先清空草稿再递增 generation，由上面的 effect 重新载入种子规格。 */
   function discard() {
     generationRef.current += 1;
     liveEpoch.current = `${sessionKey}#${generationRef.current}`;
@@ -173,7 +163,6 @@ export function useAnalysisEditSession({
     setGeneration(generationRef.current);
   }
 
-  /** 保存用的 View id：未改动时用自己的 View，预览与草稿一致时用预览，否则重新运行。 */
   async function materialize(current: AnalysisEditState): Promise<string | null> {
     if (!canExecute(current)) return null;
     if (!hasAnalysisChanges(current) && !hasViewChanges(current) && seed?.ownedViewId) {
@@ -236,10 +225,6 @@ export function useAnalysisEditSession({
     }
   }
 
-  /**
-   * 保存后把当前草稿设为新基线，离开守卫随之不再拦截。
-   * 只有原地更新才更新乐观锁 revision；新建和另存保存的不是 `target`，revision 不变。
-   */
   function settle(revision?: number) {
     setDraft((current) => (current ? settleSaved(current) : current));
     if (revision !== undefined) setBaselineRevision(revision);

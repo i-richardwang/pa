@@ -44,7 +44,6 @@ export function ChartStageHeading({
   className,
 }: {
   title: ReactNode;
-  /** 观察窗口摘要（由 `windowSummary` 生成）；没有时间设置的调用方不传。 */
   sub?: ReactNode;
   extra?: ReactNode;
   className?: string;

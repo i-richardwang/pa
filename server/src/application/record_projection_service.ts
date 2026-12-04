@@ -45,7 +45,6 @@ import type { ReportDocument, ReportService } from "./report_service.js";
 import type { BoardService } from "./board_service.js";
 import type { AnalysisService } from "./analysis_service.js";
 
-/** 消息可原样返回浏览器的请求错误；引擎和模型异常由路由统一处理。 */
 export class RecordProjectionRequestError extends InvalidRequestError {
   override name = "RecordProjectionRequestError";
 }
@@ -159,7 +158,7 @@ async function executeRecordProjection(input: {
     };
   }
 
-  // countDistinct 按实体键分页；第一次查询只按实体键分组，加入展示字段会把同一实体拆成多行。
+  // 首次查询仅按实体键分组分页；带上展示字段会把同一实体拆成多行，破坏分页。
   const entityKey = qualify(sourceView, records.entityKey);
   const membership = await execute(
     {

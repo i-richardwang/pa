@@ -52,10 +52,6 @@ const labels_of = (term: Pick<PublicBusinessTerm, "canonical_term" | "aliases">)
   ...term.aliases,
 ];
 
-/**
- * Demo 术语对所有用户共享：不存在时创建，已有同名术语时保留管理员维护的版本。
- * 新术语的叫法如果已被其他术语使用就报错，避免同一个叫法对应多个术语。
- */
 export async function seed_demo_business_terms({ registry, members }: Seed_dependencies) {
   const inputs = DEMO_BUSINESS_TERMS.map((term) => BUSINESS_TERM_CONTENT_INPUT.parse(term));
   const existing = await registry.listAdmin(members);

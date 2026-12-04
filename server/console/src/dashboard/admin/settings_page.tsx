@@ -87,7 +87,6 @@ export function SettingsDialog({
   me: MePayload;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** 每次打开都从该页开始，不记住上次停留的页。 */
   tab?: SettingsTab;
 }) {
   const [current, setCurrent] = useState<SettingsTab>(tab);
@@ -109,7 +108,6 @@ export function SettingsDialog({
                   <XIcon aria-hidden="true" />
                 </DialogClose>
               </div>
-              {/* 设置页使用详情栏的行密度。 */}
               <InspectorBody className="overscroll-auto" face="profile">
                 <div
                   className={cn(
@@ -278,7 +276,6 @@ function KeysPage() {
   const revokeKey = useRevokeApiKey();
   const [showCreate, setShowCreate] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ApiKeyRow | null>(null);
-  // 沿用服务端顺序（按签发时间倒序）。
   const keys = keysQuery.data ?? null;
   const rows = keys ?? [];
   const error = errorText(keysQuery.error) ?? errorText(revokeKey.error);
@@ -435,7 +432,6 @@ function CreateKeyDialog({ open, onClose }: { open: boolean; onClose: () => void
     );
   }
 
-  // 明文显示且未确认已保存时，禁止弹层的所有自动关闭方式。
   const locked = issued != null && !saved;
 
   return (

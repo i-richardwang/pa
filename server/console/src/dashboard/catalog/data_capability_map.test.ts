@@ -114,7 +114,6 @@ test("三列分别放属性组、指标域和事实，并按绑定数排序", ()
     "metric_domain:scene_b",
     "metric_domain:scene_a",
   ]);
-  // 只有内部成员或没有业务名的事实不显示。
   expect(columns.facts.map((fact) => fact.name)).toEqual(["fact_a", "fact_b"]);
 });
 

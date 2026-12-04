@@ -1,7 +1,3 @@
-/**
- * 一个语义查询视图的 grouping-set Executor。业务时间只由基础分组集解析一次，其他分组集只改变分组与筛选；
- * 构成占比按业务键把粗粒度结果对到基础结果行上计算。
- */
 import type { CubeCell } from "../ports/cube_gateway.js";
 import type { ResolvedMetricLoad } from "./metric_calculator.js";
 import { metricKeyMembers } from "./metric_planner.js";
