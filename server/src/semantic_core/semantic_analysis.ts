@@ -1,8 +1,3 @@
-/**
- * 分析定义的持久化事实源：只表达查询、计算与结果图关系，
- * 不携带呈现方式、视觉偏好或 Cube view 限定成员。物理 AnalysisSpec
- * 由应用层在当前身份的 catalog 上编译，不是分析身份。
- */
 import { z } from "zod";
 import { validateDerivedColumns } from "./analysis_graph.js";
 import { GRAND_TOTAL_DESCRIPTION } from "./analysis_spec.js";
@@ -14,12 +9,12 @@ const SEMANTIC_MEASURE_ID = z
   .string()
   .regex(/^measure:[a-z][a-z0-9_]*$/)
   .max(120)
-  .describe("catalog 搜索响应 measures[].id 中的语义指标 id；不接受中文标题或物理字段名");
+  .describe("catalog 返回的语义指标 id（measure:...）");
 const SEMANTIC_DIMENSION_ID = z
   .string()
   .regex(/^dimension:[a-z][a-z0-9_]*$/)
   .max(120)
-  .describe("catalog 搜索响应 dimensions[].id 中的语义维度 id；不接受中文标题或物理字段名");
+  .describe("catalog 返回的语义维度 id（dimension:...）");
 const SEMANTIC_QUERY_MEMBER_ID = z
   .string()
   .max(120)
@@ -31,36 +26,31 @@ const SEMANTIC_QUERY_MEMBER_ID = z
       SEMANTIC_MEMBER_NAME.test(name ?? "")
     );
   })
-  .describe("catalog 搜索响应中的语义成员 id；指标或维度类型必须符合字段用途");
+  .describe("catalog 返回的语义成员 id");
 const SEMANTIC_FILTER_VALUES = z
-  .array(z.string().trim().min(1).describe("values_of 返回的真实分类值；不接受空字符串"))
+  .array(z.string().trim().min(1))
   .min(1)
   .describe("要包含或排除的真实分类值；至少一项，多项按集合处理")
   .overwrite((values) =>
     [...new Set(values)].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)),
   );
-/**
- * 来源角色是固定词汇，不是调用方发明的名字：query 指顶层查询，joined 指 derived.joined.query。
- * 派生列据此引用来源，引用错误在 schema 层就能判定。
- */
 const SEMANTIC_SOURCE_ROLE = z
   .enum(["query", "joined"])
-  .describe("派生列的来源：query = 顶层 query，joined = derived.joined.query");
+  .describe("query=顶层 query，joined=derived.joined.query");
 
 export type SemanticSourceRole = z.infer<typeof SEMANTIC_SOURCE_ROLE>;
 
 const CALCULATION_ID = z
   .string()
   .regex(/^calculation:[a-z][a-z0-9_]*$/)
-  .max(120)
-  .describe("报告内稳定且唯一的临时计算 id；不进入全局指标目录");
+  .max(120);
 
 export const SEMANTIC_PERCENT_OF_TOTAL_CALCULATION_INPUT = z.strictObject({
   id: CALCULATION_ID,
   title: z.string().trim().min(1).max(30),
   kind: z.literal("percent_of_total"),
-  measure: SEMANTIC_MEASURE_ID.describe("作为分子与分母聚合基础的正式指标 id"),
-  category_dimension: SEMANTIC_DIMENSION_ID.describe("从分母分组中移除的构成分类维度 id"),
+  measure: SEMANTIC_MEASURE_ID,
+  category_dimension: SEMANTIC_DIMENSION_ID.describe("从分母分组中移除的分类维度 id"),
 });
 
 export type SemanticPercentOfTotalCalculation = z.infer<
@@ -68,11 +58,11 @@ export type SemanticPercentOfTotalCalculation = z.infer<
 >;
 
 const SEMANTIC_GROUP_SORT = z.strictObject({
-  dimension: SEMANTIC_DIMENSION_ID.describe("要配置排序与最大项数的已选分组维度 id"),
+  dimension: SEMANTIC_DIMENSION_ID,
   by: z
     .union([z.literal("name"), SEMANTIC_MEASURE_ID])
     .describe("排序依据；name 表示按分组名称，指标 id 表示按该指标数值"),
-  direction: z.enum(["asc", "desc"]).describe("从低到高 / A 到 Z，或从高到低 / Z 到 A"),
+  direction: z.enum(["asc", "desc"]),
   max_items: z
     .int()
     .positive()
@@ -102,18 +92,12 @@ export const SEMANTIC_QUERY_VIEW_INPUT = z
           values: SEMANTIC_FILTER_VALUES,
         }),
       )
-      .describe("分类维度筛选；同一 member 最多出现一次")
+      .describe("同一 member 最多一条")
       .optional(),
     time: TIME_INTENT_INPUT,
-    group_sort: SEMANTIC_GROUP_SORT.optional().describe(
-      "所选分组维度的排序与可选最大项数；省略时展示全部分组，不自动套用 Top 10",
-    ),
-    calculations: z
-      .array(SEMANTIC_PERCENT_OF_TOTAL_CALCULATION_INPUT)
-      .max(1)
-      .optional()
-      .describe("报告级受控临时计算；聚合仍由模型查询完成，不注册为正式指标"),
-    summary: SEMANTIC_SUMMARY_INPUT.optional().describe("结果表格的总计行（由模型重新计算）"),
+    group_sort: SEMANTIC_GROUP_SORT.optional(),
+    calculations: z.array(SEMANTIC_PERCENT_OF_TOTAL_CALCULATION_INPUT).max(1).optional(),
+    summary: SEMANTIC_SUMMARY_INPUT.optional(),
   })
   .superRefine((view, context) => {
     if (!view.measures?.length && !view.dimensions?.length) {
@@ -223,7 +207,7 @@ const SEMANTIC_COLUMN_OPERAND = z.strictObject({
   member: SEMANTIC_QUERY_MEMBER_ID,
   source: SEMANTIC_SOURCE_ROLE,
 });
-/** 派生输出列名是标识符：与呈现通道同一份词汇，通道引用才能在 schema 层判定。 */
+// 格式须与下方 MEASURE_CHANNEL_FIELD 和 DIMENSION_CHANNEL_FIELD 的无前缀标识符保持一致。
 const DERIVED_OUTPUT_NAME = z
   .string()
   .regex(/^[a-z][a-z0-9_]*$/, "派生输出列名使用 ASCII snake_case")
@@ -244,12 +228,12 @@ export const SEMANTIC_DERIVED_VIEW_INPUT: z.ZodType<SemanticDerivedView> = z.str
   view_title: z.string().min(1).max(30),
   joined: z
     .strictObject({
-      query: SEMANTIC_QUERY_VIEW_INPUT.describe("参与逐行算术的第二个查询；它只为本次算术存在"),
-      on: z.array(SEMANTIC_DIMENSION_ID).min(1).describe("两个来源查询共同使用的语义维度 id"),
+      query: SEMANTIC_QUERY_VIEW_INPUT,
+      on: z.array(SEMANTIC_DIMENSION_ID).min(1),
       how: z.enum(["left", "inner", "full"]).describe("以顶层 query 为左表"),
     })
     .optional()
-    .describe("需要跨两个查询逐行算术时声明；第二个查询与它的关联合同只能一起出现"),
+    .describe("跨两个查询逐行算术时的第二个查询与关联键"),
   columns: z
     .array(
       z.union([
@@ -266,15 +250,11 @@ export const SEMANTIC_DERIVED_VIEW_INPUT: z.ZodType<SemanticDerivedView> = z.str
     .array(z.strictObject({ by: DERIVED_OUTPUT_NAME, direction: z.enum(["asc", "desc"]) }))
     .optional(),
   limit: z.int().positive().max(1000).optional(),
-  summary: SEMANTIC_SUMMARY_INPUT.optional().describe("结果表格的总计行（由模型重新计算）"),
+  summary: SEMANTIC_SUMMARY_INPUT.optional(),
 });
 
 export type SemanticAnalysisView = SemanticQueryView | SemanticDerivedView;
 
-/**
- * 呈现通道按词汇分型：指标通道收 measure/calculation id，分类通道收 dimension id，
- * 两者都允许派生结果的输出列名。跨类型引用在 schema 层就被拒，客户端本地校验即可发现。
- */
 const MEASURE_CHANNEL_FIELD = z
   .string()
   .max(120)
@@ -293,65 +273,55 @@ const PRESENTATION_SERIES = z
   .array(MEASURE_CHANNEL_FIELD)
   .min(1)
   .optional()
-  .describe("有序主指标系列；每项是语义指标 id，派生结果则是输出列名；省略时使用已查询指标");
+  .describe("主指标系列；省略时使用已查询指标");
 const PRESENTATION_SECONDARY_SERIES = z
   .array(MEASURE_CHANNEL_FIELD)
   .min(1)
   .optional()
-  .describe(
-    "画在右侧 Y 轴的指标；省略时按单位自动分配：数量在左、比率在右。" +
-      "每根轴只能放一种单位；不能与 series 重复；与 group_by 互斥",
-  );
+  .describe("副 Y 轴指标；省略时按单位自动分轴，与 group_by 互斥");
 const PRESENTATION_CATEGORY = DIMENSION_CHANNEL_FIELD.optional().describe(
-  "分类轴维度；直接查询使用 dimensions 中的语义维度 id，只有一个分类维度时可省略",
+  "分类轴维度；仅单个维度时可省略",
 );
 const PRESENTATION_GROUP_BY = DIMENSION_CHANNEL_FIELD.optional().describe(
-  "拆分系列的第二个分类维度；与多个主指标互斥",
+  "拆分系列维度；与多主指标互斥",
 );
 export const SEMANTIC_VIEW_INTENT_INPUT = z
   .discriminatedUnion("type", [
     z.strictObject({
-      type: z.literal("table").describe("精确读数、矩阵或类别较多时使用的表格"),
+      type: z.literal("table"),
       columns: z
         .array(DIMENSION_CHANNEL_FIELD)
         .min(1)
         .optional()
         .describe(
-          "table 专用有序列轴：time=逻辑时间桶，metrics=指标轴，其他值为分组维度 id 或派生输出列名；" +
-            "单个指标 id 不能写进列轴，整条指标轴统一用 metrics 表示；" +
-            "未进入列轴的分组维度留在行轴；指标与时间同在列轴时默认使用 [metrics, time]，" +
-            "即指标在外层、年份或月份在内层；只有明确需要相反层级时才交换顺序",
+          "table 专用有序列轴：time、metrics 或分组维度 id（单指标不可入列轴）；其余维度放行上，指标与时间同列默认 [metrics, time]",
         ),
     }),
     z.strictObject({
-      type: z.literal("kpi").describe("无分组维度、只有一个结果行的指标卡"),
+      type: z.literal("kpi"),
     }),
     z.strictObject({
-      type: z.literal("line").describe("按月、年或真实观测期次显示时间趋势"),
+      type: z.literal("line"),
       series: PRESENTATION_SERIES,
       secondary_series: PRESENTATION_SECONDARY_SERIES,
       group_by: PRESENTATION_GROUP_BY,
     }),
     z.strictObject({
-      type: z.literal("bar").describe("有限类别的比较或排行"),
+      type: z.literal("bar"),
       category: PRESENTATION_CATEGORY,
       series: PRESENTATION_SERIES,
       secondary_series: PRESENTATION_SECONDARY_SERIES,
       annotations: z
         .array(MEASURE_CHANNEL_FIELD)
         .optional()
-        .describe("结构占比等辅助标注指标；不能与主系列重复，仅 bar 支持"),
+        .describe("辅助标注指标（如结构占比），不能与 series 重复"),
       group_by: PRESENTATION_GROUP_BY,
-      stack: z.boolean().optional().describe("需同时声明 group_by；true=堆叠，false=并列分组"),
+      stack: z.boolean().optional().describe("需同时声明 group_by；true 堆叠，false 并列"),
     }),
     z.strictObject({
-      type: z.literal("pie").describe("一个可加计数指标在少量互斥类别中的构成"),
+      type: z.literal("pie"),
       category: PRESENTATION_CATEGORY,
-      series: z
-        .array(MEASURE_CHANNEL_FIELD)
-        .length(1)
-        .optional()
-        .describe("唯一的可加计数指标；省略时使用查询中的唯一指标"),
+      series: z.array(MEASURE_CHANNEL_FIELD).length(1).optional(),
     }),
   ])
   .superRefine((chart, context) => {
@@ -398,21 +368,12 @@ const ANALYSIS_SHAPE_GUIDANCE =
   "属于不同业务问题则分成多次 run_analysis。呈现意图写在与 analysis 平级的 view 参数里，" +
   "不放进分析定义";
 
-/**
- * 一次分析只交付一个结果，所以结果节点由形状固定：声明 derived 时它就是结果，
- * 否则唯一的 query 就是结果。第二个查询只存在于 derived.joined 里，因此
- * 「多个互不相干的结果」和「有第二个查询却没有算术」都写不出来。
- */
 const DIRECT_ANALYSIS_INPUT = z.strictObject(
   {
     title: z.string().min(1).max(100).optional(),
-    query: SEMANTIC_QUERY_VIEW_INPUT.describe(
-      "数据问题。分组、时间与筛选一致的多个指标写进同一个查询的 measures，得到一张宽表；" +
-        "行结构不相容或属于不同业务问题时分成多次 run_analysis",
-    ),
+    query: SEMANTIC_QUERY_VIEW_INPUT.describe("同分组、期间与筛选的多指标合并写入 measures"),
     derived: SEMANTIC_DERIVED_VIEW_INPUT.optional().describe(
-      "对来源查询逐行算术后交付的结果；声明它时来源查询都成为中间节点。" +
-        "已有正式指标不要用它复刻除法",
+      "逐行算术派生；目录已有正式指标时勿复刻",
     ),
   },
   {
@@ -423,9 +384,7 @@ const DIRECT_ANALYSIS_INPUT = z.strictObject(
 export const COMPOSITION_COLUMN_LIMITS = { min: 2, max: 12 } as const;
 
 const COMPOSITION_COLUMN = z.strictObject({
-  id: DERIVED_OUTPUT_NAME.describe(
-    "列的唯一标识，采用 ASCII snake_case。同一指标可按不同期间配置多列",
-  ),
+  id: DERIVED_OUTPUT_NAME,
   title: z.string().trim().min(1).max(60).optional(),
   measure: SEMANTIC_MEASURE_ID,
   time: COLUMN_TIME_INPUT,
@@ -434,15 +393,12 @@ const COMPOSITION_COLUMN = z.strictObject({
 const COMPOSITION_ANALYSIS_INPUT = z.strictObject({
   title: z.string().min(1).max(100).optional(),
   composition: z.strictObject({
-    group_by: SEMANTIC_DIMENSION_ID.describe("使用目录中带 entity_label 的维度 id 作为行键"),
-    baseline: DERIVED_OUTPUT_NAME.optional().describe(
-      "用此列的实体集合确定行；省略时取各列实体并集",
-    ),
+    group_by: SEMANTIC_DIMENSION_ID.describe("目录中带 entity_label 的实体键维度 id"),
+    baseline: DERIVED_OUTPUT_NAME.optional().describe("行基准列 id；省略取各列实体并集"),
     columns: z
       .array(COMPOSITION_COLUMN)
       .min(COMPOSITION_COLUMN_LIMITS.min)
-      .max(COMPOSITION_COLUMN_LIMITS.max)
-      .describe("按指定顺序输出的正式指标列，每列独立选期"),
+      .max(COMPOSITION_COLUMN_LIMITS.max),
     filters: SEMANTIC_QUERY_VIEW_INPUT.shape.filters,
   }),
 });
@@ -492,7 +448,6 @@ function semanticOperands(column: SemanticDerivedColumn): SemanticColumnOperand[
   return operands;
 }
 
-/** 派生结果在执行层的视图身份；来源视图身份即来源角色本身。 */
 export const SEMANTIC_DERIVED_VIEW_ID = "result";
 
 export function semanticResultView(

@@ -6,20 +6,16 @@ import { COLUMN_FORMATS, type ColumnFormat } from "./query_payload.js";
 const VIEW_ID = z
   .string()
   .regex(/^[a-z][a-z0-9_]*$/)
-  .max(64)
-  .describe("本次分析内稳定且唯一的 ASCII snake_case 视图标识");
+  .max(64);
 
 export const QUERY_FIELDS = {
-  measures: z.array(z.string()).optional().describe("catalog 返回的度量成员全名"),
-  dimensions: z.array(z.string()).optional().describe("catalog 返回的分组维度成员全名"),
+  measures: z.array(z.string()).optional(),
+  dimensions: z.array(z.string()).optional(),
   filters: z
     .array(
       z.strictObject({
-        member: z.string().describe("过滤维度成员全名"),
-        /**
-         * `contains` 用于维度候选值检索，`set` / `notSet` 用于指标计算的空值子查询和明细投影；
-         * 这些算子只由引擎内部生成，不对语义层公开。
-         */
+        member: z.string(),
+        // contains 用于候选值检索，set/notSet 用于空值子查询和明细投影，不对外公开。
         operator: z.enum([
           "equals",
           "notEquals",
@@ -32,30 +28,27 @@ export const QUERY_FIELDS = {
           "set",
           "notSet",
         ]),
-        values: z.array(z.string()).optional().describe("与 operator 比较的字符串值"),
+        values: z.array(z.string()).optional(),
       }),
     )
-    .optional()
-    .describe("过滤条件；名录型维度先用 values_of 确认真实值"),
+    .optional(),
   order: z
     .array(z.strictObject({ member: z.string(), direction: z.enum(["asc", "desc"]) }))
-    .optional()
-    .describe("按数组顺序生效的排序规则"),
-  time: TIME_INPUT.describe("查询时间协议"),
+    .optional(),
+  time: TIME_INPUT,
 };
 
 export const TOP_N_SELECTION_INPUT = z.strictObject({
   type: z.literal("top_n"),
-  dimensions: z.array(z.string().min(1)).min(1).describe("实际参与选择的物理分组维度"),
-  by: z.string().min(1).describe("用于分组排名的物理度量成员，或按名称排序的目标维度"),
-  window: z.literal("anchor").describe("按主期间最后一个时间桶的数值排名"),
-  count: z.int().positive().max(1000).describe("选取的分组数量"),
-  direction: z.enum(["asc", "desc"]).describe("排名指标从低到高或从高到低"),
+  dimensions: z.array(z.string().min(1)).min(1),
+  by: z.string().min(1),
+  window: z.literal("anchor"),
+  count: z.int().positive().max(1000),
+  direction: z.enum(["asc", "desc"]),
 });
 
 export type TopNSelectionSpec = z.infer<typeof TOP_N_SELECTION_INPUT>;
 
-/** 两层 summary 共用这条口径说明。 */
 export const GRAND_TOTAL_DESCRIPTION = "保留筛选与时间粒度，移除业务分组后由模型重新聚合";
 
 export const SUMMARY_INPUT = z.strictObject({
@@ -122,7 +115,6 @@ export const GROUPING_SETS_INPUT = z
 export type GroupingSetsSpec = z.infer<typeof GROUPING_SETS_INPUT>;
 export type GroupingShareCalculationSpec = NonNullable<GroupingSetsSpec["calculations"]>[number];
 
-/** 报告计算的结果列名只由计算 id 派生，不使用业务标题。 */
 export function calculationColumnName(id: string): string {
   return id.replace(":", "_");
 }
@@ -131,7 +123,6 @@ export const QUERY_VIEW_INPUT = z
   .strictObject({
     id: VIEW_ID,
     view_title: z.string().min(1).max(30).optional(),
-    /** 跨指标域查询使用的时间与一致维度锚点；仅存在于服务端物理执行规格。 */
     time_view: VIEW_ID.optional(),
     stable_grouping: z.literal(true).optional(),
     ...QUERY_FIELDS,
@@ -240,11 +231,11 @@ export type DerivedViewSpec = {
 };
 
 const COLUMN_OPERAND = z.strictObject({
-  col: z.string().min(1).describe("输入视图中的列名"),
-  source: VIEW_ID.describe("该列所属查询视图的 id"),
+  col: z.string().min(1),
+  source: VIEW_ID,
 });
 const CARRIED_COLUMN = COLUMN_OPERAND.extend({
-  as: z.string().min(1).optional().describe("可选输出列名"),
+  as: z.string().min(1).optional(),
 });
 const LITERAL_OPERAND = z.strictObject({ lit: z.number() });
 export const EXPR_NODE: z.ZodType<ExprNode> = z.lazy(() =>
@@ -264,8 +255,8 @@ export const DERIVED_VIEW_INPUT: z.ZodType<DerivedViewSpec> = z
       .strictObject({
         on: z.array(
           z.strictObject({
-            left: z.string().min(1).describe("from[0] 输入视图中的关联列"),
-            right: z.string().min(1).describe("from[1] 输入视图中的关联列"),
+            left: z.string().min(1),
+            right: z.string().min(1),
           }),
         ),
         how: z.enum(["left", "inner", "full"]),

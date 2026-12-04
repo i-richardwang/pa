@@ -11,7 +11,7 @@ export const COLUMN_ROLE_SCHEMA = z.enum(["measure", "dimension", "time"]);
 export const CELL_SCHEMA = z.union([z.string(), z.number(), z.null()]);
 const ROW_SCHEMA = z.array(CELL_SCHEMA);
 const QUERY_NOTE_SCHEMA = z.strictObject({
-  member: z.string().describe("公共结果列 id；非列级说明使用 notice: 前缀"),
+  member: z.string().describe("结果列 id；非列级说明用 notice: 前缀"),
   title: z.string(),
   text: z.string(),
 });
@@ -20,7 +20,6 @@ const STRUCTURE_SHARE_SCHEMA = z.strictObject({
   numerator: z.string(),
 });
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
-/** key 为 null 表示结果没有时间列。 */
 const RESULT_TIME_BUCKET_SCHEMA = z.strictObject({
   key: z.strictObject({ year: z.int(), month: z.int().min(1).max(12).optional() }).nullable(),
   from: z.string().regex(MONTH),
@@ -34,10 +33,7 @@ const RESULT_TIME_COORDINATE_SCHEMA = z.strictObject({
 const RESULT_TIME_SCHEMA = z
   .strictObject({
     grain: z.enum(["total", "year", "month"]),
-    coordinates: z
-      .array(RESULT_TIME_COORDINATE_SCHEMA)
-      .min(1)
-      .describe("服务端最终解析的主期间与对比期间；第一项是 primary"),
+    coordinates: z.array(RESULT_TIME_COORDINATE_SCHEMA).min(1).describe("首项为主期，其余为对比期"),
     buckets: z.array(RESULT_TIME_BUCKET_SCHEMA).min(1),
   })
   .superRefine((time, context) => {
@@ -64,15 +60,15 @@ const RESULT_TIME_SCHEMA = z
 const TOP_N_SELECTION_SCOPE_SCHEMA = z
   .strictObject({
     type: z.literal("top_n"),
-    grain: z.array(z.string()).min(1).describe("实际用于选择和补齐的公共分组维度"),
-    by: z.string().describe("公共排名字段 id；可以是指标或分组维度名称"),
+    grain: z.array(z.string()).min(1),
+    by: z.string(),
     window: z
       .enum(["anchor", "all"])
-      .describe("anchor 按主期间最后一个时间桶的数值排名；all 按分组名称在全部时间桶中去重排序"),
+      .describe("anchor 按主期末桶数值排名；all 按名称跨全部时间桶排序"),
     direction: z.enum(["asc", "desc"]),
     requested_count: z.int().positive(),
     selected_count: z.int().nonnegative(),
-    has_more_groups: z.boolean().describe("候选分组是否多于本次选中的 Top-N"),
+    has_more_groups: z.boolean(),
   })
   .superRefine((scope, context) => {
     if (scope.selected_count > scope.requested_count) {
@@ -89,30 +85,23 @@ const SUMMARY_BLOCK_SCHEMA = z.strictObject({
   scope: z.enum(["filtered_set", "selected_groups"]),
   rows: z.array(ROW_SCHEMA).min(1),
 });
-/** 整窗合计由查询独立求值，不得从可能截断的明细序列重算。 */
 const TOTAL_PERIOD_SCHEMA = z.strictObject({
-  from: z.string().regex(MONTH).describe("该值实际覆盖的起始月，由本列的求值基准和时间坐标决定"),
+  from: z.string().regex(MONTH),
   to: z.string().regex(MONTH),
   value: z.number().nullable(),
-  degraded: z
-    .literal(true)
-    .optional()
-    .describe("按月定义的指标在跨月期间没有整段合计，改为取终点月的值"),
+  degraded: z.literal(true).optional().describe("按月指标在跨月查询中退化为终点月值"),
 });
 const TOTALS_BLOCK_SCHEMA = z.strictObject({
   metrics: z
     .array(
       z.strictObject({
-        column: z.string().min(1).describe("公共结果列 id；必须是本结果的指标列"),
-        periods: z
-          .array(TOTAL_PERIOD_SCHEMA)
-          .min(1)
-          .describe("与 time.coordinates 等长同序；第一项即主期"),
+        column: z.string().min(1),
+        periods: z.array(TOTAL_PERIOD_SCHEMA).min(1).describe("与 time.coordinates 等长同序"),
       }),
     )
     .min(1),
 });
-/** 公共时间上下文按序交付；重复的展示标题不得覆盖数据。 */
+// 用数组按序传输，避免展示标题重复时互相覆盖。
 const PUBLIC_TIME_SOURCE_SCHEMA = z.strictObject({
   title: z.string(),
   actual_through: z.string(),
@@ -126,7 +115,7 @@ const EXPORT_LINK_SCHEMA = z.strictObject({
 });
 
 const OUTPUT_CAPABILITIES_SCHEMA = z.strictObject({
-  export: EXPORT_LINK_SCHEMA.optional().describe("该结果可导出完整 CSV 时的限时链接"),
+  export: EXPORT_LINK_SCHEMA.optional(),
 });
 
 const OUTPUT_PROVENANCE_SCHEMA = z.strictObject({
@@ -150,14 +139,14 @@ export const OBSERVATION_OCCURRENCE_SCHEMA = z.strictObject({
 });
 
 export const OBSERVATION_PERIOD_SCHEMA = z.strictObject({
-  columns: z.array(z.string()).min(1).optional().describe("混合查询中使用此观测时钟的结果列"),
+  columns: z.array(z.string()).min(1).optional(),
   requested: PERIOD_SCHEMA.optional(),
   requested_date: z.iso.date().optional(),
   requested_id: z.string().optional(),
   status: z
     .enum(["observed", "no_release", "not_observed"])
     .describe(
-      "observed 为所选期次或期间内有投放；no_release 为期间内无新投放，取 occurrence 指明的最近一期；not_observed 为没有匹配的可见期次",
+      "observed=所选期次或期间内有投放；no_release=期间内无新投放，取 occurrence 最近一期；not_observed=无可见期次",
     ),
   occurrence: OBSERVATION_OCCURRENCE_SCHEMA.optional(),
 });
@@ -172,14 +161,10 @@ const COMPOSITION_PERIOD_SCHEMA = z.strictObject({
 
 export const VIEW_BLOCK_SCHEMA = z
   .strictObject({
-    id: z.string().min(1).describe("与 AnalysisSpec 对应的稳定结果 id"),
-    view_title: z.string().optional().describe("结果名称"),
-    provenance: OUTPUT_PROVENANCE_SCHEMA.optional().describe(
-      "组合/派生结果的来源、关联键与可审计公式",
-    ),
-    columns: z
-      .array(z.string())
-      .describe("公共结果列 id：语义成员 id、标准时间列 id 或派生规格显式列名"),
+    id: z.string().min(1),
+    view_title: z.string().optional(),
+    provenance: OUTPUT_PROVENANCE_SCHEMA.optional(),
+    columns: z.array(z.string()),
     column_periods: z.record(z.string(), COMPOSITION_PERIOD_SCHEMA).optional(),
     observations: z.array(OBSERVATION_PERIOD_SCHEMA).optional(),
     observation_axis: z
@@ -191,47 +176,25 @@ export const VIEW_BLOCK_SCHEMA = z
     column_formats: z
       .record(z.string(), COLUMN_FORMAT_SCHEMA)
       .optional()
-      .describe("列呈现格式；percent 与 percentage_point 的原始值均为 0–1"),
-    column_decimals: z
-      .record(z.string(), COLUMN_DECIMALS_SCHEMA)
-      .optional()
-      .describe("列的小数位；只列模型明确声明过的列，未列出的列由呈现层按格式取默认位数"),
-    column_roles: z
-      .record(z.string(), COLUMN_ROLE_SCHEMA)
-      .describe("每个结果列的语义角色（指标/维度/时间），由服务端完整声明，呈现层不猜测"),
+      .describe("percent 与 percentage_point 原始值为 0–1"),
+    column_decimals: z.record(z.string(), COLUMN_DECIMALS_SCHEMA).optional(),
+    column_roles: z.record(z.string(), COLUMN_ROLE_SCHEMA),
     column_time_basis: z
       .record(z.string(), METRIC_VALUE_BASIS_INPUT)
       .optional()
-      .describe(
-        "每个指标列的求值基准：这一列的值覆盖每个时间桶里的哪一段。" +
-          "与 time.buckets 一起确定每个单元格的实际期间，totals 的期间也由它决定。" +
-          "直接查询的结果每个指标列都有；派生结果只有直接取自来源的列有，公式列的期间见 provenance",
-      ),
-    structure_shares: z
-      .array(STRUCTURE_SHARE_SCHEMA)
-      .min(1)
-      .optional()
-      .describe("模型声明的结构占比与分子列关系"),
-    rows: z.array(ROW_SCHEMA).describe("数据行；结果较多时可能仅为头部样本"),
-    summary: SUMMARY_BLOCK_SCHEMA.optional().describe(
-      "由模型重新计算的总计行，与明细行分开；保留时间粒度，不参与明细排序、截断和明细查看",
-    ),
-    totals: TOTALS_BLOCK_SCHEMA.optional().describe(
-      "各指标在每个时间坐标上的整段合计；不分组，也不按时间粒度拆分",
-    ),
-    row_count: z.int().nonnegative().describe("本次交付的真实行数"),
-    has_more: z.boolean().optional().describe("结果中是否仍有更多分组"),
-    truncated: z.string().optional().describe("交付上限截断说明"),
-    sampled: z.string().optional().describe("模型只收到头部样本时的说明"),
-    selection_scope: TOP_N_SELECTION_SCOPE_SCHEMA.optional().describe(
-      "业务 Top-N 的结构化选择范围；has_more 仍只表示已选分组的求值结果是否完整",
-    ),
-    time: RESULT_TIME_SCHEMA.optional().describe(
-      "直查结果的已解析业务时间轴：主/对比期间、结果粒度、带行键的业务桶，以及各指标在桶上的求值方式；" +
-        "不包含 Cube 物理查询窗口",
-    ),
-    query_notes: z.array(QUERY_NOTE_SCHEMA).describe("供 Agent 理解和执行查询契约的口径"),
-    display_notes: z.array(QUERY_NOTE_SCHEMA).optional().describe("面向用户展示的精简口径说明"),
+      .describe("各指标列求值基准，与 time.buckets 共同确定单元格及 totals 覆盖期间"),
+    structure_shares: z.array(STRUCTURE_SHARE_SCHEMA).min(1).optional(),
+    rows: z.array(ROW_SCHEMA).describe("数据行；触及上限时可能为头部样本"),
+    summary: SUMMARY_BLOCK_SCHEMA.optional().describe("模型重算的总计行，不参与排序、截断与下钻"),
+    totals: TOTALS_BLOCK_SCHEMA.optional().describe("各指标在每个时间坐标上的整段合计"),
+    row_count: z.int().nonnegative(),
+    has_more: z.boolean().optional(),
+    truncated: z.string().optional(),
+    sampled: z.string().optional(),
+    selection_scope: TOP_N_SELECTION_SCOPE_SCHEMA.optional(),
+    time: RESULT_TIME_SCHEMA.optional(),
+    query_notes: z.array(QUERY_NOTE_SCHEMA),
+    display_notes: z.array(QUERY_NOTE_SCHEMA).optional(),
   })
   .superRefine((view, ctx) => {
     if (!view.provenance && !view.time && !view.column_periods && !view.observations) {
@@ -483,16 +446,16 @@ export const VIEW_BLOCK_SCHEMA = z
     });
   });
 
-/** MCP 注册直接复用此 raw shape，不得在 server.ts 重建这些字段。 */
+// MCP 工具输出 schema 直接展开此 raw shape，不可合并进 QUERY_PAYLOAD_SCHEMA。
 export const QUERY_PAYLOAD_OUTPUT = {
-  analysis_id: z.string().optional().describe("本次结果使用的不可变分析定义身份"),
-  view_id: z.string().optional().describe("本次结果使用的不可变呈现视图身份"),
-  title: z.string().optional().describe("回显调用方声明的卡片标题"),
-  view: VIEW_BLOCK_SCHEMA.describe("用户可见的结果；中间计算结果不返回"),
+  analysis_id: z.string().optional(),
+  view_id: z.string().optional(),
+  title: z.string().optional(),
+  view: VIEW_BLOCK_SCHEMA,
   observation_scopes: z.array(z.string()),
   data_as_of: z.string(),
   time_context: PUBLIC_TIME_CONTEXT_SCHEMA,
-  capabilities: OUTPUT_CAPABILITIES_SCHEMA.optional().describe("结果支持的操作（如导出）"),
+  capabilities: OUTPUT_CAPABILITIES_SCHEMA.optional(),
 } satisfies z.core.$ZodShape;
 
 export const QUERY_PAYLOAD_SCHEMA = z.strictObject(QUERY_PAYLOAD_OUTPUT);
@@ -546,7 +509,6 @@ export type ExportResourceLink = {
 
 export const EXPORT_RESOURCE_META_KEY = "ai.pa/export_resource";
 export const FULL_ROWS_META_KEY = "ai.pa/full_rows";
-/** 唯一结果被模型样本收窄时，在宿主元数据中携带完整行。 */
 export type FullRowsBlock = { rows: (string | number | null)[][] };
 
 export const FULL_ROWS_BLOCK_SCHEMA = z.strictObject({

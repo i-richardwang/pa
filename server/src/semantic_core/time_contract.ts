@@ -21,7 +21,6 @@ export {
 export const TIME_GRAINS = ["total", "year", "month"] as const;
 export type TimeOutputGrain = (typeof TIME_GRAINS)[number];
 
-/** `total` 是内部合计粒度，不进入期间窗口的公开选择。 */
 export const SERIES_GRAINS = ["year", "month"] as const;
 export type SeriesGrain = (typeof SERIES_GRAINS)[number];
 
@@ -45,21 +44,9 @@ export const TIME_LAST_INPUT = z.union([
   z.strictObject({ years: z.int().min(1).max(8) }),
 ]);
 
-const CUTOFF_FIELD = z
-  .string()
-  .regex(YEAR_MONTH_REGEX)
-  .optional()
-  .describe("业务截止月份 YYYY-MM；省略时使用数据源 actual_through");
-const OUTPUT_GRAIN_FIELD = z.enum(TIME_GRAINS).describe("结果按总计、年或月呈现");
-const COMPARE_FIELD = z
-  .array(TIME_COMPARE_INPUT)
-  .min(1)
-  .max(8)
-  .optional()
-  .describe(
-    "对照坐标，按声明顺序返回。绝对形态（cutoff 或 range）须与主时间同类；" +
-      "相对形态 {years_ago:n} 表示主坐标整体回移 n 个日历年，随主时间与数据推进自动滚动",
-  );
+const CUTOFF_FIELD = z.string().regex(YEAR_MONTH_REGEX).optional();
+const OUTPUT_GRAIN_FIELD = z.enum(TIME_GRAINS);
+const COMPARE_FIELD = z.array(TIME_COMPARE_INPUT).min(1).max(8).optional();
 
 const SINGLE_OBSERVATION_OPTIONS = [
   z.strictObject({ kind: z.literal("occurrence"), id: z.string().trim().min(1).max(120) }),
@@ -80,15 +67,13 @@ export const TIME_INPUT = z
       compare: COMPARE_FIELD,
     }),
     z.strictObject({
-      range: TIME_RANGE_INPUT.describe("连续业务月份范围"),
+      range: TIME_RANGE_INPUT,
       grain: OUTPUT_GRAIN_FIELD,
       compare: COMPARE_FIELD,
     }),
     z.strictObject({
       cutoff: CUTOFF_FIELD,
-      last: TIME_LAST_INPUT.describe(
-        "相对窗口：以锚点（cutoff，省略即 actual_through）为终点回看近 N 月或近 N 个日历年",
-      ),
+      last: TIME_LAST_INPUT,
       grain: OUTPUT_GRAIN_FIELD,
       compare: COMPARE_FIELD,
     }),
@@ -113,9 +98,7 @@ export type TimeCompareInput = z.infer<typeof TIME_COMPARE_INPUT>;
 const timeRange = (time: TimeInput) => ("range" in time ? time.range : undefined);
 const timeCutoff = (time: TimeInput) => ("cutoff" in time ? time.cutoff : undefined);
 
-const SERIES_GRAIN_FIELD = z
-  .enum(SERIES_GRAINS)
-  .describe("期间按年还是按月输出序列；整段合计由结果的 totals 提供，不在这里指定");
+const SERIES_GRAIN_FIELD = z.enum(SERIES_GRAINS).describe("序列粒度（整段合计由结果 totals 提供）");
 
 const MONTH_WINDOW = z.strictObject({
   kind: z.literal("current_month"),
@@ -123,7 +106,7 @@ const MONTH_WINDOW = z.strictObject({
     .string()
     .regex(YEAR_MONTH_REGEX)
     .optional()
-    .describe("固定观察月份；省略时使用所选数据源共同具备的最新月份"),
+    .describe("固定月份 YYYY-MM；省略取共同最新月"),
 });
 
 const OBSERVATION_WINDOW = z.strictObject({
@@ -191,13 +174,8 @@ export const TIME_COMPARISON_INPUT = z.discriminatedUnion("kind", [
 ]);
 
 const QUERY_TIME = z.strictObject({
-  window: TIME_WINDOW_INPUT.describe(
-    "观察时间：单个月份得到一个结果；年初至今、回看近 N 月/年或明确的起止月份是期间，" +
-      "按所带的 grain 成序列。相对窗口随数据推进滚动，需要冻结时用明确的起止月份表达",
-  ),
-  comparison: TIME_COMPARISON_INPUT.optional().describe(
-    "可选时间对比；上一等长期间、去年同期，或明确的单一自定义对照窗口",
-  ),
+  window: TIME_WINDOW_INPUT.describe("观察期间：相对窗口随数据滚动，需冻结时指定具体月份或 range"),
+  comparison: TIME_COMPARISON_INPUT.optional(),
 });
 
 export type TimeIntent = z.infer<typeof QUERY_TIME>;
@@ -523,7 +501,6 @@ function duplicateOutputBucket(
 const coordinateLabel = (coordinate: TimeSelectionCoordinate) =>
   coordinate.kind === "cutoff" ? coordinate.cutoff : `${coordinate.from} 至 ${coordinate.to}`;
 
-/** 公开意图与 Planner 共用的时间坐标和结果粒度解析。 */
 export function resolveTimeSelection(
   time: TimeInput,
   defaultCutoff: string | undefined,
@@ -628,7 +605,6 @@ export function timeAvailabilityIssue(
   };
 }
 
-/** 时间能力由模型合同推导，不接受手写值。 */
 export const TIME_CAPABILITIES_INPUT = z.strictObject({
   grain: z.literal("month").optional().describe("指标只在单月桶上有定义；跨月窗口只能按月呈现"),
   year_scoped: z
@@ -736,7 +712,6 @@ export function metricTimeSelectionIssue(
   return undefined;
 }
 
-/** 月粒度指标跨月求值时降级到终点月，并显式标记 degraded。 */
 export type TotalPeriod = {
   from: string;
   to: string;
@@ -761,7 +736,6 @@ export function primaryTimeRange(time: BusinessTime, latest: string): { from: st
 
 export type TimeBucket = { from: string; to: string };
 
-/** 年桶按日历年切分，首尾允许是不完整自然年。 */
 export function timeBuckets(
   coordinate: { kind: "cutoff"; cutoff: string } | { kind: "range"; from: string; to: string },
   grain: TimeOutputGrain,

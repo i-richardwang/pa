@@ -66,7 +66,7 @@ export function registerAnalysisTools(
       title: "重新运行分析",
       description: TOOL_DESCRIPTIONS.rerun_analysis,
       inputSchema: z.strictObject({
-        analysis_id: z.uuid().describe("run_analysis 返回的 analysis_id"),
+        analysis_id: z.uuid(),
         view: SEMANTIC_VIEW_INTENT_INPUT,
       }),
       outputSchema: RUN_OUTPUT_SCHEMA,
@@ -91,7 +91,7 @@ export function registerAnalysisTools(
       title: "展示分析结果",
       description: TOOL_DESCRIPTIONS.show_analysis,
       inputSchema: z.strictObject({
-        view_id: z.uuid().describe("run_analysis、rerun_analysis 或 find_report 返回的 view_id"),
+        view_id: z.uuid(),
       }),
       outputSchema: SHOW_ANALYSIS_OUTPUT_SCHEMA,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -124,7 +124,7 @@ export function registerAnalysisTools(
       title: "加载分析结果",
       description: TOOL_DESCRIPTIONS.load_analysis_result,
       inputSchema: z.strictObject({
-        view_id: z.uuid().describe("当前结果卡从 show_analysis 接收的 view_id"),
+        view_id: z.uuid(),
       }),
       outputSchema: LOAD_ANALYSIS_OUTPUT_SCHEMA,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -147,7 +147,7 @@ export function registerAnalysisTools(
       title: "加载分析卡片",
       description: TOOL_DESCRIPTIONS.load_analysis_card,
       inputSchema: z.strictObject({
-        view_id: z.uuid().describe("当前结果卡的 view_id"),
+        view_id: z.uuid(),
       }),
       outputSchema: RUN_OUTPUT_SCHEMA,
       annotations: READ_ONLY_ANNOTATIONS,
