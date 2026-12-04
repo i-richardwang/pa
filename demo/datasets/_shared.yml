@@ -1,0 +1,137 @@
+templates:
+  - id: organization_fact
+    dimensions:
+      - id: record_key
+        column: record_key
+        type: string
+        internal: true
+      - id: year
+        column: year
+        type: number
+        title: 年
+        description: 数据记录所属的自然年。
+        internal: true
+      - id: month
+        column: month
+        type: number
+        title: 月
+        description: 数据记录所属自然年中的月份序号。
+        internal: true
+      - id: period_month
+        column: period_month
+        type: date
+        title: 月份
+        description: 数据记录所属月份的时间轴。
+        internal: true
+      - id: legal_entity_name
+        column: legal_entity_name
+        type: string
+        title: 法人实体
+        description: 员工雇佣关系所属的法人实体。
+        dimension_group: organization
+      - id: organization_name
+        column: organization_name
+        type: string
+        title: 组织
+        description: 员工在记录时点所属的事业部级组织。
+        dimension_group: organization
+      - id: department_id
+        column: department_id
+        type: string
+        title: 部门编码
+        description: 虚构部门的稳定编码，用于区分不同部门。
+        dimension_group: organization
+        entity_label: department_name
+      - id: department_name
+        column: department_name
+        type: string
+        title: 部门
+        description: 统计记录所属的部门。
+        dimension_group: organization
+  - id: employee_fact
+    extends: organization_fact
+    dimensions:
+      - id: employee_id
+        column: employee_id
+        type: string
+        title: 员工编号
+        description: 公开演示数据中的虚构员工编号。
+        internal: true
+      - id: employee_name
+        column: employee_name
+        type: string
+        title: 员工姓名
+        description: 公开演示数据中的虚构员工姓名。
+        internal: true
+      - id: record_date
+        column: record_date
+        type: date
+        title: 记录日期
+        description: 快照或事件实际发生的日期。
+        internal: true
+      - id: work_location
+        column: work_location
+        type: string
+        title: 工作地点
+        description: 员工在记录时点的主要工作地点。
+        dimension_group: employment
+      - id: employment_type
+        column: employment_type
+        type: string
+        title: 雇佣类型
+        description: 员工在记录时点属于全职或兼职雇佣。
+        dimension_group: employment
+      - id: gender
+        column: gender
+        type: string
+        title: 性别
+        description: 员工在记录时点的性别分类。
+        dimension_group: employee_basic_info
+      - id: age_band
+        column: age_band
+        type: string
+        title: 年龄段
+        description: 员工在记录时点按年龄划分的区间。
+        dimension_group: employee_basic_info
+      - id: age
+        column: age
+        type: number
+        title: 年龄
+        description: 员工在记录时点的周岁年龄。
+        internal: true
+      - id: tenure_band
+        column: tenure_band
+        type: string
+        title: 司龄段
+        description: 员工在记录时点按本次连续雇佣时长划分的区间。
+        dimension_group: employment
+      - id: tenure_years
+        column: tenure_years
+        type: number
+        title: 司龄
+        description: 员工在记录时点本次连续雇佣的年数。
+        internal: true
+      - id: job_family_name
+        column: job_family_name
+        type: string
+        title: 职族
+        description: 员工岗位所属的通用专业类别。
+        dimension_group: job_and_level
+      - id: job_title
+        column: job_title
+        type: string
+        title: 职位名称
+        description: 员工在记录时点承担的职位名称。
+        dimension_group: job_and_level
+      - id: job_level_band
+        column: job_level_band
+        type: string
+        title: 职级
+        description: 员工在记录时点的通用职业发展层级。
+        dimension_group: job_and_level
+      - id: fte
+        column: fte
+        type: number
+        title: 全职当量
+        description: 员工在记录时点相对于一个标准全职岗位的工作量。
+        internal: true

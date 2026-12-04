@@ -20,4 +20,4 @@ PA is currently pre-1.0. Security fixes are made on the latest public mainline; 
 
 ## Deployment boundary
 
-The public Demo is for local evaluation. A production deployment must enable authentication, restrict allowed origins and network exposure, configure Cube access policies, protect application storage, and review its external semantic package independently. `PA_ALLOW_OPEN=1` is not a production setting.
+The public Demo is for local evaluation. A production deployment must enable authentication, restrict allowed origins and network exposure, enforce the semantic package’s organization and sensitive-domain policies, protect application storage, and review its external semantic package independently.

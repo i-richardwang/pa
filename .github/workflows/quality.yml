@@ -1,31 +1,24 @@
 name: quality
-
 on:
   pull_request:
   push:
-    branches: [main]
-
+    branches: [main, v2]
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.0
+          bun-version: 1.4.4
       - uses: astral-sh/setup-uv@v7
-      - name: Install TypeScript dependencies
-        working-directory: server
-        run: bun ci
-      - name: Audit dependencies
-        working-directory: server
-        run: bun run audit:dependencies
-      - name: Run repository quality gate
-        working-directory: server
-        run: bun run check
-      - name: Verify production image runtime dependencies
-        run: |
-          docker build --tag pa-server-ci server
-          docker run --rm --entrypoint node pa-server-ci \
-            --input-type=module --eval \
-            "await import('./dist/auth.js'); await import('./dist/server.js'); await import('./dist/engine/semantic_package.js'); await import('./dist/semantic_core/semantic_model_catalog.js')"
+      - run: bun ci
+      - run: bun audit
+      - run: bun run check
+      - run: uv run demo/generate_demo_data.py
+      - run: bun run validate-package demo --data-dir data/demo_semantic_data
+      - run: node server/dist/cli/validate_package.js demo --data-dir data/demo_semantic_data
+      - run: docker compose build

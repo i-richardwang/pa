@@ -1,0 +1,38 @@
+id: employee_snapshot
+title: 员工月末快照
+description: 公开演示数据中每名在职员工每月一行的快照事实。
+parquet: employee_month_snapshot_fact.parquet
+time_source: workforce
+observation_scope: 统计范围：公开虚构数据中的示例员工。
+time_columns:
+  period_month: period_month
+  year: year
+  month: month
+record_set:
+  id: employee_snapshot
+  title: 月末员工
+  description: 所选月份构成在职人数的虚构员工记录。
+  record_key: record_key
+  entity_key: employee_id
+  default_order:
+    - member: record_date
+      direction: desc
+    - member: record_key
+      direction: desc
+  fields:
+    - member: employee_id
+    - member: employee_name
+    - member: record_date
+      title: 快照日期
+    - member: legal_entity_name
+    - member: organization_name
+    - member: department_name
+    - member: work_location
+    - member: employment_type
+    - member: gender
+    - member: age_band
+    - member: tenure_band
+    - member: job_family_name
+    - member: job_title
+    - member: job_level_band
+extends: employee_fact

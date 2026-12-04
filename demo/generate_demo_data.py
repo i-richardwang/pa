@@ -25,7 +25,7 @@ import duckdb
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ID = "pa_demo"
-GENERATOR_VERSION = "demo_v1"
+GENERATOR_VERSION = "demo_v2"
 SEED = 314159
 HISTORY_MONTHS = 60
 SIMULATION_START = date(2018, 1, 1)
@@ -343,6 +343,7 @@ COMMON_COLUMNS = (
     ("legal_entity_name", "VARCHAR"),
     ("organization_name", "VARCHAR"),
     ("department_id", "VARCHAR"),
+    ("department_id_path", "VARCHAR"),
     ("department_name", "VARCHAR"),
     ("work_location", "VARCHAR"),
     ("employment_type", "VARCHAR"),
@@ -394,6 +395,7 @@ FACT_SCHEMAS = {
         ("legal_entity_name", "VARCHAR"),
         ("organization_name", "VARCHAR"),
         ("department_id", "VARCHAR"),
+        ("department_id_path", "VARCHAR"),
         ("department_name", "VARCHAR"),
         ("planned_headcount", "INTEGER"),
     ),
@@ -443,7 +445,7 @@ def configured_anchor(today: date | None = None) -> date:
 
 
 def output_root() -> Path:
-    configured = os.environ.get("PA_SEMANTIC_DATA_DIR", "data/semantic_data")
+    configured = os.environ.get("PA_SEMANTIC_DATA_DIR", "data/demo_semantic_data")
     path = Path(configured)
     return path.resolve() if path.is_absolute() else (REPO_ROOT / path).resolve()
 
@@ -589,6 +591,7 @@ def common_row(
         employee.legal_entity_name,
         employee.organization_name,
         employee.department_id,
+        f"/{employee.department_id}/",
         employee.department_name,
         employee.work_location,
         employee.employment_type,
@@ -785,6 +788,7 @@ def simulate(anchor: date) -> tuple[dict[str, list[tuple[object, ...]]], date]:
                         spec.legal_entity_name,
                         spec.organization_name,
                         spec.code,
+                        f"/{spec.code}/",
                         spec.department_name,
                         planned_headcount(spec, period_month),
                     )

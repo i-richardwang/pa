@@ -1,13 +1,6 @@
 # PA 控制台 UI 规格
 
-本文只记录代码与边界测试无法直接表达的跨页视觉和交互原则。具体取值与可执行约束以真源为准：
-
-| 内容 | 真源 |
-| --- | --- |
-| 令牌、主题与图表配置 | `server/src/presentation_core/tokens.css`、`design_tokens.ts`、`chart_config.ts`、`server/console/src/styles.css` |
-| 宿主场景与看板尺寸 | `server/result_view/src/scene.ts`、`server/console/src/dashboard/boards/tile_sizing.ts` |
-| 可执行 UI 边界测试 | `server/src/console_contract_boundary.test.ts`、`console_style_boundary.test.ts` |
-| 呈现与时间合同 | [`presentation_contract.md`](./presentation_contract.md)、[`time_contract.md`](./time_contract.md) |
+共享设计令牌位于 [result-view](../packages/result-view/src)，通道分配遵循[呈现合同](presentation_contract.md)。
 
 ## 1. 视觉与反馈原则
 
@@ -18,9 +11,9 @@
 
 ## 2. 信息密度与容器约定
 
-- 结果渲染器只通过 `ViewScene`（`card` / `tile` / `page`）在 `scene.ts` 与 `chart_config.ts` 查表切换显示策略，不给组件加布尔场景参数；结果、加载中、空结果、错误四态占同一容器区域；查看者无图型切换开关。
+- 结果渲染器按卡片、看板与页面场景配置显示策略，不给组件加布尔场景参数；结果、加载中、空结果、错误四态占同一容器区域；查看者无图型切换开关。
 - 单元格默认一条信息，仅允许两类例外：对象名称下方附识别码、字典条目下方附一句口径说明。界面一律用业务标题，不暴露语义 ID、物理字段名或英文 slug。
-- 分类切换写入 URL hash，页内筛选仅存页面状态；日期/月份不使用系统原生控件；人员头像圆形，其他对象方形。
+- 分类切换写入 URL，页内筛选仅存页面状态；日期/月份不使用系统原生控件；人员头像圆形，其他对象方形。
 - 右侧栏由应用外框统一提供（配置栏紧凑且不响应 Esc；详情栏宽松，无浮层时 Esc 收起）；模态抽屉 `Sheet` 用于打断流程查看记录详情；`Dialog` 仅用于提交/确认表单，多层弹层保留下层上下文且焦点限制在顶层。
 
 ## 3. 图表、表格与工作台交互

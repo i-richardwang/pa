@@ -1,0 +1,11 @@
+id: headcount_plan
+title: 部门编制计划
+description: 公开演示数据中每个部门每月一行的计划编制事实。
+parquet: department_headcount_plan_fact.parquet
+time_source: headcount_plan
+observation_scope: 统计范围：公开虚构数据中的部门月度编制计划。
+time_columns:
+  period_month: period_month
+  year: year
+  month: month
+extends: organization_fact

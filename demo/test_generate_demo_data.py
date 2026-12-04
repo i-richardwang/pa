@@ -36,8 +36,8 @@ class DemoDataTest(unittest.TestCase):
             self.assertEqual(first, second)
             self.assertEqual(len(list((root / "versions").iterdir())), 1)
             self.assertEqual(first["semantic_package"], "pa_demo")
-            self.assertEqual(first["generator_version"], "demo_v1")
-            self.assertRegex(first["version"], r"^demo_v1_2026_07_[0-9a-f]{12}$")
+            self.assertEqual(first["generator_version"], "demo_v2")
+            self.assertRegex(first["version"], r"^demo_v2_2026_07_[0-9a-f]{12}$")
             self.assertRegex(first["content_fingerprint"], r"^[0-9a-f]{64}$")
             self.assertIs(first["synthetic"], True)
             self.assertEqual(first["as_of_month"], "2026-07")
@@ -62,6 +62,13 @@ class DemoDataTest(unittest.TestCase):
                 },
             )
             for file_name, metadata in first["files"].items():
+                with duckdb.connect() as connection:
+                    invalid = connection.execute(
+                        """SELECT count(*) FROM read_parquet(?)
+                           WHERE department_id_path IS DISTINCT FROM '/' || department_id || '/'""",
+                        [str(root / "current" / file_name)],
+                    ).fetchone()[0]
+                    self.assertEqual(invalid, 0, file_name)
                 self.assertGreater(metadata["rows"], 0)
                 expected_end = "2026-03-01" if file_name.startswith("q12_survey_") else "2026-07-01"
                 self.assertEqual(metadata["period_to"], expected_end)
@@ -338,7 +345,7 @@ class DemoDataTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "current").mkdir()
-            version = root / "versions" / "demo_v1_2026_07"
+            version = root / "versions" / "demo_v2_2026_07"
             version.mkdir(parents=True)
             with self.assertRaisesRegex(RuntimeError, "必须是软链接"):
                 publish_current(root, version)

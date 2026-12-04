@@ -1,0 +1,38 @@
+id: employee_hire
+title: 员工入职事件
+description: 公开演示数据中每次入职一行的事件事实。
+parquet: employee_hire_event_fact.parquet
+time_source: workforce
+observation_scope: 统计范围：公开虚构数据中的示例员工。
+time_columns:
+  period_month: period_month
+  year: year
+  month: month
+record_set:
+  id: hire_event
+  title: 入职员工
+  description: 所选期间构成入职人数的虚构员工记录。
+  record_key: record_key
+  entity_key: employee_id
+  default_order:
+    - member: record_date
+      direction: desc
+    - member: record_key
+      direction: desc
+  fields:
+    - member: employee_id
+    - member: employee_name
+    - member: record_date
+      title: 入职日期
+    - member: legal_entity_name
+    - member: organization_name
+    - member: department_name
+    - member: work_location
+    - member: employment_type
+    - member: gender
+    - member: age_band
+    - member: tenure_band
+    - member: job_family_name
+    - member: job_title
+    - member: job_level_band
+extends: employee_fact

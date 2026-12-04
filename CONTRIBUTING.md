@@ -6,19 +6,17 @@ PA keeps one public product mainline. Contributions should improve the generic c
 
 ```sh
 cp .env.example .env
+bun ci
 uv run demo/generate_demo_data.py
-docker compose up -d --build
-cd server
-bun install
+bun run validate-package demo --data-dir data/demo_semantic_data
 bun run check
 ```
 
-The complete check formats and lints TypeScript, shell, and Python sources; type-checks all packages and tests; runs unit and Demo data tests; builds the browser and server artifacts; and checks the open-source boundary.
+The complete check formats and lints TypeScript and Python sources; type-checks all packages and tests; runs unit and Demo data tests; builds the browser and server artifacts; and checks the open-source boundary.
 
 ## Before opening a change
 
 ```sh
-cd server
 bun run check
 ```
 
