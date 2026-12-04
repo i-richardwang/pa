@@ -4,8 +4,10 @@ import type { Dataset, SemanticCatalog } from "@pa/semantic";
 import { z } from "zod";
 import {
   authorizeCatalog,
+  type AuthorizedCatalog,
   buildDatasetRlsSql,
   scopeColumns,
+  scopeIncludes,
   type Principal,
 } from "./access_control.ts";
 import { NotFoundError, QueryTimeoutError } from "./errors.ts";
@@ -117,22 +119,30 @@ async function loadSnapshot(
 }
 export function scopedTimeContext(snapshot: DataSnapshot, principal: Principal): TimeContext {
   const scope = principal.orgScope;
-  if (scope.kind === "all") return snapshot.timeContext;
+  if (scope.kind === "all" && !principal.orgFilter) return snapshot.timeContext;
   const result = { ...snapshot.timeContext };
   for (const [id, rows] of snapshot.observationDirectory) {
     const occurrences = waves(
       rows.filter(
         (r) =>
-          scope.organizations?.includes(r.organization) ||
-          scope.department_ids?.some(
-            (dept) => dept && !dept.includes("/") && r.path?.includes(`/${dept}/`),
-          ),
+          scopeIncludes(scope, r.organization, r.path) &&
+          (!principal.orgFilter || scopeIncludes(principal.orgFilter, r.organization, r.path)),
       ),
     );
     const latest = occurrences.at(-1)?.date.slice(0, 7) ?? null;
     result[id] = { actualThrough: latest, availableThrough: latest, occurrences };
   }
   return result;
+}
+
+export function visibleTimeContext(c: AuthorizedCatalog, context: TimeContext): TimeContext {
+  const domainIds = new Set(
+    [...c.metrics.values()].filter((m) => !m.internal).map((m) => m.domain),
+  );
+  const sources = new Set(
+    c.manifest.domains.filter((d) => domainIds.has(d.id)).map((d) => d.time_source),
+  );
+  return Object.fromEntries(Object.entries(context).filter(([id]) => sources.has(id)));
 }
 
 export async function createDuckDbEngine(options: Options) {
@@ -281,8 +291,7 @@ export async function createDuckDbEngine(options: Options) {
       auth = authorizeCatalog(catalog, p),
       dim = auth.dimensions.get(dimensionId);
     if (!dim || dim.internal) throw new NotFoundError("Dimension unavailable");
-    const visibleDatasets = new Set<string>();
-    for (const m of auth.metrics.values()) if ("dataset" in m) visibleDatasets.add(m.dataset);
+    const { visibleDatasets } = auth;
     const source = catalog.manifest.time_sources.find(
       (s) => s.kind === "observation" && Object.values(s.observation).includes(dimensionId),
     );

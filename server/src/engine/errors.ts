@@ -39,3 +39,13 @@ export class QueryTimeoutError extends EngineError {
     super(504, "Query timed out");
   }
 }
+export class UnauthorizedError extends EngineError {
+  constructor() {
+    super(401, "Authentication required");
+  }
+}
+export class ConflictError extends EngineError {
+  constructor(message = "Revision changed. Reload the document.") {
+    super(409, message);
+  }
+}

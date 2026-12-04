@@ -13,10 +13,12 @@ export type Principal = {
   role: Role;
   orgScope: OrgScope;
   sensitiveScopes: string[];
+  orgFilter?: Extract<OrgScope, { kind: "scoped" }>;
 };
 export type AuthorizedCatalog = Omit<SemanticCatalog, "metrics"> & {
   metrics: Map<string, Metric & { canDrilldown: boolean }>;
   orgScopeSummary: OrgScope;
+  visibleDatasets: Set<string>;
 };
 
 function granted(rule: SemanticCatalog["policies"]["sensitive_domains"][number], p: Principal) {
@@ -77,7 +79,35 @@ export function authorizeCatalog(c: SemanticCatalog, p: Principal): AuthorizedCa
       (!!recordDomain && detail.domains.includes(recordDomain));
     metrics.set(m.id, { ...m, canDrilldown: detailGranted && domainGranted && !!leaf });
   }
-  return { ...c, metrics, orgScopeSummary: p.orgScope };
+  const publicMetrics = [...metrics.values()].filter((m) => !m.internal);
+  const visibleDatasets = metricDatasets(c, publicMetrics);
+  const dimensionIds = new Set(
+    [...visibleDatasets].flatMap((id) =>
+      c.datasets
+        .get(id)!
+        .dimensions.filter((d) => !d.internal)
+        .map((d) => d.id),
+    ),
+  );
+  return {
+    ...c,
+    metrics,
+    visibleDatasets,
+    dimensions: new Map([...c.dimensions].filter(([id]) => dimensionIds.has(id))),
+    orgScopeSummary: p.orgScope,
+  };
+}
+export function metricDatasets(c: SemanticCatalog, metrics: Iterable<Metric>) {
+  const datasets = new Set<string>(),
+    visited = new Set<string>();
+  function visit(metric: Metric) {
+    if (visited.has(metric.id)) return;
+    visited.add(metric.id);
+    if ("dataset" in metric) datasets.add(metric.dataset);
+    for (const id of dependencies(metric)) visit(c.metrics.get(id)!);
+  }
+  for (const metric of metrics) visit(metric);
+  return datasets;
 }
 export function scopeColumns(c: SemanticCatalog, d: Dataset) {
   const mapping = c.policies.row_level.datasets?.[d.id] ?? c.policies.row_level.default_mapping;
@@ -90,18 +120,31 @@ export function scopeColumns(c: SemanticCatalog, d: Dataset) {
   };
 }
 export function buildDatasetRlsSql(c: SemanticCatalog, d: Dataset, p: Principal, params: Params) {
-  const scope = p.orgScope;
-  if (scope.kind === "all") return null;
-  const { organization, path } = scopeColumns(c, d);
-  const terms: string[] = [];
-  if (scope.organizations?.length)
-    terms.push(
-      `${organization} IN (${scope.organizations.map((v) => bind(params, v)).join(", ")})`,
-    );
-  for (const id of scope.department_ids ?? []) {
-    if (!id || id.includes("/")) throw new ForbiddenError("Invalid department scope");
-    if (path) terms.push(`CONTAINS(CAST(${ident(path)} AS VARCHAR), ${bind(params, `/${id}/`)})`);
-  }
-  if (!terms.length) throw new ForbiddenError("No applicable organization or department scope");
-  return `(${terms.join(" OR ")})`;
+  const predicates = [p.orgScope, ...(p.orgFilter ? [p.orgFilter] : [])].map((scope, index) => {
+    if (scope.kind === "all") return null;
+    const { organization, path } = scopeColumns(c, d);
+    const terms: string[] = [];
+    if (scope.organizations?.length)
+      terms.push(
+        `${organization} IN (${scope.organizations.map((v) => bind(params, v)).join(", ")})`,
+      );
+    for (const id of scope.department_ids ?? []) {
+      if (!id || id.includes("/")) throw new ForbiddenError("Invalid department scope");
+      if (path) terms.push(`CONTAINS(CAST(${ident(path)} AS VARCHAR), ${bind(params, `/${id}/`)})`);
+    }
+    if (!terms.length && index) return "FALSE";
+    if (!terms.length) throw new ForbiddenError("No applicable organization or department scope");
+    return `(${terms.join(" OR ")})`;
+  });
+  return predicates.filter(Boolean).join(" AND ") || null;
+}
+
+export function scopeIncludes(scope: OrgScope, organization: unknown, path: unknown) {
+  return (
+    scope.kind === "all" ||
+    (typeof organization === "string" && scope.organizations?.includes(organization)) ||
+    (typeof path === "string" &&
+      scope.department_ids?.some((id) => id && !id.includes("/") && path.includes(`/${id}/`))) ||
+    false
+  );
 }

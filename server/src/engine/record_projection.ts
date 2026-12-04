@@ -20,7 +20,7 @@ import {
 } from "./sql_expressions.ts";
 import { evaluationPeriod } from "./time_plan.ts";
 
-const inputSchema = z.strictObject({
+export const projectionSchema = z.strictObject({
   query: semanticQuery,
   metric: z.string().optional(),
   column: z.string().optional(),
@@ -35,10 +35,10 @@ const inputSchema = z.strictObject({
 export async function projectRecords(
   engine: DuckDbEngine,
   principal: Principal,
-  input: z.input<typeof inputSchema>,
+  input: z.input<typeof projectionSchema>,
 ) {
   if (!canInspect(engine.catalog, principal)) throw new ForbiddenError();
-  const parsed = inputSchema.safeParse(input);
+  const parsed = projectionSchema.safeParse(input);
   if (!parsed.success) throw new ValidationError(parsed.error.message);
   const opts = parsed.data,
     snapshot = engine.snapshot,

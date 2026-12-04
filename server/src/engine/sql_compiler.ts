@@ -10,7 +10,7 @@ import {
 } from "@pa/semantic";
 import { buildDatasetRlsSql, type AuthorizedCatalog, type Principal } from "./access_control.ts";
 import { ValidationError } from "./errors.ts";
-import { scopedTimeContext, type DataSnapshot } from "./snapshot_manager.ts";
+import { visibleTimeContext, scopedTimeContext, type DataSnapshot } from "./snapshot_manager.ts";
 import {
   aggregateSql,
   bind,
@@ -429,5 +429,14 @@ export function compileQuery(
   const sql = `WITH ${ctes.join(",\n")}
     SELECT ${output.join(", ")} FROM ${from}
     ORDER BY ${ordering.join(", ")} ${limit}`;
-  return { sql, params, q, dimensions, labels, time, timeContext, datasets };
+  return {
+    sql,
+    params,
+    q,
+    dimensions,
+    labels,
+    time,
+    timeContext: visibleTimeContext(c, timeContext),
+    datasets,
+  };
 }

@@ -115,6 +115,7 @@ export async function executeQuery(
     snapshot.fingerprint,
     principal.role,
     principal.orgScope,
+    principal.orgFilter,
     [...principal.sensitiveScopes].sort(),
     plan.q,
   ]);

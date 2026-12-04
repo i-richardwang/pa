@@ -88,12 +88,26 @@ export function sampleCatalog() {
           dimension("band", "string", { value_order: ["z", "a"] }),
           dimension("weight", "number", { numeric_filterable: true }),
           dimension("segment", "number"),
+          { id: "record_id", column: "segment", type: "number", internal: true },
         ],
+        record_set: {
+          id: "samples",
+          title: "Sample records",
+          description: "Fixture records",
+          record_key: "record_id",
+          entity_key: "record_id",
+          fields: [{ member: "record_id", title: "ID" }, { member: "org" }],
+          default_order: [{ member: "record_id", direction: "asc" }],
+        },
         hierarchies: [{ id: "units", levels: ["org", "band"] }],
       },
     ],
     metrics: [
-      metric("n", { op: "count" }, { capabilities: { percent_of_total: true } }),
+      metric(
+        "n",
+        { op: "count" },
+        { capabilities: { percent_of_total: true }, drilldown: { record_set: "samples" } },
+      ),
       metric("valid", { op: "count", where: condition }),
       metric("units", { op: "count_distinct", column: "unit" }),
       metric(
@@ -140,6 +154,7 @@ export function sampleCatalog() {
     policies: {
       row_level: { default_mapping: { org_scope: "org" } },
       sensitive_domains: [
+        { id: "restricted_detail", title: "Record details" },
         { id: "restricted_metrics", title: "Restricted", allowed_roles: ["analyst"] },
       ],
     },
@@ -149,6 +164,7 @@ export async function withSample<T>(
   fn: (e: Awaited<ReturnType<typeof createDuckDbEngine>>, dir: string) => Promise<T>,
   large = false,
 ) {
+  await mkdir(resolve("data"), { recursive: true });
   const dir = await mkdtemp(join(resolve("data"), "m1-query-"));
   try {
     const version = join(dir, "v1");
