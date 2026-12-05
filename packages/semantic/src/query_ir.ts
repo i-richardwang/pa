@@ -1,7 +1,12 @@
 import { z } from "zod";
 import { id, label, decimals, predicates, valueFormat } from "./primitives.ts";
-import { timeSpec, type TimeSpec } from "./time_contract.ts";
-import { type SemanticCatalog, type Metric, dependencies } from "./package_schema.ts";
+import { resolveTimeSpec, timeSpec, type TimeSpec } from "./time_contract.ts";
+import {
+  type SemanticCatalog,
+  type Metric,
+  dependencies,
+  requireReference,
+} from "./package_schema.ts";
 
 const filter = z.union(predicates("dimension", 500));
 const filters = z.array(filter).max(30).optional();
@@ -16,7 +21,7 @@ const columnTime = timeSpec.refine(
         t.selection.kind === "occurrences" ||
         (t.selection.kind === "occurrence" && t.selection.compare_id))
     ),
-  "Column time must select one period",
+  "列内时间只能选择一个期间",
 );
 const output = { key: id, title: label.optional() };
 const queryColumn = z.discriminatedUnion("kind", [
@@ -101,14 +106,14 @@ export function metricFeasibility(catalog: SemanticCatalog, metric: Metric) {
     yearScoped ||= !!constraints?.year_scoped || m.time_contract.window === "ytd";
     explicit ||= constraints?.comparison === "explicit_only";
     if ("dataset" in m) {
-      const ds = catalog.datasets.get(m.dataset)!;
-      const source = catalog.manifest.time_sources.find((s) => s.id === ds.time_source)!;
+      const ds = requireReference(catalog.datasets, m.dataset);
+      const source = requireReference(catalog.timeSources, ds.time_source);
       calendar ||= source.kind === "calendar";
       explicit ||= source.kind === "observation" || source.comparison_policy === "explicit_only";
       const dims = ds.dimensions.filter((d) => !d.internal).map((d) => d.id);
       available = new Set(dims.filter((id) => !available || available.has(id)));
     }
-    for (const id of dependencies(m)) visit(catalog.metrics.get(id)!);
+    for (const id of dependencies(m)) visit(requireReference(catalog.metrics, id));
   }
   visit(metric);
   return {
@@ -124,31 +129,66 @@ export function metricFeasibility(catalog: SemanticCatalog, metric: Metric) {
   };
 }
 export interface FeasibilityCatalog {
+  hierarchies?: readonly { levels: readonly string[] }[];
+  as_of_month?: string;
   dimensions: ReadonlyMap<
     string,
-    { id: string; type: string; internal?: boolean; numeric_filterable?: boolean }
+    {
+      id: string;
+      title?: string;
+      entity_label?: string;
+      type: string;
+      internal?: boolean;
+      numeric_filterable?: boolean;
+    }
   >;
   metrics: ReadonlyMap<
     string,
     {
       id: string;
+      title?: string;
       internal?: boolean;
       capabilities?: { percent_of_total?: boolean };
       feasibility: ReturnType<typeof metricFeasibility>;
     }
   >;
 }
+export function completeGroupingDimensions(
+  q: SemanticQuery,
+  dimensions: FeasibilityCatalog["dimensions"],
+  hierarchies: readonly { levels: readonly string[] }[],
+): string[] {
+  const selected = q.dimensions ?? [];
+  const grouped = new Set<string>();
+  const referenced = [
+    ...selected,
+    ...(q.filters ?? []).map((f) => f.dimension),
+    ...q.columns.flatMap((col) =>
+      col.kind === "metric" ? (col.filters ?? []).map((f) => f.dimension) : [],
+    ),
+  ];
+  for (const key of referenced) {
+    if (!dimensions.get(key)?.entity_label)
+      for (const chain of hierarchies) {
+        const index = chain.levels.indexOf(key);
+        for (const level of chain.levels.slice(0, Math.max(0, index))) grouped.add(level);
+      }
+    if (selected.includes(key)) grouped.add(key);
+  }
+  return [...grouped];
+}
 export function validateQueryFeasibility(
   catalog: SemanticCatalog | FeasibilityCatalog,
   input: unknown,
+  options: { as_of_month?: string } = {},
 ): Diagnostic[] {
   const parsed = semanticQuery.safeParse(input);
   if (!parsed.success)
     return parsed.error.issues.map((i) => ({
       code: "invalid_query",
       field: i.path.join("."),
-      message: i.message,
-      suggestion: "Use the declared query field and value type.",
+      message: "查询字段或取值无效",
+      suggestion: "请按字段声明填写有效值。",
     }));
   const q = parsed.data,
     problems: Diagnostic[] = [];
@@ -157,39 +197,89 @@ export function validateQueryFeasibility(
   const dims = q.dimensions ?? [],
     columns = new Map(q.columns.map((c) => [c.key, c]));
   if (new Set(dims).size !== dims.length)
-    issue(
-      "duplicate_dimension",
-      "dimensions",
-      "Repeated grouping dimension",
-      "Select each dimension once.",
-    );
+    issue("duplicate_dimension", "dimensions", "分组维度重复", "每个分组维度只选一次。");
   if (columns.size !== q.columns.length)
-    issue("duplicate_column", "columns", "Repeated column key", "Give every column a unique key.");
+    issue("duplicate_column", "columns", "结果列标识重复", "为每一列指定唯一标识。");
   function checkDimension(key: string, field: string) {
     const d = catalog.dimensions.get(key);
     if (!d || d.internal)
-      issue(
-        "unknown_dimension",
-        field,
-        `Unavailable dimension: ${key}`,
-        "Select a visible dimension.",
-      );
+      issue("unknown_dimension", field, `维度不可用：${key}`, "请选择目录中可见的维度。");
     return d;
   }
-  for (const key of dims) checkDimension(key, "dimensions");
+  const dimTitle = (k: string) => catalog.dimensions.get(k)?.title ?? k;
+  const usedDatasets = new Set<string>();
+  if ("datasets" in catalog) {
+    const seen = new Set<string>();
+    function visit(m?: Metric) {
+      if (!m || seen.has(m.id)) return;
+      seen.add(m.id);
+      if ("dataset" in m) usedDatasets.add(m.dataset);
+      for (const dep of dependencies(m)) visit(catalog.metrics.get(dep) as Metric | undefined);
+    }
+    for (const col of q.columns) if (col.kind !== "calc") visit(catalog.metrics.get(col.metric));
+  }
+  const hierarchies =
+    "datasets" in catalog
+      ? [...usedDatasets].flatMap((id) => requireReference(catalog.datasets, id).hierarchies)
+      : (catalog.hierarchies ?? []);
+  const expanded = new Set(completeGroupingDimensions(q, catalog.dimensions, hierarchies));
+  if (expanded.size > 12)
+    issue(
+      "too_many_dimensions",
+      "dimensions",
+      "层级补全后的分组维度超过 12 个",
+      "请减少分组维度。",
+    );
+  if (
+    expanded.has("bucket_idx") ||
+    [...expanded].some((k) => catalog.dimensions.get(k)?.entity_label === "bucket_idx")
+  )
+    issue("field_collision", "dimensions", "分组字段与期间标识重名", "请选择其他分组维度。");
+  const reserved = new Set([
+    "bucket_idx",
+    ...expanded,
+    ...[...expanded].map((k) => catalog.dimensions.get(k)?.entity_label),
+  ]);
+  for (const k of columns.keys())
+    if (reserved.has(k))
+      issue("field_collision", "columns", `结果列与分组字段重名：${k}`, "请修改列标识。");
+  const anchor =
+    options.as_of_month ?? ("as_of_month" in catalog ? catalog.as_of_month : undefined);
+  function periods(t: TimeSpec, field: string) {
+    if (t.kind === "observation") return [];
+    try {
+      const result = resolveTimeSpec(t, { as_of_month: anchor ?? "5000-12" });
+      return result.kind === "calendar" ? [...result.buckets, ...(result.comparison ?? [])] : [];
+    } catch {
+      issue(
+        "invalid_period",
+        field,
+        "时间范围超出可查询的期间数或年份范围",
+        "请缩短范围或使用更粗的时间粒度。",
+      );
+      return [];
+    }
+  }
+  const primaryPeriods = periods(q.time, "time");
+  for (const key of expanded) checkDimension(key, "dimensions");
   function checkFilters(selected: z.infer<typeof filters>, field: string) {
     for (const f of selected ?? []) {
       const d = checkDimension(f.dimension, field);
       if (!d || d.internal) continue;
       if (f.op === "one_of" || f.op === "none_of") {
         if (f.value.some((v) => typeof v !== (d.type === "date" ? "string" : d.type)))
-          issue("filter_type", field, `Wrong value type for ${d.id}`, `Supply ${d.type} values.`);
+          issue(
+            "filter_type",
+            field,
+            `${d.title ?? d.id}的筛选值类型有误`,
+            `请按维度类型填写筛选值。`,
+          );
       } else if (!d.numeric_filterable)
         issue(
           "numeric_filter_unavailable",
           field,
-          `Range filter unavailable for ${d.id}`,
-          "Use an enumerated filter or a numeric-filterable dimension.",
+          `${d.title ?? d.id}不支持范围筛选`,
+          "请使用枚举筛选，或选择支持范围筛选的数值维度。",
         );
     }
   }
@@ -199,17 +289,17 @@ export function validateQueryFeasibility(
   function checkCalc(key: string) {
     if (visited.has(key)) return;
     if (active.has(key)) {
-      issue("column_cycle", key, `Calculation cycle at ${key}`, "Remove the circular reference.");
+      issue(
+        "column_cycle",
+        key,
+        `计算列存在循环引用：${columns.get(key)?.title ?? key}`,
+        "请移除循环引用。",
+      );
       return;
     }
     const c = columns.get(key);
     if (!c) {
-      issue(
-        "unknown_column",
-        key,
-        `Unknown column: ${key}`,
-        "Reference a column key from this query.",
-      );
+      issue("unknown_column", key, `未知结果列：${key}`, "请选择本查询已声明的结果列。");
       return;
     }
     if (c.kind === "calc") {
@@ -228,26 +318,37 @@ export function validateQueryFeasibility(
     }
     const m = catalog.metrics.get(c.metric);
     if (!m || m.internal) {
-      issue("unknown_metric", field, `Unavailable metric: ${c.metric}`, "Select a visible metric.");
+      issue("unknown_metric", field, `指标不可用：${c.metric}`, "请选择目录中可见的指标。");
       continue;
     }
     const local = c.kind === "metric" ? c.filters : undefined;
     checkFilters(local, `${field}.filters`);
     const members = new Set([
-      ...dims,
+      ...expanded,
       ...[...(q.filters ?? []), ...(local ?? [])].map((f) => f.dimension),
     ]);
     const t = (c.kind === "metric" && c.time) || q.time;
-    if (
-      c.kind === "percent_of_total" &&
-      (!m.capabilities?.percent_of_total || !dims.includes(c.over_dimension))
-    )
-      issue(
-        "percent_of_total_unavailable",
-        field,
-        "The metric or grouping does not support this percentage.",
-        "Select an enabled metric and a grouped denominator dimension.",
+    if (c.kind === "percent_of_total") {
+      const conflict = hierarchies.some(
+        (h) =>
+          h.levels.includes(c.over_dimension) &&
+          h.levels.slice(h.levels.indexOf(c.over_dimension) + 1).some((k) => expanded.has(k)),
       );
+      if (conflict)
+        issue(
+          "percent_of_total_hierarchy_conflict",
+          field,
+          `按「${dimTitle(c.over_dimension)}」计算占比时不能保留下级分组。`,
+          "请改用最细分组维度计算占比，或移除下级维度。",
+        );
+      else if (!m.capabilities?.percent_of_total || !dims.includes(c.over_dimension))
+        issue(
+          "percent_of_total_unavailable",
+          field,
+          "当前指标或分组不支持该占比。",
+          "请选择支持占比的指标和已分组的分母维度。",
+        );
+    }
     const rules =
       "feasibility" in m ? m.feasibility : metricFeasibility(catalog as SemanticCatalog, m);
     for (const d of rules.incompatible_dimensions)
@@ -256,64 +357,43 @@ export function validateQueryFeasibility(
           "incompatible_dimension",
           field,
           d.reason,
-          `Remove ${d.dimension} or select another metric.`,
+          `请移除${dimTitle(d.dimension)}或改选指标。`,
         );
     for (const key of members)
       if (!rules.dimensions.includes(key))
         issue(
           "dimension_unavailable",
           field,
-          `${key} unavailable for ${m.id}`,
-          "Select a dimension shared by all components.",
+          `${m.title ?? m.id}不支持维度「${dimTitle(key)}」`,
+          "请选择各组成指标均支持的维度。",
         );
     if (t.kind === "observation" && rules.calendar)
-      issue(
-        "observation_unavailable",
-        field,
-        `${m.id} uses calendar time`,
-        "Use a calendar period.",
-      );
+      issue("observation_unavailable", field, `${m.title ?? m.id}使用日历时间`, "请选择日历期间。");
     if (rules.explicit && "compare" in t && typeof t.compare === "string")
       issue(
         "explicit_comparison_required",
         field,
-        "Explicit comparison required.",
-        "Select an occurrence or a custom baseline.",
+        "此指标需要明确指定对比期间。",
+        "请选择观测期次或自定义对比期间。",
       );
-    if (rules.monthly && !monthBuckets(t))
-      issue(
-        "month_required",
-        field,
-        `${m.id} requires monthly buckets`,
-        "Choose a month or monthly grain.",
-      );
+    const selectedPeriods = t === q.time ? primaryPeriods : periods(t, `${field}.time`);
     if (
-      rules.year_scoped &&
-      t.kind === "range" &&
-      t.grain === "total" &&
-      t.from.slice(0, 4) !== t.to.slice(0, 4)
+      rules.monthly &&
+      (selectedPeriods.length ? selectedPeriods.some((p) => p.from !== p.to) : !monthBuckets(t))
     )
-      issue(
-        "year_required",
-        field,
-        "The selected total spans natural years.",
-        "Use annual buckets or one natural year.",
-      );
+      issue("month_required", field, `${m.title ?? m.id}要求按月查询`, "请选择单月或按月分桶。");
+    if (rules.year_scoped && selectedPeriods.some((p) => p.from.slice(0, 4) !== p.to.slice(0, 4)))
+      issue("year_required", field, "所选汇总期间跨越自然年。", "请按年分桶或选择同一自然年。");
   }
   for (const h of q.having ?? [])
     if (!columns.has(h.column))
-      issue("unknown_column", "having", `Unknown column: ${h.column}`, "Use a query column key.");
+      issue("unknown_column", "having", `未知结果列：${h.column}`, "请选择查询中的结果列。");
   if (
     q.sort &&
     (q.sort.by === "dimension"
       ? !dims.includes(q.sort.dimension ?? "")
       : !columns.has(q.sort.by) || q.sort.dimension !== undefined)
   )
-    issue(
-      "invalid_sort",
-      "sort",
-      "Unknown sort target",
-      "Select a grouped dimension or a query column.",
-    );
+    issue("invalid_sort", "sort", "排序目标不可用", "请选择分组维度或结果列。");
   return problems;
 }

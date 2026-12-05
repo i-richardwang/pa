@@ -232,7 +232,7 @@ metrics:
       window: *a1
   - id: rolling_12m_separation_rate
     title: 滚动十二月离职率
-    description: 近十二个月离职人数除以同期月均在职人月。
+    description: 近十二个月离职人数除以同期月均在职人月；仅在期末在职人数大于零时计算。
     domain: workforce_movement
     format: percent
     decimals: 1
@@ -240,10 +240,14 @@ metrics:
       aggregation: recompute
       window: *a1
     formula:
-      op: ratio
-      left:
-        metric: rolling_separation_count
-        missing: zero
-      right:
-        metric: rolling_average_workforce
-        missing: "null"
+      op: availability_guard
+      availability:
+        metric: active_headcount
+      value:
+        op: ratio
+        left:
+          metric: rolling_separation_count
+          missing: zero
+        right:
+          metric: rolling_average_workforce
+          missing: "null"

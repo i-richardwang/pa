@@ -1,0 +1,21 @@
+@import "tailwindcss" source(".");
+/* 须使用可变字重包，静态字重会将令牌中的 420/450/520 取整为 400/500 */
+@import "@fontsource-variable/inter/wght.css";
+@import "@pa/result-view/tokens.css";
+@import "@pa/result-view/view.css";
+
+/* packages/result-view 在本目录外，须显式声明 @source 才能生成其中用到的 Tailwind 类 */
+@source "../../../packages/result-view/src";
+
+html,
+body {
+  background: transparent;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-normal);
+  color: var(--pa-fg);
+  -webkit-font-smoothing: antialiased;
+}

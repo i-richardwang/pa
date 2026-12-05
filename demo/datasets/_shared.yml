@@ -48,6 +48,12 @@ templates:
         title: 部门
         description: 统计记录所属的部门。
         dimension_group: organization
+    hierarchies:
+      - id: organization_hierarchy
+        title: 组织部门层级
+        levels:
+          - organization_name
+          - department_name
   - id: employee_fact
     extends: organization_fact
     dimensions:
@@ -93,24 +99,37 @@ templates:
         title: 年龄段
         description: 员工在记录时点按年龄划分的区间。
         dimension_group: employee_basic_info
+        value_order:
+          - 25岁以下
+          - 25-34岁
+          - 35-44岁
+          - 45-54岁
+          - 55岁及以上
       - id: age
         column: age
         type: number
         title: 年龄
-        description: 员工在记录时点的周岁年龄。
-        internal: true
+        description: 员工在记录时点的周岁年龄，支持按数值区间筛选。
+        dimension_group: employee_basic_info
+        numeric_filterable: true
       - id: tenure_band
         column: tenure_band
         type: string
         title: 司龄段
         description: 员工在记录时点按本次连续雇佣时长划分的区间。
         dimension_group: employment
+        value_order:
+          - 1年以内
+          - 1-2年
+          - 3-4年
+          - 5年及以上
       - id: tenure_years
         column: tenure_years
         type: number
         title: 司龄
-        description: 员工在记录时点本次连续雇佣的年数。
-        internal: true
+        description: 员工在记录时点本次连续雇佣的年数，支持按数值区间筛选。
+        dimension_group: employment
+        numeric_filterable: true
       - id: job_family_name
         column: job_family_name
         type: string
@@ -129,9 +148,21 @@ templates:
         title: 职级
         description: 员工在记录时点的通用职业发展层级。
         dimension_group: job_and_level
+        value_order:
+          - 初级
+          - 中级
+          - 高级
+          - 专家
+          - 管理
       - id: fte
         column: fte
         type: number
         title: 全职当量
         description: 员工在记录时点相对于一个标准全职岗位的工作量。
         internal: true
+    hierarchies:
+      - id: job_hierarchy
+        title: 岗位层级
+        levels:
+          - job_family_name
+          - job_title

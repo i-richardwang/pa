@@ -27,6 +27,20 @@ docker exec "$name" node --input-type=module -e '
     if (r?.ok && (await r.json()).ok) break;
     if (Date.now()>deadline) throw new Error("Readiness deadline exceeded");
     await setTimeout(150);
+  }
+  const login = await fetch("http://127.0.0.1:8788/login");
+  const html = await login.text();
+  const styles = [...html.matchAll(/<link\b[^>]*>/gi)]
+    .map(([tag]) => tag)
+    .filter(tag => /\brel="stylesheet"/i.test(tag))
+    .map(tag => tag.match(/\bhref="([^"]+)"/i)?.[1]);
+  if (!login.ok || !styles.length) throw new Error("Login page is missing its stylesheets");
+  for (const href of styles) {
+    if (!href) throw new Error("Stylesheet link has no href");
+    const style = await fetch(new URL(href, login.url), { redirect: "manual" });
+    if (style.status !== 200 || !style.headers.get("content-type")?.startsWith("text/css")) {
+      throw new Error(`Stylesheet ${href} returned ${style.status} ${style.headers.get("content-type")}`);
+    }
   }'
 docker stop --timeout 15 "$name"
 test "$(docker inspect --format '{{.State.ExitCode}}' "$name")" = 0

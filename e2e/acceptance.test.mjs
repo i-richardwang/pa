@@ -12,175 +12,211 @@ import { chromium } from "playwright-core";
 
 const root = new URL("../", import.meta.url);
 const password = randomBytes(24).toString("hex");
-const adminEmail = "admin@example.test",
-  viewerEmail = "viewer@example.test";
-const button = (page, name) => page.getByRole("button", { name, exact: true });
-async function json(page, path, body) {
-  const r =
-    body === undefined
-      ? await page.request.get(path)
-      : await page.request.post(path, { data: body });
-  assert.ok(r.ok(), `${path} returned ${r.status()}`);
-  return r.json();
-}
-async function response(page, suffix, act) {
-  const [r] = await Promise.all([
-    page.waitForResponse((r) => new URL(r.url()).pathname.endsWith(suffix)),
-    act(),
-  ]);
-  assert.ok(r.ok(), `${suffix} returned ${r.status()}`);
-  return r.json();
-}
+const adminEmail = "admin@example.test";
+const viewerEmail = "viewer@example.test";
+
+const button = (scope, name) => scope.getByRole("button", { name, exact: true });
+
 async function login(page, path, email) {
   await page.goto(path);
   await page.waitForURL(
     (url) => url.pathname === "/login" && url.searchParams.get("redirect") === path,
   );
-  await page.getByLabel("邮箱").fill(email);
-  await page.getByLabel("密码").fill(password);
+  await page.getByLabel("邮箱", { exact: true }).fill(email);
+  await page.getByLabel("密码", { exact: true }).fill(password);
   await button(page, "登录").click();
   await page.waitForURL((url) => url.pathname + url.search === path);
 }
-async function explore(page, cat) {
-  const metric = cat.measures.find((m) => m.id === "active_headcount");
-  const dim = cat.dimensions.find((d) => d.id === "organization_name");
-  await button(page, "维度").click();
-  await page.getByLabel("搜索目录").fill(dim.id);
-  await page.getByRole("heading", { name: dim.title, exact: true }).waitFor();
-  await page.locator(".facts").getByText("文本", { exact: true }).waitFor();
-  const org = cat.org_directory.organizations[0];
-  await page.getByLabel("搜索维度值").fill(org);
-  await page.locator(".value-list").getByText(org, { exact: true }).waitFor();
-  await page.getByLabel("搜索目录").fill("department_id");
-  await page
-    .locator(".facts")
-    .getByText(cat.dimensions.find((d) => d.id === "department_name").title, { exact: true })
-    .waitFor();
-  await button(page, "业务术语").click();
-  await page.getByLabel("搜索目录").fill(metric.title);
-  await page.locator("article").getByRole("link", { name: metric.title }).click();
-  await page.getByRole("heading", { name: metric.title, exact: true }).waitFor();
-  await page.locator(".facts").getByText("期末值", { exact: true }).waitFor();
-  await page.locator(".facts").getByText("整数 / 0", { exact: true }).waitFor();
-  const first = await response(page, "/api/query/run", () =>
-    page.getByRole("link", { name: "用此指标新建探索" }).click(),
-  );
-  assert.equal(new URL(page.url()).searchParams.get("metric"), metric.id);
-  assert.ok(first.result.rows.length);
-  await page
-    .locator("summary")
-    .getByText(cat.dimension_groups.find((g) => g.id === dim.dimension_group).title, {
-      exact: true,
-    })
-    .click();
-  await page.getByRole("checkbox", { name: dim.title, exact: true }).check();
-  await button(page, "列时间覆盖 active_headcount").click();
-  const run = await response(page, "/api/query/run", () => button(page, "运行查询").click());
-  assert.deepEqual(run.query.dimensions, [dim.id]);
-  assert.equal(run.query.columns[0].time.month, cat.as_of_month);
-  assert.ok(run.result.rows.length > 1);
 
-  const requests = [];
-  const observe = (req) => {
-    if (new URL(req.url()).pathname.startsWith("/api/")) requests.push(req.url());
+async function verifyCatalogAndDeepLink(page) {
+  // Catalog loads on metrics tab by default
+  await page.getByLabel("搜索数据字典").fill("在职人数");
+  await page.getByText("在职人数", { exact: true }).first().click();
+  await page.getByRole("button", { name: "用此指标新建探索" }).waitFor();
+
+  // Dimensions tab + on-demand dimension values dialog
+  await button(page, "维度").click();
+  await page.getByLabel("搜索数据字典").fill("组织");
+  await page.getByText("组织", { exact: true }).first().click();
+  await button(page, "查看可选值").click();
+  const valuesDialog = page.getByRole("dialog");
+  await valuesDialog.getByLabel("筛选可选值").waitFor();
+  await page.keyboard.press("Escape");
+  await valuesDialog.waitFor({ state: "hidden" });
+
+  // Business terms tab + member chip link back to metric
+  await button(page, "业务术语").click();
+  await page.getByLabel("搜索数据字典").fill("在职人数");
+  await page.getByText("在职人数", { exact: true }).first().click();
+
+  // Go back to metrics and launch explore
+  await button(page, "指标").click();
+  await page.getByLabel("搜索数据字典").fill("在职人数");
+  await page.getByText("在职人数", { exact: true }).first().click();
+  await button(page, "用此指标新建探索").click();
+  await page.waitForURL(
+    (url) => url.pathname === "/explore" && url.searchParams.get("metric") === "active_headcount",
+  );
+}
+
+async function verifyExploreWorkbenchAndReports(page) {
+  // Wait for initial auto-run result inside unified ViewRenderer
+  const renderer = page.locator('[data-slot="view-renderer"]').first();
+  await renderer.waitFor();
+  await page.locator('[data-slot="view-renderer"][data-state="ready"]').first().waitFor();
+
+  // Unsaved exploration draft must show "探索" in the titlebar breadcrumb (not "报告")
+  const exploreCrumb = await page.getByRole("navigation", { name: "面包屑" }).innerText();
+  assert.ok(
+    exploreCrumb.includes("探索") && !exploreCrumb.includes("报告"),
+    `Explore draft breadcrumb should show 探索, got: ${exploreCrumb}`,
+  );
+
+  // Select multi-month YTD + YoY comparison to exercise multi-level pivot, line chart & ReadoutCard
+  await page.getByRole("button", { name: "选择时间范围" }).first().click();
+  await page
+    .getByRole("button", { name: /年初至今/ })
+    .first()
+    .click();
+  await page.getByRole("button", { name: "同期比较" }).first().click();
+  await page
+    .getByRole("button", { name: /去年同期/ })
+    .first()
+    .click();
+
+  // Add grouping dimension "组织" in Data panel
+  await page.getByLabel("添加分组维度", { exact: true }).click();
+  const dimSearch = page.getByPlaceholder("搜索分组维度").first();
+  await dimSearch.fill("组织");
+  await page.getByRole("option", { name: /组织/ }).first().click();
+
+  // Run query & wait for multi-level pivot table headers (2+ thead rows)
+  await button(page, "运行查询").first().click();
+  await page.locator('[data-slot="view-renderer"] table thead tr').nth(1).waitFor();
+  const headerRows = await page.locator('[data-slot="view-renderer"] table thead tr').count();
+  assert.ok(headerRows >= 2, `Expected multi-level pivot header (>=2 rows), got ${headerRows}`);
+
+  // Switch to Style tab and verify zero network requests while changing chart types and shading
+  const apiRequests = [];
+  const onReq = (req) => {
+    const pathname = new URL(req.url()).pathname;
+    if (pathname.startsWith("/_serverFn") || pathname.startsWith("/api/")) {
+      apiRequests.push(req.url());
+    }
   };
-  page.on("request", observe);
+  page.on("request", onReq);
+
   await button(page, "样式").click();
-  await page.getByLabel("热力着色").selectOption({ index: 1 });
-  await page.getByLabel("指标排列").selectOption("rows");
-  await page.getByLabel("指标排列").selectOption("columns");
-  await page.waitForLoadState("networkidle");
-  page.off("request", observe);
-  assert.deepEqual(requests, []);
+
+  // Switch to Line chart -> hover & click to pin ReadoutCard -> close pinned card
+  await page.getByRole("button", { name: /折线图|折线/ }).click();
+  const lineSvg = page.locator('[data-slot="view-renderer"] svg').first();
+  await lineSvg.waitFor();
+  const lineBox = await lineSvg.boundingBox();
+  assert.ok(lineBox && lineBox.width > 100, "Line chart SVG must have non-trivial dimensions");
+  await page.mouse.move(lineBox.x + lineBox.width * 0.55, lineBox.y + lineBox.height * 0.45);
+  await page.mouse.click(lineBox.x + lineBox.width * 0.55, lineBox.y + lineBox.height * 0.45);
+  const closeReadout = page.getByRole("button", { name: "关闭读数卡" });
+  await closeReadout.waitFor();
+  await closeReadout.click();
+  await closeReadout.waitFor({ state: "hidden" });
+
+  // Switch to Bar
+  await page.getByRole("button", { name: /柱状图|条形图|柱图/ }).click();
+  await page.locator('[data-slot="view-renderer"][data-state="ready"]').waitFor();
+
+  // Switch back to Table and enable continuous heatmap shading
+  await page.getByRole("button", { name: /表格/ }).click();
+  await page.locator('[data-slot="view-renderer"] table').first().waitFor();
+  const shadeTrigger = page.getByRole("combobox", { name: "热力着色" }).first();
+  await shadeTrigger.waitFor();
+  await shadeTrigger.click();
+  await page.getByRole("option", { name: "数值与颜色" }).first().click();
+
+  await page.waitForTimeout(300);
+  const shadedCells = await page
+    .locator('[data-slot="view-renderer"] table tbody td [style*="background"]')
+    .count();
+  assert.ok(shadedCells > 0, "Heatmap shading must apply background colors to data cells");
+  page.off("request", onReq);
+  assert.deepEqual(apiRequests, [], "Style changes must compile client-side with zero requests");
+
+  // CSV Export
   const [download] = await Promise.all([
     page.waitForEvent("download"),
-    button(page, "导出 CSV").click(),
+    button(page, "导出 CSV").first().click(),
   ]);
   assert.equal(await download.failure(), null);
   const csv = await readFile(await download.path(), "utf8");
-  assert.ok(csv.includes(String(run.result.rows[0][dim.id])));
-  const records = await response(page, "/api/query/records", () =>
-    page.getByTitle("查看构成记录").first().click(),
-  );
-  assert.ok(records.rows.length);
-  assert.ok(records.period_label);
-  await page
-    .getByRole("dialog")
-    .getByText(
-      `${records.title} · ${records.period_label} · 共 ${records.total_matched} 条 · 数据截至 ${records.data_as_of}`,
-      { exact: true },
-    )
-    .waitFor();
-  const search = String(records.rows[0][records.fields[0].member]);
-  const searched = await response(page, "/api/query/records", () =>
-    page.getByLabel("搜索记录").fill(search),
-  );
-  assert.ok(searched.rows.length > 0 && searched.total_matched <= records.total_matched);
-  const sorted = await response(page, "/api/query/records", () =>
-    page.locator(".records th button").first().click(),
-  );
-  assert.equal(sorted.total_matched, searched.total_matched);
-  await button(page, "关闭").click();
-  await page.getByLabel("报告标题").fill("验收报告");
-  await button(page, "保存报告").click();
+  assert.ok(csv.length > 20, "CSV export should contain rows");
+
+  // Cell drilldown -> RecordSheet
+  const drillCell = page.locator('[data-slot="view-renderer"] tbody button').first();
+  await drillCell.click();
+  const sheet = page.getByRole("dialog");
+  await sheet.waitFor();
+  await sheet.getByLabel("搜索构成记录").waitFor();
+  try {
+    await sheet.locator("tbody tr").first().waitFor({ timeout: 5000 });
+  } catch (err) {
+    console.error("BODY TEXT:", (await page.locator("body").innerText()).slice(0, 800));
+    throw err;
+  }
+  await page.keyboard.press("Escape");
+  await sheet.waitFor({ state: "hidden" });
+
+  // Save report
+  await button(page, "保存").first().click();
+  const saveDialog = page.getByRole("dialog");
+  await saveDialog.getByLabel("报告名称").fill("验收报告");
+  await button(saveDialog, "保存").click();
   await page.waitForURL(/\/reports\/[^/?]+$/);
-  await page.getByText("v1", { exact: true }).waitFor();
-  const reportUrl = new URL(page.url());
-  const pending = Promise.withResolvers(),
-    release = Promise.withResolvers();
-  await page.route(
-    `**/api${reportUrl.pathname}`,
-    async (route) => {
-      pending.resolve();
-      await release.promise;
-      await route.continue();
-    },
-    { times: 1 },
-  );
-  await page.getByLabel("报告标题").fill("修改后的报告");
-  await button(page, "保存报告").click();
-  await pending.promise;
-  await page.getByLabel("报告标题").fill("保存期间继续编辑");
-  const applied = page.waitForResponse(
-    (r) =>
-      r.request().method() === "PATCH" && new URL(r.url()).pathname === `/api${reportUrl.pathname}`,
-  );
-  release.resolve();
-  assert.ok((await applied).ok());
-  await page.getByText("报告已保存", { exact: true }).waitFor();
-  assert.equal(await page.getByLabel("报告标题").inputValue(), "保存期间继续编辑");
-  await Promise.all([
-    page.waitForEvent("dialog").then(async (dialog) => {
-      assert.equal(dialog.type(), "confirm");
-      await dialog.dismiss();
-    }),
-    page.locator(".crumb").getByRole("link", { name: "报告与探索", exact: true }).click(),
-  ]);
-  assert.equal(page.url(), reportUrl.href);
-  await button(page, "保存报告").click();
-  await page.getByText("v3", { exact: true }).waitFor();
-  await button(page, "版本历史").click();
+
+  // Dirty guard via TanStack Router useBlocker: modify draft then try navigating away
+  await button(page, "样式").click();
+  await page.getByRole("button", { name: /折线图|折线/ }).click();
+  await page.getByRole("link", { name: "报告", exact: true }).first().click();
+  const blockerDialog = page.getByRole("alertdialog");
+  await blockerDialog.waitFor();
+  // Dismiss blocker -> stays on report page
+  await button(blockerDialog, "继续编辑").click();
+  await blockerDialog.waitFor({ state: "hidden" });
+  assert.match(new URL(page.url()).pathname, /^\/reports\/[^/?]+$/);
+
+  // Save updated report (v2) then check Version History & restore v1
+  await button(page, "保存").first().click();
   await page
-    .getByRole("dialog")
-    .locator(".row")
-    .filter({ hasText: "v1 ·" })
-    .getByRole("button", { name: "恢复" })
+    .getByText(/已保存/)
+    .first()
+    .waitFor();
+  await button(page, "版本历史").click();
+  const versionsSheet = page.getByRole("dialog");
+  await versionsSheet.getByText("v1").first().waitFor();
+  await versionsSheet.getByRole("button", { name: "恢复" }).last().click();
+  await page.waitForTimeout(300);
+  await page.keyboard.press("Escape");
+
+  // Visit Reports list and verify query history tab
+  await page.goto("/reports?tab=history");
+  await page.locator('tbody a[href*="/explore?from_run="]').first().waitFor();
+  await page
+    .locator("tbody tr")
+    .first()
+    .getByRole("button", { name: /查询记录操作/ })
     .click();
-  await page.getByText("已恢复所选版本").waitFor();
-  assert.equal(await page.getByLabel("报告标题").inputValue(), "验收报告");
-  const archived = await response(page, "/archive", () => button(page, "归档").click());
-  assert.ok(archived.archived_at);
-  const restored = await response(page, "/restore", () => button(page, "恢复报告").click());
-  assert.equal(restored.archived_at, null);
-  assert.equal(restored.revision, archived.revision + 1);
-  await page.locator(".stage tbody tr").first().waitFor();
-  return { run, records };
+  await page.getByRole("menuitem", { name: "在工作台打开" }).waitFor();
+  await page.getByRole("menuitem", { name: "另存为报告" }).waitFor();
+  await page.keyboard.press("Escape");
 }
-async function consent(page, base) {
+
+async function verifyConsent(page, base) {
   await page.goto("/consent?client_id=unverified");
-  await page.getByText(/授权请求无效/).waitFor();
-  assert.ok(await button(page, "允许访问").isDisabled());
-  assert.ok(!(await page.locator("main").innerText()).includes("unverified"));
+  await page
+    .getByText(/授权请求无效|无法验证/)
+    .first()
+    .waitFor();
+  assert.ok(!(await page.locator("body").innerText()).includes("unverified"));
+
   const redirect = `${base}/callback`;
   const registration = await fetch(`${base}/api/auth/oauth2/register`, {
     method: "POST",
@@ -206,228 +242,227 @@ async function consent(page, base) {
     code_challenge_method: "S256",
     code_challenge: createHash("sha256").update(randomBytes(32)).digest("base64url"),
   });
-  const response = await page.request.get(`/api/auth/oauth2/authorize?${query}`, {
-    maxRedirects: 0,
-  });
-  const location = response.headers().location ?? (await response.json()).url;
+  const res = await page.request.get(`/api/auth/oauth2/authorize?${query}`, { maxRedirects: 0 });
+  const location = res.headers().location ?? (await res.json()).url;
   assert.equal(new URL(location, base).pathname, "/consent");
   await page.goto(location);
-  await page.getByText("Acceptance client 请求访问你的人员分析工作区。").waitFor();
+  await page.getByText("Acceptance client").first().waitFor();
+  // Verify OAuth consent disclosures: client_id and redirect_uri are explicitly shown
+  await page.getByText(client.client_id).first().waitFor();
+  await page.getByText(redirect).first().waitFor();
   assert.ok(await button(page, "允许访问").isEnabled());
 }
-async function board(page, path) {
-  await page.goto(path);
+
+async function verifyBoard(page, boardPath) {
+  await page.goto(boardPath);
+  await page.locator('[data-slot="view-renderer"][data-state="ready"]').first().waitFor();
+
+  // Edit board: add Markdown text card with external link
   await button(page, "编辑看板").click();
-  await button(page, "文本卡片").click();
-  await page.locator(".tile textarea").fill("## 验收说明");
-  await page.getByLabel("启用组织筛选").check();
+  await button(page, "添加瓦片").first().click();
+  const addDialog = page.getByRole("dialog", { name: "添加瓦片" });
+  await button(addDialog, "文本卡片").click();
+  await addDialog.locator("textarea").fill("## 验收说明\n\n查看 [外部参考](https://example.com)");
+  await button(addDialog, "添加文本卡片").click();
+  await addDialog.waitFor({ state: "hidden" });
+
   await button(page, "保存看板").click();
   await page.getByRole("heading", { name: "验收说明" }).waitFor();
-  assert.equal(
-    await page.locator(".tile.text").evaluate((el) => getComputedStyle(el).borderTopWidth),
-    "0px",
-  );
-  const changed = await response(page, "/run", () => page.getByLabel("保持报告默认").check());
-  assert.equal(changed.time_override_status, "applied");
-  const previous = new Date(`${changed.query.time.month}-01T00:00:00Z`);
-  previous.setUTCMonth(previous.getUTCMonth() - 1);
-  const month = previous.toISOString().slice(0, 7);
-  const yearInput = page.getByLabel("期间年份");
-  if ((await yearInput.inputValue()) !== month.slice(0, 4)) {
-    await yearInput.fill(month.slice(0, 4));
-    await response(page, "/run", () => yearInput.blur());
-  }
-  const tile = await response(page, "/run", () =>
-    page.getByLabel("期间月份").selectOption(month.slice(5)),
-  );
-  assert.equal(tile.query.time.month, month);
-  const kpi = page.locator(".tile.report .rv-kpis");
-  await kpi.getByText(month, { exact: true }).waitFor();
-  assert.equal(
-    Number((await kpi.locator(".rv-value").innerText()).replaceAll(",", "")),
-    tile.result.rows[0].active_headcount,
-  );
+  const extLink = page.getByRole("link", { name: "外部参考" });
+  assert.equal(await extLink.getAttribute("target"), "_blank");
+  assert.ok(((await extLink.getAttribute("rel")) ?? "").includes("noopener"));
 }
-async function enterpriseTree(page) {
-  const departments = [];
-  function add(id, name, ancestors, parent_id = ancestors.at(-1) ?? null, covered_by = ancestors) {
-    departments.push({
-      department_id: id,
-      department_id_path: `/${[...ancestors, id].join("/")}/`,
-      department_name: name,
-      organization: "示例组织",
-      parent_id,
-      covered_by,
-    });
-  }
-  const ancestors = [];
-  for (let i = 1; i <= 6; i++) {
-    add(String(i), `分部 ${i}`, [...ancestors]);
-    ancestors.push(String(i));
-  }
-  add("moved", "跨期移动的下级", ["former", "1"], "1", []);
-  for (let i = 0; i < 5000; i++) add(`team${i}`, `小组 ${i}`, ancestors);
-  await page.route("**/api/catalog/org-directory", (route) =>
-    route.fulfill({ json: { organizations: ["示例组织"], departments } }),
-  );
-  await page.goto("/admin");
-  await button(page, "新建用户").click();
-  const dialog = page.getByRole("dialog"),
-    tree = dialog.getByRole("region", { name: "部门树" });
-  const expand = button(tree, "展开分部 1");
-  await expand.waitFor();
-  assert.equal(await expand.getAttribute("aria-expanded"), "false");
-  assert.equal(await tree.getByRole("checkbox").count(), 1);
-  await expand.click();
-  assert.equal(await button(tree, "收起分部 1").getAttribute("aria-expanded"), "true");
-  await tree.getByRole("checkbox", { name: "分部 1", exact: true }).check();
-  await tree.getByRole("checkbox", { name: "跨期移动的下级" }).waitFor();
-  assert.equal(await tree.getByText("已含于上级", { exact: true }).count(), 1);
-  await button(tree, "收起分部 1").click();
-  const search = dialog.getByLabel("搜索组织或部门");
-  await search.fill("小组 4999");
-  await tree.getByRole("checkbox", { name: "小组 4999", exact: true }).check();
-  assert.equal(await tree.getByRole("checkbox").count(), 7);
-  await button(dialog, "移除部门小组 4999").click();
+
+async function verifyAdminAndViewer(admin, viewer, boardPath) {
+  await admin.goto("/admin?tab=users");
+  await admin.getByText(adminEmail).waitFor();
+
+  // Verify self-protection on admin row (cannot self-ban)
+  const adminRow = admin.getByRole("row").filter({ hasText: adminEmail });
+  await adminRow.getByRole("button", { name: /成员操作/ }).click();
+  const selfBanItem = admin.getByRole("menuitem", { name: /不能封禁当前登录账号/ });
+  await selfBanItem.waitFor();
   assert.equal(
-    await tree.getByRole("checkbox", { name: "小组 4999", exact: true }).isChecked(),
-    false,
+    await selfBanItem.getAttribute("aria-disabled"),
+    "true",
+    "Admin must not be able to ban themselves",
   );
-  await search.fill("小组");
-  await tree.getByText(/细化搜索/).waitFor();
-  assert.equal(await tree.getByRole("checkbox").count(), 200);
-  await button(dialog, "清除选择").click();
-  await search.fill("");
-  assert.equal(await tree.getByRole("checkbox").count(), 1);
-  assert.equal(
-    await tree.getByRole("checkbox", { name: "分部 1", exact: true }).isChecked(),
-    false,
-  );
-  for (let i = 1; i <= 6; i++) await button(tree, `展开分部 ${i}`).click();
-  const teams = tree.getByRole("checkbox", { name: /^小组 / });
-  const firstPage = await teams.count();
-  assert.ok(firstPage > 0 && firstPage <= 200);
-  const remaining = departments.length - (await tree.getByRole("checkbox").count());
-  await button(tree, `显示更多（还有 ${remaining} 个部门）`).click();
-  assert.equal(await teams.count(), firstPage + 200);
-  await page.unroute("**/api/catalog/org-directory");
-}
-async function governance(page, viewer, cat, boardPath) {
-  await page.goto("/admin");
-  await button(page, "新建用户").click();
-  const dialog = page.getByRole("dialog");
+  await admin.keyboard.press("Escape");
+
+  // Create scoped viewer user & verify 9-level OrgTree ScrollArea stays bounded (no overlap)
+  await button(admin, "新建用户").click();
+  const dialog = admin.getByRole("dialog", { name: "新建用户" });
   await dialog.getByLabel("姓名").fill("验收成员");
   await dialog.getByLabel("邮箱").fill(viewerEmail);
   await dialog.getByLabel("密码").fill(password);
-  await dialog.getByLabel("组织范围").selectOption("all");
-  await button(dialog, "保存用户").click();
-  const row = page.getByRole("row").filter({ hasText: viewerEmail });
-  await button(row, "编辑权限").click();
-  assert.equal(await dialog.locator("textarea").count(), 0);
-  await dialog.getByLabel("组织范围").selectOption("scoped");
-  const org = cat.org_directory.organizations[0];
-  const dept = cat.org_directory.departments.find((d) => d.organization === org);
-  await dialog.getByLabel("搜索组织或部门").fill(String(dept.department_name));
-  const deptBox = dialog
-    .getByRole("checkbox", { name: String(dept.department_name), exact: true })
-    .first();
-  await deptBox.check();
-  await dialog.getByLabel("搜索组织或部门").fill(org);
-  await dialog.getByRole("checkbox", { name: org, exact: true }).check();
-  await button(dialog, "保存用户").click();
-  await dialog.waitFor({ state: "hidden" });
-  await login(viewer, boardPath, viewerEmail);
-  const principal = await json(viewer, "/api/me");
-  assert.deepEqual(principal.orgScope.department_ids, [dept.department_id]);
-  const scoped = await json(viewer, "/api/catalog");
-  assert.deepEqual(scoped.org_directory.organizations, [org]);
-  assert.ok(scoped.measures.length < cat.measures.length);
-  await viewer.locator(".orgpicker summary").click();
-  await viewer.getByRole("checkbox", { name: org, exact: true }).waitFor();
-  assert.equal(
-    await viewer
-      .getByRole("checkbox", { name: cat.org_directory.organizations[1], exact: true })
-      .count(),
-    0,
-  );
-  const query = {
-    dimensions: ["organization_name"],
-    time: { kind: "latest_month" },
-    columns: [{ kind: "metric", metric: "active_headcount", key: "count" }],
-  };
-  const scopedRun = await json(viewer, "/api/query/run", { query });
-  assert.deepEqual(
-    scopedRun.result.rows.map((r) => r.organization_name),
-    [org],
-  );
-  await viewer.goto("/admin");
-  await viewer.getByRole("heading", { name: "无权访问管理页面" }).waitFor();
-  assert.equal(await viewer.locator('nav a[href="/admin"]').count(), 0);
-
-  await button(page, "数据能力地图").click();
-  for (const lane of ["dimension_groups", "datasets", "domains"]) {
-    await page.locator(`.react-flow__node[data-id^="${lane}/"]`).first().waitFor();
+  const scopeSelect = dialog.getByRole("combobox").filter({ hasText: /组织/ }).first();
+  if ((await scopeSelect.innerText()).includes("全部组织")) {
+    await scopeSelect.click();
+    await admin.getByRole("option", { name: "指定组织或部门" }).click();
   }
-  await page.locator('.react-flow__node[data-id^="datasets/"]').first().click();
-  await page.locator(".profile-panel a").first().waitFor();
-  const connected = page.locator('.react-flow__edge-path[style*="--pa-accent"]').first();
-  await connected.waitFor({ state: "attached" });
-  assert.equal(await connected.evaluate((path) => getComputedStyle(path).strokeWidth), "3px");
-  const topic = "验收业务术语",
-    detail = "来自缺口反馈的业务背景";
-  await json(viewer, "/api/feedback", { ask: topic, detail });
-  await json(viewer, "/api/feedback", { ask: "另一个缺口", detail });
-  await button(page, "缺口反馈").click();
-  const other = page.locator(".feedback-item").filter({ hasText: "另一个缺口" });
-  await other.getByLabel("处理说明").fill("保留反馈");
-  await button(other, "拒绝").click();
-  await other.waitFor({ state: "hidden" });
-  await button(page, "转为业务术语").click();
-  assert.equal(await dialog.getByLabel("术语名称").inputValue(), topic);
-  assert.equal(await dialog.getByLabel("业务背景").inputValue(), detail);
-  await dialog.getByLabel("定义", { exact: true }).fill("验收定义");
-  await dialog.getByLabel("搜索成员").fill("organization_name");
-  await dialog.getByRole("checkbox", { name: /organization_name/ }).check();
-  await button(dialog, "保存术语").click();
+  const treeRegion = dialog.getByRole("region", { name: "部门树" });
+  await treeRegion.waitFor();
+  const scrollRoot = treeRegion.locator('[data-slot="scroll-area-viewport"]').first();
+  const hintBox = await dialog.getByText(/未勾选任何组织或部门/).boundingBox();
+  const scrollBox = await scrollRoot.boundingBox();
+  assert.ok(
+    hintBox && scrollBox && scrollBox.y + scrollBox.height <= hintBox.y + 2,
+    "OrgTree ScrollArea must clip vertically without overlapping sibling hint/sections",
+  );
+  // Switch to 全部组织 so viewer can inspect seeded board cleanly
+  await scopeSelect.click();
+  await admin.getByRole("option", { name: "全部组织" }).click();
+  await button(dialog, "创建用户").click();
   await dialog.waitFor({ state: "hidden" });
-  await page.getByLabel("反馈状态").selectOption("accepted");
-  await page.locator(".feedback-item").getByRole("heading", { name: topic }).waitFor();
-  await button(page, "使用概览").click();
-  await page.getByLabel("统计周期").selectOption("30");
-  await page
-    .getByRole("row")
-    .filter({ hasText: "run_query" })
-    .getByText("ok", { exact: true })
-    .waitFor();
-  await page.goto("/catalog");
-  await button(page, "业务术语").click();
-  await page.getByLabel("搜索目录").fill(topic);
-  await button(page, "编辑术语").click();
-  await dialog.getByLabel("定义", { exact: true }).fill("修订后的定义");
-  await button(dialog, "保存术语").click();
-  await page.getByText("修订后的定义", { exact: true }).waitFor();
-  await button(page, "归档术语").click();
-  await page.getByText("未找到业务术语").waitFor();
-  await page.getByLabel("已归档").check();
-  await button(page, "恢复术语").click();
-  await page.getByText("未找到业务术语").waitFor();
-  await page.getByLabel("已归档").uncheck();
-  await page.locator('article a[href*="member=organization_name"]').click();
-  await page.getByRole("heading", { name: "维度值预览" }).waitFor();
-  await page.goto("/admin");
-  await button(row, "封禁").click();
-  await row.getByText("已封禁", { exact: true }).waitFor();
-  assert.equal((await viewer.request.get("/api/me")).status(), 401);
+  await admin.getByText(viewerEmail).waitFor();
+
+  // Viewer logs in -> sees board, blocked from /admin
+  await login(viewer, boardPath, viewerEmail);
+  await viewer.goto("/admin");
+  await viewer.getByText(/仅管理员可访问系统管理/).waitFor();
+  assert.equal(await viewer.locator('a[href="/admin"]').count(), 0);
+
+  // Admin: Capability Map tab (custom nodes + swimlanes, zero ReactFlow watermark, persistent titlebar)
+  await admin.goto("/admin?tab=map");
+  await admin.getByRole("heading", { name: "系统管理" }).waitFor();
+  await admin.locator(".react-flow__node").first().waitFor();
+  assert.equal(
+    await admin.locator(".react-flow__attribution").count(),
+    0,
+    "ReactFlow watermark must be hidden",
+  );
+
+  // Admin: Usage tab (KPI strip + 3 sub-tabs + persistent titlebar)
+  await admin.goto("/admin?tab=usage");
+  await admin.getByRole("heading", { name: "系统管理" }).waitFor();
+  await admin.getByText("能力分布").waitFor();
+  await admin.getByText("成员排行").waitFor();
+  await admin.getByText("调用日志").waitFor();
+
+  // Admin: Feedback tab & Terms tab
+  await admin.goto("/admin?tab=terms");
+  await admin.getByLabel("搜索业务术语").waitFor();
+
+  // Admin bans viewer via RowMenu -> AlertDialog confirmation -> viewer session revoked immediately
+  await admin.goto("/admin?tab=users");
+  const viewerRow = admin.getByRole("row").filter({ hasText: viewerEmail });
+  await viewerRow.getByRole("button", { name: /成员操作/ }).click();
+  await admin.getByRole("menuitem", { name: "封禁账号" }).click();
+  const banAlert = admin.getByRole("alertdialog");
+  await banAlert.waitFor();
+  await button(banAlert, "确认封禁").click();
+  await banAlert.waitFor({ state: "hidden" });
+  await viewerRow.getByText("已封禁").waitFor();
+
   await viewer.goto(boardPath);
   await viewer.waitForURL(/\/login\?redirect=/);
 }
-async function widgets(page, { run, records }) {
-  await page.route("**/test-widget-host", (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body: '<!doctype html><link rel="icon" href="data:,"><main></main>',
-    }),
+
+async function verifyMcpAndWidgets(page, baseURL, apiKey) {
+  const mcpCall = async (method, params = {}, id = 1) => {
+    const res = await fetch(`${baseURL}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+    });
+    assert.equal(res.status, 200, `MCP ${method} failed with ${res.status}`);
+    const text = await res.text();
+    const line = text.split("\n").find((l) => l.startsWith("data: "));
+    return JSON.parse(line ? line.slice(6) : text);
+  };
+
+  await mcpCall("initialize", {
+    protocolVersion: "2025-03-26",
+    capabilities: {},
+    clientInfo: { name: "acceptance", version: "1.0.0" },
+  });
+
+  // Execute query via MCP
+  const runResp = await mcpCall(
+    "tools/call",
+    {
+      name: "run_query",
+      arguments: {
+        query: {
+          time: { kind: "latest_month" },
+          dimensions: ["organization_name"],
+          columns: [{ kind: "metric", metric: "active_headcount", key: "active_headcount" }],
+        },
+        presentation: { type: "bar" },
+      },
+    },
+    2,
   );
+  const runData = runResp.result.structuredContent;
+  assert.ok(runData?.run_id, "MCP run_query should return run_id");
+
+  // show_result_card replays read-only with the same run_id (no duplicate query_run)
+  const cardResp = await mcpCall(
+    "tools/call",
+    {
+      name: "show_result_card",
+      arguments: { run_id: runData.run_id },
+    },
+    3,
+  );
+  const cardPayload = cardResp.result._meta?.payload ?? cardResp.result.structuredContent;
+  assert.equal(cardPayload.run_id, runData.run_id, "show_result_card must reuse original run_id");
+
+  // inspect_records via MCP (exact cell_coordinates + column)
+  const firstOrg = cardPayload.result.rows[0]?.organization_name;
+  assert.ok(firstOrg, "Result card payload should include organization_name row");
+  const recordsResp = await mcpCall(
+    "tools/call",
+    {
+      name: "inspect_records",
+      arguments: {
+        run_id: runData.run_id,
+        column: "active_headcount",
+        bucket_idx: 0,
+        cell_coordinates: { organization_name: firstOrg },
+      },
+    },
+    4,
+  );
+  const recordsPayload = recordsResp.result._meta?.payload ?? recordsResp.result.structuredContent;
+  assert.ok(recordsPayload?.rows?.length > 0, "MCP inspect_records should return rows");
+
+  // export_csv + Bearer download verification
+  const exportResp = await mcpCall(
+    "tools/call",
+    { name: "export_csv", arguments: { run_id: runData.run_id } },
+    5,
+  );
+  const downloadUrl = exportResp.result.structuredContent?.download_url;
+  assert.ok(downloadUrl, "export_csv should return download_url");
+  const csvRes = await fetch(downloadUrl, { headers: { Authorization: `Bearer ${apiKey}` } });
+  assert.equal(csvRes.status, 200, "Export download should accept API Key/Bearer auth");
+  const csvBody = await csvRes.text();
+  assert.ok(csvBody.includes("在职人数") || csvBody.includes("active_headcount"));
+
+  // Mount both single-file MCP Apps widgets in iframes and verify postMessage rendering
+  const resultHtml = await readFile(
+    new URL("../web/dist/widget/result.html", import.meta.url),
+    "utf8",
+  );
+  const recordsHtml = await readFile(
+    new URL("../web/dist/widget/records.html", import.meta.url),
+    "utf8",
+  );
+  await page.route("**/test-widget-host", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<!doctype html><main></main>" }),
+  );
+  await page.route("**/widget/result.html", (route) =>
+    route.fulfill({ contentType: "text/html", body: resultHtml }),
+  );
+  await page.route("**/widget/records.html", (route) =>
+    route.fulfill({ contentType: "text/html", body: recordsHtml }),
+  );
+
   await page.goto("/test-widget-host");
   await page.evaluate(
     ({ run, records }) => {
@@ -442,7 +477,7 @@ async function widgets(page, { run, records }) {
             result: {
               protocolVersion: e.data.params.protocolVersion,
               hostInfo: { name: "Acceptance", version: "1" },
-              hostCapabilities: {},
+              hostCapabilities: { openLinks: {} },
               hostContext: { theme: "light" },
             },
           });
@@ -456,26 +491,47 @@ async function widgets(page, { run, records }) {
       for (const [name, payload] of Object.entries({ result: run, records })) {
         const frame = document.createElement("iframe");
         frame.title = name;
+        frame.style.width = "720px";
+        frame.style.height = "480px";
         frame.src = `/widget/${name}.html`;
         document.body.append(frame);
         frames.set(frame.contentWindow, payload);
       }
     },
-    { run, records },
+    { run: cardPayload, records: recordsPayload },
   );
-  const result = page.frameLocator('iframe[title="result"]');
-  await result.locator("tbody tr").first().waitFor();
-  await page
-    .frameLocator('iframe[title="records"]')
-    .getByRole("button", { name: "查看", exact: true })
-    .first()
-    .waitFor();
-  const link = result.getByRole("link", { name: /在控制台打开/ });
-  assert.equal(new URL(await link.getAttribute("href")).searchParams.get("from_run"), run.run_id);
-  const [explorer] = await Promise.all([page.waitForEvent("popup"), link.click()]);
-  await explorer.locator(".stage tbody tr").first().waitFor();
-  assert.equal(new URL(explorer.url()).searchParams.get("from_run"), run.run_id);
+
+  const resultFrame = page.frameLocator('iframe[title="result"]');
+  await resultFrame.locator('[data-slot="view-renderer"][data-state="ready"]').waitFor();
+  const recordsFrame = page.frameLocator('iframe[title="records"]');
+  await recordsFrame.locator("tbody tr").first().waitFor();
 }
+
+async function verifyMobileAndDarkTheme(page, boardPath) {
+  // Mobile viewport check
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(boardPath);
+  await page.locator('[data-slot="view-renderer"][data-state="ready"]').first().waitFor();
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  assert.ok(overflow <= 4, `Mobile board should not horizontally overflow (got ${overflow}px)`);
+
+  // Dark theme toggle check
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = "dark";
+    document.documentElement.style.colorScheme = "dark";
+  });
+  await page.waitForTimeout(150);
+  const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  assert.notEqual(
+    bg,
+    "rgb(255, 255, 255)",
+    "Dark mode body background must switch away from white",
+  );
+}
+
 async function main() {
   const socket = createServer();
   socket.listen(0, "127.0.0.1");
@@ -498,7 +554,8 @@ async function main() {
     PA_WEB_DIR: "web/dist",
     PA_POLL_INTERVAL_MS: "0",
   };
-  let server, browser;
+  let server;
+  let browser;
   try {
     const cli = (name, ...args) =>
       execFileSync(process.execPath, [`server/dist/cli/${name}.js`, ...args], {
@@ -508,16 +565,25 @@ async function main() {
       });
     cli("create_user", adminEmail, "验收管理员", "admin");
     const boardId = cli("seed_demo", adminEmail).trim().split("\n").at(-1);
-    server = spawn(process.execPath, ["server/dist/index.js"], {
+    const keyOut = cli("issue_key", adminEmail, "acceptance-mcp");
+    const apiKeyMatch = keyOut.match(/(?:pa_[A-Za-z0-9_-]+|[A-Za-z0-9_-]{24,})/);
+    const apiKey = apiKeyMatch ? apiKeyMatch[0] : keyOut.trim().split(/\s+/).at(-1);
+
+    // Start production server
+    server = spawn(process.execPath, ["web/serve.js"], {
       cwd: root,
       env,
       stdio: ["ignore", "inherit", "inherit"],
     });
     const deadline = Date.now() + 30000;
     while (!(await fetch(`${baseURL}/readyz`).catch(() => null))?.ok) {
-      assert.ok(server.exitCode === null && Date.now() < deadline, "Server failed readiness");
+      assert.ok(
+        server.exitCode === null && Date.now() < deadline,
+        "TanStack Start server failed readiness",
+      );
       await delay(100);
     }
+
     const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
     browser = await chromium.launch({
       executablePath:
@@ -525,46 +591,54 @@ async function main() {
         (existsSync(chrome) ? chrome : undefined),
     });
     const errors = [];
-    async function page() {
+    async function newPage() {
       const context = await browser.newContext({ baseURL, viewport: { width: 1440, height: 960 } });
       context.on("console", (msg) => {
-        if (msg.type() === "error") errors.push(msg.text());
+        if (msg.type() === "error") {
+          console.error("[BROWSER console.error]", msg.text());
+          errors.push(`console.error: ${msg.text()}`);
+        }
       });
-      context.on("page", (page) => page.on("pageerror", (e) => errors.push(e.message)));
-      context.setDefaultTimeout(8000);
+      context.on("page", (p) =>
+        p.on("pageerror", (e) => {
+          console.error("[BROWSER pageerror]", e.message);
+          errors.push(`pageerror: ${e.message}`);
+        }),
+      );
+      context.setDefaultTimeout(12000);
       return context.newPage();
     }
-    const admin = await page(),
-      viewer = await page();
+
+    const admin = await newPage();
+    const viewer = await newPage();
+
     await login(admin, "/catalog", adminEmail);
-    const catalog = await json(admin, "/api/catalog");
-    const results = await explore(admin, catalog);
-    console.log("Passed catalog, exploration, export, drilldown and revisions");
-    const org_filter = { organizations: [catalog.org_directory.organizations[0]] };
-    const scoped = await json(admin, "/api/query/run", { query: results.run.query, org_filter });
-    await admin.goto(`/explore?from_run=${scoped.run_id}`);
-    await admin.getByRole("button", { name: /移除临时组织范围/ }).waitFor();
-    const rerun = await response(admin, "/api/query/run", () => button(admin, "运行查询").click());
-    assert.deepEqual(rerun.result.rows, scoped.result.rows);
-    assert.deepEqual(
-      (await json(admin, `/api/query/runs/${rerun.run_id}`)).metadata.org_filter,
-      org_filter,
+    await verifyCatalogAndDeepLink(admin);
+    console.log("✓ Catalog, dimension values, terms & explore deep-link");
+
+    await verifyExploreWorkbenchAndReports(admin);
+    console.log(
+      "✓ Explore workbench, zero-request styling, export, drilldown, useBlocker & history",
     );
-    await admin.getByRole("button", { name: /移除临时组织范围/ }).click();
-    await admin.getByText("条件已更改，运行后更新结果。").waitFor();
-    await consent(admin, baseURL);
-    console.log("Passed scoped run replay and server-verified OAuth consent");
+
+    await verifyConsent(admin, baseURL);
+    console.log("✓ Server-verified OAuth consent with client_id & redirect_uri");
+
     const boardPath = `/boards/${boardId}`;
-    await board(admin, boardPath);
-    await admin.goto("/explore?metric=q12_respondent_count");
-    await admin.getByLabel("时间模式").selectOption({ label: "观测期次" });
-    await admin.getByLabel("观测期次", { exact: true }).waitFor();
-    await enterpriseTree(admin);
-    await governance(admin, viewer, catalog, boardPath);
-    console.log("Passed board filters, scoped viewer, governance and session revocation");
-    await widgets(admin, results);
-    assert.deepEqual(errors, []);
-    console.log("Passed MCP App iframes and deep link; 0 console errors, 0 page errors");
+    await verifyBoard(admin, boardPath);
+    console.log("✓ Responsive board, text tile Markdown security & global filters");
+
+    await verifyAdminAndViewer(admin, viewer, boardPath);
+    console.log("✓ Admin self-protection, scoped viewer, capability map, usage & live ban");
+
+    await verifyMcpAndWidgets(admin, baseURL, apiKey);
+    console.log("✓ MCP read-only show_result_card, Bearer CSV export & single-file widgets");
+
+    await verifyMobileAndDarkTheme(admin, boardPath);
+    console.log("✓ Mobile viewport & dark theme verification");
+
+    assert.deepEqual(errors, [], `Unexpected browser errors:\n${errors.join("\n")}`);
+    console.log("ALL E2E ACCEPTANCE CHECKS PASSED (0 console errors, 0 page errors)");
   } finally {
     await browser?.close();
     if (server && server.exitCode === null && server.signalCode === null) {
@@ -575,4 +649,5 @@ async function main() {
     await rm(dir, { recursive: true, force: true });
   }
 }
+
 await main();

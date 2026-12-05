@@ -1,5 +1,5 @@
+import { requireReference, type SemanticCatalog } from "@pa/semantic";
 import type { DuckDBConnection } from "@duckdb/node-api";
-import type { SemanticCatalog } from "@pa/semantic";
 import {
   scopeColumns,
   scopeIncludes,
@@ -23,7 +23,7 @@ type OrgDirectoryIndex = {
   organizations: OrganizationObservation[];
   departments: DepartmentObservation[];
 };
-export type OrgDirectoryDepartment = {
+type OrgDirectoryDepartment = {
   department_id: string;
   department_name: string;
   department_id_path: string;
@@ -44,7 +44,7 @@ export async function loadOrgDirectoryIndex(
   const tree = c.manifest.org_scope.department_tree;
   for (const [order, d] of [...c.datasets.values()].entries()) {
     const { organization, path } = scopeColumns(c, d);
-    const file = files.get(d.id)!;
+    const file = requireReference(files, d.id);
     const org = `CAST(${organization} AS VARCHAR)`;
     const dataset = `${bind(orgParams, d.id)}::VARCHAR`;
     orgSelects.push(

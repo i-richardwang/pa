@@ -1,41 +1,27 @@
+import {
+  requireReference,
+  departmentPathColumn,
+  referencedColumns,
+  publicationManifest,
+  type SemanticCatalog,
+} from "@pa/semantic";
 import { createReadStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import type { DuckDBConnection } from "@duckdb/node-api";
-import {
-  departmentPathColumn,
-  referencedColumns,
-  yearMonth,
-  type SemanticCatalog,
-} from "@pa/semantic";
 import { ident } from "./sql_expressions.ts";
-import { z } from "zod";
+import type { z } from "zod";
 import { resolveInside } from "./resolve_inside.ts";
 
-const metadata = z.object({
-  sha256: z
-    .string()
-    .regex(/^[\da-f]{64}$/i)
-    .optional(),
-  rows: z.int().nonnegative().optional(),
-});
-const manifest = z.object({
-  schema_version: z.literal(2),
-  semantic_package: z.string().min(1).optional(),
-  version: z.string().min(1),
-  content_fingerprint: z.string().min(1),
-  as_of_month: yearMonth.optional(),
-  files: z.record(z.string(), metadata),
-});
-export interface Publication {
+interface Publication {
   semanticPackage?: string;
   version: string;
   fingerprint: string;
   asOfMonth?: string;
-  files: Map<string, z.infer<typeof metadata>>;
+  files: Map<string, z.infer<typeof publicationManifest>["files"][string]>;
 }
 export async function readPublication(dir: string): Promise<Publication> {
-  const raw = manifest.parse(
+  const raw = publicationManifest.parse(
     JSON.parse(await readFile(await resolveInside(dir, "manifest.json"), "utf8")),
   );
   return {
@@ -87,6 +73,7 @@ export async function verifyPublication(
     }
   }
   const files = new Map<string, string>();
+  const datasetThrough = new Map<string, string | null>();
   const snapshotMonths = new Map<string, Set<string>>();
   for (const d of catalog.datasets.values()) {
     const file = paths.get(d.parquet);
@@ -99,7 +86,7 @@ export async function verifyPublication(
     const missing = [...referencedColumns(catalog, d)].filter((col) => !columns.has(col));
     if (missing.length) throw new Error(`${d.parquet}: missing columns ${missing.join(", ")}`);
     const check = (col: string, expected: string) => {
-      const actual = columns.get(col)!;
+      const actual = requireReference(columns, col);
       if (!compatible(actual, expected))
         throw new Error(`${d.parquet}.${col}: expected ${expected}, found ${actual}`);
     };
@@ -139,6 +126,16 @@ export async function verifyPublication(
       const agg = m.agg.op === "period_average" ? m.agg.value : m.agg;
       if (agg.op === "sum" || agg.op === "avg") check(agg.column, "number");
     }
+    const latest = await conn.runAndReadAll(
+      `SELECT strftime(max(${ident(d.time_columns.period_month)}), '%Y-%m') AS month FROM read_parquet(?)`,
+      [file],
+    );
+    // 无事件的月份也可以完成发布，文件声明的截止月优先于最后一条事实的月份。
+    datasetThrough.set(
+      d.id,
+      publication.files.get(d.parquet)?.available_through ??
+        (latest.getRowObjectsJson()[0].month as string | null),
+    );
     if (d.period_mode === "ytd_snapshot") {
       const period = ident(d.time_columns.period_month);
       const months = await conn.runAndReadAll(
@@ -150,18 +147,12 @@ export async function verifyPublication(
   }
   const availableThrough = new Map<string, string | null>();
   for (const source of catalog.manifest.time_sources) {
-    const d = catalog.datasets.get(source.anchor_dataset)!;
-    const [row] = (
-      await conn.runAndReadAll(
-        `SELECT strftime(max(${ident(d.time_columns.period_month)}), '%Y-%m') AS month FROM read_parquet(?)`,
-        [files.get(d.id)!],
-      )
-    ).getRowObjectsJson();
-    availableThrough.set(source.id, row.month as string | null);
+    const d = requireReference(catalog.datasets, source.anchor_dataset);
+    availableThrough.set(source.id, requireReference(datasetThrough, d.id));
   }
   const calendars = catalog.manifest.time_sources.filter((s) => s.kind === "calendar");
   const anchor = calendars.find((s) => s.primary) ?? calendars[0];
   const asOfMonth = publication.asOfMonth ?? (anchor && availableThrough.get(anchor.id));
   if (!asOfMonth) throw new Error("Missing publication as_of_month and calendar anchor");
-  return { publication, files, availableThrough, snapshotMonths, asOfMonth };
+  return { publication, files, availableThrough, datasetThrough, snapshotMonths, asOfMonth };
 }

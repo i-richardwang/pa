@@ -7,7 +7,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**/*.ts", "**/*.tsx", "**/*.mjs"]
+    "includes": ["**/*.ts", "**/*.tsx", "**/*.mjs", "!**/routeTree.gen.ts"]
   },
   "formatter": {
     "enabled": true,

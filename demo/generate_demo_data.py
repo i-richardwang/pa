@@ -317,6 +317,8 @@ GIVEN_NAMES = (
     "云舒",
 )
 LEVELS = ("初级", "中级", "高级", "专家", "管理")
+AGE_BANDS = ("25岁以下", "25-34岁", "35-44岁", "45-54岁", "55岁及以上")
+TENURE_BANDS = ("1年以内", "1-2年", "3-4年", "5年及以上")
 
 
 def load_q12_items() -> tuple[Q12Item, ...]:
@@ -495,14 +497,14 @@ def age_on(birth_date: date, on_date: date) -> int:
 
 def age_band(age: int) -> str:
     if age < 25:
-        return "25岁以下"
+        return AGE_BANDS[0]
     if age < 35:
-        return "25-34岁"
+        return AGE_BANDS[1]
     if age < 45:
-        return "35-44岁"
+        return AGE_BANDS[2]
     if age < 55:
-        return "45-54岁"
-    return "55岁及以上"
+        return AGE_BANDS[3]
+    return AGE_BANDS[4]
 
 
 def tenure_years(employee: Employee, on_date: date) -> float:
@@ -511,12 +513,12 @@ def tenure_years(employee: Employee, on_date: date) -> float:
 
 def tenure_band(years: float) -> str:
     if years < 1:
-        return "1年以内"
+        return TENURE_BANDS[0]
     if years < 3:
-        return "1-2年"
+        return TENURE_BANDS[1]
     if years < 5:
-        return "3-4年"
-    return "5年及以上"
+        return TENURE_BANDS[2]
+    return TENURE_BANDS[3]
 
 
 def choose_level(rng: random.Random, initial: bool) -> str:
@@ -1080,6 +1082,52 @@ def validate(staging: Path, history_start: date, anchor: date) -> dict[str, obje
         if not 0.58 <= current_response_rate <= 0.86 or current_survey[2] != current_survey[3]:
             raise RuntimeError(
                 f"最近一次 Q12 投放的月份应只有一期且回复率在 58% 至 86% 之间，实际为：{current_survey}"
+            )
+        hierarchy_errors = sum(
+            connection.execute(
+                """
+                SELECT count(*) FROM (
+                  SELECT department_name FROM read_parquet(?)
+                  GROUP BY department_name
+                  HAVING count(DISTINCT organization_name) <> 1
+                )
+                """,
+                [str(staging / f"{name}.parquet")],
+            ).fetchone()[0]
+            for name in FACT_SCHEMAS
+        )
+        job_hierarchy_errors = sum(
+            connection.execute(
+                """
+                SELECT count(*) FROM (
+                  SELECT job_title FROM read_parquet(?)
+                  GROUP BY job_title
+                  HAVING count(DISTINCT job_family_name) <> 1
+                )
+                """,
+                [str(staging / f"{name}.parquet")],
+            ).fetchone()[0]
+            for name in FACT_SCHEMAS
+            if name != "department_headcount_plan_fact"
+        )
+        if hierarchy_errors or job_hierarchy_errors:
+            raise RuntimeError(
+                f"层级映射校验失败：organization={hierarchy_errors}, job={job_hierarchy_errors}"
+            )
+        invalid_numeric = connection.execute(
+            """
+            SELECT count(*) FROM read_parquet(?)
+            WHERE age IS NULL OR age <= 0 OR tenure_years IS NULL OR tenure_years < 0
+            """,
+            [str(snapshot)],
+        ).fetchone()[0]
+        invalid_plans = connection.execute(
+            "SELECT count(*) FROM read_parquet(?) WHERE planned_headcount IS NULL OR planned_headcount <= 0",
+            [str(plans)],
+        ).fetchone()[0]
+        if invalid_numeric or invalid_plans:
+            raise RuntimeError(
+                f"数值维度或编制可用性校验失败：numeric={invalid_numeric}, plans={invalid_plans}"
             )
     return {
         "month_coverage": HISTORY_MONTHS,

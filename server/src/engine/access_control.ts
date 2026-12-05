@@ -1,29 +1,23 @@
 import {
+  requireReference,
   departmentPathColumn,
   dependencies,
   type Dataset,
   type OrgScope,
+  type PrincipalDto,
   type Metric,
   type SemanticCatalog,
 } from "@pa/semantic";
 import { ForbiddenError } from "./errors.ts";
 import { bind, dimensionSql, ident, type Leaf, type Params } from "./sql_expressions.ts";
 
-export type Role = "viewer" | "analyst" | "admin";
-export type Principal = {
-  userId: string;
-  email: string;
-  name: string;
-  role: Role;
-  orgScope: OrgScope;
-  sensitiveScopes: string[];
-  orgFilter?: Extract<OrgScope, { kind: "scoped" }>;
-};
+export type Principal = PrincipalDto;
 export type AuthorizedCatalog = Omit<SemanticCatalog, "metrics"> & {
   metrics: Map<string, Metric & { canDrilldown: boolean }>;
   orgScopeSummary: OrgScope;
   visibleDatasets: Set<string>;
   visibleTimeSources: Set<string>;
+  queryTimeSources: Set<string>;
 };
 
 function granted(rule: SemanticCatalog["policies"]["sensitive_domains"][number], p: Principal) {
@@ -68,7 +62,7 @@ export function authorizeCatalog(c: SemanticCatalog, p: Principal): AuthorizedCa
     const allowed =
       p.role === "admin" ||
       (((m.sensitivity !== "restricted" && !scoped.length) || rules.some((s) => granted(s, p))) &&
-        dependencies(m).every((id) => visible(c.metrics.get(id)!)));
+        dependencies(m).every((id) => visible(requireReference(c.metrics, id))));
     decisions.set(m.id, allowed);
     return allowed;
   }
@@ -87,14 +81,18 @@ export function authorizeCatalog(c: SemanticCatalog, p: Principal): AuthorizedCa
   const publicMetrics = [...metrics.values()].filter((m) => !m.internal);
   const visibleDatasets = metricDatasets(c, publicMetrics);
   const publicDomains = new Set(publicMetrics.map((m) => m.domain));
-  const visibleTimeSources = new Set([
+  const queryTimeSources = new Set([
     ...c.manifest.domains.filter((d) => publicDomains.has(d.id)).map((d) => d.time_source),
-    ...[...visibleDatasets].map((id) => c.datasets.get(id)!.time_source),
+    ...[...visibleDatasets].map((id) => requireReference(c.datasets, id).time_source),
   ]);
+  const visibleTimeSources = new Set(queryTimeSources);
+  for (const id of visibleTimeSources) {
+    const reference = requireReference(c.timeSources, id).reference_source;
+    if (reference) visibleTimeSources.add(reference);
+  }
   const dimensionIds = new Set(
     [...visibleDatasets].flatMap((id) =>
-      c.datasets
-        .get(id)!
+      requireReference(c.datasets, id)
         .dimensions.filter((d) => !d.internal)
         .map((d) => d.id),
     ),
@@ -104,6 +102,7 @@ export function authorizeCatalog(c: SemanticCatalog, p: Principal): AuthorizedCa
     metrics,
     visibleDatasets,
     visibleTimeSources,
+    queryTimeSources,
     dimensions: new Map([...c.dimensions].filter(([id]) => dimensionIds.has(id))),
     orgScopeSummary: p.orgScope,
   };
@@ -115,7 +114,7 @@ export function metricDatasets(c: SemanticCatalog, metrics: Iterable<Metric>) {
     if (visited.has(metric.id)) return;
     visited.add(metric.id);
     if ("dataset" in metric) datasets.add(metric.dataset);
-    for (const id of dependencies(metric)) visit(c.metrics.get(id)!);
+    for (const id of dependencies(metric)) visit(requireReference(c.metrics, id));
   }
   for (const metric of metrics) visit(metric);
   return datasets;

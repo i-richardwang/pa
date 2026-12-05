@@ -1,0 +1,424 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { PRESENTATION_LIMITS, type ColumnMetadata, type QueryResult } from "@pa/semantic";
+import { SERIES_COLORS } from "../src/chart_config.ts";
+import { compileTableLayout } from "../src/compiler/table_layout.ts";
+
+function makeResult(overrides: Partial<QueryResult> = {}): QueryResult {
+  const columns: ColumnMetadata[] = overrides.columns ?? [
+    { key: "bucket_idx", title: "期间", role: "time" },
+    { key: "dept", title: "部门", role: "dimension" },
+    {
+      key: "headcount",
+      metric: "headcount",
+      title: "在职人数",
+      role: "measure",
+      format: "integer",
+      additive: true,
+      drilldown_available: true,
+    },
+  ];
+  return {
+    columns,
+    rows: overrides.rows ?? [
+      { bucket_idx: 0, dept: "研发", headcount: 120 },
+      { bucket_idx: 0, dept: "市场", headcount: 45 },
+    ],
+    summary_rows: overrides.summary_rows ?? [],
+    metadata: {
+      as_of_month: "2026-05",
+      time_context: {},
+      observation_scopes: ["在职含试用期"],
+      org_scope_summary: { kind: "all" },
+      suppressed_count: 0,
+      selection_scope: { anchor_bucket: 0 },
+      duration_ms: 4,
+      snapshot_fingerprint: "demo",
+      buckets: [{ from: "2026-05", to: "2026-05", kind: "primary" }],
+      ...overrides.metadata,
+    },
+    ...(overrides.structure_title ? { structure_title: overrides.structure_title } : {}),
+    ...(overrides.totals ? { totals: overrides.totals } : {}),
+  };
+}
+
+describe("默认表格布局", () => {
+  test("无多期间时生成平铺表格：维度放行、指标放列，仅可下钻列标记 drillable", () => {
+    const result = makeResult({
+      columns: [
+        { key: "bucket_idx", title: "期间", role: "time" },
+        { key: "dept", title: "部门", role: "dimension" },
+        {
+          key: "headcount",
+          metric: "headcount",
+          title: "在职人数",
+          role: "measure",
+          format: "integer",
+          drilldown_available: true,
+        },
+        {
+          key: "attrition_rate",
+          metric: "attrition_rate",
+          title: "离职率",
+          role: "measure",
+          format: "percent",
+          drilldown_available: false,
+        },
+      ],
+      rows: [
+        { bucket_idx: 0, dept: "研发", headcount: 120, attrition_rate: 0.04 },
+        { bucket_idx: 0, dept: "市场", headcount: 45, attrition_rate: 0.08 },
+      ],
+    });
+
+    const compiled = compileTableLayout(result);
+    assert.equal(compiled.layout.state, "applied");
+    assert.equal(compiled.layout.leafColumns, 2);
+    assert.deepEqual(
+      compiled.table.columns.map((c) => c.label),
+      ["部门", "在职人数", "离职率"],
+    );
+    assert.equal(compiled.table.columns[1].drillable, true);
+    assert.equal(compiled.table.columns[2].drillable, false);
+    assert.deepEqual(compiled.table.rows, [
+      ["研发", 120, 0.04],
+      ["市场", 45, 0.08],
+    ]);
+    assert.deepEqual(compiled.table.sourceRows, [
+      [null, 0, null],
+      [null, 1, null],
+    ]);
+  });
+
+  test("存在时间与业务维度且省略 columns 时，默认将时间放列上并生成两层稳定键表头", () => {
+    const result = makeResult({
+      metadata: {
+        as_of_month: "2026-02",
+        time_context: {},
+        observation_scopes: ["在职"],
+        org_scope_summary: { kind: "all" },
+        suppressed_count: 0,
+        selection_scope: { anchor_bucket: 1 },
+        duration_ms: 4,
+        snapshot_fingerprint: "demo",
+        buckets: [
+          { from: "2026-01", to: "2026-01", kind: "primary" },
+          { from: "2026-02", to: "2026-02", kind: "primary" },
+        ],
+      },
+      rows: [
+        { bucket_idx: 0, dept: "研发", headcount: 110 },
+        { bucket_idx: 1, dept: "研发", headcount: 120 },
+        { bucket_idx: 0, dept: "市场", headcount: 40 },
+        { bucket_idx: 1, dept: "市场", headcount: 45 },
+      ],
+    });
+
+    const compiled = compileTableLayout(result);
+    assert.equal(compiled.layout.state, "applied");
+    assert.equal(compiled.layout.leafColumns, 2);
+    assert.deepEqual(
+      compiled.table.columns.map((c) => c.headerPath),
+      [
+        [{ key: "row:0:dept", label: "部门" }],
+        [
+          { key: "metric:headcount", label: "在职人数" },
+          { key: "time:bucket:0", label: "2026-01" },
+        ],
+        [
+          { key: "metric:headcount", label: "在职人数" },
+          { key: "time:bucket:1", label: "2026-02" },
+        ],
+      ],
+    );
+    assert.deepEqual(compiled.table.rows, [
+      ["研发", 110, 120],
+      ["市场", 40, 45],
+    ]);
+    assert.deepEqual(compiled.table.sourceRows, [
+      [null, 0, 1],
+      [null, 2, 3],
+    ]);
+  });
+
+  test("仅含跨年月份且无其他分组维度时，默认月份放行、年份放列", () => {
+    const result = makeResult({
+      columns: [
+        { key: "bucket_idx", title: "期间", role: "time" },
+        {
+          key: "headcount",
+          metric: "headcount",
+          title: "在职人数",
+          role: "measure",
+          format: "integer",
+          drilldown_available: true,
+        },
+      ],
+      metadata: {
+        as_of_month: "2026-02",
+        time_context: {},
+        observation_scopes: ["在职"],
+        org_scope_summary: { kind: "all" },
+        suppressed_count: 0,
+        selection_scope: { anchor_bucket: 1 },
+        duration_ms: 4,
+        snapshot_fingerprint: "demo",
+        buckets: [
+          { from: "2026-01", to: "2026-01", kind: "primary" },
+          { from: "2026-02", to: "2026-02", kind: "primary" },
+          { from: "2025-01", to: "2025-01", kind: "comparison" },
+          { from: "2025-02", to: "2025-02", kind: "comparison" },
+        ],
+      },
+      rows: [
+        { bucket_idx: 0, headcount: 120 },
+        { bucket_idx: 1, headcount: 125 },
+        { bucket_idx: 2, headcount: 100 },
+        { bucket_idx: 3, headcount: 105 },
+      ],
+    });
+
+    const compiled = compileTableLayout(result);
+    assert.equal(compiled.layout.state, "applied");
+    assert.deepEqual(
+      compiled.table.columns.map((c) => c.headerPath),
+      [
+        [{ key: "row:0:month", label: "月份" }],
+        [
+          { key: "metric:headcount", label: "在职人数" },
+          { key: "time:year:2025", label: "2025" },
+        ],
+        [
+          { key: "metric:headcount", label: "在职人数" },
+          { key: "time:year:2026", label: "2026" },
+        ],
+      ],
+    );
+    assert.deepEqual(compiled.table.rows, [
+      ["1月", 100, 120],
+      ["2月", 105, 125],
+    ]);
+    assert.deepEqual(compiled.table.sourceRows, [
+      [null, 2, 0],
+      [null, 3, 1],
+    ]);
+  });
+
+  test("仅含单年月份且无其他分组维度时，输出整洁的时间明细表", () => {
+    const result = makeResult({
+      columns: [
+        { key: "bucket_idx", title: "期间", role: "time" },
+        {
+          key: "headcount",
+          metric: "headcount",
+          title: "在职人数",
+          role: "measure",
+          format: "integer",
+          drilldown_available: true,
+        },
+      ],
+      metadata: {
+        as_of_month: "2026-03",
+        time_context: {},
+        observation_scopes: ["在职"],
+        org_scope_summary: { kind: "all" },
+        suppressed_count: 0,
+        selection_scope: { anchor_bucket: 2 },
+        duration_ms: 4,
+        snapshot_fingerprint: "demo",
+        buckets: [
+          { from: "2026-01", to: "2026-01", kind: "primary" },
+          { from: "2026-02", to: "2026-02", kind: "primary" },
+          { from: "2026-03", to: "2026-03", kind: "primary" },
+        ],
+      },
+      rows: [
+        { bucket_idx: 0, headcount: 100 },
+        { bucket_idx: 1, headcount: 110 },
+        { bucket_idx: 2, headcount: 120 },
+      ],
+    });
+
+    const compiled = compileTableLayout(result);
+    assert.equal(compiled.layout.state, "applied");
+    assert.deepEqual(
+      compiled.table.columns.map((c) => c.label),
+      ["期间", "在职人数"],
+    );
+    assert.deepEqual(compiled.table.rows, [
+      ["2026-01", 100],
+      ["2026-02", 110],
+      ["2026-03", 120],
+    ]);
+  });
+});
+
+describe("显式列轴、稳定键表头与边界保护", () => {
+  test("按声明顺序排列列轴，无时间维度时静默忽略 time", () => {
+    const result = makeResult({
+      columns: [
+        { key: "bucket_idx", title: "期间", role: "time" },
+        { key: "dept", title: "部门", role: "dimension" },
+        { key: "band", title: "职级", role: "dimension" },
+        {
+          key: "headcount",
+          metric: "headcount",
+          title: "在职人数",
+          role: "measure",
+          format: "integer",
+          drilldown_available: true,
+        },
+      ],
+      rows: [
+        { bucket_idx: 0, dept: "研发", band: "P6", headcount: 60 },
+        { bucket_idx: 0, dept: "研发", band: "P7", headcount: 40 },
+        { bucket_idx: 0, dept: "市场", band: "P6", headcount: 30 },
+      ],
+    });
+
+    const compiled = compileTableLayout(result, ["time", "band", "metrics"]);
+    assert.equal(compiled.layout.state, "applied");
+    assert.deepEqual(
+      compiled.table.columns.map((c) => c.headerPath),
+      [
+        [{ key: "row:0:dept", label: "部门" }],
+        [
+          { key: 'field:band:["string","P6"]', label: "P6" },
+          { key: "metric:headcount", label: "在职人数" },
+        ],
+        [
+          { key: 'field:band:["string","P7"]', label: "P7" },
+          { key: "metric:headcount", label: "在职人数" },
+        ],
+      ],
+    );
+    assert.deepEqual(compiled.table.rows, [
+      ["研发", 60, 40],
+      ["市场", 30, null],
+    ]);
+  });
+
+  test("label_for 维度展示名称而非原始 ID，同名不同 ID 的列头键彼此独立不被误合并", () => {
+    const result = makeResult({
+      columns: [
+        { key: "bucket_idx", title: "期间", role: "time" },
+        { key: "org", title: "组织", role: "dimension" },
+        { key: "dept_id", title: "部门", role: "dimension" },
+        { key: "dept_name", label_for: "dept_id", title: "部门名称", role: "dimension" },
+        {
+          key: "headcount",
+          metric: "headcount",
+          title: "在职人数",
+          role: "measure",
+          format: "integer",
+        },
+      ],
+      rows: [
+        { bucket_idx: 0, org: "华东", dept_id: 101, dept_name: "产品部", headcount: 20 },
+        { bucket_idx: 0, org: "华东", dept_id: 102, dept_name: "产品部", headcount: 35 },
+      ],
+    });
+
+    const compiled = compileTableLayout(result, ["dept_id", "metrics"]);
+    assert.equal(compiled.layout.state, "applied");
+    assert.equal(compiled.table.columns.length, 3);
+    assert.equal(compiled.table.columns[1].headerPath[0].label, "产品部");
+    assert.equal(compiled.table.columns[2].headerPath[0].label, "产品部");
+    assert.notEqual(
+      compiled.table.columns[1].headerPath[0].key,
+      compiled.table.columns[2].headerPath[0].key,
+    );
+    assert.deepEqual(compiled.table.rows, [["华东", 20, 35]]);
+
+    const flat = compileTableLayout(result);
+    assert.deepEqual(flat.table.rows, [
+      ["华东", "产品部", 20],
+      ["华东", "产品部", 35],
+    ]);
+  });
+
+  test("存在总计行时禁止业务维度放列轴，回退为明细表并给出中文提示；时间列轴正常映射总计", () => {
+    const withSummary = makeResult({
+      metadata: {
+        as_of_month: "2026-02",
+        time_context: {},
+        observation_scopes: ["在职"],
+        org_scope_summary: { kind: "all" },
+        suppressed_count: 0,
+        selection_scope: { anchor_bucket: 1 },
+        duration_ms: 4,
+        snapshot_fingerprint: "demo",
+        buckets: [
+          { from: "2026-01", to: "2026-01", kind: "primary" },
+          { from: "2026-02", to: "2026-02", kind: "primary" },
+        ],
+      },
+      rows: [
+        { bucket_idx: 0, dept: "研发", headcount: 100 },
+        { bucket_idx: 1, dept: "研发", headcount: 110 },
+        { bucket_idx: 0, dept: "市场", headcount: 40 },
+        { bucket_idx: 1, dept: "市场", headcount: 50 },
+      ],
+      summary_rows: [
+        { bucket_idx: 0, dept: null, headcount: 140 },
+        { bucket_idx: 1, dept: null, headcount: 160 },
+      ],
+    });
+
+    const conflict = compileTableLayout(withSummary, ["dept", "metrics"]);
+    assert.equal(conflict.layout.state, "fallback");
+    assert.equal(conflict.layout.reason, "summary_conflict");
+    assert.match(conflict.layout.message, /总计/);
+
+    const ok = compileTableLayout(withSummary, ["metrics", "time"], { palette: SERIES_COLORS[0] });
+    assert.equal(ok.layout.state, "applied");
+    assert.deepEqual(ok.table.summaryRows, [["总计", 140, 160]]);
+    // 总计行 140/160 不参与热力刻度范围，最大值为明细行最大值 110。
+    assert.deepEqual(ok.table.shading?.scales.headcount, { min: 40, mid: 75, max: 110 });
+  });
+
+  test("同一坐标出现多行时回退为明细长表，不静默覆盖也不二次聚合", () => {
+    const duplicate = makeResult({
+      metadata: {
+        as_of_month: "2026-02",
+        time_context: {},
+        observation_scopes: ["在职"],
+        org_scope_summary: { kind: "all" },
+        suppressed_count: 0,
+        selection_scope: { anchor_bucket: 1 },
+        duration_ms: 4,
+        snapshot_fingerprint: "demo",
+        buckets: [
+          { from: "2026-01", to: "2026-01", kind: "primary" },
+          { from: "2026-02", to: "2026-02", kind: "primary" },
+        ],
+      },
+      rows: [
+        { bucket_idx: 0, dept: "研发", headcount: 100 },
+        { bucket_idx: 0, dept: "研发", headcount: 105 },
+      ],
+    });
+
+    const compiled = compileTableLayout(duplicate, ["metrics", "time"]);
+    assert.equal(compiled.layout.state, "fallback");
+    assert.equal(compiled.layout.reason, "duplicate_coordinate");
+    assert.match(compiled.layout.message, /多条结果/);
+    assert.equal(compiled.table.rows.length, 2);
+  });
+
+  test("叶子列数超过 240 时拒绝渲染并返回中文错误诊断", () => {
+    const rows = Array.from({ length: PRESENTATION_LIMITS.maxTableLeafColumns + 1 }, (_, i) => ({
+      bucket_idx: 0,
+      dept: `部门${i}`,
+      headcount: i + 1,
+    }));
+    const wide = makeResult({ rows });
+
+    const compiled = compileTableLayout(wide, ["dept", "metrics"]);
+    assert.equal(compiled.layout.state, "error");
+    assert.equal(compiled.layout.reason, "resource_limit");
+    assert.equal(compiled.layout.leafColumns, PRESENTATION_LIMITS.maxTableLeafColumns + 1);
+    assert.equal(compiled.table.columns.length, 0);
+    assert.match(compiled.layout.message, /240/);
+  });
+});

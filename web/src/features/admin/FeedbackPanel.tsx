@@ -1,0 +1,336 @@
+import { LoadingMark } from "@pa/result-view";
+import type { CatalogDto, FeedbackGroupDto } from "@pa/semantic";
+import { useQuery } from "@tanstack/react-query";
+import { BookPlusIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, XIcon } from "lucide-react";
+import { type ReactElement, useEffect, useId, useState } from "react";
+import { TermEditorDialog, type TermFeedbackPrefill } from "#/features/catalog";
+import { errorText } from "#/lib/errors";
+import { feedbackQueryOptions, useResolveFeedbackMutation } from "#/queries";
+import {
+  Alert,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  Dialog,
+  DialogClose,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+  EmptyPanel,
+  Field,
+  FieldLabel,
+  Form,
+  ListControlBar,
+  ListSegment,
+  ListSegmentGroup,
+  SheetSection,
+  Textarea,
+  toastManager,
+} from "#/ui/index";
+import { formatAdminDateTime } from "./users_guard";
+
+type FeedbackStatusFilter = "open" | "accepted" | "rejected" | "all";
+
+const STATUS_OPTIONS: ReadonlyArray<{ value: FeedbackStatusFilter; label: string }> = [
+  { value: "open", label: "待处理" },
+  { value: "accepted", label: "已处理" },
+  { value: "rejected", label: "已忽略" },
+  { value: "all", label: "全部" },
+];
+
+const STATUS_LABEL: Record<FeedbackGroupDto["status"], string> = {
+  open: "待处理",
+  accepted: "已处理",
+  rejected: "已忽略",
+};
+
+const STATUS_VARIANT: Record<FeedbackGroupDto["status"], "warning" | "success" | "default"> = {
+  open: "warning",
+  accepted: "success",
+  rejected: "default",
+};
+
+type ResolveTarget = {
+  group: FeedbackGroupDto;
+  decision: "accepted" | "rejected";
+};
+
+export function FeedbackPanel({ catalog }: { catalog: CatalogDto | null }): ReactElement {
+  const [statusFilter, setStatusFilter] = useState<FeedbackStatusFilter>("open");
+  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
+  const [resolveTarget, setResolveTarget] = useState<ResolveTarget | null>(null);
+  const [termFeedback, setTermFeedback] = useState<TermFeedbackPrefill | null>(null);
+
+  const feedbackQuery = useQuery(
+    feedbackQueryOptions(statusFilter === "all" ? undefined : { status: statusFilter }),
+  );
+  const groups = feedbackQuery.data ?? [];
+  const error = errorText(feedbackQuery.error);
+
+  function toggleExpanded(key: string): void {
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <ListControlBar
+        left={
+          <ListSegmentGroup label="反馈状态">
+            {STATUS_OPTIONS.map((option) => (
+              <ListSegment
+                key={option.value}
+                onClick={() => setStatusFilter(option.value)}
+                selected={statusFilter === option.value}
+              >
+                {option.label}
+              </ListSegment>
+            ))}
+          </ListSegmentGroup>
+        }
+        right={
+          feedbackQuery.data ? (
+            <span className="text-pa-muted text-xs tabular-nums">共 {groups.length} 组反馈</span>
+          ) : null
+        }
+      />
+
+      {error ? (
+        <Alert variant="error">
+          <AlertTitle>{error}</AlertTitle>
+        </Alert>
+      ) : null}
+
+      {feedbackQuery.isPending && !feedbackQuery.data ? (
+        <LoadingMark className="py-16" />
+      ) : groups.length === 0 ? (
+        <EmptyPanel
+          description="当成员在数据字典或 AI 助手中提出未覆盖口径时，会按主题汇总到这里。"
+          text={
+            statusFilter === "all" ? "暂无缺口反馈" : `暂无「${STATUS_LABEL[statusFilter]}」的反馈`
+          }
+        />
+      ) : (
+        <div
+          className={
+            feedbackQuery.isFetching ? "flex flex-col gap-3 opacity-60" : "flex flex-col gap-3"
+          }
+        >
+          {groups.map((group) => {
+            const rowKey = `${group.topic_key}:${group.status}`;
+            const expanded = expandedKeys.has(rowKey);
+            return (
+              <Card className="gap-3 p-4" key={rowKey}>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-medium text-base text-pa-fg">{group.topic_title}</h3>
+                      <Badge variant={STATUS_VARIANT[group.status]}>
+                        {STATUS_LABEL[group.status]}
+                      </Badge>
+                    </div>
+                    <p className="text-pa-muted text-xs tabular-nums">
+                      共 {group.count} 次提交 · 最近提交 {formatAdminDateTime(group.last_seen)}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {group.status !== "rejected" ? (
+                      <Button
+                        onClick={() =>
+                          setTermFeedback({
+                            topic_key: group.topic_key,
+                            topic_title: group.topic_title,
+                            status: group.status,
+                            entries: group.entries,
+                          })
+                        }
+                        size="compact"
+                        variant="default"
+                      >
+                        <BookPlusIcon aria-hidden="true" />
+                        转为业务术语
+                      </Button>
+                    ) : null}
+                    {group.status === "open" ? (
+                      <>
+                        <Button
+                          onClick={() => setResolveTarget({ group, decision: "accepted" })}
+                          size="compact"
+                          variant="filled"
+                        >
+                          <CheckIcon aria-hidden="true" />
+                          标记已处理
+                        </Button>
+                        <Button
+                          onClick={() => setResolveTarget({ group, decision: "rejected" })}
+                          size="compact"
+                          variant="subtle"
+                        >
+                          <XIcon aria-hidden="true" />
+                          忽略
+                        </Button>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+
+                {group.note ? (
+                  <p className="rounded-md bg-pa-canvas px-3 py-2 text-pa-muted text-xs leading-5">
+                    处理说明：{group.note}
+                  </p>
+                ) : null}
+
+                <div>
+                  <Button
+                    aria-expanded={expanded}
+                    onClick={() => toggleExpanded(rowKey)}
+                    size="compact"
+                    variant="subtle"
+                  >
+                    {expanded ? (
+                      <ChevronDownIcon aria-hidden="true" />
+                    ) : (
+                      <ChevronRightIcon aria-hidden="true" />
+                    )}
+                    {expanded
+                      ? "收起用户提报明细"
+                      : `展开用户提报明细（${group.entries.length} 条）`}
+                  </Button>
+
+                  {expanded ? (
+                    <ul className="mt-2 flex flex-col gap-2 border-pa-line border-t pt-3">
+                      {group.entries.map((entry) => (
+                        <li className="rounded-md bg-pa-canvas px-3 py-2 text-sm" key={entry.id}>
+                          <p className="font-medium text-pa-fg">{entry.ask}</p>
+                          {entry.detail ? (
+                            <p className="mt-1 whitespace-pre-wrap text-pa-muted text-xs leading-5">
+                              {entry.detail}
+                            </p>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      <ResolveFeedbackDialog onClose={() => setResolveTarget(null)} target={resolveTarget} />
+
+      <TermEditorDialog
+        catalog={catalog}
+        feedback={termFeedback}
+        onOpenChange={(open) => {
+          if (!open) setTermFeedback(null);
+        }}
+        open={termFeedback != null}
+      />
+    </div>
+  );
+}
+
+function ResolveFeedbackDialog({
+  target,
+  onClose,
+}: {
+  target: ResolveTarget | null;
+  onClose: () => void;
+}): ReactElement {
+  const noteId = useId();
+  const resolveMutation = useResolveFeedbackMutation();
+  const { reset } = resolveMutation;
+  const [note, setNote] = useState("");
+
+  useEffect(() => {
+    if (!target) return;
+    reset();
+    setNote(target.group.note ?? "");
+  }, [target, reset]);
+
+  const isAccept = target?.decision === "accepted";
+  const error = errorText(resolveMutation.error);
+
+  async function handleSubmit(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    if (!target || resolveMutation.isPending) return;
+    try {
+      await resolveMutation.mutateAsync({
+        topic_key: target.group.topic_key,
+        status: target.decision,
+        note: note.trim(),
+      });
+      toastManager.add({
+        type: "success",
+        title: isAccept
+          ? `已将「${target.group.topic_title}」标记为已处理`
+          : `已忽略「${target.group.topic_title}」`,
+      });
+      onClose();
+    } catch {
+      // Inline error alert displays mutation failure.
+    }
+  }
+
+  return (
+    <Dialog onOpenChange={(open) => !open && onClose()} open={target != null}>
+      <DialogPopup className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{isAccept ? "标记反馈为已处理" : "忽略该缺口反馈"}</DialogTitle>
+          <DialogDescription className="sr-only">记录反馈处置结果和说明</DialogDescription>
+        </DialogHeader>
+        {target ? (
+          <Form className="contents" onSubmit={(event) => void handleSubmit(event)}>
+            <DialogPanel className="grid gap-5">
+              {error ? (
+                <Alert variant="error">
+                  <AlertTitle>{error}</AlertTitle>
+                </Alert>
+              ) : null}
+
+              <SheetSection title="反馈主题">
+                <p className="font-medium text-pa-fg text-sm">{target.group.topic_title}</p>
+                <p className="text-pa-muted text-xs">共 {target.group.count} 次提报</p>
+              </SheetSection>
+
+              <Field>
+                <FieldLabel htmlFor={noteId}>处理说明（可选）</FieldLabel>
+                <Textarea
+                  id={noteId}
+                  maxLength={8000}
+                  onChange={(event) => setNote(event.target.value)}
+                  placeholder={
+                    isAccept ? "记录口径确认结论或对应已补充的指标位置" : "记录暂不纳入或忽略的原因"
+                  }
+                  rows={3}
+                  value={note}
+                />
+              </Field>
+            </DialogPanel>
+            <DialogFooter>
+              <DialogClose render={<Button variant="subtle" />}>取消</DialogClose>
+              <Button
+                loading={resolveMutation.isPending}
+                type="submit"
+                variant={isAccept ? "filled" : "danger-subtle"}
+              >
+                {isAccept ? "确认标记已处理" : "确认忽略"}
+              </Button>
+            </DialogFooter>
+          </Form>
+        ) : null}
+      </DialogPopup>
+    </Dialog>
+  );
+}

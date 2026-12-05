@@ -1,10 +1,14 @@
-import { metricFeasibility, resolveDecimals } from "@pa/semantic";
+import { requireReference, metricFeasibility, resolveDecimals } from "@pa/semantic";
+import { metricDefinition } from "../engine/metric_description.ts";
 import { authorizeCatalog, metricDatasets, type Principal } from "../engine/access_control.ts";
 import { resolveOrgDirectory } from "../engine/org_directory.ts";
 import { authorizedTimeContext, type DuckDbEngine } from "../engine/snapshot_manager.ts";
 import { adminOnly } from "./contracts.ts";
-import { normalize, type Governance } from "./governance_service.ts";
-export function createCatalogService(engine: DuckDbEngine, terms: Governance["businessTerms"]) {
+import { normalize, type createTermsService } from "./terms_service.ts";
+export function createCatalogService(
+  engine: DuckDbEngine,
+  terms: ReturnType<typeof createTermsService>,
+) {
   function getOrgDirectory(p: Principal) {
     const c = authorizeCatalog(engine.catalog, p);
     return resolveOrgDirectory(engine.snapshot.orgDirectoryIndex, c, p);
@@ -14,37 +18,63 @@ export function createCatalogService(engine: DuckDbEngine, terms: Governance["bu
     const c = authorizeCatalog(engine.catalog, p),
       snapshot = engine.snapshot;
     const metrics = [...c.metrics.values()].filter((m) => !m.internal);
-    const dimensions = [...c.dimensions.values()].map((d) => ({
-      id: d.id,
-      title: d.title,
-      description: d.description,
-      type: d.type,
-      dimension_group: d.dimension_group,
-      entity_label: d.entity_label,
-      value_order: d.value_order,
-      numeric_filterable: d.numeric_filterable ?? false,
-      user_note: d.user_note,
-      ai_context: d.ai_context,
-    }));
-    const measures = metrics.map((m) => ({
-      id: m.id,
-      feasibility: metricFeasibility(c, m),
-      title: m.title,
-      description: m.description,
-      domain: m.domain,
-      format: m.format,
-      decimals: resolveDecimals(m.format, m.decimals),
-      value_basis: c.valueBases.get(m.id),
-      time_constraints: m.time_contract.time_constraints,
-      capabilities: { percent_of_total: m.capabilities?.percent_of_total },
-      drilldown_available: m.canDrilldown,
-      incompatible_dimensions:
-        m.incompatible_dimensions?.filter((d) => c.dimensions.has(d.dimension)) ?? [],
-      ai_context: m.ai_context,
-      sensitivity: m.sensitivity ?? "public",
-    }));
+    const hierarchies = [
+      ...new Map(
+        [...c.visibleDatasets]
+          .flatMap((id) => requireReference(c.datasets, id).hierarchies)
+          .filter((h) => h.levels.every((k) => c.dimensions.has(k)))
+          .map((h) => [JSON.stringify(h), h]),
+      ).values(),
+    ];
+    const dimensions = [...c.dimensions.values()].map((d) => {
+      if (!d.title || !d.description || !d.dimension_group)
+        throw new Error(`Incomplete public dimension: ${d.id}`);
+      return {
+        id: d.id,
+        title: d.title,
+        hierarchies: hierarchies.filter((h) => h.levels.includes(d.id)).map((h) => h.id),
+        description: d.description,
+        type: d.type,
+        dimension_group: d.dimension_group,
+        entity_label: d.entity_label,
+        value_order: d.value_order,
+        numeric_filterable: d.numeric_filterable ?? false,
+        user_note: d.user_note,
+        ai_context: d.ai_context,
+      };
+    });
+    const measures = metrics.map((m) => {
+      if (!m.domain) throw new Error(`Missing domain for public metric: ${m.id}`);
+      return {
+        id: m.id,
+        feasibility: metricFeasibility(c, m),
+        title: m.title,
+        description: m.description,
+        domain: m.domain,
+        formula: metricDefinition(c, m),
+        guards: (m.guards ?? []).map(({ kind, threshold, support_metric }) => ({
+          kind,
+          threshold,
+          ...(!c.metrics.get(support_metric)?.internal && { support_metric }),
+        })),
+        format: m.format,
+        decimals: resolveDecimals(m.format, m.decimals),
+        value_basis: requireReference(c.valueBases, m.id),
+        time_constraints: m.time_contract.time_constraints,
+        capabilities: { percent_of_total: m.capabilities?.percent_of_total },
+        drilldown_available: m.canDrilldown,
+        incompatible_dimensions:
+          m.incompatible_dimensions?.filter((d) => c.dimensions.has(d.dimension)) ?? [],
+        ai_context: m.ai_context,
+        sensitivity: m.sensitivity ?? "public",
+      };
+    });
     const domains = c.manifest.domains.filter((d) => metrics.some((m) => m.domain === d.id));
+    const visible = new Set([...metrics, ...dimensions, ...domains].map((m) => m.id));
+    const business_terms = terms.listActive().filter((t) => t.members.every((k) => visible.has(k)));
     return {
+      hierarchies,
+      business_terms,
       measures,
       dimensions,
       domains,
@@ -60,8 +90,7 @@ export function createCatalogService(engine: DuckDbEngine, terms: Governance["bu
   }
   function searchCatalog(p: Principal, input: string[] = []) {
     const c = getCatalog(p),
-      visible = new Set([...c.dimensions, ...c.measures, ...c.domains].map((v) => v.id));
-    const active = terms.listActive().filter((t) => t.members.every((id) => visible.has(id)));
+      active = c.business_terms;
     const resolved = terms.resolve(input, active);
     const matched = new Set<string>();
     function select<
@@ -103,28 +132,48 @@ export function createCatalogService(engine: DuckDbEngine, terms: Governance["bu
       return rows.filter((r) => direct.has(r) || linked.has(r.id));
     }
     const domains = members(c.domains),
-      measures = members(c.measures),
+      direct = new Set(members(c.measures)),
+      measures = c.measures.filter((m) => direct.has(m) || domains.some((d) => d.id === m.domain)),
       dimensions = members(c.dimensions);
+    const overview = !input.length;
     return {
-      domains,
-      measures,
-      dimensions,
-      terms: hits,
+      domains: domains.map((d) => ({
+        ...d,
+        member_count: c.measures.filter((m) => m.domain === d.id).length,
+      })),
+      measures: overview ? measures.slice(0, 5) : measures,
+      dimensions: overview ? dimensions.slice(0, 5) : dimensions,
+      member_counts: {
+        metrics: c.measures.length,
+        dimensions: c.dimensions.length,
+        terms: active.length,
+      },
+      terms: overview ? [] : hits,
       matched_terms: input.filter((t) => matched.has(t)),
       ambiguous_terms: resolved.ambiguous,
       unmatched_terms: input.filter((t) => !matched.has(t)),
       as_of_month: c.as_of_month,
-      time_context: c.time_context,
+      time_context: overview
+        ? Object.fromEntries(
+            Object.entries(c.time_context).map(([id, { actualThrough, availableThrough }]) => [
+              id,
+              { actualThrough, availableThrough },
+            ]),
+          )
+        : c.time_context,
       org_scope: c.org_scope,
     };
   }
   function getCapabilityMap(p: Principal) {
     adminOnly(p);
     const c = getCatalog(p);
+    return capabilityMap(c);
+  }
+  function capabilityMap(c: ReturnType<typeof getCatalog>) {
     const bindings = new Map(
       c.measures.map((m) => [
         m.id,
-        metricDatasets(engine.catalog, [engine.catalog.metrics.get(m.id)!]),
+        metricDatasets(engine.catalog, [requireReference(engine.catalog.metrics, m.id)]),
       ]),
     );
     return {
@@ -139,7 +188,7 @@ export function createCatalogService(engine: DuckDbEngine, terms: Governance["bu
       datasets: [...engine.catalog.datasets.values()].map((dataset) => {
         const dimensions = dataset.dimensions.filter((d) => !d.internal).map((d) => d.id);
         const measures = c.measures
-          .filter((m) => bindings.get(m.id)!.has(dataset.id))
+          .filter((m) => requireReference(bindings, m.id).has(dataset.id))
           .map((m) => m.id);
         return {
           id: dataset.id,
@@ -153,7 +202,10 @@ export function createCatalogService(engine: DuckDbEngine, terms: Governance["bu
     };
   }
   return {
-    getCatalog,
+    getCatalog: (p: Principal) => {
+      const c = getCatalog(p);
+      return { ...c, ...(p.role === "admin" && { capability_map: capabilityMap(c) }) };
+    },
     getOrgDirectory,
     searchCatalog,
     getCapabilityMap,
