@@ -1,8 +1,7 @@
-import type { Dataset, Metric, SemanticQuery, WhereClause } from "@pa/semantic";
+import type { Dataset, Metric, Scalar, SemanticQuery, WhereClause } from "@pa/semantic";
 import { ValidationError } from "./errors.ts";
 
 export type Leaf = Extract<Metric, { dataset: string }>;
-export type Scalar = string | number | boolean | null;
 export type Params = Scalar[];
 export const bind = (params: Params, value: Scalar) => `$${params.push(value)}`;
 export const ident = (name: string) => `"${name.replaceAll('"', '""')}"`;

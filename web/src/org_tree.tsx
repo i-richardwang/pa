@@ -2,19 +2,19 @@ import { useState } from "react";
 import { type Catalog, useResource } from "./api.ts";
 import { ErrorText } from "./ui.tsx";
 
-type Selection = { organizations?: string[]; department_ids?: string[] };
+import type { OrgSelection } from "@pa/semantic";
 export function OrgTree({
   value,
   onChange,
 }: {
-  value: Selection;
-  onChange: (v: Selection) => void;
+  value: OrgSelection;
+  onChange: (v: OrgSelection) => void;
 }) {
   const directory = useResource<Catalog["org_directory"]>("/api/catalog/org-directory");
   const [search, setSearch] = useState("");
   const matches = (text: unknown) =>
     String(text).toLowerCase().includes(search.trim().toLowerCase());
-  function choice(field: keyof Selection, id: string, title: string, depth = 0) {
+  function choice(field: keyof OrgSelection, id: string, title: string, depth = 0) {
     const selected = value[field] ?? [];
     return (
       <label key={id} className="check" style={{ paddingInlineStart: depth * 12 }}>

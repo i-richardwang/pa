@@ -1,5 +1,13 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { semanticQuery, type SemanticQuery } from "@pa/semantic";
+import {
+  name,
+  orgSelection,
+  presentation,
+  type Presentation,
+  type OrgSelection,
+  semanticQuery,
+  type SemanticQuery,
+} from "@pa/semantic";
 import { z } from "zod";
 import type { Principal } from "../engine/access_control.ts";
 import { NotFoundError, ValidationError, QueryTimeoutError } from "../engine/errors.ts";
@@ -7,7 +15,7 @@ import { executeQuery, streamExportCsv } from "../engine/query_executor.ts";
 import { projectRecords, projectionSchema } from "../engine/record_projection.ts";
 import type { DuckDbEngine } from "../engine/snapshot_manager.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
-import { historyPage, name, orgSelection, overrides, presentation } from "./contracts.ts";
+import { historyPage, overrides } from "./contracts.ts";
 import type { Governance } from "./governance_service.ts";
 import type { Reports } from "./report_service.ts";
 import type { Boards } from "./board_service.ts";
@@ -16,7 +24,7 @@ const hash = (token: string) => createHash("sha256").update(token).digest("hex")
 const runMetadata = z.object({
   presentation,
   org_filter: orgSelection.optional(),
-  snapshot_fingerprint: z.string().optional(),
+  snapshot_fingerprint: z.string().min(1),
   row_count: z.int(),
   as_of_month: z.string(),
   duration_ms: z.number(),
@@ -61,7 +69,7 @@ export function effectiveQuery(query: SemanticQuery, input: z.input<typeof overr
         : ("none" as const),
   };
 }
-function narrowed(p: Principal, selection?: z.infer<typeof orgSelection>): Principal {
+function narrowed(p: Principal, selection?: OrgSelection): Principal {
   return selection ? { ...p, orgFilter: { kind: "scoped", ...selection } } : p;
 }
 export function createRunStore(
@@ -84,8 +92,8 @@ export function createRunStore(
   async function runQuery(
     p: Principal,
     input: SemanticQuery,
-    view?: z.infer<typeof presentation>,
-    orgFilter?: z.infer<typeof orgSelection>,
+    view?: Presentation,
+    orgFilter?: OrgSelection,
   ) {
     const start = performance.now();
     try {

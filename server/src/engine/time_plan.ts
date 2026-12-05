@@ -1,16 +1,17 @@
 import {
   resolveTimeSpec,
   type Period,
+  type Bucket,
+  type Wave,
+  type SourceContext,
+  type TimeContext,
   type Metric,
   type SemanticQuery,
   type TimeSpec,
 } from "@pa/semantic";
 import type { AuthorizedCatalog } from "./access_control.ts";
 import { ValidationError } from "./errors.ts";
-import type { SourceContext, TimeContext, Wave } from "./snapshot_manager.ts";
 
-import type { Bucket } from "@pa/semantic";
-export type { Bucket } from "@pa/semantic";
 function observation(period: Period, occurrence?: Wave): Bucket["observation"] {
   return {
     status: !occurrence
@@ -22,7 +23,7 @@ function observation(period: Period, occurrence?: Wave): Bucket["observation"] {
   };
 }
 function buckets(time: TimeSpec, context: SourceContext, anchor: string): Bucket[] {
-  let resolved: ReturnType<typeof resolveTimeSpec>;
+  let resolved: ReturnType<typeof resolveTimeSpec<Wave>>;
   try {
     resolved = resolveTimeSpec(time, { as_of_month: anchor, occurrences: context.occurrences });
   } catch (e) {
@@ -38,7 +39,7 @@ function buckets(time: TimeSpec, context: SourceContext, anchor: string): Bucket
       const period = { from: month, to: month };
       result.push({ ...period, kind, observation: observation(period, wave) });
     };
-    for (const wave of resolved.occurrences) add(wave as Wave, "primary");
+    for (const wave of resolved.occurrences) add(wave, "primary");
     if (
       !result.length &&
       time.kind === "observation" &&
@@ -47,7 +48,7 @@ function buckets(time: TimeSpec, context: SourceContext, anchor: string): Bucket
       time.selection.kind !== "occurrences"
     )
       add(undefined, "primary");
-    if (resolved.comparison) add(resolved.comparison as Wave, "comparison");
+    if (resolved.comparison) add(resolved.comparison, "comparison");
   } else {
     for (const kind of ["primary", "comparison"] as const) {
       for (const p of (kind === "primary" ? resolved.buckets : resolved.comparison) ?? []) {

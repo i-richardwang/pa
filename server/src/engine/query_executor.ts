@@ -1,16 +1,20 @@
-import type { ColumnMetadata, QueryResult, ResultRow, SemanticQuery } from "@pa/semantic";
+import type {
+  Bucket,
+  ColumnMetadata,
+  QueryResult,
+  Scalar,
+  ResultRow,
+  SemanticQuery,
+} from "@pa/semantic";
 import { authorizeCatalog, type AuthorizedCatalog, type Principal } from "./access_control.ts";
 import { LimitExceededError } from "./errors.ts";
 import { compileQuery } from "./sql_compiler.ts";
-import type { Scalar } from "./sql_expressions.ts";
 import { boundSnapshot, type DataSnapshot, type DuckDbEngine } from "./snapshot_manager.ts";
-import { evaluationPeriod, type Bucket } from "./time_plan.ts";
-export { projectRecords } from "./record_projection.ts";
+import { evaluationPeriod } from "./time_plan.ts";
 
 export const INTERACTIVE_ROW_LIMIT = 2_000;
 export const EXPORT_ROW_LIMIT = 50_000;
 type Plan = ReturnType<typeof compileQuery>;
-export type { QueryResult } from "@pa/semantic";
 function columns(c: AuthorizedCatalog, plan: Plan): ColumnMetadata[] {
   const out: ColumnMetadata[] = [{ key: "bucket_idx", title: "期间", role: "time" }];
   const add = (key: string, label_for?: string) => {

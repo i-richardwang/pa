@@ -3,10 +3,9 @@ import { Modal, ErrorText } from "./ui.tsx";
 import "./styles.css";
 import { createRoot } from "react-dom/client";
 import { useCallback, useState } from "react";
-import { chartTitles, ViewRenderer, type DrillCell, type Presentation } from "@pa/result-view";
+import { chartTitles, ViewRenderer, type DrillCell } from "@pa/result-view";
 import { inspect, useWidgetHost } from "./widget_host.ts";
-import { presentationIntent, visualPreferences, queryResult } from "@pa/semantic";
-const presentation = presentationIntent.extend({ preferences: visualPreferences.optional() });
+import { presentation, queryResult, chartType } from "@pa/semantic";
 function parseRun(raw: unknown) {
   if (
     !raw ||
@@ -51,7 +50,7 @@ function Result({ run, app }: { run: Run; app: ReturnType<typeof useWidgetHost>[
           aria-label="呈现方式"
           value={view.type}
           onChange={(e) =>
-            setView({ type: e.target.value as Presentation["type"], preferences: view.preferences })
+            setView({ type: chartType.parse(e.target.value), preferences: view.preferences })
           }
         >
           {Object.entries(chartTitles).map(([k, n]) => (

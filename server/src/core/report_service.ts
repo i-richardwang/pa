@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { semanticQuery, validateQueryFeasibility, type SemanticCatalog } from "@pa/semantic";
+import {
+  presentation,
+  semanticQuery,
+  validateQueryFeasibility,
+  type SemanticCatalog,
+} from "@pa/semantic";
 import type { z } from "zod";
 import { authorizeCatalog, type Principal } from "../engine/access_control.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../engine/errors.ts";
@@ -10,7 +15,6 @@ import {
   editable,
   listAssets,
   type overrides,
-  presentation,
   readable,
   reportCreate,
   reportPatch,
@@ -157,7 +161,7 @@ export function createReportService(db: SqliteDatabase, catalog: SemanticCatalog
       );
     },
     archive: (p: Principal, id: string, r: number) => change(p, id, {}, r, true),
-    unarchive: (p: Principal, id: string, r: number) => change(p, id, {}, r, false),
+    restore: (p: Principal, id: string, r: number) => change(p, id, {}, r, false),
     async run(p: Principal, id: string, input: z.input<typeof overrides> = {}) {
       const r = active(p, id),
         q = effectiveQuery(r.query_ir, input);

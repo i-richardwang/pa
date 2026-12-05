@@ -2,15 +2,20 @@
 
 SQLite 使用 WAL 与外键约束。迁移器在取得写锁后核对已应用的编号与文件名，按序执行待处理的 SQL 并登记版本。迁移失败时整批回滚。
 
-报告与看板默认私有。修改操作应以主键和预期 revision 作为更新条件，并在同一事务中递增 revision。报告历史保留每次保存的定义。查询记录与审计只持久化定义、授权审计标识和运行元数据。
+报告与看板默认私有。修改操作应以主键和预期 revision 作为更新条件，并在同一事务中递增 revision。报告历史保留最近 20 个版本的定义。查询记录与审计只持久化定义、授权审计标识和运行元数据。
 
-表结构见 [0001_initial.sql](../server/src/storage/migrations/0001_initial.sql)。
+应用库和认证库各自记录迁移版本，共用上述加锁迁移器。初始结构分别见 [应用库迁移](../server/src/storage/migrations/0001_initial.sql) 与 [Better Auth 迁移](../server/src/storage/auth_migrations/0001_better_auth_initial.sql)。
 
 ## 数据发布清单
 
-发布者在不可变版本目录写完 Parquet 和 `manifest.json` 后原子替换 `current` 链接。每个不同的数据版本须有唯一指纹。v2 清单使用 `schema_version: 2`（省略时按 v2 解析）、`version`、`content_fingerprint` 和按文件名索引的 `files`。可选的 `semantic_package` 指向包 ID，`as_of_month` 使用 YYYY-MM。文件元数据可声明十六进制 SHA-256 和行数。验证器检查路径、摘要、必需列和物理类型；行数供发布者描述数据规模。
+发布者在不可变版本目录写完 Parquet 和 `manifest.json` 后原子替换 `current` 链接。每个数据版本使用唯一指纹。两种清单均可声明 `semantic_package`、截至月 `as_of_month`（YYYY-MM）、文件 SHA-256 与行数。
 
-构建清单格式（`build_id` 与 `artifacts`）同样兼容：每个 artifact 通过 `file` 标识文件，也可声明摘要和行数，可选 `schema_version` 与 `as_of_month`。服务以 `build_id` 标识快照，缺少截止月时从主日历锚点的最大月份推导。
+| 清单 | 快照身份 | 文件索引 | 可选的 `schema_version` |
+| --- | --- | --- | --- |
+| 文件清单 | `version` 与 `content_fingerprint` | `files` 以文件名为键 | 2 |
+| ETL 构建清单 | `build_id` 同时作为版本与指纹 | `artifacts` 中每项的 `file` 指定文件名 | 正整数 |
+
+服务校验路径、声明的摘要、必需列及物理类型。行数供发布者描述数据规模。缺少截至月时，服务从主日历锚点推导最大月份。
 
 ## 协调备份与恢复
 

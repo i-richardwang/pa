@@ -4,7 +4,6 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import { assembleSemanticPackage, type SemanticCatalog } from "@pa/semantic";
 import { verifyPublication } from "./publication.ts";
 import { resolveInside } from "./resolve_inside.ts";
-export { resolveInside } from "./resolve_inside.ts";
 import { parseDocument } from "yaml";
 import { z } from "zod";
 
@@ -17,7 +16,7 @@ export async function readYaml(root: string, path: string): Promise<unknown> {
 export async function yamlNames(root: string, dir: string) {
   return (await readdir(await resolveInside(root, dir))).filter((n) => /\.ya?ml$/.test(n)).sort();
 }
-export async function verifyParquet(catalog: SemanticCatalog, dataDir: string) {
+export async function verifyDataDirectory(catalog: SemanticCatalog, dataDir: string) {
   const snapshot = await resolveInside(dataDir, "current");
   const instance = await DuckDBInstance.create(":memory:");
   try {
@@ -52,6 +51,6 @@ export async function loadSemanticPackage(root: string, dataDir?: string) {
     metrics,
     policies: await readYaml(root, "policies.yml"),
   });
-  if (dataDir !== undefined) await verifyParquet(catalog, dataDir);
+  if (dataDir !== undefined) await verifyDataDirectory(catalog, dataDir);
   return catalog;
 }

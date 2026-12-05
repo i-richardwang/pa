@@ -1,11 +1,14 @@
-import { dependencies, type Dataset, type Metric, type SemanticCatalog } from "@pa/semantic";
+import {
+  dependencies,
+  type Dataset,
+  type OrgScope,
+  type Metric,
+  type SemanticCatalog,
+} from "@pa/semantic";
 import { ForbiddenError } from "./errors.ts";
 import { bind, dimensionSql, ident, type Leaf, type Params } from "./sql_expressions.ts";
 
 export type Role = "viewer" | "analyst" | "admin";
-export type OrgScope =
-  | { kind: "all" }
-  | { kind: "scoped"; organizations?: string[]; department_ids?: string[] };
 export type Principal = {
   userId: string;
   email: string;

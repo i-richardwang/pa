@@ -1,7 +1,14 @@
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
-import type { Dataset, SemanticCatalog, Wave, SourceContext, TimeContext } from "@pa/semantic";
+import type {
+  Dataset,
+  QueryResult,
+  SemanticCatalog,
+  Wave,
+  SourceContext,
+  TimeContext,
+} from "@pa/semantic";
 import { join } from "node:path";
 import { readPublication, verifyPublication } from "./publication.ts";
 import {
@@ -21,11 +28,9 @@ import {
   QueryTimeoutError,
   ConflictError,
 } from "./errors.ts";
-import { resolveInside } from "./package_loader.ts";
+import { resolveInside } from "./resolve_inside.ts";
 import { bind, dimensionSql, ident, type Params } from "./sql_expressions.ts";
-import type { QueryResult } from "./query_executor.ts";
 
-export type { Wave, SourceContext, TimeContext } from "@pa/semantic";
 type ScopedWave = Wave & { organization: string; path: string | null };
 export type DataSnapshot = Awaited<ReturnType<typeof loadSnapshot>>;
 type Options = {

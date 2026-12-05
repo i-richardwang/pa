@@ -23,7 +23,6 @@ import {
   boardCreate,
   boardPatch,
   describeError,
-  name,
   queryInput,
   reportCreate,
   reportPatch,
@@ -32,6 +31,7 @@ import {
 import { feedbackInput, termCreate } from "../core/governance_service.ts";
 import { createServices } from "../core/services.ts";
 import { createCapabilities } from "../capabilities/registry.ts";
+import { name } from "@pa/semantic";
 import { serveMcp } from "./mcp_server.ts";
 
 export type AppDeps = {
@@ -141,7 +141,7 @@ export function createHttpApp({ config, db, engine, auth, webDir = config.webDir
     c.header("Cache-Control", "no-store");
   });
   app.all("/mcp", (c) =>
-    identity.mcp(c.req.raw, (p) => serveMcp(c.req.raw, p, caps, s, !!auth, config.baseUrl, webDir)),
+    identity.mcp(c.req.raw, (p) => serveMcp(c.req.raw, p, caps, s, !!auth, webDir)),
   );
   app.get("/export/:ticket", async (c) => {
     const p = await identity.exportDownload(c.req.raw.headers);
@@ -220,7 +220,7 @@ export function createHttpApp({ config, db, engine, auth, webDir = config.webDir
       ),
     ),
   );
-  for (const action of ["archive", "unarchive"] as const)
+  for (const action of ["archive", "restore"] as const)
     app.post(`/api/reports/:id/${action}`, async (c) =>
       c.json(
         s.reports[action](

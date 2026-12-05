@@ -165,7 +165,7 @@ export async function withSample<T>(
   fn: (e: Awaited<ReturnType<typeof createDuckDbEngine>>, dir: string) => Promise<T>,
   large = false,
 ) {
-  const dir = await mkdtemp(join(tmpdir(), "m1-query-"));
+  const dir = await mkdtemp(join(tmpdir(), "pa-query-"));
   try {
     const version = join(dir, "v1");
     await mkdir(version);

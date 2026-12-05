@@ -1,18 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { SemanticCatalog } from "@pa/semantic";
+import { name, names, type SemanticCatalog } from "@pa/semantic";
 import { z } from "zod";
 import type { Principal } from "../engine/access_control.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../engine/errors.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
-import {
-  adminOnly,
-  historyPage,
-  page,
-  name,
-  names,
-  authorization,
-  transaction,
-} from "./contracts.ts";
+import { adminOnly, historyPage, page, authorization, transaction } from "./contracts.ts";
 import { type Auth, userAuthorization } from "./auth.ts";
 
 export const normalize = (s: string) =>

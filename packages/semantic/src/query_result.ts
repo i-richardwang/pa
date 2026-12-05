@@ -1,12 +1,12 @@
 import { z } from "zod";
-import { valueFormat, decimals } from "./primitives.ts";
+import { valueFormat, decimals, name, orgScope, nonNullScalar } from "./primitives.ts";
 import { valueBasis } from "./time_contract.ts";
 
-const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+export const scalar = nonNullScalar.nullable();
 export type Scalar = z.infer<typeof scalar>;
-const row = z.record(z.string(), scalar);
+export const row = z.record(z.string(), scalar);
 export type ResultRow = z.infer<typeof row>;
-const wave = z.object({ id: z.string(), date: z.string(), title: z.string() });
+export const wave = z.object({ id: z.string(), date: z.string(), title: z.string() });
 export type Wave = z.infer<typeof wave>;
 const sourceContext = z.object({
   actualThrough: z.string().nullable(),
@@ -14,7 +14,7 @@ const sourceContext = z.object({
   occurrences: z.array(wave).optional(),
 });
 export type SourceContext = z.infer<typeof sourceContext>;
-const timeContext = z.record(z.string(), sourceContext);
+export const timeContext = z.record(z.string(), sourceContext);
 export type TimeContext = z.infer<typeof timeContext>;
 const period = z.object({ from: z.string(), to: z.string() });
 const observation = z.object({
@@ -50,14 +50,7 @@ export const queryResult = z.object({
     as_of_month: z.string(),
     time_context: timeContext,
     observation_scopes: z.array(z.string()),
-    org_scope_summary: z.discriminatedUnion("kind", [
-      z.object({ kind: z.literal("all") }),
-      z.object({
-        kind: z.literal("scoped"),
-        organizations: z.array(z.string()).optional(),
-        department_ids: z.array(z.string()).optional(),
-      }),
-    ]),
+    org_scope_summary: orgScope,
     suppressed_count: z.int(),
     suppressed_cells: z
       .array(z.object({ row: z.int(), column: z.string(), summary: z.boolean() }))
@@ -79,5 +72,6 @@ export const recordsPage = z.object({
   offset: z.int().nonnegative(),
   limit: z.int().positive(),
   has_more: z.boolean(),
-  data_as_of: z.string(),
+  data_as_of: name,
 });
+export type RecordsPage = z.infer<typeof recordsPage>;

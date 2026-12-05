@@ -2,8 +2,13 @@ import { useState, useMemo, useRef } from "react";
 import { flushSync } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Play, Download, History, Plus, Clock, SlidersHorizontal } from "lucide-react";
-import { ViewRenderer, type DrillCell, type Presentation } from "@pa/result-view";
-import { validateQueryFeasibility, type SemanticQuery } from "@pa/semantic";
+import { ViewRenderer, type DrillCell } from "@pa/result-view";
+import {
+  validateQueryFeasibility,
+  type SemanticQuery,
+  type OrgSelection,
+  type Presentation,
+} from "@pa/semantic";
 import {
   api,
   ApiError,
@@ -37,8 +42,13 @@ const fromReport = (r: Report): Draft => ({
   visibility: r.visibility,
   is_official: r.is_official,
 });
-type OrgFilter = Omit<NonNullable<Principal["orgFilter"]>, "kind">;
-type Initial = { orgFilter?: OrgFilter; draft: Draft; report?: Report; run?: Run; error?: unknown };
+type Initial = {
+  orgFilter?: OrgSelection;
+  draft: Draft;
+  report?: Report;
+  run?: Run;
+  error?: unknown;
+};
 async function initialize(
   id: string | undefined,
   from: string | null,
@@ -64,7 +74,7 @@ async function initialize(
   }
   if (from) {
     const r = await api<
-      Pick<Run, "query" | "presentation"> & { metadata: { org_filter?: OrgFilter } }
+      Pick<Run, "query" | "presentation"> & { metadata: { org_filter?: OrgSelection } }
     >(`/api/query/runs/${encodeURIComponent(from)}`, undefined, "GET", signal);
     Object.assign(draft, { query: r.query, presentation: r.presentation });
     return {
@@ -301,7 +311,7 @@ function Editor({
                   onClick={() =>
                     act(async () => {
                       const r = await api<Report>(
-                        t + (report.archived_at ? "/unarchive" : "/archive"),
+                        t + (report.archived_at ? "/restore" : "/archive"),
                         { if_revision: report.revision },
                       );
                       accept(r);
@@ -310,7 +320,7 @@ function Editor({
                     })
                   }
                 >
-                  {report.archived_at ? "取消归档" : "归档"}
+                  {report.archived_at ? "恢复报告" : "归档"}
                 </button>
               )}
             </>

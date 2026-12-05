@@ -1,7 +1,6 @@
 import { useLayoutEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { Presentation } from "@pa/result-view";
-import type { QueryResult, SemanticQuery } from "@pa/semantic";
+import type { Presentation, QueryResult, SemanticQuery } from "@pa/semantic";
 import type { createCatalogService } from "../../server/src/core/catalog_service.ts";
 import type { Boards } from "../../server/src/core/board_service.ts";
 import type { Reports } from "../../server/src/core/report_service.ts";
@@ -18,16 +17,6 @@ export interface Run {
   presentation: Presentation;
   explore_url: string;
   time_override_status?: "applied" | "none" | "partial";
-}
-export interface RecordsPage {
-  title: string;
-  fields: { member: string; title: string }[];
-  rows: Record<string, unknown>[];
-  total_matched: number;
-  offset: number;
-  limit: number;
-  has_more: boolean;
-  data_as_of: string;
 }
 export class ApiError extends Error {
   status: number;

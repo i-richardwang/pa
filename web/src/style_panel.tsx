@@ -1,14 +1,9 @@
-import {
-  chartTitles,
-  channelPool,
-  CHART_SERIES,
-  TABLE_SHADING_TOKENS,
-  type Presentation,
-} from "@pa/result-view";
+import { chartTitles, channelPool, CHART_SERIES, TABLE_SHADING_TOKENS } from "@pa/result-view";
 import {
   assignChannels,
-  defaultChannels,
+  chartType,
   splitCandidates,
+  type Presentation,
   type QueryResult,
   type VisualPreferences,
 } from "@pa/semantic";
@@ -31,22 +26,21 @@ export function StylePanel({
       <fieldset>
         <legend>呈现方式</legend>
         <div className="chartbuttons">
-          {Object.entries(chartTitles).map(([t, title]) => (
+          {chartType.options.map((type) => (
             <button
               type="button"
-              key={t}
-              aria-pressed={view.type === t}
+              key={type}
+              aria-pressed={view.type === type}
               onClick={() => {
-                const type = t as Presentation["type"];
-                const defaults = defaultChannels(type, pool);
+                const defaults = type === "table" ? undefined : assignChannels(type, pool);
                 setView({
                   type,
-                  ...(defaults && !("dimensions" in defaults) ? defaults : {}),
+                  ...defaults,
                   preferences: prefs,
                 });
               }}
             >
-              {title}
+              {chartTitles[type]}
             </button>
           ))}
         </div>

@@ -6,14 +6,14 @@ import { z } from "zod";
 import type { Capabilities } from "../capabilities/registry.ts";
 import type { Principal } from "../engine/access_control.ts";
 import type { Services } from "../core/services.ts";
-import { describeError, name } from "../core/contracts.ts";
+import { name } from "@pa/semantic";
+import { describeError } from "../core/contracts.ts";
 export function serveMcp(
   request: Request,
   p: Principal,
   caps: Capabilities,
   s: Services,
   authenticated: boolean,
-  baseUrl: string,
   webDir: string,
 ) {
   return createMcpHandler(() => {
@@ -70,32 +70,11 @@ export function serveMcp(
         uri,
         { description: kind === "result" ? "分析结果" : "单元格明细" },
         async () => {
-          let html: string;
-          try {
-            html = await readFile(join(webDir, "widget", `${kind}.html`), "utf8");
-          } catch (e) {
-            if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-            html = `<!doctype html><html lang="zh"><meta charset="utf-8"><title>PA</title>
-<p>${kind === "result" ? "分析结果" : "单元格明细"}</p><a id="explore" href="${baseUrl}/explore" target="_blank" rel="noreferrer">在控制台打开精调</a>
-<script>
-const link = document.getElementById("explore");
-const send = (message) => parent.postMessage({jsonrpc:"2.0", ...message}, "*");
-addEventListener("message", event => {
-  if (event.source !== parent || !event.data) return;
-  const message = event.data;
-  if (message.id === 1 && message.result) send({method:"ui/notifications/initialized",params:{}});
-  if (message.method === "ui/notifications/tool-input") {
-    const run = message.params?.arguments?.run_id;
-    if (typeof run === "string") {
-      const url = new URL(link.href);
-      url.searchParams.set("from_run", run);
-      link.href = url.href;
-    }
-  }
-});
-send({id:1,method:"ui/initialize",params:{protocolVersion:"2026-01-26",appInfo:{name:"pa",version:"0.2.0"},appCapabilities:{}}});
-</script></html>`;
-          }
+          const html = await readFile(join(webDir, "widget", `${kind}.html`), "utf8").catch(
+            (error: unknown) => {
+              throw new Error(`Widget resource unavailable: ${kind}`, { cause: error });
+            },
+          );
           return { contents: [{ uri, mimeType: RESOURCE_MIME_TYPE, text: html }] };
         },
       );

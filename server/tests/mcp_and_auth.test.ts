@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { serve } from "@hono/node-server";
@@ -26,6 +26,7 @@ async function fixture(
     base: string;
     db: SqliteDatabase;
     auth?: Awaited<ReturnType<typeof openAuth>>["auth"];
+    webDir: string;
     services: ReturnType<typeof createServices>;
   }) => Promise<void>,
 ) {
@@ -60,12 +61,14 @@ async function fixture(
           })
         : undefined;
       const webDir = join(dir, "web");
-      await mkdir(webDir);
+      await mkdir(join(webDir, "widget"), { recursive: true });
+      for (const kind of ["result", "records"])
+        await writeFile(join(webDir, "widget", `${kind}.html`), `<title>${kind}</title>`);
       await writeFile(join(webDir, "index.html"), "<title>PA fixture</title>");
       await writeFile(join(webDir, "asset.txt"), "asset");
       const services = createServices(db, engine, base, accounts?.auth);
       app = createHttpApp({ config, db, engine, auth: accounts?.auth, webDir });
-      await fn({ db, base, auth: accounts?.auth, services });
+      await fn({ db, base, auth: accounts?.auth, services, webDir });
       assert.deepEqual(authErrors, []);
     } finally {
       await new Promise<void>((done) => {
@@ -100,10 +103,10 @@ function rpc(base: string, method: string, params: unknown, token?: string) {
     },
   );
 }
-async function rpcResult(response: Response) {
+async function rpcEnvelope(response: Response) {
   const body = await response.text();
   assert.equal(response.status, 200, body);
-  const data = JSON.parse(
+  return JSON.parse(
     body.startsWith("{")
       ? body
       : body
@@ -111,6 +114,9 @@ async function rpcResult(response: Response) {
           .find((l) => l.startsWith("data:"))!
           .slice(5),
   );
+}
+async function rpcResult(response: Response) {
+  const data = await rpcEnvelope(response);
   assert.ok(!data.error, JSON.stringify(data.error));
   return data.result;
 }
@@ -191,7 +197,7 @@ async function oauthToken(base: string, cookie: string) {
 }
 test("Open mode serves SPA, REST and all seven capabilities over Streamable HTTP", async () => {
   assert.throws(() => readConfig({}), /PA_AUTH_SECRET/);
-  await fixture(false, async ({ base, db }) => {
+  await fixture(false, async ({ base, db, webDir }) => {
     assert.equal((await json(await fetch(`${base}/api/me`))).email, "local@pa.local");
     assert.match(await (await fetch(`${base}/explore?from_run=id`)).text(), /PA fixture/);
     assert.equal(await (await fetch(`${base}/asset.txt`)).text(), "asset");
@@ -249,11 +255,18 @@ test("Open mode serves SPA, REST and all seven capabilities over Streamable HTTP
       (await call("submit_gap_feedback", { ask: "Gap", detail: "Need another measure" })).status,
       "open",
     );
-    assert.equal(
-      (await rpcResult(await rpc(base, "resources/read", { uri: "ui://pa/result.html" })))
-        .contents[0].mimeType,
-      "text/html;profile=mcp-app",
-    );
+    for (const kind of ["result", "records"]) {
+      const uri = `ui://pa/${kind}.html`;
+      const resource = await rpcResult(await rpc(base, "resources/read", { uri }));
+      assert.deepEqual(resource.contents, [
+        { uri, mimeType: "text/html;profile=mcp-app", text: `<title>${kind}</title>` },
+      ]);
+    }
+    await unlink(join(webDir, "widget", "records.html"));
+    const missing = await rpc(base, "resources/read", { uri: "ui://pa/records.html" });
+    const envelope = await rpcEnvelope(missing);
+    assert.equal(envelope.result, undefined);
+    assert.match(envelope.error.message, /Widget resource unavailable: records/);
     assert.ok((await call("show_result_card", { run_id: run.run_id })).explore_url);
     const status = await post(base, `/api/reports/${report.reports[0].id}/revisions/1/restore`, {
       if_revision: 2,

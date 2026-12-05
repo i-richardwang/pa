@@ -2,8 +2,9 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
   assembleSemanticPackage,
-  defaultChannels,
+  assignChannels,
   expandTimeBuckets,
+  metricSchema,
   resolveTimeSpec,
   roundHalfUp,
   semanticQuery,
@@ -66,6 +67,17 @@ test("assembly rejects unresolved, cyclic, incompatible and duplicate definition
         ),
       ),
     /Conflicting dimension/,
+  );
+});
+test("leaf predicates belong to the aggregation and windows belong to the time contract", () => {
+  const leaf = catalog.metrics.get("separation_count")!;
+  assert.ok("agg" in leaf);
+  const where = { column: "leave_type", op: "one_of", value: ["主动离职"] };
+  assert.ok(metricSchema.safeParse({ ...leaf, agg: { ...leaf.agg, where } }).success);
+  assert.equal(metricSchema.safeParse({ ...leaf, where }).success, false);
+  assert.equal(
+    metricSchema.safeParse({ ...leaf, window: leaf.time_contract.window }).success,
+    false,
   );
 });
 test("calendar and observation periods resolve independently", () => {
@@ -148,7 +160,7 @@ test("editor and compiler receive diagnostics for unsupported combinations", () 
     }).includes("column_cycle"),
   );
   assert.ok(codes({ columns: [] }).includes("invalid_query"));
-  assert.deepEqual(defaultChannels("pie", { dimensions: ["region"], measures: ["sales"] }), {
+  assert.deepEqual(assignChannels("pie", { dimensions: ["region"], measures: ["sales"] }), {
     x: "region",
     y: ["sales"],
   });

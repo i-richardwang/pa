@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { id, label, decimals, predicates, scalar, valueFormat } from "./primitives.ts";
-import { timeContract, windowSchema, type TimeContract } from "./time_contract.ts";
+import { id, label, decimals, predicates, nonNullScalar, valueFormat } from "./primitives.ts";
+import { timeContract, type TimeContract } from "./time_contract.ts";
 
 const named = { id, title: label, description: label };
 const group = z.strictObject(named);
@@ -55,7 +55,7 @@ const dimension = z
     description: label.optional(),
     dimension_group: id.optional(),
     entity_label: id.optional(),
-    value_order: z.array(scalar).min(1).optional(),
+    value_order: z.array(nonNullScalar).min(1).optional(),
     numeric_filterable: z.boolean().optional(),
     user_note: z.union([z.boolean(), label]).optional(),
     ai_context: label.optional(),
@@ -169,8 +169,6 @@ export const metricSchema = z
       ...metricFields,
       dataset: id,
       agg: aggregation,
-      where: conditions,
-      window: windowSchema.optional(),
       drilldown: z.strictObject({ record_set: id }).optional(),
     }),
     z.strictObject({
@@ -179,13 +177,7 @@ export const metricSchema = z
       drilldown: z.strictObject({ from: id }).optional(),
     }),
   ])
-  .refine((m) => m.internal || m.domain, "Public metric requires domain")
-  .transform((m) => {
-    if (!("dataset" in m)) return m;
-    const { where, ...leaf } = m;
-    if (!where) return leaf;
-    return { ...leaf, agg: { ...leaf.agg, where: [leaf.agg.where ?? [], where].flat() } };
-  });
+  .refine((m) => m.internal || m.domain, "Public metric requires domain");
 export type Metric = z.infer<typeof metricSchema>;
 const mapping = z.strictObject({ org_scope: id, department_path_column: id.nullable().optional() });
 export const policiesSchema = z.strictObject({
@@ -239,9 +231,6 @@ export function dependencies(m: Metric) {
     ...("formula" in m ? formulaReferences(m.formula) : []),
     ...(m.guards ?? []).map((g) => g.support_metric),
   ];
-}
-function signature(value: unknown) {
-  return JSON.stringify(value);
 }
 function basis(c: TimeContract) {
   if (typeof c.window === "object") return "rolling";
@@ -331,7 +320,7 @@ export function assembleSemanticPackage(files: PackageFiles) {
       if (!dim.internal) {
         const previous = dimensions.get(dim.id);
         const semanticKey = (v: z.infer<typeof dimension>) =>
-          signature({
+          JSON.stringify({
             type: v.type,
             title: v.title,
             dimension_group: v.dimension_group,
@@ -405,8 +394,6 @@ export function assembleSemanticPackage(files: PackageFiles) {
         throw new Error(`Time source mismatch: ${m.id}`);
       if (m.drilldown && d.record_set?.id !== m.drilldown.record_set)
         throw new Error(`Unknown record set for ${m.id}`);
-      if (m.window && signature(m.window) !== signature(c.window))
-        throw new Error(`Window mismatch: ${m.id}`);
       if (c.aggregation === "recompute") throw new Error(`Leaf metric cannot recompute: ${m.id}`);
     } else {
       const refs = formulaReferences(m.formula);
@@ -437,7 +424,7 @@ export function assembleSemanticPackage(files: PackageFiles) {
       }
       for (const key of values) {
         const dep = need(metrics, key, m.id);
-        const sameWindow = signature(dep.time_contract.window) === signature(c.window);
+        const sameWindow = JSON.stringify(dep.time_contract.window) === JSON.stringify(c.window);
         const stockDenominator =
           dep.time_contract.window === "selected" && dep.time_contract.aggregation === "last";
         if (!sameWindow && !(c.aggregation === "recompute" && stockDenominator))

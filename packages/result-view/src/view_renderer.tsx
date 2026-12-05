@@ -1,6 +1,6 @@
 import { useMemo, useId } from "react";
 import { ScanLine } from "lucide-react";
-import type { QueryResult } from "@pa/semantic";
+import type { Presentation, QueryResult } from "@pa/semantic";
 import {
   bucketLabel,
   compilePresentation,
@@ -8,7 +8,6 @@ import {
   formatValue,
   periodLabel,
   type DrillAction,
-  type Presentation,
   type ViewModel,
 } from "./compiler.ts";
 import { DataTable } from "./data_table.tsx";

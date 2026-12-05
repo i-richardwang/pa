@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import type { DuckDBConnection } from "@duckdb/node-api";
-import { referencedColumns, type SemanticCatalog } from "@pa/semantic";
+import { referencedColumns, yearMonth, type SemanticCatalog } from "@pa/semantic";
 import { ident } from "./sql_expressions.ts";
 import { z } from "zod";
 import { resolveInside } from "./resolve_inside.ts";
@@ -14,31 +14,26 @@ const metadata = z.object({
     .optional(),
   rows: z.int().nonnegative().optional(),
 });
+const publicationContext = {
+  semantic_package: z.string().min(1).optional(),
+  as_of_month: yearMonth.optional(),
+};
 const manifest = z.union([
   z.object({
+    ...publicationContext,
     schema_version: z.literal(2).optional(),
-    semantic_package: z.string().min(1).optional(),
     version: z.string().min(1),
     content_fingerprint: z.string().min(1),
-    as_of_month: z
-      .string()
-      .regex(/^[1-9]\d{3}-(0[1-9]|1[0-2])$/)
-      .optional(),
     files: z.record(z.string(), metadata),
   }),
   z.object({
+    ...publicationContext,
     schema_version: z.int().positive().optional(),
     build_id: z.string().min(1),
-    semantic_package: z.string().min(1).optional(),
-    as_of_month: z
-      .string()
-      .regex(/^[1-9]\d{3}-(0[1-9]|1[0-2])$/)
-      .optional(),
     artifacts: z.record(z.string(), metadata.extend({ file: z.string().min(1) })),
   }),
 ]);
-export interface NormalizedPublication {
-  format: "files" | "artifacts";
+interface NormalizedPublication {
   semanticPackage?: string;
   version: string;
   fingerprint: string;
@@ -56,7 +51,6 @@ export async function readPublication(dir: string): Promise<NormalizedPublicatio
       files.set(file, meta);
     }
     return {
-      format: "artifacts",
       semanticPackage: raw.semantic_package,
       version: raw.build_id,
       fingerprint: raw.build_id,
@@ -65,7 +59,6 @@ export async function readPublication(dir: string): Promise<NormalizedPublicatio
     };
   }
   return {
-    format: "files",
     semanticPackage: raw.semantic_package,
     version: raw.version,
     fingerprint: raw.content_fingerprint,

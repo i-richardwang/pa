@@ -1,5 +1,15 @@
 import {
   datasetSchema,
+  name,
+  names,
+  presentation,
+  wave,
+  timeContext,
+  scalar,
+  queryResult,
+  recordsPage,
+  valueFormat,
+  decimals,
   manifestSchema,
   semanticQuery,
   timeConstraints,
@@ -11,9 +21,6 @@ import type { Services } from "../core/services.ts";
 import {
   describeError,
   listFilter,
-  name,
-  names,
-  presentation,
   queryInput,
   reportCreate,
   reportPatch,
@@ -35,8 +42,8 @@ const dimension = member.extend({
 });
 const measure = member.extend({
   domain: z.string(),
-  format: z.enum(["integer", "decimal", "percent", "percentage_point", "currency"]),
-  decimals: z.int(),
+  format: valueFormat,
+  decimals,
   value_basis: valueBasis,
   time_constraints: timeConstraints.optional(),
   capabilities: z.object({ percent_of_total: z.boolean().optional() }),
@@ -45,17 +52,6 @@ const measure = member.extend({
   ai_context: z.string().optional(),
   sensitivity: z.enum(["restricted", "public"]),
 });
-const wave = z.object({ id: z.string(), date: z.string(), title: z.string() });
-const timeContext = z.record(
-  z.string(),
-  z.object({
-    actualThrough: z.string().nullable(),
-    availableThrough: z.string().nullable(),
-    occurrences: z.array(wave).optional(),
-  }),
-);
-const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
-const row = z.record(z.string(), scalar);
 const term = z.looseObject({
   id: z.string(),
   name: z.string(),
@@ -146,23 +142,7 @@ export function createCapabilities(s: Services, baseUrl: string) {
         run_id: z.uuid(),
         query: semanticQuery,
         presentation,
-        result: z.object({
-          columns: z.array(
-            z.looseObject({
-              key: z.string(),
-              title: z.string(),
-              role: z.enum(["time", "dimension", "measure"]),
-            }),
-          ),
-          rows: z.array(row),
-          summary_rows: z.array(row),
-          metadata: z.looseObject({
-            as_of_month: z.string(),
-            time_context: timeContext,
-            duration_ms: z.number(),
-            suppressed_count: z.int(),
-          }),
-        }),
+        result: queryResult,
         explore_url: z.url(),
       }),
       (p, i) => s.query.runQuery(p, i.query, i.presentation, i.org_filter),
@@ -171,18 +151,7 @@ export function createCapabilities(s: Services, baseUrl: string) {
       "inspect_records",
       "按当前权限投影一个指标单元格的构成记录。",
       inspectInput,
-      z.object({
-        record_set_id: z.string(),
-        title: z.string(),
-        description: z.string(),
-        fields: z.array(z.object({ member: z.string(), title: z.string() })),
-        rows: z.array(row),
-        total_matched: z.int(),
-        offset: z.int(),
-        limit: z.int(),
-        has_more: z.boolean(),
-        data_as_of: name,
-      }),
+      recordsPage,
       (p, i) => s.query.inspectRecords(p, i),
     ),
     export_csv: define(

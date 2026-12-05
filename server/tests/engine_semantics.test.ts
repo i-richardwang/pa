@@ -29,7 +29,8 @@ import {
 } from "../src/engine/errors.ts";
 import { compileQuery } from "../src/engine/sql_compiler.ts";
 import { loadSemanticPackage } from "../src/engine/package_loader.ts";
-import { executeQuery, projectRecords, streamExportCsv } from "../src/engine/query_executor.ts";
+import { executeQuery, streamExportCsv } from "../src/engine/query_executor.ts";
+import { projectRecords } from "../src/engine/record_projection.ts";
 import { createDuckDbEngine, type DuckDbEngine } from "../src/engine/snapshot_manager.ts";
 
 import { withSample } from "./engine_fixture.ts";

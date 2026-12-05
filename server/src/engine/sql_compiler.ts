@@ -3,6 +3,7 @@ import {
   dependencies,
   validateQueryFeasibility,
   semanticQuery,
+  type Bucket,
   type Dataset,
   type Formula,
   type Metric,
@@ -21,7 +22,7 @@ import {
   type Leaf,
   type Params,
 } from "./sql_expressions.ts";
-import { evaluationPeriod, planTime, type Bucket } from "./time_plan.ts";
+import { evaluationPeriod, planTime } from "./time_plan.ts";
 
 type Column = SemanticQuery["columns"][number];
 type Measure = Exclude<Column, { kind: "calc" }>;

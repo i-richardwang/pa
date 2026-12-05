@@ -1,4 +1,4 @@
-import { semanticQuery } from "@pa/semantic";
+import { row, semanticQuery } from "@pa/semantic";
 import { z } from "zod";
 import {
   authorizeCatalog,
@@ -25,7 +25,7 @@ export const projectionSchema = z.strictObject({
   metric: z.string().optional(),
   column: z.string().optional(),
   bucket_idx: z.int().nonnegative().optional(),
-  cell_coordinates: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])),
+  cell_coordinates: row,
   summary: z.boolean().optional(),
   search: z.string().optional(),
   sort: z.strictObject({ member: z.string(), direction: z.enum(["asc", "desc"]) }).optional(),

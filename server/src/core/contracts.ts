@@ -1,31 +1,23 @@
-import { presentationIntent, visualPreferences, semanticQuery, timeSpec } from "@pa/semantic";
+import {
+  name,
+  names,
+  orgSelection,
+  orgScope,
+  presentation,
+  semanticQuery,
+  timeSpec,
+} from "@pa/semantic";
 import { z } from "zod";
 import { APIError } from "better-auth";
 import { ForbiddenError, NotFoundError, ValidationError, EngineError } from "../engine/errors.ts";
 import type { Principal } from "../engine/access_control.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
-export const name = z.string().trim().min(1).max(300);
-export const names = z.array(name).max(500);
-export const orgSelection = z.strictObject({
-  organizations: names.optional(),
-  department_ids: z
-    .array(name.refine((v) => !v.includes("/")))
-    .max(500)
-    .optional(),
-});
-export const orgScope = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("all") }),
-  orgSelection.extend({ kind: z.literal("scoped") }),
-]);
 export const authorization = z.strictObject({
   role: z.enum(["viewer", "analyst", "admin"]),
   orgScope,
   sensitiveScopes: names,
 });
 export const visibility = z.enum(["private", "shared"]);
-export const presentation = presentationIntent.extend({
-  preferences: visualPreferences.optional(),
-});
 export const queryInput = z.strictObject({
   org_filter: orgSelection.optional(),
   query: semanticQuery,

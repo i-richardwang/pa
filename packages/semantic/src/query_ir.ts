@@ -3,7 +3,7 @@ import { id, label, decimals, predicates, valueFormat } from "./primitives.ts";
 import { timeSpec, type TimeSpec } from "./time_contract.ts";
 import { type SemanticCatalog, type Metric, dependencies } from "./package_schema.ts";
 
-const filter = z.union(predicates("dimension"));
+const filter = z.union(predicates("dimension", 500));
 const filters = z.array(filter).max(30).optional();
 const columnTime = timeSpec.refine(
   (t) =>

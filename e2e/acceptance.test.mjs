@@ -20,7 +20,7 @@ async function json(page, path, body) {
     body === undefined
       ? await page.request.get(path)
       : await page.request.post(path, { data: body });
-  assert.ok(r.ok(), path + " returned " + r.status());
+  assert.ok(r.ok(), `${path} returned ${r.status()}`);
   return r.json();
 }
 async function response(page, suffix, act) {
@@ -28,7 +28,7 @@ async function response(page, suffix, act) {
     page.waitForResponse((r) => new URL(r.url()).pathname.endsWith(suffix)),
     act(),
   ]);
-  assert.ok(r.ok(), suffix + " returned " + r.status());
+  assert.ok(r.ok(), `${suffix} returned ${r.status()}`);
   return r.json();
 }
 async function login(page, path, email) {
@@ -110,28 +110,39 @@ async function explore(page, cat) {
   await page.waitForURL(/\/reports\/[^/?]+$/);
   await page.getByText("v1", { exact: true }).waitFor();
   const reportUrl = new URL(page.url());
-  const pending = Promise.withResolvers(), release = Promise.withResolvers();
-  await page.route("**/api" + reportUrl.pathname, async route => {
-    pending.resolve();
-    await release.promise;
-    await route.continue();
-  }, {times:1});
+  const pending = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  await page.route(
+    `**/api${reportUrl.pathname}`,
+    async (route) => {
+      pending.resolve();
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
   await page.getByLabel("报告标题").fill("修改后的报告");
   await button(page, "保存报告").click();
   await pending.promise;
   await page.getByLabel("报告标题").fill("保存期间继续编辑");
-  const applied = page.waitForResponse(r => r.request().method() === "PATCH" && new URL(r.url()).pathname === "/api"+reportUrl.pathname);
+  const applied = page.waitForResponse(
+    (r) =>
+      r.request().method() === "PATCH" && new URL(r.url()).pathname === `/api${reportUrl.pathname}`,
+  );
   release.resolve();
   assert.ok((await applied).ok());
-  await page.getByText("报告已保存", {exact:true}).waitFor();
-  assert.equal(await page.getByLabel("报告标题").inputValue(),"保存期间继续编辑");
+  await page.getByText("报告已保存", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("报告标题").inputValue(), "保存期间继续编辑");
   await Promise.all([
-    page.waitForEvent("dialog").then(async dialog => {assert.equal(dialog.type(),"confirm");await dialog.dismiss();}),
-    page.locator(".crumb").getByRole("link",{name:"报告与探索",exact:true}).click(),
+    page.waitForEvent("dialog").then(async (dialog) => {
+      assert.equal(dialog.type(), "confirm");
+      await dialog.dismiss();
+    }),
+    page.locator(".crumb").getByRole("link", { name: "报告与探索", exact: true }).click(),
   ]);
-  assert.equal(page.url(),reportUrl.href);
-  await button(page,"保存报告").click();
-  await page.getByText("v3",{exact:true}).waitFor();
+  assert.equal(page.url(), reportUrl.href);
+  await button(page, "保存报告").click();
+  await page.getByText("v3", { exact: true }).waitFor();
   await button(page, "版本历史").click();
   await page
     .getByRole("dialog")
@@ -141,6 +152,12 @@ async function explore(page, cat) {
     .click();
   await page.getByText("已恢复所选版本").waitFor();
   assert.equal(await page.getByLabel("报告标题").inputValue(), "验收报告");
+  const archived = await response(page, "/archive", () => button(page, "归档").click());
+  assert.ok(archived.archived_at);
+  const restored = await response(page, "/restore", () => button(page, "恢复报告").click());
+  assert.equal(restored.archived_at, null);
+  assert.equal(restored.revision, archived.revision + 1);
+  await page.locator(".stage tbody tr").first().waitFor();
   return { run, records };
 }
 async function consent(page, base) {
@@ -148,19 +165,34 @@ async function consent(page, base) {
   await page.getByText(/授权请求无效/).waitFor();
   assert.ok(await button(page, "允许访问").isDisabled());
   assert.ok(!(await page.locator("main").innerText()).includes("unverified"));
-  const redirect = base + "/callback";
-  const registration = await fetch(base + "/api/auth/oauth2/register", {method:"POST",headers:{"Content-Type":"application/json",Origin:base},body:JSON.stringify({
-    client_name: "Acceptance client", scope: "mcp", redirect_uris: [redirect],
-    token_endpoint_auth_method: "none", grant_types: ["authorization_code"], response_types: ["code"],
-  })});
-  assert.equal(registration.status,201);
-  const client=await registration.json();
+  const redirect = `${base}/callback`;
+  const registration = await fetch(`${base}/api/auth/oauth2/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: base },
+    body: JSON.stringify({
+      client_name: "Acceptance client",
+      scope: "mcp",
+      redirect_uris: [redirect],
+      token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code"],
+      response_types: ["code"],
+    }),
+  });
+  assert.equal(registration.status, 201);
+  const client = await registration.json();
   const query = new URLSearchParams({
-    client_id: client.client_id, redirect_uri: redirect, response_type: "code", scope: "mcp",
-    resource: base + "/mcp", state: "consent", code_challenge_method: "S256",
+    client_id: client.client_id,
+    redirect_uri: redirect,
+    response_type: "code",
+    scope: "mcp",
+    resource: `${base}/mcp`,
+    state: "consent",
+    code_challenge_method: "S256",
     code_challenge: createHash("sha256").update(randomBytes(32)).digest("base64url"),
   });
-  const response = await page.request.get("/api/auth/oauth2/authorize?" + query, {maxRedirects: 0});
+  const response = await page.request.get(`/api/auth/oauth2/authorize?${query}`, {
+    maxRedirects: 0,
+  });
   const location = response.headers().location ?? (await response.json()).url;
   assert.equal(new URL(location, base).pathname, "/consent");
   await page.goto(location);
@@ -181,7 +213,7 @@ async function board(page, path) {
   );
   const changed = await response(page, "/run", () => page.getByLabel("保持报告默认").check());
   assert.equal(changed.time_override_status, "applied");
-  const previous = new Date(changed.query.time.month + "-01T00:00:00Z");
+  const previous = new Date(`${changed.query.time.month}-01T00:00:00Z`);
   previous.setUTCMonth(previous.getUTCMonth() - 1);
   const month = previous.toISOString().slice(0, 7);
   const yearInput = page.getByLabel("期间年份");
@@ -344,7 +376,7 @@ async function widgets(page, { run, records }) {
       for (const [name, payload] of Object.entries({ result: run, records })) {
         const frame = document.createElement("iframe");
         frame.title = name;
-        frame.src = "/widget/" + name + ".html";
+        frame.src = `/widget/${name}.html`;
         document.body.append(frame);
         frames.set(frame.contentWindow, payload);
       }
@@ -370,7 +402,7 @@ async function main() {
   await once(socket, "listening");
   const port = socket.address().port;
   await new Promise((resolve) => socket.close(resolve));
-  const baseURL = "http://127.0.0.1:" + port;
+  const baseURL = `http://127.0.0.1:${port}`;
   const dir = await mkdtemp(join(tmpdir(), "pa-acceptance-"));
   const env = {
     ...process.env,
@@ -389,7 +421,7 @@ async function main() {
   let server, browser;
   try {
     const cli = (name, ...args) =>
-      execFileSync(process.execPath, ["server/dist/cli/" + name + ".js", ...args], {
+      execFileSync(process.execPath, [`server/dist/cli/${name}.js`, ...args], {
         cwd: root,
         env,
         encoding: "utf8",
@@ -402,7 +434,7 @@ async function main() {
       stdio: ["ignore", "inherit", "inherit"],
     });
     const deadline = Date.now() + 30000;
-    while (!(await fetch(baseURL + "/readyz").catch(() => null))?.ok) {
+    while (!(await fetch(`${baseURL}/readyz`).catch(() => null))?.ok) {
       assert.ok(server.exitCode === null && Date.now() < deadline, "Server failed readiness");
       await delay(100);
     }
@@ -428,18 +460,21 @@ async function main() {
     const catalog = await json(admin, "/api/catalog");
     const results = await explore(admin, catalog);
     console.log("Passed catalog, exploration, export, drilldown and revisions");
-    const org_filter = {organizations:[catalog.org_directory.organizations[0]]};
-    const scoped = await json(admin,"/api/query/run",{query:results.run.query,org_filter});
-    await admin.goto("/explore?from_run="+scoped.run_id);
-    await admin.getByRole("button",{name:/移除临时组织范围/}).waitFor();
-    const rerun=await response(admin,"/api/query/run",()=>button(admin,"运行查询").click());
-    assert.deepEqual(rerun.result.rows,scoped.result.rows);
-    assert.deepEqual((await json(admin,"/api/query/runs/"+rerun.run_id)).metadata.org_filter,org_filter);
-    await admin.getByRole("button",{name:/移除临时组织范围/}).click();
+    const org_filter = { organizations: [catalog.org_directory.organizations[0]] };
+    const scoped = await json(admin, "/api/query/run", { query: results.run.query, org_filter });
+    await admin.goto(`/explore?from_run=${scoped.run_id}`);
+    await admin.getByRole("button", { name: /移除临时组织范围/ }).waitFor();
+    const rerun = await response(admin, "/api/query/run", () => button(admin, "运行查询").click());
+    assert.deepEqual(rerun.result.rows, scoped.result.rows);
+    assert.deepEqual(
+      (await json(admin, `/api/query/runs/${rerun.run_id}`)).metadata.org_filter,
+      org_filter,
+    );
+    await admin.getByRole("button", { name: /移除临时组织范围/ }).click();
     await admin.getByText("条件已更改，运行后更新结果。").waitFor();
     await consent(admin, baseURL);
     console.log("Passed scoped run replay and server-verified OAuth consent");
-    const boardPath = "/boards/" + boardId;
+    const boardPath = `/boards/${boardId}`;
     await board(admin, boardPath);
     await governance(admin, viewer, catalog, boardPath);
     console.log("Passed board filters, scoped viewer, governance and session revocation");

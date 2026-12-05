@@ -6,12 +6,10 @@ import {
   type ResultRow,
   type Period,
   type Bucket,
-  type PresentationIntent,
-  type VisualPreferences,
+  type Presentation,
 } from "@pa/semantic";
 import { CHART_SERIES } from "./design_tokens.ts";
 
-export type Presentation = PresentationIntent & { preferences?: VisualPreferences };
 export type DrillCell = {
   column: string;
   metric?: string;

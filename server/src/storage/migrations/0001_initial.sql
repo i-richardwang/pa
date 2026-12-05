@@ -10,7 +10,7 @@ CREATE TABLE query_run (
   id TEXT PRIMARY KEY NOT NULL,
   user_id TEXT NOT NULL,
   query_ir_json TEXT NOT NULL CHECK(json_valid(query_ir_json)),
-  metadata_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(metadata_json)),
+  metadata_json TEXT NOT NULL CHECK(json_valid(metadata_json)),
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   expires_at TEXT NOT NULL
 );
@@ -108,6 +108,11 @@ CREATE TABLE record_projection_audit (
   id INTEGER PRIMARY KEY,
   user_id TEXT NOT NULL,
   run_id TEXT NOT NULL,
+  source_kind TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  snapshot_fingerprint TEXT NOT NULL,
+  period_label TEXT NOT NULL,
+  is_summary INTEGER NOT NULL,
   record_set TEXT NOT NULL,
   metric_id TEXT NOT NULL,
   coordinates_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(coordinates_json)),

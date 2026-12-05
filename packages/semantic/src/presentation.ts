@@ -9,7 +9,6 @@ export const presentationIntent = z.strictObject({
   y2: z.array(id).optional(),
   groupBy: id.optional(),
 });
-export type PresentationIntent = z.infer<typeof presentationIntent>;
 export const visualPreferences = z.strictObject({
   show_labels: z.boolean().optional(),
   series: z
@@ -27,9 +26,13 @@ export const visualPreferences = z.strictObject({
   table_shading: z.enum(["traffic_lights", "red_blue", "viridis", "magma"]).optional(),
   column_axis: z.enum(["columns", "rows"]).optional(),
 });
+export const presentation = presentationIntent.extend({
+  preferences: visualPreferences.optional(),
+});
+export type Presentation = z.infer<typeof presentation>;
 export type VisualPreferences = z.infer<typeof visualPreferences>;
 
-export type ChannelForm = Exclude<PresentationType, "table">;
+type ChannelForm = Exclude<PresentationType, "table">;
 
 type ChannelSpec = {
   axis: "none" | "time" | "dimension";
@@ -38,17 +41,12 @@ type ChannelSpec = {
   singleValue?: true;
 };
 
-export const CHART_CHANNELS: Record<PresentationType, ChannelSpec> = {
-  table: { axis: "none", split: 0, scales: 1 },
+const CHART_CHANNELS: Record<ChannelForm, ChannelSpec> = {
   kpi: { axis: "none", split: 0, scales: 1 },
   line: { axis: "time", split: 1, scales: 2 },
   bar: { axis: "dimension", split: 1, scales: 2 },
   pie: { axis: "dimension", split: 0, scales: 1, singleValue: true },
 };
-
-export function chartChannels(type: ChannelForm): Readonly<ChannelSpec> {
-  return CHART_CHANNELS[type];
-}
 
 export type ChannelPool = {
   dimensions: string[];
@@ -58,13 +56,13 @@ export type ChannelPool = {
 
 type ChannelAssignment = { x?: string; y: string[]; y2?: string[]; groupBy?: string };
 
-export type ChannelPreferences = { x?: string; y?: string[]; y2?: string[]; groupBy?: string };
+type ChannelPreferences = Omit<Presentation, "type" | "preferences">;
 
 const scalesOf = (series: string[], scaleOf: (measure: string) => string): string[] => [
   ...new Set(series.map(scaleOf)),
 ];
 
-export function splitScales(
+function splitScales(
   series: string[],
   scaleOf: (measure: string) => string,
   preferredY2?: string[],
@@ -129,10 +127,4 @@ export function splitCandidates(type: ChannelForm, pool: ChannelPool): string[] 
   return pool.dimensions.filter(
     (dimension) => assignChannels(type, pool, { groupBy: dimension })?.groupBy === dimension,
   );
-}
-
-export function defaultChannels(type: PresentationType, pool: ChannelPool) {
-  return type === "table"
-    ? { dimensions: pool.dimensions, y: pool.measures }
-    : assignChannels(type, pool);
 }

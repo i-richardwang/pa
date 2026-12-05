@@ -74,6 +74,13 @@ test("Report CAS, revision retention, board defaults, live projections and owner
       );
       assert.throws(() => s.query.getQueryRun(admin, run.run_id), NotFoundError);
       assert.equal(s.query.listQueryRuns(admin).length, 0);
+      const invalid = await s.query.runQuery(viewer, query);
+      for (const fingerprint of ["", null]) {
+        db.prepare(
+          "UPDATE query_run SET metadata_json=json_patch(metadata_json, ?) WHERE id=?",
+        ).run(JSON.stringify({ snapshot_fingerprint: fingerprint }), invalid.run_id);
+        assert.throws(() => s.query.getQueryRun(viewer, invalid.run_id), /snapshot_fingerprint/);
+      }
       const b = s.boards.create(analyst, { name: "Board" });
       assert.throws(() => s.boards.get(viewer, b.id), NotFoundError);
       const tiled = s.boards.addReport(analyst, b.id, report.id, 1);
@@ -165,7 +172,7 @@ test("Report CAS, revision retention, board defaults, live projections and owner
         s.boards.get(analyst, b.id).revision,
       );
       assert.equal(renamedWithArchivedTile.name, "Board renamed");
-      s.reports.unarchive(analyst, report.id, archived.revision);
+      s.reports.restore(analyst, report.id, archived.revision);
       assert.throws(
         () => s.boards.archive(analyst, b.id, renamedWithArchivedTile.revision - 1),
         ConflictError,

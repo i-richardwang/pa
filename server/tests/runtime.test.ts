@@ -12,13 +12,13 @@ import { openAuth } from "../src/core/auth.ts";
 import { createDuckDbEngine } from "../src/engine/snapshot_manager.ts";
 import { withSample } from "./engine_fixture.ts";
 import { parse, stringify } from "yaml";
-import { loadSemanticPackage, verifyParquet } from "../src/engine/package_loader.ts";
+import { loadSemanticPackage, verifyDataDirectory } from "../src/engine/package_loader.ts";
 import { migratePackage } from "../src/cli/package_migration.ts";
 import { openSqlite } from "../src/storage/sqlite.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
 
 async function temporary(fn: (dir: string) => Promise<void>) {
-  const dir = await mkdtemp(join(tmpdir(), "m0-test-"));
+  const dir = await mkdtemp(join(tmpdir(), "pa-runtime-"));
   try {
     await fn(dir);
   } finally {
@@ -30,7 +30,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     const path = join(dir, "app.db");
     let db = await openSqlite(path);
     try {
-      assert.deepEqual(await migrateDatabase(db), [1, 2]);
+      assert.deepEqual(await migrateDatabase(db), [1]);
       db.exec(
         "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','analyst','[]')",
       );
@@ -47,6 +47,19 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       );
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
+      await writeFile(
+        join(migrations, "0002_fixture.sql"),
+        "CREATE INDEX user_role ON user_authorization(role);",
+      );
+      assert.deepEqual(await migrateDatabase(db, migrations), [2]);
+      assert.equal(
+        (
+          db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='analyst'").get() as {
+            n: number;
+          }
+        ).n,
+        1,
+      );
       await writeFile(
         join(migrations, "0003_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
@@ -79,22 +92,22 @@ test("publication verification shares file, digest and physical type checks with
       files: { [file]: meta },
     };
     await write(v2);
-    await verifyParquet(catalog, dir);
+    await verifyDataDirectory(catalog, dir);
     await write({ schema_version: 1, build_id: "one", artifacts: { sample: { file, ...meta } } });
-    const legacy = await createDuckDbEngine({ catalog, dataDir: dir });
+    const etl = await createDuckDbEngine({ catalog, dataDir: dir });
     try {
-      assert.equal(legacy.snapshot.asOfMonth, "2025-02");
-      assert.equal(legacy.snapshot.fingerprint, "one");
-      await write({ schema_version: 2, build_id: "two", artifacts: { sample: { file, ...meta } } });
-      assert.equal(await legacy.refreshIfChanged(), true);
-      assert.equal(legacy.snapshot.fingerprint, "two");
+      assert.equal(etl.snapshot.asOfMonth, "2025-02");
+      assert.equal(etl.snapshot.fingerprint, "one");
+      await write({ schema_version: 7, build_id: "two", artifacts: { sample: { file, ...meta } } });
+      assert.equal(await etl.refreshIfChanged(), true);
+      assert.equal(etl.snapshot.fingerprint, "two");
     } finally {
-      await legacy.close();
+      await etl.close();
     }
     await write({ ...v2, semantic_package: "different" });
-    await assert.rejects(verifyParquet(catalog, dir), /semantic_package/);
+    await assert.rejects(verifyDataDirectory(catalog, dir), /semantic_package/);
     await write({ ...v2, files: { [file]: { sha256: "0".repeat(64) } } });
-    await assert.rejects(verifyParquet(catalog, dir), /SHA-256/);
+    await assert.rejects(verifyDataDirectory(catalog, dir), /SHA-256/);
     await write({ ...v2, files: { [file]: {} } });
     const badFile = join(snapshot, "bad.parquet");
     await engine.run((conn) =>
@@ -104,7 +117,7 @@ test("publication verification shares file, digest and physical type checks with
       ),
     );
     await rename(badFile, join(snapshot, file));
-    await assert.rejects(verifyParquet(catalog, dir), /weight: expected number/);
+    await assert.rejects(verifyDataDirectory(catalog, dir), /weight: expected number/);
     await writeFile(join(snapshot, "manifest.json"), "{");
     const cli = spawnSync(
       process.execPath,

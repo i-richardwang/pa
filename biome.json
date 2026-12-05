@@ -7,7 +7,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**/*.ts", "**/*.tsx"]
+    "includes": ["**/*.ts", "**/*.tsx", "**/*.mjs"]
   },
   "formatter": {
     "enabled": true,
@@ -30,7 +30,7 @@
     "rules": {
       "preset": "recommended",
       "complexity": {
-        "useOptionalChain": "off"
+        "useOptionalChain": "error"
       },
       "style": {
         "noNonNullAssertion": "off"

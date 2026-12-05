@@ -53,7 +53,7 @@ docker compose up -d
 docker compose ps
 ```
 
-`/readyz` 探测 SQLite 和 DuckDB。`PA_SERVER_PORT` 控制宿主机端口，`PA_BASE_URL` 设为用户访问的完整源地址。对外部署使用 HTTPS 反向代理。本机免登录演示可留空密钥并设置 `PA_ALLOW_OPEN=1`，此模式使用本地管理员身份。
+`/readyz` 检查 SQLite 连接和当前已加载快照的清单可读性，返回版本与最近一次刷新状态。探测不占用 DuckDB 查询槽位。`PA_SERVER_PORT` 控制宿主机端口，`PA_BASE_URL` 设为用户访问的完整源地址。对外部署使用 HTTPS 反向代理。本机免登录演示可留空密钥并设置 `PA_ALLOW_OPEN=1`，此模式使用本地管理员身份。
 
 ## 连接 MCP
 

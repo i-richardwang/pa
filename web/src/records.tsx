@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { DrillCell } from "@pa/result-view";
-import { api, type RecordsPage } from "./api.ts";
+import type { RecordsPage } from "@pa/semantic";
+import { api } from "./api.ts";
 import { Modal, ErrorText, useDebounced } from "./ui.tsx";
 export type RecordOptions = {
   search?: string;
@@ -8,13 +9,13 @@ export type RecordOptions = {
   offset: number;
   limit: number;
 };
-export type FetchRecords = (options: RecordOptions, signal: AbortSignal) => Promise<RecordsPage>;
+type FetchRecords = (options: RecordOptions, signal: AbortSignal) => Promise<RecordsPage>;
 export function Records({ initial, load }: { initial?: RecordsPage; load?: FetchRecords }) {
   const [search, setSearch] = useState(""),
     text = useDebounced(search);
   const [order, setOrder] = useState<RecordOptions["sort"]>(),
     [offset, setOffset] = useState(initial?.offset ?? 0),
-    [detail, setDetail] = useState<Record<string, unknown>>(),
+    [detail, setDetail] = useState<RecordsPage["rows"][number]>(),
     [page, setPage] = useState(initial),
     [error, setError] = useState<unknown>(),
     [loading, setLoading] = useState(false);

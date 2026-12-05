@@ -4,7 +4,7 @@ const maxBuckets = 120;
 function checkBucketCount(n: number) {
   if (n > maxBuckets) throw new RangeError(`Time axis exceeds ${maxBuckets} buckets`);
 }
-const yearMonth = z.string().regex(/^[1-9]\d{3}-(0[1-9]|1[0-2])$/);
+export const yearMonth = z.string().regex(/^[1-9]\d{3}-(0[1-9]|1[0-2])$/);
 const year = z.int().min(1000).max(9999);
 export const calendarGrain = z.enum(["month", "quarter", "year", "total"]);
 export type CalendarGrain = z.infer<typeof calendarGrain>;
@@ -143,9 +143,9 @@ export interface Occurrence {
   id: string;
   date: string;
 }
-export function resolveTimeSpec(
+export function resolveTimeSpec<T extends Occurrence>(
   input: TimeSpec,
-  context: { as_of_month: string; occurrences?: readonly Occurrence[] },
+  context: { as_of_month: string; occurrences?: readonly T[] },
 ) {
   const spec = timeSpec.parse(input);
   if (spec.kind === "observation") {
@@ -188,7 +188,7 @@ export function resolveTimeSpec(
     };
   }
   const range = calendarRange(spec, yearMonth.parse(context.as_of_month));
-  const grain = ("grain" in spec && spec.grain) || "total";
+  const grain = "grain" in spec ? (spec.grain ?? "total") : "total";
   const comparison = "compare" in spec ? spec.compare : undefined;
   const offset = comparison === "previous_year" ? 12 : ordinal(range.to) - ordinal(range.from) + 1;
   const comparisonRange = !comparison

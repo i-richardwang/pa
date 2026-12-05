@@ -31,7 +31,7 @@ export function readConfig(env: Record<string, string | undefined> = process.env
     allowOpen,
     packageDir: env.PA_SEMANTIC_PACKAGE_DIR || "demo",
     dataDir: env.PA_SEMANTIC_DATA_DIR || "data/demo_semantic_data",
-    serverDataDir: env.PA_SERVER_DATA_DIR || "data/v2_app",
+    serverDataDir: env.PA_SERVER_DATA_DIR || "data/state",
     webDir: env.PA_WEB_DIR || "web/dist",
     memoryLimit: env.PA_DUCKDB_MEMORY_LIMIT || "1GB",
     threads: positive.optional().parse(env.PA_DUCKDB_THREADS || undefined),
