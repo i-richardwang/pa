@@ -224,9 +224,10 @@ test("Report CAS, revision retention, board defaults, live projections and owner
       await writeFile(
         join(next, "manifest.json"),
         JSON.stringify({
-          schema_version: 1,
-          build_id: "rotated",
-          artifacts: { sample: { file: "sample.parquet" } },
+          schema_version: 2,
+          version: "rotated",
+          content_fingerprint: "rotated",
+          files: { "sample.parquet": {} },
         }),
       );
       await symlink("v2", join(dir, "next"));

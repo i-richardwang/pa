@@ -19,50 +19,25 @@ const metadata = z.object({
     .optional(),
   rows: z.int().nonnegative().optional(),
 });
-const publicationContext = {
+const manifest = z.object({
+  schema_version: z.literal(2),
   semantic_package: z.string().min(1).optional(),
+  version: z.string().min(1),
+  content_fingerprint: z.string().min(1),
   as_of_month: yearMonth.optional(),
-};
-const manifest = z.union([
-  z.object({
-    ...publicationContext,
-    schema_version: z.literal(2).optional(),
-    version: z.string().min(1),
-    content_fingerprint: z.string().min(1),
-    files: z.record(z.string(), metadata),
-  }),
-  z.object({
-    ...publicationContext,
-    schema_version: z.int().positive().optional(),
-    build_id: z.string().min(1),
-    artifacts: z.record(z.string(), metadata.extend({ file: z.string().min(1) })),
-  }),
-]);
-interface NormalizedPublication {
+  files: z.record(z.string(), metadata),
+});
+export interface Publication {
   semanticPackage?: string;
   version: string;
   fingerprint: string;
   asOfMonth?: string;
   files: Map<string, z.infer<typeof metadata>>;
 }
-export async function readPublication(dir: string): Promise<NormalizedPublication> {
+export async function readPublication(dir: string): Promise<Publication> {
   const raw = manifest.parse(
     JSON.parse(await readFile(await resolveInside(dir, "manifest.json"), "utf8")),
   );
-  if ("artifacts" in raw) {
-    const files = new Map<string, z.infer<typeof metadata>>();
-    for (const { file, ...meta } of Object.values(raw.artifacts)) {
-      if (files.has(file)) throw new Error(`Duplicate published file: ${file}`);
-      files.set(file, meta);
-    }
-    return {
-      semanticPackage: raw.semantic_package,
-      version: raw.build_id,
-      fingerprint: raw.build_id,
-      asOfMonth: raw.as_of_month,
-      files,
-    };
-  }
   return {
     semanticPackage: raw.semantic_package,
     version: raw.version,

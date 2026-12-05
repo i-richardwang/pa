@@ -172,6 +172,7 @@ export async function withSample<T>(
     await writeFile(
       join(version, "manifest.json"),
       JSON.stringify({
+        schema_version: 2,
         version: "v1",
         content_fingerprint: "first",
         as_of_month: "2025-02",

@@ -83,7 +83,7 @@ test("publication verification shares file, digest and physical type checks with
       writeFile(join(snapshot, "manifest.json"), JSON.stringify(value));
     const bytes = await readFile(join(snapshot, file));
     const meta = { rows: 5, sha256: createHash("sha256").update(bytes).digest("hex") };
-    const v2 = {
+    const published = {
       schema_version: 2,
       semantic_package: "sample",
       version: "two",
@@ -91,24 +91,36 @@ test("publication verification shares file, digest and physical type checks with
       as_of_month: "2025-02",
       files: { [file]: meta },
     };
-    await write(v2);
+    await write(published);
     await verifyDataDirectory(catalog, dir);
-    await write({ schema_version: 1, build_id: "one", artifacts: { sample: { file, ...meta } } });
-    const etl = await createDuckDbEngine({ catalog, dataDir: dir });
+    await write({
+      schema_version: 2,
+      version: "one",
+      content_fingerprint: "one",
+      files: { [file]: meta },
+    });
+    const reloaded = await createDuckDbEngine({ catalog, dataDir: dir });
     try {
-      assert.equal(etl.snapshot.asOfMonth, "2025-02");
-      assert.equal(etl.snapshot.fingerprint, "one");
-      await write({ schema_version: 7, build_id: "two", artifacts: { sample: { file, ...meta } } });
-      assert.equal(await etl.refreshIfChanged(), true);
-      assert.equal(etl.snapshot.fingerprint, "two");
+      assert.equal(reloaded.snapshot.asOfMonth, "2025-02");
+      assert.equal(reloaded.snapshot.fingerprint, "one");
+      await write({
+        schema_version: 2,
+        version: "two",
+        content_fingerprint: "two",
+        files: { [file]: meta },
+      });
+      assert.equal(await reloaded.refreshIfChanged(), true);
+      assert.equal(reloaded.snapshot.fingerprint, "two");
     } finally {
-      await etl.close();
+      await reloaded.close();
     }
-    await write({ ...v2, semantic_package: "different" });
+    await write({ ...published, schema_version: 1 });
+    await assert.rejects(verifyDataDirectory(catalog, dir), /schema_version/);
+    await write({ ...published, semantic_package: "different" });
     await assert.rejects(verifyDataDirectory(catalog, dir), /semantic_package/);
-    await write({ ...v2, files: { [file]: { sha256: "0".repeat(64) } } });
+    await write({ ...published, files: { [file]: { sha256: "0".repeat(64) } } });
     await assert.rejects(verifyDataDirectory(catalog, dir), /SHA-256/);
-    await write({ ...v2, files: { [file]: {} } });
+    await write({ ...published, files: { [file]: {} } });
     const badFile = join(snapshot, "bad.parquet");
     await engine.run((conn) =>
       conn.run(

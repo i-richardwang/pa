@@ -8,14 +8,9 @@ SQLite 使用 WAL 与外键约束。迁移器在取得写锁后核对已应用�
 
 ## 数据发布清单
 
-发布者在不可变版本目录写完 Parquet 和 `manifest.json` 后原子替换 `current` 链接。每个数据版本使用唯一指纹。两种清单均可声明 `semantic_package`、截至月 `as_of_month`（YYYY-MM）、文件 SHA-256 与行数。
+发布者在不可变版本目录写完 Parquet 和 `manifest.json` 后原子替换 `current` 链接。`manifest.json` 声明 `schema_version: 2`、`version`、唯一指纹 `content_fingerprint` 与以文件名为键的 `files` 索引，并可选声明 `semantic_package`、截至月 `as_of_month`（`YYYY-MM`）、文件 SHA-256 与行数。
 
-| 清单 | 快照身份 | 文件索引 | 可选的 `schema_version` |
-| --- | --- | --- | --- |
-| 文件清单 | `version` 与 `content_fingerprint` | `files` 以文件名为键 | 2 |
-| ETL 构建清单 | `build_id` 同时作为版本与指纹 | `artifacts` 中每项的 `file` 指定文件名 | 正整数 |
-
-服务校验路径、声明的摘要、必需列及物理类型。行数供发布者描述数据规模。缺少截至月时，服务从主日历锚点推导最大月份。
+服务校验路径、声明的摘要、必需列及物理类型。行数供发布者描述数据规模。缺少截至月时，服务从主日历锚点推导最大月份。可执行合同见 [publication.ts](../server/src/engine/publication.ts)。
 
 ## 协调备份与恢复
 
