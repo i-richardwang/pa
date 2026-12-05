@@ -930,6 +930,7 @@ test("YTD cutoff slices share calendar boundaries across aggregates, exports and
     await writeFile(
       join(version, "manifest.json"),
       JSON.stringify({
+        schema_version: 2,
         version: "v1",
         content_fingerprint: "cutoff",
         as_of_month: "2025-04",
@@ -1091,6 +1092,7 @@ test("organization directories resolve visible names, paths and coverage within 
     await writeFile(
       join(version, "manifest.json"),
       JSON.stringify({
+        schema_version: 2,
         version: "v1",
         content_fingerprint: "directory",
         files: { "sample.parquet": {}, "directory.parquet": {}, "restricted.parquet": {} },
