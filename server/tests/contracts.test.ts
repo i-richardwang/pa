@@ -3,8 +3,10 @@ import { test } from "node:test";
 import {
   assembleSemanticPackage,
   assignChannels,
+  datasetSchema,
   expandTimeBuckets,
   metricSchema,
+  nextMonth,
   referencedColumns,
   resolveTimeSpec,
   roundHalfUp,
@@ -82,6 +84,7 @@ test("leaf predicates belong to the aggregation and windows belong to the time c
   );
 });
 test("calendar and observation periods resolve independently", () => {
+  assert.equal(nextMonth("2024-12"), "2025-01");
   const ctx = {
     as_of_month: "2025-02",
     occurrences: [
@@ -386,4 +389,85 @@ test("label paths are physical columns only on datasets with a department path",
   });
   assert.ok(referencedColumns(c, c.datasets.get("headcount_plan")!).has("label_path"));
   assert.ok(!referencedColumns(c, c.datasets.get("employee_snapshot")!).has("label_path"));
+});
+
+test("datasets default to monthly storage and department trees declare their bindings", () => {
+  const source = catalog.datasets.get("employee_snapshot")!;
+  const hierarchies = [{ id: "departments", levels: ["organization_name", "department_id"] }];
+  const dataset = datasetSchema.parse({ ...source, period_mode: undefined, hierarchies });
+  assert.equal(dataset.period_mode, "monthly");
+  assert.deepEqual(dataset.hierarchies, hierarchies);
+  assert.deepEqual(catalog.manifest.org_scope.department_tree, {
+    id_dimension: "department_id",
+    label_dimension: "department_name",
+    path_column: "department_id_path",
+  });
+});
+
+test("organization scope and row-level bindings use public dimensions and non-record columns", () => {
+  const source = catalog.datasets.get("employee_snapshot")!;
+  const datasets = [...catalog.datasets.values()].map(({ extends: _, ...d }) => d);
+  const orgScope = catalog.manifest.org_scope;
+  const tree = orgScope.department_tree!;
+  const assembleScope = ({
+    primary = orgScope.primary.dimension,
+    departmentTree = tree,
+    mapping = catalog.policies.row_level.default_mapping,
+    dimensions = source.dimensions,
+  } = {}) =>
+    assembleSemanticPackage({
+      manifest: {
+        ...catalog.manifest,
+        org_scope: {
+          ...orgScope,
+          primary: { ...orgScope.primary, dimension: primary },
+          department_tree: departmentTree,
+        },
+      },
+      policies: {
+        ...catalog.policies,
+        row_level: {
+          ...catalog.policies.row_level,
+          datasets: { employee_snapshot: mapping },
+        },
+      },
+      datasets: datasets.map((d) => (d.id === source.id ? { ...d, dimensions } : d)),
+      metrics: [...catalog.metrics.values()],
+    });
+  const internal = /Organization scope references internal dimension/;
+  const protectedColumn = /Organization scope references record column/;
+  assert.throws(() => assembleScope({ primary: "employee_name" }), internal);
+  assert.throws(() => assembleScope({ mapping: { org_scope: "employee_name" } }), internal);
+  assert.throws(
+    () => assembleScope({ departmentTree: { ...tree, id_dimension: "employee_id" } }),
+    internal,
+  );
+  assert.throws(
+    () => assembleScope({ departmentTree: { ...tree, label_dimension: "employee_name" } }),
+    internal,
+  );
+  assert.throws(
+    () => assembleScope({ departmentTree: { ...tree, path_column: "record_key" } }),
+    protectedColumn,
+  );
+  assert.throws(
+    () => assembleScope({ departmentTree: { ...tree, label_path_column: "employee_name" } }),
+    protectedColumn,
+  );
+  assert.throws(
+    () =>
+      assembleScope({
+        mapping: { org_scope: "organization_name", department_path_column: "employee_id" },
+      }),
+    protectedColumn,
+  );
+  assert.throws(
+    () =>
+      assembleScope({
+        dimensions: source.dimensions.map((dim) =>
+          dim.id === "organization_name" ? { ...dim, column: "employee_name" } : dim,
+        ),
+      }),
+    protectedColumn,
+  );
 });

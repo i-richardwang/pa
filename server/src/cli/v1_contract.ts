@@ -68,7 +68,12 @@ export const cube = z.object({
   description: text,
   sql: text.optional(),
   extends: name.optional(),
-  meta: z.object({ model_role: z.literal("template").optional() }).optional(),
+  meta: z
+    .object({
+      model_role: z.literal("template").optional(),
+      period_mode: z.enum(["monthly", "ytd_snapshot"]).optional(),
+    })
+    .optional(),
   joins: z.never().optional(),
   dimensions: z.array(member).default([]),
   measures: z.array(member).default([]),

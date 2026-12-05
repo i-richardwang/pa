@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { ReadoutCard } from "@pa/result-view";
 import type { QueryResult, ColumnMetadata } from "@pa/semantic";
+import { Children, isValidElement, type ReactNode } from "react";
 import { compilePresentation, drillCell, formatValue } from "../src/compiler.ts";
 const metric: ColumnMetadata = {
   key: "size",
@@ -45,6 +47,29 @@ test("formats ties, signed zero, ratios, currency and missing values", () => {
   assert.equal(formatValue(1250, { ...metric, format: "currency", decimals: 2 }), "¥1,250.00");
   assert.equal(formatValue(null, metric), "—");
   assert.equal(formatValue(0.145, { ...metric, format: "percent", decimals: 0 }), "15%");
+  assert.equal(formatValue(1250.5, { ...metric, decimals: 2 }), "1,251");
+});
+test("KPI captions show the evaluated period of the displayed measure", () => {
+  const bucket = data.metadata.buckets[0];
+  const result: QueryResult = {
+    ...data,
+    columns: [
+      { ...metric, periods: [{ ...bucket, evaluated: { from: "2025-01", to: bucket.to } }] },
+    ],
+    rows: [{ bucket_idx: 0, size: 3 }],
+  };
+  const model = compilePresentation(result, { type: "kpi" });
+  assert.equal(model.type, "kpi");
+  assert.ok(model.type === "kpi");
+  const card = ReadoutCard({ model });
+  const [section] = Children.toArray(card.props.children);
+  assert.ok(isValidElement<{ children: ReactNode }>(section));
+  const labels = Children.toArray(section.props.children).flatMap((child) =>
+    isValidElement<{ children: ReactNode }>(child) && child.type === "small"
+      ? [child.props.children]
+      : [],
+  );
+  assert.deepEqual(labels, ["人数", "2025-01 至 2025-05"]);
 });
 test("compiles combo axes and retains exact metric and grouping coordinates", () => {
   const model = compilePresentation(data, {
@@ -87,7 +112,7 @@ test("pairs the last primary KPI with its corresponding comparison", () => {
         kind: kind as "primary" | "comparison",
         observation: {
           status: "observed",
-          occurrence: { id: `w${i}`, title: `波次 ${i}`, date: "2025-01-01" },
+          occurrence: { id: `w${i}`, title: `期次 ${i}`, date: "2025-01-01" },
         },
       })),
     },

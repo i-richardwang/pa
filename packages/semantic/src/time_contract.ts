@@ -72,6 +72,7 @@ export const timeSpec = z.discriminatedUnion("kind", [
 ]);
 export type TimeSpec = z.infer<typeof timeSpec>;
 export const valueBasis = z.enum(["bucket_end", "whole_bucket", "ytd", "rolling"]);
+export type ValueBasis = z.infer<typeof valueBasis>;
 export const timeConstraints = z.strictObject({
   grain: z.literal("month").optional(),
   year_scoped: z.literal(true).optional(),
@@ -98,6 +99,10 @@ function ordinal(month: string) {
 }
 function atMonth(n: number) {
   return yearMonth.parse(`${Math.floor(n / 12)}-${String((n % 12) + 1).padStart(2, "0")}`);
+}
+export function nextMonth(ym: string): string {
+  const n = ordinal(yearMonth.parse(ym)) + 1;
+  return `${Math.floor(n / 12)}-${String((n % 12) + 1).padStart(2, "0")}`;
 }
 export function expandTimeBuckets(range: Period, grain: CalendarGrain): Period[] {
   period.parse(range);

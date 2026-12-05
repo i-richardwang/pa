@@ -1,4 +1,4 @@
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse, stringify } from "yaml";
@@ -276,7 +276,7 @@ test("boolean filter migration preserves precedence, null exclusion and column c
     assert.throws(() => parse(sql), /Review custom filter SQL/);
 });
 
-test("v1 migration infers cutoff snapshot datasets and flags mixed or explicitly rolling leaves", async () => {
+test("v1 migration requires cutoff storage declarations and validates every snapshot measure", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pa-cutoff-migration-"));
   try {
     const source = join(dir, "source");
@@ -287,32 +287,69 @@ test("v1 migration infers cutoff snapshot datasets and flags mixed or explicitly
       (m: { name: string }) => m.name !== "monthly_hire_rate",
     );
     await writeFile(manifestPath, stringify(manifest));
-    const path = join(source, "model/cubes/employee_hire_event_fact.yml");
+    const name = "employee_hire_event_fact";
+    const path = join(source, "model/cubes", `${name}.yml`);
     const doc = parse(await readFile(path, "utf8"));
-    const leaves = doc.cubes[0].measures;
-    leaves[0].meta.time_contract = { aggregation: "last", window: "year_to_date" };
-    await writeFile(path, stringify(doc));
-    const migrated = await migratePackage(source, join(dir, "snapshot"));
-    assert.equal(migrated.datasets.get("employee_hire_event_fact")?.period_mode, "ytd_snapshot");
+    const fact = doc.cubes[0];
+    const [hire] = fact.measures;
+    hire.meta.time_contract = { aggregation: "last", window: "year_to_date" };
+    const writeCube = () => writeFile(path, stringify(doc));
+    async function requiresReview(
+      target: string,
+      message: RegExp,
+      ytdSnapshots?: Iterable<string>,
+    ) {
+      const destination = join(dir, target);
+      await assert.rejects(migratePackage(source, destination, { ytdSnapshots }), message);
+      assert.deepEqual(await readdir(destination), ["migration_report.txt"]);
+      assert.match(await readFile(join(destination, "migration_report.txt"), "utf8"), message);
+    }
+
+    await writeCube();
+    await requiresReview("undeclared", /--ytd-snapshot employee_hire_event_fact/);
+    await requiresReview("unknown", /Unknown cube for --ytd-snapshot: missing/, ["missing"]);
+
+    const snapshot = join(dir, "snapshot");
+    const declaration = new Set([name]);
+    const migrated = await migratePackage(source, snapshot, { ytdSnapshots: declaration });
+    assert.equal(migrated.datasets.get(name)?.period_mode, "ytd_snapshot");
     assert.equal(migrated.metrics.get("hire_count")?.time_contract.window, "ytd");
     assert.equal(migrated.metrics.get("hire_count")?.time_contract.aggregation, "last");
-    leaves.push({
-      ...leaves[0],
+    assert.equal((await stat(snapshot)).mode & 0o777, 0o755);
+
+    fact.meta = { period_mode: "ytd_snapshot" };
+    await writeCube();
+    const fromMetadata = await migratePackage(source, join(dir, "metadata"));
+    assert.equal(fromMetadata.datasets.get(name)?.period_mode, "ytd_snapshot");
+    delete fact.meta;
+
+    fact.measures.push({
+      ...hire,
       name: "monthly",
-      meta: { ...leaves[0].meta, time_contract: { aggregation: "sum", window: "selected" } },
+      meta: { ...hire.meta, time_contract: { aggregation: "sum", window: "selected" } },
     });
-    await writeFile(path, stringify(doc));
-    await assert.rejects(
-      migratePackage(source, join(dir, "mixed")),
-      /mixed monthly and YTD snapshot/,
+    await writeCube();
+    await requiresReview("mixed", /YTD snapshot requires last \+ ytd.*monthly/, declaration);
+    fact.measures[1] = { ...hire, name: "unresolved", type: "custom" };
+    await writeCube();
+    await requiresReview("unresolved", /unresolved: Review custom aggregation/, declaration);
+    fact.measures.pop();
+
+    hire.rolling_window = { trailing: "12 months" };
+    await writeCube();
+    await requiresReview("rolling", /hire_count.*explicit rolling_window/, declaration);
+    hire.meta.time_contract = { aggregation: "sum", window: "selected" };
+    await writeCube();
+    await requiresReview(
+      "monthly_rolling_snapshot",
+      /YTD snapshot requires last \+ ytd.*hire_count/,
+      declaration,
     );
-    leaves.pop();
-    leaves[0].rolling_window = { trailing: "12 months" };
-    await writeFile(path, stringify(doc));
-    await assert.rejects(
-      migratePackage(source, join(dir, "rolling")),
-      /hire_count.*explicit rolling_window/,
-    );
+    const rolling = await migratePackage(source, join(dir, "monthly_rolling"));
+    assert.equal(rolling.datasets.get(name)?.period_mode, "monthly");
+    assert.deepEqual(rolling.metrics.get("hire_count")?.time_contract.window, {
+      rolling_months: 12,
+    });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -58,7 +58,6 @@ export function sampleCatalog() {
           id_dimension: "unit",
           label_dimension: "label",
           path_column: "path",
-          levels: ["org", "unit"],
         },
       },
       time_sources: [

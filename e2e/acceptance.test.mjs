@@ -103,6 +103,14 @@ async function explore(page, cat) {
     page.getByTitle("查看构成记录").first().click(),
   );
   assert.ok(records.rows.length);
+  assert.ok(records.period_label);
+  await page
+    .getByRole("dialog")
+    .getByText(
+      `${records.title} · ${records.period_label} · 共 ${records.total_matched} 条 · 数据截至 ${records.data_as_of}`,
+      { exact: true },
+    )
+    .waitFor();
   const search = String(records.rows[0][records.fields[0].member]);
   const searched = await response(page, "/api/query/records", () =>
     page.getByLabel("搜索记录").fill(search),
@@ -242,22 +250,23 @@ async function board(page, path) {
 }
 async function enterpriseTree(page) {
   const departments = [];
-  let path = "/";
-  function add(id, prefix, name) {
+  function add(id, name, ancestors, parent_id = ancestors.at(-1) ?? null, covered_by = ancestors) {
     departments.push({
       department_id: id,
-      department_id_path: `${prefix}${id}/`,
+      department_id_path: `/${[...ancestors, id].join("/")}/`,
       department_name: name,
       organization: "示例组织",
+      parent_id,
+      covered_by,
     });
   }
+  const ancestors = [];
   for (let i = 1; i <= 6; i++) {
-    add(String(i), path, `分部 ${i}`);
-    path += `${i}/`;
+    add(String(i), `分部 ${i}`, [...ancestors]);
+    ancestors.push(String(i));
   }
-  // The parent moved after one child's last observation.
-  add("moved", "/former/1/", "搬迁前的下级");
-  for (let i = 0; i < 5000; i++) add(`team${i}`, path, `小组 ${i}`);
+  add("moved", "跨期移动的下级", ["former", "1"], "1", []);
+  for (let i = 0; i < 5000; i++) add(`team${i}`, `小组 ${i}`, ancestors);
   await page.route("**/api/catalog/org-directory", (route) =>
     route.fulfill({ json: { organizations: ["示例组织"], departments } }),
   );
@@ -272,8 +281,8 @@ async function enterpriseTree(page) {
   await expand.click();
   assert.equal(await button(tree, "收起分部 1").getAttribute("aria-expanded"), "true");
   await tree.getByRole("checkbox", { name: "分部 1", exact: true }).check();
-  await tree.getByRole("checkbox", { name: "搬迁前的下级" }).waitFor();
-  assert.equal(await tree.getByText("已含于上级", { exact: true }).count(), 2);
+  await tree.getByRole("checkbox", { name: "跨期移动的下级" }).waitFor();
+  assert.equal(await tree.getByText("已含于上级", { exact: true }).count(), 1);
   await button(tree, "收起分部 1").click();
   const search = dialog.getByLabel("搜索组织或部门");
   await search.fill("小组 4999");
@@ -294,6 +303,13 @@ async function enterpriseTree(page) {
     await tree.getByRole("checkbox", { name: "分部 1", exact: true }).isChecked(),
     false,
   );
+  for (let i = 1; i <= 6; i++) await button(tree, `展开分部 ${i}`).click();
+  const teams = tree.getByRole("checkbox", { name: /^小组 / });
+  const firstPage = await teams.count();
+  assert.ok(firstPage > 0 && firstPage <= 200);
+  const remaining = departments.length - (await tree.getByRole("checkbox").count());
+  await button(tree, `显示更多（还有 ${remaining} 个部门）`).click();
+  assert.equal(await teams.count(), firstPage + 200);
   await page.unroute("**/api/catalog/org-directory");
 }
 async function governance(page, viewer, cat, boardPath) {

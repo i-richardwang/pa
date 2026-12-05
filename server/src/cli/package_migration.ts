@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { stringify } from "yaml";
 import { z } from "zod";
-import { assembleSemanticPackage, dependencies, metricSchema } from "@pa/semantic";
+import { assembleSemanticPackage, dependencies, metricSchema, type Metric } from "@pa/semantic";
 import { readYaml, yamlNames, loadSemanticPackage } from "../engine/package_loader.ts";
 import { cube, view, v1Manifest, type V1Cube, type V1View } from "./v1_contract.ts";
 import { convertDimension, convertFormal, convertMeasure, stripDomain } from "./v1_members.ts";
@@ -53,7 +53,7 @@ function visibleMember(view: V1View, name: string) {
     throw new Error(`Review role-specific visibility: ${view.name}.${name}`);
   return has(view.cubes[0].includes) && flags[0];
 }
-async function convert(root: string) {
+async function convert(root: string, ytdSnapshots: Set<string>) {
   const legacy = v1Manifest.parse(await readYaml(root, "semantic_package.yml"));
   const cubes: V1Cube[] = [],
     views: V1View[] = [];
@@ -65,12 +65,18 @@ async function convert(root: string) {
     const raw = await readYaml(root, join(legacy.model_path, "views", filename));
     views.push(...z.strictObject({ views: z.array(view) }).parse(raw).views);
   }
+  const concrete = expand(cubes);
+  const cubeNames = new Set(concrete.map((c) => c.name));
+  for (const name of ytdSnapshots)
+    if (!cubeNames.has(name)) throw new Error(`Unknown cube for --ytd-snapshot: ${name}`);
   const anchors = new Map<string, string>(),
     mappings = new Map<string, string>();
-  const metrics: (ReturnType<typeof convertMeasure> | ReturnType<typeof convertFormal>)[] = [];
+  const metrics: Metric[] = [];
   const errors: string[] = [];
   const withheld = new Map<string, string>();
-  const datasets = expand(cubes).map((c) => {
+  const snapshotMeasures = new Set<string>();
+  const datasets = concrete.map((c) => {
+    const snapshot = ytdSnapshots.has(c.name) || c.meta?.period_mode === "ytd_snapshot";
     const matches = views.filter((v) => v.cubes[0].join_path === c.name);
     const surfaces = matches.filter((v) => v.meta.query_surface === "metric_source");
     if (surfaces.length !== 1) throw new Error(`${c.name}: expected one metric view`);
@@ -108,31 +114,31 @@ async function convert(root: string) {
       );
     if (sets.length > 1) throw new Error(`Review multiple record sets: ${c.name}`);
     const cubeMeasures = new Map(c.measures.map((measure) => [measure.name, measure]));
-    const leaves = [];
-    const unresolved: string[] = [];
     for (const m of c.measures) {
+      if (snapshot) snapshotMeasures.add(m.name);
+      let definition: ReturnType<typeof convertMeasure>;
       try {
-        const metric = convertMeasure(
+        definition = convertMeasure(
           m,
           c.name,
           visibleMember(source, m.name),
           cubeMeasures,
           c.dimensions,
         );
-        metrics.push(metric);
-        if ("dataset" in metric) leaves.push(metric);
       } catch (e) {
         const reason = `${c.name}.${m.name}: ${e instanceof Error ? e.message : e}`;
-        unresolved.push(reason);
-        withheld.set(m.name, reason);
+        if (snapshot) errors.push(reason);
+        else withheld.set(m.name, reason);
+        continue;
       }
+      const metric = metricSchema.parse(definition);
+      const { aggregation, window } = metric.time_contract;
+      if (!snapshot && "dataset" in metric && aggregation === "last" && window === "ytd")
+        errors.push(
+          `${c.name}.${m.name}: review last + ytd storage. Use --ytd-snapshot ${c.name} if each cutoff slice stores cumulative data.`,
+        );
+      metrics.push(metric);
     }
-    const snapshots = leaves.filter(
-      (m) => m.time_contract.aggregation === "last" && m.time_contract.window === "ytd",
-    );
-    if (snapshots.length && unresolved.length) errors.push(...unresolved);
-    if (snapshots.length && snapshots.length !== leaves.length)
-      errors.push(`${c.name}: review mixed monthly and YTD snapshot measures`);
     const dimensions = c.dimensions.flatMap((m) => {
       try {
         return [convertDimension(m, visibleMember(source, m.name))];
@@ -147,7 +153,7 @@ async function convert(root: string) {
       title: c.title,
       description: c.description,
       parquet: file?.[1],
-      period_mode: snapshots.length ? "ytd_snapshot" : undefined,
+      period_mode: snapshot ? "ytd_snapshot" : "monthly",
       time_source: source.meta.time_source,
       observation_scope: source.meta.observation_scope,
       time_columns: {
@@ -164,7 +170,7 @@ async function convert(root: string) {
   for (const f of legacy.formal_metrics) {
     if (!views.some((v) => v.name === f.host_view))
       throw new Error(`Unknown host view: ${f.host_view}`);
-    metrics.push(convertFormal(f));
+    metrics.push(metricSchema.parse(convertFormal(f)));
   }
   const primary = [...mappings.values()][0];
   const manifest = {
@@ -212,10 +218,9 @@ async function convert(root: string) {
       { id: "restricted_detail", title: "人员明细" },
     ],
   };
-  const parsed = metrics.map((metric) => metricSchema.parse(metric));
   for (let changed = true; changed; ) {
     changed = false;
-    for (const metric of parsed) {
+    for (const metric of metrics) {
       if (withheld.has(metric.id)) continue;
       const missing = dependencies(metric).find((key) => withheld.has(key));
       if (missing) {
@@ -224,18 +229,25 @@ async function convert(root: string) {
       }
     }
   }
+  const unresolvedSnapshots = [...withheld].filter(([id]) => snapshotMeasures.has(id));
+  if (unresolvedSnapshots.length)
+    throw new Error(unresolvedSnapshots.map(([, reason]) => reason).join("\n"));
   return {
     catalog: assembleSemanticPackage({
       manifest,
       datasets,
-      metrics: parsed.filter((m) => !withheld.has(m.id)),
+      metrics: metrics.filter((m) => !withheld.has(m.id)),
       policies,
     }),
     review: [...withheld.values()],
   };
 }
 
-export async function migratePackage(from: string, to: string) {
+export async function migratePackage(
+  from: string,
+  to: string,
+  { ytdSnapshots }: { ytdSnapshots?: Iterable<string> } = {},
+) {
   const target = resolve(to);
   await mkdir(dirname(target), { recursive: true });
   const entries = await readdir(target).catch((e: NodeJS.ErrnoException) => {
@@ -244,14 +256,18 @@ export async function migratePackage(from: string, to: string) {
   });
   if (entries.length) throw new Error("Migration destination must be new or empty");
   const stage = await mkdtemp(join(dirname(target), ".pa-migrate-"));
+  async function publish() {
+    await chmod(stage, 0o755);
+    await rename(stage, target);
+  }
   try {
     let conversion: Awaited<ReturnType<typeof convert>>;
     try {
-      conversion = await convert(from);
+      conversion = await convert(from, new Set(ytdSnapshots));
     } catch (e) {
       const report = e instanceof Error ? e.message : String(e);
       await writeFile(join(stage, "migration_report.txt"), `Manual review required\n${report}\n`);
-      await rename(stage, target);
+      await publish();
       throw new Error(
         `Migration requires review. See ${join(to, "migration_report.txt")}:\n${report}`,
       );
@@ -274,7 +290,7 @@ export async function migratePackage(from: string, to: string) {
           ? `Manual review required for withheld metrics:\n${review.join("\n")}\n`
           : "No unresolved expressions.\n"),
     );
-    await rename(stage, target);
+    await publish();
     if (review.length)
       throw new Error(
         `Migrated supported definitions. Review ${join(to, "migration_report.txt")}:\n${review.join("\n")}`,

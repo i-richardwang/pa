@@ -554,9 +554,6 @@ button[aria-pressed="true"] {
   max-height: 360px;
   overflow: auto;
 }
-.orglist label {
-  padding-block: 4px;
-}
 .tile {
   display: flex;
   flex-direction: column;
@@ -893,9 +890,6 @@ a.badge {
   list-style: none;
   padding: 0;
   margin: 0;
-}
-.orgtree ul ul {
-  padding-inline-start: 1rem;
 }
 .dept-toggle {
   width: 1.5rem;

@@ -1,7 +1,6 @@
-import { valueBasisLabels } from "./display_labels.ts";
-import { useMemo, useId } from "react";
-import { ScanLine } from "lucide-react";
 import type { Presentation, QueryResult } from "@pa/semantic";
+import { ScanLine } from "lucide-react";
+import { useId, useMemo } from "react";
 import {
   bucketLabel,
   compilePresentation,
@@ -12,6 +11,7 @@ import {
   type ViewModel,
 } from "./compiler.ts";
 import { DataTable } from "./data_table.tsx";
+import { valueBasisLabels } from "./display_labels.ts";
 import { EChart } from "./echart.tsx";
 
 export function ScopeBadge({ result }: { result: QueryResult }) {
@@ -83,6 +83,8 @@ export function ReadoutCard({
         const delta = typeof value === "number" && typeof base === "number" ? value - base : null;
         const drill = drillCell(model.result, model.primary, c);
         const idx = Number(model.primary.bucket_idx);
+        const bucket = c.periods?.[idx] ?? model.result.metadata.buckets[idx];
+        const evaluated = c.periods?.[idx]?.evaluated;
         return (
           <section key={c.key}>
             <small>{c.title}</small>
@@ -95,7 +97,7 @@ export function ReadoutCard({
                 formatValue(value, c)
               )}
             </div>
-            <small>{bucketLabel(c.periods?.[idx] ?? model.result.metadata.buckets[idx])}</small>
+            <small>{bucketLabel(evaluated ? { ...bucket, ...evaluated } : bucket)}</small>
             {delta !== null && (
               <span className="rv-delta">
                 较对照 {delta > 0 ? "+" : ""}

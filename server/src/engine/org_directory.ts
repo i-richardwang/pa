@@ -1,117 +1,207 @@
 import type { DuckDBConnection } from "@duckdb/node-api";
 import type { SemanticCatalog } from "@pa/semantic";
-import { scopeColumns } from "./access_control.ts";
+import {
+  scopeColumns,
+  scopeIncludes,
+  type AuthorizedCatalog,
+  type Principal,
+} from "./access_control.ts";
 import { bind, dimensionSql, ident, type Params } from "./sql_expressions.ts";
 
-type Department = {
+type OrganizationObservation = { datasetId: string; organization: string };
+type DepartmentObservation = {
+  datasetId: string;
+  datasetOrder: number;
+  organization: string | null;
   department_id: string;
   department_name: string | null;
-  department_id_path: string | null;
+  department_id_path: string;
+  labels: string[] | null;
+  cutoff: string;
+};
+type OrgDirectoryIndex = {
+  organizations: OrganizationObservation[];
+  departments: DepartmentObservation[];
+};
+export type OrgDirectoryDepartment = {
+  department_id: string;
+  department_name: string;
+  department_id_path: string;
   organization: string | null;
+  parent_id: string | null;
+  covered_by: string[];
 };
 
-export async function loadOrgDirectory(
+export async function loadOrgDirectoryIndex(
   c: SemanticCatalog,
   files: Map<string, string>,
   conn: DuckDBConnection,
-) {
-  const orgParams: Params = [],
-    deptParams: Params = [];
-  const orgSelects: string[] = [],
-    deptSelects: string[] = [];
+): Promise<OrgDirectoryIndex> {
+  const orgParams: Params = [];
+  const deptParams: Params = [];
+  const orgSelects: string[] = [];
+  const deptSelects: string[] = [];
   const tree = c.manifest.org_scope.department_tree;
-  for (const d of c.datasets.values()) {
+  for (const [order, d] of [...c.datasets.values()].entries()) {
     const { organization, path } = scopeColumns(c, d);
     const file = files.get(d.id)!;
+    const org = `CAST(${organization} AS VARCHAR)`;
+    const dataset = `${bind(orgParams, d.id)}::VARCHAR`;
     orgSelects.push(
-      `SELECT DISTINCT ${organization} AS organization FROM read_parquet(${bind(orgParams, file)})`,
+      `SELECT DISTINCT ${dataset} AS datasetId, ${org} AS organization
+       FROM read_parquet(${bind(orgParams, file)}) WHERE ${organization} IS NOT NULL`,
     );
     if (!tree || !path || !d.dimensions.some((dim) => dim.id === tree.id_dimension)) continue;
+    const id = dimensionSql(d, tree.id_dimension);
     const name = d.dimensions.some((dim) => dim.id === tree.label_dimension)
       ? dimensionSql(d, tree.label_dimension)
       : "NULL";
-    deptSelects.push(`SELECT CAST(${dimensionSql(d, tree.id_dimension)} AS VARCHAR) AS department_id,
-      ${ident(d.time_columns.period_month)} AS period_month, {
-        'organization': ${organization}, 'department_name': CAST(${name} AS VARCHAR),
-        'department_id_path': ${ident(path)}, 'labels': ${tree.label_path_column ? ident(tree.label_path_column) : "NULL"}
-      } AS entry FROM read_parquet(${bind(deptParams, file)})`);
+    const labelPath = tree.label_path_column ? ident(tree.label_path_column) : "NULL";
+    const period = ident(d.time_columns.period_month);
+    const datasetId = bind(deptParams, d.id);
+    deptSelects.push(
+      `SELECT ${datasetId}::VARCHAR AS datasetId, ${order} AS datasetOrder, organization,
+              department_id, department_id_path, latest.*, cutoff
+       FROM (
+         SELECT organization, department_id, department_id_path,
+                arg_max(entry, (stamp, entry)) AS latest,
+                strftime(max(stamp), '%Y-%m-%d %H:%M:%S.%n') AS cutoff
+         FROM (
+           SELECT ${org} AS organization, CAST(${id} AS VARCHAR) AS department_id,
+                  ${ident(path)} AS department_id_path, ${period} AS stamp,
+                  struct_pack(department_name := CAST(${name} AS VARCHAR),
+                              labels := CAST(${labelPath} AS JSON)::VARCHAR[]) AS entry
+           FROM read_parquet(${bind(deptParams, file)})
+           WHERE ${id} IS NOT NULL AND ${period} IS NOT NULL AND ${ident(path)} IS NOT NULL
+         )
+         GROUP BY 1, 2, 3
+       )`,
+    );
   }
   const organizations = (
-    await conn.runAndReadAll(
-      `SELECT DISTINCT organization FROM (${orgSelects.join(" UNION ALL ")}) WHERE organization IS NOT NULL ORDER BY organization`,
-      orgParams,
+    await conn.runAndReadAll(orgSelects.join(" UNION ALL "), orgParams)
+  ).getRowObjectsJson() as OrganizationObservation[];
+  const departments = deptSelects.length
+    ? ((
+        await conn.runAndReadAll(
+          `SELECT * FROM (${deptSelects.join(" UNION ALL ")})
+           ORDER BY cutoff DESC, datasetOrder ASC, department_id ASC, department_id_path ASC, organization ASC NULLS LAST`,
+          deptParams,
+        )
+      ).getRowObjectsJson() as DepartmentObservation[])
+    : [];
+  return { organizations, departments };
+}
+
+const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const segmentsOf = (path: string) => path.slice(1, -1).split("/");
+
+export function resolveOrgDirectory(
+  index: OrgDirectoryIndex,
+  auth: AuthorizedCatalog,
+  principal: Principal,
+) {
+  const scope = principal.orgScope;
+  const organizations = new Set(
+    index.organizations
+      .filter(
+        (row) =>
+          auth.visibleDatasets.has(row.datasetId) && scopeIncludes(scope, row.organization, null),
+      )
+      .map((row) => row.organization),
+  );
+  const observations = index.departments
+    .filter(
+      (row) =>
+        auth.visibleDatasets.has(row.datasetId) &&
+        scopeIncludes(scope, row.organization, row.department_id_path),
     )
-  )
-    .getRowObjectsJson()
-    .flatMap((r) => (typeof r.organization === "string" ? [r.organization] : []));
-  const departments = new Map<string, Department>();
-  const direct = new Set<string>();
-  const ancestorOrgs = new Map<string, Set<string | null>>();
-  const pathNames = new Map<string, string>();
-  if (deptSelects.length) {
-    const rows = (
-      await conn.runAndReadAll(
-        `SELECT department_id, latest.* FROM (
-         SELECT department_id, arg_max(entry, (period_month, entry)) AS latest, max(period_month) AS cutoff
-         FROM (${deptSelects.join(" UNION ALL ")})
-         WHERE department_id IS NOT NULL AND period_month IS NOT NULL AND entry.department_id_path IS NOT NULL
-         GROUP BY department_id
-       ) ORDER BY cutoff DESC, department_id`,
-        deptParams,
-      )
-    ).getRowObjectsJson() as (Department & { labels: string | null })[];
-    // A direct observation owns its path. A missing ancestor takes its newest descendant's prefix
-    // and keeps an organization only when all observed descendants share that organization.
-    for (const { labels: json, ...row } of rows) {
-      direct.add(row.department_id);
-      departments.set(row.department_id, row);
-      const segments = row.department_id_path?.split("/").filter(Boolean) ?? [];
-      const labels: unknown = json == null ? undefined : JSON.parse(json);
-      if (
-        labels !== undefined &&
-        (!Array.isArray(labels) ||
-          labels.length !== segments.length ||
-          !labels.every((name) => typeof name === "string"))
-      )
-        throw new Error(`Invalid department label path: ${row.department_id}`);
-      let path = "/";
-      for (const [i, id] of segments.entries()) {
-        path += `${id}/`;
-        if (Array.isArray(labels) && !pathNames.has(id)) pathNames.set(id, labels[i]);
-        if (!direct.has(id)) {
-          let orgs = ancestorOrgs.get(id);
-          if (!orgs) {
-            orgs = new Set();
-            ancestorOrgs.set(id, orgs);
-          }
-          orgs.add(row.organization);
-        }
-        if (!departments.has(id))
-          departments.set(id, {
-            department_id: id,
-            department_name: null,
-            department_id_path: path,
-            organization: row.organization,
-          });
+    .map((row) => ({ ...row, segments: segmentsOf(row.department_id_path) }));
+
+  type Node = OrgDirectoryDepartment & Pick<DepartmentObservation, "cutoff" | "datasetOrder">;
+  const nodes = new Map<string, Node>();
+  for (const [id, rows] of Map.groupBy(observations, (row) => row.department_id)) {
+    const [latest] = rows;
+    const coveredBy = new Set(latest.segments.slice(0, -1));
+    coveredBy.delete(id);
+    for (const row of rows.slice(1)) {
+      const ancestors = new Set(row.segments.slice(0, -1));
+      for (const ancestor of coveredBy) if (!ancestors.has(ancestor)) coveredBy.delete(ancestor);
+    }
+    const label = rows.reduce<string | null>(
+      (found, row) =>
+        found ?? row.department_name ?? row.labels?.[row.segments.lastIndexOf(id)] ?? null,
+      null,
+    );
+    nodes.set(id, {
+      department_id: id,
+      department_name: label ?? id,
+      department_id_path: latest.department_id_path,
+      organization: latest.organization,
+      parent_id: null,
+      covered_by: [...coveredBy],
+      cutoff: latest.cutoff,
+      datasetOrder: latest.datasetOrder,
+    });
+  }
+
+  const direct = new Set(nodes.keys());
+  for (const row of observations) {
+    if (row.organization !== null) organizations.add(row.organization);
+    const ancestors = row.segments.slice(0, -1);
+    let path = "/";
+    for (const [i, id] of ancestors.entries()) {
+      path += `${id}/`;
+      if (direct.has(id)) continue;
+      const prefix = ancestors.slice(0, i);
+      const node = nodes.get(id);
+      if (node) {
+        if (node.organization !== row.organization) node.organization = null;
+        if (node.department_name === id && row.labels?.[i]) node.department_name = row.labels[i];
+        const current = new Set(prefix);
+        node.covered_by = node.covered_by.filter((ancestor) => current.has(ancestor));
+      } else {
+        nodes.set(id, {
+          department_id: id,
+          department_name: row.labels?.[i] ?? id,
+          department_id_path: path,
+          organization: row.organization,
+          parent_id: null,
+          covered_by: [...new Set(prefix)],
+          cutoff: row.cutoff,
+          datasetOrder: row.datasetOrder,
+        });
       }
     }
-    for (const [id, orgs] of ancestorOrgs) {
-      if (direct.has(id)) continue;
-      const node = departments.get(id);
-      if (node) node.organization = orgs.size === 1 ? ([...orgs][0] ?? null) : null;
-    }
   }
-  const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+  const ranked = [...nodes.values()].sort(
+    (a, b) =>
+      compare(b.cutoff, a.cutoff) ||
+      a.datasetOrder - b.datasetOrder ||
+      compare(a.department_id, b.department_id),
+  );
+  for (const node of ranked) {
+    const ancestors = segmentsOf(node.department_id_path).slice(0, -1).reverse();
+    node.parent_id =
+      ancestors.find((id) => {
+        let parent = nodes.get(id);
+        if (!parent) return false;
+        while (parent) {
+          if (parent === node) return false;
+          parent = parent.parent_id === null ? undefined : nodes.get(parent.parent_id);
+        }
+        return true;
+      }) ?? null;
+  }
+
   return {
-    organizations,
-    departments: [...departments.values()]
-      .map((d) => ({
-        ...d,
-        department_name: d.department_name ?? pathNames.get(d.department_id) ?? d.department_id,
-      }))
+    organizations: [...organizations].sort(compare),
+    departments: ranked
+      .map(({ cutoff, datasetOrder, ...node }) => node)
       .sort(
         (a, b) =>
-          compare(a.department_id_path ?? "", b.department_id_path ?? "") ||
+          compare(a.department_id_path, b.department_id_path) ||
           compare(a.department_id, b.department_id),
       ),
   };

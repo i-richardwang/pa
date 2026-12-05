@@ -67,7 +67,7 @@ export function aggregateSql(m: Leaf, period: string, p: Params) {
   if (m.agg.op === "period_average") {
     const outer = [m.agg.where ?? []].flat().map((f) => whereSql(f, p));
     const monthFilter = outer.length ? ` FILTER (WHERE ${outer.join(" AND ")})` : "";
-    sql += ` / NULLIF(count(DISTINCT ${period})${monthFilter}, 0)`;
+    sql += ` / NULLIF(count(DISTINCT date_trunc('month', ${period}))${monthFilter}, 0)`;
   }
   return `CAST(${sql} AS DOUBLE)`;
 }

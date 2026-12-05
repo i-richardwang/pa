@@ -1,4 +1,5 @@
 import {
+  nextMonth,
   resolveTimeSpec,
   type Period,
   type Bucket,
@@ -8,10 +9,11 @@ import {
   type Metric,
   type SemanticQuery,
   type TimeSpec,
+  type ValueBasis,
 } from "@pa/semantic";
-import type { Leaf } from "./sql_expressions.ts";
 import type { AuthorizedCatalog } from "./access_control.ts";
 import { ValidationError } from "./errors.ts";
+import { bind, type Params } from "./sql_expressions.ts";
 
 function observation(period: Period, occurrence?: Wave): Bucket["observation"] {
   return {
@@ -124,12 +126,7 @@ export function planTime(
   }
   return { axis, byColumn };
 }
-export function scanPeriod(m: Leaf, b: Bucket): Period {
-  if (!b.observation?.occurrence && m.time_contract.aggregation === "last")
-    return { from: b.to, to: b.to };
-  return reportedPeriod(m, b);
-}
-export function reportedPeriod(m: Metric, b: Bucket, basis?: string): Period {
+function reportedPeriod(m: Metric, b: Bucket, basis?: ValueBasis): Period {
   const month = b.observation?.occurrence?.date.slice(0, 7);
   if (month) return { from: month, to: month };
   const { window, aggregation } = m.time_contract;
@@ -140,4 +137,21 @@ export function reportedPeriod(m: Metric, b: Bucket, basis?: string): Period {
   }
   if (window === "ytd") return { from: `${b.to.slice(0, 4)}-01`, to: b.to };
   return { from: aggregation === "last" || basis === "bucket_end" ? b.to : b.from, to: b.to };
+}
+
+export function resolveMetricPeriods(m: Metric, b: Bucket, basis?: ValueBasis) {
+  const reported = reportedPeriod(m, b, basis);
+  const scan =
+    !b.observation?.occurrence && m.time_contract.aggregation === "last"
+      ? { from: b.to, to: b.to }
+      : reported;
+  return { scan, reported };
+}
+
+export function calendarBounds({ from, to }: Period, params: Params): [string, string] {
+  return [`${bind(params, `${from}-01`)}::DATE`, `${bind(params, `${nextMonth(to)}-01`)}::DATE`];
+}
+
+export function calendarPredicate(column: string, from: string, until: string): string {
+  return `${column} >= ${from} AND ${column} < ${until}`;
 }

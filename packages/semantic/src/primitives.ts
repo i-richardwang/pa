@@ -23,6 +23,40 @@ export const valueFormat = z.enum([
   "percentage_point",
   "currency",
 ]);
+export type ValueFormat = z.infer<typeof valueFormat>;
+
+export function resolveDecimals(format: ValueFormat, decimals?: number): number {
+  return format === "integer" ? 0 : (decimals ?? 1);
+}
+
+const numberFormats = new Map<string, Intl.NumberFormat>();
+
+export function formatRoundedNumber(
+  value: number,
+  format: ValueFormat,
+  decimals?: number,
+  useGrouping = false,
+): string {
+  const digits = resolveDecimals(format, decimals);
+  const percent = format === "percent" || format === "percentage_point";
+  const style = percent ? "percent" : "decimal";
+  const key = `${style}:${digits}:${useGrouping}`;
+  let formatter = numberFormats.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat("en-US", {
+      style,
+      useGrouping,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+      roundingMode: "halfExpand",
+      signDisplay: "negative",
+    });
+    numberFormats.set(key, formatter);
+  }
+  const number = formatter.format(value);
+  return percent ? number.slice(0, -1) : number;
+}
+
 export const decimals = z.int().min(0).max(20);
 export const nonNullScalar = z.union([z.string(), z.number(), z.boolean()]);
 export function predicates<K extends string>(key: K, maxValues?: number) {

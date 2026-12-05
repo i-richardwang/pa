@@ -1,53 +1,46 @@
-import { useMemo, useState } from "react";
 import type { OrgSelection } from "@pa/semantic";
+import { useMemo, useState } from "react";
 import { type Catalog, useResource } from "./api.ts";
 import { ErrorText } from "./ui.tsx";
 
-type Department = Catalog["org_directory"]["departments"][number];
-type Node = { dept: Department; parent?: Node; ancestors: string[]; children: Node[] };
-const searchLimit = 200;
+type Directory = Catalog["org_directory"];
+type Department = Directory["departments"][number];
+type Children = Map<string | null, Department[]>;
+const pageSize = 200;
 
-function buildTree(departments: Department[]) {
-  const nodes = departments.map(
-    (dept): Node => ({
-      dept,
-      ancestors: dept.department_id_path?.split("/").filter(Boolean).slice(0, -1).reverse() ?? [],
-      children: [],
-    }),
-  );
-  const byId = new Map(nodes.map((n) => [n.dept.department_id, n]));
-  const roots: Node[] = [];
-  for (const n of nodes) {
-    for (const id of n.ancestors) {
-      const parent = byId.get(id);
-      if (!parent) continue;
-      // Latest paths from different months can describe opposite moves.
-      let ancestor: Node | undefined = parent;
-      while (ancestor && ancestor !== n) ancestor = ancestor.parent;
-      if (!ancestor) {
-        n.parent = parent;
-        break;
-      }
+function searchTree(departments: Map<string, Department>, query: string) {
+  const visible = new Map<string, Department>();
+  let truncated = false;
+  for (const dept of departments.values()) {
+    if (![dept.department_name, dept.department_id].some((s) => s.toLowerCase().includes(query)))
+      continue;
+    const branch: Department[] = [];
+    for (
+      let node: Department | undefined = dept;
+      node && !visible.has(node.department_id);
+      node = node.parent_id === null ? undefined : departments.get(node.parent_id)
+    )
+      branch.push(node);
+    if (visible.size + branch.length > pageSize) {
+      truncated = true;
+      break;
     }
-    (n.parent?.children ?? roots).push(n);
+    for (const item of branch.reverse()) visible.set(item.department_id, item);
   }
-  return { roots, byId };
+  return { children: Map.groupBy(visible.values(), (d) => d.parent_id), truncated };
 }
 
-function searchTree(nodes: Iterable<Node>, query: string) {
-  const visible = new Set<Node>();
-  for (const n of nodes) {
-    if (
-      ![n.dept.department_name, n.dept.department_id].some((s) => s.toLowerCase().includes(query))
-    )
-      continue;
-    const branch: Node[] = [];
-    for (let next: Node | undefined = n; next && !visible.has(next); next = next.parent)
-      branch.push(next);
-    if (visible.size + branch.length > searchLimit) return { visible, truncated: true };
-    for (const item of branch) visible.add(item);
+function* visibleRows(
+  children: Children,
+  expanded?: Set<string>,
+  parent: string | null = null,
+  depth = 0,
+): Generator<{ dept: Department; depth: number }> {
+  for (const dept of children.get(parent) ?? []) {
+    yield { dept, depth };
+    if (!expanded || expanded.has(dept.department_id))
+      yield* visibleRows(children, expanded, dept.department_id, depth + 1);
   }
-  return { visible, truncated: false };
 }
 
 export function OrgTree({
@@ -57,79 +50,61 @@ export function OrgTree({
   value: OrgSelection;
   onChange: (v: OrgSelection) => void;
 }) {
-  const directory = useResource<Catalog["org_directory"]>("/api/catalog/org-directory");
+  const directory = useResource<Directory>("/api/catalog/org-directory");
   const [search, setSearch] = useState("");
-  const [expanded, setExpanded] = useState(new Set<string>());
-  const tree = useMemo(() => buildTree(directory.data?.departments ?? []), [directory.data]);
+  const [expanded, setExpanded] = useState(() => new Set<string>());
+  const [limit, setLimit] = useState(pageSize);
+  const { byId, children } = useMemo(() => {
+    const departments = directory.data?.departments ?? [];
+    return {
+      byId: new Map(departments.map((dept) => [dept.department_id, dept])),
+      children: Map.groupBy(departments, (dept) => dept.parent_id),
+    };
+  }, [directory.data]);
   const query = search.trim().toLowerCase();
-  const matches = useMemo(
-    () => (query ? searchTree(tree.byId.values(), query) : undefined),
-    [tree, query],
-  );
-  const selected = new Set(value.department_ids);
+  const matches = useMemo(() => (query ? searchTree(byId, query) : undefined), [byId, query]);
+  const rows = [];
+  for (const item of visibleRows(matches?.children ?? children, matches ? undefined : expanded)) {
+    rows.push(item);
+    if (rows.length === (matches ? pageSize : limit)) break;
+  }
+  let visibleCount = children.get(null)?.length ?? 0;
+  if (!matches)
+    for (const id of expanded) {
+      let parent = byId.get(id)?.parent_id;
+      while (parent != null && expanded.has(parent)) parent = byId.get(parent)?.parent_id;
+      if (parent === null) visibleCount += children.get(id)?.length ?? 0;
+    }
+  const selectedDepts = new Set(value.department_ids);
+  const selected = { organizations: new Set(value.organizations), department_ids: selectedDepts };
   function toggle(field: keyof OrgSelection, id: string) {
-    const ids = value[field] ?? [];
-    onChange({ ...value, [field]: ids.includes(id) ? ids.filter((i) => i !== id) : [...ids, id] });
+    const ids = new Set(selected[field]);
+    if (ids.has(id)) ids.delete(id);
+    else ids.add(id);
+    onChange({ ...value, [field]: [...ids] });
   }
   function checkbox(field: keyof OrgSelection, id: string, title: string) {
     return (
       <label key={id} className="check">
         <input
           type="checkbox"
-          checked={value[field]?.includes(id) ?? false}
+          checked={selected[field].has(id)}
           onChange={() => toggle(field, id)}
         />
         {title}
       </label>
     );
   }
-  function branch(node: Node) {
-    if (matches && !matches.visible.has(node)) return null;
-    const { department_id: id, department_name: name } = node.dept;
-    const covered = node.ancestors.some((ancestor) => selected.has(ancestor));
-    const open = matches ? node.children.some((n) => matches.visible.has(n)) : expanded.has(id);
-    return (
-      <li key={id}>
-        <div className="dept-row">
-          {node.children.length > 0 && !matches ? (
-            <button
-              className="dept-toggle"
-              type="button"
-              aria-label={`${open ? "收起" : "展开"}${name}`}
-              aria-expanded={open}
-              onClick={() =>
-                setExpanded((prev) => {
-                  const next = new Set(prev);
-                  if (next.has(id)) next.delete(id);
-                  else next.add(id);
-                  return next;
-                })
-              }
-            >
-              {open ? "▾" : "▸"}
-            </button>
-          ) : (
-            <span className="dept-toggle" aria-hidden="true">
-              {open ? "▾" : ""}
-            </span>
-          )}
-          {checkbox("department_ids", id, name)}
-          {covered && <small>已含于上级</small>}
-        </div>
-        {open && <ul>{node.children.map(branch)}</ul>}
-      </li>
-    );
-  }
   const orgs =
     directory.data?.organizations.filter((org) => org.toLowerCase().includes(query)) ?? [];
+  const hasDirectory = !!(directory.data?.organizations.length || byId.size);
   return (
     <div className="orgtree">
       {(!!value.organizations?.length || !!value.department_ids?.length) && (
         <section className="org-selected" aria-label="已选范围">
           {(["organizations", "department_ids"] as const).flatMap((field) =>
             (value[field] ?? []).map((id) => {
-              const name =
-                field === "organizations" ? id : (tree.byId.get(id)?.dept.department_name ?? id);
+              const name = field === "organizations" ? id : (byId.get(id)?.department_name ?? id);
               return (
                 <button
                   type="button"
@@ -147,29 +122,74 @@ export function OrgTree({
           </button>
         </section>
       )}
-      <input
-        type="search"
-        aria-label="搜索组织或部门"
-        placeholder="搜索组织或部门"
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-      />
+      {directory.isLoading && <p role="status">正在加载组织目录…</p>}
       <ErrorText error={directory.error} />
-      <section aria-label="组织归属">
-        <strong>组织归属</strong>
-        <div className="choice-list">
-          {orgs.map((org) => checkbox("organizations", org, org))}
-          {query && !orgs.length && <small>未找到匹配的组织</small>}
-        </div>
-      </section>
-      {!!tree.roots.length && (
+      {directory.data && !hasDirectory && <p>暂无可选组织或部门</p>}
+      {hasDirectory && (
+        <input
+          type="search"
+          aria-label="搜索组织或部门"
+          placeholder="搜索组织或部门"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+      )}
+      {!!directory.data?.organizations.length && (
+        <section aria-label="组织归属">
+          <strong>组织归属</strong>
+          <div className="choice-list">
+            {orgs.map((org) => checkbox("organizations", org, org))}
+            {!orgs.length && <small>未找到匹配的组织</small>}
+          </div>
+        </section>
+      )}
+      {!!byId.size && (
         <section aria-label="部门树">
           <strong>部门树</strong>
           <div className="choice-list">
-            <ul>{tree.roots.map(branch)}</ul>
-            {matches && !matches.visible.size && <small>未找到匹配的部门</small>}
+            <ul>
+              {rows.map(({ dept, depth }) => {
+                const { department_id: id, department_name: name } = dept;
+                const open = matches ? matches.children.has(id) : expanded.has(id);
+                const covered = dept.covered_by.some((ancestor) => selectedDepts.has(ancestor));
+                return (
+                  <li key={id} className="dept-row" style={{ paddingInlineStart: `${depth}rem` }}>
+                    {!matches && children.has(id) ? (
+                      <button
+                        className="dept-toggle"
+                        type="button"
+                        aria-label={`${open ? "收起" : "展开"}${name}`}
+                        aria-expanded={open}
+                        onClick={() =>
+                          setExpanded((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(id)) next.delete(id);
+                            else next.add(id);
+                            return next;
+                          })
+                        }
+                      >
+                        {open ? "▾" : "▸"}
+                      </button>
+                    ) : (
+                      <span className="dept-toggle" aria-hidden="true">
+                        {open ? "▾" : ""}
+                      </span>
+                    )}
+                    {checkbox("department_ids", id, name)}
+                    {covered && <small>已含于上级</small>}
+                  </li>
+                );
+              })}
+            </ul>
+            {matches && !rows.length && <small>未找到匹配的部门</small>}
+            {!matches && visibleCount > limit && (
+              <button type="button" onClick={() => setLimit((count) => count + pageSize)}>
+                显示更多（还有 {visibleCount - limit} 个部门）
+              </button>
+            )}
           </div>
-          {matches?.truncated && <small>最多显示 {searchLimit} 个部门，请细化搜索。</small>}
+          {matches?.truncated && <small>最多显示 {pageSize} 个部门，请细化搜索。</small>}
         </section>
       )}
     </div>

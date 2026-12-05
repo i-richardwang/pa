@@ -1,14 +1,15 @@
-import { metricFeasibility } from "@pa/semantic";
-import {
-  authorizeCatalog,
-  metricDatasets,
-  scopeIncludes,
-  type Principal,
-} from "../engine/access_control.ts";
+import { metricFeasibility, resolveDecimals } from "@pa/semantic";
+import { authorizeCatalog, metricDatasets, type Principal } from "../engine/access_control.ts";
+import { resolveOrgDirectory } from "../engine/org_directory.ts";
 import { authorizedTimeContext, type DuckDbEngine } from "../engine/snapshot_manager.ts";
 import { adminOnly } from "./contracts.ts";
 import { normalize, type Governance } from "./governance_service.ts";
 export function createCatalogService(engine: DuckDbEngine, terms: Governance["businessTerms"]) {
+  function getOrgDirectory(p: Principal) {
+    const c = authorizeCatalog(engine.catalog, p);
+    return resolveOrgDirectory(engine.snapshot.orgDirectoryIndex, c, p);
+  }
+
   function getCatalog(p: Principal) {
     const c = authorizeCatalog(engine.catalog, p),
       snapshot = engine.snapshot;
@@ -32,7 +33,7 @@ export function createCatalogService(engine: DuckDbEngine, terms: Governance["bu
       description: m.description,
       domain: m.domain,
       format: m.format,
-      decimals: m.decimals ?? (m.format === "integer" ? 0 : 1),
+      decimals: resolveDecimals(m.format, m.decimals),
       value_basis: c.valueBases.get(m.id),
       time_constraints: m.time_contract.time_constraints,
       capabilities: { percent_of_total: m.capabilities?.percent_of_total },
@@ -43,20 +44,6 @@ export function createCatalogService(engine: DuckDbEngine, terms: Governance["bu
       sensitivity: m.sensitivity ?? "public",
     }));
     const domains = c.manifest.domains.filter((d) => metrics.some((m) => m.domain === d.id));
-    const full = snapshot.orgDirectory;
-    const departments = full.departments.filter((d) =>
-      scopeIncludes(p.orgScope, d.organization, d.department_id_path),
-    );
-    const departmentOrgs = new Set(departments.map((d) => d.organization));
-    const org_directory =
-      p.orgScope.kind === "all"
-        ? full
-        : {
-            departments,
-            organizations: full.organizations.filter(
-              (org) => scopeIncludes(p.orgScope, org, null) || departmentOrgs.has(org),
-            ),
-          };
     return {
       measures,
       dimensions,
@@ -65,7 +52,7 @@ export function createCatalogService(engine: DuckDbEngine, terms: Governance["bu
         dimensions.some((d) => d.dimension_group === g.id),
       ),
       ...(p.role === "admin" && { sensitive_domains: c.policies.sensitive_domains }),
-      org_directory,
+      org_directory: resolveOrgDirectory(snapshot.orgDirectoryIndex, c, p),
       org_scope: c.manifest.org_scope,
       as_of_month: snapshot.asOfMonth,
       time_context: authorizedTimeContext(c, snapshot, p),
@@ -167,6 +154,7 @@ export function createCatalogService(engine: DuckDbEngine, terms: Governance["bu
   }
   return {
     getCatalog,
+    getOrgDirectory,
     searchCatalog,
     getCapabilityMap,
     listDimensionValues: engine.listDimensionValues,

@@ -1,4 +1,4 @@
-import { valueBasisLabels, formatLabels, dimensionTypeLabels } from "@pa/result-view";
+import { dimensionTypeLabels, formatLabels, valueBasisLabels } from "@pa/result-view";
 import { useState } from "react";
 import { api, navigate, type Catalog, useResource } from "./api.ts";
 import { memberLink, type Term, TermModal } from "./terms.tsx";
@@ -57,7 +57,7 @@ function DimensionProfile({ dimension: d, cat }: { dimension: Dimension; cat: Ca
   );
 }
 function MeasureProfile({ m, cat, terms }: { m: Measure; cat: Catalog; terms: Term[] }) {
-  const constraints = m.time_constraints;
+  const observation = m.time_constraints?.observation_dimension;
   const linked = terms.filter((t) => !t.archived_at && t.members.includes(m.id));
   return (
     <>
@@ -80,7 +80,7 @@ function MeasureProfile({ m, cat, terms }: { m: Measure; cat: Catalog; terms: Te
             m.feasibility.monthly && "按月",
             m.feasibility.year_scoped && "限同一年度",
             m.feasibility.explicit && "显式比较期间",
-            constraints?.observation_dimension,
+            cat.dimensions.find((d) => d.id === observation)?.title ?? observation,
           ]
             .filter(Boolean)
             .join("、") || "无额外限制"}

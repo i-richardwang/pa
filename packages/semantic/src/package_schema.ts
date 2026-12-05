@@ -30,7 +30,6 @@ export const manifestSchema = z.strictObject({
         label_dimension: id,
         path_column: id,
         label_path_column: id.optional(),
-        levels: z.array(id),
       })
       .optional(),
   }),
@@ -91,7 +90,7 @@ export const datasetSchema = z.strictObject({
   ...templateFields,
   parquet: z.string().regex(/^[a-z][a-z0-9_]*\.parquet$/),
   time_source: id,
-  period_mode: z.enum(["monthly", "ytd_snapshot"]).optional(),
+  period_mode: z.enum(["monthly", "ytd_snapshot"]).default("monthly"),
   observation_scope: label,
   time_columns: z.strictObject({ period_month: id, year: id.optional(), month: id.optional() }),
   record_set: recordSet.optional(),
@@ -318,7 +317,15 @@ export function assembleSemanticPackage(files: PackageFiles) {
       throw new Error(`YTD snapshot requires a calendar source: ${d.id}`);
     const local = index(d.dimensions, "dimension");
     const mapping = policies.row_level.datasets?.[d.id] ?? policies.row_level.default_mapping;
-    need(local, mapping.org_scope, d.id);
+    const organization = need(local, mapping.org_scope, d.id);
+    const scopeMembers = [
+      organization.id,
+      manifest.org_scope.primary.dimension,
+      ...(tree ? [tree.id_dimension, tree.label_dimension] : []),
+    ];
+    for (const key of scopeMembers)
+      if (local.get(key)?.internal)
+        throw new Error(`Organization scope references internal dimension: ${d.id}.${key}`);
     for (const dim of d.dimensions) {
       if (dim.dimension_group) need(groups, dim.dimension_group, dim.id);
       if (dim.entity_label) {
@@ -354,29 +361,27 @@ export function assembleSemanticPackage(files: PackageFiles) {
       if (recordSets.has(r.id)) throw new Error(`Duplicate record set: ${r.id}`);
       recordSets.add(r.id);
       const protectedColumns = new Set(
-        [r.record_key, r.entity_key, ...r.fields.map((f) => f.member)]
-          .map((id) => need(local, id, r.id))
+        [r.record_key, r.entity_key, ...[...r.fields, ...r.default_order].map((f) => f.member)]
+          .map((key) => need(local, key, r.id))
           .filter((dim) => dim.internal)
           .map((dim) => dim.column),
       );
+      const path = departmentPathColumn({ manifest, policies }, d);
+      for (const column of [organization.column, path, path ? tree?.label_path_column : undefined])
+        if (column && protectedColumns.has(column))
+          throw new Error(`Organization scope references record column: ${d.id}.${column}`);
       for (const dim of d.dimensions)
         if (!dim.internal && protectedColumns.has(dim.column))
           throw new Error(`Public dimension references record column: ${d.id}.${dim.id}`);
-      for (const k of [
-        r.record_key,
-        r.entity_key,
-        ...r.fields.map((f) => f.member),
-        ...r.default_order.map((f) => f.member),
-      ])
-        need(local, k, r.id);
     }
   }
   for (const key of [
     manifest.org_scope.primary.dimension,
     policies.row_level.default_mapping.org_scope,
-    ...(tree ? [tree.id_dimension, tree.label_dimension, ...tree.levels] : []),
+    ...(tree ? [tree.id_dimension, tree.label_dimension] : []),
   ])
-    need(dimensions, key, "org_scope");
+    if (need(dimensions, key, "org_scope").internal)
+      throw new Error(`Organization scope references internal dimension: ${key}`);
   const visited = new Set<string>(),
     active = new Set<string>();
   const valueBases = new Map<string, ReturnType<typeof basis>>();
@@ -487,7 +492,10 @@ export function aggregateColumns(m: Extract<Metric, { dataset: string }>): Set<s
   return result;
 }
 
-export function departmentPathColumn(catalog: SemanticCatalog, d: Dataset) {
+export function departmentPathColumn(
+  catalog: Pick<SemanticCatalog, "manifest" | "policies">,
+  d: Dataset,
+) {
   const mapping =
     catalog.policies.row_level.datasets?.[d.id] ?? catalog.policies.row_level.default_mapping;
   return mapping.department_path_column === undefined

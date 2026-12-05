@@ -1,4 +1,4 @@
-import { row, semanticQuery } from "@pa/semantic";
+import { row, semanticQuery, type RecordsPage } from "@pa/semantic";
 import { z } from "zod";
 import {
   authorizeCatalog,
@@ -18,7 +18,7 @@ import {
   leafConditions,
   type Params,
 } from "./sql_expressions.ts";
-import { reportedPeriod, scanPeriod } from "./time_plan.ts";
+import { calendarBounds, calendarPredicate, resolveMetricPeriods } from "./time_plan.ts";
 
 export const projectionSchema = z.strictObject({
   query: semanticQuery,
@@ -84,9 +84,8 @@ export async function projectRecords(
   const sort = opts.sort;
   if (sort && !rs.fields.some((f) => f.member === sort.member))
     throw new ValidationError("Invalid record sort member");
-  const effective = plan.time.byColumn.get(col.key)![bucket],
-    scan = scanPeriod(leaf, effective),
-    period = reportedPeriod(leaf, effective);
+  const effective = plan.time.byColumn.get(col.key)![bucket];
+  const { scan, reported } = resolveMetricPeriods(leaf, effective);
   const params: Params = [];
   const path = bind(params, snapshot.files.get(d.id)!);
   const conditions = [
@@ -101,7 +100,7 @@ export async function projectRecords(
     );
   else
     conditions.push(
-      `${ident(d.time_columns.period_month)} BETWEEN ${bind(params, `${scan.from}-01`)}::DATE AND ${bind(params, `${scan.to}-01`)}::DATE`,
+      calendarPredicate(ident(d.time_columns.period_month), ...calendarBounds(scan, params)),
     );
   const agg = leaf.agg.op === "period_average" ? leaf.agg.value : leaf.agg;
   if ("column" in agg) conditions.push(`${ident(agg.column)} IS NOT NULL`);
@@ -145,19 +144,13 @@ export async function projectRecords(
     ).getRowObjectsJson();
     const projection = fields.map((f) => `${dimensionSql(d, f.member)} AS ${ident(f.member)}`);
     const sql = `SELECT ${projection} ${base} ORDER BY ${order.map((o) => `${dimensionSql(d, o.member)} ${o.direction}`).join(",")} LIMIT ${bind(params, opts.limit)} OFFSET ${bind(params, opts.offset)}`;
-    const rows = (await conn.runAndReadAll(sql, params)).getRowObjectsJson();
-    return {
-      resolution: {
-        bucket_idx: bucket,
-        snapshot_fingerprint: snapshot.fingerprint,
-        period_label:
-          effective.observation?.occurrence?.id ??
-          (period.from === period.to ? period.to : `${period.from}/${period.to}`),
-        summary: opts.summary ?? false,
-        cell_coordinates: { ...coords, bucket_idx: bucket },
-      },
+    const rows = (await conn.runAndReadAll(sql, params)).getRowObjectsJson() as RecordsPage["rows"];
+    const occurrence = effective.observation?.occurrence;
+    const { from, to } = reported;
+    const page: RecordsPage = {
       record_set_id: rs.id,
       title: rs.title,
+      period_label: occurrence?.title || (from === to ? to : `${from} 至 ${to}`),
       description: rs.description,
       fields,
       rows,
@@ -166,6 +159,16 @@ export async function projectRecords(
       limit: opts.limit,
       has_more: opts.offset + rows.length < Number(total.n),
       data_as_of: snapshot.asOfMonth,
+    };
+    return {
+      ...page,
+      resolution: {
+        bucket_idx: bucket,
+        snapshot_fingerprint: snapshot.fingerprint,
+        period_label: occurrence?.id ?? (from === to ? to : `${from}/${to}`),
+        summary: opts.summary ?? false,
+        cell_coordinates: { ...coords, bucket_idx: bucket },
+      },
     };
   });
 }

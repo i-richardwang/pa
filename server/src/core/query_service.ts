@@ -5,6 +5,7 @@ import {
   presentation,
   type Presentation,
   type OrgSelection,
+  type RecordsPage,
   semanticQuery,
   type SemanticQuery,
 } from "@pa/semantic";
@@ -178,7 +179,7 @@ export function createQueryService(
   reports: Reports,
   boards: Boards,
 ) {
-  async function inspectRecords(p: Principal, input: unknown) {
+  async function inspectRecords(p: Principal, input: unknown): Promise<RecordsPage> {
     let sourceKind = "",
       sourceId = "",
       fingerprint = engine.snapshot.fingerprint,
