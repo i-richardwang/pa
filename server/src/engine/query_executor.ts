@@ -1,16 +1,18 @@
-import type {
-  Bucket,
-  ColumnMetadata,
-  QueryResult,
-  Scalar,
-  ResultRow,
-  SemanticQuery,
+import {
+  formatRoundedNumber,
+  resolveDecimals,
+  type Bucket,
+  type ColumnMetadata,
+  type QueryResult,
+  type Scalar,
+  type ResultRow,
+  type SemanticQuery,
 } from "@pa/semantic";
 import { authorizeCatalog, type AuthorizedCatalog, type Principal } from "./access_control.ts";
 import { LimitExceededError } from "./errors.ts";
 import { compileQuery } from "./sql_compiler.ts";
 import { boundSnapshot, type DataSnapshot, type DuckDbEngine } from "./snapshot_manager.ts";
-import { reportedPeriod } from "./time_plan.ts";
+import { resolveMetricPeriods } from "./time_plan.ts";
 
 export const INTERACTIVE_ROW_LIMIT = 2_000;
 export const EXPORT_ROW_LIMIT = 50_000;
@@ -34,7 +36,7 @@ function columns(c: AuthorizedCatalog, plan: Plan): ColumnMetadata[] {
       ...bucket,
       evaluated:
         metric && bucket.observation?.status !== "not_observed"
-          ? reportedPeriod(metric, bucket, valueBasis)
+          ? resolveMetricPeriods(metric, bucket, valueBasis).reported
           : undefined,
     }));
     const period =
@@ -52,8 +54,7 @@ function columns(c: AuthorizedCatalog, plan: Plan): ColumnMetadata[] {
         col.title ?? (col.kind === "percent_of_total" ? `${metric!.title}占比` : metric!.title),
       role: "measure",
       format,
-      decimals:
-        (col.kind === "calc" ? col.decimals : metric?.decimals) ?? (format === "integer" ? 0 : 1),
+      decimals: resolveDecimals(format, col.kind === "calc" ? col.decimals : metric?.decimals),
       value_basis: valueBasis,
       period: period?.evaluated,
       observation: period?.observation,
@@ -151,24 +152,13 @@ function periodTitle(b: Bucket, nativeObservation: boolean) {
   if (b.observation?.status === "not_observed") return `${label}（未观测）`;
   return wave ? `${label} · ${wave}` : label;
 }
-function csvFormatter(column: ColumnMetadata) {
-  const percent = column.format === "percent" || column.format === "percentage_point";
-  const formatter =
-    column.role === "measure"
-      ? new Intl.NumberFormat("en-US", {
-          style: percent ? "percent" : "decimal",
-          useGrouping: false,
-          minimumFractionDigits: column.decimals,
-          maximumFractionDigits: column.decimals,
-          roundingMode: "halfExpand",
-          signDisplay: "negative",
-        })
-      : undefined;
+function csvFormatter({ role, format = "decimal", decimals }: ColumnMetadata) {
   return (value: Scalar) => {
     if (value === null) return "";
     if (typeof value !== "number") return csv(String(value), true);
-    const formatted = formatter?.format(value) ?? String(value);
-    return column.format === "percentage_point" ? formatted.replace("%", "pp") : formatted;
+    if (role !== "measure") return String(value);
+    const suffix = format === "percent" ? "%" : format === "percentage_point" ? "pp" : "";
+    return formatRoundedNumber(value, format, decimals) + suffix;
   };
 }
 export async function* streamExportCsv(
@@ -189,7 +179,7 @@ export async function* streamExportCsv(
       const b = col.periods?.[0];
       return csv(
         override?.kind === "metric" && override.time && b
-          ? `${col.title}（${periodTitle(b, override.time.kind === "observation")}）`
+          ? `${col.title}（${periodTitle(b.evaluated ? { ...b, ...b.evaluated } : b, override.time.kind === "observation")}）`
           : col.title,
         true,
       );

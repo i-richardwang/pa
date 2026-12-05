@@ -162,9 +162,7 @@ export function createHttpApp({ config, db, engine, auth, webDir = config.webDir
   });
   app.get("/api/me", (c) => c.json(c.var.principal));
   app.get("/api/catalog", (c) => c.json(s.catalog.getCatalog(c.var.principal)));
-  app.get("/api/catalog/org-directory", (c) =>
-    c.json(s.catalog.getCatalog(c.var.principal).org_directory),
-  );
+  app.get("/api/catalog/org-directory", (c) => c.json(s.catalog.getOrgDirectory(c.var.principal)));
   app.get("/api/catalog/capability-map", (c) =>
     c.json(s.catalog.getCapabilityMap(c.var.principal)),
   );

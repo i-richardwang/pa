@@ -22,7 +22,7 @@ import {
   type Leaf,
   type Params,
 } from "./sql_expressions.ts";
-import { scanPeriod, planTime } from "./time_plan.ts";
+import { calendarBounds, calendarPredicate, planTime, resolveMetricPeriods } from "./time_plan.ts";
 
 type Column = SemanticQuery["columns"][number];
 type Measure = Exclude<Column, { kind: "calc" }>;
@@ -97,16 +97,22 @@ function groupingDimensions(c: AuthorizedCatalog, selected: string[], datasets: 
     }
   return [...dims];
 }
-function bucketTable(leg: Leg, p: Params) {
+function bucketTable(leg: Leg, snap: DataSnapshot, p: Params) {
   const first = leg.leaves.values().next().value!.m;
   const rows = leg.buckets.map((b, i) => {
-    const { from, to } = scanPeriod(first, b);
-    return `(${bind(p, i)}::INTEGER,${bind(p, `${from}-01`)}::DATE,${bind(p, `${to}-01`)}::DATE,${bind(p, b.observation?.occurrence?.id ?? null)}::VARCHAR)`;
+    const { scan } = resolveMetricPeriods(first, b);
+    const index = bind(p, i);
+    const [from, until] = calendarBounds(scan, p);
+    const wave = bind(p, b.observation?.occurrence?.id ?? null);
+    const available =
+      leg.dataset.period_mode !== "ytd_snapshot" ||
+      snap.snapshotMonths.get(leg.dataset.id)?.has(scan.to) === true;
+    return `(${index}::INTEGER,${from},${until},${wave}::VARCHAR,${available})`;
   });
   const sql = rows.length
     ? `VALUES ${rows.join(",")}`
-    : "SELECT NULL::INTEGER,NULL::DATE,NULL::DATE,NULL::VARCHAR WHERE FALSE";
-  return `(${sql}) b(_bucket,_from,_to,_wave)`;
+    : "SELECT NULL::INTEGER,NULL::DATE,NULL::DATE,NULL::VARCHAR,NULL::BOOLEAN WHERE FALSE";
+  return `(${sql}) b(_bucket,_from,_until,_wave,_available)`;
 }
 
 function monthlyAverage(m: Leaf) {
@@ -172,6 +178,7 @@ function planGrouping(
       throw new ValidationError("Incompatible hierarchy grouping", diagnostics);
   }
   const dimKeys = dimensions.map((_, i) => `_d${i}`);
+  if (dimKeys.length > 31) throw new ValidationError("Too many grouping dimensions");
   const labels = dimensions.flatMap((id, i) => {
     const label = c.dimensions.get(id)?.entity_label;
     return label && !dimensions.includes(label) ? [{ id: label, dim: i }] : [];
@@ -184,11 +191,11 @@ function planGrouping(
   ];
   if (new Set(outputKeys).size !== outputKeys.length)
     throw new ValidationError("Duplicate result field");
-  const grandMask = (1n << BigInt(dimKeys.length)) - 1n;
-  const bit = (i: number) => 1n << BigInt(dimKeys.length - i - 1);
+  const grand = 2 ** dimKeys.length - 1;
+  const bit = (i: number) => 1 << (dimKeys.length - i - 1);
   const masks = new Set([
-    0n,
-    ...(q.summary ? [grandMask] : []),
+    0,
+    ...(q.summary ? [grand] : []),
     ...measures
       .filter((m) => m.kind === "percent_of_total")
       .map((m) => bit(dimensions.indexOf(m.over_dimension))),
@@ -196,32 +203,15 @@ function planGrouping(
   const groups = [...masks].map(
     (mask) => `(${["_bucket", ...dimKeys.filter((_, i) => !(mask & bit(i)))].join(", ")})`,
   );
-  // Each GROUPING mask stays within DuckDB INTEGER even for wide grouping keys.
-  const chunks = Array.from({ length: Math.ceil(dimKeys.length / 31) }, (_, i) =>
-    dimKeys.slice(i * 31, i * 31 + 31),
-  );
-  const pack = (parts: string[]) =>
-    parts.length > 1 ? `[${parts.join(", ")}]` : (parts[0] ?? "0");
-  const maskSql = (mask: bigint) =>
-    pack(
-      chunks.map((chunk, i) =>
-        String(
-          (mask >> BigInt(dimKeys.length - i * 31 - chunk.length)) &
-            ((1n << BigInt(chunk.length)) - 1n),
-        ),
-      ),
-    );
-  const gid = pack(chunks.map((chunk) => `CAST(GROUPING(${chunk}) AS INTEGER)`));
-  const grand = maskSql(grandMask),
-    detail = maskSql(0n);
+  const gid = dimKeys.length ? `CAST(GROUPING(${dimKeys}) AS INTEGER)` : "0";
   const keys = ["_bucket", ...dimKeys, "_gid"];
   return {
     dimensions,
     dimKeys,
     labels,
     grand,
-    detail,
-    denominator: (i: number) => maskSql(bit(i)),
+    detail: 0,
+    denominator: bit,
     groups,
     gid,
     keys,
@@ -232,6 +222,7 @@ const same = (left: string, right: string, ks: string[]) =>
 
 function aggregateLeg(
   c: AuthorizedCatalog,
+  snap: DataSnapshot,
   leg: Leg,
   i: number,
   datasetIndex: number,
@@ -242,11 +233,11 @@ function aggregateLeg(
     period = ident(d.time_columns.period_month);
   const { dimensions, dimKeys, labels, gid, groups, grand, keys } = grouping;
   const source = c.manifest.time_sources.find((s) => s.id === d.time_source)!;
-  const bucket = bucketTable(leg, params);
+  const bucket = bucketTable(leg, snap, params);
   const pred =
     source.kind === "observation"
       ? `${dimensionSql(d, source.observation.id_dimension)}=b._wave`
-      : `${period} BETWEEN b._from AND b._to`;
+      : calendarPredicate(period, "b._from", "b._until");
   const conditions = [pred, ...filterSql(d, leg.filters, params)];
   const dimSelect = dimensions.map((id, j) => `${dimensionSql(d, id)} AS ${dimKeys[j]}`);
   const labelSelect = labels.map((l, j) => {
@@ -254,14 +245,20 @@ function aggregateLeg(
     const value = dimensionSql(d, l.id);
     return `CASE WHEN ${dimKeys[l.dim]} IS NOT NULL AND count(${value})>0 THEN struct_pack(stamp:=max(${period}) FILTER(WHERE ${value} IS NOT NULL), label:=arg_max(${value},${period})) END AS ${alias}`;
   });
+  const availability =
+    source.kind === "observation"
+      ? "max(b._wave) IS NOT NULL"
+      : d.period_mode === "ytd_snapshot"
+        ? "bool_or(b._available)"
+        : undefined;
   const aggs = [...leg.leaves.values()].map(({ m, alias }) => {
     const expr = aggregateSql(m, period, params);
-    return `${source.kind === "observation" ? `CASE WHEN max(b._wave) IS NOT NULL THEN ${expr} END` : expr} AS ${alias}`;
+    return `${availability ? `CASE WHEN ${availability} THEN ${expr} END` : expr} AS ${alias}`;
   });
   const select = ["_bucket", ...dimSelect, `${gid} AS _gid`, ...labelSelect, ...aggs];
   const monthly = monthlyAverage(leg.leaves.values().next().value!.m);
   const ctes = [
-    `${monthly ? `months${i}` : `leg${i}`} AS (SELECT ${select.join(", ")} FROM ${bucket} LEFT JOIN fact${datasetIndex} ON ${conditions.join(" AND ")} GROUP BY ${monthly ? `${period}, ` : ""}GROUPING SETS (${groups.join(",")}) ${dimKeys.length ? `HAVING count(${period})>0 OR ${gid}=${grand}` : ""})`,
+    `${monthly ? `months${i}` : `leg${i}`} AS (SELECT ${select.join(", ")} FROM ${bucket} LEFT JOIN fact${datasetIndex} ON ${conditions.join(" AND ")} GROUP BY ${monthly ? `date_trunc('month', ${period}), ` : ""}GROUPING SETS (${groups.join(",")}) ${dimKeys.length ? `HAVING count(${period})>0 OR ${gid}=${grand}` : ""})`,
   ];
   if (monthly) {
     const values = [...leg.leaves.values()].map(
@@ -317,7 +314,7 @@ export function compileQuery(
   }
   let aligned = "";
   for (const [i, leg] of legs.entries()) {
-    ctes.push(...aggregateLeg(c, leg, i, datasets.indexOf(leg.dataset), grouping, params));
+    ctes.push(...aggregateLeg(c, snap, leg, i, datasets.indexOf(leg.dataset), grouping, params));
     if (!aligned) {
       aligned = `leg${i}`;
       continue;

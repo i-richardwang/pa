@@ -11,5 +11,8 @@ export {
   type OrgScope,
   type OrgSelection,
   valueFormat,
+  type ValueFormat,
+  resolveDecimals,
+  formatRoundedNumber,
   decimals,
 } from "./primitives.ts";

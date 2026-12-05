@@ -65,6 +65,7 @@ export type QueryResult = z.infer<typeof queryResult>;
 export const recordsPage = z.object({
   record_set_id: z.string(),
   title: z.string(),
+  period_label: z.string().min(1),
   description: z.string(),
   fields: z.array(z.object({ member: z.string(), title: z.string() })),
   rows: z.array(row),

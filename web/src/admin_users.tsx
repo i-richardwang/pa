@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { type Catalog, type Principal, api, useResource } from "./api.ts";
 import { OrgTree } from "./org_tree.tsx";
 import { ErrorText, Modal } from "./ui.tsx";
@@ -181,6 +181,11 @@ export function Users({ principal, cat }: { principal: Principal; cat: Catalog }
   const [error, setError] = useState<unknown>(),
     [pending, setPending] = useState<string>();
   const users = useResource<Account[]>(`/api/admin/users?limit=25&offset=${offset}`);
+  const departments = cat.org_directory.departments;
+  const departmentNames = useMemo(
+    () => new Map(departments.map((d) => [d.department_id, d.department_name])),
+    [departments],
+  );
   return (
     <section className="governance-section">
       <header className="row">
@@ -212,11 +217,8 @@ export function Users({ principal, cat }: { principal: Principal; cat: Catalog }
                     ? "全部组织"
                     : [
                         ...(u.orgScope.organizations ?? []),
-                        ...(u.orgScope.department_ids ?? []).map((id) =>
-                          String(
-                            cat.org_directory.departments.find((d) => d.department_id === id)
-                              ?.department_name ?? id,
-                          ),
+                        ...(u.orgScope.department_ids ?? []).map(
+                          (id) => departmentNames.get(id) ?? id,
                         ),
                       ].join("、") || "未授权"}
                 </td>

@@ -14,7 +14,9 @@ import {
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
-import { assembleSemanticPackage, type SemanticQuery } from "@pa/semantic";
+import { assembleSemanticPackage, recordsPage, type SemanticQuery } from "@pa/semantic";
+import { formatValue } from "../../packages/result-view/src/compiler.ts";
+import { createServices } from "../src/core/services.ts";
 import {
   authorizeCatalog,
   buildDatasetRlsSql,
@@ -28,10 +30,14 @@ import {
   ValidationError,
 } from "../src/engine/errors.ts";
 import { compileQuery } from "../src/engine/sql_compiler.ts";
-import { loadSemanticPackage } from "../src/engine/package_loader.ts";
+import { resolveOrgDirectory } from "../src/engine/org_directory.ts";
+import { loadSemanticPackage, verifyDataDirectory } from "../src/engine/package_loader.ts";
+import { verifyPublication } from "../src/engine/publication.ts";
 import { executeQuery, streamExportCsv } from "../src/engine/query_executor.ts";
 import { projectRecords } from "../src/engine/record_projection.ts";
 import { createDuckDbEngine, type DuckDbEngine } from "../src/engine/snapshot_manager.ts";
+import { migrateDatabase } from "../src/storage/migrator.ts";
+import { openSqlite } from "../src/storage/sqlite.ts";
 
 import { withSample } from "./engine_fixture.ts";
 
@@ -767,7 +773,12 @@ test("only authorized sources supply a shared observation axis and dimension val
     };
     await assert.rejects(executeQuery(e, viewer, q), /requires an observation source/);
     assert.ok(!authorizeCatalog(catalog, viewer).visibleTimeSources.has("survey"));
-    const department = String(e.snapshot.orgDirectory.departments[0].department_id);
+    const directory = resolveOrgDirectory(
+      e.snapshot.orgDirectoryIndex,
+      authorizeCatalog(catalog, viewer),
+      viewer,
+    );
+    const department = directory.departments[0].department_id;
     const scoped: Principal = {
       ...viewer,
       orgScope: { kind: "scoped", department_ids: [department] },
@@ -824,24 +835,216 @@ test("full admission queues reject work while readiness stays available and stal
     }
   }));
 
-test("YTD cutoff counts and records scan one slice while cross-fact flows cover the year", () =>
+test("YTD cutoff slices share calendar boundaries across aggregates, exports and records", () =>
   withSample(async (base, dir) => {
     const source = base.catalog.datasets.get("sample")!;
     const n = base.catalog.metrics.get("n")!;
     assert.ok("agg" in n);
-    const time_contract = { aggregation: "last", window: "ytd" };
-    const snapshot = {
+    const snapshots = ["date", "timestamp"].map((type) => ({
       ...source,
-      id: "cohort",
+      id: `cohort_${type}`,
       period_mode: "ytd_snapshot",
-      parquet: "cohort.parquet",
+      parquet: `cohort_${type}.parquet`,
       dimensions: source.dimensions.filter((d) =>
         ["org", "unit", "label", "record_id"].includes(d.id),
       ),
       hierarchies: [],
-      record_set: { ...source.record_set!, id: "cohort_rows" },
+      record_set: { ...source.record_set!, id: `cohort_${type}_rows` },
+    }));
+    const activity = {
+      ...snapshots[1],
+      id: "activity",
+      period_mode: "monthly",
+      parquet: "activity.parquet",
+      record_set: undefined,
+      dimensions: snapshots[1].dimensions.filter((d) => d.id !== "record_id"),
     };
-    const cat = assembleSemanticPackage({
+    const catalog = assembleSemanticPackage({
+      manifest: base.catalog.manifest,
+      datasets: [source, ...snapshots, activity],
+      policies: base.catalog.policies,
+      metrics: [
+        { ...n, time_contract: { aggregation: "sum", window: "ytd" } },
+        ...snapshots.map((d) => ({
+          ...n,
+          id: d.id,
+          dataset: d.id,
+          format: "integer",
+          decimals: 2,
+          time_contract: { aggregation: "last", window: "ytd" },
+          drilldown: { record_set: d.record_set.id },
+        })),
+        {
+          ...n,
+          id: "mean_monthly_units",
+          dataset: activity.id,
+          agg: { op: "count_distinct", column: "unit" },
+          time_contract: { aggregation: "average", window: "selected" },
+          drilldown: undefined,
+        },
+        {
+          ...n,
+          id: "mean_monthly_activity",
+          dataset: activity.id,
+          agg: { op: "period_average", value: { op: "count" } },
+          time_contract: { aggregation: "average", window: "selected" },
+          drilldown: undefined,
+        },
+        {
+          id: "rate",
+          domain: n.domain,
+          title: "Rate",
+          description: "Flow over cumulative cohort",
+          format: "percent",
+          time_contract: { aggregation: "recompute", window: "ytd" },
+          formula: { op: "ratio", left: { metric: "n" }, right: { metric: "cohort_date" } },
+        },
+      ],
+    });
+    const version = join(dir, "v1");
+    await base.run(async (conn) => {
+      for (const [i, dates] of [
+        ["DATE '2025-01-01'", "DATE '2025-03-15'", "DATE '2025-03-31'", "DATE '2025-04-01'"],
+        [
+          "TIMESTAMP '2025-01-31 23:59:59'",
+          "TIMESTAMP '2025-03-01 12:00:00'",
+          "TIMESTAMP '2025-03-31 23:59:59'",
+          "TIMESTAMP '2025-04-01 00:00:00'",
+        ],
+      ].entries())
+        await conn.run(
+          `COPY (SELECT *, '/' || unit || '/' AS path FROM (VALUES
+            ('org','a','A',${dates[0]},1),
+            ('org','a','A',${dates[1]},2),
+            ('org','b','B',${dates[2]},3),
+            ('org','c','C',${dates[3]},4)
+          ) t(org,unit,label,month_date,record_id)) TO $1 (FORMAT PARQUET)`,
+          [join(version, snapshots[i].parquet)],
+        );
+      await conn.run(
+        `COPY (SELECT org, unit, label, month_date, path FROM read_parquet($1)
+          WHERE month_date >= DATE '2025-03-01') TO $2 (FORMAT PARQUET)`,
+        [join(version, snapshots[1].parquet), join(version, activity.parquet)],
+      );
+    });
+    await writeFile(
+      join(version, "manifest.json"),
+      JSON.stringify({
+        version: "v1",
+        content_fingerprint: "cutoff",
+        as_of_month: "2025-04",
+        files: Object.fromEntries([source, ...snapshots, activity].map((d) => [d.parquet, {}])),
+      }),
+    );
+    const e = await createDuckDbEngine({ catalog, dataDir: dir });
+    try {
+      const march = { kind: "month", month: "2025-03" } as const;
+      const query: SemanticQuery = {
+        time: march,
+        columns: [
+          metric("n"),
+          ...snapshots.map((d) => ({ ...metric(d.id), time: march })),
+          metric("rate"),
+        ],
+      };
+      const result = await executeQuery(e, admin, query);
+      const [row] = result.rows;
+      assert.deepEqual(result.rows, [
+        { bucket_idx: 0, n: 5, cohort_date: 2, cohort_timestamp: 2, rate: 2.5 },
+      ]);
+      const period = { from: "2025-01", to: "2025-03" };
+      for (const column of result.columns.filter((c) => c.metric)) {
+        assert.equal(column.value_basis, "ytd");
+        assert.deepEqual(column.period, period);
+        assert.deepEqual(column.periods?.[0].evaluated, period);
+      }
+
+      const [header, values] = (await csv(e, admin, query))
+        .trim()
+        .split("\r\n")
+        .map((line) => line.split(","));
+      for (const d of snapshots) {
+        const index = result.columns.findIndex((column) => column.key === d.id);
+        assert.equal(header[index], "Measure（2025-01 至 2025-03）");
+        assert.equal(values[index], "2");
+        assert.equal(
+          values[index],
+          formatValue(row[d.id], { ...result.columns[index], decimals: 2 }),
+        );
+      }
+      const onlySnapshots: SemanticQuery = {
+        time: march,
+        columns: snapshots.map((d) => metric(d.id)),
+      };
+      assert.deepEqual(
+        (
+          await executeQuery(e, admin, {
+            ...onlySnapshots,
+            time: { kind: "month", month: "2025-02" },
+          })
+        ).rows,
+        [{ bucket_idx: 0, cohort_date: null, cohort_timestamp: null }],
+      );
+      assert.deepEqual(
+        (
+          await executeQuery(e, admin, {
+            ...onlySnapshots,
+            filters: [{ dimension: "org", op: "one_of", value: ["absent"] }],
+          })
+        ).rows,
+        [{ bucket_idx: 0, cohort_date: 0, cohort_timestamp: 0 }],
+      );
+      const average = await executeQuery(e, admin, {
+        time: { kind: "range", from: "2025-03", to: "2025-04", grain: "total" },
+        columns: [metric("mean_monthly_units"), metric("mean_monthly_activity")],
+      });
+      assert.deepEqual(average.rows, [
+        { bucket_idx: 0, mean_monthly_units: 1.5, mean_monthly_activity: 1.5 },
+      ]);
+
+      const db = await openSqlite(":memory:");
+      try {
+        await migrateDatabase(db);
+        const { inspectRecords } = createServices(db, e, "http://localhost").query;
+        for (const d of snapshots) {
+          const page = await inspectRecords(admin, { query, column: d.id, cell_coordinates: {} });
+          assert.equal(recordsPage.parse(page).period_label, "2025-01 至 2025-03");
+          assert.ok(!Object.hasOwn(page, "resolution"));
+          assert.equal(page.total_matched, 2);
+          assert.deepEqual(
+            page.rows.map((row) => row.record_id),
+            [2, 3],
+          );
+        }
+        const audit = db
+          .prepare("SELECT period_label FROM record_projection_audit ORDER BY id")
+          .all() as { period_label: string }[];
+        assert.deepEqual(
+          audit.map((entry) => entry.period_label),
+          ["2025-01/2025-03", "2025-01/2025-03"],
+        );
+      } finally {
+        db.close();
+      }
+    } finally {
+      await e.close();
+    }
+  }));
+
+test("organization directories resolve visible names, paths and coverage within the principal's scope", () =>
+  withSample(async (base, dir) => {
+    const source = base.catalog.datasets.get("sample")!;
+    const n = base.catalog.metrics.get("n")!;
+    assert.ok("agg" in n);
+    const observations = ["directory", "restricted"].map((id) => ({
+      ...source,
+      id,
+      parquet: `${id}.parquet`,
+      dimensions: source.dimensions.filter((d) => ["org", "unit", "label"].includes(d.id)),
+      hierarchies: [],
+      record_set: undefined,
+    }));
+    const catalog = assembleSemanticPackage({
       manifest: {
         ...base.catalog.manifest,
         org_scope: {
@@ -852,129 +1055,152 @@ test("YTD cutoff counts and records scan one slice while cross-fact flows cover 
           },
         },
       },
-      datasets: [
-        source,
-        snapshot,
-        {
-          ...source,
-          id: "org_only",
-          parquet: "org_only.parquet",
-          record_set: undefined,
-          hierarchies: [],
-          dimensions: source.dimensions.filter((d) => ["org", "unit", "label"].includes(d.id)),
-        },
-      ],
-      policies: {
-        ...base.catalog.policies,
-        row_level: {
-          ...base.catalog.policies.row_level,
-          datasets: { org_only: { org_scope: "org", department_path_column: null } },
-        },
-      },
+      datasets: [source, ...observations],
+      policies: base.catalog.policies,
       metrics: [
-        { ...n, time_contract: { aggregation: "sum", window: "ytd" } },
-        {
+        n,
+        ...observations.map(({ id }) => ({
           ...n,
-          id: "cohort_size",
-          dataset: snapshot.id,
-          time_contract,
-          drilldown: { record_set: "cohort_rows" },
-        },
-        {
-          id: "rate",
-          domain: n.domain,
-          title: "Rate",
-          description: "Flow over cumulative cohort",
-          format: "percent",
-          time_contract: { aggregation: "recompute", window: "ytd" },
-          formula: { op: "ratio", left: { metric: "n" }, right: { metric: "cohort_size" } },
-        },
+          id,
+          dataset: id,
+          drilldown: undefined,
+          sensitivity: id === "restricted" ? "restricted" : undefined,
+        })),
       ],
     });
     const version = join(dir, "v1");
-    await base.run((conn) =>
-      conn.run(
+    await base.run(async (conn) => {
+      await conn.run(
         `COPY (SELECT * FROM (VALUES
-      ('former','u10','First','/old/u10/','["old","First"]',DATE '2025-01-01',1),
-      ('new','u10','Renamed','/100/200/u10/','["A/B","Engineering","Renamed"]',DATE '2025-03-01',1),
-      ('new','u10','Renamed','/100/200/u10/','["A/B","Engineering","Renamed"]',DATE '2025-03-01',2),
-      ('other','u11','Sibling','/100/201/u11/','["A/B","Product","Sibling"]',DATE '2025-03-01',3)
-    ) t(org,unit,label,path,labels,month_date,record_id)) TO $1 (FORMAT PARQUET)`,
-        [join(version, "cohort.parquet")],
-      ),
-    );
-    await base.run((conn) =>
-      conn.run(
+          ('former','moved','Original','/root/old/moved/','["Root","Old","Original"]',DATE '2025-01-01'),
+          ('new','moved','New name','/root/new/moved/','["Root","New team","New name"]',DATE '2025-03-01'),
+          ('other','sibling','Sibling','/root/other/sibling/','["Root","Other","Sibling"]',DATE '2025-03-01'),
+          ('other','a','A','/b/a/',NULL,DATE '2025-02-01'),
+          ('other','b','B','/a/b/',NULL,DATE '2025-03-01')
+        ) t(org,unit,label,path,labels,month_date)) TO $1 (FORMAT PARQUET)`,
+        [join(version, "directory.parquet")],
+      );
+      await conn.run(
         `COPY (SELECT * FROM (VALUES
-      ('directory only','decoy','Unscoped unit',DATE '2025-03-01'),
-      (NULL,'missing','Unscoped unit',DATE '2025-03-01')
-    ) t(org,unit,label,month_date)) TO $1 (FORMAT PARQUET)`,
-        [join(version, "org_only.parquet")],
-      ),
-    );
+          ('hidden','moved','Restricted name','/root/hidden/moved/','["Restricted root","Hidden team","Restricted name"]',DATE '2025-04-01'),
+          ('hidden','secret','Secret','/secret/','["Secret"]',DATE '2025-03-01')
+        ) t(org,unit,label,path,labels,month_date)) TO $1 (FORMAT PARQUET)`,
+        [join(version, "restricted.parquet")],
+      );
+    });
     await writeFile(
       join(version, "manifest.json"),
       JSON.stringify({
         version: "v1",
-        content_fingerprint: "cutoff",
-        as_of_month: "2025-03",
-        files: { "sample.parquet": {}, "cohort.parquet": {}, "org_only.parquet": {} },
+        content_fingerprint: "directory",
+        files: { "sample.parquet": {}, "directory.parquet": {}, "restricted.parquet": {} },
       }),
     );
-    const e = await createDuckDbEngine({ catalog: cat, dataDir: dir });
+    const e = await createDuckDbEngine({ catalog, dataDir: dir });
+    const db = await openSqlite(":memory:");
     try {
-      const query: SemanticQuery = {
-        time: { kind: "month", month: "2025-03" },
-        columns: ["n", "cohort_size", "rate"].map((id) => metric(id)),
-      };
-      const result = await executeQuery(e, admin, query);
-      assert.deepEqual(result.rows, [{ bucket_idx: 0, n: 5, cohort_size: 3, rate: 5 / 3 }]);
-      const period = { from: "2025-01", to: "2025-03" };
-      for (const column of result.columns.filter((c) => c.metric)) {
-        assert.equal(column.value_basis, "ytd");
-        assert.deepEqual(column.period, period);
-        assert.deepEqual(column.periods?.[0].evaluated, period);
-      }
-      const records = await projectRecords(e, admin, {
-        query,
-        column: "cohort_size",
-        cell_coordinates: {},
+      await migrateDatabase(db);
+      const service = createServices(db, e, "http://localhost").catalog;
+      const result = service.getOrgDirectory(viewer);
+      assert.deepEqual(result, service.getCatalog(viewer).org_directory);
+      assert.deepEqual(result.organizations, ["=1+1", "former", "new", "org", "other"]);
+      const byId = (id: string) => result.departments.find((d) => d.department_id === id);
+      assert.equal(byId("secret"), undefined);
+      assert.equal(byId("hidden"), undefined);
+      assert.deepEqual(byId("root"), {
+        department_id: "root",
+        department_name: "Root",
+        department_id_path: "/root/",
+        organization: null,
+        parent_id: null,
+        covered_by: [],
       });
-      assert.equal(records.resolution.period_label, "2025-01/2025-03");
-      assert.equal(records.total_matched, 3);
-      assert.deepEqual(
-        records.rows.map((r) => r.record_id),
-        [1, 2, 3],
+      assert.deepEqual(byId("moved"), {
+        department_id: "moved",
+        department_name: "New name",
+        department_id_path: "/root/new/moved/",
+        organization: "new",
+        parent_id: "new",
+        covered_by: ["root"],
+      });
+      assert.equal(byId("a")?.parent_id, null);
+      assert.equal(byId("b")?.parent_id, "a");
+      assert.equal(
+        service.getOrgDirectory(admin).departments.find((d) => d.department_id === "moved")
+          ?.department_name,
+        "Restricted name",
       );
-      const { departments, organizations } = e.snapshot.orgDirectory;
-      assert.deepEqual(organizations, ["=1+1", "directory only", "former", "new", "org", "other"]);
-      assert.equal(new Set(departments.map((d) => d.department_id)).size, departments.length);
+
+      const scoped = service.getOrgDirectory({
+        ...viewer,
+        orgScope: { kind: "scoped", department_ids: ["old"] },
+      });
+      assert.deepEqual(scoped.organizations, ["former"]);
       assert.deepEqual(
-        departments.map((d) => d.department_id_path),
+        scoped.departments.map((d) => [
+          d.department_id,
+          d.department_name,
+          d.parent_id,
+          d.covered_by,
+          d.organization,
+        ]),
         [
-          "/100/",
-          "/100/200/",
-          "/100/200/u10/",
-          "/100/201/",
-          "/100/201/u11/",
-          "/p/",
-          "/p/u100/",
-          "/q/",
-          "/q/x/",
-          "/q/y/",
-        ],
-      );
-      assert.deepEqual(
-        departments.slice(0, 5).map((d) => [d.department_id, d.department_name, d.organization]),
-        [
-          ["100", "A/B", null],
-          ["200", "Engineering", "new"],
-          ["u10", "Renamed", "new"],
-          ["201", "Product", "other"],
-          ["u11", "Sibling", "other"],
+          ["root", "Root", null, [], "former"],
+          ["old", "Old", "root", ["root"], "former"],
+          ["moved", "Original", "old", ["root", "old"], "former"],
         ],
       );
     } finally {
+      db.close();
       await e.close();
+    }
+  }));
+
+test("publication verification rejects malformed department paths and label paths", () =>
+  withSample(async (base, dir) => {
+    const source = base.catalog.datasets.get("sample")!;
+    const catalog = assembleSemanticPackage({
+      manifest: {
+        ...base.catalog.manifest,
+        org_scope: {
+          ...base.catalog.manifest.org_scope,
+          department_tree: {
+            ...base.catalog.manifest.org_scope.department_tree!,
+            label_path_column: "labels",
+          },
+        },
+      },
+      datasets: [source],
+      metrics: [...base.catalog.metrics.values()],
+      policies: base.catalog.policies,
+    });
+    const version = join(dir, "v1");
+    await base.run((conn) => verifyPublication(catalog, version, conn));
+    await verifyDataDirectory(catalog, dir);
+    for (const [path, label, type, message] of [
+      ["root/unit/", null, "VARCHAR", /invalid department path/],
+      ["/root//unit/", null, "VARCHAR", /invalid department path/],
+      ["1", null, "INTEGER", /path: expected VARCHAR/],
+      [null, '["unit"]', "VARCHAR", /invalid department label path/],
+      ["/unit/", "[", "VARCHAR", /invalid department label path/],
+      ["/unit/", '"unit"', "VARCHAR", /invalid department label path/],
+      ["/root/unit/", '["root",null]', "VARCHAR", /invalid department label path/],
+      ["/unit/", "[3]", "VARCHAR", /invalid department label path/],
+      ["/root/unit/", '["unit"]', "VARCHAR", /invalid department label path/],
+    ] as const) {
+      await base.run((conn) =>
+        conn.run(
+          `COPY (SELECT org, unit, label, band, weight, month_date, segment, record_id,
+                        low, high, stamp, $1::${type} AS path, $2::VARCHAR AS labels
+                 FROM read_parquet($3) LIMIT 1) TO $4 (FORMAT PARQUET)`,
+          [path, label, join(version, "sample.parquet"), join(version, "invalid.parquet")],
+        ),
+      );
+      await rename(join(version, "invalid.parquet"), join(version, "sample.parquet"));
+      await assert.rejects(
+        base.run((conn) => verifyPublication(catalog, version, conn)),
+        message,
+      );
+      await assert.rejects(verifyDataDirectory(catalog, dir), message);
     }
   }));

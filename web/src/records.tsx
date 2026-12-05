@@ -80,7 +80,8 @@ export function Records({ initial, load }: { initial?: RecordsPage; load?: Fetch
       {loading && <p role="status">正在读取记录…</p>}
       {page && (
         <p className="muted">
-          {page.title} · 共 {page.total_matched} 条 · 数据截至 {page.data_as_of}
+          {page.title} · {page.period_label} · 共 {page.total_matched} 条 · 数据截至{" "}
+          {page.data_as_of}
         </p>
       )}
       <div className="rv-scroll">

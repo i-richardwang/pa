@@ -1,6 +1,6 @@
 import {
   assignChannels,
-  roundHalfUp,
+  formatRoundedNumber,
   type ColumnMetadata,
   type QueryResult,
   type ResultRow,
@@ -42,14 +42,7 @@ export function bucketLabel(b?: Bucket) {
 export function formatValue(value: ResultRow[string], col: ColumnMetadata) {
   if (value == null) return "—";
   if (typeof value !== "number" || col.role !== "measure") return String(value);
-  const percent = col.format === "percent" || col.format === "percentage_point";
-  const digits = col.format === "integer" ? 0 : (col.decimals ?? 1);
-  const [coefficient, exponent = "0"] = String(value).split("e");
-  const scaled = percent ? Number(`${coefficient}e${Number(exponent) + 2}`) : value;
-  const n = roundHalfUp(scaled, digits).toLocaleString("en-US", {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  });
+  const n = formatRoundedNumber(value, col.format ?? "decimal", col.decimals, true);
   return (
     (col.format === "currency" ? "¥" : "") +
     n +

@@ -20,7 +20,7 @@ import {
   scopeIncludes,
   type Principal,
 } from "./access_control.ts";
-import { loadOrgDirectory } from "./org_directory.ts";
+import { loadOrgDirectoryIndex } from "./org_directory.ts";
 import { createAdmission } from "./admission.ts";
 import {
   EngineError,
@@ -70,6 +70,7 @@ async function loadSnapshot(c: SemanticCatalog, versionDir: string, conn: DuckDB
     publication: manifest,
     files,
     availableThrough,
+    snapshotMonths,
     asOfMonth,
   } = await verifyPublication(c, versionDir, conn);
   const timeContext: TimeContext = Object.create(null);
@@ -96,16 +97,17 @@ async function loadSnapshot(c: SemanticCatalog, versionDir: string, conn: DuckDB
     }
     timeContext[source.id] = context;
   }
-  const orgDirectory = await loadOrgDirectory(c, files, conn);
+  const orgDirectoryIndex = await loadOrgDirectoryIndex(c, files, conn);
   return {
     versionDir,
     version: manifest.version,
     fingerprint: manifest.fingerprint,
     asOfMonth,
     files,
+    snapshotMonths,
     timeContext: resolveReferences(c, timeContext),
     observationDirectory,
-    orgDirectory,
+    orgDirectoryIndex,
   };
 }
 export function boundSnapshot(engine: DuckDbEngine, expected?: string) {

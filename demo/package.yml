@@ -9,8 +9,6 @@ org_scope:
     id_dimension: department_id
     label_dimension: department_name
     path_column: department_id_path
-    levels:
-      - department_id
 time_sources:
   - id: workforce
     title: 人员数据
