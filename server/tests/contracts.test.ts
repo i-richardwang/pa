@@ -5,6 +5,7 @@ import {
   assignChannels,
   expandTimeBuckets,
   metricSchema,
+  referencedColumns,
   resolveTimeSpec,
   roundHalfUp,
   semanticQuery,
@@ -288,4 +289,101 @@ test("query cardinality limits apply to shared and column-local predicates", () 
     assert.ok(semanticQuery.safeParse({ ...query, ...fields(max) }).success);
     assert.ok(!semanticQuery.safeParse({ ...query, ...fields(max + 1) }).success);
   }
+});
+
+test("cutoff snapshots require calendar last + ytd, while monthly stocks use selected", () => {
+  const datasets = [...catalog.datasets.values()].map(({ extends: _, ...d }) => d);
+  const base = datasets.find((d) => d.id === "employee_snapshot")!;
+  const snapshot = { ...base, id: "cohort", period_mode: "ytd_snapshot", record_set: undefined };
+  const stock = catalog.metrics.get("active_headcount")!;
+  assert.ok("agg" in stock);
+  const contract = { aggregation: "last", window: "ytd", value_basis: "ytd" };
+  const leaf = {
+    ...stock,
+    id: "cohort_size",
+    dataset: snapshot.id,
+    drilldown: undefined,
+    time_contract: contract,
+  };
+  const formula = {
+    op: "availability_guard",
+    value: { metric: leaf.id },
+    availability: { metric: stock.id },
+  };
+  const guard = {
+    ...catalog.metrics.get("headcount_variance")!,
+    domain: stock.domain,
+    id: "guard",
+    formula,
+    time_contract: contract,
+    drilldown: undefined,
+  };
+  const check = (metrics: unknown[], dataset: unknown = snapshot) =>
+    assemble([stock, ...metrics], [...datasets, dataset]);
+  assert.equal(check([leaf, guard]).valueBases.get(guard.id), "ytd");
+  assert.throws(
+    () => check([leaf, { ...guard, formula: { ...formula, value: { metric: stock.id } } }]),
+    /time window/,
+  );
+  for (const mode of [undefined, "monthly"]) {
+    for (const window of ["ytd", { rolling_months: 3 }])
+      assert.throws(
+        () =>
+          check([{ ...leaf, time_contract: { aggregation: "last", window } }], {
+            ...snapshot,
+            period_mode: mode,
+          }),
+        /Monthly last/,
+      );
+  }
+  for (const [aggregation, window] of [
+    ["sum", "ytd"],
+    ["average", "ytd"],
+    ["last", "selected"],
+    ["last", { rolling_months: 3 }],
+  ])
+    assert.throws(
+      () => check([{ ...leaf, time_contract: { aggregation, window } }]),
+      /YTD snapshot/,
+    );
+  assert.throws(
+    () => check([{ ...leaf, agg: { op: "period_average", value: { op: "count" } } }]),
+    /YTD snapshot/,
+  );
+  assert.throws(() => check([leaf], { ...snapshot, time_source: "survey" }), /calendar source/);
+  const numerator = { ...stock, id: "flow", time_contract: { aggregation: "sum", window: "ytd" } };
+  for (const denominator of [stock, leaf]) {
+    const ratio = {
+      ...guard,
+      time_contract: { aggregation: "recompute", window: "ytd" },
+      formula: { op: "ratio", left: { metric: numerator.id }, right: { metric: denominator.id } },
+    };
+    assert.equal(check([leaf, numerator, ratio]).valueBases.get(ratio.id), "ytd");
+  }
+});
+
+test("label paths are physical columns only on datasets with a department path", () => {
+  const tree = catalog.manifest.org_scope.department_tree!;
+  const c = assembleSemanticPackage({
+    manifest: {
+      ...catalog.manifest,
+      org_scope: {
+        ...catalog.manifest.org_scope,
+        department_tree: { ...tree, label_path_column: "label_path" },
+      },
+    },
+    policies: {
+      ...catalog.policies,
+      row_level: {
+        ...catalog.policies.row_level,
+        datasets: {
+          employee_snapshot: { org_scope: "organization_name", department_path_column: null },
+        },
+      },
+    },
+    datasets: [...catalog.datasets.values()].map(({ extends: _, ...d }) => d),
+    metrics: [...catalog.metrics.values()],
+  });
+  assert.ok(referencedColumns(c, c.datasets.get("headcount_plan")!).has("label_path"));
+  assert.ok(!referencedColumns(c, c.datasets.get("employee_snapshot")!).has("label_path"));
 });

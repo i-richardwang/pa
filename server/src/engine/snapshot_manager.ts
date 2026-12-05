@@ -20,6 +20,7 @@ import {
   scopeIncludes,
   type Principal,
 } from "./access_control.ts";
+import { loadOrgDirectory } from "./org_directory.ts";
 import { createAdmission } from "./admission.ts";
 import {
   EngineError,
@@ -95,23 +96,7 @@ async function loadSnapshot(c: SemanticCatalog, versionDir: string, conn: DuckDB
     }
     timeContext[source.id] = context;
   }
-  const params: Params = [];
-  const tree = c.manifest.org_scope.department_tree;
-  const directorySelects = [...c.datasets.values()].map((d) => {
-    const { organization, path } = scopeColumns(c, d);
-    const member = (key: string | undefined) =>
-      key && d.dimensions.some((x) => x.id === key) ? dimensionSql(d, key) : "NULL";
-    return `SELECT DISTINCT ${organization} AS organization, ${member(tree?.id_dimension)} AS department_id, ${member(tree?.label_dimension)} AS department_name, ${path ? ident(path) : "NULL"} AS department_id_path FROM read_parquet(${bind(params, files.get(d.id)!)})`;
-  });
-  const entries = (
-    await conn.runAndReadAll(`${directorySelects.join(" UNION ")} ORDER BY ALL`, params)
-  ).getRowObjectsJson();
-  const orgDirectory = {
-    organizations: [
-      ...new Set(entries.map((e) => e.organization).filter((v) => typeof v === "string")),
-    ],
-    departments: entries.filter((e) => e.department_id !== null),
-  };
+  const orgDirectory = await loadOrgDirectory(c, files, conn);
   return {
     versionDir,
     version: manifest.version,

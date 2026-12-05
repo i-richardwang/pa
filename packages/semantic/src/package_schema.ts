@@ -25,7 +25,13 @@ export const manifestSchema = z.strictObject({
     title: label.optional(),
     primary: z.strictObject({ dimension: id, title: label }),
     department_tree: z
-      .strictObject({ id_dimension: id, label_dimension: id, path_column: id, levels: z.array(id) })
+      .strictObject({
+        id_dimension: id,
+        label_dimension: id,
+        path_column: id,
+        label_path_column: id.optional(),
+        levels: z.array(id),
+      })
       .optional(),
   }),
   time_sources: z
@@ -85,6 +91,7 @@ export const datasetSchema = z.strictObject({
   ...templateFields,
   parquet: z.string().regex(/^[a-z][a-z0-9_]*\.parquet$/),
   time_source: id,
+  period_mode: z.enum(["monthly", "ytd_snapshot"]).optional(),
   observation_scope: label,
   time_columns: z.strictObject({ period_month: id, year: id.optional(), month: id.optional() }),
   record_set: recordSet.optional(),
@@ -232,7 +239,7 @@ export function dependencies(m: Metric) {
     ...(m.guards ?? []).map((g) => g.support_metric),
   ];
 }
-function basis(c: TimeContract) {
+function basis(c: TimeContract): NonNullable<TimeContract["value_basis"]> {
   if (typeof c.window === "object") return "rolling";
   if (c.window === "ytd") return "ytd";
   return c.aggregation === "last" ? "bucket_end" : "whole_bucket";
@@ -307,6 +314,8 @@ export function assembleSemanticPackage(files: PackageFiles) {
     for (const domain of scope.domains ?? []) need(domains, domain, scope.id);
   for (const d of datasets.values()) {
     const source = need(sources, d.time_source, d.id);
+    if (d.period_mode === "ytd_snapshot" && source.kind !== "calendar")
+      throw new Error(`YTD snapshot requires a calendar source: ${d.id}`);
     const local = index(d.dimensions, "dimension");
     const mapping = policies.row_level.datasets?.[d.id] ?? policies.row_level.default_mapping;
     need(local, mapping.org_scope, d.id);
@@ -390,6 +399,12 @@ export function assembleSemanticPackage(files: PackageFiles) {
     let resolved: ReturnType<typeof basis> = basis(c);
     if ("dataset" in m) {
       const d = need(datasets, m.dataset, m.id);
+      if (d.period_mode === "ytd_snapshot") {
+        if (c.aggregation !== "last" || c.window !== "ytd" || m.agg.op === "period_average")
+          throw new Error(`YTD snapshot requires last + ytd and a single-slice aggregate: ${m.id}`);
+      } else if (c.aggregation === "last" && c.window !== "selected") {
+        throw new Error(`Monthly last requires the selected window: ${m.id}`);
+      }
       if (domain && domain.time_source !== d.time_source)
         throw new Error(`Time source mismatch: ${m.id}`);
       if (m.drilldown && d.record_set?.id !== m.drilldown.record_set)
@@ -472,17 +487,22 @@ export function aggregateColumns(m: Extract<Metric, { dataset: string }>): Set<s
   return result;
 }
 
-export function referencedColumns(catalog: SemanticCatalog, d: Dataset): Set<string> {
+export function departmentPathColumn(catalog: SemanticCatalog, d: Dataset) {
   const mapping =
     catalog.policies.row_level.datasets?.[d.id] ?? catalog.policies.row_level.default_mapping;
-  const path =
-    mapping.department_path_column === undefined
-      ? catalog.manifest.org_scope.department_tree?.path_column
-      : mapping.department_path_column;
+  return mapping.department_path_column === undefined
+    ? catalog.manifest.org_scope.department_tree?.path_column
+    : mapping.department_path_column;
+}
+
+export function referencedColumns(catalog: SemanticCatalog, d: Dataset): Set<string> {
+  const path = departmentPathColumn(catalog, d);
+  const labels = catalog.manifest.org_scope.department_tree?.label_path_column;
   const result = new Set([
     ...d.dimensions.map((v) => v.column),
     ...Object.values(d.time_columns),
     ...(path ? [path] : []),
+    ...(path && labels ? [labels] : []),
   ]);
   for (const m of catalog.metrics.values()) {
     if ("dataset" in m && m.dataset === d.id)

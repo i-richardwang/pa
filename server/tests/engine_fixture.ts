@@ -193,7 +193,7 @@ export async function withSample<T>(
           ? "SELECT 'org','u','label','z',1,'/p/u/',DATE '2025-02-01',i FROM range(50001) r(i)"
           : small;
         await conn.run(
-          `COPY (SELECT *,segment AS record_id,0 AS low,4 AS high,month_date+10 AS stamp FROM (${rows}) t(org,unit,label,band,weight,path,month_date,segment)) TO $1 (FORMAT PARQUET)`,
+          `COPY (SELECT *, to_json([split_part(path, '/', 2), label])::VARCHAR AS labels, segment AS record_id,0 AS low,4 AS high,month_date+10 AS stamp FROM (${rows}) t(org,unit,label,band,weight,path,month_date,segment)) TO $1 (FORMAT PARQUET)`,
           [join(version, "sample.parquet")],
         );
       } finally {

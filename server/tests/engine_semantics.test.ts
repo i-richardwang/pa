@@ -14,7 +14,7 @@ import {
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
-import type { SemanticQuery } from "@pa/semantic";
+import { assembleSemanticPackage, type SemanticQuery } from "@pa/semantic";
 import {
   authorizeCatalog,
   buildDatasetRlsSql,
@@ -819,6 +819,161 @@ test("full admission queues reject work while readiness stays available and stal
       await started;
       await another.return(undefined);
       await assert.rejects(stream.next(), QueryTimeoutError);
+    } finally {
+      await e.close();
+    }
+  }));
+
+test("YTD cutoff counts and records scan one slice while cross-fact flows cover the year", () =>
+  withSample(async (base, dir) => {
+    const source = base.catalog.datasets.get("sample")!;
+    const n = base.catalog.metrics.get("n")!;
+    assert.ok("agg" in n);
+    const time_contract = { aggregation: "last", window: "ytd" };
+    const snapshot = {
+      ...source,
+      id: "cohort",
+      period_mode: "ytd_snapshot",
+      parquet: "cohort.parquet",
+      dimensions: source.dimensions.filter((d) =>
+        ["org", "unit", "label", "record_id"].includes(d.id),
+      ),
+      hierarchies: [],
+      record_set: { ...source.record_set!, id: "cohort_rows" },
+    };
+    const cat = assembleSemanticPackage({
+      manifest: {
+        ...base.catalog.manifest,
+        org_scope: {
+          ...base.catalog.manifest.org_scope,
+          department_tree: {
+            ...base.catalog.manifest.org_scope.department_tree!,
+            label_path_column: "labels",
+          },
+        },
+      },
+      datasets: [
+        source,
+        snapshot,
+        {
+          ...source,
+          id: "org_only",
+          parquet: "org_only.parquet",
+          record_set: undefined,
+          hierarchies: [],
+          dimensions: source.dimensions.filter((d) => ["org", "unit", "label"].includes(d.id)),
+        },
+      ],
+      policies: {
+        ...base.catalog.policies,
+        row_level: {
+          ...base.catalog.policies.row_level,
+          datasets: { org_only: { org_scope: "org", department_path_column: null } },
+        },
+      },
+      metrics: [
+        { ...n, time_contract: { aggregation: "sum", window: "ytd" } },
+        {
+          ...n,
+          id: "cohort_size",
+          dataset: snapshot.id,
+          time_contract,
+          drilldown: { record_set: "cohort_rows" },
+        },
+        {
+          id: "rate",
+          domain: n.domain,
+          title: "Rate",
+          description: "Flow over cumulative cohort",
+          format: "percent",
+          time_contract: { aggregation: "recompute", window: "ytd" },
+          formula: { op: "ratio", left: { metric: "n" }, right: { metric: "cohort_size" } },
+        },
+      ],
+    });
+    const version = join(dir, "v1");
+    await base.run((conn) =>
+      conn.run(
+        `COPY (SELECT * FROM (VALUES
+      ('former','u10','First','/old/u10/','["old","First"]',DATE '2025-01-01',1),
+      ('new','u10','Renamed','/100/200/u10/','["A/B","Engineering","Renamed"]',DATE '2025-03-01',1),
+      ('new','u10','Renamed','/100/200/u10/','["A/B","Engineering","Renamed"]',DATE '2025-03-01',2),
+      ('other','u11','Sibling','/100/201/u11/','["A/B","Product","Sibling"]',DATE '2025-03-01',3)
+    ) t(org,unit,label,path,labels,month_date,record_id)) TO $1 (FORMAT PARQUET)`,
+        [join(version, "cohort.parquet")],
+      ),
+    );
+    await base.run((conn) =>
+      conn.run(
+        `COPY (SELECT * FROM (VALUES
+      ('directory only','decoy','Unscoped unit',DATE '2025-03-01'),
+      (NULL,'missing','Unscoped unit',DATE '2025-03-01')
+    ) t(org,unit,label,month_date)) TO $1 (FORMAT PARQUET)`,
+        [join(version, "org_only.parquet")],
+      ),
+    );
+    await writeFile(
+      join(version, "manifest.json"),
+      JSON.stringify({
+        version: "v1",
+        content_fingerprint: "cutoff",
+        as_of_month: "2025-03",
+        files: { "sample.parquet": {}, "cohort.parquet": {}, "org_only.parquet": {} },
+      }),
+    );
+    const e = await createDuckDbEngine({ catalog: cat, dataDir: dir });
+    try {
+      const query: SemanticQuery = {
+        time: { kind: "month", month: "2025-03" },
+        columns: ["n", "cohort_size", "rate"].map((id) => metric(id)),
+      };
+      const result = await executeQuery(e, admin, query);
+      assert.deepEqual(result.rows, [{ bucket_idx: 0, n: 5, cohort_size: 3, rate: 5 / 3 }]);
+      const period = { from: "2025-01", to: "2025-03" };
+      for (const column of result.columns.filter((c) => c.metric)) {
+        assert.equal(column.value_basis, "ytd");
+        assert.deepEqual(column.period, period);
+        assert.deepEqual(column.periods?.[0].evaluated, period);
+      }
+      const records = await projectRecords(e, admin, {
+        query,
+        column: "cohort_size",
+        cell_coordinates: {},
+      });
+      assert.equal(records.resolution.period_label, "2025-01/2025-03");
+      assert.equal(records.total_matched, 3);
+      assert.deepEqual(
+        records.rows.map((r) => r.record_id),
+        [1, 2, 3],
+      );
+      const { departments, organizations } = e.snapshot.orgDirectory;
+      assert.deepEqual(organizations, ["=1+1", "directory only", "former", "new", "org", "other"]);
+      assert.equal(new Set(departments.map((d) => d.department_id)).size, departments.length);
+      assert.deepEqual(
+        departments.map((d) => d.department_id_path),
+        [
+          "/100/",
+          "/100/200/",
+          "/100/200/u10/",
+          "/100/201/",
+          "/100/201/u11/",
+          "/p/",
+          "/p/u100/",
+          "/q/",
+          "/q/x/",
+          "/q/y/",
+        ],
+      );
+      assert.deepEqual(
+        departments.slice(0, 5).map((d) => [d.department_id, d.department_name, d.organization]),
+        [
+          ["100", "A/B", null],
+          ["200", "Engineering", "new"],
+          ["u10", "Renamed", "new"],
+          ["201", "Product", "other"],
+          ["u11", "Sibling", "other"],
+        ],
+      );
     } finally {
       await e.close();
     }

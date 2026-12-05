@@ -1,3 +1,8 @@
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parse, stringify } from "yaml";
+import { migratePackage } from "../src/cli/package_migration.ts";
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { cube } from "../src/cli/v1_contract.ts";
@@ -269,4 +274,46 @@ test("boolean filter migration preserves precedence, null exclusion and column c
     "code IN (NULL)",
   ])
     assert.throws(() => parse(sql), /Review custom filter SQL/);
+});
+
+test("v1 migration infers cutoff snapshot datasets and flags mixed or explicitly rolling leaves", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pa-cutoff-migration-"));
+  try {
+    const source = join(dir, "source");
+    await cp("server/test_fixtures/v1_demo_package", source, { recursive: true });
+    const manifestPath = join(source, "semantic_package.yml");
+    const manifest = parse(await readFile(manifestPath, "utf8"));
+    manifest.formal_metrics = manifest.formal_metrics.filter(
+      (m: { name: string }) => m.name !== "monthly_hire_rate",
+    );
+    await writeFile(manifestPath, stringify(manifest));
+    const path = join(source, "model/cubes/employee_hire_event_fact.yml");
+    const doc = parse(await readFile(path, "utf8"));
+    const leaves = doc.cubes[0].measures;
+    leaves[0].meta.time_contract = { aggregation: "last", window: "year_to_date" };
+    await writeFile(path, stringify(doc));
+    const migrated = await migratePackage(source, join(dir, "snapshot"));
+    assert.equal(migrated.datasets.get("employee_hire_event_fact")?.period_mode, "ytd_snapshot");
+    assert.equal(migrated.metrics.get("hire_count")?.time_contract.window, "ytd");
+    assert.equal(migrated.metrics.get("hire_count")?.time_contract.aggregation, "last");
+    leaves.push({
+      ...leaves[0],
+      name: "monthly",
+      meta: { ...leaves[0].meta, time_contract: { aggregation: "sum", window: "selected" } },
+    });
+    await writeFile(path, stringify(doc));
+    await assert.rejects(
+      migratePackage(source, join(dir, "mixed")),
+      /mixed monthly and YTD snapshot/,
+    );
+    leaves.pop();
+    leaves[0].rolling_window = { trailing: "12 months" };
+    await writeFile(path, stringify(doc));
+    await assert.rejects(
+      migratePackage(source, join(dir, "rolling")),
+      /hire_count.*explicit rolling_window/,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

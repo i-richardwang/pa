@@ -2,7 +2,12 @@ import { createReadStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import type { DuckDBConnection } from "@duckdb/node-api";
-import { referencedColumns, yearMonth, type SemanticCatalog } from "@pa/semantic";
+import {
+  departmentPathColumn,
+  referencedColumns,
+  yearMonth,
+  type SemanticCatalog,
+} from "@pa/semantic";
 import { ident } from "./sql_expressions.ts";
 import { z } from "zod";
 import { resolveInside } from "./resolve_inside.ts";
@@ -70,6 +75,8 @@ const integers = /^(?:U?(?:TINYINT|SMALLINT|INTEGER|BIGINT)|HUGEINT)$/;
 const timestamps = /^(?:DATE|TIMESTAMP(?:_S|_MS|_NS| WITH TIME ZONE)?)$/;
 function compatible(type: string, expected: string) {
   switch (expected) {
+    case "VARCHAR":
+      return type === "VARCHAR";
     case "period_month":
       return timestamps.test(type);
     case "date":
@@ -121,6 +128,8 @@ export async function verifyPublication(
         throw new Error(`${d.parquet}.${col}: expected ${expected}, found ${actual}`);
     };
     check(d.time_columns.period_month, "period_month");
+    const labelPath = catalog.manifest.org_scope.department_tree?.label_path_column;
+    if (labelPath && departmentPathColumn(catalog, d)) check(labelPath, "VARCHAR");
     for (const dim of d.dimensions) check(dim.column, dim.type);
     for (const m of catalog.metrics.values()) {
       if (!("dataset" in m) || m.dataset !== d.id) continue;

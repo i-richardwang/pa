@@ -1,3 +1,4 @@
+import { valueBasisLabels, formatLabels, dimensionTypeLabels } from "@pa/result-view";
 import { useState } from "react";
 import { api, navigate, type Catalog, useResource } from "./api.ts";
 import { memberLink, type Term, TermModal } from "./terms.tsx";
@@ -6,7 +7,7 @@ import { ErrorText, useDebounced } from "./ui.tsx";
 type Measure = Catalog["measures"][number];
 type Dimension = Catalog["dimensions"][number];
 type Tab = "指标" | "维度" | "业务术语";
-function DimensionProfile({ dimension: d }: { dimension: Dimension }) {
+function DimensionProfile({ dimension: d, cat }: { dimension: Dimension; cat: Catalog }) {
   const [search, setSearch] = useState("");
   const values = useResource<{
     values: (string | number | boolean | { id: string; title: string; date: string })[];
@@ -19,9 +20,9 @@ function DimensionProfile({ dimension: d }: { dimension: Dimension }) {
     <>
       <dl className="facts">
         <dt>类型</dt>
-        <dd>{d.type}</dd>
+        <dd>{dimensionTypeLabels[d.type]}</dd>
         <dt>实体标签</dt>
-        <dd>{d.entity_label ?? "—"}</dd>
+        <dd>{cat.dimensions.find((dim) => dim.id === d.entity_label)?.title ?? "—"}</dd>
         <dt>数值筛选</dt>
         <dd>{d.numeric_filterable ? "支持" : "不支持"}</dd>
         <dt>值顺序</dt>
@@ -69,10 +70,10 @@ function MeasureProfile({ m, cat, terms }: { m: Measure; cat: Catalog; terms: Te
         </dd>
         <dt>格式 / 小数位</dt>
         <dd>
-          {m.format} / {m.decimals}
+          {formatLabels[m.format]} / {m.decimals}
         </dd>
         <dt>取值口径</dt>
-        <dd>{m.value_basis}</dd>
+        <dd>{m.value_basis ? valueBasisLabels[m.value_basis] : "—"}</dd>
         <dt>时间限制</dt>
         <dd>
           {[
@@ -312,7 +313,7 @@ function Dictionary({ cat, admin }: { cat: Catalog; admin: boolean }) {
               {"domain" in profile ? (
                 <MeasureProfile m={profile} cat={cat} terms={terms.data ?? []} />
               ) : (
-                <DimensionProfile key={profile.id} dimension={profile} />
+                <DimensionProfile key={profile.id} dimension={profile} cat={cat} />
               )}
             </>
           ) : (

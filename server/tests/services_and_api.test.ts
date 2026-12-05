@@ -254,6 +254,16 @@ test("Catalog visibility, term aliases, governance and all seven in-process capa
         caps = createCapabilities(s, config.baseUrl);
       assert.deepEqual(s.catalog.getCatalog(viewer).org_directory.organizations, ["org"]);
       assert.equal(s.catalog.getCatalog(admin).org_directory.organizations.length, 2);
+      for (const p of [admin, viewer]) {
+        const scoped = s.catalog.getCatalog({
+          ...p,
+          orgScope: { kind: "scoped", department_ids: ["p"] },
+        });
+        assert.deepEqual(
+          scoped.org_directory.departments.map((d) => d.department_id),
+          ["p", "u10", "u100"],
+        );
+      }
       assert.equal(
         s.catalog.getCatalog(viewer).measures.some((m) => m.id === "private_support"),
         false,

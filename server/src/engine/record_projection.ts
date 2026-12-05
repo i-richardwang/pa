@@ -18,7 +18,7 @@ import {
   leafConditions,
   type Params,
 } from "./sql_expressions.ts";
-import { evaluationPeriod } from "./time_plan.ts";
+import { reportedPeriod, scanPeriod } from "./time_plan.ts";
 
 export const projectionSchema = z.strictObject({
   query: semanticQuery,
@@ -85,7 +85,8 @@ export async function projectRecords(
   if (sort && !rs.fields.some((f) => f.member === sort.member))
     throw new ValidationError("Invalid record sort member");
   const effective = plan.time.byColumn.get(col.key)![bucket],
-    period = evaluationPeriod(leaf, effective);
+    scan = scanPeriod(leaf, effective),
+    period = reportedPeriod(leaf, effective);
   const params: Params = [];
   const path = bind(params, snapshot.files.get(d.id)!);
   const conditions = [
@@ -94,13 +95,13 @@ export async function projectRecords(
     ...filterSql(d, [...(plan.q.filters ?? []), ...(col.filters ?? [])], params),
   ];
   const source = c.manifest.time_sources.find((s) => s.id === d.time_source)!;
-  if (source.kind === "observation") {
+  if (source.kind === "observation")
     conditions.push(
       `${dimensionSql(d, source.observation.id_dimension)}=${bind(params, effective.observation?.occurrence?.id ?? null)}`,
     );
-  } else
+  else
     conditions.push(
-      `${ident(d.time_columns.period_month)} BETWEEN ${bind(params, `${period.from}-01`)}::DATE AND ${bind(params, `${period.to}-01`)}::DATE`,
+      `${ident(d.time_columns.period_month)} BETWEEN ${bind(params, `${scan.from}-01`)}::DATE AND ${bind(params, `${scan.to}-01`)}::DATE`,
     );
   const agg = leaf.agg.op === "period_average" ? leaf.agg.value : leaf.agg;
   if ("column" in agg) conditions.push(`${ident(agg.column)} IS NOT NULL`);

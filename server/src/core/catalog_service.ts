@@ -47,15 +47,14 @@ export function createCatalogService(engine: DuckDbEngine, terms: Governance["bu
     const departments = full.departments.filter((d) =>
       scopeIncludes(p.orgScope, d.organization, d.department_id_path),
     );
+    const departmentOrgs = new Set(departments.map((d) => d.organization));
     const org_directory =
-      p.role === "admin" || p.orgScope.kind === "all"
+      p.orgScope.kind === "all"
         ? full
         : {
             departments,
             organizations: full.organizations.filter(
-              (org) =>
-                scopeIncludes(p.orgScope, org, null) ||
-                departments.some((d) => d.organization === org),
+              (org) => scopeIncludes(p.orgScope, org, null) || departmentOrgs.has(org),
             ),
           };
     return {

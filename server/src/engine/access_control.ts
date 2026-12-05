@@ -1,4 +1,5 @@
 import {
+  departmentPathColumn,
   dependencies,
   type Dataset,
   type OrgScope,
@@ -123,10 +124,7 @@ export function scopeColumns(c: SemanticCatalog, d: Dataset) {
   const mapping = c.policies.row_level.datasets?.[d.id] ?? c.policies.row_level.default_mapping;
   return {
     organization: dimensionSql(d, mapping.org_scope),
-    path:
-      mapping.department_path_column === undefined
-        ? c.manifest.org_scope.department_tree?.path_column
-        : mapping.department_path_column,
+    path: departmentPathColumn(c, d),
   };
 }
 export function supportsDatasetScope(c: SemanticCatalog, d: Dataset, p: Principal) {

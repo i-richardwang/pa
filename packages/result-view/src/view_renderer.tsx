@@ -1,3 +1,4 @@
+import { valueBasisLabels } from "./display_labels.ts";
 import { useMemo, useId } from "react";
 import { ScanLine } from "lucide-react";
 import type { Presentation, QueryResult } from "@pa/semantic";
@@ -49,15 +50,7 @@ export function ScopeBadge({ result }: { result: QueryResult }) {
               <div key={c.key}>
                 <dt>{c.title}</dt>
                 <dd>
-                  {(
-                    {
-                      bucket_end: "期末值",
-                      whole_bucket: "整个期间",
-                      ytd: "年初至今",
-                      rolling: "滚动期间",
-                    } as Record<string, string>
-                  )[c.value_basis ?? ""] ?? "计算值"}{" "}
-                  ·{" "}
+                  {c.value_basis ? valueBasisLabels[c.value_basis] : "计算值"} ·{" "}
                   {[
                     ...new Set(
                       c.periods?.map((b) =>

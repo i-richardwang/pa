@@ -47,13 +47,21 @@ async function explore(page, cat) {
   await button(page, "维度").click();
   await page.getByLabel("搜索目录").fill(dim.id);
   await page.getByRole("heading", { name: dim.title, exact: true }).waitFor();
+  await page.locator(".facts").getByText("文本", { exact: true }).waitFor();
   const org = cat.org_directory.organizations[0];
   await page.getByLabel("搜索维度值").fill(org);
   await page.locator(".value-list").getByText(org, { exact: true }).waitFor();
+  await page.getByLabel("搜索目录").fill("department_id");
+  await page
+    .locator(".facts")
+    .getByText(cat.dimensions.find((d) => d.id === "department_name").title, { exact: true })
+    .waitFor();
   await button(page, "业务术语").click();
   await page.getByLabel("搜索目录").fill(metric.title);
   await page.locator("article").getByRole("link", { name: metric.title }).click();
   await page.getByRole("heading", { name: metric.title, exact: true }).waitFor();
+  await page.locator(".facts").getByText("期末值", { exact: true }).waitFor();
+  await page.locator(".facts").getByText("整数 / 0", { exact: true }).waitFor();
   const first = await response(page, "/api/query/run", () =>
     page.getByRole("link", { name: "用此指标新建探索" }).click(),
   );
@@ -231,6 +239,62 @@ async function board(page, path) {
     Number((await kpi.locator(".rv-value").innerText()).replaceAll(",", "")),
     tile.result.rows[0].active_headcount,
   );
+}
+async function enterpriseTree(page) {
+  const departments = [];
+  let path = "/";
+  function add(id, prefix, name) {
+    departments.push({
+      department_id: id,
+      department_id_path: `${prefix}${id}/`,
+      department_name: name,
+      organization: "示例组织",
+    });
+  }
+  for (let i = 1; i <= 6; i++) {
+    add(String(i), path, `分部 ${i}`);
+    path += `${i}/`;
+  }
+  // The parent moved after one child's last observation.
+  add("moved", "/former/1/", "搬迁前的下级");
+  for (let i = 0; i < 5000; i++) add(`team${i}`, path, `小组 ${i}`);
+  await page.route("**/api/catalog/org-directory", (route) =>
+    route.fulfill({ json: { organizations: ["示例组织"], departments } }),
+  );
+  await page.goto("/admin");
+  await button(page, "新建用户").click();
+  const dialog = page.getByRole("dialog"),
+    tree = dialog.getByRole("region", { name: "部门树" });
+  const expand = button(tree, "展开分部 1");
+  await expand.waitFor();
+  assert.equal(await expand.getAttribute("aria-expanded"), "false");
+  assert.equal(await tree.getByRole("checkbox").count(), 1);
+  await expand.click();
+  assert.equal(await button(tree, "收起分部 1").getAttribute("aria-expanded"), "true");
+  await tree.getByRole("checkbox", { name: "分部 1", exact: true }).check();
+  await tree.getByRole("checkbox", { name: "搬迁前的下级" }).waitFor();
+  assert.equal(await tree.getByText("已含于上级", { exact: true }).count(), 2);
+  await button(tree, "收起分部 1").click();
+  const search = dialog.getByLabel("搜索组织或部门");
+  await search.fill("小组 4999");
+  await tree.getByRole("checkbox", { name: "小组 4999", exact: true }).check();
+  assert.equal(await tree.getByRole("checkbox").count(), 7);
+  await button(dialog, "移除部门小组 4999").click();
+  assert.equal(
+    await tree.getByRole("checkbox", { name: "小组 4999", exact: true }).isChecked(),
+    false,
+  );
+  await search.fill("小组");
+  await tree.getByText(/细化搜索/).waitFor();
+  assert.equal(await tree.getByRole("checkbox").count(), 200);
+  await button(dialog, "清除选择").click();
+  await search.fill("");
+  assert.equal(await tree.getByRole("checkbox").count(), 1);
+  assert.equal(
+    await tree.getByRole("checkbox", { name: "分部 1", exact: true }).isChecked(),
+    false,
+  );
+  await page.unroute("**/api/catalog/org-directory");
 }
 async function governance(page, viewer, cat, boardPath) {
   await page.goto("/admin");
@@ -476,6 +540,10 @@ async function main() {
     console.log("Passed scoped run replay and server-verified OAuth consent");
     const boardPath = `/boards/${boardId}`;
     await board(admin, boardPath);
+    await admin.goto("/explore?metric=q12_respondent_count");
+    await admin.getByLabel("时间模式").selectOption({ label: "观测期次" });
+    await admin.getByLabel("观测期次", { exact: true }).waitFor();
+    await enterpriseTree(admin);
     await governance(admin, viewer, catalog, boardPath);
     console.log("Passed board filters, scoped viewer, governance and session revocation");
     await widgets(admin, results);

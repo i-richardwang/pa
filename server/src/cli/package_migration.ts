@@ -108,15 +108,31 @@ async function convert(root: string) {
       );
     if (sets.length > 1) throw new Error(`Review multiple record sets: ${c.name}`);
     const cubeMeasures = new Map(c.measures.map((measure) => [measure.name, measure]));
+    const leaves = [];
+    const unresolved: string[] = [];
     for (const m of c.measures) {
       try {
-        metrics.push(
-          convertMeasure(m, c.name, visibleMember(source, m.name), cubeMeasures, c.dimensions),
+        const metric = convertMeasure(
+          m,
+          c.name,
+          visibleMember(source, m.name),
+          cubeMeasures,
+          c.dimensions,
         );
+        metrics.push(metric);
+        if ("dataset" in metric) leaves.push(metric);
       } catch (e) {
-        withheld.set(m.name, `${c.name}.${m.name}: ${e instanceof Error ? e.message : e}`);
+        const reason = `${c.name}.${m.name}: ${e instanceof Error ? e.message : e}`;
+        unresolved.push(reason);
+        withheld.set(m.name, reason);
       }
     }
+    const snapshots = leaves.filter(
+      (m) => m.time_contract.aggregation === "last" && m.time_contract.window === "ytd",
+    );
+    if (snapshots.length && unresolved.length) errors.push(...unresolved);
+    if (snapshots.length && snapshots.length !== leaves.length)
+      errors.push(`${c.name}: review mixed monthly and YTD snapshot measures`);
     const dimensions = c.dimensions.flatMap((m) => {
       try {
         return [convertDimension(m, visibleMember(source, m.name))];
@@ -131,6 +147,7 @@ async function convert(root: string) {
       title: c.title,
       description: c.description,
       parquet: file?.[1],
+      period_mode: snapshots.length ? "ytd_snapshot" : undefined,
       time_source: source.meta.time_source,
       observation_scope: source.meta.observation_scope,
       time_columns: {

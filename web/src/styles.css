@@ -874,8 +874,39 @@ a.badge {
 .orgtree {
   gap: 5px;
 }
-.orgtree > button {
-  justify-self: start;
+.org-selected, .dept-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.org-selected {
+  flex-wrap: wrap;
+  max-height: 6rem;
+  overflow: auto;
+}
+.org-selected button {
+  font-size: .85em;
+  padding: 2px 6px;
+  border-radius: 12px;
+}
+.orgtree ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.orgtree ul ul {
+  padding-inline-start: 1rem;
+}
+.dept-toggle {
+  width: 1.5rem;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: center;
+}
+.dept-row small {
+  color: var(--pa-muted);
 }
 .modal fieldset {
   min-width: 0;
