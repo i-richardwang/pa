@@ -1,22 +1,24 @@
-# PA 存储模型
+# 应用存储
 
-SQLite 仅保存分析定义、呈现视图、报告、看板、导出票据、业务术语与最少量使用日志；查询结果、`RenderBundle`、CSV、明细记录与只读 parquet 均不入库。表结构唯一真源为 [`app_database.ts`](../server/src/storage/app_database.ts)。
+SQLite 使用 WAL 与外键约束。迁移器在取得写锁后核对已应用的编号与文件名，按序执行待处理的 SQL 并登记版本。迁移失败时整批回滚。
 
-## 1. 对象身份与关系
+报告与看板默认私有。修改操作应以主键和预期 revision 作为更新条件，并在同一事务中递增 revision。报告历史保留最近 20 个版本的定义。查询记录与审计只持久化定义、授权审计标识和运行元数据。
 
-- **Analysis**：不可变的数据问题定义。
-- **View**：不可变的呈现选择，通过 `analysis_id` 引用 `Analysis`，分别保存 `view_intent` 与 `view_preferences`；新建 View 不复制 Analysis。
-- **Report**：可变业务对象，指向当前 `view_id`；`ReportRevision` 保存历史名称与历史 `view_id`（最多保留最近 20 个版本）。
-- **Board**：仅引用 `report_id`，报告改名、恢复版本或换 View 不影响看板引用。
-- **UsageLog**：仅记最少量观测字段，不存原始参数或结果，不可用于重放。
-- **BusinessTerm**：与模型目录分表存储，保存标准名、定义、适用场景、别名与关联公开语义成员 ID（仅用于目录导航，不存物理字段或筛选值）；匹配与查重前统一规范化，展示保留原文。
+应用库和认证库各自记录迁移版本，共用上述加锁迁移器。初始结构分别见 [应用库迁移](../server/src/storage/migrations/0001_initial.sql) 与 [Better Auth 迁移](../server/src/storage/auth_migrations/0001_better_auth_initial.sql)。
 
-区分持久化协议层的 `view_id` 与 `AnalysisDefinition` 内部节点标识 `result_view_id`。每项数据只存唯一归属对象，其他对象只存引用。
+## 数据发布清单
 
-## 2. 写入、重放与生命周期
+发布者在不可变版本目录写完 Parquet 和 `manifest.json` 后原子替换 `current` 链接。每个数据版本使用唯一指纹。两种清单均可声明 `semantic_package`、截至月 `as_of_month`（YYYY-MM）、文件 SHA-256 与行数。
 
-- 新数据问题须先编译执行成功，再在同一事务内创建 Analysis 与首个 View。改查询生成新 Analysis；仅改呈现生成新 View 且不重查；MCP 重跑已有 Analysis 时基于当前数据生成新 View，原 Analysis 不变。
-- 保存 Report 仅命名 View；更新、归档与恢复通过版本号 CAS 防并发覆盖，变更前写入历史版本。权限、引用完整性与审计校验均在应用服务层执行。
-- 每次打开 View、Report、Board、导出或下钻明细，均按 `view_id` 取回定义、按当前查看者重新授权并实时查询当前数据，不信任客户端拼接条件。
-- `RenderBundle` 仅归属单次响应。Report 可缓存所有者最近布局提示，但不入版本历史，换 View 时作废。
-- **留存与校验**：被当前或历史 Report 引用的 View 及其 Analysis 受保护；未受保护 Analysis 保留 180 天；UsageLog 保留 90 天；ExportTicket 有效期 15 分钟且下载时按所有者当前权限重算；归档 Report 保留历史与看板引用。打开非空库时校验 `PRAGMA user_version` 中的 DDL 摘要，不一致直接报错，由部署环境重建。
+| 清单 | 快照身份 | 文件索引 | 可选的 `schema_version` |
+| --- | --- | --- | --- |
+| 文件清单 | `version` 与 `content_fingerprint` | `files` 以文件名为键 | 2 |
+| ETL 构建清单 | `build_id` 同时作为版本与指纹 | `artifacts` 中每项的 `file` 指定文件名 | 正整数 |
+
+服务校验路径、声明的摘要、必需列及物理类型。行数供发布者描述数据规模。缺少截至月时，服务从主日历锚点推导最大月份。
+
+## 协调备份与恢复
+
+先停止所有写入同一状态目录的服务、账号命令和后台任务，等待数据库连接关闭。在同一停写窗口内分别用 SQLite 的 `.backup` 导出 `app.db` 与 `auth.db`，然后恢复写入。该接口包含已提交到 WAL 的页。对两个备份分别执行 `PRAGMA integrity_check`，作为同一备份集保存，记录所用服务版本并安全保管对应认证密钥。
+
+恢复时保持所有写入方停机，将同一备份集恢复到全新的状态目录，使用原认证密钥和兼容的服务版本启动。检查就绪端点及登录，再切换流量。

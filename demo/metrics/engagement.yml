@@ -1,0 +1,418 @@
+metrics:
+  - id: q12_invited_count
+    title: Q12投放人数
+    description: 所选期次的Q12调研中收到投放邀请的员工人数。
+    domain: employee_engagement
+    format: integer
+    time_contract:
+      aggregation: last
+      window: selected
+    dataset: q12_participation
+    agg:
+      op: count
+  - id: q12_responded_count
+    guards:
+      - kind: minimum_support
+        support_metric: q12_invited_count
+        threshold: 5
+    title: Q12答卷人数
+    description: 所选期次的Q12调研中完成答卷的员工人数。
+    domain: employee_engagement
+    format: integer
+    time_contract:
+      aggregation: last
+      window: selected
+    dataset: q12_participation
+    agg:
+      op: count
+      where:
+        - column: responded_flag
+          op: one_of
+          value:
+            - 1
+  - id: q12_respondent_count
+    guards:
+      - kind: minimum_support
+        support_metric: q12_invited_count
+        threshold: 5
+    title: Q12有效答卷人数
+    description: 所选期次的Q12调研中具有完整十二项评分的员工人数。
+    domain: employee_engagement
+    format: integer
+    time_contract:
+      aggregation: last
+      window: selected
+    dataset: q12_response
+    agg:
+      op: count
+  - id: q12_answered_item_count
+    internal: true
+    title: Q12有效作答项数
+    description: 所选期次的Q12调研中十二项有效评分的合计项数。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    dataset: q12_response
+    agg:
+      op: sum
+      column: q12_answered_item_count
+  - id: q12_favorable_item_count
+    internal: true
+    title: Q12正向作答项数
+    description: 所选期次的Q12调研中评分为四分或五分的作答项数。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    dataset: q12_response
+    agg:
+      op: sum
+      column: q12_favorable_item_count
+  - id: q12_strongly_agree_item_count
+    internal: true
+    title: Q12强烈认同项数
+    description: 所选期次的Q12调研中评分为五分的作答项数。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    dataset: q12_response
+    agg:
+      op: sum
+      column: q12_strongly_agree_item_count
+  - id: q12_average_score
+    title: Q12平均得分
+    description: 所选期次的Q12调研十二项评分在一至五分量表上的平均值。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    dataset: q12_response
+    agg:
+      op: avg
+      column: q12_average_score
+  - id: q12_basic_needs_score
+    title: Q12基本需求得分
+    description: 所选期次的Q12调研基本需求层题项在一至五分量表上的平均值。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    dataset: q12_response
+    agg:
+      op: avg
+      column: q12_basic_needs_score
+  - id: q12_individual_contribution_score
+    title: Q12个人贡献得分
+    description: 所选期次的Q12调研个人贡献层题项在一至五分量表上的平均值。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    dataset: q12_response
+    agg:
+      op: avg
+      column: q12_individual_contribution_score
+  - id: q12_teamwork_score
+    title: Q12团队协作得分
+    description: 所选期次的Q12调研团队协作层题项在一至五分量表上的平均值。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    dataset: q12_response
+    agg:
+      op: avg
+      column: q12_teamwork_score
+  - id: q12_growth_score
+    title: Q12成长得分
+    description: 所选期次的Q12调研成长层题项在一至五分量表上的平均值。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    dataset: q12_response
+    agg:
+      op: avg
+      column: q12_growth_score
+  - id: q01_score
+    title: Q01工作期望清晰得分
+    description: 所选期次的Q12调研中工作期望清晰项在一至五分量表上的平均值。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    dataset: q12_response
+    agg:
+      op: avg
+      column: q01_score
+  - id: q02_score
+    title: Q02工作资源支持得分
+    description: 所选期次的Q12调研中工作资源支持项在一至五分量表上的平均值。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    dataset: q12_response
+    agg:
+      op: avg
+      column: q02_score
+  - id: q03_score
+    title: Q03发挥优势机会得分
+    description: 所选期次的Q12调研中发挥优势机会项在一至五分量表上的平均值。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    dataset: q12_response
+    agg:
+      op: avg
+      column: q03_score
+  - id: q04_score
+    title: Q04及时认可得分
+    description: 所选期次的Q12调研中及时认可项在一至五分量表上的平均值。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    dataset: q12_response
+    agg:
+      op: avg
+      column: q04_score
+  - id: q05_score
+    title: Q05人际关怀得分
+    description: 所选期次的Q12调研中人际关怀项在一至五分量表上的平均值。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    dataset: q12_response
+    agg:
+      op: avg
+      column: q05_score
+  - id: q06_score
+    title: Q06成长支持得分
+    description: 所选期次的Q12调研中成长支持项在一至五分量表上的平均值。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    dataset: q12_response
+    agg:
+      op: avg
+      column: q06_score
+  - id: q07_score
+    title: Q07意见受到重视得分
+    description: 所选期次的Q12调研中意见受到重视项在一至五分量表上的平均值。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    dataset: q12_response
+    agg:
+      op: avg
+      column: q07_score
+  - id: q08_score
+    title: Q08工作意义得分
+    description: 所选期次的Q12调研中工作意义项在一至五分量表上的平均值。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    dataset: q12_response
+    agg:
+      op: avg
+      column: q08_score
+  - id: q09_score
+    title: Q09团队质量承诺得分
+    description: 所选期次的Q12调研中团队质量承诺项在一至五分量表上的平均值。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    dataset: q12_response
+    agg:
+      op: avg
+      column: q09_score
+  - id: q10_score
+    title: Q10工作关系联结得分
+    description: 所选期次的Q12调研中工作关系联结项在一至五分量表上的平均值。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    dataset: q12_response
+    agg:
+      op: avg
+      column: q10_score
+  - id: q11_score
+    title: Q11进展反馈得分
+    description: 所选期次的Q12调研中进展反馈项在一至五分量表上的平均值。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    dataset: q12_response
+    agg:
+      op: avg
+      column: q11_score
+  - id: q12_score
+    title: Q12学习与成长得分
+    description: 所选期次的Q12调研中学习与成长项在一至五分量表上的平均值。
+    domain: employee_engagement
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    dataset: q12_response
+    agg:
+      op: avg
+      column: q12_score
+  - id: q12_response_rate
+    title: Q12回复率
+    description: 所选期次的Q12调研答卷人数占投放人数的比例。
+    domain: employee_engagement
+    format: percent
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_invited_count
+        threshold: 5
+    formula:
+      op: ratio
+      left:
+        metric: q12_responded_count
+        missing: zero
+      right:
+        metric: q12_invited_count
+        missing: "null"
+  - id: q12_favorable_rate
+    title: Q12正向作答率
+    description: 所选期次的Q12调研中评分为四分或五分的作答项数占全部有效作答项数的比例。
+    domain: employee_engagement
+    format: percent
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    formula:
+      op: ratio
+      left:
+        metric: q12_favorable_item_count
+        missing: zero
+      right:
+        metric: q12_answered_item_count
+        missing: "null"
+  - id: q12_strongly_agree_rate
+    title: Q12强烈认同率
+    description: 所选期次的Q12调研中评分为五分的作答项数占全部有效作答项数的比例。
+    domain: employee_engagement
+    format: percent
+    time_contract:
+      aggregation: last
+      window: selected
+    guards:
+      - kind: minimum_support
+        support_metric: q12_respondent_count
+        threshold: 5
+    formula:
+      op: ratio
+      left:
+        metric: q12_strongly_agree_item_count
+        missing: zero
+      right:
+        metric: q12_answered_item_count
+        missing: "null"

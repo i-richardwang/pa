@@ -3,6 +3,6 @@
 set -e
 ROOT="$(git rev-parse --show-toplevel)"
 
-cd "$ROOT/server"
+cd "$ROOT"
 bun run typecheck
-bun test
+bun run test

@@ -1,0 +1,8 @@
+row_level:
+  default_mapping:
+    org_scope: organization_name
+sensitive_domains:
+  - id: restricted_metrics
+    title: 受限指标
+  - id: restricted_detail
+    title: 人员明细

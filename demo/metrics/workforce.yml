@@ -1,0 +1,249 @@
+metrics:
+  - id: workforce_exposure
+    title: 在职人月
+    description: 所选期间按当月在职天数折算的人月之和。
+    format: decimal
+    time_contract:
+      aggregation: sum
+      window: selected
+    internal: true
+    dataset: workforce_exposure
+    agg:
+      op: sum
+      column: workforce_exposure
+  - id: hire_count
+    title: 入职人数
+    description: 所选期间新增雇佣关系的员工人数。
+    domain: workforce_movement
+    format: integer
+    time_contract:
+      aggregation: sum
+      window: selected
+    dataset: employee_hire
+    agg:
+      op: count
+    drilldown:
+      record_set: hire_event
+  - id: separation_count
+    title: 离职人数
+    description: 所选期间结束雇佣关系的员工人数。
+    domain: workforce_movement
+    format: integer
+    time_contract:
+      aggregation: sum
+      window: selected
+    dataset: employee_leave
+    agg:
+      op: count
+    drilldown:
+      record_set: termination_event
+  - id: voluntary_separation_count
+    title: 主动离职人数
+    description: 所选期间由员工主动发起的离职人数。
+    domain: workforce_movement
+    format: integer
+    time_contract:
+      aggregation: sum
+      window: selected
+    dataset: employee_leave
+    agg:
+      op: count
+      where:
+        - column: leave_type
+          op: one_of
+          value:
+            - 主动离职
+    drilldown:
+      record_set: termination_event
+  - id: involuntary_separation_count
+    title: 被动离职人数
+    description: 所选期间由雇主发起的离职人数。
+    domain: workforce_movement
+    format: integer
+    time_contract:
+      aggregation: sum
+      window: selected
+    dataset: employee_leave
+    agg:
+      op: count
+      where:
+        - column: leave_type
+          op: one_of
+          value:
+            - 被动离职
+    drilldown:
+      record_set: termination_event
+  - id: other_separation_count
+    title: 其他离职人数
+    description: 所选期间因未归入主动或被动类别的其他原因结束雇佣关系的人数。
+    domain: workforce_movement
+    format: integer
+    time_contract:
+      aggregation: sum
+      window: selected
+    dataset: employee_leave
+    agg:
+      op: count
+      where:
+        - column: leave_type
+          op: one_of
+          value:
+            - 其他离职
+    drilldown:
+      record_set: termination_event
+  - id: monthly_hire_rate
+    title: 月度入职率
+    description: 所选月份入职人数除以同月按在职天数折算的平均人员规模。
+    domain: workforce_movement
+    format: percent
+    time_contract:
+      aggregation: recompute
+      window: selected
+      time_constraints:
+        grain: month
+    formula:
+      op: ratio
+      left:
+        metric: hire_count
+        missing: zero
+      right:
+        metric: workforce_exposure
+        missing: "null"
+    drilldown:
+      from: numerator
+  - id: monthly_separation_rate
+    title: 月度离职率
+    description: 所选月份离职人数除以同月按在职天数折算的平均人员规模。
+    domain: workforce_movement
+    format: percent
+    time_contract:
+      aggregation: recompute
+      window: selected
+      time_constraints:
+        grain: month
+    formula:
+      op: ratio
+      left:
+        metric: separation_count
+        missing: zero
+      right:
+        metric: workforce_exposure
+        missing: "null"
+    drilldown:
+      from: numerator
+  - id: monthly_voluntary_separation_rate
+    title: 月度主动离职率
+    description: 所选月份主动离职人数除以同月按在职天数折算的平均人员规模。
+    domain: workforce_movement
+    format: percent
+    time_contract:
+      aggregation: recompute
+      window: selected
+      time_constraints:
+        grain: month
+    formula:
+      op: ratio
+      left:
+        metric: voluntary_separation_count
+        missing: zero
+      right:
+        metric: workforce_exposure
+        missing: "null"
+    drilldown:
+      from: numerator
+  - id: active_headcount
+    title: 在职人数
+    description: 所选月末具有有效雇佣关系的员工人数。
+    domain: workforce_structure
+    format: integer
+    time_contract:
+      aggregation: last
+      window: selected
+    capabilities:
+      percent_of_total: true
+    dataset: employee_snapshot
+    agg:
+      op: count
+    drilldown:
+      record_set: employee_snapshot
+  - id: active_fte
+    title: 在职FTE
+    description: 所选月末在职员工的全职当量之和。
+    domain: workforce_structure
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    dataset: employee_snapshot
+    agg:
+      op: sum
+      column: fte
+  - id: average_age
+    title: 平均年龄
+    description: 所选月末员工年龄的算术平均值。
+    domain: workforce_structure
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    dataset: employee_snapshot
+    agg:
+      op: avg
+      column: age
+  - id: average_tenure
+    title: 平均司龄
+    description: 所选月末在职员工本次连续雇佣年数的算术平均值。
+    domain: workforce_structure
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    dataset: employee_snapshot
+    agg:
+      op: avg
+      column: tenure_years
+  - id: rolling_separation_count
+    title: 近十二月离职人数
+    description: 截止月及之前十一个月的离职人数合计。
+    domain: workforce_movement
+    internal: true
+    format: integer
+    dataset: employee_leave
+    agg:
+      op: count
+    time_contract:
+      aggregation: sum
+      window: &a1
+        rolling_months: 12
+  - id: rolling_average_workforce
+    title: 近十二月月均在职人月
+    description: 近十二个月按月计算的在职人月之和的月均值。
+    domain: workforce_movement
+    format: decimal
+    internal: true
+    dataset: workforce_exposure
+    agg:
+      op: period_average
+      value:
+        op: sum
+        column: workforce_exposure
+    time_contract:
+      aggregation: average
+      window: *a1
+  - id: rolling_12m_separation_rate
+    title: 滚动十二月离职率
+    description: 近十二个月离职人数除以同期月均在职人月。
+    domain: workforce_movement
+    format: percent
+    decimals: 1
+    time_contract:
+      aggregation: recompute
+      window: *a1
+    formula:
+      op: ratio
+      left:
+        metric: rolling_separation_count
+        missing: zero
+      right:
+        metric: rolling_average_workforce
+        missing: "null"

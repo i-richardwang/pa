@@ -1,0 +1,94 @@
+schema_version: 2
+id: pa_demo
+title: PA 公开演示语义包
+org_scope:
+  primary:
+    dimension: organization_name
+    title: 组织
+  department_tree:
+    id_dimension: department_id
+    label_dimension: department_name
+    path_column: department_id_path
+    levels:
+      - department_id
+time_sources:
+  - id: workforce
+    title: 人员数据
+    anchor_dataset: employee_snapshot
+    primary: true
+    kind: calendar
+  - id: headcount_plan
+    title: 人员与编制数据
+    anchor_dataset: headcount_plan
+    primary: false
+    reference_source: workforce
+    kind: calendar
+  - id: survey
+    title: 周期调研数据
+    anchor_dataset: q12_participation
+    primary: false
+    kind: observation
+    observation:
+      id_dimension: wave_id
+      date_dimension: wave_date
+      title_dimension: wave_name
+domains:
+  - id: workforce_structure
+    title: 人员规模与结构
+    description: 支持按组织、雇佣和岗位属性分析月末人数、FTE、结构与平均特征。
+    time_source: workforce
+    synonyms:
+      - 人员规模
+      - 人员结构
+      - 在职人数
+      - Headcount
+      - Workforce composition
+  - id: workforce_movement
+    title: 人员流动
+    description: 支持按组织、雇佣和岗位属性分析入职、离职及相关比率。
+    time_source: workforce
+    synonyms:
+      - 人员流动
+      - 入职
+      - 离职
+      - 离职率
+      - Hires
+      - Separations
+      - Turnover
+  - id: headcount_plan
+    title: 编制计划与完成
+    description: 支持按组织和部门分析月度计划编制及达成率。
+    time_source: headcount_plan
+    synonyms:
+      - 编制计划
+      - 编制达成率
+      - Planned headcount
+      - Plan attainment
+  - id: employee_engagement
+    title: 员工敬业度调研
+    description: 支持按Q12调研期次、组织和通用员工属性分析投放、回复、总体得分、层级得分与题项得分。
+    time_source: survey
+    synonyms:
+      - Q12
+      - Gallup Q12
+      - 员工敬业度
+      - Employee engagement
+dimension_groups:
+  - id: organization
+    title: 组织与部门
+    description: 统计记录所属的法人实体、事业部级组织与部门。
+  - id: employment
+    title: 雇佣信息
+    description: 员工在记录时点的工作地点、雇佣类型与司龄区间。
+  - id: employee_basic_info
+    title: 员工基本信息
+    description: 员工在记录时点的性别与年龄段信息。
+  - id: job_and_level
+    title: 岗位与职级
+    description: 员工在记录时点的职族、职位名称与职级信息。
+  - id: termination_event
+    title: 离职记录属性
+    description: 离职事件对应的离职类型。
+  - id: survey_wave
+    title: 调研期次
+    description: 周期调研各次投放的编码、名称与实际日期。

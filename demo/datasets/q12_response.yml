@@ -1,0 +1,36 @@
+id: q12_response
+title: Q12调研答卷
+description: 公开演示数据中，按真实期次为Q12调研的每名答卷员工记一行，包含十二项虚构评分。
+dimensions:
+  - id: wave_date
+    column: record_date
+    type: string
+    title: 调研日期
+    description: Q12 调研期次的实际投放日期。
+    dimension_group: survey_wave
+  - id: wave_id
+    column: wave_id
+    type: string
+    title: 调研期次编码
+    description: 所选期次的Q12调研的期次编码。
+    dimension_group: survey_wave
+  - id: wave_name
+    column: wave_name
+    type: string
+    title: 调研期次
+    description: 所选期次的Q12调研的期次名称。
+    dimension_group: survey_wave
+  - id: wave_month
+    column: wave_month
+    type: date
+    title: 调研月份
+    description: 所选期次的Q12调研实际投放所在月份。
+    dimension_group: survey_wave
+parquet: q12_survey_response_fact.parquet
+time_source: survey
+observation_scope: 统计范围：公开虚构数据中完成所选期次的Q12答卷的员工。
+time_columns:
+  period_month: period_month
+  year: year
+  month: month
+extends: employee_fact

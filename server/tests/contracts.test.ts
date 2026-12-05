@@ -1,0 +1,291 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import {
+  assembleSemanticPackage,
+  assignChannels,
+  expandTimeBuckets,
+  metricSchema,
+  resolveTimeSpec,
+  roundHalfUp,
+  semanticQuery,
+  validateQueryFeasibility,
+} from "@pa/semantic";
+import { loadSemanticPackage } from "../src/engine/package_loader.ts";
+const catalog = await loadSemanticPackage("demo");
+function assemble(
+  metrics: unknown[],
+  datasets: unknown[] = [...catalog.datasets.values()].map(({ extends: _, ...d }) => d),
+) {
+  return assembleSemanticPackage({
+    manifest: catalog.manifest,
+    policies: catalog.policies,
+    datasets,
+    metrics,
+  });
+}
+test("assembly rejects unresolved, cyclic, incompatible and duplicate definitions", () => {
+  const metrics = [...catalog.metrics.values()];
+  const m = catalog.metrics.get("headcount_variance")!;
+  assert.ok("formula" in m);
+  assert.throws(() => assemble([...metrics, m]), /Duplicate metric/);
+  for (const [metric, pattern] of [
+    ["unknown", "unknown reference"],
+    ["headcount_variance", "cycle"],
+    ["separation_count", "time basis"],
+  ] as const) {
+    assert.throws(
+      () => assemble(metrics.map((v) => (v === m ? { ...m, formula: { metric } } : v))),
+      new RegExp(pattern),
+    );
+  }
+  assert.throws(
+    () => assemble(metrics.filter((v) => v.id !== "q12_respondent_count")),
+    /unknown reference/,
+  );
+  const datasets = [...catalog.datasets.values()].map(({ extends: _, ...d }) => d);
+  assert.throws(
+    () =>
+      assemble(
+        metrics,
+        datasets.filter((d) => d.id !== "employee_snapshot"),
+      ),
+    /unknown reference/,
+  );
+  assert.throws(
+    () =>
+      assemble(
+        metrics,
+        datasets.map((d, i) =>
+          i
+            ? d
+            : {
+                ...d,
+                dimensions: d.dimensions.map((v) =>
+                  v.id === "organization_name" ? { ...v, title: "Other title" } : v,
+                ),
+              },
+        ),
+      ),
+    /Conflicting dimension/,
+  );
+});
+test("leaf predicates belong to the aggregation and windows belong to the time contract", () => {
+  const leaf = catalog.metrics.get("separation_count")!;
+  assert.ok("agg" in leaf);
+  const where = { column: "leave_type", op: "one_of", value: ["主动离职"] };
+  assert.ok(metricSchema.safeParse({ ...leaf, agg: { ...leaf.agg, where } }).success);
+  assert.equal(metricSchema.safeParse({ ...leaf, where }).success, false);
+  assert.equal(
+    metricSchema.safeParse({ ...leaf, window: leaf.time_contract.window }).success,
+    false,
+  );
+});
+test("calendar and observation periods resolve independently", () => {
+  const ctx = {
+    as_of_month: "2025-02",
+    occurrences: [
+      { id: "spring", date: "2024-05-15" },
+      { id: "winter", date: "2024-12-01" },
+    ],
+  };
+  assert.deepEqual(expandTimeBuckets({ from: "2024-11", to: "2025-02" }, "quarter"), [
+    { from: "2024-11", to: "2024-12" },
+    { from: "2025-01", to: "2025-02" },
+  ]);
+  const ytd = resolveTimeSpec({ kind: "ytd", grain: "total", compare: "previous_year" }, ctx);
+  assert.deepEqual(ytd.comparison, [{ from: "2024-01", to: "2024-02" }]);
+  const prev = resolveTimeSpec(
+    { kind: "quarter", year: 2025, quarter: 1, compare: "previous_period" },
+    ctx,
+  );
+  assert.deepEqual(prev.comparison, [{ from: "2024-10", to: "2024-12" }]);
+  const obs = resolveTimeSpec(
+    { kind: "observation", selection: { kind: "as_of", date: "2024-08-01" } },
+    ctx,
+  );
+  assert.deepEqual(obs.occurrences, [ctx.occurrences[0]]);
+  assert.throws(() =>
+    resolveTimeSpec({ kind: "observation", selection: { kind: "occurrence", id: "unknown" } }, ctx),
+  );
+  assert.equal(roundHalfUp(1.005, 2), 1.01);
+  assert.equal(roundHalfUp(-1.25, 1), -1.3);
+  assert.ok(Object.is(roundHalfUp(-0.001, 2), 0));
+});
+test("discrete observation selections follow the latest published waves and preserve date ties", () => {
+  const occurrences = [
+      { id: "a", date: "2025-01-01" },
+      { id: "b", date: "2025-06-01" },
+      { id: "c", date: "2025-06-01" },
+    ],
+    ctx = { as_of_month: "2025-06", occurrences };
+  const latest = resolveTimeSpec(
+    { kind: "observation", selection: { kind: "last_n", count: 1 } },
+    ctx,
+  );
+  assert.deepEqual(latest.kind === "observation" && latest.occurrences, [occurrences[2]]);
+  const subset = resolveTimeSpec(
+    { kind: "observation", selection: { kind: "occurrences", ids: ["c", "a"] } },
+    ctx,
+  );
+  assert.deepEqual(subset.kind === "observation" && subset.occurrences, [
+    occurrences[0],
+    occurrences[2],
+  ]);
+});
+test("editor and compiler receive diagnostics for unsupported combinations", () => {
+  const query = {
+    time: { kind: "latest_month" },
+    dimensions: ["organization_name"],
+    columns: [{ key: "n", kind: "metric", metric: "active_headcount" }],
+  };
+  assert.deepEqual(validateQueryFeasibility(catalog, query), []);
+  const codes = (overrides: object) =>
+    validateQueryFeasibility(catalog, { ...query, ...overrides }).map((i) => i.code);
+  assert.ok(codes({ dimensions: ["employee_name"] }).includes("unknown_dimension"));
+  assert.ok(
+    codes({
+      dimensions: ["job_family_name"],
+      columns: [{ key: "n", kind: "metric", metric: "headcount_variance" }],
+    }).includes("incompatible_dimension"),
+  );
+  assert.ok(
+    codes({
+      time: { kind: "year", year: 2025, grain: "total" },
+      columns: [{ key: "n", kind: "metric", metric: "monthly_hire_rate" }],
+    }).includes("month_required"),
+  );
+  assert.ok(
+    codes({
+      columns: [{ kind: "calc", key: "n", title: "X", expr: { op: "+", left: "n", right: "x" } }],
+    }).includes("column_cycle"),
+  );
+  assert.ok(codes({ columns: [] }).includes("invalid_query"));
+  assert.deepEqual(assignChannels("pie", { dimensions: ["region"], measures: ["sales"] }), {
+    x: "region",
+    y: ["sales"],
+  });
+});
+
+test("time axes cannot mix survey waves and calendar metrics in the same formula", () => {
+  const base = catalog.metrics.get("headcount_variance")!;
+  const mixed = {
+    ...base,
+    id: "mixed",
+    formula: {
+      op: "add",
+      left: { metric: "active_headcount" },
+      right: { metric: "q12_respondent_count" },
+    },
+  };
+  assert.throws(() => assemble([...catalog.metrics.values(), mixed]), /time axes/);
+});
+test("rolling formulas, nested arithmetic and availability guards retain distinct input roles", () => {
+  const base = catalog.metrics.get("rolling_12m_separation_rate")!;
+  const guarded = {
+    ...base,
+    id: "guarded",
+    formula: {
+      op: "availability_guard",
+      value: { metric: base.id },
+      availability: { metric: "active_headcount" },
+    },
+  };
+  const nested = {
+    ...base,
+    id: "nested",
+    formula: { op: "mul", left: guarded.formula, right: { metric: base.id } },
+  };
+  const flowOverStock = {
+    id: "monthly_leave_over_headcount",
+    title: "Monthly leave over headcount",
+    description: "Monthly separation flow over month-end active headcount.",
+    domain: "workforce_movement",
+    format: "percent",
+    time_contract: {
+      aggregation: "recompute",
+      window: "selected",
+      time_constraints: { grain: "month" },
+    },
+    formula: {
+      op: "ratio",
+      left: { metric: "separation_count", missing: "zero" },
+      right: { metric: "active_headcount", missing: "null" },
+    },
+  };
+  const all = assemble([...catalog.metrics.values(), guarded, nested, flowOverStock]);
+  assert.equal(all.valueBases.get("nested"), "rolling");
+  assert.equal(all.valueBases.get("monthly_leave_over_headcount"), "whole_bucket");
+});
+
+test("package assembly isolates protected record columns and guarded value dependencies", () => {
+  const metrics = [...catalog.metrics.values()];
+  const base = metrics.find((m) => m.id === "q12_responded_count")!;
+  assert.throws(
+    () => assemble(metrics.map((m) => (m === base ? { ...m, guards: [] } : m))),
+    /minimum_support/,
+  );
+  const ds = [...catalog.datasets.values()].map(({ extends: _, ...d }) => d);
+  const d = ds.find((d) => d.record_set)!;
+  const protectedColumn = d.dimensions.find((dim) => dim.id === d.record_set!.record_key)!.column;
+  const publicDim = d.dimensions.find((dim) => !dim.internal)!;
+  for (const transform of [undefined, { op: "substr", start: 1, length: 1 }]) {
+    const alias = { ...publicDim, id: "identity_alias", column: protectedColumn, transform };
+    assert.throws(
+      () =>
+        assemble(
+          metrics,
+          ds.map((v) => (v === d ? { ...d, dimensions: [...d.dimensions, alias] } : v)),
+        ),
+      /record column/,
+    );
+  }
+  for (const op of ["count_distinct", "avg", "min", "max"]) {
+    assert.throws(
+      () =>
+        assemble([
+          ...metrics,
+          {
+            ...base,
+            id: "invalid_average",
+            agg: { op: "period_average", value: { op, column: "score" } },
+          },
+        ]),
+      /Invalid input|Invalid option/,
+    );
+  }
+});
+test("calendar expansion rejects oversized axes at resolution", () => {
+  assert.equal(expandTimeBuckets({ from: "2020-01", to: "2029-12" }, "month").length, 120);
+  assert.throws(
+    () =>
+      resolveTimeSpec(
+        { kind: "range", from: "2020-01", to: "2030-01", grain: "month" },
+        { as_of_month: "2030-01" },
+      ),
+    /120 buckets/,
+  );
+});
+
+test("query cardinality limits apply to shared and column-local predicates", () => {
+  const column = { kind: "metric", key: "count", metric: "active_headcount" };
+  const query = { time: { kind: "latest_month" }, columns: [column] };
+  const filter = { dimension: "org", op: "one_of", value: ["one"] };
+  const cases: [number, (n: number) => object][] = [
+    [12, (n) => ({ dimensions: Array(n).fill("org") })],
+    [30, (n) => ({ columns: Array(n).fill(column) })],
+    [30, (n) => ({ filters: Array(n).fill(filter) })],
+    [30, (n) => ({ columns: [{ ...column, filters: Array(n).fill(filter) }] })],
+    [20, (n) => ({ having: Array(n).fill({ column: "count", op: "gt", value: 1 }) })],
+    ...(["one_of", "none_of"] as const).map(
+      (op) =>
+        [500, (n: number) => ({ filters: [{ ...filter, op, value: Array(n).fill("unit") }] })] as [
+          number,
+          (n: number) => object,
+        ],
+    ),
+  ];
+  for (const [max, fields] of cases) {
+    assert.ok(semanticQuery.safeParse({ ...query, ...fields(max) }).success);
+    assert.ok(!semanticQuery.safeParse({ ...query, ...fields(max + 1) }).success);
+  }
+});

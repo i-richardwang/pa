@@ -1,0 +1,49 @@
+metrics:
+  - id: planned_headcount
+    title: 计划编制
+    description: 所选月份各部门计划配置的员工人数。
+    domain: headcount_plan
+    format: decimal
+    time_contract:
+      aggregation: last
+      window: selected
+    dataset: headcount_plan
+    agg:
+      op: sum
+      column: planned_headcount
+  - id: headcount_plan_attainment_rate
+    title: 编制达成率
+    description: 月末在职人数占同月计划编制的比例；超过100%表示实际人数高于计划。
+    domain: headcount_plan
+    format: percent
+    time_contract:
+      aggregation: last
+      window: selected
+    formula:
+      op: ratio
+      left:
+        metric: active_headcount
+        missing: "null"
+      right:
+        metric: planned_headcount
+        missing: "null"
+  - id: headcount_variance
+    title: 编制缺口
+    description: 期末计划编制减去同期实际在职人数。
+    domain: headcount_plan
+    format: integer
+    time_contract:
+      aggregation: last
+      window: selected
+    formula:
+      op: sub
+      left:
+        metric: planned_headcount
+        missing: "null"
+      right:
+        metric: active_headcount
+        missing: zero
+    sensitivity: restricted
+    incompatible_dimensions:
+      - dimension: job_family_name
+        reason: 编制计划登记到部门，未细分职族。

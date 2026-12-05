@@ -1,7 +1,7 @@
 interface:
-  display_name: "PA 人才数据查询"
-  short_description: "查询人才指标与受权限控制的人员名单，遵守时间口径和数据安全规则"
-  default_prompt: "使用 $pa-analytics 按组织查看本月在职人数与离职率。"
+  display_name: "PA 人才分析"
+  short_description: "查询授权语义指标、查看结果卡与单元格记录、保存版本化报告"
+  default_prompt: "使用 $pa-analytics 查询各组织最新在职人数并打开结果卡。"
 
 policy:
   allow_implicit_invocation: true

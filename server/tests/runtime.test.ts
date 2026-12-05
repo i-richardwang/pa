@@ -1,0 +1,239 @@
+import { strict as assert } from "node:assert";
+import { cp, rename, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve, join } from "node:path";
+import { test } from "node:test";
+import { createHash, randomBytes } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { getMigrations } from "better-auth/db/migration";
+import { clientIp } from "../src/trusted_proxies.ts";
+import { readConfig } from "../src/config.ts";
+import { openAuth } from "../src/core/auth.ts";
+import { createDuckDbEngine } from "../src/engine/snapshot_manager.ts";
+import { withSample } from "./engine_fixture.ts";
+import { parse, stringify } from "yaml";
+import { loadSemanticPackage, verifyDataDirectory } from "../src/engine/package_loader.ts";
+import { migratePackage } from "../src/cli/package_migration.ts";
+import { openSqlite } from "../src/storage/sqlite.ts";
+import { migrateDatabase } from "../src/storage/migrator.ts";
+
+async function temporary(fn: (dir: string) => Promise<void>) {
+  const dir = await mkdtemp(join(tmpdir(), "pa-runtime-"));
+  try {
+    await fn(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+test("numbered migrations preserve rows, reject invalid roles and roll back failed DDL", () =>
+  temporary(async (dir) => {
+    const path = join(dir, "app.db");
+    let db = await openSqlite(path);
+    try {
+      assert.deepEqual(await migrateDatabase(db), [1]);
+      db.exec(
+        "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','analyst','[]')",
+      );
+      assert.throws(() => db.exec("UPDATE user_authorization SET role='unknown'"));
+    } finally {
+      db.close();
+    }
+    db = await openSqlite(path);
+    try {
+      assert.deepEqual(await migrateDatabase(db), []);
+      assert.equal(
+        (db.prepare("SELECT role FROM user_authorization").get() as { role: string }).role,
+        "analyst",
+      );
+      const migrations = join(dir, "migrations");
+      await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
+      await writeFile(
+        join(migrations, "0002_fixture.sql"),
+        "CREATE INDEX user_role ON user_authorization(role);",
+      );
+      assert.deepEqual(await migrateDatabase(db, migrations), [2]);
+      assert.equal(
+        (
+          db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='analyst'").get() as {
+            n: number;
+          }
+        ).n,
+        1,
+      );
+      await writeFile(
+        join(migrations, "0003_fixture.sql"),
+        "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
+      );
+      await assert.rejects(migrateDatabase(db, migrations));
+      assert.equal(
+        db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
+        0,
+      );
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 2);
+    } finally {
+      db.close();
+    }
+  }));
+test("publication verification shares file, digest and physical type checks with the CLI", () =>
+  withSample(async (engine, dir) => {
+    const catalog = engine.catalog,
+      snapshot = engine.snapshot.versionDir,
+      file = "sample.parquet";
+    const write = (value: unknown) =>
+      writeFile(join(snapshot, "manifest.json"), JSON.stringify(value));
+    const bytes = await readFile(join(snapshot, file));
+    const meta = { rows: 5, sha256: createHash("sha256").update(bytes).digest("hex") };
+    const v2 = {
+      schema_version: 2,
+      semantic_package: "sample",
+      version: "two",
+      content_fingerprint: "second",
+      as_of_month: "2025-02",
+      files: { [file]: meta },
+    };
+    await write(v2);
+    await verifyDataDirectory(catalog, dir);
+    await write({ schema_version: 1, build_id: "one", artifacts: { sample: { file, ...meta } } });
+    const etl = await createDuckDbEngine({ catalog, dataDir: dir });
+    try {
+      assert.equal(etl.snapshot.asOfMonth, "2025-02");
+      assert.equal(etl.snapshot.fingerprint, "one");
+      await write({ schema_version: 7, build_id: "two", artifacts: { sample: { file, ...meta } } });
+      assert.equal(await etl.refreshIfChanged(), true);
+      assert.equal(etl.snapshot.fingerprint, "two");
+    } finally {
+      await etl.close();
+    }
+    await write({ ...v2, semantic_package: "different" });
+    await assert.rejects(verifyDataDirectory(catalog, dir), /semantic_package/);
+    await write({ ...v2, files: { [file]: { sha256: "0".repeat(64) } } });
+    await assert.rejects(verifyDataDirectory(catalog, dir), /SHA-256/);
+    await write({ ...v2, files: { [file]: {} } });
+    const badFile = join(snapshot, "bad.parquet");
+    await engine.run((conn) =>
+      conn.run(
+        "COPY (SELECT * REPLACE ('text' AS weight) FROM read_parquet($1)) TO $2 (FORMAT PARQUET)",
+        [join(snapshot, file), badFile],
+      ),
+    );
+    await rename(badFile, join(snapshot, file));
+    await assert.rejects(verifyDataDirectory(catalog, dir), /weight: expected number/);
+    await writeFile(join(snapshot, "manifest.json"), "{");
+    const cli = spawnSync(
+      process.execPath,
+      ["server/src/cli/validate_package.ts", "demo", "--data-dir", dir],
+      { encoding: "utf8" },
+    );
+    assert.equal(cli.status, 1);
+    assert.match(cli.stderr, /JSON|property name/i);
+  }));
+test("concurrent auth initialization, pinned plugin schema and adoption preserve accounts", () =>
+  temporary(async (dir) => {
+    const config = readConfig({
+      PA_AUTH_SECRET: randomBytes(32).toString("hex"),
+      PA_SERVER_DATA_DIR: dir,
+    });
+    const [first, second] = await Promise.all([openAuth(config), openAuth(config)]);
+    try {
+      const { toBeCreated, toBeAdded } = await getMigrations({
+        ...first.auth.options,
+        logger: { disabled: true },
+      });
+      assert.deepEqual(toBeCreated, []);
+      assert.deepEqual(toBeAdded, []);
+      first.db.exec(
+        "INSERT INTO user(id,name,email,emailVerified,createdAt,updatedAt) VALUES('kept','Fixture','fixture@example.test',0,1,1)",
+      );
+      first.db.exec("DROP TABLE schema_migrations");
+    } finally {
+      first.db.close();
+      second.db.close();
+    }
+    const adopted = await openAuth(config);
+    try {
+      assert.equal((adopted.db.prepare("SELECT id FROM user").get() as { id: string }).id, "kept");
+      assert.equal(adopted.db.prepare("SELECT version FROM schema_migrations").all().length, 1);
+    } finally {
+      adopted.db.close();
+    }
+  }));
+test("v1 fixture migrates deterministically and custom SQL is withheld for review", () =>
+  temporary(async (dir) => {
+    const source = resolve("server/test_fixtures/v1_demo_package");
+    const out = join(dir, "package"),
+      second = join(dir, "second");
+    await migratePackage(source, out);
+    await migratePackage(source, second);
+    const reloaded = await loadSemanticPackage(out);
+    assert.equal(reloaded.metrics.size, 41);
+    assert.equal(reloaded.datasets.size, 7);
+    for (const sub of [
+      "package.yml",
+      "policies.yml",
+      ...Array.from(reloaded.datasets.keys(), (id) => `datasets/${id}.yml`),
+      ...new Set(
+        Array.from(reloaded.metrics.values(), (m) => `metrics/${m.domain ?? "_internal"}.yml`),
+      ),
+    ]) {
+      assert.equal(
+        await readFile(join(out, sub), "utf8"),
+        await readFile(join(second, sub), "utf8"),
+      );
+    }
+    const sample = reloaded.metrics.get("voluntary_separation_count");
+    assert.ok(sample && "dataset" in sample);
+    assert.deepEqual(sample.agg.where, [
+      { column: "leave_type", op: "one_of", value: ["主动离职"] },
+    ]);
+    const copy = join(dir, "v1");
+    await cp(source, copy, { recursive: true });
+    const path = join(copy, "model/cubes/employee_month_snapshot_fact.yml");
+    const raw = parse(await readFile(path, "utf8"));
+    raw.cubes[0].measures[1].sql = "custom_function(fte)";
+    await writeFile(path, stringify(raw));
+    const review = join(dir, "review");
+    await assert.rejects(migratePackage(copy, review), /active_fte/);
+    assert.match(await readFile(join(review, "migration_report.txt"), "utf8"), /custom_function/);
+    const partial = await loadSemanticPackage(review);
+    assert.equal(partial.metrics.size, 40);
+    assert.equal(partial.metrics.has("active_fte"), false);
+  }));
+
+test("package directories and YAML dependencies stay inside the selected root", () =>
+  temporary(async (dir) => {
+    const copy = join(dir, "package");
+    await cp(resolve("demo/datasets"), join(copy, "datasets"), { recursive: true });
+    await cp(resolve("demo/package.yml"), join(copy, "package.yml"));
+    await cp(resolve("demo/policies.yml"), join(copy, "policies.yml"));
+    await cp(resolve("demo/metrics"), join(dir, "external_metrics"), { recursive: true });
+    await symlink("../external_metrics", join(copy, "metrics"));
+    await assert.rejects(loadSemanticPackage(copy), /outside root/);
+  }));
+
+test("client IP resolution trusts only configured hops and empty tuning values use defaults", () => {
+  const config = readConfig({
+    PA_ALLOW_OPEN: "1",
+    PA_TRUSTED_PROXIES: "127.0.0.1,192.0.2.0/24,2001:db8::/64",
+    PA_DUCKDB_THREADS: "",
+    PA_QUERY_TIMEOUT_MS: "",
+    PA_POLL_INTERVAL_MS: "",
+  });
+  assert.deepEqual(
+    [config.threads, config.queryTimeoutMs, config.pollIntervalMs],
+    [undefined, 30000, 10000],
+  );
+  for (const [peer, xff, expected] of [
+    ["198.51.100.2", undefined, "198.51.100.2"],
+    ["198.51.100.2", "203.0.113.1", "198.51.100.2"],
+    ["127.0.0.1", "198.51.100.2", "198.51.100.2"],
+    ["2001:db8::1", "203.0.113.1, 198.51.100.2, 192.0.2.5", "198.51.100.2"],
+    ["127.0.0.1", "invalid", "127.0.0.1"],
+    ["not-an-ip", "203.0.113.1", "not-an-ip"],
+  ] as const)
+    assert.equal(clientIp(peer, xff, config.trustedProxies), expected);
+  for (const invalid of ["invalid", "192.0.2.0/33", "::1/129", "192.0.2.1//"])
+    assert.throws(
+      () => readConfig({ PA_ALLOW_OPEN: "1", PA_TRUSTED_PROXIES: invalid }),
+      /PA_TRUSTED_PROXIES/,
+    );
+});

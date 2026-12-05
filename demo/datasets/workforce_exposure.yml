@@ -1,0 +1,11 @@
+id: workforce_exposure
+title: 员工在职人月
+description: 公开演示数据中每名员工每个存在雇佣关系的月份一行，按在职天数折算人月。
+parquet: workforce_month_exposure_fact.parquet
+time_source: workforce
+observation_scope: 统计范围：公开虚构数据中的示例员工。
+time_columns:
+  period_month: period_month
+  year: year
+  month: month
+extends: employee_fact
