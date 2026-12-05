@@ -9,6 +9,7 @@ import {
   type SemanticQuery,
   type TimeSpec,
 } from "@pa/semantic";
+import type { Leaf } from "./sql_expressions.ts";
 import type { AuthorizedCatalog } from "./access_control.ts";
 import { ValidationError } from "./errors.ts";
 
@@ -123,7 +124,12 @@ export function planTime(
   }
   return { axis, byColumn };
 }
-export function evaluationPeriod(m: Metric, b: Bucket, basis?: string): Period {
+export function scanPeriod(m: Leaf, b: Bucket): Period {
+  if (!b.observation?.occurrence && m.time_contract.aggregation === "last")
+    return { from: b.to, to: b.to };
+  return reportedPeriod(m, b);
+}
+export function reportedPeriod(m: Metric, b: Bucket, basis?: string): Period {
   const month = b.observation?.occurrence?.date.slice(0, 7);
   if (month) return { from: month, to: month };
   const { window, aggregation } = m.time_contract;

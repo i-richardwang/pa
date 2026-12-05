@@ -22,7 +22,7 @@ import {
   type Leaf,
   type Params,
 } from "./sql_expressions.ts";
-import { evaluationPeriod, planTime } from "./time_plan.ts";
+import { scanPeriod, planTime } from "./time_plan.ts";
 
 type Column = SemanticQuery["columns"][number];
 type Measure = Exclude<Column, { kind: "calc" }>;
@@ -100,7 +100,7 @@ function groupingDimensions(c: AuthorizedCatalog, selected: string[], datasets: 
 function bucketTable(leg: Leg, p: Params) {
   const first = leg.leaves.values().next().value!.m;
   const rows = leg.buckets.map((b, i) => {
-    const { from, to } = evaluationPeriod(first, b);
+    const { from, to } = scanPeriod(first, b);
     return `(${bind(p, i)}::INTEGER,${bind(p, `${from}-01`)}::DATE,${bind(p, `${to}-01`)}::DATE,${bind(p, b.observation?.occurrence?.id ?? null)}::VARCHAR)`;
   });
   const sql = rows.length

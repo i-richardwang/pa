@@ -10,7 +10,7 @@ import { authorizeCatalog, type AuthorizedCatalog, type Principal } from "./acce
 import { LimitExceededError } from "./errors.ts";
 import { compileQuery } from "./sql_compiler.ts";
 import { boundSnapshot, type DataSnapshot, type DuckDbEngine } from "./snapshot_manager.ts";
-import { evaluationPeriod } from "./time_plan.ts";
+import { reportedPeriod } from "./time_plan.ts";
 
 export const INTERACTIVE_ROW_LIMIT = 2_000;
 export const EXPORT_ROW_LIMIT = 50_000;
@@ -34,7 +34,7 @@ function columns(c: AuthorizedCatalog, plan: Plan): ColumnMetadata[] {
       ...bucket,
       evaluated:
         metric && bucket.observation?.status !== "not_observed"
-          ? evaluationPeriod(metric, bucket, valueBasis)
+          ? reportedPeriod(metric, bucket, valueBasis)
           : undefined,
     }));
     const period =

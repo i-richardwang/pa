@@ -154,6 +154,11 @@ export function convertMeasure(
       ? { percent_of_total: true }
       : undefined,
   };
+  function leafFields() {
+    if (m.rolling_window && fields.time_contract.aggregation === "last")
+      throw new Error(`Review last aggregation with explicit rolling_window: ${m.name}`);
+    return { ...baseMeta, dataset };
+  }
   if (op === "number" && m.sql) {
     const parsedFormula = parseNumberFormula(m.sql, siblings, dimensions);
     if (parsedFormula) {
@@ -183,8 +188,7 @@ export function convertMeasure(
           parsedFormula.left.missing === "null"
         ) {
           return {
-            ...baseMeta,
-            dataset,
+            ...leafFields(),
             agg: { op: "period_average" as const, value: { op: "count" as const } },
           };
         }
@@ -226,8 +230,7 @@ export function convertMeasure(
         where: where.length ? where : undefined,
       };
   return {
-    ...baseMeta,
-    dataset,
+    ...leafFields(),
     agg,
     drilldown: m.meta.underlying_records
       ? { record_set: m.meta.underlying_records.record_set }

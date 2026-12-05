@@ -8,7 +8,7 @@ const titles = {
   ytd: "年初至今",
   trailing: "最近时段",
   range: "月份区间",
-  observation: "观测波次",
+  observation: "观测期次",
 };
 export function wavesFor(catalog: Catalog, metrics: string[]) {
   const sources = new Set(
@@ -223,7 +223,7 @@ export function TimeBar({
       {value.kind === "observation" && (
         <>
           <select
-            aria-label="观测波次"
+            aria-label="观测期次"
             value={
               value.selection.kind === "occurrence"
                 ? `id:${value.selection.id}`
@@ -245,12 +245,12 @@ export function TimeBar({
                 });
             }}
           >
-            <option value="latest">最新波次</option>
+            <option value="latest">最新期次</option>
             {!single && (
               <>
                 <option value="last_n">最近 N 次</option>
                 <option disabled={!sorted.length} value="occurrences">
-                  选择多个波次
+                  选择多个期次
                 </option>
               </>
             )}
@@ -266,7 +266,7 @@ export function TimeBar({
           </select>
           {value.selection.kind === "last_n" && (
             <input
-              aria-label="波次数"
+              aria-label="期次数"
               type="number"
               min={1}
               value={value.selection.count}
@@ -276,7 +276,7 @@ export function TimeBar({
           {value.selection.kind === "occurrences" && (
             <select
               multiple
-              aria-label="指定波次"
+              aria-label="指定期次"
               value={value.selection.ids}
               onChange={(e) => {
                 const ids = Array.from(e.target.selectedOptions, (o) => o.value);
@@ -292,7 +292,7 @@ export function TimeBar({
           )}
           {!single && value.selection.kind === "occurrence" && (
             <select
-              aria-label="对比波次"
+              aria-label="对比期次"
               value={value.selection.compare_id ?? ""}
               onChange={(e) => {
                 if (value.selection.kind === "occurrence")
