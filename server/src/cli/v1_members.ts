@@ -1,3 +1,4 @@
+import { predicate } from "./v1_predicate.ts";
 import type { V1Member, V1Formal } from "./v1_contract.ts";
 export function stripDomain(value: string | undefined) {
   return value?.replace(/^metric_domain:/, "");
@@ -31,36 +32,6 @@ export function convertDimension(m: V1Member, exposed: boolean) {
     user_note: m.meta.user_note,
     ai_context: m.meta.ai_context,
   };
-}
-const sqlLiteral = "(?:'(?:[^']|'')*'|[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)|true|false)";
-function literal(value: string) {
-  if (value.startsWith("'")) return value.slice(1, -1).replaceAll("''", "'");
-  if (/^(true|false)$/i.test(value)) return value.toLowerCase() === "true";
-  return Number(value);
-}
-function predicate(sql: string) {
-  const match = /^(?:\{CUBE\}\.)?([a-z][a-z0-9_]*)\s*(.+)$/i.exec(sql.trim());
-  if (match) {
-    const [, column, rest] = match;
-    if (/^is\s+not\s+null$/i.test(rest)) return { column, op: "is_not_null" };
-    const range = new RegExp(`^between\\s+(${sqlLiteral})\\s+and\\s+(${sqlLiteral})$`, "i").exec(
-      rest,
-    );
-    if (range) return { column, op: "between", value: [literal(range[1]), literal(range[2])] };
-    const comparison = new RegExp(`^(>=|<=|<>|!=|=|>|<)\\s*(${sqlLiteral})$`, "i").exec(rest);
-    if (comparison) {
-      const value = literal(comparison[2]),
-        op = comparison[1];
-      if (op === "=" || op === "<>" || op === "!=")
-        return { column, op: op === "=" ? "one_of" : "none_of", value: [value] };
-      return {
-        column,
-        op: ({ ">": "gt", "<": "lt", ">=": "gte", "<=": "lte" } as Record<string, string>)[op],
-        value,
-      };
-    }
-  }
-  throw new Error(`Review custom filter SQL: ${sql}`);
 }
 function shared(
   meta: V1Member["meta"],
@@ -99,40 +70,51 @@ function format(m: { format?: string; type?: string }) {
     ? "integer"
     : "decimal";
 }
-function parseNumberFormula(sql: string) {
-  const trimmed = sql.trim();
-  const ratio =
-    /^(?:1\.0\s*\*\s*)?\{([a-z][a-z0-9_]*)\}\s*\/\s*nullif\(\s*\{([a-z][a-z0-9_]*)\}\s*,\s*0\s*\)$/i.exec(
-      trimmed,
-    );
-  if (ratio)
-    return {
-      op: "ratio" as const,
-      left: { metric: ratio[1], missing: "null" as const },
-      right: { metric: ratio[2], missing: "null" as const },
-    };
-  const diffRatio =
-    /^(?:1\.0\s*\*\s*)?\(\s*\{([a-z][a-z0-9_]*)\}\s*-\s*\{([a-z][a-z0-9_]*)\}\s*\)\s*\/\s*nullif\(\s*\{([a-z][a-z0-9_]*)\}\s*,\s*0\s*\)$/i.exec(
-      trimmed,
-    );
-  if (diffRatio)
-    return {
-      op: "ratio" as const,
-      left: {
-        op: "sub" as const,
-        left: { metric: diffRatio[1], missing: "zero" as const },
-        right: { metric: diffRatio[2], missing: "zero" as const },
-      },
-      right: { metric: diffRatio[3], missing: "null" as const },
-    };
-  const diff = /^\{([a-z][a-z0-9_]*)\}\s*-\s*\{([a-z][a-z0-9_]*)\}$/i.exec(trimmed);
-  if (diff)
-    return {
-      op: "sub" as const,
-      left: { metric: diff[1], missing: "zero" as const },
-      right: { metric: diff[2], missing: "zero" as const },
-    };
-  return undefined;
+function parseNumberFormula(
+  sql: string,
+  siblings?: ReadonlyMap<string, V1Member>,
+  dimensions: readonly V1Member[] = [],
+) {
+  const ref = String.raw`\{[a-z][a-z0-9_]*\}`;
+  const operand = String.raw`(${ref}|coalesce\(\s*${ref}\s*,\s*0\s*\))`;
+  const parse = (pattern: string) => new RegExp(`^${pattern}$`, "i").exec(sql.trim());
+  const value = (s: string) => ({
+    metric: /\{([^}]+)\}/.exec(s)![1],
+    missing: /^coalesce/i.test(s) ? ("zero" as const) : ("null" as const),
+  });
+  const denominator = String.raw`\s*\/\s*nullif\(\s*${operand}\s*,\s*0\s*\)`;
+  const scale = String.raw`(?:1\.0\s*\*\s*)?`;
+  const difference = String.raw`${operand}\s*-\s*${operand}`;
+  const sub = (m: RegExpExecArray) => ({
+    op: "sub" as const,
+    left: value(m[1]),
+    right: value(m[2]),
+  });
+  const ratio = parse(scale + operand + denominator);
+  if (ratio) return { op: "ratio" as const, left: value(ratio[1]), right: value(ratio[2]) };
+  const diffRatio = parse(scale + String.raw`\(\s*${difference}\s*\)` + denominator);
+  if (diffRatio) return { op: "ratio" as const, left: sub(diffRatio), right: value(diffRatio[3]) };
+  const diff = parse(difference);
+  if (diff) return sub(diff);
+  const guard = parse(
+    String.raw`case\s+when\s+${operand}\s*(>\s*0|=\s*1)\s+then\s+${operand}\s+end`,
+  );
+  if (!guard) return;
+  const availability = value(guard[1]);
+  if (guard[2].startsWith("=")) {
+    const agg = siblings?.get(availability.metric);
+    const column =
+      agg && (agg.type === "max" || agg.type === "min") && rawColumn(agg.sql ?? agg.name);
+    if (
+      !column ||
+      !dimensions.some(
+        (d) =>
+          d.type === "boolean" && (d.sql ?? d.name).trim().replace(/^\{CUBE\}\./i, "") === column,
+      )
+    )
+      throw new Error(`Review availability indicator: ${availability.metric}`);
+  }
+  return { op: "availability_guard" as const, availability, value: value(guard[3]) };
 }
 
 export function convertMeasure(
@@ -140,7 +122,10 @@ export function convertMeasure(
   dataset: string,
   exposed: boolean,
   siblings?: ReadonlyMap<string, V1Member>,
+  dimensions?: readonly V1Member[],
 ) {
+  if (m.type === "number" && m.filters?.length)
+    throw new Error(`Review filtered formula measure: ${m.name}`);
   let rollingWindow: "ytd" | { rolling_months: number } | undefined;
   if (m.rolling_window) {
     const rolling = m.rolling_window;
@@ -170,7 +155,7 @@ export function convertMeasure(
       : undefined,
   };
   if (op === "number" && m.sql) {
-    const parsedFormula = parseNumberFormula(m.sql);
+    const parsedFormula = parseNumberFormula(m.sql, siblings, dimensions);
     if (parsedFormula) {
       if (
         parsedFormula.op === "ratio" &&
@@ -186,7 +171,17 @@ export function convertMeasure(
           den &&
           ["countDistinct", "count_distinct"].includes(den.type) &&
           rawColumn(den.sql ?? den.name) === "period_month";
-        if (num && denIsPeriodCount && num.type === "count" && !num.filters?.length) {
+        if (
+          num &&
+          denIsPeriodCount &&
+          num.type === "count" &&
+          (!num.sql || num.sql === "*") &&
+          !num.filters?.length &&
+          !den.filters?.length &&
+          !num.rolling_window &&
+          !den.rolling_window &&
+          parsedFormula.left.missing === "null"
+        ) {
           return {
             ...baseMeta,
             dataset,

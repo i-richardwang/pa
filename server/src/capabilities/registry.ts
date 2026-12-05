@@ -165,7 +165,7 @@ export function createCapabilities(s: Services, baseUrl: string) {
         }),
         explore_url: z.url(),
       }),
-      (p, i) => s.query.runQuery(p, i.query, i.presentation),
+      (p, i) => s.query.runQuery(p, i.query, i.presentation, i.org_filter),
     ),
     inspect_records: define(
       "inspect_records",

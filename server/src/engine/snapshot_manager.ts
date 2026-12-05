@@ -1,26 +1,30 @@
-import { readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access } from "node:fs/promises";
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
 import type { Dataset, SemanticCatalog, Wave, SourceContext, TimeContext } from "@pa/semantic";
-import { z } from "zod";
+import { join } from "node:path";
+import { readPublication, verifyPublication } from "./publication.ts";
 import {
   authorizeCatalog,
   type AuthorizedCatalog,
   buildDatasetRlsSql,
   scopeColumns,
+  supportsDatasetScope,
   scopeIncludes,
   type Principal,
 } from "./access_control.ts";
-import { NotFoundError, QueryTimeoutError } from "./errors.ts";
-import { resolveInside, verifySnapshotFiles } from "./package_loader.ts";
+import { createAdmission } from "./admission.ts";
+import {
+  EngineError,
+  ForbiddenError,
+  NotFoundError,
+  QueryTimeoutError,
+  ConflictError,
+} from "./errors.ts";
+import { resolveInside } from "./package_loader.ts";
 import { bind, dimensionSql, ident, type Params } from "./sql_expressions.ts";
 import type { QueryResult } from "./query_executor.ts";
 
-const publication = z.object({
-  version: z.string().min(1),
-  content_fingerprint: z.string().min(1),
-  as_of_month: z.string().regex(/^[1-9]\d{3}-(0[1-9]|1[0-2])$/),
-  files: z.record(z.string(), z.unknown()),
-});
 export type { Wave, SourceContext, TimeContext } from "@pa/semantic";
 type ScopedWave = Wave & { organization: string; path: string | null };
 export type DataSnapshot = Awaited<ReturnType<typeof loadSnapshot>>;
@@ -33,6 +37,9 @@ type Options = {
   queryTimeoutMs?: number;
   pollIntervalMs?: number;
   cacheSize?: number;
+  cacheMaxBytes?: number;
+  maxQueue?: number;
+  exportConcurrency?: number;
 };
 
 function waves(rows: ScopedWave[]): Wave[] {
@@ -40,27 +47,33 @@ function waves(rows: ScopedWave[]): Wave[] {
   for (const { id, date, title } of rows) distinct.set(id, { id, date, title });
   return [...distinct.values()];
 }
-async function loadSnapshot(
-  c: SemanticCatalog,
-  versionDir: string,
-  manifest: z.infer<typeof publication>,
-  conn: DuckDBConnection,
-) {
-  for (const d of c.datasets.values())
-    if (!Object.hasOwn(manifest.files, d.parquet)) throw new Error(`Unpublished dataset: ${d.id}`);
-  const files = await verifySnapshotFiles(c, versionDir, conn);
+function resolveReferences(c: SemanticCatalog, context: TimeContext) {
+  const result = { ...context };
+  const sources = new Map(c.manifest.time_sources.map((s) => [s.id, s]));
+  for (const [id, ctx] of Object.entries(context)) {
+    let source = sources.get(id)!;
+    if (!source.reference_source) continue;
+    while (source.reference_source && Object.hasOwn(context, source.id))
+      source = sources.get(source.reference_source)!;
+    result[id] = { ...ctx, actualThrough: context[source.id]?.availableThrough ?? null };
+  }
+  return result;
+}
+async function loadSnapshot(c: SemanticCatalog, versionDir: string, conn: DuckDBConnection) {
+  const {
+    publication: manifest,
+    files,
+    availableThrough,
+    asOfMonth,
+  } = await verifyPublication(c, versionDir, conn);
   const timeContext: TimeContext = Object.create(null);
   const observationDirectory = new Map<string, ScopedWave[]>();
   for (const source of c.manifest.time_sources) {
     const d = c.datasets.get(source.anchor_dataset)!;
     const from = "FROM read_parquet($1)";
     const path = [files.get(d.id)!];
-    const period = ident(d.time_columns.period_month);
-    const [row] = (
-      await conn.runAndReadAll(`SELECT strftime(max(${period}), '%Y-%m') AS month ${from}`, path)
-    ).getRowObjectsJson();
-    const availableThrough = row.month as string | null;
-    const context: SourceContext = { actualThrough: availableThrough, availableThrough };
+    const month = availableThrough.get(source.id)!;
+    const context: SourceContext = { actualThrough: month, availableThrough: month };
     if (source.kind === "observation") {
       const obs = source.observation;
       const { organization, path: dept } = scopeColumns(c, d);
@@ -76,12 +89,6 @@ async function loadSnapshot(
       context.occurrences = waves(rows);
     }
     timeContext[source.id] = context;
-  }
-  for (const source of c.manifest.time_sources) {
-    let ref = source;
-    while (ref.reference_source)
-      ref = c.manifest.time_sources.find((s) => s.id === ref.reference_source)!;
-    timeContext[source.id].actualThrough = timeContext[ref.id].availableThrough;
   }
   const params: Params = [];
   const tree = c.manifest.org_scope.department_tree;
@@ -103,40 +110,43 @@ async function loadSnapshot(
   return {
     versionDir,
     version: manifest.version,
-    fingerprint: manifest.content_fingerprint,
-    asOfMonth: manifest.as_of_month,
+    fingerprint: manifest.fingerprint,
+    asOfMonth,
     files,
-    timeContext,
+    timeContext: resolveReferences(c, timeContext),
     observationDirectory,
     orgDirectory,
   };
 }
-export function scopedTimeContext(snapshot: DataSnapshot, principal: Principal): TimeContext {
-  const scope = principal.orgScope;
-  if (scope.kind === "all" && !principal.orgFilter) return snapshot.timeContext;
-  const result = { ...snapshot.timeContext };
-  for (const [id, rows] of snapshot.observationDirectory) {
-    const occurrences = waves(
-      rows.filter(
-        (r) =>
-          scopeIncludes(scope, r.organization, r.path) &&
-          (!principal.orgFilter || scopeIncludes(principal.orgFilter, r.organization, r.path)),
-      ),
-    );
-    const latest = occurrences.at(-1)?.date.slice(0, 7) ?? null;
-    result[id] = { actualThrough: latest, availableThrough: latest, occurrences };
-  }
-  return result;
+export function boundSnapshot(engine: DuckDbEngine, expected?: string) {
+  const snapshot = engine.snapshot;
+  if (expected !== undefined && expected !== snapshot.fingerprint)
+    throw new ConflictError("数据版本已更新，请重新运行查询后再操作");
+  return snapshot;
 }
-
-export function visibleTimeContext(c: AuthorizedCatalog, context: TimeContext): TimeContext {
-  const domainIds = new Set(
-    [...c.metrics.values()].filter((m) => !m.internal).map((m) => m.domain),
+export function authorizedTimeContext(
+  c: AuthorizedCatalog,
+  snapshot: DataSnapshot,
+  principal: Principal,
+): TimeContext {
+  const scope = principal.orgScope;
+  const result = Object.fromEntries(
+    Object.entries(snapshot.timeContext).filter(([id]) => c.visibleTimeSources.has(id)),
   );
-  const sources = new Set(
-    c.manifest.domains.filter((d) => domainIds.has(d.id)).map((d) => d.time_source),
-  );
-  return Object.fromEntries(Object.entries(context).filter(([id]) => sources.has(id)));
+  if (scope.kind !== "all" || principal.orgFilter)
+    for (const [id, rows] of snapshot.observationDirectory) {
+      if (!c.visibleTimeSources.has(id)) continue;
+      const occurrences = waves(
+        rows.filter(
+          (r) =>
+            scopeIncludes(scope, r.organization, r.path) &&
+            (!principal.orgFilter || scopeIncludes(principal.orgFilter, r.organization, r.path)),
+        ),
+      );
+      const latest = occurrences.at(-1)?.date.slice(0, 7) ?? null;
+      result[id] = { actualThrough: latest, availableThrough: latest, occurrences };
+    }
+  return resolveReferences(c, result);
 }
 
 export async function createDuckDbEngine(options: Options) {
@@ -146,10 +156,16 @@ export async function createDuckDbEngine(options: Options) {
     maxConcurrency = 16,
     queryTimeoutMs = 30_000,
     cacheSize = 256,
+    maxQueue = maxConcurrency * 4,
+    exportConcurrency = Math.max(1, Math.floor(maxConcurrency / 4)),
+    cacheMaxBytes = 32 * 1024 * 1024,
   } = options;
   for (const [name, value, min] of [
     ["maxConcurrency", maxConcurrency, 1],
     ["queryTimeoutMs", queryTimeoutMs, 1],
+    ["maxQueue", maxQueue, 0],
+    ["exportConcurrency", exportConcurrency, 1],
+    ["cacheMaxBytes", cacheMaxBytes, 0],
     ["cacheSize", cacheSize, 0],
     ["pollIntervalMs", options.pollIntervalMs ?? 0, 0],
     ["threads", options.threads ?? 1, 1],
@@ -159,30 +175,11 @@ export async function createDuckDbEngine(options: Options) {
     memory_limit: options.memoryLimit ?? "1GB",
     ...(options.threads ? { threads: String(options.threads) } : {}),
   });
-  let active = 0,
-    closed = false;
-  const waiters: ((reserved: boolean) => void)[] = [];
-  let drained: (() => void) | undefined;
-  function release() {
-    const next = waiters.shift();
-    if (next) {
-      next(true);
-      return;
-    }
-    active--;
-    if (!active) drained?.();
-  }
-  async function acquire(timeoutMs: number | undefined) {
-    if (closed) throw new Error("Engine closed");
-    if (active < maxConcurrency) active++;
-    else {
-      const reserved = await new Promise<boolean>((resolve) => waiters.push(resolve));
-      if (!reserved) throw new Error("Engine closed");
-      if (closed) {
-        release();
-        throw new Error("Engine closed");
-      }
-    }
+  let closed = false;
+  const admission = createAdmission(maxConcurrency, exportConcurrency, maxQueue);
+  async function acquire(timeoutMs = queryTimeoutMs, signal?: AbortSignal, exporting = false) {
+    const deadline = Date.now() + timeoutMs;
+    const release = await admission.enter(deadline, exporting, signal);
     let conn: DuckDBConnection;
     try {
       conn = await instance.connect();
@@ -190,32 +187,46 @@ export async function createDuckDbEngine(options: Options) {
       release();
       throw e;
     }
-    let expired = false;
-    const timer =
-      timeoutMs === undefined
-        ? undefined
-        : setTimeout(() => {
-            expired = true;
-            conn.interrupt();
-          }, timeoutMs);
+    let expired = false,
+      released = false;
+    const controller = new AbortController();
+    function expire() {
+      if (released || expired) return;
+      expired = true;
+      conn.interrupt();
+      controller.abort();
+    }
+    const timer = Number.isFinite(deadline)
+      ? setTimeout(expire, Math.max(0, deadline - Date.now()))
+      : undefined;
+    signal?.addEventListener("abort", expire, { once: true });
+    function close() {
+      if (released) return;
+      released = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", expire);
+      try {
+        conn.closeSync();
+      } finally {
+        release();
+      }
+    }
+    if (signal?.aborted || Date.now() >= deadline) {
+      close();
+      throw new QueryTimeoutError();
+    }
     return {
       conn,
+      close,
+      signal: controller.signal,
       check() {
-        if (expired) throw new QueryTimeoutError();
-      },
-      close() {
-        clearTimeout(timer);
-        try {
-          conn.closeSync();
-        } finally {
-          release();
-        }
+        if (expired || Date.now() >= deadline) throw new QueryTimeoutError();
       },
     };
   }
   async function withConnection<T>(
     fn: (conn: DuckDBConnection) => Promise<T>,
-    timeoutMs?: number,
+    timeoutMs: number,
   ): Promise<T> {
     const lease = await acquire(timeoutMs);
     try {
@@ -233,17 +244,18 @@ export async function createDuckDbEngine(options: Options) {
     return withConnection(fn, queryTimeoutMs);
   }
   let snapshot: DataSnapshot;
-  const cache = new Map<string, QueryResult>();
+  let cacheBytes = 0;
+  const cache = new Map<string, { result: QueryResult; bytes: number }>();
+  let lastRefreshAt = Date.now(),
+    lastRefreshError: string | null = null;
   async function reload() {
     const dir = await resolveInside(dataDir, "current");
-    const manifest = publication.parse(
-      JSON.parse(await readFile(await resolveInside(dir, "manifest.json"), "utf8")),
-    );
-    if (snapshot?.versionDir === dir && snapshot.fingerprint === manifest.content_fingerprint)
-      return false;
-    const next = await withConnection((conn) => loadSnapshot(catalog, dir, manifest, conn));
+    const pub = await readPublication(dir);
+    if (snapshot?.versionDir === dir && snapshot.fingerprint === pub.fingerprint) return false;
+    const next = await withConnection((conn) => loadSnapshot(catalog, dir, conn), Infinity);
     snapshot = next;
     cache.clear();
+    cacheBytes = 0;
     return true;
   }
   try {
@@ -254,9 +266,21 @@ export async function createDuckDbEngine(options: Options) {
   }
   let pending: Promise<boolean> | undefined;
   function refreshIfChanged() {
-    pending ??= reload().finally(() => {
-      pending = undefined;
-    });
+    pending ??= reload()
+      .then(
+        (changed) => {
+          lastRefreshError = null;
+          return changed;
+        },
+        (e) => {
+          lastRefreshError = "Publication refresh failed";
+          throw e;
+        },
+      )
+      .finally(() => {
+        lastRefreshAt = Date.now();
+        pending = undefined;
+      });
     return pending;
   }
   const poll = options.pollIntervalMs
@@ -269,12 +293,8 @@ export async function createDuckDbEngine(options: Options) {
     if (closing) return closing;
     closed = true;
     clearInterval(poll);
-    for (const wake of waiters.splice(0)) wake(false);
     closing = (async () => {
-      if (active)
-        await new Promise<void>((resolve) => {
-          drained = resolve;
-        });
+      await admission.close();
       cache.clear();
       instance.closeSync();
     })();
@@ -287,13 +307,18 @@ export async function createDuckDbEngine(options: Options) {
     if (!dim || dim.internal) throw new NotFoundError("Dimension unavailable");
     const { visibleDatasets } = auth;
     const source = catalog.manifest.time_sources.find(
-      (s) => s.kind === "observation" && Object.values(s.observation).includes(dimensionId),
+      (s) =>
+        auth.visibleTimeSources.has(s.id) &&
+        s.kind === "observation" &&
+        Object.values(s.observation).includes(dimensionId),
     );
-    if (source?.kind === "observation") {
-      if (!visibleDatasets.has(source.anchor_dataset))
-        throw new NotFoundError("Dimension unavailable");
+    if (
+      source?.kind === "observation" &&
+      visibleDatasets.has(source.anchor_dataset) &&
+      supportsDatasetScope(catalog, catalog.datasets.get(source.anchor_dataset)!, p)
+    ) {
       buildDatasetRlsSql(catalog, catalog.datasets.get(source.anchor_dataset)!, p, []);
-      const values = scopedTimeContext(snap, p)[source.id].occurrences!.filter((v) =>
+      const values = authorizedTimeContext(auth, snap, p)[source.id].occurrences!.filter((v) =>
         [v.id, v.title, v.date].some((s) => s?.toLowerCase().includes(contains.toLowerCase())),
       );
       const wave_field =
@@ -321,10 +346,11 @@ export async function createDuckDbEngine(options: Options) {
       .filter(
         (d) =>
           visibleDatasets.has(d.id) &&
+          supportsDatasetScope(catalog, d, p) &&
           d.dimensions.some((v) => v.id === dimensionId && !v.internal),
       )
       .map(select);
-    if (!parts.length) throw new NotFoundError("Dimension unavailable");
+    if (!parts.length) throw new ForbiddenError("No applicable organization or department scope");
     const sql = `SELECT DISTINCT v FROM (${parts.join(" UNION ALL ")}) WHERE contains(lower(CAST(v AS VARCHAR)),lower(${bind(params, contains)})) ORDER BY v LIMIT 201`;
     const values = await run(async (conn) =>
       (await conn.runAndReadAll(sql, params)).getRowObjectsJson().map((r) => r.v),
@@ -337,7 +363,19 @@ export async function createDuckDbEngine(options: Options) {
       return snapshot;
     },
     run,
-    acquire: () => acquire(queryTimeoutMs),
+    acquire,
+    acquireExport: () => acquire(queryTimeoutMs, undefined, true),
+    async health() {
+      if (closed) throw new EngineError(503, "Engine closed");
+      const snap = snapshot;
+      await access(join(snap.versionDir, "manifest.json"), constants.R_OK);
+      return {
+        ok: true,
+        version: snap.version,
+        last_refresh_at: lastRefreshAt,
+        last_refresh_error: lastRefreshError,
+      };
+    },
     refreshIfChanged,
     listDimensionValues,
     close,
@@ -346,13 +384,22 @@ export async function createDuckDbEngine(options: Options) {
       if (hit) {
         cache.delete(key);
         cache.set(key, hit);
-        return structuredClone(hit);
+        return structuredClone(hit.result);
       }
     },
     cacheAggregate(snap: DataSnapshot, key: string, result: QueryResult) {
       if (closed || snap !== snapshot || !cacheSize) return;
-      cache.set(key, structuredClone(result));
-      if (cache.size > cacheSize) cache.delete(cache.keys().next().value!);
+      const bytes = Buffer.byteLength(key) + Buffer.byteLength(JSON.stringify(result));
+      if (bytes > cacheMaxBytes) return;
+      cacheBytes -= cache.get(key)?.bytes ?? 0;
+      cache.delete(key);
+      cache.set(key, { result: structuredClone(result), bytes });
+      cacheBytes += bytes;
+      while (cache.size > cacheSize || cacheBytes > cacheMaxBytes) {
+        const oldest = cache.keys().next().value!;
+        cacheBytes -= cache.get(oldest)!.bytes;
+        cache.delete(oldest);
+      }
     },
   };
 }

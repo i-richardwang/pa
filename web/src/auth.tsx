@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
-import { api, safeRedirect, useResource } from "./api.ts";
+import { useQuery } from "@tanstack/react-query";
+import { api, safeRedirect } from "./api.ts";
 import { ErrorText } from "./ui.tsx";
 export function Login() {
   const [error, setError] = useState<unknown>(),
@@ -51,13 +52,30 @@ export function Consent() {
   const oauth_query = location.search.slice(1),
     params = new URLSearchParams(oauth_query),
     client = params.get("client_id");
-  const details = useResource<{ client_name?: string }>(
-    `/api/auth/oauth2/public-client?client_id=${encodeURIComponent(client ?? "")}`,
-    !!client,
-  );
+  const signed = !!client && !!params.get("sig");
+  const details = useQuery({
+    queryKey: ["oauth-consent", oauth_query],
+    enabled: signed,
+    retry: false,
+    gcTime: 0,
+    queryFn: async ({ signal }) => {
+      const response = await fetch("/api/auth/oauth2/public-client", {
+        method: "POST",
+        signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ client_id: client, oauth_query }),
+      });
+      if (!response.ok) throw new Error("授权请求未通过验证。");
+      const info = await response.json();
+      if (info.client_id !== client) throw new Error("授权应用不匹配。");
+      return typeof info.client_name === "string" && info.client_name ? info.client_name : "此应用";
+    },
+  });
+  const verified = signed && details.isSuccess;
   const [error, setError] = useState<unknown>(),
     [busy, setBusy] = useState(false);
   async function decide(accept: boolean) {
+    if (!verified) return;
     setBusy(true);
     try {
       const { url } = await api<{ url: string }>("/api/auth/oauth2/consent", {
@@ -75,14 +93,29 @@ export function Consent() {
       <section>
         <div className="brandmark">PA</div>
         <h1>授权 MCP 应用</h1>
-        <p>{details.data?.client_name ?? client} 请求访问你的人员分析工作区。</p>
-        <p>权限范围 · {params.get("scope")}</p>
+        {verified ? (
+          <>
+            <p>{details.data} 请求访问你的人员分析工作区。</p>
+            <p>权限范围 · {params.get("scope")}</p>
+          </>
+        ) : (
+          <p role="status">
+            {signed && details.isPending
+              ? "正在验证授权请求…"
+              : "授权请求无效或已过期，请重新发起授权。"}
+          </p>
+        )}
         <ErrorText error={error} />
         <div className="actions">
-          <button type="button" disabled={busy} onClick={() => decide(false)}>
+          <button type="button" disabled={busy || !verified} onClick={() => decide(false)}>
             拒绝
           </button>
-          <button type="button" className="primary" disabled={busy} onClick={() => decide(true)}>
+          <button
+            type="button"
+            className="primary"
+            disabled={busy || !verified}
+            onClick={() => decide(true)}
+          >
             允许访问
           </button>
         </div>

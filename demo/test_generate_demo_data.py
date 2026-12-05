@@ -35,6 +35,7 @@ class DemoDataTest(unittest.TestCase):
             self.assertTrue((root / "current").is_symlink())
             self.assertEqual(first, second)
             self.assertEqual(len(list((root / "versions").iterdir())), 1)
+            self.assertEqual(first["schema_version"], 2)
             self.assertEqual(first["semantic_package"], "pa_demo")
             self.assertEqual(first["generator_version"], "demo_v2")
             self.assertRegex(first["version"], r"^demo_v2_2026_07_[0-9a-f]{12}$")

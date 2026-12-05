@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
+import { mkdir, link, writeFile, symlink, rename } from "node:fs/promises";
 import { test } from "node:test";
 import { z } from "zod";
 import type { SemanticQuery } from "@pa/semantic";
@@ -28,7 +30,7 @@ const query: SemanticQuery = {
 };
 const config = readConfig({ PA_ALLOW_OPEN: "1" });
 test("Report CAS, revision retention, board defaults, live projections and owner-bound runs", () =>
-  withSample(async (engine) => {
+  withSample(async (engine, dir) => {
     const db = await openSqlite(":memory:");
     try {
       await migrateDatabase(db);
@@ -164,9 +166,70 @@ test("Report CAS, revision retention, board defaults, live projections and owner
       );
       assert.equal(renamedWithArchivedTile.name, "Board renamed");
       s.reports.unarchive(analyst, report.id, archived.revision);
-      s.boards.archive(analyst, b.id);
+      assert.throws(
+        () => s.boards.archive(analyst, b.id, renamedWithArchivedTile.revision - 1),
+        ConflictError,
+      );
+      const archivedBoard = s.boards.archive(analyst, b.id, renamedWithArchivedTile.revision);
       assert.throws(() => s.boards.get(viewer, b.id), NotFoundError);
-      s.boards.restore(analyst, b.id);
+      s.boards.restore(analyst, b.id, archivedBoard.revision);
+      const recordInput = { run_id: run.run_id, column: "n", cell_coordinates: { org: "org" } };
+      await s.query.inspectRecords(viewer, recordInput);
+      await s.query.inspectRecords(viewer, {
+        query: { ...query, summary: "grand_total" },
+        column: "n",
+        summary: true,
+        cell_coordinates: {},
+        search: "audit-search",
+      });
+      const audit = db
+        .prepare(
+          "SELECT source_kind,source_id,period_label,is_summary,snapshot_fingerprint,coordinates_json FROM record_projection_audit WHERE outcome='ok' ORDER BY id",
+        )
+        .all() as Record<string, unknown>[];
+      assert.deepEqual(
+        audit.map((r) => [
+          r.source_kind,
+          r.source_kind === "query" ? "query" : r.source_id,
+          r.period_label,
+          r.is_summary,
+        ]),
+        [
+          ["board", b.id, "2025-01", 0],
+          ["report", report.id, "2025-02", 0],
+          ["query", "query", "2025-02", 0],
+          ["run", run.run_id, "2025-02", 0],
+          ["query", "query", "2025-02", 1],
+        ],
+      );
+      assert.ok(
+        audit.every(
+          (r) =>
+            r.snapshot_fingerprint === "first" &&
+            JSON.parse(String(r.coordinates_json)).bucket_idx === 0,
+        ),
+      );
+      assert.doesNotMatch(JSON.stringify(audit), /audit-search|record_id/);
+      const download = s.query.createExportTicket(viewer, { run_id: run.run_id });
+      const next = join(dir, "v2");
+      await mkdir(next);
+      await link(engine.snapshot.files.get("sample")!, join(next, "sample.parquet"));
+      await writeFile(
+        join(next, "manifest.json"),
+        JSON.stringify({
+          schema_version: 1,
+          build_id: "rotated",
+          artifacts: { sample: { file: "sample.parquet" } },
+        }),
+      );
+      await symlink("v2", join(dir, "next"));
+      await rename(join(dir, "next"), join(dir, "current"));
+      await engine.refreshIfChanged();
+      await assert.rejects(s.query.inspectRecords(viewer, recordInput), ConflictError);
+      await assert.rejects(
+        s.query.downloadExport(viewer, download.download_url.split("/").at(-1)!),
+        ConflictError,
+      );
       const stored = JSON.stringify(db.prepare("SELECT * FROM query_run").all());
       assert.doesNotMatch(stored, /"rows"|record_id/);
       db.exec("UPDATE query_run SET expires_at='2000'");

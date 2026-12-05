@@ -139,6 +139,7 @@ export function StylePanel({
             const style = prefs.series?.[key] ?? {},
               edit = (s: typeof style) =>
                 change({ series: { ...prefs.series, [key]: { ...style, ...s } } });
+            const lastPrimary = channels?.y.length === 1 && channels.y[0] === key;
             return (
               <fieldset key={key}>
                 <legend>{name(key)}</legend>
@@ -159,13 +160,17 @@ export function StylePanel({
                       }
                       if (side === "y") y.push(key);
                       if (side === "y2") y2.push(key);
-                      setView({ ...view, y, y2 });
+                      if (y.length) setView({ ...view, y, y2 });
                     }}
                   >
-                    <option value="">不显示</option>
+                    <option value="" disabled={lastPrimary}>
+                      不显示
+                    </option>
                     <option value="y">主轴 Y</option>
                     {(view.type === "line" || view.type === "bar") && (
-                      <option value="y2">次轴 Y2</option>
+                      <option value="y2" disabled={lastPrimary}>
+                        次轴 Y2
+                      </option>
                     )}
                   </select>
                 </label>

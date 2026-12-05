@@ -116,17 +116,20 @@ const where: z.ZodType<WhereClause> = z.lazy(() =>
   ]),
 );
 const conditions = z.union([where, z.array(where).min(1)]).optional();
-const basicAgg = z.discriminatedUnion("op", [
-  z.strictObject({ op: z.literal("count"), where: conditions }),
-  z.strictObject({
-    op: z.enum(["count_distinct", "sum", "avg", "min", "max"]),
-    column: id,
-    where: conditions,
-  }),
+const countAgg = z.strictObject({ op: z.literal("count"), where: conditions });
+const columnAgg = z.strictObject({
+  op: z.enum(["count_distinct", "sum", "avg", "min", "max"]),
+  column: id,
+  where: conditions,
+});
+const additiveAgg = z.discriminatedUnion("op", [
+  countAgg,
+  columnAgg.extend({ op: z.literal("sum") }),
 ]);
 const aggregation = z.union([
-  basicAgg,
-  z.strictObject({ op: z.literal("period_average"), value: basicAgg, where: conditions }),
+  countAgg,
+  columnAgg,
+  z.strictObject({ op: z.literal("period_average"), value: additiveAgg, where: conditions }),
 ]);
 export type Formula =
   | { metric: string; missing?: "null" | "zero" }
@@ -352,6 +355,15 @@ export function assembleSemanticPackage(files: PackageFiles) {
         throw new Error(`Record identity must be internal: ${r.id}`);
       if (recordSets.has(r.id)) throw new Error(`Duplicate record set: ${r.id}`);
       recordSets.add(r.id);
+      const protectedColumns = new Set(
+        [r.record_key, r.entity_key, ...r.fields.map((f) => f.member)]
+          .map((id) => need(local, id, r.id))
+          .filter((dim) => dim.internal)
+          .map((dim) => dim.column),
+      );
+      for (const dim of d.dimensions)
+        if (!dim.internal && protectedColumns.has(dim.column))
+          throw new Error(`Public dimension references record column: ${d.id}.${dim.id}`);
       for (const k of [
         r.record_key,
         r.entity_key,
@@ -404,6 +416,24 @@ export function assembleSemanticPackage(files: PackageFiles) {
         if (typeof c.window === "object") resolved = "rolling";
         else if (c.window === "ytd") resolved = "ytd";
         else resolved = bases.size === 1 ? valueBases.get(values[0])! : "whole_bucket";
+      }
+      for (const guard of m.guards ?? []) {
+        const seen = new Set<string>();
+        const checkValue = (key: string) => {
+          if (seen.has(key) || key === guard.support_metric) return;
+          seen.add(key);
+          const dep = metrics.get(key)!;
+          if (dep.internal) {
+            if ("formula" in dep) formulaValueReferences(dep.formula).forEach(checkValue);
+          } else if (
+            !dep.guards?.some(
+              (g) => g.support_metric === guard.support_metric && g.threshold >= guard.threshold,
+            )
+          ) {
+            throw new Error(`Missing minimum_support guard: ${m.id} / ${key}`);
+          }
+        };
+        values.forEach(checkValue);
       }
       for (const key of values) {
         const dep = need(metrics, key, m.id);

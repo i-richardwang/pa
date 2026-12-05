@@ -69,15 +69,14 @@ export function createBoardService(db: SqliteDatabase, reports: Reports, runs: R
     p: Principal,
     id: string,
     input: z.input<typeof boardPatch>,
-    ifRevision?: number,
+    ifRevision: number,
     archived?: boolean,
   ) {
     const patch = boardPatch.parse(input);
     return transaction(db, () => {
       const row = read(p, id);
       editable(p, row);
-      if (ifRevision !== undefined && revision.parse(ifRevision) !== row.revision)
-        throw new ConflictError();
+      if (revision.parse(ifRevision) !== row.revision) throw new ConflictError();
       if (patch.is_official !== undefined) adminOnly(p);
       if (patch.tiles && archived === undefined) {
         const existing = new Set(
@@ -157,8 +156,8 @@ export function createBoardService(db: SqliteDatabase, reports: Reports, runs: R
         revision.parse(ifRevision),
       );
     },
-    archive: (p: Principal, id: string) => change(p, id, {}, undefined, true),
-    restore: (p: Principal, id: string) => change(p, id, {}, undefined, false),
+    archive: (p: Principal, id: string, ifRevision: number) => change(p, id, {}, ifRevision, true),
+    restore: (p: Principal, id: string, ifRevision: number) => change(p, id, {}, ifRevision, false),
     async runTile(
       p: Principal,
       id: string,

@@ -5,11 +5,7 @@ import {
   scopeIncludes,
   type Principal,
 } from "../engine/access_control.ts";
-import {
-  visibleTimeContext,
-  scopedTimeContext,
-  type DuckDbEngine,
-} from "../engine/snapshot_manager.ts";
+import { authorizedTimeContext, type DuckDbEngine } from "../engine/snapshot_manager.ts";
 import { adminOnly } from "./contracts.ts";
 import { normalize, type Governance } from "./governance_service.ts";
 export function createCatalogService(engine: DuckDbEngine, terms: Governance["businessTerms"]) {
@@ -73,7 +69,7 @@ export function createCatalogService(engine: DuckDbEngine, terms: Governance["bu
       org_directory,
       org_scope: c.manifest.org_scope,
       as_of_month: snapshot.asOfMonth,
-      time_context: visibleTimeContext(c, scopedTimeContext(snapshot, p)),
+      time_context: authorizedTimeContext(c, snapshot, p),
     };
   }
   function searchCatalog(p: Principal, input: string[] = []) {

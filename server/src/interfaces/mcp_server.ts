@@ -21,14 +21,26 @@ export function serveMcp(
     const securitySchemes = authenticated
       ? [{ type: "oauth2", scopes: ["mcp"] }]
       : [{ type: "noauth" }];
+    const summary = caps.inspect_records.outputSchema.pick({
+      record_set_id: true,
+      title: true,
+      total_matched: true,
+      data_as_of: true,
+    });
+    const pageSummary = summary.extend(
+      caps.inspect_records.outputSchema.pick({ offset: true, limit: true, has_more: true }).shape,
+    );
     for (const [id, cap] of Object.entries(caps)) {
       server.registerTool(
         id,
         {
           description: cap.description,
           inputSchema: cap.inputSchema,
-          outputSchema: cap.outputSchema,
-          _meta: { securitySchemes },
+          outputSchema: id === "inspect_records" ? pageSummary : cap.outputSchema,
+          _meta: {
+            securitySchemes,
+            ...(id === "inspect_records" && { ui: { visibility: ["app"] } }),
+          },
         },
         async (input: unknown) => {
           const result = await cap.invoke(p, input);
@@ -37,17 +49,15 @@ export function serveMcp(
               isError: true,
               content: [{ type: "text" as const, text: JSON.stringify(result.error) }],
             };
+          if (id === "inspect_records")
+            return {
+              structuredContent: pageSummary.parse(result.value),
+              content: [{ type: "text" as const, text: "已读取授权单元格记录。" }],
+              _meta: { payload: result.value },
+            };
           return {
             structuredContent: result.value,
-            content: [
-              {
-                type: "text" as const,
-                text:
-                  id === "inspect_records"
-                    ? "已读取授权单元格记录。"
-                    : JSON.stringify(result.value),
-              },
-            ],
+            content: [{ type: "text" as const, text: JSON.stringify(result.value) }],
           };
         },
       );
@@ -109,7 +119,7 @@ send({id:1,method:"ui/initialize",params:{protocolVersion:"2026-01-26",appInfo:{
               _meta: { payload: result },
               ...("explore_url" in result
                 ? { structuredContent: { explore_url: result.explore_url } }
-                : {}),
+                : { structuredContent: summary.parse(result) }),
             };
           } catch (e) {
             return {

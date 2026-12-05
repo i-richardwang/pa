@@ -1,3 +1,4 @@
+import { useLayoutEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { Presentation } from "@pa/result-view";
 import type { QueryResult, SemanticQuery } from "@pa/semantic";
@@ -83,7 +84,25 @@ export async function downloadCsv(run_id: string) {
   a.download = "pa_export.csv";
   a.click();
 }
+const dirtyEditors = new Set<symbol>();
+export function useUnsavedGuard(dirty: boolean) {
+  useLayoutEffect(() => {
+    if (!dirty) return;
+    const editor = Symbol();
+    dirtyEditors.add(editor);
+    function beforeUnload(e: BeforeUnloadEvent) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+    addEventListener("beforeunload", beforeUnload);
+    return () => {
+      dirtyEditors.delete(editor);
+      removeEventListener("beforeunload", beforeUnload);
+    };
+  }, [dirty]);
+}
 export function navigate(path: string, replace = false) {
+  if (dirtyEditors.size && !window.confirm("有未保存的更改，确定离开吗？")) return;
   if (replace) history.replaceState(null, "", path);
   else history.pushState(null, "", path);
   dispatchEvent(new PopStateEvent("popstate"));

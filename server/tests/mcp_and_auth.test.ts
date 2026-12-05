@@ -152,6 +152,16 @@ async function oauthToken(base: string, cookie: string) {
     z.object({ redirect: z.literal(true), url: z.string() }).parse(await json(redirect)).url;
   const consent = new URL(location, base);
   assert.equal(consent.pathname, "/consent");
+  const details = await json(
+    await post(
+      base,
+      "/api/auth/oauth2/public-client",
+      { client_id: reg.client_id, oauth_query: consent.searchParams.toString() },
+      { cookie },
+    ),
+  );
+  assert.equal(details.client_name, "PA test");
+  assert.equal(details.client_id, reg.client_id);
   const decision = await json(
     await post(
       base,
@@ -199,12 +209,31 @@ test("Open mode serves SPA, REST and all seven capabilities over Streamable HTTP
     assert.equal((await call("list_dimension_values", { dimension: "org" })).values.length, 2);
     const run = await call("run_query", { query });
     assert.equal(run.explore_url, `${base}/explore?from_run=${run.run_id}`);
-    const records = await call("inspect_records", {
+    assert.deepEqual(
+      list.tools.find((t: { name: string }) => t.name === "inspect_records")._meta.ui.visibility,
+      ["app"],
+    );
+    const args = {
       run_id: run.run_id,
       metric: "n",
       cell_coordinates: { org: "org" },
-    });
-    assert.equal(records.total_matched, 3);
+    };
+    for (const name of ["inspect_records", "show_record_card"]) {
+      const result = await rpcResult(await rpc(base, "tools/call", { name, arguments: args }));
+      assert.equal(result.structuredContent.total_matched, 3);
+      assert.equal(result._meta.payload.rows.length, 3);
+      assert.deepEqual(
+        Object.keys(result.structuredContent).sort(),
+        (name === "inspect_records"
+          ? ["record_set_id", "title", "total_matched", "offset", "limit", "has_more", "data_as_of"]
+          : ["record_set_id", "title", "total_matched", "data_as_of"]
+        ).sort(),
+      );
+      assert.doesNotMatch(
+        JSON.stringify([result.content, result.structuredContent]),
+        /rows|record_id|employee_name|employee_id/,
+      );
+    }
     const exported = await call("export_csv", { run_id: run.run_id });
     const csv = await fetch(exported.download_url);
     assert.equal(csv.headers.get("cache-control"), "no-store");

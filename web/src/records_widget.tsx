@@ -2,11 +2,11 @@ import { createRoot } from "react-dom/client";
 import { useCallback } from "react";
 import { inspect, useWidgetHost } from "./widget_host.ts";
 import { Records, type RecordOptions } from "./records.tsx";
-import type { RecordsPage } from "./api.ts";
+import { recordsPage } from "@pa/semantic";
 import { ErrorText } from "./ui.tsx";
 import "./styles.css";
 function Widget() {
-  const { app, payload, args, error } = useWidgetHost<RecordsPage>("PA 构成记录");
+  const { app, payload, args, error } = useWidgetHost("PA 构成记录", recordsPage.parse);
   const load = useCallback(
     (options: RecordOptions, signal: AbortSignal) => inspect(app, { ...args, ...options }, signal),
     [app, args],

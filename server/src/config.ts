@@ -1,3 +1,4 @@
+import { parseTrustedProxies } from "./trusted_proxies.ts";
 import { z } from "zod";
 
 const positive = z.coerce.number().int().positive();
@@ -15,6 +16,7 @@ export function readConfig(env: Record<string, string | undefined> = process.env
     port,
     bindHost: env.PA_BIND_HOST || "127.0.0.1",
     baseUrl,
+    trustedProxies: parseTrustedProxies(env.PA_TRUSTED_PROXIES),
     allowedOrigins: [
       ...new Set([
         baseUrl,
@@ -32,13 +34,13 @@ export function readConfig(env: Record<string, string | undefined> = process.env
     serverDataDir: env.PA_SERVER_DATA_DIR || "data/v2_app",
     webDir: env.PA_WEB_DIR || "web/dist",
     memoryLimit: env.PA_DUCKDB_MEMORY_LIMIT || "1GB",
-    threads: positive.optional().parse(env.PA_DUCKDB_THREADS),
-    queryTimeoutMs: positive.parse(env.PA_QUERY_TIMEOUT_MS ?? 30000),
+    threads: positive.optional().parse(env.PA_DUCKDB_THREADS || undefined),
+    queryTimeoutMs: positive.parse(env.PA_QUERY_TIMEOUT_MS || 30000),
     pollIntervalMs: z.coerce
       .number()
       .int()
       .nonnegative()
-      .parse(env.PA_POLL_INTERVAL_MS ?? 10000),
+      .parse(env.PA_POLL_INTERVAL_MS || 10000),
   };
 }
 export type Config = ReturnType<typeof readConfig>;

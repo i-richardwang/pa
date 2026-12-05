@@ -4,7 +4,7 @@
 
 ## 构成记录
 
-选择可下钻指标的具体单元格。用 `show_record_card` 在卡片中展示，或通过 `inspect_records` 按权限读取。对于已有查询，传入 `run_id`、指标列键 `column`、结果维度坐标 `cell_coordinates`，必要时指定 `bucket_idx`。可用 `search`、`sort: {member, direction}`、`offset` 和 `limit` 翻阅。逐人字段只在受控投影中使用。不要在正文复制人员名单。
+选择可下钻指标的具体单元格。用 `show_record_card` 在卡片中展示，或分享运行结果的 `explore_url` 供用户在控制台查看。对于已有查询，传入 `run_id`、指标列键 `column`、结果维度坐标 `cell_coordinates`，必要时指定 `bucket_idx`。用户可在卡片内搜索、排序和翻页。逐人字段仅供界面渲染，模型收到的摘要只包含记录集和匹配数量等元数据。
 
 ## 报告与导出
 

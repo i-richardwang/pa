@@ -2,10 +2,10 @@ import {
   resolveTimeSpec,
   type Period,
   type Metric,
-  type SemanticCatalog,
   type SemanticQuery,
   type TimeSpec,
 } from "@pa/semantic";
+import type { AuthorizedCatalog } from "./access_control.ts";
 import { ValidationError } from "./errors.ts";
 import type { SourceContext, TimeContext, Wave } from "./snapshot_manager.ts";
 
@@ -62,8 +62,16 @@ function buckets(time: TimeSpec, context: SourceContext, anchor: string): Bucket
   }
   return result;
 }
-export function planTime(c: SemanticCatalog, q: SemanticQuery, context: TimeContext, asOf: string) {
-  const primary = c.manifest.time_sources.find((s) => s.primary) ?? c.manifest.time_sources[0];
+export function planTime(
+  c: AuthorizedCatalog,
+  q: SemanticQuery,
+  context: TimeContext,
+  asOf: string,
+) {
+  const visible = c.manifest.time_sources.filter((s) => c.visibleTimeSources.has(s.id));
+  const primary =
+    visible.find((s) => s.primary) ?? visible.find((s) => s.kind === "calendar") ?? visible[0];
+  if (!primary) throw new ValidationError("Time source unavailable");
   function source(m: Metric) {
     return m.domain
       ? c.manifest.domains.find((d) => d.id === m.domain)!.time_source
@@ -79,7 +87,7 @@ export function planTime(c: SemanticCatalog, q: SemanticQuery, context: TimeCont
     ),
   );
   if (q.time.kind === "observation" && !sources.size) {
-    const candidates = c.manifest.time_sources.filter((s) => s.kind === "observation");
+    const candidates = visible.filter((s) => s.kind === "observation");
     for (const col of q.columns)
       if (col.kind !== "calc") {
         const id = source(c.metrics.get(col.metric)!);

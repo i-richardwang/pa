@@ -1,5 +1,9 @@
 import { z } from "zod";
 
+const maxBuckets = 120;
+function checkBucketCount(n: number) {
+  if (n > maxBuckets) throw new RangeError(`Time axis exceeds ${maxBuckets} buckets`);
+}
 const yearMonth = z.string().regex(/^[1-9]\d{3}-(0[1-9]|1[0-2])$/);
 const year = z.int().min(1000).max(9999);
 export const calendarGrain = z.enum(["month", "quarter", "year", "total"]);
@@ -21,6 +25,7 @@ export const observationSelection = z.discriminatedUnion("kind", [
     ids: z
       .array(z.string().min(1))
       .min(1)
+      .max(maxBuckets)
       .refine((ids) => new Set(ids).size === ids.length, "Repeated occurrence"),
   }),
   z.strictObject({
@@ -100,6 +105,7 @@ export function expandTimeBuckets(range: Period, grain: CalendarGrain): Period[]
   const width = { month: 1, quarter: 3, year: 12 }[grain];
   const result: Period[] = [];
   const end = ordinal(range.to);
+  checkBucketCount(Math.floor(end / width) - Math.floor(ordinal(range.from) / width) + 1);
   for (let start = ordinal(range.from); start <= end; ) {
     const stop = Math.min(end, start - (start % width) + width - 1);
     result.push({ from: atMonth(start), to: atMonth(stop) });
@@ -171,6 +177,7 @@ export function resolveTimeSpec(
                   ? occurrences.filter((v) => v.date <= selection.date)
                   : occurrences
                 ).slice(-1);
+    checkBucketCount(selected.length);
     return {
       kind: "observation" as const,
       occurrences: selected,

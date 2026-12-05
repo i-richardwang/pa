@@ -10,7 +10,7 @@ import {
 } from "@pa/semantic";
 import { buildDatasetRlsSql, type AuthorizedCatalog, type Principal } from "./access_control.ts";
 import { ValidationError } from "./errors.ts";
-import { visibleTimeContext, scopedTimeContext, type DataSnapshot } from "./snapshot_manager.ts";
+import { authorizedTimeContext, type DataSnapshot } from "./snapshot_manager.ts";
 import {
   aggregateSql,
   bind,
@@ -286,7 +286,7 @@ export function compileQuery(
   const q = semanticQuery.parse(input),
     params: Params = [],
     ctes: string[] = [];
-  const timeContext = scopedTimeContext(snap, principal);
+  const timeContext = authorizedTimeContext(c, snap, principal);
   const time = planTime(c, q, timeContext, snap.asOfMonth);
   const { legs, aliases, measures } = planLegs(c, q, time.byColumn);
   const datasets = [...new Set(legs.map((l) => l.dataset))];
@@ -446,7 +446,7 @@ export function compileQuery(
     dimensions,
     labels,
     time,
-    timeContext: visibleTimeContext(c, timeContext),
+    timeContext,
     datasets,
   };
 }

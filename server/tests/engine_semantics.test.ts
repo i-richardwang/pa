@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { link, mkdir, readFile, rename, unlink, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { mkdtempSync, rmSync } from "node:fs";
+import {
+  link,
+  mkdir,
+  realpath,
+  readFile,
+  rename,
+  unlink,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import type { SemanticQuery } from "@pa/semantic";
@@ -24,7 +34,10 @@ import { createDuckDbEngine, type DuckDbEngine } from "../src/engine/snapshot_ma
 
 import { withSample } from "./engine_fixture.ts";
 
-const root = resolve("data/demo_semantic_data");
+const disposable = process.env.PA_DEMO_DATA_DIR
+  ? undefined
+  : mkdtempSync(join(tmpdir(), "pa-engine-"));
+const root = resolve(disposable ?? process.env.PA_DEMO_DATA_DIR!);
 const admin: Principal = {
   userId: "test",
   email: "test@example.com",
@@ -38,7 +51,7 @@ const metric = (metric: string, key = metric) => ({ kind: "metric" as const, key
 const latest = { kind: "latest_month" as const };
 let engine: DuckDbEngine;
 before(async () => {
-  if (!existsSync(join(root, "current", "manifest.json")))
+  if (disposable)
     execFileSync("uv", ["run", "demo/generate_demo_data.py"], {
       env: { ...process.env, PA_SEMANTIC_DATA_DIR: root, PA_DEMO_AS_OF_MONTH: "2026-11" },
     });
@@ -46,6 +59,7 @@ before(async () => {
 });
 after(async () => {
   await engine?.close();
+  if (disposable) rmSync(disposable, { recursive: true, force: true });
 });
 const run = (query: SemanticQuery, p = admin) => executeQuery(engine, p, query);
 const truth = (sql: string, params: (string | number)[]) =>
@@ -204,11 +218,16 @@ test("wave privacy masks small groups and recomputes the total over all response
   const small = result.rows.filter((r) => Number(r.n) < 5);
   assert.ok(small.length);
   assert.ok(small.every((r) => r.rate === null));
-  assert.equal(result.metadata.suppressed_count, small.length);
+  assert.equal(
+    result.metadata.suppressed_count,
+    small.length + small.filter((r) => r.n === null).length,
+  );
   assert.deepEqual(
     result.metadata.suppressed_cells,
     result.rows.flatMap((row, index) =>
-      Number(row.n) < 5 ? [{ column: "rate", row: index, summary: false }] : [],
+      ["rate", "n"]
+        .filter((column) => row[column] === null)
+        .map((column) => ({ column, row: index, summary: false })),
     ),
   );
   const wave = engine.snapshot.timeContext.survey.occurrences!.at(-1)!;
@@ -650,7 +669,7 @@ test("atomic refresh retains an in-flight snapshot, clears cached results, and r
       await symlink("broken", join(dir, "next"));
       await rename(join(dir, "next"), join(dir, "current"));
       await assert.rejects(e.refreshIfChanged());
-      assert.equal(e.snapshot.versionDir, v2);
+      assert.equal(e.snapshot.versionDir, await realpath(v2));
       await unlink(join(dir, "current"));
       await symlink("v2", join(dir, "current"));
     } finally {
@@ -683,12 +702,123 @@ test("interrupts timed-out work and releases the only connection slot", async ()
   });
   try {
     const heavy = e.run((conn) => conn.run("SELECT sum(sqrt(i)) FROM range(10000000000) t(i)"));
-    const quick = e.run(async (conn) =>
-      (await conn.runAndReadAll("SELECT 1 AS v")).getRowObjectsJson(),
-    );
-    await assert.rejects(heavy, QueryTimeoutError);
-    assert.deepEqual(await quick, [{ v: 1 }]);
+    const quick = () =>
+      e.run(async (conn) => (await conn.runAndReadAll("SELECT 1 AS v")).getRowObjectsJson());
+    const waiting = e.acquire(25);
+    await Promise.all([
+      assert.rejects(heavy, QueryTimeoutError),
+      assert.rejects(waiting, QueryTimeoutError),
+    ]);
+    assert.deepEqual(await quick(), [{ v: 1 }]);
   } finally {
     await e.close();
   }
 });
+
+test("public engagement outputs and derived columns mask below-threshold responses", async () => {
+  const publicMetrics = [...engine.catalog.metrics.values()].filter(
+    (m) => m.domain === "employee_engagement" && !m.internal,
+  );
+  const { rows } = await run({
+    time: { kind: "observation", selection: { kind: "latest" } },
+    dimensions: ["department_id", "age_band", "gender"],
+    columns: [
+      ...publicMetrics.map((m) => metric(m.id)),
+      {
+        kind: "calc",
+        key: "unanswered",
+        title: "Unanswered",
+        expr: { op: "-", left: "q12_invited_count", right: "q12_responded_count" },
+      },
+    ],
+  });
+  const small = rows.filter((row) => Number(row.q12_invited_count) < 5);
+  assert.ok(small.length);
+  for (const row of small) {
+    for (const m of publicMetrics)
+      if (m.id !== "q12_invited_count") assert.equal(row[m.id], null, m.id);
+    assert.equal(row.unanswered, null);
+  }
+});
+test("only authorized sources supply a shared observation axis and dimension values skip unsupported branches", async () => {
+  const catalog = {
+    ...engine.catalog,
+    policies: {
+      ...engine.catalog.policies,
+      sensitive_domains: [
+        ...engine.catalog.policies.sensitive_domains,
+        { id: "survey_only", title: "Survey", domains: ["employee_engagement"] },
+      ],
+      row_level: {
+        ...engine.catalog.policies.row_level,
+        datasets: {
+          ...engine.catalog.policies.row_level.datasets,
+          employee_snapshot: { org_scope: "organization_name", department_path_column: null },
+        },
+      },
+    },
+  };
+  const e = await createDuckDbEngine({ catalog, dataDir: root });
+  try {
+    const q: SemanticQuery = {
+      time: { kind: "observation", selection: { kind: "latest" } },
+      columns: [{ ...metric("active_headcount"), time: latest }],
+    };
+    await assert.rejects(executeQuery(e, viewer, q), /requires an observation source/);
+    assert.ok(!authorizeCatalog(catalog, viewer).visibleTimeSources.has("survey"));
+    const department = String(e.snapshot.orgDirectory.departments[0].department_id);
+    const scoped: Principal = {
+      ...viewer,
+      orgScope: { kind: "scoped", department_ids: [department] },
+    };
+    assert.deepEqual((await e.listDimensionValues(scoped, "department_id")).values, [department]);
+    await assert.rejects(
+      executeQuery(e, scoped, { time: latest, columns: [metric("active_headcount")] }),
+      ForbiddenError,
+    );
+  } finally {
+    await e.close();
+  }
+});
+test("full admission queues reject work while readiness stays available and stalled exports release slots", () =>
+  withSample(async (base, dir) => {
+    const e = await createDuckDbEngine({
+      catalog: base.catalog,
+      dataDir: dir,
+      maxConcurrency: 2,
+      maxQueue: 1,
+      exportConcurrency: 1,
+      queryTimeoutMs: 300,
+      cacheMaxBytes: 1,
+    });
+    try {
+      const held = await e.acquire(2000),
+        second = await e.acquire(2000),
+        controller = new AbortController();
+      try {
+        const waiting = e.acquire(2000, controller.signal);
+        await assert.rejects(e.acquire(), /engine busy/);
+        assert.equal((await e.health()).ok, true);
+        controller.abort();
+        await assert.rejects(waiting, QueryTimeoutError);
+      } finally {
+        held.close();
+        second.close();
+      }
+      const q: SemanticQuery = { time: latest, columns: [metric("n")] };
+      const stream = streamExportCsv(e, admin, q);
+      await stream.next();
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const another = streamExportCsv(e, admin, q);
+      const started = another.next();
+      const result = await executeQuery(e, admin, q);
+      assert.equal(result.rows.length, 1);
+      e.cacheAggregate(e.snapshot, "oversized", result);
+      assert.equal(e.cached("oversized"), undefined);
+      await started;
+      await another.return(undefined);
+      await assert.rejects(stream.next(), QueryTimeoutError);
+    } finally {
+      await e.close();
+    }
+  }));

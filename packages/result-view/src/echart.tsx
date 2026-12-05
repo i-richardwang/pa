@@ -4,7 +4,13 @@ import { LineChart, BarChart, PieChart } from "echarts/charts";
 import { GridComponent, TooltipComponent, LegendComponent } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
 import { CHART_SERIES, CHART_CHROME, FONT_FAMILY } from "./design_tokens.ts";
-import { drillCell, formatValue, type ViewModel, type DrillAction } from "./compiler.ts";
+import {
+  chartTitles,
+  drillCell,
+  formatValue,
+  type ViewModel,
+  type DrillAction,
+} from "./compiler.ts";
 echarts.use([
   LineChart,
   BarChart,
@@ -132,7 +138,7 @@ export function EChart({ model, onDrilldown }: { model: ChartModel; onDrilldown?
       ref={host}
       className="rv-chart"
       role="img"
-      aria-label={model.series.map((s) => s.name).join("、")}
+      aria-label={`${chartTitles[model.type]}，${model.labels.length} 个类别，${model.series.length} 个系列：${model.series.map((s) => s.name).join("、")}`}
     />
   );
 }

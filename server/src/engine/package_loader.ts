@@ -1,21 +1,13 @@
-import { readdir, readFile, realpath } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
-import { assembleSemanticPackage, referencedColumns, type SemanticCatalog } from "@pa/semantic";
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { DuckDBInstance } from "@duckdb/node-api";
+import { assembleSemanticPackage, type SemanticCatalog } from "@pa/semantic";
+import { verifyPublication } from "./publication.ts";
+import { resolveInside } from "./resolve_inside.ts";
+export { resolveInside } from "./resolve_inside.ts";
 import { parseDocument } from "yaml";
 import { z } from "zod";
 
-export async function resolveInside(root: string, path: string) {
-  const base = await realpath(root);
-  if (isAbsolute(path)) throw new Error(`Expected relative path: ${path}`);
-  const inside = (target: string) => {
-    const offset = relative(base, target);
-    if (offset === ".." || offset.startsWith(`..${sep}`) || isAbsolute(offset))
-      throw new Error(`Path outside root: ${path}`);
-    return target;
-  };
-  return inside(await realpath(inside(resolve(base, path))));
-}
 export async function readYaml(root: string, path: string): Promise<unknown> {
   const document = parseDocument(await readFile(await resolveInside(root, path), "utf8"));
   if (document.errors.length || document.warnings.length)
@@ -25,30 +17,13 @@ export async function readYaml(root: string, path: string): Promise<unknown> {
 export async function yamlNames(root: string, dir: string) {
   return (await readdir(await resolveInside(root, dir))).filter((n) => /\.ya?ml$/.test(n)).sort();
 }
-export async function verifySnapshotFiles(
-  catalog: SemanticCatalog,
-  snapshot: string,
-  connection: DuckDBConnection,
-) {
-  const paths = new Map<string, string>();
-  for (const dataset of catalog.datasets.values()) {
-    const file = await resolveInside(snapshot, dataset.parquet);
-    paths.set(dataset.id, file);
-    const data = await connection.runAndReadAll("DESCRIBE SELECT * FROM read_parquet(?)", [file]);
-    const columns = new Set(data.getRowObjectsJson().map((row) => row.column_name));
-    const missing = [...referencedColumns(catalog, dataset)].filter((c) => !columns.has(c));
-    if (missing.length)
-      throw new Error(`${dataset.parquet}: missing columns ${missing.join(", ")}`);
-  }
-  return paths;
-}
 export async function verifyParquet(catalog: SemanticCatalog, dataDir: string) {
   const snapshot = await resolveInside(dataDir, "current");
   const instance = await DuckDBInstance.create(":memory:");
   try {
     const connection = await instance.connect();
     try {
-      await verifySnapshotFiles(catalog, snapshot, connection);
+      await verifyPublication(catalog, snapshot, connection);
     } finally {
       connection.closeSync();
     }

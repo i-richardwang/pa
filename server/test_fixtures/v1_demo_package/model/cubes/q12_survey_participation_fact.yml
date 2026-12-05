@@ -52,5 +52,7 @@ cubes:
         filters:
           - sql: "{CUBE}.responded_flag = 1"
         meta:
+          result_guards:
+            - { kind: minimum_support, support_measure: q12_invited_count, threshold: 5 }
           metric_domain_id: metric_domain:employee_engagement
           time_contract: { aggregation: last, window: selected }

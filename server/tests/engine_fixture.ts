@@ -1,5 +1,6 @@
 import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { assembleSemanticPackage, type WhereClause } from "@pa/semantic";
 import { createDuckDbEngine } from "../src/engine/snapshot_manager.ts";
@@ -88,7 +89,7 @@ export function sampleCatalog() {
           dimension("band", "string", { value_order: ["z", "a"] }),
           dimension("weight", "number", { numeric_filterable: true }),
           dimension("segment", "number"),
-          { id: "record_id", column: "segment", type: "number", internal: true },
+          { id: "record_id", column: "record_id", type: "number", internal: true },
         ],
         record_set: {
           id: "samples",
@@ -164,8 +165,7 @@ export async function withSample<T>(
   fn: (e: Awaited<ReturnType<typeof createDuckDbEngine>>, dir: string) => Promise<T>,
   large = false,
 ) {
-  await mkdir(resolve("data"), { recursive: true });
-  const dir = await mkdtemp(join(resolve("data"), "m1-query-"));
+  const dir = await mkdtemp(join(tmpdir(), "m1-query-"));
   try {
     const version = join(dir, "v1");
     await mkdir(version);
@@ -193,7 +193,7 @@ export async function withSample<T>(
           ? "SELECT 'org','u','label','z',1,'/p/u/',DATE '2025-02-01',i FROM range(50001) r(i)"
           : small;
         await conn.run(
-          `COPY (SELECT *,0 AS low,4 AS high,month_date+10 AS stamp FROM (${rows}) t(org,unit,label,band,weight,path,month_date,segment)) TO $1 (FORMAT PARQUET)`,
+          `COPY (SELECT *,segment AS record_id,0 AS low,4 AS high,month_date+10 AS stamp FROM (${rows}) t(org,unit,label,band,weight,path,month_date,segment)) TO $1 (FORMAT PARQUET)`,
           [join(version, "sample.parquet")],
         );
       } finally {

@@ -11,6 +11,10 @@ metrics:
     agg:
       op: count
   - id: q12_responded_count
+    guards:
+      - kind: minimum_support
+        support_metric: q12_invited_count
+        threshold: 5
     title: Q12答卷人数
     description: 所选期次的Q12调研中完成答卷的员工人数。
     domain: employee_engagement
@@ -27,6 +31,10 @@ metrics:
           value:
             - 1
   - id: q12_respondent_count
+    guards:
+      - kind: minimum_support
+        support_metric: q12_invited_count
+        threshold: 5
     title: Q12有效答卷人数
     description: 所选期次的Q12调研中具有完整十二项评分的员工人数。
     domain: employee_engagement
@@ -38,6 +46,7 @@ metrics:
     agg:
       op: count
   - id: q12_answered_item_count
+    internal: true
     title: Q12有效作答项数
     description: 所选期次的Q12调研中十二项有效评分的合计项数。
     domain: employee_engagement
@@ -50,6 +59,7 @@ metrics:
       op: sum
       column: q12_answered_item_count
   - id: q12_favorable_item_count
+    internal: true
     title: Q12正向作答项数
     description: 所选期次的Q12调研中评分为四分或五分的作答项数。
     domain: employee_engagement
@@ -62,6 +72,7 @@ metrics:
       op: sum
       column: q12_favorable_item_count
   - id: q12_strongly_agree_item_count
+    internal: true
     title: Q12强烈认同项数
     description: 所选期次的Q12调研中评分为五分的作答项数。
     domain: employee_engagement

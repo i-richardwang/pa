@@ -110,7 +110,9 @@ async function convert(root: string) {
     const cubeMeasures = new Map(c.measures.map((measure) => [measure.name, measure]));
     for (const m of c.measures) {
       try {
-        metrics.push(convertMeasure(m, c.name, visibleMember(source, m.name), cubeMeasures));
+        metrics.push(
+          convertMeasure(m, c.name, visibleMember(source, m.name), cubeMeasures, c.dimensions),
+        );
       } catch (e) {
         withheld.set(m.name, `${c.name}.${m.name}: ${e instanceof Error ? e.message : e}`);
       }

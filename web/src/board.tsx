@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { GridLayout, useContainerWidth, type Layout } from "react-grid-layout";
 import Markdown from "react-markdown";
@@ -9,6 +9,7 @@ import {
   api,
   ApiError,
   canEdit,
+  useUnsavedGuard,
   useResource,
   downloadCsv,
   type Board,
@@ -136,6 +137,27 @@ function BoardEditor({
     cache = useQueryClient(),
     reports = useResource<Report[]>("/api/reports", edit),
     url = `/api/boards/${saved.id}`;
+  const changes = (b: Board, f: Filters) => ({
+    name: b.name,
+    visibility: b.visibility,
+    ...(principal.role === "admin" && { is_official: b.is_official }),
+    default_filters: f,
+    tiles: b.tiles.map((t) => ({
+      id: t.id,
+      x: t.x,
+      y: t.y,
+      w: t.w,
+      h: t.h,
+      ...(t.type === "text"
+        ? { type: t.type, text: t.text }
+        : { type: t.type, report_id: t.report_id }),
+    })),
+  });
+  const patch = changes(draft, filters);
+  const draftKey = JSON.stringify(patch);
+  const latest = useRef(draftKey);
+  latest.current = draftKey;
+  useUnsavedGuard(edit && draftKey !== JSON.stringify(changes(saved, saved.default_filters)));
   const layout = useMemo(
     () => draft.tiles.map((t) => ({ i: t.id!, x: t.x, y: t.y, w: t.w, h: t.h })),
     [draft.tiles],
@@ -149,23 +171,25 @@ function BoardEditor({
       }),
     }));
   }
-  async function accept(b: Board) {
+  async function accept(b: Board, submitted?: string) {
     const next = normalize(b);
     setSaved(next);
-    setDraft(next);
-    setFilters(next.default_filters);
-    setEdit(false);
+    if (submitted === undefined || submitted === latest.current) {
+      setDraft(next);
+      setFilters(next.default_filters);
+      setEdit(false);
+    }
     cache.setQueryData([url], next);
     await cache.invalidateQueries({
       predicate: (q) =>
         typeof q.queryKey[0] === "string" && /^\/api\/boards(\?|$)/.test(q.queryKey[0]),
     });
   }
-  async function action(fn: () => Promise<Board>) {
+  async function action(fn: () => Promise<Board>, submitted?: string) {
     setBusy(true);
     setError(undefined);
     try {
-      await accept(await fn());
+      await accept(await fn(), submitted);
     } catch (e) {
       setError(e);
     } finally {
@@ -173,29 +197,7 @@ function BoardEditor({
     }
   }
   const save = () =>
-    action(() =>
-      api(
-        url,
-        {
-          name: draft.name,
-          visibility: draft.visibility,
-          ...(principal.role === "admin" && { is_official: draft.is_official }),
-          if_revision: saved.revision,
-          default_filters: filters,
-          tiles: draft.tiles.map((t) => ({
-            id: t.id,
-            x: t.x,
-            y: t.y,
-            w: t.w,
-            h: t.h,
-            ...(t.type === "text"
-              ? { type: t.type, text: t.text }
-              : { type: t.type, report_id: t.report_id }),
-          })),
-        },
-        "PATCH",
-      ),
-    );
+    action(() => api(url, { ...patch, if_revision: saved.revision }, "PATCH"), draftKey);
   function add(report?: Report) {
     const pos = {
       id: crypto.randomUUID(),
@@ -275,7 +277,11 @@ function BoardEditor({
                   type="button"
                   disabled={busy}
                   onClick={() =>
-                    action(() => api(url + (saved.archived_at ? "/restore" : "/archive"), {}))
+                    action(() =>
+                      api(url + (saved.archived_at ? "/restore" : "/archive"), {
+                        if_revision: saved.revision,
+                      }),
+                    )
                   }
                 >
                   {saved.archived_at ? "恢复看板" : "归档"}

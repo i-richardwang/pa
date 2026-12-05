@@ -9,7 +9,7 @@ import {
 } from "./access_control.ts";
 import { ForbiddenError, NotFoundError, ValidationError } from "./errors.ts";
 import { compileQuery } from "./sql_compiler.ts";
-import type { DuckDbEngine } from "./snapshot_manager.ts";
+import { boundSnapshot, type DuckDbEngine } from "./snapshot_manager.ts";
 import {
   bind,
   dimensionSql,
@@ -36,12 +36,13 @@ export async function projectRecords(
   engine: DuckDbEngine,
   principal: Principal,
   input: z.input<typeof projectionSchema>,
+  expectedSnapshotFingerprint?: string,
 ) {
   if (!canInspect(engine.catalog, principal)) throw new ForbiddenError();
   const parsed = projectionSchema.safeParse(input);
   if (!parsed.success) throw new ValidationError(parsed.error.message);
   const opts = parsed.data,
-    snapshot = engine.snapshot,
+    snapshot = boundSnapshot(engine, expectedSnapshotFingerprint),
     c = authorizeCatalog(engine.catalog, principal);
   const plan = compileQuery(c, snapshot, principal, opts.query);
   const matches = plan.q.columns.filter(
@@ -145,6 +146,15 @@ export async function projectRecords(
     const sql = `SELECT ${projection} ${base} ORDER BY ${order.map((o) => `${dimensionSql(d, o.member)} ${o.direction}`).join(",")} LIMIT ${bind(params, opts.limit)} OFFSET ${bind(params, opts.offset)}`;
     const rows = (await conn.runAndReadAll(sql, params)).getRowObjectsJson();
     return {
+      resolution: {
+        bucket_idx: bucket,
+        snapshot_fingerprint: snapshot.fingerprint,
+        period_label:
+          effective.observation?.occurrence?.id ??
+          (period.from === period.to ? period.to : `${period.from}/${period.to}`),
+        summary: opts.summary ?? false,
+        cell_coordinates: { ...coords, bucket_idx: bucket },
+      },
       record_set_id: rs.id,
       title: rs.title,
       description: rs.description,

@@ -27,10 +27,11 @@ export const presentation = presentationIntent.extend({
   preferences: visualPreferences.optional(),
 });
 export const queryInput = z.strictObject({
+  org_filter: orgSelection.optional(),
   query: semanticQuery,
   presentation: presentation.optional(),
 });
-export const reportCreate = queryInput.extend({
+export const reportCreate = queryInput.omit({ org_filter: true }).extend({
   name,
   visibility: visibility.optional(),
   is_official: z.boolean().optional(),

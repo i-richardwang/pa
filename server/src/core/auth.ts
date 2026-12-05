@@ -4,7 +4,8 @@ import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { mcp, requireMcpAuth } from "@better-auth/mcp";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
-import { getMigrations } from "better-auth/db/migration";
+import { fileURLToPath } from "node:url";
+import { migrateDatabase } from "../storage/migrator.ts";
 import { admin, jwt } from "better-auth/plugins";
 import type { SemanticCatalog } from "@pa/semantic";
 import { z } from "zod";
@@ -46,6 +47,7 @@ function authOptions(config: Config, db: SqliteDatabase): Options {
       jwt({ disableSettingJwtHeader: true }),
       mcp({
         resource: `${config.baseUrl}/mcp`,
+        allowPublicClientPrelogin: true,
         loginPage: "/login",
         consentPage: "/consent",
         scopes: ["mcp", "offline_access", "openid", "profile", "email"],
@@ -69,9 +71,13 @@ export async function openAuth(
   const db = await openSqlite(join(config.serverDataDir, "auth.db"));
   try {
     const options: Options = { ...authOptions(config, db), logger };
-    const { runMigrations } = await getMigrations(options);
-    await runMigrations();
-    return { auth: betterAuth(options), db };
+    await migrateDatabase(
+      db,
+      fileURLToPath(new URL("../storage/auth_migrations/", import.meta.url)),
+    );
+    const auth = betterAuth(options);
+    await auth.$context;
+    return { auth, db };
   } catch (e) {
     db.close();
     throw e;

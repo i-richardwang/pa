@@ -19,6 +19,7 @@ export type AuthorizedCatalog = Omit<SemanticCatalog, "metrics"> & {
   metrics: Map<string, Metric & { canDrilldown: boolean }>;
   orgScopeSummary: OrgScope;
   visibleDatasets: Set<string>;
+  visibleTimeSources: Set<string>;
 };
 
 function granted(rule: SemanticCatalog["policies"]["sensitive_domains"][number], p: Principal) {
@@ -81,6 +82,11 @@ export function authorizeCatalog(c: SemanticCatalog, p: Principal): AuthorizedCa
   }
   const publicMetrics = [...metrics.values()].filter((m) => !m.internal);
   const visibleDatasets = metricDatasets(c, publicMetrics);
+  const publicDomains = new Set(publicMetrics.map((m) => m.domain));
+  const visibleTimeSources = new Set([
+    ...c.manifest.domains.filter((d) => publicDomains.has(d.id)).map((d) => d.time_source),
+    ...[...visibleDatasets].map((id) => c.datasets.get(id)!.time_source),
+  ]);
   const dimensionIds = new Set(
     [...visibleDatasets].flatMap((id) =>
       c.datasets
@@ -93,6 +99,7 @@ export function authorizeCatalog(c: SemanticCatalog, p: Principal): AuthorizedCa
     ...c,
     metrics,
     visibleDatasets,
+    visibleTimeSources,
     dimensions: new Map([...c.dimensions].filter(([id]) => dimensionIds.has(id))),
     orgScopeSummary: p.orgScope,
   };
@@ -118,6 +125,13 @@ export function scopeColumns(c: SemanticCatalog, d: Dataset) {
         ? c.manifest.org_scope.department_tree?.path_column
         : mapping.department_path_column,
   };
+}
+export function supportsDatasetScope(c: SemanticCatalog, d: Dataset, p: Principal) {
+  return (
+    p.orgScope.kind === "all" ||
+    !!p.orgScope.organizations?.length ||
+    (!!p.orgScope.department_ids?.length && !!scopeColumns(c, d).path)
+  );
 }
 export function buildDatasetRlsSql(c: SemanticCatalog, d: Dataset, p: Principal, params: Params) {
   const predicates = [p.orgScope, ...(p.orgFilter ? [p.orgFilter] : [])].map((scope, index) => {

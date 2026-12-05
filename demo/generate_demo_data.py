@@ -1111,6 +1111,7 @@ def main() -> None:
         content_fingerprint = hashlib.sha256(
             json.dumps(
                 {
+                    "schema_version": 2,
                     "generator_version": GENERATOR_VERSION,
                     "seed": SEED,
                     "as_of_month": anchor.strftime("%Y-%m"),
@@ -1122,6 +1123,7 @@ def main() -> None:
         version = f"{GENERATOR_VERSION}_{anchor:%Y_%m}_{content_fingerprint[:12]}"
         target = versions / version
         manifest: dict[str, object] = {
+            "schema_version": 2,
             "semantic_package": PACKAGE_ID,
             "version": version,
             "generator_version": GENERATOR_VERSION,

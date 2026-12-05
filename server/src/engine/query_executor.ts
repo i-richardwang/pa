@@ -3,7 +3,7 @@ import { authorizeCatalog, type AuthorizedCatalog, type Principal } from "./acce
 import { LimitExceededError } from "./errors.ts";
 import { compileQuery } from "./sql_compiler.ts";
 import type { Scalar } from "./sql_expressions.ts";
-import type { DataSnapshot, DuckDbEngine } from "./snapshot_manager.ts";
+import { boundSnapshot, type DataSnapshot, type DuckDbEngine } from "./snapshot_manager.ts";
 import { evaluationPeriod, type Bucket } from "./time_plan.ts";
 export { projectRecords } from "./record_projection.ts";
 
@@ -171,8 +171,10 @@ export async function* streamExportCsv(
   engine: DuckDbEngine,
   principal: Principal,
   query: SemanticQuery,
+  expectedSnapshotFingerprint?: string,
+  onTimeout?: () => void,
 ): AsyncGenerator<string> {
-  const snapshot: DataSnapshot = engine.snapshot,
+  const snapshot: DataSnapshot = boundSnapshot(engine, expectedSnapshotFingerprint),
     c = authorizeCatalog(engine.catalog, principal);
   const plan = compileQuery(c, snapshot, principal, query, EXPORT_ROW_LIMIT),
     meta = columns(c, plan);
@@ -190,14 +192,15 @@ export async function* streamExportCsv(
     })
     .join(",");
   const { sql, params } = plan;
-  const lease = await engine.acquire();
-  try {
+  const lease = await engine.acquireExport();
+  async function* chunks() {
     const stream = await lease.conn.stream(sql, params);
     try {
       const batches = stream.yieldRowObjectJson();
       let batch = await batches.next();
       if (!batch.done && Number(batch.value[0]?._size) > EXPORT_ROW_LIMIT)
         throw new LimitExceededError(EXPORT_ROW_LIMIT, Number(batch.value[0]._size));
+      lease.check();
       yield `\uFEFF${header}\r\n`;
       while (!batch.done) {
         lease.check();
@@ -217,16 +220,32 @@ export async function* streamExportCsv(
             .join(",");
         });
         if (lines.length) yield `${lines.join("\r\n")}\r\n`;
+        lease.check();
         batch = await batches.next();
       }
       lease.check();
     } finally {
       stream.closeSync();
     }
+  }
+  const output = chunks();
+  function expire() {
+    // Returning the producer also closes a suspended DuckDB stream when the reader stops pulling.
+    void output.return(undefined).then(lease.close, lease.close);
+    onTimeout?.();
+  }
+  lease.signal.addEventListener("abort", expire, { once: true });
+  try {
+    for await (const chunk of output) {
+      lease.check();
+      yield chunk;
+    }
+    lease.check();
   } catch (e) {
     lease.check();
     throw e;
   } finally {
+    lease.signal.removeEventListener("abort", expire);
     lease.close();
   }
 }

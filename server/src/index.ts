@@ -52,9 +52,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   function stop() {
     if (stopping) return;
     stopping = true;
+    const drain = setTimeout(() => {
+      if ("closeAllConnections" in server) server.closeAllConnections();
+    }, 10_000).unref();
     server.close(() => {
-      void runtime.close();
+      clearTimeout(drain);
+      void runtime.close().catch(() => {
+        process.exitCode = 1;
+      });
     });
+    if ("closeIdleConnections" in server) server.closeIdleConnections();
   }
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);

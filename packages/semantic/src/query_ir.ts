@@ -4,7 +4,7 @@ import { timeSpec, type TimeSpec } from "./time_contract.ts";
 import { type SemanticCatalog, type Metric, dependencies } from "./package_schema.ts";
 
 const filter = z.union(predicates("dimension"));
-const filters = z.array(filter).optional();
+const filters = z.array(filter).max(30).optional();
 const columnTime = timeSpec.refine(
   (t) =>
     !("compare" in t && t.compare) &&
@@ -43,10 +43,10 @@ const queryColumn = z.discriminatedUnion("kind", [
   }),
 ]);
 export const semanticQuery = z.strictObject({
-  dimensions: z.array(id).optional(),
+  dimensions: z.array(id).max(12).optional(),
   time: timeSpec,
   filters,
-  columns: z.array(queryColumn).min(1),
+  columns: z.array(queryColumn).min(1).max(30),
   having: z
     .array(
       z.strictObject({
@@ -55,6 +55,7 @@ export const semanticQuery = z.strictObject({
         value: z.number(),
       }),
     )
+    .max(20)
     .optional(),
   sort: z
     .strictObject({

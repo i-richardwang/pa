@@ -11,10 +11,13 @@ export function dimensionSql(dataset: Dataset, id: string) {
   const d = dataset.dimensions.find((d) => d.id === id);
   if (!d) throw new ValidationError(`Unknown dimension on ${dataset.id}: ${id}`);
   const col = ident(d.column);
-  if (d.transform) return `substr(${col}, ${d.transform.start}, ${d.transform.length})`;
+  if (d.transform)
+    return `substr(CAST(${col} AS VARCHAR), ${d.transform.start}, ${d.transform.length})`;
   if (d.column === dataset.time_columns.year || d.column === dataset.time_columns.month)
     return `CAST(${col} AS INTEGER)`;
   if (d.type === "number") return `CAST(${col} AS DOUBLE)`;
+  if (d.type === "string") return `CAST(${col} AS VARCHAR)`;
+  if (d.type === "boolean") return `CAST(${col} AS BOOLEAN)`;
   return col;
 }
 export const comparisons = { gt: ">", gte: ">=", lt: "<", lte: "<=", eq: "=" } as const;

@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { semanticQuery, type SemanticQuery } from "@pa/semantic";
 import { z } from "zod";
 import type { Principal } from "../engine/access_control.ts";
-import { NotFoundError, ValidationError } from "../engine/errors.ts";
+import { NotFoundError, ValidationError, QueryTimeoutError } from "../engine/errors.ts";
 import { executeQuery, streamExportCsv } from "../engine/query_executor.ts";
 import { projectRecords, projectionSchema } from "../engine/record_projection.ts";
 import type { DuckDbEngine } from "../engine/snapshot_manager.ts";
@@ -16,6 +16,7 @@ const hash = (token: string) => createHash("sha256").update(token).digest("hex")
 const runMetadata = z.object({
   presentation,
   org_filter: orgSelection.optional(),
+  snapshot_fingerprint: z.string().optional(),
   row_count: z.int(),
   as_of_month: z.string(),
   duration_ms: z.number(),
@@ -96,6 +97,7 @@ export function createRunStore(
       const metadata = {
         presentation: savedView,
         org_filter: orgFilter,
+        snapshot_fingerprint: result.metadata.snapshot_fingerprint,
         row_count: result.rows.length,
         as_of_month: result.metadata.as_of_month,
         duration_ms: Math.round(performance.now() - start),
@@ -169,23 +171,45 @@ export function createQueryService(
   boards: Boards,
 ) {
   async function inspectRecords(p: Principal, input: unknown) {
+    let sourceKind = "",
+      sourceId = "",
+      fingerprint = engine.snapshot.fingerprint,
+      periodLabel = "",
+      summary = false;
+    let expected: string | undefined;
     let runId = "",
       metric = "",
       coords = "{}",
       recordSet = "";
     function audit(outcome: "ok" | "error", count: number | null) {
       db.prepare(
-        "INSERT INTO record_projection_audit(user_id,run_id,record_set,metric_id,coordinates_json,outcome,row_count) VALUES(?,?,?,?,?,?,?)",
-      ).run(p.userId, runId, recordSet, metric, coords, outcome, count);
+        "INSERT INTO record_projection_audit(user_id,run_id,record_set,metric_id,coordinates_json,outcome,row_count,source_kind,source_id,snapshot_fingerprint,period_label,is_summary) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+      ).run(
+        p.userId,
+        runId,
+        recordSet,
+        metric,
+        coords,
+        outcome,
+        count,
+        sourceKind,
+        sourceId,
+        fingerprint,
+        periodLabel,
+        Number(summary),
+      );
     }
     try {
       const { run_id, report_id, board_id, query, time_override, org_filter, ...options } =
         inspectInput.parse(input);
+      sourceKind = run_id ? "run" : board_id ? "board" : report_id ? "report" : "query";
+      summary = !!options.summary;
       const o = { time_override, org_filter };
       let effective: Pick<ReturnType<typeof effectiveQuery>, "query" | "orgFilter">;
       if (run_id) {
         const r = runs.getQueryRun(p, run_id);
         effective = { query: r.query, orgFilter: r.metadata.org_filter };
+        expected = r.metadata.snapshot_fingerprint;
         runId = run_id;
       } else if (board_id && report_id) {
         effective = boards.tileQuery(p, board_id, report_id, o);
@@ -193,6 +217,7 @@ export function createQueryService(
         effective = effectiveQuery(reports.active(p, report_id).query_ir, o);
       } else if (query) effective = effectiveQuery(query, o);
       else throw new ValidationError("Missing source");
+      sourceId = run_id ?? board_id ?? report_id ?? hash(JSON.stringify(effective.query));
       const column = effective.query.columns.find(
         (c) =>
           c.kind === "metric" &&
@@ -201,12 +226,19 @@ export function createQueryService(
       );
       metric =
         column?.kind === "metric" && engine.catalog.metrics.has(column.metric) ? column.metric : "";
-      const result = await projectRecords(engine, narrowed(p, effective.orgFilter), {
-        query: effective.query,
-        ...options,
-      });
+      const { resolution, ...result } = await projectRecords(
+        engine,
+        narrowed(p, effective.orgFilter),
+        {
+          query: effective.query,
+          ...options,
+        },
+        expected,
+      );
       // Only validated aggregate coordinates belong in the audit; search text and records never do.
-      coords = JSON.stringify(options.cell_coordinates);
+      coords = JSON.stringify(resolution.cell_coordinates);
+      fingerprint = resolution.snapshot_fingerprint;
+      periodLabel = resolution.period_label;
       recordSet = result.record_set_id;
       audit("ok", result.rows.length);
       return result;
@@ -244,35 +276,53 @@ export function createQueryService(
       .prepare("SELECT run_id FROM export_ticket WHERE token_hash=? AND user_id=? AND expires_at>?")
       .get(hash(token), p.userId, new Date().toISOString()) as { run_id: string } | undefined;
     const id = ticket?.run_id ?? "";
+    let finished = false;
+    function finish(outcome: "error" | "downloaded") {
+      if (!finished) {
+        finished = true;
+        exportAudit(p, id, outcome);
+      }
+    }
+    let response: ReadableStreamDefaultController<Uint8Array> | undefined;
     try {
       if (!ticket) throw new NotFoundError("Export ticket unavailable");
       const run = runs.getQueryRun(p, id),
-        csv = streamExportCsv(engine, narrowed(p, run.metadata.org_filter), run.query),
+        csv = streamExportCsv(
+          engine,
+          narrowed(p, run.metadata.org_filter),
+          run.query,
+          run.metadata.snapshot_fingerprint,
+          () => {
+            finish("error");
+            response?.error(new QueryTimeoutError());
+          },
+        ),
         first = await csv.next(),
         encoder = new TextEncoder();
       return new ReadableStream<Uint8Array>({
         start(controller) {
+          response = controller;
           if (!first.done) controller.enqueue(encoder.encode(first.value));
         },
         async pull(controller) {
           try {
             const chunk = await csv.next();
             if (chunk.done) {
-              exportAudit(p, id, "downloaded");
+              finish("downloaded");
               controller.close();
             } else controller.enqueue(encoder.encode(chunk.value));
           } catch (e) {
-            exportAudit(p, id, "error");
+            finish("error");
             controller.error(e);
           }
         },
         async cancel() {
           await csv.return(undefined);
-          exportAudit(p, id, "error");
+          finish("error");
         },
       });
     } catch (e) {
-      exportAudit(p, id, "error");
+      finish("error");
       throw e;
     }
   }

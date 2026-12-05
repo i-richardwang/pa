@@ -6,6 +6,7 @@ import {
   expandTimeBuckets,
   resolveTimeSpec,
   roundHalfUp,
+  semanticQuery,
   validateQueryFeasibility,
 } from "@pa/semantic";
 import { loadSemanticPackage } from "../src/engine/package_loader.ts";
@@ -202,4 +203,77 @@ test("rolling formulas, nested arithmetic and availability guards retain distinc
   const all = assemble([...catalog.metrics.values(), guarded, nested, flowOverStock]);
   assert.equal(all.valueBases.get("nested"), "rolling");
   assert.equal(all.valueBases.get("monthly_leave_over_headcount"), "whole_bucket");
+});
+
+test("package assembly isolates protected record columns and guarded value dependencies", () => {
+  const metrics = [...catalog.metrics.values()];
+  const base = metrics.find((m) => m.id === "q12_responded_count")!;
+  assert.throws(
+    () => assemble(metrics.map((m) => (m === base ? { ...m, guards: [] } : m))),
+    /minimum_support/,
+  );
+  const ds = [...catalog.datasets.values()].map(({ extends: _, ...d }) => d);
+  const d = ds.find((d) => d.record_set)!;
+  const protectedColumn = d.dimensions.find((dim) => dim.id === d.record_set!.record_key)!.column;
+  const publicDim = d.dimensions.find((dim) => !dim.internal)!;
+  for (const transform of [undefined, { op: "substr", start: 1, length: 1 }]) {
+    const alias = { ...publicDim, id: "identity_alias", column: protectedColumn, transform };
+    assert.throws(
+      () =>
+        assemble(
+          metrics,
+          ds.map((v) => (v === d ? { ...d, dimensions: [...d.dimensions, alias] } : v)),
+        ),
+      /record column/,
+    );
+  }
+  for (const op of ["count_distinct", "avg", "min", "max"]) {
+    assert.throws(
+      () =>
+        assemble([
+          ...metrics,
+          {
+            ...base,
+            id: "invalid_average",
+            agg: { op: "period_average", value: { op, column: "score" } },
+          },
+        ]),
+      /Invalid input|Invalid option/,
+    );
+  }
+});
+test("calendar expansion rejects oversized axes at resolution", () => {
+  assert.equal(expandTimeBuckets({ from: "2020-01", to: "2029-12" }, "month").length, 120);
+  assert.throws(
+    () =>
+      resolveTimeSpec(
+        { kind: "range", from: "2020-01", to: "2030-01", grain: "month" },
+        { as_of_month: "2030-01" },
+      ),
+    /120 buckets/,
+  );
+});
+
+test("query cardinality limits apply to shared and column-local predicates", () => {
+  const column = { kind: "metric", key: "count", metric: "active_headcount" };
+  const query = { time: { kind: "latest_month" }, columns: [column] };
+  const filter = { dimension: "org", op: "one_of", value: ["one"] };
+  const cases: [number, (n: number) => object][] = [
+    [12, (n) => ({ dimensions: Array(n).fill("org") })],
+    [30, (n) => ({ columns: Array(n).fill(column) })],
+    [30, (n) => ({ filters: Array(n).fill(filter) })],
+    [30, (n) => ({ columns: [{ ...column, filters: Array(n).fill(filter) }] })],
+    [20, (n) => ({ having: Array(n).fill({ column: "count", op: "gt", value: 1 }) })],
+    ...(["one_of", "none_of"] as const).map(
+      (op) =>
+        [500, (n: number) => ({ filters: [{ ...filter, op, value: Array(n).fill("unit") }] })] as [
+          number,
+          (n: number) => object,
+        ],
+    ),
+  ];
+  for (const [max, fields] of cases) {
+    assert.ok(semanticQuery.safeParse({ ...query, ...fields(max) }).success);
+    assert.ok(!semanticQuery.safeParse({ ...query, ...fields(max + 1) }).success);
+  }
 });

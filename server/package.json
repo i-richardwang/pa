@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.json && mkdir -p dist/storage/migrations && cp src/storage/migrations/*.sql dist/storage/migrations/",
+    "build": "tsc -p tsconfig.json && mkdir -p dist/storage/migrations && cp src/storage/migrations/*.sql dist/storage/migrations/ && mkdir -p dist/storage/auth_migrations && cp src/storage/auth_migrations/*.sql dist/storage/auth_migrations/",
     "start": "node dist/index.js"
   },
   "dependencies": {

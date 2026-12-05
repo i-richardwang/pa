@@ -17,8 +17,13 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - run: bun ci
       - run: bun audit
+      - run: echo "PA_DEMO_DATA_DIR=$(mktemp -d)" >> "$GITHUB_ENV"
+      - run: PA_SEMANTIC_DATA_DIR="$PA_DEMO_DATA_DIR" uv run demo/generate_demo_data.py
       - run: bun run check
-      - run: uv run demo/generate_demo_data.py
-      - run: bun run validate-package demo --data-dir data/demo_semantic_data
-      - run: node server/dist/cli/validate_package.js demo --data-dir data/demo_semantic_data
-      - run: docker compose build
+      - run: bun run validate-package demo --data-dir "$PA_DEMO_DATA_DIR"
+      - run: node server/dist/cli/validate_package.js demo --data-dir "$PA_DEMO_DATA_DIR"
+      - run: bunx playwright-core install --with-deps chromium
+      - run: bun run test:e2e
+      - run: bash scripts/smoke_container.sh
+      - if: always()
+        run: if [ -n "$PA_DEMO_DATA_DIR" ]; then rm -rf -- "$PA_DEMO_DATA_DIR"; fi

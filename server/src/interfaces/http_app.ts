@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { clientIp } from "../trusted_proxies.ts";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono, type Context } from "hono";
@@ -48,12 +50,19 @@ async function body(c: Context) {
   }
 }
 export function createHttpApp({ config, db, engine, auth, webDir = config.webDir }: AppDeps) {
-  const app = new Hono<{ Bindings: HttpBindings; Variables: { principal: Principal } }>();
+  const app = new Hono<{
+    Bindings: HttpBindings;
+    Variables: { principal: Principal; requestId: string };
+  }>();
   const s = createServices(db, engine, config.baseUrl, auth),
     caps = createCapabilities(s, config.baseUrl);
   const identity = createAuthentication(config, db, engine.catalog, auth);
   app.onError((e, c) => {
     const { status, error } = describeError(e);
+    if (status >= 500)
+      console.error(
+        `[${c.var.requestId}] ${c.req.method} ${c.req.routePath} ${e.name}: ${error.message}`,
+      );
     if (c.req.path === "/mcp" && status === 401) {
       c.header(
         "WWW-Authenticate",
@@ -67,10 +76,17 @@ export function createHttpApp({ config, db, engine, auth, webDir = config.webDir
     return c.json({ error }, status as ContentfulStatusCode);
   });
   app.use("*", async (c, next) => {
+    const requestId = randomUUID().slice(0, 8);
+    c.header("X-Request-Id", requestId);
+    c.set("requestId", requestId);
     const origin = c.req.header("Origin");
     if (origin && !config.allowedOrigins.includes(origin))
       throw new ForbiddenError("Untrusted origin");
-    const addr = c.env?.incoming?.socket.remoteAddress;
+    const addr = clientIp(
+      c.env?.incoming?.socket.remoteAddress,
+      c.req.header("X-Forwarded-For"),
+      config.trustedProxies,
+    );
     if (addr) c.req.raw.headers.set("x-pa-peer-ip", addr);
     else c.req.raw.headers.delete("x-pa-peer-ip");
     await next();
@@ -92,15 +108,21 @@ export function createHttpApp({ config, db, engine, auth, webDir = config.webDir
   app.get("/readyz", async (c) => {
     try {
       db.prepare("SELECT 1").get();
-      await engine.run(async (conn) => {
-        await conn.run("SELECT 1");
-      });
-      return c.json({ ok: true, version: engine.snapshot.version });
+      return c.json(await engine.health());
     } catch {
       return c.json({ ok: false }, 503);
     }
   });
   if (auth) {
+    app.post("/api/auth/oauth2/public-client", async (c) => {
+      await identity.session(c.req.raw.headers);
+      const input = z
+        .strictObject({ client_id: name, oauth_query: z.string().min(1) })
+        .parse(await body(c));
+      return c.json(
+        await auth.api.getOAuthClientPublicPrelogin({ body: input, headers: c.req.raw.headers }),
+      );
+    });
     app.on(["HEAD", "GET"], "/.well-known/*", (c) => auth.handler(c.req.raw));
     // Account administration and API-key writes go through the app's live authorization.
     app.on(["GET", "POST"], "/api/auth/*", (c) => {
@@ -157,7 +179,7 @@ export function createHttpApp({ config, db, engine, auth, webDir = config.webDir
   );
   app.post("/api/query/run", async (c) => {
     const i = queryInput.parse(await body(c));
-    return c.json(await s.query.runQuery(c.var.principal, i.query, i.presentation));
+    return c.json(await s.query.runQuery(c.var.principal, i.query, i.presentation, i.org_filter));
   });
   app.get("/api/query/runs", (c) => c.json(s.query.listQueryRuns(c.var.principal, c.req.query())));
   app.get("/api/query/runs/:id", (c) =>
@@ -234,8 +256,14 @@ export function createHttpApp({ config, db, engine, auth, webDir = config.webDir
     );
   });
   for (const action of ["archive", "restore"] as const)
-    app.post(`/api/boards/:id/${action}`, (c) =>
-      c.json(s.boards[action](c.var.principal, c.req.param("id"))),
+    app.post(`/api/boards/:id/${action}`, async (c) =>
+      c.json(
+        s.boards[action](
+          c.var.principal,
+          c.req.param("id"),
+          revision.parse((await body(c)).if_revision),
+        ),
+      ),
     );
   app.post("/api/boards/:id/tiles/:report/run", async (c) =>
     c.json(

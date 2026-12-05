@@ -13,7 +13,11 @@ export const scalar = z.union([z.string(), z.number(), z.boolean()]);
 export function predicates<K extends string>(key: K) {
   const field = { [key]: id } as Record<K, typeof id>;
   return [
-    z.strictObject({ ...field, op: z.enum(["one_of", "none_of"]), value: z.array(scalar).min(1) }),
+    z.strictObject({
+      ...field,
+      op: z.enum(["one_of", "none_of"]),
+      value: key === "dimension" ? z.array(scalar).min(1).max(500) : z.array(scalar).min(1),
+    }),
     z.strictObject({ ...field, op: z.enum(["gt", "gte", "lt", "lte"]), value: z.number() }),
     z.strictObject({
       ...field,

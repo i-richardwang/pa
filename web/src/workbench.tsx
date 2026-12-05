@@ -1,4 +1,5 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef } from "react";
+import { flushSync } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Play, Download, History, Plus, Clock, SlidersHorizontal } from "lucide-react";
 import { ViewRenderer, type DrillCell, type Presentation } from "@pa/result-view";
@@ -7,6 +8,7 @@ import {
   api,
   ApiError,
   navigate,
+  useUnsavedGuard,
   canEdit,
   useResource,
   downloadCsv,
@@ -35,7 +37,8 @@ const fromReport = (r: Report): Draft => ({
   visibility: r.visibility,
   is_official: r.is_official,
 });
-type Initial = { draft: Draft; report?: Report; run?: Run; error?: unknown };
+type OrgFilter = Omit<NonNullable<Principal["orgFilter"]>, "kind">;
+type Initial = { orgFilter?: OrgFilter; draft: Draft; report?: Report; run?: Run; error?: unknown };
 async function initialize(
   id: string | undefined,
   from: string | null,
@@ -60,15 +63,13 @@ async function initialize(
     }
   }
   if (from) {
-    const r = await api<Pick<Run, "query" | "presentation">>(
-      `/api/query/runs/${encodeURIComponent(from)}`,
-      undefined,
-      "GET",
-      signal,
-    );
+    const r = await api<
+      Pick<Run, "query" | "presentation"> & { metadata: { org_filter?: OrgFilter } }
+    >(`/api/query/runs/${encodeURIComponent(from)}`, undefined, "GET", signal);
     Object.assign(draft, { query: r.query, presentation: r.presentation });
     return {
       draft,
+      orgFilter: r.metadata.org_filter,
       run: await api(`/api/query/runs/${encodeURIComponent(from)}/replay`, {}, "POST", signal),
     };
   }
@@ -122,6 +123,9 @@ function Editor({
     [baseline, setBaseline] = useState(initial.draft),
     [report, setReport] = useState(initial.report),
     [run, setRun] = useState(initial.run),
+    [orgFilter, setOrgFilter] = useState(initial.orgFilter),
+    [runOrgFilter, setRunOrgFilter] = useState(initial.orgFilter),
+    [boardError, setBoardError] = useState<unknown>(),
     [tab, setTab] = useState("data"),
     [modal, setModal] = useState(""),
     [cell, setCell] = useState<DrillCell>(),
@@ -131,6 +135,9 @@ function Editor({
   const client = useQueryClient(),
     t = report ? `/api/reports/${report.id}` : "/api/reports",
     dirty = JSON.stringify(draft) !== JSON.stringify(baseline);
+  useUnsavedGuard(dirty);
+  const latestDraft = useRef(draft);
+  latestDraft.current = draft;
   const query = draft.query,
     view = draft.presentation,
     editable = report ? canEdit(report, principal) : principal.role !== "viewer";
@@ -169,7 +176,10 @@ function Editor({
   }
   async function refreshRun(r: Report) {
     setRun(undefined);
-    if (!r.archived_at) setRun(await api<Run>(`/api/reports/${r.id}/run`, {}));
+    if (!r.archived_at) {
+      setRun(await api<Run>(`/api/reports/${r.id}/run`, { org_filter: orgFilter }));
+      setRunOrgFilter(orgFilter);
+    }
   }
   function updateLists() {
     void client.invalidateQueries({
@@ -188,9 +198,15 @@ function Editor({
       },
       report ? "PATCH" : "POST",
     );
-    accept(r);
+    const unchanged = JSON.stringify(latestDraft.current) === JSON.stringify(draft);
+    flushSync(() => {
+      setReport(r);
+      const next = fromReport(r);
+      setBaseline(next);
+      if (unchanged) setDraft(next);
+    });
     updateLists();
-    if (!report) navigate(`/reports/${r.id}`, true);
+    if (!report && unchanged && !orgFilter) navigate(`/reports/${r.id}`, true);
     else setToast("报告已保存");
   }
   const measures = query.columns.filter((c) => c.kind !== "calc");
@@ -199,7 +215,10 @@ function Editor({
     catalog,
     (shared.length ? shared : measures).map((c) => c.metric),
   );
-  const stale = run && JSON.stringify(run.query) !== JSON.stringify(query);
+  const stale =
+    run &&
+    (JSON.stringify(run.query) !== JSON.stringify(query) ||
+      JSON.stringify(runOrgFilter) !== JSON.stringify(orgFilter));
   return (
     <main className="workpage">
       <header className="workhead">
@@ -264,7 +283,13 @@ function Editor({
                 </button>
               )}
               {principal.role !== "viewer" && !report.archived_at && (
-                <button type="button" onClick={() => setModal("board")}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBoardError(undefined);
+                    setModal("board");
+                  }}
+                >
                   <Plus size={14} />
                   加入看板
                 </button>
@@ -292,6 +317,15 @@ function Editor({
           )}
         </div>
       </header>
+      {orgFilter && (
+        <div className="actions">
+          <button type="button" onClick={() => setOrgFilter(undefined)}>
+            移除临时组织范围 ·{" "}
+            {[...(orgFilter.organizations ?? []), ...(orgFilter.department_ids ?? [])].join("、")}
+          </button>
+          <small>保存报告时不会保存此临时组织范围。</small>
+        </div>
+      )}
       <ErrorText error={error} />
       {error instanceof ApiError && error.status === 409 && (
         <button
@@ -375,7 +409,14 @@ function Editor({
           disabled={busy || !!diagnostics.length}
           onClick={() =>
             act(async () => {
-              setRun(await api<Run>("/api/query/run", { query, presentation: view }));
+              setRun(
+                await api<Run>("/api/query/run", {
+                  query,
+                  presentation: view,
+                  org_filter: orgFilter,
+                }),
+              );
+              setRunOrgFilter(orgFilter);
             })
           }
         >
@@ -420,7 +461,7 @@ function Editor({
       )}
       {modal === "board" && report && (
         <Modal title="加入看板" onClose={() => setModal("")}>
-          <ErrorText error={boards.error ?? error} />
+          <ErrorText error={boardError ?? boards.error} />
           {boards.data
             ?.filter((b) => canEdit(b, principal))
             .map((b) => (
@@ -430,10 +471,17 @@ function Editor({
                 key={b.id}
                 onClick={() =>
                   act(async () => {
-                    await api(`/api/boards/${b.id}/reports`, {
-                      report_id: report.id,
-                      if_revision: b.revision,
-                    });
+                    setBoardError(undefined);
+                    try {
+                      await api(`/api/boards/${b.id}/reports`, {
+                        report_id: report.id,
+                        if_revision: b.revision,
+                      });
+                    } catch (e) {
+                      setBoardError(e);
+                      if (e instanceof ApiError && e.status === 409) await boards.refetch();
+                      return;
+                    }
                     setModal("");
                     updateLists();
                     setToast(`已加入${b.name}`);
