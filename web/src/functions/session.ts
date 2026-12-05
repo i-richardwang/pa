@@ -1,0 +1,38 @@
+import { name, type SessionInfoDto } from "@pa/semantic";
+import { getSharedRuntime } from "@pa/server/runtime";
+import { NotFoundError, UnauthorizedError } from "@pa/server/errors";
+import { createServerFn } from "@tanstack/react-start";
+import { getRequestHeaders } from "@tanstack/react-start/server";
+import { z } from "zod";
+import { access } from "./access";
+import { validate } from "./inputs";
+
+export const getSessionFn = createServerFn({ method: "GET" }).handler(async () => {
+  const { auth, identity } = await getSharedRuntime();
+  const principal = await identity.session(getRequestHeaders()).catch((error: unknown) => {
+    if (error instanceof UnauthorizedError) return null;
+    throw error;
+  });
+  return {
+    principal,
+    authenticated: !!auth && !!principal,
+    authEnabled: !!auth,
+  } satisfies SessionInfoDto;
+});
+
+export const getPublicOAuthClientFn = createServerFn({ method: "POST" })
+  .validator(validate(z.strictObject({ client_id: name, oauth_query: z.string().min(1) })))
+  .handler(async ({ data }) => {
+    const { auth } = await access();
+    if (!auth) throw new NotFoundError("认证接口不可用");
+    const client = await auth.api.getOAuthClientPublicPrelogin({
+      body: data,
+      headers: getRequestHeaders(),
+    });
+    return {
+      client_id: client.client_id,
+      client_name: client.client_name,
+      client_uri: client.client_uri,
+      logo_uri: client.logo_uri,
+    };
+  });

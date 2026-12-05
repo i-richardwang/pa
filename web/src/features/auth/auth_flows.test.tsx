@@ -1,0 +1,543 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { dirname, resolve } from "node:path";
+import type { ApiKeyDto, CreateApiKeyResponseDto, PrincipalDto } from "@pa/semantic";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Window } from "happy-dom";
+import * as React from "react";
+
+const DOM_GLOBALS = [
+  "window",
+  "self",
+  "document",
+  "navigator",
+  "HTMLElement",
+  "SVGElement",
+  "Element",
+  "Node",
+  "Text",
+  "Comment",
+  "DocumentFragment",
+  "Document",
+  "HTMLInputElement",
+  "HTMLButtonElement",
+  "HTMLDivElement",
+  "HTMLSpanElement",
+  "HTMLFormElement",
+  "HTMLLabelElement",
+  "Event",
+  "CustomEvent",
+  "MouseEvent",
+  "KeyboardEvent",
+  "FocusEvent",
+  "PointerEvent",
+  "InputEvent",
+  "MutationObserver",
+  "ResizeObserver",
+  "getComputedStyle",
+  "requestAnimationFrame",
+  "cancelAnimationFrame",
+  "NodeFilter",
+  "Range",
+] as const;
+
+function installHappyDom(): {
+  resetBody: () => void;
+  teardown: () => Promise<void>;
+} {
+  const win = new Window({ url: "http://localhost:8788/" });
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  const globalRecord = globalThis as Record<string, unknown>;
+
+  saved.set(
+    "IS_REACT_ACT_ENVIRONMENT",
+    Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT"),
+  );
+  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
+    configurable: true,
+    writable: true,
+    value: true,
+  });
+
+  for (const key of DOM_GLOBALS) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    const value =
+      key === "window" || key === "self" ? win : (win as unknown as Record<string, unknown>)[key];
+    if (value !== undefined) {
+      const bound =
+        typeof value === "function" &&
+        (key === "getComputedStyle" ||
+          key === "requestAnimationFrame" ||
+          key === "cancelAnimationFrame")
+          ? value.bind(win)
+          : value;
+      Object.defineProperty(globalThis, key, {
+        configurable: true,
+        writable: true,
+        value: bound,
+      });
+    }
+  }
+
+  const winRecord = win as unknown as Record<string, unknown>;
+  if (typeof winRecord.PointerEvent === "undefined") {
+    winRecord.PointerEvent = win.MouseEvent;
+  }
+  if (typeof globalRecord.PointerEvent === "undefined") {
+    Object.defineProperty(globalThis, "PointerEvent", {
+      configurable: true,
+      writable: true,
+      value: win.MouseEvent,
+    });
+  }
+  if (typeof globalRecord.ResizeObserver === "undefined") {
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      configurable: true,
+      writable: true,
+      value: class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    });
+  }
+
+  const pendingRafs = new Set<ReturnType<typeof setTimeout>>();
+  const raf = (cb: FrameRequestCallback) => {
+    const id = setTimeout(() => {
+      pendingRafs.delete(id);
+      cb(Date.now());
+    }, 0);
+    pendingRafs.add(id);
+    return id as unknown as number;
+  };
+  const cancelRaf = (id: number) => {
+    const handle = id as unknown as ReturnType<typeof setTimeout>;
+    clearTimeout(handle);
+    pendingRafs.delete(handle);
+  };
+  winRecord.requestAnimationFrame = raf;
+  winRecord.cancelAnimationFrame = cancelRaf;
+  Object.defineProperty(globalThis, "requestAnimationFrame", {
+    configurable: true,
+    writable: true,
+    value: raf,
+  });
+  Object.defineProperty(globalThis, "cancelAnimationFrame", {
+    configurable: true,
+    writable: true,
+    value: cancelRaf,
+  });
+
+  return {
+    resetBody: () => {
+      for (const id of pendingRafs) clearTimeout(id);
+      pendingRafs.clear();
+      win.document.body.innerHTML = "";
+    },
+    teardown: async () => {
+      for (const id of pendingRafs) clearTimeout(id);
+      pendingRafs.clear();
+      await win.happyDOM.close();
+      for (const [key, desc] of saved) {
+        if (desc) {
+          Object.defineProperty(globalThis, key, desc);
+        } else {
+          delete globalRecord[key];
+        }
+      }
+    },
+  };
+}
+
+describe("Auth / Consent / Account / API Keys 交互", () => {
+  let dom: ReturnType<typeof installHappyDom>;
+  let rtl: typeof import("@testing-library/react/pure");
+  let authMod: typeof import("./index");
+  let originalFetch: typeof globalThis.fetch;
+
+  const sessionFnPath = resolve(import.meta.dir, "../../functions/session.ts");
+  const keysFnPath = resolve(import.meta.dir, "../../functions/keys.ts");
+
+  let publicClientImpl: (opts: { data: { client_id: string; oauth_query: string } }) => Promise<{
+    client_id: string;
+    client_name?: string;
+    client_uri?: string;
+    logo_uri?: string;
+  }>;
+  let listApiKeysImpl: () => Promise<ApiKeyDto[]>;
+  let createApiKeyImpl: (opts: {
+    data: { name: string; expires_in_days?: number | null };
+  }) => Promise<CreateApiKeyResponseDto>;
+  let revokeApiKeyImpl: (opts: { data: { id: string } }) => Promise<{ ok: boolean }>;
+
+  let originalSessionExports: Record<string, unknown>;
+  let originalKeysExports: Record<string, unknown>;
+
+  beforeAll(async () => {
+    const baseUiDir = dirname(Bun.resolveSync("@base-ui/react/package.json", import.meta.dir));
+    const isoEffectPath = Bun.resolveSync("@base-ui/utils/useIsoLayoutEffect", baseUiDir);
+    const runLayoutEffect = React.useLayoutEffect;
+    mock.module(isoEffectPath, () => ({
+      useIsoLayoutEffect(effect: React.EffectCallback, deps?: React.DependencyList) {
+        if (typeof document !== "undefined") {
+          runLayoutEffect(effect, deps);
+        }
+      },
+    }));
+
+    originalSessionExports = { ...(await import(sessionFnPath)) };
+    originalKeysExports = { ...(await import(keysFnPath)) };
+
+    publicClientImpl = async ({ data }) => ({
+      client_id: data.client_id,
+      client_name: "默认应用",
+    });
+    listApiKeysImpl = async () => [];
+    createApiKeyImpl = async ({ data }) => ({
+      id: "key_created",
+      name: data.name,
+      prefix: "pa_test",
+      created_at: "2026-06-01T10:00:00.000Z",
+      last_request: null,
+      expires_at: null,
+      key: "pa_secret_token_once_only_123456",
+    });
+    revokeApiKeyImpl = async () => ({ ok: true });
+
+    mock.module(sessionFnPath, () => ({
+      ...originalSessionExports,
+      getPublicOAuthClientFn: (opts: { data: { client_id: string; oauth_query: string } }) =>
+        publicClientImpl(opts),
+    }));
+    mock.module(keysFnPath, () => ({
+      ...originalKeysExports,
+      listApiKeysFn: () => listApiKeysImpl(),
+      createApiKeyFn: (opts: { data: { name: string; expires_in_days?: number | null } }) =>
+        createApiKeyImpl(opts),
+      revokeApiKeyFn: (opts: { data: { id: string } }) => revokeApiKeyImpl(opts),
+    }));
+
+    dom = installHappyDom();
+    rtl = await import("@testing-library/react/pure");
+    authMod = await import("./index");
+    originalFetch = globalThis.fetch;
+  });
+
+  beforeEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  afterEach(() => {
+    rtl.cleanup();
+    dom.resetBody();
+    globalThis.fetch = originalFetch;
+  });
+
+  afterAll(async () => {
+    mock.module(sessionFnPath, () => originalSessionExports);
+    mock.module(keysFnPath, () => originalKeysExports);
+    await dom.teardown();
+  });
+
+  function renderWithQuery(node: React.ReactElement) {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    return {
+      queryClient,
+      ...rtl.render(<QueryClientProvider client={queryClient}>{node}</QueryClientProvider>),
+    };
+  }
+
+  test("LoginPage 自动聚焦邮箱、支持密码显隐、过滤非法跳转并在成功后导航", async () => {
+    const { LoginPage } = authMod;
+    const navigated: string[] = [];
+    const fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      fetchCalls.push({ url: String(input), init });
+      return new Response(JSON.stringify({ user: { id: "u1" } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const { container } = renderWithQuery(
+      <LoginPage
+        onNavigate={(target) => navigated.push(target)}
+        redirect="/explore?metric=active_headcount"
+      />,
+    );
+    const view = rtl.within(container);
+
+    const emailInput = view.getByLabelText("邮箱") as HTMLInputElement;
+    const passwordInput = view.getByLabelText("密码") as HTMLInputElement;
+    expect(document.activeElement).toBe(emailInput);
+
+    expect(passwordInput.type).toBe("password");
+    rtl.fireEvent.click(view.getByRole("button", { name: "显示密码" }));
+    expect(passwordInput.type).toBe("text");
+    rtl.fireEvent.click(view.getByRole("button", { name: "隐藏密码" }));
+    expect(passwordInput.type).toBe("password");
+
+    rtl.fireEvent.change(emailInput, { target: { value: "analyst@example.com" } });
+    rtl.fireEvent.change(passwordInput, { target: { value: "secret123" } });
+    rtl.fireEvent.click(view.getByRole("button", { name: "登录" }));
+
+    await rtl.waitFor(() => {
+      expect(navigated).toEqual(["/explore?metric=active_headcount"]);
+    });
+    expect(fetchCalls).toHaveLength(1);
+    expect(fetchCalls[0]?.url).toBe("/api/auth/sign-in/email");
+    expect(fetchCalls[0]?.init?.credentials).toBe("include");
+  });
+
+  test("LoginPage 阻止恶意 redirect 并展示中文登录错误", async () => {
+    const { LoginPage } = authMod;
+    const navigated: string[] = [];
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({ code: "INVALID_EMAIL_OR_PASSWORD", message: "Invalid email or password" }),
+        {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        },
+      )) as unknown as typeof fetch;
+
+    const { container } = renderWithQuery(
+      <LoginPage onNavigate={(target) => navigated.push(target)} redirect="//evil.com" />,
+    );
+    const view = rtl.within(container);
+
+    rtl.fireEvent.change(view.getByLabelText("邮箱"), { target: { value: "a@example.com" } });
+    rtl.fireEvent.change(view.getByLabelText("密码"), { target: { value: "wrong" } });
+    rtl.fireEvent.click(view.getByRole("button", { name: "登录" }));
+
+    await rtl.waitFor(() => {
+      expect(view.getByRole("alert").textContent).toContain("邮箱或密码不正确");
+    });
+    expect(navigated).toEqual([]);
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ user: { id: "u1" } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as unknown as typeof fetch;
+
+    rtl.fireEvent.click(view.getByRole("button", { name: "登录" }));
+    await rtl.waitFor(() => {
+      expect(navigated).toEqual(["/boards"]);
+    });
+  });
+
+  test("ConsentPage 展示服务端已校验的 client_id、redirect_uri、claims 与中文权限说明，并提交授权决定", async () => {
+    const { ConsentPage } = authMod;
+    const verifiedCalls: Array<{ client_id: string; oauth_query: string }> = [];
+    publicClientImpl = async ({ data }) => {
+      verifiedCalls.push(data);
+      return {
+        client_id: data.client_id,
+        client_name: "Claude Desktop",
+      };
+    };
+
+    const consentPosts: Array<{ accept: boolean; oauth_query: string }> = [];
+    const redirected: string[] = [];
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      consentPosts.push(JSON.parse(String(init?.body)) as { accept: boolean; oauth_query: string });
+      return new Response(
+        JSON.stringify({ url: "https://client.example.test/cb?code=abc&state=s1" }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    const oauthParams = new URLSearchParams({
+      client_id: "mcp_client_01",
+      redirect_uri: "https://client.example.test/cb",
+      scope: "openid profile mcp offline_access",
+      claims: JSON.stringify({ userinfo: { email: null, department: null } }),
+      sig: "valid_sig",
+    }).toString();
+
+    const { container } = renderWithQuery(
+      <ConsentPage onRedirect={(url) => redirected.push(url)} searchStr={`?${oauthParams}`} />,
+    );
+    const view = rtl.within(container);
+
+    await rtl.waitFor(() => {
+      expect(view.getByText("Claude Desktop")).toBeTruthy();
+    });
+    expect(verifiedCalls).toEqual([{ client_id: "mcp_client_01", oauth_query: oauthParams }]);
+    expect(view.getByText("mcp_client_01")).toBeTruthy();
+    expect(view.getByText("https://client.example.test/cb")).toBeTruthy();
+    expect(view.getByText("按你的数据权限使用 PA 分析工具")).toBeTruthy();
+    expect(view.getByText("在本次会话结束后继续访问")).toBeTruthy();
+    expect(view.getByText("确认你的账号身份")).toBeTruthy();
+    expect(view.getByText("读取账号资料")).toBeTruthy();
+    expect(view.getByText("email")).toBeTruthy();
+    expect(view.getByText("department")).toBeTruthy();
+
+    const allowButton = view.getByRole("button", { name: "允许访问" }) as HTMLButtonElement;
+    expect(allowButton.disabled).toBe(false);
+    rtl.fireEvent.click(allowButton);
+
+    await rtl.waitFor(() => {
+      expect(redirected).toEqual(["https://client.example.test/cb?code=abc&state=s1"]);
+    });
+    expect(consentPosts).toEqual([{ accept: true, oauth_query: oauthParams }]);
+  });
+
+  test("ConsentPage 拒绝渲染未签名请求中的 client_id 并禁用授权按钮", () => {
+    const { ConsentPage } = authMod;
+    const { container } = renderWithQuery(
+      <ConsentPage searchStr="?client_id=unverified_client&redirect_uri=https://evil.example/cb" />,
+    );
+    const view = rtl.within(container);
+
+    expect(view.getByText("授权请求无效或已过期")).toBeTruthy();
+    expect(container.textContent).not.toContain("unverified_client");
+    expect(container.textContent).not.toContain("evil.example");
+    expect((view.getByRole("button", { name: "允许访问" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect((view.getByRole("button", { name: "拒绝" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  test("ApiKeysDialog 强制勾选一次性密钥保存确认，并通过 AlertDialog 二次确认吊销", async () => {
+    const { ApiKeysDialog } = authMod;
+    let storedKeys: ApiKeyDto[] = [
+      {
+        id: "key_1",
+        name: "桌面客户端",
+        prefix: "pa_live1",
+        created_at: "2026-05-01T08:00:00.000Z",
+        last_request: null,
+        expires_at: null,
+      },
+      {
+        id: "key_2",
+        name: "旧脚本",
+        prefix: "pa_old99",
+        created_at: "2025-01-01T08:00:00.000Z",
+        last_request: "2025-02-01T09:30:00.000Z",
+        expires_at: "2025-03-01T00:00:00.000Z",
+      },
+    ];
+    const revokedIds: string[] = [];
+    const createdInputs: Array<{ name: string; expires_in_days?: number | null }> = [];
+
+    listApiKeysImpl = async () => storedKeys;
+    createApiKeyImpl = async ({ data }) => {
+      createdInputs.push(data);
+      const created: CreateApiKeyResponseDto = {
+        id: "key_new",
+        name: data.name,
+        prefix: "pa_new01",
+        created_at: "2026-06-01T10:00:00.000Z",
+        last_request: null,
+        expires_at: "2026-08-30T10:00:00.000Z",
+        key: "pa_new01_super_secret_one_time_value",
+      };
+      storedKeys = [...storedKeys, created];
+      return created;
+    };
+    revokeApiKeyImpl = async ({ data }) => {
+      revokedIds.push(data.id);
+      storedKeys = storedKeys.filter((item) => item.id !== data.id);
+      return { ok: true };
+    };
+
+    const { baseElement } = renderWithQuery(<ApiKeysDialog onOpenChange={() => {}} open />);
+    const view = rtl.within(baseElement);
+
+    await rtl.waitFor(() => {
+      expect(view.getByText("桌面客户端")).toBeTruthy();
+    });
+    expect(view.getByText("未使用")).toBeTruthy();
+    expect(view.getByText("永不过期")).toBeTruthy();
+    expect(view.getByText("已过期")).toBeTruthy();
+
+    // 新建密钥流程：验证一次性密钥展示与勾选确认锁
+    rtl.fireEvent.click(view.getByRole("button", { name: "新建密钥" }));
+    const nameInput = await view.findByLabelText("名称");
+    rtl.fireEvent.change(nameInput, { target: { value: "自动化脚本" } });
+    rtl.fireEvent.click(view.getByRole("button", { name: "创建密钥" }));
+
+    await rtl.waitFor(() => {
+      expect(view.getByText("pa_new01_super_secret_one_time_value")).toBeTruthy();
+    });
+    expect(createdInputs).toEqual([{ name: "自动化脚本", expires_in_days: 90 }]);
+    expect(view.getByRole("button", { name: "复制密钥" })).toBeTruthy();
+
+    const doneButton = view.getByRole("button", { name: "完成" }) as HTMLButtonElement;
+    expect(doneButton.disabled).toBe(true);
+
+    // 未勾选时尝试按 Escape 不应关闭一次性密钥窗口
+    rtl.fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(view.getByText("pa_new01_super_secret_one_time_value")).toBeTruthy();
+
+    // 勾选“我已安全保存此密钥”后解锁完成按钮
+    const confirmCheckbox = view.getByRole("checkbox", { name: "我已安全保存此密钥" });
+    expect(confirmCheckbox.getAttribute("aria-checked")).toBe("false");
+    rtl.fireEvent.click(view.getByText("我已安全保存此密钥"));
+    expect(confirmCheckbox.getAttribute("aria-checked")).toBe("true");
+    expect(doneButton.disabled).toBe(false);
+
+    rtl.fireEvent.click(doneButton);
+    await rtl.waitFor(() => {
+      expect(view.queryByText("pa_new01_super_secret_one_time_value")).toBeNull();
+    });
+
+    // 吊销流程：必须先经 AlertDialog 二次确认
+    rtl.fireEvent.click(view.getByRole("button", { name: "吊销 桌面客户端" }));
+    await rtl.waitFor(() => {
+      expect(view.getByText("吊销「桌面客户端」？")).toBeTruthy();
+    });
+    expect(revokedIds).toEqual([]);
+
+    // 取消不应触发吊销
+    rtl.fireEvent.click(view.getByRole("button", { name: "取消" }));
+    expect(revokedIds).toEqual([]);
+
+    // 再次打开并确认吊销
+    rtl.fireEvent.click(view.getByRole("button", { name: "吊销 桌面客户端" }));
+    const confirmRevokeButton = await view.findByRole("button", { name: "确认吊销" });
+    rtl.fireEvent.click(confirmRevokeButton);
+
+    await rtl.waitFor(() => {
+      expect(revokedIds).toEqual(["key_1"]);
+    });
+  });
+
+  test("AccountDialog 展示当前用户角色徽章、组织范围与敏感域权限", () => {
+    const { AccountDialog } = authMod;
+    const principal: PrincipalDto = {
+      userId: "u_analyst",
+      name: "林清",
+      email: "linqing@example.com",
+      role: "analyst",
+      orgScope: {
+        kind: "scoped",
+        organizations: ["研发中心"],
+        department_ids: ["dept_ai"],
+      },
+      sensitiveScopes: ["restricted_metrics"],
+    };
+
+    const { baseElement } = renderWithQuery(
+      <AccountDialog onOpenChange={() => {}} open principal={principal} />,
+    );
+    const view = rtl.within(baseElement);
+
+    expect(view.getAllByText("林清").length).toBeGreaterThan(0);
+    expect(view.getAllByText("linqing@example.com").length).toBeGreaterThan(0);
+    expect(view.getAllByText("分析师").length).toBeGreaterThan(0);
+    expect(view.getByText("研发中心")).toBeTruthy();
+    expect(view.getByText("dept_ai")).toBeTruthy();
+    expect(view.getByText("受限指标")).toBeTruthy();
+  });
+});

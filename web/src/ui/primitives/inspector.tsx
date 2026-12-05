@@ -1,0 +1,262 @@
+import { ChevronRightIcon } from "lucide-react";
+import type * as React from "react";
+import { useState } from "react";
+import { cn } from "#/lib/cn";
+import { BlockedHint, Hint } from "#/ui/primitives/hint";
+import { SECTION_TITLE_TEXT } from "#/ui/primitives/surface";
+
+export const INSPECTOR_SECTION_CLASS =
+  "border-b-[0.5px] border-pa-line px-3 py-2.5 last:border-b-0 md:px-2.5 md:py-2 " +
+  "group-data-[face=profile]/inspector:border-b-0 group-data-[face=profile]/inspector:p-4 " +
+  "group-data-[face=profile]/inspector:pb-0";
+
+const INSPECTOR_SECTION_HEADER_CLASS =
+  "group/panel-section-header flex h-11 items-center justify-between gap-2.5 pl-2.5 md:h-8 md:pl-2";
+const INSPECTOR_SECTION_CONTENT_CLASS =
+  "px-2.5 pt-1 md:px-2 group-data-[face=profile]/inspector:px-0";
+const INSPECTOR_SECTION_RULE_CLASS =
+  "mx-2 hidden border-pa-line border-b-[0.5px] pt-4 " +
+  "group-data-[face=profile]/inspector:group-[&:not(:last-child)]/section:block";
+
+// 6.5 = InspectorRow 图标宽 4 + 间距 2.5，用于子行与名称列对齐。
+export const INSPECTOR_ROW_INDENT_CLASS = "ml-6.5";
+
+export function InspectorSection({
+  title,
+  icon,
+  blocked,
+  description,
+  actions,
+  collapsible = false,
+  defaultExpanded = true,
+  children,
+  contentClassName,
+}: {
+  title: React.ReactNode;
+  icon?: React.ReactNode;
+  blocked?: React.ReactNode;
+  description?: React.ReactNode;
+  actions?: React.ReactNode;
+  collapsible?: boolean;
+  defaultExpanded?: boolean;
+  children?: React.ReactNode;
+  contentClassName?: string;
+}): React.ReactElement {
+  const [expanded, setExpanded] = useState(defaultExpanded);
+  const open = !collapsible || expanded;
+  const heading = (
+    <>
+      {icon ? (
+        <span
+          aria-hidden="true"
+          className="flex shrink-0 items-center text-pa-faint [&_svg]:size-4"
+          data-slot="inspector-section-icon"
+        >
+          {icon}
+        </span>
+      ) : null}
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-1">
+          <h3 className={cn("truncate", SECTION_TITLE_TEXT, blocked && "text-pa-faint")}>
+            {title}
+          </h3>
+          {blocked ? <BlockedHint reason={blocked} /> : null}
+          {collapsible ? (
+            <ChevronRightIcon
+              aria-hidden="true"
+              className={cn(
+                "size-3 shrink-0 text-pa-faint transition-transform duration-150 group-hover/disclosure:text-pa-ink",
+                expanded && "rotate-90",
+              )}
+            />
+          ) : null}
+        </div>
+        {description ? <Hint className="truncate">{description}</Hint> : null}
+      </div>
+    </>
+  );
+  return (
+    <section className={cn("group/section", INSPECTOR_SECTION_CLASS)} data-slot="inspector-section">
+      <header
+        className={cn(INSPECTOR_SECTION_HEADER_CLASS, collapsible && "group/disclosure")}
+        data-slot="inspector-section-header"
+      >
+        {collapsible ? (
+          <button
+            aria-expanded={expanded}
+            className="pa-focus flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md text-left"
+            onClick={() => setExpanded((value) => !value)}
+            type="button"
+          >
+            {heading}
+          </button>
+        ) : (
+          heading
+        )}
+        {actions ? (
+          <div className="flex shrink-0 items-center gap-1" data-slot="inspector-section-actions">
+            {actions}
+          </div>
+        ) : null}
+      </header>
+      {children ? (
+        <div
+          className={cn(INSPECTOR_SECTION_CONTENT_CLASS, contentClassName, !open && "hidden")}
+          data-slot="inspector-section-content"
+        >
+          {children}
+        </div>
+      ) : null}
+      <div
+        aria-hidden="true"
+        className={INSPECTOR_SECTION_RULE_CLASS}
+        data-slot="inspector-section-rule"
+      />
+    </section>
+  );
+}
+
+export type InspectorFace = "settings" | "profile";
+
+export function InspectorBody({
+  face = "settings",
+  children,
+  className,
+}: {
+  face?: InspectorFace;
+  children: React.ReactNode;
+  className?: string;
+}): React.ReactElement {
+  return (
+    <div
+      className={cn(
+        "group/inspector flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pb-8",
+        className,
+      )}
+      data-face={face}
+      data-slot="inspector-body"
+    >
+      {children}
+    </div>
+  );
+}
+
+export function InspectorProfileCard({
+  icon,
+  title,
+  description,
+  action,
+  children,
+}: {
+  icon?: React.ReactNode;
+  title: React.ReactNode;
+  description?: React.ReactNode;
+  action?: React.ReactNode;
+  children?: React.ReactNode;
+}): React.ReactElement {
+  return (
+    <section className="mx-4 rounded-xl bg-pa-canvas" data-slot="inspector-profile-card">
+      <div className="p-5 pb-3">
+        {icon || action ? (
+          <div className="flex h-8 items-center justify-between gap-2">
+            <span aria-hidden="true" className="flex items-center text-pa-muted [&_svg]:size-5">
+              {icon}
+            </span>
+            {action}
+          </div>
+        ) : null}
+        <h2 className="break-words font-semibold text-lg text-pa-ink">{title}</h2>
+        {description !== undefined ? (
+          <p className="pt-1 text-pa-muted text-sm leading-5">{description || "—"}</p>
+        ) : null}
+      </div>
+      {children ? (
+        <div className="flex flex-col pr-5 pb-3 pl-3" data-slot="inspector-profile-facts">
+          {children}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+export function InspectorRow({
+  icon,
+  label,
+  indent,
+  blocked,
+  actions,
+  onClick,
+  children,
+}: {
+  icon?: React.ReactNode;
+  label: React.ReactNode;
+  indent?: boolean;
+  blocked?: React.ReactNode;
+  actions?: React.ReactNode;
+  onClick?: () => void;
+  children?: React.ReactNode;
+}): React.ReactElement {
+  const box = cn(
+    "flex min-h-11 min-w-0 grow items-center justify-between gap-3 rounded-md px-2 text-left text-sm md:min-h-8",
+    indent && INSPECTOR_ROW_INDENT_CLASS,
+    onClick && "pa-focus cursor-pointer hover:bg-pa-surface",
+  );
+  const name = (
+    <span className="flex min-w-0 grow items-center gap-2.5">
+      {icon ? (
+        <span
+          className="flex shrink-0 items-center text-pa-faint [&_svg]:size-4"
+          data-slot="inspector-row-icon"
+        >
+          {icon}
+        </span>
+      ) : null}
+      <span
+        className={cn(
+          "min-w-0 truncate leading-5",
+          blocked ? "text-pa-faint" : "group-data-[face=settings]/inspector:text-pa-muted",
+        )}
+        title={typeof label === "string" ? label : undefined}
+      >
+        {label}
+      </span>
+      {blocked ? <BlockedHint reason={blocked} /> : null}
+    </span>
+  );
+  const value = children ? (
+    <span
+      className={cn(
+        "flex max-w-3/5 min-w-0 items-center justify-end gap-1 py-1",
+        typeof children !== "string" && "shrink-0",
+      )}
+    >
+      {typeof children === "string" ? (
+        <span className="min-w-0 truncate text-pa-muted text-xs" title={children}>
+          {children}
+        </span>
+      ) : (
+        children
+      )}
+    </span>
+  ) : null;
+  const inner = onClick ? (
+    <button className={box} data-slot="inspector-row-box" onClick={onClick} type="button">
+      {name}
+      {value}
+    </button>
+  ) : (
+    <div className={box} data-slot="inspector-row-box">
+      {name}
+      {value}
+    </div>
+  );
+  return (
+    <div
+      className="flex min-w-0 items-center gap-0.5 group-data-[face=profile]/inspector:py-0.5"
+      data-slot="inspector-row"
+    >
+      {inner}
+      {actions ? <div className="flex shrink-0 items-center gap-0.5">{actions}</div> : null}
+    </div>
+  );
+}

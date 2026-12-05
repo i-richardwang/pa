@@ -1,0 +1,201 @@
+import { describe, expect, test } from "bun:test";
+import type {
+  App,
+  McpUiHostCapabilities,
+  McpUiHostContext,
+} from "@modelcontextprotocol/ext-apps/app-with-deps";
+import {
+  applyHostContext,
+  connectFailure,
+  connectHostShell,
+  createHostStore,
+  EMPTY_SAFE_AREA_INSETS,
+  exitFullscreen,
+  HOST_SHELL_INITIAL,
+  type HostShellLifecycleApp,
+  requestFullscreen,
+  safeAreaPaddingStyle,
+} from "./host_shell.ts";
+
+describe("host_shell", () => {
+  test("状态存储合并部分更新并支持函数式更新", () => {
+    const store = createHostStore({ ...HOST_SHELL_INITIAL, payload: null as string | null });
+    store.set({ payload: "first" });
+    expect(store.get().payload).toBe("first");
+    store.set((current) => ({ payload: `${current.payload}-second` }));
+    expect(store.get()).toEqual({
+      ...HOST_SHELL_INITIAL,
+      payload: "first-second",
+    });
+  });
+
+  test("宿主上下文只更新它提供的字段，其余字段保持不变", () => {
+    const store = createHostStore({ ...HOST_SHELL_INITIAL });
+    applyHostContext(store, undefined);
+    expect(store.get()).toEqual(HOST_SHELL_INITIAL);
+
+    applyHostContext(store, { availableDisplayModes: ["inline", "fullscreen"] });
+    expect(store.get().displayMode).toBe("inline");
+    expect(store.get().canFullscreen).toBe(true);
+
+    applyHostContext(store, {
+      displayMode: "fullscreen",
+      safeAreaInsets: { top: 12, right: -4, bottom: 16, left: 8 },
+    });
+    expect(store.get().displayMode).toBe("fullscreen");
+    expect(store.get().canFullscreen).toBe(true);
+    expect(store.get().safeAreaInsets).toEqual({ top: 12, right: 0, bottom: 16, left: 8 });
+  });
+
+  test("安全区样式在全零时不返回内边距，有正值时输出四边像素", () => {
+    expect(safeAreaPaddingStyle(EMPTY_SAFE_AREA_INSETS)).toBeUndefined();
+    expect(safeAreaPaddingStyle({ top: 10, right: 0, bottom: 20, left: 4 })).toEqual({
+      paddingTop: 10,
+      paddingRight: 0,
+      paddingBottom: 20,
+      paddingLeft: 4,
+    });
+  });
+
+  test("主题切换同步到 documentElement 的 data-theme 与 colorScheme", () => {
+    const prevDocument = globalThis.document;
+    const root = {
+      dataset: {} as Record<string, string>,
+      style: {
+        colorScheme: "",
+        removeProperty(prop: string) {
+          if (prop === "color-scheme") this.colorScheme = "";
+        },
+      },
+    };
+    (globalThis as unknown as { document: unknown }).document = { documentElement: root };
+    try {
+      const store = createHostStore({ ...HOST_SHELL_INITIAL });
+      applyHostContext(store, { theme: "dark" });
+      expect(root.dataset.theme).toBe("dark");
+      expect(root.style.colorScheme).toBe("dark");
+
+      applyHostContext(store, { theme: "light" });
+      expect(root.dataset.theme).toBe("light");
+      expect(root.style.colorScheme).toBe("light");
+    } finally {
+      (globalThis as unknown as { document: unknown }).document = prevDocument;
+    }
+  });
+
+  test("全屏与退出全屏先按宿主响应更新状态，未达到目标模式时抛错", async () => {
+    const store = createHostStore({ ...HOST_SHELL_INITIAL, canFullscreen: true });
+    const fakeApp = (mode: "inline" | "fullscreen") =>
+      ({ requestDisplayMode: async () => ({ mode }) }) as unknown as App;
+
+    await requestFullscreen(fakeApp("fullscreen"), store);
+    expect(store.get().displayMode).toBe("fullscreen");
+
+    await expect(requestFullscreen(fakeApp("inline"), store)).rejects.toThrow("全屏");
+    expect(store.get().displayMode).toBe("inline");
+
+    store.set({ displayMode: "fullscreen" });
+    await exitFullscreen(fakeApp("inline"), store);
+    expect(store.get().displayMode).toBe("inline");
+
+    await expect(exitFullscreen(fakeApp("fullscreen"), store)).rejects.toThrow("退出全屏");
+    expect(store.get().displayMode).toBe("fullscreen");
+  });
+
+  test("连接失败提示包含错误原因", () => {
+    expect(connectFailure(new Error("timeout"))).toBe("无法连接到 MCP 客户端：timeout");
+    expect(connectFailure("boom")).toBe("无法连接到 MCP 客户端：boom");
+  });
+
+  test("connectHostShell 在握手前注册所有生命周期事件并在 teardown 时清理", async () => {
+    const events: string[] = [];
+    const listeners = new Map<string, ((params: unknown) => void)[]>();
+    let teardownCalled = false;
+
+    const fakeApp: HostShellLifecycleApp = {
+      onteardown: undefined,
+      addEventListener(event, handler) {
+        events.push(`listen:${event}`);
+        const list = listeners.get(event) ?? [];
+        list.push(handler as (params: unknown) => void);
+        listeners.set(event, list);
+      },
+      async connect() {
+        expect(typeof fakeApp.onteardown).toBe("function");
+        events.push("connect");
+      },
+      getHostContext(): McpUiHostContext {
+        return {
+          displayMode: "inline",
+          availableDisplayModes: ["inline", "fullscreen"],
+          safeAreaInsets: { top: 6, right: 0, bottom: 6, left: 0 },
+        };
+      },
+      getHostCapabilities(): McpUiHostCapabilities {
+        return { downloadFile: {}, openLinks: {} };
+      },
+    };
+
+    const store = createHostStore({ ...HOST_SHELL_INITIAL });
+    const received: string[] = [];
+
+    const connected = await connectHostShell(fakeApp, store, {
+      onToolInput: () => received.push("input"),
+      onToolResult: () => received.push("result"),
+      onToolCancelled: () => received.push("cancelled"),
+      onTeardown: () => {
+        teardownCalled = true;
+      },
+    });
+
+    expect(connected).toBe(true);
+    expect(events.slice(0, 4)).toEqual([
+      "listen:toolinput",
+      "listen:toolresult",
+      "listen:toolcancelled",
+      "listen:hostcontextchanged",
+    ]);
+    expect(events[4]).toBe("connect");
+    expect(store.get()).toMatchObject({
+      connected: true,
+      canFullscreen: true,
+      capabilities: { downloadFile: {}, openLinks: {} },
+      safeAreaInsets: { top: 6, right: 0, bottom: 6, left: 0 },
+    });
+
+    for (const fn of listeners.get("toolinput") ?? []) fn({ arguments: {} });
+    for (const fn of listeners.get("toolresult") ?? []) fn({ content: [] });
+    for (const fn of listeners.get("toolcancelled") ?? []) fn({ reason: "user" });
+    for (const fn of listeners.get("hostcontextchanged") ?? []) fn({ displayMode: "fullscreen" });
+    expect(received).toEqual(["input", "result", "cancelled"]);
+    expect(store.get().displayMode).toBe("fullscreen");
+
+    const teardownRes = await fakeApp.onteardown?.({}, {} as never);
+    expect(teardownRes).toEqual({});
+    expect(teardownCalled).toBe(true);
+  });
+
+  test("connectHostShell 在连接失败时通过 onConnectError 上报原因", async () => {
+    const fakeApp: HostShellLifecycleApp = {
+      onteardown: undefined,
+      addEventListener() {},
+      async connect() {
+        throw new Error("handshake failed");
+      },
+      getHostContext: () => undefined,
+      getHostCapabilities: () => undefined,
+    };
+    const store = createHostStore({ ...HOST_SHELL_INITIAL });
+    let captured = "";
+
+    const ok = await connectHostShell(fakeApp, store, {
+      onConnectError: (message) => {
+        captured = message;
+      },
+    });
+
+    expect(ok).toBe(false);
+    expect(store.get().connected).toBe(false);
+    expect(captured).toBe("无法连接到 MCP 客户端：handshake failed");
+  });
+});

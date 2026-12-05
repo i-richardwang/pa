@@ -1,0 +1,138 @@
+import type { CatalogDto, PrincipalDto } from "@pa/semantic";
+import { CheckIcon } from "lucide-react";
+import type { ReactElement } from "react";
+import {
+  Avatar,
+  Badge,
+  Button,
+  Dialog,
+  DialogClose,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+  InspectorRow,
+} from "#/ui/index";
+import { formatSensitiveScope, ROLE_LABELS, summarizeOrgScope } from "./auth_format";
+
+export type AccountDialogProps = {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  principal: PrincipalDto;
+  catalog?: CatalogDto;
+};
+
+function capabilitiesForRole(role: PrincipalDto["role"]): string[] {
+  const viewerCapabilities = [
+    "在授权组织与敏感域范围内浏览看板、报告与数据字典",
+    "在 AI 客户端通过 MCP 或个人 API 密钥按本人权限发起分析查询",
+    "管理本人的 API 密钥与查询记录",
+  ];
+  if (role === "viewer") return viewerCapabilities;
+  const analystCapabilities = [...viewerCapabilities, "在工作台创建、编辑、归档报告与看板"];
+  if (role === "analyst") return analystCapabilities;
+  return [
+    ...analystCapabilities,
+    "管理用户账号、角色与数据权限范围",
+    "维护业务术语、审核缺口反馈并查看全局使用概览",
+  ];
+}
+
+export function AccountDialog({
+  open,
+  onOpenChange,
+  principal,
+  catalog,
+}: AccountDialogProps): ReactElement {
+  const initial = (
+    principal.name.trim().charAt(0) ||
+    principal.email.charAt(0) ||
+    "?"
+  ).toUpperCase();
+  const orgSummary = summarizeOrgScope(principal.orgScope, catalog);
+  const roleLabel = ROLE_LABELS[principal.role];
+
+  return (
+    <Dialog onOpenChange={onOpenChange} open={open}>
+      <DialogPopup className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>账户信息</DialogTitle>
+        </DialogHeader>
+        <DialogPanel className="flex flex-col gap-5">
+          <div className="flex items-center gap-3.5 rounded-xl bg-pa-canvas p-4">
+            <Avatar shape="square" size="default" tone="accent">
+              {initial}
+            </Avatar>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <span className="truncate font-medium text-base text-pa-fg">{principal.name}</span>
+                <Badge variant={principal.role === "admin" ? "success" : "default"}>
+                  {roleLabel}
+                </Badge>
+              </div>
+              <div className="truncate text-pa-muted text-xs">{principal.email}</div>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-pa-canvas p-2.5">
+            <InspectorRow label="姓名">{principal.name}</InspectorRow>
+            <InspectorRow label="邮箱">{principal.email}</InspectorRow>
+            <InspectorRow label="角色">
+              <Badge variant={principal.role === "admin" ? "success" : "default"}>
+                {roleLabel}
+              </Badge>
+            </InspectorRow>
+            <InspectorRow label="组织范围">
+              {orgSummary.kind === "all" ? (
+                <Badge variant="success">{orgSummary.label}</Badge>
+              ) : orgSummary.kind === "empty" ? (
+                <span className="text-right text-pa-muted text-xs">{orgSummary.label}</span>
+              ) : (
+                <div className="flex flex-wrap justify-end gap-1">
+                  {orgSummary.organizations.map((org) => (
+                    <Badge key={`org:${org}`}>{org}</Badge>
+                  ))}
+                  {orgSummary.departments.map((dept) => (
+                    <Badge key={`dept:${dept}`}>{dept}</Badge>
+                  ))}
+                </div>
+              )}
+            </InspectorRow>
+            <InspectorRow label="敏感域权限">
+              {principal.sensitiveScopes.length === 0 ? (
+                <span className="text-pa-muted text-xs">无受限敏感域权限</span>
+              ) : (
+                <div className="flex flex-wrap justify-end gap-1">
+                  {principal.sensitiveScopes.map((scope) => (
+                    <Badge key={scope}>{formatSensitiveScope(scope, catalog)}</Badge>
+                  ))}
+                </div>
+              )}
+            </InspectorRow>
+          </div>
+
+          <section className="flex flex-col gap-2">
+            <h3 className="px-1 font-medium text-pa-muted text-xs">当前角色能力</h3>
+            <div className="rounded-xl bg-pa-canvas p-3.5">
+              <ul className="space-y-2 text-sm text-pa-fg">
+                {capabilitiesForRole(principal.role).map((capability) => (
+                  <li className="flex items-start gap-2" key={capability}>
+                    <CheckIcon
+                      aria-hidden="true"
+                      className="mt-0.5 size-3.5 shrink-0 text-pa-muted"
+                    />
+                    <span>{capability}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </section>
+        </DialogPanel>
+        <DialogFooter>
+          <DialogClose render={<Button variant="subtle" />}>关闭</DialogClose>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+}
