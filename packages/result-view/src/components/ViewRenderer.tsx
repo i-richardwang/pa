@@ -1,0 +1,469 @@
+import type { Presentation, QueryResult } from "@pa/semantic";
+import { ArrowUpRight, CircleAlertIcon, Download, Info } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
+import { sceneInsetClass } from "../chart_config.ts";
+import {
+  compileView,
+  resolveDrilldownTarget,
+  type CompiledView,
+  type DrilldownTarget,
+} from "../compiler/index.ts";
+import { VIEW_SCENES, type ViewScene } from "../scene.ts";
+import { ActionButton } from "./ActionButton.tsx";
+import { DataTable } from "./DataTable.tsx";
+import { ViewChartCanvas } from "./EChart.tsx";
+import { Kpis } from "./Kpis.tsx";
+import { LoadingMark } from "./LoadingMark.tsx";
+import { Notices, noticesVisible } from "./Notices.tsx";
+import { QueryNotesDetails } from "./QueryNotes.tsx";
+import { ScopeBadge } from "./ScopeBadge.tsx";
+import type { ViewActions } from "./ViewActions.ts";
+import type { ExportLink, NoticeViewModel, ObservationPeriod } from "./ViewModels.ts";
+
+export type ViewState = "loading" | "error" | "empty" | "ready";
+
+export type ViewRendererProps = {
+  /** 宿主场景，所有布局和装饰统一查表 `VIEW_SCENES[scene]`。 */
+  scene: ViewScene;
+  /** 显式视图状态；省略时按 `error` 与 `result` 自动推导。 */
+  state?: ViewState;
+  result?: QueryResult | null;
+  presentation?: Presentation;
+  /** 作者自定义标题；提供时优先于 `structure_title`。 */
+  title?: string;
+  error?: string | Error | null;
+  emptyMessage?: string;
+  loadingLabel?: string;
+  exportLink?: ExportLink;
+  truncated?: string;
+  actions?: ViewActions;
+  onDrilldown?: (target: DrilldownTarget) => void;
+  className?: string;
+};
+
+const DEFAULT_PRESENTATION: Presentation = { type: "table" };
+const DEFAULT_EMPTY_MESSAGE = "没有找到符合这些条件的数据。";
+const FALLBACK_TITLE = "查询结果";
+const NO_ACTIONS: ViewActions = {};
+
+function buildNoticeModel(result: QueryResult, truncated: string | undefined): NoticeViewModel {
+  const observations: ObservationPeriod[] = result.metadata.buckets.flatMap((bucket) =>
+    bucket.observation
+      ? [
+          {
+            requested: { from: bucket.from, to: bucket.to },
+            status: bucket.observation.status,
+            ...(bucket.observation.occurrence ? { occurrence: bucket.observation.occurrence } : {}),
+          },
+        ]
+      : [],
+  );
+  return {
+    rows: result.rows,
+    ...(truncated ? { truncated } : {}),
+    ...(observations.length ? { observations } : {}),
+  };
+}
+
+function ViewActionButtons({ actions }: { actions: ViewActions }) {
+  const [pendingAction, setPendingAction] = useState<"export" | "explore" | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const runAsync = async (kind: "export" | "explore", fn: () => Promise<void> | void) => {
+    setPendingAction(kind);
+    setActionError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "当前环境无法完成此操作。");
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
+  const { exportCsv, inspectDetails, openInExplore: explore } = actions;
+  const runExplore = explore?.run;
+  const hasAny = Boolean(exportCsv || inspectDetails || explore);
+  if (!hasAny) return null;
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {exportCsv && (
+        <ActionButton
+          disabled={pendingAction === "export"}
+          onClick={() => void runAsync("export", exportCsv)}
+        >
+          <Download />
+          导出 CSV
+        </ActionButton>
+      )}
+      {inspectDetails && (
+        <ActionButton onClick={inspectDetails}>
+          <Info />
+          查看口径
+        </ActionButton>
+      )}
+      {explore &&
+        (runExplore ? (
+          <ActionButton
+            disabled={pendingAction === "explore"}
+            onClick={() => void runAsync("explore", runExplore)}
+          >
+            <ArrowUpRight />
+            在控制台打开
+          </ActionButton>
+        ) : explore.href ? (
+          <a
+            href={explore.href}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-pa-line-strong bg-pa-bg px-2.5 py-1 font-medium text-pa-fg text-xs hover:bg-pa-surface pa-focus [&_svg]:size-3.5"
+          >
+            <ArrowUpRight />
+            在控制台打开
+          </a>
+        ) : null)}
+      {actionError && (
+        <span role="alert" className="text-pa-danger-fg text-xs">
+          {actionError}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function NoticeBanner({ compiled, scene }: { compiled: CompiledView; scene: ViewScene }) {
+  const items = compiled.notices.filter((notice) => {
+    if (notice.kind === "fallback") return true;
+    if (scene === "tile") return false;
+    return notice.kind === "observation" || notice.kind === "user_note";
+  });
+  if (!items.length) return null;
+
+  return (
+    <div
+      data-slot="view-notices"
+      className={`shrink-0 ${sceneInsetClass(scene)} py-1.5 text-pa-muted text-xs`}
+    >
+      {items.length === 1 ? (
+        <p>{items[0].message}</p>
+      ) : (
+        <ul className="space-y-0.5">
+          {items.map((item) => (
+            <li key={`${item.kind}:${item.column ?? ""}:${item.message}`}>{item.message}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export function PageFooterBand({
+  leading,
+  children,
+}: {
+  leading?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-pa-line border-t px-3 py-3">
+      {leading && <div className="flex min-w-0 grow items-center gap-2">{leading}</div>}
+      {children}
+    </div>
+  );
+}
+
+export function ViewPageFooter({
+  result,
+  compiled,
+  actions = NO_ACTIONS,
+  exportLink,
+  truncated,
+  leading,
+}: {
+  result: QueryResult;
+  compiled: CompiledView;
+  actions?: ViewActions;
+  exportLink?: ExportLink;
+  truncated?: string;
+  leading?: ReactNode;
+}) {
+  const count =
+    result.rows.length > 0 && compiled.block.type !== "kpi"
+      ? `共 ${compiled.block.table.rows.length} 行`
+      : null;
+  const noticeModel = buildNoticeModel(result, truncated);
+
+  return (
+    <PageFooterBand leading={leading ?? <ScopeBadge result={result} />}>
+      <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-pa-muted text-xs">
+        {count && <span className="font-medium">{count}</span>}
+        {compiled.block.type !== "kpi" && (
+          <Notices
+            view={noticeModel}
+            exportLink={exportLink}
+            rowCount={compiled.block.table.rows.length}
+            actions={actions}
+            allRows
+          />
+        )}
+        <ViewActionButtons actions={actions} />
+      </div>
+    </PageFooterBand>
+  );
+}
+
+export function ViewRenderer({
+  scene,
+  state,
+  result,
+  presentation,
+  title,
+  error,
+  emptyMessage = DEFAULT_EMPTY_MESSAGE,
+  loadingLabel = "正在加载",
+  exportLink,
+  truncated,
+  actions,
+  onDrilldown,
+  className,
+}: ViewRendererProps) {
+  const traits = VIEW_SCENES[scene];
+  const inset = sceneInsetClass(scene);
+  const activePresentation = presentation ?? DEFAULT_PRESENTATION;
+  const activeActions = actions ?? NO_ACTIONS;
+
+  const compiled = useMemo(
+    () => (result ? compileView(result, activePresentation, { title, truncated }) : null),
+    [result, activePresentation, title, truncated],
+  );
+
+  const errorMessage =
+    typeof error === "string"
+      ? error
+      : error instanceof Error
+        ? error.message
+        : (compiled?.error ?? null);
+
+  const resolvedState: ViewState =
+    state === "loading"
+      ? "loading"
+      : state === "error" || errorMessage !== null
+        ? "error"
+        : state === "empty" || !result || !compiled || compiled.isEmpty
+          ? "empty"
+          : "ready";
+
+  const heading = compiled?.title ?? (title?.trim() || FALLBACK_TITLE);
+  const subtitle = compiled?.subtitle;
+  const headerMeta = [subtitle, result ? `数据截至 ${result.metadata.as_of_month}` : null]
+    .filter(Boolean)
+    .join(" · ");
+
+  const renderBody = () => {
+    if (resolvedState === "loading") {
+      return (
+        <div
+          className={`flex flex-col items-center justify-center ${
+            traits.fill ? "min-h-0 flex-1" : "min-h-[140px]"
+          } ${inset} ${traits.emptyPad}`}
+        >
+          <LoadingMark size={scene === "tile" ? "small" : "default"} label={loadingLabel} />
+        </div>
+      );
+    }
+
+    if (resolvedState === "error") {
+      return (
+        <div
+          role="alert"
+          className={`flex flex-col ${
+            traits.fill ? "min-h-0 flex-1 justify-center" : ""
+          } ${inset} ${traits.emptyPad}`}
+        >
+          <div className="flex items-start gap-2 rounded-lg border border-pa-line bg-pa-wash px-3 py-2.5 text-sm">
+            <CircleAlertIcon
+              aria-hidden="true"
+              className="mt-0.5 size-4 shrink-0 text-pa-danger-fg"
+            />
+            <p className="min-w-0 text-pa-fg-soft">{errorMessage ?? "暂时无法加载此视图。"}</p>
+          </div>
+        </div>
+      );
+    }
+
+    if (resolvedState === "empty" || !result || !compiled) {
+      return (
+        <div
+          className={`flex flex-col ${
+            traits.fill ? "min-h-0 flex-1 justify-center" : ""
+          } ${inset} ${traits.emptyPad}`}
+        >
+          <p className="text-pa-muted text-sm">{emptyMessage}</p>
+        </div>
+      );
+    }
+
+    const block = compiled.block;
+    if (block.type === "kpi") {
+      return (
+        <div className={`flex flex-col ${traits.fill ? "min-h-0 flex-1" : ""}`}>
+          <Kpis
+            totals={block.totals}
+            scene={scene}
+            canOpen={
+              onDrilldown
+                ? (column) =>
+                    result.columns.find((col) => col.key === column)?.drilldown_available === true
+                : undefined
+            }
+            onOpen={
+              onDrilldown
+                ? (column) => {
+                    const metric = block.totals.metrics.find((item) => item.column === column);
+                    const singleRow =
+                      result.rows.length === 1 && result.metadata.buckets.length <= 1;
+                    const target = resolveDrilldownTarget(result, singleRow ? 0 : -1, column, {
+                      ...(metric?.period ? { period: metric.period } : {}),
+                      summary: !singleRow,
+                    });
+                    if (target) onDrilldown(target);
+                  }
+                : undefined
+            }
+          />
+        </div>
+      );
+    }
+
+    const noticeModel = buildNoticeModel(result, truncated);
+    const rowCount = block.table.rows.length;
+    const showNotices = noticesVisible(
+      noticeModel,
+      rowCount,
+      traits.allRows,
+      Boolean(activeActions.requestFullscreen),
+    );
+    const hasExtraActions = Boolean(
+      activeActions.exportCsv || activeActions.inspectDetails || activeActions.openInExplore,
+    );
+    const inlineChromeBar =
+      traits.inlineChrome && (showNotices || hasExtraActions) ? (
+        <div
+          className={`flex shrink-0 flex-wrap items-center gap-2 border-pa-line border-t ${inset} py-2`}
+        >
+          {showNotices && (
+            <Notices
+              view={noticeModel}
+              exportLink={exportLink}
+              rowCount={rowCount}
+              actions={activeActions}
+              allRows={traits.allRows}
+            />
+          )}
+          <ViewActionButtons actions={activeActions} />
+        </div>
+      ) : null;
+
+    return (
+      <div className={`flex flex-col ${traits.fill ? "min-h-0 flex-1" : ""}`}>
+        {"chart" in block ? (
+          <div className={traits.fill ? "flex min-h-0 flex-1 flex-col" : ""}>
+            <ViewChartCanvas
+              chart={block.chart}
+              scene={scene}
+              canOpenPoint={
+                onDrilldown
+                  ? ({ row, column }) => resolveDrilldownTarget(result, row, column) !== null
+                  : undefined
+              }
+              onPointClick={
+                onDrilldown
+                  ? ({ row, column }) => {
+                      const target = resolveDrilldownTarget(result, row, column);
+                      if (target) onDrilldown(target);
+                    }
+                  : undefined
+              }
+            />
+          </div>
+        ) : (
+          <DataTable
+            model={block.table}
+            scene={scene}
+            allRows={traits.allRows}
+            canOpenCell={
+              onDrilldown
+                ? (row, columnIndex) => {
+                    const col = block.table.columns[columnIndex];
+                    if (!col || col.drillable === false) return false;
+                    return resolveDrilldownTarget(result, row, col.formatKey) !== null;
+                  }
+                : undefined
+            }
+            onOpenCell={
+              onDrilldown
+                ? (row, columnIndex) => {
+                    const col = block.table.columns[columnIndex];
+                    if (!col || col.drillable === false) return;
+                    const target = resolveDrilldownTarget(result, row, col.formatKey);
+                    if (target) onDrilldown(target);
+                  }
+                : undefined
+            }
+          />
+        )}
+        {inlineChromeBar}
+      </div>
+    );
+  };
+
+  return (
+    <section
+      data-slot="view-renderer"
+      data-scene={scene}
+      data-state={resolvedState}
+      className={`flex min-w-0 flex-col text-pa-fg tabular-nums ${
+        traits.fill ? "h-full min-h-0 flex-1" : "w-full"
+      }${className ? ` ${className}` : ""}`}
+    >
+      {traits.title && (compiled || title) ? (
+        <div className="shrink-0 px-4 pt-3 pb-1.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <h2 className="truncate font-medium text-base text-pa-fg">{heading}</h2>
+          </div>
+          {headerMeta && <p className="mt-0.5 text-pa-muted text-xs">{headerMeta}</p>}
+        </div>
+      ) : null}
+
+      {resolvedState === "ready" && compiled ? (
+        <NoticeBanner compiled={compiled} scene={scene} />
+      ) : null}
+
+      {renderBody()}
+
+      {traits.scopeBand && result && resolvedState !== "loading" ? (
+        <div className="flex shrink-0 flex-col items-start gap-2 border-pa-line border-t bg-pa-surface px-4 py-3">
+          <div className="flex w-full flex-wrap items-center gap-2">
+            <ScopeBadge result={result} />
+            {result.metadata.observation_scopes.length > 0 && (
+              <div className="flex items-start gap-1.5 text-pa-muted text-xs">
+                <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3 shrink-0" />
+                <span>{result.metadata.observation_scopes.join(" · ")}</span>
+              </div>
+            )}
+          </div>
+          {compiled && compiled.queryNotes.length > 0 && (
+            <QueryNotesDetails
+              view={{
+                id: result.metadata.snapshot_fingerprint,
+                view_title: compiled.title,
+                display_notes: compiled.queryNotes,
+              }}
+            />
+          )}
+        </div>
+      ) : null}
+    </section>
+  );
+}

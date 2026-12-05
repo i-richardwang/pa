@@ -1,0 +1,322 @@
+import { expect, test } from "bun:test";
+import { PRESENTATION_LIMITS, type ColumnMetadata, type QueryResult } from "@pa/semantic";
+import { compileView, type DrilldownTarget } from "../src/compiler/index.ts";
+import { ViewPageFooter, ViewRenderer } from "../src/components/ViewRenderer.tsx";
+import { act, cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
+
+const headcountCol: ColumnMetadata = {
+  key: "headcount",
+  metric: "active_headcount",
+  title: "在职人数",
+  role: "measure",
+  format: "integer",
+  additive: true,
+  formula_summary: "月末在职人员计数",
+  minimum_support: 5,
+  drilldown_available: true,
+};
+
+const rateCol: ColumnMetadata = {
+  key: "attrition_rate",
+  metric: "attrition_rate",
+  title: "离职率",
+  role: "measure",
+  format: "percent",
+  decimals: 1,
+  additive: false,
+  drilldown_available: false,
+};
+
+function sampleResult(overrides: Partial<QueryResult> = {}): QueryResult {
+  return {
+    structure_title: "在职人数 · 按部门",
+    columns: overrides.columns ?? [
+      { key: "bucket_idx", title: "期间", role: "time" },
+      { key: "dept", title: "部门", role: "dimension" },
+      { key: "dept_name", label_for: "dept", title: "部门名称", role: "dimension" },
+      headcountCol,
+      rateCol,
+    ],
+    rows: overrides.rows ?? [
+      { bucket_idx: 0, dept: 1, dept_name: "研发部", headcount: 120, attrition_rate: 0.04 },
+      { bucket_idx: 0, dept: 2, dept_name: "市场部", headcount: 45, attrition_rate: 0.08 },
+    ],
+    summary_rows: overrides.summary_rows ?? [],
+    metadata: {
+      as_of_month: "2026-05",
+      time_context: {},
+      observation_scopes: ["在职含试用期"],
+      org_scope_summary: { kind: "all" },
+      suppressed_count: 1,
+      selection_scope: { anchor_bucket: 0 },
+      duration_ms: 10,
+      snapshot_fingerprint: "snap_rv",
+      buckets: [{ from: "2026-05", to: "2026-05", kind: "primary" }],
+      ...overrides.metadata,
+    },
+    ...(overrides.totals ? { totals: overrides.totals } : {}),
+  };
+}
+
+test("四种状态（loading / error / empty / ready）在 card、tile、page 场景下使用统一容器", () => {
+  for (const scene of ["card", "tile", "page"] as const) {
+    const loadingHtml = renderHtml(<ViewRenderer scene={scene} state="loading" />);
+    expect(loadingHtml).toContain('data-slot="view-renderer"');
+    expect(loadingHtml).toContain(`data-scene="${scene}"`);
+    expect(loadingHtml).toContain('data-state="loading"');
+    expect(loadingHtml).toContain('data-slot="loading-mark"');
+
+    const errorHtml = renderHtml(<ViewRenderer scene={scene} error="服务暂不可用" />);
+    expect(errorHtml).toContain('data-state="error"');
+    expect(errorHtml).toContain('role="alert"');
+    expect(errorHtml).toContain("服务暂不可用");
+
+    const emptyHtml = renderHtml(
+      <ViewRenderer scene={scene} result={sampleResult({ rows: [] })} />,
+    );
+    expect(emptyHtml).toContain('data-state="empty"');
+    expect(emptyHtml).toContain("没有找到符合这些条件的数据");
+
+    const readyHtml = renderHtml(
+      <ViewRenderer scene={scene} result={sampleResult()} presentation={{ type: "table" }} />,
+    );
+    expect(readyHtml).toContain('data-state="ready"');
+    expect(readyHtml).toContain("研发部");
+    expect(readyHtml).toContain("市场部");
+  }
+});
+
+test("VIEW_SCENES 严格控制标题栏与底部口径区：card 展示完整装饰，tile 与 page 隐藏标题和口径区", () => {
+  const result = sampleResult();
+
+  const card = renderHtml(
+    <ViewRenderer
+      scene="card"
+      result={result}
+      presentation={{ type: "table" }}
+      title="重点部门人数"
+    />,
+  );
+  expect(card).toContain("重点部门人数");
+  expect(card).toContain("在职人数 · 按部门");
+  expect(card).toContain("数据截至 2026-05");
+  expect(card).toContain("数据范围 · 2026-05 · 已保护 1 项");
+  expect(card).toContain("公式口径：月末在职人员计数");
+  expect(card).toContain("最小样本保护：少于 5 人时不展示");
+  expect(card).toContain("口径说明");
+
+  const tile = renderHtml(
+    <ViewRenderer
+      scene="tile"
+      result={result}
+      presentation={{ type: "table" }}
+      title="重点部门人数"
+    />,
+  );
+  expect(tile).not.toContain("重点部门人数");
+  expect(tile).not.toContain("数据截至 2026-05");
+  expect(tile).not.toContain("口径说明");
+
+  const page = renderHtml(
+    <ViewRenderer
+      scene="page"
+      result={result}
+      presentation={{ type: "table" }}
+      title="重点部门人数"
+    />,
+  );
+  expect(page).not.toContain("重点部门人数");
+  expect(page).not.toContain("数据截至 2026-05");
+  expect(page).not.toContain("口径说明");
+
+  const footer = renderHtml(
+    <ViewPageFooter result={result} compiled={compileView(result, { type: "table" })} />,
+  );
+  expect(footer).toContain("数据范围 · 2026-05 · 已保护 1 项");
+  expect(footer).toContain("共 2 行");
+});
+
+test("表格下钻仅开放 drilldown_available=true 的非总计单元格并回传精确坐标", () => {
+  const clicks: DrilldownTarget[] = [];
+  const result = sampleResult({
+    summary_rows: [
+      { bucket_idx: 0, dept: null, dept_name: null, headcount: 165, attrition_rate: 0.05 },
+    ],
+  });
+
+  const { getByRole, queryAllByRole } = render(
+    <ViewRenderer
+      scene="page"
+      result={result}
+      presentation={{ type: "table" }}
+      onDrilldown={(target) => clicks.push(target)}
+    />,
+  );
+
+  // 仅 headcount 两行数据单元格应渲染下钻按钮，离职率与总计行不渲染。
+  const drillButtons = queryAllByRole("button", { name: /^查看明细：/ });
+  expect(drillButtons).toHaveLength(2);
+
+  fireEvent.click(getByRole("button", { name: "查看明细：在职人数 120" }));
+  expect(clicks).toEqual([
+    {
+      rowIndex: 0,
+      columnKey: "headcount",
+      metric: "active_headcount",
+      dimensions: { dept: 1 },
+      period: { from: "2026-05", to: "2026-05" },
+      bucketIdx: 0,
+    },
+  ]);
+  cleanup();
+});
+
+test("单系列横向柱状图通过 RankRows 渲染，点击数值触发精确下钻坐标", () => {
+  const clicks: DrilldownTarget[] = [];
+  const result = sampleResult({
+    columns: [
+      { key: "bucket_idx", title: "期间", role: "time" },
+      { key: "dept", title: "部门", role: "dimension" },
+      { key: "dept_name", label_for: "dept", title: "部门名称", role: "dimension" },
+      headcountCol,
+    ],
+  });
+
+  const { getByRole } = render(
+    <ViewRenderer
+      scene="card"
+      result={result}
+      presentation={{ type: "bar" }}
+      onDrilldown={(target) => clicks.push(target)}
+    />,
+  );
+
+  fireEvent.click(getByRole("button", { name: "120" }));
+  expect(clicks).toEqual([
+    {
+      rowIndex: 0,
+      columnKey: "headcount",
+      metric: "active_headcount",
+      dimensions: { dept: 1 },
+      period: { from: "2026-05", to: "2026-05" },
+      bucketIdx: 0,
+    },
+  ]);
+  cleanup();
+});
+
+test("KPI 指标卡支持整段期间下钻，并展示后端 totals 期间与同比", () => {
+  const clicks: DrilldownTarget[] = [];
+  const kpiResult = sampleResult({
+    columns: [{ key: "bucket_idx", title: "期间", role: "time" }, headcountCol],
+    metadata: {
+      as_of_month: "2026-02",
+      time_context: {},
+      observation_scopes: ["在职"],
+      org_scope_summary: { kind: "all" },
+      suppressed_count: 0,
+      selection_scope: { anchor_bucket: 1 },
+      duration_ms: 5,
+      snapshot_fingerprint: "snap_kpi",
+      buckets: [
+        { from: "2026-01", to: "2026-01", kind: "primary" },
+        { from: "2026-02", to: "2026-02", kind: "primary" },
+      ],
+    },
+    rows: [
+      { bucket_idx: 0, headcount: 110 },
+      { bucket_idx: 1, headcount: 120 },
+    ],
+    totals: {
+      metrics: [
+        {
+          column: "headcount",
+          label: "在职人数",
+          value: 120,
+          format: "integer",
+          period: { from: "2026-01", to: "2026-02", label: "2026年1—2月" },
+          comparisons: [{ label: "较上年同期", value: 0.15, format: "percent", decimals: 1 }],
+        },
+      ],
+    },
+  });
+
+  const { container, getByRole } = render(
+    <ViewRenderer
+      scene="card"
+      result={kpiResult}
+      presentation={{ type: "kpi" }}
+      onDrilldown={(target) => clicks.push(target)}
+    />,
+  );
+  expect(container.innerHTML).toContain("2026年1—2月");
+  expect(container.innerHTML).toContain("较上年同期 +15.0%");
+
+  fireEvent.click(getByRole("button", { name: "120" }));
+  expect(clicks).toEqual([
+    {
+      rowIndex: -1,
+      columnKey: "headcount",
+      metric: "active_headcount",
+      dimensions: {},
+      period: { from: "2026-01", to: "2026-02", label: "2026年1—2月" },
+      bucketIdx: 1,
+      summary: true,
+    },
+  ]);
+  cleanup();
+});
+
+test("表格超过 240 列上限时 ViewRenderer 自动切换为克制错误态并拒绝渲染", () => {
+  const rows = Array.from({ length: PRESENTATION_LIMITS.maxTableLeafColumns + 2 }, (_, i) => ({
+    bucket_idx: 0,
+    dept: i,
+    dept_name: `部门${i}`,
+    headcount: i + 1,
+    attrition_rate: 0.05,
+  }));
+  const html = renderHtml(
+    <ViewRenderer
+      scene="page"
+      result={sampleResult({ rows })}
+      presentation={{ type: "table", columns: ["dept", "metrics"] }}
+    />,
+  );
+  expect(html).toContain('data-state="error"');
+  expect(html).toContain('role="alert"');
+  expect(html).toContain("240");
+  expect(html).not.toContain("<table");
+});
+
+test("ViewActions 按钮在 card 场景触发 CSV 导出、口径查看与控制台打开", async () => {
+  const called: string[] = [];
+  const { getByRole } = render(
+    <ViewRenderer
+      scene="card"
+      result={sampleResult()}
+      presentation={{ type: "table" }}
+      actions={{
+        exportCsv: () => {
+          called.push("exportCsv");
+        },
+        inspectDetails: () => {
+          called.push("inspectDetails");
+        },
+        openInExplore: {
+          run: () => {
+            called.push("openInExplore");
+          },
+        },
+      }}
+    />,
+  );
+
+  await act(async () => {
+    fireEvent.click(getByRole("button", { name: "导出 CSV" }));
+    fireEvent.click(getByRole("button", { name: "查看口径" }));
+    fireEvent.click(getByRole("button", { name: "在控制台打开" }));
+    await Promise.resolve();
+  });
+  expect(called).toEqual(["exportCsv", "inspectDetails", "openInExplore"]);
+  cleanup();
+});
