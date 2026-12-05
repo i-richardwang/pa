@@ -1,9 +1,42 @@
-# 声明式语义包
+# 正式指标架构
 
-`package.yml` 绑定时间源、锚点事实表、组织权限维度与业务分类。`datasets/_shared.yml` 中的模板通过 `extends` 复用维度与层级。每个数据集独立绑定 Parquet、时间列和可选记录集。
+核心原则：**每张宽事实表各自独立，由内嵌 DuckDB 直读不可变 Parquet 快照；跨事实指标在声明式语义包的依赖图中声明，查询时拆为单表子查询（leg），各自完成权限裁剪、时间解析与聚合，再按标准维度键对齐并重算。**
 
-叶子指标固定在一张宽事实表上聚合。跨事实指标引用成员 ID，每个组件须先按本表的授权范围、时间和维度聚合，才能按稳定键对齐并求值。公式支持度量的显式缺失策略、可用性守卫和最小样本保护。比率总计使用总计层的分子与分母重算。
+对外协议只暴露正式指标、公开维度和业务时间；物理表路径、物理列名、内部成员与中间 SQL 不外泄。时间语义见 [`time_contract.md`](./time_contract.md)，呈现规则见 [`presentation_contract.md`](./presentation_contract.md)，数据发布清单见 [`storage_model.md`](./storage_model.md)。
 
-包内组织范围声明与部门树可并存。`policies.yml` 的行级映射支持按数据集覆盖组织维度。缺乏部门路径的事实可显式声明 `department_path_column: null`，该事实无法服务仅按部门树授权的请求。
+可执行合同与真源：
 
-可执行合同在 [package_schema.ts](../packages/semantic/src/package_schema.ts)。[Demo](../demo/package.yml) 展示了跨事实编制缺口、滚动离职率和离散调研期次。
+| 内容 | 真源 |
+| --- | --- |
+| 语义包结构、成员声明与装配校验 | [`packages/semantic/src/package_schema.ts`](../packages/semantic/src/package_schema.ts)、[`package_members.ts`](../packages/semantic/src/package_members.ts) |
+| 语义查询 IR 与共享可行性校验 | [`packages/semantic/src/query_ir.ts`](../packages/semantic/src/query_ir.ts) |
+| 权限裁剪、SQL 编译、执行与受控明细 | [`server/src/engine/access_control.ts`](../server/src/engine/access_control.ts)、[`sql_compiler.ts`](../server/src/engine/sql_compiler.ts)、[`query_executor.ts`](../server/src/engine/query_executor.ts)、[`record_projection.ts`](../server/src/engine/record_projection.ts) |
+| 示例语义包 | [`demo/package.yml`](../demo/package.yml) |
+
+## 1. 声明式语义包、事实与指标
+
+- 语义包由 `package.yml`、`datasets/_shared.yml`、`datasets/*.yml`、`metrics/*.yml` 与 `policies.yml` 组成，全部引用路径必须留在包目录内。`package.yml` 声明 `schema_version: 2`、组织权限维度、时间源、业务域（`domains`）与维度分组（`dimension_groups`）；数据集通过 `extends` 继承模板中的维度与层级。
+- 每张数据集独立绑定一份 Parquet 文件、`time_source`、`period_mode`、`observation_scope`、`time_columns` 与可选 `record_set`。禁止跨事实原始行 join，也不通过复制宽表绕过正式指标依赖图。
+- 叶子指标绑定唯一数据集与声明式聚合（`count`、`count_distinct`、`sum`、`avg`、`min`、`max`、`period_average` 及 `where` 条件）；复合指标在依赖图中声明递归公式（`ratio`、`add`、`sub`、`mul`、`availability_guard` 与显式缺失策略 `missing: "null" | "zero"`）、时间合同、最小样本守卫（`guards: [{ kind: "minimum_support", support_metric, threshold }]`）、不兼容维度及下钻来源（`drilldown.from`）。
+- 业务域仅用于目录导航与时钟归属，维度分组仅用于目录归类，两者不参与物理选路。
+- 跨数据集的同名公开维度必须在 `type`、`title`、`dimension_group`、`entity_label`、`value_order` 与 `numeric_filterable` 上完全一致；编译器只按校验通过的标准维度键对齐各数据集子查询。
+
+## 2. 装配校验与权限裁剪
+
+- 启动与快照刷新时，`assembleSemanticPackage` 结合 `publication.ts` 将语义包与不可变发布快照联合校验：来源重复、未知引用、模板/时钟/指标循环依赖、锚点数据集不匹配、缺少必需列或物理类型不符、内部明细列泄漏到公开维度或组织范围映射，均直接拒绝加载。
+- 每次请求按当前 `Principal`（`role`、`orgScope`、`sensitiveScopes`、可选 `orgFilter`）执行 `authorizeCatalog`：裁剪可见指标、数据集、公开维度、时间源及逐指标 `canDrilldown`。受限指标（`sensitivity: "restricted"`）与敏感域策略按依赖图向上传递，任一组成指标不可见则复合指标不可见。
+- `policies.yml` 的行级安全（`row_level`）同时支持主组织范围（`org_scope`）与部门树路径（`department_tree`），并允许按数据集覆盖映射。缺乏部门路径的事实表可显式声明 `department_path_column: null`，该事实无法服务仅按部门树授权的请求。
+- 控制台目录与 MCP `search_catalog` 只投影授权后的公开成员；对外错误使用统一结构化错误（MCP 返回 `isError: true`），未预期异常详情只记服务端日志。
+
+## 3. 可行性与执行不变量
+
+- `validateQueryFeasibility` 位于浏览器安全的 `@pa/semantic` 包，在工作台编辑期与服务端编译前执行完全一致的校验（含 `completeGroupingDimensions` 自动层级补全、不兼容维度、占比层级冲突、时间粒度与跨年约束、计算列循环引用、`having`/`sort` 合法性）。
+- 依赖实际结果行数的上限在执行期校验（交互查询上限 `2_000` 行，CSV 导出上限 `50_000` 行），超限抛出 `LimitExceededError`。
+- 每个物理子查询（leg）只扫描单份 Parquet，独立应用数据集行级权限、叶子指标条件、全局与列级筛选及解析后的时间扫描区间；跨事实公式按 `(bucket_idx, 分组键, _gid)` 对齐各 leg 聚合结果并逐层求值。
+- `percent_of_total` 在同一查询计划内将细粒度分子与移除 `over_dimension` 后的粗粒度分母按校验通过的层级关系对齐重算（避免下级分组破坏键对应关系）；`calc` 列仅在结果行内对已声明列执行逐行算术（`+`、`-`、`*`、`/`、`pct_diff`），不做跨粒度回填。
+- 总计行（`GROUPING SETS`）、比率、Top-N 与最小样本保护均由 DuckDB 按正式指标节点重算，不对可见行求和或对已算比率求平均；聚合缓存键包含快照指纹、角色、组织范围、组织筛选、敏感域与规范化查询，确保不同快照与查看者之间完全隔离。
+
+## 4. 受控构成记录与跨期组合列
+
+- **受控构成记录**：实名与人员识别字段必须声明 `internal: true`，且禁止被公开维度或组织范围引用。可下钻叶子指标仅限计数类聚合（`count` / `count_distinct`，且去重列须与 `record_set.entity_key` 一致），复合指标通过 `drilldown.from`（如 `numerator` 或 `value`）委托底层记录集。`projectRecords` 要求具备 `restricted_detail`（或管理员）及对应域授权，绑定目标快照指纹，先校验单元格在完整查询结果中可见且非空（含最小样本隐藏校验），再按数据集行级权限、筛选条件与精确单元格坐标（或获准总计的 `summary: true`）分页投影；`count_distinct` 按 `entity_key` 与 `default_order` 取唯一代表行。明细记录禁止用于普通分组、缓存或持久化。
+- **跨期与局部筛选组合列**：各 `metric` 列可独立指定固定期间 `time` 或局部 `filters`，编译时拆为独立 leg 按标准分组键（及关联 `entity_label` 展示列）对齐；每列独立执行正式聚合、时间解析与最小样本保护，严格区分空值与真实零。

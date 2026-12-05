@@ -13,20 +13,24 @@ metrics:
       column: planned_headcount
   - id: headcount_plan_attainment_rate
     title: 编制达成率
-    description: 月末在职人数占同月计划编制的比例；超过100%表示实际人数高于计划。
+    description: 月末在职人数占同月计划编制的比例；仅在计划编制大于零时计算，超过100%表示实际人数高于计划。
     domain: headcount_plan
     format: percent
     time_contract:
       aggregation: last
       window: selected
     formula:
-      op: ratio
-      left:
-        metric: active_headcount
-        missing: "null"
-      right:
+      op: availability_guard
+      availability:
         metric: planned_headcount
-        missing: "null"
+      value:
+        op: ratio
+        left:
+          metric: active_headcount
+          missing: "null"
+        right:
+          metric: planned_headcount
+          missing: "null"
   - id: headcount_variance
     title: 编制缺口
     description: 期末计划编制减去同期实际在职人数。

@@ -77,10 +77,10 @@ dimension_groups:
     description: 统计记录所属的法人实体、事业部级组织与部门。
   - id: employment
     title: 雇佣信息
-    description: 员工在记录时点的工作地点、雇佣类型与司龄区间。
+    description: 员工在记录时点的工作地点、雇佣类型、司龄与司龄段。
   - id: employee_basic_info
     title: 员工基本信息
-    description: 员工在记录时点的性别与年龄段信息。
+    description: 员工在记录时点的性别、年龄与年龄段信息。
   - id: job_and_level
     title: 岗位与职级
     description: 员工在记录时点的职族、职位名称与职级信息。

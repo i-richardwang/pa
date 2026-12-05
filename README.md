@@ -21,26 +21,38 @@ export PA_USER_PASSWORD
 bun run user:create admin@example.test Administrator admin
 unset PA_USER_PASSWORD
 bun run seed:demo admin@example.test
-bun run check
-node --env-file=.env server/dist/index.js
 ```
 
-打开 `http://127.0.0.1:8788`。共享看板会随查看者权限重新计算。生成器默认发布最近五年的完整月份，设置 `PA_DEMO_AS_OF_MONTH=YYYY-MM` 可固定截止月。`bun run check` 包含格式、静态检查、Bun / Node / Python 测试、全部构建和开源边界检查。完成构建后，使用 `bun run test:e2e` 启动隔离的临时服务并运行真实浏览器验收。可通过 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定 Chromium，或执行 `bunx playwright-core install chromium`。
+开发模式启动 TanStack Start（热更新，默认监听 `http://127.0.0.1:8788`）：
+
+```sh
+bun run --filter @pa/web dev
+```
+
+生产构建与 Node 24 启动：
+
+```sh
+bun run check
+node --env-file=.env web/serve.js
+```
+
+打开 `http://127.0.0.1:8788`。共享看板会随查看者权限重新计算。生成器默认发布最近五年的完整月份，设置 `PA_DEMO_AS_OF_MONTH=YYYY-MM` 可固定截止月。`bun run check` 包含格式、静态检查、类型检查、前端架构守卫、Bun / Node / Python 测试、全部构建和开源边界检查。完成构建后，使用 `bun run test:e2e` 启动隔离的临时服务并运行真实浏览器验收。可通过 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定 Chromium，或执行 `bunx playwright-core install chromium`。
 
 ## 工作区结构
 
-| 服务层 | 职责 |
+| 工作区 / 模块 | 职责 |
 | --- | --- |
-| `server/src/interfaces` | HTTP 控制台、OAuth 和 MCP 协议入口 |
+| `web/src` | TanStack Start SSR 控制台、History API 路由、Server Functions、协议路由与两个单文件 MCP App 卡片 |
+| `server/src/interfaces` | MCP Streamable HTTP、OAuth、导出下载与探针协议处理器 |
 | `server/src/capabilities` | 原子能力的输入输出校验与 MCP 调用记录 |
 | `server/src/core` | 权限、查询生命周期、报告版本、看板与治理 |
 | `server/src/engine` | 语义包校验、不可变快照、行级裁剪、DuckDB 聚合与受控明细 |
 
-SQLite 持久化账户、授权与治理资产。`packages/semantic` 提供浏览器与服务共享的语义合同，`packages/result-view` 提供结果渲染及设计令牌，`web` 构建 SPA 和两个单文件 MCP App 卡片。私有业务口径和真实数据通过外部语义包与快照挂载。
+SQLite 持久化账户、授权与治理资产。`packages/semantic` 提供浏览器与服务共享的语义合同，`packages/result-view` 提供结果编译渲染及设计令牌，`web` 由 TanStack Start 统一托管控制台页面、协议路由及单文件 MCP App 卡片，生产由 `node web/serve.js` 启动。私有业务口径和真实数据通过外部语义包与快照挂载。
 
 ## 单容器部署
 
-先生成 Demo Parquet 并配置本地 `.env`。Compose 挂载只读语义包、只读快照目录及可写服务状态。若直接使用容器初始化账户和看板，可在首次启动前执行以下命令。
+先生成 Demo Parquet 并配置本地 `.env`。Compose 挂载只读语义包、只读快照目录及可写服务状态，容器入口为 `node web/serve.js`。首次部署可在构建后初始化账户与看板，再启动服务：
 
 ```bash
 docker compose build
@@ -52,6 +64,8 @@ docker compose run --rm server node server/dist/cli/seed_demo.js admin@example.t
 docker compose up -d
 docker compose ps
 ```
+
+已有状态目录或使用 `PA_ALLOW_OPEN=1` 本机免登录演示时，可直接执行 `docker compose up --build` 构建并启动。
 
 `/readyz` 检查 SQLite 连接和当前已加载快照的清单可读性，返回版本与最近一次刷新状态。探测不占用 DuckDB 查询槽位。`PA_SERVER_PORT` 控制宿主机端口，`PA_BASE_URL` 设为用户访问的完整源地址。对外部署使用 HTTPS 反向代理。本机免登录演示可留空密钥并设置 `PA_ALLOW_OPEN=1`，此模式使用本地管理员身份。
 

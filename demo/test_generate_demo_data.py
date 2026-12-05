@@ -13,7 +13,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 import duckdb
-from generate_demo_data import Q12_ITEMS, configured_anchor, main, publish_current
+from generate_demo_data import (
+    AGE_BANDS,
+    LEVELS,
+    Q12_ITEMS,
+    TENURE_BANDS,
+    configured_anchor,
+    main,
+    publish_current,
+)
 
 
 class DemoDataTest(unittest.TestCase):
@@ -341,6 +349,157 @@ class DemoDataTest(unittest.TestCase):
         with patch.dict(os.environ, {"PA_DEMO_AS_OF_MONTH": "2026/07"}, clear=True):
             with self.assertRaisesRegex(ValueError, "YYYY-MM"):
                 configured_anchor()
+
+    def test_advanced_semantic_features_are_covered_by_demo_package_and_data(self) -> None:
+        demo_dir = Path(__file__).resolve().parent
+        shared_yaml = (demo_dir / "datasets" / "_shared.yml").read_text(encoding="utf-8")
+        workforce_yaml = (demo_dir / "metrics" / "workforce.yml").read_text(encoding="utf-8")
+        plan_yaml = (demo_dir / "metrics" / "headcount_plan.yml").read_text(encoding="utf-8")
+
+        self.assertIn("id: organization_hierarchy", shared_yaml)
+        self.assertIn("id: job_hierarchy", shared_yaml)
+        self.assertIn("value_order:", shared_yaml)
+        for ordered_value in (*AGE_BANDS, *TENURE_BANDS, *LEVELS):
+            self.assertIn(f"- {ordered_value}", shared_yaml)
+        self.assertGreaterEqual(shared_yaml.count("numeric_filterable: true"), 2)
+        self.assertIn("op: availability_guard", workforce_yaml)
+        self.assertIn("op: availability_guard", plan_yaml)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "semantic_data"
+            manifest = self.generate(root, "2026-07")
+            current = root / "current"
+            snapshot = str(current / "employee_month_snapshot_fact.parquet")
+            leaves = str(current / "employee_leave_event_fact.parquet")
+            exposure = str(current / "workforce_month_exposure_fact.parquet")
+            plans = str(current / "department_headcount_plan_fact.parquet")
+
+            self.assertEqual(manifest["schema_version"], 2)
+            self.assertEqual(manifest["semantic_package"], "pa_demo")
+            self.assertIn("employee_month_snapshot_fact.parquet", manifest["files"])
+            self.assertIn("employee_leave_event_fact.parquet", manifest["files"])
+            self.assertIn("workforce_month_exposure_fact.parquet", manifest["files"])
+            self.assertIn("department_headcount_plan_fact.parquet", manifest["files"])
+
+            with duckdb.connect() as connection:
+                for file_name in manifest["files"]:
+                    org_violations = connection.execute(
+                        """
+                        SELECT count(*) FROM (
+                          SELECT department_name FROM read_parquet(?)
+                          GROUP BY department_name
+                          HAVING count(DISTINCT organization_name) <> 1
+                        )
+                        """,
+                        [str(current / file_name)],
+                    ).fetchone()[0]
+                    self.assertEqual(org_violations, 0, file_name)
+                    if file_name != "department_headcount_plan_fact.parquet":
+                        job_violations = connection.execute(
+                            """
+                            SELECT count(*) FROM (
+                              SELECT job_title FROM read_parquet(?)
+                              GROUP BY job_title
+                              HAVING count(DISTINCT job_family_name) <> 1
+                            )
+                            """,
+                            [str(current / file_name)],
+                        ).fetchone()[0]
+                        self.assertEqual(job_violations, 0, file_name)
+
+                job_hierarchy_counts = connection.execute(
+                    """
+                    SELECT count(DISTINCT job_family_name), count(DISTINCT job_title)
+                    FROM read_parquet(?)
+                    """,
+                    [snapshot],
+                ).fetchone()
+                self.assertEqual(job_hierarchy_counts, (12, 60))
+
+                for column, expected in (
+                    ("age_band", AGE_BANDS),
+                    ("tenure_band", TENURE_BANDS),
+                    ("job_level_band", LEVELS),
+                ):
+                    observed = {
+                        row[0]
+                        for row in connection.execute(
+                            f'SELECT DISTINCT "{column}" FROM read_parquet(?)', [snapshot]
+                        ).fetchall()
+                    }
+                    self.assertEqual(observed, set(expected), column)
+
+                column_types = dict(
+                    connection.execute(
+                        "SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_parquet(?))",
+                        [snapshot],
+                    ).fetchall()
+                )
+                self.assertEqual(column_types["age"], "INTEGER")
+                self.assertEqual(column_types["tenure_years"], "DOUBLE")
+
+                numeric_ranges = connection.execute(
+                    """
+                    SELECT min(age), max(age), min(tenure_years), max(tenure_years),
+                           count(*) FILTER (WHERE age BETWEEN 25 AND 34 AND age_band <> '25-34岁'),
+                           count(*) FILTER (WHERE tenure_years >= 5 AND tenure_band <> '5年及以上')
+                    FROM read_parquet(?)
+                    """,
+                    [snapshot],
+                ).fetchone()
+                self.assertLess(numeric_ranges[0], 25)
+                self.assertGreaterEqual(numeric_ranges[1], 55)
+                self.assertGreaterEqual(numeric_ranges[2], 0)
+                self.assertGreaterEqual(numeric_ranges[3], 5)
+                self.assertEqual((numeric_ranges[4], numeric_ranges[5]), (0, 0))
+
+                plan_availability = connection.execute(
+                    """
+                    SELECT count(*) FILTER (WHERE planned_headcount <= 0 OR planned_headcount IS NULL),
+                           count(*)
+                    FROM read_parquet(?)
+                    """,
+                    [plans],
+                ).fetchone()
+                self.assertEqual(plan_availability, (0, 720))
+
+                zero_active_rolling_slices = connection.execute(
+                    """
+                    WITH latest AS (SELECT max(period_month) AS month FROM read_parquet(?)),
+                    active AS (
+                      SELECT department_name, employment_type, age_band, job_level_band,
+                             count(*) AS active_headcount
+                      FROM read_parquet(?), latest
+                      WHERE period_month = latest.month
+                      GROUP BY ALL
+                    ),
+                    rolling_leaves AS (
+                      SELECT department_name, employment_type, age_band, job_level_band,
+                             count(*) AS leaves
+                      FROM read_parquet(?), latest
+                      WHERE period_month > latest.month - INTERVAL '12 month'
+                        AND period_month <= latest.month
+                      GROUP BY ALL
+                    ),
+                    rolling_exposure AS (
+                      SELECT department_name, employment_type, age_band, job_level_band,
+                             sum(workforce_exposure) AS exposure
+                      FROM read_parquet(?), latest
+                      WHERE period_month > latest.month - INTERVAL '12 month'
+                        AND period_month <= latest.month
+                      GROUP BY ALL
+                    )
+                    SELECT count(*)
+                    FROM rolling_leaves
+                    JOIN rolling_exposure USING (department_name, employment_type, age_band, job_level_band)
+                    LEFT JOIN active USING (department_name, employment_type, age_band, job_level_band)
+                    WHERE rolling_leaves.leaves > 0
+                      AND rolling_exposure.exposure > 0
+                      AND coalesce(active.active_headcount, 0) = 0
+                    """,
+                    [snapshot, snapshot, leaves, exposure],
+                ).fetchone()[0]
+                self.assertGreater(zero_active_rolling_slices, 0)
 
     def test_current_must_remain_an_atomic_symlink(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
