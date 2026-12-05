@@ -2,31 +2,31 @@ import { z } from "zod";
 
 const maxBuckets = 120;
 function checkBucketCount(n: number) {
-  if (n > maxBuckets) throw new RangeError(`Time axis exceeds ${maxBuckets} buckets`);
+  if (n > maxBuckets) throw new RangeError(`期间数不能超过 ${maxBuckets} 个`);
 }
 export const yearMonth = z.string().regex(/^[1-9]\d{3}-(0[1-9]|1[0-2])$/);
 const year = z.int().min(1000).max(9999);
-export const calendarGrain = z.enum(["month", "quarter", "year", "total"]);
+const calendarGrain = z.enum(["month", "quarter", "year", "total"]);
 export type CalendarGrain = z.infer<typeof calendarGrain>;
 const period = z
   .strictObject({ from: yearMonth, to: yearMonth })
-  .refine((v) => v.from <= v.to, "Reversed month range");
+  .refine((v) => v.from <= v.to, "起始月不得晚于结束月");
 export type Period = z.infer<typeof period>;
 const custom = z
   .strictObject({ kind: z.literal("custom"), ...period.shape })
-  .refine((v) => v.from <= v.to, "Reversed comparison range");
+  .refine((v) => v.from <= v.to, "对比期起始月不得晚于结束月");
 const compare = z.union([z.enum(["previous_period", "previous_year"]), custom]).optional();
 const partialGrain = z.enum(["month", "quarter", "total"]);
-export const observationSelection = z.discriminatedUnion("kind", [
+const observationSelection = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("latest") }),
-  z.strictObject({ kind: z.literal("last_n"), count: z.int().positive() }),
+  z.strictObject({ kind: z.literal("last_n"), count: z.int().positive().max(maxBuckets) }),
   z.strictObject({
     kind: z.literal("occurrences"),
     ids: z
       .array(z.string().min(1))
       .min(1)
       .max(maxBuckets)
-      .refine((ids) => new Set(ids).size === ids.length, "Repeated occurrence"),
+      .refine((ids) => new Set(ids).size === ids.length, "观测期次不能重复"),
   }),
   z.strictObject({
     kind: z.literal("occurrence"),
@@ -40,7 +40,7 @@ export const observationSelection = z.discriminatedUnion("kind", [
       from: z.iso.date().optional(),
       to: z.iso.date().optional(),
     })
-    .refine((v) => !v.from || !v.to || v.from <= v.to, "Reversed observation range"),
+    .refine((v) => !v.from || !v.to || v.from <= v.to, "观测起始日期不得晚于结束日期"),
 ]);
 export const timeSpec = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("latest_month") }),
@@ -67,7 +67,7 @@ export const timeSpec = z.discriminatedUnion("kind", [
   }),
   z
     .strictObject({ kind: z.literal("range"), ...period.shape, grain: calendarGrain, compare })
-    .refine((v) => v.from <= v.to, "Reversed month range"),
+    .refine((v) => v.from <= v.to, "起始月不得晚于结束月"),
   z.strictObject({ kind: z.literal("observation"), selection: observationSelection }),
 ]);
 export type TimeSpec = z.infer<typeof timeSpec>;
@@ -82,7 +82,7 @@ export const timeConstraints = z.strictObject({
     .regex(/^[a-z][a-z0-9_]*$/)
     .optional(),
 });
-export const windowSchema = z.union([
+const windowSchema = z.union([
   z.enum(["selected", "ytd"]),
   z.strictObject({ rolling_months: z.int().positive() }),
 ]);
@@ -144,7 +144,7 @@ function calendarRange(spec: CalendarSpec, anchor: string): Period {
       return { from: spec.from, to: spec.to };
   }
 }
-export interface Occurrence {
+interface Occurrence {
   id: string;
   date: string;
 }
@@ -160,7 +160,7 @@ export function resolveTimeSpec<T extends Occurrence>(
     const selection = spec.selection;
     const byId = (id: string) => {
       const match = occurrences.find((v) => v.id === id);
-      if (!match) throw new Error(`Unknown occurrence: ${id}`);
+      if (!match) throw new Error(`未知观测期次：${id}`);
       return match;
     };
     const selected =
@@ -201,22 +201,8 @@ export function resolveTimeSpec<T extends Occurrence>(
     : typeof comparison === "string"
       ? { from: atMonth(ordinal(range.from) - offset), to: atMonth(ordinal(range.to) - offset) }
       : { from: comparison.from, to: comparison.to };
-  return {
-    kind: "calendar" as const,
-    range,
-    buckets: expandTimeBuckets(range, grain),
-    comparison: comparisonRange ? expandTimeBuckets(comparisonRange, grain) : undefined,
-  };
-}
-export function roundHalfUp(value: number, decimals: number): number {
-  if (!Number.isFinite(value) || !Number.isInteger(decimals) || decimals < 0 || decimals > 20)
-    throw new RangeError("Expected a finite value and 0–20 decimal places");
-  const rounded = Number(
-    new Intl.NumberFormat("en-US", {
-      useGrouping: false,
-      maximumFractionDigits: decimals,
-      roundingMode: "halfExpand",
-    }).format(value),
-  );
-  return rounded === 0 ? 0 : rounded;
+  const buckets = expandTimeBuckets(range, grain);
+  const baseline = comparisonRange ? expandTimeBuckets(comparisonRange, grain) : undefined;
+  checkBucketCount(buckets.length + (baseline?.length ?? 0));
+  return { kind: "calendar" as const, range, buckets, comparison: baseline };
 }

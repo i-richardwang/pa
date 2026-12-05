@@ -1,0 +1,207 @@
+import { z } from "zod";
+import { name } from "@pa/semantic";
+import { EngineError, ForbiddenError, NotFoundError, ValidationError } from "../engine/errors.ts";
+import { describeError } from "../core/contracts.ts";
+import type { Config } from "../config.ts";
+import { getSharedRuntime, type Runtime } from "../runtime.ts";
+import { serveMcp } from "./mcp_server.ts";
+
+export const REQUEST_BODY_LIMIT = 1024 * 1024;
+function enforceOrigin(request: Request, config: Config) {
+  const origin = request.headers.get("Origin");
+  if (origin && !config.allowedOrigins.includes(origin))
+    throw new ForbiddenError("请求来源未获授权");
+}
+export function applySecurityHeaders(headers: Headers) {
+  headers.set("Cache-Control", "no-store");
+  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("X-Content-Type-Options", "nosniff");
+}
+function applyCorsHeaders(headers: Headers, request: Request, config: Config) {
+  const origin = request.headers.get("Origin");
+  headers.append("Vary", "Origin");
+  if (!origin || !config.allowedOrigins.includes(origin)) return;
+  headers.set("Access-Control-Allow-Origin", origin);
+  headers.set("Access-Control-Allow-Credentials", "true");
+  headers.set("Access-Control-Allow-Methods", "GET, HEAD, POST, PATCH, DELETE, OPTIONS");
+  headers.set(
+    "Access-Control-Allow-Headers",
+    "Authorization, Content-Type, Accept, MCP-Protocol-Version, MCP-Session-Id, MCP-Wire-Codec, Last-Event-ID, DPoP",
+  );
+  headers.set(
+    "Access-Control-Expose-Headers",
+    "WWW-Authenticate, MCP-Session-Id, MCP-Protocol-Version, MCP-Wire-Codec, DPoP-Nonce",
+  );
+}
+async function readBody(request: Request) {
+  const tooLarge = () => new EngineError(413, "请求内容超过大小限制");
+  if (Number(request.headers.get("Content-Length")) > REQUEST_BODY_LIMIT) throw tooLarge();
+  const reader = request.body?.getReader();
+  if (!reader) return undefined;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      size += next.value.byteLength;
+      if (size > REQUEST_BODY_LIMIT) {
+        void reader.cancel().catch(() => {});
+        throw tooLarge();
+      }
+      chunks.push(next.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return bytes;
+}
+async function readJsonObject(request: Request) {
+  try {
+    return z.record(z.string(), z.unknown()).parse(await request.json());
+  } catch {
+    throw new ValidationError("请求内容必须是 JSON 对象");
+  }
+}
+type Dependencies = Pick<
+  Runtime,
+  "config" | "db" | "engine" | "services" | "identity" | "auth" | "capabilities"
+>;
+type Action = (r: Request, rt: Dependencies) => Response | Promise<Response>;
+function handler(
+  action: Action,
+  methods: readonly string[],
+  runtime: () => Promise<Dependencies>,
+  mcp = false,
+) {
+  return async (request: Request, clientAddress?: string) => {
+    let config: Config | undefined, response: Response;
+    try {
+      const rt = await runtime();
+      config = rt.config;
+      enforceOrigin(request, config);
+      if (request.method === "OPTIONS") response = new Response(null, { status: 204 });
+      else if (!methods.includes(request.method))
+        response = new Response(null, { status: 405, headers: { Allow: methods.join(", ") } });
+      else {
+        const headers = new Headers(request.headers);
+        if (clientAddress) headers.set("x-pa-peer-ip", clientAddress);
+        else headers.delete("x-pa-peer-ip");
+        const body = await readBody(request);
+        response = await action(
+          new Request(request.url, {
+            method: request.method,
+            headers,
+            body,
+            signal: request.signal,
+          }),
+          rt,
+        );
+      }
+    } catch (error) {
+      const failure = describeError(error);
+      response = Response.json(
+        mcp
+          ? { jsonrpc: "2.0", id: null, error: { code: -32000, message: failure.error.message } }
+          : { error: failure.error },
+        { status: failure.status },
+      );
+    }
+    const headers = new Headers(response.headers);
+    applySecurityHeaders(headers);
+    if (config) applyCorsHeaders(headers, request, config);
+    if (mcp && config && response.status === 401 && !headers.has("WWW-Authenticate"))
+      headers.set(
+        "WWW-Authenticate",
+        `Bearer resource_metadata="${config.baseUrl}/.well-known/oauth-protected-resource/mcp", scope="mcp"`,
+      );
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  };
+}
+const authPath =
+  /^\/api\/auth\/(sign-in\/email|sign-out|get-session|jwks|oauth2\/(authorize|consent|continue|token|introspect|revoke|userinfo|register|public-client|end-session)|\.well-known\/[a-z0-9.-]+)$/;
+export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
+  return {
+    handleHealthz: () => Response.json({ ok: true }),
+    handleReadyz: handler(
+      async (_req, rt) => {
+        try {
+          rt.db.prepare("SELECT 1").get();
+          return Response.json(await rt.engine.health());
+        } catch {
+          return Response.json({ ok: false }, { status: 503 });
+        }
+      },
+      ["GET", "HEAD"],
+      runtime,
+    ),
+    handleMcp: handler(
+      (req, rt) =>
+        rt.identity.mcp(req, (p) =>
+          serveMcp(req, p, rt.capabilities, rt.services, !!rt.auth, rt.config.webDir),
+        ),
+      ["GET", "POST", "DELETE"],
+      runtime,
+      true,
+    ),
+    handleWellKnown: handler(
+      (req, { auth }) => {
+        if (!auth || !new URL(req.url).pathname.startsWith("/.well-known/"))
+          throw new NotFoundError("元数据不可用");
+        return auth.handler(req);
+      },
+      ["GET", "HEAD"],
+      runtime,
+    ),
+    handleAuth: handler(
+      async (req, { auth }) => {
+        const path = new URL(req.url).pathname;
+        if (!auth || !authPath.test(path)) throw new NotFoundError("认证接口不可用");
+        if (req.method === "POST" && path === "/api/auth/oauth2/public-client") {
+          const input = z
+            .strictObject({ client_id: name, oauth_query: z.string().min(1) })
+            .parse(await readJsonObject(req));
+          return Response.json(
+            await auth.api.getOAuthClientPublicPrelogin({ body: input, headers: req.headers }),
+          );
+        }
+        return auth.handler(req);
+      },
+      ["GET", "POST"],
+      runtime,
+    ),
+    handleExportDownload: handler(
+      async (req, { identity, services }) => {
+        const ticket = new URL(req.url).pathname.match(/^\/export\/([^/]+)$/)?.[1];
+        if (!ticket) throw new NotFoundError("导出链接无效");
+        const p = await identity.exportDownload(req);
+        return new Response(await services.query.downloadExport(p, ticket), {
+          headers: {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="pa_export.csv"',
+          },
+        });
+      },
+      ["GET"],
+      runtime,
+    ),
+  };
+}
+export const {
+  handleHealthz,
+  handleReadyz,
+  handleMcp,
+  handleWellKnown,
+  handleAuth,
+  handleExportDownload,
+} = createProtocolHandlers(getSharedRuntime);

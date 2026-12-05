@@ -28,7 +28,7 @@ export function createAdmission(maxActive: number, maxExports: number, maxQueue:
       if (closed) throw new EngineError(503, "Engine closed");
       if (signal?.aborted || Date.now() >= deadline) throw new QueryTimeoutError();
       if (available(exporting)) return reserve(exporting);
-      if (queue.length >= maxQueue) throw new EngineError(503, "Query engine busy");
+      if (queue.length >= maxQueue) throw new EngineError(429, "Query engine busy");
       return new Promise<() => void>((resolve, reject) => {
         function remove() {
           queue.splice(queue.indexOf(waiter), 1);

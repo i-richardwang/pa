@@ -2,14 +2,13 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { mkdir, link, writeFile, symlink, rename } from "node:fs/promises";
 import { test } from "node:test";
-import { z } from "zod";
 import type { SemanticQuery } from "@pa/semantic";
 import { withSample } from "./engine_fixture.ts";
 import { localAdmin } from "../src/core/auth.ts";
 import { readConfig } from "../src/config.ts";
 import { createServices } from "../src/core/services.ts";
 import { createCapabilities } from "../src/capabilities/registry.ts";
-import { createHttpApp } from "../src/interfaces/http_app.ts";
+import { protocolFixture } from "./protocol_fixture.ts";
 import { openSqlite } from "../src/storage/sqlite.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
 import { ForbiddenError, NotFoundError, ConflictError } from "../src/engine/errors.ts";
@@ -247,7 +246,7 @@ test("Report CAS, revision retention, board defaults, live projections and owner
     }
   }));
 test("Catalog visibility, term aliases, governance and all seven in-process capabilities", () =>
-  withSample(async (engine, dir) => {
+  withSample(async (engine) => {
     const db = await openSqlite(":memory:");
     try {
       await migrateDatabase(db);
@@ -324,7 +323,7 @@ test("Catalog visibility, term aliases, governance and all seven in-process capa
         cell_coordinates: { org: "org" },
       });
       assert.ok(!denied.ok);
-      assert.equal(denied.error.code, "not_found_error");
+      assert.equal(denied.error.code, "NOT_FOUND");
       const exp = await caps.export_csv.invoke(admin, { run_id: run.value.run_id });
       assert.ok(exp.ok);
       const managed = await caps.manage_report.invoke(analyst, {
@@ -363,26 +362,22 @@ test("Catalog visibility, term aliases, governance and all seven in-process capa
       s.businessTerms.create(admin, conversion);
       assert.equal(s.feedback.listGrouped(admin, { status: "open" }).length, 0);
       assert.equal(s.feedback.listGrouped(admin, { status: "accepted" })[0].count, 3);
-      assert.ok(s.usage.summary(admin).length >= 7);
-      const app = createHttpApp({ config, db, engine, webDir: dir });
-      assert.equal((await app.request("/api/me")).status, 200);
-      assert.equal((await app.request("/readyz")).status, 200);
-      assert.equal(
-        (await app.request("/api/me", { headers: { Origin: "https://unknown.example" } })).status,
-        403,
+      assert.ok(s.usage.summary(admin).by_capability.length >= 7);
+      const { handlers } = protocolFixture(config, db, engine);
+      const request = new Request(`${config.baseUrl}/readyz`);
+      assert.equal((await handlers.handleReadyz(request)).status, 200);
+      const forbidden = await handlers.handleReadyz(
+        new Request(request, {
+          headers: { Origin: "https://unknown.example" },
+        }),
       );
-      const conflict = await app.request(`/api/reports/${managed.value.reports[0].id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ if_revision: 1, name: "old" }),
-      });
-      assert.equal(conflict.status, 403);
-      const invalid = await app.request("/api/query/run", { method: "POST", body: "{}" });
-      assert.equal(invalid.status, 400);
-      assert.equal(
-        z.object({ error: z.object({ code: z.string() }) }).parse(await invalid.json()).error.code,
-        "validation_error",
+      assert.equal(forbidden.status, 403);
+      assert.equal((await forbidden.json()).error.code, "FORBIDDEN");
+      const invalid = await handlers.handleExportDownload(
+        new Request(`${config.baseUrl}/export/expired`),
       );
+      assert.equal(invalid.status, 404);
+      assert.equal((await invalid.json()).error.code, "NOT_FOUND");
     } finally {
       db.close();
     }

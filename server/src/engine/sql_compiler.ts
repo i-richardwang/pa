@@ -1,49 +1,24 @@
 import {
+  requireReference,
   aggregateColumns,
   dependencies,
   validateQueryFeasibility,
   semanticQuery,
-  type Bucket,
-  type Dataset,
   type Formula,
   type Metric,
-  type SemanticQuery,
 } from "@pa/semantic";
 import { buildDatasetRlsSql, type AuthorizedCatalog, type Principal } from "./access_control.ts";
 import { ValidationError } from "./errors.ts";
 import { authorizedTimeContext, type DataSnapshot } from "./snapshot_manager.ts";
-import {
-  aggregateSql,
-  bind,
-  comparisons,
-  dimensionSql,
-  filterSql,
-  ident,
-  type Leaf,
-  type Params,
-} from "./sql_expressions.ts";
-import { calendarBounds, calendarPredicate, planTime, resolveMetricPeriods } from "./time_plan.ts";
+import { bind, comparisons, ident, type Params } from "./sql_expressions.ts";
+import { aggregateLeg, planGrouping, planLegs } from "./sql_aggregation.ts";
+import { planTime } from "./time_plan.ts";
 
-type Column = SemanticQuery["columns"][number];
-type Measure = Exclude<Column, { kind: "calc" }>;
-type Leg = {
-  dataset: Dataset;
-  buckets: Bucket[];
-  filters: NonNullable<SemanticQuery["filters"]>;
-  leaves: Map<string, { m: Leaf; alias: string }>;
-};
-function collect(c: AuthorizedCatalog, m: Metric, found = new Map<string, Metric>()) {
-  if (!found.has(m.id)) {
-    found.set(m.id, m);
-    for (const id of dependencies(m)) collect(c, c.metrics.get(id)!, found);
-  }
-  return found;
-}
 function arithmetic(op: "+" | "-" | "*" | "/" | "pct_diff", left: string, right: string): string {
   if (op === "pct_diff") return arithmetic("/", arithmetic("-", left, right), right);
   return `CAST((${left} ${op} ${op === "/" ? `NULLIF(${right},0)` : right}) AS DOUBLE)`;
 }
-type Value = { sql: string; hidden: string };
+type Value = { sql: string; hidden: string; supported?: string };
 function formula(f: Formula, metric: (id: string) => Value): string {
   if ("metric" in f) {
     const v = metric(f.metric);
@@ -62,215 +37,34 @@ function evaluate(c: AuthorizedCatalog, m: Metric, aliases: Map<string, string>,
   function visit(id: string): Value {
     const seen = memo.get(id);
     if (seen) return seen;
-    const metric = c.metrics.get(id)!;
-    const masks = dependencies(metric)
-      .map((dep) => visit(dep).hidden)
-      .filter((s) => s !== "FALSE");
-    for (const guard of metric.guards ?? [])
-      masks.push(`coalesce(${visit(guard.support_metric).sql},0)<${bind(p, guard.threshold)}`);
+    const metric = requireReference(c.metrics, id);
+    const children = dependencies(metric).map((dep) => visit(dep));
+    const supported = children.flatMap((dep) => (dep.supported ? [dep.supported] : []));
+    const masks = children.map((dep) => dep.hidden).filter((s) => s !== "FALSE");
+    const raw =
+      "dataset" in metric ? requireReference(aliases, id) : formula(metric.formula, visit);
+    for (const guard of metric.guards ?? []) {
+      supported.push(`${visit(guard.support_metric).sql} IS NOT NULL`);
+      masks.push(
+        `(${raw} IS NOT NULL AND coalesce(${visit(guard.support_metric).sql}<${bind(p, guard.threshold)},FALSE))`,
+      );
+    }
     const hidden = masks.length ? `(${[...new Set(masks)].join(" OR ")})` : "FALSE";
-    const raw = "dataset" in metric ? aliases.get(id)! : formula(metric.formula, visit);
-    const sql = hidden === "FALSE" ? raw : `CASE WHEN NOT ${hidden} THEN ${raw} END`;
-    const v = { sql, hidden };
+    const support = [...new Set(supported)].join(" AND ") || undefined;
+    const allowed = [
+      ...(support ? [support] : []),
+      ...(hidden === "FALSE" ? [] : [`NOT ${hidden}`]),
+    ].join(" AND ");
+    const sql = allowed ? `CASE WHEN ${allowed} THEN ${raw} END` : raw;
+    const v = { sql, hidden, supported: support };
     memo.set(id, v);
     return v;
   }
   return visit(m.id);
 }
 
-function groupingDimensions(c: AuthorizedCatalog, selected: string[], datasets: Dataset[]) {
-  const dims = new Set<string>();
-  for (const key of selected) {
-    if (!c.dimensions.get(key)!.entity_label) {
-      for (const d of datasets)
-        for (const h of d.hierarchies) {
-          const idx = h.levels.indexOf(key);
-          for (const ancestor of h.levels.slice(0, Math.max(0, idx))) dims.add(ancestor);
-        }
-    }
-    dims.add(key);
-  }
-  for (const d of datasets)
-    for (const key of dims) {
-      if (!d.dimensions.some((v) => v.id === key && !v.internal))
-        throw new ValidationError(`Grouping level unavailable: ${key}`);
-    }
-  return [...dims];
-}
-function bucketTable(leg: Leg, snap: DataSnapshot, p: Params) {
-  const first = leg.leaves.values().next().value!.m;
-  const rows = leg.buckets.map((b, i) => {
-    const { scan } = resolveMetricPeriods(first, b);
-    const index = bind(p, i);
-    const [from, until] = calendarBounds(scan, p);
-    const wave = bind(p, b.observation?.occurrence?.id ?? null);
-    const available =
-      leg.dataset.period_mode !== "ytd_snapshot" ||
-      snap.snapshotMonths.get(leg.dataset.id)?.has(scan.to) === true;
-    return `(${index}::INTEGER,${from},${until},${wave}::VARCHAR,${available})`;
-  });
-  const sql = rows.length
-    ? `VALUES ${rows.join(",")}`
-    : "SELECT NULL::INTEGER,NULL::DATE,NULL::DATE,NULL::VARCHAR,NULL::BOOLEAN WHERE FALSE";
-  return `(${sql}) b(_bucket,_from,_until,_wave,_available)`;
-}
-
-function monthlyAverage(m: Leaf) {
-  return m.time_contract.aggregation === "average" && m.agg.op !== "period_average";
-}
-function planLegs(c: AuthorizedCatalog, q: SemanticQuery, byColumn: Map<string, Bucket[]>) {
-  const legs = new Map<string, Leg>(),
-    aliases = new Map<string, Map<string, string>>();
-  const measures = q.columns.filter((col): col is Measure => col.kind !== "calc");
-  let serial = 0;
-  for (const col of measures) {
-    const mapping = new Map<string, string>();
-    aliases.set(col.key, mapping);
-    const buckets = byColumn.get(col.key)!;
-    const filters = [...(q.filters ?? []), ...(col.kind === "metric" ? (col.filters ?? []) : [])];
-    for (const m of collect(c, c.metrics.get(col.metric)!).values()) {
-      if (
-        buckets.some((b) => m.time_contract.time_constraints?.grain === "month" && b.from !== b.to)
-      )
-        throw new ValidationError(`${m.id} requires monthly comparison buckets`);
-      if (
-        buckets.some(
-          (b) =>
-            (m.time_contract.window === "ytd" || m.time_contract.time_constraints?.year_scoped) &&
-            b.from.slice(0, 4) !== b.to.slice(0, 4),
-        )
-      )
-        throw new ValidationError(`${m.id} requires buckets within a natural year`);
-      if (!("dataset" in m)) continue;
-      const key = JSON.stringify([
-        m.dataset,
-        buckets,
-        m.time_contract.window,
-        m.time_contract.aggregation === "last",
-        monthlyAverage(m),
-        filters,
-      ]);
-      let leg = legs.get(key);
-      if (!leg) {
-        leg = { dataset: c.datasets.get(m.dataset)!, buckets, filters, leaves: new Map() };
-        legs.set(key, leg);
-      }
-      let leaf = leg.leaves.get(m.id);
-      if (!leaf) {
-        leaf = { m, alias: `_leaf${serial++}` };
-        leg.leaves.set(m.id, leaf);
-      }
-      mapping.set(m.id, leaf.alias);
-    }
-  }
-  return { legs: [...legs.values()], aliases, measures };
-}
-function planGrouping(
-  c: AuthorizedCatalog,
-  q: SemanticQuery,
-  datasets: Dataset[],
-  measures: Measure[],
-) {
-  const dimensions = groupingDimensions(c, q.dimensions ?? [], datasets);
-  if (dimensions.length !== (q.dimensions?.length ?? 0)) {
-    const diagnostics = validateQueryFeasibility(c, { ...q, dimensions });
-    if (diagnostics.length)
-      throw new ValidationError("Incompatible hierarchy grouping", diagnostics);
-  }
-  const dimKeys = dimensions.map((_, i) => `_d${i}`);
-  if (dimKeys.length > 31) throw new ValidationError("Too many grouping dimensions");
-  const labels = dimensions.flatMap((id, i) => {
-    const label = c.dimensions.get(id)?.entity_label;
-    return label && !dimensions.includes(label) ? [{ id: label, dim: i }] : [];
-  });
-  const outputKeys = [
-    "bucket_idx",
-    ...dimensions,
-    ...new Set(labels.map((l) => l.id)),
-    ...q.columns.map((v) => v.key),
-  ];
-  if (new Set(outputKeys).size !== outputKeys.length)
-    throw new ValidationError("Duplicate result field");
-  const grand = 2 ** dimKeys.length - 1;
-  const bit = (i: number) => 1 << (dimKeys.length - i - 1);
-  const masks = new Set([
-    0,
-    ...(q.summary ? [grand] : []),
-    ...measures
-      .filter((m) => m.kind === "percent_of_total")
-      .map((m) => bit(dimensions.indexOf(m.over_dimension))),
-  ]);
-  const groups = [...masks].map(
-    (mask) => `(${["_bucket", ...dimKeys.filter((_, i) => !(mask & bit(i)))].join(", ")})`,
-  );
-  const gid = dimKeys.length ? `CAST(GROUPING(${dimKeys}) AS INTEGER)` : "0";
-  const keys = ["_bucket", ...dimKeys, "_gid"];
-  return {
-    dimensions,
-    dimKeys,
-    labels,
-    grand,
-    detail: 0,
-    denominator: bit,
-    groups,
-    gid,
-    keys,
-  };
-}
 const same = (left: string, right: string, ks: string[]) =>
   ks.map((k) => `${left}.${k} IS NOT DISTINCT FROM ${right}.${k}`).join(" AND ");
-
-function aggregateLeg(
-  c: AuthorizedCatalog,
-  snap: DataSnapshot,
-  leg: Leg,
-  i: number,
-  datasetIndex: number,
-  grouping: ReturnType<typeof planGrouping>,
-  params: Params,
-) {
-  const d = leg.dataset,
-    period = ident(d.time_columns.period_month);
-  const { dimensions, dimKeys, labels, gid, groups, grand, keys } = grouping;
-  const source = c.manifest.time_sources.find((s) => s.id === d.time_source)!;
-  const bucket = bucketTable(leg, snap, params);
-  const pred =
-    source.kind === "observation"
-      ? `${dimensionSql(d, source.observation.id_dimension)}=b._wave`
-      : calendarPredicate(period, "b._from", "b._until");
-  const conditions = [pred, ...filterSql(d, leg.filters, params)];
-  const dimSelect = dimensions.map((id, j) => `${dimensionSql(d, id)} AS ${dimKeys[j]}`);
-  const labelSelect = labels.map((l, j) => {
-    const alias = `_label${i}_${j}`;
-    const value = dimensionSql(d, l.id);
-    return `CASE WHEN ${dimKeys[l.dim]} IS NOT NULL AND count(${value})>0 THEN struct_pack(stamp:=max(${period}) FILTER(WHERE ${value} IS NOT NULL), label:=arg_max(${value},${period})) END AS ${alias}`;
-  });
-  const availability =
-    source.kind === "observation"
-      ? "max(b._wave) IS NOT NULL"
-      : d.period_mode === "ytd_snapshot"
-        ? "bool_or(b._available)"
-        : undefined;
-  const aggs = [...leg.leaves.values()].map(({ m, alias }) => {
-    const expr = aggregateSql(m, period, params);
-    return `${availability ? `CASE WHEN ${availability} THEN ${expr} END` : expr} AS ${alias}`;
-  });
-  const select = ["_bucket", ...dimSelect, `${gid} AS _gid`, ...labelSelect, ...aggs];
-  const monthly = monthlyAverage(leg.leaves.values().next().value!.m);
-  const ctes = [
-    `${monthly ? `months${i}` : `leg${i}`} AS (SELECT ${select.join(", ")} FROM ${bucket} LEFT JOIN fact${datasetIndex} ON ${conditions.join(" AND ")} GROUP BY ${monthly ? `date_trunc('month', ${period}), ` : ""}GROUPING SETS (${groups.join(",")}) ${dimKeys.length ? `HAVING count(${period})>0 OR ${gid}=${grand}` : ""})`,
-  ];
-  if (monthly) {
-    const values = [...leg.leaves.values()].map(
-      ({ alias }) => `CAST(avg(${alias}) AS DOUBLE) AS ${alias}`,
-    );
-    const latestLabels = labels.map((_, j) => `max(_label${i}_${j}) AS _label${i}_${j}`);
-    ctes.push(
-      `leg${i} AS (SELECT ${[...keys, ...latestLabels, ...values].join(", ")} FROM months${i} GROUP BY ${keys})`,
-    );
-  }
-  return ctes;
-}
 
 export function compileQuery(
   c: AuthorizedCatalog,
@@ -278,21 +72,32 @@ export function compileQuery(
   principal: Principal,
   input: unknown,
   rowLimit?: number,
+  totalsOnly = false,
 ) {
-  const diagnostics = validateQueryFeasibility(c, input);
-  if (diagnostics.length) throw new ValidationError("Invalid semantic query", diagnostics);
+  const diagnostics = validateQueryFeasibility(c, input, { as_of_month: snap.asOfMonth });
+  if (diagnostics.length) throw new ValidationError(diagnostics[0].message, diagnostics);
   const q = semanticQuery.parse(input),
     params: Params = [],
     ctes: string[] = [];
   const timeContext = authorizedTimeContext(c, snap, principal);
-  const time = planTime(c, q, timeContext, snap.asOfMonth);
+  const time = planTime(
+    c,
+    q,
+    timeContext,
+    snap.asOfMonth,
+    snap.datasetThrough,
+    snap.snapshotMonths,
+    !totalsOnly,
+  );
   const { legs, aliases, measures } = planLegs(c, q, time.byColumn);
   const datasets = [...new Set(legs.map((l) => l.dataset))];
-  const grouping = planGrouping(c, q, datasets, measures);
+  const grouping = totalsOnly
+    ? planGrouping(c, { ...q, dimensions: [], summary: undefined }, [], [])
+    : planGrouping(c, q, datasets, measures);
   const { dimensions, dimKeys, labels, grand, detail, denominator, keys } = grouping;
   for (const [i, d] of datasets.entries()) {
     const applicable = legs.filter((leg) => leg.dataset === d);
-    const source = c.manifest.time_sources.find((s) => s.id === d.time_source)!;
+    const source = requireReference(c.timeSources, d.time_source);
     const members = new Set([
       ...dimensions,
       ...labels.map((label) => label.id),
@@ -309,7 +114,7 @@ export function compileQuery(
     const rls = buildDatasetRlsSql(c, d, principal, params);
     const projection = [...physical].map(ident).join(", ");
     ctes.push(`fact${i} AS ${applicable.length > 1 ? "MATERIALIZED" : ""} (
-      SELECT ${projection} FROM read_parquet(${bind(params, snap.files.get(d.id)!)})
+      SELECT ${projection} FROM read_parquet(${bind(params, requireReference(snap.files, d.id))})
       ${rls ? `WHERE ${rls}` : ""})`);
   }
   let aligned = "";
@@ -328,10 +133,15 @@ export function compileQuery(
     aligned = next;
   }
   const values = measures.map((col) => {
-    const v = evaluate(c, c.metrics.get(col.metric)!, aliases.get(col.key)!, params);
-    const absent = time.byColumn
-      .get(col.key)!
-      .flatMap((b, i) => (b.observation?.status === "not_observed" ? [bind(params, i)] : []));
+    const v = evaluate(
+      c,
+      requireReference(c.metrics, col.metric),
+      requireReference(aliases, col.key),
+      params,
+    );
+    const absent = requireReference(time.byColumn, col.key).flatMap((b, i) =>
+      b.observation && !b.observation.occurrence ? [bind(params, i)] : [],
+    );
     if (!absent.length) return v;
     const released = `_bucket NOT IN (${absent.join(",")})`;
     return {
@@ -356,6 +166,10 @@ export function compileQuery(
       masks.push(`a._h${i} AS _masked${i}`);
       return `a._m${i}`;
     }
+    if (totalsOnly) {
+      masks.push(`a._h${i} AS _masked${i}`);
+      return arithmetic("/", `a._m${i}`, `a._m${i}`);
+    }
     const j = dimensions.indexOf(col.over_dimension),
       den = `den${i}`;
     joins.push(
@@ -370,10 +184,10 @@ export function compileQuery(
   const cols = new Map(
     q.columns.map((col, i) => [col.key, { col, alias: `_out${i}`, mask: `_hidden${i}` }]),
   );
-  const colAlias = (key: string) => cols.get(key)!.alias;
+  const colAlias = (key: string) => requireReference(cols, key).alias;
   const projections = new Map<string, string>();
   function projectColumn(key: string): string {
-    const { col, alias, mask } = cols.get(key)!;
+    const { col, alias, mask } = requireReference(cols, key);
     if (!projections.has(key)) {
       const i = col.kind === "calc" ? -1 : measures.indexOf(col);
       const sql =
@@ -382,7 +196,7 @@ export function compileQuery(
           : `_v${i}`;
       const hidden =
         col.kind === "calc"
-          ? `(${cols.get(col.expr.left)!.mask} OR ${cols.get(col.expr.right)!.mask})`
+          ? `(${requireReference(cols, col.expr.left).mask} OR ${requireReference(cols, col.expr.right).mask})`
           : `_masked${i}`;
       projections.set(key, `${sql} AS ${alias}, ${hidden} AS ${mask}`);
     }
@@ -390,24 +204,47 @@ export function compileQuery(
   }
   for (const col of q.columns) projectColumn(col.key);
   ctes.push(`computed AS (SELECT *, ${[...projections.values()].join(", ")} FROM shares)`);
+  let rows = "computed";
+  const missingBuckets = time.axis.flatMap((b, i) =>
+    b.observation?.status === "no_release" && !b.observation.occurrence ? [i] : [],
+  );
+  if (dimKeys.length && missingBuckets.length) {
+    // 未发布的桶只沿用已出现的分组坐标，避免把无数据的分类当作真实零值。
+    const visibleKeys = [...dimKeys, ...labels.map((_, i) => `_label${i}`)];
+    const fields = [
+      ...dimKeys,
+      ...labels.map((_, i) => `first(_label${i} ORDER BY _bucket DESC) AS _label${i}`),
+    ];
+    ctes.push(
+      `coordinates AS (SELECT ${fields} FROM computed WHERE _gid=0 AND _bucket NOT IN (${missingBuckets}) GROUP BY ${dimKeys})`,
+    );
+    const values = [...cols.values()].flatMap(({ alias, mask }) => [
+      `NULL::DOUBLE AS ${alias}`,
+      `FALSE AS ${mask}`,
+    ]);
+    ctes.push(
+      `all_periods AS (SELECT * FROM computed UNION ALL BY NAME SELECT b._bucket,0 AS _gid,${visibleKeys},${values} FROM coordinates d CROSS JOIN (VALUES ${missingBuckets.map((i) => `(${i})`).join(",")}) b(_bucket) WHERE NOT EXISTS (SELECT 1 FROM computed c WHERE c._gid=0 AND c._bucket=b._bucket AND ${same("d", "c", dimKeys)}))`,
+    );
+    rows = "all_periods";
+  }
   const having = (q.having ?? []).map(
     (h) => `${colAlias(h.column)} ${comparisons[h.op]} ${bind(params, h.value)}`,
   );
   ctes.push(
-    `eligible AS (SELECT * FROM computed ${having.length ? `WHERE _gid<>${detail} OR (${having.join(" AND ")})` : ""})`,
+    `eligible AS (SELECT * FROM ${rows} ${having.length ? `WHERE _gid<>${detail} OR (${having.join(" AND ")})` : ""})`,
   );
   function orderDimension(i: number, prefix = "") {
     const col = `${prefix}${dimKeys[i]}`;
-    const list = c.dimensions.get(dimensions[i])!.value_order;
+    const list = requireReference(c.dimensions, dimensions[i]).value_order;
     return list
       ? `CASE ${col} ${list.map((v, idx) => `WHEN ${bind(params, v)} THEN ${idx}`).join(" ")} ELSE ${list.length} END`
       : col;
   }
-  const sort = q.sort,
+  const sort = totalsOnly ? undefined : q.sort,
     anchor = time.axis.findLastIndex((b) => b.kind === "primary");
   const ranking =
-    sort?.by === "dimension"
-      ? orderDimension(dimensions.indexOf(sort.dimension!))
+    sort?.dimension !== undefined
+      ? orderDimension(dimensions.indexOf(sort.dimension))
       : sort
         ? colAlias(sort.by)
         : "";
@@ -419,7 +256,9 @@ export function compileQuery(
     from += ` LEFT JOIN ranked r ON e._gid=${detail} AND ${same("e", "r", dimKeys)}`;
     if (sort.limit) from += ` WHERE e._gid<>${detail} OR r._rank<=${bind(params, sort.limit)}`;
   }
-  const order = dimKeys.map((_, i) => orderDimension(i, "e."));
+  const order = dimKeys.flatMap((k, i) =>
+    c.dimensions.get(dimensions[i])?.value_order ? [orderDimension(i, "e."), `e.${k}`] : [`e.${k}`],
+  );
   const output = [
     ...keys,
     ...labels.map((_, i) => `_label${i}`),

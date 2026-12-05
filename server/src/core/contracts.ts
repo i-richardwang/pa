@@ -1,71 +1,15 @@
-import {
-  name,
-  names,
-  orgSelection,
-  orgScope,
-  presentation,
-  semanticQuery,
-  timeSpec,
-} from "@pa/semantic";
+import type { visibility, AppErrorCode, AppErrorPayload } from "@pa/semantic";
 import { z } from "zod";
 import { APIError } from "better-auth";
-import { ForbiddenError, NotFoundError, ValidationError, EngineError } from "../engine/errors.ts";
+import {
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+  EngineError,
+  LimitExceededError,
+} from "../engine/errors.ts";
 import type { Principal } from "../engine/access_control.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
-export const authorization = z.strictObject({
-  role: z.enum(["viewer", "analyst", "admin"]),
-  orgScope,
-  sensitiveScopes: names,
-});
-export const visibility = z.enum(["private", "shared"]);
-export const queryInput = z.strictObject({
-  org_filter: orgSelection.optional(),
-  query: semanticQuery,
-  presentation: presentation.optional(),
-});
-export const reportCreate = queryInput.omit({ org_filter: true }).extend({
-  name,
-  visibility: visibility.optional(),
-  is_official: z.boolean().optional(),
-});
-export const reportPatch = reportCreate.partial();
-export const overrides = z.strictObject({
-  time_override: timeSpec.nullish(),
-  org_filter: z.union([names, orgSelection]).nullish(),
-});
-export const defaults = orgSelection.extend({
-  time: timeSpec.nullish(),
-  org_filter_enabled: z.boolean().optional(),
-});
-const position = {
-  x: z.int().min(0).max(11),
-  y: z.int().nonnegative(),
-  w: z.int().min(1).max(12),
-  h: z.int().positive(),
-};
-export const tile = z
-  .discriminatedUnion("type", [
-    z.strictObject({
-      ...position,
-      id: name.optional(),
-      type: z.literal("report"),
-      report_id: name,
-    }),
-    z.strictObject({
-      ...position,
-      id: name.optional(),
-      type: z.literal("text"),
-      text: z.string().max(30000),
-    }),
-  ])
-  .refine((t) => t.x + t.w <= 12, "Tile exceeds grid width");
-export const boardCreate = z.strictObject({ name, visibility: visibility.optional() });
-export const boardPatch = boardCreate.partial().extend({
-  is_official: z.boolean().optional(),
-  default_filters: defaults.optional(),
-  tiles: z.array(tile).max(200).optional(),
-});
-export const revision = z.int().positive();
 export const page = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().nonnegative().default(0),
@@ -94,14 +38,14 @@ export type Asset = {
   created_at: string;
   updated_at: string;
 };
+function canRead(p: Principal, row: Asset) {
+  return (
+    row.owner_id === p.userId ||
+    (row.visibility === "shared" && (!row.archived_at || p.role === "admin"))
+  );
+}
 export function readable(p: Principal, row: Asset | undefined): asserts row is Asset {
-  if (
-    !row ||
-    (row.owner_id !== p.userId &&
-      p.role !== "admin" &&
-      (row.visibility !== "shared" || row.archived_at))
-  )
-    throw new NotFoundError("Document unavailable");
+  if (!row || !canRead(p, row)) throw new NotFoundError("文档不可用");
 }
 export function editable(p: Principal, row: Asset) {
   authorOnly(p);
@@ -119,38 +63,41 @@ export function transaction<T>(db: SqliteDatabase, fn: () => T) {
     throw e;
   }
 }
-export function describeError(e: unknown) {
+const codes: Record<number, AppErrorCode> = {
+  400: "VALIDATION_ERROR",
+  401: "UNAUTHORIZED",
+  403: "FORBIDDEN",
+  404: "NOT_FOUND",
+  409: "CONFLICT",
+  413: "LIMIT_EXCEEDED",
+  422: "VALIDATION_ERROR",
+  429: "TOO_MANY_REQUESTS",
+  504: "QUERY_TIMEOUT",
+};
+export function describeError(e: unknown): { status: number; error: AppErrorPayload } {
   if (e instanceof z.ZodError)
     return {
       status: 400,
       error: {
-        code: "validation_error",
-        message: "Invalid input",
-        hint: "Check the fields listed in details.",
+        code: "VALIDATION_ERROR",
+        message: "请求字段无效",
         details: e.issues.map((i) => ({ field: i.path.join("."), message: i.message })),
       },
     };
-  if (e instanceof EngineError) {
-    const details = e instanceof ValidationError ? (e.diagnostics ?? []) : [];
+  if (e instanceof EngineError || (e instanceof APIError && e.statusCode < 500)) {
+    const status = e instanceof EngineError ? e.status : e.statusCode;
     return {
-      status: e.status,
+      status,
       error: {
-        code: e.name.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase(),
+        code:
+          e instanceof LimitExceededError ? "LIMIT_EXCEEDED" : (codes[status] ?? "INTERNAL_ERROR"),
         message: e.message,
-        hint: details[0]?.suggestion ?? (e.status === 409 ? "Reload and retry." : null),
-        details,
+        ...(e instanceof ValidationError && e.diagnostics && { diagnostics: e.diagnostics }),
+        ...(e instanceof LimitExceededError && { details: { limit: e.limit, actual: e.actual } }),
       },
     };
   }
-  if (e instanceof APIError && e.statusCode < 500)
-    return {
-      status: e.statusCode,
-      error: { code: "account_request_error", message: e.message, hint: null, details: [] },
-    };
-  return {
-    status: 500,
-    error: { code: "internal_error", message: "Internal server error", hint: null, details: [] },
-  };
+  return { status: 500, error: { code: "INTERNAL_ERROR", message: "服务暂时不可用" } };
 }
 export function listAssets(
   db: SqliteDatabase,
@@ -161,13 +108,15 @@ export function listAssets(
   const { scope, search } = listFilter.parse(input);
   const archived = scope === "archived";
   const access = archived
-    ? "(owner_id=? OR ?='admin')"
-    : "(owner_id=? OR ?='admin' OR visibility='shared')";
+    ? "(owner_id=? OR (?='admin' AND visibility='shared'))"
+    : "(owner_id=? OR visibility='shared')";
   return db
     .prepare(`SELECT id FROM ${table}
     WHERE ${access} AND archived_at IS ${archived ? "NOT NULL" : "NULL"}
       AND (?<>'mine' OR owner_id=?) AND (?<>'official' OR is_official=1)
       AND instr(lower(name),lower(?))>0
     ORDER BY updated_at DESC,id`)
-    .all(p.userId, p.role, scope, p.userId, scope, search ?? "") as { id: string }[];
+    .all(p.userId, ...(archived ? [p.role] : []), scope, p.userId, scope, search ?? "") as {
+    id: string;
+  }[];
 }

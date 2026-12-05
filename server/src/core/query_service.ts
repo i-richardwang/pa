@@ -1,5 +1,5 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
+  overrides,
   name,
   orgSelection,
   presentation,
@@ -9,6 +9,8 @@ import {
   semanticQuery,
   type SemanticQuery,
 } from "@pa/semantic";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { resultPresentation } from "./result_presentation.ts";
 import { z } from "zod";
 import type { Principal } from "../engine/access_control.ts";
 import { NotFoundError, ValidationError, QueryTimeoutError } from "../engine/errors.ts";
@@ -16,17 +18,25 @@ import { executeQuery, streamExportCsv } from "../engine/query_executor.ts";
 import { projectRecords, projectionSchema } from "../engine/record_projection.ts";
 import type { DuckDbEngine } from "../engine/snapshot_manager.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
-import { historyPage, overrides } from "./contracts.ts";
-import type { Governance } from "./governance_service.ts";
+import { historyPage } from "./contracts.ts";
+import type { createUsageService } from "./usage_service.ts";
 import type { Reports } from "./report_service.ts";
 import type { Boards } from "./board_service.ts";
 
 const hash = (token: string) => createHash("sha256").update(token).digest("hex");
+const dateBoundary = z.union([z.iso.date(), z.iso.datetime({ offset: true })]);
+export const queryHistoryFilter = z.strictObject({
+  limit: z.int().min(1).max(200).optional(),
+  from: dateBoundary.optional(),
+  to: dateBoundary.optional(),
+});
+const historyRange = historyPage.extend(queryHistoryFilter.pick({ from: true, to: true }).shape);
 const runMetadata = z.object({
   presentation,
   org_filter: orgSelection.optional(),
   snapshot_fingerprint: z.string().min(1),
   row_count: z.int(),
+  export_row_count: z.int().nonnegative().optional(),
   as_of_month: z.string(),
   duration_ms: z.number(),
 });
@@ -77,16 +87,15 @@ export function createRunStore(
   db: SqliteDatabase,
   engine: DuckDbEngine,
   baseUrl: string,
-  usage: Governance["usage"],
+  usage: ReturnType<typeof createUsageService>,
 ) {
   function prune() {
     db.prepare("DELETE FROM query_run WHERE expires_at<=?").run(new Date().toISOString());
   }
   function getQueryRun(p: Principal, id: string) {
-    prune();
-    const row = db.prepare("SELECT * FROM query_run WHERE id=? AND user_id=?").get(id, p.userId) as
-      | RunRow
-      | undefined;
+    const row = db
+      .prepare("SELECT * FROM query_run WHERE id=? AND user_id=? AND expires_at>?")
+      .get(id, p.userId, new Date().toISOString()) as RunRow | undefined;
     if (!row) throw new NotFoundError("Run unavailable");
     return runDocument(row);
   }
@@ -101,6 +110,7 @@ export function createRunStore(
       const query = semanticQuery.parse(input),
         savedView = presentation.parse(view ?? { type: "table" }),
         result = await executeQuery(engine, narrowed(p, orgFilter), query);
+      const display = resultPresentation(result, savedView, !!query.summary);
       const run_id = randomUUID();
       prune();
       const metadata = {
@@ -108,6 +118,7 @@ export function createRunStore(
         org_filter: orgFilter,
         snapshot_fingerprint: result.metadata.snapshot_fingerprint,
         row_count: result.rows.length,
+        export_row_count: result.rows.length + result.summary_rows.length,
         as_of_month: result.metadata.as_of_month,
         duration_ms: Math.round(performance.now() - start),
       };
@@ -124,7 +135,8 @@ export function createRunStore(
       return {
         run_id,
         query,
-        presentation: savedView,
+        ...display,
+        structure_title: result.structure_title,
         result,
         explore_url: `${baseUrl}/explore?from_run=${run_id}`,
       };
@@ -137,15 +149,38 @@ export function createRunStore(
     runQuery,
     getQueryRun,
     listQueryRuns(p: Principal, input: unknown = {}) {
-      const { days, limit, offset } = historyPage.parse(input);
+      const { days, limit, offset, from, to } = historyRange.parse(input);
       prune();
       return (
         db
           .prepare(
-            "SELECT * FROM query_run WHERE user_id=? AND created_at>=datetime('now',?) ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?",
+            `SELECT * FROM query_run WHERE user_id=?
+             AND julianday(created_at)>=coalesce(julianday(?), julianday('now',?))
+             AND (? IS NULL OR julianday(created_at)<=julianday(?))
+             ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?`,
           )
-          .all(p.userId, `-${days} days`, limit, offset) as RunRow[]
+          .all(
+            p.userId,
+            from ?? null,
+            `-${days} days`,
+            to ?? null,
+            to?.length === 10 ? `${to}T23:59:59.999Z` : (to ?? null),
+            limit,
+            offset,
+          ) as RunRow[]
       ).map(runDocument);
+    },
+    async getRunForDisplay(p: Principal, id: string) {
+      const run = getQueryRun(p, id);
+      const result = await executeQuery(engine, narrowed(p, run.metadata.org_filter), run.query);
+      return {
+        run_id: id,
+        query: run.query,
+        result,
+        ...resultPresentation(result, run.presentation, !!run.query.summary),
+        structure_title: result.structure_title,
+        explore_url: `${baseUrl}/explore?from_run=${id}`,
+      };
     },
     replayQueryRun(p: Principal, id: string) {
       const r = getQueryRun(p, id);
@@ -256,24 +291,30 @@ export function createQueryService(
       throw e;
     }
   }
-  function exportAudit(p: Principal, id: string, outcome: "created" | "downloaded" | "error") {
-    db.prepare("INSERT INTO export_audit(user_id,run_id,outcome) VALUES(?,?,?)").run(
+  function exportAudit(
+    p: Principal,
+    id: string,
+    outcome: "created" | "downloaded" | "error",
+    count: number | null = null,
+  ) {
+    db.prepare("INSERT INTO export_audit(user_id,run_id,outcome,row_count) VALUES(?,?,?,?)").run(
       p.userId,
       id,
       outcome,
+      count,
     );
   }
   function createExportTicket(p: Principal, source: z.infer<typeof exportSource>) {
     const { run_id } = exportSource.parse(source);
     try {
-      runs.getQueryRun(p, run_id);
+      const run = runs.getQueryRun(p, run_id);
       const token = randomBytes(32).toString("base64url"),
         expires_at = new Date(Date.now() + 900000).toISOString();
       db.prepare("DELETE FROM export_ticket WHERE expires_at<=?").run(new Date().toISOString());
       db.prepare(
         "INSERT INTO export_ticket(token_hash,user_id,run_id,expires_at) VALUES(?,?,?,?)",
       ).run(hash(token), p.userId, run_id, expires_at);
-      exportAudit(p, run_id, "created");
+      exportAudit(p, run_id, "created", run.metadata.export_row_count ?? null);
       return { download_url: `${baseUrl}/export/${token}`, expires_at };
     } catch (e) {
       exportAudit(p, "", "error");
@@ -285,11 +326,12 @@ export function createQueryService(
       .prepare("SELECT run_id FROM export_ticket WHERE token_hash=? AND user_id=? AND expires_at>?")
       .get(hash(token), p.userId, new Date().toISOString()) as { run_id: string } | undefined;
     const id = ticket?.run_id ?? "";
-    let finished = false;
+    let finished = false,
+      rowCount: number | null = null;
     function finish(outcome: "error" | "downloaded") {
       if (!finished) {
         finished = true;
-        exportAudit(p, id, outcome);
+        exportAudit(p, id, outcome, outcome === "downloaded" ? rowCount : null);
       }
     }
     let response: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -304,6 +346,9 @@ export function createQueryService(
           () => {
             finish("error");
             response?.error(new QueryTimeoutError());
+          },
+          (count) => {
+            rowCount = count;
           },
         ),
         first = await csv.next(),

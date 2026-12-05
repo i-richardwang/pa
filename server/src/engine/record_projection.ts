@@ -1,4 +1,4 @@
-import { row, semanticQuery, type RecordsPage } from "@pa/semantic";
+import { requireReference, row, semanticQuery, type RecordsPage } from "@pa/semantic";
 import { z } from "zod";
 import {
   authorizeCatalog,
@@ -27,6 +27,7 @@ export const projectionSchema = z.strictObject({
   bucket_idx: z.int().nonnegative().optional(),
   cell_coordinates: row,
   summary: z.boolean().optional(),
+  expected_as_of: z.string().optional(),
   search: z.string().optional(),
   sort: z.strictObject({ member: z.string(), direction: z.enum(["asc", "desc"]) }).optional(),
   offset: z.int().min(0).max(50_000).default(0),
@@ -54,11 +55,12 @@ export async function projectRecords(
   const col = matches[0];
   if (matches.length !== 1 || col.kind !== "metric")
     throw new ValidationError("Select a single metric column");
-  const m = c.metrics.get(col.metric)!;
-  if (!m.canDrilldown) throw new ForbiddenError("Record projection unavailable");
-  const leaf = drillLeaf(c, m)!,
-    d = c.datasets.get(leaf.dataset)!,
-    rs = d.record_set!;
+  const m = requireReference(c.metrics, col.metric);
+  const leaf = m.canDrilldown ? drillLeaf(c, m) : undefined;
+  if (!leaf) throw new ForbiddenError("Record projection unavailable");
+  const d = requireReference(c.datasets, leaf.dataset);
+  const rs = d.record_set;
+  if (!rs) throw new Error(`Missing record set for ${d.id}`);
   const bucket =
     opts.bucket_idx ??
     opts.cell_coordinates.bucket_idx ??
@@ -77,23 +79,23 @@ export async function projectRecords(
   )
     throw new ValidationError("Exact grouping coordinates required");
   for (const key of keys) {
-    const type = c.dimensions.get(key)!.type;
+    const { type } = requireReference(c.dimensions, key);
     if (coords[key] !== null && typeof coords[key] !== (type === "date" ? "string" : type))
       throw new ValidationError(`Invalid coordinate type: ${key}`);
   }
   const sort = opts.sort;
   if (sort && !rs.fields.some((f) => f.member === sort.member))
     throw new ValidationError("Invalid record sort member");
-  const effective = plan.time.byColumn.get(col.key)![bucket];
+  const effective = requireReference(plan.time.byColumn, col.key)[bucket];
   const { scan, reported } = resolveMetricPeriods(leaf, effective);
   const params: Params = [];
-  const path = bind(params, snapshot.files.get(d.id)!);
+  const path = bind(params, requireReference(snapshot.files, d.id));
   const conditions = [
     buildDatasetRlsSql(c, d, principal, params),
     ...leafConditions(leaf, params),
     ...filterSql(d, [...(plan.q.filters ?? []), ...(col.filters ?? [])], params),
   ];
-  const source = c.manifest.time_sources.find((s) => s.id === d.time_source)!;
+  const source = requireReference(c.timeSources, d.time_source);
   if (source.kind === "observation")
     conditions.push(
       `${dimensionSql(d, source.observation.id_dimension)}=${bind(params, effective.observation?.occurrence?.id ?? null)}`,
@@ -108,7 +110,7 @@ export async function projectRecords(
     conditions.push(`${dimensionSql(d, k)} IS NOT DISTINCT FROM ${bind(params, coords[k])}`);
   const fields = rs.fields.map((f) => ({
     ...f,
-    title: f.title ?? d.dimensions.find((v) => v.id === f.member)!.title ?? f.member,
+    title: f.title ?? d.dimensions.find((v) => v.id === f.member)?.title ?? f.member,
   }));
   if (opts.search) {
     const pattern = bind(params, `%${opts.search.replace(/[%_!]/g, (ch) => `!${ch}`)}%`);
@@ -125,7 +127,15 @@ export async function projectRecords(
     ...rs.default_order,
     { member: rs.record_key, direction: "asc" },
   ];
-  const base = `FROM read_parquet(${path}) WHERE ${conditions.filter(Boolean).join(" AND ")}`;
+  const filtered = `FROM read_parquet(${path}) WHERE ${conditions.filter(Boolean).join(" AND ")}`;
+  const entity = dimensionSql(d, rs.entity_key);
+  const representativeOrder = [...rs.default_order, { member: rs.record_key, direction: "asc" }]
+    .map((o) => `${dimensionSql(d, o.member)} ${o.direction}`)
+    .join(",");
+  const base =
+    agg.op === "count_distinct"
+      ? `FROM (SELECT * ${filtered} AND ${entity} IS NOT NULL QUALIFY row_number() OVER (PARTITION BY ${entity} ORDER BY ${representativeOrder})=1) representatives`
+      : filtered;
   const checks = [...plan.params];
   const cell = [
     `_bucket=${bind(checks, bucket)}`,
@@ -158,6 +168,8 @@ export async function projectRecords(
       offset: opts.offset,
       limit: opts.limit,
       has_more: opts.offset + rows.length < Number(total.n),
+      expected_as_of: opts.expected_as_of,
+      data_changed: opts.expected_as_of !== undefined && opts.expected_as_of !== snapshot.asOfMonth,
       data_as_of: snapshot.asOfMonth,
     };
     return {

@@ -9,7 +9,7 @@ import {
   nextMonth,
   referencedColumns,
   resolveTimeSpec,
-  roundHalfUp,
+  formatRoundedNumber,
   semanticQuery,
   validateQueryFeasibility,
 } from "@pa/semantic";
@@ -111,9 +111,9 @@ test("calendar and observation periods resolve independently", () => {
   assert.throws(() =>
     resolveTimeSpec({ kind: "observation", selection: { kind: "occurrence", id: "unknown" } }, ctx),
   );
-  assert.equal(roundHalfUp(1.005, 2), 1.01);
-  assert.equal(roundHalfUp(-1.25, 1), -1.3);
-  assert.ok(Object.is(roundHalfUp(-0.001, 2), 0));
+  assert.equal(formatRoundedNumber(1.005, "decimal", 2), "1.01");
+  assert.equal(formatRoundedNumber(-1.25, "decimal", 1), "-1.3");
+  assert.equal(formatRoundedNumber(-0.001, "decimal", 2), "0.00");
 });
 test("discrete observation selections follow the latest published waves and preserve date ties", () => {
   const occurrences = [
@@ -164,10 +164,17 @@ test("editor and compiler receive diagnostics for unsupported combinations", () 
     }).includes("column_cycle"),
   );
   assert.ok(codes({ columns: [] }).includes("invalid_query"));
-  assert.deepEqual(assignChannels("pie", { dimensions: ["region"], measures: ["sales"] }), {
-    x: "region",
-    y: ["sales"],
-  });
+  assert.deepEqual(
+    assignChannels("pie", {
+      dimensions: ["region"],
+      measures: ["sales"],
+      additive: { sales: true },
+    }),
+    {
+      x: "region",
+      y: ["sales"],
+    },
+  );
 });
 
 test("time axes cannot mix survey waves and calendar metrics in the same formula", () => {
@@ -266,7 +273,7 @@ test("calendar expansion rejects oversized axes at resolution", () => {
         { kind: "range", from: "2020-01", to: "2030-01", grain: "month" },
         { as_of_month: "2030-01" },
       ),
-    /120 buckets/,
+    /120 个/,
   );
 });
 

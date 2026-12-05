@@ -1,26 +1,20 @@
+import {
+  requireReference,
+  type Dataset,
+  type QueryResult,
+  type SemanticCatalog,
+} from "@pa/semantic";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
-import type {
-  Dataset,
-  QueryResult,
-  SemanticCatalog,
-  Wave,
-  SourceContext,
-  TimeContext,
-} from "@pa/semantic";
 import { join } from "node:path";
-import { readPublication, verifyPublication } from "./publication.ts";
+import { readPublication } from "./publication.ts";
 import {
   authorizeCatalog,
-  type AuthorizedCatalog,
   buildDatasetRlsSql,
-  scopeColumns,
   supportsDatasetScope,
-  scopeIncludes,
   type Principal,
 } from "./access_control.ts";
-import { loadOrgDirectoryIndex } from "./org_directory.ts";
 import { createAdmission } from "./admission.ts";
 import {
   EngineError,
@@ -30,10 +24,11 @@ import {
   ConflictError,
 } from "./errors.ts";
 import { resolveInside } from "./resolve_inside.ts";
-import { bind, dimensionSql, ident, type Params } from "./sql_expressions.ts";
+import { bind, dimensionSql, type Params } from "./sql_expressions.ts";
 
-type ScopedWave = Wave & { organization: string; path: string | null };
-export type DataSnapshot = Awaited<ReturnType<typeof loadSnapshot>>;
+import { loadSnapshot, authorizedTimeContext, type DataSnapshot } from "./snapshot_context.ts";
+export { authorizedTimeContext, type DataSnapshot } from "./snapshot_context.ts";
+type AggregateResult = QueryResult & { structure_title: string };
 type Options = {
   catalog: SemanticCatalog;
   dataDir: string;
@@ -48,99 +43,12 @@ type Options = {
   exportConcurrency?: number;
 };
 
-function waves(rows: ScopedWave[]): Wave[] {
-  const distinct = new Map<string, Wave>();
-  for (const { id, date, title } of rows) distinct.set(id, { id, date, title });
-  return [...distinct.values()];
-}
-function resolveReferences(c: SemanticCatalog, context: TimeContext) {
-  const result = { ...context };
-  const sources = new Map(c.manifest.time_sources.map((s) => [s.id, s]));
-  for (const [id, ctx] of Object.entries(context)) {
-    let source = sources.get(id)!;
-    if (!source.reference_source) continue;
-    while (source.reference_source && Object.hasOwn(context, source.id))
-      source = sources.get(source.reference_source)!;
-    result[id] = { ...ctx, actualThrough: context[source.id]?.availableThrough ?? null };
-  }
-  return result;
-}
-async function loadSnapshot(c: SemanticCatalog, versionDir: string, conn: DuckDBConnection) {
-  const {
-    publication: manifest,
-    files,
-    availableThrough,
-    snapshotMonths,
-    asOfMonth,
-  } = await verifyPublication(c, versionDir, conn);
-  const timeContext: TimeContext = Object.create(null);
-  const observationDirectory = new Map<string, ScopedWave[]>();
-  for (const source of c.manifest.time_sources) {
-    const d = c.datasets.get(source.anchor_dataset)!;
-    const from = "FROM read_parquet($1)";
-    const path = [files.get(d.id)!];
-    const month = availableThrough.get(source.id)!;
-    const context: SourceContext = { actualThrough: month, availableThrough: month };
-    if (source.kind === "observation") {
-      const obs = source.observation;
-      const { organization, path: dept } = scopeColumns(c, d);
-      const expr = (id: string) => `CAST(${dimensionSql(d, id)} AS VARCHAR)`;
-      const id = expr(obs.id_dimension),
-        date = expr(obs.date_dimension);
-      const data = await conn.runAndReadAll(
-        `SELECT DISTINCT ${id} AS id, ${date} AS date, coalesce(${expr(obs.title_dimension ?? obs.id_dimension)},${id}) AS title, ${organization} AS organization, ${dept ? ident(dept) : "NULL"} AS path ${from} WHERE ${id} IS NOT NULL AND ${date} IS NOT NULL ORDER BY date,id`,
-        path,
-      );
-      const rows = data.getRowObjectsJson() as ScopedWave[];
-      observationDirectory.set(source.id, rows);
-      context.occurrences = waves(rows);
-    }
-    timeContext[source.id] = context;
-  }
-  const orgDirectoryIndex = await loadOrgDirectoryIndex(c, files, conn);
-  return {
-    versionDir,
-    version: manifest.version,
-    fingerprint: manifest.fingerprint,
-    asOfMonth,
-    files,
-    snapshotMonths,
-    timeContext: resolveReferences(c, timeContext),
-    observationDirectory,
-    orgDirectoryIndex,
-  };
-}
 export function boundSnapshot(engine: DuckDbEngine, expected?: string) {
   const snapshot = engine.snapshot;
   if (expected !== undefined && expected !== snapshot.fingerprint)
     throw new ConflictError("数据版本已更新，请重新运行查询后再操作");
   return snapshot;
 }
-export function authorizedTimeContext(
-  c: AuthorizedCatalog,
-  snapshot: DataSnapshot,
-  principal: Principal,
-): TimeContext {
-  const scope = principal.orgScope;
-  const result = Object.fromEntries(
-    Object.entries(snapshot.timeContext).filter(([id]) => c.visibleTimeSources.has(id)),
-  );
-  if (scope.kind !== "all" || principal.orgFilter)
-    for (const [id, rows] of snapshot.observationDirectory) {
-      if (!c.visibleTimeSources.has(id)) continue;
-      const occurrences = waves(
-        rows.filter(
-          (r) =>
-            scopeIncludes(scope, r.organization, r.path) &&
-            (!principal.orgFilter || scopeIncludes(principal.orgFilter, r.organization, r.path)),
-        ),
-      );
-      const latest = occurrences.at(-1)?.date.slice(0, 7) ?? null;
-      result[id] = { actualThrough: latest, availableThrough: latest, occurrences };
-    }
-  return resolveReferences(c, result);
-}
-
 export async function createDuckDbEngine(options: Options) {
   const {
     catalog,
@@ -237,7 +145,7 @@ export async function createDuckDbEngine(options: Options) {
   }
   let snapshot: DataSnapshot;
   let cacheBytes = 0;
-  const cache = new Map<string, { result: QueryResult; bytes: number }>();
+  const cache = new Map<string, { result: AggregateResult; bytes: number }>();
   let lastRefreshAt = Date.now(),
     lastRefreshError: string | null = null;
   async function reload() {
@@ -292,25 +200,66 @@ export async function createDuckDbEngine(options: Options) {
     })();
     return closing;
   }
+  type Values = Awaited<ReturnType<typeof readDimensionValues>>;
+  const valuesCaches = new WeakMap<DataSnapshot, Map<string, Values>>();
   async function listDimensionValues(p: Principal, dimensionId: string, contains = "") {
-    const snap = snapshot,
-      auth = authorizeCatalog(catalog, p),
+    const snap = snapshot;
+    const key = JSON.stringify([
+      p.role,
+      p.orgScope,
+      p.orgFilter,
+      p.sensitiveScopes,
+      dimensionId,
+      contains,
+    ]);
+    let cache = valuesCaches.get(snap);
+    if (!cache) {
+      cache = new Map();
+      valuesCaches.set(snap, cache);
+    }
+    const found = cache.get(key);
+    if (found) {
+      cache.delete(key);
+      cache.set(key, found);
+      return structuredClone(found);
+    }
+    const result = await readDimensionValues(snap, p, dimensionId, contains);
+    if (cacheSize) {
+      cache.set(key, structuredClone(result));
+      if (cache.size > cacheSize) {
+        const oldest = cache.keys().next();
+        if (!oldest.done) cache.delete(oldest.value);
+      }
+    }
+    return result;
+  }
+  async function readDimensionValues(
+    snap: DataSnapshot,
+    p: Principal,
+    dimensionId: string,
+    contains: string,
+  ) {
+    const auth = authorizeCatalog(catalog, p),
       dim = auth.dimensions.get(dimensionId);
     if (!dim || dim.internal) throw new NotFoundError("Dimension unavailable");
     const { visibleDatasets } = auth;
     const source = catalog.manifest.time_sources.find(
       (s) =>
-        auth.visibleTimeSources.has(s.id) &&
+        auth.queryTimeSources.has(s.id) &&
         s.kind === "observation" &&
         Object.values(s.observation).includes(dimensionId),
     );
+    const anchor = source && requireReference(catalog.datasets, source.anchor_dataset);
     if (
+      anchor &&
       source?.kind === "observation" &&
       visibleDatasets.has(source.anchor_dataset) &&
-      supportsDatasetScope(catalog, catalog.datasets.get(source.anchor_dataset)!, p)
+      supportsDatasetScope(catalog, anchor, p)
     ) {
-      buildDatasetRlsSql(catalog, catalog.datasets.get(source.anchor_dataset)!, p, []);
-      const values = authorizedTimeContext(auth, snap, p)[source.id].occurrences!.filter((v) =>
+      buildDatasetRlsSql(catalog, anchor, p, []);
+      const { occurrences } = authorizedTimeContext(auth, snap, p)[source.id];
+      if (!occurrences) throw new Error(`Missing observation directory for ${source.id}`);
+      const values = occurrences.filter((v) =>
         [v.id, v.title, v.date].some((s) => s?.toLowerCase().includes(contains.toLowerCase())),
       );
       const wave_field =
@@ -328,7 +277,7 @@ export async function createDuckDbEngine(options: Options) {
     const params: Params = [];
     const select = (d: Dataset) => {
       const value = dimensionSql(d, dimensionId),
-        path = bind(params, snap.files.get(d.id)!);
+        path = bind(params, requireReference(snap.files, d.id));
       const where = [`${value} IS NOT NULL`, buildDatasetRlsSql(catalog, d, p, params)].filter(
         Boolean,
       );
@@ -343,7 +292,10 @@ export async function createDuckDbEngine(options: Options) {
       )
       .map(select);
     if (!parts.length) throw new ForbiddenError("No applicable organization or department scope");
-    const sql = `SELECT DISTINCT v FROM (${parts.join(" UNION ALL ")}) WHERE contains(lower(CAST(v AS VARCHAR)),lower(${bind(params, contains)})) ORDER BY v LIMIT 201`;
+    const rank = dim.value_order
+      ? `CASE v ${dim.value_order.map((v, i) => `WHEN ${bind(params, v)} THEN ${i}`).join(" ")} ELSE ${dim.value_order.length} END,`
+      : "";
+    const sql = `SELECT DISTINCT v FROM (${parts.join(" UNION ALL ")}) WHERE contains(lower(CAST(v AS VARCHAR)),lower(${bind(params, contains)})) ORDER BY ${rank}v LIMIT 201`;
     const values = await run(async (conn) =>
       (await conn.runAndReadAll(sql, params)).getRowObjectsJson().map((r) => r.v),
     );
@@ -379,7 +331,7 @@ export async function createDuckDbEngine(options: Options) {
         return structuredClone(hit.result);
       }
     },
-    cacheAggregate(snap: DataSnapshot, key: string, result: QueryResult) {
+    cacheAggregate(snap: DataSnapshot, key: string, result: AggregateResult) {
       if (closed || snap !== snapshot || !cacheSize) return;
       const bytes = Buffer.byteLength(key) + Buffer.byteLength(JSON.stringify(result));
       if (bytes > cacheMaxBytes) return;
@@ -388,9 +340,11 @@ export async function createDuckDbEngine(options: Options) {
       cache.set(key, { result: structuredClone(result), bytes });
       cacheBytes += bytes;
       while (cache.size > cacheSize || cacheBytes > cacheMaxBytes) {
-        const oldest = cache.keys().next().value!;
-        cacheBytes -= cache.get(oldest)!.bytes;
-        cache.delete(oldest);
+        const oldest = cache.entries().next();
+        if (oldest.done) break;
+        const [key, entry] = oldest.value;
+        cacheBytes -= entry.bytes;
+        cache.delete(key);
       }
     },
   };

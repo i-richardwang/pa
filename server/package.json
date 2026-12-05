@@ -4,23 +4,82 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.json && cp -R src/storage/migrations src/storage/auth_migrations dist/storage/",
-    "start": "node dist/index.js"
+    "build": "rm -rf dist && tsc -p tsconfig.json && cp -R src/storage/migrations src/storage/auth_migrations dist/storage/"
   },
   "dependencies": {
     "@better-auth/api-key": "1.7.27",
     "@better-auth/cimd": "1.7.27",
     "@better-auth/mcp": "1.7.27",
     "@better-auth/oauth-provider": "1.7.27",
-    "@hono/node-server": "2.1.11",
     "@modelcontextprotocol/ext-apps": "2.0.4",
     "@modelcontextprotocol/server": "2.4.0",
     "better-auth": "1.7.27",
-    "hono": "4.13.21",
     "jose": "6.2.18",
     "yaml": "2.9.0",
     "zod": "4.6.7",
     "@duckdb/node-api": "2.0.1-r.1",
     "@pa/semantic": "workspace:*"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "bun": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./runtime": {
+      "types": "./src/runtime.ts",
+      "bun": "./src/runtime.ts",
+      "default": "./dist/runtime.js"
+    },
+    "./protocol": {
+      "types": "./src/interfaces/protocol_handlers.ts",
+      "bun": "./src/interfaces/protocol_handlers.ts",
+      "default": "./dist/interfaces/protocol_handlers.js"
+    },
+    "./services": {
+      "types": "./src/core/services.ts",
+      "bun": "./src/core/services.ts",
+      "default": "./dist/core/services.js"
+    },
+    "./auth": {
+      "types": "./src/core/auth.ts",
+      "bun": "./src/core/auth.ts",
+      "default": "./dist/core/auth.js"
+    },
+    "./errors": {
+      "types": "./src/engine/errors.ts",
+      "bun": "./src/engine/errors.ts",
+      "default": "./dist/engine/errors.js"
+    },
+    "./config": {
+      "types": "./src/config.ts",
+      "bun": "./src/config.ts",
+      "default": "./dist/config.js"
+    },
+    "./contracts": {
+      "types": "./src/core/contracts.ts",
+      "bun": "./src/core/contracts.ts",
+      "default": "./dist/core/contracts.js"
+    },
+    "./mcp": {
+      "types": "./src/interfaces/mcp_server.ts",
+      "bun": "./src/interfaces/mcp_server.ts",
+      "default": "./dist/interfaces/mcp_server.js"
+    },
+    "./trusted-proxies": {
+      "types": "./src/trusted_proxies.ts",
+      "bun": "./src/trusted_proxies.ts",
+      "default": "./dist/trusted_proxies.js"
+    },
+    "./engine/*": {
+      "types": "./src/engine/*.ts",
+      "bun": "./src/engine/*.ts",
+      "default": "./dist/engine/*.js"
+    },
+    "./cli/*": {
+      "types": "./src/cli/*.ts",
+      "bun": "./src/cli/*.ts",
+      "default": "./dist/cli/*.js"
+    }
   }
 }

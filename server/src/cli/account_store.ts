@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { readConfig } from "../config.ts";
 import { openAuth } from "../core/auth.ts";
-import { createGovernance } from "../core/governance_service.ts";
+import { createUserService } from "../core/user_service.ts";
+import { createKeyService } from "../core/key_service.ts";
 import { loadSemanticPackage } from "../engine/package_loader.ts";
 import { openSqlite } from "../storage/sqlite.ts";
 import { migrateDatabase } from "../storage/migrator.ts";
@@ -9,7 +10,8 @@ import { migrateDatabase } from "../storage/migrator.ts";
 export async function withAccounts<T>(
   fn: (context: {
     auth: Awaited<ReturnType<typeof openAuth>>["auth"];
-    governance: ReturnType<typeof createGovernance>;
+    users: ReturnType<typeof createUserService>;
+    keys: ReturnType<typeof createKeyService>;
     db: Awaited<ReturnType<typeof openSqlite>>;
     catalog: Awaited<ReturnType<typeof loadSemanticPackage>>;
   }) => Promise<T>,
@@ -25,7 +27,8 @@ export async function withAccounts<T>(
         auth: accounts.auth,
         db,
         catalog,
-        governance: createGovernance(db, catalog, accounts.auth),
+        users: createUserService(db, catalog, accounts.auth),
+        keys: createKeyService(accounts.auth),
       });
     } finally {
       accounts.db.close();

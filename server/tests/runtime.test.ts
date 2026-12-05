@@ -30,7 +30,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     const path = join(dir, "app.db");
     let db = await openSqlite(path);
     try {
-      assert.deepEqual(await migrateDatabase(db), [1]);
+      assert.deepEqual(await migrateDatabase(db), [1, 2]);
       db.exec(
         "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','analyst','[]')",
       );
@@ -48,10 +48,10 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
       await writeFile(
-        join(migrations, "0002_fixture.sql"),
+        join(migrations, "0003_fixture.sql"),
         "CREATE INDEX user_role ON user_authorization(role);",
       );
-      assert.deepEqual(await migrateDatabase(db, migrations), [2]);
+      assert.deepEqual(await migrateDatabase(db, migrations), [3]);
       assert.equal(
         (
           db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='analyst'").get() as {
@@ -61,7 +61,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         1,
       );
       await writeFile(
-        join(migrations, "0003_fixture.sql"),
+        join(migrations, "0004_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
       );
       await assert.rejects(migrateDatabase(db, migrations));
@@ -69,7 +69,85 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
         0,
       );
-      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 2);
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 3);
+    } finally {
+      db.close();
+    }
+  }));
+test("stored presentation migration preserves report revisions and query metadata", () =>
+  temporary(async (dir) => {
+    const db = await openSqlite(":memory:");
+    try {
+      await cp(
+        resolve("server/src/storage/migrations/0001_initial.sql"),
+        join(dir, "0001_initial.sql"),
+      );
+      await migrateDatabase(db, dir);
+      const fixtures = [
+        [
+          { type: "table", preferences: { table_shading: "magma", column_axis: "rows" } },
+          {
+            type: "table",
+            columns: ["time"],
+            preferences: { table_shading: { palette: "magma" } },
+          },
+        ],
+        [
+          { type: "line", preferences: { show_labels: true, series: { n: { color: "#aabbcc" } } } },
+          {
+            type: "line",
+            preferences: { value_labels: "all", series: { n: { color: "#aabbcc" } } },
+          },
+        ],
+        [
+          {
+            type: "table",
+            columns: ["unit"],
+            preferences: { table_shading: { palette: "viridis" } },
+          },
+          {
+            type: "table",
+            columns: ["unit"],
+            preferences: { table_shading: { palette: "viridis" } },
+          },
+        ],
+      ] as const;
+      for (const [i, [view]] of fixtures.entries()) {
+        const id = String(i),
+          serialized = JSON.stringify(view);
+        db.prepare(
+          "INSERT INTO report(id, owner_id, name, query_ir_json, presentation_json) VALUES (?, 'owner', 'test', '{}', ?)",
+        ).run(id, serialized);
+        db.prepare(
+          "INSERT INTO report_revision(report_id, revision, editor_id, name, query_ir_json, presentation_json) VALUES (?, 1, 'owner', 'test', '{}', ?)",
+        ).run(id, serialized);
+        db.prepare(
+          "INSERT INTO query_run(id,user_id,query_ir_json,metadata_json,expires_at) VALUES (?, 'owner', '{}', ?, '2030-01-01')",
+        ).run(id, JSON.stringify({ presentation: view, row_count: 6 }));
+      }
+      assert.deepEqual(await migrateDatabase(db), [2]);
+      assert.deepEqual(await migrateDatabase(db), []);
+      const views = fixtures.map(([, view]) => view);
+      for (const [table, key] of [
+        ["report", "id"],
+        ["report_revision", "report_id"],
+      ])
+        assert.deepEqual(
+          (
+            db.prepare(`SELECT presentation_json FROM ${table} ORDER BY ${key}`).all() as {
+              presentation_json: string;
+            }[]
+          ).map((r) => JSON.parse(r.presentation_json)),
+          views,
+        );
+      assert.deepEqual(
+        (
+          db.prepare("SELECT metadata_json FROM query_run ORDER BY id").all() as {
+            metadata_json: string;
+          }[]
+        ).map((r) => JSON.parse(r.metadata_json)),
+        views.map((presentation) => ({ presentation, row_count: 6 })),
+      );
     } finally {
       db.close();
     }

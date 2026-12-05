@@ -1,5 +1,7 @@
 import {
+  requireReference,
   nextMonth,
+  dependencies,
   resolveTimeSpec,
   type Period,
   type Bucket,
@@ -71,6 +73,9 @@ export function planTime(
   q: SemanticQuery,
   context: TimeContext,
   asOf: string,
+  datasetThrough?: ReadonlyMap<string, string | null>,
+  snapshotMonths?: ReadonlyMap<string, ReadonlySet<string>>,
+  requirePublishedPrimary = true,
 ) {
   const visible = c.manifest.time_sources.filter((s) => c.visibleTimeSources.has(s.id));
   const primary =
@@ -78,23 +83,25 @@ export function planTime(
   if (!primary) throw new ValidationError("Time source unavailable");
   function source(m: Metric) {
     return m.domain
-      ? c.manifest.domains.find((d) => d.id === m.domain)!.time_source
+      ? requireReference(c.domains, m.domain).time_source
       : "dataset" in m
-        ? c.datasets.get(m.dataset)!.time_source
+        ? requireReference(c.datasets, m.dataset).time_source
         : primary.id;
   }
   const sources = new Set(
     q.columns.flatMap((col) =>
       col.kind === "calc" || (col.kind === "metric" && col.time)
         ? []
-        : [source(c.metrics.get(col.metric)!)],
+        : [source(requireReference(c.metrics, col.metric))],
     ),
   );
   if (q.time.kind === "observation" && !sources.size) {
-    const candidates = visible.filter((s) => s.kind === "observation");
+    const candidates = visible.filter(
+      (s) => s.kind === "observation" && c.queryTimeSources.has(s.id),
+    );
     for (const col of q.columns)
       if (col.kind !== "calc") {
-        const id = source(c.metrics.get(col.metric)!);
+        const id = source(requireReference(c.metrics, col.metric));
         if (candidates.some((s) => s.id === id)) sources.add(id);
       }
     if (!sources.size && candidates.length === 1) sources.add(candidates[0].id);
@@ -108,21 +115,89 @@ export function planTime(
     ? (context[primary.id].actualThrough ?? asOf)
     : (context[shared].actualThrough ?? asOf);
   const axis = buckets(q.time, context[shared], anchor);
+  const cutoffMemo = new Map<string, string>();
+  function cutoff(m: Metric): string {
+    const cached = cutoffMemo.get(m.id);
+    if (cached !== undefined) return cached;
+    const dates = dependencies(m).map((id) => cutoff(requireReference(c.metrics, id)));
+    if ("dataset" in m) {
+      const ds = requireReference(c.datasets, m.dataset);
+      const ctx = context[ds.time_source];
+      dates.push(
+        datasetThrough?.has(ds.id)
+          ? (datasetThrough.get(ds.id) ?? "")
+          : (ctx.availableThrough ?? ""),
+      );
+      if (ctx.occurrences) dates.push(ctx.availableThrough ?? "");
+    }
+    const date = dates.sort()[0] ?? "";
+    cutoffMemo.set(m.id, date);
+    return date;
+  }
+  const snapshotDeps = new Map<string, Set<ReadonlySet<string>>>();
+  function requiredSnapshots(metric: Metric): Set<ReadonlySet<string>> {
+    const known = snapshotDeps.get(metric.id);
+    if (known) return known;
+    const ids = new Set(
+      dependencies(metric).flatMap((id) => [...requiredSnapshots(requireReference(c.metrics, id))]),
+    );
+    const months = "dataset" in metric ? snapshotMonths?.get(metric.dataset) : undefined;
+    if (months) ids.add(months);
+    snapshotDeps.set(metric.id, ids);
+    return ids;
+  }
   const byColumn = new Map<string, Bucket[]>();
+  let hasPublishedPrimary = false;
   for (const col of q.columns) {
     if (col.kind === "calc") continue;
-    const ctx = context[source(c.metrics.get(col.metric)!)]!;
-    if (col.kind === "metric" && col.time) {
-      const [fixed] = buckets(
-        col.time,
-        ctx,
-        ctx.occurrences ? anchor : (ctx.actualThrough ?? asOf),
-      );
-      byColumn.set(
-        col.key,
-        axis.map(() => fixed),
-      );
-    } else byColumn.set(col.key, buckets(q.time, ctx, anchor));
+    const metric = requireReference(c.metrics, col.metric);
+    const ctx = context[source(metric)];
+    const fixed = col.kind === "metric" && col.time;
+    const fixedBucket = fixed
+      ? buckets(fixed, ctx, ctx.occurrences ? anchor : (ctx.actualThrough ?? asOf))[0]
+      : undefined;
+    const periods = fixedBucket ? axis.map(() => fixedBucket) : buckets(q.time, ctx, anchor);
+    const end = cutoff(metric);
+    const cutoffs = [...requiredSnapshots(metric)];
+    byColumn.set(
+      col.key,
+      periods.map((b, i) => {
+        const noObservations = ctx.occurrences?.length === 0;
+        // A released wave remains the as-of value through the publication month.
+        const waveMonth = b.observation?.occurrence?.date.slice(0, 7);
+        const through = waveMonth && waveMonth <= end && end < asOf ? asOf : end;
+        if (axis[i].kind === "primary" && (b.from <= through || noObservations))
+          hasPublishedPrimary = true;
+        return (b.to > through && !noObservations) || cutoffs.some((months) => !months.has(b.to))
+          ? { ...b, observation: { status: "no_release" } }
+          : b;
+      }),
+    );
+  }
+  if (requirePublishedPrimary && axis.length && !hasPublishedPrimary) {
+    const diagnostics = q.columns.flatMap((col, i) => {
+      if (col.kind === "calc") return [];
+      const m = requireReference(c.metrics, col.metric),
+        end = cutoff(m);
+      return [
+        {
+          code: "time_range_unavailable",
+          field: `columns.${i}.time`,
+          message: `「${m.title}」在所选期间尚未发布数据。`,
+          suggestion: end ? `请选择 ${end} 或更早的月份。` : "请选择已有数据的指标。",
+        },
+      ];
+    });
+    throw new ValidationError(diagnostics[0].message, diagnostics);
+  }
+  for (const [i, b] of axis.entries()) {
+    if (
+      [...byColumn.values()].every(
+        (periods) =>
+          periods[i].observation?.status === "no_release" && !periods[i].observation?.occurrence,
+      )
+    )
+      b.observation = { status: "no_release" };
   }
   return { axis, byColumn };
 }

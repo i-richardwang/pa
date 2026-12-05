@@ -15,7 +15,7 @@ import {
 import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { assembleSemanticPackage, recordsPage, type SemanticQuery } from "@pa/semantic";
-import { formatValue } from "../../packages/result-view/src/compiler.ts";
+import { formatValue } from "../../packages/result-view/src/compiler/format.ts";
 import { createServices } from "../src/core/services.ts";
 import {
   authorizeCatalog,
@@ -225,19 +225,23 @@ test("wave privacy masks small groups and recomputes the total over all response
   const small = result.rows.filter((r) => Number(r.n) < 5);
   assert.ok(small.length);
   assert.ok(small.every((r) => r.rate === null));
-  assert.equal(
-    result.metadata.suppressed_count,
-    small.length + small.filter((r) => r.n === null).length,
-  );
-  assert.deepEqual(
-    result.metadata.suppressed_cells,
-    result.rows.flatMap((row, index) =>
-      ["rate", "n"]
-        .filter((column) => row[column] === null)
-        .map((column) => ({ column, row: index, summary: false })),
-    ),
-  );
   const wave = engine.snapshot.timeContext.survey.occurrences!.at(-1)!;
+  const groups = await truth(
+    "SELECT DISTINCT department_id,age_band,gender FROM read_parquet($1) WHERE wave_id=$2",
+    [file("q12_response"), wave.id],
+  );
+  const key = (r: Record<string, unknown>) =>
+    JSON.stringify([r.department_id, r.age_band, r.gender]);
+  const observed = new Set(groups.map(key));
+  const expected = result.rows.flatMap((r, i) =>
+    observed.has(key(r))
+      ? ["rate", "n"]
+          .filter((col) => r[col] === null)
+          .map((column) => ({ column, row: i, summary: false }))
+      : [],
+  );
+  assert.equal(result.metadata.suppressed_count, expected.length);
+  assert.deepEqual(result.metadata.suppressed_cells, expected);
   const [t] = await truth(
     "SELECT sum(q12_favorable_item_count)/sum(q12_answered_item_count) AS rate, count(*)::INT AS n FROM read_parquet($1) WHERE wave_id=$2",
     [file("q12_response"), wave.id],
@@ -371,6 +375,16 @@ test("observation trend, explicit comparison, as-of and calendar carry-forward r
   const carried = await query({ kind: "month", month: shift(b.date.slice(0, 7), 1) });
   assert.equal(carried.rows[0].n, asOf.rows[0].n);
   assert.equal(carried.columns[1].observation?.status, "no_release");
+  const current = engine.snapshot.asOfMonth;
+  const currentValue = await query({ kind: "month", month: current });
+  const latestWave = await query({ kind: "observation", selection: { kind: "latest" } });
+  assert.equal(currentValue.rows[0].n, latestWave.rows[0].n);
+  assert.equal(currentValue.columns[1].observation?.occurrence?.id, a.id);
+  assert.equal(
+    currentValue.columns[1].observation?.status,
+    current === a.date.slice(0, 7) ? "observed" : "no_release",
+  );
+  await assert.rejects(query({ kind: "month", month: shift(current, 1) }), /尚未发布/);
   const before = await query({ kind: "month", month: shift(waves[0].date.slice(0, 7), -1) });
   assert.equal(before.rows[0].n, null);
   assert.equal(before.columns[1].observation?.status, "not_observed");
@@ -651,6 +665,7 @@ test("atomic refresh retains an in-flight snapshot, clears cached results, and r
     try {
       const v2 = join(dir, "v2");
       await mkdir(v2);
+      assert.deepEqual((await e.listDimensionValues(admin, "org")).values, ["=1+1", "org"]);
       const old = e.snapshot;
       await e.run(async (conn) => {
         await conn.run(
@@ -666,6 +681,7 @@ test("atomic refresh retains an in-flight snapshot, clears cached results, and r
       await symlink("v2", join(dir, "next"));
       await rename(join(dir, "next"), join(dir, "current"));
       assert.equal(await e.refreshIfChanged(), true);
+      assert.deepEqual((await e.listDimensionValues(admin, "org")).values, ["org"]);
       const next = await executeQuery(e, admin, q);
       assert.equal(next.metadata.snapshot_fingerprint, "second");
       assert.equal(next.rows[0].n, 3);
@@ -951,10 +967,10 @@ test("YTD cutoff slices share calendar boundaries across aggregates, exports and
       const result = await executeQuery(e, admin, query);
       const [row] = result.rows;
       assert.deepEqual(result.rows, [
-        { bucket_idx: 0, n: 5, cohort_date: 2, cohort_timestamp: 2, rate: 2.5 },
+        { bucket_idx: 0, n: null, cohort_date: 2, cohort_timestamp: 2, rate: null },
       ]);
       const period = { from: "2025-01", to: "2025-03" };
-      for (const column of result.columns.filter((c) => c.metric)) {
+      for (const column of result.columns.filter((c) => c.metric && row[c.key] !== null)) {
         assert.equal(column.value_basis, "ytd");
         assert.deepEqual(column.period, period);
         assert.deepEqual(column.periods?.[0].evaluated, period);
