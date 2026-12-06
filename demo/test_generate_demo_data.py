@@ -4,6 +4,7 @@
 # ///
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -21,6 +22,7 @@ from generate_demo_data import (
     configured_anchor,
     main,
     publish_current,
+    write_fact,
 )
 
 
@@ -47,7 +49,14 @@ class DemoDataTest(unittest.TestCase):
             self.assertEqual(first["semantic_package"], "pa_demo")
             self.assertEqual(first["generator_version"], "demo_v2")
             self.assertRegex(first["version"], r"^demo_v2_2026_07_[0-9a-f]{12}$")
-            self.assertRegex(first["content_fingerprint"], r"^[0-9a-f]{64}$")
+            fingerprint_input = {
+                key: first[key]
+                for key in ("schema_version", "generator_version", "seed", "as_of_month", "files")
+            }
+            self.assertEqual(
+                first["content_fingerprint"],
+                hashlib.sha256(json.dumps(fingerprint_input, sort_keys=True).encode()).hexdigest(),
+            )
             self.assertIs(first["synthetic"], True)
             self.assertEqual(first["as_of_month"], "2026-07")
             self.assertEqual(first["history_from"], "2021-08")
@@ -70,18 +79,47 @@ class DemoDataTest(unittest.TestCase):
                     "workforce_month_exposure_fact.parquet",
                 },
             )
-            for file_name, metadata in first["files"].items():
-                with duckdb.connect() as connection:
-                    invalid = connection.execute(
-                        """SELECT count(*) FROM read_parquet(?)
-                           WHERE department_id_path IS DISTINCT FROM '/' || department_id || '/'""",
-                        [str(root / "current" / file_name)],
-                    ).fetchone()[0]
-                    self.assertEqual(invalid, 0, file_name)
-                self.assertGreater(metadata["rows"], 0)
-                expected_end = "2026-03-01" if file_name.startswith("q12_survey_") else "2026-07-01"
-                self.assertEqual(metadata["period_to"], expected_end)
-                self.assertRegex(metadata["sha256"], r"^[0-9a-f]{64}$")
+            with duckdb.connect() as connection:
+                for file_name, metadata in first["files"].items():
+                    with self.subTest(file=file_name):
+                        invalid, last_month = connection.execute(
+                            """SELECT count(*) FILTER (
+                                   WHERE department_id_path IS DISTINCT FROM '/' || department_id || '/'
+                               ), max(period_month)
+                               FROM read_parquet(?)""",
+                            [str(root / "current" / file_name)],
+                        ).fetchone()
+                        self.assertEqual(invalid, 0)
+                        self.assertGreater(metadata["rows"], 0)
+                        expected_end = (
+                            date(2026, 3, 1)
+                            if file_name.startswith("q12_survey_")
+                            else date(2026, 7, 1)
+                        )
+                        self.assertEqual(last_month, expected_end)
+                        self.assertEqual(metadata["period_to"], expected_end.isoformat())
+                        self.assertEqual(metadata["available_through"], f"{expected_end:%Y-%m}")
+                        self.assertRegex(metadata["sha256"], r"^[0-9a-f]{64}$")
+
+    def test_empty_fact_keeps_its_declared_watermark(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary, duckdb.connect() as connection:
+            for anchor in (date(2026, 7, 1), None):
+                with self.subTest(anchor=anchor):
+                    metadata = write_fact(
+                        connection,
+                        Path(temporary),
+                        "events",
+                        (("period_month", "DATE"),),
+                        (),
+                        available_through=anchor,
+                    )
+                    self.assertEqual(metadata["rows"], 0)
+                    self.assertIsNone(metadata["period_from"])
+                    self.assertIsNone(metadata["period_to"])
+                    if anchor is None:
+                        self.assertNotIn("available_through", metadata)
+                    else:
+                        self.assertEqual(metadata["available_through"], "2026-07")
 
     def test_workforce_lifecycle_and_monthly_balances_are_consistent(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

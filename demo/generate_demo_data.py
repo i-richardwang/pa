@@ -16,10 +16,10 @@ import random
 import shutil
 import uuid
 from calendar import monthrange
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Iterable, Sequence
 
 import duckdb
 
@@ -360,46 +360,63 @@ COMMON_COLUMNS = (
     ("fte", "DOUBLE"),
 )
 
-FACT_SCHEMAS = {
-    "employee_month_snapshot_fact": COMMON_COLUMNS,
-    "employee_hire_event_fact": COMMON_COLUMNS,
-    "employee_leave_event_fact": COMMON_COLUMNS + (("leave_type", "VARCHAR"),),
-    "workforce_month_exposure_fact": COMMON_COLUMNS + (("workforce_exposure", "DOUBLE"),),
-    "q12_survey_participation_fact": COMMON_COLUMNS
-    + (
-        ("wave_id", "VARCHAR"),
-        ("wave_name", "VARCHAR"),
-        ("wave_month", "DATE"),
-        ("responded_flag", "INTEGER"),
+
+@dataclass(frozen=True)
+class FactSpec:
+    columns: tuple[tuple[str, str], ...]
+    publish_through_anchor: bool = False
+
+
+FACTS = {
+    "employee_month_snapshot_fact": FactSpec(COMMON_COLUMNS, publish_through_anchor=True),
+    "employee_hire_event_fact": FactSpec(COMMON_COLUMNS, publish_through_anchor=True),
+    "employee_leave_event_fact": FactSpec(
+        COMMON_COLUMNS + (("leave_type", "VARCHAR"),), publish_through_anchor=True
     ),
-    "q12_survey_response_fact": COMMON_COLUMNS
-    + (
-        ("wave_id", "VARCHAR"),
-        ("wave_name", "VARCHAR"),
-        ("wave_month", "DATE"),
-    )
-    + tuple((f"{item.code}_score", "INTEGER") for item in Q12_ITEMS)
-    + (
-        ("q12_average_score", "DOUBLE"),
-        ("q12_basic_needs_score", "DOUBLE"),
-        ("q12_individual_contribution_score", "DOUBLE"),
-        ("q12_teamwork_score", "DOUBLE"),
-        ("q12_growth_score", "DOUBLE"),
-        ("q12_answered_item_count", "INTEGER"),
-        ("q12_favorable_item_count", "INTEGER"),
-        ("q12_strongly_agree_item_count", "INTEGER"),
+    "workforce_month_exposure_fact": FactSpec(
+        COMMON_COLUMNS + (("workforce_exposure", "DOUBLE"),), publish_through_anchor=True
     ),
-    "department_headcount_plan_fact": (
-        ("record_key", "VARCHAR"),
-        ("year", "INTEGER"),
-        ("month", "INTEGER"),
-        ("period_month", "DATE"),
-        ("legal_entity_name", "VARCHAR"),
-        ("organization_name", "VARCHAR"),
-        ("department_id", "VARCHAR"),
-        ("department_id_path", "VARCHAR"),
-        ("department_name", "VARCHAR"),
-        ("planned_headcount", "INTEGER"),
+    "q12_survey_participation_fact": FactSpec(
+        COMMON_COLUMNS
+        + (
+            ("wave_id", "VARCHAR"),
+            ("wave_name", "VARCHAR"),
+            ("wave_month", "DATE"),
+            ("responded_flag", "INTEGER"),
+        )
+    ),
+    "q12_survey_response_fact": FactSpec(
+        COMMON_COLUMNS
+        + (
+            ("wave_id", "VARCHAR"),
+            ("wave_name", "VARCHAR"),
+            ("wave_month", "DATE"),
+        )
+        + tuple((f"{item.code}_score", "INTEGER") for item in Q12_ITEMS)
+        + (
+            ("q12_average_score", "DOUBLE"),
+            ("q12_basic_needs_score", "DOUBLE"),
+            ("q12_individual_contribution_score", "DOUBLE"),
+            ("q12_teamwork_score", "DOUBLE"),
+            ("q12_growth_score", "DOUBLE"),
+            ("q12_answered_item_count", "INTEGER"),
+            ("q12_favorable_item_count", "INTEGER"),
+            ("q12_strongly_agree_item_count", "INTEGER"),
+        )
+    ),
+    "department_headcount_plan_fact": FactSpec(
+        (
+            ("record_key", "VARCHAR"),
+            ("year", "INTEGER"),
+            ("month", "INTEGER"),
+            ("period_month", "DATE"),
+            ("legal_entity_name", "VARCHAR"),
+            ("organization_name", "VARCHAR"),
+            ("department_id", "VARCHAR"),
+            ("department_id_path", "VARCHAR"),
+            ("department_name", "VARCHAR"),
+            ("planned_headcount", "INTEGER"),
+        )
     ),
 }
 
@@ -693,7 +710,7 @@ def q12_response_summary(scores: Sequence[int]) -> tuple[object, ...]:
 def simulate(anchor: date) -> tuple[dict[str, list[tuple[object, ...]]], date]:
     rng = random.Random(SEED)
     history_start = add_months(anchor, -(HISTORY_MONTHS - 1))
-    rows: dict[str, list[tuple[object, ...]]] = {name: [] for name in FACT_SCHEMAS}
+    rows: dict[str, list[tuple[object, ...]]] = {name: [] for name in FACTS}
     employees: list[Employee] = []
     next_sequence = 1
     first_wave_month = history_start
@@ -863,6 +880,8 @@ def write_fact(
     name: str,
     schema: Sequence[tuple[str, str]],
     rows: Sequence[tuple[object, ...]],
+    *,
+    available_through: date | None,
 ) -> dict[str, object]:
     csv_path = staging / f".{name}.csv"
     parquet_path = staging / f"{name}.parquet"
@@ -880,16 +899,20 @@ def write_fact(
         f"TO '{parquet_literal}' (FORMAT PARQUET)"
     )
     csv_path.unlink()
-    result = connection.execute(
+    row_count, period_from, period_to = connection.execute(
         "SELECT count(*), min(period_month), max(period_month) FROM read_parquet(?)",
         [str(parquet_path)],
     ).fetchone()
-    return {
-        "rows": result[0],
-        "period_from": result[1].isoformat(),
-        "period_to": result[2].isoformat(),
-        "sha256": file_sha256(parquet_path),
+    watermark = available_through or period_to
+    metadata: dict[str, object] = {
+        "rows": row_count,
+        "period_from": period_from.isoformat() if period_from else None,
+        "period_to": period_to.isoformat() if period_to else None,
     }
+    if watermark is not None:
+        metadata["available_through"] = f"{watermark:%Y-%m}"
+    metadata["sha256"] = file_sha256(parquet_path)
+    return metadata
 
 
 def validate(staging: Path, history_start: date, anchor: date) -> dict[str, object]:
@@ -929,7 +952,7 @@ def validate(staging: Path, history_start: date, anchor: date) -> dict[str, obje
                 "SELECT count(*) - count(DISTINCT record_key) FROM read_parquet(?)",
                 [str(staging / f"{name}.parquet")],
             ).fetchone()[0]
-            for name in FACT_SCHEMAS
+            for name in FACTS
         )
         if duplicate_keys:
             raise RuntimeError(f"record_key 重复的行数：{duplicate_keys}")
@@ -1094,7 +1117,7 @@ def validate(staging: Path, history_start: date, anchor: date) -> dict[str, obje
                 """,
                 [str(staging / f"{name}.parquet")],
             ).fetchone()[0]
-            for name in FACT_SCHEMAS
+            for name in FACTS
         )
         job_hierarchy_errors = sum(
             connection.execute(
@@ -1107,8 +1130,8 @@ def validate(staging: Path, history_start: date, anchor: date) -> dict[str, obje
                 """,
                 [str(staging / f"{name}.parquet")],
             ).fetchone()[0]
-            for name in FACT_SCHEMAS
-            if name != "department_headcount_plan_fact"
+            for name, spec in FACTS.items()
+            if any(column == "job_title" for column, _ in spec.columns)
         )
         if hierarchy_errors or job_hierarchy_errors:
             raise RuntimeError(
@@ -1152,8 +1175,15 @@ def main() -> None:
     try:
         facts, history_start = simulate(anchor)
         files = {
-            f"{name}.parquet": write_fact(connection, staging, name, schema, facts[name])
-            for name, schema in FACT_SCHEMAS.items()
+            f"{name}.parquet": write_fact(
+                connection,
+                staging,
+                name,
+                spec.columns,
+                facts[name],
+                available_through=anchor if spec.publish_through_anchor else None,
+            )
+            for name, spec in FACTS.items()
         }
         validation = validate(staging, history_start, anchor)
         content_fingerprint = hashlib.sha256(

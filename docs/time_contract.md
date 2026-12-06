@@ -32,6 +32,7 @@ PA 将时间分为三层：查询方通过 `TimeSpec` 声明观察期间与分�
 ## 3. 时间源与结果公开
 
 - `package.yml` 的 `time_sources` 声明业务时钟：每个包至多一个 `primary: true` 主时钟；时钟分 `calendar` 与 `observation` 两类，各自绑定同一时钟的 `anchor_dataset`；可选无环 `reference_source`（如编制计划时钟引用实际人员时钟）；`comparison_policy` 区分 `calendar`（允许日历平移对照）与 `explicit_only`（仅允许显式自定义对照或期次对照）。
+- 指标的可用期间受各依赖数据集的[发布水位](storage_model.md#数据发布清单)约束。
 - 查询结果通过 `metadata.time_context` 公开各可见时钟的 `actualThrough`、`availableThrough` 与观测 `occurrences`，通过 `metadata.buckets` 公开共享查询桶，并在每个指标列公开 `value_basis`、`period`、`observation` 与逐桶 `periods[].evaluated`。占用同一结果行的不同指标可能代表不同实际月份，指标卡、固定列导出与构成记录（`RecordsPage.period_label`）各自读取对应真实期间。
 - 主期间在所有列均未发布数据时返回 `time_range_unavailable` 诊断；部分桶尚未发布时对应桶标记 `observation.status: "no_release"`，底层物理列与扫描区间不进入公共协议。
 

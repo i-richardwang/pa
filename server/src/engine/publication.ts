@@ -3,6 +3,7 @@ import {
   departmentPathColumn,
   referencedColumns,
   publicationManifest,
+  yearMonth,
   type SemanticCatalog,
 } from "@pa/semantic";
 import { createReadStream } from "node:fs";
@@ -126,23 +127,26 @@ export async function verifyPublication(
       const agg = m.agg.op === "period_average" ? m.agg.value : m.agg;
       if (agg.op === "sum" || agg.op === "avg") check(agg.column, "number");
     }
-    const latest = await conn.runAndReadAll(
-      `SELECT strftime(max(${ident(d.time_columns.period_month)}), '%Y-%m') AS month FROM read_parquet(?)`,
-      [file],
-    );
-    // 无事件的月份也可以完成发布，文件声明的截止月优先于最后一条事实的月份。
-    datasetThrough.set(
-      d.id,
-      publication.files.get(d.parquet)?.available_through ??
-        (latest.getRowObjectsJson()[0].month as string | null),
-    );
+    const period = ident(d.time_columns.period_month);
+    const declaredThrough = requireReference(publication.files, d.parquet).available_through;
+    if (declaredThrough === undefined) {
+      const latest = await conn.runAndReadAll(
+        `SELECT strftime(max(${period}), '%Y-%m') AS month FROM read_parquet(?)`,
+        [file],
+      );
+      datasetThrough.set(d.id, yearMonth.nullable().parse(latest.getRowObjectsJson()[0].month));
+    } else {
+      datasetThrough.set(d.id, declaredThrough);
+    }
     if (d.period_mode === "ytd_snapshot") {
-      const period = ident(d.time_columns.period_month);
       const months = await conn.runAndReadAll(
         `SELECT DISTINCT strftime(${period}, '%Y-%m') AS month FROM read_parquet(?) WHERE ${period} IS NOT NULL`,
         [file],
       );
-      snapshotMonths.set(d.id, new Set(months.getRowObjectsJson().map((r) => r.month as string)));
+      snapshotMonths.set(
+        d.id,
+        new Set(months.getRowObjectsJson().map((r) => yearMonth.parse(r.month))),
+      );
     }
   }
   const availableThrough = new Map<string, string | null>();
