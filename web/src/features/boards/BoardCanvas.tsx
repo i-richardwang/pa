@@ -1,6 +1,7 @@
 import "react-grid-layout/css/styles.css";
 import { LoadingMark, useElementSize } from "@pa/result-view";
-import type { OrgSelection, TimeSpec } from "@pa/semantic";
+import type { TimeSpec } from "@pa/semantic";
+import type { BoardOrgOverride } from "#/lib/board_org_override";
 import { LayoutDashboardIcon, PlusIcon } from "lucide-react";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -28,7 +29,7 @@ import {
 
 const DRAG_CANCEL = "[data-dontdrag], button, a, input, textarea, select";
 
-export type BoardCanvasProps = {
+type BoardCanvasProps = {
   boardId: string;
   boardRevision: number;
   isArchived: boolean;
@@ -36,7 +37,7 @@ export type BoardCanvasProps = {
   editable: boolean;
   tiles: readonly BoardDraftTile[];
   persistedReportIds: ReadonlySet<string>;
-  activeOrgFilter: OrgSelection | null;
+  activeOrgOverride: BoardOrgOverride;
   timeOverride: TimeSpec | null;
   onLayoutChange: (lgLayout: Layout) => void;
   onMoveTile: (tileId: string, direction: "up" | "down") => void;
@@ -55,7 +56,7 @@ export function BoardCanvas({
   editable,
   tiles,
   persistedReportIds,
-  activeOrgFilter,
+  activeOrgOverride,
   timeOverride,
   onLayoutChange,
   onMoveTile,
@@ -164,7 +165,7 @@ export function BoardCanvas({
                     onMoveDown={() => onMoveTile(tile.id, "down")}
                     onMoveUp={() => onMoveTile(tile.id, "up")}
                     onRemove={editing ? () => onRemoveTile(tile.id) : undefined}
-                    orgFilter={activeOrgFilter}
+                    orgOverride={activeOrgOverride}
                     persisted={persistedReportIds.has(tile.report_id)}
                     tile={tile}
                     timeOverride={timeOverride}

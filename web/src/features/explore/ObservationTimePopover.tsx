@@ -20,7 +20,7 @@ import {
   ToggleGroupItem,
   toastManager,
 } from "#/ui/index";
-import { OBSERVATION_MODE_LABELS } from "./time_helpers";
+import { OBSERVATION_MODE_LABELS } from "#/ui/kit/time_presentation";
 
 type ObservationSelection = Extract<TimeSpec, { kind: "observation" }>["selection"];
 

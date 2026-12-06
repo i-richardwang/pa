@@ -3,7 +3,7 @@ import type { RecordsPage } from "@pa/semantic";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { RecordCard } from "./components/record_card.tsx";
-import { exportRunCsv, inspectRecords, resolveExportDelivery } from "./host_actions.ts";
+import { createCsvExporter, inspectRecords, snapshotHostTransports } from "./host_actions.ts";
 import {
   connectHostShell,
   createHostApp,
@@ -24,7 +24,6 @@ import {
   extractRecordQueryInitialOptions,
   type RecordQueryBase,
   type RecordSort,
-  type ToolResult,
 } from "./result_delivery.ts";
 
 const RECORDS_WAITING_STATUS = "正在加载构成记录…";
@@ -55,6 +54,7 @@ const store = createHostStore<RecordsWidgetState>({
 });
 
 const app = createHostApp("PA 构成记录");
+const csvExporter = createCsvExporter(app);
 const requests = createRequestCoordinator();
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -156,6 +156,7 @@ function connectRecordsHost(): void {
     onTeardown: () => {
       clearSearchTimer();
       requests.close();
+      csvExporter.close();
     },
     onToolInput: (params) => {
       const current = store.get();
@@ -170,6 +171,7 @@ function connectRecordsHost(): void {
         });
         return;
       }
+      csvExporter.invalidate();
       clearSearchTimer();
       requests.invalidate();
       store.set({
@@ -182,7 +184,7 @@ function connectRecordsHost(): void {
       });
     },
     onToolResult: (params) => {
-      const result = params as ToolResult;
+      const result = params;
       const delivered = deliverRecordsPage(result);
       const extracted = extractRecordQueryBaseFromToolResult(
         result,
@@ -210,6 +212,7 @@ function connectRecordsHost(): void {
       });
     },
     onToolCancelled: () => {
+      csvExporter.invalidate();
       if (!store.get().payload) {
         store.set({ loading: false, error: null, status: "名单查询已取消。" });
       } else {
@@ -231,11 +234,8 @@ function HostedRecordsWidget() {
   const state = store.use();
   const safeAreaStyle = safeAreaPaddingStyle(state.safeAreaInsets);
   const fullscreen = state.displayMode === "fullscreen";
-  const exportRunId =
-    state.queryBase?.run_id &&
-    resolveExportDelivery({ getHostCapabilities: () => state.capabilities })
-      ? state.queryBase.run_id
-      : undefined;
+  const { downloadFile, openLink } = snapshotHostTransports(app, state.capabilities);
+  const exportRunId = downloadFile || openLink ? state.queryBase?.run_id : undefined;
 
   return (
     <RecordCard
@@ -252,11 +252,7 @@ function HostedRecordsWidget() {
       onSearchChange={handleSearchChange}
       onSortChange={handleSortChange}
       onPage={handlePageChange}
-      onExport={
-        exportRunId
-          ? () => exportRunCsv(app, exportRunId, { label: state.payload?.title })
-          : undefined
-      }
+      onExport={exportRunId ? () => csvExporter.run(exportRunId) : undefined}
       onFullscreen={() => requestFullscreen(app, store)}
       onExitFullscreen={() => exitFullscreen(app, store)}
     />

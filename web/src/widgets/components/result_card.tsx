@@ -1,16 +1,18 @@
 import {
   ActionButton,
-  compileView,
+  type CompiledView,
   type DrilldownTarget,
+  INLINE_ROWS,
   type ViewActions,
   ViewRenderer,
 } from "@pa/result-view";
 import { ArrowUpRight, Download, Maximize2, Minimize2 } from "lucide-react";
-import { type CSSProperties, useMemo, useState } from "react";
-import { extractErrorMessage, type ResultCardPayload } from "../result_delivery.ts";
+import { type CSSProperties, useState } from "react";
+import { extractErrorMessage } from "../result_delivery.ts";
 
-export type ResultCardProps = {
-  run: ResultCardPayload | null;
+type ResultCardProps = {
+  compiled: CompiledView | null;
+  fallbackReason?: string;
   status: string;
   error: string | null;
   waiting: boolean;
@@ -28,7 +30,8 @@ export type ResultCardProps = {
 
 // 对应 MCP 资源声明了 prefersBorder: false，卡片外框由本组件自行绘制
 export function ResultCard({
-  run,
+  compiled,
+  fallbackReason,
   status,
   error,
   waiting,
@@ -49,11 +52,9 @@ export function ResultCard({
   );
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const isKpi = useMemo(() => {
-    if (!run) return false;
-    const compiled = compileView(run.result, run.presentation, { title: run.structure_title });
-    return !compiled.isEmpty && compiled.block.type === "kpi";
-  }, [run]);
+  const block = compiled && !compiled.isEmpty && !compiled.error ? compiled.block : undefined;
+  const isKpi = block?.type === "kpi";
+  const hasHiddenRows = block?.type === "table" && block.table.rows.length > INLINE_ROWS;
 
   const runAction = async (kind: "export" | "explore" | "fullscreen", fn: () => Promise<void>) => {
     setPendingAction(kind);
@@ -67,7 +68,7 @@ export function ResultCard({
     }
   };
 
-  if (!run) {
+  if (!compiled) {
     return (
       <div className={frame} style={safeAreaStyle}>
         <div className="overflow-hidden rounded-md border border-pa-line bg-pa-bg">
@@ -96,7 +97,6 @@ export function ResultCard({
   const actions: ViewActions = {
     ...(exportCsvAction ? { exportCsv: exportCsvAction } : {}),
     ...(openInExploreAction ? { openInExplore: openInExploreAction } : {}),
-    ...(enterFullscreenAction ? { requestFullscreen: enterFullscreenAction } : {}),
   };
 
   // ViewRenderer 在 KPI 模式下不渲染底部操作栏，导出与控制台入口由卡片页脚承载
@@ -110,22 +110,21 @@ export function ResultCard({
   return (
     <div className={frame} style={safeAreaStyle}>
       <div className="overflow-hidden rounded-md border border-pa-line bg-pa-bg">
-        {run.presentation_fallback?.reason ? (
+        {fallbackReason ? (
           <div
             role="status"
             data-slot="presentation-fallback"
             className="border-pa-line-subtle border-b bg-pa-surface px-4 py-2 text-pa-muted text-xs"
           >
-            {run.presentation_fallback.reason}
+            {fallbackReason}
           </div>
         ) : null}
 
         <ViewRenderer
           scene="card"
-          result={run.result}
-          presentation={run.presentation}
-          title={run.structure_title}
-          actions={actions}
+          allRows={fullscreen}
+          compiled={compiled}
+          actions={isKpi ? undefined : actions}
           onDrilldown={onDrilldown}
         />
 
@@ -181,7 +180,7 @@ export function ResultCard({
                   onClick={() => void runAction("fullscreen", enterFullscreenAction)}
                 >
                   <Maximize2 />
-                  全屏
+                  {hasHiddenRows ? "全屏查看全部" : "全屏"}
                 </ActionButton>
               ) : null}
             </div>

@@ -1,18 +1,19 @@
-import {
-  buildStructureTitle,
-  type CatalogDto,
-  type OrgSelection,
-  type Presentation,
-  type PrincipalDto,
-  type SemanticQuery,
-  type ValueFormat,
-  type Wave,
+import { columnDisplayTitle } from "#/lib/query_history";
+import { sortWaves } from "#/lib/catalog_waves";
+import type {
+  CatalogDto,
+  Presentation,
+  PrincipalDto,
+  SemanticQuery,
+  ValueFormat,
+  Wave,
 } from "@pa/semantic";
 
 export type QueryColumn = SemanticQuery["columns"][number];
 export type MetricColumn = Extract<QueryColumn, { kind: "metric" }>;
 export type PercentOfTotalColumn = Extract<QueryColumn, { kind: "percent_of_total" }>;
 export type CalcColumn = Extract<QueryColumn, { kind: "calc" }>;
+export type CalcOperand = CalcColumn["expr"]["left"];
 export type CalcOperator = CalcColumn["expr"]["op"];
 export type QueryFilter = NonNullable<SemanticQuery["filters"]>[number];
 export type FilterOperator = QueryFilter["op"];
@@ -27,8 +28,6 @@ export type WorkbenchDraft = {
   visibility: "private" | "shared";
   is_official: boolean;
 };
-
-export const DEFAULT_DRAFT_NAME = "未命名探索";
 
 export const FILTER_OP_LABELS: Record<FilterOperator, string> = {
   one_of: "属于",
@@ -56,6 +55,9 @@ export const HAVING_OP_LABELS: Record<HavingOperator, string> = {
   lt: "小于",
   lte: "小于等于",
   eq: "等于",
+  ne: "不等于",
+  is_not_null: "有值",
+  is_null: "为空",
 };
 
 export const CALC_OP_LABELS: Record<CalcOperator, string> = {
@@ -97,23 +99,6 @@ export function canEditAsset(
   return principal.role === "analyst" && asset.owner_id === principal.userId;
 }
 
-export function metricDisplayTitle(catalog: CatalogDto | undefined, metricId: string): string {
-  return catalog?.measures.find((measure) => measure.id === metricId)?.title ?? "指标";
-}
-
-export function dimensionDisplayTitle(catalog: CatalogDto | undefined, dimId: string): string {
-  return catalog?.dimensions.find((dimension) => dimension.id === dimId)?.title ?? "维度";
-}
-
-export function columnDisplayTitle(column: QueryColumn, catalog: CatalogDto | undefined): string {
-  if (column.title?.trim()) return column.title.trim();
-  if (column.kind === "metric") return metricDisplayTitle(catalog, column.metric);
-  if (column.kind === "percent_of_total") {
-    return `${metricDisplayTitle(catalog, column.metric)}占比`;
-  }
-  return "计算列";
-}
-
 export function columnKeyTitle(
   columns: readonly QueryColumn[],
   key: string,
@@ -150,12 +135,6 @@ export function nextColumnKey(query: SemanticQuery, base: string, catalog?: Cata
     suffix += 1;
   }
   return candidate;
-}
-
-export function sortWaves(waves: readonly Wave[]): Wave[] {
-  return [...waves].sort(
-    (left, right) => left.date.localeCompare(right.date) || left.id.localeCompare(right.id),
-  );
 }
 
 export function wavesForMetrics(
@@ -197,30 +176,29 @@ export function sharedWavesFor(
   );
 }
 
-export function allObservationWaves(catalog: CatalogDto | undefined): Wave[] {
-  if (!catalog) return [];
-  const seen = new Map<string, Wave>();
-  for (const ctx of Object.values(catalog.time_context)) {
-    for (const wave of ctx.occurrences ?? []) {
-      if (!seen.has(wave.id)) seen.set(wave.id, wave);
-    }
-  }
-  return sortWaves([...seen.values()]);
-}
-
 export function defaultCalcFormat(op: CalcOperator): ValueFormat {
   return op === "pct_diff" || op === "/" ? "percent" : "decimal";
 }
 
+function calcOperandTitle(
+  columns: readonly QueryColumn[],
+  operand: CalcOperand,
+  catalog?: CatalogDto,
+): string {
+  return typeof operand === "string"
+    ? columnKeyTitle(columns, operand, catalog)
+    : String(operand.literal);
+}
+
 export function defaultCalcTitle(
   op: CalcOperator,
-  leftKey: string,
-  rightKey: string,
+  left: CalcOperand,
+  right: CalcOperand,
   columns: readonly QueryColumn[],
   catalog?: CatalogDto,
 ): string {
-  const leftTitle = columnKeyTitle(columns, leftKey, catalog);
-  const rightTitle = columnKeyTitle(columns, rightKey, catalog);
+  const leftTitle = calcOperandTitle(columns, left, catalog);
+  const rightTitle = calcOperandTitle(columns, right, catalog);
   return `${CALC_OP_SHORT_LABELS[op]}（${leftTitle}、${rightTitle}）`;
 }
 
@@ -237,46 +215,6 @@ export function isDraftDirty(draft: WorkbenchDraft, baseline: WorkbenchDraft): b
   return canonicalSerialize(draft) !== canonicalSerialize(baseline);
 }
 
-export function isResultStale(
-  query: SemanticQuery,
-  runQuery: SemanticQuery | undefined,
-  orgFilter?: OrgSelection,
-  runOrgFilter?: OrgSelection,
-): boolean {
-  if (!runQuery) return false;
-  return (
-    canonicalSerialize(query) !== canonicalSerialize(runQuery) ||
-    canonicalSerialize(orgFilter ?? null) !== canonicalSerialize(runOrgFilter ?? null)
-  );
-}
-
-export function buildQuerySummaryTitle(query: SemanticQuery, catalog?: CatalogDto): string {
-  if (query.columns.length === 0) return DEFAULT_DRAFT_NAME;
-  const cols = [
-    ...(query.dimensions ?? []).map((dimId) => ({
-      key: dimId,
-      title: dimensionDisplayTitle(catalog, dimId),
-      role: "dimension",
-    })),
-    ...query.columns.map((col) => ({
-      key: col.key,
-      title: columnDisplayTitle(col, catalog),
-      role: "measure",
-      ...("metric" in col ? { metric: col.metric } : {}),
-      provenance: { kind: col.kind },
-    })),
-  ];
-  const hasMultiPeriod =
-    ("grain" in query.time && query.time.grain !== undefined && query.time.grain !== "total") ||
-    (query.time.kind === "observation" &&
-      (query.time.selection.kind === "trend" ||
-        query.time.selection.kind === "last_n" ||
-        (query.time.selection.kind === "occurrences" && query.time.selection.ids.length > 1)));
-  return (
-    buildStructureTitle({
-      columns: cols,
-      dimensions: query.dimensions ?? [],
-      hasTime: hasMultiPeriod,
-    }) || DEFAULT_DRAFT_NAME
-  );
+export function isResultStale(query: SemanticQuery, runQuery: SemanticQuery | undefined): boolean {
+  return runQuery !== undefined && canonicalSerialize(query) !== canonicalSerialize(runQuery);
 }

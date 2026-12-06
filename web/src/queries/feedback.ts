@@ -1,11 +1,12 @@
+import type { FeedbackListQuery } from "@pa/semantic";
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import { listFeedbackFn, resolveFeedbackFn, submitFeedbackFn } from "#/functions";
-import { type FeedbackListParams, queryKeys } from "./keys_factory";
+import { queryKeys } from "./keys_factory";
 
 type SubmitFeedbackInput = Parameters<typeof submitFeedbackFn>[0]["data"];
 type ResolveFeedbackInput = Parameters<typeof resolveFeedbackFn>[0]["data"];
 
-export function feedbackQueryOptions(params?: FeedbackListParams) {
+export function feedbackQueryOptions(params?: FeedbackListQuery) {
   return queryOptions({
     queryKey: queryKeys.feedback.list(params),
     queryFn: ({ signal }) => listFeedbackFn({ data: params, signal }),

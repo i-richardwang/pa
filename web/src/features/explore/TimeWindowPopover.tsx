@@ -1,5 +1,6 @@
+import { GRAIN_LABELS, TRAILING_UNIT_LABELS } from "#/ui/kit/time_presentation";
 import { monthLabel, monthRangeLabel } from "@pa/result-view";
-import type { CalendarGrain, TimeSpec } from "@pa/semantic";
+import { withCalendarGrain, type CalendarGrain, type TimeSpec } from "@pa/semantic";
 import { CalendarIcon } from "lucide-react";
 import type * as React from "react";
 import {
@@ -23,14 +24,7 @@ import {
   TooltipPopup,
   TooltipTrigger,
 } from "#/ui/index";
-import {
-  defaultTimeForKind,
-  GRAIN_LABELS,
-  type PickerDialogMode,
-  TRAILING_PRESETS,
-  TRAILING_UNIT_LABELS,
-  withCalendarGrain,
-} from "./time_helpers";
+import { defaultTimeForKind, type PickerDialogMode, TRAILING_PRESETS } from "./time_helpers";
 
 export function TimeDisabledRow({
   label,
@@ -95,6 +89,7 @@ export function TimeWindowPopover({
   onOpenPicker: (mode: Exclude<PickerDialogMode, null>) => void;
 }): React.ReactElement {
   const close = () => onOpenChange(false);
+  const latestMonth: TimeSpec = value.kind === "latest_month" ? value : { kind: "latest_month" };
 
   return (
     <Popover onOpenChange={onOpenChange} open={open}>
@@ -126,9 +121,9 @@ export function TimeWindowPopover({
           <PopupSection label="日历期间">
             <TimeDisabledRow
               detail={monthLabel(safeAnchor)}
-              disabledReason={reasonFor({ kind: "latest_month" })}
+              disabledReason={reasonFor(latestMonth)}
               label="最新月份"
-              onSelect={() => onCommit({ kind: "latest_month" }, close)}
+              onSelect={() => onCommit(latestMonth, close)}
               selected={value.kind === "latest_month"}
             />
             <TimeDisabledRow
@@ -350,7 +345,7 @@ export function TimeCalendarControls({
           bordered
           columns={grains.length}
           onValueChange={(values) => {
-            const next = values[0] as CalendarGrain | undefined;
+            const next = grains.find((grain) => grain === values[0]);
             if (!next) return;
             onCommit(withCalendarGrain(value, next));
           }}

@@ -1,23 +1,26 @@
+import { hashKey } from "@tanstack/react-query";
+import { boardTileRunQueryOptions } from "#/queries/boards";
+import { collectCatalogWaves } from "#/lib/catalog_waves";
+import { formatTimeSummary } from "#/ui/kit/time_presentation";
 import { describe, expect, test } from "bun:test";
-import type { BoardDto, CatalogDto, TimeSpec } from "@pa/semantic";
 import {
-  allowedGrainsForTimeSpec,
+  parseTimeParam,
+  serializeTimeParam,
+  type BoardDto,
+  type CatalogDto,
+  type TimeSpec,
+} from "@pa/semantic";
+import {
   type BoardFilterState,
   boardFiltersToSearch,
+  boardOrgOverride,
   buildBoardHref,
-  collectCatalogWaves,
   defaultBoardFilters,
   formatOrgFilterSummary,
-  formatTimeSpecSummary,
   isFiltersMatchingDefault,
   parseListParam,
-  parseTimeParam,
   resolveBoardFilters,
   serializeListParam,
-  serializeTimeParam,
-  timeSpecWithCompare,
-  timeSpecWithGrain,
-  toEffectiveOrgFilter,
   validateBoardListTab,
   validateBoardSearch,
 } from "./board_filters";
@@ -100,6 +103,9 @@ describe("board filter state <-> URL search params sync", () => {
     expect(search).toEqual({});
     expect(isFiltersMatchingDefault(base, boardDefaults)).toBe(true);
     expect(resolveBoardFilters(boardDefaults, search)).toEqual(base);
+    expect(
+      boardOrgOverride(base, boardDefaults, { editing: false, explicitlyCleared: false }),
+    ).toEqual({ kind: "inherit" });
   });
 
   test("modified time and org filters round-trip via URL search params", () => {
@@ -125,7 +131,9 @@ describe("board filter state <-> URL search params sync", () => {
     const search = boardFiltersToSearch(cleared, boardDefaults);
     expect(search).toEqual({ time: "none", org: "*", dept: "*" });
     expect(resolveBoardFilters(boardDefaults, search)).toEqual(cleared);
-    expect(toEffectiveOrgFilter(cleared)).toBeNull();
+    expect(
+      boardOrgOverride(cleared, boardDefaults, { editing: false, explicitlyCleared: true }),
+    ).toEqual({ kind: "clear" });
   });
 
   test("resetting search params to {} restores board default_filters", () => {
@@ -151,35 +159,21 @@ describe("board filter state <-> URL search params sync", () => {
   });
 });
 
-describe("time helpers, summaries, and catalog waves", () => {
-  test("grain and compare transitions follow time_contract rules", () => {
-    expect(allowedGrainsForTimeSpec({ kind: "latest_month" })).toEqual([]);
-    expect(allowedGrainsForTimeSpec({ kind: "ytd", grain: "month" })).toEqual([
-      "month",
-      "quarter",
-      "total",
-    ]);
-    expect(
-      allowedGrainsForTimeSpec({ kind: "range", from: "2026-01", to: "2026-06", grain: "month" }),
-    ).toEqual(["month", "quarter", "year", "total"]);
-    expect(timeSpecWithGrain({ kind: "ytd", grain: "month" }, "quarter")).toEqual({
-      kind: "ytd",
-      grain: "quarter",
-    });
-    expect(timeSpecWithCompare({ kind: "latest_month" }, "previous_year", "2026-06")).toEqual({
-      kind: "month",
-      month: "2026-06",
-      compare: "previous_year",
-    });
-    expect(
-      timeSpecWithCompare({ kind: "ytd", grain: "month" }, "previous_period", "2026-06"),
-    ).toEqual({
-      kind: "ytd",
-      grain: "month",
-      compare: "previous_year",
-    });
-  });
+test("board tile cache distinguishes inherited defaults from an explicit clear", () => {
+  const params = {
+    boardId: "board",
+    boardRevision: 1,
+    reportId: "report",
+    persisted: true,
+    enabled: true,
+    timeOverride: null,
+  };
+  const inherited = boardTileRunQueryOptions({ ...params, orgOverride: { kind: "inherit" } });
+  const cleared = boardTileRunQueryOptions({ ...params, orgOverride: { kind: "clear" } });
+  expect(hashKey(inherited.queryKey)).not.toBe(hashKey(cleared.queryKey));
+});
 
+describe("time helpers, summaries, and catalog waves", () => {
   test("collectCatalogWaves deduplicates and sorts waves descending by date", () => {
     const catalog = {
       time_context: {
@@ -199,15 +193,15 @@ describe("time helpers, summaries, and catalog waves", () => {
       },
     } as unknown as CatalogDto;
 
-    const waves = collectCatalogWaves(catalog);
+    const waves = collectCatalogWaves(catalog, "descending");
     expect(waves.map((w) => w.id)).toEqual(["w2", "w1"]);
     expect(
-      formatTimeSpecSummary(
+      formatTimeSummary(
         { kind: "observation", selection: { kind: "occurrence", id: "w2" } },
-        waves,
+        { waves, surface: "board" },
       ),
     ).toBe("期次：2026 H1 调研");
-    expect(formatTimeSpecSummary(null)).toBe("保持报告默认");
+    expect(formatTimeSummary(null)).toBe("保持报告默认");
     expect(formatOrgFilterSummary({ organizations: [], department_ids: [] })).toBe("全部可见组织");
     expect(formatOrgFilterSummary({ organizations: ["研发中心"], department_ids: [] })).toBe(
       "研发中心",

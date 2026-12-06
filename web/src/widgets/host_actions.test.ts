@@ -1,8 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import type {
-  McpUiDownloadFileRequest,
-  McpUiOpenLinkRequest,
-} from "@modelcontextprotocol/ext-apps/app-with-deps";
 import type { RecordsPage } from "@pa/semantic";
 import {
   type ActionHost,
@@ -10,7 +6,6 @@ import {
   inspectRecords,
   openExploreUrl,
   parseHttpUrl,
-  resolveExportDelivery,
 } from "./host_actions.ts";
 
 function createHost(overrides: Partial<ActionHost> = {}): ActionHost {
@@ -36,85 +31,91 @@ describe("host_actions", () => {
     expect(parseHttpUrl("not a url")).toBeNull();
   });
 
-  test("导出能力优先使用 downloadFile，其次回退到 openLinks", () => {
-    expect(
-      resolveExportDelivery(
-        createHost({ getHostCapabilities: () => ({ downloadFile: {}, openLinks: {} }) }),
-      ),
-    ).toBe("download_file");
-    expect(
-      resolveExportDelivery(createHost({ getHostCapabilities: () => ({ openLinks: {} }) })),
-    ).toBe("open_link");
-    expect(resolveExportDelivery(createHost())).toBeUndefined();
-  });
-
-  test("宿主支持 downloadFile 时调用 export_csv 并提交 resource_link", async () => {
-    let calledTool: { name: string; arguments?: Record<string, unknown> } | undefined;
-    let downloaded: McpUiDownloadFileRequest["params"] | undefined;
-
-    await exportRunCsv(
-      createHost({
-        getHostCapabilities: () => ({ downloadFile: {}, openLinks: {} }),
-        callServerTool: async (params) => {
-          calledTool = params;
+  test.each([
+    {
+      scenario: "structured resource takes priority",
+      capabilities: { downloadFile: {}, openLinks: {} },
+      expected: ["ticket", "download"],
+    },
+    {
+      scenario: "resource link content supplies the URI",
+      capabilities: { downloadFile: {} },
+      contentLink: true,
+      expected: ["ticket", "download"],
+    },
+    {
+      scenario: "links are the only supported transport",
+      capabilities: { openLinks: {} },
+      expected: ["ticket", "open"],
+    },
+    {
+      scenario: "missing resource falls back to HTTP",
+      capabilities: { downloadFile: {}, openLinks: {} },
+      noResource: true,
+      expected: ["ticket", "open"],
+    },
+    {
+      scenario: "bridge failure opens the same ticket",
+      capabilities: { downloadFile: {}, openLinks: {} },
+      bridgeError: new Error("Host bridge disconnected"),
+      expected: ["ticket", "download", "open"],
+    },
+    {
+      scenario: "download refusal is terminal",
+      capabilities: { downloadFile: {}, openLinks: {} },
+      refused: true,
+      failure: /被拒绝或已取消/,
+      expected: ["ticket", "download"],
+    },
+    {
+      scenario: "download cancellation is terminal",
+      capabilities: { downloadFile: {}, openLinks: {} },
+      bridgeError: new DOMException("User cancelled", "AbortError"),
+      failure: /User cancelled/,
+      expected: ["ticket", "download"],
+    },
+    {
+      scenario: "abort after ticket prevents host side effects",
+      capabilities: { downloadFile: {}, openLinks: {} },
+      abortAfterTicket: true,
+      failure: /Aborted after ticket/,
+      expected: ["ticket"],
+    },
+    {
+      scenario: "unsupported host skips ticket creation",
+      capabilities: {},
+      failure: /不支持文件下载/,
+      expected: [],
+    },
+    {
+      scenario: "invalid HTTP link is rejected",
+      capabilities: { openLinks: {} },
+      noResource: true,
+      invalidUrl: true,
+      failure: /缺少有效的下载链接/,
+      expected: ["ticket"],
+    },
+    {
+      scenario: "server error preserves its message",
+      capabilities: { downloadFile: {} },
+      toolError: true,
+      failure: /Run unavailable/,
+      expected: ["ticket"],
+    },
+  ])("$scenario", async (scenario) => {
+    const delivery: string[] = [];
+    const controller = new AbortController();
+    const uri = "pa://export/token-1";
+    const url = "https://pa.example.com/export/token-1";
+    const host = createHost({
+      getHostCapabilities: () => scenario.capabilities,
+      callServerTool: async (params, options) => {
+        delivery.push("ticket");
+        expect(params).toEqual({ name: "export_csv", arguments: { run_id: "run_1" } });
+        expect(options?.signal).toBe(controller.signal);
+        if (scenario.abortAfterTicket) controller.abort(new Error("Aborted after ticket"));
+        if (scenario.toolError)
           return {
-            structuredContent: {
-              download_url: "https://pa.example.com/export/token-1",
-              expires_at: "2026-12-05T10:00:00.000Z",
-            },
-          };
-        },
-        downloadFile: async (params) => {
-          downloaded = params;
-          return {};
-        },
-      }),
-      "run_12345678",
-      { label: "在职人数 / 部门" },
-    );
-
-    expect(calledTool).toEqual({ name: "export_csv", arguments: { run_id: "run_12345678" } });
-    expect(downloaded).toEqual({
-      contents: [
-        {
-          type: "resource_link",
-          uri: "https://pa.example.com/export/token-1",
-          name: "在职人数 _ 部门.csv",
-          mimeType: "text/csv; charset=utf-8",
-        },
-      ],
-    });
-  });
-
-  test("宿主仅支持 openLinks 时通过 openLink 打开导出链接", async () => {
-    let opened: McpUiOpenLinkRequest["params"] | undefined;
-
-    await exportRunCsv(
-      createHost({
-        getHostCapabilities: () => ({ openLinks: {} }),
-        callServerTool: async () => ({
-          structuredContent: {
-            download_url: "https://pa.example.com/export/token-2",
-            expires_at: "2026-12-05T10:00:00.000Z",
-          },
-        }),
-        openLink: async (params) => {
-          opened = params;
-          return {};
-        },
-      }),
-      "run_99",
-    );
-
-    expect(opened).toEqual({ url: "https://pa.example.com/export/token-2" });
-  });
-
-  test("export_csv 返回服务端错误时保留原始错误文本", async () => {
-    await expect(
-      exportRunCsv(
-        createHost({
-          getHostCapabilities: () => ({ downloadFile: {} }),
-          callServerTool: async () => ({
             isError: true,
             content: [
               {
@@ -122,40 +123,38 @@ describe("host_actions", () => {
                 text: JSON.stringify({ code: "NOT_FOUND", message: "Run unavailable" }),
               },
             ],
-          }),
-        }),
-        "run_missing",
-      ),
-    ).rejects.toThrow("Run unavailable");
-  });
-
-  test("导出下载被拒绝或返回非法协议链接时明确报错", async () => {
-    await expect(
-      exportRunCsv(
-        createHost({
-          getHostCapabilities: () => ({ downloadFile: {} }),
-          callServerTool: async () => ({
-            structuredContent: { download_url: "https://pa.example.com/export/ok" },
-          }),
-          downloadFile: async () => ({ isError: true }),
-        }),
-        "run_1",
-      ),
-    ).rejects.toThrow("被拒绝或已取消");
-
-    await expect(
-      exportRunCsv(
-        createHost({
-          getHostCapabilities: () => ({ downloadFile: {} }),
-          callServerTool: async () => ({
-            structuredContent: { download_url: "javascript:alert(1)" },
-          }),
-        }),
-        "run_1",
-      ),
-    ).rejects.toThrow("缺少有效的下载链接");
-
-    await expect(exportRunCsv(createHost(), "run_1")).rejects.toThrow("不支持文件下载");
+          };
+        return {
+          structuredContent: {
+            download_url: scenario.invalidUrl ? "javascript:alert(1)" : url,
+            ...(!scenario.noResource && !scenario.contentLink && { resource_uri: uri }),
+          },
+          content: scenario.contentLink ? [{ type: "resource_link", uri, name: "export.csv" }] : [],
+        };
+      },
+      downloadFile: async ({ contents }) => {
+        delivery.push("download");
+        expect(contents).toEqual([
+          {
+            type: "resource_link",
+            uri,
+            name: "pa_export.csv",
+            mimeType: "text/csv; charset=utf-8",
+          },
+        ]);
+        if (scenario.bridgeError) throw scenario.bridgeError;
+        return { isError: scenario.refused };
+      },
+      openLink: async ({ url: opened }) => {
+        delivery.push("open");
+        expect(opened).toBe(url);
+        return {};
+      },
+    });
+    const promise = exportRunCsv(host, "run_1", { signal: controller.signal });
+    if (scenario.failure) await expect(promise).rejects.toThrow(scenario.failure);
+    else await promise;
+    expect(delivery).toEqual([...scenario.expected]);
   });
 
   test("openExploreUrl 校验协议并调用宿主 openLink", async () => {

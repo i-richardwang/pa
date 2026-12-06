@@ -4,7 +4,7 @@ import { createMiddleware, createServerOnlyFn } from "@tanstack/react-start";
 
 export const serializeBusinessError = createServerOnlyFn((error: unknown) => {
   const failure = describeError(error);
-  return Object.assign(new Error(JSON.stringify(failure.error)), { status: failure.status });
+  return Object.assign(new Error(JSON.stringify(failure)), { status: failure.status });
 });
 
 export const mapBusinessErrors = createMiddleware({ type: "function" }).server(async ({ next }) => {

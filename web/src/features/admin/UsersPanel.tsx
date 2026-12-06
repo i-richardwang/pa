@@ -184,7 +184,7 @@ export function UsersPanel({
                 <SortableHead k="role" label="角色" onToggle={toggleSort} sort={sort} />
                 <TableHead>组织范围</TableHead>
                 <TableHead>敏感域</TableHead>
-                <SortableHead k="created_at" label="状态" onToggle={toggleSort} sort={sort} />
+                <SortableHead k="banned" label="状态" onToggle={toggleSort} sort={sort} />
                 <TableHead className="w-12" />
               </TableRow>
             </TableHeader>

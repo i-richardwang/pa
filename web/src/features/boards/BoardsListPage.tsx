@@ -1,3 +1,4 @@
+import { useBoardArchive } from "./use_board_archive";
 import { LoadingMark } from "@pa/result-view";
 import type { BoardDto } from "@pa/semantic";
 import { useQuery } from "@tanstack/react-query";
@@ -11,13 +12,7 @@ import {
 } from "lucide-react";
 import { type FormEvent, type MouseEvent, type ReactElement, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";
-import {
-  boardsQueryOptions,
-  sessionQueryOptions,
-  useArchiveBoardMutation,
-  useCreateBoardMutation,
-  useRestoreBoardMutation,
-} from "#/queries";
+import { boardsQueryOptions, sessionQueryOptions, useCreateBoardMutation } from "#/queries";
 import {
   Alert,
   AlertTitle,
@@ -62,13 +57,11 @@ import {
   TablePager,
   TableRow,
   toastManager,
-  toastMutationFailure,
-  toastWithUndo,
   useSetTitlebarActions,
   useTableSort,
 } from "#/ui/index";
 import type { BoardListTab } from "./board_filters";
-import { canEditBoard } from "./tile_sizing";
+import { canEditBoard } from "./board_draft";
 
 const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric",
@@ -95,7 +88,7 @@ const BOARD_SORT: Record<
   updated: (row) => row.updated_at,
 };
 
-export type BoardsListPageProps = {
+type BoardsListPageProps = {
   tab: BoardListTab;
   onTabChange: (tab: BoardListTab) => void;
   onNavigateBoard: (boardId: string) => void;
@@ -115,9 +108,8 @@ export function BoardsListPage({
   const canCreate = Boolean(principal && principal.role !== "viewer");
 
   const boardsQuery = useQuery(boardsQueryOptions({ scope: tab }));
-  const archiveBoard = useArchiveBoardMutation();
-  const restoreBoard = useRestoreBoardMutation();
 
+  const { archive, restore, archiving, restoring } = useBoardArchive();
   const allBoards = boardsQuery.data;
   const loadError = errorText(boardsQuery.error);
 
@@ -171,44 +163,6 @@ export function BoardsListPage({
     onNavigateBoard(boardId);
   }
 
-  async function handleArchive(row: BoardDto): Promise<void> {
-    try {
-      const archived = await archiveBoard.mutateAsync({
-        id: row.id,
-        if_revision: row.revision,
-      });
-      toastWithUndo({
-        title: `已归档看板「${archived.name}」`,
-        undo: () =>
-          restoreBoard.mutateAsync({
-            id: archived.id,
-            if_revision: archived.revision,
-          }),
-      });
-    } catch (reason) {
-      toastMutationFailure("归档失败", reason);
-    }
-  }
-
-  async function handleRestore(row: BoardDto): Promise<void> {
-    try {
-      const restored = await restoreBoard.mutateAsync({
-        id: row.id,
-        if_revision: row.revision,
-      });
-      toastWithUndo({
-        title: `已恢复看板「${restored.name}」`,
-        undo: () =>
-          archiveBoard.mutateAsync({
-            id: restored.id,
-            if_revision: restored.revision,
-          }),
-      });
-    } catch (reason) {
-      toastMutationFailure("恢复失败", reason);
-    }
-  }
-
   return (
     <ListPageBody>
       <ListControlBar
@@ -219,6 +173,9 @@ export function BoardsListPage({
             </ListSegment>
             <ListSegment onClick={() => handleTabSelect("mine")} selected={tab === "mine"}>
               我创建的
+            </ListSegment>
+            <ListSegment onClick={() => handleTabSelect("official")} selected={tab === "official"}>
+              官方推荐
             </ListSegment>
             <ListSegment onClick={() => handleTabSelect("archived")} selected={tab === "archived"}>
               已归档
@@ -361,12 +318,12 @@ export function BoardsListPage({
                           </MenuItem>
                           {editable ? (
                             row.archived_at ? (
-                              <MenuItem onClick={() => void handleRestore(row)}>
+                              <MenuItem disabled={restoring} onClick={() => void restore(row)}>
                                 <ArchiveRestoreIcon aria-hidden="true" />
                                 恢复看板
                               </MenuItem>
                             ) : (
-                              <MenuItem onClick={() => void handleArchive(row)}>
+                              <MenuItem disabled={archiving} onClick={() => void archive(row)}>
                                 <ArchiveIcon aria-hidden="true" />
                                 归档看板
                               </MenuItem>

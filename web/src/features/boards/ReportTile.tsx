@@ -1,5 +1,7 @@
+import { Link } from "@tanstack/react-router";
 import { type DrilldownTarget, toDrillCell, ViewRenderer, type ViewState } from "@pa/result-view";
-import type { BoardTileDto, OrgSelection, TimeSpec } from "@pa/semantic";
+import type { BoardTileDto, TimeSpec } from "@pa/semantic";
+import type { BoardOrgOverride } from "#/lib/board_org_override";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowDownIcon,
@@ -30,9 +32,9 @@ import {
 import type { BoardRecordRequest } from "./BoardRecordSheet";
 import { TileShell, tileActionTriggerClass } from "./TileShell";
 
-export type ReportTileData = Extract<BoardTileDto, { type: "report" }> & { id: string };
+type ReportTileData = Extract<BoardTileDto, { type: "report" }> & { id: string };
 
-export type ReportTileProps = {
+type ReportTileProps = {
   boardId: string;
   boardRevision: number;
   boardArchived: boolean;
@@ -40,7 +42,7 @@ export type ReportTileProps = {
   persisted: boolean;
   editing: boolean;
   timeOverride: TimeSpec | null;
-  orgFilter: OrgSelection | null;
+  orgOverride: BoardOrgOverride;
   canMoveUp: boolean;
   canMoveDown: boolean;
   onMoveUp: () => void;
@@ -48,18 +50,6 @@ export type ReportTileProps = {
   onRemove?: () => void;
   onDrilldown: (request: BoardRecordRequest) => void;
 };
-
-function exploreHrefForRun(runId: string, exploreUrl?: string): string {
-  if (exploreUrl) {
-    try {
-      const parsed = new URL(exploreUrl);
-      return `${parsed.pathname}${parsed.search}`;
-    } catch {
-      // Fall back to canonical explore route when URL is relative or unparseable.
-    }
-  }
-  return `/explore?from_run=${encodeURIComponent(runId)}`;
-}
 
 export function ReportTile({
   boardId,
@@ -69,7 +59,7 @@ export function ReportTile({
   persisted,
   editing,
   timeOverride,
-  orgFilter,
+  orgOverride,
   canMoveUp,
   canMoveDown,
   onMoveUp,
@@ -87,7 +77,7 @@ export function ReportTile({
       persisted,
       reportId: tile.report_id,
       timeOverride,
-      orgFilter,
+      orgOverride,
       enabled: !unavailableByMeta && !boardArchived,
     }),
   );
@@ -99,10 +89,13 @@ export function ReportTile({
 
   const unavailable = unavailableByMeta || unavailableByError;
   const titleText = tile.name ?? run?.structure_title ?? "报告";
-  const partialTimeOverride = run?.time_override_status === "partial";
+  const timeOverrideLabel =
+    run?.time_override_status === "partial"
+      ? "部分列使用固定期间"
+      : run?.time_override_status === "ignored"
+        ? "使用报告固定期间"
+        : null;
   const reportHref = `/reports/${encodeURIComponent(tile.report_id)}`;
-  const exploreHref = run ? exploreHrefForRun(run.run_id, run.explore_url) : reportHref;
-
   async function handleExportCsv(): Promise<void> {
     if (!run || exportMutation.isPending) return;
     try {
@@ -137,19 +130,25 @@ export function ReportTile({
             ? "ready"
             : "empty";
 
-  const errorMessage = unavailable ? "此报告已不可用或超出可见范围。" : errorText(tileQuery.error);
+  const unavailableMessage =
+    tile.unavailable_reason === "archived" ? "此报告已归档" : "此报告不可用";
+  const errorMessage = unavailable ? unavailableMessage : errorText(tileQuery.error);
 
   const titleNode = (
     <span className="inline-flex min-w-0 items-center gap-1.5">
       <span className="truncate">{titleText}</span>
-      {partialTimeOverride ? (
+      {timeOverrideLabel ? (
         <Tooltip>
           <TooltipTrigger
             render={
-              <Badge className="shrink-0" data-testid="tile-partial-time" variant="default" />
+              <Badge
+                className="shrink-0"
+                data-testid={`tile-${run?.time_override_status}-time`}
+                variant="default"
+              />
             }
           >
-            部分沿用原时间
+            {timeOverrideLabel}
           </TooltipTrigger>
           <TooltipPopup>
             <p>该报告中具有独立时间约定的指标仍按报告原期间计算，未套用看板全局时间。</p>
@@ -248,7 +247,9 @@ export function ReportTile({
         </MenuTrigger>
         <MenuPopup align="end">
           {run ? (
-            <MenuLinkItem href={exploreHref}>
+            <MenuLinkItem
+              render={<Link to="/explore" search={{ from_run: run.run_id, from_board: boardId }} />}
+            >
               <CompassIcon aria-hidden="true" />
               在探索中打开
             </MenuLinkItem>

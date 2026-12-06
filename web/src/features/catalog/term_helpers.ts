@@ -24,9 +24,9 @@ export function formatTermAliases(aliases: readonly string[]): string {
   return aliases.join("、");
 }
 
-export type CatalogMemberKind = "measure" | "dimension" | "domain";
+type CatalogMemberKind = "measure" | "dimension" | "domain";
 
-export type ResolvedTermMember = {
+type ResolvedTermMember = {
   id: string;
   title: string;
   kind: CatalogMemberKind | "unknown";
@@ -101,7 +101,7 @@ export function resolveTermMembers(
   });
 }
 
-export type FormulaToken =
+type FormulaToken =
   | { key: string; kind: "member"; title: string; measureId: string }
   | { key: string; kind: "internal"; title: string }
   | { key: string; kind: "operator"; text: string };
@@ -246,7 +246,7 @@ export function filterCatalogDimensions(
     return includesKeyword(needle, [
       dimension.title,
       dimension.description,
-      typeof dimension.user_note === "string" ? dimension.user_note : undefined,
+      dimension.user_note,
       dimension.ai_context,
       group?.title,
     ]);

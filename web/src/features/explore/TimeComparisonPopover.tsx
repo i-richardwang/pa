@@ -1,5 +1,6 @@
+import type { PickerDialogMode } from "./time_helpers";
 import { monthRangeLabel } from "@pa/result-view";
-import type { TimeSpec } from "@pa/semantic";
+import { type TimeSpec, withTimeCompare } from "@pa/semantic";
 import { GitCompareArrowsIcon } from "lucide-react";
 import type * as React from "react";
 import {
@@ -10,19 +11,13 @@ import {
   PopoverTrigger,
   PopupTitle,
 } from "#/ui/index";
-import {
-  applyComparisonChange,
-  currentComparisonOption,
-  formatComparisonLabel,
-  type PickerDialogMode,
-} from "./time_helpers";
+import { currentComparisonOption, formatComparisonLabel } from "#/ui/kit/time_presentation";
 import { TimeDisabledRow } from "./TimeWindowPopover";
 
 export function TimeComparisonPopover({
   open,
   onOpenChange,
   value,
-  safeAnchor,
   compact,
   isSingleMonthPrimary,
   customCompareRange,
@@ -33,7 +28,6 @@ export function TimeComparisonPopover({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   value: TimeSpec;
-  safeAnchor: string;
   compact: boolean;
   isSingleMonthPrimary: boolean;
   customCompareRange: { from: string; to: string };
@@ -63,27 +57,23 @@ export function TimeComparisonPopover({
           <PopupTitle>时间对比</PopupTitle>
           <TimeDisabledRow
             label="无对比"
-            onSelect={() => onCommit(applyComparisonChange(value, safeAnchor, undefined), close)}
+            onSelect={() => onCommit(withTimeCompare(value, undefined), close)}
             selected={currentComparisonOption(value) === "none"}
           />
           <TimeDisabledRow
             disabledReason={
               value.kind === "ytd"
                 ? "年初至今的上一期会跨年，仅支持去年同期或自定义对比"
-                : reasonFor(applyComparisonChange(value, safeAnchor, "previous_period"))
+                : reasonFor(withTimeCompare(value, "previous_period"))
             }
             label={isSingleMonthPrimary ? "上月" : "上一期间"}
-            onSelect={() =>
-              onCommit(applyComparisonChange(value, safeAnchor, "previous_period"), close)
-            }
+            onSelect={() => onCommit(withTimeCompare(value, "previous_period"), close)}
             selected={currentComparisonOption(value) === "previous_period"}
           />
           <TimeDisabledRow
-            disabledReason={reasonFor(applyComparisonChange(value, safeAnchor, "previous_year"))}
+            disabledReason={reasonFor(withTimeCompare(value, "previous_year"))}
             label={isSingleMonthPrimary ? "去年同月" : "去年同期"}
-            onSelect={() =>
-              onCommit(applyComparisonChange(value, safeAnchor, "previous_year"), close)
-            }
+            onSelect={() => onCommit(withTimeCompare(value, "previous_year"), close)}
             selected={currentComparisonOption(value) === "previous_year"}
           />
           <TimeDisabledRow
@@ -93,7 +83,7 @@ export function TimeComparisonPopover({
                 : "选择基期"
             }
             disabledReason={reasonFor(
-              applyComparisonChange(value, safeAnchor, {
+              withTimeCompare(value, {
                 kind: "custom",
                 from: customCompareRange.from,
                 to: customCompareRange.to,

@@ -1,5 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
-import { name, overrides, boardCreate, boardPatchInputDto } from "@pa/semantic";
+import {
+  name,
+  queryOverrides,
+  boardCreate,
+  boardPatchInputDto,
+  reportPublicationConsent,
+} from "@pa/semantic";
 import { access } from "./access";
 import { byId, byRevision, listAssets, validate } from "./inputs";
 
@@ -39,21 +45,38 @@ export const archiveBoardFn = createServerFn({ method: "POST" })
   });
 
 export const restoreBoardFn = createServerFn({ method: "POST" })
-  .validator(validate(byRevision))
+  .validator(
+    validate(
+      byRevision.extend({
+        publish_private_reports: reportPublicationConsent.array().max(200).optional(),
+      }),
+    ),
+  )
   .handler(async ({ data }) => {
     const { services, principal } = await access("analyst");
-    return services.boards.restore(principal, data.id, data.if_revision);
+    return services.boards.restore(principal, data.id, data.if_revision, {
+      publish_private_reports: data.publish_private_reports,
+    });
   });
 
 export const addReportToBoardFn = createServerFn({ method: "POST" })
-  .validator(validate(byRevision.extend({ report_id: name })))
+  .validator(
+    validate(
+      byRevision.extend({
+        report_id: name,
+        publish_private_reports: reportPublicationConsent.array().max(200).optional(),
+      }),
+    ),
+  )
   .handler(async ({ data }) => {
     const { services, principal } = await access("analyst");
-    return services.boards.addReport(principal, data.id, data.report_id, data.if_revision);
+    return services.boards.addReport(principal, data.id, data.report_id, data.if_revision, {
+      publish_private_reports: data.publish_private_reports,
+    });
   });
 
 export const runBoardTileFn = createServerFn({ method: "POST" })
-  .validator(validate(overrides.extend({ board_id: name, report_id: name })))
+  .validator(validate(queryOverrides.extend({ board_id: name, report_id: name })))
   .handler(async ({ data: { board_id, report_id, ...filters } }) => {
     const { services, principal } = await access();
     return services.boards.runTile(principal, board_id, report_id, filters);

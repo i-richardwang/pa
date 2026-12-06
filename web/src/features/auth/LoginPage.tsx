@@ -17,7 +17,7 @@ import { Alert, AlertTitle, Avatar, Button, Form, Input } from "#/ui/index";
 import { resolveAuthErrorMessage } from "./auth_format";
 import { sanitizeRedirect } from "./redirect";
 
-export type LoginPageProps = {
+type LoginPageProps = {
   redirect?: string;
   searchStr?: string;
   onNavigate?: (target: string) => void;

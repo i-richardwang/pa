@@ -1,7 +1,8 @@
 import { SERIES_COLORS } from "@pa/result-view";
 import {
   assignChannels,
-  type ChannelForm,
+  defaultSeriesMark,
+  type PresentationCapabilities,
   type ChannelPool,
   type Presentation,
   type SeriesPreferences,
@@ -44,6 +45,7 @@ const SERIES_FORM_ITEMS: Record<"bar" | "line", string> = {
 };
 
 export function StyleChartSection({
+  capabilities,
   presentation,
   prefs,
   pool,
@@ -52,6 +54,7 @@ export function StyleChartSection({
   onUpdatePresentation,
   onUpdatePrefs,
 }: {
+  capabilities: PresentationCapabilities | null;
   presentation: Presentation;
   prefs: VisualPreferences;
   pool: ChannelPool;
@@ -63,32 +66,31 @@ export function StyleChartSection({
   const [expandedSeries, setExpandedSeries] = useState<string | null>(null);
   const fieldId = useId();
 
-  const channels =
-    presentation.type === "table"
+  const chart = capabilities?.chart;
+  const cartesian = chart?.type === "line" || chart?.type === "bar" ? chart : null;
+  const channels = capabilities
+    ? chart?.channels
+    : presentation.type === "table"
       ? null
-      : assignChannels(presentation.type as ChannelForm, pool, presentation);
-
+      : assignChannels(presentation.type, pool, presentation);
   const activeGroupBy = channels?.groupBy;
-  const splitOptions =
-    presentation.type === "line" || presentation.type === "bar"
-      ? splitCandidates(presentation.type, pool)
-      : [];
-
+  const cartesianType =
+    presentation.type === "line" || presentation.type === "bar" ? presentation.type : null;
+  const splitOptions = cartesianType ? splitCandidates(cartesianType, pool) : [];
   const canClearGroupBy =
-    (presentation.type === "line" || presentation.type === "bar") &&
-    assignChannels(presentation.type, pool, { ...presentation, groupBy: undefined }) !== null;
-
-  const canStyleSeries =
-    (presentation.type === "line" || presentation.type === "bar") && !activeGroupBy;
-
-  const dualAxisPossible =
-    (presentation.type === "line" || presentation.type === "bar") && !activeGroupBy;
+    cartesianType !== null &&
+    assignChannels(cartesianType, pool, { ...presentation, groupBy: undefined }) !== null;
+  const canStyleSeries = cartesianType !== null && !activeGroupBy;
+  const dualAxisPossible = canStyleSeries;
 
   const currentY = channels?.y ?? [];
   const currentY2 = channels?.y2 ?? [];
+  const dual = currentY2.length > 0;
+  const canStack = cartesian?.type === "bar" && !cartesian.stackUnavailableReason;
 
   const toggleMeasureOnY = (measureKey: string) => {
     if (presentation.type === "table") return;
+    if (presentation.type === "pie" && !pool.additive?.[measureKey]) return;
     if (presentation.type === "pie" || activeGroupBy) {
       onUpdatePresentation({ ...presentation, y: [measureKey], y2: undefined });
       return;
@@ -313,6 +315,7 @@ export function StyleChartSection({
                 icon={
                   <Checkbox
                     checked={checked}
+                    disabled={presentation.type === "pie" && !pool.additive?.[measureKey]}
                     id={controlId}
                     onCheckedChange={() => toggleMeasureOnY(measureKey)}
                   />
@@ -348,7 +351,13 @@ export function StyleChartSection({
                     label="系列形态"
                     onValueChange={(form) => setSeriesPref(measureKey, { form })}
                     value={
-                      style.form ?? (onY2 ? "line" : presentation.type === "line" ? "line" : "bar")
+                      cartesian?.series.find(({ measure }) => measure.key === measureKey)?.mark ??
+                      style.form ??
+                      defaultSeriesMark(
+                        presentation.type === "line" ? "line" : "bar",
+                        onY2 ? 1 : 0,
+                        dual,
+                      )
                     }
                   />
                 </>
@@ -369,7 +378,7 @@ export function StyleChartSection({
           icon={<EyeIcon />}
           title="显示"
         >
-          {presentation.type === "bar" ? (
+          {canStack ? (
             <SwitchField
               checked={presentation.stack === true}
               indent
@@ -378,6 +387,16 @@ export function StyleChartSection({
                 onUpdatePresentation({ ...presentation, stack: checked || undefined })
               }
             />
+          ) : presentation.type === "bar" && presentation.stack ? (
+            <InspectorRow indent label={cartesian?.stackUnavailableReason ?? "当前系列无法堆叠"}>
+              <Button
+                onClick={() => onUpdatePresentation({ ...presentation, stack: undefined })}
+                size="compact"
+                variant="subtle"
+              >
+                关闭堆叠
+              </Button>
+            </InspectorRow>
           ) : null}
 
           {presentation.type === "bar" || presentation.type === "line" ? (

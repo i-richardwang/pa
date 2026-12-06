@@ -1,11 +1,4 @@
-import type {
-  BoardDto,
-  BoardPatchInputDto,
-  BoardTileDto,
-  PresentationType,
-  PrincipalDto,
-  ReportDto,
-} from "@pa/semantic";
+import type { BoardPatchInputDto, BoardTileDto, PresentationType, ReportDto } from "@pa/semantic";
 import type { Layout, LayoutItem, ResponsiveLayouts } from "react-grid-layout";
 import { randomUuid } from "#/lib/uuid";
 
@@ -37,14 +30,14 @@ const CELL_ASPECT = 1.5;
 
 export type TileShape = PresentationType | "text";
 
-export type TileSize = {
+type TileSize = {
   w: number;
   h: number;
   minW: number;
   minH: number;
 };
 
-export type TileRect = {
+type TileRect = {
   x: number;
   y: number;
   w: number;
@@ -52,14 +45,6 @@ export type TileRect = {
 };
 
 export type BoardDraftTile = BoardTileDto & { id: string };
-
-export type BoardDraftState = {
-  name: string;
-  visibility: BoardDto["visibility"];
-  is_official: boolean;
-  default_filters: BoardDto["default_filters"];
-  tiles: BoardDraftTile[];
-};
 
 // 所有瓦片形态最小尺寸均 >= 2×2，禁止缩成 1×1 导致图表或文本不可读。
 export const TILE_SIZES: Record<TileShape, TileSize> = {
@@ -359,69 +344,4 @@ export function toMutationTiles(
       ...clamped,
     };
   });
-}
-
-export function beginBoardDraft(board: BoardDto): BoardDraftState {
-  return {
-    name: board.name,
-    visibility: board.visibility,
-    is_official: board.is_official,
-    default_filters: {
-      ...(board.default_filters.time !== undefined ? { time: board.default_filters.time } : {}),
-      ...(board.default_filters.organizations?.length
-        ? { organizations: [...board.default_filters.organizations] }
-        : {}),
-      ...(board.default_filters.department_ids?.length
-        ? { department_ids: [...board.default_filters.department_ids] }
-        : {}),
-      ...(board.default_filters.org_filter_enabled !== undefined
-        ? { org_filter_enabled: board.default_filters.org_filter_enabled }
-        : {}),
-    },
-    tiles: normalizeBoardTiles(board.tiles),
-  };
-}
-
-function stableFiltersSnapshot(filters: BoardDto["default_filters"]): string {
-  return JSON.stringify({
-    time: filters.time ?? null,
-    organizations: [...(filters.organizations ?? [])].sort(),
-    department_ids: [...(filters.department_ids ?? [])].sort(),
-    org_filter_enabled: Boolean(filters.org_filter_enabled),
-  });
-}
-
-function tileSnapshot(tile: BoardDraftTile): string {
-  const body = tile.type === "report" ? `r:${tile.report_id}` : `t:${tile.text}`;
-  return `${tile.id}|${body}|${tile.x},${tile.y},${tile.w},${tile.h}`;
-}
-
-export function isBoardDraftDirty(draft: BoardDraftState, baseline: BoardDraftState): boolean {
-  if (
-    draft.name !== baseline.name ||
-    draft.visibility !== baseline.visibility ||
-    draft.is_official !== baseline.is_official
-  ) {
-    return true;
-  }
-  if (
-    stableFiltersSnapshot(draft.default_filters) !== stableFiltersSnapshot(baseline.default_filters)
-  ) {
-    return true;
-  }
-  if (draft.tiles.length !== baseline.tiles.length) return true;
-  return draft.tiles.some(
-    (tile, index) => tileSnapshot(tile) !== tileSnapshot(baseline.tiles[index]),
-  );
-}
-
-export function canEditBoard(
-  board: Pick<BoardDto, "owner_id" | "visibility">,
-  principal: PrincipalDto | null | undefined,
-): boolean {
-  if (!principal || principal.role === "viewer") return false;
-  return (
-    board.owner_id === principal.userId ||
-    (principal.role === "admin" && board.visibility === "shared")
-  );
 }

@@ -22,7 +22,7 @@ import {
   toastManager,
 } from "#/ui/index";
 
-export type FeedbackSubmitDialogProps = {
+type FeedbackSubmitDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   defaultAsk?: string;

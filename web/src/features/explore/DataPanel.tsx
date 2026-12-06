@@ -1,4 +1,5 @@
-import type { CatalogDto } from "@pa/semantic";
+import { columnDisplayTitle, dimensionDisplayTitle } from "#/lib/query_history";
+import type { CatalogDto, Diagnostic } from "@pa/semantic";
 import {
   CalculatorIcon,
   ChevronDownIcon,
@@ -21,9 +22,7 @@ import {
   addDimension,
   addGlobalFilter,
   addMetricColumn,
-  columnDisplayTitle,
   dimensionCandidateReason,
-  dimensionDisplayTitle,
   filterDimensionCandidateReason,
   metricCandidateReason,
   type QueryColumn,
@@ -49,10 +48,12 @@ export function DataPanel({
   catalog,
   draft,
   onChange,
+  diagnostics,
 }: {
   catalog: CatalogDto;
   draft: WorkbenchDraft;
   onChange: (next: WorkbenchDraft) => void;
+  diagnostics: readonly Diagnostic[];
 }): React.ReactElement {
   const [columnDialog, setColumnDialog] = useState<ColumnDialogState>(null);
 
@@ -113,7 +114,7 @@ export function DataPanel({
         id: ADD_CALC_PICK_ID,
         kind: "measure",
         title: "计算列（加减乘除 / 变化率）",
-        description: "基于当前已有结果列构造四则运算或变化率列",
+        description: "使用结果列与常量计算四则运算或变化率",
         groupLabel: "派生与计算",
         incompatible: Boolean(calcReason),
         ...(calcReason ? { incompatibleReason: calcReason } : {}),
@@ -126,7 +127,6 @@ export function DataPanel({
   return (
     <>
       <InspectorBody face="settings">
-        {/* 固定顺序：筛选 → 指标 → 分组 */}
         <InspectorSection
           actions={
             <MemberPopover
@@ -295,7 +295,12 @@ export function DataPanel({
             : undefined}
         </InspectorSection>
 
-        <DataPanelSortSection catalog={catalog} draft={draft} onChange={onChange} />
+        <DataPanelSortSection
+          catalog={catalog}
+          diagnostics={diagnostics}
+          draft={draft}
+          onChange={onChange}
+        />
       </InspectorBody>
 
       <ColumnEditorDialog

@@ -1,3 +1,4 @@
+import type { QueryHistoryListQuery } from "@pa/semantic";
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   createExportTicketFn,
@@ -8,12 +9,11 @@ import {
 } from "#/functions";
 import { queryKeys } from "./keys_factory";
 
-type ListQueryRunsInput = NonNullable<Parameters<typeof listQueryRunsFn>[0]>["data"];
 type RunQueryInput = Parameters<typeof runQueryFn>[0]["data"];
 type InspectRecordsInput = Parameters<typeof inspectRecordsFn>[0]["data"];
 type CreateExportTicketInput = Parameters<typeof createExportTicketFn>[0]["data"];
 
-export function queryRunsQueryOptions(filter?: ListQueryRunsInput) {
+export function queryRunsQueryOptions(filter?: QueryHistoryListQuery) {
   return queryOptions({
     queryKey: queryKeys.queryRuns.list(filter),
     queryFn: ({ signal }) => listQueryRunsFn({ data: filter, signal }),

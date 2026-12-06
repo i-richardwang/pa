@@ -1,3 +1,4 @@
+import { SHELL_SHORTCUTS } from "./navigation";
 import type { ThemePreference } from "@pa/result-view";
 import type * as React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -128,25 +129,27 @@ export function AppShell({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKey = (event: KeyboardEvent) => {
-      if (hasPrimaryModifier(event) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setPaletteOpen(!paletteOpen);
-        return;
-      }
-      if (isEditableTarget(event.target)) return;
-      if (hasPrimaryModifier(event) && event.key === ".") {
-        event.preventDefault();
-        setSidebarOpen(!sidebarOpen);
-        return;
-      }
-      if (!hasPrimaryModifier(event) && !event.altKey && event.key === "[") {
-        event.preventDefault();
-        setSidebarOpen(!sidebarOpen);
-        return;
-      }
-      if (!hasPrimaryModifier(event) && !event.altKey && event.key === "?") {
-        event.preventDefault();
-        setShortcutsOpen((prev) => !prev);
+      const primaryModifier = hasPrimaryModifier(event);
+      const shortcut = SHELL_SHORTCUTS.find(
+        (item) =>
+          item.key === event.key.toLowerCase() &&
+          item.primaryModifier === primaryModifier &&
+          (primaryModifier || !event.altKey) &&
+          (item.withinEditable || !isEditableTarget(event.target)),
+      );
+      if (!shortcut) return;
+      event.preventDefault();
+      switch (shortcut.id) {
+        case "command_palette":
+          setPaletteOpen(!paletteOpen);
+          break;
+        case "toggle_sidebar":
+        case "toggle_sidebar_mod":
+          setSidebarOpen(!sidebarOpen);
+          break;
+        case "shortcuts_help":
+          setShortcutsOpen((prev) => !prev);
+          break;
       }
     };
     window.addEventListener("keydown", onKey);

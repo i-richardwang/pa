@@ -6,12 +6,12 @@ export const SHELL_PATHS = {
   admin: "/admin",
 } as const;
 
-export type ShellRouteKey = keyof typeof SHELL_PATHS;
-export type ShellRoutePath = (typeof SHELL_PATHS)[ShellRouteKey];
+type ShellRouteKey = keyof typeof SHELL_PATHS;
+type ShellRoutePath = (typeof SHELL_PATHS)[ShellRouteKey];
 
 export type NavIconName = ShellRouteKey;
 
-export type NavEntry = {
+type NavEntry = {
   key: ShellRouteKey;
   path: ShellRoutePath;
   label: string;
@@ -19,7 +19,7 @@ export type NavEntry = {
   adminOnly?: boolean;
 };
 
-export type NavGroup = {
+type NavGroup = {
   id: string;
   label: string;
   adminOnly: boolean;
@@ -59,34 +59,36 @@ const SHELL_NAV_GROUPS: readonly NavGroup[] = [
   },
 ];
 
-export type ShortcutDefinition = {
-  id: string;
-  keys: readonly string[];
-  description: string;
-};
-
-export const SHELL_SHORTCUTS: readonly ShortcutDefinition[] = [
+export const SHELL_SHORTCUTS = [
   {
     id: "command_palette",
-    keys: ["⌘/Ctrl", "K"],
-    description: "全局搜索（快捷操作、看板、报告、指标、维度、术语）",
+    key: "k",
+    primaryModifier: true,
+    withinEditable: true,
+    description: "全局搜索（快捷操作、看板、报告、查询记录、指标、维度、术语）",
   },
   {
     id: "toggle_sidebar",
-    keys: ["["],
+    key: "[",
+    primaryModifier: false,
+    withinEditable: false,
     description: "收起 / 展开侧栏",
   },
   {
     id: "toggle_sidebar_mod",
-    keys: ["⌘/Ctrl", "B"],
+    key: ".",
+    primaryModifier: true,
+    withinEditable: false,
     description: "收起 / 展开侧栏（备选）",
   },
   {
     id: "shortcuts_help",
-    keys: ["?"],
+    key: "?",
+    primaryModifier: false,
+    withinEditable: false,
     description: "打开快捷键说明",
   },
-];
+] as const;
 
 function normalizePathname(pathname: string): string {
   const withoutQuery = pathname.split(/[?#]/, 1)[0] ?? "/";

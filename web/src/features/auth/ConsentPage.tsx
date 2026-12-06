@@ -22,7 +22,7 @@ import {
   resolveAuthErrorMessage,
 } from "./auth_format";
 
-export type ConsentPageProps = {
+type ConsentPageProps = {
   searchStr?: string;
   onRedirect?: (url: string) => void;
 };

@@ -6,6 +6,7 @@ import { catalogQueryOptions, queryRunQueryOptions } from "#/queries";
 export type ExploreSearch = {
   metric?: string;
   from_run?: string;
+  from_board?: string;
   dim?: string;
 };
 
@@ -18,10 +19,12 @@ function readNonEmptyString(value: unknown): string | undefined {
 function validateExploreSearch(search: Record<string, unknown>): ExploreSearch {
   const metric = readNonEmptyString(search.metric);
   const fromRun = readNonEmptyString(search.from_run);
+  const fromBoard = readNonEmptyString(search.from_board);
   const dim = readNonEmptyString(search.dim);
   return {
     ...(metric ? { metric } : {}),
     ...(fromRun ? { from_run: fromRun } : {}),
+    ...(fromBoard ? { from_board: fromBoard } : {}),
     ...(dim ? { dim } : {}),
   };
 }
@@ -43,6 +46,14 @@ export const Route = createFileRoute("/_app/explore")({
 });
 
 function ExploreRoute(): ReactElement {
-  const { metric, from_run: fromRun, dim } = Route.useSearch();
-  return <WorkbenchView dim={dim} fromRun={fromRun} metric={metric} mode="explore" />;
+  const { metric, from_run: fromRun, from_board: fromBoard, dim } = Route.useSearch();
+  return (
+    <WorkbenchView
+      dim={dim}
+      fromBoard={fromBoard}
+      fromRun={fromRun}
+      metric={metric}
+      mode="explore"
+    />
+  );
 }

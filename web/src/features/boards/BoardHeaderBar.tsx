@@ -22,14 +22,14 @@ import {
   useSetDetailCrumb,
   useSetTitlebarActions,
 } from "#/ui/index";
-import type { BoardDraftState } from "./tile_sizing";
+import type { BoardDraftState } from "./board_draft";
 
 const VISIBILITY_OPTIONS = [
   { label: "仅自己", value: "private" },
   { label: "团队共享", value: "shared" },
 ] as const;
 
-export type BoardHeaderBarProps = {
+type BoardHeaderBarProps = {
   board: BoardDto | null;
   draft: BoardDraftState | null;
   editing: boolean;

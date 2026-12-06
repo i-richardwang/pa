@@ -25,7 +25,7 @@ import { Menu, MenuPopup, MenuTrigger } from "#/ui/primitives/menu";
 import { Titlebar } from "#/ui/primitives/titlebar";
 import { ToggleGroup, ToggleGroupItem } from "#/ui/primitives/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "#/ui/primitives/tooltip";
-import { SHELL_SHORTCUTS, type ShortcutDefinition } from "./navigation.ts";
+import { SHELL_SHORTCUTS } from "./navigation.ts";
 
 export function HeaderIconButton({
   label,
@@ -226,17 +226,13 @@ export function ThemeSwitcher({
   );
 }
 
-export type ShortcutsDialogProps = {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  shortcuts?: readonly ShortcutDefinition[];
-};
-
 export function ShortcutsDialog({
   open,
   onOpenChange,
-  shortcuts = SHELL_SHORTCUTS,
-}: ShortcutsDialogProps): React.ReactElement {
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}): React.ReactElement {
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogPopup className="max-w-sm">
@@ -245,11 +241,14 @@ export function ShortcutsDialog({
         </DialogHeader>
         <DialogPanel>
           <ul className="space-y-2.5 text-sm">
-            {shortcuts.map((shortcut) => (
+            {SHELL_SHORTCUTS.map((shortcut) => (
               <li className="flex items-center justify-between gap-4" key={shortcut.id}>
                 <span className="text-pa-fg">{shortcut.description}</span>
                 <span className="flex shrink-0 items-center gap-1">
-                  {shortcut.keys.map((key) => (
+                  {(shortcut.primaryModifier
+                    ? ["⌘/Ctrl", shortcut.key.toUpperCase()]
+                    : [shortcut.key]
+                  ).map((key) => (
                     <CommandKbd className="px-1.5 font-sans text-xs" key={`${shortcut.id}:${key}`}>
                       {key}
                     </CommandKbd>

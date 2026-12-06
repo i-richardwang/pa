@@ -1,5 +1,6 @@
+import { orgSelectionLabels } from "#/lib/org_labels";
 import {
-  type compileView,
+  type CompiledView,
   type DrilldownTarget,
   LoadingMark,
   PageFooterBand,
@@ -9,7 +10,7 @@ import {
   ViewRenderer,
 } from "@pa/result-view";
 import type { CatalogDto, QueryRunResponseDto, ReportDto, TimeSpec, Wave } from "@pa/semantic";
-import { PlayIcon, RefreshCwIcon, SlidersHorizontalIcon, TableIcon } from "lucide-react";
+import { PlayIcon, RefreshCwIcon, SlidersHorizontalIcon, TableIcon, XIcon } from "lucide-react";
 import type * as React from "react";
 import {
   Alert,
@@ -45,9 +46,9 @@ export function WorkbenchStageContent({
   firstDiagnostic,
   inspectorOpen,
   viewActions,
-  footerActions,
   onChangeDraftName,
   onChangeTime,
+  onClearOrgFilter,
   onRunQuery,
   onReloadLatest,
   onOpenSaveAs,
@@ -58,7 +59,7 @@ export function WorkbenchStageContent({
   draft: WorkbenchDraft;
   report: ReportDto | undefined;
   run: QueryRunResponseDto | undefined;
-  compiledView: ReturnType<typeof compileView> | null;
+  compiledView: CompiledView | null;
   waves: readonly Wave[] | undefined;
   timeSummaryText: string;
   canEdit: boolean;
@@ -72,15 +73,20 @@ export function WorkbenchStageContent({
   firstDiagnostic: string | undefined;
   inspectorOpen: boolean;
   viewActions: ViewActions;
-  footerActions: ViewActions;
   onChangeDraftName: (name: string) => void;
   onChangeTime: (time: TimeSpec) => void;
+  onClearOrgFilter: () => void;
   onRunQuery: () => void;
   onReloadLatest: () => void;
   onOpenSaveAs: () => void;
   onDrilldown: (target: DrilldownTarget) => void;
   onOpenInspector: () => void;
 }): React.ReactElement {
+  const orgFilter = draft.query.org_filter;
+  const orgScope = orgSelectionLabels(orgFilter, catalog.org_directory, () => "未列出的部门").join(
+    "、",
+  );
+
   const timeBarNode = (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <TimeBar
@@ -114,15 +120,14 @@ export function WorkbenchStageContent({
   const footer =
     run && compiledView ? (
       <ViewPageFooter
-        actions={footerActions}
+        actions={viewActions}
         compiled={compiledView}
         leading={
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             {timeBarNode}
-            <ScopeBadge result={run.result} />
+            <ScopeBadge compiled={compiledView} />
           </div>
         }
-        result={run.result}
       />
     ) : (
       <PageFooterBand leading={timeBarNode} />
@@ -138,6 +143,18 @@ export function WorkbenchStageContent({
               <span className="truncate">{timeSummaryText}</span>
               {report ? <Badge>v{report.revision}</Badge> : <Badge>探索草稿</Badge>}
               <Badge>{VISIBILITY_LABELS[draft.visibility]}</Badge>
+              {orgFilter && orgScope ? (
+                <Badge
+                  className="max-w-full min-w-0"
+                  render={<button type="button" />}
+                  aria-label={`清除组织筛选：${orgScope}`}
+                  title={`清除组织筛选：${orgScope}`}
+                  onClick={onClearOrgFilter}
+                >
+                  <span className="truncate">组织范围：{orgScope}</span>
+                  <XIcon aria-hidden="true" />
+                </Badge>
+              ) : null}
               {draft.is_official ? <Badge variant="success">官方推荐</Badge> : null}
               {report?.archived_at ? <Badge variant="warning">已归档</Badge> : null}
               {dirty ? <Badge variant="warning">有未保存改动</Badge> : null}
@@ -211,7 +228,7 @@ export function WorkbenchStageContent({
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center">
             <LoadingMark label="正在运行查询" />
           </div>
-        ) : run ? (
+        ) : compiledView ? (
           <div
             className={
               isRunning
@@ -219,14 +236,7 @@ export function WorkbenchStageContent({
                 : "flex min-h-0 flex-1 flex-col"
             }
           >
-            <ViewRenderer
-              actions={viewActions}
-              onDrilldown={onDrilldown}
-              presentation={draft.presentation}
-              result={run.result}
-              scene="page"
-              title={draft.name}
-            />
+            <ViewRenderer onDrilldown={onDrilldown} compiled={compiledView} scene="page" />
           </div>
         ) : (
           <EmptyPanel

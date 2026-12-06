@@ -1,16 +1,21 @@
 import "./widget.css";
-import { applyDocumentTheme, type DrilldownTarget, toDrillCell } from "@pa/result-view";
+import {
+  applyDocumentTheme,
+  compileView,
+  type DrilldownTarget,
+  toDrillCell,
+} from "@pa/result-view";
 import type { RecordsPage } from "@pa/semantic";
-import { StrictMode, useEffect } from "react";
+import { StrictMode, useEffect, useMemo } from "react";
 import { createRoot } from "react-dom/client";
 import { RecordCard } from "./components/record_card.tsx";
 import { ResultCard } from "./components/result_card.tsx";
 import {
-  exportRunCsv,
+  createCsvExporter,
   inspectRecords,
   openExploreUrl,
   parseHttpUrl,
-  resolveExportDelivery,
+  snapshotHostTransports,
 } from "./host_actions.ts";
 import {
   connectHostShell,
@@ -31,7 +36,6 @@ import {
   type RecordSort,
   type ResultCardPayload,
   runIdFrom,
-  type ToolResult,
 } from "./result_delivery.ts";
 
 const WAITING_STATUS = "等待查询结果…";
@@ -66,6 +70,7 @@ const store = createHostStore<ResultWidgetState>({
 });
 
 const app = createHostApp("PA 分析结果");
+const csvExporter = createCsvExporter(app);
 const drillRequests = createRequestCoordinator();
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -225,6 +230,7 @@ function connectResultHost(): void {
     onTeardown: () => {
       clearSearchTimer();
       drillRequests.close();
+      csvExporter.close();
     },
     onToolInput: (params) => {
       const current = store.get();
@@ -242,9 +248,10 @@ function connectResultHost(): void {
       }
     },
     onToolResult: (params) => {
+      csvExporter.invalidate();
       clearSearchTimer();
       drillRequests.invalidate();
-      const delivered = deliverResultCard(params as ToolResult);
+      const delivered = deliverResultCard(params);
       if (!delivered.ok) {
         store.set({
           run: null,
@@ -264,6 +271,7 @@ function connectResultHost(): void {
       });
     },
     onToolCancelled: () => {
+      csvExporter.invalidate();
       if (!store.get().run) {
         store.set({ waiting: false, error: null, status: "查询已取消。" });
       }
@@ -283,13 +291,21 @@ function connectResultHost(): void {
 function HostedResultWidget() {
   const state = store.use();
   const activeRun = state.run;
+  const compiled = useMemo(
+    () =>
+      activeRun
+        ? compileView(activeRun.result, activeRun.presentation, {
+            title: activeRun.structure_title,
+          })
+        : null,
+    [activeRun],
+  );
   const safeAreaStyle = safeAreaPaddingStyle(state.safeAreaInsets);
   const fullscreen = state.displayMode === "fullscreen";
-  const canExport = Boolean(
-    resolveExportDelivery({ getHostCapabilities: () => state.capabilities }),
-  );
+  const { downloadFile, openLink } = snapshotHostTransports(app, state.capabilities);
+  const canExport = Boolean(downloadFile || openLink);
   const exploreUrl = activeRun ? parseHttpUrl(activeRun.explore_url) : null;
-  const canOpenHostLinks = Boolean(state.capabilities?.openLinks);
+  const canOpenHostLinks = Boolean(openLink);
 
   const drilldownOpen = state.drilldown !== null;
 
@@ -320,11 +336,7 @@ function HostedResultWidget() {
         onSortChange={handleDrilldownSort}
         onPage={handleDrilldownPage}
         onBack={closeDrilldown}
-        onExport={
-          canExport
-            ? () => exportRunCsv(app, activeRun.run_id, { label: activeRun.structure_title })
-            : undefined
-        }
+        onExport={canExport ? () => csvExporter.run(activeRun.run_id) : undefined}
         onFullscreen={() => requestFullscreen(app, store)}
         onExitFullscreen={() => exitFullscreen(app, store)}
       />
@@ -333,7 +345,8 @@ function HostedResultWidget() {
 
   return (
     <ResultCard
-      run={activeRun}
+      compiled={compiled}
+      fallbackReason={activeRun?.presentation_fallback?.reason}
       status={state.status}
       error={state.error}
       waiting={state.waiting}
@@ -342,11 +355,7 @@ function HostedResultWidget() {
       safeAreaStyle={safeAreaStyle}
       canExport={canExport}
       exploreHref={exploreUrl?.href}
-      onExport={
-        activeRun
-          ? () => exportRunCsv(app, activeRun.run_id, { label: activeRun.structure_title })
-          : undefined
-      }
+      onExport={activeRun ? () => csvExporter.run(activeRun.run_id) : undefined}
       onOpenExplore={
         exploreUrl && canOpenHostLinks ? () => openExploreUrl(app, exploreUrl.href) : undefined
       }

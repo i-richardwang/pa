@@ -3,10 +3,10 @@ import { SHELL_PATHS } from "#/ui/index";
 import { createEmptyDraft, draftFromQueryRun, draftFromReport, type WorkbenchDraft } from "./draft";
 
 export type WorkbenchViewProps =
-  | { mode: "explore"; metric?: string; fromRun?: string; dim?: string }
+  | { mode: "explore"; metric?: string; fromRun?: string; fromBoard?: string; dim?: string }
   | { mode: "report"; reportId: string };
 
-export type WorkbenchDetailCrumb = {
+type WorkbenchDetailCrumb = {
   parentHref: string;
   parentLabel: string;
   current: string;

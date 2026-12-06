@@ -1,3 +1,6 @@
+import { formatTimestamp } from "#/lib/timestamp";
+import { queryRunTitle, QUERY_RUN_SOURCE_LABELS } from "#/lib/query_history";
+import { formatTimeSummary } from "#/ui/kit/time_presentation";
 import { chartTitles, LoadingMark } from "@pa/result-view";
 import type { CatalogDto, PrincipalDto, QueryRunListItemDto, ReportDto } from "@pa/semantic";
 import { useQuery } from "@tanstack/react-query";
@@ -15,13 +18,7 @@ import {
 } from "lucide-react";
 import type * as React from "react";
 import { useMemo, useState } from "react";
-import {
-  buildQuerySummaryTitle,
-  canAuthorAssets,
-  canEditAsset,
-  formatTimeSummary,
-  VISIBILITY_LABELS,
-} from "#/features/explore";
+import { canAuthorAssets, canEditAsset, VISIBILITY_LABELS } from "#/features/explore";
 import { getErrorMessage } from "#/lib/errors";
 import {
   catalogQueryOptions,
@@ -76,26 +73,6 @@ const TABS: ReadonlyArray<{ value: ReportsTab; label: string }> = [
 ];
 
 const PAGE_SIZE = 20;
-
-const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
-
-function formatTimestamp(iso: string): string {
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return iso;
-  return DATE_TIME_FORMATTER.format(parsed);
-}
-
-function isoDateDaysAgo(days: number): string {
-  const date = new Date(Date.now() - days * 86_400_000);
-  return date.toISOString().slice(0, 10);
-}
 
 const REPORT_SORT_ACCESSORS: Record<
   "name" | "type" | "updated",
@@ -439,31 +416,27 @@ function QueryHistorySection({
     title: string;
   } | null>(null);
 
-  const fromDate = useMemo(() => isoDateDaysAgo(days), [days]);
-  const runsQuery = useQuery(queryRunsQueryOptions({ from: fromDate, limit: 200 }));
+  const trimmedSearch = search.trim();
+  const runsQuery = useQuery(
+    queryRunsQueryOptions({
+      days,
+      limit: PAGE_SIZE,
+      offset,
+      ...(trimmedSearch ? { search: trimmedSearch } : {}),
+    }),
+  );
   const canAuthor = canAuthorAssets(principal);
 
   const enriched = useMemo(() => {
-    const items = runsQuery.data ?? [];
+    const items = runsQuery.data?.runs ?? [];
     return items.map((run) => {
-      const title = buildQuerySummaryTitle(run.query, catalog);
-      const timeLabel = formatTimeSummary(run.query.time, run.metadata.as_of_month);
+      const title = queryRunTitle(run.query, run.title, catalog);
+      const timeLabel = formatTimeSummary(run.query.time, { anchor: run.metadata.as_of_month });
       return { run, title, timeLabel };
     });
   }, [catalog, runsQuery.data]);
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return enriched;
-    return enriched.filter(
-      (item) =>
-        item.title.toLowerCase().includes(q) ||
-        item.timeLabel.toLowerCase().includes(q) ||
-        chartTitles[item.run.presentation.type].includes(q),
-    );
-  }, [enriched, search]);
-
-  const pageRows = filtered.slice(offset, offset + PAGE_SIZE);
+  const total = runsQuery.data?.total ?? 0;
 
   if (runsQuery.error) {
     return (
@@ -477,8 +450,10 @@ function QueryHistorySection({
     return <LoadingMark className="py-16" label="正在加载查询记录" />;
   }
 
-  if (enriched.length === 0) {
-    return (
+  if (total === 0) {
+    return trimmedSearch ? (
+      <EmptyPanel description="可以切换记录区间或调整关键词。" text="没有匹配的查询记录" />
+    ) : (
       <EmptyPanel
         action={
           <Button
@@ -496,10 +471,6 @@ function QueryHistorySection({
     );
   }
 
-  if (filtered.length === 0) {
-    return <EmptyPanel description="换个关键词试试。" text="没有匹配的查询记录" />;
-  }
-
   return (
     <>
       <Table>
@@ -507,13 +478,14 @@ function QueryHistorySection({
           <TableRow>
             <TableHead className="w-40">查询时间</TableHead>
             <TableHead>分析摘要</TableHead>
+            <TableHead className="w-24">来源</TableHead>
             <TableHead className="w-28">图型</TableHead>
             <TableHead className="w-36 text-right">结果规模</TableHead>
             <TableHead className="w-16" />
           </TableRow>
         </TableHeader>
         <TableBody>
-          {pageRows.map(({ run, title, timeLabel }) => {
+          {enriched.map(({ run, title, timeLabel }) => {
             const exploreHref = `${SHELL_PATHS.explore}?from_run=${encodeURIComponent(run.run_id)}`;
             return (
               <TableRow key={run.run_id}>
@@ -535,6 +507,9 @@ function QueryHistorySection({
                     </ResourceName>
                     <span className="truncate text-pa-faint text-xs">{timeLabel}</span>
                   </div>
+                </TableCell>
+                <TableCell>
+                  <Badge>{QUERY_RUN_SOURCE_LABELS[run.source]}</Badge>
                 </TableCell>
                 <TableCell>
                   <ListCategoryPill>{chartTitles[run.presentation.type]}</ListCategoryPill>
@@ -562,13 +537,8 @@ function QueryHistorySection({
         </TableBody>
       </Table>
 
-      {filtered.length > PAGE_SIZE ? (
-        <TablePager
-          offset={offset}
-          onOffset={onOffset}
-          pageSize={PAGE_SIZE}
-          total={filtered.length}
-        />
+      {total > PAGE_SIZE || offset > 0 ? (
+        <TablePager offset={offset} onOffset={onOffset} pageSize={PAGE_SIZE} total={total} />
       ) : null}
 
       {saveTarget ? (

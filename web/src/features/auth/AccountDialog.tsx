@@ -16,7 +16,7 @@ import {
 } from "#/ui/index";
 import { formatSensitiveScope, ROLE_LABELS, summarizeOrgScope } from "./auth_format";
 
-export type AccountDialogProps = {
+type AccountDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   principal: PrincipalDto;

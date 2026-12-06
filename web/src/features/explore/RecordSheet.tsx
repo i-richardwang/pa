@@ -1,3 +1,4 @@
+import { dimensionDisplayTitle, metricDisplayTitle } from "#/lib/query_history";
 import {
   buildLabelColumnMap,
   type DrilldownTarget,
@@ -37,11 +38,11 @@ import {
   TableRow,
   Titlebar,
 } from "#/ui/index";
-import { canonicalSerialize, dimensionDisplayTitle, metricDisplayTitle } from "./draft";
+import { canonicalSerialize } from "./draft";
 
 const PAGE_SIZE = 50;
 
-export type CoordinateDisplay = {
+type CoordinateDisplay = {
   metricTitle: string;
   dimensions: { title: string; value: string }[];
   timeLabel: string;

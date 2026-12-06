@@ -1,3 +1,4 @@
+import { collectCatalogWaves } from "#/lib/catalog_waves";
 import { compileView, type DrilldownTarget, type ViewActions } from "@pa/result-view";
 import type { CatalogDto, PrincipalDto, QueryRunResponseDto, ReportDto } from "@pa/semantic";
 import { useQuery } from "@tanstack/react-query";
@@ -21,9 +22,9 @@ import {
   ViewPageLoading,
 } from "#/ui/index";
 import {
-  allObservationWaves,
   canAuthorAssets,
   canEditAsset,
+  clearDraftOrgFilter,
   isDraftDirty,
   isResultStale,
   setDraftTime,
@@ -31,7 +32,7 @@ import {
   validateDraftFeasibility,
   type WorkbenchDraft,
 } from "./draft";
-import { summarizeResolvedTime } from "./TimeBar";
+import { summarizeResolvedTime } from "#/ui/kit/time_presentation";
 import { useWorkbenchActions } from "./use_workbench_actions";
 import {
   buildInitialWorkbenchState,
@@ -42,8 +43,6 @@ import { WorkbenchDialogs } from "./WorkbenchDialogs";
 import { WorkbenchInspector } from "./WorkbenchInspector";
 import { WorkbenchStageContent } from "./WorkbenchStageContent";
 import { WorkbenchTitlebarActions } from "./WorkbenchTitlebarActions";
-
-export type { WorkbenchViewProps };
 
 export function WorkbenchView(props: WorkbenchViewProps): React.ReactElement {
   const sessionQuery = useQuery(sessionQueryOptions);
@@ -68,7 +67,7 @@ export function WorkbenchView(props: WorkbenchViewProps): React.ReactElement {
   if (catalogQuery.error) {
     return <ViewPageError message={getErrorMessage(catalogQuery.error, "无法加载数据目录")} />;
   }
-  if (reportId && reportQuery.error) {
+  if (reportId && reportQuery.error && !reportQuery.data) {
     return <ViewPageError message={getErrorMessage(reportQuery.error, "无法加载此报告")} />;
   }
   if (fromRun && fromRunQuery.error) {
@@ -106,6 +105,7 @@ export function WorkbenchView(props: WorkbenchViewProps): React.ReactElement {
     <WorkbenchEditor
       autoRunOnMount={autoRunOnMount}
       catalog={catalog}
+      fromBoard={props.mode === "explore" ? props.fromBoard : undefined}
       initialDraft={initialDraft}
       initialReport={initialReport}
       initialRun={initialRun}
@@ -118,6 +118,7 @@ export function WorkbenchView(props: WorkbenchViewProps): React.ReactElement {
 function WorkbenchEditor({
   catalog,
   principal,
+  fromBoard,
   initialDraft,
   initialReport,
   initialRun,
@@ -125,6 +126,7 @@ function WorkbenchEditor({
 }: {
   catalog: CatalogDto;
   principal: PrincipalDto;
+  fromBoard?: string;
   initialDraft: WorkbenchDraft;
   initialReport?: ReportDto;
   initialRun?: QueryRunResponseDto;
@@ -178,6 +180,7 @@ function WorkbenchEditor({
     handleDiscard,
     handleSaveReport,
     handleReloadLatest,
+    handleReportPublished,
     handleExportCsv,
     handleToggleArchive,
     handleRestoredReport,
@@ -259,6 +262,7 @@ function WorkbenchEditor({
         canAuthor={canAuthor}
         canEdit={canEdit}
         dirty={dirty}
+        fromBoard={fromBoard}
         hasDiagnostics={hasDiagnostics}
         hasDraftName={hasDraftName}
         hasRun={hasRun}
@@ -289,6 +293,7 @@ function WorkbenchEditor({
       dirty,
       draft.is_official,
       draft.visibility,
+      fromBoard,
       handleDiscard,
       handleExportCsv,
       handleOpenBoard,
@@ -329,6 +334,7 @@ function WorkbenchEditor({
           onClose={handleCloseInspector}
           onRunQuery={() => void handleRunQuery()}
           result={run?.result}
+          diagnostics={diagnostics}
         />
       ) : null,
     [
@@ -342,6 +348,7 @@ function WorkbenchEditor({
       inspectorTab,
       isRunning,
       run?.result,
+      diagnostics,
     ],
     handleCloseInspector,
     "inspector",
@@ -351,7 +358,7 @@ function WorkbenchEditor({
   const waves = useMemo(() => {
     const specific = sharedWavesFor(catalog, draft.query);
     if (specific?.length) return specific;
-    if (draft.query.time.kind === "observation") return allObservationWaves(catalog);
+    if (draft.query.time.kind === "observation") return collectCatalogWaves(catalog);
     return undefined;
   }, [catalog, draft.query]);
 
@@ -361,18 +368,8 @@ function WorkbenchEditor({
   );
 
   const viewActions = useMemo<ViewActions>(
-    () => ({
-      ...(run ? { exportCsv: handleExportCsv } : {}),
-      ...(compiledView && compiledView.queryNotes.length > 0
-        ? { inspectDetails: () => setNotesDialogOpen(true) }
-        : {}),
-    }),
-    [compiledView, handleExportCsv, run],
-  );
-
-  const footerActions = useMemo<ViewActions>(
-    () => (run ? { inspectDetails: () => setNotesDialogOpen(true) } : {}),
-    [run],
+    () => (compiledView ? { inspectDetails: () => setNotesDialogOpen(true) } : {}),
+    [compiledView],
   );
 
   const timeSummaryText = useMemo(
@@ -391,12 +388,12 @@ function WorkbenchEditor({
         dirty={dirty}
         draft={draft}
         firstDiagnostic={firstDiagnostic}
-        footerActions={footerActions}
         hasDiagnostics={hasDiagnostics}
         inspectorOpen={inspectorOpen}
         isRunning={isRunning}
         onChangeDraftName={(nextName) => setDraft((prev) => ({ ...prev, name: nextName }))}
         onChangeTime={(time) => setDraft((prev) => setDraftTime(prev, time))}
+        onClearOrgFilter={() => setDraft(clearDraftOrgFilter)}
         onDrilldown={handleDrilldown}
         onOpenInspector={handleOpenInspector}
         onOpenSaveAs={handleOpenSaveAs}
@@ -429,6 +426,7 @@ function WorkbenchEditor({
         onCloseDrill={() => setDrillTarget(null)}
         onCloseSaveDialog={() => setSaveDialogMode(null)}
         onNotesDialogOpenChange={setNotesDialogOpen}
+        onReportPublished={() => void handleReportPublished()}
         onRestoredReport={handleRestoredReport}
         onSavedReport={handleSavedReport}
         onVersionsOpenChange={setVersionsOpen}

@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { feedbackSubmitInputDto, feedbackGroupDto, name } from "@pa/semantic";
+import { feedbackSubmitInputDto, feedbackListQuery, feedbackPageDto, name } from "@pa/semantic";
 import { z } from "zod";
 import { access } from "./access";
 import { validate } from "./inputs";
@@ -12,12 +12,10 @@ export const submitFeedbackFn = createServerFn({ method: "POST" })
   });
 
 export const listFeedbackFn = createServerFn({ method: "GET" })
-  .validator(
-    validate(z.strictObject({ status: feedbackGroupDto.shape.status.optional() }).optional()),
-  )
+  .validator(validate(feedbackListQuery.optional()))
   .handler(async ({ data }) => {
     const { services, principal } = await access("admin");
-    return feedbackGroupDto.array().parse(services.feedback.listGrouped(principal, data));
+    return feedbackPageDto.parse(await services.feedback.listGrouped(principal, data));
   });
 
 export const resolveFeedbackFn = createServerFn({ method: "POST" })

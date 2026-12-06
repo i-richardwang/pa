@@ -17,13 +17,15 @@ import {
 import { CapabilityMapPanel } from "./CapabilityMapPanel";
 import { FeedbackPanel } from "./FeedbackPanel";
 import { TermsAdminPanel } from "./TermsAdminPanel";
-import { UsagePanel } from "./UsagePanel";
+import { UsagePanel, type UsageView } from "./UsagePanel";
 import { UsersPanel } from "./UsersPanel";
 
 export type AdminTab = "users" | "map" | "usage" | "feedback" | "terms";
 
-export type AdminPageProps = {
+type AdminPageProps = {
   tab: AdminTab;
+  usageView: UsageView;
+  onUsageViewChange: (view: UsageView) => void;
   onTabChange: (tab: AdminTab) => void;
   onNavigateCatalog?: (tab: "metrics" | "dimensions", itemId: string) => void;
 };
@@ -36,7 +38,13 @@ const ADMIN_TABS: ReadonlyArray<{ value: AdminTab; label: string }> = [
   { value: "terms", label: "业务术语" },
 ];
 
-export function AdminPage({ tab, onTabChange, onNavigateCatalog }: AdminPageProps): ReactElement {
+export function AdminPage({
+  tab,
+  onTabChange,
+  onNavigateCatalog,
+  usageView,
+  onUsageViewChange,
+}: AdminPageProps): ReactElement {
   const sessionQuery = useQuery(sessionQueryOptions);
   const principal = sessionQuery.data?.principal ?? null;
   const isAdmin = principal?.role === "admin";
@@ -99,7 +107,7 @@ export function AdminPage({ tab, onTabChange, onNavigateCatalog }: AdminPageProp
         ) : tab === "map" ? (
           <CapabilityMapPanel catalog={catalog} onNavigateCatalog={onNavigateCatalog} />
         ) : tab === "usage" ? (
-          <UsagePanel />
+          <UsagePanel onViewChange={onUsageViewChange} view={usageView} />
         ) : tab === "feedback" ? (
           <FeedbackPanel catalog={catalog} />
         ) : (

@@ -3,6 +3,7 @@ import type {
   ChannelPool,
   Presentation,
   QueryResult,
+  TablePresentationPlan,
   TableShadingPreferences,
   VisualPreferences,
 } from "@pa/semantic";
@@ -35,7 +36,9 @@ export function StyleTableSection({
   prefs,
   pool,
   tableDimensions,
+  tablePlan,
   includeTotals,
+  multiYearMonthly,
   result,
   titleOf,
   summarySwitch,
@@ -46,7 +49,9 @@ export function StyleTableSection({
   prefs: VisualPreferences;
   pool: ChannelPool;
   tableDimensions: readonly string[];
+  tablePlan: TablePresentationPlan | null;
   includeTotals: boolean;
+  multiYearMonthly: boolean;
   result?: QueryResult | null;
   titleOf: (key: string) => string;
   summarySwitch: React.ReactNode;
@@ -54,8 +59,19 @@ export function StyleTableSection({
   onUpdatePrefs: (patch: Partial<VisualPreferences>) => void;
 }): React.ReactElement {
   const hasTime = pool.hasTime ?? false;
-  const tableColumns: string[] =
+  const defaultMonthPivot =
+    presentation.columns === undefined &&
+    (tablePlan
+      ? tablePlan.kind === "pivot" &&
+        tablePlan.columnAxes.some((axis) => axis.kind === "time" && axis.level === "year")
+      : multiYearMonthly);
+  const planColumnAxes =
+    tablePlan?.kind === "pivot"
+      ? tablePlan.columnAxes.map((axis) => (axis.kind === "field" ? axis.column.key : axis.kind))
+      : undefined;
+  const tableColumns =
     presentation.columns ??
+    planColumnAxes ??
     (hasTime && tableDimensions.length > 0 ? ["metrics", "time"] : ["metrics"]);
   const tableAxisCandidates = [
     ...(pool.measures.length > 0 ? ["metrics"] : []),
@@ -74,11 +90,11 @@ export function StyleTableSection({
     return titleOf(axis);
   };
 
-  const updateTableColumns = (nextCols: string[]) => {
+  const updateTableColumns = (columns: string[] | undefined) => {
     onUpdatePresentation({
       ...presentation,
       type: "table",
-      columns: nextCols.length > 0 ? nextCols : undefined,
+      columns,
     });
   };
 
@@ -134,7 +150,7 @@ export function StyleTableSection({
     <>
       <InspectorSection contentClassName={ROWS_CONTENT_CLASS} icon={<TableIcon />} title="表格布局">
         <InspectorRow indent label="行轴">
-          {rowAxes.map(tableAxisLabel).join(" · ") || "无"}
+          {defaultMonthPivot ? "月份" : rowAxes.map(tableAxisLabel).join(" · ") || "无"}
         </InspectorRow>
         <InspectorRow indent label="列轴">
           <Popover>
@@ -146,7 +162,9 @@ export function StyleTableSection({
                   size="sm"
                   variant="ghost"
                 >
-                  {tableColumns.map(tableAxisLabel).join(" · ") || "默认"}
+                  {defaultMonthPivot
+                    ? "指标 · 年份"
+                    : tableColumns.map(tableAxisLabel).join(" · ") || "明细表"}
                 </SelectButton>
               }
             />
@@ -154,6 +172,20 @@ export function StyleTableSection({
               <Hint className="px-2 py-1.5">
                 从外到内决定交叉表列层次；未列入的维度自动留在行轴。
               </Hint>
+              {presentation.columns?.length !== 0 ? (
+                <InspectorRow label="使用明细表" onClick={() => updateTableColumns([])} />
+              ) : null}
+              {defaultMonthPivot ? (
+                <InspectorRow label="年份" onClick={() => updateTableColumns(["metrics"])}>
+                  改用完整期间作行轴
+                </InspectorRow>
+              ) : null}
+              {presentation.columns !== undefined ? (
+                <InspectorRow
+                  label={multiYearMonthly ? "恢复按年份分列" : "恢复自动布局"}
+                  onClick={() => updateTableColumns(undefined)}
+                />
+              ) : null}
               <div className="space-y-0.5">
                 {tableColumns.map((axis, index) => (
                   <InspectorRow

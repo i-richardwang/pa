@@ -55,7 +55,7 @@ import {
 
 export type CatalogTab = "metrics" | "dimensions" | "terms";
 
-export type CatalogPageProps = {
+type CatalogPageProps = {
   tab: CatalogTab;
   item?: string;
   onSearchChange: (next: { tab: CatalogTab; item?: string }) => void;

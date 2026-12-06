@@ -3,9 +3,10 @@ import type { BoardDto, PrincipalDto } from "@pa/semantic";
 import { useQuery } from "@tanstack/react-query";
 import { LayoutDashboardIcon, PlusIcon } from "lucide-react";
 import type * as React from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { canEditAsset } from "#/features/explore/draft";
 import { getErrorMessage, isConflictError } from "#/lib/errors";
+import { usePublicationConsent } from "#/ui/kit/publication_consent";
 import { boardsQueryOptions, useAddReportToBoardMutation, useCreateBoardMutation } from "#/queries";
 import {
   Alert,
@@ -24,17 +25,23 @@ import {
   toastManager,
 } from "#/ui/index";
 
-export type AddToBoardDialogProps = {
+type AddToBoardDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onReportPublished?: () => void;
   reportId: string;
   reportName?: string;
   principal: PrincipalDto | null | undefined;
 };
 
-export function AddToBoardDialog({
+export function AddToBoardDialog(props: AddToBoardDialogProps): React.ReactElement | null {
+  return props.open ? <AddToBoardSession key={props.reportId} {...props} /> : null;
+}
+
+function AddToBoardSession({
   open,
   onOpenChange,
+  onReportPublished,
   reportId,
   reportName,
   principal,
@@ -45,21 +52,10 @@ export function AddToBoardDialog({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
 
-  const boardsQuery = useQuery({
-    ...boardsQueryOptions({ scope: "all" }),
-    enabled: open,
-  });
+  const withConsent = usePublicationConsent();
+  const boardsQuery = useQuery(boardsQueryOptions({ scope: "all" }));
   const addReport = useAddReportToBoardMutation();
   const createBoard = useCreateBoardMutation();
-
-  useEffect(() => {
-    if (!open) return;
-    setSearch("");
-    setCreating(false);
-    setNewBoardName("");
-    setErrorMessage(null);
-    setActiveBoardId(null);
-  }, [open]);
 
   const editableBoards = useMemo(() => {
     const all = boardsQuery.data ?? [];
@@ -72,31 +68,43 @@ export function AddToBoardDialog({
     });
   }, [boardsQuery.data, principal, search]);
 
-  const addToExisting = async (board: BoardDto) => {
-    setErrorMessage(null);
-    setActiveBoardId(board.id);
-    try {
-      await addReport.mutateAsync({
-        id: board.id,
-        report_id: reportId,
-        if_revision: board.revision,
-      });
-      toastManager.add({
-        type: "success",
-        title: `已添加到看板「${board.name}」`,
-      });
-      onOpenChange(false);
-    } catch (reason: unknown) {
-      if (isConflictError(reason)) {
-        await boardsQuery.refetch();
-        setErrorMessage(`看板「${board.name}」已被更新，已刷新列表，请再次点击添加。`);
-      } else {
-        setErrorMessage(getErrorMessage(reason, "添加到看板失败"));
-      }
-    } finally {
-      setActiveBoardId(null);
-    }
-  };
+  const addToBoard = (board: BoardDto, created = false) =>
+    withConsent(
+      "add",
+      async (consent) => {
+        setErrorMessage(null);
+        setActiveBoardId(board.id);
+        try {
+          const result = await addReport.mutateAsync({
+            id: board.id,
+            report_id: reportId,
+            if_revision: board.revision,
+            publish_private_reports: consent,
+          });
+          toastManager.add({
+            type: "success",
+            title: created
+              ? `已新建看板「${board.name}」并添加报告`
+              : result.added
+                ? `已添加到看板「${board.name}」`
+                : `报告已在看板「${board.name}」中`,
+          });
+          if (result.added && consent?.some((report) => report.id === reportId))
+            onReportPublished?.();
+          onOpenChange(false);
+        } finally {
+          setActiveBoardId(null);
+        }
+      },
+      async (reason) => {
+        if (isConflictError(reason)) {
+          await boardsQuery.refetch();
+          setErrorMessage(`看板「${board.name}」已被更新，已刷新列表，请再次点击添加。`);
+        } else {
+          setErrorMessage(getErrorMessage(reason, "添加到看板失败"));
+        }
+      },
+    );
 
   const createAndAdd = async () => {
     const trimmed = newBoardName.trim();
@@ -104,16 +112,7 @@ export function AddToBoardDialog({
     setErrorMessage(null);
     try {
       const board = await createBoard.mutateAsync({ name: trimmed, visibility: "private" });
-      await addReport.mutateAsync({
-        id: board.id,
-        report_id: reportId,
-        if_revision: board.revision,
-      });
-      toastManager.add({
-        type: "success",
-        title: `已新建看板「${board.name}」并添加报告`,
-      });
-      onOpenChange(false);
+      await addToBoard(board, true);
     } catch (reason: unknown) {
       setErrorMessage(getErrorMessage(reason, "新建看板并添加失败"));
     }
@@ -201,9 +200,9 @@ export function AddToBoardDialog({
                 return (
                   <button
                     className="pa-focus flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-pa-line px-3 py-2.5 text-left transition-colors hover:bg-pa-surface disabled:cursor-not-allowed disabled:opacity-60"
-                    disabled={busy}
+                    disabled={busy || alreadyIn}
                     key={board.id}
-                    onClick={() => void addToExisting(board)}
+                    onClick={() => void addToBoard(board)}
                     type="button"
                   >
                     <span className="flex min-w-0 items-center gap-2">

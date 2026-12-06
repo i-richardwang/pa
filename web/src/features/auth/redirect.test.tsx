@@ -2,15 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
-  ConsentPage,
   describeOAuthScope,
   formatDateTime,
   formatSensitiveScope,
-  LoginPage,
   parseOAuthConsentParams,
-  sanitizeRedirect,
   summarizeOrgScope,
-} from "./index";
+} from "./auth_format";
+import { ConsentPage, LoginPage } from "./index";
+import { sanitizeRedirect } from "./redirect";
 
 describe("sanitizeRedirect", () => {
   test("阻止外部协议、协议相对路径、反斜杠、控制字符与登录页循环", () => {
