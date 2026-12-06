@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { valueFormat, decimals, name, orgScope, nonNullScalar } from "./primitives.ts";
+import { calcOperand, valueFormat, decimals, name, orgScope, nonNullScalar } from "./primitives.ts";
 import { requireReference, type SemanticCatalog } from "./package_schema.ts";
 import { valueBasis, yearMonth } from "./time_contract.ts";
 
@@ -63,16 +63,31 @@ const column = z.object({
       kind: z.enum(["metric", "percent_of_total", "calc"]),
       metric: z.string().optional(),
       op: z.enum(["+", "-", "*", "/", "pct_diff"]).optional(),
-      left: z.string().optional(),
-      right: z.string().optional(),
+      left: calcOperand.optional(),
+      right: calcOperand.optional(),
       over_dimension: z.string().optional(),
     })
     .optional(),
   locked_single_value: z.boolean().optional(),
   drilldown_available: z.boolean().optional(),
-  user_note: z.union([z.string(), z.boolean()]).optional(),
+  user_note: z.string().optional(),
 });
 export type ColumnMetadata = z.infer<typeof column>;
+const comparisonPair = z.object({
+  primary_bucket: z.int().nonnegative(),
+  comparison_bucket: z.int().nonnegative(),
+  label: z.string(),
+});
+const comparisonDelta = z.object({
+  primary_bucket: z.int().nonnegative(),
+  comparison_bucket: z.int().nonnegative(),
+  row: z.int().nonnegative(),
+  summary: z.boolean(),
+  column: z.string(),
+  value: z.number().nullable(),
+  format: valueFormat,
+  decimals: decimals.optional(),
+});
 export const queryResult = z.object({
   structure_title: z.string().optional(),
   totals: z
@@ -100,6 +115,7 @@ export const queryResult = z.object({
   columns: z.array(column),
   rows: z.array(row),
   summary_rows: z.array(row),
+  comparison_deltas: z.array(comparisonDelta).optional(),
   metadata: z.object({
     as_of_month: z.string(),
     time_context: timeContext,
@@ -113,6 +129,7 @@ export const queryResult = z.object({
     duration_ms: z.number(),
     snapshot_fingerprint: z.string(),
     buckets: z.array(bucket),
+    comparison_pairs: z.array(comparisonPair).optional(),
   }),
 });
 export type QueryResult = z.infer<typeof queryResult>;

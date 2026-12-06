@@ -1,12 +1,14 @@
 import {
-  type overrides,
+  type queryOverrides,
   reportCreate,
   reportPatch,
+  reportRevisionDto,
   revision,
   presentation,
   semanticQuery,
   validateQueryFeasibility,
   type SemanticCatalog,
+  type ReportPublicationConsent,
 } from "@pa/semantic";
 import { randomUUID } from "node:crypto";
 import type { z } from "zod";
@@ -19,9 +21,11 @@ import {
   editable,
   listAssets,
   readable,
+  canRead,
   transaction,
   type Asset,
 } from "./contracts.ts";
+import { getUserProfiles } from "./auth.ts";
 import { effectiveQuery, type Runs } from "./query_service.ts";
 
 type ReportRow = Asset & { query_ir_json: string; presentation_json: string };
@@ -32,20 +36,37 @@ function snapshot(row: Pick<ReportRow, "name" | "query_ir_json" | "presentation_
     presentation: presentation.parse(JSON.parse(row.presentation_json)),
   };
 }
-export function createReportService(db: SqliteDatabase, catalog: SemanticCatalog, runs: Runs) {
+export function createReportService(
+  db: SqliteDatabase,
+  catalog: SemanticCatalog,
+  runs: Runs,
+  authDb?: SqliteDatabase,
+) {
+  function lookup(id: string) {
+    return db.prepare("SELECT * FROM report WHERE id=?").get(id) as ReportRow | undefined;
+  }
   function read(p: Principal, id: string) {
-    const row = db.prepare("SELECT * FROM report WHERE id=?").get(id) as ReportRow | undefined;
+    const row = lookup(id);
     readable(p, row);
     return row;
   }
-  function get(p: Principal, id: string) {
-    const row = read(p, id);
-    const { query_ir_json, presentation_json, ...fields } = row;
+  function document(row: ReportRow) {
+    const { query_ir_json, presentation_json, name, is_official, ...fields } = row;
     return {
       ...fields,
-      is_official: !!row.is_official,
-      ...snapshot({ name: row.name, query_ir_json, presentation_json }),
+      is_official: Boolean(is_official),
+      ...snapshot({ name, query_ir_json, presentation_json }),
     };
+  }
+  function get(p: Principal, id: string) {
+    return document(read(p, id));
+  }
+  function readableForTile(p: Principal, id: string) {
+    const row = lookup(id);
+    if (!row || !canRead(p, row)) return { status: "unavailable" as const };
+    if (row.archived_at)
+      return { status: row.owner_id === p.userId ? "archived" : "unavailable" } as const;
+    return { status: "active" as const, report: document(row) };
   }
   function record(p: Principal, id: string) {
     db.prepare(
@@ -132,19 +153,39 @@ export function createReportService(db: SqliteDatabase, catalog: SemanticCatalog
       change(p, id, patch, ifRevision),
     list: (p: Principal, input: unknown = {}) =>
       listAssets(db, "report", p, input).map((r) => get(p, r.id)),
+    readableForTile,
+    publishBoardReports(p: Principal, targets: readonly ReportPublicationConsent[]) {
+      authorOnly(p);
+      const publish = db.prepare(`UPDATE report SET visibility='shared', revision=revision+1,
+        updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_id=? AND visibility='private'
+        AND archived_at IS NULL AND revision=? RETURNING id`);
+      for (const { id, if_revision } of targets) {
+        if (!publish.get(id, p.userId, if_revision)) return false;
+        record(p, id);
+      }
+      return true;
+    },
     listRevisions(p: Principal, id: string) {
       const row = read(p, id);
       editable(p, row);
-      return (
-        db
-          .prepare("SELECT * FROM report_revision WHERE report_id=? ORDER BY revision DESC")
-          .all(id) as RevisionRow[]
-      ).map((r) => ({
-        ...snapshot(r),
-        revision: r.revision,
-        editor_id: r.editor_id,
-        created_at: r.created_at,
-      }));
+      const rows = db
+        .prepare("SELECT * FROM report_revision WHERE report_id=? ORDER BY revision DESC")
+        .all(id) as RevisionRow[];
+      const users = getUserProfiles(
+        authDb,
+        rows.map((r) => r.editor_id),
+      );
+      return rows.map((r) => {
+        const editor = users.get(r.editor_id);
+        return reportRevisionDto.parse({
+          ...snapshot(r),
+          revision: r.revision,
+          editor_id: r.editor_id,
+          editor_name: editor?.name,
+          editor_email: editor?.email,
+          created_at: r.created_at,
+        });
+      });
     },
     restoreRevision(p: Principal, id: string, target: number, ifRevision: number) {
       editable(p, read(p, id));
@@ -162,11 +203,14 @@ export function createReportService(db: SqliteDatabase, catalog: SemanticCatalog
     },
     archive: (p: Principal, id: string, r: number) => change(p, id, {}, r, true),
     restore: (p: Principal, id: string, r: number) => change(p, id, {}, r, false),
-    async run(p: Principal, id: string, input: z.input<typeof overrides> = {}) {
+    async run(p: Principal, id: string, input: z.input<typeof queryOverrides> = {}) {
       const r = active(p, id),
         q = effectiveQuery(r.query_ir, input);
       return {
-        ...(await runs.runQuery(p, q.query, r.presentation, q.orgFilter)),
+        ...(await runs.runQuery(p, q.query, r.presentation, {
+          source: "report",
+          title: r.name,
+        })),
         time_override_status: q.time_override_status,
       };
     },

@@ -16,6 +16,11 @@ import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { assembleSemanticPackage, recordsPage, type SemanticQuery } from "@pa/semantic";
 import { formatValue } from "../../packages/result-view/src/compiler/format.ts";
+import { randomBytes } from "node:crypto";
+import { readConfig } from "../src/config.ts";
+import { localAdmin } from "../src/core/auth.ts";
+import { openRuntime } from "../src/runtime.ts";
+import { seedDemo } from "../src/cli/seed_demo.ts";
 import { createServices } from "../src/core/services.ts";
 import {
   authorizeCatalog,
@@ -800,6 +805,13 @@ test("only authorized sources supply a shared observation axis and dimension val
       orgScope: { kind: "scoped", department_ids: [department] },
     };
     assert.deepEqual((await e.listDimensionValues(scoped, "department_id")).values, [department]);
+    const authorized = authorizeCatalog(catalog, scoped);
+    assert.equal(authorized.datasets.has("employee_snapshot"), false);
+    assert.equal(authorized.metrics.has("active_headcount"), false);
+    assert.equal(authorized.metrics.has("headcount_plan_attainment_rate"), false);
+    assert.equal(authorized.timeSources.has("survey"), false);
+    assert.equal(authorized.dimensions.has("wave_id"), false);
+    assert.ok(authorized.metrics.has("hire_count"));
     await assert.rejects(
       executeQuery(e, scoped, { time: latest, columns: [metric("active_headcount")] }),
       ForbiddenError,
@@ -872,15 +884,46 @@ test("YTD cutoff slices share calendar boundaries across aggregates, exports and
       id: "activity",
       period_mode: "monthly",
       parquet: "activity.parquet",
+      time_source: "activity_clock",
       record_set: undefined,
       dimensions: snapshots[1].dimensions.filter((d) => d.id !== "record_id"),
     };
     const catalog = assembleSemanticPackage({
-      manifest: base.catalog.manifest,
+      manifest: {
+        ...base.catalog.manifest,
+        time_sources: [
+          ...base.catalog.manifest.time_sources,
+          {
+            id: "activity_clock",
+            kind: "calendar",
+            title: "Activity clock",
+            anchor_dataset: activity.id,
+          },
+        ],
+        domains: [
+          ...base.catalog.manifest.domains,
+          {
+            id: "activity",
+            title: "Activity",
+            description: "With its own clock",
+            time_source: "activity_clock",
+          },
+        ],
+      },
       datasets: [source, ...snapshots, activity],
       policies: base.catalog.policies,
       metrics: [
         { ...n, time_contract: { aggregation: "sum", window: "ytd" } },
+        {
+          ...n,
+          id: "monthly_only",
+          drilldown: undefined,
+          time_contract: {
+            aggregation: "sum",
+            window: "selected",
+            time_constraints: { grain: "month" },
+          },
+        },
         ...snapshots.map((d) => ({
           ...n,
           id: d.id,
@@ -893,6 +936,7 @@ test("YTD cutoff slices share calendar boundaries across aggregates, exports and
         {
           ...n,
           id: "mean_monthly_units",
+          domain: "activity",
           dataset: activity.id,
           agg: { op: "count_distinct", column: "unit" },
           time_contract: { aggregation: "average", window: "selected" },
@@ -901,6 +945,7 @@ test("YTD cutoff slices share calendar boundaries across aggregates, exports and
         {
           ...n,
           id: "mean_monthly_activity",
+          domain: "activity",
           dataset: activity.id,
           agg: { op: "period_average", value: { op: "count" } },
           time_contract: { aggregation: "average", window: "selected" },
@@ -976,6 +1021,13 @@ test("YTD cutoff slices share calendar boundaries across aggregates, exports and
         assert.deepEqual(column.periods?.[0].evaluated, period);
       }
 
+      for (const d of snapshots) {
+        assert.deepEqual(result.totals?.metrics.find((m) => m.column === d.id)?.period, {
+          ...period,
+          label: "2025-01 至 2025-03",
+        });
+      }
+
       const [header, values] = (await csv(e, admin, query))
         .trim()
         .split("\r\n")
@@ -1010,6 +1062,25 @@ test("YTD cutoff slices share calendar boundaries across aggregates, exports and
           })
         ).rows,
         [{ bucket_idx: 0, cohort_date: 0, cohort_timestamp: 0 }],
+      );
+      const sharedAxis = await executeQuery(e, admin, {
+        time: { kind: "trailing", count: 2, unit: "month", grain: "month" },
+        columns: [metric("monthly_only"), metric("mean_monthly_activity")],
+      });
+      assert.equal(sharedAxis.metadata.time_context.calendar.actualThrough, "2025-02");
+      assert.equal(sharedAxis.metadata.time_context.activity_clock.actualThrough, "2025-04");
+      assert.deepEqual(
+        sharedAxis.metadata.buckets.map((b) => b.from),
+        ["2025-01", "2025-02"],
+      );
+      assert.deepEqual(
+        sharedAxis.totals?.metrics.map((m) => [m.column, m.period]),
+        [
+          [
+            "mean_monthly_activity",
+            { from: "2025-01", to: "2025-02", label: "2025-01 至 2025-02" },
+          ],
+        ],
       );
       const average = await executeQuery(e, admin, {
         time: { kind: "range", from: "2025-03", to: "2025-04", grain: "total" },
@@ -1221,4 +1292,390 @@ test("publication verification rejects malformed department paths and label path
       );
       await assert.rejects(verifyDataDirectory(catalog, dir), message);
     }
+  }));
+
+test("Top-N organizations keep gender slices and rank counts and cross-fact rates at organization grain", async () => {
+  const date = `${engine.snapshot.asOfMonth}-01`;
+  const [counts, rates] = await Promise.all([
+    truth(
+      `SELECT organization_name, count(*) AS n FROM read_parquet($1)
+       WHERE period_month=$2 GROUP BY organization_name ORDER BY n DESC, organization_name LIMIT 2`,
+      [file("employee_snapshot"), date],
+    ),
+    truth(
+      `WITH exposure AS (
+        SELECT organization_name,sum(workforce_exposure) AS exposure FROM read_parquet($1)
+        WHERE period_month=$3 GROUP BY organization_name
+      ), departures AS (
+        SELECT organization_name,count(*) AS n FROM read_parquet($2)
+        WHERE period_month=$3 GROUP BY organization_name
+      )
+      SELECT organization_name,coalesce(n,0)/exposure AS rate FROM exposure
+      LEFT JOIN departures USING (organization_name) ORDER BY rate DESC,organization_name LIMIT 2`,
+      [file("workforce_exposure"), file("employee_leave"), date],
+    ),
+  ]);
+  const q: SemanticQuery = {
+    time: { kind: "latest_month", compare: "previous_period" },
+    dimensions: ["gender", "organization_name"],
+    columns: [metric("active_headcount", "n"), metric("monthly_separation_rate", "rate")],
+    summary: "grand_total",
+  };
+  const full = await run(q);
+  for (const [by, expected] of [
+    ["n", counts],
+    ["rate", rates],
+  ] as const) {
+    const top = await run({
+      ...q,
+      sort: { by, dimension: "organization_name", direction: "desc", limit: 2 },
+    });
+    const membership = expected.map((r) => r.organization_name);
+    for (const i of [0, 1]) {
+      const selected = top.rows.filter((r) => r.bucket_idx === i);
+      assert.deepEqual([...new Set(selected.map((r) => r.organization_name))], membership);
+      const expectedRows = membership.flatMap((org) =>
+        full.rows.filter((r) => r.bucket_idx === i && r.organization_name === org),
+      );
+      assert.equal(selected.length, expectedRows.length);
+      for (const [j, { rate, ...row }] of selected.entries()) {
+        const { rate: expectedRate, ...expected } = expectedRows[j];
+        assert.deepEqual(row, expected);
+        if (expectedRate === null) assert.equal(rate, expectedRate);
+        else near(rate, Number(expectedRate));
+      }
+      assert.ok(
+        membership.every(
+          (org) => selected.filter((row) => row.organization_name === org).length > 1,
+        ),
+      );
+    }
+    for (const [i, row] of top.summary_rows.entries()) {
+      assert.equal(row.n, full.summary_rows[i].n);
+      near(row.rate, Number(full.summary_rows[i].rate));
+    }
+  }
+});
+
+test("dimension Top-N includes historical coordinates missing from the anchor bucket", () =>
+  withSample(async (e) => {
+    const q: SemanticQuery = {
+      time: { kind: "range", from: "2025-01", to: "2025-02", grain: "month" },
+      dimensions: ["band"],
+      columns: [metric("n")],
+      filters: [{ dimension: "weight", op: "one_of", value: [1, 3, 4] }],
+      sort: { by: "dimension", dimension: "band", direction: "asc", limit: 2 },
+    };
+    assert.deepEqual(
+      (await executeQuery(e, admin, q)).rows.map((r) => [r.bucket_idx, r.org, r.band]),
+      [
+        [0, "org", "z"],
+        [1, "org", "a"],
+      ],
+    );
+  }));
+
+test("dimension-name Top-N keeps all slices of a selected group across primary buckets", () =>
+  withSample(async (e) => {
+    const result = await executeQuery(e, admin, {
+      time: { kind: "range", from: "2025-01", to: "2025-02", grain: "month" },
+      dimensions: ["org", "segment"],
+      columns: [metric("n")],
+      sort: { by: "dimension", dimension: "org", direction: "desc", limit: 1 },
+    });
+    assert.deepEqual(
+      result.rows.map((r) => [r.bucket_idx, r.org, r.segment]),
+      [
+        [0, "org", 1],
+        [1, "org", 2],
+        [1, "org", 3],
+        [1, "org", 4],
+      ],
+    );
+  }));
+
+test("aligned bucket deltas use detail and summary coordinates and omit masked and absent cells", () =>
+  withSample(async (e) => {
+    const q: SemanticQuery = {
+      time: { kind: "latest_month", compare: "previous_period" },
+      dimensions: ["org"],
+      columns: [
+        metric("n"),
+        metric("masked"),
+        {
+          kind: "calc",
+          key: "rate",
+          title: "比例",
+          format: "percent",
+          expr: { op: "/", left: "n", right: { literal: 2 } },
+        },
+      ],
+      summary: "grand_total",
+    };
+    const r = await executeQuery(e, admin, q);
+    assert.deepEqual(
+      r.metadata.buckets.map((b) => [b.kind, b.from]),
+      [
+        ["primary", "2025-02"],
+        ["comparison", "2025-01"],
+      ],
+    );
+    assert.deepEqual(r.metadata.comparison_pairs, [
+      { primary_bucket: 0, comparison_bucket: 1, label: "较上期" },
+    ]);
+    assert.ok(r.metadata.suppressed_cells?.some((cell) => cell.column === "masked"));
+    const rows = r.rows.findIndex((row) => row.org === "org" && row.bucket_idx === 0);
+    assert.deepEqual(
+      r.comparison_deltas?.map((d) => [d.row, d.summary, d.column, d.value, d.format]),
+      [
+        [rows, false, "n", 2, "percent"],
+        [rows, false, "rate", 1, "percentage_point"],
+        [0, true, "n", 3, "percent"],
+        [0, true, "rate", 1.5, "percentage_point"],
+      ],
+    );
+    assert.equal(r.columns.find((c) => c.key === "org")?.user_note, "org");
+    for (const delta of r.comparison_deltas?.filter((d) => d.summary) ?? []) {
+      const total = r.totals?.metrics.find((m) => m.column === delta.column)?.comparisons[0];
+      assert.deepEqual(total, {
+        label: "较上期",
+        value: delta.value,
+        format: delta.format,
+        decimals: delta.decimals,
+      });
+    }
+    assert.deepEqual(r.columns.find((c) => c.key === "rate")?.provenance?.right, { literal: 2 });
+    const unequal = await executeQuery(e, admin, {
+      ...q,
+      time: {
+        kind: "range",
+        from: "2025-01",
+        to: "2025-02",
+        grain: "month",
+        compare: { kind: "custom", from: "2025-01", to: "2025-01" },
+      },
+    });
+    assert.equal(unequal.metadata.comparison_pairs, undefined);
+    assert.equal(unequal.comparison_deltas, undefined);
+    const matched = await executeQuery(e, admin, {
+      ...q,
+      time: {
+        kind: "range",
+        from: "2025-01",
+        to: "2025-02",
+        grain: "month",
+        compare: { kind: "custom", from: "2025-01", to: "2025-02" },
+      },
+    });
+    assert.deepEqual(
+      matched.metadata.comparison_pairs?.map((p) => [p.primary_bucket, p.comparison_bucket]),
+      [
+        [0, 2],
+        [1, 3],
+      ],
+    );
+    assert.ok(matched.comparison_deltas?.every((d) => d.value === 0));
+    assert.match(await csv(e, admin, q), /2025-02（总计）/);
+  }));
+
+test("HAVING admits genuine nulls and excludes suppressed values", () =>
+  withSample(async (e) => {
+    const q: SemanticQuery = {
+      time: latest,
+      columns: [
+        metric("n"),
+        metric("masked"),
+        metric("guarded_null"),
+        {
+          kind: "calc",
+          key: "score",
+          title: "得分",
+          expr: { op: "-", left: { literal: 10.5 }, right: "n" },
+        },
+      ],
+      dimensions: ["org"],
+      summary: "grand_total",
+    };
+    const nonNull = await executeQuery(e, admin, {
+      ...q,
+      having: [
+        { column: "score", op: "ne", value: 9.5 },
+        { column: "masked", op: "is_not_null" },
+      ],
+    });
+    assert.deepEqual(
+      nonNull.rows.map((r) => [r.org, r.score]),
+      [["org", 7.5]],
+    );
+    assert.equal(nonNull.summary_rows[0].score, 6.5);
+    const raw = await executeQuery(e, admin, q);
+    assert.ok(
+      raw.metadata.suppressed_cells?.some(
+        (cell) => cell.column === "guarded_null" && raw.rows[cell.row].org === "=1+1",
+      ),
+    );
+    const nulls = await executeQuery(e, admin, {
+      ...q,
+      having: [{ column: "guarded_null", op: "is_null" }],
+    });
+    assert.deepEqual(
+      nulls.rows.map((r) => [r.org, r.guarded_null]),
+      [["org", null]],
+    );
+    for (const predicate of [{ op: "is_not_null" }, { op: "ne", value: -1 }] as const) {
+      const visible = await executeQuery(e, admin, {
+        ...q,
+        having: [{ column: "masked", ...predicate }],
+      });
+      assert.deepEqual(
+        visible.rows.map((r) => [r.org, r.masked]),
+        [["org", 3]],
+      );
+    }
+  }));
+
+test("demo seeding creates five runnable shared reports, an official board and four terms in both modes", async () => {
+  for (const authenticated of [false, true]) {
+    const state = mkdtempSync(join(tmpdir(), "pa-seed-"));
+    const config = readConfig({
+      PA_SERVER_DATA_DIR: state,
+      PA_SEMANTIC_DATA_DIR: root,
+      ...(authenticated
+        ? { PA_AUTH_SECRET: randomBytes(32).toString("hex") }
+        : { PA_ALLOW_OPEN: "1" }),
+    });
+    try {
+      const runtime = await openRuntime(config);
+      try {
+        const { services } = runtime;
+        const email = "seed@example.com";
+        const account = authenticated
+          ? await services.users.create(localAdmin, {
+              name: "Demo admin",
+              email,
+              password: randomBytes(18).toString("base64url"),
+              role: "admin",
+              orgScope: { kind: "all" },
+            })
+          : undefined;
+        const principal = account
+          ? { ...localAdmin, userId: account.id, name: account.name, email }
+          : localAdmin;
+        if (authenticated) await assert.rejects(seedDemo(runtime), /admin-email/);
+        const seeded = await seedDemo(runtime, authenticated ? email : undefined);
+        const repeated = await seedDemo(runtime, authenticated ? email.toUpperCase() : undefined);
+        assert.deepEqual(repeated, seeded);
+        assert.equal(seeded.owner_id, principal.userId);
+        assert.equal(seeded.is_official, true);
+        assert.equal(seeded.visibility, "shared");
+        assert.equal(seeded.tiles.length, 5);
+        const shared = services.reports.list(principal, { scope: "mine" });
+        assert.equal(shared.length, 5);
+        assert.ok(shared.every((r) => r.visibility === "shared"));
+        assert.deepEqual(
+          new Set(shared.map((r) => r.presentation.type)),
+          new Set(["table", "line", "bar", "pie"]),
+        );
+        for (const tile of seeded.tiles) {
+          assert.equal(tile.type, "report");
+          assert.equal(tile.available, true);
+          const run = await services.boards.runTile(principal, seeded.id, tile.report_id);
+          assert.ok(run.result.rows.length);
+          assert.equal(run.presentation.type, tile.presentation_type, run.structure_title);
+          if (run.query.time.kind === "latest_month" && run.query.time.compare) {
+            assert.ok(run.result.comparison_deltas?.length);
+          }
+        }
+        assert.equal(shared.filter((r) => r.query_ir.time.kind === "observation").length, 1);
+        const terms = services.businessTerms.listAdmin(principal);
+        assert.equal(terms.length, 4);
+        assert.ok(
+          terms.every((term) => term.aliases.length >= 2 && term.context && term.members.length),
+        );
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(state, { recursive: true, force: true });
+    }
+  }
+});
+
+test("Top-N retains hierarchy ancestors in the target grain and preserves all secondary slices", () =>
+  withSample(async (e) => {
+    const q: SemanticQuery = {
+      time: latest,
+      dimensions: ["band", "segment"],
+      columns: [
+        metric("total"),
+        { kind: "percent_of_total", key: "share", metric: "n", over_dimension: "band" },
+      ],
+      sort: { by: "total", dimension: "band", direction: "asc", limit: 1 },
+    };
+    const chosen = await executeQuery(e, admin, q);
+    assert.deepEqual(
+      chosen.rows.map((r) => [r.org, r.band, r.segment]),
+      [["=1+1", "z", 5]],
+    );
+    const reversed = await executeQuery(e, admin, {
+      ...q,
+      sort: { by: "total", dimension: "band", direction: "desc", limit: 3 },
+    });
+    assert.deepEqual(
+      reversed.rows.map((r) => [r.org, r.band, r.segment]),
+      [
+        ["org", null, 4],
+        ["org", "a", 3],
+        ["org", "z", 2],
+      ],
+    );
+  }));
+
+test("row and whole-range comparisons include only columns that depend on the shared time axis", () =>
+  withSample(async (e) => {
+    const calc = (key: string, left: string, right: string | { literal: number }) => ({
+      kind: "calc" as const,
+      key,
+      title: key,
+      expr: { op: "+" as const, left, right },
+    });
+    const query: SemanticQuery = {
+      time: {
+        kind: "range",
+        from: "2025-01",
+        to: "2025-02",
+        grain: "month",
+        compare: { kind: "custom", from: "2025-01", to: "2025-02" },
+      },
+      columns: [
+        metric("n"),
+        { ...metric("n"), key: "pinned", time: { kind: "month", month: "2025-02" } },
+        calc("pinned_calc", "pinned", { literal: 1 }),
+        calc("nested_pinned", "pinned_calc", "pinned"),
+        calc("varying", "nested_pinned", "n"),
+      ],
+    };
+    const result = await executeQuery(e, admin, query);
+    assert.ok(result.rows.every((row) => row.pinned === 4 && row.nested_pinned === 9));
+    assert.deepEqual(
+      result.comparison_deltas?.map((delta) => delta.column),
+      ["n", "varying", "n", "varying"],
+    );
+    assert.deepEqual(
+      result.totals?.metrics.map((m) => [m.column, m.comparisons.length]),
+      [
+        ["n", 1],
+        ["pinned", 0],
+        ["pinned_calc", 0],
+        ["nested_pinned", 0],
+        ["varying", 1],
+      ],
+    );
+    const pinned = await executeQuery(e, admin, {
+      ...query,
+      columns: query.columns.filter((column) => column.key.includes("pinned")),
+    });
+    assert.equal(pinned.metadata.comparison_pairs, undefined);
+    assert.equal(pinned.comparison_deltas, undefined);
+    assert.ok(pinned.totals?.metrics.every((metric) => metric.comparisons.length === 0));
   }));

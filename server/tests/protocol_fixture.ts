@@ -1,6 +1,6 @@
 import type { Config } from "../src/config.ts";
 import { createCapabilities } from "../src/capabilities/registry.ts";
-import { createAuthentication, type Auth } from "../src/core/auth.ts";
+import { createAuthentication, type Accounts } from "../src/core/auth.ts";
 import { createServices } from "../src/core/services.ts";
 import type { DuckDbEngine } from "../src/engine/snapshot_manager.ts";
 import { createProtocolHandlers } from "../src/interfaces/protocol_handlers.ts";
@@ -10,9 +10,10 @@ export function protocolFixture(
   config: Config,
   db: SqliteDatabase,
   engine: DuckDbEngine,
-  auth?: Auth,
+  accounts?: Accounts,
 ) {
-  const services = createServices(db, engine, config.baseUrl, auth);
+  const services = createServices(db, engine, config.baseUrl, accounts);
+  const auth = accounts?.auth;
   const identity = createAuthentication(config, db, engine.catalog, auth);
   const capabilities = createCapabilities(services, config.baseUrl);
   const handlers = createProtocolHandlers(async () => ({

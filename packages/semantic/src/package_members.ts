@@ -66,7 +66,8 @@ export const dimension = z
       .refine((values) => new Set(values).size === values.length, "Duplicate value_order entry")
       .optional(),
     numeric_filterable: z.boolean().optional(),
-    user_note: z.union([z.boolean(), label]).optional(),
+    dimension_kind: z.enum(["categorical", "overlapping"]).optional(),
+    user_note: z.union([label, z.boolean()]).optional(),
     ai_context: label.optional(),
     internal: z.boolean().optional(),
   })
@@ -98,7 +99,14 @@ const recordSet = z.strictObject({
 });
 const templateFields = {
   extends: id.optional(),
-  dimensions: z.array(dimension).default([]),
+  dimensions: z
+    .array(
+      dimension.transform(({ user_note, ...fields }) => ({
+        ...fields,
+        user_note: user_note === true ? fields.description : user_note || undefined,
+      })),
+    )
+    .default([]),
   hierarchies: z.array(hierarchy).default([]),
 };
 export const templateSchema = z.strictObject({ id, ...templateFields });

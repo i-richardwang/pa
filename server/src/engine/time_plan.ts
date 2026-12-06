@@ -68,26 +68,24 @@ function buckets(time: TimeSpec, context: SourceContext, anchor: string): Bucket
   }
   return result;
 }
-export function planTime(
-  c: AuthorizedCatalog,
-  q: SemanticQuery,
-  context: TimeContext,
-  asOf: string,
-  datasetThrough?: ReadonlyMap<string, string | null>,
-  snapshotMonths?: ReadonlyMap<string, ReadonlySet<string>>,
-  requirePublishedPrimary = true,
-) {
+type SharedTime = { axis: Bucket[]; anchor: string };
+
+function primarySource(c: AuthorizedCatalog) {
   const visible = c.manifest.time_sources.filter((s) => c.visibleTimeSources.has(s.id));
   const primary =
     visible.find((s) => s.primary) ?? visible.find((s) => s.kind === "calendar") ?? visible[0];
   if (!primary) throw new ValidationError("Time source unavailable");
-  function source(m: Metric) {
-    return m.domain
-      ? requireReference(c.domains, m.domain).time_source
-      : "dataset" in m
-        ? requireReference(c.datasets, m.dataset).time_source
-        : primary.id;
-  }
+  return primary;
+}
+
+function resolveSharedTime(
+  c: AuthorizedCatalog,
+  q: SemanticQuery,
+  context: TimeContext,
+  asOf: string,
+  primary: string,
+  source: (m: Metric) => string,
+): SharedTime {
   const sources = new Set(
     q.columns.flatMap((col) =>
       col.kind === "calc" || (col.kind === "metric" && col.time)
@@ -96,7 +94,7 @@ export function planTime(
     ),
   );
   if (q.time.kind === "observation" && !sources.size) {
-    const candidates = visible.filter(
+    const candidates = c.manifest.time_sources.filter(
       (s) => s.kind === "observation" && c.queryTimeSources.has(s.id),
     );
     for (const col of q.columns)
@@ -110,11 +108,50 @@ export function planTime(
   }
   if (q.time.kind === "observation" && sources.size > 1)
     throw new ValidationError("Shared observation axis requires a single source");
-  const shared = sources.size === 1 ? [...sources][0] : primary.id;
+  const shared = sources.size === 1 ? [...sources][0] : primary;
   const anchor = context[shared].occurrences
-    ? (context[primary.id].actualThrough ?? asOf)
+    ? (context[primary].actualThrough ?? asOf)
     : (context[shared].actualThrough ?? asOf);
-  const axis = buckets(q.time, context[shared], anchor);
+  return { axis: buckets(q.time, context[shared], anchor), anchor };
+}
+
+function wholeRangeAxis(axis: readonly Bucket[]): Bucket[] {
+  return (["primary", "comparison"] as const).flatMap((kind) => {
+    const [first, ...rest] = axis.filter((bucket) => bucket.kind === kind);
+    if (!first) return [];
+    const last = rest.at(-1);
+    if (!last) return [{ ...first }];
+    const period = { from: first.from, to: last.to };
+    return [
+      {
+        ...period,
+        kind,
+        ...(last.observation && { observation: observation(period, last.observation.occurrence) }),
+      },
+    ];
+  });
+}
+
+export function planTime(
+  c: AuthorizedCatalog,
+  q: SemanticQuery,
+  context: TimeContext,
+  asOf: string,
+  datasetThrough: ReadonlyMap<string, string | null>,
+  snapshotMonths: ReadonlyMap<string, ReadonlySet<string>>,
+  totalsOf?: SharedTime,
+) {
+  const primary = primarySource(c).id;
+  function source(m: Metric) {
+    return m.domain
+      ? requireReference(c.domains, m.domain).time_source
+      : "dataset" in m
+        ? requireReference(c.datasets, m.dataset).time_source
+        : primary;
+  }
+  const { axis, anchor } = totalsOf
+    ? { axis: wholeRangeAxis(totalsOf.axis), anchor: totalsOf.anchor }
+    : resolveSharedTime(c, q, context, asOf, primary, source);
   const cutoffMemo = new Map<string, string>();
   function cutoff(m: Metric): string {
     const cached = cutoffMemo.get(m.id);
@@ -156,7 +193,14 @@ export function planTime(
     const fixedBucket = fixed
       ? buckets(fixed, ctx, ctx.occurrences ? anchor : (ctx.actualThrough ?? asOf))[0]
       : undefined;
-    const periods = fixedBucket ? axis.map(() => fixedBucket) : buckets(q.time, ctx, anchor);
+    const periods = axis.map(({ from, to, kind, observation: observed }) => {
+      if (fixedBucket) return fixedBucket;
+      const period: Bucket = { from, to, kind };
+      if (q.time.kind === "observation") return { ...period, observation: observed };
+      if (!ctx.occurrences) return period;
+      const wave = ctx.occurrences.findLast((w) => w.date.slice(0, 7) <= to);
+      return { ...period, observation: observation(period, wave) };
+    });
     const end = cutoff(metric);
     const cutoffs = [...requiredSnapshots(metric)];
     byColumn.set(
@@ -174,7 +218,7 @@ export function planTime(
       }),
     );
   }
-  if (requirePublishedPrimary && axis.length && !hasPublishedPrimary) {
+  if (!totalsOf && axis.length && !hasPublishedPrimary) {
     const diagnostics = q.columns.flatMap((col, i) => {
       if (col.kind === "calc") return [];
       const m = requireReference(c.metrics, col.metric),
@@ -199,7 +243,7 @@ export function planTime(
     )
       b.observation = { status: "no_release" };
   }
-  return { axis, byColumn };
+  return { axis, byColumn, anchor };
 }
 function reportedPeriod(m: Metric, b: Bucket, basis?: ValueBasis): Period {
   const month = b.observation?.occurrence?.date.slice(0, 7);

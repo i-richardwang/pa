@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assembleSemanticPackage, validateQueryFeasibility } from "../src/index.ts";
-import { count, files, measure } from "./package_fixture.ts";
+import { count, dataset, files, measure } from "./package_fixture.ts";
 
 const catalog = assembleSemanticPackage({
   ...files,
@@ -201,5 +201,105 @@ test("global and column filters enforce member visibility, scalar types and decl
     const [issue] = problems({ filters: [{ dimension: "grade", op, value }] });
     assert.equal(issue.code, "invalid_query");
     assert.match(issue.message, /查询字段或取值无效/);
+  }
+});
+
+test("column calculations and HAVING accept only applicable operands", () => {
+  const calc = {
+    kind: "calc",
+    key: "rate",
+    title: "比率",
+    expr: { op: "/", left: "value", right: { literal: 2 } },
+  };
+  const columns = [metric(), calc];
+  assert.deepEqual(
+    problems({
+      columns,
+      having: [
+        { column: "rate", op: "ne", value: 0 },
+        { column: "rate", op: "is_not_null" },
+        { column: "value", op: "is_null" },
+      ],
+    }),
+    [],
+  );
+  for (const having of [
+    [{ column: "rate", op: "is_null", value: 2 }],
+    [{ column: "rate", op: "ne" }],
+    [{ column: "rate", op: "ne", value: Infinity }],
+  ])
+    assert.equal(problems({ columns, having })[0].code, "invalid_query");
+  assert.equal(
+    problems({ columns: [{ ...calc, expr: { ...calc.expr, left: { literal: 1 } } }] })[0].code,
+    "invalid_query",
+  );
+  assert.equal(
+    problems({ columns: [metric(), { ...calc, expr: { ...calc.expr, left: "missing" } }] })[0].code,
+    "unknown_column",
+  );
+});
+
+test("sort targets an effective dimension and reserves the dimension sort selector", () => {
+  for (const by of ["value", "dimension"]) {
+    assert.deepEqual(
+      problems({
+        dimensions: ["city"],
+        sort: { by, dimension: "region", direction: "asc", limit: 2 },
+      }),
+      [],
+    );
+    assert.equal(
+      problems({ dimensions: ["city"], sort: { by, dimension: "grade", direction: "asc" } })[0]
+        .code,
+      "invalid_sort",
+    );
+  }
+  assert.equal(problems({ sort: { by: "dimension", direction: "asc" } })[0].code, "invalid_sort");
+  assert.equal(
+    problems({ columns: [{ ...metric(), key: "dimension" }] })[0].code,
+    "field_collision",
+  );
+});
+
+test("share-of-total rejects overlapping dimension categories", () => {
+  const dimensions = dataset.dimensions.map((d) =>
+    d.id === "city" ? { ...d, dimension_kind: "overlapping" } : d,
+  );
+  const overlapping = assembleSemanticPackage({ ...files, datasets: [{ ...dataset, dimensions }] });
+  const issues = validateQueryFeasibility(overlapping, {
+    time: { kind: "latest_month" },
+    dimensions: ["city"],
+    columns: [{ kind: "percent_of_total", key: "share", metric: "count", over_dimension: "city" }],
+  });
+  assert.deepEqual(
+    issues.map((i) => i.code),
+    ["query_calculation_overlapping_dimension"],
+  );
+});
+
+test("metric Top-N requires a limit and retains every transitive share denominator in its grain", () => {
+  const input = {
+    dimensions: ["city"],
+    columns: [
+      { kind: "percent_of_total", key: "share", metric: "count", over_dimension: "city" },
+      {
+        kind: "calc",
+        key: "nested",
+        title: "Nested",
+        expr: { op: "*", left: "share", right: { literal: 2 } },
+      },
+      {
+        kind: "calc",
+        key: "measure",
+        title: "Measure",
+        expr: { op: "+", left: "nested", right: { literal: 1 } },
+      },
+    ],
+  };
+  for (const by of ["share", "measure"]) {
+    const sort = { by, dimension: "region", direction: "desc" };
+    assert.match(problems({ ...input, sort })[0].message, /limit/);
+    assert.match(problems({ ...input, sort: { ...sort, limit: 3 } })[0].message, /分母维度/);
+    assert.deepEqual(problems({ ...input, sort: { ...sort, dimension: "city", limit: 3 } }), []);
   }
 });

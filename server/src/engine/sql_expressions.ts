@@ -19,7 +19,7 @@ export function dimensionSql(dataset: Dataset, id: string) {
   if (d.type === "boolean") return `CAST(${col} AS BOOLEAN)`;
   return col;
 }
-export const comparisons = { gt: ">", gte: ">=", lt: "<", lte: "<=", eq: "=" } as const;
+export const comparisons = { gt: ">", gte: ">=", lt: "<", lte: "<=", eq: "=", ne: "<>" } as const;
 type Filter = NonNullable<SemanticQuery["filters"]>[number];
 function predicate(col: string, f: Filter | Extract<WhereClause, { value: unknown }>, p: Params) {
   switch (f.op) {

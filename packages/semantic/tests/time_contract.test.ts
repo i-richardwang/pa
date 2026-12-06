@@ -2,6 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   assembleSemanticPackage,
+  allowedGrainsForTime,
+  parseTimeParam,
+  serializeTimeParam,
+  timeCompareOf,
+  timeGrainOf,
+  withCalendarGrain,
+  withTimeCompare,
+  computeComparisonDelta,
   expandTimeBuckets,
   nextMonth,
   publicationManifest,
@@ -156,4 +164,92 @@ test("reference chains use the terminal clock for actualThrough and retain each 
     actualThrough: null,
     availableThrough: "2025-12",
   });
+});
+
+test("latest month comparisons resolve relative to each publication's anchor", () => {
+  for (const as_of_month of ["2025-02", "2025-03"]) {
+    for (const compare of [
+      "previous_period",
+      "previous_year",
+      { kind: "custom", from: "2024-10", to: "2024-12" },
+    ] as const) {
+      assert.deepEqual(
+        resolveTimeSpec({ kind: "latest_month", compare }, { as_of_month }),
+        resolveTimeSpec({ kind: "month", month: as_of_month, compare }, { as_of_month }),
+      );
+    }
+  }
+});
+
+test("comparison deltas use percentage points for rates and absolute denominators for other values", () => {
+  assert.deepEqual(computeComparisonDelta(2, -4, "currency"), { value: 1.5, format: "percent" });
+  assert.deepEqual(computeComparisonDelta(1, 0.5, "percent"), {
+    value: 0.5,
+    format: "percentage_point",
+  });
+  assert.deepEqual(computeComparisonDelta(1, 0, "percentage_point"), {
+    value: 1,
+    format: "percentage_point",
+  });
+  assert.deepEqual(computeComparisonDelta(3, 0, "integer"), { value: null, format: "percent" });
+  for (const missing of [null, Number.NaN, Infinity, -Infinity]) {
+    assert.deepEqual(computeComparisonDelta(3, missing, "decimal"), {
+      value: null,
+      format: "percent",
+    });
+    assert.deepEqual(computeComparisonDelta(missing, 3, "percent"), {
+      value: null,
+      format: "percentage_point",
+    });
+  }
+});
+
+test("shared time helpers round-trip every window and keep latest-month comparison dynamic", () => {
+  const latest = { kind: "latest_month" } as const;
+  const compared = withTimeCompare(latest, "previous_period");
+  assert.deepEqual(compared, { ...latest, compare: "previous_period" });
+  assert.equal(serializeTimeParam(compared), "latest_month|cmp:previous_period");
+  assert.equal(timeCompareOf(compared), "previous_period");
+  assert.deepEqual(withTimeCompare(compared, undefined), latest);
+  assert.deepEqual(withTimeCompare({ kind: "ytd", grain: "total" }, "previous_period"), {
+    kind: "ytd",
+    grain: "total",
+    compare: "previous_year",
+  });
+  const quarter = { kind: "quarter", year: 2026, quarter: 2 } as const;
+  assert.deepEqual(allowedGrainsForTime(quarter), ["total", "month"]);
+  assert.equal(timeGrainOf(quarter), "total");
+  assert.equal(timeGrainOf(withCalendarGrain(quarter, "month")), "month");
+  assert.deepEqual(withCalendarGrain(quarter, "year"), quarter);
+  assert.equal(timeGrainOf(null), undefined);
+  assert.deepEqual(allowedGrainsForTime(latest), []);
+  for (const spec of [
+    latest,
+    compared,
+    withTimeCompare(latest, { kind: "custom", from: "2025-03", to: "2025-03" }),
+    { kind: "month", month: "2026-01" },
+    quarter,
+    { kind: "year", year: 2026, grain: "quarter" },
+    { kind: "ytd", grain: "month", compare: "previous_year" },
+    { kind: "trailing", grain: "year", unit: "quarter", count: 4 },
+    { kind: "range", grain: "total", from: "2026-01", to: "2026-03" },
+    { kind: "observation", selection: { kind: "latest" } },
+    { kind: "observation", selection: { kind: "last_n", count: 3 } },
+    { kind: "observation", selection: { kind: "occurrence", id: "A~1", compare_id: "B:,|%" } },
+    { kind: "observation", selection: { kind: "occurrences", ids: ["A,B", "春"] } },
+    { kind: "observation", selection: { kind: "as_of", date: "2026-03-01" } },
+    { kind: "observation", selection: { kind: "trend", to: "2026-03-01" } },
+  ] satisfies TimeSpec[]) {
+    assert.deepEqual(parseTimeParam(serializeTimeParam(spec)), spec);
+  }
+  assert.equal(parseTimeParam("none"), null);
+  for (const value of [
+    undefined,
+    "",
+    "latest_month|cmp:",
+    "latest_month|cmp:custom:2025-01..2025-00",
+    "obs:occurrence:%",
+  ]) {
+    assert.equal(parseTimeParam(value), undefined);
+  }
 });

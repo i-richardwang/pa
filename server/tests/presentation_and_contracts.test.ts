@@ -211,7 +211,7 @@ test("shared DTOs, author visibility, tool projection, usage retention and proto
         assert.throws(read, NotFoundError);
       assert.deepEqual(s.reports.list(localAdmin), []);
       assert.deepEqual(s.boards.list(localAdmin), []);
-      const list = await caps.manage_report.invoke(author, { action: "find" });
+      const list = await caps.find_reports.invoke(author, {});
       assert.ok(list.ok);
       assert.equal(Object.hasOwn(list.value.reports[0].presentation, "preferences"), false);
       assert.equal(
@@ -244,10 +244,23 @@ test("shared DTOs, author visibility, tool projection, usage retention and proto
       assert.ok(catalog.capability_map?.datasets.length);
       const overview = await caps.search_catalog.invoke(localAdmin, {});
       assert.ok(overview.ok);
-      assert.ok(overview.value.member_counts.metrics > overview.value.measures.length);
+      assert.equal(overview.value.member_counts.metrics, overview.value.measures.length);
+      assert.equal(overview.value.member_counts.dimensions, overview.value.dimensions.length);
+      assert.ok(
+        overview.value.measures.every(
+          (m) =>
+            !Object.hasOwn(m, "formula") &&
+            !Object.hasOwn(m, "ai_context") &&
+            !Object.hasOwn(m, "incompatible_dimensions"),
+        ),
+      );
       const search = await caps.search_catalog.invoke(localAdmin, { terms: ["Sample"] });
       assert.ok(search.ok);
-      assert.ok(search.value.measures.every((m) => m.feasibility && m.formula && m.guards));
+      assert.ok(
+        search.value.measures.every(
+          (m) => m.feasibility && "formula" in m && m.formula && m.guards,
+        ),
+      );
       assert.equal(search.value.measures.length, catalog.measures.length);
       const run = queryRunResponseDto.parse(
         await s.query.runQuery(
@@ -261,14 +274,14 @@ test("shared DTOs, author visibility, tool projection, usage retention and proto
       const replay = await s.query.getRunForDisplay(localAdmin, run.run_id);
       assert.equal(replay.run_id, run.run_id);
       assert.equal(replay.explore_url, run.explore_url);
-      const [stored] = s.query.listQueryRuns(localAdmin);
+      const [stored] = s.query.listQueryRuns(localAdmin).runs;
       const day = stored.created_at.slice(0, 10);
-      assert.deepEqual(s.query.listQueryRuns(localAdmin, { from: day, to: day, limit: 1 }), [
+      assert.deepEqual(s.query.listQueryRuns(localAdmin, { from: day, to: day, limit: 1 }).runs, [
         stored,
       ]);
-      assert.deepEqual(s.query.listQueryRuns(localAdmin, { to: "2000-01-01" }), []);
-      assert.deepEqual(s.query.listQueryRuns(localAdmin, { from: "2099-01-01" }), []);
-      assert.equal(s.query.listQueryRuns(localAdmin).length, 1);
+      assert.deepEqual(s.query.listQueryRuns(localAdmin, { to: "2000-01-01" }).runs, []);
+      assert.deepEqual(s.query.listQueryRuns(localAdmin, { from: "2099-01-01" }).runs, []);
+      assert.equal(s.query.listQueryRuns(localAdmin).total, 1);
       db.prepare(
         "INSERT INTO usage_log(user_id,capability,outcome,created_at) VALUES('expired','run_query','ok',datetime('now','-91 days'))",
       ).run();
@@ -451,4 +464,69 @@ test("a published empty event month yields zero through its declared file cutoff
     } finally {
       await e.close();
     }
+  }));
+
+test("presentation guards share vertical-bar limits, Cartesian table limits and raw single-row KPI eligibility", () =>
+  withSample(async (e) => {
+    const base = await executeQuery(e, localAdmin, {
+      ...query,
+      time: { kind: "latest_month" },
+      dimensions: ["unit"],
+    });
+    const intent = { type: "bar", x: "unit", y: ["n"] } as const;
+    const rows = Array.from({ length: 31 }, (_, i) => ({ bucket_idx: 0, n: 1, unit: String(i) }));
+    const view = { ...intent, y: [...intent.y] };
+    assert.equal(resultPresentation({ ...base, rows }, view, false).presentation.type, "bar");
+    assert.deepEqual(
+      resultPresentation(
+        { ...base, rows },
+        {
+          ...view,
+          preferences: { series: { n: { form: "line" } } },
+        },
+        false,
+      ).presentation,
+      { type: "table" },
+    );
+    const pivot = {
+      ...base,
+      columns: [...base.columns, { key: "segment", title: "组", role: "dimension" as const }],
+      rows: rows.slice(0, 16).map((r, i) => ({ ...r, segment: i })),
+    };
+    assert.deepEqual(
+      resultPresentation(pivot, { type: "table", columns: ["unit", "segment"] }, false)
+        .presentation,
+      {
+        type: "table",
+        columns: [],
+      },
+    );
+    const single = {
+      ...base,
+      columns: base.columns.filter((c) => c.role !== "dimension"),
+      rows: [rows[0]],
+      totals: undefined,
+    };
+    assert.equal(resultPresentation(single, { type: "kpi" }, false).presentation.type, "kpi");
+    assert.equal(
+      resultPresentation({ ...single, rows: rows.slice(0, 2) }, { type: "kpi" }, false).presentation
+        .type,
+      "table",
+    );
+    assert.equal(
+      resultPresentation({ ...base, rows: [rows[0]], totals: undefined }, { type: "kpi" }, false)
+        .presentation.type,
+      "table",
+    );
+    const rateResult = {
+      ...base,
+      columns: base.columns.map((c) =>
+        c.key === "n" ? { ...c, format: "percent" as const, additive: false } : c,
+      ),
+    };
+    assert.equal(
+      resultPresentation(rateResult, { type: "bar", x: "unit", y: ["n"], stack: true }, false)
+        .presentation.type,
+      "table",
+    );
   }));

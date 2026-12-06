@@ -1,3 +1,4 @@
+import type { PrivateReportsConflictDetails } from "@pa/semantic";
 import type { Diagnostic } from "@pa/semantic";
 
 export class EngineError extends Error {
@@ -28,8 +29,12 @@ export class NotFoundError extends EngineError {
 export class LimitExceededError extends EngineError {
   readonly limit: number;
   readonly actual: number;
-  constructor(limit: number, actual: number) {
-    super(422, `Result contains ${actual} rows (limit ${limit})`);
+  constructor(
+    limit: number,
+    actual: number,
+    message = `Result contains ${actual} rows (limit ${limit})`,
+  ) {
+    super(422, message);
     this.limit = limit;
     this.actual = actual;
   }
@@ -47,5 +52,12 @@ export class UnauthorizedError extends EngineError {
 export class ConflictError extends EngineError {
   constructor(message = "Revision changed. Reload the document.") {
     super(409, message);
+  }
+}
+export class PrivateReportsConflictError extends ConflictError {
+  readonly details: PrivateReportsConflictDetails;
+  constructor(privateReports: PrivateReportsConflictDetails["reports"]) {
+    super("共享看板包含私有报告");
+    this.details = { reports: privateReports };
   }
 }

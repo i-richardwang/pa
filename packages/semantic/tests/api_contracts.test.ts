@@ -5,6 +5,8 @@ import {
   apiKeyDto,
   appErrorPayload,
   boardDto,
+  boardPatch,
+  queryInput,
   businessTermDto,
   catalogDto,
   feedbackGroupDto,
@@ -214,9 +216,18 @@ test("UsageSummaryDto distinguishes aggregate statistics from logged request out
   };
   const usage = {
     overview: { ...stat, active_users: 1 },
+    users: [],
     by_user: [{ ...stat, user_id: "u" }],
     by_capability: [{ ...stat, capability: "query", label: "查询" }],
     recent_logs: [log],
+    recent_logs_total: 1,
+    catalog_diagnostics: {
+      total_searches: 1,
+      zero_hit_searches: 1,
+      partial_unmatched_searches: 0,
+      unmatched_term_total: 1,
+    },
+    error_groups: [],
   };
   assert.deepEqual(usageSummaryDto.parse(usage), usage);
   assert.equal(
@@ -265,4 +276,19 @@ test("AppErrorPayload carries localized field diagnostics and rejects unknown co
       .success,
     false,
   );
+});
+
+test("query definitions carry organization scope and publication consent identifies report revisions", () => {
+  const org_filter = { organizations: ["north"] };
+  assert.deepEqual(
+    queryInput.parse({ query: { ...query, org_filter } }).query.org_filter,
+    org_filter,
+  );
+  assert.equal(queryInput.safeParse({ query, org_filter }).success, false);
+  assert.ok(
+    boardPatch.safeParse({ publish_private_reports: [{ id: "r", if_revision: 1 }] }).success,
+  );
+  for (const publish_private_reports of [true, [{ id: "r" }], [{ id: "r", if_revision: 0 }]]) {
+    assert.equal(boardPatch.safeParse({ publish_private_reports }).success, false);
+  }
 });

@@ -1,5 +1,13 @@
 import { z } from "zod";
-import { id, label, decimals, predicates, valueFormat } from "./primitives.ts";
+import {
+  calcOperand,
+  id,
+  orgSelection,
+  label,
+  decimals,
+  predicates,
+  valueFormat,
+} from "./primitives.ts";
 import { resolveTimeSpec, timeSpec, type TimeSpec } from "./time_contract.ts";
 import {
   type SemanticCatalog,
@@ -24,6 +32,15 @@ const columnTime = timeSpec.refine(
   "列内时间只能选择一个期间",
 );
 const output = { key: id, title: label.optional() };
+export type CalcOperand = z.infer<typeof calcOperand>;
+const havingFilter = z.union([
+  z.strictObject({
+    column: id,
+    op: z.enum(["gt", "gte", "lt", "lte", "eq", "ne"]),
+    value: z.number(),
+  }),
+  z.strictObject({ column: id, op: z.enum(["is_not_null", "is_null"]) }),
+]);
 const queryColumn = z.discriminatedUnion("kind", [
   z.strictObject({
     ...output,
@@ -42,26 +59,27 @@ const queryColumn = z.discriminatedUnion("kind", [
     ...output,
     title: label,
     kind: z.literal("calc"),
-    expr: z.strictObject({ op: z.enum(["+", "-", "*", "/", "pct_diff"]), left: id, right: id }),
+    expr: z
+      .strictObject({
+        op: z.enum(["+", "-", "*", "/", "pct_diff"]),
+        left: calcOperand,
+        right: calcOperand,
+      })
+      .refine(
+        ({ left, right }) => typeof left === "string" || typeof right === "string",
+        "计算列至少引用一个结果列",
+      ),
     format: valueFormat.optional(),
     decimals: decimals.optional(),
   }),
 ]);
 export const semanticQuery = z.strictObject({
+  org_filter: orgSelection.optional(),
   dimensions: z.array(id).max(12).optional(),
   time: timeSpec,
   filters,
   columns: z.array(queryColumn).min(1).max(30),
-  having: z
-    .array(
-      z.strictObject({
-        column: id,
-        op: z.enum(["gt", "gte", "lt", "lte", "eq"]),
-        value: z.number(),
-      }),
-    )
-    .max(20)
-    .optional(),
+  having: z.array(havingFilter).max(20).optional(),
   sort: z
     .strictObject({
       by: id,
@@ -140,6 +158,7 @@ export interface FeasibilityCatalog {
       type: string;
       internal?: boolean;
       numeric_filterable?: boolean;
+      dimension_kind?: "categorical" | "overlapping";
     }
   >;
   metrics: ReadonlyMap<
@@ -177,6 +196,17 @@ export function completeGroupingDimensions(
   }
   return [...grouped];
 }
+export function rankingGrain(
+  target: string,
+  dimensions: readonly string[],
+  hierarchies: readonly { levels: readonly string[] }[],
+): string[] {
+  const ancestors = new Set(
+    hierarchies.flatMap(({ levels }) => levels.slice(0, Math.max(0, levels.indexOf(target)))),
+  );
+  return dimensions.filter((key) => key === target || ancestors.has(key));
+}
+
 export function validateQueryFeasibility(
   catalog: SemanticCatalog | FeasibilityCatalog,
   input: unknown,
@@ -237,6 +267,7 @@ export function validateQueryFeasibility(
     issue("field_collision", "dimensions", "分组字段与期间标识重名", "请选择其他分组维度。");
   const reserved = new Set([
     "bucket_idx",
+    "dimension",
     ...expanded,
     ...[...expanded].map((k) => catalog.dimensions.get(k)?.entity_label),
   ]);
@@ -304,8 +335,8 @@ export function validateQueryFeasibility(
     }
     if (c.kind === "calc") {
       active.add(key);
-      checkCalc(c.expr.left);
-      checkCalc(c.expr.right);
+      for (const operand of [c.expr.left, c.expr.right])
+        if (typeof operand === "string") checkCalc(operand);
       active.delete(key);
     }
     visited.add(key);
@@ -334,7 +365,14 @@ export function validateQueryFeasibility(
           h.levels.includes(c.over_dimension) &&
           h.levels.slice(h.levels.indexOf(c.over_dimension) + 1).some((k) => expanded.has(k)),
       );
-      if (conflict)
+      if (catalog.dimensions.get(c.over_dimension)?.dimension_kind === "overlapping")
+        issue(
+          "query_calculation_overlapping_dimension",
+          field,
+          `「${dimTitle(c.over_dimension)}」的分类可重叠，不能加总计算占比。`,
+          "请选择分类互斥的分组维度。",
+        );
+      else if (conflict)
         issue(
           "percent_of_total_hierarchy_conflict",
           field,
@@ -388,12 +426,44 @@ export function validateQueryFeasibility(
   for (const h of q.having ?? [])
     if (!columns.has(h.column))
       issue("unknown_column", "having", `未知结果列：${h.column}`, "请选择查询中的结果列。");
+  const sort = q.sort;
   if (
-    q.sort &&
-    (q.sort.by === "dimension"
-      ? !dims.includes(q.sort.dimension ?? "")
-      : !columns.has(q.sort.by) || q.sort.dimension !== undefined)
-  )
+    sort &&
+    ((sort.by === "dimension" ? !sort.dimension : !columns.has(sort.by)) ||
+      (sort.dimension !== undefined && !expanded.has(sort.dimension)))
+  ) {
     issue("invalid_sort", "sort", "排序目标不可用", "请选择分组维度或结果列。");
+  } else if (sort?.dimension && sort.by !== "dimension") {
+    if (!sort.limit) {
+      issue(
+        "invalid_sort",
+        "sort.dimension",
+        "按结果列排序时，指定目标维度需要设置 limit。",
+        "请设置 limit 或移除目标维度。",
+      );
+    } else {
+      const grain = new Set(rankingGrain(sort.dimension, [...expanded], hierarchies));
+      const checked = new Set<string>();
+      function losesDenominator(key: string): boolean {
+        if (checked.has(key)) return false;
+        checked.add(key);
+        const col = columns.get(key);
+        if (col?.kind === "percent_of_total") return !grain.has(col.over_dimension);
+        return (
+          col?.kind === "calc" &&
+          [col.expr.left, col.expr.right].some(
+            (operand) => typeof operand === "string" && losesDenominator(operand),
+          )
+        );
+      }
+      if (losesDenominator(sort.by))
+        issue(
+          "invalid_sort",
+          "sort.dimension",
+          "目标维度的排名粒度缺少占比的分母维度。",
+          "请调整目标维度或改用其他排序列。",
+        );
+    }
+  }
   return problems;
 }

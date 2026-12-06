@@ -30,7 +30,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     const path = join(dir, "app.db");
     let db = await openSqlite(path);
     try {
-      assert.deepEqual(await migrateDatabase(db), [1, 2]);
+      assert.deepEqual(await migrateDatabase(db), [1, 2, 3]);
       db.exec(
         "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','analyst','[]')",
       );
@@ -48,10 +48,10 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
       await writeFile(
-        join(migrations, "0003_fixture.sql"),
+        join(migrations, "0004_fixture.sql"),
         "CREATE INDEX user_role ON user_authorization(role);",
       );
-      assert.deepEqual(await migrateDatabase(db, migrations), [3]);
+      assert.deepEqual(await migrateDatabase(db, migrations), [4]);
       assert.equal(
         (
           db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='analyst'").get() as {
@@ -61,7 +61,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         1,
       );
       await writeFile(
-        join(migrations, "0004_fixture.sql"),
+        join(migrations, "0005_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
       );
       await assert.rejects(migrateDatabase(db, migrations));
@@ -69,7 +69,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
         0,
       );
-      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 3);
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 4);
     } finally {
       db.close();
     }
@@ -125,8 +125,42 @@ test("stored presentation migration preserves report revisions and query metadat
           "INSERT INTO query_run(id,user_id,query_ir_json,metadata_json,expires_at) VALUES (?, 'owner', '{}', ?, '2030-01-01')",
         ).run(id, JSON.stringify({ presentation: view, row_count: 6 }));
       }
-      assert.deepEqual(await migrateDatabase(db), [2]);
+      db.exec(`
+        INSERT INTO usage_log(id,user_id,capability,outcome,duration_ms)
+        VALUES(41,'fixture','run_query','ok',3);
+        INSERT INTO record_projection_audit(
+          user_id,run_id,source_kind,source_id,snapshot_fingerprint,period_label,
+          is_summary,record_set,metric_id,outcome,row_count
+        ) VALUES('fixture','','board','board-id','snapshot','2025-01',0,'records','count','ok',2);
+      `);
+      assert.deepEqual(await migrateDatabase(db), [2, 3]);
       assert.deepEqual(await migrateDatabase(db), []);
+      assert.deepEqual(
+        db
+          .prepare("SELECT DISTINCT source,title FROM query_run")
+          .all()
+          .map((row) => ({ ...(row as object) })),
+        [{ source: "explore", title: null }],
+      );
+      assert.throws(() => db.exec("UPDATE query_run SET source='bogus'"));
+      assert.deepEqual(
+        {
+          ...(db
+            .prepare("SELECT id,duration_ms,truncated,unmatched_count FROM usage_log")
+            .get() as object),
+        },
+        { id: 41, duration_ms: 3, truncated: 0, unmatched_count: 0 },
+      );
+      assert.deepEqual(
+        {
+          ...(db
+            .prepare("SELECT source_id,source_reference_id,row_count FROM record_projection_audit")
+            .get() as object),
+        },
+        { source_id: "board-id", source_reference_id: null, row_count: 2 },
+      );
+      assert.throws(() => db.exec("UPDATE usage_log SET truncated=2"));
+      assert.throws(() => db.exec("UPDATE usage_log SET unmatched_count=-1"));
       const views = fixtures.map(([, view]) => view);
       for (const [table, key] of [
         ["report", "id"],

@@ -1,10 +1,12 @@
 import {
-  overrides,
+  queryOverrides,
+  type chartType,
   name,
-  orgSelection,
   presentation,
+  queryHistoryListQuery,
+  queryRunListItemDto,
+  type QueryRunSource,
   type Presentation,
-  type OrgSelection,
   type RecordsPage,
   semanticQuery,
   type SemanticQuery,
@@ -13,42 +15,52 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { resultPresentation } from "./result_presentation.ts";
 import { z } from "zod";
 import type { Principal } from "../engine/access_control.ts";
-import { NotFoundError, ValidationError, QueryTimeoutError } from "../engine/errors.ts";
+import {
+  NotFoundError,
+  ValidationError,
+  QueryTimeoutError,
+  LimitExceededError,
+} from "../engine/errors.ts";
 import { executeQuery, streamExportCsv } from "../engine/query_executor.ts";
 import { projectRecords, projectionSchema } from "../engine/record_projection.ts";
 import type { DuckDbEngine } from "../engine/snapshot_manager.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
-import { historyPage } from "./contracts.ts";
-import type { createUsageService } from "./usage_service.ts";
+import { describeError } from "./contracts.ts";
+import { queryUsageSubject, type createUsageService } from "./usage_service.ts";
 import type { Reports } from "./report_service.ts";
 import type { Boards } from "./board_service.ts";
 
 const hash = (token: string) => createHash("sha256").update(token).digest("hex");
-const dateBoundary = z.union([z.iso.date(), z.iso.datetime({ offset: true })]);
-export const queryHistoryFilter = z.strictObject({
-  limit: z.int().min(1).max(200).optional(),
-  from: dateBoundary.optional(),
-  to: dateBoundary.optional(),
-});
-const historyRange = historyPage.extend(queryHistoryFilter.pick({ from: true, to: true }).shape);
-const runMetadata = z.object({
-  presentation,
-  org_filter: orgSelection.optional(),
-  snapshot_fingerprint: z.string().min(1),
-  row_count: z.int(),
-  export_row_count: z.int().nonnegative().optional(),
-  as_of_month: z.string(),
-  duration_ms: z.number(),
-});
+const chartSearchLabels: Record<z.infer<typeof chartType>, string> = {
+  table: "表格",
+  kpi: "指标卡",
+  line: "折线图",
+  bar: "柱状图",
+  pie: "饼图",
+};
+const sourceSearchLabels: Record<QueryRunSource, string> = {
+  explore: "探索",
+  mcp: "mcp",
+  report: "报告",
+  board: "看板",
+};
+const runRetentionDays: Record<QueryRunSource, number> = {
+  explore: 90,
+  mcp: 90,
+  report: 7,
+  board: 7,
+};
 type RunRow = {
   id: string;
   query_ir_json: string;
   metadata_json: string;
   created_at: string;
   expires_at: string;
+  source: QueryRunSource;
+  title: string | null;
 };
 function runDocument(row: RunRow) {
-  const metadata = runMetadata.parse(JSON.parse(row.metadata_json));
+  const metadata = queryRunListItemDto.shape.metadata.parse(JSON.parse(row.metadata_json));
   return {
     run_id: row.id,
     query: semanticQuery.parse(JSON.parse(row.query_ir_json)),
@@ -56,32 +68,39 @@ function runDocument(row: RunRow) {
     presentation: metadata.presentation,
     created_at: row.created_at,
     expires_at: row.expires_at,
+    source: row.source,
+    title: row.title,
   };
 }
-export function effectiveQuery(query: SemanticQuery, input: z.input<typeof overrides> = {}) {
-  const { time_override, org_filter } = overrides.parse(input);
+export function effectiveQuery(query: SemanticQuery, input: z.input<typeof queryOverrides> = {}) {
+  const { time_override, org_filter } = queryOverrides.parse(input);
   const pinned = query.columns.some((c) => c.kind === "metric" && c.time);
   const inherited = query.columns.some(
     (c) => c.kind === "percent_of_total" || (c.kind === "metric" && !c.time),
   );
-  const rawOrg = Array.isArray(org_filter)
-    ? { organizations: org_filter }
-    : (org_filter ?? undefined);
-  const orgFilter =
-    rawOrg && (rawOrg.organizations?.length || rawOrg.department_ids?.length) ? rawOrg : undefined;
+  const { org_filter: savedOrg, ...base } = query;
+  const selection =
+    org_filter === undefined
+      ? savedOrg
+      : Array.isArray(org_filter)
+        ? { organizations: org_filter }
+        : org_filter;
   return {
-    query: time_override && inherited ? { ...query, time: time_override } : query,
-    orgFilter,
-    time_override_status:
-      time_override && inherited
-        ? pinned
+    query: {
+      ...base,
+      time: time_override && inherited ? time_override : query.time,
+      ...(selection && (selection.organizations?.length || selection.department_ids?.length)
+        ? { org_filter: selection }
+        : {}),
+    },
+    time_override_status: !time_override
+      ? ("none" as const)
+      : !inherited
+        ? ("ignored" as const)
+        : pinned
           ? ("partial" as const)
-          : ("applied" as const)
-        : ("none" as const),
+          : ("applied" as const),
   };
-}
-function narrowed(p: Principal, selection?: OrgSelection): Principal {
-  return selection ? { ...p, orgFilter: { kind: "scoped", ...selection } } : p;
 }
 export function createRunStore(
   db: SqliteDatabase,
@@ -103,19 +122,19 @@ export function createRunStore(
     p: Principal,
     input: SemanticQuery,
     view?: Presentation,
-    orgFilter?: OrgSelection,
+    options?: { source?: QueryRunSource; title?: string },
   ) {
+    const source = options?.source ?? "explore";
     const start = performance.now();
     try {
       const query = semanticQuery.parse(input),
         savedView = presentation.parse(view ?? { type: "table" }),
-        result = await executeQuery(engine, narrowed(p, orgFilter), query);
+        result = await executeQuery(engine, p, query);
       const display = resultPresentation(result, savedView, !!query.summary);
       const run_id = randomUUID();
       prune();
       const metadata = {
         presentation: savedView,
-        org_filter: orgFilter,
         snapshot_fingerprint: result.metadata.snapshot_fingerprint,
         row_count: result.rows.length,
         export_row_count: result.rows.length + result.summary_rows.length,
@@ -123,15 +142,21 @@ export function createRunStore(
         duration_ms: Math.round(performance.now() - start),
       };
       db.prepare(
-        "INSERT INTO query_run(id,user_id,query_ir_json,metadata_json,expires_at) VALUES(?,?,?,?,?)",
+        "INSERT INTO query_run(id,user_id,query_ir_json,metadata_json,expires_at,source,title) VALUES(?,?,?,?,?,?,?)",
       ).run(
         run_id,
         p.userId,
         JSON.stringify(query),
         JSON.stringify(metadata),
-        new Date(Date.now() + 30 * 86400000).toISOString(),
+        new Date(Date.now() + runRetentionDays[source] * 86400000).toISOString(),
+        source,
+        options?.title ?? result.structure_title,
       );
-      usage.log(p, "run_query", "ok", performance.now() - start);
+      usage.log(p, "run_query", "ok", performance.now() - start, {
+        subject: queryUsageSubject(query),
+        row_count: metadata.row_count,
+        truncated: false,
+      });
       return {
         run_id,
         query,
@@ -141,7 +166,11 @@ export function createRunStore(
         explore_url: `${baseUrl}/explore?from_run=${run_id}`,
       };
     } catch (e) {
-      usage.log(p, "run_query", "error", performance.now() - start);
+      const { error } = describeError(e);
+      usage.log(p, "run_query", "error", performance.now() - start, {
+        error_code: error.code,
+        truncated: e instanceof LimitExceededError,
+      });
       throw e;
     }
   }
@@ -149,30 +178,58 @@ export function createRunStore(
     runQuery,
     getQueryRun,
     listQueryRuns(p: Principal, input: unknown = {}) {
-      const { days, limit, offset, from, to } = historyRange.parse(input);
+      const {
+        days,
+        limit,
+        offset,
+        from,
+        to,
+        search = "",
+        sources = ["explore", "mcp"],
+      } = queryHistoryListQuery.parse(input);
       prune();
-      return (
-        db
-          .prepare(
-            `SELECT * FROM query_run WHERE user_id=?
-             AND julianday(created_at)>=coalesce(julianday(?), julianday('now',?))
-             AND (? IS NULL OR julianday(created_at)<=julianday(?))
-             ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?`,
-          )
-          .all(
-            p.userId,
-            from ?? null,
-            `-${days} days`,
-            to ?? null,
-            to?.length === 10 ? `${to}T23:59:59.999Z` : (to ?? null),
-            limit,
-            offset,
-          ) as RunRow[]
-      ).map(runDocument);
+      const needle = search.trim().toLowerCase();
+      const matchedCharts = needle
+        ? Object.entries(chartSearchLabels)
+            .filter(([, label]) => label.toLowerCase().includes(needle))
+            .map(([key]) => key)
+        : [];
+      const matchedSources = needle
+        ? Object.entries(sourceSearchLabels)
+            .filter(([, label]) => label.toLowerCase().includes(needle))
+            .map(([key]) => key)
+        : [];
+      const filter = `FROM query_run WHERE user_id=?
+        AND source IN (SELECT value FROM json_each(?))
+        AND julianday(created_at)>=coalesce(julianday(?), julianday('now',?))
+        AND (? IS NULL OR julianday(created_at)<=julianday(?))
+        AND (? = ''
+          OR instr(lower(coalesce(title,'') || ' ' || source || ' ' || coalesce(json_extract(metadata_json,'$.presentation.type'),'')), ?) > 0
+          OR json_extract(metadata_json,'$.presentation.type') IN (SELECT value FROM json_each(?))
+          OR source IN (SELECT value FROM json_each(?)))`;
+      const args = [
+        p.userId,
+        JSON.stringify(sources),
+        from ?? null,
+        `-${days} days`,
+        to ?? null,
+        to?.length === 10 ? `${to}T23:59:59.999Z` : (to ?? null),
+        needle,
+        needle,
+        JSON.stringify(matchedCharts),
+        JSON.stringify(matchedSources),
+      ];
+      const { total } = db.prepare(`SELECT count(*) AS total ${filter}`).get(...args) as {
+        total: number;
+      };
+      const rows = db
+        .prepare(`SELECT * ${filter} ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?`)
+        .all(...args, limit, offset) as RunRow[];
+      return { runs: rows.map(runDocument), total, limit, offset };
     },
     async getRunForDisplay(p: Principal, id: string) {
       const run = getQueryRun(p, id);
-      const result = await executeQuery(engine, narrowed(p, run.metadata.org_filter), run.query);
+      const result = await executeQuery(engine, p, run.query, run.metadata.snapshot_fingerprint);
       return {
         run_id: id,
         query: run.query,
@@ -184,7 +241,7 @@ export function createRunStore(
     },
     replayQueryRun(p: Principal, id: string) {
       const r = getQueryRun(p, id);
-      return runQuery(p, r.query, r.presentation, r.metadata.org_filter);
+      return runQuery(p, r.query, r.presentation);
     },
   };
 }
@@ -196,7 +253,7 @@ export const inspectInput = projectionOptions
     report_id: name.optional(),
     board_id: name.optional(),
     query: semanticQuery.optional(),
-    ...overrides.shape,
+    ...queryOverrides.shape,
   })
   .refine(
     (s) =>
@@ -215,19 +272,33 @@ export function createQueryService(
   boards: Boards,
 ) {
   async function inspectRecords(p: Principal, input: unknown): Promise<RecordsPage> {
-    let sourceKind = "",
-      sourceId = "",
-      fingerprint = engine.snapshot.fingerprint,
-      periodLabel = "",
-      summary = false;
-    let expected: string | undefined;
-    let runId = "",
-      metric = "",
-      coords = "{}",
-      recordSet = "";
+    const projection = {
+      sourceKind: "",
+      sourceId: "",
+      sourceReferenceId: null as string | null,
+      fingerprint: engine.snapshot.fingerprint,
+      periodLabel: "",
+      summary: false,
+      runId: "",
+      metric: "",
+      coords: "{}",
+      recordSet: "",
+    };
     function audit(outcome: "ok" | "error", count: number | null) {
+      const {
+        runId,
+        recordSet,
+        metric,
+        coords,
+        sourceKind,
+        sourceId,
+        fingerprint,
+        periodLabel,
+        summary,
+        sourceReferenceId,
+      } = projection;
       db.prepare(
-        "INSERT INTO record_projection_audit(user_id,run_id,record_set,metric_id,coordinates_json,outcome,row_count,source_kind,source_id,snapshot_fingerprint,period_label,is_summary) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO record_projection_audit(user_id,run_id,record_set,metric_id,coordinates_json,outcome,row_count,source_kind,source_id,snapshot_fingerprint,period_label,is_summary,source_reference_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
       ).run(
         p.userId,
         runId,
@@ -241,49 +312,52 @@ export function createQueryService(
         fingerprint,
         periodLabel,
         Number(summary),
+        sourceReferenceId,
       );
     }
     try {
       const { run_id, report_id, board_id, query, time_override, org_filter, ...options } =
         inspectInput.parse(input);
-      sourceKind = run_id ? "run" : board_id ? "board" : report_id ? "report" : "query";
-      summary = !!options.summary;
-      const o = { time_override, org_filter };
-      let effective: Pick<ReturnType<typeof effectiveQuery>, "query" | "orgFilter">;
+      projection.sourceKind = run_id ? "run" : board_id ? "board" : report_id ? "report" : "query";
+      projection.summary = Boolean(options.summary);
+      const queryOverrides = { time_override, org_filter };
+      let expectedFingerprint: string | undefined;
+      let effective: SemanticQuery;
       if (run_id) {
         const r = runs.getQueryRun(p, run_id);
-        effective = { query: r.query, orgFilter: r.metadata.org_filter };
-        expected = r.metadata.snapshot_fingerprint;
-        runId = run_id;
+        effective = r.query;
+        expectedFingerprint = r.metadata.snapshot_fingerprint;
+        projection.runId = r.run_id;
       } else if (board_id && report_id) {
-        effective = boards.tileQuery(p, board_id, report_id, o);
+        effective = boards.tileQuery(p, board_id, report_id, queryOverrides).query;
+        projection.sourceReferenceId = report_id;
       } else if (report_id) {
-        effective = effectiveQuery(reports.active(p, report_id).query_ir, o);
-      } else if (query) effective = effectiveQuery(query, o);
+        effective = effectiveQuery(reports.active(p, report_id).query_ir, queryOverrides).query;
+      } else if (query) effective = effectiveQuery(query, queryOverrides).query;
       else throw new ValidationError("Missing source");
-      sourceId = run_id ?? board_id ?? report_id ?? hash(JSON.stringify(effective.query));
-      const column = effective.query.columns.find(
+      projection.sourceId = run_id ?? board_id ?? report_id ?? hash(JSON.stringify(effective));
+      const column = effective.columns.find(
         (c) =>
           c.kind === "metric" &&
           (!options.column || c.key === options.column) &&
           (!options.metric || c.metric === options.metric),
       );
-      metric =
+      projection.metric =
         column?.kind === "metric" && engine.catalog.metrics.has(column.metric) ? column.metric : "";
       const { resolution, ...result } = await projectRecords(
         engine,
-        narrowed(p, effective.orgFilter),
+        p,
         {
-          query: effective.query,
+          query: effective,
           ...options,
         },
-        expected,
+        expectedFingerprint,
       );
-      // Only validated aggregate coordinates belong in the audit; search text and records never do.
-      coords = JSON.stringify(resolution.cell_coordinates);
-      fingerprint = resolution.snapshot_fingerprint;
-      periodLabel = resolution.period_label;
-      recordSet = result.record_set_id;
+      // Audit coordinates come from the resolved aggregate cell.
+      projection.coords = JSON.stringify(resolution.cell_coordinates);
+      projection.fingerprint = resolution.snapshot_fingerprint;
+      projection.periodLabel = resolution.period_label;
+      projection.recordSet = result.record_set_id;
       audit("ok", result.rows.length);
       return result;
     } catch (e) {
@@ -315,7 +389,11 @@ export function createQueryService(
         "INSERT INTO export_ticket(token_hash,user_id,run_id,expires_at) VALUES(?,?,?,?)",
       ).run(hash(token), p.userId, run_id, expires_at);
       exportAudit(p, run_id, "created", run.metadata.export_row_count ?? null);
-      return { download_url: `${baseUrl}/export/${token}`, expires_at };
+      return {
+        download_url: `${baseUrl}/export/${token}`,
+        resource_uri: `pa://export/${token}`,
+        expires_at,
+      };
     } catch (e) {
       exportAudit(p, "", "error");
       throw e;
@@ -340,7 +418,7 @@ export function createQueryService(
       const run = runs.getQueryRun(p, id),
         csv = streamExportCsv(
           engine,
-          narrowed(p, run.metadata.org_filter),
+          p,
           run.query,
           run.metadata.snapshot_fingerprint,
           () => {

@@ -1,6 +1,6 @@
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import type { DuckDbEngine } from "../engine/snapshot_manager.ts";
-import type { Auth } from "./auth.ts";
+import type { Accounts } from "./auth.ts";
 import { createBoardService } from "./board_service.ts";
 import { createCatalogService } from "./catalog_service.ts";
 import { createFeedbackService } from "./feedback_service.ts";
@@ -14,13 +14,14 @@ export function createServices(
   db: SqliteDatabase,
   engine: DuckDbEngine,
   baseUrl: string,
-  auth?: Auth,
+  accounts?: Accounts,
 ) {
-  const feedback = createFeedbackService(db),
+  const auth = accounts?.auth;
+  const feedback = createFeedbackService(db, accounts?.db),
     businessTerms = createTermsService(db, engine.catalog, feedback),
-    usage = createUsageService(db);
+    usage = createUsageService(db, engine.catalog, accounts?.db);
   const runs = createRunStore(db, engine, baseUrl, usage);
-  const reports = createReportService(db, engine.catalog, runs),
+  const reports = createReportService(db, engine.catalog, runs, accounts?.db),
     boards = createBoardService(db, reports, runs);
   return {
     feedback,
@@ -35,4 +36,4 @@ export function createServices(
   };
 }
 export type Services = ReturnType<typeof createServices>;
-export { inspectInput, queryHistoryFilter } from "./query_service.ts";
+export { inspectInput } from "./query_service.ts";

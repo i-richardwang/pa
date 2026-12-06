@@ -1,10 +1,24 @@
-import { requireReference, metricFeasibility, resolveDecimals } from "@pa/semantic";
+import {
+  catalogOverviewMeasure,
+  catalogDimension,
+  requireReference,
+  metricFeasibility,
+  resolveDecimals,
+} from "@pa/semantic";
 import { metricDefinition } from "../engine/metric_description.ts";
-import { authorizeCatalog, metricDatasets, type Principal } from "../engine/access_control.ts";
+import {
+  authorizeCatalog,
+  metricDatasets,
+  type AuthorizedCatalog,
+  type Principal,
+} from "../engine/access_control.ts";
 import { resolveOrgDirectory } from "../engine/org_directory.ts";
 import { authorizedTimeContext, type DuckDbEngine } from "../engine/snapshot_manager.ts";
 import { adminOnly } from "./contracts.ts";
 import { normalize, type createTermsService } from "./terms_service.ts";
+
+const catalogOverviewDimension = catalogDimension.omit({ ai_context: true });
+
 export function createCatalogService(
   engine: DuckDbEngine,
   terms: ReturnType<typeof createTermsService>,
@@ -14,9 +28,8 @@ export function createCatalogService(
     return resolveOrgDirectory(engine.snapshot.orgDirectoryIndex, c, p);
   }
 
-  function getCatalog(p: Principal) {
-    const c = authorizeCatalog(engine.catalog, p),
-      snapshot = engine.snapshot;
+  function getCatalog(p: Principal, c = authorizeCatalog(engine.catalog, p)) {
+    const snapshot = engine.snapshot;
     const metrics = [...c.metrics.values()].filter((m) => !m.internal);
     const hierarchies = [
       ...new Map(
@@ -35,6 +48,7 @@ export function createCatalogService(
         hierarchies: hierarchies.filter((h) => h.levels.includes(d.id)).map((h) => h.id),
         description: d.description,
         type: d.type,
+        dimension_kind: d.dimension_kind,
         dimension_group: d.dimension_group,
         entity_label: d.entity_label,
         value_order: d.value_order,
@@ -141,8 +155,8 @@ export function createCatalogService(
         ...d,
         member_count: c.measures.filter((m) => m.domain === d.id).length,
       })),
-      measures: overview ? measures.slice(0, 5) : measures,
-      dimensions: overview ? dimensions.slice(0, 5) : dimensions,
+      measures: overview ? measures.map((m) => catalogOverviewMeasure.parse(m)) : measures,
+      dimensions: overview ? dimensions.map((d) => catalogOverviewDimension.parse(d)) : dimensions,
       member_counts: {
         metrics: c.measures.length,
         dimensions: c.dimensions.length,
@@ -166,10 +180,10 @@ export function createCatalogService(
   }
   function getCapabilityMap(p: Principal) {
     adminOnly(p);
-    const c = getCatalog(p);
-    return capabilityMap(c);
+    const authorized = authorizeCatalog(engine.catalog, p);
+    return capabilityMap(getCatalog(p, authorized), authorized);
   }
-  function capabilityMap(c: ReturnType<typeof getCatalog>) {
+  function capabilityMap(c: ReturnType<typeof getCatalog>, authorized: AuthorizedCatalog) {
     const bindings = new Map(
       c.measures.map((m) => [
         m.id,
@@ -185,7 +199,7 @@ export function createCatalogService(
         const members = c.measures.filter((m) => m.domain === domain.id).map((m) => m.id);
         return { ...domain, members, member_count: members.length };
       }),
-      datasets: [...engine.catalog.datasets.values()].map((dataset) => {
+      datasets: [...authorized.datasets.values()].map((dataset) => {
         const dimensions = dataset.dimensions.filter((d) => !d.internal).map((d) => d.id);
         const measures = c.measures
           .filter((m) => requireReference(bindings, m.id).has(dataset.id))
@@ -203,8 +217,9 @@ export function createCatalogService(
   }
   return {
     getCatalog: (p: Principal) => {
-      const c = getCatalog(p);
-      return { ...c, ...(p.role === "admin" && { capability_map: capabilityMap(c) }) };
+      const authorized = authorizeCatalog(engine.catalog, p);
+      const c = getCatalog(p, authorized);
+      return { ...c, ...(p.role === "admin" && { capability_map: capabilityMap(c, authorized) }) };
     },
     getOrgDirectory,
     searchCatalog,

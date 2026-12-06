@@ -4,11 +4,13 @@ import {
   dependencies,
   validateQueryFeasibility,
   semanticQuery,
+  type CalcOperand,
   type Formula,
   type Metric,
+  type TimeContext,
 } from "@pa/semantic";
 import { buildDatasetRlsSql, type AuthorizedCatalog, type Principal } from "./access_control.ts";
-import { ValidationError } from "./errors.ts";
+import { ForbiddenError, ValidationError } from "./errors.ts";
 import { authorizedTimeContext, type DataSnapshot } from "./snapshot_manager.ts";
 import { bind, comparisons, ident, type Params } from "./sql_expressions.ts";
 import { aggregateLeg, planGrouping, planLegs } from "./sql_aggregation.ts";
@@ -72,14 +74,20 @@ export function compileQuery(
   principal: Principal,
   input: unknown,
   rowLimit?: number,
-  totalsOnly = false,
+  totalsOf?: { time: ReturnType<typeof planTime>; timeContext: TimeContext },
 ) {
-  const diagnostics = validateQueryFeasibility(c, input, { as_of_month: snap.asOfMonth });
+  const diagnostics = validateQueryFeasibility(c, input, {
+    as_of_month: totalsOf?.time.anchor ?? snap.asOfMonth,
+  });
+  if (diagnostics[0]?.code === "invalid_query")
+    throw new ValidationError(diagnostics[0].message, diagnostics);
+  const q = semanticQuery.parse(input);
+  if (q.columns.some((col) => col.kind !== "calc" && c.scopeBlockedMetrics.has(col.metric)))
+    throw new ForbiddenError("No applicable organization or department scope");
   if (diagnostics.length) throw new ValidationError(diagnostics[0].message, diagnostics);
-  const q = semanticQuery.parse(input),
-    params: Params = [],
+  const params: Params = [],
     ctes: string[] = [];
-  const timeContext = authorizedTimeContext(c, snap, principal);
+  const timeContext = totalsOf?.timeContext ?? authorizedTimeContext(c, snap, principal);
   const time = planTime(
     c,
     q,
@@ -87,14 +95,25 @@ export function compileQuery(
     snap.asOfMonth,
     snap.datasetThrough,
     snap.snapshotMonths,
-    !totalsOnly,
+    totalsOf?.time,
   );
   const { legs, aliases, measures } = planLegs(c, q, time.byColumn);
   const datasets = [...new Set(legs.map((l) => l.dataset))];
-  const grouping = totalsOnly
-    ? planGrouping(c, { ...q, dimensions: [], summary: undefined }, [], [])
+  const grouping = totalsOf
+    ? planGrouping(c, { ...q, dimensions: [], summary: undefined, sort: undefined }, [], [])
     : planGrouping(c, q, datasets, measures);
-  const { dimensions, dimKeys, labels, grand, detail, denominator, keys } = grouping;
+  const {
+    dimensions,
+    dimKeys,
+    labels,
+    detail,
+    dimensionBit,
+    rankingMask,
+    rankingKeys,
+    numerators,
+    outputMasks,
+    keys,
+  } = grouping;
   for (const [i, d] of datasets.entries()) {
     const applicable = legs.filter((leg) => leg.dataset === d);
     const source = requireReference(c.timeSources, d.time_source);
@@ -166,37 +185,41 @@ export function compileQuery(
       masks.push(`a._h${i} AS _masked${i}`);
       return `a._m${i}`;
     }
-    if (totalsOnly) {
+    if (totalsOf) {
       masks.push(`a._h${i} AS _masked${i}`);
       return arithmetic("/", `a._m${i}`, `a._m${i}`);
     }
     const j = dimensions.indexOf(col.over_dimension),
       den = `den${i}`;
     joins.push(
-      `LEFT JOIN metrics ${den} ON ${same("a", den, ["_bucket", ...dimKeys.filter((_, idx) => idx !== j)])} AND ${den}._gid=CASE WHEN a._gid=${grand} THEN ${grand} ELSE ${denominator(j)} END`,
+      `LEFT JOIN metrics ${den} ON ${same("a", den, ["_bucket", ...dimKeys.filter((_, idx) => idx !== j)])} AND ${den}._gid=(a._gid | ${dimensionBit(j)})`,
     );
     masks.push(`(COALESCE(a._h${i}, FALSE) OR COALESCE(${den}._h${i}, FALSE)) AS _masked${i}`);
     return arithmetic("/", `a._m${i}`, `${den}._m${i}`);
   });
   ctes.push(
-    `shares AS (SELECT a.*, ${masks.join(",")}, ${fractions.map((sql, i) => `${sql} AS _v${i}`).join(",")} FROM metrics a ${joins.join(" ")} WHERE a._gid=${detail} ${q.summary ? `OR a._gid=${grand}` : ""})`,
+    `shares AS (SELECT a.*, ${masks.join(",")}, ${fractions.map((sql, i) => `${sql} AS _v${i}`).join(",")} FROM metrics a ${joins.join(" ")} WHERE a._gid IN (${numerators}))`,
   );
   const cols = new Map(
     q.columns.map((col, i) => [col.key, { col, alias: `_out${i}`, mask: `_hidden${i}` }]),
   );
   const colAlias = (key: string) => requireReference(cols, key).alias;
   const projections = new Map<string, string>();
+  const maskFor = (value: CalcOperand) =>
+    typeof value === "string" ? requireReference(cols, value).mask : "FALSE";
+  const operand = (value: CalcOperand) =>
+    typeof value === "string" ? projectColumn(value) : bind(params, value.literal);
   function projectColumn(key: string): string {
     const { col, alias, mask } = requireReference(cols, key);
     if (!projections.has(key)) {
       const i = col.kind === "calc" ? -1 : measures.indexOf(col);
       const sql =
         col.kind === "calc"
-          ? arithmetic(col.expr.op, projectColumn(col.expr.left), projectColumn(col.expr.right))
+          ? arithmetic(col.expr.op, operand(col.expr.left), operand(col.expr.right))
           : `_v${i}`;
       const hidden =
         col.kind === "calc"
-          ? `(${requireReference(cols, col.expr.left).mask} OR ${requireReference(cols, col.expr.right).mask})`
+          ? `(${maskFor(col.expr.left)} OR ${maskFor(col.expr.right)})`
           : `_masked${i}`;
       projections.set(key, `${sql} AS ${alias}, ${hidden} AS ${mask}`);
     }
@@ -227,11 +250,16 @@ export function compileQuery(
     );
     rows = "all_periods";
   }
-  const having = (q.having ?? []).map(
-    (h) => `${colAlias(h.column)} ${comparisons[h.op]} ${bind(params, h.value)}`,
-  );
+  const having = (q.having ?? []).map((h) => {
+    const { alias, mask } = requireReference(cols, h.column);
+    const predicate =
+      "value" in h
+        ? `${alias} ${comparisons[h.op]} ${bind(params, h.value)}`
+        : `${alias} ${h.op === "is_null" ? "IS NULL" : "IS NOT NULL"}`;
+    return `NOT ${mask} AND (${predicate})`;
+  });
   ctes.push(
-    `eligible AS (SELECT * FROM ${rows} ${having.length ? `WHERE _gid<>${detail} OR (${having.join(" AND ")})` : ""})`,
+    `eligible AS (SELECT * FROM ${rows} WHERE _gid IN (${outputMasks}) ${having.length ? `AND (_gid<>${detail} OR (${having.join(" AND ")}))` : ""})`,
   );
   function orderDimension(i: number, prefix = "") {
     const col = `${prefix}${dimKeys[i]}`;
@@ -240,20 +268,34 @@ export function compileQuery(
       ? `CASE ${col} ${list.map((v, idx) => `WHEN ${bind(params, v)} THEN ${idx}`).join(" ")} ELSE ${list.length} END`
       : col;
   }
-  const sort = totalsOnly ? undefined : q.sort,
-    anchor = time.axis.findLastIndex((b) => b.kind === "primary");
-  const ranking =
-    sort?.dimension !== undefined
-      ? orderDimension(dimensions.indexOf(sort.dimension))
-      : sort
-        ? colAlias(sort.by)
-        : "";
+  const sort = totalsOf ? undefined : q.sort;
   let from = "eligible e";
   if (sort && dimensions.length) {
+    let source: string, ranking: string;
+    if (sort.by === "dimension") {
+      const primary = time.axis.flatMap((b, i) => (b.kind === "primary" ? [i] : []));
+      ctes.push(
+        `primary_coordinates AS (SELECT DISTINCT ${rankingKeys} FROM eligible WHERE _gid=${detail} AND ${primary.length ? `_bucket IN (${primary})` : "FALSE"})`,
+      );
+      source = "primary_coordinates";
+      ranking = orderDimension(dimensions.indexOf(sort.dimension ?? ""));
+    } else {
+      const anchor = bind(
+        params,
+        time.axis.findLastIndex((b) => b.kind === "primary"),
+      );
+      const candidates = rankingMask
+        ? `computed g WHERE g._bucket=${anchor} AND g._gid=${rankingMask}
+          AND EXISTS (SELECT 1 FROM eligible d WHERE d._bucket=g._bucket AND d._gid=${detail} AND ${same("d", "g", rankingKeys)})`
+        : `eligible WHERE _bucket=${anchor} AND _gid=${detail}`;
+      ctes.push(`rank_candidates AS (SELECT * FROM ${candidates})`);
+      source = "rank_candidates";
+      ranking = colAlias(sort.by);
+    }
     ctes.push(
-      `ranked AS (SELECT ${dimKeys},row_number() OVER(ORDER BY ${ranking} ${sort.direction} NULLS LAST,${dimKeys}) AS _rank FROM eligible WHERE _bucket=${bind(params, anchor)} AND _gid=${detail})`,
+      `ranked AS (SELECT ${rankingKeys},row_number() OVER(ORDER BY ${ranking} ${sort.direction} NULLS LAST,${rankingKeys}) AS _rank FROM ${source})`,
     );
-    from += ` LEFT JOIN ranked r ON e._gid=${detail} AND ${same("e", "r", dimKeys)}`;
+    from += ` LEFT JOIN ranked r ON e._gid=${detail} AND ${same("e", "r", rankingKeys)}`;
     if (sort.limit) from += ` WHERE e._gid<>${detail} OR r._rank<=${bind(params, sort.limit)}`;
   }
   const order = dimKeys.flatMap((k, i) =>
