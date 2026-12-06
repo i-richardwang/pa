@@ -1,9 +1,10 @@
-import type { QueryResult } from "@pa/semantic";
 import { ScanLine } from "lucide-react";
 import { useId } from "react";
 import { periodLabel, valueBasisLabels } from "../compiler/format.ts";
 
-export function ScopeBadge({ result }: { result: QueryResult }) {
+import type { CompiledView } from "../compiler/index.ts";
+
+export function ScopeBadge({ compiled: { result, userNotes } }: { compiled: CompiledView }) {
   const id = useId();
   const m = result.metadata;
   const scope = m.org_scope_summary;
@@ -66,6 +67,12 @@ export function ScopeBadge({ result }: { result: QueryResult }) {
               </dd>
             </div>
           )}
+          {userNotes.map((note) => (
+            <div key={note.member} className="grid grid-cols-[5.5rem_1fr] gap-2">
+              <dt className="text-pa-muted">{note.title}</dt>
+              <dd className="text-pa-fg">{note.text}</dd>
+            </div>
+          ))}
           {measures.map((c) => (
             <div key={c.key} className="space-y-0.5 border-pa-line border-t pt-2">
               <dt className="font-medium text-pa-fg">{c.title}</dt>

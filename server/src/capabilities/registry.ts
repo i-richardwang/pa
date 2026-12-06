@@ -6,6 +6,7 @@ import {
   visibility,
   catalogDimension as dimension,
   catalogMeasure as measure,
+  catalogOverviewMeasure,
   stripVisualPreferences,
   queryRunResponseDto,
   name,
@@ -24,6 +25,7 @@ import type { Principal } from "../engine/access_control.ts";
 import type { Services } from "../core/services.ts";
 import { describeError, listFilter } from "../core/contracts.ts";
 import { exportSource, inspectInput } from "../core/query_service.ts";
+import { capabilityTitles } from "../core/usage_service.ts";
 const term = z.looseObject({
   id: z.string(),
   name: z.string(),
@@ -41,28 +43,52 @@ const report = z.looseObject({
   is_official: z.boolean(),
   url: z.url(),
 });
-const manage = z.discriminatedUnion("action", [
-  listFilter
-    .partial()
-    .strict()
-    .extend({ action: z.literal("find") }),
-  reportCreate.extend({ presentation: presentationIntent.optional(), action: z.literal("save") }),
+const save = reportCreate.extend({
+  presentation: presentationIntent.optional(),
+  action: z.literal("save"),
+});
+const reportTarget = { report_id: name, if_revision: revision };
+const manage = z.union([
+  save,
+  save.omit({ query: true }).extend({ from_run_id: name }),
   reportPatch.extend({
     presentation: presentationIntent.optional(),
     action: z.literal("update"),
-    report_id: name,
-    if_revision: revision,
+    from_run_id: name.optional(),
+    ...reportTarget,
   }),
+  z.strictObject({ action: z.enum(["archive", "restore"]), ...reportTarget }),
 ]);
+const reportList = z.object({ reports: z.array(report) });
+const AGGREGATE_MODEL_ROWS = 200;
+
 export function createCapabilities(s: Services, baseUrl: string) {
+  function reportDocuments(rows: ReturnType<typeof s.reports.list>) {
+    return {
+      reports: rows.map((r) => ({
+        ...r,
+        presentation: stripVisualPreferences(r.presentation),
+        url: `${baseUrl}/reports/${r.id}`,
+      })),
+    };
+  }
+  function fromRun(p: Principal, runId: string) {
+    const run = s.query.getQueryRun(p, runId);
+    return { query: run.query, presentation: run.presentation };
+  }
   function define<I extends z.ZodType, O extends z.ZodObject>(
-    key: string,
+    key: keyof typeof capabilityTitles,
     description: string,
     inputSchema: I,
     outputSchema: O,
     execute: (p: Principal, i: z.output<I>) => unknown,
+    telemetry?: (
+      output: z.output<O>,
+      input: z.output<I>,
+    ) => Parameters<Services["usage"]["log"]>[4],
   ) {
     return {
+      title: capabilityTitles[key],
       description,
       inputSchema,
       outputSchema,
@@ -73,11 +99,16 @@ export function createCapabilities(s: Services, baseUrl: string) {
           const parsed = inputSchema.parse(input);
           delegated = key === "run_query";
           const result = outputSchema.parse(await execute(p, parsed));
-          if (!delegated) s.usage.log(p, key, "ok", performance.now() - start);
+          if (!delegated)
+            s.usage.log(p, key, "ok", performance.now() - start, telemetry?.(result, parsed));
           return { ok: true as const, value: result };
         } catch (e) {
-          if (!delegated) s.usage.log(p, key, "error", performance.now() - start);
-          return { ok: false as const, error: describeError(e).error };
+          const { error } = describeError(e);
+          if (!delegated)
+            s.usage.log(p, key, "error", performance.now() - start, {
+              error_code: error.code,
+            });
+          return { ok: false as const, error };
         }
       },
     };
@@ -90,7 +121,7 @@ export function createCapabilities(s: Services, baseUrl: string) {
       z.object({
         domains: z.array(manifestSchema.shape.domains.element.extend({ member_count: z.int() })),
         member_counts: z.object({ metrics: z.int(), dimensions: z.int(), terms: z.int() }),
-        measures: z.array(measure),
+        measures: z.array(z.union([measure, catalogOverviewMeasure])),
         dimensions: z.array(dimension),
         terms: z.array(term),
         matched_terms: names,
@@ -101,6 +132,16 @@ export function createCapabilities(s: Services, baseUrl: string) {
         org_scope: manifestSchema.shape.org_scope,
       }),
       (p, i) => s.catalog.searchCatalog(p, i.terms),
+      (o) => ({
+        unmatched_count: o.unmatched_terms.length,
+        row_count: o.matched_terms.length,
+        subject: o.matched_terms.length
+          ? {
+              domains: o.domains.map((d) => d.id),
+              metrics: o.measures.map((m) => m.id),
+            }
+          : undefined,
+      }),
     ),
     list_dimension_values: define(
       "list_dimension_values",
@@ -111,15 +152,46 @@ export function createCapabilities(s: Services, baseUrl: string) {
         truncated: z.boolean(),
       }),
       (p, i) => s.catalog.listDimensionValues(p, i.dimension, i.contains),
+      (o, i) => ({
+        subject: { dimensions: [i.dimension] },
+        row_count: o.values.length,
+        truncated: o.truncated,
+      }),
     ),
     run_query: define(
       "run_query",
       "执行语义查询并返回数据、各列口径和控制台链接。",
       queryInput.extend({ presentation: presentationIntent.optional() }),
-      queryRunResponseDto.extend({ presentation: presentationIntent }),
+      queryRunResponseDto.extend({
+        presentation: presentationIntent,
+        total_rows: z.int().nonnegative().optional(),
+        truncated_for_model: z.boolean().optional(),
+      }),
       async (p, i) => {
-        const run = await s.query.runQuery(p, i.query, i.presentation, i.org_filter);
-        return { ...run, presentation: stripVisualPreferences(run.presentation) };
+        const run = await s.query.runQuery(p, i.query, i.presentation, {
+          source: "mcp",
+        });
+        const { result } = run;
+        const output = { ...run, presentation: stripVisualPreferences(run.presentation) };
+        if (result.rows.length <= AGGREGATE_MODEL_ROWS) return output;
+        return {
+          ...output,
+          total_rows: result.rows.length,
+          truncated_for_model: true,
+          result: {
+            ...result,
+            rows: result.rows.slice(0, AGGREGATE_MODEL_ROWS),
+            comparison_deltas: result.comparison_deltas?.filter(
+              (delta) => delta.summary || delta.row < AGGREGATE_MODEL_ROWS,
+            ),
+            metadata: {
+              ...result.metadata,
+              suppressed_cells: result.metadata.suppressed_cells?.filter(
+                (cell) => cell.summary || cell.row < AGGREGATE_MODEL_ROWS,
+              ),
+            },
+          },
+        };
       },
     ),
     inspect_records: define(
@@ -133,31 +205,41 @@ export function createCapabilities(s: Services, baseUrl: string) {
       "export_csv",
       "生成查询结果的限时 CSV 下载链接。",
       exportSource,
-      z.object({ download_url: z.url(), expires_at: z.iso.datetime() }),
+      z.object({ download_url: z.url(), resource_uri: z.url(), expires_at: z.iso.datetime() }),
       (p, i) => s.query.createExportTicket(p, i),
+    ),
+    find_reports: define(
+      "find_reports",
+      "查找可见报告，支持按范围和名称筛选。",
+      listFilter.partial().strict(),
+      reportList,
+      (p, i) => reportDocuments(s.reports.list(p, i)),
     ),
     manage_report: define(
       "manage_report",
-      "查找、保存或按版本更新报告。",
+      "保存、更新、归档或恢复报告。保存和更新可引用本人的查询运行。",
       manage,
-      z.object({ reports: z.array(report) }),
+      reportList,
       (p, i) => {
-        let rows: ReturnType<typeof s.reports.list>;
-        if (i.action === "find") rows = s.reports.list(p, i);
-        else if (i.action === "save") {
-          const { action: _, ...data } = i;
-          rows = [s.reports.create(p, data)];
-        } else {
-          const { action: _, report_id, if_revision, ...patch } = i;
-          rows = [s.reports.update(p, report_id, patch, if_revision)];
+        if (i.action === "save") {
+          const { action: _, ...input } = i;
+          if (!("from_run_id" in input)) return reportDocuments([s.reports.create(p, input)]);
+          const { from_run_id, ...data } = input;
+          const run = fromRun(p, from_run_id);
+          return reportDocuments([
+            s.reports.create(p, {
+              ...run,
+              ...data,
+              presentation: data.presentation ?? run.presentation,
+            }),
+          ]);
         }
-        return {
-          reports: rows.map((r) => ({
-            ...r,
-            presentation: stripVisualPreferences(r.presentation),
-            url: `${baseUrl}/reports/${r.id}`,
-          })),
-        };
+        if (i.action === "update") {
+          const { action: _, report_id, if_revision, from_run_id, ...patch } = i;
+          const data = from_run_id ? { ...fromRun(p, from_run_id), ...patch } : patch;
+          return reportDocuments([s.reports.update(p, report_id, data, if_revision)]);
+        }
+        return reportDocuments([s.reports[i.action](p, i.report_id, i.if_revision)]);
       },
     ),
     submit_gap_feedback: define(

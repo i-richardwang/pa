@@ -1,6 +1,6 @@
-export type RequestToken = number;
+type RequestToken = number;
 
-export type RequestHandle = {
+type RequestHandle = {
   token: RequestToken;
   signal: AbortSignal;
 };

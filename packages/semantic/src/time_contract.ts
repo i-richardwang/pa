@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ValueFormat } from "./primitives.ts";
 
 const maxBuckets = 120;
 function checkBucketCount(n: number) {
@@ -6,7 +7,7 @@ function checkBucketCount(n: number) {
 }
 export const yearMonth = z.string().regex(/^[1-9]\d{3}-(0[1-9]|1[0-2])$/);
 const year = z.int().min(1000).max(9999);
-const calendarGrain = z.enum(["month", "quarter", "year", "total"]);
+const calendarGrain = z.enum(["total", "month", "quarter", "year"]);
 export type CalendarGrain = z.infer<typeof calendarGrain>;
 const period = z
   .strictObject({ from: yearMonth, to: yearMonth })
@@ -16,7 +17,9 @@ const custom = z
   .strictObject({ kind: z.literal("custom"), ...period.shape })
   .refine((v) => v.from <= v.to, "对比期起始月不得晚于结束月");
 const compare = z.union([z.enum(["previous_period", "previous_year"]), custom]).optional();
-const partialGrain = z.enum(["month", "quarter", "total"]);
+type CalendarCompare = NonNullable<z.infer<typeof compare>>;
+const quarterGrain = calendarGrain.extract(["total", "month"]);
+const partialGrain = calendarGrain.exclude(["year"]);
 const observationSelection = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("latest") }),
   z.strictObject({ kind: z.literal("last_n"), count: z.int().positive().max(maxBuckets) }),
@@ -43,13 +46,13 @@ const observationSelection = z.discriminatedUnion("kind", [
     .refine((v) => !v.from || !v.to || v.from <= v.to, "观测起始日期不得晚于结束日期"),
 ]);
 export const timeSpec = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("latest_month") }),
+  z.strictObject({ kind: z.literal("latest_month"), compare }),
   z.strictObject({ kind: z.literal("month"), month: yearMonth, compare }),
   z.strictObject({
     kind: z.literal("quarter"),
     year,
     quarter: z.int().min(1).max(4),
-    grain: z.enum(["month", "total"]).optional(),
+    grain: quarterGrain.optional(),
     compare,
   }),
   z.strictObject({ kind: z.literal("year"), year, grain: partialGrain, compare }),
@@ -71,6 +74,192 @@ export const timeSpec = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("observation"), selection: observationSelection }),
 ]);
 export type TimeSpec = z.infer<typeof timeSpec>;
+export function allowedGrainsForTime(spec: TimeSpec | null): CalendarGrain[] {
+  switch (spec?.kind) {
+    case "quarter":
+      return [...quarterGrain.options];
+    case "year":
+    case "ytd":
+      return [...partialGrain.options];
+    case "trailing":
+    case "range":
+      return [...calendarGrain.options];
+    default:
+      return [];
+  }
+}
+
+export function timeGrainOf(spec: TimeSpec | null): CalendarGrain | undefined {
+  if (spec?.kind === "quarter") return spec.grain ?? "total";
+  return spec && "grain" in spec ? spec.grain : undefined;
+}
+
+export function withCalendarGrain(spec: TimeSpec, grain: CalendarGrain): TimeSpec {
+  switch (spec.kind) {
+    case "quarter": {
+      const parsed = quarterGrain.safeParse(grain);
+      return parsed.success ? { ...spec, grain: parsed.data } : spec;
+    }
+    case "year":
+    case "ytd": {
+      const parsed = partialGrain.safeParse(grain);
+      return parsed.success ? { ...spec, grain: parsed.data } : spec;
+    }
+    case "trailing":
+    case "range":
+      return { ...spec, grain };
+    default:
+      return spec;
+  }
+}
+
+export function timeCompareOf(spec: TimeSpec | null): CalendarCompare | undefined {
+  return spec && "compare" in spec ? spec.compare : undefined;
+}
+
+export function withTimeCompare(spec: TimeSpec, value: CalendarCompare | undefined): TimeSpec {
+  if (spec.kind === "observation") return spec;
+  if (!value) {
+    const { compare: _, ...rest } = spec;
+    return rest;
+  }
+  if (spec.kind === "ytd")
+    return { ...spec, compare: value === "previous_period" ? "previous_year" : value };
+  return { ...spec, compare: value };
+}
+
+function serializeCalendarParam(spec: Exclude<TimeSpec, { kind: "observation" }>): string {
+  switch (spec.kind) {
+    case "latest_month":
+      return "latest_month";
+    case "month":
+      return `month:${spec.month}`;
+    case "quarter":
+      return `quarter:${spec.year}:${spec.quarter}${spec.grain ? `:${spec.grain}` : ""}`;
+    case "year":
+      return `year:${spec.year}:${spec.grain}`;
+    case "ytd":
+      return `ytd:${spec.grain}`;
+    case "trailing":
+      return `trailing:${spec.count}:${spec.unit}:${spec.grain}`;
+    case "range":
+      return `range:${spec.from}..${spec.to}:${spec.grain}`;
+  }
+}
+
+function encodeOccurrence(id: string) {
+  return encodeURIComponent(id).replaceAll("~", "%7E");
+}
+
+export function serializeTimeParam(spec: TimeSpec): string {
+  if (spec.kind !== "observation") {
+    const main = serializeCalendarParam(spec);
+    const compare = spec.compare;
+    if (!compare) return main;
+    return `${main}|cmp:${typeof compare === "string" ? compare : `custom:${compare.from}..${compare.to}`}`;
+  }
+  const selection = spec.selection;
+  switch (selection.kind) {
+    case "latest":
+      return "obs:latest";
+    case "last_n":
+      return `obs:last_n:${selection.count}`;
+    case "occurrence":
+      return `obs:occurrence:${encodeOccurrence(selection.id)}${selection.compare_id === undefined ? "" : `~${encodeOccurrence(selection.compare_id)}`}`;
+    case "occurrences":
+      return `obs:occurrences:${selection.ids.map(encodeOccurrence).join(",")}`;
+    case "as_of":
+      return `obs:as_of:${selection.date}`;
+    case "trend":
+      return `obs:trend:${selection.from ?? ""}..${selection.to ?? ""}`;
+  }
+}
+
+function parseObservationParam(kind: string, value: string | undefined) {
+  switch (kind) {
+    case "latest":
+      return value === undefined ? { kind } : undefined;
+    case "last_n":
+      return { kind, count: Number(value) };
+    case "occurrence": {
+      const parts = value?.split("~").map(decodeURIComponent);
+      return parts && parts.length <= 2
+        ? { kind, id: parts[0], ...(parts[1] !== undefined && { compare_id: parts[1] }) }
+        : undefined;
+    }
+    case "occurrences":
+      return { kind, ids: value?.split(",").map(decodeURIComponent) };
+    case "as_of":
+      return { kind, date: value };
+    case "trend": {
+      const parts = value?.split("..");
+      if (parts?.length !== 2) return undefined;
+      const [from, to] = parts;
+      return { kind, ...(from && { from }), ...(to && { to }) };
+    }
+  }
+}
+
+function parseCalendarParam(tokens: string[]) {
+  const [kind, a, b, c] = tokens;
+  switch (kind) {
+    case "latest_month":
+      return tokens.length === 1 ? { kind } : undefined;
+    case "month":
+      return tokens.length === 2 ? { kind, month: a } : undefined;
+    case "quarter":
+      return tokens.length === 3 || tokens.length === 4
+        ? { kind, year: Number(a), quarter: Number(b), ...(c !== undefined && { grain: c }) }
+        : undefined;
+    case "year":
+      return tokens.length === 3 ? { kind, year: Number(a), grain: b } : undefined;
+    case "ytd":
+      return tokens.length === 2 ? { kind, grain: a } : undefined;
+    case "trailing":
+      return tokens.length === 4 ? { kind, count: Number(a), unit: b, grain: c } : undefined;
+    case "range": {
+      const parts = a?.split("..");
+      return tokens.length === 3 && parts?.length === 2
+        ? { kind, from: parts[0], to: parts[1], grain: b }
+        : undefined;
+    }
+  }
+}
+
+export function parseTimeParam(raw: string | undefined): TimeSpec | null | undefined {
+  const value = raw?.trim();
+  if (!value) return undefined;
+  if (value === "none") return null;
+  const [main, comparison, ...extras] = value.split("|");
+  if (extras.length || (comparison !== undefined && !comparison.startsWith("cmp:")))
+    return undefined;
+  const tokens = main.split(":");
+  let candidate: unknown;
+  if (tokens[0] === "obs") {
+    if (comparison !== undefined || tokens.length < 2 || tokens.length > 3) return undefined;
+    try {
+      candidate = { kind: "observation", selection: parseObservationParam(tokens[1], tokens[2]) };
+    } catch {
+      return undefined;
+    }
+  } else {
+    const calendar = parseCalendarParam(tokens);
+    if (!calendar) return undefined;
+    const choice = comparison?.slice(4);
+    const custom = choice?.startsWith("custom:") ? choice.slice(7).split("..") : undefined;
+    if (custom && custom.length !== 2) return undefined;
+    candidate =
+      choice === undefined
+        ? calendar
+        : {
+            ...calendar,
+            compare: custom ? { kind: "custom", from: custom[0], to: custom[1] } : choice,
+          };
+  }
+  const parsed = timeSpec.safeParse(candidate);
+  return parsed.success ? parsed.data : undefined;
+}
+
 export const valueBasis = z.enum(["bucket_end", "whole_bucket", "ytd", "rolling"]);
 export type ValueBasis = z.infer<typeof valueBasis>;
 export const timeConstraints = z.strictObject({
@@ -193,8 +382,8 @@ export function resolveTimeSpec<T extends Occurrence>(
     };
   }
   const range = calendarRange(spec, yearMonth.parse(context.as_of_month));
-  const grain = "grain" in spec ? (spec.grain ?? "total") : "total";
-  const comparison = "compare" in spec ? spec.compare : undefined;
+  const grain = timeGrainOf(spec) ?? "total";
+  const comparison = spec.compare;
   const offset = comparison === "previous_year" ? 12 : ordinal(range.to) - ordinal(range.from) + 1;
   const comparisonRange = !comparison
     ? undefined
@@ -205,4 +394,22 @@ export function resolveTimeSpec<T extends Occurrence>(
   const baseline = comparisonRange ? expandTimeBuckets(comparisonRange, grain) : undefined;
   checkBucketCount(buckets.length + (baseline?.length ?? 0));
   return { kind: "calendar" as const, range, buckets, comparison: baseline };
+}
+
+export function computeComparisonDelta(
+  primary: number | null,
+  comparison: number | null,
+  format: ValueFormat,
+): { value: number | null; format: ValueFormat } {
+  const isRate = format === "percent" || format === "percentage_point";
+  const deltaFormat = isRate ? "percentage_point" : "percent";
+  if (
+    primary === null ||
+    comparison === null ||
+    !Number.isFinite(primary) ||
+    !Number.isFinite(comparison)
+  )
+    return { value: null, format: deltaFormat };
+  const value = isRate ? primary - comparison : (primary - comparison) / Math.abs(comparison);
+  return { value: Number.isFinite(value) ? value : null, format: deltaFormat };
 }

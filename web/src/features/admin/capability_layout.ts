@@ -6,7 +6,7 @@ export const COLUMN_GAP = 176;
 export const NODE_GAP = 32;
 export const LANE_LABEL_OFFSET = 48;
 
-export type LaneKey = "dimensions" | "metric_domains" | "facts";
+type LaneKey = "dimensions" | "metric_domains" | "facts";
 
 const LANE_TITLES: Record<LaneKey, string> = {
   dimensions: "维度组",
@@ -14,14 +14,14 @@ const LANE_TITLES: Record<LaneKey, string> = {
   facts: "数据来源",
 };
 
-export type PublicDimensionGroupNode = {
+type PublicDimensionGroupNode = {
   id: string;
   title: string;
   description: string;
   members: string[];
 };
 
-export type PublicDomainNode = {
+type PublicDomainNode = {
   id: string;
   title: string;
   description: string;
@@ -29,7 +29,7 @@ export type PublicDomainNode = {
   compatibleDimensions: string[];
 };
 
-export type PublicDatasetNode = {
+type PublicDatasetNode = {
   id: string;
   title: string;
   time_source: string;
@@ -48,7 +48,7 @@ export function capabilityNodeId(ref: CapabilityNodeRef): string {
   return `dataset:${ref.dataset.id}`;
 }
 
-export type CapabilityEdgeRef = {
+type CapabilityEdgeRef = {
   id: string;
   source: string;
   target: string;
@@ -58,9 +58,9 @@ export type CapabilityEdgeRef = {
   kind: "binding" | "attribute";
 };
 
-export type NodePosition = { x: number; y: number };
+type NodePosition = { x: number; y: number };
 
-export type CapabilityLaneLabel = {
+type CapabilityLaneLabel = {
   key: LaneKey;
   title: string;
   hub: boolean;
@@ -77,7 +77,7 @@ export type CapabilityGraph = {
   laneLabels: CapabilityLaneLabel[];
 };
 
-export type CapabilityHighlight = {
+type CapabilityHighlight = {
   nodes: ReadonlySet<string>;
   edges: ReadonlySet<string>;
 };

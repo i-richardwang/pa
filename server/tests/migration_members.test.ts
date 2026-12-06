@@ -5,9 +5,10 @@ import { parse, stringify } from "yaml";
 import { migratePackage } from "../src/cli/package_migration.ts";
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
+import { loadSemanticPackage } from "../src/engine/package_loader.ts";
 import { cube } from "../src/cli/v1_contract.ts";
 import { convertMeasure } from "../src/cli/v1_members.ts";
-import { metricSchema } from "@pa/semantic";
+import { metricSchema, validateQueryFeasibility } from "@pa/semantic";
 
 test("v1 migration preserves distinct counts, numeric predicates, rolling windows and privacy metadata", () => {
   const sample = cube.parse({
@@ -350,6 +351,38 @@ test("v1 migration requires cutoff storage declarations and validates every snap
     assert.deepEqual(rolling.metrics.get("hire_count")?.time_contract.window, {
       rolling_months: 12,
     });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("v1 migration preserves overlapping dimensions and their share-of-total restriction", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pa-dimension-kind-"));
+  try {
+    const source = join(dir, "source");
+    const destination = join(dir, "v2");
+    await cp("server/test_fixtures/v1_demo_package", source, { recursive: true });
+    const path = join(source, "model/cubes/employee_fact_base.yml");
+    const doc = parse(await readFile(path, "utf8"));
+    const gender = doc.cubes[0].dimensions.find((d: { name: string }) => d.name === "gender");
+    gender.meta = { ...gender.meta, dimension_kind: "overlapping" };
+    await writeFile(path, stringify(doc));
+    await migratePackage(source, destination);
+    const catalog = await loadSemanticPackage(destination);
+    assert.equal(catalog.dimensions.get("gender")?.dimension_kind, "overlapping");
+    const query = {
+      time: { kind: "latest_month" },
+      dimensions: ["gender"],
+      columns: [{ kind: "metric", key: "n", metric: "active_headcount" }],
+    };
+    assert.deepEqual(validateQueryFeasibility(catalog, query), []);
+    assert.deepEqual(
+      validateQueryFeasibility(catalog, {
+        ...query,
+        columns: [{ ...query.columns[0], kind: "percent_of_total", over_dimension: "gender" }],
+      }).map((d) => d.code),
+      ["query_calculation_overlapping_dimension"],
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

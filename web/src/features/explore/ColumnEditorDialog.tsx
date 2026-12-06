@@ -1,3 +1,4 @@
+import { metricDisplayTitle } from "#/lib/query_history";
 import type { CatalogDto } from "@pa/semantic";
 import { PlusIcon } from "lucide-react";
 import type * as React from "react";
@@ -23,7 +24,6 @@ import {
   addPercentOfTotalColumn,
   defaultCalcTitle,
   type MetricColumn,
-  metricDisplayTitle,
   type QueryFilter,
   updateColumn,
   wavesForMetrics,

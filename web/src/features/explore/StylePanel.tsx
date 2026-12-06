@@ -1,10 +1,15 @@
-import { channelPool, chartTitles } from "@pa/result-view";
+import { dimensionDisplayTitle } from "#/lib/query_history";
+import { chartTitles } from "@pa/result-view";
 import {
-  availableChartTypes,
+  getPresentationCapabilities,
+  resolvePresentationPlan,
+  type Bucket,
   type CatalogDto,
+  isMonthlyYearPivotEligible,
   type Presentation,
   type PresentationType,
   type QueryResult,
+  resolveTimeSpec,
   type VisualPreferences,
 } from "@pa/semantic";
 import { ChartColumnIcon, ChartLineIcon, ChartPieIcon, HashIcon, TableIcon } from "lucide-react";
@@ -23,11 +28,10 @@ import {
 import {
   columnKeyTitle,
   deriveChannelPoolFromDraft,
-  dimensionDisplayTitle,
   setDraftPresentation,
   setIncludeTotals,
   switchPresentationType,
-  unavailableChartTypeReason,
+  chartFormOption,
   type WorkbenchDraft,
 } from "./draft";
 import { StyleChartSection } from "./StyleChartSection";
@@ -58,12 +62,18 @@ export function StylePanel({
   const prefs: VisualPreferences = presentation.preferences ?? {};
   const includeTotals = draft.query.summary === "grand_total";
 
-  const pool = useMemo(
-    () => (result ? channelPool(result) : deriveChannelPoolFromDraft(draft.query, catalog)),
-    [result, draft.query, catalog],
+  const capabilities = useMemo(
+    () => (result ? getPresentationCapabilities(result, presentation) : null),
+    [result, presentation],
   );
-
-  const availableTypes = useMemo(() => new Set(availableChartTypes(pool)), [pool]);
+  const pool = capabilities?.candidates ?? deriveChannelPoolFromDraft(draft.query, catalog);
+  const tablePlan = useMemo(
+    () =>
+      result && presentation.type === "table"
+        ? resolvePresentationPlan(result, presentation, includeTotals).table
+        : null,
+    [result, presentation, includeTotals],
+  );
 
   const titleOf = (key: string): string => {
     const fromResult = result?.columns.find((col) => col.key === key)?.title;
@@ -96,6 +106,28 @@ export function StylePanel({
         .map((col) => col.key)
     : (draft.query.dimensions ?? []);
 
+  const calendarMonths = useMemo<readonly Bucket[]>(() => {
+    if (result) return result.metadata.buckets;
+    try {
+      const resolved = resolveTimeSpec(draft.query.time, { as_of_month: catalog.as_of_month });
+      if (resolved.kind !== "calendar") return [];
+      return [
+        ...resolved.buckets.map((bucket) => ({ ...bucket, kind: "primary" as const })),
+        ...(resolved.comparison ?? []).map((bucket) => ({
+          ...bucket,
+          kind: "comparison" as const,
+        })),
+      ];
+    } catch {
+      return [];
+    }
+  }, [result, draft.query.time, catalog.as_of_month]);
+
+  const multiYearMonthly =
+    tableDimensions.length === 0 &&
+    pool.measures.length > 0 &&
+    isMonthlyYearPivotEligible(calendarMonths);
+
   const summarySwitch =
     pool.measures.length > 0 && tableDimensions.length > 0 ? (
       <SwitchField
@@ -112,28 +144,27 @@ export function StylePanel({
       <section className={INSPECTOR_SECTION_CLASS}>
         <ChartTypePicker>
           {FORM_ORDER.map((form) => {
-            const allowed = form === "table" || availableTypes.has(form);
-            const reason = allowed ? undefined : unavailableChartTypeReason(form, pool);
+            const option = chartFormOption(form, pool, result);
             const label = chartTitles[form];
             return (
               <Tooltip disableHoverablePopup key={form}>
                 <TooltipTrigger render={<span className="inline-flex flex-1" />}>
                   <ChartTypeOption
                     className="w-full"
-                    disabled={!allowed}
+                    disabled={!option.enabled}
                     icon={FORM_ICONS[form]}
                     label={label}
-                    onClick={() =>
-                      updatePresentation(
-                        switchPresentationType(presentation, form, pool, includeTotals),
-                      )
-                    }
+                    onClick={() => {
+                      if (option.enabled && presentation.type !== form) {
+                        updatePresentation(
+                          switchPresentationType(presentation, form, option.channels),
+                        );
+                      }
+                    }}
                     selected={presentation.type === form}
                   />
                 </TooltipTrigger>
-                <TooltipPopup>
-                  {allowed ? label : (reason ?? `当前结果无法使用${label}`)}
-                </TooltipPopup>
+                <TooltipPopup>{option.enabled ? label : option.reason}</TooltipPopup>
               </Tooltip>
             );
           })}
@@ -143,6 +174,7 @@ export function StylePanel({
       {presentation.type === "table" ? (
         <StyleTableSection
           includeTotals={includeTotals}
+          multiYearMonthly={multiYearMonthly}
           onUpdatePrefs={updatePrefs}
           onUpdatePresentation={updatePresentation}
           pool={pool}
@@ -151,10 +183,12 @@ export function StylePanel({
           result={result}
           summarySwitch={summarySwitch}
           tableDimensions={tableDimensions}
+          tablePlan={tablePlan}
           titleOf={titleOf}
         />
       ) : (
         <StyleChartSection
+          capabilities={capabilities}
           onUpdatePrefs={updatePrefs}
           onUpdatePresentation={updatePresentation}
           pool={pool}

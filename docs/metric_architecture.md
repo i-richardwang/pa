@@ -19,12 +19,14 @@
 - 每张数据集独立绑定一份 Parquet 文件、`time_source`、`period_mode`、`observation_scope`、`time_columns` 与可选 `record_set`。禁止跨事实原始行 join，也不通过复制宽表绕过正式指标依赖图。
 - 叶子指标绑定唯一数据集与声明式聚合（`count`、`count_distinct`、`sum`、`avg`、`min`、`max`、`period_average` 及 `where` 条件）；复合指标在依赖图中声明递归公式（`ratio`、`add`、`sub`、`mul`、`availability_guard` 与显式缺失策略 `missing: "null" | "zero"`）、时间合同、最小样本守卫（`guards: [{ kind: "minimum_support", support_metric, threshold }]`）、不兼容维度及下钻来源（`drilldown.from`）。
 - 业务域仅用于目录导航与时钟归属，维度分组仅用于目录归类，两者不参与物理选路。
-- 跨数据集的同名公开维度必须在 `type`、`title`、`dimension_group`、`entity_label`、`value_order` 与 `numeric_filterable` 上完全一致；编译器只按校验通过的标准维度键对齐各数据集子查询。
+- 跨数据集的同名公开维度必须具有一致的语义。维度默认互斥，`dimension_kind: overlapping` 表示分类可重叠，可用于分组，不能用作 `percent_of_total.over_dimension`。
+- 维度的 `user_note` 以字符串公开。包内声明 `true` 时使用维度说明，`false` 或省略时不输出附注。
 
 ## 2. 装配校验与权限裁剪
 
 - 启动与快照刷新时，`assembleSemanticPackage` 结合 `publication.ts` 将语义包与不可变发布快照联合校验：来源重复、未知引用、模板/时钟/指标循环依赖、锚点数据集不匹配、缺少必需列或物理类型不符、内部明细列泄漏到公开维度或组织范围映射，均直接拒绝加载。
-- 每次请求按当前 `Principal`（`role`、`orgScope`、`sensitiveScopes`、可选 `orgFilter`）执行 `authorizeCatalog`：裁剪可见指标、数据集、公开维度、时间源及逐指标 `canDrilldown`。受限指标（`sensitivity: "restricted"`）与敏感域策略按依赖图向上传递，任一组成指标不可见则复合指标不可见。
+- 查询与目录按当前查看者裁剪指标、数据集、公开维度、时间源与下钻能力。敏感性按指标依赖图向上传递，任一组成指标不可见则复合指标不可见。
+- `query.org_filter` 是查询定义中的组织范围。服务端将其与查看者的 `orgScope` 取交集，再按各数据集的组织映射裁剪。运行与报告保存该条件，重放时使用当前查看者权限。
 - `policies.yml` 的行级安全（`row_level`）同时支持主组织范围（`org_scope`）与部门树路径（`department_tree`），并允许按数据集覆盖映射。缺乏部门路径的事实表可显式声明 `department_path_column: null`，该事实无法服务仅按部门树授权的请求。
 - 控制台目录与 MCP `search_catalog` 只投影授权后的公开成员；对外错误使用统一结构化错误（MCP 返回 `isError: true`），未预期异常详情只记服务端日志。
 
@@ -33,7 +35,8 @@
 - `validateQueryFeasibility` 位于浏览器安全的 `@pa/semantic` 包，在工作台编辑期与服务端编译前执行完全一致的校验（含 `completeGroupingDimensions` 自动层级补全、不兼容维度、占比层级冲突、时间粒度与跨年约束、计算列循环引用、`having`/`sort` 合法性）。
 - 依赖实际结果行数的上限在执行期校验（交互查询上限 `2_000` 行，CSV 导出上限 `50_000` 行），超限抛出 `LimitExceededError`。
 - 每个物理子查询（leg）只扫描单份 Parquet，独立应用数据集行级权限、叶子指标条件、全局与列级筛选及解析后的时间扫描区间；跨事实公式按 `(bucket_idx, 分组键, _gid)` 对齐各 leg 聚合结果并逐层求值。
-- `percent_of_total` 在同一查询计划内将细粒度分子与移除 `over_dimension` 后的粗粒度分母按校验通过的层级关系对齐重算（避免下级分组破坏键对应关系）；`calc` 列仅在结果行内对已声明列执行逐行算术（`+`、`-`、`*`、`/`、`pct_diff`），不做跨粒度回填。
+- `percent_of_total` 在同一查询计划内对齐细粒度分子与移除 `over_dimension` 后重算的粗粒度分母。`calc` 在结果行内计算，操作数接受结果列键或有限数值 `{"literal":100}`，至少引用一列。
+- `having` 仅筛选明细行，判空与数值比较均排除受保护单元格。多维指标 Top-N 按目标维度与已分组的祖先层级重算指标，并保留入选分组的细分。
 - 总计行（`GROUPING SETS`）、比率、Top-N 与最小样本保护均由 DuckDB 按正式指标节点重算，不对可见行求和或对已算比率求平均；聚合缓存键包含快照指纹、角色、组织范围、组织筛选、敏感域与规范化查询，确保不同快照与查看者之间完全隔离。
 
 ## 4. 受控构成记录与跨期组合列

@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { name, revision, overrides, reportCreate, reportPatchInputDto } from "@pa/semantic";
+import { name, revision, queryOverrides, reportCreate, reportPatchInputDto } from "@pa/semantic";
 import { access } from "./access";
 import { byId, byRevision, listAssets, validate } from "./inputs";
 
@@ -60,7 +60,7 @@ export const restoreReportVersionFn = createServerFn({ method: "POST" })
   });
 
 export const runReportFn = createServerFn({ method: "POST" })
-  .validator(validate(overrides.extend({ id: name })))
+  .validator(validate(queryOverrides.extend({ id: name })))
   .handler(async ({ data: { id, ...filters } }) => {
     const { services, principal } = await access();
     return services.reports.run(principal, id, filters);

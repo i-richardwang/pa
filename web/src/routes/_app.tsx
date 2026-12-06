@@ -8,12 +8,15 @@ import {
 } from "@tanstack/react-router";
 import { type ReactElement, useCallback, useMemo, useState } from "react";
 import { AccountDialog, ApiKeysDialog } from "#/features/auth";
+import { buildPaletteSources } from "#/ui/shell/palette_sources";
 import {
   boardsQueryOptions,
   catalogQueryOptions,
+  queryRunsQueryOptions,
   reportsQueryOptions,
   sessionQueryOptions,
 } from "#/queries";
+import { PublicationConsentProvider } from "#/ui/kit/publication_consent";
 import {
   AppShell,
   type PaletteItem,
@@ -41,6 +44,9 @@ function AppLayout(): ReactElement | null {
   const routeContext = Route.useRouteContext();
   const router = useRouter();
   const queryClient = useQueryClient();
+  const canvas = useRouterState({
+    select: (state) => state.matches.some((match) => match.staticData.mainSurface === "canvas"),
+  });
   const pathname = useRouterState({ select: (state) => state.location.pathname });
 
   const sessionQuery = useQuery(sessionQueryOptions);
@@ -61,6 +67,11 @@ function AppLayout(): ReactElement | null {
   });
   const reportsQuery = useQuery({
     ...reportsQueryOptions(),
+    enabled: paletteOpen,
+  });
+
+  const analysesQuery = useQuery({
+    ...queryRunsQueryOptions({ days: 90, limit: 30 }),
     enabled: paletteOpen,
   });
 
@@ -125,41 +136,32 @@ function AppLayout(): ReactElement | null {
 
   const paletteSources = useMemo<PaletteSources>(() => {
     if (!paletteOpen) return {};
-    const catalog = catalogQuery.data;
-    return {
-      boards: boardsQuery.data
-        ? boardsQuery.data.map((board) => ({ id: board.id, name: board.name }))
-        : null,
-      reports: reportsQuery.data
-        ? reportsQuery.data.map((report) => ({ id: report.id, name: report.name }))
-        : null,
-      measures: catalog
-        ? catalog.measures.map((measure) => ({ id: measure.id, title: measure.title }))
-        : null,
-      dimensions: catalog
-        ? catalog.dimensions.map((dimension) => ({ id: dimension.id, title: dimension.title }))
-        : null,
-      metricDomains: catalog
-        ? catalog.domains.map((domain) => ({ id: domain.id, title: domain.title, synonyms: [] }))
-        : null,
-      businessTerms: catalog
-        ? catalog.business_terms.map((term) => ({
-            id: term.id,
-            canonicalTerm: term.name,
-            aliases: term.aliases,
-            definition: term.definition,
-          }))
-        : null,
-      isLoading: catalogQuery.isPending || boardsQuery.isPending || reportsQuery.isPending,
-    };
+    return buildPaletteSources({
+      catalog: catalogQuery.data,
+      boards: boardsQuery.data ?? (boardsQuery.isError ? [] : undefined),
+      reports: reportsQuery.data ?? (reportsQuery.isError ? [] : undefined),
+      analyses: analysesQuery.data?.runs ?? (analysesQuery.isError ? [] : undefined),
+      catalogFailed: catalogQuery.isError,
+      isLoading:
+        catalogQuery.isPending ||
+        boardsQuery.isPending ||
+        reportsQuery.isPending ||
+        analysesQuery.isPending,
+    });
   }, [
     paletteOpen,
     boardsQuery.data,
     boardsQuery.isPending,
+    boardsQuery.isError,
     reportsQuery.data,
     reportsQuery.isPending,
+    reportsQuery.isError,
     catalogQuery.data,
     catalogQuery.isPending,
+    catalogQuery.isError,
+    analysesQuery.data,
+    analysesQuery.isPending,
+    analysesQuery.isError,
   ]);
 
   if (!principal) return null;
@@ -178,9 +180,10 @@ function AppLayout(): ReactElement | null {
     pathname === SHELL_PATHS.admin;
 
   return (
-    <>
+    <PublicationConsentProvider>
       <AppShell
         listChrome={listChrome}
+        mainSurface={canvas ? "canvas" : "card"}
         onNavigate={navigate}
         onOpenAccount={() => setAccountOpen(true)}
         onOpenKeys={() => setKeysOpen(true)}
@@ -202,6 +205,6 @@ function AppLayout(): ReactElement | null {
         principal={principal}
       />
       <ApiKeysDialog onOpenChange={setKeysOpen} open={keysOpen} />
-    </>
+    </PublicationConsentProvider>
   );
 }

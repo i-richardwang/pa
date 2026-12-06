@@ -516,9 +516,14 @@ function DimensionProfileBody({
         ) : null}
       </InspectorProfileCard>
 
-      {dimension.user_note || dimension.ai_context ? (
+      {dimension.user_note || dimension.ai_context || dimension.dimension_kind === "overlapping" ? (
         <InspectorSection title="使用说明">
           <div className="flex flex-col gap-2 px-2 text-pa-muted text-sm leading-6">
+            {dimension.dimension_kind === "overlapping" ? (
+              <p>
+                <Badge>多值重叠维度，不可直接求和占比</Badge>
+              </p>
+            ) : null}
             {dimension.user_note ? <p>{dimension.user_note}</p> : null}
             {dimension.ai_context && dimension.ai_context !== dimension.user_note ? (
               <p>{dimension.ai_context}</p>

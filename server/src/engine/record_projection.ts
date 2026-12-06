@@ -5,6 +5,7 @@ import {
   buildDatasetRlsSql,
   canInspect,
   drillLeaf,
+  withQueryOrgFilter,
   type Principal,
 } from "./access_control.ts";
 import { ForbiddenError, NotFoundError, ValidationError } from "./errors.ts";
@@ -35,15 +36,16 @@ export const projectionSchema = z.strictObject({
 });
 export async function projectRecords(
   engine: DuckDbEngine,
-  principal: Principal,
+  viewer: Principal,
   input: z.input<typeof projectionSchema>,
   expectedSnapshotFingerprint?: string,
 ) {
-  if (!canInspect(engine.catalog, principal)) throw new ForbiddenError();
+  const snapshot = boundSnapshot(engine, expectedSnapshotFingerprint);
+  if (!canInspect(engine.catalog, viewer)) throw new ForbiddenError();
   const parsed = projectionSchema.safeParse(input);
   if (!parsed.success) throw new ValidationError(parsed.error.message);
   const opts = parsed.data,
-    snapshot = boundSnapshot(engine, expectedSnapshotFingerprint),
+    principal = withQueryOrgFilter(viewer, opts.query.org_filter),
     c = authorizeCatalog(engine.catalog, principal);
   const plan = compileQuery(c, snapshot, principal, opts.query);
   const matches = plan.q.columns.filter(

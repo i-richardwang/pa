@@ -62,10 +62,11 @@ function authOptions(config: Config, db: SqliteDatabase): Options {
   };
 }
 export type Auth = ReturnType<typeof betterAuth<ReturnType<typeof authOptions>>>;
+export type Accounts = { auth: Auth; db: SqliteDatabase };
 export async function openAuth(
   config: Config,
   logger?: BetterAuthOptions["logger"],
-): Promise<{ auth: Auth; db: SqliteDatabase }> {
+): Promise<Accounts> {
   if (!config.authSecret) throw new Error("PA_AUTH_SECRET required for accounts");
   const db = await openSqlite(join(config.serverDataDir, "auth.db"));
   try {
@@ -189,4 +190,19 @@ export function createAuthentication(
       })(request);
     },
   };
+}
+
+export function getUserProfiles(db: SqliteDatabase | undefined, ids: readonly string[]) {
+  type Profile = { user_id: string; name: string; email: string };
+  if (!ids.length) return new Map<string, Profile>();
+  const users = db
+    ? (db
+        .prepare(
+          `SELECT id AS user_id,name,email FROM "user" WHERE id IN (SELECT value FROM json_each(?))`,
+        )
+        .all(JSON.stringify([...new Set(ids)])) as Profile[])
+    : ids.includes(localAdmin.userId)
+      ? [{ user_id: localAdmin.userId, name: localAdmin.name, email: localAdmin.email }]
+      : [];
+  return new Map(users.map((user) => [user.user_id, user]));
 }

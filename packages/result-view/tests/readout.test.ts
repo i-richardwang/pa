@@ -50,9 +50,11 @@ test("空值显示破折号，不显示 0，也不省略该行", () => {
 });
 
 test("有构成占比时在卡片末尾加一行占比", () => {
-  const chart = cartesian([count("在职人数", [1200, 45])], {
-    share: { title: "占比", values: [0.62, null] },
-  });
+  const chart = cartesian([
+    count("在职人数", [1200, 45], {
+      share: { title: "占比", values: [0.62, null] },
+    }),
+  ]);
   assert.deepEqual(readoutModel(chart, 0).rows.at(-1), { name: "占比", value: "62.0%" });
   assert.equal(readoutModel(chart, 1).rows.length, 1);
 });
@@ -134,8 +136,8 @@ test("饼图读数卡列出全部扇区及其占比，标题为指标名，与�
     model: {
       categories: ["在职人数"],
       legend: [
-        count("研发", [60], { share: 0.6 }),
-        count("市场", [40], { color: "#e0857a", share: 0.4 }),
+        count("研发", [60], { share: { values: [0.6] } }),
+        count("市场", [40], { color: "#e0857a", share: { values: [0.4] } }),
       ],
       axes: {},
       total: { value: 100, format: "number" },

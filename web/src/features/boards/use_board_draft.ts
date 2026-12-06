@@ -1,29 +1,24 @@
+import { useBoardArchive } from "./use_board_archive";
+import { beginBoardDraft, isBoardDraftDirty, type BoardDraftState } from "./board_draft";
 import type { BoardDto, ReportDto } from "@pa/semantic";
 import { useQueryClient } from "@tanstack/react-query";
-import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { Layout } from "react-grid-layout";
 import { errorText, isConflictError } from "#/lib/errors";
-import {
-  queryKeys,
-  useArchiveBoardMutation,
-  useRestoreBoardMutation,
-  useUpdateBoardMutation,
-} from "#/queries";
+import { queryKeys, useUpdateBoardMutation } from "#/queries";
 import { toastManager, toastMutationFailure, toastWithUndo } from "#/ui/index";
-import type { BoardFilterState } from "./board_filters";
+import { usePublicationConsent } from "#/ui/kit/publication_consent";
+import { type BoardFilterState, normalizeBoardDefaults } from "./board_filters";
 import {
   applyGridLayout,
-  type BoardDraftState,
-  beginBoardDraft,
   createReportTile,
   createTextTile,
   hasDuplicateReport,
-  isBoardDraftDirty,
   moveTile,
   toMutationTiles,
 } from "./tile_sizing";
 
-export type UseBoardDraftParams = {
+type UseBoardDraftParams = {
   boardId: string;
   board: BoardDto | null;
   isAdmin: boolean;
@@ -32,39 +27,7 @@ export type UseBoardDraftParams = {
   onExitEdit?: () => void;
 };
 
-export type UseBoardDraftResult = {
-  draft: BoardDraftState | null;
-  editing: boolean;
-  dirty: boolean;
-  dirtyRef: RefObject<boolean>;
-  conflictDetected: boolean;
-  saveError: string | null;
-  saving: boolean;
-  archiving: boolean;
-  restoring: boolean;
-  enterEdit: () => void;
-  exitEditImmediately: () => void;
-  handleSaveBoard: () => Promise<void>;
-  handleArchiveBoard: () => Promise<void>;
-  handleRestoreBoard: () => Promise<void>;
-  handleReloadLatest: () => Promise<void>;
-  handleSaveCurrentFiltersAsDefault: (
-    viewFilters: BoardFilterState,
-    onSaved: () => void,
-  ) => Promise<void>;
-  handleLayoutChange: (lgLayout: Layout) => void;
-  handleAddReport: (report: Pick<ReportDto, "id" | "name" | "presentation">) => void;
-  handleAddText: (text: string) => void;
-  handleMoveTile: (tileId: string, direction: "up" | "down") => void;
-  handleChangeText: (tileId: string, nextText: string) => void;
-  handleRemoveTile: (tileId: string) => void;
-  updateDraftName: (name: string) => void;
-  updateDraftVisibility: (visibility: BoardDto["visibility"]) => void;
-  updateDraftOfficial: (isOfficial: boolean) => void;
-  updateDraftOrgFilterEnabled: (enabled: boolean) => void;
-  updateDraftFilters: (nextFilters: BoardFilterState) => void;
-};
-
+type UpdateBoardInput = Parameters<ReturnType<typeof useUpdateBoardMutation>["mutateAsync"]>[0];
 export function useBoardDraft({
   boardId,
   board,
@@ -72,36 +35,27 @@ export function useBoardDraft({
   editable,
   onEnterEdit,
   onExitEdit,
-}: UseBoardDraftParams): UseBoardDraftResult {
+}: UseBoardDraftParams) {
+  const withConsent = usePublicationConsent();
   const queryClient = useQueryClient();
-  const updateBoard = useUpdateBoardMutation();
-  const archiveBoard = useArchiveBoardMutation();
-  const restoreBoard = useRestoreBoardMutation();
+  const { mutateAsync: updateBoard, isPending: saving } = useUpdateBoardMutation();
+  const { archive, restore, archiving, restoring } = useBoardArchive();
 
   const [draft, setDraft] = useState<BoardDraftState | null>(null);
   const [baseline, setBaseline] = useState<BoardDraftState | null>(null);
   const [conflictDetected, setConflictDetected] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  const prevBoardIdRef = useRef(boardId);
+  const draftRevision = useRef<number | null>(null);
   const editing = draft !== null && baseline !== null;
   const dirty = editing && isBoardDraftDirty(draft, baseline);
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
 
-  useEffect(() => {
-    if (prevBoardIdRef.current === boardId) return;
-    prevBoardIdRef.current = boardId;
-    dirtyRef.current = false;
-    setDraft(null);
-    setBaseline(null);
-    setConflictDetected(false);
-    setSaveError(null);
-  }, [boardId]);
-
   const enterEdit = useCallback(() => {
     if (!board || board.archived_at) return;
     const initial = beginBoardDraft(board);
+    draftRevision.current = board.revision;
     onEnterEdit?.();
     setConflictDetected(false);
     setSaveError(null);
@@ -111,6 +65,7 @@ export function useBoardDraft({
 
   const exitEditImmediately = useCallback(() => {
     dirtyRef.current = false;
+    draftRevision.current = null;
     setDraft(null);
     setBaseline(null);
     setConflictDetected(false);
@@ -118,81 +73,59 @@ export function useBoardDraft({
     onExitEdit?.();
   }, [onExitEdit]);
 
+  const saveBoard = useCallback(
+    (input: UpdateBoardInput, onSaved: () => void, failureTitle: string) => {
+      setSaveError(null);
+      setConflictDetected(false);
+      return withConsent(
+        "save",
+        async (consent) => {
+          await updateBoard({ ...input, publish_private_reports: consent });
+          onSaved();
+        },
+        (reason) => {
+          setConflictDetected(isConflictError(reason));
+          setSaveError(errorText(reason));
+          toastMutationFailure(failureTitle, reason);
+        },
+      );
+    },
+    [updateBoard, withConsent],
+  );
+
   const handleSaveBoard = useCallback(async () => {
-    if (!board || !draft) return;
+    const revision = draftRevision.current;
+    if (!board || !draft || revision === null || saving) return;
     const trimmedName = draft.name.trim();
     if (!trimmedName) {
       setSaveError("看板名称不能为空。");
       return;
     }
-    setSaveError(null);
-    setConflictDetected(false);
-    try {
-      const updated = await updateBoard.mutateAsync({
+    await saveBoard(
+      {
         id: board.id,
-        if_revision: board.revision,
+        if_revision: revision,
         name: trimmedName,
         visibility: draft.visibility,
         ...(isAdmin ? { is_official: draft.is_official } : {}),
-        default_filters: {
-          time: draft.default_filters.time ?? null,
-          organizations: draft.default_filters.organizations ?? [],
-          department_ids: draft.default_filters.department_ids ?? [],
-          org_filter_enabled: draft.default_filters.org_filter_enabled !== false,
-        },
+        default_filters: normalizeBoardDefaults(draft.default_filters),
         tiles: toMutationTiles(draft.tiles),
-      });
-      queryClient.setQueryData(queryKeys.boards.detail(updated.id), updated);
-      exitEditImmediately();
-      toastManager.add({ type: "success", title: "已保存看板" });
-    } catch (reason) {
-      if (isConflictError(reason)) {
-        setConflictDetected(true);
-      }
-      setSaveError(errorText(reason));
-      toastMutationFailure("保存失败", reason);
-    }
-  }, [board, draft, isAdmin, updateBoard, queryClient, exitEditImmediately]);
+      },
+      () => {
+        exitEditImmediately();
+        toastManager.add({ type: "success", title: "已保存看板" });
+      },
+      "保存失败",
+    );
+  }, [board, draft, exitEditImmediately, isAdmin, saveBoard, saving]);
 
   const handleArchiveBoard = useCallback(async () => {
-    if (!board || archiveBoard.isPending) return;
-    try {
-      const archived = await archiveBoard.mutateAsync({
-        id: board.id,
-        if_revision: board.revision,
-      });
-      toastWithUndo({
-        title: `已归档看板「${archived.name}」`,
-        undo: () =>
-          restoreBoard.mutateAsync({
-            id: archived.id,
-            if_revision: archived.revision,
-          }),
-      });
-    } catch (reason) {
-      toastMutationFailure("归档失败", reason);
-    }
-  }, [board, archiveBoard, restoreBoard]);
+    if (board && !archiving) await archive(board);
+  }, [archive, archiving, board]);
 
   const handleRestoreBoard = useCallback(async () => {
-    if (!board || restoreBoard.isPending) return;
-    try {
-      const restored = await restoreBoard.mutateAsync({
-        id: board.id,
-        if_revision: board.revision,
-      });
-      toastWithUndo({
-        title: `已恢复看板「${restored.name}」`,
-        undo: () =>
-          archiveBoard.mutateAsync({
-            id: restored.id,
-            if_revision: restored.revision,
-          }),
-      });
-    } catch (reason) {
-      toastMutationFailure("恢复失败", reason);
-    }
-  }, [board, restoreBoard, archiveBoard]);
+    if (board && !restoring) await restore(board);
+  }, [board, restore, restoring]);
 
   const handleReloadLatest = useCallback(async () => {
     setConflictDetected(false);
@@ -204,36 +137,27 @@ export function useBoardDraft({
 
   const handleSaveCurrentFiltersAsDefault = useCallback(
     async (viewFilters: BoardFilterState, onSaved: () => void) => {
-      if (!board || !editable || board.archived_at || updateBoard.isPending) return;
-      setSaveError(null);
-      setConflictDetected(false);
-      try {
-        const hasOrgSelection =
-          viewFilters.organizations.length > 0 || viewFilters.department_ids.length > 0;
-        const updated = await updateBoard.mutateAsync({
+      if (!board || !editable || board.archived_at || saving) return;
+      const hasOrgSelection =
+        viewFilters.organizations.length > 0 || viewFilters.department_ids.length > 0;
+      await saveBoard(
+        {
           id: board.id,
           if_revision: board.revision,
-          default_filters: {
-            time: viewFilters.time,
-            organizations: viewFilters.organizations,
-            department_ids: viewFilters.department_ids,
-            org_filter_enabled: hasOrgSelection
-              ? true
-              : board.default_filters.org_filter_enabled !== false,
-          },
-        });
-        queryClient.setQueryData(queryKeys.boards.detail(updated.id), updated);
-        onSaved();
-        toastManager.add({ type: "success", title: "已将当前筛选存为默认" });
-      } catch (reason) {
-        if (isConflictError(reason)) {
-          setConflictDetected(true);
-        }
-        setSaveError(errorText(reason));
-        toastMutationFailure("保存默认筛选失败", reason);
-      }
+          default_filters: normalizeBoardDefaults({
+            ...viewFilters,
+            org_filter_enabled:
+              hasOrgSelection || board.default_filters.org_filter_enabled !== false,
+          }),
+        },
+        () => {
+          onSaved();
+          toastManager.add({ type: "success", title: "已将当前筛选存为默认" });
+        },
+        "保存默认筛选失败",
+      );
     },
-    [board, editable, updateBoard, queryClient],
+    [board, editable, saving, saveBoard],
   );
 
   const handleLayoutChange = useCallback((lgLayout: Layout) => {
@@ -350,9 +274,9 @@ export function useBoardDraft({
     dirtyRef,
     conflictDetected,
     saveError,
-    saving: updateBoard.isPending,
-    archiving: archiveBoard.isPending,
-    restoring: restoreBoard.isPending,
+    saving,
+    archiving,
+    restoring,
     enterEdit,
     exitEditImmediately,
     handleSaveBoard,

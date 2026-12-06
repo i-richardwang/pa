@@ -1,3 +1,4 @@
+import type { McpUiToolResultNotification } from "@modelcontextprotocol/ext-apps";
 import {
   appErrorPayload,
   name,
@@ -16,12 +17,9 @@ import {
 } from "@pa/semantic";
 import { z } from "zod";
 
-export type ToolResult = {
-  content?: readonly { type: string; text?: unknown }[];
-  structuredContent?: unknown;
-  _meta?: Record<string, unknown>;
-  isError?: boolean;
-};
+type ToolResult = Partial<
+  Pick<McpUiToolResultNotification["params"], "content" | "structuredContent" | "_meta" | "isError">
+>;
 
 export type ResultCardPayload = {
   run_id: string;
@@ -32,13 +30,9 @@ export type ResultCardPayload = {
   presentation_fallback?: PresentationFallback;
 };
 
-export type DeliveredResultCard =
-  | { ok: true; payload: ResultCardPayload }
-  | { ok: false; error: string };
+type DeliveredResultCard = { ok: true; payload: ResultCardPayload } | { ok: false; error: string };
 
-export type DeliveredRecordsPage =
-  | { ok: true; payload: RecordsPage }
-  | { ok: false; error: string };
+type DeliveredRecordsPage = { ok: true; payload: RecordsPage } | { ok: false; error: string };
 
 export type RecordSort = {
   member: string;
@@ -60,14 +54,14 @@ export type RecordQueryBase = {
   expected_as_of?: string;
 };
 
-export type RecordQueryInitialOptions = {
+type RecordQueryInitialOptions = {
   search?: string;
   sort?: RecordSort;
   offset?: number;
   limit?: number;
 };
 
-export type InspectRecordsOptions = {
+type InspectRecordsOptions = {
   search?: string;
   sort?: RecordSort;
   offset: number;
@@ -100,8 +94,7 @@ function nonEmptyString(value: unknown): string | undefined {
 }
 
 function firstText(content: ToolResult["content"]): string | undefined {
-  const item = content?.find((block) => block.type === "text" && typeof block.text === "string");
-  return typeof item?.text === "string" ? item.text : undefined;
+  return content?.find((block) => block.type === "text")?.text;
 }
 
 export function extractToolError(result: ToolResult, fallback: string): string {
@@ -119,7 +112,7 @@ export function extractToolError(result: ToolResult, fallback: string): string {
         if (message) return message;
       }
     } catch {
-      // 非 JSON 错误文本直接按原文展示
+      return raw;
     }
   }
   return raw;

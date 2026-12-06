@@ -4,6 +4,9 @@ import {
   validateQueryFeasibility,
   formatRoundedNumber,
   resolveDecimals,
+  computeComparisonDelta,
+  withCalendarGrain,
+  type CalcOperand,
   type Bucket,
   type ColumnMetadata,
   type QueryResult,
@@ -12,7 +15,12 @@ import {
   type SemanticQuery,
 } from "@pa/semantic";
 import { metricDefinition } from "./metric_description.ts";
-import { authorizeCatalog, type AuthorizedCatalog, type Principal } from "./access_control.ts";
+import {
+  withQueryOrgFilter,
+  authorizeCatalog,
+  type AuthorizedCatalog,
+  type Principal,
+} from "./access_control.ts";
 import { LimitExceededError } from "./errors.ts";
 import { compileQuery } from "./sql_compiler.ts";
 import { boundSnapshot, type DataSnapshot, type DuckDbEngine } from "./snapshot_manager.ts";
@@ -54,6 +62,8 @@ function columns(c: AuthorizedCatalog, plan: Plan): ColumnMetadata[] {
       ] as const;
     }),
   );
+  const operandTitle = (operand: CalcOperand) =>
+    typeof operand === "string" ? requireReference(titles, operand) : String(operand.literal);
   for (const col of plan.q.columns) {
     if (col.kind === "calc") {
       const { op, left, right } = col.expr;
@@ -64,7 +74,7 @@ function columns(c: AuthorizedCatalog, plan: Plan): ColumnMetadata[] {
         role: "measure",
         format,
         provenance: { kind: "calc", ...col.expr },
-        formula_summary: `${requireReference(titles, left)} ${op === "pct_diff" ? "相对变化" : op} ${requireReference(titles, right)}`,
+        formula_summary: `${operandTitle(left)} ${op === "pct_diff" ? "相对变化" : op} ${operandTitle(right)}`,
         decimals: resolveDecimals(format, col.decimals),
         additive: false,
         drilldown_available: false,
@@ -126,17 +136,19 @@ function rowData(row: Record<string, unknown>, p: Plan): ResultRow {
 function canonical(value: unknown): string {
   return JSON.stringify(value, (_, v) =>
     v && typeof v === "object" && !Array.isArray(v)
-      ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)))
+      ? Object.fromEntries(Object.entries(v).toSorted(([a], [b]) => a.localeCompare(b)))
       : v,
   );
 }
 export async function executeQuery(
   engine: DuckDbEngine,
-  principal: Principal,
+  viewer: Principal,
   query: SemanticQuery,
+  expectedFingerprint?: string,
 ) {
   const start = performance.now(),
-    snapshot = engine.snapshot;
+    snapshot = boundSnapshot(engine, expectedFingerprint),
+    principal = withQueryOrgFilter(viewer, query.org_filter);
   const c = authorizeCatalog(engine.catalog, principal);
   const plan = compileQuery(c, snapshot, principal, query, INTERACTIVE_ROW_LIMIT);
   const key = canonical([
@@ -144,7 +156,7 @@ export async function executeQuery(
     principal.role,
     principal.orgScope,
     principal.orgFilter,
-    [...principal.sensitiveScopes].sort(),
+    principal.sensitiveScopes.toSorted(),
     plan.q,
   ]);
   const cached = engine.cached(key);
@@ -204,10 +216,114 @@ export async function executeQuery(
       buckets: plan.time.axis,
     },
   };
-  result.totals = await wholeRangeTotals(engine, principal, c, snapshot, plan, result);
+  const varyingColumns = timeVaryingColumns(plan.q);
+  addComparisonDeltas(plan, result, varyingColumns);
+  result.totals = await wholeRangeTotals(
+    engine,
+    principal,
+    c,
+    snapshot,
+    plan,
+    result,
+    varyingColumns,
+  );
   result.metadata.duration_ms = performance.now() - start;
   engine.cacheAggregate(snapshot, key, result);
   return structuredClone(result);
+}
+
+function comparisonLabel(time: SemanticQuery["time"], bucket: Bucket) {
+  if ("compare" in time && time.compare === "previous_period") return "较上期";
+  if ("compare" in time && time.compare === "previous_year") return "较上年同期";
+  return `较${periodTitle(bucket, time.kind === "observation")}`;
+}
+function columnDelta(primary: Scalar, baseline: Scalar, meta: ColumnMetadata) {
+  const delta = computeComparisonDelta(
+    typeof primary === "number" ? primary : null,
+    typeof baseline === "number" ? baseline : null,
+    meta.format ?? "decimal",
+  );
+  return { ...delta, decimals: delta.format === "percentage_point" ? meta.decimals : 1 };
+}
+function timeVaryingColumns(query: SemanticQuery): ReadonlySet<string> {
+  const columns = new Map(query.columns.map((col) => [col.key, col]));
+  const varying = new Map<string, boolean>();
+  function isTimeVarying(key: string): boolean {
+    const known = varying.get(key);
+    if (known !== undefined) return known;
+    const col = requireReference(columns, key);
+    const changes =
+      col.kind === "metric"
+        ? !col.time
+        : col.kind === "percent_of_total" ||
+          [col.expr.left, col.expr.right].some(
+            (operand) => typeof operand === "string" && isTimeVarying(operand),
+          );
+    varying.set(key, changes);
+    return changes;
+  }
+  return new Set([...columns.keys()].filter(isTimeVarying));
+}
+
+function addComparisonDeltas(plan: Plan, result: QueryResult, varying: ReadonlySet<string>) {
+  if (!varying.size) return;
+  const indices = (kind: Bucket["kind"]) =>
+    plan.time.axis.flatMap((bucket, i) => (bucket.kind === kind ? [i] : []));
+  const primary = indices("primary"),
+    comparison = indices("comparison");
+  if (!comparison.length || primary.length !== comparison.length) return;
+  const pairs = primary.map((primary_bucket, i) => ({
+    primary_bucket,
+    comparison_bucket: comparison[i],
+    label: comparisonLabel(plan.q.time, plan.time.axis[comparison[i]]),
+  }));
+  result.metadata.comparison_pairs = pairs;
+  const measures = result.columns.filter((c) => varying.has(c.key));
+  const cellKey = (summary: boolean, row: number, col: string) =>
+    JSON.stringify([summary, row, col]);
+  const hidden = new Set(
+    result.metadata.suppressed_cells?.map((s) => cellKey(s.summary, s.row, s.column)),
+  );
+  const comparisonByPrimary = new Map(
+    pairs.map((pair) => [pair.primary_bucket, pair.comparison_bucket]),
+  );
+  const deltas: NonNullable<QueryResult["comparison_deltas"]> = [];
+  for (const [summary, rows] of [
+    [false, result.rows],
+    [true, result.summary_rows],
+  ] as const) {
+    const coordinate = (bucket: Scalar, row: ResultRow) =>
+      JSON.stringify([bucket, ...plan.dimensions.map((key) => row[key])]);
+    const byCoordinate = new Map(rows.map((row, i) => [coordinate(row.bucket_idx, row), i]));
+
+    for (const [i, row] of rows.entries()) {
+      const primary_bucket = Number(row.bucket_idx);
+      const comparison_bucket = comparisonByPrimary.get(primary_bucket);
+      if (comparison_bucket === undefined) continue;
+      const base = byCoordinate.get(coordinate(comparison_bucket, row));
+      if (base === undefined) continue;
+      for (const col of measures) {
+        const current = row[col.key],
+          baseline = rows[base][col.key];
+        if (
+          typeof current !== "number" ||
+          typeof baseline !== "number" ||
+          hidden.has(cellKey(summary, i, col.key)) ||
+          hidden.has(cellKey(summary, base, col.key))
+        )
+          continue;
+        deltas.push({
+          primary_bucket,
+          comparison_bucket,
+          row: i,
+          summary,
+          column: col.key,
+          ...columnDelta(current, baseline, col),
+        });
+      }
+    }
+  }
+  result.comparison_deltas = deltas;
 }
 
 async function wholeRangeTotals(
@@ -217,18 +333,24 @@ async function wholeRangeTotals(
   snap: DataSnapshot,
   plan: Plan,
   result: QueryResult,
+  varying: ReadonlySet<string>,
 ): Promise<QueryResult["totals"]> {
-  const primary = plan.time.axis.filter((b) => b.kind === "primary");
-  if (!primary.length || (plan.q.time.kind === "observation" && primary.length > 1)) return;
-  const time = plan.q.time;
-  const totalTime: SemanticQuery["time"] = "grain" in time ? { ...time, grain: "total" } : time;
-  const q = { ...plan.q, time: totalTime, having: undefined, sort: undefined, summary: undefined };
+  const { time, having, columns: queryColumns } = plan.q;
+  const primaryCount = plan.time.axis.filter((b) => b.kind === "primary").length;
+  if (!primaryCount || (time.kind === "observation" && primaryCount > 1)) return;
+  const q = {
+    ...plan.q,
+    time: withCalendarGrain(time, "total"),
+    having: undefined,
+    sort: undefined,
+    summary: undefined,
+  };
   const invalid = new Set<string>();
-  for (const issue of validateQueryFeasibility(c, q, { as_of_month: snap.asOfMonth })) {
+  for (const issue of validateQueryFeasibility(c, q, { as_of_month: plan.time.anchor })) {
     const col = q.columns[Number(issue.field.split(".")[1])];
     if (col) invalid.add(col.key);
   }
-  const columnsByKey = new Map(q.columns.map((col) => [col.key, col]));
+  const columnsByKey = new Map(queryColumns.map((col) => [col.key, col]));
   const validity = new Map<string, boolean>();
   function valid(col: SemanticQuery["columns"][number]): boolean {
     const hit = validity.get(col.key);
@@ -236,39 +358,49 @@ async function wholeRangeTotals(
     const defined =
       !invalid.has(col.key) &&
       (col.kind !== "calc" ||
-        [col.expr.left, col.expr.right].every((key) => valid(requireReference(columnsByKey, key))));
+        [col.expr.left, col.expr.right].every(
+          (operand) =>
+            typeof operand !== "string" || valid(requireReference(columnsByKey, operand)),
+        ));
     validity.set(col.key, defined);
     return defined;
   }
-  const selected = q.columns.filter(valid);
+  const selected = queryColumns.filter(valid);
   if (!selected.length) return;
-  let data: ResultRow[], periods: Plan["time"];
+  let data: ResultRow[], periods: Plan["time"], evaluated: ColumnMetadata[];
   if (
-    primary.length === 1 &&
-    plan.time.axis.filter((b) => b.kind === "comparison").length <= 1 &&
-    selected.length === q.columns.length &&
-    ((!plan.dimensions.length && !plan.q.having) || result.summary_rows.length)
+    primaryCount === 1 &&
+    plan.time.axis.length <= 2 &&
+    selected.length === queryColumns.length &&
+    ((!plan.dimensions.length && !having) || result.summary_rows.length)
   ) {
     data = plan.dimensions.length ? result.summary_rows : result.rows;
     periods = plan.time;
+    evaluated = result.columns;
   } else {
-    const totals = compileQuery(c, snap, principal, { ...q, columns: selected }, undefined, true);
+    const totals = compileQuery(c, snap, principal, { ...q, columns: selected }, undefined, plan);
     data = await engine.run(async (conn) =>
       (await conn.runAndReadAll(totals.sql, totals.params))
         .getRowObjectsJson()
         .map((r) => rowData(r, totals)),
     );
     periods = totals.time;
+    evaluated = columns(c, totals);
   }
   const [current, ...comparisons] = data;
   if (!current) return;
+  const primaryIdx = Number(current.bucket_idx);
+  const metadata = new Map(evaluated.map((column) => [column.key, column]));
   return {
     metrics: selected.map((col) => {
-      const meta = result.columns.find((m) => m.key === col.key);
-      if (!meta?.format) throw new Error(`Missing measure format for ${col.key}`);
-      const period = (periods.byColumn.get(col.key) ?? periods.axis)[Number(current.bucket_idx)];
-      const value = current[col.key],
-        rate = meta.format === "percent" || meta.format === "percentage_point";
+      const meta = requireReference(metadata, col.key);
+      if (!meta.format) throw new Error(`Missing measure format for ${col.key}`);
+      const bucket = (periods.byColumn.get(col.key) ?? periods.axis)[primaryIdx];
+      const period = {
+        ...bucket,
+        ...(meta.periods?.[primaryIdx]?.evaluated ?? meta.period),
+      };
+      const value = current[col.key];
       return {
         column: col.key,
         label: meta.title,
@@ -280,31 +412,12 @@ async function wholeRangeTotals(
           to: period.to,
           label: periodTitle(period, time.kind === "observation"),
         },
-        comparisons:
-          col.kind === "metric" && col.time
-            ? []
-            : comparisons.map((r) => {
-                const base = r[col.key],
-                  cmp = periods.axis[Number(r.bucket_idx)];
-                return {
-                  label:
-                    "compare" in time && time.compare === "previous_period"
-                      ? "较上期"
-                      : "compare" in time && time.compare === "previous_year"
-                        ? "较上年同期"
-                        : `较${periodTitle(cmp, time.kind === "observation")}`,
-                  format: rate ? "percentage_point" : "percent",
-                  value:
-                    typeof value !== "number" || typeof base !== "number"
-                      ? null
-                      : rate
-                        ? value - base
-                        : base === 0
-                          ? null
-                          : (value - base) / Math.abs(base),
-                  decimals: rate ? meta.decimals : 1,
-                };
-              }),
+        comparisons: !varying.has(col.key)
+          ? []
+          : comparisons.map((r) => ({
+              label: comparisonLabel(time, periods.axis[Number(r.bucket_idx)]),
+              ...columnDelta(value, r[col.key], meta),
+            })),
       };
     }),
   };
@@ -333,13 +446,14 @@ function csvFormatter({ role, format = "decimal", decimals }: ColumnMetadata) {
 }
 export async function* streamExportCsv(
   engine: DuckDbEngine,
-  principal: Principal,
+  viewer: Principal,
   query: SemanticQuery,
   expectedSnapshotFingerprint?: string,
   onTimeout?: () => void,
   onRowCount?: (count: number) => void,
 ): AsyncGenerator<string> {
   const snapshot: DataSnapshot = boundSnapshot(engine, expectedSnapshotFingerprint),
+    principal = withQueryOrgFilter(viewer, query.org_filter),
     c = authorizeCatalog(engine.catalog, principal);
   const plan = compileQuery(c, snapshot, principal, query, EXPORT_ROW_LIMIT),
     meta = columns(c, plan);

@@ -34,6 +34,7 @@ const meta = z.object({
   ...calculation,
   internal: z.boolean().optional(),
   dimension_group: name.optional(),
+  dimension_kind: z.enum(["categorical", "overlapping"]).optional(),
   entity_label: name.optional(),
   numeric_filterable: z.boolean().optional(),
   user_note: z.union([z.boolean(), text]).optional(),

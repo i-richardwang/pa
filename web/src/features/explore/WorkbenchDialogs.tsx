@@ -1,9 +1,4 @@
-import {
-  type compileView,
-  type DrilldownTarget,
-  QueryNotesDetails,
-  ScopeBadge,
-} from "@pa/result-view";
+import { type CompiledView, type DrilldownTarget, ScopeBadge } from "@pa/result-view";
 import type { CatalogDto, PrincipalDto, QueryRunResponseDto, ReportDto } from "@pa/semantic";
 import type * as React from "react";
 import { AddToBoardDialog } from "#/features/reports/AddToBoardDialog";
@@ -49,6 +44,7 @@ export function WorkbenchDialogs({
   onBoardDialogOpenChange,
   onVersionsOpenChange,
   onRestoredReport,
+  onReportPublished,
   onNotesDialogOpenChange,
 }: {
   catalog: CatalogDto;
@@ -56,7 +52,7 @@ export function WorkbenchDialogs({
   draft: WorkbenchDraft;
   report: ReportDto | undefined;
   run: QueryRunResponseDto | undefined;
-  compiledView: ReturnType<typeof compileView> | null;
+  compiledView: CompiledView | null;
   blockerBlocked: boolean;
   drillTarget: DrilldownTarget | null;
   saveDialogMode: "save" | "save_as" | null;
@@ -71,6 +67,7 @@ export function WorkbenchDialogs({
   onBoardDialogOpenChange: (open: boolean) => void;
   onVersionsOpenChange: (open: boolean) => void;
   onRestoredReport: (restored: ReportDto) => void;
+  onReportPublished: () => void;
   onNotesDialogOpenChange: (open: boolean) => void;
 }): React.ReactElement {
   return (
@@ -139,6 +136,7 @@ export function WorkbenchDialogs({
       {report ? (
         <AddToBoardDialog
           onOpenChange={onBoardDialogOpenChange}
+          onReportPublished={onReportPublished}
           open={boardDialogOpen}
           principal={principal}
           reportId={report.id}
@@ -156,7 +154,7 @@ export function WorkbenchDialogs({
         />
       ) : null}
 
-      {run && compiledView ? (
+      {compiledView ? (
         <Dialog onOpenChange={onNotesDialogOpenChange} open={notesDialogOpen}>
           <DialogPopup className="max-w-lg">
             <DialogHeader>
@@ -164,21 +162,24 @@ export function WorkbenchDialogs({
             </DialogHeader>
             <DialogPanel className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center gap-2">
-                <ScopeBadge result={run.result} />
-                <Badge>数据截至 {run.result.metadata.as_of_month}</Badge>
+                <ScopeBadge compiled={compiledView} />
+                <Badge>数据截至 {compiledView.result.metadata.as_of_month}</Badge>
               </div>
-              {run.result.metadata.observation_scopes.length > 0 ? (
+              {compiledView.result.metadata.observation_scopes.length > 0 ? (
                 <p className="text-pa-muted text-xs">
-                  观测范围：{run.result.metadata.observation_scopes.join(" · ")}
+                  观测范围：{compiledView.result.metadata.observation_scopes.join(" · ")}
                 </p>
               ) : null}
-              <QueryNotesDetails
-                view={{
-                  id: run.result.metadata.snapshot_fingerprint,
-                  view_title: compiledView.title,
-                  display_notes: compiledView.queryNotes,
-                }}
-              />
+              {compiledView.queryNotes.length > 0 ? (
+                <ul className="flex flex-col gap-1 text-pa-muted text-sm">
+                  {compiledView.queryNotes.map((note) => (
+                    <li key={`${note.member}|${note.text}`}>
+                      <span className="font-medium text-pa-fg">{note.title}</span>
+                      {`：${note.text}`}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
             </DialogPanel>
           </DialogPopup>
         </Dialog>

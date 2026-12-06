@@ -1,18 +1,26 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { feedbackSubmitInputDto as feedbackInput } from "@pa/semantic";
-import { adminOnly, page } from "./contracts.ts";
-import { NotFoundError } from "../engine/errors.ts";
+import {
+  name,
+  feedbackListQuery,
+  feedbackPageDto,
+  feedbackSubmitInputDto as feedbackInput,
+} from "@pa/semantic";
+import { getUserProfiles } from "./auth.ts";
+import { adminOnly } from "./contracts.ts";
+import { NotFoundError, ValidationError } from "../engine/errors.ts";
 import { normalize } from "./terms_service.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import type { Principal } from "../engine/access_control.ts";
 
-export function createFeedbackService(db: SqliteDatabase) {
+export function createFeedbackService(db: SqliteDatabase, authDb?: SqliteDatabase) {
   return {
     submit(p: Principal, input: z.input<typeof feedbackInput>) {
-      const { ask, detail } = feedbackInput.parse(input),
-        id = randomUUID(),
-        topic_key = normalize(ask);
+      const { ask, detail } = feedbackInput.parse(input);
+      const topic_key = normalize(ask);
+      if (!name.safeParse(topic_key).success)
+        throw new ValidationError("反馈主题必须为 1 至 300 个字符。");
+      const id = randomUUID();
       db.prepare("INSERT INTO feedback(id,user_id,topic_key,ask,detail) VALUES(?,?,?,?,?)").run(
         id,
         p.userId,
@@ -24,29 +32,48 @@ export function createFeedbackService(db: SqliteDatabase) {
     },
     listGrouped(p: Principal, input: unknown = {}) {
       adminOnly(p);
-      const { status, limit, offset } = page
-        .extend({ status: z.enum(["open", "accepted", "rejected"]).optional() })
-        .parse(input);
-      return db
-        .prepare(
-          "SELECT topic_key,min(ask) AS topic_title,status,COUNT(*) AS count,max(created_at) AS last_seen, max(note) AS note, json_group_array(json_object('id',id,'ask',ask,'detail',detail)) AS entries FROM feedback WHERE (? IS NULL OR status=?) GROUP BY topic_key,status ORDER BY last_seen DESC,topic_key LIMIT ? OFFSET ?",
+      const { status, limit, offset, sort, order } = feedbackListQuery.parse(input);
+      const filter = "FROM feedback WHERE (? IS NULL OR status=?) GROUP BY topic_key,status";
+      const args = [status ?? null, status ?? null];
+      const { total } = db
+        .prepare(`SELECT count(*) AS total FROM (SELECT 1 ${filter})`)
+        .get(...args) as { total: number };
+      const rows = db
+        .prepare(`
+        WITH groups AS (
+          SELECT topic_key,min(ask) AS topic_title,status,count(*) AS count,max(created_at) AS last_seen,
+            max(note) AS note,json_group_array(DISTINCT user_id) AS caller_ids
+          ${filter} ORDER BY ${sort} ${order},topic_key,status LIMIT ? OFFSET ?
         )
-        .all(status ?? null, status ?? null, limit, offset)
-        .map((row) => {
-          const { entries, ...r } = row as {
-            entries: string;
-            topic_key: string;
-            topic_title: string;
-            count: number;
-            last_seen: string;
-            note: string | null;
-            status: string;
-          };
-          return {
-            ...r,
-            entries: JSON.parse(entries) as { id: string; ask: string; detail: string }[],
-          };
-        });
+        SELECT g.*,(
+          SELECT json_group_array(json_object('id',id,'ask',ask,'detail',detail))
+          FROM (
+            SELECT id,ask,detail FROM feedback WHERE topic_key=g.topic_key AND status=g.status
+            ORDER BY created_at DESC,rowid DESC LIMIT 20
+          )
+        ) AS entries FROM groups g ORDER BY ${sort} ${order},topic_key,status`)
+        .all(...args, limit, offset) as { entries: string; caller_ids: string }[];
+      const groups = rows.map(({ entries, caller_ids, ...r }) => ({
+        ...r,
+        entries: JSON.parse(entries),
+        callerIds: JSON.parse(caller_ids) as string[],
+      }));
+      const users = getUserProfiles(
+        authDb,
+        groups.flatMap((g) => g.callerIds),
+      );
+      return feedbackPageDto.parse({
+        groups: groups.map(({ callerIds, ...g }) => ({
+          ...g,
+          callers: callerIds.toSorted().flatMap((id) => {
+            const user = users.get(id);
+            return user ? [user] : [];
+          }),
+        })),
+        total,
+        limit,
+        offset,
+      });
     },
     resolve(p: Principal, key: string, input: unknown) {
       adminOnly(p);

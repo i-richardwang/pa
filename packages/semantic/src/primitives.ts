@@ -1,5 +1,6 @@
 import { z } from "zod";
 export const id = z.string().regex(/^[a-z][a-z0-9_]*$/);
+export const calcOperand = z.union([id, z.strictObject({ literal: z.number() })]);
 export const label = z.string().trim().min(1);
 export const name = label.max(300);
 export const names = z.array(name).max(500);

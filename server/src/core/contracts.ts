@@ -7,16 +7,10 @@ import {
   ValidationError,
   EngineError,
   LimitExceededError,
+  PrivateReportsConflictError,
 } from "../engine/errors.ts";
 import type { Principal } from "../engine/access_control.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
-export const page = z.object({
-  limit: z.coerce.number().int().min(1).max(200).default(50),
-  offset: z.coerce.number().int().nonnegative().default(0),
-});
-export const historyPage = page.extend({
-  days: z.coerce.number().int().min(1).max(365).default(30),
-});
 export const listFilter = z.object({
   scope: z.enum(["all", "mine", "official", "archived"]).default("all"),
   search: z.string().optional(),
@@ -38,7 +32,7 @@ export type Asset = {
   created_at: string;
   updated_at: string;
 };
-function canRead(p: Principal, row: Asset) {
+export function canRead(p: Principal, row: Asset) {
   return (
     row.owner_id === p.userId ||
     (row.visibility === "shared" && (!row.archived_at || p.role === "admin"))
@@ -90,10 +84,17 @@ export function describeError(e: unknown): { status: number; error: AppErrorPayl
       status,
       error: {
         code:
-          e instanceof LimitExceededError ? "LIMIT_EXCEEDED" : (codes[status] ?? "INTERNAL_ERROR"),
+          e instanceof LimitExceededError
+            ? "LIMIT_EXCEEDED"
+            : e instanceof PrivateReportsConflictError
+              ? "private_reports_on_shared_board"
+              : (codes[status] ?? "INTERNAL_ERROR"),
         message: e.message,
         ...(e instanceof ValidationError && e.diagnostics && { diagnostics: e.diagnostics }),
         ...(e instanceof LimitExceededError && { details: { limit: e.limit, actual: e.actual } }),
+        ...(e instanceof PrivateReportsConflictError && {
+          details: e.details,
+        }),
       },
     };
   }

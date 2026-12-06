@@ -6,7 +6,6 @@ import {
   datasetSchema,
   metricSchema,
   templateSchema,
-  type dimension,
   type Dataset,
   type Metric,
   type Formula,
@@ -103,7 +102,8 @@ export function assembleSemanticPackage(files: PackageFiles) {
     "metric",
   );
   if (!metrics.size) throw new Error("Missing metrics");
-  const dimensions = new Map<string, z.infer<typeof dimension>>();
+  type Dimension = Dataset["dimensions"][number];
+  const dimensions = new Map<string, Dimension>();
   const tree = manifest.org_scope.department_tree;
   const recordSets = new Set<string>();
   for (const domain of domains.values()) requireReference(sources, domain.time_source, domain.id);
@@ -152,7 +152,7 @@ export function assembleSemanticPackage(files: PackageFiles) {
       }
       if (!dim.internal) {
         const previous = dimensions.get(dim.id);
-        const semanticKey = (v: z.infer<typeof dimension>) =>
+        const semanticKey = (v: Dimension) =>
           JSON.stringify({
             type: v.type,
             title: v.title,
@@ -160,6 +160,7 @@ export function assembleSemanticPackage(files: PackageFiles) {
             entity_label: v.entity_label,
             value_order: v.value_order,
             numeric_filterable: v.numeric_filterable,
+            dimension_kind: v.dimension_kind ?? "categorical",
           });
         if (previous && !previous.internal && semanticKey(previous) !== semanticKey(dim))
           throw new Error(`Conflicting dimension ${dim.id} in ${d.id}`);

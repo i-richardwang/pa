@@ -1,4 +1,4 @@
-import type { OrgSelection, TimeSpec } from "@pa/semantic";
+import type { TimeSpec } from "@pa/semantic";
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   addReportToBoardFn,
@@ -11,6 +11,7 @@ import {
   runReportFn,
   updateBoardFn,
 } from "#/functions";
+import type { BoardOrgOverride } from "#/lib/board_org_override";
 import { type AssetListParams, queryKeys } from "./keys_factory";
 
 type CreateBoardInput = Parameters<typeof createBoardFn>[0]["data"];
@@ -48,9 +49,12 @@ export function useUpdateBoardMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: UpdateBoardInput) => updateBoardFn({ data: input }),
-    onSuccess: (updated) => {
+    onSuccess: (updated, input) => {
       queryClient.setQueryData(queryKeys.boards.detail(updated.id), updated);
       void queryClient.invalidateQueries({ queryKey: queryKeys.boards.all });
+      if (input.publish_private_reports) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.reports.all });
+      }
     },
   });
 }
@@ -59,9 +63,12 @@ export function useAddReportToBoardMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: AddReportToBoardInput) => addReportToBoardFn({ data: input }),
-    onSuccess: (updated) => {
+    onSuccess: ({ added: _added, ...updated }, input) => {
       queryClient.setQueryData(queryKeys.boards.detail(updated.id), updated);
       void queryClient.invalidateQueries({ queryKey: queryKeys.boards.all });
+      if (input.publish_private_reports) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.reports.all });
+      }
     },
   });
 }
@@ -81,9 +88,12 @@ export function useRestoreBoardMutation() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: RestoreBoardInput) => restoreBoardFn({ data: input }),
-    onSuccess: (restored) => {
+    onSuccess: (restored, input) => {
       queryClient.setQueryData(queryKeys.boards.detail(restored.id), restored);
       void queryClient.invalidateQueries({ queryKey: queryKeys.boards.all });
+      if (input.publish_private_reports) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.reports.all });
+      }
     },
   });
 }
@@ -94,7 +104,7 @@ type BoardTileRunQueryParams = {
   persisted: boolean;
   reportId: string;
   timeOverride: TimeSpec | null;
-  orgFilter: OrgSelection | null;
+  orgOverride: BoardOrgOverride;
   enabled: boolean;
 };
 
@@ -104,9 +114,15 @@ export function boardTileRunQueryOptions({
   persisted,
   reportId,
   timeOverride,
-  orgFilter,
+  orgOverride,
   enabled,
 }: BoardTileRunQueryParams) {
+  const orgFilter =
+    orgOverride.kind === "apply"
+      ? orgOverride.org
+      : orgOverride.kind === "clear"
+        ? null
+        : undefined;
   return queryOptions({
     queryKey: [
       "board-tile",
@@ -114,7 +130,7 @@ export function boardTileRunQueryOptions({
       reportId,
       persisted ? boardRevision : "draft",
       timeOverride,
-      orgFilter,
+      orgOverride,
     ] as const,
     queryFn: ({ signal }) =>
       persisted

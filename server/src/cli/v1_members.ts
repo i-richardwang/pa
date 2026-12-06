@@ -28,6 +28,7 @@ export function convertDimension(m: V1Member, exposed: boolean) {
     entity_label: m.meta.entity_label,
     value_order: m.meta.value_order,
     dimension_group: m.meta.dimension_group,
+    dimension_kind: m.meta.dimension_kind,
     numeric_filterable: m.meta.numeric_filterable,
     user_note: m.meta.user_note,
     ai_context: m.meta.ai_context,

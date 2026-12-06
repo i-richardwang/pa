@@ -1,7 +1,9 @@
 import type { ReportDto } from "@pa/semantic";
+import { Link } from "@tanstack/react-router";
 import {
   ArchiveIcon,
   ArchiveRestoreIcon,
+  ArrowLeftIcon,
   BookmarkPlusIcon,
   CopyPlusIcon,
   DownloadIcon,
@@ -24,6 +26,7 @@ import {
 
 export function WorkbenchTitlebarActions({
   dirty,
+  fromBoard,
   isSaving,
   isRunning,
   canAuthor,
@@ -50,6 +53,7 @@ export function WorkbenchTitlebarActions({
   onOpenInspector,
 }: {
   dirty: boolean;
+  fromBoard?: string;
   isSaving: boolean;
   isRunning: boolean;
   canAuthor: boolean;
@@ -77,6 +81,12 @@ export function WorkbenchTitlebarActions({
 }): React.ReactElement {
   return (
     <>
+      {fromBoard ? (
+        <HeaderTextAction render={<Link to="/boards/$boardId" params={{ boardId: fromBoard }} />}>
+          <ArrowLeftIcon aria-hidden="true" />
+          返回看板
+        </HeaderTextAction>
+      ) : null}
       {dirty ? (
         <Button disabled={isSaving || isRunning} onClick={onDiscard} variant="subtle">
           <RotateCcwIcon aria-hidden="true" />

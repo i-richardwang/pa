@@ -1,38 +1,30 @@
-import type { CalendarGrain, CatalogDto, SemanticQuery, TimeSpec, Wave } from "@pa/semantic";
+import {
+  allowedGrainsForTime,
+  withTimeCompare,
+  type CalendarGrain,
+  type CatalogDto,
+  type SemanticQuery,
+  type TimeSpec,
+  type Wave,
+} from "@pa/semantic";
 import type * as React from "react";
 import { useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
 import { MonthPickerDialog, MonthRangePickerDialog, toastManager } from "#/ui/index";
-import { sortWaves, timeOptionReason } from "./draft";
+import { sortWaves } from "#/lib/catalog_waves";
+import { timeOptionReason } from "./draft";
 import { ObservationTimePopover } from "./ObservationTimePopover";
 import { TimeComparisonPopover } from "./TimeComparisonPopover";
 import {
-  allowedGrainsFor,
-  applyComparisonChange,
   defaultCustomComparisonRange,
   formatTimeSummary,
   isValidYearMonth,
-  type PickerDialogMode,
   summarizeResolvedTime,
-} from "./time_helpers";
+} from "#/ui/kit/time_presentation";
+import type { PickerDialogMode } from "./time_helpers";
 import { TimeCalendarControls, TimeWindowPopover } from "./TimeWindowPopover";
 
-export {
-  allowedGrainsFor,
-  applyComparisonChange,
-  currentComparisonOption,
-  defaultTimeForKind,
-  formatComparisonLabel,
-  formatTimeSummary,
-  GRAIN_LABELS,
-  OBSERVATION_MODE_LABELS,
-  shiftYearMonth,
-  summarizeResolvedTime,
-  TRAILING_UNIT_LABELS,
-  withCalendarGrain,
-} from "./time_helpers";
-
-export type TimeBarProps = {
+type TimeBarProps = {
   value: TimeSpec;
   onChange: (time: TimeSpec) => void;
   anchor: string;
@@ -93,15 +85,15 @@ export function TimeBar({
   );
 
   const summaryText = useMemo(
-    () => formatTimeSummary(value, safeAnchor, sortedWaves),
+    () => formatTimeSummary(value, { anchor: safeAnchor, waves: sortedWaves }),
     [value, safeAnchor, sortedWaves],
   );
 
-  const grains = single ? [] : allowedGrainsFor(value);
+  const grains = single ? [] : allowedGrainsForTime(value);
   const activeGrain: CalendarGrain = "grain" in value && value.grain ? value.grain : "total";
   const isSingleMonthPrimary = value.kind === "latest_month" || value.kind === "month";
   const obsSelection = value.kind === "observation" ? value.selection : null;
-  const customCompareRange = defaultCustomComparisonRange(value, safeAnchor);
+  const customCompareRange = defaultCustomComparisonRange(value, safeAnchor, "prior_year");
 
   return (
     <div
@@ -144,7 +136,6 @@ export function TimeBar({
           onOpenPicker={setPicker}
           open={compareOpen}
           reasonFor={reasonFor}
-          safeAnchor={safeAnchor}
           value={value}
         />
       ) : null}
@@ -213,7 +204,7 @@ export function TimeBar({
         }}
         onValueChange={(month) => {
           commit(
-            applyComparisonChange(value, safeAnchor, {
+            withTimeCompare(value, {
               kind: "custom",
               from: month,
               to: month,
@@ -233,7 +224,7 @@ export function TimeBar({
         }}
         onValueChange={(range) => {
           commit(
-            applyComparisonChange(value, safeAnchor, {
+            withTimeCompare(value, {
               kind: "custom",
               from: range.from,
               to: range.to,

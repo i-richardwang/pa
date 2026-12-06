@@ -1,11 +1,12 @@
+import { metricDisplayTitle } from "#/lib/query_history";
 import type { CatalogDto, Presentation, TimeSpec, ValueFormat } from "@pa/semantic";
 import {
   type CalcColumn,
+  type CalcOperand,
   type CalcOperator,
   defaultCalcFormat,
   defaultCalcTitle,
   type MetricColumn,
-  metricDisplayTitle,
   nextColumnKey,
   type PercentOfTotalColumn,
   type QueryColumn,
@@ -66,8 +67,8 @@ export function addCalcColumn(
   draft: WorkbenchDraft,
   params: {
     op: CalcOperator;
-    left: string;
-    right: string;
+    left: CalcOperand;
+    right: CalcOperand;
     title?: string;
     format?: ValueFormat;
     decimals?: number;
@@ -224,7 +225,12 @@ export function removeColumn(draft: WorkbenchDraft, columnKey: string): Workbenc
   while (prevSize !== removed.size) {
     prevSize = removed.size;
     for (const col of cols) {
-      if (col.kind === "calc" && (removed.has(col.expr.left) || removed.has(col.expr.right))) {
+      if (
+        col.kind === "calc" &&
+        [col.expr.left, col.expr.right].some(
+          (operand) => typeof operand === "string" && removed.has(operand),
+        )
+      ) {
         removed.add(col.key);
       }
     }

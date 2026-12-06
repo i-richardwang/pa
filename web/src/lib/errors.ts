@@ -1,4 +1,10 @@
-import { type AppErrorCode, type AppErrorPayload, appErrorPayload } from "@pa/semantic";
+import {
+  type AppErrorCode,
+  type AppErrorPayload,
+  appErrorPayload,
+  privateReportsConflictDetails,
+  type PrivateReportsConflictDetails,
+} from "@pa/semantic";
 
 export type { AppErrorCode, AppErrorPayload };
 
@@ -8,6 +14,7 @@ const CODE_TO_STATUS: Record<AppErrorCode, number> = {
   FORBIDDEN: 403,
   NOT_FOUND: 404,
   CONFLICT: 409,
+  private_reports_on_shared_board: 409,
   LIMIT_EXCEEDED: 422,
   TOO_MANY_REQUESTS: 429,
   INTERNAL_ERROR: 500,
@@ -154,6 +161,14 @@ export function isConflictError(error: unknown): boolean {
   if (!error) return false;
   const normalized = normalizeAppError(error);
   return normalized.code === "CONFLICT" || normalized.status === 409;
+}
+
+export type PrivateReportPublication = PrivateReportsConflictDetails["reports"][number];
+
+export function getPrivateReportsConflict(error: unknown): PrivateReportPublication[] | null {
+  const { code, details } = normalizeAppError(error);
+  if (code !== "private_reports_on_shared_board") return null;
+  return privateReportsConflictDetails.safeParse(details).data?.reports ?? null;
 }
 
 export function errorText(error: unknown): string | null {

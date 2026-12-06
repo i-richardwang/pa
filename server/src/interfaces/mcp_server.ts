@@ -1,13 +1,21 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
-import { RESOURCE_MIME_TYPE, registerAppResource } from "@modelcontextprotocol/ext-apps/server";
+import { createMcpHandler, McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
+import {
+  RESOURCE_MIME_TYPE,
+  registerAppResource,
+  registerAppTool,
+} from "@modelcontextprotocol/ext-apps/server";
 import { z } from "zod";
 import type { Capabilities } from "../capabilities/registry.ts";
 import type { Principal } from "../engine/access_control.ts";
 import type { Services } from "../core/services.ts";
 import { name } from "@pa/semantic";
 import { describeError } from "../core/contracts.ts";
+import { capabilityTitles, queryUsageSubject } from "../core/usage_service.ts";
+import { LimitExceededError } from "../engine/errors.ts";
+const MCP_EXPORT_MAX_BYTES = 10 * 1024 * 1024;
+const csvMime = "text/csv; charset=utf-8";
 const ui = { prefersBorder: false, csp: { connectDomains: [], resourceDomains: [] } };
 const widgetCache = new Map<string, string>();
 async function widgetHtml(path: string) {
@@ -19,6 +27,33 @@ async function widgetHtml(path: string) {
   if (process.env.NODE_ENV === "production") widgetCache.set(path, html);
   return html;
 }
+async function readExportResource(stream: ReadableStream<Uint8Array>) {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  const chunks: string[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MCP_EXPORT_MAX_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new LimitExceededError(
+          MCP_EXPORT_MAX_BYTES,
+          bytes,
+          "CSV 超过 MCP 资源的 10 MiB 上限，请使用 export_csv 返回的 download_url 流式下载。",
+        );
+      }
+      chunks.push(decoder.decode(value, { stream: true }));
+    }
+    chunks.push(decoder.decode());
+    return chunks.join("");
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 function annotations(id: string) {
   const readonly = !["run_query", "manage_report", "export_csv", "submit_gap_feedback"].includes(
     id,
@@ -62,12 +97,16 @@ export function serveMcp(
       server.registerTool(
         id,
         {
+          title: cap.title,
           description: cap.description,
           annotations: annotations(id),
           inputSchema: cap.inputSchema,
           outputSchema: id === "inspect_records" ? pageSummary : cap.outputSchema,
           _meta: {
             securitySchemes,
+            ...((id === "inspect_records" || id === "export_csv") && {
+              "openai/widgetAccessible": true,
+            }),
             ...(id === "inspect_records" && { ui: { visibility: ["app"] } }),
           },
         },
@@ -84,13 +123,44 @@ export function serveMcp(
               content: [{ type: "text" as const, text: "已读取授权单元格记录。" }],
               _meta: { payload: result.value },
             };
+          const { value } = result;
           return {
-            structuredContent: result.value,
-            content: [{ type: "text" as const, text: JSON.stringify(result.value) }],
+            structuredContent: value,
+            content: [
+              { type: "text" as const, text: JSON.stringify(value) },
+              ...("resource_uri" in value
+                ? [
+                    {
+                      type: "resource_link" as const,
+                      uri: value.resource_uri,
+                      name: "pa_export.csv",
+                      title: "下载 CSV",
+                      mimeType: csvMime,
+                    },
+                  ]
+                : []),
+            ],
           };
         },
       );
     }
+    server.registerResource(
+      "export_csv",
+      new ResourceTemplate("pa://export/{ticket}", { list: undefined }),
+      { title: "下载 CSV", mimeType: csvMime },
+      async (uri, { ticket }) => {
+        const stream = await s.query.downloadExport(p, name.parse(ticket));
+        return {
+          contents: [
+            {
+              uri: uri.href,
+              mimeType: csvMime,
+              text: await readExportResource(stream),
+            },
+          ],
+        };
+      },
+    );
     for (const kind of ["result", "records"] as const) {
       const uri = `ui://pa/${kind}.html`;
       registerAppResource(
@@ -119,9 +189,12 @@ export function serveMcp(
         },
       );
       const records = kind === "records";
-      server.registerTool(
-        records ? "show_record_card" : "show_result_card",
+      const tool = records ? "show_record_card" : "show_result_card";
+      registerAppTool(
+        server,
+        tool,
         {
+          title: capabilityTitles[tool],
           description: records ? "在卡片中查看授权单元格明细。" : "打开查询结果卡片。",
           inputSchema: records
             ? caps.inspect_records.inputSchema
@@ -131,7 +204,6 @@ export function serveMcp(
           _meta: {
             securitySchemes,
             "openai/outputTemplate": uri,
-            "openai/widgetAccessible": true,
             "openai/toolInvocation/invoking": "正在打开卡片",
             "openai/toolInvocation/invoked": "卡片已就绪",
             ui: { resourceUri: uri, visibility: ["model"] },
@@ -139,12 +211,22 @@ export function serveMcp(
         },
         async (input: unknown) => {
           const start = performance.now();
-          const tool = records ? "show_record_card" : "show_result_card";
           try {
             const result = records
               ? await s.query.inspectRecords(p, caps.inspect_records.inputSchema.parse(input))
               : await s.query.getRunForDisplay(p, z.object({ run_id: name }).parse(input).run_id);
-            s.usage.log(p, tool, "ok", performance.now() - start);
+            s.usage.log(
+              p,
+              tool,
+              "ok",
+              performance.now() - start,
+              "explore_url" in result
+                ? { subject: queryUsageSubject(result.query), row_count: result.result.rows.length }
+                : {
+                    row_count: result.rows.length,
+                    truncated: result.truncated,
+                  },
+            );
             return {
               content: [{ type: "text" as const, text: "卡片已就绪。" }],
               _meta: { payload: result },
@@ -153,10 +235,13 @@ export function serveMcp(
                 : { structuredContent: summary.parse(result) }),
             };
           } catch (e) {
-            s.usage.log(p, tool, "error", performance.now() - start);
+            const { error } = describeError(e);
+            s.usage.log(p, tool, "error", performance.now() - start, {
+              error_code: error.code,
+            });
             return {
               isError: true,
-              content: [{ type: "text" as const, text: JSON.stringify(describeError(e).error) }],
+              content: [{ type: "text" as const, text: JSON.stringify(error) }],
             };
           }
         },

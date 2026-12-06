@@ -1,5 +1,6 @@
+import { columnDisplayTitle, dimensionDisplayTitle, metricDisplayTitle } from "#/lib/query_history";
 import { formatLabels } from "@pa/result-view";
-import type { CatalogDto, ValueFormat } from "@pa/semantic";
+import { valueFormat, type CatalogDto, type ValueFormat } from "@pa/semantic";
 import type * as React from "react";
 import { useMemo, useState } from "react";
 import {
@@ -13,6 +14,7 @@ import {
   DialogTitle,
   Field,
   FieldLabel,
+  Hint,
   Input,
   Select,
   SelectItem,
@@ -23,26 +25,97 @@ import {
 import {
   CALC_OP_LABELS,
   type CalcColumn,
+  type CalcOperand,
   type CalcOperator,
-  columnDisplayTitle,
-  columnKeyTitle,
+  type QueryColumn,
   defaultCalcFormat,
   defaultCalcTitle,
-  dimensionDisplayTitle,
   type MetricColumn,
-  metricDisplayTitle,
   type PercentOfTotalColumn,
   type WorkbenchDraft,
 } from "./draft";
 
 const CALC_OPERATORS: readonly CalcOperator[] = ["+", "-", "*", "/", "pct_diff"];
-const VALUE_FORMATS: readonly ValueFormat[] = [
-  "integer",
-  "decimal",
-  "percent",
-  "percentage_point",
-  "currency",
-];
+type OperandDraft = { kind: "column" | "literal"; column: string; literal: string };
+
+function operandDraft(operand: CalcOperand): OperandDraft {
+  return typeof operand === "string"
+    ? { kind: "column", column: operand, literal: "" }
+    : { kind: "literal", column: "", literal: String(operand.literal) };
+}
+
+function buildOperand(value: OperandDraft, candidates: QueryColumn[]): CalcOperand | null {
+  if (value.kind === "column") {
+    return candidates.some((column) => column.key === value.column) ? value.column : null;
+  }
+  const literal = Number(value.literal);
+  return value.literal.trim() && Number.isFinite(literal) ? { literal } : null;
+}
+
+function CalcOperandField({
+  candidates,
+  catalog,
+  label,
+  onChange,
+  value,
+}: {
+  candidates: QueryColumn[];
+  catalog: CatalogDto;
+  label: string;
+  onChange: (next: OperandDraft) => void;
+  value: OperandDraft;
+}): React.ReactElement {
+  const column = candidates.find((candidate) => candidate.key === value.column);
+  return (
+    <div className="grid grid-cols-2 gap-3">
+      <Select
+        onValueChange={(kind) => {
+          if (kind === "column" || kind === "literal") {
+            onChange({ ...value, kind, column: value.column || candidates[0]?.key || "" });
+          }
+        }}
+        value={value.kind}
+      >
+        <SelectTrigger label={label}>
+          <SelectValue>{value.kind === "column" ? "选择列" : "常量数值"}</SelectValue>
+        </SelectTrigger>
+        <SelectPopup>
+          <SelectItem value="column">选择列</SelectItem>
+          <SelectItem value="literal">常量数值</SelectItem>
+        </SelectPopup>
+      </Select>
+      {value.kind === "column" ? (
+        <Select
+          onValueChange={(key) => typeof key === "string" && onChange({ ...value, column: key })}
+          value={value.column}
+        >
+          <SelectTrigger aria-label={`${label}列`} label="结果列">
+            <SelectValue>{column ? columnDisplayTitle(column, catalog) : "选择列"}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup>
+            {candidates.map((candidate) => (
+              <SelectItem key={candidate.key} value={candidate.key}>
+                {columnDisplayTitle(candidate, catalog)}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      ) : (
+        <Field>
+          <FieldLabel htmlFor={`calc-literal-${label}`}>数值</FieldLabel>
+          <Input
+            aria-label={`${label}常量数值`}
+            id={`calc-literal-${label}`}
+            onChange={(event) => onChange({ ...value, literal: event.target.value })}
+            step="any"
+            type="number"
+            value={value.literal}
+          />
+        </Field>
+      )}
+    </div>
+  );
+}
 
 export function CalcColumnDialog({
   draft,
@@ -56,8 +129,8 @@ export function CalcColumnDialog({
   existing?: CalcColumn;
   onSave: (payload: {
     op: CalcOperator;
-    left: string;
-    right: string;
+    left: CalcOperand;
+    right: CalcOperand;
     title: string;
     format: ValueFormat;
     decimals?: number;
@@ -66,17 +139,22 @@ export function CalcColumnDialog({
 }): React.ReactElement {
   const candidates = draft.query.columns.filter((col) => col.key !== existing?.key);
   const [op, setOp] = useState<CalcOperator>(existing?.expr.op ?? "-");
-  const [left, setLeft] = useState<string>(existing?.expr.left ?? candidates[0]?.key ?? "");
-  const [right, setRight] = useState<string>(
-    existing?.expr.right ?? candidates[1]?.key ?? candidates[0]?.key ?? "",
+  const [leftDraft, setLeft] = useState(() =>
+    operandDraft(existing?.expr.left ?? candidates[0]?.key ?? ""),
   );
+  const [rightDraft, setRight] = useState(() =>
+    operandDraft(existing?.expr.right ?? candidates[1]?.key ?? candidates[0]?.key ?? ""),
+  );
+  const left = buildOperand(leftDraft, candidates);
+  const right = buildOperand(rightDraft, candidates);
+  const bothConstants = leftDraft.kind === "literal" && rightDraft.kind === "literal";
   const [title, setTitle] = useState<string>(existing?.title ?? "");
   const [format, setFormat] = useState<ValueFormat>(existing?.format ?? defaultCalcFormat(op));
   const [decimalsText, setDecimalsText] = useState<string>(
     existing?.decimals !== undefined ? String(existing.decimals) : "",
   );
 
-  const canSubmit = Boolean(left && right && candidates.length >= 1);
+  const canSubmit = left !== null && right !== null && !bothConstants;
 
   const handleOpChange = (nextOp: CalcOperator) => {
     setOp(nextOp);
@@ -132,9 +210,8 @@ export function CalcColumnDialog({
           <div className="grid grid-cols-1 gap-3">
             <Select
               onValueChange={(next) => {
-                if (typeof next === "string" && next in CALC_OP_LABELS) {
-                  handleOpChange(next as CalcOperator);
-                }
+                const operator = CALC_OPERATORS.find((item) => item === next);
+                if (operator) handleOpChange(operator);
               }}
               value={op}
             >
@@ -150,45 +227,21 @@ export function CalcColumnDialog({
               </SelectPopup>
             </Select>
 
-            <Select
-              onValueChange={(next) => {
-                if (typeof next === "string" && next) setLeft(next);
-              }}
-              value={left}
-            >
-              <SelectTrigger label="左项列">
-                <SelectValue>
-                  {left ? columnKeyTitle(draft.query.columns, left, catalog) : "选择列"}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                {candidates.map((col) => (
-                  <SelectItem key={col.key} value={col.key}>
-                    {columnDisplayTitle(col, catalog)}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-
-            <Select
-              onValueChange={(next) => {
-                if (typeof next === "string" && next) setRight(next);
-              }}
-              value={right}
-            >
-              <SelectTrigger label="右项列">
-                <SelectValue>
-                  {right ? columnKeyTitle(draft.query.columns, right, catalog) : "选择列"}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                {candidates.map((col) => (
-                  <SelectItem key={col.key} value={col.key}>
-                    {columnDisplayTitle(col, catalog)}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
+            <CalcOperandField
+              candidates={candidates}
+              catalog={catalog}
+              label="左项"
+              onChange={setLeft}
+              value={leftDraft}
+            />
+            <CalcOperandField
+              candidates={candidates}
+              catalog={catalog}
+              label="右项"
+              onChange={setRight}
+              value={rightDraft}
+            />
+            {bothConstants ? <Hint>计算列至少引用一个结果列。</Hint> : null}
 
             <div className="grid grid-cols-2 gap-3">
               <Select
@@ -203,7 +256,7 @@ export function CalcColumnDialog({
                   <SelectValue>{formatLabels[format]}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
-                  {VALUE_FORMATS.map((fmt) => (
+                  {valueFormat.options.map((fmt) => (
                     <SelectItem key={fmt} value={fmt}>
                       {formatLabels[fmt]}
                     </SelectItem>

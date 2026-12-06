@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { ChevronDownIcon, ChevronUpIcon, EllipsisIcon } from "lucide-react";
-import { compareCells, formatCell } from "../compiler/format.ts";
+import { compareCells, formatCell, formatSignedDelta } from "../compiler/format.ts";
 import { shadeCell, type TableShading } from "../compiler/table_shading.ts";
 import { VIEW_SCENES, type ViewScene } from "../scene.ts";
 import { observeElementSize } from "../theme/element_size.ts";
@@ -239,16 +239,22 @@ export function DataTable({
   const sourceOf = (modelRow: number, col: number): number | null =>
     model.sourceRows ? (model.sourceRows[modelRow]?.[col] ?? null) : modelRow;
 
+  const formatTableCell = (col: TableColumn, value: string | number) =>
+    col.kind === "delta" && typeof value === "number"
+      ? formatSignedDelta(value, col.format ?? "percent", col.decimals)
+      : formatCell(value, col.formatKey, col.format, col.decimals);
+
   const bodyCellContent = (
     ri: number,
     i: number,
     col: TableColumn,
     value: string | number | null,
   ) => {
-    const text = value === null ? null : formatCell(value, col.formatKey, col.format, col.decimals);
+    const text = value === null ? null : formatTableCell(col, value);
     if (text === null) return EMPTY_CELL;
     if (col.numeric) {
-      const cellSource = col.drillable === false ? null : sourceOf(rows[ri].source, i);
+      const cellSource =
+        col.kind === "value" && col.drillable !== false ? sourceOf(rows[ri].source, i) : null;
       const content =
         cellSource !== null && canOpenCell?.(cellSource, i) ? (
           <button
@@ -262,7 +268,7 @@ export function DataTable({
         ) : (
           text
         );
-      return model.shading ? (
+      return model.shading && col.kind !== "delta" ? (
         <ShadeChip dark={dark} formatKey={col.formatKey} shading={model.shading} value={value}>
           {content}
         </ShadeChip>
@@ -293,7 +299,7 @@ export function DataTable({
   };
 
   const summaryCellContent = (col: TableColumn, value: string | number | null): ReactNode =>
-    value === null ? EMPTY_CELL : formatCell(value, col.formatKey, col.format, col.decimals);
+    value === null ? EMPTY_CELL : formatTableCell(col, value);
 
   const grid = (
     <div className={`relative ${fill ? "flex min-h-0 flex-1 flex-col" : ""}`}>

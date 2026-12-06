@@ -42,6 +42,7 @@ function sampleResult(overrides: Partial<QueryResult> = {}): QueryResult {
       { bucket_idx: 0, dept: 2, dept_name: "市场部", headcount: 45, attrition_rate: 0.08 },
     ],
     summary_rows: overrides.summary_rows ?? [],
+    comparison_deltas: overrides.comparison_deltas,
     metadata: {
       as_of_month: "2026-05",
       time_context: {},
@@ -57,6 +58,114 @@ function sampleResult(overrides: Partial<QueryResult> = {}): QueryResult {
     ...(overrides.totals ? { totals: overrides.totals } : {}),
   };
 }
+
+test("allRows 展开卡片表格的全部明细", () => {
+  const result = sampleResult({
+    rows: Array.from({ length: 9 }, (_, i) => ({
+      bucket_idx: 0,
+      dept: i,
+      dept_name: `部门 ${i + 1}`,
+      headcount: i,
+    })),
+  });
+  expect(renderHtml(<ViewRenderer scene="card" result={result} />)).not.toContain("部门 9");
+  expect(renderHtml(<ViewRenderer scene="card" result={result} allRows />)).toContain("部门 9");
+});
+
+test("ViewRenderer 使用宿主传入的编译视图", () => {
+  const result = sampleResult();
+  const compiled = compileView(result, { type: "table" }, { title: "已编译标题" });
+  const html = renderHtml(<ViewRenderer scene="card" compiled={compiled} />);
+  expect(html).toContain('data-state="ready"');
+  expect(html).toContain("已编译标题");
+  expect(html).toContain("研发部");
+  expect(html).not.toContain("待编译标题");
+});
+
+test("交叉表的明细和总计显示中性色的服务端差值", () => {
+  const result = sampleResult({
+    rows: [
+      { bucket_idx: 0, dept: 1, headcount: 100, attrition_rate: 0.04 },
+      { bucket_idx: 1, dept: 1, headcount: 150, attrition_rate: 0.01 },
+    ],
+    summary_rows: [
+      { bucket_idx: 1, headcount: 39, attrition_rate: 0.05 },
+      { bucket_idx: 0, headcount: 10, attrition_rate: 0.02 },
+    ],
+    metadata: {
+      ...sampleResult().metadata,
+      buckets: [
+        { from: "2026-04", to: "2026-04", kind: "comparison" },
+        { from: "2026-05", to: "2026-05", kind: "primary" },
+      ],
+      comparison_pairs: [{ primary_bucket: 1, comparison_bucket: 0, label: "较上期" }],
+    },
+    comparison_deltas: [
+      {
+        primary_bucket: 1,
+        comparison_bucket: 0,
+        column: "headcount",
+        row: 1,
+        summary: false,
+        value: 0.125,
+        format: "percent",
+      },
+      {
+        primary_bucket: 1,
+        comparison_bucket: 0,
+        column: "headcount",
+        row: 0,
+        summary: true,
+        value: null,
+        format: "percent",
+      },
+      {
+        primary_bucket: 1,
+        comparison_bucket: 0,
+        column: "attrition_rate",
+        row: 1,
+        summary: false,
+        value: -0.031,
+        format: "percentage_point",
+      },
+      {
+        primary_bucket: 1,
+        comparison_bucket: 0,
+        column: "attrition_rate",
+        row: 0,
+        summary: true,
+        value: 0,
+        format: "percentage_point",
+      },
+    ],
+  });
+  const presentation = {
+    type: "table",
+    preferences: { table_shading: { palette: "traffic_lights" } },
+  } as const;
+  const { container } = render(
+    <ViewRenderer
+      scene="card"
+      result={result}
+      presentation={presentation}
+      onDrilldown={() => {}}
+    />,
+  );
+  const detail = Array.from(container.querySelectorAll("tbody td"));
+  const changes = detail.filter((cell) => ["+12.5%", "-3.1 pp"].includes(cell.textContent ?? ""));
+  expect(changes).toHaveLength(2);
+  for (const cell of changes) {
+    expect(cell.querySelector("button, [style]")).toBeNull();
+    expect(cell.className).not.toMatch(/danger|success/);
+  }
+  const summary = container.querySelector('tbody[aria-label="总体"]')?.textContent;
+  expect(summary).toContain("0.0 pp");
+  expect(summary).toContain("—");
+  const { block } = compileView(result, presentation);
+  expect(block.table.shading?.scales.headcount).toEqual({ min: 100, mid: 125, max: 150 });
+  expect(block.table.columns.filter((col) => col.kind === "delta")).toHaveLength(2);
+  cleanup();
+});
 
 test("四种状态（loading / error / empty / ready）在 card、tile、page 场景下使用统一容器", () => {
   for (const scene of ["card", "tile", "page"] as const) {
@@ -129,9 +238,7 @@ test("VIEW_SCENES 严格控制标题栏与底部口径区：card 展示完整装
   expect(page).not.toContain("数据截至 2026-05");
   expect(page).not.toContain("口径说明");
 
-  const footer = renderHtml(
-    <ViewPageFooter result={result} compiled={compileView(result, { type: "table" })} />,
-  );
+  const footer = renderHtml(<ViewPageFooter compiled={compileView(result, { type: "table" })} />);
   expect(footer).toContain("数据范围 · 2026-05 · 已保护 1 项");
   expect(footer).toContain("共 2 行");
 });
@@ -267,19 +374,17 @@ test("KPI 指标卡支持整段期间下钻，并展示后端 totals 期间与�
   cleanup();
 });
 
-test("表格超过 240 列上限时 ViewRenderer 自动切换为克制错误态并拒绝渲染", () => {
-  const rows = Array.from({ length: PRESENTATION_LIMITS.maxTableLeafColumns + 2 }, (_, i) => ({
-    bucket_idx: 0,
-    dept: i,
-    dept_name: `部门${i}`,
-    headcount: i + 1,
-    attrition_rate: 0.05,
+test("明细表超过 240 个指标列时 ViewRenderer 显示错误态", () => {
+  const columns = Array.from({ length: PRESENTATION_LIMITS.maxTableLeafColumns + 1 }, (_, i) => ({
+    key: `measure_${i}`,
+    title: `指标${i}`,
+    role: "measure" as const,
   }));
   const html = renderHtml(
     <ViewRenderer
       scene="page"
-      result={sampleResult({ rows })}
-      presentation={{ type: "table", columns: ["dept", "metrics"] }}
+      result={sampleResult({ columns })}
+      presentation={{ type: "table", columns: [] }}
     />,
   );
   expect(html).toContain('data-state="error"');

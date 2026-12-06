@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { PRESENTATION_LIMITS, type ColumnMetadata, type QueryResult } from "@pa/semantic";
-import { formatValue } from "../src/compiler/format.ts";
 import {
-  compileView,
-  drillCell,
-  resolveDrilldownTarget,
-  toDrillCell,
-} from "../src/compiler/index.ts";
+  barCategoryLimit,
+  evaluatePresentationGuard,
+  isVerticalBarChart,
+  PRESENTATION_LIMITS,
+  type ColumnMetadata,
+  type Presentation,
+  type QueryResult,
+} from "@pa/semantic";
+import { formatValue } from "../src/compiler/format.ts";
+import { compileView, resolveDrilldownTarget, toDrillCell } from "../src/compiler/index.ts";
+import { readoutModel } from "../src/compiler/readout.ts";
 
 const headcountCol: ColumnMetadata = {
   key: "headcount",
@@ -71,6 +75,7 @@ function makeResult(overrides: Partial<QueryResult> = {}): QueryResult {
     },
     ...(overrides.structure_title ? { structure_title: overrides.structure_title } : {}),
     ...(overrides.totals ? { totals: overrides.totals } : {}),
+    ...(overrides.comparison_deltas ? { comparison_deltas: overrides.comparison_deltas } : {}),
   };
 }
 
@@ -115,12 +120,6 @@ describe("数值格式化与下钻坐标", () => {
       ),
       null,
     );
-    assert.deepEqual(drillCell(result, result.rows[0], headcountCol), {
-      column: "headcount",
-      metric: "active_headcount",
-      cell_coordinates: { dept: 1 },
-      bucket_idx: 0,
-    });
   });
 });
 
@@ -180,6 +179,137 @@ describe("五种图型编译与语义可读性守护", () => {
     assert.match(negFallback.fallbackReason ?? "", /负数/);
   });
 
+  test("饼图的重复分类、负数和全零使用同一语义回退", () => {
+    const rows = [
+      { bucket_idx: 0, dept: "a", headcount: 5 },
+      { bucket_idx: 0, dept: "b", headcount: 3 },
+    ];
+    const view: Presentation = { type: "pie", y: ["headcount"] };
+    for (const [data, reason] of [
+      [[...rows, rows[0]], /同一分类/],
+      [[rows[0], { ...rows[1], headcount: -1 }], /负数/],
+      [rows.map((row) => ({ ...row, headcount: 0 })), /大于零/],
+    ] as const) {
+      const result = makeResult({ rows: [...data] });
+      const server = evaluatePresentationGuard(result, view, false);
+      const client = compileView(result, view);
+      assert.equal(server.presentation.type, "table");
+      assert.equal(client.block.type, "table");
+      assert.match(client.fallbackReason ?? "", reason);
+      assert.equal(client.fallbackReason, server.presentation_fallback?.reason);
+    }
+  });
+
+  test("折线图拒绝堆叠，单轴柱状图的折线系列也无法堆叠", () => {
+    const base = makeResult();
+    const line = makeResult({
+      rows: [
+        { bucket_idx: 0, headcount: 3 },
+        { bucket_idx: 1, headcount: 4 },
+      ],
+      columns: [headcountCol],
+      metadata: {
+        ...base.metadata,
+        buckets: [
+          { from: "2026-04", to: "2026-04", kind: "primary" },
+          { from: "2026-05", to: "2026-05", kind: "primary" },
+        ],
+      },
+    });
+    const lineIntent = { type: "line", stack: true } as const;
+    const compiled = compileView(line, lineIntent);
+    assert.equal(compiled.block.type, "table");
+    assert.match(compiled.fallbackReason ?? "", /只有柱状图支持堆叠/);
+    assert.equal(
+      compiled.fallbackReason,
+      evaluatePresentationGuard(line, lineIntent, false).presentation_fallback?.reason,
+    );
+    const bar: Presentation = {
+      type: "bar",
+      y: ["headcount"],
+      stack: true,
+      preferences: { series: { headcount: { form: "line" } } },
+    };
+    assert.match(compileView(base, bar).fallbackReason ?? "", /不能使用折线系列/);
+    assert.equal(evaluatePresentationGuard(base, bar, false).presentation.type, "table");
+  });
+
+  test("占比按指标来源和实际计算期间关联，多个分母时不猜测", () => {
+    const april = { from: "2026-04", to: "2026-04" };
+    const may = { from: "2026-05", to: "2026-05" };
+    const share = (
+      key: string,
+      evaluated: typeof april,
+      over_dimension = "dept",
+    ): ColumnMetadata => ({
+      key,
+      title: key,
+      role: "measure",
+      format: "percent",
+      provenance: { kind: "percent_of_total", metric: "active_headcount", over_dimension },
+      periods: [{ ...may, evaluated, kind: "primary" }],
+    });
+    const base = makeResult();
+    const result = makeResult({
+      columns: [
+        ...base.columns.filter((col) => col.role === "dimension"),
+        { ...headcountCol, key: "count_april", period: april },
+        { ...headcountCol, key: "count_may", period: may },
+        share("share_april", april),
+        share("share_may", may),
+      ],
+      rows: [
+        {
+          bucket_idx: 0,
+          dept: "a",
+          count_april: 5,
+          count_may: 6,
+          share_april: 0.4,
+          share_may: 0.25,
+          other_share: 0.1,
+        },
+        {
+          bucket_idx: 0,
+          dept: "b",
+          count_april: 7,
+          count_may: 14,
+          share_april: 0.6,
+          share_may: 0.75,
+          other_share: 0.9,
+        },
+      ],
+    });
+    const bar = compileView(result, { type: "bar" }).block;
+    assert.equal(bar.type, "bar");
+    assert.deepEqual(
+      bar.chart.model.legend.map((item) => item.share?.values),
+      [
+        [0.4, 0.6],
+        [0.25, 0.75],
+      ],
+    );
+    const pie = compileView(result, { type: "pie", y: ["count_may"] }).block;
+    assert.equal(pie.type, "pie");
+    assert.deepEqual(
+      pie.chart.model.legend.map((item) => item.share?.values[0]),
+      [0.25, 0.75],
+    );
+
+    const ambiguous = {
+      ...result,
+      columns: [...result.columns, share("other_share", may, "region")],
+    };
+    const singleBar = compileView(ambiguous, { type: "bar", y: ["count_may"] }).block;
+    assert.equal(singleBar.type, "bar");
+    assert.equal(singleBar.chart.model.legend[0].share, undefined);
+    const ambiguousPie = compileView(ambiguous, { type: "pie", y: ["count_may"] }).block;
+    assert.equal(ambiguousPie.type, "pie");
+    assert.deepEqual(
+      ambiguousPie.chart.model.legend.map((item) => item.share?.values[0]),
+      [0.3, 0.7],
+    );
+  });
+
   test("bar：单系列横向自动进入 RankRows，附带 companion percent_of_total 占比；支持双轴、堆叠与分类上限", () => {
     const shareCol: ColumnMetadata = {
       key: "headcount_share",
@@ -213,7 +343,7 @@ describe("五种图型编译与语义可读性守护", () => {
     if (rank.block.type !== "bar") return;
     assert.equal(rank.block.chart.layout, "rank");
     assert.deepEqual(rank.block.chart.model.categories, ["研发部", "市场部"]);
-    assert.deepEqual(rank.block.chart.model.share, {
+    assert.deepEqual(rank.block.chart.model.legend[0].share, {
       title: "占比",
       values: [0.667, 0.333],
     });
@@ -225,21 +355,31 @@ describe("五种图型编译与语义可读性守护", () => {
     ]);
 
     // 双轴柱折混合图走纵向 cartesian
-    const combo = compileView(makeResult(), {
-      type: "bar",
-      y: ["headcount"],
-      y2: ["attrition_rate"],
-      preferences: {
-        series: { attrition_rate: { form: "line", color: "#3b6fdb" } },
-        value_labels: "main",
+    const base = makeResult();
+    const combo = compileView(
+      makeResult({
+        columns: [...base.columns, shareCol],
+        rows: base.rows.map((row) => ({ ...row, headcount_share: 0.42 })),
+      }),
+      {
+        type: "bar",
+        y: ["headcount"],
+        y2: ["attrition_rate"],
+        preferences: {
+          series: { attrition_rate: { form: "line", color: "#3b6fdb" } },
+          value_labels: "main",
+        },
       },
-    });
+    );
     assert.equal(combo.block.type, "bar");
     if (combo.block.type !== "bar") return;
     assert.equal(combo.block.chart.layout, undefined);
     assert.deepEqual(combo.block.chart.model.axes.y, ["integer", "percent"]);
     assert.equal(combo.block.chart.model.legend[1].axis, 1);
     assert.equal(combo.block.chart.model.legend[1].color, "#3b6fdb");
+    const readout = readoutModel(combo.block.chart, 0);
+    assert.equal(readout.rows[0].secondary, "42.0%");
+    assert.equal(readout.rows[1].secondary, undefined);
 
     // 堆叠柱状图（带 groupBy + label_for）
     const stackedResult = makeResult({
@@ -274,7 +414,7 @@ describe("五种图型编译与语义可读性守护", () => {
           dept_name: "市场部",
           level: "a",
           level_name: "初级",
-          headcount: 35,
+          headcount: 0,
         },
       ],
     });
@@ -292,6 +432,42 @@ describe("五种图型编译与语义可读性守护", () => {
       stacked.block.chart.model.legend.map((item) => item.name),
       ["初级", "高级"],
     );
+    assert.deepEqual(stacked.block.chart.model.legend[0].values, [40, 0]);
+    assert.deepEqual(stacked.block.chart.model.legend[1].values, [80, null]);
+    assert.equal(stacked.block.chart.model.records?.points[0][1]?.row, 2);
+    assert.equal(stacked.block.chart.model.records?.points[1][1], null);
+
+    const grouped = compileView(stackedResult, { type: "bar", x: "dept", groupBy: "level" });
+    assert.equal(grouped.block.type, "bar");
+    assert.deepEqual(grouped.block.chart.model.legend[0].values, [40, 0]);
+    assert.deepEqual(grouped.block.chart.model.legend[1].values, [80, null]);
+
+    for (const format of ["percent", "decimal", "currency"] as const) {
+      const sparseAverage = compileView(
+        {
+          ...stackedResult,
+          columns: [
+            ...stackedResult.columns.filter((col) => col.key !== "headcount"),
+            { key: "average", role: "measure", title: "均值", format, additive: false },
+          ],
+          rows: stackedResult.rows.map((row) => ({ ...row, average: row.headcount })),
+        },
+        { type: "bar", x: "dept", groupBy: "level", y: ["average"] },
+      );
+      assert.equal(sparseAverage.block.type, "bar");
+      assert.deepEqual(sparseAverage.block.chart.model.legend[0].values, [40, 0]);
+      assert.deepEqual(sparseAverage.block.chart.model.legend[1].values, [80, null]);
+    }
+
+    const suppressedCount = compileView(
+      makeResult({
+        columns: stackedResult.columns,
+        rows: [...stackedResult.rows, { bucket_idx: 0, dept: 2, level: "b", headcount: null }],
+      }),
+      { type: "bar", x: "dept", groupBy: "level" },
+    );
+    assert.equal(suppressedCount.block.type, "bar");
+    assert.deepEqual(suppressedCount.block.chart.model.legend[1].values, [80, null]);
 
     // 超过 50 个分类回退表格
     const tooManyCats = makeResult({
@@ -307,6 +483,73 @@ describe("五种图型编译与语义可读性守护", () => {
       })),
     });
     assert.equal(compileView(tooManyCats, { type: "bar" }).block.type, "table");
+  });
+
+  test("柱状图按语义层的纵向判定与分类上限回退", () => {
+    const views: Presentation[] = [
+      { type: "bar", y: ["headcount"] },
+      { type: "bar", y: ["headcount"], y2: ["attrition_rate"] },
+      { type: "bar", y: ["headcount"], preferences: { series: { headcount: { form: "line" } } } },
+      {
+        type: "bar",
+        y: ["headcount"],
+        preferences: { series: { attrition_rate: { form: "line" } } },
+      },
+    ];
+    for (const [index, view] of views.entries()) {
+      const vertical = isVerticalBarChart(view, view.preferences);
+      assert.equal(vertical, index === 1 || index === 2);
+      const limit = barCategoryLimit(view, view.preferences);
+      for (const length of [limit, limit + 1]) {
+        const result = makeResult({
+          rows: Array.from({ length }, (_, i) => ({
+            bucket_idx: 0,
+            dept: i,
+            headcount: i + 1,
+            attrition_rate: 0.07,
+          })),
+        });
+        const actual = compileView(result, view);
+        const expected = length === limit ? "bar" : "table";
+        assert.equal(actual.block.type, expected);
+        assert.equal(evaluatePresentationGuard(result, view, false).presentation.type, expected);
+        if (actual.block.type === "bar") {
+          assert.equal(actual.block.chart.layout, vertical ? undefined : "rank");
+        }
+      }
+    }
+  });
+
+  test("柱状图与语义层共享拆分系列上限、双轴堆叠和锁定维度约束", () => {
+    const base = makeResult();
+    const view: Presentation = { type: "bar", x: "dept", y: ["headcount"] };
+    const splitResult = {
+      ...base,
+      columns: [...base.columns, { key: "team", title: "团队", role: "dimension" as const }],
+      rows: Array.from({ length: PRESENTATION_LIMITS.maxLineSeries + 1 }, (_, i) => ({
+        bucket_idx: 0,
+        dept: i % 2,
+        team: i,
+        headcount: i + 1,
+      })),
+    };
+    for (const [result, intent] of [
+      [splitResult, { ...view, groupBy: "team" }],
+      [base, { ...view, stack: true, y2: ["attrition_rate"] }],
+      [base, { type: "bar", stack: true }],
+      [
+        {
+          ...splitResult,
+          columns: splitResult.columns.map((col) =>
+            col.key === "team" ? { ...col, locked_single_value: true } : col,
+          ),
+        },
+        { ...view, groupBy: "team" },
+      ],
+    ] satisfies [QueryResult, Presentation][]) {
+      assert.equal(evaluatePresentationGuard(result, intent, false).presentation.type, "table");
+      assert.equal(compileView(result, intent).block.type, "table");
+    }
   });
 
   test("line：支持同比叠加折线、多系列上限 5、双轴单位隔离（% 与 pp 不共轴）", () => {
@@ -327,6 +570,10 @@ describe("五种图型编译与语义可读性守护", () => {
           { from: "2025-01", to: "2025-01", kind: "comparison" },
           { from: "2025-02", to: "2025-02", kind: "comparison" },
         ],
+        comparison_pairs: [
+          { primary_bucket: 0, comparison_bucket: 2, label: "较上年同期" },
+          { primary_bucket: 1, comparison_bucket: 3, label: "较上年同期" },
+        ],
       },
       rows: [
         { bucket_idx: 0, headcount: 120 },
@@ -343,8 +590,8 @@ describe("五种图型编译与语义可读性守护", () => {
     assert.deepEqual(
       yoy.block.chart.model.legend.map((s) => ({ name: s.name, values: s.values })),
       [
-        { name: "2026年", values: [120, 130] },
-        { name: "2025年", values: [100, 110] },
+        { name: "2026年1—2月", values: [120, 130] },
+        { name: "2025年1—2月", values: [100, 110] },
       ],
     );
     assert.deepEqual(yoy.block.chart.model.records?.points, [
@@ -420,6 +667,88 @@ describe("五种图型编译与语义可读性守护", () => {
     assert.equal(autoSplitAxis.block.type, "line");
     if (autoSplitAxis.block.type !== "line") return;
     assert.deepEqual(autoSplitAxis.block.chart.model.axes.y, ["percent", "percentage_point"]);
+  });
+
+  test("自定义折线按服务端坐标配对，图例和读数保留基准期间", () => {
+    const result = makeResult();
+    const custom = makeResult({
+      columns: [headcountCol],
+      rows: [120, 130, 100, 110].map((headcount, bucket_idx) => ({ bucket_idx, headcount })),
+      metadata: {
+        ...result.metadata,
+        buckets: [
+          { from: "2026-04", to: "2026-04", kind: "primary" },
+          { from: "2026-05", to: "2026-05", kind: "primary" },
+          { from: "2025-02", to: "2025-02", kind: "comparison" },
+          { from: "2025-01", to: "2025-01", kind: "comparison" },
+        ],
+        comparison_pairs: [
+          { primary_bucket: 1, comparison_bucket: 2, label: "较2025年2月" },
+          { primary_bucket: 0, comparison_bucket: 3, label: "较2025年1月" },
+        ],
+      },
+      comparison_deltas: [
+        {
+          row: 0,
+          summary: false,
+          primary_bucket: 0,
+          comparison_bucket: 3,
+          column: "headcount",
+          value: 0.09,
+          format: "percent",
+        },
+      ],
+    });
+    const { block } = compileView(custom, { type: "line" });
+    assert.equal(block.type, "line");
+    assert.deepEqual(block.chart.model.categories, ["2026-04", "2026-05"]);
+    assert.deepEqual(block.chart.model.legend[1].values, [110, 100]);
+    const { rows } = readoutModel(block.chart, 0);
+    assert.equal(rows[0].delta, "+9.0%");
+    assert.equal(rows[1].name, "2025年1—2月");
+  });
+
+  test("缺少完整的一一配对时，多期间折线按时间显示同一指标", () => {
+    const base = makeResult();
+    const buckets: QueryResult["metadata"]["buckets"] = [
+      { from: "2026-04", to: "2026-04", kind: "primary" },
+      { from: "2026-05", to: "2026-05", kind: "primary" },
+      ...["2025-01", "2025-02", "2025-03", "2025-04"].map((month) => ({
+        from: month,
+        to: month,
+        kind: "comparison" as const,
+      })),
+    ];
+    const incomplete = [{ primary_bucket: 0, comparison_bucket: 2, label: "较2025年1月" }];
+    for (const [count, pairs] of [
+      [6, undefined],
+      [4, undefined],
+      [4, incomplete],
+      [4, [...incomplete, { ...incomplete[0], primary_bucket: 1 }]],
+    ] as const) {
+      const result = makeResult({
+        columns: [headcountCol],
+        rows: Array.from({ length: count }, (_, bucket_idx) => ({
+          bucket_idx,
+          headcount: bucket_idx + 10,
+        })),
+        metadata: {
+          ...base.metadata,
+          buckets: buckets.slice(0, count),
+          comparison_pairs: pairs ? [...pairs] : undefined,
+        },
+      });
+      const { block } = compileView(result, { type: "line" });
+      assert.equal(block.type, "line");
+      assert.equal(block.chart.model.legend.length, 1);
+      assert.deepEqual(
+        block.chart.model.categories,
+        buckets
+          .slice(0, count)
+          .map((bucket) => bucket.from)
+          .sort(),
+      );
+    }
   });
 
   test("kpi：直读后端 totals 且零前端运算；缺失 totals 时仅透传单行原始值；支持 locked_single_value", () => {

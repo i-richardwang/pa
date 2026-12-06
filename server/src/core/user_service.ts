@@ -1,5 +1,6 @@
 import {
   authorization,
+  adminUsersListQuery,
   createUserInputDto,
   type adminUserDto,
   type SemanticCatalog,
@@ -43,17 +44,7 @@ export function createUserService(db: SqliteDatabase, catalog: SemanticCatalog, 
   return {
     async list(p: Principal, input: unknown = {}) {
       adminOnly(p);
-      const filter = z
-        .object({
-          search: z.string().default(""),
-          role: authorization.shape.role.optional(),
-          sort: z.enum(["created_at", "name", "email", "role"]).default("created_at"),
-          order: z.enum(["asc", "desc"]).default("desc"),
-          page: z.coerce.number().int().min(1).max(100000).default(1),
-          page_size: z.coerce.number().int().min(1).max(200).optional(),
-          limit: z.coerce.number().int().min(1).max(200).optional(),
-        })
-        .parse(input);
+      const filter = adminUsersListQuery.parse(input);
       const size = filter.page_size ?? filter.limit ?? 50;
       const ctx = await accounts().$context;
       const users: (z.infer<typeof adminUserDto> & { created_at: number })[] = [];
@@ -87,7 +78,9 @@ export function createUserService(db: SqliteDatabase, catalog: SemanticCatalog, 
         (a, b) =>
           (field === "created_at"
             ? a.created_at - b.created_at
-            : a[field].localeCompare(b[field])) * (filter.order === "asc" ? 1 : -1) ||
+            : field === "banned"
+              ? Number(a.banned) - Number(b.banned)
+              : a[field].localeCompare(b[field])) * (filter.order === "asc" ? 1 : -1) ||
           a.id.localeCompare(b.id),
       );
       const start = (filter.page - 1) * size;

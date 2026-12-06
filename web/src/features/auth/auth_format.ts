@@ -41,7 +41,7 @@ export function describeOAuthScope(scope: string): string {
   return OAUTH_SCOPE_TITLES[scope] ?? scope;
 }
 
-export type ParsedOAuthConsentParams = {
+type ParsedOAuthConsentParams = {
   oauthQuery: string;
   clientId: string;
   redirectUri: string;
@@ -98,7 +98,7 @@ export function formatSensitiveScope(scope: string, catalog?: CatalogDto): strin
   return SENSITIVE_SCOPE_FALLBACK_LABELS[scope] ?? scope;
 }
 
-export type OrgScopeSummary =
+type OrgScopeSummary =
   | { kind: "all"; label: string }
   | { kind: "empty"; label: string }
   | { kind: "scoped"; organizations: string[]; departments: string[] };

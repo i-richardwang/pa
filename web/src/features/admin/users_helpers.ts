@@ -1,5 +1,4 @@
-import type { AdminUserDto, CatalogDto, OrgScope } from "@pa/semantic";
-import type { UsersListParams } from "#/queries";
+import type { AdminUserDto, AdminUsersListQuery, CatalogDto, OrgScope } from "@pa/semantic";
 import type { SortState } from "#/ui/index";
 import type { RoleFilterValue, UserRole } from "./users_guard";
 
@@ -7,7 +6,7 @@ export const USERS_PAGE_SIZE = 20;
 export const USERS_SEARCH_DEBOUNCE_MS = 250;
 export const MIN_PASSWORD_LENGTH = 8;
 
-export type UserSortKey = "created_at" | "name" | "email" | "role";
+export type UserSortKey = NonNullable<AdminUsersListQuery["sort"]>;
 
 export const DEFAULT_USER_SORT: NonNullable<SortState<UserSortKey>> = {
   key: "created_at",
@@ -42,7 +41,7 @@ export function buildUsersQueryParams(input: {
   sort: SortState<UserSortKey>;
   page: number;
   pageSize?: number;
-}): UsersListParams {
+}): AdminUsersListQuery {
   return {
     ...(input.search ? { search: input.search } : {}),
     ...(input.roleFilter !== "all" ? { role: input.roleFilter } : {}),

@@ -220,3 +220,34 @@ test("formulas cannot combine a calendar metric and a metric on an observation a
     /Inconsistent time axes: mixed/,
   );
 });
+
+test("catalog dimensions normalize public notes and reject inconsistent dimension kinds", () => {
+  const dims = dataset.dimensions.map((d) => ({
+    ...d,
+    ...(d.id === "city" && {
+      dimension_kind: "overlapping",
+      user_note: true,
+      description: "  服务城市  ",
+    }),
+    ...(d.id === "region" && { user_note: false }),
+    ...(d.id === "grade" && { user_note: "  职级口径  " }),
+  }));
+  const custom = { ...dataset, dimensions: dims };
+  const catalog = assembleSemanticPackage({ ...files, datasets: [custom] });
+  assert.equal(catalog.dimensions.get("city")?.user_note, "服务城市");
+  assert.equal(catalog.dimensions.get("region")?.user_note, undefined);
+  assert.equal(catalog.dimensions.get("grade")?.user_note, "职级口径");
+  assert.equal(
+    catalog.datasets.get(dataset.id)?.dimensions.find((d) => d.id === "city")?.user_note,
+    "服务城市",
+  );
+  assert.equal(catalog.dimensions.get("city")?.dimension_kind, "overlapping");
+  assert.throws(
+    () =>
+      assembleSemanticPackage({
+        ...files,
+        datasets: [dataset, { ...custom, id: "other", record_set: undefined }],
+      }),
+    /Conflicting dimension city/,
+  );
+});

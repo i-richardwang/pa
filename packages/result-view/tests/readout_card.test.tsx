@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
+import type { QueryResult } from "@pa/semantic";
 import { chartMarkerClass } from "../src/chart_config.ts";
-import type { ReadoutModel } from "../src/compiler/readout.ts";
+import { compileView } from "../src/compiler/index.ts";
+import { readoutModel, type ReadoutModel } from "../src/compiler/readout.ts";
 import { ReadoutCard } from "../src/components/ReadoutCard.tsx";
 import { renderHtml } from "./_dom.ts";
 
@@ -61,6 +63,73 @@ test("占比和差值显示在值下方，使用中性色", async () => {
   expect(html).not.toContain("text-pa-success");
   expect(html).not.toContain("text-pa-danger");
 });
+
+test.each([
+  { format: "integer", deltaFormat: "percent", value: 0.125, label: "+12.5%" },
+  { format: "percent", deltaFormat: "percentage_point", value: 0.012, label: "+1.2 pp" },
+] as const)(
+  "对照折线的悬停和钉住读数读取服务端 $deltaFormat 差值",
+  ({ format, deltaFormat, value, label }) => {
+    const result: QueryResult = {
+      columns: [{ key: "metric", title: "指标", role: "measure", format }],
+      rows: [
+        { bucket_idx: 3, metric: 10 },
+        { bucket_idx: 1, metric: 30 },
+        { bucket_idx: 2, metric: 11 },
+        { bucket_idx: 0, metric: 12 },
+      ],
+      summary_rows: [],
+      comparison_deltas: [
+        {
+          row: 3,
+          summary: false,
+          primary_bucket: 0,
+          comparison_bucket: 2,
+          column: "metric",
+          format: deltaFormat,
+          value,
+        },
+        {
+          row: 1,
+          summary: false,
+          primary_bucket: 1,
+          comparison_bucket: 3,
+          column: "metric",
+          format: deltaFormat,
+          value: null,
+        },
+      ],
+      metadata: {
+        as_of_month: "2026-02",
+        time_context: {},
+        observation_scopes: [],
+        org_scope_summary: { kind: "all" },
+        suppressed_count: 0,
+        selection_scope: { anchor_bucket: 1 },
+        duration_ms: 1,
+        snapshot_fingerprint: "demo",
+        buckets: [
+          { from: "2026-01", to: "2026-01", kind: "primary" },
+          { from: "2026-02", to: "2026-02", kind: "primary" },
+          { from: "2025-03", to: "2025-03", kind: "comparison" },
+          { from: "2025-04", to: "2025-04", kind: "comparison" },
+        ],
+        comparison_pairs: [
+          { primary_bucket: 0, comparison_bucket: 2, label: "较2025年3月" },
+          { primary_bucket: 1, comparison_bucket: 3, label: "较2025年4月" },
+        ],
+      },
+    };
+    const { block } = compileView(result, { type: "line" });
+    if (block.type !== "line") throw new Error("预期生成对照折线");
+    for (const pinned of [false, true]) {
+      const html = card(readoutModel(block.chart, 0), { pinned });
+      expect(html).toContain("2025年3—4月");
+      expect(html.split(label)).toHaveLength(2);
+      expect(card(readoutModel(block.chart, 1), { pinned })).not.toContain(label);
+    }
+  },
+);
 
 test("只有钉住后才显示关闭按钮和可点击的行", async () => {
   const model: ReadoutModel = {

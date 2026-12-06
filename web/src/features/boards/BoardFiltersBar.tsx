@@ -1,5 +1,15 @@
 import { monthLabel } from "@pa/result-view";
-import type { CalendarGrain, CatalogDto, OrgSelection, TimeSpec, Wave } from "@pa/semantic";
+import {
+  allowedGrainsForTime,
+  timeCompareOf,
+  timeGrainOf,
+  withTimeCompare,
+  withCalendarGrain,
+  type CatalogDto,
+  type OrgSelection,
+  type TimeSpec,
+  type Wave,
+} from "@pa/semantic";
 import {
   BookmarkCheckIcon,
   Building2Icon,
@@ -28,25 +38,20 @@ import {
   TooltipPopup,
   TooltipTrigger,
 } from "#/ui/index";
+import { collectCatalogWaves } from "#/lib/catalog_waves";
 import {
-  allowedGrainsForTimeSpec,
-  type BoardFilterState,
-  collectCatalogWaves,
-  formatCompareSummary,
-  formatOrgFilterSummary,
-  formatTimeSpecSummary,
-  grainLabel,
-  timeSpecCompare,
-  timeSpecGrain,
-  timeSpecWithCompare,
-  timeSpecWithGrain,
-} from "./board_filters";
+  defaultCustomComparisonRange,
+  formatComparisonLabel,
+  formatTimeSummary,
+  GRAIN_LABELS,
+} from "#/ui/kit/time_presentation";
+import { type BoardFilterState, formatOrgFilterSummary } from "./board_filters";
 
 const TRAILING_MONTH_PRESETS = [6, 12, 24] as const;
 
-type PickerKind = "single_month" | "month_range" | null;
+type PickerKind = "single_month" | "month_range" | "custom_compare" | null;
 
-export type BoardFiltersBarProps = {
+type BoardFiltersBarProps = {
   filters: BoardFilterState;
   onChange: (next: BoardFilterState) => void;
   catalog?: CatalogDto;
@@ -93,14 +98,14 @@ export function BoardFiltersBar({
   const [picker, setPicker] = useState<PickerKind>(null);
 
   const anchorMonth = catalog?.as_of_month ?? "2026-01";
-  const waves = useMemo<Wave[]>(() => collectCatalogWaves(catalog), [catalog]);
-  const grains = useMemo(() => allowedGrainsForTimeSpec(filters.time), [filters.time]);
-  const activeGrain = timeSpecGrain(filters.time);
-  const activeCompare = timeSpecCompare(filters.time);
+  const waves = useMemo<Wave[]>(() => collectCatalogWaves(catalog, "descending"), [catalog]);
+  const grains = useMemo(() => allowedGrainsForTime(filters.time), [filters.time]);
+  const activeGrain = timeGrainOf(filters.time);
+  const activeCompare = timeCompareOf(filters.time);
 
   const orgSelectionCount = filters.organizations.length + filters.department_ids.length;
   const orgSummary = formatOrgFilterSummary(filters, catalog?.org_directory);
-  const timeSummary = formatTimeSpecSummary(filters.time, waves);
+  const timeSummary = formatTimeSummary(filters.time, { waves, surface: "board" });
 
   function setTime(next: TimeSpec | null): void {
     onChange({ ...filters, time: next });
@@ -130,6 +135,8 @@ export function BoardFiltersBar({
     filters.time?.kind === "range"
       ? { from: filters.time.from, to: filters.time.to }
       : { from: `${anchorMonth.slice(0, 4)}-01`, to: anchorMonth };
+
+  const customCompareValue = defaultCustomComparisonRange(filters.time, anchorMonth, "board_range");
 
   const currentTimeTooltip = catalog?.as_of_month
     ? `${timeSummary} · 数据截至 ${monthLabel(catalog.as_of_month)}`
@@ -336,16 +343,16 @@ export function BoardFiltersBar({
             bordered
             columns={grains.length}
             onValueChange={(values) => {
-              const picked = values[0] as CalendarGrain | undefined;
+              const picked = grains.find((grain) => grain === values[0]);
               if (picked && picked !== activeGrain && filters.time) {
-                setTime(timeSpecWithGrain(filters.time, picked));
+                setTime(withCalendarGrain(filters.time, picked));
               }
             }}
             value={[activeGrain]}
           >
             {grains.map((grain) => (
               <ToggleGroupItem className="px-2 text-xs" key={grain} value={grain}>
-                {grainLabel(grain)}
+                {GRAIN_LABELS[grain]}
               </ToggleGroupItem>
             ))}
           </ToggleGroup>
@@ -366,14 +373,14 @@ export function BoardFiltersBar({
                 aria-hidden="true"
                 className="size-3.5 shrink-0 text-pa-muted"
               />
-              <span className="truncate">{formatCompareSummary(filters.time)}</span>
+              <span className="truncate">{formatComparisonLabel(filters.time, "board")}</span>
             </PopoverTrigger>
             <PopoverPopup align="start" width="list">
               <PopoverListPanel>
                 <PopoverListRow
                   onClick={() => {
                     if (filters.time) {
-                      setTime(timeSpecWithCompare(filters.time, undefined, anchorMonth));
+                      setTime(withTimeCompare(filters.time, undefined));
                     }
                     setCompareOpen(false);
                   }}
@@ -386,7 +393,7 @@ export function BoardFiltersBar({
                   <PopoverListRow
                     onClick={() => {
                       if (filters.time) {
-                        setTime(timeSpecWithCompare(filters.time, "previous_period", anchorMonth));
+                        setTime(withTimeCompare(filters.time, "previous_period"));
                       }
                       setCompareOpen(false);
                     }}
@@ -401,7 +408,7 @@ export function BoardFiltersBar({
                 <PopoverListRow
                   onClick={() => {
                     if (filters.time) {
-                      setTime(timeSpecWithCompare(filters.time, "previous_year", anchorMonth));
+                      setTime(withTimeCompare(filters.time, "previous_year"));
                     }
                     setCompareOpen(false);
                   }}
@@ -411,6 +418,16 @@ export function BoardFiltersBar({
                   {filters.time.kind === "month" || filters.time.kind === "latest_month"
                     ? "与去年同月比较"
                     : "与去年同期比较"}
+                </PopoverListRow>
+                <PopoverListRow
+                  onClick={() => {
+                    setCompareOpen(false);
+                    setPicker("custom_compare");
+                  }}
+                  selected={typeof activeCompare === "object"}
+                  trailing={popoverListCheck(typeof activeCompare === "object")}
+                >
+                  自定义基准期…
                 </PopoverListRow>
               </PopoverListPanel>
             </PopoverPopup>
@@ -516,6 +533,23 @@ export function BoardFiltersBar({
         open={picker === "month_range"}
         toLabel="结束月份"
         value={rangeValue}
+      />
+
+      <MonthRangePickerDialog
+        current={catalog?.as_of_month}
+        fromLabel="基准起始月"
+        label="选择基准对比期间"
+        onOpenChange={(open) => {
+          if (!open) setPicker(null);
+        }}
+        onValueChange={({ from, to }) => {
+          if (filters.time) {
+            setTime(withTimeCompare(filters.time, { kind: "custom", from, to }));
+          }
+        }}
+        open={picker === "custom_compare"}
+        toLabel="基准结束月"
+        value={customCompareValue}
       />
     </div>
   );

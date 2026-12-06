@@ -8,10 +8,10 @@ import {
   type McpUiToolCancelledNotification,
   type McpUiToolInputNotification,
   type McpUiToolResultNotification,
-} from "@modelcontextprotocol/ext-apps/app-with-deps";
+} from "@modelcontextprotocol/ext-apps";
 import { type CSSProperties, useSyncExternalStore } from "react";
 
-export type SafeAreaInsets = {
+type SafeAreaInsets = {
   top: number;
   right: number;
   bottom: number;
@@ -41,7 +41,7 @@ export const HOST_SHELL_INITIAL: HostShellState = {
   capabilities: undefined,
 };
 
-export type HostStore<S> = {
+type HostStore<S> = {
   get: () => S;
   set: (patch: Partial<S> | ((current: S) => Partial<S>)) => void;
   use: () => S;
@@ -53,7 +53,7 @@ export type HostShellLifecycleApp = Pick<
   "connect" | "getHostContext" | "getHostCapabilities" | "onteardown" | "addEventListener"
 >;
 
-export type ConnectHostShellHandlers = {
+type ConnectHostShellHandlers = {
   onToolInput?: (params: McpUiToolInputNotification["params"]) => void;
   onToolResult?: (params: McpUiToolResultNotification["params"]) => void;
   onToolCancelled?: (params: McpUiToolCancelledNotification["params"]) => void;

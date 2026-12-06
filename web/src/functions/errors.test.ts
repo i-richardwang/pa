@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LimitExceededError, UnauthorizedError, ValidationError } from "@pa/server/errors";
+import {
+  LimitExceededError,
+  PrivateReportsConflictError,
+  UnauthorizedError,
+  ValidationError,
+} from "@pa/server/errors";
 import { z } from "zod";
-import { normalizeAppError, parseAppErrorPayload } from "../lib/errors.ts";
+import {
+  normalizeAppError,
+  parseAppErrorPayload,
+  getPrivateReportsConflict,
+} from "../lib/errors.ts";
 import { serializeBusinessError } from "./errors.ts";
 import { validate } from "./inputs.ts";
 
@@ -29,6 +38,28 @@ test("serialized server errors retain business codes, limit details and field di
     assert.deepEqual(parseAppErrorPayload(JSON.parse(transmitted.message)), payload);
     assert.deepEqual(parseAppErrorPayload(normalizeAppError(transmitted)), payload);
   }
+});
+
+test("shared-board conflicts preserve the report list and status after serialization", () => {
+  const reports = [
+    { id: "private-report", name: "私有报告", revision: 3 },
+    { id: "another-report", name: "另一个私有报告", revision: 1 },
+  ];
+  const serialized = serializeBusinessError(new PrivateReportsConflictError(reports));
+  const received = new Error(serialized.message);
+
+  assert.equal(normalizeAppError(received).code, "private_reports_on_shared_board");
+  assert.equal(normalizeAppError(received).status, 409);
+  assert.deepEqual(getPrivateReportsConflict(received), reports);
+  assert.equal(getPrivateReportsConflict(new Error("其他冲突")), null);
+  assert.equal(
+    getPrivateReportsConflict({
+      code: "private_reports_on_shared_board",
+      message: "共享看板包含私有报告",
+      details: { reports: [...reports, { id: "invalid", name: "缺少修订号" }] },
+    }),
+    null,
+  );
 });
 
 test("input validation reaches the client with field errors and hides internal failures", () => {

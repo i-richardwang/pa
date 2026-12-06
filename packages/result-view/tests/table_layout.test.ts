@@ -43,6 +43,128 @@ function makeResult(overrides: Partial<QueryResult> = {}): QueryResult {
 }
 
 describe("默认表格布局", () => {
+  test("默认月份交叉表将配对月份的差值合并到同一对照列", () => {
+    const result = makeResult();
+    const compiled = compileTableLayout({
+      ...result,
+      columns: result.columns.filter((col) => col.role !== "dimension"),
+      rows: [
+        { bucket_idx: 0, headcount: 40 },
+        { bucket_idx: 1, headcount: 50 },
+        { bucket_idx: 2, headcount: 30 },
+        { bucket_idx: 3, headcount: 35 },
+      ],
+      summary_rows: [],
+      metadata: {
+        ...result.metadata,
+        buckets: [
+          { from: "2026-04", to: "2026-04", kind: "primary" },
+          { from: "2026-05", to: "2026-05", kind: "primary" },
+          { from: "2025-04", to: "2025-04", kind: "comparison" },
+          { from: "2025-05", to: "2025-05", kind: "comparison" },
+        ],
+        comparison_pairs: [
+          { primary_bucket: 0, comparison_bucket: 2, label: "较上年同期" },
+          { primary_bucket: 1, comparison_bucket: 3, label: "较上年同期" },
+        ],
+      },
+      comparison_deltas: [
+        {
+          row: 0,
+          summary: false,
+          primary_bucket: 0,
+          comparison_bucket: 2,
+          column: "headcount",
+          value: 0.12,
+          format: "percent",
+        },
+        {
+          row: 1,
+          summary: false,
+          primary_bucket: 1,
+          comparison_bucket: 3,
+          column: "headcount",
+          value: 0.23,
+          format: "percent",
+        },
+      ],
+    });
+    assert.deepEqual(
+      compiled.table.columns.map((col) => col.label),
+      ["月份", "2025", "2026", "较上年同期"],
+    );
+    assert.deepEqual(compiled.table.rows, [
+      ["4月", 30, 40, 0.12],
+      ["5月", 35, 50, 0.23],
+    ]);
+  });
+
+  test("差值叶子列计入交叉表列数上限", () => {
+    const result = makeResult();
+    const measures = Array.from(
+      { length: 81 },
+      (_, index): ColumnMetadata => ({
+        key: `metric_${index}`,
+        title: `指标 ${index}`,
+        role: "measure",
+        format: "integer",
+      }),
+    );
+    const { layout } = compileTableLayout(
+      {
+        ...result,
+        columns: measures,
+        metadata: {
+          ...result.metadata,
+          buckets: [
+            { from: "2026-05", to: "2026-05", kind: "primary" },
+            { from: "2026-04", to: "2026-04", kind: "comparison" },
+          ],
+          comparison_pairs: [{ primary_bucket: 0, comparison_bucket: 1, label: "较上期" }],
+        },
+      },
+      ["time"],
+    );
+    assert.equal(layout.state, "error");
+    assert.equal(layout.leafColumns, 243);
+  });
+
+  test("自定义对照重叠月份按桶保留主值、对照值和配对差值", () => {
+    const result = makeResult();
+    const compiled = compileTableLayout({
+      ...result,
+      columns: result.columns.filter((col) => col.role !== "dimension"),
+      rows: [60, 80, 40, 50].map((headcount, bucket_idx) => ({ bucket_idx, headcount })),
+      metadata: {
+        ...result.metadata,
+        buckets: [
+          { from: "2025-12", to: "2025-12", kind: "primary" },
+          { from: "2026-01", to: "2026-01", kind: "primary" },
+          { from: "2025-11", to: "2025-11", kind: "comparison" },
+          { from: "2025-12", to: "2025-12", kind: "comparison" },
+        ],
+        comparison_pairs: [
+          { primary_bucket: 0, comparison_bucket: 2, label: "较2025年11月" },
+          { primary_bucket: 1, comparison_bucket: 3, label: "较2025年12月" },
+        ],
+      },
+      comparison_deltas: [0.5, 0.6].map((value, row) => ({
+        row,
+        summary: false,
+        primary_bucket: row,
+        comparison_bucket: row + 2,
+        column: "headcount",
+        value,
+        format: "percent",
+      })),
+    });
+    assert.equal(compiled.layout.state, "applied");
+    assert.deepEqual(
+      compiled.table.columns.map((col) => col.label),
+      ["2025-11", "2025-12", "较2025年11月", "2025-12（对照）", "2026-01", "较2025年12月"],
+    );
+    assert.deepEqual(compiled.table.rows, [[40, 60, 0.5, 50, 80, 0.6]]);
+  });
   test("无多期间时生成平铺表格：维度放行、指标放列，仅可下钻列标记 drillable", () => {
     const result = makeResult({
       columns: [

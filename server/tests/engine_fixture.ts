@@ -82,9 +82,9 @@ export function sampleCatalog() {
         time_columns: { period_month: "month_date" },
         observation_scope: "Sample",
         dimensions: [
-          dimension("org"),
+          dimension("org", "string", { user_note: true }),
           dimension("unit", "string", { entity_label: "label" }),
-          dimension("label"),
+          dimension("label", "string", { user_note: false }),
           dimension("band", "string", { value_order: ["z", "a"] }),
           dimension("weight", "number", { numeric_filterable: true }),
           dimension("segment", "number"),
@@ -144,6 +144,11 @@ export function sampleCatalog() {
         { op: "count" },
         { guards: [{ kind: "minimum_support", support_metric: "private_support", threshold: 2 }] },
       ),
+      metric(
+        "guarded_null",
+        { op: "sum", column: "weight", where: { column: "weight", op: "one_of", value: [0] } },
+        { guards: [{ kind: "minimum_support", support_metric: "private_support", threshold: 2 }] },
+      ),
       { ...base, id: "nested", formula: { metric: "masked" } },
       metric(
         "ytd_mean",
@@ -162,7 +167,7 @@ export function sampleCatalog() {
 }
 export async function withSample<T>(
   fn: (e: Awaited<ReturnType<typeof createDuckDbEngine>>, dir: string) => Promise<T>,
-  large = false,
+  large: boolean | number = false,
 ) {
   const dir = await mkdtemp(join(tmpdir(), "pa-query-"));
   try {
@@ -190,7 +195,7 @@ export async function withSample<T>(
           ('org','x','other',NULL,4,'/q/x/',DATE '2025-02-01',4),
           ('=1+1','y','"quoted",','z',0,'/q/y/',DATE '2025-02-01',5)`;
         const rows = large
-          ? "SELECT 'org','u','label','z',1,'/p/u/',DATE '2025-02-01',i FROM range(50001) r(i)"
+          ? `SELECT 'org','u','label','z',1,'/p/u/',DATE '2025-02-01',i FROM range(${large === true ? 50_001 : large}) r(i)`
           : small;
         await conn.run(
           `COPY (SELECT *, to_json([split_part(path, '/', 2), label])::VARCHAR AS labels, segment AS record_id,0 AS low,4 AS high,month_date+10 AS stamp FROM (${rows}) t(org,unit,label,band,weight,path,month_date,segment)) TO $1 (FORMAT PARQUET)`,

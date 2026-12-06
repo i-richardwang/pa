@@ -1,3 +1,4 @@
+import { formatTimestamp } from "#/lib/timestamp";
 import { chartTitles, LoadingMark } from "@pa/result-view";
 import type { ReportDto } from "@pa/semantic";
 import { useQuery } from "@tanstack/react-query";
@@ -21,22 +22,7 @@ import {
   toastManager,
 } from "#/ui/index";
 
-const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
-
-function formatTimestamp(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return DATE_TIME_FORMATTER.format(date);
-}
-
-export type ReportVersionsSheetProps = {
+type ReportVersionsSheetProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   reportId: string;
@@ -137,6 +123,9 @@ export function ReportVersionsSheet({
                       </p>
                       <p className="mt-0.5 text-pa-muted text-xs tabular-nums">
                         {formatTimestamp(version.created_at)}
+                        {version.editor_name || version.editor_email
+                          ? ` · ${version.editor_name || version.editor_email}`
+                          : null}
                       </p>
                     </div>
                     <Button

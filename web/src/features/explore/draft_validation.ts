@@ -1,3 +1,4 @@
+import { columnDisplayTitle, dimensionDisplayTitle } from "#/lib/query_history";
 import {
   type CatalogDto,
   type Diagnostic,
@@ -11,8 +12,6 @@ import {
 } from "@pa/semantic";
 import {
   CALC_OP_SHORT_LABELS,
-  columnDisplayTitle,
-  dimensionDisplayTitle,
   FILTER_OP_LABELS,
   type FilterScalar,
   type MetricColumn,

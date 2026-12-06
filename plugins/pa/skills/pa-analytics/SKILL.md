@@ -1,15 +1,16 @@
 ---
 name: pa-analytics
-description: 使用 PA 查询组织与人才指标、各列独立期间和受控单元格记录，展示结果卡、保存报告或导出聚合数据。
+description: 使用 PA 查询组织与人才指标、核实业务口径、查看受控构成记录，以及交付结果卡、报告或 CSV。
 ---
 
 # PA 人才分析
 
-先用 `search_catalog` 的 `terms` 数组提交完整业务概念，按命中的术语、别名、成员说明与 `ai_context` 确定口径。仅使用当前查看者可见的成员；遇到多义术语时结合上下文确认。用 `list_dimension_values` 核实分组值和调研期次。
+用 `search_catalog` 查看目录。省略 `terms` 可获取完整的精简概览，传入完整业务术语可查看命中成员的完整定义与 `ai_context`。用 `list_dimension_values` 核实筛选值或调研期次，再用 `run_query` 执行分析。
 
-用 `run_query` 提交统一的 `query` 和可选 `presentation`。解读各列的时间与格式、实际观测范围、抑制和汇总信息。需要业务取舍时请用户确认；结构化校验错误可根据诊断修正。确有目录缺口时用 `submit_gap_feedback` 提交 `ask`、`detail`，省略逐人信息。
+1. 只依据当前目录、工具 Schema 与实际查询结果。指标、定义、口径和数值不得凭记忆补写。
+2. 目录已按当前查看者权限裁剪。需要进一步缩小组织范围时，将组织筛选写入 `run_query` 的 `query.org_filter`。
+3. 无结果卡时，用 Markdown 表格交付聚合数据，人数用整数，比率差用百分点。仅跨年同期称同比，仅与上月比较称月度环比，其他对照明确写基准期间。大表先给结论，再给关键行及完整结果入口。
+4. 先核对期间与筛选。用 `no_release` 标明未发布或未投放（若附沿用期次，注明其日期），用 `not_observed` 标明无可用观测；空值与真实零分开。Top-N 按 `selection_scope` 说明主期间锚点与选择范围。确认是目录缺口后再用 `submit_gap_feedback` 提交 `ask`、`detail`，省略逐人信息。
 
-用户需要交付时，`export_csv` 导出聚合结果，`manage_report` 查找、保存或更新报告。人员明细仅交付到交互卡片或控制台，可分享 `explore_url` 供用户查看。在 MCP Apps 宿主中用 `show_result_card` 显示结果，用 `show_record_card` 展示构成记录。
-
-- [查询结构与时间口径](references/query_patterns.md)
-- [结果、记录与报告交付](references/delivery_workflows.md)
+- [查询与时间写法](references/query_patterns.md)
+- [结果卡、构成记录、报告与导出](references/delivery_workflows.md)

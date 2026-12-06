@@ -287,9 +287,16 @@ describe("双轴、条形图与饼图", () => {
     const rank = buildHorizontalBarChart({
       categories: ["Band C", "Band B"],
       rows: [{ count: 60 }, { count: 40 }],
-      series: [{ key: "count", name: "人数", format: "number", axis: 0 }],
+      series: [
+        {
+          key: "count",
+          name: "人数",
+          format: "number",
+          axis: 0,
+          share: { title: "占比", values: [0.6, 0.4] },
+        },
+      ],
       format: "number",
-      share: { title: "占比", values: [0.6, 0.4] },
     });
     assert.equal(rank.layout, "rank");
     assert.equal(rank.height, 2 * RANK_ROW.height);

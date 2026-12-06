@@ -2,16 +2,13 @@ import { describe, expect, test } from "bun:test";
 import type { CatalogDto, SemanticQuery, Wave } from "@pa/semantic";
 import { timeOptionReason } from "./draft";
 import {
-  allowedGrainsFor,
-  applyComparisonChange,
   currentComparisonOption,
-  defaultTimeForKind,
+  defaultCustomComparisonRange,
   formatComparisonLabel,
   formatTimeSummary,
-  shiftYearMonth,
   summarizeResolvedTime,
-  withCalendarGrain,
-} from "./TimeBar";
+} from "#/ui/kit/time_presentation";
+import { defaultTimeForKind } from "./time_helpers";
 
 const WAVES: Wave[] = [
   { id: "w1", date: "2025-06-01", title: "2025 H1 调研" },
@@ -119,58 +116,35 @@ const MOCK_CATALOG: CatalogDto = {
 };
 
 describe("TimeBar pure helpers", () => {
-  test("shifts year-month cleanly across year boundaries", () => {
-    expect(shiftYearMonth("2026-01", -1)).toBe("2025-12");
-    expect(shiftYearMonth("2026-08", -12)).toBe("2025-08");
-    expect(shiftYearMonth("2025-12", 1)).toBe("2026-01");
+  test("seeds custom comparison from the board range or Explore's prior year", () => {
+    const time = { kind: "range", from: "2026-01", to: "2026-06", grain: "month" } as const;
+    expect(defaultCustomComparisonRange(time, "2026-08", "board_range")).toEqual({
+      from: "2026-01",
+      to: "2026-06",
+    });
+    expect(defaultCustomComparisonRange(time, "2026-08", "prior_year")).toEqual({
+      from: "2025-01",
+      to: "2025-06",
+    });
   });
 
-  test("resolves allowed grains and updates grain safely", () => {
-    expect(allowedGrainsFor({ kind: "latest_month" })).toEqual([]);
-    expect(allowedGrainsFor({ kind: "quarter", year: 2026, quarter: 2, grain: "total" })).toEqual([
-      "total",
-      "month",
-    ]);
-    expect(allowedGrainsFor({ kind: "ytd", grain: "month" })).toEqual([
-      "total",
-      "month",
-      "quarter",
-    ]);
+  test("labels named and custom comparisons", () => {
+    const latest = { kind: "latest_month", compare: "previous_year" } as const;
+    expect(currentComparisonOption(latest)).toBe("previous_year");
+    expect(formatComparisonLabel(latest)).toBe("对比去年同月");
+    expect(summarizeResolvedTime(latest, "2026-09")).toContain("对比 2025年9月");
     expect(
-      allowedGrainsFor({ kind: "range", from: "2025-01", to: "2026-08", grain: "month" }),
-    ).toEqual(["total", "month", "quarter", "year"]);
-
-    const updated = withCalendarGrain(
-      { kind: "trailing", count: 12, unit: "month", grain: "month" },
-      "quarter",
-    );
-    expect(updated.kind === "trailing" && updated.grain).toBe("quarter");
-  });
-
-  test("handles comparison transitions including latest_month promotion, ytd coercion, and custom ranges", () => {
-    const promoted = applyComparisonChange({ kind: "latest_month" }, "2026-08", "previous_year");
-    expect(promoted).toEqual({ kind: "month", month: "2026-08", compare: "previous_year" });
-    expect(currentComparisonOption(promoted)).toBe("previous_year");
-    expect(formatComparisonLabel(promoted)).toBe("对比去年同月");
-
-    const custom = applyComparisonChange(
-      { kind: "range", from: "2026-01", to: "2026-06", grain: "month" },
-      "2026-08",
-      { kind: "custom", from: "2025-01", to: "2025-06" },
-    );
-    expect(currentComparisonOption(custom)).toBe("custom");
-    expect(formatComparisonLabel(custom)).toBe("对比 2025年1—6月");
-
-    const ytdCoerced = applyComparisonChange(
-      { kind: "ytd", grain: "month" },
-      "2026-08",
-      "previous_period",
-    );
-    expect(ytdCoerced).toEqual({ kind: "ytd", grain: "month", compare: "previous_year" });
+      formatComparisonLabel(
+        { kind: "latest_month", compare: { kind: "custom", from: "2025-09", to: "2025-09" } },
+        "board",
+      ),
+    ).toBe("对比 2025年9月");
   });
 
   test("formats time summaries and resolved previews for calendar and observation specs", () => {
-    expect(formatTimeSummary({ kind: "latest_month" }, "2026-08")).toBe("最新月份（2026年8月）");
+    expect(formatTimeSummary({ kind: "latest_month" }, { anchor: "2026-08" })).toBe(
+      "最新月份（2026年8月）",
+    );
     expect(
       summarizeResolvedTime({ kind: "ytd", grain: "month", compare: "previous_year" }, "2026-08"),
     ).toContain("共 8 个分桶");
@@ -179,14 +153,14 @@ describe("TimeBar pure helpers", () => {
       kind: "observation" as const,
       selection: { kind: "occurrences" as const, ids: ["w1", "w3"] },
     };
-    expect(formatTimeSummary(multiWave, "2026-08", WAVES)).toBe("已选 2 个期次");
+    expect(formatTimeSummary(multiWave, { waves: WAVES })).toBe("已选 2 个期次");
     expect(summarizeResolvedTime(multiWave, "2026-08", WAVES)).toContain("共 2 期");
 
     const asOf = {
       kind: "observation" as const,
       selection: { kind: "as_of" as const, date: "2026-01-15" },
     };
-    expect(formatTimeSummary(asOf, "2026-08", WAVES)).toBe("截至 2026-01-15");
+    expect(formatTimeSummary(asOf, { waves: WAVES })).toBe("截至 2026-01-15");
     expect(summarizeResolvedTime(asOf, "2026-08", WAVES)).toContain("2025 H2 调研");
 
     const trend = {

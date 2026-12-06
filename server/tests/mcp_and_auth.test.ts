@@ -31,6 +31,7 @@ async function fixture(
     identity: ReturnType<typeof protocolFixture>["identity"];
     services: ReturnType<typeof createServices>;
   }) => Promise<void>,
+  rows?: number,
 ) {
   await withSample(async (engine, dir) => {
     let handle: (request: Request, peer?: string) => Promise<Response>;
@@ -91,7 +92,7 @@ async function fixture(
       await mkdir(join(webDir, "widget"), { recursive: true });
       for (const kind of ["result", "records"])
         await writeFile(join(webDir, "widget", `${kind}.html`), `<title>${kind}</title>`);
-      const { services, identity, handlers } = protocolFixture(config, db, engine, accounts?.auth);
+      const { services, identity, handlers } = protocolFixture(config, db, engine, accounts);
       handle = async (request, peer) => {
         const { pathname } = new URL(request.url);
         if (pathname === "/mcp") return handlers.handleMcp(request, peer);
@@ -111,7 +112,7 @@ async function fixture(
       accounts?.db.close();
       db.close();
     }
-  });
+  }, rows);
 }
 async function json(response: Response, expected = 200) {
   const text = await response.text();
@@ -233,15 +234,36 @@ test("Open mode serves MCP tools, widgets and CSV exports over Streamable HTTP",
     const list = await rpcResult(await rpc(base, "tools/list", {}));
     for (const tool of list.tools) assert.equal(tool.inputSchema.type, "object", tool.name);
     const names = list.tools.map((t: { name: string }) => t.name);
-    assert.equal(names.length, 9);
+    assert.equal(names.length, 10);
     for (const tool of list.tools) {
       assert.equal(tool.annotations.openWorldHint, false);
       assert.ok(tool.outputSchema);
+      assert.match(tool.title, /\p{Script=Han}/u, tool.name);
+      assert.equal(
+        tool._meta["openai/widgetAccessible"],
+        ["inspect_records", "export_csv"].includes(tool.name) ? true : undefined,
+      );
     }
     const card = list.tools.find((t: { name: string }) => t.name === "show_result_card");
     assert.equal(card.annotations.readOnlyHint, true);
     assert.equal(card.annotations.idempotentHint, true);
     assert.equal(card._meta["openai/outputTemplate"], card._meta.ui.resourceUri);
+    for (const tool of list.tools.filter((t: { name: string }) => t.name.startsWith("show_")))
+      assert.equal(tool._meta["ui/resourceUri"], tool._meta.ui.resourceUri);
+    const annotations = (name: string) =>
+      list.tools.find((t: { name: string }) => t.name === name).annotations;
+    assert.deepEqual(annotations("find_reports"), {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    assert.deepEqual(annotations("manage_report"), {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    });
     const call = async (name: string, input: unknown) => {
       assert.ok(names.includes(name));
       const r = await rpcResult(await rpc(base, "tools/call", { name, arguments: input }));
@@ -250,7 +272,15 @@ test("Open mode serves MCP tools, widgets and CSV exports over Streamable HTTP",
     };
     assert.ok((await call("search_catalog", { terms: ["org"] })).dimensions.length);
     assert.equal((await call("list_dimension_values", { dimension: "org" })).values.length, 2);
-    const run = await call("run_query", { query });
+    const customTitle = "Caller title for private work";
+    const run = await call("run_query", {
+      query: {
+        ...query,
+        org_filter: { department_ids: ["p"] },
+        columns: [{ kind: "metric", key: "n", metric: "n", title: customTitle }],
+      },
+    });
+    assert.equal(run.result.rows[0].n, 2);
     assert.equal(run.explore_url, `${base}/explore?from_run=${run.run_id}`);
     assert.deepEqual(
       list.tools.find((t: { name: string }) => t.name === "inspect_records")._meta.ui.visibility,
@@ -263,8 +293,8 @@ test("Open mode serves MCP tools, widgets and CSV exports over Streamable HTTP",
     };
     for (const name of ["inspect_records", "show_record_card"]) {
       const result = await rpcResult(await rpc(base, "tools/call", { name, arguments: args }));
-      assert.equal(result.structuredContent.total_matched, 3);
-      assert.equal(result._meta.payload.rows.length, 3);
+      assert.equal(result.structuredContent.total_matched, 2);
+      assert.equal(result._meta.payload.rows.length, 2);
       assert.deepEqual(
         Object.keys(result.structuredContent).sort(),
         (name === "inspect_records"
@@ -277,10 +307,39 @@ test("Open mode serves MCP tools, widgets and CSV exports over Streamable HTTP",
         /rows|record_id|employee_name|employee_id/,
       );
     }
-    const exported = await call("export_csv", { run_id: run.run_id });
+    const exportTool = await rpcResult(
+      await rpc(base, "tools/call", {
+        name: "export_csv",
+        arguments: { run_id: run.run_id },
+      }),
+    );
+    assert.ok(!exportTool.isError);
+    const exported = exportTool.structuredContent;
+    assert.ok(
+      exportTool.content.some(
+        (item: { type: string; uri?: string }) =>
+          item.type === "resource_link" && item.uri === exported.resource_uri,
+      ),
+    );
+    const { resourceTemplates } = await rpcResult(await rpc(base, "resources/templates/list", {}));
+    assert.ok(
+      resourceTemplates.some(
+        (template: { name: string; uriTemplate: string; mimeType: string }) =>
+          template.name === "export_csv" &&
+          template.uriTemplate === "pa://export/{ticket}" &&
+          template.mimeType === "text/csv; charset=utf-8",
+      ),
+    );
+    const exportedResource = await rpcResult(
+      await rpc(base, "resources/read", { uri: exported.resource_uri }),
+    );
+    assert.equal(exportedResource.contents[0].mimeType, "text/csv; charset=utf-8");
+    assert.match(exportedResource.contents[0].text, /org/);
     const csv = await fetch(exported.download_url);
     assert.equal(csv.headers.get("cache-control"), "no-store");
-    assert.match(await csv.text(), /org/);
+    const body = await csv.text();
+    assert.match(body, /org,2/);
+    assert.doesNotMatch(body, /=1[+]1/);
     const report = await call("manage_report", {
       action: "save",
       query,
@@ -318,6 +377,9 @@ test("Open mode serves MCP tools, widgets and CSV exports over Streamable HTTP",
     const display = await call("show_result_card", { run_id: run.run_id });
     assert.equal(display.explore_url, run.explore_url);
     assert.equal(display.run_id, run.run_id);
+    const usage = services.usage.summary(localAdmin, { capability: "show_result_card" });
+    assert.equal(usage.recent_logs[0].subject_label, "Measure、org");
+    assert.ok(!JSON.stringify(db.prepare("SELECT * FROM usage_log").all()).includes(customTitle));
     assert.equal(db.prepare("SELECT id FROM query_run").all().length, 1);
     assert.deepEqual(
       {
@@ -341,17 +403,19 @@ test("Open mode serves MCP tools, widgets and CSV exports over Streamable HTTP",
     const restored = services.reports.restoreRevision(localAdmin, saved.id, 1, 2);
     assert.equal(restored.revision, 3);
     assert.deepEqual(restored.query_ir, query);
-    assert.equal(db.prepare("SELECT DISTINCT capability FROM usage_log").all().length, 9);
+    const found = await call("find_reports", { search: "MCP" });
+    assert.equal(found.reports[0].id, saved.id);
+    assert.equal(db.prepare("SELECT DISTINCT capability FROM usage_log").all().length, 10);
     assert.deepEqual(
       { ...(db.prepare("SELECT outcome,row_count FROM record_projection_audit").get() as object) },
-      { outcome: "ok", row_count: 3 },
+      { outcome: "ok", row_count: 2 },
     );
     assert.deepEqual(
       db
         .prepare("SELECT outcome FROM export_audit ORDER BY id")
         .all()
         .map((r) => (r as { outcome: string }).outcome),
-      ["created", "downloaded"],
+      ["created", "downloaded", "downloaded"],
     );
     assert.equal(
       (db.prepare("SELECT length(token_hash) AS n FROM export_ticket").get() as { n: number }).n,
@@ -384,7 +448,11 @@ test("Live session, API key and OAuth authorization, revocation and ban across a
     assert.equal(principal.role, "admin");
     const accounts = await services.users.list(principal, { limit: 1 });
     assert.equal(accounts.users[0].id, user.id);
-    const authorization = { role: "viewer", orgScope: { kind: "all" }, sensitiveScopes: [] };
+    const authorization = {
+      role: "viewer" as const,
+      orgScope: { kind: "all" as const },
+      sensitiveScopes: [],
+    };
     await assert.rejects(
       services.users.updateAuthorization(principal, user.id, authorization),
       /管理员权限/,
@@ -423,9 +491,86 @@ test("Live session, API key and OAuth authorization, revocation and ban across a
     const token = await oauthToken(base, cookie);
     for (const credential of [key.key, token])
       assert.ok((await rpcResult(await rpc(base, "tools/list", {}, credential))).tools.length);
+    const userTwo = await services.users.create(principal, {
+      ...authorization,
+      name: "Second caller",
+      email: "second@example.com",
+      password,
+    });
+    const second = {
+      ...principal,
+      ...authorization,
+      userId: userTwo.id,
+      name: userTwo.name,
+      email: userTwo.email,
+    } as const;
+    for (const caller of [principal, principal, second])
+      services.feedback.submit(caller, { ask: "Shared feedback" });
+    services.feedback.submit(second, { ask: "Other feedback" });
+    services.feedback.resolve(principal, "Other feedback", {
+      status: "rejected",
+      note: "Out of scope",
+    });
+    const pageOne = await services.feedback.listGrouped(principal, {
+      sort: "count",
+      order: "desc",
+      limit: 1,
+    });
+    assert.deepEqual([pageOne.total, pageOne.limit, pageOne.offset], [2, 1, 0]);
+    assert.equal(pageOne.groups[0].count, 3);
+    assert.deepEqual(
+      new Set(
+        pageOne.groups[0].callers?.map(({ user_id, name, email }) =>
+          [user_id, name, email].join("/"),
+        ),
+      ),
+      new Set([
+        [user.id, user.name, user.email].join("/"),
+        [second.userId, second.name, second.email].join("/"),
+      ]),
+    );
+    const pageTwo = await services.feedback.listGrouped(principal, {
+      sort: "status",
+      order: "asc",
+      offset: 1,
+      limit: 1,
+    });
+    assert.equal(pageTwo.groups[0].status, "rejected");
+    assert.equal((await services.feedback.listGrouped(principal, { status: "open" })).total, 1);
+    await services.users.setBanned(principal, second.userId, true);
+    assert.equal(
+      (await services.users.list(principal, { sort: "banned", order: "desc" })).users[0].id,
+      second.userId,
+    );
+    assert.equal(
+      (await services.users.list(principal, { sort: "banned", order: "asc" })).users[0].id,
+      principal.userId,
+    );
+
+    const edited = services.reports.create(principal, { name: "Authenticated report", query });
+    const [revision] = await services.reports.listRevisions(principal, edited.id);
+    assert.equal(revision.editor_name, principal.name);
+    assert.equal(revision.editor_email, principal.email);
+
     const run = await services.query.runQuery(principal, query);
     const ticket = services.query.createExportTicket(principal, { run_id: run.run_id });
     assert.match(await (await fetch(ticket.download_url, { headers: own })).text(), /org/);
+    assert.equal((await rpc(base, "resources/read", { uri: ticket.resource_uri })).status, 401);
+    const resource = await rpcResult(
+      await rpc(base, "resources/read", { uri: ticket.resource_uri }, token),
+    );
+    assert.match(resource.contents[0].text, /org/);
+    const otherSession = await post(base, "/api/auth/sign-in/email", {
+      email: second.email,
+      password,
+    });
+    assert.equal(otherSession.status, 403);
+    await services.users.setBanned(principal, second.userId, false);
+    const otherKey = await services.keys.create(second, { name: "Other key" });
+    const inaccessible = await rpcEnvelope(
+      await rpc(base, "resources/read", { uri: ticket.resource_uri }, otherKey.key),
+    );
+    assert.match(inaccessible.error.message, /Export ticket unavailable/);
     assert.match(
       await (
         await fetch(ticket.download_url, { headers: { Authorization: `Bearer ${key.key}` } })
@@ -487,6 +632,12 @@ test("Live session, API key and OAuth authorization, revocation and ban across a
       (await post(base, "/api/auth/sign-in/email", { email, password: `${password}x` })).status,
       200,
     );
+    await ctx.internalAdapter.deleteUser(second.userId);
+    const feedback = await services.feedback.listGrouped(principal, { sort: "count" });
+    assert.deepEqual(
+      feedback.groups[0].callers?.map((caller) => caller.user_id),
+      [principal.userId],
+    );
   }));
 test("Unprovisioned accounts default to empty scope, expired bans and bootstrap admins resolve", () =>
   withSample(async (engine) => {
@@ -508,4 +659,169 @@ test("Unprovisioned accounts default to empty scope, expired bans and bootstrap 
     } finally {
       db.close();
     }
+  }));
+
+test("MCP limits model rows while cards, report saves from runs, and CSV retain the full result", () =>
+  fixture(
+    false,
+    async ({ base, services }) => {
+      const large: SemanticQuery = {
+        ...query,
+        dimensions: ["segment"],
+        org_filter: { organizations: ["org"] },
+        sort: { by: "n", direction: "desc" },
+      };
+      const call = async (name: string, args: unknown) =>
+        rpcResult(await rpc(base, "tools/call", { name, arguments: args }));
+      const full = await call("run_query", {
+        query: large,
+        presentation: { type: "table", columns: [] },
+      });
+      assert.ok(!full.isError, JSON.stringify(full.content));
+      const run = full.structuredContent;
+      assert.equal(run.result.rows.length, 200);
+      assert.equal(run.total_rows, 263);
+      assert.equal(run.truncated_for_model, true);
+      const card = await call("show_result_card", { run_id: run.run_id });
+      assert.equal(card._meta.payload.result.rows.length, 263);
+      assert.deepEqual(card._meta.payload.result.rows.slice(0, 200), run.result.rows);
+      assert.ok(!Object.hasOwn(card.structuredContent, "result"));
+      assert.equal(services.query.getQueryRun(localAdmin, run.run_id).metadata.row_count, 263);
+
+      const saved = await call("manage_report", {
+        action: "save",
+        name: "From run",
+        from_run_id: run.run_id,
+      });
+      assert.ok(!saved.isError, JSON.stringify(saved.content));
+      const report = saved.structuredContent.reports[0];
+      assert.deepEqual(report.query_ir, large);
+      assert.deepEqual(report.presentation, { type: "table", columns: [] });
+      const explicit = await call("manage_report", {
+        action: "save",
+        name: "Custom view",
+        from_run_id: run.run_id,
+        presentation: { type: "bar", x: "segment" },
+      });
+      assert.deepEqual(explicit.structuredContent.reports[0].presentation, {
+        type: "bar",
+        x: "segment",
+      });
+      const ofTwoSources = await call("manage_report", {
+        action: "save",
+        name: "Invalid",
+        from_run_id: run.run_id,
+        query,
+      });
+      assert.ok(ofTwoSources.isError);
+      const scoped = { ...query, org_filter: { department_ids: ["p"] } };
+      const replacement = await call("run_query", {
+        query: scoped,
+        presentation: { type: "bar", x: "org" },
+      });
+      const updated = await call("manage_report", {
+        action: "update",
+        report_id: report.id,
+        if_revision: 1,
+        from_run_id: replacement.structuredContent.run_id,
+      });
+      assert.deepEqual(updated.structuredContent.reports[0].query_ir, scoped);
+      assert.deepEqual(updated.structuredContent.reports[0].presentation, {
+        type: "bar",
+        x: "org",
+      });
+      const runId = replacement.structuredContent.run_id;
+      const stored = services.query.getQueryRun(localAdmin, runId);
+      assert.deepEqual(stored.query.org_filter, scoped.org_filter);
+      assert.equal(Object.hasOwn(stored.metadata, "org_filter"), false);
+      const board = services.boards.create(localAdmin, { name: "Scoped tile" });
+      services.boards.addReport(localAdmin, board.id, report.id, board.revision);
+      assert.deepEqual(services.boards.tileQuery(localAdmin, board.id, report.id).query, scoped);
+      const tile = await services.boards.runTile(localAdmin, board.id, report.id);
+      assert.deepEqual(tile.query, scoped);
+      assert.equal(tile.result.rows[0].n, 263);
+      assert.deepEqual(
+        (
+          await services.boards.runTile(localAdmin, board.id, report.id, {
+            org_filter: { organizations: ["outside"] },
+          })
+        ).result.rows,
+        [],
+      );
+      const projection = await services.query.inspectRecords(localAdmin, {
+        run_id: tile.run_id,
+        metric: "n",
+        cell_coordinates: { org: "org" },
+      });
+      assert.equal(projection.total_matched, 263);
+      const archived = await call("manage_report", {
+        action: "archive",
+        report_id: report.id,
+        if_revision: 2,
+      });
+      assert.equal(archived.structuredContent.reports[0].revision, 3);
+      assert.equal(
+        (await call("find_reports", { scope: "archived" })).structuredContent.reports[0].id,
+        report.id,
+      );
+      const restored = await call("manage_report", {
+        action: "restore",
+        report_id: report.id,
+        if_revision: 3,
+      });
+      assert.equal(restored.structuredContent.reports[0].revision, 4);
+      assert.equal(
+        (await call("find_reports", { scope: "archived" })).structuredContent.reports.length,
+        0,
+      );
+      const exportResult = await call("export_csv", { run_id: run.run_id });
+      const contents = await rpcResult(
+        await rpc(base, "resources/read", { uri: exportResult.structuredContent.resource_uri }),
+      );
+      assert.equal(contents.contents[0].text.trim().split("\n").length, 264);
+    },
+    263,
+  ));
+
+test("MCP CSV resources count streamed UTF-8 bytes and cancel above 10 MiB", () =>
+  fixture(false, async ({ base, services }) => {
+    const max = 10 * 1024 * 1024;
+    const chunk = new TextEncoder().encode("中".repeat(Math.floor(max / 3)));
+    const overflow = new Uint8Array([0x61, 0x62]);
+    const uri = "pa://export/test";
+    let cancelled = 0;
+    let pulled = 0;
+    function stream(tail: Uint8Array) {
+      const chunks = [chunk.subarray(0, 1), chunk.subarray(1), tail];
+      let index = 0;
+      return new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulled++;
+            if (index < chunks.length) controller.enqueue(chunks[index++]);
+            else controller.close();
+          },
+          cancel() {
+            cancelled++;
+          },
+        },
+        { highWaterMark: 0 },
+      );
+    }
+    services.query.downloadExport = async () => stream(overflow.subarray(0, 1));
+    const success = await rpcResult(await rpc(base, "resources/read", { uri }));
+    assert.equal(Buffer.byteLength(success.contents[0].text, "utf8"), max);
+    assert.ok(success.contents[0].text.startsWith("中"));
+    assert.equal(cancelled, 0);
+    pulled = 0;
+    services.query.downloadExport = async () => stream(overflow);
+    const rejected = await rpcEnvelope(await rpc(base, "resources/read", { uri }));
+    assert.match(rejected.error.message, /10 MiB.*download_url/);
+    assert.equal(cancelled, 1);
+    assert.equal(pulled, 3);
+
+    const http = await fetch(`${base}/export/test`);
+    assert.equal(http.status, 200);
+    assert.equal((await http.arrayBuffer()).byteLength, max + 1);
+    assert.equal(cancelled, 1);
   }));

@@ -1,5 +1,5 @@
 import type { BusinessTermDto, CatalogDto, FeedbackGroupDto } from "@pa/semantic";
-import { type ReactElement, useEffect, useId, useMemo, useState } from "react";
+import { type ReactElement, useId, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useCreateTermMutation, useUpdateTermMutation } from "#/queries";
 import {
@@ -32,7 +32,7 @@ export type TermFeedbackPrefill = Pick<
   "topic_key" | "topic_title" | "status" | "entries"
 >;
 
-export type TermEditorDialogProps = {
+type TermEditorDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   term?: BusinessTermDto | null;
@@ -57,7 +57,13 @@ function feedbackContextText(feedback: TermFeedbackPrefill | null | undefined): 
     .slice(0, 8000);
 }
 
-export function TermEditorDialog({
+export function TermEditorDialog(props: TermEditorDialogProps): ReactElement | null {
+  return props.open ? (
+    <TermEditorSession key={props.term?.id ?? props.feedback?.topic_key ?? "new"} {...props} />
+  ) : null;
+}
+
+function TermEditorSession({
   open,
   onOpenChange,
   term,
@@ -70,29 +76,15 @@ export function TermEditorDialog({
   const createMutation = useCreateTermMutation();
   const updateMutation = useUpdateTermMutation();
 
-  const [name, setName] = useState("");
-  const [definition, setDefinition] = useState("");
-  const [context, setContext] = useState("");
-  const [aliasesText, setAliasesText] = useState("");
+  const [name, setName] = useState(
+    editing?.name ?? feedback?.topic_title ?? feedback?.entries[0]?.ask ?? "",
+  );
+  const [definition, setDefinition] = useState(editing?.definition ?? "");
+  const [context, setContext] = useState(() => editing?.context ?? feedbackContextText(feedback));
+  const [aliasesText, setAliasesText] = useState(() => formatTermAliases(editing?.aliases ?? []));
   const [memberSearch, setMemberSearch] = useState("");
-  const [selectedMembers, setSelectedMembers] = useState<string[]>([]);
+  const [selectedMembers, setSelectedMembers] = useState<string[]>(editing?.members ?? []);
   const [submitError, setSubmitError] = useState<string | null>(null);
-
-  const { reset: resetCreate } = createMutation;
-  const { reset: resetUpdate } = updateMutation;
-
-  useEffect(() => {
-    if (!open) return;
-    resetCreate();
-    resetUpdate();
-    setName(editing?.name ?? feedback?.topic_title ?? feedback?.entries[0]?.ask ?? "");
-    setDefinition(editing?.definition ?? "");
-    setContext(editing?.context ?? feedbackContextText(feedback));
-    setAliasesText(formatTermAliases(editing?.aliases ?? []));
-    setMemberSearch("");
-    setSelectedMembers(editing?.members ?? []);
-    setSubmitError(null);
-  }, [open, editing, feedback, resetCreate, resetUpdate]);
 
   const selectableMembers = useMemo<SelectableMember[]>(() => {
     if (!catalog) return [];
@@ -333,7 +325,7 @@ export function TermEditorDialog({
                           onCheckedChange={() => toggleMember(memberId, false)}
                         />
                         <span className="min-w-0 flex-1 truncate text-pa-fg text-sm">
-                          已下线成员
+                          已下线成员（{memberId}）
                         </span>
                         <Badge variant="warning">已下线</Badge>
                       </label>

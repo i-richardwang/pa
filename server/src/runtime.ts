@@ -33,7 +33,7 @@ export async function openRuntime(config: Config = readConfig()) {
     });
     authentication = config.authSecret ? await openAuth(config) : undefined;
     const auth = authentication?.auth;
-    const services = createServices(db, engine, config.baseUrl, auth);
+    const services = createServices(db, engine, config.baseUrl, authentication);
     const identity = createAuthentication(config, db, catalog, auth);
     return {
       db,

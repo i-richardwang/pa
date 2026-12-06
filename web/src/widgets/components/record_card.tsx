@@ -17,7 +17,7 @@ import { type CSSProperties, useMemo, useState } from "react";
 import { extractErrorMessage, type RecordSort } from "../result_delivery.ts";
 import { WidgetActionButton, WidgetLoadingMark } from "./primitives.tsx";
 
-export type RecordCardProps = {
+type RecordCardProps = {
   payload: RecordsPage | null;
   status: string;
   error?: string | null;

@@ -18,52 +18,42 @@ import { Notices, noticesVisible } from "./Notices.tsx";
 import { QueryNotesDetails } from "./QueryNotes.tsx";
 import { ScopeBadge } from "./ScopeBadge.tsx";
 import type { ViewActions } from "./ViewActions.ts";
-import type { ExportLink, NoticeViewModel, ObservationPeriod } from "./ViewModels.ts";
+import type { ExportLink } from "./ViewModels.ts";
 
 export type ViewState = "loading" | "error" | "empty" | "ready";
 
 export type ViewRendererProps = {
-  /** 宿主场景，所有布局和装饰统一查表 `VIEW_SCENES[scene]`。 */
   scene: ViewScene;
-  /** 显式视图状态；省略时按 `error` 与 `result` 自动推导。 */
   state?: ViewState;
-  result?: QueryResult | null;
-  presentation?: Presentation;
-  /** 作者自定义标题；提供时优先于 `structure_title`。 */
-  title?: string;
   error?: string | Error | null;
   emptyMessage?: string;
   loadingLabel?: string;
   exportLink?: ExportLink;
-  truncated?: string;
+  allRows?: boolean;
   actions?: ViewActions;
   onDrilldown?: (target: DrilldownTarget) => void;
   className?: string;
-};
+} & (
+  | {
+      compiled: CompiledView;
+      result?: never;
+      presentation?: never;
+      title?: never;
+      truncated?: never;
+    }
+  | {
+      compiled?: never;
+      result?: QueryResult | null;
+      presentation?: Presentation;
+      title?: string;
+      truncated?: string | boolean;
+    }
+);
 
 const DEFAULT_PRESENTATION: Presentation = { type: "table" };
 const DEFAULT_EMPTY_MESSAGE = "没有找到符合这些条件的数据。";
 const FALLBACK_TITLE = "查询结果";
 const NO_ACTIONS: ViewActions = {};
-
-function buildNoticeModel(result: QueryResult, truncated: string | undefined): NoticeViewModel {
-  const observations: ObservationPeriod[] = result.metadata.buckets.flatMap((bucket) =>
-    bucket.observation
-      ? [
-          {
-            requested: { from: bucket.from, to: bucket.to },
-            status: bucket.observation.status,
-            ...(bucket.observation.occurrence ? { occurrence: bucket.observation.occurrence } : {}),
-          },
-        ]
-      : [],
-  );
-  return {
-    rows: result.rows,
-    ...(truncated ? { truncated } : {}),
-    ...(observations.length ? { observations } : {}),
-  };
-}
 
 function ViewActionButtons({ actions }: { actions: ViewActions }) {
   const [pendingAction, setPendingAction] = useState<"export" | "explore" | null>(null);
@@ -174,33 +164,28 @@ export function PageFooterBand({
 }
 
 export function ViewPageFooter({
-  result,
   compiled,
   actions = NO_ACTIONS,
   exportLink,
-  truncated,
   leading,
 }: {
-  result: QueryResult;
   compiled: CompiledView;
   actions?: ViewActions;
   exportLink?: ExportLink;
-  truncated?: string;
   leading?: ReactNode;
 }) {
   const count =
-    result.rows.length > 0 && compiled.block.type !== "kpi"
+    compiled.result.rows.length > 0 && compiled.block.type !== "kpi"
       ? `共 ${compiled.block.table.rows.length} 行`
       : null;
-  const noticeModel = buildNoticeModel(result, truncated);
 
   return (
-    <PageFooterBand leading={leading ?? <ScopeBadge result={result} />}>
+    <PageFooterBand leading={leading ?? <ScopeBadge compiled={compiled} />}>
       <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-pa-muted text-xs">
         {count && <span className="font-medium">{count}</span>}
         {compiled.block.type !== "kpi" && (
           <Notices
-            view={noticeModel}
+            view={compiled.noticeModel}
             exportLink={exportLink}
             rowCount={compiled.block.table.rows.length}
             actions={actions}
@@ -216,14 +201,16 @@ export function ViewPageFooter({
 export function ViewRenderer({
   scene,
   state,
-  result,
+  result: rawResult,
   presentation,
+  compiled: precompiled,
   title,
   error,
   emptyMessage = DEFAULT_EMPTY_MESSAGE,
   loadingLabel = "正在加载",
   exportLink,
   truncated,
+  allRows = VIEW_SCENES[scene].allRows,
   actions,
   onDrilldown,
   className,
@@ -234,10 +221,13 @@ export function ViewRenderer({
   const activeActions = actions ?? NO_ACTIONS;
 
   const compiled = useMemo(
-    () => (result ? compileView(result, activePresentation, { title, truncated }) : null),
-    [result, activePresentation, title, truncated],
+    () =>
+      precompiled ??
+      (rawResult ? compileView(rawResult, activePresentation, { title, truncated }) : null),
+    [precompiled, rawResult, activePresentation, title, truncated],
   );
 
+  const result = compiled?.result;
   const errorMessage =
     typeof error === "string"
       ? error
@@ -336,12 +326,11 @@ export function ViewRenderer({
       );
     }
 
-    const noticeModel = buildNoticeModel(result, truncated);
     const rowCount = block.table.rows.length;
     const showNotices = noticesVisible(
-      noticeModel,
+      compiled.noticeModel,
       rowCount,
-      traits.allRows,
+      allRows,
       Boolean(activeActions.requestFullscreen),
     );
     const hasExtraActions = Boolean(
@@ -354,11 +343,11 @@ export function ViewRenderer({
         >
           {showNotices && (
             <Notices
-              view={noticeModel}
+              view={compiled.noticeModel}
               exportLink={exportLink}
               rowCount={rowCount}
               actions={activeActions}
-              allRows={traits.allRows}
+              allRows={allRows}
             />
           )}
           <ViewActionButtons actions={activeActions} />
@@ -391,12 +380,12 @@ export function ViewRenderer({
           <DataTable
             model={block.table}
             scene={scene}
-            allRows={traits.allRows}
+            allRows={allRows}
             canOpenCell={
               onDrilldown
                 ? (row, columnIndex) => {
                     const col = block.table.columns[columnIndex];
-                    if (!col || col.drillable === false) return false;
+                    if (col?.kind !== "value" || col.drillable === false) return false;
                     return resolveDrilldownTarget(result, row, col.formatKey) !== null;
                   }
                 : undefined
@@ -405,7 +394,7 @@ export function ViewRenderer({
               onDrilldown
                 ? (row, columnIndex) => {
                     const col = block.table.columns[columnIndex];
-                    if (!col || col.drillable === false) return;
+                    if (col?.kind !== "value" || col.drillable === false) return;
                     const target = resolveDrilldownTarget(result, row, col.formatKey);
                     if (target) onDrilldown(target);
                   }
@@ -442,10 +431,10 @@ export function ViewRenderer({
 
       {renderBody()}
 
-      {traits.scopeBand && result && resolvedState !== "loading" ? (
+      {traits.scopeBand && result && compiled && resolvedState !== "loading" ? (
         <div className="flex shrink-0 flex-col items-start gap-2 border-pa-line border-t bg-pa-surface px-4 py-3">
           <div className="flex w-full flex-wrap items-center gap-2">
-            <ScopeBadge result={result} />
+            <ScopeBadge compiled={compiled} />
             {result.metadata.observation_scopes.length > 0 && (
               <div className="flex items-start gap-1.5 text-pa-muted text-xs">
                 <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3 shrink-0" />
@@ -453,7 +442,7 @@ export function ViewRenderer({
               </div>
             )}
           </div>
-          {compiled && compiled.queryNotes.length > 0 && (
+          {compiled.queryNotes.length > 0 && (
             <QueryNotesDetails
               view={{
                 id: result.metadata.snapshot_fingerprint,

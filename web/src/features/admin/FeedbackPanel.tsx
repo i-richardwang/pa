@@ -11,6 +11,7 @@ import {
   AlertTitle,
   Badge,
   Button,
+  DEFAULT_PAGE_SIZE,
   Card,
   Dialog,
   DialogClose,
@@ -27,7 +28,13 @@ import {
   ListControlBar,
   ListSegment,
   ListSegmentGroup,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
   SheetSection,
+  TablePager,
   Textarea,
   toastManager,
 } from "#/ui/index";
@@ -54,6 +61,12 @@ const STATUS_VARIANT: Record<FeedbackGroupDto["status"], "warning" | "success" |
   rejected: "default",
 };
 
+const SORT_OPTIONS = [
+  { value: "last_seen", label: "最近" },
+  { value: "count", label: "数量" },
+  { value: "status", label: "状态" },
+] as const;
+
 type ResolveTarget = {
   group: FeedbackGroupDto;
   decision: "accepted" | "rejected";
@@ -61,15 +74,30 @@ type ResolveTarget = {
 
 export function FeedbackPanel({ catalog }: { catalog: CatalogDto | null }): ReactElement {
   const [statusFilter, setStatusFilter] = useState<FeedbackStatusFilter>("open");
+  const [sort, setSort] = useState<(typeof SORT_OPTIONS)[number]["value"]>("last_seen");
+  const [offset, setOffset] = useState(0);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
   const [resolveTarget, setResolveTarget] = useState<ResolveTarget | null>(null);
   const [termFeedback, setTermFeedback] = useState<TermFeedbackPrefill | null>(null);
 
   const feedbackQuery = useQuery(
-    feedbackQueryOptions(statusFilter === "all" ? undefined : { status: statusFilter }),
+    feedbackQueryOptions({
+      status: statusFilter === "all" ? undefined : statusFilter,
+      limit: DEFAULT_PAGE_SIZE,
+      offset,
+      sort,
+    }),
   );
-  const groups = feedbackQuery.data ?? [];
+  const page = feedbackQuery.data;
+  const groups = page?.groups ?? [];
+  const total = page?.total;
   const error = errorText(feedbackQuery.error);
+
+  useEffect(() => {
+    if (total !== undefined && offset > 0 && offset >= total) {
+      setOffset(Math.max(0, Math.ceil(total / DEFAULT_PAGE_SIZE) - 1) * DEFAULT_PAGE_SIZE);
+    }
+  }, [offset, total]);
 
   function toggleExpanded(key: string): void {
     setExpandedKeys((prev) => {
@@ -88,7 +116,10 @@ export function FeedbackPanel({ catalog }: { catalog: CatalogDto | null }): Reac
             {STATUS_OPTIONS.map((option) => (
               <ListSegment
                 key={option.value}
-                onClick={() => setStatusFilter(option.value)}
+                onClick={() => {
+                  setStatusFilter(option.value);
+                  setOffset(0);
+                }}
                 selected={statusFilter === option.value}
               >
                 {option.label}
@@ -97,9 +128,27 @@ export function FeedbackPanel({ catalog }: { catalog: CatalogDto | null }): Reac
           </ListSegmentGroup>
         }
         right={
-          feedbackQuery.data ? (
-            <span className="text-pa-muted text-xs tabular-nums">共 {groups.length} 组反馈</span>
-          ) : null
+          <Select
+            items={SORT_OPTIONS}
+            onValueChange={(next) => {
+              if (next === "last_seen" || next === "count" || next === "status") {
+                setSort(next);
+                setOffset(0);
+              }
+            }}
+            value={sort}
+          >
+            <SelectTrigger aria-label="反馈排序" className="w-28" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectPopup>
+              {SORT_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
         }
       />
 
@@ -109,7 +158,7 @@ export function FeedbackPanel({ catalog }: { catalog: CatalogDto | null }): Reac
         </Alert>
       ) : null}
 
-      {feedbackQuery.isPending && !feedbackQuery.data ? (
+      {error ? null : feedbackQuery.isPending ? (
         <LoadingMark className="py-16" />
       ) : groups.length === 0 ? (
         <EmptyPanel
@@ -140,6 +189,17 @@ export function FeedbackPanel({ catalog }: { catalog: CatalogDto | null }): Reac
                     <p className="text-pa-muted text-xs tabular-nums">
                       共 {group.count} 次提交 · 最近提交 {formatAdminDateTime(group.last_seen)}
                     </p>
+                    {group.callers?.length ? (
+                      <p className="break-words text-pa-muted text-xs">
+                        提报人：
+                        {group.callers
+                          .map(({ name, email }) =>
+                            name && email ? `${name}（${email}）` : name || email,
+                          )
+                          .filter(Boolean)
+                          .join("、")}
+                      </p>
+                    ) : null}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -227,6 +287,15 @@ export function FeedbackPanel({ catalog }: { catalog: CatalogDto | null }): Reac
         </div>
       )}
 
+      {page && page.total > 0 ? (
+        <TablePager
+          offset={page.offset}
+          onOffset={setOffset}
+          pageSize={page.limit}
+          total={page.total}
+        />
+      ) : null}
+
       <ResolveFeedbackDialog onClose={() => setResolveTarget(null)} target={resolveTarget} />
 
       <TermEditorDialog
@@ -278,9 +347,7 @@ function ResolveFeedbackDialog({
           : `已忽略「${target.group.topic_title}」`,
       });
       onClose();
-    } catch {
-      // Inline error alert displays mutation failure.
-    }
+    } catch {}
   }
 
   return (

@@ -1,10 +1,16 @@
+import { queryRunTitle, QUERY_RUN_SOURCE_LABELS } from "#/lib/query_history";
 import { chartTitles, LoadingMark } from "@pa/result-view";
 import type { PrincipalDto, QueryRunListItemDto, ReportDto } from "@pa/semantic";
 import { useQuery } from "@tanstack/react-query";
 import { CheckIcon, FileBarChart2Icon, FileTextIcon, HistoryIcon, PlusIcon } from "lucide-react";
 import { type FormEvent, type ReactElement, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";
-import { queryRunsQueryOptions, reportsQueryOptions, useCreateReportMutation } from "#/queries";
+import {
+  catalogQueryOptions,
+  queryRunsQueryOptions,
+  reportsQueryOptions,
+  useCreateReportMutation,
+} from "#/queries";
 import {
   Alert,
   AlertTitle,
@@ -31,12 +37,13 @@ import {
   SelectPopup,
   SelectTrigger,
   SelectValue,
+  TablePager,
   Textarea,
   TextMarkdown,
   toastManager,
 } from "#/ui/index";
 
-export type AddTileTab = "reports" | "history" | "text";
+type AddTileTab = "reports" | "history" | "text";
 
 const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
   month: "2-digit",
@@ -52,16 +59,6 @@ function formatShortTime(iso: string): string {
   return DATE_TIME_FORMATTER.format(parsed);
 }
 
-function summarizeQueryRun(run: QueryRunListItemDto): string {
-  const labels = run.query.columns.map(
-    (col) => col.title ?? (col.kind === "calc" ? col.key : col.metric),
-  );
-  const dims = run.query.dimensions ?? [];
-  const head = labels.slice(0, 2).join("、") + (labels.length > 2 ? " 等" : "");
-  const tail = dims.length > 0 ? `按 ${dims.slice(0, 2).join(" × ")}` : "";
-  return [head || "查询结果", tail].filter(Boolean).join(" · ");
-}
-
 export function AddTileBar({ onClick }: { onClick: () => void }): ReactElement {
   return (
     <button
@@ -75,7 +72,7 @@ export function AddTileBar({ onClick }: { onClick: () => void }): ReactElement {
   );
 }
 
-export type AddTileDialogProps = {
+type AddTileDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   principal: PrincipalDto;
@@ -84,7 +81,13 @@ export type AddTileDialogProps = {
   onAddText: (text: string) => void;
 };
 
-export function AddTileDialog({
+export function AddTileDialog(props: AddTileDialogProps): ReactElement | null {
+  return props.open ? <AddTileSession {...props} /> : null;
+}
+
+const HISTORY_PAGE_SIZE = 50;
+
+function AddTileSession({
   open,
   onOpenChange,
   principal,
@@ -94,6 +97,7 @@ export function AddTileDialog({
 }: AddTileDialogProps): ReactElement {
   const [tab, setTab] = useState<AddTileTab>("reports");
   const [reportSearch, setReportSearch] = useState("");
+  const [historyOffset, setHistoryOffset] = useState(0);
   const [historySearch, setHistorySearch] = useState("");
   const [selectedRun, setSelectedRun] = useState<QueryRunListItemDto | null>(null);
   const [newReportName, setNewReportName] = useState("");
@@ -107,27 +111,17 @@ export function AddTileDialog({
   });
 
   const historyQuery = useQuery({
-    ...queryRunsQueryOptions({ limit: 50 }),
+    ...queryRunsQueryOptions({
+      limit: HISTORY_PAGE_SIZE,
+      offset: historyOffset,
+      search: historySearch.trim() || undefined,
+    }),
     enabled: open && tab === "history",
   });
 
   const createReportMutation = useCreateReportMutation();
 
-  function resetTransientState(): void {
-    setReportSearch("");
-    setHistorySearch("");
-    setSelectedRun(null);
-    setNewReportName("");
-    setNewReportVisibility("private");
-    setTextDraft("");
-    setTextMode("write");
-    createReportMutation.reset();
-  }
-
-  function handleOpenChange(next: boolean): void {
-    if (!next) resetTransientState();
-    onOpenChange(next);
-  }
+  const { data: catalog } = useQuery(catalogQueryOptions);
 
   const eligibleReports = useMemo(() => {
     const list = reportsQuery.data ?? [];
@@ -140,30 +134,18 @@ export function AddTileDialog({
     });
   }, [reportsQuery.data, reportSearch, principal.userId]);
 
-  const filteredRuns = useMemo(() => {
-    const list = historyQuery.data ?? [];
-    const q = historySearch.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter((run) => {
-      const summary = summarizeQueryRun(run).toLowerCase();
-      return (
-        summary.includes(q) ||
-        run.metadata.as_of_month.toLowerCase().includes(q) ||
-        run.presentation.type.toLowerCase().includes(q)
-      );
-    });
-  }, [historyQuery.data, historySearch]);
+  const historyRuns = historyQuery.data?.runs ?? [];
 
   function handlePickReport(report: ReportDto): void {
     if (addedReportIds.has(report.id)) return;
     onAddReport(report);
     toastManager.add({ type: "success", title: `已加入报告「${report.name}」` });
-    handleOpenChange(false);
+    onOpenChange(false);
   }
 
   function handleSelectHistoryRun(run: QueryRunListItemDto): void {
     setSelectedRun(run);
-    setNewReportName(summarizeQueryRun(run));
+    setNewReportName(queryRunTitle(run.query, run.title, catalog));
     setNewReportVisibility("private");
     createReportMutation.reset();
   }
@@ -181,7 +163,7 @@ export function AddTileDialog({
       });
       onAddReport(created);
       toastManager.add({ type: "success", title: `已保存为报告并加入看板「${created.name}」` });
-      handleOpenChange(false);
+      onOpenChange(false);
     } catch {
       // Error surfaced via createReportMutation.error.
     }
@@ -190,7 +172,7 @@ export function AddTileDialog({
   function handleAddTextSubmit(): void {
     onAddText(textDraft);
     toastManager.add({ type: "success", title: "已添加文本卡片" });
-    handleOpenChange(false);
+    onOpenChange(false);
   }
 
   const reportsError = errorText(reportsQuery.error);
@@ -198,7 +180,7 @@ export function AddTileDialog({
   const createError = errorText(createReportMutation.error);
 
   return (
-    <Dialog onOpenChange={handleOpenChange} open={open}>
+    <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogPopup className="max-w-2xl">
         <DialogHeader>
           <DialogTitle>添加瓦片</DialogTitle>
@@ -383,7 +365,10 @@ export function AddTileDialog({
               <div className="flex flex-col gap-3">
                 <ListControlSearch
                   aria-label="搜索查询历史"
-                  onValueChange={setHistorySearch}
+                  onValueChange={(value) => {
+                    setHistorySearch(value);
+                    setHistoryOffset(0);
+                  }}
                   placeholder="搜索指标、维度或期间…"
                   value={historySearch}
                 />
@@ -396,7 +381,7 @@ export function AddTileDialog({
                   <div className="py-10">
                     <LoadingMark size="small" />
                   </div>
-                ) : filteredRuns.length === 0 ? (
+                ) : historyRuns.length === 0 ? (
                   <EmptyPanel
                     description="在探索页运行查询后，可在此直接转为报告并加入看板。"
                     icon={<HistoryIcon aria-hidden="true" />}
@@ -404,16 +389,17 @@ export function AddTileDialog({
                   />
                 ) : (
                   <ul className="flex max-h-80 flex-col gap-1 overflow-y-auto pr-1">
-                    {filteredRuns.map((run) => (
+                    {historyRuns.map((run) => (
                       <li
                         className="flex items-center justify-between gap-3 rounded-lg border border-pa-line bg-pa-bg px-3 py-2.5"
                         key={run.run_id}
                       >
                         <div className="min-w-0 flex-1">
                           <div className="truncate font-medium text-pa-fg text-sm">
-                            {summarizeQueryRun(run)}
+                            {queryRunTitle(run.query, run.title, catalog)}
                           </div>
                           <div className="mt-0.5 flex flex-wrap items-center gap-2 text-pa-muted text-xs tabular-nums">
+                            <Badge>{QUERY_RUN_SOURCE_LABELS[run.source]}</Badge>
                             <span>{chartTitles[run.presentation.type]}</span>
                             <span>·</span>
                             <span>{run.metadata.row_count} 行</span>
@@ -432,6 +418,15 @@ export function AddTileDialog({
                     ))}
                   </ul>
                 )}
+                {historyQuery.data &&
+                (historyQuery.data.total > HISTORY_PAGE_SIZE || historyOffset > 0) ? (
+                  <TablePager
+                    offset={historyOffset}
+                    onOffset={setHistoryOffset}
+                    pageSize={HISTORY_PAGE_SIZE}
+                    total={historyQuery.data.total}
+                  />
+                ) : null}
               </div>
             )
           ) : null}

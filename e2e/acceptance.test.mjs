@@ -29,12 +29,10 @@ async function login(page, path, email) {
 }
 
 async function verifyCatalogAndDeepLink(page) {
-  // Catalog loads on metrics tab by default
   await page.getByLabel("搜索数据字典").fill("在职人数");
   await page.getByText("在职人数", { exact: true }).first().click();
   await page.getByRole("button", { name: "用此指标新建探索" }).waitFor();
 
-  // Dimensions tab + on-demand dimension values dialog
   await button(page, "维度").click();
   await page.getByLabel("搜索数据字典").fill("组织");
   await page.getByText("组织", { exact: true }).first().click();
@@ -44,12 +42,10 @@ async function verifyCatalogAndDeepLink(page) {
   await page.keyboard.press("Escape");
   await valuesDialog.waitFor({ state: "hidden" });
 
-  // Business terms tab + member chip link back to metric
   await button(page, "业务术语").click();
   await page.getByLabel("搜索数据字典").fill("在职人数");
   await page.getByText("在职人数", { exact: true }).first().click();
 
-  // Go back to metrics and launch explore
   await button(page, "指标").click();
   await page.getByLabel("搜索数据字典").fill("在职人数");
   await page.getByText("在职人数", { exact: true }).first().click();
@@ -60,19 +56,16 @@ async function verifyCatalogAndDeepLink(page) {
 }
 
 async function verifyExploreWorkbenchAndReports(page) {
-  // Wait for initial auto-run result inside unified ViewRenderer
   const renderer = page.locator('[data-slot="view-renderer"]').first();
   await renderer.waitFor();
   await page.locator('[data-slot="view-renderer"][data-state="ready"]').first().waitFor();
 
-  // Unsaved exploration draft must show "探索" in the titlebar breadcrumb (not "报告")
   const exploreCrumb = await page.getByRole("navigation", { name: "面包屑" }).innerText();
   assert.ok(
     exploreCrumb.includes("探索") && !exploreCrumb.includes("报告"),
     `Explore draft breadcrumb should show 探索, got: ${exploreCrumb}`,
   );
 
-  // Select multi-month YTD + YoY comparison to exercise multi-level pivot, line chart & ReadoutCard
   await page.getByRole("button", { name: "选择时间范围" }).first().click();
   await page
     .getByRole("button", { name: /年初至今/ })
@@ -84,19 +77,16 @@ async function verifyExploreWorkbenchAndReports(page) {
     .first()
     .click();
 
-  // Add grouping dimension "组织" in Data panel
   await page.getByLabel("添加分组维度", { exact: true }).click();
   const dimSearch = page.getByPlaceholder("搜索分组维度").first();
   await dimSearch.fill("组织");
   await page.getByRole("option", { name: /组织/ }).first().click();
 
-  // Run query & wait for multi-level pivot table headers (2+ thead rows)
   await button(page, "运行查询").first().click();
   await page.locator('[data-slot="view-renderer"] table thead tr').nth(1).waitFor();
   const headerRows = await page.locator('[data-slot="view-renderer"] table thead tr').count();
   assert.ok(headerRows >= 2, `Expected multi-level pivot header (>=2 rows), got ${headerRows}`);
 
-  // Switch to Style tab and verify zero network requests while changing chart types and shading
   const apiRequests = [];
   const onReq = (req) => {
     const pathname = new URL(req.url()).pathname;
@@ -108,7 +98,6 @@ async function verifyExploreWorkbenchAndReports(page) {
 
   await button(page, "样式").click();
 
-  // Switch to Line chart -> hover & click to pin ReadoutCard -> close pinned card
   await page.getByRole("button", { name: /折线图|折线/ }).click();
   const lineSvg = page.locator('[data-slot="view-renderer"] svg').first();
   await lineSvg.waitFor();
@@ -121,11 +110,8 @@ async function verifyExploreWorkbenchAndReports(page) {
   await closeReadout.click();
   await closeReadout.waitFor({ state: "hidden" });
 
-  // Switch to Bar
-  await page.getByRole("button", { name: /柱状图|条形图|柱图/ }).click();
-  await page.locator('[data-slot="view-renderer"][data-state="ready"]').waitFor();
+  assert.equal(await page.getByRole("button", { name: /柱状图|条形图|柱图/ }).isDisabled(), true);
 
-  // Switch back to Table and enable continuous heatmap shading
   await page.getByRole("button", { name: /表格/ }).click();
   await page.locator('[data-slot="view-renderer"] table').first().waitFor();
   const shadeTrigger = page.getByRole("combobox", { name: "热力着色" }).first();
@@ -133,15 +119,13 @@ async function verifyExploreWorkbenchAndReports(page) {
   await shadeTrigger.click();
   await page.getByRole("option", { name: "数值与颜色" }).first().click();
 
-  await page.waitForTimeout(300);
-  const shadedCells = await page
+  await page
     .locator('[data-slot="view-renderer"] table tbody td [style*="background"]')
-    .count();
-  assert.ok(shadedCells > 0, "Heatmap shading must apply background colors to data cells");
+    .first()
+    .waitFor();
   page.off("request", onReq);
   assert.deepEqual(apiRequests, [], "Style changes must compile client-side with zero requests");
 
-  // CSV Export
   const [download] = await Promise.all([
     page.waitForEvent("download"),
     button(page, "导出 CSV").first().click(),
@@ -150,7 +134,6 @@ async function verifyExploreWorkbenchAndReports(page) {
   const csv = await readFile(await download.path(), "utf8");
   assert.ok(csv.length > 20, "CSV export should contain rows");
 
-  // Cell drilldown -> RecordSheet
   const drillCell = page.locator('[data-slot="view-renderer"] tbody button').first();
   await drillCell.click();
   const sheet = page.getByRole("dialog");
@@ -165,25 +148,21 @@ async function verifyExploreWorkbenchAndReports(page) {
   await page.keyboard.press("Escape");
   await sheet.waitFor({ state: "hidden" });
 
-  // Save report
   await button(page, "保存").first().click();
   const saveDialog = page.getByRole("dialog");
   await saveDialog.getByLabel("报告名称").fill("验收报告");
   await button(saveDialog, "保存").click();
   await page.waitForURL(/\/reports\/[^/?]+$/);
 
-  // Dirty guard via TanStack Router useBlocker: modify draft then try navigating away
   await button(page, "样式").click();
   await page.getByRole("button", { name: /折线图|折线/ }).click();
   await page.getByRole("link", { name: "报告", exact: true }).first().click();
   const blockerDialog = page.getByRole("alertdialog");
   await blockerDialog.waitFor();
-  // Dismiss blocker -> stays on report page
   await button(blockerDialog, "继续编辑").click();
   await blockerDialog.waitFor({ state: "hidden" });
   assert.match(new URL(page.url()).pathname, /^\/reports\/[^/?]+$/);
 
-  // Save updated report (v2) then check Version History & restore v1
   await button(page, "保存").first().click();
   await page
     .getByText(/已保存/)
@@ -196,7 +175,6 @@ async function verifyExploreWorkbenchAndReports(page) {
   await page.waitForTimeout(300);
   await page.keyboard.press("Escape");
 
-  // Visit Reports list and verify query history tab
   await page.goto("/reports?tab=history");
   await page.locator('tbody a[href*="/explore?from_run="]').first().waitFor();
   await page
@@ -247,7 +225,6 @@ async function verifyConsent(page, base) {
   assert.equal(new URL(location, base).pathname, "/consent");
   await page.goto(location);
   await page.getByText("Acceptance client").first().waitFor();
-  // Verify OAuth consent disclosures: client_id and redirect_uri are explicitly shown
   await page.getByText(client.client_id).first().waitFor();
   await page.getByText(redirect).first().waitFor();
   assert.ok(await button(page, "允许访问").isEnabled());
@@ -257,7 +234,6 @@ async function verifyBoard(page, boardPath) {
   await page.goto(boardPath);
   await page.locator('[data-slot="view-renderer"][data-state="ready"]').first().waitFor();
 
-  // Edit board: add Markdown text card with external link
   await button(page, "编辑看板").click();
   await button(page, "添加瓦片").first().click();
   const addDialog = page.getByRole("dialog", { name: "添加瓦片" });
@@ -271,13 +247,141 @@ async function verifyBoard(page, boardPath) {
   const extLink = page.getByRole("link", { name: "外部参考" });
   assert.equal(await extLink.getAttribute("target"), "_blank");
   assert.ok(((await extLink.getAttribute("rel")) ?? "").includes("noopener"));
+
+  await page.goto("/boards");
+  await button(page, "新建看板").click();
+  const createBoard = page.getByRole("dialog", { name: "新建看板" });
+  await createBoard.getByLabel("名称", { exact: true }).fill("组织筛选验收看板");
+  await button(createBoard, "创建").click();
+  await page.waitForURL(/\/boards\/[^/?]+$/);
+  await button(page, "编辑看板").first().click();
+  await button(page, "添加瓦片").first().click();
+  await button(addDialog, "已有报告").click();
+  await button(
+    addDialog.getByRole("listitem").filter({ hasText: "组织人员规模与上月对比" }),
+    "添加",
+  ).click();
+  await addDialog.waitFor({ state: "hidden" });
+  await button(page, "保存看板").click();
+  const tile = page.locator(".pa-tile-card").filter({ hasText: "组织人员规模与上月对比" });
+  const readyTile = tile.locator('[data-slot="view-renderer"][data-state="ready"]');
+  await readyTile.waitFor();
+
+  await button(page, "全局时间筛选").click();
+  await page.getByRole("button", { name: /^最新月份/ }).click();
+  await readyTile.waitFor();
+  await button(page, "同期比较").click();
+  await button(page, "与去年同月比较").click();
+  await page.waitForURL((url) => url.searchParams.get("time") === "latest_month|cmp:previous_year");
+  await readyTile.waitFor();
+  await page.reload();
+  await button(page, "同期比较").getByText("与去年同月比较").waitFor();
+  await readyTile.waitFor();
+
+  await button(page, "全局组织筛选").click();
+  await page.getByRole("region", { name: "组织归属" }).getByRole("checkbox").first().click();
+  await page.waitForURL((url) => url.searchParams.has("org"));
+  const org = new URL(page.url()).searchParams.get("org");
+  await page.keyboard.press("Escape");
+
+  const filteredRows = readyTile.locator("tbody:not([aria-label]) tr");
+  await filteredRows.getByRole("cell", { name: org, exact: true }).waitFor();
+  assert.equal(await filteredRows.count(), 1, "The tile must show only the selected organization");
+  const fromBoard = new URL(page.url()).pathname.split("/").at(-1);
+  await button(tile, "瓦片操作").click();
+  await page.getByRole("menuitem", { name: "在探索中打开" }).click();
+  await page.waitForURL(
+    (url) =>
+      url.pathname === "/explore" &&
+      url.searchParams.has("from_run") &&
+      url.searchParams.get("from_board") === fromBoard,
+  );
+  const returnToBoard = page.getByRole("link", { name: "返回看板" });
+  assert.equal(await returnToBoard.getAttribute("href"), `/boards/${fromBoard}`);
+  const scopeChip = button(page, `清除组织筛选：${org}`);
+  await scopeChip.waitFor();
+  await button(page, "同期比较").click();
+  await button(page, "上月").click();
+  await returnToBoard.click();
+  const dirtyNavigation = page.getByRole("alertdialog", { name: "放弃未保存的改动？" });
+  await button(dirtyNavigation, "继续编辑").click();
+  await dirtyNavigation.waitFor({ state: "hidden" });
+  const staleBadge = page.getByText("条件已变更", { exact: true });
+  await staleBadge.waitFor();
+  await button(page, "运行查询").click();
+  await staleBadge.waitFor({ state: "hidden" });
+  const rows = page.locator('[data-slot="view-renderer"] tbody:not([aria-label]) tr');
+  await rows.getByRole("cell", { name: org, exact: true }).waitFor();
+  assert.equal(await rows.count(), 1);
+
+  const reportName = "组织范围验收报告";
+  await button(page, "保存").click();
+  const saveDialog = page.getByRole("dialog", { name: "保存报告" });
+  await saveDialog.getByLabel("报告名称").fill(reportName);
+  await button(saveDialog, "保存").click();
+  await page.waitForURL(/\/reports\/[^/?]+$/);
+  await scopeChip.waitFor();
+
+  await button(page, "添加到看板").click();
+  const addToBoard = page.getByRole("dialog", { name: `添加到看板 · ${reportName}` });
+  const [publicationConflict] = await Promise.all([
+    page.waitForResponse(
+      (response) => response.status() === 409 && response.request().method() === "POST",
+    ),
+    addToBoard.getByRole("button", { name: /演示看板 · 人员分析/ }).click(),
+  ]);
+  const consent = page.getByRole("alertdialog", { name: "共享报告并添加到看板？" });
+  await consent.getByRole("listitem").filter({ hasText: reportName }).waitFor();
+  await button(consent, "一并设为团队共享并添加").click();
+  await addToBoard.waitFor({ state: "hidden" });
+  await page
+    .locator('[data-slot="chart-stage-heading"]')
+    .getByText("共享", { exact: true })
+    .waitFor();
+
+  await scopeChip.click();
+  await scopeChip.waitFor({ state: "hidden" });
+  await staleBadge.waitFor();
+  await button(page, "放弃改动").click();
+  await scopeChip.waitFor();
+  return { fromBoard, conflictUrl: publicationConflict.url() };
+}
+
+async function verifyBoardSaveConsentAndArchiveUndo(page, boardId) {
+  await page.goto(`/boards/${boardId}`);
+  await button(page, "编辑看板").click();
+  await button(page, "添加瓦片").first().click();
+  const addDialog = page.getByRole("dialog", { name: "添加瓦片" });
+  const privateReport = addDialog.getByRole("listitem").filter({
+    has: page.getByText("验收报告", { exact: true }),
+  });
+  await button(privateReport, "添加").click();
+  await addDialog.waitFor({ state: "hidden" });
+  await page.getByRole("combobox", { name: "可见性" }).click();
+  await page.getByRole("option", { name: "团队共享" }).click();
+  const [conflict] = await Promise.all([
+    page.waitForResponse(
+      (response) => response.status() === 409 && response.request().method() === "POST",
+    ),
+    button(page, "保存看板").click(),
+  ]);
+  const consent = page.getByRole("alertdialog", { name: "共享报告并保存看板？" });
+  await consent.getByRole("listitem").getByText("验收报告", { exact: true }).waitFor();
+  await button(consent, "一并设为团队共享并保存").click();
+  await button(page, "编辑看板").waitFor();
+
+  await button(page, "更多看板操作").click();
+  await page.getByRole("menuitem", { name: "归档看板" }).click();
+  await button(page, "恢复看板").waitFor();
+  await button(page, "撤销").click();
+  await button(page, "编辑看板").waitFor();
+  return conflict.url();
 }
 
 async function verifyAdminAndViewer(admin, viewer, boardPath) {
   await admin.goto("/admin?tab=users");
   await admin.getByText(adminEmail).waitFor();
 
-  // Verify self-protection on admin row (cannot self-ban)
   const adminRow = admin.getByRole("row").filter({ hasText: adminEmail });
   await adminRow.getByRole("button", { name: /成员操作/ }).click();
   const selfBanItem = admin.getByRole("menuitem", { name: /不能封禁当前登录账号/ });
@@ -289,7 +393,6 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
   );
   await admin.keyboard.press("Escape");
 
-  // Create scoped viewer user & verify 9-level OrgTree ScrollArea stays bounded (no overlap)
   await button(admin, "新建用户").click();
   const dialog = admin.getByRole("dialog", { name: "新建用户" });
   await dialog.getByLabel("姓名").fill("验收成员");
@@ -309,20 +412,17 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
     hintBox && scrollBox && scrollBox.y + scrollBox.height <= hintBox.y + 2,
     "OrgTree ScrollArea must clip vertically without overlapping sibling hint/sections",
   );
-  // Switch to 全部组织 so viewer can inspect seeded board cleanly
   await scopeSelect.click();
   await admin.getByRole("option", { name: "全部组织" }).click();
   await button(dialog, "创建用户").click();
   await dialog.waitFor({ state: "hidden" });
   await admin.getByText(viewerEmail).waitFor();
 
-  // Viewer logs in -> sees board, blocked from /admin
   await login(viewer, boardPath, viewerEmail);
   await viewer.goto("/admin");
   await viewer.getByText(/仅管理员可访问系统管理/).waitFor();
   assert.equal(await viewer.locator('a[href="/admin"]').count(), 0);
 
-  // Admin: Capability Map tab (custom nodes + swimlanes, zero ReactFlow watermark, persistent titlebar)
   await admin.goto("/admin?tab=map");
   await admin.getByRole("heading", { name: "系统管理" }).waitFor();
   await admin.locator(".react-flow__node").first().waitFor();
@@ -332,18 +432,33 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
     "ReactFlow watermark must be hidden",
   );
 
-  // Admin: Usage tab (KPI strip + 3 sub-tabs + persistent titlebar)
   await admin.goto("/admin?tab=usage");
   await admin.getByRole("heading", { name: "系统管理" }).waitFor();
+  await button(admin, "概览与分布").waitFor();
+  await button(admin, "未解决诊断").waitFor();
+  await button(admin, "调用明细").waitFor();
   await admin.getByText("能力分布").waitFor();
   await admin.getByText("成员排行").waitFor();
-  await admin.getByText("调用日志").waitFor();
+  const capabilityAction = admin.getByRole("table").first().getByRole("button").first();
+  const capabilityLabel = await capabilityAction.innerText();
+  await capabilityAction.press("Enter");
+  await admin.waitForURL("/admin?tab=usage&usage_view=logs");
+  const capabilityFilter = admin.getByRole("combobox", { name: "按能力筛选" });
+  await capabilityFilter.getByText(capabilityLabel, { exact: true }).waitFor();
+  await button(admin, "未解决诊断").click();
+  await admin.getByRole("heading", { name: "目录检索缺口概览" }).waitFor();
+  await admin.getByRole("heading", { name: "报错归类" }).waitFor();
+  await admin.getByRole("link", { name: "查看缺口反馈" }).click();
+  await admin.waitForURL("/admin?tab=feedback");
+  await admin.getByText(/暂无.*的反馈/).waitFor();
+  await button(admin, "使用统计").click();
+  await button(admin, "调用明细").click();
+  await admin.getByLabel("搜索调用记录").waitFor();
+  await admin.getByRole("columnheader", { name: "报错摘要" }).waitFor();
 
-  // Admin: Feedback tab & Terms tab
   await admin.goto("/admin?tab=terms");
   await admin.getByLabel("搜索业务术语").waitFor();
 
-  // Admin bans viewer via RowMenu -> AlertDialog confirmation -> viewer session revoked immediately
   await admin.goto("/admin?tab=users");
   const viewerRow = admin.getByRole("row").filter({ hasText: viewerEmail });
   await viewerRow.getByRole("button", { name: /成员操作/ }).click();
@@ -358,14 +473,14 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
   await viewer.waitForURL(/\/login\?redirect=/);
 }
 
-async function verifyMcpAndWidgets(page, baseURL, apiKey) {
-  const mcpCall = async (method, params = {}, id = 1) => {
+async function verifyMcpAndWidgets(page, baseURL, apiKey, reportsApiKey) {
+  const mcpCall = async (method, params = {}, id = 1, key = apiKey) => {
     const res = await fetch(`${baseURL}/mcp`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: `Bearer ${key}`,
       },
       body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
     });
@@ -381,7 +496,6 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey) {
     clientInfo: { name: "acceptance", version: "1.0.0" },
   });
 
-  // Execute query via MCP
   const runResp = await mcpCall(
     "tools/call",
     {
@@ -400,7 +514,6 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey) {
   const runData = runResp.result.structuredContent;
   assert.ok(runData?.run_id, "MCP run_query should return run_id");
 
-  // show_result_card replays read-only with the same run_id (no duplicate query_run)
   const cardResp = await mcpCall(
     "tools/call",
     {
@@ -412,7 +525,6 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey) {
   const cardPayload = cardResp.result._meta?.payload ?? cardResp.result.structuredContent;
   assert.equal(cardPayload.run_id, runData.run_id, "show_result_card must reuse original run_id");
 
-  // inspect_records via MCP (exact cell_coordinates + column)
   const firstOrg = cardPayload.result.rows[0]?.organization_name;
   assert.ok(firstOrg, "Result card payload should include organization_name row");
   const recordsResp = await mcpCall(
@@ -431,20 +543,90 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey) {
   const recordsPayload = recordsResp.result._meta?.payload ?? recordsResp.result.structuredContent;
   assert.ok(recordsPayload?.rows?.length > 0, "MCP inspect_records should return rows");
 
-  // export_csv + Bearer download verification
   const exportResp = await mcpCall(
     "tools/call",
     { name: "export_csv", arguments: { run_id: runData.run_id } },
     5,
   );
   const downloadUrl = exportResp.result.structuredContent?.download_url;
+  const resourceUri = exportResp.result.structuredContent?.resource_uri;
   assert.ok(downloadUrl, "export_csv should return download_url");
+  assert.ok(
+    typeof resourceUri === "string" && resourceUri.startsWith("pa://export/"),
+    "export_csv should return pa://export/{ticket} resource_uri",
+  );
+  const mcpResourceResp = await mcpCall("resources/read", { uri: resourceUri }, 6);
+  const resourceCsv = mcpResourceResp.result?.contents?.[0]?.text ?? "";
+  assert.ok(
+    resourceCsv.includes("在职人数") || resourceCsv.includes("active_headcount"),
+    "MCP export resource should serve CSV text",
+  );
   const csvRes = await fetch(downloadUrl, { headers: { Authorization: `Bearer ${apiKey}` } });
   assert.equal(csvRes.status, 200, "Export download should accept API Key/Bearer auth");
-  const csvBody = await csvRes.text();
-  assert.ok(csvBody.includes("在职人数") || csvBody.includes("active_headcount"));
+  const csvBody = Buffer.from(await csvRes.arrayBuffer()).toString("utf8");
+  assert.equal(csvBody, resourceCsv, "MCP and HTTP must return the same CSV for one ticket");
 
-  // Mount both single-file MCP Apps widgets in iframes and verify postMessage rendering
+  const foundReports = await mcpCall(
+    "tools/call",
+    { name: "find_reports", arguments: {} },
+    7,
+    reportsApiKey,
+  );
+  assert.ok(
+    foundReports.result.structuredContent?.reports?.length >= 1,
+    "find_reports should list seeded shared reports",
+  );
+  const savedReport = await mcpCall(
+    "tools/call",
+    {
+      name: "manage_report",
+      arguments: {
+        action: "save",
+        name: "MCP 验收报告",
+        from_run_id: runData.run_id,
+      },
+    },
+    8,
+    reportsApiKey,
+  );
+  const createdReport = savedReport.result.structuredContent?.reports?.[0];
+  assert.ok(createdReport?.id, "manage_report(save) with from_run_id should create a report");
+  const archivedReply = await mcpCall(
+    "tools/call",
+    {
+      name: "manage_report",
+      arguments: {
+        action: "archive",
+        report_id: createdReport.id,
+        if_revision: createdReport.revision,
+      },
+    },
+    9,
+    reportsApiKey,
+  );
+  const archivedReport = archivedReply.result.structuredContent?.reports?.[0];
+  assert.equal(archivedReport?.id, createdReport.id);
+  assert.ok(archivedReport.archived_at);
+  assert.equal(archivedReport.revision, createdReport.revision + 1);
+
+  const restoredReply = await mcpCall(
+    "tools/call",
+    {
+      name: "manage_report",
+      arguments: {
+        action: "restore",
+        report_id: archivedReport.id,
+        if_revision: archivedReport.revision,
+      },
+    },
+    10,
+    reportsApiKey,
+  );
+  const restoredReport = restoredReply.result.structuredContent?.reports?.[0];
+  assert.equal(restoredReport?.id, archivedReport.id);
+  assert.equal(restoredReport.archived_at, null);
+  assert.equal(restoredReport.revision, archivedReport.revision + 1);
+
   const resultHtml = await readFile(
     new URL("../web/dist/widget/result.html", import.meta.url),
     "utf8",
@@ -508,7 +690,6 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey) {
 }
 
 async function verifyMobileAndDarkTheme(page, boardPath) {
-  // Mobile viewport check
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(boardPath);
   await page.locator('[data-slot="view-renderer"][data-state="ready"]').first().waitFor();
@@ -517,7 +698,6 @@ async function verifyMobileAndDarkTheme(page, boardPath) {
   );
   assert.ok(overflow <= 4, `Mobile board should not horizontally overflow (got ${overflow}px)`);
 
-  // Dark theme toggle check
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.evaluate(() => {
     document.documentElement.dataset.theme = "dark";
@@ -565,11 +745,9 @@ async function main() {
       });
     cli("create_user", adminEmail, "验收管理员", "admin");
     const boardId = cli("seed_demo", adminEmail).trim().split("\n").at(-1);
-    const keyOut = cli("issue_key", adminEmail, "acceptance-mcp");
-    const apiKeyMatch = keyOut.match(/(?:pa_[A-Za-z0-9_-]+|[A-Za-z0-9_-]{24,})/);
-    const apiKey = apiKeyMatch ? apiKeyMatch[0] : keyOut.trim().split(/\s+/).at(-1);
+    const apiKey = cli("issue_key", adminEmail, "acceptance-mcp-results").trim();
+    const reportsApiKey = cli("issue_key", adminEmail, "acceptance-mcp-reports").trim();
 
-    // Start production server
     server = spawn(process.execPath, ["web/serve.js"], {
       cwd: root,
       env,
@@ -596,13 +774,13 @@ async function main() {
       context.on("console", (msg) => {
         if (msg.type() === "error") {
           console.error("[BROWSER console.error]", msg.text());
-          errors.push(`console.error: ${msg.text()}`);
+          errors.push({ text: `console.error: ${msg.text()}`, url: msg.location().url });
         }
       });
       context.on("page", (p) =>
         p.on("pageerror", (e) => {
           console.error("[BROWSER pageerror]", e.message);
-          errors.push(`pageerror: ${e.message}`);
+          errors.push({ text: `pageerror: ${e.message}` });
         }),
       );
       context.setDefaultTimeout(12000);
@@ -625,20 +803,34 @@ async function main() {
     console.log("✓ Server-verified OAuth consent with client_id & redirect_uri");
 
     const boardPath = `/boards/${boardId}`;
-    await verifyBoard(admin, boardPath);
+    const { fromBoard, conflictUrl } = await verifyBoard(admin, boardPath);
+    const savedBoardConflict = await verifyBoardSaveConsentAndArchiveUndo(admin, fromBoard);
+    const expectedConflictUrls = new Set([conflictUrl, savedBoardConflict]);
     console.log("✓ Responsive board, text tile Markdown security & global filters");
 
     await verifyAdminAndViewer(admin, viewer, boardPath);
     console.log("✓ Admin self-protection, scoped viewer, capability map, usage & live ban");
 
-    await verifyMcpAndWidgets(admin, baseURL, apiKey);
+    await verifyMcpAndWidgets(admin, baseURL, apiKey, reportsApiKey);
     console.log("✓ MCP read-only show_result_card, Bearer CSV export & single-file widgets");
 
     await verifyMobileAndDarkTheme(admin, boardPath);
     console.log("✓ Mobile viewport & dark theme verification");
 
-    assert.deepEqual(errors, [], `Unexpected browser errors:\n${errors.join("\n")}`);
-    console.log("ALL E2E ACCEPTANCE CHECKS PASSED (0 console errors, 0 page errors)");
+    const unexpectedErrors = errors
+      .filter(
+        ({ text, url }) =>
+          !expectedConflictUrls.has(url) ||
+          text !==
+            "console.error: Failed to load resource: the server responded with a status of 409 ()",
+      )
+      .map(({ text }) => text);
+    assert.deepEqual(
+      unexpectedErrors,
+      [],
+      `Unexpected browser errors:\n${unexpectedErrors.join("\n")}`,
+    );
+    console.log("ALL E2E ACCEPTANCE CHECKS PASSED (0 unexpected browser errors)");
   } finally {
     await browser?.close();
     if (server && server.exitCode === null && server.signalCode === null) {

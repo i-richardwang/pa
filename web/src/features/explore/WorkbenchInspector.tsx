@@ -1,4 +1,4 @@
-import type { CatalogDto, QueryResult } from "@pa/semantic";
+import type { CatalogDto, Diagnostic, QueryResult } from "@pa/semantic";
 import { PanelRightIcon, PlayIcon } from "lucide-react";
 import type * as React from "react";
 import { Button, HeaderIconButton, Titlebar, ToggleGroup, ToggleGroupItem } from "#/ui/index";
@@ -14,6 +14,7 @@ export function WorkbenchInspector({
   isRunning,
   hasDiagnostics,
   firstDiagnostic,
+  diagnostics,
   onChangeDraft,
   onChangeTab,
   onClose,
@@ -26,6 +27,7 @@ export function WorkbenchInspector({
   isRunning: boolean;
   hasDiagnostics: boolean;
   firstDiagnostic: string | undefined;
+  diagnostics: readonly Diagnostic[];
   onChangeDraft: (next: WorkbenchDraft) => void;
   onChangeTab: (tab: "data" | "style") => void;
   onClose: () => void;
@@ -63,7 +65,12 @@ export function WorkbenchInspector({
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {inspectorTab === "data" ? (
-          <DataPanel catalog={catalog} draft={draft} onChange={onChangeDraft} />
+          <DataPanel
+            catalog={catalog}
+            draft={draft}
+            onChange={onChangeDraft}
+            diagnostics={diagnostics}
+          />
         ) : (
           <StylePanel catalog={catalog} draft={draft} onChange={onChangeDraft} result={result} />
         )}

@@ -49,7 +49,7 @@ import {
 } from "#/ui/index";
 import { formatDateTime } from "./auth_format";
 
-export type ApiKeysDialogProps = {
+type ApiKeysDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
 };

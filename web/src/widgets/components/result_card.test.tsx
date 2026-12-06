@@ -1,8 +1,9 @@
+import { compileView } from "@pa/result-view";
 import { describe, expect, test } from "bun:test";
 import type { QueryResult } from "@pa/semantic";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ResultCardPayload } from "../result_delivery.ts";
-import { ResultCard, type ResultCardProps } from "./result_card.tsx";
+import { ResultCard } from "./result_card.tsx";
 
 const tableResult: QueryResult = {
   structure_title: "在职人数 · 按部门",
@@ -75,10 +76,14 @@ const sampleRun: ResultCardPayload = {
   structure_title: "在职人数 · 按部门",
 };
 
+type ResultCardProps = React.ComponentProps<typeof ResultCard>;
+
 function renderCard(overrides: Partial<ResultCardProps> = {}): string {
   return renderToStaticMarkup(
     <ResultCard
-      run={sampleRun}
+      compiled={compileView(tableResult, sampleRun.presentation, {
+        title: sampleRun.structure_title,
+      })}
       status=""
       error={null}
       waiting={false}
@@ -92,17 +97,17 @@ function renderCard(overrides: Partial<ResultCardProps> = {}): string {
 
 describe("ResultCard", () => {
   test("loading / error / empty 三种未就绪状态均落在边框卡片内", () => {
-    const loadingHtml = renderCard({ run: null, waiting: true, status: "正在加载分析结果…" });
+    const loadingHtml = renderCard({ compiled: null, waiting: true, status: "正在加载分析结果…" });
     expect(loadingHtml).toContain('data-state="loading"');
     expect(loadingHtml).toContain("正在加载分析结果…");
     expect(loadingHtml).toContain("border-pa-line");
 
-    const errorHtml = renderCard({ run: null, waiting: false, error: "Run unavailable" });
+    const errorHtml = renderCard({ compiled: null, waiting: false, error: "Run unavailable" });
     expect(errorHtml).toContain('data-state="error"');
     expect(errorHtml).toContain("Run unavailable");
 
     const emptyHtml = renderCard({
-      run: null,
+      compiled: null,
       waiting: false,
       error: null,
       status: "查询已取消。",
@@ -129,19 +134,51 @@ describe("ResultCard", () => {
     expect(html).toContain("数据范围 · 2026-07");
   });
 
+  test("renders the prepared result and title", () => {
+    const compiled = compileView(
+      tableResult,
+      { type: "table", columns: [] },
+      { title: "Prepared view" },
+    );
+    const html = renderCard({ compiled });
+    expect(html).toContain('data-state="ready"');
+    expect(html).toContain("Prepared view");
+    expect(html).toContain("研发");
+  });
+
+  test("长表内嵌时只有一个全屏入口，全屏后展示全部行", () => {
+    const run = {
+      ...sampleRun,
+      result: {
+        ...tableResult,
+        rows: Array.from({ length: 9 }, (_, i) => ({
+          bucket_idx: 0,
+          dept: `单元 ${i + 1}`,
+          headcount: i,
+        })),
+      },
+    };
+    const props = {
+      compiled: compileView(run.result, run.presentation),
+      canFullscreen: true,
+      onFullscreen: async () => {},
+      onExitFullscreen: async () => {},
+    };
+    const inline = renderCard(props);
+    expect(inline).not.toContain("单元 9");
+    expect(inline.match(/>\s*全屏(?:查看全部)?<\/button>/g)).toHaveLength(1);
+    expect(inline).toContain("全屏查看全部");
+
+    const full = renderCard({ ...props, fullscreen: true });
+    expect(full).toContain("单元 9");
+    expect(full).toContain("退出全屏");
+    expect(full).not.toContain("全屏查看全部");
+  });
+
   test("KPI 卡片同样提供导出与控制台入口，并支持展示服务端图型回退说明", () => {
     const html = renderCard({
-      run: {
-        ...sampleRun,
-        result: kpiResult,
-        presentation: { type: "kpi" },
-        structure_title: "在职人数",
-        presentation_fallback: {
-          requested: "pie",
-          actual: "kpi",
-          reason: "单值指标已使用指标卡展示。",
-        },
-      },
+      compiled: compileView(kpiResult, { type: "kpi" }, { title: "在职人数" }),
+      fallbackReason: "单值指标已使用指标卡展示。",
       canExport: true,
       fullscreen: true,
       exploreHref: sampleRun.explore_url,

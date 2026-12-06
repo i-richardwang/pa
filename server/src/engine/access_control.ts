@@ -4,6 +4,7 @@ import {
   dependencies,
   type Dataset,
   type OrgScope,
+  type OrgSelection,
   type PrincipalDto,
   type Metric,
   type SemanticCatalog,
@@ -11,13 +12,22 @@ import {
 import { ForbiddenError } from "./errors.ts";
 import { bind, dimensionSql, ident, type Leaf, type Params } from "./sql_expressions.ts";
 
-export type Principal = PrincipalDto;
+export type Principal = PrincipalDto & {
+  orgFilter?: Extract<OrgScope, { kind: "scoped" }>;
+};
+
+export function withQueryOrgFilter(p: Principal, selection?: OrgSelection): Principal {
+  return selection?.organizations?.length || selection?.department_ids?.length
+    ? { ...p, orgFilter: { kind: "scoped", ...selection } }
+    : p;
+}
 export type AuthorizedCatalog = Omit<SemanticCatalog, "metrics"> & {
   metrics: Map<string, Metric & { canDrilldown: boolean }>;
   orgScopeSummary: OrgScope;
   visibleDatasets: Set<string>;
   visibleTimeSources: Set<string>;
   queryTimeSources: Set<string>;
+  scopeBlockedMetrics: Set<string>;
 };
 
 function granted(rule: SemanticCatalog["policies"]["sensitive_domains"][number], p: Principal) {
@@ -48,10 +58,22 @@ export function drillLeaf(c: SemanticCatalog, m: Metric): Leaf | undefined {
   return dep ? drillLeaf(c, dep) : undefined;
 }
 export function authorizeCatalog(c: SemanticCatalog, p: Principal): AuthorizedCatalog {
+  const datasets = new Map([...c.datasets].filter(([, d]) => supportsDatasetScope(c, d, p)));
   const metrics: AuthorizedCatalog["metrics"] = new Map();
-  const decisions = new Map<string, boolean>();
-  function visible(m: Metric): boolean {
-    const cached = decisions.get(m.id);
+  const scopeBlockedMetrics = new Set<string>();
+  const sensitivityDecisions = new Map<string, boolean>();
+  const scopeDecisions = new Map<string, boolean>();
+  function scopeAllows(m: Metric): boolean {
+    const cached = scopeDecisions.get(m.id);
+    if (cached !== undefined) return cached;
+    const allowed =
+      (!("dataset" in m) || datasets.has(m.dataset)) &&
+      dependencies(m).every((id) => scopeAllows(requireReference(c.metrics, id)));
+    scopeDecisions.set(m.id, allowed);
+    return allowed;
+  }
+  function sensitivityAllows(m: Metric): boolean {
+    const cached = sensitivityDecisions.get(m.id);
     if (cached !== undefined) return cached;
     const scoped = c.policies.sensitive_domains.filter(
       (s) => s.id !== "restricted_detail" && m.domain && s.domains?.includes(m.domain),
@@ -60,16 +82,21 @@ export function authorizeCatalog(c: SemanticCatalog, p: Principal): AuthorizedCa
       ? scoped
       : c.policies.sensitive_domains.filter((s) => s.id === "restricted_metrics" && !s.domains);
     const allowed =
-      p.role === "admin" ||
-      (((m.sensitivity !== "restricted" && !scoped.length) || rules.some((s) => granted(s, p))) &&
-        dependencies(m).every((id) => visible(requireReference(c.metrics, id))));
-    decisions.set(m.id, allowed);
+      (p.role === "admin" ||
+        (m.sensitivity !== "restricted" && !scoped.length) ||
+        rules.some((s) => granted(s, p))) &&
+      dependencies(m).every((id) => sensitivityAllows(requireReference(c.metrics, id)));
+    sensitivityDecisions.set(m.id, allowed);
     return allowed;
   }
   const detail = c.policies.sensitive_domains.find((s) => s.id === "restricted_detail");
   const detailGranted = canInspect(c, p);
   for (const m of c.metrics.values()) {
-    if (!visible(m)) continue;
+    if (!sensitivityAllows(m)) continue;
+    if (!scopeAllows(m)) {
+      if (!m.internal) scopeBlockedMetrics.add(m.id);
+      continue;
+    }
     const leaf = drillLeaf(c, m);
     const recordDomain = leaf?.domain ?? m.domain;
     const domainGranted =
@@ -100,9 +127,12 @@ export function authorizeCatalog(c: SemanticCatalog, p: Principal): AuthorizedCa
   return {
     ...c,
     metrics,
+    datasets,
+    timeSources: new Map([...c.timeSources].filter(([id]) => visibleTimeSources.has(id))),
     visibleDatasets,
     visibleTimeSources,
     queryTimeSources,
+    scopeBlockedMetrics,
     dimensions: new Map([...c.dimensions].filter(([id]) => dimensionIds.has(id))),
     orgScopeSummary: p.orgScope,
   };
@@ -134,8 +164,9 @@ export function supportsDatasetScope(c: SemanticCatalog, d: Dataset, p: Principa
   );
 }
 export function buildDatasetRlsSql(c: SemanticCatalog, d: Dataset, p: Principal, params: Params) {
-  const predicates = [p.orgScope, ...(p.orgFilter ? [p.orgFilter] : [])].map((scope, index) => {
-    if (scope.kind === "all") return null;
+  const filters: string[] = [];
+  for (const scope of [p.orgScope, p.orgFilter]) {
+    if (!scope || scope.kind === "all") continue;
     const { organization, path } = scopeColumns(c, d);
     const terms: string[] = [];
     if (scope.organizations?.length)
@@ -146,11 +177,11 @@ export function buildDatasetRlsSql(c: SemanticCatalog, d: Dataset, p: Principal,
       if (!id || id.includes("/")) throw new ForbiddenError("Invalid department scope");
       if (path) terms.push(`CONTAINS(CAST(${ident(path)} AS VARCHAR), ${bind(params, `/${id}/`)})`);
     }
-    if (!terms.length && index) return "FALSE";
-    if (!terms.length) throw new ForbiddenError("No applicable organization or department scope");
-    return `(${terms.join(" OR ")})`;
-  });
-  return predicates.filter(Boolean).join(" AND ") || null;
+    if (!terms.length && scope === p.orgScope)
+      throw new ForbiddenError("No applicable organization or department scope");
+    filters.push(terms.length ? `(${terms.join(" OR ")})` : "FALSE");
+  }
+  return filters.join(" AND ") || null;
 }
 
 export function scopeIncludes(scope: OrgScope, organization: unknown, path: unknown) {

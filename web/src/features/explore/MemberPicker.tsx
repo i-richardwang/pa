@@ -30,7 +30,7 @@ export type PickableMember = {
   icon?: React.ReactNode;
 };
 
-export type MemberGroup = {
+type MemberGroup = {
   label: string;
   items: PickableMember[];
 };

@@ -48,10 +48,8 @@ export type TableColumn = {
   format?: ColumnFormat;
   decimals?: number;
   numeric: boolean;
-  /** 差值列或派生展示列不支持明细下钻时显式置为 false。 */
-  drillable?: boolean;
   headerPath: TableHeaderPart[];
-};
+} & ({ kind: "value"; drillable?: boolean } | { kind: "label" | "delta"; drillable?: never });
 
 export type TableModel = {
   columns: TableColumn[];
@@ -73,6 +71,8 @@ export type AxisDecimals = {
   y?: (number | null)[];
 };
 
+type ShareAnnotation = { title?: string; values: (number | null)[] };
+
 export type ChartLegendItem = {
   name: string;
   color: string;
@@ -85,7 +85,7 @@ export type ChartLegendItem = {
     format: ColumnFormat;
     decimals?: number;
   };
-  share?: number | null;
+  share?: ShareAnnotation;
 };
 
 export type ChartRecordPoint = {
@@ -98,7 +98,6 @@ export type ChartModel = {
   legend: ChartLegendItem[];
   axes: AxisFormats;
   axis_decimals?: AxisDecimals;
-  share?: { title: string; values: (number | null)[] };
   total?: { value: number; format: ColumnFormat; decimals?: number };
   latest?: { index: number; label: string };
   pointer: "axis" | "item";
@@ -189,11 +188,6 @@ export type QueryNotesViewModel = {
   display_notes?: readonly QueryNote[];
 };
 
-export type SeriesDisplay = {
-  color?: string;
-  type?: "line" | "bar";
-};
-
 export type SeriesDef = {
   key: string;
   name: string;
@@ -201,7 +195,9 @@ export type SeriesDef = {
   format: ColumnFormat;
   decimals?: number;
   axis: 0 | 1;
-  shareKey?: string;
+  share?: ShareAnnotation;
+  mark?: "line" | "bar";
+  color?: string;
   comparison?: { key: string; format: ColumnFormat; decimals?: number };
 };
 

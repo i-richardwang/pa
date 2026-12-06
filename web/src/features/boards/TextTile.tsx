@@ -27,7 +27,7 @@ import {
 } from "#/ui/index";
 import { TileShell, tileActionTriggerClass } from "./TileShell";
 
-export type TextTileProps = {
+type TextTileProps = {
   text: string;
   editing: boolean;
   canMoveUp: boolean;

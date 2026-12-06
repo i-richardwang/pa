@@ -23,7 +23,7 @@ import {
   toastManager,
 } from "#/ui/index";
 
-export type SaveReportDialogProps = {
+type SaveReportDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialName: string;

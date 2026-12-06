@@ -23,12 +23,14 @@ import {
   replaceDimension,
   setColumnFilters,
   setColumnTime,
+  setDraftHaving,
   setDraftPresentation,
+  setDraftSort,
   setDraftTime,
   setIncludeTotals,
   switchPresentationType,
   timeOptionReason,
-  unavailableChartTypeReason,
+  chartFormOption,
   updateColumn,
   updateGlobalFilter,
   validateDraftFeasibility,
@@ -268,7 +270,7 @@ describe("draft state helpers", () => {
     expect(validateDraftFeasibility(MOCK_CATALOG, draft.query)).toEqual([]);
   });
 
-  test("supports calc columns with * and pct_diff, editing, and cascading removal", () => {
+  test("formats literal calc operands and removes only calculations that depend on removed columns", () => {
     let draft = createEmptyDraft({ metric: "headcount", catalog: MOCK_CATALOG });
     draft = addMetricColumn(draft, "headcount", MOCK_CATALOG);
 
@@ -289,6 +291,18 @@ describe("draft state helpers", () => {
       { op: "pct_diff", left: "headcount", right: "headcount_2", format: "percent", decimals: 1 },
       MOCK_CATALOG,
     );
+
+    draft = addCalcColumn(
+      draft,
+      { op: "+", left: { literal: 2.5 }, right: "headcount" },
+      MOCK_CATALOG,
+    );
+
+    const literal = draft.query.columns[4];
+    expect(literal).toMatchObject({
+      title: "求和（2.5、在职人数）",
+      expr: { op: "+", left: { literal: 2.5 }, right: "headcount" },
+    });
 
     const mulCol = draft.query.columns[2];
     const pctCol = draft.query.columns[3];
@@ -313,9 +327,8 @@ describe("draft state helpers", () => {
     expect(updatedPct.kind === "calc" && updatedPct.expr.op).toBe("/");
     expect(updatedPct.kind === "calc" && updatedPct.decimals).toBe(3);
 
-    // 移除被计算列依赖的右项列时，级联移除所有依赖该列的计算列。
     const afterRemove = removeColumn(draft, "headcount_2");
-    expect(afterRemove.query.columns.map((c) => c.key)).toEqual(["headcount"]);
+    expect(afterRemove.query.columns.map((c) => c.key)).toEqual(["headcount", literal.key]);
   });
 
   test("toggling include_totals ON automatically strips business dimensions from presentation.columns", () => {
@@ -331,6 +344,12 @@ describe("draft state helpers", () => {
 
     const withoutTotals = setIncludeTotals(withTotals, false);
     expect(withoutTotals.query.summary).toBeUndefined();
+  });
+
+  test("keeps an explicit flat table when enabling totals", () => {
+    const draft = setDraftPresentation(createEmptyDraft(), { type: "table", columns: [] });
+    expect(setIncludeTotals(draft, true).presentation.columns).toEqual([]);
+    expect(switchPresentationType(draft.presentation, "table").columns).toEqual([]);
   });
 
   test("bidirectional metric <-> time feasibility disabling returns Chinese reasons without raw IDs", () => {
@@ -472,6 +491,62 @@ describe("draft state helpers", () => {
     expect(draft.query.columns.map((c) => c.key)).toEqual(["headcount"]);
   });
 
+  test("keeps result conditions separate from dimension-level Top N", () => {
+    let draft = createEmptyDraft({ metric: "headcount", dim: "org_name", catalog: MOCK_CATALOG });
+    draft = setDraftHaving(draft, [
+      { column: "headcount", op: "is_not_null" },
+      { column: "headcount", op: "ne", value: 0 },
+    ]);
+    draft = setDraftSort(draft, {
+      by: "headcount",
+      direction: "desc",
+      dimension: "org_name",
+      limit: 5,
+    });
+
+    const renamed = replaceDimension(draft, "org_name", "grade");
+    expect(renamed.query.sort?.dimension).toBe("grade");
+    const removed = removeDimension(renamed, "grade");
+    expect(removed.query.sort).toEqual({ by: "headcount", direction: "desc", limit: 5 });
+    expect(removed.query.having).toEqual(draft.query.having);
+    expect(validateDraftFeasibility(MOCK_CATALOG, removed.query)).toEqual([]);
+
+    const unlimited = setDraftSort(draft, {
+      by: "headcount",
+      direction: "desc",
+      dimension: "org_name",
+    });
+    expect(unlimited.query.sort?.dimension).toBeUndefined();
+    expect(validateDraftFeasibility(MOCK_CATALOG, unlimited.query)).toEqual([]);
+
+    const byDimension = setDraftSort(draft, {
+      by: "dimension",
+      direction: "asc",
+      dimension: "org_name",
+    });
+    expect(byDimension.query.sort?.dimension).toBe("org_name");
+  });
+
+  test("Top N reports when the ranking dimension drops the percentage denominator", () => {
+    let draft = createEmptyDraft({ metric: "headcount", dim: "org_name", catalog: MOCK_CATALOG });
+    draft = addDimension(draft, "grade");
+    draft = addPercentOfTotalColumn(draft, "headcount", "org_name", MOCK_CATALOG);
+    draft = setDraftSort(draft, {
+      by: draft.query.columns[1].key,
+      direction: "desc",
+      dimension: "grade",
+      limit: 5,
+    });
+
+    expect(validateDraftFeasibility(MOCK_CATALOG, draft.query)).toContainEqual(
+      expect.objectContaining({
+        code: "invalid_sort",
+        field: "sort.dimension",
+        message: expect.stringContaining("缺少占比的分母维度"),
+      }),
+    );
+  });
+
   test("permissions allow analyst to Save As on read-only shared reports while blocking direct edit", () => {
     const analyst: PrincipalDto = {
       userId: "u_analyst",
@@ -498,9 +573,12 @@ describe("draft state helpers", () => {
       additive: { headcount: true },
       hasTime: false,
     };
-    expect(unavailableChartTypeReason("line", singlePeriodPool)).toContain("多个期间");
-    expect(unavailableChartTypeReason("kpi", singlePeriodPool)).toContain("业务维度");
-    expect(unavailableChartTypeReason("bar", singlePeriodPool)).toBeUndefined();
+    const lineOption = chartFormOption("line", singlePeriodPool);
+    expect(lineOption.enabled ? null : lineOption.reason).toContain("多个期间");
+    const kpiOption = chartFormOption("kpi", singlePeriodPool);
+    expect(kpiOption.enabled ? null : kpiOption.reason).toContain("业务维度");
+    const barOption = chartFormOption("bar", singlePeriodPool);
+    expect(barOption.enabled).toBe(true);
 
     const switched = switchPresentationType(
       {
@@ -509,7 +587,7 @@ describe("draft state helpers", () => {
         preferences: { table_shading: { palette: "viridis" } },
       },
       "bar",
-      singlePeriodPool,
+      barOption.enabled ? barOption.channels : undefined,
     );
     expect(switched.type).toBe("bar");
     expect(switched.x).toBe("org_name");

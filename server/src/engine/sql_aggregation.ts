@@ -1,6 +1,7 @@
 import {
   requireReference,
   completeGroupingDimensions,
+  rankingGrain,
   dependencies,
   type Bucket,
   type Dataset,
@@ -118,11 +119,8 @@ export function planGrouping(
   datasets: Dataset[],
   measures: Measure[],
 ) {
-  const dimensions = completeGroupingDimensions(
-    q,
-    c.dimensions,
-    datasets.flatMap((d) => d.hierarchies),
-  );
+  const hierarchies = datasets.flatMap((d) => d.hierarchies);
+  const dimensions = completeGroupingDimensions(q, c.dimensions, hierarchies);
   const dimKeys = dimensions.map((_, i) => `_d${i}`);
   const labels = dimensions.flatMap((id, i) => {
     const label = c.dimensions.get(id)?.entity_label;
@@ -130,13 +128,23 @@ export function planGrouping(
   });
   const grand = 2 ** dimKeys.length - 1;
   const bit = (i: number) => 1 << (dimKeys.length - i - 1);
-  const masks = new Set([
+  const target = q.sort?.limit ? q.sort.dimension : undefined;
+  const rankingDimensions = target ? rankingGrain(target, dimensions, hierarchies) : dimensions;
+  const rankingMask = dimensions.reduce(
+    (mask, id, i) => (rankingDimensions.includes(id) ? mask : mask | bit(i)),
     0,
-    ...(q.summary ? [grand] : []),
-    ...measures
-      .filter((m) => m.kind === "percent_of_total")
-      .map((m) => bit(dimensions.indexOf(m.over_dimension))),
+  );
+  const rankingKeys = dimKeys.filter((_, i) => !(rankingMask & bit(i)));
+  const outputMasks = [...new Set([0, ...(q.summary ? [grand] : [])])];
+  // Ranking at a coarser grain recomputes metrics from their leaf aggregations.
+  const numerators = new Set([
+    ...outputMasks,
+    ...(q.sort?.by !== "dimension" ? [rankingMask] : []),
   ]);
+  const masks = new Set(numerators);
+  for (const col of measures)
+    if (col.kind === "percent_of_total")
+      for (const mask of numerators) masks.add(mask | bit(dimensions.indexOf(col.over_dimension)));
   const groups = [...masks].map(
     (mask) => `(${["_bucket", ...dimKeys.filter((_, i) => !(mask & bit(i)))].join(", ")})`,
   );
@@ -148,7 +156,11 @@ export function planGrouping(
     labels,
     grand,
     detail: 0,
-    denominator: bit,
+    dimensionBit: bit,
+    rankingMask,
+    rankingKeys,
+    numerators: [...numerators],
+    outputMasks,
     groups,
     gid,
     keys,

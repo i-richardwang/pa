@@ -15,7 +15,7 @@ import {
   useUpdateReportMutation,
 } from "#/queries";
 import { SHELL_PATHS, toastManager, toastWithUndo } from "#/ui/index";
-import { draftFromReport, type WorkbenchDraft } from "./draft";
+import { draftFromReport, isDraftDirty, type WorkbenchDraft } from "./draft";
 import { triggerBrowserDownload } from "./workbench_helpers";
 
 export function useWorkbenchActions({
@@ -52,7 +52,7 @@ export function useWorkbenchActions({
   stale: boolean;
   diagnostics: readonly Diagnostic[];
   bypassBlockerRef: React.RefObject<boolean>;
-  setDraft: (next: WorkbenchDraft) => void;
+  setDraft: React.Dispatch<React.SetStateAction<WorkbenchDraft>>;
   setBaseline: (next: WorkbenchDraft) => void;
   setReport: (next: ReportDto | undefined) => void;
   setRun: (next: QueryRunResponseDto | undefined) => void;
@@ -63,62 +63,66 @@ export function useWorkbenchActions({
 }) {
   const router = useRouter();
   const autoRanRef = useRef(false);
+  const runRequest = useRef(0);
 
-  const runQueryMutation = useRunQueryMutation();
-  const runReportMutation = useRunReportMutation();
-  const updateReportMutation = useUpdateReportMutation();
-  const archiveReportMutation = useArchiveReportMutation();
-  const restoreReportMutation = useRestoreReportMutation();
-  const createExportTicketMutation = useCreateExportTicketMutation();
+  const { mutateAsync: runQuery, isPending: runningQuery } = useRunQueryMutation();
+  const { mutateAsync: runReport, isPending: runningReport } = useRunReportMutation();
+  const { mutateAsync: updateReport, isPending: isSaving } = useUpdateReportMutation();
+  const { mutateAsync: archiveReport } = useArchiveReportMutation();
+  const { mutateAsync: restoreReport } = useRestoreReportMutation();
+  const { mutateAsync: createExportTicket, isPending: isExporting } =
+    useCreateExportTicketMutation();
 
-  const reloadReportQuery = useQuery({
+  const { refetch: reloadReport } = useQuery({
     ...reportQueryOptions(report?.id ?? "__none__"),
     enabled: false,
   });
 
-  const runReportMutateRef = useRef(runReportMutation.mutateAsync);
-  runReportMutateRef.current = runReportMutation.mutateAsync;
-  const runQueryMutateRef = useRef(runQueryMutation.mutateAsync);
-  runQueryMutateRef.current = runQueryMutation.mutateAsync;
+  const executeRun = useCallback(
+    async (request: () => Promise<QueryRunResponseDto>, failureMessage: string, notify = false) => {
+      const requestId = ++runRequest.current;
+      setRunError(null);
+      try {
+        const result = await request();
+        if (runRequest.current === requestId) setRun(result);
+      } catch (reason) {
+        if (runRequest.current !== requestId) return;
+        const message = getErrorMessage(reason, failureMessage);
+        setRunError(message);
+        if (notify) toastManager.add({ type: "error", title: "运行失败", description: message });
+      }
+    },
+    [setRun, setRunError],
+  );
 
   useEffect(() => {
     if (!autoRunOnMount || autoRanRef.current) return;
     autoRanRef.current = true;
-    setRunError(null);
     if (initialReport && !initialReport.archived_at) {
-      void runReportMutateRef
-        .current({ id: initialReport.id })
-        .then((res) => setRun(res))
-        .catch((reason: unknown) => setRunError(getErrorMessage(reason, "运行报告失败")));
+      void executeRun(() => runReport({ id: initialReport.id }), "运行报告失败");
     } else if (!initialReport && initialDraft.query.columns.length > 0) {
-      void runQueryMutateRef
-        .current({ query: initialDraft.query, presentation: initialDraft.presentation })
-        .then((res) => setRun(res))
-        .catch((reason: unknown) => setRunError(getErrorMessage(reason, "运行查询失败")));
+      void executeRun(
+        () => runQuery({ query: initialDraft.query, presentation: initialDraft.presentation }),
+        "运行查询失败",
+      );
     }
-  }, [autoRunOnMount, initialDraft, initialReport, setRun, setRunError]);
+  }, [autoRunOnMount, executeRun, initialDraft, initialReport, runQuery, runReport]);
 
   const handleRunQuery = useCallback(async () => {
     if (diagnostics.length > 0) {
-      toastManager.add({
-        type: "info",
-        title: diagnostics[0].message,
-      });
+      toastManager.add({ type: "info", title: diagnostics[0].message });
       return;
     }
-    setRunError(null);
-    try {
-      const result = await runQueryMutation.mutateAsync({
-        query: draft.query,
-        presentation: draft.presentation,
-      });
-      setRun(result);
-    } catch (reason: unknown) {
-      const msg = getErrorMessage(reason, "运行查询失败");
-      setRunError(msg);
-      toastManager.add({ type: "error", title: "运行失败", description: msg });
-    }
-  }, [diagnostics, draft.presentation, draft.query, runQueryMutation, setRun, setRunError]);
+    await executeRun(
+      () =>
+        runQuery({
+          query: draft.query,
+          presentation: draft.presentation,
+        }),
+      "运行查询失败",
+      true,
+    );
+  }, [diagnostics, draft.presentation, draft.query, executeRun, runQuery]);
 
   const handleDiscard = useCallback(() => {
     setDraft(baseline);
@@ -143,7 +147,7 @@ export function useWorkbenchActions({
     }
     setConflictActive(false);
     try {
-      const updated = await updateReportMutation.mutateAsync({
+      const updated = await updateReport({
         id: report.id,
         if_revision: report.revision,
         name: draft.name.trim(),
@@ -187,12 +191,12 @@ export function useWorkbenchActions({
     setDraft,
     setReport,
     setSaveDialogMode,
-    updateReportMutation,
+    updateReport,
   ]);
 
   const handleReloadLatest = useCallback(async () => {
     if (!report) return;
-    const refetched = await reloadReportQuery.refetch();
+    const refetched = await reloadReport();
     if (refetched.data) {
       const next = draftFromReport(refetched.data);
       setReport(refetched.data);
@@ -200,12 +204,8 @@ export function useWorkbenchActions({
       setBaseline(next);
       setConflictActive(false);
       if (!refetched.data.archived_at) {
-        try {
-          const freshRun = await runReportMutation.mutateAsync({ id: refetched.data.id });
-          setRun(freshRun);
-        } catch (reason: unknown) {
-          setRunError(getErrorMessage(reason, "运行最新报告失败"));
-        }
+        const { id } = refetched.data;
+        await executeRun(() => runReport({ id }), "运行最新报告失败");
       }
       toastManager.add({
         type: "success",
@@ -213,16 +213,45 @@ export function useWorkbenchActions({
       });
     }
   }, [
-    reloadReportQuery,
+    executeRun,
+    reloadReport,
     report,
-    runReportMutation,
+    runReport,
     setBaseline,
     setConflictActive,
     setDraft,
     setReport,
-    setRun,
-    setRunError,
   ]);
+
+  const handleReportPublished = useCallback(async () => {
+    if (!report) return;
+    let updated: ReportDto;
+    try {
+      const refreshed = await reloadReport({ throwOnError: true });
+      if (refreshed.data?.visibility !== "shared") {
+        throw new Error("当前报告已发生其他更新，请重新载入最新版本。");
+      }
+      updated = refreshed.data;
+    } catch (reason) {
+      setConflictActive(true);
+      toastManager.add({
+        type: "error",
+        title: "无法同步报告的共享状态",
+        description: getErrorMessage(reason, "请重新载入最新版本。"),
+      });
+      return;
+    }
+    const publishedDraft = draftFromReport(updated);
+    if (isDraftDirty({ ...baseline, visibility: "shared" }, publishedDraft)) {
+      setConflictActive(true);
+      return;
+    }
+    setReport(updated);
+    setBaseline(publishedDraft);
+    setDraft((current) =>
+      current.visibility === baseline.visibility ? { ...current, visibility: "shared" } : current,
+    );
+  }, [baseline, reloadReport, report, setBaseline, setConflictActive, setDraft, setReport]);
 
   const handleExportCsv = useCallback(async () => {
     if (!run) return;
@@ -234,7 +263,7 @@ export function useWorkbenchActions({
       });
     }
     try {
-      const ticket = await createExportTicketMutation.mutateAsync({ runId: run.run_id });
+      const ticket = await createExportTicket({ runId: run.run_id });
       triggerBrowserDownload(ticket.url);
     } catch (reason: unknown) {
       toastManager.add({
@@ -243,24 +272,23 @@ export function useWorkbenchActions({
         description: getErrorMessage(reason, "请稍后重试"),
       });
     }
-  }, [createExportTicketMutation, run, stale]);
+  }, [createExportTicket, run, stale]);
 
   const handleToggleArchive = useCallback(async () => {
     if (!report || !canEdit) return;
     const isArchived = Boolean(report.archived_at);
     try {
       if (isArchived) {
-        const restored = await restoreReportMutation.mutateAsync({
+        const restored = await restoreReport({
           id: report.id,
           if_revision: report.revision,
         });
         setReport(restored);
-        const freshRun = await runReportMutation.mutateAsync({ id: restored.id });
-        setRun(freshRun);
+        await executeRun(() => runReport({ id: restored.id }), "运行恢复后的报告失败");
         toastWithUndo({
           title: `已恢复报告「${restored.name}」`,
           undo: async () => {
-            const reArchived = await archiveReportMutation.mutateAsync({
+            const reArchived = await archiveReport({
               id: restored.id,
               if_revision: restored.revision,
             });
@@ -268,7 +296,7 @@ export function useWorkbenchActions({
           },
         });
       } else {
-        const archived = await archiveReportMutation.mutateAsync({
+        const archived = await archiveReport({
           id: report.id,
           if_revision: report.revision,
         });
@@ -276,7 +304,7 @@ export function useWorkbenchActions({
         toastWithUndo({
           title: `已归档报告「${archived.name}」`,
           undo: async () => {
-            const restored = await restoreReportMutation.mutateAsync({
+            const restored = await restoreReport({
               id: archived.id,
               if_revision: archived.revision,
             });
@@ -291,15 +319,7 @@ export function useWorkbenchActions({
         description: getErrorMessage(reason, "请刷新后重试"),
       });
     }
-  }, [
-    archiveReportMutation,
-    canEdit,
-    report,
-    restoreReportMutation,
-    runReportMutation,
-    setReport,
-    setRun,
-  ]);
+  }, [archiveReport, canEdit, executeRun, report, restoreReport, runReport, setReport]);
 
   const handleRestoredReport = useCallback(
     (restored: ReportDto) => {
@@ -309,13 +329,10 @@ export function useWorkbenchActions({
       setBaseline(next);
       setConflictActive(false);
       if (!restored.archived_at) {
-        void runReportMutation
-          .mutateAsync({ id: restored.id })
-          .then((res) => setRun(res))
-          .catch((reason: unknown) => setRunError(getErrorMessage(reason, "运行已恢复版本失败")));
+        void executeRun(() => runReport({ id: restored.id }), "运行已恢复版本失败");
       }
     },
-    [runReportMutation, setBaseline, setConflictActive, setDraft, setReport, setRun, setRunError],
+    [executeRun, runReport, setBaseline, setConflictActive, setDraft, setReport],
   );
 
   const handleSavedReport = useCallback(
@@ -349,13 +366,14 @@ export function useWorkbenchActions({
   );
 
   return {
-    isRunning: runQueryMutation.isPending || runReportMutation.isPending,
-    isSaving: updateReportMutation.isPending,
-    isExporting: createExportTicketMutation.isPending,
+    isRunning: runningQuery || runningReport,
+    isSaving,
+    isExporting,
     handleRunQuery,
     handleDiscard,
     handleSaveReport,
     handleReloadLatest,
+    handleReportPublished,
     handleExportCsv,
     handleToggleArchive,
     handleRestoredReport,

@@ -1,7 +1,10 @@
-import type { CatalogDto } from "@pa/semantic";
+import { columnDisplayTitle, dimensionDisplayTitle } from "#/lib/query_history";
+import type { CatalogDto, Diagnostic } from "@pa/semantic";
 import { ArrowUpDownIcon, MinusIcon, PlusIcon } from "lucide-react";
-import type * as React from "react";
+import { type ReactElement, useState } from "react";
 import {
+  Alert,
+  AlertDescription,
   Button,
   Hint,
   Input,
@@ -18,9 +21,7 @@ import {
 } from "#/ui/index";
 import { RowIconAction } from "./DataPanelControls";
 import {
-  columnDisplayTitle,
   columnKeyTitle,
-  dimensionDisplayTitle,
   HAVING_OP_LABELS,
   type HavingOperator,
   setDraftHaving,
@@ -29,18 +30,58 @@ import {
   type WorkbenchDraft,
 } from "./draft";
 
-const HAVING_OPERATORS: readonly HavingOperator[] = ["gt", "gte", "lt", "lte", "eq"];
+const HAVING_OPERATORS = [
+  "gt",
+  "gte",
+  "lt",
+  "lte",
+  "eq",
+  "ne",
+  "is_not_null",
+  "is_null",
+] satisfies HavingOperator[];
+
+function HavingNumberInput({
+  value,
+  onChange,
+}: {
+  value: number;
+  onChange: (value: number) => void;
+}) {
+  const [editing, setEditing] = useState<string | null>(null);
+  return (
+    <Input
+      aria-label="结果条件数值"
+      className="w-18"
+      inputMode="decimal"
+      onBlur={() => setEditing(null)}
+      onChange={(event) => {
+        const text = event.target.value;
+        setEditing(text);
+        if (text.trim() && Number.isFinite(Number(text))) onChange(Number(text));
+      }}
+      size="sm"
+      step="any"
+      type="number"
+      value={editing ?? value}
+    />
+  );
+}
 
 export function DataPanelSortSection({
   catalog,
+  diagnostics,
   draft,
   onChange,
 }: {
   catalog: CatalogDto;
+  diagnostics: readonly Diagnostic[];
   draft: WorkbenchDraft;
   onChange: (next: WorkbenchDraft) => void;
-}): React.ReactElement {
+}): ReactElement {
   const query = draft.query;
+  const diagnostic = diagnostics.find((item) => item.code === "invalid_sort");
+  const [ranking, setRanking] = useState<{ by: string; dimension: string } | null>(null);
   const columns = query.columns;
   const dims = query.dimensions ?? [];
   const having = query.having ?? [];
@@ -58,6 +99,11 @@ export function DataPanelSortSection({
     }
     return columnKeyTitle(columns, query.sort.by, catalog);
   })();
+
+  const topNSort =
+    dims.length > 1 && query.sort && query.sort.by !== "dimension" && query.sort.limit
+      ? query.sort
+      : null;
 
   const hasAdvanced = Boolean(having.length > 0 || query.sort || query.summary);
 
@@ -81,6 +127,7 @@ export function DataPanelSortSection({
         <Select
           onValueChange={(next) => {
             if (typeof next !== "string") return;
+            setRanking(null);
             if (next === "__default__") {
               onChange(setDraftSort(draft, undefined));
               return;
@@ -89,7 +136,11 @@ export function DataPanelSortSection({
             onChange(
               setDraftSort(draft, {
                 by: isDim ? "dimension" : next,
-                ...(isDim ? { dimension: next.slice(4) } : {}),
+                ...(isDim
+                  ? { dimension: next.slice(4) }
+                  : topNSort?.dimension
+                    ? { dimension: topNSort.dimension }
+                    : {}),
                 direction: query.sort?.direction ?? "desc",
                 ...(query.sort?.limit ? { limit: query.sort.limit } : {}),
               }),
@@ -154,14 +205,21 @@ export function DataPanelSortSection({
               onChange={(event) => {
                 if (!query.sort) return;
                 const raw = event.target.value.trim();
-                const parsed = raw === "" ? undefined : Number.parseInt(raw, 10);
+                const limit = raw === "" ? undefined : Number(raw);
+                if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) return;
+                const sort = query.sort;
+                if (limit === undefined && sort.by !== "dimension" && sort.dimension) {
+                  setRanking({ by: sort.by, dimension: sort.dimension });
+                }
+                const remembered =
+                  ranking?.by === sort.by && dims.includes(ranking.dimension)
+                    ? ranking.dimension
+                    : undefined;
                 onChange(
                   setDraftSort(draft, {
-                    ...query.sort,
-                    limit:
-                      parsed !== undefined && Number.isFinite(parsed) && parsed > 0
-                        ? parsed
-                        : undefined,
+                    ...sort,
+                    limit,
+                    dimension: sort.dimension ?? (limit ? remembered : undefined),
                   }),
                 );
               }}
@@ -171,7 +229,48 @@ export function DataPanelSortSection({
               value={query.sort.limit ?? ""}
             />
           </InspectorRow>
+          {topNSort ? (
+            <InspectorRow indent label="Top N 对象">
+              <Select
+                onValueChange={(dimension) => {
+                  if (typeof dimension !== "string") return;
+                  setRanking(null);
+                  onChange(
+                    setDraftSort(draft, {
+                      ...topNSort,
+                      dimension: dimension === "__rows__" ? undefined : dimension,
+                    }),
+                  );
+                }}
+                value={topNSort.dimension ?? "__rows__"}
+              >
+                <SelectTrigger aria-label="Top N 对象" size="sm" variant="ghost">
+                  <SelectValue>
+                    {topNSort.dimension
+                      ? dimensionDisplayTitle(catalog, topNSort.dimension)
+                      : "按组合行"}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="__rows__">按组合行</SelectItem>
+                  {dims.map((dim) => (
+                    <SelectItem key={dim} value={dim}>
+                      {dimensionDisplayTitle(catalog, dim)}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </InspectorRow>
+          ) : null}
         </>
+      ) : null}
+
+      {diagnostic ? (
+        <Alert className="mx-2" variant="warning">
+          <AlertDescription>
+            {diagnostic.message} {diagnostic.suggestion}
+          </AlertDescription>
+        </Alert>
       ) : null}
 
       <div className="px-2 pt-1">
@@ -238,16 +337,18 @@ export function DataPanelSortSection({
 
                     <Select
                       onValueChange={(next) => {
-                        if (typeof next === "string" && next in HAVING_OP_LABELS) {
-                          onChange(
-                            setDraftHaving(
-                              draft,
-                              having.map((item, at) =>
-                                at === index ? { ...item, op: next as HavingOperator } : item,
-                              ),
-                            ),
-                          );
-                        }
+                        const op = HAVING_OPERATORS.find((operator) => operator === next);
+                        if (!op) return;
+                        const updated =
+                          op === "is_null" || op === "is_not_null"
+                            ? { column: rule.column, op }
+                            : { column: rule.column, op, value: "value" in rule ? rule.value : 0 };
+                        onChange(
+                          setDraftHaving(
+                            draft,
+                            having.map((item, at) => (at === index ? updated : item)),
+                          ),
+                        );
                       }}
                       value={rule.op}
                     >
@@ -268,26 +369,19 @@ export function DataPanelSortSection({
                       </SelectPopup>
                     </Select>
 
-                    <Input
-                      aria-label="结果条件数值"
-                      className="w-18"
-                      inputMode="decimal"
-                      onChange={(event) => {
-                        const num = Number(event.target.value);
-                        if (!Number.isFinite(num)) return;
-                        onChange(
-                          setDraftHaving(
-                            draft,
-                            having.map((item, at) =>
-                              at === index ? { ...item, value: num } : item,
+                    {"value" in rule ? (
+                      <HavingNumberInput
+                        onChange={(value) =>
+                          onChange(
+                            setDraftHaving(
+                              draft,
+                              having.map((item, at) => (at === index ? { ...rule, value } : item)),
                             ),
-                          ),
-                        );
-                      }}
-                      size="sm"
-                      type="number"
-                      value={rule.value}
-                    />
+                          )
+                        }
+                        value={rule.value}
+                      />
+                    ) : null}
 
                     <RowIconAction
                       icon={<MinusIcon />}
@@ -308,7 +402,7 @@ export function DataPanelSortSection({
             })()}
           </div>
         ) : (
-          <Hint>可对聚合结果数值设置阈值过滤。</Hint>
+          <Hint>按聚合后的结果数值或空值筛选。</Hint>
         )}
       </div>
     </InspectorSection>

@@ -1,8 +1,8 @@
 import type { QueryResult } from "@pa/semantic";
-import type { QueryNote } from "../components/ViewModels.ts";
-import { formatBucketLabels } from "./table_layout.ts";
+import type { NoticeViewModel, ObservationPeriod, QueryNote } from "../components/ViewModels.ts";
+import { formatBucketLabels } from "./result_coordinates.ts";
 
-export type ViewNoticeKind = "fallback" | "suppressed" | "truncated" | "observation" | "user_note";
+type ViewNoticeKind = "fallback" | "suppressed" | "truncated" | "observation" | "user_note";
 
 export type ViewNotice = {
   kind: ViewNoticeKind;
@@ -12,8 +12,9 @@ export type ViewNotice = {
 
 export function collectNotices(
   result: QueryResult,
+  userNotes: QueryNote[],
   fallbackReason: string | undefined,
-  truncated: string | boolean | undefined,
+  truncated: string | undefined,
 ): ViewNotice[] {
   const notices: ViewNotice[] = [];
   const seen = new Set<string>();
@@ -38,10 +39,7 @@ export function collectNotices(
   if (truncated) {
     push({
       kind: "truncated",
-      message:
-        typeof truncated === "string"
-          ? truncated
-          : `结果超出上限，已展示前 ${result.rows.length} 行。`,
+      message: truncated,
     });
   } else if (
     result.metadata.selection_scope.limit !== undefined &&
@@ -90,20 +88,23 @@ export function collectNotices(
         message: `${col.title}：当期未观测。`,
       });
     }
-    if (typeof col.user_note === "string" && col.user_note.trim() !== "") {
-      push({
-        kind: "user_note",
-        column: col.key,
-        message: `${col.title}：${col.user_note.trim()}`,
-      });
-    }
   }
-
+  for (const note of userNotes) {
+    push({ kind: "user_note", column: note.member, message: `${note.title}：${note.text}` });
+  }
   return notices;
 }
 
-export function collectColumnNotes(result: QueryResult): QueryNote[] {
+export function normalizeColumnNotes(result: QueryResult): QueryNote[] {
+  return result.columns.flatMap((column) => {
+    const text = column.user_note?.trim();
+    return text ? [{ member: column.key, title: column.title, text }] : [];
+  });
+}
+
+export function collectColumnNotes(result: QueryResult, userNotes: QueryNote[]): QueryNote[] {
   const notes: QueryNote[] = [];
+  const byMember = new Map(userNotes.map((note) => [note.member, note]));
   for (const col of result.columns) {
     if (col.formula_summary) {
       notes.push({ member: col.key, title: col.title, text: col.formula_summary });
@@ -115,13 +116,37 @@ export function collectColumnNotes(result: QueryResult): QueryNote[] {
         text: `少于 ${col.minimum_support} 人时不展示`,
       });
     }
-    if (typeof col.user_note === "string" && col.user_note.trim() !== "") {
-      notes.push({
-        member: `${col.key}:user_note`,
-        title: col.title,
-        text: col.user_note.trim(),
-      });
-    }
+    const note = byMember.get(col.key);
+    if (note) notes.push({ ...note, member: `${col.key}:user_note` });
   }
   return notes;
+}
+
+export function buildNoticeModel(
+  result: QueryResult,
+  truncated: string | boolean | undefined,
+): NoticeViewModel {
+  const observations: ObservationPeriod[] = result.metadata.buckets.flatMap((bucket) =>
+    bucket.observation
+      ? [
+          {
+            requested: { from: bucket.from, to: bucket.to },
+            status: bucket.observation.status,
+            ...(bucket.observation.occurrence ? { occurrence: bucket.observation.occurrence } : {}),
+          },
+        ]
+      : [],
+  );
+  return {
+    rows: result.rows,
+    ...(truncated
+      ? {
+          truncated:
+            typeof truncated === "string"
+              ? truncated
+              : `结果超出上限，已展示前 ${result.rows.length} 行。`,
+        }
+      : {}),
+    ...(observations.length ? { observations } : {}),
+  };
 }

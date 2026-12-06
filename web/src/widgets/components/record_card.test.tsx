@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { RecordsPage } from "@pa/semantic";
 import { renderToStaticMarkup } from "react-dom/server";
-import { RecordCard, type RecordCardProps } from "./record_card.tsx";
+import { RecordCard } from "./record_card.tsx";
+
+type RecordCardProps = React.ComponentProps<typeof RecordCard>;
 
 const samplePayload: RecordsPage = {
   record_set_id: "rs_active",

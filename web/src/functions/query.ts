@@ -1,5 +1,5 @@
-import { name, queryInput } from "@pa/semantic";
-import { inspectInput, queryHistoryFilter } from "@pa/server/services";
+import { name, queryInput, queryHistoryListQuery } from "@pa/semantic";
+import { inspectInput } from "@pa/server/services";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { access } from "./access";
@@ -10,11 +10,11 @@ export const runQueryFn = createServerFn({ method: "POST" })
   .validator(validate(queryInput))
   .handler(async ({ data }) => {
     const { services, principal } = await access();
-    return services.query.runQuery(principal, data.query, data.presentation, data.org_filter);
+    return services.query.runQuery(principal, data.query, data.presentation);
   });
 
 export const listQueryRunsFn = createServerFn({ method: "GET" })
-  .validator(validate(queryHistoryFilter.optional()))
+  .validator(validate(queryHistoryListQuery.optional()))
   .handler(async ({ data }) => {
     const { services, principal } = await access();
     return services.query.listQueryRuns(principal, data);

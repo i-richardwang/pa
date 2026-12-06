@@ -1,9 +1,7 @@
+import { queryRunTitle, DEFAULT_DRAFT_NAME, metricDisplayTitle } from "#/lib/query_history";
 import type { CatalogDto, Presentation, ReportDto, SemanticQuery, TimeSpec } from "@pa/semantic";
 import { removeColumn } from "./draft_columns";
 import {
-  buildQuerySummaryTitle,
-  DEFAULT_DRAFT_NAME,
-  metricDisplayTitle,
   type QueryColumn,
   type QueryFilter,
   wavesForMetrics,
@@ -61,7 +59,7 @@ export function draftFromQueryRun(
   catalog?: CatalogDto,
 ): WorkbenchDraft {
   return {
-    name: run.structure_title?.trim() || buildQuerySummaryTitle(run.query, catalog),
+    name: queryRunTitle(run.query, run.structure_title, catalog),
     query: run.query,
     presentation: run.presentation,
     visibility: "private",
@@ -74,7 +72,7 @@ function stripBusinessDimensionsFromPresentation(presentation: Presentation): Pr
   const kept = presentation.columns.filter((axis) => axis === "time" || axis === "metrics");
   return {
     ...presentation,
-    columns: kept.length > 0 ? kept : undefined,
+    columns: kept,
   };
 }
 
@@ -113,12 +111,21 @@ export function setDraftPresentation(
   };
 }
 
+export function clearDraftOrgFilter(draft: WorkbenchDraft): WorkbenchDraft {
+  const { org_filter: _orgFilter, ...query } = draft.query;
+  return { ...draft, query };
+}
+
 export function setDraftSort(draft: WorkbenchDraft, sort: SemanticQuery["sort"]): WorkbenchDraft {
+  const nextSort =
+    sort && sort.by !== "dimension" && sort.limit === undefined
+      ? { ...sort, dimension: undefined }
+      : sort;
   return {
     ...draft,
     query: {
       ...draft.query,
-      sort,
+      sort: nextSort,
     },
   };
 }
@@ -163,7 +170,7 @@ export function replaceDimension(
       : col,
   );
   const nextSort =
-    draft.query.sort?.by === "dimension" && draft.query.sort.dimension === oldDimId
+    draft.query.sort?.dimension === oldDimId
       ? { ...draft.query.sort, dimension: newDimId }
       : draft.query.sort;
   const nextPresentation: Presentation = {
@@ -203,8 +210,10 @@ export function removeDimension(draft: WorkbenchDraft, dimId: string): Workbench
       ...draft.query,
       dimensions: nextDimensions.length > 0 ? nextDimensions : undefined,
       sort:
-        draft.query.sort?.by === "dimension" && draft.query.sort.dimension === dimId
-          ? undefined
+        draft.query.sort?.dimension === dimId
+          ? draft.query.sort.by === "dimension"
+            ? undefined
+            : { ...draft.query.sort, dimension: undefined }
           : draft.query.sort,
     },
     presentation: {

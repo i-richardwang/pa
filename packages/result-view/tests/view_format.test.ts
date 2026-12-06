@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
+import { resultNumber } from "@pa/semantic";
 import {
   cellLabel,
   columnDecimals,
@@ -13,7 +14,6 @@ import {
   isRateColumn,
   monthLabel,
   monthRangeLabel,
-  toNumber,
 } from "../src/compiler/format.ts";
 
 describe("百分比格式", () => {
@@ -83,8 +83,8 @@ test("结果呈现模块的空值占位符不手写 ??/|| 破折号", async () =
 
 describe("单元格与排序", () => {
   test("数值字符串转成数字，空值显示占位符", () => {
-    assert.equal(toNumber("834"), 834);
-    assert.equal(toNumber(""), null);
+    assert.equal(resultNumber("834"), 834);
+    assert.equal(resultNumber(""), null);
     assert.equal(formatCell(null, "active_employee_count"), "—");
     assert.equal(formatCell(12345, "active_employee_count"), "12,345");
   });

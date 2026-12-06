@@ -1,7 +1,8 @@
+import { canEditBoard } from "./board_draft";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { useBlocker } from "@tanstack/react-router";
-import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactElement, useCallback, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { boardQueryOptions, catalogQueryOptions, sessionQueryOptions } from "#/queries";
 import {
@@ -28,19 +29,24 @@ import {
   buildBoardHref,
   defaultBoardFilters,
   isFiltersMatchingDefault,
+  parseListParam,
   resolveBoardFilters,
-  toEffectiveOrgFilter,
+  boardOrgOverride,
 } from "./board_filters";
-import { type BoardDraftTile, canEditBoard, normalizeBoardTiles } from "./tile_sizing";
+import { type BoardDraftTile, normalizeBoardTiles } from "./tile_sizing";
 import { useBoardDraft } from "./use_board_draft";
 
-export type BoardPageProps = {
+type BoardPageProps = {
   boardId: string;
   search: BoardSearchParams;
   onSearchChange: (next: BoardSearchParams) => void;
 };
 
-export function BoardPage({ boardId, search, onSearchChange }: BoardPageProps): ReactElement {
+export function BoardPage(props: BoardPageProps): ReactElement {
+  return <BoardSession key={props.boardId} {...props} />;
+}
+
+function BoardSession({ boardId, search, onSearchChange }: BoardPageProps): ReactElement {
   const boardQuery = useQuery(boardQueryOptions(boardId));
   const catalogQuery = useQuery(catalogQueryOptions);
   const sessionQuery = useQuery(sessionQueryOptions);
@@ -52,7 +58,6 @@ export function BoardPage({ boardId, search, onSearchChange }: BoardPageProps): 
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [discardDialogOpen, setDiscardDialogOpen] = useState(false);
   const [recordRequest, setRecordRequest] = useState<BoardRecordRequest | null>(null);
-  const prevBoardIdRef = useRef(boardId);
 
   const editable = Boolean(board && canEditBoard(board, principal));
   const isAdmin = principal?.role === "admin";
@@ -75,14 +80,6 @@ export function BoardPage({ boardId, search, onSearchChange }: BoardPageProps): 
     onEnterEdit: clearRecordRequest,
     onExitEdit: closeEditDialogs,
   });
-
-  useEffect(() => {
-    if (prevBoardIdRef.current === boardId) return;
-    prevBoardIdRef.current = boardId;
-    setAddDialogOpen(false);
-    setDiscardDialogOpen(false);
-    setRecordRequest(null);
-  }, [boardId]);
 
   const {
     draft,
@@ -163,7 +160,12 @@ export function BoardPage({ boardId, search, onSearchChange }: BoardPageProps): 
   }, [draft]);
 
   const activeFilters = editing ? editFilters : viewFilters;
-  const activeOrgFilter = useMemo(() => toEffectiveOrgFilter(activeFilters), [activeFilters]);
+  const activeOrgOverride = boardOrgOverride(activeFilters, board?.default_filters, {
+    editing,
+    explicitlyCleared:
+      !editing &&
+      (parseListParam(search.org)?.length === 0 || parseListParam(search.dept)?.length === 0),
+  });
   const matchesDefault = board
     ? isFiltersMatchingDefault(viewFilters, board.default_filters)
     : true;
@@ -277,7 +279,7 @@ export function BoardPage({ boardId, search, onSearchChange }: BoardPageProps): 
             <LoadingMark className="py-24" label="正在加载看板…" />
           ) : board ? (
             <BoardCanvas
-              activeOrgFilter={activeOrgFilter}
+              activeOrgOverride={activeOrgOverride}
               boardId={board.id}
               boardRevision={board.revision}
               editable={editable}
