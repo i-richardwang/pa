@@ -16,8 +16,9 @@ PA 将时间分为三层：查询方通过 `TimeSpec` 声明观察期间与分�
 
 - `SemanticQuery.time` 支持两类时间轴：日历窗口（`latest_month`、`month`、`quarter`、`year`、`ytd`、`trailing`、`range`）与观测期次窗口（`observation`）。日历窗口的 `grain`（`month` / `quarter` / `year` / `total`）决定输出分桶，单次查询主期间与对照期间合计不超过 120 个桶。
 - 相对窗口（`latest_month`、`ytd`、`trailing`）以时间源的 `actualThrough`（缺省回退快照 `as_of_month`）为终点随数据发布滚动；指定具体月份、季度、年份或 `range` 则固定不变。
-- 对照选项 `compare` 支持 `previous_period`（紧邻等长上一期）、`previous_year`（前移 12 个月）与 `{ kind: "custom", from, to }`（自定义基准比较，适用于不等长期间）。`ytd` 覆盖当年 1 月至终点月，仅支持 `previous_year` 或 `custom`。
-- 整段合计通过 `result.totals` 提供：引擎将 `grain` 折叠为 `total` 独立求值，与序列输出粒度解耦；对不支持整段求值的列（如限定 `grain: "month"` 的指标）或多期次观测趋势不生成对应整段合计。同一查询的业务时间只解析一次并贯穿主结果、汇总行、整段合计、导出与构成记录。
+- 日历窗口含 `latest_month`，可用 `compare` 选择 `previous_period`（紧邻等长上一期）、`previous_year`（前移 12 个月）或 `{ kind: "custom", from, to }`（可覆盖不等长基准）。`ytd` 覆盖当年 1 月至终点月，支持 `previous_year` 和 `custom`。
+- 主桶与对照桶一一配对且查询含随共享期间变化的列时，服务端发布 `metadata.comparison_pairs` 和 `comparison_deltas`。数量类指标返回相对变化率，比率返回百分点差。任一单元格缺值或受保护时差值留空，相对变化率的基准为零时也留空。固定期间指标列及仅依赖固定期间列和常数的计算列省略逐桶与整段差值。
+- 整段合计通过 `result.totals` 提供，引擎将 `grain` 折叠为 `total`，对支持整段粒度的列独立求值。多期次观测趋势省略整段合计。不等长窗口可比较整段合计。
 
 ## 2. 指标时间合同与数据集模式
 

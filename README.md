@@ -71,7 +71,7 @@ docker compose ps
 
 ## 连接 MCP
 
-在支持 Streamable HTTP 的客户端添加 `<PA_BASE_URL>/mcp`。选择 OAuth 2.0 时，客户端通过资源元数据发现授权服务器，完成浏览器登录并授权 `mcp` 作用域。使用 API Key 时，在控制台左下角账户菜单创建密钥，将其放入客户端的 `Authorization: Bearer <key>` 请求头。支持 MCP Apps 的客户端可打开结果卡与单元格记录卡。分析工作流见 [PA 插件](plugins/pa/skills/pa-analytics/SKILL.md)。
+在支持 Streamable HTTP 的客户端添加 `<PA_BASE_URL>/mcp`。选择 OAuth 2.0 时，客户端通过资源元数据发现授权服务器，完成浏览器登录并授权 `mcp` 作用域。使用 API Key 时，在控制台左上角账户菜单创建密钥，将其放入客户端的 `Authorization: Bearer <key>` 请求头。支持 MCP Apps 的客户端可打开结果卡与单元格记录卡。分析工作流见 [PA 插件](plugins/pa/skills/pa-analytics/SKILL.md)。
 
 ## 将 v1 语义包迁移到 v2
 

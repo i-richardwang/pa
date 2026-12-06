@@ -1,23 +1,26 @@
 # 查询模式
 
-一次 `run_query` 可以在同一组维度键上对齐多项正式指标。以下示例使用 Demo 成员；实际成员及允许的时间条件以 `search_catalog` 为准。
+同一个 `run_query` 可在标准维度键上对齐多个正式指标。示例使用 Demo 成员，实际成员及时间约束从当前目录读取。
 
 ```json
 {
   "query": {
-    "dimensions": ["organization_name"],
-    "time": {"kind": "latest_month"},
+    "dimensions": ["organization_name", "job_level_band"],
+    "org_filter": {"organizations": ["示例科技有限公司"]},
+    "time": {"kind": "latest_month", "compare": "previous_year"},
     "columns": [
-      {"key": "headcount", "kind": "metric", "metric": "active_headcount"},
-      {"key": "baseline", "kind": "metric", "metric": "active_headcount", "time": {"kind": "month", "month": "2025-12"}}
+      {"key": "headcount", "kind": "metric", "metric": "active_headcount"}
     ],
-    "sort": {"by": "headcount", "direction": "desc"}
+    "having": [{"column": "headcount", "op": "is_not_null"}],
+    "sort": {"by": "headcount", "dimension": "job_level_band", "direction": "desc", "limit": 5}
   },
   "presentation": {"type": "table"}
 }
 ```
 
-- 查询级 `time` 为共享期间。单列独立时间写入指标列的 `time`，选择单个期间。调研期次先通过 `list_dimension_values` 枚举，再使用 `{"kind":"observation","selection":{"kind":"occurrence","id":"…"}}`。
-- 共享人群写入 `query.filters`，特定指标的人群写入指标列的 `filters`。离散筛选示例为 `{"dimension":"organization_name","op":"one_of","value":["…"]}`。
-- 先选择正式跨事实指标。获准的结构占比列使用 `kind: "percent_of_total"`、`key`、`metric` 和 `over_dimension`。逐行计算列使用 `kind: "calc"`、`key`、`title`，并在 `expr` 中以 `left`、`right` 引用来源列键。
-- 总计使用 `summary: "grand_total"` 并读取 `summary_rows`。指标时间合同决定快照、期间、累计或滚动取值，尤其要避免对快照和比率自行跨月加总。
+- `latest_month` 随指标时间源滚动，可用 `compare` 选择上一期、上年同期或自定义基准；差值直接读 `comparison_deltas`，用 `metadata.comparison_pairs` 定位对照桶。独立指标列的 `time` 只选单个期间。调研期次先用 `list_dimension_values` 枚举，再用 `{"kind":"observation","selection":{"kind":"occurrence","id":"…"}}` 选择。
+- 组织范围用 `query.org_filter` 下的 `organizations` 或 `department_ids` 指定，并与查看者权限相交。共享业务条件写入 `query.filters`，指标专属条件写入指标列的 `filters`。
+- 多维指标 Top-N 可用 `sort.dimension` 按指定层级排名并保留该层级入选项的细分。按维度值排序用 `sort.by: "dimension"` 并指定 `sort.dimension`。
+- `having` 筛选结果列，例如 `{"column":"headcount","op":"ne","value":0}`。判空用 `is_null` 或 `is_not_null`，省略 `value`。受保护的单元格不能满足任何 `having` 谓词，包括判空。
+- 结构占比使用 `percent_of_total`，并指明 `metric` 和 `over_dimension`。逐行 `calc` 的 `expr.left`、`expr.right` 可引用列键或用 `{"literal":100}` 表示常数，至少一项须引用结果列。
+- 总计请求使用 `summary: "grand_total"` 并读取 `summary_rows`。整段指标值与其对照读 `result.totals`。
