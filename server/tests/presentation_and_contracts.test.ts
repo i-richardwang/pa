@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { readFile, writeFile, link, mkdir, symlink } from "node:fs/promises";
+import { writeFile, link, mkdir, symlink } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -8,6 +8,7 @@ import {
   catalogDto,
   queryRunResponseDto,
   recordsPage,
+  requireReference,
   type SemanticQuery,
 } from "@pa/semantic";
 import { withSample } from "./engine_fixture.ts";
@@ -436,31 +437,131 @@ test("readability limits use the assigned axis and preserve the requested result
     assert.equal(output.presentation.x, "unit");
   }));
 
-test("a published empty event month yields zero through its declared file cutoff", () =>
+test("event file watermarks bound monthly and year-to-date counts on a shared clock", () =>
   withSample(async (base, dir) => {
-    const manifestPath = join(dir, "v1", "manifest.json");
-    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-    manifest.files["sample.parquet"].available_through = "2025-03";
-    const dataDir = join(dir, "release"),
-      versionDir = join(dataDir, "v2");
-    await mkdir(versionDir, { recursive: true });
-    await link(base.snapshot.files.get("sample")!, join(versionDir, "sample.parquet"));
-    await writeFile(
-      join(versionDir, "manifest.json"),
-      JSON.stringify({ ...manifest, version: "v2", content_fingerprint: "march" }),
-    );
-    await symlink("v2", join(dataDir, "current"));
-    const e = await createDuckDbEngine({ catalog: base.catalog, dataDir });
-    try {
-      const run = await executeQuery(e, localAdmin, {
-        ...query,
-        time: { kind: "month", month: "2025-03" },
-      });
-      assert.equal(run.rows[0].n, 0);
-      await assert.rejects(
-        executeQuery(e, localAdmin, { ...query, time: { kind: "month", month: "2025-04" } }),
-        /尚未发布/,
+    const anchor = requireReference(base.catalog.datasets, "sample");
+    const events = requireReference(base.catalog.metrics, "n");
+    const parquet = requireReference(base.snapshot.files, "sample");
+    const catalog = assembleSemanticPackage({
+      manifest: base.catalog.manifest,
+      policies: base.catalog.policies,
+      datasets: [
+        anchor,
+        { ...anchor, id: "events", parquet: "events.parquet", record_set: undefined },
+      ],
+      metrics: [{ ...events, dataset: "events", drilldown: undefined }],
+    });
+    for (const { watermark, monthlyCounts, yearToDateCount } of [
+      { watermark: "2025-03", monthlyCounts: [1, 4, 0, null], yearToDateCount: 5 },
+      { watermark: undefined, monthlyCounts: [1, 4, null, null], yearToDateCount: null },
+      { watermark: "2025-01", monthlyCounts: [1, null, null, null], yearToDateCount: null },
+    ] as const) {
+      const release = watermark ?? "row-max";
+      const dataDir = join(dir, release);
+      const versionDir = join(dataDir, "v2");
+      await mkdir(versionDir, { recursive: true });
+      for (const file of ["sample.parquet", "events.parquet"])
+        await link(parquet, join(versionDir, file));
+      await writeFile(
+        join(versionDir, "manifest.json"),
+        JSON.stringify({
+          schema_version: 2,
+          version: "v2",
+          content_fingerprint: release,
+          files: {
+            "sample.parquet": { available_through: "2025-03" },
+            "events.parquet": { available_through: watermark },
+          },
+        }),
       );
+      await symlink("v2", join(dataDir, "current"));
+      const e = await createDuckDbEngine({ catalog, dataDir });
+      try {
+        assert.equal(e.snapshot.asOfMonth, "2025-03");
+        const monthly = await executeQuery(e, localAdmin, {
+          ...query,
+          time: { ...months, to: "2025-04" },
+        });
+        assert.deepEqual(
+          monthly.rows.map((row) => row.n),
+          monthlyCounts,
+          release,
+        );
+        assert.equal(monthly.metadata.buckets.at(-1)?.observation?.status, "no_release");
+        const yearToDate = await executeQuery(e, localAdmin, {
+          ...query,
+          time: { kind: "ytd", grain: "total" },
+        });
+        assert.equal(yearToDate.metadata.buckets[0].to, "2025-03");
+        assert.equal(yearToDate.rows[0].n, yearToDateCount, release);
+      } finally {
+        await e.close();
+      }
+    }
+  }));
+
+test("observation axes expose only rows within the anchor file watermark", () =>
+  withSample(async (base, dir) => {
+    const sample = requireReference(base.catalog.datasets, "sample");
+    const metric = requireReference(base.catalog.metrics, "n");
+    const catalog = assembleSemanticPackage({
+      manifest: {
+        ...base.catalog.manifest,
+        domains: base.catalog.manifest.domains.map((domain) => ({
+          ...domain,
+          time_source: "waves",
+        })),
+        time_sources: [
+          {
+            id: "waves",
+            kind: "observation",
+            title: "Waves",
+            anchor_dataset: sample.id,
+            observation: { id_dimension: "wave_date", date_dimension: "wave_date" },
+          },
+        ],
+      },
+      policies: base.catalog.policies,
+      datasets: [
+        {
+          ...sample,
+          time_source: "waves",
+          dimensions: [
+            ...sample.dimensions,
+            {
+              id: "wave_date",
+              column: "month_date",
+              type: "date",
+              title: "Wave date",
+              description: "Observation date",
+              dimension_group: "group",
+            },
+          ],
+        },
+      ],
+      metrics: [metric],
+    });
+    await writeFile(
+      join(dir, "v1", "manifest.json"),
+      JSON.stringify({
+        schema_version: 2,
+        version: "v1",
+        content_fingerprint: "january",
+        as_of_month: "2025-02",
+        files: { "sample.parquet": { available_through: "2025-01" } },
+      }),
+    );
+    const e = await createDuckDbEngine({ catalog, dataDir: dir });
+    try {
+      const result = await executeQuery(e, localAdmin, {
+        ...query,
+        time: { kind: "observation", selection: { kind: "latest" } },
+      });
+      assert.deepEqual(result.metadata.time_context?.waves.occurrences, [
+        { id: "2025-01-01", date: "2025-01-01", title: "2025-01-01" },
+      ]);
+      assert.equal(result.metadata.buckets[0].observation?.occurrence?.id, "2025-01-01");
+      assert.equal(result.rows[0].n, 1);
     } finally {
       await e.close();
     }

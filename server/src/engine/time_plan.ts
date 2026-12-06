@@ -160,11 +160,7 @@ export function planTime(
     if ("dataset" in m) {
       const ds = requireReference(c.datasets, m.dataset);
       const ctx = context[ds.time_source];
-      dates.push(
-        datasetThrough?.has(ds.id)
-          ? (datasetThrough.get(ds.id) ?? "")
-          : (ctx.availableThrough ?? ""),
-      );
+      dates.push(requireReference(datasetThrough, ds.id) ?? "");
       if (ctx.occurrences) dates.push(ctx.availableThrough ?? "");
     }
     const date = dates.sort()[0] ?? "";
@@ -178,7 +174,7 @@ export function planTime(
     const ids = new Set(
       dependencies(metric).flatMap((id) => [...requiredSnapshots(requireReference(c.metrics, id))]),
     );
-    const months = "dataset" in metric ? snapshotMonths?.get(metric.dataset) : undefined;
+    const months = "dataset" in metric ? snapshotMonths.get(metric.dataset) : undefined;
     if (months) ids.add(months);
     snapshotDeps.set(metric.id, ids);
     return ids;

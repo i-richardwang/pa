@@ -19,7 +19,9 @@ CSV 以标准聚合长表交付，每行对应一个期间与分组坐标或总�
 
 发布者在不可变版本目录写完 Parquet 和 `manifest.json` 后原子替换 `current` 链接。`manifest.json` 声明 `schema_version: 2`、`version`、唯一指纹 `content_fingerprint` 与以文件名为键的 `files` 索引，并可选声明 `semantic_package`、截至月 `as_of_month`（`YYYY-MM`）、文件 SHA-256 与行数。
 
-服务校验路径、声明的摘要、必需列及物理类型。行数供发布者描述数据规模。缺少截至月时，服务从主日历锚点推导最大月份。可执行合同见 [publication.ts](../server/src/engine/publication.ts)。
+`files[name].available_through`（`YYYY-MM`）声明文件的发布水位，含该月。水位内无记录的事件月视为已发布，水位外的记录不纳入期间查询。省略此字段时，水位取文件中最大 `period_month` 所在月，空文件无可推导的水位。
+
+省略 `as_of_month` 时，快照截至月取主日历锚点的发布水位。服务校验路径、声明的摘要、必需列及物理类型。行数供发布者描述数据规模。[服务端校验](../server/src/engine/publication.ts)
 
 ## 协调备份与恢复
 

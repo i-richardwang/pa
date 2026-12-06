@@ -46,9 +46,13 @@ export async function loadSnapshot(c: SemanticCatalog, versionDir: string, conn:
       const expr = (id: string) => `CAST(${dimensionSql(d, id)} AS VARCHAR)`;
       const id = expr(obs.id_dimension),
         date = expr(obs.date_dimension);
+      const period = ident(d.time_columns.period_month);
       const data = await conn.runAndReadAll(
-        `SELECT DISTINCT ${id} AS id, ${date} AS date, coalesce(${expr(obs.title_dimension ?? obs.id_dimension)},${id}) AS title, ${organization} AS organization, ${dept ? ident(dept) : "NULL"} AS path ${from} WHERE ${id} IS NOT NULL AND ${date} IS NOT NULL ORDER BY date,id`,
-        path,
+        `SELECT DISTINCT ${id} AS id, ${date} AS date, coalesce(${expr(obs.title_dimension ?? obs.id_dimension)},${id}) AS title, ${organization} AS organization, ${dept ? ident(dept) : "NULL"} AS path ${from}
+         WHERE ${id} IS NOT NULL AND ${date} IS NOT NULL
+           AND strftime(${period}, '%Y-%m') <= $2
+         ORDER BY date,id`,
+        [...path, month],
       );
       const rows = data.getRowObjectsJson() as ScopedWave[];
       observationDirectory.set(source.id, rows);
