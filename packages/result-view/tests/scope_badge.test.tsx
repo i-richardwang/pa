@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { QueryResult } from "@pa/semantic";
+import { compileView } from "../src/compiler/index.ts";
 import { ScopeBadge } from "../src/components/ScopeBadge.tsx";
 import { renderHtml } from "./_dom.ts";
 
@@ -34,7 +35,9 @@ const sampleResult: QueryResult = {
 };
 
 test("ScopeBadge 在浮层中展示公式口径和最小样本保护阈值", async () => {
-  const html = await renderHtml(<ScopeBadge result={sampleResult} />);
+  const html = await renderHtml(
+    <ScopeBadge compiled={compileView(sampleResult, { type: "table" })} />,
+  );
   expect(html).toContain("数据范围 · 2026-05 · 已保护 2 项");
   expect(html).toContain("隐私保护阈值");
   expect(html).toContain("主动离职率（少于 5 人时隐藏）");

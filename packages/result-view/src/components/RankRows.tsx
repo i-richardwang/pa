@@ -5,7 +5,8 @@ import type { ChartRecordPoint, ViewChart } from "./ViewModels.ts";
 type RankRow = { key: string; label: string; value: number | null; share: number | null };
 
 function rankRows(chart: ViewChart): RankRow[] {
-  const { categories, legend, share } = chart.model;
+  const { categories, legend } = chart.model;
+  const share = legend[0]?.share;
   const seen = new Map<string, number>();
   return categories.map((label, i) => {
     const count = seen.get(label) ?? 0;
@@ -86,7 +87,7 @@ export function RankRows({
                 {value}
               </span>
             )}
-            {chart.model.share ? (
+            {chart.model.legend[0]?.share ? (
               <span
                 className="shrink-0 pl-2 text-right text-pa-faint text-sm tabular-nums"
                 style={{ width: RANK_ROW.shareColumn }}

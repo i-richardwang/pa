@@ -1,3 +1,4 @@
+import { resultNumber } from "@pa/semantic";
 import { CHART_SERIES, TABLE_SHADING_TOKENS } from "../design_tokens.ts";
 import type {
   ShadingPaletteName,
@@ -5,7 +6,6 @@ import type {
   TableShading,
   TableShadingPreferences,
 } from "../components/ViewModels.ts";
-import { toNumber } from "./format.ts";
 
 export type { ShadingPaletteName, ShadingScale, TableShading, TableShadingPreferences };
 
@@ -26,7 +26,7 @@ const MONO_MIN_OPACITY = 0.05;
 const MONO_MAX_OPACITY = 1;
 
 type Extent = { min: number; max: number };
-type ShadedColumns = { formatKey: string }[];
+type ShadedColumns = { formatKey: string; kind?: "value" | "label" | "delta" }[];
 type ShadedRows = (string | number | null)[][];
 
 function dataExtents(
@@ -36,9 +36,9 @@ function dataExtents(
 ): Map<string, Extent> {
   const extents = new Map<string, Extent>();
   columns.forEach((column, index) => {
-    if (!shadedKeys.has(column.formatKey)) return;
+    if (column.kind === "delta" || !shadedKeys.has(column.formatKey)) return;
     for (const row of rows) {
-      const value = toNumber(row[index]);
+      const value = resultNumber(row[index]);
       if (value === null) continue;
       const extent = extents.get(column.formatKey);
       if (!extent) extents.set(column.formatKey, { min: value, max: value });
@@ -165,7 +165,7 @@ export function shadeCell(
   dark: boolean,
 ): CellShade | undefined {
   const scale = shading.scales[formatKey];
-  const numeric = toNumber(value);
+  const numeric = resultNumber(value);
   if (!scale || numeric === null) return undefined;
   const surface = SURFACE[dark ? "dark" : "light"];
   const diverging = divergingPalette(shading.palette);

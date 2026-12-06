@@ -1,5 +1,4 @@
-import type { ColumnMetadata, QueryResult, ResultRow } from "@pa/semantic";
-import { rowBucketIndex } from "./table_layout.ts";
+import { rowBucketIndex, type QueryResult, type ResultRow } from "@pa/semantic";
 
 export type DrilldownTarget = {
   /** 对应 `QueryResult.rows` 的下标；整段 KPI 下钻且非单行结果时为 `-1`。 */
@@ -19,8 +18,6 @@ export type DrillCell = {
   bucket_idx: number;
   summary?: boolean;
 };
-
-export type DrillAction = (cell: DrillCell) => void;
 
 export function resolveDrilldownTarget(
   result: QueryResult,
@@ -90,30 +87,5 @@ export function toDrillCell(target: DrilldownTarget): DrillCell {
     cell_coordinates: target.dimensions,
     bucket_idx: target.bucketIdx ?? 0,
     ...(target.summary ? { summary: true } : {}),
-  };
-}
-
-export function drillCell(
-  result: QueryResult,
-  row: ResultRow,
-  col: ColumnMetadata,
-  summary = false,
-): DrillCell | undefined {
-  if (!col.drilldown_available || row[col.key] == null) return undefined;
-  const coords: ResultRow = {};
-  if (!summary) {
-    for (const candidate of result.columns) {
-      if (candidate.role === "dimension" && !candidate.label_for) {
-        coords[candidate.key] = row[candidate.key] ?? null;
-      }
-    }
-  }
-  const parsedIdx = rowBucketIndex(row, result.metadata.buckets.length);
-  return {
-    column: col.key,
-    ...(col.metric !== undefined ? { metric: col.metric } : {}),
-    cell_coordinates: coords,
-    bucket_idx: parsedIdx ?? 0,
-    ...(summary ? { summary: true } : {}),
   };
 }

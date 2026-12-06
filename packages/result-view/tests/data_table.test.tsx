@@ -2,19 +2,15 @@ import { expect, test } from "bun:test";
 import { SERIES_COLORS } from "../src/chart_config.ts";
 import { compileTableShading } from "../src/compiler/table_shading.ts";
 import { DataTable, INLINE_ROWS, resolveTableSort } from "../src/components/DataTable.tsx";
-import type { TableColumn, TableModel } from "../src/components/ViewModels.ts";
+import type { TableModel } from "../src/components/ViewModels.ts";
 import type { ViewScene } from "../src/scene.ts";
 import { cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
 
-const column = (
-  label: string,
-  formatKey: string,
-  numeric: boolean,
-  group?: string,
-): TableColumn => ({
+const column = (label: string, formatKey: string, numeric: boolean, group?: string) => ({
   label,
   formatKey,
   numeric,
+  kind: numeric ? ("value" as const) : ("label" as const),
   headerPath: group
     ? [
         { key: `group:${formatKey}`, label: group },
@@ -157,7 +153,7 @@ test("单元格通过 sourceRows 对应原始结果行；差值列和空单元�
       column("组织", "hr.organization_name", false),
       column("2025", "hr.active_employee_count", true),
       column("2026", "hr.active_employee_count", true),
-      { ...column("较2025年", "hr.delta", true), drillable: false },
+      { ...column("较2025年", "hr.delta", true), kind: "delta" },
     ],
     rows: [
       ["研发", 120, 130, 10],

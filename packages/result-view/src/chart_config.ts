@@ -1,6 +1,7 @@
+import { defaultSeriesMark, resultNumber } from "@pa/semantic";
 import { CHART_CHROME, CHART_SERIES, FONT_FAMILY } from "./design_tokens.ts";
 import { DIVERGING_PALETTES, shadingStops } from "./compiler/table_shading.ts";
-import { formatSeriesValue, toNumber } from "./compiler/format.ts";
+import { formatSeriesValue } from "./compiler/format.ts";
 import type { ViewScene } from "./scene.ts";
 import type {
   ChartLegendItem,
@@ -9,15 +10,11 @@ import type {
   ChartSourceRow,
   ColumnFormat,
   SeriesDef,
-  SeriesDisplay,
   ViewChart,
 } from "./components/ViewModels.ts";
 
 export { CHART_CHROME, DIVERGING_PALETTES, FONT_FAMILY, shadingStops };
 export type { ViewScene };
-
-// MCP tool result _meta 键名须带命名空间前缀。
-export const PRESENTATION_META_KEY = "ai.pa/presentation";
 
 export const MOTION = {
   animation: true,
@@ -370,27 +367,25 @@ type ResolvedSeries = SeriesDef & {
 };
 
 function cellNumber(value: string | number | null | undefined): number | null {
-  return value === undefined ? null : toNumber(value);
+  return value === undefined ? null : resultNumber(value);
 }
 
 function defaultMarkOf(series: SeriesDef[], single: Mark) {
   const dual = series.some((s) => s.axis === 1);
-  return (s: SeriesDef): Mark => (dual ? (s.axis === 1 ? "line" : "bar") : single);
+  return (s: SeriesDef): Mark => defaultSeriesMark(single, s.axis, dual);
 }
 
 function resolveSeries(
   series: SeriesDef[],
   rows: ChartRow[],
-  display: Record<string, SeriesDisplay> | undefined,
   defaultMark: (s: SeriesDef) => Mark,
 ): ResolvedSeries[] {
   return series.map((s, i) => {
-    const intent = (s.column && display?.[s.column]) || {};
     const comparisonKey = s.comparison?.key;
     return {
       ...s,
-      mark: intent.type ?? defaultMark(s),
-      color: intent.color ?? seriesColorAt(i),
+      mark: s.mark ?? defaultMark(s),
+      color: s.color ?? seriesColorAt(i),
       values: rows.map((row) => cellNumber(row[s.key])),
       ...(comparisonKey
         ? { comparisonValues: rows.map((row) => cellNumber(row[comparisonKey])) }
@@ -427,6 +422,7 @@ function legendOf(series: ResolvedSeries[]): ChartLegendItem[] {
     ...(s.decimals === undefined ? {} : { decimals: s.decimals }),
     values: s.values,
     axis: s.axis,
+    ...(s.share ? { share: s.share } : {}),
     ...(s.comparison && s.comparisonValues
       ? {
           comparison: {
@@ -530,9 +526,7 @@ export type CartesianChartInput<Form extends "line" | "bar" = "line" | "bar"> = 
   rows: ChartRow[];
   sourceRows?: ChartSourceRow[];
   series: SeriesDef[];
-  display?: Record<string, SeriesDisplay>;
   valueLabels?: "main" | "all";
-  share?: { title: string; values: (number | null)[] };
   /** 仅时间趋势折线标记最新完整时间桶的实心点。 */
   markLatest?: boolean;
 };
@@ -541,12 +535,7 @@ export function buildCartesianChart(input: CartesianChartInput<"line">): ViewCha
 export function buildCartesianChart(input: CartesianChartInput<"bar">): ViewChart<"bar">;
 export function buildCartesianChart(input: CartesianChartInput): ViewChart<"line" | "bar">;
 export function buildCartesianChart(input: CartesianChartInput): ViewChart<"line" | "bar"> {
-  const series = resolveSeries(
-    input.series,
-    input.rows,
-    input.display,
-    defaultMarkOf(input.series, input.form),
-  );
+  const series = resolveSeries(input.series, input.rows, defaultMarkOf(input.series, input.form));
   // 最新点取所有系列均有值的最后一个时间桶，避免当月未结账时存量有数而流量为空导致截面残缺。
   const latestIndex = input.markLatest
     ? lastIndexWhere(input.rows.length, (i) => series.every((s) => s.values[i] !== null))
@@ -584,7 +573,6 @@ export function buildCartesianChart(input: CartesianChartInput): ViewChart<"line
       legend: legendOf(series),
       axes: { y: axes.formats },
       ...axisDecimals("y", axes.decimals),
-      ...(input.share ? { share: input.share } : {}),
       ...(latest ? { latest } : {}),
       pointer: "axis" as const,
       ...(input.sourceRows
@@ -602,25 +590,17 @@ export type HorizontalBarChartInput = {
   series: SeriesDef[];
   format: ColumnFormat;
   stacked?: boolean;
-  display?: Record<string, SeriesDisplay>;
   valueLabels?: "main" | "all";
-  share?: { title: string; values: (number | null)[] };
 };
 
 export function buildHorizontalBarChart(input: HorizontalBarChartInput): ViewChart<"bar"> {
-  const series = resolveSeries(
-    input.series,
-    input.rows,
-    input.display,
-    defaultMarkOf(input.series, "bar"),
-  );
+  const series = resolveSeries(input.series, input.rows, defaultMarkOf(input.series, "bar"));
   const declared = series.flatMap((s) => (s.decimals === undefined ? [] : [s.decimals]));
   const model: ChartModel = {
     categories: input.categories,
     legend: legendOf(series),
     axes: { x: [input.format] },
     ...axisDecimals("x", [declared.length ? Math.max(...declared) : null]),
-    ...(input.share ? { share: input.share } : {}),
     pointer: "axis",
     ...(input.sourceRows
       ? { records: recordPoints(input.rows, input.sourceRows, input.series) }
@@ -696,7 +676,7 @@ export function buildPieChart(input: PieChartInput): ViewChart<"pie"> {
     ...(input.decimals === undefined ? {} : { decimals: input.decimals }),
     values: [r.value],
     axis: 0 as const,
-    share: r.share,
+    share: { values: [r.share] },
   }));
   return {
     form: "pie",

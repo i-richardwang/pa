@@ -19,42 +19,28 @@ function pointOf(model: ChartModel, unit: number, index: number) {
 }
 
 export function legendShares(model: ChartModel): (string | null)[] {
-  return model.legend.map((item) =>
-    item.share == null ? null : formatSeriesValue(item.share, "percent"),
-  );
+  return model.legend.map((item) => shareLabel(item.share?.values[0]));
 }
 
-function sliceModel(model: ChartModel): ReadoutModel {
-  const shares = legendShares(model);
-  return {
-    header: model.categories[0] ?? "",
-    rows: model.legend.map((item, i) => {
-      const value = item.values[0] ?? null;
-      return {
-        series: i,
-        color: item.color,
-        name: item.name,
-        value: value === null ? "—" : formatSeriesValue(value, item.format, item.decimals),
-        ...(shares[i] === null ? {} : { secondary: shares[i] as string }),
-        ...pointOf(model, i, 0),
-      };
-    }),
-  };
+function shareLabel(value: number | null | undefined): string | null {
+  return value == null ? null : formatSeriesValue(value, "percent");
 }
 
-export function readoutModel(chart: ViewChart, index: number): ReadoutModel {
+export function readoutModel(chart: ViewChart, activeIndex: number): ReadoutModel {
   const model = chart.model;
-  if (model.pointer === "item") return sliceModel(model);
+  const index = model.pointer === "item" ? 0 : activeIndex;
 
   const rows: ReadoutRow[] = model.legend.map((item, i) => {
     const value = item.values[index] ?? null;
     const comparison = item.comparison;
     const comparisonValue = comparison?.values[index] ?? null;
+    const share = shareLabel(item.share?.values[index]);
     return {
       series: i,
       color: item.color,
       name: item.name,
       value: value === null ? "—" : formatSeriesValue(value, item.format, item.decimals),
+      ...(share !== null && !item.share?.title ? { secondary: share } : {}),
       ...(comparison && comparisonValue !== null
         ? {
             delta: formatSignedDelta(comparisonValue, comparison.format, comparison.decimals),
@@ -64,9 +50,9 @@ export function readoutModel(chart: ViewChart, index: number): ReadoutModel {
     };
   });
 
-  const share = model.share?.values[index];
-  if (model.share && share != null) {
-    rows.push({ name: model.share.title, value: formatSeriesValue(share, "percent") });
+  for (const item of model.legend) {
+    const share = shareLabel(item.share?.values[index]);
+    if (item.share?.title && share !== null) rows.push({ name: item.share.title, value: share });
   }
   return { header: model.categories[index] ?? "", rows };
 }
