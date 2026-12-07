@@ -167,7 +167,7 @@ export function createRunStore(
         duration_ms: Math.round(performance.now() - start),
       };
       db.prepare(
-        "INSERT INTO query_run(id,user_id,query_ir_json,metadata_json,expires_at,source,title,session_id) VALUES(?,?,?,?,?,?,?,?)",
+        "INSERT INTO query_run(id,user_id,query_ir_json,metadata_json,expires_at,source,title,workbench_session_id) VALUES(?,?,?,?,?,?,?,?)",
       ).run(
         run_id,
         p.userId,
@@ -229,9 +229,9 @@ export function createRunStore(
       // 每个工作台会话保留最新运行和创建过导出票据的运行；分页与总数共用此范围。
       const filter = `FROM query_run WHERE user_id=?
         AND source IN (SELECT value FROM json_each(?))
-        AND (session_id IS NULL
+        AND (workbench_session_id IS NULL
           OR NOT EXISTS (SELECT 1 FROM query_run AS newer
-            WHERE newer.user_id=query_run.user_id AND newer.session_id=query_run.session_id
+            WHERE newer.user_id=query_run.user_id AND newer.workbench_session_id=query_run.workbench_session_id
               AND newer.rowid>query_run.rowid)
           OR EXISTS (SELECT 1 FROM export_audit
             WHERE export_audit.run_id=query_run.id AND export_audit.outcome='created'))

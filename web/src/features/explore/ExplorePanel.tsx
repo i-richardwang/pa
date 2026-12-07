@@ -111,7 +111,6 @@ export function ExplorePanel({
   const [columnDialog, setColumnDialog] = useState<ColumnDialogState>(null);
   const result = compiled?.result;
   const model = usePresentationModel({ draft, catalog, result, onChange });
-
   const series = model.chartFormBlocked ? null : chartSeriesModel(model);
   const rankLayout = compiled?.block.type === "bar" && compiled.block.chart.layout === "rank";
 
