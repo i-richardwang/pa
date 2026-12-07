@@ -66,13 +66,15 @@ export function TermsAdminPanel({
   const error = errorText(termsQuery.error);
 
   useSetTitlebarActions(
-    () => (
-      <HeaderTextAction onClick={() => setEditorState({ open: true, term: null })}>
-        <PlusIcon aria-hidden="true" />
-        新建术语
-      </HeaderTextAction>
+    useMemo(
+      () => (
+        <HeaderTextAction onClick={() => setEditorState({ open: true, term: null })}>
+          <PlusIcon aria-hidden="true" />
+          新建术语
+        </HeaderTextAction>
+      ),
+      [],
     ),
-    [],
   );
 
   const visibleTerms = useMemo(() => {

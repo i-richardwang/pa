@@ -337,15 +337,7 @@ export function ViewChartCanvas(props: ViewChartCanvasProps) {
       </div>
     );
   }
-  // 滚动区会改变绘图容器所在层级，而 echarts 只在挂载时绑定容器，切换时须整体重挂。
-  return (
-    <EChartSurface
-      {...props}
-      dark={dark}
-      fill={fill}
-      key={props.chart.scrollable ? "scroll" : "fixed"}
-    />
-  );
+  return <EChartSurface {...props} dark={dark} fill={fill} />;
 }
 
 function EChartSurface({
@@ -481,17 +473,13 @@ function EChartSurface({
         scene={scene}
       />
 
-      {scrollable ? (
-        <div
-          className="min-h-0 w-full flex-1 overflow-y-auto"
-          style={fill ? undefined : { maxHeight: CARD_SCROLL_MAX_HEIGHT }}
-          data-slot="chart-scroll-area"
-        >
-          {plotCanvas}
-        </div>
-      ) : (
-        plotCanvas
-      )}
+      <div
+        className={scrollable ? "min-h-0 w-full flex-1 overflow-y-auto" : "contents"}
+        style={scrollable && !fill ? { maxHeight: CARD_SCROLL_MAX_HEIGHT } : undefined}
+        data-slot={scrollable ? "chart-scroll-area" : undefined}
+      >
+        {plotCanvas}
+      </div>
       <ReadoutLayer
         chart={chart}
         dark={dark}
