@@ -180,6 +180,32 @@ function renderSettings(presentation: Presentation, result: QueryResult = compar
   return { panel, button, checkbox };
 }
 
+function ungroupedResult(): QueryResult {
+  const result = singlePeriodResult();
+  return {
+    ...result,
+    structure_title: "在职人数",
+    columns: result.columns.filter((col) => col.key !== "org_name" && col.key !== "attrition_rate"),
+    rows: [{ bucket_idx: 0, headcount: 185 }],
+  };
+}
+
+function renderUngrouped(presentation: Presentation) {
+  const draft = createEmptyDraft({ metric: "headcount", catalog: CATALOG });
+  draft.query.time = { kind: "latest_month" };
+  const panel = window.document.createElement("div");
+  panel.innerHTML = renderToStaticMarkup(
+    <ExplorePanel
+      catalog={CATALOG}
+      compiled={compileView(ungroupedResult(), presentation, { title: "" })}
+      diagnostics={[]}
+      draft={{ ...draft, presentation, autoPresentation: false }}
+      onChange={() => {}}
+    />,
+  );
+  return panel;
+}
+
 describe("ExplorePanel", () => {
   test("single-period comparison selects a horizontal bar and uses one measure", () => {
     const { panel, button } = renderSettings({ type: "bar", x: "org_name", y: ["headcount"] });
@@ -242,6 +268,10 @@ describe("ExplorePanel", () => {
     expect(button("表格").getAttribute("aria-pressed")).toBe("true");
     expect(panel.textContent).toContain("原设「折线图」暂不适用于当前结果");
     expect(button("采用表格设置").disabled).toBe(false);
+    // 画不出的图型不再提供图表设置，改动它们会把看不见的图型固定下来。
+    expect(panel.querySelector('[aria-label="选择显示指标"]')).toBeNull();
+    expect(panel.querySelector('[aria-label="数值标签"]')).toBeNull();
+    expect(panel.querySelector('[aria-label^="系列样式"]')).toBeNull();
   });
 
   test("table settings offer totals and a single shading mode control", () => {
@@ -308,6 +338,27 @@ describe("ExplorePanel sections", () => {
     expect(panel.querySelector('[data-slot="pivot-axes"] [aria-label="行"]')).not.toBeNull();
     expect(panel.querySelector('[data-slot="pivot-axes"] [aria-label="列"]')).not.toBeNull();
     expect(button("交换行列")).toBeDefined();
+  });
+
+  test("section triggers are named by their section title", () => {
+    const { panel } = renderSettings({ type: "bar", x: "org_name", y: ["headcount"] });
+    const names = [...panel.querySelectorAll('[data-slot="inspector-section-trigger"]')].map(
+      (trigger) => trigger.getAttribute("aria-label"),
+    );
+    expect(names).toEqual(["分组", "筛选", "指标", "对比"]);
+  });
+
+  test("a metric row names its click action", () => {
+    const { button } = renderSettings({ type: "table" });
+    expect(button("编辑 在职人数").getAttribute("data-slot")).toBe("inspector-row-box");
+    expect(button("编辑 主动离职率")).toBeDefined();
+  });
+
+  test("an ungrouped table offers no totals and restores a pinned layout", () => {
+    const pinned = renderUngrouped({ type: "table", columns: [] });
+    expect(pinned.textContent).toContain("恢复自动布局");
+    expect(pinned.textContent).not.toContain("显示总计");
+    expect(renderUngrouped({ type: "table" }).textContent).not.toContain("恢复自动布局");
   });
 
   test("charts hide table-only options and tables hide chart-only options", () => {

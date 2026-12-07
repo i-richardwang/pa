@@ -6,8 +6,8 @@ import { useState } from "react";
 import {
   Button,
   Hint,
-  INSPECTOR_SECTION_CLASS,
   InspectorBody,
+  InspectorStrip,
   ToggleGroup,
   ToggleGroupItem,
   Tooltip,
@@ -18,12 +18,7 @@ import { BreakdownSection } from "./BreakdownSection";
 import { chartSeriesModel } from "./chart_series";
 import { type ColumnDialogState, ColumnEditorDialog } from "./ColumnEditorDialog";
 import { CompareSection } from "./CompareSection";
-import {
-  setDraftPresentation,
-  setDraftTime,
-  switchPresentationType,
-  type WorkbenchDraft,
-} from "./draft";
+import { setDraftPresentationType, setDraftTime, type WorkbenchDraft } from "./draft";
 import { FilterSection } from "./FilterSection";
 import { MetricsSection } from "./MetricsSection";
 import { OptionsSection } from "./OptionsSection";
@@ -49,16 +44,14 @@ function ChartTypeRow({
   const { presentation, formOptions, chartUnavailableReason, pool } = model;
   return (
     <>
-      <section className={`${INSPECTOR_SECTION_CLASS} p-3! pt-0!`} data-slot="chart-type-row">
+      <InspectorStrip>
         <ToggleGroup
           aria-label="图表类型"
           grow
           onValueChange={([form]) => {
             const next = formOptions.find((option) => option.form === form)?.form;
             if (next && next !== presentation.type) {
-              onChange(
-                setDraftPresentation(draft, switchPresentationType(presentation, next, pool)),
-              );
+              onChange(setDraftPresentationType(draft, next, pool));
             }
           }}
           value={[chartUnavailableReason ? "table" : presentation.type]}
@@ -77,9 +70,9 @@ function ChartTypeRow({
             );
           })}
         </ToggleGroup>
-      </section>
+      </InspectorStrip>
       {chartUnavailableReason ? (
-        <section className={INSPECTOR_SECTION_CLASS}>
+        <InspectorStrip>
           <div className="flex flex-col gap-2 rounded-md border border-trans-10 bg-trans-2 p-3">
             <p className="font-book text-2xs text-primary">
               原设「{chartTitles[presentation.type]}」暂不适用于当前结果
@@ -95,7 +88,7 @@ function ChartTypeRow({
               </Button>
             </div>
           </div>
-        </section>
+        </InspectorStrip>
       ) : null}
     </>
   );
@@ -118,7 +111,8 @@ export function ExplorePanel({
   const [columnDialog, setColumnDialog] = useState<ColumnDialogState>(null);
   const result = compiled?.result;
   const model = usePresentationModel({ draft, catalog, result, onChange });
-  const series = chartSeriesModel(model);
+  // 图型本身画不出时舞台改为表格，图表设置一并隐藏，免得改动它们把看不见的图型固定下来。
+  const series = model.chartFormBlocked ? null : chartSeriesModel(model);
   const rankLayout = compiled?.block.type === "bar" && compiled.block.chart.layout === "rank";
 
   return (

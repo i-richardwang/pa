@@ -224,10 +224,14 @@ export function useWorkbenchActions({
   }, [failure, startRun]);
 
   const handleDiscard = useCallback(() => {
+    const discarded = draft;
     setDraft(baseline);
     setConflictActive(false);
-    toastManager.add({ type: "info", title: "已放弃未保存改动" });
-  }, [baseline, setConflictActive, setDraft]);
+    toastWithUndo({
+      title: "已放弃未保存改动",
+      undo: async () => setDraft(discarded),
+    });
+  }, [baseline, draft, setConflictActive, setDraft]);
 
   const validForSave = useCallback(() => {
     try {

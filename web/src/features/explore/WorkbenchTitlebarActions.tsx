@@ -30,7 +30,7 @@ export function WorkbenchTitlebarActions({
   canAuthor,
   canEdit,
   isAdmin,
-  hasDiagnostics,
+  incompleteReason,
   hasDraftName,
   report,
   hasRun,
@@ -56,7 +56,8 @@ export function WorkbenchTitlebarActions({
   canAuthor: boolean;
   canEdit: boolean;
   isAdmin: boolean;
-  hasDiagnostics: boolean;
+  /** 配置不完整时的首条原因；存在时不能保存。 */
+  incompleteReason: string | undefined;
   hasDraftName: boolean;
   report: ReportDto | undefined;
   hasRun: boolean;
@@ -92,7 +93,11 @@ export function WorkbenchTitlebarActions({
       ) : null}
 
       {dirty ? (
-        <HeaderIconButton disabled={isSaving} label="放弃改动" onClick={onDiscard}>
+        <HeaderIconButton
+          label="放弃改动"
+          onClick={onDiscard}
+          unavailableReason={isSaving ? "正在保存" : undefined}
+        >
           <RotateCcwIcon aria-hidden="true" />
         </HeaderIconButton>
       ) : null}
@@ -108,7 +113,11 @@ export function WorkbenchTitlebarActions({
         />
       ) : null}
       {hasRun ? (
-        <HeaderIconButton disabled={isExporting} label="导出 CSV" onClick={onExportCsv}>
+        <HeaderIconButton
+          label="导出 CSV"
+          onClick={onExportCsv}
+          unavailableReason={isExporting ? "正在导出" : undefined}
+        >
           <DownloadIcon aria-hidden="true" />
         </HeaderIconButton>
       ) : null}
@@ -119,9 +128,9 @@ export function WorkbenchTitlebarActions({
       ) : null}
       {canAuthor ? (
         <HeaderIconButton
-          disabled={isSaving || hasDiagnostics}
           label="另存为"
           onClick={onOpenSaveAs}
+          unavailableReason={isSaving ? "正在保存" : incompleteReason}
         >
           <CopyPlusIcon aria-hidden="true" />
         </HeaderIconButton>
@@ -129,7 +138,9 @@ export function WorkbenchTitlebarActions({
 
       {canEdit ? (
         <Button
-          disabled={isSaving || hasDiagnostics || !hasDraftName || (Boolean(report) && !dirty)}
+          disabled={
+            isSaving || Boolean(incompleteReason) || !hasDraftName || (Boolean(report) && !dirty)
+          }
           loading={isSaving}
           onClick={onSave}
           variant="primary"

@@ -8,14 +8,19 @@ import { cn } from "#/lib/cn";
 const RADIO =
   "inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full border border-trans-10 bg-trans-5 outline-none hover:border-trans-15 hover:bg-primary/7 focus-visible:outline-[1.5px] focus-visible:outline-interactive-base focus-visible:outline-offset-2 md:size-4 data-checked:border-trans-blue data-checked:bg-interactive-strong data-checked:shadow-checkbox data-disabled:cursor-default data-disabled:opacity-30";
 
+// stack 逐行排列；wrap 横向排列并按宽度换行，与勾选组的间距一致。
 export function RadioGroup<Value>({
   className,
+  layout = "stack",
   ...props
-}: RadioGroupPrimitive.Props<Value>): React.ReactElement {
+}: RadioGroupPrimitive.Props<Value> & { layout?: "stack" | "wrap" }): React.ReactElement {
   return (
     <RadioGroupPrimitive
       className={(state) =>
-        cn("flex flex-col", typeof className === "function" ? className(state) : className)
+        cn(
+          layout === "wrap" ? "flex flex-row flex-wrap gap-x-3 gap-y-2.5" : "flex flex-col",
+          typeof className === "function" ? className(state) : className,
+        )
       }
       data-slot="radio-group"
       {...props}

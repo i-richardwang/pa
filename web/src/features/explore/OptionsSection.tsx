@@ -140,7 +140,7 @@ function chartOptionFields({
         {series.singleMeasure ? (
           <RadioGroup
             aria-label="选择显示指标"
-            className="flex-row flex-wrap gap-x-3 gap-y-2.5"
+            layout="wrap"
             onValueChange={(value) => {
               if (typeof value === "string") {
                 series.selectChannels(series.measure(value).next);

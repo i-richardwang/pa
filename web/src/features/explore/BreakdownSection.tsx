@@ -18,6 +18,8 @@ import {
   Button,
   DimensionIcon,
   Input,
+  InspectorAxisBox,
+  InspectorAxisRow,
   InspectorRow,
   InspectorSection,
   Popover,
@@ -289,15 +291,20 @@ function PivotAxes({ model }: { model: PresentationModel }): React.ReactElement 
     ...(hasTime ? ["time"] : []),
     ...dimensions,
   ];
-  if (candidates.length < 2) return null;
+  const setColumns = (columns: string[] | undefined) =>
+    model.updatePresentation({ ...presentation, type: "table", columns });
+  // 只剩一个轴位时没有可排的行列，仍保留指定过的布局的恢复入口。
+  if (candidates.length < 2) {
+    return presentation.columns === undefined ? null : (
+      <InspectorRow label="恢复自动布局" onClick={() => setColumns(undefined)} />
+    );
+  }
   const remaining = candidates.filter((axis) => !tableColumns.includes(axis));
   const rowAxes = [
     ...dimensions.filter((dim) => !tableColumns.includes(dim)),
     ...(hasTime && !tableColumns.includes("time") ? ["time"] : []),
   ];
   const labelOf = axisLabelOf(titleOf);
-  const setColumns = (columns: string[] | undefined) =>
-    model.updatePresentation({ ...presentation, type: "table", columns });
 
   const move = (axis: string, delta: -1 | 1) => {
     const idx = tableColumns.indexOf(axis);
@@ -403,30 +410,25 @@ function PivotAxes({ model }: { model: PresentationModel }): React.ReactElement 
   );
 
   const axisRow = (label: string, value: string) => (
-    <div className="flex justify-between py-1.5 md:py-1">
-      <div className="mt-1.75 mb-0.5 w-[27%] pl-1 text-secondary md:mt-1.25 md:pl-0">{label}</div>
-      <div className="-mr-1.5 max-w-[72%] flex-1 md:-mr-2 md:max-w-41.5 lg:max-w-45">
-        <Popover>
-          <PopoverTrigger
-            render={<SelectButton aria-label={label} size="sm" variant="highlight" />}
-          >
-            {value}
-          </PopoverTrigger>
-          {editor}
-        </Popover>
-      </div>
-    </div>
+    <InspectorAxisRow label={label}>
+      <Popover>
+        <PopoverTrigger render={<SelectButton aria-label={label} size="sm" variant="highlight" />}>
+          {value}
+        </PopoverTrigger>
+        {editor}
+      </Popover>
+    </InspectorAxisRow>
   );
 
   return (
     <div className="flex items-center gap-2 pt-1 pb-2 pl-0.5" data-slot="pivot-axes">
-      <div className="grow divide-y divide-trans-10 rounded-xl border border-trans-10 bg-surface-primary px-3 md:rounded-lg">
+      <InspectorAxisBox>
         {axisRow("行", defaultMonthPivot ? "月份" : rowAxes.map(labelOf).join(" · ") || "无")}
         {axisRow(
           "列",
           defaultMonthPivot ? "指标 · 年份" : tableColumns.map(labelOf).join(" · ") || "明细表",
         )}
-      </div>
+      </InspectorAxisBox>
       <Tooltip>
         <TooltipTrigger render={<span className="inline-flex" />}>
           <Button

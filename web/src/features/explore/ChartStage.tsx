@@ -14,8 +14,9 @@ export function ChartStage({
       <section className="flex min-h-0 min-w-0 flex-1 flex-col" data-slot="chart-stage-main">
         <div className="flex min-h-0 flex-1 flex-col pb-4" data-slot="chart-stage-body">
           {heading}
+          {/* 结果区与标题块同为左右 24px 的一栏。 */}
           <div
-            className="flex min-h-0 flex-1 flex-col overflow-hidden px-4"
+            className="mx-6 flex min-h-0 flex-1 flex-col overflow-hidden"
             data-slot="chart-stage-result"
           >
             {children}

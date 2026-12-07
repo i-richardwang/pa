@@ -1,7 +1,7 @@
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { ShieldAlertIcon } from "lucide-react";
-import type { ReactElement } from "react";
+import { type ReactElement, useCallback } from "react";
 import { errorText } from "#/lib/errors";
 import { catalogQueryOptions, sessionQueryOptions } from "#/queries";
 import {
@@ -13,6 +13,7 @@ import {
   TextTab,
   TextTabs,
   TextTabsList,
+  useDetachedTabs,
   useSetTitlebarTabs,
 } from "#/ui/index";
 import { CapabilityMapPanel } from "./CapabilityMapPanel";
@@ -55,6 +56,12 @@ export function AdminPage({
     enabled: isAdmin,
   });
 
+  const { tabProps, panelProps } = useDetachedTabs(tab);
+  // 窄屏下页签横向滚动，当前页签滚入可见范围。
+  const revealTab = useCallback((node: HTMLButtonElement | null) => {
+    node?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, []);
+
   useSetTitlebarTabs(
     () =>
       isAdmin ? (
@@ -65,16 +72,21 @@ export function AdminPage({
           }}
           value={tab}
         >
-          <TextTabsList aria-label="系统管理模块">
+          <TextTabsList aria-label="系统管理模块" placement="titlebar">
             {ADMIN_TABS.map((entry) => (
-              <TextTab key={entry.value} value={entry.value}>
+              <TextTab
+                key={entry.value}
+                ref={entry.value === tab ? revealTab : undefined}
+                value={entry.value}
+                {...tabProps(entry.value)}
+              >
                 {entry.label}
               </TextTab>
             ))}
           </TextTabsList>
         </TextTabs>
       ) : null,
-    [isAdmin, onTabChange, tab],
+    [isAdmin, onTabChange, revealTab, tab, tabProps],
   );
 
   if (sessionQuery.isPending && !principal) {
@@ -103,23 +115,25 @@ export function AdminPage({
   return (
     <ListPageBody>
       <ListScrollBody className="pt-4">
-        {catalogError ? (
-          <Alert className="mb-4" variant="error">
-            <AlertTitle>{catalogError}</AlertTitle>
-          </Alert>
-        ) : null}
+        <div className="outline-none" {...panelProps}>
+          {catalogError ? (
+            <Alert className="mb-4" variant="error">
+              <AlertTitle>{catalogError}</AlertTitle>
+            </Alert>
+          ) : null}
 
-        {tab === "users" ? (
-          <UsersPanel catalog={catalog} currentPrincipal={principal} />
-        ) : tab === "map" ? (
-          <CapabilityMapPanel catalog={catalog} onNavigateCatalog={onNavigateCatalog} />
-        ) : tab === "usage" ? (
-          <UsagePanel onViewChange={onUsageViewChange} view={usageView} />
-        ) : tab === "feedback" ? (
-          <FeedbackPanel catalog={catalog} />
-        ) : (
-          <TermsAdminPanel catalog={catalog} onNavigateCatalog={onNavigateCatalog} />
-        )}
+          {tab === "users" ? (
+            <UsersPanel catalog={catalog} currentPrincipal={principal} />
+          ) : tab === "map" ? (
+            <CapabilityMapPanel catalog={catalog} onNavigateCatalog={onNavigateCatalog} />
+          ) : tab === "usage" ? (
+            <UsagePanel onViewChange={onUsageViewChange} view={usageView} />
+          ) : tab === "feedback" ? (
+            <FeedbackPanel catalog={catalog} />
+          ) : (
+            <TermsAdminPanel catalog={catalog} onNavigateCatalog={onNavigateCatalog} />
+          )}
+        </div>
       </ListScrollBody>
     </ListPageBody>
   );

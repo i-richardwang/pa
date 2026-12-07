@@ -67,6 +67,13 @@ export function usePresentationModel({
     presentation.type === "table"
       ? undefined
       : formOptions.find(({ form }) => form === presentation.type)?.reason;
+  // 图型本身画不出（与现有设置无关）；只是设置不兼容时仍可在选项里改回可画的设置。
+  const chartFormBlocked = useMemo(
+    () =>
+      Boolean(chartUnavailableReason) &&
+      (!result || !inspectChartForm(result, presentation.type).enabled),
+    [chartUnavailableReason, result, presentation.type],
+  );
 
   const multiYearMonthly = useMemo(() => {
     if (presentation.type !== "table" || pool.dimensions.length || !pool.measures.length)
@@ -109,6 +116,7 @@ export function usePresentationModel({
     tablePlan,
     formOptions,
     chartUnavailableReason,
+    chartFormBlocked,
     multiYearMonthly,
     titleOf,
     updatePresentation,

@@ -4,7 +4,7 @@ import { useState } from "react";
 import { cn } from "#/lib/cn";
 import { BlockedHint } from "#/ui/primitives/hint";
 
-export const INSPECTOR_SECTION_CLASS =
+const INSPECTOR_SECTION_CLASS =
   "border-trans-10 md:border-b-0.5 md:border-trans-10 border-b px-3 py-2.5 md:px-2.5 md:py-2 " +
   "group-data-[face=profile]/inspector:border-none group-data-[face=profile]/inspector:p-4 " +
   "group-data-[face=profile]/inspector:pb-0";
@@ -45,7 +45,7 @@ function DisclosureTriangle({ expanded }: { expanded: boolean }): React.ReactEle
 
 /**
  * 右栏分节。传入 trigger 时整行标题就是选择器的触发按钮（尾部显示加号），
- * 由调用方把按钮交给弹层组件作为 render 元素。
+ * 由调用方把按钮交给弹层组件作为 render 元素；按钮以分节标题为可访问名称。
  */
 export function InspectorSection({
   title,
@@ -58,7 +58,7 @@ export function InspectorSection({
   children,
   contentClassName,
 }: {
-  title: React.ReactNode;
+  title: string;
   icon?: React.ReactNode;
   blocked?: React.ReactNode;
   actions?: React.ReactNode;
@@ -96,6 +96,7 @@ export function InspectorSection({
   if (trigger && !blocked) {
     const triggerNode = trigger(
       <button
+        aria-label={title}
         className={SECTION_HEADER_TRIGGER}
         data-slot="inspector-section-trigger"
         type="button"
@@ -235,6 +236,7 @@ export function InspectorRow({
   blocked,
   actions,
   onClick,
+  actionLabel,
   children,
 }: {
   icon?: React.ReactNode;
@@ -242,6 +244,8 @@ export function InspectorRow({
   blocked?: React.ReactNode;
   actions?: React.ReactNode;
   onClick?: () => void;
+  /** 行可点击时按钮的可访问名称，说明点击做什么，如「编辑 在职人数」；默认读行内文字。 */
+  actionLabel?: string;
   children?: React.ReactNode;
 }): React.ReactElement {
   const box = cn(
@@ -287,7 +291,13 @@ export function InspectorRow({
     </span>
   ) : null;
   const inner = onClick ? (
-    <button className={box} data-slot="inspector-row-box" onClick={onClick} type="button">
+    <button
+      aria-label={actionLabel}
+      className={box}
+      data-slot="inspector-row-box"
+      onClick={onClick}
+      type="button"
+    >
       {name}
       {value}
     </button>
@@ -325,6 +335,59 @@ export function InspectorHeader({
         {children}
       </div>
       {actions}
+    </div>
+  );
+}
+
+// 右栏无标题的整行区块，如图型分段条与图型回退提示；首个区块紧贴顶栏。
+export function InspectorStrip({ children }: { children: React.ReactNode }): React.ReactElement {
+  return (
+    <section
+      className="border-trans-10 border-b p-3 first:pt-0 md:border-b-0.5"
+      data-slot="inspector-strip"
+    >
+      {children}
+    </section>
+  );
+}
+
+// 轴框：描边框内逐行列出轴名与就地选择，如透视表的行与列。
+export function InspectorAxisBox({ children }: { children: React.ReactNode }): React.ReactElement {
+  return (
+    <div
+      className="grow divide-y divide-trans-10 rounded-xl border border-trans-10 bg-surface-primary px-3 md:rounded-lg"
+      data-slot="inspector-axis-box"
+    >
+      {children}
+    </div>
+  );
+}
+
+export function InspectorAxisRow({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}): React.ReactElement {
+  return (
+    <div className="flex justify-between py-1.5 md:py-1" data-slot="inspector-axis-row">
+      <div className="mt-1.75 mb-0.5 w-[27%] pl-1 text-secondary md:mt-1.25 md:pl-0">{label}</div>
+      <div className="-mr-1.5 max-w-[72%] flex-1 md:-mr-2 md:max-w-41.5 lg:max-w-45">
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// 条件行：描边框住由多个就地控件组成的一条条件，如按结果数值筛选。
+export function InspectorRuleRow({ children }: { children: React.ReactNode }): React.ReactElement {
+  return (
+    <div
+      className="flex items-center gap-1 rounded-md border border-trans-10 p-1.5"
+      data-slot="inspector-rule-row"
+    >
+      {children}
     </div>
   );
 }

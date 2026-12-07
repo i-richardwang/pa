@@ -319,7 +319,10 @@ function ShellTitlebar({
         ) : (
           title
         )}
-        <div className="ml-4 min-w-0 empty:hidden" data-slot="titlebar-tabs">
+        <div
+          className="no-scrollbar ml-4 min-w-0 flex-1 overflow-x-auto empty:hidden max-md:scroll-pe-4 max-md:[mask-image:linear-gradient(to_left,transparent,#000_16px)]"
+          data-slot="titlebar-tabs"
+        >
           <TitlebarTabsOutlet />
         </div>
       </div>

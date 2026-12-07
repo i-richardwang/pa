@@ -5,7 +5,16 @@ import type { CatalogDto, ReportDto } from "@pa/semantic";
 import { Link } from "@tanstack/react-router";
 import { BookOpenTextIcon, HistoryIcon, ScanLineIcon } from "lucide-react";
 import type * as React from "react";
-import { Button, Hint, InspectorBody, InspectorRow, InspectorSection } from "#/ui/index";
+import {
+  Button,
+  Hint,
+  InspectorBody,
+  InspectorRow,
+  InspectorSection,
+  Tooltip,
+  TooltipPopup,
+  TooltipTrigger,
+} from "#/ui/index";
 import { VISIBILITY_LABELS, type WorkbenchDraft } from "./draft";
 
 function AboutHint({ children }: { children: React.ReactNode }): React.ReactElement {
@@ -19,13 +28,16 @@ function AboutHint({ children }: { children: React.ReactNode }): React.ReactElem
 function DefinitionSection({
   catalog,
   draft,
+  compiled,
   onOpenNotes,
 }: {
   catalog: CatalogDto;
   draft: WorkbenchDraft;
+  compiled: CompiledView | null;
   onOpenNotes: () => void;
 }): React.ReactElement {
   const dims = draft.query.dimensions ?? [];
+  const notesReason = compiled ? undefined : "结果返回后可查看";
   const catalogLink = (tab: "metrics" | "dimensions", item: string, label: string) => (
     <Button
       aria-label={`在数据字典中查看 ${label}`}
@@ -39,9 +51,22 @@ function DefinitionSection({
   return (
     <InspectorSection
       actions={
-        <Button onClick={onOpenNotes} size="xs" variant="tertiary-subtle">
-          查看口径
-        </Button>
+        <Tooltip disabled={!notesReason}>
+          <TooltipTrigger
+            render={
+              <Button
+                aria-description={notesReason}
+                onClick={onOpenNotes}
+                size="xs"
+                unavailable={Boolean(notesReason)}
+                variant="tertiary-subtle"
+              />
+            }
+          >
+            查看口径
+          </TooltipTrigger>
+          <TooltipPopup>{notesReason}</TooltipPopup>
+        </Tooltip>
       }
       icon={<BookOpenTextIcon />}
       title="口径"
@@ -186,7 +211,12 @@ export function AboutPanel({
 }): React.ReactElement {
   return (
     <InspectorBody face="settings">
-      <DefinitionSection catalog={catalog} draft={draft} onOpenNotes={onOpenNotes} />
+      <DefinitionSection
+        catalog={catalog}
+        compiled={compiled}
+        draft={draft}
+        onOpenNotes={onOpenNotes}
+      />
       <ScopeSection catalog={catalog} compiled={compiled} />
       <VersionSection
         canEdit={canEdit}

@@ -8,6 +8,7 @@ import {
   Button,
   Input,
   InspectorRow,
+  InspectorRuleRow,
   InspectorSection,
   Select,
   SelectItem,
@@ -89,10 +90,7 @@ function HavingRules({
         const seq = (counts.get(rule.column) ?? 0) + 1;
         counts.set(rule.column, seq);
         return (
-          <div
-            className="flex items-center gap-1 rounded-md border border-trans-10 p-1.5"
-            key={`${rule.column}#${seq}`}
-          >
+          <InspectorRuleRow key={`${rule.column}#${seq}`}>
             <Select
               onValueChange={(next) => {
                 if (typeof next !== "string" || !next) return;
@@ -158,7 +156,7 @@ function HavingRules({
               onClick={() => write(having.filter((_, at) => at !== index))}
               tip="删除条件"
             />
-          </div>
+          </InspectorRuleRow>
         );
       })}
     </div>

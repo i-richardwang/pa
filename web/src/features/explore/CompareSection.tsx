@@ -97,11 +97,10 @@ export function CompareSection({
                   <MenuCheckboxItem
                     checked={option === key}
                     closeOnClick
-                    disabled={Boolean(reasons[key])}
                     icon={<CalendarClockIcon />}
                     key={key}
                     onCheckedChange={(checked) => toggle(key, checked)}
-                    title={reasons[key]}
+                    unavailableReason={reasons[key]}
                   >
                     {labels[key]}
                   </MenuCheckboxItem>
@@ -114,10 +113,9 @@ export function CompareSection({
                       ? monthRangeLabel(customRange.from, customRange.to)
                       : "选择基期"
                   }
-                  disabled={Boolean(reasons.custom)}
                   icon={<CalendarRangeIcon />}
                   onCheckedChange={(checked) => toggle("custom", checked)}
-                  title={reasons.custom}
+                  unavailableReason={reasons.custom}
                 >
                   {labels.custom}…
                 </MenuCheckboxItem>

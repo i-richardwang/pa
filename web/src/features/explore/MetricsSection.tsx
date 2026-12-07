@@ -278,6 +278,7 @@ export function MetricsSection({
                     />
                   </>
                 }
+                actionLabel={`编辑 ${title}`}
                 key={col.key}
                 label={title}
                 onClick={() => onOpenColumn({ mode: "edit", columnKey: col.key })}

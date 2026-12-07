@@ -74,7 +74,32 @@ export const buttonVariants = cva(
         false: "",
         true: "rounded-full!",
       },
+      unavailable: {
+        false: "",
+        true: "cursor-default",
+      },
     },
+    // 不可用按钮外观同禁用态，悬停与按下不再变化。
+    compoundVariants: [
+      {
+        unavailable: true,
+        variant: ["tertiary", "tertiary-subtle", "tertiary-more-subtle"],
+        class:
+          "text-trans-20 hover:bg-transparent active:bg-transparent data-popup-open:bg-transparent md:hover:bg-transparent md:hover:text-trans-20 md:active:bg-transparent",
+      },
+      {
+        unavailable: true,
+        variant: "secondary",
+        class:
+          "text-trans-20 shadow-none active:bg-surface-control md:hover:border-trans-10 md:hover:bg-surface-control dark:md:hover:border-trans-5",
+      },
+      {
+        unavailable: true,
+        variant: ["primary", "primary-destructive", "secondary-destructive"],
+        class:
+          "bg-trans-5 text-trans-25 hover:opacity-100 active:bg-trans-5 active:opacity-100 md:hover:bg-trans-5 dark:bg-trans-5 dark:text-trans-25",
+      },
+    ],
   },
 );
 
@@ -83,6 +108,8 @@ export interface ButtonProps extends useRender.ComponentProps<"button"> {
   size?: VariantProps<typeof buttonVariants>["size"];
   circular?: boolean;
   loading?: boolean;
+  /** 不可用但仍可聚焦与悬停，用于由提示说明原因的按钮；点击不触发。 */
+  unavailable?: boolean;
 }
 
 export function Button({
@@ -93,7 +120,9 @@ export function Button({
   render,
   children,
   loading = false,
+  unavailable = false,
   disabled: disabledProp,
+  onClick,
   ...props
 }: ButtonProps): React.ReactElement {
   const isDisabled: boolean = Boolean(loading || disabledProp);
@@ -118,11 +147,12 @@ export function Button({
         )}
       </>
     ),
-    className: cn(buttonVariants({ circular, className, size, variant })),
-    "aria-disabled": loading || undefined,
+    className: cn(buttonVariants({ circular, className, size, unavailable, variant })),
+    "aria-disabled": loading || unavailable || undefined,
     "data-loading": loading ? "" : undefined,
     "data-slot": "button",
     disabled: isDisabled,
+    onClick: unavailable ? undefined : onClick,
     type: typeValue,
   };
 

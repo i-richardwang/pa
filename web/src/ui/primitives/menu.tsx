@@ -171,28 +171,39 @@ export function MenuGroupLabel({
 }
 
 // 勾选项：前置图标、标题与说明，尾部空心圆在选中后变为实心勾选圆。
+// 传入 unavailableReason 时该项不可选，原因代替副标题显示且保持可读，其余内容变淡。
 export function MenuCheckboxItem({
   className,
   icon,
   detail,
+  unavailableReason,
+  disabled,
   children,
   ...props
 }: MenuPrimitive.CheckboxItem.Props & {
   icon?: React.ReactNode;
   detail?: React.ReactNode;
+  unavailableReason?: string;
 }): React.ReactElement {
+  const faded = unavailableReason ? "opacity-30" : undefined;
   return (
     <MenuPrimitive.CheckboxItem
-      className={cn(MENU_ITEM_CLASS, className)}
+      className={cn(MENU_ITEM_CLASS, unavailableReason && "data-disabled:opacity-100", className)}
       data-slot="menu-checkbox-item"
+      disabled={disabled || Boolean(unavailableReason)}
       {...props}
     >
       {icon ? (
-        <span aria-hidden="true" className="flex shrink-0 items-center">
+        <span aria-hidden="true" className={cn("flex shrink-0 items-center", faded)}>
           {icon}
         </span>
       ) : null}
-      {detail ? (
+      {unavailableReason ? (
+        <span className="flex min-w-0 max-w-full flex-1 flex-col">
+          <span className={cn("min-w-0 truncate", faded)}>{children}</span>
+          <span className="text-pretty text-sm text-tertiary md:text-2xs">{unavailableReason}</span>
+        </span>
+      ) : detail ? (
         <span className="flex min-w-0 max-w-full flex-1 flex-col">
           <span className="min-w-0 truncate">{children}</span>
           <span className="truncate text-sm text-tertiary md:text-2xs">{detail}</span>
@@ -200,7 +211,7 @@ export function MenuCheckboxItem({
       ) : (
         <span className="min-w-0 max-w-full flex-1 truncate">{children}</span>
       )}
-      <span className="inline-flex shrink-0 items-center justify-center self-center">
+      <span className={cn("inline-flex shrink-0 items-center justify-center self-center", faded)}>
         <svg
           aria-hidden="true"
           className="size-4 text-trans-15! group-data-checked:hidden"

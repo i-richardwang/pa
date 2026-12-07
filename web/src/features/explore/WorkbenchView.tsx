@@ -39,7 +39,7 @@ import {
   buildWorkbenchDetailCrumb,
   type WorkbenchViewProps,
 } from "./workbench_helpers";
-import { type DrillRequest, WorkbenchDialogs } from "./WorkbenchDialogs";
+import { type DrillRequest, type NotesRequest, WorkbenchDialogs } from "./WorkbenchDialogs";
 import { type InspectorTab, WorkbenchInspector } from "./WorkbenchInspector";
 import { WorkbenchStageContent } from "./WorkbenchStageContent";
 import { WorkbenchTitlebarActions } from "./WorkbenchTitlebarActions";
@@ -142,7 +142,7 @@ function WorkbenchEditor({
   const [saveDialogMode, setSaveDialogMode] = useState<"save" | "save_as" | null>(null);
   const [boardDialogOpen, setBoardDialogOpen] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
-  const [notesDialogOpen, setNotesDialogOpen] = useState(false);
+  const [notes, setNotes] = useState<NotesRequest | null>(null);
   const [drill, setDrill] = useState<DrillRequest | null>(null);
   const [shareOrigin, setShareOrigin] = useState("");
 
@@ -231,7 +231,6 @@ function WorkbenchEditor({
 
   const handleOpenBoard = useCallback(() => setBoardDialogOpen(true), []);
   const handleOpenVersions = useCallback(() => setVersionsOpen(true), []);
-  const handleOpenNotes = useCallback(() => setNotesDialogOpen(true), []);
   const handleOpenInspector = useCallback(() => setInspectorOpen(true), []);
   const handleCloseInspector = useCallback(() => setInspectorOpen(false), []);
 
@@ -254,7 +253,7 @@ function WorkbenchEditor({
     [draft.name, hasReport, reportName],
   );
 
-  const hasDiagnostics = diagnostics.length > 0;
+  const incompleteReason = diagnostics[0]?.message;
   const hasDraftName = Boolean(draft.name.trim());
   const hasRun = Boolean(displayedRun);
   const isAdmin = principal.role === "admin";
@@ -266,7 +265,7 @@ function WorkbenchEditor({
         canEdit={canEdit}
         dirty={dirty}
         fromBoard={fromBoard}
-        hasDiagnostics={hasDiagnostics}
+        incompleteReason={incompleteReason}
         hasDraftName={hasDraftName}
         hasRun={hasRun}
         inspectorOpen={inspectorOpen}
@@ -306,7 +305,7 @@ function WorkbenchEditor({
       handleToggleArchive,
       handleToggleOfficial,
       handleToggleVisibility,
-      hasDiagnostics,
+      incompleteReason,
       hasDraftName,
       hasRun,
       inspectorOpen,
@@ -337,6 +336,9 @@ function WorkbenchEditor({
     },
     [displayedRun],
   );
+  const handleOpenNotes = useCallback(() => {
+    if (compiledView) setNotes({ view: compiledView, open: true });
+  }, [compiledView]);
 
   useSetStageAside(
     () =>
@@ -421,10 +423,9 @@ function WorkbenchEditor({
         blockerBlocked={blocker.status === "blocked"}
         boardDialogOpen={boardDialogOpen}
         catalog={catalog}
-        compiledView={compiledView}
         draft={draft}
         drill={drill}
-        notesDialogOpen={notesDialogOpen}
+        notes={notes}
         onBlockerProceed={() => {
           if (blocker.status === "blocked") blocker.proceed();
         }}
@@ -434,7 +435,7 @@ function WorkbenchEditor({
         onBoardDialogOpenChange={setBoardDialogOpen}
         onCloseDrill={() => setDrill(null)}
         onCloseSaveDialog={() => setSaveDialogMode(null)}
-        onNotesDialogOpenChange={setNotesDialogOpen}
+        onCloseNotes={() => setNotes((prev) => prev && { ...prev, open: false })}
         onReportPublished={() => void handleReportPublished()}
         onRestoredReport={handleRestoredReport}
         onSavedReport={handleSavedReport}
