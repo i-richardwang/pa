@@ -30,7 +30,8 @@ export function queryRunQueryOptions(runId: string) {
 export function useRunQueryMutation() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (input: RunQueryInput) => runQueryFn({ data: input }),
+    mutationFn: ({ signal, ...data }: RunQueryInput & { signal?: AbortSignal }) =>
+      runQueryFn({ data, signal }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.queryRuns.all });
     },

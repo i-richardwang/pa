@@ -139,7 +139,6 @@ export function StylePanel({
         checked={includeTotals}
         label="显示总计"
         onCheckedChange={(checked) => onChange(setIncludeTotals(draft, checked, catalog))}
-        tooltip="变更后需重新运行查询"
       />
     ) : null;
 

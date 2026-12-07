@@ -1,5 +1,6 @@
+import { sortWaves } from "#/lib/catalog_waves";
 import { metricDisplayTitle } from "#/lib/query_history";
-import type { CatalogDto } from "@pa/semantic";
+import type { CatalogDto, SemanticQuery, TimeSpec, Wave } from "@pa/semantic";
 import { PlusIcon } from "lucide-react";
 import type * as React from "react";
 import { useMemo, useState } from "react";
@@ -30,13 +31,56 @@ import {
 } from "./draft";
 import { FilterEditor } from "./FilterEditor";
 import { buildDimensionGroups, MemberPopover } from "./MemberPicker";
-import { TimeBar } from "./TimeBar";
+import { ObservationTimePopover } from "./ObservationTimePopover";
+import { TimePeriodStepper } from "./TimePeriodStepper";
+import { useTimeCommit } from "./use_time_commit";
 
 export type ColumnDialogState =
   | { mode: "edit"; columnKey: string }
   | { mode: "create_calc" }
   | { mode: "create_percent" }
   | null;
+
+// 列级时间只取单个汇总期间：步进切换相邻期间，下拉选择窗口或期次。
+function ColumnTimeControl({
+  value,
+  onChange,
+  catalog,
+  query,
+  metricId,
+  waves,
+}: {
+  value: TimeSpec;
+  onChange: (time: TimeSpec) => void;
+  catalog: CatalogDto;
+  query: SemanticQuery;
+  metricId: string;
+  waves: readonly Wave[] | undefined;
+}): React.ReactElement {
+  const time = useTimeCommit({ catalog, query, onChange, single: true, columnMetricId: metricId });
+  const sortedWaves = useMemo(() => sortWaves(waves ?? []), [waves]);
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <TimePeriodStepper
+        anchor={catalog.as_of_month}
+        scope="all"
+        single
+        value={value}
+        waves={sortedWaves}
+        {...time}
+      />
+      {value.kind === "observation" ? (
+        <ObservationTimePopover
+          anchor={catalog.as_of_month}
+          commit={time.commit}
+          selection={value.selection}
+          single
+          sortedWaves={sortedWaves}
+        />
+      ) : null}
+    </div>
+  );
+}
 
 function MetricColumnDialog({
   column,
@@ -128,14 +172,11 @@ function MetricColumnDialog({
             />
             {time ? (
               <div className="px-2 pt-2 pb-1">
-                <TimeBar
-                  anchor={catalog.as_of_month}
+                <ColumnTimeControl
                   catalog={catalog}
-                  columnMetricId={column.metric}
-                  compact
+                  metricId={column.metric}
                   onChange={setTime}
                   query={draft.query}
-                  single
                   value={time}
                   waves={waves}
                 />

@@ -104,7 +104,8 @@ export function useRestoreReportVersionMutation() {
 export function useRunReportMutation() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (input: RunReportInput) => runReportFn({ data: input }),
+    mutationFn: ({ signal, ...data }: RunReportInput & { signal?: AbortSignal }) =>
+      runReportFn({ data, signal }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.queryRuns.all });
     },

@@ -160,7 +160,7 @@ export function createCapabilities(s: Services, baseUrl: string) {
     ),
     run_query: define(
       "run_query",
-      "执行语义查询并返回数据、各列口径和控制台链接。",
+      "执行语义查询并返回数据、各列口径和控制台链接。省略 presentation 时按查询形态选择默认图型。",
       queryInput.extend({ presentation: presentationIntent.optional() }),
       queryRunResponseDto.extend({
         presentation: presentationIntent,

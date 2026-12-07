@@ -7,10 +7,13 @@ import { useRef } from "react";
 import type * as React from "react";
 import { cn } from "#/lib/cn";
 import {
+  POPUP_GROUP_DIVIDER,
+  POPUP_GROUP_LABEL,
   POPUP_LIST_PADDING,
   POPUP_MOTION,
   POPUP_ROW,
   POPUP_SURFACE,
+  POPUP_WIDTH,
 } from "#/ui/primitives/surface";
 
 function sameShallowRecord(a: object, b: object): boolean {
@@ -217,6 +220,7 @@ export function SelectValue({
 export function SelectPopup({
   className,
   children,
+  width = "anchor",
   side = "bottom",
   sideOffset = 4,
   align = "start",
@@ -226,6 +230,8 @@ export function SelectPopup({
   portalProps,
   ...props
 }: SelectPrimitive.Popup.Props & {
+  // anchor 与触发器同宽；flexible 按内容伸缩，用于窄触发器上的长选项列表。
+  width?: "anchor" | "flexible";
   portalProps?: SelectPrimitive.Portal.Props;
   side?: SelectPrimitive.Positioner.Props["side"];
   sideOffset?: SelectPrimitive.Positioner.Props["sideOffset"];
@@ -247,7 +253,11 @@ export function SelectPopup({
         sideOffset={sideOffset}
       >
         <SelectPrimitive.Popup
-          className={cn("min-w-(--anchor-width)", POPUP_SURFACE, POPUP_MOTION)}
+          className={cn(
+            width === "anchor" ? "min-w-(--anchor-width)" : POPUP_WIDTH.flexible,
+            POPUP_SURFACE,
+            POPUP_MOTION,
+          )}
           data-slot="select-popup"
           {...props}
         >
@@ -287,5 +297,44 @@ export function SelectItem({
         </SelectPrimitive.ItemIndicator>
       </span>
     </SelectPrimitive.Item>
+  );
+}
+
+export function SelectGroup({
+  className,
+  ...props
+}: SelectPrimitive.Group.Props): React.ReactElement {
+  return (
+    <SelectPrimitive.Group
+      className={cn("contents", className)}
+      data-slot="select-group"
+      {...props}
+    />
+  );
+}
+
+export function SelectGroupLabel({
+  className,
+  ...props
+}: SelectPrimitive.GroupLabel.Props): React.ReactElement {
+  return (
+    <SelectPrimitive.GroupLabel
+      className={cn(POPUP_GROUP_LABEL, className)}
+      data-slot="select-group-label"
+      {...props}
+    />
+  );
+}
+
+export function SelectSeparator({
+  className,
+  ...props
+}: SelectPrimitive.Separator.Props): React.ReactElement {
+  return (
+    <SelectPrimitive.Separator
+      className={cn(POPUP_GROUP_DIVIDER, className)}
+      data-slot="select-separator"
+      {...props}
+    />
   );
 }

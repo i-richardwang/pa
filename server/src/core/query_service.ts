@@ -1,4 +1,5 @@
 import {
+  defaultPresentation,
   queryOverrides,
   normalizeChannelPool,
   reconcilePresentation,
@@ -17,7 +18,7 @@ import { isDeepStrictEqual } from "node:util";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { resultPresentation } from "./result_presentation.ts";
 import { z } from "zod";
-import type { Principal } from "../engine/access_control.ts";
+import { authorizeCatalog, type Principal } from "../engine/access_control.ts";
 import {
   NotFoundError,
   ValidationError,
@@ -135,7 +136,12 @@ export function createRunStore(
     const start = performance.now();
     try {
       const query = semanticQuery.parse(input),
-        requested = presentation.parse(view ?? { type: "table" }),
+        requested = presentation.parse(
+          view ??
+            defaultPresentation(query, authorizeCatalog(engine.catalog, p), {
+              as_of_month: engine.snapshot.asOfMonth,
+            }),
+        ),
         result = await executeQuery(engine, p, query);
       const savedView = options?.reconcileChannels
         ? reconcilePresentation(requested, normalizeChannelPool(result, requested.type, "all"), {

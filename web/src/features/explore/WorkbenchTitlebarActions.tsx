@@ -28,7 +28,6 @@ export function WorkbenchTitlebarActions({
   dirty,
   fromBoard,
   isSaving,
-  isRunning,
   canAuthor,
   canEdit,
   isAdmin,
@@ -55,7 +54,6 @@ export function WorkbenchTitlebarActions({
   dirty: boolean;
   fromBoard?: string;
   isSaving: boolean;
-  isRunning: boolean;
   canAuthor: boolean;
   canEdit: boolean;
   isAdmin: boolean;
@@ -88,7 +86,7 @@ export function WorkbenchTitlebarActions({
         </HeaderTextAction>
       ) : null}
       {dirty ? (
-        <Button disabled={isSaving || isRunning} onClick={onDiscard} variant="tertiary">
+        <Button disabled={isSaving} onClick={onDiscard} variant="tertiary">
           <RotateCcwIcon aria-hidden="true" />
           放弃改动
         </Button>

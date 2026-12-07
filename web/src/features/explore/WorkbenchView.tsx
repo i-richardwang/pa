@@ -1,5 +1,5 @@
 import { collectCatalogWaves } from "#/lib/catalog_waves";
-import { compileView, type DrilldownTarget, type ViewActions } from "@pa/result-view";
+import { compileView, type DrilldownTarget } from "@pa/result-view";
 import type { CatalogDto, PrincipalDto, QueryRunResponseDto, ReportDto } from "@pa/semantic";
 import { useQuery } from "@tanstack/react-query";
 import { useBlocker } from "@tanstack/react-router";
@@ -26,11 +26,11 @@ import {
   canEditAsset,
   clearDraftOrgFilter,
   isDraftDirty,
-  isResultStale,
   setDraftPresentation,
   setDraftTime,
   sharedWavesFor,
   validateDraftFeasibility,
+  withDerivedPresentation,
   type WorkbenchDraft,
 } from "./draft";
 import { summarizeResolvedTime } from "#/ui/kit/time_presentation";
@@ -95,7 +95,7 @@ export function WorkbenchView(props: WorkbenchViewProps): React.ReactElement {
 
   const initialReport = reportId ? reportQuery.data : undefined;
   const initialRun = fromRun ? fromRunQuery.data : undefined;
-  const { initialDraft, sessionKey, autoRunOnMount } = buildInitialWorkbenchState({
+  const { initialDraft, sessionKey } = buildInitialWorkbenchState({
     props,
     catalog,
     initialReport,
@@ -104,7 +104,6 @@ export function WorkbenchView(props: WorkbenchViewProps): React.ReactElement {
 
   return (
     <WorkbenchEditor
-      autoRunOnMount={autoRunOnMount}
       catalog={catalog}
       fromBoard={props.mode === "explore" ? props.fromBoard : undefined}
       initialDraft={initialDraft}
@@ -123,7 +122,6 @@ function WorkbenchEditor({
   initialDraft,
   initialReport,
   initialRun,
-  autoRunOnMount,
 }: {
   catalog: CatalogDto;
   principal: PrincipalDto;
@@ -131,7 +129,6 @@ function WorkbenchEditor({
   initialDraft: WorkbenchDraft;
   initialReport?: ReportDto;
   initialRun?: QueryRunResponseDto;
-  autoRunOnMount: boolean;
 }): React.ReactElement {
   const isMobile = useIsMobile();
 
@@ -167,17 +164,26 @@ function WorkbenchEditor({
   const canAuthor = canAuthorAssets(principal);
   const canEdit = canEditAsset(report, principal);
   const dirty = useMemo(() => isDraftDirty(draft, baseline), [draft, baseline]);
-  const stale = useMemo(() => isResultStale(draft.query, run?.query), [draft.query, run?.query]);
   const diagnostics = useMemo(
     () => validateDraftFeasibility(catalog, draft.query),
     [catalog, draft.query],
+  );
+  const runnable = !report?.archived_at && diagnostics.length === 0;
+  const displayedRun = runnable && !runError ? run : undefined;
+
+  const updateDraft = useCallback(
+    (next: WorkbenchDraft | ((prev: WorkbenchDraft) => WorkbenchDraft)) =>
+      setDraft((prev) =>
+        withDerivedPresentation(typeof next === "function" ? next(prev) : next, catalog),
+      ),
+    [catalog],
   );
 
   const {
     isRunning,
     isSaving,
     isExporting,
-    handleRunQuery,
+    handleRetryRun,
     handleDiscard,
     handleSaveReport,
     handleOpenSaveAs,
@@ -187,19 +193,18 @@ function WorkbenchEditor({
     handleToggleArchive,
     handleRestoredReport,
     handleSavedReport,
-    handleDrilldown,
   } = useWorkbenchActions({
     catalog,
     principal,
     draft,
     baseline,
     report,
-    run,
+    run: displayedRun,
     initialDraft,
     initialReport,
-    autoRunOnMount,
+    initialRun,
     canEdit,
-    stale,
+    runnable,
     diagnostics,
     bypassBlockerRef,
     setDraft,
@@ -209,7 +214,6 @@ function WorkbenchEditor({
     setRunError,
     setConflictActive,
     setSaveDialogMode,
-    setDrillTarget,
   });
 
   const blocker = useBlocker({
@@ -255,7 +259,7 @@ function WorkbenchEditor({
 
   const hasDiagnostics = diagnostics.length > 0;
   const hasDraftName = Boolean(draft.name.trim());
-  const hasRun = Boolean(run);
+  const hasRun = Boolean(displayedRun);
   const isAdmin = principal.role === "admin";
 
   useSetTitlebarActions(
@@ -272,7 +276,6 @@ function WorkbenchEditor({
         isAdmin={isAdmin}
         isExporting={isExporting}
         isOfficial={draft.is_official}
-        isRunning={isRunning}
         isSaving={isSaving}
         onDiscard={handleDiscard}
         onExportCsv={() => void handleExportCsv()}
@@ -312,18 +315,18 @@ function WorkbenchEditor({
       inspectorOpen,
       isAdmin,
       isExporting,
-      isRunning,
       isSaving,
       report,
       shareUrl,
     ],
   );
 
-  const firstDiagnostic = diagnostics[0]?.message;
-
   const compiledView = useMemo(
-    () => (run ? compileView(run.result, draft.presentation, { title: draft.name }) : null),
-    [run, draft.presentation, draft.name],
+    () =>
+      displayedRun
+        ? compileView(displayedRun.result, draft.presentation, { title: draft.name })
+        : null,
+    [displayedRun, draft.presentation, draft.name],
   );
 
   useSetStageAside(
@@ -332,14 +335,10 @@ function WorkbenchEditor({
         <WorkbenchInspector
           catalog={catalog}
           draft={draft}
-          firstDiagnostic={firstDiagnostic}
-          hasDiagnostics={hasDiagnostics}
           inspectorTab={inspectorTab}
-          isRunning={isRunning}
-          onChangeDraft={setDraft}
+          onChangeDraft={updateDraft}
           onChangeTab={setInspectorTab}
           onClose={handleCloseInspector}
-          onRunQuery={() => void handleRunQuery()}
           compiled={compiledView}
           diagnostics={diagnostics}
         />
@@ -347,15 +346,12 @@ function WorkbenchEditor({
     [
       catalog,
       draft,
-      firstDiagnostic,
       handleCloseInspector,
-      handleRunQuery,
-      hasDiagnostics,
       inspectorOpen,
       inspectorTab,
-      isRunning,
       compiledView,
       diagnostics,
+      updateDraft,
     ],
     handleCloseInspector,
     "inspector",
@@ -368,11 +364,6 @@ function WorkbenchEditor({
     if (draft.query.time.kind === "observation") return collectCatalogWaves(catalog);
     return undefined;
   }, [catalog, draft.query]);
-
-  const viewActions = useMemo<ViewActions>(
-    () => (compiledView ? { inspectDetails: () => setNotesDialogOpen(true) } : {}),
-    [compiledView],
-  );
 
   const timeSummaryText = useMemo(
     () => summarizeResolvedTime(draft.query.time, catalog.as_of_month, waves),
@@ -387,29 +378,26 @@ function WorkbenchEditor({
         catalog={catalog}
         compiledView={compiledView}
         conflictActive={conflictActive}
-        dirty={dirty}
+        diagnostics={diagnostics}
         draft={draft}
-        firstDiagnostic={firstDiagnostic}
-        hasDiagnostics={hasDiagnostics}
         inspectorOpen={inspectorOpen}
         isRunning={isRunning}
         onChangeDraftName={(nextName) => setDraft((prev) => ({ ...prev, name: nextName }))}
         onChangePresentation={(presentation) =>
           setDraft((prev) => setDraftPresentation(prev, presentation))
         }
-        onChangeTime={(time) => setDraft((prev) => setDraftTime(prev, time))}
-        onClearOrgFilter={() => setDraft(clearDraftOrgFilter)}
-        onDrilldown={handleDrilldown}
+        onChangeTime={(time) => updateDraft((prev) => setDraftTime(prev, time))}
+        onClearOrgFilter={() => updateDraft(clearDraftOrgFilter)}
+        onDrilldown={setDrillTarget}
         onOpenInspector={handleOpenInspector}
+        onOpenNotes={() => setNotesDialogOpen(true)}
         onOpenSaveAs={handleOpenSaveAs}
         onReloadLatest={() => void handleReloadLatest()}
-        onRunQuery={() => void handleRunQuery()}
+        onRetryRun={handleRetryRun}
         report={report}
-        run={run}
+        run={displayedRun}
         runError={runError}
-        stale={stale}
         timeSummaryText={timeSummaryText}
-        viewActions={viewActions}
         waves={waves}
       />
 
@@ -437,7 +425,7 @@ function WorkbenchEditor({
         onVersionsOpenChange={setVersionsOpen}
         principal={principal}
         report={report}
-        run={run}
+        run={displayedRun}
         saveDialogMode={saveDialogMode}
         versionsOpen={versionsOpen}
       />

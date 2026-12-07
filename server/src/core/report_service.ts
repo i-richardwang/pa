@@ -1,4 +1,5 @@
 import {
+  defaultPresentation,
   type queryOverrides,
   reportCreate,
   reportPatch,
@@ -94,7 +95,11 @@ export function createReportService(
     authorOnly(p);
     const data = reportCreate.parse(input);
     if (data.is_official !== undefined) adminOnly(p);
-    const view = data.presentation ?? { type: "table" };
+    const view =
+      data.presentation ??
+      defaultPresentation(data.query, authorizeCatalog(engine.catalog, p), {
+        as_of_month: engine.snapshot.asOfMonth,
+      });
     validate(p, data.query, view);
     const id = randomUUID();
     return transaction(db, () => {

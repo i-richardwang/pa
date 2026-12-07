@@ -8,7 +8,15 @@ import {
   formatTimeSummary,
   summarizeResolvedTime,
 } from "#/ui/kit/time_presentation";
-import { defaultTimeForKind } from "./time_helpers";
+import {
+  adoptWindow,
+  grainChoices,
+  periodKey,
+  periodOptions,
+  presetOf,
+  presetTime,
+  stepTime,
+} from "./time_navigation";
 
 const WAVES: Wave[] = [
   { id: "w1", date: "2025-06-01", title: "2025 H1 调研" },
@@ -115,7 +123,7 @@ const MOCK_CATALOG: CatalogDto = {
   business_terms: [],
 };
 
-describe("TimeBar pure helpers", () => {
+describe("time presentation helpers", () => {
   test("seeds custom comparison from the board range or Explore's prior year", () => {
     const time = { kind: "range", from: "2026-01", to: "2026-06", grain: "month" } as const;
     expect(defaultCustomComparisonRange(time, "2026-08", "board_range")).toEqual({
@@ -213,7 +221,145 @@ describe("TimeBar pure helpers", () => {
       ),
     ).toBeUndefined();
 
-    const singleDefault = defaultTimeForKind("range", "2026-08", true);
-    expect(singleDefault.kind === "range" && singleDefault.grain).toBe("total");
+    const singleRange = adoptWindow(
+      { kind: "range", from: "2026-01", to: "2026-06", grain: "month" },
+      { kind: "latest_month" },
+      true,
+    );
+    expect(singleRange.kind === "range" && singleRange.grain).toBe("total");
+  });
+});
+
+describe("footer time navigation", () => {
+  const anchor = "2026-08";
+
+  test("maps time specs onto monthly presets", () => {
+    expect(presetOf({ kind: "latest_month" }, anchor)).toBe("1m");
+    expect(presetOf({ kind: "quarter", year: 2026, quarter: 2 }, anchor)).toBe("3m");
+    expect(presetOf({ kind: "ytd", grain: "month" }, anchor)).toBe("1y");
+    expect(presetOf({ kind: "trailing", count: 4, unit: "quarter", grain: "month" }, anchor)).toBe(
+      "1y",
+    );
+    expect(presetOf({ kind: "trailing", count: 2, unit: "year", grain: "month" }, anchor)).toBe(
+      "2y",
+    );
+    expect(
+      presetOf({ kind: "range", from: "2025-03", to: "2026-02", grain: "month" }, anchor),
+    ).toBe("1y");
+    expect(
+      presetOf({ kind: "range", from: "2026-01", to: "2026-05", grain: "month" }, anchor),
+    ).toBe("custom");
+    expect(presetOf({ kind: "observation", selection: { kind: "latest" } }, anchor)).toBe(
+      undefined,
+    );
+  });
+
+  test("switching presets keeps the author's grain and comparison when allowed", () => {
+    expect(presetTime("1y", { kind: "trailing", count: 6, unit: "month", grain: "total" })).toEqual(
+      { kind: "trailing", count: 12, unit: "month", grain: "total" },
+    );
+    expect(presetTime("5y", { kind: "latest_month", compare: "previous_year" })).toEqual({
+      kind: "trailing",
+      count: 5,
+      unit: "year",
+      grain: "quarter",
+      compare: "previous_year",
+    });
+    expect(
+      presetTime("1m", { kind: "trailing", count: 12, unit: "month", grain: "month" }),
+    ).toEqual({ kind: "latest_month" });
+  });
+
+  test("period options list rolling windows before complete calendar periods", () => {
+    const options = periodOptions(
+      "1y",
+      { kind: "trailing", count: 6, unit: "month", grain: "quarter" },
+      anchor,
+    );
+    expect(options.map((option) => option.label)).toEqual([
+      "近 12 个月",
+      "年初至今",
+      "最近完整年度（2025年）",
+    ]);
+    expect(options[0]?.time).toEqual({
+      kind: "trailing",
+      count: 12,
+      unit: "month",
+      grain: "quarter",
+    });
+    expect(options[1]?.time).toEqual({ kind: "ytd", grain: "quarter" });
+    expect(periodOptions("3m", { kind: "latest_month" }, anchor)[1]?.time).toEqual({
+      kind: "quarter",
+      year: 2026,
+      quarter: 2,
+      grain: "month",
+    });
+    expect(
+      periodOptions("all", { kind: "latest_month" }, anchor, true).every(
+        (option) => !("grain" in option.time) || option.time.grain === "total",
+      ),
+    ).toBe(true);
+    expect(periodKey({ kind: "trailing", count: 2, unit: "year", grain: "month" })).toBe(
+      periodKey({ kind: "trailing", count: 24, unit: "month", grain: "total" }),
+    );
+  });
+
+  test("steps by the window length and returns to the rolling form at the anchor", () => {
+    const rolling = { kind: "trailing", count: 12, unit: "month", grain: "month" } as const;
+    const previous = stepTime(rolling, -1, anchor, []);
+    expect(previous).toEqual({ kind: "range", from: "2024-09", to: "2025-08", grain: "month" });
+    expect(stepTime(rolling, 1, anchor, [])).toBeUndefined();
+    expect(previous && stepTime(previous, 1, anchor, [])).toEqual(rolling);
+
+    expect(stepTime({ kind: "latest_month", compare: "previous_year" }, -1, anchor, [])).toEqual({
+      kind: "month",
+      month: "2026-07",
+      compare: "previous_year",
+    });
+    expect(stepTime({ kind: "month", month: "2026-07" }, 1, anchor, [])).toEqual({
+      kind: "latest_month",
+    });
+    expect(stepTime({ kind: "quarter", year: 2026, quarter: 1 }, 1, anchor, [])).toEqual({
+      kind: "quarter",
+      year: 2026,
+      quarter: 2,
+      grain: "total",
+    });
+    expect(stepTime({ kind: "quarter", year: 2026, quarter: 2 }, 1, anchor, [])).toBeUndefined();
+    expect(stepTime({ kind: "ytd", grain: "month" }, -1, anchor, [])).toEqual({
+      kind: "year",
+      year: 2025,
+      grain: "month",
+    });
+  });
+
+  test("steps between single observation waves", () => {
+    const latest = { kind: "observation", selection: { kind: "latest" } } as const;
+    expect(stepTime(latest, -1, anchor, WAVES)).toEqual({
+      kind: "observation",
+      selection: { kind: "occurrence", id: "w2" },
+    });
+    expect(
+      stepTime(
+        { kind: "observation", selection: { kind: "occurrence", id: "w2" } },
+        1,
+        anchor,
+        WAVES,
+      ),
+    ).toEqual(latest);
+    expect(
+      stepTime({ kind: "observation", selection: { kind: "last_n", count: 2 } }, -1, anchor, WAVES),
+    ).toBeUndefined();
+  });
+
+  test("offers grains in a fixed order and none for single months", () => {
+    expect(grainChoices({ kind: "latest_month" })).toEqual([]);
+    expect(grainChoices({ kind: "quarter", year: 2026, quarter: 1 })).toEqual(["month", "total"]);
+    expect(grainChoices({ kind: "trailing", count: 3, unit: "month", grain: "month" })).toEqual([
+      "month",
+      "quarter",
+      "year",
+      "total",
+    ]);
   });
 });

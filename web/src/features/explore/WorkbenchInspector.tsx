@@ -1,8 +1,8 @@
 import type { CompiledView } from "@pa/result-view";
 import type { CatalogDto, Diagnostic } from "@pa/semantic";
-import { PanelRightIcon, PlayIcon } from "lucide-react";
+import { PanelRightIcon } from "lucide-react";
 import type * as React from "react";
-import { Button, HeaderIconButton, Titlebar, ToggleGroup, ToggleGroupItem } from "#/ui/index";
+import { HeaderIconButton, Titlebar, ToggleGroup, ToggleGroupItem } from "#/ui/index";
 import { DataPanel } from "./DataPanel";
 import type { WorkbenchDraft } from "./draft";
 import { StylePanel } from "./StylePanel";
@@ -12,27 +12,19 @@ export function WorkbenchInspector({
   draft,
   compiled,
   inspectorTab,
-  isRunning,
-  hasDiagnostics,
-  firstDiagnostic,
   diagnostics,
   onChangeDraft,
   onChangeTab,
   onClose,
-  onRunQuery,
 }: {
   catalog: CatalogDto;
   draft: WorkbenchDraft;
   compiled: CompiledView | null;
   inspectorTab: "data" | "style";
-  isRunning: boolean;
-  hasDiagnostics: boolean;
-  firstDiagnostic: string | undefined;
   diagnostics: readonly Diagnostic[];
   onChangeDraft: (next: WorkbenchDraft) => void;
   onChangeTab: (tab: "data" | "style") => void;
   onClose: () => void;
-  onRunQuery: () => void;
 }): React.ReactElement {
   return (
     <aside
@@ -76,22 +68,6 @@ export function WorkbenchInspector({
             rankLayout={compiled?.block.type === "bar" && compiled.block.chart.layout === "rank"}
           />
         )}
-      </div>
-
-      <div className="shrink-0 border-trans-10 border-t p-3">
-        <Button
-          className="w-full"
-          disabled={isRunning || hasDiagnostics}
-          loading={isRunning}
-          onClick={onRunQuery}
-          variant="primary"
-        >
-          <PlayIcon aria-hidden="true" />
-          运行查询
-        </Button>
-        {firstDiagnostic ? (
-          <p className="mt-1.5 text-center text-secondary text-2xs">{firstDiagnostic}</p>
-        ) : null}
       </div>
     </aside>
   );

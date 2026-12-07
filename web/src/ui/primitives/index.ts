@@ -31,6 +31,7 @@ export * from "./select.tsx";
 export * from "./sheet.tsx";
 export * from "./sidebar.tsx";
 export * from "./status.ts";
+export * from "./stepper.tsx";
 export * from "./surface.tsx";
 export * from "./switch.tsx";
 export * from "./table.tsx";

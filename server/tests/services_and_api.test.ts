@@ -47,7 +47,11 @@ test("Report CAS, revision retention, board defaults, live projections and owner
     try {
       await migrateDatabase(db);
       const s = createServices(db, engine, config.baseUrl);
-      const report = s.reports.create(analyst, { name: "Draft", query });
+      const report = s.reports.create(analyst, {
+        name: "Draft",
+        query,
+        presentation: { type: "table" },
+      });
       assert.throws(() => s.reports.get(viewer, report.id), NotFoundError);
       assert.throws(() => s.reports.create(viewer, { name: "New", query }), ForbiddenError);
       const shared = s.reports.update(
@@ -669,7 +673,7 @@ test("explore history paginates by source, retains origin TTLs and audits the bo
         assert.equal(s.query.listQueryRuns(admin, { search: term }).total, 0);
       assert.equal(s.query.listQueryRuns(admin, { search: "Explore title" }).total, 1);
       assert.equal(s.query.listQueryRuns(admin, { search: "探索" }).total, 1);
-      assert.equal(s.query.listQueryRuns(admin, { search: "表格" }).total, 2);
+      assert.equal(s.query.listQueryRuns(admin, { search: "柱状图" }).total, 2);
       assert.equal(s.query.listQueryRuns(viewer).total, 0);
       await s.query.inspectRecords(admin, {
         report_id: report.id,

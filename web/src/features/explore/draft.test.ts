@@ -22,7 +22,6 @@ import {
   FILTER_OP_LABELS,
   HAVING_OP_LABELS,
   isDraftDirty,
-  isResultStale,
   metricCandidateReason,
   removeColumn,
   removeDimension,
@@ -37,6 +36,7 @@ import {
   updateColumn,
   setGlobalFilters,
   validateDraftFeasibility,
+  withDerivedPresentation,
 } from "./draft";
 
 const MOCK_CATALOG: CatalogDto = {
@@ -438,7 +438,33 @@ describe("draft state helpers", () => {
     expect(badDimReason).toContain("调研期次");
   });
 
-  test("dirty and stale detection distinguish presentation changes from query changes", () => {
+  test("new explores default to a trailing year and derive the chart until the author pins one", () => {
+    const empty = createEmptyDraft({ catalog: MOCK_CATALOG });
+    expect(empty.query.time).toEqual({
+      kind: "trailing",
+      count: 12,
+      unit: "month",
+      grain: "month",
+    });
+    expect(empty.autoPresentation).toBe(true);
+
+    let draft = createEmptyDraft({ metric: "headcount", catalog: MOCK_CATALOG });
+    expect(draft.presentation).toEqual({ type: "line" });
+    draft = withDerivedPresentation(setDraftTime(draft, { kind: "latest_month" }), MOCK_CATALOG);
+    expect(draft.presentation).toEqual({ type: "kpi" });
+    draft = withDerivedPresentation(addDimension(draft, "org_name"), MOCK_CATALOG);
+    expect(draft.presentation).toEqual({ type: "bar" });
+
+    draft = setDraftPresentation(draft, { type: "table" });
+    expect(draft.autoPresentation).toBe(false);
+    const pinned = withDerivedPresentation(
+      setDraftTime(draft, { kind: "trailing", count: 6, unit: "month", grain: "month" }),
+      MOCK_CATALOG,
+    );
+    expect(pinned.presentation).toEqual({ type: "table" });
+  });
+
+  test("dirty detection covers both presentation and query changes", () => {
     const report: ReportDto = {
       id: "rpt_1",
       owner_id: "u_owner",
@@ -459,18 +485,18 @@ describe("draft state helpers", () => {
 
     const baseline = draftFromReport(report);
     let draft = draftFromReport(report);
+    expect(draft.autoPresentation).toBe(false);
     expect(isDraftDirty(draft, baseline)).toBe(false);
-    expect(isResultStale(draft.query, report.query_ir)).toBe(false);
 
-    // 仅调整呈现样式：草稿变脏，但结果不过期（零请求实时生效）。
+    // 仅调整呈现样式：草稿变脏，查询不变。
     draft = setDraftPresentation(draft, { type: "bar", x: "org_name", y: ["headcount"] });
     expect(isDraftDirty(draft, baseline)).toBe(true);
-    expect(isResultStale(draft.query, report.query_ir)).toBe(false);
+    expect(draft.query).toEqual(baseline.query);
 
-    // 更改查询条件：草稿变脏且结果过期。
+    // 更改查询条件：草稿变脏且查询随之改变。
     draft = addDimension(draft, "grade");
     expect(isDraftDirty(draft, baseline)).toBe(true);
-    expect(isResultStale(draft.query, report.query_ir)).toBe(true);
+    expect(draft.query).not.toEqual(baseline.query);
   });
 
   test("dimension replacement and removal propagate to percent_of_total and presentation", () => {
