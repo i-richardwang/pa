@@ -167,11 +167,6 @@ export function UsersPanel({
         <LoadingMark className="py-16" />
       ) : !data || data.users.length === 0 ? (
         <EmptyPanel
-          description={
-            debouncedSearch || roleFilter !== "all"
-              ? "尝试清空筛选条件或更换关键词。"
-              : "点击右上角「新建用户」添加首位成员。"
-          }
           text={debouncedSearch || roleFilter !== "all" ? "没有匹配的成员" : "暂无成员账号"}
         />
       ) : (

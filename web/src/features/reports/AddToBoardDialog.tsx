@@ -187,7 +187,6 @@ function AddToBoardSession({
             </div>
           ) : editableBoards.length === 0 ? (
             <EmptyPanel
-              description="点击上方「新建看板」可立即创建并加入此报告。"
               icon={<LayoutDashboardIcon />}
               text={search.trim() ? "没有匹配的看板" : "暂无可编辑的看板"}
             />

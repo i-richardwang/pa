@@ -14,7 +14,6 @@ import {
   Button,
   EmptyPanel,
   Sheet,
-  SheetDescription,
   SheetHeader,
   SheetPanel,
   SheetPopup,
@@ -84,7 +83,6 @@ export function ReportVersionsSheet({
       <SheetPopup className="max-w-lg" side="right">
         <SheetHeader>
           <SheetTitle>版本历史</SheetTitle>
-          <SheetDescription>查看最近保存的历史版本，可一键恢复到指定版本。</SheetDescription>
         </SheetHeader>
         <SheetPanel className="flex flex-col gap-3">
           {actionError || versionsQuery.error ? (

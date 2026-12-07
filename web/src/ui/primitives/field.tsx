@@ -1,10 +1,9 @@
 import { Field as FieldPrimitive } from "@base-ui/react/field";
 import type React from "react";
 import { cn } from "#/lib/cn";
-import { HINT_TEXT } from "#/ui/primitives/hint";
 
 const FIELD_BOX =
-  "has-data-[slot=field-label]:min-h-14 has-data-[slot=field-label]:justify-center has-data-[slot=field-label]:rounded-lg has-data-[slot=field-label]:border has-data-[slot=field-label]:border-pa-line has-data-[slot=field-label]:px-3 has-data-[slot=field-label]:transition has-data-[slot=field-label]:duration-200 has-data-[slot=field-label]:not-has-disabled:hover:border-pa-line-hover has-data-[slot=field-label]:pa-focus-within has-data-[slot=field-label]:has-aria-invalid:border-pa-danger";
+  "has-data-[slot=field-label]:min-h-14 has-data-[slot=field-label]:justify-center has-data-[slot=field-label]:rounded-lg has-data-[slot=field-label]:border has-data-[slot=field-label]:border-pa-line has-data-[slot=field-label]:px-3 has-data-[slot=field-label]:py-1.5 has-data-[slot=field-label]:has-data-[slot=textarea-control]:py-2.5 has-data-[slot=field-label]:transition has-data-[slot=field-label]:duration-200 has-data-[slot=field-label]:not-has-disabled:hover:border-pa-line-hover has-data-[slot=field-label]:pa-focus-within has-data-[slot=field-label]:has-aria-invalid:border-pa-danger";
 
 export function Field({ className, ...props }: FieldPrimitive.Root.Props): React.ReactElement {
   return (
@@ -27,19 +26,6 @@ export function FieldLabel({
         className,
       )}
       data-slot="field-label"
-      {...props}
-    />
-  );
-}
-
-export function FieldDescription({
-  className,
-  ...props
-}: FieldPrimitive.Description.Props): React.ReactElement {
-  return (
-    <FieldPrimitive.Description
-      className={cn(HINT_TEXT, className)}
-      data-slot="field-description"
       {...props}
     />
   );

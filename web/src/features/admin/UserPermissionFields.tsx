@@ -3,6 +3,7 @@ import type { ReactElement } from "react";
 import {
   Badge,
   Checkbox,
+  Hint,
   OrgTree,
   Select,
   SelectItem,
@@ -29,15 +30,17 @@ export function OrgScopeFields({
   onChange,
   directory,
   maxHeightClassName,
-  emptyHint,
 }: {
   label: string;
   orgScope: OrgScope;
   onChange: (next: OrgScope) => void;
   directory: CatalogDto["org_directory"] | undefined;
   maxHeightClassName: string;
-  emptyHint?: string;
 }): ReactElement {
+  const isEmptyScope =
+    orgScope.kind === "scoped" &&
+    (orgScope.organizations?.length ?? 0) === 0 &&
+    (orgScope.department_ids?.length ?? 0) === 0;
   return (
     <SheetSection title="组织与部门权限">
       <Select
@@ -71,7 +74,9 @@ export function OrgScopeFields({
               department_ids: orgScope.department_ids,
             }}
           />
-          {emptyHint ? <p className="mt-2 text-pa-muted text-xs">{emptyHint}</p> : null}
+          {isEmptyScope ? (
+            <Hint className="mt-2">未勾选任何组织或部门的账号无法查询业务数据。</Hint>
+          ) : null}
         </div>
       ) : null}
     </SheetSection>

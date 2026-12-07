@@ -264,9 +264,7 @@ function ReportsListSection({
           ) : undefined
         }
         description={
-          isArchived
-            ? "归档的报告会保留在这里，随时可以恢复。"
-            : "前往工作台探索指标并保存报告，或在「查询记录」中一键另存为报告。"
+          isArchived ? undefined : "前往工作台探索指标并保存报告，或在「查询记录」中另存为报告。"
         }
         icon={<ChartBarIcon />}
         text={isArchived ? "没有已归档的报告" : "还没有保存的报告"}
@@ -275,7 +273,7 @@ function ReportsListSection({
   }
 
   if (sortedRows.length === 0) {
-    return <EmptyPanel description="请尝试调整搜索关键词。" text="没有匹配的报告" />;
+    return <EmptyPanel text="没有匹配的报告" />;
   }
 
   return (
@@ -452,7 +450,7 @@ function QueryHistorySection({
 
   if (total === 0) {
     return trimmedSearch ? (
-      <EmptyPanel description="可以切换记录区间或调整关键词。" text="没有匹配的查询记录" />
+      <EmptyPanel text="没有匹配的查询记录" />
     ) : (
       <EmptyPanel
         action={

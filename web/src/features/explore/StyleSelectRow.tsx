@@ -16,13 +16,11 @@ export function StyleSelectRow<K extends string>({
   label,
   items,
   value,
-  disabledKeys,
   onValueChange,
 }: {
   label: string;
   items: Record<K, string>;
   value: K;
-  disabledKeys?: ReadonlySet<K>;
   onValueChange: (value: K) => void;
 }): React.ReactElement {
   const keys = Object.keys(items) as K[];
@@ -44,7 +42,7 @@ export function StyleSelectRow<K extends string>({
         </SelectTrigger>
         <SelectPopup>
           {keys.map((key) => (
-            <SelectItem disabled={disabledKeys?.has(key)} key={key} value={key}>
+            <SelectItem key={key} value={key}>
               {items[key]}
             </SelectItem>
           ))}

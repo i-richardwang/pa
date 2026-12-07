@@ -6,7 +6,6 @@ import {
   Alert,
   AlertDescription,
   Button,
-  Hint,
   Input,
   InspectorRow,
   InspectorSection,
@@ -120,7 +119,6 @@ export function DataPanelSortSection({
         indent
         label="显示总计"
         onCheckedChange={(checked) => onChange(setIncludeTotals(draft, checked, catalog))}
-        tooltip="沿用当前筛选与期间计算跨分组总计行；开启后表格列轴将自动移除业务维度。"
       />
 
       <InspectorRow indent label="排序依据">
@@ -275,7 +273,7 @@ export function DataPanelSortSection({
 
       <div className="px-2 pt-1">
         <div className="mb-1 flex items-center justify-between">
-          <span className="text-pa-muted text-xs">结果条件（聚合后筛选）</span>
+          <span className="text-pa-muted text-xs">结果条件</span>
           <Button
             disabled={columns.length === 0}
             onClick={() => {
@@ -401,9 +399,7 @@ export function DataPanelSortSection({
               });
             })()}
           </div>
-        ) : (
-          <Hint>按聚合后的结果数值或空值筛选。</Hint>
-        )}
+        ) : null}
       </div>
     </InspectorSection>
   );

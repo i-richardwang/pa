@@ -217,7 +217,7 @@ export function TextTile({
                 className="min-h-48"
                 maxLength={30000}
                 onChange={(event) => setEditorDraft(event.target.value)}
-                placeholder="支持 Markdown：标题、列表、加粗、链接、表格…"
+                placeholder="输入说明内容，支持 Markdown"
                 value={editorDraft}
               />
             ) : (

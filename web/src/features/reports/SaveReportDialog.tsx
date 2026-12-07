@@ -134,7 +134,6 @@ export function SaveReportDialog({
                   checked={isOfficial}
                   label="标记为官方推荐"
                   onCheckedChange={setIsOfficial}
-                  tooltip="官方推荐报告会在报告列表中突出展示，方便成员复用。"
                 />
               </div>
             ) : null}

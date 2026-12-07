@@ -389,11 +389,7 @@ export function CatalogPage({
               </Table>
             ) : (
               <EmptyPanel
-                description={
-                  keyword
-                    ? "换一个中文名称、口径关键词或同义词后重试。"
-                    : "目录仅显示当前账号获准使用的指标。"
-                }
+                description={keyword ? undefined : "目录仅显示当前账号获准使用的指标。"}
                 text={keyword ? `没有匹配「${keyword}」的指标` : "当前目录暂无可见指标"}
               />
             )
@@ -436,11 +432,7 @@ export function CatalogPage({
               </Table>
             ) : (
               <EmptyPanel
-                description={
-                  keyword
-                    ? "换一个维度名称或说明关键词后重试。"
-                    : "目录仅显示当前账号获准使用的维度。"
-                }
+                description={keyword ? undefined : "目录仅显示当前账号获准使用的维度。"}
                 text={keyword ? `没有匹配「${keyword}」的维度` : "当前目录暂无可见维度"}
               />
             )
@@ -508,14 +500,7 @@ function TermsTable({
   onArchive: (term: BusinessTermDto) => void;
 }): ReactElement {
   if (terms.length === 0) {
-    return filtered ? (
-      <EmptyPanel description="清空搜索条件可查看全部业务术语。" text="没有匹配的业务术语" />
-    ) : (
-      <EmptyPanel
-        description="可通过右上角提交口径反馈，或由管理员维护业务术语。"
-        text="暂无业务术语"
-      />
-    );
+    return <EmptyPanel text={filtered ? "没有匹配的业务术语" : "暂无业务术语"} />;
   }
 
   return (
@@ -598,7 +583,7 @@ function TermsTable({
                       ),
                     )
                   ) : (
-                    <span className="text-pa-muted text-xs">无需绑定</span>
+                    <span className="text-pa-muted">—</span>
                   )}
                 </div>
               </TableCell>

@@ -182,9 +182,7 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
           ) : (
             <Alert variant="error">
               <AlertTitle>授权请求无效或已过期</AlertTitle>
-              <AlertDescription>
-                未通过服务端签名校验，请关闭此页并从客户端重新发起连接。
-              </AlertDescription>
+              <AlertDescription>请关闭此页并从客户端重新发起连接。</AlertDescription>
             </Alert>
           )}
 

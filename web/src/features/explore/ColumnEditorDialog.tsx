@@ -14,7 +14,6 @@ import {
   DialogTitle,
   Field,
   FieldLabel,
-  Hint,
   Input,
   SwitchField,
 } from "#/ui/index";
@@ -110,7 +109,7 @@ function MetricColumnDialog({
         </DialogHeader>
         <DialogPanel className="flex flex-col gap-4">
           <Field>
-            <FieldLabel htmlFor="col-custom-title">自定义列标题（留空使用指标默认名称）</FieldLabel>
+            <FieldLabel htmlFor="col-custom-title">列标题</FieldLabel>
             <Input
               id="col-custom-title"
               maxLength={80}
@@ -123,9 +122,9 @@ function MetricColumnDialog({
           <div className="rounded-lg border border-pa-line p-2">
             <SwitchField
               checked={Boolean(time)}
-              label="列级独立期间覆盖"
+              label="独立期间"
               onCheckedChange={toggleLocalTime}
-              tooltip="开启后本列不再跟随底部共享期间，仅按所选单个期间计算。"
+              tooltip="不跟随共享期间，单独指定本列期间"
             />
             {time ? (
               <div className="px-2 pt-2 pb-1">
@@ -146,13 +145,13 @@ function MetricColumnDialog({
 
           <div className="rounded-lg border border-pa-line p-2">
             <div className="flex items-center justify-between px-2 py-1">
-              <span className="font-medium text-pa-ink text-sm">列级局部筛选</span>
+              <span className="font-medium text-pa-ink text-sm">局部筛选</span>
               <MemberPopover
                 groups={filterDimGroups}
                 onPick={(member) =>
                   setFilters((prev) => [...prev, { dimension: member.id, op: "one_of", value: [] }])
                 }
-                placeholder="搜索列级筛选维度"
+                placeholder="搜索筛选维度"
                 trigger={
                   <Button size="compact" variant="subtle">
                     <PlusIcon aria-hidden="true" className="size-3.5" />
@@ -165,9 +164,7 @@ function MetricColumnDialog({
               <div className="mt-1">
                 <FilterEditor catalog={catalog} filters={filters} onChange={setFilters} />
               </div>
-            ) : (
-              <Hint className="px-2 py-1.5">未设置局部筛选，本列沿用全局筛选条件。</Hint>
-            )}
+            ) : null}
           </div>
         </DialogPanel>
         <DialogFooter>

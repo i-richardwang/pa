@@ -22,9 +22,9 @@ import {
   DialogPopup,
   DialogTitle,
   Field,
-  FieldDescription,
   FieldLabel,
   Form,
+  Hint,
   Input,
   toastManager,
   toastMutationFailure,
@@ -82,20 +82,23 @@ export function ResetPasswordDialog({
                 目标账号：<strong className="font-medium text-pa-fg">{user.name}</strong>（
                 {user.email}）
               </p>
-              <Field>
-                <FieldLabel htmlFor={inputId}>新密码（至少 8 位）</FieldLabel>
-                <Input
-                  autoComplete="new-password"
-                  id={inputId}
-                  maxLength={128}
-                  minLength={MIN_PASSWORD_LENGTH}
-                  onChange={(event) => setPassword(event.target.value)}
-                  required
-                  type="password"
-                  value={password}
-                />
-                <FieldDescription>重置后将立即清空该用户所有已登录会话。</FieldDescription>
-              </Field>
+              <div className="flex flex-col gap-1.5">
+                <Field>
+                  <FieldLabel htmlFor={inputId}>新密码（至少 8 位）</FieldLabel>
+                  <Input
+                    aria-describedby={`${inputId}-hint`}
+                    autoComplete="new-password"
+                    id={inputId}
+                    maxLength={128}
+                    minLength={MIN_PASSWORD_LENGTH}
+                    onChange={(event) => setPassword(event.target.value)}
+                    required
+                    type="password"
+                    value={password}
+                  />
+                </Field>
+                <Hint id={`${inputId}-hint`}>重置后该账号现有登录会话将立即失效。</Hint>
+              </div>
               {error ? (
                 <Alert variant="error">
                   <AlertTitle>{error}</AlertTitle>

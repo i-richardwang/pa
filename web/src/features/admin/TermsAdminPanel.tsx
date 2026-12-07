@@ -151,14 +151,13 @@ export function TermsAdminPanel({
         <LoadingMark className="py-16" />
       ) : visibleTerms.length === 0 ? (
         <EmptyPanel
-          description={
+          text={
             keyword.trim()
-              ? "清空关键词或切换状态标签后重试。"
+              ? "没有匹配的业务术语"
               : filter === "archived"
-                ? "当前没有已归档的业务术语。"
-                : "点击右上角「新建术语」维护团队通用的业务口径。"
+                ? "没有已归档的业务术语"
+                : "暂无业务术语"
           }
-          text={keyword.trim() ? "没有匹配的业务术语" : "暂无业务术语"}
         />
       ) : (
         <Table>
@@ -224,7 +223,7 @@ export function TermsAdminPanel({
                           ),
                         )
                       ) : (
-                        <span className="text-pa-muted text-xs">无需绑定</span>
+                        <span className="text-pa-muted">—</span>
                       )}
                     </div>
                   </TableCell>

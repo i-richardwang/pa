@@ -137,7 +137,7 @@ function RecordDetailSheet({
           <SheetTitle>{title}</SheetTitle>
         </SheetHeader>
         <SheetPanel>
-          <SheetSection title="记录明细字段">
+          <SheetSection title="记录详情">
             <dl className="space-y-3 text-sm">
               {fields.map((field) => (
                 <div className="flex flex-col gap-0.5" key={field.member}>
@@ -324,13 +324,8 @@ export function RecordSheet({
                 </div>
               ) : data && rows.length === 0 ? (
                 <EmptyPanel
-                  description={
-                    debouncedSearch
-                      ? "请尝试调整搜索关键字。"
-                      : "当前单元格坐标下没有可展示的明细记录。"
-                  }
                   icon={<FileSearchIcon />}
-                  text="没有匹配的构成记录"
+                  text={debouncedSearch ? "没有匹配的构成记录" : "暂无构成记录"}
                 />
               ) : data ? (
                 <div className={loading ? "opacity-60 transition-opacity" : undefined}>

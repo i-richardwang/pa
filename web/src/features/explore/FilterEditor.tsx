@@ -239,7 +239,7 @@ function FilterRow({
               >
                 <MinusIcon />
               </TooltipTrigger>
-              <TooltipPopup>移除整条筛选</TooltipPopup>
+              <TooltipPopup>移除</TooltipPopup>
             </Tooltip>
           }
           icon={
