@@ -127,14 +127,14 @@ export function BoardFiltersBar({
 
   const anchorMonth = catalog?.as_of_month ?? "2026-01";
   const waves = useMemo<Wave[]>(() => collectCatalogWaves(catalog, "descending"), [catalog]);
-  const grains = useMemo(() => allowedGrainsForTime(filters.time), [filters.time]);
-  const activeGrain = timeGrainOf(filters.time);
   const { time } = filters;
+  const grains = useMemo(() => allowedGrainsForTime(time), [time]);
+  const activeGrain = timeGrainOf(time);
   const activeCompare = timeCompareOf(time);
 
   const orgSelectionCount = filters.organizations.length + filters.department_ids.length;
   const orgSummary = formatOrgFilterSummary(filters, catalog?.org_directory);
-  const timeSummary = formatTimeSummary(filters.time, { waves, surface: "board" });
+  const timeSummary = formatTimeSummary(time, { waves, surface: "board" });
 
   function setTime(next: TimeSpec | null): void {
     onChange({ ...filters, time: next });
@@ -154,18 +154,14 @@ export function BoardFiltersBar({
   }
 
   const singleMonthValue =
-    filters.time?.kind === "month"
-      ? filters.time.month
-      : filters.time?.kind === "range"
-        ? filters.time.to
-        : anchorMonth;
+    time?.kind === "month" ? time.month : time?.kind === "range" ? time.to : anchorMonth;
 
   const rangeValue =
-    filters.time?.kind === "range"
-      ? { from: filters.time.from, to: filters.time.to }
+    time?.kind === "range"
+      ? { from: time.from, to: time.to }
       : { from: `${anchorMonth.slice(0, 4)}-01`, to: anchorMonth };
 
-  const customCompareValue = defaultCustomComparisonRange(filters.time, anchorMonth, "board_range");
+  const customCompareValue = defaultCustomComparisonRange(time, anchorMonth, "board_range");
 
   const currentTimeTooltip = catalog?.as_of_month
     ? `${timeSummary} · 数据截至 ${monthLabel(catalog.as_of_month)}`
@@ -194,9 +190,7 @@ export function BoardFiltersBar({
                 <TooltipTrigger render={<span className="inline-flex min-w-0" />}>
                   <FilterChip
                     remove={
-                      filters.time
-                        ? { label: "清除时间筛选", onClick: () => setTime(null) }
-                        : undefined
+                      time ? { label: "清除时间筛选", onClick: () => setTime(null) } : undefined
                     }
                   >
                     <PopoverTrigger
@@ -205,7 +199,7 @@ export function BoardFiltersBar({
                           aria-label="全局时间筛选"
                           icon={<CalendarIcon aria-hidden="true" />}
                           label="时间"
-                          value={filters.time ? timeSummary : undefined}
+                          value={time ? timeSummary : undefined}
                         />
                       }
                     />
@@ -216,10 +210,7 @@ export function BoardFiltersBar({
               <PopoverPopup align="start" width="flexible">
                 <PopoverListPanel>
                   <PopupSection>
-                    <PopoverListRow
-                      onClick={() => pickTimeAndClose(null)}
-                      selected={filters.time === null}
-                    >
+                    <PopoverListRow onClick={() => pickTimeAndClose(null)} selected={time === null}>
                       保持报告默认
                     </PopoverListRow>
                   </PopupSection>
@@ -228,17 +219,17 @@ export function BoardFiltersBar({
                     <PopoverListRow
                       detail={catalog?.as_of_month}
                       onClick={() => pickTimeAndClose({ kind: "latest_month" })}
-                      selected={filters.time?.kind === "latest_month"}
+                      selected={time?.kind === "latest_month"}
                     >
                       最新月份
                     </PopoverListRow>
                     <PopoverListRow
-                      detail={filters.time?.kind === "month" ? filters.time.month : undefined}
+                      detail={time?.kind === "month" ? time.month : undefined}
                       onClick={() => {
                         setTimeOpen(false);
                         setPicker("single_month");
                       }}
-                      selected={filters.time?.kind === "month"}
+                      selected={time?.kind === "month"}
                     >
                       指定月份…
                     </PopoverListRow>
@@ -247,12 +238,12 @@ export function BoardFiltersBar({
                   <PopupSection label="滚动与累计">
                     <PopoverListRow
                       onClick={() => pickTimeAndClose({ kind: "ytd", grain: "month" })}
-                      selected={filters.time?.kind === "ytd"}
+                      selected={time?.kind === "ytd"}
                     >
                       年初至今
                     </PopoverListRow>
                     {TRAILING_MONTH_PRESETS.map((count) => {
-                      const selected = isTrailingPreset(filters.time, "month", count);
+                      const selected = isTrailingPreset(time, "month", count);
                       return (
                         <PopoverListRow
                           key={`trailing-m-${count}`}
@@ -279,7 +270,7 @@ export function BoardFiltersBar({
                           grain: "year",
                         })
                       }
-                      selected={isTrailingPreset(filters.time, "year", 2)}
+                      selected={isTrailingPreset(time, "year", 2)}
                     >
                       最近 2 年
                     </PopoverListRow>
@@ -287,39 +278,32 @@ export function BoardFiltersBar({
 
                   <PopupSection label="自定义区间">
                     <PopoverListRow
-                      detail={
-                        filters.time?.kind === "range"
-                          ? `${filters.time.from} – ${filters.time.to}`
-                          : undefined
-                      }
+                      detail={time?.kind === "range" ? `${time.from} – ${time.to}` : undefined}
                       onClick={() => {
                         setTimeOpen(false);
                         setPicker("month_range");
                       }}
-                      selected={filters.time?.kind === "range"}
+                      selected={time?.kind === "range"}
                     >
                       月份区间…
                     </PopoverListRow>
                   </PopupSection>
 
-                  {waves.length > 0 || filters.time?.kind === "observation" ? (
+                  {waves.length > 0 || time?.kind === "observation" ? (
                     <PopupSection label="观测期次">
                       <PopoverListRow
                         onClick={() =>
                           pickTimeAndClose({ kind: "observation", selection: { kind: "latest" } })
                         }
-                        selected={
-                          filters.time?.kind === "observation" &&
-                          filters.time.selection.kind === "latest"
-                        }
+                        selected={time?.kind === "observation" && time.selection.kind === "latest"}
                       >
                         最新观测期次
                       </PopoverListRow>
                       {([3, 5] as const).map((count) => {
                         const selected =
-                          filters.time?.kind === "observation" &&
-                          filters.time.selection.kind === "last_n" &&
-                          filters.time.selection.count === count;
+                          time?.kind === "observation" &&
+                          time.selection.kind === "last_n" &&
+                          time.selection.count === count;
                         return (
                           <PopoverListRow
                             key={`obs-last-${count}`}
@@ -336,7 +320,7 @@ export function BoardFiltersBar({
                         );
                       })}
                       {waves.map((wave) => {
-                        const selected = isObservationWave(filters.time, wave.id);
+                        const selected = isObservationWave(time, wave.id);
                         return (
                           <PopoverListRow
                             detail={wave.date}
@@ -359,7 +343,7 @@ export function BoardFiltersBar({
               </PopoverPopup>
             </Popover>
 
-            {filters.time && grains.length > 0 && activeGrain ? (
+            {time && grains.length > 0 && activeGrain ? (
               <Popover onOpenChange={setGrainOpen} open={grainOpen}>
                 <FilterChip>
                   <PopoverTrigger
@@ -379,8 +363,8 @@ export function BoardFiltersBar({
                       <PopoverListRow
                         key={grain}
                         onClick={() => {
-                          if (grain !== activeGrain && filters.time) {
-                            setTime(withCalendarGrain(filters.time, grain));
+                          if (grain !== activeGrain) {
+                            setTime(withCalendarGrain(time, grain));
                           }
                           setGrainOpen(false);
                         }}
@@ -394,7 +378,7 @@ export function BoardFiltersBar({
               </Popover>
             ) : null}
 
-            {filters.time && filters.time.kind !== "observation" ? (
+            {time && time.kind !== "observation" ? (
               <Popover onOpenChange={setCompareOpen} open={compareOpen}>
                 <FilterChip
                   remove={
@@ -412,9 +396,7 @@ export function BoardFiltersBar({
                         aria-label="同期比较"
                         icon={<GitCompareArrowsIcon aria-hidden="true" />}
                         label="比较"
-                        value={
-                          activeCompare ? formatComparisonLabel(filters.time, "board") : undefined
-                        }
+                        value={activeCompare ? formatComparisonLabel(time, "board") : undefined}
                       />
                     }
                   />
@@ -423,40 +405,34 @@ export function BoardFiltersBar({
                   <PopoverListPanel>
                     <PopoverListRow
                       onClick={() => {
-                        if (filters.time) {
-                          setTime(withTimeCompare(filters.time, undefined));
-                        }
+                        setTime(withTimeCompare(time, undefined));
                         setCompareOpen(false);
                       }}
                       selected={!activeCompare}
                     >
                       不比较
                     </PopoverListRow>
-                    {filters.time.kind !== "ytd" ? (
+                    {time.kind !== "ytd" ? (
                       <PopoverListRow
                         onClick={() => {
-                          if (filters.time) {
-                            setTime(withTimeCompare(filters.time, "previous_period"));
-                          }
+                          setTime(withTimeCompare(time, "previous_period"));
                           setCompareOpen(false);
                         }}
                         selected={activeCompare === "previous_period"}
                       >
-                        {filters.time.kind === "month" || filters.time.kind === "latest_month"
+                        {time.kind === "month" || time.kind === "latest_month"
                           ? "与上月比较"
                           : "与上一期比较"}
                       </PopoverListRow>
                     ) : null}
                     <PopoverListRow
                       onClick={() => {
-                        if (filters.time) {
-                          setTime(withTimeCompare(filters.time, "previous_year"));
-                        }
+                        setTime(withTimeCompare(time, "previous_year"));
                         setCompareOpen(false);
                       }}
                       selected={activeCompare === "previous_year"}
                     >
-                      {filters.time.kind === "month" || filters.time.kind === "latest_month"
+                      {time.kind === "month" || time.kind === "latest_month"
                         ? "与去年同月比较"
                         : "与去年同期比较"}
                     </PopoverListRow>
@@ -578,8 +554,8 @@ export function BoardFiltersBar({
           if (!open) setPicker(null);
         }}
         onValueChange={({ from, to }) => {
-          if (filters.time) {
-            setTime(withTimeCompare(filters.time, { kind: "custom", from, to }));
+          if (time) {
+            setTime(withTimeCompare(time, { kind: "custom", from, to }));
           }
         }}
         open={picker === "custom_compare"}
