@@ -61,7 +61,7 @@ export function Select<Value, Multiple extends boolean | undefined = false>({
   return <SelectPrimitive.Root {...props} items={itemsRef.current} />;
 }
 
-export const CONTROL_FOCUS =
+const CONTROL_FOCUS =
   "focus-visible:border focus-visible:border-interactive-base focus-visible:shadow-focus-glow hover:focus-visible:border-interactive-base! has-focus-visible:border-interactive-base! has-focus-visible:shadow-focus-glow";
 
 const selectTriggerVariants = cva(
@@ -195,20 +195,6 @@ export function SelectTrigger({
 }
 
 // 渲染为 span 以适配 InspectorRow 左侧行内容器，避免 Base UI 默认 div 破坏布局。
-export function SelectLabel({
-  className,
-  ...props
-}: SelectPrimitive.Label.Props): React.ReactElement {
-  return (
-    <SelectPrimitive.Label
-      className={cn("min-w-0 cursor-default truncate", className)}
-      data-slot="select-label"
-      render={<span />}
-      {...props}
-    />
-  );
-}
-
 export function SelectValue({
   className,
   ...props

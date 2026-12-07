@@ -210,13 +210,12 @@ export function ThemeSwitcher({
       className={className}
       grow
       size={compact ? "small" : "default"}
-      onValueChange={(values) => {
-        const picked = values[0];
+      onValueChange={(picked) => {
         if (picked === "system" || picked === "light" || picked === "dark") {
           handleChange(picked);
         }
       }}
-      value={[current]}
+      value={current}
     >
       {THEME_OPTIONS.map((option) => (
         <ToggleGroupItem

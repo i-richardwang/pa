@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { compileTableShading } from "../src/compiler/table_shading.ts";
-import { DataTable, INLINE_ROWS, resolveTableSort } from "../src/components/DataTable.tsx";
+import { DataTable, resolveTableSort } from "../src/components/DataTable.tsx";
+import { INLINE_ROWS } from "../src/components/TableContent.tsx";
 import type { TableModel } from "../src/components/ViewModels.ts";
 import type { ViewScene } from "../src/scene.ts";
 import { cleanup, fireEvent, render, renderHtml } from "./_dom.ts";

@@ -205,13 +205,13 @@ function chartOptionFields({
           aria-label="柱图方向"
           disabled={Boolean(locked)}
           grow
-          onValueChange={([next]) => {
+          onValueChange={(next) => {
             if ((next === "horizontal" || next === "vertical") && next !== series.direction) {
               updatePresentation({ ...presentation, orientation: next });
             }
           }}
           size="small"
-          value={[series.direction]}
+          value={series.direction}
         >
           {(["horizontal", "vertical"] as const).map((orientation) => {
             const availability =

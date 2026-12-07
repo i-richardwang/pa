@@ -1,8 +1,21 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { PRESENTATION_LIMITS, type ColumnMetadata, type QueryResult } from "@pa/semantic";
+import {
+  PRESENTATION_LIMITS,
+  resolveTablePresentation,
+  type TableShadingPreferences,
+  type ColumnMetadata,
+  type QueryResult,
+} from "@pa/semantic";
 import { SERIES_COLORS } from "../src/chart_config.ts";
-import { compileTableLayout } from "../src/compiler/table_layout.ts";
+import { renderTablePlan } from "../src/compiler/table_layout.ts";
+function compileTableLayout(
+  result: QueryResult,
+  columns?: readonly string[],
+  shading?: TableShadingPreferences,
+) {
+  return renderTablePlan(result, resolveTablePresentation(result, columns), shading);
+}
 
 function makeResult(overrides: Partial<QueryResult> = {}): QueryResult {
   const columns: ColumnMetadata[] = overrides.columns ?? [

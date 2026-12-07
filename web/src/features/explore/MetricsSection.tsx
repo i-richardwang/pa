@@ -128,13 +128,13 @@ function SeriesStylePopover({
               aria-label="数值轴"
               disabled={Boolean(axisReason)}
               grow
-              onValueChange={([next]) => {
+              onValueChange={(next) => {
                 if ((next === "y" || next === "y2") && next !== axis) {
                   series.selectChannels(state.moved);
                 }
               }}
               size="small"
-              value={[axis]}
+              value={axis}
             >
               <ToggleGroupItem value="y">左轴</ToggleGroupItem>
               <ToggleGroupItem value="y2">右轴</ToggleGroupItem>

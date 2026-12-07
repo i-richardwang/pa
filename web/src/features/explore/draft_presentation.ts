@@ -18,7 +18,7 @@ export function switchPresentationType(
   );
 }
 
-// 总计行只在表格里显示，改为图表时一并关闭总计，查询不带看不见的设置。
+// 总计属于表格查询，切换图型时须同步更新查询定义。
 export function setDraftPresentationType(
   draft: WorkbenchDraft,
   nextType: PresentationType,

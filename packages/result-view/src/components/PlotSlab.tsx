@@ -2,10 +2,10 @@ import type { ReactNode } from "react";
 import { PLOT_FRAME, PLOT_PADDING, PLOT_RADIUS } from "../chart_config.ts";
 import { VIEW_SCENES, type ViewScene } from "../scene.ts";
 
-export type PlotInset = { left: number; right: number; top: number; bottom: number };
+type PlotInset = { left: number; right: number; top: number; bottom: number };
 
 /** plot：坐标图绘图区细框；rank：排名面板；table：表格与热力矩阵面板。 */
-export type PlotFrame = "plot" | "rank" | "table";
+type PlotFrame = "plot" | "rank" | "table";
 
 // edge 为边框与圆角，inset 为带框时的面板留白；grow 决定铺满场景下面板是否占满剩余高度。
 const FRAMES: Record<PlotFrame, { edge: string; inset: string; grow: boolean }> = {

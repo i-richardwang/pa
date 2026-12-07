@@ -2,23 +2,21 @@ import { useState, type CSSProperties } from "react";
 import { shadeCell } from "../compiler/table_shading.ts";
 import { VIEW_SCENES, type ViewScene } from "../scene.ts";
 import { useDarkTheme } from "../theme/use_dark_theme.ts";
-import { formatTableCell, INLINE_ROWS, RowCountBar, tableHeaderRows } from "./DataTable.tsx";
+import { formatTableCell, INLINE_ROWS, RowCountBar, tableHeaderRows } from "./TableContent.tsx";
 import { PlotSlab } from "./PlotSlab.tsx";
-import type { Cell, TableColumn, TableModel, TableShading } from "./ViewModels.ts";
+import type { Cell, TableColumn, TableModel } from "./ViewModels.ts";
 
-// 行头列按内容收缩（上限 220px），数值列均分剩余宽度；明细行至少 32px，铺满场景时按比例拉高。
 const LABEL_TRACK = "fit-content(220px)";
 const VALUE_TRACK = "minmax(64px, 1fr)";
 const BODY_TRACK = "minmax(32px, 1fr)";
 
-// 表格元素改用网格布局：表头与表体各自作为子网格跨行，行再以子网格继承列轨道。
 const rowClass = "col-span-full grid grid-cols-subgrid";
 const groupClass = `${rowClass} grid-rows-subgrid`;
 const columnHead = "self-end truncate whitespace-nowrap pb-1.5 font-normal text-2xs text-secondary";
 const rowHead = "line-clamp-3 self-center pr-3 text-left text-2xs [overflow-wrap:anywhere]";
-// 多个行头列时只冻结第一列，避免叠在同一位置。
+
 const frozen = "sticky left-0 z-[1] bg-surface-primary";
-// 2px 透明边框即单元格间隙；可下钻的单元格悬停或聚焦时描出交互色边框。
+
 const cellFrame =
   "grid min-w-0 rounded-[5px] border-2 border-transparent text-xs tabular-nums has-[button:hover]:border-interactive-strong has-[button:focus-visible]:border-interactive-strong";
 const cellFace =
@@ -35,20 +33,19 @@ function tracks(...segments: [count: number, size: string][]): string {
 
 export function HeatMatrix({
   model,
-  shading,
   scene,
   allRows,
   canOpenCell,
   onOpenCell,
 }: {
-  model: TableModel;
-  shading: TableShading;
+  model: Extract<TableModel, { layout: "matrix" }>;
   scene: ViewScene;
   allRows: boolean;
   // row 为经 sourceRows 映射后的原始结果行下标
   canOpenCell?: (row: number, column: number) => boolean;
   onOpenCell?: (row: number, column: number) => void;
 }) {
+  const { shading } = model;
   const dark = useDarkTheme();
   const { fill } = VIEW_SCENES[scene];
   const [expanded, setExpanded] = useState(false);

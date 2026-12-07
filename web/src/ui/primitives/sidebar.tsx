@@ -98,7 +98,7 @@ function SidebarProvider({
   );
 
   return (
-    <SidebarContext.Provider value={contextValue}>
+    <SidebarContext value={contextValue}>
       <div
         className={cn("group/sidebar-wrapper flex min-h-svh w-full bg-app-background", className)}
         data-slot="sidebar-wrapper"
@@ -113,7 +113,7 @@ function SidebarProvider({
       >
         {children}
       </div>
-    </SidebarContext.Provider>
+    </SidebarContext>
   );
 }
 

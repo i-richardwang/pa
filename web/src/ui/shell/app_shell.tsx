@@ -1,7 +1,7 @@
 import { SHELL_SHORTCUTS } from "./navigation";
 import type { ThemePreference } from "@pa/result-view";
 import type * as React from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
 import { hasPrimaryModifier, isEditableTarget } from "#/lib/keyboard";
 import { useIsMobile } from "#/lib/use-mobile";
@@ -24,10 +24,9 @@ import { CommandPalette } from "./command_palette.tsx";
 import {
   ShellChromeProvider,
   StageAside,
-  TitlebarActionsOutlet,
   TitlebarTabsOutlet,
   useDetailCrumb,
-  useShellChrome,
+  useTitlebarActions,
   useStageAside,
 } from "./layout_chrome.tsx";
 import { routeTitle, visibleNavItems } from "./navigation.ts";
@@ -96,9 +95,6 @@ export function AppShell({
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const paletteFocus = useOpenerFocus();
 
-  const onPaletteOpenChangeRef = useRef(onPaletteOpenChange);
-  onPaletteOpenChangeRef.current = onPaletteOpenChange;
-
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
@@ -120,9 +116,9 @@ export function AppShell({
     (next: boolean) => {
       if (next) paletteFocus.capture();
       setPaletteOpenState(next);
-      onPaletteOpenChangeRef.current?.(next);
+      onPaletteOpenChange?.(next);
     },
-    [paletteFocus.capture],
+    [onPaletteOpenChange, paletteFocus.capture],
   );
 
   useEffect(() => {
@@ -266,7 +262,7 @@ function ShellTitlebar({
   onOpenSearch: () => void;
 }): React.ReactElement | null {
   const detailCrumb = useDetailCrumb();
-  const { titlebarActions } = useShellChrome();
+  const titlebarActions = useTitlebarActions();
   const isMobile = useIsMobile();
   const showTrigger = !sidebarOpen || isMobile;
   const showBar = listChrome || Boolean(detailCrumb) || Boolean(titlebarActions) || showTrigger;
@@ -325,7 +321,7 @@ function ShellTitlebar({
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1">
-        <TitlebarActionsOutlet />
+        {titlebarActions}
         {showTrigger ? <SidebarSearchButton onClick={onOpenSearch} title="全局搜索" /> : null}
       </div>
     </Titlebar>

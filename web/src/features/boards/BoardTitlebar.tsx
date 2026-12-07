@@ -8,7 +8,7 @@ import {
   StarIcon,
   UsersIcon,
 } from "lucide-react";
-import { type ReactElement, useEffect, useState } from "react";
+import { useMemo, type ReactElement, useEffect, useState } from "react";
 import {
   Button,
   CopyButton,
@@ -98,104 +98,108 @@ export function BoardTitlebar({
   const draftOrgFilterEnabled = draft?.default_filters.org_filter_enabled !== false;
 
   useSetDetailCrumb(
-    () => ({
-      parentHref: SHELL_PATHS.boards,
-      parentLabel: "看板",
-      current: boardTitle,
-    }),
-    [boardTitle],
+    useMemo(
+      () => ({
+        parentHref: SHELL_PATHS.boards,
+        parentLabel: "看板",
+        current: boardTitle,
+      }),
+      [boardTitle],
+    ),
   );
 
-  useSetTitlebarActions(() => {
-    if (!hasBoard) return null;
-    if (editing && draftVisibility) {
+  useSetTitlebarActions(
+    useMemo(() => {
+      if (!hasBoard) return null;
+      if (editing && draftVisibility) {
+        return (
+          <>
+            <HeaderTextAction disabled={saving} onClick={onOpenAddTile}>
+              <PlusIcon aria-hidden="true" />
+              添加瓦片
+            </HeaderTextAction>
+            <BoardSettingsPopover
+              disabled={saving}
+              isAdmin={isAdmin}
+              isOfficial={draftOfficial}
+              onOfficialChange={onOfficialChange}
+              onOrgFilterEnabledChange={onOrgFilterEnabledChange}
+              onVisibilityChange={onVisibilityChange}
+              orgFilterEnabled={draftOrgFilterEnabled}
+              visibility={draftVisibility}
+            />
+            <HeaderTextAction disabled={saving} onClick={onRequestDiscard}>
+              放弃改动
+            </HeaderTextAction>
+            <Button
+              disabled={saving || !canSaveName}
+              loading={saving}
+              onClick={onSave}
+              variant="primary"
+            >
+              保存看板
+            </Button>
+          </>
+        );
+      }
       return (
         <>
-          <HeaderTextAction disabled={saving} onClick={onOpenAddTile}>
-            <PlusIcon aria-hidden="true" />
-            添加瓦片
-          </HeaderTextAction>
-          <BoardSettingsPopover
-            disabled={saving}
-            isAdmin={isAdmin}
-            isOfficial={draftOfficial}
-            onOfficialChange={onOfficialChange}
-            onOrgFilterEnabledChange={onOrgFilterEnabledChange}
-            onVisibilityChange={onVisibilityChange}
-            orgFilterEnabled={draftOrgFilterEnabled}
-            visibility={draftVisibility}
+          {visibility ? (
+            <BoardStatus isArchived={isArchived} isOfficial={isOfficial} visibility={visibility} />
+          ) : null}
+          <CopyButton
+            copiedLabel="已复制"
+            hint="复制当前筛选视图的分享链接"
+            label="复制链接"
+            responsiveLabel
+            value={shareUrl}
           />
-          <HeaderTextAction disabled={saving} onClick={onRequestDiscard}>
-            放弃改动
-          </HeaderTextAction>
-          <Button
-            disabled={saving || !canSaveName}
-            loading={saving}
-            onClick={onSave}
-            variant="primary"
-          >
-            保存看板
-          </Button>
+          {editable && !isArchived ? (
+            <HeaderTextAction onClick={onEnterEdit}>编辑看板</HeaderTextAction>
+          ) : null}
+          {editable && isArchived ? (
+            <Button loading={restoring} onClick={onRestore} variant="primary">
+              <ArchiveRestoreIcon aria-hidden="true" />
+              恢复看板
+            </Button>
+          ) : null}
+          {editable && !isArchived ? (
+            <HeaderMenu label="更多看板操作">
+              <MenuItem disabled={archiving} onClick={onArchive}>
+                <ArchiveIcon aria-hidden="true" />
+                归档看板
+              </MenuItem>
+            </HeaderMenu>
+          ) : null}
         </>
       );
-    }
-    return (
-      <>
-        {visibility ? (
-          <BoardStatus isArchived={isArchived} isOfficial={isOfficial} visibility={visibility} />
-        ) : null}
-        <CopyButton
-          copiedLabel="已复制"
-          hint="复制当前筛选视图的分享链接"
-          label="复制链接"
-          responsiveLabel
-          value={shareUrl}
-        />
-        {editable && !isArchived ? (
-          <HeaderTextAction onClick={onEnterEdit}>编辑看板</HeaderTextAction>
-        ) : null}
-        {editable && isArchived ? (
-          <Button loading={restoring} onClick={onRestore} variant="primary">
-            <ArchiveRestoreIcon aria-hidden="true" />
-            恢复看板
-          </Button>
-        ) : null}
-        {editable && !isArchived ? (
-          <HeaderMenu label="更多看板操作">
-            <MenuItem disabled={archiving} onClick={onArchive}>
-              <ArchiveIcon aria-hidden="true" />
-              归档看板
-            </MenuItem>
-          </HeaderMenu>
-        ) : null}
-      </>
-    );
-  }, [
-    hasBoard,
-    editing,
-    canSaveName,
-    editable,
-    isAdmin,
-    isArchived,
-    visibility,
-    isOfficial,
-    draftVisibility,
-    draftOfficial,
-    draftOrgFilterEnabled,
-    shareUrl,
-    saving,
-    archiving,
-    restoring,
-    onOpenAddTile,
-    onRequestDiscard,
-    onSave,
-    onEnterEdit,
-    onArchive,
-    onRestore,
-    onVisibilityChange,
-    onOfficialChange,
-    onOrgFilterEnabledChange,
-  ]);
+    }, [
+      hasBoard,
+      editing,
+      canSaveName,
+      editable,
+      isAdmin,
+      isArchived,
+      visibility,
+      isOfficial,
+      draftVisibility,
+      draftOfficial,
+      draftOrgFilterEnabled,
+      shareUrl,
+      saving,
+      archiving,
+      restoring,
+      onOpenAddTile,
+      onRequestDiscard,
+      onSave,
+      onEnterEdit,
+      onArchive,
+      onRestore,
+      onVisibilityChange,
+      onOfficialChange,
+      onOrgFilterEnabledChange,
+    ]),
+  );
 
   return null;
 }

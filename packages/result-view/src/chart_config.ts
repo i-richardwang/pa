@@ -67,7 +67,6 @@ export function sceneInsetClass(scene: ViewScene): "px-0" | "px-4" {
   return PLOT_PADDING[scene].left === 0 ? "px-0" : "px-4";
 }
 
-// 图例为绘图区上方的一行：项间距 6px，触屏下带最新值时改为两列网格。
 export function legendRowClass(scene: ViewScene, withLatest = false): string {
   const touch = withLatest
     ? " pointer-coarse:grid pointer-coarse:grid-cols-2 pointer-coarse:items-stretch pointer-coarse:gap-x-4 pointer-coarse:gap-y-3"

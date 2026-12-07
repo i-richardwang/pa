@@ -8,7 +8,6 @@ export type TimeCommit = {
   commit: (candidate: TimeSpec) => boolean;
 };
 
-// 时间控件统一经此校验：不可用的期间给出原因，而不是提交后报错。
 export function useTimeCommit({
   catalog,
   query,

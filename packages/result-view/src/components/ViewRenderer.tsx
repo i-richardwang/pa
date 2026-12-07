@@ -423,14 +423,8 @@ export function ViewRenderer({
               }
             />
           </div>
-        ) : block.table.layout === "matrix" && block.table.shading ? (
-          <HeatMatrix
-            model={block.table}
-            shading={block.table.shading}
-            scene={scene}
-            allRows={allRows}
-            {...cellDrilldown}
-          />
+        ) : block.table.layout === "matrix" ? (
+          <HeatMatrix model={block.table} scene={scene} allRows={allRows} {...cellDrilldown} />
         ) : (
           <DataTable model={block.table} scene={scene} allRows={allRows} {...cellDrilldown} />
         )}
