@@ -211,7 +211,7 @@ export function removeDimension(draft: WorkbenchDraft, dimId: string): Workbench
     query: {
       ...draft.query,
       dimensions: nextDimensions.length > 0 ? nextDimensions : undefined,
-      // 没有分组时总计行与唯一的结果行相同，总计开关也不再显示。
+
       summary: nextDimensions.length > 0 ? draft.query.summary : undefined,
       sort:
         draft.query.sort?.dimension === dimId

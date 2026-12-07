@@ -11,7 +11,7 @@ export const runQueryFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { services, principal, signal } = await access();
     return services.query.runQuery(principal, data.query, data.presentation, {
-      session: data.session_id,
+      workbenchSessionId: data.session_id,
       signal,
     });
   });

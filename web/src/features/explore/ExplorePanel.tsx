@@ -111,7 +111,7 @@ export function ExplorePanel({
   const [columnDialog, setColumnDialog] = useState<ColumnDialogState>(null);
   const result = compiled?.result;
   const model = usePresentationModel({ draft, catalog, result, onChange });
-  // 图型本身画不出时舞台改为表格，图表设置一并隐藏，免得改动它们把看不见的图型固定下来。
+
   const series = model.chartFormBlocked ? null : chartSeriesModel(model);
   const rankLayout = compiled?.block.type === "bar" && compiled.block.chart.layout === "rank";
 

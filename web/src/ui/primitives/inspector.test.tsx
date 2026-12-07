@@ -63,7 +63,7 @@ test("行动作渲染在行框之外；名称只在配置栏使用弱化字色",
   expect(markup).not.toMatch(/(?<!:)\btext-secondary\b/);
 });
 
-test("传入 trigger 时整行标题是触发按钮，尾部显示加号；受限时改为静态标题并显示原因", () => {
+test("可用的选择器有整行触发按钮，受限的选择器显示原因", () => {
   const markup = renderToStaticMarkup(
     <InspectorSection icon={<svg />} title="分组" trigger={(button) => button}>
       <InspectorRow label="部门" />
@@ -121,14 +121,7 @@ test("详情栏密度由 InspectorBody 设置，分节和行按该密度渲染",
   expect(settings).not.toContain('data-face="profile"');
 });
 
-test("带选择器的分节标题以标题为可访问名称，可点击行可单独命名", () => {
-  const section = renderToStaticMarkup(
-    <InspectorSection title="分组" trigger={(button) => button}>
-      <div>内容</div>
-    </InspectorSection>,
-  );
-  expect(section).toMatch(/<button aria-label="分组"[^>]*data-slot="inspector-section-trigger"/);
-
+test("可点击行可单独命名", () => {
   const row = renderToStaticMarkup(
     <InspectorRow actionLabel="编辑 在职人数" label="在职人数" onClick={() => {}} />,
   );

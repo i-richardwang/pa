@@ -134,7 +134,7 @@ export function createRunStore(
       source?: QueryRunSource;
       title?: string;
       reconcileChannels?: boolean;
-      session?: string;
+      workbenchSessionId?: string;
       signal?: AbortSignal;
     },
   ) {
@@ -176,7 +176,7 @@ export function createRunStore(
         new Date(Date.now() + runRetentionDays[source] * 86400000).toISOString(),
         source,
         options?.title ?? result.structure_title,
-        options?.session ?? null,
+        options?.workbenchSessionId ?? null,
       );
       usage.log(p, "run_query", "ok", performance.now() - start, {
         subject: queryUsageSubject(query),
@@ -226,6 +226,7 @@ export function createRunStore(
             .filter(([, label]) => label.toLowerCase().includes(needle))
             .map(([key]) => key)
         : [];
+      // 每个工作台会话保留最新运行和创建过导出票据的运行；分页与总数共用此范围。
       const filter = `FROM query_run WHERE user_id=?
         AND source IN (SELECT value FROM json_each(?))
         AND (session_id IS NULL

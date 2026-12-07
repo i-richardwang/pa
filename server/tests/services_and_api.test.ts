@@ -723,13 +723,15 @@ test("aborted runs are not saved and history lists the newest run of each workbe
       assert.equal(count("query_run"), 0);
       assert.equal(count("usage_log"), 0);
 
-      const session = "0b0f8f8e-6a1c-4f5e-9a51-1d2a7c3e4b50";
+      const workbenchSessionId = "0b0f8f8e-6a1c-4f5e-9a51-1d2a7c3e4b50";
       const other = "6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f";
-      const superseded = await s.query.runQuery(admin, query, undefined, { session });
-      const exported = await s.query.runQuery(admin, query, undefined, { session });
+      const superseded = await s.query.runQuery(admin, query, undefined, { workbenchSessionId });
+      const exported = await s.query.runQuery(admin, query, undefined, { workbenchSessionId });
       s.query.createExportTicket(admin, { run_id: exported.run_id });
-      const latest = await s.query.runQuery(admin, query, undefined, { session });
-      const otherLatest = await s.query.runQuery(admin, query, undefined, { session: other });
+      const latest = await s.query.runQuery(admin, query, undefined, { workbenchSessionId });
+      const otherLatest = await s.query.runQuery(admin, query, undefined, {
+        workbenchSessionId: other,
+      });
       const unscoped = await s.query.runQuery(admin, query);
       const listed = s.query.listQueryRuns(admin);
       assert.equal(listed.total, 4);

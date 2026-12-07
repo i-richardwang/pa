@@ -268,7 +268,7 @@ describe("ExplorePanel", () => {
     expect(button("表格").getAttribute("aria-pressed")).toBe("true");
     expect(panel.textContent).toContain("原设「折线图」暂不适用于当前结果");
     expect(button("采用表格设置").disabled).toBe(false);
-    // 画不出的图型不再提供图表设置，改动它们会把看不见的图型固定下来。
+
     expect(panel.querySelector('[aria-label="选择显示指标"]')).toBeNull();
     expect(panel.querySelector('[aria-label="数值标签"]')).toBeNull();
     expect(panel.querySelector('[aria-label^="系列样式"]')).toBeNull();

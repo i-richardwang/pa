@@ -9,7 +9,6 @@ export const UI_TOKENS: Record<string, TokenPair> = {
   inverse: { light: "#fafafb", dark: "#191919" },
   "gray-strong": { light: "#767676", dark: "#9e9e9e" },
   "gray-stronger": { light: "#4c4c4c", dark: "#d1d1d1" },
-  "gray-strongest": { light: "#3f3f3f", dark: "#dedede" },
   "gray-weak": { light: "#b8b8b8", dark: "#5a5a5a" },
   "gray-weaker": { light: "#ebebeb", dark: "#313131" },
   "input-placeholder": { light: "#19191973", dark: "#fafafb8c" },
