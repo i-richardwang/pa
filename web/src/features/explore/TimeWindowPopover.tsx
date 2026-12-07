@@ -341,12 +341,12 @@ export function TimeCalendarControls({
         <ToggleGroup
           aria-label="时间分桶粒度"
           surface
-          onValueChange={(values) => {
-            const next = grains.find((grain) => grain === values[0]);
+          onValueChange={(selected) => {
+            const next = grains.find((grain) => grain === selected);
             if (!next) return;
             onCommit(withCalendarGrain(value, next));
           }}
-          value={[activeGrain]}
+          value={activeGrain}
         >
           {grains.map((grain) => {
             const candidate = withCalendarGrain(value, grain);

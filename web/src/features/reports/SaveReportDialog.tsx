@@ -116,11 +116,10 @@ export function SaveReportDialog({
               <ToggleGroup
                 aria-label="报告可见范围"
                 grow
-                onValueChange={(vals) => {
-                  const picked = vals[0];
+                onValueChange={(picked) => {
                   if (picked === "private" || picked === "shared") setVisibility(picked);
                 }}
-                value={[visibility]}
+                value={visibility}
               >
                 <ToggleGroupItem value="private">仅自己可见</ToggleGroupItem>
                 <ToggleGroupItem value="shared">团队共享</ToggleGroupItem>

@@ -1,10 +1,8 @@
 import { Toggle as TogglePrimitive } from "@base-ui/react/toggle";
 import { ToggleGroup as ToggleGroupPrimitive } from "@base-ui/react/toggle-group";
 import { cva, type VariantProps } from "class-variance-authority";
-import { type ReactElement, useEffect, useLayoutEffect, useRef } from "react";
+import { type ReactElement, useLayoutEffect, useMemo, useRef } from "react";
 import { cn } from "#/lib/cn";
-
-const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 const SLIDE_MS = 200;
 
@@ -40,12 +38,6 @@ const toggleIndicatorVariants = cva(
   },
 );
 
-function sameToggleValue(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-  return a.every((entry, index) => Object.is(entry, b[index]));
-}
-
 function placeIndicator(indicator: HTMLElement, slide: boolean): void {
   const track = indicator.parentElement;
   if (!track) return;
@@ -76,26 +68,34 @@ function placeIndicator(indicator: HTMLElement, slide: boolean): void {
   }
 }
 
-type ToggleGroupProps = ToggleGroupPrimitive.Props &
-  VariantProps<typeof toggleGroupVariants>;
+type ToggleGroupProps<Value extends string> = Omit<
+  ToggleGroupPrimitive.Props<Value>,
+  "value" | "defaultValue" | "multiple" | "onValueChange"
+> &
+  VariantProps<typeof toggleGroupVariants> & {
+    value?: Value | null;
+    defaultValue?: Value;
+    onValueChange?: (value: Value | undefined) => void;
+  };
 
-export function ToggleGroup({
+export function ToggleGroup<Value extends string>({
   className,
   size,
   grow,
   surface,
   children,
   value,
+  defaultValue,
+  onValueChange,
   ...props
-}: ToggleGroupProps): ReactElement {
+}: ToggleGroupProps<Value>): ReactElement {
   const indicator = useRef<HTMLSpanElement>(null);
-  // Base UI ToggleGroup 在 layout effect 中以 Object.is 比较 value，按值稳定引用以兼容内联数组。
-  const valueRef = useRef(value);
-  if (!sameToggleValue(valueRef.current, value)) {
-    valueRef.current = value;
-  }
+  const pressedValues = useMemo(
+    () => (value === undefined ? undefined : value === null ? [] : [value]),
+    [value],
+  );
 
-  useIsomorphicLayoutEffect(() => {
+  useLayoutEffect(() => {
     const element = indicator.current;
     const track = element?.parentElement;
     if (!element || !track) return;
@@ -120,7 +120,9 @@ export function ToggleGroup({
     <ToggleGroupPrimitive
       className={cn(toggleGroupVariants({ grow, size, surface }), className)}
       data-slot="toggle-group"
-      value={valueRef.current}
+      value={pressedValues}
+      defaultValue={defaultValue === undefined ? undefined : [defaultValue]}
+      onValueChange={([selected]) => onValueChange?.(selected)}
       {...props}
     >
       <span

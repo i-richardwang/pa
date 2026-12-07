@@ -386,8 +386,8 @@ export function StyleChartSection({
               <ToggleGroup
                 aria-label="柱图方向"
                 disabled={Boolean(orientationLockedReason)}
-                value={[direction]}
-                onValueChange={([next]) => {
+                value={direction}
+                onValueChange={(next) => {
                   if ((next === "horizontal" || next === "vertical") && next !== direction) {
                     onUpdatePresentation({ ...presentation, orientation: next });
                   }

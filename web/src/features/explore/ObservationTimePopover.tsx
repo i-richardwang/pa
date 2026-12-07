@@ -76,8 +76,7 @@ export function ObservationTimePopover({
             aria-label="观测期次选择方式"
             grow
             size="small"
-            onValueChange={(vals) => {
-              const mode = vals[0] as ObservationSelection["kind"] | undefined;
+            onValueChange={(mode) => {
               if (!mode) return;
               if (mode === "latest") {
                 onCommit({ kind: "observation", selection: { kind: "latest" } });
@@ -113,8 +112,8 @@ export function ObservationTimePopover({
               selection.kind === "latest" ||
               selection.kind === "occurrence" ||
               selection.kind === "as_of"
-                ? [selection.kind]
-                : []
+                ? selection.kind
+                : null
             }
           >
             <ToggleGroupItem value="latest">最新期次</ToggleGroupItem>
@@ -129,8 +128,7 @@ export function ObservationTimePopover({
               aria-label="多期次方式"
               grow
               size="small"
-              onValueChange={(vals) => {
-                const mode = vals[0] as "last_n" | "occurrences" | "trend" | undefined;
+              onValueChange={(mode) => {
                 if (!mode) return;
                 if (mode === "last_n") {
                   onCommit({ kind: "observation", selection: { kind: "last_n", count: 3 } });
@@ -150,8 +148,8 @@ export function ObservationTimePopover({
                 selection.kind === "last_n" ||
                 selection.kind === "occurrences" ||
                 selection.kind === "trend"
-                  ? [selection.kind]
-                  : []
+                  ? selection.kind
+                  : null
               }
             >
               <ToggleGroupItem value="last_n">最近多期</ToggleGroupItem>
