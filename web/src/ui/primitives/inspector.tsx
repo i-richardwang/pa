@@ -92,7 +92,6 @@ export function InspectorSection({
   ) : null;
 
   let header: React.ReactNode;
-
   if (trigger && !blocked) {
     const triggerNode = trigger(
       <button
