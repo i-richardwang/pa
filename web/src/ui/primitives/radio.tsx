@@ -1,6 +1,7 @@
 import { Radio as RadioPrimitive } from "@base-ui/react/radio";
 import { RadioGroup as RadioGroupPrimitive } from "@base-ui/react/radio-group";
 import type * as React from "react";
+import { useId } from "react";
 import { cn } from "#/lib/cn";
 
 // 单选与复选框共用同一套框体、选中色和焦点环，只是外形为圆形。
@@ -36,5 +37,29 @@ export function Radio({ className, ...props }: RadioPrimitive.Root.Props): React
         data-slot="radio-indicator"
       />
     </RadioPrimitive.Root>
+  );
+}
+
+export function RadioField({
+  label,
+  id,
+  className,
+  ...props
+}: RadioPrimitive.Root.Props & { label: React.ReactNode }): React.ReactElement {
+  const generated = useId();
+  const controlId = id ?? generated;
+  return (
+    <span
+      className={cn(
+        "inline-flex w-fit max-w-full items-center gap-2 rounded-md pr-1 text-primary md:rounded-[5px] [&:has([data-disabled])>label]:cursor-default [&:has([data-disabled])>label]:opacity-30",
+        typeof className === "string" ? className : undefined,
+      )}
+      data-slot="radio-field"
+    >
+      <Radio id={controlId} {...props} />
+      <label className="min-w-0 cursor-pointer truncate pb-px" htmlFor={controlId}>
+        {label}
+      </label>
+    </span>
   );
 }

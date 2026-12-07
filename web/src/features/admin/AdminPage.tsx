@@ -8,11 +8,12 @@ import {
   Alert,
   AlertTitle,
   EmptyPanel,
-  ListControlBar,
   ListPageBody,
   ListScrollBody,
-  ListSegment,
-  ListSegmentGroup,
+  TextTab,
+  TextTabs,
+  TextTabsList,
+  useSetTitlebarTabs,
 } from "#/ui/index";
 import { CapabilityMapPanel } from "./CapabilityMapPanel";
 import { FeedbackPanel } from "./FeedbackPanel";
@@ -54,6 +55,28 @@ export function AdminPage({
     enabled: isAdmin,
   });
 
+  useSetTitlebarTabs(
+    () =>
+      isAdmin ? (
+        <TextTabs
+          onValueChange={(next) => {
+            const entry = ADMIN_TABS.find((item) => item.value === next);
+            if (entry) onTabChange(entry.value);
+          }}
+          value={tab}
+        >
+          <TextTabsList aria-label="系统管理模块">
+            {ADMIN_TABS.map((entry) => (
+              <TextTab key={entry.value} value={entry.value}>
+                {entry.label}
+              </TextTab>
+            ))}
+          </TextTabsList>
+        </TextTabs>
+      ) : null,
+    [isAdmin, onTabChange, tab],
+  );
+
   if (sessionQuery.isPending && !principal) {
     return (
       <ListPageBody>
@@ -79,22 +102,6 @@ export function AdminPage({
 
   return (
     <ListPageBody>
-      <ListControlBar
-        left={
-          <ListSegmentGroup label="系统管理模块">
-            {ADMIN_TABS.map((entry) => (
-              <ListSegment
-                key={entry.value}
-                onClick={() => onTabChange(entry.value)}
-                selected={tab === entry.value}
-              >
-                {entry.label}
-              </ListSegment>
-            ))}
-          </ListSegmentGroup>
-        }
-      />
-
       <ListScrollBody className="pt-4">
         {catalogError ? (
           <Alert className="mb-4" variant="error">

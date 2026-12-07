@@ -307,3 +307,70 @@ export function InspectorRow({
     </div>
   );
 }
+
+// 右栏顶栏：左侧放文字页签或标题，右侧放收起等图标按钮；无底部分隔线。
+export function InspectorHeader({
+  children,
+  actions,
+}: {
+  children: React.ReactNode;
+  actions?: React.ReactNode;
+}): React.ReactElement {
+  return (
+    <div
+      className="flex h-16 shrink-0 items-center px-3.5 text-primary md:h-titlebar md:pr-3 md:pl-2.5"
+      data-slot="inspector-header"
+    >
+      <div className="min-w-0 flex-1 truncate px-2 pb-0.5 font-medium text-lg md:text-sm">
+        {children}
+      </div>
+      {actions}
+    </div>
+  );
+}
+
+// 选项区：两列字段网格，字段标签在上、控件在下。
+export function InspectorOptions({ children }: { children: React.ReactNode }): React.ReactElement {
+  return (
+    <div
+      className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-4 gap-y-5 pt-2 pr-2 pb-3"
+      data-slot="inspector-options"
+    >
+      {children}
+    </div>
+  );
+}
+
+export function InspectorField({
+  label,
+  blocked,
+  wide = false,
+  children,
+}: {
+  label: React.ReactNode;
+  blocked?: React.ReactNode;
+  wide?: boolean;
+  children: React.ReactNode;
+}): React.ReactElement {
+  return (
+    <div
+      className={cn("flex min-w-0 flex-col gap-2", wide && "col-span-2")}
+      data-slot="inspector-field"
+    >
+      <div className="flex min-w-0 items-center gap-1 text-tertiary text-xs md:text-2xs">
+        <span className="truncate">{label}</span>
+        {blocked ? <BlockedHint reason={blocked} /> : null}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+// 选项区里的勾选组，换行排列。
+export function InspectorChoices({ children }: { children: React.ReactNode }): React.ReactElement {
+  return (
+    <div className="flex flex-wrap gap-x-3 gap-y-2.5" data-slot="inspector-choices">
+      {children}
+    </div>
+  );
+}

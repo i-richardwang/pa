@@ -41,7 +41,8 @@
 
 ## 4. 工作台、看板与导航安全
 
-- **工作台**：外框为背景画布、声明式分组左侧栏与唯一滚动主区，窄屏下配置栏改浮层。新探索、已保存报告与历史运行共用同一工作台编辑器，标题原位编辑；数据配置栏按“筛选 → 指标 → 分组”顺序排列，辅以可折叠的“排序与汇总”（总计、排序、Top-N 与结果条件），共享期间在底栏：左侧为月、季度、半年、年、2年、5年与自定义预设，右侧为逐期步进的期间下拉与时间粒度菜单；列级独立期间覆盖与局部筛选独立保留。新探索的日历指标默认近 12 个月按月，作者选定图型或样式前图型随查询形态推导。配置变更后自动查询（短暂防抖并取消过期请求），重新查询期间保留上次结果并淡化；配置不完整时显示补全提示而非报错。导出与构成记录始终使用当前展示的结果；指标、维度与时间双向禁用不可选项并展示同一原因，历史冲突在运行时报错而不静默改写。样式面板按当前结果禁用无法绘制的图型，单指标通道使用单选控件，唯一不可改通道展示为只读项，总计开关仅在表格样式中显示。
+- **工作台**：外框为背景画布、声明式分组左侧栏与唯一滚动主区，窄屏下配置栏改浮层。新探索、已保存报告与历史运行共用同一工作台编辑器。主区顶部是标题块：标题 24px `medium` 字重，可原位编辑；副标题 18px `text-tertiary`，写出解析后的期间（如“2025年12月—2026年11月”）；标题块左右缩进 24px，不放徽标。标题栏只有“保存”是主按钮；放弃改动、复制链接、导出 CSV、版本历史与另存为为带提示的圆形图标按钮，可见范围、官方推荐与归档在“…”菜单。右侧是单一配置栏，顶部为“探索 / 关于”文字页签与收起按钮。探索页签先是图型分段条，再依次为“分组 → 筛选 → 指标 → 对比 → 选项”五个分区：分组行内含排序与 Top N 浮层，表格在分组内显示“行 / 列”轴框与交换按钮；筛选含组织范围、维度筛选与按结果数值筛选；指标行点击即编辑，图表系列的颜色、形态与数值轴在行尾的系列样式浮层；对比菜单按分组列出上一期间、去年同期与自定义对比期间；选项默认折叠，以两列网格放置显示指标、分类轴、拆分系列、方向、数值标签、堆叠、热力着色与总计，只显示当前图型适用的项。关于页签列出口径（链接到数据字典）、数据范围（截至月份、可见组织、观测范围、结果行数、保护单元格与最小样本）与报告版本。共享期间在底栏：左侧为月、季度、半年、年、2年、5年与自定义预设，右侧为逐期步进的期间下拉与时间粒度菜单；列级独立期间覆盖与局部筛选独立保留。新探索的日历指标默认近 12 个月按月，作者选定图型或样式前图型随查询形态推导。配置变更后自动查询（短暂防抖并取消过期请求），重新查询期间保留上次结果并淡化；配置不完整时显示补全提示而非报错。导出与构成记录始终使用当前展示的结果；指标、维度与时间双向禁用不可选项并展示同一原因，历史冲突在运行时报错而不静默改写。图型分段条按当前结果禁用无法绘制的图型，单指标通道使用单选控件，总计开关仅在表格选项中显示。
+- **系统管理**：模块切换为标题栏文字页签，内容区不放分段条。
 - **看板**：卡片引用报告。看板期间只作用于继承共享期间的列，界面提示期间部分生效或被忽略。启用组织筛选后在查看者授权范围内重算。共享看板涉及私有报告时，向所有者展示待发布列表并取得确认。报告与看板修订冲突时保留草稿并提示重新载入，离开未保存工作区前提示确认。
 - **治理与授权**：权限决定编辑和管理入口。目录诊断展示聚合计数，定性目录缺口在反馈中查看。能力地图只展示有业务名称且含公开成员的构件。OAuth 同意页从服务端取得已校验的客户端信息后才显示授权操作。
 
@@ -50,16 +51,17 @@
 以下约定由 `web/src/ui/primitives/`、`web/src/ui/kit/` 与 `web/src/ui/shell/` 实现，业务页面不再用 className 覆盖其字号、圆角、内边距与配色。
 
 - **键盘焦点**：按钮、分段项与表头排序等按钮类控件显示 1.5px `interactive-base` 外环（`pa-focus`、`FOCUS_RING`）；输入框、搜索框与选择框在内部控件获得键盘焦点时外框改为 `interactive-base` 描边并加 `shadow-focus-glow`（`pa-focus-within`、`CONTROL_FOCUS`）。
-- **按钮**：变体为 `primary`（反色实底）、`secondary`（控件外观：`trans-10` 描边、`surface-control` 底、`shadow-control`，悬停加深描边与底色）、`tertiary`（透明，悬停 `trans-5`）、`tertiary-subtle`（同上但字色 `secondary`）、`primary-destructive`、`secondary-destructive`；尺寸为 `default`、`xs`、`icon`、`icon-sm`、`icon-xs`。文字按钮恒为胶囊形，图标按钮为圆角方形，标题栏图标按钮用 `circular`。禁用的文字与图标按钮去掉底色和阴影，只保留弱化字色。
-- **选择框触发器**：`outline` 与 `secondary` 按钮同一外观，`ghost` 透明并在悬停与展开时显示 `trans-5`；尺寸 `sm`、`default`、`field`；右侧上下箭头为 `text-tertiary`，禁用时文字与图标改为 `disabled`。
+- **按钮**：变体为 `primary`（反色实底）、`secondary`（控件外观：`trans-10` 描边、`surface-control` 底、`shadow-control`，悬停加深描边与底色）、`tertiary`（透明，悬停 `trans-5`）、`tertiary-subtle`（同上但字色 `secondary`）、`tertiary-more-subtle`（字色 `tertiary`，悬停转 `primary`，用于行尾移除等弱操作）、`primary-destructive`、`secondary-destructive`；尺寸为 `default`、`xs`、`icon`、`icon-sm`、`icon-xs`。文字按钮恒为胶囊形，图标按钮为圆角方形，标题栏图标按钮用 `circular`。禁用的文字与图标按钮去掉底色和阴影，只保留弱化字色。
+- **选择框触发器**：`outline` 与 `secondary` 按钮同一外观，`ghost` 透明并在悬停与展开时显示 `trans-5`，`highlight` 在 `ghost` 基础上把当前值改为 `highlight` 字色（用于轴框等就地选择）；尺寸 `sm`、`default`、`field`；右侧上下箭头为 `text-tertiary`，禁用时文字与图标改为 `disabled`。
 - **输入框**：透明底、`trans-10` 描边，悬停 `trans-15`；占位文字用 `input-placeholder`；禁用时文字与占位文字为 `disabled`。列表页搜索框窄屏为胶囊形，桌面为圆角 8px。
 - **分段控件**（`ToggleGroup`）：轨道默认无底色，`surface` 时使用 `surface-primary`；选中滑块为 `trans-5`，深色主题加 `trans-2` 内描边；未选项 `text-secondary`、悬停 `gray-stronger`，选中项 `text-primary` 且不加粗。`grow` 让各项等分铺满，否则按内容宽度；尺寸 `default`（桌面 32px）与 `small`（28px）。
-- **浮层**：下拉、菜单、选择器与弹出面板共用同一表面（`bg-popover`、`backdrop-blur-lg`、`shadow-popover-glow`，桌面圆角 14px）与开合动效。行最小高 32px、圆角 10px，高亮 `trans-5`；分组标签为 `text-tertiary`、桌面 12px；分组之间、分节之间用 0.5px `trans-15` 分隔线；单选列表与菜单单选项（`MenuRadioItem`）在选中行尾部显示对勾；菜单可带标题行（`MenuTitle`），选择框可分组（`SelectGroup`、`SelectGroupLabel`、`SelectSeparator`）。宽度档为 `x-small`、`small`、`medium`、`large`、`flexible`。
+- **浮层**：下拉、菜单、选择器与弹出面板共用同一表面（`bg-popover`、`backdrop-blur-lg`、`shadow-popover-glow`，桌面圆角 14px）与开合动效。行最小高 32px、圆角 10px，高亮 `trans-5`；分组标签为 `text-tertiary`、桌面 12px；分组之间、分节之间用 0.5px `trans-15` 分隔线；单选列表与菜单单选项（`MenuRadioItem`）在选中行尾部显示对勾；菜单多选项（`MenuCheckboxItem`）可带前置图标与右侧说明，尾部以空心圆与实心对勾圆表示未选与已选，可用 `MenuGroup` 与 `MenuGroupLabel` 分组；菜单可带标题行（`MenuTitle`），选择框可分组（`SelectGroup`、`SelectGroupLabel`、`SelectSeparator`）。宽度档为 `x-small`、`small`、`medium`、`large`、`flexible`。
 - **步进器**（`Stepper`）：控件外观的圆角框，两侧为前后步进按钮，中间以细分隔线隔开当前值；当前值可以是下拉触发器（`StepperSelectTrigger`），居中截断。无法继续步进时按钮弱化为 `trans-20`。
 - **命令面板**：宽 600px，圆角 16px。未输入时只显示提示与 Esc 键帽；输入后显示单一结果列表，每行带类型图标与右侧类型标注，不再按分组列出全部条目。
-- **右栏分节**（`InspectorSection`）：各节以 0.5px 底边分隔；标题 13px、`book` 字重，前置 16px `text-tertiary` 图标。传入 `trigger` 时整行标题就是选择器入口，尾部显示加号；受限时改为静态标题并显示原因，不渲染触发按钮；内容区相对标题左缩进 32px；可折叠分节在标题后显示三角标识。详情栏（`face="profile"`）的分节不画分隔线，标题用 `medium` 字重。
+- **右栏分节**（`InspectorSection`）：各节以 0.5px 底边分隔；标题 13px、`book` 字重，前置 16px `text-tertiary` 图标。传入 `trigger` 时整行标题就是选择器入口，尾部显示加号；受限时改为静态标题并显示原因，不渲染触发按钮；内容区相对标题左缩进 32px；可折叠分节在标题后显示三角标识。详情栏（`face="profile"`）的分节不画分隔线，标题用 `medium` 字重。配置栏顶部用 `InspectorHeader`（与标题栏同高，右侧放操作）；两列选项网格用 `InspectorOptions`，每格为 `InspectorField`（12px `text-tertiary` 标签，`wide` 跨两列，受限时显示原因），并排的复选或单选项用 `InspectorChoices` 换行排列。
+- **文字页签**（`TextTabs`、`TextTabsList`、`TextTab`、`TextTabsPanel`）：无轨道与下划线，未选项 `text-tertiary`、悬停 `gray-stronger`，选中项 `text-primary`；桌面 13px、与标题栏同高，支持方向键切换。用于配置栏页签与标题栏模块页签；标题栏通过 `useSetTitlebarTabs` 把页签写入标题后的槽位。
 - **表格**：表头 `text-tertiary`、常规字重；行线为 `gray-weaker`，行悬停 `trans-2`；行操作菜单（`RowMenu`）仅在行悬停、键盘聚焦或菜单展开时显示，粗指针设备上常显。列表筛选分段（`ListSegment`）选中为 `trans-5` 底。
-- **复选框、单选与开关**：未选中为 `trans-5` 底加 `trans-10` 描边；选中后复选框与单选改为 `interactive-strong` 实底、`trans-blue` 描边与白色标记；开关选中为 `interactive-base`，白色滑块。三者禁用时降低不透明度。
+- **复选框、单选与开关**：未选中为 `trans-5` 底加 `trans-10` 描边；选中后复选框与单选改为 `interactive-strong` 实底、`trans-blue` 描边与白色标记；开关选中为 `interactive-base`，白色滑块。三者禁用时降低不透明度。带文字的单项用 `CheckboxField` 与 `RadioField`，点击标签即可切换，禁用时标签同样弱化。
 - **徽标**（`Badge`）：胶囊形描边，默认 `trans-10` 描边配 `text-secondary`，另有 `error`、`success`、`warning` 语义变体。
 - **提示**（`Tooltip`）：反色底、圆角 8px、12px `book` 字重，最宽 200px；悬停 500ms 后出现，离开 200ms 后关闭；窄屏不显示，因此提示里不放唯一的操作入口。
 - **指标与维度图标**：指标用菱形（`MetricIcon`），维度用层叠（`DimensionIcon`），目录、选择器、配置栏、能力地图与命令面板统一使用这一对；指标域等分组对象改用文件夹图标。

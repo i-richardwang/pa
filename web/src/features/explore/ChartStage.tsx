@@ -1,6 +1,4 @@
 import type * as React from "react";
-import { cn } from "#/lib/cn";
-import { MAIN_CARD_BODY_INSET } from "#/ui/index";
 
 export function ChartStage({
   heading,
@@ -14,13 +12,10 @@ export function ChartStage({
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col" data-slot="chart-stage">
       <section className="flex min-h-0 min-w-0 flex-1 flex-col" data-slot="chart-stage-main">
-        <div
-          className={cn("flex min-h-0 flex-1 flex-col", MAIN_CARD_BODY_INSET)}
-          data-slot="chart-stage-body"
-        >
+        <div className="flex min-h-0 flex-1 flex-col pb-4" data-slot="chart-stage-body">
           {heading}
           <div
-            className="flex min-h-0 flex-1 flex-col overflow-hidden"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden px-4"
             data-slot="chart-stage-result"
           >
             {children}
@@ -36,31 +31,34 @@ export function ChartStage({
   );
 }
 
+// 结果标题区：标题可就地改名，副标题为解析后的主期间。
 export function ChartStageHeading({
   title,
-  sub,
-  extra,
-  className,
+  subtitle,
 }: {
   title: React.ReactNode;
-  sub?: React.ReactNode;
-  extra?: React.ReactNode;
-  className?: string;
+  subtitle?: React.ReactNode;
 }): React.ReactElement {
   return (
-    <div
-      className={cn("mb-3 flex shrink-0 flex-col gap-3", className)}
-      data-slot="chart-stage-heading"
-    >
-      <div className="min-w-0">
-        <h1 className="mb-0.5 truncate font-medium text-primary text-2xl md:mb-1">{title}</h1>
-        {sub ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-2 text-tertiary text-2xs">
-            {sub}
-          </div>
-        ) : null}
+    <div className="mx-6 mb-4 flex shrink-0 flex-col gap-4" data-slot="chart-stage-heading">
+      <div className="flex items-center gap-4">
+        <div className="min-w-0 flex-1">
+          <h1
+            className="select-text truncate font-medium text-2xl text-primary md:mb-0.5"
+            data-slot="chart-stage-title"
+          >
+            {title}
+          </h1>
+          {subtitle ? (
+            <p
+              className="mb-1 w-full select-text truncate text-lg text-tertiary"
+              data-slot="chart-stage-subtitle"
+            >
+              {subtitle}
+            </p>
+          ) : null}
+        </div>
       </div>
-      {extra}
     </div>
   );
 }

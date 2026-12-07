@@ -25,6 +25,7 @@ import {
   ShellChromeProvider,
   StageAside,
   TitlebarActionsOutlet,
+  TitlebarTabsOutlet,
   useDetailCrumb,
   useShellChrome,
   useStageAside,
@@ -318,6 +319,9 @@ function ShellTitlebar({
         ) : (
           title
         )}
+        <div className="ml-4 min-w-0 empty:hidden" data-slot="titlebar-tabs">
+          <TitlebarTabsOutlet />
+        </div>
       </div>
       <div className="flex shrink-0 items-center gap-1">
         <TitlebarActionsOutlet />

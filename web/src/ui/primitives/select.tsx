@@ -85,6 +85,9 @@ const selectTriggerVariants = cva(
           "border-trans-10 bg-surface-control shadow-control not-data-disabled:hover:border-trans-15 not-data-disabled:hover:bg-surface-control-hover dark:border-trans-5 dark:not-data-disabled:hover:border-trans-10",
         ghost:
           "border-transparent bg-transparent not-data-disabled:hover:bg-trans-5 data-popup-open:bg-trans-5",
+        // 透视行列等已选取值的轴位：无边框，取值用强调色。
+        highlight:
+          "border-transparent bg-transparent not-data-disabled:hover:bg-trans-5 data-popup-open:bg-trans-5 [&_[data-slot=select-button-value]]:text-highlight",
       },
     },
   },
@@ -122,7 +125,10 @@ export function SelectButton({
             {icon}
           </span>
         ) : null}
-        <span className="min-w-0 grow truncate pb-0.5 in-data-placeholder:text-secondary md:pb-px">
+        <span
+          className="min-w-0 grow truncate pb-0.5 in-data-placeholder:text-secondary md:pb-px"
+          data-slot="select-button-value"
+        >
           {children}
         </span>
         <ChevronsUpDownIcon className={selectTriggerIconClassName} />

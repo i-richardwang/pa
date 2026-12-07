@@ -1,4 +1,3 @@
-import { type CompiledView, ScopeBadge } from "@pa/result-view";
 import {
   type CatalogDto,
   type SemanticQuery,
@@ -12,7 +11,6 @@ import type * as React from "react";
 import { useMemo, useState } from "react";
 import { sortWaves } from "#/lib/catalog_waves";
 import {
-  Badge,
   Button,
   Menu,
   MenuPopup,
@@ -34,7 +32,6 @@ import {
 } from "#/ui/index";
 import { GRAIN_LABELS } from "#/ui/kit/time_presentation";
 import { ObservationTimePopover } from "./ObservationTimePopover";
-import { TimeComparisonPopover } from "./TimeComparisonPopover";
 import { TimePeriodStepper } from "./TimePeriodStepper";
 import {
   adoptWindow,
@@ -144,43 +141,17 @@ function TimeGrainMenu({
   );
 }
 
-function ResultSummary({
-  compiled,
-  onOpenNotes,
-}: {
-  compiled: CompiledView;
-  onOpenNotes: () => void;
-}): React.ReactElement {
-  const tabular = compiled.result.rows.length > 0 && compiled.block.type !== "kpi";
-  return (
-    <div className="flex min-w-0 shrink-0 items-center gap-2.5 font-book text-2xs text-secondary">
-      <ScopeBadge compiled={compiled} />
-      {tabular ? <span>共 {compiled.block.table.rows.length} 行</span> : null}
-      {tabular && compiled.noticeModel.truncated ? (
-        <Badge>{`结果超出上限，已展示前 ${compiled.noticeModel.rows.length} 行`}</Badge>
-      ) : null}
-      <Button onClick={onOpenNotes} size="xs" variant="tertiary-subtle">
-        查看口径
-      </Button>
-    </div>
-  );
-}
-
-// 探索页底栏：左侧时间预设，右侧期间步进、粒度与对比，其后是结果范围与口径入口。
+// 探索页底栏：左侧时间预设，右侧期间步进与粒度；对比在右栏，数据范围与口径在「关于」。
 export function WorkbenchFooter({
   catalog,
   query,
   waves,
-  compiled,
   onChangeTime,
-  onOpenNotes,
 }: {
   catalog: CatalogDto;
   query: SemanticQuery;
   waves: readonly Wave[] | undefined;
-  compiled: CompiledView | null;
   onChangeTime: (time: TimeSpec) => void;
-  onOpenNotes: () => void;
 }): React.ReactElement {
   const value = query.time;
   const anchor = catalog.as_of_month;
@@ -217,13 +188,7 @@ export function WorkbenchFooter({
           waves={sortedWaves}
           {...time}
         />
-        {value.kind !== "observation" ? (
-          <>
-            <TimeGrainMenu value={value} {...time} />
-            <TimeComparisonPopover anchor={anchor} value={value} {...time} />
-          </>
-        ) : null}
-        {compiled ? <ResultSummary compiled={compiled} onOpenNotes={onOpenNotes} /> : null}
+        {value.kind !== "observation" ? <TimeGrainMenu value={value} {...time} /> : null}
       </div>
       <MonthRangePickerDialog
         current={anchor}

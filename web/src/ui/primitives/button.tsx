@@ -56,6 +56,10 @@ export const buttonVariants = cva(
           "text-secondary hover:bg-trans-5 active:bg-trans-5 data-popup-open:bg-trans-5 md:hover:text-primary",
           PLAIN_DISABLED,
         ),
+        "tertiary-more-subtle": cn(
+          "text-tertiary data-popup-open:bg-trans-5 md:hover:bg-trans-5 md:hover:text-primary md:active:bg-trans-10",
+          PLAIN_DISABLED,
+        ),
         "primary-destructive": cn(
           "bg-negative text-white dark:bg-negative-weak dark:text-black *:data-[slot=loading-mark]:text-inverse",
           FILLED_DISABLED,

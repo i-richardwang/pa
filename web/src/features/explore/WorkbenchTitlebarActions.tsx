@@ -11,7 +11,6 @@ import {
   HistoryIcon,
   PanelRightIcon,
   RotateCcwIcon,
-  SaveIcon,
   StarIcon,
 } from "lucide-react";
 import type * as React from "react";
@@ -85,22 +84,6 @@ export function WorkbenchTitlebarActions({
           返回看板
         </HeaderTextAction>
       ) : null}
-      {dirty ? (
-        <Button disabled={isSaving} onClick={onDiscard} variant="tertiary">
-          <RotateCcwIcon aria-hidden="true" />
-          放弃改动
-        </Button>
-      ) : null}
-
-      {report ? (
-        <CopyButton
-          copiedLabel="已复制链接"
-          hint="复制报告共享链接"
-          label="复制共享链接"
-          value={shareUrl}
-        />
-      ) : null}
-
       {report && canAuthor && !report.archived_at ? (
         <HeaderTextAction onClick={onOpenBoard}>
           <BookmarkPlusIcon aria-hidden="true" />
@@ -108,25 +91,40 @@ export function WorkbenchTitlebarActions({
         </HeaderTextAction>
       ) : null}
 
-      {report && canEdit ? (
-        <HeaderTextAction onClick={onOpenVersions}>
-          <HistoryIcon aria-hidden="true" />
-          版本历史
-        </HeaderTextAction>
+      {dirty ? (
+        <HeaderIconButton disabled={isSaving} label="放弃改动" onClick={onDiscard}>
+          <RotateCcwIcon aria-hidden="true" />
+        </HeaderIconButton>
       ) : null}
-
+      {report ? (
+        <CopyButton
+          circular
+          copiedLabel="已复制链接"
+          hint="复制报告链接"
+          iconOnly
+          label="复制链接"
+          size="icon"
+          value={shareUrl}
+        />
+      ) : null}
       {hasRun ? (
-        <HeaderTextAction disabled={isExporting} onClick={onExportCsv}>
+        <HeaderIconButton disabled={isExporting} label="导出 CSV" onClick={onExportCsv}>
           <DownloadIcon aria-hidden="true" />
-          导出 CSV
-        </HeaderTextAction>
+        </HeaderIconButton>
       ) : null}
-
+      {report && canEdit ? (
+        <HeaderIconButton label="版本历史" onClick={onOpenVersions}>
+          <HistoryIcon aria-hidden="true" />
+        </HeaderIconButton>
+      ) : null}
       {canAuthor ? (
-        <Button disabled={isSaving || hasDiagnostics} onClick={onOpenSaveAs} variant="tertiary">
+        <HeaderIconButton
+          disabled={isSaving || hasDiagnostics}
+          label="另存为"
+          onClick={onOpenSaveAs}
+        >
           <CopyPlusIcon aria-hidden="true" />
-          另存为
-        </Button>
+        </HeaderIconButton>
       ) : null}
 
       {canEdit ? (
@@ -136,7 +134,6 @@ export function WorkbenchTitlebarActions({
           onClick={onSave}
           variant="primary"
         >
-          <SaveIcon aria-hidden="true" />
           保存
         </Button>
       ) : null}

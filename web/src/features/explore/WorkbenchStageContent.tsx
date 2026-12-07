@@ -1,4 +1,3 @@
-import { orgSelectionLabels } from "#/lib/org_labels";
 import {
   type CompiledView,
   type DrilldownTarget,
@@ -14,20 +13,12 @@ import type {
   TimeSpec,
   Wave,
 } from "@pa/semantic";
-import { RefreshCwIcon, SlidersHorizontalIcon, TableIcon, XIcon } from "lucide-react";
+import { RefreshCwIcon, SlidersHorizontalIcon, TableIcon } from "lucide-react";
 import type * as React from "react";
 import { cn } from "#/lib/cn";
-import {
-  Alert,
-  AlertAction,
-  AlertDescription,
-  Badge,
-  Button,
-  EditableText,
-  EmptyPanel,
-} from "#/ui/index";
+import { Alert, AlertAction, AlertDescription, Button, EditableText, EmptyPanel } from "#/ui/index";
 import { ChartStage, ChartStageHeading } from "./ChartStage";
-import { canonicalSerialize, VISIBILITY_LABELS, type WorkbenchDraft } from "./draft";
+import { canonicalSerialize, type WorkbenchDraft } from "./draft";
 import { WorkbenchFooter } from "./WorkbenchFooter";
 
 function StageEmpty({
@@ -74,7 +65,7 @@ export function WorkbenchStageContent({
   run,
   compiledView,
   waves,
-  timeSummaryText,
+  periodLabel,
   canEdit,
   canAuthor,
   conflictActive,
@@ -85,13 +76,11 @@ export function WorkbenchStageContent({
   onChangeDraftName,
   onChangePresentation,
   onChangeTime,
-  onClearOrgFilter,
   onRetryRun,
   onReloadLatest,
   onOpenSaveAs,
   onDrilldown,
   onOpenInspector,
-  onOpenNotes,
 }: {
   catalog: CatalogDto;
   draft: WorkbenchDraft;
@@ -99,7 +88,7 @@ export function WorkbenchStageContent({
   run: QueryRunResponseDto | undefined;
   compiledView: CompiledView | null;
   waves: readonly Wave[] | undefined;
-  timeSummaryText: string;
+  periodLabel: string;
   canEdit: boolean;
   canAuthor: boolean;
   conflictActive: boolean;
@@ -110,18 +99,12 @@ export function WorkbenchStageContent({
   onChangeDraftName: (name: string) => void;
   onChangePresentation: (presentation: Presentation) => void;
   onChangeTime: (time: TimeSpec) => void;
-  onClearOrgFilter: () => void;
   onRetryRun: () => void;
   onReloadLatest: () => void;
   onOpenSaveAs: () => void;
   onDrilldown: (target: DrilldownTarget) => void;
   onOpenInspector: () => void;
-  onOpenNotes: () => void;
 }): React.ReactElement {
-  const orgFilter = draft.query.org_filter;
-  const orgScope = orgSelectionLabels(orgFilter, catalog.org_directory, () => "未列出的部门").join(
-    "、",
-  );
   const blocked = Boolean(report?.archived_at) || diagnostics.length > 0;
 
   const fallbackActions =
@@ -189,47 +172,25 @@ export function WorkbenchStageContent({
       footer={
         <WorkbenchFooter
           catalog={catalog}
-          compiled={compiledView}
           onChangeTime={onChangeTime}
-          onOpenNotes={onOpenNotes}
           query={draft.query}
           waves={waves}
         />
       }
       heading={
         <ChartStageHeading
-          sub={
-            <>
-              <span className="truncate">{timeSummaryText}</span>
-              {report ? <Badge>v{report.revision}</Badge> : null}
-              <Badge>{VISIBILITY_LABELS[draft.visibility]}</Badge>
-              {orgFilter && orgScope ? (
-                <Badge
-                  className="max-w-full min-w-0"
-                  render={<button type="button" />}
-                  aria-label={`清除组织筛选：${orgScope}`}
-                  title={`清除组织筛选：${orgScope}`}
-                  onClick={onClearOrgFilter}
-                >
-                  <span className="truncate">组织范围：{orgScope}</span>
-                  <XIcon aria-hidden="true" />
-                </Badge>
-              ) : null}
-              {draft.is_official ? <Badge variant="success">官方推荐</Badge> : null}
-              {report?.archived_at ? <Badge variant="warning">已归档</Badge> : null}
-            </>
-          }
+          subtitle={periodLabel}
           title={
             canEdit ? (
               <EditableText
                 aria-label="报告名称"
-                className="-ml-1 w-[calc(100%+0.5rem)] font-medium"
+                className="-m-[5px] block w-[calc(100%+10px)]"
                 maxLength={120}
                 onValueChange={onChangeDraftName}
                 value={draft.name}
               />
             ) : (
-              <span>{draft.name}</span>
+              draft.name
             )
           }
         />

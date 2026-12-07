@@ -24,7 +24,6 @@ import {
 import {
   canAuthorAssets,
   canEditAsset,
-  clearDraftOrgFilter,
   isDraftDirty,
   setDraftPresentation,
   setDraftTime,
@@ -33,7 +32,7 @@ import {
   withDerivedPresentation,
   type WorkbenchDraft,
 } from "./draft";
-import { summarizeResolvedTime } from "#/ui/kit/time_presentation";
+import { resolvedPeriodLabel } from "#/ui/kit/time_presentation";
 import { useWorkbenchActions } from "./use_workbench_actions";
 import {
   buildInitialWorkbenchState,
@@ -41,7 +40,7 @@ import {
   type WorkbenchViewProps,
 } from "./workbench_helpers";
 import { WorkbenchDialogs } from "./WorkbenchDialogs";
-import { WorkbenchInspector } from "./WorkbenchInspector";
+import { type InspectorTab, WorkbenchInspector } from "./WorkbenchInspector";
 import { WorkbenchStageContent } from "./WorkbenchStageContent";
 import { WorkbenchTitlebarActions } from "./WorkbenchTitlebarActions";
 
@@ -140,7 +139,7 @@ function WorkbenchEditor({
   const [conflictActive, setConflictActive] = useState(false);
 
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [inspectorTab, setInspectorTab] = useState<"data" | "style">("data");
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("explore");
 
   const [saveDialogMode, setSaveDialogMode] = useState<"save" | "save_as" | null>(null);
   const [boardDialogOpen, setBoardDialogOpen] = useState(false);
@@ -235,6 +234,7 @@ function WorkbenchEditor({
 
   const handleOpenBoard = useCallback(() => setBoardDialogOpen(true), []);
   const handleOpenVersions = useCallback(() => setVersionsOpen(true), []);
+  const handleOpenNotes = useCallback(() => setNotesDialogOpen(true), []);
   const handleOpenInspector = useCallback(() => setInspectorOpen(true), []);
   const handleCloseInspector = useCallback(() => setInspectorOpen(false), []);
 
@@ -333,24 +333,32 @@ function WorkbenchEditor({
     () =>
       inspectorOpen ? (
         <WorkbenchInspector
+          canEdit={canEdit}
           catalog={catalog}
+          compiled={compiledView}
+          diagnostics={diagnostics}
           draft={draft}
-          inspectorTab={inspectorTab}
           onChangeDraft={updateDraft}
           onChangeTab={setInspectorTab}
           onClose={handleCloseInspector}
-          compiled={compiledView}
-          diagnostics={diagnostics}
+          onOpenNotes={handleOpenNotes}
+          onOpenVersions={handleOpenVersions}
+          report={report}
+          tab={inspectorTab}
         />
       ) : null,
     [
+      canEdit,
       catalog,
-      draft,
-      handleCloseInspector,
-      inspectorOpen,
-      inspectorTab,
       compiledView,
       diagnostics,
+      draft,
+      handleCloseInspector,
+      handleOpenNotes,
+      handleOpenVersions,
+      inspectorOpen,
+      inspectorTab,
+      report,
       updateDraft,
     ],
     handleCloseInspector,
@@ -365,8 +373,8 @@ function WorkbenchEditor({
     return undefined;
   }, [catalog, draft.query]);
 
-  const timeSummaryText = useMemo(
-    () => summarizeResolvedTime(draft.query.time, catalog.as_of_month, waves),
+  const periodLabel = useMemo(
+    () => resolvedPeriodLabel(draft.query.time, catalog.as_of_month, waves),
     [catalog.as_of_month, draft.query.time, waves],
   );
 
@@ -387,17 +395,15 @@ function WorkbenchEditor({
           setDraft((prev) => setDraftPresentation(prev, presentation))
         }
         onChangeTime={(time) => updateDraft((prev) => setDraftTime(prev, time))}
-        onClearOrgFilter={() => updateDraft(clearDraftOrgFilter)}
         onDrilldown={setDrillTarget}
         onOpenInspector={handleOpenInspector}
-        onOpenNotes={() => setNotesDialogOpen(true)}
         onOpenSaveAs={handleOpenSaveAs}
         onReloadLatest={() => void handleReloadLatest()}
         onRetryRun={handleRetryRun}
         report={report}
         run={displayedRun}
+        periodLabel={periodLabel}
         runError={runError}
-        timeSummaryText={timeSummaryText}
         waves={waves}
       />
 
