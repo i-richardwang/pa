@@ -379,7 +379,7 @@ export function CatalogPage({
                             <span className="text-secondary">—</span>
                           )}
                         </TableCell>
-                        <TableCell className="text-secondary text-2xs">
+                        <TableCell className="text-secondary">
                           {formatLabels[measure.format]} · {valueBasisLabels[measure.value_basis]}
                         </TableCell>
                       </TableRow>
@@ -422,7 +422,7 @@ export function CatalogPage({
                         <TableCell className="px-2 py-3">
                           <ListCategoryPill>{group?.title ?? "其他维度"}</ListCategoryPill>
                         </TableCell>
-                        <TableCell className="text-secondary text-2xs">
+                        <TableCell className="text-secondary">
                           {dimensionTypeLabels[dimension.type]}
                         </TableCell>
                       </TableRow>
@@ -534,7 +534,7 @@ function TermsTable({
                   ) : null}
                 </div>
               </TableCell>
-              <TableCell className="whitespace-normal align-top text-primary text-xs leading-5">
+              <TableCell className="whitespace-normal align-top text-primary">
                 <p>{term.definition}</p>
                 {term.context ? (
                   <p className="mt-1 text-secondary text-2xs leading-5">语境：{term.context}</p>

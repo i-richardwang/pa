@@ -174,8 +174,8 @@ export function OrgTree({
           )}
           <Button
             onClick={() => onChange({ organizations: [], department_ids: [] })}
-            size="compact"
-            variant="subtle"
+            size="xs"
+            variant="tertiary"
           >
             清除选择
           </Button>
@@ -277,10 +277,10 @@ export function OrgTree({
                       <Button
                         aria-expanded={open}
                         aria-label={`${open ? "收起" : "展开"}${name}`}
-                        className="shrink-0 text-secondary hover:text-primary"
+                        className="shrink-0"
                         onClick={() => toggleExpanded(id)}
                         size="icon-xs"
-                        variant="subtle"
+                        variant="tertiary-subtle"
                       >
                         {open ? (
                           <ChevronDownIcon aria-hidden="true" />
@@ -307,11 +307,7 @@ export function OrgTree({
                       />
                       <span className="min-w-0 truncate">{name}</span>
                     </label>
-                    {covered ? (
-                      <Badge className="shrink-0" variant="default">
-                        已含于上级
-                      </Badge>
-                    ) : null}
+                    {covered ? <Badge className="shrink-0">已含于上级</Badge> : null}
                   </li>
                 );
               })}
@@ -327,8 +323,8 @@ export function OrgTree({
               <div className="pt-2">
                 <Button
                   onClick={() => setExtraLimit((count) => count + pageSize)}
-                  size="compact"
-                  variant="default"
+                  size="xs"
+                  variant="secondary"
                 >
                   显示更多（还有 {visibleCount - limit} 个部门）
                 </Button>

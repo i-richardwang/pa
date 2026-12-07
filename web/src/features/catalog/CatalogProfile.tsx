@@ -1,22 +1,16 @@
 import { dimensionTypeLabels, formatLabels, valueBasisLabels } from "@pa/result-view";
 import type { BusinessTermDto, CatalogDto, HierarchyDto } from "@pa/semantic";
-import {
-  ArrowUpRightIcon,
-  BookOpenIcon,
-  CompassIcon,
-  LayersIcon,
-  LockIcon,
-  SigmaIcon,
-  TagIcon,
-} from "lucide-react";
+import { ArrowUpRightIcon, BookOpenIcon, CompassIcon, FolderIcon, LockIcon } from "lucide-react";
 import type { ReactElement } from "react";
 import {
   Badge,
   Button,
+  DimensionIcon,
   InspectorProfileCard,
   InspectorRow,
   InspectorSection,
   ListCategoryPill,
+  MetricIcon,
   Popover,
   PopoverListPanel,
   PopoverPopup,
@@ -200,7 +194,7 @@ function DimensionsRow({
     <InspectorRow label="可用维度">
       <Popover>
         <PopoverTrigger render={<ListCategoryPill />}>{count} 个</PopoverTrigger>
-        <PopoverPopup align="end" width="list">
+        <PopoverPopup align="end" width="flexible">
           <PopoverListPanel>
             <ul className="flex flex-col gap-2 px-1 py-1 text-xs leading-5">
               {groups.map((row) => (
@@ -357,13 +351,13 @@ function MeasureProfileBody({
     <>
       <InspectorProfileCard
         action={
-          <Button onClick={() => onExploreMetric(measure.id)} size="compact" variant="filled">
+          <Button onClick={() => onExploreMetric(measure.id)} size="xs" variant="primary">
             <CompassIcon aria-hidden="true" />
             用此指标新建探索
           </Button>
         }
         description={measure.description}
-        icon={<SigmaIcon />}
+        icon={<MetricIcon />}
         title={measure.title}
       >
         <FormulaRow catalog={catalog} measure={measure} onOpenMeasure={onOpenMeasure} />
@@ -382,7 +376,7 @@ function MeasureProfileBody({
         <InspectorRow label="时间约定">{resolveTimeContractSummary(measure, catalog)}</InspectorRow>
         {timeContextText ? <InspectorRow label="数据时效">{timeContextText}</InspectorRow> : null}
         <InspectorRow label="敏感级别">
-          <Badge variant={measure.sensitivity === "restricted" ? "warning" : "default"}>
+          <Badge variant={measure.sensitivity === "restricted" ? "warning" : "neutral"}>
             {measure.sensitivity === "restricted" ? "受限" : "公开"}
           </Badge>
         </InspectorRow>
@@ -485,14 +479,14 @@ function DimensionProfileBody({
                 valueOrder: dimension.value_order,
               })
             }
-            size="compact"
-            variant="default"
+            size="xs"
+            variant="secondary"
           >
             查看可选值
           </Button>
         }
         description={dimension.description}
-        icon={<TagIcon />}
+        icon={<DimensionIcon />}
         title={dimension.title}
       >
         {group ? <InspectorRow label="维度组">{group.title}</InspectorRow> : null}
@@ -558,7 +552,7 @@ function DomainProfileBody({
     <>
       <InspectorProfileCard
         description={domain.description}
-        icon={<LayersIcon />}
+        icon={<FolderIcon />}
         title={domain.title}
       >
         <DimensionsRow groups={compatibleGroups} onOpenDimension={onOpenDimension} />
@@ -572,7 +566,7 @@ function DomainProfileBody({
         <InspectorSection collapsible title={`包含指标（${domainMeasures.length}）`}>
           {domainMeasures.map((measure) => (
             <InspectorRow
-              icon={<SigmaIcon />}
+              icon={<MetricIcon />}
               key={measure.id}
               label={measure.title}
               onClick={() => onOpenMeasure(measure.id)}
@@ -608,7 +602,7 @@ function TermProfileBody({
       <InspectorProfileCard
         action={
           isAdmin && onEditTerm ? (
-            <Button onClick={() => onEditTerm(term)} size="compact" variant="default">
+            <Button onClick={() => onEditTerm(term)} size="xs" variant="secondary">
               编辑术语
             </Button>
           ) : undefined

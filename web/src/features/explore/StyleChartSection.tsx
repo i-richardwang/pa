@@ -44,7 +44,7 @@ import {
   TooltipPopup,
   TooltipTrigger,
 } from "#/ui/index";
-import { GHOST_SELECT_TRIGGER, ROWS_CONTENT_CLASS, StyleSelectRow } from "./StyleSelectRow";
+import { GHOST_SELECT_TRIGGER, StyleSelectRow } from "./StyleSelectRow";
 
 const SERIES_FORM_ITEMS: Record<"bar" | "line", string> = {
   bar: "柱形",
@@ -77,7 +77,7 @@ function DimensionChannelRow({
 }) {
   const selected = value ?? options[0];
   return (
-    <InspectorRow indent label={label}>
+    <InspectorRow label={label}>
       {options.length === 1 ? (
         titleOf(selected)
       ) : (
@@ -248,11 +248,10 @@ export function StyleChartSection({
                     <TooltipTrigger render={<span className="inline-flex" />}>
                       <Button
                         aria-label={onY2 ? "移至主轴" : "移至次轴"}
-                        className="text-secondary"
                         disabled={!moved}
                         onClick={() => selectChannels(moved)}
                         size="icon-xs"
-                        variant="subtle"
+                        variant="tertiary-subtle"
                       >
                         {onY2 ? <ArrowLeftToLineIcon /> : <ArrowRightToLineIcon />}
                       </Button>
@@ -269,10 +268,9 @@ export function StyleChartSection({
                 <Button
                   aria-label={isOpen ? "收起系列样式" : "展开系列样式"}
                   aria-expanded={Boolean(isOpen)}
-                  className="text-secondary"
                   onClick={() => setExpandedSeries(isOpen ? null : measureKey)}
                   size="icon-xs"
-                  variant="subtle"
+                  variant="tertiary-subtle"
                 >
                   {isOpen ? <ChevronUpIcon /> : <ChevronDownIcon />}
                 </Button>
@@ -302,7 +300,7 @@ export function StyleChartSection({
 
         {isOpen ? (
           <>
-            <InspectorRow indent label="系列颜色">
+            <InspectorRow label="系列颜色">
               <span className="flex flex-wrap justify-end gap-1">
                 {SERIES_COLORS.map((option, colorIdx) => (
                   <ColorPill
@@ -330,11 +328,7 @@ export function StyleChartSection({
   return (
     <>
       {canSelectCategoryX || splitOptions.length > 0 ? (
-        <InspectorSection
-          contentClassName={ROWS_CONTENT_CLASS}
-          icon={<LayersIcon />}
-          title="维度通道"
-        >
+        <InspectorSection icon={<LayersIcon />} title="维度通道">
           {canSelectCategoryX && (
             <DimensionChannelRow
               label="分类轴（X）"
@@ -369,7 +363,6 @@ export function StyleChartSection({
       ) : null}
 
       <InspectorSection
-        contentClassName={ROWS_CONTENT_CLASS}
         icon={<ChartColumnIcon />}
         title={canStyleSeries ? "指标与系列样式" : "显示指标"}
       >
@@ -387,18 +380,11 @@ export function StyleChartSection({
       </InspectorSection>
 
       {cartesianType !== null ? (
-        <InspectorSection
-          collapsible
-          contentClassName={ROWS_CONTENT_CLASS}
-          defaultExpanded
-          icon={<EyeIcon />}
-          title="显示"
-        >
+        <InspectorSection collapsible defaultExpanded icon={<EyeIcon />} title="显示">
           {presentation.type === "bar" && (
-            <InspectorRow indent label="方向" blocked={orientationLockedReason}>
+            <InspectorRow label="方向" blocked={orientationLockedReason}>
               <ToggleGroup
                 aria-label="柱图方向"
-                columns={2}
                 disabled={Boolean(orientationLockedReason)}
                 value={[direction]}
                 onValueChange={([next]) => {
@@ -418,7 +404,6 @@ export function StyleChartSection({
                     <Tooltip key={orientation} disabled={!reason}>
                       <TooltipTrigger render={<span className="flex" />}>
                         <ToggleGroupItem
-                          className="h-7 w-full px-2 text-2xs"
                           value={orientation}
                           disabled={Boolean(reason)}
                           aria-description={reason || undefined}
@@ -437,7 +422,6 @@ export function StyleChartSection({
             <SwitchField
               blocked={presentation.stack ? undefined : cartesian?.stackUnavailableReason}
               checked={presentation.stack === true}
-              indent
               label="堆叠显示"
               tooltip={presentation.stack ? cartesian?.stackUnavailableReason : undefined}
               onCheckedChange={(checked) =>

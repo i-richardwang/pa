@@ -250,7 +250,7 @@ test("清理 DOM 后 SSR 渲染不依赖浏览器全局对象", async () => {
       <SidebarProvider onOpenChange={() => {}} open>
         <Sidebar>导航</Sidebar>
         <SidebarInset>
-          <ToggleGroup columns={2} defaultValue={["a"]}>
+          <ToggleGroup defaultValue={["a"]}>
             <ToggleGroupItem value="a">按月</ToggleGroupItem>
             <ToggleGroupItem value="b">按季</ToggleGroupItem>
           </ToggleGroup>

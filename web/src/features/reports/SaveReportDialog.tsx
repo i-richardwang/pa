@@ -115,8 +115,7 @@ export function SaveReportDialog({
               <span className="text-secondary text-2xs">可见范围</span>
               <ToggleGroup
                 aria-label="报告可见范围"
-                bordered
-                columns={2}
+                grow
                 onValueChange={(vals) => {
                   const picked = vals[0];
                   if (picked === "private" || picked === "shared") setVisibility(picked);
@@ -145,12 +144,12 @@ export function SaveReportDialog({
             ) : null}
           </DialogPanel>
           <DialogFooter>
-            <DialogClose render={<Button variant="subtle" />}>取消</DialogClose>
+            <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
             <Button
               disabled={!name.trim() || createReport.isPending}
               loading={createReport.isPending}
               type="submit"
-              variant="filled"
+              variant="primary"
             >
               {mode === "save_as" ? "另存为" : "保存"}
             </Button>

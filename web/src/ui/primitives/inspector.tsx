@@ -1,32 +1,58 @@
-import { ChevronRightIcon } from "lucide-react";
+import { PlusIcon } from "lucide-react";
 import type * as React from "react";
 import { useState } from "react";
 import { cn } from "#/lib/cn";
-import { BlockedHint, Hint } from "#/ui/primitives/hint";
-import { SECTION_TITLE_TEXT } from "#/ui/primitives/surface";
+import { BlockedHint } from "#/ui/primitives/hint";
 
 export const INSPECTOR_SECTION_CLASS =
-  "border-b-0.5 border-trans-10 px-3 py-2.5 last:border-b-0 md:px-2.5 md:py-2 " +
-  "group-data-[face=profile]/inspector:border-b-0 group-data-[face=profile]/inspector:p-4 " +
+  "border-trans-10 md:border-b-0.5 md:border-trans-10 border-b px-3 py-2.5 md:px-2.5 md:py-2 " +
+  "group-data-[face=profile]/inspector:border-none group-data-[face=profile]/inspector:p-4 " +
   "group-data-[face=profile]/inspector:pb-0";
 
-const INSPECTOR_SECTION_HEADER_CLASS =
-  "group/panel-section-header flex h-11 items-center justify-between gap-2.5 pl-2.5 md:h-8 md:pl-2";
-const INSPECTOR_SECTION_CONTENT_CLASS =
-  "px-2.5 pt-1 md:px-2 group-data-[face=profile]/inspector:px-0";
-const INSPECTOR_SECTION_RULE_CLASS =
-  "mx-2 hidden border-trans-10 border-b-0.5 pt-4 " +
+const SECTION_HEADER_ROW =
+  "flex h-11 items-center justify-between pr-1 pl-2.5 md:h-8 md:pr-0 md:pl-2";
+const SECTION_HEADER_TRIGGER = cn(
+  SECTION_HEADER_ROW,
+  "w-full cursor-pointer rounded-lg text-left md:rounded-md disabled:pointer-events-none disabled:cursor-default focus-visible:border-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-interactive-base",
+);
+const SECTION_HEADING =
+  "flex h-full flex-1 items-center gap-2.5 font-book group-data-[face=profile]/inspector:font-medium";
+const SECTION_ADD =
+  "inline-flex size-8 items-center justify-center rounded-xl text-tertiary transition-colors hover:bg-trans-5 md:size-7 md:rounded-md md:hover:text-primary";
+const SECTION_CONTENT = "mr-1.5 ml-8 md:mr-0 group-data-[face=profile]/inspector:mx-0";
+const SECTION_RULE =
+  "mx-2 hidden border-trans-10 border-b pt-4 md:border-b-0.5 md:border-trans-10 " +
   "group-data-[face=profile]/inspector:group-[&:not(:last-child)]/section:block";
 
 // 6.5 = InspectorRow 图标宽 4 + 间距 2.5，用于子行与名称列对齐。
 export const INSPECTOR_ROW_INDENT_CLASS = "ml-6.5";
 
+function DisclosureTriangle({ expanded }: { expanded: boolean }): React.ReactElement {
+  return (
+    <svg
+      aria-hidden="true"
+      className={cn(
+        "-ml-1.5 size-4 text-tertiary transition-transform duration-150 md:size-3 md:group-hover/panel-section-header:text-primary",
+        expanded && "rotate-90",
+      )}
+      fill="currentColor"
+      viewBox="0 0 12 12"
+    >
+      <path d="M4.5 2.75v6.5L9 6z" />
+    </svg>
+  );
+}
+
+/**
+ * 右栏分节。传入 trigger 时整行标题就是选择器的触发按钮（尾部显示加号），
+ * 由调用方把按钮交给弹层组件作为 render 元素。
+ */
 export function InspectorSection({
   title,
   icon,
   blocked,
-  description,
   actions,
+  trigger,
   collapsible = false,
   defaultExpanded = true,
   children,
@@ -35,8 +61,8 @@ export function InspectorSection({
   title: React.ReactNode;
   icon?: React.ReactNode;
   blocked?: React.ReactNode;
-  description?: React.ReactNode;
   actions?: React.ReactNode;
+  trigger?: (button: React.ReactElement) => React.ReactNode;
   collapsible?: boolean;
   defaultExpanded?: boolean;
   children?: React.ReactNode;
@@ -44,74 +70,100 @@ export function InspectorSection({
 }): React.ReactElement {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const open = !collapsible || expanded;
-  const heading = (
-    <>
-      {icon ? (
-        <span
-          aria-hidden="true"
-          className="flex shrink-0 items-center text-tertiary [&_svg]:size-4"
-          data-slot="inspector-section-icon"
-        >
-          {icon}
-        </span>
-      ) : null}
-      <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-1">
-          <h3 className={cn("truncate", SECTION_TITLE_TEXT, blocked && "text-tertiary")}>
-            {title}
-          </h3>
-          {blocked ? <BlockedHint reason={blocked} /> : null}
-          {collapsible ? (
-            <ChevronRightIcon
-              aria-hidden="true"
-              className={cn(
-                "size-3 shrink-0 text-tertiary transition-transform duration-150 group-hover/disclosure:text-primary",
-                expanded && "rotate-90",
-              )}
-            />
-          ) : null}
-        </div>
-        {description ? <Hint className="truncate">{description}</Hint> : null}
-      </div>
-    </>
+  const iconSlot = icon ? (
+    <span
+      aria-hidden="true"
+      className="flex shrink-0 items-center text-tertiary [&_svg]:size-5 md:[&_svg]:size-4"
+      data-slot="inspector-section-icon"
+    >
+      {icon}
+    </span>
+  ) : null;
+  const label = (
+    <span className="flex min-w-0 items-center gap-1 pb-px">
+      <span className="truncate">{title}</span>
+      {blocked ? <BlockedHint reason={blocked} /> : null}
+    </span>
   );
-  return (
-    <section className={cn("group/section", INSPECTOR_SECTION_CLASS)} data-slot="inspector-section">
-      <header
-        className={cn(INSPECTOR_SECTION_HEADER_CLASS, collapsible && "group/disclosure")}
+  const actionSlot = actions ? (
+    <div className="flex gap-1 md:gap-0.5" data-slot="inspector-section-actions">
+      {actions}
+    </div>
+  ) : null;
+
+  let header: React.ReactNode;
+  if (trigger) {
+    const triggerNode = trigger(
+      <button
+        className={SECTION_HEADER_TRIGGER}
+        data-slot="inspector-section-trigger"
+        disabled={Boolean(blocked)}
+        type="button"
+      >
+        <span className={cn(SECTION_HEADING, blocked && "text-tertiary")}>
+          {iconSlot}
+          {blocked ? label : <span className="truncate pb-px">{title}</span>}
+        </span>
+        {blocked ? null : (
+          <span aria-hidden="true" className={SECTION_ADD}>
+            <PlusIcon className="size-5 md:size-4" />
+          </span>
+        )}
+      </button>,
+    );
+    header = actionSlot ? (
+      <div className="flex items-center" data-slot="inspector-section-header">
+        {triggerNode}
+        {actionSlot}
+      </div>
+    ) : (
+      triggerNode
+    );
+  } else {
+    header = (
+      <div
+        className={cn("group/panel-section-header", SECTION_HEADER_ROW)}
         data-slot="inspector-section-header"
       >
         {collapsible ? (
           <button
             aria-expanded={expanded}
-            className="pa-focus flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md text-left"
+            className={cn(
+              SECTION_HEADING,
+              "group -ml-1 cursor-pointer rounded-md pl-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-interactive-base",
+              blocked && "text-tertiary",
+            )}
             onClick={() => setExpanded((value) => !value)}
             type="button"
           >
-            {heading}
+            {iconSlot}
+            {label}
+            <DisclosureTriangle expanded={expanded} />
           </button>
         ) : (
-          heading
-        )}
-        {actions ? (
-          <div className="flex shrink-0 items-center gap-1" data-slot="inspector-section-actions">
-            {actions}
+          <div className={cn("group", SECTION_HEADING, blocked && "text-tertiary")}>
+            {iconSlot}
+            {label}
           </div>
-        ) : null}
-      </header>
+        )}
+        {actionSlot}
+      </div>
+    );
+  }
+
+  return (
+    <section className={cn("group/section", INSPECTOR_SECTION_CLASS)} data-slot="inspector-section">
+      {header}
       {children ? (
         <div
-          className={cn(INSPECTOR_SECTION_CONTENT_CLASS, contentClassName, !open && "hidden")}
+          className={cn(SECTION_CONTENT, contentClassName)}
           data-slot="inspector-section-content"
+          hidden={!open}
         >
           {children}
         </div>
       ) : null}
-      <div
-        aria-hidden="true"
-        className={INSPECTOR_SECTION_RULE_CLASS}
-        data-slot="inspector-section-rule"
-      />
+      <div aria-hidden="true" className={SECTION_RULE} data-slot="inspector-section-rule" />
     </section>
   );
 }
@@ -182,7 +234,6 @@ export function InspectorProfileCard({
 export function InspectorRow({
   icon,
   label,
-  indent,
   blocked,
   actions,
   onClick,
@@ -190,7 +241,6 @@ export function InspectorRow({
 }: {
   icon?: React.ReactNode;
   label: React.ReactNode;
-  indent?: boolean;
   blocked?: React.ReactNode;
   actions?: React.ReactNode;
   onClick?: () => void;
@@ -198,7 +248,6 @@ export function InspectorRow({
 }): React.ReactElement {
   const box = cn(
     "flex min-h-11 min-w-0 grow items-center justify-between gap-3 rounded-md px-2 text-left text-xs md:min-h-8",
-    indent && INSPECTOR_ROW_INDENT_CLASS,
     onClick && "pa-focus cursor-pointer hover:bg-trans-5",
   );
   const name = (

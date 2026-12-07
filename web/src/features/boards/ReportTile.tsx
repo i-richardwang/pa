@@ -141,11 +141,7 @@ export function ReportTile({
         <Tooltip>
           <TooltipTrigger
             render={
-              <Badge
-                className="shrink-0"
-                data-testid={`tile-${run?.time_override_status}-time`}
-                variant="default"
-              />
+              <Badge className="shrink-0" data-testid={`tile-${run?.time_override_status}-time`} />
             }
           >
             {timeOverrideLabel}
@@ -166,7 +162,7 @@ export function ReportTile({
         disabled={!canMoveUp}
         onClick={onMoveUp}
         size="icon-xs"
-        variant="subtle"
+        variant="tertiary"
       >
         <ArrowUpIcon aria-hidden="true" />
       </Button>
@@ -176,7 +172,7 @@ export function ReportTile({
         disabled={!canMoveDown}
         onClick={onMoveDown}
         size="icon-xs"
-        variant="subtle"
+        variant="tertiary"
       >
         <ArrowDownIcon aria-hidden="true" />
       </Button>
@@ -187,7 +183,7 @@ export function ReportTile({
               aria-label="瓦片操作"
               className={tileActionTriggerClass}
               size="icon-xs"
-              variant="subtle"
+              variant="tertiary"
             />
           }
         >
@@ -228,7 +224,7 @@ export function ReportTile({
         loading={exportMutation.isPending}
         onClick={() => void handleExportCsv()}
         size="icon-xs"
-        variant="subtle"
+        variant="tertiary"
       >
         <DownloadIcon aria-hidden="true" />
       </Button>
@@ -239,7 +235,7 @@ export function ReportTile({
               aria-label="瓦片操作"
               className={tileActionTriggerClass}
               size="icon-xs"
-              variant="subtle"
+              variant="tertiary"
             />
           }
         >

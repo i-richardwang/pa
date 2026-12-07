@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
-  INSPECTOR_ROW_INDENT_CLASS,
   InspectorBody,
   InspectorProfileCard,
   InspectorRow,
@@ -51,17 +50,42 @@ test("字符串值按值样式排版，节点值原样渲染；图标位可以�
 
 test("行动作渲染在行框之外；名称只在配置栏使用弱化字色", () => {
   const markup = renderToStaticMarkup(
-    <InspectorRow actions={<button type="button">移除</button>} indent label="入职人数" />,
+    <InspectorRow actions={<button type="button">移除</button>} label="入职人数" />,
   );
   expect(markup.indexOf('data-slot="inspector-row-box"')).toBeLessThan(markup.indexOf("移除"));
-  expect(markup).toContain(INSPECTOR_ROW_INDENT_CLASS);
-  expect(renderToStaticMarkup(<InspectorRow label="入职人数" />)).not.toContain(
-    INSPECTOR_ROW_INDENT_CLASS,
-  );
   expect(markup).toContain("min-h-11");
   expect(markup).toContain("md:min-h-8");
   expect(markup).toContain(`${SETTINGS}text-secondary`);
   expect(markup).not.toMatch(/(?<!:)\btext-secondary\b/);
+});
+
+test("传入 trigger 时整行标题是触发按钮，尾部显示加号；受限时禁用且不显示加号", () => {
+  const markup = renderToStaticMarkup(
+    <InspectorSection icon={<svg />} title="分组" trigger={(button) => button}>
+      <InspectorRow label="部门" />
+    </InspectorSection>,
+  );
+  expect(markup).toMatch(/<button class="[^"]*md:h-8[^"]*" data-slot="inspector-section-trigger"/);
+  expect(markup).toContain("font-book");
+  expect(markup).toContain("md:size-7 md:rounded-md");
+  expect(markup).toContain("mr-1.5 ml-8 md:mr-0");
+
+  const blocked = renderToStaticMarkup(
+    <InspectorSection blocked="当前指标不支持" title="分组" trigger={(button) => button} />,
+  );
+  expect(blocked).toContain("disabled");
+  expect(blocked).not.toContain("md:size-7 md:rounded-md");
+});
+
+test("可折叠分节用标题按钮切换，收起时内容隐藏", () => {
+  const markup = renderToStaticMarkup(
+    <InspectorSection collapsible defaultExpanded={false} title="选项">
+      <InspectorRow label="显示数值" />
+    </InspectorSection>,
+  );
+  expect(markup).toContain('aria-expanded="false"');
+  expect(markup).toContain("group/panel-section-header");
+  expect(markup).toMatch(/data-slot="inspector-section-content" hidden=""/);
 });
 
 test("详情栏密度由 InspectorBody 设置，分节和行按该密度渲染", () => {
@@ -76,7 +100,7 @@ test("详情栏密度由 InspectorBody 设置，分节和行按该密度渲染",
   expect(markup).toContain("group/inspector");
   expect(markup).toContain(`${PROFILE}p-4`);
   expect(markup).toContain('data-slot="inspector-section-rule"');
-  expect(markup).toContain(`${PROFILE}px-0`);
+  expect(markup).toContain(`${PROFILE}mx-0`);
   expect(markup).toContain(`${PROFILE}py-0.5`);
   expect(markup).toContain("font-medium");
 

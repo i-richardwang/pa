@@ -281,8 +281,8 @@ export function CalcColumnDialog({
           </div>
         </DialogPanel>
         <DialogFooter>
-          <DialogClose render={<Button variant="subtle" />}>取消</DialogClose>
-          <Button disabled={!canSubmit} onClick={submit} variant="filled">
+          <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
+          <Button disabled={!canSubmit} onClick={submit} variant="primary">
             {existing ? "保存修改" : "添加计算列"}
           </Button>
         </DialogFooter>
@@ -380,13 +380,13 @@ export function PercentColumnDialog({
           </Select>
         </DialogPanel>
         <DialogFooter>
-          <DialogClose render={<Button variant="subtle" />}>取消</DialogClose>
+          <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
           <Button
             disabled={!canSubmit}
             onClick={() =>
               canSubmit && onSave({ metric, overDimension, title: title.trim() || undefined })
             }
-            variant="filled"
+            variant="primary"
           >
             {existing ? "保存修改" : "添加占比列"}
           </Button>

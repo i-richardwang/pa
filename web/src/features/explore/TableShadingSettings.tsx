@@ -128,12 +128,7 @@ export function TableShadingSettings({
           ))}
         </span>
       </PopoverTrigger>
-      <PopoverPopup
-        align="end"
-        className="p-1.5"
-        data-slot="table-shading-settings"
-        width="settings"
-      >
+      <PopoverPopup align="end" className="p-1.5" data-slot="table-shading-settings" width="medium">
         <PopupTitle>热力色阶</PopupTitle>
         <div className="flex justify-center gap-2 py-2">
           <button
@@ -211,7 +206,7 @@ export function TableShadingSettings({
                     aria-pressed={flipped}
                     onClick={() => onChange({ flipped: flipped ? undefined : true })}
                     size="icon-sm"
-                    variant="subtle"
+                    variant="tertiary"
                   />
                 }
               >

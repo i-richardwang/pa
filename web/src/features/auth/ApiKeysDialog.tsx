@@ -116,7 +116,7 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
                 </code>{" "}
                 接入 /mcp。
               </p>
-              <Button onClick={() => setCreateOpen(true)} variant="filled">
+              <Button onClick={() => setCreateOpen(true)} variant="primary">
                 <PlusIcon aria-hidden="true" />
                 新建密钥
               </Button>
@@ -166,13 +166,13 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
                             </div>
                           </div>
                         </TableCell>
-                        <TableCell className="hidden text-secondary text-xs sm:table-cell">
+                        <TableCell className="hidden text-secondary sm:table-cell">
                           {formatDateTime(item.created_at)}
                         </TableCell>
-                        <TableCell className="hidden text-secondary text-xs md:table-cell">
+                        <TableCell className="hidden text-secondary md:table-cell">
                           {formatDateTime(item.last_request, "未使用")}
                         </TableCell>
-                        <TableCell className="text-xs">
+                        <TableCell>
                           {item.expires_at === null ? (
                             <span className="text-secondary">永不过期</span>
                           ) : expired ? (
@@ -188,8 +188,8 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
                             aria-label={`吊销 ${item.name || "未命名"}`}
                             disabled={revokeMutation.isPending}
                             onClick={() => setRevokeTarget(item)}
-                            size="compact"
-                            variant="danger-subtle"
+                            size="xs"
+                            variant="secondary-destructive"
                           >
                             <Trash2Icon aria-hidden="true" />
                             吊销
@@ -203,7 +203,7 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
             )}
           </DialogPanel>
           <DialogFooter>
-            <DialogClose render={<Button variant="subtle" />}>关闭</DialogClose>
+            <DialogClose render={<Button variant="tertiary" />}>关闭</DialogClose>
           </DialogFooter>
         </DialogPopup>
       </Dialog>
@@ -224,8 +224,10 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogClose render={<Button variant="subtle" />}>取消</AlertDialogClose>
-            <AlertDialogClose render={<Button onClick={handleConfirmRevoke} variant="danger" />}>
+            <AlertDialogClose render={<Button variant="tertiary" />}>取消</AlertDialogClose>
+            <AlertDialogClose
+              render={<Button onClick={handleConfirmRevoke} variant="primary-destructive" />}
+            >
               确认吊销
             </AlertDialogClose>
           </AlertDialogFooter>
@@ -351,12 +353,12 @@ function CreateApiKeyDialog({
                 ) : null}
               </DialogPanel>
               <DialogFooter>
-                <DialogClose render={<Button variant="subtle" />}>取消</DialogClose>
+                <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
                 <Button
                   disabled={name.trim().length === 0}
                   loading={createMutation.isPending}
                   type="submit"
-                  variant="filled"
+                  variant="primary"
                 >
                   创建密钥
                 </Button>
@@ -411,7 +413,7 @@ function IssuedKeyStep({
           />
           我已安全保存此密钥
         </label>
-        <Button disabled={!saved} onClick={onDone} variant="filled">
+        <Button disabled={!saved} onClick={onDone} variant="primary">
           完成
         </Button>
       </DialogFooter>

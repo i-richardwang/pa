@@ -327,8 +327,8 @@ function BoardSession({ boardId, search, onSearchChange }: BoardPageProps): Reac
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogClose render={<Button variant="subtle" />}>留在此页</AlertDialogClose>
-            <Button onClick={handleConfirmLeave} variant="danger">
+            <AlertDialogClose render={<Button variant="tertiary" />}>留在此页</AlertDialogClose>
+            <Button onClick={handleConfirmLeave} variant="primary-destructive">
               放弃改动
             </Button>
           </AlertDialogFooter>

@@ -153,7 +153,7 @@ function MetricColumnDialog({
                 }
                 placeholder="搜索筛选维度"
                 trigger={
-                  <Button size="compact" variant="subtle">
+                  <Button size="xs" variant="tertiary">
                     <PlusIcon aria-hidden="true" className="size-3.5" />
                     添加筛选
                   </Button>
@@ -168,8 +168,8 @@ function MetricColumnDialog({
           </div>
         </DialogPanel>
         <DialogFooter>
-          <DialogClose render={<Button variant="subtle" />}>取消</DialogClose>
-          <Button onClick={commit} variant="filled">
+          <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
+          <Button onClick={commit} variant="primary">
             应用列设置
           </Button>
         </DialogFooter>

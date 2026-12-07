@@ -79,7 +79,7 @@ export function TablePager({
                   <Button
                     disabled={pageIndex <= 0}
                     onClick={() => onOffset((pageIndex - 1) * size)}
-                    variant="default"
+                    variant="secondary"
                   />
                 }
               />
@@ -91,7 +91,7 @@ export function TablePager({
                   <Button
                     disabled={pageIndex >= pageCount - 1}
                     onClick={() => onOffset((pageIndex + 1) * size)}
-                    variant="default"
+                    variant="secondary"
                   />
                 }
               />

@@ -88,11 +88,7 @@ function Toasts(): React.ReactElement {
                     aria-label="关闭"
                     data-slot="toast-close"
                     render={
-                      <Button
-                        className="shrink-0 text-secondary hover:text-primary"
-                        size="icon-sm"
-                        variant="subtle"
-                      />
+                      <Button className="shrink-0" size="icon-sm" variant="tertiary-subtle" />
                     }
                   >
                     <XIcon className="size-4" />

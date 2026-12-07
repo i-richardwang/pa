@@ -43,21 +43,16 @@ export function WorkbenchInspector({
       <Titlebar align="between" className="gap-2 border-trans-10 border-b">
         <ToggleGroup
           aria-label="配置面板切换"
-          bordered
           className="flex-1"
-          columns={2}
+          grow
           onValueChange={(vals) => {
             const picked = vals[0];
             if (picked === "data" || picked === "style") onChangeTab(picked);
           }}
           value={[inspectorTab]}
         >
-          <ToggleGroupItem className="h-7 text-2xs" value="data">
-            数据
-          </ToggleGroupItem>
-          <ToggleGroupItem className="h-7 text-2xs" value="style">
-            样式
-          </ToggleGroupItem>
+          <ToggleGroupItem value="data">数据</ToggleGroupItem>
+          <ToggleGroupItem value="style">样式</ToggleGroupItem>
         </ToggleGroup>
         <HeaderIconButton label="收起配置栏" onClick={onClose}>
           <PanelRightIcon aria-hidden="true" />
@@ -89,7 +84,7 @@ export function WorkbenchInspector({
           disabled={isRunning || hasDiagnostics}
           loading={isRunning}
           onClick={onRunQuery}
-          variant="filled"
+          variant="primary"
         >
           <PlayIcon aria-hidden="true" />
           运行查询

@@ -368,8 +368,8 @@ export function RecordSheet({
                                     event.stopPropagation();
                                     setSelectedRow(row);
                                   }}
-                                  size="compact"
-                                  variant="subtle"
+                                  size="xs"
+                                  variant="tertiary"
                                 >
                                   查看
                                 </Button>

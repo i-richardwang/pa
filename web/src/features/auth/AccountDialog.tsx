@@ -67,7 +67,7 @@ export function AccountDialog({
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
                 <span className="truncate font-book text-base text-primary">{principal.name}</span>
-                <Badge variant={principal.role === "admin" ? "success" : "default"}>
+                <Badge variant={principal.role === "admin" ? "success" : "neutral"}>
                   {roleLabel}
                 </Badge>
               </div>
@@ -79,7 +79,7 @@ export function AccountDialog({
             <InspectorRow label="姓名">{principal.name}</InspectorRow>
             <InspectorRow label="邮箱">{principal.email}</InspectorRow>
             <InspectorRow label="角色">
-              <Badge variant={principal.role === "admin" ? "success" : "default"}>
+              <Badge variant={principal.role === "admin" ? "success" : "neutral"}>
                 {roleLabel}
               </Badge>
             </InspectorRow>
@@ -130,7 +130,7 @@ export function AccountDialog({
           </section>
         </DialogPanel>
         <DialogFooter>
-          <DialogClose render={<Button variant="subtle" />}>关闭</DialogClose>
+          <DialogClose render={<Button variant="tertiary" />}>关闭</DialogClose>
         </DialogFooter>
       </DialogPopup>
     </Dialog>

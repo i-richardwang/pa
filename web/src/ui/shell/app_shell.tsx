@@ -296,23 +296,20 @@ function ShellTitlebar({
   return (
     <Titlebar className="gap-0">
       {showTrigger ? <SidebarTrigger className="-ms-1" title="打开侧栏" /> : null}
-      <div className="flex min-w-0 flex-1 items-center gap-1 truncate px-2.5 pb-0.5 text-left font-book text-primary text-xs">
+      <div className="flex min-w-0 flex-1 items-center gap-1 truncate px-2.5 pb-0.5 text-left font-medium text-primary text-sm">
         {detailCrumb ? (
-          <nav aria-label="面包屑" className="flex min-w-0 items-center gap-1.5">
+          <nav aria-label="面包屑" className="flex min-w-0 items-center gap-1">
             <a
-              className="hidden truncate font-book text-gray-stronger transition-colors hover:text-primary sm:inline"
+              className="hidden cursor-pointer truncate hover:opacity-60 sm:inline"
               href={detailCrumb.parentHref}
               onClick={handleCrumbClick}
             >
               {detailCrumb.parentLabel}
             </a>
-            <span
-              aria-hidden="true"
-              className="hidden shrink-0 font-normal text-tertiary sm:inline"
-            >
+            <span aria-hidden="true" className="hidden shrink-0 px-1.5 text-trans-15 sm:inline">
               /
             </span>
-            <span aria-current="page" className="truncate font-book text-primary">
+            <span aria-current="page" className="truncate">
               {detailCrumb.current}
             </span>
           </nav>

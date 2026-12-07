@@ -214,7 +214,7 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
             className="mt-2 h-13 w-full rounded-[7px] text-base font-normal"
             loading={pending}
             type="submit"
-            variant="filled"
+            variant="primary"
           >
             登录
           </Button>

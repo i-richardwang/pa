@@ -1,16 +1,13 @@
 import { LoadingMark } from "@pa/result-view";
 import type * as React from "react";
 import { useEffect, useMemo, useState } from "react";
-import { AutocompleteGroupLabel } from "#/ui/primitives/autocomplete";
 import {
   Command,
-  CommandCollection,
   CommandDialog,
   CommandDialogPopup,
   CommandEmpty,
   type CommandFinalFocus,
   CommandFooter,
-  CommandGroup,
   CommandInput,
   CommandItem,
   CommandKbd,
@@ -25,7 +22,6 @@ import {
   itemKey,
   itemLabel,
   itemText,
-  type PaletteGroup,
   type PaletteItem,
   type PaletteSources,
 } from "./palette_item.tsx";
@@ -90,15 +86,17 @@ export function CommandPalette({
   const hasKeys = Boolean(onOpenKeys);
   const hasSettings = Boolean(onOpenSettings);
 
-  const groups = useMemo<PaletteGroup[]>(
+  // 结果为单一列表，按分组顺序排列，右侧类型标注代替分组标题。
+  const items = useMemo<PaletteItem[]>(
     () =>
       buildPaletteGroups(sources, navItems, {
         hasAccount,
         hasKeys,
         hasSettings,
-      }),
+      }).flatMap((group) => group.items),
     [sources, navItems, hasAccount, hasKeys, hasSettings],
   );
+  const searching = query.trim() !== "";
 
   const isLoading = Boolean(
     sources?.isLoading ||
@@ -138,48 +136,48 @@ export function CommandPalette({
     <CommandDialog onOpenChange={onOpenChange} open={open}>
       <CommandDialogPopup finalFocus={finalFocus}>
         <Command
-          items={groups}
+          items={items}
           itemToStringValue={(it: unknown) => itemText(it as PaletteItem)}
           onValueChange={setQuery}
           value={query}
         >
           <CommandInput aria-label="全局搜索" placeholder={placeholder} />
-          <CommandPanel>
-            <CommandEmpty>
-              {isLoading ? <LoadingMark size="small" /> : "没有匹配的结果"}
-            </CommandEmpty>
-            <CommandList>
-              {(group: PaletteGroup) => (
-                <CommandGroup items={group.items} key={group.value}>
-                  <AutocompleteGroupLabel className="px-3.5 pt-2 pb-1 font-normal text-3xs text-tertiary">
-                    {group.value}
-                  </AutocompleteGroupLabel>
-                  <CommandCollection>
-                    {(item: PaletteItem) => (
-                      <CommandItem key={itemKey(item)} onClick={() => pick(item)} value={item}>
-                        <span className="flex w-5 shrink-0 justify-center text-secondary [&_svg]:size-4">
-                          {itemIcon(item)}
-                        </span>
-                        <span className="min-w-0 flex-1 truncate pb-0.5 leading-none">
-                          {itemLabel(item)}
-                        </span>
-                        <span className="shrink-0 pb-0.5 text-tertiary text-xs">
-                          {itemHint(item)}
-                        </span>
-                      </CommandItem>
-                    )}
-                  </CommandCollection>
-                </CommandGroup>
-              )}
-            </CommandList>
-          </CommandPanel>
+          {searching ? (
+            <CommandPanel>
+              <CommandEmpty>
+                {isLoading ? <LoadingMark size="small" /> : "没有匹配的结果"}
+              </CommandEmpty>
+              <CommandList>
+                {(item: PaletteItem) => (
+                  <CommandItem key={itemKey(item)} onClick={() => pick(item)} value={item}>
+                    <span className="flex w-5 shrink-0 justify-center text-secondary [&_svg]:size-6 md:[&_svg]:size-5">
+                      {itemIcon(item)}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate pb-0.5 leading-none">
+                      <span className="text-base">{itemLabel(item)}</span>
+                    </span>
+                    <span className="pb-0.5 text-sm text-tertiary capitalize">
+                      {itemHint(item)}
+                    </span>
+                  </CommandItem>
+                )}
+              </CommandList>
+            </CommandPanel>
+          ) : null}
           <CommandFooter>
-            {isLoading ? <LoadingMark decorative size="small" /> : null}
-            <span className="ms-auto flex shrink-0 items-center gap-1">
-              <CommandKbd>↑↓</CommandKbd>
-              <CommandKbd>↵</CommandKbd>
-              <CommandKbd>esc</CommandKbd>
-            </span>
+            {searching ? (
+              <>
+                <span className="flex-1" />
+                <CommandKbd>↑</CommandKbd>
+                <CommandKbd>↓</CommandKbd>
+                <CommandKbd>↵</CommandKbd>
+              </>
+            ) : (
+              <>
+                <span className="flex-1 text-tertiary">搜索指标、维度、报告、看板和页面</span>
+                <CommandKbd>Esc</CommandKbd>
+              </>
+            )}
           </CommandFooter>
         </Command>
       </CommandDialogPopup>

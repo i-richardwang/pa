@@ -291,7 +291,11 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
 
     rtl.fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     expect(paletteEvents).toEqual([true]);
-    expect(view.getByLabelText("全局搜索")).toBeTruthy();
+    const search = view.getByLabelText("全局搜索");
+    expect(view.queryByText("人力总览")).toBeNull();
+    expect(view.getByText("搜索指标、维度、报告、看板和页面")).toBeTruthy();
+
+    rtl.fireEvent.change(search, { target: { value: "人力" } });
     expect(view.getByText("人力总览")).toBeTruthy();
 
     rtl.fireEvent.click(view.getByText("人力总览"));

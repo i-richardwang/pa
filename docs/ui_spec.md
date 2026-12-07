@@ -12,8 +12,9 @@
 ## 1. 视觉与反馈原则
 
 - 共享色值与字体来自 `packages/result-view/src/tokens.css` 与 `design_tokens.ts`，业务页面、路由与组合组件禁止书写裸十六进制色值。
-- 令牌按角色命名，不带项目前缀：文字 `primary` / `secondary` / `tertiary` / `inverse` 与 `gray-strong` / `gray-stronger` / `gray-strongest`；实色底面 `app-background`、`surface-primary` / `secondary` / `tertiary` / `inverse` / `control` / `elevated`；描边、分隔线、悬停与选中底统一使用半透明层 `trans-2` / `5` / `10` / `15` / `20` / `25`；交互与语义色为 `interactive-*`、`highlight*`、`negative`、`positive`、`yellow-*`；浮层底为 `bg-popover` / `bg-modal`。
-- 字号为 `text-3xs` 至 `text-4xl`，每档自带行高；字重为 `normal` 420、`book` 450、`medium` 520、`semibold` 580、`bold` 700。阴影使用 `shadow-control`、`shadow-app-section`、`shadow-focus-glow`、`shadow-popover-glow`；标题栏高度用 `h-titlebar`，半像素描边用 `border-0.5` 系列。`web/src/lib/cn.ts` 的 tailwind-merge 配置须登记 Tailwind 默认值之外的主题键，否则合并类名时会误删。
+- 令牌按角色命名，不带项目前缀：文字 `primary` / `secondary` / `tertiary` / `inverse` / `disabled` 与 `gray-strong` / `gray-stronger` / `gray-strongest` / `gray-weak` / `gray-weaker`；实色底面 `app-background`、`surface-primary` / `secondary` / `tertiary` / `inverse` / `control` / `elevated`；描边、分隔线、悬停与选中底统一使用半透明层 `trans-2` / `5` / `10` / `15` / `20` / `25`（选中态描边另有 `trans-blue`）；交互与语义色为 `interactive-*`、`highlight*`、`blue-*`、`negative` 与 `negative-weak` / `strong` / `weaker` / `surface`、`positive`、`yellow-*`；浮层底为 `bg-popover` / `bg-modal`。
+- 主题偏好写在根元素 `data-theme` 上，未设置时跟随系统；Tailwind 的 `dark:` 变体按同一规则生效，令牌本身用 `light-dark()` 切换。
+- 字号为 `text-3xs` 至 `text-4xl`，每档自带行高；字重为 `normal` 420、`book` 450、`medium` 520、`semibold` 580、`bold` 700。阴影使用 `shadow-control`、`shadow-app-section`、`shadow-focus-glow`、`shadow-popover-glow`、`shadow-checkbox`；标题栏高度用 `h-titlebar`，半像素描边用 `border-0.5` 系列。`web/src/lib/cn.ts` 的 tailwind-merge 配置须登记 Tailwind 默认值之外的主题键，否则合并类名时会误删。
 - 图表默认色板共 12 色，浅色与深色主题取同一组色值；`tokens.css` 与 `design_tokens.ts` 的取值由 `design_tokens.test.ts` 校验一致。
 - 工作区以中性底色、细描边与留白区分层级，主内容卡内不套卡；彩色用于数据系列、焦点和语义反馈，危险色仅用于破坏性操作。
 - 悬停只标示指针位置，不引入新色义；禁用态不加可用态没有的边框或底色；聚焦与悬停不叠加出第三种样式；页面选中区与浮层菜单选中行样式不混用。
@@ -43,3 +44,22 @@
 - **工作台**：外框为背景画布、声明式分组左侧栏与唯一滚动主区，窄屏下配置栏改浮层。新探索、已保存报告与历史运行共用同一工作台编辑器，标题原位编辑；数据配置栏按“筛选 → 指标 → 分组”顺序排列，辅以可折叠的“排序与汇总”（总计、排序、Top-N 与结果条件），共享期间在底栏，列级独立期间覆盖与局部筛选独立保留。主体标记草稿与已运行条件的差异，导出与构成记录始终关联已运行结果；指标、维度与时间双向禁用不可选项并展示同一原因，历史冲突在运行时报错而不静默改写。样式面板按当前结果禁用无法绘制的图型，单指标通道使用单选控件，唯一不可改通道展示为只读项，总计开关仅在表格样式中显示。
 - **看板**：卡片引用报告。看板期间只作用于继承共享期间的列，界面提示期间部分生效或被忽略。启用组织筛选后在查看者授权范围内重算。共享看板涉及私有报告时，向所有者展示待发布列表并取得确认。报告与看板修订冲突时保留草稿并提示重新载入，离开未保存工作区前提示确认。
 - **治理与授权**：权限决定编辑和管理入口。目录诊断展示聚合计数，定性目录缺口在反馈中查看。能力地图只展示有业务名称且含公开成员的构件。OAuth 同意页从服务端取得已校验的客户端信息后才显示授权操作。
+
+## 5. 共享控件
+
+以下约定由 `web/src/ui/primitives/`、`web/src/ui/kit/` 与 `web/src/ui/shell/` 实现，业务页面不再用 className 覆盖其字号、圆角、内边距与配色。
+
+- **键盘焦点**：按钮、分段项与表头排序等按钮类控件显示 1.5px `interactive-base` 外环（`pa-focus`、`FOCUS_RING`）；输入框、搜索框与选择框在内部控件获得键盘焦点时外框改为 `interactive-base` 描边并加 `shadow-focus-glow`（`pa-focus-within`、`CONTROL_FOCUS`）。
+- **按钮**：变体为 `primary`（反色实底）、`secondary`（控件外观：`trans-10` 描边、`surface-control` 底、`shadow-control`，悬停加深描边与底色）、`tertiary`（透明，悬停 `trans-5`）、`tertiary-subtle`（同上但字色 `secondary`）、`primary-destructive`、`secondary-destructive`；尺寸为 `default`、`xs`、`icon`、`icon-sm`、`icon-xs`。文字按钮恒为胶囊形，图标按钮为圆角方形，标题栏图标按钮用 `circular`。禁用的文字与图标按钮去掉底色和阴影，只保留弱化字色。
+- **选择框触发器**：`outline` 与 `secondary` 按钮同一外观，`ghost` 透明并在悬停与展开时显示 `trans-5`；尺寸 `sm`、`default`、`field`；右侧上下箭头为 `text-tertiary`，禁用时文字与图标改为 `disabled`。
+- **输入框**：透明底、`trans-10` 描边，悬停 `trans-15`；占位文字用 `input-placeholder`；禁用时文字与占位文字为 `disabled`。列表页搜索框窄屏为胶囊形，桌面为圆角 8px。
+- **分段控件**（`ToggleGroup`）：轨道默认无底色，`surface` 时使用 `surface-primary`；选中滑块为 `trans-5`，深色主题加 `trans-2` 内描边；未选项 `text-secondary`、悬停 `gray-stronger`，选中项 `text-primary` 且不加粗。`grow` 让各项等分铺满，否则按内容宽度；尺寸 `default`（桌面 32px）与 `small`（28px）。
+- **浮层**：下拉、菜单、选择器与弹出面板共用同一表面（`bg-popover`、`backdrop-blur-lg`、`shadow-popover-glow`，桌面圆角 14px）与开合动效。行最小高 32px、圆角 10px，高亮 `trans-5`；分组标签为 `text-tertiary`、桌面 12px；分组之间、分节之间用 0.5px `trans-15` 分隔线；单选列表在选中行尾部显示对勾。宽度档为 `x-small`、`small`、`medium`、`large`、`flexible`。
+- **命令面板**：宽 600px，圆角 16px。未输入时只显示提示与 Esc 键帽；输入后显示单一结果列表，每行带类型图标与右侧类型标注，不再按分组列出全部条目。
+- **右栏分节**（`InspectorSection`）：各节以 0.5px 底边分隔；标题 13px、`book` 字重，前置 16px `text-tertiary` 图标。传入 `trigger` 时整行标题就是选择器入口，尾部显示加号，受限时整行禁用并显示原因；内容区相对标题左缩进 32px；可折叠分节在标题后显示三角标识。详情栏（`face="profile"`）的分节不画分隔线，标题用 `medium` 字重。
+- **表格**：表头 `text-tertiary`、常规字重；行线为 `gray-weaker`，行悬停 `trans-2`；行操作菜单（`RowMenu`）仅在行悬停、键盘聚焦或菜单展开时显示，粗指针设备上常显。列表筛选分段（`ListSegment`）选中为 `trans-5` 底。
+- **复选框、单选与开关**：未选中为 `trans-5` 底加 `trans-10` 描边；选中后复选框与单选改为 `interactive-strong` 实底、`trans-blue` 描边与白色标记；开关选中为 `interactive-base`，白色滑块。三者禁用时降低不透明度。
+- **徽标**（`Badge`）：胶囊形描边，默认 `trans-10` 描边配 `text-secondary`，另有 `error`、`success`、`warning` 语义变体。
+- **提示**（`Tooltip`）：反色底、圆角 8px、12px `book` 字重，最宽 200px；悬停 500ms 后出现，离开 200ms 后关闭；窄屏不显示，因此提示里不放唯一的操作入口。
+- **指标与维度图标**：指标用菱形（`MetricIcon`），维度用层叠（`DimensionIcon`），目录、选择器、配置栏、能力地图与命令面板统一使用这一对；指标域等分组对象改用文件夹图标。
+- **应用外框**：外框四周留 6px，主内容卡带 `shadow-app-section` 与 0.5px 描边；左栏分组标题为 13px `book` 字重的 `text-tertiary`，工作区名称为 `medium` 字重；标题栏标题与面包屑为 14px `medium` 字重。

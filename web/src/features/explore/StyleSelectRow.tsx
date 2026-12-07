@@ -10,7 +10,6 @@ import {
 } from "#/ui/index";
 
 export const GHOST_SELECT_TRIGGER = "w-auto justify-end";
-export const ROWS_CONTENT_CLASS = "px-0 md:px-0";
 
 export function StyleSelectRow<K extends string>({
   label,
@@ -31,7 +30,7 @@ export function StyleSelectRow<K extends string>({
       }}
       value={value}
     >
-      <InspectorRow indent label={<SelectLabel>{label}</SelectLabel>}>
+      <InspectorRow label={<SelectLabel>{label}</SelectLabel>}>
         <SelectTrigger
           aria-label={label}
           className={GHOST_SELECT_TRIGGER}

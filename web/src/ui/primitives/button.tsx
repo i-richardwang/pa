@@ -5,33 +5,70 @@ import { cva, type VariantProps } from "class-variance-authority";
 import type * as React from "react";
 import { cn } from "#/lib/cn";
 
+export const FOCUS_RING =
+  "focus-visible:outline-none focus-visible:ring-[1.5px] focus-visible:ring-interactive-base";
+
+export const CONTROL_SURFACE =
+  "border border-trans-10 bg-surface-control shadow-control md:hover:border-trans-15 md:hover:bg-surface-control-hover dark:border-trans-5 dark:md:hover:border-trans-10";
+
+const FILLED_DISABLED =
+  "not-data-loading:disabled:bg-trans-5 not-data-loading:disabled:text-trans-25";
+const PLAIN_DISABLED =
+  "disabled:bg-none disabled:shadow-none not-data-loading:disabled:text-trans-20";
+const FILLED_FEEDBACK =
+  "transition-opacity duration-300 ease-out hover:opacity-85 active:opacity-70";
+
 export const buttonVariants = cva(
-  "pa-focus relative inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-1.5 whitespace-nowrap border font-book text-xs pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 disabled:pointer-events-none not-data-loading:disabled:text-trans-20 data-loading:select-none data-loading:text-transparent [&_svg:not([class*='size-'])]:size-4 [&_svg]:pointer-events-none [&_svg]:-mx-0.5 [&_svg]:shrink-0",
+  cn(
+    "relative inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-full font-book text-xs disabled:pointer-events-none disabled:cursor-default data-loading:select-none data-loading:text-transparent [&_svg:not([class*='size-'])]:size-4 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+    FOCUS_RING,
+  ),
   {
     defaultVariants: {
+      circular: false,
       size: "default",
-      variant: "default",
+      variant: "secondary",
     },
     variants: {
       size: {
-        default: "h-8 rounded-full px-[calc(--spacing(3)-1px)]",
-        lg: "h-10 rounded-full px-[calc(--spacing(3.5)-1px)]",
-        compact: "h-6 gap-1 rounded-full px-[calc(--spacing(2.5)-1px)] text-2xs",
-        icon: "size-8 rounded-full",
-        "icon-sm": "size-7 rounded-md",
-        "icon-xs": "size-6 rounded-md [&_svg:not([class*='size-'])]:size-3.5",
+        default: "h-10 px-3.5 md:h-8 md:px-3",
+        xs: "h-7 gap-1.5 px-3 md:h-6 md:gap-1 md:px-2.5",
+        icon: "size-10 rounded-[10px] md:size-8 md:rounded-lg",
+        "icon-sm": "size-8 rounded-lg md:size-7 md:rounded-md",
+        "icon-xs": "size-7 rounded-lg md:size-6 md:rounded-md",
       },
       variant: {
-        default:
-          "border-trans-10 bg-transparent text-primary hover:border-trans-15 data-pressed:bg-trans-2 *:data-[slot=loading-mark]:text-primary",
-        filled:
-          "border-transparent bg-surface-inverse text-inverse transition-opacity duration-300 ease-out hover:opacity-85 data-pressed:opacity-70 not-data-loading:disabled:bg-trans-5 not-data-loading:disabled:text-primary/25 *:data-[slot=loading-mark]:text-inverse",
-        subtle:
-          "border-transparent text-primary hover:bg-trans-5 data-pressed:bg-trans-5 *:data-[slot=loading-mark]:text-primary",
-        danger:
-          "border-transparent bg-negative text-inverse transition-opacity duration-300 ease-out hover:opacity-85 data-pressed:opacity-70 not-data-loading:disabled:bg-trans-5 not-data-loading:disabled:text-primary/25 *:data-[slot=loading-mark]:text-inverse",
-        "danger-subtle":
-          "border-transparent text-negative hover:bg-negative/8 data-pressed:bg-negative/8 *:data-[slot=loading-mark]:text-negative",
+        primary: cn(
+          "bg-surface-inverse text-inverse *:data-[slot=loading-mark]:text-inverse",
+          FILLED_DISABLED,
+          FILLED_FEEDBACK,
+        ),
+        secondary: cn(
+          CONTROL_SURFACE,
+          "text-primary active:bg-trans-2 *:data-[slot=loading-mark]:text-primary",
+          PLAIN_DISABLED,
+        ),
+        tertiary: cn(
+          "bg-transparent text-primary hover:bg-trans-5 active:bg-trans-5 data-popup-open:bg-trans-5 *:data-[slot=loading-mark]:text-primary",
+          PLAIN_DISABLED,
+        ),
+        "tertiary-subtle": cn(
+          "text-secondary hover:bg-trans-5 active:bg-trans-5 data-popup-open:bg-trans-5 md:hover:text-primary",
+          PLAIN_DISABLED,
+        ),
+        "primary-destructive": cn(
+          "bg-negative text-white dark:bg-negative-weak dark:text-black *:data-[slot=loading-mark]:text-inverse",
+          FILLED_DISABLED,
+          FILLED_FEEDBACK,
+        ),
+        "secondary-destructive": cn(
+          "bg-negative-surface text-negative-strong active:bg-negative-weaker md:hover:bg-negative-weaker *:data-[slot=loading-mark]:text-negative",
+          FILLED_DISABLED,
+        ),
+      },
+      circular: {
+        false: "",
+        true: "rounded-full!",
       },
     },
   },
@@ -40,6 +77,7 @@ export const buttonVariants = cva(
 export interface ButtonProps extends useRender.ComponentProps<"button"> {
   variant?: VariantProps<typeof buttonVariants>["variant"];
   size?: VariantProps<typeof buttonVariants>["size"];
+  circular?: boolean;
   loading?: boolean;
 }
 
@@ -47,6 +85,7 @@ export function Button({
   className,
   variant,
   size,
+  circular,
   render,
   children,
   loading = false,
@@ -66,14 +105,16 @@ export function Button({
           <LoadingMark
             className={cn(
               "pointer-events-none absolute",
-              size === "lg" ? "scale-75" : "scale-[0.6]",
+              size === "default" || size === "icon" || size === undefined
+                ? "scale-75"
+                : "scale-[0.6]",
             )}
             decorative
           />
         )}
       </>
     ),
-    className: cn(buttonVariants({ className, size, variant })),
+    className: cn(buttonVariants({ circular, className, size, variant })),
     "aria-disabled": loading || undefined,
     "data-loading": loading ? "" : undefined,
     "data-slot": "button",

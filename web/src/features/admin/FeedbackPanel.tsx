@@ -55,10 +55,10 @@ const STATUS_LABEL: Record<FeedbackGroupDto["status"], string> = {
   rejected: "已忽略",
 };
 
-const STATUS_VARIANT: Record<FeedbackGroupDto["status"], "warning" | "success" | "default"> = {
+const STATUS_VARIANT: Record<FeedbackGroupDto["status"], "warning" | "success" | "neutral"> = {
   open: "warning",
   accepted: "success",
-  rejected: "default",
+  rejected: "neutral",
 };
 
 const SORT_OPTIONS = [
@@ -217,8 +217,8 @@ export function FeedbackPanel({ catalog }: { catalog: CatalogDto | null }): Reac
                             entries: group.entries,
                           })
                         }
-                        size="compact"
-                        variant="default"
+                        size="xs"
+                        variant="secondary"
                       >
                         <BookPlusIcon aria-hidden="true" />
                         转为业务术语
@@ -228,16 +228,16 @@ export function FeedbackPanel({ catalog }: { catalog: CatalogDto | null }): Reac
                       <>
                         <Button
                           onClick={() => setResolveTarget({ group, decision: "accepted" })}
-                          size="compact"
-                          variant="filled"
+                          size="xs"
+                          variant="primary"
                         >
                           <CheckIcon aria-hidden="true" />
                           标记已处理
                         </Button>
                         <Button
                           onClick={() => setResolveTarget({ group, decision: "rejected" })}
-                          size="compact"
-                          variant="subtle"
+                          size="xs"
+                          variant="tertiary"
                         >
                           <XIcon aria-hidden="true" />
                           忽略
@@ -257,8 +257,8 @@ export function FeedbackPanel({ catalog }: { catalog: CatalogDto | null }): Reac
                   <Button
                     aria-expanded={expanded}
                     onClick={() => toggleExpanded(rowKey)}
-                    size="compact"
-                    variant="subtle"
+                    size="xs"
+                    variant="tertiary"
                   >
                     {expanded ? (
                       <ChevronDownIcon aria-hidden="true" />
@@ -393,11 +393,11 @@ function ResolveFeedbackDialog({
               </Field>
             </DialogPanel>
             <DialogFooter>
-              <DialogClose render={<Button variant="subtle" />}>取消</DialogClose>
+              <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
               <Button
                 loading={resolveMutation.isPending}
                 type="submit"
-                variant={isAccept ? "filled" : "danger-subtle"}
+                variant={isAccept ? "primary" : "secondary-destructive"}
               >
                 {isAccept ? "确认标记已处理" : "确认忽略"}
               </Button>

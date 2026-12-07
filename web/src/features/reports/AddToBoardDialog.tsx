@@ -137,8 +137,8 @@ function AddToBoardSession({
             <Button
               disabled={busy}
               onClick={() => setCreating((prev) => !prev)}
-              size="compact"
-              variant="subtle"
+              size="xs"
+              variant="tertiary"
             >
               <PlusIcon aria-hidden="true" className="size-3.5" />
               新建看板
@@ -166,7 +166,7 @@ function AddToBoardSession({
                 loading={createBoard.isPending}
                 onClick={() => void createAndAdd()}
                 size="default"
-                variant="filled"
+                variant="primary"
               >
                 创建并添加
               </Button>
@@ -221,7 +221,7 @@ function AddToBoardSession({
           )}
         </DialogPanel>
         <DialogFooter>
-          <DialogClose render={<Button variant="subtle" />}>关闭</DialogClose>
+          <DialogClose render={<Button variant="tertiary" />}>关闭</DialogClose>
         </DialogFooter>
       </DialogPopup>
     </Dialog>

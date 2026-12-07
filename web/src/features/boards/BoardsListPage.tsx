@@ -205,7 +205,7 @@ export function BoardsListPage({
           <EmptyPanel
             action={
               tab !== "archived" && canCreate ? (
-                <Button onClick={() => setCreateOpen(true)} variant="filled">
+                <Button onClick={() => setCreateOpen(true)} variant="primary">
                   <PlusIcon aria-hidden="true" />
                   新建看板
                 </Button>
@@ -287,7 +287,7 @@ export function BoardsListPage({
                             {row.name}
                           </ResourceName>
                           {row.is_official ? (
-                            <Badge variant="default">
+                            <Badge>
                               <StarIcon aria-hidden="true" />
                               官方推荐
                             </Badge>
@@ -445,12 +445,12 @@ function CreateBoardDialog({
             ) : null}
           </DialogPanel>
           <DialogFooter>
-            <DialogClose render={<Button variant="subtle" />}>取消</DialogClose>
+            <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
             <Button
               disabled={name.trim().length === 0}
               loading={createBoard.isPending}
               type="submit"
-              variant="filled"
+              variant="primary"
             >
               创建
             </Button>

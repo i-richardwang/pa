@@ -115,7 +115,7 @@ export function WorkbenchStageContent({
               loading={isRunning}
               onClick={onRunQuery}
               size="default"
-              variant="filled"
+              variant="primary"
             >
               <PlayIcon aria-hidden="true" />
               运行查询
@@ -145,11 +145,7 @@ export function WorkbenchStageContent({
 
   const fallbackActions =
     compiledView?.fallbackReason && draft.presentation.type !== "table" ? (
-      <Button
-        onClick={() => onChangePresentation({ type: "table" })}
-        size="compact"
-        variant="default"
-      >
+      <Button onClick={() => onChangePresentation({ type: "table" })} size="xs" variant="secondary">
         采用表格
       </Button>
     ) : undefined;
@@ -206,12 +202,12 @@ export function WorkbenchStageContent({
           <Alert className="mb-3 shrink-0" variant="error">
             <AlertDescription>此报告已被他人更新，你的修改已保留在当前草稿中。</AlertDescription>
             <AlertAction>
-              <Button onClick={onReloadLatest} size="compact" variant="default">
+              <Button onClick={onReloadLatest} size="xs" variant="secondary">
                 <RefreshCwIcon aria-hidden="true" className="size-3.5" />
                 重新载入最新版本
               </Button>
               {canAuthor ? (
-                <Button onClick={onOpenSaveAs} size="compact" variant="subtle">
+                <Button onClick={onOpenSaveAs} size="xs" variant="tertiary">
                   另存为新报告
                 </Button>
               ) : null}
@@ -227,8 +223,8 @@ export function WorkbenchStageContent({
                 disabled={isRunning || hasDiagnostics}
                 loading={isRunning}
                 onClick={onRunQuery}
-                size="compact"
-                variant="filled"
+                size="xs"
+                variant="primary"
               >
                 <PlayIcon aria-hidden="true" className="size-3.5" />
                 立即运行
@@ -272,7 +268,7 @@ export function WorkbenchStageContent({
           <EmptyPanel
             action={
               !inspectorOpen ? (
-                <Button onClick={onOpenInspector} variant="default">
+                <Button onClick={onOpenInspector} variant="secondary">
                   <SlidersHorizontalIcon aria-hidden="true" />
                   打开配置栏
                 </Button>

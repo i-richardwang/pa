@@ -108,12 +108,12 @@ export function FeedbackSubmitDialog({
             </Field>
           </DialogPanel>
           <DialogFooter>
-            <DialogClose render={<Button variant="subtle" />}>取消</DialogClose>
+            <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
             <Button
               disabled={!canSubmit}
               loading={submitMutation.isPending}
               type="submit"
-              variant="filled"
+              variant="primary"
             >
               提交反馈
             </Button>

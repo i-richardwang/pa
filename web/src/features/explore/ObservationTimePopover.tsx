@@ -1,5 +1,5 @@
 import type { TimeSpec, Wave } from "@pa/semantic";
-import { CheckIcon, LayersIcon } from "lucide-react";
+import { CheckIcon, CalendarClockIcon } from "lucide-react";
 import type * as React from "react";
 import {
   Button,
@@ -10,7 +10,6 @@ import {
   PopoverTrigger,
   PopupSection,
   PopupTitle,
-  popoverListCheck,
   Select,
   SelectItem,
   SelectPopup,
@@ -62,21 +61,21 @@ export function ObservationTimePopover({
           <Button
             aria-label="观测期次设置"
             className="min-w-0"
-            size={compact ? "compact" : "default"}
-            variant="subtle"
+            size={compact ? "xs" : "default"}
+            variant="secondary"
           />
         }
       >
-        <LayersIcon aria-hidden="true" className="size-3.5 shrink-0" />
+        <CalendarClockIcon aria-hidden="true" className="size-3.5 shrink-0" />
         <span className="truncate">{OBSERVATION_MODE_LABELS[selection.kind]}</span>
       </PopoverTrigger>
-      <PopoverPopup align="start" side="top" width="picker">
+      <PopoverPopup align="start" side="top" width="large">
         <div className="flex flex-col gap-2 p-2">
           <PopupTitle>观测期次</PopupTitle>
           <ToggleGroup
             aria-label="观测期次选择方式"
-            bordered
-            columns={3}
+            grow
+            size="small"
             onValueChange={(vals) => {
               const mode = vals[0] as ObservationSelection["kind"] | undefined;
               if (!mode) return;
@@ -118,26 +117,18 @@ export function ObservationTimePopover({
                 : []
             }
           >
-            <ToggleGroupItem className="h-7 text-2xs" value="latest">
-              最新期次
-            </ToggleGroupItem>
-            <ToggleGroupItem
-              className="h-7 text-2xs"
-              disabled={sortedWaves.length === 0}
-              value="occurrence"
-            >
+            <ToggleGroupItem value="latest">最新期次</ToggleGroupItem>
+            <ToggleGroupItem disabled={sortedWaves.length === 0} value="occurrence">
               指定期次
             </ToggleGroupItem>
-            <ToggleGroupItem className="h-7 text-2xs" value="as_of">
-              截至日期
-            </ToggleGroupItem>
+            <ToggleGroupItem value="as_of">截至日期</ToggleGroupItem>
           </ToggleGroup>
 
           {!single ? (
             <ToggleGroup
               aria-label="多期次方式"
-              bordered
-              columns={3}
+              grow
+              size="small"
               onValueChange={(vals) => {
                 const mode = vals[0] as "last_n" | "occurrences" | "trend" | undefined;
                 if (!mode) return;
@@ -163,19 +154,11 @@ export function ObservationTimePopover({
                   : []
               }
             >
-              <ToggleGroupItem className="h-7 text-2xs" value="last_n">
-                最近多期
-              </ToggleGroupItem>
-              <ToggleGroupItem
-                className="h-7 text-2xs"
-                disabled={sortedWaves.length === 0}
-                value="occurrences"
-              >
+              <ToggleGroupItem value="last_n">最近多期</ToggleGroupItem>
+              <ToggleGroupItem disabled={sortedWaves.length === 0} value="occurrences">
                 自选多期
               </ToggleGroupItem>
-              <ToggleGroupItem className="h-7 text-2xs" value="trend">
-                日期区间
-              </ToggleGroupItem>
+              <ToggleGroupItem value="trend">日期区间</ToggleGroupItem>
             </ToggleGroup>
           ) : null}
 
@@ -199,7 +182,6 @@ export function ObservationTimePopover({
                       })
                     }
                     selected={selection.id === wave.id}
-                    trailing={popoverListCheck(selection.id === wave.id)}
                   >
                     {wave.title}
                   </PopoverListRow>

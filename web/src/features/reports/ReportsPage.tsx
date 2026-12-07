@@ -256,7 +256,7 @@ function ReportsListSection({
           !isArchived ? (
             <Button
               onClick={() => void router.navigate({ href: SHELL_PATHS.explore })}
-              variant="filled"
+              variant="primary"
             >
               <PlusIcon aria-hidden="true" />
               新建探索
@@ -331,13 +331,13 @@ function ReportsListSection({
                 <TableCell>
                   <ListCategoryPill>{chartTitles[row.presentation.type]}</ListCategoryPill>
                 </TableCell>
-                <TableCell className="text-secondary text-2xs">
+                <TableCell className="text-secondary">
                   {VISIBILITY_LABELS[row.visibility]}
                 </TableCell>
                 <TableCell className="text-secondary tabular-nums">
                   {formatTimestamp(row.updated_at)}
                 </TableCell>
-                <TableCell className="py-1 text-right">
+                <TableCell className="relative p-2 text-right">
                   <RowMenu label={`操作 ${row.name}`}>
                     <MenuItem onClick={() => void router.navigate({ href })}>
                       <ExternalLinkIcon aria-hidden="true" />
@@ -456,7 +456,7 @@ function QueryHistorySection({
         action={
           <Button
             onClick={() => void router.navigate({ href: SHELL_PATHS.explore })}
-            variant="filled"
+            variant="primary"
           >
             <PlusIcon aria-hidden="true" />
             前往探索
@@ -515,7 +515,7 @@ function QueryHistorySection({
                 <TableCell className="text-right text-secondary tabular-nums">
                   {run.metadata.row_count} 行 · {Math.round(run.metadata.duration_ms)} ms
                 </TableCell>
-                <TableCell className="py-1 text-right">
+                <TableCell className="relative p-2 text-right">
                   <RowMenu label={`查询记录操作 ${title}`}>
                     <MenuItem onClick={() => void router.navigate({ href: exploreHref })}>
                       <ExternalLinkIcon aria-hidden="true" />
