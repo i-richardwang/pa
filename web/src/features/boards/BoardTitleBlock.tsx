@@ -10,7 +10,6 @@ export function BoardTitleBlock({
   board,
   draft,
   editing,
-  isArchived,
   saveError,
   conflictDetected,
   onNameChange,
@@ -19,7 +18,6 @@ export function BoardTitleBlock({
   board: BoardDto;
   draft: BoardDraftState | null;
   editing: boolean;
-  isArchived: boolean;
   saveError: string | null;
   conflictDetected: boolean;
   onNameChange: (name: string) => void;
@@ -45,9 +43,9 @@ export function BoardTitleBlock({
         )}
       </div>
 
-      {isArchived || saveError ? (
+      {board.archived_at || saveError ? (
         <div className="mt-4 flex flex-col gap-3">
-          {isArchived ? (
+          {board.archived_at ? (
             <Alert variant="warning">
               <AlertTitle>此看板已归档</AlertTitle>
               <AlertDescription>恢复后可重新查看数据或继续编辑。</AlertDescription>

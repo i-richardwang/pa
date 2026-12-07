@@ -258,7 +258,6 @@ function BoardSession({ boardId, search, onSearchChange }: BoardPageProps): Reac
               conflictDetected={boardDraft.conflictDetected}
               draft={draft}
               editing={editing}
-              isArchived={isArchived}
               onNameChange={boardDraft.updateDraftName}
               onReloadLatest={onReloadClick}
               saveError={boardDraft.saveError}

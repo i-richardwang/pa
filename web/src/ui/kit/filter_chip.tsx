@@ -4,27 +4,25 @@ import { cn } from "#/lib/cn";
 import { FOCUS_RING } from "#/ui/primitives/button";
 
 export function FilterChip({
-  onRemove,
-  removeLabel,
+  remove,
   children,
 }: {
-  onRemove?: () => void;
-  removeLabel?: string;
+  remove?: { label: string; onClick: () => void };
   children: React.ReactNode;
 }): React.ReactElement {
   return (
     <div className="flex min-w-0" data-slot="filter-chip">
-      <div className="group/filter flex h-10 min-w-0 select-none items-center rounded-[10px] border border-trans-10 bg-surface-control pr-1.25 text-base shadow-control transition-colors hover:not-has-disabled:border-trans-15 hover:not-has-disabled:bg-surface-control-hover has-[[data-slot=filter-chip-trigger]:focus-visible]:border-interactive-base! has-[[data-slot=filter-chip-trigger]:focus-visible]:shadow-[0_0_0_0.5px_var(--interactive-base)] md:h-7 md:rounded-[7px] md:pr-0.75 md:text-xs dark:border-trans-5 dark:hover:not-has-disabled:border-trans-10">
+      <div className="flex h-10 min-w-0 select-none items-center rounded-[10px] border border-trans-10 bg-surface-control pr-1.25 text-base shadow-control transition-colors hover:not-has-disabled:border-trans-15 hover:not-has-disabled:bg-surface-control-hover has-[[data-slot=filter-chip-trigger]:focus-visible]:border-interactive-base! has-[[data-slot=filter-chip-trigger]:focus-visible]:shadow-[0_0_0_0.5px_var(--interactive-base)] md:h-7 md:rounded-[7px] md:pr-0.75 md:text-xs dark:border-trans-5 dark:hover:not-has-disabled:border-trans-10">
         {children}
-        {onRemove ? (
+        {remove ? (
           <button
-            aria-label={removeLabel}
+            aria-label={remove.label}
             className={cn(
               "ml-0.5 flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-tertiary disabled:pointer-events-none disabled:text-trans-20 md:size-4 md:hover:text-primary",
               FOCUS_RING,
             )}
             data-slot="filter-chip-remove"
-            onClick={onRemove}
+            onClick={remove.onClick}
             type="button"
           >
             <XIcon aria-hidden="true" className="size-4 md:size-3" />
@@ -35,8 +33,7 @@ export function FilterChip({
   );
 }
 
-// 作为 PopoverTrigger 的 render 目标使用：触发器合并进来的 props 与 ref 落到 button 上，内容只由 label/value 决定；
-// data-slot 写在展开之后，芯片外框的键盘焦点样式依赖它，不能被触发器自带的 slot 覆盖。
+// 芯片外框通过按钮的 data-slot 表示键盘焦点；它须优先于弹层触发器传入的 slot。
 export function FilterChipTrigger({
   icon,
   label,

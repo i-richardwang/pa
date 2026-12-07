@@ -129,7 +129,8 @@ export function BoardFiltersBar({
   const waves = useMemo<Wave[]>(() => collectCatalogWaves(catalog, "descending"), [catalog]);
   const grains = useMemo(() => allowedGrainsForTime(filters.time), [filters.time]);
   const activeGrain = timeGrainOf(filters.time);
-  const activeCompare = timeCompareOf(filters.time);
+  const { time } = filters;
+  const activeCompare = timeCompareOf(time);
 
   const orgSelectionCount = filters.organizations.length + filters.department_ids.length;
   const orgSummary = formatOrgFilterSummary(filters, catalog?.org_directory);
@@ -192,8 +193,11 @@ export function BoardFiltersBar({
               <Tooltip disableHoverablePopup>
                 <TooltipTrigger render={<span className="inline-flex min-w-0" />}>
                   <FilterChip
-                    onRemove={filters.time ? () => setTime(null) : undefined}
-                    removeLabel="清除时间筛选"
+                    remove={
+                      filters.time
+                        ? { label: "清除时间筛选", onClick: () => setTime(null) }
+                        : undefined
+                    }
                   >
                     <PopoverTrigger
                       render={
@@ -393,14 +397,14 @@ export function BoardFiltersBar({
             {filters.time && filters.time.kind !== "observation" ? (
               <Popover onOpenChange={setCompareOpen} open={compareOpen}>
                 <FilterChip
-                  onRemove={
-                    activeCompare && filters.time
-                      ? () => {
-                          if (filters.time) setTime(withTimeCompare(filters.time, undefined));
+                  remove={
+                    activeCompare && time
+                      ? {
+                          label: "清除同期比较",
+                          onClick: () => setTime(withTimeCompare(time, undefined)),
                         }
                       : undefined
                   }
-                  removeLabel="清除同期比较"
                 >
                   <PopoverTrigger
                     render={
@@ -473,12 +477,14 @@ export function BoardFiltersBar({
             {showOrgFilter ? (
               <Popover onOpenChange={setOrgOpen} open={orgOpen}>
                 <FilterChip
-                  onRemove={
+                  remove={
                     orgSelectionCount > 0
-                      ? () => handleOrgChange({ organizations: [], department_ids: [] })
+                      ? {
+                          label: "清除组织筛选",
+                          onClick: () => handleOrgChange({ organizations: [], department_ids: [] }),
+                        }
                       : undefined
                   }
-                  removeLabel="清除组织筛选"
                 >
                   <PopoverTrigger
                     render={

@@ -125,26 +125,6 @@ export function nextTileRect(
   return { x: 0, y: maxY, w, h };
 }
 
-export function clampTileLayout<
-  T extends TileRect & Pick<BoardTileDto, "type"> & { presentation_type?: PresentationType },
->(tiles: readonly T[], cols: number = BOARD_GRID_COLS): T[] {
-  let changed = false;
-  const next = tiles.map((tile) => {
-    const clamped = clampTileRect(tile, tileShape(tile), cols);
-    if (
-      clamped.x === tile.x &&
-      clamped.y === tile.y &&
-      clamped.w === tile.w &&
-      clamped.h === tile.h
-    ) {
-      return tile;
-    }
-    changed = true;
-    return { ...tile, ...clamped };
-  });
-  return changed ? next : [...tiles];
-}
-
 export function normalizeBoardTiles(tiles: readonly BoardTileDto[]): BoardDraftTile[] {
   return tiles.map((tile) => {
     const clamped = clampTileRect(tile, tileShape(tile));
@@ -217,14 +197,6 @@ export function moveTile(
   const repacked = repackInOrder(reordered);
   const byId = new Map(repacked.map((tile) => [tile.id, tile]));
   return tiles.map((tile) => byId.get(tile.id) ?? tile);
-}
-
-export function moveTileUp(tiles: readonly BoardDraftTile[], tileId: string): BoardDraftTile[] {
-  return moveTile(tiles, tileId, "up");
-}
-
-export function moveTileDown(tiles: readonly BoardDraftTile[], tileId: string): BoardDraftTile[] {
-  return moveTile(tiles, tileId, "down");
 }
 
 export function hasDuplicateReport(tiles: readonly BoardTileDto[], reportId: string): boolean {
