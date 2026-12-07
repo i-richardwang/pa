@@ -548,19 +548,21 @@ function CapabilityMapCanvas({
   const clearSelection = useCallback(() => setSelectedId(null), []);
 
   useSetStageAside(
-    () =>
-      selectedRef ? (
-        <CapabilityInspector
-          catalog={catalog}
-          graph={graph}
-          nodeRef={selectedRef}
-          onClose={clearSelection}
-          onNavigateCatalog={onNavigateCatalog}
-        />
-      ) : null,
-    [catalog, graph, selectedRef, clearSelection, onNavigateCatalog],
+    useMemo(
+      () =>
+        selectedRef ? (
+          <CapabilityInspector
+            catalog={catalog}
+            graph={graph}
+            nodeRef={selectedRef}
+            onClose={clearSelection}
+            onNavigateCatalog={onNavigateCatalog}
+          />
+        ) : null,
+      [catalog, graph, selectedRef, clearSelection, onNavigateCatalog],
+    ),
     clearSelection,
-    "detail",
+    "profile",
     "能力地图详情",
   );
 

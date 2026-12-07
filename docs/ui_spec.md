@@ -12,9 +12,7 @@
 ## 1. 视觉与反馈原则
 
 - 共享色值与字体来自 `packages/result-view/src/tokens.css` 与 `design_tokens.ts`，业务页面、路由与组合组件禁止书写裸十六进制色值。
-- 令牌按角色命名，不带项目前缀：文字 `primary` / `secondary` / `tertiary` / `inverse` 与 `gray-strong` / `gray-stronger` / `gray-strongest`；实色底面 `app-background`、`surface-primary` / `secondary` / `tertiary` / `inverse` / `control` / `elevated`；描边、分隔线、悬停与选中底统一使用半透明层 `trans-2` / `5` / `10` / `15` / `20` / `25`；交互与语义色为 `interactive-*`、`highlight*`、`negative`、`positive`、`yellow-*`；浮层底为 `bg-popover` / `bg-modal`。
-- 字号为 `text-3xs` 至 `text-4xl`，每档自带行高；字重为 `normal` 420、`book` 450、`medium` 520、`semibold` 580、`bold` 700。阴影使用 `shadow-control`、`shadow-app-section`、`shadow-focus-glow`、`shadow-popover-glow`；标题栏高度用 `h-titlebar`，半像素描边用 `border-0.5` 系列。`web/src/lib/cn.ts` 的 tailwind-merge 配置须登记 Tailwind 默认值之外的主题键，否则合并类名时会误删。
-- 图表默认色板共 12 色，浅色与深色主题取同一组色值；`tokens.css` 与 `design_tokens.ts` 的取值由 `design_tokens.test.ts` 校验一致。
+- 文字、底面和反馈按语义角色选色，图表系列使用共享色板。
 - 工作区以中性底色、细描边与留白区分层级，主内容卡内不套卡；彩色用于数据系列、焦点和语义反馈，危险色仅用于破坏性操作。
 - 悬停只标示指针位置，不引入新色义；禁用态不加可用态没有的边框或底色；聚焦与悬停不叠加出第三种样式；页面选中区与浮层菜单选中行样式不混用。
 - 破坏性操作要么支持撤销（归档即软删除写库，恢复操作执行反向变更），要么事先确认。

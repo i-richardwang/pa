@@ -128,14 +128,16 @@ export function BoardsListPage({
   );
 
   useSetTitlebarActions(
-    () =>
-      canCreate ? (
-        <HeaderTextAction onClick={() => setCreateOpen(true)}>
-          <PlusIcon aria-hidden="true" />
-          新建看板
-        </HeaderTextAction>
-      ) : null,
-    [canCreate],
+    useMemo(
+      () =>
+        canCreate ? (
+          <HeaderTextAction onClick={() => setCreateOpen(true)}>
+            <PlusIcon aria-hidden="true" />
+            新建看板
+          </HeaderTextAction>
+        ) : null,
+      [canCreate],
+    ),
   );
 
   function handleTabSelect(next: BoardListTab): void {

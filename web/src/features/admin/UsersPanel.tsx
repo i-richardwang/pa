@@ -104,13 +104,15 @@ export function UsersPanel({
   }, [data, page]);
 
   useSetTitlebarActions(
-    () => (
-      <HeaderTextAction onClick={() => setCreateOpen(true)}>
-        <PlusIcon aria-hidden="true" />
-        新建用户
-      </HeaderTextAction>
+    useMemo(
+      () => (
+        <HeaderTextAction onClick={() => setCreateOpen(true)}>
+          <PlusIcon aria-hidden="true" />
+          新建用户
+        </HeaderTextAction>
+      ),
+      [],
     ),
-    [],
   );
 
   const departmentNameById = useMemo(() => buildDepartmentNameMap(catalog), [catalog]);

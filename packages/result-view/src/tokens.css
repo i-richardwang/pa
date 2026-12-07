@@ -4,13 +4,11 @@
   --gray-0: #ffffff;
   --gray-5: #fafafb;
   --gray-10: #f7f7f8;
-  --gray-20: #dedede;
   --gray-25: #d1d1d1;
   --gray-40: #aaaaaa;
   --gray-45: #9e9e9e;
   --gray-60: #767676;
   --gray-75: #4c4c4c;
-  --gray-80: #3f3f3f;
   --gray-90: #232323;
   --gray-95: #191919;
   --blue-10: #e9f1fe;
@@ -34,7 +32,6 @@
   --inverse: light-dark(var(--gray-5), var(--gray-95));
   --gray-strong: light-dark(var(--gray-60), var(--gray-45));
   --gray-stronger: light-dark(var(--gray-75), var(--gray-25));
-  --gray-strongest: light-dark(var(--gray-80), var(--gray-20));
   --input-placeholder: light-dark(#19191973, #fafafb8c);
 
   --app-background: light-dark(var(--gray-10), #121213);
@@ -120,7 +117,6 @@
   --color-inverse: var(--inverse);
   --color-gray-strong: var(--gray-strong);
   --color-gray-stronger: var(--gray-stronger);
-  --color-gray-strongest: var(--gray-strongest);
   --color-input-placeholder: var(--input-placeholder);
   --color-app-background: var(--app-background);
   --color-surface-primary: var(--surface-primary);

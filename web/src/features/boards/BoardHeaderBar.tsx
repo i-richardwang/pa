@@ -1,6 +1,6 @@
 import type { BoardDto } from "@pa/semantic";
 import { ArchiveIcon, ArchiveRestoreIcon, PlusIcon, RefreshCwIcon, StarIcon } from "lucide-react";
-import { type ReactElement, type ReactNode, useEffect, useState } from "react";
+import { useMemo, type ReactElement, type ReactNode, useEffect, useState } from "react";
 import {
   Alert,
   AlertAction,
@@ -97,82 +97,86 @@ export function BoardHeaderBar({
   const canSaveName = Boolean(draft && draft.name.trim().length > 0);
 
   useSetDetailCrumb(
-    () => ({
-      parentHref: SHELL_PATHS.boards,
-      parentLabel: "看板",
-      current: boardTitle,
-    }),
-    [boardTitle],
+    useMemo(
+      () => ({
+        parentHref: SHELL_PATHS.boards,
+        parentLabel: "看板",
+        current: boardTitle,
+      }),
+      [boardTitle],
+    ),
   );
 
-  useSetTitlebarActions(() => {
-    if (!hasBoard) return null;
-    if (editing) {
+  useSetTitlebarActions(
+    useMemo(() => {
+      if (!hasBoard) return null;
+      if (editing) {
+        return (
+          <>
+            <HeaderTextAction disabled={saving} onClick={onOpenAddTile}>
+              <PlusIcon aria-hidden="true" />
+              添加瓦片
+            </HeaderTextAction>
+            <HeaderTextAction disabled={saving} onClick={onRequestDiscard}>
+              放弃改动
+            </HeaderTextAction>
+            <Button
+              disabled={saving || !canSaveName}
+              loading={saving}
+              onClick={onSave}
+              variant="filled"
+            >
+              保存看板
+            </Button>
+          </>
+        );
+      }
       return (
         <>
-          <HeaderTextAction disabled={saving} onClick={onOpenAddTile}>
-            <PlusIcon aria-hidden="true" />
-            添加瓦片
-          </HeaderTextAction>
-          <HeaderTextAction disabled={saving} onClick={onRequestDiscard}>
-            放弃改动
-          </HeaderTextAction>
-          <Button
-            disabled={saving || !canSaveName}
-            loading={saving}
-            onClick={onSave}
-            variant="filled"
-          >
-            保存看板
-          </Button>
+          <CopyButton
+            copiedLabel="已复制"
+            hint="复制当前筛选视图的分享链接"
+            label="复制链接"
+            responsiveLabel
+            value={shareUrl}
+          />
+          {editable && !isArchived ? (
+            <HeaderTextAction onClick={onEnterEdit}>编辑看板</HeaderTextAction>
+          ) : null}
+          {editable && isArchived ? (
+            <Button loading={restoring} onClick={onRestore} variant="filled">
+              <ArchiveRestoreIcon aria-hidden="true" />
+              恢复看板
+            </Button>
+          ) : null}
+          {editable && !isArchived ? (
+            <HeaderMenu label="更多看板操作">
+              <MenuItem disabled={archiving} onClick={onArchive}>
+                <ArchiveIcon aria-hidden="true" />
+                归档看板
+              </MenuItem>
+            </HeaderMenu>
+          ) : null}
         </>
       );
-    }
-    return (
-      <>
-        <CopyButton
-          copiedLabel="已复制"
-          hint="复制当前筛选视图的分享链接"
-          label="复制链接"
-          responsiveLabel
-          value={shareUrl}
-        />
-        {editable && !isArchived ? (
-          <HeaderTextAction onClick={onEnterEdit}>编辑看板</HeaderTextAction>
-        ) : null}
-        {editable && isArchived ? (
-          <Button loading={restoring} onClick={onRestore} variant="filled">
-            <ArchiveRestoreIcon aria-hidden="true" />
-            恢复看板
-          </Button>
-        ) : null}
-        {editable && !isArchived ? (
-          <HeaderMenu label="更多看板操作">
-            <MenuItem disabled={archiving} onClick={onArchive}>
-              <ArchiveIcon aria-hidden="true" />
-              归档看板
-            </MenuItem>
-          </HeaderMenu>
-        ) : null}
-      </>
-    );
-  }, [
-    hasBoard,
-    editing,
-    canSaveName,
-    editable,
-    isArchived,
-    shareUrl,
-    saving,
-    archiving,
-    restoring,
-    onOpenAddTile,
-    onRequestDiscard,
-    onSave,
-    onEnterEdit,
-    onArchive,
-    onRestore,
-  ]);
+    }, [
+      hasBoard,
+      editing,
+      canSaveName,
+      editable,
+      isArchived,
+      shareUrl,
+      saving,
+      archiving,
+      restoring,
+      onOpenAddTile,
+      onRequestDiscard,
+      onSave,
+      onEnterEdit,
+      onArchive,
+      onRestore,
+    ]),
+  );
 
   if (!board) return null;
 

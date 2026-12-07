@@ -106,17 +106,19 @@ export function ReportsPage({
   const principal = sessionQuery.data?.principal;
 
   useSetTitlebarActions(
-    () => (
-      <HeaderTextAction
-        onClick={() => {
-          void router.navigate({ href: SHELL_PATHS.explore });
-        }}
-      >
-        <PlusIcon aria-hidden="true" />
-        新建探索
-      </HeaderTextAction>
+    useMemo(
+      () => (
+        <HeaderTextAction
+          onClick={() => {
+            void router.navigate({ href: SHELL_PATHS.explore });
+          }}
+        >
+          <PlusIcon aria-hidden="true" />
+          新建探索
+        </HeaderTextAction>
+      ),
+      [router],
     ),
-    [router],
   );
 
   return (

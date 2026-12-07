@@ -62,7 +62,7 @@ export function PublicationConsentProvider({ children }: { children: ReactNode }
   }, []);
 
   return (
-    <PublicationConsentContext.Provider value={runWithConsent}>
+    <PublicationConsentContext value={runWithConsent}>
       {children}
       <AlertDialog open={pending !== null} onOpenChange={(open) => !open && setPending(null)}>
         <AlertDialogPopup>
@@ -91,6 +91,6 @@ export function PublicationConsentProvider({ children }: { children: ReactNode }
           </AlertDialogFooter>
         </AlertDialogPopup>
       </AlertDialog>
-    </PublicationConsentContext.Provider>
+    </PublicationConsentContext>
   );
 }
