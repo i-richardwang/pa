@@ -88,7 +88,11 @@ export type ButtonProps = useRender.ComponentProps<"button"> & {
   loading?: boolean;
 } & (
     | { variant?: VariantProps<typeof buttonVariants>["variant"]; unavailable?: false }
-    | { variant: "tertiary" | "tertiary-subtle"; unavailable?: boolean }
+    | {
+        variant: "tertiary" | "tertiary-subtle";
+        /** 保持可聚焦、可悬停以显示原因提示，点击不触发。 */
+        unavailable?: boolean;
+      }
   );
 
 export function Button({

@@ -194,7 +194,6 @@ export function SelectTrigger({
   );
 }
 
-// 渲染为 span 以适配 InspectorRow 左侧行内容器，避免 Base UI 默认 div 破坏布局。
 export function SelectValue({
   className,
   ...props

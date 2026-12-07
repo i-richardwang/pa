@@ -26,48 +26,50 @@ import {
 } from "#/ui/primitives/select";
 import { Sheet, SheetPopup } from "#/ui/primitives/sheet";
 
-type Slot<T> = { value: T; set: (next: T) => void };
+type ShellSlot<T> = {
+  Provider: (props: { children: React.ReactNode }) => React.ReactElement;
+  useValue: () => T | null;
+  usePublish: (value: T | null) => void;
+};
 
-function useSlotState<T>(empty: T): Slot<T> {
-  const [value, setValue] = useState<T>(empty);
-  const set = useCallback((next: T) => setValue(() => next), []);
-  return useMemo(() => ({ value, set }), [value, set]);
+// 写入方只订阅稳定的发布函数，不随自己发布的值重新渲染；外壳在同一次提交、绘制前读到新值。
+function createShellSlot<T>(): ShellSlot<T> {
+  const ValueContext = createContext<T | null>(null);
+  const PublishContext = createContext<(value: T | null) => void>(() => {});
+
+  function Provider({ children }: { children: React.ReactNode }): React.ReactElement {
+    const [value, setValue] = useState<T | null>(null);
+    const publish = useCallback((next: T | null) => setValue(() => next), []);
+    return (
+      <PublishContext value={publish}>
+        <ValueContext value={value}>{children}</ValueContext>
+      </PublishContext>
+    );
+  }
+
+  function useValue(): T | null {
+    return useContext(ValueContext);
+  }
+
+  function usePublish(value: T | null): void {
+    const publish = useContext(PublishContext);
+    useLayoutEffect(() => {
+      publish(value);
+      return () => publish(null);
+    }, [publish, value]);
+  }
+
+  return { Provider, useValue, usePublish };
 }
 
-// 页面和外壳须在同一次浏览器绘制前同步。
-function useSlotWriter<T>({ set }: Slot<T | null>, value: T | null): void {
-  useLayoutEffect(() => {
-    set(value);
-    return () => set(null);
-  }, [set, value]);
-}
-
-const TitlebarActionsContext = createContext<Slot<React.ReactNode | null>>({
-  value: null,
-  set: () => {},
-});
-
-export function useTitlebarActions(): React.ReactNode {
-  return useContext(TitlebarActionsContext).value;
-}
-
-export function useSetTitlebarActions(value: React.ReactNode | null): void {
-  useSlotWriter(useContext(TitlebarActionsContext), value);
-}
-
-const TitlebarTabsContext = createContext<Slot<React.ReactNode | null>>({
-  value: null,
-  set: () => {},
-});
-
-export function TitlebarTabsOutlet(): React.ReactNode {
-  return useContext(TitlebarTabsContext).value;
-}
+const titlebarActionsSlot = createShellSlot<React.ReactNode>();
+export const useTitlebarActions = titlebarActionsSlot.useValue;
+export const useSetTitlebarActions = titlebarActionsSlot.usePublish;
 
 // 页面子模块的文字页签，显示在标题栏标题之后。
-export function useSetTitlebarTabs(value: React.ReactNode | null): void {
-  useSlotWriter(useContext(TitlebarTabsContext), value);
-}
+const titlebarTabsSlot = createShellSlot<React.ReactNode>();
+export const useTitlebarTabs = titlebarTabsSlot.useValue;
+export const useSetTitlebarTabs = titlebarTabsSlot.usePublish;
 
 export type DetailCrumb = {
   parentHref: string;
@@ -76,18 +78,9 @@ export type DetailCrumb = {
   onParentNavigate?: () => void;
 };
 
-const DetailCrumbContext = createContext<Slot<DetailCrumb | null>>({
-  value: null,
-  set: () => {},
-});
-
-export function useDetailCrumb(): DetailCrumb | null {
-  return useContext(DetailCrumbContext).value;
-}
-
-export function useSetDetailCrumb(value: DetailCrumb | null): void {
-  useSlotWriter(useContext(DetailCrumbContext), value);
-}
+const detailCrumbSlot = createShellSlot<DetailCrumb>();
+export const useDetailCrumb = detailCrumbSlot.useValue;
+export const useSetDetailCrumb = detailCrumbSlot.usePublish;
 
 export type StageAsideState = {
   node: React.ReactNode;
@@ -98,14 +91,8 @@ export type StageAsideState = {
 
 const STAGE_ASIDE_WIDTH = { settings: 320, profile: 380 } as const;
 
-const StageAsideContext = createContext<Slot<StageAsideState | null>>({
-  value: null,
-  set: () => {},
-});
-
-export function useStageAside(): StageAsideState | null {
-  return useContext(StageAsideContext).value;
-}
+const stageAsideSlot = createShellSlot<StageAsideState>();
+export const useStageAside = stageAsideSlot.useValue;
 
 export function useSetStageAside(
   node: React.ReactNode,
@@ -113,11 +100,9 @@ export function useSetStageAside(
   face: InspectorFace = "settings",
   label?: string,
 ): void {
-  const aside = useMemo(
-    () => (node ? { node, face, dismiss, label } : null),
-    [node, face, dismiss, label],
+  stageAsideSlot.usePublish(
+    useMemo(() => (node ? { node, face, dismiss, label } : null), [node, face, dismiss, label]),
   );
-  useSlotWriter(useContext(StageAsideContext), aside);
 }
 
 export function ShellChromeProvider({
@@ -125,18 +110,14 @@ export function ShellChromeProvider({
 }: {
   children: React.ReactNode;
 }): React.ReactElement {
-  const titlebar = useSlotState<React.ReactNode | null>(null);
-  const tabs = useSlotState<React.ReactNode | null>(null);
-  const crumb = useSlotState<DetailCrumb | null>(null);
-  const aside = useSlotState<StageAsideState | null>(null);
   return (
-    <TitlebarActionsContext value={titlebar}>
-      <TitlebarTabsContext value={tabs}>
-        <DetailCrumbContext value={crumb}>
-          <StageAsideContext value={aside}>{children}</StageAsideContext>
-        </DetailCrumbContext>
-      </TitlebarTabsContext>
-    </TitlebarActionsContext>
+    <titlebarActionsSlot.Provider>
+      <titlebarTabsSlot.Provider>
+        <detailCrumbSlot.Provider>
+          <stageAsideSlot.Provider>{children}</stageAsideSlot.Provider>
+        </detailCrumbSlot.Provider>
+      </titlebarTabsSlot.Provider>
+    </titlebarActionsSlot.Provider>
   );
 }
 

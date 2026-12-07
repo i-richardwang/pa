@@ -24,10 +24,10 @@ import { CommandPalette } from "./command_palette.tsx";
 import {
   ShellChromeProvider,
   StageAside,
-  TitlebarTabsOutlet,
   useDetailCrumb,
-  useTitlebarActions,
   useStageAside,
+  useTitlebarActions,
+  useTitlebarTabs,
 } from "./layout_chrome.tsx";
 import { routeTitle, visibleNavItems } from "./navigation.ts";
 import type { PaletteItem, PaletteSources } from "./palette_item.tsx";
@@ -263,6 +263,7 @@ function ShellTitlebar({
 }): React.ReactElement | null {
   const detailCrumb = useDetailCrumb();
   const titlebarActions = useTitlebarActions();
+  const titlebarTabs = useTitlebarTabs();
   const isMobile = useIsMobile();
   const showTrigger = !sidebarOpen || isMobile;
   const showBar = listChrome || Boolean(detailCrumb) || Boolean(titlebarActions) || showTrigger;
@@ -317,7 +318,7 @@ function ShellTitlebar({
           className="no-scrollbar ml-4 min-w-0 flex-1 overflow-x-auto empty:hidden max-md:scroll-pe-4 max-md:[mask-image:linear-gradient(to_left,transparent,#000_16px)]"
           data-slot="titlebar-tabs"
         >
-          <TitlebarTabsOutlet />
+          {titlebarTabs}
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1">

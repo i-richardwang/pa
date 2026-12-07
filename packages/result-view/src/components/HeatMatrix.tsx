@@ -14,9 +14,9 @@ const rowClass = "col-span-full grid grid-cols-subgrid";
 const groupClass = `${rowClass} grid-rows-subgrid`;
 const columnHead = "self-end truncate whitespace-nowrap pb-1.5 font-normal text-2xs text-secondary";
 const rowHead = "line-clamp-3 self-center pr-3 text-left text-2xs [overflow-wrap:anywhere]";
-
+// 多个行头列时只冻结第一列，避免叠在同一位置。
 const frozen = "sticky left-0 z-[1] bg-surface-primary";
-
+// 2px 透明边框即单元格间隙，悬停与聚焦时描出交互色。
 const cellFrame =
   "grid min-w-0 rounded-[5px] border-2 border-transparent text-xs tabular-nums has-[button:hover]:border-interactive-strong has-[button:focus-visible]:border-interactive-strong";
 const cellFace =

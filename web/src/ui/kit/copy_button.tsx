@@ -5,16 +5,7 @@ import { cn } from "#/lib/cn";
 import { Button, type ButtonProps } from "#/ui/primitives/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "#/ui/primitives/tooltip";
 
-export type CopyButtonProps = Omit<
-  ButtonProps,
-  | "children"
-  | "onClick"
-  | "unavailable"
-  | "unavailable"
-  | "unavailable"
-  | "unavailable"
-  | "unavailable"
-> & {
+export type CopyButtonProps = Omit<ButtonProps, "children" | "onClick" | "unavailable"> & {
   value: string;
   label?: string;
   copiedLabel?: string;
