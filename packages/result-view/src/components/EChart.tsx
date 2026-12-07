@@ -157,13 +157,13 @@ function LegendRow({
       data-slot="chart-legend"
     >
       {latest && (
-        <p className="hidden text-pa-muted text-xs pointer-coarse:col-span-2 pointer-coarse:block">
+        <p className="hidden text-secondary text-2xs pointer-coarse:col-span-2 pointer-coarse:block">
           {latest.label}
         </p>
       )}
       {visibleItems.map(({ item, index: i, key }) => (
         <button
-          className="flex min-w-0 cursor-pointer items-start gap-1.5 rounded-sm border-0 bg-transparent p-0 text-left text-pa-muted text-xs pa-focus"
+          className="flex min-w-0 cursor-pointer items-start gap-1.5 rounded-sm border-0 bg-transparent p-0 text-left text-secondary text-2xs pa-focus"
           key={key}
           onBlur={() => onFocus(null)}
           onFocus={() => onFocus(i)}
@@ -177,22 +177,22 @@ function LegendRow({
             style={{ backgroundColor: themedColor(focusedColor(item.color, i, focused), dark) }}
           />
           <span className="flex min-w-0 flex-col">
-            <span className={`truncate ${focused === i ? "text-pa-fg" : ""}`}>{item.name}</span>
+            <span className={`truncate ${focused === i ? "text-primary" : ""}`}>{item.name}</span>
             {latestOf(i) != null && (
-              <span className="hidden truncate font-medium text-base text-pa-fg tabular-nums pointer-coarse:block">
+              <span className="hidden truncate font-book text-base text-primary tabular-nums pointer-coarse:block">
                 {formatSeriesValue(latestOf(i) as number, item.format, item.decimals)}
               </span>
             )}
           </span>
           {shares?.[i] != null && (
-            <span className="font-normal text-pa-faint tabular-nums">{shares[i]}</span>
+            <span className="font-normal text-tertiary tabular-nums">{shares[i]}</span>
           )}
         </button>
       ))}
       {crowded && (
         <button
           aria-expanded={expanded}
-          className="inline-flex cursor-pointer items-center gap-0.5 rounded-sm border-0 bg-transparent px-1 py-0.5 text-xs text-pa-fg-soft hover:bg-pa-surface pa-focus"
+          className="inline-flex cursor-pointer items-center gap-0.5 rounded-sm border-0 bg-transparent px-1 py-0.5 text-2xs text-gray-stronger hover:bg-trans-5 pa-focus"
           onClick={onToggleExpanded}
           type="button"
         >

@@ -38,8 +38,8 @@ export function ListSegment({
     <button
       aria-pressed={selected}
       className={cn(
-        "pa-focus inline-flex h-8 min-w-10 cursor-pointer items-center justify-center whitespace-nowrap rounded-md px-[9px] pb-0.5 text-sm transition-colors duration-150",
-        selected ? "bg-pa-surface text-pa-fg" : "bg-transparent text-pa-muted hover:bg-pa-surface",
+        "pa-focus inline-flex h-8 min-w-10 cursor-pointer items-center justify-center whitespace-nowrap rounded-md px-[9px] pb-0.5 text-xs transition-colors duration-150",
+        selected ? "bg-trans-5 text-primary" : "bg-transparent text-secondary hover:bg-trans-5",
         className,
       )}
       data-slot="list-segment"
@@ -85,7 +85,7 @@ export function ResourceName({
   return (
     <a
       className={cn(
-        "inline-flex min-w-0 max-w-full items-center font-normal text-pa-fg text-sm transition-colors duration-150",
+        "inline-flex min-w-0 max-w-full items-center font-normal text-primary text-xs transition-colors duration-150",
         className,
       )}
       href={href}
@@ -109,7 +109,7 @@ export function RowMenu({
         render={
           <Button
             aria-label={label}
-            className="rounded-xl text-pa-fg hover:bg-pa-surface hover:text-pa-fg data-pressed:bg-pa-surface md:rounded-md [&_svg]:mx-0 [&_svg]:size-4"
+            className="rounded-xl text-primary hover:bg-trans-5 hover:text-primary data-pressed:bg-trans-5 md:rounded-md [&_svg]:mx-0 [&_svg]:size-4"
             size="icon-sm"
             variant="subtle"
           />

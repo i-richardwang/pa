@@ -32,7 +32,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 
 function RootNotFound(): ReactElement {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-pa-page p-6">
+    <div className="flex min-h-screen items-center justify-center bg-surface-primary p-6">
       <EmptyPanel description="请求的页面不存在或已被移除。" text="页面未找到" />
     </div>
   );

@@ -169,7 +169,9 @@ export function BoardRecordSheet({
               placeholder="搜索记录…"
               value={search}
             />
-            {page?.description ? <p className="text-pa-muted text-xs">{page.description}</p> : null}
+            {page?.description ? (
+              <p className="text-secondary text-2xs">{page.description}</p>
+            ) : null}
           </div>
 
           {error ? (
@@ -251,8 +253,8 @@ export function BoardRecordSheet({
               <dl className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-2">
                 {fields.map((field) => (
                   <div className="min-w-0" key={field.member}>
-                    <dt className="text-pa-muted text-xs">{field.title}</dt>
-                    <dd className="mt-0.5 break-words text-pa-fg text-sm tabular-nums">
+                    <dt className="text-secondary text-2xs">{field.title}</dt>
+                    <dd className="mt-0.5 break-words text-primary text-xs tabular-nums">
                       {detailRow[field.member] == null ? "—" : String(detailRow[field.member])}
                     </dd>
                   </div>

@@ -295,13 +295,13 @@ export function BoardsListPage({
                           {row.archived_at ? <Badge variant="warning">已归档</Badge> : null}
                         </div>
                       </TableCell>
-                      <TableCell className="text-pa-muted">
+                      <TableCell className="text-secondary">
                         {row.visibility === "shared" ? "团队共享" : "仅自己"}
                       </TableCell>
-                      <TableCell className="text-pa-muted tabular-nums">
+                      <TableCell className="text-secondary tabular-nums">
                         {row.tiles.length}
                       </TableCell>
-                      <TableCell className="text-pa-muted tabular-nums">
+                      <TableCell className="text-secondary tabular-nums">
                         {formatUpdatedAt(row.updated_at)}
                       </TableCell>
                       <TableCell className="relative p-2 text-right">

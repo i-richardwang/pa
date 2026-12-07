@@ -127,17 +127,17 @@ export function MemberTitleCell({
   return (
     <TableCell className="whitespace-normal">
       <div className="flex min-w-0 flex-col gap-0.5">
-        <div className="flex min-w-0 items-center gap-1.5 font-medium text-pa-fg text-sm">
+        <div className="flex min-w-0 items-center gap-1.5 font-book text-primary text-xs">
           <span className="truncate">{title}</span>
           {restricted ? (
             <LockIcon
               aria-label="受限指标"
-              className="size-3.5 shrink-0 text-pa-muted"
+              className="size-3.5 shrink-0 text-secondary"
               role="img"
             />
           ) : null}
         </div>
-        <p className="line-clamp-2 text-pa-muted text-sm">{description || fallback}</p>
+        <p className="line-clamp-2 text-secondary text-xs">{description || fallback}</p>
       </div>
     </TableCell>
   );
@@ -177,7 +177,7 @@ function FormulaRow({
           );
         }
         return (
-          <span className="text-pa-muted text-sm" key={token.key}>
+          <span className="text-secondary text-xs" key={token.key}>
             {token.text}
           </span>
         );
@@ -202,10 +202,10 @@ function DimensionsRow({
         <PopoverTrigger render={<ListCategoryPill />}>{count} 个</PopoverTrigger>
         <PopoverPopup align="end" width="list">
           <PopoverListPanel>
-            <ul className="flex flex-col gap-2 px-1 py-1 text-sm leading-5">
+            <ul className="flex flex-col gap-2 px-1 py-1 text-xs leading-5">
               {groups.map((row) => (
                 <li className="flex flex-col gap-1" key={row.groupId}>
-                  <span className="font-medium text-pa-muted text-xs">{row.groupTitle}</span>
+                  <span className="font-book text-secondary text-2xs">{row.groupTitle}</span>
                   <div className="flex flex-wrap gap-1">
                     {row.dimensions.map((dimension) => (
                       <ListCategoryPill
@@ -306,17 +306,17 @@ function RelatedTermsSection({
   if (terms.length === 0) return null;
   return (
     <InspectorSection title="相关业务术语">
-      <ul className="flex flex-col gap-2 text-sm leading-5">
+      <ul className="flex flex-col gap-2 text-xs leading-5">
         {terms.map((term) => (
-          <li className="rounded-lg bg-pa-canvas px-3 py-2" key={term.id}>
+          <li className="rounded-lg bg-surface-tertiary px-3 py-2" key={term.id}>
             <button
-              className="pa-focus cursor-pointer text-left font-medium text-pa-fg hover:underline"
+              className="pa-focus cursor-pointer text-left font-book text-primary hover:underline"
               onClick={() => onOpenTerm(term.id)}
               type="button"
             >
               {term.name}
             </button>
-            <p className="mt-0.5 text-pa-muted text-xs leading-5">{term.definition}</p>
+            <p className="mt-0.5 text-secondary text-2xs leading-5">{term.definition}</p>
           </li>
         ))}
       </ul>
@@ -396,18 +396,17 @@ function MeasureProfileBody({
 
       {measure.guards.length > 0 ? (
         <InspectorSection title="最小样本与隐私保护">
-          <ul className="flex flex-col gap-1.5 px-2 text-pa-fg text-sm leading-5">
+          <ul className="flex flex-col gap-1.5 px-2 text-primary text-xs leading-5">
             {measure.guards.map((guard) => {
               const supportTitle = guard.support_metric
                 ? (measureTitleById.get(guard.support_metric) ?? "关联样本指标")
                 : "对应样本量";
               return (
                 <li
-                  className="rounded-lg bg-pa-canvas px-3 py-2 text-xs leading-5"
+                  className="rounded-lg bg-surface-tertiary px-3 py-2 text-2xs leading-5"
                   key={`${guard.kind}:${guard.support_metric ?? "sample"}:${guard.threshold}`}
                 >
-                  当「{supportTitle}」低于{" "}
-                  <strong className="font-medium">{guard.threshold}</strong>{" "}
+                  当「{supportTitle}」低于 <strong className="font-book">{guard.threshold}</strong>{" "}
                   时，结果单元将触发隐私保护并隐藏数值与明细。
                 </li>
               );
@@ -418,20 +417,20 @@ function MeasureProfileBody({
 
       {incompatible.length > 0 ? (
         <InspectorSection collapsible title={`不兼容维度（${incompatible.length}）`}>
-          <ul className="flex flex-col gap-1.5 px-2 text-sm leading-5">
+          <ul className="flex flex-col gap-1.5 px-2 text-xs leading-5">
             {incompatible.map((item) => {
               const title = dimensionTitleById.get(item.dimension);
               if (!title) return null;
               return (
-                <li className="rounded-lg bg-pa-canvas px-3 py-2" key={item.dimension}>
+                <li className="rounded-lg bg-surface-tertiary px-3 py-2" key={item.dimension}>
                   <button
-                    className="pa-focus cursor-pointer font-medium text-pa-fg text-xs hover:underline"
+                    className="pa-focus cursor-pointer font-book text-primary text-2xs hover:underline"
                     onClick={() => onOpenDimension(item.dimension)}
                     type="button"
                   >
                     {title}
                   </button>
-                  <p className="mt-0.5 text-pa-muted text-xs leading-5">{item.reason}</p>
+                  <p className="mt-0.5 text-secondary text-2xs leading-5">{item.reason}</p>
                 </li>
               );
             })}
@@ -441,7 +440,7 @@ function MeasureProfileBody({
 
       {measure.ai_context ? (
         <InspectorSection title="口径补充说明">
-          <p className="px-2 text-pa-muted text-sm leading-6">{measure.ai_context}</p>
+          <p className="px-2 text-secondary text-xs leading-6">{measure.ai_context}</p>
         </InspectorSection>
       ) : null}
 
@@ -518,7 +517,7 @@ function DimensionProfileBody({
 
       {dimension.user_note || dimension.ai_context || dimension.dimension_kind === "overlapping" ? (
         <InspectorSection title="使用说明">
-          <div className="flex flex-col gap-2 px-2 text-pa-muted text-sm leading-6">
+          <div className="flex flex-col gap-2 px-2 text-secondary text-xs leading-6">
             {dimension.dimension_kind === "overlapping" ? (
               <p>
                 <Badge>多值重叠维度，不可直接求和占比</Badge>
@@ -635,17 +634,17 @@ function TermProfileBody({
               ) : member.kind === "measure" ? (
                 <ListCategoryPill key={member.id} onClick={() => onOpenMeasure(member.id)}>
                   {member.title}
-                  <ArrowUpRightIcon aria-hidden="true" className="size-3 text-pa-faint" />
+                  <ArrowUpRightIcon aria-hidden="true" className="size-3 text-tertiary" />
                 </ListCategoryPill>
               ) : member.kind === "dimension" ? (
                 <ListCategoryPill key={member.id} onClick={() => onOpenDimension(member.id)}>
                   {member.title}
-                  <ArrowUpRightIcon aria-hidden="true" className="size-3 text-pa-faint" />
+                  <ArrowUpRightIcon aria-hidden="true" className="size-3 text-tertiary" />
                 </ListCategoryPill>
               ) : member.kind === "domain" ? (
                 <ListCategoryPill key={member.id} onClick={() => onOpenDomain(member.id)}>
                   {member.title}
-                  <ArrowUpRightIcon aria-hidden="true" className="size-3 text-pa-faint" />
+                  <ArrowUpRightIcon aria-hidden="true" className="size-3 text-tertiary" />
                 </ListCategoryPill>
               ) : (
                 <Badge key={member.id}>{member.title}</Badge>

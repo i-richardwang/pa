@@ -54,7 +54,7 @@ export function Select<Value, Multiple extends boolean | undefined = false>({
 }
 
 const selectTriggerVariants = cva(
-  "pa-focus relative inline-flex w-full min-w-0 cursor-pointer select-none items-center justify-start rounded-lg border text-left text-sm text-pa-fg transition duration-200 ease-in-out pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 focus-visible:border-transparent aria-invalid:border-pa-danger data-disabled:pointer-events-none data-disabled:text-pa-disabled-fg data-disabled:[&_svg]:text-pa-disabled-fg [&_svg]:pointer-events-none [&_svg]:shrink-0",
+  "pa-focus relative inline-flex w-full min-w-0 cursor-pointer select-none items-center justify-start rounded-lg border text-left text-xs text-primary transition duration-200 ease-in-out pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 focus-visible:border-transparent aria-invalid:border-negative data-disabled:pointer-events-none data-disabled:text-trans-20 data-disabled:[&_svg]:text-trans-20 [&_svg]:pointer-events-none [&_svg]:shrink-0",
   {
     defaultVariants: {
       size: "default",
@@ -67,15 +67,15 @@ const selectTriggerVariants = cva(
         field: "min-h-10 gap-2 pr-[calc(--spacing(3)-1px)] pl-[calc(--spacing(2.5)-1px)]",
       },
       variant: {
-        outline: "border-pa-line bg-pa-bg not-data-disabled:hover:border-pa-line-hover",
+        outline: "border-trans-10 bg-surface-primary not-data-disabled:hover:border-trans-15",
         ghost:
-          "border-transparent bg-transparent not-data-disabled:hover:bg-pa-surface data-popup-open:bg-pa-surface",
+          "border-transparent bg-transparent not-data-disabled:hover:bg-trans-5 data-popup-open:bg-trans-5",
       },
     },
   },
 );
 
-const selectTriggerIconClassName = "size-3 shrink-0 text-pa-faint";
+const selectTriggerIconClassName = "size-3 shrink-0 text-tertiary";
 
 export interface SelectButtonProps extends useRender.ComponentProps<"button"> {
   size?: VariantProps<typeof selectTriggerVariants>["size"];
@@ -102,12 +102,12 @@ export function SelectButton({
         {icon ? (
           <span
             aria-hidden="true"
-            className="flex shrink-0 items-center text-pa-faint [&_svg]:size-4"
+            className="flex shrink-0 items-center text-tertiary [&_svg]:size-4"
           >
             {icon}
           </span>
         ) : null}
-        <span className="mx-0.5 min-w-0 flex-1 truncate in-data-placeholder:text-pa-muted">
+        <span className="mx-0.5 min-w-0 flex-1 truncate in-data-placeholder:text-secondary">
           {children}
         </span>
         <ChevronsUpDownIcon className={selectTriggerIconClassName} />
@@ -187,7 +187,7 @@ export function SelectValue({
 }: SelectPrimitive.Value.Props): React.ReactElement {
   return (
     <SelectPrimitive.Value
-      className={cn("min-w-0 truncate data-placeholder:text-pa-muted", className)}
+      className={cn("min-w-0 truncate data-placeholder:text-secondary", className)}
       data-slot="select-value"
       {...props}
     />
@@ -229,7 +229,7 @@ export function SelectPopup({
       >
         <SelectPrimitive.Popup
           className={cn(
-            "flex min-w-(--anchor-width) origin-(--transform-origin) flex-col overflow-hidden text-pa-fg outline-none transition-[transform,opacity,scale] duration-150 ease-out data-ending-style:scale-[0.99] data-ending-style:opacity-0 data-starting-style:scale-[0.99] data-starting-style:opacity-0",
+            "flex min-w-(--anchor-width) origin-(--transform-origin) flex-col overflow-hidden text-primary outline-none transition-[transform,opacity,scale] duration-150 ease-out data-ending-style:scale-[0.99] data-ending-style:opacity-0 data-starting-style:scale-[0.99] data-starting-style:opacity-0",
             GLASS_POPUP_SURFACE,
           )}
           data-slot="select-popup"
@@ -259,7 +259,7 @@ export function SelectItem({
     <SelectPrimitive.Item
       className={cn(
         POPUP_ROW,
-        "flex w-full min-w-0 cursor-pointer items-center border-0 bg-transparent text-left text-pa-fg outline-none data-disabled:pointer-events-none data-disabled:opacity-30 data-highlighted:bg-pa-surface data-selected:font-medium",
+        "flex w-full min-w-0 cursor-pointer items-center border-0 bg-transparent text-left text-primary outline-none data-disabled:pointer-events-none data-disabled:opacity-30 data-highlighted:bg-trans-5 data-selected:font-book",
         className,
       )}
       data-slot="select-item"

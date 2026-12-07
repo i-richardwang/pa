@@ -3,9 +3,9 @@ import { cn } from "#/lib/cn";
 
 const TONE_CLASS = {
   strong:
-    "inline-flex max-w-full items-center rounded-sm bg-pa-selected px-2 font-medium text-pa-ink text-sm leading-6",
+    "inline-flex max-w-full items-center rounded-sm bg-trans-10 px-2 font-book text-primary text-xs leading-6",
   muted:
-    "inline-flex max-w-full items-center rounded-sm bg-pa-surface px-2 font-medium text-pa-muted text-sm leading-6",
+    "inline-flex max-w-full items-center rounded-sm bg-trans-5 px-2 font-book text-secondary text-xs leading-6",
 } as const;
 
 export function EchoPill({

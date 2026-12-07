@@ -17,7 +17,7 @@ export function ScopeBadge({ compiled: { result, userNotes } }: { compiled: Comp
       <button
         type="button"
         popoverTarget={id}
-        className="pa-focus inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-pa-line bg-transparent px-2.5 text-pa-muted text-xs transition-colors hover:border-pa-line-hover hover:text-pa-fg"
+        className="pa-focus inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-trans-10 bg-transparent px-2.5 text-secondary text-2xs transition-colors hover:border-trans-15 hover:text-primary"
       >
         <ScanLine aria-hidden="true" className="size-3.5 shrink-0" />
         <span>
@@ -28,17 +28,17 @@ export function ScopeBadge({ compiled: { result, userNotes } }: { compiled: Comp
       <div
         id={id}
         popover="auto"
-        className="rv-details m-auto max-h-[min(70vh,28rem)] w-[min(92vw,26rem)] overflow-y-auto rounded-xl border border-pa-line bg-pa-bg p-4 text-pa-fg text-xs shadow-md"
+        className="rv-details m-auto max-h-[min(70vh,28rem)] w-[min(92vw,26rem)] overflow-y-auto rounded-xl border border-trans-10 bg-surface-primary p-4 text-primary text-2xs shadow-md"
       >
-        <strong className="block font-medium text-pa-fg text-sm">数据范围</strong>
+        <strong className="block font-book text-primary text-xs">数据范围</strong>
         <dl className="mt-3 space-y-2">
           <div className="grid grid-cols-[5.5rem_1fr] gap-2">
-            <dt className="text-pa-muted">截至月份</dt>
-            <dd className="text-pa-fg tabular-nums">{m.as_of_month}</dd>
+            <dt className="text-secondary">截至月份</dt>
+            <dd className="text-primary tabular-nums">{m.as_of_month}</dd>
           </div>
           <div className="grid grid-cols-[5.5rem_1fr] gap-2">
-            <dt className="text-pa-muted">可见组织</dt>
-            <dd className="text-pa-fg">
+            <dt className="text-secondary">可见组织</dt>
+            <dd className="text-primary">
               {scope.kind === "all"
                 ? "全部组织"
                 : [...(scope.organizations ?? []), ...(scope.department_ids ?? [])].join("、") ||
@@ -47,20 +47,20 @@ export function ScopeBadge({ compiled: { result, userNotes } }: { compiled: Comp
           </div>
           {m.observation_scopes.length > 0 && (
             <div className="grid grid-cols-[5.5rem_1fr] gap-2">
-              <dt className="text-pa-muted">观测范围</dt>
-              <dd className="text-pa-fg">{m.observation_scopes.join("、")}</dd>
+              <dt className="text-secondary">观测范围</dt>
+              <dd className="text-primary">{m.observation_scopes.join("、")}</dd>
             </div>
           )}
           {m.suppressed_count > 0 && (
             <div className="grid grid-cols-[5.5rem_1fr] gap-2">
-              <dt className="text-pa-muted">保护单元格</dt>
-              <dd className="text-pa-fg tabular-nums">{m.suppressed_count}</dd>
+              <dt className="text-secondary">保护单元格</dt>
+              <dd className="text-primary tabular-nums">{m.suppressed_count}</dd>
             </div>
           )}
           {protectedRules.length > 0 && (
             <div className="grid grid-cols-[5.5rem_1fr] gap-2">
-              <dt className="text-pa-muted">隐私保护阈值</dt>
-              <dd className="text-pa-fg">
+              <dt className="text-secondary">隐私保护阈值</dt>
+              <dd className="text-primary">
                 {protectedRules
                   .map((c) => `${c.title}（少于 ${c.minimum_support} 人时隐藏）`)
                   .join("；")}
@@ -69,14 +69,14 @@ export function ScopeBadge({ compiled: { result, userNotes } }: { compiled: Comp
           )}
           {userNotes.map((note) => (
             <div key={note.member} className="grid grid-cols-[5.5rem_1fr] gap-2">
-              <dt className="text-pa-muted">{note.title}</dt>
-              <dd className="text-pa-fg">{note.text}</dd>
+              <dt className="text-secondary">{note.title}</dt>
+              <dd className="text-primary">{note.text}</dd>
             </div>
           ))}
           {measures.map((c) => (
-            <div key={c.key} className="space-y-0.5 border-pa-line border-t pt-2">
-              <dt className="font-medium text-pa-fg">{c.title}</dt>
-              <dd className="text-pa-fg-soft">
+            <div key={c.key} className="space-y-0.5 border-trans-10 border-t pt-2">
+              <dt className="font-book text-primary">{c.title}</dt>
+              <dd className="text-gray-stronger">
                 {c.value_basis ? valueBasisLabels[c.value_basis] : "计算值"} ·{" "}
                 {[
                   ...new Set(
@@ -89,10 +89,10 @@ export function ScopeBadge({ compiled: { result, userNotes } }: { compiled: Comp
                 ].join("、") || periodLabel(c.period)}
               </dd>
               {c.formula_summary && (
-                <dd className="text-pa-muted text-xs">{`公式口径：${c.formula_summary}`}</dd>
+                <dd className="text-secondary text-2xs">{`公式口径：${c.formula_summary}`}</dd>
               )}
               {typeof c.minimum_support === "number" && c.minimum_support > 0 && (
-                <dd className="text-pa-muted text-xs">
+                <dd className="text-secondary text-2xs">
                   {`最小样本保护：少于 ${c.minimum_support} 人时不展示`}
                 </dd>
               )}

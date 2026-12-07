@@ -108,7 +108,7 @@ export function DataPanel({
         groupLabel: "派生与计算",
         incompatible: Boolean(percentReason),
         ...(percentReason ? { incompatibleReason: percentReason } : {}),
-        icon: <PercentIcon aria-hidden="true" className="size-4 shrink-0 text-pa-faint" />,
+        icon: <PercentIcon aria-hidden="true" className="size-4 shrink-0 text-tertiary" />,
       },
       {
         id: ADD_CALC_PICK_ID,
@@ -118,7 +118,7 @@ export function DataPanel({
         groupLabel: "派生与计算",
         incompatible: Boolean(calcReason),
         ...(calcReason ? { incompatibleReason: calcReason } : {}),
-        icon: <CalculatorIcon aria-hidden="true" className="size-4 shrink-0 text-pa-faint" />,
+        icon: <CalculatorIcon aria-hidden="true" className="size-4 shrink-0 text-tertiary" />,
       },
     ];
     return { label: "派生与计算", items };

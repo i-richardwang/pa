@@ -109,8 +109,8 @@ function CapabilityNode({ data }: NodeProps<CapabilityFlowNode>): ReactElement {
   return (
     <div
       className={cn(
-        "flex cursor-pointer flex-col justify-center rounded-md border bg-pa-bg transition duration-150 hover:border-pa-ink",
-        data.active && "border-pa-ink ring-1 ring-pa-ink",
+        "flex cursor-pointer flex-col justify-center rounded-md border bg-surface-primary transition duration-150 hover:border-primary",
+        data.active && "border-primary ring-1 ring-primary",
         data.dimmed && "opacity-30",
       )}
       style={{ width: NODE_WIDTH, minHeight: NODE_HEIGHT }}
@@ -144,14 +144,14 @@ function CapabilityNode({ data }: NodeProps<CapabilityFlowNode>): ReactElement {
         type="target"
       />
       <header className="flex items-center gap-2 px-3 pt-2.5">
-        <span aria-hidden="true" className="shrink-0 text-pa-ink [&_svg]:size-4">
+        <span aria-hidden="true" className="shrink-0 text-primary [&_svg]:size-4">
           {nodeIcon(ref)}
         </span>
-        <div className="min-w-0 flex-1 truncate font-medium text-pa-fg text-sm">
+        <div className="min-w-0 flex-1 truncate font-book text-primary text-xs">
           {nodeTitle(ref)}
         </div>
       </header>
-      <div className="px-3 pt-1 pb-2.5 text-pa-muted text-xs">{data.summary}</div>
+      <div className="px-3 pt-1 pb-2.5 text-secondary text-2xs">{data.summary}</div>
     </div>
   );
 }
@@ -159,7 +159,7 @@ function CapabilityNode({ data }: NodeProps<CapabilityFlowNode>): ReactElement {
 function LaneLabelNode({ data }: NodeProps<LaneLabelFlowNode>): ReactElement {
   return (
     <div
-      className={cn("font-medium text-sm", data.hub ? "text-pa-fg" : "text-pa-muted")}
+      className={cn("font-book text-xs", data.hub ? "text-primary" : "text-secondary")}
       style={{ width: NODE_WIDTH }}
     >
       {data.title}
@@ -193,7 +193,7 @@ function CapabilityEdge({
       {data?.chip ? (
         <EdgeLabelRenderer>
           <div
-            className="pointer-events-none absolute rounded-sm border border-pa-line bg-pa-bg px-1.5 py-0.5 text-[11px] text-pa-muted leading-none"
+            className="pointer-events-none absolute rounded-sm border border-trans-10 bg-surface-primary px-1.5 py-0.5 text-[11px] text-secondary leading-none"
             style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
           >
             {data.chip}
@@ -519,7 +519,7 @@ function CapabilityMapCanvas({
     () =>
       visibleCapabilityEdges(graph.edges, highlight).map((edge) => {
         const lit = highlight?.edges.has(edge.id) ?? false;
-        const stroke = lit ? "var(--pa-ink)" : "var(--pa-line-strong)";
+        const stroke = lit ? "var(--primary)" : "var(--trans-15)";
         return {
           id: edge.id,
           type: "capability" as const,
@@ -572,7 +572,7 @@ function CapabilityMapCanvas({
 
   return (
     <div
-      className="h-[calc(100svh-11rem)] min-h-[520px] w-full overflow-hidden border border-pa-line bg-pa-bg"
+      className="h-[calc(100svh-11rem)] min-h-[520px] w-full overflow-hidden border border-trans-10 bg-surface-primary"
       style={{ borderRadius: PLOT_RADIUS }}
     >
       <ReactFlow
@@ -594,7 +594,7 @@ function CapabilityMapCanvas({
         proOptions={PRO_OPTIONS}
         zoomOnScroll={false}
       >
-        <Background color="var(--pa-line)" gap={24} variant={BackgroundVariant.Dots} />
+        <Background color="var(--trans-10)" gap={24} variant={BackgroundVariant.Dots} />
         <MapCameraControls />
       </ReactFlow>
     </div>
@@ -626,7 +626,7 @@ export function CapabilityMapPanel({
   if (!mounted) {
     return (
       <div
-        className="flex h-[calc(100svh-11rem)] min-h-[520px] w-full items-center justify-center border border-pa-line bg-pa-bg"
+        className="flex h-[calc(100svh-11rem)] min-h-[520px] w-full items-center justify-center border border-trans-10 bg-surface-primary"
         style={{ borderRadius: PLOT_RADIUS }}
       >
         <LoadingMark />

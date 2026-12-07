@@ -19,7 +19,7 @@ export function ColorScale({
       className={cn(
         "block shrink-0",
         vertical ? "w-1" : "h-3 rounded-full",
-        outlined && "ring-1 ring-pa-line ring-inset",
+        outlined && "ring-1 ring-trans-10 ring-inset",
         className,
       )}
       data-slot="color-scale"
@@ -43,7 +43,7 @@ export function ColorScaleStop({
     <span
       aria-hidden="true"
       className={cn(
-        "block size-4 rounded-full border-[3px] border-pa-bg ring-1 ring-pa-line",
+        "block size-4 rounded-full border-[3px] border-surface-primary ring-1 ring-trans-10",
         className,
       )}
       data-slot="color-scale-stop"
@@ -56,7 +56,7 @@ export function ColorScaleTick({ className }: { className?: string }): React.Rea
   return (
     <span
       aria-hidden="true"
-      className={cn("block size-[5px] rounded-full bg-pa-ink opacity-50", className)}
+      className={cn("block size-[5px] rounded-full bg-surface-inverse opacity-50", className)}
       data-slot="color-scale-tick"
     />
   );

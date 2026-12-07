@@ -71,7 +71,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             </Button>
           }
           description={description}
-          icon={<TriangleAlertIcon className="text-pa-danger-fg" />}
+          icon={<TriangleAlertIcon className="text-negative" />}
           text={this.props.title ?? "页面渲染出错"}
         />
       </div>

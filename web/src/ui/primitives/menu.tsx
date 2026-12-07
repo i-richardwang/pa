@@ -10,7 +10,7 @@ import {
 
 const MENU_ITEM_CLASS = cn(
   POPUP_ROW,
-  "flex w-full cursor-pointer select-none items-center text-pa-fg outline-none data-disabled:pointer-events-none data-disabled:text-pa-muted data-highlighted:bg-pa-surface [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-pa-fg",
+  "flex w-full cursor-pointer select-none items-center text-primary outline-none data-disabled:pointer-events-none data-disabled:text-secondary data-highlighted:bg-trans-5 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-primary",
 );
 
 export const Menu: typeof MenuPrimitive.Root = MenuPrimitive.Root;

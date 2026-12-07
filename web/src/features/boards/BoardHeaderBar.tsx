@@ -186,7 +186,7 @@ export function BoardHeaderBar({
           <div className="min-w-0 flex-1">
             <EditableText
               aria-label="看板名称"
-              className="font-semibold text-pa-fg text-xl"
+              className="font-medium text-primary text-2xl"
               maxLength={100}
               onValueChange={onNameChange}
               placeholder="输入看板名称"
@@ -194,7 +194,9 @@ export function BoardHeaderBar({
             />
           </div>
         ) : (
-          <h1 className="min-w-0 flex-1 truncate font-semibold text-pa-fg text-xl">{board.name}</h1>
+          <h1 className="min-w-0 flex-1 truncate font-medium text-primary text-2xl">
+            {board.name}
+          </h1>
         )}
 
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -212,9 +214,9 @@ export function BoardHeaderBar({
       </div>
 
       {editing && draft ? (
-        <div className="flex flex-wrap items-center gap-4 rounded-xl border border-pa-line bg-pa-wash px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center gap-4 rounded-xl border border-trans-10 bg-trans-2 px-3.5 py-2.5">
           <div className="flex items-center gap-2">
-            <span className="text-pa-muted text-xs">可见性</span>
+            <span className="text-secondary text-2xs">可见性</span>
             <Select
               items={VISIBILITY_OPTIONS}
               onValueChange={(value) => {
@@ -236,7 +238,7 @@ export function BoardHeaderBar({
 
           {isAdmin ? (
             <label
-              className="flex cursor-pointer items-center gap-2 text-pa-fg text-xs"
+              className="flex cursor-pointer items-center gap-2 text-primary text-2xs"
               htmlFor="board-official-switch"
             >
               <Switch
@@ -249,7 +251,7 @@ export function BoardHeaderBar({
           ) : null}
 
           <label
-            className="flex cursor-pointer items-center gap-2 text-pa-fg text-xs"
+            className="flex cursor-pointer items-center gap-2 text-primary text-2xs"
             htmlFor="board-org-filter-switch"
           >
             <Switch

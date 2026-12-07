@@ -47,7 +47,7 @@ export function TablePager({
     <FrameFooter className="pt-2">
       <div className="flex w-full items-center justify-between gap-2">
         <div className="flex items-center gap-2 whitespace-nowrap">
-          <p className="text-pa-muted text-sm">查看</p>
+          <p className="text-secondary text-xs">查看</p>
           <Select
             items={ranges}
             onValueChange={(v) => {
@@ -66,8 +66,8 @@ export function TablePager({
               ))}
             </SelectPopup>
           </Select>
-          <p className="text-pa-muted text-sm">
-            共 <strong className="font-medium text-pa-fg">{total}</strong> 条
+          <p className="text-secondary text-xs">
+            共 <strong className="font-book text-primary">{total}</strong> 条
           </p>
         </div>
         <Pagination className="justify-end">

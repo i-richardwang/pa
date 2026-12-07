@@ -14,7 +14,7 @@ function TotalCaption({ metric }: { metric: TotalBandMetric }) {
     ),
   ];
   if (!parts.length) return null;
-  return <p className="text-pa-muted text-xs">{parts.join(" · ")}</p>;
+  return <p className="text-secondary text-2xs">{parts.join(" · ")}</p>;
 }
 
 export function Kpis({
@@ -42,11 +42,11 @@ export function Kpis({
             key={metric.column}
           >
             {showLabels && (
-              <div className="mb-2 text-pa-muted text-xs leading-4">{metric.label}</div>
+              <div className="mb-2 text-secondary text-2xs leading-4">{metric.label}</div>
             )}
             {metric.value !== null && canOpen?.(metric.column) ? (
               <button
-                className={`block max-w-full cursor-pointer truncate rounded-sm tabular-nums underline-offset-4 hover:text-pa-accent hover:underline focus-visible:text-pa-accent focus-visible:underline pa-focus ${VALUE_SIZE}`}
+                className={`block max-w-full cursor-pointer truncate rounded-sm tabular-nums underline-offset-4 hover:text-highlight hover:underline focus-visible:text-highlight focus-visible:underline pa-focus ${VALUE_SIZE}`}
                 onClick={() => onOpen?.(metric.column)}
                 type="button"
               >

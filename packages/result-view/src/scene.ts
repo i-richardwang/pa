@@ -20,7 +20,7 @@ export const VIEW_SCENES: Record<ViewScene, SceneTraits> = {
     inlineChrome: true,
     scopeBand: true,
     cellPad: "px-2.5 py-2",
-    countBar: "h-7.5 border-pa-line border-t px-2 text-pa-muted",
+    countBar: "h-7.5 border-trans-10 border-t px-2 text-secondary",
   },
   tile: {
     emptyPad: "py-4",
@@ -30,7 +30,7 @@ export const VIEW_SCENES: Record<ViewScene, SceneTraits> = {
     inlineChrome: true,
     scopeBand: false,
     cellPad: "px-2 py-1.5",
-    countBar: "h-7 pt-1 text-pa-faint leading-4",
+    countBar: "h-7 pt-1 text-tertiary leading-4",
   },
   page: {
     emptyPad: "py-6",
@@ -40,6 +40,6 @@ export const VIEW_SCENES: Record<ViewScene, SceneTraits> = {
     inlineChrome: false,
     scopeBand: false,
     cellPad: "px-2.5 py-2",
-    countBar: "h-7.5 border-pa-line border-t px-2 text-pa-muted",
+    countBar: "h-7.5 border-trans-10 border-t px-2 text-secondary",
   },
 };

@@ -100,7 +100,7 @@ describe("ResultCard", () => {
     const loadingHtml = renderCard({ compiled: null, waiting: true, status: "正在加载分析结果…" });
     expect(loadingHtml).toContain('data-state="loading"');
     expect(loadingHtml).toContain("正在加载分析结果…");
-    expect(loadingHtml).toContain("border-pa-line");
+    expect(loadingHtml).toContain("border-trans-10");
 
     const errorHtml = renderCard({ compiled: null, waiting: false, error: "Run unavailable" });
     expect(errorHtml).toContain('data-state="error"');

@@ -15,7 +15,7 @@ export function DialogClose(props: DialogPrimitive.Close.Props): React.ReactElem
 }
 
 export const DIALOG_BACKDROP_CLASS =
-  "fixed inset-0 z-50 bg-pa-dimmer backdrop-grayscale transition-opacity duration-150 ease-out data-ending-style:opacity-0 data-starting-style:opacity-0";
+  "fixed inset-0 z-50 bg-dimmer-color backdrop-grayscale transition-opacity duration-150 ease-out data-ending-style:opacity-0 data-starting-style:opacity-0";
 
 export const OVERLAY_CLOSE_INSET_CLASS = "absolute end-2.5 top-2.5";
 
@@ -39,7 +39,7 @@ export const dialogViewportVariants = cva(
 );
 
 export const dialogPopupVariants = cva(
-  "relative row-start-2 flex max-h-full min-h-0 w-full min-w-0 origin-center flex-col rounded-3xl bg-pa-bg text-pa-fg opacity-[calc(1-0.1*var(--nested-dialogs))] shadow-stage outline-none transition-[scale,opacity,translate] duration-150 ease-out will-change-transform data-ending-style:opacity-0 data-starting-style:opacity-0 sm:scale-[calc(1-0.1*var(--nested-dialogs))] sm:data-ending-style:translate-y-2.5 sm:data-starting-style:translate-y-2.5",
+  "relative row-start-2 flex max-h-full min-h-0 w-full min-w-0 origin-center flex-col rounded-3xl bg-surface-primary text-primary opacity-[calc(1-0.1*var(--nested-dialogs))] shadow-stage outline-none transition-[scale,opacity,translate] duration-150 ease-out will-change-transform data-ending-style:opacity-0 data-starting-style:opacity-0 sm:scale-[calc(1-0.1*var(--nested-dialogs))] sm:data-ending-style:translate-y-2.5 sm:data-starting-style:translate-y-2.5",
   {
     defaultVariants: { variant: "form" },
     variants: {
@@ -103,7 +103,7 @@ export function DialogHeader({
   return (
     <div
       className={cn(
-        "flex h-14 shrink-0 items-center justify-center gap-2 border-b border-pa-line px-12",
+        "flex h-14 shrink-0 items-center justify-center gap-2 border-b border-trans-10 px-12",
         className,
       )}
       data-slot="dialog-header"
@@ -122,7 +122,7 @@ export function DialogFooter({
   const defaultProps = {
     className: cn(
       "flex flex-col-reverse gap-2 px-6 pt-4 pb-6 sm:flex-row sm:justify-end",
-      "has-[[data-slot=dialog-close]]:border-pa-line has-[[data-slot=dialog-close]]:border-t has-[[data-slot=dialog-close]]:sm:justify-between",
+      "has-[[data-slot=dialog-close]]:border-trans-10 has-[[data-slot=dialog-close]]:border-t has-[[data-slot=dialog-close]]:sm:justify-between",
       className,
     ),
     "data-slot": "dialog-footer",
@@ -141,7 +141,7 @@ export function DialogTitle({
 }: DialogPrimitive.Title.Props): React.ReactElement {
   return (
     <DialogPrimitive.Title
-      className={cn("min-w-0 truncate pb-0.5 font-medium text-sm", className)}
+      className={cn("min-w-0 truncate pb-0.5 font-book text-xs", className)}
       data-slot="dialog-title"
       {...props}
     />
@@ -154,7 +154,7 @@ export function DialogDescription({
 }: DialogPrimitive.Description.Props): React.ReactElement {
   return (
     <DialogPrimitive.Description
-      className={cn("text-pa-muted text-sm", className)}
+      className={cn("text-secondary text-xs", className)}
       data-slot="dialog-description"
       {...props}
     />

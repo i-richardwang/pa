@@ -105,8 +105,8 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
   }
 
   return (
-    <main className="flex min-h-svh w-full items-center justify-center bg-pa-canvas px-6 py-10 text-pa-fg">
-      <Card className="w-full max-w-[440px] rounded-xl border-pa-line shadow-login">
+    <main className="flex min-h-svh w-full items-center justify-center bg-app-background px-6 py-10 text-primary">
+      <Card className="w-full max-w-[440px] rounded-xl border-trans-10 shadow-login">
         <CardHeader className="gap-3 p-8 pb-5">
           <div className="flex items-center gap-3">
             <Avatar aria-hidden="true" size="sm" tone="ink">
@@ -117,11 +117,11 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
               OAuth 授权
             </Badge>
           </div>
-          <CardTitle className="font-serif text-xl font-normal text-pa-fg">
+          <CardTitle className="font-serif text-2xl font-normal text-primary">
             <h1>授权客户端访问 PA</h1>
           </CardTitle>
           {verified ? (
-            <CardDescription className="text-sm text-pa-fg-soft">
+            <CardDescription className="text-xs text-gray-stronger">
               {clientName} 请求访问你的人员分析工作区。
             </CardDescription>
           ) : null}
@@ -131,35 +131,35 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
           {isChecking ? (
             <div className="flex flex-col items-center gap-3 py-6" role="status">
               <ViewPageLoading />
-              <p className="text-pa-muted text-sm">正在验证授权请求…</p>
+              <p className="text-secondary text-xs">正在验证授权请求…</p>
             </div>
           ) : verified ? (
-            <dl className="flex flex-col gap-3.5 rounded-xl bg-pa-canvas p-4 text-sm">
+            <dl className="flex flex-col gap-3.5 rounded-xl bg-surface-tertiary p-4 text-xs">
               <div className="flex flex-col gap-1">
-                <dt className="text-pa-muted text-xs">客户端自报名称</dt>
-                <dd className="break-all font-medium text-pa-fg">{clientName}</dd>
+                <dt className="text-secondary text-2xs">客户端自报名称</dt>
+                <dd className="break-all font-book text-primary">{clientName}</dd>
               </div>
               <div className="flex flex-col gap-1">
-                <dt className="text-pa-muted text-xs">客户端标识</dt>
-                <dd className="break-all font-mono text-xs text-pa-fg-soft">
+                <dt className="text-secondary text-2xs">客户端标识</dt>
+                <dd className="break-all font-mono text-2xs text-gray-stronger">
                   {verifiedClient.client_id}
                 </dd>
               </div>
               {parsed.redirectUri ? (
                 <div className="flex flex-col gap-1">
-                  <dt className="text-pa-muted text-xs">授权后返回</dt>
-                  <dd className="break-all font-mono text-xs text-pa-fg-soft">
+                  <dt className="text-secondary text-2xs">授权后返回</dt>
+                  <dd className="break-all font-mono text-2xs text-gray-stronger">
                     {parsed.redirectUri}
                   </dd>
                 </div>
               ) : null}
               {parsed.scopes.length > 0 ? (
                 <div className="flex flex-col gap-1.5">
-                  <dt className="text-pa-muted text-xs">申请的权限</dt>
+                  <dt className="text-secondary text-2xs">申请的权限</dt>
                   <dd>
                     <ul className="flex flex-col gap-1.5">
                       {parsed.scopes.map((scope) => (
-                        <li className="flex items-start gap-2 text-sm text-pa-fg" key={scope}>
+                        <li className="flex items-start gap-2 text-xs text-primary" key={scope}>
                           <Badge className="mt-0.5 font-mono">{scope}</Badge>
                           <span className="leading-5">{describeOAuthScope(scope)}</span>
                         </li>
@@ -170,7 +170,7 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
               ) : null}
               {parsed.userInfoClaims.length > 0 ? (
                 <div className="flex flex-col gap-1">
-                  <dt className="text-pa-muted text-xs">申请的账号信息</dt>
+                  <dt className="text-secondary text-2xs">申请的账号信息</dt>
                   <dd className="flex flex-wrap gap-1.5">
                     {parsed.userInfoClaims.map((claim) => (
                       <Badge key={claim}>{claim}</Badge>

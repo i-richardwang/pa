@@ -55,7 +55,7 @@ function Toasts(): React.ReactElement {
               toast={toast}
             >
               <Toast.Content
-                className="group/toast pointer-events-auto flex h-full max-w-full items-center gap-4 overflow-hidden rounded-lg bg-[color-mix(in_srgb,var(--pa-tooltip-bg),var(--pa-page)_calc(5%*max(0,var(--toast-index,0))))] py-1.5 pr-2 pl-4 text-md text-pa-fg [color-scheme:dark] data-behind:not-data-expanded:pointer-events-none data-expanded:bg-(--pa-tooltip-bg)"
+                className="group/toast pointer-events-auto flex h-full max-w-full items-center gap-4 overflow-hidden rounded-lg bg-[color-mix(in_srgb,var(--surface-elevated),var(--surface-primary)_calc(5%*max(0,var(--toast-index,0))))] py-1.5 pr-2 pl-4 text-sm text-primary [color-scheme:dark] data-behind:not-data-expanded:pointer-events-none data-expanded:bg-surface-elevated"
                 data-slot="toast-content"
               >
                 <div className="flex min-w-0 gap-2 transition-opacity duration-250 group-data-behind/toast:opacity-0 group-data-expanded/toast:opacity-100">
@@ -64,13 +64,13 @@ function Toasts(): React.ReactElement {
                       className="[&>svg]:h-lh [&>svg]:w-4 [&_svg]:pointer-events-none [&_svg]:shrink-0"
                       data-slot="toast-icon"
                     >
-                      <Icon className="in-data-[type=error]:text-pa-danger-fg in-data-[type=info]:text-pa-info-fg in-data-[type=success]:text-pa-success-fg in-data-[type=warning]:text-pa-warning-fg" />
+                      <Icon className="in-data-[type=error]:text-negative in-data-[type=info]:text-highlight in-data-[type=success]:text-positive in-data-[type=warning]:text-yellow-strong" />
                     </div>
                   )}
                   <div className="flex min-w-0 flex-col gap-0.5">
-                    <Toast.Title className="font-medium" data-slot="toast-title" />
+                    <Toast.Title className="font-book" data-slot="toast-title" />
                     <Toast.Description
-                      className="text-pa-muted text-xs"
+                      className="text-secondary text-2xs"
                       data-slot="toast-description"
                     />
                   </div>
@@ -78,7 +78,7 @@ function Toasts(): React.ReactElement {
                 <div className="flex shrink-0 items-center gap-1 transition-opacity duration-250 group-data-behind/toast:opacity-0 group-data-expanded/toast:opacity-100">
                   {toast.actionProps && (
                     <Toast.Action
-                      className="pa-focus h-7 rounded-md bg-pa-surface px-3 font-medium text-pa-fg hover:bg-pa-selected"
+                      className="pa-focus h-7 rounded-md bg-trans-5 px-3 font-book text-primary hover:bg-trans-10"
                       data-slot="toast-action"
                     >
                       {toast.actionProps.children}
@@ -89,7 +89,7 @@ function Toasts(): React.ReactElement {
                     data-slot="toast-close"
                     render={
                       <Button
-                        className="shrink-0 text-pa-muted hover:text-pa-fg"
+                        className="shrink-0 text-secondary hover:text-primary"
                         size="icon-sm"
                         variant="subtle"
                       />

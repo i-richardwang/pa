@@ -1079,8 +1079,8 @@ test("单期分类对比按时间排列，主期读取配对差值，保留稀�
   assert.deepEqual(
     block.chart.model.legend.map(({ name, color, values }) => [name, color, values]),
     [
-      ["2026-10", "#8c7b6b", [11, 13]],
-      ["2026-11", "#3b6fdb", [0, null]],
+      ["2026-10", "#f7bfb4", [11, 13]],
+      ["2026-11", "#5695f1", [0, null]],
     ],
   );
   assert.deepEqual(block.chart.model.records?.points[1], [{ row: 0, column: "headcount" }, null]);

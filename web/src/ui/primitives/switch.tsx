@@ -9,14 +9,14 @@ export function Switch({ className, ...props }: SwitchPrimitive.Root.Props): Rea
   return (
     <SwitchPrimitive.Root
       className={cn(
-        "pa-focus inline-flex h-5 w-10 shrink-0 cursor-pointer items-center rounded-full bg-pa-surface px-[3px] transition-colors duration-150 data-checked:bg-pa-ink data-disabled:cursor-not-allowed data-disabled:opacity-64",
+        "pa-focus inline-flex h-5 w-10 shrink-0 cursor-pointer items-center rounded-full bg-trans-5 px-[3px] transition-colors duration-150 data-checked:bg-surface-inverse data-disabled:cursor-not-allowed data-disabled:opacity-64",
         className,
       )}
       data-slot="switch"
       {...props}
     >
       <SwitchPrimitive.Thumb
-        className="pointer-events-none block size-3.5 rounded-full bg-pa-ink-fg transition-transform duration-150 data-checked:translate-x-5"
+        className="pointer-events-none block size-3.5 rounded-full bg-inverse transition-transform duration-150 data-checked:translate-x-5"
         data-slot="switch-thumb"
       />
     </SwitchPrimitive.Root>

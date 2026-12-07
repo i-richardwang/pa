@@ -94,10 +94,12 @@ describe("数值到颜色", () => {
   test("单色色阶值越大越浓，不透明度从 0.05 到 1，字色按底色对比度切换", () => {
     const low = shadeCell(20, "headcount", mono, false)!;
     const high = shadeCell(100, "headcount", mono, false)!;
-    assert.match(low.background, /rgba\(59, 111, 219, 0\.050\)/);
-    assert.equal(low.foreground, "ink");
-    assert.match(high.background, /rgba\(59, 111, 219, 1\.000\)/);
-    assert.equal(high.foreground, "inverse");
+    assert.match(low.background, /rgba\(86, 149, 241, 0\.050\)/);
+    assert.equal(low.foreground, "primary");
+    assert.match(high.background, /rgba\(86, 149, 241, 1\.000\)/);
+    assert.equal(high.foreground, "primary");
+    assert.equal(shadeCell(20, "headcount", mono, true)!.foreground, "primary");
+    assert.equal(shadeCell(100, "headcount", mono, true)!.foreground, "inverse");
   });
 
   test("单色色阶翻转后最大值最淡", () => {
@@ -105,9 +107,9 @@ describe("数值到颜色", () => {
     assert.ok(shadeCell(100, "headcount", flipped, false)!.background.includes("0.050"));
   });
 
-  test("单色色阶在暗色主题下使用该系列色的暗色值", () => {
+  test("单色色阶在暗色主题下沿用同一系列色", () => {
     const dark = shadeCell(100, "headcount", mono, true)!;
-    assert.ok(dark.background.includes("91, 141, 239"));
+    assert.ok(dark.background.includes("86, 149, 241"));
   });
 
   test("双向色阶的下限、中点、上限对应三段颜色，中间线性插值", () => {
@@ -126,18 +128,18 @@ describe("数值到颜色", () => {
       "magma",
     ]);
     assert.deepEqual(shadingStops("traffic_lights", false, false), [
-      "#e0857a",
-      "#f5e6a3",
-      "#3fa08f",
+      "#f57e86",
+      "#f8f5e2",
+      "#4dd28f",
     ]);
     assert.deepEqual(shadingStops("traffic_lights", true, false), [
-      "#3fa08f",
-      "#f5e6a3",
-      "#e0857a",
+      "#4dd28f",
+      "#f8f5e2",
+      "#f57e86",
     ]);
     assert.deepEqual(shadingStops(BLUE, false, false), [
-      "rgba(59, 111, 219, 0.05)",
-      "rgb(59, 111, 219)",
+      "rgba(86, 149, 241, 0.05)",
+      "rgb(86, 149, 241)",
     ]);
   });
 

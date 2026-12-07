@@ -155,12 +155,12 @@ export function TextTile({
           ) : undefined
         }
         affordance={editing ? "pinned" : "hover"}
-        title={<span className="text-pa-muted">文本说明</span>}
+        title={<span className="text-secondary">文本说明</span>}
       >
         <div className="min-h-0 flex-1 overflow-auto">
           {editing && !text.trim() ? (
             <button
-              className="pa-focus flex h-full min-h-16 w-full cursor-pointer items-center justify-center rounded-lg border border-dashed border-pa-line text-pa-muted text-sm transition-colors hover:border-pa-line-hover hover:bg-pa-wash hover:text-pa-fg"
+              className="pa-focus flex h-full min-h-16 w-full cursor-pointer items-center justify-center rounded-lg border border-dashed border-trans-10 text-secondary text-xs transition-colors hover:border-trans-15 hover:bg-trans-2 hover:text-primary"
               data-dontdrag=""
               onClick={openEditor}
               type="button"
@@ -206,7 +206,7 @@ export function TextTile({
                   预览
                 </ListSegment>
               </ListSegmentGroup>
-              <span className="text-pa-faint text-xs tabular-nums">
+              <span className="text-tertiary text-2xs tabular-nums">
                 {editorDraft.length} / 30000
               </span>
             </div>
@@ -221,7 +221,7 @@ export function TextTile({
                 value={editorDraft}
               />
             ) : (
-              <div className="min-h-48 rounded-lg border border-pa-line bg-pa-canvas p-4">
+              <div className="min-h-48 rounded-lg border border-trans-10 bg-surface-tertiary p-4">
                 <TextMarkdown md={editorDraft} />
               </div>
             )}

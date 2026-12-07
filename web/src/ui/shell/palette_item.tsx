@@ -18,7 +18,7 @@ export function DiamondFilled({ className }: { className?: string }): React.Reac
   return (
     <svg
       aria-hidden="true"
-      className={cn("size-4 shrink-0 text-pa-faint", className)}
+      className={cn("size-4 shrink-0 text-tertiary", className)}
       fill="none"
       viewBox="0 0 16 16"
       xmlns="http://www.w3.org/2000/svg"
@@ -35,7 +35,7 @@ export function DiamondOutline({ className }: { className?: string }): React.Rea
   return (
     <svg
       aria-hidden="true"
-      className={cn("size-4 shrink-0 text-pa-faint", className)}
+      className={cn("size-4 shrink-0 text-tertiary", className)}
       fill="none"
       viewBox="0 0 16 16"
       xmlns="http://www.w3.org/2000/svg"

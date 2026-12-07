@@ -214,7 +214,7 @@ function TermEditorSession({
         <Form className="contents" onSubmit={(event) => void handleSubmit(event)}>
           <DialogPanel className="grid gap-5">
             {feedback && !editing ? (
-              <div className="rounded-md border border-pa-line bg-pa-wash px-3 py-2 text-xs text-pa-muted">
+              <div className="rounded-md border border-trans-10 bg-trans-2 px-3 py-2 text-2xs text-secondary">
                 {feedback.status === "open"
                   ? `保存后将同步采纳关联反馈「${feedback.topic_title}」`
                   : `基于反馈「${feedback.topic_title}」创建业务术语`}
@@ -284,7 +284,7 @@ function TermEditorSession({
             </div>
 
             <fieldset className="flex min-w-0 flex-col gap-2">
-              <legend className="font-medium text-pa-fg text-sm">关联公开指标或维度（可选）</legend>
+              <legend className="font-book text-primary text-xs">关联公开指标或维度（可选）</legend>
 
               {offlineSelectedMembers.length > 0 ? (
                 <Alert variant="warning">
@@ -301,13 +301,13 @@ function TermEditorSession({
                 value={memberSearch}
               />
 
-              <ScrollArea className="max-h-52 rounded-md border border-pa-line" scrollFade>
+              <ScrollArea className="max-h-52 rounded-md border border-trans-10" scrollFade>
                 <div className="flex flex-col gap-0.5 p-1">
                   {offlineSelectedMembers.map((memberId) => {
                     const inputId = `${fieldPrefix}-offline-${memberId}`;
                     return (
                       <label
-                        className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 hover:bg-pa-surface"
+                        className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 hover:bg-trans-5"
                         htmlFor={inputId}
                         key={`offline:${memberId}`}
                       >
@@ -317,7 +317,7 @@ function TermEditorSession({
                           id={inputId}
                           onCheckedChange={() => toggleMember(memberId, false)}
                         />
-                        <span className="min-w-0 flex-1 truncate text-pa-fg text-sm">
+                        <span className="min-w-0 flex-1 truncate text-primary text-xs">
                           已下线成员（{memberId}）
                         </span>
                         <Badge variant="warning">已下线</Badge>
@@ -329,7 +329,7 @@ function TermEditorSession({
                     const inputId = `${fieldPrefix}-domain-${domain.id}`;
                     return (
                       <label
-                        className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 hover:bg-pa-surface"
+                        className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 hover:bg-trans-5"
                         htmlFor={inputId}
                         key={`domain:${domain.id}`}
                       >
@@ -339,7 +339,7 @@ function TermEditorSession({
                           id={inputId}
                           onCheckedChange={() => toggleMember(domain.id, false)}
                         />
-                        <span className="min-w-0 flex-1 truncate text-pa-fg text-sm">
+                        <span className="min-w-0 flex-1 truncate text-primary text-xs">
                           {domain.title}
                         </span>
                         <Badge>指标域</Badge>
@@ -352,7 +352,7 @@ function TermEditorSession({
                     const inputId = `${fieldPrefix}-member-${member.id}`;
                     return (
                       <label
-                        className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 hover:bg-pa-surface"
+                        className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 hover:bg-trans-5"
                         htmlFor={inputId}
                         key={member.id}
                       >
@@ -362,11 +362,11 @@ function TermEditorSession({
                           id={inputId}
                           onCheckedChange={(next) => toggleMember(member.id, Boolean(next))}
                         />
-                        <span className="min-w-0 flex-1 truncate text-pa-fg text-sm">
+                        <span className="min-w-0 flex-1 truncate text-primary text-xs">
                           {member.title}
                         </span>
                         {member.groupTitle ? (
-                          <span className="hidden max-w-28 truncate text-pa-muted text-xs sm:inline">
+                          <span className="hidden max-w-28 truncate text-secondary text-2xs sm:inline">
                             {member.groupTitle}
                           </span>
                         ) : null}
@@ -376,7 +376,7 @@ function TermEditorSession({
                   })}
 
                   {filteredMembers.length === 0 ? (
-                    <p className="px-2 py-6 text-center text-pa-muted text-sm">
+                    <p className="px-2 py-6 text-center text-secondary text-xs">
                       没有匹配的公开指标或维度
                     </p>
                   ) : null}

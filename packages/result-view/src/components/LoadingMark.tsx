@@ -8,7 +8,7 @@ const BAR: Record<LoadingMarkSize, { width: number; height: number; gap: number;
     small: { width: 2, height: 11, gap: 2, radius: 2 },
   };
 
-const INK = "color-mix(in srgb, var(--pa-fg) 20%, transparent)";
+const INK = "color-mix(in srgb, var(--primary) 20%, transparent)";
 
 const DELAYS = ["-0.1s", "-0.2s", "-0.3s", "-0.4s"] as const;
 

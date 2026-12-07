@@ -93,12 +93,12 @@ export function CommandInput({
 }: AutocompletePrimitive.Input.Props): React.ReactElement {
   return (
     <div className="group flex h-16 shrink-0 items-center gap-2.5 px-5">
-      <SearchIcon aria-hidden="true" className="size-6 shrink-0 text-pa-faint" strokeWidth={1.6} />
+      <SearchIcon aria-hidden="true" className="size-6 shrink-0 text-tertiary" strokeWidth={1.6} />
       <AutocompletePrimitive.Input
         autoComplete="off"
         autoFocus
         className={cn(
-          "min-w-0 grow border-0 bg-transparent pb-0.5 text-xl leading-tight text-pa-fg outline-none placeholder:text-pa-placeholder",
+          "min-w-0 grow border-0 bg-transparent pb-0.5 text-2xl leading-tight text-primary outline-none placeholder:text-input-placeholder",
           className,
         )}
         placeholder={placeholder}
@@ -128,7 +128,7 @@ export function CommandEmpty({
 }: React.ComponentProps<typeof AutocompleteEmpty>): React.ReactElement {
   return (
     <AutocompleteEmpty
-      className={cn("not-empty:px-3.5 not-empty:py-6 text-sm text-pa-faint", className)}
+      className={cn("not-empty:px-3.5 not-empty:py-6 text-xs text-tertiary", className)}
       data-slot="command-empty"
       {...props}
     />
@@ -142,7 +142,7 @@ export function CommandPanel({
   return (
     <div
       className={cn(
-        "relative min-h-0 flex-1 overflow-y-auto border-t-[0.5px] border-pa-line p-2 **:data-[slot=scroll-area-scrollbar]:mt-2",
+        "relative min-h-0 flex-1 overflow-y-auto border-t-0.5 border-trans-10 p-2 **:data-[slot=scroll-area-scrollbar]:mt-2",
         className,
       )}
       {...props}
@@ -166,7 +166,7 @@ export function CommandItem({
   return (
     <AutocompleteItem
       className={cn(
-        "h-12 gap-2 rounded-md py-0 pr-4 pl-3.5 text-base sm:text-base data-highlighted:bg-pa-surface data-highlighted:text-pa-fg",
+        "h-12 gap-2 rounded-md py-0 pr-4 pl-3.5 text-base sm:text-base data-highlighted:bg-trans-5 data-highlighted:text-primary",
         className,
       )}
       data-slot="command-item"
@@ -182,7 +182,7 @@ export function CommandFooter({
   return (
     <div
       className={cn(
-        "flex items-center gap-1.5 border-t-[0.5px] border-pa-line pt-3 pr-3.5 pb-3.5 pl-4 text-sm text-pa-faint",
+        "flex items-center gap-1.5 border-t-0.5 border-trans-10 pt-3 pr-3.5 pb-3.5 pl-4 text-xs text-tertiary",
         className,
       )}
       data-slot="command-footer"
@@ -198,7 +198,7 @@ export function CommandKbd({
   return (
     <kbd
       className={cn(
-        "inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md bg-pa-surface px-1 pb-0.5 text-center text-2xs leading-none text-pa-muted",
+        "inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md bg-trans-5 px-1 pb-0.5 text-center text-3xs leading-none text-secondary",
         className,
       )}
       data-slot="command-kbd"

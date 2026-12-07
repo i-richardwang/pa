@@ -171,9 +171,7 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
 
     const asideEl = container.querySelector('[data-slot="chart-stage-aside"]');
     expect(asideEl?.getAttribute("data-face")).toBe("settings");
-    expect((asideEl as HTMLElement | null)?.style.getPropertyValue("--pa-stage-aside")).toBe(
-      "320px",
-    );
+    expect((asideEl as HTMLElement | null)?.style.getPropertyValue("--stage-aside")).toBe("320px");
 
     rtl.fireEvent.keyDown(document.body, { key: "Escape" });
     expect(dismissed).toBe(0);
@@ -197,9 +195,7 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
 
     const asideEl = container.querySelector('[data-slot="chart-stage-aside"]');
     expect(asideEl?.getAttribute("data-face")).toBe("profile");
-    expect((asideEl as HTMLElement | null)?.style.getPropertyValue("--pa-stage-aside")).toBe(
-      "380px",
-    );
+    expect((asideEl as HTMLElement | null)?.style.getPropertyValue("--stage-aside")).toBe("380px");
 
     const dialogBtn = rtl.within(container).getByRole("button", { name: "弹窗按钮" });
     rtl.fireEvent.keyDown(dialogBtn, { key: "Escape" });

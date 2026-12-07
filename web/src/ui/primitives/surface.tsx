@@ -15,9 +15,9 @@ export const POPUP_WIDTH = {
 
 export type PopupWidth = keyof typeof POPUP_WIDTH;
 
-export const POPUP_ROW = "min-h-8 gap-2.5 rounded-md py-2 pr-2.5 pl-3 text-sm leading-4";
+export const POPUP_ROW = "min-h-8 gap-2.5 rounded-md py-2 pr-2.5 pl-3 text-xs leading-4";
 
-export const SECTION_TITLE_TEXT = "font-semibold text-md text-pa-ink leading-4";
+export const SECTION_TITLE_TEXT = "font-medium text-sm text-primary leading-4";
 
 export const POPUP_TITLE = cn("truncate px-3 py-2", SECTION_TITLE_TEXT);
 
@@ -30,7 +30,7 @@ export function PopupTitle({
 }): React.ReactElement {
   return (
     <div className="flex min-w-0 items-center gap-1">
-      <p className={cn(POPUP_TITLE, "min-w-0", blocked && "text-pa-faint")} data-slot="popup-title">
+      <p className={cn(POPUP_TITLE, "min-w-0", blocked && "text-tertiary")} data-slot="popup-title">
         {children}
       </p>
       {blocked ? <BlockedHint reason={blocked} /> : null}
@@ -50,7 +50,7 @@ export function PopupSection({
 }): React.ReactElement {
   return (
     <div
-      className="-mx-1.5 mt-1.5 border-pa-line border-t px-1.5 pt-1.5 first:mt-0 first:border-t-0 first:pt-0"
+      className="-mx-1.5 mt-1.5 border-trans-10 border-t px-1.5 pt-1.5 first:mt-0 first:border-t-0 first:pt-0"
       data-slot="popup-section"
     >
       {label ? <PopupTitle blocked={blocked}>{label}</PopupTitle> : null}

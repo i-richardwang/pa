@@ -52,7 +52,7 @@ export function SheetPopup({
       >
         <SheetPrimitive.Popup
           className={cn(
-            "relative flex max-h-full min-h-0 w-full min-w-0 flex-col bg-pa-bg text-pa-fg shadow-md transition-[opacity,translate] duration-150 ease-out will-change-transform data-ending-style:opacity-0 data-starting-style:opacity-0",
+            "relative flex max-h-full min-h-0 w-full min-w-0 flex-col bg-surface-primary text-primary shadow-md transition-[opacity,translate] duration-150 ease-out will-change-transform data-ending-style:opacity-0 data-starting-style:opacity-0",
             SHEET_POPUP[side],
             className,
           )}
@@ -102,7 +102,7 @@ export function SheetTitle({
 }: SheetPrimitive.Title.Props): React.ReactElement {
   return (
     <SheetPrimitive.Title
-      className={cn("font-semibold text-lg leading-none", className)}
+      className={cn("font-medium text-lg leading-none", className)}
       data-slot="sheet-title"
       {...props}
     />
@@ -115,7 +115,7 @@ export function SheetDescription({
 }: SheetPrimitive.Description.Props): React.ReactElement {
   return (
     <SheetPrimitive.Description
-      className={cn("text-pa-muted text-sm", className)}
+      className={cn("text-secondary text-xs", className)}
       data-slot="sheet-description"
       {...props}
     />

@@ -5,17 +5,17 @@
   display: inline-flex;
   gap: 5px;
   align-items: center;
-  border: 1px solid var(--pa-line);
-  background: var(--pa-wash);
-  color: var(--pa-muted);
+  border: 1px solid var(--trans-10);
+  background: var(--trans-2);
+  color: var(--secondary);
   border-radius: 20px;
   padding: 3px 9px;
   font-size: 11px;
   cursor: pointer;
 }
 .rv-scope > button:hover {
-  background: var(--pa-surface);
-  color: var(--pa-fg);
+  background: var(--trans-5);
+  color: var(--primary);
 }
 .rv-details {
   position: fixed;
@@ -24,15 +24,15 @@
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  border: 1px solid var(--pa-line);
+  border: 1px solid var(--trans-10);
   border-radius: 12px;
   padding: 20px;
   max-width: min(420px, 90vw);
   max-height: 70vh;
   overflow: auto;
-  background: var(--pa-bg);
-  color: var(--pa-fg);
-  box-shadow: var(--pa-popover-glow);
+  background: var(--surface-primary);
+  color: var(--primary);
+  box-shadow: var(--shadow-popover-glow);
 }
 .rv-details button {
   font: inherit;
@@ -41,7 +41,7 @@
 }
 .rv-details dt {
   font-size: 12px;
-  color: var(--pa-muted);
+  color: var(--secondary);
   margin-top: 10px;
 }
 .rv-details dd {
@@ -62,10 +62,10 @@
   text-align: start;
   white-space: nowrap;
   padding: 9px 12px;
-  border-bottom: 1px solid var(--pa-line);
+  border-bottom: 1px solid var(--trans-10);
 }
 .rv-scroll th {
-  background: var(--pa-wash-solid);
+  background: var(--surface-secondary);
   font-weight: 520;
 }
 .rv-scroll thead {

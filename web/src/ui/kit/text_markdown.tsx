@@ -30,25 +30,25 @@ export function sanitizeMarkdownUrl(rawUrl: string): string {
 }
 
 const components: Components = {
-  h1: ({ node: _n, ...p }) => <h3 className="mt-3 mb-1 font-medium text-base first:mt-0" {...p} />,
-  h2: ({ node: _n, ...p }) => <h4 className="mt-3 mb-1 font-medium text-sm first:mt-0" {...p} />,
-  h3: ({ node: _n, ...p }) => <h5 className="mt-2 mb-1 font-medium text-sm first:mt-0" {...p} />,
-  h4: ({ node: _n, ...p }) => <h6 className="mt-2 mb-1 font-medium text-sm first:mt-0" {...p} />,
+  h1: ({ node: _n, ...p }) => <h3 className="mt-3 mb-1 font-book text-base first:mt-0" {...p} />,
+  h2: ({ node: _n, ...p }) => <h4 className="mt-3 mb-1 font-book text-xs first:mt-0" {...p} />,
+  h3: ({ node: _n, ...p }) => <h5 className="mt-2 mb-1 font-book text-xs first:mt-0" {...p} />,
+  h4: ({ node: _n, ...p }) => <h6 className="mt-2 mb-1 font-book text-xs first:mt-0" {...p} />,
   p: ({ node: _n, ...p }) => (
-    <p className="my-1 text-sm leading-relaxed first:mt-0 last:mb-0" {...p} />
+    <p className="my-1 text-xs leading-relaxed first:mt-0 last:mb-0" {...p} />
   ),
-  ul: ({ node: _n, ...p }) => <ul className="my-1 list-disc pl-5 text-sm" {...p} />,
-  ol: ({ node: _n, ...p }) => <ol className="my-1 list-decimal pl-5 text-sm" {...p} />,
+  ul: ({ node: _n, ...p }) => <ul className="my-1 list-disc pl-5 text-xs" {...p} />,
+  ol: ({ node: _n, ...p }) => <ol className="my-1 list-decimal pl-5 text-xs" {...p} />,
   li: ({ node: _n, ...p }) => <li className="my-0.5" {...p} />,
   a: ({ node: _n, href, target: _target, rel: _rel, children, ...p }) => {
     const safeHref = href ? sanitizeMarkdownUrl(href) : "";
     if (!safeHref) {
-      return <span className="text-pa-muted">{children}</span>;
+      return <span className="text-secondary">{children}</span>;
     }
     const external = EXTERNAL_HTTP.test(safeHref);
     return (
       <a
-        className="text-pa-ink underline underline-offset-2"
+        className="text-primary underline underline-offset-2"
         {...p}
         href={safeHref}
         rel={external ? "noopener noreferrer" : undefined}
@@ -58,26 +58,26 @@ const components: Components = {
       </a>
     );
   },
-  strong: ({ node: _n, ...p }) => <strong className="font-semibold" {...p} />,
+  strong: ({ node: _n, ...p }) => <strong className="font-medium" {...p} />,
   em: ({ node: _n, ...p }) => <em className="italic" {...p} />,
   code: ({ node: _n, ...p }) => (
-    <code className="rounded bg-pa-surface px-1 py-0.5 font-mono text-[0.8em]" {...p} />
+    <code className="rounded bg-trans-5 px-1 py-0.5 font-mono text-[0.8em]" {...p} />
   ),
   pre: ({ node: _n, ...p }) => (
     <pre
-      className="my-2 overflow-x-auto rounded bg-pa-surface p-2 text-xs [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-xs"
+      className="my-2 overflow-x-auto rounded bg-trans-5 p-2 text-2xs [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-2xs"
       {...p}
     />
   ),
   blockquote: ({ node: _n, ...p }) => (
-    <blockquote className="my-2 border-pa-muted/30 border-l-2 pl-3 text-pa-muted" {...p} />
+    <blockquote className="my-2 border-secondary/30 border-l-2 pl-3 text-secondary" {...p} />
   ),
-  table: ({ node: _n, ...p }) => <table className="my-2 w-full border-collapse text-sm" {...p} />,
+  table: ({ node: _n, ...p }) => <table className="my-2 w-full border-collapse text-xs" {...p} />,
   th: ({ node: _n, ...p }) => (
-    <th className="border border-pa-line px-2 py-1 text-left font-medium" {...p} />
+    <th className="border border-trans-10 px-2 py-1 text-left font-book" {...p} />
   ),
-  td: ({ node: _n, ...p }) => <td className="border border-pa-line px-2 py-1" {...p} />,
-  hr: ({ node: _n, ...p }) => <hr className="my-3 border-pa-line" {...p} />,
+  td: ({ node: _n, ...p }) => <td className="border border-trans-10 px-2 py-1" {...p} />,
+  hr: ({ node: _n, ...p }) => <hr className="my-3 border-trans-10" {...p} />,
 };
 
 export function TextMarkdown({
@@ -88,10 +88,10 @@ export function TextMarkdown({
   className?: string;
 }): React.ReactElement {
   if (!md.trim()) {
-    return <p className={cn("text-pa-muted text-sm italic", className)}>（空文本）</p>;
+    return <p className={cn("text-secondary text-xs italic", className)}>（空文本）</p>;
   }
   return (
-    <div className={cn("text-pa-fg", className)}>
+    <div className={cn("text-primary", className)}>
       <Markdown
         components={components}
         remarkPlugins={[remarkGfm]}

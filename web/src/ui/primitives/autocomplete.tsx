@@ -71,14 +71,14 @@ export function AutocompleteSearch({
 }: AutocompletePrimitive.Input.Props): React.ReactElement {
   return (
     <div
-      className="flex h-11 shrink-0 items-center gap-3 border-pa-line border-b px-4"
+      className="flex h-11 shrink-0 items-center gap-3 border-trans-10 border-b px-4"
       data-slot="autocomplete-search"
     >
-      <SearchIcon aria-hidden="true" className="size-4 shrink-0 text-pa-faint" />
+      <SearchIcon aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
       <AutocompletePrimitive.Input
         autoComplete="off"
         className={cn(
-          "block w-full min-w-0 border-0 bg-transparent pb-0.5 text-pa-fg text-sm leading-tight outline-none placeholder:text-pa-placeholder",
+          "block w-full min-w-0 border-0 bg-transparent pb-0.5 text-primary text-xs leading-tight outline-none placeholder:text-input-placeholder",
           className,
         )}
         spellCheck={false}
@@ -97,7 +97,7 @@ export function AutocompleteItem({
     <AutocompletePrimitive.Item
       className={cn(
         POPUP_ROW,
-        "flex cursor-pointer select-none items-center text-pa-fg outline-none data-disabled:pointer-events-none data-disabled:text-pa-muted data-highlighted:bg-pa-surface",
+        "flex cursor-pointer select-none items-center text-primary outline-none data-disabled:pointer-events-none data-disabled:text-secondary data-highlighted:bg-trans-5",
         className,
       )}
       data-slot="autocomplete-item"
@@ -140,7 +140,7 @@ export function AutocompleteEmpty({
 }: AutocompletePrimitive.Empty.Props): React.ReactElement {
   return (
     <AutocompletePrimitive.Empty
-      className={cn("not-empty:px-3 not-empty:py-2 text-left text-sm text-pa-muted", className)}
+      className={cn("not-empty:px-3 not-empty:py-2 text-left text-xs text-secondary", className)}
       data-slot="autocomplete-empty"
       {...props}
     />

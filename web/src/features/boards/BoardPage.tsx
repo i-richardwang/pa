@@ -219,8 +219,8 @@ function BoardSession({ boardId, search, onSearchChange }: BoardPageProps): Reac
         <div
           className={
             editing
-              ? "pa-board-editing rounded-2xl bg-pa-bg p-6 md:p-10"
-              : "rounded-2xl bg-pa-bg p-6 md:p-10"
+              ? "pa-board-editing rounded-2xl bg-surface-primary p-6 md:p-10"
+              : "rounded-2xl bg-surface-primary p-6 md:p-10"
           }
           data-slot="board-section"
         >

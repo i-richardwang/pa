@@ -55,15 +55,13 @@ function LoginFloatingField({
     <div className="relative w-full">
       <div
         className={cn(
-          "flex h-13 w-full items-center rounded-auth border bg-pa-bg transition-colors",
-          focused
-            ? "border-pa-highlight shadow-[0_0_0_1px_var(--pa-highlight)]"
-            : "border-pa-login-input-border",
+          "flex h-13 w-full items-center rounded-[7px] border bg-surface-primary transition-colors",
+          focused ? "border-highlight shadow-[0_0_0_1px_var(--blue-base)]" : "border-trans-15",
         )}
       >
         <Input
           autoComplete={autoComplete}
-          className="h-full min-w-0 flex-1 bg-transparent px-4 text-base text-pa-fg outline-none"
+          className="h-full min-w-0 flex-1 bg-transparent px-4 text-base text-primary outline-none"
           id={id}
           onBlur={() => setFocused(false)}
           onChange={(event) => onChange(event.target.value)}
@@ -78,13 +76,10 @@ function LoginFloatingField({
       </div>
       <label
         className={cn(
-          "pointer-events-none absolute left-3 bg-pa-bg px-1.5 transition-all",
+          "pointer-events-none absolute left-3 bg-surface-primary px-1.5 transition-all",
           raised
-            ? cn(
-                "top-0 -translate-y-1/2 text-xs",
-                focused ? "text-pa-highlight" : "text-pa-login-label",
-              )
-            : "top-1/2 -translate-y-1/2 text-base text-pa-login-label",
+            ? cn("top-0 -translate-y-1/2 text-2xs", focused ? "text-highlight" : "text-secondary")
+            : "top-1/2 -translate-y-1/2 text-base text-secondary",
         )}
         htmlFor={id}
       >
@@ -162,18 +157,18 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
   }
 
   return (
-    <main className="flex min-h-svh w-full flex-col items-center justify-center bg-pa-canvas px-6 py-10">
+    <main className="flex min-h-svh w-full flex-col items-center justify-center bg-app-background px-6 py-10">
       <section
         aria-labelledby="login-heading"
-        className="w-full max-w-[400px] rounded-xl bg-pa-bg p-10 shadow-login"
+        className="w-full max-w-[400px] rounded-xl bg-surface-primary p-10 shadow-login"
       >
         <Avatar aria-hidden="true" className="mb-6" size="lg" tone="ink">
           PA
         </Avatar>
-        <h1 className="mb-2 text-[1.5rem] leading-9 font-normal text-pa-fg" id="login-heading">
+        <h1 className="mb-2 text-[1.5rem] leading-9 font-normal text-primary" id="login-heading">
           欢迎
         </h1>
-        <p className="mb-6 text-sm leading-5 text-pa-muted">登录 PA 人员分析工作区以继续。</p>
+        <p className="mb-6 text-xs leading-5 text-secondary">登录 PA 人员分析工作区以继续。</p>
 
         <Form className="flex w-full flex-col gap-4" onSubmit={handleSubmit}>
           <LoginFloatingField
@@ -194,7 +189,7 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
               <button
                 aria-label={showPassword ? "隐藏密码" : "显示密码"}
                 aria-pressed={showPassword}
-                className="pa-focus flex size-13 shrink-0 cursor-pointer items-center justify-center rounded-r-auth text-pa-login-label transition-colors hover:text-pa-fg"
+                className="pa-focus flex size-13 shrink-0 cursor-pointer items-center justify-center rounded-r-[7px] text-secondary transition-colors hover:text-primary"
                 onClick={() => setShowPassword((visible) => !visible)}
                 type="button"
               >
@@ -216,7 +211,7 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
           ) : null}
 
           <Button
-            className="mt-2 h-13 w-full rounded-auth text-base font-normal"
+            className="mt-2 h-13 w-full rounded-[7px] text-base font-normal"
             loading={pending}
             type="submit"
             variant="filled"

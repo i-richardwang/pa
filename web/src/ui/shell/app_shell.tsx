@@ -179,7 +179,7 @@ export function AppShell({
           theme={theme}
           user={user}
         />
-        <SidebarInset className={cn("min-h-0", mainSurface === "canvas" && "bg-pa-canvas")}>
+        <SidebarInset className={cn("min-h-0", mainSurface === "canvas" && "bg-app-background")}>
           <MainColumn
             listChrome={listChrome}
             onNavigate={onNavigate}
@@ -296,11 +296,11 @@ function ShellTitlebar({
   return (
     <Titlebar className="gap-0">
       {showTrigger ? <SidebarTrigger className="-ms-1" title="打开侧栏" /> : null}
-      <div className="flex min-w-0 flex-1 items-center gap-1 truncate px-2.5 pb-0.5 text-left font-medium text-pa-fg text-sm">
+      <div className="flex min-w-0 flex-1 items-center gap-1 truncate px-2.5 pb-0.5 text-left font-book text-primary text-xs">
         {detailCrumb ? (
           <nav aria-label="面包屑" className="flex min-w-0 items-center gap-1.5">
             <a
-              className="hidden truncate font-medium text-pa-fg-soft transition-colors hover:text-pa-fg sm:inline"
+              className="hidden truncate font-book text-gray-stronger transition-colors hover:text-primary sm:inline"
               href={detailCrumb.parentHref}
               onClick={handleCrumbClick}
             >
@@ -308,11 +308,11 @@ function ShellTitlebar({
             </a>
             <span
               aria-hidden="true"
-              className="hidden shrink-0 font-normal text-pa-faint sm:inline"
+              className="hidden shrink-0 font-normal text-tertiary sm:inline"
             >
               /
             </span>
-            <span aria-current="page" className="truncate font-medium text-pa-fg">
+            <span aria-current="page" className="truncate font-book text-primary">
               {detailCrumb.current}
             </span>
           </nav>

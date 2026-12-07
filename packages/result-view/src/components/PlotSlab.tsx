@@ -15,7 +15,7 @@ export function PlotSlab({
 }) {
   const framed = PLOT_FRAME[scene];
   const pad = PLOT_PADDING[scene];
-  const frame = framed ? "border border-pa-line" : "";
+  const frame = framed ? "border border-trans-10" : "";
   const radius = framed ? PLOT_RADIUS : undefined;
   if (rect) {
     return (

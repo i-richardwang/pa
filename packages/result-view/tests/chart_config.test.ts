@@ -65,7 +65,7 @@ describe("趋势折线", () => {
   test("时间占 x 轴、度量成折线系列，使用项目色板、内嵌 y 轴标签与克制网格", () => {
     assert.equal(chart.form, "line");
     assert.equal(chart.option.color, undefined);
-    assert.equal(SERIES_COLORS[0], "#3b6fdb");
+    assert.equal(SERIES_COLORS[0], "#5695f1");
     const xAxis = chart.option.xAxis as {
       type: string;
       data: string[];
@@ -140,13 +140,13 @@ describe("趋势折线", () => {
     }[];
     assert.deepEqual(series[0].itemStyle, {
       color: "#ffffff",
-      borderColor: "#3b6fdb",
+      borderColor: "#5695f1",
       borderWidth: 1.5,
     });
-    assert.deepEqual(series[0].lineStyle, { width: 1.5, color: "#3b6fdb" });
-    assert.deepEqual(series[0].areaStyle, { color: "#3b6fdb" });
+    assert.deepEqual(series[0].lineStyle, { width: 1.5, color: "#5695f1" });
+    assert.deepEqual(series[0].areaStyle, { color: "#5695f1" });
     assert.deepEqual(series[0].emphasis.itemStyle, {
-      color: "#3b6fdb",
+      color: "#5695f1",
       borderColor: "#ffffff",
       borderWidth: 1,
     });

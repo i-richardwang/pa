@@ -303,13 +303,13 @@ export function StageAside({
 
   return (
     <div
-      className="flex h-full min-h-0 w-(--pa-stage-aside) shrink-0 flex-col border-pa-line border-l-[0.5px]"
+      className="flex h-full min-h-0 w-(--stage-aside) shrink-0 flex-col border-trans-10 border-l-0.5"
       data-face={effectiveAside.face}
       data-slot="chart-stage-aside"
       ref={asideRootRef}
       style={
         {
-          "--pa-stage-aside": `${STAGE_ASIDE_WIDTH[effectiveAside.face]}px`,
+          "--stage-aside": `${STAGE_ASIDE_WIDTH[effectiveAside.face]}px`,
         } as React.CSSProperties
       }
     >
@@ -364,8 +364,8 @@ export function ListControlBar({
   className?: string;
 }): React.ReactElement {
   return (
-    <div className={cn("shrink-0 bg-pa-bg", className)} data-slot="list-control-bar">
-      <nav className="flex flex-row items-center justify-between gap-2 rounded-xl bg-pa-canvas p-2.5">
+    <div className={cn("shrink-0 bg-surface-primary", className)} data-slot="list-control-bar">
+      <nav className="flex flex-row items-center justify-between gap-2 rounded-xl bg-surface-tertiary p-2.5">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{left}</div>
         {right ? <div className="flex shrink-0 items-center gap-2">{right}</div> : null}
       </nav>
@@ -416,8 +416,8 @@ export function ListCategoryPill({
   return (
     <Button
       className={cn(
-        "text-pa-muted",
-        !props.onClick && "cursor-default hover:border-pa-line",
+        "text-secondary",
+        !props.onClick && "cursor-default hover:border-trans-10",
         absent && "border-dashed",
         className,
       )}
@@ -444,18 +444,18 @@ export function ListControlSearch({
   return (
     <label
       className={cn(
-        "group flex h-8 w-[182px] max-w-full items-center gap-2 rounded-md border border-pa-line bg-pa-bg px-2 transition duration-200",
-        "pa-focus-within hover:border-pa-line-hover focus-within:hover:border-pa-focus-strong",
+        "group flex h-8 w-[182px] max-w-full items-center gap-2 rounded-md border border-trans-10 bg-surface-primary px-2 transition duration-200",
+        "pa-focus-within hover:border-trans-15 focus-within:hover:border-interactive-weak",
       )}
     >
       <SearchIcon
         aria-hidden="true"
-        className="size-4 shrink-0 text-pa-faint group-focus-within:text-pa-fg-soft"
+        className="size-4 shrink-0 text-tertiary group-focus-within:text-gray-stronger"
       />
       <input
         aria-label={ariaLabel}
         autoComplete="off"
-        className="w-full min-w-0 bg-transparent pb-0.5 text-pa-fg text-sm leading-tight outline-none placeholder:text-pa-placeholder [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
+        className="w-full min-w-0 bg-transparent pb-0.5 text-primary text-xs leading-tight outline-none placeholder:text-input-placeholder [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
         onChange={(e) => onValueChange(e.target.value)}
         placeholder={placeholder}
         spellCheck={false}

@@ -114,11 +114,11 @@ function ValuesBody({ target }: { target: DimensionValuesTarget }): ReactElement
               }
             />
           ) : (
-            <ScrollArea className="h-64 rounded-md border border-pa-line" scrollFade>
-              <ul className="flex flex-col divide-y divide-pa-line/60 px-3 py-1">
+            <ScrollArea className="h-64 rounded-md border border-trans-10" scrollFade>
+              <ul className="flex flex-col divide-y divide-trans-10/60 px-3 py-1">
                 {orderedValues.map((value) => (
                   <li
-                    className="flex items-center justify-between gap-3 py-2 text-pa-fg text-sm"
+                    className="flex items-center justify-between gap-3 py-2 text-primary text-xs"
                     key={formatValueKey(value)}
                   >
                     {value !== null && typeof value === "object" ? (
@@ -137,7 +137,7 @@ function ValuesBody({ target }: { target: DimensionValuesTarget }): ReactElement
             </ScrollArea>
           )}
           {data.truncated ? (
-            <p className="text-pa-muted text-xs">
+            <p className="text-secondary text-2xs">
               仅显示前 {orderedValues.length} 项可选值，输入关键词可继续缩小范围。
             </p>
           ) : null}

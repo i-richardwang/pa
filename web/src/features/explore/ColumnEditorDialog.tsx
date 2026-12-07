@@ -119,7 +119,7 @@ function MetricColumnDialog({
             />
           </Field>
 
-          <div className="rounded-lg border border-pa-line p-2">
+          <div className="rounded-lg border border-trans-10 p-2">
             <SwitchField
               checked={Boolean(time)}
               label="独立期间"
@@ -143,9 +143,9 @@ function MetricColumnDialog({
             ) : null}
           </div>
 
-          <div className="rounded-lg border border-pa-line p-2">
+          <div className="rounded-lg border border-trans-10 p-2">
             <div className="flex items-center justify-between px-2 py-1">
-              <span className="font-medium text-pa-ink text-sm">局部筛选</span>
+              <span className="font-book text-primary text-xs">局部筛选</span>
               <MemberPopover
                 groups={filterDimGroups}
                 onPick={(member) =>

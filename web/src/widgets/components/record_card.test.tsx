@@ -52,8 +52,8 @@ describe("RecordCard", () => {
   test("表头不加粗，文字颜色比单元格浅", () => {
     const head = renderCard().match(/<th\s[^>]*>/)?.[0] ?? "";
     expect(head).toContain("font-normal");
-    expect(head).toContain("text-pa-faint");
-    expect(head).not.toContain("font-medium");
+    expect(head).toContain("text-tertiary");
+    expect(head).not.toContain("font-book");
   });
 
   test("行分隔线只画在每行顶部，最后一行下方没有边框", () => {
@@ -68,8 +68,8 @@ describe("RecordCard", () => {
     const cells = renderCard().match(/<td[^>]*>/g) ?? [];
     expect(cells.length).toBe(samplePayload.rows.length * (samplePayload.fields.length + 1));
     for (const cell of cells) {
-      expect(cell).toContain("text-pa-fg");
-      expect(cell).not.toContain("text-pa-muted");
+      expect(cell).toContain("text-primary");
+      expect(cell).not.toContain("text-secondary");
       expect(cell).not.toContain("text-right");
     }
   });
@@ -77,8 +77,8 @@ describe("RecordCard", () => {
   test("卡片标题比正文大一号，使用 medium 字重", () => {
     const title = renderCard().match(/<h2\s[^>]*>/)?.[0] ?? "";
     expect(title).toContain("text-base");
-    expect(title).toContain("font-medium");
-    expect(title).not.toContain("font-semibold");
+    expect(title).toContain("font-book");
+    expect(title).not.toContain("font-medium");
   });
 
   test("数据版本变更与截断提示清晰呈现", () => {

@@ -62,7 +62,7 @@ function formatShortTime(iso: string): string {
 export function AddTileBar({ onClick }: { onClick: () => void }): ReactElement {
   return (
     <button
-      className="pa-focus flex h-16 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-pa-line bg-pa-wash font-normal text-base text-pa-muted transition-colors hover:border-pa-line-hover hover:bg-pa-surface hover:text-pa-fg"
+      className="pa-focus flex h-16 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-trans-10 bg-trans-2 font-normal text-base text-secondary transition-colors hover:border-trans-15 hover:bg-trans-5 hover:text-primary"
       onClick={onClick}
       type="button"
     >
@@ -250,17 +250,17 @@ function AddTileSession({
                       chartTitles[report.presentation.type] ?? report.presentation.type;
                     return (
                       <li
-                        className="flex items-center justify-between gap-3 rounded-lg border border-pa-line bg-pa-bg px-3 py-2.5"
+                        className="flex items-center justify-between gap-3 rounded-lg border border-trans-10 bg-surface-primary px-3 py-2.5"
                         key={report.id}
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
-                            <span className="truncate font-medium text-pa-fg text-sm">
+                            <span className="truncate font-book text-primary text-xs">
                               {report.name}
                             </span>
                             {report.is_official ? <Badge variant="default">官方</Badge> : null}
                           </div>
-                          <div className="mt-0.5 flex items-center gap-2 text-pa-muted text-xs">
+                          <div className="mt-0.5 flex items-center gap-2 text-secondary text-2xs">
                             <span>{typeLabel}</span>
                             <span>·</span>
                             <span>{report.visibility === "shared" ? "团队共享" : "仅自己"}</span>
@@ -292,7 +292,7 @@ function AddTileSession({
           {tab === "history" ? (
             selectedRun ? (
               <Form className="flex flex-col gap-4" onSubmit={(e) => void handleSaveHistoryRun(e)}>
-                <div className="rounded-lg border border-pa-line bg-pa-canvas px-3.5 py-2.5 text-pa-muted text-xs">
+                <div className="rounded-lg border border-trans-10 bg-surface-tertiary px-3.5 py-2.5 text-secondary text-2xs">
                   {chartTitles[selectedRun.presentation.type]} · {selectedRun.metadata.row_count} 行
                   · 截至 {selectedRun.metadata.as_of_month}
                 </div>
@@ -385,14 +385,14 @@ function AddTileSession({
                   <ul className="flex max-h-80 flex-col gap-1 overflow-y-auto pr-1">
                     {historyRuns.map((run) => (
                       <li
-                        className="flex items-center justify-between gap-3 rounded-lg border border-pa-line bg-pa-bg px-3 py-2.5"
+                        className="flex items-center justify-between gap-3 rounded-lg border border-trans-10 bg-surface-primary px-3 py-2.5"
                         key={run.run_id}
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="truncate font-medium text-pa-fg text-sm">
+                          <div className="truncate font-book text-primary text-xs">
                             {queryRunTitle(run.query, run.title, catalog)}
                           </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-pa-muted text-xs tabular-nums">
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-secondary text-2xs tabular-nums">
                             <Badge>{QUERY_RUN_SOURCE_LABELS[run.source]}</Badge>
                             <span>{chartTitles[run.presentation.type]}</span>
                             <span>·</span>
@@ -439,7 +439,7 @@ function AddTileSession({
                     预览
                   </ListSegment>
                 </ListSegmentGroup>
-                <span className="text-pa-faint text-xs tabular-nums">
+                <span className="text-tertiary text-2xs tabular-nums">
                   {textDraft.length} / 30000
                 </span>
               </div>
@@ -454,7 +454,7 @@ function AddTileSession({
                   value={textDraft}
                 />
               ) : (
-                <div className="min-h-40 rounded-lg border border-pa-line bg-pa-canvas p-4">
+                <div className="min-h-40 rounded-lg border border-trans-10 bg-surface-tertiary p-4">
                   <TextMarkdown md={textDraft} />
                 </div>
               )}

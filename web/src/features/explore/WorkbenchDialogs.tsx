@@ -166,15 +166,15 @@ export function WorkbenchDialogs({
                 <Badge>数据截至 {compiledView.result.metadata.as_of_month}</Badge>
               </div>
               {compiledView.result.metadata.observation_scopes.length > 0 ? (
-                <p className="text-pa-muted text-xs">
+                <p className="text-secondary text-2xs">
                   观测范围：{compiledView.result.metadata.observation_scopes.join(" · ")}
                 </p>
               ) : null}
               {compiledView.queryNotes.length > 0 ? (
-                <ul className="flex flex-col gap-1 text-pa-muted text-sm">
+                <ul className="flex flex-col gap-1 text-secondary text-xs">
                   {compiledView.queryNotes.map((note) => (
                     <li key={`${note.member}|${note.text}`}>
-                      <span className="font-medium text-pa-fg">{note.title}</span>
+                      <span className="font-book text-primary">{note.title}</span>
                       {`：${note.text}`}
                     </li>
                   ))}

@@ -15,7 +15,7 @@ export function ColorPill({
     <button
       aria-pressed={selected}
       className={cn(
-        "pa-focus group relative flex size-6 shrink-0 rounded-full text-pa-ink-fg ring-1 ring-pa-line ring-inset",
+        "pa-focus group relative flex size-6 shrink-0 rounded-full text-inverse ring-1 ring-trans-10 ring-inset",
         selected ? "cursor-default" : "cursor-pointer",
         className,
       )}

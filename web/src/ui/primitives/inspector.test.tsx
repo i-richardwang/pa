@@ -29,7 +29,7 @@ test("详情头卡在同一张卡片中显示名称、口径说明和事实行",
 
 test("字符串值按值样式排版，节点值原样渲染；图标位可以放勾选框", () => {
   const text = renderToStaticMarkup(<InspectorRow label="格式">百分比</InspectorRow>);
-  expect(text).toMatch(/truncate text-pa-muted text-xs" title="百分比">百分比/);
+  expect(text).toMatch(/truncate text-secondary text-2xs" title="百分比">百分比/);
   expect(text).toContain("max-w-3/5");
 
   const node = renderToStaticMarkup(
@@ -38,14 +38,14 @@ test("字符串值按值样式排版，节点值原样渲染；图标位可以�
     </InspectorRow>,
   );
   expect(node).toContain('<button type="button">3 个</button>');
-  expect(node).not.toContain("text-pa-muted text-xs");
+  expect(node).not.toContain("text-secondary text-2xs");
 
   const control = renderToStaticMarkup(
     <InspectorRow icon={<input type="checkbox" />} label="在职人数" />,
   );
   expect(control).toMatch(/data-slot="inspector-row-icon"><input type="checkbox"/);
   expect(control).not.toContain(
-    'aria-hidden="true" class="flex shrink-0 items-center text-pa-faint',
+    'aria-hidden="true" class="flex shrink-0 items-center text-tertiary',
   );
 });
 
@@ -60,8 +60,8 @@ test("行动作渲染在行框之外；名称只在配置栏使用弱化字色",
   );
   expect(markup).toContain("min-h-11");
   expect(markup).toContain("md:min-h-8");
-  expect(markup).toContain(`${SETTINGS}text-pa-muted`);
-  expect(markup).not.toMatch(/(?<!:)\btext-pa-muted\b/);
+  expect(markup).toContain(`${SETTINGS}text-secondary`);
+  expect(markup).not.toMatch(/(?<!:)\btext-secondary\b/);
 });
 
 test("详情栏密度由 InspectorBody 设置，分节和行按该密度渲染", () => {
@@ -78,7 +78,7 @@ test("详情栏密度由 InspectorBody 设置，分节和行按该密度渲染",
   expect(markup).toContain('data-slot="inspector-section-rule"');
   expect(markup).toContain(`${PROFILE}px-0`);
   expect(markup).toContain(`${PROFILE}py-0.5`);
-  expect(markup).toContain("font-semibold");
+  expect(markup).toContain("font-medium");
 
   const settings = renderToStaticMarkup(
     <InspectorBody>

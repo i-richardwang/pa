@@ -13,10 +13,10 @@ export function SheetSection({
   className?: string;
 }): React.ReactElement {
   return (
-    <section className={cn("flex flex-col gap-2 rounded-md border border-pa-line p-6", className)}>
+    <section className={cn("flex flex-col gap-2 rounded-md border border-trans-10 p-6", className)}>
       {title ? (
         <div className="flex items-center justify-between gap-2">
-          <h4 className="font-medium text-pa-muted text-sm">{title}</h4>
+          <h4 className="font-book text-secondary text-xs">{title}</h4>
           {action}
         </div>
       ) : null}

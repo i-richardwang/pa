@@ -53,9 +53,9 @@ export function ChartStageHeading({
       data-slot="chart-stage-heading"
     >
       <div className="min-w-0">
-        <h1 className="mb-0.5 truncate font-semibold text-pa-fg text-xl md:mb-1">{title}</h1>
+        <h1 className="mb-0.5 truncate font-medium text-primary text-2xl md:mb-1">{title}</h1>
         {sub ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-2 text-pa-faint text-xs">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-tertiary text-2xs">
             {sub}
           </div>
         ) : null}

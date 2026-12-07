@@ -3,15 +3,15 @@ import { useRender } from "@base-ui/react/use-render";
 import type * as React from "react";
 import { cn } from "#/lib/cn";
 
-const ITEM_ACTIVE = "border-transparent bg-pa-surface text-pa-ink hover:bg-pa-selected";
+const ITEM_ACTIVE = "border-transparent bg-trans-5 text-primary hover:bg-trans-10";
 
-const ITEM_GUIDE = "border-pa-line text-pa-muted hover:border-pa-line-strong hover:bg-pa-surface";
+const ITEM_GUIDE = "border-trans-10 text-secondary hover:border-trans-15 hover:bg-trans-5";
 
 const ITEM_SHELL =
-  "inline-flex h-6 max-w-40 items-stretch rounded-full border border-transparent text-sm transition-colors duration-150";
+  "inline-flex h-6 max-w-40 items-stretch rounded-full border border-transparent text-xs transition-colors duration-150";
 
 const ITEM_BODY =
-  "pa-focus flex min-w-0 cursor-pointer items-center gap-1 px-2 text-left disabled:pointer-events-none disabled:text-pa-disabled-fg";
+  "pa-focus flex min-w-0 cursor-pointer items-center gap-1 px-2 text-left disabled:pointer-events-none disabled:text-trans-20";
 
 export function NotebookCellItem({
   guide = false,

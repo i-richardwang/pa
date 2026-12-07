@@ -144,7 +144,7 @@ export function BoardFiltersBar({
 
   return (
     <div
-      className="flex flex-wrap items-center gap-2 rounded-xl border border-pa-line bg-pa-canvas px-3 py-2"
+      className="flex flex-wrap items-center gap-2 rounded-xl border border-trans-10 bg-surface-tertiary px-3 py-2"
       data-slot="board-filters-bar"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -160,7 +160,7 @@ export function BoardFiltersBar({
                   />
                 }
               >
-                <CalendarIcon aria-hidden="true" className="size-3.5 shrink-0 text-pa-muted" />
+                <CalendarIcon aria-hidden="true" className="size-3.5 shrink-0 text-secondary" />
                 <span className="truncate">{timeSummary}</span>
               </PopoverTrigger>
             </TooltipTrigger>
@@ -351,7 +351,7 @@ export function BoardFiltersBar({
             value={[activeGrain]}
           >
             {grains.map((grain) => (
-              <ToggleGroupItem className="px-2 text-xs" key={grain} value={grain}>
+              <ToggleGroupItem className="px-2 text-2xs" key={grain} value={grain}>
                 {GRAIN_LABELS[grain]}
               </ToggleGroupItem>
             ))}
@@ -371,7 +371,7 @@ export function BoardFiltersBar({
             >
               <GitCompareArrowsIcon
                 aria-hidden="true"
-                className="size-3.5 shrink-0 text-pa-muted"
+                className="size-3.5 shrink-0 text-secondary"
               />
               <span className="truncate">{formatComparisonLabel(filters.time, "board")}</span>
             </PopoverTrigger>
@@ -446,7 +446,7 @@ export function BoardFiltersBar({
                   />
                 }
               >
-                <Building2Icon aria-hidden="true" className="size-3.5 shrink-0 text-pa-muted" />
+                <Building2Icon aria-hidden="true" className="size-3.5 shrink-0 text-secondary" />
                 <span className="truncate">{orgSummary}</span>
                 {orgSelectionCount > 0 ? (
                   <Badge className="ms-0.5" variant="default">

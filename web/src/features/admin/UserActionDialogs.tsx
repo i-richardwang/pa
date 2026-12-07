@@ -78,8 +78,8 @@ export function ResetPasswordDialog({
         {user ? (
           <Form className="contents" onSubmit={(event) => void handleSubmit(event)}>
             <DialogPanel className="grid gap-4">
-              <p className="text-pa-muted text-sm">
-                目标账号：<strong className="font-medium text-pa-fg">{user.name}</strong>（
+              <p className="text-secondary text-xs">
+                目标账号：<strong className="font-book text-primary">{user.name}</strong>（
                 {user.email}）
               </p>
               <div className="flex flex-col gap-1.5">

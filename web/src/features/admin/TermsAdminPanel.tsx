@@ -179,20 +179,20 @@ export function TermsAdminPanel({
                   <TableCell className="whitespace-normal align-top">
                     <div className="flex min-w-0 flex-col gap-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-medium text-pa-fg text-sm">{term.name}</span>
+                        <span className="font-book text-primary text-xs">{term.name}</span>
                         {isArchived ? <Badge>已归档</Badge> : null}
                       </div>
                       {term.aliases.length > 0 ? (
-                        <span className="text-pa-muted text-xs">
+                        <span className="text-secondary text-2xs">
                           也叫：{formatTermAliases(term.aliases)}
                         </span>
                       ) : null}
                     </div>
                   </TableCell>
-                  <TableCell className="whitespace-normal align-top text-pa-fg text-sm leading-5">
+                  <TableCell className="whitespace-normal align-top text-primary text-xs leading-5">
                     <p>{term.definition}</p>
                     {term.context ? (
-                      <p className="mt-1 text-pa-muted text-xs leading-5">语境：{term.context}</p>
+                      <p className="mt-1 text-secondary text-2xs leading-5">语境：{term.context}</p>
                     ) : null}
                   </TableCell>
                   <TableCell className="whitespace-normal align-top">
@@ -223,11 +223,11 @@ export function TermsAdminPanel({
                           ),
                         )
                       ) : (
-                        <span className="text-pa-muted">—</span>
+                        <span className="text-secondary">—</span>
                       )}
                     </div>
                   </TableCell>
-                  <TableCell className="align-top text-pa-muted text-xs tabular-nums">
+                  <TableCell className="align-top text-secondary text-2xs tabular-nums">
                     {formatAdminDateTime(term.updated_at)}
                   </TableCell>
                   <TableCell className="px-1.5 align-top">

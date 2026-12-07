@@ -41,7 +41,7 @@ export function DiamondFilled({ className }: { className?: string }): React.Reac
   return (
     <svg
       aria-hidden="true"
-      className={cn("size-4 shrink-0 text-pa-faint", className)}
+      className={cn("size-4 shrink-0 text-tertiary", className)}
       fill="none"
       viewBox="0 0 16 16"
       xmlns="http://www.w3.org/2000/svg"
@@ -58,7 +58,7 @@ export function DiamondOutline({ className }: { className?: string }): React.Rea
   return (
     <svg
       aria-hidden="true"
-      className={cn("size-4 shrink-0 text-pa-faint", className)}
+      className={cn("size-4 shrink-0 text-tertiary", className)}
       fill="none"
       viewBox="0 0 16 16"
       xmlns="http://www.w3.org/2000/svg"
@@ -167,7 +167,7 @@ function MemberItem({
       <TooltipTrigger render={item} />
       <TooltipPopup align="start" className="max-w-64" side="left">
         <div className="flex flex-col gap-0.5 py-0.5 text-left">
-          {state ? <p className="font-medium">{state}</p> : null}
+          {state ? <p className="font-book">{state}</p> : null}
           {detail ? <p className={state ? "opacity-75" : undefined}>{detail}</p> : null}
         </div>
       </TooltipPopup>

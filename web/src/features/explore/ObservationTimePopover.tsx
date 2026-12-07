@@ -118,17 +118,17 @@ export function ObservationTimePopover({
                 : []
             }
           >
-            <ToggleGroupItem className="h-7 text-xs" value="latest">
+            <ToggleGroupItem className="h-7 text-2xs" value="latest">
               最新期次
             </ToggleGroupItem>
             <ToggleGroupItem
-              className="h-7 text-xs"
+              className="h-7 text-2xs"
               disabled={sortedWaves.length === 0}
               value="occurrence"
             >
               指定期次
             </ToggleGroupItem>
-            <ToggleGroupItem className="h-7 text-xs" value="as_of">
+            <ToggleGroupItem className="h-7 text-2xs" value="as_of">
               截至日期
             </ToggleGroupItem>
           </ToggleGroup>
@@ -163,17 +163,17 @@ export function ObservationTimePopover({
                   : []
               }
             >
-              <ToggleGroupItem className="h-7 text-xs" value="last_n">
+              <ToggleGroupItem className="h-7 text-2xs" value="last_n">
                 最近多期
               </ToggleGroupItem>
               <ToggleGroupItem
-                className="h-7 text-xs"
+                className="h-7 text-2xs"
                 disabled={sortedWaves.length === 0}
                 value="occurrences"
               >
                 自选多期
               </ToggleGroupItem>
-              <ToggleGroupItem className="h-7 text-xs" value="trend">
+              <ToggleGroupItem className="h-7 text-2xs" value="trend">
                 日期区间
               </ToggleGroupItem>
             </ToggleGroup>
@@ -290,7 +290,7 @@ export function ObservationTimePopover({
                   type="number"
                   value={selection.count}
                 />
-                <span className="text-pa-muted text-xs">期</span>
+                <span className="text-secondary text-2xs">期</span>
               </div>
             </PopupSection>
           ) : null}
@@ -318,7 +318,7 @@ export function ObservationTimePopover({
             <PopupSection label="观测日期区间">
               <div className="flex flex-col gap-2 px-2 py-1">
                 <div className="flex items-center gap-2">
-                  <span className="w-10 shrink-0 text-pa-muted text-xs">起始</span>
+                  <span className="w-10 shrink-0 text-secondary text-2xs">起始</span>
                   <Input
                     aria-label="观测起始日期"
                     onChange={(event) => {
@@ -339,7 +339,7 @@ export function ObservationTimePopover({
                   />
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="w-10 shrink-0 text-pa-muted text-xs">结束</span>
+                  <span className="w-10 shrink-0 text-secondary text-2xs">结束</span>
                   <Input
                     aria-label="观测结束日期"
                     onChange={(event) => {

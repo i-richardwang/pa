@@ -6,7 +6,7 @@ import type * as React from "react";
 import { cn } from "#/lib/cn";
 
 export const buttonVariants = cva(
-  "pa-focus relative inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-1.5 whitespace-nowrap border font-medium text-sm pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 disabled:pointer-events-none not-data-loading:disabled:text-pa-disabled-fg data-loading:select-none data-loading:text-transparent [&_svg:not([class*='size-'])]:size-4 [&_svg]:pointer-events-none [&_svg]:-mx-0.5 [&_svg]:shrink-0",
+  "pa-focus relative inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-1.5 whitespace-nowrap border font-book text-xs pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 disabled:pointer-events-none not-data-loading:disabled:text-trans-20 data-loading:select-none data-loading:text-transparent [&_svg:not([class*='size-'])]:size-4 [&_svg]:pointer-events-none [&_svg]:-mx-0.5 [&_svg]:shrink-0",
   {
     defaultVariants: {
       size: "default",
@@ -16,22 +16,22 @@ export const buttonVariants = cva(
       size: {
         default: "h-8 rounded-full px-[calc(--spacing(3)-1px)]",
         lg: "h-10 rounded-full px-[calc(--spacing(3.5)-1px)]",
-        compact: "h-6 gap-1 rounded-full px-[calc(--spacing(2.5)-1px)] text-xs",
+        compact: "h-6 gap-1 rounded-full px-[calc(--spacing(2.5)-1px)] text-2xs",
         icon: "size-8 rounded-full",
         "icon-sm": "size-7 rounded-md",
         "icon-xs": "size-6 rounded-md [&_svg:not([class*='size-'])]:size-3.5",
       },
       variant: {
         default:
-          "border-pa-line bg-transparent text-pa-fg hover:border-pa-line-hover data-pressed:bg-pa-wash *:data-[slot=loading-mark]:text-pa-fg",
+          "border-trans-10 bg-transparent text-primary hover:border-trans-15 data-pressed:bg-trans-2 *:data-[slot=loading-mark]:text-primary",
         filled:
-          "border-transparent bg-pa-ink text-pa-ink-fg transition-opacity duration-300 ease-out hover:opacity-85 data-pressed:opacity-70 not-data-loading:disabled:bg-pa-surface not-data-loading:disabled:text-pa-fg/25 *:data-[slot=loading-mark]:text-pa-ink-fg",
+          "border-transparent bg-surface-inverse text-inverse transition-opacity duration-300 ease-out hover:opacity-85 data-pressed:opacity-70 not-data-loading:disabled:bg-trans-5 not-data-loading:disabled:text-primary/25 *:data-[slot=loading-mark]:text-inverse",
         subtle:
-          "border-transparent text-pa-fg hover:bg-pa-surface data-pressed:bg-pa-surface *:data-[slot=loading-mark]:text-pa-fg",
+          "border-transparent text-primary hover:bg-trans-5 data-pressed:bg-trans-5 *:data-[slot=loading-mark]:text-primary",
         danger:
-          "[color-scheme:dark] border-transparent bg-pa-danger text-pa-fg transition-opacity duration-300 ease-out hover:opacity-85 data-pressed:opacity-70 not-data-loading:disabled:[color-scheme:normal] not-data-loading:disabled:bg-pa-surface not-data-loading:disabled:text-pa-fg/25 *:data-[slot=loading-mark]:text-pa-fg",
+          "border-transparent bg-negative text-inverse transition-opacity duration-300 ease-out hover:opacity-85 data-pressed:opacity-70 not-data-loading:disabled:bg-trans-5 not-data-loading:disabled:text-primary/25 *:data-[slot=loading-mark]:text-inverse",
         "danger-subtle":
-          "border-transparent text-pa-danger-fg hover:bg-pa-danger/8 data-pressed:bg-pa-danger/8 *:data-[slot=loading-mark]:text-pa-danger-fg",
+          "border-transparent text-negative hover:bg-negative/8 data-pressed:bg-negative/8 *:data-[slot=loading-mark]:text-negative",
       },
     },
   },

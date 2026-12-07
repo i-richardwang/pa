@@ -188,7 +188,7 @@ function FilterRow({
         right={
           <button
             aria-label={`移除取值 ${label}`}
-            className="inline-flex cursor-pointer items-center text-pa-muted hover:text-pa-ink"
+            className="inline-flex cursor-pointer items-center text-secondary hover:text-primary"
             onClick={() => removeValue(val)}
             type="button"
           >
@@ -230,7 +230,7 @@ function FilterRow({
                 render={
                   <Button
                     aria-label={`移除 ${title} 筛选`}
-                    className="text-pa-muted"
+                    className="text-secondary"
                     onClick={onRemove}
                     size="icon-sm"
                     variant="subtle"
@@ -286,7 +286,7 @@ function FilterRow({
                   {selectedValues.map(renderChip)}
                 </div>
               ) : null}
-              <InputGroup className="text-sm">
+              <InputGroup className="text-xs">
                 <InputGroupInput
                   aria-label={`${title} 筛选取值`}
                   onChange={(event) => setTyped(event.target.value)}
@@ -307,13 +307,13 @@ function FilterRow({
                 </InputGroupAddon>
               </InputGroup>
               {valuesQuery.isError ? (
-                <p className="px-1 text-pa-danger-fg text-xs">
+                <p className="px-1 text-negative text-2xs">
                   {getErrorMessage(valuesQuery.error, "加载维度取值失败")}
                 </p>
               ) : (
                 <div className="-mx-2 max-h-40 overflow-y-auto">
                   {valuesQuery.isPending ? (
-                    <p className="px-2 py-1.5 text-pa-muted text-xs">正在加载候选取值…</p>
+                    <p className="px-2 py-1.5 text-secondary text-2xs">正在加载候选取值…</p>
                   ) : remainingCandidates.length > 0 ? (
                     remainingCandidates.map((opt) => (
                       <InspectorRow
@@ -323,12 +323,12 @@ function FilterRow({
                       />
                     ))
                   ) : (
-                    <p className="px-2 py-1.5 text-pa-muted text-xs">
+                    <p className="px-2 py-1.5 text-secondary text-2xs">
                       {search ? "没有匹配的取值，按回车可直接添加" : "没有更多候选取值"}
                     </p>
                   )}
                   {valuesQuery.data?.truncated ? (
-                    <p className="px-2 py-1 text-pa-faint text-xs">
+                    <p className="px-2 py-1 text-tertiary text-2xs">
                       候选值较多，请输入关键词进一步筛选
                     </p>
                   ) : null}
@@ -354,7 +354,7 @@ function FilterRow({
                 type="number"
                 value={lowDraft}
               />
-              <span className="shrink-0 text-pa-faint text-xs">至</span>
+              <span className="shrink-0 text-tertiary text-2xs">至</span>
               <Input
                 aria-label={`${title} 区间上界`}
                 inputMode="decimal"
@@ -401,7 +401,7 @@ function FilterRow({
           {selectedValues.map(renderChip)}
         </div>
       ) : !enumerated ? (
-        <div className={cn(VALUES_CLASS, "pb-1.5 text-pa-muted text-xs tabular-nums")}>
+        <div className={cn(VALUES_CLASS, "pb-1.5 text-secondary text-2xs tabular-nums")}>
           {filter.op === "between" ? `${lowDraft || "—"} 至 ${highDraft || "—"}` : lowDraft || "—"}
         </div>
       ) : null}

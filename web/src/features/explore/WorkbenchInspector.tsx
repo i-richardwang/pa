@@ -37,10 +37,10 @@ export function WorkbenchInspector({
   return (
     <aside
       aria-label="报告配置"
-      className="relative flex h-full min-h-0 w-full min-w-0 flex-col bg-pa-bg"
+      className="relative flex h-full min-h-0 w-full min-w-0 flex-col bg-surface-primary"
       data-slot="workbench-inspector"
     >
-      <Titlebar align="between" className="gap-2 border-pa-line border-b">
+      <Titlebar align="between" className="gap-2 border-trans-10 border-b">
         <ToggleGroup
           aria-label="配置面板切换"
           bordered
@@ -52,10 +52,10 @@ export function WorkbenchInspector({
           }}
           value={[inspectorTab]}
         >
-          <ToggleGroupItem className="h-7 text-xs" value="data">
+          <ToggleGroupItem className="h-7 text-2xs" value="data">
             数据
           </ToggleGroupItem>
-          <ToggleGroupItem className="h-7 text-xs" value="style">
+          <ToggleGroupItem className="h-7 text-2xs" value="style">
             样式
           </ToggleGroupItem>
         </ToggleGroup>
@@ -83,7 +83,7 @@ export function WorkbenchInspector({
         )}
       </div>
 
-      <div className="shrink-0 border-pa-line border-t p-3">
+      <div className="shrink-0 border-trans-10 border-t p-3">
         <Button
           className="w-full"
           disabled={isRunning || hasDiagnostics}
@@ -95,7 +95,7 @@ export function WorkbenchInspector({
           运行查询
         </Button>
         {firstDiagnostic ? (
-          <p className="mt-1.5 text-center text-pa-muted text-xs">{firstDiagnostic}</p>
+          <p className="mt-1.5 text-center text-secondary text-2xs">{firstDiagnostic}</p>
         ) : null}
       </div>
     </aside>

@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { SERIES_COLORS } from "../src/chart_config.ts";
 import { compileTableShading } from "../src/compiler/table_shading.ts";
 import { DataTable, INLINE_ROWS, resolveTableSort } from "../src/components/DataTable.tsx";
 import type { TableModel } from "../src/components/ViewModels.ts";
@@ -87,9 +86,9 @@ test("表体：明细用常规字重，空值显示破折号，文本列有最�
   const html = await renderTable(withNull);
   expect(count(html, "font-normal")).toBeGreaterThanOrEqual(4);
   expect(html).not.toContain("font-bold");
-  expect(html).not.toContain("font-semibold");
+  expect(html).not.toContain("font-medium");
   expect(count(html, "—")).toBe(2);
-  expect(html).toContain('class="text-pa-faint">—');
+  expect(html).toContain('class="text-tertiary">—');
   expect(html).toMatch(/class="truncate" style="max-width:\s*780px;?"/);
 });
 
@@ -143,7 +142,7 @@ test("分组分隔线画在每组第一列左侧并贯穿表体，组边界按 h
   const html = await renderTable(grouped);
   const bands = new Set(grouped.columns.filter((c) => c.numeric).map((c) => c.headerPath[0]?.key));
   expect(bands.size).toBe(2);
-  expect(count(html, "border-l-pa-line")).toBe(bands.size * (2 + grouped.rows.length));
+  expect(count(html, "border-l-trans-10")).toBe(bands.size * (2 + grouped.rows.length));
   expect(await renderTable(flat)).not.toContain("border-l");
 });
 
@@ -179,8 +178,8 @@ test("单元格通过 sourceRows 对应原始结果行；差值列和空单元�
   const recordCells = html.match(/<button aria-label="查看明细[^>]*/g) ?? [];
   expect(recordCells).toHaveLength(3);
   for (const cell of recordCells) {
-    expect(cell).toContain("hover:text-pa-accent");
-    expect(cell.replace(/(hover|focus-visible):\S+/g, "")).not.toContain("text-pa-accent");
+    expect(cell).toContain("hover:text-highlight");
+    expect(cell.replace(/(hover|focus-visible):\S+/g, "")).not.toContain("text-highlight");
   }
   expect(asked).toEqual([
     [2, 1],
@@ -226,11 +225,11 @@ test("非全屏截断到 INLINE_ROWS 并支持点击展开与收起全部行", (
   cleanup();
 });
 
-test("热力着色渲染 inset ShadeChip、ink/inverse 字色与仅颜色隐藏数值", async () => {
+test("热力着色渲染 inset ShadeChip、primary/inverse 字色与仅颜色隐藏数值", async () => {
   const shaded: TableModel = {
     ...flat,
     shading: compileTableShading(
-      { palette: SERIES_COLORS[0] },
+      { palette: "magma" },
       flat.columns,
       flat.rows,
       new Set(["hr.active_employee_count"]),
@@ -239,8 +238,8 @@ test("热力着色渲染 inset ShadeChip、ink/inverse 字色与仅颜色隐藏�
   const html = await renderTable(shaded, { scene: "page" });
   const chips = html.match(/<div[^>]*data-slot="shade-chip"[^>]*>/g) ?? [];
   expect(chips).toHaveLength(2);
-  expect(chips.find((c) => c.includes("1.000"))).toContain("text-pa-ink-fg");
-  expect(chips.find((c) => c.includes("0.050"))).toContain("text-pa-ink");
+  expect(chips.find((c) => c.includes("rgb(27, 27, 121)"))).toContain("text-inverse");
+  expect(chips.find((c) => c.includes("rgb(252, 253, 191)"))).toContain("text-primary");
   expect(chips[0]).toContain("-mx-1.5 -my-1.5");
 
   const colorOnly: TableModel = {
@@ -292,10 +291,7 @@ const nonSpacing = (className: string) =>
 const classOf = (html: string, pattern: RegExp) => html.match(pattern)?.[1] ?? "";
 
 test("瓦片场景的密度只改内边距，字号、线色和底色与整页场景相同", async () => {
-  expect(nonSpacing("px-2 py-1.5 text-sm border-pa-line-subtle")).toEqual([
-    "border-pa-line-subtle",
-    "text-sm",
-  ]);
+  expect(nonSpacing("px-2 py-1.5 text-xs border-trans-5")).toEqual(["border-trans-5", "text-xs"]);
   const model: TableModel = { ...flat, summaryRows: [["总体", 165]] };
   const tile = await renderTable(model, { scene: "tile" });
   const wide = await renderTable(model, { scene: "page" });

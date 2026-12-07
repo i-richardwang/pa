@@ -11,7 +11,7 @@ export function Table({ className, render, ...props }: TableProps): React.ReactE
   const defaultProps = {
     children: (
       <table
-        className={cn("w-full table-auto caption-bottom text-sm", className)}
+        className={cn("w-full table-auto caption-bottom text-xs", className)}
         data-slot="table"
         {...props}
       />
@@ -50,7 +50,7 @@ export function TableBody({
 export function TableRow({ className, ...props }: React.ComponentProps<"tr">): React.ReactElement {
   return (
     <tr
-      className={cn("group/row relative border-t border-pa-line hover:bg-pa-wash", className)}
+      className={cn("group/row relative border-t border-trans-10 hover:bg-trans-2", className)}
       data-slot="table-row"
       {...props}
     />
@@ -61,7 +61,7 @@ export function TableHead({ className, ...props }: React.ComponentProps<"th">): 
   return (
     <th
       className={cn(
-        "whitespace-nowrap p-2 text-left align-middle font-normal text-sm text-pa-faint has-[[role=checkbox]]:w-px last:has-[[role=checkbox]]:ps-0 first:has-[[role=checkbox]]:pe-0",
+        "whitespace-nowrap p-2 text-left align-middle font-normal text-xs text-tertiary has-[[role=checkbox]]:w-px last:has-[[role=checkbox]]:ps-0 first:has-[[role=checkbox]]:pe-0",
         className,
       )}
       data-slot="table-head"
@@ -74,7 +74,7 @@ export function TableCell({ className, ...props }: React.ComponentProps<"td">): 
   return (
     <td
       className={cn(
-        "whitespace-nowrap px-2 py-3 align-middle text-sm has-[[role=checkbox]]:w-px last:has-[[role=checkbox]]:ps-0 first:has-[[role=checkbox]]:pe-0",
+        "whitespace-nowrap px-2 py-3 align-middle text-xs has-[[role=checkbox]]:w-px last:has-[[role=checkbox]]:ps-0 first:has-[[role=checkbox]]:pe-0",
         className,
       )}
       data-slot="table-cell"

@@ -71,7 +71,7 @@ export function ResultCard({
   if (!compiled) {
     return (
       <div className={frame} style={safeAreaStyle}>
-        <div className="overflow-hidden rounded-md border border-pa-line bg-pa-bg">
+        <div className="overflow-hidden rounded-md border border-trans-10 bg-surface-primary">
           {waiting ? (
             <ViewRenderer scene="card" state="loading" loadingLabel={status || "等待查询结果…"} />
           ) : error ? (
@@ -109,7 +109,7 @@ export function ResultCard({
 
   return (
     <div className={frame} style={safeAreaStyle}>
-      <div className="overflow-hidden rounded-md border border-pa-line bg-pa-bg">
+      <div className="overflow-hidden rounded-md border border-trans-10 bg-surface-primary">
         <ViewRenderer
           scene="card"
           allRows={fullscreen}
@@ -120,7 +120,7 @@ export function ResultCard({
         />
 
         {showFooterBar ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-pa-line border-t bg-pa-bg px-4 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-trans-10 border-t bg-surface-primary px-4 py-2">
             <div className="flex flex-wrap items-center gap-2">
               {kpiExportCsv ? (
                 <ActionButton
@@ -144,14 +144,14 @@ export function ResultCard({
                   href={kpiOpenInExplore.href}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-pa-line-strong bg-pa-bg px-2.5 py-1 font-medium text-pa-fg text-xs hover:bg-pa-surface pa-focus [&_svg]:size-3.5"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-trans-15 bg-surface-primary px-2.5 py-1 font-book text-primary text-2xs hover:bg-trans-5 pa-focus [&_svg]:size-3.5"
                 >
                   <ArrowUpRight />
                   在控制台打开
                 </a>
               ) : null}
               {actionError ? (
-                <span role="alert" className="text-pa-danger-fg text-xs">
+                <span role="alert" className="text-negative text-2xs">
                   {actionError}
                 </span>
               ) : null}

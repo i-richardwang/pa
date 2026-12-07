@@ -8,10 +8,8 @@
 @source "../../../packages/result-view/src";
 
 @theme inline {
-  --shadow-sm: 0 1px 4px 2px color-mix(in srgb, var(--pa-shadow) 47%, transparent);
-  --shadow-md: 0 4px 20px 0 color-mix(in srgb, var(--pa-shadow) 29%, transparent);
-  --shadow-login: 0 12px 40px 0 var(--pa-shadow);
-  --shadow-stage: 0 25px 50px -12px var(--pa-shadow);
+  --shadow-login: 0 12px 40px 0 var(--shadow-color);
+  --shadow-stage: 0 25px 50px -12px var(--shadow-color);
   --font-serif: ui-serif, Georgia, "Times New Roman", "Songti SC", "Noto Serif SC", serif;
   /* 同一条 toast 更新时交替切换 odd/even 动画名，绕过浏览器不重放同名动画的行为。 */
   --animate-toast-success-odd: toast-success-odd 0.32s cubic-bezier(0.5, 1, 0.89, 1);
@@ -84,10 +82,10 @@
 
 @layer base {
   * {
-    @apply border-pa-line;
+    @apply border-trans-10;
   }
   body {
-    @apply font-sans font-normal text-sm bg-pa-page text-pa-fg antialiased;
+    @apply font-sans font-normal text-xs bg-surface-primary text-primary antialiased;
   }
   html {
     @apply font-sans;
@@ -109,8 +107,8 @@
 }
 
 .react-grid-item:is(.react-draggable-dragging, .resizing) .pa-tile-card {
-  border-color: var(--pa-ink);
-  box-shadow: 3px 3px 8px var(--pa-shadow);
+  border-color: var(--primary);
+  box-shadow: 3px 3px 8px var(--shadow-color);
 }
 
 .react-grid-item:is(.react-draggable-dragging, .resizing) [data-dontdrag] {
@@ -118,11 +116,11 @@
 }
 
 .react-grid-item > .react-resizable-handle::after {
-  border-color: var(--pa-ink) !important;
+  border-color: var(--primary) !important;
 }
 
 .react-grid-item.react-grid-placeholder {
-  background: var(--pa-ink);
+  background: var(--primary);
   opacity: 0.1;
   border-radius: var(--radius-md);
 }

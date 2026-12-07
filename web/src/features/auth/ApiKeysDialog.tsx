@@ -109,9 +109,9 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
           </DialogHeader>
           <DialogPanel className="flex flex-col gap-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-pa-muted text-sm leading-5">
+              <p className="text-secondary text-xs leading-5">
                 在 AI 客户端或脚本中通过{" "}
-                <code className="rounded-sm bg-pa-surface px-1.5 py-0.5 font-mono text-xs text-pa-fg">
+                <code className="rounded-sm bg-trans-5 px-1.5 py-0.5 font-mono text-2xs text-primary">
                   Authorization: Bearer &lt;key&gt;
                 </code>{" "}
                 接入 /mcp。
@@ -157,28 +157,30 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
                               <KeyRoundIcon />
                             </RowBadge>
                             <div className="min-w-0">
-                              <div className="truncate font-medium text-pa-fg">
+                              <div className="truncate font-book text-primary">
                                 {item.name || "（未命名）"}
                               </div>
-                              <code className="block truncate font-mono text-pa-faint text-xs">
+                              <code className="block truncate font-mono text-tertiary text-2xs">
                                 {item.prefix ? `${item.prefix}…` : "—"}
                               </code>
                             </div>
                           </div>
                         </TableCell>
-                        <TableCell className="hidden text-pa-muted text-sm sm:table-cell">
+                        <TableCell className="hidden text-secondary text-xs sm:table-cell">
                           {formatDateTime(item.created_at)}
                         </TableCell>
-                        <TableCell className="hidden text-pa-muted text-sm md:table-cell">
+                        <TableCell className="hidden text-secondary text-xs md:table-cell">
                           {formatDateTime(item.last_request, "未使用")}
                         </TableCell>
-                        <TableCell className="text-sm">
+                        <TableCell className="text-xs">
                           {item.expires_at === null ? (
-                            <span className="text-pa-muted">永不过期</span>
+                            <span className="text-secondary">永不过期</span>
                           ) : expired ? (
                             <Badge variant="warning">已过期</Badge>
                           ) : (
-                            <span className="text-pa-muted">{formatDateTime(item.expires_at)}</span>
+                            <span className="text-secondary">
+                              {formatDateTime(item.expires_at)}
+                            </span>
                           )}
                         </TableCell>
                         <TableCell className="text-right">
@@ -389,9 +391,9 @@ function IssuedKeyStep({
           <AlertDescription>关闭窗口后将无法再次查看完整密钥，请立即复制保存。</AlertDescription>
         </Alert>
 
-        <div className="flex flex-col gap-3 rounded-xl border border-pa-line bg-pa-canvas p-4">
-          {issued.name ? <div className="font-medium text-sm text-pa-fg">{issued.name}</div> : null}
-          <code className="min-w-0 select-text break-all rounded-md bg-pa-bg px-3 py-2 font-mono text-pa-fg text-xs">
+        <div className="flex flex-col gap-3 rounded-xl border border-trans-10 bg-surface-tertiary p-4">
+          {issued.name ? <div className="font-book text-xs text-primary">{issued.name}</div> : null}
+          <code className="min-w-0 select-text break-all rounded-md bg-surface-primary px-3 py-2 font-mono text-primary text-2xs">
             {issued.key}
           </code>
           <CopyButton className="self-start" label="复制密钥" value={issued.key} />
@@ -399,7 +401,7 @@ function IssuedKeyStep({
       </DialogPanel>
       <DialogFooter className="flex-col items-center gap-4 sm:justify-between sm:gap-2">
         <label
-          className="flex cursor-pointer items-center gap-2 text-sm text-pa-fg"
+          className="flex cursor-pointer items-center gap-2 text-xs text-primary"
           htmlFor="api-key-saved"
         >
           <Checkbox

@@ -5,17 +5,17 @@ import type React from "react";
 import { cn } from "#/lib/cn";
 
 const badgeVariants = cva(
-  "pa-focus inline-flex h-5 min-w-5 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-sm border border-transparent px-1.5 font-medium text-xs [&_svg:not([class*='size-'])]:size-3 [&_svg]:pointer-events-none [&_svg]:shrink-0 [button&,a&]:cursor-pointer",
+  "pa-focus inline-flex h-5 min-w-5 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-sm border border-transparent px-1.5 font-book text-2xs [&_svg:not([class*='size-'])]:size-3 [&_svg]:pointer-events-none [&_svg]:shrink-0 [button&,a&]:cursor-pointer",
   {
     defaultVariants: {
       variant: "default",
     },
     variants: {
       variant: {
-        default: "bg-pa-surface text-pa-muted [button&,a&]:hover:bg-pa-selected",
-        error: "bg-pa-danger/8 text-pa-danger-fg",
-        success: "bg-pa-success/8 text-pa-success-fg",
-        warning: "bg-pa-warning/8 text-pa-warning-fg",
+        default: "bg-trans-5 text-secondary [button&,a&]:hover:bg-trans-10",
+        error: "bg-negative/8 text-negative",
+        success: "bg-positive/8 text-positive",
+        warning: "bg-yellow-base/8 text-yellow-strong",
       },
     },
   },
