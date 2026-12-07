@@ -51,7 +51,7 @@ function ShadeChip({
   );
 }
 
-type HeaderCell = {
+export type HeaderCell = {
   key: string;
   label: string;
   start: number;
@@ -71,7 +71,7 @@ export function resolveTableSort(sort: TableSort | null, columns: TableColumn[])
   return column && tableColumnKey(column) === sort.columnKey ? sort : null;
 }
 
-function tableHeaderRows(columns: TableColumn[]): HeaderCell[][] {
+export function tableHeaderRows(columns: TableColumn[]): HeaderCell[][] {
   const depth = Math.max(1, ...columns.map((column) => column.headerPath.length));
   const rows = Array.from({ length: depth }, () => [] as HeaderCell[]);
   columns.forEach((column, columnIndex) => {
@@ -95,6 +95,47 @@ function tableHeaderRows(columns: TableColumn[]): HeaderCell[][] {
     });
   });
   return rows;
+}
+
+export function formatTableCell(col: TableColumn, value: string | number): string {
+  return col.kind === "delta" && typeof value === "number"
+    ? formatSignedDelta(value, col.format ?? "percent", col.decimals)
+    : formatCell(value, col.formatKey, col.format, col.decimals);
+}
+
+/** 卡片与看板瓦片下方的行数栏；只在卡片截断明细时提供展开/收起。 */
+export function RowCountBar({
+  scene,
+  shown,
+  total,
+  expanded,
+  onToggle,
+}: {
+  scene: ViewScene;
+  shown: number;
+  total: number;
+  expanded: boolean;
+  onToggle?: () => void;
+}) {
+  const traits = VIEW_SCENES[scene];
+  if (!traits.inlineChrome) return null;
+  const count = `共 ${total} 行`;
+  return (
+    <div
+      className={`flex shrink-0 items-center justify-end gap-2 font-book text-2xs ${traits.countBar}`}
+    >
+      <span>{shown < total ? `已显示前 ${shown} 行 · ${count}` : count}</span>
+      {onToggle && (
+        <button
+          type="button"
+          className="cursor-pointer rounded-sm border-0 bg-transparent px-1 font-book text-primary hover:text-highlight pa-focus"
+          onClick={onToggle}
+        >
+          {expanded ? "收起" : "展开全部"}
+        </button>
+      )}
+    </div>
+  );
 }
 
 export function DataTable({
@@ -155,8 +196,6 @@ export function DataTable({
   }
   const canToggleExpand = !allRows && rows.length > INLINE_ROWS;
   const shown = allRows || expanded ? rows : rows.slice(0, INLINE_ROWS);
-  const total = `共 ${rows.length} 行`;
-  const footer = shown.length < rows.length ? `已显示前 ${shown.length} 行 · ${total}` : total;
 
   const probeScroll = useCallback(() => {
     const node = scrollerRef.current;
@@ -238,11 +277,6 @@ export function DataTable({
 
   const sourceOf = (modelRow: number, col: number): number | null =>
     model.sourceRows ? (model.sourceRows[modelRow]?.[col] ?? null) : modelRow;
-
-  const formatTableCell = (col: TableColumn, value: string | number) =>
-    col.kind === "delta" && typeof value === "number"
-      ? formatSignedDelta(value, col.format ?? "percent", col.decimals)
-      : formatCell(value, col.formatKey, col.format, col.decimals);
 
   const bodyCellContent = (
     ri: number,
@@ -394,23 +428,16 @@ export function DataTable({
 
   return (
     <div className={fill ? "flex min-h-0 flex-1 flex-col" : ""}>
-      <PlotSlab scene={scene}>{grid}</PlotSlab>
-      {traits.inlineChrome && (
-        <div
-          className={`flex shrink-0 items-center justify-end gap-2 font-book text-2xs ${traits.countBar}`}
-        >
-          <span>{footer}</span>
-          {canToggleExpand && (
-            <button
-              type="button"
-              className="cursor-pointer rounded-sm border-0 bg-transparent px-1 font-book text-primary hover:text-highlight pa-focus"
-              onClick={() => setExpanded((previous) => !previous)}
-            >
-              {expanded ? "收起" : "展开全部"}
-            </button>
-          )}
-        </div>
-      )}
+      <PlotSlab scene={scene} frame="table">
+        {grid}
+      </PlotSlab>
+      <RowCountBar
+        scene={scene}
+        shown={shown.length}
+        total={rows.length}
+        expanded={expanded}
+        onToggle={canToggleExpand ? () => setExpanded((previous) => !previous) : undefined}
+      />
     </div>
   );
 }

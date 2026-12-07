@@ -59,6 +59,10 @@ export function compileCartesian(
   }
 
   const categories = overlayLabels ?? grid.categories.map(labelOf);
+  const dimension = grid.categories.find((coordinate) => coordinate.kind === "dimension");
+  const categoryTitle = dimension
+    ? result.columns.find((column) => column.key === dimension.column)?.title
+    : undefined;
   const rows: ChartRow[] = categories.map(() => ({}));
   const sourceRows: ChartSourceRow[] = categories.map(() => ({}));
   const deltas = comparisonDeltaIndex(result);
@@ -101,6 +105,11 @@ export function compileCartesian(
       axis: item.axis,
       mark: item.mark,
       color: bucket === undefined ? item.color : SERIES_COLORS[index === mainSeries ? 0 : 1],
+      ...((item.buckets
+        ? index > 0
+        : bucket !== undefined && result.metadata.buckets[bucket].kind === "comparison") && {
+        baseline: true,
+      }),
     };
     const shareValues = rows.map((row, position) => {
       // Unsplit series share one source row per category. Split and overlay series have independent source rows.
@@ -137,6 +146,10 @@ export function compileCartesian(
     }
     return series;
   });
+  // 排名布局的总计行只取服务端重算的总体行，前端不做汇总。
+  const summary = result.summary_rows.length === 1 ? result.summary_rows[0] : undefined;
+  const total =
+    summary && grid.series.length === 1 ? resultNumber(summary[grid.series[0].measure.key]) : null;
   const input = {
     categories,
     rows,
@@ -153,5 +166,7 @@ export function compileCartesian(
           ...input,
           stacked: plan.stacked,
           format: series[0]?.format ?? "number",
+          ...(categoryTitle === undefined ? {} : { categoryTitle }),
+          ...(total === null ? {} : { total }),
         });
 }

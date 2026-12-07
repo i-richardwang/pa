@@ -497,6 +497,14 @@ describe("显式列轴、稳定键表头与边界保护", () => {
     assert.deepEqual(ok.table.summaryRows, [["总计", 140, 160]]);
     // 总计行 140/160 不参与热力刻度范围，最大值为明细行最大值 110。
     assert.deepEqual(ok.table.shading?.scales.headcount, { min: 40, mid: 75, max: 110 });
+    // 有列轴且着色的交叉表按热力矩阵渲染；未着色或回退为明细表时仍是普通表格。
+    assert.equal(ok.table.layout, "matrix");
+    assert.equal(compileTableLayout(withSummary, ["metrics", "time"]).table.layout, undefined);
+    assert.equal(
+      compileTableLayout(withSummary, ["dept", "metrics"], { palette: SERIES_COLORS[0] }).table
+        .layout,
+      undefined,
+    );
   });
 
   test("同一坐标出现多行时回退为明细长表，不静默覆盖也不二次聚合", () => {

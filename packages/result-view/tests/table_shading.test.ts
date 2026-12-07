@@ -91,12 +91,12 @@ describe("热力着色刻度", () => {
 describe("数值到颜色", () => {
   const mono = compileTableShading({ palette: BLUE }, columns, rows, measureKeys);
 
-  test("单色色阶值越大越浓，不透明度从 0.05 到 1，字色按底色对比度切换", () => {
+  test("单色色阶值越大越浓，不透明度从 0.05 到 0.96，字色按底色对比度切换", () => {
     const low = shadeCell(20, "headcount", mono, false)!;
     const high = shadeCell(100, "headcount", mono, false)!;
     assert.match(low.background, /rgba\(86, 149, 241, 0\.050\)/);
     assert.equal(low.foreground, "primary");
-    assert.match(high.background, /rgba\(86, 149, 241, 1\.000\)/);
+    assert.match(high.background, /rgba\(86, 149, 241, 0\.960\)/);
     assert.equal(high.foreground, "primary");
     assert.equal(shadeCell(20, "headcount", mono, true)!.foreground, "primary");
     assert.equal(shadeCell(100, "headcount", mono, true)!.foreground, "inverse");
@@ -139,12 +139,12 @@ describe("数值到颜色", () => {
     ]);
     assert.deepEqual(shadingStops(BLUE, false, false), [
       "rgba(86, 149, 241, 0.05)",
-      "rgb(86, 149, 241)",
+      "rgba(86, 149, 241, 0.96)",
     ]);
   });
 
   test("超出刻度的值按端点着色，非数值和无刻度的键不着色", () => {
-    assert.ok(shadeCell(1000, "headcount", mono, false)!.background.includes("1.000"));
+    assert.ok(shadeCell(1000, "headcount", mono, false)!.background.includes("0.960"));
     assert.equal(shadeCell("研发", "org", mono, false), undefined);
     assert.equal(shadeCell(3, "org", mono, false), undefined);
     assert.equal(shadeCell(null, "headcount", mono, false), undefined);

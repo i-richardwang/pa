@@ -14,7 +14,9 @@ import {
   renderOption,
   type RenderState,
 } from "../src/compiler/chart_render.ts";
+import { readableInk } from "../src/compiler/color.ts";
 import type { ChartLegendItem, ChartModel, ViewChart } from "../src/components/ViewModels.ts";
+import { VALUE_LABEL_CHIP } from "../src/design_tokens.ts";
 
 const state = (over: Partial<RenderState> = {}): RenderState => ({
   dark: false,
@@ -340,4 +342,74 @@ test("暗色单焦点同步切换系列、标签和衬底，失焦后恢复全�
       if (active === i) assert.ok(series[i].z > series[1 - i].z);
     });
   }
+});
+
+test("数值标签字色与底片按主题注入：浅色系列在白底片上加深，深色主题换深底片", () => {
+  const labelled = buildCartesianChart({
+    form: "bar",
+    categories: ["1月", "2月"],
+    rows: [
+      { a: 10, b: 4 },
+      { a: 12, b: 5 },
+    ],
+    series: [
+      { key: "a", name: "在职", format: "number", axis: 0, color: "#5695f1" },
+      { key: "b", name: "入职", format: "number", axis: 0, color: "#f7bfb4" },
+    ],
+    valueLabels: "all",
+  });
+  type Label = { color: string; backgroundColor: string; borderColor: string };
+  const labels = (dark: boolean) =>
+    (renderOption(labelled, state({ dark })).series as { label: Label }[])
+      .slice(0, 2)
+      .map((series) => series.label);
+
+  const [blue, peach] = labels(false);
+  assert.equal(blue.color, "#5695f1");
+  assert.equal(blue.backgroundColor, VALUE_LABEL_CHIP.fill.light);
+  assert.equal(blue.borderColor, VALUE_LABEL_CHIP.edge.light);
+  assert.equal(peach.color, readableInk("#f7bfb4", VALUE_LABEL_CHIP.fill.light));
+  assert.notEqual(peach.color, "#f7bfb4");
+
+  const [darkBlue, darkPeach] = labels(true);
+  assert.equal(darkBlue.backgroundColor, VALUE_LABEL_CHIP.fill.dark);
+  assert.equal(darkBlue.borderColor, VALUE_LABEL_CHIP.edge.dark);
+  assert.equal(darkPeach.color, "#f7bfb4");
+});
+
+test("堆叠柱内标签不加底片，按系列色明暗取黑白字", () => {
+  const stacked = buildCartesianChart({
+    form: "bar",
+    categories: ["1月"],
+    rows: [{ a: 10, b: 4 }],
+    series: [
+      { key: "a", name: "在职", format: "number", axis: 0, color: "#1b1b79" },
+      { key: "b", name: "入职", format: "number", axis: 0, color: "#f7bfb4" },
+    ],
+    stacked: true,
+    valueLabels: "all",
+  });
+  const [deep, light] = (
+    renderOption(stacked, state()).series as { label: Record<string, unknown> }[]
+  ).map((series) => series.label);
+  assert.equal(deep.color, "#ffffff");
+  assert.equal(light.color, "#000000");
+  assert.equal(deep.backgroundColor, undefined);
+});
+
+test("数据点按宽度收起时，衬底圈同步收起", () => {
+  const dense = buildCartesianChart({
+    form: "line",
+    categories: Array.from({ length: 40 }, (_, i) => `${i}`),
+    rows: Array.from({ length: 40 }, (_, i) => ({ a: i })),
+    series: [{ key: "a", name: "在职", format: "number", axis: 0 }],
+  });
+  const symbols = (width: number) =>
+    (
+      renderOption(dense, state({ viewport: { width, height: 300 } })).series as {
+        showSymbol: boolean;
+      }[]
+    ).map((series) => series.showSymbol);
+  assert.deepEqual(symbols(200), [false, false]);
+  assert.deepEqual(symbols(1200), [true, true]);
 });

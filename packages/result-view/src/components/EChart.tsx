@@ -157,13 +157,13 @@ function LegendRow({
       data-slot="chart-legend"
     >
       {latest && (
-        <p className="hidden text-secondary text-2xs pointer-coarse:col-span-2 pointer-coarse:block">
+        <p className="hidden text-secondary text-xs pointer-coarse:col-span-2 pointer-coarse:block">
           {latest.label}
         </p>
       )}
       {visibleItems.map(({ item, index: i, key }) => (
         <button
-          className="flex min-w-0 cursor-pointer items-start gap-1.5 rounded-sm border-0 bg-transparent p-0 text-left text-secondary text-2xs pa-focus"
+          className="group grid min-w-0 cursor-pointer grid-cols-[7px_1fr_min-content] grid-rows-1 gap-x-1.5 gap-y-0.5 rounded-sm border-0 bg-transparent p-0 text-left text-xs tabular-nums pa-focus pointer-coarse:gap-x-2.5 pointer-coarse:text-sm"
           key={key}
           onBlur={() => onFocus(null)}
           onFocus={() => onFocus(i)}
@@ -173,26 +173,32 @@ function LegendRow({
         >
           <span
             aria-hidden="true"
-            className={chartMarkerClass()}
+            className={`${chartMarkerClass()} row-span-2`}
             style={{ backgroundColor: themedColor(focusedColor(item.color, i, focused), dark) }}
           />
-          <span className="flex min-w-0 flex-col">
-            <span className={`truncate ${focused === i ? "text-primary" : ""}`}>{item.name}</span>
-            {latestOf(i) != null && (
-              <span className="hidden truncate font-book text-base text-primary tabular-nums pointer-coarse:block">
-                {formatSeriesValue(latestOf(i) as number, item.format, item.decimals)}
-              </span>
-            )}
+          <span
+            className={`truncate group-hover:text-primary ${
+              focused === i ? "text-primary" : "text-secondary"
+            }`}
+          >
+            {item.name}
           </span>
-          {shares?.[i] != null && (
-            <span className="font-normal text-tertiary tabular-nums">{shares[i]}</span>
+          {shares?.[i] != null ? (
+            <span className="text-tertiary">{shares[i]}</span>
+          ) : (
+            <span aria-hidden="true" />
+          )}
+          {latestOf(i) != null && (
+            <span className="col-start-2 hidden truncate font-book text-base text-primary pointer-coarse:block">
+              {formatSeriesValue(latestOf(i) as number, item.format, item.decimals)}
+            </span>
           )}
         </button>
       ))}
       {crowded && (
         <button
           aria-expanded={expanded}
-          className="inline-flex cursor-pointer items-center gap-0.5 rounded-sm border-0 bg-transparent px-1 py-0.5 text-2xs text-gray-stronger hover:bg-trans-5 pa-focus"
+          className="inline-flex cursor-pointer items-center gap-0.5 rounded-sm border-0 bg-transparent px-1 text-gray-stronger text-xs hover:bg-trans-5 pa-focus"
           onClick={onToggleExpanded}
           type="button"
         >
@@ -309,27 +315,22 @@ type ViewChartCanvasProps = {
   canOpenPoint?: (point: ChartRecordPoint) => boolean;
 };
 
-const CARD_MAX_VISIBLE_ROWS = 8;
-const CARD_SCROLL_MAX_HEIGHT = RANK_ROW.height * CARD_MAX_VISIBLE_ROWS;
-const RANK_CARD_BOTTOM_GAP = 12;
+// 卡片内可滚动的横向柱图最大高度；排名最多露出 8 行明细。
+const CARD_SCROLL_MAX_HEIGHT = 352;
+const CARD_RANK_MAX_HEIGHT = RANK_ROW.header + RANK_ROW.height * 8;
 
 export function ViewChartCanvas(props: ViewChartCanvasProps) {
   const dark = useDarkTheme();
   const { fill } = VIEW_SCENES[props.scene];
   if (props.chart.layout === "rank") {
-    const rect = plotRect(props.chart, props.scene);
-    // 非 fill 场景（card）须在净排行高度之外叠加 PlotSlab 留白与边框，避免末尾行被裁切
-    const rankRect = fill ? rect : { ...rect, bottom: RANK_CARD_BOTTOM_GAP };
-    const innerHeight = Math.min(props.chart.height, CARD_SCROLL_MAX_HEIGHT);
+    // 排名面板按内容收高，铺满场景下超出可用高度时在面板内滚动。
     return (
-      <div
-        className={fill ? "relative h-full min-h-0 w-full" : "relative w-full"}
-        style={fill ? undefined : { height: innerHeight + rankRect.top + rankRect.bottom + 2 }}
-      >
-        <PlotSlab scene={props.scene} rect={rankRect}>
+      <div className={fill ? "flex h-full min-h-0 w-full flex-col" : "w-full pb-3"}>
+        <PlotSlab scene={props.scene} frame="rank">
           <RankRows
             chart={props.chart}
             dark={dark}
+            maxHeight={fill ? undefined : CARD_RANK_MAX_HEIGHT}
             onPointClick={props.onPointClick}
             canOpenPoint={props.canOpenPoint}
           />
@@ -445,7 +446,7 @@ function EChartSurface({
             : { height: chart.height }
       }
     >
-      <PlotSlab scene={scene} rect={rect} />
+      <PlotSlab scene={scene} rect={rect} frame="plot" />
       {/* biome-ignore lint/a11y/noStaticElementInteractions: 这一层是 echarts 画布，不是控件；加上控件语义会让读屏器报出一个无法操作的元素 */}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: 悬停和钉住是鼠标的增强功能；键盘用户通过表格或导出读取同一份结果 */}
       <div

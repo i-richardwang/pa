@@ -8,6 +8,7 @@ import {
   PLOT_FRAME,
   PLOT_PADDING,
   PLOT_RADIUS,
+  RANK_ROW,
   SERIES_COLORS,
 } from "../src/chart_config.ts";
 import { plotRect, renderOption, type RenderState } from "../src/compiler/chart_render.ts";
@@ -169,13 +170,13 @@ test("绘图区域有圆角，瓦片场景不画边框", () => {
     )?.[0] ?? "";
 
   const card = slabOf("card");
-  expect(card).toContain("border-trans-10");
+  expect(card).toContain("border-0.5 border-trans-15");
   expect(card).toMatch(new RegExp(`border-radius:\\s*${PLOT_RADIUS}px`));
   expect(card).toMatch(new RegExp(`inset-inline-start:\\s*${plotRect(MULTI_BAR, "card").left}px`));
   expect(plotRect(MULTI_BAR, "card").left).toBeGreaterThan(PLOT_PADDING.card.left);
 
   const tile = slabOf("tile");
-  expect(tile).not.toContain("border-trans-10");
+  expect(tile).not.toContain("border-trans-15");
   expect(tile).not.toContain("border-radius");
   expect(PLOT_FRAME.card).not.toBe(PLOT_FRAME.tile);
 });
@@ -236,11 +237,14 @@ test("读数订阅的清理只使用订阅时拿到的引用，实例 dispose �
   expect(() => releaseAxis?.()).not.toThrow();
 });
 
-test("RankRows 在 card 场景为 PlotSlab 留白与边框预留高度避免裁切末尾行", () => {
-  const html = renderHtml(<ViewChartCanvas chart={RANK_BAR} scene="card" />);
-  // RANK_BAR 有 2 行（2 * 44 = 88px），叠加 top(0) + bottom(12) + border(2) = 102px
-  expect(html).toMatch(/height:\s*102px/);
-  expect(html).toMatch(/bottom:\s*12px/);
+test("排名面板按内容收高：卡片限高 8 行并在面板内滚动，铺满场景不撑满剩余高度", () => {
+  const card = renderHtml(<ViewChartCanvas chart={RANK_BAR} scene="card" />);
+  expect(card).toContain("rounded-lg border border-trans-10 p-5");
+  expect(card).toMatch(new RegExp(`max-height:\\s*${RANK_ROW.header + RANK_ROW.height * 8}px`));
+  const page = renderHtml(<ViewChartCanvas chart={RANK_BAR} scene="page" />);
+  const slab = page.match(/<div[^>]*data-slot="plot-surface"[^>]*>/)?.[0] ?? "";
+  expect(slab).toContain("flex min-h-0 flex-col");
+  expect(slab).not.toContain("flex-1");
 });
 
 test("横向多系列柱图在 fill 场景启用内部纵向滚动，图例固定在滚动区外", () => {

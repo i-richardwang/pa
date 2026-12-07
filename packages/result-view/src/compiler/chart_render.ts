@@ -5,10 +5,14 @@ import {
   PIE_DONUT,
   PLOT_PADDING,
   focusPatch,
+  haloId,
+  themedColor,
   valueLabelPillWidth,
 } from "../chart_config.ts";
 import type { ChartModel, ColumnFormat, ViewChart } from "../components/ViewModels.ts";
+import { VALUE_LABEL_CHIP } from "../design_tokens.ts";
 import type { ViewScene } from "../scene.ts";
+import { luminance, parseHex, readableInk } from "./color.ts";
 import { formatSeriesValue, formatTick } from "./format.ts";
 
 type MutableOption = Record<string, unknown>;
@@ -36,7 +40,12 @@ export function gridRect(
 ): { left: number; right: number; top: number; bottom: number } {
   const rect = plotRect(chart, scene);
   const inset = chart.plot_inset ?? {};
-  return { ...rect, top: rect.top + (inset.top ?? 0), right: rect.right + (inset.right ?? 0) };
+  return {
+    ...rect,
+    top: rect.top + (inset.top ?? 0),
+    right: rect.right + (inset.right ?? 0),
+    left: rect.left + (inset.left ?? 0),
+  };
 }
 
 export function plotSize(chart: ViewChart, scene: ViewScene, viewport: Viewport): Viewport {
@@ -76,7 +85,7 @@ function valueLabelFormatter(
   };
 }
 
-// option.series 末尾可能含折线衬底系列，按 model.legend 索引只处理前面的数据系列
+// option.series 末尾可能含折线衬底系列，按 model.legend 索引处理数据系列，衬底按 id 同步数据点显隐
 function applySeriesDensity(option: MutableOption, model: ChartModel, plotWidth: number): void {
   const series = asArray(option.series);
   const categoryOnX = asArray(option.xAxis)[0]?.type === "category";
@@ -87,6 +96,8 @@ function applySeriesDensity(option: MutableOption, model: ChartModel, plotWidth:
     const per = count > 0 ? plotWidth / count : plotWidth;
     if (target.type === "line" && plotWidth > 0) {
       target.showSymbol = count <= plotWidth / SYMBOL_SPACING;
+      const halo = series.find((candidate) => candidate.id === haloId(i));
+      if (halo) halo.showSymbol = target.showSymbol;
     }
     const label = target.label as MutableOption | undefined;
     if (!label) return;
@@ -175,10 +186,28 @@ function injectPieCenterTotal(option: MutableOption, model: ChartModel, dark: bo
 }
 
 function withAlpha(color: string, alpha: number): string | null {
-  const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
-  if (!hex) return null;
-  const [r, g, b] = hex.slice(1).map((part) => Number.parseInt(part, 16));
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  const rgb = parseHex(color);
+  return rgb ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})` : null;
+}
+
+// 柱内标签直接压在系列色上，按系列色明暗取黑白字；柱外标签放在底片上，字色取系列色并收敛到可读对比度。
+function injectValueLabelColors(option: MutableOption, model: ChartModel, dark: boolean): void {
+  const theme = dark ? "dark" : "light";
+  const fill = VALUE_LABEL_CHIP.fill[theme];
+  const series = asArray(option.series);
+  model.legend.forEach((item, i) => {
+    const label = series[i]?.label as MutableOption | undefined;
+    if (!label) return;
+    const color = themedColor(item.color, dark);
+    if (label.position === "inside") {
+      const rgb = parseHex(color);
+      label.color = rgb && luminance(rgb) < 0.4 ? "#ffffff" : "#000000";
+      return;
+    }
+    label.color = readableInk(color, fill);
+    label.backgroundColor = fill;
+    label.borderColor = VALUE_LABEL_CHIP.edge[theme];
+  });
 }
 
 // 渐变在 70% 处收至透明，避免铺到底部遮挡网格线与零基线
@@ -257,6 +286,7 @@ export function renderOption(chart: ViewChart, state: RenderState): MutableOptio
   }
   const themed = (state.dark ? applyDarkColors(option) : option) as MutableOption;
   injectAxisFormatters(themed, model);
+  injectValueLabelColors(themed, model, state.dark);
   injectAreaGradient(themed);
   if (chart.form === "pie") injectPieCenterTotal(themed, model, state.dark);
   return themed;

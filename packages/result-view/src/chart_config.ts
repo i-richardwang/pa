@@ -1,4 +1,4 @@
-import { resultNumber } from "@pa/semantic";
+import { PRESENTATION_LIMITS, resultNumber } from "@pa/semantic";
 import { CHART_CHROME, CHART_SERIES, FONT_FAMILY } from "./design_tokens.ts";
 import { DIVERGING_PALETTES, shadingStops } from "./compiler/table_shading.ts";
 import { formatSeriesValue } from "./compiler/format.ts";
@@ -28,7 +28,6 @@ export const SERIES_COLORS: readonly string[] = CHART_SERIES.map((pair) => pair.
 const GRID_LINE = CHART_CHROME.gridLine.light;
 const GRID_EDGE = CHART_CHROME.gridEdge.light;
 const AXIS_TEXT = CHART_CHROME.axisText.light;
-const LABEL_CHIP = CHART_CHROME.labelChip.light;
 const CHART_SURFACE = CHART_CHROME.surface.light;
 const POINTER_BAND = CHART_CHROME.pointerBand.light;
 const POINTER_LINE = CHART_CHROME.pointerLine.light;
@@ -68,11 +67,12 @@ export function sceneInsetClass(scene: ViewScene): "px-0" | "px-4" {
   return PLOT_PADDING[scene].left === 0 ? "px-0" : "px-4";
 }
 
+// 图例为绘图区上方的一行：项间距 6px，触屏下带最新值时改为两列网格。
 export function legendRowClass(scene: ViewScene, withLatest = false): string {
   const touch = withLatest
     ? " pointer-coarse:grid pointer-coarse:grid-cols-2 pointer-coarse:items-stretch pointer-coarse:gap-x-4 pointer-coarse:gap-y-3"
     : "";
-  return `flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 pt-3 pb-2${touch} ${sceneInsetClass(scene)}`;
+  return `flex shrink-0 flex-wrap items-center gap-x-1.5 pt-3 pb-4${touch} ${sceneInsetClass(scene)}`;
 }
 
 export function chartMarkerClass(variant: "row" | "lead" = "row"): string {
@@ -85,13 +85,13 @@ export function chartMarkerClass(variant: "row" | "lead" = "row"): string {
 
 const CHART_HEIGHT = { cartesian: 300, pie: 320 } as const;
 
+// 行高 36 = 上下各 10 留白 + 16 行高；外加 1px 行分隔线。表头为 16 行高 + 8 下留白 + 1px 顶线。
 export const RANK_ROW = {
-  height: 44,
-  bar: 26,
+  height: 37,
+  header: 25,
+  bar: 16,
   radius: 3,
   labelColumn: 160,
-  valueColumn: 72,
-  shareColumn: 56,
 } as const;
 
 export const PIE_DONUT = {
@@ -163,26 +163,39 @@ const noSplit = { show: false } as const;
 
 const VALUE_SPLIT = 4;
 
-// 值标签顶部留白（px）：间距 6 + 标签高 18 + 描边与顶点缓冲 6。
+// 纵向柱图在绘图框内为数值轴标签留出的列宽：柱子从这一列之后开始，轴线与标签回到框边。
+const BAR_TICK_GUTTER = 32;
+
+// 值标签顶部留白（px）：间距 6 + 标签高 20（行高 13 + 上下内边距 6 + 描边）+ 顶点缓冲 4。
 const VALUE_LABEL_HEADROOM = 30;
 const VALUE_LABEL_GAP = 6;
 
-// 估算值标签宽度（px），供渲染层密度控制与横向条形图右侧留白共用。
+// 估算 12px 值标签宽度（px，含左右内边距与描边），供渲染层密度控制与横向条形图右侧留白共用。
 export function valueLabelPillWidth(text: string): number {
   const width = [...text].reduce((sum, ch) => {
-    if (/\d/.test(ch)) return sum + 8;
-    if (ch === ",") return sum + 4;
-    if (ch === ".") return sum + 4;
-    if (ch === "%") return sum + 10;
-    if (ch === "-") return sum + 6;
-    if (/[⺀-￯]/.test(ch)) return sum + 14;
-    return sum + 8;
+    if (/\d/.test(ch)) return sum + 7;
+    if (ch === ",") return sum + 3.5;
+    if (ch === ".") return sum + 3.5;
+    if (ch === "%") return sum + 9;
+    if (ch === "-") return sum + 5;
+    if (/[⺀-￯]/.test(ch)) return sum + 12;
+    return sum + 7;
   }, 0);
-  return Math.max(width + 10, 20);
+  return Math.max(Math.ceil(width) + 12, 20);
 }
 
+// 每条系列占两层（衬底在下）；对照期系列整体压在主系列之下，聚焦系列置顶。
 const FOCUSED_SERIES_Z = 1000;
-const seriesZ = (index: number) => 2 * index + 2;
+const PRIMARY_SERIES_Z = 2 * PRESENTATION_LIMITS.maxSeries + 2;
+const seriesZ = (index: number, baseline = false) =>
+  2 * index + 2 + (baseline ? 0 : PRIMARY_SERIES_Z);
+
+// ECharts 默认平滑把控制点钳制在相邻两点的包围盒内，曲线不会越过数据极值；系数 1/3 时切线长度与单调三次插值一致。
+const LINE_SMOOTHING = 1 / 3;
+const POINT = { size: 6, stroke: 1.5 } as const;
+// 衬底圆点比数据点大一圈，在线条交叠处留出与绘图面同色的描边环。
+const POINT_HALO_SIZE = POINT.size + 3 * POINT.stroke;
+export const haloId = (index: number) => `halo:${index}`;
 
 export function focusedColor(color: string, index: number, focused: number | null): string {
   return focused === null || focused === index ? color : BLURRED;
@@ -212,8 +225,8 @@ export function focusPatch(
     string,
     unknown
   >[];
-  const halos: Record<string, unknown>[] = [];
-  const patches = items.map((item, i) => {
+  const patches: Record<string, unknown>[] = series.map(() => ({}));
+  items.forEach((item, i) => {
     const active = focused === null || focused === i;
     const shown = active ? item.color : BLURRED;
     const source = series[i] ?? {};
@@ -224,36 +237,43 @@ export function focusPatch(
       ]),
     );
     const label = source.label as { show?: boolean } | undefined;
-    const z = focused === i ? FOCUSED_SERIES_Z : seriesZ(i);
-    if (source.type === "line") {
-      const halo = series[items.length + halos.length];
-      if (halo)
-        halos.push({
-          z: z - 1,
-          lineStyle: { ...(halo.lineStyle as object), opacity: active ? 1 : 0 },
-        });
-    }
-    return {
+    const z = focused === i ? FOCUSED_SERIES_Z : (source.z as number);
+    patches[i] = {
       ...styles,
       z,
       ...(label && {
         label: { ...label, show: active && (focused !== null || label.show === true) },
       }),
     };
+    const haloIndex = series.findIndex((candidate) => candidate.id === haloId(i));
+    const halo = series[haloIndex];
+    if (halo) {
+      const opacity = active ? 1 : 0;
+      patches[haloIndex] = {
+        z: z - 1,
+        lineStyle: { ...(halo.lineStyle as object), opacity },
+        itemStyle: { ...(halo.itemStyle as object), opacity },
+      };
+    }
   });
-  return { series: [...patches, ...halos] };
+  return { series: patches };
 }
 
 // 折线描边底衬须追加在真实系列之后，保持 option.series 前段与 model.legend 索引一一对应。
-function lineHalo(values: (number | null)[], index: number, axis: number) {
+function lineHalo(values: (number | null)[], index: number, axis: number, z: number) {
   return {
+    id: haloId(index),
     type: "line",
     data: values,
-    z: seriesZ(index) - 1,
+    z: z - 1,
     yAxisIndex: axis,
     silent: true,
-    showSymbol: false,
+    smooth: LINE_SMOOTHING,
+    showSymbol: true,
+    symbol: "circle",
+    symbolSize: POINT_HALO_SIZE,
     lineStyle: { width: 4, color: CHART_SURFACE },
+    itemStyle: { color: CHART_SURFACE },
     emphasis: { disabled: true },
   };
 }
@@ -276,20 +296,21 @@ function latestMarkPoint(values: (number | null)[], latest: number | undefined, 
 }
 
 // 渲染端会按容器实际宽度动态切换 showSymbol（为 false 时 ECharts 仅在悬停处显示数据点）。
-function lineSeriesPreferences(color: string, multi: boolean) {
+function lineSeriesPreferences(color: string, area: boolean) {
   return {
     color,
+    smooth: LINE_SMOOTHING,
     showSymbol: true,
     symbol: "circle",
-    symbolSize: 6,
+    symbolSize: POINT.size,
     lineStyle: { width: 1.5, color },
-    itemStyle: { color: CHART_SURFACE, borderColor: color, borderWidth: 1.5 },
-    ...(multi ? {} : { areaStyle: { color } }),
+    itemStyle: { color: CHART_SURFACE, borderColor: color, borderWidth: POINT.stroke },
+    ...(area ? { areaStyle: { color } } : {}),
     emphasis: {
       scale: 1.35,
       // 显式指定线色，防止 ECharts 悬停时自动提亮颜色
       lineStyle: { color },
-      itemStyle: { color, borderColor: CHART_SURFACE, borderWidth: 1 },
+      itemStyle: { color, borderColor: CHART_SURFACE, borderWidth: POINT.stroke },
     },
   };
 }
@@ -314,32 +335,35 @@ function pointerOption(hasBar: boolean) {
       ? { type: "shadow", shadowStyle: { color: POINTER_BAND } }
       : {
           type: "line",
-          lineStyle: { color: POINTER_LINE, type: "dashed", width: 1 },
+          lineStyle: { color: POINTER_LINE, type: [3, 3], width: 1 },
         },
   };
 }
 
-// 所有真实系列均须输出完整 label 样式，焦点切换时仅通过 label.show 控制显隐。
-function valueLabel(show: boolean, color: string, position: "inside" | "top" | "right") {
+// 所有真实系列均须输出完整 label 样式，焦点切换时仅通过 label.show 控制显隐；
+// 字色与底片色由渲染端按主题注入（见 chart_render.ts injectValueLabelColors）。
+function valueLabel(show: boolean, position: "inside" | "top" | "right") {
+  if (position === "inside") {
+    return { show, position, fontSize: 11, fontWeight: 450 };
+  }
   return {
     show,
     position,
     distance: VALUE_LABEL_GAP,
-    color,
-    fontSize: 14,
-    lineHeight: 14,
-    padding: [2, 5],
-    backgroundColor: LABEL_CHIP,
-    borderColor: CHART_SURFACE,
+    fontSize: 12,
+    fontWeight: 450,
+    lineHeight: 13,
+    padding: [3, 5],
     borderWidth: 1,
-    borderRadius: 4,
+    borderRadius: 5,
   };
 }
 
-function valueAxisOption(side: "left" | "right", first: boolean) {
+function valueAxisOption(side: "left" | "right", first: boolean, offset: number) {
   return {
     type: "value",
     splitNumber: VALUE_SPLIT,
+    ...(offset ? { offset } : {}),
     axisLabel: insideValueLabel(side),
     axisLine: axisLineStyle,
     axisTick: axisTickStyle,
@@ -453,7 +477,8 @@ function valueLabelSpan(series: ResolvedSeries[]): number {
 }
 
 type SeriesContext = {
-  multi: boolean;
+  /** 唯一的非对照折线系列铺面积，对照期系列只描线。 */
+  areaSeries: number | null;
   orientation: "vertical" | "horizontal";
   latest?: number;
   stacked?: boolean;
@@ -468,7 +493,6 @@ function seriesOption(s: ResolvedSeries, index: number, ctx: SeriesContext) {
       : {
           label: valueLabel(
             ctx.valueLabels === "all" || index === (ctx.mainSeries ?? 0),
-            s.color,
             ctx.stacked ? "inside" : ctx.orientation === "horizontal" ? "right" : "top",
           ),
         };
@@ -476,7 +500,7 @@ function seriesOption(s: ResolvedSeries, index: number, ctx: SeriesContext) {
     name: s.name,
     type: s.mark,
     data: s.values,
-    z: seriesZ(index),
+    z: seriesZ(index, s.baseline),
     ...(ctx.orientation === "vertical" ? { yAxisIndex: s.axis } : {}),
     ...(s.mark === "bar"
       ? {
@@ -484,7 +508,7 @@ function seriesOption(s: ResolvedSeries, index: number, ctx: SeriesContext) {
           ...(ctx.stacked ? { stack: "total" } : {}),
         }
       : {
-          ...lineSeriesPreferences(s.color, ctx.multi),
+          ...lineSeriesPreferences(s.color, ctx.areaSeries === index),
           ...latestMarkPoint(s.values, ctx.latest, s.color),
         }),
     ...label,
@@ -494,15 +518,25 @@ function seriesOption(s: ResolvedSeries, index: number, ctx: SeriesContext) {
 function seriesWithHalo(series: ResolvedSeries[], ctx: SeriesContext) {
   return [
     ...series.map((s, i) => seriesOption(s, i, ctx)),
-    ...series.flatMap((s, i) => (s.mark === "line" ? [lineHalo(s.values, i, s.axis)] : [])),
+    ...series.flatMap((s, i) =>
+      s.mark === "line" ? [lineHalo(s.values, i, s.axis, seriesZ(i, s.baseline))] : [],
+    ),
   ];
 }
 
-function valueLabelInset(series: ResolvedSeries[], ctx: SeriesContext) {
+function areaSeriesOf(series: ResolvedSeries[]): number | null {
+  const leads = series.flatMap((s, i) => (s.baseline ? [] : [i]));
+  return leads.length === 1 && series[leads[0]].mark === "line" ? leads[0] : null;
+}
+
+function valueLabelInset(
+  series: ResolvedSeries[],
+  ctx: SeriesContext,
+): { top?: number; right?: number } {
   if (ctx.valueLabels === undefined || ctx.stacked) return {};
   return ctx.orientation === "horizontal"
-    ? { plot_inset: { right: valueLabelSpan(series) } }
-    : { plot_inset: { top: VALUE_LABEL_HEADROOM } };
+    ? { right: valueLabelSpan(series) }
+    : { top: VALUE_LABEL_HEADROOM };
 }
 
 function lastIndexWhere(length: number, test: (index: number) => boolean): number {
@@ -535,7 +569,7 @@ export function buildCartesianChart(input: CartesianChartInput): ViewChart<"line
   const latest =
     latestIndex >= 0 ? { index: latestIndex, label: input.categories[latestIndex] } : undefined;
   const ctx: SeriesContext = {
-    multi: series.length > 1,
+    areaSeries: areaSeriesOf(series),
     orientation: "vertical",
     latest: latest?.index,
     stacked: input.stacked,
@@ -544,9 +578,14 @@ export function buildCartesianChart(input: CartesianChartInput): ViewChart<"line
   };
   const axes = valueAxes(series);
   const hasBar = series.some((s) => s.mark === "bar");
+  const gutter = hasBar ? BAR_TICK_GUTTER : 0;
+  const inset = {
+    ...valueLabelInset(series, ctx),
+    ...(gutter ? { left: gutter, ...(axes.formats.length > 1 ? { right: gutter } : {}) } : {}),
+  };
   const base = {
     height: CHART_HEIGHT.cartesian,
-    ...valueLabelInset(series, ctx),
+    ...(Object.keys(inset).length ? { plot_inset: inset } : {}),
     option: {
       ...OPTION_BASE,
       grid: GRID,
@@ -559,7 +598,9 @@ export function buildCartesianChart(input: CartesianChartInput): ViewChart<"line
         axisTick: axisTickStyle,
         splitLine: hasBar ? noSplit : gridSplitEdge,
       },
-      yAxis: axes.formats.map((_, i) => valueAxisOption(i === 0 ? "left" : "right", i === 0)),
+      yAxis: axes.formats.map((_, i) =>
+        valueAxisOption(i === 0 ? "left" : "right", i === 0, gutter),
+      ),
       series: seriesWithHalo(series, ctx),
     },
     model: {
@@ -583,6 +624,9 @@ type HorizontalBarChartInput = {
   sourceRows?: ChartSourceRow[];
   series: SeriesDef[];
   format: ColumnFormat;
+  categoryTitle?: string;
+  /** 服务端总体行中的指标值，仅排名布局展示。 */
+  total?: number;
   stacked?: boolean;
   valueLabels?: "main" | "all";
   mainSeries?: number;
@@ -593,6 +637,7 @@ export function buildHorizontalBarChart(input: HorizontalBarChartInput): ViewCha
   const declared = series.flatMap((s) => (s.decimals === undefined ? [] : [s.decimals]));
   const model: ChartModel = {
     categories: input.categories,
+    ...(input.categoryTitle === undefined ? {} : { categoryTitle: input.categoryTitle }),
     legend: legendOf(series),
     axes: { x: [input.format] },
     ...axisDecimals("x", [declared.length ? Math.max(...declared) : null]),
@@ -602,28 +647,37 @@ export function buildHorizontalBarChart(input: HorizontalBarChartInput): ViewCha
       : {}),
   };
   if (series.length === 1 && !input.stacked) {
+    const total =
+      input.total === undefined
+        ? undefined
+        : {
+            value: input.total,
+            format: series[0].format,
+            ...(series[0].decimals === undefined ? {} : { decimals: series[0].decimals }),
+          };
     return {
       form: "bar",
-      height: input.categories.length * RANK_ROW.height,
+      height: (input.categories.length + (total ? 1 : 0)) * RANK_ROW.height + RANK_ROW.header,
       layout: "rank",
       option: {},
-      model,
+      model: total ? { ...model, total } : model,
     };
   }
   const ctx: SeriesContext = {
-    multi: series.length > 1,
+    areaSeries: null,
     orientation: "horizontal",
     stacked: input.stacked,
     valueLabels: input.valueLabels,
     mainSeries: input.mainSeries,
   };
   const gutter = { left: labelColumnWidth(input.categories) + LABEL_COLUMN.gap };
+  const labelInset = valueLabelInset(series, ctx);
   return {
     form: "bar",
     height: barChartHeight(input.categories.length, input.stacked ? 1 : series.length) + 24,
     scrollable: true,
     plot_gutter: gutter,
-    ...valueLabelInset(series, ctx),
+    ...(labelInset.right === undefined ? {} : { plot_inset: labelInset }),
     option: {
       ...OPTION_BASE,
       grid: GRID,

@@ -12,6 +12,7 @@ import { VIEW_SCENES, type ViewScene } from "../scene.ts";
 import { ActionButton } from "./ActionButton.tsx";
 import { DataTable } from "./DataTable.tsx";
 import { ViewChartCanvas } from "./EChart.tsx";
+import { HeatMatrix } from "./HeatMatrix.tsx";
 import { Kpis } from "./Kpis.tsx";
 import { LoadingMark } from "./LoadingMark.tsx";
 import { Notices, noticesVisible } from "./Notices.tsx";
@@ -383,6 +384,23 @@ export function ViewRenderer({
         </div>
       ) : null;
 
+    const cellDrilldown =
+      "chart" in block || !onDrilldown
+        ? {}
+        : {
+            canOpenCell: (row: number, columnIndex: number) => {
+              const col = block.table.columns[columnIndex];
+              if (col?.kind !== "value" || col.drillable === false) return false;
+              return resolveDrilldownTarget(result, row, col.formatKey) !== null;
+            },
+            onOpenCell: (row: number, columnIndex: number) => {
+              const col = block.table.columns[columnIndex];
+              if (col?.kind !== "value" || col.drillable === false) return;
+              const target = resolveDrilldownTarget(result, row, col.formatKey);
+              if (target) onDrilldown(target);
+            },
+          };
+
     return (
       <div className={`flex flex-col ${traits.fill ? "min-h-0 flex-1" : ""}`}>
         {"chart" in block ? (
@@ -405,31 +423,16 @@ export function ViewRenderer({
               }
             />
           </div>
-        ) : (
-          <DataTable
+        ) : block.table.layout === "matrix" && block.table.shading ? (
+          <HeatMatrix
             model={block.table}
+            shading={block.table.shading}
             scene={scene}
             allRows={allRows}
-            canOpenCell={
-              onDrilldown
-                ? (row, columnIndex) => {
-                    const col = block.table.columns[columnIndex];
-                    if (col?.kind !== "value" || col.drillable === false) return false;
-                    return resolveDrilldownTarget(result, row, col.formatKey) !== null;
-                  }
-                : undefined
-            }
-            onOpenCell={
-              onDrilldown
-                ? (row, columnIndex) => {
-                    const col = block.table.columns[columnIndex];
-                    if (col?.kind !== "value" || col.drillable === false) return;
-                    const target = resolveDrilldownTarget(result, row, col.formatKey);
-                    if (target) onDrilldown(target);
-                  }
-                : undefined
-            }
+            {...cellDrilldown}
           />
+        ) : (
+          <DataTable model={block.table} scene={scene} allRows={allRows} {...cellDrilldown} />
         )}
         {inlineChromeBar}
       </div>
