@@ -48,13 +48,13 @@ function ChartTypeRow({
         <ToggleGroup
           aria-label="图表类型"
           grow
-          onValueChange={([form]) => {
+          onValueChange={(form) => {
             const next = formOptions.find((option) => option.form === form)?.form;
             if (next && next !== presentation.type) {
               onChange(setDraftPresentationType(draft, next, pool));
             }
           }}
-          value={[chartUnavailableReason ? "table" : presentation.type]}
+          value={chartUnavailableReason ? "table" : presentation.type}
         >
           {formOptions.map(({ form, reason }) => {
             const label = chartTitles[form];

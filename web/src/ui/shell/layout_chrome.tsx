@@ -233,7 +233,7 @@ export function StageAside({
   );
 }
 
-export const MAIN_CARD_BODY_INSET = "px-4 pt-0 pb-4" as const;
+const MAIN_CARD_BODY_INSET = "px-4 pt-0 pb-4" as const;
 
 export function ListPageBody({
   children,

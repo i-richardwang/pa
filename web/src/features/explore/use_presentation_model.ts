@@ -16,7 +16,7 @@ import {
 import { useMemo } from "react";
 import { columnKeyTitle, setDraftPresentation, type WorkbenchDraft } from "./draft";
 
-export const FORM_ORDER: readonly PresentationType[] = ["line", "bar", "kpi", "table", "pie"];
+const FORM_ORDER: readonly PresentationType[] = ["line", "bar", "kpi", "table", "pie"];
 
 export function usePresentationModel({
   draft,

@@ -21,15 +21,15 @@ export const TIME_PRESETS = [
   { value: "5y", label: "5年", months: 60 },
 ] as const;
 
-export type TimePreset = (typeof TIME_PRESETS)[number]["value"];
+type TimePreset = (typeof TIME_PRESETS)[number]["value"];
 export type TimePresetValue = TimePreset | "custom";
 
-export const GRAIN_ORDER: readonly CalendarGrain[] = ["month", "quarter", "year", "total"];
+const GRAIN_ORDER: readonly CalendarGrain[] = ["month", "quarter", "year", "total"];
 
-export type CalendarTime = Exclude<TimeSpec, { kind: "observation" }>;
+type CalendarTime = Exclude<TimeSpec, { kind: "observation" }>;
 type ObservationSelection = Extract<TimeSpec, { kind: "observation" }>["selection"];
 
-export type PeriodOption = { key: string; label: string; time: TimeSpec };
+type PeriodOption = { key: string; label: string; time: TimeSpec };
 
 function monthIndex(ym: string): number {
   return Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5, 7)) - 1;
