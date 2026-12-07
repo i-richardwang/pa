@@ -86,7 +86,7 @@ export function useWorkbenchActions({
   setSaveDialogMode: (mode: "save" | "save_as" | null) => void;
 }) {
   const router = useRouter();
-  const [sessionId] = useState(randomUuid);
+  const [workbenchSessionId] = useState(randomUuid);
   const [isRunning, setIsRunning] = useState(false);
   const [lastRun, setLastRun] = useState(initialRun);
   const [settled, setSettled] = useState<Settled | null>(
@@ -188,12 +188,17 @@ export function useWorkbenchActions({
       void startRun({
         key: canonicalSerialize(query),
         request: (signal) =>
-          runQuery({ query, presentation: reconciled, session_id: sessionId, signal }),
+          runQuery({
+            query,
+            presentation: reconciled,
+            workbench_session_id: workbenchSessionId,
+            signal,
+          }),
         failureMessage: "运行查询失败",
         sync: { query, original: presentation, reconciled, announce: !autoPresentation },
       });
     },
-    [catalog, runQuery, sessionId, startRun],
+    [catalog, runQuery, startRun, workbenchSessionId],
   );
 
   const queryKey = useMemo(() => canonicalSerialize(draft.query), [draft.query]);
