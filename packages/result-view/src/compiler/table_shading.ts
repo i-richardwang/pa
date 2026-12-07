@@ -17,7 +17,7 @@ export const DIVERGING_PALETTES: Record<ShadingPaletteName, DivergingPalette> = 
   ...TABLE_SHADING_TOKENS.palettes,
 };
 
-export function divergingPalette(palette: string): DivergingPalette | undefined {
+function divergingPalette(palette: string): DivergingPalette | undefined {
   return Object.hasOwn(DIVERGING_PALETTES, palette)
     ? DIVERGING_PALETTES[palette as ShadingPaletteName]
     : undefined;
@@ -135,7 +135,7 @@ export function shadingStops(palette: string, flipped: boolean, dark: boolean): 
   return flipped ? stops.reverse() : stops;
 }
 
-export type CellShade = {
+type CellShade = {
   background: string;
   foreground: "primary" | "inverse";
 };
