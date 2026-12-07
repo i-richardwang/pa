@@ -39,7 +39,7 @@ export function isValidYearMonth(value: string | undefined): value is string {
   return yearMonth.safeParse(value).success;
 }
 
-function shiftYearMonth(ym: string, deltaMonths: number): string {
+export function shiftYearMonth(ym: string, deltaMonths: number): string {
   if (!isValidYearMonth(ym)) return ym;
   const total = Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5)) - 1 + deltaMonths;
   const year = Math.floor(total / 12);
@@ -132,35 +132,59 @@ export function formatComparisonLabel(
   return board ? `与${period}比较` : `对比${period}`;
 }
 
-export function summarizeResolvedTime(
+function describeResolvedTime(
   time: TimeSpec,
   anchor: string,
   waves?: readonly Wave[],
-): string {
-  if (!isValidYearMonth(anchor)) return formatTimeSummary(time, { anchor, waves });
+): { period: string; detail: string } {
+  if (!isValidYearMonth(anchor)) {
+    return { period: formatTimeSummary(time, { anchor, waves }), detail: "" };
+  }
   try {
     const resolved = resolveTimeSpec(time, { as_of_month: anchor, occurrences: waves ?? [] });
     if (resolved.kind === "observation") {
       const first = resolved.occurrences[0];
       const last = resolved.occurrences.at(-1);
-      if (!first || !last) return "无匹配观测期次";
-      const primary =
+      if (!first || !last) return { period: "无匹配观测期次", detail: "" };
+      const period =
         resolved.occurrences.length === 1
           ? `${first.title}（${first.date}）`
           : `${first.title} 至 ${last.title}（共 ${resolved.occurrences.length} 期）`;
-      const cmp = resolved.comparison ? ` · 对比 ${resolved.comparison.title}` : "";
-      return `${primary}${cmp}`;
+      return {
+        period,
+        detail: resolved.comparison ? ` · 对比 ${resolved.comparison.title}` : "",
+      };
     }
-    const primaryRange = monthRangeLabel(resolved.range.from, resolved.range.to);
     const bucketInfo = resolved.buckets.length > 1 ? `（共 ${resolved.buckets.length} 期）` : "";
     const cmpFirst = resolved.comparison?.[0];
     const cmpLast = resolved.comparison?.at(-1);
     const cmpText =
       cmpFirst && cmpLast ? ` · 对比 ${monthRangeLabel(cmpFirst.from, cmpLast.to)}` : "";
-    return `${primaryRange}${bucketInfo}${cmpText}`;
+    return {
+      period: monthRangeLabel(resolved.range.from, resolved.range.to),
+      detail: `${bucketInfo}${cmpText}`,
+    };
   } catch {
-    return "所选期间暂不可用";
+    return { period: "所选期间暂不可用", detail: "" };
   }
+}
+
+export function summarizeResolvedTime(
+  time: TimeSpec,
+  anchor: string,
+  waves?: readonly Wave[],
+): string {
+  const { period, detail } = describeResolvedTime(time, anchor, waves);
+  return `${period}${detail}`;
+}
+
+// 仅主期间，例如「2025年12月—2026年11月」，用于标题下的副标题。
+export function resolvedPeriodLabel(
+  time: TimeSpec,
+  anchor: string,
+  waves?: readonly Wave[],
+): string {
+  return describeResolvedTime(time, anchor, waves).period;
 }
 
 export function defaultCustomComparisonRange(

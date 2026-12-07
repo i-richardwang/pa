@@ -25,6 +25,7 @@ import {
   ShellChromeProvider,
   StageAside,
   TitlebarActionsOutlet,
+  TitlebarTabsOutlet,
   useDetailCrumb,
   useShellChrome,
   useStageAside,
@@ -318,6 +319,12 @@ function ShellTitlebar({
         ) : (
           title
         )}
+        <div
+          className="no-scrollbar ml-4 min-w-0 flex-1 overflow-x-auto empty:hidden max-md:scroll-pe-4 max-md:[mask-image:linear-gradient(to_left,transparent,#000_16px)]"
+          data-slot="titlebar-tabs"
+        >
+          <TitlebarTabsOutlet />
+        </div>
       </div>
       <div className="flex shrink-0 items-center gap-1">
         <TitlebarActionsOutlet />

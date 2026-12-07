@@ -62,6 +62,6 @@ export const restoreReportVersionFn = createServerFn({ method: "POST" })
 export const runReportFn = createServerFn({ method: "POST" })
   .validator(validate(queryOverrides.extend({ id: name })))
   .handler(async ({ data: { id, ...filters } }) => {
-    const { services, principal } = await access();
-    return services.reports.run(principal, id, filters);
+    const { services, principal, signal } = await access();
+    return services.reports.run(principal, id, filters, signal);
   });

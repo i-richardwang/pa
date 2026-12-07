@@ -11,7 +11,6 @@ import {
   HistoryIcon,
   PanelRightIcon,
   RotateCcwIcon,
-  SaveIcon,
   StarIcon,
 } from "lucide-react";
 import type * as React from "react";
@@ -28,11 +27,10 @@ export function WorkbenchTitlebarActions({
   dirty,
   fromBoard,
   isSaving,
-  isRunning,
   canAuthor,
   canEdit,
   isAdmin,
-  hasDiagnostics,
+  incompleteReason,
   hasDraftName,
   report,
   hasRun,
@@ -55,11 +53,11 @@ export function WorkbenchTitlebarActions({
   dirty: boolean;
   fromBoard?: string;
   isSaving: boolean;
-  isRunning: boolean;
   canAuthor: boolean;
   canEdit: boolean;
   isAdmin: boolean;
-  hasDiagnostics: boolean;
+  /** 配置不完整时的首条原因；存在时不能保存。 */
+  incompleteReason: string | undefined;
   hasDraftName: boolean;
   report: ReportDto | undefined;
   hasRun: boolean;
@@ -87,22 +85,6 @@ export function WorkbenchTitlebarActions({
           返回看板
         </HeaderTextAction>
       ) : null}
-      {dirty ? (
-        <Button disabled={isSaving || isRunning} onClick={onDiscard} variant="tertiary">
-          <RotateCcwIcon aria-hidden="true" />
-          放弃改动
-        </Button>
-      ) : null}
-
-      {report ? (
-        <CopyButton
-          copiedLabel="已复制链接"
-          hint="复制报告共享链接"
-          label="复制共享链接"
-          value={shareUrl}
-        />
-      ) : null}
-
       {report && canAuthor && !report.archived_at ? (
         <HeaderTextAction onClick={onOpenBoard}>
           <BookmarkPlusIcon aria-hidden="true" />
@@ -110,35 +92,59 @@ export function WorkbenchTitlebarActions({
         </HeaderTextAction>
       ) : null}
 
-      {report && canEdit ? (
-        <HeaderTextAction onClick={onOpenVersions}>
-          <HistoryIcon aria-hidden="true" />
-          版本历史
-        </HeaderTextAction>
+      {dirty ? (
+        <HeaderIconButton
+          label="放弃改动"
+          onClick={onDiscard}
+          unavailableReason={isSaving ? "正在保存" : undefined}
+        >
+          <RotateCcwIcon aria-hidden="true" />
+        </HeaderIconButton>
       ) : null}
-
+      {report ? (
+        <CopyButton
+          circular
+          copiedLabel="已复制链接"
+          hint="复制报告链接"
+          iconOnly
+          label="复制链接"
+          size="icon"
+          value={shareUrl}
+        />
+      ) : null}
       {hasRun ? (
-        <HeaderTextAction disabled={isExporting} onClick={onExportCsv}>
+        <HeaderIconButton
+          label="导出 CSV"
+          onClick={onExportCsv}
+          unavailableReason={isExporting ? "正在导出" : undefined}
+        >
           <DownloadIcon aria-hidden="true" />
-          导出 CSV
-        </HeaderTextAction>
+        </HeaderIconButton>
       ) : null}
-
+      {report && canEdit ? (
+        <HeaderIconButton label="版本历史" onClick={onOpenVersions}>
+          <HistoryIcon aria-hidden="true" />
+        </HeaderIconButton>
+      ) : null}
       {canAuthor ? (
-        <Button disabled={isSaving || hasDiagnostics} onClick={onOpenSaveAs} variant="tertiary">
+        <HeaderIconButton
+          label="另存为"
+          onClick={onOpenSaveAs}
+          unavailableReason={isSaving ? "正在保存" : incompleteReason}
+        >
           <CopyPlusIcon aria-hidden="true" />
-          另存为
-        </Button>
+        </HeaderIconButton>
       ) : null}
 
       {canEdit ? (
         <Button
-          disabled={isSaving || hasDiagnostics || !hasDraftName || (Boolean(report) && !dirty)}
+          disabled={
+            isSaving || Boolean(incompleteReason) || !hasDraftName || (Boolean(report) && !dirty)
+          }
           loading={isSaving}
           onClick={onSave}
           variant="primary"
         >
-          <SaveIcon aria-hidden="true" />
           保存
         </Button>
       ) : null}

@@ -25,6 +25,8 @@ export type WorkbenchDraft = {
   name: string;
   query: SemanticQuery;
   presentation: Presentation;
+  // 作者选定图型或样式前，呈现随查询形状重新推导。
+  autoPresentation: boolean;
   visibility: "private" | "shared";
   is_official: boolean;
 };
@@ -213,8 +215,4 @@ export function canonicalSerialize(value: unknown): string {
 
 export function isDraftDirty(draft: WorkbenchDraft, baseline: WorkbenchDraft): boolean {
   return canonicalSerialize(draft) !== canonicalSerialize(baseline);
-}
-
-export function isResultStale(query: SemanticQuery, runQuery: SemanticQuery | undefined): boolean {
-  return runQuery !== undefined && canonicalSerialize(query) !== canonicalSerialize(runQuery);
 }

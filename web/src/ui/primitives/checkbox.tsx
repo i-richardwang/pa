@@ -1,6 +1,7 @@
 import { Checkbox as CheckboxPrimitive } from "@base-ui/react/checkbox";
 import { CheckIcon, MinusIcon } from "lucide-react";
 import type * as React from "react";
+import { useId } from "react";
 import { cn } from "#/lib/cn";
 
 const CHECKBOX =
@@ -20,5 +21,30 @@ export function Checkbox({
         )}
       />
     </CheckboxPrimitive.Root>
+  );
+}
+
+// 复选框与行内标签：选项区的勾选组使用，禁用时标签一起减淡。
+export function CheckboxField({
+  label,
+  id,
+  className,
+  ...props
+}: CheckboxPrimitive.Root.Props & { label: React.ReactNode }): React.ReactElement {
+  const generated = useId();
+  const controlId = id ?? generated;
+  return (
+    <span
+      className={cn(
+        "inline-flex w-fit max-w-full items-center gap-2 rounded-md pr-1 text-primary md:rounded-[5px] has-data-disabled:cursor-default [&:has([data-disabled])>label]:cursor-default [&:has([data-disabled])>label]:opacity-30",
+        className,
+      )}
+      data-slot="checkbox-field"
+    >
+      <Checkbox id={controlId} {...props} />
+      <label className="min-w-0 cursor-pointer truncate pb-px" htmlFor={controlId}>
+        {label}
+      </label>
+    </span>
   );
 }

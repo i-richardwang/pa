@@ -1,4 +1,3 @@
-import type { DrilldownTarget } from "@pa/result-view";
 import {
   deriveChannelPoolFromQuery,
   reconcilePresentation,
@@ -13,7 +12,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import type * as React from "react";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getErrorMessage, isConflictError } from "#/lib/errors";
 import {
   reportQueryOptions,
@@ -24,9 +23,30 @@ import {
   useRunReportMutation,
   useUpdateReportMutation,
 } from "#/queries";
+import { randomUuid } from "#/lib/uuid";
 import { SHELL_PATHS, toastManager, toastWithUndo } from "#/ui/index";
 import { canonicalSerialize, draftFromReport, isDraftDirty, type WorkbenchDraft } from "./draft";
 import { triggerBrowserDownload } from "./workbench_helpers";
+
+// 连续编辑合并为一次查询的等待时长。
+const RUN_DEBOUNCE_MS = 300;
+
+type RunSync = {
+  query: WorkbenchDraft["query"];
+  original: Presentation;
+  reconciled: Presentation;
+  announce: boolean;
+};
+
+type RunAttempt = {
+  key: string;
+  request: (signal: AbortSignal) => Promise<QueryRunResponseDto>;
+  failureMessage: string;
+  sync?: RunSync;
+};
+
+// 最近一次返回的查询定义；失败时保留原请求，重试沿用同一来源。
+type Settled = { key: string; failure?: { message: string; attempt: RunAttempt } };
 
 export function useWorkbenchActions({
   catalog,
@@ -34,51 +54,48 @@ export function useWorkbenchActions({
   draft,
   baseline,
   report,
-  run,
   initialDraft,
   initialReport,
-  autoRunOnMount,
+  initialRun,
   canEdit,
-  stale,
+  runnable,
   diagnostics,
   bypassBlockerRef,
   setDraft,
   setBaseline,
   setReport,
-  setRun,
-  setRunError,
   setConflictActive,
   setSaveDialogMode,
-  setDrillTarget,
 }: {
   catalog: CatalogDto;
   principal: PrincipalDto;
   draft: WorkbenchDraft;
   baseline: WorkbenchDraft;
   report: ReportDto | undefined;
-  run: QueryRunResponseDto | undefined;
   initialDraft: WorkbenchDraft;
   initialReport?: ReportDto;
-  autoRunOnMount: boolean;
+  initialRun?: QueryRunResponseDto;
   canEdit: boolean;
-  stale: boolean;
+  runnable: boolean;
   diagnostics: readonly Diagnostic[];
   bypassBlockerRef: React.RefObject<boolean>;
   setDraft: React.Dispatch<React.SetStateAction<WorkbenchDraft>>;
   setBaseline: (next: WorkbenchDraft) => void;
   setReport: (next: ReportDto | undefined) => void;
-  setRun: (next: QueryRunResponseDto | undefined) => void;
-  setRunError: (next: string | null) => void;
   setConflictActive: (next: boolean) => void;
   setSaveDialogMode: (mode: "save" | "save_as" | null) => void;
-  setDrillTarget: (target: DrilldownTarget | null) => void;
 }) {
   const router = useRouter();
-  const autoRanRef = useRef(false);
-  const runRequest = useRef(0);
+  const [sessionId] = useState(randomUuid);
+  const [isRunning, setIsRunning] = useState(false);
+  const [lastRun, setLastRun] = useState(initialRun);
+  const [settled, setSettled] = useState<Settled | null>(
+    initialRun ? { key: canonicalSerialize(initialDraft.query) } : null,
+  );
+  const inFlight = useRef<{ key: string; controller: AbortController } | null>(null);
 
-  const { mutateAsync: runQuery, isPending: runningQuery } = useRunQueryMutation();
-  const { mutateAsync: runReport, isPending: runningReport } = useRunReportMutation();
+  const { mutateAsync: runQuery } = useRunQueryMutation();
+  const { mutateAsync: runReport } = useRunReportMutation();
   const { mutateAsync: updateReport, isPending: isSaving } = useUpdateReportMutation();
   const { mutateAsync: archiveReport } = useArchiveReportMutation();
   const { mutateAsync: restoreReport } = useRestoreReportMutation();
@@ -90,37 +107,37 @@ export function useWorkbenchActions({
     enabled: false,
   });
 
-  const executeRun = useCallback(
-    async (
-      request: () => Promise<QueryRunResponseDto>,
-      failureMessage: string,
-      options: {
-        notify?: boolean;
-        syncDraft?: {
-          query: WorkbenchDraft["query"];
-          original: Presentation;
-          reconciled: Presentation;
-        };
-      } = {},
-    ) => {
-      const requestId = ++runRequest.current;
-      setRunError(null);
+  const cancelRun = useCallback(() => {
+    inFlight.current?.controller.abort();
+    inFlight.current = null;
+    setIsRunning(false);
+  }, []);
+
+  useEffect(() => () => inFlight.current?.controller.abort(), []);
+
+  const startRun = useCallback(
+    async (attempt: RunAttempt) => {
+      inFlight.current?.controller.abort();
+      const current = { key: attempt.key, controller: new AbortController() };
+      inFlight.current = current;
+      setIsRunning(true);
+      let outcome: Settled;
       try {
-        const result = await request();
-        if (runRequest.current === requestId) {
-          setRun(result);
-          const sync = options.syncDraft;
-          if (sync) {
-            const next = result.presentation_fallback ? result.presentation : sync.reconciled;
-            if (canonicalSerialize(sync.original) !== canonicalSerialize(next)) {
-              setDraft((prev) =>
-                prev.query === sync.query && prev.presentation === sync.original
-                  ? { ...prev, presentation: next }
-                  : prev,
-              );
-            }
+        const result = await attempt.request(current.controller.signal);
+        if (inFlight.current !== current) return;
+        setLastRun(result);
+        outcome = { key: attempt.key };
+        const { sync } = attempt;
+        if (sync) {
+          const next = result.presentation_fallback ? result.presentation : sync.reconciled;
+          if (canonicalSerialize(sync.original) !== canonicalSerialize(next)) {
+            setDraft((prev) =>
+              prev.query === sync.query && prev.presentation === sync.original
+                ? { ...prev, presentation: next }
+                : prev,
+            );
           }
-          if (sync && result.presentation_fallback) {
+          if (sync.announce && result.presentation_fallback) {
             toastManager.add({
               type: "info",
               title:
@@ -132,52 +149,89 @@ export function useWorkbenchActions({
           }
         }
       } catch (reason) {
-        if (runRequest.current !== requestId) return;
-        const message = getErrorMessage(reason, failureMessage);
-        setRunError(message);
-        if (options.notify) {
-          toastManager.add({ type: "error", title: "运行失败", description: message });
-        }
+        if (inFlight.current !== current) return;
+        outcome = {
+          key: attempt.key,
+          failure: { message: getErrorMessage(reason, attempt.failureMessage), attempt },
+        };
       }
+      inFlight.current = null;
+      setIsRunning(false);
+      setSettled(outcome);
     },
-    [setDraft, setRun, setRunError],
+    [setDraft],
   );
 
-  useEffect(() => {
-    if (!autoRunOnMount || autoRanRef.current) return;
-    autoRanRef.current = true;
-    if (initialReport && !initialReport.archived_at) {
-      void executeRun(() => runReport({ id: initialReport.id }), "运行报告失败");
-    } else if (!initialReport && initialDraft.query.columns.length > 0) {
-      void executeRun(
-        () => runQuery({ query: initialDraft.query, presentation: initialDraft.presentation }),
-        "运行查询失败",
-      );
-    }
-  }, [autoRunOnMount, executeRun, initialDraft, initialReport, runQuery, runReport]);
+  const runReportById = useCallback(
+    (target: ReportDto, failureMessage: string) =>
+      startRun({
+        key: canonicalSerialize(target.query_ir),
+        request: (signal) => runReport({ id: target.id, signal }),
+        failureMessage,
+      }),
+    [runReport, startRun],
+  );
 
-  const handleRunQuery = useCallback(async () => {
-    if (diagnostics.length > 0) {
-      toastManager.add({ type: "info", title: diagnostics[0].message });
+  const initialRunStarted = useRef(false);
+  useEffect(() => {
+    if (initialRunStarted.current || !initialReport || initialReport.archived_at) return;
+    initialRunStarted.current = true;
+    void runReportById(initialReport, "运行报告失败");
+  }, [initialReport, runReportById]);
+
+  const runDraft = useCallback(
+    ({ query, presentation, autoPresentation }: WorkbenchDraft) => {
+      const reconciled =
+        presentation.type === "table"
+          ? presentation
+          : reconcilePresentation(presentation, deriveChannelPoolFromQuery(query, catalog));
+      void startRun({
+        key: canonicalSerialize(query),
+        request: (signal) =>
+          runQuery({ query, presentation: reconciled, session_id: sessionId, signal }),
+        failureMessage: "运行查询失败",
+        sync: { query, original: presentation, reconciled, announce: !autoPresentation },
+      });
+    },
+    [catalog, runQuery, sessionId, startRun],
+  );
+
+  const queryKey = useMemo(() => canonicalSerialize(draft.query), [draft.query]);
+
+  useEffect(() => {
+    if (!runnable) {
+      cancelRun();
       return;
     }
-    const { query, presentation } = draft;
-    const reconciled =
-      presentation.type === "table"
-        ? presentation
-        : reconcilePresentation(presentation, deriveChannelPoolFromQuery(query, catalog));
-    await executeRun(() => runQuery({ query, presentation: reconciled }), "运行查询失败", {
-      notify: true,
-      syncDraft: { query, original: presentation, reconciled },
-    });
-  }, [catalog, diagnostics, draft, executeRun, runQuery]);
+    if (queryKey === inFlight.current?.key) return;
+    if (queryKey === settled?.key) {
+      cancelRun();
+      return;
+    }
+    const delay = settled === null && !inFlight.current ? 0 : RUN_DEBOUNCE_MS;
+    const timer = window.setTimeout(() => runDraft(draft), delay);
+    return () => window.clearTimeout(timer);
+  }, [cancelRun, draft, queryKey, runDraft, runnable, settled]);
+
+  // 结果与错误只属于已返回的那次查询定义；其后的改动返回前，旧结果作为过期结果淡化展示。
+  const current = runnable && settled?.key === queryKey;
+  const failure = current ? settled?.failure : undefined;
+  const run = runnable && !failure ? lastRun : undefined;
+  const stale = runnable && !current;
+
+  const handleRetryRun = useCallback(() => {
+    if (failure) void startRun(failure.attempt);
+  }, [failure, startRun]);
 
   const handleDiscard = useCallback(() => {
+    const discarded = draft;
     setDraft(baseline);
     setConflictActive(false);
-    setRunError(null);
-    toastManager.add({ type: "info", title: "已放弃未保存改动" });
-  }, [baseline, setConflictActive, setDraft, setRunError]);
+    toastWithUndo({
+      title: "已放弃未保存改动",
+      undo: async () => setDraft(discarded),
+    });
+  }, [baseline, draft, setConflictActive, setDraft]);
 
   const validForSave = useCallback(() => {
     try {
@@ -267,24 +321,14 @@ export function useWorkbenchActions({
       setBaseline(next);
       setConflictActive(false);
       if (!refetched.data.archived_at) {
-        const { id } = refetched.data;
-        await executeRun(() => runReport({ id }), "运行最新报告失败");
+        await runReportById(refetched.data, "运行最新报告失败");
       }
       toastManager.add({
         type: "success",
         title: `已载入最新版本（v${refetched.data.revision}）`,
       });
     }
-  }, [
-    executeRun,
-    reloadReport,
-    report,
-    runReport,
-    setBaseline,
-    setConflictActive,
-    setDraft,
-    setReport,
-  ]);
+  }, [reloadReport, report, runReportById, setBaseline, setConflictActive, setDraft, setReport]);
 
   const handleReportPublished = useCallback(async () => {
     if (!report) return;
@@ -318,13 +362,6 @@ export function useWorkbenchActions({
 
   const handleExportCsv = useCallback(async () => {
     if (!run) return;
-    if (stale) {
-      toastManager.add({
-        type: "info",
-        title: "导出的是上次运行的结果",
-        description: "如需导出新条件结果，请先点击「运行查询」。",
-      });
-    }
     try {
       const ticket = await createExportTicket({ runId: run.run_id });
       triggerBrowserDownload(ticket.url);
@@ -335,7 +372,7 @@ export function useWorkbenchActions({
         description: getErrorMessage(reason, "请稍后重试"),
       });
     }
-  }, [createExportTicket, run, stale]);
+  }, [createExportTicket, run]);
 
   const handleToggleArchive = useCallback(async () => {
     if (!report || !canEdit) return;
@@ -347,7 +384,7 @@ export function useWorkbenchActions({
           if_revision: report.revision,
         });
         setReport(restored);
-        await executeRun(() => runReport({ id: restored.id }), "运行恢复后的报告失败");
+        await runReportById(restored, "运行恢复后的报告失败");
         toastWithUndo({
           title: `已恢复报告「${restored.name}」`,
           undo: async () => {
@@ -382,7 +419,7 @@ export function useWorkbenchActions({
         description: getErrorMessage(reason, "请刷新后重试"),
       });
     }
-  }, [archiveReport, canEdit, executeRun, report, restoreReport, runReport, setReport]);
+  }, [archiveReport, canEdit, report, restoreReport, runReportById, setReport]);
 
   const handleRestoredReport = useCallback(
     (restored: ReportDto) => {
@@ -392,10 +429,10 @@ export function useWorkbenchActions({
       setBaseline(next);
       setConflictActive(false);
       if (!restored.archived_at) {
-        void executeRun(() => runReport({ id: restored.id }), "运行已恢复版本失败");
+        void runReportById(restored, "运行已恢复版本失败");
       }
     },
-    [executeRun, runReport, setBaseline, setConflictActive, setDraft, setReport],
+    [runReportById, setBaseline, setConflictActive, setDraft, setReport],
   );
 
   const handleSavedReport = useCallback(
@@ -413,26 +450,14 @@ export function useWorkbenchActions({
     [bypassBlockerRef, report, router, setBaseline, setDraft, setReport],
   );
 
-  const handleDrilldown = useCallback(
-    (target: DrilldownTarget) => {
-      if (stale) {
-        toastManager.add({
-          type: "info",
-          title: "查询条件已变更",
-          description: "请先点击「运行查询」刷新结果后再查看构成记录。",
-        });
-        return;
-      }
-      setDrillTarget(target);
-    },
-    [setDrillTarget, stale],
-  );
-
   return {
-    isRunning: runningQuery || runningReport,
+    run,
+    runError: failure?.message ?? null,
+    stale,
+    isRunning,
     isSaving,
     isExporting,
-    handleRunQuery,
+    handleRetryRun,
     handleDiscard,
     handleSaveReport,
     handleOpenSaveAs,
@@ -442,6 +467,5 @@ export function useWorkbenchActions({
     handleToggleArchive,
     handleRestoredReport,
     handleSavedReport,
-    handleDrilldown,
   };
 }
