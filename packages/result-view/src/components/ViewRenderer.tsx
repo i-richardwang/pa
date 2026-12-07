@@ -31,6 +31,8 @@ export type ViewRendererProps = {
   exportLink?: ExportLink;
   allRows?: boolean;
   actions?: ViewActions;
+  fallbackActions?: ReactNode;
+  fallbackReason?: string;
   onDrilldown?: (target: DrilldownTarget) => void;
   className?: string;
 } & (
@@ -122,28 +124,56 @@ function ViewActionButtons({ actions }: { actions: ViewActions }) {
   );
 }
 
-function NoticeBanner({ compiled, scene }: { compiled: CompiledView; scene: ViewScene }) {
-  const items = compiled.notices.filter((notice) => {
-    if (notice.kind === "fallback") return true;
-    if (scene === "tile") return false;
-    return notice.kind === "observation" || notice.kind === "user_note";
-  });
-  if (!items.length) return null;
+function NoticeBanner({
+  compiled,
+  scene,
+  fallbackActions,
+  fallbackReason,
+}: {
+  compiled: CompiledView;
+  scene: ViewScene;
+  fallbackActions?: ReactNode;
+  fallbackReason?: string;
+}) {
+  const fallbackMessage = compiled.fallbackReason ?? fallbackReason;
+  const noteItems =
+    scene === "tile"
+      ? []
+      : compiled.notices.filter(
+          (notice) => notice.kind === "observation" || notice.kind === "user_note",
+        );
+
+  if (!fallbackMessage && !noteItems.length) return null;
+
+  const bandPad = scene === "card" ? "px-4 pt-2" : scene === "tile" ? "pb-1.5" : "pb-2";
 
   return (
-    <div
-      data-slot="view-notices"
-      className={`shrink-0 ${sceneInsetClass(scene)} py-1.5 text-pa-muted text-xs`}
-    >
-      {items.length === 1 ? (
-        <p>{items[0].message}</p>
-      ) : (
-        <ul className="space-y-0.5">
-          {items.map((item) => (
+    <div data-slot="view-notices" className={`flex shrink-0 flex-col gap-1.5 ${bandPad}`}>
+      {fallbackMessage ? (
+        <div
+          role="status"
+          data-slot="view-fallback"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-pa-line bg-pa-surface px-3 py-2 text-pa-fg-soft text-xs"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <CircleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-pa-warning-fg" />
+            <span className="min-w-0">{fallbackMessage}</span>
+          </span>
+          {fallbackActions ? (
+            <div className="flex shrink-0 items-center gap-1.5">{fallbackActions}</div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {noteItems.length === 1 ? (
+        <p className="text-pa-muted text-xs">{noteItems[0].message}</p>
+      ) : noteItems.length > 1 ? (
+        <ul className="space-y-0.5 text-pa-muted text-xs">
+          {noteItems.map((item) => (
             <li key={`${item.kind}:${item.column ?? ""}:${item.message}`}>{item.message}</li>
           ))}
         </ul>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -212,6 +242,8 @@ export function ViewRenderer({
   truncated,
   allRows = VIEW_SCENES[scene].allRows,
   actions,
+  fallbackActions,
+  fallbackReason,
   onDrilldown,
   className,
 }: ViewRendererProps) {
@@ -425,8 +457,14 @@ export function ViewRenderer({
         </div>
       ) : null}
 
-      {resolvedState === "ready" && compiled ? (
-        <NoticeBanner compiled={compiled} scene={scene} />
+      {compiled &&
+      (resolvedState === "ready" || (resolvedState === "empty" && compiled.isEmpty)) ? (
+        <NoticeBanner
+          compiled={compiled}
+          fallbackActions={fallbackActions}
+          fallbackReason={fallbackReason}
+          scene={scene}
+        />
       ) : null}
 
       {renderBody()}

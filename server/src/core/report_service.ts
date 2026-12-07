@@ -7,9 +7,12 @@ import {
   presentation,
   semanticQuery,
   validateQueryFeasibility,
-  type SemanticCatalog,
+  validateStaticPresentation,
+  type Presentation,
+  type SemanticQuery,
   type ReportPublicationConsent,
 } from "@pa/semantic";
+import type { DuckDbEngine } from "../engine/snapshot_manager.ts";
 import { randomUUID } from "node:crypto";
 import type { z } from "zod";
 import { authorizeCatalog, type Principal } from "../engine/access_control.ts";
@@ -38,7 +41,7 @@ function snapshot(row: Pick<ReportRow, "name" | "query_ir_json" | "presentation_
 }
 export function createReportService(
   db: SqliteDatabase,
-  catalog: SemanticCatalog,
+  engine: DuckDbEngine,
   runs: Runs,
   authDb?: SqliteDatabase,
 ) {
@@ -76,15 +79,23 @@ export function createReportService(
       "DELETE FROM report_revision WHERE report_id=? AND revision <= (SELECT revision-20 FROM report WHERE id=?)",
     ).run(id, id);
   }
-  function validate(p: Principal, q: z.infer<typeof semanticQuery>) {
-    const issues = validateQueryFeasibility(authorizeCatalog(catalog, p), q);
+  function validate(p: Principal, q: SemanticQuery, view: Presentation) {
+    const catalog = authorizeCatalog(engine.catalog, p);
+    const options = { as_of_month: engine.snapshot.asOfMonth };
+    const issues = validateQueryFeasibility(catalog, q, options);
     if (issues.length) throw new ValidationError("Invalid report query", issues);
+    try {
+      validateStaticPresentation(catalog, q, view, options);
+    } catch (error) {
+      throw new ValidationError(error instanceof Error ? error.message : "报告展示设置无效");
+    }
   }
   function create(p: Principal, input: z.input<typeof reportCreate>) {
     authorOnly(p);
     const data = reportCreate.parse(input);
     if (data.is_official !== undefined) adminOnly(p);
-    validate(p, data.query);
+    const view = data.presentation ?? { type: "table" };
+    validate(p, data.query, view);
     const id = randomUUID();
     return transaction(db, () => {
       db.prepare(
@@ -95,7 +106,7 @@ export function createReportService(
         data.name,
         data.visibility ?? "private",
         JSON.stringify(data.query),
-        JSON.stringify(data.presentation ?? { type: "table" }),
+        JSON.stringify(view),
         Number(data.is_official ?? false),
       );
       record(p, id);
@@ -116,7 +127,10 @@ export function createReportService(
       editable(p, row);
       if (row.revision !== ifRevision) throw new ConflictError();
       if (patch.is_official !== undefined) adminOnly(p);
-      if (patch.query) validate(p, patch.query);
+      if (patch.query || patch.presentation) {
+        const saved = snapshot(row);
+        validate(p, patch.query ?? saved.query_ir, patch.presentation ?? saved.presentation);
+      }
       const result = db
         .prepare(
           "UPDATE report SET name=?,visibility=?,is_official=?,query_ir_json=?,presentation_json=?,archived_at=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=? RETURNING id",
@@ -208,6 +222,7 @@ export function createReportService(
         q = effectiveQuery(r.query_ir, input);
       return {
         ...(await runs.runQuery(p, q.query, r.presentation, {
+          reconcileChannels: q.changed,
           source: "report",
           title: r.name,
         })),

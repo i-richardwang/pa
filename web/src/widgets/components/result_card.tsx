@@ -110,21 +110,12 @@ export function ResultCard({
   return (
     <div className={frame} style={safeAreaStyle}>
       <div className="overflow-hidden rounded-md border border-pa-line bg-pa-bg">
-        {fallbackReason ? (
-          <div
-            role="status"
-            data-slot="presentation-fallback"
-            className="border-pa-line-subtle border-b bg-pa-surface px-4 py-2 text-pa-muted text-xs"
-          >
-            {fallbackReason}
-          </div>
-        ) : null}
-
         <ViewRenderer
           scene="card"
           allRows={fullscreen}
           compiled={compiled}
           actions={isKpi ? undefined : actions}
+          fallbackReason={fallbackReason}
           onDrilldown={onDrilldown}
         />
 

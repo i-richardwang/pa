@@ -27,6 +27,7 @@ import {
   clearDraftOrgFilter,
   isDraftDirty,
   isResultStale,
+  setDraftPresentation,
   setDraftTime,
   sharedWavesFor,
   validateDraftFeasibility,
@@ -179,6 +180,7 @@ function WorkbenchEditor({
     handleRunQuery,
     handleDiscard,
     handleSaveReport,
+    handleOpenSaveAs,
     handleReloadLatest,
     handleReportPublished,
     handleExportCsv,
@@ -187,6 +189,7 @@ function WorkbenchEditor({
     handleSavedReport,
     handleDrilldown,
   } = useWorkbenchActions({
+    catalog,
     principal,
     draft,
     baseline,
@@ -228,7 +231,6 @@ function WorkbenchEditor({
 
   const handleOpenBoard = useCallback(() => setBoardDialogOpen(true), []);
   const handleOpenVersions = useCallback(() => setVersionsOpen(true), []);
-  const handleOpenSaveAs = useCallback(() => setSaveDialogMode("save_as"), []);
   const handleOpenInspector = useCallback(() => setInspectorOpen(true), []);
   const handleCloseInspector = useCallback(() => setInspectorOpen(false), []);
 
@@ -319,6 +321,11 @@ function WorkbenchEditor({
 
   const firstDiagnostic = diagnostics[0]?.message;
 
+  const compiledView = useMemo(
+    () => (run ? compileView(run.result, draft.presentation, { title: draft.name }) : null),
+    [run, draft.presentation, draft.name],
+  );
+
   useSetStageAside(
     () =>
       inspectorOpen ? (
@@ -333,7 +340,7 @@ function WorkbenchEditor({
           onChangeTab={setInspectorTab}
           onClose={handleCloseInspector}
           onRunQuery={() => void handleRunQuery()}
-          result={run?.result}
+          compiled={compiledView}
           diagnostics={diagnostics}
         />
       ) : null,
@@ -347,7 +354,7 @@ function WorkbenchEditor({
       inspectorOpen,
       inspectorTab,
       isRunning,
-      run?.result,
+      compiledView,
       diagnostics,
     ],
     handleCloseInspector,
@@ -361,11 +368,6 @@ function WorkbenchEditor({
     if (draft.query.time.kind === "observation") return collectCatalogWaves(catalog);
     return undefined;
   }, [catalog, draft.query]);
-
-  const compiledView = useMemo(
-    () => (run ? compileView(run.result, draft.presentation, { title: draft.name }) : null),
-    [run, draft.presentation, draft.name],
-  );
 
   const viewActions = useMemo<ViewActions>(
     () => (compiledView ? { inspectDetails: () => setNotesDialogOpen(true) } : {}),
@@ -392,6 +394,9 @@ function WorkbenchEditor({
         inspectorOpen={inspectorOpen}
         isRunning={isRunning}
         onChangeDraftName={(nextName) => setDraft((prev) => ({ ...prev, name: nextName }))}
+        onChangePresentation={(presentation) =>
+          setDraft((prev) => setDraftPresentation(prev, presentation))
+        }
         onChangeTime={(time) => setDraft((prev) => setDraftTime(prev, time))}
         onClearOrgFilter={() => setDraft(clearDraftOrgFilter)}
         onDrilldown={handleDrilldown}

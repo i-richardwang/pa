@@ -1,5 +1,7 @@
 import {
   queryOverrides,
+  normalizeChannelPool,
+  reconcilePresentation,
   type chartType,
   name,
   presentation,
@@ -11,6 +13,7 @@ import {
   semanticQuery,
   type SemanticQuery,
 } from "@pa/semantic";
+import { isDeepStrictEqual } from "node:util";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { resultPresentation } from "./result_presentation.ts";
 import { z } from "zod";
@@ -85,14 +88,18 @@ export function effectiveQuery(query: SemanticQuery, input: z.input<typeof query
       : Array.isArray(org_filter)
         ? { organizations: org_filter }
         : org_filter;
+  const effective = {
+    ...base,
+    time: time_override && inherited ? time_override : query.time,
+    ...(selection && (selection.organizations?.length || selection.department_ids?.length)
+      ? { org_filter: selection }
+      : {}),
+  };
   return {
-    query: {
-      ...base,
-      time: time_override && inherited ? time_override : query.time,
-      ...(selection && (selection.organizations?.length || selection.department_ids?.length)
-        ? { org_filter: selection }
-        : {}),
-    },
+    query: effective,
+    changed:
+      !isDeepStrictEqual(query.time, effective.time) ||
+      !isDeepStrictEqual(savedOrg, effective.org_filter),
     time_override_status: !time_override
       ? ("none" as const)
       : !inherited
@@ -122,14 +129,19 @@ export function createRunStore(
     p: Principal,
     input: SemanticQuery,
     view?: Presentation,
-    options?: { source?: QueryRunSource; title?: string },
+    options?: { source?: QueryRunSource; title?: string; reconcileChannels?: boolean },
   ) {
     const source = options?.source ?? "explore";
     const start = performance.now();
     try {
       const query = semanticQuery.parse(input),
-        savedView = presentation.parse(view ?? { type: "table" }),
+        requested = presentation.parse(view ?? { type: "table" }),
         result = await executeQuery(engine, p, query);
+      const savedView = options?.reconcileChannels
+        ? reconcilePresentation(requested, normalizeChannelPool(result, requested.type, "all"), {
+            includeTotals: query.summary === "grand_total",
+          })
+        : requested;
       const display = resultPresentation(result, savedView, !!query.summary);
       const run_id = randomUUID();
       prune();

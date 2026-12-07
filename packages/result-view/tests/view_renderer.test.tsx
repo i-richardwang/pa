@@ -425,3 +425,41 @@ test("ViewActions 按钮在 card 场景触发 CSV 导出、口径查看与控制
   expect(called).toEqual(["exportCsv", "inspectDetails", "openInExplore"]);
   cleanup();
 });
+
+test("回退条带显示当前编译原因，各场景也可呈现服务端回退原因", () => {
+  const fallbackHtml = renderHtml(
+    <ViewRenderer
+      scene="page"
+      result={sampleResult()}
+      presentation={{ type: "line" }}
+      fallbackReason="服务端原因"
+      fallbackActions={<button type="button">采用表格</button>}
+    />,
+  );
+  expect(fallbackHtml).toContain('data-slot="view-fallback"');
+  expect(fallbackHtml).toContain("折线图需要多个连续期间，当前以表格展示。");
+  expect(fallbackHtml).toContain("采用表格");
+
+  const empty = renderHtml(
+    <ViewRenderer
+      scene="card"
+      result={{ ...sampleResult(), rows: [] }}
+      presentation={{ type: "table" }}
+      fallbackReason="结果为空，当前以表格展示。"
+    />,
+  );
+  expect(empty).toContain("结果为空，当前以表格展示。");
+  expect(fallbackHtml).not.toContain("服务端原因");
+  for (const scene of ["card", "page", "tile"] as const) {
+    const html = renderHtml(
+      <ViewRenderer
+        scene={scene}
+        result={sampleResult()}
+        presentation={{ type: "table" }}
+        fallbackReason="服务端原因"
+      />,
+    );
+    expect(html.match(/data-slot="view-fallback"/g)).toHaveLength(1);
+    expect(html).toContain("服务端原因");
+  }
+});

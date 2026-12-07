@@ -1,23 +1,27 @@
 import { dimensionDisplayTitle } from "#/lib/query_history";
 import { chartTitles } from "@pa/result-view";
 import {
+  reconcilePresentation,
+  inspectChartForm,
   getPresentationCapabilities,
-  resolvePresentationPlan,
-  type Bucket,
-  type CatalogDto,
+  deriveChannelPoolFromQuery,
   isMonthlyYearPivotEligible,
+  resolvePresentationPlan,
+  resolveTimeSpec,
+  type CatalogDto,
   type Presentation,
   type PresentationType,
   type QueryResult,
-  resolveTimeSpec,
   type VisualPreferences,
 } from "@pa/semantic";
 import { ChartColumnIcon, ChartLineIcon, ChartPieIcon, HashIcon, TableIcon } from "lucide-react";
 import type * as React from "react";
 import { useMemo } from "react";
 import {
+  Button,
   ChartTypeOption,
   ChartTypePicker,
+  Hint,
   INSPECTOR_SECTION_CLASS,
   InspectorBody,
   SwitchField,
@@ -27,11 +31,9 @@ import {
 } from "#/ui/index";
 import {
   columnKeyTitle,
-  deriveChannelPoolFromDraft,
   setDraftPresentation,
   setIncludeTotals,
   switchPresentationType,
-  chartFormOption,
   type WorkbenchDraft,
 } from "./draft";
 import { StyleChartSection } from "./StyleChartSection";
@@ -51,11 +53,13 @@ export function StylePanel({
   draft,
   catalog,
   result,
+  rankLayout,
   onChange,
 }: {
   draft: WorkbenchDraft;
   catalog: CatalogDto;
   result?: QueryResult | null;
+  rankLayout?: boolean;
   onChange: (next: WorkbenchDraft) => void;
 }): React.ReactElement {
   const presentation = draft.presentation;
@@ -66,7 +70,12 @@ export function StylePanel({
     () => (result ? getPresentationCapabilities(result, presentation) : null),
     [result, presentation],
   );
-  const pool = capabilities?.candidates ?? deriveChannelPoolFromDraft(draft.query, catalog);
+  const pool = useMemo(
+    () =>
+      capabilities?.candidates ??
+      deriveChannelPoolFromQuery(draft.query, catalog, { viewType: presentation.type }),
+    [capabilities, draft.query, catalog, presentation.type],
+  );
   const tablePlan = useMemo(
     () =>
       result && presentation.type === "table"
@@ -74,6 +83,22 @@ export function StylePanel({
         : null,
     [result, presentation, includeTotals],
   );
+  const formOptions = useMemo(() => {
+    const chartPool =
+      !result && presentation.type === "table"
+        ? deriveChannelPoolFromQuery(draft.query, catalog)
+        : pool;
+    return FORM_ORDER.map((form) => {
+      const availability = result
+        ? inspectChartForm(result, form === presentation.type ? presentation : form)
+        : inspectChartForm(chartPool, form);
+      return { form, reason: availability.enabled ? undefined : availability.reason };
+    });
+  }, [catalog, draft.query, pool, result, presentation]);
+  const chartUnavailableReason =
+    presentation.type === "table"
+      ? undefined
+      : formOptions.find(({ form }) => form === presentation.type)?.reason;
 
   const titleOf = (key: string): string => {
     const fromResult = result?.columns.find((col) => col.key === key)?.title;
@@ -84,58 +109,37 @@ export function StylePanel({
   };
 
   const updatePresentation = (next: Presentation) => {
-    onChange(setDraftPresentation(draft, next));
+    onChange(setDraftPresentation(draft, reconcilePresentation(next, pool, { includeTotals })));
   };
 
   const updatePrefs = (patch: Partial<VisualPreferences>) => {
-    const merged: VisualPreferences = { ...prefs, ...patch };
-    const cleaned: VisualPreferences = {
-      ...(merged.series && Object.keys(merged.series).length > 0 ? { series: merged.series } : {}),
-      ...(merged.value_labels ? { value_labels: merged.value_labels } : {}),
-      ...(merged.table_shading ? { table_shading: merged.table_shading } : {}),
-    };
-    updatePresentation({
-      ...presentation,
-      ...(Object.keys(cleaned).length > 0 ? { preferences: cleaned } : { preferences: undefined }),
-    });
+    updatePresentation({ ...presentation, preferences: { ...prefs, ...patch } });
   };
 
-  const tableDimensions = result
-    ? result.columns
-        .filter((col) => col.role === "dimension" && !col.label_for)
-        .map((col) => col.key)
-    : (draft.query.dimensions ?? []);
-
-  const calendarMonths = useMemo<readonly Bucket[]>(() => {
-    if (result) return result.metadata.buckets;
+  const multiYearMonthly = useMemo(() => {
+    if (presentation.type !== "table" || pool.dimensions.length || !pool.measures.length)
+      return false;
+    if (result) return isMonthlyYearPivotEligible(result.metadata.buckets);
+    if (draft.query.time.kind === "observation") return false;
     try {
       const resolved = resolveTimeSpec(draft.query.time, { as_of_month: catalog.as_of_month });
-      if (resolved.kind !== "calendar") return [];
-      return [
-        ...resolved.buckets.map((bucket) => ({ ...bucket, kind: "primary" as const })),
-        ...(resolved.comparison ?? []).map((bucket) => ({
-          ...bucket,
-          kind: "comparison" as const,
-        })),
-      ];
+      return (
+        resolved.kind === "calendar" &&
+        isMonthlyYearPivotEligible([...resolved.buckets, ...(resolved.comparison ?? [])])
+      );
     } catch {
-      return [];
+      return false;
     }
-  }, [result, draft.query.time, catalog.as_of_month]);
-
-  const multiYearMonthly =
-    tableDimensions.length === 0 &&
-    pool.measures.length > 0 &&
-    isMonthlyYearPivotEligible(calendarMonths);
+  }, [presentation.type, pool, result, draft.query.time, catalog.as_of_month]);
 
   const summarySwitch =
-    pool.measures.length > 0 && tableDimensions.length > 0 ? (
+    pool.measures.length > 0 && draft.query.dimensions?.length ? (
       <SwitchField
         checked={includeTotals}
         indent
         label="显示总计"
-        onCheckedChange={(checked) => onChange(setIncludeTotals(draft, checked))}
-        tooltip="开启总计时将计算跨分组汇总行，表格列轴将自动锁定为仅支持期间与指标。"
+        onCheckedChange={(checked) => onChange(setIncludeTotals(draft, checked, catalog))}
+        tooltip="开启总计时将计算跨分组汇总行，表格列轴将自动锁定为仅支持期间与指标；变更后需重新运行查询。"
       />
     ) : null;
 
@@ -143,34 +147,56 @@ export function StylePanel({
     <InspectorBody face="settings">
       <section className={INSPECTOR_SECTION_CLASS}>
         <ChartTypePicker>
-          {FORM_ORDER.map((form) => {
-            const option = chartFormOption(form, pool, result);
+          {formOptions.map(({ form, reason }) => {
             const label = chartTitles[form];
+            const selected = chartUnavailableReason ? form === "table" : presentation.type === form;
             return (
               <Tooltip disableHoverablePopup key={form}>
                 <TooltipTrigger render={<span className="inline-flex flex-1" />}>
                   <ChartTypeOption
                     className="w-full"
-                    disabled={!option.enabled}
+                    disabled={Boolean(reason)}
                     icon={FORM_ICONS[form]}
                     label={label}
                     onClick={() => {
-                      if (option.enabled && presentation.type !== form) {
-                        updatePresentation(
-                          switchPresentationType(presentation, form, option.channels),
+                      if (presentation.type !== form) {
+                        onChange(
+                          setDraftPresentation(
+                            draft,
+                            switchPresentationType(presentation, form, pool),
+                          ),
                         );
                       }
                     }}
-                    selected={presentation.type === form}
+                    selected={selected}
                   />
                 </TooltipTrigger>
-                <TooltipPopup>{option.enabled ? label : option.reason}</TooltipPopup>
+                <TooltipPopup>{reason ?? label}</TooltipPopup>
               </Tooltip>
             );
           })}
         </ChartTypePicker>
       </section>
 
+      {chartUnavailableReason ? (
+        <section className={INSPECTOR_SECTION_CLASS}>
+          <div className="flex flex-col gap-2 rounded-md border border-pa-line bg-pa-wash p-3">
+            <p className="font-medium text-pa-fg text-xs">
+              原设「{chartTitles[presentation.type]}」暂不适用于当前结果
+            </p>
+            <Hint>{chartUnavailableReason}</Hint>
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              <Button
+                onClick={() => updatePresentation({ type: "table" })}
+                size="compact"
+                variant="default"
+              >
+                采用表格设置
+              </Button>
+            </div>
+          </div>
+        </section>
+      ) : null}
       {presentation.type === "table" ? (
         <StyleTableSection
           includeTotals={includeTotals}
@@ -182,22 +208,22 @@ export function StylePanel({
           presentation={presentation}
           result={result}
           summarySwitch={summarySwitch}
-          tableDimensions={tableDimensions}
           tablePlan={tablePlan}
           titleOf={titleOf}
         />
-      ) : (
+      ) : !chartUnavailableReason || capabilities?.chart ? (
         <StyleChartSection
           capabilities={capabilities}
+          result={result}
+          rankLayout={rankLayout}
           onUpdatePrefs={updatePrefs}
           onUpdatePresentation={updatePresentation}
           pool={pool}
           prefs={prefs}
           presentation={presentation}
-          summarySwitch={summarySwitch}
           titleOf={titleOf}
         />
-      )}
+      ) : null}
     </InspectorBody>
   );
 }

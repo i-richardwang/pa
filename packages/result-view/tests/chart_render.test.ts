@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PLOT_FRAME, PLOT_PADDING } from "../src/chart_config.ts";
+import {
+  buildCartesianChart,
+  CHART_CHROME,
+  PLOT_FRAME,
+  PLOT_PADDING,
+  themedColor,
+} from "../src/chart_config.ts";
 import {
   gridRect,
   plotRect,
@@ -284,7 +290,7 @@ test("空间不足时数值标签按间隔显示并始终显示最后一个点�
   assert.equal((unlabeled.series as { label?: unknown }[])[0].label, undefined);
 });
 
-test("钉住期间轴指针不再跟随鼠标；饼图注入中心总计且没有轴指针", () => {
+test("钉住时期间轴指针固定，饼图显示中心总计并省略轴指针", () => {
   const tooltip = (c: ViewChart, pinned: number | null) =>
     renderOption(c, state({ pinned })).tooltip as { triggerOn?: string } | undefined;
   assert.equal(tooltip(chart(), null)?.triggerOn, "mousemove|click");
@@ -307,4 +313,34 @@ test("钉住期间轴指针不再跟随鼠标；饼图注入中心总计且没�
   }[];
   assert.equal(graphic[0].style.text, "{v|100}\n{l|总计}");
   assert.equal(graphic[0].style.rich.v.fontSize, 22);
+});
+
+test("暗色单焦点同步切换系列、标签和衬底，失焦后恢复全彩", () => {
+  const pair = buildCartesianChart({
+    form: "line",
+    categories: ["一月"],
+    rows: [{ a: 10, b: 0 }],
+    series: ["a", "b"].map((key) => ({ key, name: key, format: "integer", axis: 0 })),
+    valueLabels: "all",
+  });
+  for (const active of [null, 0, 1] as const) {
+    const option = renderOption(pair, state({ dark: true, focused: active }));
+    const series = option.series as {
+      z: number;
+      lineStyle: { color: string; opacity?: number };
+      label: { show: boolean; position: string };
+    }[];
+    pair.model.legend.forEach((item, i) => {
+      const visible = active === null || i === active;
+      assert.equal(
+        series[i].lineStyle.color,
+        visible ? themedColor(item.color, true) : CHART_CHROME.blurred.dark,
+      );
+      assert.equal(series[i].label.show, visible);
+      assert.equal(series[i].label.position, "top");
+      assert.equal(series[2 + i].lineStyle.opacity, visible ? 1 : 0);
+      assert.equal(series[2 + i].z, series[i].z - 1);
+      if (active === i) assert.ok(series[i].z > series[1 - i].z);
+    });
+  }
 });

@@ -1,21 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  availableChartTypes,
   assignChannels,
+  reconcilePresentation,
+  type ChannelPool,
+  type Presentation,
   buildStructureTitle,
   evaluatePresentationGuard,
   getPresentationCapabilities,
   isMonthlyYearPivotEligible,
   isVerticalBarChart,
+  inspectChartForm,
   normalizeChannelPool,
   type Bucket,
   type QueryResult,
-  normalizeVisualPreferences,
   presentationIntent,
   stripVisualPreferences,
   validatePresentationIntent,
-  validateVisualPreferences,
   type PresentationIntent,
 } from "../src/index.ts";
 
@@ -27,26 +28,79 @@ test("author preferences normalize colors, enforce thresholds and stay outside a
   };
   assert.equal(presentationIntent.safeParse(view).success, false);
   assert.deepEqual(stripVisualPreferences(view), { type: "table", columns: ["time"] });
-  assert.equal(validateVisualPreferences(view, view.preferences).table_shading?.palette, "#abc123");
-  assert.deepEqual(normalizeVisualPreferences({ series: { b: {}, a: { color: "#787ABC" } } }), {
-    series: { a: { color: "#787abc" } },
+  const pool: ChannelPool = { dimensions: [], measures: ["a", "b"], timeShape: "series" };
+  const normalized = reconcilePresentation(
+    {
+      ...view,
+      preferences: {
+        table_shading: {
+          palette: "#AbC123",
+          values: false,
+          flipped: undefined,
+          thresholds: { min: 0, mid: undefined },
+        },
+      },
+    },
+    pool,
+  );
+  assert.deepEqual(normalized.preferences, {
+    table_shading: { palette: "#abc123", values: false, thresholds: { min: 0 } },
   });
+  assert.deepEqual(
+    reconcilePresentation(
+      {
+        type: "line",
+        preferences: {
+          series: { b: { color: undefined }, a: { color: "#787ABC", form: undefined } },
+        },
+      },
+      pool,
+    ).preferences,
+    { series: { a: { color: "#787abc" } } },
+  );
   for (const thresholds of [
     { min: 1, max: 0 },
     { mid: 1, max: 0 },
     { min: 2, mid: 1 },
   ])
     assert.throws(() =>
-      normalizeVisualPreferences({ table_shading: { palette: "magma", thresholds } }),
+      reconcilePresentation(
+        { type: "table", preferences: { table_shading: { palette: "magma", thresholds } } },
+        pool,
+      ),
     );
-  for (const type of ["table", "pie", "kpi"] as const)
-    assert.throws(() => validateVisualPreferences({ type }, { value_labels: "all" }));
-  for (const p of [
-    { series: { n: { form: "line" } } },
+  const result = resultFor(
+    [month("2024-12"), month("2025-01")],
+    [
+      { key: "category", title: "Category", role: "dimension" },
+      { key: "a", title: "A", role: "measure", additive: true },
+    ],
+    [
+      { bucket_idx: 0, category: "x", a: 1 },
+      { bucket_idx: 1, category: "y", a: 2 },
+    ],
+  );
+  for (const type of ["table", "kpi", "pie"] as const) {
+    const inspection = inspectChartForm(
+      type === "table"
+        ? result
+        : {
+            ...result,
+            metadata: { ...result.metadata, buckets: [month("2024-12")] },
+            columns: result.columns.filter((col) => type === "pie" || col.role === "measure"),
+          },
+      { type, preferences: { value_labels: "all" } },
+    );
+    assert.ok(!inspection.enabled && /视觉偏好|系列设置/.test(inspection.reason));
+  }
+  for (const preferences of [
+    { series: { a: { form: "line" } } },
     { value_labels: "main" },
     { table_shading: { palette: "red_blue" } },
-  ])
-    assert.throws(() => validateVisualPreferences({ type: "line", groupBy: "category" }, p));
+  ] satisfies NonNullable<Presentation["preferences"]>[]) {
+    const inspection = inspectChartForm(result, { type: "line", groupBy: "category", preferences });
+    assert.ok(!inspection.enabled && /系列样式|主系列|热力着色/.test(inspection.reason));
+  }
 });
 test("channel assignment and chart choices agree about scales, grouping and additivity", () => {
   const pool = {
@@ -54,9 +108,14 @@ test("channel assignment and chart choices agree about scales, grouping and addi
     measures: ["share", "change"],
     scales: { share: "percent", change: "percentage_point" },
     additive: { share: false, change: false },
+    timeShape: "series" as const,
   };
-  assert.deepEqual(assignChannels("bar", pool), { x: "region", y: ["share"], y2: ["change"] });
-  assert.deepEqual(availableChartTypes(pool), ["table", "line", "bar"]);
+  assert.deepEqual(assignChannels("bar", pool), { groupBy: "region", y: ["share"] });
+  assert.deepEqual(assignChannels("bar", { ...pool, timeShape: "single" }), {
+    x: "region",
+    y: ["share"],
+    y2: ["change"],
+  });
   for (const intent of [
     { type: "bar", y: ["share", "change"] },
     { type: "bar", y: ["share"], y2: ["share"] },
@@ -66,9 +125,13 @@ test("channel assignment and chart choices agree about scales, grouping and addi
   ] satisfies PresentationIntent[])
     assert.throws(() => validatePresentationIntent(intent, pool));
   assert.deepEqual(
-    validatePresentationIntent({ type: "table", columns: ["time", "metrics"] }, pool, {
-      hasTime: false,
-    }),
+    validatePresentationIntent(
+      { type: "table", columns: ["time", "metrics"] },
+      {
+        ...pool,
+        timeShape: "single",
+      },
+    ),
     { type: "table", columns: ["metrics"] },
   );
   for (const columns of [["unknown"], ["metrics", "metrics"], ["region"]])
@@ -199,7 +262,7 @@ test("channel normalization and chart guards respect active channels and their l
     measures: ["n"],
     scales: { n: "integer" },
     additive: { n: true },
-    hasTime: false,
+    timeShape: "single",
   });
   assert.deepEqual(normalizeChannelPool(result, "table").dimensions, ["org", "team", "locked"]);
   assert.deepEqual(normalizeChannelPool(result, "bar", ["share"]).additive, {
@@ -209,15 +272,21 @@ test("channel normalization and chart guards respect active channels and their l
   assert.equal(
     evaluatePresentationGuard(result, { type: "bar", x: "org", groupBy: "team" }, false)
       .presentation.type,
-    "table",
+    "bar",
   );
+  const overcrowdedRows = Array.from({ length: 61 }, (_, team) => ({
+    org: team % 2,
+    team,
+    n: team,
+    share: team / 100,
+  }));
   assert.equal(
     evaluatePresentationGuard(
-      { ...result, rows: rows.slice(0, 5) },
+      { ...result, rows: overcrowdedRows },
       { type: "bar", x: "org", groupBy: "team" },
       false,
     ).presentation.type,
-    "bar",
+    "table",
   );
 
   const dual = resultFor(
@@ -236,14 +305,35 @@ test("channel normalization and chart guards respect active channels and their l
   assert.deepEqual(inspector.candidates.measures, ["n", "share"]);
   assert.equal(inspector.chart?.type, "bar");
   assert.deepEqual(inspector.chart.channels.y, ["n"]);
-  assert.equal(inspector.chart.series[0].defaultMark, "bar");
   assert.equal(inspector.chart.series[0].mark, "line");
   assert.match(inspector.chart.stackUnavailableReason ?? "", /不能使用折线系列/);
   const dualAxis = getPresentationCapabilities(dual, { ...intent, y2: ["share"] }).chart;
   assert.equal(dualAxis?.type, "bar");
   assert.deepEqual(
-    dualAxis.series.map(({ defaultMark }) => defaultMark),
-    ["bar", "line"],
+    dualAxis.series.map(({ mark }) => mark),
+    ["bar", "bar"],
+  );
+  assert.equal(dualAxis.orientationLockedReason, "使用双轴或折线系列时仅支持纵向柱状图");
+  assert.equal(inspector.chart.orientationLockedReason, dualAxis.orientationLockedReason);
+  for (const config of [
+    { y2: ["share"] },
+    { preferences: { series: { n: { form: "line" as const } } } },
+  ]) {
+    const view = { ...intent, ...config, orientation: "horizontal" as const };
+    assert.deepEqual(inspectChartForm(dual, view), {
+      enabled: false,
+      reason: dualAxis.orientationLockedReason,
+    });
+    assert.equal(
+      evaluatePresentationGuard(dual, view, false).presentation_fallback?.reason,
+      `${dualAxis.orientationLockedReason}，当前以表格展示。`,
+    );
+    assert.equal(inspectChartForm(dual, { ...view, orientation: "vertical" }).enabled, true);
+  }
+  assert.throws(
+    () =>
+      validatePresentationIntent({ type: "line", orientation: "horizontal" }, inspector.candidates),
+    /只有柱状图支持方向设置/,
   );
   assert.match(dualAxis.stackUnavailableReason ?? "", /第二数值轴/);
   assert.equal(
@@ -254,5 +344,93 @@ test("channel normalization and chart guards respect active channels and their l
     evaluatePresentationGuard(dual, { ...intent, y2: ["share"], stack: true }, false).presentation
       .type,
     "table",
+  );
+});
+
+test("reconciliation keeps only selected channels and compatible style across query shapes", () => {
+  const pool: ChannelPool = {
+    measures: ["n", "m", "rate"],
+    dimensions: ["org"],
+    additive: { n: true, m: true, rate: false },
+    scales: { n: "integer", m: "decimal", rate: "percent" },
+    timeShape: "single",
+  };
+  const viewWithMissingMeasure: Presentation = {
+    type: "bar",
+    x: "org",
+    y: ["removed", "n", "n"],
+    stack: true,
+    preferences: { value_labels: "main" },
+  };
+  for (const timeShape of ["single", "single_compare", "series"] as const) {
+    const target = { ...pool, timeShape };
+    const next = reconcilePresentation(viewWithMissingMeasure, target);
+    assert.deepEqual(next, {
+      type: "bar",
+      y: ["n"],
+      ...(timeShape !== "single_compare" && { stack: true }),
+      preferences: { value_labels: timeShape === "series" ? "all" : "main" },
+    });
+    assert.deepEqual(reconcilePresentation(next, target), next);
+    assert.equal(
+      assignChannels("bar", target, next)?.[timeShape === "series" ? "groupBy" : "x"],
+      "org",
+    );
+  }
+  for (const view of [
+    { type: "bar", y: ["rate"], stack: true },
+    { type: "bar", y: ["n"], y2: ["m"], stack: true, orientation: "horizontal" },
+    {
+      type: "bar",
+      y: ["m"],
+      stack: true,
+      orientation: "horizontal",
+      preferences: { series: { m: { form: "line" } } },
+    },
+  ] satisfies Presentation[]) {
+    const next = reconcilePresentation(view, pool);
+    assert.equal(next.type, "bar");
+    assert.ok(!Object.hasOwn(next, "stack") && !Object.hasOwn(next, "orientation"));
+  }
+  assert.deepEqual(
+    reconcilePresentation(
+      {
+        type: "bar",
+        y: ["missing"],
+        y2: ["m", "m"],
+        preferences: { series: { missing: { form: "bar" }, m: { color: undefined } } },
+      },
+      pool,
+    ),
+    { type: "bar", y: ["m"] },
+  );
+  assert.deepEqual(
+    reconcilePresentation(
+      {
+        type: "table",
+        x: "org",
+        y: ["n"],
+        columns: ["unknown", "org", "time", "metrics", "metrics"],
+        preferences: { table_shading: { palette: "magma" }, value_labels: "all" },
+      },
+      pool,
+      { includeTotals: true },
+    ),
+    { type: "table", columns: ["metrics"], preferences: { table_shading: { palette: "magma" } } },
+  );
+  assert.deepEqual(
+    reconcilePresentation(
+      { type: "pie", y: ["rate", "n"], y2: ["m"], preferences: { value_labels: "all" } },
+      pool,
+    ),
+    { type: "pie", y: ["n"] },
+  );
+  assert.deepEqual(reconcilePresentation({ type: "pie", y: ["rate"] }, pool), { type: "pie" });
+  assert.deepEqual(
+    reconcilePresentation(
+      { type: "bar", x: "unknown", groupBy: "org", y: ["n"], y2: ["m"] },
+      { ...pool, dimensions: ["org", "team"] },
+    ),
+    { type: "bar", groupBy: "org", y: ["n"] },
   );
 });

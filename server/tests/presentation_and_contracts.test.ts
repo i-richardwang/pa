@@ -1,11 +1,16 @@
 import { join } from "node:path";
-import { writeFile, link, mkdir, symlink } from "node:fs/promises";
+import { copyFile, mkdir, symlink, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   assembleSemanticPackage,
   appErrorPayload,
   catalogDto,
+  inspectChartForm,
+  validateStaticPresentation,
+  deriveChannelPoolFromQuery,
+  type Presentation,
+  PRESENTATION_LIMITS,
   queryRunResponseDto,
   recordsPage,
   requireReference,
@@ -220,6 +225,23 @@ test("shared DTOs, author visibility, tool projection, usage retention and proto
           .ok,
         false,
       );
+      const horizontal = await caps.run_query.invoke(author, {
+        query,
+        presentation: { type: "bar", orientation: "horizontal" },
+      });
+      assert.ok(horizontal.ok);
+      assert.equal(horizontal.value.presentation.orientation, "horizontal");
+      assert.equal(horizontal.value.presentation_fallback, undefined);
+      const conflict = await caps.run_query.invoke(author, {
+        query: { ...query, columns: [metric("n"), metric("units")] },
+        presentation: { type: "bar", y: ["n"], y2: ["units"], orientation: "horizontal" },
+      });
+      assert.ok(conflict.ok);
+      assert.deepEqual(conflict.value.presentation, { type: "table" });
+      assert.equal(
+        conflict.value.presentation_fallback?.reason,
+        "使用双轴或折线系列时仅支持纵向柱状图，当前以表格展示。",
+      );
       assert.throws(
         () =>
           s.businessTerms.create(localAdmin, {
@@ -425,7 +447,11 @@ test("readability limits use the assigned axis and preserve the requested result
       "pie",
     );
     assert.equal(
-      resultPresentation(chart(51), { type: "bar" }, false).presentation_fallback?.actual,
+      resultPresentation(
+        chart(PRESENTATION_LIMITS.maxHorizontalCategories + 1),
+        { type: "bar" },
+        false,
+      ).presentation_fallback?.actual,
       "table",
     );
     assert.equal(
@@ -461,7 +487,7 @@ test("event file watermarks bound monthly and year-to-date counts on a shared cl
       const versionDir = join(dataDir, "v2");
       await mkdir(versionDir, { recursive: true });
       for (const file of ["sample.parquet", "events.parquet"])
-        await link(parquet, join(versionDir, file));
+        await copyFile(parquet, join(versionDir, file));
       await writeFile(
         join(versionDir, "manifest.json"),
         JSON.stringify({
@@ -574,10 +600,24 @@ test("presentation guards share vertical-bar limits, Cartesian table limits and 
       time: { kind: "latest_month" },
       dimensions: ["unit"],
     });
-    const intent = { type: "bar", x: "unit", y: ["n"] } as const;
-    const rows = Array.from({ length: 31 }, (_, i) => ({ bucket_idx: 0, n: 1, unit: String(i) }));
-    const view = { ...intent, y: [...intent.y] };
-    assert.equal(resultPresentation({ ...base, rows }, view, false).presentation.type, "bar");
+    const view: Presentation = { type: "bar", x: "unit", y: ["n"] };
+    const rows = Array.from({ length: PRESENTATION_LIMITS.maxVerticalCategories + 1 }, (_, i) => ({
+      bucket_idx: 0,
+      n: 1,
+      unit: String(i),
+    }));
+    for (const orientation of ["horizontal", "vertical"] as const) {
+      const requested = { ...view, orientation };
+      const inspection = inspectChartForm({ ...base, rows }, requested);
+      const guarded = resultPresentation({ ...base, rows }, requested, false);
+      assert.equal(inspection.enabled, orientation === "horizontal");
+      if (inspection.enabled) assert.deepEqual(guarded.presentation, requested);
+      else
+        assert.equal(
+          guarded.presentation_fallback?.reason,
+          `${inspection.reason}，当前以表格展示。`,
+        );
+    }
     assert.deepEqual(
       resultPresentation(
         { ...base, rows },
@@ -630,4 +670,171 @@ test("presentation guards share vertical-bar limits, Cartesian table limits and 
         .presentation.type,
       "table",
     );
+  }));
+
+test("chart inspection and the server guard agree on single-period comparisons and grouped trends", () =>
+  withSample(async (engine) => {
+    for (const dimensions of [[], ["unit"]]) {
+      for (const time of [
+        months,
+        { kind: "month", month: "2025-02", compare: "previous_period" } as const,
+      ]) {
+        const result = await executeQuery(engine, localAdmin, { ...query, time, dimensions });
+        for (const type of ["bar", "line", "kpi", "pie"] as const) {
+          const inspected = inspectChartForm(result, type);
+          if (inspected.enabled) {
+            const applied = resultPresentation(result, { type }, false);
+            assert.equal(applied.presentation.type, type);
+            assert.equal(applied.presentation_fallback, undefined);
+          } else {
+            const { presentation_fallback } = resultPresentation(result, { type }, false);
+            assert.equal(presentation_fallback?.reason, `${inspected.reason}，当前以表格展示。`);
+          }
+        }
+        assert.equal(inspectChartForm(result, "bar").enabled, true);
+        assert.equal(inspectChartForm(result, "line").enabled, time.kind === "range");
+        assert.equal(inspectChartForm(result, "pie").enabled, false);
+      }
+    }
+  }));
+
+test("report definitions validate effective channels on save, update and restore; board overrides rebind sparse channels", () =>
+  withSample(async (engine) => {
+    const db = await openSqlite(":memory:");
+    try {
+      await migrateDatabase(db);
+      const services = createServices(db, engine, "http://localhost");
+      const caps = createCapabilities(services, "http://localhost");
+      const catalog = authorizeCatalog(engine.catalog, localAdmin);
+      const dto = catalogDto.parse(services.catalog.getCatalog(localAdmin));
+      const single: SemanticQuery = {
+        ...query,
+        time: { kind: "month", month: "2025-02" },
+        dimensions: ["org"],
+        columns: [metric("n"), metric("units")],
+      };
+      const locked: SemanticQuery = {
+        ...single,
+        dimensions: ["band"],
+        filters: [{ dimension: "org", op: "one_of", value: ["A", "A"] }],
+      };
+      for (const source of [catalog, dto]) {
+        const pool = deriveChannelPoolFromQuery(locked, source);
+        assert.deepEqual(pool.dimensions, ["band"]);
+        assert.deepEqual(pool.additive, { n: true, units: false });
+        validateStaticPresentation(source, locked, { type: "pie", x: "band", y: ["n"] });
+        validateStaticPresentation(source, locked, { type: "table", columns: ["org", "metrics"] });
+        assert.throws(
+          () => validateStaticPresentation(source, { ...locked, filters: [] }, { type: "pie" }),
+          /分类维度/,
+        );
+        validateStaticPresentation(source, query, { type: "kpi" });
+      }
+
+      const invalidViews: Presentation[] = [
+        { type: "kpi" },
+        { type: "pie", y: ["units"] },
+        { type: "line" },
+        { type: "bar", y2: ["n"] },
+        { type: "bar", y: ["n", "n"] },
+        { type: "bar", x: "band" },
+        { type: "bar", y: ["units"], stack: true },
+        { type: "bar", y: ["n"], y2: ["units"], stack: true },
+        {
+          type: "bar",
+          y: ["n"],
+          orientation: "horizontal",
+          preferences: { series: { n: { form: "line" } } },
+        },
+        { type: "bar", preferences: { series: { missing: { form: "line" } } } },
+        { type: "table", columns: ["missing"] },
+      ];
+      for (const presentation of invalidViews) {
+        assert.throws(
+          () =>
+            services.reports.create(localAdmin, { name: "展示校验", query: single, presentation }),
+          ValidationError,
+        );
+      }
+      const report = services.reports.create(localAdmin, {
+        name: "按组织分组",
+        query: single,
+        presentation: { type: "bar", x: "org", y: ["n"] },
+      });
+      assert.throws(
+        () =>
+          services.reports.update(
+            localAdmin,
+            report.id,
+            { query: { ...single, time: months } },
+            report.revision,
+          ),
+        ValidationError,
+      );
+      assert.throws(
+        () =>
+          services.reports.update(
+            localAdmin,
+            report.id,
+            { presentation: { type: "kpi" } },
+            report.revision,
+          ),
+        ValidationError,
+      );
+      assert.equal(services.reports.get(localAdmin, report.id).revision, report.revision);
+      const managed = await caps.manage_report.invoke(localAdmin, {
+        action: "save",
+        name: "单期间折线",
+        query: single,
+        presentation: { type: "line" },
+      });
+      assert.ok(!managed.ok);
+      assert.equal(managed.error.code, "VALIDATION_ERROR");
+      const board = services.boards.create(localAdmin, { name: "时间覆盖" });
+      services.boards.addReport(localAdmin, board.id, report.id, board.revision);
+      const run = await services.boards.runTile(localAdmin, board.id, report.id, {
+        time_override: months,
+      });
+      assert.equal(run.presentation.type, "bar");
+      assert.equal(run.presentation.groupBy, "org");
+      assert.equal(run.presentation_fallback, undefined);
+      assert.equal(services.reports.get(localAdmin, report.id).presentation.x, "org");
+      const updated = services.reports.update(
+        localAdmin,
+        report.id,
+        { query: { ...single, time: months }, presentation: { type: "line" } },
+        report.revision,
+      );
+      const fallback = await services.boards.runTile(localAdmin, board.id, report.id, {
+        time_override: single.time,
+      });
+      assert.equal(fallback.presentation_fallback?.requested, "line");
+      assert.equal(fallback.presentation.type, "table");
+      const grouped = services.reports.create(localAdmin, {
+        query: { ...single, dimensions: ["band"] },
+        name: "组织与职级",
+        presentation: { type: "bar", x: "org", groupBy: "band", y: ["n"] },
+      });
+      services.boards.addReport(
+        localAdmin,
+        board.id,
+        grouped.id,
+        services.boards.get(localAdmin, board.id).revision,
+      );
+      const scoped = await services.boards.runTile(localAdmin, board.id, grouped.id, {
+        org_filter: ["org"],
+      });
+      assert.equal(scoped.presentation_fallback, undefined);
+      assert.equal(scoped.presentation.x, "band");
+      assert.equal(scoped.presentation.groupBy, undefined);
+      const restored = services.reports.restoreRevision(
+        localAdmin,
+        report.id,
+        report.revision,
+        updated.revision,
+      );
+      assert.deepEqual(restored.presentation, report.presentation);
+    } finally {
+      db.close();
+    }
   }));

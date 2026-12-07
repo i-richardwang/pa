@@ -2,6 +2,7 @@ import {
   requireReference,
   departmentPathColumn,
   dependencies,
+  metricDatasets,
   type Dataset,
   type OrgScope,
   type OrgSelection,
@@ -136,18 +137,6 @@ export function authorizeCatalog(c: SemanticCatalog, p: Principal): AuthorizedCa
     dimensions: new Map([...c.dimensions].filter(([id]) => dimensionIds.has(id))),
     orgScopeSummary: p.orgScope,
   };
-}
-export function metricDatasets(c: SemanticCatalog, metrics: Iterable<Metric>) {
-  const datasets = new Set<string>(),
-    visited = new Set<string>();
-  function visit(metric: Metric) {
-    if (visited.has(metric.id)) return;
-    visited.add(metric.id);
-    if ("dataset" in metric) datasets.add(metric.dataset);
-    for (const id of dependencies(metric)) visit(requireReference(c.metrics, id));
-  }
-  for (const metric of metrics) visit(metric);
-  return datasets;
 }
 export function scopeColumns(c: SemanticCatalog, d: Dataset) {
   const mapping = c.policies.row_level.datasets?.[d.id] ?? c.policies.row_level.default_mapping;

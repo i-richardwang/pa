@@ -189,6 +189,7 @@ describe("ResultCard", () => {
     expect(html).toContain("导出 CSV");
     expect(html).toContain("在控制台打开");
     expect(html).toContain("退出全屏");
+    expect(html.match(/data-slot="view-fallback"/g)).toHaveLength(1);
     expect(html).toContain("单值指标已使用指标卡展示。");
   });
 });

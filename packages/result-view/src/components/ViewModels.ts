@@ -10,7 +10,7 @@ export type ColumnFormat =
 
 export type ShadingPaletteName = "traffic_lights" | "red_blue" | "viridis" | "magma";
 
-export type ShadingThresholds = {
+type ShadingThresholds = {
   min?: number;
   mid?: number;
   max?: number;
@@ -36,7 +36,7 @@ export type TableShading = {
   scales: Record<string, ShadingScale>;
 };
 
-export type TableHeaderPart = {
+type TableHeaderPart = {
   /** 用于表头合并的唯一键，避免同名不同成员被误合并。 */
   key: string;
   label: string;
@@ -61,12 +61,12 @@ export type TableModel = {
   shading?: TableShading;
 };
 
-export type AxisFormats = {
+type AxisFormats = {
   x?: (ColumnFormat | null)[];
   y?: (ColumnFormat | null)[];
 };
 
-export type AxisDecimals = {
+type AxisDecimals = {
   x?: (number | null)[];
   y?: (number | null)[];
 };
@@ -104,7 +104,7 @@ export type ChartModel = {
   records?: { points: (ChartRecordPoint | null)[][] };
 };
 
-export type ViewChartForm = "line" | "bar" | "pie";
+type ViewChartForm = "line" | "bar" | "pie";
 
 type ViewChartShape<Form extends ViewChartForm> = {
   form: Form;
@@ -112,6 +112,7 @@ type ViewChartShape<Form extends ViewChartForm> = {
   plot_gutter?: { left?: number };
   plot_inset?: { top?: number; right?: number };
   layout?: "rank";
+  scrollable?: boolean;
   option: Record<string, unknown>;
   model: ChartModel;
 };
@@ -120,7 +121,7 @@ export type ViewChart<Form extends ViewChartForm = ViewChartForm> = Form extends
   ? ViewChartShape<Form>
   : never;
 
-export type TotalBandComparison = {
+type TotalBandComparison = {
   label: string;
   value: number | null;
   format: ColumnFormat;
@@ -153,13 +154,13 @@ export type QueryNote = {
   text: string;
 };
 
-export type OutputProvenance = {
+type OutputProvenance = {
   sources: readonly { title: string }[];
   join_keys?: readonly { id: string; title: string }[];
   formula: string;
 };
 
-export type ObservationOccurrence = {
+type ObservationOccurrence = {
   id: string;
   date: string;
   title?: string;

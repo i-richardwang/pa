@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import * as echarts from "echarts/core";
 import { BarChart, LineChart, PieChart } from "echarts/charts";
 import {
@@ -112,18 +113,24 @@ export function subscribeReadout(
   };
 }
 
+const COLLAPSED_LEGEND_ITEMS = 8;
+
 function LegendRow({
   chart,
   dark,
   scene,
   focused,
+  expanded,
   onFocus,
+  onToggleExpanded,
 }: {
   chart: ViewChart;
   dark: boolean;
   scene: ViewScene;
   focused: number | null;
+  expanded: boolean;
   onFocus: (index: number | null) => void;
+  onToggleExpanded: () => void;
 }) {
   const { legend: items, latest, pointer } = chart.model;
   // 饼图无坐标轴标签，仅单扇区时也需显示图例
@@ -131,24 +138,32 @@ function LegendRow({
   const shares = pointer === "item" ? legendShares(chart.model) : null;
   const latestOf = (index: number) => (latest ? items[index]?.values[latest.index] : undefined);
 
-  const dotColor = (item: { color: string }, i: number) =>
-    themedColor(focusedColor(item.color, i, focused), dark);
+  const crowded = pointer !== "item" && items.length > COLLAPSED_LEGEND_ITEMS;
   const seenNames = new Map<string, number>();
   const keyedItems = items.map((item, i) => {
     const count = seenNames.get(item.name) ?? 0;
     seenNames.set(item.name, count + 1);
-    return { item, index: i, key: count === 0 ? item.name : `${item.name}#${count}` };
+    return { item, index: i, key: `${count}:${item.name}` };
   });
+  const visibleItems =
+    !crowded || expanded ? keyedItems : keyedItems.slice(0, COLLAPSED_LEGEND_ITEMS);
+  const hiddenCount = items.length - visibleItems.length;
+
   return (
-    <div className={legendRowClass(scene, latest !== undefined)}>
+    <div
+      className={`${legendRowClass(scene, latest !== undefined)}${
+        crowded && expanded ? " max-h-32 overflow-y-auto" : ""
+      }`}
+      data-slot="chart-legend"
+    >
       {latest && (
         <p className="hidden text-pa-muted text-xs pointer-coarse:col-span-2 pointer-coarse:block">
           {latest.label}
         </p>
       )}
-      {keyedItems.map(({ item, index: i, key }) => (
+      {visibleItems.map(({ item, index: i, key }) => (
         <button
-          className="flex min-w-0 items-start gap-1.5 rounded-sm border-0 bg-transparent p-0 text-left text-pa-muted text-xs pa-focus"
+          className="flex min-w-0 cursor-pointer items-start gap-1.5 rounded-sm border-0 bg-transparent p-0 text-left text-pa-muted text-xs pa-focus"
           key={key}
           onBlur={() => onFocus(null)}
           onFocus={() => onFocus(i)}
@@ -159,7 +174,7 @@ function LegendRow({
           <span
             aria-hidden="true"
             className={chartMarkerClass()}
-            style={{ backgroundColor: dotColor(item, i) }}
+            style={{ backgroundColor: themedColor(focusedColor(item.color, i, focused), dark) }}
           />
           <span className="flex min-w-0 flex-col">
             <span className={`truncate ${focused === i ? "text-pa-fg" : ""}`}>{item.name}</span>
@@ -174,6 +189,25 @@ function LegendRow({
           )}
         </button>
       ))}
+      {crowded && (
+        <button
+          aria-expanded={expanded}
+          className="inline-flex cursor-pointer items-center gap-0.5 rounded-sm border-0 bg-transparent px-1 py-0.5 text-xs text-pa-fg-soft hover:bg-pa-surface pa-focus"
+          onClick={onToggleExpanded}
+          type="button"
+        >
+          {expanded ? (
+            <>
+              收起图例
+              <ChevronUp aria-hidden="true" className="size-3" />
+            </>
+          ) : (
+            <>
+              其余 {hiddenCount} 项<ChevronDown aria-hidden="true" className="size-3" />
+            </>
+          )}
+        </button>
+      )}
     </div>
   );
 }
@@ -275,7 +309,8 @@ type ViewChartCanvasProps = {
   canOpenPoint?: (point: ChartRecordPoint) => boolean;
 };
 
-const RANK_CARD_MAX_VISIBLE_ROWS = 8;
+const CARD_MAX_VISIBLE_ROWS = 8;
+const CARD_SCROLL_MAX_HEIGHT = RANK_ROW.height * CARD_MAX_VISIBLE_ROWS;
 const RANK_CARD_BOTTOM_GAP = 12;
 
 export function ViewChartCanvas(props: ViewChartCanvasProps) {
@@ -285,7 +320,7 @@ export function ViewChartCanvas(props: ViewChartCanvasProps) {
     const rect = plotRect(props.chart, props.scene);
     // 非 fill 场景（card）须在净排行高度之外叠加 PlotSlab 留白与边框，避免末尾行被裁切
     const rankRect = fill ? rect : { ...rect, bottom: RANK_CARD_BOTTOM_GAP };
-    const innerHeight = Math.min(props.chart.height, RANK_ROW.height * RANK_CARD_MAX_VISIBLE_ROWS);
+    const innerHeight = Math.min(props.chart.height, CARD_SCROLL_MAX_HEIGHT);
     return (
       <div
         className={fill ? "relative h-full min-h-0 w-full" : "relative w-full"}
@@ -323,6 +358,7 @@ function EChartSurface({
   const [index, setIndex] = useState<number | null>(null);
   const [pointer, setPointer] = useState({ x: 0, y: 0 });
   const [pinned, setPinnedState] = useState<Readout | null>(null);
+  const [legendExpanded, setLegendExpanded] = useState(false);
 
   const [prevChart, setPrevChart] = useState(chart);
   if (prevChart !== chart) {
@@ -331,13 +367,14 @@ function EChartSurface({
     setCardFocus(null);
     setIndex(null);
     setPinnedState(null);
+    setLegendExpanded(false);
   }
 
   const setPinned = (next: Readout | null) => {
     setCardFocus(null);
     setPinnedState(next);
   };
-  const focused = pinned ? cardFocus : legendFocus;
+  const focused = legendFocus ?? (pinned ? cardFocus : null);
   const hover: Readout | null = index === null ? null : { index, ...pointer };
   const readout = pinned ?? hover;
   useDismiss(pinned !== null, block, () => setPinned(null));
@@ -359,9 +396,13 @@ function EChartSurface({
     const current = instance.current;
     if (!current) return;
     current.setOption(
-      renderOption(chart, { dark, scene, viewport, focused, pinned: pinnedIndex }) as Parameters<
-        echarts.ECharts["setOption"]
-      >[0],
+      renderOption(chart, {
+        dark,
+        scene,
+        viewport,
+        focused,
+        pinned: pinnedIndex,
+      }) as Parameters<echarts.ECharts["setOption"]>[0],
       { notMerge: true },
     );
     applyPin(current, chart, pinnedIndex);
@@ -392,6 +433,31 @@ function EChartSurface({
   };
 
   const rect = plotRect(chart, scene);
+  const scrollable = chart.scrollable === true;
+  const plotCanvas = (
+    <div
+      className={fill && !scrollable ? "relative min-h-0 w-full flex-1" : "relative w-full"}
+      style={
+        scrollable
+          ? { height: chart.height, minHeight: "100%" }
+          : fill
+            ? undefined
+            : { height: chart.height }
+      }
+    >
+      <PlotSlab scene={scene} rect={rect} />
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: 这一层是 echarts 画布，不是控件；加上控件语义会让读屏器报出一个无法操作的元素 */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: 悬停和钉住是鼠标的增强功能；键盘用户通过表格或导出读取同一份结果 */}
+      <div
+        className="absolute inset-0"
+        onClick={() => setPinned(pinned ? null : hover)}
+        onMouseLeave={() => setIndex(null)}
+        onMouseMove={trackPointer}
+        ref={container}
+      />
+    </div>
+  );
+
   return (
     <div
       ref={block}
@@ -400,26 +466,24 @@ function EChartSurface({
       <LegendRow
         chart={chart}
         dark={dark}
-        onFocus={setLegendFocus}
+        expanded={legendExpanded}
         focused={focused}
+        onFocus={setLegendFocus}
+        onToggleExpanded={() => setLegendExpanded((open) => !open)}
         scene={scene}
       />
 
-      <div
-        className={`relative ${fill ? "min-h-0 w-full flex-1" : "w-full"}`}
-        style={fill ? undefined : { height: chart.height }}
-      >
-        <PlotSlab scene={scene} rect={rect} />
-        {/* biome-ignore lint/a11y/noStaticElementInteractions: 这一层是 echarts 画布，不是控件；加上控件语义会让读屏器报出一个无法操作的元素 */}
-        {/* biome-ignore lint/a11y/useKeyWithClickEvents: 悬停和钉住是鼠标的增强功能；键盘用户通过表格或导出读取同一份结果 */}
+      {scrollable ? (
         <div
-          className="absolute inset-0"
-          onClick={() => setPinned(pinned ? null : hover)}
-          onMouseLeave={() => setIndex(null)}
-          onMouseMove={trackPointer}
-          ref={container}
-        />
-      </div>
+          className="min-h-0 w-full flex-1 overflow-y-auto"
+          style={fill ? undefined : { maxHeight: CARD_SCROLL_MAX_HEIGHT }}
+          data-slot="chart-scroll-area"
+        >
+          {plotCanvas}
+        </div>
+      ) : (
+        plotCanvas
+      )}
       <ReadoutLayer
         chart={chart}
         dark={dark}

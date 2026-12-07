@@ -1,0 +1,245 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import type { CatalogDto, Presentation, QueryResult } from "@pa/semantic";
+import { Window } from "happy-dom";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createEmptyDraft } from "./draft";
+import { StylePanel } from "./StylePanel";
+
+const CATALOG: CatalogDto = {
+  domains: [{ id: "org", title: "组织人力", description: "组织人力域", time_source: "cal" }],
+  measures: [
+    {
+      id: "headcount",
+      title: "在职人数",
+      description: "月末在职人数",
+      domain: "org",
+      format: "integer",
+      decimals: 0,
+      value_basis: "bucket_end",
+      capabilities: { percent_of_total: true },
+      drilldown_available: true,
+      feasibility: {
+        monthly: true,
+        year_scoped: false,
+        explicit: true,
+        calendar: true,
+        dimensions: ["org_name"],
+        incompatible_dimensions: [],
+      },
+      formula: "count(distinct emp_id)",
+      guards: [],
+      incompatible_dimensions: [],
+      sensitivity: "public",
+    },
+    {
+      id: "attrition_rate",
+      title: "主动离职率",
+      description: "离职占比",
+      domain: "org",
+      format: "percent",
+      decimals: 1,
+      value_basis: "whole_bucket",
+      capabilities: {},
+      drilldown_available: false,
+      feasibility: {
+        monthly: true,
+        year_scoped: false,
+        explicit: true,
+        calendar: true,
+        dimensions: ["org_name"],
+        incompatible_dimensions: [],
+      },
+      formula: "leavers / headcount",
+      guards: [],
+      incompatible_dimensions: [],
+      sensitivity: "public",
+    },
+  ],
+  dimensions: [
+    {
+      id: "org_name",
+      title: "组织归属",
+      description: "一级组织",
+      type: "string",
+      dimension_group: "org",
+      numeric_filterable: false,
+      dimension_kind: "categorical",
+      hierarchies: [],
+    },
+  ],
+  dimension_groups: [{ id: "org", title: "组织", description: "组织架构" }],
+  hierarchies: [],
+  org_scope: { primary: { dimension: "org_name", title: "组织归属" } },
+  org_directory: { organizations: ["示例公司"], departments: [] },
+  as_of_month: "2026-11",
+  time_context: {},
+  business_terms: [],
+};
+
+function compareResult(): QueryResult {
+  return {
+    structure_title: "在职人数、主动离职率 · 按组织归属",
+    columns: [
+      { key: "bucket_idx", title: "期间", role: "time" },
+      { key: "org_name", title: "组织归属", role: "dimension" },
+      {
+        key: "headcount",
+        metric: "headcount",
+        title: "在职人数",
+        role: "measure",
+        format: "integer",
+        additive: true,
+      },
+      {
+        key: "attrition_rate",
+        metric: "attrition_rate",
+        title: "主动离职率",
+        role: "measure",
+        format: "percent",
+        decimals: 1,
+        additive: false,
+      },
+    ],
+    rows: [
+      { bucket_idx: 0, org_name: "研发中心", headcount: 100, attrition_rate: 0.05 },
+      { bucket_idx: 1, org_name: "研发中心", headcount: 112, attrition_rate: 0.04 },
+      { bucket_idx: 0, org_name: "运营中心", headcount: 80, attrition_rate: 0.06 },
+      { bucket_idx: 1, org_name: "运营中心", headcount: 85, attrition_rate: 0.05 },
+    ],
+    summary_rows: [],
+    metadata: {
+      as_of_month: "2026-11",
+      time_context: {},
+      observation_scopes: [],
+      org_scope_summary: { kind: "all" },
+      suppressed_count: 0,
+      selection_scope: { anchor_bucket: 1 },
+      duration_ms: 5,
+      snapshot_fingerprint: "snap_style_panel",
+      buckets: [
+        { from: "2026-10", to: "2026-10", kind: "comparison" },
+        { from: "2026-11", to: "2026-11", kind: "primary" },
+      ],
+      comparison_pairs: [{ primary_bucket: 1, comparison_bucket: 0, label: "较上期" }],
+    },
+  };
+}
+
+function singlePeriodResult(): QueryResult {
+  const result = compareResult();
+  return {
+    ...result,
+    metadata: {
+      ...result.metadata,
+      buckets: result.metadata.buckets.slice(1),
+      selection_scope: { anchor_bucket: 0 },
+      comparison_pairs: [],
+    },
+    rows: result.rows
+      .filter((row) => row.bucket_idx === 1)
+      .map((row) => ({ ...row, bucket_idx: 0 })),
+  };
+}
+
+const window = new Window();
+afterAll(() => window.close());
+
+function renderSettings(presentation: Presentation, result: QueryResult = compareResult()) {
+  const draft = createEmptyDraft({ metric: "headcount", dim: "org_name", catalog: CATALOG });
+  draft.query.columns.push({ kind: "metric", key: "attrition_rate", metric: "attrition_rate" });
+  draft.query.time =
+    result.metadata.buckets.length > 1
+      ? { kind: "latest_month", compare: "previous_period" }
+      : { kind: "latest_month" };
+  const panel = window.document.createElement("div");
+  panel.innerHTML = renderToStaticMarkup(
+    <StylePanel
+      catalog={CATALOG}
+      draft={{ ...draft, presentation }}
+      onChange={() => {}}
+      result={result}
+    />,
+  );
+  const button = (name: string) => {
+    const match = [...panel.querySelectorAll("button")].find(
+      (element) => (element.getAttribute("aria-label") ?? element.textContent) === name,
+    );
+    if (!match) throw new Error(`Missing button: ${name}`);
+    return match;
+  };
+  return { panel, button };
+}
+
+describe("StylePanel", () => {
+  test("single-period comparison selects a horizontal bar and uses one measure", () => {
+    const { panel, button } = renderSettings({ type: "bar", x: "org_name", y: ["headcount"] });
+    expect(button("柱状图").getAttribute("aria-pressed")).toBe("true");
+    expect(button("柱状图").disabled).toBe(false);
+    expect(button("折线图").disabled).toBe(true);
+    expect(button("饼图").disabled).toBe(true);
+    expect(button("横向").getAttribute("aria-pressed")).toBe("true");
+    expect(panel.querySelectorAll('[role="radiogroup"] [role="radio"]')).toHaveLength(2);
+    expect(panel.querySelector('[aria-label="分类轴（X）"]')).toBeNull();
+    expect(panel.textContent).not.toContain("显示总计");
+  });
+
+  test("a dual-axis bar locks vertical orientation", () => {
+    const { button } = renderSettings(
+      { type: "bar", y: ["headcount"], y2: ["attrition_rate"] },
+      singlePeriodResult(),
+    );
+    expect(button("横向").disabled).toBe(true);
+    expect(button("纵向").disabled).toBe(true);
+    expect(button("纵向").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  test("an incompatible saved stack can be switched off", () => {
+    const { panel } = renderSettings(
+      { type: "bar", y: ["headcount"], y2: ["attrition_rate"], stack: true },
+      singlePeriodResult(),
+    );
+    const toggle = panel.querySelector('[role="switch"]');
+    expect(toggle?.getAttribute("aria-checked")).toBe("true");
+    expect(toggle?.hasAttribute("data-disabled")).toBe(false);
+    expect(panel.textContent).toContain("堆叠柱状图不能使用第二数值轴");
+  });
+
+  test("the category limit disables vertical orientation with the renderer's reason", () => {
+    const result = singlePeriodResult();
+    result.rows = Array.from({ length: 121 }, (_, i) => ({
+      bucket_idx: 0,
+      org_name: `组织${i}`,
+      headcount: 1,
+      attrition_rate: 0.1,
+    }));
+    const { button } = renderSettings({ type: "bar", y: ["headcount"] }, result);
+    expect(button("纵向").disabled).toBe(true);
+    expect(button("纵向").getAttribute("aria-description")).toBe(
+      "柱状图分类数（121 项）超过上限（120 项）",
+    );
+    expect(button("横向").disabled).toBe(false);
+  });
+
+  test("an unavailable chart selects the table preview and offers to adopt its settings", () => {
+    const { panel, button } = renderSettings({
+      type: "line",
+      groupBy: "org_name",
+      y: ["headcount"],
+    });
+    expect(button("折线图").disabled).toBe(true);
+    expect(button("折线图").getAttribute("aria-pressed")).toBe("false");
+    expect(button("表格").getAttribute("aria-pressed")).toBe("true");
+    expect(panel.textContent).toContain("原设「折线图」暂不适用于当前结果");
+    expect(button("采用表格设置").disabled).toBe(false);
+  });
+
+  test("table settings offer totals and a single shading mode control", () => {
+    const { panel } = renderSettings({
+      type: "table",
+      preferences: { table_shading: { palette: "traffic_lights" } },
+    });
+    expect(panel.textContent).toContain("显示总计");
+    expect(panel.textContent).toContain("热力着色");
+    expect(panel.textContent).not.toContain("显示单元格数值");
+  });
+});

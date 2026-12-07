@@ -7,16 +7,13 @@ import {
   CHART_CHROME,
   focusedColor,
   focusPatch,
-  haloZ,
   PIE_DONUT,
   PLOT_FRAME,
   PLOT_PADDING,
   PLOT_RADIUS,
   RANK_ROW,
   SERIES_COLORS,
-  SERIES_Z,
   sceneInsetClass,
-  seriesZ,
 } from "../src/chart_config.ts";
 import type { ViewChart } from "../src/components/ViewModels.ts";
 import { VIEW_SCENES } from "../src/scene.ts";
@@ -85,6 +82,7 @@ describe("趋势折线", () => {
     assert.deepEqual(xAxis.data, ["2026-01", "2026-02", "2026-03"]);
     assert.deepEqual(xAxis.axisLine, { show: false });
     assert.deepEqual(xAxis.axisLabel, {
+      hideOverlap: true,
       color: "#aaaaaa",
       fontWeight: 400,
       fontSize: 12,
@@ -112,6 +110,7 @@ describe("趋势折线", () => {
       lineStyle: { color: "#e8e8e8", type: [3, 3], width: 1 },
     });
     assert.deepEqual(yAxis[0].axisLabel, {
+      hideOverlap: true,
       color: "#aaaaaa",
       fontWeight: 400,
       fontSize: 11,
@@ -208,9 +207,8 @@ describe("趋势折线", () => {
       label: { show: boolean };
     };
     assert.equal(self.lineStyle.color, SERIES_COLORS[0]);
-    assert.equal(self.z, SERIES_Z.focused);
+    assert.ok(self.z > dimmed.z);
     assert.equal(self.label.show, true);
-    assert.ok(haloZ(1) > seriesZ(0) && haloZ(1) < seriesZ(1));
   });
 
   test("数值标签跟焦点走：main 只给第一系列印数，聚焦第二系列时切到第二系列", () => {
@@ -229,7 +227,9 @@ describe("趋势折线", () => {
         valueLabels,
       });
     const labelsOf = (c: ViewChart, focused: number | null) =>
-      (focusPatch(c, focused).series ?? []).map((s) => (s.label as { show: boolean }).show);
+      (focusPatch(c, focused).series ?? [])
+        .slice(0, c.model.legend.length)
+        .map((s) => (s.label as { show: boolean }).show);
 
     assert.deepEqual(labelsOf(twoLines("all"), null), [true, true]);
     assert.deepEqual(labelsOf(twoLines("main"), null), [true, false]);
@@ -257,7 +257,7 @@ describe("趋势折线", () => {
 });
 
 describe("双轴、条形图与饼图", () => {
-  test("双轴图主轴画柱、副轴画线，指针为列高亮带", () => {
+  test("双轴折线图的两条折线与各自衬底绑定到对应数值轴", () => {
     const dual = buildCartesianChart({
       form: "line",
       categories: ["2024", "2025"],
@@ -274,13 +274,17 @@ describe("双轴、条形图与饼图", () => {
     assert.deepEqual(
       series.map((s) => [s.type, s.yAxisIndex]),
       [
-        ["bar", 0],
+        ["line", 0],
         ["line", 1],
       ],
     );
     assert.deepEqual(dual.model.axes.y, ["number", "percent"]);
     const tooltip = dual.option.tooltip as { axisPointer: { type: string } };
-    assert.equal(tooltip.axisPointer.type, "shadow");
+    assert.equal(tooltip.axisPointer.type, "line");
+    assert.deepEqual(
+      (dual.option.series as { yAxisIndex: number }[]).slice(2).map((s) => s.yAxisIndex),
+      [0, 1],
+    );
   });
 
   test("单系列横排条形走排行版式，多系列与堆叠按分类计算 plot_gutter", () => {
@@ -299,6 +303,7 @@ describe("双轴、条形图与饼图", () => {
       format: "number",
     });
     assert.equal(rank.layout, "rank");
+    assert.equal(rank.scrollable, undefined);
     assert.equal(rank.height, 2 * RANK_ROW.height);
     assert.deepEqual(rank.option, {});
 
@@ -316,6 +321,7 @@ describe("双轴、条形图与饼图", () => {
       valueLabels: "all",
     });
     assert.equal(grouped.layout, undefined);
+    assert.equal(grouped.scrollable, true);
     assert.ok((grouped.plot_gutter?.left ?? 0) > 0);
     assert.ok((grouped.plot_inset?.right ?? 0) > 0);
 

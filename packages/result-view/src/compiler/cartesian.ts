@@ -4,7 +4,7 @@ import {
   type PresentationPlan,
   type QueryResult,
 } from "@pa/semantic";
-import { buildCartesianChart, buildHorizontalBarChart } from "../chart_config.ts";
+import { buildCartesianChart, buildHorizontalBarChart, SERIES_COLORS } from "../chart_config.ts";
 import type { ChartRow, ChartSourceRow, SeriesDef, ViewChart } from "../components/ViewModels.ts";
 import { monthRangeLabel, periodLabel } from "./format.ts";
 import {
@@ -63,6 +63,10 @@ export function compileCartesian(
   const sourceRows: ChartSourceRow[] = categories.map(() => ({}));
   const deltas = comparisonDeltaIndex(result);
   const overlayBaseline = grid.series[1]?.buckets;
+  const mainSeries = grid.series.findIndex(
+    ({ label }) =>
+      label?.kind === "bucket" && result.metadata.buckets[label.index].kind === "primary",
+  );
   const series = grid.series.map((item, index): SeriesDef => {
     const { measure } = item;
     const key = `s${index}`;
@@ -73,6 +77,15 @@ export function compileCartesian(
       : item.label
         ? labelOf(item.label)
         : measure.title;
+    const bucket = item.label?.kind === "bucket" ? item.label.index : undefined;
+    const categoryPair =
+      index === mainSeries
+        ? result.metadata.comparison_pairs?.find(
+            (pair) =>
+              pair.primary_bucket === bucket &&
+              result.metadata.buckets[pair.comparison_bucket]?.kind === "comparison",
+          )
+        : undefined;
     const series: SeriesDef = {
       key,
       name:
@@ -87,7 +100,7 @@ export function compileCartesian(
       decimals: measure.decimals,
       axis: item.axis,
       mark: item.mark,
-      color: item.color,
+      color: bucket === undefined ? item.color : SERIES_COLORS[index === mainSeries ? 0 : 7],
     };
     const shareValues = rows.map((row, position) => {
       // Unsplit series share one source row per category. Split and overlay series have independent source rows.
@@ -99,16 +112,12 @@ export function compileCartesian(
         sourceRows[position].series ??= {};
         sourceRows[position].series[key] = source;
       }
-      if (source !== undefined && index === 0 && item.buckets && overlayBaseline) {
-        const delta = deltas.at(
-          {
-            primary_bucket: item.buckets[position],
-            comparison_bucket: overlayBaseline[position],
-          },
-          source,
-          measure.key,
-          false,
-        );
+      const pair =
+        index === 0 && item.buckets && overlayBaseline
+          ? { primary_bucket: item.buckets[position], comparison_bucket: overlayBaseline[position] }
+          : categoryPair;
+      if (source !== undefined && pair) {
+        const delta = deltas.at(pair, source, measure.key, false);
         if (delta) {
           series.comparison ??= {
             key: `comparison_${key}`,
@@ -128,13 +137,21 @@ export function compileCartesian(
     }
     return series;
   });
-  const input = { categories, rows, sourceRows, series, valueLabels: grid.valueLabels };
-  if (plan.type === "line")
-    return buildCartesianChart({ ...input, form: "line", markLatest: true });
-  if (plan.vertical) return buildCartesianChart({ ...input, form: "bar" });
-  return buildHorizontalBarChart({
-    ...input,
-    stacked: plan.stacked,
-    format: series[0]?.format ?? "number",
-  });
+  const input = {
+    categories,
+    rows,
+    sourceRows,
+    series,
+    mainSeries: mainSeries < 0 ? undefined : mainSeries,
+    valueLabels: grid.valueLabels,
+  };
+  return plan.type === "line"
+    ? buildCartesianChart({ ...input, form: "line", markLatest: true })
+    : plan.vertical
+      ? buildCartesianChart({ ...input, form: "bar", stacked: plan.stacked })
+      : buildHorizontalBarChart({
+          ...input,
+          stacked: plan.stacked,
+          format: series[0]?.format ?? "number",
+        });
 }

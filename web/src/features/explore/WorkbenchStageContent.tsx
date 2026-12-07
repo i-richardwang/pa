@@ -9,7 +9,14 @@ import {
   ViewPageFooter,
   ViewRenderer,
 } from "@pa/result-view";
-import type { CatalogDto, QueryRunResponseDto, ReportDto, TimeSpec, Wave } from "@pa/semantic";
+import type {
+  CatalogDto,
+  Presentation,
+  QueryRunResponseDto,
+  ReportDto,
+  TimeSpec,
+  Wave,
+} from "@pa/semantic";
 import { PlayIcon, RefreshCwIcon, SlidersHorizontalIcon, TableIcon, XIcon } from "lucide-react";
 import type * as React from "react";
 import {
@@ -24,7 +31,7 @@ import {
   TooltipTrigger,
 } from "#/ui/index";
 import { ChartStage, ChartStageHeading } from "./ChartStage";
-import { VISIBILITY_LABELS, type WorkbenchDraft } from "./draft";
+import { canonicalSerialize, VISIBILITY_LABELS, type WorkbenchDraft } from "./draft";
 import { TimeBar } from "./TimeBar";
 
 export function WorkbenchStageContent({
@@ -47,6 +54,7 @@ export function WorkbenchStageContent({
   inspectorOpen,
   viewActions,
   onChangeDraftName,
+  onChangePresentation,
   onChangeTime,
   onClearOrgFilter,
   onRunQuery,
@@ -74,6 +82,7 @@ export function WorkbenchStageContent({
   inspectorOpen: boolean;
   viewActions: ViewActions;
   onChangeDraftName: (name: string) => void;
+  onChangePresentation: (presentation: Presentation) => void;
   onChangeTime: (time: TimeSpec) => void;
   onClearOrgFilter: () => void;
   onRunQuery: () => void;
@@ -132,6 +141,17 @@ export function WorkbenchStageContent({
     ) : (
       <PageFooterBand leading={timeBarNode} />
     );
+
+  const fallbackActions =
+    compiledView?.fallbackReason && draft.presentation.type !== "table" ? (
+      <Button
+        onClick={() => onChangePresentation({ type: "table" })}
+        size="compact"
+        variant="default"
+      >
+        采用表格
+      </Button>
+    ) : undefined;
 
   return (
     <ChartStage
@@ -236,7 +256,18 @@ export function WorkbenchStageContent({
                 : "flex min-h-0 flex-1 flex-col"
             }
           >
-            <ViewRenderer onDrilldown={onDrilldown} compiled={compiledView} scene="page" />
+            <ViewRenderer
+              compiled={compiledView}
+              fallbackActions={fallbackActions}
+              fallbackReason={
+                run?.presentation_fallback &&
+                canonicalSerialize(draft.presentation) === canonicalSerialize(run.presentation)
+                  ? run.presentation_fallback.reason
+                  : undefined
+              }
+              onDrilldown={onDrilldown}
+              scene="page"
+            />
           </div>
         ) : (
           <EmptyPanel

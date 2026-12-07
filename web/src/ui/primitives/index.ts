@@ -26,6 +26,7 @@ export * from "./notebook.tsx";
 export * from "./pagination.tsx";
 export * from "./popover-list.tsx";
 export * from "./popover.tsx";
+export * from "./radio.tsx";
 export * from "./scroll-area.tsx";
 export * from "./select.tsx";
 export * from "./sheet.tsx";

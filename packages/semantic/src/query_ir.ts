@@ -1,3 +1,4 @@
+import type { CatalogDto } from "./api_contracts.ts";
 import { z } from "zod";
 import {
   calcOperand,
@@ -113,6 +114,7 @@ export function metricFeasibility(catalog: SemanticCatalog, metric: Metric) {
     yearScoped = false,
     explicit = false,
     calendar = false;
+  const chains = new Map<string, { levels: string[] }>();
   let available: Set<string> | undefined;
   function visit(m: Metric) {
     if (visited.has(m.id)) return;
@@ -128,6 +130,9 @@ export function metricFeasibility(catalog: SemanticCatalog, metric: Metric) {
       const source = requireReference(catalog.timeSources, ds.time_source);
       calendar ||= source.kind === "calendar";
       explicit ||= source.kind === "observation" || source.comparison_policy === "explicit_only";
+      for (const chain of ds.hierarchies)
+        if (chain.levels.every((key) => catalog.dimensions.has(key)))
+          chains.set(JSON.stringify(chain.levels), { levels: chain.levels });
       const dims = ds.dimensions.filter((d) => !d.internal).map((d) => d.id);
       available = new Set(dims.filter((id) => !available || available.has(id)));
     }
@@ -139,6 +144,7 @@ export function metricFeasibility(catalog: SemanticCatalog, metric: Metric) {
     year_scoped: yearScoped,
     explicit,
     calendar,
+    hierarchies: [...chains.values()],
     dimensions: [...(available ?? [])],
     incompatible_dimensions: [...incompatible].map(([dimension, reason]) => ({
       dimension,
@@ -168,10 +174,68 @@ export interface FeasibilityCatalog {
       title?: string;
       internal?: boolean;
       capabilities?: { percent_of_total?: boolean };
-      feasibility: ReturnType<typeof metricFeasibility>;
+      format?: string;
+      additive?: boolean;
+      feasibility: CatalogDto["measures"][number]["feasibility"];
     }
   >;
 }
+export function buildFeasibilityCatalog(catalog: CatalogDto): FeasibilityCatalog {
+  return {
+    hierarchies: catalog.hierarchies,
+    as_of_month: catalog.as_of_month,
+    dimensions: new Map(catalog.dimensions.map((dimension) => [dimension.id, dimension])),
+    metrics: new Map(catalog.measures.map((measure) => [measure.id, measure])),
+  };
+}
+
+export function metricDatasets(c: SemanticCatalog, metrics: Iterable<Metric>) {
+  const datasets = new Set<string>(),
+    visited = new Set<string>();
+  function visit(metric: Metric) {
+    if (visited.has(metric.id)) return;
+    visited.add(metric.id);
+    if ("dataset" in metric) datasets.add(metric.dataset);
+    for (const id of dependencies(metric)) visit(requireReference(c.metrics, id));
+  }
+  for (const metric of metrics) visit(metric);
+  return datasets;
+}
+export function queryHierarchies(catalog: SemanticCatalog | FeasibilityCatalog, q: SemanticQuery) {
+  if (!("datasets" in catalog)) {
+    return q.columns.flatMap((col) =>
+      col.kind === "calc"
+        ? []
+        : (catalog.metrics.get(col.metric)?.feasibility.hierarchies ?? catalog.hierarchies ?? []),
+    );
+  }
+  const metrics = q.columns.flatMap((col) => {
+    const metric = col.kind !== "calc" && catalog.metrics.get(col.metric);
+    return metric ? [metric] : [];
+  });
+  return [...metricDatasets(catalog, metrics)].flatMap(
+    (id) => requireReference(catalog.datasets, id).hierarchies,
+  );
+}
+
+export function isLockedGroupingDimension(query: SemanticQuery, key: string) {
+  return (
+    query.filters?.some(
+      (filter) =>
+        filter.dimension === key && filter.op === "one_of" && new Set(filter.value).size === 1,
+    ) ?? false
+  );
+}
+
+export function metricIsAdditive(metric: Metric) {
+  return (
+    "agg" in metric &&
+    ["count", "sum"].includes(metric.agg.op) &&
+    metric.time_contract.aggregation !== "average" &&
+    !["percent", "percentage_point"].includes(metric.format)
+  );
+}
+
 export function completeGroupingDimensions(
   q: SemanticQuery,
   dimensions: FeasibilityCatalog["dimensions"],
@@ -237,21 +301,7 @@ export function validateQueryFeasibility(
     return d;
   }
   const dimTitle = (k: string) => catalog.dimensions.get(k)?.title ?? k;
-  const usedDatasets = new Set<string>();
-  if ("datasets" in catalog) {
-    const seen = new Set<string>();
-    function visit(m?: Metric) {
-      if (!m || seen.has(m.id)) return;
-      seen.add(m.id);
-      if ("dataset" in m) usedDatasets.add(m.dataset);
-      for (const dep of dependencies(m)) visit(catalog.metrics.get(dep) as Metric | undefined);
-    }
-    for (const col of q.columns) if (col.kind !== "calc") visit(catalog.metrics.get(col.metric));
-  }
-  const hierarchies =
-    "datasets" in catalog
-      ? [...usedDatasets].flatMap((id) => requireReference(catalog.datasets, id).hierarchies)
-      : (catalog.hierarchies ?? []);
+  const hierarchies = queryHierarchies(catalog, q);
   const expanded = new Set(completeGroupingDimensions(q, catalog.dimensions, hierarchies));
   if (expanded.size > 12)
     issue(

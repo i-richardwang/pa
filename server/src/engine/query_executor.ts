@@ -1,5 +1,7 @@
 import {
   requireReference,
+  metricIsAdditive,
+  isLockedGroupingDimension,
   buildStructureTitle,
   validateQueryFeasibility,
   formatRoundedNumber,
@@ -40,11 +42,7 @@ function columns(c: AuthorizedCatalog, plan: Plan): ColumnMetadata[] {
       role: "dimension",
       label_for,
       user_note: d.user_note,
-      locked_single_value:
-        plan.q.filters?.some(
-          (f) =>
-            f.dimension === (label_for ?? key) && f.op === "one_of" && new Set(f.value).size === 1,
-        ) ?? false,
+      locked_single_value: isLockedGroupingDimension(plan.q, label_for ?? key),
     });
   };
   for (const d of plan.dimensions) {
@@ -102,12 +100,7 @@ function columns(c: AuthorizedCatalog, plan: Plan): ColumnMetadata[] {
         col.kind === "percent_of_total"
           ? { kind: col.kind, metric: col.metric, over_dimension: col.over_dimension }
           : { kind: col.kind, metric: col.metric },
-      additive:
-        col.kind === "metric" &&
-        "agg" in metric &&
-        ["count", "sum"].includes(metric.agg.op) &&
-        metric.time_contract.aggregation !== "average" &&
-        !["percent", "percentage_point"].includes(format),
+      additive: col.kind === "metric" && metricIsAdditive(metric),
       formula_summary:
         col.kind === "percent_of_total"
           ? `${metric.title} ÷ 按${requireReference(c.dimensions, col.over_dimension).title}汇总的${metric.title}`

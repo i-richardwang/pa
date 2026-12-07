@@ -305,6 +305,7 @@ export const usageSummaryDto = z.object({
 });
 const directoryGroup = z.object({ id: name, title: name, description: z.string() });
 const feasibilityDto = z.object({
+  hierarchies: z.array(z.object({ levels: z.array(id) })).optional(),
   monthly: z.boolean(),
   year_scoped: z.boolean(),
   explicit: z.boolean(),
@@ -314,6 +315,7 @@ const feasibilityDto = z.object({
 });
 const hierarchyDto = z.object({ id, title: z.string().optional(), levels: z.array(id) });
 export const catalogMeasure = directoryGroup.extend({
+  additive: z.boolean().optional(),
   domain: id,
   format: valueFormat,
   decimals,

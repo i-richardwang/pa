@@ -119,7 +119,7 @@ export function DataPanelSortSection({
         checked={query.summary === "grand_total"}
         indent
         label="显示总计"
-        onCheckedChange={(checked) => onChange(setIncludeTotals(draft, checked))}
+        onCheckedChange={(checked) => onChange(setIncludeTotals(draft, checked, catalog))}
         tooltip="沿用当前筛选与期间计算跨分组总计行；开启后表格列轴将自动移除业务维度。"
       />
 

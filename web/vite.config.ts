@@ -25,6 +25,30 @@ export default defineConfig(({ command, mode }) => {
       // 基线低于 light-dark() 原生支持版本时 lightningcss 会降级为系统媒体查询，需与 vite.widgets.config.ts 同步。
       cssTarget: ["chrome123", "safari17.5", "firefox120"],
     },
+    environments: {
+      client: {
+        build: {
+          rolldownOptions: {
+            output: {
+              // Base UI 控件在模块初始化时读取共享依赖，跨包分块须保留执行顺序。
+              strictExecutionOrder: true,
+              codeSplitting: {
+                includeDependenciesRecursively: false,
+                groups: [
+                  { name: "charts", test: /node_modules[/\\]echarts[/\\]/ },
+                  { name: "graphics", test: /node_modules[/\\]zrender[/\\]/ },
+                  {
+                    name: "controls",
+                    test: /node_modules[/\\](?:@(?:base|floating)-ui|tailwind-merge)[/\\]/,
+                  },
+                  { name: "semantic", test: /packages[/\\]semantic[/\\]/ },
+                ],
+              },
+            },
+          },
+        },
+      },
+    },
     ssr: {
       // The HTTP listener and Start must close the same runtime singleton.
       external: ["@pa/server", ...nativeModules],

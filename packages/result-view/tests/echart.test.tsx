@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   buildCartesianChart,
+  buildPieChart,
   buildHorizontalBarChart,
   CHART_CHROME,
   CHART_DARK_COLORS,
@@ -9,9 +10,6 @@ import {
   PLOT_PADDING,
   PLOT_RADIUS,
   SERIES_COLORS,
-  SERIES_Z,
-  haloZ,
-  seriesZ,
 } from "../src/chart_config.ts";
 import { plotRect, renderOption, type RenderState } from "../src/compiler/chart_render.ts";
 import {
@@ -21,7 +19,7 @@ import {
   ViewChartCanvas,
 } from "../src/components/EChart.tsx";
 import type { ViewChart } from "../src/components/ViewModels.ts";
-import { renderHtml } from "./_dom.ts";
+import { act, cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
 
 const state = (over: Partial<RenderState> = {}): RenderState => ({
   dark: false,
@@ -89,42 +87,43 @@ const RANK_BAR = buildHorizontalBarChart({
   format: "number",
 });
 
-test("图例行与绘图区左边缘按场景对齐", async () => {
+test("图例行与绘图区左边缘按场景对齐", () => {
   const padX = (className: string) =>
     className
       .split(/\s+/)
       .filter((name) => /^(?:px|pl|pr)-/.test(name))
       .sort();
-  const legendClass = async (scene: "card" | "tile" | "page") => {
-    const html = await renderHtml(<ViewChartCanvas chart={MULTI_BAR} scene={scene} />);
+  const legendClass = (scene: "card" | "tile" | "page") => {
+    const html = renderHtml(<ViewChartCanvas chart={MULTI_BAR} scene={scene} />);
     return html.match(/<div class="(flex shrink-0 flex-wrap[^"]*)"/)?.[1] ?? "";
   };
-  expect(padX(await legendClass("card"))).toEqual(["px-4"]);
-  expect(padX(await legendClass("page"))).toEqual(["px-0"]);
-  expect(padX(await legendClass("tile"))).toEqual(["px-0"]);
-  expect(await renderHtml(<ViewChartCanvas chart={MULTI_BAR} scene="page" />)).toContain(
+  expect(padX(legendClass("card"))).toEqual(["px-4"]);
+  expect(padX(legendClass("page"))).toEqual(["px-0"]);
+  expect(padX(legendClass("tile"))).toEqual(["px-0"]);
+  expect(renderHtml(<ViewChartCanvas chart={MULTI_BAR} scene="page" />)).toContain(
     chartMarkerClass(),
   );
 });
 
-test("触屏设备上图例同时显示最后一个时间桶的名称和数值，桌面端不显示", async () => {
-  const html = await renderHtml(<ViewChartCanvas chart={TREND_LINE} scene="page" />);
+test("触屏设备上图例同时显示最后一个时间桶的名称和数值，桌面端不显示", () => {
+  const html = renderHtml(<ViewChartCanvas chart={TREND_LINE} scene="page" />);
   expect(html).toContain("140");
   expect(html).toContain("2026-02");
   for (const marker of ["140", "2026-02"]) {
     const at = html.indexOf(marker);
     expect(html.slice(Math.max(0, at - 220), at)).toContain("pointer-coarse:block");
   }
-  const barHtml = await renderHtml(<ViewChartCanvas chart={MULTI_BAR} scene="page" />);
+  const barHtml = renderHtml(<ViewChartCanvas chart={MULTI_BAR} scene="page" />);
   expect(barHtml).not.toContain("pointer-coarse:block");
 });
 
 test("聚焦只改变颜色与层级，不改变绘图区尺寸", () => {
-  const z = (focused: number | null) => seriesOf(MULTI_BAR, { focused }).map((s) => s.z);
-  expect(z(1).slice(0, 2)).toEqual([seriesZ(0), SERIES_Z.focused]);
-  expect(z(null).slice(0, 2)).toEqual([seriesZ(0), seriesZ(1)]);
-  expect(haloZ(1)).toBeGreaterThan(seriesZ(0));
-  expect(haloZ(1)).toBeLessThan(seriesZ(1));
+  const levels = (focused: number | null) =>
+    seriesOf(MULTI_BAR, { focused }).map((series) => Number(series.z));
+  const [base, second] = levels(null);
+  const [background, focused] = levels(1);
+  expect(background).toBe(base);
+  expect(focused).toBeGreaterThan(second);
 
   const colors = (over: Partial<RenderState>) =>
     seriesOf(MULTI_BAR, over)
@@ -167,27 +166,27 @@ test("钉住期间指针停在钉住的数据点上，取消钉住后恢复跟�
   expect(calls).toEqual([]);
 });
 
-test("绘图区域有圆角，瓦片场景不画边框", async () => {
-  const slabOf = async (scene: "card" | "tile" | "page") =>
-    (await renderHtml(<ViewChartCanvas chart={MULTI_BAR} scene={scene} />)).match(
+test("绘图区域有圆角，瓦片场景不画边框", () => {
+  const slabOf = (scene: "card" | "tile" | "page") =>
+    renderHtml(<ViewChartCanvas chart={MULTI_BAR} scene={scene} />).match(
       /<div[^>]*data-slot="plot-surface"[^>]*>/,
     )?.[0] ?? "";
 
-  const card = await slabOf("card");
+  const card = slabOf("card");
   expect(card).toContain("border-pa-line");
   expect(card).toMatch(new RegExp(`border-radius:\\s*${PLOT_RADIUS}px`));
   expect(card).toMatch(new RegExp(`inset-inline-start:\\s*${plotRect(MULTI_BAR, "card").left}px`));
   expect(plotRect(MULTI_BAR, "card").left).toBeGreaterThan(PLOT_PADDING.card.left);
 
-  const tile = await slabOf("tile");
+  const tile = slabOf("tile");
   expect(tile).not.toContain("border-pa-line");
   expect(tile).not.toContain("border-radius");
   expect(PLOT_FRAME.card).not.toBe(PLOT_FRAME.tile);
 });
 
-test("排行样式逐行显示，条形长度按最大值归一化，不使用 echarts 容器", async () => {
+test("排行样式逐行显示，条形长度按最大值归一化，不使用 echarts 容器", () => {
   expect(RANK_BAR.layout).toBe("rank");
-  const html = await renderHtml(<ViewChartCanvas chart={RANK_BAR} scene="card" />);
+  const html = renderHtml(<ViewChartCanvas chart={RANK_BAR} scene="card" />);
   for (const text of ["研发", "市场", "120", "30"]) expect(html).toContain(text);
   expect(html).toMatch(/width:\s*100%/);
   expect(html).toMatch(/width:\s*25%/);
@@ -241,9 +240,101 @@ test("读数订阅的清理只使用订阅时拿到的引用，实例 dispose �
   expect(() => releaseAxis?.()).not.toThrow();
 });
 
-test("RankRows 在 card 场景为 PlotSlab 留白与边框预留高度避免裁切末尾行", async () => {
-  const html = await renderHtml(<ViewChartCanvas chart={RANK_BAR} scene="card" />);
+test("RankRows 在 card 场景为 PlotSlab 留白与边框预留高度避免裁切末尾行", () => {
+  const html = renderHtml(<ViewChartCanvas chart={RANK_BAR} scene="card" />);
   // RANK_BAR 有 2 行（2 * 44 = 88px），叠加 top(0) + bottom(12) + border(2) = 102px
   expect(html).toMatch(/height:\s*102px/);
   expect(html).toMatch(/bottom:\s*12px/);
+});
+
+test("横向多系列柱图在 fill 场景启用内部纵向滚动，图例固定在滚动区外", () => {
+  const html = renderHtml(<ViewChartCanvas chart={MULTI_BAR} scene="page" />);
+  expect(html).toContain('data-slot="chart-scroll-area"');
+  expect(html.indexOf('data-slot="chart-legend"')).toBeLessThan(
+    html.indexOf('data-slot="chart-scroll-area"'),
+  );
+  const lineHtml = renderHtml(<ViewChartCanvas chart={TREND_LINE} scene="page" />);
+  expect(lineHtml).not.toContain('data-slot="chart-scroll-area"');
+});
+
+test("卡片横向多系列图的绘图区限高，图例留在滚动区外", () => {
+  const html = renderHtml(<ViewChartCanvas chart={{ ...MULTI_BAR, height: 1200 }} scene="card" />);
+  expect(html).toContain('data-slot="chart-scroll-area"');
+  expect(html).toMatch(/max-height:\s*352px/);
+  expect(html).toMatch(/height:\s*1200px/);
+  expect(html.indexOf('data-slot="chart-legend"')).toBeLessThan(
+    html.indexOf('data-slot="chart-scroll-area"'),
+  );
+});
+
+test("十个扇区的饼图完整显示图例", () => {
+  const rows = Array.from({ length: 10 }, (_, i) => ({
+    label: `类别${i + 1}`,
+    value: 1,
+    share: 0.1,
+  }));
+  const chart = buildPieChart({ seriesName: "数量", format: "number", rows, total: 10 });
+  const { container } = render(<ViewChartCanvas chart={chart} scene="card" />);
+  const legend = container.querySelector('[data-slot="chart-legend"]');
+  expect(legend?.querySelectorAll("button").length).toBe(10);
+  for (const row of rows) expect(legend?.textContent).toContain(row.label);
+  expect(legend?.querySelector("[aria-expanded]")).toBeNull();
+  cleanup();
+});
+
+test("长图例按原序折叠、展开并保留全部系列颜色，焦点暂时突出单条系列", async () => {
+  const series = Array.from({ length: 10 }, (_, i) => ({
+    key: `s${i}`,
+    name: `部门${i + 1}`,
+    format: "number" as const,
+    axis: 0 as const,
+  }));
+  const row = Object.fromEntries(series.map((item, i) => [item.key, (i + 1) * 10]));
+  const crowded = buildCartesianChart({
+    form: "line",
+    categories: ["2026-01", "2026-02"],
+    rows: [row, row],
+    series,
+    markLatest: true,
+  });
+
+  const { getByRole, queryByRole, getAllByRole } = render(
+    <ViewChartCanvas chart={crowded} scene="page" />,
+  );
+  const toggle = getByRole("button", { name: "其余 2 项" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  const legends = () => getAllByRole("button", { name: /^部门/ });
+  expect(legends().length).toBe(8);
+  expect(queryByRole("button", { name: /^部门9/ })).toBeNull();
+  const colors = () =>
+    legends().map((button) => button.querySelector("span")?.style.backgroundColor);
+  const palette = crowded.model.legend.map(({ color }) => {
+    const marker = document.createElement("span");
+    marker.style.backgroundColor = color;
+    return marker.style.backgroundColor;
+  });
+  expect(colors()).toEqual(palette.slice(0, 8));
+  const lines = seriesOf(crowded).slice(0, series.length);
+  expect(lines.map((s) => (s.lineStyle as { color: string }).color)).toEqual(
+    crowded.model.legend.map((s) => s.color),
+  );
+  await act(() => {
+    fireEvent.click(toggle);
+  });
+  expect(colors()).toEqual(palette);
+  const last = legends()[9];
+  await act(() => {
+    last.focus();
+  });
+  expect(colors()[9]).toBe(palette[9]);
+  expect(colors()[0]).not.toBe(palette[0]);
+  await act(() => {
+    last.blur();
+  });
+  expect(colors()).toEqual(palette);
+  await act(() => {
+    fireEvent.click(getByRole("button", { name: "收起图例" }));
+  });
+  expect(colors()).toEqual(palette.slice(0, 8));
+  cleanup();
 });

@@ -279,6 +279,7 @@ export function ReportTile({
           error={errorMessage}
           loadingLabel="正在加载报告…"
           onDrilldown={!editing && run ? handleDrilldown : undefined}
+          fallbackReason={run?.presentation_fallback?.reason}
           presentation={run?.presentation}
           result={run?.result ?? null}
           scene="tile"
