@@ -76,7 +76,7 @@ function placeIndicator(indicator: HTMLElement, slide: boolean): void {
   }
 }
 
-export type ToggleGroupProps = ToggleGroupPrimitive.Props &
+type ToggleGroupProps = ToggleGroupPrimitive.Props &
   VariantProps<typeof toggleGroupVariants>;
 
 export function ToggleGroup({

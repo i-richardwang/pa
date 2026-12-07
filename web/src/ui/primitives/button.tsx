@@ -8,7 +8,7 @@ import { cn } from "#/lib/cn";
 export const FOCUS_RING =
   "focus-visible:outline-none focus-visible:ring-[1.5px] focus-visible:ring-interactive-base";
 
-export const CONTROL_SURFACE =
+const CONTROL_SURFACE =
   "border border-trans-10 bg-surface-control shadow-control md:hover:border-trans-15 md:hover:bg-surface-control-hover dark:border-trans-5 dark:md:hover:border-trans-10";
 
 const FILLED_DISABLED =
