@@ -77,7 +77,7 @@ async function verifyExploreWorkbenchAndReports(page) {
     .first()
     .click();
 
-  await page.getByLabel("添加分组维度", { exact: true }).click();
+  await button(page, "分组").click();
   const dimSearch = page.getByPlaceholder("搜索分组维度").first();
   await dimSearch.fill("组织");
   await page.getByRole("option", { name: /组织/ }).first().click();
@@ -224,7 +224,7 @@ async function verifyExploreWorkbenchAndReports(page) {
   await button(page, "样式").click();
   await button(page, "指标卡").click();
   await button(page, "数据").click();
-  await page.getByLabel("添加分组维度", { exact: true }).click();
+  await button(page, "分组").click();
   await page.getByPlaceholder("搜索分组维度").fill("组织");
   await page.getByRole("option", { name: /组织/ }).first().click();
   await button(page, "保存").first().click();
