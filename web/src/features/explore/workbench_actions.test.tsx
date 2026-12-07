@@ -259,7 +259,7 @@ describe("useWorkbenchActions", () => {
     await new Promise((done) => setTimeout(done, 400));
     expect(calls).toHaveLength(3);
 
-    const sessions = new Set(calls.map((call) => call.data.session_id));
+    const sessions = new Set(calls.map((call) => call.data.workbench_session_id));
     expect(sessions.size).toBe(1);
     expect(String([...sessions][0])).toMatch(/^[0-9a-f-]{36}$/);
   });

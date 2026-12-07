@@ -250,15 +250,17 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
     expect(closed).toEqual(["维度"]);
   });
 
-  test("页面的同步更新与标题栏、右栏在同一次提交内呈现", async () => {
+  test("页面的同步更新与标题栏、右栏在同一次提交内呈现，页面不因自己发布的值重新渲染", async () => {
     const { ShellChromeProvider, useTitlebarActions, useSetStageAside, useSetTitlebarActions } =
       chrome;
     const { flushSync } = await import("react-dom");
     let setDirection: (next: string) => void = () => {};
+    let pageRenders = 0;
 
     function Page(): React.ReactElement {
       const [direction, set] = React.useState("纵向");
       setDirection = set;
+      pageRenders += 1;
       useSetTitlebarActions(
         React.useMemo(() => <span data-testid="titlebar">{direction}</span>, [direction]),
       );
@@ -287,6 +289,7 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
     const texts = () =>
       ["stage", "titlebar", "aside"].map((id) => view.getByTestId(id).textContent);
     expect(texts()).toEqual(["纵向", "纵向", "纵向"]);
+    expect(pageRenders).toBe(1);
 
     const actEnvironment = Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT");
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
@@ -297,6 +300,7 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
     try {
       flushSync(() => setDirection("横向"));
       expect(texts()).toEqual(["横向", "横向", "横向"]);
+      expect(pageRenders).toBe(2);
     } finally {
       if (actEnvironment)
         Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", actEnvironment);
