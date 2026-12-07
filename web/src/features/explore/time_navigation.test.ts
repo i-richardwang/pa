@@ -11,6 +11,7 @@ import {
 import {
   adoptWindow,
   grainChoices,
+  observationOptions,
   periodKey,
   periodOptions,
   presetOf,
@@ -333,6 +334,28 @@ describe("footer time navigation", () => {
     });
   });
 
+  test("returning to the anchor restores rolling windows of any length and year-to-date", () => {
+    const eighteen = { kind: "trailing", count: 18, unit: "month", grain: "month" } as const;
+    const back = stepTime(eighteen, -1, anchor, []);
+    expect(back).toEqual({ kind: "range", from: "2023-09", to: "2025-02", grain: "month" });
+    expect(back && stepTime(back, 1, anchor, [])).toEqual(eighteen);
+
+    const ytd = { kind: "ytd", grain: "quarter", compare: "previous_year" } as const;
+    const lastYear = stepTime(ytd, -1, anchor, []);
+    expect(lastYear).toEqual({
+      kind: "year",
+      year: 2025,
+      grain: "quarter",
+      compare: "previous_year",
+    });
+    expect(lastYear && stepTime(lastYear, 1, anchor, [])).toEqual(ytd);
+    expect(stepTime({ kind: "year", year: 2024, grain: "month" }, 1, anchor, [])).toEqual({
+      kind: "year",
+      year: 2025,
+      grain: "month",
+    });
+  });
+
   test("steps between single observation waves", () => {
     const latest = { kind: "observation", selection: { kind: "latest" } } as const;
     expect(stepTime(latest, -1, anchor, WAVES)).toEqual({
@@ -350,6 +373,34 @@ describe("footer time navigation", () => {
     expect(
       stepTime({ kind: "observation", selection: { kind: "last_n", count: 2 } }, -1, anchor, WAVES),
     ).toBeUndefined();
+  });
+
+  test("stepping and picking waves keep the observation comparison", () => {
+    const compared = (id: string, compare_id?: string) =>
+      ({
+        kind: "observation",
+        selection: { kind: "occurrence", id, ...(compare_id ? { compare_id } : {}) },
+      }) as const;
+    expect(stepTime(compared("w1", "w3"), 1, anchor, WAVES)).toEqual(compared("w2", "w3"));
+    expect(stepTime(compared("w2", "w1"), 1, anchor, WAVES)).toEqual(compared("w3", "w1"));
+    expect(stepTime(compared("w2", "w3"), 1, anchor, WAVES)).toEqual({
+      kind: "observation",
+      selection: { kind: "latest" },
+    });
+    expect(stepTime(compared("w3", "w1"), -1, anchor, WAVES)).toEqual(compared("w2", "w1"));
+
+    const options = observationOptions(compared("w1", "w3").selection, WAVES);
+    expect(options.map((option) => option.label)).toEqual([
+      "2026 H1 调研",
+      "2025 H2 调研",
+      "2025 H1 调研",
+    ]);
+    expect(options.map((option) => option.time)).toEqual([
+      compared("w3"),
+      compared("w2", "w3"),
+      compared("w1", "w3"),
+    ]);
+    expect(observationOptions({ kind: "latest" }, WAVES)[0]?.label).toBe("最新期次");
   });
 
   test("offers grains in a fixed order and none for single months", () => {

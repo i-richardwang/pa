@@ -222,7 +222,12 @@ export function createReportService(
     },
     archive: (p: Principal, id: string, r: number) => change(p, id, {}, r, true),
     restore: (p: Principal, id: string, r: number) => change(p, id, {}, r, false),
-    async run(p: Principal, id: string, input: z.input<typeof queryOverrides> = {}) {
+    async run(
+      p: Principal,
+      id: string,
+      input: z.input<typeof queryOverrides> = {},
+      signal?: AbortSignal,
+    ) {
       const r = active(p, id),
         q = effectiveQuery(r.query_ir, input);
       return {
@@ -230,6 +235,7 @@ export function createReportService(
           reconcileChannels: q.changed,
           source: "report",
           title: r.name,
+          signal,
         })),
         time_override_status: q.time_override_status,
       };

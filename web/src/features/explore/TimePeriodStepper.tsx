@@ -16,7 +16,8 @@ import {
 import { summarizeResolvedTime } from "#/ui/kit/time_presentation";
 import {
   adoptWindow,
-  type PeriodOption,
+  OBSERVATION_LATEST,
+  observationOptions,
   periodKey,
   periodLabel,
   periodOptions,
@@ -30,22 +31,6 @@ const CUSTOM_MONTH = "custom:month";
 const CUSTOM_RANGE = "custom:range";
 const ENTER_OBSERVATION = "mode:observation";
 const ENTER_CALENDAR = "mode:calendar";
-
-const OBSERVATION_LATEST: TimeSpec = { kind: "observation", selection: { kind: "latest" } };
-
-function observationOptions(waves: readonly Wave[]): PeriodOption[] {
-  const pinned = [...waves].reverse().map((wave) => {
-    const time: TimeSpec = {
-      kind: "observation",
-      selection: { kind: "occurrence", id: wave.id },
-    };
-    return { key: periodKey(time), label: wave.title, time };
-  });
-  return [
-    { key: periodKey(OBSERVATION_LATEST), label: "最新期次", time: OBSERVATION_LATEST },
-    ...pinned,
-  ];
-}
 
 function OptionItem({
   value,
@@ -82,7 +67,7 @@ export function TimePeriodStepper({
   const [picker, setPicker] = useState<"month" | "range" | null>(null);
   const observation = value.kind === "observation";
   const options = observation
-    ? observationOptions(waves)
+    ? observationOptions(value.selection, waves)
     : periodOptions(scope, value, anchor, single);
   const calendarEntry = single
     ? adoptWindow({ kind: "latest_month" }, value, true)

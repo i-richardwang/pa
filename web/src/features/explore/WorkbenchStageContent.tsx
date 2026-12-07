@@ -80,6 +80,7 @@ export function WorkbenchStageContent({
   conflictActive,
   runError,
   isRunning,
+  stale,
   diagnostics,
   inspectorOpen,
   onChangeDraftName,
@@ -105,6 +106,7 @@ export function WorkbenchStageContent({
   conflictActive: boolean;
   runError: string | null;
   isRunning: boolean;
+  stale: boolean;
   diagnostics: readonly Diagnostic[];
   inspectorOpen: boolean;
   onChangeDraftName: (name: string) => void;
@@ -156,10 +158,10 @@ export function WorkbenchStageContent({
   } else if (compiledView) {
     body = (
       <div
-        aria-busy={isRunning || undefined}
+        aria-busy={stale || undefined}
         className={cn(
           "flex min-h-0 flex-1 flex-col transition-opacity duration-300",
-          isRunning && "opacity-50",
+          stale && "opacity-50",
         )}
       >
         <ViewRenderer
@@ -171,7 +173,7 @@ export function WorkbenchStageContent({
               ? run.presentation_fallback.reason
               : undefined
           }
-          onDrilldown={onDrilldown}
+          onDrilldown={stale ? undefined : onDrilldown}
           scene="page"
         />
       </div>

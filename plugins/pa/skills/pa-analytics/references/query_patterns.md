@@ -23,5 +23,5 @@
 - 多维指标 Top-N 可用 `sort.dimension` 按指定层级排名并保留该层级入选项的细分。按维度值排序用 `sort.by: "dimension"` 并指定 `sort.dimension`。
 - `having` 筛选结果列，例如 `{"column":"headcount","op":"ne","value":0}`。判空用 `is_null` 或 `is_not_null`，省略 `value`。受保护的单元格不能满足任何 `having` 谓词，包括判空。
 - 结构占比使用 `percent_of_total`，并指明 `metric` 和 `over_dimension`。逐行 `calc` 的 `expr.left`、`expr.right` 可引用列键或用 `{"literal":100}` 表示常数，至少一项须引用结果列。
-- 省略 `presentation` 时按查询形态取默认图型：多期间为折线，单期间带维度为柱图，单期间无维度为指标卡，带总计时为表格。需要表格等其他呈现时显式传入 `presentation`。
+- 省略 `presentation` 时按查询形态取默认图型：多期间为折线，单期间带维度为柱图，单期间无维度为指标卡；带总计或该图型画不全默认指标时为表格。需要其他呈现时显式传入 `presentation`。
 - 总计请求使用 `summary: "grand_total"` 并读取 `summary_rows`。整段指标值与其对照读 `result.totals`。

@@ -130,7 +130,13 @@ export function createRunStore(
     p: Principal,
     input: SemanticQuery,
     view?: Presentation,
-    options?: { source?: QueryRunSource; title?: string; reconcileChannels?: boolean },
+    options?: {
+      source?: QueryRunSource;
+      title?: string;
+      reconcileChannels?: boolean;
+      session?: string;
+      signal?: AbortSignal;
+    },
   ) {
     const source = options?.source ?? "explore";
     const start = performance.now();
@@ -149,6 +155,7 @@ export function createRunStore(
           })
         : requested;
       const display = resultPresentation(result, savedView, !!query.summary);
+      options?.signal?.throwIfAborted();
       const run_id = randomUUID();
       prune();
       const metadata = {
@@ -160,7 +167,7 @@ export function createRunStore(
         duration_ms: Math.round(performance.now() - start),
       };
       db.prepare(
-        "INSERT INTO query_run(id,user_id,query_ir_json,metadata_json,expires_at,source,title) VALUES(?,?,?,?,?,?,?)",
+        "INSERT INTO query_run(id,user_id,query_ir_json,metadata_json,expires_at,source,title,session_id) VALUES(?,?,?,?,?,?,?,?)",
       ).run(
         run_id,
         p.userId,
@@ -169,6 +176,7 @@ export function createRunStore(
         new Date(Date.now() + runRetentionDays[source] * 86400000).toISOString(),
         source,
         options?.title ?? result.structure_title,
+        options?.session ?? null,
       );
       usage.log(p, "run_query", "ok", performance.now() - start, {
         subject: queryUsageSubject(query),
@@ -184,6 +192,7 @@ export function createRunStore(
         explore_url: `${baseUrl}/explore?from_run=${run_id}`,
       };
     } catch (e) {
+      if (options?.signal?.aborted) throw e;
       const { error } = describeError(e);
       usage.log(p, "run_query", "error", performance.now() - start, {
         error_code: error.code,
@@ -219,6 +228,12 @@ export function createRunStore(
         : [];
       const filter = `FROM query_run WHERE user_id=?
         AND source IN (SELECT value FROM json_each(?))
+        AND (session_id IS NULL
+          OR NOT EXISTS (SELECT 1 FROM query_run AS newer
+            WHERE newer.user_id=query_run.user_id AND newer.session_id=query_run.session_id
+              AND newer.rowid>query_run.rowid)
+          OR EXISTS (SELECT 1 FROM export_audit
+            WHERE export_audit.run_id=query_run.id AND export_audit.outcome='created'))
         AND julianday(created_at)>=coalesce(julianday(?), julianday('now',?))
         AND (? IS NULL OR julianday(created_at)<=julianday(?))
         AND (? = ''
