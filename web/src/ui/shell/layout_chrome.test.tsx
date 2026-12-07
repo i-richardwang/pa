@@ -258,6 +258,54 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
     expect(view.queryByText("指标详情")).toBeNull();
   });
 
+  test("页面的同步更新与标题栏、右栏在同一次提交内呈现", async () => {
+    const { ShellChromeProvider, TitlebarActionsOutlet, useSetStageAside, useSetTitlebarActions } =
+      chrome;
+    const { flushSync } = await import("react-dom");
+    let setDirection: (next: string) => void = () => {};
+
+    function Page(): React.ReactElement {
+      const [direction, set] = React.useState("纵向");
+      setDirection = set;
+      useSetTitlebarActions(() => <span data-testid="titlebar">{direction}</span>, [direction]);
+      useSetStageAside(
+        () => <span data-testid="aside">{direction}</span>,
+        [direction],
+        () => {},
+      );
+      return <span data-testid="stage">{direction}</span>;
+    }
+
+    function Rail(): React.ReactNode {
+      return chrome.useStageAside()?.node ?? null;
+    }
+
+    const view = rtl.render(
+      <ShellChromeProvider>
+        <TitlebarActionsOutlet />
+        <Page />
+        <Rail />
+      </ShellChromeProvider>,
+    );
+    const texts = () =>
+      ["stage", "titlebar", "aside"].map((id) => view.getByTestId(id).textContent);
+    expect(texts()).toEqual(["纵向", "纵向", "纵向"]);
+
+    const actEnvironment = Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
+      configurable: true,
+      writable: true,
+      value: false,
+    });
+    try {
+      flushSync(() => setDirection("横向"));
+      expect(texts()).toEqual(["横向", "横向", "横向"]);
+    } finally {
+      if (actEnvironment)
+        Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", actEnvironment);
+    }
+  });
+
   test("AppShell 支持 Cmd/Ctrl+K 命令面板、[ 切换侧栏与 ? 快捷键说明", () => {
     const { AppShell } = shellMod;
     const { ToastProvider } = toastMod;
