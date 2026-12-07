@@ -6,6 +6,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -49,9 +50,10 @@ function useMemoizedFactory<T>(factory: () => T, deps: DependencyList): T {
   return cacheRef.current.value;
 }
 
+// 插槽在布局阶段写入，外壳随页面同一次提交、绘制前更新；普通 effect 的写入会让外壳落后页面一次渲染。
 function useSlotWriter<T>(slot: Slot<T>, factory: () => T, deps: DependencyList, empty: T): void {
   const next = useMemoizedFactory(factory, deps);
-  useEffect(() => {
+  useLayoutEffect(() => {
     slot.set(next);
     return () => slot.set(empty);
   }, [next, slot.set, empty]);
@@ -135,7 +137,7 @@ export function useStageAside(): StageAsideState | null {
   return useContext(StageAsideContext).value;
 }
 
-// dismiss 通过 ref 持有而不进依赖数组，避免回调换引用导致右栏卸载重挂。
+// 与 useSlotWriter 同样在布局阶段写入；dismiss 通过 ref 持有而不进依赖数组，避免回调换引用导致右栏卸载重挂。
 export function useSetStageAside(
   factory: () => React.ReactNode | null,
   deps: DependencyList,
@@ -148,7 +150,7 @@ export function useSetStageAside(
   const resolvedFace = resolveAsideFace(face);
   const dismissRef = useRef(dismiss);
   dismissRef.current = dismiss;
-  useEffect(() => {
+  useLayoutEffect(() => {
     slot.set(
       node
         ? {

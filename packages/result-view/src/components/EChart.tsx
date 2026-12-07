@@ -338,7 +338,15 @@ export function ViewChartCanvas(props: ViewChartCanvasProps) {
       </div>
     );
   }
-  return <EChartSurface {...props} dark={dark} fill={fill} />;
+  // 滚动区会改变绘图容器所在层级，而 echarts 只在挂载时绑定容器，切换时须整体重挂。
+  return (
+    <EChartSurface
+      {...props}
+      dark={dark}
+      fill={fill}
+      key={props.chart.scrollable ? "scroll" : "fixed"}
+    />
+  );
 }
 
 function EChartSurface({
