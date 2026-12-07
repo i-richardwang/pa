@@ -61,7 +61,7 @@ export function Select<Value, Multiple extends boolean | undefined = false>({
   return <SelectPrimitive.Root {...props} items={itemsRef.current} />;
 }
 
-export const CONTROL_FOCUS =
+const CONTROL_FOCUS =
   "focus-visible:border focus-visible:border-interactive-base focus-visible:shadow-focus-glow hover:focus-visible:border-interactive-base! has-focus-visible:border-interactive-base! has-focus-visible:shadow-focus-glow";
 
 const selectTriggerVariants = cva(

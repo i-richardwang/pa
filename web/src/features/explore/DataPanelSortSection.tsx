@@ -174,13 +174,12 @@ export function DataPanelSortSection({
           <InspectorRow label="排序方向">
             <ToggleGroup
               aria-label="排序方向"
-              onValueChange={(vals) => {
-                const dir = vals[0];
+              onValueChange={(dir) => {
                 if ((dir === "desc" || dir === "asc") && query.sort) {
                   onChange(setDraftSort(draft, { ...query.sort, direction: dir }));
                 }
               }}
-              value={[query.sort.direction]}
+              value={query.sort.direction}
             >
               <ToggleGroupItem value="desc">降序</ToggleGroupItem>
               <ToggleGroupItem value="asc">升序</ToggleGroupItem>

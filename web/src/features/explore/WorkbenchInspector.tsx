@@ -37,11 +37,10 @@ export function WorkbenchInspector({
           aria-label="配置面板切换"
           className="flex-1"
           grow
-          onValueChange={(vals) => {
-            const picked = vals[0];
+          onValueChange={(picked) => {
             if (picked === "data" || picked === "style") onChangeTab(picked);
           }}
-          value={[inspectorTab]}
+          value={inspectorTab}
         >
           <ToggleGroupItem value="data">数据</ToggleGroupItem>
           <ToggleGroupItem value="style">样式</ToggleGroupItem>

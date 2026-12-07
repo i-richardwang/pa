@@ -326,13 +326,13 @@ export function BoardFiltersBar({
         {filters.time && grains.length > 0 && activeGrain ? (
           <ToggleGroup
             aria-label="时间粒度"
-            onValueChange={(values) => {
-              const picked = grains.find((grain) => grain === values[0]);
+            onValueChange={(selected) => {
+              const picked = grains.find((grain) => grain === selected);
               if (picked && picked !== activeGrain && filters.time) {
                 setTime(withCalendarGrain(filters.time, picked));
               }
             }}
-            value={[activeGrain]}
+            value={activeGrain}
           >
             {grains.map((grain) => (
               <ToggleGroupItem key={grain} value={grain}>

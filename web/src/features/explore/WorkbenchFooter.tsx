@@ -67,9 +67,9 @@ function TimePresetControl({
       <div className="@2xl/time-navigation:block hidden">
         <ToggleGroup
           aria-label="时间预设"
-          onValueChange={(values) => pick(values[0] ?? (preset === "custom" ? "custom" : null))}
+          onValueChange={(selected) => pick(selected ?? (preset === "custom" ? "custom" : null))}
           surface
-          value={[preset]}
+          value={preset}
         >
           {PRESET_OPTIONS.map((option) => (
             <ToggleGroupItem key={option.value} value={option.value}>
