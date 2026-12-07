@@ -23,15 +23,17 @@ import {
 import type { WorkbenchDraft } from "./draft";
 import { RecordSheet } from "./RecordSheet";
 
+// 下钻绑定发起时的运行，之后返回的新结果不改变已打开的构成记录。
+export type DrillRequest = { target: DrilldownTarget; run: QueryRunResponseDto };
+
 export function WorkbenchDialogs({
   catalog,
   principal,
   draft,
   report,
-  run,
   compiledView,
   blockerBlocked,
-  drillTarget,
+  drill,
   saveDialogMode,
   boardDialogOpen,
   versionsOpen,
@@ -51,10 +53,9 @@ export function WorkbenchDialogs({
   principal: PrincipalDto;
   draft: WorkbenchDraft;
   report: ReportDto | undefined;
-  run: QueryRunResponseDto | undefined;
   compiledView: CompiledView | null;
   blockerBlocked: boolean;
-  drillTarget: DrilldownTarget | null;
+  drill: DrillRequest | null;
   saveDialogMode: "save" | "save_as" | null;
   boardDialogOpen: boolean;
   versionsOpen: boolean;
@@ -113,9 +114,9 @@ export function WorkbenchDialogs({
       <RecordSheet
         catalog={catalog}
         onClose={onCloseDrill}
-        result={run?.result}
-        runId={run?.run_id}
-        target={drillTarget}
+        result={drill?.run.result}
+        runId={drill?.run.run_id}
+        target={drill?.target ?? null}
       />
 
       <SaveReportDialog

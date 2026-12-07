@@ -23,6 +23,7 @@ import {
   useRunReportMutation,
   useUpdateReportMutation,
 } from "#/queries";
+import { randomUuid } from "#/lib/uuid";
 import { SHELL_PATHS, toastManager, toastWithUndo } from "#/ui/index";
 import { canonicalSerialize, draftFromReport, isDraftDirty, type WorkbenchDraft } from "./draft";
 import { triggerBrowserDownload } from "./workbench_helpers";
@@ -37,13 +38,22 @@ type RunSync = {
   announce: boolean;
 };
 
+type RunAttempt = {
+  key: string;
+  request: (signal: AbortSignal) => Promise<QueryRunResponseDto>;
+  failureMessage: string;
+  sync?: RunSync;
+};
+
+// 最近一次返回的查询定义；失败时保留原请求，重试沿用同一来源。
+type Settled = { key: string; failure?: { message: string; attempt: RunAttempt } };
+
 export function useWorkbenchActions({
   catalog,
   principal,
   draft,
   baseline,
   report,
-  run,
   initialDraft,
   initialReport,
   initialRun,
@@ -54,8 +64,6 @@ export function useWorkbenchActions({
   setDraft,
   setBaseline,
   setReport,
-  setRun,
-  setRunError,
   setConflictActive,
   setSaveDialogMode,
 }: {
@@ -64,7 +72,6 @@ export function useWorkbenchActions({
   draft: WorkbenchDraft;
   baseline: WorkbenchDraft;
   report: ReportDto | undefined;
-  run: QueryRunResponseDto | undefined;
   initialDraft: WorkbenchDraft;
   initialReport?: ReportDto;
   initialRun?: QueryRunResponseDto;
@@ -75,18 +82,17 @@ export function useWorkbenchActions({
   setDraft: React.Dispatch<React.SetStateAction<WorkbenchDraft>>;
   setBaseline: (next: WorkbenchDraft) => void;
   setReport: (next: ReportDto | undefined) => void;
-  setRun: (next: QueryRunResponseDto | undefined) => void;
-  setRunError: (next: string | null) => void;
   setConflictActive: (next: boolean) => void;
   setSaveDialogMode: (mode: "save" | "save_as" | null) => void;
 }) {
   const router = useRouter();
+  const [sessionId] = useState(randomUuid);
   const [isRunning, setIsRunning] = useState(false);
-  const inFlight = useRef<{ key: string; controller: AbortController } | null>(null);
-  // 最近一次已返回（成功或失败）的查询定义，相同定义不再重复请求。
-  const settledKey = useRef<string | null>(
-    initialReport || initialRun ? canonicalSerialize(initialDraft.query) : null,
+  const [lastRun, setLastRun] = useState(initialRun);
+  const [settled, setSettled] = useState<Settled | null>(
+    initialRun ? { key: canonicalSerialize(initialDraft.query) } : null,
   );
+  const inFlight = useRef<{ key: string; controller: AbortController } | null>(null);
 
   const { mutateAsync: runQuery } = useRunQueryMutation();
   const { mutateAsync: runReport } = useRunReportMutation();
@@ -107,22 +113,21 @@ export function useWorkbenchActions({
     setIsRunning(false);
   }, []);
 
+  useEffect(() => () => inFlight.current?.controller.abort(), []);
+
   const startRun = useCallback(
-    async (
-      query: WorkbenchDraft["query"],
-      request: (signal: AbortSignal) => Promise<QueryRunResponseDto>,
-      failureMessage: string,
-      sync?: RunSync,
-    ) => {
+    async (attempt: RunAttempt) => {
       inFlight.current?.controller.abort();
-      const current = { key: canonicalSerialize(query), controller: new AbortController() };
+      const current = { key: attempt.key, controller: new AbortController() };
       inFlight.current = current;
       setIsRunning(true);
-      setRunError(null);
+      let outcome: Settled;
       try {
-        const result = await request(current.controller.signal);
+        const result = await attempt.request(current.controller.signal);
         if (inFlight.current !== current) return;
-        setRun(result);
+        setLastRun(result);
+        outcome = { key: attempt.key };
+        const { sync } = attempt;
         if (sync) {
           const next = result.presentation_fallback ? result.presentation : sync.reconciled;
           if (canonicalSerialize(sync.original) !== canonicalSerialize(next)) {
@@ -145,21 +150,25 @@ export function useWorkbenchActions({
         }
       } catch (reason) {
         if (inFlight.current !== current) return;
-        setRunError(getErrorMessage(reason, failureMessage));
-      } finally {
-        if (inFlight.current === current) {
-          settledKey.current = current.key;
-          inFlight.current = null;
-          setIsRunning(false);
-        }
+        outcome = {
+          key: attempt.key,
+          failure: { message: getErrorMessage(reason, attempt.failureMessage), attempt },
+        };
       }
+      inFlight.current = null;
+      setIsRunning(false);
+      setSettled(outcome);
     },
-    [setDraft, setRun, setRunError],
+    [setDraft],
   );
 
   const runReportById = useCallback(
     (target: ReportDto, failureMessage: string) =>
-      startRun(target.query_ir, (signal) => runReport({ id: target.id, signal }), failureMessage),
+      startRun({
+        key: canonicalSerialize(target.query_ir),
+        request: (signal) => runReport({ id: target.id, signal }),
+        failureMessage,
+      }),
     [runReport, startRun],
   );
 
@@ -176,14 +185,15 @@ export function useWorkbenchActions({
         presentation.type === "table"
           ? presentation
           : reconcilePresentation(presentation, deriveChannelPoolFromQuery(query, catalog));
-      void startRun(
-        query,
-        (signal) => runQuery({ query, presentation: reconciled, signal }),
-        "运行查询失败",
-        { query, original: presentation, reconciled, announce: !autoPresentation },
-      );
+      void startRun({
+        key: canonicalSerialize(query),
+        request: (signal) =>
+          runQuery({ query, presentation: reconciled, session_id: sessionId, signal }),
+        failureMessage: "运行查询失败",
+        sync: { query, original: presentation, reconciled, announce: !autoPresentation },
+      });
     },
-    [catalog, runQuery, startRun],
+    [catalog, runQuery, sessionId, startRun],
   );
 
   const queryKey = useMemo(() => canonicalSerialize(draft.query), [draft.query]);
@@ -194,16 +204,24 @@ export function useWorkbenchActions({
       return;
     }
     if (queryKey === inFlight.current?.key) return;
-    if (queryKey === settledKey.current) {
+    if (queryKey === settled?.key) {
       cancelRun();
       return;
     }
-    const delay = settledKey.current === null && !inFlight.current ? 0 : RUN_DEBOUNCE_MS;
+    const delay = settled === null && !inFlight.current ? 0 : RUN_DEBOUNCE_MS;
     const timer = window.setTimeout(() => runDraft(draft), delay);
     return () => window.clearTimeout(timer);
-  }, [cancelRun, draft, queryKey, runDraft, runnable]);
+  }, [cancelRun, draft, queryKey, runDraft, runnable, settled]);
 
-  const handleRetryRun = useCallback(() => runDraft(draft), [draft, runDraft]);
+  // 结果与错误只属于已返回的那次查询定义；其后的改动返回前，旧结果作为过期结果淡化展示。
+  const current = runnable && settled?.key === queryKey;
+  const failure = current ? settled?.failure : undefined;
+  const run = runnable && !failure ? lastRun : undefined;
+  const stale = runnable && !current;
+
+  const handleRetryRun = useCallback(() => {
+    if (failure) void startRun(failure.attempt);
+  }, [failure, startRun]);
 
   const handleDiscard = useCallback(() => {
     setDraft(baseline);
@@ -429,6 +447,9 @@ export function useWorkbenchActions({
   );
 
   return {
+    run,
+    runError: failure?.message ?? null,
+    stale,
     isRunning,
     isSaving,
     isExporting,

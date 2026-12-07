@@ -185,24 +185,56 @@ export function periodLabel(time: TimeSpec, anchor: string, waves: readonly Wave
   return time.kind === "latest_month" ? "最新月份" : formatTimeSummary(time, { anchor, waves });
 }
 
+// 对比期次与当前期次相同时没有意义，此时去掉对比。
+function occurrenceTime(id: string, compareId: string | undefined): TimeSpec {
+  return {
+    kind: "observation",
+    selection: {
+      kind: "occurrence",
+      id,
+      ...(compareId !== undefined && compareId !== id ? { compare_id: compareId } : {}),
+    },
+  };
+}
+
+export const OBSERVATION_LATEST: TimeSpec = { kind: "observation", selection: { kind: "latest" } };
+
+// 「最新期次」不带对比，对比期次时只列出具体期次，切换期次保留对比。
+export function observationOptions(
+  selection: ObservationSelection,
+  waves: readonly Wave[],
+): PeriodOption[] {
+  const compareId = selection.kind === "occurrence" ? selection.compare_id : undefined;
+  const pinned = [...waves].reverse().map((wave) => {
+    const time = occurrenceTime(wave.id, compareId);
+    return { key: periodKey(time), label: wave.title, time };
+  });
+  return compareId === undefined
+    ? [
+        { key: periodKey(OBSERVATION_LATEST), label: "最新期次", time: OBSERVATION_LATEST },
+        ...pinned,
+      ]
+    : pinned;
+}
+
 function stepObservation(
   selection: ObservationSelection,
   direction: -1 | 1,
   waves: readonly Wave[],
 ): TimeSpec | undefined {
-  const last = waves.length - 1;
   const index =
     selection.kind === "latest"
-      ? last
+      ? waves.length - 1
       : selection.kind === "occurrence"
         ? waves.findIndex((wave) => wave.id === selection.id)
         : -1;
   if (index < 0) return undefined;
-  const target = index + direction;
-  if (target < 0 || target > last) return undefined;
-  if (target === last) return { kind: "observation", selection: { kind: "latest" } };
-  const wave = waves[target];
-  return wave ? { kind: "observation", selection: { kind: "occurrence", id: wave.id } } : undefined;
+  const wave = waves[index + direction];
+  if (!wave) return undefined;
+  const compareId = selection.kind === "occurrence" ? selection.compare_id : undefined;
+  return wave === waves.at(-1) && (compareId === undefined || compareId === wave.id)
+    ? OBSERVATION_LATEST
+    : occurrenceTime(wave.id, compareId);
 }
 
 function shiftedWindow(
@@ -224,8 +256,13 @@ function shiftedWindow(
         grain: time.grain,
       };
     }
-    case "year":
-      return { kind: "year", year: time.year + delta, grain: time.grain };
+    case "year": {
+      // 数据所在年份尚未结束，之后一期即年初至今。
+      const year = time.year + delta;
+      return year === Number(anchor.slice(0, 4))
+        ? { kind: "ytd", grain: time.grain }
+        : { kind: "year", year, grain: time.grain };
+    }
     case "ytd":
       return delta < 0
         ? { kind: "year", year: Number(anchor.slice(0, 4)) - 1, grain: time.grain }
@@ -258,11 +295,7 @@ export function stepTime(
   if (!shifted || !window || window.to > anchor) return undefined;
   const months = windowMonths(window);
   const grain = timeGrainOf(time) ?? presetGrain(months);
-  const rolling =
-    window.to === anchor &&
-    shifted.kind !== "quarter" &&
-    shifted.kind !== "year" &&
-    presetForMonths(months) !== undefined;
+  const rolling = window.to === anchor && (shifted.kind === "month" || shifted.kind === "range");
   return carry(rolling ? rollingTime(months, grain) : shifted, time, grain);
 }
 

@@ -39,7 +39,7 @@ import {
   buildWorkbenchDetailCrumb,
   type WorkbenchViewProps,
 } from "./workbench_helpers";
-import { WorkbenchDialogs } from "./WorkbenchDialogs";
+import { type DrillRequest, WorkbenchDialogs } from "./WorkbenchDialogs";
 import { type InspectorTab, WorkbenchInspector } from "./WorkbenchInspector";
 import { WorkbenchStageContent } from "./WorkbenchStageContent";
 import { WorkbenchTitlebarActions } from "./WorkbenchTitlebarActions";
@@ -134,8 +134,6 @@ function WorkbenchEditor({
   const [draft, setDraft] = useState<WorkbenchDraft>(initialDraft);
   const [baseline, setBaseline] = useState<WorkbenchDraft>(initialDraft);
   const [report, setReport] = useState<ReportDto | undefined>(initialReport);
-  const [run, setRun] = useState<QueryRunResponseDto | undefined>(initialRun);
-  const [runError, setRunError] = useState<string | null>(null);
   const [conflictActive, setConflictActive] = useState(false);
 
   const [inspectorOpen, setInspectorOpen] = useState(true);
@@ -145,7 +143,7 @@ function WorkbenchEditor({
   const [boardDialogOpen, setBoardDialogOpen] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [notesDialogOpen, setNotesDialogOpen] = useState(false);
-  const [drillTarget, setDrillTarget] = useState<DrilldownTarget | null>(null);
+  const [drill, setDrill] = useState<DrillRequest | null>(null);
   const [shareOrigin, setShareOrigin] = useState("");
 
   const bypassBlockerRef = useRef(false);
@@ -168,7 +166,6 @@ function WorkbenchEditor({
     [catalog, draft.query],
   );
   const runnable = !report?.archived_at && diagnostics.length === 0;
-  const displayedRun = runnable && !runError ? run : undefined;
 
   const updateDraft = useCallback(
     (next: WorkbenchDraft | ((prev: WorkbenchDraft) => WorkbenchDraft)) =>
@@ -179,6 +176,9 @@ function WorkbenchEditor({
   );
 
   const {
+    run: displayedRun,
+    runError,
+    stale,
     isRunning,
     isSaving,
     isExporting,
@@ -198,7 +198,6 @@ function WorkbenchEditor({
     draft,
     baseline,
     report,
-    run: displayedRun,
     initialDraft,
     initialReport,
     initialRun,
@@ -209,8 +208,6 @@ function WorkbenchEditor({
     setDraft,
     setBaseline,
     setReport,
-    setRun,
-    setRunError,
     setConflictActive,
     setSaveDialogMode,
   });
@@ -321,12 +318,24 @@ function WorkbenchEditor({
     ],
   );
 
+  // 自动图型随查询即时推导；新结果返回前，旧结果仍按它自己的图型编译。
+  const viewPresentation =
+    stale && draft.autoPresentation && displayedRun
+      ? displayedRun.presentation
+      : draft.presentation;
   const compiledView = useMemo(
     () =>
       displayedRun
-        ? compileView(displayedRun.result, draft.presentation, { title: draft.name })
+        ? compileView(displayedRun.result, viewPresentation, { title: draft.name })
         : null,
-    [displayedRun, draft.presentation, draft.name],
+    [displayedRun, viewPresentation, draft.name],
+  );
+
+  const handleDrilldown = useCallback(
+    (target: DrilldownTarget) => {
+      if (displayedRun) setDrill({ target, run: displayedRun });
+    },
+    [displayedRun],
   );
 
   useSetStageAside(
@@ -390,12 +399,13 @@ function WorkbenchEditor({
         draft={draft}
         inspectorOpen={inspectorOpen}
         isRunning={isRunning}
+        stale={stale}
         onChangeDraftName={(nextName) => setDraft((prev) => ({ ...prev, name: nextName }))}
         onChangePresentation={(presentation) =>
           setDraft((prev) => setDraftPresentation(prev, presentation))
         }
         onChangeTime={(time) => updateDraft((prev) => setDraftTime(prev, time))}
-        onDrilldown={setDrillTarget}
+        onDrilldown={handleDrilldown}
         onOpenInspector={handleOpenInspector}
         onOpenSaveAs={handleOpenSaveAs}
         onReloadLatest={() => void handleReloadLatest()}
@@ -413,7 +423,7 @@ function WorkbenchEditor({
         catalog={catalog}
         compiledView={compiledView}
         draft={draft}
-        drillTarget={drillTarget}
+        drill={drill}
         notesDialogOpen={notesDialogOpen}
         onBlockerProceed={() => {
           if (blocker.status === "blocked") blocker.proceed();
@@ -422,7 +432,7 @@ function WorkbenchEditor({
           if (blocker.status === "blocked") blocker.reset();
         }}
         onBoardDialogOpenChange={setBoardDialogOpen}
-        onCloseDrill={() => setDrillTarget(null)}
+        onCloseDrill={() => setDrill(null)}
         onCloseSaveDialog={() => setSaveDialogMode(null)}
         onNotesDialogOpenChange={setNotesDialogOpen}
         onReportPublished={() => void handleReportPublished()}
@@ -431,7 +441,6 @@ function WorkbenchEditor({
         onVersionsOpenChange={setVersionsOpen}
         principal={principal}
         report={report}
-        run={displayedRun}
         saveDialogMode={saveDialogMode}
         versionsOpen={versionsOpen}
       />
