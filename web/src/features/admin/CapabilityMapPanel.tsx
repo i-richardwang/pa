@@ -620,12 +620,7 @@ export function CapabilityMapPanel({
   }
 
   if (!catalog.capability_map) {
-    return (
-      <EmptyPanel
-        description="仅管理员可在数据目录就绪后查看完整能力地图。"
-        text="数据能力地图暂不可用"
-      />
-    );
+    return <EmptyPanel text="数据能力地图暂不可用" />;
   }
 
   if (!mounted) {

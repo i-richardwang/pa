@@ -66,7 +66,7 @@ export function AdminPage({
     return (
       <ListPageBody className="justify-center">
         <EmptyPanel
-          description="当前账号没有系统管理权限，如需管理成员、术语或查看统计，请联系管理员。"
+          description="如需访问，请联系管理员开通权限。"
           icon={<ShieldAlertIcon />}
           text="仅管理员可访问系统管理"
         />

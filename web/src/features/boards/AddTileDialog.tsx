@@ -221,15 +221,12 @@ function AddTileSession({
 
           {tab === "reports" ? (
             <div className="flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2">
-                <ListControlSearch
-                  aria-label="搜索已有报告"
-                  onValueChange={setReportSearch}
-                  placeholder="搜索报告名称…"
-                  value={reportSearch}
-                />
-                <span className="text-pa-faint text-xs">已在看板中的报告不可重复添加</span>
-              </div>
+              <ListControlSearch
+                aria-label="搜索已有报告"
+                onValueChange={setReportSearch}
+                placeholder="搜索报告名称…"
+                value={reportSearch}
+              />
 
               {reportsError ? (
                 <Alert variant="error">
@@ -241,11 +238,9 @@ function AddTileSession({
                 </div>
               ) : eligibleReports.length === 0 ? (
                 <EmptyPanel
-                  description={
-                    reportSearch ? "换个关键词试试。" : "先在探索页保存报告后再添加到看板。"
-                  }
+                  description={reportSearch ? undefined : "先在探索页保存报告后再添加到看板。"}
                   icon={<FileBarChart2Icon aria-hidden="true" />}
-                  text="没有可添加的报告"
+                  text={reportSearch ? "没有匹配的报告" : "没有可添加的报告"}
                 />
               ) : (
                 <ul className="flex max-h-80 flex-col gap-1 overflow-y-auto pr-1">
@@ -298,9 +293,8 @@ function AddTileSession({
             selectedRun ? (
               <Form className="flex flex-col gap-4" onSubmit={(e) => void handleSaveHistoryRun(e)}>
                 <div className="rounded-lg border border-pa-line bg-pa-canvas px-3.5 py-2.5 text-pa-muted text-xs">
-                  基于历史查询（{chartTitles[selectedRun.presentation.type]} ·{" "}
-                  {selectedRun.metadata.row_count} 行 · 截至 {selectedRun.metadata.as_of_month}
-                  ）保存为报告并加入看板
+                  {chartTitles[selectedRun.presentation.type]} · {selectedRun.metadata.row_count} 行
+                  · 截至 {selectedRun.metadata.as_of_month}
                 </div>
 
                 <Field>
@@ -456,7 +450,7 @@ function AddTileSession({
                   className="min-h-40"
                   maxLength={30000}
                   onChange={(event) => setTextDraft(event.target.value)}
-                  placeholder="写点说明（可留空稍后编辑，支持 Markdown 标题、列表、链接、表格）"
+                  placeholder="输入说明内容，支持 Markdown"
                   value={textDraft}
                 />
               ) : (

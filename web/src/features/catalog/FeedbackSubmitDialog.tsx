@@ -14,7 +14,6 @@ import {
   DialogPopup,
   DialogTitle,
   Field,
-  FieldDescription,
   FieldLabel,
   Form,
   Input,
@@ -59,8 +58,7 @@ export function FeedbackSubmitDialog({
       });
       toastManager.add({
         type: "success",
-        title: "已提交指标与口径反馈",
-        description: "管理员审核后将补充对应口径或业务术语。",
+        title: "已提交反馈",
       });
       onOpenChange(false);
     } catch {
@@ -107,9 +105,6 @@ export function FeedbackSubmitDialog({
                 rows={4}
                 value={detail}
               />
-              <FieldDescription>
-                相同主题的反馈会自动汇总，便于管理员统一评估与采纳。
-              </FieldDescription>
             </Field>
           </DialogPanel>
           <DialogFooter>

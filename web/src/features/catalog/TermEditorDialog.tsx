@@ -17,7 +17,6 @@ import {
   DialogPopup,
   DialogTitle,
   Field,
-  FieldDescription,
   FieldLabel,
   Form,
   Input,
@@ -246,14 +245,11 @@ function TermEditorSession({
                 id={`${fieldPrefix}-definition`}
                 maxLength={8000}
                 onChange={(event) => setDefinition(event.target.value)}
-                placeholder="用完整、独立的中文说明该术语在业务中的准确口径。"
+                placeholder="描述该术语的业务口径"
                 required
                 rows={3}
                 value={definition}
               />
-              <FieldDescription>
-                用于统一团队和 AI 助手对业务概念的理解，无需绑定具体底表字段。
-              </FieldDescription>
             </Field>
 
             <Field>
@@ -268,30 +264,27 @@ function TermEditorSession({
               />
             </Field>
 
-            <Field>
-              <FieldLabel htmlFor={`${fieldPrefix}-aliases`}>其他叫法（可选）</FieldLabel>
-              <Input
-                id={`${fieldPrefix}-aliases`}
-                onChange={(event) => setAliasesText(event.target.value)}
-                placeholder="支持顿号（、）、逗号、分号或换行分隔"
-                value={aliasesText}
-              />
+            <div className="flex flex-col gap-2">
+              <Field>
+                <FieldLabel htmlFor={`${fieldPrefix}-aliases`}>其他叫法（可选）</FieldLabel>
+                <Input
+                  id={`${fieldPrefix}-aliases`}
+                  onChange={(event) => setAliasesText(event.target.value)}
+                  placeholder="用顿号或逗号分隔多个叫法"
+                  value={aliasesText}
+                />
+              </Field>
               {aliases.length > 0 ? (
-                <div className="flex flex-wrap gap-1 pt-1">
+                <div className="flex flex-wrap gap-1">
                   {aliases.map((alias) => (
                     <Badge key={alias}>{alias}</Badge>
                   ))}
                 </div>
-              ) : (
-                <FieldDescription>多个别名可用顿号「、」或逗号分隔。</FieldDescription>
-              )}
-            </Field>
+              ) : null}
+            </div>
 
             <fieldset className="flex min-w-0 flex-col gap-2">
               <legend className="font-medium text-pa-fg text-sm">关联公开指标或维度（可选）</legend>
-              <p className="text-pa-muted text-xs">
-                仅可选当前目录中公开可见的指标与维度，帮助从术语快速定位到数据字典。
-              </p>
 
               {offlineSelectedMembers.length > 0 ? (
                 <Alert variant="warning">

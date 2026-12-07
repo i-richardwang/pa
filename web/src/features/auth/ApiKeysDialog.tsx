@@ -114,7 +114,7 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
                 <code className="rounded-sm bg-pa-surface px-1.5 py-0.5 font-mono text-xs text-pa-fg">
                   Authorization: Bearer &lt;key&gt;
                 </code>{" "}
-                接入 /mcp。完整密钥仅在创建时展示一次。
+                接入 /mcp。
               </p>
               <Button onClick={() => setCreateOpen(true)} variant="filled">
                 <PlusIcon aria-hidden="true" />
@@ -133,11 +133,7 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
                 <ViewPageLoading />
               </div>
             ) : !keys || keys.length === 0 ? (
-              <EmptyPanel
-                description="创建 API 密钥后，可在支持 MCP 的客户端或自动化脚本中按本人权限访问 PA。"
-                icon={<KeyRoundIcon aria-hidden="true" />}
-                text="暂无 API 密钥"
-              />
+              <EmptyPanel icon={<KeyRoundIcon aria-hidden="true" />} text="暂无 API 密钥" />
             ) : (
               <Table>
                 <TableHeader>

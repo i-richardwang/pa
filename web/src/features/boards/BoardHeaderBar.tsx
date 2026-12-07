@@ -3,6 +3,7 @@ import { ArchiveIcon, ArchiveRestoreIcon, PlusIcon, RefreshCwIcon, StarIcon } fr
 import { type ReactElement, type ReactNode, useEffect, useState } from "react";
 import {
   Alert,
+  AlertAction,
   AlertDescription,
   AlertTitle,
   Badge,
@@ -264,9 +265,7 @@ export function BoardHeaderBar({
       {isArchived ? (
         <Alert variant="warning">
           <AlertTitle>此看板已归档</AlertTitle>
-          <AlertDescription>
-            已归档的看板处于只读归档状态，恢复后可重新查看实时数据或继续编辑。
-          </AlertDescription>
+          <AlertDescription>恢复后可重新查看数据或继续编辑。</AlertDescription>
         </Alert>
       ) : null}
 
@@ -275,15 +274,15 @@ export function BoardHeaderBar({
           <AlertTitle>
             {conflictDetected ? "看板版本冲突（已被其他人更新）" : "保存失败"}
           </AlertTitle>
-          <AlertDescription className="flex flex-wrap items-center gap-3">
-            <span>{saveError}</span>
-            {conflictDetected ? (
+          <AlertDescription>{saveError}</AlertDescription>
+          {conflictDetected ? (
+            <AlertAction>
               <Button onClick={onReloadLatest} size="compact" variant="default">
                 <RefreshCwIcon aria-hidden="true" />
                 重新载入最新版本
               </Button>
-            ) : null}
-          </AlertDescription>
+            </AlertAction>
+          ) : null}
         </Alert>
       ) : null}
 

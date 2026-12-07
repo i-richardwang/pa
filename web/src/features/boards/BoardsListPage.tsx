@@ -212,9 +212,7 @@ export function BoardsListPage({
               ) : undefined
             }
             description={
-              tab === "archived"
-                ? "归档后的看板会出现在这里，可随时恢复。"
-                : "新建一个看板，将常用报告与说明整理在同一视图中。"
+              tab === "archived" ? undefined : "新建看板，将常用报告与说明整理在同一视图中。"
             }
             icon={<LayoutDashboardIcon aria-hidden="true" />}
             text={
@@ -226,11 +224,7 @@ export function BoardsListPage({
             }
           />
         ) : sortedRows.length === 0 ? (
-          <EmptyPanel
-            description="换个关键词试试。"
-            icon={<LayoutDashboardIcon aria-hidden="true" />}
-            text="没有匹配的看板"
-          />
+          <EmptyPanel icon={<LayoutDashboardIcon aria-hidden="true" />} text="没有匹配的看板" />
         ) : (
           <Frame>
             <Table>

@@ -331,7 +331,7 @@ export function PercentColumnDialog({
         </DialogHeader>
         <DialogPanel className="flex flex-col gap-3.5">
           <Field>
-            <FieldLabel htmlFor="pct-col-title">自定义列标题（可选）</FieldLabel>
+            <FieldLabel htmlFor="pct-col-title">列标题（可选）</FieldLabel>
             <Input
               id="pct-col-title"
               maxLength={80}

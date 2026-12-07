@@ -3,10 +3,8 @@ import type React from "react";
 import { cn } from "#/lib/cn";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "#/ui/primitives/tooltip";
 
-export const HINT_TEXT = "text-pa-muted text-xs";
-
 export function Hint({ className, ...props }: React.ComponentProps<"p">): React.ReactElement {
-  return <p className={cn(HINT_TEXT, className)} data-slot="hint" {...props} />;
+  return <p className={cn("text-pa-muted text-xs", className)} data-slot="hint" {...props} />;
 }
 
 export function BlockedHint({ reason }: { reason: React.ReactNode }): React.ReactElement {

@@ -12,7 +12,6 @@ import type * as React from "react";
 import { useMemo } from "react";
 import {
   Button,
-  Hint,
   InspectorRow,
   InspectorSection,
   Popover,
@@ -75,7 +74,7 @@ export function StyleTableSection({
   const tableAxisCandidates = [
     ...(pool.measures.length > 0 ? ["metrics"] : []),
     ...(hasTime ? ["time"] : []),
-    ...(!includeTotals ? tableDimensions : []),
+    ...tableDimensions,
   ];
   const remainingTableAxes = tableAxisCandidates.filter((axis) => !tableColumns.includes(axis));
   const rowAxes = [
@@ -168,9 +167,6 @@ export function StyleTableSection({
               }
             />
             <PopoverPopup align="end" className="p-1.5" width="settings">
-              <Hint className="px-2 py-1.5">
-                从外到内决定交叉表列层次；未列入的维度自动留在行轴。
-              </Hint>
               {tableColumns.length > 0 ? (
                 <InspectorRow label="使用明细表" onClick={() => updateTableColumns([])} />
               ) : null}
@@ -232,16 +228,18 @@ export function StyleTableSection({
               </div>
               {remainingTableAxes.length > 0 ? (
                 <PopupSection label="加入列轴">
-                  {remainingTableAxes.map((axis) => (
-                    <InspectorRow
-                      key={axis}
-                      label={tableAxisLabel(axis)}
-                      onClick={() => addTableColumn(axis)}
-                    />
-                  ))}
+                  {remainingTableAxes.map((axis) => {
+                    const blocked = includeTotals && axis !== "metrics" && axis !== "time";
+                    return (
+                      <InspectorRow
+                        blocked={blocked ? "开启总计时，维度仅支持留在行轴" : undefined}
+                        key={axis}
+                        label={tableAxisLabel(axis)}
+                        onClick={blocked ? undefined : () => addTableColumn(axis)}
+                      />
+                    );
+                  })}
                 </PopupSection>
-              ) : includeTotals && tableDimensions.length > 0 ? (
-                <Hint className="px-2 py-1.5">开启总计时，业务维度只能在行轴。</Hint>
               ) : null}
             </PopoverPopup>
           </Popover>

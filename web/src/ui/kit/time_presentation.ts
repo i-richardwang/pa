@@ -143,24 +143,23 @@ export function summarizeResolvedTime(
     if (resolved.kind === "observation") {
       const first = resolved.occurrences[0];
       const last = resolved.occurrences.at(-1);
-      if (!first || !last) return "当前条件下无匹配观测期次";
+      if (!first || !last) return "无匹配观测期次";
       const primary =
         resolved.occurrences.length === 1
           ? `${first.title}（${first.date}）`
           : `${first.title} 至 ${last.title}（共 ${resolved.occurrences.length} 期）`;
       const cmp = resolved.comparison ? ` · 对比 ${resolved.comparison.title}` : "";
-      return `观测期次：${primary}${cmp}`;
+      return `${primary}${cmp}`;
     }
     const primaryRange = monthRangeLabel(resolved.range.from, resolved.range.to);
-    const bucketInfo =
-      resolved.buckets.length === 1 ? "单个汇总期" : `共 ${resolved.buckets.length} 个分桶`;
+    const bucketInfo = resolved.buckets.length > 1 ? `（共 ${resolved.buckets.length} 期）` : "";
     const cmpFirst = resolved.comparison?.[0];
     const cmpLast = resolved.comparison?.at(-1);
     const cmpText =
       cmpFirst && cmpLast ? ` · 对比 ${monthRangeLabel(cmpFirst.from, cmpLast.to)}` : "";
-    return `解析期间：${primaryRange}（${bucketInfo}）${cmpText}`;
+    return `${primaryRange}${bucketInfo}${cmpText}`;
   } catch {
-    return "所选期间超出可解析范围";
+    return "所选期间暂不可用";
   }
 }
 

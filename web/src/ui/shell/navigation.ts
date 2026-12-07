@@ -65,7 +65,7 @@ export const SHELL_SHORTCUTS = [
     key: "k",
     primaryModifier: true,
     withinEditable: true,
-    description: "全局搜索（快捷操作、看板、报告、查询记录、指标、维度、术语）",
+    description: "全局搜索",
   },
   {
     id: "toggle_sidebar",

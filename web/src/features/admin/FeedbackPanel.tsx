@@ -162,7 +162,11 @@ export function FeedbackPanel({ catalog }: { catalog: CatalogDto | null }): Reac
         <LoadingMark className="py-16" />
       ) : groups.length === 0 ? (
         <EmptyPanel
-          description="当成员在数据字典或 AI 助手中提出未覆盖口径时，会按主题汇总到这里。"
+          description={
+            statusFilter === "open" || statusFilter === "all"
+              ? "成员提交的指标与口径反馈会显示在这里。"
+              : undefined
+          }
           text={
             statusFilter === "all" ? "暂无缺口反馈" : `暂无「${STATUS_LABEL[statusFilter]}」的反馈`
           }

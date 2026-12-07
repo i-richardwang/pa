@@ -181,6 +181,7 @@ describe("StylePanel", () => {
     expect(panel.querySelectorAll('[role="radiogroup"] [role="radio"]')).toHaveLength(2);
     expect(panel.querySelector('[aria-label="分类轴（X）"]')).toBeNull();
     expect(panel.textContent).not.toContain("显示总计");
+    expect(panel.textContent).not.toContain("每次展示 1 个指标");
   });
 
   test("a dual-axis bar locks vertical orientation", () => {
@@ -241,5 +242,32 @@ describe("StylePanel", () => {
     expect(panel.textContent).toContain("显示总计");
     expect(panel.textContent).toContain("热力着色");
     expect(panel.textContent).not.toContain("显示单元格数值");
+  });
+
+  test("split-series line charts omit the main-only value label mode", () => {
+    const base = compareResult();
+    const seriesResult: QueryResult = {
+      ...base,
+      metadata: {
+        ...base.metadata,
+        buckets: [
+          { from: "2026-10", to: "2026-10", kind: "primary" },
+          { from: "2026-11", to: "2026-11", kind: "primary" },
+        ],
+        comparison_pairs: [],
+      },
+    };
+    const { panel } = renderSettings(
+      {
+        type: "line",
+        groupBy: "org_name",
+        y: ["headcount"],
+        preferences: { value_labels: "all" },
+      },
+      seriesResult,
+    );
+    expect(panel.querySelector('[aria-label="数值标签"]')?.textContent).toContain("全部显示");
+    expect(panel.textContent).not.toContain("拆分时不可用");
+    expect(panel.textContent).not.toContain("每次展示 1 个指标");
   });
 });

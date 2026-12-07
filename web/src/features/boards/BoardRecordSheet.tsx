@@ -183,11 +183,8 @@ export function BoardRecordSheet({
             </div>
           ) : rows.length === 0 ? (
             <EmptyPanel
-              description={
-                debouncedSearch ? "换个搜索词试试。" : "当前单元格没有可展示的明细记录。"
-              }
               icon={<FileSearchIcon aria-hidden="true" />}
-              text="暂无构成记录"
+              text={debouncedSearch ? "没有匹配的构成记录" : "暂无构成记录"}
             />
           ) : (
             <Frame>

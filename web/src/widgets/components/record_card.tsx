@@ -419,7 +419,6 @@ export function RecordCard({
               : first
                 ? `显示第 ${first}–${last} 条 / 共 ${payload.total_matched} 条`
                 : "0 条记录"}
-            {payload.truncated ? " · 已达到浏览上限，请缩小筛选范围" : ""}
             {!canRemoteQuery && payload.has_more ? " · 缺少翻页上下文，仅展示当前页" : ""}
             {error ? (
               <span role="alert" className="ml-2 text-pa-danger-fg">

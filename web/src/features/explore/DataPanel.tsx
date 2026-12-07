@@ -104,7 +104,7 @@ export function DataPanel({
         id: ADD_PERCENT_PICK_ID,
         kind: "measure",
         title: "分组占比",
-        description: "按指定分组维度计算指标占比（各组加总 100%）",
+        description: "按指定分组维度计算指标占比",
         groupLabel: "派生与计算",
         incompatible: Boolean(percentReason),
         ...(percentReason ? { incompatibleReason: percentReason } : {}),
@@ -113,8 +113,8 @@ export function DataPanel({
       {
         id: ADD_CALC_PICK_ID,
         kind: "measure",
-        title: "计算列（加减乘除 / 变化率）",
-        description: "使用结果列与常量计算四则运算或变化率",
+        title: "计算列",
+        description: "基于已有列或常量计算四则运算与变化率",
         groupLabel: "派生与计算",
         incompatible: Boolean(calcReason),
         ...(calcReason ? { incompatibleReason: calcReason } : {}),
@@ -204,7 +204,7 @@ export function DataPanel({
                           icon={<SlidersHorizontalIcon />}
                           label={`编辑 ${title}`}
                           onClick={() => setColumnDialog({ mode: "edit", columnKey: col.key })}
-                          tip="编辑标题、独立期间、局部筛选或计算表达式"
+                          tip="编辑列"
                         />
                         <RowIconAction
                           disabled={index === 0}
@@ -224,7 +224,7 @@ export function DataPanel({
                           icon={<MinusIcon />}
                           label={`移除 ${title}`}
                           onClick={() => onChange(removeColumn(draft, col.key))}
-                          tip="移除该列"
+                          tip="移除"
                         />
                       </>
                     }
@@ -271,7 +271,7 @@ export function DataPanel({
                         icon={<MinusIcon />}
                         label={`移除分组 ${dimTitle}`}
                         onClick={() => onChange(removeDimension(draft, dimId))}
-                        tip="移除该分组维度"
+                        tip="移除"
                       />
                     }
                     indent

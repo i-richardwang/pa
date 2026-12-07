@@ -147,7 +147,8 @@ describe("TimeBar pure helpers", () => {
     );
     expect(
       summarizeResolvedTime({ kind: "ytd", grain: "month", compare: "previous_year" }, "2026-08"),
-    ).toContain("共 8 个分桶");
+    ).toContain("共 8 期");
+    expect(summarizeResolvedTime({ kind: "latest_month" }, "2026-08")).toBe("2026年8月");
 
     const multiWave = {
       kind: "observation" as const,

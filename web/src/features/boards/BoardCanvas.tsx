@@ -108,13 +108,7 @@ export function BoardCanvas({
               </Button>
             ) : undefined
           }
-          description={
-            editing
-              ? "从报告库或查询历史加入可视化卡片，或添加 Markdown 文本说明。"
-              : editable && !isArchived
-                ? "点击右上角「编辑看板」加入报告与文本说明。"
-                : "维护人尚未向此看板添加内容。"
-          }
+          description={editing || (editable && !isArchived) ? undefined : "维护人尚未添加内容。"}
           icon={<LayoutDashboardIcon aria-hidden="true" />}
           text="这个看板还没有瓦片"
         />

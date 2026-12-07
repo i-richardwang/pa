@@ -28,7 +28,6 @@ import {
   Button,
   Checkbox,
   ColorPill,
-  Hint,
   InspectorRow,
   InspectorSection,
   Radio,
@@ -50,6 +49,17 @@ import { GHOST_SELECT_TRIGGER, ROWS_CONTENT_CLASS, StyleSelectRow } from "./Styl
 const SERIES_FORM_ITEMS: Record<"bar" | "line", string> = {
   bar: "柱形",
   line: "折线",
+};
+
+const VALUE_LABEL_ITEMS: Record<"none" | "main" | "all", string> = {
+  none: "不显示",
+  main: "仅主系列",
+  all: "全部显示",
+};
+
+const SPLIT_VALUE_LABEL_ITEMS: Record<"none" | "all", string> = {
+  none: "不显示",
+  all: "全部显示",
 };
 
 function DimensionChannelRow({
@@ -130,8 +140,7 @@ export function StyleChartSection({
   const activeX = channels?.x;
   const activeGroupBy = channels?.groupBy;
   const cartesianType = type === "line" || type === "bar" ? type : null;
-  const { timeAxis, compareSeries, singleMeasure, canStyleSeries } =
-    chart ?? chartLayout(type, pool);
+  const { timeAxis, singleMeasure, canStyleSeries } = chart ?? chartLayout(type, pool);
   const splitOptions = cartesianType ? splitCandidates(cartesianType, pool) : [];
   const currentY = channels?.y ?? [];
   const currentY2 = channels?.y2 ?? [];
@@ -375,15 +384,6 @@ export function StyleChartSection({
         ) : (
           measureRows
         )}
-        {activeGroupBy ? (
-          <Hint className="px-4 py-1.5">
-            使用拆分系列时，每次展示 1 个指标，颜色由各分类值自动分配。
-          </Hint>
-        ) : compareSeries ? (
-          <Hint className="px-4 py-1.5">
-            同期对比柱状图每次展示 1 个指标，按期间自动分配对比颜色。
-          </Hint>
-        ) : null}
       </InspectorSection>
 
       {cartesianType !== null ? (
@@ -446,23 +446,30 @@ export function StyleChartSection({
             />
           ) : null}
 
-          {!rankLayout && (
-            <StyleSelectRow
-              disabledKeys={activeGroupBy ? new Set(["main"] as const) : undefined}
-              items={{
-                none: "不显示",
-                main: activeGroupBy ? "仅主系列（拆分时不可用）" : "仅主系列",
-                all: "全部显示",
-              }}
-              label="数值标签"
-              onValueChange={(next) =>
-                onUpdatePrefs({
-                  value_labels: next === "none" ? undefined : next,
-                })
-              }
-              value={prefs.value_labels ?? "none"}
-            />
-          )}
+          {!rankLayout &&
+            (activeGroupBy ? (
+              <StyleSelectRow
+                items={SPLIT_VALUE_LABEL_ITEMS}
+                label="数值标签"
+                onValueChange={(next) =>
+                  onUpdatePrefs({
+                    value_labels: next === "none" ? undefined : next,
+                  })
+                }
+                value={prefs.value_labels ? "all" : "none"}
+              />
+            ) : (
+              <StyleSelectRow
+                items={VALUE_LABEL_ITEMS}
+                label="数值标签"
+                onValueChange={(next) =>
+                  onUpdatePrefs({
+                    value_labels: next === "none" ? undefined : next,
+                  })
+                }
+                value={prefs.value_labels ?? "none"}
+              />
+            ))}
         </InspectorSection>
       ) : null}
     </>

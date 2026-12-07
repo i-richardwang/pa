@@ -189,7 +189,6 @@ export function CreateUserDialog({
 
             <OrgScopeFields
               directory={catalog?.org_directory}
-              emptyHint="未勾选任何组织或部门的账号无法查询业务数据。"
               label="组织范围"
               maxHeightClassName="max-h-56"
               onChange={setOrgScope}

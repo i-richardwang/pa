@@ -174,11 +174,8 @@ export function CommandPalette({
             </CommandList>
           </CommandPanel>
           <CommandFooter>
-            <span className="min-w-0 flex-1 truncate">
-              搜索快捷操作、看板、报告、指标、维度与业务术语
-            </span>
             {isLoading ? <LoadingMark decorative size="small" /> : null}
-            <span className="flex shrink-0 items-center gap-1">
+            <span className="ms-auto flex shrink-0 items-center gap-1">
               <CommandKbd>↑↓</CommandKbd>
               <CommandKbd>↵</CommandKbd>
               <CommandKbd>esc</CommandKbd>

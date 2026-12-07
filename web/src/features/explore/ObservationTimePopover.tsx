@@ -72,7 +72,7 @@ export function ObservationTimePopover({
       </PopoverTrigger>
       <PopoverPopup align="start" side="top" width="picker">
         <div className="flex flex-col gap-2 p-2">
-          <PopupTitle>观测期次方式</PopupTitle>
+          <PopupTitle>观测期次</PopupTitle>
           <ToggleGroup
             aria-label="观测期次选择方式"
             bordered
@@ -315,7 +315,7 @@ export function ObservationTimePopover({
           ) : null}
 
           {selection.kind === "trend" ? (
-            <PopupSection label="观测日期区间（留空表示不限）">
+            <PopupSection label="观测日期区间">
               <div className="flex flex-col gap-2 px-2 py-1">
                 <div className="flex items-center gap-2">
                   <span className="w-10 shrink-0 text-pa-muted text-xs">起始</span>

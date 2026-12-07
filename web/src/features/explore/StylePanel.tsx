@@ -139,7 +139,7 @@ export function StylePanel({
         indent
         label="显示总计"
         onCheckedChange={(checked) => onChange(setIncludeTotals(draft, checked, catalog))}
-        tooltip="开启总计时将计算跨分组汇总行，表格列轴将自动锁定为仅支持期间与指标；变更后需重新运行查询。"
+        tooltip="变更后需重新运行查询"
       />
     ) : null;
 

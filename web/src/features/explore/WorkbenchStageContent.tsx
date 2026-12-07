@@ -21,6 +21,7 @@ import { PlayIcon, RefreshCwIcon, SlidersHorizontalIcon, TableIcon, XIcon } from
 import type * as React from "react";
 import {
   Alert,
+  AlertAction,
   AlertDescription,
   Badge,
   Button,
@@ -203,27 +204,25 @@ export function WorkbenchStageContent({
       >
         {conflictActive ? (
           <Alert className="mb-3 shrink-0" variant="error">
-            <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-              <span>此报告已被他人更新，你的修改已保留在当前草稿中。</span>
-              <div className="flex items-center gap-2">
-                <Button onClick={onReloadLatest} size="compact" variant="default">
-                  <RefreshCwIcon aria-hidden="true" className="size-3.5" />
-                  重新载入最新版本
+            <AlertDescription>此报告已被他人更新，你的修改已保留在当前草稿中。</AlertDescription>
+            <AlertAction>
+              <Button onClick={onReloadLatest} size="compact" variant="default">
+                <RefreshCwIcon aria-hidden="true" className="size-3.5" />
+                重新载入最新版本
+              </Button>
+              {canAuthor ? (
+                <Button onClick={onOpenSaveAs} size="compact" variant="subtle">
+                  另存为新报告
                 </Button>
-                {canAuthor ? (
-                  <Button onClick={onOpenSaveAs} size="compact" variant="subtle">
-                    另存为新报告
-                  </Button>
-                ) : null}
-              </div>
-            </AlertDescription>
+              ) : null}
+            </AlertAction>
           </Alert>
         ) : null}
 
         {stale ? (
           <Alert className="mb-3 shrink-0" variant="warning">
-            <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-              <span>查询条件已修改，当前展示的是上次运行结果；运行更新后才可下钻构成记录。</span>
+            <AlertDescription>查询条件已修改，当前展示的是上次运行结果。</AlertDescription>
+            <AlertAction>
               <Button
                 disabled={isRunning || hasDiagnostics}
                 loading={isRunning}
@@ -234,7 +233,7 @@ export function WorkbenchStageContent({
                 <PlayIcon aria-hidden="true" className="size-3.5" />
                 立即运行
               </Button>
-            </AlertDescription>
+            </AlertAction>
           </Alert>
         ) : null}
 
@@ -283,7 +282,7 @@ export function WorkbenchStageContent({
             description={
               report?.archived_at
                 ? "恢复该报告后可重新运行查询。"
-                : "在右侧配置栏中添加指标、分组或筛选条件，再点击「运行查询」查看结果。"
+                : "添加指标后运行查询即可查看结果。"
             }
             icon={<TableIcon />}
             text={report?.archived_at ? "此报告已归档" : "选择指标后运行查询"}

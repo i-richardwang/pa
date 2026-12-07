@@ -624,10 +624,8 @@ function TermProfileBody({
         {term.context ? <InspectorRow label="适用语境">{term.context}</InspectorRow> : null}
       </InspectorProfileCard>
 
-      <InspectorSection title="关联指标与维度">
-        {resolvedMembers.length === 0 ? (
-          <p className="px-2 text-pa-muted text-sm">无需绑定具体指标或维度</p>
-        ) : (
+      {resolvedMembers.length > 0 ? (
+        <InspectorSection title="关联指标与维度">
           <div className="flex flex-wrap gap-1.5 px-2">
             {resolvedMembers.map((member) =>
               member.status === "offline" ? (
@@ -654,8 +652,8 @@ function TermProfileBody({
               ),
             )}
           </div>
-        )}
-      </InspectorSection>
+        </InspectorSection>
+      ) : null}
     </>
   );
 }
