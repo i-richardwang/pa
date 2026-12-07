@@ -2,10 +2,10 @@ import { SearchIcon } from "lucide-react";
 import type * as React from "react";
 import {
   createContext,
-  type DependencyList,
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -34,29 +34,12 @@ function useSlotState<T>(empty: T): Slot<T> {
   return useMemo(() => ({ value, set }), [value, set]);
 }
 
-function depsEqual(prev: DependencyList | undefined, next: DependencyList): boolean {
-  if (!prev || prev.length !== next.length) return false;
-  for (let i = 0; i < prev.length; i++) {
-    if (!Object.is(prev[i], next[i])) return false;
-  }
-  return true;
-}
-
-function useMemoizedFactory<T>(factory: () => T, deps: DependencyList): T {
-  const cacheRef = useRef<{ deps: DependencyList; value: T } | null>(null);
-  if (!cacheRef.current || !depsEqual(cacheRef.current.deps, deps)) {
-    cacheRef.current = { deps, value: factory() };
-  }
-  return cacheRef.current.value;
-}
-
-// 插槽在布局阶段写入，外壳随页面同一次提交、绘制前更新；普通 effect 的写入会让外壳落后页面一次渲染。
-function useSlotWriter<T>(slot: Slot<T>, factory: () => T, deps: DependencyList, empty: T): void {
-  const next = useMemoizedFactory(factory, deps);
+// 页面和外壳须在同一次浏览器绘制前同步。
+function useSlotWriter<T>({ set }: Slot<T | null>, value: T | null): void {
   useLayoutEffect(() => {
-    slot.set(next);
-    return () => slot.set(empty);
-  }, [next, slot.set, empty]);
+    set(value);
+    return () => set(null);
+  }, [set, value]);
 }
 
 const TitlebarActionsContext = createContext<Slot<React.ReactNode | null>>({
@@ -64,15 +47,12 @@ const TitlebarActionsContext = createContext<Slot<React.ReactNode | null>>({
   set: () => {},
 });
 
-export function TitlebarActionsOutlet(): React.ReactNode {
+export function useTitlebarActions(): React.ReactNode {
   return useContext(TitlebarActionsContext).value;
 }
 
-export function useSetTitlebarActions(
-  factory: () => React.ReactNode | null,
-  deps: DependencyList,
-): void {
-  useSlotWriter(useContext(TitlebarActionsContext), factory, deps, null);
+export function useSetTitlebarActions(value: React.ReactNode | null): void {
+  useSlotWriter(useContext(TitlebarActionsContext), value);
 }
 
 export type DetailCrumb = {
@@ -91,15 +71,8 @@ export function useDetailCrumb(): DetailCrumb | null {
   return useContext(DetailCrumbContext).value;
 }
 
-export function useSetDetailCrumb(factory: () => DetailCrumb | null, deps: DependencyList): void {
-  useSlotWriter(useContext(DetailCrumbContext), factory, deps, null);
-}
-
-export type StageAsideMode = "inspector" | "detail";
-export type StageAsideFace = InspectorFace | StageAsideMode;
-
-export function resolveAsideFace(face: StageAsideFace = "settings"): InspectorFace {
-  return face === "detail" || face === "profile" ? "profile" : "settings";
+export function useSetDetailCrumb(value: DetailCrumb | null): void {
+  useSlotWriter(useContext(DetailCrumbContext), value);
 }
 
 export type StageAsideState = {
@@ -109,7 +82,7 @@ export type StageAsideState = {
   label?: string;
 };
 
-export const STAGE_ASIDE_WIDTH = { settings: 320, profile: 380 } as const;
+const STAGE_ASIDE_WIDTH = { settings: 320, profile: 380 } as const;
 
 const StageAsideContext = createContext<Slot<StageAsideState | null>>({
   value: null,
@@ -120,43 +93,18 @@ export function useStageAside(): StageAsideState | null {
   return useContext(StageAsideContext).value;
 }
 
-// 与 useSlotWriter 同样在布局阶段写入；dismiss 通过 ref 持有而不进依赖数组，避免回调换引用导致右栏卸载重挂。
 export function useSetStageAside(
-  factory: () => React.ReactNode | null,
-  deps: DependencyList,
+  node: React.ReactNode,
   dismiss: () => void,
-  face: StageAsideFace = "settings",
+  face: InspectorFace = "settings",
   label?: string,
 ): void {
-  const slot = useContext(StageAsideContext);
-  const node = useMemoizedFactory(factory, deps);
-  const resolvedFace = resolveAsideFace(face);
-  const dismissRef = useRef(dismiss);
-  dismissRef.current = dismiss;
-  useLayoutEffect(() => {
-    slot.set(
-      node
-        ? {
-            node,
-            face: resolvedFace,
-            dismiss: () => dismissRef.current(),
-            label,
-          }
-        : null,
-    );
-    return () => slot.set(null);
-  }, [node, resolvedFace, label, slot.set]);
+  const aside = useMemo(
+    () => (node ? { node, face, dismiss, label } : null),
+    [node, face, dismiss, label],
+  );
+  useSlotWriter(useContext(StageAsideContext), aside);
 }
-
-export type ShellChromeContextValue = {
-  titlebarActions: React.ReactNode | null;
-  setTitlebarActions: (node: React.ReactNode | null) => void;
-  detailCrumb: DetailCrumb | null;
-  setDetailCrumb: (crumb: DetailCrumb | null) => void;
-  stageAside: StageAsideState | null;
-  setStageAside: (aside: StageAsideState | null) => void;
-  dismissStageAside: () => void;
-};
 
 export function ShellChromeProvider({
   children,
@@ -167,34 +115,11 @@ export function ShellChromeProvider({
   const crumb = useSlotState<DetailCrumb | null>(null);
   const aside = useSlotState<StageAsideState | null>(null);
   return (
-    <TitlebarActionsContext.Provider value={titlebar}>
-      <DetailCrumbContext.Provider value={crumb}>
-        <StageAsideContext.Provider value={aside}>{children}</StageAsideContext.Provider>
-      </DetailCrumbContext.Provider>
-    </TitlebarActionsContext.Provider>
-  );
-}
-
-export function useShellChrome(): ShellChromeContextValue {
-  const titlebar = useContext(TitlebarActionsContext);
-  const crumb = useContext(DetailCrumbContext);
-  const aside = useContext(StageAsideContext);
-  const dismissStageAside = useCallback(() => {
-    aside.value?.dismiss();
-    aside.set(null);
-  }, [aside]);
-
-  return useMemo(
-    () => ({
-      titlebarActions: titlebar.value,
-      setTitlebarActions: titlebar.set,
-      detailCrumb: crumb.value,
-      setDetailCrumb: crumb.set,
-      stageAside: aside.value,
-      setStageAside: aside.set,
-      dismissStageAside,
-    }),
-    [titlebar, crumb, aside, dismissStageAside],
+    <TitlebarActionsContext value={titlebar}>
+      <DetailCrumbContext value={crumb}>
+        <StageAsideContext value={aside}>{children}</StageAsideContext>
+      </DetailCrumbContext>
+    </TitlebarActionsContext>
   );
 }
 
@@ -204,14 +129,13 @@ function useStageAsideEscape(
   rootRef: React.RefObject<HTMLElement | null>,
 ): void {
   const face = aside?.face;
-  const dismissRef = useRef(aside?.dismiss);
-  dismissRef.current = aside?.dismiss;
+  const dismiss = useEffectEvent(() => aside?.dismiss());
 
   useEffect(() => {
     if (face !== "profile" || typeof document === "undefined") return;
     const onKey = (event: KeyboardEvent) => {
       if (escapeClaimsAside(event, rootRef.current)) {
-        dismissRef.current?.();
+        dismiss();
       }
     };
     document.addEventListener("keydown", onKey, true);
@@ -260,62 +184,34 @@ function StageAsideSheet({
   );
 }
 
-export type StageAsideProps = {
-  aside?: StageAsideState | null;
-  mode?: StageAsideFace;
-  open?: boolean;
-  onDismiss?: () => void;
-  label?: string;
-  children?: React.ReactNode;
-};
-
 export function StageAside({
   aside,
-  mode = "inspector",
-  open = true,
-  onDismiss,
-  label,
-  children,
-}: StageAsideProps): React.ReactElement | null {
+}: {
+  aside: StageAsideState | null;
+}): React.ReactElement | null {
   const isMobile = useIsMobile();
   const asideRootRef = useRef<HTMLDivElement | null>(null);
+  useStageAsideEscape(aside, asideRootRef);
 
-  const dismissRef = useRef(onDismiss);
-  dismissRef.current = onDismiss;
-  const resolvedFace = resolveAsideFace(mode);
-
-  const effectiveAside = useMemo<StageAsideState | null>(() => {
-    if (aside !== undefined) return aside;
-    if (!open || children == null) return null;
-    return {
-      node: children,
-      face: resolvedFace,
-      dismiss: () => dismissRef.current?.(),
-      label,
-    };
-  }, [aside, open, children, resolvedFace, label]);
-
-  useStageAsideEscape(effectiveAside, asideRootRef);
-
-  if (!effectiveAside) return null;
+  if (!aside) return null;
 
   if (isMobile) {
-    return <StageAsideSheet aside={effectiveAside} popupRef={asideRootRef} />;
+    return <StageAsideSheet aside={aside} popupRef={asideRootRef} />;
   }
 
   return (
     <div
       className="flex h-full min-h-0 w-(--stage-aside) shrink-0 flex-col border-trans-10 border-l-0.5"
-      data-face={effectiveAside.face}
+      data-face={aside.face}
       data-slot="chart-stage-aside"
       ref={asideRootRef}
       style={
         {
-          "--stage-aside": `${STAGE_ASIDE_WIDTH[effectiveAside.face]}px`,
+          "--stage-aside": `${STAGE_ASIDE_WIDTH[aside.face]}px`,
         } as React.CSSProperties
       }
     >
-      {effectiveAside.node}
+      {aside.node}
     </div>
   );
 }

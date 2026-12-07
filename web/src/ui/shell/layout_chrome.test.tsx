@@ -3,7 +3,6 @@ import { dirname } from "node:path";
 import { Window } from "happy-dom";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { resolveAsideFace, STAGE_ASIDE_WIDTH } from "./layout_chrome.tsx";
 
 const DOM_GLOBALS = [
   "window",
@@ -112,15 +111,6 @@ function installHappyDom(): {
   };
 }
 
-test("右栏宽度按用途分两种且模式映射正确", () => {
-  expect(STAGE_ASIDE_WIDTH.settings).toBe(320);
-  expect(STAGE_ASIDE_WIDTH.profile).toBeGreaterThan(STAGE_ASIDE_WIDTH.settings);
-  expect(resolveAsideFace("inspector")).toBe("settings");
-  expect(resolveAsideFace("settings")).toBe("settings");
-  expect(resolveAsideFace("detail")).toBe("profile");
-  expect(resolveAsideFace("profile")).toBe("profile");
-});
-
 describe("StageAside 与 ShellChromeProvider 交互", () => {
   let dom: ReturnType<typeof installHappyDom>;
   let rtl: typeof import("@testing-library/react/pure");
@@ -159,14 +149,22 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
     await dom.teardown();
   });
 
-  test("inspector 模式右栏紧凑且忽略 Esc", () => {
+  test("配置右栏紧凑且忽略 Esc", () => {
     const { StageAside } = chrome;
     let dismissed = 0;
 
     const { container } = rtl.render(
-      <StageAside mode="inspector" onDismiss={() => dismissed++}>
-        <div>配置内容</div>
-      </StageAside>,
+      <StageAside
+        aside={{
+          face: "settings",
+          dismiss: () => dismissed++,
+          node: (
+            <>
+              <div>配置内容</div>
+            </>
+          ),
+        }}
+      />,
     );
 
     const asideEl = container.querySelector('[data-slot="chart-stage-aside"]');
@@ -177,7 +175,7 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
     expect(dismissed).toBe(0);
   });
 
-  test("detail 模式右栏宽松：无浮层时 Esc 收起，浮层或输入框内不收起", () => {
+  test("详情右栏宽松：无浮层时 Esc 收起，浮层或输入框内不收起", () => {
     const { StageAside } = chrome;
     let dismissed = 0;
 
@@ -186,10 +184,18 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
         <div role="dialog">
           <button type="button">弹窗按钮</button>
         </div>
-        <StageAside mode="detail" onDismiss={() => dismissed++}>
-          <input aria-label="备注" />
-          <div>详情内容</div>
-        </StageAside>
+        <StageAside
+          aside={{
+            face: "profile",
+            dismiss: () => dismissed++,
+            node: (
+              <>
+                <input aria-label="备注" />
+                <div>详情内容</div>
+              </>
+            ),
+          }}
+        />
       </div>,
     );
 
@@ -209,57 +215,43 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
     expect(dismissed).toBe(1);
   });
 
-  test("ShellChromeProvider 与 useShellChrome 驱动标题栏与右栏状态", () => {
-    const { ShellChromeProvider, StageAside, useShellChrome } = chrome;
-
-    function Demo(): React.ReactElement {
-      const { detailCrumb, setDetailCrumb, stageAside, setStageAside, dismissStageAside } =
-        useShellChrome();
-      return (
-        <div>
-          <button
-            onClick={() => {
-              setDetailCrumb({
-                parentHref: "/reports",
-                parentLabel: "报告",
-                current: "Q4 留存",
-              });
-              setStageAside({
-                face: "profile",
-                node: <div>指标详情</div>,
-                dismiss: () => {},
-              });
-            }}
-            type="button"
-          >
-            打开详情
-          </button>
-          <button onClick={dismissStageAside} type="button">
-            关闭右栏
-          </button>
-          {detailCrumb ? <span>{detailCrumb.current}</span> : null}
-          <StageAside aside={stageAside} />
-        </div>
-      );
+  test("卸载页面后外壳清空该页的面包屑", () => {
+    const { ShellChromeProvider, useSetDetailCrumb, useDetailCrumb } = chrome;
+    const crumb = { parentHref: "/reports", parentLabel: "报告", current: "留存" };
+    function Page() {
+      useSetDetailCrumb(crumb);
+      return null;
     }
-
-    const { container } = rtl.render(
+    function Header() {
+      return useDetailCrumb()?.current ?? null;
+    }
+    const tree = (open: boolean) => (
       <ShellChromeProvider>
-        <Demo />
-      </ShellChromeProvider>,
+        <Header />
+        {open && <Page />}
+      </ShellChromeProvider>
     );
-    const view = rtl.within(container);
+    const view = rtl.render(tree(true));
+    expect(view.container.textContent).toBe("留存");
+    view.rerender(tree(false));
+    expect(view.container.textContent).toBe("");
+  });
 
-    rtl.fireEvent.click(view.getByRole("button", { name: "打开详情" }));
-    expect(view.getByText("Q4 留存")).toBeTruthy();
-    expect(view.getByText("指标详情")).toBeTruthy();
-
-    rtl.fireEvent.click(view.getByRole("button", { name: "关闭右栏" }));
-    expect(view.queryByText("指标详情")).toBeNull();
+  test("Esc 使用当前详情的关闭操作", () => {
+    const closed: string[] = [];
+    const detail = (name: string) => (
+      <chrome.StageAside
+        aside={{ face: "profile", node: name, dismiss: () => closed.push(name) }}
+      />
+    );
+    const view = rtl.render(detail("指标"));
+    view.rerender(detail("维度"));
+    rtl.fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(closed).toEqual(["维度"]);
   });
 
   test("页面的同步更新与标题栏、右栏在同一次提交内呈现", async () => {
-    const { ShellChromeProvider, TitlebarActionsOutlet, useSetStageAside, useSetTitlebarActions } =
+    const { ShellChromeProvider, useTitlebarActions, useSetStageAside, useSetTitlebarActions } =
       chrome;
     const { flushSync } = await import("react-dom");
     let setDirection: (next: string) => void = () => {};
@@ -267,13 +259,18 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
     function Page(): React.ReactElement {
       const [direction, set] = React.useState("纵向");
       setDirection = set;
-      useSetTitlebarActions(() => <span data-testid="titlebar">{direction}</span>, [direction]);
+      useSetTitlebarActions(
+        React.useMemo(() => <span data-testid="titlebar">{direction}</span>, [direction]),
+      );
       useSetStageAside(
-        () => <span data-testid="aside">{direction}</span>,
-        [direction],
-        () => {},
+        React.useMemo(() => <span data-testid="aside">{direction}</span>, [direction]),
+        React.useCallback(() => {}, []),
       );
       return <span data-testid="stage">{direction}</span>;
+    }
+
+    function Actions(): React.ReactNode {
+      return useTitlebarActions();
     }
 
     function Rail(): React.ReactNode {
@@ -282,7 +279,7 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
 
     const view = rtl.render(
       <ShellChromeProvider>
-        <TitlebarActionsOutlet />
+        <Actions />
         <Page />
         <Rail />
       </ShellChromeProvider>,

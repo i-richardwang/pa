@@ -5,7 +5,6 @@
   --gray-5: #fafafb;
   --gray-10: #f7f7f8;
   --gray-15: #ebebeb;
-  --gray-20: #dedede;
   --gray-25: #d1d1d1;
   --gray-35: #b8b8b8;
   --gray-40: #aaaaaa;
@@ -13,7 +12,6 @@
   --gray-60: #767676;
   --gray-70: #5a5a5a;
   --gray-75: #4c4c4c;
-  --gray-80: #3f3f3f;
   --gray-85: #313131;
   --gray-90: #232323;
   --gray-95: #191919;
@@ -48,7 +46,6 @@
   --inverse: light-dark(var(--gray-5), var(--gray-95));
   --gray-strong: light-dark(var(--gray-60), var(--gray-45));
   --gray-stronger: light-dark(var(--gray-75), var(--gray-25));
-  --gray-strongest: light-dark(var(--gray-80), var(--gray-20));
   --gray-weak: light-dark(var(--gray-35), var(--gray-70));
   --gray-weaker: light-dark(var(--gray-15), var(--gray-85));
   --input-placeholder: light-dark(#19191973, #fafafb8c);
@@ -155,8 +152,6 @@
   --color-inverse: var(--inverse);
   --color-gray-strong: var(--gray-strong);
   --color-gray-stronger: var(--gray-stronger);
-  --color-gray-strongest: var(--gray-strongest);
-  --color-gray-weak: var(--gray-weak);
   --color-gray-weaker: var(--gray-weaker);
   --color-disabled: var(--gray-weak);
   --color-input-placeholder: var(--input-placeholder);
@@ -181,7 +176,6 @@
   --color-interactive-weak: var(--interactive-weak);
   --color-interactive-base: var(--interactive-base);
   --color-interactive-strong: var(--interactive-strong);
-  --color-interactive-trans: var(--trans-interactive);
   --color-highlight: var(--blue-base);
   --color-highlight-surface: var(--blue-weaker);
   --color-blue-base: var(--blue-base);

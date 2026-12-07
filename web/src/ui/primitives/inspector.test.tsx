@@ -59,7 +59,7 @@ test("行动作渲染在行框之外；名称只在配置栏使用弱化字色",
   expect(markup).not.toMatch(/(?<!:)\btext-secondary\b/);
 });
 
-test("传入 trigger 时整行标题是触发按钮，尾部显示加号；受限时改为静态标题并显示原因", () => {
+test("可用的选择器有整行触发按钮，受限的选择器显示原因", () => {
   const markup = renderToStaticMarkup(
     <InspectorSection icon={<svg />} title="分组" trigger={(button) => button}>
       <InspectorRow label="部门" />

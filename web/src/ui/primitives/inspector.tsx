@@ -43,10 +43,6 @@ function DisclosureTriangle({ expanded }: { expanded: boolean }): React.ReactEle
   );
 }
 
-/**
- * 右栏分节。传入 trigger 时整行标题就是选择器的触发按钮（尾部显示加号），
- * 由调用方把按钮交给弹层组件作为 render 元素。
- */
 export function InspectorSection({
   title,
   icon,
@@ -62,12 +58,16 @@ export function InspectorSection({
   icon?: React.ReactNode;
   blocked?: React.ReactNode;
   actions?: React.ReactNode;
-  trigger?: (button: React.ReactElement) => React.ReactNode;
-  collapsible?: boolean;
-  defaultExpanded?: boolean;
   children?: React.ReactNode;
   contentClassName?: string;
-}): React.ReactElement {
+} & (
+  | { collapsible: true; defaultExpanded?: boolean; trigger?: never; blocked?: never }
+  | {
+      collapsible?: false;
+      defaultExpanded?: never;
+      trigger?: (button: React.ReactElement) => React.ReactNode;
+    }
+)): React.ReactElement {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const open = !collapsible || expanded;
   const iconSlot = icon ? (
@@ -92,7 +92,7 @@ export function InspectorSection({
   ) : null;
 
   let header: React.ReactNode;
-  // 受限时不渲染触发按钮，改用静态标题行，原因提示按钮才可悬停与聚焦。
+
   if (trigger && !blocked) {
     const triggerNode = trigger(
       <button

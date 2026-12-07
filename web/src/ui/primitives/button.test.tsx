@@ -8,9 +8,7 @@ const render = (node: React.ReactElement) => renderToStaticMarkup(node);
 test("loading 按钮显示标记并隐藏文本", () => {
   const html = render(<Button loading>保存</Button>);
   expect(html, "加载中的按钮应包含加载标记").toContain('data-slot="loading-mark"');
-  expect(html, "加载时文字应变为透明以保持按钮宽度，而不是移除").toContain(
-    "data-loading:text-transparent",
-  );
+  expect(html, "加载时透明文字保持按钮宽度").toContain("data-loading:text-transparent");
   expect(html).toContain("保存");
   expect(html, "加载中的按钮应设 aria-disabled").toContain('aria-disabled="true"');
   expect(html, "按钮内的加载标记不应设 role=status").not.toContain('role="status"');
