@@ -1,4 +1,4 @@
-import { defaultSeriesMark, resultNumber } from "@pa/semantic";
+import { resultNumber } from "@pa/semantic";
 import { CHART_CHROME, CHART_SERIES, FONT_FAMILY } from "./design_tokens.ts";
 import { DIVERGING_PALETTES, shadingStops } from "./compiler/table_shading.ts";
 import { formatSeriesValue } from "./compiler/format.ts";
@@ -16,7 +16,7 @@ import type {
 export { CHART_CHROME, DIVERGING_PALETTES, FONT_FAMILY, shadingStops };
 export type { ViewScene };
 
-export const MOTION = {
+const MOTION = {
   animation: true,
   animationDuration: 0,
   animationDurationUpdate: 1,
@@ -83,7 +83,7 @@ export function chartMarkerClass(variant: "row" | "lead" = "row"): string {
   return `${drop} size-2 shrink-0 self-start rounded-full pointer-coarse:size-3`;
 }
 
-export const CHART_HEIGHT = { cartesian: 300, pie: 320 } as const;
+const CHART_HEIGHT = { cartesian: 300, pie: 320 } as const;
 
 export const RANK_ROW = {
   height: 44,
@@ -104,16 +104,16 @@ export const PIE_DONUT = {
   totalLabel: "总计",
 } as const;
 
-export const LABEL_COLUMN = { max: 160, gap: 8 } as const;
+const LABEL_COLUMN = { max: 160, gap: 8 } as const;
 
-export function labelColumnWidth(labels: string[]): number {
+function labelColumnWidth(labels: string[]): number {
   const width = (text: string) =>
     [...text].reduce((sum, ch) => sum + (/[⺀-￯]/.test(ch) ? 12 : 6.6), 0);
   const widest = labels.reduce((max, label) => Math.max(max, width(label)), 0);
   return Math.ceil(Math.min(widest, LABEL_COLUMN.max));
 }
 
-export function barChartHeight(categories: number, seriesCount: number): number {
+function barChartHeight(categories: number, seriesCount: number): number {
   const rowHeight = seriesCount > 1 ? seriesCount * 20 + 16 : 32;
   return categories * rowHeight + (seriesCount > 1 ? 72 : 40);
 }
@@ -122,14 +122,15 @@ export function seriesColorAt(index: number): string {
   return SERIES_COLORS[index % SERIES_COLORS.length];
 }
 
-export const axisLabelStyle = {
+const axisLabelStyle = {
+  hideOverlap: true,
   color: AXIS_TEXT,
   fontWeight: 400,
   fontSize: 12,
   margin: 6,
 } as const;
 
-export function insideValueLabel(side: "left" | "right" = "left") {
+function insideValueLabel(side: "left" | "right" = "left") {
   return {
     ...axisLabelStyle,
     fontSize: 11,
@@ -141,30 +142,30 @@ export function insideValueLabel(side: "left" | "right" = "left") {
   } as const;
 }
 
-export const axisLineStyle = { show: false } as const;
-export const axisTickStyle = { show: false } as const;
+const axisLineStyle = { show: false } as const;
+const axisTickStyle = { show: false } as const;
 
-export const gridSplit = {
+const gridSplit = {
   show: true,
   showMinLine: false,
   showMaxLine: false,
   lineStyle: { color: GRID_LINE, type: [3, 3], width: 1 },
 } as const;
 
-export const gridSplitEdge = {
+const gridSplitEdge = {
   show: true,
   showMinLine: false,
   showMaxLine: false,
   lineStyle: { color: GRID_EDGE, type: [3, 3], width: 0.5 },
 } as const;
 
-export const noSplit = { show: false } as const;
+const noSplit = { show: false } as const;
 
-export const VALUE_SPLIT = 4;
+const VALUE_SPLIT = 4;
 
 // 值标签顶部留白（px）：间距 6 + 标签高 18 + 描边与顶点缓冲 6。
-export const VALUE_LABEL_HEADROOM = 30;
-export const VALUE_LABEL_GAP = 6;
+const VALUE_LABEL_HEADROOM = 30;
+const VALUE_LABEL_GAP = 6;
 
 // 估算值标签宽度（px），供渲染层密度控制与横向条形图右侧留白共用。
 export function valueLabelPillWidth(text: string): number {
@@ -180,11 +181,9 @@ export function valueLabelPillWidth(text: string): number {
   return Math.max(width + 10, 20);
 }
 
-export const SERIES_Z = { focused: 1000 } as const;
-export const seriesZ = (index: number) => 2 * index + 2;
-export const haloZ = (index: number) => 2 * index + 1;
+const FOCUSED_SERIES_Z = 1000;
+const seriesZ = (index: number) => 2 * index + 2;
 
-// 不使用 ECharts 内置 focus/blur 状态，图例与系列统一通过此函数计算失焦色。
 export function focusedColor(color: string, index: number, focused: number | null): string {
   return focused === null || focused === index ? color : BLURRED;
 }
@@ -200,14 +199,6 @@ function recolor<T>(node: T, from: string, to: string): T {
   return node;
 }
 
-function valueLabelShown(
-  label: { show?: boolean },
-  index: number,
-  focused: number | null,
-): boolean {
-  return focused === null ? label.show === true : focused === index;
-}
-
 // 焦点切换仅下发样式与层级补丁（不传 data），依赖系列样式中以字面量写入 item.color 供精确替换。
 export function focusPatch(
   chart: ViewChart,
@@ -215,40 +206,51 @@ export function focusPatch(
 ): { series?: Record<string, unknown>[]; color?: string[] } {
   const items = chart.model.legend;
   if (chart.model.pointer === "item") {
-    return {
-      color: items.map((item, i) => focusedColor(item.color, i, focused)),
-    };
+    return { color: items.map((item, i) => focusedColor(item.color, i, focused)) };
   }
   const series = (Array.isArray(chart.option.series) ? chart.option.series : []) as Record<
     string,
     unknown
   >[];
-  return {
-    series: items.map((item, i) => {
-      const shown = focusedColor(item.color, i, focused);
-      const source = series[i] ?? {};
-      const styles = Object.fromEntries(
-        STYLE_KEYS.filter((key) => key in source).map((key) => [
-          key,
-          recolor(source[key], item.color, shown),
-        ]),
-      );
-      const label = source.label as { show?: boolean } | undefined;
-      return {
-        ...styles,
-        z: i === focused ? SERIES_Z.focused : seriesZ(i),
-        ...(label ? { label: { show: valueLabelShown(label, i, focused) } } : {}),
-      };
-    }),
-  };
+  const halos: Record<string, unknown>[] = [];
+  const patches = items.map((item, i) => {
+    const active = focused === null || focused === i;
+    const shown = active ? item.color : BLURRED;
+    const source = series[i] ?? {};
+    const styles = Object.fromEntries(
+      STYLE_KEYS.filter((key) => key in source).map((key) => [
+        key,
+        recolor(source[key], item.color, shown),
+      ]),
+    );
+    const label = source.label as { show?: boolean } | undefined;
+    const z = focused === i ? FOCUSED_SERIES_Z : seriesZ(i);
+    if (source.type === "line") {
+      const halo = series[items.length + halos.length];
+      if (halo)
+        halos.push({
+          z: z - 1,
+          lineStyle: { ...(halo.lineStyle as object), opacity: active ? 1 : 0 },
+        });
+    }
+    return {
+      ...styles,
+      z,
+      ...(label && {
+        label: { ...label, show: active && (focused !== null || label.show === true) },
+      }),
+    };
+  });
+  return { series: [...patches, ...halos] };
 }
 
 // 折线描边底衬须追加在真实系列之后，保持 option.series 前段与 model.legend 索引一一对应。
-export function lineHalo(values: (number | null)[], index: number) {
+function lineHalo(values: (number | null)[], index: number, axis: number) {
   return {
     type: "line",
     data: values,
-    z: haloZ(index),
+    z: seriesZ(index) - 1,
+    yAxisIndex: axis,
     silent: true,
     showSymbol: false,
     lineStyle: { width: 4, color: CHART_SURFACE },
@@ -257,11 +259,7 @@ export function lineHalo(values: (number | null)[], index: number) {
 }
 
 // markPoint 须显式设置 itemStyle.color：焦点补丁只更新样式段，不重写系列级 color。
-export function latestMarkPoint(
-  values: (number | null)[],
-  latest: number | undefined,
-  color: string,
-) {
+function latestMarkPoint(values: (number | null)[], latest: number | undefined, color: string) {
   const value = latest === undefined ? null : values[latest];
   if (value === null || value === undefined) return {};
   return {
@@ -278,7 +276,7 @@ export function latestMarkPoint(
 }
 
 // 渲染端会按容器实际宽度动态切换 showSymbol（为 false 时 ECharts 仅在悬停处显示数据点）。
-export function lineSeriesPreferences(color: string, multi: boolean) {
+function lineSeriesPreferences(color: string, multi: boolean) {
   return {
     color,
     showSymbol: true,
@@ -296,7 +294,7 @@ export function lineSeriesPreferences(color: string, multi: boolean) {
   };
 }
 
-export function barSeriesPreferences(color: string) {
+function barSeriesPreferences(color: string) {
   return {
     color,
     itemStyle: { color },
@@ -307,7 +305,7 @@ export function barSeriesPreferences(color: string) {
 }
 
 // 启用 tooltip 但关闭 showContent，仅用于驱动 axisPointer 并通过 updateAxisPointer 向自定义读数浮层报出索引。
-export function pointerOption(hasBar: boolean) {
+function pointerOption(hasBar: boolean) {
   return {
     show: true,
     showContent: false,
@@ -322,7 +320,7 @@ export function pointerOption(hasBar: boolean) {
 }
 
 // 所有真实系列均须输出完整 label 样式，焦点切换时仅通过 label.show 控制显隐。
-export function valueLabel(show: boolean, color: string, position: "inside" | "top" | "right") {
+function valueLabel(show: boolean, color: string, position: "inside" | "top" | "right") {
   return {
     show,
     position,
@@ -338,7 +336,7 @@ export function valueLabel(show: boolean, color: string, position: "inside" | "t
   };
 }
 
-export function valueAxisOption(side: "left" | "right", first: boolean) {
+function valueAxisOption(side: "left" | "right", first: boolean) {
   return {
     type: "value",
     splitNumber: VALUE_SPLIT,
@@ -349,13 +347,13 @@ export function valueAxisOption(side: "left" | "right", first: boolean) {
   };
 }
 
-export const OPTION_BASE = {
+const OPTION_BASE = {
   textStyle: { fontFamily: FONT_FAMILY },
   ...MOTION,
 } as const;
 
 // containLabel 须为 false，确保绘图区边距由渲染端按 PLOT_PADDING 与 plot_gutter/plot_inset 精确对齐 DOM 边框。
-export const GRID = { containLabel: false } as const;
+const GRID = { containLabel: false } as const;
 
 type Mark = "line" | "bar";
 
@@ -370,21 +368,12 @@ function cellNumber(value: string | number | null | undefined): number | null {
   return value === undefined ? null : resultNumber(value);
 }
 
-function defaultMarkOf(series: SeriesDef[], single: Mark) {
-  const dual = series.some((s) => s.axis === 1);
-  return (s: SeriesDef): Mark => defaultSeriesMark(single, s.axis, dual);
-}
-
-function resolveSeries(
-  series: SeriesDef[],
-  rows: ChartRow[],
-  defaultMark: (s: SeriesDef) => Mark,
-): ResolvedSeries[] {
+function resolveSeries(series: SeriesDef[], rows: ChartRow[], form: Mark): ResolvedSeries[] {
   return series.map((s, i) => {
     const comparisonKey = s.comparison?.key;
     return {
       ...s,
-      mark: s.mark ?? defaultMark(s),
+      mark: s.mark ?? form,
       color: s.color ?? seriesColorAt(i),
       values: rows.map((row) => cellNumber(row[s.key])),
       ...(comparisonKey
@@ -469,6 +458,7 @@ type SeriesContext = {
   latest?: number;
   stacked?: boolean;
   valueLabels?: "main" | "all";
+  mainSeries?: number;
 };
 
 function seriesOption(s: ResolvedSeries, index: number, ctx: SeriesContext) {
@@ -477,7 +467,7 @@ function seriesOption(s: ResolvedSeries, index: number, ctx: SeriesContext) {
       ? {}
       : {
           label: valueLabel(
-            ctx.valueLabels === "all" || index === 0,
+            ctx.valueLabels === "all" || index === (ctx.mainSeries ?? 0),
             s.color,
             ctx.stacked ? "inside" : ctx.orientation === "horizontal" ? "right" : "top",
           ),
@@ -504,7 +494,7 @@ function seriesOption(s: ResolvedSeries, index: number, ctx: SeriesContext) {
 function seriesWithHalo(series: ResolvedSeries[], ctx: SeriesContext) {
   return [
     ...series.map((s, i) => seriesOption(s, i, ctx)),
-    ...series.flatMap((s, i) => (s.mark === "line" ? [lineHalo(s.values, i)] : [])),
+    ...series.flatMap((s, i) => (s.mark === "line" ? [lineHalo(s.values, i, s.axis)] : [])),
   ];
 }
 
@@ -520,13 +510,15 @@ function lastIndexWhere(length: number, test: (index: number) => boolean): numbe
   return -1;
 }
 
-export type CartesianChartInput<Form extends "line" | "bar" = "line" | "bar"> = {
+type CartesianChartInput<Form extends "line" | "bar" = "line" | "bar"> = {
   form: Form;
   categories: string[];
   rows: ChartRow[];
   sourceRows?: ChartSourceRow[];
   series: SeriesDef[];
   valueLabels?: "main" | "all";
+  mainSeries?: number;
+  stacked?: boolean;
   /** 仅时间趋势折线标记最新完整时间桶的实心点。 */
   markLatest?: boolean;
 };
@@ -535,7 +527,7 @@ export function buildCartesianChart(input: CartesianChartInput<"line">): ViewCha
 export function buildCartesianChart(input: CartesianChartInput<"bar">): ViewChart<"bar">;
 export function buildCartesianChart(input: CartesianChartInput): ViewChart<"line" | "bar">;
 export function buildCartesianChart(input: CartesianChartInput): ViewChart<"line" | "bar"> {
-  const series = resolveSeries(input.series, input.rows, defaultMarkOf(input.series, input.form));
+  const series = resolveSeries(input.series, input.rows, input.form);
   // 最新点取所有系列均有值的最后一个时间桶，避免当月未结账时存量有数而流量为空导致截面残缺。
   const latestIndex = input.markLatest
     ? lastIndexWhere(input.rows.length, (i) => series.every((s) => s.values[i] !== null))
@@ -546,7 +538,9 @@ export function buildCartesianChart(input: CartesianChartInput): ViewChart<"line
     multi: series.length > 1,
     orientation: "vertical",
     latest: latest?.index,
+    stacked: input.stacked,
     valueLabels: input.valueLabels,
+    mainSeries: input.mainSeries,
   };
   const axes = valueAxes(series);
   const hasBar = series.some((s) => s.mark === "bar");
@@ -583,7 +577,7 @@ export function buildCartesianChart(input: CartesianChartInput): ViewChart<"line
   return input.form === "line" ? { ...base, form: "line" } : { ...base, form: "bar" };
 }
 
-export type HorizontalBarChartInput = {
+type HorizontalBarChartInput = {
   categories: string[];
   rows: ChartRow[];
   sourceRows?: ChartSourceRow[];
@@ -591,10 +585,11 @@ export type HorizontalBarChartInput = {
   format: ColumnFormat;
   stacked?: boolean;
   valueLabels?: "main" | "all";
+  mainSeries?: number;
 };
 
 export function buildHorizontalBarChart(input: HorizontalBarChartInput): ViewChart<"bar"> {
-  const series = resolveSeries(input.series, input.rows, defaultMarkOf(input.series, "bar"));
+  const series = resolveSeries(input.series, input.rows, "bar");
   const declared = series.flatMap((s) => (s.decimals === undefined ? [] : [s.decimals]));
   const model: ChartModel = {
     categories: input.categories,
@@ -620,11 +615,13 @@ export function buildHorizontalBarChart(input: HorizontalBarChartInput): ViewCha
     orientation: "horizontal",
     stacked: input.stacked,
     valueLabels: input.valueLabels,
+    mainSeries: input.mainSeries,
   };
   const gutter = { left: labelColumnWidth(input.categories) + LABEL_COLUMN.gap };
   return {
     form: "bar",
     height: barChartHeight(input.categories.length, input.stacked ? 1 : series.length) + 24,
+    scrollable: true,
     plot_gutter: gutter,
     ...valueLabelInset(series, ctx),
     option: {
@@ -658,7 +655,7 @@ export function buildHorizontalBarChart(input: HorizontalBarChartInput): ViewCha
   };
 }
 
-export type PieChartInput = {
+type PieChartInput = {
   seriesName: string;
   column?: string;
   format: ColumnFormat;

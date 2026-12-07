@@ -3,12 +3,13 @@ import {
   catalogDimension,
   requireReference,
   metricFeasibility,
+  metricDatasets,
+  metricIsAdditive,
   resolveDecimals,
 } from "@pa/semantic";
 import { metricDefinition } from "../engine/metric_description.ts";
 import {
   authorizeCatalog,
-  metricDatasets,
   type AuthorizedCatalog,
   type Principal,
 } from "../engine/access_control.ts";
@@ -72,6 +73,7 @@ export function createCatalogService(
           ...(!c.metrics.get(support_metric)?.internal && { support_metric }),
         })),
         format: m.format,
+        additive: metricIsAdditive(m),
         decimals: resolveDecimals(m.format, m.decimals),
         value_basis: requireReference(c.valueBases, m.id),
         time_constraints: m.time_contract.time_constraints,

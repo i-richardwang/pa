@@ -1,5 +1,13 @@
 import { queryRunTitle, DEFAULT_DRAFT_NAME, metricDisplayTitle } from "#/lib/query_history";
-import type { CatalogDto, Presentation, ReportDto, SemanticQuery, TimeSpec } from "@pa/semantic";
+import {
+  deriveChannelPoolFromQuery,
+  reconcilePresentation,
+  type CatalogDto,
+  type Presentation,
+  type ReportDto,
+  type SemanticQuery,
+  type TimeSpec,
+} from "@pa/semantic";
 import { removeColumn } from "./draft_columns";
 import {
   type QueryColumn,
@@ -67,28 +75,22 @@ export function draftFromQueryRun(
   };
 }
 
-function stripBusinessDimensionsFromPresentation(presentation: Presentation): Presentation {
-  if (presentation.type !== "table" || !presentation.columns) return presentation;
-  const kept = presentation.columns.filter((axis) => axis === "time" || axis === "metrics");
-  return {
-    ...presentation,
-    columns: kept,
-  };
-}
-
-export function setIncludeTotals(draft: WorkbenchDraft, enabled: boolean): WorkbenchDraft {
-  const nextQuery: SemanticQuery = {
-    ...draft.query,
-    summary: enabled ? "grand_total" : undefined,
-  };
-  const nextPresentation = enabled
-    ? stripBusinessDimensionsFromPresentation(draft.presentation)
-    : draft.presentation;
-  return {
-    ...draft,
-    query: nextQuery,
-    presentation: nextPresentation,
-  };
+export function setIncludeTotals(
+  draft: WorkbenchDraft,
+  enabled: boolean,
+  catalog: CatalogDto,
+): WorkbenchDraft {
+  const query: SemanticQuery = { ...draft.query, summary: enabled ? "grand_total" : undefined };
+  const view = draft.presentation;
+  const presentation =
+    view.type === "table" && view.columns
+      ? reconcilePresentation(
+          view,
+          deriveChannelPoolFromQuery(query, catalog, { viewType: "table" }),
+          { includeTotals: enabled },
+        )
+      : view;
+  return { ...draft, query, presentation };
 }
 
 export function setDraftTime(draft: WorkbenchDraft, time: TimeSpec): WorkbenchDraft {
@@ -245,16 +247,4 @@ export function setGlobalFilters(draft: WorkbenchDraft, filters: QueryFilter[]):
 
 export function addGlobalFilter(draft: WorkbenchDraft, filter: QueryFilter): WorkbenchDraft {
   return setGlobalFilters(draft, [...(draft.query.filters ?? []), filter]);
-}
-
-export function updateGlobalFilter(
-  draft: WorkbenchDraft,
-  index: number,
-  filter: QueryFilter,
-): WorkbenchDraft {
-  const current = draft.query.filters ?? [];
-  return setGlobalFilters(
-    draft,
-    current.map((item, at) => (at === index ? filter : item)),
-  );
 }

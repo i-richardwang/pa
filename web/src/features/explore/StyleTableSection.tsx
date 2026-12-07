@@ -20,7 +20,6 @@ import {
   PopoverTrigger,
   PopupSection,
   SelectButton,
-  SwitchField,
 } from "#/ui/index";
 import { GHOST_SELECT_TRIGGER, ROWS_CONTENT_CLASS, StyleSelectRow } from "./StyleSelectRow";
 import { TableShadingSettings } from "./TableShadingSettings";
@@ -35,7 +34,6 @@ export function StyleTableSection({
   presentation,
   prefs,
   pool,
-  tableDimensions,
   tablePlan,
   includeTotals,
   multiYearMonthly,
@@ -48,7 +46,6 @@ export function StyleTableSection({
   presentation: Presentation;
   prefs: VisualPreferences;
   pool: ChannelPool;
-  tableDimensions: readonly string[];
   tablePlan: TablePresentationPlan | null;
   includeTotals: boolean;
   multiYearMonthly: boolean;
@@ -58,21 +55,23 @@ export function StyleTableSection({
   onUpdatePresentation: (next: Presentation) => void;
   onUpdatePrefs: (patch: Partial<VisualPreferences>) => void;
 }): React.ReactElement {
-  const hasTime = pool.hasTime ?? false;
+  const hasTime = pool.timeShape !== "single";
+  const tableDimensions = pool.dimensions;
   const defaultMonthPivot =
     presentation.columns === undefined &&
     (tablePlan
       ? tablePlan.kind === "pivot" &&
         tablePlan.columnAxes.some((axis) => axis.kind === "time" && axis.level === "year")
       : multiYearMonthly);
-  const planColumnAxes =
-    tablePlan?.kind === "pivot"
-      ? tablePlan.columnAxes.map((axis) => (axis.kind === "field" ? axis.column.key : axis.kind))
-      : undefined;
   const tableColumns =
     presentation.columns ??
-    planColumnAxes ??
-    (hasTime && tableDimensions.length > 0 ? ["metrics", "time"] : ["metrics"]);
+    (tablePlan?.kind === "pivot"
+      ? tablePlan.columnAxes.map((axis) => (axis.kind === "field" ? axis.column.key : axis.kind))
+      : tablePlan
+        ? []
+        : hasTime && tableDimensions.length
+          ? ["metrics", "time"]
+          : ["metrics"]);
   const tableAxisCandidates = [
     ...(pool.measures.length > 0 ? ["metrics"] : []),
     ...(hasTime ? ["time"] : []),
@@ -172,7 +171,7 @@ export function StyleTableSection({
               <Hint className="px-2 py-1.5">
                 从外到内决定交叉表列层次；未列入的维度自动留在行轴。
               </Hint>
-              {presentation.columns?.length !== 0 ? (
+              {tableColumns.length > 0 ? (
                 <InspectorRow label="使用明细表" onClick={() => updateTableColumns([])} />
               ) : null}
               {defaultMonthPivot ? (
@@ -270,21 +269,13 @@ export function StyleTableSection({
           value={shadingStyle}
         />
         {tableShading ? (
-          <>
-            <InspectorRow indent label="配色与阈值">
-              <TableShadingSettings
-                defaults={shadingDefaults}
-                onChange={patchShading}
-                shading={tableShading}
-              />
-            </InspectorRow>
-            <SwitchField
-              checked={tableShading.values !== false}
-              indent
-              label="显示单元格数值"
-              onCheckedChange={(checked) => patchShading({ values: checked ? undefined : false })}
+          <InspectorRow indent label="配色与阈值">
+            <TableShadingSettings
+              defaults={shadingDefaults}
+              onChange={patchShading}
+              shading={tableShading}
             />
-          </>
+          </InspectorRow>
         ) : null}
       </InspectorSection>
     </>

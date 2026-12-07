@@ -1,4 +1,5 @@
-import type { CatalogDto, Diagnostic, QueryResult } from "@pa/semantic";
+import type { CompiledView } from "@pa/result-view";
+import type { CatalogDto, Diagnostic } from "@pa/semantic";
 import { PanelRightIcon, PlayIcon } from "lucide-react";
 import type * as React from "react";
 import { Button, HeaderIconButton, Titlebar, ToggleGroup, ToggleGroupItem } from "#/ui/index";
@@ -9,7 +10,7 @@ import { StylePanel } from "./StylePanel";
 export function WorkbenchInspector({
   catalog,
   draft,
-  result,
+  compiled,
   inspectorTab,
   isRunning,
   hasDiagnostics,
@@ -22,7 +23,7 @@ export function WorkbenchInspector({
 }: {
   catalog: CatalogDto;
   draft: WorkbenchDraft;
-  result: QueryResult | undefined;
+  compiled: CompiledView | null;
   inspectorTab: "data" | "style";
   isRunning: boolean;
   hasDiagnostics: boolean;
@@ -72,7 +73,13 @@ export function WorkbenchInspector({
             diagnostics={diagnostics}
           />
         ) : (
-          <StylePanel catalog={catalog} draft={draft} onChange={onChangeDraft} result={result} />
+          <StylePanel
+            catalog={catalog}
+            draft={draft}
+            onChange={onChangeDraft}
+            result={compiled?.result}
+            rankLayout={compiled?.block.type === "bar" && compiled.block.chart.layout === "rank"}
+          />
         )}
       </div>
 

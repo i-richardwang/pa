@@ -166,6 +166,7 @@ test("editor and compiler receive diagnostics for unsupported combinations", () 
   assert.ok(codes({ columns: [] }).includes("invalid_query"));
   assert.deepEqual(
     assignChannels("pie", {
+      timeShape: "single",
       dimensions: ["region"],
       measures: ["sales"],
       additive: { sales: true },

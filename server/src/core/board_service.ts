@@ -227,6 +227,7 @@ export function createBoardService(db: SqliteDatabase, reports: Reports, runs: R
       return {
         ...(await runs.runQuery(p, q.query, q.presentation, {
           source: "board",
+          reconcileChannels: q.changed,
           title: q.title,
         })),
         time_override_status: q.time_override_status,

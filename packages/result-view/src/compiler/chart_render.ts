@@ -139,14 +139,9 @@ function injectAxisFormatters(option: MutableOption, model: ChartModel): void {
   inject(asArray(option.yAxis), model.axes.y, model.axis_decimals?.y);
 }
 
-export function legendTotal(model: ChartModel): number | null {
-  return model.total?.value ?? null;
-}
-
 function injectPieCenterTotal(option: MutableOption, model: ChartModel, dark: boolean): void {
-  const lead = model.legend[0];
-  const total = legendTotal(model);
-  if (!lead || total === null) return;
+  const { total } = model;
+  if (!total || !model.legend.length) return;
   const valueColor = dark ? CHART_CHROME.valueText.dark : CHART_CHROME.valueText.light;
   const labelColor = dark ? CHART_CHROME.axisText.dark : CHART_CHROME.axisText.light;
   option.graphic = [
@@ -157,7 +152,7 @@ function injectPieCenterTotal(option: MutableOption, model: ChartModel, dark: bo
       silent: true,
       z: 10,
       style: {
-        text: `{v|${formatSeriesValue(total, model.total?.format ?? lead.format, model.total?.decimals)}}\n{l|${PIE_DONUT.totalLabel}}`,
+        text: `{v|${formatSeriesValue(total.value, total.format, total.decimals)}}\n{l|${PIE_DONUT.totalLabel}}`,
         rich: {
           v: {
             fontSize: PIE_DONUT.totalFontSize,

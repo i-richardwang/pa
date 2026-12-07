@@ -2,13 +2,12 @@ import { columnDisplayTitle, dimensionDisplayTitle } from "#/lib/query_history";
 import {
   type CatalogDto,
   type Diagnostic,
-  type FeasibilityCatalog,
+  buildFeasibilityCatalog,
   resolveTimeSpec,
   type SemanticQuery,
   type TimeSpec,
   timeSpec,
   validateQueryFeasibility,
-  type Wave,
 } from "@pa/semantic";
 import {
   CALC_OP_SHORT_LABELS,
@@ -22,55 +21,6 @@ import {
   sharedWavesFor,
   wavesForMetrics,
 } from "./draft_types";
-
-function buildFeasibilityCatalog(catalog: CatalogDto): FeasibilityCatalog {
-  return {
-    hierarchies: catalog.hierarchies,
-    as_of_month: catalog.as_of_month,
-    dimensions: new Map(catalog.dimensions.map((dimension) => [dimension.id, dimension])),
-    metrics: new Map(catalog.measures.map((measure) => [measure.id, measure])),
-  };
-}
-
-function formatFilterValue(
-  value: FilterScalar | null | undefined,
-  waves?: readonly Wave[],
-): string {
-  if (value === null || value === undefined) return "空";
-  if (typeof value === "boolean") return value ? "是" : "否";
-  if (typeof value === "string" && waves?.length) {
-    const wave = waves.find((w) => w.id === value || w.date === value || w.title === value);
-    if (wave) return wave.title;
-  }
-  return String(value);
-}
-
-export function formatFilterSummary(
-  filter: QueryFilter,
-  catalog: CatalogDto | undefined,
-  waves?: readonly Wave[],
-): string {
-  const dimTitle = dimensionDisplayTitle(catalog, filter.dimension);
-  const opLabel = FILTER_OP_LABELS[filter.op];
-  if (filter.op === "one_of" || filter.op === "none_of") {
-    const list = Array.isArray(filter.value) ? filter.value : [];
-    if (list.length === 0) return `${dimTitle} ${opLabel}（未选择取值）`;
-    const preview = list
-      .slice(0, 3)
-      .map((item) => formatFilterValue(item, waves))
-      .join("、");
-    const suffix = list.length > 3 ? ` 等 ${list.length} 项` : "";
-    return `${dimTitle} ${opLabel} ${preview}${suffix}`;
-  }
-  if (filter.op === "between") {
-    const pair = Array.isArray(filter.value) ? filter.value : [];
-    const low = pair[0] !== undefined && Number.isFinite(pair[0]) ? String(pair[0]) : "—";
-    const high = pair[1] !== undefined && Number.isFinite(pair[1]) ? String(pair[1]) : "—";
-    return `${dimTitle} ${opLabel} ${low} 至 ${high}`;
-  }
-  const num = Number.isFinite(filter.value) ? String(filter.value) : "—";
-  return `${dimTitle} ${opLabel} ${num}`;
-}
 
 function collectEmptyFilterDiagnostics(
   filters: readonly QueryFilter[] | undefined,

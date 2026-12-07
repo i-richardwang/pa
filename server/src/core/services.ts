@@ -21,7 +21,7 @@ export function createServices(
     businessTerms = createTermsService(db, engine.catalog, feedback),
     usage = createUsageService(db, engine.catalog, accounts?.db);
   const runs = createRunStore(db, engine, baseUrl, usage);
-  const reports = createReportService(db, engine.catalog, runs, accounts?.db),
+  const reports = createReportService(db, engine, runs, accounts?.db),
     boards = createBoardService(db, reports, runs);
   return {
     feedback,

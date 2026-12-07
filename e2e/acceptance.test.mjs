@@ -110,7 +110,19 @@ async function verifyExploreWorkbenchAndReports(page) {
   await closeReadout.click();
   await closeReadout.waitFor({ state: "hidden" });
 
-  assert.equal(await page.getByRole("button", { name: /柱状图|条形图|柱图/ }).isDisabled(), true);
+  const barButton = button(page, "柱状图");
+  assert.equal(await barButton.isDisabled(), false);
+  await barButton.click();
+  await page.locator('[data-slot="view-renderer"] svg').first().waitFor();
+  const horizontal = button(page, "横向");
+  const vertical = button(page, "纵向");
+  assert.equal(await vertical.getAttribute("aria-pressed"), "true");
+  await horizontal.click();
+  await renderer.locator('[data-slot="chart-scroll-area"]').waitFor();
+  assert.equal(await horizontal.getAttribute("aria-pressed"), "true");
+  await vertical.click();
+  await renderer.locator('[data-slot="chart-scroll-area"]').waitFor({ state: "detached" });
+  assert.equal(await page.getByRole("button", { name: /饼图/ }).isDisabled(), true);
 
   await page.getByRole("button", { name: /表格/ }).click();
   await page.locator('[data-slot="view-renderer"] table').first().waitFor();
@@ -185,6 +197,42 @@ async function verifyExploreWorkbenchAndReports(page) {
   await page.getByRole("menuitem", { name: "在工作台打开" }).waitFor();
   await page.getByRole("menuitem", { name: "另存为报告" }).waitFor();
   await page.keyboard.press("Escape");
+
+  await page.goto("/explore?metric=active_headcount&dim=organization_name");
+  await renderer.waitFor();
+  await button(page, "样式").click();
+  await button(page, "柱状图").click();
+  await vertical.click();
+  await horizontal.click();
+  const stack = page.getByRole("switch", { name: "堆叠显示" });
+  await stack.click();
+  await page.getByRole("switch", { name: "堆叠显示", checked: true }).waitFor();
+  await button(page, "展开系列样式").click();
+  const form = page.getByRole("combobox", { name: "系列形态" });
+  await form.click();
+  await page.getByRole("option", { name: "折线", exact: true }).click();
+  assert.equal(await vertical.getAttribute("aria-pressed"), "true");
+  assert.equal(await horizontal.isDisabled(), true);
+  await page.getByRole("switch", { name: "堆叠显示", checked: false }).waitFor();
+  assert.equal(await renderer.locator('[data-slot="view-fallback"]').count(), 0);
+  await form.click();
+  await page.getByRole("option", { name: "柱形", exact: true }).click();
+  assert.equal(await horizontal.isEnabled(), true);
+  assert.equal(await horizontal.getAttribute("aria-pressed"), "true");
+  await page.goto("/explore?metric=active_headcount");
+  await page.locator('[data-slot="view-renderer"][data-state="ready"]').waitFor();
+  await button(page, "样式").click();
+  await button(page, "指标卡").click();
+  await button(page, "数据").click();
+  await page.getByLabel("添加分组维度", { exact: true }).click();
+  await page.getByPlaceholder("搜索分组维度").fill("组织");
+  await page.getByRole("option", { name: /组织/ }).first().click();
+  await button(page, "保存").first().click();
+  await page.getByText("指标卡不支持按业务维度分组", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("dialog", { name: "保存报告", exact: true }).count(), 0);
+  await button(page, "运行查询").first().click();
+  await page.getByText("已切换为表格", { exact: true }).waitFor();
+  await renderer.locator('[data-slot="view-fallback"]').waitFor();
 }
 
 async function verifyConsent(page, base) {
@@ -233,6 +281,14 @@ async function verifyConsent(page, base) {
 async function verifyBoard(page, boardPath) {
   await page.goto(boardPath);
   await page.locator('[data-slot="view-renderer"][data-state="ready"]').first().waitFor();
+
+  await button(page, "全局时间筛选").click();
+  await page.getByRole("button", { name: /^最新月份/ }).click();
+  const lineTile = page.locator(".pa-tile-card").filter({ hasText: "年初至今人员流动趋势" });
+  const banner = lineTile.locator('[data-slot="view-fallback"]');
+  await banner.waitFor();
+  assert.equal(await banner.count(), 1);
+  assert.match(await banner.innerText(), /折线图需要多个连续期间/);
 
   await button(page, "编辑看板").click();
   await button(page, "添加瓦片").first().click();
@@ -496,17 +552,34 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey, reportsApiKey) {
     clientInfo: { name: "acceptance", version: "1.0.0" },
   });
 
+  const chartQuery = {
+    time: { kind: "latest_month" },
+    dimensions: ["department_id"],
+    columns: [
+      { kind: "metric", metric: "active_headcount", key: "n" },
+      { kind: "metric", metric: "active_fte", key: "fte" },
+      {
+        kind: "calc",
+        key: "average",
+        title: "人均 FTE",
+        expr: { op: "/", left: "fte", right: "n" },
+      },
+    ],
+  };
+  const bar = {
+    type: "bar",
+    x: "department_id",
+    y: ["n", "fte"],
+    orientation: "horizontal",
+    stack: true,
+  };
   const runResp = await mcpCall(
     "tools/call",
     {
       name: "run_query",
       arguments: {
-        query: {
-          time: { kind: "latest_month" },
-          dimensions: ["organization_name"],
-          columns: [{ kind: "metric", metric: "active_headcount", key: "active_headcount" }],
-        },
-        presentation: { type: "bar" },
+        query: chartQuery,
+        presentation: bar,
       },
     },
     2,
@@ -525,17 +598,19 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey, reportsApiKey) {
   const cardPayload = cardResp.result._meta?.payload ?? cardResp.result.structuredContent;
   assert.equal(cardPayload.run_id, runData.run_id, "show_result_card must reuse original run_id");
 
-  const firstOrg = cardPayload.result.rows[0]?.organization_name;
-  assert.ok(firstOrg, "Result card payload should include organization_name row");
+  assert.equal(cardPayload.presentation.orientation, "horizontal");
+
+  const department = cardPayload.result.rows[0]?.department_id;
+  assert.ok(department, "Result card should include a department coordinate");
   const recordsResp = await mcpCall(
     "tools/call",
     {
       name: "inspect_records",
       arguments: {
         run_id: runData.run_id,
-        column: "active_headcount",
+        column: "n",
         bucket_idx: 0,
-        cell_coordinates: { organization_name: firstOrg },
+        cell_coordinates: { department_id: department },
       },
     },
     4,
@@ -627,6 +702,45 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey, reportsApiKey) {
   assert.equal(restoredReport.archived_at, null);
   assert.equal(restoredReport.revision, archivedReport.revision + 1);
 
+  await page.goto(`/reports/${restoredReport.id}`);
+  await page.locator('[data-slot="view-renderer"][data-state="ready"]').waitFor();
+  await button(page, "样式").click();
+  const stacked = page.getByRole("switch", { name: "堆叠显示" });
+  await page.getByRole("switch", { name: "堆叠显示", checked: true }).waitFor();
+  await button(page, "移至次轴").first().click();
+  await page.getByRole("switch", { name: "堆叠显示", checked: false }).waitFor();
+  assert.equal(await button(page, "柱状图").getAttribute("aria-pressed"), "true");
+  await button(page, "移至主轴").click();
+  await stacked.click();
+  await page.getByRole("switch", { name: "堆叠显示", checked: true }).waitFor();
+  await page.getByRole("checkbox", { name: "人均 FTE" }).click();
+  await page.getByRole("switch", { name: "堆叠显示", checked: false }).waitFor();
+  assert.equal(await button(page, "柱状图").getAttribute("aria-pressed"), "true");
+  await page.reload();
+  await page.locator('[data-slot="view-renderer"][data-state="ready"]').waitFor();
+  await button(page, "选择时间范围").first().click();
+  await page.getByRole("button", { name: /近 6 个月/ }).click();
+  await button(page, "运行查询").first().click();
+  await page.locator('[data-slot="chart-legend"]').waitFor();
+  await button(page, "样式").click();
+  const measures = page.getByRole("radiogroup", { name: "选择显示指标" });
+  await measures.getByRole("radio", { name: "在职人数", checked: true }).press("ArrowDown");
+  await measures
+    .getByRole("radio", { name: "在职FTE", checked: true })
+    .and(page.locator(":focus"))
+    .waitFor();
+  assert.equal(await button(page, "柱状图").getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator('[data-slot="view-fallback"]').count(), 0);
+
+  const fallbackRun = await mcpCall("tools/call", {
+    name: "run_query",
+    arguments: { query: chartQuery, presentation: { type: "line" } },
+  });
+  const fallbackReply = await mcpCall("tools/call", {
+    name: "show_result_card",
+    arguments: { run_id: fallbackRun.result.structuredContent.run_id },
+  });
+  const fallbackCard = fallbackReply.result._meta.payload;
   const resultHtml = await readFile(
     new URL("../web/dist/widget/result.html", import.meta.url),
     "utf8",
@@ -647,7 +761,7 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey, reportsApiKey) {
 
   await page.goto("/test-widget-host");
   await page.evaluate(
-    ({ run, records }) => {
+    (payloads) => {
       const frames = new Map();
       addEventListener("message", (e) => {
         const payload = frames.get(e.source);
@@ -670,21 +784,32 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey, reportsApiKey) {
           });
         }
       });
-      for (const [name, payload] of Object.entries({ result: run, records })) {
+      for (const [name, payload] of Object.entries(payloads)) {
         const frame = document.createElement("iframe");
         frame.title = name;
         frame.style.width = "720px";
         frame.style.height = "480px";
-        frame.src = `/widget/${name}.html`;
+        frame.src = name === "records" ? "/widget/records.html" : "/widget/result.html";
         document.body.append(frame);
         frames.set(frame.contentWindow, payload);
       }
     },
-    { run: cardPayload, records: recordsPayload },
+    { result: cardPayload, records: recordsPayload, fallback: fallbackCard },
   );
 
   const resultFrame = page.frameLocator('iframe[title="result"]');
   await resultFrame.locator('[data-slot="view-renderer"][data-state="ready"]').waitFor();
+  const scrollArea = resultFrame.locator('[data-slot="chart-scroll-area"]');
+  await scrollArea.waitFor();
+  assert.ok(
+    await scrollArea.evaluate((el) => el.clientHeight === 352 && el.scrollHeight > el.clientHeight),
+  );
+  const cardFallback = page
+    .frameLocator('iframe[title="fallback"]')
+    .locator('[data-slot="view-fallback"]');
+  await cardFallback.waitFor();
+  assert.equal(await cardFallback.count(), 1);
+  assert.equal(await cardFallback.innerText(), fallbackCard.presentation_fallback.reason);
   const recordsFrame = page.frameLocator('iframe[title="records"]');
   await recordsFrame.locator("tbody tr").first().waitFor();
 }

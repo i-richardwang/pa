@@ -1,4 +1,4 @@
-export { PLOT_RADIUS, SERIES_COLORS } from "./chart_config.ts";
+export { PLOT_RADIUS, SERIES_COLORS, seriesColorAt } from "./chart_config.ts";
 export {
   applyDocumentTheme,
   getThemePreference,

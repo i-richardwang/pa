@@ -1,5 +1,5 @@
 import { metricDisplayTitle } from "#/lib/query_history";
-import type { CatalogDto, Presentation, TimeSpec, ValueFormat } from "@pa/semantic";
+import type { CatalogDto, Presentation, ValueFormat } from "@pa/semantic";
 import {
   type CalcColumn,
   type CalcOperand,
@@ -10,7 +10,6 @@ import {
   nextColumnKey,
   type PercentOfTotalColumn,
   type QueryColumn,
-  type QueryFilter,
   wavesForMetrics,
   type WorkbenchDraft,
 } from "./draft_types";
@@ -154,26 +153,6 @@ export function updateColumn(
   };
 }
 
-export function setColumnTime(
-  draft: WorkbenchDraft,
-  columnKey: string,
-  time: TimeSpec | undefined,
-): WorkbenchDraft {
-  return updateColumn(draft, columnKey, (column) =>
-    column.kind === "metric" ? { ...column, time } : column,
-  );
-}
-
-export function setColumnFilters(
-  draft: WorkbenchDraft,
-  columnKey: string,
-  filters: QueryFilter[],
-): WorkbenchDraft {
-  return updateColumn(draft, columnKey, (column) =>
-    column.kind === "metric" ? { ...column, filters } : column,
-  );
-}
-
 export function reorderColumn(draft: WorkbenchDraft, index: number, delta: -1 | 1): WorkbenchDraft {
   const columns = draft.query.columns;
   const target = index + delta;
@@ -196,24 +175,20 @@ function cleanPresentationForRemovedColumns(
   presentation: Presentation,
   removedKeys: ReadonlySet<string>,
 ): Presentation {
-  const nextY = presentation.y?.filter((k) => !removedKeys.has(k));
-  const nextY2 = presentation.y2?.filter((k) => !removedKeys.has(k));
-  const nextSeries = presentation.preferences?.series
-    ? Object.fromEntries(
-        Object.entries(presentation.preferences.series).filter(([k]) => !removedKeys.has(k)),
-      )
-    : undefined;
-  const nextPreferences = presentation.preferences
-    ? {
-        ...presentation.preferences,
-        series: nextSeries && Object.keys(nextSeries).length > 0 ? nextSeries : undefined,
-      }
-    : undefined;
+  const { y, y2, preferences, ...intent } = presentation;
+  const primary = y?.filter((key) => !removedKeys.has(key)) ?? [];
+  const secondary = y2?.filter((key) => !removedKeys.has(key)) ?? [];
+  const { series, ...otherPreferences } = preferences ?? {};
+  const styles = Object.entries(series ?? {}).filter(([key]) => !removedKeys.has(key));
+  const keptPreferences = styles.length
+    ? { ...otherPreferences, series: Object.fromEntries(styles) }
+    : otherPreferences;
+  const left = primary.length ? primary : secondary;
   return {
-    ...presentation,
-    ...(presentation.y ? { y: nextY && nextY.length > 0 ? nextY : undefined } : {}),
-    ...(presentation.y2 ? { y2: nextY2 && nextY2.length > 0 ? nextY2 : undefined } : {}),
-    ...(nextPreferences ? { preferences: nextPreferences } : {}),
+    ...intent,
+    ...(left.length > 0 && { y: left }),
+    ...(primary.length > 0 && secondary.length > 0 && { y2: secondary }),
+    ...(Object.keys(keptPreferences).length > 0 && { preferences: keptPreferences }),
   };
 }
 

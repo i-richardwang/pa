@@ -1,5 +1,15 @@
 import type { DrilldownTarget } from "@pa/result-view";
-import type { Diagnostic, PrincipalDto, QueryRunResponseDto, ReportDto } from "@pa/semantic";
+import {
+  deriveChannelPoolFromQuery,
+  reconcilePresentation,
+  validateStaticPresentation,
+  type CatalogDto,
+  type Diagnostic,
+  type PrincipalDto,
+  type QueryRunResponseDto,
+  type ReportDto,
+  type Presentation,
+} from "@pa/semantic";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import type * as React from "react";
@@ -15,10 +25,11 @@ import {
   useUpdateReportMutation,
 } from "#/queries";
 import { SHELL_PATHS, toastManager, toastWithUndo } from "#/ui/index";
-import { draftFromReport, isDraftDirty, type WorkbenchDraft } from "./draft";
+import { canonicalSerialize, draftFromReport, isDraftDirty, type WorkbenchDraft } from "./draft";
 import { triggerBrowserDownload } from "./workbench_helpers";
 
 export function useWorkbenchActions({
+  catalog,
   principal,
   draft,
   baseline,
@@ -40,6 +51,7 @@ export function useWorkbenchActions({
   setSaveDialogMode,
   setDrillTarget,
 }: {
+  catalog: CatalogDto;
   principal: PrincipalDto;
   draft: WorkbenchDraft;
   baseline: WorkbenchDraft;
@@ -79,20 +91,56 @@ export function useWorkbenchActions({
   });
 
   const executeRun = useCallback(
-    async (request: () => Promise<QueryRunResponseDto>, failureMessage: string, notify = false) => {
+    async (
+      request: () => Promise<QueryRunResponseDto>,
+      failureMessage: string,
+      options: {
+        notify?: boolean;
+        syncDraft?: {
+          query: WorkbenchDraft["query"];
+          original: Presentation;
+          reconciled: Presentation;
+        };
+      } = {},
+    ) => {
       const requestId = ++runRequest.current;
       setRunError(null);
       try {
         const result = await request();
-        if (runRequest.current === requestId) setRun(result);
+        if (runRequest.current === requestId) {
+          setRun(result);
+          const sync = options.syncDraft;
+          if (sync) {
+            const next = result.presentation_fallback ? result.presentation : sync.reconciled;
+            if (canonicalSerialize(sync.original) !== canonicalSerialize(next)) {
+              setDraft((prev) =>
+                prev.query === sync.query && prev.presentation === sync.original
+                  ? { ...prev, presentation: next }
+                  : prev,
+              );
+            }
+          }
+          if (sync && result.presentation_fallback) {
+            toastManager.add({
+              type: "info",
+              title:
+                result.presentation_fallback.requested === "table"
+                  ? "已切换为明细表"
+                  : "已切换为表格",
+              description: result.presentation_fallback.reason,
+            });
+          }
+        }
       } catch (reason) {
         if (runRequest.current !== requestId) return;
         const message = getErrorMessage(reason, failureMessage);
         setRunError(message);
-        if (notify) toastManager.add({ type: "error", title: "运行失败", description: message });
+        if (options.notify) {
+          toastManager.add({ type: "error", title: "运行失败", description: message });
+        }
       }
     },
-    [setRun, setRunError],
+    [setDraft, setRun, setRunError],
   );
 
   useEffect(() => {
@@ -113,16 +161,16 @@ export function useWorkbenchActions({
       toastManager.add({ type: "info", title: diagnostics[0].message });
       return;
     }
-    await executeRun(
-      () =>
-        runQuery({
-          query: draft.query,
-          presentation: draft.presentation,
-        }),
-      "运行查询失败",
-      true,
-    );
-  }, [diagnostics, draft.presentation, draft.query, executeRun, runQuery]);
+    const { query, presentation } = draft;
+    const reconciled =
+      presentation.type === "table"
+        ? presentation
+        : reconcilePresentation(presentation, deriveChannelPoolFromQuery(query, catalog));
+    await executeRun(() => runQuery({ query, presentation: reconciled }), "运行查询失败", {
+      notify: true,
+      syncDraft: { query, original: presentation, reconciled },
+    });
+  }, [catalog, diagnostics, draft, executeRun, runQuery]);
 
   const handleDiscard = useCallback(() => {
     setDraft(baseline);
@@ -131,7 +179,26 @@ export function useWorkbenchActions({
     toastManager.add({ type: "info", title: "已放弃未保存改动" });
   }, [baseline, setConflictActive, setDraft, setRunError]);
 
+  const validForSave = useCallback(() => {
+    try {
+      if (diagnostics.length) throw new Error(diagnostics[0].message);
+      validateStaticPresentation(catalog, draft.query, draft.presentation);
+      return true;
+    } catch (error) {
+      toastManager.add({
+        type: "error",
+        title: "无法保存报告",
+        description: getErrorMessage(error, "请检查查询和展示设置"),
+      });
+      return false;
+    }
+  }, [catalog, diagnostics, draft.query, draft.presentation]);
+  const handleOpenSaveAs = useCallback(() => {
+    if (validForSave()) setSaveDialogMode("save_as");
+  }, [setSaveDialogMode, validForSave]);
+
   const handleSaveReport = useCallback(async () => {
+    if (!validForSave()) return;
     if (!report) {
       setSaveDialogMode("save");
       return;
@@ -139,10 +206,6 @@ export function useWorkbenchActions({
     if (!canEdit) return;
     if (!draft.name.trim()) {
       toastManager.add({ type: "error", title: "报告名称不能为空" });
-      return;
-    }
-    if (diagnostics.length > 0) {
-      toastManager.add({ type: "error", title: diagnostics[0].message });
       return;
     }
     setConflictActive(false);
@@ -182,7 +245,7 @@ export function useWorkbenchActions({
     }
   }, [
     canEdit,
-    diagnostics,
+    validForSave,
     draft,
     principal.role,
     report,
@@ -372,6 +435,7 @@ export function useWorkbenchActions({
     handleRunQuery,
     handleDiscard,
     handleSaveReport,
+    handleOpenSaveAs,
     handleReloadLatest,
     handleReportPublished,
     handleExportCsv,

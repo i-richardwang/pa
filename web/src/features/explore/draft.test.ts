@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import type { CatalogDto, PrincipalDto, ReportDto } from "@pa/semantic";
+import {
+  deriveChannelPoolFromQuery,
+  inspectChartForm,
+  type CatalogDto,
+  type PrincipalDto,
+  type QueryResult,
+  type ReportDto,
+} from "@pa/semantic";
 import {
   addCalcColumn,
   addDimension,
@@ -13,7 +20,6 @@ import {
   dimensionCandidateReason,
   draftFromReport,
   FILTER_OP_LABELS,
-  formatFilterSummary,
   HAVING_OP_LABELS,
   isDraftDirty,
   isResultStale,
@@ -21,8 +27,6 @@ import {
   removeColumn,
   removeDimension,
   replaceDimension,
-  setColumnFilters,
-  setColumnTime,
   setDraftHaving,
   setDraftPresentation,
   setDraftSort,
@@ -30,9 +34,8 @@ import {
   setIncludeTotals,
   switchPresentationType,
   timeOptionReason,
-  chartFormOption,
   updateColumn,
-  updateGlobalFilter,
+  setGlobalFilters,
   validateDraftFeasibility,
 } from "./draft";
 
@@ -213,26 +216,6 @@ describe("draft state helpers", () => {
     expect(HAVING_OP_LABELS.gte).toBe("大于等于");
     expect(CALC_OP_LABELS["*"]).toContain("相乘");
     expect(CALC_OP_LABELS.pct_diff).toContain("变化率");
-
-    const enumSummary = formatFilterSummary(
-      { dimension: "org_name", op: "one_of", value: ["技术部", "产品部"] },
-      MOCK_CATALOG,
-    );
-    expect(enumSummary).toBe("一级组织 属于 技术部、产品部");
-    expect(enumSummary).not.toContain("one_of");
-    expect(enumSummary).not.toContain("org_name");
-
-    const emptySummary = formatFilterSummary(
-      { dimension: "org_name", op: "none_of", value: [] },
-      MOCK_CATALOG,
-    );
-    expect(emptySummary).toBe("一级组织 排除（未选择取值）");
-
-    const betweenSummary = formatFilterSummary(
-      { dimension: "age", op: "between", value: [25, 35] },
-      MOCK_CATALOG,
-    );
-    expect(betweenSummary).toBe("年龄 区间 25 至 35");
   });
 
   test("supports column titles, local time overrides, local filters, and editing existing filters", () => {
@@ -244,11 +227,9 @@ describe("draft state helpers", () => {
     draft = updateColumn(draft, "headcount_2", (col) => ({
       ...col,
       title: "去年同期在职人数",
+      time: { kind: "month", month: "2025-08" },
+      filters: [{ dimension: "grade", op: "one_of", value: ["P7", "P8"] }],
     }));
-    draft = setColumnTime(draft, "headcount_2", { kind: "month", month: "2025-08" });
-    draft = setColumnFilters(draft, "headcount_2", [
-      { dimension: "grade", op: "one_of", value: ["P7", "P8"] },
-    ]);
 
     const second = draft.query.columns[1];
     expect(second.kind).toBe("metric");
@@ -259,11 +240,13 @@ describe("draft state helpers", () => {
     }
 
     draft = addGlobalFilter(draft, { dimension: "org_name", op: "one_of", value: ["技术部"] });
-    draft = updateGlobalFilter(draft, 0, {
-      dimension: "org_name",
-      op: "none_of",
-      value: ["产品部"],
-    });
+    draft = setGlobalFilters(draft, [
+      {
+        dimension: "org_name",
+        op: "none_of",
+        value: ["产品部"],
+      },
+    ]);
     expect(draft.query.filters).toEqual([
       { dimension: "org_name", op: "none_of", value: ["产品部"] },
     ]);
@@ -327,29 +310,45 @@ describe("draft state helpers", () => {
     expect(updatedPct.kind === "calc" && updatedPct.expr.op).toBe("/");
     expect(updatedPct.kind === "calc" && updatedPct.decimals).toBe(3);
 
-    const afterRemove = removeColumn(draft, "headcount_2");
+    const afterRemove = removeColumn(
+      setDraftPresentation(draft, {
+        type: "bar",
+        y: ["headcount_2"],
+        y2: ["headcount"],
+        preferences: { series: { headcount_2: { form: "line" } } },
+      }),
+      "headcount_2",
+    );
+    expect(afterRemove.presentation).toEqual({ type: "bar", y: ["headcount"] });
     expect(afterRemove.query.columns.map((c) => c.key)).toEqual(["headcount", literal.key]);
   });
 
   test("toggling include_totals ON automatically strips business dimensions from presentation.columns", () => {
     let draft = createEmptyDraft({ metric: "headcount", dim: "org_name", catalog: MOCK_CATALOG });
+    draft = setDraftTime(draft, { kind: "latest_month", compare: "previous_period" });
     draft = setDraftPresentation(draft, {
       type: "table",
       columns: ["org_name", "metrics", "time"],
     });
 
-    const withTotals = setIncludeTotals(draft, true);
+    const withTotals = setIncludeTotals(draft, true, MOCK_CATALOG);
     expect(withTotals.query.summary).toBe("grand_total");
     expect(withTotals.presentation.columns).toEqual(["metrics", "time"]);
 
-    const withoutTotals = setIncludeTotals(withTotals, false);
+    const withoutTotals = setIncludeTotals(withTotals, false, MOCK_CATALOG);
     expect(withoutTotals.query.summary).toBeUndefined();
   });
 
   test("keeps an explicit flat table when enabling totals", () => {
     const draft = setDraftPresentation(createEmptyDraft(), { type: "table", columns: [] });
-    expect(setIncludeTotals(draft, true).presentation.columns).toEqual([]);
-    expect(switchPresentationType(draft.presentation, "table").columns).toEqual([]);
+    expect(setIncludeTotals(draft, true, MOCK_CATALOG).presentation.columns).toEqual([]);
+    expect(
+      switchPresentationType(draft.presentation, "table", {
+        dimensions: [],
+        measures: [],
+        timeShape: "single",
+      }).columns,
+    ).toEqual([]);
   });
 
   test("bidirectional metric <-> time feasibility disabling returns Chinese reasons without raw IDs", () => {
@@ -565,20 +564,40 @@ describe("draft state helpers", () => {
     expect(canEditAsset(sharedByOther, viewer)).toBe(false);
   });
 
-  test("chart type availability and switching preserve valid preferences", () => {
+  test("chart type availability distinguishes single, single_compare, and series time shapes", () => {
     const singlePeriodPool = {
       dimensions: ["org_name"],
       measures: ["headcount"],
       scales: { headcount: "integer" },
       additive: { headcount: true },
-      hasTime: false,
+      timeShape: "single" as const,
     };
-    const lineOption = chartFormOption("line", singlePeriodPool);
-    expect(lineOption.enabled ? null : lineOption.reason).toContain("多个期间");
-    const kpiOption = chartFormOption("kpi", singlePeriodPool);
+    const lineOption = inspectChartForm(singlePeriodPool, "line");
+    expect(lineOption.enabled ? null : lineOption.reason).toContain("多个连续期间");
+    expect(lineOption.enabled ? null : lineOption.reason).not.toContain("已切换为表格");
+    const kpiOption = inspectChartForm(singlePeriodPool, "kpi");
     expect(kpiOption.enabled ? null : kpiOption.reason).toContain("业务维度");
-    const barOption = chartFormOption("bar", singlePeriodPool);
+    const barOption = inspectChartForm(singlePeriodPool, "bar");
     expect(barOption.enabled).toBe(true);
+
+    const compareDraft = setDraftTime(
+      createEmptyDraft({ metric: "headcount", dim: "org_name", catalog: MOCK_CATALOG }),
+      { kind: "latest_month", compare: "previous_period" },
+    );
+    const comparePool = deriveChannelPoolFromQuery(compareDraft.query, MOCK_CATALOG);
+    expect(comparePool.timeShape).toBe("single_compare");
+    expect(inspectChartForm(comparePool, "bar").enabled).toBe(true);
+    expect(inspectChartForm(comparePool, "line").enabled).toBe(false);
+    expect(inspectChartForm(comparePool, "pie").enabled).toBe(false);
+
+    const seriesDraft = setDraftTime(
+      createEmptyDraft({ metric: "headcount", dim: "org_name", catalog: MOCK_CATALOG }),
+      { kind: "range", from: "2026-01", to: "2026-03", grain: "month" },
+    );
+    const seriesPool = deriveChannelPoolFromQuery(seriesDraft.query, MOCK_CATALOG);
+    expect(seriesPool.timeShape).toBe("series");
+    expect(inspectChartForm(seriesPool, "line").enabled).toBe(true);
+    expect(inspectChartForm(seriesPool, "bar").enabled).toBe(true);
 
     const switched = switchPresentationType(
       {
@@ -587,10 +606,87 @@ describe("draft state helpers", () => {
         preferences: { table_shading: { palette: "viridis" } },
       },
       "bar",
-      barOption.enabled ? barOption.channels : undefined,
+      singlePeriodPool,
     );
-    expect(switched.type).toBe("bar");
-    expect(switched.x).toBe("org_name");
-    expect(switched.preferences?.table_shading).toBeUndefined();
+    expect(switched).toEqual({ type: "bar" });
+
+    const compareBar = switchPresentationType(
+      {
+        type: "line",
+        y: ["headcount"],
+        preferences: { series: { headcount: { color: "#3b6fdb" } }, value_labels: "all" },
+      },
+      "bar",
+      comparePool,
+    );
+    expect(compareBar.preferences?.series).toBeUndefined();
+    expect(compareBar.preferences?.value_labels).toBe("all");
+  });
+
+  test("chart choices report result limits and switching form clears orientation", () => {
+    const compareResult: QueryResult = {
+      structure_title: "在职人数 · 按组织",
+      columns: [
+        { key: "bucket_idx", title: "期间", role: "time" },
+        { key: "org_name", title: "组织归属", role: "dimension" },
+        {
+          key: "headcount",
+          metric: "headcount",
+          title: "在职人数",
+          role: "measure",
+          format: "integer",
+          additive: true,
+        },
+      ],
+      rows: Array.from({ length: 15 }, (_, idx) => [
+        { bucket_idx: 0, org_name: `组织${idx + 1}`, headcount: 100 + idx },
+        { bucket_idx: 1, org_name: `组织${idx + 1}`, headcount: 110 + idx },
+      ]).flat(),
+      summary_rows: [],
+      metadata: {
+        as_of_month: "2026-11",
+        time_context: {},
+        observation_scopes: [],
+        org_scope_summary: { kind: "all" },
+        suppressed_count: 0,
+        selection_scope: { anchor_bucket: 1 },
+        duration_ms: 4,
+        snapshot_fingerprint: "snap_compare",
+        buckets: [
+          { from: "2026-10", to: "2026-10", kind: "comparison" },
+          { from: "2026-11", to: "2026-11", kind: "primary" },
+        ],
+        comparison_pairs: [{ primary_bucket: 1, comparison_bucket: 0, label: "较上期" }],
+      },
+    };
+    const pool = {
+      dimensions: ["org_name"],
+      measures: ["headcount"],
+      timeShape: "single_compare" as const,
+    };
+    expect(inspectChartForm(compareResult, "bar").enabled).toBe(true);
+    expect(inspectChartForm(compareResult, "line").enabled).toBe(false);
+
+    const singleTooManySlices: QueryResult = {
+      ...compareResult,
+      rows: Array.from({ length: 15 }, (_, idx) => ({
+        bucket_idx: 0,
+        org_name: `组织${idx + 1}`,
+        headcount: 100 + idx,
+      })),
+      metadata: {
+        ...compareResult.metadata,
+        buckets: [{ from: "2026-11", to: "2026-11", kind: "primary" }],
+        comparison_pairs: undefined,
+      },
+    };
+    const pieTooMany = inspectChartForm(singleTooManySlices, "pie");
+    expect(pieTooMany.enabled).toBe(false);
+    expect(pieTooMany.enabled ? "" : pieTooMany.reason).toContain("12");
+    expect(pieTooMany.enabled ? "" : pieTooMany.reason).not.toContain("已切换为表格");
+
+    const vertical = { type: "bar", orientation: "vertical" } as const;
+    expect(switchPresentationType(vertical, "line", pool)).toEqual({ type: "line" });
+    expect(switchPresentationType(vertical, "table", pool)).toEqual({ type: "table" });
   });
 });

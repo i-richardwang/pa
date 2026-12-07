@@ -71,7 +71,9 @@ export type TablePresentationPlan = TableStructure &
       }
   );
 
-export function isMonthlyYearPivotEligible(buckets: readonly Bucket[]): boolean {
+export function isMonthlyYearPivotEligible(
+  buckets: readonly Pick<Bucket, "from" | "to" | "observation">[],
+): boolean {
   const months = new Set(buckets.map((bucket) => bucket.from));
   const years = new Set(buckets.map((bucket) => bucket.from.slice(0, 4)));
   return (

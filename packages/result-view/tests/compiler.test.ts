@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
-  barCategoryLimit,
+  getPresentationCapabilities,
+  inspectChartForm,
+  normalizeChannelPool,
+  validatePresentationIntent,
   evaluatePresentationGuard,
   isVerticalBarChart,
   PRESENTATION_LIMITS,
@@ -469,7 +472,6 @@ describe("五种图型编译与语义可读性守护", () => {
     assert.equal(suppressedCount.block.type, "bar");
     assert.deepEqual(suppressedCount.block.chart.model.legend[1].values, [80, null]);
 
-    // 超过 50 个分类回退表格
     const tooManyCats = makeResult({
       columns: [
         { key: "bucket_idx", title: "期间", role: "time" },
@@ -499,7 +501,9 @@ describe("五种图型编译与语义可读性守护", () => {
     for (const [index, view] of views.entries()) {
       const vertical = isVerticalBarChart(view, view.preferences);
       assert.equal(vertical, index === 1 || index === 2);
-      const limit = barCategoryLimit(view, view.preferences);
+      const limit = vertical
+        ? PRESENTATION_LIMITS.maxVerticalCategories
+        : PRESENTATION_LIMITS.maxHorizontalCategories;
       for (const length of [limit, limit + 1]) {
         const result = makeResult({
           rows: Array.from({ length }, (_, i) => ({
@@ -526,7 +530,7 @@ describe("五种图型编译与语义可读性守护", () => {
     const splitResult = {
       ...base,
       columns: [...base.columns, { key: "team", title: "团队", role: "dimension" as const }],
-      rows: Array.from({ length: PRESENTATION_LIMITS.maxLineSeries + 1 }, (_, i) => ({
+      rows: Array.from({ length: PRESENTATION_LIMITS.maxSeries + 1 }, (_, i) => ({
         bucket_idx: 0,
         dept: i % 2,
         team: i,
@@ -552,7 +556,7 @@ describe("五种图型编译与语义可读性守护", () => {
     }
   });
 
-  test("line：支持同比叠加折线、多系列上限 5、双轴单位隔离（% 与 pp 不共轴）", () => {
+  test("line：支持同比叠加折线、系列数量上限、双轴单位隔离（% 与 pp 不共轴）", () => {
     const yoyResult = makeResult({
       columns: [{ key: "bucket_idx", title: "期间", role: "time" }, headcountCol],
       metadata: {
@@ -583,6 +587,25 @@ describe("五种图型编译与语义可读性守护", () => {
       ],
     });
 
+    const overlayBar = compileView(yoyResult, { type: "bar" }).block;
+    assert.equal(overlayBar.type, "bar");
+    assert.deepEqual(overlayBar.chart.model.categories, ["2026-01", "2026-02"]);
+    assert.deepEqual(
+      overlayBar.chart.model.legend.map((item) => item.values),
+      [
+        [120, 130],
+        [100, 110],
+      ],
+    );
+    assert.ok(
+      (overlayBar.chart.option.series as { type: string; stack?: string }[]).every(
+        (item) => item.type === "bar" && !item.stack,
+      ),
+    );
+    const stackedOverlay = compileView(yoyResult, { type: "bar", stack: true }).block;
+    assert.equal(stackedOverlay.type, "bar");
+    assert.deepEqual(stackedOverlay.chart.model.legend, overlayBar.chart.model.legend);
+    assert.ok((stackedOverlay.chart.option.series as { stack?: string }[]).every((s) => !s.stack));
     const yoy = compileView(yoyResult, { type: "line" });
     assert.equal(yoy.block.type, "line");
     if (yoy.block.type !== "line") return;
@@ -605,8 +628,7 @@ describe("五种图型编译与语义可读性守护", () => {
       ],
     ]);
 
-    // 超过 5 条分组折线回退表格
-    const sixSeries = makeResult({
+    const overSeriesLimit = makeResult({
       columns: [
         { key: "bucket_idx", title: "期间", role: "time" },
         { key: "dept", title: "部门", role: "dimension" },
@@ -626,14 +648,14 @@ describe("五种图型编译与语义可读性守护", () => {
           { from: "2026-02", to: "2026-02", kind: "primary" },
         ],
       },
-      rows: Array.from({ length: 6 }, (_, i) => [
+      rows: Array.from({ length: PRESENTATION_LIMITS.maxSeries + 1 }, (_, i) => [
         { bucket_idx: 0, dept: `部门${i}`, headcount: 10 + i },
         { bucket_idx: 1, dept: `部门${i}`, headcount: 12 + i },
       ]).flat(),
     });
-    const overLine = compileView(sixSeries, { type: "line", groupBy: "dept" });
+    const overLine = compileView(overSeriesLimit, { type: "line", groupBy: "dept" });
     assert.equal(overLine.block.type, "table");
-    assert.match(overLine.fallbackReason ?? "", /5/);
+    assert.match(overLine.fallbackReason ?? "", /60/);
 
     // % 与 pp 永远不能共享同一 Y 轴
     const pctAndPp = makeResult({
@@ -853,8 +875,7 @@ describe("五种图型编译与语义可读性守护", () => {
     });
     assert.equal(compileView(multiRowNoTotals, { type: "kpi" }).block.type, "table");
 
-    // 超过 8 个 KPI 指标回退表格
-    const nineCols: ColumnMetadata[] = Array.from(
+    const manyMetrics: ColumnMetadata[] = Array.from(
       { length: PRESENTATION_LIMITS.maxKpiMetrics + 1 },
       (_, i) => ({
         key: `m${i}`,
@@ -863,13 +884,20 @@ describe("五种图型编译与语义可读性守护", () => {
         format: "integer",
       }),
     );
-    const nineResult = makeResult({
-      columns: [{ key: "bucket_idx", title: "期间", role: "time" }, ...nineCols],
-      rows: [Object.fromEntries([["bucket_idx", 0], ...nineCols.map((c) => [c.key, 1])])],
+    const manyMetricResult = makeResult({
+      columns: [{ key: "bucket_idx", title: "期间", role: "time" }, ...manyMetrics],
+      rows: [Object.fromEntries([["bucket_idx", 0], ...manyMetrics.map((c) => [c.key, 1])])],
     });
-    const overKpi = compileView(nineResult, { type: "kpi" });
+    assert.equal(
+      compileView(manyMetricResult, {
+        type: "kpi",
+        y: manyMetrics.slice(0, PRESENTATION_LIMITS.maxKpiMetrics).map((metric) => metric.key),
+      }).block.type,
+      "kpi",
+    );
+    const overKpi = compileView(manyMetricResult, { type: "kpi" });
     assert.equal(overKpi.block.type, "table");
-    assert.match(overKpi.fallbackReason ?? "", /8/);
+    assert.match(overKpi.fallbackReason ?? "", /12/);
   });
 
   test("structure_title、作者标题覆盖、notices 与 user_note 正确生成", () => {
@@ -920,4 +948,276 @@ describe("五种图型编译与语义可读性守护", () => {
     ]);
     assert.equal(compiled.queryNotes.length, 3);
   });
+});
+
+const primary = { kind: "primary", from: "2026-11", to: "2026-11" } as const;
+const comparison = { kind: "comparison", from: "2026-10", to: "2026-10" } as const;
+const previous = { ...comparison, kind: "primary" } as const;
+
+function withBuckets(
+  buckets: QueryResult["metadata"]["buckets"],
+  overrides: Partial<QueryResult> = {},
+) {
+  return makeResult({
+    ...overrides,
+    metadata: { ...makeResult().metadata, ...overrides.metadata, buckets },
+  });
+}
+
+test("时间形态取决于主桶数，探测与实际展示共用通道和数据校验", () => {
+  assert.equal(normalizeChannelPool(withBuckets([]), "bar").timeShape, "single");
+  assert.equal(normalizeChannelPool(withBuckets([comparison]), "bar").timeShape, "single");
+  assert.equal(
+    normalizeChannelPool(withBuckets([primary, comparison, comparison]), "bar").timeShape,
+    "single_compare",
+  );
+  assert.equal(
+    normalizeChannelPool(withBuckets([comparison, comparison]), "bar").timeShape,
+    "series",
+  );
+  assert.equal(
+    normalizeChannelPool(withBuckets([primary, previous, comparison]), "bar").timeShape,
+    "series",
+  );
+  for (const buckets of [[primary], [primary, comparison], [primary, previous]]) {
+    for (const result of [
+      withBuckets(buckets),
+      withBuckets(buckets, { rows: [] }),
+      withBuckets(buckets, { rows: [...makeResult().rows, ...makeResult().rows] }),
+      withBuckets(buckets, {
+        columns: [headcountCol],
+        rows: buckets.map((_, bucket_idx) => ({ bucket_idx, headcount: 0 })),
+      }),
+    ]) {
+      for (const type of ["line", "bar", "pie", "kpi", "table"] as const) {
+        const availability = inspectChartForm(result, type);
+        if (availability.enabled) {
+          assert.equal(compileView(result, { type }).block.type, type);
+        } else {
+          assert.doesNotMatch(availability.reason, /当前以表格展示|已切换|已回退/);
+          const plan = compileView(result, { type });
+          assert.equal(plan.block.type, "table");
+          assert.equal(plan.fallbackReason, `${availability.reason}，当前以表格展示。`);
+        }
+      }
+    }
+  }
+});
+
+test("草稿按时间形态绑定业务维度和表格期间轴", () => {
+  const pool = { dimensions: ["team", "dept"], measures: ["n"], additive: { n: true } };
+  assert.deepEqual(validatePresentationIntent({ type: "bar" }, { ...pool, timeShape: "single" }), {
+    type: "bar",
+    x: "team",
+    groupBy: "dept",
+    y: ["n"],
+  });
+  for (const [timeShape, type, reason] of [
+    ["single", "line", "折线图需要多个连续期间"],
+    ["single_compare", "line", "折线图需要多个连续期间，当前为单期对比"],
+    ["single_compare", "bar", "同期对比柱状图最多支持 1 个分类维度"],
+    ["series", "bar", "多期间柱状图最多支持 1 个拆分维度"],
+    ["single_compare", "pie", "饼图仅支持单个期间"],
+    ["series", "pie", "饼图仅支持单个期间"],
+  ] as const) {
+    assert.throws(() => validatePresentationIntent({ type }, { ...pool, timeShape }), {
+      message: reason,
+    });
+  }
+  const table: Presentation = { type: "table", columns: ["time", "metrics"] };
+  assert.deepEqual(validatePresentationIntent(table, { ...pool, timeShape: "single" }).columns, [
+    "metrics",
+  ]);
+  assert.deepEqual(
+    validatePresentationIntent(table, { ...pool, timeShape: "single_compare" }).columns,
+    table.columns,
+  );
+});
+
+test("单期分类对比按时间排列，主期读取配对差值，保留稀疏坐标、原始行与主题颜色", () => {
+  const result = withBuckets([primary, comparison], {
+    rows: [
+      { dept: 1, dept_name: "甲", bucket_idx: 0, headcount: 0 },
+      { dept: 2, dept_name: "乙", bucket_idx: 1, headcount: 13 },
+      { dept: 1, dept_name: "甲", bucket_idx: 1, headcount: 11 },
+    ],
+    metadata: {
+      ...makeResult().metadata,
+      comparison_pairs: [{ primary_bucket: 0, comparison_bucket: 1, label: "较上期" }],
+    },
+    comparison_deltas: [
+      {
+        primary_bucket: 0,
+        comparison_bucket: 1,
+        row: 0,
+        summary: false,
+        column: "headcount",
+        value: -0.67,
+        format: "percent",
+        decimals: 1,
+      },
+    ],
+  });
+  const view: Presentation = {
+    type: "bar",
+    preferences: {
+      series: { headcount: { form: "line", color: "#123456" } },
+      value_labels: "main",
+    },
+  };
+  const { chart } = getPresentationCapabilities(result, view);
+  assert.equal(chart?.type, "bar");
+  assert.equal(chart.singleMeasure, true);
+  assert.equal(chart.canStyleSeries, false);
+  assert.equal(chart.timeAxis, false);
+  assert.equal(chart.compareSeries, true);
+  assert.equal(chart.vertical, false);
+  assert.equal(chart.stackUnavailableReason, "同期对比柱状图不支持堆叠");
+  const block = compileView(result, view).block;
+  assert.equal(block.type, "bar");
+  assert.deepEqual(block.chart.model.categories, ["甲", "乙"]);
+  assert.deepEqual(
+    block.chart.model.legend.map(({ name, color, values }) => [name, color, values]),
+    [
+      ["2026-10", "#8c7b6b", [11, 13]],
+      ["2026-11", "#3b6fdb", [0, null]],
+    ],
+  );
+  assert.deepEqual(block.chart.model.records?.points[1], [{ row: 0, column: "headcount" }, null]);
+  assert.deepEqual(
+    (block.chart.option.series as { type: string; label: { show: boolean } }[]).map((s) => [
+      s.type,
+      s.label.show,
+    ]),
+    [
+      ["bar", false],
+      ["bar", true],
+    ],
+  );
+  assert.equal(readoutModel(block.chart, 0).rows[1].delta, "-67.0%");
+  assert.equal(readoutModel(block.chart, 0).rows[0].delta, undefined);
+  for (const settings of [
+    { groupBy: "dept" },
+    { y: ["headcount", "attrition_rate"] },
+    { y: ["headcount"], y2: ["attrition_rate"] },
+    { stack: true },
+  ]) {
+    assert.equal(compileView(result, { type: "bar", ...settings }).block.type, "table");
+  }
+});
+
+test("时间轴柱图支持双轴与单轴堆叠，保留月份排序，并按方向裁定分类上限", () => {
+  const quantity = { ...headcountCol, key: "quantity" };
+  for (const buckets of [
+    [primary, comparison],
+    [primary, previous],
+  ]) {
+    const result = withBuckets(buckets, {
+      columns: [headcountCol, quantity, attritionRateCol],
+      rows: [
+        { bucket_idx: 0, headcount: 8, quantity: 7, attrition_rate: 0.2 },
+        { bucket_idx: 1, headcount: 3, quantity: 4, attrition_rate: 0.1 },
+      ],
+    });
+    const settings = getPresentationCapabilities(result, { type: "bar" }).chart;
+    assert.equal(settings?.type, "bar");
+    assert.deepEqual(
+      [
+        settings.timeAxis,
+        settings.vertical,
+        settings.canStyleSeries,
+        settings.singleMeasure,
+        settings.compareSeries,
+      ],
+      [true, true, true, false, false],
+    );
+    const dual = compileView(result, {
+      type: "bar",
+      y: ["headcount"],
+      y2: ["attrition_rate"],
+    }).block;
+    assert.equal(dual.type, "bar");
+    assert.deepEqual(dual.chart.model.categories, ["2026-10", "2026-11"]);
+    assert.deepEqual(dual.chart.model.axes.y, ["integer", "percent"]);
+    assert.deepEqual(
+      (dual.chart.option.series as { type: string }[]).slice(0, 2).map((s) => s.type),
+      ["bar", "bar"],
+    );
+    const stacked = compileView(result, {
+      type: "bar",
+      y: ["headcount", "quantity"],
+      stack: true,
+    }).block;
+    assert.equal(stacked.type, "bar");
+    assert.deepEqual(
+      (stacked.chart.option.series as { stack?: string }[]).map((s) => s.stack),
+      ["total", "total"],
+    );
+  }
+  for (const count of [25, 120, 121]) {
+    const buckets = Array.from({ length: count }, (_, i) => ({
+      ...primary,
+      from: String(1900 + i),
+      to: String(1900 + i),
+    }));
+    const result = withBuckets(buckets, {
+      columns: [headcountCol],
+      rows: buckets.map((_, bucket_idx) => ({ bucket_idx, headcount: 1 })),
+    });
+    const view = compileView(result, { type: "bar" });
+    assert.equal(view.block.type, count > 120 ? "table" : "bar");
+    const horizontal = compileView(result, { type: "bar", orientation: "horizontal" }).block;
+    assert.equal(horizontal.type, "bar");
+    assert.equal(horizontal.chart.layout, "rank");
+    assert.equal(horizontal.chart.model.categories.length, count);
+  }
+});
+
+test("拆分图保留所有系列与堆叠，超过系列上限回退", () => {
+  for (const count of [8, 9, 60, 61]) {
+    for (const type of ["line", "bar"] as const) {
+      const result = withBuckets([previous, primary], {
+        rows: Array.from({ length: count }, (_, dept) => [
+          { bucket_idx: 0, dept, headcount: dept === 0 ? 100 : -10 },
+          { bucket_idx: 1, dept, headcount: dept === 0 ? null : dept },
+        ]).flat(),
+      });
+      const view = compileView(result, { type, ...(type === "bar" && { stack: true }) });
+      if (count > 60) {
+        assert.equal(view.block.type, "table");
+        assert.match(view.fallbackReason ?? "", /60 条/);
+        continue;
+      }
+      assert.equal(view.block.type, type);
+      assert.ok(view.block.type === "bar" || view.block.type === "line");
+      assert.equal(view.block.chart.model.legend.length, count);
+      assert.equal(view.fallbackReason, undefined);
+      if (type === "bar")
+        assert.ok(
+          (view.block.chart.option.series as { stack: string }[]).every((s) => s.stack === "total"),
+        );
+    }
+  }
+});
+
+test("单期单指标显式纵向使用标准柱图，横向时间拆分系列使用滚动条形图", () => {
+  const vertical = compileView(makeResult(), {
+    type: "bar",
+    y: ["headcount"],
+    orientation: "vertical",
+  }).block;
+  assert.equal(vertical.type, "bar");
+  assert.equal(vertical.chart.layout, undefined);
+  assert.equal((vertical.chart.option.xAxis as { type: string }).type, "category");
+  const result = withBuckets([previous, primary], {
+    rows: [
+      { bucket_idx: 0, dept: "A", headcount: 10 },
+      { bucket_idx: 1, dept: "B", headcount: 20 },
+    ],
+  });
+  const horizontal = compileView(result, { type: "bar", orientation: "horizontal" }).block;
+  assert.equal(horizontal.type, "bar");
+  assert.equal(horizontal.chart.scrollable, true);
+  assert.equal((horizontal.chart.option.yAxis as { type: string }).type, "category");
+  assert.deepEqual(horizontal.chart.model.categories, ["2026-10", "2026-11"]);
 });
