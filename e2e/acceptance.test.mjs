@@ -284,7 +284,9 @@ async function verifyBoard(page, boardPath) {
 
   await button(page, "全局时间筛选").click();
   await page.getByRole("button", { name: /^最新月份/ }).click();
-  const lineTile = page.locator(".pa-tile-card").filter({ hasText: "年初至今人员流动趋势" });
+  const lineTile = page
+    .locator('[data-slot="board-tile"]')
+    .filter({ hasText: "年初至今人员流动趋势" });
   const banner = lineTile.locator('[data-slot="view-fallback"]');
   await banner.waitFor();
   assert.equal(await banner.count(), 1);
@@ -319,7 +321,9 @@ async function verifyBoard(page, boardPath) {
   ).click();
   await addDialog.waitFor({ state: "hidden" });
   await button(page, "保存看板").click();
-  const tile = page.locator(".pa-tile-card").filter({ hasText: "组织人员规模与上月对比" });
+  const tile = page
+    .locator('[data-slot="board-tile"]')
+    .filter({ hasText: "组织人员规模与上月对比" });
   const readyTile = tile.locator('[data-slot="view-renderer"][data-state="ready"]');
   await readyTile.waitFor();
 
@@ -413,8 +417,10 @@ async function verifyBoardSaveConsentAndArchiveUndo(page, boardId) {
   });
   await button(privateReport, "添加").click();
   await addDialog.waitFor({ state: "hidden" });
+  await button(page, "看板设置").click();
   await page.getByRole("combobox", { name: "可见性" }).click();
   await page.getByRole("option", { name: "团队共享" }).click();
+  await button(page, "看板设置").click();
   const [conflict] = await Promise.all([
     page.waitForResponse(
       (response) => response.status() === 409 && response.request().method() === "POST",

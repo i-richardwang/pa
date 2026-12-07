@@ -16,7 +16,7 @@ export const GRID_COLS: Record<GridBreakpoint, number> = {
   sm: 1,
 };
 
-const GRID_MARGIN: readonly [number, number] = [16, 16];
+const GRID_MARGIN: readonly [number, number] = [28, 28];
 const MOBILE_GRID_MARGIN: readonly [number, number] = [16, 16];
 export const GRID_MARGINS: Record<GridBreakpoint, readonly [number, number]> = {
   lg: GRID_MARGIN,

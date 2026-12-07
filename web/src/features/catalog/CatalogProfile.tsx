@@ -121,7 +121,7 @@ export function MemberTitleCell({
   return (
     <TableCell className="whitespace-normal">
       <div className="flex min-w-0 flex-col gap-0.5">
-        <div className="flex min-w-0 items-center gap-1.5 font-book text-primary text-xs">
+        <div className="flex min-w-0 items-center gap-1 font-medium text-primary text-sm">
           <span className="truncate">{title}</span>
           {restricted ? (
             <LockIcon

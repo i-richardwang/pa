@@ -15,6 +15,7 @@ import { AddTileBar } from "./AddTileDialog";
 import type { BoardRecordRequest } from "./BoardRecordSheet";
 import { ReportTile } from "./ReportTile";
 import { TextTile } from "./TextTile";
+import { TILE_DRAG_HANDLE } from "./TileShell";
 import {
   type BoardDraftTile,
   buildResponsiveLayouts,
@@ -26,8 +27,6 @@ import {
   type GridBreakpoint,
   tilesInReadingOrder,
 } from "./tile_sizing";
-
-const DRAG_CANCEL = "[data-dontdrag], button, a, input, textarea, select";
 
 type BoardCanvasProps = {
   boardId: string;
@@ -118,7 +117,7 @@ export function BoardCanvas({
           cols={GRID_COLS}
           compactor={verticalCompactor}
           containerPadding={GRID_CONTAINER_PADDING}
-          dragConfig={{ enabled: editing, cancel: DRAG_CANCEL }}
+          dragConfig={{ enabled: editing, handle: TILE_DRAG_HANDLE }}
           layouts={layouts}
           margin={GRID_MARGINS}
           onBreakpointChange={(nextBp) => {
@@ -134,7 +133,7 @@ export function BoardCanvas({
             const canMoveUp = orderIdx > 0;
             const canMoveDown = orderIdx >= 0 && orderIdx < readingOrder.length - 1;
             return (
-              // 禁止加 overflow-hidden，以免裁切超出卡片的弹出菜单（内容裁切由 TileShell 负责）。
+              // 禁止加 overflow-hidden，以免裁切卡片外侧的拖拽手柄（内容裁切由 TileShell 负责）。
               <div className="min-h-0 min-w-0" key={tile.id}>
                 {tile.type === "text" ? (
                   <TextTile

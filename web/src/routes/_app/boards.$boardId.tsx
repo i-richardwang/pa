@@ -8,14 +8,7 @@ import {
 } from "#/features/boards";
 import { boardQueryOptions, catalogQueryOptions } from "#/queries";
 
-declare module "@tanstack/react-router" {
-  interface StaticDataRouteOption {
-    mainSurface?: "canvas";
-  }
-}
-
 export const Route = createFileRoute("/_app/boards/$boardId")({
-  staticData: { mainSurface: "canvas" },
   validateSearch: (search: Record<string, unknown>): BoardSearchParams =>
     validateBoardSearch(search),
   loader: async ({ context, params }) => {

@@ -31,7 +31,6 @@ import {
   FieldError,
   FieldLabel,
   Form,
-  Frame,
   HeaderTextAction,
   Input,
   ListControlBar,
@@ -226,7 +225,7 @@ export function BoardsListPage({
         ) : sortedRows.length === 0 ? (
           <EmptyPanel icon={<LayoutDashboardIcon aria-hidden="true" />} text="没有匹配的看板" />
         ) : (
-          <Frame>
+          <>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -338,7 +337,7 @@ export function BoardsListPage({
                 total={sortedRows.length}
               />
             ) : null}
-          </Frame>
+          </>
         )}
       </ListScrollBody>
 

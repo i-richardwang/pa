@@ -26,13 +26,9 @@ import {
   FieldLabel,
   Form,
   ListControlBar,
+  ListControlCategory,
   ListSegment,
   ListSegmentGroup,
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
   SheetSection,
   TablePager,
   Textarea,
@@ -62,9 +58,9 @@ const STATUS_VARIANT: Record<FeedbackGroupDto["status"], "warning" | "success" |
 };
 
 const SORT_OPTIONS = [
-  { value: "last_seen", label: "最近" },
-  { value: "count", label: "数量" },
-  { value: "status", label: "状态" },
+  { value: "last_seen", label: "按最近排序" },
+  { value: "count", label: "按数量排序" },
+  { value: "status", label: "按状态排序" },
 ] as const;
 
 type ResolveTarget = {
@@ -109,46 +105,34 @@ export function FeedbackPanel({ catalog }: { catalog: CatalogDto | null }): Reac
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-5">
       <ListControlBar
         left={
-          <ListSegmentGroup label="反馈状态">
-            {STATUS_OPTIONS.map((option) => (
-              <ListSegment
-                key={option.value}
-                onClick={() => {
-                  setStatusFilter(option.value);
-                  setOffset(0);
-                }}
-                selected={statusFilter === option.value}
-              >
-                {option.label}
-              </ListSegment>
-            ))}
-          </ListSegmentGroup>
-        }
-        right={
-          <Select
-            items={SORT_OPTIONS}
-            onValueChange={(next) => {
-              if (next === "last_seen" || next === "count" || next === "status") {
+          <>
+            <ListSegmentGroup label="反馈状态">
+              {STATUS_OPTIONS.map((option) => (
+                <ListSegment
+                  key={option.value}
+                  onClick={() => {
+                    setStatusFilter(option.value);
+                    setOffset(0);
+                  }}
+                  selected={statusFilter === option.value}
+                >
+                  {option.label}
+                </ListSegment>
+              ))}
+            </ListSegmentGroup>
+            <ListControlCategory
+              aria-label="反馈排序"
+              onValueChange={(next) => {
                 setSort(next);
                 setOffset(0);
-              }
-            }}
-            value={sort}
-          >
-            <SelectTrigger aria-label="反馈排序" className="w-28" size="sm">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectPopup>
-              {SORT_OPTIONS.map((option) => (
-                <SelectItem key={option.value} value={option.value}>
-                  {option.label}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
+              }}
+              options={SORT_OPTIONS}
+              value={sort}
+            />
+          </>
         }
       />
 

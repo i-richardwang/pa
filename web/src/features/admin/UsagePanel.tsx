@@ -3,14 +3,7 @@ import type { UsageSummaryDto } from "@pa/semantic";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { XIcon } from "lucide-react";
-import {
-  type Dispatch,
-  type ReactElement,
-  type SetStateAction,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
+import { type ReactElement, useEffect, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";
 import {
   DEFAULT_USAGE_DAYS,
@@ -30,14 +23,10 @@ import {
   DaysRangeChips,
   EmptyPanel,
   ListControlBar,
+  ListControlCategory,
   ListControlSearch,
   ListSegment,
   ListSegmentGroup,
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
   Table,
   TableBody,
   TableCell,
@@ -60,7 +49,7 @@ type UserDirectory = Map<string, { name: string; email: string }>;
 
 const ALL_VALUE = "__all__";
 const OUTCOME_OPTIONS = [
-  { value: ALL_VALUE, label: "全部" },
+  { value: ALL_VALUE, label: "全部结果" },
   { value: "ok", label: "成功" },
   { value: "error", label: "报错" },
 ];
@@ -82,9 +71,29 @@ export function UsagePanel({
 }): ReactElement {
   const [days, setDays] = useState(DEFAULT_USAGE_DAYS);
   const [filters, setFilters] = useState<UsageLogFilters>(EMPTY_LOG_FILTERS);
+  const [searchInput, setSearchInput] = useState("");
   const summary = useQuery(usageOverviewQueryOptions(days));
+  const showingLogs = view === "logs";
+
+  const search = searchInput.trim() || undefined;
+  useEffect(() => {
+    if (search === filters.search) return;
+    const timer = setTimeout(() => {
+      setFilters((current) => ({ ...current, search, offset: 0 }));
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [filters.search, search]);
+
+  const hasFilters = Boolean(
+    searchInput || filters.search || filters.capability || filters.user_id || filters.outcome,
+  );
+
+  function updateFilters(patch: Partial<UsageLogFilters>) {
+    setFilters((current) => ({ ...current, ...patch, offset: 0 }));
+  }
 
   function showLogs(filter: Pick<UsageLogFilters, "capability" | "user_id">) {
+    setSearchInput("");
     setFilters({ ...EMPTY_LOG_FILTERS, ...filter });
     onViewChange("logs");
   }
@@ -93,34 +102,67 @@ export function UsagePanel({
     <div className="flex flex-col gap-5">
       <ListControlBar
         left={
-          <ListSegmentGroup label="使用统计视图">
-            {SUB_TABS.map((tab) => (
-              <ListSegment
-                key={tab.value}
-                onClick={() => onViewChange(tab.value)}
-                selected={view === tab.value}
+          <>
+            <ListSegmentGroup label="使用统计视图">
+              {SUB_TABS.map((tab) => (
+                <ListSegment
+                  key={tab.value}
+                  onClick={() => onViewChange(tab.value)}
+                  selected={view === tab.value}
+                >
+                  {tab.label}
+                </ListSegment>
+              ))}
+            </ListSegmentGroup>
+            {showingLogs ? (
+              <UsageLogFilterControls
+                filters={filters}
+                onChange={updateFilters}
+                summary={summary.data}
+              />
+            ) : null}
+            {showingLogs && hasFilters ? (
+              <Button
+                onClick={() => {
+                  setSearchInput("");
+                  setFilters(EMPTY_LOG_FILTERS);
+                }}
+                size="xs"
+                variant="tertiary"
               >
-                {tab.label}
-              </ListSegment>
-            ))}
-          </ListSegmentGroup>
+                <XIcon aria-hidden="true" />
+                清除筛选
+              </Button>
+            ) : null}
+          </>
         }
         right={
-          <DaysRangeChips
-            days={days}
-            onDays={(next) => {
-              setDays(next);
-              setFilters((current) => ({ ...current, offset: 0 }));
-            }}
-          />
+          <>
+            <DaysRangeChips
+              days={days}
+              onDays={(next) => {
+                setDays(next);
+                setFilters((current) => ({ ...current, offset: 0 }));
+              }}
+            />
+            {showingLogs ? (
+              <ListControlSearch
+                aria-label="搜索调用记录"
+                onValueChange={setSearchInput}
+                placeholder="搜索对象、能力或报错"
+                value={searchInput}
+              />
+            ) : null}
+          </>
         }
       />
 
-      {view === "logs" ? (
+      {showingLogs ? (
         <UsageLogView
           days={days}
           filters={filters}
-          setFilters={setFilters}
+          hasFilters={hasFilters}
+          onOffset={(offset) => setFilters((current) => ({ ...current, offset }))}
           summary={summary.data}
         />
       ) : (
@@ -159,27 +201,67 @@ function UsageQueryStatus({ error, pending }: { error: unknown; pending: boolean
   return pending ? <LoadingMark className="py-16" /> : null;
 }
 
+function UsageLogFilterControls({
+  filters,
+  onChange,
+  summary,
+}: {
+  filters: UsageLogFilters;
+  onChange: (patch: Partial<UsageLogFilters>) => void;
+  summary?: UsageSummaryDto;
+}): ReactElement {
+  const users = new Map((summary?.users ?? []).map((user) => [user.user_id, user]));
+  const capabilityOptions = [
+    { value: ALL_VALUE, label: "全部能力" },
+    ...(summary?.by_capability ?? []).map((row) => ({ value: row.capability, label: row.label })),
+  ];
+  const userOptions = [
+    { value: ALL_VALUE, label: "全部成员" },
+    ...(summary?.by_user ?? []).map(({ user_id }) => {
+      const user = users.get(user_id);
+      return { value: user_id, label: user ? `${user.name}（${user.email}）` : "成员账号" };
+    }),
+  ];
+
+  return (
+    <>
+      <ListControlCategory
+        aria-label="调用结果"
+        onValueChange={(next) =>
+          onChange({ outcome: next === "ok" || next === "error" ? next : undefined })
+        }
+        options={OUTCOME_OPTIONS}
+        value={filters.outcome ?? ALL_VALUE}
+      />
+      <ListControlCategory
+        aria-label="按能力筛选"
+        onValueChange={(next) => onChange({ capability: next === ALL_VALUE ? undefined : next })}
+        options={capabilityOptions}
+        value={filters.capability ?? ALL_VALUE}
+      />
+      <ListControlCategory
+        aria-label="按成员筛选"
+        onValueChange={(next) => onChange({ user_id: next === ALL_VALUE ? undefined : next })}
+        options={userOptions}
+        value={filters.user_id ?? ALL_VALUE}
+      />
+    </>
+  );
+}
+
 function UsageLogView({
   days,
   filters,
-  setFilters,
+  hasFilters,
+  onOffset,
   summary,
 }: {
   days: number;
   filters: UsageLogFilters;
-  setFilters: Dispatch<SetStateAction<UsageLogFilters>>;
+  hasFilters: boolean;
+  onOffset: (offset: number) => void;
   summary?: UsageSummaryDto;
 }) {
-  const [searchInput, setSearchInput] = useState(filters.search ?? "");
-  const search = searchInput.trim() || undefined;
-  useEffect(() => {
-    if (search === filters.search) return;
-    const timer = setTimeout(() => {
-      setFilters((current) => ({ ...current, search, offset: 0 }));
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [filters.search, search, setFilters]);
-
   const detail = useQuery(usageLogsQueryOptions({ days, ...filters }));
   const userDirectory = useMemo(
     () =>
@@ -191,76 +273,9 @@ function UsageLogView({
       ),
     [summary?.users, detail.data?.users],
   );
-  const hasFilters = Boolean(
-    searchInput || filters.search || filters.capability || filters.user_id || filters.outcome,
-  );
-  const capabilityOptions = [
-    { value: ALL_VALUE, label: "全部能力" },
-    ...(summary?.by_capability ?? []).map((row) => ({ value: row.capability, label: row.label })),
-  ];
-  const userOptions = [
-    { value: ALL_VALUE, label: "全部成员" },
-    ...(summary?.by_user ?? []).map(({ user_id }) => {
-      const user = userDirectory.get(user_id);
-      return { value: user_id, label: user ? `${user.name}（${user.email}）` : "成员账号" };
-    }),
-  ];
-
-  function updateFilters(patch: Partial<UsageLogFilters>) {
-    setFilters((current) => ({ ...current, ...patch, offset: 0 }));
-  }
 
   return (
     <>
-      <ListControlBar
-        left={
-          <>
-            <UsageFilter
-              label="调用结果"
-              items={OUTCOME_OPTIONS}
-              value={filters.outcome ?? ALL_VALUE}
-              onChange={(next) =>
-                updateFilters({ outcome: next === "ok" || next === "error" ? next : undefined })
-              }
-            />
-            <UsageFilter
-              label="按能力筛选"
-              items={capabilityOptions}
-              value={filters.capability ?? ALL_VALUE}
-              onChange={(next) =>
-                updateFilters({ capability: next === ALL_VALUE ? undefined : next })
-              }
-            />
-            <UsageFilter
-              label="按成员筛选"
-              items={userOptions}
-              value={filters.user_id ?? ALL_VALUE}
-              onChange={(next) => updateFilters({ user_id: next === ALL_VALUE ? undefined : next })}
-            />
-            {hasFilters ? (
-              <Button
-                onClick={() => {
-                  setSearchInput("");
-                  setFilters(EMPTY_LOG_FILTERS);
-                }}
-                size="xs"
-                variant="tertiary"
-              >
-                <XIcon aria-hidden="true" />
-                清除筛选
-              </Button>
-            ) : null}
-          </>
-        }
-        right={
-          <ListControlSearch
-            aria-label="搜索调用记录"
-            onValueChange={setSearchInput}
-            placeholder="搜索对象、能力或报错"
-            value={searchInput}
-          />
-        }
-      />
       <UsageQueryStatus error={detail.error} pending={detail.isPending} />
       {detail.data ? (
         <section aria-label="调用明细">
@@ -272,7 +287,7 @@ function UsageLogView({
           {detail.data.recent_logs_total > 0 || filters.offset > 0 ? (
             <TablePager
               offset={filters.offset}
-              onOffset={(offset) => setFilters((current) => ({ ...current, offset }))}
+              onOffset={onOffset}
               pageSize={USAGE_LOGS_PAGE_SIZE}
               total={detail.data.recent_logs_total}
             />
@@ -313,37 +328,6 @@ function UsageOverview({
         }))}
       />
     </>
-  );
-}
-
-function UsageFilter({
-  label,
-  items,
-  value,
-  onChange,
-}: {
-  label: string;
-  items: { value: string; label: string }[];
-  value: string;
-  onChange: (value: string) => void;
-}): ReactElement {
-  return (
-    <Select
-      items={items}
-      onValueChange={(next) => typeof next === "string" && onChange(next)}
-      value={value}
-    >
-      <SelectTrigger aria-label={label} className="w-auto min-w-24 max-w-56" size="sm">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectPopup>
-        {items.map((item) => (
-          <SelectItem key={item.value} value={item.value}>
-            {item.label}
-          </SelectItem>
-        ))}
-      </SelectPopup>
-    </Select>
   );
 }
 

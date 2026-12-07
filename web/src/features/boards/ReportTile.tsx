@@ -15,8 +15,8 @@ import {
 import type { ReactElement } from "react";
 import { errorText, normalizeAppError } from "#/lib/errors";
 import { boardTileRunQueryOptions, useCreateExportTicketMutation } from "#/queries";
+import { formatTimeSummary } from "#/ui/kit/time_presentation";
 import {
-  Badge,
   Button,
   Menu,
   MenuItem,
@@ -30,7 +30,7 @@ import {
   TooltipTrigger,
 } from "#/ui/index";
 import type { BoardRecordRequest } from "./BoardRecordSheet";
-import { TileShell, tileActionTriggerClass } from "./TileShell";
+import { TileShell } from "./TileShell";
 
 type ReportTileData = Extract<BoardTileDto, { type: "report" }> & { id: string };
 
@@ -134,58 +134,56 @@ export function ReportTile({
     tile.unavailable_reason === "archived" ? "此报告已归档" : "此报告不可用";
   const errorMessage = unavailable ? unavailableMessage : errorText(tileQuery.error);
 
-  const titleNode = (
-    <span className="inline-flex min-w-0 items-center gap-1.5">
-      <span className="truncate">{titleText}</span>
-      {timeOverrideLabel ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Badge className="shrink-0" data-testid={`tile-${run?.time_override_status}-time`} />
-            }
-          >
-            {timeOverrideLabel}
-          </TooltipTrigger>
-          <TooltipPopup>
-            <p>该报告中具有独立时间约定的指标仍按报告原期间计算，未套用看板全局时间。</p>
-          </TooltipPopup>
-        </Tooltip>
-      ) : null}
-    </span>
-  );
+  const timeLabel = run
+    ? formatTimeSummary(run.query.time, { anchor: run.result.metadata.as_of_month })
+    : null;
+  const subtitleNode =
+    timeLabel || timeOverrideLabel ? (
+      <>
+        {timeLabel ? <span className="text-sm opacity-50 md:text-xs">{timeLabel}</span> : null}
+        {timeOverrideLabel ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span
+                  className="text-secondary text-sm underline decoration-dotted underline-offset-2 md:text-xs"
+                  data-testid={`tile-${run?.time_override_status}-time`}
+                />
+              }
+            >
+              {timeOverrideLabel}
+            </TooltipTrigger>
+            <TooltipPopup>
+              <p>该报告中具有独立时间约定的指标仍按报告原期间计算，未套用看板全局时间。</p>
+            </TooltipPopup>
+          </Tooltip>
+        ) : null}
+      </>
+    ) : null;
 
   const actionsNode = editing ? (
     <>
       <Button
         aria-label="上移瓦片"
-        className={tileActionTriggerClass}
         disabled={!canMoveUp}
         onClick={onMoveUp}
-        size="icon-xs"
-        variant="tertiary"
+        size="icon-sm"
+        variant="tertiary-subtle"
       >
         <ArrowUpIcon aria-hidden="true" />
       </Button>
       <Button
         aria-label="下移瓦片"
-        className={tileActionTriggerClass}
         disabled={!canMoveDown}
         onClick={onMoveDown}
-        size="icon-xs"
-        variant="tertiary"
+        size="icon-sm"
+        variant="tertiary-subtle"
       >
         <ArrowDownIcon aria-hidden="true" />
       </Button>
       <Menu>
         <MenuTrigger
-          render={
-            <Button
-              aria-label="瓦片操作"
-              className={tileActionTriggerClass}
-              size="icon-xs"
-              variant="tertiary"
-            />
-          }
+          render={<Button aria-label="瓦片操作" size="icon-sm" variant="tertiary-subtle" />}
         >
           <EllipsisIcon aria-hidden="true" />
         </MenuTrigger>
@@ -219,25 +217,17 @@ export function ReportTile({
     <>
       <Button
         aria-label="导出 CSV"
-        className={tileActionTriggerClass}
         disabled={!run || exportMutation.isPending}
         loading={exportMutation.isPending}
         onClick={() => void handleExportCsv()}
-        size="icon-xs"
-        variant="tertiary"
+        size="icon-sm"
+        variant="tertiary-subtle"
       >
         <DownloadIcon aria-hidden="true" />
       </Button>
       <Menu>
         <MenuTrigger
-          render={
-            <Button
-              aria-label="瓦片操作"
-              className={tileActionTriggerClass}
-              size="icon-xs"
-              variant="tertiary"
-            />
-          }
+          render={<Button aria-label="瓦片操作" size="icon-sm" variant="tertiary-subtle" />}
         >
           <EllipsisIcon aria-hidden="true" />
         </MenuTrigger>
@@ -266,8 +256,8 @@ export function ReportTile({
   ) : undefined;
 
   return (
-    <TileShell actions={actionsNode} affordance={editing ? "pinned" : "hover"} title={titleNode}>
-      <div className="flex min-h-0 flex-1 flex-col" data-dontdrag={editing ? undefined : ""}>
+    <TileShell actions={actionsNode} editing={editing} subtitle={subtitleNode} title={titleText}>
+      <div className="flex min-h-0 flex-1 flex-col">
         <ViewRenderer
           emptyMessage={
             boardArchived ? "看板已归档，恢复后可查看数据。" : "当前筛选条件下暂无数据。"
