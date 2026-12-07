@@ -73,15 +73,20 @@ export const CHART_SERIES: readonly TokenPair[] = SERIES_PALETTE.map((color) => 
 export const CHART_CHROME = {
   axisText: UI_TOKENS.tertiary,
   valueText: UI_TOKENS.secondary,
-  gridLine: { light: "#e8e8e8", dark: "#2b2b2b" },
-  gridEdge: { light: "rgba(0, 0, 0, 0.15)", dark: "rgba(255, 255, 255, 0.16)" },
+  gridLine: UI_TOKENS["trans-10"],
+  gridEdge: UI_TOKENS["trans-15"],
   surface: UI_TOKENS["surface-primary"],
-  labelChip: UI_TOKENS["surface-tertiary"],
 
   pointerBand: { light: "rgba(0, 0, 0, 0.04)", dark: "rgba(255, 255, 255, 0.06)" },
   pointerLine: UI_TOKENS.secondary,
 
   blurred: { light: "#dedede", dark: "#4c4c4c" },
+} as const satisfies Record<string, TokenPair>;
+
+// 数值标签底片由渲染端按主题直接取值：浅色底片与绘图面同为白色，不能进入按浅色值查表的暗色映射。
+export const VALUE_LABEL_CHIP = {
+  fill: { light: UI_TOKENS["surface-primary"].light, dark: UI_TOKENS["surface-secondary"].dark },
+  edge: UI_TOKENS["trans-10"],
 } as const satisfies Record<string, TokenPair>;
 
 // 须与 tokens.css 的 --font-sans 保持一致。

@@ -73,6 +73,23 @@ export function useSetTitlebarActions(
   useSlotWriter(useContext(TitlebarActionsContext), factory, deps, null);
 }
 
+const TitlebarTabsContext = createContext<Slot<React.ReactNode | null>>({
+  value: null,
+  set: () => {},
+});
+
+export function TitlebarTabsOutlet(): React.ReactNode {
+  return useContext(TitlebarTabsContext).value;
+}
+
+// 页面子模块的文字页签，显示在标题栏标题之后。
+export function useSetTitlebarTabs(
+  factory: () => React.ReactNode | null,
+  deps: DependencyList,
+): void {
+  useSlotWriter(useContext(TitlebarTabsContext), factory, deps, null);
+}
+
 export type DetailCrumb = {
   parentHref: string;
   parentLabel: string;
@@ -162,13 +179,16 @@ export function ShellChromeProvider({
   children: React.ReactNode;
 }): React.ReactElement {
   const titlebar = useSlotState<React.ReactNode | null>(null);
+  const tabs = useSlotState<React.ReactNode | null>(null);
   const crumb = useSlotState<DetailCrumb | null>(null);
   const aside = useSlotState<StageAsideState | null>(null);
   return (
     <TitlebarActionsContext.Provider value={titlebar}>
-      <DetailCrumbContext.Provider value={crumb}>
-        <StageAsideContext.Provider value={aside}>{children}</StageAsideContext.Provider>
-      </DetailCrumbContext.Provider>
+      <TitlebarTabsContext.Provider value={tabs}>
+        <DetailCrumbContext.Provider value={crumb}>
+          <StageAsideContext.Provider value={aside}>{children}</StageAsideContext.Provider>
+        </DetailCrumbContext.Provider>
+      </TitlebarTabsContext.Provider>
     </TitlebarActionsContext.Provider>
   );
 }

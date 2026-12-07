@@ -6,6 +6,7 @@ import {
   assembleSemanticPackage,
   appErrorPayload,
   catalogDto,
+  defaultPresentation,
   inspectChartForm,
   validateStaticPresentation,
   deriveChannelPoolFromQuery,
@@ -670,6 +671,39 @@ test("presentation guards share vertical-bar limits, Cartesian table limits and 
         .presentation.type,
       "table",
     );
+  }));
+
+test("omitted presentations follow the query shape and never drop default measures", () =>
+  withSample(async (engine) => {
+    const catalog = authorizeCatalog(engine.catalog, localAdmin);
+    const shape = (input: SemanticQuery) =>
+      defaultPresentation(input, catalog, { as_of_month: engine.snapshot.asOfMonth }).type;
+    const single = { ...query, time: { kind: "month", month: "2025-02" } } as const;
+    assert.equal(shape(query), "line");
+    assert.equal(shape({ ...query, dimensions: ["unit"] }), "line");
+    assert.equal(shape(single), "kpi");
+    assert.equal(shape({ ...single, time: { ...single.time, compare: "previous_period" } }), "kpi");
+    assert.equal(shape({ ...single, dimensions: ["unit"] }), "bar");
+    assert.equal(shape({ ...single, dimensions: ["unit"], summary: "grand_total" }), "table");
+    const manyKpis = Array.from({ length: PRESENTATION_LIMITS.maxKpiMetrics + 1 }, (_, i) => ({
+      ...metric("n"),
+      key: `n${i}`,
+    }));
+    assert.equal(shape({ ...single, columns: manyKpis }), "table");
+
+    const db = await openSqlite(":memory:");
+    try {
+      await migrateDatabase(db);
+      const services = createServices(db, engine, "http://pa.test");
+      const run = await services.query.runQuery(localAdmin, { ...single, dimensions: ["unit"] });
+      assert.equal(run.presentation.type, "bar");
+      const explicit = await services.query.runQuery(localAdmin, single, { type: "table" });
+      assert.equal(explicit.presentation.type, "table");
+      const report = services.reports.create(localAdmin, { name: "Trend", query });
+      assert.equal(report.presentation.type, "line");
+    } finally {
+      db.close();
+    }
   }));
 
 test("chart inspection and the server guard agree on single-period comparisons and grouped trends", () =>

@@ -23,19 +23,23 @@ import {
 import type { WorkbenchDraft } from "./draft";
 import { RecordSheet } from "./RecordSheet";
 
+// 下钻绑定发起时的运行，之后返回的新结果不改变已打开的构成记录。
+export type DrillRequest = { target: DrilldownTarget; run: QueryRunResponseDto };
+
+// 口径弹窗同样绑定打开时展示的结果；open 单独保存，关闭动画期间内容不变。
+export type NotesRequest = { view: CompiledView; open: boolean };
+
 export function WorkbenchDialogs({
   catalog,
   principal,
   draft,
   report,
-  run,
-  compiledView,
   blockerBlocked,
-  drillTarget,
+  drill,
   saveDialogMode,
   boardDialogOpen,
   versionsOpen,
-  notesDialogOpen,
+  notes,
   onBlockerReset,
   onBlockerProceed,
   onCloseDrill,
@@ -45,20 +49,18 @@ export function WorkbenchDialogs({
   onVersionsOpenChange,
   onRestoredReport,
   onReportPublished,
-  onNotesDialogOpenChange,
+  onCloseNotes,
 }: {
   catalog: CatalogDto;
   principal: PrincipalDto;
   draft: WorkbenchDraft;
   report: ReportDto | undefined;
-  run: QueryRunResponseDto | undefined;
-  compiledView: CompiledView | null;
   blockerBlocked: boolean;
-  drillTarget: DrilldownTarget | null;
+  drill: DrillRequest | null;
   saveDialogMode: "save" | "save_as" | null;
   boardDialogOpen: boolean;
   versionsOpen: boolean;
-  notesDialogOpen: boolean;
+  notes: NotesRequest | null;
   onBlockerReset: () => void;
   onBlockerProceed: () => void;
   onCloseDrill: () => void;
@@ -68,7 +70,7 @@ export function WorkbenchDialogs({
   onVersionsOpenChange: (open: boolean) => void;
   onRestoredReport: (restored: ReportDto) => void;
   onReportPublished: () => void;
-  onNotesDialogOpenChange: (open: boolean) => void;
+  onCloseNotes: () => void;
 }): React.ReactElement {
   return (
     <>
@@ -113,9 +115,9 @@ export function WorkbenchDialogs({
       <RecordSheet
         catalog={catalog}
         onClose={onCloseDrill}
-        result={run?.result}
-        runId={run?.run_id}
-        target={drillTarget}
+        result={drill?.run.result}
+        runId={drill?.run.run_id}
+        target={drill?.target ?? null}
       />
 
       <SaveReportDialog
@@ -154,25 +156,30 @@ export function WorkbenchDialogs({
         />
       ) : null}
 
-      {compiledView ? (
-        <Dialog onOpenChange={onNotesDialogOpenChange} open={notesDialogOpen}>
+      {notes ? (
+        <Dialog
+          onOpenChange={(open) => {
+            if (!open) onCloseNotes();
+          }}
+          open={notes.open}
+        >
           <DialogPopup className="max-w-lg">
             <DialogHeader>
               <DialogTitle>口径与数据范围</DialogTitle>
             </DialogHeader>
             <DialogPanel className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center gap-2">
-                <ScopeBadge compiled={compiledView} />
-                <Badge>数据截至 {compiledView.result.metadata.as_of_month}</Badge>
+                <ScopeBadge compiled={notes.view} />
+                <Badge>数据截至 {notes.view.result.metadata.as_of_month}</Badge>
               </div>
-              {compiledView.result.metadata.observation_scopes.length > 0 ? (
+              {notes.view.result.metadata.observation_scopes.length > 0 ? (
                 <p className="text-secondary text-2xs">
-                  观测范围：{compiledView.result.metadata.observation_scopes.join(" · ")}
+                  观测范围：{notes.view.result.metadata.observation_scopes.join(" · ")}
                 </p>
               ) : null}
-              {compiledView.queryNotes.length > 0 ? (
+              {notes.view.queryNotes.length > 0 ? (
                 <ul className="flex flex-col gap-1 text-secondary text-xs">
-                  {compiledView.queryNotes.map((note) => (
+                  {notes.view.queryNotes.map((note) => (
                     <li key={`${note.member}|${note.text}`}>
                       <span className="font-book text-primary">{note.title}</span>
                       {`：${note.text}`}

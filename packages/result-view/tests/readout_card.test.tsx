@@ -3,8 +3,8 @@ import type { QueryResult } from "@pa/semantic";
 import { chartMarkerClass } from "../src/chart_config.ts";
 import { compileView } from "../src/compiler/index.ts";
 import { readoutModel, type ReadoutModel } from "../src/compiler/readout.ts";
-import { ReadoutCard } from "../src/components/ReadoutCard.tsx";
-import { renderHtml } from "./_dom.ts";
+import { READOUT_RECORDS_ACTION, ReadoutCard } from "../src/components/ReadoutCard.tsx";
+import { cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
 
 const rows = (count: number) =>
   Array.from({ length: count }, (_, i) => ({
@@ -166,4 +166,45 @@ test("宿主判定无法查看明细时，行不显示为可点击", async () =>
   const props = { pinned: true, onRowClick: () => {} };
   expect(await card(model, { ...props, canOpenRow: () => true })).toContain("cursor-pointer");
   expect(await card(model, { ...props, canOpenRow: () => false })).not.toContain("cursor-pointer");
+});
+
+test("钉住的单行读数在 0.5px 分隔线下给出查看构成记录操作，悬停与多行读数不给", () => {
+  const point = { row: 7, column: "hr.headcount" };
+  const sole: ReadoutModel = {
+    header: "2026-07",
+    rows: [{ series: 0, name: "在职人数", value: "1,200", point }],
+  };
+  const opened: unknown[] = [];
+  const { getByRole } = render(
+    <ReadoutCard
+      model={sole}
+      dark={false}
+      pinned
+      onClose={() => {}}
+      onRowClick={(target) => opened.push(target)}
+    />,
+  );
+  const action = getByRole("button", { name: READOUT_RECORDS_ACTION });
+  expect(action.closest('[data-slot="readout-actions"]')?.parentElement?.className).toContain(
+    "divide-y-0.5 divide-trans-15",
+  );
+  fireEvent.click(action);
+  expect(opened).toEqual([point]);
+  cleanup();
+
+  const props = { dark: false, onRowClick: () => {} };
+  expect(renderHtml(<ReadoutCard model={sole} {...props} />)).not.toContain("readout-actions");
+  const many: ReadoutModel = {
+    header: "2026-07",
+    rows: [0, 1].map((series) => ({ series, name: `系列${series}`, value: "1", point })),
+  };
+  const pinnedMany = renderHtml(<ReadoutCard model={many} pinned {...props} />);
+  expect(pinnedMany).not.toContain("readout-actions");
+  expect(pinnedMany).toContain("cursor-pointer hover:bg-trans-2");
+});
+
+test("系列读数行的圆点至少跨两行，单行读数高 26px", () => {
+  const html = renderHtml(<ReadoutCard model={{ header: "", rows: rows(2) }} dark={false} />);
+  expect(html).toMatch(/grid-row:\s*span 2/);
+  expect(html).toContain("gap-y-0.5 py-1");
 });

@@ -1,6 +1,7 @@
 import type { TimeSpec, Wave } from "@pa/semantic";
 import { CheckIcon, CalendarClockIcon } from "lucide-react";
 import type * as React from "react";
+import { useState } from "react";
 import {
   Button,
   Input,
@@ -20,28 +21,24 @@ import {
   toastManager,
 } from "#/ui/index";
 import { OBSERVATION_MODE_LABELS } from "#/ui/kit/time_presentation";
+import type { TimeCommit } from "./use_time_commit";
 
 type ObservationSelection = Extract<TimeSpec, { kind: "observation" }>["selection"];
 
+// 观测期次的选择方式（单期、截至日期、多期、区间）；单期之间的切换由步进器负责。
 export function ObservationTimePopover({
-  open,
-  onOpenChange,
   selection,
   sortedWaves,
-  safeAnchor,
-  single,
-  compact,
-  onCommit,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  anchor,
+  single = false,
+  commit: onCommit,
+}: Pick<TimeCommit, "commit"> & {
   selection: ObservationSelection;
   sortedWaves: readonly Wave[];
-  safeAnchor: string;
-  single: boolean;
-  compact: boolean;
-  onCommit: (next: TimeSpec) => boolean;
+  anchor: string;
+  single?: boolean;
 }): React.ReactElement {
+  const [open, onOpenChange] = useState(false);
   const toggleWaveInOccurrences = (waveId: string) => {
     if (selection.kind !== "occurrences") return;
     const current = selection.ids;
@@ -57,16 +54,9 @@ export function ObservationTimePopover({
   return (
     <Popover onOpenChange={onOpenChange} open={open}>
       <PopoverTrigger
-        render={
-          <Button
-            aria-label="观测期次设置"
-            className="min-w-0"
-            size={compact ? "xs" : "default"}
-            variant="secondary"
-          />
-        }
+        render={<Button aria-label="观测期次设置" className="min-w-0" variant="secondary" />}
       >
-        <CalendarClockIcon aria-hidden="true" className="size-3.5 shrink-0" />
+        <CalendarClockIcon aria-hidden="true" className="shrink-0" />
         <span className="truncate">{OBSERVATION_MODE_LABELS[selection.kind]}</span>
       </PopoverTrigger>
       <PopoverPopup align="start" side="top" width="large">
@@ -90,7 +80,7 @@ export function ObservationTimePopover({
                   });
                 }
               } else if (mode === "as_of") {
-                const fallbackDate = sortedWaves.at(-1)?.date ?? `${safeAnchor}-01`;
+                const fallbackDate = sortedWaves.at(-1)?.date ?? `${anchor}-01`;
                 onCommit({
                   kind: "observation",
                   selection: { kind: "as_of", date: fallbackDate },

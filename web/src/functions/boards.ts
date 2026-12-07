@@ -78,6 +78,6 @@ export const addReportToBoardFn = createServerFn({ method: "POST" })
 export const runBoardTileFn = createServerFn({ method: "POST" })
   .validator(validate(queryOverrides.extend({ board_id: name, report_id: name })))
   .handler(async ({ data: { board_id, report_id, ...filters } }) => {
-    const { services, principal } = await access();
-    return services.boards.runTile(principal, board_id, report_id, filters);
+    const { services, principal, signal } = await access();
+    return services.boards.runTile(principal, board_id, report_id, filters, signal);
   });

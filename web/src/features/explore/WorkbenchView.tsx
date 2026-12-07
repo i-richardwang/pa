@@ -1,5 +1,5 @@
 import { collectCatalogWaves } from "#/lib/catalog_waves";
-import { compileView, type DrilldownTarget, type ViewActions } from "@pa/result-view";
+import { compileView, type DrilldownTarget } from "@pa/result-view";
 import type { CatalogDto, PrincipalDto, QueryRunResponseDto, ReportDto } from "@pa/semantic";
 import { useQuery } from "@tanstack/react-query";
 import { useBlocker } from "@tanstack/react-router";
@@ -24,24 +24,23 @@ import {
 import {
   canAuthorAssets,
   canEditAsset,
-  clearDraftOrgFilter,
   isDraftDirty,
-  isResultStale,
   setDraftPresentation,
   setDraftTime,
   sharedWavesFor,
   validateDraftFeasibility,
+  withDerivedPresentation,
   type WorkbenchDraft,
 } from "./draft";
-import { summarizeResolvedTime } from "#/ui/kit/time_presentation";
+import { resolvedPeriodLabel } from "#/ui/kit/time_presentation";
 import { useWorkbenchActions } from "./use_workbench_actions";
 import {
   buildInitialWorkbenchState,
   buildWorkbenchDetailCrumb,
   type WorkbenchViewProps,
 } from "./workbench_helpers";
-import { WorkbenchDialogs } from "./WorkbenchDialogs";
-import { WorkbenchInspector } from "./WorkbenchInspector";
+import { type DrillRequest, type NotesRequest, WorkbenchDialogs } from "./WorkbenchDialogs";
+import { type InspectorTab, WorkbenchInspector } from "./WorkbenchInspector";
 import { WorkbenchStageContent } from "./WorkbenchStageContent";
 import { WorkbenchTitlebarActions } from "./WorkbenchTitlebarActions";
 
@@ -95,7 +94,7 @@ export function WorkbenchView(props: WorkbenchViewProps): React.ReactElement {
 
   const initialReport = reportId ? reportQuery.data : undefined;
   const initialRun = fromRun ? fromRunQuery.data : undefined;
-  const { initialDraft, sessionKey, autoRunOnMount } = buildInitialWorkbenchState({
+  const { initialDraft, sessionKey } = buildInitialWorkbenchState({
     props,
     catalog,
     initialReport,
@@ -104,7 +103,6 @@ export function WorkbenchView(props: WorkbenchViewProps): React.ReactElement {
 
   return (
     <WorkbenchEditor
-      autoRunOnMount={autoRunOnMount}
       catalog={catalog}
       fromBoard={props.mode === "explore" ? props.fromBoard : undefined}
       initialDraft={initialDraft}
@@ -123,7 +121,6 @@ function WorkbenchEditor({
   initialDraft,
   initialReport,
   initialRun,
-  autoRunOnMount,
 }: {
   catalog: CatalogDto;
   principal: PrincipalDto;
@@ -131,25 +128,22 @@ function WorkbenchEditor({
   initialDraft: WorkbenchDraft;
   initialReport?: ReportDto;
   initialRun?: QueryRunResponseDto;
-  autoRunOnMount: boolean;
 }): React.ReactElement {
   const isMobile = useIsMobile();
 
   const [draft, setDraft] = useState<WorkbenchDraft>(initialDraft);
   const [baseline, setBaseline] = useState<WorkbenchDraft>(initialDraft);
   const [report, setReport] = useState<ReportDto | undefined>(initialReport);
-  const [run, setRun] = useState<QueryRunResponseDto | undefined>(initialRun);
-  const [runError, setRunError] = useState<string | null>(null);
   const [conflictActive, setConflictActive] = useState(false);
 
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [inspectorTab, setInspectorTab] = useState<"data" | "style">("data");
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("explore");
 
   const [saveDialogMode, setSaveDialogMode] = useState<"save" | "save_as" | null>(null);
   const [boardDialogOpen, setBoardDialogOpen] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
-  const [notesDialogOpen, setNotesDialogOpen] = useState(false);
-  const [drillTarget, setDrillTarget] = useState<DrilldownTarget | null>(null);
+  const [notes, setNotes] = useState<NotesRequest | null>(null);
+  const [drill, setDrill] = useState<DrillRequest | null>(null);
   const [shareOrigin, setShareOrigin] = useState("");
 
   const bypassBlockerRef = useRef(false);
@@ -167,17 +161,28 @@ function WorkbenchEditor({
   const canAuthor = canAuthorAssets(principal);
   const canEdit = canEditAsset(report, principal);
   const dirty = useMemo(() => isDraftDirty(draft, baseline), [draft, baseline]);
-  const stale = useMemo(() => isResultStale(draft.query, run?.query), [draft.query, run?.query]);
   const diagnostics = useMemo(
     () => validateDraftFeasibility(catalog, draft.query),
     [catalog, draft.query],
   );
+  const runnable = !report?.archived_at && diagnostics.length === 0;
+
+  const updateDraft = useCallback(
+    (next: WorkbenchDraft | ((prev: WorkbenchDraft) => WorkbenchDraft)) =>
+      setDraft((prev) =>
+        withDerivedPresentation(typeof next === "function" ? next(prev) : next, catalog),
+      ),
+    [catalog],
+  );
 
   const {
+    run: displayedRun,
+    runError,
+    stale,
     isRunning,
     isSaving,
     isExporting,
-    handleRunQuery,
+    handleRetryRun,
     handleDiscard,
     handleSaveReport,
     handleOpenSaveAs,
@@ -187,29 +192,24 @@ function WorkbenchEditor({
     handleToggleArchive,
     handleRestoredReport,
     handleSavedReport,
-    handleDrilldown,
   } = useWorkbenchActions({
     catalog,
     principal,
     draft,
     baseline,
     report,
-    run,
     initialDraft,
     initialReport,
-    autoRunOnMount,
+    initialRun,
     canEdit,
-    stale,
+    runnable,
     diagnostics,
     bypassBlockerRef,
     setDraft,
     setBaseline,
     setReport,
-    setRun,
-    setRunError,
     setConflictActive,
     setSaveDialogMode,
-    setDrillTarget,
   });
 
   const blocker = useBlocker({
@@ -253,9 +253,9 @@ function WorkbenchEditor({
     [draft.name, hasReport, reportName],
   );
 
-  const hasDiagnostics = diagnostics.length > 0;
+  const incompleteReason = diagnostics[0]?.message;
   const hasDraftName = Boolean(draft.name.trim());
-  const hasRun = Boolean(run);
+  const hasRun = Boolean(displayedRun);
   const isAdmin = principal.role === "admin";
 
   useSetTitlebarActions(
@@ -265,14 +265,13 @@ function WorkbenchEditor({
         canEdit={canEdit}
         dirty={dirty}
         fromBoard={fromBoard}
-        hasDiagnostics={hasDiagnostics}
+        incompleteReason={incompleteReason}
         hasDraftName={hasDraftName}
         hasRun={hasRun}
         inspectorOpen={inspectorOpen}
         isAdmin={isAdmin}
         isExporting={isExporting}
         isOfficial={draft.is_official}
-        isRunning={isRunning}
         isSaving={isSaving}
         onDiscard={handleDiscard}
         onExportCsv={() => void handleExportCsv()}
@@ -306,56 +305,72 @@ function WorkbenchEditor({
       handleToggleArchive,
       handleToggleOfficial,
       handleToggleVisibility,
-      hasDiagnostics,
+      incompleteReason,
       hasDraftName,
       hasRun,
       inspectorOpen,
       isAdmin,
       isExporting,
-      isRunning,
       isSaving,
       report,
       shareUrl,
     ],
   );
 
-  const firstDiagnostic = diagnostics[0]?.message;
-
+  // 自动图型随查询即时推导；新结果返回前，旧结果仍按它自己的图型编译。
+  const viewPresentation =
+    stale && draft.autoPresentation && displayedRun
+      ? displayedRun.presentation
+      : draft.presentation;
   const compiledView = useMemo(
-    () => (run ? compileView(run.result, draft.presentation, { title: draft.name }) : null),
-    [run, draft.presentation, draft.name],
+    () =>
+      displayedRun
+        ? compileView(displayedRun.result, viewPresentation, { title: draft.name })
+        : null,
+    [displayedRun, viewPresentation, draft.name],
   );
+
+  const handleDrilldown = useCallback(
+    (target: DrilldownTarget) => {
+      if (displayedRun) setDrill({ target, run: displayedRun });
+    },
+    [displayedRun],
+  );
+  const handleOpenNotes = useCallback(() => {
+    if (compiledView) setNotes({ view: compiledView, open: true });
+  }, [compiledView]);
 
   useSetStageAside(
     () =>
       inspectorOpen ? (
         <WorkbenchInspector
+          canEdit={canEdit}
           catalog={catalog}
-          draft={draft}
-          firstDiagnostic={firstDiagnostic}
-          hasDiagnostics={hasDiagnostics}
-          inspectorTab={inspectorTab}
-          isRunning={isRunning}
-          onChangeDraft={setDraft}
-          onChangeTab={setInspectorTab}
-          onClose={handleCloseInspector}
-          onRunQuery={() => void handleRunQuery()}
           compiled={compiledView}
           diagnostics={diagnostics}
+          draft={draft}
+          onChangeDraft={updateDraft}
+          onChangeTab={setInspectorTab}
+          onClose={handleCloseInspector}
+          onOpenNotes={handleOpenNotes}
+          onOpenVersions={handleOpenVersions}
+          report={report}
+          tab={inspectorTab}
         />
       ) : null,
     [
+      canEdit,
       catalog,
-      draft,
-      firstDiagnostic,
-      handleCloseInspector,
-      handleRunQuery,
-      hasDiagnostics,
-      inspectorOpen,
-      inspectorTab,
-      isRunning,
       compiledView,
       diagnostics,
+      draft,
+      handleCloseInspector,
+      handleOpenNotes,
+      handleOpenVersions,
+      inspectorOpen,
+      inspectorTab,
+      report,
+      updateDraft,
     ],
     handleCloseInspector,
     "inspector",
@@ -369,13 +384,8 @@ function WorkbenchEditor({
     return undefined;
   }, [catalog, draft.query]);
 
-  const viewActions = useMemo<ViewActions>(
-    () => (compiledView ? { inspectDetails: () => setNotesDialogOpen(true) } : {}),
-    [compiledView],
-  );
-
-  const timeSummaryText = useMemo(
-    () => summarizeResolvedTime(draft.query.time, catalog.as_of_month, waves),
+  const periodLabel = useMemo(
+    () => resolvedPeriodLabel(draft.query.time, catalog.as_of_month, waves),
     [catalog.as_of_month, draft.query.time, waves],
   );
 
@@ -387,29 +397,25 @@ function WorkbenchEditor({
         catalog={catalog}
         compiledView={compiledView}
         conflictActive={conflictActive}
-        dirty={dirty}
+        diagnostics={diagnostics}
         draft={draft}
-        firstDiagnostic={firstDiagnostic}
-        hasDiagnostics={hasDiagnostics}
         inspectorOpen={inspectorOpen}
         isRunning={isRunning}
+        stale={stale}
         onChangeDraftName={(nextName) => setDraft((prev) => ({ ...prev, name: nextName }))}
         onChangePresentation={(presentation) =>
           setDraft((prev) => setDraftPresentation(prev, presentation))
         }
-        onChangeTime={(time) => setDraft((prev) => setDraftTime(prev, time))}
-        onClearOrgFilter={() => setDraft(clearDraftOrgFilter)}
+        onChangeTime={(time) => updateDraft((prev) => setDraftTime(prev, time))}
         onDrilldown={handleDrilldown}
         onOpenInspector={handleOpenInspector}
         onOpenSaveAs={handleOpenSaveAs}
         onReloadLatest={() => void handleReloadLatest()}
-        onRunQuery={() => void handleRunQuery()}
+        onRetryRun={handleRetryRun}
         report={report}
-        run={run}
+        run={displayedRun}
+        periodLabel={periodLabel}
         runError={runError}
-        stale={stale}
-        timeSummaryText={timeSummaryText}
-        viewActions={viewActions}
         waves={waves}
       />
 
@@ -417,10 +423,9 @@ function WorkbenchEditor({
         blockerBlocked={blocker.status === "blocked"}
         boardDialogOpen={boardDialogOpen}
         catalog={catalog}
-        compiledView={compiledView}
         draft={draft}
-        drillTarget={drillTarget}
-        notesDialogOpen={notesDialogOpen}
+        drill={drill}
+        notes={notes}
         onBlockerProceed={() => {
           if (blocker.status === "blocked") blocker.proceed();
         }}
@@ -428,16 +433,15 @@ function WorkbenchEditor({
           if (blocker.status === "blocked") blocker.reset();
         }}
         onBoardDialogOpenChange={setBoardDialogOpen}
-        onCloseDrill={() => setDrillTarget(null)}
+        onCloseDrill={() => setDrill(null)}
         onCloseSaveDialog={() => setSaveDialogMode(null)}
-        onNotesDialogOpenChange={setNotesDialogOpen}
+        onCloseNotes={() => setNotes((prev) => prev && { ...prev, open: false })}
         onReportPublished={() => void handleReportPublished()}
         onRestoredReport={handleRestoredReport}
         onSavedReport={handleSavedReport}
         onVersionsOpenChange={setVersionsOpen}
         principal={principal}
         report={report}
-        run={run}
         saveDialogMode={saveDialogMode}
         versionsOpen={versionsOpen}
       />

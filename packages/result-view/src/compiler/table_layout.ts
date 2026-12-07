@@ -232,12 +232,13 @@ export function renderTablePlan(
       ]
     : undefined;
 
+  const table = withShading(
+    { columns: [...rowHeaders, ...valueHeaders], rows, sourceRows, summaryRows },
+    measures,
+    shading,
+  );
   return {
-    table: withShading(
-      { columns: [...rowHeaders, ...valueHeaders], rows, sourceRows, summaryRows },
-      measures,
-      shading,
-    ),
+    table: table.shading && plan.columnAxes.length > 0 ? { ...table, layout: "matrix" } : table,
     layout,
   };
 }

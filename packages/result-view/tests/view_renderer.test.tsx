@@ -151,14 +151,18 @@ test("交叉表的明细和总计显示中性色的服务端差值", () => {
       onDrilldown={() => {}}
     />,
   );
-  const detail = Array.from(container.querySelectorAll("tbody td"));
+  // 带列轴的着色交叉表按热力矩阵渲染，差值列不着色也不可下钻。
+  expect(container.querySelector('[data-slot="heat-matrix"]')).not.toBeNull();
+  const detail = Array.from(container.querySelectorAll("[data-slot=heat-matrix] td"));
   const changes = detail.filter((cell) => ["+12.5%", "-3.1 pp"].includes(cell.textContent ?? ""));
   expect(changes).toHaveLength(2);
   for (const cell of changes) {
     expect(cell.querySelector("button, [style]")).toBeNull();
     expect(cell.className).not.toMatch(/danger|success/);
   }
-  const summary = container.querySelector('tbody[aria-label="总体"]')?.textContent;
+  const summary = Array.from(container.querySelectorAll("[data-slot=heat-matrix] tr")).at(
+    -1,
+  )?.textContent;
   expect(summary).toContain("0.0 pp");
   expect(summary).toContain("—");
   const { block } = compileView(result, presentation);
@@ -289,7 +293,7 @@ test("单系列横向柱状图通过 RankRows 渲染，点击数值触发精确�
     ],
   });
 
-  const { getByRole } = render(
+  const { container, getByRole } = render(
     <ViewRenderer
       scene="card"
       result={result}
@@ -298,8 +302,13 @@ test("单系列横向柱状图通过 RankRows 渲染，点击数值触发精确�
     />,
   );
 
-  fireEvent.click(getByRole("button", { name: "120" }));
-  expect(clicks).toEqual([
+  // 排名表头取分类维度标题；数值按钮供键盘使用，整行点击是同一下钻的鼠标热区。
+  expect(container.querySelector("table")?.previousElementSibling?.textContent).toBe("部门");
+  fireEvent.click(getByRole("button", { name: /120$/ }));
+  fireEvent.click(getByRole("button", { name: /120$/ }).closest("tr") as HTMLElement);
+  expect(clicks).toHaveLength(2);
+  expect(clicks[1]).toEqual(clicks[0]);
+  expect(clicks.slice(0, 1)).toEqual([
     {
       rowIndex: 0,
       columnKey: "headcount",

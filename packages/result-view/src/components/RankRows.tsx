@@ -20,84 +20,111 @@ function rankRows(chart: ViewChart): RankRow[] {
   });
 }
 
+const RANK_TOTAL_LABEL = "总计";
+
 export function RankRows({
   chart,
   dark,
+  maxHeight,
   onPointClick,
   canOpenPoint,
 }: {
   chart: ViewChart;
   dark: boolean;
+  maxHeight?: number;
   onPointClick?: (point: ChartRecordPoint) => void;
   canOpenPoint?: (point: ChartRecordPoint) => boolean;
 }) {
   const rows = rankRows(chart);
+  const { categoryTitle, total } = chart.model;
   const lead = chart.model.legend[0];
   const format = lead?.format ?? "number";
   const decimals = lead?.decimals;
+  const hasShare = Boolean(lead?.share);
   const color = themedColor(lead?.color ?? "", dark);
   const widest = rows.reduce((max, row) => Math.max(max, Math.abs(row.value ?? 0)), 0);
   const points = chart.model.records?.points[0] ?? [];
+  const label = "w-1 py-2.5 pr-4";
+  const number = "w-1 whitespace-nowrap pl-3 text-right tabular-nums";
 
   return (
-    <div className="h-full overflow-y-auto px-4">
-      {rows.map((row, i) => {
-        const point = points[i];
-        const openable = point && onPointClick && (canOpenPoint?.(point) ?? true);
-        const value = row.value === null ? "—" : formatSeriesValue(row.value, format, decimals);
-        return (
-          <div
-            className="flex items-center border-trans-10 border-t first:border-t-0"
-            key={row.key}
-            style={{ height: RANK_ROW.height }}
-          >
-            <span
-              className="shrink-0 truncate pr-3 text-primary text-xs"
-              style={{ width: RANK_ROW.labelColumn }}
-              title={row.label}
-            >
-              {row.label}
-            </span>
-            <span className="min-w-0 flex-1">
-              <span
-                aria-hidden="true"
-                className="block"
-                style={{
-                  background: color,
-                  borderRadius: RANK_ROW.radius,
-                  height: RANK_ROW.bar,
-                  width: widest > 0 ? `${(Math.abs(row.value ?? 0) / widest) * 100}%` : 0,
-                }}
-              />
-            </span>
-            {openable && point ? (
-              <button
-                className="shrink-0 cursor-pointer rounded-sm border-0 bg-transparent pl-3 text-right text-primary text-xs tabular-nums underline-offset-2 hover:underline pa-focus"
-                onClick={() => onPointClick?.(point)}
-                style={{ width: RANK_ROW.valueColumn }}
-                type="button"
+    <div className="min-h-0 overflow-y-auto" style={{ maxHeight }}>
+      {categoryTitle && <div className="w-full truncate pb-2 text-tertiary">{categoryTitle}</div>}
+      <table className="w-full table-auto border-gray-weaker border-t text-xs">
+        <tbody>
+          {rows.map((row, i) => {
+            const point = points[i];
+            const open =
+              point && onPointClick && (canOpenPoint?.(point) ?? true)
+                ? () => onPointClick(point)
+                : undefined;
+            const value = row.value === null ? "—" : formatSeriesValue(row.value, format, decimals);
+            return (
+              // 整行点击只是鼠标的放大热区；键盘用户通过行内数值按钮打开同一明细。
+              <tr
+                className={`border-gray-weaker border-t hover:bg-trans-2 ${open ? "cursor-pointer" : ""}`.trim()}
+                key={row.key}
+                onClick={open}
               >
-                {value}
-              </button>
-            ) : (
-              <span
-                className="shrink-0 pl-3 text-right text-secondary text-xs tabular-nums"
-                style={{ width: RANK_ROW.valueColumn }}
-              >
-                {value}
-              </span>
-            )}
-            {chart.model.legend[0]?.share ? (
-              <span
-                className="shrink-0 pl-2 text-right text-tertiary text-xs tabular-nums"
-                style={{ width: RANK_ROW.shareColumn }}
-              >
-                {row.share === null ? "" : formatSeriesValue(row.share, "percent")}
-              </span>
-            ) : null}
-          </div>
-        );
-      })}
+                <td className={label}>
+                  <div
+                    className="truncate"
+                    style={{ width: RANK_ROW.labelColumn }}
+                    title={row.label}
+                  >
+                    {row.label}
+                  </div>
+                </td>
+                <td className="w-full py-2">
+                  <div className="flex h-4">
+                    <div
+                      aria-hidden="true"
+                      style={{
+                        background: color,
+                        borderRadius: RANK_ROW.radius,
+                        height: RANK_ROW.bar,
+                        width: widest > 0 ? `${(Math.abs(row.value ?? 0) / widest) * 100}%` : 0,
+                      }}
+                    />
+                  </div>
+                </td>
+                <td className={`${number} text-secondary`}>
+                  {open ? (
+                    <button
+                      aria-label={`查看明细：${row.label} ${value}`}
+                      className="cursor-pointer rounded-sm border-0 bg-transparent p-0 text-right text-secondary tabular-nums pa-focus"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        open();
+                      }}
+                      type="button"
+                    >
+                      {value}
+                    </button>
+                  ) : (
+                    value
+                  )}
+                </td>
+                {hasShare && (
+                  <td className={`${number} pl-8 text-tertiary`}>
+                    {row.share === null ? "" : formatSeriesValue(row.share, "percent")}
+                  </td>
+                )}
+              </tr>
+            );
+          })}
+          {total && (
+            <tr className="border-gray-weaker border-t font-book">
+              <td className={label}>{RANK_TOTAL_LABEL}</td>
+              <td />
+              <td className={number}>
+                {formatSeriesValue(total.value, total.format, total.decimals)}
+              </td>
+              {hasShare && <td className={`${number} pl-8 text-tertiary`} />}
+            </tr>
+          )}
+        </tbody>
+      </table>
     </div>
   );
 }

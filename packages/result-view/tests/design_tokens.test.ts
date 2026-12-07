@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { CHART_DARK_COLORS, SERIES_COLORS } from "../src/chart_config.ts";
+import { contrast, parseHex, readableInk } from "../src/compiler/color.ts";
 import {
   CHART_CHROME,
   CHART_SERIES,
   FONT_FAMILY,
   type TokenPair,
   UI_TOKENS,
+  VALUE_LABEL_CHIP,
 } from "../src/design_tokens.ts";
 
 const TOKENS_CSS = new URL("../src/tokens.css", import.meta.url);
@@ -98,28 +100,20 @@ test("the variable cut of inter leads the shared font stack", () => {
   assert.equal(FONT_FAMILY.startsWith("'Inter Variable', Inter,"), true);
 });
 
-test("series colors stay readable on the dark label chip", () => {
-  const luminance = (hex: string): number => {
-    const channel = (raw: string) => {
-      const v = Number.parseInt(raw, 16) / 255;
-      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-    };
-    return (
-      0.2126 * channel(hex.slice(1, 3)) +
-      0.7152 * channel(hex.slice(3, 5)) +
-      0.0722 * channel(hex.slice(5, 7))
-    );
-  };
-  const contrast = (a: string, b: string) => {
-    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
-    return (hi + 0.05) / (lo + 0.05);
-  };
-  assert.ok(contrast("#000000", CHART_CHROME.labelChip.dark) < 1.45);
-  assert.ok(contrast("#ffffff", CHART_CHROME.labelChip.dark) > 1.45);
-  for (const pair of CHART_SERIES) {
-    assert.ok(
-      contrast(pair.dark, CHART_CHROME.labelChip.dark) >= 1.45,
-      `${pair.dark} 在深色背景上对比度不足`,
-    );
+test("value label ink keeps the series hue and stays readable on both label chips", () => {
+  for (const theme of ["light", "dark"] as const) {
+    const chip = parseHex(VALUE_LABEL_CHIP.fill[theme]);
+    assert.ok(chip);
+    for (const pair of CHART_SERIES) {
+      const ink = parseHex(readableInk(pair[theme], VALUE_LABEL_CHIP.fill[theme]));
+      assert.ok(ink);
+      assert.ok(contrast(ink, chip) >= 3, `${pair[theme]} 在${theme}底片上对比度不足`);
+    }
   }
+  // 已经可读的系列色原样保留；浅色系列在白底片上加深而不改成黑字。
+  assert.equal(readableInk("#5695f1", VALUE_LABEL_CHIP.fill.light), "#5695f1");
+  assert.equal(readableInk("#5695f1", VALUE_LABEL_CHIP.fill.dark), "#5695f1");
+  const deepened = readableInk("#f7bfb4", VALUE_LABEL_CHIP.fill.light);
+  assert.notEqual(deepened, "#f7bfb4");
+  assert.notEqual(deepened, "#000000");
 });
