@@ -13,7 +13,7 @@ const SECTION_HEADER_ROW =
   "flex h-11 items-center justify-between pr-1 pl-2.5 md:h-8 md:pr-0 md:pl-2";
 const SECTION_HEADER_TRIGGER = cn(
   SECTION_HEADER_ROW,
-  "w-full cursor-pointer rounded-lg text-left md:rounded-md disabled:pointer-events-none disabled:cursor-default focus-visible:border-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-interactive-base",
+  "w-full cursor-pointer rounded-lg text-left md:rounded-md focus-visible:border-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-interactive-base",
 );
 const SECTION_HEADING =
   "flex h-full flex-1 items-center gap-2.5 font-book group-data-[face=profile]/inspector:font-medium";
@@ -92,23 +92,21 @@ export function InspectorSection({
   ) : null;
 
   let header: React.ReactNode;
-  if (trigger) {
+  // 受限时不渲染触发按钮，改用静态标题行，原因提示按钮才可悬停与聚焦。
+  if (trigger && !blocked) {
     const triggerNode = trigger(
       <button
         className={SECTION_HEADER_TRIGGER}
         data-slot="inspector-section-trigger"
-        disabled={Boolean(blocked)}
         type="button"
       >
-        <span className={cn(SECTION_HEADING, blocked && "text-tertiary")}>
+        <span className={SECTION_HEADING}>
           {iconSlot}
-          {blocked ? label : <span className="truncate pb-px">{title}</span>}
+          <span className="truncate pb-px">{title}</span>
         </span>
-        {blocked ? null : (
-          <span aria-hidden="true" className={SECTION_ADD}>
-            <PlusIcon className="size-5 md:size-4" />
-          </span>
-        )}
+        <span aria-hidden="true" className={SECTION_ADD}>
+          <PlusIcon className="size-5 md:size-4" />
+        </span>
       </button>,
     );
     header = actionSlot ? (

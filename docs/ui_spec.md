@@ -56,7 +56,7 @@
 - **分段控件**（`ToggleGroup`）：轨道默认无底色，`surface` 时使用 `surface-primary`；选中滑块为 `trans-5`，深色主题加 `trans-2` 内描边；未选项 `text-secondary`、悬停 `gray-stronger`，选中项 `text-primary` 且不加粗。`grow` 让各项等分铺满，否则按内容宽度；尺寸 `default`（桌面 32px）与 `small`（28px）。
 - **浮层**：下拉、菜单、选择器与弹出面板共用同一表面（`bg-popover`、`backdrop-blur-lg`、`shadow-popover-glow`，桌面圆角 14px）与开合动效。行最小高 32px、圆角 10px，高亮 `trans-5`；分组标签为 `text-tertiary`、桌面 12px；分组之间、分节之间用 0.5px `trans-15` 分隔线；单选列表在选中行尾部显示对勾。宽度档为 `x-small`、`small`、`medium`、`large`、`flexible`。
 - **命令面板**：宽 600px，圆角 16px。未输入时只显示提示与 Esc 键帽；输入后显示单一结果列表，每行带类型图标与右侧类型标注，不再按分组列出全部条目。
-- **右栏分节**（`InspectorSection`）：各节以 0.5px 底边分隔；标题 13px、`book` 字重，前置 16px `text-tertiary` 图标。传入 `trigger` 时整行标题就是选择器入口，尾部显示加号，受限时整行禁用并显示原因；内容区相对标题左缩进 32px；可折叠分节在标题后显示三角标识。详情栏（`face="profile"`）的分节不画分隔线，标题用 `medium` 字重。
+- **右栏分节**（`InspectorSection`）：各节以 0.5px 底边分隔；标题 13px、`book` 字重，前置 16px `text-tertiary` 图标。传入 `trigger` 时整行标题就是选择器入口，尾部显示加号；受限时改为静态标题并显示原因，不渲染触发按钮；内容区相对标题左缩进 32px；可折叠分节在标题后显示三角标识。详情栏（`face="profile"`）的分节不画分隔线，标题用 `medium` 字重。
 - **表格**：表头 `text-tertiary`、常规字重；行线为 `gray-weaker`，行悬停 `trans-2`；行操作菜单（`RowMenu`）仅在行悬停、键盘聚焦或菜单展开时显示，粗指针设备上常显。列表筛选分段（`ListSegment`）选中为 `trans-5` 底。
 - **复选框、单选与开关**：未选中为 `trans-5` 底加 `trans-10` 描边；选中后复选框与单选改为 `interactive-strong` 实底、`trans-blue` 描边与白色标记；开关选中为 `interactive-base`，白色滑块。三者禁用时降低不透明度。
 - **徽标**（`Badge`）：胶囊形描边，默认 `trans-10` 描边配 `text-secondary`，另有 `error`、`success`、`warning` 语义变体。

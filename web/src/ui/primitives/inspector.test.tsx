@@ -59,7 +59,7 @@ test("行动作渲染在行框之外；名称只在配置栏使用弱化字色",
   expect(markup).not.toMatch(/(?<!:)\btext-secondary\b/);
 });
 
-test("传入 trigger 时整行标题是触发按钮，尾部显示加号；受限时禁用且不显示加号", () => {
+test("传入 trigger 时整行标题是触发按钮，尾部显示加号；受限时改为静态标题并显示原因", () => {
   const markup = renderToStaticMarkup(
     <InspectorSection icon={<svg />} title="分组" trigger={(button) => button}>
       <InspectorRow label="部门" />
@@ -73,7 +73,9 @@ test("传入 trigger 时整行标题是触发按钮，尾部显示加号；受�
   const blocked = renderToStaticMarkup(
     <InspectorSection blocked="当前指标不支持" title="分组" trigger={(button) => button} />,
   );
-  expect(blocked).toContain("disabled");
+  expect(blocked).not.toContain('data-slot="inspector-section-trigger"');
+  expect(blocked).toContain('data-slot="blocked-hint"');
+  expect(blocked).toContain("text-tertiary");
   expect(blocked).not.toContain("md:size-7 md:rounded-md");
 });
 
