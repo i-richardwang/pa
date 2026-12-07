@@ -244,13 +244,15 @@ function WorkbenchEditor({
   const reportName = report?.name;
 
   useSetDetailCrumb(
-    () =>
-      buildWorkbenchDetailCrumb({
-        hasReport,
-        reportName,
-        draftName: draft.name,
-      }),
-    [draft.name, hasReport, reportName],
+    useMemo(
+      () =>
+        buildWorkbenchDetailCrumb({
+          hasReport,
+          reportName,
+          draftName: draft.name,
+        }),
+      [draft.name, hasReport, reportName],
+    ),
   );
 
   const incompleteReason = diagnostics[0]?.message;
@@ -259,62 +261,64 @@ function WorkbenchEditor({
   const isAdmin = principal.role === "admin";
 
   useSetTitlebarActions(
-    () => (
-      <WorkbenchTitlebarActions
-        canAuthor={canAuthor}
-        canEdit={canEdit}
-        dirty={dirty}
-        fromBoard={fromBoard}
-        incompleteReason={incompleteReason}
-        hasDraftName={hasDraftName}
-        hasRun={hasRun}
-        inspectorOpen={inspectorOpen}
-        isAdmin={isAdmin}
-        isExporting={isExporting}
-        isOfficial={draft.is_official}
-        isSaving={isSaving}
-        onDiscard={handleDiscard}
-        onExportCsv={() => void handleExportCsv()}
-        onOpenBoard={handleOpenBoard}
-        onOpenInspector={handleOpenInspector}
-        onOpenSaveAs={handleOpenSaveAs}
-        onOpenVersions={handleOpenVersions}
-        onSave={() => void handleSaveReport()}
-        onToggleArchive={() => void handleToggleArchive()}
-        onToggleOfficial={handleToggleOfficial}
-        onToggleVisibility={handleToggleVisibility}
-        report={report}
-        shareUrl={shareUrl}
-        visibility={draft.visibility}
-      />
+    useMemo(
+      () => (
+        <WorkbenchTitlebarActions
+          canAuthor={canAuthor}
+          canEdit={canEdit}
+          dirty={dirty}
+          fromBoard={fromBoard}
+          incompleteReason={incompleteReason}
+          hasDraftName={hasDraftName}
+          hasRun={hasRun}
+          inspectorOpen={inspectorOpen}
+          isAdmin={isAdmin}
+          isExporting={isExporting}
+          isOfficial={draft.is_official}
+          isSaving={isSaving}
+          onDiscard={handleDiscard}
+          onExportCsv={() => void handleExportCsv()}
+          onOpenBoard={handleOpenBoard}
+          onOpenInspector={handleOpenInspector}
+          onOpenSaveAs={handleOpenSaveAs}
+          onOpenVersions={handleOpenVersions}
+          onSave={() => void handleSaveReport()}
+          onToggleArchive={() => void handleToggleArchive()}
+          onToggleOfficial={handleToggleOfficial}
+          onToggleVisibility={handleToggleVisibility}
+          report={report}
+          shareUrl={shareUrl}
+          visibility={draft.visibility}
+        />
+      ),
+      [
+        canAuthor,
+        canEdit,
+        dirty,
+        draft.is_official,
+        draft.visibility,
+        fromBoard,
+        handleDiscard,
+        handleExportCsv,
+        handleOpenBoard,
+        handleOpenInspector,
+        handleOpenSaveAs,
+        handleOpenVersions,
+        handleSaveReport,
+        handleToggleArchive,
+        handleToggleOfficial,
+        handleToggleVisibility,
+        incompleteReason,
+        hasDraftName,
+        hasRun,
+        inspectorOpen,
+        isAdmin,
+        isExporting,
+        isSaving,
+        report,
+        shareUrl,
+      ],
     ),
-    [
-      canAuthor,
-      canEdit,
-      dirty,
-      draft.is_official,
-      draft.visibility,
-      fromBoard,
-      handleDiscard,
-      handleExportCsv,
-      handleOpenBoard,
-      handleOpenInspector,
-      handleOpenSaveAs,
-      handleOpenVersions,
-      handleSaveReport,
-      handleToggleArchive,
-      handleToggleOfficial,
-      handleToggleVisibility,
-      incompleteReason,
-      hasDraftName,
-      hasRun,
-      inspectorOpen,
-      isAdmin,
-      isExporting,
-      isSaving,
-      report,
-      shareUrl,
-    ],
   );
 
   // 自动图型随查询即时推导；新结果返回前，旧结果仍按它自己的图型编译。
@@ -341,39 +345,41 @@ function WorkbenchEditor({
   }, [compiledView]);
 
   useSetStageAside(
-    () =>
-      inspectorOpen ? (
-        <WorkbenchInspector
-          canEdit={canEdit}
-          catalog={catalog}
-          compiled={compiledView}
-          diagnostics={diagnostics}
-          draft={draft}
-          onChangeDraft={updateDraft}
-          onChangeTab={setInspectorTab}
-          onClose={handleCloseInspector}
-          onOpenNotes={handleOpenNotes}
-          onOpenVersions={handleOpenVersions}
-          report={report}
-          tab={inspectorTab}
-        />
-      ) : null,
-    [
-      canEdit,
-      catalog,
-      compiledView,
-      diagnostics,
-      draft,
-      handleCloseInspector,
-      handleOpenNotes,
-      handleOpenVersions,
-      inspectorOpen,
-      inspectorTab,
-      report,
-      updateDraft,
-    ],
+    useMemo(
+      () =>
+        inspectorOpen ? (
+          <WorkbenchInspector
+            canEdit={canEdit}
+            catalog={catalog}
+            compiled={compiledView}
+            diagnostics={diagnostics}
+            draft={draft}
+            onChangeDraft={updateDraft}
+            onChangeTab={setInspectorTab}
+            onClose={handleCloseInspector}
+            onOpenNotes={handleOpenNotes}
+            onOpenVersions={handleOpenVersions}
+            report={report}
+            tab={inspectorTab}
+          />
+        ) : null,
+      [
+        canEdit,
+        catalog,
+        compiledView,
+        diagnostics,
+        draft,
+        handleCloseInspector,
+        handleOpenNotes,
+        handleOpenVersions,
+        inspectorOpen,
+        inspectorTab,
+        report,
+        updateDraft,
+      ],
+    ),
     handleCloseInspector,
-    "inspector",
+    "settings",
     "配置栏",
   );
 

@@ -1,7 +1,7 @@
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { ShieldAlertIcon } from "lucide-react";
-import { type ReactElement, useCallback } from "react";
+import { useMemo, type ReactElement, useCallback } from "react";
 import { errorText } from "#/lib/errors";
 import { catalogQueryOptions, sessionQueryOptions } from "#/queries";
 import {
@@ -63,30 +63,32 @@ export function AdminPage({
   }, []);
 
   useSetTitlebarTabs(
-    () =>
-      isAdmin ? (
-        <TextTabs
-          onValueChange={(next) => {
-            const entry = ADMIN_TABS.find((item) => item.value === next);
-            if (entry) onTabChange(entry.value);
-          }}
-          value={tab}
-        >
-          <TextTabsList aria-label="系统管理模块" placement="titlebar">
-            {ADMIN_TABS.map((entry) => (
-              <TextTab
-                key={entry.value}
-                ref={entry.value === tab ? revealTab : undefined}
-                value={entry.value}
-                {...tabProps(entry.value)}
-              >
-                {entry.label}
-              </TextTab>
-            ))}
-          </TextTabsList>
-        </TextTabs>
-      ) : null,
-    [isAdmin, onTabChange, revealTab, tab, tabProps],
+    useMemo(
+      () =>
+        isAdmin ? (
+          <TextTabs
+            onValueChange={(next) => {
+              const entry = ADMIN_TABS.find((item) => item.value === next);
+              if (entry) onTabChange(entry.value);
+            }}
+            value={tab}
+          >
+            <TextTabsList aria-label="系统管理模块" placement="titlebar">
+              {ADMIN_TABS.map((entry) => (
+                <TextTab
+                  key={entry.value}
+                  ref={entry.value === tab ? revealTab : undefined}
+                  value={entry.value}
+                  {...tabProps(entry.value)}
+                >
+                  {entry.label}
+                </TextTab>
+              ))}
+            </TextTabsList>
+          </TextTabs>
+        ) : null,
+      [isAdmin, onTabChange, revealTab, tab, tabProps],
+    ),
   );
 
   if (sessionQuery.isPending && !principal) {

@@ -483,7 +483,7 @@ export function defaultPresentation(
   const type = query.summary ? undefined : defaultChartType(pool);
   const channels = type && assignChannels(type, pool);
   const shown = channels ? channels.y.length + (channels.y2?.length ?? 0) : 0;
-  // 图型只能画出部分默认指标时改用表格，避免静默丢列。
+  // 默认图型须能呈现查询的全部指标。
   if (!type || shown !== (pool.defaultMeasures ?? pool.measures).length) return { type: "table" };
   return { type };
 }

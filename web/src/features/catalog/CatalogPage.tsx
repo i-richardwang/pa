@@ -174,56 +174,62 @@ export function CatalogPage({
   }, [catalog, terms, tab, item]);
 
   useSetStageAside(
-    () =>
-      activeDetail && catalog ? (
-        <CatalogProfileAside
-          catalog={catalog}
-          detail={activeDetail}
-          isAdmin={isAdmin}
-          onClose={clearItem}
-          onEditTerm={isAdmin ? (target) => setTermEditor({ open: true, term: target }) : undefined}
-          onExploreMetric={onExploreMetric}
-          onOpenDimension={openDimension}
-          onOpenDomain={openDomain}
-          onOpenMeasure={openMeasure}
-          onOpenTerm={openTerm}
-          onOpenValues={setValuesTarget}
-          terms={terms}
-        />
-      ) : null,
-    [
-      activeDetail,
-      catalog,
-      isAdmin,
-      clearItem,
-      onExploreMetric,
-      openDimension,
-      openDomain,
-      openMeasure,
-      openTerm,
-      terms,
-    ],
+    useMemo(
+      () =>
+        activeDetail && catalog ? (
+          <CatalogProfileAside
+            catalog={catalog}
+            detail={activeDetail}
+            isAdmin={isAdmin}
+            onClose={clearItem}
+            onEditTerm={
+              isAdmin ? (target) => setTermEditor({ open: true, term: target }) : undefined
+            }
+            onExploreMetric={onExploreMetric}
+            onOpenDimension={openDimension}
+            onOpenDomain={openDomain}
+            onOpenMeasure={openMeasure}
+            onOpenTerm={openTerm}
+            onOpenValues={setValuesTarget}
+            terms={terms}
+          />
+        ) : null,
+      [
+        activeDetail,
+        catalog,
+        isAdmin,
+        clearItem,
+        onExploreMetric,
+        openDimension,
+        openDomain,
+        openMeasure,
+        openTerm,
+        terms,
+      ],
+    ),
     clearItem,
-    "detail",
+    "profile",
     "数据字典详情",
   );
 
   useSetTitlebarActions(
-    () => (
-      <div className="flex items-center gap-1">
-        <HeaderTextAction onClick={() => setFeedbackOpen(true)}>
-          <MessageSquarePlusIcon aria-hidden="true" />
-          提交指标/口径反馈
-        </HeaderTextAction>
-        {isAdmin && tab === "terms" ? (
-          <HeaderTextAction onClick={() => setTermEditor({ open: true, term: null })}>
-            <PlusIcon aria-hidden="true" />
-            新建术语
+    useMemo(
+      () => (
+        <div className="flex items-center gap-1">
+          <HeaderTextAction onClick={() => setFeedbackOpen(true)}>
+            <MessageSquarePlusIcon aria-hidden="true" />
+            提交指标/口径反馈
           </HeaderTextAction>
-        ) : null}
-      </div>
+          {isAdmin && tab === "terms" ? (
+            <HeaderTextAction onClick={() => setTermEditor({ open: true, term: null })}>
+              <PlusIcon aria-hidden="true" />
+              新建术语
+            </HeaderTextAction>
+          ) : null}
+        </div>
+      ),
+      [isAdmin, tab],
     ),
-    [isAdmin, tab],
   );
 
   const domainOptions = useMemo(
