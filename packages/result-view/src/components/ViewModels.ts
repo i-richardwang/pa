@@ -58,10 +58,7 @@ export type TableModel = {
   summaryRows?: Cell[][];
   /** 与 rows 对齐的原始结果行索引，null 表示不可下钻。 */
   sourceRows?: (number | null)[][];
-  shading?: TableShading;
-  /** 有列轴且着色的透视表按热力矩阵渲染：无网格线、数值居中、不排序。 */
-  layout?: "matrix";
-};
+} & ({ layout?: undefined; shading?: TableShading } | { layout: "matrix"; shading: TableShading });
 
 type AxisFormats = {
   x?: (ColumnFormat | null)[];

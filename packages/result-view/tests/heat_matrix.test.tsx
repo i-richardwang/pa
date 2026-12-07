@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { compileTableShading } from "../src/compiler/table_shading.ts";
-import { INLINE_ROWS } from "../src/components/DataTable.tsx";
+import { INLINE_ROWS } from "../src/components/TableContent.tsx";
 import { HeatMatrix } from "../src/components/HeatMatrix.tsx";
 import type { TableColumn, TableModel } from "../src/components/ViewModels.ts";
 import type { ViewScene } from "../src/scene.ts";
@@ -36,7 +36,9 @@ const columns: TableColumn[] = [
   },
 ];
 
-function matrix(rowCount = 2, values = true): TableModel {
+type MatrixModel = Extract<TableModel, { layout: "matrix" }>;
+
+function matrix(rowCount = 2, values = true): MatrixModel {
   const rows = Array.from({ length: rowCount }, (_, i) =>
     i === 1 ? ["市场", 20, null, null] : [`部门${i}`, 100 + i, 60, 0.125],
   );
@@ -57,15 +59,13 @@ function matrix(rowCount = 2, values = true): TableModel {
 }
 
 function mount(
-  model: TableModel,
+  model: MatrixModel,
   scene: ViewScene = "page",
   open?: { can: (row: number, column: number) => boolean; calls: [number, number][] },
 ) {
-  if (!model.shading) throw new Error("矩阵需要着色");
   return render(
     <HeatMatrix
       model={model}
-      shading={model.shading}
       scene={scene}
       allRows={scene !== "card"}
       canOpenCell={open?.can}

@@ -7,7 +7,13 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "#/ui/primitives/tooltip";
 
 export type CopyButtonProps = Omit<
   ButtonProps,
-  "children" | "onClick" | "unavailable" | "unavailable"
+  | "children"
+  | "onClick"
+  | "unavailable"
+  | "unavailable"
+  | "unavailable"
+  | "unavailable"
+  | "unavailable"
 > & {
   value: string;
   label?: string;
