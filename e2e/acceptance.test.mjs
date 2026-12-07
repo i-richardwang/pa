@@ -133,7 +133,7 @@ async function verifyExploreWorkbenchAndReports(page) {
   const vertical = button(page, "纵向");
   assert.equal(await vertical.getAttribute("aria-pressed"), "true");
   await horizontal.click();
-  await renderer.locator('[data-slot="chart-scroll-area"]').waitFor();
+  await renderer.locator('[data-slot="chart-scroll-area"] svg').waitFor();
   assert.equal(await horizontal.getAttribute("aria-pressed"), "true");
   await vertical.click();
   await renderer.locator('[data-slot="chart-scroll-area"]').waitFor({ state: "detached" });
