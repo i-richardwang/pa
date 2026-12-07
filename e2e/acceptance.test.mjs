@@ -20,13 +20,12 @@ const button = (scope, name) => scope.getByRole("button", { name, exact: true })
 const sectionTrigger = (page, title) =>
   page.locator('[data-slot="inspector-section-trigger"]').filter({ hasText: title });
 
-// 探索页随配置自动查询：等过防抖窗口，再等结果不再处于加载中。
 async function waitForAutoRun(page) {
-  await delay(400);
   await page
-    .locator('[data-slot="workbench-stage"] [aria-busy="true"]')
-    .waitFor({ state: "detached" });
-  await page.locator('[data-slot="view-renderer"][data-state="ready"]').first().waitFor();
+    .locator(
+      '[data-slot="workbench-stage"]:not(:has([aria-busy="true"])) [data-slot="view-renderer"][data-state="ready"]',
+    )
+    .waitFor();
 }
 
 async function login(page, path, email) {
