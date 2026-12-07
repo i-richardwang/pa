@@ -18,7 +18,6 @@ import { columnKeyTitle, setDraftPresentation, type WorkbenchDraft } from "./dra
 
 export const FORM_ORDER: readonly PresentationType[] = ["line", "bar", "kpi", "table", "pie"];
 
-// 右栏各分区共用的呈现推导：通道候选、图型可用性、表格布局与偏好写回。
 export function usePresentationModel({
   draft,
   catalog,
@@ -67,7 +66,7 @@ export function usePresentationModel({
     presentation.type === "table"
       ? undefined
       : formOptions.find(({ form }) => form === presentation.type)?.reason;
-  // 图型本身画不出（与现有设置无关）；只是设置不兼容时仍可在选项里改回可画的设置。
+  // 只受作者设置限制的图型仍须允许编辑。
   const chartFormBlocked = useMemo(
     () =>
       Boolean(chartUnavailableReason) &&

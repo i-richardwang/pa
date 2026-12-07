@@ -49,9 +49,9 @@ test("unavailable 按钮保持可聚焦，外观同禁用态", () => {
     </Button>,
   );
   expect(html).toContain('aria-disabled="true"');
-  expect(html, "不应设原生 disabled，否则无法聚焦与显示提示").not.toContain('disabled=""');
+  expect(html, "原因提示按钮保留键盘焦点").not.toContain('disabled=""');
   expect(html).toContain("cursor-default");
   expect(html).toContain("text-trans-20");
-  expect(html, "悬停不应再改变字色").toContain("md:hover:text-trans-20");
+  expect(html, "悬停时保持弱化字色").toContain("md:hover:text-trans-20");
   expect(html).not.toContain("md:hover:text-primary");
 });
