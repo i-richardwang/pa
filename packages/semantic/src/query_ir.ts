@@ -48,7 +48,7 @@ const queryColumn = z.discriminatedUnion("kind", [
     kind: z.literal("metric"),
     metric: id,
     time: columnTime.optional(),
-    filters,
+    filters: filters.describe("仅作用于该指标列的专属维度筛选条件"),
   }),
   z.strictObject({
     ...output,
@@ -75,18 +75,32 @@ const queryColumn = z.discriminatedUnion("kind", [
   }),
 ]);
 export const semanticQuery = z.strictObject({
-  org_filter: orgSelection.optional(),
+  org_filter: orgSelection
+    .optional()
+    .describe("在当前查看者已授权组织范围内进一步收窄组织或部门，与权限范围取交集"),
   dimensions: z.array(id).max(12).optional(),
   time: timeSpec,
-  filters,
+  filters: filters.describe("作用于整次查询的共享维度筛选条件"),
   columns: z.array(queryColumn).min(1).max(30),
-  having: z.array(havingFilter).max(20).optional(),
+  having: z
+    .array(havingFilter)
+    .max(20)
+    .optional()
+    .describe("按结果列过滤结果行；受保护单元格不满足任何条件（含 is_null 与 is_not_null）"),
   sort: z
     .strictObject({
-      by: id,
-      dimension: id.optional(),
+      by: id.describe('结果列 key，或填 "dimension" 表示按 sort.dimension 的维度值排序'),
+      dimension: id
+        .optional()
+        .describe("按维度值排序时的目标维度；按结果列 Top-N 排序时指定排名层级并保留下级细分"),
       direction: z.enum(["asc", "desc"]),
-      limit: z.int().positive().optional(),
+      limit: z
+        .int()
+        .positive()
+        .optional()
+        .describe(
+          "Top-N 条数上限；多期间查询按最后一个主期间排名，锚点见结果 metadata.selection_scope",
+        ),
     })
     .optional(),
   summary: z.literal("grand_total").optional(),
