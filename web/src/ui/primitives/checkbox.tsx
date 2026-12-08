@@ -4,7 +4,7 @@ import type * as React from "react";
 import { cn } from "#/lib/cn";
 
 const CHECKBOX =
-  "pa-focus grid size-4 shrink-0 cursor-pointer place-items-center rounded-sm border border-pa-line bg-pa-surface text-pa-ink-fg transition-colors duration-150 data-checked:border-pa-ink data-checked:bg-pa-ink data-disabled:cursor-not-allowed data-disabled:border-transparent data-disabled:text-pa-disabled-fg data-indeterminate:border-pa-ink data-indeterminate:bg-pa-ink [&_svg]:size-3";
+  "pa-focus grid size-4 shrink-0 cursor-pointer place-items-center rounded-sm border border-trans-10 bg-trans-5 text-inverse transition-colors duration-150 data-checked:border-primary data-checked:bg-surface-inverse data-disabled:cursor-not-allowed data-disabled:border-transparent data-disabled:text-trans-20 data-indeterminate:border-primary data-indeterminate:bg-surface-inverse [&_svg]:size-3";
 
 export function Checkbox({
   className,

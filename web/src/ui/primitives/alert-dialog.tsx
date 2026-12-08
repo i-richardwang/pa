@@ -68,7 +68,7 @@ export function AlertDialogTitle({
 }: AlertDialogPrimitive.Title.Props): React.ReactElement {
   return (
     <AlertDialogPrimitive.Title
-      className={cn("font-semibold text-lg leading-none", className)}
+      className={cn("font-medium text-lg leading-none", className)}
       data-slot="alert-dialog-title"
       {...props}
     />
@@ -81,7 +81,7 @@ export function AlertDialogDescription({
 }: AlertDialogPrimitive.Description.Props): React.ReactElement {
   return (
     <AlertDialogPrimitive.Description
-      className={cn("text-pa-muted text-sm", className)}
+      className={cn("text-secondary text-xs", className)}
       data-slot="alert-dialog-description"
       {...props}
     />

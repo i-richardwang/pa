@@ -1,6 +1,6 @@
 import type { BoardDto } from "@pa/semantic";
 import { ArchiveIcon, ArchiveRestoreIcon, PlusIcon, RefreshCwIcon, StarIcon } from "lucide-react";
-import { type ReactElement, type ReactNode, useEffect, useState } from "react";
+import { useMemo, type ReactElement, type ReactNode, useEffect, useState } from "react";
 import {
   Alert,
   AlertAction,
@@ -97,82 +97,86 @@ export function BoardHeaderBar({
   const canSaveName = Boolean(draft && draft.name.trim().length > 0);
 
   useSetDetailCrumb(
-    () => ({
-      parentHref: SHELL_PATHS.boards,
-      parentLabel: "看板",
-      current: boardTitle,
-    }),
-    [boardTitle],
+    useMemo(
+      () => ({
+        parentHref: SHELL_PATHS.boards,
+        parentLabel: "看板",
+        current: boardTitle,
+      }),
+      [boardTitle],
+    ),
   );
 
-  useSetTitlebarActions(() => {
-    if (!hasBoard) return null;
-    if (editing) {
+  useSetTitlebarActions(
+    useMemo(() => {
+      if (!hasBoard) return null;
+      if (editing) {
+        return (
+          <>
+            <HeaderTextAction disabled={saving} onClick={onOpenAddTile}>
+              <PlusIcon aria-hidden="true" />
+              添加瓦片
+            </HeaderTextAction>
+            <HeaderTextAction disabled={saving} onClick={onRequestDiscard}>
+              放弃改动
+            </HeaderTextAction>
+            <Button
+              disabled={saving || !canSaveName}
+              loading={saving}
+              onClick={onSave}
+              variant="filled"
+            >
+              保存看板
+            </Button>
+          </>
+        );
+      }
       return (
         <>
-          <HeaderTextAction disabled={saving} onClick={onOpenAddTile}>
-            <PlusIcon aria-hidden="true" />
-            添加瓦片
-          </HeaderTextAction>
-          <HeaderTextAction disabled={saving} onClick={onRequestDiscard}>
-            放弃改动
-          </HeaderTextAction>
-          <Button
-            disabled={saving || !canSaveName}
-            loading={saving}
-            onClick={onSave}
-            variant="filled"
-          >
-            保存看板
-          </Button>
+          <CopyButton
+            copiedLabel="已复制"
+            hint="复制当前筛选视图的分享链接"
+            label="复制链接"
+            responsiveLabel
+            value={shareUrl}
+          />
+          {editable && !isArchived ? (
+            <HeaderTextAction onClick={onEnterEdit}>编辑看板</HeaderTextAction>
+          ) : null}
+          {editable && isArchived ? (
+            <Button loading={restoring} onClick={onRestore} variant="filled">
+              <ArchiveRestoreIcon aria-hidden="true" />
+              恢复看板
+            </Button>
+          ) : null}
+          {editable && !isArchived ? (
+            <HeaderMenu label="更多看板操作">
+              <MenuItem disabled={archiving} onClick={onArchive}>
+                <ArchiveIcon aria-hidden="true" />
+                归档看板
+              </MenuItem>
+            </HeaderMenu>
+          ) : null}
         </>
       );
-    }
-    return (
-      <>
-        <CopyButton
-          copiedLabel="已复制"
-          hint="复制当前筛选视图的分享链接"
-          label="复制链接"
-          responsiveLabel
-          value={shareUrl}
-        />
-        {editable && !isArchived ? (
-          <HeaderTextAction onClick={onEnterEdit}>编辑看板</HeaderTextAction>
-        ) : null}
-        {editable && isArchived ? (
-          <Button loading={restoring} onClick={onRestore} variant="filled">
-            <ArchiveRestoreIcon aria-hidden="true" />
-            恢复看板
-          </Button>
-        ) : null}
-        {editable && !isArchived ? (
-          <HeaderMenu label="更多看板操作">
-            <MenuItem disabled={archiving} onClick={onArchive}>
-              <ArchiveIcon aria-hidden="true" />
-              归档看板
-            </MenuItem>
-          </HeaderMenu>
-        ) : null}
-      </>
-    );
-  }, [
-    hasBoard,
-    editing,
-    canSaveName,
-    editable,
-    isArchived,
-    shareUrl,
-    saving,
-    archiving,
-    restoring,
-    onOpenAddTile,
-    onRequestDiscard,
-    onSave,
-    onEnterEdit,
-    onArchive,
-    onRestore,
-  ]);
+    }, [
+      hasBoard,
+      editing,
+      canSaveName,
+      editable,
+      isArchived,
+      shareUrl,
+      saving,
+      archiving,
+      restoring,
+      onOpenAddTile,
+      onRequestDiscard,
+      onSave,
+      onEnterEdit,
+      onArchive,
+      onRestore,
+    ]),
+  );
 
   if (!board) return null;
 
@@ -186,7 +190,7 @@ export function BoardHeaderBar({
           <div className="min-w-0 flex-1">
             <EditableText
               aria-label="看板名称"
-              className="font-semibold text-pa-fg text-xl"
+              className="font-medium text-primary text-2xl"
               maxLength={100}
               onValueChange={onNameChange}
               placeholder="输入看板名称"
@@ -194,7 +198,9 @@ export function BoardHeaderBar({
             />
           </div>
         ) : (
-          <h1 className="min-w-0 flex-1 truncate font-semibold text-pa-fg text-xl">{board.name}</h1>
+          <h1 className="min-w-0 flex-1 truncate font-medium text-primary text-2xl">
+            {board.name}
+          </h1>
         )}
 
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -212,9 +218,9 @@ export function BoardHeaderBar({
       </div>
 
       {editing && draft ? (
-        <div className="flex flex-wrap items-center gap-4 rounded-xl border border-pa-line bg-pa-wash px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center gap-4 rounded-xl border border-trans-10 bg-trans-2 px-3.5 py-2.5">
           <div className="flex items-center gap-2">
-            <span className="text-pa-muted text-xs">可见性</span>
+            <span className="text-secondary text-2xs">可见性</span>
             <Select
               items={VISIBILITY_OPTIONS}
               onValueChange={(value) => {
@@ -236,7 +242,7 @@ export function BoardHeaderBar({
 
           {isAdmin ? (
             <label
-              className="flex cursor-pointer items-center gap-2 text-pa-fg text-xs"
+              className="flex cursor-pointer items-center gap-2 text-primary text-2xs"
               htmlFor="board-official-switch"
             >
               <Switch
@@ -249,7 +255,7 @@ export function BoardHeaderBar({
           ) : null}
 
           <label
-            className="flex cursor-pointer items-center gap-2 text-pa-fg text-xs"
+            className="flex cursor-pointer items-center gap-2 text-primary text-2xs"
             htmlFor="board-org-filter-switch"
           >
             <Switch

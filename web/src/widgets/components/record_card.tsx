@@ -158,16 +158,16 @@ export function RecordCard({
   if (!payload) {
     return (
       <div className={frame} style={safeAreaStyle}>
-        <div className="overflow-hidden rounded-md border border-pa-line bg-pa-bg">
+        <div className="overflow-hidden rounded-md border border-trans-10 bg-surface-primary">
           {onBack ? (
-            <header className="flex flex-wrap items-center justify-between gap-2 border-pa-line border-b px-4 py-2.5">
+            <header className="flex flex-wrap items-center justify-between gap-2 border-trans-10 border-b px-4 py-2.5">
               <div className="flex min-w-0 items-center gap-2">
                 <WidgetActionButton onClick={onBack}>
                   <ArrowLeft />
                   返回分析结果
                 </WidgetActionButton>
                 {contextLabel ? (
-                  <span className="truncate text-pa-muted text-xs">{contextLabel}</span>
+                  <span className="truncate text-secondary text-2xs">{contextLabel}</span>
                 ) : null}
               </div>
             </header>
@@ -178,16 +178,16 @@ export function RecordCard({
             ) : error ? (
               <div
                 role="alert"
-                className="flex max-w-md items-start gap-2 rounded-lg border border-pa-line bg-pa-wash px-3 py-2.5 text-sm"
+                className="flex max-w-md items-start gap-2 rounded-lg border border-trans-10 bg-trans-2 px-3 py-2.5 text-xs"
               >
                 <CircleAlertIcon
                   aria-hidden="true"
-                  className="mt-0.5 size-4 shrink-0 text-pa-danger-fg"
+                  className="mt-0.5 size-4 shrink-0 text-negative"
                 />
-                <p className="min-w-0 text-pa-fg-soft">{error}</p>
+                <p className="min-w-0 text-gray-stronger">{error}</p>
               </div>
             ) : (
-              <p className="text-center text-pa-muted text-sm">{status || "等待构成记录…"}</p>
+              <p className="text-center text-secondary text-xs">{status || "等待构成记录…"}</p>
             )}
           </div>
         </div>
@@ -203,8 +203,8 @@ export function RecordCard({
 
   return (
     <div className={frame} style={safeAreaStyle}>
-      <div className="overflow-hidden rounded-md border border-pa-line bg-pa-bg">
-        <header className="flex flex-wrap items-start justify-between gap-3 border-pa-line border-b px-4 py-3">
+      <div className="overflow-hidden rounded-md border border-trans-10 bg-surface-primary">
+        <header className="flex flex-wrap items-start justify-between gap-3 border-trans-10 border-b px-4 py-3">
           <div className="min-w-0 flex-1">
             {onBack ? (
               <div className="mb-2">
@@ -215,13 +215,13 @@ export function RecordCard({
               </div>
             ) : null}
             <div className="flex flex-wrap items-baseline gap-2">
-              <h2 className="font-medium text-base text-pa-fg">{payload.title}</h2>
-              <span className="text-pa-muted text-xs">{payload.period_label}</span>
+              <h2 className="font-book text-base text-primary">{payload.title}</h2>
+              <span className="text-secondary text-2xs">{payload.period_label}</span>
               {contextLabel ? (
-                <span className="text-pa-muted text-xs">· {contextLabel}</span>
+                <span className="text-secondary text-2xs">· {contextLabel}</span>
               ) : null}
             </div>
-            <p className="mt-1 text-pa-muted text-xs">
+            <p className="mt-1 text-secondary text-2xs">
               {payload.description ? `${payload.description} · ` : ""}共 {payload.total_matched} 条
               · 数据截至 {payload.data_as_of}
             </p>
@@ -259,7 +259,7 @@ export function RecordCard({
         {actionError ? (
           <div
             role="alert"
-            className="border-pa-line-subtle border-b bg-pa-wash px-4 py-2 text-pa-danger-fg text-xs"
+            className="border-trans-5 border-b bg-trans-2 px-4 py-2 text-negative text-2xs"
           >
             {actionError}
           </div>
@@ -269,7 +269,7 @@ export function RecordCard({
           <div
             role="status"
             data-slot="data-changed-notice"
-            className="border-pa-line-subtle border-b bg-pa-surface px-4 py-2 text-pa-warning-fg text-xs"
+            className="border-trans-5 border-b bg-trans-5 px-4 py-2 text-yellow-strong text-2xs"
           >
             数据版本已更新，当前结果基于最新快照（截至 {payload.data_as_of}
             {payload.expected_as_of ? `，原查询为 ${payload.expected_as_of}` : ""}）。
@@ -280,36 +280,36 @@ export function RecordCard({
           <div
             role="status"
             data-slot="truncated-notice"
-            className="border-pa-line-subtle border-b bg-pa-surface px-4 py-2 text-pa-muted text-xs"
+            className="border-trans-5 border-b bg-trans-5 px-4 py-2 text-secondary text-2xs"
           >
             构成记录超出浏览上限，仅展示部分结果，请缩小筛选或搜索范围。
           </div>
         ) : null}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-pa-line-subtle border-b px-4 py-2">
-          <div className="flex min-w-44 max-w-xs flex-1 items-center rounded-md border border-pa-line-strong bg-pa-bg px-2 py-1 pa-focus-within">
-            <Search aria-hidden="true" className="mr-1.5 size-3.5 shrink-0 text-pa-faint" />
+        <div className="flex flex-wrap items-center justify-between gap-2 border-trans-5 border-b px-4 py-2">
+          <div className="flex min-w-44 max-w-xs flex-1 items-center rounded-md border border-trans-15 bg-surface-primary px-2 py-1 pa-focus-within">
+            <Search aria-hidden="true" className="mr-1.5 size-3.5 shrink-0 text-tertiary" />
             <input
               type="search"
               aria-label="搜索记录"
               placeholder="搜索记录…"
               value={search}
               onChange={(event) => onSearchChange(event.target.value)}
-              className="w-full bg-transparent text-pa-fg text-xs placeholder:text-pa-placeholder focus:outline-none"
+              className="w-full bg-transparent text-primary text-2xs placeholder:text-input-placeholder focus:outline-none"
             />
             {search ? (
               <button
                 type="button"
                 aria-label="清除搜索"
                 onClick={() => onSearchChange("")}
-                className="ml-1 cursor-pointer rounded-sm p-0.5 text-pa-faint hover:text-pa-fg pa-focus"
+                className="ml-1 cursor-pointer rounded-sm p-0.5 text-tertiary hover:text-primary pa-focus"
               >
                 <X aria-hidden="true" className="size-3" />
               </button>
             ) : null}
           </div>
           {loading ? (
-            <div className="flex items-center gap-1.5 text-pa-muted text-xs" role="status">
+            <div className="flex items-center gap-1.5 text-secondary text-2xs" role="status">
               <WidgetLoadingMark size="small" decorative className="w-auto" />
               <span>正在更新…</span>
             </div>
@@ -317,21 +317,21 @@ export function RecordCard({
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="w-full text-xs">
             <thead>
               <tr>
                 {payload.fields.map((field) => {
                   const active = sort?.member === field.member;
                   return (
                     <th
-                      className="whitespace-nowrap bg-pa-bg p-2 text-left align-middle font-normal text-pa-faint"
+                      className="whitespace-nowrap bg-surface-primary p-2 text-left align-middle font-normal text-tertiary"
                       key={field.member}
                     >
                       <button
                         type="button"
                         onClick={() => onSortChange(nextSort(sort, field.member))}
-                        className={`inline-flex cursor-pointer items-center gap-1 rounded-sm px-1 py-0.5 font-normal hover:bg-pa-surface hover:text-pa-fg pa-focus ${
-                          active ? "text-pa-fg" : "text-pa-faint"
+                        className={`inline-flex cursor-pointer items-center gap-1 rounded-sm px-1 py-0.5 font-normal hover:bg-trans-5 hover:text-primary pa-focus ${
+                          active ? "text-primary" : "text-tertiary"
                         }`}
                       >
                         <span>{field.title}</span>
@@ -348,7 +348,7 @@ export function RecordCard({
                     </th>
                   );
                 })}
-                <th className="whitespace-nowrap bg-pa-bg p-2 text-left align-middle font-normal text-pa-faint">
+                <th className="whitespace-nowrap bg-surface-primary p-2 text-left align-middle font-normal text-tertiary">
                   详情
                 </th>
               </tr>
@@ -358,23 +358,23 @@ export function RecordCard({
                 const selected = activeDetail?.rowKey === key;
                 return (
                   <tr
-                    className={`border-pa-line border-t hover:bg-pa-wash ${
-                      selected ? "bg-pa-wash" : ""
+                    className={`border-trans-10 border-t hover:bg-trans-2 ${
+                      selected ? "bg-trans-2" : ""
                     }`}
                     key={key}
                   >
                     {payload.fields.map((field) => (
-                      <td className="whitespace-nowrap px-2 py-3 text-pa-fg" key={field.member}>
+                      <td className="whitespace-nowrap px-2 py-3 text-primary" key={field.member}>
                         {formatRecordCell(row[field.member])}
                       </td>
                     ))}
-                    <td className="whitespace-nowrap px-2 py-3 text-pa-fg">
+                    <td className="whitespace-nowrap px-2 py-3 text-primary">
                       <button
                         type="button"
                         onClick={() =>
                           setDetailState(selected ? null : { pageKey, rowKey: key, row })
                         }
-                        className="cursor-pointer rounded-sm px-1.5 py-0.5 text-pa-accent text-xs hover:bg-pa-surface pa-focus"
+                        className="cursor-pointer rounded-sm px-1.5 py-0.5 text-highlight text-2xs hover:bg-trans-5 pa-focus"
                       >
                         {selected ? "收起" : "查看"}
                       </button>
@@ -385,7 +385,7 @@ export function RecordCard({
             </tbody>
           </table>
           {!visibleRows.length ? (
-            <div className="px-4 py-12 text-center text-pa-muted">当前条件下没有构成记录。</div>
+            <div className="px-4 py-12 text-center text-secondary">当前条件下没有构成记录。</div>
           ) : null}
         </div>
 
@@ -393,17 +393,17 @@ export function RecordCard({
           <aside
             aria-label="记录详情"
             data-slot="record-detail"
-            className="border-pa-line border-t bg-pa-surface px-4 py-3"
+            className="border-trans-10 border-t bg-trans-5 px-4 py-3"
           >
             <div className="flex items-center justify-between gap-2">
-              <h3 className="font-medium text-pa-fg text-sm">记录详情</h3>
+              <h3 className="font-book text-primary text-xs">记录详情</h3>
               <WidgetActionButton onClick={() => setDetailState(null)}>收起</WidgetActionButton>
             </div>
             <dl className="mt-2.5 grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2 lg:grid-cols-3">
               {payload.fields.map((field) => (
                 <div key={field.member} className="min-w-0">
-                  <dt className="text-pa-muted text-xs">{field.title}</dt>
-                  <dd className="mt-0.5 break-words text-pa-fg text-sm">
+                  <dt className="text-secondary text-2xs">{field.title}</dt>
+                  <dd className="mt-0.5 break-words text-primary text-xs">
                     {formatRecordCell(activeDetail.row[field.member])}
                   </dd>
                 </div>
@@ -412,7 +412,7 @@ export function RecordCard({
           </aside>
         ) : null}
 
-        <footer className="flex flex-wrap items-center justify-between gap-3 border-pa-line border-t px-3 py-2 text-pa-muted text-xs">
+        <footer className="flex flex-wrap items-center justify-between gap-3 border-trans-10 border-t px-3 py-2 text-secondary text-2xs">
           <div className="min-w-0">
             {!canRemoteQuery && search.trim()
               ? `本页匹配 ${visibleRows.length} / ${payload.rows.length} 条（总计 ${payload.total_matched} 条）`
@@ -421,7 +421,7 @@ export function RecordCard({
                 : "0 条记录"}
             {!canRemoteQuery && payload.has_more ? " · 缺少翻页上下文，仅展示当前页" : ""}
             {error ? (
-              <span role="alert" className="ml-2 text-pa-danger-fg">
+              <span role="alert" className="ml-2 text-negative">
                 {error}
               </span>
             ) : status && !loading ? (

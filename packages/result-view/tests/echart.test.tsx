@@ -4,7 +4,6 @@ import {
   buildPieChart,
   buildHorizontalBarChart,
   CHART_CHROME,
-  CHART_DARK_COLORS,
   chartMarkerClass,
   PLOT_FRAME,
   PLOT_PADDING,
@@ -131,10 +130,7 @@ test("聚焦只改变颜色与层级，不改变绘图区尺寸", () => {
       .map((s) => (s.itemStyle as { color: string }).color);
   expect(colors({ focused: 0 })).toEqual([SERIES_COLORS[0], CHART_CHROME.blurred.light]);
   expect(colors({ focused: null })).toEqual([SERIES_COLORS[0], SERIES_COLORS[1]]);
-  expect(colors({ focused: 0, dark: true })).toEqual([
-    CHART_DARK_COLORS[SERIES_COLORS[0].toLowerCase()],
-    CHART_CHROME.blurred.dark,
-  ]);
+  expect(colors({ focused: 0, dark: true })).toEqual([SERIES_COLORS[0], CHART_CHROME.blurred.dark]);
 });
 
 test("读数卡显示在光标左侧 24px 处，左侧放不下时显示在右侧，并始终留在绘图区域内", () => {
@@ -173,13 +169,13 @@ test("绘图区域有圆角，瓦片场景不画边框", () => {
     )?.[0] ?? "";
 
   const card = slabOf("card");
-  expect(card).toContain("border-pa-line");
+  expect(card).toContain("border-trans-10");
   expect(card).toMatch(new RegExp(`border-radius:\\s*${PLOT_RADIUS}px`));
   expect(card).toMatch(new RegExp(`inset-inline-start:\\s*${plotRect(MULTI_BAR, "card").left}px`));
   expect(plotRect(MULTI_BAR, "card").left).toBeGreaterThan(PLOT_PADDING.card.left);
 
   const tile = slabOf("tile");
-  expect(tile).not.toContain("border-pa-line");
+  expect(tile).not.toContain("border-trans-10");
   expect(tile).not.toContain("border-radius");
   expect(PLOT_FRAME.card).not.toBe(PLOT_FRAME.tile);
 });
@@ -265,6 +261,35 @@ test("卡片横向多系列图的绘图区限高，图例留在滚动区外", ()
   expect(html.indexOf('data-slot="chart-legend"')).toBeLessThan(
     html.indexOf('data-slot="chart-scroll-area"'),
   );
+});
+
+test("柱图在纵向与可滚动横向之间切换后仍绘制在页面内的容器上", () => {
+  const verticalBar = buildCartesianChart({
+    form: "bar",
+    categories: ["研发", "市场"],
+    rows: [
+      { headcount: 120, hires: 12 },
+      { headcount: 45, hires: 6 },
+    ],
+    series: [
+      {
+        key: "headcount",
+        name: "在职人数",
+        column: "hr.active_employee_count",
+        format: "number",
+        axis: 0,
+      },
+      { key: "hires", name: "入职人数", column: "hr.new_hire_count", format: "number", axis: 0 },
+    ],
+  });
+  const { container, rerender } = render(<ViewChartCanvas chart={verticalBar} scene="page" />);
+  expect(container.querySelector("svg")).not.toBeNull();
+  rerender(<ViewChartCanvas chart={MULTI_BAR} scene="page" />);
+  expect(container.querySelector('[data-slot="chart-scroll-area"] svg')).not.toBeNull();
+  rerender(<ViewChartCanvas chart={verticalBar} scene="page" />);
+  expect(container.querySelector('[data-slot="chart-scroll-area"]')).toBeNull();
+  expect(container.querySelector("svg")).not.toBeNull();
+  cleanup();
 });
 
 test("十个扇区的饼图完整显示图例", () => {

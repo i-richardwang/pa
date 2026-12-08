@@ -20,21 +20,21 @@ const card = (model: ReadoutModel, props: Partial<Parameters<typeof ReadoutCard>
 test("读数卡使用共享浮层背景和卡片档模糊，不另加底色和阴影", async () => {
   const html = await card({ header: "2026-07", rows: rows(2) });
   expect(html).toContain("pa-popup-surface pa-popup-surface-card");
-  expect(html).not.toContain("bg-pa-glass");
+  expect(html).not.toContain("bg-bg-modal");
   expect(html).not.toContain("shadow-");
 });
 
 test("只有一个读数时值大、名称小；多个系列时名称在左、值在右", async () => {
   const sole = await card({ header: "2026-07", rows: rows(1) });
   expect(sole).toContain("text-lg");
-  expect(sole).toContain("text-pa-faint");
+  expect(sole).toContain("text-tertiary");
   expect(sole).not.toContain("min-content");
   expect(sole).toContain(chartMarkerClass("lead"));
 
   const many = await card({ header: "2026-07", rows: rows(2) });
   expect(many).toContain("grid-cols-[12px_1fr_min-content]");
   expect(many).not.toContain("text-lg");
-  expect(many).toContain("text-pa-muted");
+  expect(many).toContain("text-secondary");
   expect(many).toContain(chartMarkerClass("row"));
 });
 
@@ -60,8 +60,8 @@ test("占比和差值显示在值下方，使用中性色", async () => {
     rows: [{ series: 0, color: "#3b6fdb", name: "2025 年", value: "1,000", delta: "-200" }],
   });
   expect(html).toContain("-200");
-  expect(html).not.toContain("text-pa-success");
-  expect(html).not.toContain("text-pa-danger");
+  expect(html).not.toContain("text-positive");
+  expect(html).not.toContain("text-negative");
 });
 
 test.each([

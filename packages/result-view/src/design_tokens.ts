@@ -1,86 +1,93 @@
 // 序列化图表配置只写入 light 值，暗色主题下由渲染端经 CHART_DARK_COLORS 映射到 dark。
 export type TokenPair = { readonly light: string; readonly dark: string };
 
-export const CHART_SERIES: readonly TokenPair[] = [
-  { light: "#3b6fdb", dark: "#5b8def" },
-  { light: "#e0857a", dark: "#e8998f" },
-  { light: "#3fa08f", dark: "#4fb8a5" },
-  { light: "#a97fd4", dark: "#b894e0" },
-  { light: "#e0b451", dark: "#e8c470" },
-  { light: "#6a9e58", dark: "#7fb56c" },
-  { light: "#4d9dc4", dark: "#63b0d6" },
-  { light: "#8c7b6b", dark: "#a08e7d" },
+// 须与 tokens.css 中同名语义变量解析后的值一致（由 design_tokens.test.ts 校验）。
+export const UI_TOKENS: Record<string, TokenPair> = {
+  primary: { light: "#191919", dark: "#fafafb" },
+  secondary: { light: "#767676", dark: "#9e9e9e" },
+  tertiary: { light: "#aaaaaa", dark: "#767676" },
+  inverse: { light: "#fafafb", dark: "#191919" },
+  "gray-strong": { light: "#767676", dark: "#9e9e9e" },
+  "gray-stronger": { light: "#4c4c4c", dark: "#d1d1d1" },
+  "input-placeholder": { light: "#19191973", dark: "#fafafb8c" },
+  "app-background": { light: "#f7f7f8", dark: "#121213" },
+  "surface-primary": { light: "#ffffff", dark: "#161616" },
+  "surface-secondary": { light: "#fafafb", dark: "#232323" },
+  "surface-tertiary": { light: "#f7f7f8", dark: "#232323" },
+  "surface-inverse": { light: "#191919", dark: "#fafafb" },
+  "surface-control": { light: "#ffffffcc", dark: "#ffffff0a" },
+  "surface-control-hover": { light: "#00000005", dark: "#ffffff12" },
+  "surface-elevated": { light: "#ffffff", dark: "#232323" },
+  "bg-popover": { light: "#ffffffbf", dark: "#272727bf" },
+  "bg-modal": { light: "#ffffffcc", dark: "#1e1e1ebf" },
+  "dimmer-color": { light: "#0a0a0a1a", dark: "#0e0e0e80" },
+  "trans-2": { light: "#00000005", dark: "#ffffff08" },
+  "trans-5": { light: "#0000000a", dark: "#ffffff0f" },
+  "trans-10": { light: "#00000017", dark: "#ffffff1a" },
+  "trans-15": { light: "#00000026", dark: "#ffffff29" },
+  "trans-20": { light: "#00000033", dark: "#ffffff36" },
+  "trans-25": { light: "#00000040", dark: "#ffffff40" },
+  "trans-interactive": { light: "#438ae826", dark: "#438ae826" },
+  "interactive-weak": { light: "#7eaff7", dark: "#1b66ba" },
+  "interactive-base": { light: "#5695f1", dark: "#307edf" },
+  "interactive-strong": { light: "#307edf", dark: "#5695f1" },
+  "blue-base": { light: "#438ae8", dark: "#438ae8" },
+  "blue-weaker": { light: "#e9f1fe", dark: "#1b2936" },
+  "ruby-base": { light: "#d9303b", dark: "#f76972" },
+  "jade-base": { light: "#31a66c", dark: "#46c686" },
+  "yellow-base": { light: "#d29c0d", dark: "#d29c0d" },
+  "yellow-strong": { light: "#6f4e17", dark: "#fcf0b6" },
+  "shadow-color": { light: "rgba(25, 25, 25, 0.12)", dark: "rgba(0, 0, 0, 0.4)" },
+};
+
+const SERIES_PALETTE = [
+  "#5695f1",
+  "#f7bfb4",
+  "#68c198",
+  "#e9c750",
+  "#c6a6f0",
+  "#ade5b9",
+  "#eb8080",
+  "#a6cbee",
+  "#b2966d",
+  "#e3d0fb",
+  "#a8bfd0",
+  "#e0efa2",
 ] as const;
 
+// 默认色板在浅色与深色主题下取同一组色值。
+export const CHART_SERIES: readonly TokenPair[] = SERIES_PALETTE.map((color) => ({
+  light: color,
+  dark: color,
+}));
+
 export const CHART_CHROME = {
-  axisText: { light: "#aaaaaa", dark: "#6e6e6e" },
-  valueText: { light: "#767676", dark: "#a3a3a3" },
+  axisText: UI_TOKENS.tertiary,
+  valueText: UI_TOKENS.secondary,
   gridLine: { light: "#e8e8e8", dark: "#2b2b2b" },
   gridEdge: { light: "rgba(0, 0, 0, 0.15)", dark: "rgba(255, 255, 255, 0.16)" },
-  surface: { light: "#ffffff", dark: "#171717" },
-  labelChip: { light: "#f7f7f8", dark: "#232323" },
+  surface: UI_TOKENS["surface-primary"],
+  labelChip: UI_TOKENS["surface-tertiary"],
 
-  pointerBand: { light: "rgba(0, 0, 0, 0.04)", dark: "rgba(255, 255, 255, 0.07)" },
-  pointerLine: { light: "#767676", dark: "#a3a3a3" },
+  pointerBand: { light: "rgba(0, 0, 0, 0.04)", dark: "rgba(255, 255, 255, 0.06)" },
+  pointerLine: UI_TOKENS.secondary,
 
-  blurred: { light: "#dedede", dark: "#3a3a3a" },
+  blurred: { light: "#dedede", dark: "#4c4c4c" },
 } as const satisfies Record<string, TokenPair>;
 
 // 须与 tokens.css 的 --font-sans 保持一致。
 export const FONT_FAMILY =
   "'Inter Variable', Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif";
 
-// 须与 tokens.css 中对应的 --pa-<key> 保持同值（由 design_tokens.test.ts 校验）。
-export const UI_TOKENS: Record<string, TokenPair> = {
-  page: { light: "#ffffff", dark: "#0f0f0f" },
-  bg: { light: "#ffffff", dark: "#171717" },
-  canvas: { light: "#f7f7f8", dark: "#0f0f0f" },
-  fg: { light: "#191919", dark: "#ededed" },
-  muted: { light: "#767676", dark: "#a3a3a3" },
-  faint: { light: "#aaaaaa", dark: "#6e6e6e" },
-  "fg-soft": { light: "#4c4c4c", dark: "#c9c9c9" },
-  "disabled-fg": { light: "rgba(0, 0, 0, 0.2)", dark: "rgba(255, 255, 255, 0.22)" },
-  placeholder: { light: "#c4c4c4", dark: "#5e5e5e" },
-  line: { light: "rgba(0, 0, 0, 0.09)", dark: "rgba(255, 255, 255, 0.1)" },
-  "line-strong": { light: "#d2d2d2", dark: "#3f3f3f" },
-  "line-hover": { light: "rgba(0, 0, 0, 0.15)", dark: "rgba(255, 255, 255, 0.16)" },
-  "line-subtle": { light: "#f2f2f2", dark: "#212121" },
-  surface: { light: "rgba(0, 0, 0, 0.04)", dark: "rgba(255, 255, 255, 0.07)" },
-  wash: { light: "rgba(25, 25, 25, 0.02)", dark: "rgba(255, 255, 255, 0.04)" },
-  "wash-solid": { light: "#fafafa", dark: "#1f1f1f" },
-  ink: { light: "#191919", dark: "#ededed" },
-  "ink-fg": { light: "#ffffff", dark: "#171717" },
-  accent: { light: "#3b6fdb", dark: "#5b8def" },
-  "focus-strong": { light: "#7eaff7", dark: "#5b8def" },
-  "focus-ring": { light: "rgba(67, 138, 232, 0.15)", dark: "rgba(91, 141, 239, 0.25)" },
-  highlight: { light: "#438ae8", dark: "#5b8def" },
-  "highlight-bg": { light: "#e9f1fe", dark: "#24344d" },
-  "login-input-border": { light: "#d1d1d1", dark: "#3f3f3f" },
-  "login-label": { light: "#838383", dark: "#a3a3a3" },
-  danger: { light: "#b42318", dark: "#b42318" },
-  "danger-fg": { light: "#b42318", dark: "#f97066" },
-  success: { light: "#3d9a5f", dark: "#3d9a5f" },
-  "success-fg": { light: "#2f7a4a", dark: "#5cbd82" },
-  warning: { light: "#d99b1f", dark: "#d99b1f" },
-  "warning-fg": { light: "#96620f", dark: "#f5c451" },
-  "info-fg": { light: "#3b6fdb", dark: "#5b8def" },
-  shadow: { light: "rgba(25, 25, 25, 0.12)", dark: "rgba(0, 0, 0, 0.4)" },
-  dimmer: { light: "rgba(10, 10, 10, 0.1)", dark: "rgba(0, 0, 0, 0.4)" },
-  glass: { light: "rgba(255, 255, 255, 0.8)", dark: "rgba(38, 38, 38, 0.8)" },
-  "glass-popover": { light: "rgba(255, 255, 255, 0.75)", dark: "rgba(38, 38, 38, 0.75)" },
-  avatar: { light: "#e9f1fe", dark: "#24344d" },
-  "tooltip-bg": { light: "#191919", dark: "#2e2e2e" },
-};
-
 export const TABLE_SHADING_TOKENS = {
-  surface: UI_TOKENS.bg,
+  surface: UI_TOKENS["surface-primary"],
   palettes: {
     traffic_lights: {
       label: "红黄绿",
       stops: [
-        { light: "#e0857a", dark: "#e8998f" },
-        { light: "#f5e6a3", dark: "#5c4a12" },
-        { light: "#3fa08f", dark: "#4fb8a5" },
+        { light: "#f57e86", dark: "#eb4c57" },
+        { light: "#f8f5e2", dark: "#fcf0b6" },
+        { light: "#4dd28f", dark: "#3eba7c" },
       ],
     },
     red_blue: {

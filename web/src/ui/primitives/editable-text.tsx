@@ -31,7 +31,7 @@ export function EditableText({
   return (
     <input
       className={cn(
-        "w-full cursor-pointer rounded-sm border border-transparent bg-transparent p-1 font-[inherit] text-[length:inherit] leading-[inherit] outline-none transition-colors duration-150 focus:cursor-text hover:border-pa-line focus-within:border-pa-line disabled:cursor-default disabled:hover:border-transparent",
+        "w-full cursor-pointer rounded-sm border border-transparent bg-transparent p-1 font-[inherit] text-[length:inherit] leading-[inherit] outline-none transition-colors duration-150 focus:cursor-text hover:border-trans-10 focus-within:border-trans-10 disabled:cursor-default disabled:hover:border-transparent",
         className,
       )}
       data-slot="editable-text"

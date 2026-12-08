@@ -2,10 +2,11 @@ import { SearchIcon } from "lucide-react";
 import type * as React from "react";
 import {
   createContext,
-  type DependencyList,
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -25,53 +26,45 @@ import {
 } from "#/ui/primitives/select";
 import { Sheet, SheetPopup } from "#/ui/primitives/sheet";
 
-type Slot<T> = { value: T; set: (next: T) => void };
+type ShellSlot<T> = {
+  Provider: (props: { children: React.ReactNode }) => React.ReactElement;
+  useValue: () => T | null;
+  usePublish: (value: T | null) => void;
+};
 
-function useSlotState<T>(empty: T): Slot<T> {
-  const [value, setValue] = useState<T>(empty);
-  const set = useCallback((next: T) => setValue(() => next), []);
-  return useMemo(() => ({ value, set }), [value, set]);
-}
+// 写入方只订阅稳定的发布函数，不随自己发布的值重新渲染；外壳在同一次提交、绘制前读到新值。
+function createShellSlot<T>(): ShellSlot<T> {
+  const ValueContext = createContext<T | null>(null);
+  const PublishContext = createContext<(value: T | null) => void>(() => {});
 
-function depsEqual(prev: DependencyList | undefined, next: DependencyList): boolean {
-  if (!prev || prev.length !== next.length) return false;
-  for (let i = 0; i < prev.length; i++) {
-    if (!Object.is(prev[i], next[i])) return false;
+  function Provider({ children }: { children: React.ReactNode }): React.ReactElement {
+    const [value, setValue] = useState<T | null>(null);
+    const publish = useCallback((next: T | null) => setValue(() => next), []);
+    return (
+      <PublishContext value={publish}>
+        <ValueContext value={value}>{children}</ValueContext>
+      </PublishContext>
+    );
   }
-  return true;
-}
 
-function useMemoizedFactory<T>(factory: () => T, deps: DependencyList): T {
-  const cacheRef = useRef<{ deps: DependencyList; value: T } | null>(null);
-  if (!cacheRef.current || !depsEqual(cacheRef.current.deps, deps)) {
-    cacheRef.current = { deps, value: factory() };
+  function useValue(): T | null {
+    return useContext(ValueContext);
   }
-  return cacheRef.current.value;
+
+  function usePublish(value: T | null): void {
+    const publish = useContext(PublishContext);
+    useLayoutEffect(() => {
+      publish(value);
+      return () => publish(null);
+    }, [publish, value]);
+  }
+
+  return { Provider, useValue, usePublish };
 }
 
-function useSlotWriter<T>(slot: Slot<T>, factory: () => T, deps: DependencyList, empty: T): void {
-  const next = useMemoizedFactory(factory, deps);
-  useEffect(() => {
-    slot.set(next);
-    return () => slot.set(empty);
-  }, [next, slot.set, empty]);
-}
-
-const TitlebarActionsContext = createContext<Slot<React.ReactNode | null>>({
-  value: null,
-  set: () => {},
-});
-
-export function TitlebarActionsOutlet(): React.ReactNode {
-  return useContext(TitlebarActionsContext).value;
-}
-
-export function useSetTitlebarActions(
-  factory: () => React.ReactNode | null,
-  deps: DependencyList,
-): void {
-  useSlotWriter(useContext(TitlebarActionsContext), factory, deps, null);
-}
+const titlebarActionsSlot = createShellSlot<React.ReactNode>();
+export const useTitlebarActions = titlebarActionsSlot.useValue;
+export const useSetTitlebarActions = titlebarActionsSlot.usePublish;
 
 export type DetailCrumb = {
   parentHref: string;
@@ -80,25 +73,9 @@ export type DetailCrumb = {
   onParentNavigate?: () => void;
 };
 
-const DetailCrumbContext = createContext<Slot<DetailCrumb | null>>({
-  value: null,
-  set: () => {},
-});
-
-export function useDetailCrumb(): DetailCrumb | null {
-  return useContext(DetailCrumbContext).value;
-}
-
-export function useSetDetailCrumb(factory: () => DetailCrumb | null, deps: DependencyList): void {
-  useSlotWriter(useContext(DetailCrumbContext), factory, deps, null);
-}
-
-export type StageAsideMode = "inspector" | "detail";
-export type StageAsideFace = InspectorFace | StageAsideMode;
-
-export function resolveAsideFace(face: StageAsideFace = "settings"): InspectorFace {
-  return face === "detail" || face === "profile" ? "profile" : "settings";
-}
+const detailCrumbSlot = createShellSlot<DetailCrumb>();
+export const useDetailCrumb = detailCrumbSlot.useValue;
+export const useSetDetailCrumb = detailCrumbSlot.usePublish;
 
 export type StageAsideState = {
   node: React.ReactNode;
@@ -107,92 +84,33 @@ export type StageAsideState = {
   label?: string;
 };
 
-export const STAGE_ASIDE_WIDTH = { settings: 320, profile: 380 } as const;
+const STAGE_ASIDE_WIDTH = { settings: 320, profile: 380 } as const;
 
-const StageAsideContext = createContext<Slot<StageAsideState | null>>({
-  value: null,
-  set: () => {},
-});
+const stageAsideSlot = createShellSlot<StageAsideState>();
+export const useStageAside = stageAsideSlot.useValue;
 
-export function useStageAside(): StageAsideState | null {
-  return useContext(StageAsideContext).value;
-}
-
-// dismiss 通过 ref 持有而不进依赖数组，避免回调换引用导致右栏卸载重挂。
 export function useSetStageAside(
-  factory: () => React.ReactNode | null,
-  deps: DependencyList,
+  node: React.ReactNode,
   dismiss: () => void,
-  face: StageAsideFace = "settings",
+  face: InspectorFace = "settings",
   label?: string,
 ): void {
-  const slot = useContext(StageAsideContext);
-  const node = useMemoizedFactory(factory, deps);
-  const resolvedFace = resolveAsideFace(face);
-  const dismissRef = useRef(dismiss);
-  dismissRef.current = dismiss;
-  useEffect(() => {
-    slot.set(
-      node
-        ? {
-            node,
-            face: resolvedFace,
-            dismiss: () => dismissRef.current(),
-            label,
-          }
-        : null,
-    );
-    return () => slot.set(null);
-  }, [node, resolvedFace, label, slot.set]);
+  stageAsideSlot.usePublish(
+    useMemo(() => (node ? { node, face, dismiss, label } : null), [node, face, dismiss, label]),
+  );
 }
-
-export type ShellChromeContextValue = {
-  titlebarActions: React.ReactNode | null;
-  setTitlebarActions: (node: React.ReactNode | null) => void;
-  detailCrumb: DetailCrumb | null;
-  setDetailCrumb: (crumb: DetailCrumb | null) => void;
-  stageAside: StageAsideState | null;
-  setStageAside: (aside: StageAsideState | null) => void;
-  dismissStageAside: () => void;
-};
 
 export function ShellChromeProvider({
   children,
 }: {
   children: React.ReactNode;
 }): React.ReactElement {
-  const titlebar = useSlotState<React.ReactNode | null>(null);
-  const crumb = useSlotState<DetailCrumb | null>(null);
-  const aside = useSlotState<StageAsideState | null>(null);
   return (
-    <TitlebarActionsContext.Provider value={titlebar}>
-      <DetailCrumbContext.Provider value={crumb}>
-        <StageAsideContext.Provider value={aside}>{children}</StageAsideContext.Provider>
-      </DetailCrumbContext.Provider>
-    </TitlebarActionsContext.Provider>
-  );
-}
-
-export function useShellChrome(): ShellChromeContextValue {
-  const titlebar = useContext(TitlebarActionsContext);
-  const crumb = useContext(DetailCrumbContext);
-  const aside = useContext(StageAsideContext);
-  const dismissStageAside = useCallback(() => {
-    aside.value?.dismiss();
-    aside.set(null);
-  }, [aside]);
-
-  return useMemo(
-    () => ({
-      titlebarActions: titlebar.value,
-      setTitlebarActions: titlebar.set,
-      detailCrumb: crumb.value,
-      setDetailCrumb: crumb.set,
-      stageAside: aside.value,
-      setStageAside: aside.set,
-      dismissStageAside,
-    }),
-    [titlebar, crumb, aside, dismissStageAside],
+    <titlebarActionsSlot.Provider>
+      <detailCrumbSlot.Provider>
+        <stageAsideSlot.Provider>{children}</stageAsideSlot.Provider>
+      </detailCrumbSlot.Provider>
+    </titlebarActionsSlot.Provider>
   );
 }
 
@@ -202,14 +120,13 @@ function useStageAsideEscape(
   rootRef: React.RefObject<HTMLElement | null>,
 ): void {
   const face = aside?.face;
-  const dismissRef = useRef(aside?.dismiss);
-  dismissRef.current = aside?.dismiss;
+  const dismiss = useEffectEvent(() => aside?.dismiss());
 
   useEffect(() => {
     if (face !== "profile" || typeof document === "undefined") return;
     const onKey = (event: KeyboardEvent) => {
       if (escapeClaimsAside(event, rootRef.current)) {
-        dismissRef.current?.();
+        dismiss();
       }
     };
     document.addEventListener("keydown", onKey, true);
@@ -258,62 +175,34 @@ function StageAsideSheet({
   );
 }
 
-export type StageAsideProps = {
-  aside?: StageAsideState | null;
-  mode?: StageAsideFace;
-  open?: boolean;
-  onDismiss?: () => void;
-  label?: string;
-  children?: React.ReactNode;
-};
-
 export function StageAside({
   aside,
-  mode = "inspector",
-  open = true,
-  onDismiss,
-  label,
-  children,
-}: StageAsideProps): React.ReactElement | null {
+}: {
+  aside: StageAsideState | null;
+}): React.ReactElement | null {
   const isMobile = useIsMobile();
   const asideRootRef = useRef<HTMLDivElement | null>(null);
+  useStageAsideEscape(aside, asideRootRef);
 
-  const dismissRef = useRef(onDismiss);
-  dismissRef.current = onDismiss;
-  const resolvedFace = resolveAsideFace(mode);
-
-  const effectiveAside = useMemo<StageAsideState | null>(() => {
-    if (aside !== undefined) return aside;
-    if (!open || children == null) return null;
-    return {
-      node: children,
-      face: resolvedFace,
-      dismiss: () => dismissRef.current?.(),
-      label,
-    };
-  }, [aside, open, children, resolvedFace, label]);
-
-  useStageAsideEscape(effectiveAside, asideRootRef);
-
-  if (!effectiveAside) return null;
+  if (!aside) return null;
 
   if (isMobile) {
-    return <StageAsideSheet aside={effectiveAside} popupRef={asideRootRef} />;
+    return <StageAsideSheet aside={aside} popupRef={asideRootRef} />;
   }
 
   return (
     <div
-      className="flex h-full min-h-0 w-(--pa-stage-aside) shrink-0 flex-col border-pa-line border-l-[0.5px]"
-      data-face={effectiveAside.face}
+      className="flex h-full min-h-0 w-(--stage-aside) shrink-0 flex-col border-trans-10 border-l-0.5"
+      data-face={aside.face}
       data-slot="chart-stage-aside"
       ref={asideRootRef}
       style={
         {
-          "--pa-stage-aside": `${STAGE_ASIDE_WIDTH[effectiveAside.face]}px`,
+          "--stage-aside": `${STAGE_ASIDE_WIDTH[aside.face]}px`,
         } as React.CSSProperties
       }
     >
-      {effectiveAside.node}
+      {aside.node}
     </div>
   );
 }
@@ -364,8 +253,8 @@ export function ListControlBar({
   className?: string;
 }): React.ReactElement {
   return (
-    <div className={cn("shrink-0 bg-pa-bg", className)} data-slot="list-control-bar">
-      <nav className="flex flex-row items-center justify-between gap-2 rounded-xl bg-pa-canvas p-2.5">
+    <div className={cn("shrink-0 bg-surface-primary", className)} data-slot="list-control-bar">
+      <nav className="flex flex-row items-center justify-between gap-2 rounded-xl bg-surface-tertiary p-2.5">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{left}</div>
         {right ? <div className="flex shrink-0 items-center gap-2">{right}</div> : null}
       </nav>
@@ -416,8 +305,8 @@ export function ListCategoryPill({
   return (
     <Button
       className={cn(
-        "text-pa-muted",
-        !props.onClick && "cursor-default hover:border-pa-line",
+        "text-secondary",
+        !props.onClick && "cursor-default hover:border-trans-10",
         absent && "border-dashed",
         className,
       )}
@@ -444,18 +333,18 @@ export function ListControlSearch({
   return (
     <label
       className={cn(
-        "group flex h-8 w-[182px] max-w-full items-center gap-2 rounded-md border border-pa-line bg-pa-bg px-2 transition duration-200",
-        "pa-focus-within hover:border-pa-line-hover focus-within:hover:border-pa-focus-strong",
+        "group flex h-8 w-[182px] max-w-full items-center gap-2 rounded-md border border-trans-10 bg-surface-primary px-2 transition duration-200",
+        "pa-focus-within hover:border-trans-15 focus-within:hover:border-interactive-weak",
       )}
     >
       <SearchIcon
         aria-hidden="true"
-        className="size-4 shrink-0 text-pa-faint group-focus-within:text-pa-fg-soft"
+        className="size-4 shrink-0 text-tertiary group-focus-within:text-gray-stronger"
       />
       <input
         aria-label={ariaLabel}
         autoComplete="off"
-        className="w-full min-w-0 bg-transparent pb-0.5 text-pa-fg text-sm leading-tight outline-none placeholder:text-pa-placeholder [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
+        className="w-full min-w-0 bg-transparent pb-0.5 text-primary text-xs leading-tight outline-none placeholder:text-input-placeholder [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
         onChange={(e) => onValueChange(e.target.value)}
         placeholder={placeholder}
         spellCheck={false}

@@ -244,13 +244,15 @@ function WorkbenchEditor({
   const reportName = report?.name;
 
   useSetDetailCrumb(
-    () =>
-      buildWorkbenchDetailCrumb({
-        hasReport,
-        reportName,
-        draftName: draft.name,
-      }),
-    [draft.name, hasReport, reportName],
+    useMemo(
+      () =>
+        buildWorkbenchDetailCrumb({
+          hasReport,
+          reportName,
+          draftName: draft.name,
+        }),
+      [draft.name, hasReport, reportName],
+    ),
   );
 
   const hasDiagnostics = diagnostics.length > 0;
@@ -259,64 +261,66 @@ function WorkbenchEditor({
   const isAdmin = principal.role === "admin";
 
   useSetTitlebarActions(
-    () => (
-      <WorkbenchTitlebarActions
-        canAuthor={canAuthor}
-        canEdit={canEdit}
-        dirty={dirty}
-        fromBoard={fromBoard}
-        hasDiagnostics={hasDiagnostics}
-        hasDraftName={hasDraftName}
-        hasRun={hasRun}
-        inspectorOpen={inspectorOpen}
-        isAdmin={isAdmin}
-        isExporting={isExporting}
-        isOfficial={draft.is_official}
-        isRunning={isRunning}
-        isSaving={isSaving}
-        onDiscard={handleDiscard}
-        onExportCsv={() => void handleExportCsv()}
-        onOpenBoard={handleOpenBoard}
-        onOpenInspector={handleOpenInspector}
-        onOpenSaveAs={handleOpenSaveAs}
-        onOpenVersions={handleOpenVersions}
-        onSave={() => void handleSaveReport()}
-        onToggleArchive={() => void handleToggleArchive()}
-        onToggleOfficial={handleToggleOfficial}
-        onToggleVisibility={handleToggleVisibility}
-        report={report}
-        shareUrl={shareUrl}
-        visibility={draft.visibility}
-      />
+    useMemo(
+      () => (
+        <WorkbenchTitlebarActions
+          canAuthor={canAuthor}
+          canEdit={canEdit}
+          dirty={dirty}
+          fromBoard={fromBoard}
+          hasDiagnostics={hasDiagnostics}
+          hasDraftName={hasDraftName}
+          hasRun={hasRun}
+          inspectorOpen={inspectorOpen}
+          isAdmin={isAdmin}
+          isExporting={isExporting}
+          isOfficial={draft.is_official}
+          isRunning={isRunning}
+          isSaving={isSaving}
+          onDiscard={handleDiscard}
+          onExportCsv={() => void handleExportCsv()}
+          onOpenBoard={handleOpenBoard}
+          onOpenInspector={handleOpenInspector}
+          onOpenSaveAs={handleOpenSaveAs}
+          onOpenVersions={handleOpenVersions}
+          onSave={() => void handleSaveReport()}
+          onToggleArchive={() => void handleToggleArchive()}
+          onToggleOfficial={handleToggleOfficial}
+          onToggleVisibility={handleToggleVisibility}
+          report={report}
+          shareUrl={shareUrl}
+          visibility={draft.visibility}
+        />
+      ),
+      [
+        canAuthor,
+        canEdit,
+        dirty,
+        draft.is_official,
+        draft.visibility,
+        fromBoard,
+        handleDiscard,
+        handleExportCsv,
+        handleOpenBoard,
+        handleOpenInspector,
+        handleOpenSaveAs,
+        handleOpenVersions,
+        handleSaveReport,
+        handleToggleArchive,
+        handleToggleOfficial,
+        handleToggleVisibility,
+        hasDiagnostics,
+        hasDraftName,
+        hasRun,
+        inspectorOpen,
+        isAdmin,
+        isExporting,
+        isRunning,
+        isSaving,
+        report,
+        shareUrl,
+      ],
     ),
-    [
-      canAuthor,
-      canEdit,
-      dirty,
-      draft.is_official,
-      draft.visibility,
-      fromBoard,
-      handleDiscard,
-      handleExportCsv,
-      handleOpenBoard,
-      handleOpenInspector,
-      handleOpenSaveAs,
-      handleOpenVersions,
-      handleSaveReport,
-      handleToggleArchive,
-      handleToggleOfficial,
-      handleToggleVisibility,
-      hasDiagnostics,
-      hasDraftName,
-      hasRun,
-      inspectorOpen,
-      isAdmin,
-      isExporting,
-      isRunning,
-      isSaving,
-      report,
-      shareUrl,
-    ],
   );
 
   const firstDiagnostic = diagnostics[0]?.message;
@@ -327,38 +331,40 @@ function WorkbenchEditor({
   );
 
   useSetStageAside(
-    () =>
-      inspectorOpen ? (
-        <WorkbenchInspector
-          catalog={catalog}
-          draft={draft}
-          firstDiagnostic={firstDiagnostic}
-          hasDiagnostics={hasDiagnostics}
-          inspectorTab={inspectorTab}
-          isRunning={isRunning}
-          onChangeDraft={setDraft}
-          onChangeTab={setInspectorTab}
-          onClose={handleCloseInspector}
-          onRunQuery={() => void handleRunQuery()}
-          compiled={compiledView}
-          diagnostics={diagnostics}
-        />
-      ) : null,
-    [
-      catalog,
-      draft,
-      firstDiagnostic,
-      handleCloseInspector,
-      handleRunQuery,
-      hasDiagnostics,
-      inspectorOpen,
-      inspectorTab,
-      isRunning,
-      compiledView,
-      diagnostics,
-    ],
+    useMemo(
+      () =>
+        inspectorOpen ? (
+          <WorkbenchInspector
+            catalog={catalog}
+            draft={draft}
+            firstDiagnostic={firstDiagnostic}
+            hasDiagnostics={hasDiagnostics}
+            inspectorTab={inspectorTab}
+            isRunning={isRunning}
+            onChangeDraft={setDraft}
+            onChangeTab={setInspectorTab}
+            onClose={handleCloseInspector}
+            onRunQuery={() => void handleRunQuery()}
+            compiled={compiledView}
+            diagnostics={diagnostics}
+          />
+        ) : null,
+      [
+        catalog,
+        draft,
+        firstDiagnostic,
+        handleCloseInspector,
+        handleRunQuery,
+        hasDiagnostics,
+        inspectorOpen,
+        inspectorTab,
+        isRunning,
+        compiledView,
+        diagnostics,
+      ],
+    ),
     handleCloseInspector,
-    "inspector",
+    "settings",
     "配置栏",
   );
 

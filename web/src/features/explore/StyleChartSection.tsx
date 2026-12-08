@@ -248,7 +248,7 @@ export function StyleChartSection({
                     <TooltipTrigger render={<span className="inline-flex" />}>
                       <Button
                         aria-label={onY2 ? "移至主轴" : "移至次轴"}
-                        className="text-pa-muted"
+                        className="text-secondary"
                         disabled={!moved}
                         onClick={() => selectChannels(moved)}
                         size="icon-xs"
@@ -269,7 +269,7 @@ export function StyleChartSection({
                 <Button
                   aria-label={isOpen ? "收起系列样式" : "展开系列样式"}
                   aria-expanded={Boolean(isOpen)}
-                  className="text-pa-muted"
+                  className="text-secondary"
                   onClick={() => setExpandedSeries(isOpen ? null : measureKey)}
                   size="icon-xs"
                   variant="subtle"
@@ -284,10 +284,10 @@ export function StyleChartSection({
             <label
               className={
                 !next
-                  ? "cursor-not-allowed text-pa-disabled-fg"
+                  ? "cursor-not-allowed text-trans-20"
                   : checked
-                    ? "cursor-pointer font-medium text-pa-fg"
-                    : "cursor-pointer text-pa-fg-soft"
+                    ? "cursor-pointer font-book text-primary"
+                    : "cursor-pointer text-gray-stronger"
               }
               htmlFor={controlId}
             >
@@ -296,7 +296,7 @@ export function StyleChartSection({
           }
         >
           {checked && canStyleSeries ? (
-            <span className="text-pa-faint text-xs">{onY2 ? "右轴" : "左轴"}</span>
+            <span className="text-tertiary text-2xs">{onY2 ? "右轴" : "左轴"}</span>
           ) : null}
         </InspectorRow>
 
@@ -418,7 +418,7 @@ export function StyleChartSection({
                     <Tooltip key={orientation} disabled={!reason}>
                       <TooltipTrigger render={<span className="flex" />}>
                         <ToggleGroupItem
-                          className="h-7 w-full px-2 text-xs"
+                          className="h-7 w-full px-2 text-2xs"
                           value={orientation}
                           disabled={Boolean(reason)}
                           aria-description={reason || undefined}

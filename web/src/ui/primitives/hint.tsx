@@ -4,7 +4,7 @@ import { cn } from "#/lib/cn";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "#/ui/primitives/tooltip";
 
 export function Hint({ className, ...props }: React.ComponentProps<"p">): React.ReactElement {
-  return <p className={cn("text-pa-muted text-xs", className)} data-slot="hint" {...props} />;
+  return <p className={cn("text-secondary text-2xs", className)} data-slot="hint" {...props} />;
 }
 
 export function BlockedHint({ reason }: { reason: React.ReactNode }): React.ReactElement {
@@ -13,7 +13,7 @@ export function BlockedHint({ reason }: { reason: React.ReactNode }): React.Reac
       <TooltipTrigger
         render={
           <button
-            className="pa-focus flex shrink-0 cursor-help items-center text-pa-faint"
+            className="pa-focus flex shrink-0 cursor-help items-center text-tertiary"
             data-slot="blocked-hint"
             type="button"
           />

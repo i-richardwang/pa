@@ -174,56 +174,62 @@ export function CatalogPage({
   }, [catalog, terms, tab, item]);
 
   useSetStageAside(
-    () =>
-      activeDetail && catalog ? (
-        <CatalogProfileAside
-          catalog={catalog}
-          detail={activeDetail}
-          isAdmin={isAdmin}
-          onClose={clearItem}
-          onEditTerm={isAdmin ? (target) => setTermEditor({ open: true, term: target }) : undefined}
-          onExploreMetric={onExploreMetric}
-          onOpenDimension={openDimension}
-          onOpenDomain={openDomain}
-          onOpenMeasure={openMeasure}
-          onOpenTerm={openTerm}
-          onOpenValues={setValuesTarget}
-          terms={terms}
-        />
-      ) : null,
-    [
-      activeDetail,
-      catalog,
-      isAdmin,
-      clearItem,
-      onExploreMetric,
-      openDimension,
-      openDomain,
-      openMeasure,
-      openTerm,
-      terms,
-    ],
+    useMemo(
+      () =>
+        activeDetail && catalog ? (
+          <CatalogProfileAside
+            catalog={catalog}
+            detail={activeDetail}
+            isAdmin={isAdmin}
+            onClose={clearItem}
+            onEditTerm={
+              isAdmin ? (target) => setTermEditor({ open: true, term: target }) : undefined
+            }
+            onExploreMetric={onExploreMetric}
+            onOpenDimension={openDimension}
+            onOpenDomain={openDomain}
+            onOpenMeasure={openMeasure}
+            onOpenTerm={openTerm}
+            onOpenValues={setValuesTarget}
+            terms={terms}
+          />
+        ) : null,
+      [
+        activeDetail,
+        catalog,
+        isAdmin,
+        clearItem,
+        onExploreMetric,
+        openDimension,
+        openDomain,
+        openMeasure,
+        openTerm,
+        terms,
+      ],
+    ),
     clearItem,
-    "detail",
+    "profile",
     "数据字典详情",
   );
 
   useSetTitlebarActions(
-    () => (
-      <div className="flex items-center gap-1">
-        <HeaderTextAction onClick={() => setFeedbackOpen(true)}>
-          <MessageSquarePlusIcon aria-hidden="true" />
-          提交指标/口径反馈
-        </HeaderTextAction>
-        {isAdmin && tab === "terms" ? (
-          <HeaderTextAction onClick={() => setTermEditor({ open: true, term: null })}>
-            <PlusIcon aria-hidden="true" />
-            新建术语
+    useMemo(
+      () => (
+        <div className="flex items-center gap-1">
+          <HeaderTextAction onClick={() => setFeedbackOpen(true)}>
+            <MessageSquarePlusIcon aria-hidden="true" />
+            提交指标/口径反馈
           </HeaderTextAction>
-        ) : null}
-      </div>
+          {isAdmin && tab === "terms" ? (
+            <HeaderTextAction onClick={() => setTermEditor({ open: true, term: null })}>
+              <PlusIcon aria-hidden="true" />
+              新建术语
+            </HeaderTextAction>
+          ) : null}
+        </div>
+      ),
+      [isAdmin, tab],
     ),
-    [isAdmin, tab],
   );
 
   const domainOptions = useMemo(
@@ -355,7 +361,7 @@ export function CatalogPage({
                     return (
                       <TableRow
                         aria-selected={selected}
-                        className={cn("cursor-pointer", selected && "bg-pa-surface")}
+                        className={cn("cursor-pointer", selected && "bg-trans-5")}
                         key={measure.id}
                         onClick={() => openMeasure(measure.id)}
                       >
@@ -376,10 +382,10 @@ export function CatalogPage({
                               {domain.title}
                             </ListCategoryPill>
                           ) : (
-                            <span className="text-pa-muted">—</span>
+                            <span className="text-secondary">—</span>
                           )}
                         </TableCell>
-                        <TableCell className="text-pa-muted text-xs">
+                        <TableCell className="text-secondary text-2xs">
                           {formatLabels[measure.format]} · {valueBasisLabels[measure.value_basis]}
                         </TableCell>
                       </TableRow>
@@ -410,7 +416,7 @@ export function CatalogPage({
                     return (
                       <TableRow
                         aria-selected={selected}
-                        className={cn("cursor-pointer", selected && "bg-pa-surface")}
+                        className={cn("cursor-pointer", selected && "bg-trans-5")}
                         key={dimension.id}
                         onClick={() => openDimension(dimension.id)}
                       >
@@ -422,7 +428,7 @@ export function CatalogPage({
                         <TableCell className="px-2 py-3">
                           <ListCategoryPill>{group?.title ?? "其他维度"}</ListCategoryPill>
                         </TableCell>
-                        <TableCell className="text-pa-muted text-xs">
+                        <TableCell className="text-secondary text-2xs">
                           {dimensionTypeLabels[dimension.type]}
                         </TableCell>
                       </TableRow>
@@ -520,24 +526,24 @@ function TermsTable({
           return (
             <TableRow
               aria-selected={selected}
-              className={cn("cursor-pointer", selected && "bg-pa-surface")}
+              className={cn("cursor-pointer", selected && "bg-trans-5")}
               key={term.id}
               onClick={() => onSelectTerm(term.id)}
             >
               <TableCell className="whitespace-normal align-top">
                 <div className="flex min-w-0 flex-col gap-1">
-                  <span className="font-medium text-pa-fg text-sm">{term.name}</span>
+                  <span className="font-book text-primary text-xs">{term.name}</span>
                   {term.aliases.length > 0 ? (
-                    <span className="text-pa-muted text-xs">
+                    <span className="text-secondary text-2xs">
                       也叫：{formatTermAliases(term.aliases)}
                     </span>
                   ) : null}
                 </div>
               </TableCell>
-              <TableCell className="whitespace-normal align-top text-pa-fg text-sm leading-5">
+              <TableCell className="whitespace-normal align-top text-primary text-xs leading-5">
                 <p>{term.definition}</p>
                 {term.context ? (
-                  <p className="mt-1 text-pa-muted text-xs leading-5">语境：{term.context}</p>
+                  <p className="mt-1 text-secondary text-2xs leading-5">语境：{term.context}</p>
                 ) : null}
               </TableCell>
               <TableCell className="whitespace-normal align-top">
@@ -583,7 +589,7 @@ function TermsTable({
                       ),
                     )
                   ) : (
-                    <span className="text-pa-muted">—</span>
+                    <span className="text-secondary">—</span>
                   )}
                 </div>
               </TableCell>

@@ -56,18 +56,18 @@ function MonthCell({
     <div
       className={cn(
         "flex justify-center",
-        inRange && "bg-pa-highlight-bg",
-        bandStart && "bg-linear-to-r from-transparent from-50% to-pa-highlight-bg to-50%",
-        bandEnd && "bg-linear-to-l from-transparent from-50% to-pa-highlight-bg to-50%",
+        inRange && "bg-highlight-surface",
+        bandStart && "bg-linear-to-r from-transparent from-50% to-highlight-surface to-50%",
+        bandEnd && "bg-linear-to-l from-transparent from-50% to-highlight-surface to-50%",
       )}
     >
       <button
         aria-pressed={selected}
         className={cn(
           "pa-focus h-10 w-full cursor-pointer rounded-full border-2 border-transparent text-base transition-colors duration-150",
-          "text-pa-muted hover:bg-pa-surface",
-          (inRange || bandStart || bandEnd || current) && "text-pa-highlight",
-          selected && "border-pa-highlight-bg bg-pa-highlight-bg text-pa-highlight",
+          "text-secondary hover:bg-trans-5",
+          (inRange || bandStart || bandEnd || current) && "text-highlight",
+          selected && "border-highlight-surface bg-highlight-surface text-highlight",
         )}
         onClick={onSelect}
         type="button"
@@ -90,7 +90,7 @@ function MonthGrid({
   onSelect: (month: number) => void;
 }): React.ReactElement {
   const arrow =
-    "pa-focus grid size-11 shrink-0 cursor-pointer place-items-center rounded-full text-pa-fg hover:bg-pa-surface [&_svg]:size-4";
+    "pa-focus grid size-11 shrink-0 cursor-pointer place-items-center rounded-full text-primary hover:bg-trans-5 [&_svg]:size-4";
   return (
     <div className="w-[280px]">
       <div className="flex h-11 items-center justify-between">
@@ -102,7 +102,7 @@ function MonthGrid({
         >
           <ChevronLeftIcon />
         </button>
-        <span aria-live="polite" className="font-semibold text-lg text-pa-fg" role="status">
+        <span aria-live="polite" className="font-medium text-lg text-primary" role="status">
           {year}年
         </span>
         <button

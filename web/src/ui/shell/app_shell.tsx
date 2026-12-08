@@ -1,7 +1,7 @@
 import { SHELL_SHORTCUTS } from "./navigation";
 import type { ThemePreference } from "@pa/result-view";
 import type * as React from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
 import { hasPrimaryModifier, isEditableTarget } from "#/lib/keyboard";
 import { useIsMobile } from "#/lib/use-mobile";
@@ -24,9 +24,8 @@ import { CommandPalette } from "./command_palette.tsx";
 import {
   ShellChromeProvider,
   StageAside,
-  TitlebarActionsOutlet,
   useDetailCrumb,
-  useShellChrome,
+  useTitlebarActions,
   useStageAside,
 } from "./layout_chrome.tsx";
 import { routeTitle, visibleNavItems } from "./navigation.ts";
@@ -97,9 +96,6 @@ export function AppShell({
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const paletteFocus = useOpenerFocus();
 
-  const onPaletteOpenChangeRef = useRef(onPaletteOpenChange);
-  onPaletteOpenChangeRef.current = onPaletteOpenChange;
-
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
@@ -121,9 +117,9 @@ export function AppShell({
     (next: boolean) => {
       if (next) paletteFocus.capture();
       setPaletteOpenState(next);
-      onPaletteOpenChangeRef.current?.(next);
+      onPaletteOpenChange?.(next);
     },
-    [paletteFocus.capture],
+    [onPaletteOpenChange, paletteFocus.capture],
   );
 
   useEffect(() => {
@@ -179,7 +175,7 @@ export function AppShell({
           theme={theme}
           user={user}
         />
-        <SidebarInset className={cn("min-h-0", mainSurface === "canvas" && "bg-pa-canvas")}>
+        <SidebarInset className={cn("min-h-0", mainSurface === "canvas" && "bg-app-background")}>
           <MainColumn
             listChrome={listChrome}
             onNavigate={onNavigate}
@@ -267,7 +263,7 @@ function ShellTitlebar({
   onOpenSearch: () => void;
 }): React.ReactElement | null {
   const detailCrumb = useDetailCrumb();
-  const { titlebarActions } = useShellChrome();
+  const titlebarActions = useTitlebarActions();
   const isMobile = useIsMobile();
   const showTrigger = !sidebarOpen || isMobile;
   const showBar = listChrome || Boolean(detailCrumb) || Boolean(titlebarActions) || showTrigger;
@@ -296,11 +292,11 @@ function ShellTitlebar({
   return (
     <Titlebar className="gap-0">
       {showTrigger ? <SidebarTrigger className="-ms-1" title="打开侧栏" /> : null}
-      <div className="flex min-w-0 flex-1 items-center gap-1 truncate px-2.5 pb-0.5 text-left font-medium text-pa-fg text-sm">
+      <div className="flex min-w-0 flex-1 items-center gap-1 truncate px-2.5 pb-0.5 text-left font-book text-primary text-xs">
         {detailCrumb ? (
           <nav aria-label="面包屑" className="flex min-w-0 items-center gap-1.5">
             <a
-              className="hidden truncate font-medium text-pa-fg-soft transition-colors hover:text-pa-fg sm:inline"
+              className="hidden truncate font-book text-gray-stronger transition-colors hover:text-primary sm:inline"
               href={detailCrumb.parentHref}
               onClick={handleCrumbClick}
             >
@@ -308,11 +304,11 @@ function ShellTitlebar({
             </a>
             <span
               aria-hidden="true"
-              className="hidden shrink-0 font-normal text-pa-faint sm:inline"
+              className="hidden shrink-0 font-normal text-tertiary sm:inline"
             >
               /
             </span>
-            <span aria-current="page" className="truncate font-medium text-pa-fg">
+            <span aria-current="page" className="truncate font-book text-primary">
               {detailCrumb.current}
             </span>
           </nav>
@@ -323,7 +319,7 @@ function ShellTitlebar({
         )}
       </div>
       <div className="flex shrink-0 items-center gap-1">
-        <TitlebarActionsOutlet />
+        {titlebarActions}
         {showTrigger ? <SidebarSearchButton onClick={onOpenSearch} title="全局搜索" /> : null}
       </div>
     </Titlebar>

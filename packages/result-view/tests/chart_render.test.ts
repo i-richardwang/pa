@@ -173,8 +173,8 @@ const areaOf = (c: ViewChart, dark: boolean) =>
   (renderOption(c, state({ dark })).series as { areaStyle: Record<string, unknown> }[])[0]
     .areaStyle;
 
-test("面积渐变在深色替换后按系列色生成，从顶部 5% 不透明度渐变到 70% 处透明", () => {
-  const light = areaOf(areaLineChart("#3b6fdb"), false);
+test("面积渐变按系列色生成，从顶部 5% 不透明度渐变到 70% 处透明，深浅主题一致", () => {
+  const light = areaOf(areaLineChart("#5695f1"), false);
   assert.deepEqual(light.color, {
     type: "linear",
     x: 0,
@@ -182,14 +182,11 @@ test("面积渐变在深色替换后按系列色生成，从顶部 5% 不透明�
     x2: 0,
     y2: 1,
     colorStops: [
-      { offset: 0, color: "rgba(59, 111, 219, 0.05)" },
-      { offset: 0.7, color: "rgba(59, 111, 219, 0)" },
+      { offset: 0, color: "rgba(86, 149, 241, 0.05)" },
+      { offset: 0.7, color: "rgba(86, 149, 241, 0)" },
     ],
   });
-  const dark = areaOf(areaLineChart("#3b6fdb"), true).color as {
-    colorStops: { color: string }[];
-  };
-  assert.equal(dark.colorStops[0].color, "rgba(91, 141, 239, 0.05)");
+  assert.deepEqual(areaOf(areaLineChart("#5695f1"), true).color, light.color);
 });
 
 test("无法解析的自定义颜色改用低不透明度平涂", () => {

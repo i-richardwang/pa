@@ -185,10 +185,10 @@ export function DataPanelSortSection({
               }}
               value={[query.sort.direction]}
             >
-              <ToggleGroupItem className="h-7 px-2.5 text-xs" value="desc">
+              <ToggleGroupItem className="h-7 px-2.5 text-2xs" value="desc">
                 降序
               </ToggleGroupItem>
-              <ToggleGroupItem className="h-7 px-2.5 text-xs" value="asc">
+              <ToggleGroupItem className="h-7 px-2.5 text-2xs" value="asc">
                 升序
               </ToggleGroupItem>
             </ToggleGroup>
@@ -273,7 +273,7 @@ export function DataPanelSortSection({
 
       <div className="px-2 pt-1">
         <div className="mb-1 flex items-center justify-between">
-          <span className="text-pa-muted text-xs">结果条件</span>
+          <span className="text-secondary text-2xs">结果条件</span>
           <Button
             disabled={columns.length === 0}
             onClick={() => {
@@ -299,7 +299,7 @@ export function DataPanelSortSection({
                 counts.set(rule.column, seq);
                 return (
                   <div
-                    className="flex items-center gap-1 rounded-md border border-pa-line p-1.5"
+                    className="flex items-center gap-1 rounded-md border border-trans-10 p-1.5"
                     key={`${rule.column}#${seq}`}
                   >
                     <Select

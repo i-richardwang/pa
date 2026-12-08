@@ -36,14 +36,14 @@ export function ChartTypeOption({
       aria-label={label}
       aria-pressed={selected}
       className={cn(
-        "pa-focus relative flex flex-1 cursor-pointer items-center justify-center text-pa-muted transition-colors duration-150 hover:text-pa-ink aria-pressed:text-pa-ink disabled:cursor-not-allowed disabled:text-pa-disabled-fg disabled:hover:text-pa-disabled-fg [&_svg]:relative [&_svg]:size-4",
+        "pa-focus relative flex flex-1 cursor-pointer items-center justify-center text-secondary transition-colors duration-150 hover:text-primary aria-pressed:text-primary disabled:cursor-not-allowed disabled:text-trans-20 disabled:hover:text-trans-20 [&_svg]:relative [&_svg]:size-4",
         className,
       )}
       data-slot="chart-type-option"
       type="button"
       {...props}
     >
-      {selected ? <span aria-hidden className="absolute inset-0 rounded-md bg-pa-surface" /> : null}
+      {selected ? <span aria-hidden className="absolute inset-0 rounded-md bg-trans-5" /> : null}
       {icon}
     </button>
   );

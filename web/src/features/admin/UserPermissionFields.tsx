@@ -110,8 +110,8 @@ export function SensitiveScopesEditor({
           <label
             className={
               allowed
-                ? "flex cursor-pointer items-start gap-2.5 rounded-md border border-pa-line px-3 py-2.5 transition-colors hover:bg-pa-surface"
-                : "flex cursor-not-allowed items-start gap-2.5 rounded-md border border-pa-line bg-pa-canvas px-3 py-2.5 opacity-60"
+                ? "flex cursor-pointer items-start gap-2.5 rounded-md border border-trans-10 px-3 py-2.5 transition-colors hover:bg-trans-5"
+                : "flex cursor-not-allowed items-start gap-2.5 rounded-md border border-trans-10 bg-surface-tertiary px-3 py-2.5 opacity-60"
             }
             htmlFor={inputId}
             key={domain.id}
@@ -128,11 +128,11 @@ export function SensitiveScopesEditor({
             />
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-medium text-pa-fg text-sm">{domain.title}</span>
+                <span className="font-book text-primary text-xs">{domain.title}</span>
                 {roleHint ? <Badge>{roleHint}</Badge> : null}
               </div>
               {domain.description ? (
-                <span className="text-pa-muted text-xs leading-5">{domain.description}</span>
+                <span className="text-secondary text-2xs leading-5">{domain.description}</span>
               ) : null}
             </div>
           </label>

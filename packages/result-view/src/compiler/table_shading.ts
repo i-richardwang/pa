@@ -155,7 +155,7 @@ export function shadingStops(palette: string, flipped: boolean, dark: boolean): 
 
 export type CellShade = {
   background: string;
-  foreground: "ink" | "inverse";
+  foreground: "primary" | "inverse";
 };
 
 export function shadeCell(
@@ -191,8 +191,8 @@ export function shadeCell(
   const l = luminance(composite);
   const contrastWithBlack = (l + 0.05) / 0.05;
   const contrastWithWhite = 1.05 / (l + 0.05);
-  const inkIsDark = !dark;
-  // --pa-ink 在浅色主题为深字、深色主题为浅字，据此决定使用 ink 还是 inverse。
+  const primaryIsDark = !dark;
+  // --primary 在浅色主题为深字、深色主题为浅字，据此决定使用 primary 还是 inverse。
   const wantsDarkText = contrastWithBlack >= contrastWithWhite;
-  return { background, foreground: wantsDarkText === inkIsDark ? "ink" : "inverse" };
+  return { background, foreground: wantsDarkText === primaryIsDark ? "primary" : "inverse" };
 }

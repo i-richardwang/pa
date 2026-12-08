@@ -106,17 +106,19 @@ export function ReportsPage({
   const principal = sessionQuery.data?.principal;
 
   useSetTitlebarActions(
-    () => (
-      <HeaderTextAction
-        onClick={() => {
-          void router.navigate({ href: SHELL_PATHS.explore });
-        }}
-      >
-        <PlusIcon aria-hidden="true" />
-        新建探索
-      </HeaderTextAction>
+    useMemo(
+      () => (
+        <HeaderTextAction
+          onClick={() => {
+            void router.navigate({ href: SHELL_PATHS.explore });
+          }}
+        >
+          <PlusIcon aria-hidden="true" />
+          新建探索
+        </HeaderTextAction>
+      ),
+      [router],
     ),
-    [router],
   );
 
   return (
@@ -309,7 +311,7 @@ function ReportsListSection({
                 <TableCell>
                   <div className="flex min-w-0 items-center gap-2">
                     <ResourceName
-                      className={isArchived ? "text-pa-muted" : undefined}
+                      className={isArchived ? "text-secondary" : undefined}
                       href={href}
                       onClick={(event) => {
                         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
@@ -331,10 +333,10 @@ function ReportsListSection({
                 <TableCell>
                   <ListCategoryPill>{chartTitles[row.presentation.type]}</ListCategoryPill>
                 </TableCell>
-                <TableCell className="text-pa-muted text-xs">
+                <TableCell className="text-secondary text-2xs">
                   {VISIBILITY_LABELS[row.visibility]}
                 </TableCell>
-                <TableCell className="text-pa-muted tabular-nums">
+                <TableCell className="text-secondary tabular-nums">
                   {formatTimestamp(row.updated_at)}
                 </TableCell>
                 <TableCell className="py-1 text-right">
@@ -487,7 +489,7 @@ function QueryHistorySection({
             const exploreHref = `${SHELL_PATHS.explore}?from_run=${encodeURIComponent(run.run_id)}`;
             return (
               <TableRow key={run.run_id}>
-                <TableCell className="text-pa-muted tabular-nums">
+                <TableCell className="text-secondary tabular-nums">
                   {formatTimestamp(run.created_at)}
                 </TableCell>
                 <TableCell>
@@ -503,7 +505,7 @@ function QueryHistorySection({
                     >
                       {title}
                     </ResourceName>
-                    <span className="truncate text-pa-faint text-xs">{timeLabel}</span>
+                    <span className="truncate text-tertiary text-2xs">{timeLabel}</span>
                   </div>
                 </TableCell>
                 <TableCell>
@@ -512,7 +514,7 @@ function QueryHistorySection({
                 <TableCell>
                   <ListCategoryPill>{chartTitles[run.presentation.type]}</ListCategoryPill>
                 </TableCell>
-                <TableCell className="text-right text-pa-muted tabular-nums">
+                <TableCell className="text-right text-secondary tabular-nums">
                   {run.metadata.row_count} 行 · {Math.round(run.metadata.duration_ms)} ms
                 </TableCell>
                 <TableCell className="py-1 text-right">

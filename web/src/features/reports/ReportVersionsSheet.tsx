@@ -105,7 +105,7 @@ export function ReportVersionsSheet({
                 const isCurrent = version.revision === currentRevision;
                 return (
                   <div
-                    className="flex items-center justify-between gap-3 rounded-lg border border-pa-line p-3"
+                    className="flex items-center justify-between gap-3 rounded-lg border border-trans-10 p-3"
                     key={version.revision}
                   >
                     <div className="min-w-0 flex-1">
@@ -116,10 +116,10 @@ export function ReportVersionsSheet({
                         {isCurrent ? <Badge variant="default">当前版本</Badge> : null}
                         <Badge>{chartTitles[version.presentation.type]}</Badge>
                       </div>
-                      <p className="mt-1.5 truncate font-medium text-pa-fg text-sm">
+                      <p className="mt-1.5 truncate font-book text-primary text-xs">
                         {version.name}
                       </p>
-                      <p className="mt-0.5 text-pa-muted text-xs tabular-nums">
+                      <p className="mt-0.5 text-secondary text-2xs tabular-nums">
                         {formatTimestamp(version.created_at)}
                         {version.editor_name || version.editor_email
                           ? ` · ${version.editor_name || version.editor_email}`

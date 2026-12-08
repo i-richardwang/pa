@@ -60,7 +60,7 @@ export function ToggleGroup({
     <ToggleGroupPrimitive
       className={cn(
         "group/toggle relative grid rounded-md",
-        bordered && "border border-pa-line px-0.5",
+        bordered && "border border-trans-10 px-0.5",
         className,
       )}
       data-bordered={bordered ? "" : undefined}
@@ -74,7 +74,7 @@ export function ToggleGroup({
         <span
           aria-hidden="true"
           className={cn(
-            "pointer-events-none absolute left-0 bg-pa-selected",
+            "pointer-events-none absolute left-0 bg-trans-10",
             bordered ? "top-0.5 bottom-0.5 rounded-sm" : "top-0 bottom-0 rounded-md",
             slider.animate && "transition-transform duration-250 ease-in-out",
           )}
@@ -91,7 +91,7 @@ export function ToggleGroupItem({ className, ...props }: TogglePrimitive.Props):
   return (
     <TogglePrimitive
       className={cn(
-        "pa-focus relative flex h-8 cursor-pointer items-center justify-center rounded-md group-data-bordered/toggle:rounded-sm text-sm text-pa-muted transition-colors duration-300 hover:text-pa-fg-soft data-disabled:cursor-not-allowed data-disabled:text-pa-disabled-fg data-disabled:hover:text-pa-disabled-fg data-pressed:font-medium data-pressed:text-pa-fg",
+        "pa-focus relative flex h-8 cursor-pointer items-center justify-center rounded-md group-data-bordered/toggle:rounded-sm text-xs text-secondary transition-colors duration-300 hover:text-gray-stronger data-disabled:cursor-not-allowed data-disabled:text-trans-20 data-disabled:hover:text-trans-20 data-pressed:font-book data-pressed:text-primary",
         className,
       )}
       data-slot="toggle-group-item"

@@ -15,13 +15,13 @@ const HEAD_ROW_HEIGHT = 32;
 const TEXT_CELL_MAX_WIDTH = 780;
 
 const headCell =
-  "h-8 border-pa-line border-b bg-pa-bg px-1 text-left align-middle font-normal text-xs";
+  "h-8 border-trans-10 border-b bg-surface-primary px-1 text-left align-middle font-normal text-2xs";
 const cellText = "whitespace-nowrap font-normal";
-const frozenCell = "sticky left-0 z-[1] bg-pa-bg group-hover:bg-pa-wash-solid";
-const EMPTY_CELL = <span className="text-pa-faint">—</span>;
+const frozenCell = "sticky left-0 z-[1] bg-surface-primary group-hover:bg-surface-secondary";
+const EMPTY_CELL = <span className="text-tertiary">—</span>;
 // 须使用单边 border 工具类：Tailwind 多个 border-color 类冲突时按样式表生成顺序而非 className 顺序生效
-const groupEdge = "border-l border-l-pa-line";
-const shadeText = { ink: "text-pa-ink", inverse: "text-pa-ink-fg" } as const;
+const groupEdge = "border-l border-l-trans-10";
+const shadeText = { primary: "text-primary", inverse: "text-inverse" } as const;
 
 function ShadeChip({
   value,
@@ -128,8 +128,8 @@ export function DataTable({
   const headerRows = tableHeaderRows(model.columns);
   const headerDepth = headerRows.length;
   const frozen = model.columns[0] ? !model.columns[0].numeric : false;
-  const bodyCell = `${cellText} ${traits.cellPad} border-pa-line border-b`;
-  const summaryCell = `${cellText} ${traits.cellPad} border-b border-b-pa-line bg-pa-bg font-medium`;
+  const bodyCell = `${cellText} ${traits.cellPad} border-trans-10 border-b`;
+  const summaryCell = `${cellText} ${traits.cellPad} border-b border-b-trans-10 bg-surface-primary font-book`;
 
   const headRef = useRef<HTMLTableSectionElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -209,8 +209,8 @@ export function DataTable({
     <button
       type="button"
       title={col.label}
-      className={`inline-flex max-w-full cursor-pointer select-none appearance-none items-center gap-1 rounded-sm border-0 px-2 py-1 font-normal text-pa-muted hover:bg-pa-surface hover:text-pa-fg ${
-        activeSort?.column === i ? "bg-pa-surface text-pa-fg" : "bg-transparent"
+      className={`inline-flex max-w-full cursor-pointer select-none appearance-none items-center gap-1 rounded-sm border-0 px-2 py-1 font-normal text-secondary hover:bg-trans-5 hover:text-primary ${
+        activeSort?.column === i ? "bg-trans-5 text-primary" : "bg-transparent"
       } ${col.numeric ? "flex-row-reverse" : ""}`}
       onClick={() => toggleSort(i)}
     >
@@ -259,7 +259,7 @@ export function DataTable({
         cellSource !== null && canOpenCell?.(cellSource, i) ? (
           <button
             aria-label={`查看明细：${col.label} ${text}`}
-            className="block w-full cursor-pointer rounded-sm text-right underline-offset-2 hover:text-pa-accent hover:underline focus-visible:text-pa-accent focus-visible:underline pa-focus"
+            className="block w-full cursor-pointer rounded-sm text-right underline-offset-2 hover:text-highlight hover:underline focus-visible:text-highlight focus-visible:underline pa-focus"
             onClick={() => onOpenCell?.(cellSource, i)}
             type="button"
           >
@@ -289,7 +289,7 @@ export function DataTable({
             type="button"
             aria-label={`展开${col.label}列`}
             onClick={() => uncap(i)}
-            className="-translate-y-1/2 absolute top-1/2 right-1 inline-flex cursor-pointer items-center rounded-sm border border-pa-line bg-pa-bg p-0.5 text-pa-muted hover:bg-pa-surface hover:text-pa-fg"
+            className="-translate-y-1/2 absolute top-1/2 right-1 inline-flex cursor-pointer items-center rounded-sm border border-trans-10 bg-surface-primary p-0.5 text-secondary hover:bg-trans-5 hover:text-primary"
           >
             <EllipsisIcon aria-hidden="true" className="size-2.5" />
           </button>
@@ -308,7 +308,7 @@ export function DataTable({
         onScroll={probeScroll}
         ref={scrollerRef}
       >
-        <table className="w-full border-separate border-spacing-0 text-sm tabular-nums">
+        <table className="w-full border-separate border-spacing-0 text-xs tabular-nums">
           <thead ref={headRef} className={fill ? "sticky top-0 z-10" : ""}>
             {headerRows.map((headerRow) => (
               <tr key={headerRow.map((cell) => `${cell.key}:${cell.start}`).join("|")}>
@@ -326,7 +326,7 @@ export function DataTable({
                           ? column.numeric
                             ? "text-right"
                             : ""
-                          : "px-3 text-center font-normal text-pa-muted"
+                          : "px-3 text-center font-normal text-secondary"
                       }`}
                     >
                       {cell.leaf ? sortHead(column, cell.start) : cell.label}
@@ -339,7 +339,7 @@ export function DataTable({
           {model.summaryRows?.length ? (
             <tbody
               aria-label="总体"
-              className={fill ? "sticky z-10 bg-pa-bg" : ""}
+              className={fill ? "sticky z-10 bg-surface-primary" : ""}
               style={fill ? { top: headHeight } : undefined}
             >
               {model.summaryRows.map((row) => (
@@ -363,7 +363,7 @@ export function DataTable({
             onMouseLeave={() => setExpandHint((prev) => (prev === null ? prev : null))}
           >
             {shown.map(({ row: r, source }, ri) => (
-              <tr key={source} className="group hover:bg-pa-wash">
+              <tr key={source} className="group hover:bg-trans-2">
                 {model.columns.map((col, i) => (
                   <td
                     key={columnKeys[i]}
@@ -371,7 +371,7 @@ export function DataTable({
                       col.numeric
                         ? "text-right"
                         : // sticky 已是定位上下文，不能与 relative 叠加，否则 Tailwind 生成顺序可能覆盖 position: sticky
-                          `text-pa-muted ${i === 0 && frozen ? frozenCell : "relative"}`
+                          `text-secondary ${i === 0 && frozen ? frozenCell : "relative"}`
                     } ${edgeAt.has(i) ? groupEdge : ""}`}
                     onMouseEnter={probeTruncation(ri, i, !col.numeric && !uncapped.has(i))}
                   >
@@ -386,7 +386,7 @@ export function DataTable({
       {scrollableRight && (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-linear-to-r from-transparent to-pa-bg"
+          className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-linear-to-r from-transparent to-surface-primary"
         />
       )}
     </div>
@@ -397,13 +397,13 @@ export function DataTable({
       <PlotSlab scene={scene}>{grid}</PlotSlab>
       {traits.inlineChrome && (
         <div
-          className={`flex shrink-0 items-center justify-end gap-2 font-medium text-xs ${traits.countBar}`}
+          className={`flex shrink-0 items-center justify-end gap-2 font-book text-2xs ${traits.countBar}`}
         >
           <span>{footer}</span>
           {canToggleExpand && (
             <button
               type="button"
-              className="cursor-pointer rounded-sm border-0 bg-transparent px-1 font-medium text-pa-fg hover:text-pa-accent pa-focus"
+              className="cursor-pointer rounded-sm border-0 bg-transparent px-1 font-book text-primary hover:text-highlight pa-focus"
               onClick={() => setExpanded((previous) => !previous)}
             >
               {expanded ? "收起" : "展开全部"}

@@ -9,7 +9,7 @@ export function Card({
   ...props
 }: useRender.ComponentProps<"div">): React.ReactElement {
   const defaultProps = {
-    className: cn("flex flex-col rounded-md border bg-pa-bg text-pa-fg", className),
+    className: cn("flex flex-col rounded-md border bg-surface-primary text-primary", className),
     "data-slot": "card",
   };
 
@@ -43,7 +43,7 @@ export function CardTitle({
   ...props
 }: useRender.ComponentProps<"div">): React.ReactElement {
   const defaultProps = {
-    className: cn("font-medium text-base leading-none", className),
+    className: cn("font-book text-base leading-none", className),
     "data-slot": "card-title",
   };
 
@@ -60,7 +60,7 @@ export function CardDescription({
   ...props
 }: useRender.ComponentProps<"div">): React.ReactElement {
   const defaultProps = {
-    className: cn("text-pa-muted text-sm", className),
+    className: cn("text-secondary text-xs", className),
     "data-slot": "card-description",
   };
 

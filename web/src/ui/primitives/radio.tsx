@@ -4,7 +4,7 @@ import type * as React from "react";
 import { cn } from "#/lib/cn";
 
 const RADIO =
-  "pa-focus grid size-4 shrink-0 cursor-pointer place-items-center rounded-full border border-pa-line-strong bg-pa-bg transition-colors duration-150 hover:border-pa-ink data-checked:border-pa-ink data-checked:bg-pa-ink data-disabled:cursor-not-allowed data-disabled:border-pa-line data-disabled:bg-transparent data-disabled:hover:border-pa-line";
+  "pa-focus grid size-4 shrink-0 cursor-pointer place-items-center rounded-full border border-trans-15 bg-surface-primary transition-colors duration-150 hover:border-primary data-checked:border-primary data-checked:bg-surface-inverse data-disabled:cursor-not-allowed data-disabled:border-trans-10 data-disabled:bg-transparent data-disabled:hover:border-trans-10";
 
 export function RadioGroup<Value>({
   className,
@@ -31,7 +31,7 @@ export function Radio({ className, ...props }: RadioPrimitive.Root.Props): React
       {...props}
     >
       <RadioPrimitive.Indicator
-        className="size-1.5 rounded-full bg-pa-ink-fg data-unchecked:hidden"
+        className="size-1.5 rounded-full bg-inverse data-unchecked:hidden"
         data-slot="radio-indicator"
       />
     </RadioPrimitive.Root>

@@ -12,7 +12,7 @@ export function SectionAddButton({
     <Button
       {...props}
       aria-label={label}
-      className={cn("text-pa-muted", className)}
+      className={cn("text-secondary", className)}
       size="icon-sm"
       variant="subtle"
     >
@@ -40,7 +40,7 @@ export function RowIconAction({
         render={
           <Button
             aria-label={label}
-            className="text-pa-muted"
+            className="text-secondary"
             disabled={disabled}
             onClick={onClick}
             size="icon-xs"

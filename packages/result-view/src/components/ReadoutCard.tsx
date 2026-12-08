@@ -44,12 +44,12 @@ function SoleRow({ row }: { row: ReadoutRow }) {
   return (
     <div className="grid grid-cols-[12px_auto] gap-x-1.5 gap-y-0.5 py-1">
       <Marker color={row.color} span={2 + subs.length} sole />
-      <span title={row.value} className="truncate font-medium text-lg text-pa-fg tabular-nums">
+      <span title={row.value} className="truncate font-book text-lg text-primary tabular-nums">
         {row.value}
       </span>
-      <span className="truncate text-pa-faint text-xs">{row.name}</span>
+      <span className="truncate text-tertiary text-2xs">{row.name}</span>
       {subs.map((sub) => (
-        <span key={sub.kind} className="truncate text-pa-muted text-xs tabular-nums">
+        <span key={sub.kind} className="truncate text-secondary text-2xs tabular-nums">
           {sub.text}
         </span>
       ))}
@@ -62,14 +62,14 @@ function SeriesRow({ row }: { row: ReadoutRow }) {
   return (
     <div className="grid grid-cols-[12px_1fr_min-content] gap-x-1.5 gap-y-0.5 py-1">
       <Marker color={row.color} span={1 + subs.length} sole={false} />
-      <span className="truncate text-pa-muted text-xs">{row.name}</span>
-      <span title={row.value} className="truncate text-right text-pa-fg text-xs tabular-nums">
+      <span className="truncate text-secondary text-2xs">{row.name}</span>
+      <span title={row.value} className="truncate text-right text-primary text-2xs tabular-nums">
         {row.value}
       </span>
       {subs.map((sub) => (
         <span
           key={sub.kind}
-          className="col-start-3 truncate text-right text-pa-muted text-xs tabular-nums"
+          className="col-start-3 truncate text-right text-secondary text-2xs tabular-nums"
         >
           {sub.text}
         </span>
@@ -123,7 +123,7 @@ export function ReadoutCard({
       )}
       {/* mr-5 为右上角绝对定位的关闭按钮预留空间 */}
       {model.header && (
-        <div className="mr-5 truncate px-4 pt-3 pb-0.5 text-pa-fg text-sm">{model.header}</div>
+        <div className="mr-5 truncate px-4 pt-3 pb-0.5 text-primary text-xs">{model.header}</div>
       )}
       <div className={`px-4 py-2 ${COLUMN_GRID[columns - 1]}`.trim()}>
         {rows.map(({ key, row }) => {
@@ -138,7 +138,7 @@ export function ReadoutCard({
           return (
             <button
               className={`block w-full rounded-md border-0 bg-transparent p-0 text-left pa-focus ${
-                open ? "cursor-pointer hover:bg-pa-wash" : ""
+                open ? "cursor-pointer hover:bg-trans-2" : ""
               }`.trim()}
               key={key}
               onBlur={() => onRowHover?.(null)}

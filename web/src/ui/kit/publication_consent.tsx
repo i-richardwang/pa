@@ -62,7 +62,7 @@ export function PublicationConsentProvider({ children }: { children: ReactNode }
   }, []);
 
   return (
-    <PublicationConsentContext.Provider value={runWithConsent}>
+    <PublicationConsentContext value={runWithConsent}>
       {children}
       <AlertDialog open={pending !== null} onOpenChange={(open) => !open && setPending(null)}>
         <AlertDialogPopup>
@@ -71,7 +71,7 @@ export function PublicationConsentProvider({ children }: { children: ReactNode }
             <AlertDialogDescription>
               团队共享看板中的以下报告需一并设为团队共享。
             </AlertDialogDescription>
-            <ul className="max-h-48 list-disc space-y-1 overflow-y-auto break-words pl-5 text-pa-fg text-sm">
+            <ul className="max-h-48 list-disc space-y-1 overflow-y-auto break-words pl-5 text-primary text-xs">
               {pending?.reports.map(({ id, name }) => (
                 <li key={id}>{name}</li>
               ))}
@@ -91,6 +91,6 @@ export function PublicationConsentProvider({ children }: { children: ReactNode }
           </AlertDialogFooter>
         </AlertDialogPopup>
       </AlertDialog>
-    </PublicationConsentContext.Provider>
+    </PublicationConsentContext>
   );
 }

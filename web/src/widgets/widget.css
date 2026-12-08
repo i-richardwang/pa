@@ -14,8 +14,8 @@ body {
 
 body {
   font-family: var(--font-sans);
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   font-weight: var(--font-weight-normal);
-  color: var(--pa-fg);
+  color: var(--primary);
   -webkit-font-smoothing: antialiased;
 }

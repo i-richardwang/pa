@@ -100,7 +100,7 @@ export function compileCartesian(
       decimals: measure.decimals,
       axis: item.axis,
       mark: item.mark,
-      color: bucket === undefined ? item.color : SERIES_COLORS[index === mainSeries ? 0 : 7],
+      color: bucket === undefined ? item.color : SERIES_COLORS[index === mainSeries ? 0 : 1],
     };
     const shareValues = rows.map((row, position) => {
       // Unsplit series share one source row per category. Split and overlay series have independent source rows.

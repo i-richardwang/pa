@@ -31,17 +31,17 @@ export function QueryNotesDetails({ view }: { view: QueryNotesViewModel }) {
     <div>
       <button
         type="button"
-        className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-sm"
+        className="inline-flex cursor-pointer items-center gap-1.5 font-book text-xs"
         onClick={() => setOpen(!open)}
       >
         口径说明
         <ChevronDownIcon className={`size-4 transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
       {open && (
-        <ul className="flex flex-col gap-1 py-2 text-pa-muted text-sm">
+        <ul className="flex flex-col gap-1 py-2 text-secondary text-xs">
           {notes.map((n) => (
             <li key={`${n.member}|${n.text}`}>
-              <span className="font-medium text-pa-fg">{n.title}</span>
+              <span className="font-book text-primary">{n.title}</span>
               {`：${n.text}`}
             </li>
           ))}

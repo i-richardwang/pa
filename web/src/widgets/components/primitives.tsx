@@ -5,7 +5,7 @@ const LOADER_BAR = {
   small: { width: 2, height: 11, gap: 2, radius: 2 },
 } as const;
 
-const LOADER_INK = "color-mix(in srgb, var(--pa-fg) 20%, transparent)";
+const LOADER_INK = "color-mix(in srgb, var(--primary) 20%, transparent)";
 const LOADER_DELAYS = ["-0.1s", "-0.2s", "-0.3s", "-0.4s"] as const;
 
 export function WidgetActionButton({
@@ -22,7 +22,7 @@ export function WidgetActionButton({
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-pa-line-strong bg-pa-bg px-2.5 py-1 font-medium text-pa-fg text-xs hover:bg-pa-surface pa-focus disabled:cursor-default disabled:opacity-50 [&_svg]:size-3.5"
+      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-trans-15 bg-surface-primary px-2.5 py-1 font-book text-primary text-2xs hover:bg-trans-5 pa-focus disabled:cursor-default disabled:opacity-50 [&_svg]:size-3.5"
     >
       {children}
     </button>

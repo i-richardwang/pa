@@ -47,12 +47,12 @@ export function RankRows({
         const value = row.value === null ? "—" : formatSeriesValue(row.value, format, decimals);
         return (
           <div
-            className="flex items-center border-pa-line border-t first:border-t-0"
+            className="flex items-center border-trans-10 border-t first:border-t-0"
             key={row.key}
             style={{ height: RANK_ROW.height }}
           >
             <span
-              className="shrink-0 truncate pr-3 text-pa-fg text-sm"
+              className="shrink-0 truncate pr-3 text-primary text-xs"
               style={{ width: RANK_ROW.labelColumn }}
               title={row.label}
             >
@@ -72,7 +72,7 @@ export function RankRows({
             </span>
             {openable && point ? (
               <button
-                className="shrink-0 cursor-pointer rounded-sm border-0 bg-transparent pl-3 text-right text-pa-fg text-sm tabular-nums underline-offset-2 hover:underline pa-focus"
+                className="shrink-0 cursor-pointer rounded-sm border-0 bg-transparent pl-3 text-right text-primary text-xs tabular-nums underline-offset-2 hover:underline pa-focus"
                 onClick={() => onPointClick?.(point)}
                 style={{ width: RANK_ROW.valueColumn }}
                 type="button"
@@ -81,7 +81,7 @@ export function RankRows({
               </button>
             ) : (
               <span
-                className="shrink-0 pl-3 text-right text-pa-muted text-sm tabular-nums"
+                className="shrink-0 pl-3 text-right text-secondary text-xs tabular-nums"
                 style={{ width: RANK_ROW.valueColumn }}
               >
                 {value}
@@ -89,7 +89,7 @@ export function RankRows({
             )}
             {chart.model.legend[0]?.share ? (
               <span
-                className="shrink-0 pl-2 text-right text-pa-faint text-sm tabular-nums"
+                className="shrink-0 pl-2 text-right text-tertiary text-xs tabular-nums"
                 style={{ width: RANK_ROW.shareColumn }}
               >
                 {row.share === null ? "" : formatSeriesValue(row.share, "percent")}

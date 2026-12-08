@@ -6,7 +6,7 @@ import { BlockedHint, Hint } from "#/ui/primitives/hint";
 import { SECTION_TITLE_TEXT } from "#/ui/primitives/surface";
 
 export const INSPECTOR_SECTION_CLASS =
-  "border-b-[0.5px] border-pa-line px-3 py-2.5 last:border-b-0 md:px-2.5 md:py-2 " +
+  "border-b-0.5 border-trans-10 px-3 py-2.5 last:border-b-0 md:px-2.5 md:py-2 " +
   "group-data-[face=profile]/inspector:border-b-0 group-data-[face=profile]/inspector:p-4 " +
   "group-data-[face=profile]/inspector:pb-0";
 
@@ -15,7 +15,7 @@ const INSPECTOR_SECTION_HEADER_CLASS =
 const INSPECTOR_SECTION_CONTENT_CLASS =
   "px-2.5 pt-1 md:px-2 group-data-[face=profile]/inspector:px-0";
 const INSPECTOR_SECTION_RULE_CLASS =
-  "mx-2 hidden border-pa-line border-b-[0.5px] pt-4 " +
+  "mx-2 hidden border-trans-10 border-b-0.5 pt-4 " +
   "group-data-[face=profile]/inspector:group-[&:not(:last-child)]/section:block";
 
 // 6.5 = InspectorRow 图标宽 4 + 间距 2.5，用于子行与名称列对齐。
@@ -49,7 +49,7 @@ export function InspectorSection({
       {icon ? (
         <span
           aria-hidden="true"
-          className="flex shrink-0 items-center text-pa-faint [&_svg]:size-4"
+          className="flex shrink-0 items-center text-tertiary [&_svg]:size-4"
           data-slot="inspector-section-icon"
         >
           {icon}
@@ -57,7 +57,7 @@ export function InspectorSection({
       ) : null}
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1">
-          <h3 className={cn("truncate", SECTION_TITLE_TEXT, blocked && "text-pa-faint")}>
+          <h3 className={cn("truncate", SECTION_TITLE_TEXT, blocked && "text-tertiary")}>
             {title}
           </h3>
           {blocked ? <BlockedHint reason={blocked} /> : null}
@@ -65,7 +65,7 @@ export function InspectorSection({
             <ChevronRightIcon
               aria-hidden="true"
               className={cn(
-                "size-3 shrink-0 text-pa-faint transition-transform duration-150 group-hover/disclosure:text-pa-ink",
+                "size-3 shrink-0 text-tertiary transition-transform duration-150 group-hover/disclosure:text-primary",
                 expanded && "rotate-90",
               )}
             />
@@ -155,19 +155,19 @@ export function InspectorProfileCard({
   children?: React.ReactNode;
 }): React.ReactElement {
   return (
-    <section className="mx-4 rounded-xl bg-pa-canvas" data-slot="inspector-profile-card">
+    <section className="mx-4 rounded-xl bg-surface-tertiary" data-slot="inspector-profile-card">
       <div className="p-5 pb-3">
         {icon || action ? (
           <div className="flex h-8 items-center justify-between gap-2">
-            <span aria-hidden="true" className="flex items-center text-pa-muted [&_svg]:size-5">
+            <span aria-hidden="true" className="flex items-center text-secondary [&_svg]:size-5">
               {icon}
             </span>
             {action}
           </div>
         ) : null}
-        <h2 className="break-words font-semibold text-lg text-pa-ink">{title}</h2>
+        <h2 className="break-words font-medium text-lg text-primary">{title}</h2>
         {description !== undefined ? (
-          <p className="pt-1 text-pa-muted text-sm leading-5">{description || "—"}</p>
+          <p className="pt-1 text-secondary text-xs leading-5">{description || "—"}</p>
         ) : null}
       </div>
       {children ? (
@@ -197,15 +197,15 @@ export function InspectorRow({
   children?: React.ReactNode;
 }): React.ReactElement {
   const box = cn(
-    "flex min-h-11 min-w-0 grow items-center justify-between gap-3 rounded-md px-2 text-left text-sm md:min-h-8",
+    "flex min-h-11 min-w-0 grow items-center justify-between gap-3 rounded-md px-2 text-left text-xs md:min-h-8",
     indent && INSPECTOR_ROW_INDENT_CLASS,
-    onClick && "pa-focus cursor-pointer hover:bg-pa-surface",
+    onClick && "pa-focus cursor-pointer hover:bg-trans-5",
   );
   const name = (
     <span className="flex min-w-0 grow items-center gap-2.5">
       {icon ? (
         <span
-          className="flex shrink-0 items-center text-pa-faint [&_svg]:size-4"
+          className="flex shrink-0 items-center text-tertiary [&_svg]:size-4"
           data-slot="inspector-row-icon"
         >
           {icon}
@@ -214,7 +214,7 @@ export function InspectorRow({
       <span
         className={cn(
           "min-w-0 truncate leading-5",
-          blocked ? "text-pa-faint" : "group-data-[face=settings]/inspector:text-pa-muted",
+          blocked ? "text-tertiary" : "group-data-[face=settings]/inspector:text-secondary",
         )}
         title={typeof label === "string" ? label : undefined}
       >
@@ -231,7 +231,7 @@ export function InspectorRow({
       )}
     >
       {typeof children === "string" ? (
-        <span className="min-w-0 truncate text-pa-muted text-xs" title={children}>
+        <span className="min-w-0 truncate text-secondary text-2xs" title={children}>
           {children}
         </span>
       ) : (

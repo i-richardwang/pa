@@ -364,7 +364,7 @@ function UsageKpiStrip({ overview }: { overview: UsageSummaryDto["overview"] }):
         <Card key={item.label}>
           <CardHeader className="p-4">
             <CardDescription>{item.label}</CardDescription>
-            <CardTitle className="font-semibold text-xl tabular-nums">{item.value}</CardTitle>
+            <CardTitle className="font-medium text-2xl tabular-nums">{item.value}</CardTitle>
           </CardHeader>
         </Card>
       ))}
@@ -416,7 +416,7 @@ function UsageDistribution({
                   >
                     <span>{row.label}</span>
                     {row.email ? (
-                      <span className="font-normal text-pa-muted text-xs">{row.email}</span>
+                      <span className="font-normal text-secondary text-2xs">{row.email}</span>
                     ) : null}
                   </Button>
                 </TableCell>
@@ -427,7 +427,7 @@ function UsageDistribution({
                 <TableCell className="text-right tabular-nums">
                   {formatSuccessRate(row.count, row.errors)}
                 </TableCell>
-                <TableCell className="text-right text-pa-muted tabular-nums">
+                <TableCell className="text-right text-secondary tabular-nums">
                   {formatDuration(row.avg_duration_ms)}
                 </TableCell>
               </TableRow>
@@ -461,11 +461,11 @@ function UsageDiagnostics({ data }: { data: UsageSummaryDto }): ReactElement {
             查看缺口反馈
           </Button>
         </CardHeader>
-        <dl className="grid grid-cols-2 gap-4 border-pa-line border-t px-4 py-3 md:grid-cols-4">
+        <dl className="grid grid-cols-2 gap-4 border-trans-10 border-t px-4 py-3 md:grid-cols-4">
           {stats.map(({ label, value }) => (
             <div key={label}>
-              <dt className="text-pa-muted text-xs">{label}</dt>
-              <dd className="mt-1 font-semibold text-lg tabular-nums">{value}</dd>
+              <dt className="text-secondary text-2xs">{label}</dt>
+              <dd className="mt-1 font-medium text-lg tabular-nums">{value}</dd>
             </div>
           ))}
         </dl>
@@ -499,7 +499,7 @@ function UsageDiagnostics({ data }: { data: UsageSummaryDto }): ReactElement {
                     {row.error_summary}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">{row.count}</TableCell>
-                  <TableCell className="text-pa-muted tabular-nums">
+                  <TableCell className="text-secondary tabular-nums">
                     {formatAdminDateTime(row.last_seen)}
                   </TableCell>
                 </TableRow>
@@ -542,13 +542,15 @@ function UsageLogs({
           const user = userDirectory.get(log.user_id);
           return (
             <TableRow key={log.id}>
-              <TableCell className="text-pa-muted tabular-nums">
+              <TableCell className="text-secondary tabular-nums">
                 {formatAdminDateTime(log.created_at)}
               </TableCell>
               <TableCell>
                 <div className="flex flex-col">
                   <span>{user?.name || "成员账号"}</span>
-                  {user?.email ? <span className="text-pa-muted text-xs">{user.email}</span> : null}
+                  {user?.email ? (
+                    <span className="text-secondary text-2xs">{user.email}</span>
+                  ) : null}
                 </div>
               </TableCell>
               <TableCell>{log.label}</TableCell>
@@ -570,7 +572,7 @@ function UsageLogs({
               <TableCell className="whitespace-normal break-words">
                 {log.outcome === "error" ? log.error_summary || "—" : "—"}
               </TableCell>
-              <TableCell className="text-right text-pa-muted tabular-nums">
+              <TableCell className="text-right text-secondary tabular-nums">
                 {formatDuration(log.duration_ms)}
               </TableCell>
             </TableRow>

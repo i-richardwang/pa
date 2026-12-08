@@ -151,19 +151,19 @@ export function CommandPalette({
             <CommandList>
               {(group: PaletteGroup) => (
                 <CommandGroup items={group.items} key={group.value}>
-                  <AutocompleteGroupLabel className="px-3.5 pt-2 pb-1 font-normal text-2xs text-pa-faint">
+                  <AutocompleteGroupLabel className="px-3.5 pt-2 pb-1 font-normal text-3xs text-tertiary">
                     {group.value}
                   </AutocompleteGroupLabel>
                   <CommandCollection>
                     {(item: PaletteItem) => (
                       <CommandItem key={itemKey(item)} onClick={() => pick(item)} value={item}>
-                        <span className="flex w-5 shrink-0 justify-center text-pa-muted [&_svg]:size-4">
+                        <span className="flex w-5 shrink-0 justify-center text-secondary [&_svg]:size-4">
                           {itemIcon(item)}
                         </span>
                         <span className="min-w-0 flex-1 truncate pb-0.5 leading-none">
                           {itemLabel(item)}
                         </span>
-                        <span className="shrink-0 pb-0.5 text-pa-faint text-sm">
+                        <span className="shrink-0 pb-0.5 text-tertiary text-xs">
                           {itemHint(item)}
                         </span>
                       </CommandItem>

@@ -23,7 +23,7 @@ const SIDEBAR_EDGE = "0.375rem";
 const SIDEBAR_KEYBOARD_SHORTCUT = "b";
 
 const sidebarToolButtonClass =
-  "pa-focus inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-pa-fg-soft hover:bg-pa-surface hover:text-pa-fg active:bg-pa-surface disabled:pointer-events-none [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:mx-0";
+  "pa-focus inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-gray-stronger hover:bg-trans-5 hover:text-primary active:bg-trans-5 disabled:pointer-events-none [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:mx-0";
 
 type SidebarContextProps = {
   state: "expanded" | "collapsed";
@@ -100,9 +100,9 @@ function SidebarProvider({
   );
 
   return (
-    <SidebarContext.Provider value={contextValue}>
+    <SidebarContext value={contextValue}>
       <div
-        className={cn("group/sidebar-wrapper flex min-h-svh w-full bg-pa-canvas", className)}
+        className={cn("group/sidebar-wrapper flex min-h-svh w-full bg-app-background", className)}
         data-slot="sidebar-wrapper"
         style={
           {
@@ -115,7 +115,7 @@ function SidebarProvider({
       >
         {children}
       </div>
-    </SidebarContext.Provider>
+    </SidebarContext>
   );
 }
 
@@ -126,7 +126,7 @@ function Sidebar({ className, children, ...props }: React.ComponentProps<"div">)
     return (
       <Sheet onOpenChange={setOpenMobile} open={openMobile} {...props}>
         <SheetPopup
-          className="w-(--sidebar-width) bg-pa-canvas p-0 text-pa-muted"
+          className="w-(--sidebar-width) bg-app-background p-0 text-secondary"
           data-mobile="true"
           data-sidebar="sidebar"
           data-slot="sidebar"
@@ -150,7 +150,7 @@ function Sidebar({ className, children, ...props }: React.ComponentProps<"div">)
 
   return (
     <div
-      className="group peer hidden text-pa-muted md:block"
+      className="group peer hidden text-secondary md:block"
       data-slot="sidebar"
       data-state={state}
     >
@@ -168,7 +168,7 @@ function Sidebar({ className, children, ...props }: React.ComponentProps<"div">)
         {...props}
       >
         <div
-          className="group/sidebar-inner flex size-full flex-col bg-pa-canvas"
+          className="group/sidebar-inner flex size-full flex-col bg-app-background"
           data-sidebar="sidebar"
           data-slot="sidebar-inner"
         >
@@ -219,8 +219,8 @@ function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
   return (
     <main
       className={cn(
-        "relative flex min-h-0 w-full flex-1 flex-col bg-pa-bg",
-        "md:my-(--sidebar-edge) md:mr-(--sidebar-edge) md:overflow-hidden md:rounded-xl md:border-[0.5px] md:border-pa-line",
+        "relative flex min-h-0 w-full flex-1 flex-col bg-surface-primary",
+        "md:my-(--sidebar-edge) md:mr-(--sidebar-edge) md:overflow-hidden md:rounded-xl md:border-0.5 md:border-trans-10",
         "transition-[margin] duration-200 ease-linear",
         state === "collapsed" ? "md:ml-(--sidebar-edge)" : "md:ml-0",
         className,
@@ -277,7 +277,7 @@ function SidebarGroupLabel({
     props: mergeProps<"div">(
       {
         className: cn(
-          "mt-3 flex shrink-0 items-center px-0.5 py-2 text-2xs font-normal text-pa-faint",
+          "mt-3 flex shrink-0 items-center px-0.5 py-2 text-3xs font-normal text-tertiary",
           className,
         ),
       },
@@ -314,7 +314,7 @@ function SidebarMenuItem({ className, ...props }: React.ComponentProps<"li">) {
 }
 
 const sidebarMenuButtonClass =
-  "peer/menu-button group/menu-button flex h-8 w-full cursor-pointer items-center gap-0 overflow-hidden rounded-md py-0 pr-2 pl-0.5 text-left text-sm font-normal pa-focus text-pa-fg-soft transition-colors hover:text-pa-fg disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-pa-surface data-active:text-pa-fg [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate";
+  "peer/menu-button group/menu-button flex h-8 w-full cursor-pointer items-center gap-0 overflow-hidden rounded-md py-0 pr-2 pl-0.5 text-left text-xs font-normal pa-focus text-gray-stronger transition-colors hover:text-primary disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-trans-5 data-active:text-primary [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate";
 
 function SidebarMenuButton({
   render,

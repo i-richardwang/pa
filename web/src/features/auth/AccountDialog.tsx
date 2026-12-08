@@ -60,22 +60,22 @@ export function AccountDialog({
           <DialogTitle>账户信息</DialogTitle>
         </DialogHeader>
         <DialogPanel className="flex flex-col gap-5">
-          <div className="flex items-center gap-3.5 rounded-xl bg-pa-canvas p-4">
+          <div className="flex items-center gap-3.5 rounded-xl bg-surface-tertiary p-4">
             <Avatar shape="square" size="default" tone="accent">
               {initial}
             </Avatar>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
-                <span className="truncate font-medium text-base text-pa-fg">{principal.name}</span>
+                <span className="truncate font-book text-base text-primary">{principal.name}</span>
                 <Badge variant={principal.role === "admin" ? "success" : "default"}>
                   {roleLabel}
                 </Badge>
               </div>
-              <div className="truncate text-pa-muted text-xs">{principal.email}</div>
+              <div className="truncate text-secondary text-2xs">{principal.email}</div>
             </div>
           </div>
 
-          <div className="rounded-xl bg-pa-canvas p-2.5">
+          <div className="rounded-xl bg-surface-tertiary p-2.5">
             <InspectorRow label="姓名">{principal.name}</InspectorRow>
             <InspectorRow label="邮箱">{principal.email}</InspectorRow>
             <InspectorRow label="角色">
@@ -87,7 +87,7 @@ export function AccountDialog({
               {orgSummary.kind === "all" ? (
                 <Badge variant="success">{orgSummary.label}</Badge>
               ) : orgSummary.kind === "empty" ? (
-                <span className="text-right text-pa-muted text-xs">{orgSummary.label}</span>
+                <span className="text-right text-secondary text-2xs">{orgSummary.label}</span>
               ) : (
                 <div className="flex flex-wrap justify-end gap-1">
                   {orgSummary.organizations.map((org) => (
@@ -101,7 +101,7 @@ export function AccountDialog({
             </InspectorRow>
             <InspectorRow label="敏感域权限">
               {principal.sensitiveScopes.length === 0 ? (
-                <span className="text-pa-muted text-xs">无受限敏感域权限</span>
+                <span className="text-secondary text-2xs">无受限敏感域权限</span>
               ) : (
                 <div className="flex flex-wrap justify-end gap-1">
                   {principal.sensitiveScopes.map((scope) => (
@@ -113,14 +113,14 @@ export function AccountDialog({
           </div>
 
           <section className="flex flex-col gap-2">
-            <h3 className="px-1 font-medium text-pa-muted text-xs">当前角色能力</h3>
-            <div className="rounded-xl bg-pa-canvas p-3.5">
-              <ul className="space-y-2 text-sm text-pa-fg">
+            <h3 className="px-1 font-book text-secondary text-2xs">当前角色能力</h3>
+            <div className="rounded-xl bg-surface-tertiary p-3.5">
+              <ul className="space-y-2 text-xs text-primary">
                 {capabilitiesForRole(principal.role).map((capability) => (
                   <li className="flex items-start gap-2" key={capability}>
                     <CheckIcon
                       aria-hidden="true"
-                      className="mt-0.5 size-3.5 shrink-0 text-pa-muted"
+                      className="mt-0.5 size-3.5 shrink-0 text-secondary"
                     />
                     <span>{capability}</span>
                   </li>

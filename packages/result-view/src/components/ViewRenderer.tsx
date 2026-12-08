@@ -109,14 +109,14 @@ function ViewActionButtons({ actions }: { actions: ViewActions }) {
             href={explore.href}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-pa-line-strong bg-pa-bg px-2.5 py-1 font-medium text-pa-fg text-xs hover:bg-pa-surface pa-focus [&_svg]:size-3.5"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-trans-15 bg-surface-primary px-2.5 py-1 font-book text-primary text-2xs hover:bg-trans-5 pa-focus [&_svg]:size-3.5"
           >
             <ArrowUpRight />
             在控制台打开
           </a>
         ) : null)}
       {actionError && (
-        <span role="alert" className="text-pa-danger-fg text-xs">
+        <span role="alert" className="text-negative text-2xs">
           {actionError}
         </span>
       )}
@@ -153,10 +153,10 @@ function NoticeBanner({
         <div
           role="status"
           data-slot="view-fallback"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-pa-line bg-pa-surface px-3 py-2 text-pa-fg-soft text-xs"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-trans-10 bg-trans-5 px-3 py-2 text-gray-stronger text-2xs"
         >
           <span className="flex min-w-0 items-center gap-2">
-            <CircleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-pa-warning-fg" />
+            <CircleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-yellow-strong" />
             <span className="min-w-0">{fallbackMessage}</span>
           </span>
           {fallbackActions ? (
@@ -166,9 +166,9 @@ function NoticeBanner({
       ) : null}
 
       {noteItems.length === 1 ? (
-        <p className="text-pa-muted text-xs">{noteItems[0].message}</p>
+        <p className="text-secondary text-2xs">{noteItems[0].message}</p>
       ) : noteItems.length > 1 ? (
-        <ul className="space-y-0.5 text-pa-muted text-xs">
+        <ul className="space-y-0.5 text-secondary text-2xs">
           {noteItems.map((item) => (
             <li key={`${item.kind}:${item.column ?? ""}:${item.message}`}>{item.message}</li>
           ))}
@@ -186,7 +186,7 @@ export function PageFooterBand({
   children?: ReactNode;
 }) {
   return (
-    <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-pa-line border-t px-3 py-3">
+    <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-trans-10 border-t px-3 py-3">
       {leading && <div className="flex min-w-0 grow items-center gap-2">{leading}</div>}
       {children}
     </div>
@@ -211,8 +211,8 @@ export function ViewPageFooter({
 
   return (
     <PageFooterBand leading={leading ?? <ScopeBadge compiled={compiled} />}>
-      <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-pa-muted text-xs">
-        {count && <span className="font-medium">{count}</span>}
+      <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-secondary text-2xs">
+        {count && <span className="font-book">{count}</span>}
         {compiled.block.type !== "kpi" && (
           <Notices
             view={compiled.noticeModel}
@@ -303,12 +303,9 @@ export function ViewRenderer({
             traits.fill ? "min-h-0 flex-1 justify-center" : ""
           } ${inset} ${traits.emptyPad}`}
         >
-          <div className="flex items-start gap-2 rounded-lg border border-pa-line bg-pa-wash px-3 py-2.5 text-sm">
-            <CircleAlertIcon
-              aria-hidden="true"
-              className="mt-0.5 size-4 shrink-0 text-pa-danger-fg"
-            />
-            <p className="min-w-0 text-pa-fg-soft">{errorMessage ?? "暂时无法加载此视图。"}</p>
+          <div className="flex items-start gap-2 rounded-lg border border-trans-10 bg-trans-2 px-3 py-2.5 text-xs">
+            <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-negative" />
+            <p className="min-w-0 text-gray-stronger">{errorMessage ?? "暂时无法加载此视图。"}</p>
           </div>
         </div>
       );
@@ -321,7 +318,7 @@ export function ViewRenderer({
             traits.fill ? "min-h-0 flex-1 justify-center" : ""
           } ${inset} ${traits.emptyPad}`}
         >
-          <p className="text-pa-muted text-sm">{emptyMessage}</p>
+          <p className="text-secondary text-xs">{emptyMessage}</p>
         </div>
       );
     }
@@ -371,7 +368,7 @@ export function ViewRenderer({
     const inlineChromeBar =
       traits.inlineChrome && (showNotices || hasExtraActions) ? (
         <div
-          className={`flex shrink-0 flex-wrap items-center gap-2 border-pa-line border-t ${inset} py-2`}
+          className={`flex shrink-0 flex-wrap items-center gap-2 border-trans-10 border-t ${inset} py-2`}
         >
           {showNotices && (
             <Notices
@@ -444,16 +441,16 @@ export function ViewRenderer({
       data-slot="view-renderer"
       data-scene={scene}
       data-state={resolvedState}
-      className={`flex min-w-0 flex-col text-pa-fg tabular-nums ${
+      className={`flex min-w-0 flex-col text-primary tabular-nums ${
         traits.fill ? "h-full min-h-0 flex-1" : "w-full"
       }${className ? ` ${className}` : ""}`}
     >
       {traits.title && (compiled || title) ? (
         <div className="shrink-0 px-4 pt-3 pb-1.5">
           <div className="flex min-w-0 items-center gap-2">
-            <h2 className="truncate font-medium text-base text-pa-fg">{heading}</h2>
+            <h2 className="truncate font-book text-base text-primary">{heading}</h2>
           </div>
-          {headerMeta && <p className="mt-0.5 text-pa-muted text-xs">{headerMeta}</p>}
+          {headerMeta && <p className="mt-0.5 text-secondary text-2xs">{headerMeta}</p>}
         </div>
       ) : null}
 
@@ -470,11 +467,11 @@ export function ViewRenderer({
       {renderBody()}
 
       {traits.scopeBand && result && compiled && resolvedState !== "loading" ? (
-        <div className="flex shrink-0 flex-col items-start gap-2 border-pa-line border-t bg-pa-surface px-4 py-3">
+        <div className="flex shrink-0 flex-col items-start gap-2 border-trans-10 border-t bg-trans-5 px-4 py-3">
           <div className="flex w-full flex-wrap items-center gap-2">
             <ScopeBadge compiled={compiled} />
             {result.metadata.observation_scopes.length > 0 && (
-              <div className="flex items-start gap-1.5 text-pa-muted text-xs">
+              <div className="flex items-start gap-1.5 text-secondary text-2xs">
                 <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3 shrink-0" />
                 <span>{result.metadata.observation_scopes.join(" · ")}</span>
               </div>

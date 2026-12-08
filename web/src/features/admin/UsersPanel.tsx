@@ -104,13 +104,15 @@ export function UsersPanel({
   }, [data, page]);
 
   useSetTitlebarActions(
-    () => (
-      <HeaderTextAction onClick={() => setCreateOpen(true)}>
-        <PlusIcon aria-hidden="true" />
-        新建用户
-      </HeaderTextAction>
+    useMemo(
+      () => (
+        <HeaderTextAction onClick={() => setCreateOpen(true)}>
+          <PlusIcon aria-hidden="true" />
+          新建用户
+        </HeaderTextAction>
+      ),
+      [],
     ),
-    [],
   );
 
   const departmentNameById = useMemo(() => buildDepartmentNameMap(catalog), [catalog]);
@@ -143,7 +145,7 @@ export function UsersPanel({
         right={
           <div className="flex items-center gap-2">
             {data ? (
-              <span className="hidden text-pa-muted text-xs tabular-nums sm:inline">
+              <span className="hidden text-secondary text-2xs tabular-nums sm:inline">
                 共 {data.total} 位成员
               </span>
             ) : null}
@@ -198,29 +200,29 @@ export function UsersPanel({
                       <div className="flex items-center gap-2.5">
                         <RowBadge>{userInitial(user)}</RowBadge>
                         <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="max-w-44 truncate font-medium text-pa-fg">
+                          <span className="max-w-44 truncate font-book text-primary">
                             {user.name}
                           </span>
                           {isSelf ? <Badge>当前账号</Badge> : null}
                         </div>
                       </div>
                     </TableCell>
-                    <TableCell className="max-w-56 truncate text-pa-muted">{user.email}</TableCell>
+                    <TableCell className="max-w-56 truncate text-secondary">{user.email}</TableCell>
                     <TableCell>
                       <Badge variant={user.role === "admin" ? "success" : "default"}>
                         {USER_ROLE_LABELS[user.role]}
                       </Badge>
                     </TableCell>
-                    <TableCell className="max-w-60 whitespace-normal text-sm">
+                    <TableCell className="max-w-60 whitespace-normal text-xs">
                       {orgSummary.kind === "empty" ? (
                         <Badge variant="warning">{orgSummary.text}</Badge>
                       ) : (
-                        <span className="line-clamp-2 text-pa-fg" title={orgSummary.text}>
+                        <span className="line-clamp-2 text-primary" title={orgSummary.text}>
                           {orgSummary.text}
                         </span>
                       )}
                     </TableCell>
-                    <TableCell className="max-w-48 whitespace-normal text-pa-muted text-xs">
+                    <TableCell className="max-w-48 whitespace-normal text-secondary text-2xs">
                       {sensitiveLabels.length > 0 ? sensitiveLabels.join("、") : "—"}
                     </TableCell>
                     <TableCell>

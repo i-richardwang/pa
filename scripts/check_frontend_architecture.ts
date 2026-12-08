@@ -953,7 +953,7 @@ function runSelfTest(): void {
   assertSelfTest(
     analyzeFile(
       "web/src/features/demo/Safe.tsx",
-      `// #ffffff in comment\ntype Color = "#123456";\nexport const B = () => <div className="bg-pa-surface" style={{ color: "var(--pa-fg)" as Color }} />;`,
+      `// #ffffff in comment\ntype Color = "#123456";\nexport const B = () => <div className="bg-trans-5" style={{ color: "var(--primary)" as Color }} />;`,
     ).violations.length === 0,
     "hex in comment/type ignored and token classes allowed",
   );

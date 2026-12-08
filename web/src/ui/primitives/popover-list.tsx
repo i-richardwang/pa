@@ -53,8 +53,8 @@ export function PopoverListRow({
       aria-disabled={unavailable || undefined}
       className={cn(
         POPUP_ROW,
-        "pa-focus group/row flex w-full cursor-pointer items-center border-0 bg-transparent text-left text-pa-fg hover:bg-pa-surface active:bg-pa-surface",
-        selected && "font-medium",
+        "pa-focus group/row flex w-full cursor-pointer items-center border-0 bg-transparent text-left text-primary hover:bg-trans-5 active:bg-trans-5",
+        selected && "font-book",
         unavailable && "cursor-default opacity-30 hover:bg-transparent active:bg-transparent",
         className,
       )}
@@ -69,7 +69,7 @@ export function PopoverListRow({
       </span>
       {detail ? (
         <span
-          className="ml-3 min-w-0 truncate text-pa-muted tabular-nums"
+          className="ml-3 min-w-0 truncate text-secondary tabular-nums"
           data-slot="popover-list-detail"
         >
           {detail}

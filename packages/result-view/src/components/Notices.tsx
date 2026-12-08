@@ -34,7 +34,7 @@ function CopyLinkButton({
           readOnly
           value={url}
           aria-label="导出链接（手动复制）"
-          className="max-w-72 rounded-md border border-pa-line-strong bg-pa-bg px-2 py-1 text-xs"
+          className="max-w-72 rounded-md border border-trans-15 bg-surface-primary px-2 py-1 text-2xs"
           onFocus={(e) => e.currentTarget.select()}
           // biome-ignore lint/a11y/noAutofocus: The fallback field must receive focus so keyboard users can copy immediately.
           autoFocus
@@ -96,7 +96,7 @@ export function Notices({
   const { requestFullscreen, exportAction, copyText } = actions;
   if (!noticesVisible(view, rowCount, allRows, Boolean(requestFullscreen))) return null;
   return (
-    <div className="flex flex-wrap items-center gap-2 text-pa-muted text-xs">
+    <div className="flex flex-wrap items-center gap-2 text-secondary text-2xs">
       {hiddenRows && requestFullscreen && (
         <ActionButton
           disabled={pendingAction === "fullscreen"}
@@ -130,7 +130,7 @@ export function Notices({
         <span>可让助手提供完整结果下载链接，或缩小查询范围</span>
       )}
       {actionError && (
-        <span role="alert" className="text-pa-danger">
+        <span role="alert" className="text-negative">
           {actionError}
         </span>
       )}

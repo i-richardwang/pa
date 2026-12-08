@@ -180,8 +180,8 @@ export function StylePanel({
 
       {chartUnavailableReason ? (
         <section className={INSPECTOR_SECTION_CLASS}>
-          <div className="flex flex-col gap-2 rounded-md border border-pa-line bg-pa-wash p-3">
-            <p className="font-medium text-pa-fg text-xs">
+          <div className="flex flex-col gap-2 rounded-md border border-trans-10 bg-trans-2 p-3">
+            <p className="font-book text-primary text-2xs">
               原设「{chartTitles[presentation.type]}」暂不适用于当前结果
             </p>
             <Hint>{chartUnavailableReason}</Hint>

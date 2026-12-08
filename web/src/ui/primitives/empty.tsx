@@ -11,7 +11,7 @@ const emptyMediaVariants = cva(
     variants: {
       variant: {
         default: "bg-transparent",
-        icon: "text-pa-faint [&_svg:not([class*='size-'])]:size-8",
+        icon: "text-tertiary [&_svg:not([class*='size-'])]:size-8",
       },
     },
   },
@@ -60,7 +60,7 @@ export function EmptyTitle({
   ...props
 }: React.ComponentProps<"div">): React.ReactElement {
   return (
-    <div className={cn("font-medium text-base", className)} data-slot="empty-title" {...props} />
+    <div className={cn("font-book text-base", className)} data-slot="empty-title" {...props} />
   );
 }
 
@@ -71,7 +71,7 @@ export function EmptyDescription({
   return (
     <div
       className={cn(
-        "text-pa-muted text-sm [&>a:hover]:text-pa-ink [&>a]:underline [&>a]:underline-offset-4 [[data-slot=empty-title]+&]:mt-1",
+        "text-secondary text-xs [&>a:hover]:text-primary [&>a]:underline [&>a]:underline-offset-4 [[data-slot=empty-title]+&]:mt-1",
         className,
       )}
       data-slot="empty-description"
@@ -87,7 +87,7 @@ export function EmptyContent({
   return (
     <div
       className={cn(
-        "flex w-full min-w-0 max-w-sm flex-col items-center gap-4 text-balance text-sm",
+        "flex w-full min-w-0 max-w-sm flex-col items-center gap-4 text-balance text-xs",
         className,
       )}
       data-slot="empty-content"

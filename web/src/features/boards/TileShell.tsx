@@ -15,9 +15,9 @@ export function TileShell({
 }): ReactElement {
   return (
     <div className="group relative h-full min-h-0">
-      <div className="pa-tile-card flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-pa-line bg-pa-bg">
+      <div className="pa-tile-card flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-trans-10 bg-surface-primary">
         <header className="flex h-12 shrink-0 items-center gap-1.5 px-4">
-          <span className="min-w-0 flex-1 truncate font-medium text-base text-pa-fg">{title}</span>
+          <span className="min-w-0 flex-1 truncate font-book text-base text-primary">{title}</span>
           {actions ? (
             <span
               className={cn(
@@ -38,4 +38,4 @@ export function TileShell({
   );
 }
 
-export const tileActionTriggerClass = "text-pa-fg-soft hover:text-pa-fg";
+export const tileActionTriggerClass = "text-gray-stronger hover:text-primary";

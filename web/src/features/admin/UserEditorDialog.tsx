@@ -335,7 +335,9 @@ export function EditAuthorizationSheet({
                     ))}
                   </SelectPopup>
                 </Select>
-                {isSelf ? <p className="text-pa-muted text-xs">{SELF_ROLE_DEMOTION_HINT}</p> : null}
+                {isSelf ? (
+                  <p className="text-secondary text-2xs">{SELF_ROLE_DEMOTION_HINT}</p>
+                ) : null}
               </SheetSection>
 
               <OrgScopeFields
@@ -358,7 +360,7 @@ export function EditAuthorizationSheet({
                 </SheetSection>
               ) : null}
             </SheetPanel>
-            <div className="flex shrink-0 items-center justify-end gap-2 border-pa-line border-t px-6 py-4">
+            <div className="flex shrink-0 items-center justify-end gap-2 border-trans-10 border-t px-6 py-4">
               <Button onClick={onClose} variant="subtle">
                 取消
               </Button>

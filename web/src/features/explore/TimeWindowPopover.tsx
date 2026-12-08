@@ -356,7 +356,7 @@ export function TimeCalendarControls({
             const reason = reasonFor(candidate);
             const item = (
               <ToggleGroupItem
-                className="h-7 px-2.5 text-xs"
+                className="h-7 px-2.5 text-2xs"
                 disabled={Boolean(reason)}
                 key={grain}
                 value={grain}

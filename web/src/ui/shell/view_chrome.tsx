@@ -111,7 +111,7 @@ export function ProfileAside({
   return (
     <aside
       aria-label={label}
-      className="relative flex h-full min-h-0 w-full min-w-0 flex-col bg-pa-bg"
+      className="relative flex h-full min-h-0 w-full min-w-0 flex-col bg-surface-primary"
       data-slot="profile-aside"
     >
       <Titlebar align="end" className="gap-0">
@@ -213,7 +213,10 @@ export function ThemeSwitcher({
       {THEME_OPTIONS.map((option) => (
         <ToggleGroupItem
           aria-label={option.label}
-          className={cn("gap-1.5 px-2 [&_svg]:size-3.5 [&_svg]:shrink-0", compact && "h-7 text-xs")}
+          className={cn(
+            "gap-1.5 px-2 [&_svg]:size-3.5 [&_svg]:shrink-0",
+            compact && "h-7 text-2xs",
+          )}
           key={option.value}
           title={option.label}
           value={option.value}
@@ -240,16 +243,16 @@ export function ShortcutsDialog({
           <DialogTitle>快捷键</DialogTitle>
         </DialogHeader>
         <DialogPanel>
-          <ul className="space-y-2.5 text-sm">
+          <ul className="space-y-2.5 text-xs">
             {SHELL_SHORTCUTS.map((shortcut) => (
               <li className="flex items-center justify-between gap-4" key={shortcut.id}>
-                <span className="text-pa-fg">{shortcut.description}</span>
+                <span className="text-primary">{shortcut.description}</span>
                 <span className="flex shrink-0 items-center gap-1">
                   {(shortcut.primaryModifier
                     ? ["⌘/Ctrl", shortcut.key.toUpperCase()]
                     : [shortcut.key]
                   ).map((key) => (
-                    <CommandKbd className="px-1.5 font-sans text-xs" key={`${shortcut.id}:${key}`}>
+                    <CommandKbd className="px-1.5 font-sans text-2xs" key={`${shortcut.id}:${key}`}>
                       {key}
                     </CommandKbd>
                   ))}

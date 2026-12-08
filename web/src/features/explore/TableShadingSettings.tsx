@@ -41,9 +41,9 @@ const UNIT_BY_FORMAT: Record<string, string> = {
 };
 
 const FAMILY_TILE =
-  "pa-focus flex cursor-pointer items-center rounded-md border border-pa-line p-3 transition-colors duration-150 hover:border-pa-line-hover aria-pressed:border-pa-focus-strong";
+  "pa-focus flex cursor-pointer items-center rounded-md border border-trans-10 p-3 transition-colors duration-150 hover:border-trans-15 aria-pressed:border-interactive-weak";
 const DIVERGING_TILE =
-  "pa-focus flex cursor-pointer items-center rounded-xl border border-pa-line p-1 transition-colors duration-150 hover:border-pa-line-hover aria-pressed:border-pa-focus-strong";
+  "pa-focus flex cursor-pointer items-center rounded-xl border border-trans-10 p-1 transition-colors duration-150 hover:border-trans-15 aria-pressed:border-interactive-weak";
 
 function divergingNameOf(palette: string) {
   return shadingPaletteNames.find((name) => name === palette);
@@ -110,7 +110,7 @@ export function TableShadingSettings({
     <Popover>
       <PopoverTrigger
         aria-label="热力配色"
-        className="pa-focus w-40 cursor-pointer rounded-md p-2 pb-1 text-left hover:bg-pa-surface"
+        className="pa-focus w-40 cursor-pointer rounded-md p-2 pb-1 text-left hover:bg-trans-5"
       >
         <span className="relative block">
           <ColorScale outlined stops={stops} />
@@ -120,7 +120,7 @@ export function TableShadingSettings({
             ))}
           </span>
         </span>
-        <span className="grid min-h-5 auto-cols-fr grid-flow-col px-0.5 pt-0.5 text-2xs text-pa-faint tabular-nums">
+        <span className="grid min-h-5 auto-cols-fr grid-flow-col px-0.5 pt-0.5 text-3xs text-tertiary tabular-nums">
           {keys.map((key) => (
             <span className="truncate text-center first:text-left last:text-right" key={key}>
               {readout(key)}
@@ -235,7 +235,7 @@ export function TableShadingSettings({
             <div className="flex flex-col gap-y-3">
               {[...keys].reverse().map((key) => (
                 <div className="flex min-h-8 items-center gap-2" key={key}>
-                  <span aria-hidden="true" className="h-px w-6 bg-pa-line" />
+                  <span aria-hidden="true" className="h-px w-6 bg-trans-10" />
                   <span className="relative">
                     <Input
                       aria-label={`着色${THRESHOLD_LABELS[key]}`}
@@ -251,18 +251,18 @@ export function TableShadingSettings({
                       size="sm"
                     />
                     {unit ? (
-                      <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center text-pa-faint text-xs">
+                      <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center text-tertiary text-2xs">
                         {unit}
                       </span>
                     ) : null}
                   </span>
-                  <span className="w-10 text-pa-muted text-xs">{THRESHOLD_LABELS[key]}</span>
+                  <span className="w-10 text-secondary text-2xs">{THRESHOLD_LABELS[key]}</span>
                 </div>
               ))}
             </div>
           </div>
           {thresholdError ? (
-            <p className="px-3 pb-2 text-pa-danger-fg text-xs" role="alert">
+            <p className="px-3 pb-2 text-negative text-2xs" role="alert">
               {thresholdError}
             </p>
           ) : null}

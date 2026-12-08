@@ -188,7 +188,7 @@ export function StyleTableSection({
                       <>
                         <Button
                           aria-label={`上移${tableAxisLabel(axis)}`}
-                          className="text-pa-muted"
+                          className="text-secondary"
                           disabled={index === 0}
                           onClick={() => moveTableColumn(axis, -1)}
                           size="icon-xs"
@@ -198,7 +198,7 @@ export function StyleTableSection({
                         </Button>
                         <Button
                           aria-label={`下移${tableAxisLabel(axis)}`}
-                          className="text-pa-muted"
+                          className="text-secondary"
                           disabled={index === tableColumns.length - 1}
                           onClick={() => moveTableColumn(axis, 1)}
                           size="icon-xs"
@@ -211,7 +211,7 @@ export function StyleTableSection({
                         ) : (
                           <Button
                             aria-label={`将${tableAxisLabel(axis)}移到行轴`}
-                            className="text-pa-muted"
+                            className="text-secondary"
                             onClick={() => removeTableColumn(axis)}
                             size="icon-xs"
                             variant="subtle"

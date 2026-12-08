@@ -138,11 +138,11 @@ function RecordDetailSheet({
         </SheetHeader>
         <SheetPanel>
           <SheetSection title="记录详情">
-            <dl className="space-y-3 text-sm">
+            <dl className="space-y-3 text-xs">
               {fields.map((field) => (
                 <div className="flex flex-col gap-0.5" key={field.member}>
-                  <dt className="text-pa-muted text-xs">{field.title}</dt>
-                  <dd className="break-words font-medium text-pa-fg">
+                  <dt className="text-secondary text-2xs">{field.title}</dt>
+                  <dd className="break-words font-book text-primary">
                     {cellText(row?.[field.member])}
                   </dd>
                 </div>
@@ -262,13 +262,13 @@ export function RecordSheet({
       <Sheet onOpenChange={(open) => !open && onClose()} open={target !== null}>
         <SheetPopup className="max-w-4xl" showCloseButton={false} side="right">
           <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
-            <Titlebar align="between" as="div" className="border-pa-line border-b pr-2.5">
+            <Titlebar align="between" as="div" className="border-trans-10 border-b pr-2.5">
               <div className="flex min-w-0 items-center gap-2">
-                <SheetTitle className="truncate font-medium text-sm">
+                <SheetTitle className="truncate font-book text-xs">
                   {data?.title ?? "构成记录"}
                 </SheetTitle>
                 {data ? (
-                  <span className="shrink-0 text-pa-muted text-xs tabular-nums">
+                  <span className="shrink-0 text-secondary text-2xs tabular-nums">
                     共 {data.total_matched} 条 · 数据截至 {data.data_as_of}
                   </span>
                 ) : null}
@@ -278,7 +278,7 @@ export function RecordSheet({
               </OverlayCloseButton>
             </Titlebar>
 
-            <div className="flex shrink-0 flex-col gap-3 border-pa-line border-b px-6 py-4">
+            <div className="flex shrink-0 flex-col gap-3 border-trans-10 border-b px-6 py-4">
               {display ? <CoordinateBar display={display} /> : null}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <ListControlSearch
@@ -291,7 +291,7 @@ export function RecordSheet({
                   value={searchInput}
                 />
                 {data?.description ? (
-                  <span className="truncate text-pa-muted text-xs">{data.description}</span>
+                  <span className="truncate text-secondary text-2xs">{data.description}</span>
                 ) : null}
               </div>
             </div>
@@ -385,7 +385,7 @@ export function RecordSheet({
             </div>
 
             {data && data.total_matched > 0 ? (
-              <div className="shrink-0 border-pa-line border-t px-6 pb-3">
+              <div className="shrink-0 border-trans-10 border-t px-6 pb-3">
                 <TablePager
                   offset={offset}
                   onOffset={setOffset}

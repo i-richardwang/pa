@@ -146,7 +146,7 @@ function AddToBoardSession({
           </div>
 
           {creating ? (
-            <div className="flex items-center gap-2 rounded-lg border border-pa-line bg-pa-wash p-2.5">
+            <div className="flex items-center gap-2 rounded-lg border border-trans-10 bg-trans-2 p-2.5">
               <Input
                 aria-label="新看板名称"
                 maxLength={100}
@@ -198,7 +198,7 @@ function AddToBoardSession({
                 );
                 return (
                   <button
-                    className="pa-focus flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-pa-line px-3 py-2.5 text-left transition-colors hover:bg-pa-surface disabled:cursor-not-allowed disabled:opacity-60"
+                    className="pa-focus flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-trans-10 px-3 py-2.5 text-left transition-colors hover:bg-trans-5 disabled:cursor-not-allowed disabled:opacity-60"
                     disabled={busy || alreadyIn}
                     key={board.id}
                     onClick={() => void addToBoard(board)}
@@ -207,11 +207,11 @@ function AddToBoardSession({
                     <span className="flex min-w-0 items-center gap-2">
                       <LayoutDashboardIcon
                         aria-hidden="true"
-                        className="size-4 shrink-0 text-pa-muted"
+                        className="size-4 shrink-0 text-secondary"
                       />
-                      <span className="truncate font-medium text-pa-fg text-sm">{board.name}</span>
+                      <span className="truncate font-book text-primary text-xs">{board.name}</span>
                     </span>
-                    <span className="shrink-0 text-pa-muted text-xs">
+                    <span className="shrink-0 text-secondary text-2xs">
                       {activeBoardId === board.id ? "正在添加…" : alreadyIn ? "已在看板中" : "添加"}
                     </span>
                   </button>

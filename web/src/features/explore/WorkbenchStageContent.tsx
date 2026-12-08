@@ -186,7 +186,7 @@ export function WorkbenchStageContent({
             canEdit ? (
               <EditableText
                 aria-label="报告名称"
-                className="-ml-1 w-[calc(100%+0.5rem)] font-semibold"
+                className="-ml-1 w-[calc(100%+0.5rem)] font-medium"
                 maxLength={120}
                 onValueChange={onChangeDraftName}
                 value={draft.name}

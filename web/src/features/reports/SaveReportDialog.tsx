@@ -112,7 +112,7 @@ export function SaveReportDialog({
             </Field>
 
             <div className="flex flex-col gap-1.5">
-              <span className="text-pa-muted text-xs">可见范围</span>
+              <span className="text-secondary text-2xs">可见范围</span>
               <ToggleGroup
                 aria-label="报告可见范围"
                 bordered
@@ -129,7 +129,7 @@ export function SaveReportDialog({
             </div>
 
             {isAdmin ? (
-              <div className="rounded-lg border border-pa-line px-1 py-0.5">
+              <div className="rounded-lg border border-trans-10 px-1 py-0.5">
                 <SwitchField
                   checked={isOfficial}
                   label="标记为官方推荐"

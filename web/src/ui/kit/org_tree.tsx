@@ -161,13 +161,13 @@ export function OrgTree({
               return (
                 <Badge
                   aria-label={`移除${field === "organizations" ? "组织" : "部门"}${name}`}
-                  className="h-6 max-w-full gap-1 px-2 text-pa-fg"
+                  className="h-6 max-w-full gap-1 px-2 text-primary"
                   key={`${field}:${id}`}
                   onClick={() => toggle(field, id)}
                   render={<button type="button" />}
                 >
                   <span className="min-w-0 truncate">{name}</span>
-                  <XIcon aria-hidden="true" className="size-3 shrink-0 text-pa-muted" />
+                  <XIcon aria-hidden="true" className="size-3 shrink-0 text-secondary" />
                 </Badge>
               );
             }),
@@ -183,7 +183,7 @@ export function OrgTree({
       ) : null}
 
       {isLoading && !directory ? (
-        <div className="flex items-center gap-2 py-4 text-pa-muted text-sm" role="status">
+        <div className="flex items-center gap-2 py-4 text-secondary text-xs" role="status">
           <LoadingMark decorative size="small" />
           <span>正在加载组织目录…</span>
         </div>
@@ -198,7 +198,7 @@ export function OrgTree({
       {directory && !hasDirectory ? (
         <Empty className="py-6 md:py-8">
           <EmptyHeader>
-            <EmptyTitle className="font-normal text-pa-muted text-sm">
+            <EmptyTitle className="font-normal text-secondary text-xs">
               暂无可选组织或部门
             </EmptyTitle>
           </EmptyHeader>
@@ -209,7 +209,7 @@ export function OrgTree({
         <div className="relative flex items-center">
           <SearchIcon
             aria-hidden="true"
-            className="pointer-events-none absolute start-2.5 z-10 size-3.5 text-pa-faint"
+            className="pointer-events-none absolute start-2.5 z-10 size-3.5 text-tertiary"
           />
           <Input
             aria-label="搜索组织或部门"
@@ -225,13 +225,13 @@ export function OrgTree({
 
       {directory?.organizations.length ? (
         <section aria-label="组织归属" className="flex flex-col gap-1.5">
-          <h4 className="font-medium text-pa-muted text-xs">组织归属</h4>
+          <h4 className="font-book text-secondary text-2xs">组织归属</h4>
           <div className="flex flex-col gap-0.5">
             {orgs.map((org, idx) => {
               const inputId = `${baseId}-org-${idx}`;
               return (
                 <label
-                  className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-pa-fg text-sm transition-colors hover:bg-pa-surface"
+                  className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-primary text-xs transition-colors hover:bg-trans-5"
                   htmlFor={inputId}
                   key={org}
                 >
@@ -257,7 +257,7 @@ export function OrgTree({
 
       {byId.size > 0 ? (
         <section aria-label="部门树" className="flex min-h-0 flex-col gap-1.5">
-          <h4 className="font-medium text-pa-muted text-xs">部门树</h4>
+          <h4 className="font-book text-secondary text-2xs">部门树</h4>
           <ScrollArea className={cn("max-h-72", maxHeightClassName)} scrollFade>
             <ul className="flex flex-col gap-0.5 pr-1">
               {rows.map(({ dept, depth }) => {
@@ -268,7 +268,7 @@ export function OrgTree({
                 const inputId = `${baseId}-dept-${id}`;
                 return (
                   <li
-                    className="flex min-h-7 items-center gap-1 rounded-md pr-2 transition-colors hover:bg-pa-surface"
+                    className="flex min-h-7 items-center gap-1 rounded-md pr-2 transition-colors hover:bg-trans-5"
                     data-depth={depth}
                     key={id}
                     style={{ paddingInlineStart: `${depth}rem` }}
@@ -277,7 +277,7 @@ export function OrgTree({
                       <Button
                         aria-expanded={open}
                         aria-label={`${open ? "收起" : "展开"}${name}`}
-                        className="shrink-0 text-pa-muted hover:text-pa-fg"
+                        className="shrink-0 text-secondary hover:text-primary"
                         onClick={() => toggleExpanded(id)}
                         size="icon-xs"
                         variant="subtle"
@@ -291,13 +291,13 @@ export function OrgTree({
                     ) : (
                       <span
                         aria-hidden="true"
-                        className="inline-flex size-6 shrink-0 items-center justify-center text-pa-faint [&_svg]:size-3.5"
+                        className="inline-flex size-6 shrink-0 items-center justify-center text-tertiary [&_svg]:size-3.5"
                       >
                         {open ? <ChevronDownIcon /> : null}
                       </span>
                     )}
                     <label
-                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1 text-pa-fg text-sm"
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1 text-primary text-xs"
                       htmlFor={inputId}
                     >
                       <Checkbox
@@ -336,7 +336,7 @@ export function OrgTree({
             ) : null}
           </ScrollArea>
           {matches?.truncated ? (
-            <p className="text-pa-muted text-xs">最多显示 {pageSize} 个部门，请细化搜索。</p>
+            <p className="text-secondary text-2xs">最多显示 {pageSize} 个部门，请细化搜索。</p>
           ) : null}
         </section>
       ) : null}

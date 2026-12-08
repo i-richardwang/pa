@@ -185,16 +185,16 @@ export function FeedbackPanel({ catalog }: { catalog: CatalogDto | null }): Reac
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="font-medium text-base text-pa-fg">{group.topic_title}</h3>
+                      <h3 className="font-book text-base text-primary">{group.topic_title}</h3>
                       <Badge variant={STATUS_VARIANT[group.status]}>
                         {STATUS_LABEL[group.status]}
                       </Badge>
                     </div>
-                    <p className="text-pa-muted text-xs tabular-nums">
+                    <p className="text-secondary text-2xs tabular-nums">
                       共 {group.count} 次提交 · 最近提交 {formatAdminDateTime(group.last_seen)}
                     </p>
                     {group.callers?.length ? (
-                      <p className="break-words text-pa-muted text-xs">
+                      <p className="break-words text-secondary text-2xs">
                         提报人：
                         {group.callers
                           .map(({ name, email }) =>
@@ -248,7 +248,7 @@ export function FeedbackPanel({ catalog }: { catalog: CatalogDto | null }): Reac
                 </div>
 
                 {group.note ? (
-                  <p className="rounded-md bg-pa-canvas px-3 py-2 text-pa-muted text-xs leading-5">
+                  <p className="rounded-md bg-surface-tertiary px-3 py-2 text-secondary text-2xs leading-5">
                     处理说明：{group.note}
                   </p>
                 ) : null}
@@ -271,12 +271,15 @@ export function FeedbackPanel({ catalog }: { catalog: CatalogDto | null }): Reac
                   </Button>
 
                   {expanded ? (
-                    <ul className="mt-2 flex flex-col gap-2 border-pa-line border-t pt-3">
+                    <ul className="mt-2 flex flex-col gap-2 border-trans-10 border-t pt-3">
                       {group.entries.map((entry) => (
-                        <li className="rounded-md bg-pa-canvas px-3 py-2 text-sm" key={entry.id}>
-                          <p className="font-medium text-pa-fg">{entry.ask}</p>
+                        <li
+                          className="rounded-md bg-surface-tertiary px-3 py-2 text-xs"
+                          key={entry.id}
+                        >
+                          <p className="font-book text-primary">{entry.ask}</p>
                           {entry.detail ? (
-                            <p className="mt-1 whitespace-pre-wrap text-pa-muted text-xs leading-5">
+                            <p className="mt-1 whitespace-pre-wrap text-secondary text-2xs leading-5">
                               {entry.detail}
                             </p>
                           ) : null}
@@ -371,8 +374,8 @@ function ResolveFeedbackDialog({
               ) : null}
 
               <SheetSection title="反馈主题">
-                <p className="font-medium text-pa-fg text-sm">{target.group.topic_title}</p>
-                <p className="text-pa-muted text-xs">共 {target.group.count} 次提报</p>
+                <p className="font-book text-primary text-xs">{target.group.topic_title}</p>
+                <p className="text-secondary text-2xs">共 {target.group.count} 次提报</p>
               </SheetSection>
 
               <Field>
