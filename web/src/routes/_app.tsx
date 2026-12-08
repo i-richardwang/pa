@@ -44,9 +44,6 @@ function AppLayout(): ReactElement | null {
   const routeContext = Route.useRouteContext();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const canvas = useRouterState({
-    select: (state) => state.matches.some((match) => match.staticData.mainSurface === "canvas"),
-  });
   const pathname = useRouterState({ select: (state) => state.location.pathname });
 
   const sessionQuery = useQuery(sessionQueryOptions);
@@ -183,7 +180,6 @@ function AppLayout(): ReactElement | null {
     <PublicationConsentProvider>
       <AppShell
         listChrome={listChrome}
-        mainSurface={canvas ? "canvas" : "card"}
         onNavigate={navigate}
         onOpenAccount={() => setAccountOpen(true)}
         onOpenKeys={() => setKeysOpen(true)}

@@ -25,7 +25,7 @@ import {
   Textarea,
   TextMarkdown,
 } from "#/ui/index";
-import { TileShell, tileActionTriggerClass } from "./TileShell";
+import { TileShell } from "./TileShell";
 
 type TextTileProps = {
   text: string;
@@ -88,43 +88,33 @@ export function TextTile({
             <>
               <Button
                 aria-label="编辑文本"
-                className={tileActionTriggerClass}
                 onClick={openEditor}
-                size="icon-xs"
-                variant="tertiary"
+                size="icon-sm"
+                variant="tertiary-subtle"
               >
                 <PencilIcon aria-hidden="true" />
               </Button>
               <Button
                 aria-label="上移瓦片"
-                className={tileActionTriggerClass}
                 disabled={!canMoveUp}
                 onClick={onMoveUp}
-                size="icon-xs"
-                variant="tertiary"
+                size="icon-sm"
+                variant="tertiary-subtle"
               >
                 <ArrowUpIcon aria-hidden="true" />
               </Button>
               <Button
                 aria-label="下移瓦片"
-                className={tileActionTriggerClass}
                 disabled={!canMoveDown}
                 onClick={onMoveDown}
-                size="icon-xs"
-                variant="tertiary"
+                size="icon-sm"
+                variant="tertiary-subtle"
               >
                 <ArrowDownIcon aria-hidden="true" />
               </Button>
               <Menu>
                 <MenuTrigger
-                  render={
-                    <Button
-                      aria-label="瓦片操作"
-                      className={tileActionTriggerClass}
-                      size="icon-xs"
-                      variant="tertiary"
-                    />
-                  }
+                  render={<Button aria-label="瓦片操作" size="icon-sm" variant="tertiary-subtle" />}
                 >
                   <EllipsisIcon aria-hidden="true" />
                 </MenuTrigger>
@@ -154,14 +144,13 @@ export function TextTile({
             </>
           ) : undefined
         }
-        affordance={editing ? "pinned" : "hover"}
-        title={<span className="text-secondary">文本说明</span>}
+        bare
+        editing={editing}
       >
         <div className="min-h-0 flex-1 overflow-auto">
           {editing && !text.trim() ? (
             <button
               className="pa-focus flex h-full min-h-16 w-full cursor-pointer items-center justify-center rounded-lg border border-dashed border-trans-10 text-secondary text-xs transition-colors hover:border-trans-15 hover:bg-trans-2 hover:text-primary"
-              data-dontdrag=""
               onClick={openEditor}
               type="button"
             >

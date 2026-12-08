@@ -3,6 +3,7 @@ import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { useBlocker } from "@tanstack/react-router";
 import { type ReactElement, useCallback, useMemo, useState } from "react";
+import { cn } from "#/lib/cn";
 import { errorText } from "#/lib/errors";
 import { boardQueryOptions, catalogQueryOptions, sessionQueryOptions } from "#/queries";
 import {
@@ -20,8 +21,9 @@ import {
 import { AddTileDialog } from "./AddTileDialog";
 import { BoardCanvas } from "./BoardCanvas";
 import { BoardFiltersBar } from "./BoardFiltersBar";
-import { BoardHeaderBar } from "./BoardHeaderBar";
 import { type BoardRecordRequest, BoardRecordSheet } from "./BoardRecordSheet";
+import { BoardTitleBlock } from "./BoardTitleBlock";
+import { BoardTitlebar } from "./BoardTitlebar";
 import {
   type BoardFilterState,
   type BoardSearchParams,
@@ -33,6 +35,7 @@ import {
   resolveBoardFilters,
   boardOrgOverride,
 } from "./board_filters";
+import { BOARD_COLUMN } from "./board_layout";
 import { type BoardDraftTile, normalizeBoardTiles } from "./tile_sizing";
 import { useBoardDraft } from "./use_board_draft";
 
@@ -215,49 +218,54 @@ function BoardSession({ boardId, search, onSearchChange }: BoardPageProps): Reac
 
   return (
     <>
-      <div className="min-h-full flex-1 px-4 py-6 md:px-10 md:py-10">
-        <div
-          className={
-            editing
-              ? "pa-board-editing rounded-2xl bg-surface-primary p-6 md:p-10"
-              : "rounded-2xl bg-surface-primary p-6 md:p-10"
-          }
-          data-slot="board-section"
-        >
-          {loadError ? (
-            <Alert className="mb-6" variant="error">
+      <BoardTitlebar
+        archiving={boardDraft.archiving}
+        board={board}
+        draft={draft}
+        editable={editable}
+        editing={editing}
+        isAdmin={isAdmin}
+        isArchived={isArchived}
+        onArchive={onArchiveClick}
+        onEnterEdit={boardDraft.enterEdit}
+        onOfficialChange={boardDraft.updateDraftOfficial}
+        onOpenAddTile={openAddDialog}
+        onOrgFilterEnabledChange={boardDraft.updateDraftOrgFilterEnabled}
+        onRequestDiscard={requestDiscardEdit}
+        onRestore={onRestoreClick}
+        onSave={onSaveClick}
+        onVisibilityChange={boardDraft.updateDraftVisibility}
+        relativeBoardHref={relativeBoardHref}
+        restoring={boardDraft.restoring}
+        saving={boardDraft.saving}
+      />
+
+      <div className="min-w-0 pb-20" data-editing={editing || undefined} data-slot="board-document">
+        {loadError ? (
+          <div className={cn(BOARD_COLUMN, "px-6 pt-12")}>
+            <Alert variant="error">
               <AlertTitle>{loadError}</AlertTitle>
             </Alert>
-          ) : null}
+          </div>
+        ) : null}
 
-          <BoardHeaderBar
-            archiving={boardDraft.archiving}
-            board={board}
-            conflictDetected={boardDraft.conflictDetected}
-            draft={draft}
-            editable={editable}
-            editing={editing}
-            isAdmin={isAdmin}
-            isArchived={isArchived}
-            onArchive={onArchiveClick}
-            onEnterEdit={boardDraft.enterEdit}
-            onNameChange={boardDraft.updateDraftName}
-            onOfficialChange={boardDraft.updateDraftOfficial}
-            onOpenAddTile={openAddDialog}
-            onOrgFilterEnabledChange={boardDraft.updateDraftOrgFilterEnabled}
-            onReloadLatest={onReloadClick}
-            onRequestDiscard={requestDiscardEdit}
-            onRestore={onRestoreClick}
-            onSave={onSaveClick}
-            onVisibilityChange={boardDraft.updateDraftVisibility}
-            relativeBoardHref={relativeBoardHref}
-            restoring={boardDraft.restoring}
-            saveError={boardDraft.saveError}
-            saving={boardDraft.saving}
-          >
-            {board && !isArchived ? (
+        {!board && !loadError ? (
+          <LoadingMark className="py-24" label="正在加载看板…" />
+        ) : board ? (
+          <>
+            <BoardTitleBlock
+              board={board}
+              conflictDetected={boardDraft.conflictDetected}
+              draft={draft}
+              editing={editing}
+              onNameChange={boardDraft.updateDraftName}
+              onReloadLatest={onReloadClick}
+              saveError={boardDraft.saveError}
+            />
+
+            {!isArchived ? (
               <BoardFiltersBar
-                canSaveAsDefault={editable && !isArchived}
+                canSaveAsDefault={editable}
                 catalog={catalog}
                 catalogError={catalogQuery.error}
                 catalogLoading={catalogQuery.isPending}
@@ -273,31 +281,29 @@ function BoardSession({ boardId, search, onSearchChange }: BoardPageProps): Reac
                 showOrgFilter={showOrgFilter}
               />
             ) : null}
-          </BoardHeaderBar>
 
-          {!board && !loadError ? (
-            <LoadingMark className="py-24" label="正在加载看板…" />
-          ) : board ? (
-            <BoardCanvas
-              activeOrgOverride={activeOrgOverride}
-              boardId={board.id}
-              boardRevision={board.revision}
-              editable={editable}
-              editing={editing}
-              isArchived={isArchived}
-              onChangeText={boardDraft.handleChangeText}
-              onDrilldown={setRecordRequest}
-              onEnterEdit={boardDraft.enterEdit}
-              onLayoutChange={boardDraft.handleLayoutChange}
-              onMoveTile={boardDraft.handleMoveTile}
-              onOpenAddTile={openAddDialog}
-              onRemoveTile={boardDraft.handleRemoveTile}
-              persistedReportIds={persistedReportIds}
-              tiles={tiles}
-              timeOverride={activeFilters.time}
-            />
-          ) : null}
-        </div>
+            <div className={cn(BOARD_COLUMN, "px-4 pt-7")}>
+              <BoardCanvas
+                activeOrgOverride={activeOrgOverride}
+                boardId={board.id}
+                boardRevision={board.revision}
+                editable={editable}
+                editing={editing}
+                isArchived={isArchived}
+                onChangeText={boardDraft.handleChangeText}
+                onDrilldown={setRecordRequest}
+                onEnterEdit={boardDraft.enterEdit}
+                onLayoutChange={boardDraft.handleLayoutChange}
+                onMoveTile={boardDraft.handleMoveTile}
+                onOpenAddTile={openAddDialog}
+                onRemoveTile={boardDraft.handleRemoveTile}
+                persistedReportIds={persistedReportIds}
+                tiles={tiles}
+                timeOverride={activeFilters.time}
+              />
+            </div>
+          </>
+        ) : null}
       </div>
 
       <BoardRecordSheet onClose={() => setRecordRequest(null)} request={recordRequest} />

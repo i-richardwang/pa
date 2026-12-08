@@ -16,12 +16,14 @@ import {
   CalendarIcon,
   GitCompareArrowsIcon,
   RotateCcwIcon,
-  XIcon,
+  Rows3Icon,
 } from "lucide-react";
-import { type ReactElement, useMemo, useState } from "react";
+import { type ReactElement, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { cn } from "#/lib/cn";
 import {
-  Badge,
   Button,
+  FilterChip,
+  FilterChipTrigger,
   MonthPickerDialog,
   MonthRangePickerDialog,
   OrgTree,
@@ -31,8 +33,6 @@ import {
   PopoverPopup,
   PopoverTrigger,
   PopupSection,
-  ToggleGroup,
-  ToggleGroupItem,
   Tooltip,
   TooltipPopup,
   TooltipTrigger,
@@ -45,6 +45,7 @@ import {
   GRAIN_LABELS,
 } from "#/ui/kit/time_presentation";
 import { type BoardFilterState, formatOrgFilterSummary } from "./board_filters";
+import { BOARD_COLUMN } from "./board_layout";
 
 const TRAILING_MONTH_PRESETS = [6, 12, 24] as const;
 
@@ -64,6 +65,31 @@ type BoardFiltersBarProps = {
   onSaveAsDefault?: () => void;
   mode?: "view" | "edit";
 };
+
+// 吸顶后条带上移 1px 贴住滚动容器顶边，以交叉比例低于 1 判定已吸顶。
+function useStuck(ref: RefObject<HTMLElement | null>): boolean {
+  const [stuck, setStuck] = useState(false);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || typeof IntersectionObserver === "undefined") return;
+    let root: HTMLElement | null = node.parentElement;
+    while (root && !/(auto|scroll)/.test(getComputedStyle(root).overflowY)) {
+      root = root.parentElement;
+    }
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry?.rootBounds) return;
+        setStuck(
+          entry.intersectionRatio < 1 && entry.boundingClientRect.top < entry.rootBounds.top,
+        );
+      },
+      { root, threshold: [1] },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [ref]);
+  return stuck;
+}
 
 function isTrailingPreset(spec: TimeSpec | null, unit: "month" | "year", count: number): boolean {
   return spec?.kind === "trailing" && spec.unit === unit && spec.count === count;
@@ -92,19 +118,23 @@ export function BoardFiltersBar({
   mode = "view",
 }: BoardFiltersBarProps): ReactElement {
   const [timeOpen, setTimeOpen] = useState(false);
+  const [grainOpen, setGrainOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [orgOpen, setOrgOpen] = useState(false);
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const stuck = useStuck(barRef);
   const [picker, setPicker] = useState<PickerKind>(null);
 
   const anchorMonth = catalog?.as_of_month ?? "2026-01";
   const waves = useMemo<Wave[]>(() => collectCatalogWaves(catalog, "descending"), [catalog]);
-  const grains = useMemo(() => allowedGrainsForTime(filters.time), [filters.time]);
-  const activeGrain = timeGrainOf(filters.time);
-  const activeCompare = timeCompareOf(filters.time);
+  const { time } = filters;
+  const grains = useMemo(() => allowedGrainsForTime(time), [time]);
+  const activeGrain = timeGrainOf(time);
+  const activeCompare = timeCompareOf(time);
 
   const orgSelectionCount = filters.organizations.length + filters.department_ids.length;
   const orgSummary = formatOrgFilterSummary(filters, catalog?.org_directory);
-  const timeSummary = formatTimeSummary(filters.time, { waves, surface: "board" });
+  const timeSummary = formatTimeSummary(time, { waves, surface: "board" });
 
   function setTime(next: TimeSpec | null): void {
     onChange({ ...filters, time: next });
@@ -124,18 +154,14 @@ export function BoardFiltersBar({
   }
 
   const singleMonthValue =
-    filters.time?.kind === "month"
-      ? filters.time.month
-      : filters.time?.kind === "range"
-        ? filters.time.to
-        : anchorMonth;
+    time?.kind === "month" ? time.month : time?.kind === "range" ? time.to : anchorMonth;
 
   const rangeValue =
-    filters.time?.kind === "range"
-      ? { from: filters.time.from, to: filters.time.to }
+    time?.kind === "range"
+      ? { from: time.from, to: time.to }
       : { from: `${anchorMonth.slice(0, 4)}-01`, to: anchorMonth };
 
-  const customCompareValue = defaultCustomComparisonRange(filters.time, anchorMonth, "board_range");
+  const customCompareValue = defaultCustomComparisonRange(time, anchorMonth, "board_range");
 
   const currentTimeTooltip = catalog?.as_of_month
     ? `${timeSummary} · 数据截至 ${monthLabel(catalog.as_of_month)}`
@@ -143,344 +169,351 @@ export function BoardFiltersBar({
 
   return (
     <div
-      className="flex flex-wrap items-center gap-2 rounded-xl border border-trans-10 bg-surface-tertiary px-3 py-2"
+      className={cn(
+        "sticky -top-px z-20 border-b-0.5 bg-surface-primary transition-colors duration-200",
+        stuck ? "border-trans-10 pt-px" : "border-trans-10 md:border-transparent",
+      )}
       data-slot="board-filters-bar"
+      data-stuck={stuck || undefined}
+      ref={barRef}
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <Popover onOpenChange={setTimeOpen} open={timeOpen}>
-          <Tooltip disableHoverablePopup>
-            <TooltipTrigger render={<span className="inline-flex min-w-0" />}>
-              <PopoverTrigger
-                render={
-                  <Button
-                    aria-label="全局时间筛选"
-                    className="max-w-full"
-                    variant={filters.time ? "secondary" : "tertiary"}
-                  />
-                }
-              >
-                <CalendarIcon aria-hidden="true" className="size-3.5 shrink-0 text-secondary" />
-                <span className="truncate">{timeSummary}</span>
-              </PopoverTrigger>
-            </TooltipTrigger>
-            <TooltipPopup>{currentTimeTooltip}</TooltipPopup>
-          </Tooltip>
+      <div className={cn(BOARD_COLUMN, "px-4")}>
+        <div
+          className={cn(
+            "flex justify-between gap-3 py-3.5 md:py-2.5",
+            !stuck && "md:border-trans-10 md:border-t-0.5",
+          )}
+        >
+          <div className="flex min-w-0 gap-1.5 overflow-x-auto pr-4 md:flex-wrap md:overflow-visible md:pr-0">
+            <Popover onOpenChange={setTimeOpen} open={timeOpen}>
+              <Tooltip disableHoverablePopup>
+                <TooltipTrigger render={<span className="inline-flex min-w-0" />}>
+                  <FilterChip
+                    remove={
+                      time ? { label: "清除时间筛选", onClick: () => setTime(null) } : undefined
+                    }
+                  >
+                    <PopoverTrigger
+                      render={
+                        <FilterChipTrigger
+                          aria-label="全局时间筛选"
+                          icon={<CalendarIcon aria-hidden="true" />}
+                          label="时间"
+                          value={time ? timeSummary : undefined}
+                        />
+                      }
+                    />
+                  </FilterChip>
+                </TooltipTrigger>
+                <TooltipPopup>{currentTimeTooltip}</TooltipPopup>
+              </Tooltip>
+              <PopoverPopup align="start" width="flexible">
+                <PopoverListPanel>
+                  <PopupSection>
+                    <PopoverListRow onClick={() => pickTimeAndClose(null)} selected={time === null}>
+                      保持报告默认
+                    </PopoverListRow>
+                  </PopupSection>
 
-          <PopoverPopup align="start" width="flexible">
-            <PopoverListPanel>
-              <PopupSection>
-                <PopoverListRow
-                  onClick={() => pickTimeAndClose(null)}
-                  selected={filters.time === null}
-                >
-                  保持报告默认
-                </PopoverListRow>
-              </PopupSection>
-
-              <PopupSection label="单月">
-                <PopoverListRow
-                  detail={catalog?.as_of_month}
-                  onClick={() => pickTimeAndClose({ kind: "latest_month" })}
-                  selected={filters.time?.kind === "latest_month"}
-                >
-                  最新月份
-                </PopoverListRow>
-                <PopoverListRow
-                  detail={filters.time?.kind === "month" ? filters.time.month : undefined}
-                  onClick={() => {
-                    setTimeOpen(false);
-                    setPicker("single_month");
-                  }}
-                  selected={filters.time?.kind === "month"}
-                >
-                  指定月份…
-                </PopoverListRow>
-              </PopupSection>
-
-              <PopupSection label="滚动与累计">
-                <PopoverListRow
-                  onClick={() => pickTimeAndClose({ kind: "ytd", grain: "month" })}
-                  selected={filters.time?.kind === "ytd"}
-                >
-                  年初至今
-                </PopoverListRow>
-                {TRAILING_MONTH_PRESETS.map((count) => {
-                  const selected = isTrailingPreset(filters.time, "month", count);
-                  return (
+                  <PopupSection label="单月">
                     <PopoverListRow
-                      key={`trailing-m-${count}`}
+                      detail={catalog?.as_of_month}
+                      onClick={() => pickTimeAndClose({ kind: "latest_month" })}
+                      selected={time?.kind === "latest_month"}
+                    >
+                      最新月份
+                    </PopoverListRow>
+                    <PopoverListRow
+                      detail={time?.kind === "month" ? time.month : undefined}
+                      onClick={() => {
+                        setTimeOpen(false);
+                        setPicker("single_month");
+                      }}
+                      selected={time?.kind === "month"}
+                    >
+                      指定月份…
+                    </PopoverListRow>
+                  </PopupSection>
+
+                  <PopupSection label="滚动与累计">
+                    <PopoverListRow
+                      onClick={() => pickTimeAndClose({ kind: "ytd", grain: "month" })}
+                      selected={time?.kind === "ytd"}
+                    >
+                      年初至今
+                    </PopoverListRow>
+                    {TRAILING_MONTH_PRESETS.map((count) => {
+                      const selected = isTrailingPreset(time, "month", count);
+                      return (
+                        <PopoverListRow
+                          key={`trailing-m-${count}`}
+                          onClick={() =>
+                            pickTimeAndClose({
+                              kind: "trailing",
+                              count,
+                              unit: "month",
+                              grain: "month",
+                            })
+                          }
+                          selected={selected}
+                        >
+                          最近 {count} 个月
+                        </PopoverListRow>
+                      );
+                    })}
+                    <PopoverListRow
                       onClick={() =>
                         pickTimeAndClose({
                           kind: "trailing",
-                          count,
-                          unit: "month",
-                          grain: "month",
+                          count: 2,
+                          unit: "year",
+                          grain: "year",
                         })
                       }
-                      selected={selected}
+                      selected={isTrailingPreset(time, "year", 2)}
                     >
-                      最近 {count} 个月
+                      最近 2 年
                     </PopoverListRow>
-                  );
-                })}
-                <PopoverListRow
-                  onClick={() =>
-                    pickTimeAndClose({
-                      kind: "trailing",
-                      count: 2,
-                      unit: "year",
-                      grain: "year",
-                    })
-                  }
-                  selected={isTrailingPreset(filters.time, "year", 2)}
-                >
-                  最近 2 年
-                </PopoverListRow>
-              </PopupSection>
+                  </PopupSection>
 
-              <PopupSection label="自定义区间">
-                <PopoverListRow
-                  detail={
-                    filters.time?.kind === "range"
-                      ? `${filters.time.from} – ${filters.time.to}`
-                      : undefined
-                  }
-                  onClick={() => {
-                    setTimeOpen(false);
-                    setPicker("month_range");
-                  }}
-                  selected={filters.time?.kind === "range"}
-                >
-                  月份区间…
-                </PopoverListRow>
-              </PopupSection>
+                  <PopupSection label="自定义区间">
+                    <PopoverListRow
+                      detail={time?.kind === "range" ? `${time.from} – ${time.to}` : undefined}
+                      onClick={() => {
+                        setTimeOpen(false);
+                        setPicker("month_range");
+                      }}
+                      selected={time?.kind === "range"}
+                    >
+                      月份区间…
+                    </PopoverListRow>
+                  </PopupSection>
 
-              {waves.length > 0 || filters.time?.kind === "observation" ? (
-                <PopupSection label="观测期次">
-                  <PopoverListRow
-                    onClick={() =>
-                      pickTimeAndClose({ kind: "observation", selection: { kind: "latest" } })
-                    }
-                    selected={
-                      filters.time?.kind === "observation" &&
-                      filters.time.selection.kind === "latest"
-                    }
-                  >
-                    最新观测期次
-                  </PopoverListRow>
-                  {([3, 5] as const).map((count) => {
-                    const selected =
-                      filters.time?.kind === "observation" &&
-                      filters.time.selection.kind === "last_n" &&
-                      filters.time.selection.count === count;
-                    return (
+                  {waves.length > 0 || time?.kind === "observation" ? (
+                    <PopupSection label="观测期次">
                       <PopoverListRow
-                        key={`obs-last-${count}`}
                         onClick={() =>
-                          pickTimeAndClose({
-                            kind: "observation",
-                            selection: { kind: "last_n", count },
-                          })
+                          pickTimeAndClose({ kind: "observation", selection: { kind: "latest" } })
                         }
-                        selected={selected}
+                        selected={time?.kind === "observation" && time.selection.kind === "latest"}
                       >
-                        最近 {count} 次观测
+                        最新观测期次
                       </PopoverListRow>
-                    );
-                  })}
-                  {waves.map((wave) => {
-                    const selected = isObservationWave(filters.time, wave.id);
-                    return (
-                      <PopoverListRow
-                        detail={wave.date}
-                        key={wave.id}
-                        onClick={() =>
-                          pickTimeAndClose({
-                            kind: "observation",
-                            selection: { kind: "occurrence", id: wave.id },
-                          })
-                        }
-                        selected={selected}
-                      >
-                        {wave.title}
-                      </PopoverListRow>
-                    );
-                  })}
-                </PopupSection>
-              ) : null}
-            </PopoverListPanel>
-          </PopoverPopup>
-        </Popover>
-
-        {filters.time ? (
-          <Button
-            aria-label="清除时间筛选"
-            onClick={() => setTime(null)}
-            size="icon-xs"
-            variant="tertiary"
-          >
-            <XIcon aria-hidden="true" />
-          </Button>
-        ) : null}
-
-        {filters.time && grains.length > 0 && activeGrain ? (
-          <ToggleGroup
-            aria-label="时间粒度"
-            onValueChange={(selected) => {
-              const picked = grains.find((grain) => grain === selected);
-              if (picked && picked !== activeGrain && filters.time) {
-                setTime(withCalendarGrain(filters.time, picked));
-              }
-            }}
-            value={activeGrain}
-          >
-            {grains.map((grain) => (
-              <ToggleGroupItem key={grain} value={grain}>
-                {GRAIN_LABELS[grain]}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-        ) : null}
-
-        {filters.time && filters.time.kind !== "observation" ? (
-          <Popover onOpenChange={setCompareOpen} open={compareOpen}>
-            <PopoverTrigger
-              render={
-                <Button
-                  aria-label="同期比较"
-                  className="max-w-full"
-                  variant={activeCompare ? "secondary" : "tertiary"}
-                />
-              }
-            >
-              <GitCompareArrowsIcon
-                aria-hidden="true"
-                className="size-3.5 shrink-0 text-secondary"
-              />
-              <span className="truncate">{formatComparisonLabel(filters.time, "board")}</span>
-            </PopoverTrigger>
-            <PopoverPopup align="start" width="flexible">
-              <PopoverListPanel>
-                <PopoverListRow
-                  onClick={() => {
-                    if (filters.time) {
-                      setTime(withTimeCompare(filters.time, undefined));
-                    }
-                    setCompareOpen(false);
-                  }}
-                  selected={!activeCompare}
-                >
-                  不比较
-                </PopoverListRow>
-                {filters.time.kind !== "ytd" ? (
-                  <PopoverListRow
-                    onClick={() => {
-                      if (filters.time) {
-                        setTime(withTimeCompare(filters.time, "previous_period"));
-                      }
-                      setCompareOpen(false);
-                    }}
-                    selected={activeCompare === "previous_period"}
-                  >
-                    {filters.time.kind === "month" || filters.time.kind === "latest_month"
-                      ? "与上月比较"
-                      : "与上一期比较"}
-                  </PopoverListRow>
-                ) : null}
-                <PopoverListRow
-                  onClick={() => {
-                    if (filters.time) {
-                      setTime(withTimeCompare(filters.time, "previous_year"));
-                    }
-                    setCompareOpen(false);
-                  }}
-                  selected={activeCompare === "previous_year"}
-                >
-                  {filters.time.kind === "month" || filters.time.kind === "latest_month"
-                    ? "与去年同月比较"
-                    : "与去年同期比较"}
-                </PopoverListRow>
-                <PopoverListRow
-                  onClick={() => {
-                    setCompareOpen(false);
-                    setPicker("custom_compare");
-                  }}
-                  selected={typeof activeCompare === "object"}
-                >
-                  自定义基准期…
-                </PopoverListRow>
-              </PopoverListPanel>
-            </PopoverPopup>
-          </Popover>
-        ) : null}
-
-        {showOrgFilter ? (
-          <div className="flex items-center gap-1">
-            <Popover onOpenChange={setOrgOpen} open={orgOpen}>
-              <PopoverTrigger
-                render={
-                  <Button
-                    aria-label="全局组织筛选"
-                    className="max-w-full"
-                    variant={orgSelectionCount > 0 ? "secondary" : "tertiary"}
-                  />
-                }
-              >
-                <Building2Icon aria-hidden="true" className="size-3.5 shrink-0 text-secondary" />
-                <span className="truncate">{orgSummary}</span>
-                {orgSelectionCount > 0 ? (
-                  <Badge className="ms-0.5">{orgSelectionCount}</Badge>
-                ) : null}
-              </PopoverTrigger>
-              <PopoverPopup align="start" className="w-[min(calc(100vw-2rem),360px)] p-4">
-                <OrgTree
-                  directory={catalog?.org_directory}
-                  error={catalogError}
-                  isLoading={catalogLoading}
-                  maxHeightClassName="max-h-64"
-                  onChange={handleOrgChange}
-                  value={{
-                    organizations: filters.organizations,
-                    department_ids: filters.department_ids,
-                  }}
-                />
+                      {([3, 5] as const).map((count) => {
+                        const selected =
+                          time?.kind === "observation" &&
+                          time.selection.kind === "last_n" &&
+                          time.selection.count === count;
+                        return (
+                          <PopoverListRow
+                            key={`obs-last-${count}`}
+                            onClick={() =>
+                              pickTimeAndClose({
+                                kind: "observation",
+                                selection: { kind: "last_n", count },
+                              })
+                            }
+                            selected={selected}
+                          >
+                            最近 {count} 次观测
+                          </PopoverListRow>
+                        );
+                      })}
+                      {waves.map((wave) => {
+                        const selected = isObservationWave(time, wave.id);
+                        return (
+                          <PopoverListRow
+                            detail={wave.date}
+                            key={wave.id}
+                            onClick={() =>
+                              pickTimeAndClose({
+                                kind: "observation",
+                                selection: { kind: "occurrence", id: wave.id },
+                              })
+                            }
+                            selected={selected}
+                          >
+                            {wave.title}
+                          </PopoverListRow>
+                        );
+                      })}
+                    </PopupSection>
+                  ) : null}
+                </PopoverListPanel>
               </PopoverPopup>
             </Popover>
-            {orgSelectionCount > 0 ? (
-              <Button
-                aria-label="清除组织筛选"
-                onClick={() => handleOrgChange({ organizations: [], department_ids: [] })}
-                size="icon-xs"
-                variant="tertiary"
-              >
-                <XIcon aria-hidden="true" />
-              </Button>
+
+            {time && grains.length > 0 && activeGrain ? (
+              <Popover onOpenChange={setGrainOpen} open={grainOpen}>
+                <FilterChip>
+                  <PopoverTrigger
+                    render={
+                      <FilterChipTrigger
+                        aria-label="时间粒度"
+                        icon={<Rows3Icon aria-hidden="true" />}
+                        label="粒度"
+                        value={GRAIN_LABELS[activeGrain]}
+                      />
+                    }
+                  />
+                </FilterChip>
+                <PopoverPopup align="start" width="x-small">
+                  <PopoverListPanel>
+                    {grains.map((grain) => (
+                      <PopoverListRow
+                        key={grain}
+                        onClick={() => {
+                          if (grain !== activeGrain) {
+                            setTime(withCalendarGrain(time, grain));
+                          }
+                          setGrainOpen(false);
+                        }}
+                        selected={grain === activeGrain}
+                      >
+                        {GRAIN_LABELS[grain]}
+                      </PopoverListRow>
+                    ))}
+                  </PopoverListPanel>
+                </PopoverPopup>
+              </Popover>
+            ) : null}
+
+            {time && time.kind !== "observation" ? (
+              <Popover onOpenChange={setCompareOpen} open={compareOpen}>
+                <FilterChip
+                  remove={
+                    activeCompare && time
+                      ? {
+                          label: "清除同期比较",
+                          onClick: () => setTime(withTimeCompare(time, undefined)),
+                        }
+                      : undefined
+                  }
+                >
+                  <PopoverTrigger
+                    render={
+                      <FilterChipTrigger
+                        aria-label="同期比较"
+                        icon={<GitCompareArrowsIcon aria-hidden="true" />}
+                        label="比较"
+                        value={activeCompare ? formatComparisonLabel(time, "board") : undefined}
+                      />
+                    }
+                  />
+                </FilterChip>
+                <PopoverPopup align="start" width="flexible">
+                  <PopoverListPanel>
+                    <PopoverListRow
+                      onClick={() => {
+                        setTime(withTimeCompare(time, undefined));
+                        setCompareOpen(false);
+                      }}
+                      selected={!activeCompare}
+                    >
+                      不比较
+                    </PopoverListRow>
+                    {time.kind !== "ytd" ? (
+                      <PopoverListRow
+                        onClick={() => {
+                          setTime(withTimeCompare(time, "previous_period"));
+                          setCompareOpen(false);
+                        }}
+                        selected={activeCompare === "previous_period"}
+                      >
+                        {time.kind === "month" || time.kind === "latest_month"
+                          ? "与上月比较"
+                          : "与上一期比较"}
+                      </PopoverListRow>
+                    ) : null}
+                    <PopoverListRow
+                      onClick={() => {
+                        setTime(withTimeCompare(time, "previous_year"));
+                        setCompareOpen(false);
+                      }}
+                      selected={activeCompare === "previous_year"}
+                    >
+                      {time.kind === "month" || time.kind === "latest_month"
+                        ? "与去年同月比较"
+                        : "与去年同期比较"}
+                    </PopoverListRow>
+                    <PopoverListRow
+                      onClick={() => {
+                        setCompareOpen(false);
+                        setPicker("custom_compare");
+                      }}
+                      selected={typeof activeCompare === "object"}
+                    >
+                      自定义基准期…
+                    </PopoverListRow>
+                  </PopoverListPanel>
+                </PopoverPopup>
+              </Popover>
+            ) : null}
+
+            {showOrgFilter ? (
+              <Popover onOpenChange={setOrgOpen} open={orgOpen}>
+                <FilterChip
+                  remove={
+                    orgSelectionCount > 0
+                      ? {
+                          label: "清除组织筛选",
+                          onClick: () => handleOrgChange({ organizations: [], department_ids: [] }),
+                        }
+                      : undefined
+                  }
+                >
+                  <PopoverTrigger
+                    render={
+                      <FilterChipTrigger
+                        aria-label="全局组织筛选"
+                        icon={<Building2Icon aria-hidden="true" />}
+                        label="组织"
+                        title={orgSummary}
+                        value={orgSelectionCount > 0 ? orgSummary : undefined}
+                      />
+                    }
+                  />
+                </FilterChip>
+                <PopoverPopup align="start" className="w-[min(calc(100vw-2rem),360px)] p-4">
+                  <OrgTree
+                    directory={catalog?.org_directory}
+                    error={catalogError}
+                    isLoading={catalogLoading}
+                    maxHeightClassName="max-h-64"
+                    onChange={handleOrgChange}
+                    value={{
+                      organizations: filters.organizations,
+                      department_ids: filters.department_ids,
+                    }}
+                  />
+                </PopoverPopup>
+              </Popover>
             ) : null}
           </div>
-        ) : null}
-      </div>
 
-      {mode === "view" && !matchesDefault ? (
-        <div className="ms-auto flex flex-wrap items-center gap-1.5">
-          {onReset ? (
-            <Button onClick={onReset} size="xs" variant="tertiary">
-              <RotateCcwIcon aria-hidden="true" />
-              恢复默认
-            </Button>
-          ) : null}
-          {canSaveAsDefault && onSaveAsDefault ? (
-            <Button
-              loading={savingDefaults}
-              onClick={onSaveAsDefault}
-              size="xs"
-              variant="secondary"
-            >
-              <BookmarkCheckIcon aria-hidden="true" />
-              将当前筛选存为默认
-            </Button>
+          {mode === "view" && !matchesDefault ? (
+            <div className="flex shrink-0 items-center gap-1.5">
+              {onReset ? (
+                <Button onClick={onReset} size="xs" variant="tertiary">
+                  <RotateCcwIcon aria-hidden="true" />
+                  恢复默认
+                </Button>
+              ) : null}
+              {canSaveAsDefault && onSaveAsDefault ? (
+                <Button
+                  loading={savingDefaults}
+                  onClick={onSaveAsDefault}
+                  size="xs"
+                  variant="secondary"
+                >
+                  <BookmarkCheckIcon aria-hidden="true" />
+                  将当前筛选存为默认
+                </Button>
+              ) : null}
+            </div>
           ) : null}
         </div>
-      ) : null}
+      </div>
 
       <MonthPickerDialog
         current={catalog?.as_of_month}
@@ -521,8 +554,8 @@ export function BoardFiltersBar({
           if (!open) setPicker(null);
         }}
         onValueChange={({ from, to }) => {
-          if (filters.time) {
-            setTime(withTimeCompare(filters.time, { kind: "custom", from, to }));
+          if (time) {
+            setTime(withTimeCompare(time, { kind: "custom", from, to }));
           }
         }}
         open={picker === "custom_compare"}

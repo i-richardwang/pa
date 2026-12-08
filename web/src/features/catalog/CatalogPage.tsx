@@ -349,9 +349,9 @@ export function CatalogPage({
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-[56%]">指标名称</TableHead>
-                    <TableHead className="w-[24%]">指标域</TableHead>
-                    <TableHead className="w-[20%]">格式 / 口径</TableHead>
+                    <TableHead className="w-[60%]">指标名称</TableHead>
+                    <TableHead className="w-[15%]">指标域</TableHead>
+                    <TableHead className="w-[23%]">格式 / 口径</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -371,7 +371,7 @@ export function CatalogPage({
                           restricted={measure.sensitivity === "restricted"}
                           title={measure.title}
                         />
-                        <TableCell className="px-2 py-3">
+                        <TableCell className="px-1.5">
                           {domain ? (
                             <ListCategoryPill
                               onClick={(event) => {
@@ -404,9 +404,9 @@ export function CatalogPage({
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-[58%]">维度名称</TableHead>
-                    <TableHead className="w-[24%]">维度组</TableHead>
-                    <TableHead className="w-[18%]">类型</TableHead>
+                    <TableHead className="w-[60%]">维度名称</TableHead>
+                    <TableHead className="w-[15%]">维度组</TableHead>
+                    <TableHead className="w-[23%]">类型</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -425,7 +425,7 @@ export function CatalogPage({
                           fallback="暂无维度说明"
                           title={dimension.title}
                         />
-                        <TableCell className="px-2 py-3">
+                        <TableCell className="px-1.5">
                           <ListCategoryPill>{group?.title ?? "其他维度"}</ListCategoryPill>
                         </TableCell>
                         <TableCell className="text-secondary">

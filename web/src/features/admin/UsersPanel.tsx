@@ -124,7 +124,7 @@ export function UsersPanel({
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-5">
       <ListControlBar
         left={
           <ListSegmentGroup label="按角色筛选">

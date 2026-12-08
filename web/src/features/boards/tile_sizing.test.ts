@@ -6,7 +6,6 @@ import {
   BOARD_GRID_COLS,
   type BoardDraftTile,
   buildResponsiveLayouts,
-  clampTileLayout,
   clampTileRect,
   createReportTile,
   createTextTile,
@@ -16,8 +15,8 @@ import {
   hasDuplicateReport,
   MIN_ROW_HEIGHT,
   mobileTileHeight,
-  moveTileDown,
-  moveTileUp,
+  moveTile,
+  normalizeBoardTiles,
   newTileId,
   nextTileRect,
   rectsOverlap,
@@ -70,7 +69,7 @@ describe("tile sizing invariants", () => {
     });
   });
 
-  test("clampTileLayout clamps every tile in a board layout", () => {
+  test("normalizing a board clamps each tile to its size and grid bounds", () => {
     const tiles: BoardDraftTile[] = [
       {
         id: "t1",
@@ -92,7 +91,7 @@ describe("tile sizing invariants", () => {
         h: 1,
       },
     ];
-    const clamped = clampTileLayout(tiles);
+    const clamped = normalizeBoardTiles(tiles);
     expect(clamped[0]).toMatchObject({ x: 9, y: 0, w: 3, h: 2 });
     expect(clamped[1]).toMatchObject({ x: 0, y: 0, w: 2, h: 2 });
   });
@@ -177,23 +176,23 @@ describe("keyboard reordering", () => {
     h: 3,
   };
 
-  test("moveTileDown and moveTileUp swap reading order and respect boundaries", () => {
+  test("moving a tile swaps reading order and respects boundaries", () => {
     const initial = [tileA, tileB, tileC];
-    expect(tilesInReadingOrder(moveTileUp(initial, "tile-a")).map((t) => t.id)).toEqual([
+    expect(tilesInReadingOrder(moveTile(initial, "tile-a", "up")).map((t) => t.id)).toEqual([
       "tile-a",
       "tile-b",
       "tile-c",
     ]);
-    expect(tilesInReadingOrder(moveTileDown(initial, "tile-c")).map((t) => t.id)).toEqual([
+    expect(tilesInReadingOrder(moveTile(initial, "tile-c", "down")).map((t) => t.id)).toEqual([
       "tile-a",
       "tile-b",
       "tile-c",
     ]);
 
-    const afterDown = moveTileDown(initial, "tile-a");
+    const afterDown = moveTile(initial, "tile-a", "down");
     expect(tilesInReadingOrder(afterDown).map((t) => t.id)).toEqual(["tile-b", "tile-a", "tile-c"]);
 
-    const afterUp = moveTileUp(afterDown, "tile-a");
+    const afterUp = moveTile(afterDown, "tile-a", "up");
     expect(tilesInReadingOrder(afterUp).map((t) => t.id)).toEqual(["tile-a", "tile-b", "tile-c"]);
   });
 
@@ -218,7 +217,7 @@ describe("keyboard reordering", () => {
       h: 5,
     };
 
-    const swapped = moveTileDown([narrowText, chart], "narrow-text");
+    const swapped = moveTile([narrowText, chart], "narrow-text", "down");
     const ordered = tilesInReadingOrder(swapped);
     expect(ordered.map((t) => t.id)).toEqual(["wide-chart", "narrow-text"]);
 

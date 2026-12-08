@@ -49,7 +49,6 @@ export type AppShellProps = {
   navGroups?: readonly NavMainGroup[];
   title?: string;
   listChrome?: boolean;
-  mainSurface?: "card" | "canvas";
   defaultSidebarOpen?: boolean;
   theme?: ThemePreference;
   onThemeChange?: (theme: ThemePreference) => void;
@@ -70,7 +69,6 @@ export function AppShell({
   navGroups,
   title,
   listChrome = false,
-  mainSurface = "card",
   defaultSidebarOpen = true,
   theme,
   onThemeChange,
@@ -176,7 +174,7 @@ export function AppShell({
           theme={theme}
           user={user}
         />
-        <SidebarInset className={cn("min-h-0", mainSurface === "canvas" && "bg-app-background")}>
+        <SidebarInset className="min-h-0">
           <MainColumn
             listChrome={listChrome}
             onNavigate={onNavigate}

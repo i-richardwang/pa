@@ -2,6 +2,7 @@ export * from "./copy_button.tsx";
 export * from "./echo_pill.tsx";
 export * from "./empty_panel.tsx";
 export * from "./error_boundary.tsx";
+export * from "./filter_chip.tsx";
 export * from "./member_icon.tsx";
 export * from "./org_tree.tsx";
 export * from "./settings_kit.tsx";
