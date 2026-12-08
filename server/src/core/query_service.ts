@@ -1,4 +1,5 @@
 import {
+  defaultPresentation,
   queryOverrides,
   normalizeChannelPool,
   reconcilePresentation,
@@ -17,7 +18,7 @@ import { isDeepStrictEqual } from "node:util";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { resultPresentation } from "./result_presentation.ts";
 import { z } from "zod";
-import type { Principal } from "../engine/access_control.ts";
+import { authorizeCatalog, type Principal } from "../engine/access_control.ts";
 import {
   NotFoundError,
   ValidationError,
@@ -129,13 +130,24 @@ export function createRunStore(
     p: Principal,
     input: SemanticQuery,
     view?: Presentation,
-    options?: { source?: QueryRunSource; title?: string; reconcileChannels?: boolean },
+    options?: {
+      source?: QueryRunSource;
+      title?: string;
+      reconcileChannels?: boolean;
+      workbenchSessionId?: string;
+      signal?: AbortSignal;
+    },
   ) {
     const source = options?.source ?? "explore";
     const start = performance.now();
     try {
       const query = semanticQuery.parse(input),
-        requested = presentation.parse(view ?? { type: "table" }),
+        requested = presentation.parse(
+          view ??
+            defaultPresentation(query, authorizeCatalog(engine.catalog, p), {
+              as_of_month: engine.snapshot.asOfMonth,
+            }),
+        ),
         result = await executeQuery(engine, p, query);
       const savedView = options?.reconcileChannels
         ? reconcilePresentation(requested, normalizeChannelPool(result, requested.type, "all"), {
@@ -143,6 +155,7 @@ export function createRunStore(
           })
         : requested;
       const display = resultPresentation(result, savedView, !!query.summary);
+      options?.signal?.throwIfAborted();
       const run_id = randomUUID();
       prune();
       const metadata = {
@@ -154,7 +167,7 @@ export function createRunStore(
         duration_ms: Math.round(performance.now() - start),
       };
       db.prepare(
-        "INSERT INTO query_run(id,user_id,query_ir_json,metadata_json,expires_at,source,title) VALUES(?,?,?,?,?,?,?)",
+        "INSERT INTO query_run(id,user_id,query_ir_json,metadata_json,expires_at,source,title,workbench_session_id) VALUES(?,?,?,?,?,?,?,?)",
       ).run(
         run_id,
         p.userId,
@@ -163,6 +176,7 @@ export function createRunStore(
         new Date(Date.now() + runRetentionDays[source] * 86400000).toISOString(),
         source,
         options?.title ?? result.structure_title,
+        options?.workbenchSessionId ?? null,
       );
       usage.log(p, "run_query", "ok", performance.now() - start, {
         subject: queryUsageSubject(query),
@@ -178,6 +192,7 @@ export function createRunStore(
         explore_url: `${baseUrl}/explore?from_run=${run_id}`,
       };
     } catch (e) {
+      if (options?.signal?.aborted) throw e;
       const { error } = describeError(e);
       usage.log(p, "run_query", "error", performance.now() - start, {
         error_code: error.code,
@@ -211,8 +226,15 @@ export function createRunStore(
             .filter(([, label]) => label.toLowerCase().includes(needle))
             .map(([key]) => key)
         : [];
+      // 每个工作台会话保留最新运行和创建过导出票据的运行；分页与总数共用此范围。
       const filter = `FROM query_run WHERE user_id=?
         AND source IN (SELECT value FROM json_each(?))
+        AND (workbench_session_id IS NULL
+          OR NOT EXISTS (SELECT 1 FROM query_run AS newer
+            WHERE newer.user_id=query_run.user_id AND newer.workbench_session_id=query_run.workbench_session_id
+              AND newer.rowid>query_run.rowid)
+          OR EXISTS (SELECT 1 FROM export_audit
+            WHERE export_audit.run_id=query_run.id AND export_audit.outcome='created'))
         AND julianday(created_at)>=coalesce(julianday(?), julianday('now',?))
         AND (? IS NULL OR julianday(created_at)<=julianday(?))
         AND (? = ''

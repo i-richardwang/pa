@@ -467,6 +467,27 @@ export const PRESENTATION_LIMITS = {
   maxKpiMetrics: 12,
   maxTableLeafColumns: MAX_TABLE_LEAF_COLUMNS,
 } as const;
+
+function defaultChartType(pool: ChannelPool): ChannelForm | undefined {
+  if (pool.timeShape === "series") return "line";
+  if (pool.dimensions.length) return "bar";
+  return pool.measures.length <= PRESENTATION_LIMITS.maxKpiMetrics ? "kpi" : undefined;
+}
+
+export function defaultPresentation(
+  query: SemanticQuery,
+  source: PresentationCatalog,
+  options: Omit<PoolOptions, "viewType"> = {},
+): Presentation {
+  const pool = deriveChannelPoolFromQuery(query, source, options);
+  const type = query.summary ? undefined : defaultChartType(pool);
+  const channels = type && assignChannels(type, pool);
+  const shown = channels ? channels.y.length + (channels.y2?.length ?? 0) : 0;
+  // 默认图型须能呈现查询的全部指标。
+  if (!type || shown !== (pool.defaultMeasures ?? pool.measures).length) return { type: "table" };
+  return { type };
+}
+
 function parsePresentationIntent(input: PresentationIntent): PresentationIntent {
   const intent = presentationIntent.parse(input);
   if (intent.orientation !== undefined && intent.type !== "bar")

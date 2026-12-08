@@ -1,6 +1,7 @@
 import { metricDisplayTitle } from "#/lib/query_history";
 import type { CatalogDto, Presentation, ValueFormat } from "@pa/semantic";
 import {
+  canonicalSerialize,
   type CalcColumn,
   type CalcOperand,
   type CalcOperator,
@@ -10,9 +11,9 @@ import {
   nextColumnKey,
   type PercentOfTotalColumn,
   type QueryColumn,
-  wavesForMetrics,
   type WorkbenchDraft,
 } from "./draft_types";
+import { defaultExploreTime } from "./draft_validation";
 
 export function addMetricColumn(
   draft: WorkbenchDraft,
@@ -21,13 +22,10 @@ export function addMetricColumn(
 ): WorkbenchDraft {
   const key = nextColumnKey(draft.query, metricId, catalog);
   const column: MetricColumn = { kind: "metric", key, metric: metricId };
-  let nextTime = draft.query.time;
-  if (draft.query.columns.length === 0 && draft.query.time.kind === "latest_month") {
-    const measure = catalog?.measures.find((m) => m.id === metricId);
-    if (measure && !measure.feasibility.calendar && wavesForMetrics(catalog, [metricId])?.length) {
-      nextTime = { kind: "observation", selection: { kind: "latest" } };
-    }
-  }
+  const untouchedTime =
+    draft.query.columns.length === 0 &&
+    canonicalSerialize(draft.query.time) === canonicalSerialize(defaultExploreTime(catalog));
+  const nextTime = untouchedTime ? defaultExploreTime(catalog, [metricId]) : draft.query.time;
   return {
     ...draft,
     query: {

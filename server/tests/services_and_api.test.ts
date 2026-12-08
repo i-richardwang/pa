@@ -47,7 +47,11 @@ test("Report CAS, revision retention, board defaults, live projections and owner
     try {
       await migrateDatabase(db);
       const s = createServices(db, engine, config.baseUrl);
-      const report = s.reports.create(analyst, { name: "Draft", query });
+      const report = s.reports.create(analyst, {
+        name: "Draft",
+        query,
+        presentation: { type: "table" },
+      });
       assert.throws(() => s.reports.get(viewer, report.id), NotFoundError);
       assert.throws(() => s.reports.create(viewer, { name: "New", query }), ForbiddenError);
       const shared = s.reports.update(
@@ -669,7 +673,7 @@ test("explore history paginates by source, retains origin TTLs and audits the bo
         assert.equal(s.query.listQueryRuns(admin, { search: term }).total, 0);
       assert.equal(s.query.listQueryRuns(admin, { search: "Explore title" }).total, 1);
       assert.equal(s.query.listQueryRuns(admin, { search: "探索" }).total, 1);
-      assert.equal(s.query.listQueryRuns(admin, { search: "表格" }).total, 2);
+      assert.equal(s.query.listQueryRuns(admin, { search: "柱状图" }).total, 2);
       assert.equal(s.query.listQueryRuns(viewer).total, 0);
       await s.query.inspectRecords(admin, {
         report_id: report.id,
@@ -697,6 +701,46 @@ test("explore history paginates by source, retains origin TTLs and audits the bo
           .map((r) => (r as { ref: string | null }).ref),
         [report.id, null, null],
       );
+    } finally {
+      db.close();
+    }
+  }));
+
+test("aborted runs are not saved and history lists the newest run of each workbench session", () =>
+  withSample(async (engine) => {
+    const db = await openSqlite(":memory:");
+    try {
+      await migrateDatabase(db);
+      const s = createServices(db, engine, config.baseUrl);
+      const count = (table: string) =>
+        (db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
+      const cancelled = new AbortController();
+      cancelled.abort();
+      await assert.rejects(
+        s.query.runQuery(admin, query, undefined, { signal: cancelled.signal }),
+        { name: "AbortError" },
+      );
+      assert.equal(count("query_run"), 0);
+      assert.equal(count("usage_log"), 0);
+
+      const workbenchSessionId = "0b0f8f8e-6a1c-4f5e-9a51-1d2a7c3e4b50";
+      const other = "6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f";
+      const superseded = await s.query.runQuery(admin, query, undefined, { workbenchSessionId });
+      const exported = await s.query.runQuery(admin, query, undefined, { workbenchSessionId });
+      s.query.createExportTicket(admin, { run_id: exported.run_id });
+      const latest = await s.query.runQuery(admin, query, undefined, { workbenchSessionId });
+      const otherLatest = await s.query.runQuery(admin, query, undefined, {
+        workbenchSessionId: other,
+      });
+      const unscoped = await s.query.runQuery(admin, query);
+      const listed = s.query.listQueryRuns(admin);
+      assert.equal(listed.total, 4);
+      assert.deepEqual(
+        listed.runs.map((run) => run.run_id),
+        [unscoped, otherLatest, latest, exported].map((run) => run.run_id),
+      );
+      assert.equal(s.query.getQueryRun(admin, superseded.run_id).run_id, superseded.run_id);
+      assert.ok(s.query.createExportTicket(admin, { run_id: superseded.run_id }).download_url);
     } finally {
       db.close();
     }

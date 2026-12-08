@@ -39,7 +39,7 @@ export function isValidYearMonth(value: string | undefined): value is string {
   return yearMonth.safeParse(value).success;
 }
 
-function shiftYearMonth(ym: string, deltaMonths: number): string {
+export function shiftYearMonth(ym: string, deltaMonths: number): string {
   if (!isValidYearMonth(ym)) return ym;
   const total = Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5)) - 1 + deltaMonths;
   const year = Math.floor(total / 12);

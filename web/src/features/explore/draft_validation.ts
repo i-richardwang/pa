@@ -22,6 +22,35 @@ import {
   wavesForMetrics,
 } from "./draft_types";
 
+const DEFAULT_EXPLORE_TIMES: readonly TimeSpec[] = [
+  { kind: "trailing", count: 12, unit: "month", grain: "month" },
+  { kind: "ytd", grain: "month" },
+  { kind: "latest_month" },
+];
+
+export function defaultExploreTime(
+  catalog: CatalogDto | undefined,
+  metricIds: readonly string[] = [],
+): TimeSpec {
+  const measures = metricIds.map((id) => catalog?.measures.find((m) => m.id === id));
+  if (
+    measures.length > 0 &&
+    measures.every((m) => m && !m.feasibility.calendar) &&
+    wavesForMetrics(catalog, metricIds)?.length
+  ) {
+    return { kind: "observation", selection: { kind: "latest" } };
+  }
+  const query: SemanticQuery = {
+    time: DEFAULT_EXPLORE_TIMES[0],
+    columns: metricIds.map((metric, index) => ({ kind: "metric", key: `m${index}`, metric })),
+  };
+  return (
+    DEFAULT_EXPLORE_TIMES.find(
+      (time) => !catalog || !timeOptionReason(catalog, { ...query, time }, time),
+    ) ?? { kind: "latest_month" }
+  );
+}
+
 function collectEmptyFilterDiagnostics(
   filters: readonly QueryFilter[] | undefined,
   fieldPrefix: string,
@@ -103,7 +132,7 @@ export function validateDraftFeasibility(catalog: CatalogDto, query: SemanticQue
         code: "empty_columns",
         field: "columns",
         message: "请至少添加一个指标",
-        suggestion: "在右侧「指标」栏中添加指标后再运行。",
+        suggestion: "在右侧「指标」栏中添加指标后即可查看结果。",
       },
     ];
   }

@@ -1,5 +1,6 @@
 import { queryRunTitle, DEFAULT_DRAFT_NAME, metricDisplayTitle } from "#/lib/query_history";
 import {
+  defaultPresentation,
   deriveChannelPoolFromQuery,
   reconcilePresentation,
   type CatalogDto,
@@ -9,12 +10,8 @@ import {
   type TimeSpec,
 } from "@pa/semantic";
 import { removeColumn } from "./draft_columns";
-import {
-  type QueryColumn,
-  type QueryFilter,
-  wavesForMetrics,
-  type WorkbenchDraft,
-} from "./draft_types";
+import { canonicalSerialize, type QueryFilter, type WorkbenchDraft } from "./draft_types";
+import { defaultExploreTime } from "./draft_validation";
 
 export function createEmptyDraft(options?: {
   metric?: string;
@@ -22,34 +19,34 @@ export function createEmptyDraft(options?: {
   catalog?: CatalogDto;
 }): WorkbenchDraft {
   const catalog = options?.catalog;
-  const columns: QueryColumn[] = [];
-  let time: TimeSpec = { kind: "latest_month" };
-
-  if (options?.metric) {
-    const measure = catalog?.measures.find((item) => item.id === options.metric);
-    columns.push({ kind: "metric", key: options.metric, metric: options.metric });
-    if (measure && !measure.feasibility.calendar) {
-      const waves = wavesForMetrics(catalog, [measure.id]);
-      if (waves?.length) {
-        time = { kind: "observation", selection: { kind: "latest" } };
-      }
-    }
-  }
-
-  const dimensions = options?.dim ? [options.dim] : undefined;
-  const name = options?.metric ? metricDisplayTitle(catalog, options.metric) : DEFAULT_DRAFT_NAME;
-
-  return {
-    name,
-    query: {
-      ...(dimensions ? { dimensions } : {}),
-      time,
-      columns,
-    },
-    presentation: { type: "table" },
-    visibility: "private",
-    is_official: false,
+  const metrics = options?.metric ? [options.metric] : [];
+  const query: SemanticQuery = {
+    ...(options?.dim ? { dimensions: [options.dim] } : {}),
+    time: defaultExploreTime(catalog, metrics),
+    columns: metrics.map((metric) => ({ kind: "metric", key: metric, metric })),
   };
+  return withDerivedPresentation(
+    {
+      name: options?.metric ? metricDisplayTitle(catalog, options.metric) : DEFAULT_DRAFT_NAME,
+      query,
+      presentation: { type: "table" },
+      autoPresentation: true,
+      visibility: "private",
+      is_official: false,
+    },
+    catalog,
+  );
+}
+
+export function withDerivedPresentation(
+  draft: WorkbenchDraft,
+  catalog: CatalogDto | undefined,
+): WorkbenchDraft {
+  if (!draft.autoPresentation || !catalog) return draft;
+  const presentation = defaultPresentation(draft.query, catalog);
+  return canonicalSerialize(presentation) === canonicalSerialize(draft.presentation)
+    ? draft
+    : { ...draft, presentation };
 }
 
 export function draftFromReport(report: ReportDto): WorkbenchDraft {
@@ -57,6 +54,7 @@ export function draftFromReport(report: ReportDto): WorkbenchDraft {
     name: report.name,
     query: report.query_ir,
     presentation: report.presentation,
+    autoPresentation: false,
     visibility: report.visibility,
     is_official: report.is_official,
   };
@@ -70,6 +68,7 @@ export function draftFromQueryRun(
     name: queryRunTitle(run.query, run.structure_title, catalog),
     query: run.query,
     presentation: run.presentation,
+    autoPresentation: false,
     visibility: "private",
     is_official: false,
   };
@@ -110,6 +109,7 @@ export function setDraftPresentation(
   return {
     ...draft,
     presentation,
+    autoPresentation: false,
   };
 }
 

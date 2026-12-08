@@ -1,4 +1,5 @@
 import {
+  defaultPresentation,
   type queryOverrides,
   reportCreate,
   reportPatch,
@@ -94,7 +95,11 @@ export function createReportService(
     authorOnly(p);
     const data = reportCreate.parse(input);
     if (data.is_official !== undefined) adminOnly(p);
-    const view = data.presentation ?? { type: "table" };
+    const view =
+      data.presentation ??
+      defaultPresentation(data.query, authorizeCatalog(engine.catalog, p), {
+        as_of_month: engine.snapshot.asOfMonth,
+      });
     validate(p, data.query, view);
     const id = randomUUID();
     return transaction(db, () => {
@@ -217,7 +222,12 @@ export function createReportService(
     },
     archive: (p: Principal, id: string, r: number) => change(p, id, {}, r, true),
     restore: (p: Principal, id: string, r: number) => change(p, id, {}, r, false),
-    async run(p: Principal, id: string, input: z.input<typeof queryOverrides> = {}) {
+    async run(
+      p: Principal,
+      id: string,
+      input: z.input<typeof queryOverrides> = {},
+      signal?: AbortSignal,
+    ) {
       const r = active(p, id),
         q = effectiveQuery(r.query_ir, input);
       return {
@@ -225,6 +235,7 @@ export function createReportService(
           reconcileChannels: q.changed,
           source: "report",
           title: r.name,
+          signal,
         })),
         time_override_status: q.time_override_status,
       };

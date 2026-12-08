@@ -1,105 +1,152 @@
-import type { PickerDialogMode } from "./time_helpers";
 import { monthRangeLabel } from "@pa/result-view";
 import { type TimeSpec, withTimeCompare } from "@pa/semantic";
 import { GitCompareArrowsIcon } from "lucide-react";
 import type * as React from "react";
+import { useState } from "react";
 import {
   Button,
+  MonthPickerDialog,
+  MonthRangePickerDialog,
   Popover,
   PopoverListPanel,
+  PopoverListRow,
   PopoverPopup,
   PopoverTrigger,
   PopupTitle,
+  Tooltip,
+  TooltipPopup,
+  TooltipTrigger,
 } from "#/ui/index";
-import { currentComparisonOption, formatComparisonLabel } from "#/ui/kit/time_presentation";
-import { TimeDisabledRow } from "./TimeWindowPopover";
+import {
+  currentComparisonOption,
+  defaultCustomComparisonRange,
+  formatComparisonLabel,
+} from "#/ui/kit/time_presentation";
+import type { TimeCommit } from "./use_time_commit";
+
+function ComparisonRow({
+  label,
+  detail,
+  selected,
+  disabledReason,
+  onSelect,
+}: {
+  label: string;
+  detail?: string;
+  selected: boolean;
+  disabledReason?: string;
+  onSelect: () => void;
+}): React.ReactElement {
+  const row = (
+    <PopoverListRow
+      detail={detail}
+      onClick={onSelect}
+      selected={selected}
+      unavailable={Boolean(disabledReason)}
+    >
+      {label}
+    </PopoverListRow>
+  );
+  if (!disabledReason) return row;
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<div className="w-full" />}>{row}</TooltipTrigger>
+      <TooltipPopup side="right">{disabledReason}</TooltipPopup>
+    </Tooltip>
+  );
+}
 
 export function TimeComparisonPopover({
-  open,
-  onOpenChange,
   value,
-  compact,
-  isSingleMonthPrimary,
-  customCompareRange,
+  anchor,
   reasonFor,
-  onCommit,
-  onOpenPicker,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  commit,
+}: TimeCommit & {
   value: TimeSpec;
-  compact: boolean;
-  isSingleMonthPrimary: boolean;
-  customCompareRange: { from: string; to: string };
-  reasonFor: (candidate: TimeSpec) => string | undefined;
-  onCommit: (next: TimeSpec, closePopover?: () => void) => boolean;
-  onOpenPicker: (mode: Exclude<PickerDialogMode, null>) => void;
+  anchor: string;
 }): React.ReactElement {
-  const close = () => onOpenChange(false);
+  const [open, setOpen] = useState(false);
+  const [picker, setPicker] = useState<"month" | "range" | null>(null);
+  const singleMonth = value.kind === "month" || value.kind === "latest_month";
+  const option = currentComparisonOption(value);
+  const customRange = defaultCustomComparisonRange(value, anchor, "prior_year");
+  const choose = (next: TimeSpec) => {
+    if (commit(next)) setOpen(false);
+  };
+  const commitCustom = (range: { from: string; to: string }) =>
+    commit(withTimeCompare(value, { kind: "custom", ...range }));
 
   return (
-    <Popover onOpenChange={onOpenChange} open={open}>
-      <PopoverTrigger
-        render={
-          <Button
-            aria-label="同期比较"
-            className="min-w-0"
-            size={compact ? "xs" : "default"}
-            variant="secondary"
-          />
-        }
-      >
-        <GitCompareArrowsIcon aria-hidden="true" className="size-3.5 shrink-0" />
-        <span className="truncate">{formatComparisonLabel(value)}</span>
-      </PopoverTrigger>
-      <PopoverPopup align="start" side="top" width="flexible">
-        <PopoverListPanel>
-          <PopupTitle>时间对比</PopupTitle>
-          <TimeDisabledRow
-            label="无对比"
-            onSelect={() => onCommit(withTimeCompare(value, undefined), close)}
-            selected={currentComparisonOption(value) === "none"}
-          />
-          <TimeDisabledRow
-            disabledReason={
-              value.kind === "ytd"
-                ? "年初至今的上一期会跨年，仅支持去年同期或自定义对比"
-                : reasonFor(withTimeCompare(value, "previous_period"))
-            }
-            label={isSingleMonthPrimary ? "上月" : "上一期间"}
-            onSelect={() => onCommit(withTimeCompare(value, "previous_period"), close)}
-            selected={currentComparisonOption(value) === "previous_period"}
-          />
-          <TimeDisabledRow
-            disabledReason={reasonFor(withTimeCompare(value, "previous_year"))}
-            label={isSingleMonthPrimary ? "去年同月" : "去年同期"}
-            onSelect={() => onCommit(withTimeCompare(value, "previous_year"), close)}
-            selected={currentComparisonOption(value) === "previous_year"}
-          />
-          <TimeDisabledRow
-            detail={
-              currentComparisonOption(value) === "custom"
-                ? monthRangeLabel(customCompareRange.from, customCompareRange.to)
-                : "选择基期"
-            }
-            disabledReason={reasonFor(
-              withTimeCompare(value, {
-                kind: "custom",
-                from: customCompareRange.from,
-                to: customCompareRange.to,
-              }),
-            )}
-            label="自定义对比期间…"
-            onSelect={() => {
-              close();
-              onOpenPicker(
-                isSingleMonthPrimary ? { kind: "compare_month" } : { kind: "compare_range" },
-              );
-            }}
-            selected={currentComparisonOption(value) === "custom"}
-          />
-        </PopoverListPanel>
-      </PopoverPopup>
-    </Popover>
+    <>
+      <Popover onOpenChange={setOpen} open={open}>
+        <PopoverTrigger
+          render={<Button aria-label="同期比较" className="min-w-0" variant="secondary" />}
+        >
+          <GitCompareArrowsIcon aria-hidden="true" className="shrink-0" />
+          <span className="truncate">{formatComparisonLabel(value)}</span>
+        </PopoverTrigger>
+        <PopoverPopup align="end" side="top" width="flexible">
+          <PopoverListPanel>
+            <PopupTitle>时间对比</PopupTitle>
+            <ComparisonRow
+              label="无对比"
+              onSelect={() => choose(withTimeCompare(value, undefined))}
+              selected={option === "none"}
+            />
+            <ComparisonRow
+              disabledReason={
+                value.kind === "ytd"
+                  ? "年初至今的上一期会跨年，仅支持去年同期或自定义对比"
+                  : reasonFor(withTimeCompare(value, "previous_period"))
+              }
+              label={singleMonth ? "上月" : "上一期间"}
+              onSelect={() => choose(withTimeCompare(value, "previous_period"))}
+              selected={option === "previous_period"}
+            />
+            <ComparisonRow
+              disabledReason={reasonFor(withTimeCompare(value, "previous_year"))}
+              label={singleMonth ? "去年同月" : "去年同期"}
+              onSelect={() => choose(withTimeCompare(value, "previous_year"))}
+              selected={option === "previous_year"}
+            />
+            <ComparisonRow
+              detail={
+                option === "custom" ? monthRangeLabel(customRange.from, customRange.to) : "选择基期"
+              }
+              disabledReason={reasonFor(withTimeCompare(value, { kind: "custom", ...customRange }))}
+              label="自定义对比期间…"
+              onSelect={() => {
+                setOpen(false);
+                setPicker(singleMonth ? "month" : "range");
+              }}
+              selected={option === "custom"}
+            />
+          </PopoverListPanel>
+        </PopoverPopup>
+      </Popover>
+
+      <MonthPickerDialog
+        current={anchor}
+        label="选择对照月份"
+        onOpenChange={(next) => {
+          if (!next) setPicker(null);
+        }}
+        onValueChange={(month) => commitCustom({ from: month, to: month })}
+        open={picker === "month"}
+        value={customRange.from}
+      />
+      <MonthRangePickerDialog
+        current={anchor}
+        fromLabel="对照起始月份"
+        label="选择对照月份区间"
+        onOpenChange={(next) => {
+          if (!next) setPicker(null);
+        }}
+        onValueChange={commitCustom}
+        open={picker === "range"}
+        toLabel="对照结束月份"
+        value={customRange}
+      />
+    </>
   );
 }

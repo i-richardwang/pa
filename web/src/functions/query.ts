@@ -7,10 +7,13 @@ import { validate } from "./inputs";
 
 const byRun = z.strictObject({ runId: name });
 export const runQueryFn = createServerFn({ method: "POST" })
-  .validator(validate(queryInput))
+  .validator(validate(queryInput.extend({ workbench_session_id: z.uuid() })))
   .handler(async ({ data }) => {
-    const { services, principal } = await access();
-    return services.query.runQuery(principal, data.query, data.presentation);
+    const { services, principal, signal } = await access();
+    return services.query.runQuery(principal, data.query, data.presentation, {
+      workbenchSessionId: data.workbench_session_id,
+      signal,
+    });
   });
 
 export const listQueryRunsFn = createServerFn({ method: "GET" })

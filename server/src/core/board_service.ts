@@ -222,6 +222,7 @@ export function createBoardService(db: SqliteDatabase, reports: Reports, runs: R
       id: string,
       reportId: string,
       input: z.input<typeof queryOverrides> = {},
+      signal?: AbortSignal,
     ) {
       const q = tileQuery(p, id, reportId, input);
       return {
@@ -229,6 +230,7 @@ export function createBoardService(db: SqliteDatabase, reports: Reports, runs: R
           source: "board",
           reconcileChannels: q.changed,
           title: q.title,
+          signal,
         })),
         time_override_status: q.time_override_status,
       };

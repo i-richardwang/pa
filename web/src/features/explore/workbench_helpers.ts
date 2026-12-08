@@ -40,10 +40,8 @@ export function buildInitialWorkbenchState(params: {
 }): {
   initialDraft: WorkbenchDraft;
   sessionKey: string;
-  autoRunOnMount: boolean;
 } {
   const { props, catalog, initialReport, initialRun } = params;
-  const fromRun = props.mode === "explore" ? props.fromRun : undefined;
   const initialDraft = initialReport
     ? draftFromReport(initialReport)
     : initialRun
@@ -57,10 +55,7 @@ export function buildInitialWorkbenchState(params: {
     props.mode === "report"
       ? `report:${props.reportId}`
       : `explore:${props.fromRun ?? ""}:${props.metric ?? ""}:${props.dim ?? ""}`;
-  const autoRunOnMount =
-    (props.mode === "report" && Boolean(initialReport && !initialReport.archived_at)) ||
-    (props.mode === "explore" && !fromRun && Boolean(props.metric));
-  return { initialDraft, sessionKey, autoRunOnMount };
+  return { initialDraft, sessionKey };
 }
 
 export function triggerBrowserDownload(url: string): void {

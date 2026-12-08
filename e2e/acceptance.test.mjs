@@ -17,6 +17,17 @@ const viewerEmail = "viewer@example.test";
 
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
 
+const sectionTrigger = (page, title) =>
+  page.locator('[data-slot="inspector-section-trigger"]').filter({ hasText: title });
+
+async function waitForAutoRun(page) {
+  await page
+    .locator(
+      '[data-slot="workbench-stage"]:not(:has([aria-busy="true"])) [data-slot="view-renderer"][data-state="ready"]',
+    )
+    .waitFor();
+}
+
 async function login(page, path, email) {
   await page.goto(path);
   await page.waitForURL(
@@ -66,23 +77,21 @@ async function verifyExploreWorkbenchAndReports(page) {
     `Explore draft breadcrumb should show 探索, got: ${exploreCrumb}`,
   );
 
-  await page.getByRole("button", { name: "选择时间范围" }).first().click();
-  await page
-    .getByRole("button", { name: /年初至今/ })
-    .first()
-    .click();
+  await page.getByRole("combobox", { name: "时间窗口" }).click();
+  await page.getByRole("option", { name: "年初至今", exact: true }).click();
   await page.getByRole("button", { name: "同期比较" }).first().click();
   await page
     .getByRole("button", { name: /去年同期/ })
     .first()
     .click();
 
-  await button(page, "分组").click();
+  await sectionTrigger(page, "分组").click();
   const dimSearch = page.getByPlaceholder("搜索分组维度").first();
   await dimSearch.fill("组织");
   await page.getByRole("option", { name: /组织/ }).first().click();
-
-  await button(page, "运行查询").first().click();
+  await waitForAutoRun(page);
+  await button(page, "样式").click();
+  await page.getByRole("button", { name: /表格/ }).click();
   await page.locator('[data-slot="view-renderer"] table thead tr').nth(1).waitFor();
   const headerRows = await page.locator('[data-slot="view-renderer"] table thead tr').count();
   assert.ok(headerRows >= 2, `Expected multi-level pivot header (>=2 rows), got ${headerRows}`);
@@ -200,6 +209,8 @@ async function verifyExploreWorkbenchAndReports(page) {
 
   await page.goto("/explore?metric=active_headcount&dim=organization_name");
   await renderer.waitFor();
+  await button(page, "月").click();
+  await waitForAutoRun(page);
   await button(page, "样式").click();
   await button(page, "柱状图").click();
   await vertical.click();
@@ -224,13 +235,12 @@ async function verifyExploreWorkbenchAndReports(page) {
   await button(page, "样式").click();
   await button(page, "指标卡").click();
   await button(page, "数据").click();
-  await button(page, "分组").click();
+  await sectionTrigger(page, "分组").click();
   await page.getByPlaceholder("搜索分组维度").fill("组织");
   await page.getByRole("option", { name: /组织/ }).first().click();
   await button(page, "保存").first().click();
   await page.getByText("指标卡不支持按业务维度分组", { exact: true }).waitFor();
   assert.equal(await page.getByRole("dialog", { name: "保存报告", exact: true }).count(), 0);
-  await button(page, "运行查询").first().click();
   await page.getByText("已切换为表格", { exact: true }).waitFor();
   await renderer.locator('[data-slot="view-fallback"]').waitFor();
 }
@@ -362,10 +372,7 @@ async function verifyBoard(page, boardPath) {
   const dirtyNavigation = page.getByRole("alertdialog", { name: "放弃未保存的改动？" });
   await button(dirtyNavigation, "继续编辑").click();
   await dirtyNavigation.waitFor({ state: "hidden" });
-  const staleBadge = page.getByText("条件已变更", { exact: true });
-  await staleBadge.waitFor();
-  await button(page, "运行查询").click();
-  await staleBadge.waitFor({ state: "hidden" });
+  await waitForAutoRun(page);
   const rows = page.locator('[data-slot="view-renderer"] tbody:not([aria-label]) tr');
   await rows.getByRole("cell", { name: org, exact: true }).waitFor();
   assert.equal(await rows.count(), 1);
@@ -397,7 +404,7 @@ async function verifyBoard(page, boardPath) {
 
   await scopeChip.click();
   await scopeChip.waitFor({ state: "hidden" });
-  await staleBadge.waitFor();
+  await waitForAutoRun(page);
   await button(page, "放弃改动").click();
   await scopeChip.waitFor();
   return { fromBoard, conflictUrl: publicationConflict.url() };
@@ -718,9 +725,8 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey, reportsApiKey) {
   assert.equal(await button(page, "柱状图").getAttribute("aria-pressed"), "true");
   await page.reload();
   await page.locator('[data-slot="view-renderer"][data-state="ready"]').waitFor();
-  await button(page, "选择时间范围").first().click();
-  await page.getByRole("button", { name: /近 6 个月/ }).click();
-  await button(page, "运行查询").first().click();
+  await button(page, "半年").click();
+  await waitForAutoRun(page);
   await page.locator('[data-slot="chart-legend"]').waitFor();
   await button(page, "样式").click();
   const measures = page.getByRole("radiogroup", { name: "选择显示指标" });

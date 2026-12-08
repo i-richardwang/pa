@@ -1,4 +1,5 @@
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
+import { CheckIcon } from "lucide-react";
 import type * as React from "react";
 import { cn } from "#/lib/cn";
 import {
@@ -107,5 +108,46 @@ export function MenuLinkItem({
       data-slot="menu-link-item"
       {...props}
     />
+  );
+}
+
+// 菜单顶部标题：标题行与其下的细分隔线，用于时间粒度等单选菜单。
+export function MenuTitle({ children }: { children: React.ReactNode }): React.ReactElement {
+  return (
+    <>
+      <div className="flex shrink-0 items-center justify-between" data-slot="menu-title">
+        <div className="min-h-8 min-w-0 flex-1 px-3 py-2 md:min-h-7 md:px-2.5 md:py-1.5">
+          <h3 className="truncate font-medium">{children}</h3>
+        </div>
+      </div>
+      <div aria-hidden="true" className="m-2 h-[0.5px] shrink-0 bg-trans-15 md:m-1.5" />
+    </>
+  );
+}
+
+export function MenuRadioGroup(props: MenuPrimitive.RadioGroup.Props): React.ReactElement {
+  return <MenuPrimitive.RadioGroup data-slot="menu-radio-group" {...props} />;
+}
+
+export function MenuRadioItem({
+  className,
+  children,
+  closeOnClick = true,
+  ...props
+}: MenuPrimitive.RadioItem.Props): React.ReactElement {
+  return (
+    <MenuPrimitive.RadioItem
+      className={cn(MENU_ITEM_CLASS, className)}
+      closeOnClick={closeOnClick}
+      data-slot="menu-radio-item"
+      {...props}
+    >
+      <span className="min-w-0 max-w-full flex-1 truncate">{children}</span>
+      <span className="inline-flex min-h-4 min-w-4 items-center justify-center">
+        <MenuPrimitive.RadioItemIndicator>
+          <CheckIcon className="size-4 text-primary" />
+        </MenuPrimitive.RadioItemIndicator>
+      </span>
+    </MenuPrimitive.RadioItem>
   );
 }
