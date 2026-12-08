@@ -149,7 +149,8 @@ export function createAuthentication(
     const key = headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
     if (!key?.startsWith(API_KEY_PREFIX)) return undefined;
     const v = await auth.api.verifyApiKey({ body: { key } });
-    if (v.error?.code === "RATE_LIMITED") throw new EngineError(429, "API key rate limit exceeded");
+    if (v.error?.code === "RATE_LIMITED")
+      throw new EngineError(429, "API 密钥请求过于频繁，请稍后重试");
     if (!v.valid || !v.key) throw new UnauthorizedError();
     return resolveId(v.key.referenceId);
   }

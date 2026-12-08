@@ -61,7 +61,7 @@ export function createTermsService(
     ).map(document);
   function getTerm(id: string) {
     const row = db.prepare("SELECT * FROM business_term WHERE id=?").get(id) as TermRow | undefined;
-    if (!row) throw new NotFoundError("Term unavailable");
+    if (!row) throw new NotFoundError("业务术语不存在，请刷新列表后重试");
     return document(row);
   }
   function saveTerm(id: string, data: z.infer<typeof termInput>) {
@@ -69,7 +69,7 @@ export function createTermsService(
     for (const member of t.members ?? [])
       if (!activeMember(member)) throw new ValidationError("只能关联当前目录中的公开成员");
     const other = db.prepare("SELECT id FROM business_term WHERE name=? AND id<>?").get(t.name, id);
-    if (other) throw new ConflictError("Term name already used");
+    if (other) throw new ConflictError("术语名称已存在，请改用其他名称");
     db.prepare(
       `INSERT INTO business_term(id,name,definition,context,aliases_json,members_json) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,definition=excluded.definition,context=excluded.context,aliases_json=excluded.aliases_json,members_json=excluded.members_json,updated_at=CURRENT_TIMESTAMP`,
     ).run(

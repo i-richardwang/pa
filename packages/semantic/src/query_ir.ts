@@ -296,7 +296,7 @@ export function validateQueryFeasibility(
     return parsed.error.issues.map((i) => ({
       code: "invalid_query",
       field: i.path.join("."),
-      message: "查询字段或取值无效",
+      message: i.message,
       suggestion: "请按字段声明填写有效值。",
     }));
   const q = parsed.data,

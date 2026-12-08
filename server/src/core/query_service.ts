@@ -118,7 +118,7 @@ export function createRunStore(
     const row = db
       .prepare("SELECT * FROM query_run WHERE id=? AND user_id=? AND expires_at>?")
       .get(id, p.userId, new Date().toISOString()) as RunRow | undefined;
-    if (!row) throw new NotFoundError("Run unavailable");
+    if (!row) throw new NotFoundError("查询运行不存在、无权访问或已过期，请重新执行查询");
     return runDocument(row);
   }
   async function runQuery(
@@ -439,7 +439,7 @@ export function createQueryService(
     }
     let response: ReadableStreamDefaultController<Uint8Array> | undefined;
     try {
-      if (!ticket) throw new NotFoundError("Export ticket unavailable");
+      if (!ticket) throw new NotFoundError("导出凭证不存在、无权访问或已过期，请重新生成导出链接");
       const run = runs.getQueryRun(p, id),
         csv = streamExportCsv(
           engine,

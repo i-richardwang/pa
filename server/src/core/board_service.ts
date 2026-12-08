@@ -152,9 +152,9 @@ export function createBoardService(db: SqliteDatabase, reports: Reports, runs: R
   ) {
     const b = document(read(p, id));
     if (b.archived_at || !b.tiles.some((t) => t.type === "report" && t.report_id === reportId))
-      throw new NotFoundError("Tile unavailable");
+      throw new NotFoundError("看板卡片不可用，看板已归档或不包含该报告");
     const target = reports.readableForTile(p, reportId);
-    if (target.status !== "active") throw new NotFoundError("Tile unavailable");
+    if (target.status !== "active") throw new NotFoundError("看板卡片关联的报告已归档或无权访问");
     const r = target.report,
       o = queryOverrides.parse(input),
       f = b.default_filters;

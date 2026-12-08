@@ -200,8 +200,13 @@ test("global and column filters enforce member visibility, scalar types and decl
   ]) {
     const [issue] = problems({ filters: [{ dimension: "grade", op, value }] });
     assert.equal(issue.code, "invalid_query");
-    assert.match(issue.message, /查询字段或取值无效/);
+    assert.match(issue.field, /^filters\.0/);
+    assert.match(issue.message, /[\u4e00-\u9fff]/);
   }
+  assert.match(
+    problems({ filters: [{ dimension: "grade", op: "between", value: [2, 1] }] })[0].message,
+    /数值区间下界不能大于上界/,
+  );
 });
 
 test("column calculations and HAVING accept only applicable operands", () => {
@@ -229,9 +234,16 @@ test("column calculations and HAVING accept only applicable operands", () => {
     [{ column: "rate", op: "ne", value: Infinity }],
   ])
     assert.equal(problems({ columns, having })[0].code, "invalid_query");
-  assert.equal(
-    problems({ columns: [{ ...calc, expr: { ...calc.expr, left: { literal: 1 } } }] })[0].code,
-    "invalid_query",
+  assert.deepEqual(
+    problems({ columns: [{ ...calc, expr: { ...calc.expr, left: { literal: 1 } } }] }),
+    [
+      {
+        code: "invalid_query",
+        field: "columns.0.expr",
+        message: "计算列至少引用一个结果列",
+        suggestion: "请按字段声明填写有效值。",
+      },
+    ],
   );
   assert.equal(
     problems({ columns: [metric(), { ...calc, expr: { ...calc.expr, left: "missing" } }] })[0].code,

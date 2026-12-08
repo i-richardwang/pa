@@ -32,7 +32,9 @@ function buckets(time: TimeSpec, context: SourceContext, anchor: string): Bucket
   try {
     resolved = resolveTimeSpec(time, { as_of_month: anchor, occurrences: context.occurrences });
   } catch (e) {
-    throw new ValidationError(e instanceof Error ? e.message : "Invalid time selection");
+    throw new ValidationError(
+      e instanceof Error ? e.message : "时间范围无效，请检查 time 参数设置",
+    );
   }
   const result: Bucket[] = [];
   if (resolved.kind === "observation") {
@@ -74,7 +76,7 @@ function primarySource(c: AuthorizedCatalog) {
   const visible = c.manifest.time_sources.filter((s) => c.visibleTimeSources.has(s.id));
   const primary =
     visible.find((s) => s.primary) ?? visible.find((s) => s.kind === "calendar") ?? visible[0];
-  if (!primary) throw new ValidationError("Time source unavailable");
+  if (!primary) throw new ValidationError("当前账号没有可用的时间源，请联系管理员确认目录权限");
   return primary;
 }
 
@@ -104,10 +106,20 @@ function resolveSharedTime(
       }
     if (!sources.size && candidates.length === 1) sources.add(candidates[0].id);
     if (!sources.size)
-      throw new ValidationError("Shared observation axis requires an observation source");
+      throw ValidationError.at({
+        code: "observation_unavailable",
+        field: "time",
+        message: "time.kind 为 observation 时需要包含支持观测期次的指标",
+        suggestion: "请选择支持观测期次的指标，或将 time 改为日历时间。",
+      });
   }
   if (q.time.kind === "observation" && sources.size > 1)
-    throw new ValidationError("Shared observation axis requires a single source");
+    throw ValidationError.at({
+      code: "observation_source_conflict",
+      field: "time",
+      message: "共享观测期次轴不支持同时查询来自不同观测时间源的指标",
+      suggestion: "请拆分为分别查询，或改用日历时间轴。",
+    });
   const shared = sources.size === 1 ? [...sources][0] : primary;
   const anchor = context[shared].occurrences
     ? (context[primary].actualThrough ?? asOf)

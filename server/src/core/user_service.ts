@@ -14,12 +14,12 @@ import type { Principal } from "../engine/access_control.ts";
 
 export function createUserService(db: SqliteDatabase, catalog: SemanticCatalog, auth?: Auth) {
   function accounts() {
-    if (!auth) throw new ValidationError("Accounts require authenticated mode");
+    if (!auth) throw new ValidationError("当前未启用账号认证模式，无法管理用户账号");
     return auth;
   }
   async function findUser(id: string) {
     const u = await (await accounts().$context).internalAdapter.findUserById(id);
-    if (!u) throw new NotFoundError("User unavailable");
+    if (!u) throw new NotFoundError("用户不存在，请刷新列表后重试");
     return u;
   }
   function checkedGrant(input: unknown) {
@@ -32,7 +32,9 @@ export function createUserService(db: SqliteDatabase, catalog: SemanticCatalog, 
           ),
       )
     )
-      throw new ValidationError("Unknown sensitive scope");
+      throw new ValidationError(
+        "敏感数据范围无效或当前角色不可授予，请检查 sensitiveScopes 与角色设置",
+      );
     return a;
   }
   function grant(id: string, a: z.infer<typeof authorization>) {
@@ -102,7 +104,7 @@ export function createUserService(db: SqliteDatabase, catalog: SemanticCatalog, 
       const api = accounts(),
         ctx = await api.$context;
       if (await ctx.internalAdapter.findUserByEmail(u.email))
-        throw new ConflictError("Email already registered");
+        throw new ConflictError("该邮箱已被注册，请改用其他邮箱");
       const { user } = await api.api.createUser({
         body: { name: u.name, email: u.email, password: u.password, role: "user" },
       });
@@ -140,7 +142,7 @@ export function createUserService(db: SqliteDatabase, catalog: SemanticCatalog, 
     },
     async setBanned(p: Principal, id: string, banned: boolean, reason?: string) {
       adminOnly(p);
-      if (banned && id === p.userId) throw new ValidationError("Cannot ban your own account");
+      if (banned && id === p.userId) throw new ValidationError("不能停用当前登录账号");
       await findUser(id);
       const ctx = await accounts().$context;
       await ctx.internalAdapter.updateUser(id, {

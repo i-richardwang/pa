@@ -387,7 +387,56 @@ test("closed application errors preserve diagnostics and limit details", () => {
     if (e instanceof ValidationError) assert.deepEqual(payload.diagnostics, [diag]);
     if (e instanceof LimitExceededError) assert.deepEqual(payload.details, { limit: 2, actual: 3 });
   }
+  const parsed = z.strictObject({ count: z.int().positive() }).safeParse({ count: 0, extra: true });
+  assert.equal(parsed.success, false);
+  const zodFailure = describeError(parsed.error);
+  assert.equal(zodFailure.status, 400);
+  assert.equal(zodFailure.error.code, "VALIDATION_ERROR");
+  const details = zodFailure.error.details as { field: string; message: string }[];
+  assert.ok(details.length >= 2);
+  assert.equal(details[0].field, "count");
+  for (const item of details) assert.match(item.message, /[\u4e00-\u9fff]/);
 });
+
+test("record projection parameter errors return VALIDATION_ERROR with field info", () =>
+  withSample(async (e) => {
+    const query: SemanticQuery = {
+      time: { kind: "month", month: "2025-02" },
+      columns: [metric("n")],
+    };
+    await assert.rejects(
+      projectRecords(e, localAdmin, {
+        query,
+        column: "n",
+        cell_coordinates: {},
+        limit: 0,
+      }),
+      (err) => {
+        const failure = describeError(err);
+        assert.equal(failure.status, 400);
+        assert.equal(failure.error.code, "VALIDATION_ERROR");
+        const details = failure.error.details as { field: string; message: string }[];
+        assert.equal(details[0]?.field, "limit");
+        assert.match(details[0]?.message ?? "", /[\u4e00-\u9fff]/);
+        return true;
+      },
+    );
+    await assert.rejects(
+      projectRecords(e, localAdmin, {
+        query,
+        column: "missing",
+        cell_coordinates: {},
+      }),
+      (err) => {
+        const failure = describeError(err);
+        assert.equal(failure.status, 400);
+        assert.equal(failure.error.code, "VALIDATION_ERROR");
+        assert.equal(failure.error.diagnostics?.[0]?.field, "column");
+        assert.match(failure.error.diagnostics?.[0]?.message ?? "", /[\u4e00-\u9fff]/);
+        return true;
+      },
+    );
+  }));
 
 test("reference source chains preserve the calendar anchor for a scoped viewer", () =>
   withSample(async (e) => {

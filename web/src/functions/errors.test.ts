@@ -20,12 +20,16 @@ test("serialized server errors retain business codes, limit details and field di
     { code: "missing", field: "metric", message: "缺少指标", suggestion: "选择指标" },
   ];
   for (const [error, payload] of [
-    [new UnauthorizedError(), { code: "UNAUTHORIZED", message: "Authentication required" }],
+    [
+      new UnauthorizedError(),
+      { code: "UNAUTHORIZED", message: "未登录或凭证已失效，请重新登录后重试" },
+    ],
     [
       new LimitExceededError(5, 8),
       {
         code: "LIMIT_EXCEEDED",
-        message: "Result contains 8 rows (limit 5)",
+        message:
+          "查询结果共 8 行，超出上限（5 行），请增加筛选、减少分组维度，或设置 sort.limit.count",
         details: { limit: 5, actual: 8 },
       },
     ],
@@ -72,6 +76,7 @@ test("input validation reaches the client with field errors and hides internal f
     assert.equal(failure.status, 400);
     assert.ok(Array.isArray(failure.details));
     assert.equal(failure.details[0].field, "count");
+    assert.match(failure.details[0].message, /[\u4e00-\u9fff]/);
   }
   const error = normalizeAppError(serializeBusinessError(new Error("private data")));
   assert.equal(error.code, "INTERNAL_ERROR");

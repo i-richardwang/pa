@@ -10,7 +10,7 @@ import {
   type TimeContext,
 } from "@pa/semantic";
 import { buildDatasetRlsSql, type AuthorizedCatalog, type Principal } from "./access_control.ts";
-import { ForbiddenError, ValidationError } from "./errors.ts";
+import { OrgScopeForbiddenError, ValidationError } from "./errors.ts";
 import { authorizedTimeContext, type DataSnapshot } from "./snapshot_manager.ts";
 import { bind, comparisons, ident, type Params } from "./sql_expressions.ts";
 import { aggregateLeg, planGrouping, planLegs } from "./sql_aggregation.ts";
@@ -83,7 +83,7 @@ export function compileQuery(
     throw new ValidationError(diagnostics[0].message, diagnostics);
   const q = semanticQuery.parse(input);
   if (q.columns.some((col) => col.kind !== "calc" && c.scopeBlockedMetrics.has(col.metric)))
-    throw new ForbiddenError("No applicable organization or department scope");
+    throw new OrgScopeForbiddenError();
   if (diagnostics.length) throw new ValidationError(diagnostics[0].message, diagnostics);
   const params: Params = [],
     ctes: string[] = [];

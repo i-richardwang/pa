@@ -10,7 +10,7 @@ import {
   type Metric,
   type SemanticCatalog,
 } from "@pa/semantic";
-import { ForbiddenError } from "./errors.ts";
+import { ForbiddenError, OrgScopeForbiddenError } from "./errors.ts";
 import { bind, dimensionSql, ident, type Leaf, type Params } from "./sql_expressions.ts";
 
 export type Principal = PrincipalDto & {
@@ -163,11 +163,11 @@ export function buildDatasetRlsSql(c: SemanticCatalog, d: Dataset, p: Principal,
         `${organization} IN (${scope.organizations.map((v) => bind(params, v)).join(", ")})`,
       );
     for (const id of scope.department_ids ?? []) {
-      if (!id || id.includes("/")) throw new ForbiddenError("Invalid department scope");
+      if (!id || id.includes("/"))
+        throw new ForbiddenError("部门权限范围格式无效，部门 ID 不能包含「/」");
       if (path) terms.push(`CONTAINS(CAST(${ident(path)} AS VARCHAR), ${bind(params, `/${id}/`)})`);
     }
-    if (!terms.length && scope === p.orgScope)
-      throw new ForbiddenError("No applicable organization or department scope");
+    if (!terms.length && scope === p.orgScope) throw new OrgScopeForbiddenError();
     filters.push(terms.length ? `(${terms.join(" OR ")})` : "FALSE");
   }
   return filters.join(" AND ") || null;

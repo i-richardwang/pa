@@ -84,7 +84,7 @@ export function createReportService(
     const catalog = authorizeCatalog(engine.catalog, p);
     const options = { as_of_month: engine.snapshot.asOfMonth };
     const issues = validateQueryFeasibility(catalog, q, options);
-    if (issues.length) throw new ValidationError("Invalid report query", issues);
+    if (issues.length) throw new ValidationError(issues[0].message, issues);
     try {
       validateStaticPresentation(catalog, q, view, options);
     } catch (error) {
@@ -161,7 +161,7 @@ export function createReportService(
   > & { editor_id: string };
   function active(p: Principal, id: string) {
     const r = get(p, id);
-    if (r.archived_at) throw new NotFoundError("Report archived");
+    if (r.archived_at) throw new NotFoundError("报告已归档，请先恢复报告后再运行");
     return r;
   }
   return {
@@ -211,7 +211,7 @@ export function createReportService(
       const row = db
         .prepare("SELECT * FROM report_revision WHERE report_id=? AND revision=?")
         .get(id, revision.parse(target)) as RevisionRow | undefined;
-      if (!row) throw new NotFoundError("Revision unavailable");
+      if (!row) throw new NotFoundError("报告历史版本不存在，请查看当前版本列表后重试");
       const v = snapshot(row);
       return change(
         p,

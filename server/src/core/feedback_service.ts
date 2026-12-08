@@ -85,7 +85,7 @@ export function createFeedbackService(db: SqliteDatabase, authDb?: SqliteDatabas
           "UPDATE feedback SET status=?,note=?,resolved_by=?,resolved_at=CURRENT_TIMESTAMP WHERE topic_key=? AND status='open' RETURNING id",
         )
         .all(status, note, p.userId, normalize(key));
-      if (!rows.length) throw new NotFoundError("Feedback unavailable");
+      if (!rows.length) throw new NotFoundError("未找到待处理的反馈主题，请刷新列表后重试");
       return { status, count: rows.length };
     },
   };

@@ -23,7 +23,7 @@ function document(k: KeyRow) {
 }
 export function createKeyService(auth?: Auth) {
   function accounts() {
-    if (!auth) throw new ValidationError("Accounts require authenticated mode");
+    if (!auth) throw new ValidationError("当前未启用账号认证模式，无法管理 API 密钥");
     return auth;
   }
   return {
@@ -56,7 +56,7 @@ export function createKeyService(auth?: Auth) {
           { field: "referenceId", value: p.userId },
         ],
       });
-      if (!count) throw new NotFoundError("Key unavailable");
+      if (!count) throw new NotFoundError("API 密钥不存在或已撤销");
       return { ok: true };
     },
   };

@@ -599,7 +599,7 @@ test("board publication requires the owner's exact report revisions and keeps in
       for (const reportId of [revised.id, another.id, newReport.id]) {
         assert.throws(() => s.boards.tileQuery(admin, shared.id, reportId), {
           name: "NotFoundError",
-          message: "Tile unavailable",
+          message: "看板卡片关联的报告已归档或无权访问",
         });
       }
       assert.throws(() => s.boards.addReport(admin, shared.id, revised.id, added.revision), {
