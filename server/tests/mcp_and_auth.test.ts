@@ -243,6 +243,7 @@ test("Open mode serves MCP tools, widgets and CSV exports over Streamable HTTP",
       properties: Record<string, JsonSchema & { const?: string }>;
       oneOf: JsonSchema[];
       enum?: string[];
+      required?: string[];
     };
     const metricColumn = (
       runQueryTool.inputSchema.properties.query.properties.columns.items as JsonSchema
@@ -261,6 +262,19 @@ test("Open mode serves MCP tools, widgets and CSV exports over Streamable HTTP",
       "occurrence",
     ]);
     assert.ok(selections?.every((option) => !Object.hasOwn(option.properties, "compare_id")));
+    const sorts = (runQueryTool.inputSchema.properties.query.properties.sort as JsonSchema).oneOf;
+    assert.deepEqual(
+      sorts.map((option) => [option.properties.kind.const, Object.keys(option.properties).sort()]),
+      [
+        ["dimension", ["dimension", "direction", "kind", "limit"]],
+        ["column", ["column", "direction", "kind", "limit"]],
+      ],
+    );
+    const sortLimit = (kind: string) =>
+      sorts.find((option) => option.properties.kind.const === kind)?.properties.limit;
+    assert.deepEqual(Object.keys(sortLimit("dimension")?.properties ?? {}), ["count"]);
+    assert.deepEqual(Object.keys(sortLimit("column")?.properties ?? {}).sort(), ["count", "level"]);
+    assert.deepEqual(sortLimit("column")?.required, ["count"]);
     const recordCard = list.tools.find((t: { name: string }) => t.name === "show_record_card");
     assert.deepEqual(Object.keys(recordCard.inputSchema.properties).sort(), [
       "cell_coordinates",
@@ -709,7 +723,7 @@ test("MCP limits model rows while cards, report saves from runs, and CSV retain 
         ...query,
         dimensions: ["segment"],
         org_filter: { organizations: ["org"] },
-        sort: { by: "n", direction: "desc" },
+        sort: { kind: "column", column: "n", direction: "desc" },
       };
       const call = async (name: string, args: unknown) =>
         rpcResult(await rpc(base, "tools/call", { name, arguments: args }));
@@ -722,6 +736,16 @@ test("MCP limits model rows while cards, report saves from runs, and CSV retain 
       assert.equal(run.result.rows.length, 200);
       assert.equal(run.total_rows, 263);
       assert.equal(run.truncated_for_model, true);
+      const ranked = await call("run_query", {
+        query: {
+          ...large,
+          columns: [{ kind: "metric", key: "dimension", metric: "n" }],
+          sort: { kind: "column", column: "dimension", direction: "desc", limit: { count: 3 } },
+        },
+        presentation: { type: "table", columns: [] },
+      });
+      assert.ok(!ranked.isError, JSON.stringify(ranked.content));
+      assert.equal(ranked.structuredContent.result.rows.length, 3);
       const card = await call("show_result_card", { run_id: run.run_id });
       assert.equal(card._meta.payload.result.rows.length, 263);
       assert.deepEqual(card._meta.payload.result.rows.slice(0, 200), run.result.rows);

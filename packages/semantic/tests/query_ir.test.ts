@@ -239,25 +239,59 @@ test("column calculations and HAVING accept only applicable operands", () => {
   );
 });
 
-test("sort targets an effective dimension and reserves the dimension sort selector", () => {
-  for (const by of ["value", "dimension"]) {
-    assert.deepEqual(
-      problems({
-        dimensions: ["city"],
-        sort: { by, dimension: "region", direction: "asc", limit: 2 },
-      }),
-      [],
-    );
-    assert.equal(
-      problems({ dimensions: ["city"], sort: { by, dimension: "grade", direction: "asc" } })[0]
-        .code,
-      "invalid_sort",
-    );
+test("sort resolves its dimension, column and ranking level against the effective grouping", () => {
+  const grouped = { dimensions: ["city"] };
+  const sorted = (sort: object) =>
+    problems({ ...grouped, sort }).map((problem) => [problem.code, problem.field]);
+  assert.deepEqual(
+    sorted({ kind: "dimension", dimension: "region", direction: "asc", limit: { count: 2 } }),
+    [],
+  );
+  assert.deepEqual(
+    sorted({
+      kind: "column",
+      column: "value",
+      direction: "asc",
+      limit: { count: 2, level: "region" },
+    }),
+    [],
+  );
+  assert.deepEqual(sorted({ kind: "dimension", dimension: "grade", direction: "asc" }), [
+    ["invalid_sort", "sort.dimension"],
+  ]);
+  assert.deepEqual(sorted({ kind: "column", column: "missing", direction: "asc" }), [
+    ["invalid_sort", "sort.column"],
+  ]);
+  assert.deepEqual(
+    sorted({
+      kind: "column",
+      column: "value",
+      direction: "asc",
+      limit: { count: 2, level: "grade" },
+    }),
+    [["invalid_sort", "sort.limit.level"]],
+  );
+  for (const sort of [
+    { by: "value", direction: "asc" },
+    { kind: "dimension", direction: "asc" },
+    { kind: "dimension", dimension: "city", direction: "asc", limit: { count: 2, level: "city" } },
+    { kind: "column", column: "value", direction: "asc", level: "region" },
+    { kind: "column", column: "value", direction: "asc", limit: { level: "region" } },
+  ]) {
+    const [code, field] = sorted(sort)[0];
+    assert.equal(code, "invalid_query");
+    assert.match(field, /^sort\b/);
   }
-  assert.equal(problems({ sort: { by: "dimension", direction: "asc" } })[0].code, "invalid_sort");
-  assert.equal(
-    problems({ columns: [{ ...metric(), key: "dimension" }] })[0].code,
-    "field_collision",
+});
+
+test("a result column key may be dimension", () => {
+  assert.deepEqual(
+    problems({
+      dimensions: ["city"],
+      columns: [{ ...metric(), key: "dimension" }],
+      sort: { kind: "column", column: "dimension", direction: "desc", limit: { count: 1 } },
+    }),
+    [],
   );
 });
 
@@ -277,7 +311,7 @@ test("share-of-total rejects overlapping dimension categories", () => {
   );
 });
 
-test("metric Top-N requires a limit and retains every transitive share denominator in its grain", () => {
+test("column Top-N keeps every transitive share denominator in its ranking level", () => {
   const input = {
     dimensions: ["city"],
     columns: [
@@ -296,10 +330,14 @@ test("metric Top-N requires a limit and retains every transitive share denominat
       },
     ],
   };
-  for (const by of ["share", "measure"]) {
-    const sort = { by, dimension: "region", direction: "desc" };
-    assert.match(problems({ ...input, sort })[0].message, /limit/);
-    assert.match(problems({ ...input, sort: { ...sort, limit: 3 } })[0].message, /分母维度/);
-    assert.deepEqual(problems({ ...input, sort: { ...sort, dimension: "city", limit: 3 } }), []);
+  for (const column of ["share", "measure"]) {
+    const ranked = (limit: object) =>
+      problems({ ...input, sort: { kind: "column", column, direction: "desc", limit } });
+    assert.deepEqual(
+      ranked({ count: 3, level: "region" }).map((problem) => problem.field),
+      ["sort.limit.level"],
+    );
+    assert.deepEqual(ranked({ count: 3, level: "city" }), []);
+    assert.deepEqual(ranked({ count: 3 }), []);
   }
 });

@@ -61,6 +61,35 @@ const queryColumn = z.discriminatedUnion("kind", [
     decimals: decimals.optional(),
   }),
 ]);
+const sortDirection = z.enum(["asc", "desc"]);
+const sortCount = z.int().positive();
+const querySort = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("dimension"),
+    dimension: id,
+    direction: sortDirection,
+    limit: z
+      .strictObject({ count: sortCount })
+      .optional()
+      .describe("保留排序后的前 N 个维度值，每个值的下级细分全部保留"),
+  }),
+  z.strictObject({
+    kind: z.literal("column"),
+    column: id,
+    direction: sortDirection,
+    limit: z
+      .strictObject({
+        count: sortCount,
+        level: id
+          .optional()
+          .describe(
+            "排名层级：按该维度连同其上级层级汇总后排名，保留下级细分；省略时按完整分组排名",
+          ),
+      })
+      .optional()
+      .describe("多期间查询按最后一个主期间排名，锚点见结果 metadata.selection_scope"),
+  }),
+]);
 export const semanticQuery = z.strictObject({
   org_filter: orgSelection
     .optional()
@@ -74,22 +103,7 @@ export const semanticQuery = z.strictObject({
     .max(20)
     .optional()
     .describe("按结果列过滤结果行；受保护单元格不满足任何条件（含 is_null 与 is_not_null）"),
-  sort: z
-    .strictObject({
-      by: id.describe('结果列 key，或填 "dimension" 表示按 sort.dimension 的维度值排序'),
-      dimension: id
-        .optional()
-        .describe("按维度值排序时的目标维度；按结果列 Top-N 排序时指定排名层级并保留下级细分"),
-      direction: z.enum(["asc", "desc"]),
-      limit: z
-        .int()
-        .positive()
-        .optional()
-        .describe(
-          "Top-N 条数上限；多期间查询按最后一个主期间排名，锚点见结果 metadata.selection_scope",
-        ),
-    })
-    .optional(),
+  sort: querySort.optional(),
   summary: z.literal("grand_total").optional(),
 });
 export type SemanticQuery = z.infer<typeof semanticQuery>;
@@ -318,7 +332,6 @@ export function validateQueryFeasibility(
     issue("field_collision", "dimensions", "分组字段与期间标识重名", "请选择其他分组维度。");
   const reserved = new Set([
     "bucket_idx",
-    "dimension",
     ...expanded,
     ...[...expanded].map((k) => catalog.dimensions.get(k)?.entity_label),
   ]);
@@ -478,22 +491,32 @@ export function validateQueryFeasibility(
     if (!columns.has(h.column))
       issue("unknown_column", "having", `未知结果列：${h.column}`, "请选择查询中的结果列。");
   const sort = q.sort;
-  if (
-    sort &&
-    ((sort.by === "dimension" ? !sort.dimension : !columns.has(sort.by)) ||
-      (sort.dimension !== undefined && !expanded.has(sort.dimension)))
-  ) {
-    issue("invalid_sort", "sort", "排序目标不可用", "请选择分组维度或结果列。");
-  } else if (sort?.dimension && sort.by !== "dimension") {
-    if (!sort.limit) {
+  if (sort?.kind === "dimension" && !expanded.has(sort.dimension))
+    issue(
+      "invalid_sort",
+      "sort.dimension",
+      `排序维度「${dimTitle(sort.dimension)}」不在分组维度中`,
+      "请选择已分组的维度。",
+    );
+  if (sort?.kind === "column") {
+    const level = sort.limit?.level;
+    const column = columns.get(sort.column);
+    if (!column)
       issue(
         "invalid_sort",
-        "sort.dimension",
-        "按结果列排序时，指定目标维度需要设置 limit。",
-        "请设置 limit 或移除目标维度。",
+        "sort.column",
+        `排序列「${sort.column}」不在结果列中`,
+        "请选择本查询已声明的结果列。",
       );
-    } else {
-      const grain = new Set(rankingGrain(sort.dimension, [...expanded], hierarchies));
+    if (level !== undefined && !expanded.has(level))
+      issue(
+        "invalid_sort",
+        "sort.limit.level",
+        `排名层级「${dimTitle(level)}」不在分组维度中`,
+        "请选择已分组的维度，或省略排名层级。",
+      );
+    else if (column && level !== undefined) {
+      const grain = new Set(rankingGrain(level, [...expanded], hierarchies));
       const checked = new Set<string>();
       function losesDenominator(key: string): boolean {
         if (checked.has(key)) return false;
@@ -507,12 +530,12 @@ export function validateQueryFeasibility(
           )
         );
       }
-      if (losesDenominator(sort.by))
+      if (losesDenominator(sort.column))
         issue(
           "invalid_sort",
-          "sort.dimension",
-          "目标维度的排名粒度缺少占比的分母维度。",
-          "请调整目标维度或改用其他排序列。",
+          "sort.limit.level",
+          "排名层级缺少占比的分母维度",
+          "请调整排名层级或改用其他排序列。",
         );
     }
   }

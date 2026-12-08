@@ -16,7 +16,7 @@ const reports: z.input<typeof reportCreate>[] = [
       ],
       summary: "grand_total",
     },
-    presentation: { type: "table", columns: ["time", "metrics"] },
+    presentation: { type: "table", columns: [{ kind: "time" }, { kind: "metrics" }] },
   },
   {
     name: "年初至今人员流动趋势",
@@ -36,7 +36,7 @@ const reports: z.input<typeof reportCreate>[] = [
       time: { kind: "latest_month" },
       dimensions: ["organization_name"],
       columns: [{ kind: "metric", key: "headcount", metric: "active_headcount" }],
-      sort: { by: "headcount", direction: "desc", limit: 10 },
+      sort: { kind: "column", column: "headcount", direction: "desc", limit: { count: 10 } },
     },
     presentation: { type: "bar", x: "organization_name", y: ["headcount"] },
   },

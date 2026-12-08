@@ -197,7 +197,7 @@ test("shares use population denominators before HAVING and latest-bucket Top-N",
   const full = await run(q);
   const top = await run({
     ...q,
-    sort: { by: "n", direction: "desc", limit: 3 },
+    sort: { kind: "column", column: "n", direction: "desc", limit: { count: 3 } },
     having: [{ column: "n", op: "gt", value: 1 }],
   });
   const anchor = full.rows
@@ -279,7 +279,7 @@ test("side-by-side months and releases align on stable department keys, calculat
         format: "integer",
       },
     ],
-    sort: { by: "delta", direction: "desc" },
+    sort: { kind: "column", column: "delta", direction: "desc" },
   };
   q.columns.push({
     kind: "calc",
@@ -571,7 +571,7 @@ test("declarative predicates, aggregations, nested arithmetic, YTD and availabil
         { dimension: "unit", op: "none_of", value: ["x"] },
       ],
       dimensions: ["band"],
-      sort: { by: "dimension", dimension: "band", direction: "asc" },
+      sort: { kind: "dimension", dimension: "band", direction: "asc" },
     };
     const r = await executeQuery(e, admin, query);
     assert.deepEqual(
@@ -1333,13 +1333,18 @@ test("Top-N organizations keep gender slices and rank counts and cross-fact rate
     summary: "grand_total",
   };
   const full = await run(q);
-  for (const [by, expected] of [
+  for (const [column, expected] of [
     ["n", counts],
     ["rate", rates],
   ] as const) {
     const top = await run({
       ...q,
-      sort: { by, dimension: "organization_name", direction: "desc", limit: 2 },
+      sort: {
+        kind: "column",
+        column,
+        direction: "desc",
+        limit: { count: 2, level: "organization_name" },
+      },
     });
     const membership = expected.map((r) => r.organization_name);
     for (const i of [0, 1]) {
@@ -1375,7 +1380,7 @@ test("dimension Top-N includes historical coordinates missing from the anchor bu
       dimensions: ["band"],
       columns: [metric("n")],
       filters: [{ dimension: "weight", op: "one_of", value: [1, 3, 4] }],
-      sort: { by: "dimension", dimension: "band", direction: "asc", limit: 2 },
+      sort: { kind: "dimension", dimension: "band", direction: "asc", limit: { count: 2 } },
     };
     assert.deepEqual(
       (await executeQuery(e, admin, q)).rows.map((r) => [r.bucket_idx, r.org, r.band]),
@@ -1392,7 +1397,7 @@ test("dimension-name Top-N keeps all slices of a selected group across primary b
       time: { kind: "range", from: "2025-01", to: "2025-02", grain: "month" },
       dimensions: ["org", "segment"],
       columns: [metric("n")],
-      sort: { by: "dimension", dimension: "org", direction: "desc", limit: 1 },
+      sort: { kind: "dimension", dimension: "org", direction: "desc", limit: { count: 1 } },
     });
     assert.deepEqual(
       result.rows.map((r) => [r.bucket_idx, r.org, r.segment]),
@@ -1621,7 +1626,12 @@ test("Top-N retains hierarchy ancestors in the target grain and preserves all se
         metric("total"),
         { kind: "percent_of_total", key: "share", metric: "n", over_dimension: "band" },
       ],
-      sort: { by: "total", dimension: "band", direction: "asc", limit: 1 },
+      sort: {
+        kind: "column",
+        column: "total",
+        direction: "asc",
+        limit: { count: 1, level: "band" },
+      },
     };
     const chosen = await executeQuery(e, admin, q);
     assert.deepEqual(
@@ -1630,7 +1640,12 @@ test("Top-N retains hierarchy ancestors in the target grain and preserves all se
     );
     const reversed = await executeQuery(e, admin, {
       ...q,
-      sort: { by: "total", dimension: "band", direction: "desc", limit: 3 },
+      sort: {
+        kind: "column",
+        column: "total",
+        direction: "desc",
+        limit: { count: 3, level: "band" },
+      },
     });
     assert.deepEqual(
       reversed.rows.map((r) => [r.org, r.band, r.segment]),

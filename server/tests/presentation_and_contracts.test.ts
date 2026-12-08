@@ -70,7 +70,7 @@ test("whole-period KPIs recompute nonadditive counts and signed comparisons from
       ...query,
       dimensions: ["unit"],
       columns: [metric("n"), metric("units")],
-      sort: { by: "n", limit: 1, direction: "desc" },
+      sort: { kind: "column", column: "n", limit: { count: 1 }, direction: "desc" },
     });
     assert.equal(totals?.metrics[0].value, 5);
     assert.equal(totals?.metrics[1].value, 4);
@@ -495,8 +495,11 @@ test("readability limits use the assigned axis and preserve the requested result
       "table",
     );
     assert.equal(
-      resultPresentation(chart(241), { type: "table", columns: ["unit"] }, false)
-        .presentation_fallback?.actual,
+      resultPresentation(
+        chart(241),
+        { type: "table", columns: [{ kind: "dimension", dimension: "unit" }] },
+        false,
+      ).presentation_fallback?.actual,
       "table",
     );
     const output = resultPresentation(chart(30), { type: "bar" }, false).presentation;
@@ -675,8 +678,17 @@ test("presentation guards share vertical-bar limits, Cartesian table limits and 
       rows: rows.slice(0, 16).map((r, i) => ({ ...r, segment: i })),
     };
     assert.deepEqual(
-      resultPresentation(pivot, { type: "table", columns: ["unit", "segment"] }, false)
-        .presentation,
+      resultPresentation(
+        pivot,
+        {
+          type: "table",
+          columns: [
+            { kind: "dimension", dimension: "unit" },
+            { kind: "dimension", dimension: "segment" },
+          ],
+        },
+        false,
+      ).presentation,
       {
         type: "table",
         columns: [],
@@ -796,7 +808,10 @@ test("report definitions validate effective channels on save, update and restore
         assert.deepEqual(pool.dimensions, ["band"]);
         assert.deepEqual(pool.additive, { n: true, units: false });
         validateStaticPresentation(source, locked, { type: "pie", x: "band", y: ["n"] });
-        validateStaticPresentation(source, locked, { type: "table", columns: ["org", "metrics"] });
+        validateStaticPresentation(source, locked, {
+          type: "table",
+          columns: [{ kind: "dimension", dimension: "org" }, { kind: "metrics" }],
+        });
         assert.throws(
           () => validateStaticPresentation(source, { ...locked, filters: [] }, { type: "pie" }),
           /分类维度/,
@@ -820,7 +835,7 @@ test("report definitions validate effective channels on save, update and restore
           preferences: { series: { n: { form: "line" } } },
         },
         { type: "bar", preferences: { series: { missing: { form: "line" } } } },
-        { type: "table", columns: ["missing"] },
+        { type: "table", columns: [{ kind: "dimension", dimension: "missing" }] },
       ];
       for (const presentation of invalidViews) {
         assert.throws(

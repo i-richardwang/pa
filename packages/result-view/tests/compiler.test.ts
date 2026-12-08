@@ -1000,10 +1000,10 @@ test("草稿按时间形态绑定业务维度和表格期间轴", () => {
       message: reason,
     });
   }
-  const table: Presentation = { type: "table", columns: ["time", "metrics"] };
+  const table: Presentation = { type: "table", columns: [{ kind: "time" }, { kind: "metrics" }] };
   assert.deepEqual(validatePresentationIntent(table, { ...pool, timeShape: "single" }), {
     type: "table",
-    columns: ["metrics"],
+    columns: [{ kind: "metrics" }],
   });
   assert.deepEqual(
     validatePresentationIntent(table, { ...pool, timeShape: "single_compare" }),

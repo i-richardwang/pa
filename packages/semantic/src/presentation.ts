@@ -23,7 +23,10 @@ import {
 import {
   MAX_TABLE_LEAF_COLUMNS,
   resolveTablePresentation,
+  tableAxis,
+  tableAxisKey,
   validateTableAxes,
+  type TableAxis,
   type TablePresentationPlan,
 } from "./table_presentation.ts";
 
@@ -31,6 +34,8 @@ export { companionShareColumn, resultNumber, rowBucketIndex } from "./result_coo
 export {
   isMonthlyYearPivotEligible,
   resolveTablePresentation,
+  tableAxisKey,
+  type TableAxis,
   type TableAxisValue,
   type TableComparisonGroup,
   type TableLayoutStatus,
@@ -39,7 +44,10 @@ export {
 export const chartType = z.enum(["table", "kpi", "line", "bar", "pie"]);
 export type PresentationType = z.infer<typeof chartType>;
 const measureKeys = z.array(id).optional();
-const tableIntent = z.strictObject({ type: z.literal("table"), columns: z.array(id).optional() });
+const tableIntent = z.strictObject({
+  type: z.literal("table"),
+  columns: z.array(tableAxis).optional(),
+});
 const kpiIntent = z.strictObject({ type: z.literal("kpi"), y: measureKeys });
 const pieIntent = z.strictObject({
   type: z.literal("pie"),
@@ -518,7 +526,7 @@ export function defaultPresentation(
   return { type };
 }
 
-function validTableColumns(columns: string[], pool: ChannelPool, includeTotals: boolean) {
+function validTableColumns(columns: TableAxis[], pool: ChannelPool, includeTotals: boolean) {
   const axes = validateTableAxes(
     columns,
     pool.dimensions,
@@ -614,21 +622,18 @@ function barStackUnavailableReason(
 }
 
 function reconcileTableColumns(
-  columns: readonly string[],
+  columns: readonly TableAxis[],
   pool: ChannelPool,
   includeTotals: boolean,
-): string[] {
-  return [
-    ...new Set(
-      columns.filter(
-        (key) =>
-          key === "metrics" ||
-          (key === "time"
-            ? pool.timeShape !== "single"
-            : !includeTotals && pool.dimensions.includes(key)),
-      ),
-    ),
-  ];
+): TableAxis[] {
+  const kept = columns.filter(
+    (axis) =>
+      axis.kind === "metrics" ||
+      (axis.kind === "time"
+        ? pool.timeShape !== "single"
+        : !includeTotals && pool.dimensions.includes(axis.dimension)),
+  );
+  return [...new Map(kept.map((axis) => [tableAxisKey(axis), axis])).values()];
 }
 
 export function reconcilePresentation(

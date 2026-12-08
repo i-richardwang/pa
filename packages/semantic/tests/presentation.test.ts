@@ -22,14 +22,18 @@ import {
   type PresentationIntent,
 } from "../src/index.ts";
 
+const metricsAxis = { kind: "metrics" } as const;
+const timeAxis = { kind: "time" } as const;
+const dimensionAxis = (dimension: string) => ({ kind: "dimension", dimension }) as const;
+
 test("author preferences normalize colors, enforce thresholds and stay outside agent intent", () => {
   const view = {
     type: "table" as const,
-    columns: ["time"],
+    columns: [timeAxis],
     preferences: { table_shading: { palette: "#AbC123", thresholds: { min: 0, mid: 1, max: 2 } } },
   };
   assert.equal(presentationIntent.safeParse(view).success, false);
-  assert.deepEqual(stripVisualPreferences(view), { type: "table", columns: ["time"] });
+  assert.deepEqual(stripVisualPreferences(view), { type: "table", columns: [timeAxis] });
   const pool: ChannelPool = { dimensions: [], measures: ["a", "b"], timeShape: "series" };
   const normalized = reconcilePresentation(
     {
@@ -47,7 +51,7 @@ test("author preferences normalize colors, enforce thresholds and stay outside a
   );
   assert.deepEqual(normalized, {
     type: "table",
-    columns: ["time"],
+    columns: [timeAxis],
     preferences: {
       table_shading: { palette: "#abc123", values: false, thresholds: { min: 0 } },
     },
@@ -106,12 +110,19 @@ test("presentation schemas admit only the fields each chart type uses", () => {
     { type: "pie", preferences: { value_labels: "all" } },
     { type: "table", y: ["a"] },
     { type: "table", preferences: { value_labels: "all" } },
-    { type: "bar", columns: ["time"] },
+    { type: "bar", columns: [timeAxis] },
     { type: "bar", preferences: { table_shading: { palette: "magma" } } },
+    { type: "table", columns: ["time"] },
+    { type: "table", columns: [{ kind: "dimension" }] },
+    { type: "table", columns: [{ kind: "time", dimension: "region" }] },
   ])
     assert.equal(presentation.safeParse(view).success, false, JSON.stringify(view));
   for (const view of [
-    { type: "table", columns: ["time"], preferences: { table_shading: { palette: "magma" } } },
+    {
+      type: "table",
+      columns: [timeAxis, dimensionAxis("region"), metricsAxis],
+      preferences: { table_shading: { palette: "magma" } },
+    },
     { type: "kpi", y: ["a"] },
     { type: "pie", x: "category", y: ["a"] },
     {
@@ -148,17 +159,25 @@ test("channel assignment and chart choices agree about scales, grouping and addi
     assert.throws(() => validatePresentationIntent(intent, pool));
   assert.deepEqual(
     validatePresentationIntent(
-      { type: "table", columns: ["time", "metrics"] },
+      { type: "table", columns: [timeAxis, metricsAxis] },
       {
         ...pool,
         timeShape: "single",
       },
     ),
-    { type: "table", columns: ["metrics"] },
+    { type: "table", columns: [metricsAxis] },
   );
-  for (const columns of [["unknown"], ["metrics", "metrics"], ["region"]])
-    assert.throws(() =>
-      validatePresentationIntent({ type: "table", columns }, pool, { includeTotals: true }),
+  for (const [columns, message] of [
+    [[dimensionAxis("unknown")], "表格列轴引用了不存在的维度「unknown」"],
+    [[metricsAxis, metricsAxis], "表格列轴不能重复"],
+    [[dimensionAxis("region")], "开启总计时业务维度不能留在列轴"],
+  ] as const)
+    assert.throws(
+      () =>
+        validatePresentationIntent({ type: "table", columns: [...columns] }, pool, {
+          includeTotals: true,
+        }),
+      { message },
     );
   assert.equal(
     buildStructureTitle({
@@ -202,6 +221,30 @@ function resultFor(
   };
 }
 
+test("dimensions named time or metrics stay distinct from the period and metric axes", () => {
+  const pool: ChannelPool = {
+    dimensions: ["time", "metrics"],
+    measures: ["n"],
+    timeShape: "series",
+  };
+  const columns = [dimensionAxis("time"), timeAxis, dimensionAxis("metrics"), metricsAxis];
+  assert.deepEqual(validatePresentationIntent({ type: "table", columns }, pool), {
+    type: "table",
+    columns,
+  });
+  assert.deepEqual(reconcilePresentation({ type: "table", columns }, pool), {
+    type: "table",
+    columns,
+  });
+  assert.deepEqual(
+    reconcilePresentation(
+      { type: "table", columns },
+      { ...pool, timeShape: "single" },
+      { includeTotals: true },
+    ),
+    { type: "table", columns: [metricsAxis] },
+  );
+});
 test("year-and-month pivots require distinct calendar months without observation occurrences", () => {
   const buckets = [month("2024-12"), month("2025-12")];
   assert.ok(isMonthlyYearPivotEligible(buckets));
@@ -432,13 +475,23 @@ test("reconciliation keeps only selected channels and compatible style across qu
     reconcilePresentation(
       {
         type: "table",
-        columns: ["unknown", "org", "time", "metrics", "metrics"],
+        columns: [
+          dimensionAxis("unknown"),
+          dimensionAxis("org"),
+          timeAxis,
+          metricsAxis,
+          metricsAxis,
+        ],
         preferences: { table_shading: { palette: "magma" } },
       },
       pool,
       { includeTotals: true },
     ),
-    { type: "table", columns: ["metrics"], preferences: { table_shading: { palette: "magma" } } },
+    {
+      type: "table",
+      columns: [metricsAxis],
+      preferences: { table_shading: { palette: "magma" } },
+    },
   );
   assert.deepEqual(reconcilePresentation({ type: "pie", y: ["rate", "n"] }, pool), {
     type: "pie",

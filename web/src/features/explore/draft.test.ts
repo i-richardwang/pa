@@ -329,12 +329,19 @@ describe("draft state helpers", () => {
     draft = setDraftTime(draft, { kind: "latest_month", compare: "previous_period" });
     draft = setDraftPresentation(draft, {
       type: "table",
-      columns: ["org_name", "metrics", "time"],
+      columns: [
+        { kind: "dimension", dimension: "org_name" },
+        { kind: "metrics" },
+        { kind: "time" },
+      ],
     });
 
     const withTotals = setIncludeTotals(draft, true, MOCK_CATALOG);
     expect(withTotals.query.summary).toBe("grand_total");
-    expect(withTotals.presentation).toEqual({ type: "table", columns: ["metrics", "time"] });
+    expect(withTotals.presentation).toEqual({
+      type: "table",
+      columns: [{ kind: "metrics" }, { kind: "time" }],
+    });
 
     const withoutTotals = setIncludeTotals(withTotals, false, MOCK_CATALOG);
     expect(withoutTotals.query.summary).toBeUndefined();
@@ -549,34 +556,27 @@ describe("draft state helpers", () => {
       { column: "headcount", op: "is_not_null" },
       { column: "headcount", op: "ne", value: 0 },
     ]);
-    draft = setDraftSort(draft, {
-      by: "headcount",
-      direction: "desc",
-      dimension: "org_name",
-      limit: 5,
-    });
+    const ranked = { kind: "column", column: "headcount", direction: "desc" } as const;
+    draft = setDraftSort(draft, { ...ranked, limit: { count: 5, level: "org_name" } });
 
     const renamed = replaceDimension(draft, "org_name", "grade");
-    expect(renamed.query.sort?.dimension).toBe("grade");
+    expect(renamed.query.sort).toEqual({ ...ranked, limit: { count: 5, level: "grade" } });
     const removed = removeDimension(renamed, "grade");
-    expect(removed.query.sort).toEqual({ by: "headcount", direction: "desc", limit: 5 });
+    expect(removed.query.sort).toEqual({ ...ranked, limit: { count: 5 } });
     expect(removed.query.having).toEqual(draft.query.having);
     expect(validateDraftFeasibility(MOCK_CATALOG, removed.query)).toEqual([]);
 
-    const unlimited = setDraftSort(draft, {
-      by: "headcount",
-      direction: "desc",
-      dimension: "org_name",
-    });
-    expect(unlimited.query.sort?.dimension).toBeUndefined();
-    expect(validateDraftFeasibility(MOCK_CATALOG, unlimited.query)).toEqual([]);
-
     const byDimension = setDraftSort(draft, {
-      by: "dimension",
-      direction: "asc",
+      kind: "dimension",
       dimension: "org_name",
+      direction: "asc",
     });
-    expect(byDimension.query.sort?.dimension).toBe("org_name");
+    expect(replaceDimension(byDimension, "org_name", "grade").query.sort).toEqual({
+      kind: "dimension",
+      dimension: "grade",
+      direction: "asc",
+    });
+    expect(removeDimension(byDimension, "org_name").query.sort).toBeUndefined();
   });
 
   test("Top N reports when the ranking dimension drops the percentage denominator", () => {
@@ -584,16 +584,16 @@ describe("draft state helpers", () => {
     draft = addDimension(draft, "grade");
     draft = addPercentOfTotalColumn(draft, "headcount", "org_name", MOCK_CATALOG);
     draft = setDraftSort(draft, {
-      by: draft.query.columns[1].key,
+      kind: "column",
+      column: draft.query.columns[1].key,
       direction: "desc",
-      dimension: "grade",
-      limit: 5,
+      limit: { count: 5, level: "grade" },
     });
 
     expect(validateDraftFeasibility(MOCK_CATALOG, draft.query)).toContainEqual(
       expect.objectContaining({
         code: "invalid_sort",
-        field: "sort.dimension",
+        field: "sort.limit.level",
         message: expect.stringContaining("缺少占比的分母维度"),
       }),
     );
@@ -655,7 +655,7 @@ describe("draft state helpers", () => {
     const switched = switchPresentationType(
       {
         type: "table",
-        columns: ["org_name", "metrics"],
+        columns: [{ kind: "dimension", dimension: "org_name" }, { kind: "metrics" }],
         preferences: { table_shading: { palette: "viridis" } },
       },
       "bar",

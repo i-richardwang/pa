@@ -272,13 +272,13 @@ export function compileQuery(
   let from = "eligible e";
   if (sort && dimensions.length) {
     let source: string, ranking: string;
-    if (sort.by === "dimension") {
+    if (sort.kind === "dimension") {
       const primary = time.axis.flatMap((b, i) => (b.kind === "primary" ? [i] : []));
       ctes.push(
         `primary_coordinates AS (SELECT DISTINCT ${rankingKeys} FROM eligible WHERE _gid=${detail} AND ${primary.length ? `_bucket IN (${primary})` : "FALSE"})`,
       );
       source = "primary_coordinates";
-      ranking = orderDimension(dimensions.indexOf(sort.dimension ?? ""));
+      ranking = orderDimension(dimensions.indexOf(sort.dimension));
     } else {
       const anchor = bind(
         params,
@@ -290,13 +290,14 @@ export function compileQuery(
         : `eligible WHERE _bucket=${anchor} AND _gid=${detail}`;
       ctes.push(`rank_candidates AS (SELECT * FROM ${candidates})`);
       source = "rank_candidates";
-      ranking = colAlias(sort.by);
+      ranking = colAlias(sort.column);
     }
     ctes.push(
       `ranked AS (SELECT ${rankingKeys},row_number() OVER(ORDER BY ${ranking} ${sort.direction} NULLS LAST,${rankingKeys}) AS _rank FROM ${source})`,
     );
     from += ` LEFT JOIN ranked r ON e._gid=${detail} AND ${same("e", "r", rankingKeys)}`;
-    if (sort.limit) from += ` WHERE e._gid<>${detail} OR r._rank<=${bind(params, sort.limit)}`;
+    if (sort.limit)
+      from += ` WHERE e._gid<>${detail} OR r._rank<=${bind(params, sort.limit.count)}`;
   }
   const order = dimKeys.flatMap((k, i) =>
     c.dimensions.get(dimensions[i])?.value_order ? [orderDimension(i, "e."), `e.${k}`] : [`e.${k}`],

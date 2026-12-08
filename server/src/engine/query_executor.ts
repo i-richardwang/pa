@@ -202,7 +202,7 @@ export async function executeQuery(
       suppressed_cells,
       selection_scope: {
         anchor_bucket: plan.time.axis.findLastIndex((b) => b.kind === "primary"),
-        limit: plan.q.sort?.limit,
+        limit: plan.q.sort?.limit?.count,
       },
       duration_ms: performance.now() - start,
       snapshot_fingerprint: snapshot.fingerprint,

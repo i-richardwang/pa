@@ -3,15 +3,21 @@ import { describe, test } from "node:test";
 import {
   PRESENTATION_LIMITS,
   resolveTablePresentation,
+  type TableAxis,
   type TableShadingPreferences,
   type ColumnMetadata,
   type QueryResult,
 } from "@pa/semantic";
 import { SERIES_COLORS } from "../src/chart_config.ts";
 import { renderTablePlan } from "../src/compiler/table_layout.ts";
+
+const metricsAxis: TableAxis = { kind: "metrics" };
+const timeAxis: TableAxis = { kind: "time" };
+const dimensionAxis = (dimension: string): TableAxis => ({ kind: "dimension", dimension });
+
 function compileTableLayout(
   result: QueryResult,
-  columns?: readonly string[],
+  columns?: readonly TableAxis[],
   shading?: TableShadingPreferences,
 ) {
   return renderTablePlan(result, resolveTablePresentation(result, columns), shading);
@@ -136,7 +142,7 @@ describe("默认表格布局", () => {
           comparison_pairs: [{ primary_bucket: 0, comparison_bucket: 1, label: "较上期" }],
         },
       },
-      ["time"],
+      [timeAxis],
     );
     assert.equal(layout.state, "error");
     assert.equal(layout.leafColumns, 243);
@@ -411,7 +417,7 @@ describe("显式列轴、稳定键表头与边界保护", () => {
       ],
     });
 
-    const compiled = compileTableLayout(result, ["time", "band", "metrics"]);
+    const compiled = compileTableLayout(result, [timeAxis, dimensionAxis("band"), metricsAxis]);
     assert.equal(compiled.layout.state, "applied");
     assert.deepEqual(
       compiled.table.columns.map((c) => c.headerPath),
@@ -430,6 +436,39 @@ describe("显式列轴、稳定键表头与边界保护", () => {
     assert.deepEqual(compiled.table.rows, [
       ["研发", 60, 40],
       ["市场", 30, null],
+    ]);
+  });
+
+  test("名为 time 与 metrics 的维度按维度轴透视，与期间轴和指标轴互不混淆", () => {
+    const result = makeResult({
+      columns: [
+        { key: "bucket_idx", title: "期间", role: "time" },
+        { key: "time", title: "班次", role: "dimension" },
+        { key: "metrics", title: "口径", role: "dimension" },
+        {
+          key: "headcount",
+          metric: "headcount",
+          title: "在职人数",
+          role: "measure",
+          format: "integer",
+        },
+      ],
+      rows: [
+        { bucket_idx: 0, time: "早班", metrics: "甲", headcount: 10 },
+        { bucket_idx: 0, time: "晚班", metrics: "甲", headcount: 20 },
+        { bucket_idx: 0, time: "早班", metrics: "乙", headcount: 30 },
+      ],
+    });
+
+    const compiled = compileTableLayout(result, [dimensionAxis("metrics"), metricsAxis]);
+    assert.equal(compiled.layout.state, "applied");
+    assert.deepEqual(
+      compiled.table.columns.map((c) => c.headerPath.map((part) => part.label)),
+      [["班次"], ["甲", "在职人数"], ["乙", "在职人数"]],
+    );
+    assert.deepEqual(compiled.table.rows, [
+      ["早班", 10, 30],
+      ["晚班", 20, null],
     ]);
   });
 
@@ -454,7 +493,7 @@ describe("显式列轴、稳定键表头与边界保护", () => {
       ],
     });
 
-    const compiled = compileTableLayout(result, ["dept_id", "metrics"]);
+    const compiled = compileTableLayout(result, [dimensionAxis("dept_id"), metricsAxis]);
     assert.equal(compiled.layout.state, "applied");
     assert.equal(compiled.table.columns.length, 3);
     assert.equal(compiled.table.columns[1].headerPath[0].label, "产品部");
@@ -500,22 +539,25 @@ describe("显式列轴、稳定键表头与边界保护", () => {
       ],
     });
 
-    const conflict = compileTableLayout(withSummary, ["dept", "metrics"]);
+    const conflict = compileTableLayout(withSummary, [dimensionAxis("dept"), metricsAxis]);
     assert.equal(conflict.layout.state, "fallback");
     assert.equal(conflict.layout.reason, "summary_conflict");
-    assert.match(conflict.layout.message, /总计/);
+    assert.equal(conflict.layout.message, "开启总计时业务维度不能留在列轴，已回退为明细表。");
 
-    const ok = compileTableLayout(withSummary, ["metrics", "time"], { palette: SERIES_COLORS[0] });
+    const ok = compileTableLayout(withSummary, [metricsAxis, timeAxis], {
+      palette: SERIES_COLORS[0],
+    });
     assert.equal(ok.layout.state, "applied");
     assert.deepEqual(ok.table.summaryRows, [["总计", 140, 160]]);
     // 总计行 140/160 不参与热力刻度范围，最大值为明细行最大值 110。
     assert.deepEqual(ok.table.shading?.scales.headcount, { min: 40, mid: 75, max: 110 });
     // 有列轴且着色的交叉表按热力矩阵渲染；未着色或回退为明细表时仍是普通表格。
     assert.equal(ok.table.layout, "matrix");
-    assert.equal(compileTableLayout(withSummary, ["metrics", "time"]).table.layout, undefined);
+    assert.equal(compileTableLayout(withSummary, [metricsAxis, timeAxis]).table.layout, undefined);
     assert.equal(
-      compileTableLayout(withSummary, ["dept", "metrics"], { palette: SERIES_COLORS[0] }).table
-        .layout,
+      compileTableLayout(withSummary, [dimensionAxis("dept"), metricsAxis], {
+        palette: SERIES_COLORS[0],
+      }).table.layout,
       undefined,
     );
   });
@@ -542,7 +584,7 @@ describe("显式列轴、稳定键表头与边界保护", () => {
       ],
     });
 
-    const compiled = compileTableLayout(duplicate, ["metrics", "time"]);
+    const compiled = compileTableLayout(duplicate, [metricsAxis, timeAxis]);
     assert.equal(compiled.layout.state, "fallback");
     assert.equal(compiled.layout.reason, "duplicate_coordinate");
     assert.match(compiled.layout.message, /多条结果/);
@@ -557,7 +599,7 @@ describe("显式列轴、稳定键表头与边界保护", () => {
     }));
     const wide = makeResult({ rows });
 
-    const compiled = compileTableLayout(wide, ["dept", "metrics"]);
+    const compiled = compileTableLayout(wide, [dimensionAxis("dept"), metricsAxis]);
     assert.equal(compiled.layout.state, "error");
     assert.equal(compiled.layout.reason, "resource_limit");
     assert.equal(compiled.layout.leafColumns, PRESENTATION_LIMITS.maxTableLeafColumns + 1);
