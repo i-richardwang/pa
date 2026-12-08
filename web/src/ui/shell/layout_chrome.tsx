@@ -66,6 +66,11 @@ const titlebarActionsSlot = createShellSlot<React.ReactNode>();
 export const useTitlebarActions = titlebarActionsSlot.useValue;
 export const useSetTitlebarActions = titlebarActionsSlot.usePublish;
 
+// 页面子模块的文字页签，显示在标题栏标题之后。
+const titlebarTabsSlot = createShellSlot<React.ReactNode>();
+export const useTitlebarTabs = titlebarTabsSlot.useValue;
+export const useSetTitlebarTabs = titlebarTabsSlot.usePublish;
+
 export type DetailCrumb = {
   parentHref: string;
   parentLabel: string;
@@ -107,9 +112,11 @@ export function ShellChromeProvider({
 }): React.ReactElement {
   return (
     <titlebarActionsSlot.Provider>
-      <detailCrumbSlot.Provider>
-        <stageAsideSlot.Provider>{children}</stageAsideSlot.Provider>
-      </detailCrumbSlot.Provider>
+      <titlebarTabsSlot.Provider>
+        <detailCrumbSlot.Provider>
+          <stageAsideSlot.Provider>{children}</stageAsideSlot.Provider>
+        </detailCrumbSlot.Provider>
+      </titlebarTabsSlot.Provider>
     </titlebarActionsSlot.Provider>
   );
 }
@@ -207,7 +214,7 @@ export function StageAside({
   );
 }
 
-export const MAIN_CARD_BODY_INSET = "px-4 pt-0 pb-4" as const;
+const MAIN_CARD_BODY_INSET = "px-4 pt-0 pb-4" as const;
 
 export function ListPageBody({
   children,

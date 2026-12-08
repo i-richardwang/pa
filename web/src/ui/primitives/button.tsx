@@ -56,6 +56,10 @@ export const buttonVariants = cva(
           "text-secondary hover:bg-trans-5 active:bg-trans-5 data-popup-open:bg-trans-5 md:hover:text-primary",
           PLAIN_DISABLED,
         ),
+        "tertiary-more-subtle": cn(
+          "text-tertiary data-popup-open:bg-trans-5 md:hover:bg-trans-5 md:hover:text-primary md:active:bg-trans-10",
+          PLAIN_DISABLED,
+        ),
         "primary-destructive": cn(
           "bg-negative text-white dark:bg-negative-weak dark:text-black *:data-[slot=loading-mark]:text-inverse",
           FILLED_DISABLED,
@@ -70,16 +74,26 @@ export const buttonVariants = cva(
         false: "",
         true: "rounded-full!",
       },
+      unavailable: {
+        false: "",
+        true: "cursor-default text-trans-20 hover:bg-transparent active:bg-transparent data-popup-open:bg-transparent md:hover:bg-transparent md:hover:text-trans-20 md:active:bg-transparent",
+      },
     },
   },
 );
 
-export interface ButtonProps extends useRender.ComponentProps<"button"> {
-  variant?: VariantProps<typeof buttonVariants>["variant"];
+export type ButtonProps = useRender.ComponentProps<"button"> & {
   size?: VariantProps<typeof buttonVariants>["size"];
   circular?: boolean;
   loading?: boolean;
-}
+} & (
+    | { variant?: VariantProps<typeof buttonVariants>["variant"]; unavailable?: false }
+    | {
+        variant: "tertiary" | "tertiary-subtle";
+        /** 保持可聚焦、可悬停以显示原因提示，点击不触发。 */
+        unavailable?: boolean;
+      }
+  );
 
 export function Button({
   className,
@@ -89,7 +103,9 @@ export function Button({
   render,
   children,
   loading = false,
+  unavailable = false,
   disabled: disabledProp,
+  onClick,
   ...props
 }: ButtonProps): React.ReactElement {
   const isDisabled: boolean = Boolean(loading || disabledProp);
@@ -114,11 +130,12 @@ export function Button({
         )}
       </>
     ),
-    className: cn(buttonVariants({ circular, className, size, variant })),
-    "aria-disabled": loading || undefined,
+    className: cn(buttonVariants({ circular, className, size, unavailable, variant })),
+    "aria-disabled": loading || unavailable || undefined,
     "data-loading": loading ? "" : undefined,
     "data-slot": "button",
     disabled: isDisabled,
+    onClick: unavailable ? undefined : onClick,
     type: typeValue,
   };
 

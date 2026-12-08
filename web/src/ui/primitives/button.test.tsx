@@ -41,3 +41,17 @@ test("图标按钮默认为圆角方形，circular 为整圆", () => {
   }
   expect(render(<Button aria-label="关闭" circular size="icon" />)).toContain("rounded-full!");
 });
+
+test("unavailable 按钮保持可聚焦，外观同禁用态", () => {
+  const html = render(
+    <Button unavailable variant="tertiary-subtle">
+      查看口径
+    </Button>,
+  );
+  expect(html).toContain('aria-disabled="true"');
+  expect(html, "原因提示按钮保留键盘焦点").not.toContain('disabled=""');
+  expect(html).toContain("cursor-default");
+  expect(html).toContain("text-trans-20");
+  expect(html, "悬停时保持弱化字色").toContain("md:hover:text-trans-20");
+  expect(html).not.toContain("md:hover:text-primary");
+});

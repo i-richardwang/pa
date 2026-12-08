@@ -20,6 +20,17 @@ const button = (scope, name) => scope.getByRole("button", { name, exact: true })
 const sectionTrigger = (page, title) =>
   page.locator('[data-slot="inspector-section-trigger"]').filter({ hasText: title });
 
+// 右栏「选项」默认收起；图型切换后分区可能重建，用到前先确保展开。
+async function openOptions(page) {
+  const toggle = page.getByRole("button", { name: "选项", exact: true });
+  if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+}
+
+async function pickCompare(page, name) {
+  await sectionTrigger(page, "对比").click();
+  await page.getByRole("menuitemcheckbox", { name, exact: true }).click();
+}
+
 async function waitForAutoRun(page) {
   await page
     .locator(
@@ -79,18 +90,13 @@ async function verifyExploreWorkbenchAndReports(page) {
 
   await page.getByRole("combobox", { name: "时间窗口" }).click();
   await page.getByRole("option", { name: "年初至今", exact: true }).click();
-  await page.getByRole("button", { name: "同期比较" }).first().click();
-  await page
-    .getByRole("button", { name: /去年同期/ })
-    .first()
-    .click();
+  await pickCompare(page, "去年同期");
 
   await sectionTrigger(page, "分组").click();
   const dimSearch = page.getByPlaceholder("搜索分组维度").first();
   await dimSearch.fill("组织");
   await page.getByRole("option", { name: /组织/ }).first().click();
   await waitForAutoRun(page);
-  await button(page, "样式").click();
   await page.getByRole("button", { name: /表格/ }).click();
   await page.locator('[data-slot="view-renderer"] table thead tr').nth(1).waitFor();
   const headerRows = await page.locator('[data-slot="view-renderer"] table thead tr').count();
@@ -104,8 +110,6 @@ async function verifyExploreWorkbenchAndReports(page) {
     }
   };
   page.on("request", onReq);
-
-  await button(page, "样式").click();
 
   await page.getByRole("button", { name: /折线图|折线/ }).click();
   const lineSvg = page.locator('[data-slot="view-renderer"] svg').first();
@@ -123,6 +127,7 @@ async function verifyExploreWorkbenchAndReports(page) {
   assert.equal(await barButton.isDisabled(), false);
   await barButton.click();
   await page.locator('[data-slot="view-renderer"] svg').first().waitFor();
+  await openOptions(page);
   const horizontal = button(page, "横向");
   const vertical = button(page, "纵向");
   assert.equal(await vertical.getAttribute("aria-pressed"), "true");
@@ -135,6 +140,7 @@ async function verifyExploreWorkbenchAndReports(page) {
 
   await page.getByRole("button", { name: /表格/ }).click();
   await page.locator('[data-slot="view-renderer"] table').first().waitFor();
+  await openOptions(page);
   const shadeTrigger = page.getByRole("combobox", { name: "热力着色" }).first();
   await shadeTrigger.waitFor();
   await shadeTrigger.click();
@@ -175,7 +181,6 @@ async function verifyExploreWorkbenchAndReports(page) {
   await button(saveDialog, "保存").click();
   await page.waitForURL(/\/reports\/[^/?]+$/);
 
-  await button(page, "样式").click();
   await page.getByRole("button", { name: /折线图|折线/ }).click();
   await page.getByRole("link", { name: "报告", exact: true }).first().click();
   const blockerDialog = page.getByRole("alertdialog");
@@ -211,20 +216,23 @@ async function verifyExploreWorkbenchAndReports(page) {
   await renderer.waitFor();
   await button(page, "月").click();
   await waitForAutoRun(page);
-  await button(page, "样式").click();
   await button(page, "柱状图").click();
+  await openOptions(page);
   await vertical.click();
   await horizontal.click();
-  const stack = page.getByRole("switch", { name: "堆叠显示" });
+  const stack = page.getByRole("checkbox", { name: "堆叠显示" });
   await stack.click();
-  await page.getByRole("switch", { name: "堆叠显示", checked: true }).waitFor();
-  await button(page, "展开系列样式").click();
+  await page.getByRole("checkbox", { name: "堆叠显示", checked: true }).waitFor();
+  await page
+    .getByRole("button", { name: /^系列样式：/ })
+    .first()
+    .click();
   const form = page.getByRole("combobox", { name: "系列形态" });
   await form.click();
   await page.getByRole("option", { name: "折线", exact: true }).click();
   assert.equal(await vertical.getAttribute("aria-pressed"), "true");
   assert.equal(await horizontal.isDisabled(), true);
-  await page.getByRole("switch", { name: "堆叠显示", checked: false }).waitFor();
+  await page.getByRole("checkbox", { name: "堆叠显示", checked: false }).waitFor();
   assert.equal(await renderer.locator('[data-slot="view-fallback"]').count(), 0);
   await form.click();
   await page.getByRole("option", { name: "柱形", exact: true }).click();
@@ -232,9 +240,7 @@ async function verifyExploreWorkbenchAndReports(page) {
   assert.equal(await horizontal.getAttribute("aria-pressed"), "true");
   await page.goto("/explore?metric=active_headcount");
   await page.locator('[data-slot="view-renderer"][data-state="ready"]').waitFor();
-  await button(page, "样式").click();
   await button(page, "指标卡").click();
-  await button(page, "数据").click();
   await sectionTrigger(page, "分组").click();
   await page.getByPlaceholder("搜索分组维度").fill("组织");
   await page.getByRole("option", { name: /组织/ }).first().click();
@@ -366,8 +372,7 @@ async function verifyBoard(page, boardPath) {
   assert.equal(await returnToBoard.getAttribute("href"), `/boards/${fromBoard}`);
   const scopeChip = button(page, `清除组织筛选：${org}`);
   await scopeChip.waitFor();
-  await button(page, "同期比较").click();
-  await button(page, "上月").click();
+  await pickCompare(page, "上月");
   await returnToBoard.click();
   const dirtyNavigation = page.getByRole("alertdialog", { name: "放弃未保存的改动？" });
   await button(dirtyNavigation, "继续编辑").click();
@@ -397,10 +402,12 @@ async function verifyBoard(page, boardPath) {
   await consent.getByRole("listitem").filter({ hasText: reportName }).waitFor();
   await button(consent, "一并设为团队共享并添加").click();
   await addToBoard.waitFor({ state: "hidden" });
+  await page.getByRole("tab", { name: "关于" }).click();
   await page
-    .locator('[data-slot="chart-stage-heading"]')
+    .locator('[data-slot="workbench-inspector"]')
     .getByText("共享", { exact: true })
     .waitFor();
+  await page.getByRole("tab", { name: "探索" }).click();
 
   await scopeChip.click();
   await scopeChip.waitFor({ state: "hidden" });
@@ -514,7 +521,7 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
   await admin.getByRole("link", { name: "查看缺口反馈" }).click();
   await admin.waitForURL("/admin?tab=feedback");
   await admin.getByText(/暂无.*的反馈/).waitFor();
-  await button(admin, "使用统计").click();
+  await admin.getByRole("tab", { name: "使用统计", exact: true }).click();
   await button(admin, "调用明细").click();
   await admin.getByLabel("搜索调用记录").waitFor();
   await admin.getByRole("columnheader", { name: "报错摘要" }).waitFor();
@@ -711,24 +718,29 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey, reportsApiKey) {
 
   await page.goto(`/reports/${restoredReport.id}`);
   await page.locator('[data-slot="view-renderer"][data-state="ready"]').waitFor();
-  await button(page, "样式").click();
-  const stacked = page.getByRole("switch", { name: "堆叠显示" });
-  await page.getByRole("switch", { name: "堆叠显示", checked: true }).waitFor();
-  await button(page, "移至次轴").first().click();
-  await page.getByRole("switch", { name: "堆叠显示", checked: false }).waitFor();
+  await openOptions(page);
+  const stacked = page.getByRole("checkbox", { name: "堆叠显示" });
+  await page.getByRole("checkbox", { name: "堆叠显示", checked: true }).waitFor();
+  const firstSeries = page.getByRole("button", { name: /^系列样式：/ }).first();
+  await firstSeries.click();
+  await button(page, "右轴").click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("checkbox", { name: "堆叠显示", checked: false }).waitFor();
   assert.equal(await button(page, "柱状图").getAttribute("aria-pressed"), "true");
-  await button(page, "移至主轴").click();
+  await firstSeries.click();
+  await button(page, "左轴").click();
+  await page.keyboard.press("Escape");
   await stacked.click();
-  await page.getByRole("switch", { name: "堆叠显示", checked: true }).waitFor();
+  await page.getByRole("checkbox", { name: "堆叠显示", checked: true }).waitFor();
   await page.getByRole("checkbox", { name: "人均 FTE" }).click();
-  await page.getByRole("switch", { name: "堆叠显示", checked: false }).waitFor();
+  await page.getByRole("checkbox", { name: "堆叠显示", checked: false }).waitFor();
   assert.equal(await button(page, "柱状图").getAttribute("aria-pressed"), "true");
   await page.reload();
   await page.locator('[data-slot="view-renderer"][data-state="ready"]').waitFor();
   await button(page, "半年").click();
   await waitForAutoRun(page);
   await page.locator('[data-slot="chart-legend"]').waitFor();
-  await button(page, "样式").click();
+  await openOptions(page);
   const measures = page.getByRole("radiogroup", { name: "选择显示指标" });
   await measures.getByRole("radio", { name: "在职人数", checked: true }).press("ArrowDown");
   await measures

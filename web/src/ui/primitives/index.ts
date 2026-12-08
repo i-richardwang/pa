@@ -35,6 +35,7 @@ export * from "./stepper.tsx";
 export * from "./surface.tsx";
 export * from "./switch.tsx";
 export * from "./table.tsx";
+export * from "./text-tabs.tsx";
 export * from "./textarea.tsx";
 export * from "./titlebar.tsx";
 export * from "./toast.tsx";

@@ -27,22 +27,29 @@ import { ToggleGroup, ToggleGroupItem } from "#/ui/primitives/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "#/ui/primitives/tooltip";
 import { SHELL_SHORTCUTS } from "./navigation.ts";
 
+// 传入 unavailableReason 时按钮不可用但仍可聚焦，提示写出原因。
 export function HeaderIconButton({
   label,
+  unavailableReason,
   className,
   children,
   ...props
-}: React.ComponentProps<typeof Button> & { label: string }): React.ReactElement {
+}: React.ComponentProps<typeof Button> & {
+  label: string;
+  unavailableReason?: string;
+}): React.ReactElement {
   return (
     <Tooltip>
       <TooltipTrigger
         render={
           <Button
             {...props}
+            aria-description={unavailableReason}
             aria-label={label}
             circular
             className={cn("[&_svg]:size-4", className)}
             size="icon"
+            unavailable={Boolean(unavailableReason)}
             variant="tertiary"
           />
         }
@@ -50,7 +57,7 @@ export function HeaderIconButton({
         {children}
       </TooltipTrigger>
       <TooltipPopup>
-        <p>{label}</p>
+        <p>{unavailableReason ? `${label}：${unavailableReason}` : label}</p>
       </TooltipPopup>
     </Tooltip>
   );

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
 import { resolve } from "node:path";
 import type {
   CatalogDto,
@@ -150,6 +150,7 @@ describe("useWorkbenchActions", () => {
   let teardownDom: () => Promise<void>;
   let rtl: typeof import("@testing-library/react/pure");
   let actionsMod: typeof import("./use_workbench_actions");
+  let toastMod: typeof import("#/ui/primitives/toast");
 
   const record =
     (fn: Call["fn"]) =>
@@ -169,6 +170,7 @@ describe("useWorkbenchActions", () => {
     teardownDom = installHappyDom();
     rtl = await import("@testing-library/react/pure");
     actionsMod = await import("./use_workbench_actions");
+    toastMod = await import("#/ui/primitives/toast");
   });
 
   afterEach(() => {
@@ -285,6 +287,26 @@ describe("useWorkbenchActions", () => {
     const retried = await nextCall(2);
     expect(retried.fn).toBe("report");
     expect(retried.data.id).toBe("report_1");
+  });
+
+  test("discarding changes can be undone from the toast", async () => {
+    const draft = setDraftTime(createEmptyDraft({ metric: "headcount", catalog: CATALOG }), LATEST);
+    const { result } = renderActions(draft);
+    await nextCall(1);
+    rtl.act(() => result.current.setTime(QUARTER));
+    const add = spyOn(toastMod.toastManager, "add");
+    try {
+      rtl.act(() => result.current.handleDiscard());
+      expect(result.current.draft.query.time).toEqual(LATEST);
+      const toast = add.mock.calls.at(-1)?.[0];
+      expect(toast?.title).toBe("已放弃未保存改动");
+      const undo = toast?.actionProps?.onClick as (() => void) | undefined;
+      expect(typeof undo).toBe("function");
+      await rtl.act(async () => undo?.());
+      expect(result.current.draft.query.time).toEqual(QUARTER);
+    } finally {
+      add.mockRestore();
+    }
   });
 
   test("unmounting aborts the request in flight", async () => {

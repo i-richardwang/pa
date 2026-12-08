@@ -112,18 +112,16 @@ function renderStage(stale: boolean): string {
       onChangeDraftName={noop}
       onChangePresentation={noop}
       onChangeTime={noop}
-      onClearOrgFilter={noop}
       onDrilldown={noop}
       onOpenInspector={noop}
-      onOpenNotes={noop}
       onOpenSaveAs={noop}
+      periodLabel="2026年11月"
       onReloadLatest={noop}
       onRetryRun={noop}
       report={undefined}
       run={run}
       runError={null}
       stale={stale}
-      timeSummaryText="2026年11月"
       waves={undefined}
     />,
   );

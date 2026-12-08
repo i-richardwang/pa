@@ -28,6 +28,7 @@ import {
   replaceDimension,
   setDraftHaving,
   setDraftPresentation,
+  setDraftPresentationType,
   setDraftSort,
   setDraftTime,
   setIncludeTotals,
@@ -337,6 +338,32 @@ describe("draft state helpers", () => {
 
     const withoutTotals = setIncludeTotals(withTotals, false, MOCK_CATALOG);
     expect(withoutTotals.query.summary).toBeUndefined();
+  });
+
+  test("totals live only on a table with dimensions", () => {
+    const table = setIncludeTotals(
+      setDraftPresentation(
+        createEmptyDraft({ metric: "headcount", dim: "org_name", catalog: MOCK_CATALOG }),
+        { type: "table" },
+      ),
+      true,
+      MOCK_CATALOG,
+    );
+    const pool = deriveChannelPoolFromQuery(table.query, MOCK_CATALOG);
+
+    const bar = setDraftPresentationType(table, "bar", pool);
+    expect(bar.presentation.type).toBe("bar");
+    expect(bar.autoPresentation).toBe(false);
+    expect(bar.query.summary).toBeUndefined();
+
+    expect(setDraftPresentationType(table, "table", pool).query.summary).toBe("grand_total");
+
+    const ungrouped = removeDimension(table, "org_name");
+    expect(ungrouped.query.dimensions).toBeUndefined();
+    expect(ungrouped.query.summary).toBeUndefined();
+
+    const twoDims = setIncludeTotals(addDimension(table, "grade"), true, MOCK_CATALOG);
+    expect(removeDimension(twoDims, "grade").query.summary).toBe("grand_total");
   });
 
   test("keeps an explicit flat table when enabling totals", () => {

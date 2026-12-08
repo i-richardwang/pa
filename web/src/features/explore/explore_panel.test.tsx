@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { compileView } from "@pa/result-view";
 import type { CatalogDto, Presentation, QueryResult } from "@pa/semantic";
 import { Window } from "happy-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createEmptyDraft } from "./draft";
-import { StylePanel } from "./StylePanel";
+import { ExplorePanel } from "./ExplorePanel";
 
 const CATALOG: CatalogDto = {
   domains: [{ id: "org", title: "组织人力", description: "组织人力域", time_source: "cal" }],
@@ -153,11 +154,12 @@ function renderSettings(presentation: Presentation, result: QueryResult = compar
       : { kind: "latest_month" };
   const panel = window.document.createElement("div");
   panel.innerHTML = renderToStaticMarkup(
-    <StylePanel
+    <ExplorePanel
       catalog={CATALOG}
+      compiled={compileView(result, presentation, { title: "" })}
+      diagnostics={[]}
       draft={{ ...draft, presentation }}
       onChange={() => {}}
-      result={result}
     />,
   );
   const button = (name: string) => {
@@ -167,10 +169,44 @@ function renderSettings(presentation: Presentation, result: QueryResult = compar
     if (!match) throw new Error(`Missing button: ${name}`);
     return match;
   };
-  return { panel, button };
+  const checkbox = (name: string) => {
+    const label = [...panel.querySelectorAll("label")].find(
+      (element) => element.textContent === name,
+    );
+    const control = label?.parentElement?.querySelector('[role="checkbox"]');
+    if (!control) throw new Error(`Missing checkbox: ${name}`);
+    return control;
+  };
+  return { panel, button, checkbox };
 }
 
-describe("StylePanel", () => {
+function ungroupedResult(): QueryResult {
+  const result = singlePeriodResult();
+  return {
+    ...result,
+    structure_title: "在职人数",
+    columns: result.columns.filter((col) => col.key !== "org_name" && col.key !== "attrition_rate"),
+    rows: [{ bucket_idx: 0, headcount: 185 }],
+  };
+}
+
+function renderUngrouped(presentation: Presentation) {
+  const draft = createEmptyDraft({ metric: "headcount", catalog: CATALOG });
+  draft.query.time = { kind: "latest_month" };
+  const panel = window.document.createElement("div");
+  panel.innerHTML = renderToStaticMarkup(
+    <ExplorePanel
+      catalog={CATALOG}
+      compiled={compileView(ungroupedResult(), presentation, { title: "" })}
+      diagnostics={[]}
+      draft={{ ...draft, presentation, autoPresentation: false }}
+      onChange={() => {}}
+    />,
+  );
+  return panel;
+}
+
+describe("ExplorePanel", () => {
   test("single-period comparison selects a horizontal bar and uses one measure", () => {
     const { panel, button } = renderSettings({ type: "bar", x: "org_name", y: ["headcount"] });
     expect(button("柱状图").getAttribute("aria-pressed")).toBe("true");
@@ -179,7 +215,7 @@ describe("StylePanel", () => {
     expect(button("饼图").disabled).toBe(true);
     expect(button("横向").getAttribute("aria-pressed")).toBe("true");
     expect(panel.querySelectorAll('[role="radiogroup"] [role="radio"]')).toHaveLength(2);
-    expect(panel.querySelector('[aria-label="分类轴（X）"]')).toBeNull();
+    expect(panel.querySelector('[aria-label="分类轴"]')).toBeNull();
     expect(panel.textContent).not.toContain("显示总计");
     expect(panel.textContent).not.toContain("每次展示 1 个指标");
   });
@@ -195,11 +231,11 @@ describe("StylePanel", () => {
   });
 
   test("an incompatible saved stack can be switched off", () => {
-    const { panel } = renderSettings(
+    const { panel, checkbox } = renderSettings(
       { type: "bar", y: ["headcount"], y2: ["attrition_rate"], stack: true },
       singlePeriodResult(),
     );
-    const toggle = panel.querySelector('[role="switch"]');
+    const toggle = checkbox("堆叠显示");
     expect(toggle?.getAttribute("aria-checked")).toBe("true");
     expect(toggle?.hasAttribute("data-disabled")).toBe(false);
     expect(panel.textContent).toContain("堆叠柱状图不能使用第二数值轴");
@@ -232,6 +268,9 @@ describe("StylePanel", () => {
     expect(button("表格").getAttribute("aria-pressed")).toBe("true");
     expect(panel.textContent).toContain("原设「折线图」暂不适用于当前结果");
     expect(button("采用表格设置").disabled).toBe(false);
+    expect(panel.querySelector('[aria-label="选择显示指标"]')).toBeNull();
+    expect(panel.querySelector('[aria-label="数值标签"]')).toBeNull();
+    expect(panel.querySelector('[aria-label^="系列样式"]')).toBeNull();
   });
 
   test("table settings offer totals and a single shading mode control", () => {
@@ -269,5 +308,63 @@ describe("StylePanel", () => {
     expect(panel.querySelector('[aria-label="数值标签"]')?.textContent).toContain("全部显示");
     expect(panel.textContent).not.toContain("拆分时不可用");
     expect(panel.textContent).not.toContain("每次展示 1 个指标");
+  });
+});
+
+describe("ExplorePanel sections", () => {
+  test("the rail lists breakdown, filter, metrics, compare and options in order", () => {
+    const { panel } = renderSettings({ type: "bar", x: "org_name", y: ["headcount"] });
+    const titles = [...panel.querySelectorAll('[data-slot="inspector-section"]')].map((section) =>
+      section
+        .querySelector(
+          '[data-slot="inspector-section-trigger"], [data-slot="inspector-section-header"]',
+        )
+        ?.textContent?.trim(),
+    );
+    expect(titles).toEqual(["分组", "筛选", "指标", "对比", "选项"]);
+    expect(panel.textContent).not.toContain("排序与汇总");
+  });
+
+  test("a breakdown shows its dimension with an inline sort and Top N trigger", () => {
+    const { panel } = renderSettings({ type: "bar", x: "org_name", y: ["headcount"] });
+    expect(panel.querySelector('[aria-label="分组维度：组织归属"]')).not.toBeNull();
+    expect(panel.querySelector('[aria-label^="排序与数量"]')).not.toBeNull();
+    expect(panel.querySelector('[data-slot="pivot-axes"]')).toBeNull();
+  });
+
+  test("a table offers row and column axes with a swap action", () => {
+    const { panel, button } = renderSettings({ type: "table" });
+    expect(panel.querySelector('[data-slot="pivot-axes"] [aria-label="行"]')).not.toBeNull();
+    expect(panel.querySelector('[data-slot="pivot-axes"] [aria-label="列"]')).not.toBeNull();
+    expect(button("交换行列")).toBeDefined();
+  });
+
+  test("section triggers are named by their section title", () => {
+    const { panel } = renderSettings({ type: "bar", x: "org_name", y: ["headcount"] });
+    const names = [...panel.querySelectorAll('[data-slot="inspector-section-trigger"]')].map(
+      (trigger) => trigger.getAttribute("aria-label"),
+    );
+    expect(names).toEqual(["分组", "筛选", "指标", "对比"]);
+  });
+
+  test("a metric row names its click action", () => {
+    const { button } = renderSettings({ type: "table" });
+    expect(button("编辑 在职人数").getAttribute("data-slot")).toBe("inspector-row-box");
+    expect(button("编辑 主动离职率")).toBeDefined();
+  });
+
+  test("an ungrouped table offers no totals and restores a pinned layout", () => {
+    const pinned = renderUngrouped({ type: "table", columns: [] });
+    expect(pinned.textContent).toContain("恢复自动布局");
+    expect(pinned.textContent).not.toContain("显示总计");
+    expect(renderUngrouped({ type: "table" }).textContent).not.toContain("恢复自动布局");
+  });
+
+  test("charts hide table-only options and tables hide chart-only options", () => {
+    const bar = renderSettings({ type: "bar", x: "org_name", y: ["headcount"] });
+    expect(bar.panel.querySelector('[aria-label="热力着色"]')).toBeNull();
+    const table = renderSettings({ type: "table" });
+    expect(table.panel.querySelector('[aria-label="柱图方向"]')).toBeNull();
+    expect(table.panel.querySelector('[aria-label="数值标签"]')).toBeNull();
   });
 });

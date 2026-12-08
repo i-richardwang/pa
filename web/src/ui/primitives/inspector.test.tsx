@@ -1,10 +1,14 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  InspectorAxisBox,
+  InspectorAxisRow,
   InspectorBody,
   InspectorProfileCard,
   InspectorRow,
+  InspectorRuleRow,
   InspectorSection,
+  InspectorStrip,
 } from "./inspector.tsx";
 
 const PROFILE = "group-data-[face=profile]/inspector:";
@@ -65,7 +69,9 @@ test("可用的选择器有整行触发按钮，受限的选择器显示原因",
       <InspectorRow label="部门" />
     </InspectorSection>,
   );
-  expect(markup).toMatch(/<button class="[^"]*md:h-8[^"]*" data-slot="inspector-section-trigger"/);
+  expect(markup).toMatch(
+    /<button aria-label="分组" class="[^"]*md:h-8[^"]*" data-slot="inspector-section-trigger"/,
+  );
   expect(markup).toContain("font-book");
   expect(markup).toContain("md:size-7 md:rounded-md");
   expect(markup).toContain("mr-1.5 ml-8 md:mr-0");
@@ -113,4 +119,39 @@ test("详情栏密度由 InspectorBody 设置，分节和行按该密度渲染",
   );
   expect(settings).toContain('data-face="settings"');
   expect(settings).not.toContain('data-face="profile"');
+});
+
+test("可点击行可单独命名", () => {
+  const row = renderToStaticMarkup(
+    <InspectorRow actionLabel="编辑 在职人数" label="在职人数" onClick={() => {}} />,
+  );
+  expect(row).toMatch(/<button aria-label="编辑 在职人数"[^>]*data-slot="inspector-row-box"/);
+  expect(renderToStaticMarkup(<InspectorRow label="在职人数" onClick={() => {}} />)).not.toContain(
+    "aria-label",
+  );
+});
+
+test("整行区块、轴框与条件行由原语提供外框", () => {
+  const strip = renderToStaticMarkup(
+    <InspectorStrip>
+      <div>图型</div>
+    </InspectorStrip>,
+  );
+  expect(strip).toContain('data-slot="inspector-strip"');
+  expect(strip, "首个区块紧贴顶栏").toContain("first:pt-0");
+
+  const axes = renderToStaticMarkup(
+    <InspectorAxisBox>
+      <InspectorAxisRow label="行">
+        <button type="button">组织归属</button>
+      </InspectorAxisRow>
+    </InspectorAxisBox>,
+  );
+  expect(axes).toContain('data-slot="inspector-axis-box"');
+  expect(axes).toContain('data-slot="inspector-axis-row"');
+  expect(axes).toContain("行");
+
+  expect(renderToStaticMarkup(<InspectorRuleRow>条件</InspectorRuleRow>)).toContain(
+    'data-slot="inspector-rule-row"',
+  );
 });
