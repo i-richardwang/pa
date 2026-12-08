@@ -9,7 +9,7 @@ import {
   predicates,
   valueFormat,
 } from "./primitives.ts";
-import { resolveTimeSpec, timeSpec, type TimeSpec } from "./time_contract.ts";
+import { resolveTimeSpec, singlePeriodTime, timeSpec, type TimeSpec } from "./time_contract.ts";
 import {
   type SemanticCatalog,
   type Metric,
@@ -19,19 +19,6 @@ import {
 
 const filter = z.union(predicates("dimension", 500));
 const filters = z.array(filter).max(30).optional();
-const columnTime = timeSpec.refine(
-  (t) =>
-    !("compare" in t && t.compare) &&
-    !("grain" in t && t.grain && t.grain !== "total") &&
-    !(
-      t.kind === "observation" &&
-      (t.selection.kind === "trend" ||
-        t.selection.kind === "last_n" ||
-        t.selection.kind === "occurrences" ||
-        (t.selection.kind === "occurrence" && t.selection.compare_id))
-    ),
-  "列内时间只能选择一个期间",
-);
 const output = { key: id, title: label.optional() };
 export type CalcOperand = z.infer<typeof calcOperand>;
 const havingFilter = z.union([
@@ -47,7 +34,7 @@ const queryColumn = z.discriminatedUnion("kind", [
     ...output,
     kind: z.literal("metric"),
     metric: id,
-    time: columnTime.optional(),
+    time: singlePeriodTime.optional(),
     filters: filters.describe("仅作用于该指标列的专属维度筛选条件"),
   }),
   z.strictObject({

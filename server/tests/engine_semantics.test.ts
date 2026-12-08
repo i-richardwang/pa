@@ -511,6 +511,13 @@ test("record projections follow the cell, numerator, column filters, search, sor
   await assert.rejects(
     projectRecords(engine, p, {
       ...input,
+      cell_coordinates: { ...input.cell_coordinates, bucket_idx: 1 },
+    }),
+    ValidationError,
+  );
+  await assert.rejects(
+    projectRecords(engine, p, {
+      ...input,
       query: { ...q, having: [{ column: "n", op: "lt", value: 0 }] },
     }),
     NotFoundError,
@@ -1095,7 +1102,11 @@ test("YTD cutoff slices share calendar boundaries across aggregates, exports and
         await migrateDatabase(db);
         const { inspectRecords } = createServices(db, e, "http://localhost").query;
         for (const d of snapshots) {
-          const page = await inspectRecords(admin, { query, column: d.id, cell_coordinates: {} });
+          const page = await inspectRecords(admin, {
+            source: { kind: "query", query },
+            column: d.id,
+            cell_coordinates: {},
+          });
           assert.equal(recordsPage.parse(page).period_label, "2025-01 至 2025-03");
           assert.ok(!Object.hasOwn(page, "resolution"));
           assert.equal(page.total_matched, 2);

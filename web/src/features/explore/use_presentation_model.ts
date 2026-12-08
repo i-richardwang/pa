@@ -11,7 +11,6 @@ import {
   reconcilePresentation,
   resolvePresentationPlan,
   resolveTimeSpec,
-  type VisualPreferences,
 } from "@pa/semantic";
 import { useMemo } from "react";
 import { columnKeyTitle, setDraftPresentation, type WorkbenchDraft } from "./draft";
@@ -30,7 +29,6 @@ export function usePresentationModel({
   onChange: (next: WorkbenchDraft) => void;
 }) {
   const presentation = draft.presentation;
-  const prefs: VisualPreferences = presentation.preferences ?? {};
   const includeTotals = draft.query.summary === "grand_total";
 
   const capabilities = useMemo(
@@ -102,13 +100,8 @@ export function usePresentationModel({
     onChange(setDraftPresentation(draft, reconcilePresentation(next, pool, { includeTotals })));
   };
 
-  const updatePrefs = (patch: Partial<VisualPreferences>) => {
-    updatePresentation({ ...presentation, preferences: { ...prefs, ...patch } });
-  };
-
   return {
     presentation,
-    prefs,
     includeTotals,
     capabilities,
     pool,
@@ -119,7 +112,6 @@ export function usePresentationModel({
     multiYearMonthly,
     titleOf,
     updatePresentation,
-    updatePrefs,
   };
 }
 

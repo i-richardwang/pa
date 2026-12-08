@@ -1,5 +1,5 @@
-import { type DrillCell, LoadingMark } from "@pa/result-view";
-import type { RecordsPage } from "@pa/semantic";
+import { LoadingMark } from "@pa/result-view";
+import type { RecordCell, RecordsPage } from "@pa/semantic";
 import { useQuery } from "@tanstack/react-query";
 import { FileSearchIcon, XIcon } from "lucide-react";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
@@ -36,7 +36,7 @@ const PAGE_SIZE = 25;
 export type BoardRecordRequest = {
   runId: string;
   tileName: string;
-  cell: DrillCell;
+  cell: RecordCell;
   expectedAsOf: string;
 };
 
@@ -62,9 +62,7 @@ export function BoardRecordSheet({
   const [offset, setOffset] = useState(0);
   const [detailRow, setDetailRow] = useState<RecordsPage["rows"][number] | null>(null);
 
-  const requestKey = request
-    ? `${request.runId}|${request.cell.column}|${request.cell.bucket_idx}|${JSON.stringify(request.cell.cell_coordinates)}`
-    : "";
+  const requestKey = request ? `${request.runId}|${JSON.stringify(request.cell)}` : "";
 
   useEffect(() => {
     if (!requestKey) return;
@@ -78,12 +76,8 @@ export function BoardRecordSheet({
     inspectRecordsQueryOptions(
       request
         ? {
-            run_id: request.runId,
-            column: request.cell.column,
-            ...(request.cell.metric !== undefined ? { metric: request.cell.metric } : {}),
-            bucket_idx: request.cell.bucket_idx,
-            cell_coordinates: request.cell.cell_coordinates,
-            ...(request.cell.summary ? { summary: true } : {}),
+            source: { kind: "run", run_id: request.runId },
+            ...request.cell,
             expected_as_of: request.expectedAsOf,
             ...(debouncedSearch ? { search: debouncedSearch } : {}),
             ...(sort ? { sort: { member: sort.key, direction: sort.dir } } : {}),

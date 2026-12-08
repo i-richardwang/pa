@@ -9,19 +9,24 @@ export const yearMonth = z.string().regex(/^[1-9]\d{3}-(0[1-9]|1[0-2])$/);
 const year = z.int().min(1000).max(9999);
 const calendarGrain = z.enum(["total", "month", "quarter", "year"]);
 export type CalendarGrain = z.infer<typeof calendarGrain>;
+const orderedRange = (v: { from: string; to: string }) => v.from <= v.to;
 const period = z
   .strictObject({ from: yearMonth, to: yearMonth })
-  .refine((v) => v.from <= v.to, "起始月不得晚于结束月");
+  .refine(orderedRange, "起始月不得晚于结束月");
 export type Period = z.infer<typeof period>;
 const custom = z
   .strictObject({ kind: z.literal("custom"), ...period.shape })
-  .refine((v) => v.from <= v.to, "对比期起始月不得晚于结束月");
+  .refine(orderedRange, "对比期起始月不得晚于结束月");
 const compare = z.union([z.enum(["previous_period", "previous_year"]), custom]).optional();
 type CalendarCompare = NonNullable<z.infer<typeof compare>>;
 const quarterGrain = calendarGrain.extract(["total", "month"]);
 const partialGrain = calendarGrain.exclude(["year"]);
+const totalGrain = calendarGrain.extract(["total"]);
+const latestOccurrence = z.strictObject({ kind: z.literal("latest") });
+const occurrence = z.strictObject({ kind: z.literal("occurrence"), id: z.string().min(1) });
+const asOfOccurrence = z.strictObject({ kind: z.literal("as_of"), date: z.iso.date() });
 const observationSelection = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("latest") }),
+  latestOccurrence,
   z.strictObject({ kind: z.literal("last_n"), count: z.int().positive().max(maxBuckets) }),
   z.strictObject({
     kind: z.literal("occurrences"),
@@ -31,12 +36,8 @@ const observationSelection = z.discriminatedUnion("kind", [
       .max(maxBuckets)
       .refine((ids) => new Set(ids).size === ids.length, "观测期次不能重复"),
   }),
-  z.strictObject({
-    kind: z.literal("occurrence"),
-    id: z.string().min(1),
-    compare_id: z.string().min(1).optional(),
-  }),
-  z.strictObject({ kind: z.literal("as_of"), date: z.iso.date() }),
+  occurrence.extend({ compare_id: z.string().min(1).optional() }),
+  asOfOccurrence,
   z
     .strictObject({
       kind: z.literal("trend"),
@@ -45,32 +46,32 @@ const observationSelection = z.discriminatedUnion("kind", [
     })
     .refine((v) => !v.from || !v.to || v.from <= v.to, "观测起始日期不得晚于结束日期"),
 ]);
+const latestMonthWindow = z.strictObject({ kind: z.literal("latest_month") });
+const monthWindow = z.strictObject({ kind: z.literal("month"), month: yearMonth });
+const quarterWindow = z.strictObject({
+  kind: z.literal("quarter"),
+  year,
+  quarter: z.int().min(1).max(4),
+});
+const yearWindow = z.strictObject({ kind: z.literal("year"), year });
+const ytdWindow = z.strictObject({ kind: z.literal("ytd") });
+const trailingWindow = z.strictObject({
+  kind: z.literal("trailing"),
+  count: z.int().positive().max(9999),
+  unit: z.enum(["month", "quarter", "year"]),
+});
+const rangeWindow = period.safeExtend({ kind: z.literal("range") });
 export const timeSpec = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("latest_month"), compare }),
-  z.strictObject({ kind: z.literal("month"), month: yearMonth, compare }),
-  z.strictObject({
-    kind: z.literal("quarter"),
-    year,
-    quarter: z.int().min(1).max(4),
-    grain: quarterGrain.optional(),
-    compare,
-  }),
-  z.strictObject({ kind: z.literal("year"), year, grain: partialGrain, compare }),
-  z.strictObject({
-    kind: z.literal("ytd"),
+  latestMonthWindow.extend({ compare }),
+  monthWindow.extend({ compare }),
+  quarterWindow.extend({ grain: quarterGrain.optional(), compare }),
+  yearWindow.extend({ grain: partialGrain, compare }),
+  ytdWindow.extend({
     grain: partialGrain,
     compare: z.union([z.literal("previous_year"), custom]).optional(),
   }),
-  z.strictObject({
-    kind: z.literal("trailing"),
-    count: z.int().positive().max(9999),
-    unit: z.enum(["month", "quarter", "year"]),
-    grain: calendarGrain,
-    compare,
-  }),
-  z
-    .strictObject({ kind: z.literal("range"), ...period.shape, grain: calendarGrain, compare })
-    .refine((v) => v.from <= v.to, "起始月不得晚于结束月"),
+  trailingWindow.extend({ grain: calendarGrain, compare }),
+  rangeWindow.safeExtend({ grain: calendarGrain, compare }),
   z.strictObject({
     kind: z.literal("observation"),
     selection: observationSelection.describe(
@@ -78,6 +79,22 @@ export const timeSpec = z.discriminatedUnion("kind", [
     ),
   }),
 ]);
+export const singlePeriodTime = z.discriminatedUnion("kind", [
+  latestMonthWindow,
+  monthWindow,
+  quarterWindow.extend({ grain: totalGrain.optional() }),
+  yearWindow.extend({ grain: totalGrain }),
+  ytdWindow.extend({ grain: totalGrain }),
+  trailingWindow.extend({ grain: totalGrain }),
+  rangeWindow.safeExtend({ grain: totalGrain }),
+  z.strictObject({
+    kind: z.literal("observation"),
+    selection: z
+      .discriminatedUnion("kind", [latestOccurrence, occurrence, asOfOccurrence])
+      .describe("期次 id 取自 list_dimension_values"),
+  }),
+]);
+export type SinglePeriodTime = z.infer<typeof singlePeriodTime>;
 export type TimeSpec = z.infer<typeof timeSpec>;
 export function allowedGrainsForTime(spec: TimeSpec | null): CalendarGrain[] {
   switch (spec?.kind) {

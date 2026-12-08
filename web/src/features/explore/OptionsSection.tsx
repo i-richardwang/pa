@@ -2,6 +2,7 @@ import { SERIES_COLORS, type TableShadingDefaults, tableShadingDefaults } from "
 import {
   type CatalogDto,
   inspectChartForm,
+  type Presentation,
   type QueryResult,
   type TableShadingPreferences,
 } from "@pa/semantic";
@@ -109,8 +110,8 @@ function chartOptionFields({
   result: QueryResult | null | undefined;
   rankLayout: boolean;
 }): React.ReactElement[] {
-  const { presentation, prefs, pool, titleOf, updatePresentation, updatePrefs } = model;
-  const { type, cartesian, channels } = series;
+  const { pool, titleOf, updatePresentation } = model;
+  const { view, cartesian, channels } = series;
   const activeX = channels?.x;
   const activeGroupBy = channels?.groupBy;
   const fields: React.ReactElement[] = [];
@@ -164,13 +165,15 @@ function chartOptionFields({
         <OptionSelect
           items={Object.fromEntries(pool.dimensions.map((key) => [key, titleOf(key)]))}
           label="分类轴"
-          onValueChange={(x) =>
-            updatePresentation({
-              ...presentation,
-              x,
-              groupBy: x === activeGroupBy ? activeX : activeGroupBy,
-            })
-          }
+          onValueChange={(x) => {
+            if (view.type === "pie") updatePresentation({ ...view, x });
+            if (view.type === "bar")
+              updatePresentation({
+                ...view,
+                x,
+                groupBy: x === activeGroupBy ? activeX : activeGroupBy,
+              });
+          }}
           value={selected}
         />
       </InspectorField>,
@@ -184,20 +187,22 @@ function chartOptionFields({
         <OptionSelect
           items={Object.fromEntries(series.splitOptions.map((key) => [key, titleOf(key)]))}
           label="拆分系列"
-          onValueChange={(groupBy) =>
-            updatePresentation({
-              ...presentation,
-              groupBy,
-              x: groupBy === activeX ? activeGroupBy : activeX,
-            })
-          }
+          onValueChange={(groupBy) => {
+            if (view.type === "line") updatePresentation({ ...view, groupBy });
+            if (view.type === "bar")
+              updatePresentation({
+                ...view,
+                groupBy,
+                x: groupBy === activeX ? activeGroupBy : activeX,
+              });
+          }}
           value={selected}
         />
       </InspectorField>,
     );
   }
 
-  if (type === "bar") {
+  if (view.type === "bar") {
     const locked = series.orientationLockedReason;
     fields.push(
       <InspectorField blocked={locked} key="orientation" label="方向">
@@ -207,15 +212,14 @@ function chartOptionFields({
           grow
           onValueChange={(next) => {
             if ((next === "horizontal" || next === "vertical") && next !== series.direction) {
-              updatePresentation({ ...presentation, orientation: next });
+              updatePresentation({ ...view, orientation: next });
             }
           }}
           size="small"
           value={series.direction}
         >
           {(["horizontal", "vertical"] as const).map((orientation) => {
-            const availability =
-              result && inspectChartForm(result, { ...presentation, orientation });
+            const availability = result && inspectChartForm(result, { ...view, orientation });
             const reason =
               (orientation === "horizontal" && locked) ||
               (availability && !availability.enabled ? availability.reason : undefined);
@@ -246,44 +250,40 @@ function chartOptionFields({
           <OptionSelect
             items={SPLIT_VALUE_LABEL_ITEMS}
             label="数值标签"
-            onValueChange={(next) =>
-              updatePrefs({ value_labels: next === "none" ? undefined : next })
-            }
-            value={prefs.value_labels ? "all" : "none"}
+            onValueChange={(next) => series.setValueLabels(next === "none" ? undefined : next)}
+            value={series.valueLabels ? "all" : "none"}
           />
         ) : (
           <OptionSelect
             items={VALUE_LABEL_ITEMS}
             label="数值标签"
-            onValueChange={(next) =>
-              updatePrefs({ value_labels: next === "none" ? undefined : next })
-            }
-            value={prefs.value_labels ?? "none"}
+            onValueChange={(next) => series.setValueLabels(next === "none" ? undefined : next)}
+            value={series.valueLabels ?? "none"}
           />
         )}
       </InspectorField>,
     );
   }
 
-  if (type === "bar" && !cartesian?.overlay && (cartesian || presentation.stack)) {
+  if (view.type === "bar" && !cartesian?.overlay && (cartesian || view.stack)) {
     const unavailable = cartesian?.stackUnavailableReason;
     fields.push(
       <InspectorField key="display" label="显示" wide>
         <InspectorChoices>
           {withReason(
             "stack",
-            presentation.stack ? undefined : unavailable,
+            view.stack ? undefined : unavailable,
             <CheckboxField
-              checked={presentation.stack === true}
-              disabled={!presentation.stack && Boolean(unavailable)}
+              checked={view.stack === true}
+              disabled={!view.stack && Boolean(unavailable)}
               label="堆叠显示"
               onCheckedChange={(checked) =>
-                updatePresentation({ ...presentation, stack: checked || undefined })
+                updatePresentation({ ...view, stack: checked || undefined })
               }
             />,
           )}
         </InspectorChoices>
-        {presentation.stack && unavailable ? <Hint>{unavailable}</Hint> : null}
+        {view.stack && unavailable ? <Hint>{unavailable}</Hint> : null}
       </InspectorField>,
     );
   }
@@ -295,24 +295,28 @@ function tableOptionFields({
   catalog,
   draft,
   model,
+  view,
   shadingDefaults,
   onChange,
 }: {
   catalog: CatalogDto;
   draft: WorkbenchDraft;
   model: PresentationModel;
+  view: Extract<Presentation, { type: "table" }>;
   shadingDefaults: TableShadingDefaults | null;
   onChange: (next: WorkbenchDraft) => void;
 }): React.ReactElement[] {
-  const { prefs, pool, includeTotals, updatePrefs } = model;
-  const shading = prefs.table_shading;
+  const { pool, includeTotals, updatePresentation } = model;
+  const shading = view.preferences?.table_shading;
+  const setShading = (table_shading: TableShadingPreferences | undefined) =>
+    updatePresentation({ ...view, preferences: { ...view.preferences, table_shading } });
   const style: "none" | "values" | "colors" = !shading
     ? "none"
     : shading.values === false
       ? "colors"
       : "values";
   const patchShading = (patch: Partial<TableShadingPreferences>) =>
-    updatePrefs({ table_shading: { palette: SERIES_COLORS[0], ...shading, ...patch } });
+    setShading({ palette: SERIES_COLORS[0], ...shading, ...patch });
 
   const fields: React.ReactElement[] = [
     <InspectorField key="shading" label="热力着色">
@@ -320,7 +324,7 @@ function tableOptionFields({
         items={SHADING_STYLE_ITEMS}
         label="热力着色"
         onValueChange={(next) => {
-          if (next === "none") updatePrefs({ table_shading: undefined });
+          if (next === "none") setShading(undefined);
           else patchShading({ values: next === "values" ? undefined : false });
         }}
         value={style}
@@ -375,7 +379,14 @@ export function OptionsSection({
   const shadingDefaults = useMemo(() => (result ? tableShadingDefaults(result) : null), [result]);
   const fields =
     model.presentation.type === "table"
-      ? tableOptionFields({ catalog, draft, model, shadingDefaults, onChange })
+      ? tableOptionFields({
+          catalog,
+          draft,
+          model,
+          view: model.presentation,
+          shadingDefaults,
+          onChange,
+        })
       : series
         ? chartOptionFields({ model, series, result, rankLayout })
         : [];

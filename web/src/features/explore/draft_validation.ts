@@ -5,10 +5,13 @@ import {
   buildFeasibilityCatalog,
   resolveTimeSpec,
   type SemanticQuery,
+  singlePeriodTime,
+  type SinglePeriodTime,
   type TimeSpec,
   timeSpec,
   validateQueryFeasibility,
 } from "@pa/semantic";
+import type { z } from "zod";
 import {
   CALC_OP_SHORT_LABELS,
   FILTER_OP_LABELS,
@@ -276,6 +279,17 @@ export function filterDimensionCandidateReason(
     : undefined;
 }
 
+const SINGLE_PERIOD_REASONS: Record<string, string> = {
+  compare: "列级时间覆盖不支持同期比较",
+  grain: "列级时间覆盖仅支持单个汇总期间",
+  selection: "列级时间覆盖仅支持单个观测期次",
+};
+
+function singlePeriodReason(issue: z.core.$ZodIssue): string {
+  const field = issue.path[0] ?? (issue.code === "unrecognized_keys" ? issue.keys[0] : undefined);
+  return SINGLE_PERIOD_REASONS[String(field)] ?? "列级时间覆盖仅支持单个期间";
+}
+
 const TIME_ISSUE_CODES = [
   "invalid_period",
   "observation_unavailable",
@@ -293,22 +307,11 @@ export function timeOptionReason(
   const parsed = timeSpec.safeParse(candidateTime);
   if (!parsed.success) return "时间设置无效，请检查起止期间或参数";
 
+  let columnTime: SinglePeriodTime | undefined;
   if (options?.singleColumn) {
-    if ("compare" in candidateTime && candidateTime.compare) {
-      return "列级时间覆盖不支持同期比较";
-    }
-    if ("grain" in candidateTime && candidateTime.grain && candidateTime.grain !== "total") {
-      return "列级时间覆盖仅支持单个汇总期间";
-    }
-    if (
-      candidateTime.kind === "observation" &&
-      (candidateTime.selection.kind === "trend" ||
-        candidateTime.selection.kind === "last_n" ||
-        candidateTime.selection.kind === "occurrences" ||
-        (candidateTime.selection.kind === "occurrence" && candidateTime.selection.compare_id))
-    ) {
-      return "列级时间覆盖仅支持单个观测期次";
-    }
+    const single = singlePeriodTime.safeParse(candidateTime);
+    if (!single.success) return singlePeriodReason(single.error.issues[0]);
+    columnTime = single.data;
   }
 
   const waves =
@@ -350,7 +353,7 @@ export function timeOptionReason(
 
   const feasibilityCatalog = buildFeasibilityCatalog(catalog);
 
-  if (options?.singleColumn && options.columnMetricId) {
+  if (columnTime && options?.columnMetricId) {
     const probeQuery: SemanticQuery = {
       time: { kind: "latest_month" },
       columns: [
@@ -358,7 +361,7 @@ export function timeOptionReason(
           kind: "metric",
           key: "probe_col",
           metric: options.columnMetricId,
-          time: candidateTime,
+          time: columnTime,
         },
       ],
     };

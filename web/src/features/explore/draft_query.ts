@@ -157,6 +157,31 @@ export function addDimension(draft: WorkbenchDraft, dimId: string): WorkbenchDra
   };
 }
 
+// 维度改名或移除时，同步更新呈现中引用该维度的通道与列轴。
+function replacePresentationDimension(view: Presentation, from: string, to?: string): Presentation {
+  switch (view.type) {
+    case "table":
+      return view.columns
+        ? {
+            ...view,
+            columns: view.columns.flatMap((axis) => (axis !== from ? [axis] : to ? [to] : [])),
+          }
+        : view;
+    case "kpi":
+      return view;
+    case "pie":
+      return { ...view, ...(view.x === from && { x: to }) };
+    case "line":
+      return { ...view, ...(view.groupBy === from && { groupBy: to }) };
+    case "bar":
+      return {
+        ...view,
+        ...(view.x === from && { x: to }),
+        ...(view.groupBy === from && { groupBy: to }),
+      };
+  }
+}
+
 export function replaceDimension(
   draft: WorkbenchDraft,
   oldDimId: string,
@@ -175,16 +200,6 @@ export function replaceDimension(
     draft.query.sort?.dimension === oldDimId
       ? { ...draft.query.sort, dimension: newDimId }
       : draft.query.sort;
-  const nextPresentation: Presentation = {
-    ...draft.presentation,
-    ...(draft.presentation.x === oldDimId ? { x: newDimId } : {}),
-    ...(draft.presentation.groupBy === oldDimId ? { groupBy: newDimId } : {}),
-    ...(draft.presentation.columns
-      ? {
-          columns: draft.presentation.columns.map((axis) => (axis === oldDimId ? newDimId : axis)),
-        }
-      : {}),
-  };
   return {
     ...draft,
     query: {
@@ -193,7 +208,7 @@ export function replaceDimension(
       columns: nextColumns,
       sort: nextSort,
     },
-    presentation: nextPresentation,
+    presentation: replacePresentationDimension(draft.presentation, oldDimId, newDimId),
   };
 }
 
@@ -220,16 +235,7 @@ export function removeDimension(draft: WorkbenchDraft, dimId: string): Workbench
             : { ...draft.query.sort, dimension: undefined }
           : draft.query.sort,
     },
-    presentation: {
-      ...draft.presentation,
-      ...(draft.presentation.x === dimId ? { x: undefined } : {}),
-      ...(draft.presentation.groupBy === dimId ? { groupBy: undefined } : {}),
-      ...(draft.presentation.columns
-        ? {
-            columns: draft.presentation.columns.filter((axis) => axis !== dimId),
-          }
-        : {}),
-    },
+    presentation: replacePresentationDimension(draft.presentation, dimId),
   };
   for (const colKey of removedCols) {
     nextDraft = removeColumn(nextDraft, colKey);

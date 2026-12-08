@@ -334,7 +334,7 @@ describe("draft state helpers", () => {
 
     const withTotals = setIncludeTotals(draft, true, MOCK_CATALOG);
     expect(withTotals.query.summary).toBe("grand_total");
-    expect(withTotals.presentation.columns).toEqual(["metrics", "time"]);
+    expect(withTotals.presentation).toEqual({ type: "table", columns: ["metrics", "time"] });
 
     const withoutTotals = setIncludeTotals(withTotals, false, MOCK_CATALOG);
     expect(withoutTotals.query.summary).toBeUndefined();
@@ -368,14 +368,14 @@ describe("draft state helpers", () => {
 
   test("keeps an explicit flat table when enabling totals", () => {
     const draft = setDraftPresentation(createEmptyDraft(), { type: "table", columns: [] });
-    expect(setIncludeTotals(draft, true, MOCK_CATALOG).presentation.columns).toEqual([]);
+    expect(setIncludeTotals(draft, true, MOCK_CATALOG).presentation).toEqual(draft.presentation);
     expect(
       switchPresentationType(draft.presentation, "table", {
         dimensions: [],
         measures: [],
         timeShape: "single",
-      }).columns,
-    ).toEqual([]);
+      }),
+    ).toEqual({ type: "table", columns: [] });
   });
 
   test("bidirectional metric <-> time feasibility disabling returns Chinese reasons without raw IDs", () => {
@@ -533,7 +533,7 @@ describe("draft state helpers", () => {
 
     draft = replaceDimension(draft, "org_name", "grade");
     expect(draft.query.dimensions).toEqual(["grade"]);
-    expect(draft.presentation.x).toBe("grade");
+    expect(draft.presentation).toEqual({ type: "bar", x: "grade", y: ["headcount"] });
     expect(
       draft.query.columns[1].kind === "percent_of_total" && draft.query.columns[1].over_dimension,
     ).toBe("grade");
@@ -672,8 +672,7 @@ describe("draft state helpers", () => {
       "bar",
       comparePool,
     );
-    expect(compareBar.preferences?.series).toBeUndefined();
-    expect(compareBar.preferences?.value_labels).toBe("all");
+    expect(compareBar.type === "bar" && compareBar.preferences).toEqual({ value_labels: "all" });
   });
 
   test("chart choices report result limits and switching form clears orientation", () => {

@@ -12,7 +12,6 @@ export {
   toDrillCell,
   type CompiledView,
   type DrilldownTarget,
-  type DrillCell,
 } from "./compiler/index.ts";
 export {
   buildLabelColumnMap,

@@ -17,11 +17,8 @@ import {
 import { createRequestCoordinator, isAbortError } from "./request_coordinator.ts";
 import {
   buildInspectRecordsArgs,
-  deliverRecordsPage,
+  deliverRecordCard,
   extractErrorMessage,
-  extractRecordQueryBase,
-  extractRecordQueryBaseFromToolResult,
-  extractRecordQueryInitialOptions,
   type RecordQueryBase,
   type RecordSort,
 } from "./result_delivery.ts";
@@ -158,54 +155,22 @@ function connectRecordsHost(): void {
       requests.close();
       csvExporter.close();
     },
-    onToolInput: (params) => {
-      const current = store.get();
-      const base = extractRecordQueryBase(params.arguments);
-      const initial = extractRecordQueryInitialOptions(params.arguments);
-      // 部分宿主在 toolresult 之后才派发 toolinput，此时仅写入翻页参数并保留已展示记录
-      if (current.payload && !current.queryBase && base) {
-        store.set({
-          queryBase: base,
-          search: initial.search ?? current.search,
-          sort: initial.sort ?? current.sort,
-        });
-        return;
-      }
+    onToolResult: (params) => {
       csvExporter.invalidate();
       clearSearchTimer();
       requests.invalidate();
-      store.set({
-        queryBase: base ?? current.queryBase,
-        search: initial.search ?? "",
-        sort: initial.sort,
-        status: RECORDS_WAITING_STATUS,
-        error: null,
-        loading: true,
-      });
-    },
-    onToolResult: (params) => {
-      const result = params;
-      const delivered = deliverRecordsPage(result);
-      const extracted = extractRecordQueryBaseFromToolResult(
-        result,
-        app.getHostContext() as Record<string, unknown> | undefined,
-      );
-      const current = store.get();
-      const queryBase = extracted ?? current.queryBase;
+      const delivered = deliverRecordCard(params);
       if (!delivered.ok) {
-        store.set({
-          queryBase,
-          loading: false,
-          error: delivered.error,
-          status: delivered.error,
-        });
+        store.set({ loading: false, error: delivered.error, status: delivered.error });
         return;
       }
-      const initialAsOf = delivered.payload.expected_as_of ?? delivered.payload.data_as_of;
+      const { payload, locator } = delivered;
       store.set({
-        queryBase,
-        initialAsOf,
-        payload: delivered.payload,
+        queryBase: locator,
+        initialAsOf: payload.expected_as_of ?? payload.data_as_of,
+        payload,
+        search: "",
+        sort: undefined,
         loading: false,
         error: null,
         status: "",

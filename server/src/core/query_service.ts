@@ -19,12 +19,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { resultPresentation } from "./result_presentation.ts";
 import { z } from "zod";
 import { authorizeCatalog, type Principal } from "../engine/access_control.ts";
-import {
-  NotFoundError,
-  ValidationError,
-  QueryTimeoutError,
-  LimitExceededError,
-} from "../engine/errors.ts";
+import { NotFoundError, QueryTimeoutError, LimitExceededError } from "../engine/errors.ts";
 import { executeQuery, streamExportCsv } from "../engine/query_executor.ts";
 import { projectRecords, projectionSchema } from "../engine/record_projection.ts";
 import type { DuckDbEngine } from "../engine/snapshot_manager.ts";
@@ -280,22 +275,17 @@ export function createRunStore(
   };
 }
 export type Runs = ReturnType<typeof createRunStore>;
-const projectionOptions = projectionSchema.omit({ query: true });
-export const inspectInput = projectionOptions
-  .extend({
-    run_id: name.optional(),
-    report_id: name.optional(),
+const recordSource = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("run"), run_id: name }),
+  z.strictObject({
+    kind: z.literal("report"),
+    report_id: name,
     board_id: name.optional(),
-    query: semanticQuery.optional(),
     ...queryOverrides.shape,
-  })
-  .refine(
-    (s) =>
-      [s.run_id, s.report_id, s.query].filter(Boolean).length === 1 &&
-      (!s.board_id || !!s.report_id) &&
-      (!s.run_id || (s.time_override === undefined && s.org_filter === undefined)),
-    "Select one source",
-  );
+  }),
+  z.strictObject({ kind: z.literal("query"), query: semanticQuery, ...queryOverrides.shape }),
+]);
+export const inspectInput = projectionSchema.omit({ query: true }).extend({ source: recordSource });
 export const exportSource = z.strictObject({ run_id: name });
 export function createQueryService(
   db: SqliteDatabase,
@@ -350,32 +340,33 @@ export function createQueryService(
       );
     }
     try {
-      const { run_id, report_id, board_id, query, time_override, org_filter, ...options } =
-        inspectInput.parse(input);
-      projection.sourceKind = run_id ? "run" : board_id ? "board" : report_id ? "report" : "query";
+      const { source, ...options } = inspectInput.parse(input);
+      projection.sourceKind = source.kind === "report" && source.board_id ? "board" : source.kind;
       projection.summary = Boolean(options.summary);
-      const queryOverrides = { time_override, org_filter };
       let expectedFingerprint: string | undefined;
       let effective: SemanticQuery;
-      if (run_id) {
-        const r = runs.getQueryRun(p, run_id);
+      if (source.kind === "run") {
+        const r = runs.getQueryRun(p, source.run_id);
         effective = r.query;
         expectedFingerprint = r.metadata.snapshot_fingerprint;
         projection.runId = r.run_id;
-      } else if (board_id && report_id) {
-        effective = boards.tileQuery(p, board_id, report_id, queryOverrides).query;
-        projection.sourceReferenceId = report_id;
-      } else if (report_id) {
-        effective = effectiveQuery(reports.active(p, report_id).query_ir, queryOverrides).query;
-      } else if (query) effective = effectiveQuery(query, queryOverrides).query;
-      else throw new ValidationError("Missing source");
-      projection.sourceId = run_id ?? board_id ?? report_id ?? hash(JSON.stringify(effective));
-      const column = effective.columns.find(
-        (c) =>
-          c.kind === "metric" &&
-          (!options.column || c.key === options.column) &&
-          (!options.metric || c.metric === options.metric),
-      );
+        projection.sourceId = r.run_id;
+      } else if (source.kind === "report") {
+        const { kind: _, report_id, board_id, ...overrides } = source;
+        if (board_id) {
+          effective = boards.tileQuery(p, board_id, report_id, overrides).query;
+          projection.sourceId = board_id;
+          projection.sourceReferenceId = report_id;
+        } else {
+          effective = effectiveQuery(reports.active(p, report_id).query_ir, overrides).query;
+          projection.sourceId = report_id;
+        }
+      } else {
+        const { kind: _, query, ...overrides } = source;
+        effective = effectiveQuery(query, overrides).query;
+        projection.sourceId = hash(JSON.stringify(effective));
+      }
+      const column = effective.columns.find((c) => c.key === options.column);
       projection.metric =
         column?.kind === "metric" && engine.catalog.metrics.has(column.metric) ? column.metric : "";
       const { resolution, ...result } = await projectRecords(

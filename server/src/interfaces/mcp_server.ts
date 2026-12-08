@@ -10,7 +10,7 @@ import { z } from "zod";
 import type { Capabilities } from "../capabilities/registry.ts";
 import type { Principal } from "../engine/access_control.ts";
 import type { Services } from "../core/services.ts";
-import { name } from "@pa/semantic";
+import { name, recordCardInput, type RecordCardInput } from "@pa/semantic";
 import { describeError } from "../core/contracts.ts";
 import { capabilityTitles, queryUsageSubject } from "../core/usage_service.ts";
 import { LimitExceededError } from "../engine/errors.ts";
@@ -93,6 +93,8 @@ export function serveMcp(
     const pageSummary = summary.extend(
       caps.inspect_records.outputSchema.pick({ offset: true, limit: true, has_more: true }).shape,
     );
+    const showRecords = ({ run_id, ...cell }: RecordCardInput) =>
+      s.query.inspectRecords(p, { source: { kind: "run", run_id }, ...cell });
     for (const [id, cap] of Object.entries(caps)) {
       server.registerTool(
         id,
@@ -198,9 +200,7 @@ export function serveMcp(
           description: records
             ? "在卡片中查看一个指标单元格的授权构成记录。"
             : "打开查询结果卡片。",
-          inputSchema: records
-            ? caps.inspect_records.inputSchema
-            : z.strictObject({ run_id: name }),
+          inputSchema: records ? recordCardInput : z.strictObject({ run_id: name }),
           outputSchema: records ? summary : z.object({ explore_url: z.url(), run_id: name }),
           annotations: annotations("show"),
           _meta: {
@@ -214,8 +214,9 @@ export function serveMcp(
         async (input: unknown) => {
           const start = performance.now();
           try {
-            const result = records
-              ? await s.query.inspectRecords(p, caps.inspect_records.inputSchema.parse(input))
+            const locator = records ? recordCardInput.parse(input) : undefined;
+            const result = locator
+              ? await showRecords(locator)
               : await s.query.getRunForDisplay(p, z.object({ run_id: name }).parse(input).run_id);
             s.usage.log(
               p,
@@ -231,7 +232,7 @@ export function serveMcp(
             );
             return {
               content: [{ type: "text" as const, text: "卡片已就绪。" }],
-              _meta: { payload: result },
+              _meta: { payload: result, ...(locator && { locator }) },
               ...("explore_url" in result
                 ? { structuredContent: { run_id: result.run_id, explore_url: result.explore_url } }
                 : { structuredContent: summary.parse(result) }),
