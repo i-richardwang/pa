@@ -1,5 +1,4 @@
 import {
-  resolveTablePresentation,
   rowBucketIndex,
   type ColumnMetadata,
   type QueryResult,
@@ -106,18 +105,10 @@ function withShading(
   shading: TableShadingPreferences | undefined,
 ): TableModel {
   if (!shading || !table.columns.length) return table;
-  // 总计行不参与热力刻度计算，也不着色（DataTable 仅对 tbody 明细行渲染 ShadeChip）。
+  // 热力刻度仅依据明细行计算。
   const measureKeys = new Set(measures.map((measure) => measure.key));
   const compiled = compileTableShading(shading, table.columns, table.rows, measureKeys);
   return { ...table, shading: compiled };
-}
-
-export function compileTableLayout(
-  result: QueryResult,
-  columns?: readonly string[],
-  shading?: TableShadingPreferences,
-): TableCompilation {
-  return renderTablePlan(result, resolveTablePresentation(result, columns), shading);
 }
 
 export function renderTablePlan(
@@ -232,12 +223,16 @@ export function renderTablePlan(
       ]
     : undefined;
 
+  const table = withShading(
+    { columns: [...rowHeaders, ...valueHeaders], rows, sourceRows, summaryRows },
+    measures,
+    shading,
+  );
   return {
-    table: withShading(
-      { columns: [...rowHeaders, ...valueHeaders], rows, sourceRows, summaryRows },
-      measures,
-      shading,
-    ),
+    table:
+      table.shading && plan.columnAxes.length > 0
+        ? { ...table, layout: "matrix", shading: table.shading }
+        : table,
     layout,
   };
 }

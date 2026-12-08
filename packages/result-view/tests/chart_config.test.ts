@@ -92,7 +92,7 @@ describe("趋势折线", () => {
       show: true,
       showMinLine: false,
       showMaxLine: false,
-      lineStyle: { color: "rgba(0, 0, 0, 0.15)", type: [3, 3], width: 0.5 },
+      lineStyle: { color: "#00000026", type: [3, 3], width: 0.5 },
     });
     const yAxis = chart.option.yAxis as {
       axisLabel: Record<string, unknown>;
@@ -107,7 +107,7 @@ describe("趋势折线", () => {
       show: true,
       showMinLine: false,
       showMaxLine: false,
-      lineStyle: { color: "#e8e8e8", type: [3, 3], width: 1 },
+      lineStyle: { color: "#00000017", type: [3, 3], width: 1 },
     });
     assert.deepEqual(yAxis[0].axisLabel, {
       hideOverlap: true,
@@ -148,7 +148,7 @@ describe("趋势折线", () => {
     assert.deepEqual(series[0].emphasis.itemStyle, {
       color: "#5695f1",
       borderColor: "#ffffff",
-      borderWidth: 1,
+      borderWidth: 1.5,
     });
     assert.equal(series[0].emphasis.lineStyle.color, series[0].lineStyle.color);
     assert.deepEqual(chart.model.latest, { index: 2, label: "2026-03" });
@@ -160,6 +160,53 @@ describe("趋势折线", () => {
         { row: 2, column: "active_employee_count" },
       ],
     ]);
+  });
+
+  test("折线单调平滑、数据点带同色衬底圈，指针线为 3/3 虚线", () => {
+    type Line = {
+      id?: string;
+      smooth: number;
+      showSymbol: boolean;
+      symbolSize: number;
+      itemStyle: { color: string };
+      z: number;
+    };
+    const all = chart.option.series as Line[];
+    const [line, halo] = all;
+    assert.equal(line.smooth, 1 / 3);
+    assert.equal(halo.id, "halo:0");
+    assert.equal(halo.smooth, line.smooth);
+    assert.equal(halo.showSymbol, true);
+    assert.ok(halo.symbolSize > line.symbolSize);
+    assert.equal(halo.itemStyle.color, CHART_CHROME.surface.light);
+    assert.equal(halo.z, line.z - 1);
+    const tooltip = chart.option.tooltip as { axisPointer: { lineStyle: { type: unknown } } };
+    assert.deepEqual(tooltip.axisPointer.lineStyle.type, [3, 3]);
+  });
+
+  test("对照期系列压在主系列下方且只描线，聚焦时仍可置顶", () => {
+    const compared = buildCartesianChart({
+      form: "line",
+      categories: ["1月", "2月"],
+      rows: [
+        { a: 100, b: 90 },
+        { a: 120, b: 95 },
+      ],
+      series: [
+        { key: "a", name: "本期", format: "number", axis: 0 },
+        { key: "b", name: "去年同期", format: "number", axis: 0, baseline: true },
+      ],
+    });
+    type Line = { id?: string; z: number; areaStyle?: unknown };
+    const [lead, baseline, ...halos] = compared.option.series as Line[];
+    assert.ok(lead.areaStyle);
+    assert.equal(baseline.areaStyle, undefined);
+    assert.ok(baseline.z < lead.z);
+    const baselineHalo = halos.find((halo) => halo.id === "halo:1");
+    assert.ok(baselineHalo && baselineHalo.z < lead.z - 1);
+    const patch = focusPatch(compared, 1).series ?? [];
+    assert.ok((patch[1].z as number) > (patch[0].z as number));
+    assert.equal(patch[0].z, lead.z);
   });
 
   test("失焦取色：无焦点时人人本色，有焦点时只落选换成统一失焦色，不传 data", () => {
@@ -287,6 +334,20 @@ describe("双轴、条形图与饼图", () => {
     );
   });
 
+  test("纵向柱图在框内为数值轴标签留出列宽，轴线回到框边；折线不留", () => {
+    const input = {
+      categories: ["1月", "2月"],
+      rows: [{ a: 10 }, { a: 12 }],
+      series: [{ key: "a", name: "在职", format: "number" as const, axis: 0 as const }],
+    };
+    const bars = buildCartesianChart({ ...input, form: "bar" });
+    assert.deepEqual(bars.plot_inset, { left: 32 });
+    assert.equal((bars.option.yAxis as { offset?: number }[])[0].offset, 32);
+    const line = buildCartesianChart({ ...input, form: "line" });
+    assert.equal(line.plot_inset, undefined);
+    assert.equal((line.option.yAxis as { offset?: number }[])[0].offset, undefined);
+  });
+
   test("单系列横排条形走排行版式，多系列与堆叠按分类计算 plot_gutter", () => {
     const rank = buildHorizontalBarChart({
       categories: ["Band C", "Band B"],
@@ -304,7 +365,20 @@ describe("双轴、条形图与饼图", () => {
     });
     assert.equal(rank.layout, "rank");
     assert.equal(rank.scrollable, undefined);
-    assert.equal(rank.height, 2 * RANK_ROW.height);
+    assert.equal(rank.height, 2 * RANK_ROW.height + RANK_ROW.header);
+    assert.equal(rank.model.total, undefined);
+
+    const ranked = buildHorizontalBarChart({
+      categories: ["Band C", "Band B"],
+      rows: [{ count: 60 }, { count: 40 }],
+      series: [{ key: "count", name: "人数", format: "number", axis: 0 }],
+      format: "number",
+      categoryTitle: "职级",
+      total: 100,
+    });
+    assert.equal(ranked.model.categoryTitle, "职级");
+    assert.deepEqual(ranked.model.total, { value: 100, format: "number" });
+    assert.equal(ranked.height, 3 * RANK_ROW.height + RANK_ROW.header);
     assert.deepEqual(rank.option, {});
 
     const grouped = buildHorizontalBarChart({

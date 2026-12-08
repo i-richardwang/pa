@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { ChevronDownIcon, ChevronUpIcon, EllipsisIcon } from "lucide-react";
-import { compareCells, formatCell, formatSignedDelta } from "../compiler/format.ts";
+import { compareCells } from "../compiler/format.ts";
 import { shadeCell, type TableShading } from "../compiler/table_shading.ts";
 import { VIEW_SCENES, type ViewScene } from "../scene.ts";
 import { observeElementSize } from "../theme/element_size.ts";
@@ -8,7 +8,7 @@ import { useDarkTheme } from "../theme/use_dark_theme.ts";
 import { PlotSlab } from "./PlotSlab.tsx";
 import type { TableColumn, TableModel } from "./ViewModels.ts";
 
-export const INLINE_ROWS = 8;
+import { formatTableCell, INLINE_ROWS, RowCountBar, tableHeaderRows } from "./TableContent.tsx";
 
 // 须与下方 headCell 的 h-8 保持一致，用作总计行吸顶偏移的初始值
 const HEAD_ROW_HEIGHT = 32;
@@ -51,16 +51,7 @@ function ShadeChip({
   );
 }
 
-type HeaderCell = {
-  key: string;
-  label: string;
-  start: number;
-  colSpan: number;
-  rowSpan: number;
-  leaf: boolean;
-};
-
-export type TableSort = { column: number; columnKey: string; dir: 1 | -1 };
+type TableSort = { column: number; columnKey: string; dir: 1 | -1 };
 
 const tableColumnKey = (column: TableColumn): string =>
   JSON.stringify([column.formatKey, column.headerPath.map(({ key }) => key)]);
@@ -69,32 +60,6 @@ export function resolveTableSort(sort: TableSort | null, columns: TableColumn[])
   if (!sort) return null;
   const column = columns[sort.column];
   return column && tableColumnKey(column) === sort.columnKey ? sort : null;
-}
-
-function tableHeaderRows(columns: TableColumn[]): HeaderCell[][] {
-  const depth = Math.max(1, ...columns.map((column) => column.headerPath.length));
-  const rows = Array.from({ length: depth }, () => [] as HeaderCell[]);
-  columns.forEach((column, columnIndex) => {
-    const path = column.headerPath;
-    path.forEach((part, level) => {
-      const leaf = level === path.length - 1;
-      const key = JSON.stringify(path.slice(0, level + 1).map((candidate) => candidate.key));
-      const rowSpan = leaf ? depth - level : 1;
-      const open = rows[level].at(-1);
-      if (
-        open &&
-        !leaf &&
-        !open.leaf &&
-        open.key === key &&
-        open.start + open.colSpan === columnIndex
-      ) {
-        open.colSpan += 1;
-      } else {
-        rows[level].push({ key, label: part.label, start: columnIndex, colSpan: 1, rowSpan, leaf });
-      }
-    });
-  });
-  return rows;
 }
 
 export function DataTable({
@@ -155,8 +120,6 @@ export function DataTable({
   }
   const canToggleExpand = !allRows && rows.length > INLINE_ROWS;
   const shown = allRows || expanded ? rows : rows.slice(0, INLINE_ROWS);
-  const total = `共 ${rows.length} 行`;
-  const footer = shown.length < rows.length ? `已显示前 ${shown.length} 行 · ${total}` : total;
 
   const probeScroll = useCallback(() => {
     const node = scrollerRef.current;
@@ -238,11 +201,6 @@ export function DataTable({
 
   const sourceOf = (modelRow: number, col: number): number | null =>
     model.sourceRows ? (model.sourceRows[modelRow]?.[col] ?? null) : modelRow;
-
-  const formatTableCell = (col: TableColumn, value: string | number) =>
-    col.kind === "delta" && typeof value === "number"
-      ? formatSignedDelta(value, col.format ?? "percent", col.decimals)
-      : formatCell(value, col.formatKey, col.format, col.decimals);
 
   const bodyCellContent = (
     ri: number,
@@ -394,23 +352,16 @@ export function DataTable({
 
   return (
     <div className={fill ? "flex min-h-0 flex-1 flex-col" : ""}>
-      <PlotSlab scene={scene}>{grid}</PlotSlab>
-      {traits.inlineChrome && (
-        <div
-          className={`flex shrink-0 items-center justify-end gap-2 font-book text-2xs ${traits.countBar}`}
-        >
-          <span>{footer}</span>
-          {canToggleExpand && (
-            <button
-              type="button"
-              className="cursor-pointer rounded-sm border-0 bg-transparent px-1 font-book text-primary hover:text-highlight pa-focus"
-              onClick={() => setExpanded((previous) => !previous)}
-            >
-              {expanded ? "收起" : "展开全部"}
-            </button>
-          )}
-        </div>
-      )}
+      <PlotSlab scene={scene} frame="table">
+        {grid}
+      </PlotSlab>
+      <RowCountBar
+        scene={scene}
+        shown={shown.length}
+        total={rows.length}
+        expanded={expanded}
+        onToggle={canToggleExpand ? () => setExpanded((previous) => !previous) : undefined}
+      />
     </div>
   );
 }

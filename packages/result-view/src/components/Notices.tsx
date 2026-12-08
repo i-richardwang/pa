@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Check, Download, ExternalLink, Link2, Maximize2 } from "lucide-react";
 import { ActionButton } from "./ActionButton.tsx";
 import { Badge } from "./Badge.tsx";
-import { INLINE_ROWS } from "./DataTable.tsx";
+import { INLINE_ROWS } from "./TableContent.tsx";
 import type { CardActions } from "./ViewActions.ts";
 import type { ExportLink, NoticeViewModel } from "./ViewModels.ts";
 

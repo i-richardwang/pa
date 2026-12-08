@@ -1,5 +1,6 @@
 import { resultNumber } from "@pa/semantic";
 import { CHART_SERIES, TABLE_SHADING_TOKENS } from "../design_tokens.ts";
+import { luminance, mix, parseHex, type Rgb } from "./color.ts";
 import type {
   ShadingPaletteName,
   ShadingScale,
@@ -16,14 +17,14 @@ export const DIVERGING_PALETTES: Record<ShadingPaletteName, DivergingPalette> = 
   ...TABLE_SHADING_TOKENS.palettes,
 };
 
-export function divergingPalette(palette: string): DivergingPalette | undefined {
+function divergingPalette(palette: string): DivergingPalette | undefined {
   return Object.hasOwn(DIVERGING_PALETTES, palette)
     ? DIVERGING_PALETTES[palette as ShadingPaletteName]
     : undefined;
 }
 
 const MONO_MIN_OPACITY = 0.05;
-const MONO_MAX_OPACITY = 1;
+const MONO_MAX_OPACITY = 0.96;
 
 type Extent = { min: number; max: number };
 type ShadedColumns = { formatKey: string; kind?: "value" | "label" | "delta" }[];
@@ -94,11 +95,9 @@ export function shadingDataScale(
   return union ? scaleOf(union, undefined) : null;
 }
 
-type Rgb = { r: number; g: number; b: number };
-
+// 色板与自定义色均经 Schema 校验为六位十六进制。
 function hexToRgb(hex: string): Rgb {
-  const value = Number.parseInt(hex.slice(1), 16);
-  return { r: (value >> 16) & 255, g: (value >> 8) & 255, b: value & 255 };
+  return parseHex(hex) ?? { r: 0, g: 0, b: 0 };
 }
 
 function clamp01(value: number): number {
@@ -107,23 +106,6 @@ function clamp01(value: number): number {
 
 function position(value: number, a: number, b: number): number {
   return b === a ? 0 : clamp01((value - a) / (b - a));
-}
-
-function mix(a: Rgb, b: Rgb, t: number): Rgb {
-  return {
-    r: Math.round(a.r + (b.r - a.r) * t),
-    g: Math.round(a.g + (b.g - a.g) * t),
-    b: Math.round(a.b + (b.b - a.b) * t),
-  };
-}
-
-function channel(value: number): number {
-  const c = value / 255;
-  return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-}
-
-function luminance(color: Rgb): number {
-  return 0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b);
 }
 
 const SURFACE: Record<"light" | "dark", Rgb> = {
@@ -147,13 +129,13 @@ export function shadingStops(palette: string, flipped: boolean, dark: boolean): 
     const base = monoBase(palette, dark);
     stops = [
       `rgba(${base.r}, ${base.g}, ${base.b}, ${MONO_MIN_OPACITY})`,
-      `rgb(${base.r}, ${base.g}, ${base.b})`,
+      `rgba(${base.r}, ${base.g}, ${base.b}, ${MONO_MAX_OPACITY})`,
     ];
   }
   return flipped ? stops.reverse() : stops;
 }
 
-export type CellShade = {
+type CellShade = {
   background: string;
   foreground: "primary" | "inverse";
 };

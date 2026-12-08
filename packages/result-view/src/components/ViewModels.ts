@@ -58,8 +58,7 @@ export type TableModel = {
   summaryRows?: Cell[][];
   /** 与 rows 对齐的原始结果行索引，null 表示不可下钻。 */
   sourceRows?: (number | null)[][];
-  shading?: TableShading;
-};
+} & ({ layout?: undefined; shading?: TableShading } | { layout: "matrix"; shading: TableShading });
 
 type AxisFormats = {
   x?: (ColumnFormat | null)[];
@@ -95,9 +94,12 @@ export type ChartRecordPoint = {
 
 export type ChartModel = {
   categories: string[];
+  /** 分类轴对应的维度标题，排名布局用作表头。 */
+  categoryTitle?: string;
   legend: ChartLegendItem[];
   axes: AxisFormats;
   axis_decimals?: AxisDecimals;
+  /** 饼图中心总计与排名总计行。 */
   total?: { value: number; format: ColumnFormat; decimals?: number };
   latest?: { index: number; label: string };
   pointer: "axis" | "item";
@@ -110,7 +112,7 @@ type ViewChartShape<Form extends ViewChartForm> = {
   form: Form;
   height: number;
   plot_gutter?: { left?: number };
-  plot_inset?: { top?: number; right?: number };
+  plot_inset?: { top?: number; right?: number; left?: number };
   layout?: "rank";
   scrollable?: boolean;
   option: Record<string, unknown>;
@@ -199,6 +201,8 @@ export type SeriesDef = {
   share?: ShareAnnotation;
   mark?: "line" | "bar";
   color?: string;
+  /** 对照期系列：压在主系列之下，不铺面积。 */
+  baseline?: true;
   comparison?: { key: string; format: ColumnFormat; decimals?: number };
 };
 
