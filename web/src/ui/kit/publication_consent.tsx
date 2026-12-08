@@ -78,13 +78,13 @@ export function PublicationConsentProvider({ children }: { children: ReactNode }
             </ul>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogClose render={<Button variant="subtle" />}>取消</AlertDialogClose>
+            <AlertDialogClose render={<Button variant="tertiary" />}>取消</AlertDialogClose>
             <Button
               onClick={() => {
                 setPending(null);
                 void pending?.confirm();
               }}
-              variant="filled"
+              variant="primary"
             >
               {pending && copy[pending.action][1]}
             </Button>

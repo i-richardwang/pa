@@ -98,12 +98,12 @@ export function BoardCanvas({
         <EmptyPanel
           action={
             editing ? (
-              <Button onClick={onOpenAddTile} variant="filled">
+              <Button onClick={onOpenAddTile} variant="primary">
                 <PlusIcon aria-hidden="true" />
                 添加瓦片
               </Button>
             ) : editable && !isArchived ? (
-              <Button onClick={onEnterEdit} variant="filled">
+              <Button onClick={onEnterEdit} variant="primary">
                 编辑看板
               </Button>
             ) : undefined

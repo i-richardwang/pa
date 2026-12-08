@@ -4,9 +4,12 @@ import type React from "react";
 import { cn } from "#/lib/cn";
 import { ScrollArea } from "#/ui/primitives/scroll-area";
 import {
-  GLASS_POPUP_SURFACE,
+  POPUP_GROUP_DIVIDER,
+  POPUP_GROUP_LABEL,
+  POPUP_LIST_PADDING,
+  POPUP_MOTION,
   POPUP_ROW,
-  POPUP_TITLE,
+  POPUP_SURFACE,
   POPUP_WIDTH,
   type PopupWidth,
 } from "#/ui/primitives/surface";
@@ -44,22 +47,19 @@ export function AutocompletePopup({
         side={side}
         sideOffset={sideOffset}
       >
-        <span
+        <AutocompletePrimitive.Popup
           className={cn(
-            "relative flex max-h-full min-w-(--anchor-width) max-w-(--available-width) origin-(--transform-origin) overflow-hidden transition-[scale,opacity]",
+            "relative max-h-(--available-height) min-h-0 max-w-(--available-width)",
+            POPUP_SURFACE,
+            POPUP_MOTION,
             width && POPUP_WIDTH[width],
-            GLASS_POPUP_SURFACE,
             className,
           )}
+          data-slot="autocomplete-popup"
+          {...props}
         >
-          <AutocompletePrimitive.Popup
-            className="flex max-h-[min(var(--available-height),23rem)] flex-1 flex-col"
-            data-slot="autocomplete-popup"
-            {...props}
-          >
-            {children}
-          </AutocompletePrimitive.Popup>
-        </span>
+          {children}
+        </AutocompletePrimitive.Popup>
       </AutocompletePrimitive.Positioner>
     </AutocompletePrimitive.Portal>
   );
@@ -70,20 +70,20 @@ export function AutocompleteSearch({
   ...props
 }: AutocompletePrimitive.Input.Props): React.ReactElement {
   return (
-    <div
-      className="flex h-11 shrink-0 items-center gap-3 border-trans-10 border-b px-4"
-      data-slot="autocomplete-search"
-    >
-      <SearchIcon aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
-      <AutocompletePrimitive.Input
-        autoComplete="off"
-        className={cn(
-          "block w-full min-w-0 border-0 bg-transparent pb-0.5 text-primary text-xs leading-tight outline-none placeholder:text-input-placeholder",
-          className,
-        )}
-        spellCheck={false}
-        {...props}
-      />
+    <div className="shrink-0 p-1.5 pb-0" data-slot="autocomplete-search">
+      <div className="flex w-full min-w-0 items-center gap-2 px-2.5 py-2.5 md:py-1.5">
+        <SearchIcon aria-hidden="true" className="ml-1 size-4 shrink-0 text-tertiary md:ml-0" />
+        <AutocompletePrimitive.Input
+          autoComplete="off"
+          className={cn(
+            "min-w-0 grow border-0 bg-transparent text-primary outline-none placeholder:text-tertiary",
+            className,
+          )}
+          spellCheck={false}
+          {...props}
+        />
+      </div>
+      <div aria-hidden="true" className="m-1.5 mb-0 h-[0.5px] shrink-0 bg-trans-15" />
     </div>
   );
 }
@@ -95,11 +95,7 @@ export function AutocompleteItem({
 }: AutocompletePrimitive.Item.Props): React.ReactElement {
   return (
     <AutocompletePrimitive.Item
-      className={cn(
-        POPUP_ROW,
-        "flex cursor-pointer select-none items-center text-primary outline-none data-disabled:pointer-events-none data-disabled:text-secondary data-highlighted:bg-trans-5",
-        className,
-      )}
+      className={cn(POPUP_ROW, "shrink-0 select-none", className)}
       data-slot="autocomplete-item"
       {...props}
     >
@@ -114,7 +110,7 @@ export function AutocompleteGroup({
 }: AutocompletePrimitive.Group.Props): React.ReactElement {
   return (
     <AutocompletePrimitive.Group
-      className={cn("[[role=group]+&]:mt-1.5", className)}
+      className={cn("contents", className)}
       data-slot="autocomplete-group"
       {...props}
     />
@@ -126,11 +122,18 @@ export function AutocompleteGroupLabel({
   ...props
 }: AutocompletePrimitive.GroupLabel.Props): React.ReactElement {
   return (
-    <AutocompletePrimitive.GroupLabel
-      className={cn(POPUP_TITLE, className)}
-      data-slot="autocomplete-group-label"
-      {...props}
-    />
+    <>
+      <div
+        aria-hidden="true"
+        className={cn(POPUP_GROUP_DIVIDER, "[[role=group]:first-child>&]:hidden")}
+        data-slot="autocomplete-group-divider"
+      />
+      <AutocompletePrimitive.GroupLabel
+        className={cn(POPUP_GROUP_LABEL, className)}
+        data-slot="autocomplete-group-label"
+        {...props}
+      />
+    </>
   );
 }
 
@@ -140,7 +143,10 @@ export function AutocompleteEmpty({
 }: AutocompletePrimitive.Empty.Props): React.ReactElement {
   return (
     <AutocompletePrimitive.Empty
-      className={cn("not-empty:px-3 not-empty:py-2 text-left text-xs text-secondary", className)}
+      className={cn(
+        "text-left text-tertiary not-empty:m-2 not-empty:px-3 not-empty:py-2 md:not-empty:m-1.5 md:not-empty:px-2.5 md:not-empty:py-1.5",
+        className,
+      )}
       data-slot="autocomplete-empty"
       {...props}
     />
@@ -152,10 +158,11 @@ export function AutocompleteList({
   ...props
 }: AutocompletePrimitive.List.Props): React.ReactElement {
   return (
-    <ScrollArea scrollbarGutter scrollFade>
+    <ScrollArea className="max-h-[32rem] min-h-0 flex-1" scrollFade>
       <AutocompletePrimitive.List
         className={cn(
-          "not-empty:scroll-py-1.5 not-empty:p-1.5 in-data-has-overflow-y:pe-3",
+          "flex min-h-0 w-full min-w-0 flex-col overflow-x-clip outline-none empty:hidden not-empty:scroll-pt-6 not-empty:scroll-pb-2",
+          POPUP_LIST_PADDING,
           className,
         )}
         data-slot="autocomplete-list"

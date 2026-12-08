@@ -110,10 +110,10 @@ export function ReportVersionsSheet({
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <Badge variant={isCurrent ? "success" : "default"}>
+                        <Badge variant={isCurrent ? "success" : "neutral"}>
                           v{version.revision}
                         </Badge>
-                        {isCurrent ? <Badge variant="default">当前版本</Badge> : null}
+                        {isCurrent ? <Badge>当前版本</Badge> : null}
                         <Badge>{chartTitles[version.presentation.type]}</Badge>
                       </div>
                       <p className="mt-1.5 truncate font-book text-primary text-xs">
@@ -130,8 +130,8 @@ export function ReportVersionsSheet({
                       disabled={isCurrent || restoreVersion.isPending}
                       loading={restoringRevision === version.revision}
                       onClick={() => void handleRestore(version.revision)}
-                      size="compact"
-                      variant="subtle"
+                      size="xs"
+                      variant="tertiary"
                     >
                       <RotateCcwIcon aria-hidden="true" className="size-3.5" />
                       恢复

@@ -5,6 +5,7 @@ import { useRender } from "@base-ui/react/use-render";
 import { PanelLeftIcon, SearchIcon } from "lucide-react";
 import * as React from "react";
 import { cn } from "#/lib/cn";
+import { buttonVariants } from "#/ui/primitives/button";
 import { isEditableTarget } from "#/lib/keyboard";
 import { useIsMobile } from "#/lib/use-mobile";
 import {
@@ -21,9 +22,6 @@ const SIDEBAR_WIDTH_MOBILE = "18rem";
 const SIDEBAR_EDGE = "0.375rem";
 
 const SIDEBAR_KEYBOARD_SHORTCUT = "b";
-
-const sidebarToolButtonClass =
-  "pa-focus inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 text-gray-stronger hover:bg-trans-5 hover:text-primary active:bg-trans-5 disabled:pointer-events-none [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:mx-0";
 
 type SidebarContextProps = {
   state: "expanded" | "collapsed";
@@ -184,7 +182,10 @@ function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<"
 
   return (
     <button
-      className={cn(sidebarToolButtonClass, className)}
+      className={cn(
+        buttonVariants({ circular: true, size: "icon", variant: "tertiary-subtle" }),
+        className,
+      )}
       data-sidebar="trigger"
       data-slot="sidebar-trigger"
       onClick={(event) => {
@@ -204,7 +205,10 @@ function SidebarSearchButton({ className, ...props }: React.ComponentProps<"butt
   return (
     <button
       aria-label="搜索"
-      className={cn(sidebarToolButtonClass, className)}
+      className={cn(
+        buttonVariants({ circular: true, size: "icon", variant: "tertiary" }),
+        className,
+      )}
       data-slot="sidebar-search"
       type="button"
       {...props}
@@ -220,7 +224,7 @@ function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
     <main
       className={cn(
         "relative flex min-h-0 w-full flex-1 flex-col bg-surface-primary",
-        "md:my-(--sidebar-edge) md:mr-(--sidebar-edge) md:overflow-hidden md:rounded-xl md:border-0.5 md:border-trans-10",
+        "md:my-(--sidebar-edge) md:mr-(--sidebar-edge) md:overflow-hidden md:rounded-xl md:border-0.5 md:border-trans-10 md:shadow-app-section",
         "transition-[margin] duration-200 ease-linear",
         state === "collapsed" ? "md:ml-(--sidebar-edge)" : "md:ml-0",
         className,
@@ -234,7 +238,7 @@ function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
 function SidebarHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
-      className={cn("flex flex-col px-2 pt-2", className)}
+      className={cn("flex flex-col pt-2 pr-2.5 pl-1", className)}
       data-sidebar="header"
       data-slot="sidebar-header"
       {...props}
@@ -246,7 +250,7 @@ function SidebarContent({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       className={cn(
-        "no-scrollbar flex min-h-0 flex-1 flex-col gap-0 overflow-auto px-2 pt-1",
+        "no-scrollbar flex min-h-0 flex-1 flex-col gap-0 overflow-auto pt-1 pr-2.5 pb-12 pl-1",
         className,
       )}
       data-sidebar="content"
@@ -277,7 +281,7 @@ function SidebarGroupLabel({
     props: mergeProps<"div">(
       {
         className: cn(
-          "mt-3 flex shrink-0 items-center px-0.5 py-2 text-3xs font-normal text-tertiary",
+          "mt-3 flex shrink-0 items-center py-2 pr-1.5 pl-1 font-book text-tertiary text-xs tracking-[0.0125em]",
           className,
         ),
       },
@@ -314,7 +318,7 @@ function SidebarMenuItem({ className, ...props }: React.ComponentProps<"li">) {
 }
 
 const sidebarMenuButtonClass =
-  "peer/menu-button group/menu-button flex h-8 w-full cursor-pointer items-center gap-0 overflow-hidden rounded-md py-0 pr-2 pl-0.5 text-left text-xs font-normal pa-focus text-gray-stronger transition-colors hover:text-primary disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-trans-5 data-active:text-primary [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate";
+  "peer/menu-button group/menu-button flex h-8 w-full cursor-pointer items-center gap-0 overflow-hidden rounded-md py-0 pr-2 pl-0.5 text-left text-xs font-normal pa-focus text-gray-stronger transition-colors hover:text-primary disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 dark:text-secondary dark:hover:text-primary data-active:bg-trans-5 data-active:text-primary [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate [&>span:last-child]:pb-px";
 
 function SidebarMenuButton({
   render,

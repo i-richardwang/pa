@@ -88,7 +88,7 @@ export function WorkbenchTitlebarActions({
         </HeaderTextAction>
       ) : null}
       {dirty ? (
-        <Button disabled={isSaving || isRunning} onClick={onDiscard} variant="subtle">
+        <Button disabled={isSaving || isRunning} onClick={onDiscard} variant="tertiary">
           <RotateCcwIcon aria-hidden="true" />
           放弃改动
         </Button>
@@ -125,7 +125,7 @@ export function WorkbenchTitlebarActions({
       ) : null}
 
       {canAuthor ? (
-        <Button disabled={isSaving || hasDiagnostics} onClick={onOpenSaveAs} variant="subtle">
+        <Button disabled={isSaving || hasDiagnostics} onClick={onOpenSaveAs} variant="tertiary">
           <CopyPlusIcon aria-hidden="true" />
           另存为
         </Button>
@@ -136,7 +136,7 @@ export function WorkbenchTitlebarActions({
           disabled={isSaving || hasDiagnostics || !hasDraftName || (Boolean(report) && !dirty)}
           loading={isSaving}
           onClick={onSave}
-          variant="filled"
+          variant="primary"
         >
           <SaveIcon aria-hidden="true" />
           保存

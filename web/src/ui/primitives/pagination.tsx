@@ -48,7 +48,7 @@ function PaginationControl({
   ...props
 }: PaginationControlProps): React.ReactElement {
   const defaultProps = {
-    className: render ? className : cn(buttonVariants({ size, variant: "subtle" }), className),
+    className: render ? className : cn(buttonVariants({ size, variant: "tertiary" }), className),
     "data-slot": "pagination-control",
   };
 

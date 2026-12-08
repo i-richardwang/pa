@@ -21,7 +21,9 @@ export function Input({
       className={
         cn(
           !unstyled &&
-            "pa-focus-within relative inline-flex w-full rounded-lg border border-trans-10 bg-surface-primary text-primary transition duration-200 not-has-disabled:hover:border-trans-15 has-aria-invalid:border-negative has-disabled:bg-trans-5 in-[[data-slot=field]]:rounded-none in-[[data-slot=field]]:border-0 in-[[data-slot=field]]:bg-transparent in-[[data-slot=field]]:focus-within:ring-0 in-[[data-slot=field]]:has-disabled:bg-transparent",
+            "pa-focus-within relative inline-flex w-full border border-trans-10 text-primary transition duration-200 ease-in-out not-has-disabled:hover:border-trans-15 has-aria-invalid:border-negative in-[[data-slot=field]]:rounded-none in-[[data-slot=field]]:border-0 in-[[data-slot=field]]:shadow-none!",
+          !unstyled &&
+            (size === "sm" ? "rounded-lg md:rounded-md" : "rounded-[10px] md:rounded-lg"),
           className,
         ) || undefined
       }
@@ -29,8 +31,11 @@ export function Input({
     >
       <InputPrimitive
         className={cn(
-          "h-10 w-full min-w-0 rounded-[inherit] bg-transparent px-[calc(--spacing(3)-1px)] text-sm outline-none in-[[data-slot=field]]:h-5 in-[[data-slot=field]]:px-0 [transition:background-color_5000000s_ease-in-out_0s] placeholder:text-input-placeholder disabled:text-trans-20",
-          size === "sm" && "h-7 px-[calc(--spacing(2.5)-1px)] text-xs",
+          "w-full min-w-0 rounded-[inherit] bg-transparent pb-0.5 outline-none in-[[data-slot=field]]:h-5 in-[[data-slot=field]]:px-0 [transition:background-color_5000000s_ease-in-out_0s] placeholder:text-input-placeholder disabled:cursor-not-allowed disabled:text-disabled disabled:placeholder:text-disabled",
+          // 外框的 1px 边框计入控件高度
+          size === "sm"
+            ? "h-[calc(--spacing(8)-2px)] px-2 md:h-[calc(--spacing(7)-2px)]"
+            : "h-[calc(--spacing(12)-2px)] px-3 md:h-[calc(--spacing(10)-2px)]",
           props.type === "search" &&
             "[&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none [&::-webkit-search-results-button]:appearance-none [&::-webkit-search-results-decoration]:appearance-none",
           props.type === "file" &&

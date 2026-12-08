@@ -208,12 +208,12 @@ export function CreateUserDialog({
             ) : null}
           </DialogPanel>
           <DialogFooter>
-            <DialogClose render={<Button variant="subtle" />}>取消</DialogClose>
+            <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
             <Button
               disabled={!canSubmit}
               loading={createMutation.isPending}
               type="submit"
-              variant="filled"
+              variant="primary"
             >
               创建用户
             </Button>
@@ -361,10 +361,10 @@ export function EditAuthorizationSheet({
               ) : null}
             </SheetPanel>
             <div className="flex shrink-0 items-center justify-end gap-2 border-trans-10 border-t px-6 py-4">
-              <Button onClick={onClose} variant="subtle">
+              <Button onClick={onClose} variant="tertiary">
                 取消
               </Button>
-              <Button loading={updateMutation.isPending} type="submit" variant="filled">
+              <Button loading={updateMutation.isPending} type="submit" variant="primary">
                 保存权限
               </Button>
             </div>

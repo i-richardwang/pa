@@ -19,24 +19,18 @@ import {
   useReactFlow,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import {
-  DatabaseIcon,
-  LayersIcon,
-  MinusIcon,
-  PlusIcon,
-  ScanIcon,
-  SigmaIcon,
-  TagIcon,
-} from "lucide-react";
+import { DatabaseIcon, FolderIcon, MinusIcon, PlusIcon, ScanIcon, TagIcon } from "lucide-react";
 import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "#/lib/cn";
 import {
   Button,
+  DimensionIcon,
   EmptyPanel,
   InspectorProfileCard,
   InspectorRow,
   InspectorSection,
   ListCategoryPill,
+  MetricIcon,
   ProfileAside,
   useSetStageAside,
 } from "#/ui/index";
@@ -76,7 +70,7 @@ const PRO_OPTIONS = { hideAttribution: true };
 const MAP_FIT_VIEW = { padding: 0.12 };
 
 function nodeIcon(ref: CapabilityNodeRef): ReactElement {
-  if (ref.kind === "metric_domain") return <LayersIcon />;
+  if (ref.kind === "metric_domain") return <FolderIcon />;
   if (ref.kind === "dimension_group") return <TagIcon />;
   return <DatabaseIcon />;
 }
@@ -244,7 +238,7 @@ function MemberSection({
     <InspectorSection collapsible title={`${title}（${items.length}）`}>
       {items.map((item) => (
         <InspectorRow
-          icon={item.kind === "dimension" ? <TagIcon /> : <SigmaIcon />}
+          icon={item.kind === "dimension" ? <DimensionIcon /> : <MetricIcon />}
           key={item.id}
           label={item.title}
           onClick={

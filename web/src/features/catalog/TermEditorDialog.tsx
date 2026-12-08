@@ -385,8 +385,8 @@ function TermEditorSession({
             </fieldset>
           </DialogPanel>
           <DialogFooter>
-            <DialogClose render={<Button variant="subtle" />}>取消</DialogClose>
-            <Button disabled={!canSubmit} loading={pending} type="submit" variant="filled">
+            <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
+            <Button disabled={!canSubmit} loading={pending} type="submit" variant="primary">
               保存术语
             </Button>
           </DialogFooter>

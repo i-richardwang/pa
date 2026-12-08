@@ -254,7 +254,7 @@ export function ListControlBar({
 }): React.ReactElement {
   return (
     <div className={cn("shrink-0 bg-surface-primary", className)} data-slot="list-control-bar">
-      <nav className="flex flex-row items-center justify-between gap-2 rounded-xl bg-surface-tertiary p-2.5">
+      <nav className="flex flex-row items-center justify-between gap-2 rounded-xl border-0.5 border-trans-10 bg-surface-secondary p-2.5 dark:border-trans-5">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{left}</div>
         {right ? <div className="flex shrink-0 items-center gap-2">{right}</div> : null}
       </nav>
@@ -311,7 +311,7 @@ export function ListCategoryPill({
         className,
       )}
       render={props.onClick ? undefined : <span />}
-      size="compact"
+      size="xs"
       {...props}
     >
       {children}
@@ -333,18 +333,18 @@ export function ListControlSearch({
   return (
     <label
       className={cn(
-        "group flex h-8 w-[182px] max-w-full items-center gap-2 rounded-md border border-trans-10 bg-surface-primary px-2 transition duration-200",
-        "pa-focus-within hover:border-trans-15 focus-within:hover:border-interactive-weak",
+        "group flex h-10 w-[182px] max-w-full gap-2 rounded-full border border-trans-10 px-3 transition duration-200 ease-in-out md:h-8 md:rounded-lg md:px-2 md:hover:not-has-disabled:border-trans-15",
+        "pa-focus-within",
       )}
     >
       <SearchIcon
         aria-hidden="true"
-        className="size-4 shrink-0 text-tertiary group-focus-within:text-gray-stronger"
+        className="my-auto size-5 shrink-0 text-input-placeholder group-focus-within:text-gray-strong md:size-4"
       />
       <input
         aria-label={ariaLabel}
         autoComplete="off"
-        className="w-full min-w-0 bg-transparent pb-0.5 text-primary text-xs leading-tight outline-none placeholder:text-input-placeholder [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
+        className="w-full min-w-0 bg-transparent pb-0.5 text-primary leading-tight outline-none placeholder:text-input-placeholder [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
         onChange={(e) => onValueChange(e.target.value)}
         placeholder={placeholder}
         spellCheck={false}

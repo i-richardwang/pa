@@ -91,7 +91,7 @@ export function TextTile({
                 className={tileActionTriggerClass}
                 onClick={openEditor}
                 size="icon-xs"
-                variant="subtle"
+                variant="tertiary"
               >
                 <PencilIcon aria-hidden="true" />
               </Button>
@@ -101,7 +101,7 @@ export function TextTile({
                 disabled={!canMoveUp}
                 onClick={onMoveUp}
                 size="icon-xs"
-                variant="subtle"
+                variant="tertiary"
               >
                 <ArrowUpIcon aria-hidden="true" />
               </Button>
@@ -111,7 +111,7 @@ export function TextTile({
                 disabled={!canMoveDown}
                 onClick={onMoveDown}
                 size="icon-xs"
-                variant="subtle"
+                variant="tertiary"
               >
                 <ArrowDownIcon aria-hidden="true" />
               </Button>
@@ -122,7 +122,7 @@ export function TextTile({
                       aria-label="瓦片操作"
                       className={tileActionTriggerClass}
                       size="icon-xs"
-                      variant="subtle"
+                      variant="tertiary"
                     />
                   }
                 >
@@ -227,10 +227,10 @@ export function TextTile({
             )}
           </DialogPanel>
           <DialogFooter>
-            <Button onClick={requestCloseEditor} variant="subtle">
+            <Button onClick={requestCloseEditor} variant="tertiary">
               取消
             </Button>
-            <Button onClick={commitEditor} variant="filled">
+            <Button onClick={commitEditor} variant="primary">
               确定
             </Button>
           </DialogFooter>
@@ -251,8 +251,10 @@ export function TextTile({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogClose render={<Button variant="subtle" />}>继续编辑</AlertDialogClose>
-            <AlertDialogClose render={<Button onClick={confirmDiscard} variant="danger" />}>
+            <AlertDialogClose render={<Button variant="tertiary" />}>继续编辑</AlertDialogClose>
+            <AlertDialogClose
+              render={<Button onClick={confirmDiscard} variant="primary-destructive" />}
+            >
               放弃修改
             </AlertDialogClose>
           </AlertDialogFooter>

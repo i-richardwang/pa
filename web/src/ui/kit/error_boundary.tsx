@@ -66,7 +66,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       <div className="flex min-h-0 flex-1 flex-col" data-slot="error-boundary" role="alert">
         <EmptyPanel
           action={
-            <Button onClick={this.reset} variant="filled">
+            <Button onClick={this.reset} variant="primary">
               {this.props.retryLabel ?? "重试"}
             </Button>
           }

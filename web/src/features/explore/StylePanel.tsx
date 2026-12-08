@@ -1,3 +1,4 @@
+import { cn } from "#/lib/cn";
 import { dimensionDisplayTitle } from "#/lib/query_history";
 import { chartTitles } from "@pa/result-view";
 import {
@@ -19,13 +20,13 @@ import type * as React from "react";
 import { useMemo } from "react";
 import {
   Button,
-  ChartTypeOption,
-  ChartTypePicker,
   Hint,
   INSPECTOR_SECTION_CLASS,
   InspectorBody,
   SwitchField,
   Tooltip,
+  ToggleGroup,
+  ToggleGroupItem,
   TooltipPopup,
   TooltipTrigger,
 } from "#/ui/index";
@@ -136,7 +137,6 @@ export function StylePanel({
     pool.measures.length > 0 && draft.query.dimensions?.length ? (
       <SwitchField
         checked={includeTotals}
-        indent
         label="显示总计"
         onCheckedChange={(checked) => onChange(setIncludeTotals(draft, checked, catalog))}
         tooltip="变更后需重新运行查询"
@@ -145,37 +145,39 @@ export function StylePanel({
 
   return (
     <InspectorBody face="settings">
-      <section className={INSPECTOR_SECTION_CLASS}>
-        <ChartTypePicker>
+      <section className={cn(INSPECTOR_SECTION_CLASS, "p-3! pt-0!")}>
+        <ToggleGroup
+          aria-label="图表类型"
+          grow
+          onValueChange={(form) => {
+            const next = formOptions.find((option) => option.form === form)?.form;
+            if (next && next !== presentation.type) {
+              onChange(
+                setDraftPresentation(draft, switchPresentationType(presentation, next, pool)),
+              );
+            }
+          }}
+          value={chartUnavailableReason ? "table" : presentation.type}
+        >
           {formOptions.map(({ form, reason }) => {
             const label = chartTitles[form];
-            const selected = chartUnavailableReason ? form === "table" : presentation.type === form;
             return (
               <Tooltip disableHoverablePopup key={form}>
-                <TooltipTrigger render={<span className="inline-flex flex-1" />}>
-                  <ChartTypeOption
-                    className="w-full"
+                <TooltipTrigger render={<span className="flex flex-1 basis-0" />}>
+                  <ToggleGroupItem
+                    aria-label={label}
+                    className="[&_svg]:size-4"
                     disabled={Boolean(reason)}
-                    icon={FORM_ICONS[form]}
-                    label={label}
-                    onClick={() => {
-                      if (presentation.type !== form) {
-                        onChange(
-                          setDraftPresentation(
-                            draft,
-                            switchPresentationType(presentation, form, pool),
-                          ),
-                        );
-                      }
-                    }}
-                    selected={selected}
-                  />
+                    value={form}
+                  >
+                    {FORM_ICONS[form]}
+                  </ToggleGroupItem>
                 </TooltipTrigger>
                 <TooltipPopup>{reason ?? label}</TooltipPopup>
               </Tooltip>
             );
           })}
-        </ChartTypePicker>
+        </ToggleGroup>
       </section>
 
       {chartUnavailableReason ? (
@@ -188,8 +190,8 @@ export function StylePanel({
             <div className="flex flex-wrap gap-1.5 pt-0.5">
               <Button
                 onClick={() => updatePresentation({ type: "table" })}
-                size="compact"
-                variant="default"
+                size="xs"
+                variant="secondary"
               >
                 采用表格设置
               </Button>

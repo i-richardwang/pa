@@ -258,7 +258,7 @@ function AddTileSession({
                             <span className="truncate font-book text-primary text-xs">
                               {report.name}
                             </span>
-                            {report.is_official ? <Badge variant="default">官方</Badge> : null}
+                            {report.is_official ? <Badge>官方</Badge> : null}
                           </div>
                           <div className="mt-0.5 flex items-center gap-2 text-secondary text-2xs">
                             <span>{typeLabel}</span>
@@ -274,8 +274,8 @@ function AddTileSession({
                         ) : (
                           <Button
                             onClick={() => handlePickReport(report)}
-                            size="compact"
-                            variant="default"
+                            size="xs"
+                            variant="secondary"
                           >
                             <PlusIcon aria-hidden="true" />
                             添加
@@ -341,7 +341,7 @@ function AddTileSession({
                   <Button
                     disabled={createReportMutation.isPending}
                     onClick={() => setSelectedRun(null)}
-                    variant="subtle"
+                    variant="tertiary"
                   >
                     返回列表
                   </Button>
@@ -349,7 +349,7 @@ function AddTileSession({
                     disabled={newReportName.trim().length === 0}
                     loading={createReportMutation.isPending}
                     type="submit"
-                    variant="filled"
+                    variant="primary"
                   >
                     保存并加入看板
                   </Button>
@@ -403,8 +403,8 @@ function AddTileSession({
                         </div>
                         <Button
                           onClick={() => handleSelectHistoryRun(run)}
-                          size="compact"
-                          variant="default"
+                          size="xs"
+                          variant="secondary"
                         >
                           选择
                         </Button>
@@ -463,14 +463,14 @@ function AddTileSession({
         </DialogPanel>
         {tab === "text" ? (
           <DialogFooter>
-            <DialogClose render={<Button variant="subtle" />}>取消</DialogClose>
-            <Button onClick={handleAddTextSubmit} variant="filled">
+            <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
+            <Button onClick={handleAddTextSubmit} variant="primary">
               添加文本卡片
             </Button>
           </DialogFooter>
         ) : (
           <DialogFooter>
-            <DialogClose render={<Button variant="subtle" />}>关闭</DialogClose>
+            <DialogClose render={<Button variant="tertiary" />}>关闭</DialogClose>
           </DialogFooter>
         )}
       </DialogPopup>

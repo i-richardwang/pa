@@ -5,7 +5,6 @@ export * from "./avatar.tsx";
 export * from "./badge.tsx";
 export * from "./button.tsx";
 export * from "./card.tsx";
-export * from "./chart-type-option.tsx";
 export * from "./checkbox.tsx";
 export * from "./color-pill.tsx";
 export * from "./color-scale.tsx";

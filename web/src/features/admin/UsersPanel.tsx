@@ -209,11 +209,11 @@ export function UsersPanel({
                     </TableCell>
                     <TableCell className="max-w-56 truncate text-secondary">{user.email}</TableCell>
                     <TableCell>
-                      <Badge variant={user.role === "admin" ? "success" : "default"}>
+                      <Badge variant={user.role === "admin" ? "success" : "neutral"}>
                         {USER_ROLE_LABELS[user.role]}
                       </Badge>
                     </TableCell>
-                    <TableCell className="max-w-60 whitespace-normal text-xs">
+                    <TableCell className="max-w-60 whitespace-normal">
                       {orgSummary.kind === "empty" ? (
                         <Badge variant="warning">{orgSummary.text}</Badge>
                       ) : (
@@ -222,7 +222,7 @@ export function UsersPanel({
                         </span>
                       )}
                     </TableCell>
-                    <TableCell className="max-w-48 whitespace-normal text-secondary text-2xs">
+                    <TableCell className="max-w-48 whitespace-normal text-secondary">
                       {sensitiveLabels.length > 0 ? sensitiveLabels.join("、") : "—"}
                     </TableCell>
                     <TableCell>

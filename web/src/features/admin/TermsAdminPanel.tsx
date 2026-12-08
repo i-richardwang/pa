@@ -191,7 +191,7 @@ export function TermsAdminPanel({
                       ) : null}
                     </div>
                   </TableCell>
-                  <TableCell className="whitespace-normal align-top text-primary text-xs leading-5">
+                  <TableCell className="whitespace-normal align-top text-primary">
                     <p>{term.definition}</p>
                     {term.context ? (
                       <p className="mt-1 text-secondary text-2xs leading-5">语境：{term.context}</p>
@@ -229,7 +229,7 @@ export function TermsAdminPanel({
                       )}
                     </div>
                   </TableCell>
-                  <TableCell className="align-top text-secondary text-2xs tabular-nums">
+                  <TableCell className="align-top text-secondary tabular-nums">
                     {formatAdminDateTime(term.updated_at)}
                   </TableCell>
                   <TableCell className="px-1.5 align-top">

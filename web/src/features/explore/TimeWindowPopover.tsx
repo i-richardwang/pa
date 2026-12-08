@@ -12,7 +12,6 @@ import {
   PopoverPopup,
   PopoverTrigger,
   PopupSection,
-  popoverListCheck,
   Select,
   SelectItem,
   SelectPopup,
@@ -44,7 +43,6 @@ export function TimeDisabledRow({
       detail={detail}
       onClick={onSelect}
       selected={selected}
-      trailing={popoverListCheck(selected)}
       unavailable={Boolean(disabledReason)}
     >
       {label}
@@ -100,8 +98,8 @@ export function TimeWindowPopover({
               <Button
                 aria-label="选择时间范围"
                 className="min-w-0"
-                size={compact ? "compact" : "default"}
-                variant="subtle"
+                size={compact ? "xs" : "default"}
+                variant="secondary"
               />
             }
           >
@@ -116,7 +114,7 @@ export function TimeWindowPopover({
           </div>
         </TooltipPopup>
       </Tooltip>
-      <PopoverPopup align="start" side="top" width="list">
+      <PopoverPopup align="start" side="top" width="flexible">
         <PopoverListPanel>
           <PopupSection label="日历期间">
             <TimeDisabledRow
@@ -243,7 +241,7 @@ export function TimeCalendarControls({
           }}
           value={String(value.year)}
         >
-          <SelectTrigger aria-label="选择年份" className="w-auto" size="sm" variant="ghost">
+          <SelectTrigger aria-label="选择年份" className="w-auto" size="sm" variant="outline">
             <SelectValue>{value.year}年</SelectValue>
           </SelectTrigger>
           <SelectPopup>
@@ -266,7 +264,7 @@ export function TimeCalendarControls({
             }}
             value={String(value.year)}
           >
-            <SelectTrigger aria-label="选择季度年份" className="w-auto" size="sm" variant="ghost">
+            <SelectTrigger aria-label="选择季度年份" className="w-auto" size="sm" variant="outline">
               <SelectValue>{value.year}年</SelectValue>
             </SelectTrigger>
             <SelectPopup>
@@ -285,7 +283,7 @@ export function TimeCalendarControls({
             }}
             value={String(value.quarter)}
           >
-            <SelectTrigger aria-label="选择季度" className="w-auto" size="sm" variant="ghost">
+            <SelectTrigger aria-label="选择季度" className="w-auto" size="sm" variant="outline">
               <SelectValue>Q{value.quarter}</SelectValue>
             </SelectTrigger>
             <SelectPopup>
@@ -325,7 +323,7 @@ export function TimeCalendarControls({
             }}
             value={value.unit}
           >
-            <SelectTrigger aria-label="时段单位" className="w-auto" size="sm" variant="ghost">
+            <SelectTrigger aria-label="时段单位" className="w-auto" size="sm" variant="outline">
               <SelectValue>{TRAILING_UNIT_LABELS[value.unit]}</SelectValue>
             </SelectTrigger>
             <SelectPopup>
@@ -342,32 +340,28 @@ export function TimeCalendarControls({
       {!single && grains.length > 0 ? (
         <ToggleGroup
           aria-label="时间分桶粒度"
-          bordered
-          columns={grains.length}
-          onValueChange={(values) => {
-            const next = grains.find((grain) => grain === values[0]);
+          surface
+          onValueChange={(selected) => {
+            const next = grains.find((grain) => grain === selected);
             if (!next) return;
             onCommit(withCalendarGrain(value, next));
           }}
-          value={[activeGrain]}
+          value={activeGrain}
         >
           {grains.map((grain) => {
             const candidate = withCalendarGrain(value, grain);
             const reason = reasonFor(candidate);
             const item = (
-              <ToggleGroupItem
-                className="h-7 px-2.5 text-2xs"
-                disabled={Boolean(reason)}
-                key={grain}
-                value={grain}
-              >
+              <ToggleGroupItem disabled={Boolean(reason)} key={grain} value={grain}>
                 {GRAIN_LABELS[grain]}
               </ToggleGroupItem>
             );
             if (!reason) return item;
             return (
               <Tooltip key={grain}>
-                <TooltipTrigger render={<span className="inline-flex" />}>{item}</TooltipTrigger>
+                <TooltipTrigger render={<span className="flex flex-1 basis-0" />}>
+                  {item}
+                </TooltipTrigger>
                 <TooltipPopup>{reason}</TooltipPopup>
               </Tooltip>
             );

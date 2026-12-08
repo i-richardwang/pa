@@ -4,16 +4,7 @@ import { SearchIcon } from "lucide-react";
 import type * as React from "react";
 import { useCallback, useRef } from "react";
 import { cn } from "#/lib/cn";
-import {
-  Autocomplete,
-  AutocompleteCollection,
-  AutocompleteEmpty,
-  AutocompleteGroup,
-  AutocompleteItem,
-  AutocompleteList,
-} from "#/ui/primitives/autocomplete";
 import { DIALOG_BACKDROP_CLASS } from "#/ui/primitives/dialog";
-import { GLASS_STAGE_SURFACE } from "#/ui/primitives/surface";
 
 export const CommandDialog: typeof CommandDialogPrimitive.Root = CommandDialogPrimitive.Root;
 
@@ -56,8 +47,7 @@ export function CommandDialogPopup({
       >
         <CommandDialogPrimitive.Popup
           className={cn(
-            "relative flex max-h-[76%] min-h-0 w-full min-w-0 max-w-[600px] flex-col rounded-2xl opacity-[calc(1-0.1*var(--nested-dialogs))] outline-none transition-[scale,opacity] duration-200 ease-in-out will-change-transform data-ending-style:scale-98 data-starting-style:scale-98 data-ending-style:opacity-0 data-starting-style:opacity-0 **:data-[slot=scroll-area-viewport]:data-has-overflow-y:pe-1",
-            GLASS_STAGE_SURFACE,
+            "relative flex max-h-[76%] min-h-0 w-[600px] max-w-full flex-col rounded-2xl bg-bg-modal shadow-popover-glow outline-none backdrop-blur-lg transition-[scale,opacity] duration-150 ease-out data-ending-style:scale-[0.99] data-ending-style:opacity-0 data-starting-style:scale-[0.99] data-starting-style:opacity-0",
             className,
           )}
           data-slot="command-dialog-popup"
@@ -74,9 +64,9 @@ export function Command({
   autoHighlight = "always",
   keepHighlight = true,
   ...props
-}: React.ComponentProps<typeof Autocomplete>): React.ReactElement {
+}: AutocompletePrimitive.Root.Props<unknown>): React.ReactElement {
   return (
-    <Autocomplete
+    <AutocompletePrimitive.Root
       autoHighlight={autoHighlight}
       inline
       keepHighlight={keepHighlight}
@@ -98,7 +88,7 @@ export function CommandInput({
         autoComplete="off"
         autoFocus
         className={cn(
-          "min-w-0 grow border-0 bg-transparent pb-0.5 text-2xl leading-tight text-primary outline-none placeholder:text-input-placeholder",
+          "grow border-0 bg-transparent pb-0.5 text-primary text-xl leading-tight placeholder:text-tertiary focus:outline-hidden",
           className,
         )}
         placeholder={placeholder}
@@ -109,13 +99,26 @@ export function CommandInput({
   );
 }
 
+export function CommandPanel({
+  className,
+  ...props
+}: React.ComponentProps<"div">): React.ReactElement {
+  return (
+    <div
+      className={cn("flex-1 overflow-y-auto border-trans-10 border-t p-2", className)}
+      data-slot="command-panel"
+      {...props}
+    />
+  );
+}
+
 export function CommandList({
   className,
   ...props
-}: React.ComponentProps<typeof AutocompleteList>): React.ReactElement {
+}: AutocompletePrimitive.List.Props): React.ReactElement {
   return (
-    <AutocompleteList
-      className={cn("not-empty:p-0", className)}
+    <AutocompletePrimitive.List
+      className={cn("flex flex-col outline-none", className)}
       data-slot="command-list"
       {...props}
     />
@@ -125,48 +128,24 @@ export function CommandList({
 export function CommandEmpty({
   className,
   ...props
-}: React.ComponentProps<typeof AutocompleteEmpty>): React.ReactElement {
+}: AutocompletePrimitive.Empty.Props): React.ReactElement {
   return (
-    <AutocompleteEmpty
-      className={cn("not-empty:px-3.5 not-empty:py-6 text-xs text-tertiary", className)}
+    <AutocompletePrimitive.Empty
+      className={cn("text-tertiary not-empty:px-3.5 not-empty:py-3", className)}
       data-slot="command-empty"
       {...props}
     />
   );
 }
 
-export function CommandPanel({
-  className,
-  ...props
-}: React.ComponentProps<"div">): React.ReactElement {
-  return (
-    <div
-      className={cn(
-        "relative min-h-0 flex-1 overflow-y-auto border-t-0.5 border-trans-10 p-2 **:data-[slot=scroll-area-scrollbar]:mt-2",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-export function CommandGroup({
-  className,
-  ...props
-}: React.ComponentProps<typeof AutocompleteGroup>): React.ReactElement {
-  return <AutocompleteGroup className={className} data-slot="command-group" {...props} />;
-}
-
-export const CommandCollection = AutocompleteCollection;
-
 export function CommandItem({
   className,
   ...props
-}: React.ComponentProps<typeof AutocompleteItem>): React.ReactElement {
+}: AutocompletePrimitive.Item.Props): React.ReactElement {
   return (
-    <AutocompleteItem
+    <AutocompletePrimitive.Item
       className={cn(
-        "h-12 gap-2 rounded-md py-0 pr-4 pl-3.5 text-base sm:text-base data-highlighted:bg-trans-5 data-highlighted:text-primary",
+        "flex h-[48px] cursor-pointer select-none items-center gap-2 space-x-1 rounded-md pr-4 pl-3.5 outline-none data-highlighted:bg-trans-5",
         className,
       )}
       data-slot="command-item"
@@ -182,7 +161,7 @@ export function CommandFooter({
   return (
     <div
       className={cn(
-        "flex items-center gap-1.5 border-t-0.5 border-trans-10 pt-3 pr-3.5 pb-3.5 pl-4 text-xs text-tertiary",
+        "flex items-center gap-1.5 border-trans-10 border-t pt-3 pr-3.5 pb-3.5 pl-4",
         className,
       )}
       data-slot="command-footer"
@@ -198,7 +177,7 @@ export function CommandKbd({
   return (
     <kbd
       className={cn(
-        "inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md bg-trans-5 px-1 pb-0.5 text-center text-3xs leading-none text-secondary",
+        "hidden h-5 min-w-5 shrink-0 items-center justify-center gap-1 rounded-md bg-trans-5 px-1 text-center text-2xs text-current/60 md:inline-flex",
         className,
       )}
       data-slot="command-kbd"

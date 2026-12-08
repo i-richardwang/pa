@@ -64,6 +64,7 @@ test("tokens.css and design_tokens.ts define the same values", async () => {
   assert.deepEqual(extra, [
     "shadow-control",
     "shadow-app-section",
+    "shadow-checkbox",
     "shadow-focus-glow",
     "shadow-popover-glow",
   ]);

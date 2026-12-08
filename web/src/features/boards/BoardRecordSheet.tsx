@@ -214,7 +214,7 @@ export function BoardRecordSheet({
                         </TableCell>
                       ))}
                       <TableCell className="text-right">
-                        <Button onClick={() => setDetailRow(row)} size="compact" variant="subtle">
+                        <Button onClick={() => setDetailRow(row)} size="xs" variant="tertiary">
                           查看
                         </Button>
                       </TableCell>
@@ -243,7 +243,7 @@ export function BoardRecordSheet({
                   aria-label="收起记录详情"
                   onClick={() => setDetailRow(null)}
                   size="icon-xs"
-                  variant="subtle"
+                  variant="tertiary"
                 >
                   <XIcon aria-hidden="true" />
                 </Button>

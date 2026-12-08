@@ -243,8 +243,8 @@ function UsageLogView({
                   setSearchInput("");
                   setFilters(EMPTY_LOG_FILTERS);
                 }}
-                size="compact"
-                variant="subtle"
+                size="xs"
+                variant="tertiary"
               >
                 <XIcon aria-hidden="true" />
                 清除筛选
@@ -411,8 +411,8 @@ function UsageDistribution({
                   <Button
                     className="h-auto flex-col items-start px-0 py-0 text-left"
                     onClick={row.onOpen}
-                    size="compact"
-                    variant="subtle"
+                    size="xs"
+                    variant="tertiary"
                   >
                     <span>{row.label}</span>
                     {row.email ? (
@@ -455,8 +455,8 @@ function UsageDiagnostics({ data }: { data: UsageSummaryDto }): ReactElement {
           <CardTitle render={<h3>目录检索缺口概览</h3>} />
           <Button
             render={<Link search={{ tab: "feedback" }} to="/admin" />}
-            size="compact"
-            variant="subtle"
+            size="xs"
+            variant="tertiary"
           >
             查看缺口反馈
           </Button>

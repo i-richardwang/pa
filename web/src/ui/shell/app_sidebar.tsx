@@ -119,16 +119,26 @@ function NavWorkspace({
 
   return (
     <Menu>
-      <MenuTrigger className="pa-focus flex w-min max-w-full cursor-pointer items-center rounded-xl p-1.5 text-left hover:bg-trans-5 data-popup-open:bg-trans-5 md:rounded-lg">
-        <span className="flex min-w-0 items-center gap-2">
-          <Avatar shape="square" size="xs" tone="accent">
-            {avatarText}
-          </Avatar>
-          <span className="truncate pb-px font-normal text-primary text-xs">{displayName}</span>
+      <MenuTrigger className="pa-focus flex w-min max-w-full cursor-pointer items-center rounded-xl text-left data-popup-open:bg-trans-5 md:rounded-lg md:p-1.5 md:hover:bg-trans-5">
+        <span className="flex min-w-0 items-center gap-3.5 md:gap-2">
+          <span
+            aria-hidden="true"
+            className="flex size-8 shrink-0 items-center overflow-hidden rounded-lg border border-trans-blue bg-blue-weaker md:size-6 md:rounded-[5px]"
+          >
+            <span className="m-auto pb-px font-book text-blue-strong text-sm leading-normal opacity-70 md:text-3xs dark:text-blue-base">
+              {avatarText}
+            </span>
+          </span>
+          <span className="flex-1 truncate pb-px font-medium text-lg text-primary md:text-xs">
+            {displayName}
+          </span>
         </span>
-        <ChevronDownIcon className="ml-1 size-3 shrink-0 text-tertiary" strokeWidth={2} />
+        <ChevronDownIcon
+          className="ml-1.5 size-4 shrink-0 text-tertiary md:ml-1 md:size-3"
+          strokeWidth={2}
+        />
       </MenuTrigger>
-      <MenuPopup align="start" side="bottom" sideOffset={6} width="list">
+      <MenuPopup align="start" side="bottom" sideOffset={6} width="flexible">
         <div className="mb-0.5 flex items-center gap-2.5 rounded-md px-3 py-2">
           <Avatar shape="square" size="xs" tone="accent">
             {avatarText}
@@ -301,7 +311,7 @@ export function AppSidebar({
                 "has-[:focus-visible]:opacity-100",
               )}
             >
-              <SidebarTrigger className="text-secondary" title="收起侧栏" />
+              <SidebarTrigger title="收起侧栏" />
             </div>
             <SidebarSearchButton onClick={onOpenSearch} title="全局搜索" />
           </div>

@@ -124,7 +124,7 @@ export function BoardHeaderBar({
               disabled={saving || !canSaveName}
               loading={saving}
               onClick={onSave}
-              variant="filled"
+              variant="primary"
             >
               保存看板
             </Button>
@@ -144,7 +144,7 @@ export function BoardHeaderBar({
             <HeaderTextAction onClick={onEnterEdit}>编辑看板</HeaderTextAction>
           ) : null}
           {editable && isArchived ? (
-            <Button loading={restoring} onClick={onRestore} variant="filled">
+            <Button loading={restoring} onClick={onRestore} variant="primary">
               <ArchiveRestoreIcon aria-hidden="true" />
               恢复看板
             </Button>
@@ -205,14 +205,12 @@ export function BoardHeaderBar({
 
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           {displayedOfficial ? (
-            <Badge variant="default">
+            <Badge>
               <StarIcon aria-hidden="true" />
               官方推荐
             </Badge>
           ) : null}
-          <Badge variant="default">
-            {displayedVisibility === "shared" ? "团队共享" : "仅自己"}
-          </Badge>
+          <Badge>{displayedVisibility === "shared" ? "团队共享" : "仅自己"}</Badge>
           {isArchived ? <Badge variant="warning">已归档</Badge> : null}
         </div>
       </div>
@@ -283,7 +281,7 @@ export function BoardHeaderBar({
           <AlertDescription>{saveError}</AlertDescription>
           {conflictDetected ? (
             <AlertAction>
-              <Button onClick={onReloadLatest} size="compact" variant="default">
+              <Button onClick={onReloadLatest} size="xs" variant="secondary">
                 <RefreshCwIcon aria-hidden="true" />
                 重新载入最新版本
               </Button>

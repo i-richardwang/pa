@@ -31,7 +31,6 @@ import {
   PopoverPopup,
   PopoverTrigger,
   PopupSection,
-  popoverListCheck,
   ToggleGroup,
   ToggleGroupItem,
   Tooltip,
@@ -156,7 +155,7 @@ export function BoardFiltersBar({
                   <Button
                     aria-label="全局时间筛选"
                     className="max-w-full"
-                    variant={filters.time ? "default" : "subtle"}
+                    variant={filters.time ? "secondary" : "tertiary"}
                   />
                 }
               >
@@ -167,13 +166,12 @@ export function BoardFiltersBar({
             <TooltipPopup>{currentTimeTooltip}</TooltipPopup>
           </Tooltip>
 
-          <PopoverPopup align="start" width="list">
+          <PopoverPopup align="start" width="flexible">
             <PopoverListPanel>
               <PopupSection>
                 <PopoverListRow
                   onClick={() => pickTimeAndClose(null)}
                   selected={filters.time === null}
-                  trailing={popoverListCheck(filters.time === null)}
                 >
                   保持报告默认
                 </PopoverListRow>
@@ -184,7 +182,6 @@ export function BoardFiltersBar({
                   detail={catalog?.as_of_month}
                   onClick={() => pickTimeAndClose({ kind: "latest_month" })}
                   selected={filters.time?.kind === "latest_month"}
-                  trailing={popoverListCheck(filters.time?.kind === "latest_month")}
                 >
                   最新月份
                 </PopoverListRow>
@@ -195,7 +192,6 @@ export function BoardFiltersBar({
                     setPicker("single_month");
                   }}
                   selected={filters.time?.kind === "month"}
-                  trailing={popoverListCheck(filters.time?.kind === "month")}
                 >
                   指定月份…
                 </PopoverListRow>
@@ -205,7 +201,6 @@ export function BoardFiltersBar({
                 <PopoverListRow
                   onClick={() => pickTimeAndClose({ kind: "ytd", grain: "month" })}
                   selected={filters.time?.kind === "ytd"}
-                  trailing={popoverListCheck(filters.time?.kind === "ytd")}
                 >
                   年初至今
                 </PopoverListRow>
@@ -223,7 +218,6 @@ export function BoardFiltersBar({
                         })
                       }
                       selected={selected}
-                      trailing={popoverListCheck(selected)}
                     >
                       最近 {count} 个月
                     </PopoverListRow>
@@ -239,7 +233,6 @@ export function BoardFiltersBar({
                     })
                   }
                   selected={isTrailingPreset(filters.time, "year", 2)}
-                  trailing={popoverListCheck(isTrailingPreset(filters.time, "year", 2))}
                 >
                   最近 2 年
                 </PopoverListRow>
@@ -257,7 +250,6 @@ export function BoardFiltersBar({
                     setPicker("month_range");
                   }}
                   selected={filters.time?.kind === "range"}
-                  trailing={popoverListCheck(filters.time?.kind === "range")}
                 >
                   月份区间…
                 </PopoverListRow>
@@ -273,10 +265,6 @@ export function BoardFiltersBar({
                       filters.time?.kind === "observation" &&
                       filters.time.selection.kind === "latest"
                     }
-                    trailing={popoverListCheck(
-                      filters.time?.kind === "observation" &&
-                        filters.time.selection.kind === "latest",
-                    )}
                   >
                     最新观测期次
                   </PopoverListRow>
@@ -295,7 +283,6 @@ export function BoardFiltersBar({
                           })
                         }
                         selected={selected}
-                        trailing={popoverListCheck(selected)}
                       >
                         最近 {count} 次观测
                       </PopoverListRow>
@@ -314,7 +301,6 @@ export function BoardFiltersBar({
                           })
                         }
                         selected={selected}
-                        trailing={popoverListCheck(selected)}
                       >
                         {wave.title}
                       </PopoverListRow>
@@ -331,7 +317,7 @@ export function BoardFiltersBar({
             aria-label="清除时间筛选"
             onClick={() => setTime(null)}
             size="icon-xs"
-            variant="subtle"
+            variant="tertiary"
           >
             <XIcon aria-hidden="true" />
           </Button>
@@ -340,18 +326,16 @@ export function BoardFiltersBar({
         {filters.time && grains.length > 0 && activeGrain ? (
           <ToggleGroup
             aria-label="时间粒度"
-            bordered
-            columns={grains.length}
-            onValueChange={(values) => {
-              const picked = grains.find((grain) => grain === values[0]);
+            onValueChange={(selected) => {
+              const picked = grains.find((grain) => grain === selected);
               if (picked && picked !== activeGrain && filters.time) {
                 setTime(withCalendarGrain(filters.time, picked));
               }
             }}
-            value={[activeGrain]}
+            value={activeGrain}
           >
             {grains.map((grain) => (
-              <ToggleGroupItem className="px-2 text-2xs" key={grain} value={grain}>
+              <ToggleGroupItem key={grain} value={grain}>
                 {GRAIN_LABELS[grain]}
               </ToggleGroupItem>
             ))}
@@ -365,7 +349,7 @@ export function BoardFiltersBar({
                 <Button
                   aria-label="同期比较"
                   className="max-w-full"
-                  variant={activeCompare ? "default" : "subtle"}
+                  variant={activeCompare ? "secondary" : "tertiary"}
                 />
               }
             >
@@ -375,7 +359,7 @@ export function BoardFiltersBar({
               />
               <span className="truncate">{formatComparisonLabel(filters.time, "board")}</span>
             </PopoverTrigger>
-            <PopoverPopup align="start" width="list">
+            <PopoverPopup align="start" width="flexible">
               <PopoverListPanel>
                 <PopoverListRow
                   onClick={() => {
@@ -385,7 +369,6 @@ export function BoardFiltersBar({
                     setCompareOpen(false);
                   }}
                   selected={!activeCompare}
-                  trailing={popoverListCheck(!activeCompare)}
                 >
                   不比较
                 </PopoverListRow>
@@ -398,7 +381,6 @@ export function BoardFiltersBar({
                       setCompareOpen(false);
                     }}
                     selected={activeCompare === "previous_period"}
-                    trailing={popoverListCheck(activeCompare === "previous_period")}
                   >
                     {filters.time.kind === "month" || filters.time.kind === "latest_month"
                       ? "与上月比较"
@@ -413,7 +395,6 @@ export function BoardFiltersBar({
                     setCompareOpen(false);
                   }}
                   selected={activeCompare === "previous_year"}
-                  trailing={popoverListCheck(activeCompare === "previous_year")}
                 >
                   {filters.time.kind === "month" || filters.time.kind === "latest_month"
                     ? "与去年同月比较"
@@ -425,7 +406,6 @@ export function BoardFiltersBar({
                     setPicker("custom_compare");
                   }}
                   selected={typeof activeCompare === "object"}
-                  trailing={popoverListCheck(typeof activeCompare === "object")}
                 >
                   自定义基准期…
                 </PopoverListRow>
@@ -442,16 +422,14 @@ export function BoardFiltersBar({
                   <Button
                     aria-label="全局组织筛选"
                     className="max-w-full"
-                    variant={orgSelectionCount > 0 ? "default" : "subtle"}
+                    variant={orgSelectionCount > 0 ? "secondary" : "tertiary"}
                   />
                 }
               >
                 <Building2Icon aria-hidden="true" className="size-3.5 shrink-0 text-secondary" />
                 <span className="truncate">{orgSummary}</span>
                 {orgSelectionCount > 0 ? (
-                  <Badge className="ms-0.5" variant="default">
-                    {orgSelectionCount}
-                  </Badge>
+                  <Badge className="ms-0.5">{orgSelectionCount}</Badge>
                 ) : null}
               </PopoverTrigger>
               <PopoverPopup align="start" className="w-[min(calc(100vw-2rem),360px)] p-4">
@@ -473,7 +451,7 @@ export function BoardFiltersBar({
                 aria-label="清除组织筛选"
                 onClick={() => handleOrgChange({ organizations: [], department_ids: [] })}
                 size="icon-xs"
-                variant="subtle"
+                variant="tertiary"
               >
                 <XIcon aria-hidden="true" />
               </Button>
@@ -485,7 +463,7 @@ export function BoardFiltersBar({
       {mode === "view" && !matchesDefault ? (
         <div className="ms-auto flex flex-wrap items-center gap-1.5">
           {onReset ? (
-            <Button onClick={onReset} size="compact" variant="subtle">
+            <Button onClick={onReset} size="xs" variant="tertiary">
               <RotateCcwIcon aria-hidden="true" />
               恢复默认
             </Button>
@@ -494,8 +472,8 @@ export function BoardFiltersBar({
             <Button
               loading={savingDefaults}
               onClick={onSaveAsDefault}
-              size="compact"
-              variant="default"
+              size="xs"
+              variant="secondary"
             >
               <BookmarkCheckIcon aria-hidden="true" />
               将当前筛选存为默认

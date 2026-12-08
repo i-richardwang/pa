@@ -8,15 +8,21 @@ import {
   ListFilterIcon,
   MinusIcon,
   PercentIcon,
-  SigmaIcon,
   SlidersHorizontalIcon,
-  TagIcon,
 } from "lucide-react";
 import type * as React from "react";
 import { useMemo, useState } from "react";
-import { Badge, InspectorBody, InspectorRow, InspectorSection, SelectButton } from "#/ui/index";
+import {
+  Badge,
+  DimensionIcon,
+  InspectorBody,
+  InspectorRow,
+  InspectorSection,
+  MetricIcon,
+  SelectButton,
+} from "#/ui/index";
 import { type ColumnDialogState, ColumnEditorDialog } from "./ColumnEditorDialog";
-import { RowIconAction, SectionAddButton } from "./DataPanelControls";
+import { RowIconAction } from "./DataPanelControls";
 import { DataPanelSortSection } from "./DataPanelSortSection";
 import {
   addDimension,
@@ -108,7 +114,7 @@ export function DataPanel({
         groupLabel: "派生与计算",
         incompatible: Boolean(percentReason),
         ...(percentReason ? { incompatibleReason: percentReason } : {}),
-        icon: <PercentIcon aria-hidden="true" className="size-4 shrink-0 text-tertiary" />,
+        icon: <PercentIcon aria-hidden="true" className="size-5 shrink-0 md:size-4" />,
       },
       {
         id: ADD_CALC_PICK_ID,
@@ -118,7 +124,7 @@ export function DataPanel({
         groupLabel: "派生与计算",
         incompatible: Boolean(calcReason),
         ...(calcReason ? { incompatibleReason: calcReason } : {}),
-        icon: <CalculatorIcon aria-hidden="true" className="size-4 shrink-0 text-tertiary" />,
+        icon: <CalculatorIcon aria-hidden="true" className="size-5 shrink-0 md:size-4" />,
       },
     ];
     return { label: "派生与计算", items };
@@ -128,17 +134,16 @@ export function DataPanel({
     <>
       <InspectorBody face="settings">
         <InspectorSection
-          actions={
+          trigger={(button) => (
             <MemberPopover
               groups={filterDimGroups}
               onPick={(member) =>
                 onChange(addGlobalFilter(draft, { dimension: member.id, op: "one_of", value: [] }))
               }
               placeholder="搜索筛选维度"
-              trigger={<SectionAddButton label="添加筛选维度" />}
+              trigger={button}
             />
-          }
-          contentClassName="px-0 pt-0 md:px-0"
+          )}
           icon={<ListFilterIcon />}
           title="筛选"
         >
@@ -152,7 +157,7 @@ export function DataPanel({
         </InspectorSection>
 
         <InspectorSection
-          actions={
+          trigger={(button) => (
             <MemberPopover
               extras={metricExtras}
               groups={measureGroups}
@@ -168,11 +173,10 @@ export function DataPanel({
                 onChange(addMetricColumn(draft, member.id, catalog));
               }}
               placeholder="搜索指标或计算列"
-              trigger={<SectionAddButton label="添加指标" />}
+              trigger={button}
             />
-          }
-          contentClassName="px-0 pt-0 md:px-0"
-          icon={<SigmaIcon />}
+          )}
+          icon={<MetricIcon />}
           title="指标"
         >
           {columns.length > 0
@@ -228,7 +232,6 @@ export function DataPanel({
                         />
                       </>
                     }
-                    indent
                     key={col.key}
                     label={title}
                     onClick={() => setColumnDialog({ mode: "edit", columnKey: col.key })}
@@ -243,17 +246,16 @@ export function DataPanel({
         </InspectorSection>
 
         <InspectorSection
-          actions={
+          trigger={(button) => (
             <MemberPopover
               groups={breakdownDimGroups}
               onPick={(member) => onChange(addDimension(draft, member.id))}
               placeholder="搜索分组维度"
               selected={dims}
-              trigger={<SectionAddButton label="添加分组维度" />}
+              trigger={button}
             />
-          }
-          contentClassName="px-0 pt-0 md:px-0"
-          icon={<TagIcon />}
+          )}
+          icon={<DimensionIcon />}
           title="分组"
         >
           {dims.length > 0
@@ -274,7 +276,6 @@ export function DataPanel({
                         tip="移除"
                       />
                     }
-                    indent
                     key={dimId}
                     label={
                       <MemberPopover

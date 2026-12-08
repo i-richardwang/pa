@@ -92,7 +92,7 @@ export function WorkbenchDialogs({
                   onClick={() => {
                     if (blockerBlocked) onBlockerReset();
                   }}
-                  variant="subtle"
+                  variant="tertiary"
                 />
               }
             >
@@ -102,7 +102,7 @@ export function WorkbenchDialogs({
               onClick={() => {
                 if (blockerBlocked) onBlockerProceed();
               }}
-              variant="danger"
+              variant="primary-destructive"
             >
               放弃改动
             </Button>

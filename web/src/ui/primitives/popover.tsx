@@ -1,7 +1,7 @@
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import type * as React from "react";
 import { cn } from "#/lib/cn";
-import { GLASS_POPUP_SURFACE, POPUP_WIDTH, type PopupWidth } from "#/ui/primitives/surface";
+import { POPUP_MOTION, POPUP_SURFACE, POPUP_WIDTH, type PopupWidth } from "#/ui/primitives/surface";
 
 export const Popover: typeof PopoverPrimitive.Root = PopoverPrimitive.Root;
 
@@ -45,9 +45,10 @@ export function PopoverPopup({
       >
         <PopoverPrimitive.Popup
           className={cn(
-            "relative max-h-(--available-height) origin-(--transform-origin) overflow-y-auto outline-none",
+            "relative max-h-(--available-height) min-h-0 overflow-y-auto",
+            POPUP_SURFACE,
+            POPUP_MOTION,
             width && POPUP_WIDTH[width],
-            GLASS_POPUP_SURFACE,
             className,
           )}
           data-slot="popover-popup"

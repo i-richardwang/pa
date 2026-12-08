@@ -1,7 +1,7 @@
 import { CheckIcon } from "lucide-react";
 import type * as React from "react";
 import { cn } from "#/lib/cn";
-import { POPUP_ROW } from "#/ui/primitives/surface";
+import { POPUP_LIST_PADDING, POPUP_ROW } from "#/ui/primitives/surface";
 
 export function PopoverListPanel({
   children,
@@ -13,7 +13,8 @@ export function PopoverListPanel({
   return (
     <div
       className={cn(
-        "flex max-h-[min(400px,70vh)] min-h-0 flex-col overflow-y-auto p-1.5",
+        "flex max-h-[min(32rem,70vh)] min-h-0 flex-col overflow-y-auto overflow-x-clip",
+        POPUP_LIST_PADDING,
         className,
       )}
       data-slot="popover-list-panel"
@@ -21,10 +22,6 @@ export function PopoverListPanel({
       {children}
     </div>
   );
-}
-
-export function popoverListCheck(selected: boolean): React.ReactNode {
-  return selected ? <CheckIcon aria-hidden="true" className="size-3" /> : undefined;
 }
 
 // 不用 inert，避免将不可选项移出无障碍树。
@@ -53,9 +50,8 @@ export function PopoverListRow({
       aria-disabled={unavailable || undefined}
       className={cn(
         POPUP_ROW,
-        "pa-focus group/row flex w-full cursor-pointer items-center border-0 bg-transparent text-left text-primary hover:bg-trans-5 active:bg-trans-5",
-        selected && "font-book",
-        unavailable && "cursor-default opacity-30 hover:bg-transparent active:bg-transparent",
+        "shrink-0 hover:bg-trans-5 focus-visible:bg-trans-5",
+        unavailable && "cursor-default opacity-30 hover:bg-transparent",
         className,
       )}
       data-slot="popover-list-row"
@@ -63,7 +59,9 @@ export function PopoverListRow({
       type="button"
       {...props}
     >
-      {icon ? <span className="flex size-4 shrink-0 items-center">{icon}</span> : null}
+      {icon ? (
+        <span className="flex shrink-0 items-center text-secondary [&_svg]:size-4">{icon}</span>
+      ) : null}
       <span className={cn("min-w-0 truncate", detail ? "flex-[1_0_auto]" : "flex-1")}>
         {children}
       </span>
@@ -77,9 +75,9 @@ export function PopoverListRow({
       ) : null}
       <span
         aria-hidden={trailing ? undefined : "true"}
-        className="inline-flex w-4 shrink-0 items-center justify-center self-center"
+        className="inline-flex size-5 shrink-0 items-center justify-center self-center md:size-4"
       >
-        {trailing}
+        {trailing ?? (selected ? <CheckIcon className="size-4" /> : null)}
       </span>
     </button>
   );

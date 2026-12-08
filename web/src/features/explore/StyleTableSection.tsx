@@ -20,7 +20,7 @@ import {
   PopupSection,
   SelectButton,
 } from "#/ui/index";
-import { GHOST_SELECT_TRIGGER, ROWS_CONTENT_CLASS, StyleSelectRow } from "./StyleSelectRow";
+import { GHOST_SELECT_TRIGGER, StyleSelectRow } from "./StyleSelectRow";
 import { TableShadingSettings } from "./TableShadingSettings";
 
 const SHADING_STYLE_ITEMS: Record<"none" | "values" | "colors", string> = {
@@ -146,11 +146,11 @@ export function StyleTableSection({
 
   return (
     <>
-      <InspectorSection contentClassName={ROWS_CONTENT_CLASS} icon={<TableIcon />} title="表格布局">
-        <InspectorRow indent label="行轴">
+      <InspectorSection icon={<TableIcon />} title="表格布局">
+        <InspectorRow label="行轴">
           {defaultMonthPivot ? "月份" : rowAxes.map(tableAxisLabel).join(" · ") || "无"}
         </InspectorRow>
-        <InspectorRow indent label="列轴">
+        <InspectorRow label="列轴">
           <Popover>
             <PopoverTrigger
               render={
@@ -166,7 +166,7 @@ export function StyleTableSection({
                 </SelectButton>
               }
             />
-            <PopoverPopup align="end" className="p-1.5" width="settings">
+            <PopoverPopup align="end" className="p-1.5" width="medium">
               {tableColumns.length > 0 ? (
                 <InspectorRow label="使用明细表" onClick={() => updateTableColumns([])} />
               ) : null}
@@ -188,21 +188,19 @@ export function StyleTableSection({
                       <>
                         <Button
                           aria-label={`上移${tableAxisLabel(axis)}`}
-                          className="text-secondary"
                           disabled={index === 0}
                           onClick={() => moveTableColumn(axis, -1)}
                           size="icon-xs"
-                          variant="subtle"
+                          variant="tertiary-subtle"
                         >
                           <ChevronUpIcon />
                         </Button>
                         <Button
                           aria-label={`下移${tableAxisLabel(axis)}`}
-                          className="text-secondary"
                           disabled={index === tableColumns.length - 1}
                           onClick={() => moveTableColumn(axis, 1)}
                           size="icon-xs"
-                          variant="subtle"
+                          variant="tertiary-subtle"
                         >
                           <ChevronDownIcon />
                         </Button>
@@ -211,10 +209,9 @@ export function StyleTableSection({
                         ) : (
                           <Button
                             aria-label={`将${tableAxisLabel(axis)}移到行轴`}
-                            className="text-secondary"
                             onClick={() => removeTableColumn(axis)}
                             size="icon-xs"
-                            variant="subtle"
+                            variant="tertiary-subtle"
                           >
                             <XIcon />
                           </Button>
@@ -246,13 +243,7 @@ export function StyleTableSection({
         </InspectorRow>
       </InspectorSection>
 
-      <InspectorSection
-        collapsible
-        contentClassName={ROWS_CONTENT_CLASS}
-        defaultExpanded
-        icon={<EyeIcon />}
-        title="显示与热力着色"
-      >
+      <InspectorSection collapsible defaultExpanded icon={<EyeIcon />} title="显示与热力着色">
         {summarySwitch}
         <StyleSelectRow
           items={SHADING_STYLE_ITEMS}
@@ -267,7 +258,7 @@ export function StyleTableSection({
           value={shadingStyle}
         />
         {tableShading ? (
-          <InspectorRow indent label="配色与阈值">
+          <InspectorRow label="配色与阈值">
             <TableShadingSettings
               defaults={shadingDefaults}
               onChange={patchShading}

@@ -230,10 +230,9 @@ function FilterRow({
                 render={
                   <Button
                     aria-label={`移除 ${title} 筛选`}
-                    className="text-secondary"
                     onClick={onRemove}
                     size="icon-sm"
-                    variant="subtle"
+                    variant="tertiary-subtle"
                   />
                 }
               >

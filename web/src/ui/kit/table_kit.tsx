@@ -2,7 +2,7 @@ import { ChevronDownIcon, ChevronUpIcon, EllipsisIcon } from "lucide-react";
 import type * as React from "react";
 import { useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
-import { Button } from "#/ui/primitives/button";
+import { Button, FOCUS_RING } from "#/ui/primitives/button";
 import { Menu, MenuPopup, MenuTrigger } from "#/ui/primitives/menu";
 import { TableHead } from "#/ui/primitives/table";
 
@@ -38,8 +38,11 @@ export function ListSegment({
     <button
       aria-pressed={selected}
       className={cn(
-        "pa-focus inline-flex h-8 min-w-10 cursor-pointer items-center justify-center whitespace-nowrap rounded-md px-[9px] pb-0.5 text-xs transition-colors duration-150",
-        selected ? "bg-trans-5 text-primary" : "bg-transparent text-secondary hover:bg-trans-5",
+        "inline-flex h-9 min-w-[46px] items-center justify-center whitespace-nowrap rounded-full px-3.5 pb-0.5 md:h-8 md:min-w-[40px] md:cursor-pointer md:rounded-md md:px-[9px]",
+        FOCUS_RING,
+        selected
+          ? "bg-trans-5 text-primary"
+          : "bg-transparent text-secondary active:hover:bg-trans-5 md:hover:bg-trans-5",
         className,
       )}
       data-slot="list-segment"
@@ -85,7 +88,7 @@ export function ResourceName({
   return (
     <a
       className={cn(
-        "inline-flex min-w-0 max-w-full items-center font-normal text-primary text-xs transition-colors duration-150",
+        "inline-flex min-w-0 max-w-full items-center font-normal text-primary transition-colors duration-150",
         className,
       )}
       href={href}
@@ -96,6 +99,7 @@ export function ResourceName({
   );
 }
 
+// 行操作菜单只在行悬停、键盘聚焦或菜单展开时显示；粗指针设备上常显。
 export function RowMenu({
   label = "更多操作",
   children,
@@ -104,21 +108,17 @@ export function RowMenu({
   children: React.ReactNode;
 }): React.ReactElement {
   return (
-    <Menu>
-      <MenuTrigger
-        render={
-          <Button
-            aria-label={label}
-            className="rounded-xl text-primary hover:bg-trans-5 hover:text-primary data-pressed:bg-trans-5 md:rounded-md [&_svg]:mx-0 [&_svg]:size-4"
-            size="icon-sm"
-            variant="subtle"
-          />
-        }
-      >
-        <EllipsisIcon aria-hidden="true" />
-      </MenuTrigger>
-      <MenuPopup align="end">{children}</MenuPopup>
-    </Menu>
+    <div
+      className="flex justify-end opacity-0 focus-within:opacity-100 group-hover/row:opacity-100 has-data-popup-open:opacity-100 pointer-coarse:opacity-100"
+      data-slot="row-menu"
+    >
+      <Menu>
+        <MenuTrigger render={<Button aria-label={label} size="icon" variant="tertiary" />}>
+          <EllipsisIcon aria-hidden="true" />
+        </MenuTrigger>
+        <MenuPopup align="end">{children}</MenuPopup>
+      </Menu>
+    </div>
   );
 }
 
@@ -171,20 +171,22 @@ export function SortableHead<K extends string>({
   return (
     <TableHead
       aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : undefined}
-      className={cn("group/head p-0", className)}
+      className={cn("group/head pr-1", className)}
     >
       <button
-        className="flex h-8 w-full cursor-pointer items-center gap-1 p-2 text-left transition-colors duration-150"
+        className={cn("flex w-full cursor-pointer items-center gap-0.5 text-left", FOCUS_RING)}
         onClick={() => onToggle(k)}
         type="button"
       >
-        {label}
-        <span aria-hidden="true" className={active ? "" : "invisible group-hover/head:visible"}>
-          {active && sort.dir === "desc" ? (
-            <ChevronDownIcon className="size-3" />
-          ) : (
-            <ChevronUpIcon className="size-3" />
-          )}
+        <span className="truncate group-hover/head:text-primary">{label}</span>
+        <span aria-hidden="true" className="flex size-3 shrink-0 items-center">
+          {active ? (
+            sort.dir === "desc" ? (
+              <ChevronDownIcon className="size-3" />
+            ) : (
+              <ChevronUpIcon className="size-3" />
+            )
+          ) : null}
         </span>
       </button>
     </TableHead>

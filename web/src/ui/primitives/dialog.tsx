@@ -20,10 +20,8 @@ export const DIALOG_BACKDROP_CLASS =
 export const OVERLAY_CLOSE_INSET_CLASS = "absolute end-2.5 top-2.5";
 
 export function OverlayCloseButton(props: React.ComponentProps<typeof Button>): React.ReactElement {
-  return <Button size="icon" variant="subtle" {...props} />;
+  return <Button size="icon" variant="tertiary" {...props} />;
 }
-
-export type DialogVariant = "form" | "stage";
 
 export const dialogViewportVariants = cva(
   "fixed inset-0 z-50 grid grid-rows-[1fr_auto_3fr] justify-items-center p-4",

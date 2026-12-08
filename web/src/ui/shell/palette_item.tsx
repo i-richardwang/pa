@@ -11,44 +11,8 @@ import {
   UserIcon,
 } from "lucide-react";
 import type * as React from "react";
-import { cn } from "#/lib/cn";
+import { MemberIcon } from "#/ui/kit/member_icon";
 import { SHELL_PATHS } from "./navigation.ts";
-
-export function DiamondFilled({ className }: { className?: string }): React.ReactElement {
-  return (
-    <svg
-      aria-hidden="true"
-      className={cn("size-4 shrink-0 text-tertiary", className)}
-      fill="none"
-      viewBox="0 0 16 16"
-      xmlns="http://www.w3.org/2000/svg"
-    >
-      <path
-        d="M3.68478 8.91919C3.1771 8.41151 3.1771 7.5884 3.68478 7.08072L7.08072 3.68478C7.5884 3.1771 8.41151 3.1771 8.91919 3.68478L12.3151 7.08072C12.8228 7.5884 12.8228 8.41151 12.3151 8.91919L8.91919 12.3151C8.41151 12.8228 7.5884 12.8228 7.08072 12.3151L3.68478 8.91919Z"
-        fill="currentColor"
-      />
-    </svg>
-  );
-}
-
-export function DiamondOutline({ className }: { className?: string }): React.ReactElement {
-  return (
-    <svg
-      aria-hidden="true"
-      className={cn("size-4 shrink-0 text-tertiary", className)}
-      fill="none"
-      viewBox="0 0 16 16"
-      xmlns="http://www.w3.org/2000/svg"
-    >
-      <path
-        clipRule="evenodd"
-        d="M7.99995 4.60402L4.60402 7.99995L7.99995 11.3959L11.3959 7.99995L7.99995 4.60402ZM3.68478 7.08072C3.1771 7.5884 3.1771 8.41151 3.68478 8.91919L7.08072 12.3151C7.5884 12.8228 8.41151 12.8228 8.91919 12.3151L12.3151 8.91919C12.8228 8.41151 12.8228 7.5884 12.3151 7.08072L8.91919 3.68478C8.41151 3.1771 7.5884 3.1771 7.08072 3.68478L3.68478 7.08072Z"
-        fill="currentColor"
-        fillRule="evenodd"
-      />
-    </svg>
-  );
-}
 
 export type PaletteItem =
   | { kind: "action"; id: string; label: string; path?: string; keywords?: readonly string[] }
@@ -176,7 +140,7 @@ export function itemIcon(item: PaletteItem): React.ReactElement {
     case "analysis":
       return <HistoryIcon />;
     case "member":
-      return item.memberKind === "measure" ? <DiamondFilled /> : <DiamondOutline />;
+      return <MemberIcon kind={item.memberKind} />;
     case "metric_domain":
       return <BookOpenIcon />;
     case "business_term":

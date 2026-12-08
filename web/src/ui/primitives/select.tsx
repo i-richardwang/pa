@@ -6,7 +6,12 @@ import { CheckIcon, ChevronsUpDownIcon } from "lucide-react";
 import { useRef } from "react";
 import type * as React from "react";
 import { cn } from "#/lib/cn";
-import { GLASS_POPUP_SURFACE, POPUP_ROW } from "#/ui/primitives/surface";
+import {
+  POPUP_LIST_PADDING,
+  POPUP_MOTION,
+  POPUP_ROW,
+  POPUP_SURFACE,
+} from "#/ui/primitives/surface";
 
 function sameShallowRecord(a: object, b: object): boolean {
   const left = a as Record<string, unknown>;
@@ -53,8 +58,14 @@ export function Select<Value, Multiple extends boolean | undefined = false>({
   return <SelectPrimitive.Root {...props} items={itemsRef.current} />;
 }
 
+const CONTROL_FOCUS =
+  "focus-visible:border focus-visible:border-interactive-base focus-visible:shadow-focus-glow hover:focus-visible:border-interactive-base! has-focus-visible:border-interactive-base! has-focus-visible:shadow-focus-glow";
+
 const selectTriggerVariants = cva(
-  "pa-focus relative inline-flex w-full min-w-0 cursor-pointer select-none items-center justify-start rounded-lg border text-left text-xs text-primary transition duration-200 ease-in-out pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 focus-visible:border-transparent aria-invalid:border-negative data-disabled:pointer-events-none data-disabled:text-trans-20 data-disabled:[&_svg]:text-trans-20 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+  cn(
+    "group relative flex w-full min-w-0 items-center justify-start border text-left text-primary outline-none transition duration-200 ease-in-out active:opacity-50 md:cursor-pointer md:active:opacity-100 aria-invalid:border-negative data-disabled:cursor-default data-disabled:text-disabled data-disabled:active:opacity-100 data-disabled:[&_svg]:text-disabled [&_svg]:pointer-events-none [&_svg]:shrink-0",
+    CONTROL_FOCUS,
+  ),
   {
     defaultVariants: {
       size: "default",
@@ -62,12 +73,13 @@ const selectTriggerVariants = cva(
     },
     variants: {
       size: {
-        sm: "min-h-7 gap-1 px-[calc(--spacing(2)-1px)]",
-        default: "min-h-8 gap-1 px-[calc(--spacing(2)-1px)]",
-        field: "min-h-10 gap-2 pr-[calc(--spacing(3)-1px)] pl-[calc(--spacing(2.5)-1px)]",
+        sm: "min-h-8 gap-2 rounded-lg px-2.5 md:min-h-7 md:gap-1.5 md:rounded-md md:px-2",
+        default: "min-h-9 gap-2.5 rounded-[10px] px-3 md:min-h-8 md:gap-2 md:rounded-lg md:px-2.5",
+        field: "min-h-12 gap-2.5 rounded-[10px] px-3.5 md:min-h-10 md:gap-2 md:rounded-lg md:px-3",
       },
       variant: {
-        outline: "border-trans-10 bg-surface-primary not-data-disabled:hover:border-trans-15",
+        outline:
+          "border-trans-10 bg-surface-control shadow-control not-data-disabled:hover:border-trans-15 not-data-disabled:hover:bg-surface-control-hover dark:border-trans-5 dark:not-data-disabled:hover:border-trans-10",
         ghost:
           "border-transparent bg-transparent not-data-disabled:hover:bg-trans-5 data-popup-open:bg-trans-5",
       },
@@ -75,7 +87,7 @@ const selectTriggerVariants = cva(
   },
 );
 
-const selectTriggerIconClassName = "size-3 shrink-0 text-tertiary";
+const selectTriggerIconClassName = "size-3 shrink-0 text-tertiary print:hidden";
 
 export interface SelectButtonProps extends useRender.ComponentProps<"button"> {
   size?: VariantProps<typeof selectTriggerVariants>["size"];
@@ -107,7 +119,7 @@ export function SelectButton({
             {icon}
           </span>
         ) : null}
-        <span className="mx-0.5 min-w-0 flex-1 truncate in-data-placeholder:text-secondary">
+        <span className="min-w-0 grow truncate pb-0.5 in-data-placeholder:text-secondary md:pb-px">
           {children}
         </span>
         <ChevronsUpDownIcon className={selectTriggerIconClassName} />
@@ -147,7 +159,12 @@ export function SelectTrigger({
       {...props}
     >
       {label == null ? (
-        <span className="mx-0.5 flex min-w-0 flex-1 items-center">{children}</span>
+        <span
+          className="flex min-w-0 grow items-center pb-0.5 md:pb-px"
+          data-slot="select-trigger-value"
+        >
+          {children}
+        </span>
       ) : (
         <>
           <span
@@ -156,7 +173,9 @@ export function SelectTrigger({
           >
             {label}
           </span>
-          <span className="mx-0.5 flex min-w-0 shrink items-center justify-end">{children}</span>
+          <span className="flex min-w-0 shrink items-center justify-end pb-0.5 md:pb-px">
+            {children}
+          </span>
         </>
       )}
       <SelectPrimitive.Icon data-slot="select-icon">
@@ -228,16 +247,14 @@ export function SelectPopup({
         sideOffset={sideOffset}
       >
         <SelectPrimitive.Popup
-          className={cn(
-            "flex min-w-(--anchor-width) origin-(--transform-origin) flex-col overflow-hidden text-primary outline-none transition-[transform,opacity,scale] duration-150 ease-out data-ending-style:scale-[0.99] data-ending-style:opacity-0 data-starting-style:scale-[0.99] data-starting-style:opacity-0",
-            GLASS_POPUP_SURFACE,
-          )}
+          className={cn("min-w-(--anchor-width)", POPUP_SURFACE, POPUP_MOTION)}
           data-slot="select-popup"
           {...props}
         >
           <SelectPrimitive.List
             className={cn(
-              "flex max-h-[min(19rem,var(--available-height))] min-h-0 flex-col overflow-y-auto p-1.5 outline-none",
+              "flex max-h-[min(32rem,var(--available-height))] min-h-0 flex-col overflow-y-auto overflow-x-clip outline-none",
+              POPUP_LIST_PADDING,
               className,
             )}
             data-slot="select-list"
@@ -257,23 +274,17 @@ export function SelectItem({
 }: SelectPrimitive.Item.Props): React.ReactElement {
   return (
     <SelectPrimitive.Item
-      className={cn(
-        POPUP_ROW,
-        "flex w-full min-w-0 cursor-pointer items-center border-0 bg-transparent text-left text-primary outline-none data-disabled:pointer-events-none data-disabled:opacity-30 data-highlighted:bg-trans-5 data-selected:font-book",
-        className,
-      )}
+      className={cn(POPUP_ROW, "shrink-0", className)}
       data-slot="select-item"
       {...props}
     >
-      <span className="flex w-full min-w-0 items-center gap-2">
-        <SelectPrimitive.ItemText className="min-h-[1.25em] min-w-0 flex-1 truncate">
-          {children}
-        </SelectPrimitive.ItemText>
-        <span className="inline-flex w-4 shrink-0 items-center justify-center self-center">
-          <SelectPrimitive.ItemIndicator>
-            <CheckIcon className="size-3" />
-          </SelectPrimitive.ItemIndicator>
-        </span>
+      <SelectPrimitive.ItemText className="min-w-0 max-w-full flex-1 truncate">
+        {children}
+      </SelectPrimitive.ItemText>
+      <span className="inline-flex size-5 shrink-0 items-center justify-center self-center md:size-4">
+        <SelectPrimitive.ItemIndicator>
+          <CheckIcon className="size-4" />
+        </SelectPrimitive.ItemIndicator>
       </span>
     </SelectPrimitive.Item>
   );

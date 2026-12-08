@@ -109,19 +109,18 @@ export function DataPanelSortSection({
   return (
     <InspectorSection
       collapsible
-      contentClassName="flex flex-col gap-2 px-0 pt-1 md:px-0"
+      contentClassName="flex flex-col gap-2"
       defaultExpanded={hasAdvanced}
       icon={<ArrowUpDownIcon />}
       title="排序与汇总"
     >
       <SwitchField
         checked={query.summary === "grand_total"}
-        indent
         label="显示总计"
         onCheckedChange={(checked) => onChange(setIncludeTotals(draft, checked, catalog))}
       />
 
-      <InspectorRow indent label="排序依据">
+      <InspectorRow label="排序依据">
         <Select
           onValueChange={(next) => {
             if (typeof next !== "string") return;
@@ -172,29 +171,22 @@ export function DataPanelSortSection({
 
       {query.sort ? (
         <>
-          <InspectorRow indent label="排序方向">
+          <InspectorRow label="排序方向">
             <ToggleGroup
               aria-label="排序方向"
-              bordered
-              columns={2}
-              onValueChange={(vals) => {
-                const dir = vals[0];
+              onValueChange={(dir) => {
                 if ((dir === "desc" || dir === "asc") && query.sort) {
                   onChange(setDraftSort(draft, { ...query.sort, direction: dir }));
                 }
               }}
-              value={[query.sort.direction]}
+              value={query.sort.direction}
             >
-              <ToggleGroupItem className="h-7 px-2.5 text-2xs" value="desc">
-                降序
-              </ToggleGroupItem>
-              <ToggleGroupItem className="h-7 px-2.5 text-2xs" value="asc">
-                升序
-              </ToggleGroupItem>
+              <ToggleGroupItem value="desc">降序</ToggleGroupItem>
+              <ToggleGroupItem value="asc">升序</ToggleGroupItem>
             </ToggleGroup>
           </InspectorRow>
 
-          <InspectorRow indent label="Top N 限制">
+          <InspectorRow label="Top N 限制">
             <Input
               aria-label="Top N 数量"
               className="w-20"
@@ -228,7 +220,7 @@ export function DataPanelSortSection({
             />
           </InspectorRow>
           {topNSort ? (
-            <InspectorRow indent label="Top N 对象">
+            <InspectorRow label="Top N 对象">
               <Select
                 onValueChange={(dimension) => {
                   if (typeof dimension !== "string") return;
@@ -283,8 +275,8 @@ export function DataPanelSortSection({
                 setDraftHaving(draft, [...having, { column: firstCol.key, op: "gt", value: 0 }]),
               );
             }}
-            size="compact"
-            variant="subtle"
+            size="xs"
+            variant="tertiary"
           >
             <PlusIcon aria-hidden="true" className="size-3.5" />
             添加条件

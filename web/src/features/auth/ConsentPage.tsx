@@ -197,7 +197,7 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
               disabled={!verified || pendingDecision !== null}
               loading={pendingDecision === "deny"}
               onClick={() => void decide(false)}
-              variant="subtle"
+              variant="tertiary"
             >
               拒绝
             </Button>
@@ -205,7 +205,7 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
               disabled={!verified || pendingDecision !== null}
               loading={pendingDecision === "accept"}
               onClick={() => void decide(true)}
-              variant="filled"
+              variant="primary"
             >
               允许访问
             </Button>

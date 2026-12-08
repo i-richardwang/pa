@@ -20,7 +20,7 @@ export function Titlebar({
   return (
     <Tag
       className={cn(
-        "flex h-titlebar shrink-0 items-center gap-2 border-b border-transparent px-3",
+        "flex h-titlebar shrink-0 items-center gap-2 border-transparent border-b-0.5 px-3",
         ALIGN[align],
         className,
       )}

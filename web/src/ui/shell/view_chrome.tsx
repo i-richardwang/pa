@@ -40,9 +40,10 @@ export function HeaderIconButton({
           <Button
             {...props}
             aria-label={label}
+            circular
             className={cn("[&_svg]:size-4", className)}
             size="icon"
-            variant="subtle"
+            variant="tertiary"
           />
         }
       >
@@ -76,7 +77,7 @@ export function HeaderTextAction({
   className,
   ...props
 }: Omit<React.ComponentProps<typeof Button>, "variant" | "size">): React.ReactElement {
-  return <Button className={cn("[&_svg]:size-4", className)} variant="subtle" {...props} />;
+  return <Button className={cn("[&_svg]:size-4", className)} variant="tertiary" {...props} />;
 }
 
 export function ViewPageLoading(): React.ReactElement {
@@ -199,24 +200,20 @@ export function ThemeSwitcher({
   return (
     <ToggleGroup
       aria-label="主题外观"
-      bordered
-      className={cn("w-full", className)}
-      columns={3}
-      onValueChange={(values) => {
-        const picked = values[0];
+      className={className}
+      grow
+      size={compact ? "small" : "default"}
+      onValueChange={(picked) => {
         if (picked === "system" || picked === "light" || picked === "dark") {
           handleChange(picked);
         }
       }}
-      value={[current]}
+      value={current}
     >
       {THEME_OPTIONS.map((option) => (
         <ToggleGroupItem
           aria-label={option.label}
-          className={cn(
-            "gap-1.5 px-2 [&_svg]:size-3.5 [&_svg]:shrink-0",
-            compact && "h-7 text-2xs",
-          )}
+          className="gap-1.5 [&_svg]:size-3.5 [&_svg]:shrink-0"
           key={option.value}
           title={option.label}
           value={option.value}
@@ -252,7 +249,7 @@ export function ShortcutsDialog({
                     ? ["⌘/Ctrl", shortcut.key.toUpperCase()]
                     : [shortcut.key]
                   ).map((key) => (
-                    <CommandKbd className="px-1.5 font-sans text-2xs" key={`${shortcut.id}:${key}`}>
+                    <CommandKbd className="px-1.5 font-sans" key={`${shortcut.id}:${key}`}>
                       {key}
                     </CommandKbd>
                   ))}

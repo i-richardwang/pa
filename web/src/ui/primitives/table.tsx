@@ -33,7 +33,10 @@ export function TableHeader({
 }: React.ComponentProps<"thead">): React.ReactElement {
   return (
     <thead
-      className={cn("[&_tr]:border-t-0 [&_tr]:hover:bg-transparent", className)}
+      className={cn(
+        "[&_tr]:border-gray-weaker [&_tr]:border-t-0 [&_tr]:border-b [&_tr]:hover:bg-transparent",
+        className,
+      )}
       data-slot="table-header"
       {...props}
     />
@@ -44,13 +47,13 @@ export function TableBody({
   className,
   ...props
 }: React.ComponentProps<"tbody">): React.ReactElement {
-  return <tbody className={cn(className)} data-slot="table-body" {...props} />;
+  return <tbody className={cn("text-sm", className)} data-slot="table-body" {...props} />;
 }
 
 export function TableRow({ className, ...props }: React.ComponentProps<"tr">): React.ReactElement {
   return (
     <tr
-      className={cn("group/row relative border-t border-trans-10 hover:bg-trans-2", className)}
+      className={cn("group/row relative border-gray-weaker border-t hover:bg-trans-2", className)}
       data-slot="table-row"
       {...props}
     />
@@ -61,7 +64,7 @@ export function TableHead({ className, ...props }: React.ComponentProps<"th">): 
   return (
     <th
       className={cn(
-        "whitespace-nowrap p-2 text-left align-middle font-normal text-xs text-tertiary has-[[role=checkbox]]:w-px last:has-[[role=checkbox]]:ps-0 first:has-[[role=checkbox]]:pe-0",
+        "whitespace-nowrap p-2 text-left align-middle font-normal text-sm text-tertiary md:text-xs has-[[role=checkbox]]:w-px last:has-[[role=checkbox]]:ps-0 first:has-[[role=checkbox]]:pe-0",
         className,
       )}
       data-slot="table-head"
@@ -74,7 +77,7 @@ export function TableCell({ className, ...props }: React.ComponentProps<"td">): 
   return (
     <td
       className={cn(
-        "whitespace-nowrap px-2 py-3 align-middle text-xs has-[[role=checkbox]]:w-px last:has-[[role=checkbox]]:ps-0 first:has-[[role=checkbox]]:pe-0",
+        "whitespace-nowrap px-2 py-3 align-middle has-[[role=checkbox]]:w-px last:has-[[role=checkbox]]:ps-0 first:has-[[role=checkbox]]:pe-0",
         className,
       )}
       data-slot="table-cell"

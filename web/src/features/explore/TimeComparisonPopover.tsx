@@ -44,15 +44,15 @@ export function TimeComparisonPopover({
           <Button
             aria-label="同期比较"
             className="min-w-0"
-            size={compact ? "compact" : "default"}
-            variant="subtle"
+            size={compact ? "xs" : "default"}
+            variant="secondary"
           />
         }
       >
         <GitCompareArrowsIcon aria-hidden="true" className="size-3.5 shrink-0" />
         <span className="truncate">{formatComparisonLabel(value)}</span>
       </PopoverTrigger>
-      <PopoverPopup align="start" side="top" width="list">
+      <PopoverPopup align="start" side="top" width="flexible">
         <PopoverListPanel>
           <PopupTitle>时间对比</PopupTitle>
           <TimeDisabledRow

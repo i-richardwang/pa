@@ -21,7 +21,7 @@ export function CopyButton({
   hint,
   iconOnly = false,
   responsiveLabel = false,
-  variant = "subtle",
+  variant = "tertiary",
   size,
   className,
   ...props

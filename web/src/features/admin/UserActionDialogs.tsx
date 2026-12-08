@@ -106,12 +106,12 @@ export function ResetPasswordDialog({
               ) : null}
             </DialogPanel>
             <DialogFooter>
-              <DialogClose render={<Button variant="subtle" />}>取消</DialogClose>
+              <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
               <Button
                 disabled={password.length < MIN_PASSWORD_LENGTH}
                 loading={resetMutation.isPending}
                 type="submit"
-                variant="filled"
+                variant="primary"
               >
                 确认重置
               </Button>
@@ -198,12 +198,12 @@ export function BanUserAlertDialog({
         ) : null}
 
         <AlertDialogFooter>
-          <AlertDialogClose render={<Button variant="subtle" />}>取消</AlertDialogClose>
+          <AlertDialogClose render={<Button variant="tertiary" />}>取消</AlertDialogClose>
           <Button
             disabled={!guard.allowed}
             loading={banMutation.isPending}
             onClick={() => void handleConfirm()}
-            variant={willBan ? "danger" : "filled"}
+            variant={willBan ? "primary-destructive" : "primary"}
           >
             {willBan ? "确认封禁" : "确认解封"}
           </Button>

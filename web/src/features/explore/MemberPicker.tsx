@@ -1,7 +1,6 @@
 import type { CatalogDto } from "@pa/semantic";
 import type * as React from "react";
 import { useMemo, useState } from "react";
-import { cn } from "#/lib/cn";
 import {
   Autocomplete,
   AutocompleteCollection,
@@ -13,6 +12,7 @@ import {
   AutocompletePopup,
   AutocompleteSearch,
   AutocompleteTrigger,
+  MemberIcon,
   Tooltip,
   TooltipPopup,
   TooltipTrigger,
@@ -36,42 +36,6 @@ type MemberGroup = {
 };
 
 const UNGROUPED_LABEL = "其他";
-
-export function DiamondFilled({ className }: { className?: string }): React.ReactElement {
-  return (
-    <svg
-      aria-hidden="true"
-      className={cn("size-4 shrink-0 text-tertiary", className)}
-      fill="none"
-      viewBox="0 0 16 16"
-      xmlns="http://www.w3.org/2000/svg"
-    >
-      <path
-        d="M3.68478 8.91919C3.1771 8.41151 3.1771 7.5884 3.68478 7.08072L7.08072 3.68478C7.5884 3.1771 8.41151 3.1771 8.91919 3.68478L12.3151 7.08072C12.8228 7.5884 12.8228 8.41151 12.3151 8.91919L8.91919 12.3151C8.41151 12.8228 7.5884 12.8228 7.08072 12.3151L3.68478 8.91919Z"
-        fill="currentColor"
-      />
-    </svg>
-  );
-}
-
-export function DiamondOutline({ className }: { className?: string }): React.ReactElement {
-  return (
-    <svg
-      aria-hidden="true"
-      className={cn("size-4 shrink-0 text-tertiary", className)}
-      fill="none"
-      viewBox="0 0 16 16"
-      xmlns="http://www.w3.org/2000/svg"
-    >
-      <path
-        clipRule="evenodd"
-        d="M7.99995 4.60402L4.60402 7.99995L7.99995 11.3959L11.3959 7.99995L7.99995 4.60402ZM3.68478 7.08072C3.1771 8.41151 3.1771 7.5884 3.68478 8.91919L7.08072 12.3151C7.5884 12.8228 8.41151 12.8228 8.91919 12.3151L12.3151 8.91919C12.8228 8.41151 12.8228 7.5884 12.3151 7.08072L8.91919 3.68478C8.41151 3.1771 7.5884 3.1771 7.08072 3.68478L3.68478 7.08072Z"
-        fill="currentColor"
-        fillRule="evenodd"
-      />
-    </svg>
-  );
-}
 
 export function buildMeasureGroups(
   catalog: CatalogDto,
@@ -156,7 +120,7 @@ function MemberItem({
       }}
       value={member}
     >
-      {member.icon ?? (member.kind === "measure" ? <DiamondFilled /> : <DiamondOutline />)}
+      {member.icon ?? <MemberIcon kind={member.kind} />}
       <span className="min-w-0 flex-1 truncate">{member.title}</span>
       {state ? <span className="sr-only">（{state}）</span> : null}
     </AutocompleteItem>
@@ -219,7 +183,7 @@ export function MemberPopover({
       value={query}
     >
       <AutocompleteTrigger render={trigger} />
-      <AutocompletePopup align="end" width="picker">
+      <AutocompletePopup align="end" width="flexible">
         <AutocompleteSearch aria-label={placeholder} placeholder={placeholder} />
         <AutocompleteEmpty>{emptyLabel}</AutocompleteEmpty>
         <AutocompleteList>
