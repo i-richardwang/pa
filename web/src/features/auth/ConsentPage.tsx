@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { ShieldCheckIcon } from "lucide-react";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
-import { getErrorMessage } from "#/lib/errors";
+import { parseAppErrorPayload } from "#/lib/errors";
 import { publicOAuthClientQueryOptions } from "#/queries";
 import {
   Alert,
@@ -82,7 +82,11 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
       const body: unknown = await response.json().catch(() => null);
       if (!response.ok) {
         setSubmitError(
-          resolveAuthErrorMessage(body, "提交授权决定失败，请重试或从客户端重新连接。"),
+          resolveAuthErrorMessage(
+            body,
+            "提交授权决定失败，请重试或从客户端重新连接。",
+            response.status,
+          ),
         );
         setPendingDecision(null);
         return;
@@ -99,7 +103,9 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
       setSubmitError("未收到有效的回调地址，请从客户端重新连接。");
       setPendingDecision(null);
     } catch (caught) {
-      setSubmitError(getErrorMessage(caught, "提交失败，请重试或从客户端重新连接。"));
+      setSubmitError(
+        parseAppErrorPayload(caught)?.message ?? "提交失败，请重试或从客户端重新连接。",
+      );
       setPendingDecision(null);
     }
   }

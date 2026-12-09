@@ -1,6 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createMcpHandler, McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
+import {
+  createMcpHandler,
+  McpServer,
+  ResourceTemplate,
+  type StandardSchemaWithJSON,
+} from "@modelcontextprotocol/server";
 import {
   RESOURCE_MIME_TYPE,
   registerAppResource,
@@ -93,16 +98,52 @@ export function serveMcp(
     const pageSummary = summary.extend(
       caps.inspect_records.outputSchema.pick({ offset: true, limit: true, has_more: true }).shape,
     );
-    const showRecords = ({ run_id, ...cell }: RecordCardInput) =>
-      s.query.inspectRecords(p, { source: { kind: "run", run_id }, ...cell });
-    for (const [id, cap] of Object.entries(caps)) {
+    const resultCardInput = z.strictObject({ run_id: name });
+    const resultCardOutput = z.object({ explore_url: z.url(), run_id: name });
+    function loggedInput<Input, Output>(
+      tool: keyof typeof capabilityTitles,
+      schema: StandardSchemaWithJSON<Input, Output>,
+    ): StandardSchemaWithJSON<Input, Output> {
+      const standard = schema["~standard"];
+      return {
+        "~standard": {
+          ...standard,
+          async validate(input, options) {
+            const start = performance.now();
+            const result = await standard.validate(input, options);
+            if (result.issues) {
+              s.usage.log(p, tool, "error", performance.now() - start, {
+                error_code: "VALIDATION_ERROR",
+              });
+            }
+            return result;
+          },
+        },
+      };
+    }
+    function registerCapability<Input>(
+      id: keyof Capabilities,
+      cap: {
+        title: string;
+        description: string;
+        inputSchema: StandardSchemaWithJSON<unknown, Input>;
+        outputSchema: StandardSchemaWithJSON;
+        run: (
+          p: Principal,
+          input: Input,
+        ) => Promise<
+          | { ok: true; value: Record<string, unknown> }
+          | { ok: false; error: ReturnType<typeof describeError>["error"] }
+        >;
+      },
+    ) {
       server.registerTool(
         id,
         {
           title: cap.title,
           description: cap.description,
           annotations: annotations(id),
-          inputSchema: cap.inputSchema,
+          inputSchema: loggedInput(id, cap.inputSchema),
           outputSchema: id === "inspect_records" ? pageSummary : cap.outputSchema,
           _meta: {
             securitySchemes,
@@ -112,8 +153,8 @@ export function serveMcp(
             ...(id === "inspect_records" && { ui: { visibility: ["app"] } }),
           },
         },
-        async (input: unknown) => {
-          const result = await cap.invoke(p, input);
+        async (input) => {
+          const result = await cap.run(p, input);
           if (!result.ok)
             return {
               isError: true,
@@ -130,7 +171,7 @@ export function serveMcp(
             structuredContent: value,
             content: [
               { type: "text" as const, text: JSON.stringify(value) },
-              ...("resource_uri" in value
+              ...(typeof value.resource_uri === "string"
                 ? [
                     {
                       type: "resource_link" as const,
@@ -146,6 +187,19 @@ export function serveMcp(
         },
       );
     }
+    const registrations = {
+      search_catalog: () => registerCapability("search_catalog", caps.search_catalog),
+      list_dimension_values: () =>
+        registerCapability("list_dimension_values", caps.list_dimension_values),
+      run_query: () => registerCapability("run_query", caps.run_query),
+      inspect_records: () => registerCapability("inspect_records", caps.inspect_records),
+      export_csv: () => registerCapability("export_csv", caps.export_csv),
+      find_reports: () => registerCapability("find_reports", caps.find_reports),
+      manage_report: () => registerCapability("manage_report", caps.manage_report),
+      submit_gap_feedback: () =>
+        registerCapability("submit_gap_feedback", caps.submit_gap_feedback),
+    } satisfies Record<keyof Capabilities, () => void>;
+    for (const register of Object.values(registrations)) register();
     server.registerResource(
       "export_csv",
       new ResourceTemplate("pa://export/{ticket}", { list: undefined }),
@@ -163,15 +217,33 @@ export function serveMcp(
         };
       },
     );
-    for (const kind of ["result", "records"] as const) {
-      const uri = `ui://pa/${kind}.html`;
+    function registerCard<
+      Input,
+      Output extends Record<string, unknown>,
+      Payload extends Record<string, unknown>,
+    >(options: {
+      kind: "result" | "records";
+      tool: "show_result_card" | "show_record_card";
+      resourceDescription: string;
+      widgetDescription: string;
+      toolDescription: string;
+      inputSchema: StandardSchemaWithJSON<unknown, Input>;
+      outputSchema: z.ZodType<Output>;
+      load: (input: Input) => Promise<{
+        payload: Payload;
+        locator?: RecordCardInput;
+        structured: unknown;
+        telemetry: Parameters<Services["usage"]["log"]>[4];
+      }>;
+    }) {
+      const uri = `ui://pa/${options.kind}.html`;
       registerAppResource(
         server,
-        kind,
+        options.kind,
         uri,
-        { _meta: { ui }, description: kind === "result" ? "分析结果" : "单元格明细" },
+        { _meta: { ui }, description: options.resourceDescription },
         async () => {
-          const html = await widgetHtml(join(webDir, "widget", `${kind}.html`));
+          const html = await widgetHtml(join(webDir, "widget", `${options.kind}.html`));
           return {
             contents: [
               {
@@ -180,8 +252,7 @@ export function serveMcp(
                 text: html,
                 _meta: {
                   ui,
-                  "openai/widgetDescription":
-                    kind === "result" ? "呈现完整分析结果和期间口径" : "展示授权的构成记录",
+                  "openai/widgetDescription": options.widgetDescription,
                   "openai/widgetPrefersBorder": false,
                   "openai/widgetCSP": { connect_domains: [], resource_domains: [] },
                 },
@@ -190,18 +261,14 @@ export function serveMcp(
           };
         },
       );
-      const records = kind === "records";
-      const tool = records ? "show_record_card" : "show_result_card";
       registerAppTool(
         server,
-        tool,
+        options.tool,
         {
-          title: capabilityTitles[tool],
-          description: records
-            ? "在卡片中查看一个指标单元格的授权构成记录。"
-            : "打开查询结果卡片。",
-          inputSchema: records ? recordCardInput : z.strictObject({ run_id: name }),
-          outputSchema: records ? summary : z.object({ explore_url: z.url(), run_id: name }),
+          title: capabilityTitles[options.tool],
+          description: options.toolDescription,
+          inputSchema: loggedInput(options.tool, options.inputSchema),
+          outputSchema: options.outputSchema,
           annotations: annotations("show"),
           _meta: {
             securitySchemes,
@@ -211,35 +278,20 @@ export function serveMcp(
             ui: { resourceUri: uri, visibility: ["model"] },
           },
         },
-        async (input: unknown) => {
+        async (input) => {
           const start = performance.now();
           try {
-            const locator = records ? recordCardInput.parse(input) : undefined;
-            const result = locator
-              ? await showRecords(locator)
-              : await s.query.getRunForDisplay(p, z.object({ run_id: name }).parse(input).run_id);
-            s.usage.log(
-              p,
-              tool,
-              "ok",
-              performance.now() - start,
-              "explore_url" in result
-                ? { subject: queryUsageSubject(result.query), row_count: result.result.rows.length }
-                : {
-                    row_count: result.rows.length,
-                    truncated: result.truncated,
-                  },
-            );
+            const { payload, locator, structured, telemetry } = await options.load(input);
+            const structuredContent = options.outputSchema.parse(structured);
+            s.usage.log(p, options.tool, "ok", performance.now() - start, telemetry);
             return {
               content: [{ type: "text" as const, text: "卡片已就绪。" }],
-              _meta: { payload: result, ...(locator && { locator }) },
-              ...("explore_url" in result
-                ? { structuredContent: { run_id: result.run_id, explore_url: result.explore_url } }
-                : { structuredContent: summary.parse(result) }),
+              _meta: { payload, ...(locator && { locator }) },
+              structuredContent,
             };
           } catch (e) {
             const { error } = describeError(e);
-            s.usage.log(p, tool, "error", performance.now() - start, {
+            s.usage.log(p, options.tool, "error", performance.now() - start, {
               error_code: error.code,
             });
             return {
@@ -250,6 +302,48 @@ export function serveMcp(
         },
       );
     }
+    registerCard({
+      kind: "result",
+      tool: "show_result_card",
+      resourceDescription: "分析结果",
+      widgetDescription: "呈现完整分析结果和期间口径",
+      toolDescription: "打开查询结果卡片。",
+      inputSchema: resultCardInput,
+      outputSchema: resultCardOutput,
+      async load({ run_id }) {
+        const result = await s.query.getRunForDisplay(p, run_id);
+        return {
+          payload: result,
+          structured: { run_id: result.run_id, explore_url: result.explore_url },
+          telemetry: {
+            subject: queryUsageSubject(result.query),
+            row_count: result.result.rows.length,
+          },
+        };
+      },
+    });
+    registerCard({
+      kind: "records",
+      tool: "show_record_card",
+      resourceDescription: "单元格明细",
+      widgetDescription: "展示授权的构成记录",
+      toolDescription: "在卡片中查看一个指标单元格的授权构成记录。",
+      inputSchema: recordCardInput,
+      outputSchema: summary,
+      async load(locator) {
+        const { run_id, ...cell } = locator;
+        const result = await s.query.inspectRecords(p, {
+          source: { kind: "run", run_id },
+          ...cell,
+        });
+        return {
+          payload: result,
+          locator,
+          structured: result,
+          telemetry: { row_count: result.rows.length, truncated: result.truncated },
+        };
+      },
+    });
     return server;
   }).fetch(request);
 }

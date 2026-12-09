@@ -1,4 +1,5 @@
 import { z } from "zod";
+export const TIME_BUCKET_KEY = "bucket_idx";
 export const id = z.string().regex(/^[a-z][a-z0-9_]*$/);
 export const calcOperand = z.union([id, z.strictObject({ literal: z.number() })]);
 export const label = z.string().trim().min(1);

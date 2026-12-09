@@ -11,7 +11,7 @@ import {
   useState,
 } from "react";
 import { cn } from "#/lib/cn";
-import { getErrorMessage } from "#/lib/errors";
+import { parseAppErrorPayload } from "#/lib/errors";
 import { queryKeys } from "#/queries";
 import { Alert, AlertTitle, Avatar, Button, Form, Input } from "#/ui/index";
 import { resolveAuthErrorMessage } from "./auth_format";
@@ -127,7 +127,7 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
 
       const body: unknown = await response.json().catch(() => null);
       if (!response.ok) {
-        setError(resolveAuthErrorMessage(body, "登录失败，请检查邮箱与密码。"));
+        setError(resolveAuthErrorMessage(body, "登录失败，请检查邮箱与密码。", response.status));
         setPending(false);
         return;
       }
@@ -151,7 +151,7 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
         window.location.assign(target);
       }
     } catch (caught) {
-      setError(getErrorMessage(caught, "登录失败，请检查网络连接后重试。"));
+      setError(parseAppErrorPayload(caught)?.message ?? "登录失败，请检查网络连接后重试。");
       setPending(false);
     }
   }

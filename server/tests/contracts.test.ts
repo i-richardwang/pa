@@ -1,5 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
+import { APIError } from "better-auth";
+import { describeError } from "../src/core/contracts.ts";
 import {
   assembleSemanticPackage,
   assignChannels,
@@ -26,6 +28,42 @@ function assemble(
     metrics,
   });
 }
+test("auth errors describe account, key and consent failures in Chinese", () => {
+  assert.deepEqual(
+    describeError(
+      new APIError("BAD_REQUEST", {
+        code: "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL",
+        message: "User already exists",
+      }),
+    ),
+    {
+      status: 409,
+      error: { code: "CONFLICT", message: "该邮箱已被注册，请改用其他邮箱" },
+    },
+  );
+  for (const [code, message] of [
+    ["PASSWORD_TOO_SHORT", "密码过短，请增加密码长度"],
+    ["INVALID_NAME_LENGTH", "API 密钥名称长度不符合要求"],
+    ["UNKNOWN_REASON", "认证请求参数无效"],
+  ]) {
+    assert.deepEqual(
+      describeError(new APIError("BAD_REQUEST", { code, message: "Invalid request" })),
+      {
+        status: 400,
+        error: { code: "VALIDATION_ERROR", message },
+      },
+    );
+  }
+  assert.equal(
+    describeError(new APIError("UNAUTHORIZED", { error: "invalid_signature" })).error.message,
+    "授权请求签名无效或已过期，请从客户端重新连接",
+  );
+  assert.equal(
+    describeError(new APIError("FORBIDDEN", { message: "Permission denied" })).error.message,
+    "当前账号无权执行此操作",
+  );
+});
+
 test("assembly rejects unresolved, cyclic, incompatible and duplicate definitions", () => {
   const metrics = [...catalog.metrics.values()];
   const m = catalog.metrics.get("headcount_variance")!;

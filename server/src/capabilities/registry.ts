@@ -96,29 +96,42 @@ export function createCapabilities(s: Services, baseUrl: string) {
       input: z.output<I>,
     ) => Parameters<Services["usage"]["log"]>[4],
   ) {
+    async function run(p: Principal, parsed: z.output<I>) {
+      const start = performance.now();
+      const delegated = key === "run_query";
+      try {
+        const result = outputSchema.parse(await execute(p, parsed));
+        if (!delegated)
+          s.usage.log(p, key, "ok", performance.now() - start, telemetry?.(result, parsed));
+        return { ok: true as const, value: result };
+      } catch (e) {
+        const { error } = describeError(e);
+        if (!delegated)
+          s.usage.log(p, key, "error", performance.now() - start, {
+            error_code: error.code,
+          });
+        return { ok: false as const, error };
+      }
+    }
     return {
       title: capabilityTitles[key],
       description,
       inputSchema,
       outputSchema,
+      run,
       async invoke(p: Principal, input: unknown) {
         const start = performance.now();
-        let delegated = false;
+        let parsed: z.output<I>;
         try {
-          const parsed = inputSchema.parse(input);
-          delegated = key === "run_query";
-          const result = outputSchema.parse(await execute(p, parsed));
-          if (!delegated)
-            s.usage.log(p, key, "ok", performance.now() - start, telemetry?.(result, parsed));
-          return { ok: true as const, value: result };
+          parsed = inputSchema.parse(input);
         } catch (e) {
           const { error } = describeError(e);
-          if (!delegated)
-            s.usage.log(p, key, "error", performance.now() - start, {
-              error_code: error.code,
-            });
+          s.usage.log(p, key, "error", performance.now() - start, {
+            error_code: error.code,
+          });
           return { ok: false as const, error };
         }
+        return run(p, parsed);
       },
     };
   }

@@ -9,6 +9,7 @@ export * from "./presentation.ts";
 export * from "./time_contract.ts";
 export * from "./query_result.ts";
 export {
+  TIME_BUCKET_KEY,
   name,
   names,
   orgScope,
@@ -22,4 +23,5 @@ export {
   decimals,
 } from "./primitives.ts";
 export * from "./api_contracts.ts";
+export * from "./auth_errors.ts";
 export { publicationManifest } from "./publication.ts";

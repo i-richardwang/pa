@@ -227,6 +227,86 @@ async function oauthToken(base: string, cookie: string) {
   );
   return z.string().min(1).parse(tokens.access_token);
 }
+test("MCP logs each rejected tool input or execution once and ignores unknown tools", async () => {
+  await fixture(false, async ({ base, db, services }) => {
+    const errors = db.prepare(
+      "SELECT capability, outcome, error_code, duration_ms FROM usage_log ORDER BY rowid",
+    );
+    const cases = [
+      ["run_query", {}, "VALIDATION_ERROR"],
+      ["show_record_card", { run_id: "missing" }, "VALIDATION_ERROR"],
+      ["run_query", { query: { ...query, dimensions: ["missing"] } }, "VALIDATION_ERROR"],
+      ["show_result_card", { run_id: "missing" }, "NOT_FOUND"],
+    ] as const;
+    for (const [index, [name, args, expected]] of cases.entries()) {
+      const result = await rpcResult(await rpc(base, "tools/call", { name, arguments: args }));
+      assert.equal(result.isError, true);
+      const rows = errors.all();
+      assert.equal(rows.length, index + 1);
+      z.object({
+        capability: z.literal(name),
+        outcome: z.literal("error"),
+        error_code: z.literal(expected),
+        duration_ms: z.int().nonnegative(),
+      }).parse(rows[index]);
+    }
+    const inspect = services.query.inspectRecords;
+    services.query.inspectRecords = (async () => ({ rows: [], truncated: false })) as never;
+    try {
+      const badSummary = await rpcResult(
+        await rpc(base, "tools/call", {
+          name: "show_record_card",
+          arguments: { run_id: "r1", column: "n", cell_coordinates: {} },
+        }),
+      );
+      assert.equal(badSummary.isError, true);
+      const rows = errors.all();
+      assert.equal(rows.length, cases.length + 1);
+      z.object({
+        capability: z.literal("show_record_card"),
+        outcome: z.literal("error"),
+        error_code: z.literal("VALIDATION_ERROR"),
+        duration_ms: z.int().nonnegative(),
+      }).parse(rows.at(-1));
+    } finally {
+      services.query.inspectRecords = inspect;
+    }
+    const unknown = await rpcEnvelope(
+      await rpc(base, "tools/call", { name: "unknown_tool", arguments: {} }),
+    );
+    assert.ok(unknown.error);
+    assert.equal(errors.all().length, cases.length + 1);
+  });
+});
+
+test("MCP batch calls record validation outcomes independently", async () => {
+  await fixture(false, async ({ base, db }) => {
+    const calls = [
+      { name: "search_catalog", arguments: {} },
+      { name: "search_catalog", arguments: { terms: 1 } },
+      { name: "show_result_card", arguments: {} },
+    ];
+    const response = await post(
+      base,
+      "/mcp",
+      calls.map((params, id) => ({ id, jsonrpc: "2.0", method: "tools/call", params })),
+      { Accept: "application/json, text/event-stream" },
+    );
+    assert.equal(response.status, 200, await response.text());
+    const rows = db
+      .prepare("SELECT capability, outcome, error_code FROM usage_log ORDER BY capability, outcome")
+      .all();
+    assert.deepEqual(
+      rows.map((row) => Object.assign({}, row)),
+      [
+        { capability: "search_catalog", outcome: "error", error_code: "VALIDATION_ERROR" },
+        { capability: "search_catalog", outcome: "ok", error_code: null },
+        { capability: "show_result_card", outcome: "error", error_code: "VALIDATION_ERROR" },
+      ],
+    );
+  });
+});
+
 test("Open mode serves MCP tools, widgets and CSV exports over Streamable HTTP", async () => {
   assert.throws(() => readConfig({}), /PA_AUTH_SECRET/);
   await fixture(false, async ({ base, db, webDir, services }) => {
