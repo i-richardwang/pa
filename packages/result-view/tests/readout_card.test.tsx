@@ -168,7 +168,7 @@ test("宿主判定无法查看明细时，行不显示为可点击", async () =>
   expect(await card(model, { ...props, canOpenRow: () => false })).not.toContain("cursor-pointer");
 });
 
-test("钉住的单行读数在 0.5px 分隔线下给出查看构成记录操作，悬停与多行读数不给", () => {
+test("钉住的单行读数在分隔线下提供查看构成记录操作", () => {
   const point = { row: 7, column: "hr.headcount" };
   const sole: ReadoutModel = {
     header: "2026-07",
@@ -190,17 +190,72 @@ test("钉住的单行读数在 0.5px 分隔线下给出查看构成记录操作�
   );
   fireEvent.click(action);
   expect(opened).toEqual([point]);
+  expect(action.querySelector(".lucide-chevron-right")).toBeNull();
   cleanup();
 
   const props = { dark: false, onRowClick: () => {} };
   expect(renderHtml(<ReadoutCard model={sole} {...props} />)).not.toContain("readout-actions");
-  const many: ReadoutModel = {
+});
+
+test("钉住的多系列卡片用箭头标示可下钻的行，底部提示按行查看", () => {
+  const points = [0, 1, 2].map((row) => ({ row, column: "headcount" }));
+  const model = {
     header: "2026-07",
-    rows: [0, 1].map((series) => ({ series, name: `系列${series}`, value: "1", point })),
+    rows: rows(3).map((row, i) => ({ ...row, point: points[i] })),
   };
-  const pinnedMany = renderHtml(<ReadoutCard model={many} pinned {...props} />);
-  expect(pinnedMany).not.toContain("readout-actions");
-  expect(pinnedMany).toContain("cursor-pointer hover:bg-trans-2");
+  const opened: unknown[] = [];
+  const hovered: (number | null)[] = [];
+  const props = {
+    model,
+    dark: false,
+    onRowHover: (series: number | null) => hovered.push(series),
+    onRowClick: (point: unknown) => opened.push(point),
+  };
+  const { container, getByRole, queryByRole, getByText, rerender } = render(
+    <ReadoutCard {...props} pinned canOpenRow={(point) => point.row !== 1} />,
+  );
+  const hint = container.querySelector('[data-slot="readout-hint"]');
+  expect(hint?.textContent).toBe("点击系列查看构成记录");
+  expect(hint?.id).toBeTruthy();
+  expect(hint?.parentElement?.className).toContain("divide-y-0.5 divide-trans-15");
+  expect(hint?.closest("button")).toBeNull();
+  expect(container.querySelector('[data-slot="readout-actions"]')).toBeNull();
+
+  for (const [i, row] of model.rows.entries()) {
+    if (i === 1) {
+      expect(queryByRole("button", { name: new RegExp(row.name) })).toBeNull();
+      const nonDrillable = getByText(row.name).closest('[tabindex="0"]');
+      expect(nonDrillable).not.toBeNull();
+      expect(nonDrillable?.querySelector(".lucide-chevron-right")).toBeNull();
+      expect(nonDrillable?.className).not.toContain("cursor-pointer");
+      expect(nonDrillable?.className).toContain("grid-cols-[minmax(0,1fr)_0.75rem]");
+      if (nonDrillable) {
+        fireEvent.focus(nonDrillable);
+        fireEvent.click(nonDrillable);
+        fireEvent.blur(nonDrillable);
+      }
+    } else {
+      const button = getByRole("button", { name: new RegExp(row.name) });
+      expect(button.getAttribute("aria-describedby")).toBe(hint?.id ?? null);
+      const icon = button.querySelector(".lucide-chevron-right");
+      expect(icon?.getAttribute("aria-hidden")).toBe("true");
+      expect(button.className).toContain("hover:bg-trans-5");
+      expect(button.className).toContain("focus-visible:bg-trans-5");
+      expect(button.className).toContain("grid-cols-[minmax(0,1fr)_0.75rem]");
+      fireEvent.click(button);
+    }
+  }
+  expect(opened).toEqual([points[0], points[2]]);
+  expect(hovered).toEqual([1, null]);
+
+  for (const pinned of [true, false]) {
+    rerender(<ReadoutCard {...props} pinned={pinned} canOpenRow={() => !pinned} />);
+    expect(container.querySelector(".lucide-chevron-right")).toBeNull();
+    expect(container.querySelector('[data-slot="readout-hint"]')).toBeNull();
+    expect(container.querySelector('[data-slot="readout-actions"]')).toBeNull();
+    expect(queryByRole("button", { name: /系列0/ })).toBeNull();
+  }
+  cleanup();
 });
 
 test("系列读数行的圆点至少跨两行，单行读数高 26px", () => {

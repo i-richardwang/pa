@@ -1,4 +1,5 @@
-import { ListIcon, XIcon } from "lucide-react";
+import { ChevronRightIcon, ListIcon, XIcon } from "lucide-react";
+import { useId } from "react";
 import { chartMarkerClass, themedColor } from "../chart_config.ts";
 import type { ReadoutModel, ReadoutRow } from "../compiler/readout.ts";
 import { IconButton } from "./IconButton.tsx";
@@ -119,8 +120,12 @@ export function ReadoutCard({
       open: openable && point ? () => onRowClick?.(point) : undefined,
     };
   });
-  // 单行读数的下钻放进底部操作区；多行读数逐行点击下钻到对应系列。
+  const hintId = useId();
   const action = sole ? rows[0]?.open : undefined;
+  const showHint = !sole && rows.some(({ open }) => open);
+  const rowLayout = showHint
+    ? "grid grid-cols-[minmax(0,1fr)_0.75rem] items-center gap-x-1"
+    : "block";
   return (
     <div
       className={`pa-popup-surface pa-popup-surface-card relative flex flex-col overflow-hidden ${COLUMN_TIERS[columns - 1]}`}
@@ -148,25 +153,53 @@ export function ReadoutCard({
             if (!pinned) {
               return <div key={key}>{body}</div>;
             }
-            // 无明细的行也渲染为 button，保证键盘聚焦时仍能触发系列高亮
+            const hoverProps = {
+              onBlur: () => onRowHover?.(null),
+              onFocus: () => onRowHover?.(row.series ?? null),
+              onMouseEnter: () => onRowHover?.(row.series ?? null),
+              onMouseLeave: () => onRowHover?.(null),
+            };
+            if (open && !sole) {
+              return (
+                <button
+                  aria-describedby={hintId}
+                  className={`group -mx-1.5 cursor-pointer rounded-md border-0 bg-transparent px-1.5 py-0 text-left pa-focus hover:bg-trans-5 focus-visible:bg-trans-5 ${rowLayout}`}
+                  key={key}
+                  onClick={open}
+                  type="button"
+                  {...hoverProps}
+                >
+                  {body}
+                  <ChevronRightIcon
+                    aria-hidden="true"
+                    className="size-3 text-tertiary group-hover:text-secondary group-focus-visible:text-secondary"
+                  />
+                </button>
+              );
+            }
             return (
-              <button
-                className={`block w-full rounded-md border-0 bg-transparent p-0 text-left pa-focus ${
-                  open && !sole ? "cursor-pointer hover:bg-trans-2" : ""
-                }`.trim()}
+              <div
+                className={`w-full rounded-md text-left pa-focus ${rowLayout}`}
                 key={key}
-                onBlur={() => onRowHover?.(null)}
-                onClick={sole ? undefined : open}
-                onFocus={() => onRowHover?.(row.series ?? null)}
-                onMouseEnter={() => onRowHover?.(row.series ?? null)}
-                onMouseLeave={() => onRowHover?.(null)}
-                type="button"
+                // biome-ignore lint/a11y/noNoninteractiveTabindex: 保留键盘聚焦以高亮对应系列，不冒充可点击按钮
+                tabIndex={0}
+                {...hoverProps}
               >
                 {body}
-              </button>
+              </div>
             );
           })}
         </div>
+        {showHint && (
+          <div
+            id={hintId}
+            data-slot="readout-hint"
+            className="flex items-center gap-1.5 px-4 py-2 text-2xs text-tertiary"
+          >
+            <ListIcon aria-hidden="true" className="size-3 shrink-0 text-tertiary" />
+            点击系列查看构成记录
+          </div>
+        )}
         {action && (
           <div className="flex flex-col p-2" data-slot="readout-actions">
             <button

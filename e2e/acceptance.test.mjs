@@ -118,8 +118,17 @@ async function verifyExploreWorkbenchAndReports(page) {
   assert.ok(lineBox && lineBox.width > 100, "Line chart SVG must have non-trivial dimensions");
   await page.mouse.move(lineBox.x + lineBox.width * 0.55, lineBox.y + lineBox.height * 0.45);
   await page.mouse.click(lineBox.x + lineBox.width * 0.55, lineBox.y + lineBox.height * 0.45);
-  const closeReadout = page.getByRole("button", { name: "关闭读数卡" });
+  const readout = page.locator(".pa-popup-surface-card");
+  const closeReadout = readout.getByRole("button", { name: "关闭读数卡" });
   await closeReadout.waitFor();
+  const readoutHint = readout.getByText("点击系列查看构成记录", { exact: true });
+  await readoutHint.waitFor();
+  const drillableSeries = readout.getByRole("button", { name: /产品与技术事业部/ });
+  await drillableSeries.waitFor();
+  assert.equal(
+    await drillableSeries.getAttribute("aria-describedby"),
+    await readoutHint.getAttribute("id"),
+  );
   await closeReadout.click();
   await closeReadout.waitFor({ state: "hidden" });
 
@@ -188,6 +197,34 @@ async function verifyExploreWorkbenchAndReports(page) {
   await button(blockerDialog, "继续编辑").click();
   await blockerDialog.waitFor({ state: "hidden" });
   assert.match(new URL(page.url()).pathname, /^\/reports\/[^/?]+$/);
+
+  const savedLineSvg = page.locator('[data-slot="view-renderer"] svg').first();
+  await savedLineSvg.waitFor();
+  const savedLineBox = await savedLineSvg.boundingBox();
+  assert.ok(savedLineBox && savedLineBox.width > 100, "Saved line chart SVG must be visible");
+  await page.mouse.move(
+    savedLineBox.x + savedLineBox.width * 0.55,
+    savedLineBox.y + savedLineBox.height * 0.45,
+  );
+  await page.mouse.click(
+    savedLineBox.x + savedLineBox.width * 0.55,
+    savedLineBox.y + savedLineBox.height * 0.45,
+  );
+  const pinnedReadout = page.locator(".pa-popup-surface-card");
+  const seriesDrillButton = pinnedReadout.getByRole("button", { name: /产品与技术事业部/ });
+  await seriesDrillButton.waitFor();
+  await seriesDrillButton.focus();
+  await page.keyboard.press("Enter");
+  const keyboardSheet = page.locator('[data-slot="sheet-popup"]');
+  await keyboardSheet.waitFor();
+  await keyboardSheet.getByLabel("搜索构成记录").waitFor();
+  await keyboardSheet.locator("tbody tr").first().waitFor({ timeout: 5000 });
+  assert.ok(
+    (await keyboardSheet.innerText()).includes("产品与技术事业部"),
+    "Keyboard drilldown from pinned readout must open records for the selected series",
+  );
+  await page.keyboard.press("Escape");
+  await keyboardSheet.waitFor({ state: "hidden" });
 
   await button(page, "保存").first().click();
   await page
