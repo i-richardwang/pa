@@ -184,7 +184,11 @@ describe("useWorkbenchActions", () => {
     await teardownDom();
   });
 
-  function renderActions(initialDraft: WorkbenchDraft, initialReport?: ReportDto) {
+  function renderActions(
+    initialDraft: WorkbenchDraft,
+    initialReport?: ReportDto,
+    options?: { strictMode?: boolean },
+  ) {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     });
@@ -216,9 +220,9 @@ describe("useWorkbenchActions", () => {
           setSaveDialogMode: () => {},
         });
         const setTime = (time: TimeSpec) => setDraft((prev) => setDraftTime(prev, time));
-        return { draft, setTime, ...actions };
+        return { draft, setDraft, setTime, ...actions };
       },
-      { wrapper },
+      { wrapper, reactStrictMode: options?.strictMode },
     );
   }
 
@@ -262,6 +266,123 @@ describe("useWorkbenchActions", () => {
     const sessions = new Set(calls.map((call) => call.data.workbench_session_id));
     expect(sessions.size).toBe(1);
     expect(String([...sessions][0])).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  test("editing an initial in-flight query aborts it immediately and debounces the replacement", async () => {
+    const draft = {
+      ...createEmptyDraft({ metric: "headcount", catalog: CATALOG }),
+      autoPresentation: false,
+    };
+    const { result } = renderActions(draft);
+    const first = await nextCall(1);
+    const timer = spyOn(window, "setTimeout");
+    const toast = spyOn(toastMod.toastManager, "add");
+    try {
+      rtl.act(() => result.current.setTime(QUARTER));
+      expect(first.signal?.aborted).toBe(true);
+      expect(timer.mock.calls.some(([, delay]) => delay === 300)).toBe(true);
+      await rtl.act(async () =>
+        first.resolve({
+          ...response("abandoned", draft),
+          presentation: { type: "table" },
+          presentation_fallback: { requested: "line", actual: "table", reason: "无法绘制折线" },
+        }),
+      );
+      expect(result.current.run).toBeUndefined();
+      expect(toast).not.toHaveBeenCalled();
+      expect(calls).toHaveLength(1);
+      const next = await nextCall(2);
+      await rtl.act(async () => next.resolve(response("current", result.current.draft)));
+      expect(result.current.run?.run_id).toBe("current");
+
+      rtl.act(() => result.current.setTime(HALF));
+      const pending = await nextCall(3);
+      rtl.act(() => result.current.setTime(LATEST));
+      expect(pending.signal?.aborted).toBe(true);
+      await rtl.act(async () => pending.resolve(response("abandoned_after_success", draft)));
+      expect(result.current.run?.run_id).toBe("current");
+    } finally {
+      timer.mockRestore();
+      toast.mockRestore();
+    }
+  });
+
+  test("presentation changes keep the query in flight and suppress obsolete fallback announcements", async () => {
+    const draft: WorkbenchDraft = {
+      ...createEmptyDraft({ metric: "headcount", catalog: CATALOG }),
+      autoPresentation: false,
+      presentation: { type: "line" },
+    };
+    const { result } = renderActions(draft);
+    const pending = await nextCall(1);
+    const toast = spyOn(toastMod.toastManager, "add");
+    try {
+      rtl.act(() =>
+        result.current.setDraft((prev) => ({ ...prev, presentation: { type: "bar" } })),
+      );
+      expect(pending.signal?.aborted).toBe(false);
+      await rtl.act(async () =>
+        pending.resolve({
+          ...response("styled", draft),
+          presentation: { type: "table" },
+          presentation_fallback: { requested: "line", actual: "table", reason: "无法绘制折线" },
+        }),
+      );
+      expect(result.current.run?.run_id).toBe("styled");
+      expect(result.current.draft.presentation.type).toBe("bar");
+      expect(toast).not.toHaveBeenCalled();
+      expect(calls).toHaveLength(1);
+    } finally {
+      toast.mockRestore();
+    }
+  });
+
+  test("StrictMode opening a saved report replays and settles the surviving report run", async () => {
+    const report = {
+      id: "report_strict",
+      name: "在职人数",
+      query_ir: setDraftTime(createEmptyDraft({ metric: "headcount", catalog: CATALOG }), LATEST)
+        .query,
+      presentation: { type: "kpi" },
+      visibility: "private",
+      is_official: false,
+      archived_at: null,
+      revision: 1,
+    } as unknown as ReportDto;
+    const { result } = renderActions(draftFromReport(report), report, { strictMode: true });
+
+    const second = await nextCall(2);
+    expect(calls[0]?.fn).toBe("report");
+    expect(calls[0]?.signal?.aborted).toBe(true);
+    expect(second.fn).toBe("report");
+    expect(second.signal?.aborted).toBe(false);
+
+    await rtl.act(async () => calls[0]?.resolve(response("stale_mount", result.current.draft)));
+    expect(result.current.run).toBeUndefined();
+    expect(result.current.isRunning).toBe(true);
+
+    await rtl.act(async () => second.resolve(response("live_report", result.current.draft)));
+    expect(result.current.isRunning).toBe(false);
+    expect(result.current.run?.run_id).toBe("live_report");
+  });
+
+  test("editing the report title during debounce does not restart the query timer", async () => {
+    const draft = setDraftTime(createEmptyDraft({ metric: "headcount", catalog: CATALOG }), LATEST);
+    const { result } = renderActions(draft);
+    const first = await nextCall(1);
+    await rtl.act(async () => first.resolve(response("run_1", result.current.draft)));
+
+    const timer = spyOn(window, "setTimeout");
+    try {
+      rtl.act(() => result.current.setTime(QUARTER));
+      const scheduled = timer.mock.calls.filter(([, delay]) => delay === 300).length;
+      expect(scheduled).toBe(1);
+
+      rtl.act(() => result.current.setDraft((prev) => ({ ...prev, name: "新标题" })));
+      expect(timer.mock.calls.filter(([, delay]) => delay === 300).length).toBe(1);
+    } finally {
+      timer.mockRestore();
+    }
   });
 
   test("retrying a failed report run reruns the report", async () => {

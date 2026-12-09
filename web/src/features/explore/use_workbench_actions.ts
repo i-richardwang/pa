@@ -12,7 +12,15 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import type * as React from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { getErrorMessage, isConflictError } from "#/lib/errors";
 import {
   reportQueryOptions,
@@ -94,6 +102,12 @@ export function useWorkbenchActions({
   );
   const inFlight = useRef<{ key: string; controller: AbortController } | null>(null);
 
+  const hasStarted = useRef(Boolean(initialRun));
+  const latestDraft = useRef(draft);
+  useLayoutEffect(() => {
+    latestDraft.current = draft;
+  }, [draft]);
+
   const { mutateAsync: runQuery } = useRunQueryMutation();
   const { mutateAsync: runReport } = useRunReportMutation();
   const { mutateAsync: updateReport, isPending: isSaving } = useUpdateReportMutation();
@@ -113,22 +127,33 @@ export function useWorkbenchActions({
     setIsRunning(false);
   }, []);
 
-  useEffect(() => () => inFlight.current?.controller.abort(), []);
+  useEffect(
+    () => () => {
+      inFlight.current?.controller.abort();
+      inFlight.current = null;
+    },
+    [],
+  );
 
   const startRun = useCallback(
     async (attempt: RunAttempt) => {
       inFlight.current?.controller.abort();
       const current = { key: attempt.key, controller: new AbortController() };
       inFlight.current = current;
+      hasStarted.current = true;
       setIsRunning(true);
       let outcome: Settled;
       try {
         const result = await attempt.request(current.controller.signal);
-        if (inFlight.current !== current) return;
+        if (current.controller.signal.aborted) return;
         setLastRun(result);
         outcome = { key: attempt.key };
         const { sync } = attempt;
-        if (sync) {
+        if (
+          sync &&
+          latestDraft.current.query === sync.query &&
+          latestDraft.current.presentation === sync.original
+        ) {
           const next = result.presentation_fallback ? result.presentation : sync.reconciled;
           if (canonicalSerialize(sync.original) !== canonicalSerialize(next)) {
             setDraft((prev) =>
@@ -149,7 +174,7 @@ export function useWorkbenchActions({
           }
         }
       } catch (reason) {
-        if (inFlight.current !== current) return;
+        if (current.controller.signal.aborted) return;
         outcome = {
           key: attempt.key,
           failure: { message: getErrorMessage(reason, attempt.failureMessage), attempt },
@@ -172,11 +197,14 @@ export function useWorkbenchActions({
     [runReport, startRun],
   );
 
-  const initialRunStarted = useRef(false);
   useEffect(() => {
-    if (initialRunStarted.current || !initialReport || initialReport.archived_at) return;
-    initialRunStarted.current = true;
+    if (!initialReport || initialReport.archived_at) return;
     void runReportById(initialReport, "运行报告失败");
+    const owned = inFlight.current;
+    return () => {
+      if (owned && inFlight.current === owned) inFlight.current = null;
+      owned?.controller.abort();
+    };
   }, [initialReport, runReportById]);
 
   const runDraft = useCallback(
@@ -202,6 +230,7 @@ export function useWorkbenchActions({
   );
 
   const queryKey = useMemo(() => canonicalSerialize(draft.query), [draft.query]);
+  const runCurrentDraft = useEffectEvent(() => runDraft(draft));
 
   useEffect(() => {
     if (!runnable) {
@@ -213,10 +242,11 @@ export function useWorkbenchActions({
       cancelRun();
       return;
     }
-    const delay = settled === null && !inFlight.current ? 0 : RUN_DEBOUNCE_MS;
-    const timer = window.setTimeout(() => runDraft(draft), delay);
+    const delay = settled || hasStarted.current ? RUN_DEBOUNCE_MS : 0;
+    cancelRun();
+    const timer = window.setTimeout(runCurrentDraft, delay);
     return () => window.clearTimeout(timer);
-  }, [cancelRun, draft, queryKey, runDraft, runnable, settled]);
+  }, [cancelRun, queryKey, runnable, settled]);
 
   // 结果与错误只属于已返回的那次查询定义；其后的改动返回前，旧结果作为过期结果淡化展示。
   const current = runnable && settled?.key === queryKey;
