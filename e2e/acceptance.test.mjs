@@ -615,7 +615,7 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey, reportsApiKey) {
     },
     3,
   );
-  const cardPayload = cardResp.result._meta?.payload ?? cardResp.result.structuredContent;
+  const cardPayload = cardResp.result._meta.payload;
   assert.equal(cardPayload.run_id, runData.run_id, "show_result_card must reuse original run_id");
 
   assert.equal(cardPayload.presentation.orientation, "horizontal");
@@ -627,15 +627,14 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey, reportsApiKey) {
     {
       name: "inspect_records",
       arguments: {
-        run_id: runData.run_id,
+        source: { kind: "run", run_id: runData.run_id },
         column: "n",
-        bucket_idx: 0,
-        cell_coordinates: { department_id: department },
+        cell_coordinates: { department_id: department, bucket_idx: 0 },
       },
     },
     4,
   );
-  const recordsPayload = recordsResp.result._meta?.payload ?? recordsResp.result.structuredContent;
+  const recordsPayload = recordsResp.result._meta.payload;
   assert.ok(recordsPayload?.rows?.length > 0, "MCP inspect_records should return rows");
 
   const exportResp = await mcpCall(
@@ -676,24 +675,28 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey, reportsApiKey) {
     {
       name: "manage_report",
       arguments: {
-        action: "save",
-        name: "MCP 验收报告",
-        from_run_id: runData.run_id,
+        operation: {
+          action: "save",
+          name: "MCP 验收报告",
+          source: { kind: "run", run_id: runData.run_id },
+        },
       },
     },
     8,
     reportsApiKey,
   );
   const createdReport = savedReport.result.structuredContent?.reports?.[0];
-  assert.ok(createdReport?.id, "manage_report(save) with from_run_id should create a report");
+  assert.ok(createdReport?.id, "manage_report should save a report from a run");
   const archivedReply = await mcpCall(
     "tools/call",
     {
       name: "manage_report",
       arguments: {
-        action: "archive",
-        report_id: createdReport.id,
-        if_revision: createdReport.revision,
+        operation: {
+          action: "archive",
+          report_id: createdReport.id,
+          if_revision: createdReport.revision,
+        },
       },
     },
     9,
@@ -709,9 +712,11 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey, reportsApiKey) {
     {
       name: "manage_report",
       arguments: {
-        action: "restore",
-        report_id: archivedReport.id,
-        if_revision: archivedReport.revision,
+        operation: {
+          action: "restore",
+          report_id: archivedReport.id,
+          if_revision: archivedReport.revision,
+        },
       },
     },
     10,
@@ -765,6 +770,14 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey, reportsApiKey) {
     arguments: { run_id: fallbackRun.result.structuredContent.run_id },
   });
   const fallbackCard = fallbackReply.result._meta.payload;
+  const recordCard = await mcpCall("tools/call", {
+    name: "show_record_card",
+    arguments: {
+      run_id: runData.run_id,
+      column: "n",
+      cell_coordinates: { department_id: department, bucket_idx: 0 },
+    },
+  });
   const resultHtml = await readFile(
     new URL("../web/dist/widget/result.html", import.meta.url),
     "utf8",
@@ -785,11 +798,11 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey, reportsApiKey) {
 
   await page.goto("/test-widget-host");
   await page.evaluate(
-    (payloads) => {
+    (results) => {
       const frames = new Map();
       addEventListener("message", (e) => {
-        const payload = frames.get(e.source);
-        if (!payload || e.origin !== location.origin) return;
+        const meta = frames.get(e.source);
+        if (!meta || e.origin !== location.origin) return;
         const send = (msg) => e.source.postMessage({ jsonrpc: "2.0", ...msg }, e.origin);
         if (e.data.method === "ui/initialize") {
           send({
@@ -804,21 +817,25 @@ async function verifyMcpAndWidgets(page, baseURL, apiKey, reportsApiKey) {
         } else if (e.data.method === "ui/notifications/initialized") {
           send({
             method: "ui/notifications/tool-result",
-            params: { content: [], _meta: { payload } },
+            params: { content: [], _meta: meta },
           });
         }
       });
-      for (const [name, payload] of Object.entries(payloads)) {
+      for (const [name, meta] of Object.entries(results)) {
         const frame = document.createElement("iframe");
         frame.title = name;
         frame.style.width = "720px";
         frame.style.height = "480px";
         frame.src = name === "records" ? "/widget/records.html" : "/widget/result.html";
         document.body.append(frame);
-        frames.set(frame.contentWindow, payload);
+        frames.set(frame.contentWindow, meta);
       }
     },
-    { result: cardPayload, records: recordsPayload, fallback: fallbackCard },
+    {
+      result: cardResp.result._meta,
+      records: recordCard.result._meta,
+      fallback: fallbackReply.result._meta,
+    },
   );
 
   const resultFrame = page.frameLocator('iframe[title="result"]');

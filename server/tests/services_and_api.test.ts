@@ -126,24 +126,27 @@ test("Report CAS, revision retention, board defaults, live projections and owner
       assert.deepEqual(hidden.result.rows, []);
       const replay = await s.query.replayQueryRun(viewer, hidden.run_id);
       assert.deepEqual(replay.result.rows, []);
-      const projection = { report_id: report.id, metric: "n", cell_coordinates: { org: "org" } };
+      const cell = { column: "n", cell_coordinates: { org: "org" } };
+      const reportSource = { kind: "report", report_id: report.id } as const;
+      const boardSource = { ...reportSource, board_id: b.id };
       assert.equal(
-        (await s.query.inspectRecords(viewer, { ...projection, board_id: b.id })).total_matched,
+        (await s.query.inspectRecords(viewer, { ...cell, source: boardSource })).total_matched,
         1,
       );
-      assert.equal((await s.query.inspectRecords(viewer, projection)).total_matched, 3);
       assert.equal(
-        (
-          await s.query.inspectRecords(viewer, {
-            query,
-            metric: "n",
-            cell_coordinates: { org: "org" },
-          })
-        ).total_matched,
+        (await s.query.inspectRecords(viewer, { ...cell, source: reportSource })).total_matched,
+        3,
+      );
+      assert.equal(
+        (await s.query.inspectRecords(viewer, { ...cell, source: { kind: "query", query } }))
+          .total_matched,
         3,
       );
       await assert.rejects(
-        s.query.inspectRecords(viewer, { ...projection, board_id: b.id, org_filter: ["=1+1"] }),
+        s.query.inspectRecords(viewer, {
+          ...cell,
+          source: { ...boardSource, org_filter: ["=1+1"] },
+        }),
         NotFoundError,
       );
       const ticket = s.query.createExportTicket(viewer, { run_id: hidden.run_id }),
@@ -196,10 +199,14 @@ test("Report CAS, revision retention, board defaults, live projections and owner
       const archivedBoard = s.boards.archive(analyst, b.id, renamedWithArchivedTile.revision);
       assert.throws(() => s.boards.get(viewer, b.id), NotFoundError);
       s.boards.restore(analyst, b.id, archivedBoard.revision);
-      const recordInput = { run_id: run.run_id, column: "n", cell_coordinates: { org: "org" } };
+      const recordInput = {
+        source: { kind: "run", run_id: run.run_id },
+        column: "n",
+        cell_coordinates: { org: "org" },
+      } as const;
       await s.query.inspectRecords(viewer, recordInput);
       await s.query.inspectRecords(viewer, {
-        query: { ...query, summary: "grand_total" },
+        source: { kind: "query", query: { ...query, summary: "grand_total" } },
         column: "n",
         summary: true,
         cell_coordinates: {},
@@ -233,6 +240,15 @@ test("Report CAS, revision retention, board defaults, live projections and owner
         ),
       );
       assert.doesNotMatch(JSON.stringify(audit), /audit-search|record_id/);
+      await assert.rejects(
+        s.query.inspectRecords(viewer, {
+          source: { kind: "query", query: { ...query, summary: "grand_total" } },
+          column: "n",
+          summary: true,
+          cell_coordinates: { org: "org" },
+        }),
+        /bucket_idx/,
+      );
       const cardRun = await s.query.runQuery(admin, query);
       const { handlers } = protocolFixture(config, db, engine);
       const download = s.query.createExportTicket(viewer, { run_id: run.run_id });
@@ -381,15 +397,17 @@ test("Catalog visibility, term aliases and in-process capabilities", () =>
       );
       const run = await caps.run_query.invoke(admin, { query });
       assert.ok(run.ok);
+      const runSource = { kind: "run", run_id: run.value.run_id };
       const records = await caps.inspect_records.invoke(admin, {
-        run_id: run.value.run_id,
+        source: runSource,
         column: "n",
         cell_coordinates: { org: "org" },
       });
       assert.ok(records.ok);
       assert.equal(records.value.total_matched, 3);
       const denied = await caps.inspect_records.invoke(viewer, {
-        run_id: run.value.run_id,
+        source: runSource,
+        column: "n",
         cell_coordinates: { org: "org" },
       });
       assert.ok(!denied.ok);
@@ -397,18 +415,18 @@ test("Catalog visibility, term aliases and in-process capabilities", () =>
       const exp = await caps.export_csv.invoke(admin, { run_id: run.value.run_id });
       assert.ok(exp.ok);
       const managed = await caps.manage_report.invoke(analyst, {
-        action: "save",
-        query,
-        name: "Report",
+        operation: { action: "save", name: "Report", source: { kind: "query", query } },
       });
       assert.ok(managed.ok);
       assert.ok(
         (
           await caps.manage_report.invoke(analyst, {
-            action: "update",
-            report_id: managed.value.reports[0].id,
-            if_revision: 1,
-            name: "Changed",
+            operation: {
+              action: "update",
+              report_id: managed.value.reports[0].id,
+              if_revision: 1,
+              name: "Changed",
+            },
           })
         ).ok,
       );
@@ -695,21 +713,20 @@ test("explore history paginates by source, retains origin TTLs and audits the bo
       assert.equal(s.query.listQueryRuns(admin, { search: "柱状图" }).total, 2);
       assert.equal(s.query.listQueryRuns(viewer).total, 0);
       await s.query.inspectRecords(admin, {
-        report_id: report.id,
-        board_id: board.id,
+        source: { kind: "report", report_id: report.id, board_id: board.id },
         column: "n",
         cell_coordinates: { org: "org" },
       });
       await assert.rejects(
         s.query.inspectRecords(admin, {
-          board_id: board.id,
-          report_id: "caller supplied text",
+          source: { kind: "report", report_id: "caller supplied text", board_id: board.id },
+          column: "n",
           cell_coordinates: {},
         }),
         NotFoundError,
       );
       await s.query.inspectRecords(admin, {
-        report_id: report.id,
+        source: { kind: "report", report_id: report.id },
         column: "n",
         cell_coordinates: { org: "org" },
       });
@@ -782,7 +799,11 @@ test("usage diagnostics aggregate catalog matches and errors without storing cal
       assert.ok(!(await caps.list_dimension_values.invoke(admin, { dimension: secret })).ok);
       assert.ok((await caps.find_reports.invoke(admin, { search: secret })).ok);
       assert.ok(
-        (await caps.manage_report.invoke(admin, { action: "save", name: secret, query })).ok,
+        (
+          await caps.manage_report.invoke(admin, {
+            operation: { action: "save", name: secret, source: { kind: "query", query } },
+          })
+        ).ok,
       );
       assert.ok((await caps.submit_gap_feedback.invoke(admin, { ask: secret })).ok);
       const custom: SemanticQuery = {

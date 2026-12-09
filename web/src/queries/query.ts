@@ -42,10 +42,8 @@ export function inspectRecordsQueryOptions(input: InspectRecordsInput | null) {
   return queryOptions({
     queryKey: [
       "board-records",
-      input?.run_id ?? "",
+      input?.source ?? null,
       input?.column ?? "",
-      input?.metric ?? "",
-      input?.bucket_idx ?? 0,
       input?.cell_coordinates ?? {},
       input?.summary ?? false,
       input?.expected_as_of ?? "",

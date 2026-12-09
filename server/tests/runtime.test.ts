@@ -1,11 +1,12 @@
 import { strict as assert } from "node:assert";
-import { cp, rename, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, rename, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { test } from "node:test";
 import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { getMigrations } from "better-auth/db/migration";
+import { presentation } from "@pa/semantic";
 import { clientIp } from "../src/trusted_proxies.ts";
 import { readConfig } from "../src/config.ts";
 import { openAuth } from "../src/core/auth.ts";
@@ -25,12 +26,17 @@ async function temporary(fn: (dir: string) => Promise<void>) {
     await rm(dir, { recursive: true, force: true });
   }
 }
+const migrationSource = resolve("server/src/storage/migrations");
+async function stageMigrations(dir: string, start: number, end: number) {
+  const names = (await readdir(migrationSource)).sort().slice(start, end);
+  await Promise.all(names.map((name) => cp(join(migrationSource, name), join(dir, name))));
+}
 test("numbered migrations preserve rows, reject invalid roles and roll back failed DDL", () =>
   temporary(async (dir) => {
     const path = join(dir, "app.db");
     let db = await openSqlite(path);
     try {
-      assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4]);
+      assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5]);
       db.exec(
         "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','analyst','[]')",
       );
@@ -48,10 +54,10 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
       await writeFile(
-        join(migrations, "0005_fixture.sql"),
+        join(migrations, "0006_fixture.sql"),
         "CREATE INDEX user_role ON user_authorization(role);",
       );
-      assert.deepEqual(await migrateDatabase(db, migrations), [5]);
+      assert.deepEqual(await migrateDatabase(db, migrations), [6]);
       assert.equal(
         (
           db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='analyst'").get() as {
@@ -61,7 +67,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         1,
       );
       await writeFile(
-        join(migrations, "0006_fixture.sql"),
+        join(migrations, "0007_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
       );
       await assert.rejects(migrateDatabase(db, migrations));
@@ -69,7 +75,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
         0,
       );
-      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 5);
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 6);
     } finally {
       db.close();
     }
@@ -133,7 +139,7 @@ test("stored presentation migration preserves report revisions and query metadat
           is_summary,record_set,metric_id,outcome,row_count
         ) VALUES('fixture','','board','board-id','snapshot','2025-01',0,'records','count','ok',2);
       `);
-      assert.deepEqual(await migrateDatabase(db), [2, 3, 4]);
+      assert.deepEqual(await migrateDatabase(db), [2, 3, 4, 5]);
       assert.deepEqual(await migrateDatabase(db), []);
       assert.deepEqual(
         db
@@ -181,6 +187,100 @@ test("stored presentation migration preserves report revisions and query metadat
           }[]
         ).map((r) => JSON.parse(r.metadata_json)),
         views.map((presentation) => ({ presentation, row_count: 6 })),
+      );
+    } finally {
+      db.close();
+    }
+  }));
+test("chart field migration strips fields foreign to each chart type and keeps valid rows byte-identical", () =>
+  temporary(async (dir) => {
+    const db = await openSqlite(":memory:");
+    try {
+      await stageMigrations(dir, 0, 4);
+      assert.deepEqual(await migrateDatabase(db, dir), [1, 2, 3, 4]);
+      const stripped = [
+        [
+          { type: "line", y: ["n"], stack: true, orientation: "horizontal" },
+          { type: "line", y: ["n"] },
+        ],
+        [
+          { type: "kpi", y: ["n"], y2: [], preferences: {} },
+          { type: "kpi", y: ["n"] },
+        ],
+        [
+          { type: "pie", x: "org", groupBy: "unit", preferences: { series: {} } },
+          { type: "pie", x: "org" },
+        ],
+        [{ type: "pie", x: "org", y: ["n", "m"] }, { type: "table" }],
+        [
+          {
+            type: "table",
+            x: "org",
+            columns: [],
+            preferences: { table_shading: { palette: "magma" }, value_labels: "all" },
+          },
+          {
+            type: "table",
+            columns: [],
+            preferences: { table_shading: { palette: "magma" } },
+          },
+        ],
+        [
+          {
+            type: "bar",
+            x: "org",
+            columns: [],
+            preferences: { table_shading: { palette: "magma" } },
+          },
+          { type: "bar", x: "org", preferences: {} },
+        ],
+      ];
+      const kept = [
+        '{ "type": "bar", "x": "org", "stack": true }',
+        '{"type":"line","groupBy":"org","preferences":{"value_labels":"all"}}',
+        '{"type":"table"}',
+        '{"type":"pie","y":["n"]}',
+      ];
+      const documents = [...stripped.map(([view]) => JSON.stringify(view)), ...kept];
+      for (const [i, view] of documents.entries()) {
+        const id = String(i);
+        db.prepare(
+          "INSERT INTO report(id, owner_id, name, query_ir_json, presentation_json) VALUES (?, 'owner', 'test', '{}', ?)",
+        ).run(id, view);
+        db.prepare(
+          "INSERT INTO report_revision(report_id, revision, editor_id, name, query_ir_json, presentation_json) VALUES (?, 1, 'owner', 'test', '{}', ?)",
+        ).run(id, view);
+        db.prepare(
+          "INSERT INTO query_run(id,user_id,query_ir_json,metadata_json,expires_at) VALUES (?, 'owner', '{}', ?, '2030-01-01')",
+        ).run(id, `{"row_count":6,"presentation":${view}}`);
+      }
+      await stageMigrations(dir, 4, 5);
+      assert.deepEqual(await migrateDatabase(db, dir), [5]);
+      const read = (sql: string) =>
+        (db.prepare(sql).all() as { value: string }[]).map((row) => row.value);
+      const reports = read(
+        "SELECT presentation_json AS value FROM report ORDER BY CAST(id AS INTEGER)",
+      );
+      const revisions = read(
+        "SELECT presentation_json AS value FROM report_revision ORDER BY CAST(report_id AS INTEGER)",
+      );
+      const runs = read(
+        "SELECT metadata_json AS value FROM query_run ORDER BY CAST(id AS INTEGER)",
+      );
+      for (const stored of [reports, revisions]) {
+        assert.deepEqual(
+          stored.slice(0, stripped.length).map((view) => presentation.parse(JSON.parse(view))),
+          stripped.map(([, view]) => view),
+        );
+        assert.deepEqual(stored.slice(stripped.length), kept);
+      }
+      assert.deepEqual(
+        runs.slice(0, stripped.length).map((metadata) => JSON.parse(metadata)),
+        stripped.map(([, view]) => ({ row_count: 6, presentation: view })),
+      );
+      assert.deepEqual(
+        runs.slice(stripped.length),
+        kept.map((view) => `{"row_count":6,"presentation":${view}}`),
       );
     } finally {
       db.close();

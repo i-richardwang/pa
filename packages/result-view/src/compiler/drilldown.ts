@@ -1,4 +1,4 @@
-import { rowBucketIndex, type QueryResult, type ResultRow } from "@pa/semantic";
+import { rowBucketIndex, type QueryResult, type RecordCell, type ResultRow } from "@pa/semantic";
 
 export type DrilldownTarget = {
   /** 对应 `QueryResult.rows` 的下标；整段 KPI 下钻且非单行结果时为 `-1`。 */
@@ -7,15 +7,7 @@ export type DrilldownTarget = {
   metric?: string;
   dimensions: ResultRow;
   period?: { from: string; to: string; label?: string };
-  bucketIdx?: number;
-  summary?: boolean;
-};
-
-export type DrillCell = {
-  column: string;
-  metric?: string;
-  cell_coordinates: ResultRow;
-  bucket_idx: number;
+  bucketIdx: number;
   summary?: boolean;
 };
 
@@ -80,12 +72,10 @@ export function resolveDrilldownTarget(
   };
 }
 
-export function toDrillCell(target: DrilldownTarget): DrillCell {
+export function toDrillCell(target: DrilldownTarget): RecordCell {
   return {
     column: target.columnKey,
-    ...(target.metric !== undefined ? { metric: target.metric } : {}),
-    cell_coordinates: target.dimensions,
-    bucket_idx: target.bucketIdx ?? 0,
+    cell_coordinates: { ...target.dimensions, bucket_idx: target.bucketIdx },
     ...(target.summary ? { summary: true } : {}),
   };
 }

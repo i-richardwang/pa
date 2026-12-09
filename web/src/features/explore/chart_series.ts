@@ -2,6 +2,7 @@ import { seriesColorAt } from "@pa/result-view";
 import {
   assignChannels,
   barOrientationLockedReason,
+  type ChartPreferences,
   chartLayout,
   isVerticalBarChart,
   type SeriesPreferences,
@@ -13,13 +14,18 @@ type Channels = ReturnType<typeof assignChannels>;
 
 // 图表通道与系列状态：指标显示、主次轴、系列样式与方向锁定，表格返回 null。
 export function chartSeriesModel(model: PresentationModel) {
-  const { presentation, prefs, pool, capabilities, updatePresentation, updatePrefs } = model;
+  const { presentation, pool, capabilities, updatePresentation } = model;
+  if (presentation.type === "table") return null;
   const type = presentation.type;
-  if (type === "table") return null;
+  const styled = type === "line" || type === "bar" ? presentation : null;
+  const prefs: ChartPreferences = styled?.preferences ?? {};
+  const updatePrefs = (patch: ChartPreferences) => {
+    if (styled) updatePresentation({ ...styled, preferences: { ...prefs, ...patch } });
+  };
   const chart = capabilities?.chart ?? null;
   const cartesian = chart?.type === "line" || chart?.type === "bar" ? chart : null;
   const channels = chart?.channels ?? assignChannels(type, pool, presentation);
-  const cartesianType = type === "line" || type === "bar" ? type : null;
+  const cartesianType = styled?.type ?? null;
   const { timeAxis, singleMeasure, canStyleSeries } = chart ?? chartLayout(type, pool);
   const currentY = channels?.y ?? [];
   const currentY2 = channels?.y2 ?? [];
@@ -54,7 +60,10 @@ export function chartSeriesModel(model: PresentationModel) {
   };
 
   const selectChannels = (next: Channels | null) => {
-    if (next) updatePresentation({ ...presentation, y: next.y, y2: next.y2 });
+    if (!next) return;
+    updatePresentation(
+      styled ? { ...styled, y: next.y, y2: next.y2 } : { ...presentation, y: next.y },
+    );
   };
 
   const setSeriesPref = (key: string, patch: SeriesPreferences) =>
@@ -97,6 +106,7 @@ export function chartSeriesModel(model: PresentationModel) {
   };
 
   return {
+    view: presentation,
     type,
     chart,
     cartesian,
@@ -113,6 +123,9 @@ export function chartSeriesModel(model: PresentationModel) {
       !timeAxis && (type === "bar" || type === "pie") && pool.dimensions.length > 0,
     selectChannels,
     setSeriesPref,
+    valueLabels: prefs.value_labels,
+    setValueLabels: (value_labels: ChartPreferences["value_labels"]) =>
+      updatePrefs({ value_labels }),
     measure,
   };
 }

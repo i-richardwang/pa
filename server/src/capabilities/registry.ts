@@ -1,7 +1,6 @@
 import {
   queryInput,
   reportCreate,
-  reportPatch,
   revision,
   visibility,
   catalogDimension as dimension,
@@ -43,23 +42,31 @@ const report = z.looseObject({
   is_official: z.boolean(),
   url: z.url(),
 });
-const save = reportCreate.extend({
-  presentation: presentationIntent.optional(),
-  action: z.literal("save"),
-});
 const reportTarget = { report_id: name, if_revision: revision };
-const runIdRef = name.describe("本人的查询运行 ID，复用该次运行的查询条件与呈现设置");
-const manage = z.union([
-  save,
-  save.omit({ query: true }).extend({ from_run_id: runIdRef }),
-  reportPatch.extend({
-    presentation: presentationIntent.optional(),
-    action: z.literal("update"),
-    from_run_id: runIdRef.optional(),
-    ...reportTarget,
+const reportSource = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("query"), query: semanticQuery }),
+  z.strictObject({
+    kind: z.literal("run"),
+    run_id: name.describe("本人的查询运行 ID，复用该次运行的查询条件与呈现设置"),
   }),
-  z.strictObject({ action: z.enum(["archive", "restore"]), ...reportTarget }),
 ]);
+const reportAttributes = reportCreate.pick({ name: true, visibility: true, is_official: true });
+const manage = z.strictObject({
+  operation: z.discriminatedUnion("action", [
+    reportAttributes.extend({
+      action: z.literal("save"),
+      source: reportSource,
+      presentation: presentationIntent.optional(),
+    }),
+    reportAttributes.partial().extend({
+      action: z.literal("update"),
+      ...reportTarget,
+      source: reportSource.optional(),
+      presentation: presentationIntent.optional(),
+    }),
+    z.strictObject({ action: z.enum(["archive", "restore"]), ...reportTarget }),
+  ]),
+});
 const reportList = z.object({ reports: z.array(report) });
 const AGGREGATE_MODEL_ROWS = 200;
 
@@ -73,8 +80,9 @@ export function createCapabilities(s: Services, baseUrl: string) {
       })),
     };
   }
-  function fromRun(p: Principal, runId: string) {
-    const run = s.query.getQueryRun(p, runId);
+  function reportBasis(p: Principal, source: z.output<typeof reportSource>) {
+    if (source.kind === "query") return { query: source.query };
+    const run = s.query.getQueryRun(p, source.run_id);
     return { query: run.query, presentation: run.presentation };
   }
   function define<I extends z.ZodType, O extends z.ZodObject>(
@@ -227,26 +235,17 @@ export function createCapabilities(s: Services, baseUrl: string) {
       "保存、更新、归档或恢复报告。",
       manage,
       reportList,
-      (p, i) => {
-        if (i.action === "save") {
-          const { action: _, ...input } = i;
-          if (!("from_run_id" in input)) return reportDocuments([s.reports.create(p, input)]);
-          const { from_run_id, ...data } = input;
-          const run = fromRun(p, from_run_id);
-          return reportDocuments([
-            s.reports.create(p, {
-              ...run,
-              ...data,
-              presentation: data.presentation ?? run.presentation,
-            }),
-          ]);
+      (p, { operation: op }) => {
+        if (op.action === "save") {
+          const { action: _, source, ...report } = op;
+          return reportDocuments([s.reports.create(p, { ...reportBasis(p, source), ...report })]);
         }
-        if (i.action === "update") {
-          const { action: _, report_id, if_revision, from_run_id, ...patch } = i;
-          const data = from_run_id ? { ...fromRun(p, from_run_id), ...patch } : patch;
+        if (op.action === "update") {
+          const { action: _, report_id, if_revision, source, ...patch } = op;
+          const data = source ? { ...reportBasis(p, source), ...patch } : patch;
           return reportDocuments([s.reports.update(p, report_id, data, if_revision)]);
         }
-        return reportDocuments([s.reports[i.action](p, i.report_id, i.if_revision)]);
+        return reportDocuments([s.reports[op.action](p, op.report_id, op.if_revision)]);
       },
     ),
     submit_gap_feedback: define(

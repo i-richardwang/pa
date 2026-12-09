@@ -6,6 +6,7 @@ import {
   LoadingMark,
   periodLabel,
   resolveDimensionDisplay,
+  toDrillCell,
 } from "@pa/result-view";
 import type { CatalogDto, QueryResult, RecordsPage, ResultRow } from "@pa/semantic";
 import { FileSearchIcon, XIcon } from "lucide-react";
@@ -84,9 +85,8 @@ function resolveCoordinateDisplay(
   if (!timeLabel && target.period) {
     timeLabel = target.period.label ?? periodLabel(target.period);
   }
-  if (!timeLabel && target.bucketIdx !== undefined) {
-    const labels = formatBucketLabels(result.metadata.buckets);
-    timeLabel = labels[target.bucketIdx] ?? "";
+  if (!timeLabel) {
+    timeLabel = formatBucketLabels(result.metadata.buckets)[target.bucketIdx] ?? "";
   }
   if (!timeLabel) {
     timeLabel = result.metadata.as_of_month;
@@ -214,12 +214,8 @@ export function RecordSheet({
 
     void mutateRef
       .current({
-        run_id: runId,
-        column: target.columnKey,
-        ...(target.metric ? { metric: target.metric } : {}),
-        cell_coordinates: target.dimensions,
-        bucket_idx: target.bucketIdx ?? 0,
-        ...(target.summary ? { summary: true } : {}),
+        source: { kind: "run", run_id: runId },
+        ...toDrillCell(target),
         ...(debouncedSearch ? { search: debouncedSearch } : {}),
         ...(sort ? { sort: { member: sort.key, direction: sort.dir } } : {}),
         offset,

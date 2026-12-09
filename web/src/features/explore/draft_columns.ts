@@ -173,9 +173,16 @@ function cleanPresentationForRemovedColumns(
   presentation: Presentation,
   removedKeys: ReadonlySet<string>,
 ): Presentation {
+  if (presentation.type === "table") return presentation;
+  const kept = (keys: string[] = []) => keys.filter((key) => !removedKeys.has(key));
+  if (presentation.type === "kpi" || presentation.type === "pie") {
+    const { y, ...intent } = presentation;
+    const primary = kept(y);
+    return { ...intent, ...(primary.length > 0 && { y: primary }) };
+  }
   const { y, y2, preferences, ...intent } = presentation;
-  const primary = y?.filter((key) => !removedKeys.has(key)) ?? [];
-  const secondary = y2?.filter((key) => !removedKeys.has(key)) ?? [];
+  const primary = kept(y);
+  const secondary = kept(y2);
   const { series, ...otherPreferences } = preferences ?? {};
   const styles = Object.entries(series ?? {}).filter(([key]) => !removedKeys.has(key));
   const keptPreferences = styles.length

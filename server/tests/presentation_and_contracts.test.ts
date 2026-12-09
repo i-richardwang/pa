@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { copyFile, mkdir, symlink, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { z } from "zod";
 import {
   assembleSemanticPackage,
   appErrorPayload,
@@ -26,6 +27,7 @@ import { projectRecords } from "../src/engine/record_projection.ts";
 import { localAdmin } from "../src/core/auth.ts";
 import { createServices } from "../src/core/services.ts";
 import { createCapabilities } from "../src/capabilities/registry.ts";
+import { inspectInput } from "../src/core/query_service.ts";
 import { describeError } from "../src/core/contracts.ts";
 import {
   ForbiddenError,
@@ -44,6 +46,24 @@ import { openSqlite } from "../src/storage/sqlite.ts";
 const metric = (id: string) => ({ kind: "metric" as const, metric: id, key: id });
 const months = { kind: "range", from: "2025-01", to: "2025-02", grain: "month" } as const;
 const query: SemanticQuery = { time: months, columns: [metric("n")] };
+test("record inspection takes exactly one source with only the overrides that source accepts", () => {
+  const cell = { column: "n", cell_coordinates: {} };
+  for (const source of [
+    { kind: "run", run_id: "run" },
+    { kind: "report", report_id: "report" },
+    { kind: "report", report_id: "report", board_id: "board", time_override: null, org_filter: [] },
+    { kind: "query", query, time_override: months },
+  ])
+    assert.ok(inspectInput.safeParse({ ...cell, source }).success, JSON.stringify(source));
+  for (const input of [
+    { ...cell, run_id: "run" },
+    { ...cell, source: { kind: "run", run_id: "run", time_override: months } },
+    { ...cell, source: { kind: "run", run_id: "run", report_id: "report" } },
+    { ...cell, source: { kind: "query", query, board_id: "board" } },
+    { ...cell, source: { kind: "report", board_id: "board" } },
+  ])
+    assert.equal(inspectInput.safeParse(input).success, false, JSON.stringify(input));
+});
 test("whole-period KPIs recompute nonadditive counts and signed comparisons from population aggregates", () =>
   withSample(async (engine) => {
     const { totals, columns } = await executeQuery(engine, localAdmin, {
@@ -173,6 +193,7 @@ test("distinct record projection pages entity representatives in a stable order"
       const page = recordsPage.parse(
         await projectRecords(e, localAdmin, {
           query: q,
+          column: "n",
           cell_coordinates: {},
           expected_as_of: "2025-01",
           limit: 1,
@@ -186,6 +207,7 @@ test("distinct record projection pages entity representatives in a stable order"
       assert.equal(page.expected_as_of, "2025-01");
       const next = await projectRecords(e, localAdmin, {
         query: q,
+        column: "n",
         cell_coordinates: {},
         offset: 1,
         expected_as_of: page.data_as_of,
@@ -226,12 +248,29 @@ test("shared DTOs, author visibility, tool projection, usage retention and proto
           .ok,
         false,
       );
+      const lineStack = JSON.parse('{"type":"line","stack":true}');
+      for (const attempt of [
+        caps.run_query.invoke(author, { query, presentation: lineStack }),
+        caps.manage_report.invoke(author, {
+          operation: {
+            action: "save",
+            name: "折线堆叠",
+            source: { kind: "query", query },
+            presentation: lineStack,
+          },
+        }),
+      ]) {
+        const rejected = await attempt;
+        assert.equal(!rejected.ok && rejected.error.code, "VALIDATION_ERROR");
+      }
+      await assert.rejects(s.query.runQuery(author, query, lineStack), z.ZodError);
       const horizontal = await caps.run_query.invoke(author, {
         query,
         presentation: { type: "bar", orientation: "horizontal" },
       });
       assert.ok(horizontal.ok);
-      assert.equal(horizontal.value.presentation.orientation, "horizontal");
+      const horizontalView = horizontal.value.presentation;
+      assert.equal(horizontalView.type === "bar" && horizontalView.orientation, "horizontal");
       assert.equal(horizontal.value.presentation_fallback, undefined);
       const conflict = await caps.run_query.invoke(author, {
         query: { ...query, columns: [metric("n"), metric("units")] },
@@ -460,8 +499,8 @@ test("readability limits use the assigned axis and preserve the requested result
         .presentation_fallback?.actual,
       "table",
     );
-    const output = resultPresentation(chart(30), { type: "bar" }, false);
-    assert.equal(output.presentation.x, "unit");
+    const output = resultPresentation(chart(30), { type: "bar" }, false).presentation;
+    assert.equal(output.type === "bar" && output.x, "unit");
   }));
 
 test("event file watermarks bound monthly and year-to-date counts on a shared clock", () =>
@@ -601,7 +640,7 @@ test("presentation guards share vertical-bar limits, Cartesian table limits and 
       time: { kind: "latest_month" },
       dimensions: ["unit"],
     });
-    const view: Presentation = { type: "bar", x: "unit", y: ["n"] };
+    const view: Extract<Presentation, { type: "bar" }> = { type: "bar", x: "unit", y: ["n"] };
     const rows = Array.from({ length: PRESENTATION_LIMITS.maxVerticalCategories + 1 }, (_, i) => ({
       bucket_idx: 0,
       n: 1,
@@ -817,10 +856,12 @@ test("report definitions validate effective channels on save, update and restore
       );
       assert.equal(services.reports.get(localAdmin, report.id).revision, report.revision);
       const managed = await caps.manage_report.invoke(localAdmin, {
-        action: "save",
-        name: "单期间折线",
-        query: single,
-        presentation: { type: "line" },
+        operation: {
+          action: "save",
+          name: "单期间折线",
+          source: { kind: "query", query: single },
+          presentation: { type: "line" },
+        },
       });
       assert.ok(!managed.ok);
       assert.equal(managed.error.code, "VALIDATION_ERROR");
@@ -829,10 +870,10 @@ test("report definitions validate effective channels on save, update and restore
       const run = await services.boards.runTile(localAdmin, board.id, report.id, {
         time_override: months,
       });
-      assert.equal(run.presentation.type, "bar");
-      assert.equal(run.presentation.groupBy, "org");
+      assert.equal(run.presentation.type === "bar" && run.presentation.groupBy, "org");
       assert.equal(run.presentation_fallback, undefined);
-      assert.equal(services.reports.get(localAdmin, report.id).presentation.x, "org");
+      const saved = services.reports.get(localAdmin, report.id).presentation;
+      assert.equal(saved.type === "bar" && saved.x, "org");
       const updated = services.reports.update(
         localAdmin,
         report.id,
@@ -859,8 +900,7 @@ test("report definitions validate effective channels on save, update and restore
         org_filter: ["org"],
       });
       assert.equal(scoped.presentation_fallback, undefined);
-      assert.equal(scoped.presentation.x, "band");
-      assert.equal(scoped.presentation.groupBy, undefined);
+      assert.deepEqual(scoped.presentation, { type: "bar", x: "band", y: ["n"] });
       const restored = services.reports.restoreRevision(
         localAdmin,
         report.id,

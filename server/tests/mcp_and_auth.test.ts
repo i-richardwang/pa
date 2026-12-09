@@ -232,9 +232,42 @@ test("Open mode serves MCP tools, widgets and CSV exports over Streamable HTTP",
   await fixture(false, async ({ base, db, webDir, services }) => {
     assert.equal((await json(await fetch(`${base}/readyz`))).ok, true);
     const list = await rpcResult(await rpc(base, "tools/list", {}));
-    for (const tool of list.tools) assert.equal(tool.inputSchema.type, "object", tool.name);
+    for (const tool of list.tools) {
+      assert.equal(tool.inputSchema.type, "object", tool.name);
+      for (const combinator of ["anyOf", "oneOf", "allOf"])
+        assert.equal(Object.hasOwn(tool.inputSchema, combinator), false, tool.name);
+    }
     const runQueryTool = list.tools.find((t: { name: string }) => t.name === "run_query");
     assert.match(runQueryTool.inputSchema.properties.query.properties.org_filter.description, /\S/);
+    type JsonSchema = {
+      properties: Record<string, JsonSchema & { const?: string }>;
+      oneOf: JsonSchema[];
+      enum?: string[];
+    };
+    const metricColumn = (
+      runQueryTool.inputSchema.properties.query.properties.columns.items as JsonSchema
+    ).oneOf.find((option) => option.properties.kind.const === "metric");
+    const columnTimes = metricColumn?.properties.time.oneOf ?? [];
+    assert.ok(columnTimes.length);
+    for (const option of columnTimes) {
+      assert.equal(Object.hasOwn(option.properties, "compare"), false);
+      if (option.properties.grain) assert.deepEqual(option.properties.grain.enum, ["total"]);
+    }
+    const selections = columnTimes.find((option) => option.properties.kind.const === "observation")
+      ?.properties.selection.oneOf;
+    assert.deepEqual(selections?.map((option) => option.properties.kind.const).sort(), [
+      "as_of",
+      "latest",
+      "occurrence",
+    ]);
+    assert.ok(selections?.every((option) => !Object.hasOwn(option.properties, "compare_id")));
+    const recordCard = list.tools.find((t: { name: string }) => t.name === "show_record_card");
+    assert.deepEqual(Object.keys(recordCard.inputSchema.properties).sort(), [
+      "cell_coordinates",
+      "column",
+      "run_id",
+      "summary",
+    ]);
     const names = list.tools.map((t: { name: string }) => t.name);
     assert.equal(names.length, 10);
     for (const tool of list.tools) {
@@ -288,15 +321,18 @@ test("Open mode serves MCP tools, widgets and CSV exports over Streamable HTTP",
       list.tools.find((t: { name: string }) => t.name === "inspect_records")._meta.ui.visibility,
       ["app"],
     );
-    const args = {
-      run_id: run.run_id,
-      metric: "n",
-      cell_coordinates: { org: "org" },
-    };
-    for (const name of ["inspect_records", "show_record_card"]) {
+    const cell = { column: "n", cell_coordinates: { org: "org" } };
+    for (const [name, args] of [
+      ["inspect_records", { ...cell, source: { kind: "run", run_id: run.run_id } }],
+      ["show_record_card", { ...cell, run_id: run.run_id }],
+    ] as const) {
       const result = await rpcResult(await rpc(base, "tools/call", { name, arguments: args }));
       assert.equal(result.structuredContent.total_matched, 2);
       assert.equal(result._meta.payload.rows.length, 2);
+      assert.deepEqual(
+        result._meta.locator,
+        name === "show_record_card" ? { ...cell, run_id: run.run_id } : undefined,
+      );
       assert.deepEqual(
         Object.keys(result.structuredContent).sort(),
         (name === "inspect_records"
@@ -343,10 +379,12 @@ test("Open mode serves MCP tools, widgets and CSV exports over Streamable HTTP",
     assert.match(body, /org,2/);
     assert.doesNotMatch(body, /=1[+]1/);
     const report = await call("manage_report", {
-      action: "save",
-      query,
-      name: "MCP",
-      visibility: "shared",
+      operation: {
+        action: "save",
+        name: "MCP",
+        visibility: "shared",
+        source: { kind: "query", query },
+      },
     });
     assert.equal(report.reports[0].revision, 1);
     assert.equal(
@@ -691,41 +729,53 @@ test("MCP limits model rows while cards, report saves from runs, and CSV retain 
       assert.equal(services.query.getQueryRun(localAdmin, run.run_id).metadata.row_count, 263);
 
       const saved = await call("manage_report", {
-        action: "save",
-        name: "From run",
-        from_run_id: run.run_id,
+        operation: {
+          action: "save",
+          name: "From run",
+          source: { kind: "run", run_id: run.run_id },
+        },
       });
       assert.ok(!saved.isError, JSON.stringify(saved.content));
       const report = saved.structuredContent.reports[0];
       assert.deepEqual(report.query_ir, large);
       assert.deepEqual(report.presentation, { type: "table", columns: [] });
       const explicit = await call("manage_report", {
-        action: "save",
-        name: "Custom view",
-        from_run_id: run.run_id,
-        presentation: { type: "bar", x: "segment" },
+        operation: {
+          action: "save",
+          name: "Custom view",
+          source: { kind: "run", run_id: run.run_id },
+          presentation: { type: "bar", x: "segment" },
+        },
       });
       assert.deepEqual(explicit.structuredContent.reports[0].presentation, {
         type: "bar",
         x: "segment",
       });
       const ofTwoSources = await call("manage_report", {
-        action: "save",
-        name: "Invalid",
-        from_run_id: run.run_id,
-        query,
+        operation: {
+          action: "save",
+          name: "Invalid",
+          source: { kind: "run", run_id: run.run_id, query },
+        },
       });
       assert.ok(ofTwoSources.isError);
+      const lineStack = await call("run_query", {
+        query,
+        presentation: { type: "line", stack: true },
+      });
+      assert.ok(lineStack.isError);
       const scoped = { ...query, org_filter: { department_ids: ["p"] } };
       const replacement = await call("run_query", {
         query: scoped,
         presentation: { type: "bar", x: "org" },
       });
       const updated = await call("manage_report", {
-        action: "update",
-        report_id: report.id,
-        if_revision: 1,
-        from_run_id: replacement.structuredContent.run_id,
+        operation: {
+          action: "update",
+          report_id: report.id,
+          if_revision: 1,
+          source: { kind: "run", run_id: replacement.structuredContent.run_id },
+        },
       });
       assert.deepEqual(updated.structuredContent.reports[0].query_ir, scoped);
       assert.deepEqual(updated.structuredContent.reports[0].presentation, {
@@ -751,15 +801,13 @@ test("MCP limits model rows while cards, report saves from runs, and CSV retain 
         [],
       );
       const projection = await services.query.inspectRecords(localAdmin, {
-        run_id: tile.run_id,
-        metric: "n",
+        source: { kind: "run", run_id: tile.run_id },
+        column: "n",
         cell_coordinates: { org: "org" },
       });
       assert.equal(projection.total_matched, 263);
       const archived = await call("manage_report", {
-        action: "archive",
-        report_id: report.id,
-        if_revision: 2,
+        operation: { action: "archive", report_id: report.id, if_revision: 2 },
       });
       assert.equal(archived.structuredContent.reports[0].revision, 3);
       assert.equal(
@@ -767,9 +815,7 @@ test("MCP limits model rows while cards, report saves from runs, and CSV retain 
         report.id,
       );
       const restored = await call("manage_report", {
-        action: "restore",
-        report_id: report.id,
-        if_revision: 3,
+        operation: { action: "restore", report_id: report.id, if_revision: 3 },
       });
       assert.equal(restored.structuredContent.reports[0].revision, 4);
       assert.equal(

@@ -110,9 +110,7 @@ describe("数值格式化与下钻坐标", () => {
     });
     assert.deepEqual(toDrillCell(target!), {
       column: "headcount",
-      metric: "active_headcount",
-      cell_coordinates: { dept: 1 },
-      bucket_idx: 0,
+      cell_coordinates: { dept: 1, bucket_idx: 0 },
     });
     assert.equal(resolveDrilldownTarget(result, 0, "attrition_rate"), null);
     assert.equal(
@@ -203,30 +201,8 @@ describe("五种图型编译与语义可读性守护", () => {
     }
   });
 
-  test("折线图拒绝堆叠，单轴柱状图的折线系列也无法堆叠", () => {
+  test("单轴柱状图的折线系列无法堆叠", () => {
     const base = makeResult();
-    const line = makeResult({
-      rows: [
-        { bucket_idx: 0, headcount: 3 },
-        { bucket_idx: 1, headcount: 4 },
-      ],
-      columns: [headcountCol],
-      metadata: {
-        ...base.metadata,
-        buckets: [
-          { from: "2026-04", to: "2026-04", kind: "primary" },
-          { from: "2026-05", to: "2026-05", kind: "primary" },
-        ],
-      },
-    });
-    const lineIntent = { type: "line", stack: true } as const;
-    const compiled = compileView(line, lineIntent);
-    assert.equal(compiled.block.type, "table");
-    assert.match(compiled.fallbackReason ?? "", /只有柱状图支持堆叠/);
-    assert.equal(
-      compiled.fallbackReason,
-      evaluatePresentationGuard(line, lineIntent, false).presentation_fallback?.reason,
-    );
     const bar: Presentation = {
       type: "bar",
       y: ["headcount"],
@@ -488,7 +464,7 @@ describe("五种图型编译与语义可读性守护", () => {
   });
 
   test("柱状图按语义层的纵向判定与分类上限回退", () => {
-    const views: Presentation[] = [
+    const views: Extract<Presentation, { type: "bar" }>[] = [
       { type: "bar", y: ["headcount"] },
       { type: "bar", y: ["headcount"], y2: ["attrition_rate"] },
       { type: "bar", y: ["headcount"], preferences: { series: { headcount: { form: "line" } } } },
@@ -1025,12 +1001,13 @@ test("草稿按时间形态绑定业务维度和表格期间轴", () => {
     });
   }
   const table: Presentation = { type: "table", columns: ["time", "metrics"] };
-  assert.deepEqual(validatePresentationIntent(table, { ...pool, timeShape: "single" }).columns, [
-    "metrics",
-  ]);
+  assert.deepEqual(validatePresentationIntent(table, { ...pool, timeShape: "single" }), {
+    type: "table",
+    columns: ["metrics"],
+  });
   assert.deepEqual(
-    validatePresentationIntent(table, { ...pool, timeShape: "single_compare" }).columns,
-    table.columns,
+    validatePresentationIntent(table, { ...pool, timeShape: "single_compare" }),
+    table,
   );
 });
 

@@ -11,6 +11,7 @@ import {
   catalogDto,
   feedbackGroupDto,
   queryRunResponseDto,
+  recordCell,
   reportDto,
   sessionInfoDto,
   usageSummaryDto,
@@ -291,4 +292,13 @@ test("query definitions carry organization scope and publication consent identif
   for (const publish_private_reports of [true, [{ id: "r" }], [{ id: "r", if_revision: 0 }]]) {
     assert.equal(boardPatch.safeParse({ publish_private_reports }).success, false);
   }
+});
+test("record cells type bucket_idx and keep grouping coordinates scalar", () => {
+  const accepts = (cell_coordinates: unknown) =>
+    recordCell.safeParse({ column: "n", cell_coordinates }).success;
+  assert.equal(accepts({ org: "north", bucket_idx: 1 }), true);
+  assert.equal(accepts({ org: null }), true);
+  for (const bucket_idx of ["0", -1, 0.5, null])
+    assert.equal(accepts({ org: "north", bucket_idx }), false, String(bucket_idx));
+  assert.equal(accepts({ org: { id: "north" } }), false);
 });

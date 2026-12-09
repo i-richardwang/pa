@@ -38,16 +38,36 @@ export {
 } from "./table_presentation.ts";
 export const chartType = z.enum(["table", "kpi", "line", "bar", "pie"]);
 export type PresentationType = z.infer<typeof chartType>;
-export const presentationIntent = z.strictObject({
-  type: chartType,
+const measureKeys = z.array(id).optional();
+const tableIntent = z.strictObject({ type: z.literal("table"), columns: z.array(id).optional() });
+const kpiIntent = z.strictObject({ type: z.literal("kpi"), y: measureKeys });
+const pieIntent = z.strictObject({
+  type: z.literal("pie"),
   x: id.optional(),
-  y: z.array(id).optional(),
-  y2: z.array(id).optional(),
+  y: z.array(id).max(1).optional(),
+});
+const lineIntent = z.strictObject({
+  type: z.literal("line"),
+  y: measureKeys,
+  y2: measureKeys,
+  groupBy: id.optional(),
+});
+const barIntent = z.strictObject({
+  type: z.literal("bar"),
+  x: id.optional(),
+  y: measureKeys,
+  y2: measureKeys,
   groupBy: id.optional(),
   orientation: z.enum(["horizontal", "vertical"]).optional(),
   stack: z.boolean().optional(),
-  columns: z.array(id).optional(),
 });
+export const presentationIntent = z.discriminatedUnion("type", [
+  tableIntent,
+  kpiIntent,
+  pieIntent,
+  lineIntent,
+  barIntent,
+]);
 const hexColor = z
   .string()
   .regex(/^#[0-9a-fA-F]{6}$/)
@@ -92,13 +112,16 @@ export const tableShadingPreferences = z.strictObject({
 
 export type TableShadingPreferences = z.infer<typeof tableShadingPreferences>;
 
-const visualPreferences = z.strictObject({
+const chartPreferences = z.strictObject({
   series: z.record(id, seriesPreferences).optional(),
   value_labels: z.enum(["main", "all"]).optional(),
-  table_shading: tableShadingPreferences.optional(),
 });
 
-export type VisualPreferences = z.infer<typeof visualPreferences>;
+export type ChartPreferences = z.infer<typeof chartPreferences>;
+
+const tablePreferences = z.strictObject({ table_shading: tableShadingPreferences.optional() });
+
+type TablePreferences = z.infer<typeof tablePreferences>;
 
 function definedFields<T extends object>(fields: T): T {
   const defined = { ...fields };
@@ -108,67 +131,74 @@ function definedFields<T extends object>(fields: T): T {
   return defined;
 }
 
-function normalizeVisualPreferences(value: unknown = {}): VisualPreferences {
-  const parsed = visualPreferences.safeParse(value);
+function parsePreferences<T>(schema: z.ZodType<T>, value: unknown): T {
+  const parsed = schema.safeParse(value);
   if (!parsed.success) {
     throw new Error(
       `视觉偏好无效：${parsed.error.issues.map((issue) => issue.message).join("；")}`,
     );
   }
-  const { series, value_labels, table_shading } = parsed.data;
+  return parsed.data;
+}
+
+function normalizeChartPreferences(value: unknown = {}): ChartPreferences {
+  const { series, value_labels } = parsePreferences(chartPreferences, value);
   const styles: Record<string, SeriesPreferences> = Object.fromEntries(
     Object.entries(series ?? {})
       .filter(([, style]) => style.color !== undefined || style.form !== undefined)
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([key, style]) => [key, definedFields(style)]),
   );
-  const clean: VisualPreferences = {};
+  const clean: ChartPreferences = {};
   if (Object.keys(styles).length) clean.series = styles;
   if (value_labels) clean.value_labels = value_labels;
-  if (table_shading) {
-    clean.table_shading = definedFields(table_shading);
-    if (table_shading.thresholds)
-      clean.table_shading.thresholds = definedFields(table_shading.thresholds);
-  }
   return clean;
 }
 
-function validateVisualPreferences(intent: PresentationIntent, value: unknown): VisualPreferences {
-  const preferences = normalizeVisualPreferences(value);
-  const hasSeries = preferences.series !== undefined;
-  if (intent.type === "table") {
-    if (hasSeries || preferences.value_labels !== undefined) {
-      throw new Error("表格视觉偏好不接受系列样式或数值标签");
-    }
-    return preferences;
+function normalizeTablePreferences(value: unknown = {}): TablePreferences {
+  const { table_shading } = parsePreferences(tablePreferences, value);
+  if (!table_shading) return {};
+  const { thresholds } = table_shading;
+  return {
+    table_shading: {
+      ...definedFields(table_shading),
+      ...(thresholds && { thresholds: definedFields(thresholds) }),
+    },
+  };
+}
+
+// 拆分维度取决于解析后的通道，相关限制在通道确定后校验。
+function validateChartPreferences(
+  active: ChannelRequest,
+  value: unknown,
+  measures: readonly string[],
+): ChartPreferences {
+  const preferences = normalizeChartPreferences(value);
+  if (Object.keys(preferences.series ?? {}).some((key) => !measures.includes(key))) {
+    throw new Error("系列样式引用了不存在的指标");
   }
-  if (preferences.table_shading !== undefined) {
-    throw new Error("热力着色只支持 table 图型");
-  }
-  if (intent.type === "kpi" || intent.type === "pie") {
-    if (hasSeries || preferences.value_labels !== undefined) {
-      throw new Error(`${intent.type} 图不支持系列设置`);
-    }
-    return preferences;
-  }
-  if (intent.groupBy && hasSeries) {
+  if (active.groupBy && preferences.series !== undefined) {
     throw new Error("使用拆分维度时系列由分类值生成，不能为指标单独设置系列样式");
   }
-  if (intent.groupBy && preferences.value_labels === "main") {
+  if (active.groupBy && preferences.value_labels === "main") {
     throw new Error("使用拆分维度时没有主系列；数值标签请改为 all 或去掉");
   }
   return preferences;
 }
-export const presentation = presentationIntent.extend({
-  preferences: visualPreferences.optional(),
-});
+
+export const presentation = z.discriminatedUnion("type", [
+  tableIntent.extend({ preferences: tablePreferences.optional() }),
+  kpiIntent,
+  pieIntent,
+  lineIntent.extend({ preferences: chartPreferences.optional() }),
+  barIntent.extend({ preferences: chartPreferences.optional() }),
+]);
 export type Presentation = z.infer<typeof presentation>;
 
 export type PresentationIntent = z.infer<typeof presentationIntent>;
-export function stripVisualPreferences({
-  preferences: _,
-  ...intent
-}: Presentation): PresentationIntent {
+export function stripVisualPreferences(view: Presentation): PresentationIntent {
+  if (view.type === "kpi" || view.type === "pie") return view;
+  const { preferences: _, ...intent } = view;
   return intent;
 }
 
@@ -333,7 +363,7 @@ export function normalizeChannelPool(
 
 type ChannelAssignment = { x?: string; y: string[]; y2?: string[]; groupBy?: string };
 
-type ChannelPreferences = Omit<Presentation, "type" | "preferences">;
+type ChannelRequest = Partial<ChannelAssignment>;
 
 const scalesOf = (series: string[], scaleOf: (measure: string) => string): string[] => [
   ...new Set(series.map(scaleOf)),
@@ -402,13 +432,13 @@ function validateChartShape(type: ChannelForm, { dimensions, timeShape }: Channe
 
 function resolveChartChannels(
   type: ChannelForm,
-  preferences: ChannelPreferences,
+  request: ChannelRequest,
   pool: ChannelPool,
   layout = chartLayout(type, pool),
 ): ChannelAssignment {
   validateChartShape(type, pool);
   const { dimensions, measures } = pool;
-  const { groupBy, x, y = [], y2 = [] } = preferences;
+  const { groupBy, x, y = [], y2 = [] } = request;
   if (groupBy && (!layout.split || !dimensions.includes(groupBy)))
     throw new Error("当前图型无法绑定所选拆分维度");
   if (x && (!layout.dimensionAxis || !dimensions.includes(x) || x === groupBy))
@@ -444,10 +474,10 @@ function resolveChartChannels(
 export function assignChannels(
   type: ChannelForm,
   pool: ChannelPool,
-  preferences: ChannelPreferences = {},
+  request: ChannelRequest = {},
 ): ChannelAssignment | null {
   try {
-    return resolveChartChannels(type, preferences, pool);
+    return resolveChartChannels(type, request, pool);
   } catch {
     return null;
   }
@@ -488,37 +518,34 @@ export function defaultPresentation(
   return { type };
 }
 
-function parsePresentationIntent(input: PresentationIntent): PresentationIntent {
-  const intent = presentationIntent.parse(input);
-  if (intent.orientation !== undefined && intent.type !== "bar")
-    throw new Error("只有柱状图支持方向设置");
-  if (intent.stack !== undefined && intent.type !== "bar") throw new Error("只有柱状图支持堆叠");
-  if (intent.type === "table" && (intent.x || intent.y || intent.y2 || intent.groupBy))
-    throw new Error("表格只接受列轴设置");
-  if (intent.type !== "table" && intent.columns) throw new Error("只有表格支持列轴设置");
-  return intent;
+function validTableColumns(columns: string[], pool: ChannelPool, includeTotals: boolean) {
+  const axes = validateTableAxes(
+    columns,
+    pool.dimensions,
+    pool.timeShape !== "single",
+    includeTotals,
+  );
+  if (!axes.valid) throw new Error(axes.message);
+  return axes.columns;
 }
 
 export function validatePresentationIntent(
-  input: PresentationIntent,
+  intent: PresentationIntent,
   pool: ChannelPool,
   options: { includeTotals?: boolean } = {},
 ): PresentationIntent {
-  const intent = parsePresentationIntent(input);
-  if (intent.type === "table") {
-    if (!intent.columns) return intent;
-    const axes = validateTableAxes(
-      intent.columns,
-      pool.dimensions,
-      pool.timeShape !== "single",
-      options.includeTotals ?? false,
-    );
-    if (!axes.valid) throw new Error(axes.message);
-    return { ...intent, columns: axes.columns };
-  }
+  if (intent.type === "table")
+    return intent.columns
+      ? {
+          ...intent,
+          columns: validTableColumns(intent.columns, pool, options.includeTotals ?? false),
+        }
+      : intent;
   const active = { ...intent, ...resolveChartChannels(intent.type, intent, pool) };
-  const lock = barOrientationLockedReason(active);
-  if (active.orientation === "horizontal" && lock) throw new Error(lock);
+  if (active.type === "bar" && active.orientation === "horizontal") {
+    const lock = barOrientationLockedReason(active);
+    if (lock) throw new Error(lock);
+  }
   return active;
 }
 export function buildStructureTitle({
@@ -557,7 +584,7 @@ export function buildStructureTitle({
 
 export function barOrientationLockedReason(
   intent: PresentationIntent,
-  preferences?: VisualPreferences,
+  preferences?: ChartPreferences,
   timeShape: TimeShape = "single",
 ): string | undefined {
   if (
@@ -571,13 +598,14 @@ export function barOrientationLockedReason(
   }
 }
 
+type BarIntent = Extract<PresentationIntent, { type: "bar" }>;
+
 function barStackUnavailableReason(
-  active: PresentationIntent,
-  preferences: VisualPreferences,
+  active: BarIntent,
+  preferences: ChartPreferences,
   pool: ChannelPool,
   layout = chartLayout("bar", pool),
 ): string | undefined {
-  if (active.type !== "bar") return "只有柱状图支持堆叠";
   if (layout.compareSeries) return "同期对比柱状图不支持堆叠";
   if (active.y2?.length) return "堆叠柱状图不能使用第二数值轴";
   if (layout.canStyleSeries && active.y?.some((key) => preferences.series?.[key]?.form === "line"))
@@ -585,87 +613,100 @@ function barStackUnavailableReason(
   if (active.y?.some((key) => !pool.additive?.[key])) return "堆叠柱状图仅支持可加总的数量类指标";
 }
 
+function reconcileTableColumns(
+  columns: readonly string[],
+  pool: ChannelPool,
+  includeTotals: boolean,
+): string[] {
+  return [
+    ...new Set(
+      columns.filter(
+        (key) =>
+          key === "metrics" ||
+          (key === "time"
+            ? pool.timeShape !== "single"
+            : !includeTotals && pool.dimensions.includes(key)),
+      ),
+    ),
+  ];
+}
+
 export function reconcilePresentation(
   view: Presentation,
   pool: ChannelPool,
   options: { includeTotals?: boolean } = {},
 ): Presentation {
-  const { type } = view;
-  const next: Presentation = { type };
-  if (type === "table") {
-    if (view.columns)
-      next.columns = [
-        ...new Set(
-          view.columns.filter(
-            (key) =>
-              key === "metrics" ||
-              (key === "time"
-                ? pool.timeShape !== "single"
-                : !options.includeTotals && pool.dimensions.includes(key)),
-          ),
-        ),
-      ];
-    if (view.preferences?.table_shading)
-      next.preferences = normalizeVisualPreferences({
-        table_shading: view.preferences.table_shading,
-      });
-    return next;
+  if (view.type === "table") {
+    const shading = view.preferences?.table_shading;
+    return {
+      type: "table",
+      ...(view.columns && {
+        columns: reconcileTableColumns(view.columns, pool, options.includeTotals ?? false),
+      }),
+      ...(shading && { preferences: normalizeTablePreferences({ table_shading: shading }) }),
+    };
   }
-  const layout = chartLayout(type, pool);
-  if (pool.dimensions.length > 1) {
-    if (layout.dimensionAxis && view.x && pool.dimensions.includes(view.x)) next.x = view.x;
-    if (
-      layout.split &&
-      view.groupBy &&
-      view.groupBy !== next.x &&
-      pool.dimensions.includes(view.groupBy)
-    )
-      next.groupBy = view.groupBy;
-  }
+  const request: ChannelRequest = view;
+  const layout = chartLayout(view.type, pool);
+  const x =
+    pool.dimensions.length > 1 &&
+    layout.dimensionAxis &&
+    request.x &&
+    pool.dimensions.includes(request.x)
+      ? request.x
+      : undefined;
+  const groupBy =
+    pool.dimensions.length > 1 &&
+    layout.split &&
+    request.groupBy &&
+    request.groupBy !== x &&
+    pool.dimensions.includes(request.groupBy)
+      ? request.groupBy
+      : undefined;
   const valid = (keys: string[] = []) => [
     ...new Set(keys.filter((key) => pool.measures.includes(key))),
   ];
-  let y = valid(view.y);
-  let y2 = valid(view.y2).filter((key) => !y.includes(key));
+  let y = valid(request.y);
+  let y2 = valid(request.y2).filter((key) => !y.includes(key));
   if (!y.length || !layout.canStyleSeries) {
     y = [...y, ...y2];
     y2 = [];
   }
-  if (type === "pie") y = y.filter((key) => pool.additive?.[key]);
+  if (view.type === "pie") y = y.filter((key) => pool.additive?.[key]);
   if (layout.singleMeasure) y = y.slice(0, 1);
-  if (y.length) next.y = y;
-  if (y2.length) next.y2 = y2;
+  const measures = { ...(y.length && { y }), ...(y2.length && { y2 }) };
+  if (view.type === "kpi") return { type: "kpi", ...measures };
+  if (view.type === "pie") return { type: "pie", ...(x && { x }), ...measures };
   const labels = view.preferences?.value_labels;
-  const prefs = normalizeVisualPreferences({
+  const prefs = normalizeChartPreferences({
     series:
       layout.canStyleSeries && view.preferences?.series
         ? Object.fromEntries(
             Object.entries(view.preferences.series).filter(([key]) => pool.measures.includes(key)),
           )
         : undefined,
-    value_labels:
-      type === "kpi" || type === "pie"
-        ? undefined
-        : layout.split && labels === "main"
-          ? "all"
-          : labels,
+    value_labels: layout.split && labels === "main" ? "all" : labels,
   });
-  if (Object.keys(prefs).length) next.preferences = prefs;
-  if (type === "bar") {
-    const active = { ...next, ...assignChannels(type, pool, next) };
-    if (
-      view.orientation &&
-      (view.orientation !== "horizontal" ||
-        !barOrientationLockedReason(active, prefs, pool.timeShape))
-    )
-      next.orientation = view.orientation;
-    if (
-      view.stack !== undefined &&
-      (!view.stack || !barStackUnavailableReason(active, prefs, pool, layout))
-    )
-      next.stack = view.stack;
-  }
-  return next;
+  const chart = {
+    ...measures,
+    ...(groupBy && { groupBy }),
+    ...(Object.keys(prefs).length && { preferences: prefs }),
+  };
+  if (view.type === "line") return { type: "line", ...chart };
+  const next = { type: "bar" as const, ...(x && { x }), ...chart };
+  const active = { ...next, ...assignChannels("bar", pool, next) };
+  const keepOrientation =
+    view.orientation &&
+    (view.orientation !== "horizontal" ||
+      !barOrientationLockedReason(active, prefs, pool.timeShape));
+  const keepStack =
+    view.stack !== undefined &&
+    (!view.stack || !barStackUnavailableReason(active, prefs, pool, layout));
+  return {
+    ...next,
+    ...(keepOrientation && { orientation: view.orientation }),
+    ...(keepStack && { stack: view.stack }),
+  };
 }
 
 export function validateStaticPresentation(
@@ -675,17 +716,24 @@ export function validateStaticPresentation(
   options: { as_of_month?: string } = {},
 ): void {
   const parsed = presentation.parse(view);
-  const intent = stripVisualPreferences(parsed);
-  const pool = deriveChannelPoolFromQuery(query, catalog, { ...options, viewType: intent.type });
-  const active = validatePresentationIntent(intent, pool, {
-    includeTotals: query.summary === "grand_total",
-  });
-  const prefs = validateVisualPreferences(active, parsed.preferences);
-  if (Object.keys(parsed.preferences?.series ?? {}).some((key) => !pool.measures.includes(key)))
-    throw new Error("系列样式引用了不存在的指标");
-  if (active.type === "table") return;
+  const pool = deriveChannelPoolFromQuery(query, catalog, { ...options, viewType: parsed.type });
+  if (parsed.type === "table") {
+    if (parsed.columns) validTableColumns(parsed.columns, pool, query.summary === "grand_total");
+    normalizeTablePreferences(parsed.preferences);
+    return;
+  }
+  const active = { ...parsed, ...resolveChartChannels(parsed.type, parsed, pool) };
+  if (active.type === "kpi") {
+    if (active.y.length > PRESENTATION_LIMITS.maxKpiMetrics)
+      throw new Error(`指标卡最多展示 ${PRESENTATION_LIMITS.maxKpiMetrics} 个指标，当前超出上限`);
+    return;
+  }
+  if (active.type === "pie") return;
+  const prefs = validateChartPreferences(active, active.preferences, pool.measures);
+  // 运行时布局随数据变化，渲染时忽略不适用的系列样式，因此此项只在保存时校验。
   if (prefs.series && !chartLayout(active.type, pool).canStyleSeries)
     throw new Error("当前图型与维度组合不支持指标系列样式");
+  if (active.type !== "bar") return;
   if (active.orientation === "horizontal") {
     const reason = barOrientationLockedReason(active, prefs, pool.timeShape);
     if (reason) throw new Error(reason);
@@ -694,13 +742,11 @@ export function validateStaticPresentation(
     const reason = barStackUnavailableReason(active, prefs, pool);
     if (reason) throw new Error(reason);
   }
-  if (active.type === "kpi" && (active.y?.length ?? 0) > PRESENTATION_LIMITS.maxKpiMetrics)
-    throw new Error(`指标卡最多展示 ${PRESENTATION_LIMITS.maxKpiMetrics} 个指标，当前超出上限`);
 }
 
 export function isVerticalBarChart(
   intent: PresentationIntent,
-  preferences?: VisualPreferences,
+  preferences?: ChartPreferences,
   timeShape: TimeShape = "single",
 ): boolean {
   if (intent.type !== "bar") return false;
@@ -729,7 +775,7 @@ type ChartChannels = Pick<
   "singleMeasure" | "canStyleSeries" | "timeAxis" | "compareSeries"
 > & {
   channels: ChannelAssignment;
-  preferences: VisualPreferences;
+  preferences: ChartPreferences;
 };
 
 type CartesianCapabilities = ChartChannels & {
@@ -748,15 +794,16 @@ type ChartCapabilities =
       measures: ColumnMetadata[];
     });
 
+type ChartView = Exclude<Presentation, { type: "table" }>;
+
 function chartSettings(
   result: QueryResult,
-  intent: PresentationIntent & { type: ChannelForm },
+  active: ChartView,
   channels: ChannelAssignment,
-  preferences: VisualPreferences,
+  preferences: ChartPreferences,
   pool: ChannelPool,
   layout: ReturnType<typeof chartLayout>,
 ): ChartCapabilities {
-  const { type } = intent;
   const byKey = new Map(result.columns.map((col) => [col.key, col]));
   const y2 = channels.y2 ?? [];
   const measures = [...channels.y, ...y2].map((key) => {
@@ -766,20 +813,25 @@ function chartSettings(
   });
   const { singleMeasure, canStyleSeries, timeAxis, compareSeries } = layout;
   const base = { channels, preferences, singleMeasure, canStyleSeries, timeAxis, compareSeries };
-  if (type === "pie" || type === "kpi") return { ...base, type, measures };
+  if (active.type === "pie" || active.type === "kpi")
+    return { ...base, type: active.type, measures };
+  const { type } = active;
   const { timeShape } = pool;
   const series = measures.map((measure): ActiveSeries => {
     const axis = y2.includes(measure.key) ? 1 : 0;
     const style = canStyleSeries ? preferences.series?.[measure.key] : undefined;
     return { measure, axis, mark: style?.form ?? type, color: style?.color };
   });
-  const vertical = isVerticalBarChart(intent, preferences, timeShape);
-  const orientationLockedReason = barOrientationLockedReason(intent, preferences, timeShape);
+  const vertical = isVerticalBarChart(active, preferences, timeShape);
+  const orientationLockedReason = barOrientationLockedReason(active, preferences, timeShape);
   const overlay =
     timeAxis && !channels.groupBy && series.length === 1 && result.metadata.comparison_pairs?.length
       ? pairedBuckets(result, chronologicalBucketIndices(result.metadata.buckets))
       : null;
-  const stackUnavailableReason = barStackUnavailableReason(intent, preferences, pool, layout);
+  const stackUnavailableReason =
+    active.type === "bar"
+      ? barStackUnavailableReason(active, preferences, pool, layout)
+      : undefined;
   return {
     ...base,
     type,
@@ -791,20 +843,26 @@ function chartSettings(
   };
 }
 
-function resolveChartSettings(result: QueryResult, view: Presentation) {
-  const intent = parsePresentationIntent(stripVisualPreferences(view));
-  if (intent.type === "table") throw new Error("表格不使用图表通道");
-  const pool = normalizeChannelPool(result, intent.type, [
-    ...(intent.y ?? []),
-    ...(intent.y2 ?? []),
+function resolveChartSettings(result: QueryResult, view: ChartView) {
+  const request: ChannelRequest = view;
+  const pool = normalizeChannelPool(result, view.type, [
+    ...(request.y ?? []),
+    ...(request.y2 ?? []),
   ]);
-  const layout = chartLayout(intent.type, pool);
-  const channels = resolveChartChannels(intent.type, intent, pool, layout);
-  const activeIntent = { ...intent, type: intent.type, ...channels };
-  const preferences = validateVisualPreferences(activeIntent, view.preferences);
+  const layout = chartLayout(view.type, pool);
+  const channels = resolveChartChannels(view.type, view, pool, layout);
+  if (view.type !== "line" && view.type !== "bar") {
+    const active = { ...view, ...channels };
+    return { view: active, chart: chartSettings(result, active, channels, {}, pool, layout) };
+  }
+  const { preferences: requested, ...intent } = view;
+  const active = { ...intent, ...channels };
+  const measures = result.columns.filter((c) => c.role === "measure").map((c) => c.key);
+  const preferences = validateChartPreferences(active, requested, measures);
+  const styled = { ...active, ...(requested && { preferences }) };
   return {
-    intent: activeIntent,
-    chart: chartSettings(result, activeIntent, channels, preferences, pool, layout),
+    view: styled,
+    chart: chartSettings(result, styled, channels, preferences, pool, layout),
   };
 }
 
@@ -834,7 +892,7 @@ type ChartGrid = {
   categories: ChartCoordinate[];
   series: GridSeries[];
   sources: (number | undefined)[][];
-  valueLabels?: VisualPreferences["value_labels"];
+  valueLabels?: ChartPreferences["value_labels"];
 };
 
 type TotalMetric = NonNullable<QueryResult["totals"]>["metrics"][number];
@@ -974,7 +1032,7 @@ function resolveGrid(result: QueryResult, settings: CartesianCapabilities): Char
 
 function resolveChart(
   result: QueryResult,
-  { intent, chart: settings }: ReturnType<typeof resolveChartSettings>,
+  { view, chart: settings }: ReturnType<typeof resolveChartSettings>,
 ): ActivePlan {
   if (!result.rows.length) throw new Error("查询结果为空");
   if (result.columns.length > MAX_TABLE_LEAF_COLUMNS) {
@@ -983,19 +1041,20 @@ function resolveChart(
   }
   const { channels } = settings;
   if ("series" in settings) {
-    const { type, stackUnavailableReason, vertical } = settings;
-    if (intent.orientation === "horizontal" && settings.orientationLockedReason)
+    const bar = view.type === "bar" ? view : undefined;
+    if (bar?.orientation === "horizontal" && settings.orientationLockedReason)
       throw new Error(settings.orientationLockedReason);
-    if (intent.stack && stackUnavailableReason) throw new Error(stackUnavailableReason);
+    if (bar?.stack && settings.stackUnavailableReason)
+      throw new Error(settings.stackUnavailableReason);
     const grid = resolveGrid(result, settings);
-    return type === "line"
-      ? { type, grid }
-      : {
-          type,
+    return bar
+      ? {
+          type: "bar",
           grid,
-          vertical,
-          stacked: intent.stack === true && !settings.overlay,
-        };
+          vertical: settings.vertical,
+          stacked: bar.stack === true && !settings.overlay,
+        }
+      : { type: "line", grid };
   }
   const { type, measures } = settings;
   if (type === "kpi") {
@@ -1051,15 +1110,14 @@ export function inspectChartForm(
   source: QueryResult | ChannelPool,
   form: PresentationType | Presentation,
 ): ChartFormAvailability {
-  const view = typeof form === "string" ? { type: form } : form;
+  const view: Presentation = typeof form === "string" ? { type: form } : form;
   try {
     if (!("rows" in source)) {
-      validatePresentationIntent(view, source);
+      validatePresentationIntent(stripVisualPreferences(view), source);
       return { enabled: true };
     }
     if (view.type === "table") {
-      const intent = parsePresentationIntent(stripVisualPreferences(view));
-      validateVisualPreferences(intent, view.preferences);
+      normalizeTablePreferences(view.preferences);
       return { enabled: true };
     }
     resolveChart(source, resolveChartSettings(source, view));
@@ -1109,8 +1167,7 @@ export function resolvePresentationPlan(
 
   if (view.type === "table") {
     try {
-      const intent = parsePresentationIntent(stripVisualPreferences(view));
-      const preferences = validateVisualPreferences(intent, view.preferences);
+      const preferences = normalizeTablePreferences(view.preferences);
       const columns = flatten ? [] : table.columns;
       return {
         ...fallback(),
@@ -1126,14 +1183,7 @@ export function resolvePresentationPlan(
   try {
     const settings = resolveChartSettings(result, view);
     const chart = resolveChart(result, settings);
-    return {
-      ...backing,
-      ...chart,
-      presentation: {
-        ...settings.intent,
-        ...(view.preferences && { preferences: settings.chart.preferences }),
-      },
-    };
+    return { ...backing, ...chart, presentation: settings.view };
   } catch (error) {
     return fallback(errorMessage(error));
   }

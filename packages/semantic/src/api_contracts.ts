@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { id, name, names, orgScope, orgSelection, valueFormat, decimals } from "./primitives.ts";
 import { presentation, chartType } from "./presentation.ts";
-import { queryResult, timeContext } from "./query_result.ts";
+import { queryResult, scalar, timeContext } from "./query_result.ts";
 import { semanticQuery } from "./query_ir.ts";
 import { timeSpec, valueBasis, timeConstraints } from "./time_contract.ts";
 import { dimension, manifestSchema, policiesSchema } from "./package_members.ts";
@@ -21,6 +21,22 @@ export const reportCreate = queryInput.extend({
   is_official: z.boolean().optional(),
 });
 export const reportPatch = reportCreate.partial();
+export const recordCell = z.strictObject({
+  column: id.describe("run_query 结果中指标列的 key"),
+  cell_coordinates: z
+    .object({ bucket_idx: z.int().min(0).optional() })
+    .catchall(scalar)
+    .describe(
+      "单元格所在结果行全部分组维度列的取值，不含标签列和指标列；多期间结果另含该行的 bucket_idx",
+    ),
+  summary: z
+    .boolean()
+    .optional()
+    .describe("定位 summary_rows 中的总计单元格；此时 cell_coordinates 只填 bucket_idx 或留空"),
+});
+export type RecordCell = z.infer<typeof recordCell>;
+export const recordCardInput = z.strictObject({ run_id: name, ...recordCell.shape });
+export type RecordCardInput = z.infer<typeof recordCardInput>;
 export const queryOverrides = z.strictObject({
   time_override: timeSpec.nullish(),
   org_filter: z.union([names, orgSelection]).nullish(),

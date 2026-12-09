@@ -1,4 +1,4 @@
-import { requireReference, row, semanticQuery, type RecordsPage } from "@pa/semantic";
+import { recordCell, requireReference, semanticQuery, type RecordsPage } from "@pa/semantic";
 import { z } from "zod";
 import {
   authorizeCatalog,
@@ -21,13 +21,8 @@ import {
 } from "./sql_expressions.ts";
 import { calendarBounds, calendarPredicate, resolveMetricPeriods } from "./time_plan.ts";
 
-export const projectionSchema = z.strictObject({
+export const projectionSchema = recordCell.extend({
   query: semanticQuery,
-  metric: z.string().optional(),
-  column: z.string().optional(),
-  bucket_idx: z.int().nonnegative().optional(),
-  cell_coordinates: row,
-  summary: z.boolean().optional(),
   expected_as_of: z.string().optional(),
   search: z.string().optional(),
   sort: z.strictObject({ member: z.string(), direction: z.enum(["asc", "desc"]) }).optional(),
@@ -48,36 +43,26 @@ export async function projectRecords(
     principal = withQueryOrgFilter(viewer, opts.query.org_filter),
     c = authorizeCatalog(engine.catalog, principal);
   const plan = compileQuery(c, snapshot, principal, opts.query);
-  const matches = plan.q.columns.filter(
-    (col) =>
-      col.kind === "metric" &&
-      (opts.column === undefined || col.key === opts.column) &&
-      (opts.metric === undefined || col.metric === opts.metric),
-  );
-  const col = matches[0];
-  if (matches.length !== 1 || col.kind !== "metric")
-    throw new ValidationError("Select a single metric column");
+  const col = plan.q.columns.find((candidate) => candidate.key === opts.column);
+  if (col?.kind !== "metric") throw new ValidationError("Select a single metric column");
   const m = requireReference(c.metrics, col.metric);
   const leaf = m.canDrilldown ? drillLeaf(c, m) : undefined;
   if (!leaf) throw new ForbiddenError("Record projection unavailable");
   const d = requireReference(c.datasets, leaf.dataset);
   const rs = d.record_set;
   if (!rs) throw new Error(`Missing record set for ${d.id}`);
-  const bucket =
-    opts.bucket_idx ??
-    opts.cell_coordinates.bucket_idx ??
-    (plan.time.axis.length === 1 ? 0 : undefined);
-  if (typeof bucket !== "number" || !Number.isInteger(bucket) || !plan.time.axis[bucket])
+  const { bucket_idx, ...coords } = opts.cell_coordinates;
+  const bucket = bucket_idx ?? (plan.time.axis.length === 1 ? 0 : undefined);
+  if (bucket === undefined || bucket >= plan.time.axis.length)
     throw new ValidationError("Select one result bucket");
-  const coords = opts.cell_coordinates;
-  if (coords.bucket_idx !== undefined && coords.bucket_idx !== bucket)
-    throw new ValidationError("Conflicting result bucket");
   const keys = opts.summary ? [] : plan.dimensions;
   if (opts.summary && (!plan.q.summary || !plan.dimensions.length))
     throw new ValidationError("Grand total unavailable");
+  if (opts.summary && Object.keys(coords).length)
+    throw new ValidationError("Grand total cells take only bucket_idx");
   if (
     keys.some((k) => !Object.hasOwn(coords, k)) ||
-    Object.keys(coords).some((k) => k !== "bucket_idx" && !keys.includes(k))
+    Object.keys(coords).some((k) => !keys.includes(k))
   )
     throw new ValidationError("Exact grouping coordinates required");
   for (const key of keys) {
@@ -177,10 +162,8 @@ export async function projectRecords(
     return {
       ...page,
       resolution: {
-        bucket_idx: bucket,
         snapshot_fingerprint: snapshot.fingerprint,
         period_label: occurrence?.id ?? (from === to ? to : `${from}/${to}`),
-        summary: opts.summary ?? false,
         cell_coordinates: { ...coords, bucket_idx: bucket },
       },
     };

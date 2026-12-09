@@ -1,9 +1,16 @@
 import { sortWaves } from "#/lib/catalog_waves";
 import { metricDisplayTitle } from "#/lib/query_history";
-import type { CatalogDto, SemanticQuery, TimeSpec, Wave } from "@pa/semantic";
+import {
+  type CatalogDto,
+  type SemanticQuery,
+  type SinglePeriodTime,
+  singlePeriodTime,
+  type TimeSpec,
+  type Wave,
+} from "@pa/semantic";
 import { PlusIcon } from "lucide-react";
 import type * as React from "react";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   Button,
   Dialog,
@@ -50,14 +57,25 @@ function ColumnTimeControl({
   metricId,
   waves,
 }: {
-  value: TimeSpec;
-  onChange: (time: TimeSpec) => void;
+  value: SinglePeriodTime;
+  onChange: (time: SinglePeriodTime) => void;
   catalog: CatalogDto;
   query: SemanticQuery;
   metricId: string;
   waves: readonly Wave[] | undefined;
 }): React.ReactElement {
-  const time = useTimeCommit({ catalog, query, onChange, single: true, columnMetricId: metricId });
+  // 提交前已按列级时间校验，这里取得收窄后的值。
+  const commitColumnTime = useCallback(
+    (candidate: TimeSpec) => onChange(singlePeriodTime.parse(candidate)),
+    [onChange],
+  );
+  const time = useTimeCommit({
+    catalog,
+    query,
+    onChange: commitColumnTime,
+    single: true,
+    columnMetricId: metricId,
+  });
   const sortedWaves = useMemo(() => sortWaves(waves ?? []), [waves]);
   return (
     <div className="flex min-w-0 items-center gap-2">

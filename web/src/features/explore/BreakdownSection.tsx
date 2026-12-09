@@ -1,5 +1,5 @@
 import { columnDisplayTitle, dimensionDisplayTitle } from "#/lib/query_history";
-import type { CatalogDto, Diagnostic } from "@pa/semantic";
+import type { CatalogDto, Diagnostic, Presentation } from "@pa/semantic";
 import {
   ArrowDownWideNarrowIcon,
   ArrowLeftRightIcon,
@@ -267,18 +267,24 @@ function axisLabelOf(titleOf: (key: string) => string) {
 }
 
 // 透视表的行列：两个轴位都打开同一个布局编辑器，交换按钮对调行列上的维度与期间。
-function PivotAxes({ model }: { model: PresentationModel }): React.ReactElement | null {
-  const { presentation, pool, tablePlan, includeTotals, multiYearMonthly, titleOf } = model;
+function PivotAxes({
+  model,
+  view,
+}: {
+  model: PresentationModel;
+  view: Extract<Presentation, { type: "table" }>;
+}): React.ReactElement | null {
+  const { pool, tablePlan, includeTotals, multiYearMonthly, titleOf } = model;
   const hasTime = pool.timeShape !== "single";
   const dimensions = pool.dimensions;
   const defaultMonthPivot =
-    presentation.columns === undefined &&
+    view.columns === undefined &&
     (tablePlan
       ? tablePlan.kind === "pivot" &&
         tablePlan.columnAxes.some((axis) => axis.kind === "time" && axis.level === "year")
       : multiYearMonthly);
   const tableColumns =
-    presentation.columns ??
+    view.columns ??
     (tablePlan?.kind === "pivot"
       ? tablePlan.columnAxes.map((axis) => (axis.kind === "field" ? axis.column.key : axis.kind))
       : tablePlan
@@ -292,10 +298,10 @@ function PivotAxes({ model }: { model: PresentationModel }): React.ReactElement 
     ...dimensions,
   ];
   const setColumns = (columns: string[] | undefined) =>
-    model.updatePresentation({ ...presentation, type: "table", columns });
+    model.updatePresentation({ ...view, columns });
   // 只剩一个轴位时没有可排的行列，仍保留指定过的布局的恢复入口。
   if (candidates.length < 2) {
-    return presentation.columns === undefined ? null : (
+    return view.columns === undefined ? null : (
       <InspectorRow label="恢复自动布局" onClick={() => setColumns(undefined)} />
     );
   }
@@ -343,7 +349,7 @@ function PivotAxes({ model }: { model: PresentationModel }): React.ReactElement 
           改用完整期间作行轴
         </InspectorRow>
       ) : null}
-      {presentation.columns !== undefined ? (
+      {view.columns !== undefined ? (
         <InspectorRow
           label={multiYearMonthly ? "恢复按年份分列" : "恢复自动布局"}
           onClick={() => setColumns(undefined)}
@@ -468,7 +474,10 @@ export function BreakdownSection({
     () => buildDimensionGroups(catalog, (dimId) => dimensionCandidateReason(catalog, query, dimId)),
     [catalog, query],
   );
-  const pivot = model.presentation.type === "table" ? <PivotAxes model={model} /> : null;
+  const pivot =
+    model.presentation.type === "table" ? (
+      <PivotAxes model={model} view={model.presentation} />
+    ) : null;
   const strandedSort =
     dims.length === 0 && query.sort
       ? query.sort.by === "dimension"

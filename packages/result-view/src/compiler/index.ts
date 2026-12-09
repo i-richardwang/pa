@@ -22,7 +22,6 @@ import { renderTablePlan } from "./table_layout.ts";
 export {
   resolveDrilldownTarget,
   toDrillCell,
-  type DrillCell,
   type DrilldownTarget,
 } from "./drilldown.ts";
 

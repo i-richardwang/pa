@@ -1,12 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import type { Presentation, QueryResult, RecordsPage } from "@pa/semantic";
+import type { Presentation, QueryResult, RecordCardInput, RecordsPage } from "@pa/semantic";
 import {
   buildInspectRecordsArgs,
+  deliverRecordCard,
   deliverRecordsPage,
   deliverResultCard,
-  extractRecordQueryBase,
-  extractRecordQueryBaseFromToolResult,
-  extractRecordQueryInitialOptions,
   extractToolError,
   runIdFrom,
 } from "./result_delivery.ts";
@@ -43,6 +41,12 @@ const sampleResult: QueryResult = {
 
 const samplePresentation: Presentation = { type: "table" };
 
+const sampleLocator: RecordCardInput = {
+  run_id: "run_1",
+  column: "headcount",
+  cell_coordinates: { dept: "研发", bucket_idx: 0 },
+};
+
 const sampleRecords: RecordsPage = {
   record_set_id: "rs_active",
   title: "在职人员名单",
@@ -62,15 +66,14 @@ const sampleRecords: RecordsPage = {
 };
 
 describe("result_delivery", () => {
-  test("从 _meta.payload 解析结果卡片并合并 structuredContent 元数据", () => {
+  test("结果卡片只从私有 _meta.payload 解析", () => {
     const delivered = deliverResultCard({
       content: [{ type: "text", text: "卡片已就绪。" }],
-      structuredContent: {
-        run_id: "run_1",
-        explore_url: "https://pa.example.com/explore?from_run=run_1",
-      },
+      structuredContent: { run_id: "run_other", explore_url: "https://pa.example.com/other" },
       _meta: {
         payload: {
+          run_id: "run_1",
+          explore_url: "https://pa.example.com/explore?from_run=run_1",
           result: sampleResult,
           presentation: samplePresentation,
           structure_title: "在职人数 · 按部门",
@@ -159,78 +162,20 @@ describe("result_delivery", () => {
     ).toEqual({ ok: false, error: "构成记录的数据格式无效。" });
   });
 
-  test("extractRecordQueryBase 仅保留服务端严格契约白名单键，并支持无 toolinput 回退提取", () => {
-    const base = extractRecordQueryBase({
-      run_id: "run_1",
-      metric: "active_headcount",
-      cell_coordinates: { dept: "研发" },
-      bucket_idx: 0,
-      time_override: { kind: "latest" },
-      org_filter: { kind: "all" },
-      record_set_id: "rs_active",
-      title: "在职人员名单",
-      extra_unknown: true,
-    });
-    expect(base).toEqual({
-      run_id: "run_1",
-      metric: "active_headcount",
-      cell_coordinates: { dept: "研发" },
-      bucket_idx: 0,
-    });
-
-    // 未收到 toolinput 时，从 toolresult 的 structuredContent 或 _meta.arguments 提取翻页参数
-    const fromStructured = extractRecordQueryBaseFromToolResult({
-      structuredContent: {
-        record_set_id: "rs_active",
-        title: "在职人员名单",
-        total_matched: 25,
-        data_as_of: "2026-07",
-        run_id: "run_2",
-        column: "headcount",
-        cell_coordinates: { dept: "市场" },
-      },
-      _meta: { payload: sampleRecords },
-    });
-    expect(fromStructured).toEqual({
-      run_id: "run_2",
-      column: "headcount",
-      cell_coordinates: { dept: "市场" },
-    });
-
-    const fromSummary = extractRecordQueryBase({
-      run_id: "run_3",
-      column: "headcount",
-      summary: true,
-    });
-    expect(fromSummary).toEqual({
-      run_id: "run_3",
-      column: "headcount",
-      summary: true,
-      cell_coordinates: {},
-    });
-
-    // run_id 与 report_id 同时存在时视为非法来源
+  test("记录卡片从私有 _meta.locator 读取单元格定位", () => {
     expect(
-      extractRecordQueryBase({
-        run_id: "run_1",
-        report_id: "rep_1",
-        cell_coordinates: {},
-      }),
-    ).toBeNull();
+      deliverRecordCard({ _meta: { payload: sampleRecords, locator: sampleLocator } }),
+    ).toEqual({ ok: true, payload: sampleRecords, locator: sampleLocator });
+    for (const locator of [undefined, { ...sampleLocator, column: undefined }])
+      expect(deliverRecordCard({ _meta: { payload: sampleRecords, locator } })).toEqual({
+        ok: false,
+        error: "构成记录缺少单元格定位。",
+      });
   });
 
-  test("buildInspectRecordsArgs 组装翻页/搜索/排序并固定 expected_as_of", () => {
-    const base = extractRecordQueryBase({
-      run_id: "run_1",
-      column: "headcount",
-      cell_coordinates: { dept: "研发" },
-      bucket_idx: 0,
-    });
-    expect(base).not.toBeNull();
-    if (!base) return;
-
+  test("buildInspectRecordsArgs 以运行为来源组装翻页/搜索/排序并固定 expected_as_of", () => {
     expect(
-      buildInspectRecordsArgs(base, {
+      buildInspectRecordsArgs(sampleLocator, {
         search: "  张三 ",
         sort: { member: "employee_name", direction: "asc" },
         offset: 20,
@@ -238,10 +183,9 @@ describe("result_delivery", () => {
         expectedAsOf: "2026-07",
       }),
     ).toEqual({
-      run_id: "run_1",
+      source: { kind: "run", run_id: "run_1" },
       column: "headcount",
-      cell_coordinates: { dept: "研发" },
-      bucket_idx: 0,
+      cell_coordinates: { dept: "研发", bucket_idx: 0 },
       expected_as_of: "2026-07",
       search: "张三",
       sort: { member: "employee_name", direction: "asc" },
@@ -251,35 +195,21 @@ describe("result_delivery", () => {
 
     // 空搜索不传 search 字段，offset/limit 落在合法边界内
     expect(
-      buildInspectRecordsArgs(base, {
+      buildInspectRecordsArgs(sampleLocator, {
         search: "   ",
         offset: -10,
         limit: 500,
       }),
     ).toEqual({
-      run_id: "run_1",
+      source: { kind: "run", run_id: "run_1" },
       column: "headcount",
-      cell_coordinates: { dept: "研发" },
-      bucket_idx: 0,
+      cell_coordinates: { dept: "研发", bucket_idx: 0 },
       offset: 0,
       limit: 100,
     });
   });
 
-  test("extractRecordQueryInitialOptions 与 runIdFrom 解析初始选项", () => {
-    expect(
-      extractRecordQueryInitialOptions({
-        search: "李四",
-        sort: { member: "employee_id", direction: "desc" },
-        offset: 50,
-        limit: 25,
-      }),
-    ).toEqual({
-      search: "李四",
-      sort: { member: "employee_id", direction: "desc" },
-      offset: 50,
-      limit: 25,
-    });
+  test("runIdFrom 读取并修剪 run_id", () => {
     expect(runIdFrom({ run_id: " run_9 " })).toBe("run_9");
     expect(runIdFrom({ run_id: "" })).toBeUndefined();
   });

@@ -147,14 +147,9 @@ function openDrilldown(target: DrilldownTarget): void {
   const { run } = store.get();
   if (!run) return;
   clearSearchTimer();
-  const cell = toDrillCell(target);
   const base: RecordQueryBase = {
     run_id: run.run_id,
-    column: cell.column,
-    ...(cell.metric !== undefined ? { metric: cell.metric } : {}),
-    cell_coordinates: cell.cell_coordinates,
-    bucket_idx: cell.bucket_idx,
-    ...(cell.summary ? { summary: true } : {}),
+    ...toDrillCell(target),
     expected_as_of: run.result.metadata.as_of_month,
   };
   store.set({
