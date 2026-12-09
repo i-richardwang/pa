@@ -48,13 +48,14 @@ const save = reportCreate.extend({
   action: z.literal("save"),
 });
 const reportTarget = { report_id: name, if_revision: revision };
+const runIdRef = name.describe("本人的查询运行 ID，复用该次运行的查询条件与呈现设置");
 const manage = z.union([
   save,
-  save.omit({ query: true }).extend({ from_run_id: name }),
+  save.omit({ query: true }).extend({ from_run_id: runIdRef }),
   reportPatch.extend({
     presentation: presentationIntent.optional(),
     action: z.literal("update"),
-    from_run_id: name.optional(),
+    from_run_id: runIdRef.optional(),
     ...reportTarget,
   }),
   z.strictObject({ action: z.enum(["archive", "restore"]), ...reportTarget }),
@@ -117,7 +118,13 @@ export function createCapabilities(s: Services, baseUrl: string) {
     search_catalog: define(
       "search_catalog",
       "检索可用指标、维度、业务术语和期间。",
-      z.strictObject({ terms: names.optional() }),
+      z.strictObject({
+        terms: names
+          .optional()
+          .describe(
+            "省略时返回可见目录的精简概览；传入业务术语或成员名时返回命中成员的完整定义、口径与 ai_context",
+          ),
+      }),
       z.object({
         domains: z.array(manifestSchema.shape.domains.element.extend({ member_count: z.int() })),
         member_counts: z.object({ metrics: z.int(), dimensions: z.int(), terms: z.int() }),
@@ -160,7 +167,7 @@ export function createCapabilities(s: Services, baseUrl: string) {
     ),
     run_query: define(
       "run_query",
-      "执行语义查询并返回数据、各列口径和控制台链接。省略 presentation 时按查询形态选择默认图型。",
+      "执行语义查询，返回 run_id、聚合结果、各列口径和控制台链接；run_id 可用于结果卡、构成记录、CSV 导出或保存报告。省略 presentation 时按查询形态选择默认图型。",
       queryInput.extend({ presentation: presentationIntent.optional() }),
       queryRunResponseDto.extend({
         presentation: presentationIntent,
@@ -203,7 +210,7 @@ export function createCapabilities(s: Services, baseUrl: string) {
     ),
     export_csv: define(
       "export_csv",
-      "生成查询结果的限时 CSV 下载链接。",
+      "生成查询结果的限时 CSV 导出，返回 MCP 资源与浏览器下载链接。",
       exportSource,
       z.object({ download_url: z.url(), resource_uri: z.url(), expires_at: z.iso.datetime() }),
       (p, i) => s.query.createExportTicket(p, i),
@@ -217,7 +224,7 @@ export function createCapabilities(s: Services, baseUrl: string) {
     ),
     manage_report: define(
       "manage_report",
-      "保存、更新、归档或恢复报告。保存和更新可引用本人的查询运行。",
+      "保存、更新、归档或恢复报告。",
       manage,
       reportList,
       (p, i) => {

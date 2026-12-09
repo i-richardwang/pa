@@ -71,7 +71,12 @@ export const timeSpec = z.discriminatedUnion("kind", [
   z
     .strictObject({ kind: z.literal("range"), ...period.shape, grain: calendarGrain, compare })
     .refine((v) => v.from <= v.to, "起始月不得晚于结束月"),
-  z.strictObject({ kind: z.literal("observation"), selection: observationSelection }),
+  z.strictObject({
+    kind: z.literal("observation"),
+    selection: observationSelection.describe(
+      "期次 id、ids 与 compare_id 取自 list_dimension_values",
+    ),
+  }),
 ]);
 export type TimeSpec = z.infer<typeof timeSpec>;
 export function allowedGrainsForTime(spec: TimeSpec | null): CalendarGrain[] {

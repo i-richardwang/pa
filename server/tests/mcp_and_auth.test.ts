@@ -233,6 +233,8 @@ test("Open mode serves MCP tools, widgets and CSV exports over Streamable HTTP",
     assert.equal((await json(await fetch(`${base}/readyz`))).ok, true);
     const list = await rpcResult(await rpc(base, "tools/list", {}));
     for (const tool of list.tools) assert.equal(tool.inputSchema.type, "object", tool.name);
+    const runQueryTool = list.tools.find((t: { name: string }) => t.name === "run_query");
+    assert.match(runQueryTool.inputSchema.properties.query.properties.org_filter.description, /\S/);
     const names = list.tools.map((t: { name: string }) => t.name);
     assert.equal(names.length, 10);
     for (const tool of list.tools) {

@@ -78,7 +78,7 @@ export function serveMcp(
       { name: "pa", version: "0.2.0" },
       {
         instructions:
-          "先检索可见指标与期间，再执行语义查询。使用结果卡片展示分析，构成记录仅在授权的明细卡片内显示。",
+          "先检索可见目录与期间，再执行语义查询。只依据当前目录和查询结果作答，不凭记忆补写指标、口径或数值。描述对比变化时沿用结果中的对照标签。空值（含未发布、未观测与受保护单元格）不等于 0。使用结果卡片展示分析，构成记录仅在授权的明细卡片内显示。",
       },
     );
     const securitySchemes = authenticated
@@ -195,7 +195,9 @@ export function serveMcp(
         tool,
         {
           title: capabilityTitles[tool],
-          description: records ? "在卡片中查看授权单元格明细。" : "打开查询结果卡片。",
+          description: records
+            ? "在卡片中查看一个指标单元格的授权构成记录。"
+            : "打开查询结果卡片。",
           inputSchema: records
             ? caps.inspect_records.inputSchema
             : z.strictObject({ run_id: name }),
