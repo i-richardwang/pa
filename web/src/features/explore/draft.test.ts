@@ -741,4 +741,59 @@ describe("draft state helpers", () => {
     expect(switchPresentationType(vertical, "line", pool)).toEqual({ type: "line" });
     expect(switchPresentationType(vertical, "table", pool)).toEqual({ type: "table" });
   });
+
+  test("生成列标识时会避开即将补全的层级祖先维度及其标签列", () => {
+    const baseMeasure = MOCK_CATALOG.measures[0];
+    if (!baseMeasure) throw new Error("missing base measure");
+    const catalog: CatalogDto = {
+      ...MOCK_CATALOG,
+      hierarchies: [{ id: "geo", levels: ["region", "city"] }],
+      dimensions: [
+        {
+          id: "region",
+          title: "大区",
+          description: "大区编码",
+          type: "string",
+          dimension_group: "org",
+          entity_label: "region_name",
+          numeric_filterable: false,
+          hierarchies: ["geo"],
+        },
+        {
+          id: "region_name",
+          title: "大区名称",
+          description: "大区显示名",
+          type: "string",
+          dimension_group: "org",
+          numeric_filterable: false,
+          hierarchies: [],
+        },
+        {
+          id: "city",
+          title: "城市",
+          description: "所在城市",
+          type: "string",
+          dimension_group: "org",
+          numeric_filterable: false,
+          hierarchies: ["geo"],
+        },
+      ],
+      measures: [
+        {
+          ...baseMeasure,
+          id: "region",
+          title: "大区覆盖数",
+          feasibility: {
+            ...baseMeasure.feasibility,
+            hierarchies: [{ levels: ["region", "city"] }],
+            dimensions: ["region", "region_name", "city"],
+          },
+        },
+      ],
+    };
+    const grouped = addDimension(createEmptyDraft({ catalog }), "city");
+    const added = addMetricColumn(grouped, "region", catalog);
+    expect(added.query.columns[0]?.key).toBe("region_2");
+    expect(validateDraftFeasibility(catalog, added.query)).toEqual([]);
+  });
 });

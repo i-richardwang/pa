@@ -1,12 +1,15 @@
 import { columnDisplayTitle } from "#/lib/query_history";
 import { sortWaves } from "#/lib/catalog_waves";
-import type {
-  CatalogDto,
-  Presentation,
-  PrincipalDto,
-  SemanticQuery,
-  ValueFormat,
-  Wave,
+import {
+  TIME_BUCKET_KEY,
+  buildFeasibilityCatalog,
+  occupiedColumnKeys,
+  type CatalogDto,
+  type Presentation,
+  type PrincipalDto,
+  type SemanticQuery,
+  type ValueFormat,
+  type Wave,
 } from "@pa/semantic";
 
 export type QueryColumn = SemanticQuery["columns"][number];
@@ -122,14 +125,20 @@ function normalizeAsciiSlug(raw: string, fallback: string): string {
   return cleaned || fallback;
 }
 
-export function nextColumnKey(query: SemanticQuery, base: string, catalog?: CatalogDto): string {
+export function nextColumnKey(
+  query: SemanticQuery,
+  base: string,
+  catalog?: CatalogDto,
+  extraMetrics?: readonly string[],
+): string {
   const stem = normalizeAsciiSlug(base, "col");
-  const reserved = new Set<string>(["bucket_idx", ...query.columns.map((c) => c.key)]);
-  for (const dimId of query.dimensions ?? []) {
-    reserved.add(dimId);
-    const labelCol = catalog?.dimensions.find((d) => d.id === dimId)?.entity_label;
-    if (labelCol) reserved.add(labelCol);
-  }
+  const reserved = catalog
+    ? occupiedColumnKeys(buildFeasibilityCatalog(catalog), query, extraMetrics)
+    : new Set<string>([
+        TIME_BUCKET_KEY,
+        ...(query.dimensions ?? []),
+        ...query.columns.map((c) => c.key),
+      ]);
   let candidate = stem;
   let suffix = 2;
   while (reserved.has(candidate)) {

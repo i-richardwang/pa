@@ -170,7 +170,7 @@ export function metricCandidateReason(
 
   const candidateColumn: MetricColumn = {
     kind: "metric",
-    key: nextColumnKey(query, metricId, catalog),
+    key: nextColumnKey(query, metricId, catalog, [metricId]),
     metric: metricId,
   };
   const candidateQuery: SemanticQuery = {

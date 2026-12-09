@@ -9,6 +9,7 @@ export * from "./presentation.ts";
 export * from "./time_contract.ts";
 export * from "./query_result.ts";
 export {
+  TIME_BUCKET_KEY,
   name,
   names,
   orgScope,

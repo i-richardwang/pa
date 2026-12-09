@@ -27,6 +27,18 @@ test("strict declarations reject unknown fields and unresolved member references
   );
 });
 
+test("the time bucket column is reserved for both dimension and metric identifiers", () => {
+  const dimension = { ...dataset.dimensions[0], id: "bucket_idx" };
+  assert.throws(
+    () => assemble({ datasets: [{ ...dataset, dimensions: [...dataset.dimensions, dimension] }] }),
+    /bucket_idx is reserved/,
+  );
+  assert.throws(
+    () => assemble({ metrics: [{ ...count, id: "bucket_idx" }] }),
+    /bucket_idx is reserved/,
+  );
+});
+
 test("dataset parquet declarations are confined to a file in the publication directory", () => {
   for (const parquet of [
     "../outside.parquet",

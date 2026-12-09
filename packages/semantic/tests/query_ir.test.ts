@@ -109,10 +109,12 @@ test("share denominators respect completed hierarchies and column field names", 
     problems({ columns: [{ ...share, over_dimension: "city" }], dimensions: ["city"] }),
     [],
   );
-  assert.equal(
-    problems({ columns: [{ ...metric(), key: "region" }], dimensions: ["city"] })[0].code,
-    "field_collision",
-  );
+  for (const key of ["bucket_idx", "region"]) {
+    assert.equal(
+      problems({ columns: [{ ...metric(), key }], dimensions: ["city"] })[0].code,
+      "field_collision",
+    );
+  }
 });
 
 test("bucket budget includes the baseline and reports a localized diagnostic", () => {

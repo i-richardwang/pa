@@ -1,7 +1,19 @@
 import { z } from "zod";
-import { id, label, decimals, predicates, nonNullScalar, valueFormat } from "./primitives.ts";
+import {
+  TIME_BUCKET_KEY,
+  id,
+  label,
+  decimals,
+  predicates,
+  nonNullScalar,
+  valueFormat,
+} from "./primitives.ts";
 import { timeContract } from "./time_contract.ts";
 
+const memberId = id.refine(
+  (value) => value !== TIME_BUCKET_KEY,
+  `${TIME_BUCKET_KEY} is reserved for the time axis`,
+);
 const named = { id, title: label, description: label };
 const group = z.strictObject(named);
 const observation = z.strictObject({
@@ -46,7 +58,7 @@ export const manifestSchema = z.strictObject({
 });
 export const dimension = z
   .strictObject({
-    id,
+    id: memberId,
     column: id,
     transform: z
       .strictObject({
@@ -175,6 +187,7 @@ const formula: z.ZodType<Formula> = z.lazy(() =>
 );
 const metricFields = {
   ...named,
+  id: memberId,
   domain: id.optional(),
   format: valueFormat,
   decimals: decimals.optional(),

@@ -1,6 +1,7 @@
 import type { CatalogDto } from "./api_contracts.ts";
 import { z } from "zod";
 import {
+  TIME_BUCKET_KEY,
   calcOperand,
   id,
   orgSelection,
@@ -216,7 +217,10 @@ export function metricDatasets(c: SemanticCatalog, metrics: Iterable<Metric>) {
   for (const metric of metrics) visit(metric);
   return datasets;
 }
-export function queryHierarchies(catalog: SemanticCatalog | FeasibilityCatalog, q: SemanticQuery) {
+export function queryHierarchies(
+  catalog: SemanticCatalog | FeasibilityCatalog,
+  q: Pick<SemanticQuery, "columns">,
+) {
   if (!("datasets" in catalog)) {
     return q.columns.flatMap((col) =>
       col.kind === "calc"
@@ -252,7 +256,7 @@ export function metricIsAdditive(metric: Metric) {
 }
 
 export function completeGroupingDimensions(
-  q: SemanticQuery,
+  q: Pick<SemanticQuery, "dimensions" | "filters" | "columns">,
   dimensions: FeasibilityCatalog["dimensions"],
   hierarchies: readonly { levels: readonly string[] }[],
 ): string[] {
@@ -274,6 +278,38 @@ export function completeGroupingDimensions(
     if (selected.includes(key)) grouped.add(key);
   }
   return [...grouped];
+}
+function reservedDimensionResultKeys(
+  dimensions: FeasibilityCatalog["dimensions"],
+  expanded: Iterable<string>,
+): Set<string> {
+  const reserved = new Set<string>([TIME_BUCKET_KEY]);
+  for (const key of expanded) {
+    reserved.add(key);
+    const label = dimensions.get(key)?.entity_label;
+    if (label) reserved.add(label);
+  }
+  return reserved;
+}
+export function occupiedColumnKeys(
+  catalog: SemanticCatalog | FeasibilityCatalog,
+  q: Pick<SemanticQuery, "dimensions" | "filters" | "columns">,
+  extraMetrics: readonly string[] = [],
+): Set<string> {
+  const candidate = extraMetrics.length
+    ? {
+        ...q,
+        columns: [
+          ...q.columns,
+          ...extraMetrics.map((metric) => ({ kind: "metric" as const, key: metric, metric })),
+        ],
+      }
+    : q;
+  const hierarchies = queryHierarchies(catalog, candidate);
+  const expanded = completeGroupingDimensions(candidate, catalog.dimensions, hierarchies);
+  const occupied = reservedDimensionResultKeys(catalog.dimensions, expanded);
+  for (const col of q.columns) occupied.add(col.key);
+  return occupied;
 }
 export function rankingGrain(
   target: string,
@@ -325,16 +361,7 @@ export function validateQueryFeasibility(
       "层级补全后的分组维度超过 12 个",
       "请减少分组维度。",
     );
-  if (
-    expanded.has("bucket_idx") ||
-    [...expanded].some((k) => catalog.dimensions.get(k)?.entity_label === "bucket_idx")
-  )
-    issue("field_collision", "dimensions", "分组字段与期间标识重名", "请选择其他分组维度。");
-  const reserved = new Set([
-    "bucket_idx",
-    ...expanded,
-    ...[...expanded].map((k) => catalog.dimensions.get(k)?.entity_label),
-  ]);
+  const reserved = reservedDimensionResultKeys(catalog.dimensions, expanded);
   for (const k of columns.keys())
     if (reserved.has(k))
       issue("field_collision", "columns", `结果列与分组字段重名：${k}`, "请修改列标识。");

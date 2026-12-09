@@ -20,7 +20,7 @@ export function addMetricColumn(
   metricId: string,
   catalog?: CatalogDto,
 ): WorkbenchDraft {
-  const key = nextColumnKey(draft.query, metricId, catalog);
+  const key = nextColumnKey(draft.query, metricId, catalog, [metricId]);
   const column: MetricColumn = { kind: "metric", key, metric: metricId };
   const untouchedTime =
     draft.query.columns.length === 0 &&
@@ -43,7 +43,7 @@ export function addPercentOfTotalColumn(
   catalog?: CatalogDto,
   title?: string,
 ): WorkbenchDraft {
-  const key = nextColumnKey(draft.query, `${metricId}_share`, catalog);
+  const key = nextColumnKey(draft.query, `${metricId}_share`, catalog, [metricId]);
   const column: PercentOfTotalColumn = {
     kind: "percent_of_total",
     key,
