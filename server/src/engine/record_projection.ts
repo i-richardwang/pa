@@ -37,42 +37,78 @@ export async function projectRecords(
 ) {
   const snapshot = boundSnapshot(engine, expectedSnapshotFingerprint);
   if (!canInspect(engine.catalog, viewer)) throw new ForbiddenError();
-  const parsed = projectionSchema.safeParse(input);
-  if (!parsed.success) throw new ValidationError(parsed.error.message);
-  const opts = parsed.data,
+  const opts = projectionSchema.parse(input),
     principal = withQueryOrgFilter(viewer, opts.query.org_filter),
     c = authorizeCatalog(engine.catalog, principal);
   const plan = compileQuery(c, snapshot, principal, opts.query);
   const col = plan.q.columns.find((candidate) => candidate.key === opts.column);
-  if (col?.kind !== "metric") throw new ValidationError("Select a single metric column");
+  if (col?.kind !== "metric")
+    throw ValidationError.at({
+      code: "invalid_column",
+      field: "column",
+      message: "column 必须指定查询结果中的单个指标列",
+      suggestion: "请将 column 设为查询结果中指标列的 key。",
+    });
   const m = requireReference(c.metrics, col.metric);
   const leaf = m.canDrilldown ? drillLeaf(c, m) : undefined;
-  if (!leaf) throw new ForbiddenError("Record projection unavailable");
+  if (!leaf) throw new ForbiddenError("该指标不支持或当前账号无权查看构成记录");
   const d = requireReference(c.datasets, leaf.dataset);
   const rs = d.record_set;
   if (!rs) throw new Error(`Missing record set for ${d.id}`);
   const { bucket_idx, ...coords } = opts.cell_coordinates;
   const bucket = bucket_idx ?? (plan.time.axis.length === 1 ? 0 : undefined);
   if (bucket === undefined || bucket >= plan.time.axis.length)
-    throw new ValidationError("Select one result bucket");
+    throw ValidationError.at({
+      code: "invalid_bucket",
+      field: "cell_coordinates.bucket_idx",
+      message: "cell_coordinates.bucket_idx 缺失或超出结果的期间范围",
+      suggestion: "请从单元格所在结果行复制 bucket_idx。",
+    });
   const keys = opts.summary ? [] : plan.dimensions;
   if (opts.summary && (!plan.q.summary || !plan.dimensions.length))
-    throw new ValidationError("Grand total unavailable");
+    throw ValidationError.at({
+      code: "summary_unavailable",
+      field: "summary",
+      message: "当前查询未包含总计行，无法按 summary 定位总计单元格",
+      suggestion:
+        '仅在分组查询启用 summary: "grand_total" 时传入 summary: true，否则移除 summary 并填写分组坐标。',
+    });
   if (opts.summary && Object.keys(coords).length)
-    throw new ValidationError("Grand total cells take only bucket_idx");
+    throw ValidationError.at({
+      code: "invalid_coordinates",
+      field: "cell_coordinates",
+      message: "定位总计单元格时 cell_coordinates 只能包含 bucket_idx",
+      suggestion: "请移除 cell_coordinates 中的分组维度取值。",
+    });
   if (
     keys.some((k) => !Object.hasOwn(coords, k)) ||
     Object.keys(coords).some((k) => !keys.includes(k))
   )
-    throw new ValidationError("Exact grouping coordinates required");
+    throw ValidationError.at({
+      code: "invalid_coordinates",
+      field: "cell_coordinates",
+      message: "cell_coordinates 必须精确包含当前查询的全部分组维度键，不能缺少或包含额外字段",
+      suggestion:
+        "请按结果行的分组维度列逐一填写 cell_coordinates，不含标签列（多期间结果另含 bucket_idx）。",
+    });
   for (const key of keys) {
     const { type } = requireReference(c.dimensions, key);
     if (coords[key] !== null && typeof coords[key] !== (type === "date" ? "string" : type))
-      throw new ValidationError(`Invalid coordinate type: ${key}`);
+      throw ValidationError.at({
+        code: "invalid_coordinate_type",
+        field: `cell_coordinates.${key}`,
+        message: `分组坐标 cell_coordinates.${key} 的取值类型无效`,
+        suggestion: "请按结果行中该维度列的实际类型（或 null）填写取值。",
+      });
   }
   const sort = opts.sort;
   if (sort && !rs.fields.some((f) => f.member === sort.member))
-    throw new ValidationError("Invalid record sort member");
+    throw ValidationError.at({
+      code: "invalid_record_sort",
+      field: "sort.member",
+      message: `排序字段 sort.member「${sort.member}」不在当前记录集的可用字段中`,
+      suggestion: "请使用返回结果 fields 中的 member 作为 sort.member。",
+    });
   const effective = requireReference(plan.time.byColumn, col.key)[bucket];
   const { scan, reported } = resolveMetricPeriods(leaf, effective);
   const params: Params = [];
@@ -135,7 +171,8 @@ export async function projectRecords(
       `SELECT 1 FROM (${plan.sql}) visible WHERE ${cell.join(" AND ")} LIMIT 1`,
       checks,
     );
-    if (!exists.currentRowCount) throw new NotFoundError("Cell unavailable");
+    if (!exists.currentRowCount)
+      throw new NotFoundError("指定单元格不存在、无数据或受最小样本保护，无法查看构成记录");
     const [total] = (
       await conn.runAndReadAll(`SELECT count(*)::DOUBLE AS n ${base}`, params)
     ).getRowObjectsJson();

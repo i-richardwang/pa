@@ -799,7 +799,7 @@ test("only authorized sources supply a shared observation axis and dimension val
       time: { kind: "observation", selection: { kind: "latest" } },
       columns: [{ ...metric("active_headcount"), time: latest }],
     };
-    await assert.rejects(executeQuery(e, viewer, q), /requires an observation source/);
+    await assert.rejects(executeQuery(e, viewer, q), /支持观测期次的指标/);
     assert.ok(!authorizeCatalog(catalog, viewer).visibleTimeSources.has("survey"));
     const directory = resolveOrgDirectory(
       e.snapshot.orgDirectoryIndex,
@@ -844,7 +844,7 @@ test("full admission queues reject work while readiness stays available and stal
         controller = new AbortController();
       try {
         const waiting = e.acquire(2000, controller.signal);
-        await assert.rejects(e.acquire(), /engine busy/);
+        await assert.rejects(e.acquire(), /查询队列已满/);
         assert.equal((await e.health()).ok, true);
         controller.abort();
         await assert.rejects(waiting, QueryTimeoutError);

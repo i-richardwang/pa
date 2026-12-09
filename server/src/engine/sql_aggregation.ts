@@ -74,7 +74,12 @@ export function planLegs(c: AuthorizedCatalog, q: SemanticQuery, byColumn: Map<s
       if (
         buckets.some((b) => m.time_contract.time_constraints?.grain === "month" && b.from !== b.to)
       )
-        throw new ValidationError(`${m.id} requires monthly comparison buckets`);
+        throw ValidationError.at({
+          code: "month_required",
+          field: "time",
+          message: `「${m.title}」要求按月分桶，所选主期间或对比期间包含非单月期间`,
+          suggestion: "请选择单月或按月分桶的时间设置。",
+        });
       if (
         buckets.some(
           (b) =>
@@ -82,7 +87,12 @@ export function planLegs(c: AuthorizedCatalog, q: SemanticQuery, byColumn: Map<s
             b.from.slice(0, 4) !== b.to.slice(0, 4),
         )
       )
-        throw new ValidationError(`${m.id} requires buckets within a natural year`);
+        throw ValidationError.at({
+          code: "year_required",
+          field: "time",
+          message: `「${m.title}」要求汇总期间位于同一自然年内`,
+          suggestion: "请按年分桶或选择同一自然年内的期间。",
+        });
       if (!("dataset" in m)) continue;
       const key = JSON.stringify([
         m.dataset,

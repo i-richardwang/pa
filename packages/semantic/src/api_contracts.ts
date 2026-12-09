@@ -52,6 +52,7 @@ const position = {
   h: z.int().positive(),
 };
 const fitsGrid = (t: { x: number; w: number }) => t.x + t.w <= 12;
+const GRID_WIDTH_ERROR = "卡片宽度超出 12 列网格，请调整 x 和 w 使 x + w <= 12";
 const reportTile = z.strictObject({
   ...position,
   id: name.optional(),
@@ -66,7 +67,7 @@ const textTile = z.strictObject({
 });
 export const boardTile = z
   .discriminatedUnion("type", [reportTile, textTile])
-  .refine(fitsGrid, "Tile exceeds grid width");
+  .refine(fitsGrid, GRID_WIDTH_ERROR);
 export const boardCreate = z.strictObject({ name, visibility: visibility.optional() });
 export const revision = z.int().positive();
 export const reportPublicationConsent = z.strictObject({ id: name, if_revision: revision });
@@ -176,7 +177,7 @@ const boardTileDto = z
     }),
     textTile,
   ])
-  .refine(fitsGrid, "Tile exceeds grid width");
+  .refine(fitsGrid, GRID_WIDTH_ERROR);
 export const boardDto = asset.extend({
   tiles: z.array(boardTileDto),
   default_filters: boardDefaults,

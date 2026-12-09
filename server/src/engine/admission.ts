@@ -1,4 +1,4 @@
-import { EngineError, QueryTimeoutError } from "./errors.ts";
+import { EngineClosedError, EngineError, QueryTimeoutError } from "./errors.ts";
 
 export function createAdmission(maxActive: number, maxExports: number, maxQueue: number) {
   let active = 0,
@@ -25,10 +25,10 @@ export function createAdmission(maxActive: number, maxExports: number, maxQueue:
   }
   return {
     async enter(deadline: number, exporting: boolean, signal?: AbortSignal) {
-      if (closed) throw new EngineError(503, "Engine closed");
+      if (closed) throw new EngineClosedError();
       if (signal?.aborted || Date.now() >= deadline) throw new QueryTimeoutError();
       if (available(exporting)) return reserve(exporting);
-      if (queue.length >= maxQueue) throw new EngineError(429, "Query engine busy");
+      if (queue.length >= maxQueue) throw new EngineError(429, "查询队列已满，请稍后重试");
       return new Promise<() => void>((resolve, reject) => {
         function remove() {
           queue.splice(queue.indexOf(waiter), 1);
@@ -57,7 +57,7 @@ export function createAdmission(maxActive: number, maxExports: number, maxQueue:
     },
     close() {
       closed = true;
-      for (const waiter of [...queue]) waiter.reject(new EngineError(503, "Engine closed"));
+      for (const waiter of [...queue]) waiter.reject(new EngineClosedError());
       if (!active) drained.resolve();
       return drained.promise;
     },

@@ -7,7 +7,7 @@ export const names = z.array(name).max(500);
 export const orgSelection = z.strictObject({
   organizations: names.optional(),
   department_ids: z
-    .array(name.refine((v) => !v.includes("/")))
+    .array(name.refine((v) => !v.includes("/"), "部门 ID 不能包含「/」，请传入单个部门 ID"))
     .max(500)
     .optional(),
 });
@@ -73,7 +73,9 @@ export function predicates<K extends string>(key: K, maxValues?: number) {
     z.strictObject({
       ...field,
       op: z.literal("between"),
-      value: z.tuple([z.number(), z.number()]).refine(([a, b]) => a <= b, "Reversed numeric range"),
+      value: z
+        .tuple([z.number(), z.number()])
+        .refine(([a, b]) => a <= b, "数值区间下界不能大于上界，请按 [最小值, 最大值] 顺序填写"),
     }),
   ] as const;
 }

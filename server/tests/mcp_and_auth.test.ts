@@ -443,10 +443,21 @@ test("Open mode serves MCP tools, widgets and CSV exports over Streamable HTTP",
       },
       { row_count: run.result.rows.length },
     );
+    const invalidInput = await rpcResult(
+      await rpc(base, "tools/call", {
+        name: "list_dimension_values",
+        arguments: { dimension: 123 },
+      }),
+    );
+    assert.equal(invalidInput.isError, true);
+    assert.match(
+      invalidInput.content[0].text,
+      /^Input validation error: Invalid arguments for tool list_dimension_values: .*[\u4e00-\u9fff]/,
+    );
     const saved = report.reports[0];
     assert.throws(
       () => services.reports.restoreRevision(localAdmin, saved.id, 1, 2),
-      /Revision changed/,
+      /文档版本已更新/,
     );
     const competing = await Promise.allSettled(
       ["First", "Second"].map(async (name) =>
@@ -624,14 +635,17 @@ test("Live session, API key and OAuth authorization, revocation and ban across a
     const inaccessible = await rpcEnvelope(
       await rpc(base, "resources/read", { uri: ticket.resource_uri }, otherKey.key),
     );
-    assert.match(inaccessible.error.message, /Export ticket unavailable/);
+    assert.match(inaccessible.error.message, /导出凭证不存在/);
     assert.match(
       await (
         await fetch(ticket.download_url, { headers: { Authorization: `Bearer ${key.key}` } })
       ).text(),
       /org/,
     );
-    await assert.rejects(services.users.setBanned(principal, user.id, true), /own account/);
+    await assert.rejects(
+      services.users.setBanned(principal, user.id, true),
+      /不能停用当前登录账号/,
+    );
     const revoke = await services.keys.create(principal, { name: "Revoke" });
     await services.keys.revoke(principal, revoke.id);
     assert.equal((await rpc(base, "tools/list", {}, revoke.key)).status, 401);
@@ -641,7 +655,7 @@ test("Live session, API key and OAuth authorization, revocation and ban across a
       sensitiveScopes: [],
     });
     assert.equal((await current()).role, "viewer");
-    await assert.rejects(services.users.list(await current()), /Access denied/);
+    await assert.rejects(services.users.list(await current()), /当前账号无权执行此操作/);
     for (const credential of [key.key, token]) {
       const r = await rpcResult(
         await rpc(

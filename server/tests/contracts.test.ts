@@ -262,7 +262,7 @@ test("package assembly isolates protected record columns and guarded value depen
             agg: { op: "period_average", value: { op, column: "score" } },
           },
         ]),
-      /Invalid input|Invalid option/,
+      /无效输入|无效选项/,
     );
   }
 });

@@ -17,9 +17,9 @@ import {
 } from "./access_control.ts";
 import { createAdmission } from "./admission.ts";
 import {
-  EngineError,
-  ForbiddenError,
+  EngineClosedError,
   NotFoundError,
+  OrgScopeForbiddenError,
   QueryTimeoutError,
   ConflictError,
 } from "./errors.ts";
@@ -241,7 +241,8 @@ export async function createDuckDbEngine(options: Options) {
   ) {
     const auth = authorizeCatalog(catalog, p),
       dim = auth.dimensions.get(dimensionId);
-    if (!dim || dim.internal) throw new NotFoundError("Dimension unavailable");
+    if (!dim || dim.internal)
+      throw new NotFoundError("维度不存在或当前账号无权访问，请先从目录查询可用维度");
     const { visibleDatasets } = auth;
     const source = catalog.manifest.time_sources.find(
       (s) =>
@@ -291,7 +292,7 @@ export async function createDuckDbEngine(options: Options) {
           d.dimensions.some((v) => v.id === dimensionId && !v.internal),
       )
       .map(select);
-    if (!parts.length) throw new ForbiddenError("No applicable organization or department scope");
+    if (!parts.length) throw new OrgScopeForbiddenError();
     const rank = dim.value_order
       ? `CASE v ${dim.value_order.map((v, i) => `WHEN ${bind(params, v)} THEN ${i}`).join(" ")} ELSE ${dim.value_order.length} END,`
       : "";
@@ -310,7 +311,7 @@ export async function createDuckDbEngine(options: Options) {
     acquire,
     acquireExport: () => acquire(queryTimeoutMs, undefined, true),
     async health() {
-      if (closed) throw new EngineError(503, "Engine closed");
+      if (closed) throw new EngineClosedError();
       const snap = snapshot;
       await access(join(snap.versionDir, "manifest.json"), constants.R_OK);
       return {

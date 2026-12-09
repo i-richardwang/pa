@@ -8,7 +8,7 @@ export const ident = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
 export function dimensionSql(dataset: Dataset, id: string) {
   const d = dataset.dimensions.find((d) => d.id === id);
-  if (!d) throw new ValidationError(`Unknown dimension on ${dataset.id}: ${id}`);
+  if (!d) throw new ValidationError(`维度「${id}」在当前数据集不可用，请从目录选择可用维度`);
   const col = ident(d.column);
   if (d.transform)
     return `substr(CAST(${col} AS VARCHAR), ${d.transform.start}, ${d.transform.length})`;

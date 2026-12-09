@@ -1,3 +1,8 @@
+import { z } from "zod";
+
+// 服务端、Web 控制台与 MCP 卡片共同加载本包，zod 校验报错在此统一使用中文。
+z.config(z.locales.zhCN());
+
 export * from "./package_schema.ts";
 export * from "./query_ir.ts";
 export * from "./presentation.ts";
