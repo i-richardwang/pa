@@ -1,4 +1,10 @@
-import type { visibility, AppErrorCode, AppErrorPayload } from "@pa/semantic";
+import {
+  authErrorMessage,
+  authStatusMessage,
+  type visibility,
+  type AppErrorCode,
+  type AppErrorPayload,
+} from "@pa/semantic";
 import { z } from "zod";
 import { APIError } from "better-auth";
 import {
@@ -78,8 +84,15 @@ export function describeError(e: unknown): { status: number; error: AppErrorPayl
         details: e.issues.map((i) => ({ field: i.path.join("."), message: i.message })),
       },
     };
-  if (e instanceof EngineError || (e instanceof APIError && e.statusCode < 500)) {
-    const status = e instanceof EngineError ? e.status : e.statusCode;
+  if (e instanceof APIError && e.statusCode >= 400 && e.statusCode < 500) {
+    const code = e.body?.error ?? e.body?.code;
+    const status = code === "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL" ? 409 : e.statusCode;
+    const message =
+      authErrorMessage(code) ?? authStatusMessage(status) ?? "认证请求失败，请检查请求后重试";
+    return { status, error: { code: codes[status] ?? "INTERNAL_ERROR", message } };
+  }
+  if (e instanceof EngineError) {
+    const status = e.status;
     return {
       status,
       error: {

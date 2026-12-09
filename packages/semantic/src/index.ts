@@ -23,4 +23,5 @@ export {
   decimals,
 } from "./primitives.ts";
 export * from "./api_contracts.ts";
+export * from "./auth_errors.ts";
 export { publicationManifest } from "./publication.ts";

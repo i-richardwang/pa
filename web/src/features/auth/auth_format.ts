@@ -1,5 +1,10 @@
-import type { CatalogDto, PrincipalDto } from "@pa/semantic";
-import { getErrorMessage } from "#/lib/errors";
+import {
+  authErrorMessage,
+  authStatusMessage,
+  type CatalogDto,
+  type PrincipalDto,
+} from "@pa/semantic";
+import { parseAppErrorPayload } from "#/lib/errors";
 
 export const ROLE_LABELS: Record<PrincipalDto["role"], string> = {
   admin: "管理员",
@@ -18,14 +23,6 @@ const OAUTH_SCOPE_TITLES: Record<string, string> = {
 const SENSITIVE_SCOPE_FALLBACK_LABELS: Record<string, string> = {
   restricted_metrics: "受限指标",
   restricted_detail: "实名明细",
-};
-
-const BETTER_AUTH_ERROR_MAP: Record<string, string> = {
-  INVALID_EMAIL_OR_PASSWORD: "邮箱或密码不正确。",
-  INVALID_PASSWORD: "邮箱或密码不正确。",
-  USER_NOT_FOUND: "邮箱或密码不正确。",
-  BANNED_USER: "该账号已被停用，请联系管理员。",
-  TOO_MANY_REQUESTS: "尝试次数过多，请稍后再试。",
 };
 
 const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
@@ -130,18 +127,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-export function resolveAuthErrorMessage(body: unknown, fallbackMessage: string): string {
+export function resolveAuthErrorMessage(
+  body: unknown,
+  fallbackMessage: string,
+  status?: number,
+): string {
+  const structured = parseAppErrorPayload(body);
+  if (structured) return structured.message;
   if (isRecord(body)) {
-    const code = typeof body.code === "string" ? body.code : null;
-    if (code && code in BETTER_AUTH_ERROR_MAP) {
-      return BETTER_AUTH_ERROR_MAP[code];
-    }
-    if (
-      typeof body.message === "string" &&
-      body.message.toLowerCase().includes("invalid email or password")
-    ) {
-      return "邮箱或密码不正确。";
-    }
+    const code = typeof body.error === "string" ? body.error : body.code;
+    const mapped = authErrorMessage(code);
+    if (mapped) return mapped;
   }
-  return getErrorMessage(body, fallbackMessage);
+  if (status === 429) return authStatusMessage(429) ?? fallbackMessage;
+  return fallbackMessage;
 }

@@ -149,6 +149,24 @@ function installHappyDom(): {
   };
 }
 
+test("认证错误优先显示结构化与已知原因，429 按状态提示，未知英文消息回退页面提示", async () => {
+  const { resolveAuthErrorMessage } = await import("./auth_format");
+  const fallback = "提交失败，请重试。";
+  for (const [body, status, expected] of [
+    [{ code: "EMAIL_NOT_VERIFIED", message: "Email not verified" }, 403, "请先验证邮箱后再登录"],
+    [
+      { error: "invalid_client", error_description: "Invalid client" },
+      400,
+      "授权客户端无效，请从客户端重新连接",
+    ],
+    [{ message: "Too many requests. Please try again later." }, 429, "请求次数过多，请稍后重试"],
+    [{ code: "UNKNOWN_REASON", message: "Unknown reason" }, 400, fallback],
+    [{ error: { code: "FORBIDDEN", message: "请求来源未获授权" } }, 403, "请求来源未获授权"],
+  ] as const) {
+    expect(resolveAuthErrorMessage(body, fallback, status)).toBe(expected);
+  }
+});
+
 describe("Auth / Consent / Account / API Keys 交互", () => {
   let dom: ReturnType<typeof installHappyDom>;
   let rtl: typeof import("@testing-library/react/pure");
@@ -331,6 +349,54 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     rtl.fireEvent.click(view.getByRole("button", { name: "登录" }));
     await rtl.waitFor(() => {
       expect(navigated).toEqual(["/boards"]);
+    });
+  });
+
+  test("LoginPage 与 ConsentPage 对 429 限流和网络异常给出正确的中文恢复提示", async () => {
+    const { LoginPage, ConsentPage } = authMod;
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ message: "Too many requests. Please try again later." }), {
+        status: 429,
+        headers: { "Content-Type": "application/json" },
+      })) as unknown as typeof fetch;
+
+    const login = renderWithQuery(<LoginPage />);
+    const loginView = rtl.within(login.container);
+    rtl.fireEvent.change(loginView.getByLabelText("邮箱"), { target: { value: "a@example.com" } });
+    rtl.fireEvent.change(loginView.getByLabelText("密码"), { target: { value: "secret123" } });
+    rtl.fireEvent.click(loginView.getByRole("button", { name: "登录" }));
+    await rtl.waitFor(() => {
+      expect(loginView.getByRole("alert").textContent).toContain("请求次数过多，请稍后重试");
+    });
+
+    globalThis.fetch = (async () => {
+      throw new TypeError("Failed to fetch");
+    }) as unknown as typeof fetch;
+    rtl.fireEvent.click(loginView.getByRole("button", { name: "登录" }));
+    await rtl.waitFor(() => {
+      const alertText = loginView.getByRole("alert").textContent ?? "";
+      expect(alertText).toContain("请检查网络连接后重试");
+      expect(alertText).not.toContain("Failed to fetch");
+    });
+    login.unmount();
+
+    const oauthParams = new URLSearchParams({
+      client_id: "mcp_client_01",
+      redirect_uri: "https://client.example.test/cb",
+      scope: "mcp",
+      sig: "valid_sig",
+    }).toString();
+    const consent = renderWithQuery(<ConsentPage searchStr={`?${oauthParams}`} />);
+    const consentView = rtl.within(consent.container);
+    await rtl.waitFor(() => {
+      expect(consentView.getByText("默认应用")).toBeTruthy();
+    });
+    rtl.fireEvent.click(consentView.getByRole("button", { name: "允许访问" }));
+    await rtl.waitFor(() => {
+      const alertText = consentView.getByRole("alert").textContent ?? "";
+      expect(alertText).toContain("提交失败，请重试或从客户端重新连接");
+      expect(alertText).not.toContain("Failed to fetch");
     });
   });
 
