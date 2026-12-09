@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { id } from "./primitives.ts";
 import { yearMonth } from "./time_contract.ts";
 import {
   chronologicalBucketIndices,
@@ -10,10 +12,21 @@ import type { Bucket, ColumnMetadata, QueryResult, ResultRow } from "./query_res
 
 export const MAX_TABLE_LEAF_COLUMNS = 240;
 
-type TableAxis =
-  | { kind: "metrics" }
-  | { kind: "time"; level: "bucket" | "year" | "month" }
-  | { kind: "field"; column: ColumnMetadata };
+export const tableAxis = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("metrics") }),
+  z.strictObject({ kind: z.literal("time") }),
+  z.strictObject({ kind: z.literal("dimension"), dimension: id }),
+]);
+export type TableAxis = z.infer<typeof tableAxis>;
+
+export function tableAxisKey(axis: TableAxis): string {
+  return axis.kind === "dimension" ? `dimension:${axis.dimension}` : axis.kind;
+}
+
+// 按年份分列的月度表把期间拆成年份与月份两个轴，只由自动布局生成。
+type PivotAxis = TableAxis | { kind: "year" } | { kind: "month" };
+const isTimeAxis = (axis: PivotAxis) =>
+  axis.kind === "time" || axis.kind === "year" || axis.kind === "month";
 
 export type TableAxisValue = {
   key: string;
@@ -54,7 +67,7 @@ type TableStructure = {
   dimensions: ColumnMetadata[];
   measures: ColumnMetadata[];
   hasTime: boolean;
-  columns?: string[];
+  columns?: TableAxis[];
   layout: TableLayoutStatus;
 };
 
@@ -63,8 +76,8 @@ export type TablePresentationPlan = TableStructure &
     | { kind: "flat" }
     | {
         kind: "pivot";
-        rowAxes: TableAxis[];
-        columnAxes: TableAxis[];
+        rowAxes: PivotAxis[];
+        columnAxes: PivotAxis[];
         leaves: TableLeaf[];
         detail: { parts: TableAxisValue[]; sources: ReadonlyMap<string, number> }[];
         summary: ReadonlyMap<string, number>;
@@ -96,7 +109,7 @@ type ResolvedAxis = {
 function resolveAxis(
   result: QueryResult,
   measures: ColumnMetadata[],
-  axis: TableAxis,
+  axis: PivotAxis,
 ): ResolvedAxis {
   if (axis.kind === "metrics") {
     const values = measures.map((measure) => ({
@@ -107,9 +120,9 @@ function resolveAxis(
     const byKey = new Map(values.map((value) => [value.measure.key, value]));
     return { values, valueOf: (_row, measure) => byKey.get(measure.key) };
   }
-  if (axis.kind === "field") {
+  if (axis.kind === "dimension") {
     const keyOf = (row: ResultRow) =>
-      `field:${axis.column.key}:${resultDimensionKey(row[axis.column.key])}`;
+      `field:${axis.dimension}:${resultDimensionKey(row[axis.dimension])}`;
     const byKey = new Map<string, TableAxisValue>();
     result.rows.forEach((row, source) => {
       const key = keyOf(row);
@@ -120,22 +133,18 @@ function resolveAxis(
   const { buckets } = result.metadata;
   const byIndex = new Map<number, TableAxisValue>();
   const byKey = new Map<string, TableAxisValue>();
+  const level = axis.kind === "time" ? "bucket" : axis.kind;
   for (const index of chronologicalBucketIndices(buckets)) {
     const month = buckets[index].from;
     const value =
-      axis.level === "year"
-        ? month.slice(0, 4)
-        : axis.level === "month"
-          ? month.slice(5, 7)
-          : index;
-    const key = `time:${axis.level}:${value}`;
+      level === "year" ? month.slice(0, 4) : level === "month" ? month.slice(5, 7) : index;
+    const key = `time:${level}:${value}`;
     const part = byKey.get(key) ?? { key, value };
     byKey.set(key, part);
     byIndex.set(index, part);
   }
   const values = [...byKey.values()];
-  if (axis.level !== "bucket")
-    values.sort((a, b) => String(a.value).localeCompare(String(b.value)));
+  if (level !== "bucket") values.sort((a, b) => String(a.value).localeCompare(String(b.value)));
   return {
     values,
     valueOf: (row) => {
@@ -190,33 +199,33 @@ function coordinates(axes: ResolvedAxis[], row: ResultRow, measure: ColumnMetada
 const coordinateKey = (parts: TableAxisValue[]) => JSON.stringify(parts.map((part) => part.key));
 
 export function validateTableAxes(
-  columns: readonly string[],
+  columns: readonly TableAxis[],
   dimensions: readonly string[],
   hasTime: boolean,
   includeTotals: boolean,
 ) {
-  const axes = columns.filter((key) => key !== "time" || hasTime);
-  if (new Set(axes).size !== axes.length) {
+  const axes = columns.filter((axis) => axis.kind !== "time" || hasTime);
+  if (new Set(axes.map(tableAxisKey)).size !== axes.length) {
     return {
       valid: false,
       reason: "invalid_axis",
-      message: "表格列轴不能重复，已回退为明细表。",
+      message: "表格列轴不能重复",
     } as const;
   }
-  for (const key of axes) {
-    if (key === "metrics" || key === "time") continue;
-    if (!dimensions.includes(key)) {
+  for (const axis of axes) {
+    if (axis.kind !== "dimension") continue;
+    if (!dimensions.includes(axis.dimension)) {
       return {
         valid: false,
         reason: "missing_axis",
-        message: `表格列轴引用了不存在的维度「${key}」，已回退为明细表。`,
+        message: `表格列轴引用了不存在的维度「${axis.dimension}」`,
       } as const;
     }
     if (includeTotals) {
       return {
         valid: false,
         reason: "summary_conflict",
-        message: "开启总计时业务维度不能留在列轴，已回退为明细表。",
+        message: "开启总计时业务维度不能留在列轴",
       } as const;
     }
   }
@@ -225,7 +234,7 @@ export function validateTableAxes(
 
 export function resolveTablePresentation(
   result: QueryResult,
-  columns?: readonly string[],
+  columns?: readonly TableAxis[],
   includeTotals = result.summary_rows.length > 0,
 ): TablePresentationPlan {
   const dimensions = result.columns.filter((col) => col.role === "dimension" && !col.label_for);
@@ -260,56 +269,57 @@ export function resolveTablePresentation(
   });
   const fallback = (
     reason: Extract<TableLayoutStatus, { state: "fallback" }>["reason"],
-    message: string,
+    cause: string,
   ): TablePresentationPlan => ({
     kind: "flat",
     ...base,
-    layout: { state: "fallback", leafColumns: measures.length, reason, message },
+    layout: {
+      state: "fallback",
+      leafColumns: measures.length,
+      reason,
+      message: `${cause}，已回退为明细表。`,
+    },
   });
 
   if (measures.length > limit) return overLimit(measures.length);
 
-  const fields = dimensions.map((column): TableAxis => ({ kind: "field", column }));
-  const metricAxis: TableAxis = { kind: "metrics" };
-  const timeAxis: TableAxis = { kind: "time", level: "bucket" };
-  let rowAxes: TableAxis[];
-  let columnAxes: TableAxis[];
+  const metricAxis: PivotAxis = { kind: "metrics" };
+  const timeAxis: PivotAxis = { kind: "time" };
+  let rowAxes: PivotAxis[];
+  let columnAxes: PivotAxis[];
 
   if (!axes) {
     if (hasTime && !dimensions.length && isMonthlyYearPivotEligible(buckets)) {
-      rowAxes = [{ kind: "time", level: "month" }];
-      columnAxes = [metricAxis, { kind: "time", level: "year" }];
+      rowAxes = [{ kind: "month" }];
+      columnAxes = [metricAxis, { kind: "year" }];
     } else if (hasTime && (dimensions.length || result.metadata.comparison_pairs?.length)) {
-      rowAxes = fields;
+      rowAxes = dimensions.map(({ key }) => ({ kind: "dimension", dimension: key }));
       columnAxes = [metricAxis, timeAxis];
     } else {
       return flat();
     }
   } else {
     if (!axes.valid) return fallback(axes.reason, axes.message);
-    columnAxes = axes.columns.map((key): TableAxis => {
-      if (key === "metrics") return metricAxis;
-      if (key === "time") return timeAxis;
-      const column = dimensions.find((dimension) => dimension.key === key);
-      if (!column) throw new Error(`表格列轴引用了不存在的维度「${key}」`);
-      return { kind: "field", column };
-    });
-    if (!columnAxes.some((axis) => axis.kind === "metrics")) {
-      const index = columnAxes.indexOf(timeAxis);
+    const selected = axes.columns;
+    columnAxes = [...selected];
+    if (!selected.some((axis) => axis.kind === "metrics")) {
+      const index = columnAxes.findIndex((axis) => axis.kind === "time");
       columnAxes.splice(index < 0 ? columnAxes.length : index, 0, metricAxis);
     }
     if (columnAxes.length === 1) return flat();
-    rowAxes = fields.filter(
-      (axis) => axis.kind !== "field" || !axes.columns.includes(axis.column.key),
+    rowAxes = dimensions.flatMap(({ key }): PivotAxis[] =>
+      selected.some((axis) => axis.kind === "dimension" && axis.dimension === key)
+        ? []
+        : [{ kind: "dimension", dimension: key }],
     );
-    if (hasTime && !axes.columns.includes("time")) rowAxes.push(timeAxis);
+    if (hasTime && !selected.some((axis) => axis.kind === "time")) rowAxes.push(timeAxis);
   }
 
   if (!measures.length) return flat();
   const resolvedRows = rowAxes.map((axis) => resolveAxis(result, measures, axis));
   const resolvedColumns = columnAxes.map((axis) => resolveAxis(result, measures, axis));
   if (resolvedColumns.some((axis) => axis.values.length === 0)) return flat();
-  const timeIndex = columnAxes.findIndex((axis) => axis.kind === "time");
+  const timeIndex = columnAxes.findIndex(isTimeAxis);
   const comparisons =
     timeIndex < 0 ? undefined : comparisonGroups(result, resolvedColumns[timeIndex], measures[0]);
   const valueSets = resolvedColumns.map((axis, index) =>
@@ -353,7 +363,7 @@ export function resolveTablePresentation(
       if (entry.sources.has(columnCoordinate.key)) {
         return fallback(
           "duplicate_coordinate",
-          "同一行轴、列轴与指标坐标对应多条结果，无法在不聚合的前提下透视，已回退为明细表。",
+          "同一行轴、列轴与指标坐标对应多条结果，无法在不聚合的前提下透视",
         );
       }
       entry.sources.set(columnCoordinate.key, source);
@@ -365,16 +375,13 @@ export function resolveTablePresentation(
       const coordinate = coordinates(resolvedColumns, row, measure);
       if (!coordinate) continue;
       if (summary.has(coordinate.key)) {
-        return fallback(
-          "duplicate_coordinate",
-          "总计行在同一列轴与指标坐标上出现多条结果，已回退为明细表。",
-        );
+        return fallback("duplicate_coordinate", "总计行在同一列轴与指标坐标上出现多条结果");
       }
       summary.set(coordinate.key, source);
     }
   }
   const orderedDetail =
-    rowAxes.length === 1 && rowAxes[0].kind === "time"
+    rowAxes.length === 1 && isTimeAxis(rowAxes[0])
       ? resolvedRows[0].values.flatMap((part) => {
           const entry = detail.get(coordinateKey([part]));
           return entry ? [entry] : [];

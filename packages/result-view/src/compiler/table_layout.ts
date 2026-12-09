@@ -1,4 +1,5 @@
 import {
+  requireReference,
   rowBucketIndex,
   type ColumnMetadata,
   type QueryResult,
@@ -126,26 +127,28 @@ export function renderTablePlan(
   }
 
   function axisCell(axis: Axis, part: TableAxisValue): Cell {
-    if (axis.kind === "field" && part.source !== undefined) {
+    if (axis.kind === "dimension" && part.source !== undefined) {
       return resolveDimensionDisplay(
         result.rows[part.source],
-        axis.column.key,
-        labelMap.get(axis.column.key),
+        axis.dimension,
+        labelMap.get(axis.dimension),
       ).display;
     }
-    if (axis.kind === "time") {
-      if (axis.level === "month") return `${Number(part.value)}月`;
-      if (axis.level === "bucket") return bucketLabels[Number(part.value)];
-    }
+    if (axis.kind === "month") return `${Number(part.value)}月`;
+    if (axis.kind === "time") return bucketLabels[Number(part.value)];
     return part.value;
   }
 
   const deltas = comparisonDeltaIndex(result);
+  const dimensionColumns = new Map(dimensions.map((column) => [column.key, column]));
+  const axisHeaders = { metrics: "指标", time: "期间", year: "年份", month: "月份" } as const;
   const rowHeaders = plan.rowAxes.map((axis, index): TableColumn => {
-    const field = axis.kind === "field" ? axis.column : undefined;
-    const level = axis.kind === "time" ? axis.level : undefined;
-    const label = field?.title ?? (level === "month" ? "月份" : level === "year" ? "年份" : "期间");
-    const formatKey = field?.key ?? (level === "bucket" ? "bucket_idx" : (level ?? "metrics"));
+    const label =
+      axis.kind === "dimension"
+        ? requireReference(dimensionColumns, axis.dimension).title
+        : axisHeaders[axis.kind];
+    const formatKey =
+      axis.kind === "dimension" ? axis.dimension : axis.kind === "time" ? "bucket_idx" : axis.kind;
     return {
       kind: "label",
       label,

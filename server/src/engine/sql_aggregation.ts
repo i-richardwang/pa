@@ -128,8 +128,12 @@ export function planGrouping(
   });
   const grand = 2 ** dimKeys.length - 1;
   const bit = (i: number) => 1 << (dimKeys.length - i - 1);
-  const target = q.sort?.limit ? q.sort.dimension : undefined;
-  const rankingDimensions = target ? rankingGrain(target, dimensions, hierarchies) : dimensions;
+  const sort = q.sort;
+  const rankingLevel =
+    sort?.kind === "dimension" ? sort.limit && sort.dimension : sort?.limit?.level;
+  const rankingDimensions = rankingLevel
+    ? rankingGrain(rankingLevel, dimensions, hierarchies)
+    : dimensions;
   const rankingMask = dimensions.reduce(
     (mask, id, i) => (rankingDimensions.includes(id) ? mask : mask | bit(i)),
     0,
@@ -137,10 +141,7 @@ export function planGrouping(
   const rankingKeys = dimKeys.filter((_, i) => !(rankingMask & bit(i)));
   const outputMasks = [...new Set([0, ...(q.summary ? [grand] : [])])];
   // Ranking at a coarser grain recomputes metrics from their leaf aggregations.
-  const numerators = new Set([
-    ...outputMasks,
-    ...(q.sort?.by !== "dimension" ? [rankingMask] : []),
-  ]);
+  const numerators = new Set([...outputMasks, ...(sort?.kind === "column" ? [rankingMask] : [])]);
   const masks = new Set(numerators);
   for (const col of measures)
     if (col.kind === "percent_of_total")

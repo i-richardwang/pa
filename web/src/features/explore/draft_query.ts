@@ -119,17 +119,7 @@ export function clearDraftOrgFilter(draft: WorkbenchDraft): WorkbenchDraft {
 }
 
 export function setDraftSort(draft: WorkbenchDraft, sort: SemanticQuery["sort"]): WorkbenchDraft {
-  const nextSort =
-    sort && sort.by !== "dimension" && sort.limit === undefined
-      ? { ...sort, dimension: undefined }
-      : sort;
-  return {
-    ...draft,
-    query: {
-      ...draft.query,
-      sort: nextSort,
-    },
-  };
+  return { ...draft, query: { ...draft.query, sort } };
 }
 
 export function setDraftHaving(
@@ -157,14 +147,31 @@ export function addDimension(draft: WorkbenchDraft, dimId: string): WorkbenchDra
   };
 }
 
-// 维度改名或移除时，同步更新呈现中引用该维度的通道与列轴。
+// 维度改名或移除时，同步更新排序与呈现中引用该维度的位置。
+function replaceSortDimension(
+  sort: SemanticQuery["sort"],
+  from: string,
+  to?: string,
+): SemanticQuery["sort"] {
+  if (sort?.kind === "dimension")
+    return sort.dimension !== from ? sort : to ? { ...sort, dimension: to } : undefined;
+  if (sort?.limit?.level !== from) return sort;
+  return { ...sort, limit: { count: sort.limit.count, ...(to && { level: to }) } };
+}
+
 function replacePresentationDimension(view: Presentation, from: string, to?: string): Presentation {
   switch (view.type) {
     case "table":
       return view.columns
         ? {
             ...view,
-            columns: view.columns.flatMap((axis) => (axis !== from ? [axis] : to ? [to] : [])),
+            columns: view.columns.flatMap((axis) =>
+              axis.kind !== "dimension" || axis.dimension !== from
+                ? [axis]
+                : to
+                  ? [{ kind: "dimension" as const, dimension: to }]
+                  : [],
+            ),
           }
         : view;
     case "kpi":
@@ -196,17 +203,13 @@ export function replaceDimension(
       ? { ...col, over_dimension: newDimId }
       : col,
   );
-  const nextSort =
-    draft.query.sort?.dimension === oldDimId
-      ? { ...draft.query.sort, dimension: newDimId }
-      : draft.query.sort;
   return {
     ...draft,
     query: {
       ...draft.query,
       dimensions: nextDimensions,
       columns: nextColumns,
-      sort: nextSort,
+      sort: replaceSortDimension(draft.query.sort, oldDimId, newDimId),
     },
     presentation: replacePresentationDimension(draft.presentation, oldDimId, newDimId),
   };
@@ -228,12 +231,7 @@ export function removeDimension(draft: WorkbenchDraft, dimId: string): Workbench
       dimensions: nextDimensions.length > 0 ? nextDimensions : undefined,
       // 无分组时总计行与唯一结果行相同。
       summary: nextDimensions.length > 0 ? draft.query.summary : undefined,
-      sort:
-        draft.query.sort?.dimension === dimId
-          ? draft.query.sort.by === "dimension"
-            ? undefined
-            : { ...draft.query.sort, dimension: undefined }
-          : draft.query.sort,
+      sort: replaceSortDimension(draft.query.sort, dimId),
     },
     presentation: replacePresentationDimension(draft.presentation, dimId),
   };

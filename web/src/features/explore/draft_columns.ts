@@ -218,7 +218,7 @@ export function removeColumn(draft: WorkbenchDraft, columnKey: string): Workbenc
   const nextColumns = cols.filter((col) => !removed.has(col.key));
   const nextHaving = draft.query.having?.filter((rule) => !removed.has(rule.column));
   const nextSort =
-    draft.query.sort && draft.query.sort.by !== "dimension" && removed.has(draft.query.sort.by)
+    draft.query.sort?.kind === "column" && removed.has(draft.query.sort.column)
       ? undefined
       : draft.query.sort;
   return {

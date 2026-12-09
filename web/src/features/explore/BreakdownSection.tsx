@@ -1,5 +1,11 @@
 import { columnDisplayTitle, dimensionDisplayTitle } from "#/lib/query_history";
-import type { CatalogDto, Diagnostic, Presentation } from "@pa/semantic";
+import {
+  tableAxisKey,
+  type CatalogDto,
+  type Diagnostic,
+  type Presentation,
+  type TableAxis,
+} from "@pa/semantic";
 import {
   ArrowDownWideNarrowIcon,
   ArrowLeftRightIcon,
@@ -52,10 +58,14 @@ import { buildDimensionGroups, MemberPopover } from "./MemberPicker";
 import type { PresentationModel } from "./use_presentation_model";
 
 const DEFAULT_SORT = "__default__";
+const ALL_GROUPS = "__rows__";
 
-function sortKeyOf(sort: WorkbenchDraft["query"]["sort"]): string {
+type QuerySort = NonNullable<WorkbenchDraft["query"]["sort"]>;
+type ColumnSort = Extract<QuerySort, { kind: "column" }>;
+
+function sortKeyOf(sort: QuerySort | undefined): string {
   if (!sort) return DEFAULT_SORT;
-  return sort.by === "dimension" && sort.dimension ? `dim:${sort.dimension}` : sort.by;
+  return sort.kind === "dimension" ? `dimension:${sort.dimension}` : `column:${sort.column}`;
 }
 
 function SortPopover({
@@ -71,18 +81,20 @@ function SortPopover({
   const sort = query.sort;
   const columns = query.columns;
   const dims = query.dimensions ?? [];
-  const [ranking, setRanking] = useState<{ by: string; dimension: string } | null>(null);
-  const topNSort = dims.length > 1 && sort && sort.by !== "dimension" && sort.limit ? sort : null;
+  const count = sort?.limit?.count;
+  const [ranking, setRanking] = useState<{ column: string; level: string } | null>(null);
+  const topN =
+    dims.length > 1 && sort?.kind === "column" && sort.limit ? { sort, limit: sort.limit } : null;
 
   const sortLabel = !sort
     ? "默认顺序"
-    : sort.by === "dimension" && sort.dimension
+    : sort.kind === "dimension"
       ? dimensionDisplayTitle(catalog, sort.dimension)
-      : columnKeyTitle(columns, sort.by, catalog);
+      : columnKeyTitle(columns, sort.column, catalog);
   const triggerLabel = !sort
     ? "排序"
-    : sort.limit
-      ? `前 ${sort.limit}`
+    : count
+      ? `前 ${count}`
       : sort.direction === "desc"
         ? "降序"
         : "升序";
@@ -101,37 +113,48 @@ function SortPopover({
       onChange(setDraftSort(draft, undefined));
       return;
     }
-    const isDim = next.startsWith("dim:");
+    const direction = sort?.direction ?? "desc";
+    const [kind, key] = next.split(":");
+    if (kind === "dimension") {
+      onChange(
+        setDraftSort(draft, {
+          kind: "dimension",
+          dimension: key,
+          direction,
+          ...(count && { limit: { count } }),
+        }),
+      );
+      return;
+    }
+    const limit = sort?.kind === "column" ? sort.limit : count ? { count } : undefined;
     onChange(
-      setDraftSort(draft, {
-        by: isDim ? "dimension" : next,
-        ...(isDim
-          ? { dimension: next.slice(4) }
-          : topNSort?.dimension
-            ? { dimension: topNSort.dimension }
-            : {}),
-        direction: sort?.direction ?? "desc",
-        ...(sort?.limit ? { limit: sort.limit } : {}),
-      }),
+      setDraftSort(draft, { kind: "column", column: key, direction, ...(limit && { limit }) }),
     );
+  };
+
+  const setColumnLimit = (columnSort: ColumnSort, next: ColumnSort["limit"]) => {
+    const { limit: _limit, ...rest } = columnSort;
+    onChange(setDraftSort(draft, next ? { ...rest, limit: next } : rest));
   };
 
   const setLimit = (raw: string) => {
     if (!sort) return;
     const text = raw.trim();
-    const limit = text === "" ? undefined : Number(text);
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) return;
-    if (limit === undefined && sort.by !== "dimension" && sort.dimension) {
-      setRanking({ by: sort.by, dimension: sort.dimension });
+    const next = text === "" ? undefined : Number(text);
+    if (next !== undefined && (!Number.isInteger(next) || next < 1)) return;
+    if (sort.kind === "dimension") {
+      const { limit: _limit, ...rest } = sort;
+      onChange(setDraftSort(draft, next ? { ...rest, limit: { count: next } } : rest));
+      return;
     }
+    const level = sort.limit?.level;
+    if (next === undefined && level) setRanking({ column: sort.column, level });
     const remembered =
-      ranking?.by === sort.by && dims.includes(ranking.dimension) ? ranking.dimension : undefined;
-    onChange(
-      setDraftSort(draft, {
-        ...sort,
-        limit,
-        dimension: sort.dimension ?? (limit ? remembered : undefined),
-      }),
+      ranking?.column === sort.column && dims.includes(ranking.level) ? ranking.level : undefined;
+    const nextLevel = level ?? remembered;
+    setColumnLimit(
+      sort,
+      next === undefined ? undefined : { count: next, ...(nextLevel && { level: nextLevel }) },
     );
   };
 
@@ -165,12 +188,12 @@ function SortPopover({
               <SelectPopup>
                 <SelectItem value={DEFAULT_SORT}>默认顺序</SelectItem>
                 {columns.map((col) => (
-                  <SelectItem key={col.key} value={col.key}>
+                  <SelectItem key={col.key} value={`column:${col.key}`}>
                     {columnDisplayTitle(col, catalog)}
                   </SelectItem>
                 ))}
                 {dims.map((dimId) => (
-                  <SelectItem key={`dim:${dimId}`} value={`dim:${dimId}`}>
+                  <SelectItem key={`dimension:${dimId}`} value={`dimension:${dimId}`}>
                     {dimensionDisplayTitle(catalog, dimId)}
                   </SelectItem>
                 ))}
@@ -219,34 +242,32 @@ function SortPopover({
             onChange={(event) => setLimit(event.target.value)}
             placeholder="不限"
             type="number"
-            value={sort?.limit ?? ""}
+            value={count ?? ""}
           />
         </div>
-        {topNSort ? (
+        {topN ? (
           <PopupSection label="Top N 对象">
             <div className="px-2 pb-1 md:px-1.5">
               <Select
-                onValueChange={(dimension) => {
-                  if (typeof dimension !== "string") return;
+                onValueChange={(level) => {
+                  if (typeof level !== "string") return;
                   setRanking(null);
-                  onChange(
-                    setDraftSort(draft, {
-                      ...topNSort,
-                      dimension: dimension === "__rows__" ? undefined : dimension,
-                    }),
-                  );
+                  setColumnLimit(topN.sort, {
+                    count: topN.limit.count,
+                    ...(level !== ALL_GROUPS && { level }),
+                  });
                 }}
-                value={topNSort.dimension ?? "__rows__"}
+                value={topN.limit.level ?? ALL_GROUPS}
               >
                 <SelectTrigger aria-label="Top N 对象" size="sm">
                   <SelectValue>
-                    {topNSort.dimension
-                      ? dimensionDisplayTitle(catalog, topNSort.dimension)
+                    {topN.limit.level
+                      ? dimensionDisplayTitle(catalog, topN.limit.level)
                       : "按组合行"}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
-                  <SelectItem value="__rows__">按组合行</SelectItem>
+                  <SelectItem value={ALL_GROUPS}>按组合行</SelectItem>
                   {dims.map((dim) => (
                     <SelectItem key={dim} value={dim}>
                       {dimensionDisplayTitle(catalog, dim)}
@@ -262,8 +283,12 @@ function SortPopover({
   );
 }
 
+const METRICS_AXIS: TableAxis = { kind: "metrics" };
+const TIME_AXIS: TableAxis = { kind: "time" };
+
 function axisLabelOf(titleOf: (key: string) => string) {
-  return (axis: string) => (axis === "metrics" ? "指标" : axis === "time" ? "期间" : titleOf(axis));
+  return (axis: TableAxis) =>
+    axis.kind === "metrics" ? "指标" : axis.kind === "time" ? "期间" : titleOf(axis.dimension);
 }
 
 // 透视表的行列：两个轴位都打开同一个布局编辑器，交换按钮对调行列上的维度与期间。
@@ -276,28 +301,32 @@ function PivotAxes({
 }): React.ReactElement | null {
   const { pool, tablePlan, includeTotals, multiYearMonthly, titleOf } = model;
   const hasTime = pool.timeShape !== "single";
-  const dimensions = pool.dimensions;
+  const dimensionAxes = pool.dimensions.map(
+    (dimension): TableAxis => ({ kind: "dimension", dimension }),
+  );
   const defaultMonthPivot =
     view.columns === undefined &&
     (tablePlan
-      ? tablePlan.kind === "pivot" &&
-        tablePlan.columnAxes.some((axis) => axis.kind === "time" && axis.level === "year")
+      ? tablePlan.kind === "pivot" && tablePlan.columnAxes.some((axis) => axis.kind === "year")
       : multiYearMonthly);
   const tableColumns =
     view.columns ??
     (tablePlan?.kind === "pivot"
-      ? tablePlan.columnAxes.map((axis) => (axis.kind === "field" ? axis.column.key : axis.kind))
+      ? tablePlan.columnAxes.map((axis) =>
+          axis.kind === "year" || axis.kind === "month" ? TIME_AXIS : axis,
+        )
       : tablePlan
         ? []
-        : hasTime && dimensions.length
-          ? ["metrics", "time"]
-          : ["metrics"]);
+        : hasTime && dimensionAxes.length
+          ? [METRICS_AXIS, TIME_AXIS]
+          : [METRICS_AXIS]);
+  const selected = new Set(tableColumns.map(tableAxisKey));
   const candidates = [
-    ...(pool.measures.length > 0 ? ["metrics"] : []),
-    ...(hasTime ? ["time"] : []),
-    ...dimensions,
+    ...(pool.measures.length > 0 ? [METRICS_AXIS] : []),
+    ...(hasTime ? [TIME_AXIS] : []),
+    ...dimensionAxes,
   ];
-  const setColumns = (columns: string[] | undefined) =>
+  const setColumns = (columns: TableAxis[] | undefined) =>
     model.updatePresentation({ ...view, columns });
   // 只剩一个轴位时没有可排的行列，仍保留指定过的布局的恢复入口。
   if (candidates.length < 2) {
@@ -305,36 +334,34 @@ function PivotAxes({
       <InspectorRow label="恢复自动布局" onClick={() => setColumns(undefined)} />
     );
   }
-  const remaining = candidates.filter((axis) => !tableColumns.includes(axis));
+  const remaining = candidates.filter((axis) => !selected.has(tableAxisKey(axis)));
   const rowAxes = [
-    ...dimensions.filter((dim) => !tableColumns.includes(dim)),
-    ...(hasTime && !tableColumns.includes("time") ? ["time"] : []),
+    ...dimensionAxes.filter((axis) => !selected.has(tableAxisKey(axis))),
+    ...(hasTime && !selected.has(tableAxisKey(TIME_AXIS)) ? [TIME_AXIS] : []),
   ];
   const labelOf = axisLabelOf(titleOf);
 
-  const move = (axis: string, delta: -1 | 1) => {
-    const idx = tableColumns.indexOf(axis);
-    const target = idx + delta;
-    if (idx < 0 || target < 0 || target >= tableColumns.length) return;
+  const move = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= tableColumns.length) return;
     const next = [...tableColumns];
-    const [moved] = next.splice(idx, 1);
+    const [moved] = next.splice(index, 1);
     next.splice(target, 0, moved);
     setColumns(next);
   };
-  const add = (axis: string) => {
-    if (tableColumns.includes(axis)) return;
-    const metricsIdx = tableColumns.indexOf("metrics");
+  const add = (axis: TableAxis) => {
+    const metricsIdx = tableColumns.findIndex((item) => item.kind === "metrics");
     if (metricsIdx < 0) return setColumns([...tableColumns, axis]);
     const next = [...tableColumns];
-    next.splice(axis === "time" ? metricsIdx + 1 : metricsIdx, 0, axis);
+    next.splice(axis.kind === "time" ? metricsIdx + 1 : metricsIdx, 0, axis);
     setColumns(next);
   };
-  const swapped = [...(tableColumns.includes("metrics") ? ["metrics"] : []), ...rowAxes];
+  const swapped = [...(selected.has(tableAxisKey(METRICS_AXIS)) ? [METRICS_AXIS] : []), ...rowAxes];
   const swapReason = defaultMonthPivot
     ? "按年份分列的月度表不支持交换行列"
-    : includeTotals && rowAxes.some((axis) => axis !== "time")
+    : includeTotals && rowAxes.some((axis) => axis.kind === "dimension")
       ? "开启总计时，维度仅支持留在行轴"
-      : rowAxes.length === 0 && tableColumns.every((axis) => axis === "metrics")
+      : rowAxes.length === 0 && tableColumns.every((axis) => axis.kind === "metrics")
         ? "没有可交换的行列"
         : undefined;
 
@@ -345,7 +372,7 @@ function PivotAxes({
         <InspectorRow label="使用明细表" onClick={() => setColumns([])} />
       ) : null}
       {defaultMonthPivot ? (
-        <InspectorRow label="年份" onClick={() => setColumns(["metrics"])}>
+        <InspectorRow label="年份" onClick={() => setColumns([METRICS_AXIS])}>
           改用完整期间作行轴
         </InspectorRow>
       ) : null}
@@ -363,7 +390,7 @@ function PivotAxes({
                 <Button
                   aria-label={`上移${labelOf(axis)}`}
                   disabled={index === 0}
-                  onClick={() => move(axis, -1)}
+                  onClick={() => move(index, -1)}
                   size="icon-xs"
                   variant="tertiary-subtle"
                 >
@@ -372,18 +399,20 @@ function PivotAxes({
                 <Button
                   aria-label={`下移${labelOf(axis)}`}
                   disabled={index === tableColumns.length - 1}
-                  onClick={() => move(axis, 1)}
+                  onClick={() => move(index, 1)}
                   size="icon-xs"
                   variant="tertiary-subtle"
                 >
                   <ChevronDownIcon />
                 </Button>
-                {axis === "metrics" ? (
+                {axis.kind === "metrics" ? (
                   <span aria-hidden="true" className="size-6 shrink-0" />
                 ) : (
                   <Button
                     aria-label={`将${labelOf(axis)}移到行轴`}
-                    onClick={() => setColumns(tableColumns.filter((item) => item !== axis))}
+                    onClick={() =>
+                      setColumns(tableColumns.filter((_, position) => position !== index))
+                    }
                     size="icon-xs"
                     variant="tertiary-subtle"
                   >
@@ -392,7 +421,7 @@ function PivotAxes({
                 )}
               </>
             }
-            key={axis}
+            key={tableAxisKey(axis)}
             label={labelOf(axis)}
           />
         ))}
@@ -400,11 +429,11 @@ function PivotAxes({
       {remaining.length > 0 ? (
         <PopupSection label="加入列轴">
           {remaining.map((axis) => {
-            const blocked = includeTotals && axis !== "metrics" && axis !== "time";
+            const blocked = includeTotals && axis.kind === "dimension";
             return (
               <InspectorRow
                 blocked={blocked ? "开启总计时，维度仅支持留在行轴" : undefined}
-                key={axis}
+                key={tableAxisKey(axis)}
                 label={labelOf(axis)}
                 onClick={blocked ? undefined : () => add(axis)}
               />
@@ -480,9 +509,9 @@ export function BreakdownSection({
     ) : null;
   const strandedSort =
     dims.length === 0 && query.sort
-      ? query.sort.by === "dimension"
+      ? query.sort.kind === "dimension"
         ? "分组维度"
-        : columnKeyTitle(query.columns, query.sort.by, catalog)
+        : columnKeyTitle(query.columns, query.sort.column, catalog)
       : null;
   const hasContent = dims.length > 0 || strandedSort || sortDiagnostic || pivot;
 
