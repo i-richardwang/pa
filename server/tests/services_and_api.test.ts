@@ -288,6 +288,25 @@ test("Report CAS, revision retention, board defaults, live projections and owner
         s.query.downloadExport(viewer, download.download_url.split("/").at(-1)!),
         ConflictError,
       );
+      const exportRows = () => ({
+        tickets: db.prepare("SELECT token_hash FROM export_ticket").all().length,
+        audit: db
+          .prepare("SELECT run_id,outcome FROM export_audit ORDER BY id")
+          .all()
+          .map((r) => {
+            const { run_id, outcome } = r as { run_id: string; outcome: string };
+            return [run_id, outcome];
+          }),
+      });
+      const beforeStaleTicket = exportRows();
+      assert.throws(
+        () => s.query.createExportTicket(viewer, { run_id: run.run_id }),
+        ConflictError,
+      );
+      assert.deepEqual(exportRows(), {
+        tickets: beforeStaleTicket.tickets,
+        audit: [...beforeStaleTicket.audit, [run.run_id, "error"]],
+      });
       const stored = JSON.stringify(db.prepare("SELECT * FROM query_run").all());
       assert.doesNotMatch(stored, /"rows"|record_id/);
       db.exec("UPDATE query_run SET expires_at='2000'");

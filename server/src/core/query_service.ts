@@ -27,7 +27,7 @@ import {
 } from "../engine/errors.ts";
 import { executeQuery, streamExportCsv } from "../engine/query_executor.ts";
 import { projectRecords, projectionSchema } from "../engine/record_projection.ts";
-import type { DuckDbEngine } from "../engine/snapshot_manager.ts";
+import { boundSnapshot, type DuckDbEngine } from "../engine/snapshot_manager.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { describeError } from "./contracts.ts";
 import { queryUsageSubject, type createUsageService } from "./usage_service.ts";
@@ -414,8 +414,11 @@ export function createQueryService(
   }
   function createExportTicket(p: Principal, source: z.infer<typeof exportSource>) {
     const { run_id } = exportSource.parse(source);
+    let auditRunId = "";
     try {
       const run = runs.getQueryRun(p, run_id);
+      auditRunId = run.run_id;
+      boundSnapshot(engine, run.metadata.snapshot_fingerprint);
       const token = randomBytes(32).toString("base64url"),
         expires_at = new Date(Date.now() + 900000).toISOString();
       db.prepare("DELETE FROM export_ticket WHERE expires_at<=?").run(new Date().toISOString());
@@ -429,7 +432,7 @@ export function createQueryService(
         expires_at,
       };
     } catch (e) {
-      exportAudit(p, "", "error");
+      exportAudit(p, auditRunId, "error");
       throw e;
     }
   }
