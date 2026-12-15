@@ -5,6 +5,7 @@
   "packageManager": "bun@1.4.4",
   "workspaces": [
     "packages/semantic",
+    "packages/kernel",
     "packages/result-view",
     "server",
     "web"
