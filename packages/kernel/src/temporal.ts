@@ -208,11 +208,22 @@ export function pointToDate(value: string | number): string {
   return value;
 }
 
+/** Lower bound for coarse period literals: month points denote day 1, years denote January 1. */
+export function pointToStartDate(value: string | number): string {
+  if (typeof value === "number") return `${pad(value, 4)}-01-01`;
+  if (MONTH_RE.test(value)) return `${value}-01`;
+  return value;
+}
+
 export type ParamTimeType = "date" | "month" | "year";
-export function paramValueToDate(type: ParamTimeType, value: unknown): string {
-  if (type === "year" && typeof value === "number") return pointToDate(value);
-  if (type === "month" && typeof value === "string" && MONTH_RE.test(value))
-    return pointToDate(value);
+export function paramValueToDate(
+  type: ParamTimeType,
+  value: unknown,
+  bound: "start" | "end" = "end",
+): string {
+  const toDate = bound === "start" ? pointToStartDate : pointToDate;
+  if (type === "year" && typeof value === "number") return toDate(value);
+  if (type === "month" && typeof value === "string" && MONTH_RE.test(value)) return toDate(value);
   if (type === "date" && typeof value === "string" && DATE_RE.test(value)) return value;
   throw new TypeError(`Invalid ${type} parameter value`);
 }
@@ -220,30 +231,38 @@ export function paramValueToDate(type: ParamTimeType, value: unknown): string {
 export interface TimeEvalContext {
   clock: string;
   params: Record<string, string>;
+  paramStarts?: Record<string, string>;
 }
 
 /** Evaluates a clock-relative or absolute expression in JS; event-relative input is a caller bug. */
-export function evalTimeExpr(expr: TimeExpr, ctx: TimeEvalContext): string {
+export function evalTimeExpr(
+  expr: TimeExpr,
+  ctx: TimeEvalContext,
+  bound: "start" | "end" = "end",
+): string {
   switch (expr.kind) {
     case "clock":
       return ctx.clock;
     case "start_of_year":
-      return startOfYear(evalTimeExpr(expr.of, ctx));
+      return startOfYear(evalTimeExpr(expr.of, ctx, "end"));
     case "end_of_year":
-      return endOfYear(evalTimeExpr(expr.of, ctx));
+      return endOfYear(evalTimeExpr(expr.of, ctx, "end"));
     case "start_of_month":
-      return startOfMonth(evalTimeExpr(expr.of, ctx));
+      return startOfMonth(evalTimeExpr(expr.of, ctx, "end"));
     case "end_of_month":
-      return endOfMonth(evalTimeExpr(expr.of, ctx));
+      return endOfMonth(evalTimeExpr(expr.of, ctx, "end"));
     case "shift":
-      return shiftDate(evalTimeExpr(expr.of, ctx), expr.amount, expr.unit);
+      return shiftDate(evalTimeExpr(expr.of, ctx, bound), expr.amount, expr.unit);
     case "literal_date":
       return expr.value;
     case "literal_month":
     case "literal_year":
-      return pointToDate(expr.value);
+      return bound === "start" ? pointToStartDate(expr.value) : pointToDate(expr.value);
     case "param_ref": {
-      const value = ctx.params[expr.param];
+      const value =
+        bound === "start"
+          ? (ctx.paramStarts?.[expr.param] ?? ctx.params[expr.param])
+          : ctx.params[expr.param];
       if (value === undefined) throw new TypeError(`Unbound time parameter ${expr.param}`);
       return value;
     }

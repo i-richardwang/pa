@@ -864,6 +864,226 @@ describe("lifecycle diagnostics", () => {
   });
 });
 
+describe("select operator governance and execution", () => {
+  test("projects and renames columns while preserving k-anonymity masking and vectorized clock", async () => {
+    const u = unit(
+      "select_enps",
+      [
+        scan("e", "enps_survey", { mode: "latest_on_or_before", point: clock }),
+        agg("a", "e", ["department_id"], {
+          respondents: { op: "count_distinct", column: "response_id" },
+          promoters: {
+            op: "count_distinct",
+            column: "response_id",
+            where: { kind: "binary", op: "gte", left: col("score"), right: lit(9) },
+          },
+          detractors: {
+            op: "count_distinct",
+            column: "response_id",
+            where: { kind: "binary", op: "lte", left: col("score"), right: lit(6) },
+          },
+        }),
+        {
+          id: "d",
+          op: "derive",
+          input: "a",
+          columns: {
+            enps: {
+              expr: {
+                kind: "binary",
+                op: "safe_div",
+                left: {
+                  kind: "binary",
+                  op: "*",
+                  left: {
+                    kind: "binary",
+                    op: "-",
+                    left: col("promoters"),
+                    right: col("detractors"),
+                  },
+                  right: lit(100),
+                },
+                right: col("respondents"),
+              },
+            },
+          },
+        },
+        {
+          id: "s",
+          op: "select",
+          input: "d",
+          columns: [
+            { column: "department_id" },
+            { column: "respondents" },
+            { column: "enps", as: "enps_score" },
+          ],
+        },
+      ],
+      "s",
+    );
+    const res = await executeUnit({
+      instance: fx.instance,
+      unit: u,
+      catalog: fx.catalog,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: { kind: "point", at: "2026-09" },
+      manifest: fx.manifest,
+    });
+    assert.ok(res.ok);
+    if (!res.ok) return;
+    assert.deepEqual(
+      res.result.columns.map((c) => c.key),
+      ["department_id", "respondents", "enps_score"],
+    );
+    const small = res.result.rows.find((r) => r.department_id?.value === "D12");
+    assert.ok(small?.respondents?.suppressed && small.respondents.value === null);
+    assert.ok(small?.enps_score?.suppressed && small.enps_score.value === null);
+    assert.ok(res.result.meta.suppressed_cell_count >= 2);
+  });
+
+  test("renaming a pseudonym or dropping a sensitive column never bypasses governance", () => {
+    const renameId = unit(
+      "select_leak",
+      [
+        scan("a", "staff_snapshot"),
+        { id: "s", op: "select", input: "a", columns: [{ column: "employee_id", as: "eid" }] },
+      ],
+      "s",
+    );
+    expectCode(check(renameId), "IDENTITY_LEAK_FORBIDDEN", "s");
+
+    const dropPerf = unit(
+      "select_taint",
+      [
+        scan("a", "staff_snapshot"),
+        filter("f", "a", eq(col("perf_rating"), lit("S"))),
+        { id: "s", op: "select", input: "f", columns: [{ column: "org_name" }] },
+      ],
+      "s",
+    );
+    expectCode(check(dropPerf), "SENSITIVITY_UNAUTHORIZED", "s");
+
+    const pii = unit(
+      "select_pii",
+      [
+        scan("a", "staff_snapshot"),
+        { id: "s", op: "select", input: "a", columns: [{ column: "employee_name" }] },
+      ],
+      "s",
+    );
+    expectCode(check(pii), "PII_UNAUTHORIZED", "s");
+  });
+
+  test("sorting by a k-protected measure masks suppressed cells before ordering (no ordering side-channel)", async () => {
+    const u = unit(
+      "sort_k_safe",
+      [
+        scan("e", "enps_survey", { mode: "latest_on_or_before", point: clock }),
+        agg("a", "e", ["department_id"], {
+          respondents: { op: "count_distinct", column: "response_id" },
+          promoters: {
+            op: "count_distinct",
+            column: "response_id",
+            where: { kind: "binary", op: "gte", left: col("score"), right: lit(9) },
+          },
+          detractors: {
+            op: "count_distinct",
+            column: "response_id",
+            where: { kind: "binary", op: "lte", left: col("score"), right: lit(6) },
+          },
+        }),
+        {
+          id: "d",
+          op: "derive",
+          input: "a",
+          columns: {
+            enps: {
+              expr: {
+                kind: "binary",
+                op: "safe_div",
+                left: {
+                  kind: "binary",
+                  op: "*",
+                  left: {
+                    kind: "binary",
+                    op: "-",
+                    left: col("promoters"),
+                    right: col("detractors"),
+                  },
+                  right: lit(100),
+                },
+                right: col("respondents"),
+              },
+            },
+          },
+        },
+        {
+          id: "o",
+          op: "sort_limit",
+          input: "d",
+          order_by: [{ column: "enps", direction: "desc" }],
+        },
+      ],
+      "o",
+    );
+    const res = await executeUnit({
+      instance: fx.instance,
+      unit: u,
+      catalog: fx.catalog,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: { kind: "point", at: "2026-09" },
+      manifest: fx.manifest,
+    });
+    assert.ok(res.ok);
+    if (!res.ok) return;
+    // D12 has <5 respondents; its suppressed enps must sort NULLS LAST rather than leaking above negative depts.
+    assert.equal(res.result.rows.at(-1)?.department_id?.value, "D12");
+    assert.ok(res.result.rows.at(-1)?.enps?.suppressed);
+  });
+
+  test("select after sort_limit preserves upstream ordering even across column renames", async () => {
+    const u = unit(
+      "sort_then_select",
+      [
+        scan("s", "staff_snapshot"),
+        agg("a", "s", ["department_id"], {
+          hc: { op: "count_distinct", column: "employee_id" },
+        }),
+        {
+          id: "sl",
+          op: "sort_limit",
+          input: "a",
+          order_by: [{ column: "hc", direction: "desc" }],
+          limit: 3,
+        },
+        {
+          id: "out",
+          op: "select",
+          input: "sl",
+          columns: [{ column: "department_id" }, { column: "hc", as: "headcount" }],
+        },
+      ],
+      "out",
+    );
+    const res = await executeUnit({
+      instance: fx.instance,
+      unit: u,
+      catalog: fx.catalog,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: { kind: "point", at: "2026-11" },
+      manifest: fx.manifest,
+    });
+    assert.ok(res.ok);
+    if (!res.ok) return;
+    const vals = res.result.rows.map((r) => Number(r.headcount?.value));
+    assert.equal(vals.length, 3);
+    assert.ok(vals[0]! >= vals[1]! && vals[1]! >= vals[2]!);
+  });
+});
+
 describe("diagnostic coverage", () => {
   test("every diagnostic code is proven by a negative test", () => {
     const missing = DIAGNOSTIC_CODES.filter((c) => !seen.has(c));

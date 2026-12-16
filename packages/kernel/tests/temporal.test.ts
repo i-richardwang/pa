@@ -463,4 +463,52 @@ describe("parameterized time", () => {
     );
     assert.equal(plain(result.rows)[0]!.n, ref!.n);
   });
+
+  test("during with literal_month or literal_year spans start of first period through end of last period", async () => {
+    const offersByMonth = unit(
+      "offers_q1_literal_month",
+      [
+        {
+          id: "o",
+          op: "scan",
+          source: "offers",
+          time: {
+            mode: "during",
+            from: { kind: "literal_month", value: "2026-01" },
+            to: { kind: "literal_month", value: "2026-03" },
+          },
+        },
+        { id: "a", op: "aggregate", input: "o", group_by: [], measures: { n: { op: "count" } } },
+      ],
+      "a",
+    );
+    const res1 = await run(offersByMonth, { kind: "point", at: "2026-03" });
+    const [ref1] = await fx.query(
+      `SELECT count(*)::INTEGER AS n FROM ${pq(fx.paths.offers)} WHERE approval_date BETWEEN DATE '2026-01-01' AND DATE '2026-03-31'`,
+    );
+    assert.equal(plain(res1.rows)[0]!.n, ref1!.n);
+
+    const promosByYear = unit(
+      "promos_2025_literal_year",
+      [
+        {
+          id: "p",
+          op: "scan",
+          source: "promotions",
+          time: {
+            mode: "during",
+            from: { kind: "literal_year", value: 2025 },
+            to: { kind: "literal_year", value: 2025 },
+          },
+        },
+        { id: "a", op: "aggregate", input: "p", group_by: [], measures: { n: { op: "count" } } },
+      ],
+      "a",
+    );
+    const res2 = await run(promosByYear, { kind: "point", at: "2026-12" });
+    const [ref2] = await fx.query(
+      `SELECT count(*)::INTEGER AS n FROM ${pq(fx.paths.promotions)} WHERE promotion_date BETWEEN DATE '2025-01-01' AND DATE '2025-12-31'`,
+    );
+    assert.equal(plain(res2.rows)[0]!.n, ref2!.n);
+  });
 });

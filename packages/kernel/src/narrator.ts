@@ -259,6 +259,16 @@ function nodeSteps(
       return [`${label}${scanStep(g, c)}`];
     case "filter":
       return [`${label}筛选：${renderExpr(node.predicate, n)}`];
+    case "select":
+      return [
+        `${label}保留输出字段：${node.columns
+          .map((col) =>
+            col.as && col.as !== col.column
+              ? `${n.column(col.column)}（重命名为「${col.title ?? col.as}」）`
+              : n.column(col.column),
+          )
+          .join("、")}`,
+      ];
     case "derive":
       return [
         `${label}计算字段：${Object.entries(node.columns)

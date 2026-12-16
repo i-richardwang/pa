@@ -9,12 +9,13 @@ import type {
   OrderSpec,
   ParamDef,
   ScanNode,
+  SelectNode,
   SortLimitNode,
   UnionNode,
   WindowNode,
 } from "./ir.ts";
 import { nodeInputs } from "./ir.ts";
-import { paramValueToDate, pointToDate, type TimeExpr } from "./temporal.ts";
+import { paramValueToDate, pointToDate, pointToStartDate, type TimeExpr } from "./temporal.ts";
 import {
   CLOCK_LABEL,
   CLOCK_POINT,
@@ -112,41 +113,41 @@ class GraphCompiler {
     this.byId = new Map(g.nodes.map((n) => [n.node.id, n]));
   }
 
-  private paramSql(name: string, asTime: boolean): string {
+  private paramSql(name: string, asTime: boolean, bound: "start" | "end" = "end"): string {
     const def = this.defs.get(name);
     const value = this.g.params[name];
     if (!def || value === undefined) throw new Error(`Unbound parameter ${name}`);
     if (def.type === "date" || def.type === "month" || (asTime && def.type === "year"))
-      return `CAST(${this.b.bind(paramValueToDate(def.type, value))} AS DATE)`;
+      return `CAST(${this.b.bind(paramValueToDate(def.type, value, bound))} AS DATE)`;
     if (Array.isArray(value)) throw new Error(`List parameter ${name} used outside in_set`);
     return this.b.bind(value as Scalar);
   }
 
-  time(t: TimeExpr, s: ExprScope): string {
+  time(t: TimeExpr, s: ExprScope, bound: "start" | "end" = "end"): string {
     switch (t.kind) {
       case "clock":
         if (!s.clock) throw new Error("Clock-relative time compiled without a clock");
         return s.clock;
       case "start_of_year":
-        return `CAST(date_trunc('year', ${this.time(t.of, s)}) AS DATE)`;
+        return `CAST(date_trunc('year', ${this.time(t.of, s, "end")}) AS DATE)`;
       case "end_of_year":
-        return `make_date(year(${this.time(t.of, s)}), 12, 31)`;
+        return `make_date(year(${this.time(t.of, s, "end")}), 12, 31)`;
       case "start_of_month":
-        return `CAST(date_trunc('month', ${this.time(t.of, s)}) AS DATE)`;
+        return `CAST(date_trunc('month', ${this.time(t.of, s, "end")}) AS DATE)`;
       case "end_of_month":
-        return `last_day(${this.time(t.of, s)})`;
+        return `last_day(${this.time(t.of, s, "end")})`;
       case "shift":
       case "shift_event":
-        return `CAST(${this.time(t.of, s)} + ${UNIT_FN[t.unit]}(${t.amount}) AS DATE)`;
+        return `CAST(${this.time(t.of, s, bound)} + ${UNIT_FN[t.unit]}(${t.amount}) AS DATE)`;
       case "event_col":
         return `CAST(${s.col(t.column)} AS DATE)`;
       case "literal_date":
         return `CAST(${this.b.bind(t.value)} AS DATE)`;
       case "literal_month":
       case "literal_year":
-        return `CAST(${this.b.bind(pointToDate(t.value))} AS DATE)`;
+        return `CAST(${this.b.bind(bound === "start" ? pointToStartDate(t.value) : pointToDate(t.value))} AS DATE)`;
       case "param_ref":
-        return this.paramSql(t.param, true);
+        return this.paramSql(t.param, true, bound);
     }
   }
 
@@ -217,11 +218,16 @@ class GraphCompiler {
     return `(SELECT cp.${quoteIdent(CLOCK_POINT)}, cp.${quoteIdent(CLOCK_LABEL)}, x.* FROM ${quoteIdent(inputId)} AS x CROSS JOIN ${CLOCK_CTE} AS cp) AS i`;
   }
 
-  private order(order: OrderSpec[], alias: string, reverse = false): string {
+  private order(order: OrderSpec[], alias: string, reverse = false, rel?: RelationType): string {
     return order
       .map((o) => {
         const asc = o.direction === "asc" ? !reverse : reverse;
-        return `${alias}.${quoteIdent(o.column)} ${asc ? "ASC" : "DESC"} NULLS LAST`;
+        const raw = `${alias}.${quoteIdent(o.column)}`;
+        const expr =
+          rel?.has_support && rel.columns[o.column]?.k_protected
+            ? `CASE WHEN ${alias}.${quoteIdent(SUPPORT_COUNT)} IS NULL OR ${alias}.${quoteIdent(SUPPORT_COUNT)} < ${rel.k_anonymity} THEN NULL ELSE ${raw} END`
+            : raw;
+        return `${expr} ${asc ? "ASC" : "DESC"} NULLS LAST`;
       })
       .join(", ");
   }
@@ -259,7 +265,7 @@ class GraphCompiler {
       where.push(`${tcol} = ${this.truncate(src.time_grain, this.time(binding.point, s))}`);
     else if (binding.mode === "during")
       where.push(
-        `${tcol} BETWEEN ${this.truncate(src.time_grain, this.time(binding.from, s))} AND ${this.truncate(src.time_grain, this.time(binding.to, s))}`,
+        `${tcol} BETWEEN ${this.truncate(src.time_grain, this.time(binding.from, s, "start"))} AND ${this.truncate(src.time_grain, this.time(binding.to, s, "end"))}`,
       );
     else if (binding.mode === "latest_on_or_before") {
       const inner = this.truncate(src.time_grain, `s2.${quoteIdent(src.time_column)}`);
@@ -308,6 +314,17 @@ class GraphCompiler {
   filter(c: CheckedNode, node: FilterNode): string {
     const s = this.scope("i", c.input_types[0]!, c.type.clocked);
     return `SELECT i.* FROM ${this.from(node.input, c.cross_clock)} WHERE ${this.expr(node.predicate, s)}`;
+  }
+
+  select(c: CheckedNode, node: SelectNode): string {
+    const internal = [
+      ...(c.type.clocked ? [CLOCK_POINT, CLOCK_LABEL] : []),
+      ...(c.type.has_support ? [SUPPORT_COUNT] : []),
+    ].map((col) => `i.${quoteIdent(col)} AS ${quoteIdent(col)}`);
+    const cols = node.columns.map(
+      (item) => `i.${quoteIdent(item.column)} AS ${quoteIdent(item.as ?? item.column)}`,
+    );
+    return `SELECT ${[...internal, ...cols].join(", ")} FROM ${this.from(node.input, false)}`;
   }
 
   derive(c: CheckedNode, node: DeriveNode): string {
@@ -446,7 +463,7 @@ class GraphCompiler {
   }
 
   sortLimit(c: CheckedNode, node: SortLimitNode): string {
-    const order = this.order(node.order_by, "i");
+    const order = this.order(node.order_by, "i", false, c.input_types[0]);
     if (!node.limit) return `SELECT i.* FROM ${this.from(node.input, false)}`;
     if (c.type.clocked)
       return `SELECT i.* FROM ${this.from(node.input, false)} QUALIFY row_number() OVER (PARTITION BY i.${quoteIdent(CLOCK_POINT)} ORDER BY ${order}) <= ${node.limit}`;
@@ -461,6 +478,8 @@ class GraphCompiler {
         return this.scan(c, n);
       case "filter":
         return this.filter(c, n);
+      case "select":
+        return this.select(c, n);
       case "derive":
         return this.derive(c, n);
       case "dedupe":
@@ -548,21 +567,54 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
     ...Object.keys(rel.columns),
     ...(rel.has_support ? [SUPPORT_COUNT] : []),
   ];
-  const outputNode = out.alias_of
-    ? g.nodes.find((n) => n.node.id === out.alias_of)!.node
-    : out.node;
+  const resolveOutputOrder = (): string => {
+    // Preserve upstream sort_limit ordering even when followed by select projections/renames.
+    const byId = new Map(g.nodes.map((n) => [n.node.id, n]));
+    let cur: CheckedNode | undefined = out;
+    const renameStack: Map<string, string>[] = [];
+    for (let guard = 0; cur && guard < 16; guard++) {
+      if (cur.alias_of) {
+        cur = byId.get(cur.alias_of);
+        continue;
+      }
+      if (cur.node.op === "select") {
+        const map = new Map<string, string>();
+        for (const item of cur.node.columns) {
+          if (!map.has(item.column)) map.set(item.column, item.as ?? item.column);
+        }
+        renameStack.push(map);
+        cur = byId.get(cur.node.input);
+        continue;
+      }
+      if (cur.node.op === "sort_limit") {
+        const mapped: { col: string; direction: "asc" | "desc" }[] = [];
+        for (const o of cur.node.order_by) {
+          let name: string | undefined = o.column;
+          for (let i = renameStack.length - 1; i >= 0 && name; i--) {
+            name = renameStack[i]!.get(name);
+          }
+          if (!name || !rel.columns[name]) return "ALL";
+          mapped.push({ col: name, direction: o.direction });
+        }
+        return [
+          ...(rel.clocked ? [`o.${CLOCK_POINT_SAFE} ASC`] : []),
+          ...mapped.map(({ col, direction }) => {
+            const raw = `o.${quoteIdent(col)}`;
+            const expr =
+              rel.has_support && rel.columns[col]?.k_protected
+                ? `CASE WHEN o.${quoteIdent(SUPPORT_COUNT)} IS NULL OR o.${quoteIdent(SUPPORT_COUNT)} < ${rel.k_anonymity} THEN NULL ELSE ${raw} END`
+                : raw;
+            return `${expr} ${direction === "asc" ? "ASC" : "DESC"} NULLS LAST`;
+          }),
+        ].join(", ");
+      }
+      break;
+    }
+    return "ALL";
+  };
   const main = statement(g, salt, (gc) => {
     const needed = gc.ancestors([outputId]);
-    const order =
-      outputNode.op === "sort_limit"
-        ? [
-            ...(rel.clocked ? [`o.${CLOCK_POINT_SAFE} ASC`] : []),
-            ...outputNode.order_by.map(
-              (o) =>
-                `o.${quoteIdent(o.column)} ${o.direction === "asc" ? "ASC" : "DESC"} NULLS LAST`,
-            ),
-          ].join(", ")
-        : "ALL";
+    const order = resolveOutputOrder();
     return `${gc.withClause(needed)}SELECT ${select.map((c) => `o.${quoteIdent(c)}`).join(", ")} FROM ${quoteIdent(outputId)} AS o ORDER BY ${order}`;
   });
   const censor_probes: CensorProbe[] = [];

@@ -174,21 +174,22 @@ interface AnalysisUnit {
 }
 ```
 
-### 11 Orthogonal Graph Nodes
+### 12 Orthogonal Graph Nodes
 
 Every node has `id: string` and optional `label?: string` (used by narrator):
 
 1. `scan`: `{ op: "scan", source: string, time: TimeBinding, alias_org_context?: string }`
 2. `call`: `{ op: "call", unit_id: string, version?: string, args: Record<string, Expr | TimeExpr> }`
 3. `filter`: `{ op: "filter", input: string, predicate: Expr }`
-4. `derive`: `{ op: "derive", input: string, columns: Record<string, { expr: Expr; title?: string; quantity?: QuantityKind }> }`
-5. `dedupe`: `{ op: "dedupe", input: string, partition_by: string[], order_by: OrderSpec[], keep: "first" | "last" }`
-6. `join`: `{ op: "join", left: string, right: string, join_type: "inner" | "left" | "semi" | "anti", on: JoinKeyPair[], right_prefix?: string, org_attribution?: { mode: "left" | "right" | "explicit"; org_column?: string; context_label?: string }, horizon_guard?: HorizonGuard }`
-7. `window`: `{ op: "window", input: string, partition_by: string[], order_by: OrderSpec[], functions: Record<string, WindowExpr> }`
-8. `aggregate`: `{ op: "aggregate", input: string, group_by: string[], measures: Record<string, MeasureSpec> }`
-9. `union`: `{ op: "union", inputs: string[], mode: "all" | "distinct" }`
-10. `sort_limit`: `{ op: "sort_limit", input: string, order_by: OrderSpec[], limit?: number }`
-11. `transform_plugin`: `{ op: "transform_plugin", input: string, plugin_id: string, config?: Record<string, unknown>, output_schema: Record<string, ColumnSpec> }` (Phase 2 extension slot: type-checked and taint-propagated now; delegates to registered host pure function if present, else fails cleanly with `PLUGIN_NOT_REGISTERED`).
+4. `select`: `{ op: "select", input: string, columns: { column: string, as?: string, title?: string }[] }` (explicit column projection & renaming; preserves internal clock/support columns and relation-level governance taints)
+5. `derive`: `{ op: "derive", input: string, columns: Record<string, { expr: Expr; title?: string; quantity?: QuantityKind }> }`
+6. `dedupe`: `{ op: "dedupe", input: string, partition_by: string[], order_by: OrderSpec[], keep: "first" | "last" }`
+7. `join`: `{ op: "join", left: string, right: string, join_type: "inner" | "left" | "semi" | "anti", on: JoinKeyPair[], right_prefix?: string, org_attribution?: { mode: "left" | "right" | "explicit"; org_column?: string; context_label?: string }, horizon_guard?: HorizonGuard }`
+8. `window`: `{ op: "window", input: string, partition_by: string[], order_by: OrderSpec[], functions: Record<string, WindowExpr> }`
+9. `aggregate`: `{ op: "aggregate", input: string, group_by: string[], measures: Record<string, MeasureSpec> }`
+10. `union`: `{ op: "union", inputs: string[], mode: "all" | "distinct" }`
+11. `sort_limit`: `{ op: "sort_limit", input: string, order_by: OrderSpec[], limit?: number }`
+12. `transform_plugin`: `{ op: "transform_plugin", input: string, plugin_id: string, config?: Record<string, unknown>, output_schema: Record<string, ColumnSpec> }` (Phase 2 extension slot: type-checked and taint-propagated now; delegates to registered host pure function if present, else fails cleanly with `PLUGIN_NOT_REGISTERED`).
 
 `MeasureSpec`:
 - `op`: `"count" | "count_distinct" | "sum" | "avg" | "min" | "max" | "quantile" | "corr" | "safe_ratio"`

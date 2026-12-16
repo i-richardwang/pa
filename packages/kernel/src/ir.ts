@@ -136,6 +136,16 @@ export interface FilterNode extends NodeBase {
   input: string;
   predicate: Expr;
 }
+export interface SelectItem {
+  column: string;
+  as?: string;
+  title?: string;
+}
+export interface SelectNode extends NodeBase {
+  op: "select";
+  input: string;
+  columns: SelectItem[];
+}
 export interface DeriveNode extends NodeBase {
   op: "derive";
   input: string;
@@ -193,6 +203,7 @@ export type GraphNode =
   | ScanNode
   | CallNode
   | FilterNode
+  | SelectNode
   | DeriveNode
   | DedupeNode
   | JoinNode
@@ -372,6 +383,20 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z.discriminatedUnion("op", [
     args: z.record(ident, z.union([ExprSchema, TimeExprSchema])),
   }),
   z.strictObject({ ...base, op: z.literal("filter"), input: nodeId, predicate: ExprSchema }),
+  z.strictObject({
+    ...base,
+    op: z.literal("select"),
+    input: nodeId,
+    columns: z
+      .array(
+        z.strictObject({
+          column: columnRef,
+          as: userIdent.optional(),
+          title: z.string().optional(),
+        }),
+      )
+      .min(1),
+  }),
   z.strictObject({
     ...base,
     op: z.literal("derive"),

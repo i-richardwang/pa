@@ -453,7 +453,7 @@ const canonical = (v: unknown): string =>
       : x,
   );
 
-const REFINING = new Set(["filter", "derive", "dedupe"]);
+const REFINING = new Set(["filter", "select", "derive", "dedupe"]);
 
 function nodeTitle(n: GraphNode | undefined, fallback: string): string {
   if (!n) return fallback;
@@ -484,6 +484,11 @@ function addedDescription(
         };
       return { category: "join", text: `+ 新增关联「${right}」（按 ${keys} 匹配）` };
     }
+    case "select":
+      return {
+        category: "node",
+        text: `+ 裁剪输出字段：${n.columns.map((c) => (c.as ? `${c.column} → ${c.as}` : c.column)).join("、")}`,
+      };
     case "derive":
       return {
         category: "derive",

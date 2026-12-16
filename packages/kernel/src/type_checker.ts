@@ -27,6 +27,7 @@ import {
   type OrderSpec,
   type ParamDef,
   type ScanNode,
+  type SelectNode,
   type SortLimitNode,
   type TransformPluginNode,
   type UnionNode,
@@ -187,6 +188,7 @@ interface Ctx {
   manifest: PublicationManifest;
   params: Map<string, ParamDef>;
   timeParams: Record<string, string>;
+  timeParamStarts: Record<string, string>;
   points: ClockPoint[];
   pluginIds?: Set<string>;
 }
@@ -537,8 +539,10 @@ function bindingSpansPeriods(ctx: Ctx, source: SourceSpec, binding: TimeBinding)
         : d;
   try {
     return ctx.points.some((p) => {
-      const at = { clock: p.date, params: ctx.timeParams };
-      return key(evalTimeExpr(binding.from, at)) !== key(evalTimeExpr(binding.to, at));
+      const at = { clock: p.date, params: ctx.timeParams, paramStarts: ctx.timeParamStarts };
+      return (
+        key(evalTimeExpr(binding.from, at, "start")) !== key(evalTimeExpr(binding.to, at, "end"))
+      );
     });
   } catch {
     return true;
@@ -664,6 +668,61 @@ function checkFilter(ctx: Ctx, node: FilterNode, input: RelationType): CheckedNo
     type: passThrough(input, {
       clocked: input.clocked || cross,
       sensitivity: taint(input, use.refs),
+    }),
+  };
+}
+
+function checkSelect(ctx: Ctx, node: SelectNode, input: RelationType): CheckedNode {
+  const columns: Record<string, ColumnType> = {};
+  const refs: string[] = [];
+  const projectedAs = new Map<string, string[]>();
+  for (const item of node.columns) {
+    if (
+      item.column === CLOCK_LABEL ||
+      item.column === CLOCK_POINT ||
+      item.column === SUPPORT_COUNT
+    ) {
+      report(
+        ctx,
+        "GRAPH_INVALID",
+        node.id,
+        `「${item.column}」为内核自动携带的内部列，无需在 select 中显式声明`,
+        "请从 select.columns 中移除内部列，内核会自动保留观察时点与匿名支持度",
+      );
+      continue;
+    }
+    const src = lookup(ctx, node.id, input, item.column, true);
+    if (!src) continue;
+    const target = item.as ?? item.column;
+    if (columns[target]) {
+      report(
+        ctx,
+        "COLUMN_CONFLICT",
+        node.id,
+        `输出字段「${target}」重复`,
+        "请用 as 指定不重名的列名",
+      );
+      continue;
+    }
+    refs.push(item.column);
+    const list = projectedAs.get(item.column) ?? [];
+    list.push(target);
+    projectedAs.set(item.column, list);
+    columns[target] = { ...src, title: item.title ?? src.title };
+  }
+  const keptOrg = input.org_columns.flatMap((c) => projectedAs.get(c) ?? []);
+  const keptSupportKey = input.support_key ? projectedAs.get(input.support_key)?.[0] : undefined;
+  const keptPeriod = input.period_column ? projectedAs.get(input.period_column)?.[0] : undefined;
+  return {
+    node,
+    input_types: [input],
+    type: passThrough(input, {
+      columns,
+      sensitivity: taint(input, refs),
+      org_columns: keptOrg,
+      org_context: keptOrg.length ? input.org_context : null,
+      support_key: keptSupportKey,
+      period_column: keptPeriod,
     }),
   };
 }
@@ -1227,7 +1286,7 @@ function checkPlugin(ctx: Ctx, node: TransformPluginNode, input: RelationType): 
 
 function checkSurvivalConsumer(ctx: Ctx, node: GraphNode, inputs: RelationType[]) {
   if (node.op === "join" || node.op === "union") return;
-  const passThroughOps = new Set(["filter", "derive", "dedupe", "window"]);
+  const passThroughOps = new Set(["filter", "select", "derive", "dedupe", "window"]);
   if (inputs.some((r) => r.survival_unanchored) && !passThroughOps.has(node.op))
     report(
       ctx,
@@ -1277,8 +1336,18 @@ function resolveParams(
       continue;
     }
     values[def.name] = value;
-    if (TIME_PARAM_TYPES.has(def.type))
-      ctx.timeParams[def.name] = paramValueToDate(def.type as "date" | "month" | "year", value);
+    if (TIME_PARAM_TYPES.has(def.type)) {
+      ctx.timeParams[def.name] = paramValueToDate(
+        def.type as "date" | "month" | "year",
+        value,
+        "end",
+      );
+      ctx.timeParamStarts[def.name] = paramValueToDate(
+        def.type as "date" | "month" | "year",
+        value,
+        "start",
+      );
+    }
   }
   return values;
 }
@@ -1463,6 +1532,7 @@ export function typeCheck(input: CheckInput): CheckResult {
     manifest: input.manifest,
     params: new Map(),
     timeParams: {},
+    timeParamStarts: {},
     points: [],
     pluginIds: input.plugin_ids ? new Set(input.plugin_ids) : undefined,
   };
@@ -1514,6 +1584,9 @@ export function typeCheck(input: CheckInput): CheckResult {
         break;
       case "filter":
         result = checkFilter(ctx, node, rels[0]!);
+        break;
+      case "select":
+        result = checkSelect(ctx, node, rels[0]!);
         break;
       case "derive":
         result = checkDerive(ctx, node, rels[0]!);
