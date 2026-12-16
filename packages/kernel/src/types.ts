@@ -1,13 +1,43 @@
 export type ScalarType = "string" | "number" | "boolean" | "date" | "timestamp";
+/** Exact storage type of a column, verified against the live relation's schema. */
+export type PhysicalScalarType =
+  | "utf8"
+  | "boolean"
+  | "date"
+  | "timestamp"
+  | "timestamptz"
+  | "int32"
+  | "int64"
+  | "float32"
+  | "float64"
+  | "decimal";
+export const PHYSICAL_SCALAR: Readonly<Record<PhysicalScalarType, ScalarType>> = {
+  utf8: "string",
+  boolean: "boolean",
+  date: "date",
+  timestamp: "timestamp",
+  timestamptz: "timestamp",
+  int32: "number",
+  int64: "number",
+  float32: "number",
+  float64: "number",
+  decimal: "number",
+};
+/** Storage type a scalar uniquely determines; multi-representation scalars (`number`, `timestamp`) stay `undefined` (fail-closed). */
+export const defaultPhysicalType = (scalar: ScalarType): PhysicalScalarType | undefined =>
+  scalar === "string" ? "utf8" : scalar === "boolean" || scalar === "date" ? scalar : undefined;
 export type QuantityKind = "stock" | "flow" | "rate" | "duration" | "attribute";
-export type PrivacyTier = "governed_business" | "strict_anonymous";
-export type SourceRole =
-  | "entity_state"
-  | "entity_event"
-  | "entity_survival"
-  | "org_aggregate"
-  | "anonymous_survey"
-  | "process_event";
+export const PRIVACY_TIERS = ["governed_business", "strict_anonymous"] as const;
+export type PrivacyTier = (typeof PRIVACY_TIERS)[number];
+export const SOURCE_ROLES = [
+  "entity_state",
+  "entity_event",
+  "entity_survival",
+  "org_aggregate",
+  "anonymous_survey",
+  "process_event",
+] as const;
+export type SourceRole = (typeof SOURCE_ROLES)[number];
 export type TimeGrain = "day" | "month" | "wave" | "year";
 export type Scalar = string | number | boolean | null;
 
@@ -121,6 +151,8 @@ export interface GuardTaint {
 /** Column type as seen by graph nodes after scan-boundary governance has been applied. */
 export interface ColumnType {
   scalar: ScalarType;
+  /** Exact storage type; `undefined` when unknown (e.g. numeric arithmetic), never trusted as exact. */
+  physical_type?: PhysicalScalarType;
   title: string;
   quantity?: QuantityKind;
   /** `subject`: the key identifies the relation's own rows rather than a referenced entity. */
@@ -270,6 +302,10 @@ export interface AuditRecord {
   suppressed_cell_count: number;
   executed_at: string;
 }
+
+/** Own-property lookup on a plain record, immune to `Object.prototype` keys like `constructor`. */
+export const own = <T>(record: Readonly<Record<string, T>>, key: string): T | undefined =>
+  Object.hasOwn(record, key) ? record[key] : undefined;
 
 export interface NarrativeReport {
   title: string;

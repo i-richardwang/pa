@@ -1292,7 +1292,7 @@ describe("v3_universal workspace instructions", () => {
     assert.match(restricted!, /部门路径 \/1\/10\/ 及其下级/);
     assert.match(restricted!, /默认纳入规则（scan 时自动生效）：`employee_type = 'regular'`/);
     assert.match(restricted!, /数据水位：2026-09-18/);
-    assert.match(restricted!, /安全切片维度：`org_name`、`department_id`/);
+    assert.match(restricted!, /安全切片维度：`department_id`、`org_name`/);
     assert.match(restricted!, /`ytd_voluntary_turnover_rate` v1 · YTD主动离职率/);
     assert.match(restricted!, /`hc_month`\(aggregate；分组 snapshot_month；指标 headcount\)/);
     const [, , admin] = layers(build(VIEWERS.admin));

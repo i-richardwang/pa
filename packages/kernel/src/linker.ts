@@ -13,7 +13,7 @@ import {
   type UnitResolver,
 } from "./ir.ts";
 import { classifyTimeExpr, paramValueToDate, watermarkDate, type TimeBinding } from "./temporal.ts";
-import { diagnostic, KernelError, type KernelDiagnostic } from "./types.ts";
+import { diagnostic, KernelError, own, type KernelDiagnostic } from "./types.ts";
 
 export interface CallOrigin {
   call_id: string;
@@ -165,8 +165,8 @@ export function latestWatermark(
 ): string | undefined {
   const anchors = clockAnchorSources(linked, output);
   const primary = anchorSource(linked, output);
-  if (!anchors.length) return primary ? watermarks[primary] : undefined;
-  const missing = anchors.filter((s) => !watermarks[s]);
+  if (!anchors.length) return primary ? own(watermarks, primary) : undefined;
+  const missing = anchors.filter((s) => !own(watermarks, s));
   if (missing.length)
     throw new KernelError([
       diagnostic(
@@ -176,10 +176,10 @@ export function latestWatermark(
         "请先发布这些数据源的水位线，或改用固定观察时点",
       ),
     ]);
-  const date = (s: string) => watermarkDate(watermarks[s]!);
+  const date = (s: string) => watermarkDate(own(watermarks, s)!);
   const earliest = anchors.map(date).toSorted()[0]!;
   const tied = anchors.filter((s) => date(s) === earliest);
-  return watermarks[primary && tied.includes(primary) ? primary : tied[0]!];
+  return own(watermarks, primary && tied.includes(primary) ? primary : tied[0]!);
 }
 
 export interface ResolvedParams {
@@ -215,7 +215,7 @@ export function resolveParams(
         ),
       );
   for (const def of defs) {
-    const value = provided[def.name] ?? def.default;
+    const value = own(provided, def.name) ?? def.default;
     if (value === undefined)
       invalid(`参数「${def.title}」缺少取值且无默认值`, `请传入「${def.name}」`);
     else if (!paramValueValid(def, value))

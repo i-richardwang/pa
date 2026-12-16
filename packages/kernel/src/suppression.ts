@@ -1,5 +1,5 @@
 import { exprColumns, leafColumns, type Expr, type MeasureSpec } from "./ir.ts";
-import type { CohortRelation, ColumnType, KGuard } from "./types.ts";
+import { own, type CohortRelation, type ColumnType, type KGuard } from "./types.ts";
 
 export const SUPPRESSION_PREFIX = "__k_sup_";
 
@@ -30,7 +30,7 @@ export interface UnionFlag {
 const union = <T>(...lists: T[][]): T[] => [...new Set(lists.flat())];
 
 export function flagsOf(columns: Record<string, ColumnType>, names: Iterable<string>): string[] {
-  return union(...[...names].map((n) => columns[n]?.suppression_flags ?? []));
+  return union(...[...names].map((n) => own(columns, n)?.suppression_flags ?? []));
 }
 
 export function countsKey(m: MeasureSpec, key: string): boolean {
@@ -84,7 +84,7 @@ export function missingGuardColumns(
   const parts = condition.kind === "any" ? condition.parts : [condition];
   const preds = parts.flatMap((c) => (c.kind === "below_k" ? c.predicates : []));
   return union(
-    preds.flatMap((p) => (p.kind === "not_null" && !columns[p.column] ? [p.column] : [])),
+    preds.flatMap((p) => (p.kind === "not_null" && !own(columns, p.column) ? [p.column] : [])),
   );
 }
 

@@ -25,7 +25,7 @@ import {
 } from "./ir.ts";
 import type { GraphPatch } from "./lifecycle.ts";
 import type { HorizonGuard, TimeBinding, TimeExpr } from "./temporal.ts";
-import { diagnostic, KernelError, type KernelDiagnostic, type QuantityKind } from "./types.ts";
+import { diagnostic, KernelError, own, type KernelDiagnostic, type QuantityKind } from "./types.ts";
 
 export type HybridExpr = string | Expr;
 export type HybridArg = string | number | boolean | null | Expr | TimeExpr;
@@ -530,8 +530,8 @@ function compileStep(raw: unknown, index: number): GraphNode {
       "每个步骤都需要唯一的 snake_case id，供 from / left / right / inputs 引用",
     );
   const op = raw.op;
-  const family = typeof op === "string" ? (JOIN_OPS[op] ? "join" : op) : "";
-  const keys = STEP_KEYS[family];
+  const family = typeof op === "string" ? (own(JOIN_OPS, op) ? "join" : op) : "";
+  const keys = own(STEP_KEYS, family);
   if (!keys)
     throw syntax(
       id,

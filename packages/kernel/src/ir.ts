@@ -13,7 +13,9 @@ import {
 import {
   diagnostic,
   KernelError,
+  own,
   type KernelDiagnostic,
+  type PhysicalScalarType,
   type QuantityKind,
   type Scalar,
   type ScalarType,
@@ -119,6 +121,8 @@ export interface OrgAttribution {
 }
 export interface ColumnSpec {
   scalar: ScalarType;
+  /** Declared storage type; verified against the live relation, which also stamps it when absent. */
+  physical_type?: PhysicalScalarType;
   title: string;
   /**
    * `entity_key`: subject key of the source's rows; `reference_key`: key of another referenced
@@ -313,6 +317,18 @@ const userIdent = ident.refine((s) => !s.startsWith("__"), "双下划线前缀�
 const nodeId = z.string().regex(/^[a-z][a-z0-9_]*$/);
 const quantity = z.enum(["stock", "flow", "rate", "duration", "attribute"]);
 const scalarType = z.enum(["string", "number", "boolean", "date", "timestamp"]);
+const physicalType = z.enum([
+  "utf8",
+  "boolean",
+  "date",
+  "timestamp",
+  "timestamptz",
+  "int32",
+  "int64",
+  "float32",
+  "float64",
+  "decimal",
+]);
 const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 const columnRef = z.string().regex(/^[a-z_][a-z0-9_]*$/);
 
@@ -406,6 +422,7 @@ export const MeasureSpecSchema: z.ZodType<MeasureSpec> = z.lazy(() =>
 
 export const ColumnSpecSchema: z.ZodType<ColumnSpec> = z.strictObject({
   scalar: scalarType,
+  physical_type: physicalType.optional(),
   title: z.string().min(1),
   identity: z
     .strictObject({
@@ -962,7 +979,7 @@ export function instantiateCall(
   const listForwards = new Map<string, string>();
   const listDefaults = new Map<string, Expr[]>();
   for (const def of callee.params) {
-    const arg = call.args[def.name];
+    const arg = own(call.args, def.name);
     if (def.type === "string_list" || def.type === "number_list") {
       if (arg) {
         if (arg.kind === "param") listForwards.set(def.name, arg.name);

@@ -179,11 +179,12 @@ const TABLES: Record<string, { columns: string; rows: (string | number | boolean
     columns: "status_month, employee_id, is_active",
     rows: PEOPLE.flatMap((p) => ALL.map((m) => [m, p.id, p.months.includes(m)])),
   },
+  // `department_id` is stored but undeclared in CATALOG: catalogs may adopt it as finer grain.
   hc_plan: {
-    columns: "plan_month, org_name, dept_path, planned_headcount",
+    columns: "plan_month, org_name, department_id, dept_path, planned_headcount",
     rows: [
-      ["2026-12-01", "Org A", "/1/10/", 8],
-      ["2026-12-01", "Org B", "/1/20/", 5],
+      ["2026-12-01", "Org A", "D10", "/1/10/", 8],
+      ["2026-12-01", "Org B", "D20", "/1/20/", 5],
     ],
   },
   pulse: {
@@ -439,7 +440,8 @@ export interface KernelFixture {
   webDir: string;
   /**
    * Writes a new immutable publication and atomically re-points `current` to it; `catalog`
-   * snapshots a semantic package (that catalog plus the bundled unit) under `package/`.
+   * snapshots a semantic package (that catalog, an optional standalone `policy` and the bundled
+   * unit) under `package/`.
    */
   publish: (vintage: string, extra?: PublishExtra) => Promise<void>;
 }
@@ -447,6 +449,8 @@ export interface KernelFixture {
 export interface PublishExtra {
   watermarks?: Record<string, string>;
   catalog?: unknown;
+  /** Standalone `policy.json` beside the snapshotted catalog; requires `catalog`. */
+  policy?: unknown;
 }
 
 /** Runs `fn` against a fresh package, publication, SQLite database and kernel service. */
@@ -475,6 +479,8 @@ export async function withKernel(fn: (fx: KernelFixture) => Promise<void>): Prom
       const snapshot = join(versionDir, "package");
       await mkdir(join(snapshot, "units"), { recursive: true });
       await writeFile(join(snapshot, "catalog.json"), JSON.stringify(extra.catalog));
+      if (extra.policy)
+        await writeFile(join(snapshot, "policy.json"), JSON.stringify(extra.policy));
       await writeFile(
         join(snapshot, "units", "headcount_by_org.json"),
         JSON.stringify(HEADCOUNT_UNIT),

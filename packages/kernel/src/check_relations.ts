@@ -23,7 +23,7 @@ import {
   type Fail,
   type Scope,
 } from "./expr_check.ts";
-import { joinGrain } from "./grain.ts";
+import { exactPair, joinGrain } from "./grain.ts";
 import {
   isDate,
   sameFamily,
@@ -37,6 +37,7 @@ import { SUPPRESSION_PREFIX, type UnionFlag } from "./suppression.ts";
 import { watermarkDate, type HorizonGuard } from "./temporal.ts";
 import type { CheckedNode, JoinPlan } from "./type_checker.ts";
 import {
+  own,
   UNSUMMABLE_STOCK,
   type CohortRelation,
   type ColumnType,
@@ -77,9 +78,9 @@ function mergeRight(
   const shared = new Set<string>();
   for (const [name, col] of Object.entries(R.columns)) {
     const to = `${prefix ?? ""}${name}`;
-    if (columns[to] && !prefix && on.some((p) => p.left === name && p.right === name))
+    if (own(columns, to) && !prefix && on.some((p) => p.left === name && p.right === name))
       shared.add(name);
-    else if (columns[to]) fail("COLUMN_CONFLICT", `右侧字段「${name}」与左侧字段重名`);
+    else if (own(columns, to)) fail("COLUMN_CONFLICT", `右侧字段「${name}」与左侧字段重名`);
     else {
       columns[to] = { ...col, ...protection((col.suppression_flags ?? []).map(flagTo)) };
       right_columns.push({ from: name, to });
@@ -108,20 +109,21 @@ function checkHorizon(
   if (anchor && !isDate(anchor.scalar))
     fail("TIME_BINDING_INVALID", `观测期锚点「${g.anchor_col}」不是日期列`, "请选择事件日期列");
   if (g.policy === "exclude_immature") rejectCrossEntity(fail, L, [g.anchor_col], "观测期排除");
-  const unmarked = sources.filter((s) => !ctx.manifest.watermarks[s]);
+  const unmarked = sources.filter((s) => !own(ctx.manifest.watermarks, s));
   if (unmarked.length)
     fail(
       "CLOCK_INVALID",
       `观测期保护的目标数据源「${unmarked.join("、")}」缺少水位线，无法判定样本是否成熟`,
       "请先发布这些数据源的水位线",
     );
-  const marks = sources.flatMap((s) => ctx.manifest.watermarks[s] ?? []).map(watermarkDate);
+  const marks = sources.flatMap((s) => own(ctx.manifest.watermarks, s) ?? []).map(watermarkDate);
   const sensitivity = anchor?.sensitivity ?? [];
   const flag = g.policy === "flag_immature" ? (g.flag_column ?? "__is_mature") : undefined;
-  if (flag && columns[flag]) fail("COLUMN_CONFLICT", `成熟度标记列「${flag}」与已有字段重名`);
+  if (flag && own(columns, flag)) fail("COLUMN_CONFLICT", `成熟度标记列「${flag}」与已有字段重名`);
   else if (flag)
     columns[flag] = {
       scalar: "boolean",
+      physical_type: "boolean",
       title: "观测期已成熟",
       nullable: anchor?.nullable ?? true,
       ...scopeOf([anchor]),
@@ -138,7 +140,8 @@ export function checkAttachSurvival(
   L: RelationType,
 ): CheckedNode | undefined {
   const fail = at(ctx, node.id);
-  const source = findSource(ctx, fail, node.source);
+  const governed = findSource(ctx, fail, node.source);
+  const source = governed?.source;
   if (L.layer === "cohort")
     fail(
       L.from_anonymous ? "ANONYMOUS_ENTITY_JOIN_FORBIDDEN" : "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
@@ -146,7 +149,7 @@ export function checkAttachSurvival(
     );
   else if (source && source.role !== "entity_survival")
     fail("SURVIVAL_REQUIRES_SCOPED_ANCHOR", `数据源「${source.title}」不是全局存续流`);
-  if (L.layer === "cohort" || source?.role !== "entity_survival") return undefined;
+  if (L.layer === "cohort" || !governed || source?.role !== "entity_survival") return undefined;
   const use = newUse();
   const anchor = lookup(ctx, fail, L, node.entity_col, true, use);
   if (anchor && anchor.identity?.entity !== source.entity)
@@ -163,13 +166,10 @@ export function checkAttachSurvival(
   const clocked = checkBinding(ctx, fail, node.time);
   checkPublished(ctx, fail, source, node.time);
   const spans = bindingSpansPeriods(ctx, source, node.time);
-  const read = readSource(ctx, node.id, source, node.time, clocked, spans);
+  const read = readSource(ctx, node.id, governed, node.time, clocked, spans);
   const key = entityKey(source);
-  if (read.missingImplicit.length || !key) {
-    fail(
-      "CATALOG_INVALID",
-      `存续数据源「${source.title}」缺少主体键或治理所需列，拒绝在降级状态下执行`,
-    );
+  if (!key) {
+    fail("CATALOG_INVALID", `存续数据源「${source.title}」缺少主体键，拒绝在降级状态下执行`);
     return undefined;
   }
   if (read.piiImplicit.length) {
@@ -184,13 +184,19 @@ export function checkAttachSurvival(
     clocked,
     unique_keys: [spans ? [key, source.time_column] : [key]],
   };
+  const rKey = own(R.columns, key);
+  if (anchor && rKey && !exactPair(anchor, rKey))
+    fail(
+      "TYPE_MISMATCH",
+      `存续关联主体键「${node.entity_col}」与「${key}」的存储类型不具备精确无损等价性`,
+    );
   const extra = node.extra_on ?? [];
   checkKeys(ctx, fail, L, R, extra, use);
   const leftKeys = [node.entity_col, ...extra.map((p) => p.left)];
   rejectCrossEntity(fail, L, leftKeys, "存续关联键");
   const extraSens = extra.flatMap((p) => [
-    ...(L.columns[p.left]?.sensitivity ?? []),
-    ...(R.columns[p.right]?.sensitivity ?? []),
+    ...(own(L.columns, p.left)?.sensitivity ?? []),
+    ...(own(R.columns, p.right)?.sensitivity ?? []),
   ]);
   const on = [{ left: node.entity_col, right: key }, ...extra];
   const { columns, right_columns, renamed } = mergeRight(fail, L, R, on, node.right_prefix);
@@ -236,7 +242,7 @@ function sameLayer(fail: Fail, rels: RelationType[], verb: string): boolean {
   return false;
 }
 
-/** Entity ⋈ Entity under k-anonymity: only same-entity primary-key equality keeps support honest. */
+/** Entity ⋈ Entity under k-anonymity: only exact same-entity primary-key equality keeps support honest. */
 function joinGuard(fail: Fail, node: JoinNode, L: EntityRelation, R: EntityRelation) {
   if (!L.k_guard && !R.k_guard) return undefined;
   const semiLike = node.join_type === "semi" || node.join_type === "anti";
@@ -244,8 +250,13 @@ function joinGuard(fail: Fail, node: JoinNode, L: EntityRelation, R: EntityRelat
   const keyed =
     !!pk &&
     !!right &&
-    node.on.some((p) => p.left === pk && p.right === right) &&
-    L.columns[pk]?.identity?.entity === R.columns[right]?.identity?.entity;
+    node.on.some(
+      (p) =>
+        p.left === pk &&
+        p.right === right &&
+        exactPair(own(L.columns, p.left), own(R.columns, p.right)),
+    ) &&
+    own(L.columns, pk)?.identity?.entity === own(R.columns, right)?.identity?.entity;
   if ((!semiLike || R.k_guard) && !keyed)
     fail(
       "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
@@ -272,7 +283,7 @@ export function checkJoin(
   rejectCrossEntity(fail, R, keys("right"), "关联键");
   const entityJoin = L.layer === "entity" && R.layer === "entity";
   if (entityJoin && (node.join_type === "left" || semiLike)) {
-    const croppedKey = node.on.find((p) => R.columns[p.right]?.scope_tag);
+    const croppedKey = node.on.find((p) => own(R.columns, p.right)?.scope_tag);
     if (croppedKey || R.org_tainted)
       fail(
         "ORG_ATTRIBUTION_AMBIGUOUS",
@@ -305,7 +316,7 @@ export function checkJoin(
     orgCols = R.org_columns.flatMap((c) => renamed(c) ?? []);
   } else if (!semiLike && attribution?.mode === "explicit") {
     const { org_column, context_label } = attribution;
-    if (!org_column || !context_label || !columns[org_column])
+    if (!org_column || !context_label || !own(columns, org_column))
       fail(
         "GRAPH_INVALID",
         "explicit 组织归属必须指定结果中存在的 org_column 与 context_label",
@@ -318,7 +329,7 @@ export function checkJoin(
   // Sibling departments cropped from the right side would surface as NULL-padded non-matches.
   if (entityJoin && node.join_type === "left")
     for (const { to } of merged.right_columns)
-      if (columns[to]?.scope_tag) columns[to]!.scope_tag = "unreadable";
+      if (own(columns, to)?.scope_tag) columns[to]!.scope_tag = "unreadable";
   const inner = node.join_type === "inner";
   const common: RelationBase = {
     columns,
@@ -372,6 +383,10 @@ function mergeUnionColumn(fail: Fail, name: string, cols: ColumnType[], guarded:
   if (personal && !ids.every((i) => i?.entity === personal.entity))
     fail("IDENTITY_LEAK_FORBIDDEN", `合并字段「${name}」混合了个人实体键与其他取值`);
   const first = cols[0]!;
+  // Branches of differing storage types (e.g. DATE with TIMESTAMP) widen to an unknown type.
+  const physical = cols.every((c) => c.physical_type === first.physical_type)
+    ? first.physical_type
+    : undefined;
   const same = ids.every((i) => i && i.entity === ids[0]?.entity);
   const pseudonym = ids.some((i) => i?.class === "join_only_pseudonym");
   const identity = same
@@ -395,6 +410,7 @@ function mergeUnionColumn(fail: Fail, name: string, cols: ColumnType[], guarded:
   // A union can repeat one unit's stock across branches, so no stock proof survives it.
   return {
     scalar: first.scalar,
+    ...(physical && { physical_type: physical }),
     title: first.title,
     ...(quantity && { quantity }),
     ...(quantity === "stock" && { stock: UNSUMMABLE_STOCK }),
@@ -425,9 +441,9 @@ export function checkUnion(
   const names = Object.keys(first.columns);
   const aligned = (rel: RelationType) =>
     Object.keys(rel.columns).length === names.length &&
-    names.every((n) => sameFamily(rel.columns[n]?.scalar ?? "null", first.columns[n]!.scalar));
+    names.every((n) => sameFamily(own(rel.columns, n)?.scalar ?? "null", first.columns[n]!.scalar));
   for (const [i, rel] of inputs.entries())
-    if (!aligned(rel) || names.some((n) => !rel.columns[n]))
+    if (!aligned(rel) || names.some((n) => !own(rel.columns, n)))
       fail("TYPE_MISMATCH", `合并分支 ${i + 1} 的字段名或类型与第一个分支不一致`);
   const entities = inputs.flatMap((r) => (r.layer === "entity" ? [r] : []));
   const cohorts = inputs.flatMap((r) => (r.layer === "cohort" ? [r] : []));
@@ -449,10 +465,10 @@ export function checkUnion(
   );
   const columns: Record<string, ColumnType> = {};
   for (const name of names) {
-    const cols = inputs.flatMap((r) => r.columns[name] ?? []);
+    const cols = inputs.flatMap((r) => own(r.columns, name) ?? []);
     const flags = unify(
       name,
-      cohorts.map((r) => r.columns[name]?.suppression_flags ?? []),
+      cohorts.map((r) => own(r.columns, name)?.suppression_flags ?? []),
     );
     columns[name] = { ...mergeUnionColumn(fail, name, cols, !!guardKey), ...protection(flags) };
   }

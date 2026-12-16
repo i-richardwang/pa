@@ -16,7 +16,9 @@ import {
   KernelError,
   logicDigest,
   pinUnitCalls,
+  policyMeet,
   resolveArtifactClock,
+  safeSliceDimensions,
   summarizeDiff,
   suppressionSubsumes,
   typeCheck,
@@ -25,13 +27,13 @@ import {
   type AnalysisUnit,
   type ArtifactDriftReport,
   type AssertionOutcome,
-  type Catalog,
   type CheckedGraph,
   type ClockSpec,
   type CrystalBoxPayload,
   type RegressionAssertion,
   type DiffSummary,
   type ExecutionMeta,
+  type GovernancePolicy,
   type KernelDiagnostic,
   type KernelRow,
   type NarrativeReport,
@@ -60,8 +62,7 @@ import {
   type VintagePin,
 } from "./store.ts";
 import {
-  applyCurrentGovernance,
-  catalogForViewer,
+  policyForViewer,
   principalToViewer,
   unitVisibleToViewer,
   viewerSubsumes,
@@ -264,8 +265,8 @@ const VINTAGE_RE = /^[A-Za-z0-9._-]+$/;
 
 interface RequestContext {
   pkg: KernelPackage;
-  /** Un-overlaid publication catalog for logic-closure digests during historical replays. */
-  logicCatalog?: Catalog;
+  /** Governance `pkg.catalog` is read under: see `effectivePolicy`. */
+  policy: GovernancePolicy;
   /** `pkg` is a pinned historical publication rather than `current`. */
   historical?: boolean;
   /** Drilldown-capable viewer derived from the principal. */
@@ -275,6 +276,13 @@ interface RequestContext {
   registry: UnitRegistry;
   quarantined: QuarantinedUnit[];
 }
+
+/**
+ * Governance a publication is read under: its own, or for a historical publication the meet with
+ * `current`'s, so a replay obeys both and never resurrects revoked access.
+ */
+const effectivePolicy = (pkg: KernelPackage, current: KernelPackage): GovernancePolicy =>
+  pkg === current ? pkg.policy : policyMeet(pkg.policy, current.policy);
 
 function findQuarantined(
   list: readonly QuarantinedUnit[],
@@ -427,7 +435,7 @@ export class KernelService {
     const key = await publicationCacheKey(this.options.packageDir, dir);
     if (this.loaded?.key !== key) {
       this.vintages.clear();
-      const pkg = loadPublication(this.options.packageDir, dir);
+      const pkg = loadPublication(this.instance, this.options.packageDir, dir);
       this.loaded = { key, pkg };
       pkg.catch(() => {
         if (this.loaded?.pkg === pkg) this.loaded = undefined;
@@ -460,7 +468,7 @@ export class KernelService {
     const key = await publicationCacheKey(this.options.packageDir, dir);
     let entry = this.vintages.get(vintage);
     if (entry?.key !== key) {
-      const pkg = loadPublication(this.options.packageDir, dir);
+      const pkg = loadPublication(this.instance, this.options.packageDir, dir);
       entry = { key, pkg };
       pkg.catch(() => {
         if (this.vintages.get(vintage)?.pkg === pkg) this.vintages.delete(vintage);
@@ -480,10 +488,11 @@ export class KernelService {
 
   private async context(principal: Principal): Promise<RequestContext> {
     const pkg = await this.snapshot();
-    const viewer = principalToViewer(principal, pkg.catalog, this.options.deptPathIndex);
+    const viewer = principalToViewer(principal, pkg.policy, this.options.deptPathIndex);
     const { registry, quarantined } = this.store.loadResolver(principal, pkg.units);
     return {
       pkg,
+      policy: pkg.policy,
       viewer,
       analysis: { ...viewer, capabilities: { ...viewer.capabilities, pii_drilldown: false } },
       registry,
@@ -523,34 +532,37 @@ export class KernelService {
     const options = discoverInput.parse(rawOptions ?? {});
     const ctx = await this.context(principal);
     const { catalog, manifest } = ctx.pkg;
-    const visibleCatalog = catalogForViewer(catalog, ctx.analysis);
+    const visible = policyForViewer(catalog, ctx.policy, ctx.analysis);
     const visibleWatermarks = Object.fromEntries(
-      Object.entries(manifest.watermarks).filter(([id]) =>
-        Object.hasOwn(visibleCatalog.sources, id),
-      ),
+      Object.entries(manifest.watermarks).filter(([id]) => Object.hasOwn(visible.sources, id)),
     );
     const granted = new Set(ctx.viewer.capabilities.sensitivities);
     const search = options.search?.trim().toLowerCase();
     const matches = (...texts: (string | undefined)[]) =>
       !search || texts.some((t) => t?.toLowerCase().includes(search));
     const sources = Object.values(catalog.sources)
-      .filter((s) => Object.hasOwn(visibleCatalog.sources, s.id))
-      .map((s) => {
-        const columns = Object.entries(s.columns);
-        const withheld = columns.filter(
-          ([, c]) => c.pii || (c.sensitivity ?? []).some((t) => !granted.has(t)),
+      .flatMap((s) => {
+        const p = Object.hasOwn(ctx.policy.sources, s.id) ? ctx.policy.sources[s.id] : undefined;
+        if (!p || !Object.hasOwn(visible.sources, s.id)) return [];
+        const columns = Object.entries(s.columns).filter(([name]) =>
+          Object.hasOwn(p.columns, name),
         );
+        const withheld = columns.filter(([name]) => {
+          const g = p.columns[name]!;
+          return g.pii || g.sensitivity.some((t) => !granted.has(t));
+        });
+        const slices = safeSliceDimensions(s, p);
         return {
           id: s.id,
           title: s.title,
           role: s.role,
-          privacy_tier: s.privacy_tier,
+          privacy_tier: p.privacy_tier,
           time_column: s.time_column,
           time_grain: s.time_grain,
           watermark: visibleWatermarks[s.id] ?? null,
           ...(s.org_scope && { org_context: s.org_scope.context_label }),
-          ...(s.k_anonymity && { k_anonymity: s.k_anonymity }),
-          ...(s.safe_slice_dimensions && { safe_slice_dimensions: s.safe_slice_dimensions }),
+          ...(p.k_anonymity > 0 && { k_anonymity: p.k_anonymity }),
+          ...(slices.length > 0 && { safe_slice_dimensions: slices }),
           columns: columns
             .filter(([name]) => !withheld.some(([w]) => w === name))
             .map(([name, c]) => ({
@@ -568,7 +580,7 @@ export class KernelService {
       .listCertified()
       .filter(
         (u) =>
-          unitVisibleToViewer(u, ctx.registry, catalog, manifest, ctx.analysis) &&
+          unitVisibleToViewer(u, ctx.registry, catalog, ctx.policy, manifest, ctx.analysis) &&
           matches(u.id, u.title, u.description),
       );
     const artifacts = this.store
@@ -610,7 +622,8 @@ export class KernelService {
         }),
       ...(options.include_instructions && {
         instructions: buildWorkspaceInstructions({
-          catalog: visibleCatalog,
+          catalog,
+          policy: visible,
           certified_units: certified,
           viewer: ctx.analysis,
           watermarks: visibleWatermarks,
@@ -693,6 +706,7 @@ export class KernelService {
       instance: this.instance,
       unit: executedUnit,
       catalog,
+      policy: ctx.policy,
       registry: ctx.registry,
       viewer: ctx.analysis,
       clock,
@@ -729,7 +743,7 @@ export class KernelService {
       ...(canDrill && lineage && { drilldown_dimensions: Object.keys(lineage.output_to_group) }),
     } satisfies CrystalBoxPayload);
     const governance: Required<RunGovernanceSnapshot> = {
-      logic_digest: logicDigest(executedUnit, ctx.registry, ctx.logicCatalog ?? catalog),
+      logic_digest: logicDigest(executedUnit, ctx.registry, catalog),
       suppression: result.checked.suppression,
     };
     this.store.insertRun({
@@ -796,16 +810,16 @@ export class KernelService {
       run.publication_version === ctx.pkg.manifest.vintage
         ? ctx.pkg
         : await this.snapshotForVintage(run.publication_version);
-    const governedCatalog =
-      pkg === ctx.pkg ? pkg.catalog : applyCurrentGovernance(pkg.catalog, ctx.pkg.catalog);
-    const viewer = principalToViewer(principal, governedCatalog, this.options.deptPathIndex);
+    const policy = effectivePolicy(pkg, ctx.pkg);
+    const viewer = principalToViewer(principal, policy, this.options.deptPathIndex);
     const registry = this.store.resolverFor(principal, pkg.units);
     const { viewer: recordedViewer, governance } = run;
     if (!recordedViewer || !governance?.suppression || !viewerSubsumes(viewer, recordedViewer))
       throw kernelErrors.forbidden("当前账号权限或治理政策已变更，请重新运行分析");
     const check = typeCheck({
       unit: run.unit,
-      catalog: governedCatalog,
+      catalog: pkg.catalog,
+      policy,
       registry,
       viewer: { ...viewer, capabilities: { ...viewer.capabilities, pii_drilldown: false } },
       clock: run.clock,
@@ -840,6 +854,7 @@ export class KernelService {
           viewer: ctx.viewer,
           store: this.store,
           catalog: ctx.pkg.catalog,
+          policy: ctx.policy,
           manifest: ctx.pkg.manifest,
           registry: ctx.registry,
           instance: this.instance,
@@ -904,6 +919,7 @@ export class KernelService {
         assertions,
         validation: {
           catalog: ctx.pkg.catalog,
+          policy: ctx.policy,
           registry: ctx.registry,
           viewer: ctx.analysis,
           clock: validationClock,
@@ -920,6 +936,7 @@ export class KernelService {
         instance: this.instance,
         unit,
         catalog: ctx.pkg.catalog,
+        policy: ctx.policy,
         registry: ctx.registry,
         viewer: ctx.analysis,
         manifest: ctx.pkg.manifest,
@@ -1155,15 +1172,13 @@ export class KernelService {
       if (parent) diff = summarizeDiff(diffUnits(parent, unit, registry));
     }
     const historical = pkg !== ctx.pkg;
-    const governedPkg = historical
-      ? { ...pkg, catalog: applyCurrentGovernance(pkg.catalog, ctx.pkg.catalog) }
-      : pkg;
+    const policy = effectivePolicy(pkg, ctx.pkg);
     const viewer = historical
-      ? principalToViewer(principal, governedPkg.catalog, this.options.deptPathIndex)
+      ? principalToViewer(principal, policy, this.options.deptPathIndex)
       : ctx.viewer;
     const runCtx: RequestContext = {
-      pkg: governedPkg,
-      ...(historical && { logicCatalog: pkg.catalog }),
+      pkg,
+      policy,
       viewer,
       analysis: historical
         ? { ...viewer, capabilities: { ...viewer.capabilities, pii_drilldown: false } }

@@ -34,7 +34,13 @@ import {
   type CheckedNode,
   type ScanPlan,
 } from "./type_checker.ts";
-import type { OutputColumn, RelationType, Scalar, ScalarType } from "./types.ts";
+import {
+  own,
+  type OutputColumn,
+  type RelationType,
+  type Scalar,
+  type ScalarType,
+} from "./types.ts";
 
 export const MATURITY_COLUMN = "__is_mature";
 const CLOCK_CTE = "__clock_points";
@@ -82,6 +88,11 @@ export interface CompiledPlan {
 }
 
 export const quoteIdent = (name: string) => `"${name.replaceAll('"', '""')}"`;
+/** FROM-clause SQL of a catalog `table_ref`: a bound Parquet path or a quoted DuckDB table name. */
+export const tableSql = (ref: string, bind: (path: string) => string): string =>
+  ref.endsWith(".parquet")
+    ? `read_parquet(${bind(ref)})`
+    : ref.split(".").map(quoteIdent).join(".");
 export const pluginTable = (nodeId: string) => `__plugin_${nodeId}`;
 const guardCte = (nodeId: string) => `__guard_${nodeId}`;
 const CLOCK_POINT_SAFE = quoteIdent(CLOCK_POINT);
@@ -147,7 +158,7 @@ class GraphCompiler {
 
   private paramSql(name: string, asTime: boolean, bound: "start" | "end" = "end"): string {
     const def = this.defs.get(name);
-    const value = this.g.params[name];
+    const value = own(this.g.params, name);
     if (!def || value === undefined) throw new Error(`Unbound parameter ${name}`);
     if (def.type === "date" || def.type === "month" || (asTime && def.type === "year"))
       return `CAST(${this.b.bind(paramValueToDate(def.type, value, bound))} AS DATE)`;
@@ -211,8 +222,8 @@ class GraphCompiler {
         return `(${sub(e.arg)} ${e.op === "is_null" ? "IS NULL" : "IS NOT NULL"})`;
       case "in_set": {
         const values = e.values.flatMap((v) => {
-          if (v.kind === "param" && Array.isArray(this.g.params[v.name]))
-            return (this.g.params[v.name] as Scalar[]).map((x) => this.b.bind(x));
+          if (v.kind === "param" && Array.isArray(own(this.g.params, v.name)))
+            return (own(this.g.params, v.name) as Scalar[]).map((x) => this.b.bind(x));
           return [sub(v)];
         });
         return `(${sub(e.arg)} IN (${values.join(", ")}))`;
@@ -249,7 +260,7 @@ class GraphCompiler {
       col: (name) => `${alias}.${quoteIdent(name)}`,
       clock: clocked ? `${alias}.${quoteIdent(CLOCK_POINT)}` : undefined,
       scalars: (name) =>
-        rel.columns[name]?.scalar ??
+        own(rel.columns, name)?.scalar ??
         (name === CLOCK_POINT ? "date" : name === CLOCK_LABEL ? "string" : undefined),
     };
   }
@@ -285,14 +296,12 @@ class GraphCompiler {
   /** Governed source read: time binding, RLS, default predicate and pseudonymized projection. */
   scan(plan: ScanPlan, binding: TimeBinding): string {
     const src = plan.source;
-    const table = src.table_ref.endsWith(".parquet")
-      ? `read_parquet(${this.b.bind(src.table_ref)})`
-      : src.table_ref.split(".").map(quoteIdent).join(".");
+    const table = tableSql(src.table_ref, (path) => this.b.bind(path));
     const clocked = plan.clock_relative;
     const s: ExprScope = {
       col: (name) => `s.${quoteIdent(name)}`,
       clock: clocked ? `cp.${quoteIdent(CLOCK_POINT)}` : undefined,
-      scalars: (name) => src.columns[name]?.scalar,
+      scalars: (name) => own(src.columns, name)?.scalar,
     };
     const tcol = this.truncate(src.time_grain, `s.${quoteIdent(src.time_column)}`);
     const where: string[] = [];
@@ -309,7 +318,7 @@ class GraphCompiler {
       const s2Scope: ExprScope = {
         col: (name) => `s2.${quoteIdent(name)}`,
         clock: clocked ? `cp.${quoteIdent(CLOCK_POINT)}` : undefined,
-        scalars: (name) => src.columns[name]?.scalar,
+        scalars: (name) => own(src.columns, name)?.scalar,
       };
       const defaultPred = src.default_predicate
         ? ` AND ${this.expr(src.default_predicate, s2Scope)}`
@@ -367,7 +376,7 @@ class GraphCompiler {
     const s = this.scope("i", c.input_types[0]!, c.type.clocked);
     const cols = Object.entries(node.columns).map(
       ([name, d]) =>
-        `${masked(c.type.columns[name]?.suppression_flags, "i", this.expr(d.expr, s))} AS ${quoteIdent(name)}`,
+        `${masked(own(c.type.columns, name)?.suppression_flags, "i", this.expr(d.expr, s))} AS ${quoteIdent(name)}`,
     );
     return `SELECT i.*, ${cols.join(", ")} FROM ${this.from(node.input, c.cross_clock)}`;
   }
@@ -399,7 +408,7 @@ class GraphCompiler {
             ? " ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
             : "";
       const sql = `${call} OVER (${part}${order}${frame})`;
-      return `${masked(c.type.columns[name]?.suppression_flags, "i", sql)} AS ${quoteIdent(name)}`;
+      return `${masked(own(c.type.columns, name)?.suppression_flags, "i", sql)} AS ${quoteIdent(name)}`;
     });
     return `SELECT i.*, ${cols.join(", ")} FROM ${this.from(node.input, false)}`;
   }
@@ -468,7 +477,7 @@ class GraphCompiler {
     const inner = [
       ...groups.map((g) => `i.${quoteIdent(g)} AS ${quoteIdent(g)}`),
       ...Object.entries(measures).map(([name, m]) => {
-        const exclude = plan?.measures[name]?.exclude ?? [];
+        const exclude = (plan && own(plan.measures, name)?.exclude) ?? [];
         const keep = exclude.length ? `NOT (${anySuppressed(exclude, "i")})` : undefined;
         return `${this.measure(m, s, keep)} AS ${quoteIdent(name)}`;
       }),
@@ -486,7 +495,7 @@ class GraphCompiler {
     const outer = [
       ...groups.map((g) => `a.${quoteIdent(g)} AS ${quoteIdent(g)}`),
       ...Object.keys(measures).map((name) => {
-        const flag = plan.measures[name]?.flag;
+        const flag = own(plan.measures, name)?.flag;
         const value = `a.${quoteIdent(name)}`;
         return `${flag ? `CASE WHEN a.${quoteIdent(flag)} THEN NULL ELSE ${value} END` : value} AS ${quoteIdent(name)}`;
       }),
@@ -506,10 +515,10 @@ class GraphCompiler {
     const plan = c.scan!;
     const derived = node.answer_derive ?? {};
     const baseScalars = (name: string): ScalarType | undefined =>
-      plan.source.columns[name]?.scalar ??
+      own(plan.source.columns, name)?.scalar ??
       (name === CLOCK_POINT ? "date" : name === CLOCK_LABEL ? "string" : undefined);
     const scalars = (name: string): ScalarType | undefined => {
-      const d = derived[name];
+      const d = own(derived, name);
       const t = d ? exprScalar(d.expr, baseScalars, this.defs) : baseScalars(name);
       return t && t !== "null" ? t : undefined;
     };
@@ -761,7 +770,7 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
           for (let i = renameStack.length - 1; i >= 0 && name; i--) {
             name = renameStack[i]!.get(name);
           }
-          if (!name || !rel.columns[name]) return "ALL";
+          if (!name || !own(rel.columns, name)) return "ALL";
           mapped.push({ col: name, direction: o.direction });
         }
         return [
@@ -837,7 +846,7 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
           clock: c.type.clocked,
           suppression_flags: flagsOf(input),
           key_columns: Object.keys(c.type.columns).filter((name) => {
-            const source = input.columns[name];
+            const source = own(input.columns, name);
             return !!source && !source.suppression_flags?.length && source.role === "dimension";
           }),
         },

@@ -1,4 +1,7 @@
-// Scan-boundary governance shared by every node that reads a catalog source.
+// Scan-boundary governance shared by every node that reads a catalog source. Physical facts (table,
+// grain, keys, types, frozen `default_predicate`) come only from the immutable `SourceSpec`;
+// governance facts (privacy, k, sensitivity, PII, personal identity, public keys, column
+// visibility) come only from the live `SourcePolicy` it is read under.
 
 import {
   anonymousKey,
@@ -9,10 +12,29 @@ import {
 } from "./catalog.ts";
 import { union, type Ctx, type Fail } from "./expr_check.ts";
 import { exprColumns, type ColumnSpec } from "./ir.ts";
-import { sourcePolicy } from "./policy.ts";
+import {
+  sameStructure,
+  sourcePolicy,
+  sourcePolicyIssues,
+  type ColumnPolicy,
+  type SourcePolicy,
+} from "./policy.ts";
 import { evalTimeExpr, watermarkDate, type TimeBinding } from "./temporal.ts";
 import type { RlsPlan, ScanPlan } from "./type_checker.ts";
-import { SINGLE_STOCK, UNSUMMABLE_STOCK, type ColumnType, type ViewerContext } from "./types.ts";
+import {
+  defaultPhysicalType,
+  own,
+  SINGLE_STOCK,
+  UNSUMMABLE_STOCK,
+  type ColumnType,
+  type ViewerContext,
+} from "./types.ts";
+
+/** A catalog source paired with the live policy it is read under. */
+export interface GovernedSource {
+  source: SourceSpec;
+  policy: SourcePolicy;
+}
 
 export function bindingSpansPeriods(ctx: Ctx, source: SourceSpec, binding: TimeBinding): boolean {
   if (binding.mode !== "during") return binding.mode === "all_history";
@@ -28,20 +50,33 @@ export function bindingSpansPeriods(ctx: Ctx, source: SourceSpec, binding: TimeB
   }
 }
 
-/** `fromSource`: an `entity_key` read from its own source is the relation's subject key. */
-export function columnFromSpec(ctx: Ctx, spec: ColumnSpec, fromSource: boolean): ColumnType {
-  const id = spec.identity?.class === "anonymous_key" ? undefined : spec.identity;
+/**
+ * A declared column under its governance; a policy may classify a column as personal but never
+ * downgrades a declared identity. `fromSource`: an `entity_key` read from its own source is the
+ * relation's subject key.
+ */
+export function columnFromSpec(
+  ctx: Ctx,
+  spec: ColumnSpec,
+  governance: ColumnPolicy,
+  fromSource: boolean,
+): ColumnType {
+  const declared = spec.identity?.class === "anonymous_key" ? undefined : spec.identity;
+  const id = governance.personal_identity ?? declared;
   const person = isPersonIdentity(id);
   const pseudonym = person && !ctx.viewer.capabilities.pii_drilldown;
   const cls = pseudonym ? "join_only_pseudonym" : "entity_key";
-  const subject = fromSource && id?.class === "entity_key";
+  // Subject eligibility belongs solely to the physical catalog key; a policy cannot promote a column.
+  const subject = fromSource && declared?.class === "entity_key";
+  const physical = spec.physical_type ?? defaultPhysicalType(spec.scalar);
   return {
     scalar: spec.scalar,
+    ...(physical && { physical_type: physical }),
     title: spec.title,
     quantity: spec.quantity,
     ...(id && { identity: { entity: id.entity, class: cls, person, subject } }),
     nullable: true,
-    sensitivity: spec.sensitivity ?? [],
+    sensitivity: [...governance.sensitivity],
     role: "dimension",
   };
 }
@@ -53,15 +88,70 @@ export function rlsFor(viewer: ViewerContext, source: SourceSpec): RlsPlan {
   return { kind: "scoped", orgs: viewer.authorized_orgs, dept_paths: paths };
 }
 
-export function findSource(ctx: Ctx, fail: Fail, id: string): SourceSpec | undefined {
-  const source = ctx.catalog.sources[id];
-  if (!source)
-    fail(
-      "REFERENCE_UNKNOWN",
-      `数据源「${id}」不在目录中`,
-      `可用数据源：${Object.keys(ctx.catalog.sources).join("、")}`,
-    );
-  return source;
+/**
+ * A policy governs a source when it shares the source's physical structure and governs every column
+ * a scan may read implicitly: time, entity, anonymous and org keys and `default_predicate` inputs.
+ */
+export function governs(source: SourceSpec, policy: SourcePolicy): boolean {
+  const required = [
+    source.time_column,
+    entityKey(source),
+    anonymousKey(source),
+    ...orgColumns(source.org_scope),
+    ...(source.default_predicate ? exprColumns(source.default_predicate) : []),
+  ];
+  if (
+    !sameStructure(sourcePolicy(source), policy) ||
+    sourcePolicyIssues(source.id, policy).length > 0 ||
+    !required.every((c) => c === undefined || Object.hasOwn(policy.columns, c))
+  )
+    return false;
+  return Object.entries(source.columns).every(([name, spec]) => {
+    if (!Object.hasOwn(policy.columns, name)) return true;
+    const cp = policy.columns[name]!;
+    const d = spec.identity;
+    if (
+      d &&
+      d.class !== "anonymous_key" &&
+      isPersonIdentity(d) &&
+      (!cp.personal_identity ||
+        cp.personal_identity.entity !== d.entity ||
+        cp.personal_identity.class !== d.class)
+    )
+      return false;
+    if (cp.personal_identity) {
+      if (d) {
+        if (
+          d.class === "anonymous_key" ||
+          cp.personal_identity.entity !== d.entity ||
+          cp.personal_identity.class !== d.class
+        )
+          return false;
+      } else if (cp.personal_identity.class !== "reference_key") {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+/** A catalog source and its live policy; a source its policy cannot govern fails closed. */
+export function findSource(ctx: Ctx, fail: Fail, id: string): GovernedSource | undefined {
+  const source = own(ctx.catalog.sources, id);
+  const policy = own(ctx.policy.sources, id);
+  if (source && policy && governs(source, policy)) return { source, policy };
+  const usable = Object.values(ctx.catalog.sources)
+    .filter((s) => {
+      const p = own(ctx.policy.sources, s.id);
+      return !!p && governs(s, p);
+    })
+    .map((s) => s.id);
+  fail(
+    "REFERENCE_UNKNOWN",
+    source ? `数据源「${id}」在当前治理策略下不可用` : `数据源「${id}」不在目录中`,
+    `可用数据源：${usable.join("、")}`,
+  );
+  return undefined;
 }
 
 /**
@@ -70,7 +160,7 @@ export function findSource(ctx: Ctx, fail: Fail, id: string): SourceSpec | undef
  * discovery and run-time dependency snapshots so all three surfaces enforce identical rules.
  */
 export function implicitScanColumns(
-  source: SourceSpec,
+  { source, policy }: GovernedSource,
   binding: TimeBinding,
   rls: RlsPlan,
 ): string[] {
@@ -82,7 +172,7 @@ export function implicitScanColumns(
     if (rls.dept_paths.length && source.org_scope.dept_path_column)
       cols.push(source.org_scope.dept_path_column);
   }
-  if ((source.k_anonymity ?? 0) > 0 || source.role === "entity_survival") {
+  if (policy.k_anonymity > 0 || source.role === "entity_survival") {
     const key = anonymousKey(source) ?? entityKey(source);
     if (key) cols.push(key);
   }
@@ -90,25 +180,27 @@ export function implicitScanColumns(
 }
 
 /**
- * Scan-boundary governance: PII is withheld and person keys become session pseudonyms. Structural
- * keys carry the scan instance's `grain_role`; stocks of a read spanning several periods are
- * `per_period` of that scan, so separate reads never satisfy each other's period grouping without a
- * proven period equi-join. Under a dept-path crop the coarser org column is `cropped_org`, and a
- * `default_predicate` reading it taints the scan's rows (`org_tainted`). Implicit reads of withheld
- * PII are reported in `piiImplicit` for the caller to reject.
+ * Scan-boundary governance: revoked columns vanish, PII is withheld and person keys become session
+ * pseudonyms. Physical structural keys carry the scan instance's `grain_role`; stocks of a read
+ * spanning several periods are `per_period` of that scan, so separate reads never satisfy each
+ * other's period grouping without a proven period equi-join. Under a dept-path crop the coarser org
+ * column is `cropped_org`, and a `default_predicate` reading it taints the scan's rows
+ * (`org_tainted`). `findSource` guarantees every implicit read is governed; implicit reads of
+ * withheld PII are reported in `piiImplicit` for the caller to reject.
  */
 export function readSource(
   ctx: Ctx,
   nodeId: string,
-  source: SourceSpec,
+  governed: GovernedSource,
   binding: TimeBinding,
   clocked: boolean,
   spans: boolean,
   allowPii = ctx.viewer.capabilities.pii_drilldown,
 ) {
+  const { source, policy } = governed;
   const columns: Record<string, ColumnType> = {};
   const withheld: string[] = [];
-  const published = new Set(sourcePolicy(source).public_group_keys);
+  const published = new Set(policy.public_group_keys);
   const rls = rlsFor(ctx.viewer, source);
   const scan = `${nodeId}:${source.id}`;
   const orgCols = orgColumns(source.org_scope);
@@ -125,11 +217,13 @@ export function readSource(
       : undefined;
   const hasUnitGrain = source.role === "entity_state" || source.role === "org_aggregate";
   for (const [name, spec] of Object.entries(source.columns)) {
-    if (spec.pii && !allowPii) {
+    const governance = own(policy.columns, name);
+    if (!governance) continue;
+    if (governance.pii && !allowPii) {
       withheld.push(name);
       continue;
     }
-    const col = columnFromSpec(ctx, spec, true);
+    const col = columnFromSpec(ctx, spec, governance, true);
     col.nullable = !structural.has(name);
     if (published.has(name)) col.public_group_key = true;
     if (name === source.time_column) col.grain_role = { id: scan, kind: "period" };
@@ -143,21 +237,26 @@ export function readSource(
     if (name === croppedOrg) col.scope_tag = "cropped_org";
     columns[name] = col;
   }
-  const implicitCols = implicitScanColumns(source, binding, rls);
+  const implicitCols = implicitScanColumns(governed, binding, rls);
   const predicate = source.default_predicate ? exprColumns(source.default_predicate) : [];
   const org_tainted = !!croppedOrg && predicate.includes(croppedOrg);
-  const missingImplicit = implicitCols.filter((c) => !source.columns[c]);
-  const piiImplicit = implicitCols.filter((c) => source.columns[c]?.pii && !allowPii);
+  const piiImplicit = implicitCols.filter((c) => own(policy.columns, c)?.pii && !allowPii);
   const sensitivity = union(
-    source.sensitivity ?? [],
-    ...implicitCols.map((c) => source.columns[c]?.sensitivity ?? []),
+    policy.sensitivity,
+    ...implicitCols.map((c) => own(policy.columns, c)?.sensitivity ?? []),
   );
   const projected = Object.entries(columns).map(([name, c]) => ({
     name,
     pseudonym: c.identity?.class === "join_only_pseudonym",
   }));
-  const plan: ScanPlan = { source, projected, rls, clock_relative: clocked };
-  return { columns, withheld, plan, sensitivity, missingImplicit, piiImplicit, org_tainted };
+  const plan: ScanPlan = {
+    source,
+    projected,
+    rls,
+    clock_relative: clocked,
+    k_anonymity: policy.k_anonymity,
+  };
+  return { columns, withheld, plan, sensitivity, piiImplicit, org_tainted };
 }
 
 /** `at(t)` / `during(from, to)` on state or survival past its watermark would fabricate status. */
@@ -167,7 +266,7 @@ export function checkPublished(ctx: Ctx, fail: Fail, source: SourceSpec, time: T
     (source.role !== "entity_state" && source.role !== "entity_survival")
   )
     return;
-  const mark = ctx.manifest.watermarks[source.id];
+  const mark = own(ctx.manifest.watermarks, source.id);
   if (!mark)
     return fail(
       "CLOCK_INVALID",

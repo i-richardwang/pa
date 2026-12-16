@@ -23,10 +23,12 @@ import {
   type TimeBinding,
   type TimeExpr,
 } from "./temporal.ts";
+import type { GovernancePolicy } from "./policy.ts";
 import type { CheckInput } from "./type_checker.ts";
 import type { Additivity } from "./grain.ts";
 import {
   diagnostic,
+  own,
   type CohortRelation,
   type ColumnType,
   type DiagnosticCode,
@@ -147,6 +149,7 @@ export interface RowScope extends Scope {
 }
 
 export interface Ctx extends CheckInput {
+  policy: GovernancePolicy;
   diags: KernelDiagnostic[];
   defs: Map<string, ParamDef>;
   timeEnds: Record<string, string>;
@@ -165,6 +168,7 @@ export function internalColumn(rel: Scope, name: string): ColumnType | undefined
   const [scalar, title] = name === CLOCK_LABEL ? ["string", "观察时点"] : ["date", "观察时点日期"];
   return {
     scalar: scalar as ScalarType,
+    physical_type: name === CLOCK_LABEL ? "utf8" : "date",
     title,
     nullable: false,
     sensitivity: [],
@@ -185,7 +189,7 @@ export function lookup(
   allowPseudonym: boolean,
   use?: ExprUse,
 ) {
-  const col = rel.columns[name] ?? internalColumn(rel, name);
+  const col = own(rel.columns, name) ?? internalColumn(rel, name);
   if (!col && rel.withheld_pii?.includes(name))
     fail("PII_UNAUTHORIZED", `字段「${name}」为实名信息，当前查看者无实名下钻权限`);
   else if (!col)
@@ -320,7 +324,7 @@ export function checkExpr(
     if (!kids.every((t, i) => t === "null" || dateCompatible(t, children[i]!)))
       fail("TYPE_MISMATCH", `${e.kind} 的参数必须是日期`);
   }
-  const scalarOf = (n: string) => (rel.columns[n] ?? internalColumn(rel, n))?.scalar;
+  const scalarOf = (n: string) => (own(rel.columns, n) ?? internalColumn(rel, n))?.scalar;
   if (e.kind === "case_when") {
     const whens = kids.filter((_, i) => i % 2 === 0 && i < e.branches.length * 2);
     want(whens, (t) => t === "boolean", "case_when 条件必须是布尔表达式");
@@ -345,7 +349,7 @@ export function checkPredicate(ctx: Ctx, fail: Fail, rel: Scope, e: Expr, use: E
 }
 
 export function taint(rel: RowScope, refs: Iterable<string>): string[] {
-  const read = [...refs].flatMap((r) => rel.columns[r]?.sensitivity ?? []);
+  const read = [...refs].flatMap((r) => own(rel.columns, r)?.sensitivity ?? []);
   return union(rel.sensitivity, read);
 }
 
@@ -384,7 +388,9 @@ export function rejectCrossEntity(
   what: string,
 ) {
   if (!input.k_guard) return;
-  const bad = [...new Set([...refs].filter((r) => input.columns[r]?.guard_taint?.cross_entity))];
+  const bad = [
+    ...new Set([...refs].filter((r) => own(input.columns, r)?.guard_taint?.cross_entity)),
+  ];
   if (bad.length)
     fail(
       "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",

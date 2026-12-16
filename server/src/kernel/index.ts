@@ -33,4 +33,4 @@ export {
   type RunMode,
   type VintagePin,
 } from "./store.ts";
-export { catalogSensitivities, principalToViewer } from "./viewer_adapter.ts";
+export { policySensitivities, principalToViewer } from "./viewer_adapter.ts";

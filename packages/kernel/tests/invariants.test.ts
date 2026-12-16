@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
 import { after, describe, test } from "node:test";
 import {
-  applyPolicy,
   compileHybridUnit,
   crystallize,
   defineCatalog,
@@ -10,11 +10,16 @@ import {
   extractPolicy,
   fork,
   formatHybridUnit,
+  governs,
   KernelError,
   logicDigest,
+  mapDuckDbType,
   parseExpr,
+  parseManifest,
+  parsePolicy,
   policyMeet,
   resolveClockPin,
+  stampPhysicalTypes,
   suppressionSubsumes,
   typeCheck,
   unfold,
@@ -24,6 +29,7 @@ import {
   type ClockSpec,
   type DiagnosticCode,
   type ExecutionResult,
+  type GovernancePolicy,
   type GraphNode,
   type PublicationManifest,
   type SuppressionContract,
@@ -50,6 +56,7 @@ function draft(steps: unknown[], extra: Record<string, unknown> = {}): AnalysisU
 
 interface Env {
   catalog?: Catalog;
+  policy?: GovernancePolicy;
   registry?: UnitRegistry;
   viewer?: ViewerContext;
   clock?: ClockSpec;
@@ -61,6 +68,7 @@ const check = (unit: AnalysisUnit, env: Env = {}) =>
   typeCheck({
     unit,
     catalog: env.catalog ?? fx.catalog,
+    policy: env.policy,
     registry: env.registry ?? new UnitRegistry(),
     viewer: env.viewer ?? VIEWERS.all,
     clock: env.clock ?? NOV,
@@ -74,6 +82,7 @@ async function run(unit: AnalysisUnit, env: Env = {}): Promise<ExecutionResult> 
     instance: fx.instance,
     unit,
     catalog: env.catalog ?? fx.catalog,
+    policy: env.policy,
     registry: env.registry ?? new UnitRegistry(),
     viewer: env.viewer ?? VIEWERS.all,
     clock: env.clock ?? NOV,
@@ -92,6 +101,13 @@ function rejects(unit: AnalysisUnit, code: DiagnosticCode, env: Env = {}) {
     r.diagnostics.some((d) => d.code === code),
     `expected ${code}, got ${r.diagnostics.map((d) => d.code).join(", ")}`,
   );
+}
+
+/** Rejects with `code` and nothing else, so the regression pins the intended axiom. */
+function rejectsOnly(unit: AnalysisUnit, code: DiagnosticCode, env: Env = {}) {
+  const r = check(unit, env);
+  assert.ok(!r.ok, `expected ${code}`);
+  assert.deepEqual([...new Set(r.diagnostics.map((d) => d.code))], [code]);
 }
 
 const staffAt = { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" };
@@ -2256,15 +2272,17 @@ describe("9 · closed-world axioms", () => {
       s.enps_survey!.safe_slice_dimensions!.push("score");
     }),
   };
-  /** Rejects with `code` and nothing else, so the regression pins the intended axiom. */
-  const rejectsOnly = (unit: AnalysisUnit, code: DiagnosticCode, env: Env = {}) => {
-    const r = check(unit, env);
-    assert.ok(!r.ok, `expected ${code}`);
-    assert.deepEqual([...new Set(r.diagnostics.map((d) => d.code))], [code]);
-  };
   const policies = Object.entries(catalogs).map(([name, c]) => [name, extractPolicy(c)] as const);
-  const under = (current: Catalog, historical = fx.catalog) =>
-    applyPolicy(historical, policyMeet(extractPolicy(historical), extractPolicy(current)));
+  /** Governance a replay of the immutable `historical` catalog obeys once `current` is live. */
+  const met = (current: Catalog, historical = fx.catalog) =>
+    policyMeet(extractPolicy(historical), extractPolicy(current));
+  const countBy = (by: string[]) => ({
+    id: "m",
+    op: "aggregate",
+    from: "s",
+    by,
+    measures: { n: { op: "count" } },
+  });
 
   test("the 7×7 policy meet is idempotent, commutative, associative and a lower bound", () => {
     assert.equal(policies.length, 7);
@@ -2284,40 +2302,91 @@ describe("9 · closed-world axioms", () => {
     }
   });
 
-  test("applying a met policy to a historical catalog round-trips exactly", () => {
+  test("every met policy is a closed policy document governing the historical catalog", () => {
     for (const [h, historical] of Object.entries(catalogs))
       for (const [c, current] of Object.entries(catalogs)) {
-        const met = policyMeet(extractPolicy(historical), extractPolicy(current));
-        const applied = applyPolicy(historical, met);
-        assert.doesNotThrow(() => defineCatalog(applied), `${h} under ${c}`);
-        assert.deepEqual(extractPolicy(applied), met, `${h} under ${c}`);
+        const policy = met(current, historical);
+        assert.deepEqual(
+          parsePolicy(JSON.parse(JSON.stringify(policy))),
+          policy,
+          `${h} under ${c}`,
+        );
+        for (const [id, p] of Object.entries(policy.sources))
+          assert.ok(governs(historical.sources[id]!, p), `${h}/${c}: ${id}`);
       }
 
-    const named = (name: string) => under(catalogs[name]!);
-    assert.equal(named("tightened").sources.enps_survey!.k_anonymity, 10);
-    assert.equal(named("relaxed").sources.enps_survey!.k_anonymity, 5);
-    assert.deepEqual(named("relaxed").sources.staff_snapshot!.columns.perf_rating!.sensitivity, [
+    const named = (name: string) => met(catalogs[name]!).sources;
+    assert.equal(named("tightened").enps_survey!.k_anonymity, 10);
+    assert.deepEqual(named("tightened").terminations!.sensitivity, ["restricted_exit"]);
+    assert.equal(named("tightened").terminations!.columns.leave_type!.pii, true);
+    assert.equal(named("relaxed").enps_survey!.k_anonymity, 5);
+    assert.deepEqual(named("relaxed").staff_snapshot!.columns.perf_rating!.sensitivity, [
       "restricted_perf",
     ]);
-    assert.equal(named("revoked").sources.staff_snapshot!.org_scope!.dept_id_column, undefined);
-    assert.deepEqual(named("revoked").sources.enps_survey!.safe_slice_dimensions, ["org_name"]);
-    assert.equal(named("pruned").sources.offers, undefined);
-    assert.equal(named("pruned").sources.staff_snapshot!.columns.job_level, undefined);
-    assert.equal(named("restructured").sources.promotions, undefined);
-    assert.deepEqual(named("reclassified").sources.staff_snapshot!.columns.job_level!.identity, {
+    assert.ok(!named("revoked").staff_snapshot!.public_group_keys.includes("department_id"));
+    assert.deepEqual(named("revoked").enps_survey!.strict_slice_keys, ["org_name"]);
+    assert.equal(named("pruned").offers, undefined);
+    assert.equal(named("pruned").staff_snapshot!.columns.job_level, undefined);
+    assert.equal(named("restructured").promotions, undefined);
+    assert.deepEqual(named("reclassified").staff_snapshot!.columns.job_level!.personal_identity, {
       entity: "employee",
       class: "reference_key",
       person_entity: true,
     });
-    assert.equal(named("reclassified").sources.enps_survey!.columns.score!.quantity, undefined);
+    assert.ok(!named("reclassified").enps_survey!.strict_answer_keys.includes("score"));
 
-    // A policy the historical schema cannot satisfy drops the source instead of widening it.
+    const invalid = (e: unknown) =>
+      e instanceof KernelError && e.diagnostics.every((d) => d.code === "CATALOG_INVALID");
+    const staff = extractPolicy(fx.catalog).sources.staff_snapshot!;
+    assert.throws(
+      () => parsePolicy({ sources: { staff_snapshot: { ...staff, extra: 1 } } }),
+      invalid,
+    );
+    assert.throws(
+      () => parsePolicy({ sources: { staff_snapshot: { role: "entity_state" } } }),
+      invalid,
+    );
+  });
+
+  test("governance comes only from the live policy; a policy the catalog cannot satisfy fails closed", () => {
+    const byLevel = draft([staffAt, countBy(["job_level"])]);
+    const headcount = draft([staffAt, countBy([])]);
+    assert.ok(check(byLevel).ok);
+    // The immutable historical catalog still stores `job_level`, but the meet revokes it.
+    rejectsOnly(byLevel, "REFERENCE_UNKNOWN", { policy: met(catalogs.pruned!) });
+    rejectsOnly(
+      draft([
+        { ...staffAt, source: "promotions", time: "during(clock - 2 month, clock)" },
+        countBy([]),
+      ]),
+      "REFERENCE_UNKNOWN",
+      { policy: met(catalogs.restructured!) },
+    );
+    // A k-anonymity raised only by the policy guards the scan of a catalog that declares none.
+    const raised = met(catalogs.tightened!).sources.enps_survey!;
+    assert.equal(fx.catalog.sources.enps_survey!.k_anonymity, 5);
+    assert.equal(raised.k_anonymity, 10);
     const base = extractPolicy(fx.catalog);
-    const { employee_type: _, ...columns } = base.sources.staff_snapshot!.columns;
-    const unsatisfiable = {
-      sources: { ...base.sources, staff_snapshot: { ...base.sources.staff_snapshot!, columns } },
+    const guardedStaff = {
+      sources: {
+        ...base.sources,
+        staff_snapshot: { ...base.sources.staff_snapshot!, k_anonymity: 7 },
+      },
     };
-    assert.equal(applyPolicy(fx.catalog, unsatisfiable).sources.staff_snapshot, undefined);
+    const guardedScan = check(headcount, { policy: guardedStaff });
+    assert.ok(guardedScan.ok, JSON.stringify(!guardedScan.ok && guardedScan.diagnostics));
+    assert.equal(guardedScan.checked.nodes.find((n) => n.node.id === "s")!.scan!.k_anonymity, 7);
+    // Missing the `default_predicate` column, or governing another physical structure, rejects.
+    const { employee_type: _, ...columns } = base.sources.staff_snapshot!.columns;
+    for (const staff of [
+      { ...base.sources.staff_snapshot!, columns },
+      { ...base.sources.staff_snapshot!, time_column: "employee_type" },
+    ])
+      rejectsOnly(headcount, "REFERENCE_UNKNOWN", {
+        policy: { sources: { ...base.sources, staff_snapshot: staff } },
+      });
+    const { staff_snapshot: __, ...others } = base.sources;
+    rejectsOnly(headcount, "REFERENCE_UNKNOWN", { policy: { sources: others } });
   });
 
   test("a personal reference_key and a score promoted to a slice reject both in place and under the meet", () => {
@@ -2342,8 +2411,11 @@ describe("9 · closed-world axioms", () => {
     for (const [u, code] of cases) {
       const r = check(u);
       assert.ok(r.ok, JSON.stringify(!r.ok && r.diagnostics));
-      for (const catalog of [catalogs.reclassified!, under(catalogs.reclassified!)])
-        rejects(u, code, { catalog });
+      for (const env of [
+        { catalog: catalogs.reclassified! },
+        { policy: met(catalogs.reclassified!) },
+      ])
+        rejects(u, code, env);
     }
   });
 
@@ -2748,8 +2820,8 @@ describe("9 · closed-world axioms", () => {
   });
 
   test("v3.5 review regressions: org_aggregate physical grain, lossless join domains and normalized personal identity", () => {
-    // P0-1: tightening policy must never strip a physical grain column from an `org_aggregate`
-    // source and manufacture a coarser unique key; a grain-changing org_aggregate drops out.
+    // P0-1: revoking `dept_id_column` is governance only: the `org_aggregate` source survives the
+    // meet, its physical grain stays (org, dept, month) and only the public org key is revoked.
     const planWithDept = variant((s) => {
       s.headcount_plan!.columns.department_id = { scalar: "string", title: "部门" };
       s.headcount_plan!.org_scope = {
@@ -2763,14 +2835,35 @@ describe("9 · closed-world axioms", () => {
       s.headcount_plan!.org_scope = { org_column: "org_name", context_label: "编制归属" };
     });
     const metPlan = policyMeet(extractPolicy(planWithDept), extractPolicy(planWithoutDept));
-    assert.equal(metPlan.sources.headcount_plan, undefined);
-    assert.equal(applyPolicy(planWithDept, metPlan).sources.headcount_plan, undefined);
-    // Same physical grain preserved when both sides keep `dept_id_column`.
-    const metSamePlan = policyMeet(extractPolicy(planWithDept), extractPolicy(planWithDept));
-    assert.equal(
-      applyPolicy(planWithDept, metSamePlan).sources.headcount_plan?.org_scope?.dept_id_column,
-      "department_id",
-    );
+    assert.deepEqual(metPlan.sources.headcount_plan?.public_group_keys, ["org_name", "plan_month"]);
+    const planScan = { id: "s", op: "scan", source: "headcount_plan", time: "at(clock)" };
+    const planSelfJoin = (on: string[]) =>
+      draft([
+        planScan,
+        { ...planScan, id: "r" },
+        { id: "j", op: "inner_join", left: "s", right: "r", on, right_prefix: "r_" },
+        {
+          id: "m",
+          op: "aggregate",
+          from: "j",
+          by: [],
+          measures: { t: { op: "sum", column: "planned_headcount" } },
+        },
+      ]);
+    rejectsOnly(planSelfJoin(["org_name = org_name"]), "ADDITIVITY_VIOLATION", {
+      catalog: planWithDept,
+      policy: metPlan,
+    });
+    const fullGrain = planSelfJoin(["org_name = org_name", "department_id = department_id"]);
+    const deptKey = (policy: GovernancePolicy) => {
+      const r = check(fullGrain, { catalog: planWithDept, policy });
+      assert.ok(r.ok, JSON.stringify(!r.ok && r.diagnostics));
+      const { type } = r.checked.nodes.find((n) => n.node.id === "s")!;
+      assert.deepEqual(type.unique_keys, [["org_name", "department_id"]]);
+      return type.columns.department_id?.public_group_key;
+    };
+    assert.equal(deptKey(metPlan), undefined);
+    assert.equal(deptKey(extractPolicy(planWithDept)), true);
 
     // P0-2: numeric join keys can coerce widths lossily in SQL (FLOAT/INT, DOUBLE/BIGINT), so
     // `joinGrain` refuses to treat a numeric join key as a uniqueness proof for stocks.
@@ -2803,8 +2896,8 @@ describe("9 · closed-world axioms", () => {
     ]);
     rejectsOnly(numericJoinStock, "ADDITIVITY_VIOLATION");
 
-    // P1: equivalent `person_entity` encodings on `employee` (omitted, false, true) commute in
-    // `policyMeet` and never drop the source.
+    // P1: equivalent `person_entity` encodings on `employee` (omitted, false, true) normalize to
+    // one personal identity, commute in `policyMeet` and keep the source readable.
     const empVariant = (flag: boolean | undefined) =>
       variant((s) => {
         const base = s.staff_snapshot!.columns.employee_id!.identity!;
@@ -2818,11 +2911,860 @@ describe("9 · closed-world axioms", () => {
       for (const b of empCatalogs) {
         const [pa, pb] = [extractPolicy(a), extractPolicy(b)];
         const ab = policyMeet(pa, pb);
+        assert.deepEqual(ab, pa);
         assert.deepEqual(ab, policyMeet(pb, pa));
-        assert.ok(ab.sources.staff_snapshot?.columns.employee_id?.personal_identity);
-        const applied = applyPolicy(a, ab);
-        assert.ok(applied.sources.staff_snapshot);
-        assert.deepEqual(extractPolicy(applied), ab);
+        assert.deepEqual(ab.sources.staff_snapshot?.columns.employee_id?.personal_identity, {
+          entity: "employee",
+          class: "entity_key",
+          person_entity: true,
+        });
+        assert.ok(check(draft([staffAt, countBy([])]), { catalog: a, policy: ab }).ok);
       }
+
+    // Personal identity meets are associative across absent, personal, conflicting and
+    // non-personal encodings; a conflict drops the column instead of picking a side.
+    const levelIdentity = (identity?: object) =>
+      extractPolicy(
+        variant((s) => {
+          if (identity) s.staff_snapshot!.columns.job_level!.identity = identity as never;
+        }),
+      );
+    const identities = [
+      levelIdentity(),
+      levelIdentity({ entity: "employee", class: "reference_key" }),
+      levelIdentity({ entity: "contractor", class: "reference_key", person_entity: true }),
+      levelIdentity({ entity: "job_grade", class: "reference_key" }),
+    ];
+    for (const pa of identities)
+      for (const pb of identities)
+        for (const pc of identities)
+          assert.deepEqual(policyMeet(policyMeet(pa, pb), pc), policyMeet(pa, policyMeet(pb, pc)));
+    const conflict = policyMeet(identities[1]!, identities[2]!);
+    assert.equal(conflict.sources.staff_snapshot?.columns.job_level, undefined);
+    assert.deepEqual(policyMeet(identities[0]!, identities[3]!), identities[0]);
+    assert.deepEqual(policyMeet(identities[0]!, identities[1]!), identities[1]);
+  });
+});
+
+describe("10 · physical storage types", () => {
+  const manifest = parseManifest({
+    vintage: "physical",
+    published_at: "2026-12-01T00:00:00Z",
+    watermarks: { ledger: "2026-11", codes: "2026-11" },
+  });
+  /** One-month Parquet table keyed by `k` stored as `type`; `ledger` rows carry a summable stock. */
+  async function table(name: string, type: string, keys: string[]): Promise<string> {
+    const path = `${fx.dir}/${name}.parquet`;
+    const rows = keys.map(
+      (k, i) =>
+        `SELECT 'i${i}' AS item_id, DATE '2026-11-01' AS snapshot_month, 'Org A' AS org_name, CAST(${k} AS ${type}) AS k, CAST(${i + 1} AS DOUBLE) AS amount`,
+    );
+    await fx.query(`COPY (${rows.join(" UNION ALL ")}) TO '${path}' (FORMAT parquet)`);
+    return path;
+  }
+  const source = (id: string, path: string, physical?: string) => ({
+    id,
+    title: id,
+    role: "entity_state",
+    table_ref: path,
+    privacy_tier: "governed_business",
+    entity: `${id}_item`,
+    time_column: "snapshot_month",
+    time_grain: "month",
+    org_scope: { org_column: "org_name", context_label: "组织" },
+    columns: {
+      item_id: {
+        scalar: "string",
+        title: "条目",
+        identity: { entity: `${id}_item`, class: "entity_key" },
+      },
+      snapshot_month: { scalar: "date", title: "月份" },
+      org_name: { scalar: "string", title: "组织" },
+      k: {
+        scalar: "number",
+        title: "键",
+        quantity: "attribute",
+        ...(physical && { physical_type: physical }),
+      },
+      amount: { scalar: "number", title: "金额", quantity: "stock" },
+    },
+  });
+  const catalogOf = (ledger: string, codes: string, physical?: string) =>
+    defineCatalog({
+      sources: {
+        ledger: source("ledger", ledger, physical),
+        codes: source("codes", codes, physical),
+      },
+    });
+  /** Sums the ledger stock through a join on `k` with the codes deduped to one row per `k`. */
+  const joinedSum = draft([
+    { id: "s", op: "scan", source: "ledger", time: "at(clock)" },
+    { id: "c", op: "scan", source: "codes", time: "at(clock)" },
+    { id: "r", op: "dedupe", from: "c", by: ["k"], order: ["item_id asc"], keep: "first" },
+    { id: "j", op: "inner_join", left: "s", right: "r", on: ["k = k"], right_prefix: "r_" },
+    {
+      id: "m",
+      op: "aggregate",
+      from: "j",
+      by: [],
+      measures: { t: { op: "sum", column: "amount" } },
+    },
+  ]);
+  const env = (catalog: Catalog): Env => ({ catalog, manifest });
+
+  test("DuckDB column types map onto exact storage types or fail closed", () => {
+    const cases: [string, string | undefined][] = [
+      ["VARCHAR", "utf8"],
+      ["BOOLEAN", "boolean"],
+      ["DATE", "date"],
+      ["TIMESTAMP WITH TIME ZONE", "timestamptz"],
+      ["TIMESTAMPTZ", "timestamptz"],
+      ["TIMESTAMP_NS", "timestamp"],
+      ["INTEGER", "int32"],
+      ["UINTEGER", "int64"],
+      ["BIGINT", "int64"],
+      ["FLOAT", "float32"],
+      ["DOUBLE", "float64"],
+      ["DECIMAL(18,3)", "decimal"],
+      ["HUGEINT", undefined],
+      ["UBIGINT", undefined],
+      ["BLOB", undefined],
+    ];
+    for (const [raw, expected] of cases) assert.equal(mapDuckDbType(raw), expected, raw);
+  });
+
+  test("lossy numeric join keys never prove uniqueness, declared or stamped", async () => {
+    for (const [left, right, leftKey, rightKeys] of [
+      ["FLOAT", "INTEGER", "16777216", ["16777216", "16777217"]],
+      ["DOUBLE", "BIGINT", "9007199254740992", ["9007199254740992", "9007199254740993"]],
+    ] as const) {
+      const ledger = await table(`ledger_${left}`, left, [leftKey]);
+      const codes = await table(`codes_${right}`, right, [...rightKeys]);
+      // The hazard is real: SQL equality coerces both distinct codes onto the one ledger key.
+      const [fan] = await fx.query(
+        `SELECT count(*)::INTEGER AS n FROM '${ledger}' l JOIN '${codes}' r ON l.k = r.k`,
+      );
+      assert.equal(fan!.n, 2, `${left}/${right}`);
+      const declared = catalogOf(ledger, codes);
+      const stamped = await stampPhysicalTypes(fx.instance, declared);
+      assert.equal(declared.sources.ledger!.columns.k!.physical_type, undefined);
+      assert.equal(stamped.sources.ledger!.columns.k!.physical_type, mapDuckDbType(left));
+      for (const catalog of [declared, stamped])
+        rejectsOnly(joinedSum, "ADDITIVITY_VIOLATION", env(catalog));
+    }
+  });
+
+  test("stamped int32/int64 keys prove a lossless join with an exact SUM", async () => {
+    const ledger = await table("ledger_int32", "INTEGER", ["7", "8"]);
+    const codes = await table("codes_int64", "BIGINT", ["7", "8"]);
+    const declared = catalogOf(ledger, codes);
+    rejectsOnly(joinedSum, "ADDITIVITY_VIOLATION", env(declared));
+    const stamped = await stampPhysicalTypes(fx.instance, declared);
+    assert.deepEqual(
+      [
+        stamped.sources.ledger!.columns.k!.physical_type,
+        stamped.sources.codes!.columns.k!.physical_type,
+      ],
+      ["int32", "int64"],
+    );
+    assert.deepEqual(plain((await run(joinedSum, env(stamped))).rows), [{ t: 3 }]);
+  });
+
+  test("a catalog lying about a storage type fails closed at stamping and execution", async () => {
+    const ledger = await table("ledger_lying", "FLOAT", ["16777216"]);
+    const codes = await table("codes_lying", "INTEGER", ["16777216", "16777217"]);
+    const lying = catalogOf(ledger, codes, "int32");
+    assert.ok(check(joinedSum, env(lying)).ok);
+    const invalid = (e: unknown) =>
+      e instanceof KernelError &&
+      e.diagnostics.length === 1 &&
+      e.diagnostics[0]!.code === "CATALOG_INVALID";
+    await assert.rejects(stampPhysicalTypes(fx.instance, lying), invalid);
+    const r = await executeUnit({
+      instance: fx.instance,
+      unit: joinedSum,
+      catalog: lying,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest,
+      require_aggregated: true,
+    });
+    assert.ok(!r.ok);
+    assert.deepEqual(
+      r.diagnostics.map((d) => d.code),
+      ["CATALOG_INVALID"],
+    );
+  });
+
+  test("stamping the fixture records its storage types without moving any logic digest", async () => {
+    const stamped = await stampPhysicalTypes(fx.instance, fx.catalog);
+    const staff = stamped.sources.staff_snapshot!.columns;
+    assert.deepEqual(
+      ["snapshot_month", "employee_id", "management_level", "fte"].map(
+        (c) => staff[c]!.physical_type,
+      ),
+      ["date", "utf8", "int32", "float64"],
+    );
+    const registry = new UnitRegistry();
+    for (const unit of [retention18mUnit(), promotedRetentionDraft(), cohortSplitUnit()])
+      assert.equal(logicDigest(unit, registry, stamped), logicDigest(unit, registry, fx.catalog));
+  });
+
+  test("v3.6 review regressions: case-insensitive DESCRIBE, exactPair in joinGuard, role policy invariants and safe BIGINT output", async () => {
+    // P0-1: DuckDB matches identifiers case-insensitively; uppercase `K FLOAT` cannot hide behind
+    // lowercase `k int32`, and missing or case-ambiguous columns fail closed at stamping & execution.
+    const upperPath = `${fx.dir}/ledger_upper.parquet`;
+    await fx.query(
+      `COPY (SELECT 'i0' AS item_id, DATE '2026-11-01' AS snapshot_month, 'Org A' AS org_name, CAST(16777216 AS FLOAT) AS "K", CAST(10 AS DOUBLE) AS amount) TO '${upperPath}' (FORMAT parquet)`,
+    );
+    const codes = await table("codes_upper_int", "INTEGER", ["16777216", "16777217"]);
+    const upperCat = catalogOf(upperPath, codes, "int32");
+    const isCatalogInvalid = (e: unknown) =>
+      e instanceof KernelError && e.diagnostics.some((d) => d.code === "CATALOG_INVALID");
+    await assert.rejects(stampPhysicalTypes(fx.instance, upperCat), isCatalogInvalid);
+    const upperExec = await executeUnit({
+      instance: fx.instance,
+      unit: joinedSum,
+      catalog: upperCat,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest,
+      require_aggregated: true,
+    });
+    assert.ok(!upperExec.ok);
+    assert.deepEqual(
+      upperExec.diagnostics.map((d) => d.code),
+      ["CATALOG_INVALID"],
+    );
+
+    const missingPath = `${fx.dir}/ledger_missing.parquet`;
+    await fx.query(
+      `COPY (SELECT 'i0' AS item_id, DATE '2026-11-01' AS snapshot_month, 'Org A' AS org_name, CAST(10 AS DOUBLE) AS amount) TO '${missingPath}' (FORMAT parquet)`,
+    );
+    await assert.rejects(
+      stampPhysicalTypes(fx.instance, catalogOf(missingPath, codes, "int32")),
+      isCatalogInvalid,
+    );
+
+    // P0-2: `joinGuard` requires `exactPair` so a FLOAT/INTEGER primary-key join cannot inflate
+    // k-anonymity support from 1 protected subject into 2.
+    const leftInt = `${fx.dir}/guard_left_int.parquet`;
+    const rightFloat = `${fx.dir}/guard_right_float.parquet`;
+    await fx.query(
+      `COPY (SELECT CAST(16777216 AS INTEGER) AS pid, DATE '2026-11-01' AS snapshot_month, 'Org A' AS org_name UNION ALL SELECT CAST(16777217 AS INTEGER), DATE '2026-11-01', 'Org A') TO '${leftInt}' (FORMAT parquet)`,
+    );
+    await fx.query(
+      `COPY (SELECT CAST(16777216 AS FLOAT) AS pid, DATE '2026-11-01' AS snapshot_month, 'Org A' AS org_name) TO '${rightFloat}' (FORMAT parquet)`,
+    );
+    const guardSource = (id: string, path: string, k?: number) => ({
+      id,
+      title: id,
+      role: "entity_state" as const,
+      table_ref: path,
+      privacy_tier: "governed_business" as const,
+      entity: "person",
+      time_column: "snapshot_month",
+      time_grain: "month" as const,
+      org_scope: { org_column: "org_name", context_label: "组织" },
+      ...(k && { k_anonymity: k }),
+      columns: {
+        pid: {
+          scalar: "number" as const,
+          title: "主体",
+          identity: { entity: "person", class: "entity_key" as const, person_entity: true },
+        },
+        snapshot_month: { scalar: "date" as const, title: "月份" },
+        org_name: { scalar: "string" as const, title: "组织" },
+      },
+    });
+    const guardCat = await stampPhysicalTypes(
+      fx.instance,
+      defineCatalog({
+        sources: {
+          lsrc: guardSource("lsrc", leftInt),
+          rsrc: guardSource("rsrc", rightFloat, 2),
+        },
+      }),
+    );
+    const guardManifest = parseManifest({
+      vintage: "guard",
+      published_at: "2026-12-01T00:00:00Z",
+      watermarks: { lsrc: "2026-11", rsrc: "2026-11" },
+    });
+    const guardJoin = draft([
+      { id: "l", op: "scan", source: "lsrc", time: "at(clock)" },
+      { id: "r", op: "scan", source: "rsrc", time: "at(clock)" },
+      {
+        id: "j",
+        op: "inner_join",
+        left: "l",
+        right: "r",
+        on: ["pid = pid"],
+        right_prefix: "r_",
+        org_attribution: "left",
+      },
+      { id: "m", op: "aggregate", from: "j", by: [], measures: { n: { op: "count" } } },
+    ]);
+    rejectsOnly(guardJoin, "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", {
+      catalog: guardCat,
+      manifest: guardManifest,
+    });
+
+    // P0-3 & P2: `parsePolicy` and `governs` enforce role invariants and column-reference integrity.
+    const basePolicy = extractPolicy(fx.catalog);
+    const badPolicies = [
+      // entity_survival cannot declare k_anonymity or strict_anonymous
+      {
+        sources: {
+          ...basePolicy.sources,
+          employment_survival: { ...basePolicy.sources.employment_survival!, k_anonymity: 5 },
+        },
+      },
+      {
+        sources: {
+          ...basePolicy.sources,
+          employment_survival: {
+            ...basePolicy.sources.employment_survival!,
+            privacy_tier: "strict_anonymous" as const,
+          },
+        },
+      },
+      // org_aggregate cannot declare k_anonymity
+      {
+        sources: {
+          ...basePolicy.sources,
+          headcount_plan: { ...basePolicy.sources.headcount_plan!, k_anonymity: 3 },
+        },
+      },
+      // P2: dangling column in public_group_keys breaks idempotence and is rejected on parse
+      {
+        sources: {
+          ...basePolicy.sources,
+          staff_snapshot: {
+            ...basePolicy.sources.staff_snapshot!,
+            public_group_keys: [
+              ...basePolicy.sources.staff_snapshot!.public_group_keys,
+              "ghost_col",
+            ],
+          },
+        },
+      },
+    ];
+    for (const bad of badPolicies) {
+      assert.throws(() => parsePolicy(bad), isCatalogInvalid);
+      const id = Object.keys(bad.sources).find(
+        (k) => bad.sources[k as keyof typeof bad.sources] !== basePolicy.sources[k],
+      )!;
+      assert.equal(
+        governs(fx.catalog.sources[id]!, bad.sources[id as keyof typeof bad.sources] as never),
+        false,
+      );
+    }
+
+    // P1-1: BIGINT values outside JS Number.MAX_SAFE_INTEGER fail closed instead of silently rounding.
+    const bigPath = await table("ledger_unsafe_bigint", "BIGINT", [
+      "9007199254740992",
+      "9007199254740993",
+    ]);
+    const bigCat = await stampPhysicalTypes(fx.instance, catalogOf(bigPath, codes));
+    const groupBig = draft([
+      { id: "s", op: "scan", source: "ledger", time: "at(clock)" },
+      { id: "m", op: "aggregate", from: "s", by: ["k"], measures: { n: { op: "count" } } },
+    ]);
+    const bigRes = await executeUnit({
+      instance: fx.instance,
+      unit: groupBig,
+      catalog: bigCat,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest,
+      require_aggregated: true,
+    });
+    assert.ok(!bigRes.ok);
+    assert.deepEqual(
+      bigRes.diagnostics.map((d) => d.code),
+      ["TYPE_MISMATCH"],
+    );
+
+    // R2 P0: policies may classify plain columns as personal `reference_key`s, never promote them
+    // into a second `entity_key` (nor mismatch or strip a declared physical identity).
+    const promotedJob = {
+      sources: {
+        ...basePolicy.sources,
+        staff_snapshot: {
+          ...basePolicy.sources.staff_snapshot!,
+          columns: {
+            ...basePolicy.sources.staff_snapshot!.columns,
+            job_level: {
+              pii: false,
+              sensitivity: [],
+              personal_identity: {
+                entity: "employee",
+                class: "entity_key" as const,
+                person_entity: true as const,
+              },
+            },
+          },
+        },
+      },
+    };
+    assert.throws(() => parsePolicy(promotedJob), isCatalogInvalid);
+    assert.equal(
+      governs(fx.catalog.sources.staff_snapshot!, promotedJob.sources.staff_snapshot!),
+      false,
+    );
+    const survivalOnJob = draft([
+      { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+      {
+        id: "sv",
+        op: "attach_survival",
+        from: "s",
+        source: "employment_survival",
+        entity_col: "job_level",
+        time: "at(clock)",
+        right_prefix: "sv_",
+      },
+      {
+        id: "m",
+        op: "aggregate",
+        from: "sv",
+        by: ["sv_employment_status"],
+        measures: { n: { op: "count" } },
+      },
+    ]);
+    rejectsOnly(survivalOnJob, "REFERENCE_UNKNOWN", { policy: promotedJob });
+    // Even valid `reference_key` reclassification on a plain column cannot anchor `attach_survival`.
+    const refJob = parsePolicy({
+      sources: {
+        ...basePolicy.sources,
+        staff_snapshot: {
+          ...basePolicy.sources.staff_snapshot!,
+          columns: {
+            ...basePolicy.sources.staff_snapshot!.columns,
+            job_level: {
+              pii: false,
+              sensitivity: [],
+              personal_identity: {
+                entity: "employee",
+                class: "reference_key" as const,
+                person_entity: true as const,
+              },
+            },
+          },
+        },
+      },
+    });
+    rejectsOnly(survivalOnJob, "SURVIVAL_REQUIRES_SCOPED_ANCHOR", { policy: refJob });
+    // Non-person physical `entity_key` cannot be bound to a different entity via policy, and a
+    // declared person `entity_key` cannot have `personal_identity` stripped.
+    const posCat = defineCatalog({
+      sources: {
+        positions: {
+          id: "positions",
+          title: "岗位",
+          role: "entity_state",
+          table_ref: "positions",
+          privacy_tier: "governed_business",
+          entity: "position",
+          time_column: "snapshot_month",
+          time_grain: "month",
+          org_scope: { org_column: "org_name", context_label: "组织" },
+          columns: {
+            pos_id: {
+              scalar: "string",
+              title: "岗位",
+              identity: { entity: "position", class: "entity_key", person_entity: false },
+            },
+            snapshot_month: { scalar: "date", title: "月份" },
+            org_name: { scalar: "string", title: "组织" },
+          },
+        },
+      },
+    });
+    const posPolicy = extractPolicy(posCat);
+    const wrongEntity = parsePolicy({
+      sources: {
+        positions: {
+          ...posPolicy.sources.positions!,
+          columns: {
+            ...posPolicy.sources.positions!.columns,
+            pos_id: {
+              pii: false,
+              sensitivity: [],
+              personal_identity: { entity: "employee", class: "entity_key", person_entity: true },
+            },
+          },
+        },
+      },
+    });
+    assert.equal(governs(posCat.sources.positions!, wrongEntity.sources.positions!), false);
+    const strippedPerson = parsePolicy({
+      sources: {
+        ...basePolicy.sources,
+        staff_snapshot: {
+          ...basePolicy.sources.staff_snapshot!,
+          columns: {
+            ...basePolicy.sources.staff_snapshot!.columns,
+            employee_id: { pii: false, sensitivity: [] },
+          },
+        },
+      },
+    });
+    assert.equal(
+      governs(fx.catalog.sources.staff_snapshot!, strippedPerson.sources.staff_snapshot!),
+      false,
+    );
+
+    // R2 P1: real Parquet with case-colliding columns (`col_k INTEGER` + `COL_K FLOAT`) whose
+    // `DESCRIBE` auto-renames `COL_K` -> `COL_K_1` is still caught via raw `parquet_schema`.
+    const dupPath = `${fx.dir}/ledger_dup_case.parquet`;
+    await fx.query(
+      `COPY (SELECT 'i0' AS item_id, DATE '2026-11-01' AS snapshot_month, 'Org A' AS org_name, CAST(16777216 AS INTEGER) AS col_k, CAST(16777216 AS FLOAT) AS xol_k, CAST(10 AS DOUBLE) AS amount) TO '${dupPath}' (FORMAT parquet)`,
+    );
+    const dupBuf = readFileSync(dupPath);
+    for (let pos = dupBuf.indexOf("xol_k"); pos >= 0; pos = dupBuf.indexOf("xol_k", pos + 5))
+      dupBuf.write("COL_K", pos, "ascii");
+    writeFileSync(dupPath, dupBuf);
+    const dupCat = defineCatalog({
+      sources: {
+        ledger: {
+          id: "ledger",
+          title: "重名列账本",
+          role: "entity_state",
+          table_ref: dupPath,
+          privacy_tier: "governed_business",
+          entity: "item",
+          time_column: "snapshot_month",
+          time_grain: "month",
+          org_scope: { org_column: "org_name", context_label: "组织" },
+          columns: {
+            item_id: {
+              scalar: "string",
+              title: "编号",
+              identity: { entity: "item", class: "entity_key", person_entity: false },
+            },
+            snapshot_month: { scalar: "date", title: "月份" },
+            org_name: { scalar: "string", title: "组织" },
+            col_k: { scalar: "number", title: "键", physical_type: "int32" },
+            amount: { scalar: "number", title: "金额", quantity: "stock" },
+          },
+        },
+      },
+    });
+    await assert.rejects(stampPhysicalTypes(fx.instance, dupCat), isCatalogInvalid);
+    const dupExec = await executeUnit({
+      instance: fx.instance,
+      unit: draft([
+        { id: "s", op: "scan", source: "ledger", time: "at(clock)" },
+        { id: "m", op: "aggregate", from: "s", by: [], measures: { n: { op: "count" } } },
+      ]),
+      catalog: dupCat,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest: parseManifest({
+        vintage: "dup",
+        published_at: "2026-12-01T00:00:00Z",
+        watermarks: { ledger: "2026-11" },
+      }),
+      require_aggregated: true,
+    });
+    assert.ok(!dupExec.ok);
+    assert.deepEqual(
+      dupExec.diagnostics.map((d) => d.code),
+      ["CATALOG_INVALID"],
+    );
+    // Nested struct fields matching a top-level column name are NOT treated as collisions.
+    const nestedPath = `${fx.dir}/ledger_nested_ok.parquet`;
+    await fx.query(
+      `COPY (SELECT 'i0' AS item_id, DATE '2026-11-01' AS snapshot_month, 'Org A' AS org_name, CAST(1 AS INTEGER) AS col_k, {'col_k': 2} AS meta, CAST(10 AS DOUBLE) AS amount) TO '${nestedPath}' (FORMAT parquet)`,
+    );
+    const nestedStamped = await stampPhysicalTypes(
+      fx.instance,
+      defineCatalog({
+        sources: { ledger: { ...dupCat.sources.ledger!, table_ref: nestedPath } },
+      }),
+    );
+    assert.equal(nestedStamped.sources.ledger!.columns.col_k!.physical_type, "int32");
+
+    // R2 P2-1: non-`strict_anonymous` sources reject non-empty survey-only key lists.
+    for (const badSurveyFields of [
+      { strict_slice_keys: ["org_name"] },
+      { strict_answer_keys: ["fte"] },
+    ]) {
+      const bad = {
+        sources: {
+          ...basePolicy.sources,
+          staff_snapshot: { ...basePolicy.sources.staff_snapshot!, ...badSurveyFields },
+        },
+      };
+      assert.throws(() => parsePolicy(bad), isCatalogInvalid);
+      assert.equal(governs(fx.catalog.sources.staff_snapshot!, bad.sources.staff_snapshot!), false);
+    }
+
+    // R2 P2-2: prototype-named columns/sources (`constructor`) stay closed under `policyMeet`.
+    const withCtorCol = parsePolicy({
+      sources: {
+        ...basePolicy.sources,
+        staff_snapshot: {
+          ...basePolicy.sources.staff_snapshot!,
+          columns: {
+            ...basePolicy.sources.staff_snapshot!.columns,
+            constructor: { pii: false, sensitivity: [] },
+          },
+        },
+      },
+    });
+    assert.deepEqual(policyMeet(withCtorCol, basePolicy), basePolicy);
+    assert.deepEqual(policyMeet(basePolicy, withCtorCol), basePolicy);
+    const withCtorSrc = parsePolicy({
+      sources: {
+        ...basePolicy.sources,
+        constructor: basePolicy.sources.staff_snapshot!,
+      },
+    });
+    assert.deepEqual(policyMeet(withCtorSrc, basePolicy), basePolicy);
+    assert.deepEqual(policyMeet(basePolicy, withCtorSrc), basePolicy);
+
+    // R3 P2-1 & P2-2: prototype-named columns and sources (`constructor`) work across select,
+    // derive, window, aggregate measures, unknown-ref errors and missing watermarks (fixed & latest).
+    const ctorPath = `${fx.dir}/ctor_source.parquet`;
+    await fx.query(
+      `COPY (SELECT 'e1' AS id, DATE '2026-11-01' AS snapshot_month, 'Org A' AS org_name, 'alpha' AS "constructor" UNION ALL SELECT 'e2', DATE '2026-11-01', 'Org A', 'alpha') TO '${ctorPath}' (FORMAT parquet)`,
+    );
+    const ctorCat = await stampPhysicalTypes(
+      fx.instance,
+      defineCatalog({
+        sources: {
+          constructor: {
+            id: "constructor",
+            title: "构造源",
+            role: "entity_state",
+            table_ref: ctorPath,
+            privacy_tier: "governed_business",
+            entity: "item",
+            time_column: "snapshot_month",
+            time_grain: "month",
+            org_scope: { org_column: "org_name", context_label: "组织" },
+            columns: {
+              id: {
+                scalar: "string",
+                title: "编号",
+                identity: { entity: "item", class: "entity_key", person_entity: false },
+              },
+              snapshot_month: { scalar: "date", title: "月份" },
+              org_name: { scalar: "string", title: "组织" },
+              constructor: { scalar: "string", title: "构造列" },
+            },
+          },
+        },
+      }),
+    );
+    const ctorManifest = parseManifest({
+      vintage: "ctor",
+      published_at: "2026-12-01T00:00:00Z",
+      watermarks: { constructor: "2026-11" },
+    });
+    const ctorMissingManifest = parseManifest({
+      vintage: "ctor-missing",
+      published_at: "2026-12-01T00:00:00Z",
+      watermarks: {},
+    });
+    const ctorSelectAgg = draft([
+      { id: "s", op: "scan", source: "constructor", time: "at(clock)" },
+      { id: "p", op: "select", from: "s", columns: ["constructor"] },
+      {
+        id: "m",
+        op: "aggregate",
+        from: "p",
+        by: ["constructor"],
+        measures: { n: { op: "count" } },
+      },
+    ]);
+    for (const clock of [NOV, { kind: "latest" as const }]) {
+      const okRun = await executeUnit({
+        instance: fx.instance,
+        unit: ctorSelectAgg,
+        catalog: ctorCat,
+        registry: new UnitRegistry(),
+        viewer: VIEWERS.all,
+        clock,
+        manifest: ctorManifest,
+        require_aggregated: true,
+      });
+      assert.ok(okRun.ok, JSON.stringify(!okRun.ok && okRun.diagnostics));
+      assert.deepEqual(plain(okRun.result.rows), [{ constructor: "alpha", n: 2 }]);
+      // Missing watermark for source `constructor` fails cleanly with CLOCK_INVALID (never TypeError).
+      rejectsOnly(ctorSelectAgg, "CLOCK_INVALID", {
+        catalog: ctorCat,
+        manifest: ctorMissingManifest,
+        clock,
+      });
+    }
+    // Measure, derive and window outputs named `constructor` on a table without that column succeed.
+    const ctorMeasure = draft([
+      { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+      { id: "d", op: "derive", from: "s", columns: { constructor: "org_name" } },
+      {
+        id: "m",
+        op: "aggregate",
+        from: "d",
+        by: ["org_name"],
+        measures: { constructor: { op: "count" } },
+      },
+    ]);
+    const ctorMeasureRun = await executeUnit({
+      instance: fx.instance,
+      unit: ctorMeasure,
+      catalog: fx.catalog,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest: fx.manifest,
+      require_aggregated: true,
+    });
+    assert.ok(ctorMeasureRun.ok, JSON.stringify(!ctorMeasureRun.ok && ctorMeasureRun.diagnostics));
+    const ctorKey = "constructor";
+    assert.ok(
+      ctorMeasureRun.result.rows.every(
+        (r) => Object.hasOwn(r, ctorKey) && typeof r[ctorKey]?.value === "number",
+      ),
+    );
+    // Referencing a non-existent `constructor` column rejects with REFERENCE_UNKNOWN, never sensitivity/conflict.
+    const ctorMissingCol = draft([
+      { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+      { id: "p", op: "select", from: "s", columns: ["constructor"] },
+      { id: "m", op: "aggregate", from: "p", by: [], measures: { n: { op: "count" } } },
+    ]);
+    rejectsOnly(ctorMissingCol, "REFERENCE_UNKNOWN");
+
+    // R4 P2-1: defaulted `string_list` parameter named `constructor` stays equivalent across
+    // direct execution, `call` with empty `args`, and `unfold`.
+    const ctorCallee = compileHybridUnit({
+      id: "ctor_param_callee",
+      version: "1",
+      title: "构造参数认证单元",
+      status: "certified",
+      space: "certified",
+      params: [{ name: "constructor", type: "string_list", title: "组织列表", default: ["Org A"] }],
+      steps: [
+        { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+        { id: "f", op: "filter", from: "s", where: "org_name IN (param(constructor))" },
+        { id: "m", op: "aggregate", from: "f", by: ["org_name"], measures: { n: { op: "count" } } },
+      ],
+    });
+    const ctorReg = new UnitRegistry();
+    ctorReg.register(ctorCallee);
+    const ctorCaller = draft([
+      { id: "c", op: "call", unit_id: "ctor_param_callee", version: "1", args: {} },
+    ]);
+    const ctorUnfolded = unfold(ctorCaller, ctorReg);
+    const ctorDirect = await executeUnit({
+      instance: fx.instance,
+      unit: ctorCallee,
+      catalog: fx.catalog,
+      registry: ctorReg,
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest: fx.manifest,
+      require_aggregated: true,
+    });
+    const ctorViaCall = await executeUnit({
+      instance: fx.instance,
+      unit: ctorCaller,
+      catalog: fx.catalog,
+      registry: ctorReg,
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest: fx.manifest,
+      require_aggregated: true,
+    });
+    const ctorViaUnfold = await executeUnit({
+      instance: fx.instance,
+      unit: ctorUnfolded,
+      catalog: fx.catalog,
+      registry: ctorReg,
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest: fx.manifest,
+      require_aggregated: true,
+    });
+    assert.ok(ctorDirect.ok && ctorViaCall.ok && ctorViaUnfold.ok);
+    assert.deepEqual(plain(ctorViaCall.result.rows), plain(ctorDirect.result.rows));
+    assert.deepEqual(plain(ctorViaUnfold.result.rows), plain(ctorDirect.result.rows));
+
+    // R4 P2-2: `fork(add_measure)` and bidirectional `diffUnits` treat `constructor` as a normal
+    // measure name (and `suppressionSubsumes` uses own-property lookup on `source_k`).
+    const ctorForked = fork(
+      "ctor_param_callee",
+      [{ kind: "add_measure", node: "m", name: "constructor", measure: { op: "count" } }],
+      ctorReg,
+      { id: "ctor_param_fork", title: "派生构造指标" },
+    );
+    const diffAdded = diffUnits(ctorCallee, ctorForked, ctorReg);
+    assert.equal(diffAdded.entries.length, 1);
+    assert.equal(diffAdded.entries[0]!.change, "added");
+    assert.equal(diffAdded.entries[0]!.category, "measure");
+    const diffRemoved = diffUnits(ctorForked, ctorCallee, ctorReg);
+    assert.equal(diffRemoved.entries.length, 1);
+    assert.equal(diffRemoved.entries[0]!.change, "removed");
+    assert.equal(diffRemoved.entries[0]!.category, "measure");
+    assert.equal(
+      suppressionSubsumes({ source_k: { constructor: 5 }, gates: [] }, { source_k: {}, gates: [] }),
+      false,
+    );
+
+    // R5 P2-1: plugin output validation and DuckDB writes share own-property semantics; inherited
+    // prototype fields and class getters reject as `PLUGIN_OUTPUT_INVALID` instead of silently nulling.
+    const bandUnit = draft([
+      { id: "s", op: "scan", source: "headcount_plan", time: "at(clock)" },
+      { id: "m", op: "aggregate", from: "s", by: ["org_name"], measures: { n: { op: "count" } } },
+      {
+        id: "p",
+        op: "transform_plugin",
+        from: "m",
+        plugin_id: "bander",
+        output_schema: {
+          org_name: { scalar: "string", title: "组织" },
+          band: { scalar: "string", title: "档位" },
+        },
+      },
+    ]);
+    class GetterBandRow {
+      get band() {
+        return "large";
+      }
+    }
+    const runBand = (fn: (rows: Record<string, unknown>[]) => unknown[]) =>
+      executeUnit({
+        instance: fx.instance,
+        unit: bandUnit,
+        catalog: fx.catalog,
+        registry: new UnitRegistry(),
+        viewer: VIEWERS.all,
+        clock: NOV,
+        manifest: fx.manifest,
+        require_aggregated: true,
+        plugins: { bander: (rows) => fn(rows) as never },
+      });
+    const ownBand = await runBand((rows) => rows.map((r) => ({ ...r, band: "large" })));
+    assert.ok(ownBand.ok, JSON.stringify(!ownBand.ok && ownBand.diagnostics));
+    assert.ok(ownBand.result.rows.every((r) => r.band?.value === "large"));
+    for (const badFn of [
+      (rows: Record<string, unknown>[]) =>
+        rows.map((r) => Object.assign(Object.create({ band: "large" }), r)),
+      (rows: Record<string, unknown>[]) => rows.map((r) => Object.assign(new GetterBandRow(), r)),
+    ]) {
+      const badBand = await runBand(badFn);
+      assert.ok(!badBand.ok);
+      assert.deepEqual(
+        badBand.diagnostics.map((d) => d.code),
+        ["PLUGIN_OUTPUT_INVALID"],
+      );
+      assert.match(badBand.diagnostics[0]!.message, /band/);
+    }
   });
 });

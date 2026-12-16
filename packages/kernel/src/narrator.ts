@@ -24,7 +24,13 @@ import type {
 } from "./ir.ts";
 import type { HorizonGuard, TimeBinding, TimeExpr, TimeUnit } from "./temporal.ts";
 import { CLOCK_LABEL, type CheckedGraph, type CheckedNode } from "./type_checker.ts";
-import type { ExecutionMeta, NarrativeReport, RelationType, Scalar } from "./types.ts";
+import {
+  own,
+  type ExecutionMeta,
+  type NarrativeReport,
+  type RelationType,
+  type Scalar,
+} from "./types.ts";
 
 const UNIT_TEXT: Record<TimeUnit, string> = { day: "天", month: "个月", year: "年" };
 
@@ -51,7 +57,8 @@ function namesFor(
     column: (name) =>
       name === CLOCK_LABEL
         ? "「观察时点」"
-        : (folded.get(name) ?? `「${scopes.find((c) => c[name])?.[name]?.title ?? name}」`),
+        : (folded.get(name) ??
+          `「${scopes.map((c) => own(c, name)).find((c) => c)?.title ?? name}」`),
     param: (name) => `参数「${defs.get(name)?.title ?? name}」`,
   };
 }
@@ -456,7 +463,7 @@ function foldable(g: CheckedGraph, c: CheckedNode, next: CheckedNode | undefined
         : [];
   const helpers = Object.keys(node.columns);
   return (
-    readers.length === 1 && helpers.every((h) => refs.includes(h) && !g.output.type.columns[h])
+    readers.length === 1 && helpers.every((h) => refs.includes(h) && !own(g.output.type.columns, h))
   );
 }
 
@@ -527,7 +534,7 @@ export function narrateGraph(
     数据版本: meta?.vintage ?? g.manifest.vintage,
   };
   for (const [source, mark] of Object.entries(meta?.effective_watermarks ?? g.effective_watermarks))
-    effective[`「${g.catalog.sources[source]?.title ?? source}」数据截至`] = mark;
+    effective[`「${own(g.catalog.sources, source)?.title ?? source}」数据截至`] = mark;
   return {
     title: g.unit.title,
     trust_badge: g.unit.status,

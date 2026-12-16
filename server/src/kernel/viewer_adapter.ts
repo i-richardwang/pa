@@ -1,13 +1,12 @@
 import {
-  applyPolicy,
-  extractPolicy,
+  governs,
   implicitScanColumns,
-  policyMeet,
   rlsFor,
   typeCheck,
   watermarkDate,
   type AnalysisUnit,
   type Catalog,
+  type GovernancePolicy,
   type ParamType,
   type PublicationManifest,
   type UnitResolver,
@@ -49,15 +48,13 @@ function intersect(a: Grant, b: Grant): Grant {
   };
 }
 
-/** Every sensitivity domain declared on a source or column of the catalog. */
-export function catalogSensitivities(catalog: Catalog): string[] {
-  const tags = new Set<string>();
-  for (const source of Object.values(catalog.sources)) {
-    for (const tag of source.sensitivity ?? []) tags.add(tag);
-    for (const column of Object.values(source.columns))
-      for (const tag of column.sensitivity ?? []) tags.add(tag);
-  }
-  return [...tags].sort();
+/** Every sensitivity domain the policy declares on a source or column. */
+export function policySensitivities(policy: GovernancePolicy): string[] {
+  const tags = Object.values(policy.sources).flatMap((s) => [
+    ...s.sensitivity,
+    ...Object.values(s.columns).flatMap((c) => c.sensitivity),
+  ]);
+  return [...new Set(tags)].sort();
 }
 
 /**
@@ -66,7 +63,7 @@ export function catalogSensitivities(catalog: Catalog): string[] {
  */
 export function principalToViewer(
   principal: Principal,
-  catalog: Catalog,
+  policy: GovernancePolicy,
   deptPathIndex?: ReadonlyMap<string, string[]>,
 ): ViewerContext {
   const toGrant = (scope: OrgScope | undefined): Grant =>
@@ -80,38 +77,55 @@ export function principalToViewer(
       pii_drilldown:
         principal.role === "admin" || principal.sensitiveScopes.includes("restricted_detail"),
       sensitivities:
-        principal.role === "admin" ? catalogSensitivities(catalog) : [...principal.sensitiveScopes],
+        principal.role === "admin" ? policySensitivities(policy) : [...principal.sensitiveScopes],
     },
   };
 }
 
-/** Catalog as a viewer may see it: sources and columns of unauthorized sensitivity are removed. */
-export function catalogForViewer(catalog: Catalog, viewer: ViewerContext): Catalog {
+/**
+ * Governance as a viewer may see it, for discovery: a source vanishes when its policy cannot govern
+ * it, its sensitivity is unauthorized or its implicit scan reads a column the viewer may not read;
+ * columns of unauthorized sensitivity vanish. The catalog is never copied.
+ */
+export function policyForViewer(
+  catalog: Catalog,
+  policy: GovernancePolicy,
+  viewer: ViewerContext,
+): GovernancePolicy {
   const granted = new Set(viewer.capabilities.sensitivities);
-  const allowed = (tags: string[] | undefined) => (tags ?? []).every((t) => granted.has(t));
-  const sources = Object.values(catalog.sources)
-    .filter((s) => {
-      if (!allowed(s.sensitivity)) return false;
-      const implicit = implicitScanColumns(s, { mode: "all_history" }, rlsFor(viewer, s));
-      return implicit.every(
-        (c) =>
-          allowed(s.columns[c]?.sensitivity) &&
-          (!s.columns[c]?.pii || viewer.capabilities.pii_drilldown),
-      );
-    })
-    .map((s) => {
-      const columns = Object.entries(s.columns).filter(([, c]) => allowed(c.sensitivity));
-      return [s.id, { ...s, columns: Object.fromEntries(columns) }] as const;
+  const allowed = (tags: readonly string[]) => tags.every((t) => granted.has(t));
+  const sources = Object.entries(policy.sources).flatMap(([id, p]) => {
+    const source = Object.hasOwn(catalog.sources, id) ? catalog.sources[id] : undefined;
+    if (!source || !governs(source, p) || !allowed(p.sensitivity)) return [];
+    const implicit = implicitScanColumns(
+      { source, policy: p },
+      { mode: "all_history" },
+      rlsFor(viewer, source),
+    );
+    const readable = implicit.every((c) => {
+      if (!Object.hasOwn(p.columns, c)) return false;
+      const g = p.columns[c]!;
+      return allowed(g.sensitivity) && (!g.pii || viewer.capabilities.pii_drilldown);
     });
+    if (!readable) return [];
+    const columns = Object.entries(p.columns).filter(([, c]) => allowed(c.sensitivity));
+    const kept = new Set(columns.map(([name]) => name));
+    const keep = (xs: readonly string[]) => xs.filter((k) => kept.has(k));
+    return [
+      [
+        id,
+        {
+          ...p,
+          public_group_keys: keep(p.public_group_keys),
+          strict_slice_keys: keep(p.strict_slice_keys),
+          strict_answer_keys: keep(p.strict_answer_keys),
+          columns: Object.fromEntries(columns),
+        },
+      ] as const,
+    ];
+  });
   return { sources: Object.fromEntries(sources) };
 }
-
-/**
- * A historical catalog under today's governance: replaying an older publication obeys the meet of
- * both policies and never resurrects revoked access.
- */
-export const applyCurrentGovernance = (historical: Catalog, current: Catalog): Catalog =>
-  applyPolicy(historical, policyMeet(extractPolicy(historical), extractPolicy(current)));
 
 /**
  * Required params without a value or default get typed placeholders; time placeholders sit at the
@@ -147,6 +161,7 @@ export function unitVisibleToViewer(
   unit: AnalysisUnit,
   registry: UnitResolver,
   catalog: Catalog,
+  policy: GovernancePolicy,
   manifest: PublicationManifest,
   viewer: ViewerContext,
   pluginIds: readonly string[] = [],
@@ -155,6 +170,7 @@ export function unitVisibleToViewer(
   return typeCheck({
     unit,
     catalog,
+    policy,
     registry,
     viewer,
     manifest,

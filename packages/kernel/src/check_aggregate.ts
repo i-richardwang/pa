@@ -58,6 +58,8 @@ import {
 import { classifyTimeExpr } from "./temporal.ts";
 import type { CheckedNode } from "./type_checker.ts";
 import {
+  defaultPhysicalType,
+  own,
   UNSUMMABLE_STOCK,
   type ColumnType,
   type DrillLineage,
@@ -103,21 +105,17 @@ function nonEmpty(fail: Fail, groupBy: string[], measures: object) {
 
 export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): CheckedNode | undefined {
   const fail = at(ctx, node.id);
-  const source = findSource(ctx, fail, node.source);
-  if (source && source.privacy_tier !== "strict_anonymous")
+  const governed = findSource(ctx, fail, node.source);
+  if (!governed) return undefined;
+  const { source, policy } = governed;
+  if (policy.privacy_tier !== "strict_anonymous") {
     fail("GRAPH_INVALID", `「${source.title}」不是强匿名问卷`, "请改用 scan 读取");
-  if (source?.privacy_tier !== "strict_anonymous") return undefined;
+    return undefined;
+  }
   nonEmpty(fail, node.group_by, node.measures);
   const bindingClock = checkBinding(ctx, fail, node.time);
   const spans = bindingSpansPeriods(ctx, source, node.time);
-  const read = readSource(ctx, node.id, source, node.time, bindingClock, spans, false);
-  if (read.missingImplicit.length) {
-    fail(
-      "CATALOG_INVALID",
-      `强匿名问卷「${source.title}」缺少治理或默认筛选所需的列「${read.missingImplicit.join("、")}」`,
-    );
-    return undefined;
-  }
+  const read = readSource(ctx, node.id, governed, node.time, bindingClock, spans, false);
   if (read.piiImplicit.length) {
     fail(
       "PII_UNAUTHORIZED",
@@ -130,26 +128,30 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): Check
     fail("CATALOG_INVALID", `强匿名问卷「${source.title}」缺少匿名作答键`);
     return undefined;
   }
-  if (!Number.isInteger(source.k_anonymity) || (source.k_anonymity ?? 0) < 2)
+  const k = policy.k_anonymity;
+  if (!Number.isInteger(k) || k < 2)
     fail("CATALOG_INVALID", `强匿名问卷「${source.title}」的 k_anonymity 必须为不小于 2 的整数`);
   const unsafeSlice = (c: string) => {
-    const spec = source.columns[c];
-    return !spec || !!spec.identity || !!spec.pii || c === key;
+    const governance = own(policy.columns, c);
+    const personal = !!governance?.personal_identity || !!own(source.columns, c)?.identity;
+    return !governance || governance.pii || personal || c === key;
   };
-  for (const dim of source.safe_slice_dimensions ?? [])
+  for (const dim of policy.strict_slice_keys)
     if (unsafeSlice(dim))
       fail(
         "CATALOG_INVALID",
         `强匿名问卷「${source.title}」的 safe_slice_dimensions 不能包含身份键或实名列「${dim}」`,
       );
-  const slices = new Set((source.safe_slice_dimensions ?? []).filter((c) => !unsafeSlice(c)));
-  const orgCols = orgColumns(source.org_scope);
+  const slices = new Set(policy.strict_slice_keys.filter((c) => !unsafeSlice(c)));
+  const isTime = (c: string) => c === source.time_column && !unsafeSlice(c);
   const answers = new Set(
-    Object.keys(read.columns).filter((n) => {
-      const c = source.columns[n]!;
-      const structural = n === source.time_column || slices.has(n) || orgCols.includes(n);
-      return !!c.quantity && !c.identity && !c.pii && !structural;
-    }),
+    policy.strict_answer_keys.filter(
+      (n) =>
+        Object.hasOwn(read.columns, n) &&
+        !unsafeSlice(n) &&
+        !slices.has(n) &&
+        n !== source.time_column,
+    ),
   );
   const answersOnly = (what: string, refs: Iterable<string>) => {
     const other = [...refs].filter((r) => !answers.has(r));
@@ -170,33 +172,30 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): Check
   const rows: RowScope = { ...baseRows, columns: read.columns };
   const use = newUse(node.group_by);
   for (const [name, def] of Object.entries(node.answer_derive ?? {})) {
-    if (rows.columns[name]) fail("COLUMN_CONFLICT", `作答换算「${name}」与已有字段重名`);
-    const own = newUse();
-    const t = checkExpr(ctx, fail, baseRows, def.expr, own);
-    use.clock ||= own.clock;
-    answersOnly(`作答换算「${name}」`, own.refs);
-    const inferred = inferQuantity(def.expr, (n) => baseColumns[n]);
+    if (own(rows.columns, name)) fail("COLUMN_CONFLICT", `作答换算「${name}」与已有字段重名`);
+    const local = newUse();
+    const t = checkExpr(ctx, fail, baseRows, def.expr, local);
+    use.clock ||= local.clock;
+    answersOnly(`作答换算「${name}」`, local.refs);
+    const inferred = inferQuantity(def.expr, (n) => own(baseColumns, n));
     const settled = settleQuantity(inferred, def.quantity);
     if (!settled) relabelViolation(fail, `作答换算「${name}」`, inferred, def.quantity!);
+    const scalar = t === "null" ? "string" : t;
+    const physical = defaultPhysicalType(scalar);
     rows.columns[name] = {
-      scalar: t === "null" ? "string" : t,
+      scalar,
+      ...(physical && { physical_type: physical }),
       title: def.title ?? name,
       ...additivity(settled ?? inferred),
-      nullable: exprNullable(def.expr, (n) => baseColumns[n]),
-      sensitivity: [...own.refs].flatMap((r) => baseColumns[r]?.sensitivity ?? []),
+      nullable: exprNullable(def.expr, (n) => own(baseColumns, n)),
+      sensitivity: [...local.refs].flatMap((r) => own(baseColumns, r)?.sensitivity ?? []),
       role: "dimension",
     };
   }
   for (const name of Object.keys(node.answer_derive ?? {})) answers.add(name);
   if (node.where) {
     checkPredicate(ctx, fail, baseRows, node.where, use);
-    if (
-      !strictSafe(
-        node.where,
-        (c) => slices.has(c),
-        (c) => c === source.time_column && !unsafeSlice(c),
-      )
-    )
+    if (!strictSafe(node.where, (c) => slices.has(c), isTime))
       fail(
         "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
         "强匿名问卷只允许安全切片维度的等值/枚举筛选（可用「且」组合）与时间范围筛选；禁止「非」「不等于」、非安全字段或跨字段「或」",
@@ -206,34 +205,27 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): Check
   const groups = node.group_by.filter((g) => !isClock(g));
   for (const g of groups) {
     const col = lookup(ctx, fail, rows, g, false);
-    if (
-      col &&
-      (g === key ||
-        !!source.columns[g]?.identity ||
-        !!source.columns[g]?.pii ||
-        (!slices.has(g) && g !== source.time_column))
-    )
+    if (col && !slices.has(g) && !isTime(g))
       fail("STRICT_ANONYMOUS_GROUP_FORBIDDEN", `强匿名问卷不能按非安全维度「${g}」分组`);
     if (col) out[g] = dimension(col);
   }
-  const k = source.k_anonymity ?? 0;
   const guard: KGuard | undefined = k > 0 ? { key, k } : undefined;
   const planner = suppressionPlanner(node.id, guard);
   for (const [name, m] of Object.entries(node.measures)) {
-    if (out[name]) fail("COLUMN_CONFLICT", `指标「${name}」与分组字段重名`);
-    const own = newUse();
-    const scalar = checkMeasure(ctx, fail, rows, node.group_by, name, m, own);
-    absorb(use, own);
+    if (own(out, name)) fail("COLUMN_CONFLICT", `指标「${name}」与分组字段重名`);
+    const local = newUse();
+    const scalar = checkMeasure(ctx, fail, rows, node.group_by, name, m, local);
+    absorb(use, local);
     for (const part of measureLeaves(m)) {
       answersOnly(`指标「${name}」的条件`, part.where ? exprColumns(part.where) : []);
       answersOnly(`指标「${name}」`, countsKey(part, key) ? [] : leafColumns(part));
     }
     const flag = guard && planner.allocate([measureGuard(m, guard, () => [], true)], false);
     planner.measures[name] = { ...(flag && { flag }), exclude: [] };
-    out[name] = measureColumn(fail, m, name, scalar, rows, node.group_by, own, flag);
+    out[name] = measureColumn(fail, m, name, scalar, rows, node.group_by, local, flag);
   }
   const clocked = bindingClock || use.clock;
-  const keptOrg = orgCols.filter((c) => node.group_by.includes(c));
+  const keptOrg = orgColumns(source.org_scope).filter((c) => node.group_by.includes(c));
   const flags = planner.flags.map((f) => f.name);
   const orgContext = node.alias_org_context ?? source.org_scope!.context_label;
   return {
@@ -275,23 +267,23 @@ function checkMeasure(
       fail("TYPE_MISMATCH", `指标「${name}」的比率分子与分母必须是数值（当前为 ${num} / ${den}）`);
     return "number";
   }
-  const own = newUse();
-  const whereType = m.where && checkExpr(ctx, fail, input, m.where, own);
+  const local = newUse();
+  const whereType = m.where && checkExpr(ctx, fail, input, m.where, local);
   if (whereType && whereType !== "boolean" && whereType !== "null")
     fail("TYPE_MISMATCH", `指标「${name}」的 where 必须是布尔条件`);
   const counting = m.op === "count" || m.op === "count_distinct";
-  const col = m.column ? lookup(ctx, fail, input, m.column, counting, own) : undefined;
+  const col = m.column ? lookup(ctx, fail, input, m.column, counting, local) : undefined;
   const cols = leafColumns(m);
-  for (const c of cols) own.refs.add(c);
-  rejectCrossEntity(fail, input, own.refs, `指标「${name}」`);
-  const other = m.op === "corr" ? lookup(ctx, fail, input, m.column_b, false, own) : undefined;
-  absorb(use, own);
+  for (const c of cols) local.refs.add(c);
+  rejectCrossEntity(fail, input, local.refs, `指标「${name}」`);
+  const other = m.op === "corr" ? lookup(ctx, fail, input, m.column_b, false, local) : undefined;
+  absorb(use, local);
   if (other && other.scalar !== "number")
     fail(
       "TYPE_MISMATCH",
       `指标「${name}」需要数值字段，「${m.op === "corr" && m.column_b}」不是数值`,
     );
-  const conditional = cols.filter((c) => input.columns[c]?.guard_taint?.conditional);
+  const conditional = cols.filter((c) => own(input.columns, c)?.guard_taint?.conditional);
   if (input.k_guard && conditional.length)
     fail(
       "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
@@ -335,19 +327,22 @@ function measureColumn(
 ): ColumnType {
   const valueCol =
     m.op !== "safe_ratio" && m.column && UNIT_KEEPING.has(m.op)
-      ? input.columns[m.column]
+      ? own(input.columns, m.column)
       : undefined;
   const inferred: Additivity = { quantity: m.op === "safe_ratio" ? "rate" : valueCol?.quantity };
   const settled = settleQuantity(inferred, m.quantity);
   if (!settled) relabelViolation(fail, `指标「${name}」`, inferred, m.quantity!);
   const kind = (settled ?? inferred).quantity;
   const stock = kind === "stock" ? measureStock(valueCol, groupBy, input) : undefined;
-  const refCols = [...use.refs].flatMap((r) => input.columns[r] ?? []);
+  const refCols = [...use.refs].flatMap((r) => own(input.columns, r) ?? []);
+  const counted = m.op === "count" || m.op === "count_distinct";
+  const physical = counted ? "int64" : defaultPhysicalType(scalar);
   return {
     scalar,
+    ...(physical && { physical_type: physical }),
     title: m.title ?? name,
     ...additivity({ quantity: kind, stock }),
-    nullable: m.op !== "count" && m.op !== "count_distinct",
+    nullable: !counted,
     ...scopeOf(refCols),
     sensitivity: refCols.flatMap((c) => c.sensitivity),
     role: "measure",
@@ -394,15 +389,15 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
   const guard = entityGroup ? undefined : entity?.k_guard;
   if (guard) rejectCrossEntity(fail, input, groups, "分组字段");
   // Masking a group's measures still publishes its key; non-public keys must not appear below k.
-  const exposed = !!guard && groups.some((g) => !input.columns[g]?.public_group_key);
+  const exposed = !!guard && groups.some((g) => !own(input.columns, g)?.public_group_key);
   const masked = !!cohort?.suppression_flags.length;
-  const deps = (c: string) => input.columns[c]?.guard_taint?.non_null_deps ?? [];
+  const deps = (c: string) => own(input.columns, c)?.guard_taint?.non_null_deps ?? [];
   const planner = suppressionPlanner(node.id, guard);
   for (const [name, m] of Object.entries(node.measures)) {
-    if (columns[name]) fail("COLUMN_CONFLICT", `指标「${name}」与分组字段重名`);
-    const own = newUse();
-    const scalar = checkMeasure(ctx, fail, input, node.group_by, name, m, own);
-    absorb(use, own);
+    if (own(columns, name)) fail("COLUMN_CONFLICT", `指标「${name}」与分组字段重名`);
+    const local = newUse();
+    const scalar = checkMeasure(ctx, fail, input, node.group_by, name, m, local);
+    absorb(use, local);
     const support = guard && measureGuard(m, guard, deps, false);
     for (const c of support ? missingGuardColumns(support, input.columns) : [])
       fail(
@@ -414,7 +409,7 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
     const conds = [support, residual?.condition].filter((c): c is SuppressionCondition => !!c);
     const flag = planner.allocate(conds, !!residual?.wholeRow);
     planner.measures[name] = { ...(flag && { flag }), exclude: residual?.exclude ?? [] };
-    columns[name] = measureColumn(fail, m, name, scalar, input, node.group_by, own, flag);
+    columns[name] = measureColumn(fail, m, name, scalar, input, node.group_by, local, flag);
   }
   const crossClock = use.clock && !input.clocked;
   const keptOrg = input.org_columns.filter((c) => node.group_by.includes(c));
@@ -474,7 +469,7 @@ export function suppressionContract(nodes: CheckedNode[]): SuppressionContract {
   for (const c of nodes) {
     if (c.alias_of) continue;
     const { node, type, scan, suppression } = c;
-    if (scan) source_k[scan.source.id] = scan.source.k_anonymity ?? 0;
+    if (scan) source_k[scan.source.id] = scan.k_anonymity;
     const censor =
       (node.op === "join" || node.op === "attach_survival") &&
       node.horizon_guard?.policy === "exclude_immature";
@@ -498,7 +493,7 @@ export function suppressionSubsumes(
   recorded: SuppressionContract,
 ): boolean {
   const sources = Object.entries(current.source_k).every(([id, k]) => {
-    const was = recorded.source_k[id];
+    const was = own(recorded.source_k, id);
     return k <= 0 || (was !== undefined && k <= was);
   });
   return (

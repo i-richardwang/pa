@@ -19,6 +19,7 @@ import {
   type UnitResolver,
 } from "./ir.ts";
 import { expandCalls, latestWatermark, linkCalls } from "./linker.ts";
+import type { GovernancePolicy } from "./policy.ts";
 import {
   rawNames,
   renderBinding,
@@ -36,6 +37,7 @@ import { typeCheck } from "./type_checker.ts";
 import {
   diagnostic,
   KernelError,
+  own,
   type KernelDiagnostic,
   type Scalar,
   type ViewerContext,
@@ -119,7 +121,8 @@ function stableTableRef(ref: string): string {
 
 /**
  * Canonical logic closure of a unit: its fully unfolded graph, params and output plus the specs
- * of every catalog source it reads. Equal closures compute equal results on equal data.
+ * of every catalog source it reads. Equal closures compute equal results on equal data. Column
+ * storage types are verified facts of that data, not logic, so stamping them never drifts a digest.
  */
 export function logicClosure(unit: AnalysisUnit, registry: UnitResolver, catalog: Catalog) {
   const full = unfold(unit, registry);
@@ -127,12 +130,17 @@ export function logicClosure(unit: AnalysisUnit, registry: UnitResolver, catalog
     (n) => (n.op === "attach_survival" ? n.source : rootSource(n)) ?? [],
   );
   const sources = [...new Set(read)].toSorted().map((id) => {
-    const spec = catalog.sources[id];
+    const spec = own(catalog.sources, id);
     if (!spec) return [id, null] as const;
-    const { logical_table_ref, ...rest } = spec;
+    const { logical_table_ref, columns, ...rest } = spec;
+    const logical = Object.entries(columns).map(([name, { physical_type: _, ...c }]) => [name, c]);
     return [
       id,
-      { ...rest, table_ref: logical_table_ref ?? stableTableRef(spec.table_ref) },
+      {
+        ...rest,
+        table_ref: logical_table_ref ?? stableTableRef(spec.table_ref),
+        columns: Object.fromEntries(logical),
+      },
     ] as const;
   });
   return canonical({
@@ -192,6 +200,7 @@ export interface LiftParamSpec {
 
 export interface ValidationContext {
   catalog: Catalog;
+  policy?: GovernancePolicy;
   registry: UnitResolver;
   viewer: ViewerContext;
   clock: ClockSpec;
@@ -285,6 +294,7 @@ export function crystallize(draft: AnalysisUnit, options: CrystallizeOptions): L
   const checked = typeCheck({
     unit,
     catalog: v.catalog,
+    policy: v.policy,
     registry: v.registry,
     viewer: v.viewer,
     clock: v.clock,
@@ -435,7 +445,8 @@ function applyPatch(unit: AnalysisUnit, p: GraphPatch): AnalysisUnit {
             `「${p.node}」不是汇总节点`,
             "add_measure 只能作用于 aggregate 或 survey_summarize",
           );
-        if (n.measures[p.name]) throw lifecycleError(`指标「${p.name}」已存在`, "请换一个指标名");
+        if (own(n.measures, p.name))
+          throw lifecycleError(`指标「${p.name}」已存在`, "请换一个指标名");
         return { ...n, measures: { ...n.measures, [p.name]: p.measure } };
       });
   }
@@ -617,7 +628,7 @@ function modifiedEntries(a: GraphNode, b: GraphNode, rawAfter: GraphNode = b): U
         ),
       );
     for (const [k, m] of Object.entries(cb.measures)) {
-      const old = ca.measures[k];
+      const old = own(ca.measures, k);
       if (!old)
         out.push({
           ...entry("measure", `+ 新增指标「${m.title ?? k}」= ${renderMeasure(m, rawNames)}`),
@@ -632,7 +643,7 @@ function modifiedEntries(a: GraphNode, b: GraphNode, rawAfter: GraphNode = b): U
         );
     }
     for (const [k, m] of Object.entries(ca.measures))
-      if (!cb.measures[k])
+      if (!own(cb.measures, k))
         out.push({ ...entry("measure", `- 删除指标「${m.title ?? k}」`), change: "removed" });
   }
   if (

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { diagnostic, KernelError } from "./types.ts";
+import { diagnostic, KernelError, own } from "./types.ts";
 
 export type TimeUnit = "day" | "month" | "year";
 
@@ -268,8 +268,8 @@ export function evalTimeExpr(
     case "param_ref": {
       const value =
         bound === "start"
-          ? (ctx.paramStarts?.[expr.param] ?? ctx.params[expr.param])
-          : ctx.params[expr.param];
+          ? ((ctx.paramStarts && own(ctx.paramStarts, expr.param)) ?? own(ctx.params, expr.param))
+          : own(ctx.params, expr.param);
       if (value === undefined) throw new TypeError(`Unbound time parameter ${expr.param}`);
       return value;
     }

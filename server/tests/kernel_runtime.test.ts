@@ -1,11 +1,19 @@
 import { strict as assert } from "node:assert";
-import { copyFile, mkdir, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DuckDBInstance } from "@duckdb/node-api";
-import { CrystalBoxPayloadSchema, INSTRUCTION_LAYER_HEADINGS, type KernelRow } from "@pa/kernel";
+import {
+  CrystalBoxPayloadSchema,
+  defineCatalog,
+  extractPolicy,
+  INSTRUCTION_LAYER_HEADINGS,
+  KernelError,
+  type KernelRow,
+} from "@pa/kernel";
 import type { Principal } from "../src/engine/access_control.ts";
+import { loadKernelPackage, publicationCacheKey } from "../src/kernel/catalog_loader.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { serveKernelMcp } from "../src/kernel/mcp_v3.ts";
 import { KernelService, type AnalyzeResult, type AnalyzeSuccess } from "../src/kernel/service.ts";
@@ -22,7 +30,7 @@ import {
 } from "./kernel_fixture.ts";
 
 const { admin, analystA, detailD11, viewerB } = PRINCIPALS;
-const catalog = CATALOG as unknown as Parameters<typeof principalToViewer>[1];
+const policy = extractPolicy(defineCatalog(CATALOG));
 
 function ok(result: AnalyzeResult): AnalyzeSuccess {
   assert.ok(result.ok, JSON.stringify(!result.ok && result.diagnostics));
@@ -129,7 +137,7 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
 });
 
 test("principalToViewer narrows scope by intersection and fails closed", () => {
-  const viewer = (p: Principal) => principalToViewer(p, catalog, DEPT_PATHS);
+  const viewer = (p: Principal) => principalToViewer(p, policy, DEPT_PATHS);
   assert.deepEqual(viewer(admin), {
     viewer_id: "admin",
     authorized_orgs: ["*"],
@@ -156,7 +164,7 @@ test("principalToViewer narrows scope by intersection and fails closed", () => {
   assert.deepEqual(nested.authorized_dept_paths, ["/1/10/11/"]);
   const wildcard = viewer({ ...analystA, orgScope: { kind: "scoped", organizations: ["*"] } });
   assert.deepEqual(wildcard.authorized_orgs, []);
-  const unindexed = principalToViewer(detailD11, catalog);
+  const unindexed = principalToViewer(detailD11, policy);
   assert.deepEqual([unindexed.authorized_orgs, unindexed.authorized_dept_paths], [[], []]);
 });
 
@@ -1904,6 +1912,24 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     lc.employee_key = lc.employee_id;
     delete lc.employee_id;
     await publish("2026-10-v9d", { catalog: renamedKeyLeavers });
+    // Keep the physical Parquet schema aligned with V2's renamed entity key column.
+    const v9dParquet = join(dir, "data", "versions", "2026-10-v9d", "leavers.parquet").replaceAll(
+      "'",
+      "''",
+    );
+    const v9dDuck = await DuckDBInstance.create(":memory:");
+    try {
+      const conn = await v9dDuck.connect();
+      try {
+        await conn.run(
+          `COPY (SELECT * EXCLUDE (employee_id), employee_id AS employee_key FROM read_parquet('${v9dParquet}')) TO '${v9dParquet}' (FORMAT parquet)`,
+        );
+      } finally {
+        conn.closeSync();
+      }
+    } finally {
+      v9dDuck.closeSync();
+    }
     await rejectsWith(service.getCrystalPayload(analystA, leaverRun.run_id), 403, "FORBIDDEN");
     for (const extra of [{}, { logic_override: "latest" }]) {
       const replay = (await service.manageArtifacts(analystA, {
@@ -2455,4 +2481,283 @@ test("P2: discovery lists only certified units that pass the aggregated admissib
       clock: "2026-10",
     });
     assert.ok(codes(plug).includes("PLUGIN_NOT_REGISTERED"));
+  }));
+
+// v3.6: the physical catalog and the live governance policy are orthogonal inputs.
+type DiscoveredSource = {
+  id: string;
+  k_anonymity?: number;
+  columns: { name: string }[];
+  withheld_columns: string[];
+};
+
+test("v3.6: a standalone policy.json governs discovery, execution, cards, replays and the cache key", () =>
+  withKernel(async ({ service, publish, dir }) => {
+    const byLevel = compose([staffScan, countBy("s", ["job_level"])]);
+    await publish("2026-10-pol-v1", { catalog: CATALOG });
+    const run = ok(await service.analyze(admin, byLevel));
+    assert.ok(run.rows.length > 0);
+    const artifact = await savePinned(service, admin, run.run_id);
+
+    // The standalone policy drops `pulse`, revokes `staff.job_level` and raises the staff k.
+    const inline = extractPolicy(defineCatalog(CATALOG));
+    const { pulse: _pulse, ...kept } = inline.sources;
+    const { job_level: _level, ...staffColumns } = kept.staff!.columns;
+    const tightened = {
+      sources: { ...kept, staff: { ...kept.staff!, k_anonymity: 4, columns: staffColumns } },
+    };
+    await publish("2026-10-pol-v2", { catalog: CATALOG, policy: tightened });
+    const discover = async () =>
+      (await service.discoverWorkspace(admin, { include_instructions: true })) as {
+        sources: DiscoveredSource[];
+        instructions: string;
+      };
+    const ws = await discover();
+    assert.ok(!ws.sources.some((s) => s.id === "pulse"));
+    const staff = ws.sources.find((s) => s.id === "staff")!;
+    assert.equal(staff.k_anonymity, 4);
+    const listed = [...staff.columns.map((c) => c.name), ...staff.withheld_columns];
+    assert.ok(listed.includes("department_id") && !listed.includes("job_level"));
+    assert.ok(!ws.instructions.includes("`pulse`") && !ws.instructions.includes("`job_level`"));
+
+    assert.ok(codes(await service.analyze(admin, byLevel)).includes("REFERENCE_UNKNOWN"));
+    await rejectsWith(service.getCrystalPayload(admin, run.run_id), 403, "FORBIDDEN");
+    for (const extra of [{}, { logic_override: "latest" }])
+      assert.ok(
+        codes(await replayArtifact(service, admin, artifact, extra)).includes("REFERENCE_UNKNOWN"),
+      );
+
+    // The policy file is hashed into the publication cache key: an in-place edit reloads it, and a
+    // standalone policy only ever tightens the catalog's inline governance.
+    const policyPath = join(dir, "data", "versions", "2026-10-pol-v2", "package", "policy.json");
+    const looser = {
+      sources: { ...inline.sources, staff: { ...inline.sources.staff!, k_anonymity: 0 } },
+    };
+    await writeFile(policyPath, JSON.stringify(looser));
+    assert.ok(ok(await service.analyze(admin, byLevel)).rows.length > 0);
+    assert.equal((await discover()).sources.find((s) => s.id === "staff")?.k_anonymity, 3);
+    assert.equal(ok(await replayArtifact(service, admin, artifact)).rows.length, run.rows.length);
+
+    await writeFile(policyPath, JSON.stringify({ sources: { staff: { role: "entity_state" } } }));
+    await assert.rejects(
+      service.discoverWorkspace(admin),
+      (e: unknown) =>
+        e instanceof KernelError && e.diagnostics.every((d) => d.code === "CATALOG_INVALID"),
+    );
+  }));
+
+test("v3.6: revoking an org_aggregate dept_id_column keeps its physical grain across replays", () =>
+  withKernel(async ({ service, publish }) => {
+    const plan = (deptScoped: boolean) => {
+      const c = structuredClone(CATALOG);
+      const hc = c.sources.hc_plan as {
+        columns: Record<string, unknown>;
+        org_scope: Record<string, unknown>;
+      };
+      hc.columns.department_id = { scalar: "string", title: "部门" };
+      if (deptScoped) hc.org_scope.dept_id_column = "department_id";
+      return c;
+    };
+    const planScan = { id: "s", op: "scan", source: "hc_plan", time: "at(clock)" };
+    const planned = { t: { op: "sum", column: "planned_headcount" } };
+    const query = (title: string, steps: unknown[]) => ({
+      mode: "compose" as const,
+      clock: "2026-12",
+      query: { title, steps },
+    });
+    const byDept = query("部门编制", [
+      planScan,
+      { id: "m", op: "aggregate", from: "s", by: ["department_id"], measures: planned },
+    ]);
+    const selfJoin = (on: string[]) =>
+      query("编制自关联", [
+        planScan,
+        { ...planScan, id: "r" },
+        { id: "j", op: "inner_join", left: "s", right: "r", on, right_prefix: "r_" },
+        { id: "m", op: "aggregate", from: "j", by: [], measures: planned },
+      ]);
+    const fullGrain = selfJoin([
+      "org_name = org_name",
+      "department_id = department_id",
+      "dept_path = dept_path",
+    ]);
+    const deptRows = [
+      { department_id: "D10", t: 8 },
+      { department_id: "D20", t: 5 },
+    ];
+
+    await publish("2026-12-plan-v1", { catalog: plan(true) });
+    const deptRun = ok(await service.analyze(admin, byDept));
+    assert.deepEqual(plain(deptRun.rows), deptRows);
+    const joinRun = ok(await service.analyze(admin, fullGrain));
+    assert.deepEqual(plain(joinRun.rows), [{ t: 13 }]);
+    const deptArt = await savePinned(service, admin, deptRun.run_id);
+    const joinArt = await savePinned(service, admin, joinRun.run_id);
+
+    // V2 drops `dept_id_column`, revoking `department_id` as a public org key. Pinned V1 replays
+    // keep V1's physical grain (org, dept, dept path, month) and the source survives the meet.
+    await publish("2026-12-plan-v2", { catalog: plan(false) });
+    assert.deepEqual(plain(ok(await replayArtifact(service, admin, deptArt)).rows), deptRows);
+    assert.deepEqual(plain(ok(await replayArtifact(service, admin, joinArt)).rows), [{ t: 13 }]);
+    assert.equal((await service.getCrystalPayload(admin, joinRun.run_id)).rows.length, 1);
+    // The org key alone never proves uniqueness of the plan's org grain.
+    const coarse = await service.analyze(admin, selfJoin(["org_name = org_name"]));
+    assert.deepEqual([...new Set(codes(coarse))], ["ADDITIVITY_VIOLATION"]);
+    assert.deepEqual(plain(ok(await service.analyze(admin, fullGrain)).rows), [{ t: 13 }]);
+  }));
+
+test("v3.6: package load verifies and stamps Parquet storage types and rejects mismatches", () =>
+  withKernel(async ({ service, publish, dir }) => {
+    const metrics = (columns: Record<string, unknown>) => ({
+      sources: {
+        ...CATALOG.sources,
+        metrics: {
+          id: "metrics",
+          title: "组织指标",
+          role: "org_aggregate",
+          table_ref: "metrics.parquet",
+          privacy_tier: "governed_business",
+          time_column: "month",
+          time_grain: "month",
+          org_scope: { org_column: "org_name", context_label: "指标组织" },
+          columns: {
+            month: { scalar: "date", title: "月份" },
+            org_name: { scalar: "string", title: "组织" },
+            total: { scalar: "number", title: "总量", quantity: "stock" },
+            ratio: { scalar: "number", title: "比率", quantity: "rate" },
+            ...columns,
+          },
+        },
+      },
+    });
+    const instance = await DuckDBInstance.create(":memory:");
+    try {
+      const publishMetrics = async (vintage: string, columns: Record<string, unknown> = {}) => {
+        const versionDir = join(dir, "data", "versions", vintage);
+        await mkdir(versionDir, { recursive: true });
+        const conn = await instance.connect();
+        try {
+          await conn.run(
+            `COPY (SELECT DATE '2026-12-01' AS month, 'Org A' AS org_name, CAST(42 AS BIGINT) AS total, CAST(0.5 AS DOUBLE) AS ratio) TO '${join(versionDir, "metrics.parquet").replaceAll("'", "''")}' (FORMAT parquet)`,
+          );
+        } finally {
+          conn.closeSync();
+        }
+        await publish(vintage, { catalog: metrics(columns), watermarks: { metrics: "2026-12" } });
+      };
+      const load = () => loadKernelPackage(instance, join(dir, "package"), join(dir, "data"));
+      const physical = (pkg: Awaited<ReturnType<typeof load>>, id: string) =>
+        Object.fromEntries(
+          Object.entries(pkg.catalog.sources[id]!.columns).map(([n, c]) => [n, c.physical_type]),
+        );
+
+      await publishMetrics("2026-12-phys-v1");
+      const pkg = await load();
+      assert.deepEqual(physical(pkg, "metrics"), {
+        month: "date",
+        org_name: "utf8",
+        total: "int64",
+        ratio: "float64",
+      });
+      assert.deepEqual(physical(pkg, "hc_plan"), {
+        plan_month: "date",
+        org_name: "utf8",
+        dept_path: "utf8",
+        planned_headcount: "int32",
+      });
+      assert.equal(physical(pkg, "survival").is_active, "boolean");
+      const total = ok(
+        await service.analyze(admin, {
+          mode: "compose",
+          clock: "2026-12",
+          query: {
+            title: "总量",
+            steps: [
+              { id: "s", op: "scan", source: "metrics", time: "at(clock)" },
+              {
+                id: "m",
+                op: "aggregate",
+                from: "s",
+                by: [],
+                measures: { t: { op: "sum", column: "total" } },
+              },
+            ],
+          },
+        }),
+      );
+      assert.deepEqual(plain(total.rows), [{ t: 42 }]);
+
+      for (const [vintage, column] of [
+        ["2026-12-phys-scalar", { total: { scalar: "string", title: "总量" } }],
+        [
+          "2026-12-phys-width",
+          { total: { scalar: "number", title: "总量", physical_type: "int32" } },
+        ],
+        [
+          "2026-12-phys-exact",
+          { ratio: { scalar: "number", title: "比率", physical_type: "decimal" } },
+        ],
+      ] as const) {
+        await publishMetrics(vintage, column);
+        const invalid = (e: unknown) =>
+          e instanceof KernelError &&
+          e.diagnostics.length === 1 &&
+          e.diagnostics[0]!.code === "CATALOG_INVALID";
+        await assert.rejects(load(), invalid, vintage);
+        await assert.rejects(service.discoverWorkspace(admin), invalid, vintage);
+      }
+
+      // P0-3 & P1-2: standalone policy role violations fail load, and escaping/dangling/duplicate
+      // policy files never silently fall back to the inline catalog policy.
+      const badSurvivalPolicy = structuredClone(policy);
+      badSurvivalPolicy.sources.survival!.k_anonymity = 5;
+      await publish("2026-12-bad-survival-policy", { catalog: CATALOG, policy: badSurvivalPolicy });
+      await assert.rejects(
+        load(),
+        (e: unknown) =>
+          e instanceof KernelError && e.diagnostics.some((d) => d.code === "CATALOG_INVALID"),
+      );
+
+      // R2 P0: standalone policy cannot promote a plain column into a second `entity_key`.
+      const promotedKeyPolicy = structuredClone(policy);
+      promotedKeyPolicy.sources.staff!.columns.job_level = {
+        pii: false,
+        sensitivity: [],
+        personal_identity: { entity: "employee", class: "entity_key", person_entity: true },
+      };
+      await publish("2026-12-promoted-key-policy", { catalog: CATALOG, policy: promotedKeyPolicy });
+      await assert.rejects(
+        load(),
+        (e: unknown) =>
+          e instanceof KernelError && e.diagnostics.some((d) => d.code === "CATALOG_INVALID"),
+      );
+
+      await publish("2026-12-escaped-policy", { catalog: CATALOG });
+      const pkgDir = join(dir, "data", "versions", "2026-12-escaped-policy", "package");
+      const outside = join(dir, "outside-policy.json");
+      await writeFile(outside, JSON.stringify(policy));
+      await symlink(outside, join(pkgDir, "policy.json"));
+      await assert.rejects(load(), /Path outside root/);
+      await rm(join(pkgDir, "policy.json"));
+      // R2 P1: a dangling/broken `policy.json` symlink fails closed on both load and cache key.
+      await symlink(join(pkgDir, "missing-target.json"), join(pkgDir, "policy.json"));
+      await assert.rejects(load(), { code: "ENOENT" });
+      await assert.rejects(
+        publicationCacheKey(
+          join(dir, "package"),
+          join(dir, "data", "versions", "2026-12-escaped-policy"),
+        ),
+        { code: "ENOENT" },
+      );
+      await rm(join(pkgDir, "policy.json"));
+      await writeFile(join(pkgDir, "policy.json"), JSON.stringify(policy));
+      await writeFile(join(pkgDir, "policy.yml"), JSON.stringify(policy));
+      await assert.rejects(
+        load(),
+        (e: unknown) =>
+          e instanceof KernelError && e.diagnostics.some((d) => d.code === "CATALOG_INVALID"),
+      );
+    } finally {
+      instance.closeSync();
+    }
   }));

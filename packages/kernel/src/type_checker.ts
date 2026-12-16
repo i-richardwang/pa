@@ -41,11 +41,13 @@ import {
   type CallOrigin,
   type LinkedNode,
 } from "./linker.ts";
+import { extractPolicy, type GovernancePolicy } from "./policy.ts";
 import { bindingSpansPeriods, checkPublished, findSource, readSource } from "./source_read.ts";
 import type { AggregateSuppression, UnionFlag } from "./suppression.ts";
 import { resolveClock, type ClockPoint, type ClockSpec } from "./temporal.ts";
 import {
   KernelError,
+  own,
   type KernelDiagnostic,
   type OutputColumn,
   type RelationBase,
@@ -56,7 +58,7 @@ import {
 
 export { suppressionSubsumes } from "./check_aggregate.ts";
 export { CLOCK_LABEL, CLOCK_POINT } from "./expr_check.ts";
-export { implicitScanColumns, rlsFor } from "./source_read.ts";
+export { governs, implicitScanColumns, rlsFor } from "./source_read.ts";
 
 export type RlsPlan =
   | { kind: "all" }
@@ -69,6 +71,8 @@ export interface ScanPlan {
   rls: RlsPlan;
   /** The read is evaluated once per clock point. */
   clock_relative: boolean;
+  /** Live `k_anonymity` of the source under the policy it was read with. */
+  k_anonymity: number;
 }
 
 export interface JoinPlan {
@@ -120,7 +124,10 @@ export type CheckResult =
 
 export interface CheckInput {
   unit: AnalysisUnit;
+  /** Immutable physical schema: tables, grain, keys, types and frozen default predicates. */
   catalog: Catalog;
+  /** Live governance the catalog is read under (defaults to the catalog's inline policy). */
+  policy?: GovernancePolicy;
   registry: UnitResolver;
   viewer: ViewerContext;
   clock: ClockSpec;
@@ -134,27 +141,23 @@ export interface CheckInput {
 
 function checkScan(ctx: Ctx, node: ScanNode): CheckedNode | undefined {
   const fail = at(ctx, node.id);
-  const source = findSource(ctx, fail, node.source);
-  const survival = source?.role === "entity_survival";
-  const strict = source?.privacy_tier === "strict_anonymous";
-  if (survival)
+  const governed = findSource(ctx, fail, node.source);
+  if (!governed) return undefined;
+  const { source, policy } = governed;
+  if (source.role === "entity_survival") {
     fail("SURVIVAL_REQUIRES_SCOPED_ANCHOR", `全局存续流「${source.title}」不能直接读取`);
-  else if (strict)
+    return undefined;
+  }
+  if (policy.privacy_tier === "strict_anonymous") {
     fail("STRICT_ANONYMOUS_FILTER_FORBIDDEN", `「${source.title}」是强匿名问卷，不能逐行读取`);
-  if (!source || survival || strict) return undefined;
+    return undefined;
+  }
   const clocked = checkBinding(ctx, fail, node.time);
   checkPublished(ctx, fail, source, node.time);
   const spans = bindingSpansPeriods(ctx, source, node.time);
-  const read = readSource(ctx, node.id, source, node.time, clocked, spans);
+  const read = readSource(ctx, node.id, governed, node.time, clocked, spans);
   const key = entityKey(source);
-  const k = source.k_anonymity ?? 0;
-  if (read.missingImplicit.length) {
-    fail(
-      "CATALOG_INVALID",
-      `数据源「${source.title}」缺少治理或默认筛选所需的列「${read.missingImplicit.join("、")}」`,
-    );
-    return undefined;
-  }
+  const k = policy.k_anonymity;
   if (read.piiImplicit.length) {
     fail(
       "PII_UNAUTHORIZED",
@@ -166,6 +169,7 @@ function checkScan(ctx: Ctx, node: ScanNode): CheckedNode | undefined {
     fail("CATALOG_INVALID", `数据源「${source.title}」缺少主体实体键，拒绝在降级状态下执行`);
     return undefined;
   }
+  // Physical grain comes from the immutable source, never from revocable public group keys.
   const orgCols = orgColumns(source.org_scope);
   const grain =
     source.role === "entity_state" ? [key!] : source.role === "org_aggregate" ? orgCols : undefined;
@@ -298,6 +302,7 @@ export function typeCheck(input: CheckInput): CheckResult {
   const defs = new Map(unit.params.map((p) => [p.name, p]));
   const ctx: Ctx = {
     ...input,
+    policy: input.policy ?? extractPolicy(input.catalog),
     diags,
     defs,
     timeEnds: params.ends,
@@ -313,7 +318,7 @@ export function typeCheck(input: CheckInput): CheckResult {
     const mark =
       input.clock.kind === "latest"
         ? latestWatermark(linked, unit.output, marks)
-        : anchor && marks[anchor];
+        : anchor && own(marks, anchor);
     ctx.points = resolveClock(input.clock, mark || undefined);
   } catch (error) {
     if (!(error instanceof KernelError)) throw error;
@@ -353,7 +358,7 @@ export function typeCheck(input: CheckInput): CheckResult {
   const vectorized = ctx.points.length > 1;
   const sources = union(active.flatMap((c) => (c.scan ? [c.scan.source.id] : [])));
   const watermarks = sources.flatMap((s) => {
-    const mark = input.manifest.watermarks[s];
+    const mark = own(input.manifest.watermarks, s);
     return mark ? [[s, mark] as const] : [];
   });
   return {

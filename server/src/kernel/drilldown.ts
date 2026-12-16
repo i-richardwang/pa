@@ -2,14 +2,18 @@ import { randomBytes } from "node:crypto";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   CLOCK_LABEL,
+  coerceSafeScalar,
   compileGraph,
   nodeInputs,
   quoteIdent,
   typeCheck,
+  UnsafeIntegerError,
+  verifyScannedSources,
   type Catalog,
   type CheckedGraph,
   type CheckedNode,
   type DrillLineage,
+  type GovernancePolicy,
   type PublicationManifest,
   type Scalar,
   type ScalarType,
@@ -57,6 +61,7 @@ export interface DrilldownContext {
   viewer: ViewerContext;
   store: KernelStore;
   catalog: Catalog;
+  policy: GovernancePolicy;
   manifest: PublicationManifest;
   registry: UnitResolver;
   instance: DuckDBInstance;
@@ -121,14 +126,6 @@ function cellMatches(
   return Object.values(row).some((cell) => cell.suppressed) ? "suppressed" : "visible";
 }
 
-function coerce(value: unknown): Scalar {
-  if (value === null || value === undefined) return null;
-  if (typeof value === "bigint") return Number(value);
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean")
-    return value;
-  return String(value);
-}
-
 /**
  * Controlled cell drilldown. Re-checks the run under the current viewer and publication, then
  * re-executes the pre-aggregation relation filtered to one cell; rows are never persisted.
@@ -150,6 +147,7 @@ export async function inspectRunRecords(
   const check = typeCheck({
     unit: run.unit,
     catalog: ctx.catalog,
+    policy: ctx.policy,
     registry: ctx.registry,
     viewer: ctx.viewer,
     clock: run.clock,
@@ -201,7 +199,16 @@ export async function inspectRunRecords(
   const scalars = new Map(Object.entries(pre.type.columns).map(([k, c]) => [k, c.scalar]));
   const where = keys.map((k) => {
     const preCol = outputToGroup.get(k)!;
-    const value = input.cell_coordinates[k] ?? null;
+    const value = Object.hasOwn(input.cell_coordinates, k)
+      ? (input.cell_coordinates[k] ?? null)
+      : null;
+    if (
+      Object.hasOwn(pre.type.columns, preCol) &&
+      pre.type.columns[preCol]!.physical_type === "int64" &&
+      typeof value === "number" &&
+      !Number.isSafeInteger(value)
+    )
+      throw kernelErrors.validation(`维度「${k}」的整数坐标超出 JavaScript 安全精度，拒绝下钻`);
     const column = `d.${quoteIdent(preCol)}`;
     if (value === null) return `${column} IS NULL`;
     const temporal = scalars.get(preCol) === "date" || scalars.get(preCol) === "timestamp";
@@ -217,6 +224,9 @@ export async function inspectRunRecords(
   let total: number;
   let rows: Record<string, Scalar>[];
   try {
+    const mismatches = await verifyScannedSources(conn, checked);
+    if (mismatches.length)
+      throw kernelErrors.forbidden("数据表物理存储类型与目录声明不一致，拒绝下钻", mismatches);
     // Live support gate on the cell's own rows, even when the saved result projected away
     // every k-protected measure.
     if (guard) {
@@ -224,24 +234,35 @@ export async function inspectRunRecords(
         `SELECT count(DISTINCT d.${quoteIdent(guard.key)}) AS n ${from}`,
         params,
       );
-      if (Number(coerce(support.getRowObjectsJson()[0]?.n) ?? 0) < guard.k)
+      if (Number(coerceSafeScalar(support.getRowObjectsJson()[0]?.n, "number") ?? 0) < guard.k)
         throw unavailable("该单元格低于匿名保护阈值，已隐藏");
     }
     const counted = await conn.runAndReadAll(`SELECT count(*) AS n ${from}`, params);
-    total = Number(coerce(counted.getRowObjectsJson()[0]?.n) ?? 0);
+    total = Number(coerceSafeScalar(counted.getRowObjectsJson()[0]?.n, "number") ?? 0);
     const page = await conn.runAndReadAll(
       `SELECT ${projection} ${from} ORDER BY ${order} LIMIT ${input.limit} OFFSET ${input.offset}`,
       params,
     );
     rows = page
       .getRowObjectsJson()
-      .map((row) => Object.fromEntries(columns.map((c) => [c.key, coerce(row[c.key])])));
+      .map((row) =>
+        Object.fromEntries(columns.map((c) => [c.key, coerceSafeScalar(row[c.key], c.scalar)])),
+      );
+  } catch (error) {
+    if (error instanceof UnsafeIntegerError) throw kernelErrors.validation(error.message);
+    throw error;
   } finally {
     conn.closeSync();
   }
   return {
     run,
-    sensitivity: [...new Set(columns.flatMap((c) => pre.type.columns[c.key]?.sensitivity ?? []))],
+    sensitivity: [
+      ...new Set(
+        columns.flatMap((c) =>
+          Object.hasOwn(pre.type.columns, c.key) ? pre.type.columns[c.key]!.sensitivity : [],
+        ),
+      ),
+    ],
     page: {
       run_id: run.id,
       title: run.payload.title,

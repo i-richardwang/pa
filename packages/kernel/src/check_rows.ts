@@ -44,10 +44,17 @@ import {
   type TransformPluginNode,
   type WindowNode,
 } from "./ir.ts";
+import { columnPolicy } from "./policy.ts";
 import { columnFromSpec } from "./source_read.ts";
 import { flagsOf } from "./suppression.ts";
 import type { CheckedNode } from "./type_checker.ts";
-import { UNSUMMABLE_STOCK, type ColumnType, type RelationType } from "./types.ts";
+import {
+  defaultPhysicalType,
+  own,
+  UNSUMMABLE_STOCK,
+  type ColumnType,
+  type RelationType,
+} from "./types.ts";
 
 export function checkFilter(ctx: Ctx, node: FilterNode, input: RelationType): CheckedNode {
   const fail = at(ctx, node.id);
@@ -75,8 +82,8 @@ export function checkSelect(ctx: Ctx, node: SelectNode, input: RelationType): Ch
       continue;
     }
     const src = lookup(ctx, fail, input, item.column, true);
-    if (src && columns[target]) fail("COLUMN_CONFLICT", `输出字段「${target}」重复`);
-    if (!src || columns[target]) continue;
+    if (src && own(columns, target)) fail("COLUMN_CONFLICT", `输出字段「${target}」重复`);
+    if (!src || own(columns, target)) continue;
     projectedAs.set(item.column, [...(projectedAs.get(item.column) ?? []), target]);
     columns[target] = { ...src, title: item.title ?? src.title };
   }
@@ -121,13 +128,13 @@ export function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): Ch
   const columns = { ...input.columns };
   const use = newUse();
   const guarded = input.layer === "entity" && !!input.k_guard;
-  const columnOf = (n: string) => input.columns[n] ?? internalColumn(input, n);
+  const columnOf = (n: string) => own(input.columns, n) ?? internalColumn(input, n);
   for (const [name, def] of Object.entries(node.columns)) {
-    if (input.columns[name]) fail("COLUMN_CONFLICT", `新字段「${name}」与已有字段重名`);
-    const own = newUse();
-    const t = checkExpr(ctx, fail, input, def.expr, own);
-    absorb(use, own);
-    const src = [...own.refs].flatMap((r) => input.columns[r] ?? []);
+    if (own(input.columns, name)) fail("COLUMN_CONFLICT", `新字段「${name}」与已有字段重名`);
+    const local = newUse();
+    const t = checkExpr(ctx, fail, input, def.expr, local);
+    absorb(use, local);
+    const src = [...local.refs].flatMap((r) => own(input.columns, r) ?? []);
     const inheritedDeps = src.map((c) => c.guard_taint?.non_null_deps ?? []);
     const deps = guarded ? union(coalesceRefs(def.expr), ...inheritedDeps) : [];
     const conditional =
@@ -141,8 +148,11 @@ export function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): Ch
     const copy = def.expr.kind === "col" ? columnOf(def.expr.name) : undefined;
     const flows = valueRefs(def.expr).flatMap((r) => columnOf(r) ?? []);
     const identifying = flows.some((c) => c.row_identifying || (c.identity?.person && c !== copy));
+    const scalar = t === "null" ? "string" : t;
+    const physical = copy ? copy.physical_type : defaultPhysicalType(scalar);
     columns[name] = {
-      scalar: t === "null" ? "string" : t,
+      scalar,
+      ...(physical && { physical_type: physical }),
       title: def.title ?? name,
       ...additivity(settled ?? inferred),
       ...(copy?.identity && { identity: copy.identity }),
@@ -153,7 +163,7 @@ export function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): Ch
       ...(copy?.public_group_key && { public_group_key: true }),
       sensitivity: src.flatMap((c) => c.sensitivity),
       role: src.some((c) => c.role === "measure") ? "measure" : "dimension",
-      ...protection(flagsOf(input.columns, own.refs)),
+      ...protection(flagsOf(input.columns, local.refs)),
       ...guardTaint(conditional, crossEntity, deps),
     };
   }
@@ -228,17 +238,18 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): Ch
     node.partition_by.some(
       (c) =>
         c === guard?.key ||
-        (input.columns[c]?.identity?.subject && (!input.primary_key || c === input.primary_key)),
+        (own(input.columns, c)?.identity?.subject &&
+          (!input.primary_key || c === input.primary_key)),
     );
   const crossEntity = input.layer === "entity" && !subjectPartition;
   const axis = [...node.partition_by, ...node.order_by.map((o) => o.column)];
-  const axisCols = axis.map((c) => input.columns[c]);
+  const axisCols = axis.map((c) => own(input.columns, c));
   const axisCross = axisCols.some((c) => c?.guard_taint?.cross_entity);
   const columns = { ...input.columns };
   const refs = new Set(axis);
   const axisFlags = flagsOf(input.columns, refs);
   for (const [name, w] of Object.entries(node.functions)) {
-    if (columns[name]) fail("COLUMN_CONFLICT", `窗口字段「${name}」与已有字段重名`);
+    if (own(columns, name)) fail("COLUMN_CONFLICT", `窗口字段「${name}」与已有字段重名`);
     if (ORDERED_WINDOW.has(w.fn) && !node.order_by.length)
       fail("GRAPH_INVALID", `窗口函数「${w.fn}」需要 order_by`, "补充排序字段");
     if (RANKING_WINDOW.has(w.fn) && w.column)
@@ -270,8 +281,10 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): Ch
     const ranked = (RANKING_WINDOW.has(w.fn) && input.layer === "entity") || runningSequence;
     const identity = copies && src?.identity ? { ...src.identity, subject: false } : undefined;
     const taintOf = src?.guard_taint;
+    const physical = COUNTING_WINDOW.has(w.fn) ? "int64" : copies ? src?.physical_type : undefined;
     columns[name] = {
       scalar: NUMERIC_WINDOW.has(w.fn) ? "number" : (src?.scalar ?? "string"),
+      ...(physical && { physical_type: physical }),
       title: w.title ?? name,
       ...additivity(settled ?? inferred ?? {}),
       ...(identity && { identity }),
@@ -326,8 +339,10 @@ export function checkPlugin(ctx: Ctx, node: TransformPluginNode, input: Relation
   for (const [name, spec] of Object.entries(node.output_schema)) {
     if (spec.pii && !ctx.viewer.capabilities.pii_drilldown)
       fail("PII_UNAUTHORIZED", `插件输出字段「${name}」声明为实名信息，当前查看者无实名下钻权限`);
-    const inherited = input.columns[name];
-    const col = columnFromSpec(ctx, spec, false);
+    const inherited = own(input.columns, name);
+    // The kernel re-materializes plugin rows by scalar, so a declared storage type is not trusted.
+    const { physical_type: _declared, ...materialized } = spec;
+    const col = columnFromSpec(ctx, materialized, columnPolicy(spec), false);
     col.sensitivity = union(col.sensitivity, upstream);
     const measure = spec.quantity && spec.quantity !== "attribute";
     col.role = inherited?.role ?? (measure ? "measure" : "dimension");
@@ -337,7 +352,7 @@ export function checkPlugin(ctx: Ctx, node: TransformPluginNode, input: Relation
   const patch = {
     columns,
     sensitivity: upstream,
-    org_columns: input.org_columns.filter((c) => columns[c]),
+    org_columns: input.org_columns.filter((c) => own(columns, c)),
     unique_keys: [],
   };
   return { node, input_types: [input], type: refine(input, patch, undefined, false) };

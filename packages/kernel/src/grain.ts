@@ -11,10 +11,12 @@ import {
 } from "./ir.ts";
 import { eventColumns } from "./temporal.ts";
 import {
+  own,
   SINGLE_STOCK,
   UNSUMMABLE_STOCK,
   type ColumnType,
   type GrainRole,
+  type PhysicalScalarType,
   type QuantityKind,
   type StockProof,
 } from "./types.ts";
@@ -119,11 +121,11 @@ const hasRole = (col: ColumnType | undefined, kind: GrainRole["kind"], id: strin
 
 /** `cols` holds a non-null period column of namespace `period` (including copies/renames). */
 export const hasNonNullPeriod = (cols: string[], period: string, columns: Columns) =>
-  cols.some((c) => hasRole(columns[c], "period", period));
+  cols.some((c) => hasRole(own(columns, c), "period", period));
 
 /** `cols` is a non-empty set of non-null unit keys of namespace `unit`. */
 const isUnitPartition = (cols: string[], unit: string, columns: Columns) =>
-  cols.length > 0 && cols.every((c) => hasRole(columns[c], "unit", unit));
+  cols.length > 0 && cols.every((c) => hasRole(own(columns, c), "unit", unit));
 
 /** `dedupe(partition)` collapses `per_period` to `single` only by its own unit keys, period free. */
 export function dedupedStock(stock: StockProof | undefined, by: string[], columns: Columns) {
@@ -155,6 +157,27 @@ interface Grained {
   unique_keys: string[][];
 }
 
+const EXACT_PHYSICAL = new Set<PhysicalScalarType>([
+  "utf8",
+  "boolean",
+  "date",
+  "timestamp",
+  "timestamptz",
+  "int32",
+  "int64",
+]);
+const EXACT_INT = new Set<PhysicalScalarType>(["int32", "int64"]);
+
+/**
+ * SQL equality on the pair is lossless and injective: identical exact storage types or two integer
+ * widths. Floats, decimals, unknown numeric widths and DATE/TIMESTAMP mixes may coerce lossily.
+ */
+export function exactPair(l: ColumnType | undefined, r: ColumnType | undefined): boolean {
+  const [lp, rp] = [l?.physical_type, r?.physical_type];
+  if (!lp || !rp || !EXACT_PHYSICAL.has(lp) || !EXACT_PHYSICAL.has(rp)) return false;
+  return lp === rp || (EXACT_INT.has(lp) && EXACT_INT.has(rp));
+}
+
 /**
  * Grain of an equi-join. A side keeps its stocks only when the other side is unique on the join
  * keys. Right grain roles take a fresh `@r:<joinId>` namespace (a period may instead be equated in
@@ -170,32 +193,28 @@ export function joinGrain(
   renamed: (name: string) => string | undefined,
   joinId: string,
 ): string[][] {
-  // SQL numeric comparisons may coerce widths lossily (FLOAT/INT, DOUBLE/BIGINT), and date/timestamp
-  // mixes coerce domains; uniqueness proofs only trust exact, lossless join key pairs.
-  const exactPair = (p: JoinKeyPair) => {
-    const [l, r] = [L.columns[p.left]?.scalar, R.columns[p.right]?.scalar];
-    return !!l && l === r && l !== "number";
-  };
+  // Uniqueness proofs, subject keys and period equivalence only trust exact join key pairs.
+  const exact = (p: JoinKeyPair) => exactPair(own(L.columns, p.left), own(R.columns, p.right));
   const covered = (keys: string[][], side: "left" | "right") =>
-    keys.some((k) => k.every((c) => on.some((p) => p[side] === c && exactPair(p))));
+    keys.some((k) => k.every((c) => on.some((p) => p[side] === c && exact(p))));
   const leftUnique = covered(L.unique_keys, "left");
   const rightUnique = covered(R.unique_keys, "right");
   const fresh = (id: string) => `${id}@r:${joinId}`;
   const periodEquiv = new Map<string, string>();
   const equatedPeriod = new Map<string, string>();
   for (const p of on) {
-    const [l, r] = [L.columns[p.left], R.columns[p.right]];
+    const [l, r] = [own(L.columns, p.left), own(R.columns, p.right)];
     if (l?.grain_role?.kind !== "period" || r?.grain_role?.kind !== "period") continue;
-    if (l.nullable || r.nullable || l.scalar !== r.scalar) continue;
+    if (l.nullable || r.nullable || !exactPair(l, r)) continue;
     periodEquiv.set(r.grain_role.id, l.grain_role.id);
     equatedPeriod.set(p.right, l.grain_role.id);
   }
   const subjectOn = (from: string, entity: string) =>
     on.some((p) => {
-      const l = L.columns[p.left];
+      const l = own(L.columns, p.left);
       return (
         p.right === from &&
-        exactPair(p) &&
+        exact(p) &&
         !l?.nullable &&
         !!l?.identity?.subject &&
         l.identity.entity === entity
@@ -219,7 +238,7 @@ export function joinGrain(
   }
   for (const { from, to } of right) {
     const col = columns[to]!;
-    const raw = R.columns[from]?.stock ?? UNSUMMABLE_STOCK;
+    const raw = own(R.columns, from)?.stock ?? UNSUMMABLE_STOCK;
     if (col.quantity !== "stock") continue;
     if (!leftUnique || raw.kind !== "per_period") {
       col.stock = leftUnique ? raw : UNSUMMABLE_STOCK;

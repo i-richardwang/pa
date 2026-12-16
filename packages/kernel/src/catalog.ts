@@ -11,6 +11,9 @@ import {
 import {
   diagnostic,
   KernelError,
+  PHYSICAL_SCALAR,
+  PRIVACY_TIERS,
+  SOURCE_ROLES,
   type KernelDiagnostic,
   type PrivacyTier,
   type SourceRole,
@@ -60,20 +63,13 @@ const TABLE_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/;
 const SourceSpecSchema: z.ZodType<SourceSpec> = z.strictObject({
   id: ident,
   title: z.string().min(1),
-  role: z.enum([
-    "entity_state",
-    "entity_event",
-    "entity_survival",
-    "org_aggregate",
-    "anonymous_survey",
-    "process_event",
-  ]),
+  role: z.enum(SOURCE_ROLES),
   table_ref: z
     .string()
     .min(1)
     .refine((s) => TABLE_RE.test(s) || s.endsWith(".parquet"), "须为表名或 Parquet 路径"),
   logical_table_ref: z.string().min(1).optional(),
-  privacy_tier: z.enum(["governed_business", "strict_anonymous"]),
+  privacy_tier: z.enum(PRIVACY_TIERS),
   entity: ident.optional(),
   time_column: ident,
   time_grain: z.enum(["day", "month", "wave", "year"]),
@@ -127,7 +123,7 @@ export function anonymousKey(source: SourceSpec): string | undefined {
   return Object.entries(source.columns).find(([, c]) => c.identity?.class === "anonymous_key")?.[0];
 }
 
-const ROLES_WITH_ENTITY = new Set<SourceRole>([
+export const ROLES_WITH_ENTITY = new Set<SourceRole>([
   "entity_state",
   "entity_event",
   "entity_survival",
@@ -144,7 +140,7 @@ function validateSource(
     out.push(diagnostic("CATALOG_INVALID", "", `数据源「${s.id}」${message}`, suggestion));
   const has = (c: string) => Object.hasOwn(s.columns, c);
   if (key !== s.id) fail(`的注册键「${key}」与 id 不一致`, "保持 sources 键名与 id 相同");
-  const time = s.columns[s.time_column];
+  const time = has(s.time_column) ? s.columns[s.time_column] : undefined;
   if (!time || (time.scalar !== "date" && time.scalar !== "timestamp"))
     fail(`的时间列「${s.time_column}」不存在或不是日期类型`, "声明 date/timestamp 类型的时间列");
   for (const c of orgColumns(s.org_scope))
@@ -152,6 +148,12 @@ function validateSource(
   if (s.default_predicate)
     for (const c of exprColumns(s.default_predicate))
       if (!has(c)) fail(`的默认纳入规则引用了未知列「${c}」`, "默认纳入规则只能引用本源列");
+  for (const [name, c] of Object.entries(s.columns))
+    if (c.physical_type && PHYSICAL_SCALAR[c.physical_type] !== c.scalar)
+      fail(
+        `的列「${name}」物理类型 ${c.physical_type} 与 ${c.scalar} 不一致`,
+        "physical_type 须与 scalar 同族",
+      );
   const columns = Object.values(s.columns);
   if (columns.some((c) => c.pii && c.identity))
     fail("实名列不得同时声明为实体键或匿名键", "为实名展示列与主键分别建列");

@@ -1,25 +1,34 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
-import { extname } from "node:path";
+import { lstat, readdir, readFile } from "node:fs/promises";
+import { extname, join } from "node:path";
+import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   compileHybridUnit,
   defineCatalog,
   diagnostic,
+  extractPolicy,
   KernelError,
   parseManifest,
+  parsePolicy,
+  policyMeet,
+  stampPhysicalTypes,
   typeCheck,
   UnitRegistry,
   type AnalysisUnit,
   type Catalog,
+  type GovernancePolicy,
   type PublicationManifest,
   type ViewerContext,
 } from "@pa/kernel";
 import { parse } from "yaml";
 import { resolveInside } from "../engine/resolve_inside.ts";
-import { catalogSensitivities } from "./viewer_adapter.ts";
+import { policySensitivities } from "./viewer_adapter.ts";
 
 export interface KernelPackage {
+  /** Physical schema, every column stamped with the storage type verified against the data. */
   catalog: Catalog;
+  /** Governance the publication is read under: the catalog's inline policy met with `policy.*`. */
+  policy: GovernancePolicy;
   manifest: PublicationManifest;
   /** Bundled certified units, registered in dependency order. */
   units: AnalysisUnit[];
@@ -36,26 +45,63 @@ async function readDocument(path: string): Promise<unknown> {
   return extname(path) === ".json" ? JSON.parse(text) : parse(text);
 }
 
-async function findCatalog(dir: string): Promise<string | undefined> {
-  for (const name of ["catalog.yml", "catalog.yaml", "catalog.json"]) {
-    const path = await resolveInside(dir, name).catch(() => undefined);
-    if (path) return path;
+const isMissing = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  "code" in error &&
+  ((error as { code?: unknown }).code === "ENOENT" ||
+    (error as { code?: unknown }).code === "ENOTDIR");
+
+/**
+ * Resolves an optional file or directory inside `root`. Only a genuinely absent directory entry
+ * returns `undefined`; broken or out-of-root symlinks exist on disk and fail closed.
+ */
+async function resolveOptional(root: string, rel: string): Promise<string | undefined> {
+  try {
+    await lstat(join(root, rel));
+  } catch (error) {
+    if (isMissing(error)) return undefined;
+    throw error;
   }
-  return undefined;
+  return resolveInside(root, rel);
 }
+
+async function findDocument(dir: string, stem: string): Promise<string | undefined> {
+  const found: string[] = [];
+  for (const ext of DOCUMENT_EXTENSIONS) {
+    const path = await resolveOptional(dir, `${stem}${ext}`);
+    if (path) found.push(path);
+  }
+  if (found.length > 1)
+    throw new KernelError([
+      diagnostic(
+        "CATALOG_INVALID",
+        "",
+        `目录中存在多个同名配置文件（${found.map((f) => f.split("/").at(-1)).join("、")}）`,
+        `只保留一个 ${stem}.yml / ${stem}.yaml / ${stem}.json`,
+      ),
+    ]);
+  return found[0];
+}
+
+const findCatalog = (dir: string) => findDocument(dir, "catalog");
+const findPolicy = (dir: string) => findDocument(dir, "policy");
 
 /**
  * Semantic layer bound to a publication: a catalog snapshotted into the publication (directly or
  * under `package/`) replays exactly as published; otherwise the live package is used.
  */
 async function semanticDir(packageDir: string, publicationDir: string): Promise<string> {
-  const nested = await resolveInside(publicationDir, "package").catch(() => undefined);
+  const nested = await resolveOptional(publicationDir, "package");
   for (const dir of [publicationDir, ...(nested ? [nested] : [])])
     if (await findCatalog(dir)) return dir;
   return packageDir;
 }
 
-/** Content-addressed cache key covering the publication directory, catalog and certified unit files. */
+/**
+ * Content-addressed cache key covering the publication directory, catalog, standalone policy and
+ * certified unit files.
+ */
 export async function publicationCacheKey(
   packageDir: string,
   publicationDir: string,
@@ -64,6 +110,8 @@ export async function publicationCacheKey(
   const hash = createHash("sha256").update(publicationDir).update("\0").update(dir);
   const catalogPath = await findCatalog(dir);
   if (catalogPath) hash.update("\0C:").update(await readFile(catalogPath));
+  const policyPath = await findPolicy(dir);
+  if (policyPath) hash.update("\0P:").update(await readFile(policyPath));
   for (const file of await listUnitFiles(dir))
     hash
       .update("\0U:")
@@ -74,7 +122,7 @@ export async function publicationCacheKey(
 }
 
 async function listUnitFiles(packageDir: string): Promise<string[]> {
-  const dir = await resolveInside(packageDir, "units").catch(() => undefined);
+  const dir = await resolveOptional(packageDir, "units");
   if (!dir) return [];
   const names = (await readdir(dir)).filter((n) => DOCUMENT_EXTENSIONS.has(extname(n))).sort();
   return Promise.all(names.map((n) => resolveInside(packageDir, `units/${n}`)));
@@ -102,13 +150,14 @@ async function bindTables(raw: unknown, publicationDir: string): Promise<unknown
 function registerUnits(
   units: AnalysisUnit[],
   catalog: Catalog,
+  policy: GovernancePolicy,
   manifest: PublicationManifest,
 ): AnalysisUnit[] {
   const registry = new UnitRegistry();
   const checker: ViewerContext = {
     viewer_id: "kernel_package_loader",
     authorized_orgs: ["*"],
-    capabilities: { pii_drilldown: true, sensitivities: catalogSensitivities(catalog) },
+    capabilities: { pii_drilldown: true, sensitivities: policySensitivities(policy) },
   };
   const pending = [...units];
   const ordered: AnalysisUnit[] = [];
@@ -131,6 +180,7 @@ function registerUnits(
       const check = typeCheck({
         unit,
         catalog,
+        policy,
         registry,
         viewer: checker,
         clock: sample?.clock ?? { kind: "latest" },
@@ -146,8 +196,12 @@ function registerUnits(
 }
 
 /** Loads a kernel semantic package against the publication `dataDir/current` points to. */
-export function loadKernelPackage(packageDir: string, dataDir: string): Promise<KernelPackage> {
-  return loadKernelPackageAt(packageDir, dataDir, "current");
+export function loadKernelPackage(
+  instance: DuckDBInstance,
+  packageDir: string,
+  dataDir: string,
+): Promise<KernelPackage> {
+  return loadKernelPackageAt(instance, packageDir, dataDir, "current");
 }
 
 /**
@@ -155,18 +209,21 @@ export function loadKernelPackage(packageDir: string, dataDir: string): Promise<
  * immutable `versions/<vintage>` directory), resolved once to its real path.
  */
 export async function loadKernelPackageAt(
+  instance: DuckDBInstance,
   packageDir: string,
   dataDir: string,
   publicationSubpath = "current",
 ): Promise<KernelPackage> {
-  return loadPublication(packageDir, await resolveInside(dataDir, publicationSubpath));
+  return loadPublication(instance, packageDir, await resolveInside(dataDir, publicationSubpath));
 }
 
 /**
  * Loads a kernel semantic package against an already resolved publication directory. Relative
- * Parquet `table_ref`s bind to that directory, never to a moving link.
+ * Parquet `table_ref`s bind to that directory, never to a moving link; every source's storage
+ * types are verified and stamped through `instance` before any unit is checked against them.
  */
 export async function loadPublication(
+  instance: DuckDBInstance,
   packageDir: string,
   publicationDir: string,
 ): Promise<KernelPackage> {
@@ -176,7 +233,13 @@ export async function loadPublication(
   const dir = await semanticDir(packageDir, publicationDir);
   const catalogPath = await findCatalog(dir);
   if (!catalogPath) throw new Error("Kernel package is missing catalog.yml or catalog.json");
-  const catalog = defineCatalog(await bindTables(await readDocument(catalogPath), publicationDir));
+  const declared = defineCatalog(await bindTables(await readDocument(catalogPath), publicationDir));
+  const catalog = await stampPhysicalTypes(instance, declared);
+  const policyPath = await findPolicy(dir);
+  const inline = extractPolicy(catalog);
+  const policy = policyPath
+    ? policyMeet(inline, parsePolicy(await readDocument(policyPath)))
+    : inline;
   const units: AnalysisUnit[] = [];
   for (const file of await listUnitFiles(dir)) {
     const unit = compileHybridUnit(await readDocument(file));
@@ -193,8 +256,9 @@ export async function loadPublication(
   }
   return {
     catalog,
+    policy,
     manifest,
-    units: registerUnits(units, catalog, manifest),
+    units: registerUnits(units, catalog, policy, manifest),
     publication_dir: publicationDir,
     semantic_dir: dir,
   };

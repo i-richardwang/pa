@@ -1,10 +1,18 @@
-import { isPersonIdentity, type Catalog, type SourceSpec } from "./catalog.ts";
+import { isPersonIdentity, orgColumns, type Catalog, type SourceSpec } from "./catalog.ts";
 import { formatExpr } from "./expr_parser.ts";
 import type { AnalysisUnit, ColumnSpec, GraphNode, ParamDef } from "./ir.ts";
-import type { SourceRole, ViewerContext } from "./types.ts";
+import {
+  extractPolicy,
+  type ColumnPolicy,
+  type GovernancePolicy,
+  type SourcePolicy,
+} from "./policy.ts";
+import { own, type SourceRole, type ViewerContext } from "./types.ts";
 
 export interface WorkspaceInstructionsInput {
   catalog: Catalog;
+  /** Live governance the catalog is described under (defaults to the catalog's inline policy). */
+  policy?: GovernancePolicy;
   certified_units: AnalysisUnit[];
   viewer: ViewerContext;
   /** Per-source `available_through` of the active publication. */
@@ -154,48 +162,59 @@ function viewerSection(viewer: ViewerContext): string {
   ].join("\n");
 }
 
-function columnLine(name: string, c: ColumnSpec, viewer: ViewerContext): string {
-  if (c.pii && !viewer.capabilities.pii_drilldown)
+function columnLine(name: string, c: ColumnSpec, g: ColumnPolicy, viewer: ViewerContext): string {
+  if (g.pii && !viewer.capabilities.pii_drilldown)
     return `  - \`${name}\`：不可用（实名列，需要实名明细权限）`;
   const notes: string[] = [];
-  if (c.identity?.class === "anonymous_key") notes.push("匿名键");
-  else if (c.identity) {
-    const pseudonym = isPersonIdentity(c.identity) && !viewer.capabilities.pii_drilldown;
-    const kind = c.identity.class === "reference_key" ? "引用键（指向其他个体）" : "实体键";
+  const identity = g.personal_identity ?? c.identity;
+  if (identity?.class === "anonymous_key") notes.push("匿名键");
+  else if (identity) {
+    const pseudonym = isPersonIdentity(identity) && !viewer.capabilities.pii_drilldown;
+    const kind = identity.class === "reference_key" ? "引用键（指向其他个体）" : "实体键";
     notes.push(
-      `${kind}（${c.identity.entity}）${pseudonym ? "，仅可关联 / 去重计数，禁止输出" : ""}`,
+      `${kind}（${identity.entity}）${pseudonym ? "，仅可关联 / 去重计数，禁止输出" : ""}`,
     );
   }
-  if (c.pii) notes.push("实名列");
+  if (g.pii) notes.push("实名列");
   if (c.quantity) notes.push(c.quantity);
-  for (const tag of c.sensitivity ?? [])
+  for (const tag of g.sensitivity)
     notes.push(
       `敏感域 ${tag}${viewer.capabilities.sensitivities.includes(tag) ? "" : "（未授权，结果不可携带）"}`,
     );
   return `  - \`${name}\`：${c.scalar}，${c.title}${notes.length ? ` · ${notes.join(" · ")}` : ""}`;
 }
 
+/** Published dimensions beyond a source's clock and org keys, under the live policy. */
+export function safeSliceDimensions(s: SourceSpec, p: SourcePolicy): string[] {
+  if (p.privacy_tier === "strict_anonymous") return p.strict_slice_keys;
+  const org = orgColumns(s.org_scope);
+  return p.public_group_keys.filter((k) => k !== s.time_column && !org.includes(k));
+}
+
+/** Physical facts from the catalog source, governance from the live policy it is read under. */
 function sourceSection(
   s: SourceSpec,
+  p: SourcePolicy,
   viewer: ViewerContext,
   watermark: string | undefined,
 ): string {
+  const slices = safeSliceDimensions(s, p);
   const lines = [
     `#### \`${s.id}\` · ${s.title}`,
-    `- 角色：${s.role}（${ROLE_TEXT[s.role]}）；隐私级别：${s.privacy_tier}${s.entity ? `；实体：${s.entity}` : ""}`,
+    `- 角色：${s.role}（${ROLE_TEXT[s.role]}）；隐私级别：${p.privacy_tier}${s.entity ? `；实体：${s.entity}` : ""}`,
     `- 时间列：\`${s.time_column}\`（粒度 ${s.time_grain}）；数据水位：${watermark ?? "未发布"}`,
   ];
   if (s.default_predicate)
     lines.push(`- 默认纳入规则（scan 时自动生效）：\`${formatExpr(s.default_predicate)}\``);
   if (s.org_scope) lines.push(`- 组织上下文：${s.org_scope.context_label}`);
-  if (s.k_anonymity) lines.push(`- k 匿名阈值：${s.k_anonymity}（须先聚合）`);
-  if (s.safe_slice_dimensions?.length)
-    lines.push(`- 安全切片维度：${s.safe_slice_dimensions.map((d) => `\`${d}\``).join("、")}`);
-  if (s.sensitivity?.length) lines.push(`- 源级敏感域：${s.sensitivity.join("、")}`);
-  lines.push(
-    "- 字段：",
-    ...Object.entries(s.columns).map(([name, c]) => columnLine(name, c, viewer)),
-  );
+  if (p.k_anonymity) lines.push(`- k 匿名阈值：${p.k_anonymity}（须先聚合）`);
+  if (slices.length) lines.push(`- 安全切片维度：${slices.map((d) => `\`${d}\``).join("、")}`);
+  if (p.sensitivity.length) lines.push(`- 源级敏感域：${p.sensitivity.join("、")}`);
+  const columns = Object.entries(s.columns).flatMap(([name, c]) => {
+    const g = own(p.columns, name);
+    return g ? [columnLine(name, c, g, viewer)] : [];
+  });
+  lines.push("- 字段：", ...columns);
   return lines.join("\n");
 }
 
@@ -228,9 +247,11 @@ function unitSection(u: AnalysisUnit): string {
  */
 export function buildWorkspaceInstructions(input: WorkspaceInstructionsInput): string {
   const { catalog, certified_units, viewer, watermarks } = input;
-  const sources = Object.values(catalog.sources).map((s) =>
-    sourceSection(s, viewer, watermarks[s.id]),
-  );
+  const policy = input.policy ?? extractPolicy(catalog);
+  const sources = Object.values(catalog.sources).flatMap((s) => {
+    const p = own(policy.sources, s.id);
+    return p ? [sourceSection(s, p, viewer, own(watermarks, s.id))] : [];
+  });
   const layer3 = [
     INSTRUCTION_LAYER_HEADINGS[2],
     viewerSection(viewer),
