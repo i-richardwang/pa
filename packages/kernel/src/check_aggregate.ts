@@ -294,6 +294,12 @@ function checkMeasure(
     fail("TYPE_MISMATCH", `指标「${name}」需要数值字段，「${m.column}」不是数值`);
   if (col?.quantity === "rate" && (m.op === "sum" || m.op === "avg"))
     fail("ADDITIVITY_VIOLATION", `比率字段「${m.column}」不可直接求和或平均`);
+  if (col?.quantity === "ordinal" && (m.op === "sum" || m.op === "avg"))
+    fail(
+      "ADDITIVITY_VIOLATION",
+      `序数评分字段「${m.column}」不可求和或求算术平均`,
+      "请改用条件计数（如高分认同度 Top-2 Box / 净推荐值）或分位数统计",
+    );
   if (col?.quantity === "stock" && m.op === "sum") {
     const stock = col.stock ?? UNSUMMABLE_STOCK;
     if (stock.kind === "unsummable")

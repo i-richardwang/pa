@@ -30,7 +30,7 @@ export type ClockSpec =
   | { kind: "point"; at: string }
   | { kind: "latest" }
   | { kind: "series"; points: string[] }
-  | { kind: "range"; from: string; to: string; grain: "month" | "quarter" | "year" };
+  | { kind: "range"; from: string; to: string; grain: "week" | "month" | "quarter" | "year" };
 
 export interface HorizonGuard {
   anchor_col: string;
@@ -123,7 +123,7 @@ export const ClockSpecSchema: z.ZodType<ClockSpec> = z.discriminatedUnion("kind"
     kind: z.literal("range"),
     from: pointString,
     to: pointString,
-    grain: z.enum(["month", "quarter", "year"]),
+    grain: z.enum(["week", "month", "quarter", "year"]),
   }),
 ]);
 
@@ -323,6 +323,17 @@ export function resolveClock(spec: ClockSpec, anchorWatermark: string | undefine
       points = spec.points.map(point);
       break;
     case "range": {
+      if (spec.grain === "week") {
+        if (!DATE_RE.test(spec.from) || !DATE_RE.test(spec.to))
+          throw clockError("按周观察时钟范围须使用精确日期 YYYY-MM-DD");
+        if (spec.from > spec.to) throw clockError("观察时钟范围起点晚于终点");
+        points = [];
+        for (let cursor = spec.from; cursor <= spec.to; cursor = shiftDate(cursor, 7, "day")) {
+          points.push({ date: cursor, label: cursor });
+          if (points.length > MAX_CLOCK_POINTS) break;
+        }
+        break;
+      }
       const step = spec.grain === "month" ? 1 : spec.grain === "quarter" ? 3 : 12;
       const end = startOfMonth(pointToDate(spec.to));
       let cursor = startOfMonth(pointToDate(spec.from));

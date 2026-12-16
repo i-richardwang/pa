@@ -22,7 +22,7 @@ const ident = z.string().regex(/^[a-z][a-z0-9_]*$/);
 const jsonObject = z.record(z.string(), z.unknown());
 const jsonText = z.union([z.string(), jsonObject]);
 const clock = jsonText.describe(
-  '观察时钟：{"kind":"point","at":"2026-11"}、{"kind":"latest"}、{"kind":"series","points":[...]} 或 {"kind":"range","from":"2026-01","to":"2026-11","grain":"month"}',
+  '观察时钟：{"kind":"point","at":"2026-11"}、{"kind":"latest"}、{"kind":"series","points":[...]} 或 {"kind":"range","from":"2026-01","to":"2026-11","grain":"month"}（按周 range 使用 YYYY-MM-DD 与 grain:"week"）',
 );
 const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 
@@ -40,7 +40,11 @@ const analyzeInput = z.strictObject({
     .union([z.string(), z.array(jsonObject)])
     .optional()
     .describe("fork：Strict-Op Hybrid 补丁数组"),
-  title: z.string().max(200).optional().describe("fork：派生结果标题"),
+  title: z
+    .string()
+    .max(200)
+    .optional()
+    .describe("仅用于 fork：派生结果标题（compose 请写在 query.title 内）"),
   query: jsonText
     .optional()
     .describe("compose：Strict-Op Hybrid 分析单元 { title, steps, output? }"),
@@ -68,7 +72,9 @@ const crystallizeInput = z.strictObject({
   assertions: z
     .array(jsonObject)
     .min(1)
-    .describe("回归断言 { id, description, clock, column, expect }"),
+    .describe(
+      "回归断言 { id, description, clock, params?, row_where?: { <dim>: <val> }, column, expect: <number>, tolerance? }；多行结果须用 row_where 定位目标行",
+    ),
   validation_clock: clock,
   sample_params: jsonObject.optional(),
 });

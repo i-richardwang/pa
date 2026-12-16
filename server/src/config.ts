@@ -30,6 +30,7 @@ export function readConfig(env: Record<string, string | undefined> = process.env
     authSecret,
     allowOpen,
     packageDir: env.PA_SEMANTIC_PACKAGE_DIR || "demo",
+    kernelPackageDir: env.PA_KERNEL_PACKAGE_DIR || undefined,
     dataDir: env.PA_SEMANTIC_DATA_DIR || "data/demo_semantic_data",
     serverDataDir: env.PA_SERVER_DATA_DIR || "data/state",
     webDir: env.PA_WEB_DIR || "web/dist",

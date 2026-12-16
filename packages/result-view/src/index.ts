@@ -40,6 +40,10 @@ export {
 } from "./components/ViewRenderer.tsx";
 export { ActionButton } from "./components/ActionButton.tsx";
 export {
+  compileCrystalChart,
+  type CompiledCrystalChart,
+} from "./compiler/crystal_chart.ts";
+export {
   clockSummary,
   CrystalBoxCard,
   formatKernelValue,

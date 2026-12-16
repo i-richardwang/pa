@@ -25,6 +25,7 @@ const PROTOCOL_ROUTE_FILES = new Set([
   "web/src/routes/healthz.ts",
   "web/src/routes/readyz.ts",
   "web/src/routes/mcp.ts",
+  "web/src/routes/mcp.v3.ts",
   "web/src/routes/[.]well-known.$.ts",
   "web/src/routes/api.auth.$.ts",
   "web/src/routes/export.$ticket.ts",

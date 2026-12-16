@@ -7,9 +7,19 @@ import type {
   Scalar,
   TrustBadge,
 } from "@pa/kernel/protocol";
-import { ArrowDown, ArrowUp, ChevronDown, Maximize2, Minimize2 } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  BarChart3,
+  ChevronDown,
+  Maximize2,
+  Minimize2,
+  Table2,
+} from "lucide-react";
 import { type FormEvent, useId, useMemo, useState } from "react";
+import { compileCrystalChart } from "../compiler/crystal_chart.ts";
 import { cellLabel } from "../compiler/format.ts";
+import { ViewChartCanvas } from "./EChart.tsx";
 import { IconButton } from "./IconButton.tsx";
 
 export type CrystalDrillCell = { coordinates: Record<string, Scalar>; clockLabel?: string };
@@ -29,7 +39,7 @@ const TRUST: Record<TrustBadge, { label: string; dot: string; tone: string }> = 
   draft: { label: "探索草稿", dot: "bg-yellow-base", tone: "text-yellow-strong" },
 };
 const SUPPRESSED_TITLE = "样本量低于匿名保护阈值，已隐藏";
-const GRAIN_LABEL = { month: "按月", quarter: "按季", year: "按年" } as const;
+const GRAIN_LABEL = { week: "按周", month: "按月", quarter: "按季", year: "按年" } as const;
 const pill =
   "inline-flex items-center gap-1 rounded-full border border-trans-10 px-2 py-0.5 text-2xs text-secondary";
 
@@ -405,13 +415,25 @@ function Capsule({
   );
 }
 
+function parseClockInput(text: string, fallback: string): ClockSpec {
+  const trimmed = text.trim();
+  const monthRange = /^(\d{4}-\d{2})\s*(?:\.\.|~|至)\s*(\d{4}-\d{2})$/.exec(trimmed);
+  if (monthRange)
+    return { kind: "range", from: monthRange[1]!, to: monthRange[2]!, grain: "month" };
+  const weekRange = /^(\d{4}-\d{2}-\d{2})\s*(?:\.\.|~|至)\s*(\d{4}-\d{2}-\d{2})$/.exec(trimmed);
+  if (weekRange) return { kind: "range", from: weekRange[1]!, to: weekRange[2]!, grain: "week" };
+  return { kind: "point", at: trimmed || fallback };
+}
+
 function CaliberDrawer({
   payload,
   onEditParam,
   onEditClock,
 }: Pick<CrystalBoxCardProps, "payload" | "onEditParam" | "onEditClock">) {
   const [open, setOpen] = useState(false);
+  const [recipeOpen, setRecipeOpen] = useState(false);
   const id = useId();
+  const recipeId = useId();
   const numberedSteps = useMemo(() => {
     const counts = new Map<string, number>();
     return payload.narrative.steps.map((text) => {
@@ -420,6 +442,10 @@ function CaliberDrawer({
       return { key: `${text}#${seen}`, text };
     });
   }, [payload.narrative.steps]);
+  const recipeJson = useMemo(
+    () => (recipeOpen ? JSON.stringify(payload.hybrid_unit, null, 2) : ""),
+    [payload.hybrid_unit, recipeOpen],
+  );
   const clockValue =
     payload.clock.kind === "point" ? payload.clock.at : (payload.meta.clock_points.at(-1) ?? "");
   return (
@@ -441,15 +467,13 @@ function CaliberDrawer({
               <li key={step.key}>{step.text}</li>
             ))}
           </ol>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <Capsule
               label="观察时点"
               value={clockSummary(payload.clock, payload.meta.clock_points)}
               editValue={clockValue}
               onSubmit={
-                onEditClock
-                  ? (text) => onEditClock({ kind: "point", at: text.trim() || clockValue })
-                  : undefined
+                onEditClock ? (text) => onEditClock(parseClockInput(text, clockValue)) : undefined
               }
             />
             {payload.param_defs.map((def) => (
@@ -462,14 +486,34 @@ function CaliberDrawer({
                 }
               />
             ))}
+            <button
+              type="button"
+              aria-expanded={recipeOpen}
+              aria-controls={recipeId}
+              onClick={() => setRecipeOpen((v) => !v)}
+              className={`${pill} ml-auto cursor-pointer hover:bg-trans-5 pa-focus`}
+            >
+              查看计算配方
+              <ChevronDown
+                className={`size-3 transition-transform ${recipeOpen ? "rotate-180" : ""}`}
+              />
+            </button>
           </div>
+          {recipeOpen && (
+            <pre
+              id={recipeId}
+              className="max-h-64 overflow-auto rounded-lg border border-trans-10 bg-surface-secondary p-3 font-mono text-2xs text-secondary"
+            >
+              {recipeJson}
+            </pre>
+          )}
         </div>
       )}
     </section>
   );
 }
 
-/** Crystal-Box result card: trust level, certified diff, governance strip, result and caliber. */
+/** Crystal-Box result card: trust level, certified diff, governance strip, chart/table and caliber. */
 export function CrystalBoxCard({
   payload,
   fullscreen = false,
@@ -478,8 +522,12 @@ export function CrystalBoxCard({
   onEditParam,
   onEditClock,
 }: CrystalBoxCardProps) {
+  const [viewMode, setViewMode] = useState<"chart" | "table">("chart");
+  const [measureKey, setMeasureKey] = useState<string | undefined>(undefined);
+  const compiled = useMemo(() => compileCrystalChart(payload, measureKey), [payload, measureKey]);
   const onDrill = payload.can_drilldown ? onDrilldown : undefined;
   const scalar = payload.rows.length === 1 && payload.columns.every((c) => c.role === "measure");
+  const showChart = !scalar && compiled !== null && viewMode === "chart";
   return (
     <article className="flex flex-col gap-3 rounded-xl border border-trans-10 bg-surface-primary p-4 text-primary">
       <TrustHeader
@@ -494,7 +542,84 @@ export function CrystalBoxCard({
       ) : scalar ? (
         <KpiStage payload={payload} onDrill={onDrill} />
       ) : (
-        <TableStage payload={payload} onDrill={onDrill} />
+        <div className="space-y-2">
+          {compiled && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1">
+                {compiled.measureOptions.map((m) => {
+                  const active = m.key === compiled.activeMeasureKey;
+                  return (
+                    <button
+                      key={m.key}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setMeasureKey(m.key)}
+                      className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-2xs pa-focus ${
+                        active
+                          ? "border-trans-20 bg-surface-secondary font-book text-primary"
+                          : "border-trans-10 text-secondary hover:bg-trans-5"
+                      }`}
+                    >
+                      {m.title}
+                    </button>
+                  );
+                })}
+              </div>
+              <fieldset
+                aria-label="视图切换"
+                className="m-0 inline-flex rounded-lg border border-trans-10 bg-surface-secondary p-0.5 text-2xs"
+              >
+                <button
+                  type="button"
+                  aria-pressed={viewMode === "chart"}
+                  onClick={() => setViewMode("chart")}
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 pa-focus ${
+                    viewMode === "chart"
+                      ? "bg-surface-primary font-book text-primary"
+                      : "text-secondary hover:text-primary"
+                  }`}
+                >
+                  <BarChart3 className="size-3.5" />
+                  图表
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={viewMode === "table"}
+                  onClick={() => setViewMode("table")}
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 pa-focus ${
+                    viewMode === "table"
+                      ? "bg-surface-primary font-book text-primary"
+                      : "text-secondary hover:text-primary"
+                  }`}
+                >
+                  <Table2 className="size-3.5" />
+                  表格
+                </button>
+              </fieldset>
+            </div>
+          )}
+          {showChart ? (
+            <div data-stage="chart" data-chart-form={compiled.chart.form}>
+              <ViewChartCanvas
+                chart={compiled.chart}
+                scene="card"
+                onPointClick={
+                  onDrill
+                    ? (point) => {
+                        const row = payload.rows[point.row];
+                        if (row) onDrill(drillCell(row, payload));
+                      }
+                    : undefined
+                }
+                canOpenPoint={
+                  onDrill ? (point) => point.row >= 0 && point.row < payload.rows.length : undefined
+                }
+              />
+            </div>
+          ) : (
+            <TableStage payload={payload} onDrill={onDrill} />
+          )}
+        </div>
       )}
       <CaliberDrawer payload={payload} onEditParam={onEditParam} onEditClock={onEditClock} />
     </article>

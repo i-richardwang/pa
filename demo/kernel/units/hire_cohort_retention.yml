@@ -1,0 +1,152 @@
+id: hire_cohort_retention
+title: 入职队列 12 个月留存与去向分布
+description: 按指定入职年份构建入职队列，通过全局在职存续流与 12 个月观测期保护（自动排除未满 12 个月的未成熟样本），按入职时点组织归属区分仍在原组织、跨组织仍在职与已离职。
+version: "1"
+status: certified
+space: certified
+params:
+  - name: hire_year
+    type: year
+    title: 入职年份
+    default: 2024
+steps:
+  - id: hires
+    label: 读取指定入职年份的入职事件
+    op: scan
+    source: hire_events
+    time: during(start_of_year(param(hire_year)), end_of_year(param(hire_year)))
+  - id: cohort
+    label: 按员工去重形成入职队列
+    op: dedupe
+    from: hires
+    by:
+      - employee_id
+    order:
+      - record_date desc
+    keep: first
+  - id: checkpoint
+    label: 计算入职满 12 个月观测月份
+    op: derive
+    from: cohort
+    cols:
+      check_month:
+        expr: "date_trunc('month', record_date + 12 month)"
+        title: 12个月观测月份
+  - id: snap_history
+    label: 读取历史在职快照以核验原组织归属
+    op: scan
+    source: employee_snapshot
+    time: all_history
+  - id: with_snap
+    label: 关联满 12 个月时点的在职快照
+    op: left_join
+    left: checkpoint
+    right: snap_history
+    on:
+      - employee_id
+      - check_month = period_month
+    right_prefix: at12_
+    org_attribution: left
+  - id: with_survival
+    label: 关联全局存续流并排除未满 12 个月样本
+    op: attach_survival
+    from: with_snap
+    source: employment_survival
+    time: all_history
+    entity_col: employee_id
+    extra_on:
+      - check_month = period_month
+    right_prefix: surv_
+    horizon_guard:
+      anchor_col: record_date
+      window: 12 month
+      policy: exclude_immature
+  - id: classified
+    label: 判定入职满 12 个月时的组织去向
+    op: derive
+    from: with_survival
+    cols:
+      retention_status:
+        expr: "CASE WHEN at12_employee_id IS NOT NULL AND at12_organization_name = organization_name THEN 'retained_in_origin_org' WHEN surv_employee_id IS NOT NULL THEN 'transferred_active_elsewhere' ELSE 'left_company' END"
+        title: 12个月留存去向
+  - id: summary
+    label: 按入职组织汇总 12 个月留存结果
+    op: aggregate
+    from: classified
+    by:
+      - organization_name
+    measures:
+      mature_cohort:
+        op: count_distinct
+        column: employee_id
+        title: 成熟队列人数
+      retained_in_origin_org:
+        op: count_distinct
+        column: employee_id
+        where: "retention_status = 'retained_in_origin_org'"
+        title: 仍在原组织人数
+      transferred_active_elsewhere:
+        op: count_distinct
+        column: employee_id
+        where: "retention_status = 'transferred_active_elsewhere'"
+        title: 跨组织仍在职人数
+      left_company:
+        op: count_distinct
+        column: employee_id
+        where: "retention_status = 'left_company'"
+        title: 已离职人数
+      origin_org_retention_rate:
+        op: safe_ratio
+        title: 12个月原组织留存率
+        numerator:
+          op: count_distinct
+          column: employee_id
+          where: "retention_status = 'retained_in_origin_org'"
+        denominator:
+          op: count_distinct
+          column: employee_id
+      company_retention_rate:
+        op: safe_ratio
+        title: 12个月公司留存率
+        numerator:
+          op: count_distinct
+          column: employee_id
+          where: "retention_status != 'left_company'"
+        denominator:
+          op: count_distinct
+          column: employee_id
+output: summary
+assertions:
+  - id: hire_2024_product_tech_mature
+    description: 2024 年产品与技术事业部入职队列截至 2026-11 成熟 154 人
+    clock:
+      kind: point
+      at: "2026-11"
+    params:
+      hire_year: 2024
+    row_where:
+      organization_name: 产品与技术事业部
+    column: mature_cohort
+    expect: 154
+  - id: hire_2024_product_tech_retained
+    description: 2024 年产品与技术事业部入职队列满 12 个月仍在原组织 71 人
+    clock:
+      kind: point
+      at: "2026-11"
+    params:
+      hire_year: 2024
+    row_where:
+      organization_name: 产品与技术事业部
+    column: retained_in_origin_org
+    expect: 71
+  - id: hire_2025_product_tech_mature_censored
+    description: 2025 年产品与技术事业部入职队列截至 2026-11 自动排除未满 12 个月样本后成熟 220 人
+    clock:
+      kind: point
+      at: "2026-11"
+    params:
+      hire_year: 2025
+    row_where:
+      organization_name: 产品与技术事业部
+    column: mature_cohort
+    expect: 220

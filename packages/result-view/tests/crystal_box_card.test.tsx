@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import { compileCrystalChart } from "../src/compiler/crystal_chart.ts";
 import { CrystalBoxCard, type CrystalDrillCell } from "../src/components/CrystalBoxCard.tsx";
 import { act, cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
 
@@ -245,4 +246,114 @@ test("未提供编辑回调时参数胶囊只读", async () => {
     fireEvent.click(button(container, "透明口径步骤"));
   });
   expect(button(container, "职级").hasAttribute("disabled")).toBe(true);
+});
+
+test("多观察时点结果自动编译为折线图，支持指标切换与图表/表格切换", async () => {
+  const trend: CrystalBoxPayload = {
+    ...base,
+    clock: { kind: "range", from: "2026-09", to: "2026-11", grain: "month" },
+    meta: { ...base.meta, clock_points: ["2026-09", "2026-10", "2026-11"] },
+    rows: [
+      {
+        __clock_label: { value: "2026-09" },
+        org_name: { value: "Org A" },
+        headcount: { value: 1200 },
+        leave_rate: { value: 0.04 },
+      },
+      {
+        __clock_label: { value: "2026-10" },
+        org_name: { value: "Org A" },
+        headcount: { value: 1230 },
+        leave_rate: { value: 0.042 },
+      },
+      {
+        __clock_label: { value: "2026-11" },
+        org_name: { value: "Org A" },
+        headcount: { value: 1260 },
+        leave_rate: { value: 0.039 },
+      },
+      {
+        __clock_label: { value: "2026-09" },
+        org_name: { value: "Org B" },
+        headcount: { value: 500 },
+        leave_rate: { value: 0.05 },
+      },
+      {
+        __clock_label: { value: "2026-10" },
+        org_name: { value: "Org B" },
+        headcount: { value: null, suppressed: true },
+        leave_rate: { value: null, suppressed: true },
+      },
+      {
+        __clock_label: { value: "2026-11" },
+        org_name: { value: "Org B" },
+        headcount: { value: 520 },
+        leave_rate: { value: 0.048 },
+      },
+    ],
+  };
+  const compiled = compileCrystalChart(trend);
+  expect(compiled?.chart.form).toBe("line");
+  expect(compiled?.chart.model.categories).toEqual(["2026-09", "2026-10", "2026-11"]);
+  expect(compiled?.chart.model.legend.map((l) => l.name)).toEqual(["Org A", "Org B"]);
+  // Suppressed cell becomes null in chart series rather than leaking a number.
+  expect(compiled?.chart.model.legend[1]?.values).toEqual([500, null, 520]);
+  expect(compiled?.measureOptions.map((m) => m.key)).toEqual(["headcount", "leave_rate"]);
+
+  const { container } = render(<CrystalBoxCard payload={trend} />);
+  expect(container.querySelector('[data-stage="chart"]')?.getAttribute("data-chart-form")).toBe(
+    "line",
+  );
+  await act(() => {
+    fireEvent.click(button(container, "离职率"));
+  });
+  expect(button(container, "离职率").getAttribute("aria-pressed")).toBe("true");
+  await act(() => {
+    fireEvent.click(button(container, "表格"));
+  });
+  expect(container.querySelector("table")).not.toBeNull();
+});
+
+test("单时点分类对比自动编译为排名条形图，支持周度区间胶囊与查看计算配方", async () => {
+  const categorical: CrystalBoxPayload = {
+    ...base,
+    clock: { kind: "point", at: "2026-11" },
+    columns: [base.columns[1]!, base.columns[2]!],
+    rows: [
+      { org_name: { value: "Org A" }, headcount: { value: 1200 } },
+      { org_name: { value: "Org B" }, headcount: { value: 800 } },
+      { org_name: { value: "Org C" }, headcount: { value: null, suppressed: true } },
+    ],
+    meta: { ...base.meta, clock_points: ["2026-11"], suppressed_cell_count: 1 },
+  };
+  const compiled = compileCrystalChart(categorical);
+  expect(compiled?.chart.form).toBe("bar");
+  expect(compiled?.chart.layout).toBe("rank");
+
+  const clocks: unknown[] = [];
+  const { container } = render(
+    <CrystalBoxCard payload={categorical} onEditClock={(c) => clocks.push(c)} />,
+  );
+  expect(container.querySelector('[data-stage="chart"]')?.getAttribute("data-chart-form")).toBe(
+    "bar",
+  );
+  await act(() => {
+    fireEvent.click(button(container, "透明口径步骤"));
+  });
+  await act(() => {
+    fireEvent.click(button(container, "查看计算配方"));
+  });
+  expect(container.querySelector("pre")?.textContent).toContain("headcount_by_org");
+
+  await act(() => {
+    fireEvent.click(button(container, "观察时点 2026-11"));
+  });
+  const input = container.querySelector('input[aria-label="观察时点"]') as HTMLInputElement;
+  await act(() => {
+    fireEvent.change(input, { target: { value: "2026-10-04..2026-10-25" } });
+  });
+  await act(() => {
+    fireEvent.submit(input.closest("form")!);
+  });
+  expect(clocks).toEqual([{ kind: "range", from: "2026-10-04", to: "2026-10-25", grain: "week" }]);
 });

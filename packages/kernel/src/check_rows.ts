@@ -267,6 +267,12 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): Ch
       fail("TYPE_MISMATCH", `窗口函数「${w.fn}」需要数值字段，「${w.column}」不是数值`);
     if (summed && src?.quantity === "rate")
       fail("ADDITIVITY_VIOLATION", `比率字段「${w.column}」不可直接求和或平均`);
+    if (summed && src?.quantity === "ordinal")
+      fail(
+        "ADDITIVITY_VIOLATION",
+        `序数评分字段「${w.column}」不可在窗口内求和或求算术平均`,
+        "请改用条件计数（如高分认同度 Top-2 Box / 净推荐值）或分位数统计",
+      );
     const inferred = windowAdditivity(w, src, node, input);
     if (!inferred)
       fail("ADDITIVITY_VIOLATION", `存量字段「${w.column}」在窗口内跨多个快照期累加会重复计数`);

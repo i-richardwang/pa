@@ -398,7 +398,8 @@ function mergeUnionColumn(fail: Fail, name: string, cols: ColumnType[], guarded:
       }
     : personal && { ...personal, subject: false };
   const quantity =
-    (["rate", "stock"] as const).find((q) => cols.some((c) => c.quantity === q)) ?? first.quantity;
+    (["rate", "ordinal", "stock"] as const).find((q) => cols.some((c) => c.quantity === q)) ??
+    first.quantity;
   const nullable = cols.some((c) => c.nullable);
   const roles = new Set(cols.map((c) => JSON.stringify(c.grain_role ?? null)));
   const role = roles.size === 1 && !nullable ? first.grain_role : undefined;

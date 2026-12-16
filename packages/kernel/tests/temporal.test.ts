@@ -506,4 +506,32 @@ describe("parameterized time", () => {
     );
     assert.equal(plain(res2.rows)[0]!.n, ref2!.n);
   });
+
+  test("weekly clock ranges step by 7 calendar days and reject coarse month bounds", () => {
+    const pts = resolveClock(
+      { kind: "range", from: "2026-10-04", to: "2026-10-25", grain: "week" },
+      undefined,
+    );
+    assert.deepEqual(
+      pts.map((p) => p.date),
+      ["2026-10-04", "2026-10-11", "2026-10-18", "2026-10-25"],
+    );
+    assert.deepEqual(
+      pts.map((p) => p.label),
+      ["2026-10-04", "2026-10-11", "2026-10-18", "2026-10-25"],
+    );
+    assert.throws(
+      () =>
+        resolveClock({ kind: "range", from: "2026-10", to: "2026-11", grain: "week" }, undefined),
+      (err: unknown) => err instanceof KernelError && err.diagnostics[0]?.code === "CLOCK_INVALID",
+    );
+    assert.throws(
+      () =>
+        resolveClock(
+          { kind: "range", from: "2026-10-25", to: "2026-10-04", grain: "week" },
+          undefined,
+        ),
+      (err: unknown) => err instanceof KernelError && err.diagnostics[0]?.code === "CLOCK_INVALID",
+    );
+  });
 });

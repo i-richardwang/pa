@@ -1,3 +1,4 @@
+import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { readConfig, type Config } from "./config.ts";
 import { createAuthentication, openAuth } from "./core/auth.ts";
@@ -7,17 +8,37 @@ import { loadSemanticPackage } from "./engine/package_loader.ts";
 import { createDuckDbEngine, type DuckDbEngine } from "./engine/snapshot_manager.ts";
 import { createServices } from "./core/services.ts";
 import { createCapabilities } from "./capabilities/registry.ts";
+import { KernelService } from "./kernel/service.ts";
+
+async function detectKernelPackageDir(config: Config): Promise<string | undefined> {
+  if (config.kernelPackageDir) return config.kernelPackageDir;
+  const candidate = join(config.packageDir, "kernel");
+  for (const name of ["catalog.yml", "catalog.yaml", "catalog.json"]) {
+    try {
+      await access(join(candidate, name));
+      return candidate;
+    } catch {
+      // Optional bundled kernel package not present.
+    }
+  }
+  return undefined;
+}
 
 export async function openRuntime(config: Config = readConfig()) {
   const db = await openSqlite(join(config.serverDataDir, "app.db"));
   let engine: DuckDbEngine | undefined,
+    kernel: KernelService | undefined,
     authentication: Awaited<ReturnType<typeof openAuth>> | undefined;
   async function close() {
     try {
-      await engine?.close();
+      await kernel?.close();
     } finally {
-      authentication?.db.close();
-      db.close();
+      try {
+        await engine?.close();
+      } finally {
+        authentication?.db.close();
+        db.close();
+      }
     }
   }
   try {
@@ -31,6 +52,14 @@ export async function openRuntime(config: Config = readConfig()) {
       queryTimeoutMs: config.queryTimeoutMs,
       pollIntervalMs: config.pollIntervalMs,
     });
+    const kernelDir = await detectKernelPackageDir(config);
+    if (kernelDir) {
+      kernel = await KernelService.open({
+        db,
+        packageDir: kernelDir,
+        dataDir: config.dataDir,
+      });
+    }
     authentication = config.authSecret ? await openAuth(config) : undefined;
     const auth = authentication?.auth;
     const services = createServices(db, engine, config.baseUrl, authentication);
@@ -38,6 +67,7 @@ export async function openRuntime(config: Config = readConfig()) {
     return {
       db,
       engine,
+      kernel,
       config,
       auth,
       services,

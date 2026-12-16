@@ -60,6 +60,7 @@ export function inferQuantity(e: Expr, column: Lookup): Additivity {
         : [];
   const inferred = parts.map((p) => inferQuantity(p, column));
   if (inferred.some((q) => q.quantity === "rate")) return { quantity: "rate" };
+  if (inferred.some((q) => q.quantity === "ordinal")) return { quantity: "ordinal" };
   const stocks = inferred.filter((q) => q.quantity === "stock");
   if (stocks.length) return { quantity: "stock", stock: mergeStocks(stocks.map((q) => q.stock)) };
   return {};
@@ -75,7 +76,10 @@ export function settleQuantity(
 ): Additivity | undefined {
   if (!explicit) return inferred;
   if (explicit === "rate") return { quantity: "rate" };
-  const guarded = inferred.quantity === "stock" || inferred.quantity === "rate";
+  const guarded =
+    inferred.quantity === "stock" ||
+    inferred.quantity === "rate" ||
+    inferred.quantity === "ordinal";
   if (guarded && explicit !== inferred.quantity) return undefined;
   return explicit === "stock"
     ? { quantity: "stock", stock: inferred.stock }

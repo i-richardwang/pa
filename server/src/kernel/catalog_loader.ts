@@ -217,6 +217,47 @@ export async function loadKernelPackageAt(
   return loadPublication(instance, packageDir, await resolveInside(dataDir, publicationSubpath));
 }
 
+const V2_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+/**
+ * Adapts a v2 publication manifest (`schema_version: 2`, `files.<ref>.available_through`) into the
+ * v3 `PublicationManifest` shape via each source's `logical_table_ref`; native v3 manifests and
+ * malformed inputs pass straight to `parseManifest` so missing or invalid fields fail closed.
+ */
+function normalizeManifest(raw: unknown, catalog: Catalog): PublicationManifest {
+  if (
+    typeof raw === "object" &&
+    raw !== null &&
+    !Array.isArray(raw) &&
+    (raw as Record<string, unknown>).schema_version === 2 &&
+    !("watermarks" in raw) &&
+    typeof (raw as Record<string, unknown>).files === "object" &&
+    (raw as Record<string, unknown>).files !== null &&
+    !Array.isArray((raw as Record<string, unknown>).files)
+  ) {
+    const v2 = raw as Record<string, unknown>;
+    const files = v2.files as Record<string, unknown>;
+    const watermarks: Record<string, unknown> = {};
+    for (const [sourceId, source] of Object.entries(catalog.sources)) {
+      const ref = source.logical_table_ref;
+      if (!ref || !Object.hasOwn(files, ref)) continue;
+      const entry = files[ref];
+      watermarks[sourceId] =
+        typeof entry === "object" && entry !== null && !Array.isArray(entry)
+          ? (entry as Record<string, unknown>).available_through
+          : undefined;
+    }
+    const published_at =
+      v2.published_at !== undefined
+        ? v2.published_at
+        : typeof v2.as_of_month === "string" && V2_MONTH_RE.test(v2.as_of_month)
+          ? `${v2.as_of_month}-01T00:00:00Z`
+          : undefined;
+    return parseManifest({ vintage: v2.version, published_at, watermarks });
+  }
+  return parseManifest(raw);
+}
+
 /**
  * Loads a kernel semantic package against an already resolved publication directory. Relative
  * Parquet `table_ref`s bind to that directory, never to a moving link; every source's storage
@@ -227,14 +268,15 @@ export async function loadPublication(
   packageDir: string,
   publicationDir: string,
 ): Promise<KernelPackage> {
-  const manifest = parseManifest(
-    await readDocument(await resolveInside(publicationDir, "manifest.json")),
-  );
   const dir = await semanticDir(packageDir, publicationDir);
   const catalogPath = await findCatalog(dir);
   if (!catalogPath) throw new Error("Kernel package is missing catalog.yml or catalog.json");
   const declared = defineCatalog(await bindTables(await readDocument(catalogPath), publicationDir));
   const catalog = await stampPhysicalTypes(instance, declared);
+  const manifest = normalizeManifest(
+    await readDocument(await resolveInside(publicationDir, "manifest.json")),
+    catalog,
+  );
   const policyPath = await findPolicy(dir);
   const inline = extractPolicy(catalog);
   const policy = policyPath

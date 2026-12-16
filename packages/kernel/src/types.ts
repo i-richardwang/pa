@@ -26,7 +26,7 @@ export const PHYSICAL_SCALAR: Readonly<Record<PhysicalScalarType, ScalarType>> =
 /** Storage type a scalar uniquely determines; multi-representation scalars (`number`, `timestamp`) stay `undefined` (fail-closed). */
 export const defaultPhysicalType = (scalar: ScalarType): PhysicalScalarType | undefined =>
   scalar === "string" ? "utf8" : scalar === "boolean" || scalar === "date" ? scalar : undefined;
-export type QuantityKind = "stock" | "flow" | "rate" | "duration" | "attribute";
+export type QuantityKind = "stock" | "flow" | "rate" | "duration" | "ordinal" | "attribute";
 export const PRIVACY_TIERS = ["governed_business", "strict_anonymous"] as const;
 export type PrivacyTier = (typeof PRIVACY_TIERS)[number];
 export const SOURCE_ROLES = [

@@ -58,7 +58,8 @@ const HINT: Partial<Record<DiagnosticCode, string>> = {
   SURVIVAL_REQUIRES_SCOPED_ANCHOR: "请用 attach_survival 按实体键补充到已授权的明细队列上",
   ORG_ATTRIBUTION_AMBIGUOUS: "请在 join 上声明 org_attribution（left / right / explicit）",
   SENSITIVITY_UNAUTHORIZED: "请移除敏感字段，或申请对应敏感域授权",
-  ADDITIVITY_VIOLATION: "存量请先按期去重或按期分组后再汇总；比率请用 safe_ratio 由分子分母重算",
+  ADDITIVITY_VIOLATION:
+    "存量请先按期去重或按期分组后再汇总；比率请用 safe_ratio 由分子分母重算；序数评分请用条件计数（认同度/净推荐值）替代均值",
   K_ANONYMITY_ROW_OUTPUT_FORBIDDEN: "请先 aggregate 到非个体维度；逐人记录只能通过受控下钻查看",
   PLUGIN_NOT_REGISTERED: "请先在执行器中注册该插件的纯函数实现",
 };

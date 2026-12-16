@@ -1,0 +1,396 @@
+sources:
+  employee_snapshot:
+    id: employee_snapshot
+    title: 员工月末快照
+    role: entity_state
+    table_ref: employee_month_snapshot_fact.parquet
+    privacy_tier: governed_business
+    entity: employee
+    time_column: period_month
+    time_grain: month
+    org_scope:
+      org_column: organization_name
+      dept_id_column: department_id
+      dept_path_column: department_id_path
+      context_label: 在职时点组织
+    columns:
+      period_month:
+        scalar: date
+        title: 快照月份
+      employee_id:
+        scalar: string
+        title: 员工编号
+        identity:
+          entity: employee
+          class: entity_key
+      employee_name:
+        scalar: string
+        title: 员工姓名
+        pii: true
+      legal_entity_name:
+        scalar: string
+        title: 法人实体
+      organization_name:
+        scalar: string
+        title: 组织
+      department_id:
+        scalar: string
+        title: 部门编码
+      department_id_path:
+        scalar: string
+        title: 部门路径
+      department_name:
+        scalar: string
+        title: 部门
+      work_location:
+        scalar: string
+        title: 工作地点
+      employment_type:
+        scalar: string
+        title: 雇佣类型
+      gender:
+        scalar: string
+        title: 性别
+      age_band:
+        scalar: string
+        title: 年龄段
+      age:
+        scalar: number
+        title: 年龄
+        quantity: attribute
+      tenure_band:
+        scalar: string
+        title: 司龄段
+      tenure_years:
+        scalar: number
+        title: 司龄
+        quantity: duration
+      job_family_name:
+        scalar: string
+        title: 职族
+      job_title:
+        scalar: string
+        title: 职位名称
+      job_level_band:
+        scalar: string
+        title: 职级
+      fte:
+        scalar: number
+        title: 全职当量
+        quantity: stock
+
+  employment_survival:
+    id: employment_survival
+    title: 全局在职存续流
+    role: entity_survival
+    table_ref: employee_month_snapshot_fact.parquet
+    privacy_tier: governed_business
+    entity: employee
+    time_column: period_month
+    time_grain: month
+    columns:
+      period_month:
+        scalar: date
+        title: 状态月份
+      employee_id:
+        scalar: string
+        title: 员工编号
+        identity:
+          entity: employee
+          class: entity_key
+      employment_type:
+        scalar: string
+        title: 雇佣类型
+
+  hire_events:
+    id: hire_events
+    title: 员工入职事件
+    role: entity_event
+    table_ref: employee_hire_event_fact.parquet
+    privacy_tier: governed_business
+    entity: employee
+    time_column: record_date
+    time_grain: day
+    org_scope:
+      org_column: organization_name
+      dept_id_column: department_id
+      dept_path_column: department_id_path
+      context_label: 入职时点组织
+    columns:
+      record_date:
+        scalar: date
+        title: 入职日期
+      period_month:
+        scalar: date
+        title: 入职月份
+      employee_id:
+        scalar: string
+        title: 员工编号
+        identity:
+          entity: employee
+          class: entity_key
+      employee_name:
+        scalar: string
+        title: 员工姓名
+        pii: true
+      legal_entity_name:
+        scalar: string
+        title: 法人实体
+      organization_name:
+        scalar: string
+        title: 组织
+      department_id:
+        scalar: string
+        title: 部门编码
+      department_id_path:
+        scalar: string
+        title: 部门路径
+      department_name:
+        scalar: string
+        title: 部门
+      work_location:
+        scalar: string
+        title: 工作地点
+      employment_type:
+        scalar: string
+        title: 雇佣类型
+      gender:
+        scalar: string
+        title: 性别
+      age_band:
+        scalar: string
+        title: 年龄段
+      age:
+        scalar: number
+        title: 年龄
+        quantity: attribute
+      job_family_name:
+        scalar: string
+        title: 职族
+      job_title:
+        scalar: string
+        title: 职位名称
+      job_level_band:
+        scalar: string
+        title: 职级
+
+  leave_events:
+    id: leave_events
+    title: 员工离职事件
+    role: entity_event
+    table_ref: employee_leave_event_fact.parquet
+    privacy_tier: governed_business
+    entity: employee
+    time_column: record_date
+    time_grain: day
+    org_scope:
+      org_column: organization_name
+      dept_id_column: department_id
+      dept_path_column: department_id_path
+      context_label: 离职时点组织
+    columns:
+      record_date:
+        scalar: date
+        title: 离职日期
+      period_month:
+        scalar: date
+        title: 离职月份
+      employee_id:
+        scalar: string
+        title: 员工编号
+        identity:
+          entity: employee
+          class: entity_key
+      employee_name:
+        scalar: string
+        title: 员工姓名
+        pii: true
+      legal_entity_name:
+        scalar: string
+        title: 法人实体
+      organization_name:
+        scalar: string
+        title: 组织
+      department_id:
+        scalar: string
+        title: 部门编码
+      department_id_path:
+        scalar: string
+        title: 部门路径
+      department_name:
+        scalar: string
+        title: 部门
+      work_location:
+        scalar: string
+        title: 工作地点
+      employment_type:
+        scalar: string
+        title: 雇佣类型
+      gender:
+        scalar: string
+        title: 性别
+      age_band:
+        scalar: string
+        title: 年龄段
+      age:
+        scalar: number
+        title: 年龄
+        quantity: attribute
+      tenure_band:
+        scalar: string
+        title: 司龄段
+      tenure_years:
+        scalar: number
+        title: 司龄
+        quantity: duration
+      job_family_name:
+        scalar: string
+        title: 职族
+      job_title:
+        scalar: string
+        title: 职位名称
+      job_level_band:
+        scalar: string
+        title: 职级
+      leave_type:
+        scalar: string
+        title: 离职类型
+
+  headcount_plan:
+    id: headcount_plan
+    title: 部门编制计划
+    role: org_aggregate
+    table_ref: department_headcount_plan_fact.parquet
+    privacy_tier: governed_business
+    time_column: period_month
+    time_grain: month
+    org_scope:
+      org_column: organization_name
+      dept_id_column: department_id
+      dept_path_column: department_id_path
+      context_label: 编制归属组织
+    sensitivity:
+      - restricted_plan
+    columns:
+      period_month:
+        scalar: date
+        title: 计划月份
+      legal_entity_name:
+        scalar: string
+        title: 法人实体
+      organization_name:
+        scalar: string
+        title: 组织
+      department_id:
+        scalar: string
+        title: 部门编码
+      department_id_path:
+        scalar: string
+        title: 部门路径
+      department_name:
+        scalar: string
+        title: 部门
+      planned_headcount:
+        scalar: number
+        title: 计划编制
+        quantity: stock
+
+  q12_survey:
+    id: q12_survey
+    title: Q12 员工敬业度调研
+    role: anonymous_survey
+    table_ref: q12_survey_response_fact.parquet
+    privacy_tier: strict_anonymous
+    time_column: wave_month
+    time_grain: wave
+    org_scope:
+      org_column: organization_name
+      dept_id_column: department_id
+      dept_path_column: department_id_path
+      context_label: 调研时点组织
+    safe_slice_dimensions:
+      - organization_name
+      - department_name
+      - job_family_name
+      - job_level_band
+      - tenure_band
+    k_anonymity: 5
+    columns:
+      wave_month:
+        scalar: date
+        title: 调研月份
+      record_key:
+        scalar: string
+        title: 答卷编号
+        identity:
+          entity: q12_response
+          class: anonymous_key
+      organization_name:
+        scalar: string
+        title: 组织
+      department_id:
+        scalar: string
+        title: 部门编码
+      department_id_path:
+        scalar: string
+        title: 部门路径
+      department_name:
+        scalar: string
+        title: 部门
+      job_family_name:
+        scalar: string
+        title: 职族
+      job_level_band:
+        scalar: string
+        title: 职级
+      tenure_band:
+        scalar: string
+        title: 司龄段
+      q01_score:
+        scalar: number
+        title: Q01 工作期望清晰
+        quantity: ordinal
+      q02_score:
+        scalar: number
+        title: Q02 工作资源支持
+        quantity: ordinal
+      q03_score:
+        scalar: number
+        title: Q03 发挥优势机会
+        quantity: ordinal
+      q04_score:
+        scalar: number
+        title: Q04 及时认可
+        quantity: ordinal
+      q05_score:
+        scalar: number
+        title: Q05 人际关怀
+        quantity: ordinal
+      q06_score:
+        scalar: number
+        title: Q06 成长支持
+        quantity: ordinal
+      q07_score:
+        scalar: number
+        title: Q07 意见受到重视
+        quantity: ordinal
+      q08_score:
+        scalar: number
+        title: Q08 工作意义
+        quantity: ordinal
+      q09_score:
+        scalar: number
+        title: Q09 团队质量承诺
+        quantity: ordinal
+      q10_score:
+        scalar: number
+        title: Q10 工作关系联结
+        quantity: ordinal
+      q11_score:
+        scalar: number
+        title: Q11 进展反馈
+        quantity: ordinal
+      q12_score:
+        scalar: number
+        title: Q12 学习与成长
+        quantity: ordinal

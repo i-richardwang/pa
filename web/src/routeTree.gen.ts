@@ -21,6 +21,7 @@ import { Route as AppAdminRouteImport } from './routes/_app/admin'
 import { Route as AppCatalogRouteImport } from './routes/_app/catalog'
 import { Route as AppExploreRouteImport } from './routes/_app/explore'
 import { Route as ExportTicketRouteImport } from './routes/export.$ticket'
+import { Route as McpV3RouteImport } from './routes/mcp.v3'
 import { Route as AppBoardsIndexRouteImport } from './routes/_app/boards.index'
 import { Route as AppBoardsBoardIdRouteImport } from './routes/_app/boards.$boardId'
 import { Route as AppReportsIndexRouteImport } from './routes/_app/reports.index'
@@ -86,6 +87,11 @@ const ExportTicketRoute = ExportTicketRouteImport.update({
   path: '/export/$ticket',
   getParentRoute: () => rootRouteImport,
 } as any)
+const McpV3Route = McpV3RouteImport.update({
+  id: '/v3',
+  path: '/v3',
+  getParentRoute: () => McpRoute,
+} as any)
 const AppBoardsIndexRoute = AppBoardsIndexRouteImport.update({
   id: '/boards/',
   path: '/boards/',
@@ -117,13 +123,14 @@ export interface FileRoutesByFullPath {
   '/consent': typeof ConsentRoute
   '/healthz': typeof HealthzRoute
   '/login': typeof LoginRoute
-  '/mcp': typeof McpRoute
+  '/mcp': typeof McpRouteWithChildren
   '/readyz': typeof ReadyzRoute
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/admin': typeof AppAdminRoute
   '/catalog': typeof AppCatalogRoute
   '/explore': typeof AppExploreRoute
   '/export/$ticket': typeof ExportTicketRoute
+  '/mcp/v3': typeof McpV3Route
   '/boards/$boardId': typeof AppBoardsBoardIdRoute
   '/reports/$reportId': typeof AppReportsReportIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -135,13 +142,14 @@ export interface FileRoutesByTo {
   '/consent': typeof ConsentRoute
   '/healthz': typeof HealthzRoute
   '/login': typeof LoginRoute
-  '/mcp': typeof McpRoute
+  '/mcp': typeof McpRouteWithChildren
   '/readyz': typeof ReadyzRoute
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/admin': typeof AppAdminRoute
   '/catalog': typeof AppCatalogRoute
   '/explore': typeof AppExploreRoute
   '/export/$ticket': typeof ExportTicketRoute
+  '/mcp/v3': typeof McpV3Route
   '/boards/$boardId': typeof AppBoardsBoardIdRoute
   '/reports/$reportId': typeof AppReportsReportIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -155,13 +163,14 @@ export interface FileRoutesById {
   '/consent': typeof ConsentRoute
   '/healthz': typeof HealthzRoute
   '/login': typeof LoginRoute
-  '/mcp': typeof McpRoute
+  '/mcp': typeof McpRouteWithChildren
   '/readyz': typeof ReadyzRoute
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/_app/admin': typeof AppAdminRoute
   '/_app/catalog': typeof AppCatalogRoute
   '/_app/explore': typeof AppExploreRoute
   '/export/$ticket': typeof ExportTicketRoute
+  '/mcp/v3': typeof McpV3Route
   '/_app/boards/$boardId': typeof AppBoardsBoardIdRoute
   '/_app/reports/$reportId': typeof AppReportsReportIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -182,6 +191,7 @@ export interface FileRouteTypes {
     | '/catalog'
     | '/explore'
     | '/export/$ticket'
+    | '/mcp/v3'
     | '/boards/$boardId'
     | '/reports/$reportId'
     | '/api/auth/$'
@@ -200,6 +210,7 @@ export interface FileRouteTypes {
     | '/catalog'
     | '/explore'
     | '/export/$ticket'
+    | '/mcp/v3'
     | '/boards/$boardId'
     | '/reports/$reportId'
     | '/api/auth/$'
@@ -219,6 +230,7 @@ export interface FileRouteTypes {
     | '/_app/catalog'
     | '/_app/explore'
     | '/export/$ticket'
+    | '/mcp/v3'
     | '/_app/boards/$boardId'
     | '/_app/reports/$reportId'
     | '/api/auth/$'
@@ -232,7 +244,7 @@ export interface RootRouteChildren {
   ConsentRoute: typeof ConsentRoute
   HealthzRoute: typeof HealthzRoute
   LoginRoute: typeof LoginRoute
-  McpRoute: typeof McpRoute
+  McpRoute: typeof McpRouteWithChildren
   ReadyzRoute: typeof ReadyzRoute
   DotwellKnownSplatRoute: typeof DotwellKnownSplatRoute
   ExportTicketRoute: typeof ExportTicketRoute
@@ -325,6 +337,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ExportTicketRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/mcp/v3': {
+      id: '/mcp/v3'
+      path: '/v3'
+      fullPath: '/mcp/v3'
+      preLoaderRoute: typeof McpV3RouteImport
+      parentRoute: typeof McpRoute
+    }
     '/_app/boards/': {
       id: '/_app/boards/'
       path: '/boards'
@@ -385,13 +404,23 @@ const AppRouteChildren: AppRouteChildren = {
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
 
+interface McpRouteChildren {
+  McpV3Route: typeof McpV3Route
+}
+
+const McpRouteChildren: McpRouteChildren = {
+  McpV3Route: McpV3Route,
+}
+
+const McpRouteWithChildren = McpRoute._addFileChildren(McpRouteChildren)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AppRoute: AppRouteWithChildren,
   ConsentRoute: ConsentRoute,
   HealthzRoute: HealthzRoute,
   LoginRoute: LoginRoute,
-  McpRoute: McpRoute,
+  McpRoute: McpRouteWithChildren,
   ReadyzRoute: ReadyzRoute,
   DotwellKnownSplatRoute: DotwellKnownSplatRoute,
   ExportTicketRoute: ExportTicketRoute,

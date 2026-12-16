@@ -70,7 +70,7 @@ const OutputColumnSchema: z.ZodType<OutputColumn> = z.strictObject({
   title: z.string(),
   scalar: z.enum(["string", "number", "boolean", "date", "timestamp"]),
   role: z.enum(["clock", "dimension", "measure"]),
-  quantity: z.enum(["stock", "flow", "rate", "duration", "attribute"]).optional(),
+  quantity: z.enum(["stock", "flow", "rate", "duration", "ordinal", "attribute"]).optional(),
   suppressible: z.boolean(),
 });
 

@@ -3767,4 +3767,109 @@ describe("10 · physical storage types", () => {
       assert.match(badBand.diagnostics[0]!.message, /band/);
     }
   });
+
+  test("ordinal quantity blocks avg/sum and downgrade relabeling while permitting Top-2 Box ratios", async () => {
+    const ordinalCatalog = defineCatalog({
+      sources: {
+        ...fx.catalog.sources,
+        enps_survey: {
+          ...fx.catalog.sources.enps_survey!,
+          columns: {
+            ...fx.catalog.sources.enps_survey!.columns,
+            score: { ...fx.catalog.sources.enps_survey!.columns.score!, quantity: "ordinal" },
+          },
+        },
+      },
+    });
+    const checkWith = (u: AnalysisUnit) =>
+      typeCheck({
+        unit: u,
+        catalog: ordinalCatalog,
+        registry: new UnitRegistry(),
+        viewer: VIEWERS.all,
+        clock: NOV,
+        manifest: fx.manifest,
+      });
+
+    // Direct AVG and SUM on an ordinal score fail closed with ADDITIVITY_VIOLATION.
+    for (const op of ["avg", "sum"] as const) {
+      const bad = checkWith(
+        draft([
+          {
+            id: "s",
+            op: "survey_summarize",
+            source: "enps_survey",
+            time: "latest_on_or_before(clock)",
+            by: ["org_name"],
+            measures: { bad_m: { op, column: "score" } },
+          },
+        ]),
+      );
+      assert.ok(!bad.ok && bad.diagnostics.some((d) => d.code === "ADDITIVITY_VIOLATION"));
+    }
+
+    // Wrapping in arithmetic or trying to relabel ordinal -> attribute cannot escape the guard.
+    const relabel = checkWith(
+      draft([
+        {
+          id: "s",
+          op: "survey_summarize",
+          source: "enps_survey",
+          time: "latest_on_or_before(clock)",
+          answer_derive: { tricked: { expr: "score + 0", quantity: "attribute" } },
+          by: ["org_name"],
+          measures: { bad_m: { op: "avg", column: "tricked" } },
+        },
+      ]),
+    );
+    assert.ok(!relabel.ok && relabel.diagnostics.some((d) => d.code === "ADDITIVITY_VIOLATION"));
+
+    // Averaging per-org medians (quantile preserves ordinal) is also blocked.
+    const avgMedian = checkWith(
+      draft([
+        {
+          id: "s",
+          op: "survey_summarize",
+          source: "enps_survey",
+          time: "latest_on_or_before(clock)",
+          by: ["org_name"],
+          measures: { med: { op: "quantile", column: "score", quantile: 0.5 } },
+        },
+        {
+          id: "outer",
+          op: "aggregate",
+          from: "s",
+          by: [],
+          measures: { bad_avg: { op: "avg", column: "med" } },
+        },
+      ]),
+    );
+    assert.ok(
+      !avgMedian.ok && avgMedian.diagnostics.some((d) => d.code === "ADDITIVITY_VIOLATION"),
+    );
+
+    // Top-2 Box / Net Promoter conditional indicator counting is valid and produces a rate.
+    const topBox = checkWith(
+      draft([
+        {
+          id: "s",
+          op: "survey_summarize",
+          source: "enps_survey",
+          time: "latest_on_or_before(clock)",
+          answer_derive: { promoter: "CASE WHEN score >= 9 THEN 1 ELSE 0 END" },
+          by: ["org_name"],
+          measures: {
+            respondents: { op: "count_distinct", column: "response_id" },
+            promoter_rate: {
+              op: "safe_ratio",
+              numerator: { op: "sum", column: "promoter" },
+              denominator: { op: "count", column: "score" },
+            },
+          },
+        },
+      ]),
+    );
+    assert.ok(topBox.ok, JSON.stringify(!topBox.ok && topBox.diagnostics));
+    assert.equal(topBox.checked.output.type.columns.promoter_rate?.quantity, "rate");
+  });
 });

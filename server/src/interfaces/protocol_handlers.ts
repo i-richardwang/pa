@@ -4,6 +4,7 @@ import { EngineError, ForbiddenError, NotFoundError, ValidationError } from "../
 import { describeError } from "../core/contracts.ts";
 import type { Config } from "../config.ts";
 import { getSharedRuntime, type Runtime } from "../runtime.ts";
+import { serveKernelMcp } from "../kernel/mcp_v3.ts";
 import { serveMcp } from "./mcp_server.ts";
 
 export const REQUEST_BODY_LIMIT = 1024 * 1024;
@@ -72,7 +73,7 @@ async function readJsonObject(request: Request) {
 type Dependencies = Pick<
   Runtime,
   "config" | "db" | "engine" | "services" | "identity" | "auth" | "capabilities"
->;
+> & { kernel?: Runtime["kernel"] };
 type Action = (r: Request, rt: Dependencies) => Response | Promise<Response>;
 function handler(
   action: Action,
@@ -154,6 +155,18 @@ export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
       runtime,
       true,
     ),
+    handleKernelMcp: handler(
+      (req, rt) => {
+        const kernel = rt.kernel;
+        if (!kernel) throw new NotFoundError("PA Kernel v3 语义包未配置");
+        return rt.identity.mcp(req, (p) =>
+          serveKernelMcp(req, p, kernel, !!rt.auth, rt.config.webDir),
+        );
+      },
+      ["GET", "POST", "DELETE"],
+      runtime,
+      true,
+    ),
     handleWellKnown: handler(
       (req, { auth }) => {
         if (!auth || !new URL(req.url).pathname.startsWith("/.well-known/"))
@@ -201,6 +214,7 @@ export const {
   handleHealthz,
   handleReadyz,
   handleMcp,
+  handleKernelMcp,
   handleWellKnown,
   handleAuth,
   handleExportDownload,

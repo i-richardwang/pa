@@ -315,7 +315,7 @@ const ident = z.string().regex(IDENT_RE, "必须为小写 ASCII snake_case 标�
 /** Double-underscore names are reserved for kernel-internal columns and namespaced node ids. */
 const userIdent = ident.refine((s) => !s.startsWith("__"), "双下划线前缀为内核保留");
 const nodeId = z.string().regex(/^[a-z][a-z0-9_]*$/);
-const quantity = z.enum(["stock", "flow", "rate", "duration", "attribute"]);
+const quantity = z.enum(["stock", "flow", "rate", "duration", "ordinal", "attribute"]);
 const scalarType = z.enum(["string", "number", "boolean", "date", "timestamp"]);
 const physicalType = z.enum([
   "utf8",
