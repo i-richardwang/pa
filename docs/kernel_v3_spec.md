@@ -1,5 +1,12 @@
 # PA Next Micro-Kernel Specification (`@pa/kernel`)
 
+> **v3.2 update.** The relation type system is now the Two-Layer One-Way Membrane described in
+> [`kernel_membrane_architecture_spec.md`](./kernel_membrane_architecture_spec.md): `EntityRelation`
+> and `CohortRelation` are separate layers joined only by `aggregate`; strict-anonymous surveys are
+> read only through `survey_summarize`, and global survival streams only through
+> `attach_survival`. Where this document describes the earlier flat operator set (12 nodes, survey
+> scans, survival joins), the membrane specification takes precedence.
+
 ## 1. Core Thesis
 
 `@pa/kernel` replaces the split between predefined metrics and ad-hoc scripts with a single homogeneous abstraction: **a Typed Analytical Graph (`AnalysisUnit`)** compiled over a **Capability-Scoped Relational + Temporal Algebra** into DuckDB SQL.

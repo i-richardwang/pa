@@ -268,6 +268,7 @@ test("analyze returns actionable governance diagnostics instead of executing", (
       "PII_UNAUTHORIZED",
     ]);
     assert.deepEqual(codes(await compose(admin, [scan, countBy(["employee_id"])])), [
+      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
       "IDENTITY_LEAK_FORBIDDEN",
       "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
     ]);
@@ -512,11 +513,11 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
         mode: "compose",
         query: {
           steps: [
-            { id: "base", op: "scan", source: "pulse", time: "latest_on_or_before(clock)" },
             {
               id: "agg",
-              op: "aggregate",
-              from: "base",
+              op: "survey_summarize",
+              source: "pulse",
+              time: "latest_on_or_before(clock)",
               by: ["org_name"],
               measures: { avg_score: { op: "avg", column: "score" } },
             },
@@ -879,7 +880,7 @@ test("output grain and drill lineage are enforced statically and by a live suppo
           { id: "out", op: "select", from: "per_person", cols: ["department_id", "n"] },
         ]),
       ),
-      ["K_ANONYMITY_ROW_OUTPUT_FORBIDDEN"],
+      ["K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN"],
     );
     assert.deepEqual(
       [

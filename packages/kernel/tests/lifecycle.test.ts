@@ -257,7 +257,7 @@ describe("unfold", () => {
     assert.equal(flat.output, "c24");
     assert.deepEqual(
       flat.nodes.map((n) => n.id),
-      ["c24__inner__promo", "c24__inner__cohort", "c24__inner__surv", "c24__inner__joined", "c24"],
+      ["c24__inner__promo", "c24__inner__cohort", "c24__inner__joined", "c24"],
     );
     const promo = flat.nodes[0]!;
     assert.ok(promo.op === "scan" && promo.time.mode === "during");

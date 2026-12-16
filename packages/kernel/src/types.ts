@@ -75,7 +75,7 @@ export function diagnostic(
   return { code, node_id, message, suggestion };
 }
 
-export type IdentityClass = "entity_key" | "anonymous_key" | "join_only_pseudonym";
+export type IdentityClass = "entity_key" | "join_only_pseudonym";
 
 /** Column type as seen by graph nodes after scan-boundary governance has been applied. */
 export interface ColumnType {
@@ -85,21 +85,72 @@ export interface ColumnType {
   identity?: { entity: string; class: IdentityClass; person: boolean };
   sensitivity: string[];
   role: "dimension" | "measure";
-  /** Listed in the strict-anonymous source's `safe_slice_dimensions`. */
-  safe_slice: boolean;
-  /** The source's declared time column, usable in strict-anonymous time filters. */
-  time_column: boolean;
-  /** Value derives from a k-anonymity-guarded aggregate; true iff `suppression_flags` is non-empty. */
-  k_protected?: boolean;
-  /** Internal `__k_sup_*` boolean columns; the value is masked when any flag is not FALSE. */
+  /** Cohort columns only: internal `__k_sup_*` boolean columns; the value is masked unless all are FALSE. */
   suppression_flags?: string[];
-  /** Raw non-slicing response value from a strict-anonymous source, legal inside measure `where`. */
-  anonymous_answer?: boolean;
-  /** Row-level value selected by a condition on a k-anonymity source; cannot be summarized directly. */
+  /** Entity columns under `k_guard` only: value selected by a row condition (CASE WHEN, cross-entity window, plugin). */
   conditional_derived?: boolean;
-  /** Columns whose non-null rows are the real support of this value (it masks them via coalesce). */
+  /** Entity columns under `k_guard` only: columns whose non-null rows are the real support (hidden by coalesce). */
   non_null_deps?: string[];
 }
+
+export interface KGuard {
+  /** Distinct-count entity key column present in the guarded `EntityRelation`. */
+  key: string;
+  k: number;
+}
+
+/** The single aggregation a cohort cell can be expanded through into entity records. */
+export interface DrillLineage {
+  pre_node_id: string;
+  agg_node_id: string;
+  /** Output column key -> pre-aggregation group_by column key. */
+  output_to_group: Record<string, string>;
+  /** True when the aggregate's input relation itself carries `__clock_label`. */
+  pre_clocked: boolean;
+  /** Entity-side k-anonymity guard re-verified live on the cell's own rows before drilldown. */
+  k_guard?: KGuard;
+}
+
+interface RelationBase {
+  columns: Record<string, ColumnType>;
+  clocked: boolean;
+  org_context: string | null;
+  org_columns: string[];
+  sensitivity: string[];
+  /** Time column of a stock-carrying source still present in the relation. */
+  period_column?: string;
+  /** Rows span more than one period of `period_column` without per-entity deduplication. */
+  multi_period: boolean;
+  sources: string[];
+}
+
+/** Layer 1: RLS-scoped, pseudonymized entity rows; never output under k-anonymity. */
+export interface EntityRelation extends RelationBase {
+  layer: "entity";
+  /** Entities whose keys identify individual rows. */
+  row_entities: string[];
+  /** Row-identifying key of this stream (e.g. `employee_id`, never a foreign key such as `manager_id`). */
+  primary_key?: string;
+  k_guard?: KGuard;
+  withheld_pii: string[];
+  /** Rows are still individual records of a drillable entity source. */
+  drillable_base: boolean;
+}
+
+/** Layer 2: aggregated cells; values below k are already NULL in SQL. */
+export interface CohortRelation extends RelationBase {
+  layer: "cohort";
+  /** Every `__k_sup_*` boolean column carried by this relation's SQL. */
+  suppression_flags: string[];
+  /** Flags marking a whole upstream group below k; excluded by later `count(*)`. */
+  row_suppression_flags: string[];
+  k_anonymity: number;
+  /** Some upstream source is strict-anonymous. */
+  from_anonymous: boolean;
+  drill_source?: DrillLineage;
+}
+
+export type RelationType = EntityRelation | CohortRelation;
 
 export interface KernelCell {
   value: Scalar;

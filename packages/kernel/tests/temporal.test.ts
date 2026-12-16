@@ -205,15 +205,10 @@ describe("vectorized evaluation", () => {
       "waves",
       [
         {
-          id: "s",
-          op: "scan",
+          id: "a",
+          op: "survey_summarize",
           source: "enps_survey",
           time: { mode: "latest_on_or_before", point: clock },
-        },
-        {
-          id: "a",
-          op: "aggregate",
-          input: "s",
           group_by: ["wave_date"],
           measures: { n: { op: "count" } },
         },
@@ -294,7 +289,7 @@ describe("HorizonGuard right-censoring", () => {
   test("flag_immature keeps rows and exposes the maturity flag", async () => {
     const u = retention18mUnit();
     u.nodes = u.nodes.map((n) =>
-      n.op === "join"
+      n.op === "attach_survival"
         ? {
             ...n,
             horizon_guard: {

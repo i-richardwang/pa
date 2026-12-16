@@ -5,8 +5,10 @@ import {
   parseUnit,
   primaryInput,
   renameNodeRefs,
+  rootSource,
   topoSort,
   type AnalysisUnit,
+  type DerivedColumn,
   type Expr,
   type GraphNode,
   type JoinKeyPair,
@@ -264,7 +266,7 @@ export type GraphPatch =
       kind: "insert_derive";
       after: string;
       id: string;
-      columns: Extract<GraphNode, { op: "derive" }>["columns"];
+      columns: Record<string, DerivedColumn>;
       label?: string;
     }
   | { kind: "replace_param"; param: string; default: unknown }
@@ -368,8 +370,11 @@ function applyPatch(unit: AnalysisUnit, p: GraphPatch): AnalysisUnit {
       };
     case "set_group_by":
       return patchNode(unit, p.node, (n) => {
-        if (n.op !== "aggregate")
-          throw lifecycleError(`「${p.node}」不是汇总节点`, "set_group_by 只能作用于 aggregate");
+        if (n.op !== "aggregate" && n.op !== "survey_summarize")
+          throw lifecycleError(
+            `「${p.node}」不是汇总节点`,
+            "set_group_by 只能作用于 aggregate 或 survey_summarize",
+          );
         return { ...n, group_by: p.group_by };
       });
     case "set_org_attribution":
@@ -380,8 +385,11 @@ function applyPatch(unit: AnalysisUnit, p: GraphPatch): AnalysisUnit {
       });
     case "add_measure":
       return patchNode(unit, p.node, (n) => {
-        if (n.op !== "aggregate")
-          throw lifecycleError(`「${p.node}」不是汇总节点`, "add_measure 只能作用于 aggregate");
+        if (n.op !== "aggregate" && n.op !== "survey_summarize")
+          throw lifecycleError(
+            `「${p.node}」不是汇总节点`,
+            "add_measure 只能作用于 aggregate 或 survey_summarize",
+          );
         if (n.measures[p.name]) throw lifecycleError(`指标「${p.name}」已存在`, "请换一个指标名");
         return { ...n, measures: { ...n.measures, [p.name]: p.measure } };
       });
@@ -453,11 +461,11 @@ const canonical = (v: unknown): string =>
       : x,
   );
 
-const REFINING = new Set(["filter", "select", "derive", "dedupe"]);
+const REFINING = new Set(["filter", "select", "derive", "dedupe", "attach_survival"]);
 
 function nodeTitle(n: GraphNode | undefined, fallback: string): string {
   if (!n) return fallback;
-  return n.label ?? (n.op === "scan" ? n.source : n.id);
+  return n.label ?? rootSource(n) ?? n.id;
 }
 
 function addedDescription(
@@ -484,6 +492,11 @@ function addedDescription(
         };
       return { category: "join", text: `+ 新增关联「${right}」（按 ${keys} 匹配）` };
     }
+    case "attach_survival":
+      return {
+        category: "join",
+        text: `+ 按「${n.entity_col}」补充存续流「${n.source}」的状态${n.horizon_guard ? `（观测期 ${n.horizon_guard.amount} ${n.horizon_guard.unit}）` : ""}`,
+      };
     case "select":
       return {
         category: "node",
@@ -501,6 +514,13 @@ function addedDescription(
   }
 }
 
+/** Nodes that read a catalog source under a time binding. */
+const readerOf = (n: GraphNode) =>
+  n.op === "scan" || n.op === "survey_summarize" || n.op === "attach_survival" ? n : undefined;
+/** Nodes that group rows into measures. */
+const cubeOf = (n: GraphNode) =>
+  n.op === "aggregate" || n.op === "survey_summarize" ? n : undefined;
+
 function modifiedEntries(a: GraphNode, b: GraphNode): UnitDiffEntry[] {
   const id = a.id;
   const title = nodeTitle(a, id);
@@ -511,34 +531,30 @@ function modifiedEntries(a: GraphNode, b: GraphNode): UnitDiffEntry[] {
     description,
   });
   if (a.op !== b.op) return [entry("node", `~ 步骤「${title}」类型改为 ${b.op}`)];
-  if (a.op === "scan" && b.op === "scan") {
-    const out: UnitDiffEntry[] = [];
-    if (canonical(a.time) !== canonical(b.time))
-      out.push(
-        entry(
-          "time_binding",
-          `~ 调整「${title}」时间口径：${renderBinding(a.time)} → ${renderBinding(b.time)}`,
-        ),
-      );
-    if (a.source !== b.source || a.alias_org_context !== b.alias_org_context)
-      out.push(entry("node", `~ 调整「${title}」数据源`));
-    return out;
-  }
   if (a.op === "filter" && b.op === "filter")
     return [
       entry("filter", `~ 修改限定条件：${renderExpr(a.predicate)} → ${renderExpr(b.predicate)}`),
     ];
-  if (a.op === "aggregate" && b.op === "aggregate") {
-    const out: UnitDiffEntry[] = [];
-    if (canonical(a.group_by) !== canonical(b.group_by))
+  const out: UnitDiffEntry[] = [];
+  const [ra, rb] = [readerOf(a), readerOf(b)];
+  if (ra && rb && canonical(ra.time) !== canonical(rb.time))
+    out.push(
+      entry(
+        "time_binding",
+        `~ 调整「${title}」时间口径：${renderBinding(ra.time)} → ${renderBinding(rb.time)}`,
+      ),
+    );
+  const [ca, cb] = [cubeOf(a), cubeOf(b)];
+  if (ca && cb) {
+    if (canonical(ca.group_by) !== canonical(cb.group_by))
       out.push(
         entry(
           "group_by",
-          `~ 修改分组维度：${a.group_by.join("、") || "整体"} → ${b.group_by.join("、") || "整体"}`,
+          `~ 修改分组维度：${ca.group_by.join("、") || "整体"} → ${cb.group_by.join("、") || "整体"}`,
         ),
       );
-    for (const [k, m] of Object.entries(b.measures)) {
-      const old = a.measures[k];
+    for (const [k, m] of Object.entries(cb.measures)) {
+      const old = ca.measures[k];
       if (!old)
         out.push({
           ...entry("measure", `+ 新增指标「${m.title ?? k}」= ${renderMeasure(m, rawNames)}`),
@@ -552,25 +568,39 @@ function modifiedEntries(a: GraphNode, b: GraphNode): UnitDiffEntry[] {
           ),
         );
     }
-    for (const [k, m] of Object.entries(a.measures))
-      if (!b.measures[k])
+    for (const [k, m] of Object.entries(ca.measures))
+      if (!cb.measures[k])
         out.push({ ...entry("measure", `- 删除指标「${m.title ?? k}」`), change: "removed" });
-    return out;
   }
-  if (a.op === "join" && b.op === "join") {
-    const out: UnitDiffEntry[] = [];
-    if (canonical(a.org_attribution) !== canonical(b.org_attribution))
-      out.push(
-        entry(
-          "org_attribution",
-          `~ 「${title}」组织归属：${a.org_attribution?.mode ?? "未声明"} → ${b.org_attribution?.mode ?? "未声明"}`,
-        ),
-      );
-    const rest = (n: typeof a) => canonical({ ...n, org_attribution: undefined, label: undefined });
-    if (rest(a) !== rest(b)) out.push(entry("join", `~ 修改关联「${title}」的方式或匹配键`));
-    return out;
-  }
-  return [entry(a.op === "derive" ? "derive" : "node", `~ 修改步骤「${title}」`)];
+  if (
+    a.op === "join" &&
+    b.op === "join" &&
+    canonical(a.org_attribution) !== canonical(b.org_attribution)
+  )
+    out.push(
+      entry(
+        "org_attribution",
+        `~ 「${title}」组织归属：${a.org_attribution?.mode ?? "未声明"} → ${b.org_attribution?.mode ?? "未声明"}`,
+      ),
+    );
+  const rest = (n: GraphNode) =>
+    canonical({
+      ...n,
+      label: undefined,
+      time: undefined,
+      group_by: undefined,
+      measures: undefined,
+      org_attribution: undefined,
+    });
+  if (rest(a) !== rest(b))
+    out.push(
+      a.op === "join" || a.op === "attach_survival"
+        ? entry("join", `~ 修改关联「${title}」的方式或匹配键`)
+        : ra
+          ? entry("node", `~ 调整「${title}」数据源或读取条件`)
+          : entry(a.op === "derive" ? "derive" : "node", `~ 修改步骤「${title}」`),
+    );
+  return out;
 }
 
 /** Structural diff of two units in unfolded canonical form plus a one-line Chinese summary. */
@@ -705,7 +735,8 @@ function anchorOf(unit: AnalysisUnit): string | undefined {
   for (let i = 0; cursor && i <= unit.nodes.length; i++) {
     const n = byId.get(cursor);
     if (!n) return undefined;
-    if (n.op === "scan") return n.source;
+    const source = rootSource(n);
+    if (source) return source;
     cursor = primaryInput(n);
   }
   return undefined;

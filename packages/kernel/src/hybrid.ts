@@ -10,6 +10,7 @@ import {
   validateUnit,
   type AnalysisUnit,
   type ColumnSpec,
+  type DerivedColumn,
   type Expr,
   type GraphNode,
   type JoinKeyPair,
@@ -65,6 +66,26 @@ export interface HybridScanStep extends HybridStepBase {
   source: string;
   time: string | TimeBinding;
   alias_org_context?: string;
+}
+export interface HybridSurveySummarizeStep extends HybridStepBase {
+  op: "survey_summarize";
+  source: string;
+  time: string | TimeBinding;
+  where?: HybridExpr;
+  answer_derive?: Record<string, HybridExpr | HybridDerivedColumn>;
+  by: string[];
+  measures: Record<string, HybridMeasure>;
+  alias_org_context?: string;
+}
+export interface HybridAttachSurvivalStep extends HybridStepBase {
+  op: "attach_survival";
+  from: string;
+  source: string;
+  time: string | TimeBinding;
+  entity_col: string;
+  extra_on?: HybridJoinKey[];
+  right_prefix?: string;
+  horizon_guard?: HybridHorizonGuard;
 }
 export interface HybridCallStep extends HybridStepBase {
   op: "call";
@@ -136,6 +157,8 @@ export interface HybridPluginStep extends HybridStepBase {
 }
 export type HybridStep =
   | HybridScanStep
+  | HybridSurveySummarizeStep
+  | HybridAttachSurvivalStep
   | HybridCallStep
   | HybridFilterStep
   | HybridSelectStep
@@ -217,8 +240,30 @@ export function unwrapJsonInput(raw: unknown, fieldName: string): unknown {
 }
 
 const COMMON_KEYS = ["id", "op", "label"];
+const TIME_KEYS = ["time", "at", "during", "latest_on_or_before"];
 const STEP_KEYS: Record<string, string[]> = {
-  scan: ["source", "time", "at", "during", "latest_on_or_before", "alias_org_context"],
+  scan: ["source", ...TIME_KEYS, "alias_org_context"],
+  survey_summarize: [
+    "source",
+    ...TIME_KEYS,
+    "where",
+    "answer_derive",
+    "by",
+    "group_by",
+    "measures",
+    "alias_org_context",
+  ],
+  attach_survival: [
+    "from",
+    "input",
+    "source",
+    ...TIME_KEYS,
+    "entity_col",
+    "extra_on",
+    "right_prefix",
+    "prefix",
+    "horizon_guard",
+  ],
   call: ["unit_id", "version", "args"],
   filter: ["from", "input", "where", "predicate"],
   select: ["from", "input", "cols", "columns"],
@@ -297,12 +342,12 @@ function compileOrder(value: unknown, nodeId: string): OrderSpec[] {
   });
 }
 
-function compileJoinKeys(value: unknown, nodeId: string): JoinKeyPair[] {
+function compileJoinKeys(value: unknown, nodeId: string, field = "on"): JoinKeyPair[] {
   const items = typeof value === "string" ? [value] : value;
   if (!Array.isArray(items))
     throw syntax(
       nodeId,
-      `步骤「${nodeId}」的 on 必须是数组`,
+      `步骤「${nodeId}」的 ${field} 必须是数组`,
       '写作 ["employee_key"] 或 ["left_col = right_col"]；标量对齐写 []',
     );
   return items.map((item) => {
@@ -355,11 +400,12 @@ function compileHorizonGuard(value: unknown, nodeId: string): HorizonGuard {
 function compileDeriveColumns(
   value: unknown,
   nodeId: string,
-): Extract<GraphNode, { op: "derive" }>["columns"] {
+  field = "cols",
+): Record<string, DerivedColumn> {
   if (!isRecord(value))
     throw syntax(
       nodeId,
-      `步骤「${nodeId}」的 cols 必须是对象`,
+      `步骤「${nodeId}」的 ${field} 必须是对象`,
       '写作 { "new_col": "a / b" } 或 { "new_col": { "expr": "a / b", "title": "..." } }',
     );
   return Object.fromEntries(
@@ -373,7 +419,7 @@ function compileDeriveColumns(
         );
       return [name, { ...spec, expr: leafExpr(spec.expr, nodeId) }];
     }),
-  ) as Extract<GraphNode, { op: "derive" }>["columns"];
+  ) as Record<string, DerivedColumn>;
 }
 
 function compileMeasure(value: unknown, nodeId: string, name: string): MeasureSpec {
@@ -437,15 +483,13 @@ function compileCallArg(value: unknown, nodeId: string): Expr | TimeExpr {
 }
 
 function compileScanTime(raw: Rec, nodeId: string): TimeBinding {
-  const fields = ["time", "at", "during", "latest_on_or_before"].filter(
-    (k) => raw[k] !== undefined,
-  );
+  const fields = TIME_KEYS.filter((k) => raw[k] !== undefined);
   if (fields.length !== 1)
     throw syntax(
       nodeId,
       fields.length
-        ? `scan「${nodeId}」同时给出了 ${fields.join(" 与 ")}`
-        : `scan「${nodeId}」缺少时间绑定 time`,
+        ? `步骤「${nodeId}」同时给出了 ${fields.join(" 与 ")}`
+        : `步骤「${nodeId}」缺少数据源时间绑定 time`,
       '写作 "time": "at(clock)"、"during(start_of_year(clock), clock)"、"latest_on_or_before(clock)" 或 "all_history"',
     );
   const field = fields[0]!;
@@ -456,7 +500,7 @@ function compileScanTime(raw: Rec, nodeId: string): TimeBinding {
     if (!Array.isArray(value) || value.length !== 2)
       throw syntax(
         nodeId,
-        `scan「${nodeId}」的 during 必须是 [起点, 终点]`,
+        `步骤「${nodeId}」的 during 必须是 [起点, 终点]`,
         '写作 "time": "during(起点, 终点)"',
       );
     return parseTimeBinding({ mode: "during", from: value[0], to: value[1] }, nodeId);
@@ -501,6 +545,43 @@ function compileStep(raw: unknown, index: number): GraphNode {
           ? { alias_org_context: raw.alias_org_context as string }
           : {}),
       };
+    case "survey_summarize":
+      return {
+        ...base,
+        op: "survey_summarize",
+        source: need(raw.source, id, "source", "填写目录中的强匿名问卷 id") as string,
+        time: compileScanTime(raw, id),
+        ...(raw.where !== undefined ? { where: leafExpr(raw.where, id) } : {}),
+        ...(raw.answer_derive !== undefined
+          ? { answer_derive: compileDeriveColumns(raw.answer_derive, id, "answer_derive") }
+          : {}),
+        group_by: (alias(raw, id, ["by", "group_by"]) ?? []) as string[],
+        measures: compileMeasures(
+          need(raw.measures, id, "measures", '写作 { "n": { "op": "count" } }'),
+          id,
+        ),
+        ...(raw.alias_org_context !== undefined
+          ? { alias_org_context: raw.alias_org_context as string }
+          : {}),
+      };
+    case "attach_survival": {
+      const prefix = alias(raw, id, ["right_prefix", "prefix"]);
+      return {
+        ...base,
+        op: "attach_survival",
+        input: from() as string,
+        source: need(raw.source, id, "source", "填写目录中的全局存续流 id") as string,
+        time: compileScanTime(raw, id),
+        entity_col: need(raw.entity_col, id, "entity_col", "填写上游的实体键列") as string,
+        ...(raw.extra_on !== undefined
+          ? { extra_on: compileJoinKeys(raw.extra_on, id, "extra_on") }
+          : {}),
+        ...(prefix !== undefined ? { right_prefix: prefix as string } : {}),
+        ...(raw.horizon_guard !== undefined
+          ? { horizon_guard: compileHorizonGuard(raw.horizon_guard, id) }
+          : {}),
+      };
+    }
     case "call": {
       const args = raw.args ?? {};
       if (!isRecord(args))
@@ -923,6 +1004,33 @@ function formatMeasure(m: MeasureSpec): HybridMeasure {
 
 const formatOrder = (order: OrderSpec[]) => order.map((o) => `${o.column} ${o.direction}`);
 
+const formatKeys = (keys: JoinKeyPair[]): HybridJoinKey[] =>
+  keys.map((p) => (p.left === p.right ? p.left : `${p.left} = ${p.right}`));
+
+const formatBinding = (time: TimeBinding) =>
+  textOr(
+    time,
+    () => formatTimeBinding(time),
+    (s) => parseTimeBinding(s),
+  );
+
+function formatDerived(columns: Record<string, DerivedColumn>) {
+  return mapValues(columns, (d) => {
+    const expr = formatLeaf(d.expr);
+    if (d.title === undefined && d.quantity === undefined && typeof expr === "string") return expr;
+    return { ...d, expr };
+  });
+}
+
+function formatHorizon(hg: HorizonGuard): HybridHorizonGuard {
+  return {
+    anchor_col: hg.anchor_col,
+    window: `${hg.amount} ${hg.unit}`,
+    policy: hg.policy,
+    ...(hg.flag_column !== undefined ? { flag_column: hg.flag_column } : {}),
+  };
+}
+
 const mapValues = <A, B>(record: Record<string, A>, fn: (a: A) => B): Record<string, B> =>
   Object.fromEntries(Object.entries(record).map(([k, v]) => [k, fn(v)]));
 
@@ -934,14 +1042,36 @@ function formatStep(node: GraphNode): HybridStep {
         ...base,
         op: "scan",
         source: node.source,
-        time: textOr(
-          node.time,
-          () => formatTimeBinding(node.time),
-          (s) => parseTimeBinding(s),
-        ),
+        time: formatBinding(node.time),
         ...(node.alias_org_context !== undefined
           ? { alias_org_context: node.alias_org_context }
           : {}),
+      };
+    case "survey_summarize":
+      return {
+        ...base,
+        op: "survey_summarize",
+        source: node.source,
+        time: formatBinding(node.time),
+        ...(node.where ? { where: formatLeaf(node.where) } : {}),
+        ...(node.answer_derive ? { answer_derive: formatDerived(node.answer_derive) } : {}),
+        by: node.group_by,
+        measures: mapValues(node.measures, formatMeasure),
+        ...(node.alias_org_context !== undefined
+          ? { alias_org_context: node.alias_org_context }
+          : {}),
+      };
+    case "attach_survival":
+      return {
+        ...base,
+        op: "attach_survival",
+        from: node.input,
+        source: node.source,
+        time: formatBinding(node.time),
+        entity_col: node.entity_col,
+        ...(node.extra_on ? { extra_on: formatKeys(node.extra_on) } : {}),
+        ...(node.right_prefix !== undefined ? { right_prefix: node.right_prefix } : {}),
+        ...(node.horizon_guard ? { horizon_guard: formatHorizon(node.horizon_guard) } : {}),
       };
     case "call":
       return {
@@ -967,12 +1097,7 @@ function formatStep(node: GraphNode): HybridStep {
         ...base,
         op: "derive",
         from: node.input,
-        cols: mapValues(node.columns, (d) => {
-          const expr = formatLeaf(d.expr);
-          if (d.title === undefined && d.quantity === undefined && typeof expr === "string")
-            return expr;
-          return { ...d, expr };
-        }),
+        cols: formatDerived(node.columns),
       };
     case "dedupe":
       return {
@@ -991,7 +1116,7 @@ function formatStep(node: GraphNode): HybridStep {
         op: `${node.join_type}_join`,
         left: node.left,
         right: node.right,
-        on: node.on.map((p) => (p.left === p.right ? p.left : `${p.left} = ${p.right}`)),
+        on: formatKeys(node.on),
         ...(node.right_prefix !== undefined ? { right_prefix: node.right_prefix } : {}),
         ...(oa
           ? {
@@ -999,16 +1124,7 @@ function formatStep(node: GraphNode): HybridStep {
                 oa.mode !== "explicit" && Object.keys(oa).length === 1 ? oa.mode : oa,
             }
           : {}),
-        ...(hg
-          ? {
-              horizon_guard: {
-                anchor_col: hg.anchor_col,
-                window: `${hg.amount} ${hg.unit}`,
-                policy: hg.policy,
-                ...(hg.flag_column !== undefined ? { flag_column: hg.flag_column } : {}),
-              },
-            }
-          : {}),
+        ...(hg ? { horizon_guard: formatHorizon(hg) } : {}),
       };
     }
     case "window":

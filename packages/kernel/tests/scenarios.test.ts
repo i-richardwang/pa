@@ -262,34 +262,29 @@ describe("scenario 3: org structure and department-level eNPS", () => {
         {
           id: "leak",
           op: "join" as const,
-          left: "survey",
+          left: "enps_counts",
           right: "snap",
           join_type: "inner" as const,
-          on: [{ left: "response_id", right: "employee_id" }],
+          on: [{ left: "department_id", right: "department_id" }],
           org_attribution: { mode: "left" as const },
         },
       ],
     };
     const neqFilter = {
       ...base,
-      nodes: [
-        ...base.nodes.filter((n) => n.id !== "enps_counts"),
-        {
-          id: "not_d10",
-          op: "filter" as const,
-          input: "survey",
-          predicate: {
-            kind: "binary" as const,
-            op: "neq" as const,
-            left: col("department_id"),
-            right: lit("D10"),
-          },
-        },
-        {
-          ...base.nodes.find((n) => n.id === "enps_counts")!,
-          input: "not_d10",
-        } as AnalysisUnit["nodes"][number],
-      ],
+      nodes: base.nodes.map((n) =>
+        n.op === "survey_summarize"
+          ? {
+              ...n,
+              where: {
+                kind: "binary" as const,
+                op: "neq" as const,
+                left: col("department_id"),
+                right: lit("D10"),
+              },
+            }
+          : n,
+      ),
     };
     for (const [u, code] of [
       [personJoin, "ANONYMOUS_ENTITY_JOIN_FORBIDDEN"],
@@ -512,5 +507,65 @@ describe("window and sort_limit operators", () => {
       FROM s GROUP BY 1 ORDER BY avg_gap DESC NULLS LAST LIMIT 1`);
     const keys = ["org_name", "repeat_promotions", "avg_gap"];
     assert.deepEqual(pick(plain(result.rows), keys), pick(expected, keys));
+  });
+
+  test("narrator scopes folded helper derives strictly to their immediate consumer", async () => {
+    const u = unit(
+      "scoped_fold",
+      [
+        { id: "a", op: "scan", source: "promotions", time: { mode: "all_history" } },
+        {
+          id: "d1",
+          op: "derive",
+          input: "a",
+          columns: { helper: { expr: lit(1), title: "分支甲标记" } },
+        },
+        {
+          id: "agg1",
+          op: "aggregate",
+          input: "d1",
+          group_by: ["org_name"],
+          measures: { n1: { op: "sum", column: "helper" } },
+        },
+        {
+          id: "b",
+          op: "scan",
+          source: "staff_snapshot",
+          time: { mode: "at", point: { kind: "clock" } },
+        },
+        {
+          id: "d2",
+          op: "derive",
+          input: "b",
+          label: "分支乙计算",
+          columns: { helper: { expr: col("fte"), title: "分支乙权重" } },
+        },
+        {
+          id: "agg2",
+          op: "aggregate",
+          input: "d2",
+          group_by: ["org_name"],
+          measures: { n2: { op: "sum", column: "helper" } },
+        },
+        {
+          id: "j",
+          op: "join",
+          left: "agg1",
+          right: "agg2",
+          join_type: "left",
+          on: [{ left: "org_name", right: "org_name" }],
+          org_attribution: { mode: "left" },
+        },
+      ],
+      "j",
+    );
+    const result = await run(u, VIEWERS.all, { kind: "point", at: "2026-11" });
+    const agg2Step = result.narrative.steps.find((s) => s.includes("n2"));
+    assert.ok(agg2Step, `expected agg2 narrative step, got ${result.narrative.steps.join("\n")}`);
+    assert.ok(agg2Step.includes("分支乙权重"), agg2Step);
+    assert.ok(
+      !agg2Step.includes("分支甲标记"),
+      `folded formula leaked across branches: ${agg2Step}`,
+    );
   });
 });

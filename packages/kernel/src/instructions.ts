@@ -26,9 +26,9 @@ const LAYER_1 = `${INSTRUCTION_LAYER_HEADINGS[0]}
 \`\`\`
 
 ### 叶子槽位（单行 SQL）
-1. 布尔条件：\`filter.where\`、\`measure.where\`、\`insert_filter.where\`。
-2. 行级公式：\`derive.cols.<name>\`、\`insert_derive.cols.<name>\`。
-3. 时间：\`scan.time\` 与 \`call.args\` 中的时间值。
+1. 布尔条件：\`filter.where\`、\`measure.where\`、\`survey_summarize.where\`、\`insert_filter.where\`。
+2. 行级公式：\`derive.cols.<name>\`、\`survey_summarize.answer_derive.<name>\`、\`insert_derive.cols.<name>\`。
+3. 时间：\`scan.time\`、\`survey_summarize.time\`、\`attach_survival.time\` 与 \`call.args\` 中的时间值。
 
 - 运算：\`OR\` < \`AND\` < \`NOT\` < 比较（\`=\` \`!=\` \`<\` \`<=\` \`>\` \`>=\` \`IS [NOT] NULL\` \`[NOT] IN (...)\` \`BETWEEN a AND b\`）< \`+ -\` < \`* /\` < 一元 \`-\`；\`/\` 恒为安全除法（分母为 0 得空值）。
 - 字面量：数字、\`'文本'\`（内部单引号写 \`''\`）、\`DATE 'YYYY-MM-DD'\`、\`TRUE\` / \`FALSE\` / \`NULL\`；参数写 \`param(name)\`；列名为小写 snake_case，与关键字同名时写 \`"name"\`。
@@ -36,17 +36,19 @@ const LAYER_1 = `${INSTRUCTION_LAYER_HEADINGS[0]}
 - 区间偏移：\`<date_col> + 18 month\`、\`clock - 1 year\`（单位 day / month / year）。
 - 叶子槽位里没有聚合函数和窗口函数：聚合用 \`aggregate\`，开窗用 \`window\`。
 
-### 时间（scan.time 统一写法）
+### 时间（scan / survey_summarize / attach_survival 的 time 统一写法）
 - \`clock\` 是观察时点 τ；时间函数：\`start_of_year\`、\`end_of_year\`、\`start_of_month\`、\`end_of_month\`、\`shift(t, n, 'unit')\`；绝对时间写 \`2025\`、\`'2025-03'\`、\`'2025-03-31'\`。
 - \`"at(clock)"\`：取 τ 当期快照；\`"at(end_of_year(clock))"\`：取 τ 所在年末。
 - \`"during(start_of_year(clock), clock)"\`：闭区间；去年整年 \`"during(start_of_year(clock - 1 year), end_of_year(clock - 1 year))"\`；固定年份 \`"during(2025, 2025)"\`。
 - \`"latest_on_or_before(clock)"\`：不晚于 τ 的最近一期（不定期波次）。
 - \`"all_history"\`：不限时间，供后续 join / window / filter 自行约束。
 
-### 11 个可编写算子
+### 13 个可编写算子
 | op | 结构 |
 | --- | --- |
-| \`scan\` | \`{ "source": "<source_id>", "time": "at(clock)" }\` |
+| \`scan\` | \`{ "source": "<source_id>", "time": "at(clock)" }\`：读出逐个体明细（明细层） |
+| \`survey_summarize\` | \`{ "source": "<survey_source>", "time": "latest_on_or_before(clock)", "where"?: "<slice_dim> IN ('a', 'b')", "answer_derive"?: { "<points>": "CASE WHEN <answer> >= 9 THEN 100 WHEN <answer> <= 6 THEN -100 ELSE 0 END" }, "by": ["<slice_dim>"], "measures": { "<n>": { "op": "count" }, "<avg>": { "op": "avg", "column": "<points>" } } }\`：强匿名问卷唯一的读取方式，直接产出群体层结果 |
+| \`attach_survival\` | \`{ "from": "<step>", "source": "<survival_source>", "time": "latest_on_or_before(clock)", "entity_col": "<entity_key>", "extra_on"?: ["<l_col> = <r_col>"], "right_prefix"?: "s_", "horizon_guard"?: { "anchor_col": "<date_col>", "window": "18 month", "policy": "exclude_immature" } }\`：全局存续流唯一的读取方式，按实体键逐个体左关联 |
 | \`call\` | \`{ "unit_id": "<certified_id>", "version"?: "1", "args": { "<param>": 2025 } }\` |
 | \`filter\` | \`{ "from": "<step>", "where": "<bool_col> = 'x' AND <num_col> >= 3" }\` |
 | \`select\` | \`{ "from": "<step>", "cols": ["<col>", "<col> as <alias>"] }\` |
@@ -54,7 +56,7 @@ const LAYER_1 = `${INSTRUCTION_LAYER_HEADINGS[0]}
 | \`dedupe\` | \`{ "from": "<step>", "by": ["<key>"], "order": ["<date_col> desc"], "keep": "first" }\` |
 | \`left_join\` / \`inner_join\` / \`semi_join\` / \`anti_join\` | \`{ "left": "<step>", "right": "<step>", "on": ["<key>", "<l_col> = <r_col>"], "right_prefix"?: "r_", "org_attribution"?: "left", "horizon_guard"?: { "anchor_col": "<date_col>", "window": "18 month", "policy": "exclude_immature" } }\`；\`"on": []\` 表示按观察时点对齐的标量关联 |
 | \`window\` | \`{ "from": "<step>", "by": ["<key>"], "order": ["<date_col> asc"], "functions": { "<prev>": { "fn": "lag", "column": "<date_col>" } } }\` |
-| \`aggregate\` | \`{ "from": "<step>", "by": ["<dim>"], "measures": { "<n>": { "op": "count_distinct", "column": "<key>", "where"?: "..." }, "<rate>": { "op": "safe_ratio", "numerator": {...}, "denominator": {...} } } }\` |
+| \`aggregate\` | \`{ "from": "<step>", "by": ["<dim>"], "measures": { "<n>": { "op": "count_distinct", "column": "<key>", "where"?: "..." }, "<rate>": { "op": "safe_ratio", "numerator": {...}, "denominator": {...} } } }\`：明细层 → 群体层的唯一出口 |
 | \`union\` | \`{ "inputs": ["<step_a>", "<step_b>"], "mode": "all" }\` |
 | \`sort_limit\` | \`{ "from": "<step>", "order": ["<measure> desc"], "limit": 10 }\` |
 
@@ -72,9 +74,9 @@ const LAYER_1 = `${INSTRUCTION_LAYER_HEADINGS[0]}
   { "kind": "insert_semi_join", "after": "<node>", "id": "<new_id>", "right_steps": [ ...steps ], "on": ["<key>"], "anti"?: false },
   { "kind": "insert_derive", "after": "<node>", "id": "<new_id>", "cols": { "<new_col>": "..." } },
   { "kind": "replace_param", "param": "<param>", "default": 2025 },
-  { "kind": "set_group_by", "node": "<aggregate_node>", "by": ["<dim>"] },
+  { "kind": "set_group_by", "node": "<aggregate_or_survey_node>", "by": ["<dim>"] },
   { "kind": "set_org_attribution", "node": "<join_node>", "org_attribution": "left" },
-  { "kind": "add_measure", "node": "<aggregate_node>", "name": "<measure>", "measure": { "op": "count" } }
+  { "kind": "add_measure", "node": "<aggregate_or_survey_node>", "name": "<measure>", "measure": { "op": "count" } }
 ]
 \`\`\`
 认证口径能满足的需求优先直接调用（或使用 \`call\` 步骤），不要传空 \`patches: []\` 调用 fork；只差限定条件、分组或指标时用 fork；两者都不适用时才从零组合。
@@ -107,24 +109,26 @@ const LAYER_2 = `${INSTRUCTION_LAYER_HEADINGS[1]}
 
 以下规则由内核在执行前静态检查；诊断码即违反的公理，按 \`message\` / \`suggestion\` 修正，不要猜测或绕行。
 
-1. **观察时钟与向量化**：每次执行都显式给出时钟（单点、最新、序列或区间）；时钟解析出多个时点时，同一张图按每个时点各算一次，并自动携带 \`__clock_label\`。时间只写成 \`clock\` 的投影、事件列偏移或绝对 / 参数时间；scan 的时间绑定不能引用记录自身的事件时间。
-2. **右删失（horizon_guard）**：在事件后固定窗口观察结局时，在 join 上声明 \`horizon_guard\`；\`exclude_immature\` 会剔除观察期未满的样本并在口径中报告数量，\`flag_immature\` 只打标记。
-3. **derive 不可变**：derive / window 新增的列不能与已有列重名，aggregate 指标不能与分组列重名（COLUMN_CONFLICT）；要改口径就新建列名，再用 select 裁剪重命名。
-4. **行级权限与全局存续锚定**：除全局存续流外，每个 scan 都按查看者组织范围在源头过滤。全局存续流（entity_survival）不做组织过滤，只能作为 left / semi join 的右侧，且左侧必须已按组织范围限定（SURVIVAL_REQUIRES_SCOPED_ANCHOR）；不能单独读取。
-5. **身份与实名**：无实名明细权限时，实名列在 scan 处即被移除（PII_UNAUTHORIZED）；个人实体键变为仅可关联的假名，只能用于 join.on、dedupe / window 分区、count_distinct 与空值判断，不能出现在输出列、最终分组或排序中（IDENTITY_LEAK_FORBIDDEN）。
-6. **强匿名防差分**：强匿名源（如匿名问卷）上的 filter 只能对 safe_slice_dimensions 用等值或 IN（以 AND 连接）以及时间条件；聚合前的 derive 只能引用作答数值字段，聚合前也不能开窗、按排序截取或交给插件（STRICT_ANONYMOUS_FILTER_FORBIDDEN）；aggregate 只能按 safe_slice_dimensions 分组（STRICT_ANONYMOUS_GROUP_FORBIDDEN）；匿名键永远不能与个人实体键关联（ANONYMOUS_ENTITY_JOIN_FORBIDDEN）。
-7. **k 匿名**：带 k 匿名阈值的数据必须汇总到非个体粒度后输出（K_ANONYMITY_ROW_OUTPUT_FORBIDDEN）。每个指标按自身的 measure.where 与非空样本单独校验支持度，不足的单元格在聚合出口即被置空，后续排序、筛选、关联与插件都看不到原值。条件汇总写在 measure.where 或 group_by 中；derive 里用 CASE WHEN 挑选取值的派生列不能直接汇总（K_ANONYMITY_ROW_OUTPUT_FORBIDDEN）。
-8. **多时点组织归属**：两侧都带组织上下文（例如事件发生时组织与当前组织）的 join 必须声明 \`org_attribution\`（left / right / explicit），明确按哪个时点的组织归属（ORG_ATTRIBUTION_AMBIGUOUS）。
-9. **可加性**：存量（stock）不能跨多个时期求和，先按单一快照去重或按时期分组后取平均；比率（rate）不能求和或平均，用 safe_ratio 或分子分母重算（ADDITIVITY_VIOLATION）。
-10. **敏感域**：结果携带的敏感域必须全部在查看者授权内（SENSITIVITY_UNAUTHORIZED），敏感性沿整张图单调传播。
-11. **拒绝纪律**：当请求从根本上违反治理或授权、不存在合法的精确实现时，明确拒绝，逐条列出全部阻断原因，并给出安全的替代建议；未经用户确认，不得自动执行用户未要求的降级查询。`;
+1. **观察时钟与向量化**：每次执行都显式给出时钟（单点、最新、序列或区间）；时钟解析出多个时点时，同一张图按每个时点各算一次，并自动携带 \`__clock_label\`。时间只写成 \`clock\` 的投影、事件列偏移或绝对 / 参数时间；数据源读取的时间绑定不能引用记录自身的事件时间。
+2. **两层单向膜**：\`scan\` 与 \`attach_survival\` 产出逐个体的明细层；\`aggregate\`（以及 \`survey_summarize\`）把明细汇总到非个体维度，进入群体层，单向不可逆。join / union 两侧必须同层：涉及匿名问卷群体结果时拒绝（ANONYMOUS_ENTITY_JOIN_FORBIDDEN），其余跨层混合同样拒绝（K_ANONYMITY_ROW_OUTPUT_FORBIDDEN）；请先把明细 aggregate 到共享维度再与群体结果关联。
+3. **k 匿名在膜上执行**：带 k 匿名阈值的明细只能以群体层输出（K_ANONYMITY_ROW_OUTPUT_FORBIDDEN）。明细层上只允许按同一实体主键 1:1 关联（semi / anti 须按右侧的匿名主键匹配），不能按个体键逐个体汇总，select 与插件不能丢弃匿名主键。每个指标按自身的 measure.where 与非空样本单独校验支持度，不足的单元格在汇总出口即被置空，后续排序、筛选、关联、合并与插件都看不到原值。条件汇总写在 measure.where 或 group_by 中；derive 里用 CASE WHEN 挑选取值、跨个体开窗或插件产出的派生列不能直接汇总。
+4. **强匿名问卷只经 survey_summarize**：用 scan 读取强匿名源会被拒绝（STRICT_ANONYMOUS_FILTER_FORBIDDEN）。survey_summarize.where 只能对 safe_slice_dimensions 用等值或 IN（以 AND 连接，同一维度内可 OR）以及问卷时间范围；answer_derive 与 measure.where 只能引用作答数值字段（STRICT_ANONYMOUS_FILTER_FORBIDDEN）；by 只能是 safe_slice_dimensions 与问卷时间（STRICT_ANONYMOUS_GROUP_FORBIDDEN）。答卷明细从不离开这一步。
+5. **全局存续流只经 attach_survival**：全局存续流不做组织过滤，用 scan 单独读取会被拒绝（SURVIVAL_REQUIRES_SCOPED_ANCHOR）。attach_survival 把存续状态按实体键逐个体左关联到已按组织范围限定的明细队列上，entity_col 必须是该实体的键，不能补充到群体结果上；需要时用 extra_on 对齐期次。
+6. **右删失（horizon_guard）**：在事件后固定窗口观察结局时，在 attach_survival 或 join 上声明 \`horizon_guard\`；\`exclude_immature\` 会剔除观察期未满的样本并在口径中报告数量，\`flag_immature\` 只打标记。
+7. **derive 不可变**：derive / window 新增的列不能与已有列重名，汇总指标不能与分组列重名（COLUMN_CONFLICT）；要改口径就新建列名，再用 select 裁剪重命名。
+8. **行级权限**：每次读取都按查看者组织范围在源头过滤（全局存续流只能经 attach_survival 补充到已限定的队列上）。
+9. **身份与实名**：无实名明细权限时，实名列在读取边界即被移除（PII_UNAUTHORIZED）；个人实体键变为仅可关联的假名，只能用于关联键、dedupe / window 分区、count_distinct 与空值判断，不能出现在输出列、最终分组或排序中（IDENTITY_LEAK_FORBIDDEN）。
+10. **多时点组织归属**：两侧都带组织上下文（例如事件发生时组织与当前组织）的 join 必须声明 \`org_attribution\`（left / right / explicit），明确按哪个时点的组织归属（ORG_ATTRIBUTION_AMBIGUOUS）。
+11. **可加性**：存量（stock）不能跨多个时期求和，先按单一快照去重或按时期分组后取平均；比率（rate）不能求和或平均，用 safe_ratio 或分子分母重算（ADDITIVITY_VIOLATION）。
+12. **敏感域**：结果携带的敏感域必须全部在查看者授权内（SENSITIVITY_UNAUTHORIZED），敏感性沿整张图单调传播。
+13. **拒绝纪律**：当请求从根本上违反治理或授权、不存在合法的精确实现时，明确拒绝，逐条列出全部阻断原因，并给出安全的替代建议；未经用户确认，不得自动执行用户未要求的降级查询。`;
 
 const ROLE_TEXT: Record<SourceRole, string> = {
   entity_state: "实体周期快照",
   entity_event: "实体事件",
-  entity_survival: "全局存续流（只能作为已限定组织范围队列的 left / semi join 右侧）",
+  entity_survival: "全局存续流（只能经 attach_survival 按实体键补充到已限定组织范围的明细上）",
   org_aggregate: "组织级事实",
-  anonymous_survey: "匿名问卷",
+  anonymous_survey: "匿名问卷（只能经 survey_summarize 按安全切片维度汇总）",
   process_event: "流程事件",
 };
 
@@ -193,9 +197,10 @@ function sourceSection(
 
 function nodeSummary(n: GraphNode): string {
   const label = n.label ? `「${n.label}」` : "";
-  if (n.op === "aggregate")
-    return `\`${n.id}\`(aggregate${label}；分组 ${n.group_by.join("、") || "整体"}；指标 ${Object.keys(n.measures).join("、")})`;
-  if (n.op === "scan") return `\`${n.id}\`(scan ${n.source}${label})`;
+  if (n.op === "aggregate" || n.op === "survey_summarize")
+    return `\`${n.id}\`(${n.op}${label}；分组 ${n.group_by.join("、") || "整体"}；指标 ${Object.keys(n.measures).join("、")})`;
+  if (n.op === "scan" || n.op === "attach_survival")
+    return `\`${n.id}\`(${n.op} ${n.source}${label})`;
   return `\`${n.id}\`(${n.op}${label})`;
 }
 

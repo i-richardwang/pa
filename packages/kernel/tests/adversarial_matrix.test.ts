@@ -184,8 +184,6 @@ const scan = (
     point: clock,
   },
 ): GraphNode => ({ id, op: "scan", source, time });
-const survey = (id = "s"): GraphNode =>
-  scan(id, "enps_survey", { mode: "latest_on_or_before", point: clock });
 const derive = (
   id: string,
   input: string,
@@ -207,22 +205,48 @@ const filter = (id: string, input: string, where: string): GraphNode => ({
   input,
   predicate: parseExpr(where, id),
 });
-const agg = (
-  id: string,
-  input: string,
-  group_by: string[],
-  measures: Record<string, Omit<MeasureSpec, "where"> & { where?: string }>,
-): GraphNode => ({
-  id,
-  op: "aggregate",
-  input,
-  group_by,
-  measures: Object.fromEntries(
+type Measures = Record<string, Omit<MeasureSpec, "where"> & { where?: string }>;
+const measuresOf = (id: string, measures: Measures) =>
+  Object.fromEntries(
     Object.entries(measures).map(([k, m]) => [
       k,
       { ...m, ...(m.where !== undefined && { where: parseExpr(m.where, id) }) } as MeasureSpec,
     ]),
-  ),
+  );
+const agg = (id: string, input: string, group_by: string[], measures: Measures): GraphNode => ({
+  id,
+  op: "aggregate",
+  input,
+  group_by,
+  measures: measuresOf(id, measures),
+});
+const summarize = (
+  id: string,
+  group_by: string[],
+  measures: Measures,
+  extra: { where?: string; answer_derive?: Record<string, string> } = {},
+): GraphNode => ({
+  id,
+  op: "survey_summarize",
+  source: "enps_survey",
+  time: { mode: "latest_on_or_before", point: clock },
+  group_by,
+  measures: measuresOf(id, measures),
+  ...(extra.where !== undefined && { where: parseExpr(extra.where, id) }),
+  ...(extra.answer_derive && {
+    answer_derive: Object.fromEntries(
+      Object.entries(extra.answer_derive).map(([k, v]) => [k, { expr: parseExpr(v, id) }]),
+    ),
+  }),
+});
+const attach = (id: string, input: string, entity_col = "employee_id"): GraphNode => ({
+  id,
+  op: "attach_survival",
+  input,
+  source: "employment_survival",
+  time: { mode: "at", point: clock },
+  entity_col,
+  right_prefix: "v_",
 });
 const select = (id: string, input: string, cols: (string | [string, string])[]): GraphNode => ({
   id,
@@ -245,13 +269,20 @@ const leftJoin = (
   on: on.map(([l, r]) => ({ left: l, right: r })),
   ...extra,
 });
-const enpsByDept = (input = "s"): GraphNode =>
-  agg("e", input, ["department_id"], {
-    respondents: { op: "count" },
-    avg_score: { op: "avg", column: "score" },
+const enpsByDept = (where?: string): GraphNode =>
+  summarize(
+    "e",
+    ["department_id"],
+    { respondents: { op: "count" }, avg_score: { op: "avg", column: "score" } },
+    where === undefined ? {} : { where },
+  );
+
+describe("1 · survey_summarize is the only reader of strict-anonymous answers", () => {
+  test("strict-anonymous rows are never scannable", () => {
+    const u = unit("raw", [scan("s", "enps_survey", { mode: "all_history" })], "s");
+    expectCode(check(u, { clock: SEP }), "STRICT_ANONYMOUS_FILTER_FORBIDDEN", "s");
   });
 
-describe("1 · strict-anonymous derive purity", () => {
   const slicing = [
     "CASE WHEN department_id != 'D10' THEN score ELSE NULL END",
     "CASE WHEN tenure_band = '0-1y' THEN score ELSE NULL END",
@@ -259,45 +290,115 @@ describe("1 · strict-anonymous derive purity", () => {
     "score + (0 / (year(wave_date) - 2026))",
   ];
   for (const expr of slicing)
-    test(`rejects ${expr}`, () => {
+    test(`answer_derive rejects ${expr}`, () => {
       const u = unit(
         "smuggle",
         [
-          survey(),
-          derive("d", "s", { x: expr }),
-          agg("a", "d", ["org_name"], { m: { op: "avg", column: "x" } }),
+          summarize(
+            "a",
+            ["org_name"],
+            { m: { op: "avg", column: "x" } },
+            { answer_derive: { x: expr } },
+          ),
         ],
         "a",
       );
-      expectCode(check(u, { clock: SEP }), "STRICT_ANONYMOUS_FILTER_FORBIDDEN", "d");
+      expectCode(check(u, { clock: SEP }), "STRICT_ANONYMOUS_FILTER_FORBIDDEN", "a");
     });
 
-  test("answer-only CASE WHEN passes and reproduces exact eNPS with D12 masked", async () => {
+  test("unsafe where, non-safe grouping and non-answer measures are rejected", () => {
+    const rejected = (node: GraphNode, code: DiagnosticCode) =>
+      expectCode(check(unit("bad", [node], "a"), { clock: SEP }), code, "a");
+    for (const where of [
+      "department_id != 'D10'",
+      "NOT (department_id = 'D10')",
+      "org_name = 'Org A' OR department_id = 'D20'",
+      "tenure_band = '0-1y'",
+      "score > 5",
+    ])
+      rejected(
+        summarize("a", ["department_id"], { n: { op: "count" } }, { where }),
+        "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
+      );
+    rejected(
+      summarize("a", ["tenure_band"], { n: { op: "count" } }),
+      "STRICT_ANONYMOUS_GROUP_FORBIDDEN",
+    );
+    rejected(
+      summarize("a", ["org_name"], { n: { op: "count", where: "department_id = 'D12'" } }),
+      "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
+    );
+    rejected(
+      summarize("a", ["org_name"], { n: { op: "count_distinct", column: "tenure_band" } }),
+      "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
+    );
+    rejected(
+      summarize(
+        "a",
+        ["department_id"],
+        { n: { op: "count" } },
+        { where: "wave_date >= wave_date + 0 day" },
+      ),
+      "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
+    );
+    rejected(
+      summarize(
+        "a",
+        ["department_id"],
+        { avg_b: { op: "avg", column: "b" } },
+        { answer_derive: { a: "score * 10", b: "a + 1" } },
+      ),
+      "REFERENCE_UNKNOWN",
+    );
+    expectOk(
+      check(
+        unit(
+          "safe",
+          [
+            summarize(
+              "a",
+              ["department_id"],
+              { n: { op: "count_distinct", column: "response_id" } },
+              {
+                where:
+                  "department_id IN ('D10', 'D12') AND (org_name = 'Org A' OR org_name = 'Org B')",
+              },
+            ),
+          ],
+          "a",
+        ),
+        { clock: SEP },
+      ),
+    );
+  });
+
+  test("answer-only CASE WHEN passes and reproduces exact eNPS with D12 masked at the exit", async () => {
     const u = unit(
       "enps_points",
       [
-        survey(),
-        derive("d", "s", {
-          points: "CASE WHEN score >= 9 THEN 100 WHEN score <= 6 THEN -100 ELSE 0 END",
-        }),
-        agg("a", "d", ["department_id"], {
-          n: { op: "count" },
-          enps: { op: "avg", column: "points" },
-        }),
+        summarize(
+          "a",
+          ["department_id"],
+          { n: { op: "count" }, enps: { op: "avg", column: "points" } },
+          {
+            answer_derive: {
+              points: "CASE WHEN score >= 9 THEN 100 WHEN score <= 6 THEN -100 ELSE 0 END",
+            },
+          },
+        ),
       ],
       "a",
     );
     const checked = check(u, { clock: SEP });
     expectOk(checked);
-    assert.equal(
-      checked.ok &&
-        checked.checked.nodes.find((n) => n.node.id === "d")?.type.columns.points?.anonymous_answer,
-      true,
-    );
+    const out = checked.ok ? checked.checked.output.type : undefined;
+    assert.ok(out?.layer === "cohort" && out.from_anonymous && out.k_anonymity === 5);
+    assert.deepEqual(Object.keys(out.columns), ["department_id", "n", "enps"]);
     const result = await run(u, SEP);
     const expected = await fx.query(
       `SELECT department_id, count(*) AS n, (count(*) FILTER (WHERE score >= 9) - count(*) FILTER (WHERE score <= 6)) * 100.0 / count(*) AS enps FROM ${pq(fx.paths.enps_survey)} WHERE wave_date = DATE '2026-09-18' GROUP BY 1 ORDER BY 1`,
     );
+    assert.equal(result.rows.length, expected.length);
     for (const exp of expected) {
       const row = byDept(result.rows, String(exp.department_id))!;
       if (Number(exp.n) < 5) {
@@ -416,7 +517,8 @@ describe("2 · per-measure and conditional-derive k-anonymity on governed source
     assert.equal(plan.measures.rows?.flag, "__k_sup_a_row");
     assert.equal(plan.measures.people?.flag, "__k_sup_a_row");
     assert.equal(plan.measures.bonus?.flag, "__k_sup_a_1");
-    assert.deepEqual(checked.checked.output.type.row_suppression_flags, ["__k_sup_a_row"]);
+    const out = checked.checked.output.type;
+    assert.deepEqual(out.layer === "cohort" && out.row_suppression_flags, ["__k_sup_a_row"]);
   });
 });
 
@@ -426,7 +528,6 @@ describe("3 · materialized masking blinds every downstream operator", () => {
       unit(
         "ranked",
         [
-          survey(),
           enpsByDept(),
           {
             id: "w",
@@ -490,9 +591,7 @@ describe("3 · materialized masking blinds every downstream operator", () => {
       agg("depth", "snap", ["department_id"], {
         headcount: { op: "count_distinct", column: "employee_id" },
       }),
-      survey(),
-      filter("org_a", "s", "org_name = 'Org A'"),
-      enpsByDept("org_a"),
+      enpsByDept("org_name = 'Org A'"),
       leftJoin("j", "depth", "e", [["department_id", "department_id"]], {
         org_attribution: { mode: "left" },
       }),
@@ -611,7 +710,6 @@ describe("3 · materialized masking blinds every downstream operator", () => {
   test("plugins only ever see NULL for suppressed cells and cannot clear flags", async () => {
     const seen: Record<string, unknown>[][] = [];
     const steps: GraphNode[] = [
-      survey(),
       enpsByDept(),
       {
         id: "p",
@@ -656,7 +754,7 @@ describe("3 · materialized masking blinds every downstream operator", () => {
   });
 
   test("internal flag columns are never addressable", () => {
-    const steps = [survey(), enpsByDept()];
+    const steps = [enpsByDept()];
     expectCode(
       check(unit("peek", [...steps, select("x", "e", ["department_id", "__k_sup_e_row"])], "x"), {
         clock: SEP,
@@ -699,17 +797,17 @@ describe("4 · union column-level lattice", () => {
     expectCode(check(u), "IDENTITY_LEAK_FORBIDDEN", "u");
   });
 
-  test("an anonymous key merged with a literal breaks anonymous isolation", () => {
+  test("a survey cohort never unions with per-person rows", () => {
     const u = unit(
       "u_anon",
       [
-        survey(),
-        ...literal("dummy", "s", "'dummy'"),
-        select("ids", "s", [["response_id", "x"]]),
-        unionOf(["dummy", "ids"]),
-        agg("a", "u", [], { n: { op: "count_distinct", column: "x" } }),
+        enpsByDept(),
+        scan("a", "staff_snapshot"),
+        select("ids", "a", ["department_id", ["employee_id", "respondents"]]),
+        select("e2", "e", ["department_id", "respondents"]),
+        unionOf(["e2", "ids"]),
       ],
-      "a",
+      "u",
     );
     expectCode(check(u, { clock: SEP }), "ANONYMOUS_ENTITY_JOIN_FORBIDDEN", "u");
   });
@@ -723,8 +821,7 @@ describe("4 · union column-level lattice", () => {
           m: { op: "count_distinct", column: "employee_id" },
         }),
         derive("hc_tag", "hc", { branch: "'staff'" }),
-        survey(),
-        agg("resp", "s", ["department_id"], { m: { op: "count" } }),
+        summarize("resp", ["department_id"], { m: { op: "count" } }),
         derive("resp_tag", "resp", { branch: "'survey'" }),
         unionOf(["hc_tag", "resp_tag"]),
       ],
@@ -757,7 +854,7 @@ describe("4 · union column-level lattice", () => {
     expectCode(check(u), "ADDITIVITY_VIOLATION", "avg");
   });
 
-  test("an aggregated branch merged with raw rows stays entity-grain", () => {
+  test("an aggregated branch never unions with raw rows", () => {
     const u = unit(
       "u_grain",
       [
@@ -769,51 +866,75 @@ describe("4 · union column-level lattice", () => {
       ],
       "u",
     );
-    const free = check(u);
-    assert.ok(free.ok);
-    assert.equal(free.checked.output.type.grain, "entity_row");
-    expectCode(check(u, { require_aggregated: true }), "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", "u");
+    expectCode(check(u), "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", "u");
   });
 });
 
-describe("5 · entity_survival anchor proof", () => {
-  const anchored = (on: [string, string][]) =>
-    unit(
-      "survival",
-      [
-        scan("a", "staff_snapshot"),
-        filter("dept_a", "a", "department_id = 'D10'"),
-        scan("v", "employment_survival"),
-        leftJoin("j", "dept_a", "v", on, { right_prefix: "v_" }),
-        agg("agg", "j", ["v_employment_status"], {
-          n: { op: "count_distinct", column: "employee_id" },
-        }),
-      ],
-      "agg",
-    );
+describe("5 · attach_survival is the only reader of the global survival stream", () => {
+  const deptA = [scan("a", "staff_snapshot"), filter("dept_a", "a", "department_id = 'D10'")];
+  const byStatus = (input: string) =>
+    agg("agg", input, ["department_id", "v_employment_status"], {
+      n: { op: "count_distinct", column: "employee_id" },
+    });
 
-  test("joins without an entity-key equality are rejected", () => {
-    expectCode(check(anchored([])), "SURVIVAL_REQUIRES_SCOPED_ANCHOR", "j");
+  test("the survival stream is never scannable or joinable", () => {
     expectCode(
-      check(anchored([["snapshot_month", "status_month"]])),
+      check(unit("raw", [scan("v", "employment_survival")], "v")),
+      "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
+      "v",
+    );
+    const joined = unit(
+      "joined",
+      [
+        ...deptA,
+        scan("v", "employment_survival"),
+        leftJoin("j", "dept_a", "v", [["employee_id", "employee_id"]], { right_prefix: "v_" }),
+      ],
+      "j",
+    );
+    expectCode(check(joined), "SURVIVAL_REQUIRES_SCOPED_ANCHOR", "v");
+  });
+
+  test("cohort anchors, survey cohorts and non-entity anchor columns are rejected", () => {
+    const cohort = unit(
+      "cohort",
+      [...deptA, agg("c", "dept_a", ["department_id"], { n: { op: "count" } }), attach("j", "c")],
+      "j",
+    );
+    expectCode(check(cohort), "SURVIVAL_REQUIRES_SCOPED_ANCHOR", "j");
+    const survey = unit("survey", [enpsByDept(), attach("j", "e", "department_id")], "j");
+    expectCode(check(survey, { clock: SEP }), "ANONYMOUS_ENTITY_JOIN_FORBIDDEN", "j");
+    expectCode(
+      check(unit("wrong_key", [...deptA, attach("j", "dept_a", "department_id")], "j")),
       "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
       "j",
     );
   });
 
-  test("an employee-key anchored left join passes and runs", async () => {
-    const u = anchored([["employee_id", "employee_id"]]);
+  test("an employee-key anchored attach passes, stays RLS-scoped and runs", async () => {
+    const u = unit("survival", [...deptA, attach("j", "dept_a"), byStatus("j")], "agg");
     expectOk(check(u));
     const rows = (await run(u)).rows;
+    const expected = await fx.query(
+      `SELECT v.employment_status AS status, count(DISTINCT a.employee_id) AS n FROM ${pq(fx.paths.staff_snapshot)} a LEFT JOIN ${pq(fx.paths.employment_survival)} v ON v.employee_id = a.employee_id AND v.status_month = DATE '2026-11-01' WHERE a.snapshot_month = DATE '2026-11-01' AND a.employee_type = 'regular' AND a.department_id = 'D10' GROUP BY 1 ORDER BY 1`,
+    );
+    assert.ok(rows.every((r) => r.department_id?.value === "D10"));
+    assert.deepEqual(
+      rows
+        .map((r) => [r.v_employment_status?.value ?? null, r.n?.value])
+        .toSorted((a, b) => String(a[0]).localeCompare(String(b[0]))),
+      expected
+        .map((e) => [e.status ?? null, Number(e.n)])
+        .toSorted((a, b) => String(a[0]).localeCompare(String(b[0]))),
+    );
     assert.ok(rows.some((r) => r.v_employment_status?.value === "active"));
   });
 });
 
-describe("6 · audit-hardened support obligations, 3-valued union flags & semi-join isolation", () => {
-  test("joining a k=0 entity table onto a k>0 source still counts distinct entities on the k>0 key", async () => {
-    // D10 has many employees in staff_snapshot (k=0), but only ONE P6 employee (K01) in staff_k (k=3).
-    const managerLeak = unit(
-      "k0_join_k3",
+describe("6 · entity join laws, 3-valued union flags & semi-join isolation", () => {
+  const fanOut = (left: string, right: string, l: string) =>
+    unit(
+      "fan_out",
       [
         scan("snap", "staff_snapshot"),
         scan("sk", "staff_k"),
@@ -821,46 +942,106 @@ describe("6 · audit-hardened support obligations, 3-valued union flags & semi-j
         {
           id: "j",
           op: "join",
-          left: "snap",
-          right: "one_p6",
+          left,
+          right,
           join_type: "inner",
-          on: [{ left: "department_id", right: "department_id" }],
+          on: [{ left: l, right: l }],
           right_prefix: "k_",
           org_attribution: { mode: "left" },
         },
-        agg("a", "j", ["department_id"], {
-          snap_people: { op: "count_distinct", column: "employee_id" },
-          avg_p6_bonus: { op: "avg", column: "k_bonus" },
-        }),
       ],
-      "a",
+      "j",
     );
-    const res = await run(managerLeak);
-    assert.deepEqual(byDept(res.rows, "D10")?.avg_p6_bonus, HIDDEN);
-    assert.deepEqual(byDept(res.rows, "D20")?.avg_p6_bonus, HIDDEN);
 
-    // Same bypass attempted against strict_anonymous enps_survey (k=5): D12 has <5 respondents.
-    const surveyJoin = unit(
-      "k0_join_survey",
+  test("entity joins under k > 0 reject cross-entity fan-out", () => {
+    // D10 has many staff_snapshot rows but ONE P6 in staff_k: a department fan-out would leak it.
+    expectCode(
+      check(fanOut("snap", "one_p6", "department_id")),
+      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
+      "j",
+    );
+    expectCode(
+      check(fanOut("one_p6", "snap", "department_id")),
+      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
+      "j",
+    );
+    const managers = unit(
+      "manager_fan_out",
       [
         scan("snap", "staff_snapshot"),
-        survey("s"),
+        scan("sk", "staff_k"),
         {
           id: "j",
           op: "join",
           left: "snap",
-          right: "s",
+          right: "sk",
           join_type: "inner",
-          on: [{ left: "department_id", right: "department_id" }],
-          right_prefix: "s_",
+          on: [{ left: "manager_id", right: "employee_id" }],
+          right_prefix: "k_",
           org_attribution: { mode: "left" },
         },
-        agg("a", "j", ["department_id"], { avg_score: { op: "avg", column: "s_score" } }),
+      ],
+      "j",
+    );
+    expectCode(check(managers), "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", "j");
+  });
+
+  test("1:1 primary-key enrichment under k > 0 keeps the k>0 masking", async () => {
+    const u = unit(
+      "pk_enrich",
+      [
+        scan("sk", "staff_k"),
+        scan("sk2", "staff_k"),
+        leftJoin("j", "sk", "sk2", [["employee_id", "employee_id"]], {
+          right_prefix: "r_",
+          org_attribution: { mode: "left" },
+        }),
+        agg("a", "j", ["department_id"], {
+          people: { op: "count_distinct", column: "employee_id" },
+          avg_bonus: { op: "avg", column: "r_bonus" },
+          avg_p6_bonus: { op: "avg", column: "r_bonus", where: "r_job_level = 'P6'" },
+        }),
       ],
       "a",
     );
-    const sRes = await run(surveyJoin, SEP);
-    assert.deepEqual(byDept(sRes.rows, "D12")?.avg_score, HIDDEN);
+    expectOk(check(u));
+    const rows = (await run(u)).rows;
+    assert.deepEqual(byDept(rows, "D10")?.people, { value: 5 });
+    assert.deepEqual(byDept(rows, "D10")?.avg_p6_bonus, HIDDEN);
+    assert.deepEqual(byDept(rows, "D20")?.avg_p6_bonus, HIDDEN);
+    assert.deepEqual(
+      [byDept(rows, "D10")?.avg_bonus, byDept(rows, "D20")?.avg_bonus],
+      [{ value: 400 }, { value: 25 }],
+    );
+    assert.deepEqual(byDept(rows, "D11")?.people, HIDDEN);
+  });
+
+  test("per-entity aggregation under k > 0 is rejected statically", () => {
+    const u = unit(
+      "per_person",
+      [
+        scan("sk", "staff_k"),
+        agg("a", "sk", ["employee_id"], { bonus: { op: "sum", column: "bonus" } }),
+      ],
+      "a",
+    );
+    expectCode(check(u), "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", "a");
+  });
+
+  test("survey cohorts never join per-person rows, whatever the shared key", () => {
+    const u = unit(
+      "entity_join_survey",
+      [
+        scan("snap", "staff_snapshot"),
+        enpsByDept(),
+        leftJoin("j", "snap", "e", [["department_id", "department_id"]], {
+          right_prefix: "s_",
+          org_attribution: { mode: "left" },
+        }),
+      ],
+      "j",
+    );
+    expectCode(check(u, { clock: SEP }), "ANONYMOUS_ENTITY_JOIN_FORBIDDEN", "j");
   });
 
   test("pre-aggregation select cannot drop an active k-anonymity support key", () => {
@@ -885,9 +1066,7 @@ describe("6 · audit-hardened support obligations, 3-valued union flags & semi-j
         agg("depts", "snap", ["department_id"], {
           hc: { op: "count_distinct", column: "employee_id" },
         }),
-        survey("s"),
-        filter("org_a", "s", "org_name = 'Org A'"),
-        enpsByDept("org_a"),
+        enpsByDept("org_name = 'Org A'"),
         leftJoin("j1", "depts", "e", [["department_id", "department_id"]], {
           org_attribution: { mode: "left" },
         }),
@@ -916,8 +1095,7 @@ describe("6 · audit-hardened support obligations, 3-valued union flags & semi-j
         agg("depts", "snap", ["department_id"], {
           hc: { op: "count_distinct", column: "employee_id" },
         }),
-        survey("s"),
-        enpsByDept("s"),
+        enpsByDept(),
         {
           id: "semi",
           op: "join",
@@ -932,5 +1110,45 @@ describe("6 · audit-hardened support obligations, 3-valued union flags & semi-j
     const res = await run(u, SEP);
     assert.equal(byDept(res.rows, "D12"), undefined, "suppressed D12 must not satisfy semi_join");
     assert.ok(res.rows.length > 0, "unsuppressed departments still satisfy semi_join");
+  });
+
+  test("attach_survival over multiple periods without period alignment flags stock multi_period", () => {
+    const unaligned = unit(
+      "surv_fanout",
+      [
+        scan("snap", "staff_snapshot"),
+        {
+          id: "surv",
+          op: "attach_survival",
+          input: "snap",
+          source: "employment_survival",
+          time: { mode: "all_history" },
+          entity_col: "employee_id",
+          right_prefix: "s_",
+        },
+        agg("a", "surv", ["department_id"], { total_fte: { op: "sum", column: "fte" } }),
+      ],
+      "a",
+    );
+    expectCode(check(unaligned), "ADDITIVITY_VIOLATION", "a");
+    const aligned = unit(
+      "surv_aligned",
+      [
+        scan("snap", "staff_snapshot"),
+        {
+          id: "surv",
+          op: "attach_survival",
+          input: "snap",
+          source: "employment_survival",
+          time: { mode: "all_history" },
+          entity_col: "employee_id",
+          extra_on: [{ left: "snapshot_month", right: "status_month" }],
+          right_prefix: "s_",
+        },
+        agg("a", "surv", ["department_id"], { total_fte: { op: "sum", column: "fte" } }),
+      ],
+      "a",
+    );
+    expectOk(check(aligned));
   });
 });

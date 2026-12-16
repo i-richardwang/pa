@@ -125,6 +125,33 @@ export interface ScanNode extends NodeBase {
   time: TimeBinding;
   alias_org_context?: string;
 }
+/** The only reader of strict-anonymous sources: a safe-slice cube masked below k at its exit. */
+export interface SurveySummarizeNode extends NodeBase {
+  op: "survey_summarize";
+  source: string;
+  time: TimeBinding;
+  /** Safe-slice equality / IN / same-column OR and time-column comparisons joined by AND. */
+  where?: Expr;
+  /** Row-level transforms over answer columns only (e.g. eNPS points). */
+  answer_derive?: Record<string, DerivedColumn>;
+  /** Safe-slice dimensions and the source time column. */
+  group_by: string[];
+  measures: Record<string, MeasureSpec>;
+  alias_org_context?: string;
+}
+/** The only reader of `entity_survival` sources: a LEFT JOIN on the entity key of an entity stream. */
+export interface AttachSurvivalNode extends NodeBase {
+  op: "attach_survival";
+  input: string;
+  source: string;
+  time: TimeBinding;
+  /** Entity key column of `input` matched against the survival source's entity key. */
+  entity_col: string;
+  /** Additional equality keys, e.g. a checkpoint month against the status month. */
+  extra_on?: JoinKeyPair[];
+  right_prefix?: string;
+  horizon_guard?: HorizonGuard;
+}
 export interface CallNode extends NodeBase {
   op: "call";
   unit_id: string;
@@ -146,10 +173,15 @@ export interface SelectNode extends NodeBase {
   input: string;
   columns: SelectItem[];
 }
+export interface DerivedColumn {
+  expr: Expr;
+  title?: string;
+  quantity?: QuantityKind;
+}
 export interface DeriveNode extends NodeBase {
   op: "derive";
   input: string;
-  columns: Record<string, { expr: Expr; title?: string; quantity?: QuantityKind }>;
+  columns: Record<string, DerivedColumn>;
 }
 export interface DedupeNode extends NodeBase {
   op: "dedupe";
@@ -211,7 +243,9 @@ export type GraphNode =
   | AggregateNode
   | UnionNode
   | SortLimitNode
-  | TransformPluginNode;
+  | TransformPluginNode
+  | SurveySummarizeNode
+  | AttachSurvivalNode;
 export type GraphOp = GraphNode["op"];
 
 export type ParamType =
@@ -367,6 +401,11 @@ export const ColumnSpecSchema: z.ZodType<ColumnSpec> = z.strictObject({
 });
 
 const base = { id: nodeId, label: z.string().optional() };
+const derivedColumns = z.record(
+  userIdent,
+  z.strictObject({ expr: ExprSchema, title: z.string().optional(), quantity: quantity.optional() }),
+);
+const joinKeys = z.array(z.strictObject({ left: columnRef, right: columnRef }));
 const GraphNodeSchema: z.ZodType<GraphNode> = z.discriminatedUnion("op", [
   z.strictObject({
     ...base,
@@ -374,6 +413,28 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z.discriminatedUnion("op", [
     source: ident,
     time: TimeBindingSchema,
     alias_org_context: z.string().min(1).optional(),
+  }),
+  z.strictObject({
+    ...base,
+    op: z.literal("survey_summarize"),
+    source: ident,
+    time: TimeBindingSchema,
+    where: ExprSchema.optional(),
+    answer_derive: derivedColumns.optional(),
+    group_by: z.array(columnRef),
+    measures: z.record(userIdent, MeasureSpecSchema),
+    alias_org_context: z.string().min(1).optional(),
+  }),
+  z.strictObject({
+    ...base,
+    op: z.literal("attach_survival"),
+    input: nodeId,
+    source: ident,
+    time: TimeBindingSchema,
+    entity_col: columnRef,
+    extra_on: joinKeys.optional(),
+    right_prefix: userIdent.optional(),
+    horizon_guard: HorizonGuardSchema.optional(),
   }),
   z.strictObject({
     ...base,
@@ -401,14 +462,7 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z.discriminatedUnion("op", [
     ...base,
     op: z.literal("derive"),
     input: nodeId,
-    columns: z.record(
-      userIdent,
-      z.strictObject({
-        expr: ExprSchema,
-        title: z.string().optional(),
-        quantity: quantity.optional(),
-      }),
-    ),
+    columns: derivedColumns,
   }),
   z.strictObject({
     ...base,
@@ -424,7 +478,7 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z.discriminatedUnion("op", [
     left: nodeId,
     right: nodeId,
     join_type: z.enum(["inner", "left", "semi", "anti"]),
-    on: z.array(z.strictObject({ left: columnRef, right: columnRef })),
+    on: joinKeys,
     right_prefix: userIdent.optional(),
     org_attribution: z
       .strictObject({
@@ -546,6 +600,7 @@ export const AnalysisUnitSchema: z.ZodType<AnalysisUnit> = z.strictObject({
 export function nodeInputs(node: GraphNode): string[] {
   switch (node.op) {
     case "scan":
+    case "survey_summarize":
     case "call":
       return [];
     case "join":
@@ -561,8 +616,13 @@ export function nodeInputs(node: GraphNode): string[] {
 export function primaryInput(node: GraphNode): string | undefined {
   if (node.op === "join") return node.left;
   if (node.op === "union") return node.inputs[0];
-  if (node.op === "scan" || node.op === "call") return undefined;
+  if (node.op === "scan" || node.op === "survey_summarize" || node.op === "call") return undefined;
   return node.input;
+}
+
+/** Catalog source read directly by a root node. */
+export function rootSource(node: GraphNode): string | undefined {
+  return node.op === "scan" || node.op === "survey_summarize" ? node.source : undefined;
 }
 
 function graphError(message: string, node_id = ""): KernelDiagnostic {
@@ -628,59 +688,89 @@ export function parseUnit(input: unknown): AnalysisUnit {
   return result.unit;
 }
 
-export function exprColumns(expr: Expr): string[] {
-  const out: string[] = [];
-  const walk = (e: Expr) => {
-    switch (e.kind) {
-      case "col":
-        out.push(e.name);
-        return;
-      case "binary":
-        walk(e.left);
-        walk(e.right);
-        return;
-      case "unary":
-        walk(e.arg);
-        return;
-      case "in_set":
-        walk(e.arg);
-        e.values.forEach(walk);
-        return;
-      case "contains":
-        walk(e.arg);
-        walk(e.value);
-        return;
-      case "case_when":
-        for (const b of e.branches) {
-          walk(b.when);
-          walk(b.result);
-        }
-        if (e.else) walk(e.else);
-        return;
-      case "coalesce":
-        e.args.forEach(walk);
-        return;
-      case "date_diff":
-        walk(e.from);
-        walk(e.to);
-        return;
-      case "date_trunc":
-      case "extract":
-        walk(e.arg);
-        return;
-      case "time_eval": {
-        let t: TimeExpr = e.time;
-        while ("of" in t) t = t.of;
-        if (t.kind === "event_col") out.push(t.column);
-        return;
-      }
-      default:
-        return;
-    }
-  };
-  walk(expr);
-  return out;
+export function exprChildren(e: Expr): Expr[] {
+  switch (e.kind) {
+    case "binary":
+      return [e.left, e.right];
+    case "unary":
+    case "date_trunc":
+    case "extract":
+      return [e.arg];
+    case "in_set":
+      return [e.arg, ...e.values];
+    case "contains":
+      return [e.arg, e.value];
+    case "case_when":
+      return [...e.branches.flatMap((b) => [b.when, b.result]), ...(e.else ? [e.else] : [])];
+    case "coalesce":
+      return e.args;
+    case "date_diff":
+      return [e.from, e.to];
+    default:
+      return [];
+  }
 }
+
+export function exprColumns(expr: Expr): string[] {
+  if (expr.kind === "col") return [expr.name];
+  if (expr.kind !== "time_eval") return exprChildren(expr).flatMap(exprColumns);
+  let t: TimeExpr = expr.time;
+  while ("of" in t) t = t.of;
+  return t.kind === "event_col" ? [t.column] : [];
+}
+
+export type ExprType = ScalarType | "null";
+
+export function sameFamily(a: ExprType, b: ExprType): boolean {
+  if (a === "null" || b === "null" || a === b) return true;
+  const temporal = new Set<ExprType>(["date", "timestamp", "string"]);
+  return temporal.has(a) && temporal.has(b);
+}
+
+function paramScalar(def: ParamDef): ScalarType {
+  if (def.type === "string" || def.type === "string_list") return "string";
+  if (def.type === "number" || def.type === "number_list" || def.type === "year") return "number";
+  return def.type === "boolean" ? "boolean" : "date";
+}
+
+export const ARITHMETIC = new Set(["+", "-", "*", "/", "safe_div"]);
+
+/** Static scalar of an expression; shared with the compiler to place date casts. */
+export function exprScalar(
+  e: Expr,
+  columns: (name: string) => ScalarType | undefined,
+  params: Map<string, ParamDef>,
+): ExprType {
+  switch (e.kind) {
+    case "lit":
+      if (e.value === null) return "null";
+      return e.scalar ?? (typeof e.value as "string" | "number" | "boolean");
+    case "col":
+      return columns(e.name) ?? "null";
+    case "param": {
+      const def = params.get(e.name);
+      return def ? paramScalar(def) : "null";
+    }
+    case "binary":
+      return ARITHMETIC.has(e.op) ? "number" : "boolean";
+    case "unary":
+    case "in_set":
+    case "contains":
+      return "boolean";
+    case "case_when":
+      return exprScalar(e.branches[0]!.result, columns, params);
+    case "coalesce":
+      return exprScalar(e.args[0]!, columns, params);
+    case "date_diff":
+    case "extract":
+      return "number";
+    case "date_trunc":
+    case "time_eval":
+      return "date";
+  }
+}
+
+export const isDate = (t: ExprType) => t === "date" || t === "timestamp";
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -712,6 +802,7 @@ export function renameNodeRefs(
   const n = { ...node, id: renameSelf ? rename(node.id) : node.id } as GraphNode;
   switch (n.op) {
     case "scan":
+    case "survey_summarize":
     case "call":
       return n;
     case "join":

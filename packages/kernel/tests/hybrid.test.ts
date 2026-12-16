@@ -341,10 +341,15 @@ const PLUGIN_SCHEMA = {
   repeat_promotions: { scalar: "number", title: "重复晋升" },
   mean_gap_months: { scalar: "number", title: "平均晋升间隔" },
   promotion_rate: { scalar: "number", title: "晋升率", quantity: "rate" },
+  still_active: { scalar: "number", title: "仍在职" },
+  respondents: { scalar: "number", title: "答卷数" },
   size_band: { scalar: "string", title: "规模档" },
 } as const;
 
-/** Exercises scan, filter, union, dedupe, window, derive, aggregate, join, select, sort_limit and plugin. */
+/**
+ * Exercises scan, filter, union, dedupe, window, derive, attach_survival, aggregate,
+ * survey_summarize, join, select, sort_limit and plugin.
+ */
 const allOpsHybrid = {
   id: "all_ops",
   title: "晋升节奏",
@@ -381,14 +386,24 @@ const allOpsHybrid = {
       },
     },
     {
+      id: "with_status",
+      op: "attach_survival",
+      from: "gaps",
+      source: "employment_survival",
+      at: "clock",
+      entity_col: "employee_id",
+      prefix: "surv_",
+    },
+    {
       id: "by_org",
       op: "aggregate",
-      from: "gaps",
+      from: "with_status",
       by: ["org_name"],
       measures: {
         promotions: { op: "count" },
         repeat_promotions: { op: "sum", column: "is_repeat" },
         avg_gap: { op: "avg", column: "gap_months", where: "gap_months IS NOT NULL" },
+        still_active: { op: "count", where: "surv_employment_status = 'active'" },
       },
     },
     { id: "hc", op: "scan", source: "staff_snapshot", at: "clock" },
@@ -409,9 +424,26 @@ const allOpsHybrid = {
       org_attribution: "left",
     },
     {
+      id: "pulse",
+      op: "survey_summarize",
+      source: "enps_survey",
+      latest_on_or_before: "clock",
+      by: ["org_name"],
+      measures: { respondents: { op: "count", title: "答卷数" } },
+    },
+    {
+      id: "with_pulse",
+      op: "left_join",
+      left: "joined",
+      right: "pulse",
+      on: ["org_name"],
+      prefix: "pulse_",
+      org_attribution: "left",
+    },
+    {
       id: "rates",
       op: "derive",
-      from: "joined",
+      from: "with_pulse",
       cols: { promotion_rate: { expr: "promotions / hc_headcount", quantity: "rate" } },
     },
     {
@@ -424,6 +456,8 @@ const allOpsHybrid = {
         "repeat_promotions",
         "avg_gap AS mean_gap_months",
         "promotion_rate",
+        "still_active",
+        "pulse_respondents AS respondents",
       ],
     },
     {
@@ -559,6 +593,23 @@ describe("Strict-Op Hybrid compilation", () => {
       right_prefix: "hc_",
       org_attribution: { mode: "left" },
     });
+    assert.deepEqual(byId.get("with_status"), {
+      id: "with_status",
+      op: "attach_survival",
+      input: "gaps",
+      source: "employment_survival",
+      time: { mode: "at", point: clock },
+      entity_col: "employee_id",
+      right_prefix: "surv_",
+    });
+    assert.deepEqual(byId.get("pulse"), {
+      id: "pulse",
+      op: "survey_summarize",
+      source: "enps_survey",
+      time: { mode: "latest_on_or_before", point: clock },
+      group_by: ["org_name"],
+      measures: { respondents: { op: "count", title: "答卷数" } },
+    });
     assert.deepEqual(byId.get("trimmed"), {
       id: "trimmed",
       op: "select",
@@ -569,6 +620,8 @@ describe("Strict-Op Hybrid compilation", () => {
         { column: "repeat_promotions" },
         { column: "avg_gap", as: "mean_gap_months" },
         { column: "promotion_rate" },
+        { column: "still_active" },
+        { column: "pulse_respondents", as: "respondents" },
       ],
     });
     assert.deepEqual(byId.get("ranked"), {
@@ -937,11 +990,11 @@ describe("lossless round-trip with DuckDB parity", () => {
     await assertRoundTripParity(compileHybridUnit(callerHybrid()), VIEWERS.all, NOV, registry);
   });
 
-  test("all twelve operators survive the round trip", async () => {
+  test("all fourteen operators survive the round trip", async () => {
     const u = compileHybridUnit(allOpsHybrid);
     const caller = compileHybridUnit(callerHybrid());
     const ops = new Set([...u.nodes, ...caller.nodes].map((n) => n.op));
-    assert.equal(ops.size, 12);
+    assert.equal(ops.size, 14);
     const r = await assertRoundTripParity(u, VIEWERS.all, NOV, new UnitRegistry(), {
       size_band: sizeBand,
     });
@@ -979,10 +1032,12 @@ describe("lossless round-trip with DuckDB parity", () => {
     });
     assert.deepEqual(byId.get("joined"), {
       id: "joined",
-      op: "left_join",
-      left: "checkpoint",
-      right: "surv",
-      on: ["employee_id", "check_month = status_month"],
+      op: "attach_survival",
+      from: "checkpoint",
+      source: "employment_survival",
+      time: "all_history",
+      entity_col: "employee_id",
+      extra_on: ["check_month = status_month"],
       right_prefix: "s_",
       horizon_guard: {
         anchor_col: "promotion_date",
@@ -1179,6 +1234,8 @@ describe("v3_universal workspace instructions", () => {
     assert.match(l1!, /"time": "at\(clock\)"/);
     for (const op of [
       "scan",
+      "survey_summarize",
+      "attach_survival",
       "call",
       "filter",
       "select",

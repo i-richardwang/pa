@@ -1,132 +1,90 @@
 import {
+  anonymousKey,
+  entityKey,
   isPersonIdentity,
   orgColumns,
-  supportKey,
   type Catalog,
   type PublicationManifest,
   type SourceSpec,
 } from "./catalog.ts";
 import {
+  ARITHMETIC,
   dedupeDiagnostics,
+  exprChildren,
   exprColumns,
-  instantiateCall,
-  primaryInput,
-  topoSort,
+  exprScalar,
+  isDate,
+  nodeInputs,
+  sameFamily,
   validateUnit,
+  type ExprType,
   type AggregateNode,
   type AnalysisUnit,
-  type CallNode,
+  type AttachSurvivalNode,
   type ColumnSpec,
   type DedupeNode,
   type DeriveNode,
   type Expr,
   type FilterNode,
   type GraphNode,
+  type GraphOp,
+  type JoinKeyPair,
   type JoinNode,
   type MeasureSpec,
-  type OrderSpec,
   type ParamDef,
   type ScanNode,
   type SelectNode,
   type SortLimitNode,
+  type SurveySummarizeNode,
   type TransformPluginNode,
   type UnionNode,
   type UnitResolver,
   type WindowNode,
 } from "./ir.ts";
+import { anchorSource, isTimeParam, linkCalls, resolveParams, type CallOrigin } from "./linker.ts";
+import {
+  cohortMasking,
+  countsKey,
+  flagsOf,
+  measureGuard,
+  missingGuardColumns,
+  SUPPRESSION_PREFIX,
+  suppressionPlanner,
+  type AggregateSuppression,
+  type SuppressionCondition,
+  type UnionFlag,
+} from "./suppression.ts";
 import {
   classifyTimeExpr,
   eventColumns,
   evalTimeExpr,
-  paramValueToDate,
   resolveClock,
   timeExprParams,
   watermarkDate,
   type ClockPoint,
   type ClockSpec,
+  type HorizonGuard,
   type TimeBinding,
   type TimeExpr,
 } from "./temporal.ts";
 import {
   diagnostic,
   KernelError,
+  type CohortRelation,
   type ColumnType,
   type DiagnosticCode,
+  type DrillLineage,
+  type EntityRelation,
   type KernelDiagnostic,
+  type KGuard,
   type OutputColumn,
+  type RelationType,
   type ScalarType,
-  type SourceRole,
   type ViewerContext,
 } from "./types.ts";
 
 export const CLOCK_POINT = "__clock_point";
 export const CLOCK_LABEL = "__clock_label";
-export const SUPPRESSION_PREFIX = "__k_sup_";
-const INTERNAL_PREFIX = "__";
-
-/** Ordered `entity_row < entity_grouped < cohort_aggregated`. */
-export type RelationGrain = "entity_row" | "entity_grouped" | "cohort_aggregated";
-const GRAIN_RANK: Record<RelationGrain, number> = {
-  entity_row: 0,
-  entity_grouped: 1,
-  cohort_aggregated: 2,
-};
-/** Lattice meet: the finer of two grains. */
-export function meetGrain(a: RelationGrain, b: RelationGrain): RelationGrain {
-  return GRAIN_RANK[a] <= GRAIN_RANK[b] ? a : b;
-}
-
-/** The single aggregation a result cell can be expanded through into entity records. */
-export interface DrillLineage {
-  pre_node_id: string;
-  agg_node_id: string;
-  /** Output column key -> pre-aggregation group_by column key. */
-  output_to_group: Record<string, string>;
-  /** True when the aggregate's input relation itself carries `__clock_label`. */
-  pre_clocked: boolean;
-}
-
-/** An undischarged entity-level k-anonymity obligation that the next aggregate must verify. */
-export interface SupportObligation {
-  /** Distinct-count entity/anonymous key column; `undefined` falls back to `count(*)`. */
-  column?: string;
-  k: number;
-}
-
-export interface RelationType {
-  columns: Record<string, ColumnType>;
-  clocked: boolean;
-  /** `suppression_flags` is non-empty. */
-  has_support: boolean;
-  grain: RelationGrain;
-  /** Entities whose row-level keys identify individual records of this relation. */
-  row_entities: string[];
-  /** Rows are still individual records of a drillable entity source. */
-  drillable_entity_base: boolean;
-  drill_source?: DrillLineage;
-  /** Every `__k_sup_*` boolean column carried by this relation's SQL. */
-  suppression_flags: string[];
-  /** Flags marking a whole upstream group below k; excluded by later `count(*)`. */
-  row_suppression_flags: string[];
-  /** Undischarged k-anonymity obligations from pre-aggregation k > 0 branches. */
-  support_obligations: SupportObligation[];
-  /** Entity of an `entity_survival` scan, until the stream is anchored by a join. */
-  survival_entity?: string;
-  org_scoped: boolean;
-  org_context: string | null;
-  org_columns: string[];
-  strict_anonymous: boolean;
-  sensitivity: string[];
-  k_anonymity: number;
-  support_key?: string;
-  withheld_pii: string[];
-  survival_unanchored: boolean;
-  /** Time column of a stock-carrying source still present in the relation. */
-  period_column?: string;
-  /** Rows span more than one period of `period_column` without per-entity deduplication. */
-  multi_period: boolean;
-  sources: string[];
-}
 
 export type RlsPlan =
   | { kind: "all" }
@@ -137,6 +95,7 @@ export interface ScanPlan {
   source: SourceSpec;
   projected: { name: string; pseudonym: boolean }[];
   rls: RlsPlan;
+  /** The read is evaluated once per clock point. */
   clock_relative: boolean;
 }
 
@@ -149,44 +108,6 @@ export interface JoinPlan {
   horizon?: { watermark?: string; flag?: string };
 }
 
-/** How an aggregate establishes k-anonymity support; kept for inspection and narration. */
-export type SupportPlan =
-  | { kind: "distinct"; column: string }
-  | { kind: "count" }
-  | { kind: "inherited" }
-  | null;
-
-export type GuardPredicate = { kind: "where"; expr: Expr } | { kind: "not_null"; column: string };
-
-/** SQL of a `__k_sup_*` flag; TRUE means the guarded values are suppressed. */
-export type SuppressionCondition =
-  /** Entity-level input: distinct support on `support_key` (filtered by `predicates`) is below `k`. */
-  | { kind: "below_k"; k: number; support_key?: string; predicates: GuardPredicate[] }
-  /** Cohort-level input: suppressed rows were present and no unsuppressed value remained. */
-  | { kind: "residual"; flags: string[]; column?: string }
-  | { kind: "any"; parts: SuppressionCondition[] };
-
-export interface AggregateSuppression {
-  flags: { name: string; condition: SuppressionCondition }[];
-  /** Measure -> its masking flag and the input flags whose rows it never reads. */
-  measures: Record<string, { flag?: string; exclude: string[] }>;
-}
-
-/** Per output column of a union: the unified flag and each branch's flags it ORs together. */
-export interface UnionFlag {
-  name: string;
-  branches: string[][];
-}
-
-export interface CallOrigin {
-  call_id: string;
-  unit_id: string;
-  version: string;
-  title: string;
-  status: AnalysisUnit["status"];
-  args: CallNode["args"];
-}
-
 export interface CheckedNode {
   node: GraphNode;
   type: RelationType;
@@ -194,9 +115,9 @@ export interface CheckedNode {
   cross_clock?: boolean;
   /** Per-input cross flags for unions. */
   union_cross?: boolean[];
+  /** Source read of `scan`, `survey_summarize` and `attach_survival`. */
   scan?: ScanPlan;
   join?: JoinPlan;
-  support?: SupportPlan;
   suppression?: AggregateSuppression;
   union_flags?: UnionFlag[];
   /** Set on callee nodes inlined for a `call`; the call node itself aliases `alias_of`. */
@@ -233,286 +154,143 @@ export interface CheckInput {
   params?: Record<string, unknown>;
   /** When provided, `transform_plugin` nodes are also checked against registered plugin ids. */
   plugin_ids?: readonly string[];
-  /** Reject outputs that are not `cohort_aggregated` even without k-anonymity. */
+  /** Reject entity-layer outputs even without k-anonymity. */
   require_aggregated?: boolean;
 }
 
-const SUGGEST = {
-  pii: "请改用假名化键做关联或计数，或申请实名下钻权限",
-  identity: "个人假名键仅可用于关联、去重分区与 count_distinct，请改为聚合后输出",
-  anonymous: "匿名问卷只能按部门 ID、组织名等共享非个人维度关联",
-  strictFilter: "匿名问卷仅允许对安全切片维度做等值或枚举筛选，以及时间范围筛选",
-  strictGroup: "匿名问卷仅允许按 safe_slice_dimensions 中的维度和观察时点分组",
-  survival: "先以已授权的队列作为左侧，再以 left/semi join 关联全局存续流",
-  attribution: "请在 join 上声明 org_attribution（left / right / explicit）指定组织归属",
-  sensitivity: "请移除敏感字段，或申请对应敏感域授权",
-  additivity: "存量请先按期去重或按期分组后再汇总；比率请用 safe_ratio 由分子分母重算",
-  strictRows: "匿名问卷在聚合前只能对作答数值做行内换算，切片请用 filter 或 aggregate 分组",
-  conditional:
-    "请改用 filter、group_by 或 aggregate 的 measure.where 表达条件汇总，以便内核精确校验子群基数",
-  rowOutput: "请以 aggregate 汇总后输出；逐人记录只能通过受控单元格下钻查看",
-} as const;
+const HINT: Partial<Record<DiagnosticCode, string>> = {
+  TYPE_MISMATCH: "请检查两侧字段或表达式的数据类型",
+  COLUMN_CONFLICT: "请换一个字段名，或设置 right_prefix / as 区分",
+  PII_UNAUTHORIZED: "请改用假名化键做关联或计数，或申请实名下钻权限",
+  IDENTITY_LEAK_FORBIDDEN: "个人假名键仅可用于关联、去重分区与 count_distinct，请改为聚合后输出",
+  ANONYMOUS_ENTITY_JOIN_FORBIDDEN: "请用 survey_summarize 汇总后再按部门等共享维度关联",
+  STRICT_ANONYMOUS_FILTER_FORBIDDEN:
+    "survey_summarize.where 仅允许安全切片维度的等值/枚举筛选与时间范围；作答换算与条件计数只能引用作答字段",
+  STRICT_ANONYMOUS_GROUP_FORBIDDEN: "仅允许按 safe_slice_dimensions 中的维度和问卷时间分组",
+  SURVIVAL_REQUIRES_SCOPED_ANCHOR: "请用 attach_survival 按实体键补充到已授权的明细队列上",
+  ORG_ATTRIBUTION_AMBIGUOUS: "请在 join 上声明 org_attribution（left / right / explicit）",
+  SENSITIVITY_UNAUTHORIZED: "请移除敏感字段，或申请对应敏感域授权",
+  ADDITIVITY_VIOLATION: "存量请先按期去重或按期分组后再汇总；比率请用 safe_ratio 由分子分母重算",
+  K_ANONYMITY_ROW_OUTPUT_FORBIDDEN: "请先 aggregate 到非个体维度；逐人记录只能通过受控下钻查看",
+  PLUGIN_NOT_REGISTERED: "请先在执行器中注册该插件的纯函数实现",
+};
+const CONDITIONAL_HINT =
+  "请改用 filter、group_by 或 aggregate 的 measure.where 表达条件汇总，以便内核精确校验子群基数";
 
-const TIME_PARAM_TYPES = new Set(["date", "month", "year"]);
-const DRILLABLE_ROLES = new Set<SourceRole>(["entity_state", "entity_event", "process_event"]);
+type Fail = (code: DiagnosticCode, message: string, hint?: string) => void;
 
-function union<T>(...lists: T[][]): T[] {
-  return [...new Set(lists.flat())];
+const union = <T>(...lists: T[][]): T[] => [...new Set(lists.flat())];
+const isClock = (name: string) => name === CLOCK_LABEL || name === CLOCK_POINT;
+
+function protection(flags: string[]): Pick<ColumnType, "suppression_flags"> {
+  return flags.length ? { suppression_flags: flags } : {};
 }
 
-function mergeObligations(...lists: SupportObligation[][]): SupportObligation[] {
-  const byKey = new Map<string, SupportObligation>();
-  for (const ob of lists.flat()) {
-    if (ob.k <= 0) continue;
-    const key = ob.column ?? "";
-    const prev = byKey.get(key);
-    if (!prev || ob.k > prev.k)
-      byKey.set(key, { ...(ob.column && { column: ob.column }), k: ob.k });
-  }
-  return [...byKey.values()];
+/** A grouping column on the far side of an aggregate: entity-side tracking does not cross it. */
+function dimension(c: ColumnType): ColumnType {
+  const { suppression_flags, conditional_derived: _, non_null_deps: __, ...plain } = c;
+  return { ...plain, role: "dimension", ...protection(suppression_flags ?? []) };
 }
 
-function exprChildren(e: Expr): Expr[] {
-  switch (e.kind) {
-    case "binary":
-      return [e.left, e.right];
-    case "unary":
-      return [e.arg];
-    case "in_set":
-      return [e.arg, ...e.values];
-    case "contains":
-      return [e.arg, e.value];
-    case "case_when":
-      return [...e.branches.flatMap((b) => [b.when, b.result]), ...(e.else ? [e.else] : [])];
-    case "coalesce":
-      return e.args;
-    case "date_diff":
-      return [e.from, e.to];
-    case "date_trunc":
-    case "extract":
-      return [e.arg];
-    default:
-      return [];
-  }
+/** A `case_when` branch selects values by a row condition. */
+function conditionalExpr(e: Expr): boolean {
+  const own = e.kind === "case_when" && e.branches.some((b) => exprColumns(b.when).length > 0);
+  return own || exprChildren(e).some(conditionalExpr);
 }
 
-function someExpr(e: Expr, test: (x: Expr) => boolean): boolean {
-  return test(e) || exprChildren(e).some((c) => someExpr(c, test));
-}
-
-/** Columns that a `coalesce` anywhere in `e` can hide the nullness of. */
+/** Columns whose nullness a `coalesce` anywhere in `e` can hide. */
 function coalesceRefs(e: Expr): string[] {
-  const out: string[] = [];
-  someExpr(e, (x) => {
-    if (x.kind === "coalesce") out.push(...x.args.flatMap(exprColumns));
-    return false;
-  });
-  return union(out);
+  const own = e.kind === "coalesce" ? e.args.flatMap(exprColumns) : [];
+  return union(own, ...exprChildren(e).map(coalesceRefs));
 }
 
-function flagsOf(rel: RelationType, names: Iterable<string>): string[] {
-  return union(...[...names].map((n) => rel.columns[n]?.suppression_flags ?? []));
+/** Remaps `non_null_deps` through a projection; an unaddressable dependency makes it conditional. */
+function remapDeps(columns: ColumnType[], to: (n: string) => string | undefined) {
+  for (const col of columns) {
+    const deps = col.non_null_deps?.map(to);
+    if (!deps) continue;
+    if (deps.every((d): d is string => d !== undefined)) col.non_null_deps = deps;
+    else col.conditional_derived = true;
+  }
 }
 
-function protection(flags: string[]): Pick<ColumnType, "k_protected" | "suppression_flags"> {
-  return flags.length ? { k_protected: true, suppression_flags: flags } : {};
+/** Columns an expression or measure resolves against; entity relations also explain withheld PII. */
+interface Scope {
+  columns: Record<string, ColumnType>;
+  clocked: boolean;
+  withheld_pii?: string[];
 }
 
-/** Pre-aggregation rows of a k-anonymity source on the governed tier. */
-function guardedRows(rel: RelationType): boolean {
-  return !rel.strict_anonymous && rel.support_obligations.length > 0;
+/** A relation-shaped scope that measures can be checked against. */
+interface RowScope extends Scope {
+  sensitivity: string[];
+  multi_period: boolean;
+  period_column?: string;
+  k_guard?: KGuard;
 }
 
-/** Pre-aggregation rows of a strict-anonymous source. */
-function strictRows(rel: RelationType): boolean {
-  return rel.strict_anonymous && rel.grain !== "cohort_aggregated";
+interface Ctx extends CheckInput {
+  diags: KernelDiagnostic[];
+  defs: Map<string, ParamDef>;
+  timeEnds: Record<string, string>;
+  timeStarts: Record<string, string>;
+  points: ClockPoint[];
 }
 
-function lineage(
-  input: RelationType,
-  drill: DrillLineage | undefined,
-): Pick<RelationType, "drillable_entity_base" | "drill_source"> {
-  return {
-    drillable_entity_base: input.drillable_entity_base && !input.strict_anonymous,
-    drill_source: drill,
+function at(ctx: Ctx, nodeId: string): Fail {
+  return (code, message, hint) => {
+    ctx.diags.push(diagnostic(code, nodeId, message, hint ?? HINT[code] ?? "请按提示修正分析图"));
   };
 }
 
-function uniqueName(base: string, taken: Set<string>): string {
-  let name = base;
-  for (let i = 2; taken.has(name); i++) name = `${base}_${i}`;
-  taken.add(name);
-  return name;
+function internalColumn(rel: Scope, name: string): ColumnType | undefined {
+  if (!rel.clocked || !isClock(name)) return undefined;
+  const [scalar, title] = name === CLOCK_LABEL ? ["string", "观察时点"] : ["date", "观察时点日期"];
+  return { scalar: scalar as ScalarType, title, sensitivity: [], role: "dimension" };
 }
 
-interface Ctx {
-  diags: KernelDiagnostic[];
-  catalog: Catalog;
-  viewer: ViewerContext;
-  manifest: PublicationManifest;
-  params: Map<string, ParamDef>;
-  timeParams: Record<string, string>;
-  timeParamStarts: Record<string, string>;
-  points: ClockPoint[];
-  pluginIds?: Set<string>;
-  requireAggregated: boolean;
-}
-
-function report(
-  ctx: Ctx,
-  code: DiagnosticCode,
-  nodeId: string,
-  message: string,
-  suggestion: string,
-) {
-  ctx.diags.push(diagnostic(code, nodeId, message, suggestion));
-}
-
-function internalColumn(rel: RelationType, name: string): ColumnType | undefined {
-  const base = { sensitivity: [] as string[], time_column: false };
-  if (rel.clocked && name === CLOCK_LABEL)
-    return { ...base, scalar: "string", title: "观察时点", role: "dimension", safe_slice: true };
-  if (rel.clocked && name === CLOCK_POINT)
-    return { ...base, scalar: "date", title: "观察时点日期", role: "dimension", safe_slice: true };
-  return undefined;
-}
-
-function lookup(
-  ctx: Ctx,
-  nodeId: string,
-  rel: RelationType,
-  name: string,
-  allowPseudonym: boolean,
-): ColumnType | undefined {
+function lookup(fail: Fail, rel: Scope, name: string, allowPseudonym: boolean) {
   const col = rel.columns[name] ?? internalColumn(rel, name);
-  if (!col) {
-    if (rel.withheld_pii.includes(name))
-      report(
-        ctx,
-        "PII_UNAUTHORIZED",
-        nodeId,
-        `字段「${name}」为实名信息，当前查看者无实名下钻权限，已在读取边界移除`,
-        SUGGEST.pii,
-      );
-    else
-      report(
-        ctx,
-        "REFERENCE_UNKNOWN",
-        nodeId,
-        `字段「${name}」在上游结果中不存在`,
-        `可用字段：${Object.keys(rel.columns).join("、")}`,
-      );
-    return undefined;
-  }
-  if (!allowPseudonym && col.identity?.class === "join_only_pseudonym")
-    report(
-      ctx,
-      "IDENTITY_LEAK_FORBIDDEN",
-      nodeId,
-      `个人假名键「${name}」只能用于关联、去重与去重计数，不能参与计算、筛选、排序或输出`,
-      SUGGEST.identity,
+  if (!col && rel.withheld_pii?.includes(name))
+    fail("PII_UNAUTHORIZED", `字段「${name}」为实名信息，当前查看者无实名下钻权限`);
+  else if (!col)
+    fail(
+      "REFERENCE_UNKNOWN",
+      `字段「${name}」在上游结果中不存在`,
+      `可用字段：${Object.keys(rel.columns).join("、")}`,
     );
+  else if (!allowPseudonym && col.identity?.class === "join_only_pseudonym")
+    fail("IDENTITY_LEAK_FORBIDDEN", `个人假名键「${name}」只能用于关联、去重与去重计数`);
   return col;
 }
 
-type ExprType = ScalarType | "null";
-
-function sameFamily(a: ExprType, b: ExprType): boolean {
-  if (a === "null" || b === "null" || a === b) return true;
-  const temporal = new Set<ExprType>(["date", "timestamp", "string"]);
-  return temporal.has(a) && temporal.has(b);
-}
-
-function paramScalar(def: ParamDef): ScalarType {
-  switch (def.type) {
-    case "string":
-    case "string_list":
-      return "string";
-    case "number":
-    case "number_list":
-    case "year":
-      return "number";
-    case "boolean":
-      return "boolean";
-    default:
-      return "date";
-  }
-}
-
-/** Static scalar of an expression; shared with the compiler to place date casts. */
-export function exprScalar(
-  e: Expr,
-  columns: (name: string) => ScalarType | undefined,
-  params: Map<string, ParamDef>,
-): ExprType {
-  switch (e.kind) {
-    case "lit":
-      if (e.value === null) return "null";
-      return e.scalar ?? (typeof e.value as "string" | "number" | "boolean");
-    case "col":
-      return columns(e.name) ?? "null";
-    case "param": {
-      const def = params.get(e.name);
-      return def ? paramScalar(def) : "null";
-    }
-    case "binary":
-      return ["+", "-", "*", "/", "safe_div"].includes(e.op) ? "number" : "boolean";
-    case "unary":
-    case "in_set":
-    case "contains":
-      return "boolean";
-    case "case_when":
-      return exprScalar(e.branches[0]!.result, columns, params);
-    case "coalesce":
-      return exprScalar(e.args[0]!, columns, params);
-    case "date_diff":
-    case "extract":
-      return "number";
-    case "date_trunc":
-    case "time_eval":
-      return "date";
-  }
-}
-
-function checkTime(
-  ctx: Ctx,
-  nodeId: string,
-  t: TimeExpr,
-  rel: RelationType | undefined,
-  allowEvent: boolean,
-): { clock: boolean } {
+/** Checks a time expression; returns whether it is relative to the observation clock. */
+function checkTime(ctx: Ctx, fail: Fail, t: TimeExpr, rel: Scope | undefined): boolean {
   const cls = classifyTimeExpr(t);
-  if (cls === "event_rel") {
-    if (!allowEvent || !rel) {
-      report(
-        ctx,
-        "TIME_BINDING_INVALID",
-        nodeId,
-        "数据源读取的时间绑定只能使用观察时钟相对或绝对时间，不能引用记录自身事件时间",
-        "将事件相对时间移到 derive / filter / join 的 time_eval 或 horizon_guard 中",
-      );
-      return { clock: false };
-    }
+  if (cls === "event_rel" && !rel)
+    fail(
+      "TIME_BINDING_INVALID",
+      "数据源读取的时间绑定只能使用观察时钟相对或绝对时间，不能引用记录自身事件时间",
+      "将事件相对时间移到 derive / filter / join 的 time_eval 或 horizon_guard 中",
+    );
+  else if (cls === "event_rel")
     for (const c of eventColumns(t)) {
-      const col = lookup(ctx, nodeId, rel, c, false);
-      if (col && col.scalar !== "date" && col.scalar !== "timestamp")
-        report(ctx, "TYPE_MISMATCH", nodeId, `事件时间列「${c}」不是日期类型`, "请选择日期列");
+      const col = lookup(fail, rel!, c, false);
+      if (col && !isDate(col.scalar)) fail("TYPE_MISMATCH", `事件时间列「${c}」不是日期类型`);
     }
-  }
   for (const p of timeExprParams(t)) {
-    const def = ctx.params.get(p);
-    if (!def)
-      report(ctx, "REFERENCE_UNKNOWN", nodeId, `时间参数「${p}」未声明`, "在 params 中声明该参数");
-    else if (!TIME_PARAM_TYPES.has(def.type))
-      report(
-        ctx,
-        "PARAM_INVALID",
-        nodeId,
-        `参数「${p}」不是时间类型`,
-        "时间参数须为 date / month / year",
-      );
+    const def = ctx.defs.get(p);
+    if (!def) fail("REFERENCE_UNKNOWN", `时间参数「${p}」未声明`, "在 params 中声明该参数");
+    else if (!isTimeParam(def))
+      fail("PARAM_INVALID", `参数「${p}」不是时间类型`, "时间参数须为 date / month / year");
   }
-  return { clock: cls === "clock_rel" };
+  return cls === "clock_rel";
+}
+
+/** Checks a source read binding; returns whether it is clock-relative. */
+function checkBinding(ctx: Ctx, fail: Fail, b: TimeBinding): boolean {
+  const times = b.mode === "all_history" ? [] : b.mode === "during" ? [b.from, b.to] : [b.point];
+  return times.map((t) => checkTime(ctx, fail, t, undefined)).includes(true);
 }
 
 interface ExprUse {
@@ -520,532 +298,488 @@ interface ExprUse {
   refs: Set<string>;
 }
 
+const newUse = (refs: string[] = []): ExprUse => ({ clock: false, refs: new Set(refs) });
+
 function checkExpr(
   ctx: Ctx,
-  nodeId: string,
-  rel: RelationType,
+  fail: Fail,
+  rel: Scope,
   e: Expr,
   use: ExprUse,
   allowPseudonym = false,
 ): ExprType {
-  const typeOf = (x: Expr) => checkExpr(ctx, nodeId, rel, x, use);
-  const mismatch = (message: string) =>
-    report(ctx, "TYPE_MISMATCH", nodeId, message, "请检查表达式两侧的数据类型");
-  switch (e.kind) {
-    case "lit":
-      return exprScalar(e, () => undefined, ctx.params);
-    case "col": {
-      use.refs.add(e.name);
-      const col = lookup(ctx, nodeId, rel, e.name, allowPseudonym);
-      return col?.scalar ?? "null";
-    }
-    case "param": {
-      const def = ctx.params.get(e.name);
-      if (!def) {
-        report(
-          ctx,
-          "REFERENCE_UNKNOWN",
-          nodeId,
-          `参数「${e.name}」未声明`,
-          "在 params 中声明该参数",
-        );
-        return "null";
-      }
-      return paramScalar(def);
-    }
-    case "binary": {
-      const l = typeOf(e.left);
-      const r = typeOf(e.right);
-      if (["+", "-", "*", "/", "safe_div"].includes(e.op)) {
-        if ((l !== "number" && l !== "null") || (r !== "number" && r !== "null"))
-          mismatch(`算术运算「${e.op}」的两侧必须是数值`);
-        return "number";
-      }
-      if (e.op === "and" || e.op === "or") {
-        if ((l !== "boolean" && l !== "null") || (r !== "boolean" && r !== "null"))
-          mismatch(`逻辑运算「${e.op}」的两侧必须是布尔条件`);
-        return "boolean";
-      }
-      if (!sameFamily(l, r)) mismatch(`比较运算两侧类型不一致（${l} 与 ${r}）`);
-      return "boolean";
-    }
-    case "unary": {
-      const isNullCheck = e.op !== "not";
-      const t = checkExpr(ctx, nodeId, rel, e.arg, use, isNullCheck && e.arg.kind === "col");
-      if (e.op === "not" && t !== "boolean" && t !== "null")
-        mismatch("「非」运算的参数必须是布尔条件");
-      return "boolean";
-    }
-    case "in_set": {
-      const t = typeOf(e.arg);
-      for (const v of e.values) {
-        const vt = typeOf(v);
-        if (!sameFamily(t, vt)) mismatch(`集合成员类型与字段类型不一致（${t} 与 ${vt}）`);
-      }
-      return "boolean";
-    }
-    case "contains":
-      typeOf(e.arg);
-      typeOf(e.value);
-      return "boolean";
-    case "case_when": {
-      for (const b of e.branches) {
-        if (typeOf(b.when) !== "boolean") mismatch("case_when 条件必须是布尔表达式");
-        typeOf(b.result);
-      }
-      if (e.else) typeOf(e.else);
-      return exprScalar(e, (n) => rel.columns[n]?.scalar, ctx.params);
-    }
-    case "coalesce":
-      return e.args.map(typeOf)[0]!;
-    case "date_diff":
-    case "date_trunc":
-    case "extract": {
-      const parts = e.kind === "date_diff" ? [e.from, e.to] : [e.arg];
-      for (const p of parts) {
-        const t = typeOf(p);
-        if (t !== "date" && t !== "timestamp" && t !== "string" && t !== "null")
-          mismatch(`${e.kind} 的参数必须是日期`);
-      }
-      return e.kind === "date_trunc" ? "date" : "number";
-    }
-    case "time_eval": {
-      for (const c of eventColumns(e.time)) use.refs.add(c);
-      if (checkTime(ctx, nodeId, e.time, rel, true).clock) use.clock = true;
-      return "date";
-    }
+  if (e.kind === "col") {
+    use.refs.add(e.name);
+    lookup(fail, rel, e.name, allowPseudonym);
+  } else if (e.kind === "param" && !ctx.defs.has(e.name))
+    fail("REFERENCE_UNKNOWN", `参数「${e.name}」未声明`, "在 params 中声明该参数");
+  else if (e.kind === "time_eval") {
+    for (const c of eventColumns(e.time)) use.refs.add(c);
+    use.clock = checkTime(ctx, fail, e.time, rel) || use.clock;
   }
+  const nullCheck = e.kind === "unary" && e.op !== "not" && e.arg.kind === "col";
+  const kids = exprChildren(e).map((c) => checkExpr(ctx, fail, rel, c, use, nullCheck));
+  const want = (types: ExprType[], ok: (t: ExprType) => boolean, message: string) => {
+    if (!types.every((t) => t === "null" || ok(t))) fail("TYPE_MISMATCH", message);
+  };
+  const [first, second] = [kids[0]!, kids[1]!];
+  if (e.kind === "binary" && ARITHMETIC.has(e.op))
+    want(kids, (t) => t === "number", `算术运算「${e.op}」的两侧必须是数值`);
+  else if (e.kind === "binary" && (e.op === "and" || e.op === "or"))
+    want(kids, (t) => t === "boolean", `逻辑运算「${e.op}」的两侧必须是布尔条件`);
+  else if (e.kind === "binary")
+    want([second], (t) => sameFamily(first, t), `比较运算两侧类型不一致（${first} 与 ${second}）`);
+  else if (e.kind === "unary" && e.op === "not")
+    want(kids, (t) => t === "boolean", "「非」运算的参数必须是布尔条件");
+  else if (e.kind === "in_set")
+    want(kids.slice(1), (t) => sameFamily(first, t), "集合成员类型与字段类型不一致");
+  else if (e.kind === "case_when") {
+    const whens = kids.filter((_, i) => i % 2 === 0 && i < e.branches.length * 2);
+    want(whens, (t) => t === "boolean", "case_when 条件必须是布尔表达式");
+  } else if (e.kind === "date_diff" || e.kind === "date_trunc" || e.kind === "extract")
+    want(kids, (t) => isDate(t) || t === "string", `${e.kind} 的参数必须是日期`);
+  const scalarOf = (n: string) => (rel.columns[n] ?? internalColumn(rel, n))?.scalar;
+  return exprScalar(e, scalarOf, ctx.defs);
 }
 
-function isValueExpr(e: Expr): boolean {
-  return e.kind === "lit" || e.kind === "param" || e.kind === "time_eval";
+function checkPredicate(ctx: Ctx, fail: Fail, rel: Scope, e: Expr, use: ExprUse) {
+  const t = checkExpr(ctx, fail, rel, e, use);
+  if (t !== "boolean" && t !== "null") fail("TYPE_MISMATCH", "筛选条件必须是布尔表达式");
 }
 
-function strictOrColumn(rel: RelationType, e: Expr): string | null {
-  const col = (x: Expr) =>
-    x.kind === "col" ? (rel.columns[x.name] ?? internalColumn(rel, x.name)) : undefined;
-  if (e.kind === "binary" && e.op === "or") {
-    const leftCol = strictOrColumn(rel, e.left);
-    const rightCol = strictOrColumn(rel, e.right);
-    return leftCol !== null && leftCol === rightCol ? leftCol : null;
-  }
-  if (e.kind === "binary" && e.op === "eq") {
-    const [c, v] = e.left.kind === "col" ? [e.left, e.right] : [e.right, e.left];
-    const t = col(c);
-    return c.kind === "col" && t?.safe_slice && isValueExpr(v) ? c.name : null;
-  }
-  if (e.kind === "in_set") {
-    const t = col(e.arg);
-    return e.arg.kind === "col" &&
-      t?.safe_slice &&
-      e.values.every((v) => v.kind === "lit" || v.kind === "param")
-      ? e.arg.name
-      : null;
-  }
-  return null;
-}
-
-function strictSafe(rel: RelationType, e: Expr): boolean {
-  const col = (x: Expr) =>
-    x.kind === "col" ? (rel.columns[x.name] ?? internalColumn(rel, x.name)) : undefined;
-  if (e.kind === "binary") {
-    if (e.op === "and") return strictSafe(rel, e.left) && strictSafe(rel, e.right);
-    if (e.op === "or") return strictOrColumn(rel, e) !== null;
-    if (e.op === "eq") {
-      const [c, v] = e.left.kind === "col" ? [e.left, e.right] : [e.right, e.left];
-      const t = col(c);
-      return !!t && isValueExpr(v) && (t.safe_slice || t.time_column);
-    }
-    if (["gt", "gte", "lt", "lte"].includes(e.op)) {
-      const [c, v] = e.left.kind === "col" ? [e.left, e.right] : [e.right, e.left];
-      const t = col(c);
-      return !!t && t.time_column && isValueExpr(v);
-    }
-    return false;
-  }
-  if (e.kind === "in_set") {
-    const t = col(e.arg);
-    return !!t && t.safe_slice && e.values.every((v) => v.kind === "lit" || v.kind === "param");
-  }
-  return false;
-}
-
-function checkPredicate(ctx: Ctx, nodeId: string, rel: RelationType, e: Expr, use: ExprUse) {
-  const t = checkExpr(ctx, nodeId, rel, e, use);
-  if (t !== "boolean" && t !== "null")
-    report(ctx, "TYPE_MISMATCH", nodeId, "筛选条件必须是布尔表达式", "请使用比较或逻辑运算");
-  if (rel.strict_anonymous && !strictSafe(rel, e))
-    report(
-      ctx,
-      "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
-      nodeId,
-      "强匿名数据只允许对安全切片维度做等值/枚举筛选（可用「且」组合）及时间范围筛选；禁止「非」「不等于」、非安全字段或跨字段「或」",
-      SUGGEST.strictFilter,
-    );
-}
-
-function taint(rel: RelationType, refs: Iterable<string>): string[] {
-  const tags = [...refs].flatMap((r) => rel.columns[r]?.sensitivity ?? []);
-  return union(rel.sensitivity, tags);
-}
-
-function hasMeasure(rel: RelationType, refs: Iterable<string>): boolean {
-  return [...refs].some((r) => rel.columns[r]?.role === "measure");
+function taint(rel: RowScope, refs: Iterable<string>): string[] {
+  const read = [...refs].flatMap((r) => rel.columns[r]?.sensitivity ?? []);
+  return union(rel.sensitivity, read);
 }
 
 function bindingSpansPeriods(ctx: Ctx, source: SourceSpec, binding: TimeBinding): boolean {
-  if (binding.mode === "all_history") return true;
-  if (binding.mode !== "during") return false;
-  const key = (d: string) =>
-    source.time_grain === "month"
-      ? d.slice(0, 7)
-      : source.time_grain === "year"
-        ? d.slice(0, 4)
-        : d;
+  if (binding.mode !== "during") return binding.mode === "all_history";
+  const len = source.time_grain === "month" ? 7 : source.time_grain === "year" ? 4 : 10;
   try {
     return ctx.points.some((p) => {
-      const at = { clock: p.date, params: ctx.timeParams, paramStarts: ctx.timeParamStarts };
-      return (
-        key(evalTimeExpr(binding.from, at, "start")) !== key(evalTimeExpr(binding.to, at, "end"))
-      );
+      const at = { clock: p.date, params: ctx.timeEnds, paramStarts: ctx.timeStarts };
+      const from = evalTimeExpr(binding.from, at, "start");
+      return from.slice(0, len) !== evalTimeExpr(binding.to, at, "end").slice(0, len);
     });
   } catch {
     return true;
   }
 }
 
-function columnFromSpec(
-  ctx: Ctx,
-  spec: ColumnSpec,
-  opts: { safe: boolean; time: boolean; answer?: boolean },
-): ColumnType {
-  const person = isPersonIdentity(spec.identity);
-  const pseudonym =
-    person && spec.identity?.class === "entity_key" && !ctx.viewer.capabilities.pii_drilldown;
+function columnFromSpec(ctx: Ctx, spec: ColumnSpec): ColumnType {
+  const id = spec.identity?.class === "entity_key" ? spec.identity : undefined;
+  const person = isPersonIdentity(id);
+  const pseudonym = person && !ctx.viewer.capabilities.pii_drilldown;
+  const cls = pseudonym ? "join_only_pseudonym" : "entity_key";
   return {
     scalar: spec.scalar,
     title: spec.title,
     quantity: spec.quantity,
-    identity: spec.identity
-      ? {
-          entity: spec.identity.entity,
-          class: pseudonym ? "join_only_pseudonym" : spec.identity.class,
-          person,
-        }
-      : undefined,
+    ...(id && { identity: { entity: id.entity, class: cls, person } }),
     sensitivity: spec.sensitivity ?? [],
     role: "dimension",
-    safe_slice: opts.safe,
-    time_column: opts.time,
-    anonymous_answer: opts.answer,
   };
 }
 
 function rlsFor(viewer: ViewerContext, source: SourceSpec): RlsPlan {
-  if (source.role === "entity_survival" || !source.org_scope) return { kind: "none" };
+  if (!source.org_scope) return { kind: "none" };
   if (viewer.authorized_orgs.includes("*")) return { kind: "all" };
+  const paths = source.org_scope.dept_path_column ? (viewer.authorized_dept_paths ?? []) : [];
+  return { kind: "scoped", orgs: viewer.authorized_orgs, dept_paths: paths };
+}
+
+function findSource(ctx: Ctx, fail: Fail, id: string): SourceSpec | undefined {
+  const source = ctx.catalog.sources[id];
+  if (!source)
+    fail(
+      "REFERENCE_UNKNOWN",
+      `数据源「${id}」不在目录中`,
+      `可用数据源：${Object.keys(ctx.catalog.sources).join("、")}`,
+    );
+  return source;
+}
+
+/** Scan-boundary governance: PII is withheld and person keys become session pseudonyms. */
+function readSource(ctx: Ctx, source: SourceSpec, clocked: boolean) {
+  const columns: Record<string, ColumnType> = {};
+  const withheld: string[] = [];
+  for (const [name, spec] of Object.entries(source.columns))
+    if (spec.pii && !ctx.viewer.capabilities.pii_drilldown) withheld.push(name);
+    else columns[name] = columnFromSpec(ctx, spec);
+  const projected = Object.entries(columns).map(([name, c]) => ({
+    name,
+    pseudonym: c.identity?.class === "join_only_pseudonym",
+  }));
+  const rls = rlsFor(ctx.viewer, source);
+  const plan: ScanPlan = { source, projected, rls, clock_relative: clocked };
+  return { columns, withheld, plan };
+}
+
+function cohortLayer(
+  flags: string[],
+  rowFlags: string[],
+  k: number,
+  fromAnonymous: boolean,
+  drill?: DrillLineage,
+) {
   return {
-    kind: "scoped",
-    orgs: viewer.authorized_orgs,
-    dept_paths: source.org_scope.dept_path_column ? (viewer.authorized_dept_paths ?? []) : [],
+    layer: "cohort" as const,
+    suppression_flags: flags,
+    row_suppression_flags: rowFlags,
+    k_anonymity: k,
+    from_anonymous: fromAnonymous,
+    ...(drill && { drill_source: drill }),
   };
 }
 
 function checkScan(ctx: Ctx, node: ScanNode): CheckedNode | undefined {
-  const source = ctx.catalog.sources[node.source];
-  if (!source) {
-    report(
-      ctx,
-      "REFERENCE_UNKNOWN",
-      node.id,
-      `数据源「${node.source}」不在目录中`,
-      `可用数据源：${Object.keys(ctx.catalog.sources).join("、")}`,
-    );
-    return undefined;
-  }
-  const b = node.time;
-  const times = b.mode === "all_history" ? [] : b.mode === "during" ? [b.from, b.to] : [b.point];
-  let clockRelative = false;
-  for (const t of times)
-    if (checkTime(ctx, node.id, t, undefined, false).clock) clockRelative = true;
-  const strict = source.privacy_tier === "strict_anonymous";
-  const safe = new Set(source.safe_slice_dimensions ?? []);
-  const scopedOrgCols = new Set(orgColumns(source.org_scope));
-  const columns: Record<string, ColumnType> = {};
-  const withheld: string[] = [];
-  const projected: ScanPlan["projected"] = [];
-  for (const [name, spec] of Object.entries(source.columns)) {
-    if (spec.pii && !ctx.viewer.capabilities.pii_drilldown) {
-      withheld.push(name);
-      continue;
-    }
-    const isSafe = strict && safe.has(name);
-    const isTime = name === source.time_column;
-    const isAnswer =
-      strict && !!spec.quantity && !isSafe && !isTime && !scopedOrgCols.has(name) && !spec.identity;
-    const col = columnFromSpec(ctx, spec, {
-      safe: isSafe,
-      time: isTime,
-      answer: isAnswer,
-    });
-    columns[name] = col;
-    projected.push({ name, pseudonym: col.identity?.class === "join_only_pseudonym" });
-  }
+  const fail = at(ctx, node.id);
+  const source = findSource(ctx, fail, node.source);
+  const survival = source?.role === "entity_survival";
+  const strict = source?.privacy_tier === "strict_anonymous";
+  if (survival)
+    fail("SURVIVAL_REQUIRES_SCOPED_ANCHOR", `全局存续流「${source.title}」不能直接读取`);
+  else if (strict)
+    fail("STRICT_ANONYMOUS_FILTER_FORBIDDEN", `「${source.title}」是强匿名问卷，不能逐行读取`);
+  if (!source || survival || strict) return undefined;
+  const clocked = checkBinding(ctx, fail, node.time);
+  const { columns, withheld, plan } = readSource(ctx, source, clocked);
   const stock = source.role === "entity_state" || source.role === "org_aggregate";
-  const isSurvival = source.role === "entity_survival";
-  const cohort = source.role === "org_aggregate";
-  const k = source.k_anonymity ?? 0;
-  const key = supportKey(source);
-  const type: RelationType = {
+  const base = {
     columns,
-    clocked: clockRelative,
-    has_support: false,
-    grain: cohort ? "cohort_aggregated" : "entity_row",
-    row_entities:
-      cohort || source.role === "anonymous_survey" || !source.entity ? [] : [source.entity],
-    drillable_entity_base: DRILLABLE_ROLES.has(source.role) && !strict,
-    suppression_flags: [],
-    row_suppression_flags: [],
-    support_obligations: k > 0 && !cohort ? [{ ...(key && { column: key }), k }] : [],
-    survival_entity: isSurvival ? source.entity : undefined,
-    org_scoped: !isSurvival,
-    org_context: isSurvival ? null : (node.alias_org_context ?? source.org_scope!.context_label),
+    clocked,
+    org_context: node.alias_org_context ?? source.org_scope!.context_label,
     org_columns: orgColumns(source.org_scope),
-    strict_anonymous: strict,
     sensitivity: source.sensitivity ?? [],
-    k_anonymity: k,
-    support_key: key,
-    withheld_pii: withheld,
-    survival_unanchored: isSurvival,
     period_column: stock ? source.time_column : undefined,
-    multi_period: stock && bindingSpansPeriods(ctx, source, b),
+    multi_period: stock && bindingSpansPeriods(ctx, source, node.time),
     sources: [source.id],
   };
-  return {
-    node,
-    type,
-    input_types: [],
-    scan: { source, projected, rls: rlsFor(ctx.viewer, source), clock_relative: clockRelative },
+  const key = entityKey(source);
+  const k = source.k_anonymity ?? 0;
+  const type: RelationType =
+    source.role === "org_aggregate"
+      ? { ...base, ...cohortLayer([], [], 0, false) }
+      : {
+          ...base,
+          layer: "entity",
+          row_entities: [source.entity!],
+          primary_key: key,
+          ...(key && k > 0 && { k_guard: { key, k } }),
+          withheld_pii: withheld,
+          drillable_base: true,
+        };
+  return { node, type, input_types: [], scan: plan };
+}
+
+/** Safe-slice equality / IN (same-column OR allowed) and time comparisons, joined by AND. */
+function strictSafe(e: Expr, slice: (c: string) => boolean, time: (c: string) => boolean): boolean {
+  const value = (x: Expr) =>
+    x.kind === "lit" ||
+    x.kind === "param" ||
+    (x.kind === "time_eval" && classifyTimeExpr(x.time) !== "event_rel");
+  const column = (x: Expr) => {
+    if (x.kind !== "binary") return undefined;
+    if (x.left.kind === "col" && value(x.right)) return x.left.name;
+    return x.right.kind === "col" && value(x.left) ? x.right.name : undefined;
   };
+  const sliceOf = (x: Expr): string | undefined => {
+    if (x.kind === "binary" && x.op === "or") {
+      const l = sliceOf(x.left);
+      return l !== undefined && l === sliceOf(x.right) ? l : undefined;
+    }
+    const c = x.kind === "binary" && x.op === "eq" ? column(x) : undefined;
+    if (c && slice(c)) return c;
+    if (x.kind !== "in_set" || x.arg.kind !== "col" || !slice(x.arg.name)) return undefined;
+    return x.values.every((v) => v.kind === "lit" || v.kind === "param") ? x.arg.name : undefined;
+  };
+  if (e.kind === "binary" && e.op === "and")
+    return strictSafe(e.left, slice, time) && strictSafe(e.right, slice, time);
+  const t = e.kind === "binary" && ["eq", "gt", "gte", "lt", "lte"].includes(e.op) && column(e);
+  return (!!t && time(t)) || sliceOf(e) !== undefined;
 }
 
-function passThrough(input: RelationType, patch: Partial<RelationType> = {}): RelationType {
-  return { ...input, columns: { ...input.columns }, ...patch };
+function measureTree(m: MeasureSpec | undefined): MeasureSpec[] {
+  return m ? [m, ...measureTree(m.numerator), ...measureTree(m.denominator)] : [];
 }
 
-function checkFilter(ctx: Ctx, node: FilterNode, input: RelationType): CheckedNode {
-  const use: ExprUse = { clock: false, refs: new Set() };
-  checkPredicate(ctx, node.id, input, node.predicate, use);
-  const cross = use.clock && !input.clocked;
-  return {
-    node,
-    input_types: [input],
-    cross_clock: cross,
-    type: passThrough(input, {
-      clocked: input.clocked || cross,
-      sensitivity: taint(input, use.refs),
-      ...lineage(input, undefined),
+function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): CheckedNode | undefined {
+  const fail = at(ctx, node.id);
+  const source = findSource(ctx, fail, node.source);
+  if (source && source.privacy_tier !== "strict_anonymous")
+    fail("GRAPH_INVALID", `「${source.title}」不是强匿名问卷`, "请改用 scan 读取");
+  if (source?.privacy_tier !== "strict_anonymous") return undefined;
+  const bindingClock = checkBinding(ctx, fail, node.time);
+  const { columns, withheld, plan } = readSource(ctx, source, bindingClock);
+  const key = anonymousKey(source)!;
+  const slices = new Set(source.safe_slice_dimensions);
+  const orgCols = orgColumns(source.org_scope);
+  const answers = new Set(
+    Object.keys(columns).filter((n) => {
+      const c = source.columns[n]!;
+      const structural = n === source.time_column || slices.has(n) || orgCols.includes(n);
+      return !!c.quantity && !c.identity && !structural;
     }),
-  };
-}
-
-function checkSelect(ctx: Ctx, node: SelectNode, input: RelationType): CheckedNode {
-  const columns: Record<string, ColumnType> = {};
-  const refs: string[] = [];
-  const projectedAs = new Map<string, string[]>();
-  for (const item of node.columns) {
-    if (item.column.startsWith(INTERNAL_PREFIX)) {
-      report(
-        ctx,
-        "GRAPH_INVALID",
-        node.id,
-        `「${item.column}」为内核自动携带的内部列，无需在 select 中显式声明`,
-        "请从 select.columns 中移除内部列，内核会自动保留观察时点与匿名保护标记",
-      );
-      continue;
-    }
-    const src = lookup(ctx, node.id, input, item.column, true);
-    if (!src) continue;
-    const target = item.as ?? item.column;
-    if (columns[target]) {
-      report(
-        ctx,
-        "COLUMN_CONFLICT",
-        node.id,
-        `输出字段「${target}」重复`,
-        "请用 as 指定不重名的列名",
-      );
-      continue;
-    }
-    refs.push(item.column);
-    const list = projectedAs.get(item.column) ?? [];
-    list.push(target);
-    projectedAs.set(item.column, list);
-    columns[target] = { ...src, title: item.title ?? src.title };
-  }
-  // A coalesce support dependency must stay addressable, or the column cannot be summarized.
-  for (const col of Object.values(columns)) {
-    if (!col.non_null_deps?.length) continue;
-    const deps = col.non_null_deps.map((d) => projectedAs.get(d)?.[0]);
-    if (deps.every((d): d is string => d !== undefined)) col.non_null_deps = deps;
-    else col.conditional_derived = true;
-  }
-  const keptOrg = input.org_columns.flatMap((c) => projectedAs.get(c) ?? []);
-  const keptSupportKey = input.support_key ? projectedAs.get(input.support_key)?.[0] : undefined;
-  const keptObligations: SupportObligation[] = [];
-  for (const ob of input.support_obligations) {
-    if (!ob.column) {
-      keptObligations.push(ob);
-      continue;
-    }
-    const mapped = projectedAs.get(ob.column)?.[0];
-    if (!mapped)
-      report(
-        ctx,
-        "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
-        node.id,
-        `聚合前的 select 不能丢弃匿名支持度主键「${ob.column}」，否则无法校验独立个体数`,
-        `请保留「${ob.column}」直到 aggregate 之后再裁剪列`,
-      );
-    else keptObligations.push({ column: mapped, k: ob.k });
-  }
-  const keptPeriod = input.period_column ? projectedAs.get(input.period_column)?.[0] : undefined;
-  let drill: DrillLineage | undefined;
-  if (input.drill_source) {
-    const remapped = Object.entries(input.drill_source.output_to_group).map(
-      ([out, group]) => [projectedAs.get(out)?.[0], group] as const,
-    );
-    if (remapped.every(([out]) => out !== undefined))
-      drill = { ...input.drill_source, output_to_group: Object.fromEntries(remapped) };
-  }
-  return {
-    node,
-    input_types: [input],
-    type: passThrough(input, {
-      columns,
-      sensitivity: taint(input, refs),
-      org_columns: keptOrg,
-      org_context: keptOrg.length ? input.org_context : null,
-      support_key: keptSupportKey,
-      support_obligations: mergeObligations(keptObligations),
-      period_column: keptPeriod,
-      ...lineage(input, drill),
-    }),
-  };
-}
-
-/** A `case_when` branch selects values by a condition other than the answer itself. */
-function conditionalExpr(rel: RelationType, e: Expr): boolean {
-  return someExpr(
-    e,
-    (x) =>
-      x.kind === "case_when" &&
-      x.branches.some((b) =>
-        exprColumns(b.when).some(
-          (c) => !rel.columns[c]?.anonymous_answer || !!rel.columns[c]?.conditional_derived,
-        ),
-      ),
   );
-}
-
-function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): CheckedNode {
-  const columns = { ...input.columns };
-  let clock = false;
-  let sensitivity = input.sensitivity;
-  const strictPre = strictRows(input);
-  const guardedPre = guardedRows(input);
-  for (const [name, def] of Object.entries(node.columns)) {
-    if (input.columns[name])
-      report(ctx, "COLUMN_CONFLICT", node.id, `新字段「${name}」与已有字段重名`, "请换一个字段名");
-    const use: ExprUse = { clock: false, refs: new Set() };
-    const t = checkExpr(ctx, node.id, input, def.expr, use);
-    clock ||= use.clock;
-    sensitivity = union(sensitivity, taint(input, use.refs));
-    const refs = [...use.refs];
-    if (strictPre) {
-      const slicing = refs.filter((r) => !input.columns[r]?.anonymous_answer);
-      if (slicing.length)
-        report(
-          ctx,
-          "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
-          node.id,
-          `强匿名数据在聚合前的派生字段「${name}」只能引用作答数值字段，不能引用「${slicing.join("、")}」`,
-          SUGGEST.strictRows,
-        );
-    }
-    const deps = guardedPre
-      ? union(coalesceRefs(def.expr), ...refs.map((r) => input.columns[r]?.non_null_deps ?? []))
-      : [];
-    columns[name] = {
+  const answersOnly = (what: string, refs: Iterable<string>) => {
+    const other = [...refs].filter((r) => !answers.has(r));
+    if (other.length)
+      fail(
+        "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
+        `${what}只能引用作答字段，不能引用「${other.join("、")}」`,
+      );
+  };
+  const baseColumns = { ...columns };
+  const baseRows: RowScope = {
+    columns: baseColumns,
+    clocked: bindingClock,
+    withheld_pii: withheld,
+    sensitivity: source.sensitivity ?? [],
+    multi_period: false,
+  };
+  const rows: RowScope = { ...baseRows, columns };
+  const use = newUse(node.group_by);
+  for (const [name, def] of Object.entries(node.answer_derive ?? {})) {
+    if (rows.columns[name]) fail("COLUMN_CONFLICT", `作答换算「${name}」与已有字段重名`);
+    const own = newUse();
+    const t = checkExpr(ctx, fail, baseRows, def.expr, own);
+    use.clock ||= own.clock;
+    answersOnly(`作答换算「${name}」`, own.refs);
+    rows.columns[name] = {
       scalar: t === "null" ? "string" : t,
       title: def.title ?? name,
       quantity: def.quantity,
-      sensitivity: refs.flatMap((r) => input.columns[r]?.sensitivity ?? []),
-      role: hasMeasure(input, use.refs) ? "measure" : "dimension",
-      safe_slice: false,
-      time_column: false,
-      ...protection(flagsOf(input, refs)),
-      anonymous_answer: refs.length > 0 && refs.every((r) => input.columns[r]?.anonymous_answer),
-      ...(guardedPre &&
-        (conditionalExpr(input, def.expr) ||
-          refs.some((r) => input.columns[r]?.conditional_derived)) && {
-          conditional_derived: true,
-        }),
-      ...(deps.length && { non_null_deps: deps }),
+      sensitivity: [...own.refs].flatMap((r) => baseColumns[r]?.sensitivity ?? []),
+      role: "dimension",
     };
   }
-  const cross = clock && !input.clocked;
+  for (const name of Object.keys(node.answer_derive ?? {})) answers.add(name);
+  if (node.where) {
+    checkPredicate(ctx, fail, baseRows, node.where, use);
+    if (
+      !strictSafe(
+        node.where,
+        (c) => slices.has(c),
+        (c) => c === source.time_column,
+      )
+    )
+      fail(
+        "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
+        "强匿名问卷只允许安全切片维度的等值/枚举筛选（可用「且」组合）与时间范围筛选；禁止「非」「不等于」、非安全字段或跨字段「或」",
+      );
+  }
+  const out: Record<string, ColumnType> = {};
+  for (const g of node.group_by.filter((g) => !isClock(g))) {
+    const col = lookup(fail, rows, g, false);
+    if (col && !slices.has(g) && g !== source.time_column)
+      fail("STRICT_ANONYMOUS_GROUP_FORBIDDEN", `强匿名问卷不能按非安全维度「${g}」分组`);
+    if (col) out[g] = dimension(col);
+  }
+  const k = source.k_anonymity ?? 0;
+  const guard: KGuard | undefined = k > 0 ? { key, k } : undefined;
+  const planner = suppressionPlanner(node.id, guard);
+  for (const [name, m] of Object.entries(node.measures)) {
+    if (out[name]) fail("COLUMN_CONFLICT", `指标「${name}」与分组字段重名`);
+    const own = newUse();
+    const scalar = checkMeasure(ctx, fail, rows, node.group_by, name, m, own);
+    use.clock ||= own.clock;
+    for (const r of own.refs) use.refs.add(r);
+    for (const part of measureTree(m)) {
+      answersOnly(`指标「${name}」的条件`, part.where ? exprColumns(part.where) : []);
+      const cols = [part.column, part.column_b].filter((c): c is string => !!c);
+      answersOnly(`指标「${name}」`, countsKey(part, key) ? [] : cols);
+    }
+    const flag = guard && planner.allocate([measureGuard(m, guard, () => [], true)], false);
+    planner.measures[name] = { ...(flag && { flag }), exclude: [] };
+    out[name] = measureColumn(m, name, scalar, rows, own, flag);
+  }
+  const clocked = bindingClock || use.clock;
+  const keptOrg = orgCols.filter((c) => node.group_by.includes(c));
+  const flags = planner.flags.map((f) => f.name);
+  const orgContext = node.alias_org_context ?? source.org_scope!.context_label;
   return {
     node,
-    input_types: [input],
-    cross_clock: cross,
-    type: passThrough(input, {
-      columns,
-      clocked: input.clocked || cross,
-      sensitivity,
-      ...lineage(input, input.drill_source),
-    }),
+    input_types: [],
+    scan: { ...plan, clock_relative: clocked },
+    ...(guard && { suppression: { flags: planner.flags, measures: planner.measures } }),
+    type: {
+      columns: out,
+      clocked,
+      org_context: keptOrg.length ? orgContext : null,
+      org_columns: keptOrg,
+      sensitivity: taint(rows, use.refs),
+      multi_period: false,
+      sources: [source.id],
+      ...cohortLayer(
+        flags,
+        flags.filter((f) => f === planner.rowFlag),
+        k,
+        true,
+      ),
+    },
   };
 }
 
-function checkOrder(ctx: Ctx, nodeId: string, rel: RelationType, order: OrderSpec[]) {
-  for (const o of order) lookup(ctx, nodeId, rel, o.column, false);
+/** Pairwise key checks shared by `join.on` and `attach_survival.extra_on`. */
+function checkKeys(fail: Fail, L: Scope, R: Scope, on: JoinKeyPair[]) {
+  for (const { left, right } of on) {
+    const l = lookup(fail, L, left, true);
+    const r = lookup(fail, R, right, true);
+    if (l && r && !sameFamily(l.scalar, r.scalar))
+      fail("TYPE_MISMATCH", `关联键「${left}」与「${right}」类型不一致`);
+    else if (l?.identity && r?.identity && l.identity.entity !== r.identity.entity)
+      fail("TYPE_MISMATCH", `关联键实体不一致：「${l.identity.entity}」与「${r.identity.entity}」`);
+  }
 }
 
-/** Strict-anonymous rows may only be ordered or partitioned along non-slicing axes. */
-function checkStrictAxes(ctx: Ctx, nodeId: string, rel: RelationType, names: string[]) {
-  const slicing = names.filter((n) => {
-    const c = rel.columns[n] ?? internalColumn(rel, n);
-    return !c || !(c.safe_slice || c.time_column || c.identity?.class === "anonymous_key");
-  });
-  if (slicing.length)
-    report(
-      ctx,
-      "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
-      nodeId,
-      `强匿名数据在聚合前不能按「${slicing.join("、")}」分区或排序取行`,
-      SUGGEST.strictRows,
+interface RightMerge {
+  columns: Record<string, ColumnType>;
+  right_columns: JoinPlan["right_columns"];
+  renamed: (name: string) => string | undefined;
+}
+
+/** Brings the right side's columns over; equal-named equated keys collapse without a prefix. */
+function mergeRight(
+  fail: Fail,
+  L: Scope,
+  R: Scope,
+  on: JoinKeyPair[],
+  prefix: string | undefined,
+  flagTo: (flag: string) => string = (f) => f,
+): RightMerge {
+  const columns: Record<string, ColumnType> = { ...L.columns };
+  const right_columns: JoinPlan["right_columns"] = [];
+  const shared = new Set<string>();
+  for (const [name, col] of Object.entries(R.columns)) {
+    const to = `${prefix ?? ""}${name}`;
+    if (columns[to] && !prefix && on.some((p) => p.left === name && p.right === name))
+      shared.add(name);
+    else if (columns[to]) fail("COLUMN_CONFLICT", `右侧字段「${name}」与左侧字段重名`);
+    else {
+      columns[to] = { ...col, ...protection((col.suppression_flags ?? []).map(flagTo)) };
+      right_columns.push({ from: name, to });
+    }
+  }
+  const renamed = (name: string) =>
+    right_columns.find((r) => r.from === name)?.to ?? (shared.has(name) ? name : undefined);
+  remapDeps(
+    right_columns.map(({ to }) => columns[to]!),
+    renamed,
+  );
+  return { columns, right_columns, renamed };
+}
+
+function checkHorizon(
+  ctx: Ctx,
+  fail: Fail,
+  L: Scope,
+  g: HorizonGuard | undefined,
+  sources: string[],
+  columns: Record<string, ColumnType>,
+): JoinPlan["horizon"] {
+  if (!g) return undefined;
+  const anchor = lookup(fail, L, g.anchor_col, false);
+  if (anchor && !isDate(anchor.scalar))
+    fail("TIME_BINDING_INVALID", `观测期锚点「${g.anchor_col}」不是日期列`, "请选择事件日期列");
+  const marks = sources.flatMap((s) => ctx.manifest.watermarks[s] ?? []).map(watermarkDate);
+  const flag = g.policy === "flag_immature" ? (g.flag_column ?? "__is_mature") : undefined;
+  if (flag && columns[flag]) fail("COLUMN_CONFLICT", `成熟度标记列「${flag}」与已有字段重名`);
+  else if (flag)
+    columns[flag] = {
+      scalar: "boolean",
+      title: "观测期已成熟",
+      sensitivity: [],
+      role: "dimension",
+    };
+  return { watermark: marks.toSorted()[0], flag };
+}
+
+function checkAttachSurvival(
+  ctx: Ctx,
+  node: AttachSurvivalNode,
+  L: RelationType,
+): CheckedNode | undefined {
+  const fail = at(ctx, node.id);
+  const source = findSource(ctx, fail, node.source);
+  if (L.layer === "cohort")
+    fail(
+      L.from_anonymous ? "ANONYMOUS_ENTITY_JOIN_FORBIDDEN" : "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
+      "全局存续流只能逐个体补充到明细队列上，不能补充到已聚合的群体结果",
     );
+  else if (source && source.role !== "entity_survival")
+    fail("SURVIVAL_REQUIRES_SCOPED_ANCHOR", `数据源「${source.title}」不是全局存续流`);
+  if (L.layer === "cohort" || source?.role !== "entity_survival") return undefined;
+  const anchor = lookup(fail, L, node.entity_col, true);
+  if (anchor && anchor.identity?.entity !== source.entity)
+    fail(
+      "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
+      `「${node.entity_col}」不是「${source.entity}」的实体键`,
+    );
+  const clocked = checkBinding(ctx, fail, node.time);
+  const { columns, plan } = readSource(ctx, source, clocked);
+  const R: Scope = { columns, clocked };
+  const extra = node.extra_on ?? [];
+  checkKeys(fail, L, R, extra);
+  const on = [{ left: node.entity_col, right: entityKey(source)! }, ...extra];
+  const merged = mergeRight(fail, L, R, on, node.right_prefix);
+  const horizon = checkHorizon(ctx, fail, L, node.horizon_guard, [source.id], merged.columns);
+  const crossLeft = !L.clocked && (clocked || !!horizon);
+  const join: JoinPlan = {
+    cross_left: crossLeft,
+    align_clock: clocked,
+    right_columns: merged.right_columns,
+    right_flags: [],
+    horizon,
+  };
+  const sources = union(L.sources, [source.id]);
+  const hasStock = Object.values(L.columns).some((c) => c.quantity === "stock");
+  const multiPeriod =
+    L.multi_period ||
+    (hasStock &&
+      bindingSpansPeriods(ctx, source, node.time) &&
+      !extra.some((e) => e.right === source.time_column));
+  const type = {
+    ...L,
+    columns: merged.columns,
+    clocked: L.clocked || crossLeft,
+    multi_period: multiPeriod,
+    sources,
+  };
+  return { node, input_types: [L], scan: plan, join, type };
 }
 
-function checkDedupe(ctx: Ctx, node: DedupeNode, input: RelationType): CheckedNode {
-  const keys = node.partition_by.map((c) => lookup(ctx, node.id, input, c, true));
-  checkOrder(ctx, node.id, input, node.order_by);
-  if (strictRows(input))
-    checkStrictAxes(ctx, node.id, input, [
-      ...node.partition_by,
-      ...node.order_by.map((o) => o.column),
-    ]);
-  const perEntity = keys.some((k) => !!k?.identity);
-  return {
-    node,
-    input_types: [input],
-    type: passThrough(input, {
-      multi_period: input.multi_period && !perEntity,
-      sensitivity: taint(input, [...node.partition_by, ...node.order_by.map((o) => o.column)]),
-      ...lineage(input, undefined),
-    }),
-  };
+/** Joins and unions never mix the entity layer with the cohort layer. */
+function sameLayer(fail: Fail, rels: RelationType[], verb: string): boolean {
+  if (rels.every((r) => r.layer === rels[0]!.layer)) return true;
+  if (rels.some((r) => r.layer === "cohort" && r.from_anonymous))
+    fail("ANONYMOUS_ENTITY_JOIN_FORBIDDEN", `匿名问卷群体结果不能与逐个体明细${verb}`);
+  else
+    fail(
+      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
+      `不能把明细层与已聚合的群体层直接${verb}`,
+      `请先用 aggregate 把明细汇总到共享维度，再与群体结果${verb}`,
+    );
+  return false;
+}
+
+/** Entity ⋈ Entity under k-anonymity: only same-entity primary-key equality keeps support honest. */
+function joinGuard(fail: Fail, node: JoinNode, L: EntityRelation, R: EntityRelation) {
+  if (!L.k_guard && !R.k_guard) return undefined;
+  const semiLike = node.join_type === "semi" || node.join_type === "anti";
+  const [pk, right] = [L.primary_key, semiLike ? R.k_guard?.key : R.primary_key];
+  const keyed =
+    !!pk &&
+    !!right &&
+    node.on.some((p) => p.left === pk && p.right === right) &&
+    L.columns[pk]?.identity?.entity === R.columns[right]?.identity?.entity;
+  if ((!semiLike || R.k_guard) && !keyed)
+    fail(
+      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
+      "含小样本匿名保护的明细只能按同一实体主键 1:1 关联",
+      "请各自 aggregate 到共享维度（如部门）后再关联，或按同一实体主键 1:1 关联",
+    );
+  const key = L.k_guard?.key ?? pk;
+  return key ? { key, k: Math.max(L.k_guard?.k ?? 0, R.k_guard?.k ?? 0) } : undefined;
 }
 
 function checkJoin(
@@ -1054,1263 +788,664 @@ function checkJoin(
   L: RelationType,
   R: RelationType,
 ): CheckedNode | undefined {
-  const fail = (code: DiagnosticCode, message: string, suggestion: string) =>
-    report(ctx, code, node.id, message, suggestion);
+  const fail = at(ctx, node.id);
+  if (!sameLayer(fail, [L, R], "关联")) return undefined;
   const semiLike = node.join_type === "semi" || node.join_type === "anti";
-  if (L.survival_unanchored)
-    fail(
-      "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
-      "全局存续流不能作为关联左侧（其行不受组织权限约束）",
-      SUGGEST.survival,
-    );
-  if (R.survival_unanchored) {
-    const anchorKey = (c: ColumnType | undefined) =>
-      !!c?.identity &&
-      c.identity.entity === R.survival_entity &&
-      (c.identity.class === "entity_key" || c.identity.class === "join_only_pseudonym");
-    if (!(node.join_type === "left" || node.join_type === "semi") || !L.org_scoped)
-      fail(
-        "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
-        "全局存续流只能作为 left / semi join 的右侧，且左侧必须是已按组织权限裁剪的队列",
-        SUGGEST.survival,
-      );
-    else if (!node.on.some((p) => anchorKey(L.columns[p.left]) && anchorKey(R.columns[p.right])))
-      fail(
-        "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
-        `全局存续流必须按「${R.survival_entity ?? "实体"}」的实体键与左侧队列逐个体关联`,
-        SUGGEST.survival,
-      );
-  }
-  for (const pair of node.on) {
-    const l = lookup(ctx, node.id, L, pair.left, true);
-    const r = lookup(ctx, node.id, R, pair.right, true);
-    if (!l || !r) continue;
-    if (!sameFamily(l.scalar, r.scalar))
-      fail(
-        "TYPE_MISMATCH",
-        `关联键「${pair.left}」与「${pair.right}」类型不一致`,
-        "请选择同类型字段关联",
-      );
-    const anonL = l.identity?.class === "anonymous_key";
-    const anonR = r.identity?.class === "anonymous_key";
-    const personL = !!l.identity?.person;
-    const personR = !!r.identity?.person;
-    const anonymousMismatch =
-      ((anonL || anonR) && !(anonL && anonR && l.identity!.entity === r.identity!.entity)) ||
-      (personL && R.strict_anonymous) ||
-      (personR && L.strict_anonymous);
-    if (anonymousMismatch)
-      fail(
-        "ANONYMOUS_ENTITY_JOIN_FORBIDDEN",
-        `关联键「${pair.left}」=「${pair.right}」把匿名域与个人实体相连，违反匿名隔离`,
-        SUGGEST.anonymous,
-      );
-    else if (l.identity && r.identity && l.identity.entity !== r.identity.entity)
-      fail(
-        "TYPE_MISMATCH",
-        `关联键实体不一致：「${l.identity.entity}」与「${r.identity.entity}」`,
-        "只能关联同一实体的键",
-      );
-  }
+  checkKeys(fail, L, R, node.on);
   const attribution = node.org_attribution;
-  if (
-    !semiLike &&
-    !attribution &&
-    L.org_context &&
-    R.org_context &&
-    L.org_context !== R.org_context
-  )
+  const contexts = [L.org_context, R.org_context];
+  if (!semiLike && !attribution && contexts.every((c) => c) && contexts[0] !== contexts[1])
     fail(
       "ORG_ATTRIBUTION_AMBIGUOUS",
-      `关联两侧分别按「${L.org_context}」与「${R.org_context}」时点的组织归属，未声明以哪一侧为准`,
-      SUGGEST.attribution,
+      `关联两侧分别按「${contexts[0]}」与「${contexts[1]}」时点的组织归属，未声明以哪一侧为准`,
     );
-  const columns: Record<string, ColumnType> = { ...L.columns };
-  const rightColumns: JoinPlan["right_columns"] = [];
-  const rightFlags: JoinPlan["right_flags"] = semiLike
-    ? []
-    : R.suppression_flags.map((f) => ({
-        from: f,
-        to: L.suppression_flags.includes(f) ? `${f}__r_${node.id}` : f,
-      }));
+  const leftFlags = L.layer === "cohort" ? L.suppression_flags : [];
+  const rightFlags = (R.layer === "cohort" && !semiLike ? R.suppression_flags : []).map((f) => ({
+    from: f,
+    to: leftFlags.includes(f) ? `${f}__r_${node.id}` : f,
+  }));
   const flagTo = (f: string) => rightFlags.find((r) => r.from === f)?.to ?? f;
-  const sharedKeys = new Map<string, string>();
-  if (!semiLike) {
-    for (const [name, col] of Object.entries(R.columns)) {
-      const to = node.right_prefix ? `${node.right_prefix}${name}` : name;
-      if (columns[to]) {
-        const shared = node.on.find((p) => p.left === name && p.right === name);
-        if (!node.right_prefix && shared) {
-          sharedKeys.set(name, name);
-          continue;
-        }
-        fail(
-          "COLUMN_CONFLICT",
-          `右侧字段「${name}」与左侧字段重名`,
-          "请设置 right_prefix 区分右侧字段",
-        );
-        continue;
-      }
-      columns[to] = { ...col };
-      rightColumns.push({ from: name, to });
-    }
-    // Any left join-key equated to a strict-anonymous right safe_slice key inherits safe_slice symmetry.
-    for (const pair of node.on) {
-      const left = columns[pair.left];
-      const right = R.columns[pair.right];
-      if (!left || !right) continue;
-      if (!L.strict_anonymous && R.strict_anonymous && right.safe_slice)
-        columns[pair.left] = { ...left, safe_slice: true };
-      else if (L.strict_anonymous && R.strict_anonymous)
-        columns[pair.left] = { ...left, safe_slice: left.safe_slice && right.safe_slice };
-    }
-  }
-  const renamed = (c: string) => rightColumns.find((r) => r.from === c)?.to;
-  for (const { to } of rightColumns) {
-    const col = columns[to]!;
-    if (col.suppression_flags) col.suppression_flags = col.suppression_flags.map(flagTo);
-    if (col.non_null_deps) {
-      const deps = col.non_null_deps.map((d) => renamed(d) ?? sharedKeys.get(d));
-      if (deps.every((d): d is string => d !== undefined)) col.non_null_deps = deps;
-      else col.conditional_derived = true;
-    }
-  }
-  let orgContext = L.org_context;
-  let orgCols = L.org_columns;
-  if (!semiLike) {
-    if (attribution?.mode === "right") {
-      orgContext = R.org_context;
-      orgCols = R.org_columns.map(renamed).filter((c): c is string => !!c);
-    } else if (attribution?.mode === "explicit") {
-      if (!attribution.org_column || !attribution.context_label || !columns[attribution.org_column])
-        fail(
-          "GRAPH_INVALID",
-          "explicit 组织归属必须指定结果中存在的 org_column 与 context_label",
-          "补充 org_column 与 context_label",
-        );
-      orgContext = attribution.context_label ?? null;
-      orgCols = attribution.org_column ? [attribution.org_column] : [];
-    } else if (!attribution && !L.org_context) {
-      orgContext = R.org_context;
-      orgCols = R.org_columns.map(renamed).filter((c): c is string => !!c);
-    }
-  }
-  let horizon: JoinPlan["horizon"];
-  if (node.horizon_guard) {
-    const g = node.horizon_guard;
-    const anchor = lookup(ctx, node.id, L, g.anchor_col, false);
-    if (anchor && anchor.scalar !== "date" && anchor.scalar !== "timestamp")
-      fail("TIME_BINDING_INVALID", `观测期锚点「${g.anchor_col}」不是日期列`, "请选择事件日期列");
-    const marks = R.sources
-      .map((s) => ctx.manifest.watermarks[s])
-      .filter((w): w is string => !!w)
-      .map(watermarkDate)
-      .toSorted();
-    const flag = g.policy === "flag_immature" ? (g.flag_column ?? "__is_mature") : undefined;
-    if (flag) {
-      if (columns[flag])
-        fail("COLUMN_CONFLICT", `成熟度标记列「${flag}」与已有字段重名`, "换一个 flag_column");
-      columns[flag] = {
-        scalar: "boolean",
-        title: "观测期已成熟",
-        sensitivity: [],
-        role: "dimension",
-        safe_slice: false,
-        time_column: false,
-      };
-    }
-    horizon = { watermark: marks[0], flag };
-  }
-  const crossLeft = !L.clocked && (R.clocked || !!horizon);
-  const keep = (a: boolean, b: boolean) => (semiLike ? a : a || b);
-  const refs = node.on.flatMap((p) => [p.left]);
-  const suppressionFlags = union(
-    L.suppression_flags,
-    rightFlags.map((f) => f.to),
-  );
-  const rightObligations: SupportObligation[] = semiLike
-    ? R.k_anonymity > 0 && L.grain !== "cohort_aggregated"
-      ? [{ ...(L.support_key && { column: L.support_key }), k: R.k_anonymity }]
-      : []
-    : R.support_obligations.map((ob) => ({
-        ...(ob.column && { column: renamed(ob.column) ?? sharedKeys.get(ob.column) }),
-        k: ob.k,
-      }));
-  const obligations = mergeObligations(L.support_obligations, rightObligations);
-  return {
-    node,
-    input_types: [L, R],
-    join: {
-      cross_left: crossLeft,
-      align_clock: R.clocked,
-      right_columns: rightColumns,
-      right_flags: rightFlags,
-      horizon,
-    },
-    type: {
-      columns,
-      clocked: L.clocked || R.clocked || !!horizon,
-      has_support: suppressionFlags.length > 0,
-      grain: semiLike ? L.grain : meetGrain(L.grain, R.grain),
-      row_entities: semiLike ? L.row_entities : union(L.row_entities, R.row_entities),
-      drillable_entity_base: L.drillable_entity_base && !L.strict_anonymous && !R.strict_anonymous,
-      suppression_flags: suppressionFlags,
-      row_suppression_flags:
-        node.join_type === "inner"
-          ? union(L.row_suppression_flags, R.row_suppression_flags.map(flagTo))
-          : L.row_suppression_flags,
-      support_obligations: obligations,
-      org_scoped: L.org_scoped || (node.join_type === "inner" && R.org_scoped),
-      org_context: orgContext,
-      org_columns: orgCols,
-      strict_anonymous: L.strict_anonymous || R.strict_anonymous,
-      sensitivity: union(
-        taint(L, refs),
-        R.sensitivity,
-        taint(
-          R,
-          node.on.map((p) => p.right),
-        ),
-      ),
-      k_anonymity: Math.max(L.k_anonymity, R.k_anonymity),
-      support_key:
-        obligations[0]?.column ??
-        L.support_key ??
-        (semiLike
-          ? undefined
-          : R.support_key && (renamed(R.support_key) ?? sharedKeys.get(R.support_key))),
-      withheld_pii: union(L.withheld_pii, semiLike ? [] : R.withheld_pii),
-      survival_unanchored: false,
-      period_column:
-        L.period_column ?? (semiLike ? undefined : R.period_column && renamed(R.period_column)),
-      multi_period: keep(L.multi_period, R.multi_period),
-      sources: union(L.sources, R.sources),
-    },
-  };
-}
-
-const ORDERED_WINDOW = new Set(["row_number", "rank", "dense_rank", "lag", "lead"]);
-
-function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): CheckedNode {
-  for (const c of node.partition_by) lookup(ctx, node.id, input, c, true);
-  checkOrder(ctx, node.id, input, node.order_by);
-  if (strictRows(input))
-    report(
-      ctx,
-      "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
-      node.id,
-      "强匿名数据在聚合前不能做开窗计算（会跨答卷取值或按顺序切分单元格）",
-      SUGGEST.strictRows,
-    );
-  // Outside a per-entity partition (covering every active k-obligation key) a window copies other
-  // individuals' values onto each row.
-  const crossEntity =
-    guardedRows(input) &&
-    !input.support_obligations.every((ob) => !!ob.column && node.partition_by.includes(ob.column));
-  const columns = { ...input.columns };
-  const refs = new Set<string>([...node.partition_by, ...node.order_by.map((o) => o.column)]);
-  const axisFlags = flagsOf(input, refs);
-  for (const [name, w] of Object.entries(node.functions)) {
-    if (columns[name])
-      report(
-        ctx,
-        "COLUMN_CONFLICT",
-        node.id,
-        `窗口字段「${name}」与已有字段重名`,
-        "请换一个字段名",
-      );
-    if (ORDERED_WINDOW.has(w.fn) && node.order_by.length === 0)
-      report(ctx, "GRAPH_INVALID", node.id, `窗口函数「${w.fn}」需要 order_by`, "补充排序字段");
-    let src: ColumnType | undefined;
-    if (w.column) {
-      refs.add(w.column);
-      src = lookup(ctx, node.id, input, w.column, w.fn === "count");
-      if (src?.quantity === "rate" && (w.fn === "sum" || w.fn === "avg"))
-        report(
-          ctx,
-          "ADDITIVITY_VIOLATION",
-          node.id,
-          `比率字段「${w.column}」不可直接求和或平均`,
-          SUGGEST.additivity,
-        );
-    } else if (!["row_number", "rank", "dense_rank", "count"].includes(w.fn))
-      report(ctx, "GRAPH_INVALID", node.id, `窗口函数「${w.fn}」需要 column`, "补充 column");
-    const numeric = ["row_number", "rank", "dense_rank", "count", "sum", "avg"].includes(w.fn);
-    columns[name] = {
-      scalar: numeric ? "number" : (src?.scalar ?? "string"),
-      title: w.title ?? name,
-      quantity: w.quantity ?? (numeric ? undefined : src?.quantity),
-      sensitivity: src?.sensitivity ?? [],
-      role: src?.role === "measure" ? "measure" : "dimension",
-      safe_slice: false,
-      time_column: false,
-      ...protection(union(axisFlags, src?.suppression_flags ?? [])),
-      ...((crossEntity || src?.conditional_derived) && { conditional_derived: true }),
-      ...(src?.non_null_deps && { non_null_deps: src.non_null_deps }),
-    };
-  }
-  return {
-    node,
-    input_types: [input],
-    type: passThrough(input, {
-      columns,
-      sensitivity: taint(input, refs),
-      ...lineage(input, undefined),
-    }),
-  };
-}
-
-function checkMeasure(
-  ctx: Ctx,
-  node: AggregateNode,
-  input: RelationType,
-  name: string,
-  m: MeasureSpec,
-  use: ExprUse,
-): ScalarType {
-  const fail = (code: DiagnosticCode, message: string, suggestion: string) =>
-    report(ctx, code, node.id, message, suggestion);
-  if (m.where) {
-    const t = checkExpr(ctx, node.id, input, m.where, use);
-    if (t !== "boolean" && t !== "null")
-      fail("TYPE_MISMATCH", `指标「${name}」的 where 必须是布尔条件`, "请使用比较或逻辑运算");
-    const slicing = exprColumns(m.where).filter((c) => !input.columns[c]?.anonymous_answer);
-    if (input.strict_anonymous && slicing.length)
-      fail(
-        "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
-        `强匿名数据的条件计数只能引用作答数值字段，不能按「${slicing.join("、")}」再切分单元格`,
-        SUGGEST.strictFilter,
-      );
-  }
-  if (m.op === "safe_ratio") {
-    if (!m.numerator || !m.denominator) {
+  const merged: RightMerge = semiLike
+    ? { columns: { ...L.columns }, right_columns: [], renamed: () => undefined }
+    : mergeRight(fail, L, R, node.on, node.right_prefix, flagTo);
+  const { columns, renamed } = merged;
+  let [orgContext, orgCols] = [L.org_context, L.org_columns];
+  if (!semiLike && (attribution?.mode === "right" || (!attribution && !L.org_context))) {
+    orgContext = R.org_context;
+    orgCols = R.org_columns.flatMap((c) => renamed(c) ?? []);
+  } else if (!semiLike && attribution?.mode === "explicit") {
+    const { org_column, context_label } = attribution;
+    if (!org_column || !context_label || !columns[org_column])
       fail(
         "GRAPH_INVALID",
-        `指标「${name}」的 safe_ratio 缺少分子或分母`,
-        "补充 numerator 与 denominator",
+        "explicit 组织归属必须指定结果中存在的 org_column 与 context_label",
+        "补充 org_column 与 context_label",
       );
-      return "number";
-    }
-    checkMeasure(ctx, node, input, name, m.numerator, use);
-    checkMeasure(ctx, node, input, name, m.denominator, use);
-    return "number";
+    orgContext = context_label ?? null;
+    orgCols = org_column ? [org_column] : [];
   }
-  const needsColumn = m.op !== "count";
-  if (needsColumn && !m.column) {
-    fail("GRAPH_INVALID", `指标「${name}」（${m.op}）缺少 column`, "补充 column");
-    return "number";
-  }
-  const col = m.column
-    ? lookup(ctx, node.id, input, m.column, m.op === "count" || m.op === "count_distinct")
-    : undefined;
-  if (m.column) use.refs.add(m.column);
-  if (m.op === "corr") {
-    if (!m.column_b) fail("GRAPH_INVALID", `指标「${name}」（corr）缺少 column_b`, "补充 column_b");
-    else {
-      use.refs.add(m.column_b);
-      lookup(ctx, node.id, input, m.column_b, false);
-    }
-  }
-  if (m.op === "quantile" && m.quantile === undefined)
-    fail("GRAPH_INVALID", `指标「${name}」缺少 quantile 分位点`, "设置 0~1 之间的 quantile");
-  const conditional = [m.column, m.column_b].filter(
-    (c): c is string => !!c && !!input.columns[c]?.conditional_derived,
-  );
-  if (entitySupport(input) && conditional.length)
-    fail(
-      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
-      `含小样本匿名保护的数据源不能对 derive 中条件分支（CASE WHEN）派生列「${conditional.join("、")}」直接汇总`,
-      SUGGEST.conditional,
-    );
-  if (col && ["sum", "avg", "quantile", "corr"].includes(m.op) && col.scalar !== "number")
-    fail("TYPE_MISMATCH", `指标「${name}」需要数值字段，「${m.column}」不是数值`, "请选择数值字段");
-  if (col?.quantity === "rate" && (m.op === "sum" || m.op === "avg"))
-    fail(
-      "ADDITIVITY_VIOLATION",
-      `比率字段「${m.column}」不可直接${m.op === "sum" ? "求和" : "平均"}`,
-      SUGGEST.additivity,
-    );
-  if (
-    col?.quantity === "stock" &&
-    m.op === "sum" &&
-    input.multi_period &&
-    !(input.period_column && node.group_by.includes(input.period_column))
-  )
-    fail(
-      "ADDITIVITY_VIOLATION",
-      `存量字段「${m.column}」跨多个快照期直接求和会重复计数`,
-      SUGGEST.additivity,
-    );
-  return m.op === "min" || m.op === "max" ? (col?.scalar ?? "number") : "number";
-}
-
-function defaultQuantity(m: MeasureSpec, input: RelationType): ColumnType["quantity"] {
-  if (m.quantity) return m.quantity;
-  if (m.op === "safe_ratio") return "rate";
-  if (m.column && ["sum", "min", "max", "avg", "quantile"].includes(m.op))
-    return input.columns[m.column]?.quantity;
-  return undefined;
-}
-
-/**
- * The aggregate must verify entity-level k-anonymity obligations from pre-aggregation k > 0
- * sources (including right-side sources joined onto a k = 0 branch).
- */
-function entitySupport(input: RelationType): boolean {
-  return input.support_obligations.length > 0;
-}
-
-function anyCondition(parts: SuppressionCondition[]): SuppressionCondition {
-  const flat = parts.flatMap((p) => (p.kind === "any" ? p.parts : [p]));
-  const unique = [...new Map(flat.map((p) => [JSON.stringify(p), p])).values()];
-  return unique.length === 1 ? unique[0]! : { kind: "any", parts: unique };
-}
-
-function groupGuard(obligations: SupportObligation[]): SuppressionCondition {
-  return anyCondition(
-    obligations.map((ob) => ({
-      kind: "below_k",
-      k: ob.k,
-      ...(ob.column && { support_key: ob.column }),
-      predicates: [],
-    })),
-  );
-}
-
-function nonNullColumns(c: SuppressionCondition): string[] {
-  if (c.kind === "any") return c.parts.flatMap(nonNullColumns);
-  if (c.kind !== "below_k") return [];
-  return c.predicates.flatMap((p) => (p.kind === "not_null" ? [p.column] : []));
-}
-
-/** Support guard of one measure over one entity-level k-anonymity obligation (Case A). */
-function obligationGuard(
-  input: RelationType,
-  ob: SupportObligation,
-  m: MeasureSpec | undefined,
-): SuppressionCondition {
-  const base = (predicates: GuardPredicate[]): SuppressionCondition => ({
-    kind: "below_k",
-    k: ob.k,
-    ...(ob.column && { support_key: ob.column }),
-    predicates,
-  });
-  if (!m) return base([]);
-  if (m.op === "safe_ratio")
-    return anyCondition([
-      obligationGuard(input, ob, m.numerator),
-      obligationGuard(input, ob, m.denominator),
-    ]);
-  const answerCount =
-    input.strict_anonymous &&
-    (m.op === "count" || m.op === "count_distinct") &&
-    (!m.column ||
-      m.column === ob.column ||
-      input.columns[m.column]?.identity?.class === "anonymous_key") &&
-    (!m.where || exprColumns(m.where).every((c) => input.columns[c]?.anonymous_answer));
-  if (answerCount) return base([]);
-  const predicates: GuardPredicate[] = [];
-  if (m.where) predicates.push({ kind: "where", expr: m.where });
-  const nonNull = union(
-    m.column && m.column !== ob.column ? [m.column] : [],
-    m.column_b ? [m.column_b] : [],
-    ...[m.column, m.column_b].map((c) => (c && input.columns[c]?.non_null_deps) || []),
-  );
-  for (const column of nonNull) predicates.push({ kind: "not_null", column });
-  return base(predicates);
-}
-
-/** Support guard of one measure across every undischarged entity-level obligation (Case A). */
-function entityGuard(
-  input: RelationType,
-  obligations: SupportObligation[],
-  m: MeasureSpec | undefined,
-): SuppressionCondition {
-  return anyCondition(obligations.map((ob) => obligationGuard(input, ob, m)));
-}
-
-/** Input flags a measure over cohort-level rows reads through (Case B). */
-function cohortExclusion(input: RelationType, m: MeasureSpec | undefined): string[] {
-  if (!m) return [];
-  if (m.op === "safe_ratio")
-    return union(cohortExclusion(input, m.numerator), cohortExclusion(input, m.denominator));
-  const refs = [m.column, m.column_b, ...(m.where ? exprColumns(m.where) : [])].filter(
-    (c): c is string => !!c,
-  );
-  const flags = flagsOf(input, refs);
-  if (flags.length) return flags;
-  return m.op === "count" && !m.column ? input.row_suppression_flags : [];
-}
-
-/** Residual suppression condition for a measure over already-flagged cohort columns (Case B). */
-function cohortCondition(
-  input: RelationType,
-  m: MeasureSpec | undefined,
-): { condition?: SuppressionCondition; wholeRow: boolean } {
-  if (!m) return { wholeRow: false };
-  if (m.op === "safe_ratio") {
-    const num = cohortCondition(input, m.numerator);
-    const den = cohortCondition(input, m.denominator);
-    const parts = [num.condition, den.condition].filter(
-      (c): c is SuppressionCondition => c !== undefined,
-    );
-    return {
-      ...(parts.length && { condition: anyCondition(parts) }),
-      wholeRow: num.wholeRow && den.wholeRow,
+  const horizon = checkHorizon(ctx, fail, L, node.horizon_guard, R.sources, columns);
+  const keys = (side: "left" | "right") => node.on.map((p) => p[side]);
+  const rightPeriod = semiLike || !R.period_column ? undefined : renamed(R.period_column);
+  const common = {
+    columns,
+    clocked: L.clocked || R.clocked || !!horizon,
+    org_context: orgContext,
+    org_columns: orgCols,
+    sensitivity: union(taint(L, keys("left")), taint(R, keys("right"))),
+    period_column: L.period_column ?? rightPeriod,
+    multi_period: L.multi_period || (!semiLike && R.multi_period),
+    sources: union(L.sources, R.sources),
+  };
+  let type: RelationType;
+  if (L.layer === "entity" && R.layer === "entity") {
+    const guard = joinGuard(fail, node, L, R);
+    type = {
+      ...common,
+      layer: "entity",
+      row_entities: union(L.row_entities, semiLike ? [] : R.row_entities),
+      primary_key: L.primary_key,
+      ...(guard && { k_guard: guard }),
+      withheld_pii: union(L.withheld_pii, semiLike ? [] : R.withheld_pii),
+      drillable_base: L.drillable_base,
     };
+  } else {
+    const [l, r] = [L, R] as [CohortRelation, CohortRelation];
+    const rows = node.join_type === "inner" ? r.row_suppression_flags.map(flagTo) : [];
+    const flags = union(
+      l.suppression_flags,
+      rightFlags.map((f) => f.to),
+    );
+    const k = Math.max(l.k_anonymity, r.k_anonymity);
+    const anonymous = l.from_anonymous || r.from_anonymous;
+    type = { ...common, ...cohortLayer(flags, union(l.row_suppression_flags, rows), k, anonymous) };
   }
-  const exclude = cohortExclusion(input, m);
-  if (!exclude.length) return { wholeRow: false };
-  const wholeRow =
-    m.op === "count" && !m.column && !flagsOf(input, m.where ? exprColumns(m.where) : []).length;
-  return {
-    condition: {
-      kind: "residual",
-      flags: exclude,
-      ...(m.column && { column: m.column }),
-    },
-    wholeRow,
+  const join: JoinPlan = {
+    cross_left: !L.clocked && (R.clocked || !!horizon),
+    align_clock: R.clocked,
+    right_columns: merged.right_columns,
+    right_flags: rightFlags,
+    horizon,
   };
-}
-
-function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationType): CheckedNode {
-  const obligations = input.support_obligations.map((ob) => ({
-    ...(ob.column && input.columns[ob.column] && { column: ob.column }),
-    k: ob.k,
-  }));
-  const entityLevel = obligations.length > 0;
-  const inherited = input.suppression_flags.length > 0;
-  const primaryKey = obligations[0]?.column;
-  const support: SupportPlan = entityLevel
-    ? primaryKey
-      ? { kind: "distinct", column: primaryKey }
-      : { kind: "count" }
-    : inherited
-      ? { kind: "inherited" }
-      : null;
-  const prefix = `${SUPPRESSION_PREFIX}${node.id}_`;
-  const rowFlag = `${prefix}row`;
-  const flags: AggregateSuppression["flags"] = entityLevel
-    ? [{ name: rowFlag, condition: groupGuard(obligations) }]
-    : [];
-  const allocate = (condition: SuppressionCondition, isRow: boolean): string => {
-    const key = JSON.stringify(condition);
-    const found = flags.find((f) => JSON.stringify(f.condition) === key);
-    if (found) return found.name;
-    const name = isRow ? rowFlag : `${prefix}${flags.length}`;
-    flags.push({ name, condition });
-    return name;
-  };
-  const measurePlans: AggregateSuppression["measures"] = {};
-  const columns: Record<string, ColumnType> = {};
-  const use: ExprUse = { clock: false, refs: new Set(node.group_by) };
-  let rowIdentifying = false;
-  for (const g of node.group_by) {
-    if (g === CLOCK_LABEL || g === CLOCK_POINT) continue;
-    const col = lookup(ctx, node.id, input, g, true);
-    if (!col) continue;
-    if (input.strict_anonymous && !col.safe_slice && !col.time_column)
-      report(
-        ctx,
-        "STRICT_ANONYMOUS_GROUP_FORBIDDEN",
-        node.id,
-        `强匿名数据不能按非安全维度「${g}」分组`,
-        SUGGEST.strictGroup,
-      );
-    const id = col.identity;
-    if (
-      id?.person ||
-      id?.class === "anonymous_key" ||
-      (id?.class === "entity_key" && input.row_entities.includes(id.entity))
-    )
-      rowIdentifying = true;
-    columns[g] = { ...col, role: "dimension" };
-  }
-  for (const [name, m] of Object.entries(node.measures)) {
-    if (columns[name])
-      report(ctx, "COLUMN_CONFLICT", node.id, `指标「${name}」与分组字段重名`, "请换一个指标名");
-    const own: ExprUse = { clock: false, refs: new Set() };
-    const scalar = checkMeasure(ctx, node, input, name, m, own);
-    use.clock ||= own.clock;
-    for (const r of own.refs) use.refs.add(r);
-    const conds: SuppressionCondition[] = [];
-    let exclude: string[] = [];
-    let wholeRow = false;
-    if (entityLevel) {
-      const condition = entityGuard(input, obligations, m);
-      for (const c of nonNullColumns(condition))
-        if (!input.columns[c] && !own.refs.has(c))
-          report(
-            ctx,
-            "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
-            node.id,
-            `指标「${name}」的匿名支持度依赖字段「${c}」已不在上游结果中`,
-            SUGGEST.conditional,
-          );
-      conds.push(condition);
-    }
-    if (inherited) {
-      exclude = cohortExclusion(input, m);
-      const residual = cohortCondition(input, m);
-      if (residual.condition) {
-        conds.push(residual.condition);
-        wholeRow = !entityLevel && residual.wholeRow;
-      }
-    }
-    const flag = conds.length ? allocate(anyCondition(conds), wholeRow) : undefined;
-    measurePlans[name] = { ...(flag && { flag }), exclude };
-    columns[name] = {
-      scalar,
-      title: m.title ?? name,
-      quantity: defaultQuantity(m, input),
-      sensitivity: [...own.refs].flatMap((r) => input.columns[r]?.sensitivity ?? []),
-      role: "measure",
-      safe_slice: false,
-      time_column: false,
-      ...protection(flag ? [flag] : []),
-    };
-  }
-  const crossClock = use.clock && !input.clocked;
-  const grain: RelationGrain = rowIdentifying ? "entity_grouped" : "cohort_aggregated";
-  const groups = node.group_by.filter((g) => g !== CLOCK_LABEL && g !== CLOCK_POINT);
-  const drill: DrillLineage | undefined =
-    input.drillable_entity_base &&
-    !input.strict_anonymous &&
-    grain === "cohort_aggregated" &&
-    !crossClock
-      ? {
-          pre_node_id: node.input,
-          agg_node_id: node.id,
-          output_to_group: Object.fromEntries(groups.map((g) => [g, g])),
-          pre_clocked: input.clocked,
-        }
-      : undefined;
-  const flagNames = flags.map((f) => f.name);
-  const keptOrg = input.org_columns.filter((c) => node.group_by.includes(c));
-  const byPeriod = !!input.period_column && node.group_by.includes(input.period_column);
-  return {
-    node,
-    input_types: [input],
-    cross_clock: crossClock,
-    support,
-    ...((flags.length || inherited) && {
-      suppression: {
-        flags,
-        measures: measurePlans,
-      },
-    }),
-    type: {
-      ...input,
-      columns,
-      clocked: input.clocked || use.clock,
-      has_support: flagNames.length > 0,
-      grain,
-      row_entities: grain === "entity_grouped" ? input.row_entities : [],
-      drillable_entity_base: false,
-      drill_source: drill,
-      suppression_flags: flagNames,
-      row_suppression_flags: flagNames.includes(rowFlag) ? [rowFlag] : [],
-      support_obligations: [],
-      org_context: keptOrg.length ? input.org_context : null,
-      org_columns: keptOrg,
-      sensitivity: taint(input, use.refs),
-      support_key: undefined,
-      period_column: byPeriod ? input.period_column : undefined,
-      multi_period: byPeriod && input.multi_period,
-    },
-  };
+  return { node, input_types: [L, R], join, type };
 }
 
 /** Column-level lattice join across union branches; reports identity mixing it cannot merge. */
-function mergeUnionColumn(ctx: Ctx, nodeId: string, name: string, cols: ColumnType[]): ColumnType {
-  const first = cols[0]!;
+function mergeUnionColumn(fail: Fail, name: string, cols: ColumnType[], guarded: boolean) {
   const ids = cols.map((c) => c.identity);
-  const anonymous = ids.some((i) => i?.class === "anonymous_key");
-  if (
-    anonymous &&
-    !ids.every((i) => i?.class === "anonymous_key" && i.entity === ids[0]?.entity && !i.person)
-  )
-    report(
-      ctx,
-      "ANONYMOUS_ENTITY_JOIN_FORBIDDEN",
-      nodeId,
-      `合并后的字段「${name}」把匿名键与其他取值混在一起，违反匿名隔离`,
-      SUGGEST.anonymous,
-    );
-  const personal = ids.find((i) => i?.person || i?.class === "join_only_pseudonym");
+  const personal = ids.find((i) => i?.person);
   if (personal && !ids.every((i) => i?.entity === personal.entity))
-    report(
-      ctx,
-      "IDENTITY_LEAK_FORBIDDEN",
-      nodeId,
-      `合并后的字段「${name}」把个人实体键与非同实体取值混在一起，会让个人键逃逸身份治理`,
-      SUGGEST.identity,
-    );
-  const sameEntity = ids.every((i) => i && i.entity === ids[0]?.entity);
-  const identity = sameEntity
+    fail("IDENTITY_LEAK_FORBIDDEN", `合并字段「${name}」混合了个人实体键与其他取值`);
+  const first = cols[0]!;
+  const same = ids.every((i) => i && i.entity === ids[0]?.entity);
+  const pseudonym = ids.some((i) => i?.class === "join_only_pseudonym");
+  const identity = same
     ? {
-        entity: ids[0]!.entity,
-        class: ids.some((i) => i?.class === "join_only_pseudonym")
-          ? ("join_only_pseudonym" as const)
-          : ids[0]!.class,
+        entity: first.identity!.entity,
+        class: pseudonym ? ("join_only_pseudonym" as const) : ("entity_key" as const),
         person: ids.some((i) => !!i?.person),
       }
     : personal;
-  const quantity = cols.some((c) => c.quantity === "rate")
-    ? "rate"
-    : cols.some((c) => c.quantity === "stock")
-      ? "stock"
-      : first.quantity;
+  const quantity =
+    (["rate", "stock"] as const).find((q) => cols.some((c) => c.quantity === q)) ?? first.quantity;
   const deps = union(...cols.map((c) => c.non_null_deps ?? []));
-  return {
+  // Under k-anonymity, branches may fill one column per entity from different derivations.
+  const conditional = cols.some((c) => c.conditional_derived) || (guarded && !identity);
+  const merged: ColumnType = {
     scalar: first.scalar,
     title: first.title,
     ...(quantity && { quantity }),
     ...(identity && { identity }),
     sensitivity: union(...cols.map((c) => c.sensitivity)),
     role: cols.some((c) => c.role === "measure") ? "measure" : "dimension",
-    safe_slice: cols.every((c) => c.safe_slice),
-    time_column: cols.every((c) => c.time_column),
-    ...(cols.every((c) => c.anonymous_answer) && { anonymous_answer: true }),
-    ...(cols.some((c) => c.conditional_derived) && { conditional_derived: true }),
+    ...(conditional && { conditional_derived: true }),
     ...(deps.length && { non_null_deps: deps }),
   };
+  return merged;
 }
 
-function checkUnion(ctx: Ctx, node: UnionNode, inputs: RelationType[]): CheckedNode {
-  const [first] = inputs as [RelationType];
+function checkUnion(ctx: Ctx, node: UnionNode, inputs: RelationType[]): CheckedNode | undefined {
+  const fail = at(ctx, node.id);
+  if (!sameLayer(fail, inputs, "合并")) return undefined;
+  const first = inputs[0]!;
   const names = Object.keys(first.columns);
-  for (const [i, rel] of inputs.entries()) {
-    const other = Object.keys(rel.columns);
-    const same =
-      other.length === names.length &&
-      names.every(
-        (n) => rel.columns[n] && sameFamily(rel.columns[n]!.scalar, first.columns[n]!.scalar),
-      );
-    if (!same)
-      report(
-        ctx,
-        "TYPE_MISMATCH",
-        node.id,
-        `合并分支 ${i + 1} 的字段与第一个分支不一致`,
-        "合并前请先用 derive / aggregate 对齐字段名与类型",
-      );
-    if (rel.survival_unanchored)
-      report(
-        ctx,
-        "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
-        node.id,
-        "全局存续流不能直接参与合并",
-        SUGGEST.survival,
-      );
-  }
-  const taken = new Set<string>();
+  const aligned = (rel: RelationType) =>
+    Object.keys(rel.columns).length === names.length &&
+    names.every((n) => sameFamily(rel.columns[n]?.scalar ?? "null", first.columns[n]!.scalar));
+  for (const [i, rel] of inputs.entries())
+    if (!aligned(rel) || names.some((n) => !rel.columns[n]))
+      fail("TYPE_MISMATCH", `合并分支 ${i + 1} 的字段名或类型与第一个分支不一致`);
+  const entities = inputs.flatMap((r) => (r.layer === "entity" ? [r] : []));
+  const cohorts = inputs.flatMap((r) => (r.layer === "cohort" ? [r] : []));
+  const guardKey = entities.find((r) => r.k_guard)?.k_guard?.key;
+  if (guardKey && !entities.every((r) => r.k_guard?.key === guardKey))
+    fail("K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", `各合并分支须带同一匿名保护主键「${guardKey}」`);
   const unionFlags: UnionFlag[] = [];
-  const unify = (base: string, branches: string[][]): string | undefined => {
-    if (!branches.some((b) => b.length)) return undefined;
-    const name = uniqueName(base, taken);
+  const unify = (suffix: string, branches: string[][]) => {
+    if (!branches.some((b) => b.length)) return [];
+    const base = `${SUPPRESSION_PREFIX}${node.id}_${suffix}`;
+    let name = base;
+    for (let i = 2; unionFlags.some((f) => f.name === name); i++) name = `${base}_${i}`;
     unionFlags.push({ name, branches });
-    return name;
+    return [name];
   };
-  const rowFlag = unify(
-    `${SUPPRESSION_PREFIX}${node.id}_row`,
-    inputs.map((r) => r.row_suppression_flags),
+  const rowFlags = unify(
+    "row",
+    cohorts.map((r) => r.row_suppression_flags),
   );
   const columns: Record<string, ColumnType> = {};
   for (const name of names) {
-    const cols = inputs.map((r) => r.columns[name]).filter((c): c is ColumnType => !!c);
-    const merged = mergeUnionColumn(ctx, node.id, name, cols);
-    const flag = unify(
-      `${SUPPRESSION_PREFIX}${node.id}_${name}`,
-      inputs.map((r) => r.columns[name]?.suppression_flags ?? []),
+    const cols = inputs.flatMap((r) => r.columns[name] ?? []);
+    const flags = unify(
+      name,
+      cohorts.map((r) => r.columns[name]?.suppression_flags ?? []),
     );
-    columns[name] = { ...merged, ...protection(flag ? [flag] : []) };
+    columns[name] = { ...mergeUnionColumn(fail, name, cols, !!guardKey), ...protection(flags) };
   }
   const clocked = inputs.some((r) => r.clocked);
-  const contexts = new Set(inputs.map((r) => r.org_context));
   const periods = inputs.filter((r) => r.period_column).length;
-  const flags = unionFlags.map((f) => f.name);
-  return {
-    node,
-    input_types: inputs,
-    union_cross: inputs.map((r) => clocked && !r.clocked),
-    union_flags: unionFlags,
-    type: {
-      ...first,
-      columns,
-      clocked,
-      has_support: flags.length > 0,
-      grain: inputs.reduce<RelationGrain>((g, r) => meetGrain(g, r.grain), "cohort_aggregated"),
-      row_entities: union(...inputs.map((r) => r.row_entities)),
-      drillable_entity_base: false,
-      drill_source: undefined,
-      suppression_flags: flags,
-      row_suppression_flags: rowFlag ? [rowFlag] : [],
-      support_obligations: mergeObligations(
-        ...inputs.map((r) =>
-          r.support_obligations.map((ob) => ({
-            ...(ob.column && columns[ob.column] && { column: ob.column }),
-            k: ob.k,
-          })),
-        ),
-      ),
-      survival_entity: undefined,
-      org_scoped: inputs.every((r) => r.org_scoped),
-      org_context: contexts.size === 1 ? first.org_context : null,
-      org_columns: first.org_columns.filter((c) => inputs.every((r) => r.org_columns.includes(c))),
-      strict_anonymous: inputs.some((r) => r.strict_anonymous),
-      sensitivity: union(...inputs.map((r) => r.sensitivity)),
-      k_anonymity: Math.max(...inputs.map((r) => r.k_anonymity)),
-      support_key: inputs.every((r) => r.support_key === first.support_key)
-        ? first.support_key
-        : undefined,
-      withheld_pii: union(...inputs.map((r) => r.withheld_pii)),
-      survival_unanchored: false,
-      multi_period: inputs.some((r) => r.multi_period) || periods > 1,
-      sources: union(...inputs.map((r) => r.sources)),
-    },
+  const common = {
+    columns,
+    clocked,
+    org_context: new Set(inputs.map((r) => r.org_context)).size === 1 ? first.org_context : null,
+    org_columns: first.org_columns.filter((c) => inputs.every((r) => r.org_columns.includes(c))),
+    sensitivity: union(...inputs.map((r) => r.sensitivity)),
+    period_column: first.period_column,
+    multi_period: inputs.some((r) => r.multi_period) || periods > 1,
+    sources: union(...inputs.map((r) => r.sources)),
   };
+  const ks = inputs.map((r) => (r.layer === "entity" ? (r.k_guard?.k ?? 0) : r.k_anonymity));
+  const k = Math.max(...ks);
+  const keys = new Set(entities.map((r) => r.primary_key));
+  const anonymous = cohorts.some((r) => r.from_anonymous);
+  const type: RelationType =
+    first.layer === "entity"
+      ? {
+          ...common,
+          layer: "entity",
+          row_entities: union(...entities.map((r) => r.row_entities)),
+          primary_key: keys.size === 1 ? first.primary_key : undefined,
+          ...(guardKey && { k_guard: { key: guardKey, k } }),
+          withheld_pii: union(...entities.map((r) => r.withheld_pii)),
+          drillable_base: false,
+        }
+      : {
+          ...common,
+          ...cohortLayer(
+            unionFlags.map((f) => f.name),
+            rowFlags,
+            k,
+            anonymous,
+          ),
+        };
+  const union_cross = inputs.map((r) => clocked && !r.clocked);
+  return { node, input_types: inputs, union_cross, union_flags: unionFlags, type };
+}
+
+/** Same layer with patched fields; row-reshaping operators end the cohort's drill lineage. */
+function refine(input: RelationType, patch: Partial<RelationType>, keepDrill: boolean) {
+  const drill = input.layer === "cohort" && keepDrill ? input.drill_source : undefined;
+  const lineage = input.layer === "cohort" ? { drill_source: drill } : {};
+  return { ...input, ...patch, ...lineage } as RelationType;
+}
+
+function checkFilter(ctx: Ctx, node: FilterNode, input: RelationType): CheckedNode {
+  const use = newUse();
+  checkPredicate(ctx, at(ctx, node.id), input, node.predicate, use);
+  const cross = use.clock && !input.clocked;
+  const patch = { clocked: input.clocked || cross, sensitivity: taint(input, use.refs) };
+  return { node, input_types: [input], cross_clock: cross, type: refine(input, patch, false) };
+}
+
+function checkSelect(ctx: Ctx, node: SelectNode, input: RelationType): CheckedNode {
+  const fail = at(ctx, node.id);
+  const columns: Record<string, ColumnType> = {};
+  const projectedAs = new Map<string, string[]>();
+  for (const item of node.columns) {
+    const target = item.as ?? item.column;
+    if (item.column.startsWith("__")) {
+      fail(
+        "GRAPH_INVALID",
+        `「${item.column}」为内核自动携带的内部列，无需在 select 中显式声明`,
+        "请从 select.columns 中移除内部列，内核会自动保留观察时点与匿名保护标记",
+      );
+      continue;
+    }
+    const src = lookup(fail, input, item.column, true);
+    if (src && columns[target]) fail("COLUMN_CONFLICT", `输出字段「${target}」重复`);
+    if (!src || columns[target]) continue;
+    projectedAs.set(item.column, [...(projectedAs.get(item.column) ?? []), target]);
+    columns[target] = { ...src, title: item.title ?? src.title };
+  }
+  const to = (name: string | undefined) => (name ? projectedAs.get(name)?.[0] : undefined);
+  // A coalesce support dependency must stay addressable, or the column cannot be summarized.
+  remapDeps(Object.values(columns), to);
+  const keptOrg = input.org_columns.flatMap((c) => projectedAs.get(c) ?? []);
+  const patch = {
+    columns,
+    sensitivity: taint(input, projectedAs.keys()),
+    org_columns: keptOrg,
+    org_context: keptOrg.length ? input.org_context : null,
+    period_column: to(input.period_column),
+  };
+  if (input.layer === "entity") {
+    const guard = input.k_guard;
+    const key = to(guard?.key);
+    if (guard && !key)
+      fail(
+        "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
+        `聚合前的 select 不能丢弃匿名支持度主键「${guard.key}」`,
+        `请保留「${guard.key}」直到 aggregate 之后再裁剪列`,
+      );
+    const k_guard = guard && key ? { key, k: guard.k } : undefined;
+    const type = { ...input, ...patch, primary_key: to(input.primary_key), k_guard };
+    return { node, input_types: [input], type };
+  }
+  const lineage = input.drill_source;
+  const groups = Object.entries(lineage?.output_to_group ?? {}).map(([o, g]) => [to(o), g]);
+  const drill =
+    lineage && groups.every(([o]) => o !== undefined)
+      ? { ...lineage, output_to_group: Object.fromEntries(groups) }
+      : undefined;
+  return { node, input_types: [input], type: { ...input, ...patch, drill_source: drill } };
+}
+
+function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): CheckedNode {
+  const fail = at(ctx, node.id);
+  const columns = { ...input.columns };
+  const use = newUse();
+  const guarded = input.layer === "entity" && !!input.k_guard;
+  for (const [name, def] of Object.entries(node.columns)) {
+    if (input.columns[name]) fail("COLUMN_CONFLICT", `新字段「${name}」与已有字段重名`);
+    const own = newUse();
+    const t = checkExpr(ctx, fail, input, def.expr, own);
+    use.clock ||= own.clock;
+    for (const r of own.refs) use.refs.add(r);
+    const src = [...own.refs].flatMap((r) => input.columns[r] ?? []);
+    const inheritedDeps = src.map((c) => c.non_null_deps ?? []);
+    const deps = guarded ? union(coalesceRefs(def.expr), ...inheritedDeps) : [];
+    const conditional =
+      guarded && (conditionalExpr(def.expr) || src.some((c) => c.conditional_derived));
+    columns[name] = {
+      scalar: t === "null" ? "string" : t,
+      title: def.title ?? name,
+      quantity: def.quantity,
+      sensitivity: src.flatMap((c) => c.sensitivity),
+      role: src.some((c) => c.role === "measure") ? "measure" : "dimension",
+      ...protection(flagsOf(input.columns, own.refs)),
+      ...(conditional && { conditional_derived: true }),
+      ...(deps.length && { non_null_deps: deps }),
+    };
+  }
+  const cross = use.clock && !input.clocked;
+  const patch = { columns, clocked: input.clocked || cross, sensitivity: taint(input, use.refs) };
+  return { node, input_types: [input], cross_clock: cross, type: refine(input, patch, true) };
+}
+
+function checkDedupe(ctx: Ctx, node: DedupeNode, input: RelationType): CheckedNode {
+  const fail = at(ctx, node.id);
+  const keys = node.partition_by.map((c) => lookup(fail, input, c, true));
+  for (const o of node.order_by) lookup(fail, input, o.column, false);
+  const refs = [...node.partition_by, ...node.order_by.map((o) => o.column)];
+  const perEntity = keys.some((k) => !!k?.identity);
+  const patch = { multi_period: input.multi_period && !perEntity, sensitivity: taint(input, refs) };
+  return { node, input_types: [input], type: refine(input, patch, false) };
+}
+
+const ORDERED_WINDOW = new Set(["row_number", "rank", "dense_rank", "lag", "lead"]);
+const COLUMNLESS_WINDOW = new Set(["row_number", "rank", "dense_rank", "count"]);
+
+function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): CheckedNode {
+  const fail = at(ctx, node.id);
+  for (const c of node.partition_by) lookup(fail, input, c, true);
+  for (const o of node.order_by) lookup(fail, input, o.column, false);
+  // Outside a per-entity partition a window copies other individuals' values onto each row.
+  const guard = input.layer === "entity" ? input.k_guard : undefined;
+  const crossEntity = !!guard && !node.partition_by.includes(guard.key);
+  const columns = { ...input.columns };
+  const refs = new Set([...node.partition_by, ...node.order_by.map((o) => o.column)]);
+  const axisFlags = flagsOf(input.columns, refs);
+  for (const [name, w] of Object.entries(node.functions)) {
+    if (columns[name]) fail("COLUMN_CONFLICT", `窗口字段「${name}」与已有字段重名`);
+    if (ORDERED_WINDOW.has(w.fn) && !node.order_by.length)
+      fail("GRAPH_INVALID", `窗口函数「${w.fn}」需要 order_by`, "补充排序字段");
+    if (!w.column && !COLUMNLESS_WINDOW.has(w.fn))
+      fail("GRAPH_INVALID", `窗口函数「${w.fn}」需要 column`, "补充 column");
+    if (w.column) refs.add(w.column);
+    const src = w.column ? lookup(fail, input, w.column, w.fn === "count") : undefined;
+    if (src?.quantity === "rate" && (w.fn === "sum" || w.fn === "avg"))
+      fail("ADDITIVITY_VIOLATION", `比率字段「${w.column}」不可直接求和或平均`);
+    const numeric = COLUMNLESS_WINDOW.has(w.fn) || w.fn === "sum" || w.fn === "avg";
+    columns[name] = {
+      scalar: numeric ? "number" : (src?.scalar ?? "string"),
+      title: w.title ?? name,
+      quantity: w.quantity ?? (numeric ? undefined : src?.quantity),
+      sensitivity: src?.sensitivity ?? [],
+      role: src?.role === "measure" ? "measure" : "dimension",
+      ...protection(union(axisFlags, src?.suppression_flags ?? [])),
+      ...((crossEntity || src?.conditional_derived) && { conditional_derived: true }),
+      ...(src?.non_null_deps && { non_null_deps: src.non_null_deps }),
+    };
+  }
+  const type = refine(input, { columns, sensitivity: taint(input, refs) }, false);
+  return { node, input_types: [input], type };
 }
 
 function checkSortLimit(ctx: Ctx, node: SortLimitNode, input: RelationType): CheckedNode {
-  checkOrder(ctx, node.id, input, node.order_by);
-  if (node.limit && strictRows(input))
-    report(
-      ctx,
-      "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
-      node.id,
-      "强匿名数据在聚合前不能按排序截取部分答卷（不同截取长度相减即可还原单份答卷）",
-      SUGGEST.strictRows,
-    );
-  return {
-    node,
-    input_types: [input],
-    type: passThrough(input, {
-      sensitivity: taint(
-        input,
-        node.order_by.map((o) => o.column),
-      ),
-      ...lineage(input, input.drill_source),
-    }),
-  };
+  const refs = node.order_by.map((o) => o.column);
+  for (const c of refs) lookup(at(ctx, node.id), input, c, false);
+  const type = refine(input, { sensitivity: taint(input, refs) }, true);
+  return { node, input_types: [input], type };
 }
 
 function checkPlugin(ctx: Ctx, node: TransformPluginNode, input: RelationType): CheckedNode {
-  if (ctx.pluginIds && !ctx.pluginIds.has(node.plugin_id))
-    report(
-      ctx,
-      "PLUGIN_NOT_REGISTERED",
-      node.id,
-      `插件「${node.plugin_id}」未在宿主注册`,
-      "请先在执行器中注册该插件的纯函数实现",
-    );
-  if (strictRows(input))
-    report(
-      ctx,
-      "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
-      node.id,
-      "强匿名数据须先聚合，才能交给宿主插件处理",
-      SUGGEST.strictRows,
-    );
+  const fail = at(ctx, node.id);
+  if (ctx.plugin_ids && !ctx.plugin_ids.includes(node.plugin_id))
+    fail("PLUGIN_NOT_REGISTERED", `插件「${node.plugin_id}」未在宿主注册`);
   // Host code may select values by any condition, so its row-level outputs count as conditional.
-  const conditional = guardedRows(input);
+  const guard = input.layer === "entity" ? input.k_guard : undefined;
   const columns: Record<string, ColumnType> = {};
-  let sensitivity = input.sensitivity;
   for (const [name, spec] of Object.entries(node.output_schema)) {
     if (spec.pii && !ctx.viewer.capabilities.pii_drilldown)
-      report(
-        ctx,
-        "PII_UNAUTHORIZED",
-        node.id,
-        `插件输出字段「${name}」声明为实名信息，当前查看者无实名下钻权限`,
-        SUGGEST.pii,
-      );
+      fail("PII_UNAUTHORIZED", `插件输出字段「${name}」声明为实名信息，当前查看者无实名下钻权限`);
     const inherited = input.columns[name];
-    const col = columnFromSpec(ctx, spec, {
-      safe: !!inherited?.safe_slice && inherited.scalar === spec.scalar,
-      time: !!inherited?.time_column,
-    });
+    const col = columnFromSpec(ctx, spec);
     col.sensitivity = union(col.sensitivity, inherited?.sensitivity ?? []);
-    col.role =
-      inherited?.role ?? (spec.quantity && spec.quantity !== "attribute" ? "measure" : "dimension");
-    Object.assign(
-      col,
-      protection(inherited ? (inherited.suppression_flags ?? []) : input.suppression_flags),
-    );
-    if (conditional && !col.identity) col.conditional_derived = true;
+    const measure = spec.quantity && spec.quantity !== "attribute";
+    col.role = inherited?.role ?? (measure ? "measure" : "dimension");
+    if (input.layer === "cohort")
+      col.suppression_flags = inherited ? inherited.suppression_flags : input.suppression_flags;
+    if (!col.suppression_flags?.length) delete col.suppression_flags;
+    if (guard && !col.identity) col.conditional_derived = true;
     columns[name] = col;
-    sensitivity = union(sensitivity, col.sensitivity);
   }
-  return {
-    node,
-    input_types: [input],
-    type: passThrough(input, {
-      columns,
-      sensitivity,
-      drillable_entity_base: false,
-      drill_source: undefined,
-      support_obligations: mergeObligations(
-        input.support_obligations.map((ob) => ({
-          ...(ob.column && columns[ob.column] && { column: ob.column }),
-          k: ob.k,
-        })),
-      ),
-      org_columns: input.org_columns.filter((c) => columns[c]),
-      support_key: input.support_key && columns[input.support_key] ? input.support_key : undefined,
-      period_column:
-        input.period_column && columns[input.period_column] ? input.period_column : undefined,
+  if (guard && !columns[guard.key])
+    fail(
+      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
+      `插件输出必须保留匿名支持度主键「${guard.key}」`,
+      `请在 output_schema 中保留「${guard.key}」，或先 aggregate 再交给插件`,
+    );
+  const kept = (name: string | undefined) => (name && columns[name] ? name : undefined);
+  const patch = {
+    columns,
+    sensitivity: union(input.sensitivity, ...Object.values(columns).map((c) => c.sensitivity)),
+    org_columns: input.org_columns.filter((c) => columns[c]),
+    period_column: kept(input.period_column),
+    ...(input.layer === "entity" && {
+      primary_key: kept(input.primary_key),
+      drillable_base: false,
     }),
+  };
+  return { node, input_types: [input], type: refine(input, patch, false) };
+}
+
+function checkMeasure(
+  ctx: Ctx,
+  fail: Fail,
+  input: RowScope,
+  groupBy: string[],
+  name: string,
+  m: MeasureSpec,
+  use: ExprUse,
+): ScalarType {
+  const whereType = m.where && checkExpr(ctx, fail, input, m.where, use);
+  if (whereType && whereType !== "boolean" && whereType !== "null")
+    fail("TYPE_MISMATCH", `指标「${name}」的 where 必须是布尔条件`);
+  if (m.op === "safe_ratio") {
+    if (!m.numerator || !m.denominator)
+      fail(
+        "GRAPH_INVALID",
+        `指标「${name}」的 safe_ratio 缺少分子或分母`,
+        "补充 numerator 与 denominator",
+      );
+    for (const part of [m.numerator, m.denominator])
+      if (part) checkMeasure(ctx, fail, input, groupBy, name, part, use);
+    return "number";
+  }
+  if (m.op !== "count" && !m.column) {
+    fail("GRAPH_INVALID", `指标「${name}」（${m.op}）缺少 column`, "补充 column");
+    return "number";
+  }
+  const counting = m.op === "count" || m.op === "count_distinct";
+  const col = m.column ? lookup(fail, input, m.column, counting) : undefined;
+  for (const c of [m.column, m.column_b]) if (c) use.refs.add(c);
+  if (m.op === "corr" && !m.column_b)
+    fail("GRAPH_INVALID", `指标「${name}」（corr）缺少 column_b`, "补充 column_b");
+  else if (m.op === "corr") lookup(fail, input, m.column_b!, false);
+  if (m.op === "quantile" && m.quantile === undefined)
+    fail("GRAPH_INVALID", `指标「${name}」缺少 quantile 分位点`, "设置 0~1 之间的 quantile");
+  const conditional = [m.column, m.column_b].filter(
+    (c) => c && input.columns[c]?.conditional_derived,
+  );
+  if (input.k_guard && conditional.length)
+    fail(
+      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
+      `含小样本匿名保护的数据不能对按条件挑选取值的派生列「${conditional.join("、")}」直接汇总`,
+      CONDITIONAL_HINT,
+    );
+  if (col && ["sum", "avg", "quantile", "corr"].includes(m.op) && col.scalar !== "number")
+    fail("TYPE_MISMATCH", `指标「${name}」需要数值字段，「${m.column}」不是数值`);
+  if (col?.quantity === "rate" && (m.op === "sum" || m.op === "avg"))
+    fail("ADDITIVITY_VIOLATION", `比率字段「${m.column}」不可直接求和或平均`);
+  const perPeriod = !!input.period_column && groupBy.includes(input.period_column);
+  if (col?.quantity === "stock" && m.op === "sum" && input.multi_period && !perPeriod)
+    fail("ADDITIVITY_VIOLATION", `存量字段「${m.column}」跨多个快照期直接求和会重复计数`);
+  return m.op === "min" || m.op === "max" ? (col?.scalar ?? "number") : "number";
+}
+
+function measureColumn(
+  m: MeasureSpec,
+  name: string,
+  scalar: ScalarType,
+  input: Scope,
+  use: ExprUse,
+  flag: string | undefined,
+): ColumnType {
+  const keepsUnit = m.column && ["sum", "min", "max", "avg", "quantile"].includes(m.op);
+  const unit = keepsUnit ? input.columns[m.column!]?.quantity : undefined;
+  return {
+    scalar,
+    title: m.title ?? name,
+    quantity: m.quantity ?? (m.op === "safe_ratio" ? "rate" : unit),
+    sensitivity: [...use.refs].flatMap((r) => input.columns[r]?.sensitivity ?? []),
+    role: "measure",
+    ...protection(flag ? [flag] : []),
   };
 }
 
-function checkSurvivalConsumer(ctx: Ctx, node: GraphNode, inputs: RelationType[]) {
-  if (node.op === "join" || node.op === "union") return;
-  const passThroughOps = new Set(["filter", "select", "derive", "dedupe", "window"]);
-  if (inputs.some((r) => r.survival_unanchored) && !passThroughOps.has(node.op))
-    report(
-      ctx,
-      "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
-      node.id,
-      "全局存续流必须先作为右侧关联到已授权队列，才能进入聚合、排序或插件计算",
-      SUGGEST.survival,
-    );
-}
-
-function resolveParams(
-  ctx: Ctx,
-  defs: ParamDef[],
-  provided: Record<string, unknown>,
-): Record<string, unknown> {
-  const values: Record<string, unknown> = {};
-  const known = new Set(defs.map((d) => d.name));
-  for (const name of Object.keys(provided))
-    if (!known.has(name))
-      report(
-        ctx,
-        "REFERENCE_UNKNOWN",
-        "",
-        `传入了未声明的参数「${name}」`,
-        `已声明参数：${[...known].join("、")}`,
-      );
-  for (const def of defs) {
-    const value = provided[def.name] ?? def.default;
-    if (value === undefined) {
-      report(
-        ctx,
-        "PARAM_INVALID",
-        "",
-        `参数「${def.title}」缺少取值且无默认值`,
-        `请传入「${def.name}」`,
-      );
-      continue;
-    }
-    if (!paramValueValid(def, value)) {
-      report(
-        ctx,
-        "PARAM_INVALID",
-        "",
-        `参数「${def.title}」的取值与类型 ${def.type} 不符`,
-        "请按参数类型传值",
-      );
-      continue;
-    }
-    values[def.name] = value;
-    if (TIME_PARAM_TYPES.has(def.type)) {
-      ctx.timeParams[def.name] = paramValueToDate(
-        def.type as "date" | "month" | "year",
-        value,
-        "end",
-      );
-      ctx.timeParamStarts[def.name] = paramValueToDate(
-        def.type as "date" | "month" | "year",
-        value,
-        "start",
-      );
-    }
+function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationType): CheckedNode {
+  const fail = at(ctx, node.id);
+  const entity = input.layer === "entity" ? input : undefined;
+  const cohort = input.layer === "cohort" ? input : undefined;
+  const columns: Record<string, ColumnType> = {};
+  const use = newUse(node.group_by);
+  const groups = node.group_by.filter((g) => !isClock(g));
+  let entityGroup: string | undefined;
+  for (const g of groups) {
+    const col = lookup(fail, input, g, true);
+    const id = col?.identity;
+    if (entity && id && (id.person || entity.row_entities.includes(id.entity))) entityGroup ??= g;
+    if (col) columns[g] = dimension(col);
   }
-  return values;
-}
-
-export function paramValueValid(def: ParamDef, value: unknown): boolean {
-  switch (def.type) {
-    case "string":
-      return typeof value === "string";
-    case "number":
-      return typeof value === "number" && Number.isFinite(value);
-    case "boolean":
-      return typeof value === "boolean";
-    case "year":
-      return Number.isInteger(value) && (value as number) >= 1900 && (value as number) <= 2200;
-    case "month":
-      return typeof value === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
-    case "date":
-      return (
-        typeof value === "string" && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(value)
+  if (entityGroup && entity?.k_guard)
+    fail("K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", `受保护明细不能按个体键「${entityGroup}」汇总`);
+  const guard = entityGroup ? undefined : entity?.k_guard;
+  const masked = !!cohort?.suppression_flags.length;
+  const deps = (c: string) => input.columns[c]?.non_null_deps ?? [];
+  const planner = suppressionPlanner(node.id, guard);
+  for (const [name, m] of Object.entries(node.measures)) {
+    if (columns[name]) fail("COLUMN_CONFLICT", `指标「${name}」与分组字段重名`);
+    const own = newUse();
+    const scalar = checkMeasure(ctx, fail, input, node.group_by, name, m, own);
+    use.clock ||= own.clock;
+    for (const r of own.refs) use.refs.add(r);
+    const support = guard && measureGuard(m, guard, deps, false);
+    for (const c of support ? missingGuardColumns(support, input.columns) : [])
+      fail(
+        "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
+        `指标「${name}」的匿名支持度依赖字段「${c}」已不在上游结果中`,
+        CONDITIONAL_HINT,
       );
-    case "string_list":
-      return Array.isArray(value) && value.length > 0 && value.every((v) => typeof v === "string");
-    case "number_list":
-      return Array.isArray(value) && value.length > 0 && value.every((v) => typeof v === "number");
+    const residual = cohort && masked ? cohortMasking(cohort, m) : undefined;
+    const conds = [support, residual?.condition].filter((c): c is SuppressionCondition => !!c);
+    const flag = planner.allocate(conds, !!residual?.wholeRow);
+    planner.measures[name] = { ...(flag && { flag }), exclude: residual?.exclude ?? [] };
+    columns[name] = measureColumn(m, name, scalar, input, own, flag);
   }
-}
-
-const MAX_CALL_DEPTH = 8;
-
-interface Flattened {
-  node: GraphNode;
-  origin?: CallOrigin;
-  alias_of?: string;
-}
-
-function flatten(
-  ctx: Ctx,
-  unit: AnalysisUnit,
-  registry: UnitResolver,
-  stack: string[],
-  origin?: CallOrigin,
-): Flattened[] | undefined {
-  const { order, diagnostics } = topoSort(unit);
-  if (diagnostics.length) {
-    ctx.diags.push(...diagnostics);
-    return undefined;
-  }
-  const out: Flattened[] = [];
-  for (const node of order) {
-    if (node.op !== "call") {
-      out.push({ node, origin });
-      continue;
-    }
-    const callee = registry.resolve(node.unit_id, node.version);
-    if (!callee) {
-      report(
-        ctx,
-        "REFERENCE_UNKNOWN",
-        node.id,
-        `被调用单元「${node.unit_id}${node.version ? ` v${node.version}` : ""}」不存在`,
-        "请先在注册表中登记该单元",
-      );
-      return undefined;
-    }
-    if (stack.includes(callee.id) || stack.length >= MAX_CALL_DEPTH) {
-      report(
-        ctx,
-        "GRAPH_INVALID",
-        node.id,
-        `调用链「${[...stack, callee.id].join(" → ")}」成环或过深`,
-        "移除循环调用",
-      );
-      return undefined;
-    }
-    const outputId = `${node.id}__${callee.output}`;
-    const inst = instantiateCall(node, callee, outputId);
-    if (inst.diagnostics.length) {
-      ctx.diags.push(...inst.diagnostics);
-      return undefined;
-    }
-    const calleeOrigin: CallOrigin = {
-      call_id: node.id,
-      unit_id: callee.id,
-      version: callee.version,
-      title: callee.title,
-      status: callee.status,
-      args: node.args,
-    };
-    const inner = flatten(
-      ctx,
-      { ...callee, nodes: inst.nodes, output: outputId, params: unit.params },
-      registry,
-      [...stack, callee.id],
-      calleeOrigin,
-    );
-    if (!inner) return undefined;
-    out.push(...inner, { node, origin, alias_of: outputId });
-  }
-  return out;
-}
-
-function anchorSource(flat: Flattened[], output: string): string | undefined {
-  const byId = new Map(flat.map((f) => [f.node.id, f]));
-  let cursor: string | undefined = output;
-  for (let guard = 0; cursor && guard < 10_000; guard++) {
-    const f = byId.get(cursor);
-    if (!f) return undefined;
-    if (f.node.op === "scan") return f.node.source;
-    cursor = f.alias_of ?? primaryInput(f.node);
-  }
-  return undefined;
+  const crossClock = use.clock && !input.clocked;
+  const keptOrg = input.org_columns.filter((c) => node.group_by.includes(c));
+  const byPeriod = !!input.period_column && node.group_by.includes(input.period_column);
+  const flags = planner.flags.map((f) => f.name);
+  const common = {
+    columns,
+    clocked: input.clocked || use.clock,
+    org_context: keptOrg.length ? input.org_context : null,
+    org_columns: keptOrg,
+    sensitivity: taint(input, use.refs),
+    period_column: byPeriod ? input.period_column : undefined,
+    multi_period: byPeriod && input.multi_period,
+    sources: input.sources,
+  };
+  const drill: DrillLineage | undefined =
+    entity?.drillable_base && !crossClock
+      ? {
+          pre_node_id: node.input,
+          agg_node_id: node.id,
+          output_to_group: Object.fromEntries(groups.map((g) => [g, g])),
+          pre_clocked: input.clocked,
+          ...(guard && { k_guard: guard }),
+        }
+      : undefined;
+  const k = cohort ? cohort.k_anonymity : (guard?.k ?? 0);
+  const rowFlags = flags.filter((f) => f === planner.rowFlag);
+  const type: RelationType =
+    entity && entityGroup
+      ? {
+          ...common,
+          layer: "entity",
+          row_entities: entity.row_entities,
+          primary_key: entityGroup,
+          withheld_pii: entity.withheld_pii,
+          drillable_base: false,
+        }
+      : { ...common, ...cohortLayer(flags, rowFlags, k, !!cohort?.from_anonymous, drill) };
+  const suppression =
+    flags.length || masked ? { flags: planner.flags, measures: planner.measures } : undefined;
+  return { node, input_types: [input], cross_clock: crossClock, suppression, type };
 }
 
 function outputColumns(rel: RelationType, vectorized: boolean): OutputColumn[] {
-  const cols: OutputColumn[] = [];
-  if (vectorized && rel.clocked)
-    cols.push({
-      key: CLOCK_LABEL,
-      title: "观察时点",
-      scalar: "string",
-      role: "clock",
-      suppressible: false,
-    });
-  for (const [key, c] of Object.entries(rel.columns))
-    cols.push({
-      key,
-      title: c.title,
-      scalar: c.scalar,
-      role: c.role,
-      quantity: c.quantity,
-      suppressible: !!c.k_protected,
-    });
-  return cols;
+  const clock: OutputColumn = {
+    key: CLOCK_LABEL,
+    title: "观察时点",
+    scalar: "string",
+    role: "clock",
+    suppressible: false,
+  };
+  const cols = Object.entries(rel.columns).map(([key, c]) => ({
+    key,
+    title: c.title,
+    scalar: c.scalar,
+    role: c.role,
+    quantity: c.quantity,
+    suppressible: !!c.suppression_flags?.length,
+  }));
+  return vectorized && rel.clocked ? [clock, ...cols] : cols;
 }
 
 function checkOutput(ctx: Ctx, out: CheckedNode) {
   const rel = out.type;
-  const id = out.node.id;
+  const fail = at(ctx, out.node.id);
   for (const [name, c] of Object.entries(rel.columns))
     if (c.identity?.class === "join_only_pseudonym")
-      report(
-        ctx,
-        "IDENTITY_LEAK_FORBIDDEN",
-        id,
-        `输出结果包含个人假名键「${name}」，会泄露个体身份`,
-        SUGGEST.identity,
-      );
-  if (rel.survival_unanchored)
-    report(
-      ctx,
-      "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
-      id,
-      "全局存续流不能独立作为分析结果，必须锚定在已授权队列上",
-      SUGGEST.survival,
-    );
+      fail("IDENTITY_LEAK_FORBIDDEN", `输出结果包含个人假名键「${name}」，会泄露个体身份`);
   const tags = union(rel.sensitivity, ...Object.values(rel.columns).map((c) => c.sensitivity));
   const missing = tags.filter((t) => !ctx.viewer.capabilities.sensitivities.includes(t));
   if (missing.length)
-    report(
-      ctx,
-      "SENSITIVITY_UNAUTHORIZED",
-      id,
-      `结果携带敏感域「${missing.join("、")}」，当前查看者未获授权`,
-      SUGGEST.sensitivity,
-    );
-  if (rel.k_anonymity > 0 && rel.grain !== "cohort_aggregated")
-    report(
-      ctx,
-      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
-      id,
-      `数据要求至少 ${rel.k_anonymity} 人方可展示，不能输出逐行或逐个体明细`,
-      "请先按非个体维度聚合，内核会自动按支持度隐藏小样本单元格",
-    );
-  else if (ctx.requireAggregated && rel.grain !== "cohort_aggregated")
-    report(
-      ctx,
-      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
-      id,
-      "分析结果仍是逐行或逐个体粒度，不能直接输出或保存",
-      SUGGEST.rowOutput,
-    );
+    fail("SENSITIVITY_UNAUTHORIZED", `结果携带敏感域「${missing.join("、")}」，当前查看者未获授权`);
+  if (rel.layer === "entity" && rel.k_guard)
+    fail("K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", `需至少 ${rel.k_guard.k} 人方可展示，不能输出明细`);
+  else if (rel.layer === "entity" && ctx.require_aggregated)
+    fail("K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", "分析结果仍是逐行或逐个体粒度，不能直接输出或保存");
 }
+
+type Checker<N extends GraphNode> = (
+  ctx: Ctx,
+  n: N,
+  rels: RelationType[],
+) => CheckedNode | undefined;
+
+function unary<N extends GraphNode>(
+  check: (ctx: Ctx, node: N, input: RelationType) => CheckedNode | undefined,
+): Checker<N> {
+  return (ctx, node, inputs) => check(ctx, node, inputs[0]!);
+}
+
+const CHECKERS: { [K in Exclude<GraphOp, "call">]: Checker<Extract<GraphNode, { op: K }>> } = {
+  scan: checkScan,
+  survey_summarize: checkSurveySummarize,
+  attach_survival: unary(checkAttachSurvival),
+  filter: unary(checkFilter),
+  select: unary(checkSelect),
+  derive: unary(checkDerive),
+  dedupe: unary(checkDedupe),
+  join: (ctx, node, [left, right]) => checkJoin(ctx, node, left!, right!),
+  window: unary(checkWindow),
+  aggregate: unary(checkAggregate),
+  union: checkUnion,
+  sort_limit: unary(checkSortLimit),
+  transform_plugin: unary(checkPlugin),
+};
 
 /** Static type and governance verification. Every diagnostic is reported before execution. */
 export function typeCheck(input: CheckInput): CheckResult {
-  const ctx: Ctx = {
-    diags: [],
-    catalog: input.catalog,
-    viewer: input.viewer,
-    manifest: input.manifest,
-    params: new Map(),
-    timeParams: {},
-    timeParamStarts: {},
-    points: [],
-    pluginIds: input.plugin_ids ? new Set(input.plugin_ids) : undefined,
-    requireAggregated: input.require_aggregated ?? false,
-  };
   const valid = validateUnit(input.unit);
   if (!valid.ok) return { ok: false, diagnostics: valid.diagnostics };
   const unit = valid.unit;
-  ctx.params = new Map(unit.params.map((p) => [p.name, p]));
-  const params = resolveParams(ctx, unit.params, input.params ?? {});
-  const flat = flatten(ctx, unit, input.registry, [unit.id]);
-  if (!flat) return { ok: false, diagnostics: dedupeDiagnostics(ctx.diags) };
-  const anchor = anchorSource(flat, unit.output);
+  const diags: KernelDiagnostic[] = [];
+  const params = resolveParams(unit.params, input.params ?? {}, diags);
+  const defs = new Map(unit.params.map((p) => [p.name, p]));
+  const ctx: Ctx = {
+    ...input,
+    diags,
+    defs,
+    timeEnds: params.ends,
+    timeStarts: params.starts,
+    points: [],
+  };
+  const failed = (): CheckResult => ({ ok: false, diagnostics: dedupeDiagnostics(diags) });
+  const linked = linkCalls(unit, input.registry, diags);
+  if (!linked) return failed();
+  const anchor = anchorSource(linked, unit.output);
   try {
     ctx.points = resolveClock(input.clock, anchor ? input.manifest.watermarks[anchor] : undefined);
   } catch (error) {
     if (!(error instanceof KernelError)) throw error;
-    ctx.diags.push(...error.diagnostics);
+    diags.push(...error.diagnostics);
   }
-  if (ctx.diags.length) return { ok: false, diagnostics: dedupeDiagnostics(ctx.diags) };
+  if (diags.length) return failed();
   const types = new Map<string, RelationType | undefined>();
   const checked: CheckedNode[] = [];
-  for (const f of flat) {
-    const node = f.node;
-    if (f.alias_of) {
-      const t = types.get(f.alias_of);
-      types.set(node.id, t);
-      if (t)
-        checked.push({ node, type: t, input_types: [t], alias_of: f.alias_of, origin: f.origin });
-      continue;
-    }
-    const inputIds =
-      node.op === "join"
-        ? [node.left, node.right]
-        : node.op === "union"
-          ? node.inputs
-          : node.op === "scan" || node.op === "call"
-            ? []
-            : [node.input];
-    const inputs = inputIds.map((id) => types.get(id));
-    if (inputs.some((t) => !t)) {
-      types.set(node.id, undefined);
-      continue;
-    }
-    const rels = inputs as RelationType[];
-    checkSurvivalConsumer(ctx, node, rels);
-    let result: CheckedNode | undefined;
-    switch (node.op) {
-      case "scan":
-        result = checkScan(ctx, node);
-        break;
-      case "filter":
-        result = checkFilter(ctx, node, rels[0]!);
-        break;
-      case "select":
-        result = checkSelect(ctx, node, rels[0]!);
-        break;
-      case "derive":
-        result = checkDerive(ctx, node, rels[0]!);
-        break;
-      case "dedupe":
-        result = checkDedupe(ctx, node, rels[0]!);
-        break;
-      case "join":
-        result = checkJoin(ctx, node, rels[0]!, rels[1]!);
-        break;
-      case "window":
-        result = checkWindow(ctx, node, rels[0]!);
-        break;
-      case "aggregate":
-        result = checkAggregate(ctx, node, rels[0]!);
-        break;
-      case "union":
-        result = checkUnion(ctx, node, rels);
-        break;
-      case "sort_limit":
-        result = checkSortLimit(ctx, node, rels[0]!);
-        break;
-      case "transform_plugin":
-        result = checkPlugin(ctx, node, rels[0]!);
-        break;
-      case "call":
-        throw new Error("call nodes are flattened before checking");
-    }
+  for (const { node, origin, alias_of } of linked) {
+    const inputs = nodeInputs(node).map((id) => types.get(id));
+    const aliased = alias_of ? types.get(alias_of) : undefined;
+    const result: CheckedNode | undefined = alias_of
+      ? aliased && { node, type: aliased, input_types: [aliased], alias_of }
+      : node.op !== "call" && inputs.every((t) => t)
+        ? (CHECKERS[node.op] as Checker<GraphNode>)(ctx, node, inputs as RelationType[])
+        : undefined;
     types.set(node.id, result?.type);
-    if (result) checked.push({ ...result, origin: f.origin });
+    if (result) checked.push({ ...result, origin });
   }
   const output = checked.find((c) => c.node.id === unit.output);
   if (output) checkOutput(ctx, output);
-  if (ctx.diags.length || !output) return { ok: false, diagnostics: dedupeDiagnostics(ctx.diags) };
+  if (diags.length || !output) return failed();
   const vectorized = ctx.points.length > 1;
-  const sources = union(...checked.filter((c) => c.scan).map((c) => [c.scan!.source.id]));
+  const sources = union(checked.flatMap((c) => (c.scan ? [c.scan.source.id] : [])));
+  const watermarks = sources.flatMap((s) => {
+    const mark = input.manifest.watermarks[s];
+    return mark ? [[s, mark] as const] : [];
+  });
   return {
     ok: true,
     checked: {
@@ -2321,14 +1456,10 @@ export function typeCheck(input: CheckInput): CheckResult {
       nodes: checked,
       output,
       clock: { spec: input.clock, points: ctx.points, vectorized, anchor_source: anchor },
-      params,
+      params: params.values,
       param_defs: unit.params,
       output_columns: outputColumns(output.type, vectorized),
-      effective_watermarks: Object.fromEntries(
-        sources
-          .filter((s) => input.manifest.watermarks[s])
-          .map((s) => [s, input.manifest.watermarks[s]!]),
-      ),
+      effective_watermarks: Object.fromEntries(watermarks),
     },
   };
 }

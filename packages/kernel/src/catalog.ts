@@ -110,15 +110,16 @@ export function orgColumns(scope: OrgScopeSpec | undefined): string[] {
   );
 }
 
-/** Column whose distinct count is the k-anonymity support for rows of this source. */
-export function supportKey(source: SourceSpec): string | undefined {
-  const entries = Object.entries(source.columns);
-  return (
-    entries.find(([, c]) => c.identity?.class === "anonymous_key")?.[0] ??
-    entries.find(
-      ([, c]) => c.identity?.class === "entity_key" && c.identity.entity === source.entity,
-    )?.[0]
-  );
+/** Row-identifying `entity_key` column of an entity source. */
+export function entityKey(source: SourceSpec): string | undefined {
+  return Object.entries(source.columns).find(
+    ([, c]) => c.identity?.class === "entity_key" && c.identity.entity === source.entity,
+  )?.[0];
+}
+
+/** Response key of a strict-anonymous survey; its distinct count is the k-anonymity support. */
+export function anonymousKey(source: SourceSpec): string | undefined {
+  return Object.entries(source.columns).find(([, c]) => c.identity?.class === "anonymous_key")?.[0];
 }
 
 const ROLES_WITH_ENTITY = new Set<SourceRole>([
@@ -147,6 +148,8 @@ function validateSource(
     for (const c of exprColumns(s.default_predicate))
       if (!has(c)) fail(`的默认纳入规则引用了未知列「${c}」`, "默认纳入规则只能引用本源列");
   const columns = Object.values(s.columns);
+  if (columns.some((c) => c.pii && c.identity))
+    fail("实名列不得同时声明为实体键或匿名键", "为实名展示列与主键分别建列");
   const personKeys = columns.filter(
     (c) => c.identity?.class === "entity_key" && isPersonIdentity(c.identity),
   );
@@ -170,13 +173,20 @@ function validateSource(
   if (s.role === "org_aggregate" && personKeys.length)
     fail("是组织级事实，不得包含个人实体键", "移除个人主键列");
   if (s.role === "anonymous_survey") {
-    if (s.privacy_tier !== "strict_anonymous")
-      fail("是匿名问卷，必须使用 strict_anonymous 隐私级别", "设置 privacy_tier");
     if (!columns.some((c) => c.identity?.class === "anonymous_key"))
       fail("缺少 anonymous_key 列", "为答卷编号声明 anonymous_key");
     if (personKeys.length || columns.some((c) => c.pii))
       fail("是匿名问卷，不得包含个人主键或实名列", "移除个人标识列");
   }
+  if ((s.privacy_tier === "strict_anonymous") !== (s.role === "anonymous_survey"))
+    fail("的隐私级别 strict_anonymous 只能且必须用于匿名问卷", "调整 role 或 privacy_tier");
+  if (
+    s.privacy_tier !== "strict_anonymous" &&
+    columns.some((c) => c.identity?.class === "anonymous_key")
+  )
+    fail("不是强匿名源，不得声明 anonymous_key 列", "匿名键只属于匿名问卷");
+  if (s.k_anonymity && (s.role === "entity_survival" || s.role === "org_aggregate"))
+    fail(`（${s.role}）不得声明 k_anonymity`, "k 匿名只约束逐个体数据源与匿名问卷");
   if (s.privacy_tier === "strict_anonymous") {
     if (!s.safe_slice_dimensions?.length)
       fail("为强匿名源，必须声明 safe_slice_dimensions", "列出允许切片的维度");

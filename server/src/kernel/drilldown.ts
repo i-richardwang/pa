@@ -81,9 +81,8 @@ function ancestors(checked: CheckedGraph, id: string): CheckedNode[] {
 }
 
 function assertDrillable(checked: CheckedGraph): { lineage: DrillLineage; pre: CheckedNode } {
-  if (checked.nodes.some((c) => c.scan?.source.privacy_tier === "strict_anonymous"))
-    throw unavailable("分析引用了强匿名数据源，禁止定位到个体");
-  const lineage = checked.output.type.drill_source;
+  const out = checked.output.type;
+  const lineage = out.layer === "cohort" ? out.drill_source : undefined;
   if (!lineage)
     throw unavailable(
       "结果不是单一聚合在实体粒度明细上的汇总，或汇总后经过了筛选、关联、窗口、合并或插件变换",
@@ -178,7 +177,6 @@ export async function inspectRunRecords(
     return (
       !!c &&
       c.identity?.class !== "join_only_pseudonym" &&
-      c.identity?.class !== "anonymous_key" &&
       c.sensitivity.every((t) => granted.has(t))
     );
   };
@@ -221,29 +219,19 @@ export async function inspectRunRecords(
   const from = `FROM (${plan.main.sql}) AS d${where.length ? ` WHERE ${where.join(" AND ")}` : ""}`;
   const projection = columns.map((c) => `d.${quoteIdent(c.key)}`).join(", ");
   const order = columns.map((_, i) => `${i + 1} ASC NULLS LAST`).join(", ");
-  const obligations = pre.type.support_obligations.length
-    ? pre.type.support_obligations
-    : pre.type.k_anonymity > 0
-      ? [
-          {
-            ...(pre.type.support_key &&
-              pre.type.columns[pre.type.support_key] && { column: pre.type.support_key }),
-            k: pre.type.k_anonymity,
-          },
-        ]
-      : [];
+  const guard = lineage.k_guard;
   const conn = await ctx.instance.connect();
   let total: number;
   let rows: Record<string, Scalar>[];
   try {
-    // Live support gate: every active k-anonymity obligation must hold on the cell's own rows,
-    // even when the saved result projected away every k-protected measure.
-    for (const ob of obligations) {
+    // Live support gate on the cell's own rows, even when the saved result projected away
+    // every k-protected measure.
+    if (guard) {
       const support = await conn.runAndReadAll(
-        `SELECT ${ob.column && pre.type.columns[ob.column] ? `count(DISTINCT d.${quoteIdent(ob.column)})` : "count(*)"} AS n ${from}`,
+        `SELECT count(DISTINCT d.${quoteIdent(guard.key)}) AS n ${from}`,
         params,
       );
-      if (Number(coerce(support.getRowObjectsJson()[0]?.n) ?? 0) < ob.k)
+      if (Number(coerce(support.getRowObjectsJson()[0]?.n) ?? 0) < guard.k)
         throw unavailable("该单元格低于匿名保护阈值，已隐藏");
     }
     const counted = await conn.runAndReadAll(`SELECT count(*) AS n ${from}`, params);

@@ -242,6 +242,24 @@ describe("graph and reference diagnostics", () => {
       ),
       "CATALOG_INVALID",
     );
+    const snap = base.sources.staff_snapshot!;
+    expectCode(
+      caught(() =>
+        defineCatalog({
+          sources: {
+            ...base.sources,
+            staff_snapshot: {
+              ...snap,
+              columns: {
+                ...snap.columns,
+                employee_id: { ...snap.columns.employee_id!, pii: true },
+              },
+            },
+          },
+        }),
+      ),
+      "CATALOG_INVALID",
+    );
   });
 });
 
@@ -333,53 +351,116 @@ describe("axiom 1: identity and pseudonym soundness", () => {
   });
 });
 
-const survey = (
-  time: GraphNode & { op: "scan" } extends { time: infer T } ? T : never = {
-    mode: "latest_on_or_before",
-    point: clock,
+const pulse = (
+  id: string,
+  group_by: string[],
+  measures: Record<string, object>,
+  extra: Record<string, unknown> = {},
+): GraphNode =>
+  ({
+    id,
+    op: "survey_summarize",
+    source: "enps_survey",
+    time: { mode: "latest_on_or_before", point: clock },
+    group_by,
+    measures,
+    ...extra,
+  }) as GraphNode;
+const ENPS_MEASURES = {
+  respondents: { op: "count_distinct", column: "response_id" },
+  promoters: {
+    op: "count",
+    where: { kind: "binary", op: "gte", left: col("score"), right: lit(9) },
   },
-) => scan("s", "enps_survey", time);
+  detractors: {
+    op: "count",
+    where: { kind: "binary", op: "lte", left: col("score"), right: lit(6) },
+  },
+};
+const enpsScore: GraphNode = {
+  id: "d",
+  op: "derive",
+  input: "a",
+  columns: {
+    enps: {
+      expr: {
+        kind: "binary",
+        op: "safe_div",
+        left: {
+          kind: "binary",
+          op: "*",
+          left: { kind: "binary", op: "-", left: col("promoters"), right: col("detractors") },
+          right: lit(100),
+        },
+        right: col("respondents"),
+      },
+    },
+  },
+};
 
 describe("axiom 2: anonymous domain isolation", () => {
-  const join = (left: string, right: string): GraphNode => ({
+  const join = (right: string, l: string, r: string): GraphNode => ({
     id: "j",
     op: "join",
     left: "s",
-    right: "e",
+    right,
     join_type: "inner",
-    on: [{ left, right }],
+    on: [{ left: l, right: r }],
     right_prefix: "e_",
     org_attribution: { mode: "left" },
   });
-  test("anonymous keys or anonymous lineage never meet person keys", () => {
+  test("anonymous cohorts never meet per-person rows, whatever the key", () => {
     for (const [l, r] of [
-      ["response_id", "employee_id"],
       ["department_id", "employee_id"],
+      ["department_id", "department_id"],
     ] as const) {
       const u = unit(
         "leak",
-        [
-          survey(),
-          scan("e", "staff_snapshot"),
-          join(l, r),
-          agg("a", "j", ["department_id"], count),
-        ],
-        "a",
+        [pulse("s", ["department_id"], count), scan("e", "staff_snapshot"), join("e", l, r)],
+        "j",
       );
       expectCode(check(u), "ANONYMOUS_ENTITY_JOIN_FORBIDDEN", "j");
     }
+    const unioned = unit(
+      "leak_union",
+      [
+        pulse("s", ["department_id"], count),
+        scan("e", "staff_snapshot"),
+        { id: "u", op: "union", inputs: ["s", "e"], mode: "all" },
+      ],
+      "u",
+    );
+    expectCode(check(unioned), "ANONYMOUS_ENTITY_JOIN_FORBIDDEN", "u");
+    const attached = unit(
+      "leak_attach",
+      [
+        pulse("s", ["department_id"], count),
+        {
+          id: "v",
+          op: "attach_survival",
+          input: "s",
+          source: "employment_survival",
+          time: { mode: "at", point: clock },
+          entity_col: "department_id",
+        },
+      ],
+      "v",
+    );
+    expectCode(check(attached), "ANONYMOUS_ENTITY_JOIN_FORBIDDEN", "v");
   });
 
-  test("shared non-personal keys join cleanly", () => {
+  test("shared non-personal keys join cleanly at the cohort layer", () => {
     const u = unit(
       "legal",
       [
-        survey(),
+        pulse("s", ["department_id"], count),
         scan("e", "staff_snapshot"),
-        join("department_id", "department_id"),
-        agg("a", "j", ["department_id"], count),
+        agg("hc", "e", ["department_id"], {
+          headcount: { op: "count_distinct", column: "employee_id", quantity: "stock" },
+        }),
+        join("hc", "department_id", "department_id"),
       ],
-      "a",
+      "j",
     );
     expectOk(check(u));
     expectOk(check(orgHealthUnit()));
@@ -387,12 +468,8 @@ describe("axiom 2: anonymous domain isolation", () => {
 });
 
 describe("axiom 3: two-tier anti-differencing", () => {
-  const filtered = (predicate: Expr) =>
-    unit(
-      "f",
-      [survey(), filter("f", "s", predicate), agg("a", "f", ["department_id"], count)],
-      "a",
-    );
+  const filtered = (where: Expr) =>
+    unit("f", [pulse("a", ["department_id"], count, { where })], "a");
   const or = (left: Expr, right: Expr): Expr => ({ kind: "binary", op: "or", left, right });
   test("only equality and enumeration filters on safe dimensions are allowed", () => {
     const forbidden: Expr[] = [
@@ -408,7 +485,7 @@ describe("axiom 3: two-tier anti-differencing", () => {
       eq(col("tenure_band"), lit("0-1y")),
     ];
     for (const p of forbidden)
-      expectCode(check(filtered(p)), "STRICT_ANONYMOUS_FILTER_FORBIDDEN", "f");
+      expectCode(check(filtered(p)), "STRICT_ANONYMOUS_FILTER_FORBIDDEN", "a");
     expectOk(
       check(
         filtered({
@@ -429,12 +506,11 @@ describe("axiom 3: two-tier anti-differencing", () => {
     );
   });
 
-  test("conditional measures cannot re-slice anonymous cells even via derived quantities", () => {
+  test("conditional measures cannot re-slice anonymous cells even via derived answers", () => {
     const u = unit(
       "sub_cell",
       [
-        survey(),
-        agg("a", "s", ["org_name"], {
+        pulse("a", ["org_name"], {
           n: { op: "count", where: eq(col("department_id"), lit("D12")) },
         }),
       ],
@@ -444,25 +520,23 @@ describe("axiom 3: two-tier anti-differencing", () => {
     const derivedBypass = unit(
       "derived_sub_cell",
       [
-        survey(),
-        {
-          id: "d",
-          op: "derive",
-          input: "s",
-          columns: {
-            dept_flag: {
-              expr: {
-                kind: "case_when",
-                branches: [{ when: eq(col("department_id"), lit("D12")), result: lit(1) }],
-                else: lit(0),
+        pulse(
+          "a",
+          ["org_name"],
+          { n: { op: "count", where: eq(col("dept_flag"), lit(1)) } },
+          {
+            answer_derive: {
+              dept_flag: {
+                expr: {
+                  kind: "case_when",
+                  branches: [{ when: eq(col("department_id"), lit("D12")), result: lit(1) }],
+                  else: lit(0),
+                },
+                quantity: "flow",
               },
-              quantity: "flow",
             },
           },
-        },
-        agg("a", "d", ["org_name"], {
-          n: { op: "count", where: eq(col("dept_flag"), lit(1)) },
-        }),
+        ),
       ],
       "a",
     );
@@ -471,7 +545,7 @@ describe("axiom 3: two-tier anti-differencing", () => {
 
   test("grouping is limited to safe dimensions and waves", () => {
     expectCode(
-      check(unit("g", [survey(), agg("a", "s", ["tenure_band"], count)], "a")),
+      check(unit("g", [pulse("a", ["tenure_band"], count)], "a")),
       "STRICT_ANONYMOUS_GROUP_FORBIDDEN",
       "a",
     );
@@ -479,54 +553,72 @@ describe("axiom 3: two-tier anti-differencing", () => {
       check(
         unit(
           "g",
-          [survey({ mode: "all_history" }), agg("a", "s", ["wave_date", "department_id"], count)],
+          [pulse("a", ["wave_date", "department_id"], count, { time: { mode: "all_history" } })],
           "a",
         ),
       ),
     );
   });
 
-  test("anonymous rows cannot be emitted without aggregation", () => {
-    const u = unit("raw", [survey(), filter("f", "s", eq(col("org_name"), lit("Org A")))], "f");
-    expectCode(check(u), "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", "f");
+  test("anonymous rows are never readable outside survey_summarize", () => {
+    const u = unit("raw", [scan("s", "enps_survey", { mode: "all_history" })], "s");
+    expectCode(check(u), "STRICT_ANONYMOUS_FILTER_FORBIDDEN", "s");
+  });
+
+  test("aggregated cohorts never meet raw entity rows", () => {
+    const u = unit(
+      "mixed",
+      [
+        scan("e", "staff_snapshot"),
+        agg("a", "e", ["department_id"], count),
+        {
+          id: "j",
+          op: "join",
+          left: "e",
+          right: "a",
+          join_type: "left",
+          on: [{ left: "department_id", right: "department_id" }],
+          right_prefix: "a_",
+        },
+      ],
+      "j",
+    );
+    expectCode(check(u), "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", "j");
   });
 });
 
 describe("axiom 4: dual-layer transfer-safe organization RLS", () => {
-  const surv = scan("v", "employment_survival");
-  test("the global survival stream requires an RLS-scoped left anchor", () => {
+  const attach = (input: string, entity_col = "employee_id", source = "employment_survival") =>
+    ({
+      id: "v",
+      op: "attach_survival",
+      input,
+      source,
+      time: { mode: "at", point: clock },
+      entity_col,
+      right_prefix: "x_",
+    }) as GraphNode;
+  test("the global survival stream is only reachable from an RLS-scoped entity anchor", () => {
     expectCode(
-      check(unit("alone", [surv, agg("a", "v", ["employment_status"], count)], "a")),
+      check(unit("alone", [scan("v", "employment_survival")], "v")),
       "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
-      "a",
+      "v",
     );
+    const promo = scan("p", "promotions", { mode: "all_history" });
+    const distinct = agg("a", "v", [], { n: { op: "count_distinct", column: "employee_id" } });
+    const anchored = (...nodes: GraphNode[]) => unit("j", [promo, ...nodes, distinct], "a");
     expectCode(
-      check(unit("rows", [surv, filter("f", "v", eq(col("employment_status"), lit("left")))], "f")),
+      check(anchored(agg("c", "p", ["org_name"], count), attach("c", "org_name"))),
       "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
-      "f",
+      "v",
     );
-    const joined = (left: string, right: string, join_type: "inner" | "left"): AnalysisUnit =>
-      unit(
-        "j",
-        [
-          scan("p", "promotions", { mode: "all_history" }),
-          surv,
-          {
-            id: "j",
-            op: "join",
-            left,
-            right,
-            join_type,
-            on: [{ left: "employee_id", right: "employee_id" }],
-            right_prefix: "x_",
-          },
-          agg("a", "j", [], { n: { op: "count_distinct", column: "employee_id" } }),
-        ],
-        "a",
-      );
-    expectCode(check(joined("p", "v", "inner")), "SURVIVAL_REQUIRES_SCOPED_ANCHOR", "j");
-    expectCode(check(joined("v", "p", "left")), "SURVIVAL_REQUIRES_SCOPED_ANCHOR", "j");
-    expectOk(check(joined("p", "v", "left")));
+    expectCode(check(anchored(attach("p", "org_name"))), "SURVIVAL_REQUIRES_SCOPED_ANCHOR", "v");
+    expectCode(
+      check(anchored(attach("p", "employee_id", "staff_snapshot"))),
+      "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
+      "v",
+    );
+    expectOk(check(anchored(attach("p"))));
   });
 
   test("scoped scans filter at the boundary and an empty grant yields no rows", async () => {
@@ -613,14 +705,14 @@ describe("axiom 6: sensitivity, k-anonymity and additivity", () => {
     expectCode(check(filteredOnly), "SENSITIVITY_UNAUTHORIZED", "s");
   });
 
-  test("k-anonymity propagates into an automatic support column", () => {
+  test("k-anonymity is enforced at the survey membrane and propagates as suppression flags", () => {
     const checked = check(orgHealthUnit());
     assert.ok(checked.ok);
     const out = checked.checked.output.type;
-    assert.equal(out.k_anonymity, 5);
-    assert.equal(out.has_support, true);
+    assert.equal(out.layer, "cohort");
+    assert.ok(out.layer === "cohort" && out.k_anonymity === 5 && out.from_anonymous);
     const enps = checked.checked.nodes.find((n) => n.node.id === "enps_counts")!;
-    assert.deepEqual(enps.support, { kind: "distinct", column: "response_id" });
+    assert.ok(enps.suppression?.flags.length);
     assert.deepEqual(
       checked.checked.output_columns.filter((c) => c.suppressible).map((c) => c.key),
       ["respondents", "promoters", "detractors", "enps"],
@@ -762,8 +854,7 @@ describe("transform_plugin", () => {
     const surveyPlugin = unit(
       "survey_plug",
       [
-        survey(),
-        agg("a", "s", ["department_id"], { avg_score: { op: "avg", column: "score" } }),
+        pulse("a", ["department_id"], { avg_score: { op: "avg", column: "score" } }),
         {
           id: "p",
           op: "transform_plugin",
@@ -876,45 +967,8 @@ describe("select operator governance and execution", () => {
     const u = unit(
       "select_enps",
       [
-        scan("e", "enps_survey", { mode: "latest_on_or_before", point: clock }),
-        agg("a", "e", ["department_id"], {
-          respondents: { op: "count_distinct", column: "response_id" },
-          promoters: {
-            op: "count_distinct",
-            column: "response_id",
-            where: { kind: "binary", op: "gte", left: col("score"), right: lit(9) },
-          },
-          detractors: {
-            op: "count_distinct",
-            column: "response_id",
-            where: { kind: "binary", op: "lte", left: col("score"), right: lit(6) },
-          },
-        }),
-        {
-          id: "d",
-          op: "derive",
-          input: "a",
-          columns: {
-            enps: {
-              expr: {
-                kind: "binary",
-                op: "safe_div",
-                left: {
-                  kind: "binary",
-                  op: "*",
-                  left: {
-                    kind: "binary",
-                    op: "-",
-                    left: col("promoters"),
-                    right: col("detractors"),
-                  },
-                  right: lit(100),
-                },
-                right: col("respondents"),
-              },
-            },
-          },
-        },
+        pulse("a", ["department_id"], ENPS_MEASURES),
+        enpsScore,
         {
           id: "s",
           op: "select",
@@ -986,45 +1040,8 @@ describe("select operator governance and execution", () => {
     const u = unit(
       "sort_k_safe",
       [
-        scan("e", "enps_survey", { mode: "latest_on_or_before", point: clock }),
-        agg("a", "e", ["department_id"], {
-          respondents: { op: "count_distinct", column: "response_id" },
-          promoters: {
-            op: "count_distinct",
-            column: "response_id",
-            where: { kind: "binary", op: "gte", left: col("score"), right: lit(9) },
-          },
-          detractors: {
-            op: "count_distinct",
-            column: "response_id",
-            where: { kind: "binary", op: "lte", left: col("score"), right: lit(6) },
-          },
-        }),
-        {
-          id: "d",
-          op: "derive",
-          input: "a",
-          columns: {
-            enps: {
-              expr: {
-                kind: "binary",
-                op: "safe_div",
-                left: {
-                  kind: "binary",
-                  op: "*",
-                  left: {
-                    kind: "binary",
-                    op: "-",
-                    left: col("promoters"),
-                    right: col("detractors"),
-                  },
-                  right: lit(100),
-                },
-                right: col("respondents"),
-              },
-            },
-          },
-        },
+        pulse("a", ["department_id"], ENPS_MEASURES),
+        enpsScore,
         {
           id: "o",
           op: "sort_limit",
