@@ -11,6 +11,11 @@
       "types": "./src/index.ts",
       "bun": "./src/index.ts",
       "default": "./dist/index.js"
+    },
+    "./protocol": {
+      "types": "./src/protocol.ts",
+      "bun": "./src/protocol.ts",
+      "default": "./dist/protocol.js"
     }
   },
   "dependencies": {

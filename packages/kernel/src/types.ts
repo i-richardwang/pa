@@ -45,6 +45,7 @@ export const DIAGNOSTIC_CODES = [
   "PLUGIN_NOT_REGISTERED",
   "PLUGIN_OUTPUT_INVALID",
   "LIFECYCLE_INVALID",
+  "SYNTAX_ERROR",
 ] as const;
 export type DiagnosticCode = (typeof DIAGNOSTIC_CODES)[number];
 

@@ -51,18 +51,21 @@ type GuardedTarget =
   | WebLayer
   | "@pa/semantic"
   | "@pa/result-view"
+  | "@pa/kernel/protocol"
+  | "@pa/kernel"
   | "@pa/server/protocol"
   | "@pa/server/runtime"
   | "@pa/server/*"
   | "@base-ui/react";
 
 const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
-  lib: new Set<GuardedTarget>(["lib", "@pa/semantic"]),
+  lib: new Set<GuardedTarget>(["lib", "@pa/semantic", "@pa/kernel/protocol"]),
   "ui/primitives": new Set<GuardedTarget>([
     "ui/primitives",
     "lib",
     "@pa/result-view",
     "@pa/semantic",
+    "@pa/kernel/protocol",
     "@base-ui/react",
   ]),
   "ui/kit": new Set<GuardedTarget>([
@@ -71,6 +74,7 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "lib",
     "@pa/result-view",
     "@pa/semantic",
+    "@pa/kernel/protocol",
   ]),
   "ui/shell": new Set<GuardedTarget>([
     "ui/shell",
@@ -79,6 +83,7 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "lib",
     "@pa/result-view",
     "@pa/semantic",
+    "@pa/kernel/protocol",
   ]),
   "ui/barrel": new Set<GuardedTarget>([
     "ui/shell",
@@ -87,11 +92,14 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "lib",
     "@pa/result-view",
     "@pa/semantic",
+    "@pa/kernel/protocol",
   ]),
   functions: new Set<GuardedTarget>([
     "functions",
     "lib",
     "@pa/semantic",
+    "@pa/kernel/protocol",
+    "@pa/kernel",
     "@pa/server/protocol",
     "@pa/server/runtime",
     "@pa/server/*",
@@ -107,6 +115,7 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "lib",
     "@pa/result-view",
     "@pa/semantic",
+    "@pa/kernel/protocol",
   ]),
   routes: new Set<GuardedTarget>([
     "routes",
@@ -120,6 +129,7 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "styles",
     "@pa/result-view",
     "@pa/semantic",
+    "@pa/kernel/protocol",
   ]),
   "routes/protocol": new Set<GuardedTarget>([
     "routes/protocol",
@@ -128,11 +138,19 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "@pa/server/protocol",
     "@pa/server/runtime",
   ]),
-  widgets: new Set<GuardedTarget>(["widgets", "lib", "@pa/result-view", "@pa/semantic"]),
+  widgets: new Set<GuardedTarget>([
+    "widgets",
+    "lib",
+    "@pa/result-view",
+    "@pa/semantic",
+    "@pa/kernel/protocol",
+  ]),
   "server-entry": new Set<GuardedTarget>([
     "functions",
     "lib",
     "@pa/semantic",
+    "@pa/kernel/protocol",
+    "@pa/kernel",
     "@pa/server/protocol",
     "@pa/server/runtime",
     "@pa/server/*",
@@ -239,6 +257,8 @@ function classifyPackageTarget(specifier: string): GuardedTarget | null {
   if (specifier === "@pa/result-view" || specifier.startsWith("@pa/result-view/")) {
     return "@pa/result-view";
   }
+  if (specifier === "@pa/kernel/protocol") return "@pa/kernel/protocol";
+  if (specifier === "@pa/kernel" || specifier.startsWith("@pa/kernel/")) return "@pa/kernel";
   if (specifier === "@pa/server/protocol") return "@pa/server/protocol";
   if (specifier === "@pa/server/runtime") return "@pa/server/runtime";
   if (specifier === "@pa/server" || specifier.startsWith("@pa/server/")) {
@@ -863,6 +883,27 @@ function runSelfTest(): void {
       `import { handleHealthz } from "@pa/server/protocol";`,
     ).violations.some((v) => v.rule === "layer-dag"),
     "UI route -> @pa/server/protocol rejected",
+  );
+  assertSelfTest(
+    analyzeFile(
+      "web/src/widgets/card.tsx",
+      `import type { CrystalBoxPayload } from "@pa/kernel/protocol";`,
+    ).violations.length === 0,
+    "widgets -> @pa/kernel/protocol allowed",
+  );
+  assertSelfTest(
+    analyzeFile(
+      "web/src/features/demo/Card.tsx",
+      `import { executeUnit } from "@pa/kernel";`,
+    ).violations.some((v) => v.rule === "layer-dag"),
+    "features -> @pa/kernel root rejected",
+  );
+  assertSelfTest(
+    analyzeFile(
+      "web/src/lib/kernel.ts",
+      `import { compileGraph } from "@pa/kernel/compiler";`,
+    ).violations.some((v) => v.rule === "layer-dag"),
+    "lib -> non-protocol @pa/kernel subpath rejected",
   );
 
   // Rule 2: Direct @base-ui/react imports

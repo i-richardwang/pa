@@ -1,0 +1,233 @@
+import { isPersonIdentity, type Catalog, type SourceSpec } from "./catalog.ts";
+import { formatExpr } from "./expr_parser.ts";
+import type { AnalysisUnit, ColumnSpec, GraphNode, ParamDef } from "./ir.ts";
+import type { SourceRole, ViewerContext } from "./types.ts";
+
+export interface WorkspaceInstructionsInput {
+  catalog: Catalog;
+  certified_units: AnalysisUnit[];
+  viewer: ViewerContext;
+  /** Per-source `available_through` of the active publication. */
+  watermarks: Record<string, string>;
+}
+
+export const INSTRUCTION_LAYER_HEADINGS = [
+  "## Layer 1 · Strict-Op Hybrid 协议语法",
+  "## Layer 2 · 内核公理与安全纪律",
+  "## Layer 3 · 当前查看者的运行时目录",
+] as const;
+
+const LAYER_1 = `${INSTRUCTION_LAYER_HEADINGS[0]}
+
+分析单元是一张有向无环图：算子骨架始终是结构化 JSON，只有 3 类叶子槽位写单行 SQL 片段。
+
+\`\`\`json
+{ "title": "...", "steps": [ { "id": "base", "op": "scan", "source": "<source_id>", "time": "at(clock)" }, ... ], "output": "<最后一步 id，可省略>" }
+\`\`\`
+
+### 叶子槽位（单行 SQL）
+1. 布尔条件：\`filter.where\`、\`measure.where\`、\`insert_filter.where\`。
+2. 行级公式：\`derive.cols.<name>\`、\`insert_derive.cols.<name>\`。
+3. 时间：\`scan.time\` 与 \`call.args\` 中的时间值。
+
+- 运算：\`OR\` < \`AND\` < \`NOT\` < 比较（\`=\` \`!=\` \`<\` \`<=\` \`>\` \`>=\` \`IS [NOT] NULL\` \`[NOT] IN (...)\` \`BETWEEN a AND b\`）< \`+ -\` < \`* /\` < 一元 \`-\`；\`/\` 恒为安全除法（分母为 0 得空值）。
+- 字面量：数字、\`'文本'\`（内部单引号写 \`''\`）、\`DATE 'YYYY-MM-DD'\`、\`TRUE\` / \`FALSE\` / \`NULL\`；参数写 \`param(name)\`；列名为小写 snake_case，与关键字同名时写 \`"name"\`。
+- 函数：\`coalesce\`、\`contains\`、\`date_diff('day'|'month'|'year', from, to)\`、\`date_trunc('month'|'year', x)\`、\`year(x)\`、\`month(x)\`、\`CASE WHEN ... THEN ... ELSE ... END\`。
+- 区间偏移：\`<date_col> + 18 month\`、\`clock - 1 year\`（单位 day / month / year）。
+- 叶子槽位里没有聚合函数和窗口函数：聚合用 \`aggregate\`，开窗用 \`window\`。
+
+### 时间（scan.time 统一写法）
+- \`clock\` 是观察时点 τ；时间函数：\`start_of_year\`、\`end_of_year\`、\`start_of_month\`、\`end_of_month\`、\`shift(t, n, 'unit')\`；绝对时间写 \`2025\`、\`'2025-03'\`、\`'2025-03-31'\`。
+- \`"at(clock)"\`：取 τ 当期快照；\`"at(end_of_year(clock))"\`：取 τ 所在年末。
+- \`"during(start_of_year(clock), clock)"\`：闭区间；去年整年 \`"during(start_of_year(clock - 1 year), end_of_year(clock - 1 year))"\`；固定年份 \`"during(2025, 2025)"\`。
+- \`"latest_on_or_before(clock)"\`：不晚于 τ 的最近一期（不定期波次）。
+- \`"all_history"\`：不限时间，供后续 join / window / filter 自行约束。
+
+### 11 个可编写算子
+| op | 结构 |
+| --- | --- |
+| \`scan\` | \`{ "source": "<source_id>", "time": "at(clock)" }\` |
+| \`call\` | \`{ "unit_id": "<certified_id>", "version"?: "1", "args": { "<param>": 2025 } }\` |
+| \`filter\` | \`{ "from": "<step>", "where": "<bool_col> = 'x' AND <num_col> >= 3" }\` |
+| \`select\` | \`{ "from": "<step>", "cols": ["<col>", "<col> as <alias>"] }\` |
+| \`derive\` | \`{ "from": "<step>", "cols": { "<new_col>": "<a> / <b>", "<new_col_2>": { "expr": "...", "title": "..." } } }\` |
+| \`dedupe\` | \`{ "from": "<step>", "by": ["<key>"], "order": ["<date_col> desc"], "keep": "first" }\` |
+| \`left_join\` / \`inner_join\` / \`semi_join\` / \`anti_join\` | \`{ "left": "<step>", "right": "<step>", "on": ["<key>", "<l_col> = <r_col>"], "right_prefix"?: "r_", "org_attribution"?: "left", "horizon_guard"?: { "anchor_col": "<date_col>", "window": "18 month", "policy": "exclude_immature" } }\`；\`"on": []\` 表示按观察时点对齐的标量关联 |
+| \`window\` | \`{ "from": "<step>", "by": ["<key>"], "order": ["<date_col> asc"], "functions": { "<prev>": { "fn": "lag", "column": "<date_col>" } } }\` |
+| \`aggregate\` | \`{ "from": "<step>", "by": ["<dim>"], "measures": { "<n>": { "op": "count_distinct", "column": "<key>", "where"?: "..." }, "<rate>": { "op": "safe_ratio", "numerator": {...}, "denominator": {...} } } }\` |
+| \`union\` | \`{ "inputs": ["<step_a>", "<step_b>"], "mode": "all" }\` |
+| \`sort_limit\` | \`{ "from": "<step>", "order": ["<measure> desc"], "limit": 10 }\` |
+
+- 每个步骤都有唯一 \`id\`（小写 snake_case），可选 \`label\`（中文步骤名）。
+- \`derive.cols\` 的每个值都须是 SQL 表达式字符串（常量也须写成字符串，如 \`"2025"\`、\`"'group_a'"\`）。
+- \`join.on\`、\`aggregate\` 与 \`window\` 的列参数都须为上游已存在的普通列名（派生关联键或 \`date_diff\` 请先在 \`derive\` 中计算）。
+- \`select.cols\` 只列业务输出列，不要显式列出内核自动携带的 \`__clock_label\`。
+- \`measures\` 与 \`window.functions\` 只接受结构化对象；measure \`op\`：count、count_distinct、sum、avg、min、max、quantile（配 \`quantile\`）、corr（配 \`column_b\`）、safe_ratio；window \`fn\`：row_number、rank、dense_rank、lag、lead、first_value、last_value、sum、avg、min、max、count（可选 \`offset\`、\`frame: "running" | "partition"\`）。
+- 聚合后的算术（比率、差值、占比）放到后续 \`derive\`。
+
+### fork 补丁（基于认证单元派生）
+\`\`\`json
+[
+  { "kind": "insert_filter", "after": "<node>", "id": "<new_id>", "where": "..." },
+  { "kind": "insert_semi_join", "after": "<node>", "id": "<new_id>", "right_steps": [ ...steps ], "on": ["<key>"], "anti"?: false },
+  { "kind": "insert_derive", "after": "<node>", "id": "<new_id>", "cols": { "<new_col>": "..." } },
+  { "kind": "replace_param", "param": "<param>", "default": 2025 },
+  { "kind": "set_group_by", "node": "<aggregate_node>", "by": ["<dim>"] },
+  { "kind": "set_org_attribution", "node": "<join_node>", "org_attribution": "left" },
+  { "kind": "add_measure", "node": "<aggregate_node>", "name": "<measure>", "measure": { "op": "count" } }
+]
+\`\`\`
+认证口径能满足的需求优先直接调用（或使用 \`call\` 步骤），不要传空 \`patches: []\` 调用 fork；只差限定条件、分组或指标时用 fork；两者都不适用时才从零组合。
+
+### 结构模式 A：队列 → 结局
+\`\`\`json
+[
+  { "id": "events", "op": "scan", "source": "<event_source>", "time": "during(start_of_year(clock - 1 year), end_of_year(clock - 1 year))" },
+  { "id": "cohort", "op": "dedupe", "from": "events", "by": ["<entity_key>"], "order": ["<event_date> desc"], "keep": "first" },
+  { "id": "now", "op": "scan", "source": "<state_source>", "time": "at(clock)" },
+  { "id": "linked", "op": "left_join", "left": "cohort", "right": "now", "on": ["<entity_key>"], "right_prefix": "now_", "org_attribution": "left" },
+  { "id": "classified", "op": "derive", "from": "linked", "cols": { "<outcome>": "CASE WHEN now_<entity_key> IS NOT NULL THEN 'present' ELSE 'absent' END" } },
+  { "id": "result", "op": "aggregate", "from": "classified", "by": ["<outcome>"], "measures": { "<n>": { "op": "count_distinct", "column": "<entity_key>" } } }
+]
+\`\`\`
+
+### 结构模式 B：分子分母分别聚合再求比
+\`\`\`json
+[
+  { "id": "base", "op": "scan", "source": "<state_source>", "time": "at(clock)" },
+  { "id": "denominator", "op": "aggregate", "from": "base", "by": [], "measures": { "<den>": { "op": "count_distinct", "column": "<entity_key>" } } },
+  { "id": "flows", "op": "scan", "source": "<event_source>", "time": "during(start_of_year(clock), clock)" },
+  { "id": "numerator", "op": "aggregate", "from": "flows", "by": [], "measures": { "<num>": { "op": "count_distinct", "column": "<entity_key>" } } },
+  { "id": "aligned", "op": "left_join", "left": "denominator", "right": "numerator", "on": [] },
+  { "id": "rate", "op": "derive", "from": "aligned", "cols": { "<rate>": { "expr": "<num> / <den>", "quantity": "rate" } } }
+]
+\`\`\``;
+
+const LAYER_2 = `${INSTRUCTION_LAYER_HEADINGS[1]}
+
+以下规则由内核在执行前静态检查；诊断码即违反的公理，按 \`message\` / \`suggestion\` 修正，不要猜测或绕行。
+
+1. **观察时钟与向量化**：每次执行都显式给出时钟（单点、最新、序列或区间）；时钟解析出多个时点时，同一张图按每个时点各算一次，并自动携带 \`__clock_label\`。时间只写成 \`clock\` 的投影、事件列偏移或绝对 / 参数时间；scan 的时间绑定不能引用记录自身的事件时间。
+2. **右删失（horizon_guard）**：在事件后固定窗口观察结局时，在 join 上声明 \`horizon_guard\`；\`exclude_immature\` 会剔除观察期未满的样本并在口径中报告数量，\`flag_immature\` 只打标记。
+3. **derive 不可变**：derive / window 新增的列不能与已有列重名，aggregate 指标不能与分组列重名（COLUMN_CONFLICT）；要改口径就新建列名，再用 select 裁剪重命名。
+4. **行级权限与全局存续锚定**：除全局存续流外，每个 scan 都按查看者组织范围在源头过滤。全局存续流（entity_survival）不做组织过滤，只能作为 left / semi join 的右侧，且左侧必须已按组织范围限定（SURVIVAL_REQUIRES_SCOPED_ANCHOR）；不能单独读取。
+5. **身份与实名**：无实名明细权限时，实名列在 scan 处即被移除（PII_UNAUTHORIZED）；个人实体键变为仅可关联的假名，只能用于 join.on、dedupe / window 分区、count_distinct 与空值判断，不能出现在输出列、最终分组或排序中（IDENTITY_LEAK_FORBIDDEN）。
+6. **强匿名防差分**：强匿名源（如匿名问卷）上的 filter 只能对 safe_slice_dimensions 用等值或 IN（以 AND 连接）以及时间条件（STRICT_ANONYMOUS_FILTER_FORBIDDEN）；aggregate 只能按 safe_slice_dimensions 分组（STRICT_ANONYMOUS_GROUP_FORBIDDEN）；匿名键永远不能与个人实体键关联（ANONYMOUS_ENTITY_JOIN_FORBIDDEN）。带 k 匿名阈值的数据必须先聚合（K_ANONYMITY_ROW_OUTPUT_FORBIDDEN），支持度不足的单元格由内核自动隐藏。
+7. **多时点组织归属**：两侧都带组织上下文（例如事件发生时组织与当前组织）的 join 必须声明 \`org_attribution\`（left / right / explicit），明确按哪个时点的组织归属（ORG_ATTRIBUTION_AMBIGUOUS）。
+8. **可加性**：存量（stock）不能跨多个时期求和，先按单一快照去重或按时期分组后取平均；比率（rate）不能求和或平均，用 safe_ratio 或分子分母重算（ADDITIVITY_VIOLATION）。
+9. **敏感域**：结果携带的敏感域必须全部在查看者授权内（SENSITIVITY_UNAUTHORIZED），敏感性沿整张图单调传播。
+10. **拒绝纪律**：当请求从根本上违反治理或授权、不存在合法的精确实现时，明确拒绝，逐条列出全部阻断原因，并给出安全的替代建议；未经用户确认，不得自动执行用户未要求的降级查询。`;
+
+const ROLE_TEXT: Record<SourceRole, string> = {
+  entity_state: "实体周期快照",
+  entity_event: "实体事件",
+  entity_survival: "全局存续流（只能作为已限定组织范围队列的 left / semi join 右侧）",
+  org_aggregate: "组织级事实",
+  anonymous_survey: "匿名问卷",
+  process_event: "流程事件",
+};
+
+function viewerSection(viewer: ViewerContext): string {
+  const orgs = viewer.authorized_orgs.includes("*")
+    ? "全部组织"
+    : [
+        viewer.authorized_orgs.length ? `组织 ${viewer.authorized_orgs.join("、")}` : "",
+        viewer.authorized_dept_paths?.length
+          ? `部门路径 ${viewer.authorized_dept_paths.join("、")} 及其下级`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("；") || "无（所有受组织范围约束的数据都不可见）";
+  return [
+    "### 查看者",
+    `- 组织范围：${orgs}`,
+    `- 实名明细权限：${viewer.capabilities.pii_drilldown ? "有" : "无（实名列已隐藏，个人实体键仅可作关联假名）"}`,
+    `- 已授权敏感域：${viewer.capabilities.sensitivities.join("、") || "无"}`,
+  ].join("\n");
+}
+
+function columnLine(name: string, c: ColumnSpec, viewer: ViewerContext): string {
+  if (c.pii && !viewer.capabilities.pii_drilldown)
+    return `  - \`${name}\`：不可用（实名列，需要实名明细权限）`;
+  const notes: string[] = [];
+  if (c.identity?.class === "anonymous_key") notes.push("匿名键");
+  else if (c.identity) {
+    const pseudonym = isPersonIdentity(c.identity) && !viewer.capabilities.pii_drilldown;
+    notes.push(
+      `实体键（${c.identity.entity}）${pseudonym ? "，仅可关联 / 去重计数，禁止输出" : ""}`,
+    );
+  }
+  if (c.pii) notes.push("实名列");
+  if (c.quantity) notes.push(c.quantity);
+  for (const tag of c.sensitivity ?? [])
+    notes.push(
+      `敏感域 ${tag}${viewer.capabilities.sensitivities.includes(tag) ? "" : "（未授权，结果不可携带）"}`,
+    );
+  return `  - \`${name}\`：${c.scalar}，${c.title}${notes.length ? ` · ${notes.join(" · ")}` : ""}`;
+}
+
+function sourceSection(
+  s: SourceSpec,
+  viewer: ViewerContext,
+  watermark: string | undefined,
+): string {
+  const lines = [
+    `#### \`${s.id}\` · ${s.title}`,
+    `- 角色：${s.role}（${ROLE_TEXT[s.role]}）；隐私级别：${s.privacy_tier}${s.entity ? `；实体：${s.entity}` : ""}`,
+    `- 时间列：\`${s.time_column}\`（粒度 ${s.time_grain}）；数据水位：${watermark ?? "未发布"}`,
+  ];
+  if (s.default_predicate)
+    lines.push(`- 默认纳入规则（scan 时自动生效）：\`${formatExpr(s.default_predicate)}\``);
+  if (s.org_scope) lines.push(`- 组织上下文：${s.org_scope.context_label}`);
+  if (s.k_anonymity) lines.push(`- k 匿名阈值：${s.k_anonymity}（须先聚合）`);
+  if (s.safe_slice_dimensions?.length)
+    lines.push(`- 安全切片维度：${s.safe_slice_dimensions.map((d) => `\`${d}\``).join("、")}`);
+  if (s.sensitivity?.length) lines.push(`- 源级敏感域：${s.sensitivity.join("、")}`);
+  lines.push(
+    "- 字段：",
+    ...Object.entries(s.columns).map(([name, c]) => columnLine(name, c, viewer)),
+  );
+  return lines.join("\n");
+}
+
+function nodeSummary(n: GraphNode): string {
+  const label = n.label ? `「${n.label}」` : "";
+  if (n.op === "aggregate")
+    return `\`${n.id}\`(aggregate${label}；分组 ${n.group_by.join("、") || "整体"}；指标 ${Object.keys(n.measures).join("、")})`;
+  if (n.op === "scan") return `\`${n.id}\`(scan ${n.source}${label})`;
+  return `\`${n.id}\`(${n.op}${label})`;
+}
+
+function paramText(p: ParamDef): string {
+  return `\`${p.name}\`（${p.type}，${p.title}${p.default !== undefined ? `，默认 ${JSON.stringify(p.default)}` : ""}）`;
+}
+
+function unitSection(u: AnalysisUnit): string {
+  return [
+    `#### \`${u.id}\` v${u.version} · ${u.title}`,
+    ...(u.description ? [`- 说明：${u.description}`] : []),
+    `- 参数：${u.params.map(paramText).join("、") || "无"}`,
+    `- 输出节点：\`${u.output}\``,
+    `- 内部节点（fork 补丁可引用）：${u.nodes.map(nodeSummary).join("、")}`,
+  ].join("\n");
+}
+
+/**
+ * Three decoupled layers: dataset-agnostic syntax, kernel axioms, then the viewer-authorized
+ * catalog and certified units. Layers 1–2 are constants so no dataset name can leak into them.
+ */
+export function buildWorkspaceInstructions(input: WorkspaceInstructionsInput): string {
+  const { catalog, certified_units, viewer, watermarks } = input;
+  const sources = Object.values(catalog.sources).map((s) =>
+    sourceSection(s, viewer, watermarks[s.id]),
+  );
+  const layer3 = [
+    INSTRUCTION_LAYER_HEADINGS[2],
+    viewerSection(viewer),
+    "### 数据源",
+    ...sources,
+    "### 认证口径",
+    ...(certified_units.length ? certified_units.map(unitSection) : ["（暂无认证单元）"]),
+  ].join("\n\n");
+  return [LAYER_1, LAYER_2, layer3].join("\n\n");
+}

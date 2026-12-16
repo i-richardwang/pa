@@ -1,0 +1,163 @@
+import { z } from "zod";
+import { compileHybridUnit, type HybridUnit } from "./hybrid.ts";
+import { ParamDefSchema, type ParamDef } from "./ir.ts";
+import type { UnitDiff, UnitDiffEntry } from "./lifecycle.ts";
+import { ClockSpecSchema, type ClockSpec } from "./temporal.ts";
+import type { ExecutionMeta, KernelRow, NarrativeReport, OutputColumn } from "./types.ts";
+
+export * from "./types.ts";
+export * from "./catalog.ts";
+export * from "./temporal.ts";
+export * from "./ir.ts";
+export * from "./type_checker.ts";
+export * from "./lifecycle.ts";
+export * from "./narrator.ts";
+export * from "./expr_parser.ts";
+export * from "./hybrid.ts";
+export * from "./instructions.ts";
+
+export type TrustBadge = "certified" | "derived" | "draft";
+
+export interface DiffSummary {
+  base: UnitDiff["base"];
+  changed: boolean;
+  summary: string;
+  changes: UnitDiffEntry[];
+  unchanged_steps: number;
+}
+
+export function summarizeDiff(diff: UnitDiff): DiffSummary {
+  return {
+    base: diff.base,
+    changed: diff.entries.length > 0,
+    summary: diff.summary,
+    changes: diff.entries,
+    unchanged_steps: diff.unchanged_steps,
+  };
+}
+
+export interface CrystalBoxPayload {
+  run_id: string;
+  trust_badge: TrustBadge;
+  unit_id: string;
+  unit_version: string;
+  title: string;
+  description?: string;
+  clock: ClockSpec;
+  publication_version: string;
+  effective_watermarks: Record<string, string>;
+  columns: OutputColumn[];
+  rows: KernelRow[];
+  meta: ExecutionMeta;
+  narrative: NarrativeReport;
+  diff?: DiffSummary;
+  hybrid_unit: HybridUnit;
+  params: Record<string, unknown>;
+  param_defs: ParamDef[];
+  can_drilldown: boolean;
+  explore_url?: string;
+}
+
+const trustBadge = z.enum(["certified", "derived", "draft"]);
+const timeUnit = z.enum(["day", "month", "year"]);
+const stringRecord = z.record(z.string(), z.string());
+
+const OutputColumnSchema: z.ZodType<OutputColumn> = z.strictObject({
+  key: z.string(),
+  title: z.string(),
+  scalar: z.enum(["string", "number", "boolean", "date", "timestamp"]),
+  role: z.enum(["clock", "dimension", "measure"]),
+  quantity: z.enum(["stock", "flow", "rate", "duration", "attribute"]).optional(),
+  suppressible: z.boolean(),
+});
+
+const KernelRowSchema: z.ZodType<KernelRow> = z.record(
+  z.string(),
+  z.strictObject({
+    value: z.union([z.string(), z.number(), z.boolean(), z.null()]),
+    suppressed: z.literal(true).optional(),
+  }),
+);
+
+const ExecutionMetaSchema: z.ZodType<ExecutionMeta> = z.strictObject({
+  vintage: z.string(),
+  clock_points: z.array(z.string()),
+  effective_watermarks: stringRecord,
+  censored_counts: z.array(
+    z.strictObject({
+      node_id: z.string(),
+      clock_label: z.string(),
+      count: z.number().int().min(0),
+      amount: z.number(),
+      unit: timeUnit,
+    }),
+  ),
+  suppressed_cell_count: z.number().int().min(0),
+});
+
+const NarrativeReportSchema: z.ZodType<NarrativeReport> = z.strictObject({
+  title: z.string(),
+  trust_badge: trustBadge,
+  diff_from_certified: z.string().optional(),
+  effective_dates: stringRecord,
+  steps: z.array(z.string()),
+});
+
+const DiffSummarySchema: z.ZodType<DiffSummary> = z.strictObject({
+  base: z.strictObject({ id: z.string(), version: z.string(), title: z.string() }),
+  changed: z.boolean(),
+  summary: z.string(),
+  changes: z.array(
+    z.strictObject({
+      change: z.enum(["added", "removed", "modified"]),
+      category: z.enum([
+        "filter",
+        "join",
+        "derive",
+        "measure",
+        "group_by",
+        "org_attribution",
+        "param",
+        "time_binding",
+        "output",
+        "node",
+      ]),
+      node_id: z.string(),
+      description: z.string(),
+    }),
+  ),
+  unchanged_steps: z.number().int().min(0),
+});
+
+const HybridUnitSchema = z.custom<HybridUnit>((value) => {
+  if (typeof value !== "object" || value === null || !("steps" in value)) return false;
+  try {
+    compileHybridUnit(value);
+    return true;
+  } catch {
+    return false;
+  }
+}, "hybrid_unit 不是可编译的 Strict-Op Hybrid 单元");
+
+/** Contract for the Crystal-Box card payload crossing the MCP App / widget boundary. */
+export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObject({
+  run_id: z.string().min(1),
+  trust_badge: trustBadge,
+  unit_id: z.string().min(1),
+  unit_version: z.string().min(1),
+  title: z.string(),
+  description: z.string().optional(),
+  clock: ClockSpecSchema,
+  publication_version: z.string().min(1),
+  effective_watermarks: stringRecord,
+  columns: z.array(OutputColumnSchema),
+  rows: z.array(KernelRowSchema),
+  meta: ExecutionMetaSchema,
+  narrative: NarrativeReportSchema,
+  diff: DiffSummarySchema.optional(),
+  hybrid_unit: HybridUnitSchema,
+  params: z.record(z.string(), z.unknown()),
+  param_defs: z.array(ParamDefSchema),
+  can_drilldown: z.boolean(),
+  explore_url: z.string().optional(),
+});

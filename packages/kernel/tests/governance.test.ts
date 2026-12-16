@@ -3,8 +3,10 @@ import { after, describe, test } from "node:test";
 import {
   defineCatalog,
   DIAGNOSTIC_CODES,
+  compileHybridUnit,
   executeUnit,
   KernelError,
+  parseExpr,
   typeCheck,
   UnitRegistry,
   type AnalysisUnit,
@@ -1081,6 +1083,28 @@ describe("select operator governance and execution", () => {
     const vals = res.result.rows.map((r) => Number(r.headcount?.value));
     assert.equal(vals.length, 3);
     assert.ok(vals[0]! >= vals[1]! && vals[1]! >= vals[2]!);
+  });
+});
+
+describe("protocol syntax", () => {
+  test("malformed leaf SQL and hybrid steps fail with located syntax diagnostics", () => {
+    expectCode(
+      caught(() => parseExpr("leave_type = ", "f")),
+      "SYNTAX_ERROR",
+      "f",
+    );
+    expectCode(
+      caught(() =>
+        compileHybridUnit({
+          steps: [
+            { id: "a", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+            { id: "b", op: "aggregate", from: "a", measures: { n: "count(*)" } },
+          ],
+        }),
+      ),
+      "SYNTAX_ERROR",
+      "b",
+    );
   });
 });
 

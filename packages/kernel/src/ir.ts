@@ -496,7 +496,7 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z.discriminatedUnion("op", [
   }),
 ]);
 
-const ParamDefSchema: z.ZodType<ParamDef> = z.strictObject({
+export const ParamDefSchema: z.ZodType<ParamDef> = z.strictObject({
   name: ident,
   type: z.enum([
     "string",
