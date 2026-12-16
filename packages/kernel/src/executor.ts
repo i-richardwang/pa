@@ -191,6 +191,7 @@ function gate(rows: PluginRow[], plan: CompiledPlan): { rows: KernelRow[]; suppr
  * fresh 256-bit pseudonymization salt, so pseudonyms match across scans of one run only.
  */
 export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
+  const plugins = input.plugins ?? {};
   const check = typeCheck({
     unit: input.unit,
     catalog: input.catalog,
@@ -199,26 +200,11 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
     clock: input.clock,
     manifest: input.manifest,
     params: input.params,
+    plugin_ids: Object.keys(plugins),
     require_aggregated: input.require_aggregated,
   });
   if (!check.ok) return { ok: false, diagnostics: check.diagnostics };
   const checked = check.checked;
-  const plugins = input.plugins ?? {};
-  const missing = checked.nodes.filter(
-    (c) => c.node.op === "transform_plugin" && !Object.hasOwn(plugins, c.node.plugin_id),
-  );
-  if (missing.length)
-    return {
-      ok: false,
-      diagnostics: missing.map((c) =>
-        diagnostic(
-          "PLUGIN_NOT_REGISTERED",
-          c.node.id,
-          `插件「${c.node.op === "transform_plugin" ? c.node.plugin_id : ""}」未在宿主注册`,
-          "请先在执行器的 plugins 中注册该插件的纯函数实现",
-        ),
-      ),
-    };
   for (const c of checked.output_columns)
     if (checked.output.type.columns[c.key]?.identity?.class === "join_only_pseudonym")
       throw new Error("Output gate invariant violated: pseudonym column reached the output");

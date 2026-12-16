@@ -1,24 +1,42 @@
-import { ARITHMETIC, exprColumns, valueBranches, type Expr, type JoinKeyPair } from "./ir.ts";
+// Axiom 1: the fail-closed stock lattice. A stock is summable only with a positive proof; every
+// operator that cannot carry the proof forward degrades it monotonically to `unsummable`.
+
 import {
-  DUPLICATED_PERIOD,
+  ARITHMETIC,
+  exprChildren,
+  exprColumns,
+  valueBranches,
+  type Expr,
+  type JoinKeyPair,
+} from "./ir.ts";
+import { eventColumns } from "./temporal.ts";
+import {
+  SINGLE_STOCK,
+  UNSUMMABLE_STOCK,
   type ColumnType,
+  type GrainRole,
   type QuantityKind,
-  type RelationType,
+  type StockProof,
 } from "./types.ts";
 
-/** Additivity of a value: its quantity kind and, for stocks, the period a sum must group by. */
+/** Additivity of a value: its quantity kind and, for stocks, its additivity proof. */
 export interface Additivity {
   quantity?: QuantityKind;
-  stock_period?: string;
+  stock?: StockProof;
 }
 
+type Columns = Record<string, ColumnType>;
+type Lookup = (name: string) => ColumnType | undefined;
 const MAX_UNIQUE_KEYS = 8;
 
-/** Stock periods of operands combined into one value; disagreeing periods cannot be summed. */
-function mergePeriods(periods: (string | undefined)[]): string | undefined {
-  if (periods.includes(DUPLICATED_PERIOD)) return DUPLICATED_PERIOD;
-  const defined = [...new Set(periods.filter((p): p is string => p !== undefined))];
-  return defined.length > 1 ? DUPLICATED_PERIOD : defined[0];
+/** Stock proofs of combined operands; a missing, unsummable or disagreeing proof fails closed. */
+function mergeStocks(proofs: (StockProof | undefined)[]): StockProof {
+  if (proofs.some((p) => !p || p.kind === "unsummable")) return UNSUMMABLE_STOCK;
+  const periods = proofs.filter((p) => p?.kind === "per_period");
+  const [first] = periods;
+  if (!first) return SINGLE_STOCK;
+  const same = periods.every((p) => p.period === first.period && p.unit === first.unit);
+  return same ? first : UNSUMMABLE_STOCK;
 }
 
 /** A true ratio divides by a column/measure; dividing by a constant scales without changing unit. */
@@ -26,13 +44,10 @@ const isRatio = (e: Expr) =>
   e.kind === "binary" && (e.op === "/" || e.op === "safe_div") && exprColumns(e.right).length > 0;
 
 /** Quantity carried by an expression's value: rate dominates stock (forbids both SUM and AVG). */
-export function inferQuantity(
-  e: Expr,
-  column: (name: string) => ColumnType | undefined,
-): Additivity {
+export function inferQuantity(e: Expr, column: Lookup): Additivity {
   if (e.kind === "col") {
     const c = column(e.name);
-    return { quantity: c?.quantity, stock_period: c?.stock_period };
+    return { quantity: c?.quantity, ...(c?.quantity === "stock" && { stock: c.stock }) };
   }
   if (isRatio(e)) return { quantity: "rate" };
   const parts =
@@ -44,14 +59,13 @@ export function inferQuantity(
   const inferred = parts.map((p) => inferQuantity(p, column));
   if (inferred.some((q) => q.quantity === "rate")) return { quantity: "rate" };
   const stocks = inferred.filter((q) => q.quantity === "stock");
-  if (stocks.length)
-    return { quantity: "stock", stock_period: mergePeriods(stocks.map((q) => q.stock_period)) };
+  if (stocks.length) return { quantity: "stock", stock: mergeStocks(stocks.map((q) => q.stock)) };
   return {};
 }
 
 /**
- * Pure monotone additivity lattice: an explicit `quantity` may tighten (`* -> rate` or
- * `untyped -> stock`), but can never downgrade a `stock` or `rate` to a summable quantity.
+ * Monotone relabeling: an explicit `quantity` may tighten (`* -> rate`, `untyped -> stock`), but
+ * never downgrade a stock or rate to a summable quantity (`undefined` marks the violation).
  */
 export function settleQuantity(
   inferred: Additivity,
@@ -61,144 +75,164 @@ export function settleQuantity(
   if (explicit === "rate") return { quantity: "rate" };
   const guarded = inferred.quantity === "stock" || inferred.quantity === "rate";
   if (guarded && explicit !== inferred.quantity) return undefined;
-  return explicit === "stock" && inferred.quantity === "stock" ? inferred : { quantity: explicit };
+  return explicit === "stock"
+    ? { quantity: "stock", stock: inferred.stock }
+    : { quantity: explicit };
 }
 
-/** True when `cols` includes any column carrying the canonical `periodKey` (including copies/renames). */
-export function hasPeriod(
-  cols: string[],
-  periodKey: string,
-  columns: Record<string, ColumnType>,
-): boolean {
-  return cols.some((c) => columns[c]?.period_key === periodKey);
-}
-
-export function additivity(a: Additivity): Pick<ColumnType, "quantity" | "stock_period"> {
+/** Column fields of an additivity; a stock without a proof is `unsummable`. */
+export function additivity(a: Additivity): Pick<ColumnType, "quantity" | "stock"> {
   return {
     ...(a.quantity && { quantity: a.quantity }),
-    ...(a.quantity === "stock" && a.stock_period !== undefined && { stock_period: a.stock_period }),
+    ...(a.quantity === "stock" && { stock: a.stock ?? UNSUMMABLE_STOCK }),
   };
+}
+
+/** Compositional nullability of an expression's value. */
+export function exprNullable(e: Expr, column: Lookup): boolean {
+  const nullable = (x: Expr) => exprNullable(x, column);
+  switch (e.kind) {
+    case "col":
+      return column(e.name)?.nullable ?? true;
+    case "lit":
+      return e.value === null;
+    case "param":
+      return false;
+    case "coalesce":
+      return e.args.every(nullable);
+    case "case_when":
+      return e.branches.some((b) => nullable(b.result)) || (e.else ? nullable(e.else) : true);
+    case "unary":
+      return e.op === "not" && nullable(e.arg);
+    case "time_eval":
+      return eventColumns(e.time).some((c) => column(c)?.nullable ?? true);
+    case "binary":
+      // Division by zero yields NULL.
+      return e.op === "/" || e.op === "safe_div" || exprChildren(e).some(nullable);
+    default:
+      return exprChildren(e).some(nullable);
+  }
+}
+
+const hasRole = (col: ColumnType | undefined, kind: GrainRole["kind"], id: string) =>
+  !!col && !col.nullable && col.grain_role?.kind === kind && col.grain_role.id === id;
+
+/** `cols` holds a non-null period column of namespace `period` (including copies/renames). */
+export const hasNonNullPeriod = (cols: string[], period: string, columns: Columns) =>
+  cols.some((c) => hasRole(columns[c], "period", period));
+
+/** `cols` is a non-empty set of non-null unit keys of namespace `unit`. */
+const isUnitPartition = (cols: string[], unit: string, columns: Columns) =>
+  cols.length > 0 && cols.every((c) => hasRole(columns[c], "unit", unit));
+
+/** `dedupe(partition)` collapses `per_period` to `single` only by its own unit keys, period free. */
+export function dedupedStock(stock: StockProof | undefined, by: string[], columns: Columns) {
+  if (stock?.kind !== "per_period" || !stock.unit) return stock;
+  if (hasNonNullPeriod(by, stock.period, columns)) return stock;
+  return isUnitPartition(by, stock.unit, columns) ? SINGLE_STOCK : stock;
+}
+
+/** A `per_period` stock keeps its proof only while a non-null column of its period survives. */
+export function survivingStock(stock: StockProof | undefined, columns: Columns) {
+  if (stock?.kind !== "per_period") return stock;
+  return hasNonNullPeriod(Object.keys(columns), stock.period, columns) ? stock : UNSUMMABLE_STOCK;
 }
 
 /** Deduplicated unique keys, capped so fan-out products stay bounded. */
 export function uniqueKeys(keys: string[][]): string[][] {
-  const seen = new Map<string, string[]>();
-  for (const k of keys) {
-    const key = [...new Set(k)].sort();
-    seen.set(JSON.stringify(key), key);
-  }
+  const seen = new Map(keys.map((k) => [...new Set(k)].sort()).map((k) => [k.join("\0"), k]));
   return [...seen.values()].slice(0, MAX_UNIQUE_KEYS);
 }
 
 /** Keys whose every column survives a projection, renamed. */
 export function remapKeys(keys: string[][], to: (name: string) => string | undefined): string[][] {
-  return uniqueKeys(
-    keys.flatMap((k) => {
-      const mapped = k.map(to);
-      return mapped.every((c): c is string => c !== undefined) ? [mapped] : [];
-    }),
-  );
+  const mapped = keys.map((k) => k.map(to));
+  return uniqueKeys(mapped.filter((k): k is string[] => k.every((c) => c !== undefined)));
 }
 
 interface Grained {
-  columns: Record<string, ColumnType>;
+  columns: Columns;
   unique_keys: string[][];
 }
 
 /**
- * Grain of an equi-join result. A side keyed by a unique key of the other side cannot fan it out;
- * otherwise that side's stock columns repeat and become unsummable. Mutates the merged `columns`
- * (right entries are fresh copies; left entries are replaced, never edited in place).
+ * Grain of an equi-join. A side keeps its stocks only when the other side is unique on the join
+ * keys. Right grain roles take a fresh `@r:<joinId>` namespace (a period may instead be equated in
+ * `on` to a non-null left period); an outer join drops right roles and any right unit proof.
  */
 export function joinGrain(
   L: Grained,
   R: Grained,
   on: JoinKeyPair[],
   inner: boolean,
-  columns: Record<string, ColumnType>,
+  columns: Columns,
   right: { from: string; to: string }[],
   renamed: (name: string) => string | undefined,
   joinId: string,
 ): string[][] {
+  // SQL numeric comparisons may coerce widths lossily (FLOAT/INT, DOUBLE/BIGINT), and date/timestamp
+  // mixes coerce domains; uniqueness proofs only trust exact, lossless join key pairs.
+  const exactPair = (p: JoinKeyPair) => {
+    const [l, r] = [L.columns[p.left]?.scalar, R.columns[p.right]?.scalar];
+    return !!l && l === r && l !== "number";
+  };
   const covered = (keys: string[][], side: "left" | "right") =>
-    keys.some((k) => k.every((c) => on.some((p) => p[side] === c)));
-  const rightUnique = covered(R.unique_keys, "right");
+    keys.some((k) => k.every((c) => on.some((p) => p[side] === c && exactPair(p))));
   const leftUnique = covered(L.unique_keys, "left");
-  const matchedSubject = (from: string, entity: string) =>
-    inner &&
-    rightUnique &&
-    leftUnique &&
-    on.some((p) => {
-      if (p.right !== from) return false;
-      const l = L.columns[p.left]?.identity;
-      return !!l?.subject && l.entity === entity;
-    });
-  const periodAlias = new Map<string, string>();
+  const rightUnique = covered(R.unique_keys, "right");
+  const fresh = (id: string) => `${id}@r:${joinId}`;
+  const periodEquiv = new Map<string, string>();
+  const equatedPeriod = new Map<string, string>();
   for (const p of on) {
-    const lp = L.columns[p.left]?.period_key;
-    const rp = R.columns[p.right]?.period_key;
-    if (lp && rp) periodAlias.set(rp, lp);
+    const [l, r] = [L.columns[p.left], R.columns[p.right]];
+    if (l?.grain_role?.kind !== "period" || r?.grain_role?.kind !== "period") continue;
+    if (l.nullable || r.nullable || l.scalar !== r.scalar) continue;
+    periodEquiv.set(r.grain_role.id, l.grain_role.id);
+    equatedPeriod.set(p.right, l.grain_role.id);
   }
-  const leftPeriods = new Set(
-    Object.values(L.columns).flatMap((c) => [
-      ...(c.period_key ? [c.period_key] : []),
-      ...(c.stock_period && c.stock_period !== DUPLICATED_PERIOD ? [c.stock_period] : []),
-      ...(c.org_grain_period ? [c.org_grain_period] : []),
-    ]),
-  );
+  const subjectOn = (from: string, entity: string) =>
+    on.some((p) => {
+      const l = L.columns[p.left];
+      return (
+        p.right === from &&
+        exactPair(p) &&
+        !l?.nullable &&
+        !!l?.identity?.subject &&
+        l.identity.entity === entity
+      );
+    });
   if (!rightUnique)
     for (const [name, col] of Object.entries(L.columns))
-      if (col.quantity === "stock") columns[name] = { ...col, stock_period: DUPLICATED_PERIOD };
-  for (const { to } of right) {
-    const col = columns[to]!;
-    if (!col.period_key) continue;
-    if (inner) {
-      if (periodAlias.has(col.period_key)) col.period_key = periodAlias.get(col.period_key)!;
-    } else {
-      // On an outer join every right column may be NULL-padded; give it a fresh nullable period
-      // identity so it can never satisfy a left stock's period, even when both sides share a scan.
-      col.period_key = `${col.period_key}@outer:${joinId}`;
-    }
-  }
-  const survivingPeriods = new Set(
-    Object.values(columns).flatMap((c) => (c.period_key ? [c.period_key] : [])),
-  );
+      if (col.quantity === "stock") columns[name] = { ...col, stock: UNSUMMABLE_STOCK };
   for (const { from, to } of right) {
     const col = columns[to]!;
-    if (col.identity?.subject && !matchedSubject(from, col.identity.entity))
+    const role = col.grain_role;
+    const matched = inner && leftUnique && rightUnique;
+    if (col.identity?.subject && !(matched && subjectOn(from, col.identity.entity)))
       col.identity = { ...col.identity, subject: false };
-    if (col.org_grain_period) {
-      if (!inner) {
-        delete col.org_grain_period;
-      } else {
-        const target = periodAlias.get(col.org_grain_period) ?? col.org_grain_period;
-        if (leftPeriods.has(target)) {
-          if (on.some((p) => p.right === from && L.columns[p.left]?.org_grain_period === target))
-            col.org_grain_period = target;
-          else delete col.org_grain_period;
-        } else if (!leftUnique) {
-          delete col.org_grain_period;
-        }
-      }
-    }
+    if (!inner) {
+      col.nullable = true;
+      delete col.grain_role;
+    } else if (role?.kind === "period")
+      col.grain_role = { kind: "period", id: equatedPeriod.get(from) ?? fresh(role.id) };
+    else if (role) col.grain_role = { kind: "unit", id: fresh(role.id) };
+  }
+  for (const { from, to } of right) {
+    const col = columns[to]!;
+    const raw = R.columns[from]?.stock ?? UNSUMMABLE_STOCK;
     if (col.quantity !== "stock") continue;
-    const rawPeriod = R.columns[from]?.stock_period;
-    const period =
-      rawPeriod === undefined || rawPeriod === DUPLICATED_PERIOD
-        ? rawPeriod
-        : periodAlias.has(rawPeriod)
-          ? periodAlias.get(rawPeriod)!
-          : inner
-            ? rawPeriod
-            : `${rawPeriod}@outer:${joinId}`;
-    col.stock_period = !leftUnique
-      ? DUPLICATED_PERIOD
-      : period === undefined || period === DUPLICATED_PERIOD
-        ? period
-        : survivingPeriods.has(period)
-          ? period
-          : DUPLICATED_PERIOD;
-    if (col.stock_period === undefined) delete col.stock_period;
+    if (!leftUnique || raw.kind !== "per_period") {
+      col.stock = leftUnique ? raw : UNSUMMABLE_STOCK;
+      continue;
+    }
+    const period = inner
+      ? (periodEquiv.get(raw.period) ?? fresh(raw.period))
+      : periodEquiv.get(raw.period);
+    const unit = inner && raw.unit ? fresh(raw.unit) : undefined;
+    col.stock =
+      period && hasNonNullPeriod(Object.keys(columns), period, columns)
+        ? { kind: "per_period", period, ...(unit && { unit }) }
+        : UNSUMMABLE_STOCK;
   }
   const rightKeys = remapKeys(R.unique_keys, renamed);
   const keys = [...(rightUnique ? L.unique_keys : []), ...(leftUnique && inner ? rightKeys : [])];
@@ -207,85 +241,16 @@ export function joinGrain(
   return uniqueKeys(keys);
 }
 
-const temporal = (c: ColumnType | undefined) => c?.scalar === "date" || c?.scalar === "timestamp";
-
 /**
- * Stock period of a partition-level window value copied onto every row of its partition: the
- * source period when partitions are single rows, else the one date column of a unique key the
- * partition leaves free; unsummable otherwise.
+ * Proof of a stock measure grouped by `groupBy`. Summarizing a stock keeps `per_period` when
+ * grouped by its period, collapses to `single` when grouped by exactly its unit keys, and otherwise
+ * fails closed. Explicitly tagging a non-stock measure (e.g. `count_distinct`) as `stock` has no
+ * disjoint-partition proof and fails closed to `unsummable`.
  */
-export function replicatedPeriod(
-  source: string | undefined,
-  partition: string[],
-  rel: Grained,
-): string | undefined {
-  for (const k of rel.unique_keys) {
-    const free = k.filter((c) => !partition.includes(c));
-    if (free.length === 0) return source;
-    const freeCol = rel.columns[free[0]!];
-    if (
-      free.length === 1 &&
-      source !== DUPLICATED_PERIOD &&
-      temporal(freeCol) &&
-      freeCol?.period_key
-    )
-      return freeCol.period_key;
-  }
-  return DUPLICATED_PERIOD;
-}
-
-/**
- * After `dedupe(partition)`, a stock period no longer repeats a unit's stock only when `partition`
- * is strictly keyed by that unit's own non-null subject identity (entity layer) or non-null
- * org-scope grain columns of that same period (cohort `org_aggregate` layer) — never by nullable
- * outer-join right columns or mutable `org_attribution` targets.
- */
-export function dedupedPeriod(
-  period: string | undefined,
-  partition: string[],
-  rel: RelationType,
-): string | undefined {
-  if (
-    period === undefined ||
-    period === DUPLICATED_PERIOD ||
-    hasPeriod(partition, period, rel.columns) ||
-    partition.length === 0
-  )
-    return period;
-  if (rel.layer === "entity") {
-    const entities = new Set(partition.map((c) => rel.columns[c]?.identity?.entity));
-    const subjects =
-      entities.size === 1 && partition.every((c) => rel.columns[c]?.identity?.subject);
-    return subjects ? undefined : period;
-  }
-  const orgGrain = partition.every((c) => rel.columns[c]?.org_grain_period === period);
-  return orgGrain ? undefined : period;
-}
-
-/**
- * Period of a stock measure grouped by `groupBy`: the source column's period when grouped by any
- * column with that `period_key`, else a grouped date column that is part of the input's grain.
- */
-export function measurePeriod(
-  source: ColumnType | undefined,
-  groupBy: string[],
-  rel: Grained,
-): string | undefined {
-  const own = source?.stock_period;
-  if (own && own !== DUPLICATED_PERIOD && hasPeriod(groupBy, own, rel.columns)) return own;
-  const periods = new Set(
-    Object.values(rel.columns).flatMap((c) =>
-      c.stock_period && c.stock_period !== DUPLICATED_PERIOD ? [c.stock_period] : [],
-    ),
-  );
-  const hit = groupBy.find((g) => {
-    const pk = rel.columns[g]?.period_key;
-    if (!pk) return false;
-    return (
-      periods.has(pk) ||
-      (temporal(rel.columns[g]) &&
-        rel.unique_keys.some((k) => k.length > 1 && hasPeriod(k, pk, rel.columns)))
-    );
-  });
-  return hit ? rel.columns[hit]?.period_key : undefined;
+export function measureStock(source: ColumnType | undefined, groupBy: string[], rel: Grained) {
+  if (source?.quantity !== "stock") return UNSUMMABLE_STOCK;
+  const own = source.stock ?? UNSUMMABLE_STOCK;
+  if (own.kind !== "per_period" || hasNonNullPeriod(groupBy, own.period, rel.columns)) return own;
+  const collapsed = own.unit && isUnitPartition(groupBy, own.unit, rel.columns);
+  return collapsed ? SINGLE_STOCK : UNSUMMABLE_STOCK;
 }

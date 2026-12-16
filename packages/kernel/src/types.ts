@@ -78,8 +78,45 @@ export function diagnostic(
 /** Visibility of an identity column after scan-boundary governance. */
 export type IdentityClass = "entity_key" | "join_only_pseudonym";
 
-/** `stock_period` of a stock column whose rows may repeat one entity's stock (fan-out, union). */
-export const DUPLICATED_PERIOD = "duplicated";
+/** Structural grain key of one scan instance, carried by the source column and its plain copies. */
+export interface GrainRole {
+  /** Originating grain namespace (`<node_id>:<source_id>`, refreshed on inner joins unless period-equated). */
+  id: string;
+  kind: "unit" | "period";
+}
+
+/**
+ * Fail-closed additivity proof of a `quantity === "stock"` column, a 4-state lattice whose absence
+ * (or `unsummable`) always forbids SUM:
+ * - `single`: at most one observation per unit (single-period read or unit-deduped).
+ * - `per_period`: one observation per `(unit, period)`; SUM must group by `period`, and deduping by
+ *   the non-null `unit` keys (when known) collapses it to `single`.
+ * - `unsummable`: no proof (fan-out, union, window, unverified grouping).
+ */
+export type StockProof =
+  | { kind: "single" }
+  | { kind: "per_period"; period: string; unit?: string }
+  | { kind: "unsummable" };
+
+export const SINGLE_STOCK: StockProof = { kind: "single" };
+export const UNSUMMABLE_STOCK: StockProof = { kind: "unsummable" };
+
+/**
+ * `cropped_org`: coarser org column of a dept-path-cropped read (or a value derived from it);
+ * `unreadable`: such a column from the right side of an entity left join, whose unmatched siblings
+ * were cropped away.
+ */
+export type ScopeTag = "cropped_org" | "unreadable";
+
+/** Entity-layer derivation taint that `k_guard` checks before grouping or summarizing a column. */
+export interface GuardTaint {
+  /** Value selected by a row condition (CASE WHEN, cross-entity window). */
+  conditional?: true;
+  /** Value copied across entities by a window (cannot group). */
+  cross_entity?: true;
+  /** Columns whose non-null rows are the real support (hidden by coalesce). */
+  non_null_deps?: string[];
+}
 
 /** Column type as seen by graph nodes after scan-boundary governance has been applied. */
 export interface ColumnType {
@@ -88,19 +125,12 @@ export interface ColumnType {
   quantity?: QuantityKind;
   /** `subject`: the key identifies the relation's own rows rather than a referenced entity. */
   identity?: { entity: string; class: IdentityClass; person: boolean; subject: boolean };
-  /**
-   * Stock columns only: canonical period key (`<source>:<time_col>`) a sum must group by, or
-   * `DUPLICATED_PERIOD` when the same stock may appear on several rows and can never be summed.
-   */
-  stock_period?: string;
-  /** Canonical period identity (`<source>:<time_col>`) carried by a source time column and its copies. */
-  period_key?: string;
-  /** Non-null org-scope grain key of an `org_aggregate` scan for that scan's `period_key`. */
-  org_grain_period?: string;
-  /** Coarser org column of a stream cropped by dept-path RLS without full-org grant. */
-  rls_cropped_org?: boolean;
-  /** Coarser org column brought from the right side of a left join whose rows were dept-path cropped. */
-  cropped_right_org?: boolean;
+  /** Some row may hold NULL (outer-join padding, nullable source data, partial expressions). */
+  nullable: boolean;
+  grain_role?: GrainRole;
+  /** Additivity proof of a `quantity === "stock"` column; absence means unsummable. */
+  stock?: StockProof;
+  scope_tag?: ScopeTag;
   /** Value distinguishes individual rows (ranking window, derivation of a person key). */
   row_identifying?: boolean;
   /** Organization, time, safe-slice or clock column whose values are publishable as group keys. */
@@ -109,12 +139,7 @@ export interface ColumnType {
   role: "dimension" | "measure";
   /** Cohort columns only: internal `__k_sup_*` boolean columns; the value is masked unless all are FALSE. */
   suppression_flags?: string[];
-  /** Entity columns under `k_guard` only: value selected by a row condition (CASE WHEN, cross-entity window). */
-  conditional_derived?: boolean;
-  /** Entity columns under `k_guard` only: value copied across entities by a window (cannot group). */
-  cross_entity_derived?: boolean;
-  /** Entity columns under `k_guard` only: columns whose non-null rows are the real support (hidden by coalesce). */
-  non_null_deps?: string[];
+  guard_taint?: GuardTaint;
 }
 
 export interface KGuard {
@@ -133,6 +158,8 @@ export interface DrillLineage {
   pre_clocked: boolean;
   /** Entity-side k-anonymity guard re-verified live on the cell's own rows before drilldown. */
   k_guard?: KGuard;
+  /** Pre-aggregation columns the checking viewer may read as drilldown records. */
+  readable_columns: string[];
 }
 
 export interface RelationBase {
@@ -157,8 +184,11 @@ export interface EntityRelation extends RelationBase {
   withheld_pii: string[];
   /** Rows are still individual records of a drillable entity source. */
   drillable_base: boolean;
-  /** Row membership depends on a coarser org column cropped by dept-path RLS. */
-  rls_cropped_org_filtered?: boolean;
+  /**
+   * PC-taint: some non-passthrough operator in this relation's history read a `cropped_org`
+   * column, so its row set, cardinality or match status may encode the dept-path crop.
+   */
+  org_tainted?: boolean;
 }
 
 /** Layer 2: aggregated cells; values below k are already NULL in SQL. */
@@ -175,6 +205,24 @@ export interface CohortRelation extends RelationBase {
 }
 
 export type RelationType = EntityRelation | CohortRelation;
+
+/** Cohort or censor suppression enforced by one checked graph node. */
+export interface SuppressionGate {
+  node_id: string;
+  k: number;
+  /** Groups below `k` are dropped (HAVING) rather than masked. */
+  having_min_support: boolean;
+  /** Sorted output columns masked below `k`. */
+  masked_columns: string[];
+}
+
+/** Every k-anonymity threshold a checked graph enforced; a cached result is valid only under it. */
+export interface SuppressionContract {
+  /** Effective `k_anonymity` of every catalog source read by the checked graph. */
+  source_k: Record<string, number>;
+  /** Per-node cohort / censor suppression gates enforced by the checked graph. */
+  gates: SuppressionGate[];
+}
 
 export interface KernelCell {
   value: Scalar;

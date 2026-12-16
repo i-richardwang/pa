@@ -7,6 +7,7 @@ import {
   type CrystalBoxPayload,
   type KernelDiagnostic,
   type SavedArtifactSpec,
+  type SuppressionContract,
   type TrustBadge,
   type ViewerContext,
 } from "@pa/kernel";
@@ -16,13 +17,11 @@ import { kernelErrors } from "./errors.ts";
 
 export type RunMode = "certified" | "fork" | "compose";
 
-/** Governance and closure snapshot effective when a run executed. */
+/** Logic digest and the suppression contract a run was admitted under when it executed. */
 export interface RunGovernanceSnapshot {
   logic_digest: string;
-  source_k: Record<string, number>;
-  source_columns?: Record<string, string[]>;
-  /** Per-aggregate HAVING `min_support.k` enforced when producing the cached payload (0 when none). */
-  min_support?: Record<string, number>;
+  /** `CheckedGraph.suppression` at execution; absent on older rows, so their cards fail closed. */
+  suppression?: SuppressionContract;
 }
 
 /** Legacy or invalid persisted unit isolated instead of breaking workspace discovery. */
@@ -257,7 +256,7 @@ export class KernelStore {
   insertRun(
     run: Omit<KernelRunRecord, "created_at" | "viewer" | "governance"> & {
       viewer: ViewerContext;
-      governance: RunGovernanceSnapshot;
+      governance: Required<RunGovernanceSnapshot>;
     },
   ): void {
     this.db

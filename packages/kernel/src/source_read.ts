@@ -9,9 +9,10 @@ import {
 } from "./catalog.ts";
 import { union, type Ctx, type Fail } from "./expr_check.ts";
 import { exprColumns, type ColumnSpec } from "./ir.ts";
+import { sourcePolicy } from "./policy.ts";
 import { evalTimeExpr, watermarkDate, type TimeBinding } from "./temporal.ts";
 import type { RlsPlan, ScanPlan } from "./type_checker.ts";
-import type { ColumnType, ViewerContext } from "./types.ts";
+import { SINGLE_STOCK, UNSUMMABLE_STOCK, type ColumnType, type ViewerContext } from "./types.ts";
 
 export function bindingSpansPeriods(ctx: Ctx, source: SourceSpec, binding: TimeBinding): boolean {
   if (binding.mode !== "during") return binding.mode === "all_history";
@@ -39,6 +40,7 @@ export function columnFromSpec(ctx: Ctx, spec: ColumnSpec, fromSource: boolean):
     title: spec.title,
     quantity: spec.quantity,
     ...(id && { identity: { entity: id.entity, class: cls, person, subject } }),
+    nullable: true,
     sensitivity: spec.sensitivity ?? [],
     role: "dimension",
   };
@@ -88,9 +90,12 @@ export function implicitScanColumns(
 }
 
 /**
- * Scan-boundary governance: PII is withheld and person keys become session pseudonyms. Stocks of
- * a read spanning several periods carry a scan-instance `period_key` so separate reads of the same
- * source cannot cross-satisfy each other's period grouping without a proven period equi-join.
+ * Scan-boundary governance: PII is withheld and person keys become session pseudonyms. Structural
+ * keys carry the scan instance's `grain_role`; stocks of a read spanning several periods are
+ * `per_period` of that scan, so separate reads never satisfy each other's period grouping without a
+ * proven period equi-join. Under a dept-path crop the coarser org column is `cropped_org`, and a
+ * `default_predicate` reading it taints the scan's rows (`org_tainted`). Implicit reads of withheld
+ * PII are reported in `piiImplicit` for the caller to reject.
  */
 export function readSource(
   ctx: Ctx,
@@ -103,34 +108,46 @@ export function readSource(
 ) {
   const columns: Record<string, ColumnType> = {};
   const withheld: string[] = [];
-  const published = new Set([
-    ...orgColumns(source.org_scope),
-    source.time_column,
-    ...(source.safe_slice_dimensions ?? []),
-  ]);
+  const published = new Set(sourcePolicy(source).public_group_keys);
   const rls = rlsFor(ctx.viewer, source);
-  const periodKey = `${nodeId}:${source.id}:${source.time_column}`;
-  const orgGrain =
-    source.role === "org_aggregate" ? new Set(orgColumns(source.org_scope)) : undefined;
+  const scan = `${nodeId}:${source.id}`;
+  const orgCols = orgColumns(source.org_scope);
+  const units = source.role === "org_aggregate" ? orgCols : [entityKey(source)];
+  const structural = new Set([
+    source.time_column,
+    entityKey(source),
+    anonymousKey(source),
+    ...orgCols,
+  ]);
   const croppedOrg =
     rls.kind === "scoped" && rls.dept_paths.length > 0 && source.org_scope?.dept_path_column
       ? source.org_scope.org_column
       : undefined;
+  const hasUnitGrain = source.role === "entity_state" || source.role === "org_aggregate";
   for (const [name, spec] of Object.entries(source.columns)) {
     if (spec.pii && !allowPii) {
       withheld.push(name);
       continue;
     }
     const col = columnFromSpec(ctx, spec, true);
+    col.nullable = !structural.has(name);
     if (published.has(name)) col.public_group_key = true;
-    if (name === source.time_column) col.period_key = periodKey;
-    if (orgGrain?.has(name)) col.org_grain_period = periodKey;
-    if (spans && col.quantity === "stock") col.stock_period = periodKey;
-    if (name === croppedOrg) col.rls_cropped_org = true;
+    if (name === source.time_column) col.grain_role = { id: scan, kind: "period" };
+    else if (units.includes(name)) col.grain_role = { id: scan, kind: "unit" };
+    if (col.quantity === "stock")
+      col.stock = !hasUnitGrain
+        ? UNSUMMABLE_STOCK
+        : spans
+          ? { kind: "per_period", period: scan, unit: scan }
+          : SINGLE_STOCK;
+    if (name === croppedOrg) col.scope_tag = "cropped_org";
     columns[name] = col;
   }
   const implicitCols = implicitScanColumns(source, binding, rls);
+  const predicate = source.default_predicate ? exprColumns(source.default_predicate) : [];
+  const org_tainted = !!croppedOrg && predicate.includes(croppedOrg);
   const missingImplicit = implicitCols.filter((c) => !source.columns[c]);
+  const piiImplicit = implicitCols.filter((c) => source.columns[c]?.pii && !allowPii);
   const sensitivity = union(
     source.sensitivity ?? [],
     ...implicitCols.map((c) => source.columns[c]?.sensitivity ?? []),
@@ -140,7 +157,7 @@ export function readSource(
     pseudonym: c.identity?.class === "join_only_pseudonym",
   }));
   const plan: ScanPlan = { source, projected, rls, clock_relative: clocked };
-  return { columns, withheld, plan, sensitivity, missingImplicit };
+  return { columns, withheld, plan, sensitivity, missingImplicit, piiImplicit, org_tainted };
 }
 
 /** `at(t)` / `during(from, to)` on state or survival past its watermark would fabricate status. */

@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
 import {
+  applyPolicy,
   compileHybridUnit,
   crystallize,
   defineCatalog,
   diffUnits,
   executeUnit,
+  extractPolicy,
   fork,
   formatHybridUnit,
   KernelError,
   logicDigest,
   parseExpr,
+  policyMeet,
   resolveClockPin,
+  suppressionSubsumes,
   typeCheck,
   unfold,
   UnitRegistry,
@@ -22,6 +26,7 @@ import {
   type ExecutionResult,
   type GraphNode,
   type PublicationManifest,
+  type SuppressionContract,
   type ViewerContext,
 } from "../src/index.ts";
 import {
@@ -979,7 +984,7 @@ describe("6 · permission monotonicity", () => {
     assert.ok(check(joinOnCoarse, { viewer: VIEWERS.all, clock: NOV }).ok);
 
     // Pre-aggregating the right snapshot at entity grain (by [employee_id, org_name] or min(org_name))
-    // preserves rls_cropped_org, including under mixed org + dept_path authorization.
+    // keeps the `cropped_org` scope tag, including under mixed org + dept_path authorization.
     const preAggGroup = draft([
       { id: "p", op: "scan", source: "promotions", time: "all_history" },
       { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
@@ -1724,7 +1729,7 @@ describe("8 · full-surface publication safety", () => {
     );
 
     // Outer-join right keys are nullable and lose subject identity, so dedupe(employee_id, r_employee_id)
-    // cannot clear stock_period, while dedupe(employee_id) still collapses to 1 row per employee.
+    // cannot clear `stock_of`, while dedupe(employee_id) still collapses to 1 row per employee.
     const dedupeAfterOuter = (by: string[]) =>
       draft([
         quarter,
@@ -1789,7 +1794,7 @@ describe("8 · full-surface publication safety", () => {
       { total_fte: 105.5, rows: 115 },
     ]);
 
-    // Cohort org_aggregate outer joins: nullable right org columns lose org_grain_period regardless of
+    // Cohort org_aggregate outer joins: nullable right org columns cannot partition the stock regardless of
     // org_attribution (left / right / explicit) and across chained dedupes, while left org grain works.
     const planQuarter = {
       id: "s",
@@ -2208,5 +2213,616 @@ describe("8 · full-surface publication safety", () => {
       formatHybridUnit(withAssertions, { include_assertions: false }).assertions,
       undefined,
     );
+  });
+});
+
+describe("9 · closed-world axioms", () => {
+  /** The fixture catalog with `edit` applied to a deep copy of its sources. */
+  function variant(edit: (sources: Catalog["sources"]) => void, base = fx.catalog): Catalog {
+    const sources = structuredClone(base.sources);
+    edit(sources);
+    return defineCatalog({ sources });
+  }
+  const catalogs: Record<string, Catalog> = {
+    fixture: fx.catalog,
+    tightened: variant((s) => {
+      s.enps_survey!.k_anonymity = 10;
+      s.staff_snapshot!.columns.fte!.sensitivity = ["restricted_comp"];
+      s.terminations!.sensitivity = ["restricted_exit"];
+      s.terminations!.columns.leave_type!.pii = true;
+    }),
+    relaxed: variant((s) => {
+      s.enps_survey!.k_anonymity = 3;
+      delete s.staff_snapshot!.columns.perf_rating!.sensitivity;
+    }),
+    revoked: variant((s) => {
+      s.enps_survey!.safe_slice_dimensions = ["org_name"];
+      delete s.staff_snapshot!.org_scope!.dept_id_column;
+      s.offers!.k_anonymity = 3;
+    }),
+    pruned: variant((s) => {
+      delete s.offers;
+      delete s.enps_survey!.columns.tenure_band;
+      delete s.staff_snapshot!.columns.job_level;
+    }),
+    restructured: variant((s) => {
+      delete s.promotions!.org_scope!.dept_path_column;
+    }),
+    reclassified: variant((s) => {
+      s.staff_snapshot!.columns.job_level!.identity = {
+        entity: "employee",
+        class: "reference_key",
+      };
+      s.enps_survey!.safe_slice_dimensions!.push("score");
+    }),
+  };
+  /** Rejects with `code` and nothing else, so the regression pins the intended axiom. */
+  const rejectsOnly = (unit: AnalysisUnit, code: DiagnosticCode, env: Env = {}) => {
+    const r = check(unit, env);
+    assert.ok(!r.ok, `expected ${code}`);
+    assert.deepEqual([...new Set(r.diagnostics.map((d) => d.code))], [code]);
+  };
+  const policies = Object.entries(catalogs).map(([name, c]) => [name, extractPolicy(c)] as const);
+  const under = (current: Catalog, historical = fx.catalog) =>
+    applyPolicy(historical, policyMeet(extractPolicy(historical), extractPolicy(current)));
+
+  test("the 7×7 policy meet is idempotent, commutative, associative and a lower bound", () => {
+    assert.equal(policies.length, 7);
+    for (const [a, pa] of policies) {
+      assert.deepEqual(policyMeet(pa, pa), pa, `${a} ∧ ${a}`);
+      for (const [b, pb] of policies) {
+        const ab = policyMeet(pa, pb);
+        assert.deepEqual(ab, policyMeet(pb, pa), `${a} ∧ ${b}`);
+        assert.deepEqual(policyMeet(ab, pa), ab, `${a} ∧ ${b} ≤ ${a}`);
+        for (const [c, pc] of policies)
+          assert.deepEqual(
+            policyMeet(ab, pc),
+            policyMeet(pa, policyMeet(pb, pc)),
+            `(${a} ∧ ${b}) ∧ ${c}`,
+          );
+      }
+    }
+  });
+
+  test("applying a met policy to a historical catalog round-trips exactly", () => {
+    for (const [h, historical] of Object.entries(catalogs))
+      for (const [c, current] of Object.entries(catalogs)) {
+        const met = policyMeet(extractPolicy(historical), extractPolicy(current));
+        const applied = applyPolicy(historical, met);
+        assert.doesNotThrow(() => defineCatalog(applied), `${h} under ${c}`);
+        assert.deepEqual(extractPolicy(applied), met, `${h} under ${c}`);
+      }
+
+    const named = (name: string) => under(catalogs[name]!);
+    assert.equal(named("tightened").sources.enps_survey!.k_anonymity, 10);
+    assert.equal(named("relaxed").sources.enps_survey!.k_anonymity, 5);
+    assert.deepEqual(named("relaxed").sources.staff_snapshot!.columns.perf_rating!.sensitivity, [
+      "restricted_perf",
+    ]);
+    assert.equal(named("revoked").sources.staff_snapshot!.org_scope!.dept_id_column, undefined);
+    assert.deepEqual(named("revoked").sources.enps_survey!.safe_slice_dimensions, ["org_name"]);
+    assert.equal(named("pruned").sources.offers, undefined);
+    assert.equal(named("pruned").sources.staff_snapshot!.columns.job_level, undefined);
+    assert.equal(named("restructured").sources.promotions, undefined);
+    assert.deepEqual(named("reclassified").sources.staff_snapshot!.columns.job_level!.identity, {
+      entity: "employee",
+      class: "reference_key",
+      person_entity: true,
+    });
+    assert.equal(named("reclassified").sources.enps_survey!.columns.score!.quantity, undefined);
+
+    // A policy the historical schema cannot satisfy drops the source instead of widening it.
+    const base = extractPolicy(fx.catalog);
+    const { employee_type: _, ...columns } = base.sources.staff_snapshot!.columns;
+    const unsatisfiable = {
+      sources: { ...base.sources, staff_snapshot: { ...base.sources.staff_snapshot!, columns } },
+    };
+    assert.equal(applyPolicy(fx.catalog, unsatisfiable).sources.staff_snapshot, undefined);
+  });
+
+  test("a personal reference_key and a score promoted to a slice reject both in place and under the meet", () => {
+    const byLevel = draft([
+      staffAt,
+      { id: "m", op: "aggregate", from: "s", by: ["job_level"], measures: { n: { op: "count" } } },
+    ]);
+    const scoreAvg = draft([
+      {
+        id: "e",
+        op: "survey_summarize",
+        source: "enps_survey",
+        time: "latest_on_or_before(clock)",
+        by: [],
+        measures: { score: { op: "avg", column: "score" } },
+      },
+    ]);
+    const cases: [AnalysisUnit, DiagnosticCode][] = [
+      [byLevel, "IDENTITY_LEAK_FORBIDDEN"],
+      [scoreAvg, "STRICT_ANONYMOUS_FILTER_FORBIDDEN"],
+    ];
+    for (const [u, code] of cases) {
+      const r = check(u);
+      assert.ok(r.ok, JSON.stringify(!r.ok && r.diagnostics));
+      for (const catalog of [catalogs.reclassified!, under(catalogs.reclassified!)])
+        rejects(u, code, { catalog });
+    }
+  });
+
+  test("suppressionSubsumes accepts only an equally or more suppressed recorded contract", () => {
+    const byDept = draft([
+      staffAt,
+      {
+        id: "m",
+        op: "aggregate",
+        from: "s",
+        by: ["department_id"],
+        measures: { n: { op: "count" }, fte: { op: "sum", column: "fte" } },
+      },
+    ]);
+    const contract = (catalog: Catalog, unit = byDept): SuppressionContract => {
+      const r = check(unit, { catalog });
+      assert.ok(r.ok, JSON.stringify(!r.ok && r.diagnostics));
+      return r.checked.suppression;
+    };
+    const recorded = contract(guarded);
+    assert.deepEqual(recorded.source_k, { staff_snapshot: 3 });
+    assert.deepEqual(recorded.gates, [
+      { node_id: "m", k: 3, having_min_support: false, masked_columns: ["fte", "n"] },
+    ]);
+    assert.ok(suppressionSubsumes(recorded, recorded));
+    // Lowered k or an unguarded catalog stays subsumed; raised k or a revoked public key does not.
+    assert.ok(suppressionSubsumes(contract(fx.catalog), recorded));
+    const raised = variant((s) => {
+      s.staff_snapshot!.k_anonymity = 8;
+    }, guarded);
+    assert.ok(!suppressionSubsumes(contract(raised), recorded));
+    const deptRevoked = variant((s) => {
+      delete s.staff_snapshot!.org_scope!.dept_id_column;
+    }, guarded);
+    const revokedContract = contract(deptRevoked);
+    assert.equal(revokedContract.gates[0]!.having_min_support, true);
+    assert.ok(!suppressionSubsumes(revokedContract, recorded));
+    assert.ok(suppressionSubsumes(recorded, revokedContract));
+    // A gate the recorded run never enforced, a missing source or a dropped mask fails closed.
+    const empty: SuppressionContract = { source_k: {}, gates: [] };
+    assert.ok(!suppressionSubsumes(recorded, empty));
+    assert.ok(suppressionSubsumes(empty, empty));
+    assert.ok(
+      !suppressionSubsumes(recorded, {
+        ...recorded,
+        gates: [{ ...recorded.gates[0]!, masked_columns: ["n"] }],
+      }),
+    );
+    assert.ok(!suppressionSubsumes(recorded, { ...recorded, gates: [] }));
+    // The horizon_guard censor is a gate of its own.
+    const censored = contract(guarded, retention18mUnit());
+    assert.ok(
+      censored.gates.some((g) => g.node_id === "joined" && g.k > 0),
+      JSON.stringify(censored),
+    );
+    assert.ok(
+      !suppressionSubsumes(censored, {
+        ...censored,
+        gates: censored.gates.filter((g) => g.node_id !== "joined"),
+      }),
+    );
+  });
+
+  test("a default_predicate reading PII rejects before the first execution", () => {
+    const leaky = variant((s) => {
+      s.staff_snapshot!.default_predicate = {
+        kind: "binary",
+        op: "neq",
+        left: { kind: "col", name: "employee_name" },
+        right: { kind: "lit", value: "Person 01" },
+      };
+    });
+    const count = draft([
+      staffAt,
+      { id: "m", op: "aggregate", from: "s", by: [], measures: { n: { op: "count" } } },
+    ]);
+    rejects(count, "PII_UNAUTHORIZED", { catalog: leaky });
+    assert.ok(check(count, { catalog: leaky, viewer: VIEWERS.admin }).ok);
+    assert.ok(check(count).ok);
+  });
+
+  test("axiom 1: joins, windows, unions and copies never resurrect a summable stock", async () => {
+    const latest = {
+      id: "r",
+      op: "dedupe",
+      from: "s",
+      by: ["employee_id"],
+      order: ["snapshot_month desc"],
+      keep: "first",
+    };
+    const total = (from: string, by: string[] = [], column = "fte") => ({
+      id: "m",
+      op: "aggregate",
+      from,
+      by,
+      measures: { sum_fte: { op: "sum", column }, n: { op: "count" } },
+    });
+    // P0-1a: a self-join against the latest snapshot replicates each person per left month.
+    for (const op of ["left_join", "inner_join"])
+      for (const self of [true, false]) {
+        const steps = [
+          quarter,
+          ...(self ? [] : [{ ...quarter, id: "t" }]),
+          { ...latest, from: self ? "s" : "t" },
+          { id: "j", op, left: "s", right: "r", right_prefix: "r_", on: ["employee_id"] },
+          total("j", ["r_snapshot_month"]),
+        ];
+        rejectsOnly(draft(steps), "ADDITIVITY_VIOLATION");
+      }
+    // P0-1b: deduping a period join by the left unit must not count right stocks once.
+    const byMonth = {
+      id: "l",
+      op: "dedupe",
+      from: "s",
+      by: ["snapshot_month"],
+      order: ["job_level desc", "employee_id asc"],
+      keep: "first",
+    };
+    const months = ["2026-09-01", "2026-10-01", "2026-11-01"];
+    const rows = fx.data.staff_snapshot.filter(
+      (x) => x.employee_type === "regular" && months.includes(String(x.snapshot_month)),
+    );
+    const pick = [...new Set(rows.map((x) => String(x.employee_id)))]
+      .sort()
+      .find((id) => rows.filter((x) => x.employee_id === id).length === 3)!;
+    for (const op of ["left_join", "inner_join"])
+      for (const right of [
+        [{ ...quarter, id: "r" }],
+        [
+          { ...quarter, id: "rs" },
+          { id: "r", op: "filter", from: "rs", where: `employee_id = '${pick}'` },
+        ],
+      ])
+        rejectsOnly(
+          draft([
+            quarter,
+            byMonth,
+            ...right,
+            { id: "j", op, left: "l", right: "r", on: ["snapshot_month"], right_prefix: "r_" },
+            {
+              id: "a",
+              op: "dedupe",
+              from: "j",
+              by: ["employee_id"],
+              order: ["r_fte desc"],
+              keep: "first",
+            },
+            total("a", [], "r_fte"),
+          ]),
+          "ADDITIVITY_VIOLATION",
+          { viewer: VIEWERS.admin },
+        );
+    // P0-2: window outputs, coalesced periods and unions are unsummable.
+    const lag = (by: string[]) => ({
+      id: "w",
+      op: "window",
+      from: "s",
+      by,
+      order: ["snapshot_month asc", "department_id asc"],
+      functions: { prev: { fn: "lag", column: "fte" } },
+    });
+    const copy = {
+      id: "c",
+      op: "derive",
+      from: "s",
+      cols: { month_copy: "coalesce(snapshot_month, snapshot_month)" },
+    };
+    const max = (from: string, by: string[]) => ({
+      id: "w",
+      op: "aggregate",
+      from,
+      by,
+      measures: { x: { op: "max", column: "fte" } },
+    });
+    const sumX = {
+      id: "t",
+      op: "aggregate",
+      from: "w",
+      by: [],
+      measures: { t: { op: "sum", column: "x" } },
+    };
+    const unsummable: unknown[][] = [
+      [quarter, lag([]), total("w", ["snapshot_month"], "prev")],
+      [quarter, lag(["employee_id"]), total("w", ["snapshot_month"], "prev")],
+      [quarter, max("s", ["snapshot_month"]), sumX],
+      [quarter, copy, max("c", ["month_copy"]), sumX],
+      [quarter, copy, max("c", ["employee_id", "month_copy"]), sumX],
+      [
+        quarter,
+        { id: "u", op: "union", inputs: ["s", "s"], mode: "all" },
+        max("u", ["employee_id", "snapshot_month"]),
+        sumX,
+      ],
+      [
+        quarter,
+        {
+          id: "w",
+          op: "window",
+          from: "s",
+          by: [],
+          order: ["snapshot_month asc"],
+          functions: { x: { fn: "sum", column: "fte" } },
+        },
+        total("w", ["snapshot_month"], "x"),
+      ],
+      [
+        quarter,
+        {
+          id: "w",
+          op: "window",
+          from: "s",
+          by: ["snapshot_month"],
+          order: ["fte desc"],
+          functions: { x: { fn: "sum", column: "fte", frame: "partition" } },
+        },
+        total("w", ["snapshot_month"], "x"),
+      ],
+      [
+        { id: "p", op: "scan", source: "promotions", time: "all_history" },
+        {
+          id: "c",
+          op: "derive",
+          from: "p",
+          cols: { m: "coalesce(promotion_date, promotion_date)" },
+        },
+        {
+          id: "w",
+          op: "aggregate",
+          from: "c",
+          by: ["org_name", "m"],
+          measures: { x: { op: "count_distinct", column: "employee_id", quantity: "stock" } },
+        },
+        sumX,
+      ],
+    ];
+    for (const steps of unsummable) rejectsOnly(draft(steps), "ADDITIVITY_VIOLATION");
+    // Positive control: a per-month quarter sum stays exact.
+    assert.deepEqual(
+      plain((await run(draft([quarter, total("s", ["snapshot_month"])]))).rows).map(
+        (r) => r.sum_fte,
+      ),
+      [105.5, 103.5, 100.5],
+    );
+  });
+
+  test("axiom 2: every org-cropped observation taints entity membership across left, semi and anti joins", () => {
+    const env = { viewer: { ...VIEWERS.deptA, authorized_orgs: ["Org B"] } };
+    const l = { ...staffAt, id: "l" };
+    const count = (from: string) => ({
+      id: "m",
+      op: "aggregate",
+      from,
+      by: [],
+      measures: { n: { op: "count" } },
+    });
+    const membership = (op: string, right: string) => [
+      {
+        id: "j",
+        op,
+        left: "l",
+        right,
+        on: ["employee_id"],
+        ...(op === "left_join" ? { right_prefix: "r_", org_attribution: "left" } : {}),
+      },
+      op === "left_join"
+        ? { ...count("j"), measures: { n: { op: "count", column: "r_employee_id" } } }
+        : count("j"),
+    ];
+    const scoped = [
+      staffAt,
+      { id: "d", op: "derive", from: "s", cols: { mark: "'Org A'" } },
+      { id: "a", op: "select", from: "s", cols: ["employee_id", "org_name"] },
+      { id: "b", op: "select", from: "d", cols: ["employee_id", "mark as org_name"] },
+    ];
+    const survivalBase = [
+      { ...staffAt, id: "b", time: "at(clock - 2 month)" },
+      {
+        id: "d",
+        op: "derive",
+        from: "b",
+        cols: { a: "CASE WHEN org_name = 'Org A' THEN snapshot_month ELSE NULL END" },
+      },
+    ];
+    const attach = (extra: Record<string, unknown>) => ({
+      id: "v",
+      op: "attach_survival",
+      source: "employment_survival",
+      from: "d",
+      time: "at(clock - 2 month)",
+      entity_col: "employee_id",
+      right_prefix: "v_",
+      ...extra,
+    });
+    const taintedRights: Record<string, unknown[]> = {
+      "union distinct + count = 1": [
+        ...scoped,
+        { id: "u", op: "union", inputs: ["a", "b"], mode: "distinct" },
+        {
+          id: "r",
+          op: "aggregate",
+          from: "u",
+          by: ["employee_id"],
+          measures: { k: { op: "count" } },
+        },
+        { id: "f", op: "filter", from: "r", where: "k = 1" },
+      ],
+      "union all + entity aggregate + count = 2": [
+        ...scoped,
+        { id: "u", op: "union", inputs: ["a", "b"], mode: "all" },
+        {
+          id: "r",
+          op: "aggregate",
+          from: "u",
+          by: ["employee_id", "org_name"],
+          measures: { k: { op: "count" } },
+        },
+        { id: "f", op: "filter", from: "r", where: "k = 2" },
+      ],
+      "attach_survival extra_on": [
+        ...survivalBase,
+        attach({ extra_on: ["a = status_month"] }),
+        { id: "f", op: "filter", from: "v", where: "v_status_month IS NOT NULL" },
+      ],
+      "attach_survival horizon_guard": [
+        ...survivalBase,
+        attach({
+          horizon_guard: { anchor_col: "a", window: "1 month", policy: "exclude_immature" },
+        }),
+        { id: "f", op: "filter", from: "v", where: "employee_id IS NOT NULL" },
+      ],
+      "window over org_name": [
+        staffAt,
+        {
+          id: "w",
+          op: "window",
+          from: "s",
+          by: ["org_name"],
+          order: ["fte desc"],
+          functions: { rn: { fn: "row_number" } },
+        },
+        { id: "f", op: "filter", from: "w", where: "rn <= 60" },
+      ],
+      "sort_limit by org_name": [
+        staffAt,
+        {
+          id: "f",
+          op: "sort_limit",
+          from: "s",
+          order: ["org_name asc", "fte desc"],
+          limit: 60,
+        },
+      ],
+      "dedupe by org_name": [
+        staffAt,
+        {
+          id: "f",
+          op: "dedupe",
+          from: "s",
+          by: ["org_name"],
+          order: ["fte desc"],
+          keep: "first",
+        },
+      ],
+    };
+    for (const [label, right] of Object.entries(taintedRights))
+      for (const op of ["left_join", "semi_join", "anti_join"]) {
+        const u = draft([l, ...right, ...membership(op, "f")]);
+        const r = check(u, env);
+        assert.deepEqual(
+          r.ok ? [] : [...new Set(r.diagnostics.map((d) => d.code))],
+          ["ORG_ATTRIBUTION_AMBIGUOUS"],
+          `${label} ${op}`,
+        );
+        assert.ok(check(u).ok, `${label} ${op} for a full-org viewer`);
+      }
+
+    // A default_predicate that reads the cropped org column taints the scan itself.
+    const orgPredicate = variant((s) => {
+      s.staff_snapshot!.default_predicate = parseExpr(
+        "employee_type = 'regular' AND org_name <> 'Org C'",
+      );
+    });
+    for (const op of ["left_join", "semi_join", "anti_join"]) {
+      rejectsOnly(draft([l, staffAt, ...membership(op, "s")]), "ORG_ATTRIBUTION_AMBIGUOUS", {
+        ...env,
+        catalog: orgPredicate,
+      });
+      assert.ok(check(draft([l, staffAt, ...membership(op, "s")]), env).ok, op);
+    }
+
+    // Positive controls: a same-department membership and company-wide survival stay admissible.
+    const sameDept = [
+      staffAt,
+      { id: "f", op: "filter", from: "s", where: "department_id = 'D10'" },
+    ];
+    for (const op of ["left_join", "semi_join", "anti_join"])
+      assert.ok(check(draft([l, ...sameDept, ...membership(op, "f")]), env).ok, op);
+    for (const u of [retention18mUnit(), promotedRetentionDraft()]) {
+      const r = check(u, env);
+      assert.ok(r.ok, JSON.stringify(!r.ok && r.diagnostics));
+    }
+  });
+
+  test("v3.5 review regressions: org_aggregate physical grain, lossless join domains and normalized personal identity", () => {
+    // P0-1: tightening policy must never strip a physical grain column from an `org_aggregate`
+    // source and manufacture a coarser unique key; a grain-changing org_aggregate drops out.
+    const planWithDept = variant((s) => {
+      s.headcount_plan!.columns.department_id = { scalar: "string", title: "部门" };
+      s.headcount_plan!.org_scope = {
+        org_column: "org_name",
+        dept_id_column: "department_id",
+        context_label: "编制归属",
+      };
+    });
+    const planWithoutDept = variant((s) => {
+      s.headcount_plan!.columns.department_id = { scalar: "string", title: "部门" };
+      s.headcount_plan!.org_scope = { org_column: "org_name", context_label: "编制归属" };
+    });
+    const metPlan = policyMeet(extractPolicy(planWithDept), extractPolicy(planWithoutDept));
+    assert.equal(metPlan.sources.headcount_plan, undefined);
+    assert.equal(applyPolicy(planWithDept, metPlan).sources.headcount_plan, undefined);
+    // Same physical grain preserved when both sides keep `dept_id_column`.
+    const metSamePlan = policyMeet(extractPolicy(planWithDept), extractPolicy(planWithDept));
+    assert.equal(
+      applyPolicy(planWithDept, metSamePlan).sources.headcount_plan?.org_scope?.dept_id_column,
+      "department_id",
+    );
+
+    // P0-2: numeric join keys can coerce widths lossily in SQL (FLOAT/INT, DOUBLE/BIGINT), so
+    // `joinGrain` refuses to treat a numeric join key as a uniqueness proof for stocks.
+    const numericJoinStock = draft([
+      staffAt,
+      {
+        id: "r",
+        op: "dedupe",
+        from: "s",
+        by: ["management_level"],
+        order: ["fte desc"],
+        keep: "first",
+      },
+      {
+        id: "j",
+        op: "inner_join",
+        left: "s",
+        right: "r",
+        on: ["management_level = management_level"],
+        right_prefix: "r_",
+        org_attribution: "left",
+      },
+      {
+        id: "m",
+        op: "aggregate",
+        from: "j",
+        by: [],
+        measures: { t: { op: "sum", column: "fte" } },
+      },
+    ]);
+    rejectsOnly(numericJoinStock, "ADDITIVITY_VIOLATION");
+
+    // P1: equivalent `person_entity` encodings on `employee` (omitted, false, true) commute in
+    // `policyMeet` and never drop the source.
+    const empVariant = (flag: boolean | undefined) =>
+      variant((s) => {
+        const base = s.staff_snapshot!.columns.employee_id!.identity!;
+        s.staff_snapshot!.columns.employee_id!.identity =
+          flag === undefined
+            ? { entity: base.entity, class: base.class }
+            : { entity: base.entity, class: base.class, person_entity: flag };
+      });
+    const empCatalogs = [empVariant(undefined), empVariant(false), empVariant(true)];
+    for (const a of empCatalogs)
+      for (const b of empCatalogs) {
+        const [pa, pb] = [extractPolicy(a), extractPolicy(b)];
+        const ab = policyMeet(pa, pb);
+        assert.deepEqual(ab, policyMeet(pb, pa));
+        assert.ok(ab.sources.staff_snapshot?.columns.employee_id?.personal_identity);
+        const applied = applyPolicy(a, ab);
+        assert.ok(applied.sources.staff_snapshot);
+        assert.deepEqual(extractPolicy(applied), ab);
+      }
   });
 });

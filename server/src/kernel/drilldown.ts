@@ -171,16 +171,9 @@ export async function inspectRunRecords(
     throw kernelErrors.validation(
       `单元格坐标须与分组维度完全一致（${expectedDims.join("、") || "整体"}）${unknown.length ? `；未知维度：${unknown.join("、")}` : ""}${missing.length ? `；缺少维度：${missing.join("、")}` : ""}`,
     );
-  const granted = new Set(ctx.viewer.capabilities.sensitivities);
-  const authorized = (name: string) => {
-    const c = pre.type.columns[name];
-    return (
-      !!c &&
-      c.identity?.class !== "join_only_pseudonym" &&
-      c.sensitivity.every((t) => granted.has(t))
-    );
-  };
-  const blocked = keys.filter((k) => !authorized(outputToGroup.get(k)!));
+  // The kernel's single drilldown projection: one predicate decides coordinates and columns.
+  const readable = new Set(lineage.readable_columns);
+  const blocked = keys.filter((k) => !readable.has(outputToGroup.get(k)!));
   if (blocked.length) throw kernelErrors.forbidden(`无权按维度「${blocked.join("、")}」定位明细`);
   const labels = checked.clock.points.map((p) => p.label);
   if (checked.clock.vectorized && input.clock_label === undefined)
@@ -195,7 +188,7 @@ export async function inspectRunRecords(
   if (cell !== "visible") throw unavailable("单元格坐标无法与结果列对齐，拒绝下钻");
 
   const columns: DrilldownColumn[] = Object.entries(pre.type.columns)
-    .filter(([name]) => !name.startsWith("__") && authorized(name))
+    .filter(([name]) => readable.has(name))
     .map(([key, c]) => ({ key, title: c.title, scalar: c.scalar }));
   if (!columns.length) throw unavailable("没有当前账号可查看的明细字段");
 

@@ -18,6 +18,7 @@ import {
   pinUnitCalls,
   resolveArtifactClock,
   summarizeDiff,
+  suppressionSubsumes,
   typeCheck,
   unwrapJsonInput,
   verifyAssertions,
@@ -61,10 +62,6 @@ import {
 import {
   applyCurrentGovernance,
   catalogForViewer,
-  enforcedMinSupport,
-  executedSourceColumns,
-  executionDepsUnauthorized,
-  kRaisedSinceExecution,
   principalToViewer,
   unitVisibleToViewer,
   viewerSubsumes,
@@ -571,7 +568,7 @@ export class KernelService {
       .listCertified()
       .filter(
         (u) =>
-          unitVisibleToViewer(u, ctx.registry, catalog, visibleCatalog, ctx.analysis) &&
+          unitVisibleToViewer(u, ctx.registry, catalog, manifest, ctx.analysis) &&
           matches(u.id, u.title, u.description),
       );
     const artifacts = this.store
@@ -731,16 +728,9 @@ export class KernelService {
       can_drilldown: canDrill,
       ...(canDrill && lineage && { drilldown_dimensions: Object.keys(lineage.output_to_group) }),
     } satisfies CrystalBoxPayload);
-    const readSources = [
-      ...new Set(result.checked.nodes.flatMap((n) => (n.scan ? [n.scan.source.id] : []))),
-    ];
-    const governance: RunGovernanceSnapshot = {
+    const governance: Required<RunGovernanceSnapshot> = {
       logic_digest: logicDigest(executedUnit, ctx.registry, ctx.logicCatalog ?? catalog),
-      source_k: Object.fromEntries(
-        readSources.map((id) => [id, catalog.sources[id]?.k_anonymity ?? 0]),
-      ),
-      source_columns: executedSourceColumns(result.checked),
-      min_support: enforcedMinSupport(result.checked),
+      suppression: result.checked.suppression,
     };
     this.store.insertRun({
       id: runId,
@@ -793,8 +783,11 @@ export class KernelService {
 
   /**
    * Full gated payload of the caller's own unexpired run, for the Crystal-Box card. A cached
-   * payload is served only while the caller's current scope still covers the one it was produced
-   * under and the unit still passes governance for them.
+   * payload is served only while the caller's current scope covers the one it was produced under,
+   * its logic closure is unchanged (an in-place edit of the vintage, such as a rewritten
+   * `default_predicate`, voids it), the unit still passes the single admissibility boundary
+   * (`typeCheck` under current governance) and that check enforces no suppression the recorded
+   * run did not.
    */
   async getCrystalPayload(principal: Principal, runId: string): Promise<CrystalBoxPayload> {
     const run = this.store.getRun(principal, runId);
@@ -806,40 +799,31 @@ export class KernelService {
     const governedCatalog =
       pkg === ctx.pkg ? pkg.catalog : applyCurrentGovernance(pkg.catalog, ctx.pkg.catalog);
     const viewer = principalToViewer(principal, governedCatalog, this.options.deptPathIndex);
-    const changed = "当前账号权限或治理政策已变更，请重新运行分析";
-    if (
-      !run.viewer ||
-      !run.governance?.source_columns ||
-      !run.governance?.min_support ||
-      !viewerSubsumes(viewer, run.viewer)
-    )
-      throw kernelErrors.forbidden(changed);
-    const analysisViewer = {
-      ...viewer,
-      capabilities: { ...viewer.capabilities, pii_drilldown: false },
-    };
     const registry = this.store.resolverFor(principal, pkg.units);
-    if (
-      kRaisedSinceExecution(run.unit, registry, run.governance.source_k, governedCatalog) ||
-      executionDepsUnauthorized(run.governance.source_columns, governedCatalog, analysisViewer)
-    )
-      throw kernelErrors.forbidden(changed);
+    const { viewer: recordedViewer, governance } = run;
+    if (!recordedViewer || !governance?.suppression || !viewerSubsumes(viewer, recordedViewer))
+      throw kernelErrors.forbidden("当前账号权限或治理政策已变更，请重新运行分析");
     const check = typeCheck({
       unit: run.unit,
       catalog: governedCatalog,
       registry,
-      viewer: analysisViewer,
+      viewer: { ...viewer, capabilities: { ...viewer.capabilities, pii_drilldown: false } },
       clock: run.clock,
       manifest: pkg.manifest,
       params: run.params,
+      plugin_ids: [],
       require_aggregated: true,
     });
-    if (!check.ok) throw kernelErrors.forbidden(changed, check.diagnostics);
-    const currentSupport = enforcedMinSupport(check.checked);
+    if (!check.ok)
+      throw kernelErrors.forbidden(
+        "当前账号权限或治理政策已变更，请重新运行分析",
+        check.diagnostics,
+      );
     if (
-      Object.entries(currentSupport).some(([id, k]) => k > (run.governance!.min_support![id] ?? 0))
+      logicDigest(run.unit, registry, pkg.catalog) !== governance.logic_digest ||
+      !suppressionSubsumes(check.checked.suppression, governance.suppression)
     )
-      throw kernelErrors.forbidden(changed);
+      throw kernelErrors.forbidden("当前账号权限或治理政策已变更，请重新运行分析");
     return run.payload;
   }
 

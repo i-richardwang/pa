@@ -10,6 +10,7 @@ export * from "./catalog.ts";
 export * from "./temporal.ts";
 export * from "./ir.ts";
 export * from "./type_checker.ts";
+export * from "./policy.ts";
 export * from "./lifecycle.ts";
 export * from "./narrator.ts";
 export * from "./expr_parser.ts";

@@ -24,13 +24,21 @@ import {
   type TimeExpr,
 } from "./temporal.ts";
 import type { CheckInput } from "./type_checker.ts";
+import type { Additivity } from "./grain.ts";
 import {
   diagnostic,
+  type CohortRelation,
   type ColumnType,
   type DiagnosticCode,
+  type DrillLineage,
+  type EntityRelation,
   type KernelDiagnostic,
   type KGuard,
+  type QuantityKind,
+  type RelationBase,
+  type RelationType,
   type ScalarType,
+  type ScopeTag,
 } from "./types.ts";
 
 export const CLOCK_POINT = "__clock_point";
@@ -64,23 +72,39 @@ export function protection(flags: string[]): Pick<ColumnType, "suppression_flags
   return flags.length ? { suppression_flags: flags } : {};
 }
 
+const SCOPE_RANK: Record<ScopeTag, number> = { cropped_org: 1, unreadable: 2 };
+
+/** Lattice max of scope tags: `unreadable > cropped_org > untagged`. */
+export function scopeOf(cols: Iterable<ColumnType | undefined>): Pick<ColumnType, "scope_tag"> {
+  let tag: ScopeTag | undefined;
+  for (const c of cols)
+    if (c?.scope_tag && (!tag || SCOPE_RANK[c.scope_tag] > SCOPE_RANK[tag])) tag = c.scope_tag;
+  return tag ? { scope_tag: tag } : {};
+}
+
+export function guardTaint(
+  conditional: boolean,
+  crossEntity: boolean,
+  deps: string[],
+): Pick<ColumnType, "guard_taint"> {
+  if (!conditional && !crossEntity && !deps.length) return {};
+  return {
+    guard_taint: {
+      ...(conditional && { conditional: true }),
+      ...(crossEntity && { cross_entity: true }),
+      ...(deps.length && { non_null_deps: deps }),
+    },
+  };
+}
+
 /** A grouping column on the far side of an aggregate; entity-layer aggregates keep org-crop provenance. */
-export function dimension(c: ColumnType, keepEntityMeta = false): ColumnType {
-  const {
-    suppression_flags,
-    conditional_derived: _1,
-    cross_entity_derived: _2,
-    non_null_deps: _3,
-    rls_cropped_org,
-    cropped_right_org,
-    ...plain
-  } = c;
+export function dimension(c: ColumnType, staysEntity = false): ColumnType {
+  const { suppression_flags, guard_taint: _taint, scope_tag, ...plain } = c;
   return {
     ...plain,
     role: "dimension",
     ...protection(suppression_flags ?? []),
-    ...(keepEntityMeta && rls_cropped_org && { rls_cropped_org: true }),
-    ...(keepEntityMeta && cropped_right_org && { cropped_right_org: true }),
+    ...(staysEntity && scope_tag && { scope_tag }),
   };
 }
 
@@ -99,10 +123,12 @@ export function coalesceRefs(e: Expr): string[] {
 /** Remaps `non_null_deps` through a projection; an unaddressable dependency makes it conditional. */
 export function remapDeps(columns: ColumnType[], to: (n: string) => string | undefined) {
   for (const col of columns) {
-    const deps = col.non_null_deps?.map(to);
+    const taint = col.guard_taint;
+    const deps = taint?.non_null_deps?.map(to);
     if (!deps) continue;
-    if (deps.every((d): d is string => d !== undefined)) col.non_null_deps = deps;
-    else col.conditional_derived = true;
+    col.guard_taint = deps.every((d): d is string => d !== undefined)
+      ? { ...taint, non_null_deps: deps }
+      : { ...taint, conditional: true };
   }
 }
 
@@ -140,13 +166,25 @@ export function internalColumn(rel: Scope, name: string): ColumnType | undefined
   return {
     scalar: scalar as ScalarType,
     title,
+    nullable: false,
     sensitivity: [],
     role: "dimension",
     public_group_key: true,
   };
 }
 
-export function lookup(fail: Fail, rel: Scope, name: string, allowPseudonym: boolean) {
+/**
+ * The one gate every column read passes through. It rejects `unreadable` columns and raises the
+ * reading operator's PC-taint (`use.cropped_org`) on any `cropped_org` read.
+ */
+export function lookup(
+  _ctx: Ctx,
+  fail: Fail,
+  rel: Scope,
+  name: string,
+  allowPseudonym: boolean,
+  use?: ExprUse,
+) {
   const col = rel.columns[name] ?? internalColumn(rel, name);
   if (!col && rel.withheld_pii?.includes(name))
     fail("PII_UNAUTHORIZED", `字段「${name}」为实名信息，当前查看者无实名下钻权限`);
@@ -156,13 +194,26 @@ export function lookup(fail: Fail, rel: Scope, name: string, allowPseudonym: boo
       `字段「${name}」在上游结果中不存在`,
       `可用字段：${Object.keys(rel.columns).join("、")}`,
     );
+  else if (col.scope_tag === "unreadable")
+    fail(
+      "ORG_ATTRIBUTION_AMBIGUOUS",
+      `当前账号仅按部门子树授权，左关联右侧快照不包含同组织下的兄弟部门，不能读取「${name}」`,
+      "请改用更细粒度的部门列（如 now_department_id = department_id）判定留存，或使用全组织权限查看",
+    );
   else if (!allowPseudonym && col.identity?.class === "join_only_pseudonym")
     fail("IDENTITY_LEAK_FORBIDDEN", `个人假名键「${name}」只能用于关联、去重与去重计数`);
+  if (use && col?.scope_tag === "cropped_org") use.cropped_org = true;
   return col;
 }
 
 /** Checks a time expression; returns whether it is relative to the observation clock. */
-export function checkTime(ctx: Ctx, fail: Fail, t: TimeExpr, rel: Scope | undefined): boolean {
+export function checkTime(
+  ctx: Ctx,
+  fail: Fail,
+  t: TimeExpr,
+  rel: Scope | undefined,
+  use?: ExprUse,
+): boolean {
   const cls = classifyTimeExpr(t);
   if (cls === "event_rel" && !rel)
     fail(
@@ -172,7 +223,7 @@ export function checkTime(ctx: Ctx, fail: Fail, t: TimeExpr, rel: Scope | undefi
     );
   else if (cls === "event_rel")
     for (const c of eventColumns(t)) {
-      const col = lookup(fail, rel!, c, false);
+      const col = lookup(ctx, fail, rel!, c, false, use);
       if (col && !isDate(col.scalar)) fail("TYPE_MISMATCH", `事件时间列「${c}」不是日期类型`);
     }
   for (const p of timeExprParams(t)) {
@@ -190,12 +241,25 @@ export function checkBinding(ctx: Ctx, fail: Fail, b: TimeBinding): boolean {
   return times.map((t) => checkTime(ctx, fail, t, undefined)).includes(true);
 }
 
+/** What one operator observed while checking: clock use, column refs and `cropped_org` reads. */
 export interface ExprUse {
   clock: boolean;
   refs: Set<string>;
+  cropped_org: boolean;
 }
 
-export const newUse = (refs: string[] = []): ExprUse => ({ clock: false, refs: new Set(refs) });
+export const newUse = (refs: string[] = []): ExprUse => ({
+  clock: false,
+  refs: new Set(refs),
+  cropped_org: false,
+});
+
+/** Folds an inner operand's observations into its operator's. */
+export function absorb(use: ExprUse, own: ExprUse) {
+  use.clock ||= own.clock;
+  use.cropped_org ||= own.cropped_org;
+  for (const r of own.refs) use.refs.add(r);
+}
 
 const isListParam = (def: ParamDef | undefined) =>
   def?.type === "string_list" || def?.type === "number_list";
@@ -215,7 +279,7 @@ export function checkExpr(
       fail("TYPE_MISMATCH", `日期字面量「${String(e.value)}」不是有效的日历日期`);
   } else if (e.kind === "col") {
     use.refs.add(e.name);
-    lookup(fail, rel, e.name, allowPseudonym);
+    lookup(ctx, fail, rel, e.name, allowPseudonym, use);
   } else if (e.kind === "param" && !ctx.defs.has(e.name))
     fail("REFERENCE_UNKNOWN", `参数「${e.name}」未声明`, "在 params 中声明该参数");
   else if (e.kind === "param" && !listSlot && isListParam(ctx.defs.get(e.name)))
@@ -226,24 +290,8 @@ export function checkExpr(
     );
   else if (e.kind === "time_eval") {
     for (const c of eventColumns(e.time)) use.refs.add(c);
-    use.clock = checkTime(ctx, fail, e.time, rel) || use.clock;
+    use.clock = checkTime(ctx, fail, e.time, rel, use) || use.clock;
   }
-  const croppedIn = (x: Expr) => exprColumns(x).find((c) => rel.columns[c]?.cropped_right_org);
-  const croppedHit =
-    (e.kind === "binary" && !ARITHMETIC.has(e.op)) ||
-    e.kind === "in_set" ||
-    e.kind === "contains" ||
-    e.kind === "unary"
-      ? croppedIn(e)
-      : e.kind === "case_when"
-        ? e.branches.map((b) => croppedIn(b.when)).find((c): c is string => c !== undefined)
-        : undefined;
-  if (croppedHit)
-    fail(
-      "ORG_ATTRIBUTION_AMBIGUOUS",
-      `当前账号仅按部门子树授权，左关联右侧快照不包含同组织下的兄弟部门，不能用「${croppedHit}」判定组织归属`,
-      "请改用更细粒度的部门列（如 now_department_id = department_id）判定留存，或使用全组织权限查看",
-    );
   const nullCheck = e.kind === "unary" && e.op !== "not" && e.arg.kind === "col";
   const children = exprChildren(e);
   const kids = children.map((c, i) =>
@@ -293,17 +341,83 @@ export function checkExpr(
 
 export function checkPredicate(ctx: Ctx, fail: Fail, rel: Scope, e: Expr, use: ExprUse) {
   const t = checkExpr(ctx, fail, rel, e, use);
-  const cropped = [...use.refs].find((c) => rel.columns[c]?.cropped_right_org);
-  if (cropped)
-    fail(
-      "ORG_ATTRIBUTION_AMBIGUOUS",
-      `当前账号仅按部门子树授权，左关联右侧快照不包含同组织下的兄弟部门，不能用「${cropped}」筛选或判定组织归属`,
-      "请改用更细粒度的部门列（如 now_department_id = department_id）判定留存，或使用全组织权限查看",
-    );
   if (t !== "boolean" && t !== "null") fail("TYPE_MISMATCH", "筛选条件必须是布尔表达式");
 }
 
 export function taint(rel: RowScope, refs: Iterable<string>): string[] {
   const read = [...refs].flatMap((r) => rel.columns[r]?.sensitivity ?? []);
   return union(rel.sensitivity, read);
+}
+
+/**
+ * PC-taint of a non-passthrough entity operator: any tainted input, or any `cropped_org` read.
+ * Only pure passthroughs (`select`, `union(all)`) carry the inputs' taint without this rule.
+ */
+export function orgTaint(
+  use: ExprUse,
+  ...inputs: EntityRelation[]
+): Pick<EntityRelation, "org_tainted"> {
+  return use.cropped_org || inputs.some((r) => r.org_tainted) ? { org_tainted: true } : {};
+}
+
+export function cohortLayer(
+  flags: string[],
+  rowFlags: string[],
+  k: number,
+  fromAnonymous: boolean,
+  drill?: DrillLineage,
+): Omit<CohortRelation, keyof RelationBase> {
+  return {
+    layer: "cohort",
+    suppression_flags: flags,
+    row_suppression_flags: rowFlags,
+    k_anonymity: k,
+    from_anonymous: fromAnonymous,
+    ...(drill && { drill_source: drill }),
+  };
+}
+
+export function rejectCrossEntity(
+  fail: Fail,
+  input: RowScope,
+  refs: Iterable<string>,
+  what: string,
+) {
+  if (!input.k_guard) return;
+  const bad = [...new Set([...refs].filter((r) => input.columns[r]?.guard_taint?.cross_entity))];
+  if (bad.length)
+    fail(
+      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
+      `含小样本匿名保护的数据不能在${what}中引用跨个体窗口复制字段「${bad.join("、")}」`,
+      CONDITIONAL_HINT,
+    );
+}
+
+/** Relabeling that would hide stock / rate semantics behind an explicit `quantity`. */
+export function relabelViolation(
+  fail: Fail,
+  what: string,
+  inferred: Additivity,
+  explicit: QuantityKind,
+) {
+  fail(
+    "ADDITIVITY_VIOLATION",
+    `${what}的取值是${inferred.quantity === "stock" ? "存量" : "比率"}，不能改标为「${explicit}」`,
+    "移除 quantity 或改用与取值一致的类型；比率请由分子分母相除得到",
+  );
+}
+
+/**
+ * Same layer with patched relation-level fields. A non-passthrough operator passes its `use`, so its
+ * entity result takes `orgTaint`; row-reshaping cohort operators end the drill lineage.
+ */
+export function refine(
+  input: RelationType,
+  patch: Partial<RelationBase>,
+  use: ExprUse | undefined,
+  keepDrill: boolean,
+): RelationType {
+  if (input.layer === "entity") return { ...input, ...patch, ...(use && orgTaint(use, input)) };
+  const { drill_source, ...rest } = input;
+  return { ...rest, ...patch, ...(keepDrill && drill_source && { drill_source }) };
 }
