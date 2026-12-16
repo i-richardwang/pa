@@ -1,4 +1,11 @@
-import { ExprSchema, exprColumns, nodeInputs, primaryInput } from "./ir.ts";
+import {
+  ExprSchema,
+  exprColumns,
+  leafColumns,
+  measureLeaves,
+  nodeInputs,
+  primaryInput,
+} from "./ir.ts";
 import type {
   AnalysisUnit,
   AttachSurvivalNode,
@@ -12,6 +19,8 @@ import type {
   ParamDef,
   SelectNode,
   SurveySummarizeNode,
+  WindowExpr,
+  WindowNode,
 } from "./ir.ts";
 import type { HorizonGuard, TimeBinding, TimeExpr, TimeUnit } from "./temporal.ts";
 import { CLOCK_LABEL, type CheckedGraph, type CheckedNode } from "./type_checker.ts";
@@ -148,6 +157,8 @@ export function renderExpr(e: Expr, n: NarrationNames = rawNames): string {
 }
 
 export function renderMeasure(m: MeasureSpec, n: NarrationNames = rawNames): string {
+  if (m.op === "safe_ratio")
+    return `${renderMeasure(m.numerator, n)} ÷ ${renderMeasure(m.denominator, n)}（分母为 0 时记为空）`;
   const where = m.where ? `满足 ${renderExpr(m.where, n)} 的` : "";
   const col = (c?: string) => (c ? n.column(c) : "");
   switch (m.op) {
@@ -166,11 +177,43 @@ export function renderMeasure(m: MeasureSpec, n: NarrationNames = rawNames): str
     case "quantile":
       return m.quantile === 0.5
         ? `${where}${col(m.column)}中位数`
-        : `${where}${col(m.column)}的 P${Math.round((m.quantile ?? 0) * 100)} 分位数`;
+        : `${where}${col(m.column)}的 P${Math.round(m.quantile * 100)} 分位数`;
     case "corr":
       return `${where}${col(m.column)}与${col(m.column_b)}的相关系数`;
-    case "safe_ratio":
-      return `${renderMeasure(m.numerator!, n)} ÷ ${renderMeasure(m.denominator!, n)}（分母为 0 时记为空）`;
+  }
+}
+
+/** Plain-language window function; ordered aggregates default to a running frame in SQL. */
+function windowText(node: WindowNode, w: WindowExpr, n: NarrationNames): string {
+  const col = w.column ? n.column(w.column) : "";
+  const copied = w.fn === "first_value" || w.fn === "last_value";
+  const frame = w.frame ?? (copied || !node.order_by.length ? "partition" : "running");
+  const span = frame === "running" ? "（从组内第一行累计到当前行）" : "（整组）";
+  switch (w.fn) {
+    case "row_number":
+      return "组内行序号（1, 2, 3…）";
+    case "rank":
+      return "组内排名（并列同名次，其后跳号）";
+    case "dense_rank":
+      return "组内排名（并列同名次，其后不跳号）";
+    case "lag":
+      return `向前第 ${w.offset ?? 1} 行的${col}`;
+    case "lead":
+      return `向后第 ${w.offset ?? 1} 行的${col}`;
+    case "first_value":
+      return `组内首行的${col}`;
+    case "last_value":
+      return frame === "running" ? `当前行的${col}` : `组内末行的${col}`;
+    case "sum":
+      return `${col}合计${span}`;
+    case "avg":
+      return `${col}平均值${span}`;
+    case "min":
+      return `${col}最小值${span}`;
+    case "max":
+      return `${col}最大值${span}`;
+    case "count":
+      return `${col ? `${col}非空` : "记录"}计数${span}`;
   }
 }
 
@@ -263,7 +306,7 @@ function surveyStep(g: CheckedGraph, c: CheckedNode, node: SurveySummarizeNode):
   parts.push(cubeText(node.group_by, node.measures, n));
   const k = c.type.layer === "cohort" ? c.type.k_anonymity : 0;
   const guard = k ? `，答卷数少于 ${k} 的单元格在汇总出口即隐藏` : "";
-  parts.push(`答卷明细不离开本步骤${guard}，不可与个人身份关联，也不可做反向差分筛选`);
+  parts.push(`答卷明细不离开本步骤${guard}，不可与个人身份关联`);
   return parts.join("；");
 }
 
@@ -278,10 +321,11 @@ function horizonStep(
   if (g.policy === "flag_immature")
     return `右删失标记：观测期未满 ${span}的样本标记在「${c.join?.horizon?.flag}」（${base}）`;
   if (!meta) return `右删失保护：自动排除观测期未满 ${span}的未成熟样本（${base}）`;
-  const total = meta.censored_counts
-    .filter((x) => x.node_id === c.node.id)
-    .reduce((sum, x) => sum + x.count, 0);
-  return `右删失保护：已自动排除观测期未满 ${span}的 ${total} 条未成熟样本（${base}）`;
+  const counts = meta.censored_counts.filter((x) => x.node_id === c.node.id);
+  const total = counts.reduce((sum, x) => sum + (x.count ?? 0), 0);
+  const k = c.type.layer === "entity" ? c.type.k_guard?.k : undefined;
+  const hidden = counts.some((x) => x.suppressed) ? `；少于 ${k} 条未成熟样本已隐藏` : "";
+  return `右删失保护：已自动排除观测期未满 ${span}的 ${total} 条未成熟样本${hidden}（${base}）`;
 }
 
 function attachStep(
@@ -353,17 +397,16 @@ function nodeSteps(
       if (node.horizon_guard) steps.push(horizonStep(c, node.horizon_guard, meta, rightTitle));
       return steps;
     }
-    case "window":
-      return [
-        `${label}窗口计算（${node.partition_by.length ? `按${node.partition_by.map(n.column).join("、")}分区` : "全体"}${node.order_by.length ? `，按${orderText(node.order_by, n)}排序` : ""}）：${Object.entries(
-          node.functions,
-        )
-          .map(
-            ([k, w]) =>
-              `「${w.title ?? k}」= ${w.fn}${w.column ? `(${n.column(w.column)})` : "()"}`,
-          )
-          .join("；")}`,
-      ];
+    case "window": {
+      const part = node.partition_by.length
+        ? `按${node.partition_by.map(n.column).join("、")}分组`
+        : "全体记录";
+      const order = node.order_by.length ? `，按${orderText(node.order_by, n)}排序` : "";
+      const fns = Object.entries(node.functions).map(
+        ([k, w]) => `「${w.title ?? k}」= ${windowText(node, w, n)}`,
+      );
+      return [`${label}组内计算（${part}${order}）：${fns.join("；")}`];
+    }
     case "aggregate":
       return [`${label}${cubeText(node.group_by, node.measures, n)}`];
     case "union":
@@ -385,12 +428,11 @@ function nodeSteps(
   }
 }
 
-function measureColumns(m: MeasureSpec | undefined): string[] {
-  if (!m) return [];
-  const own = [m.column, m.column_b, ...(m.where ? exprColumns(m.where) : [])];
-  return [...own, ...measureColumns(m.numerator), ...measureColumns(m.denominator)].filter(
-    (x): x is string => !!x,
-  );
+function measureColumns(m: MeasureSpec): string[] {
+  return measureLeaves(m).flatMap((l) => [
+    ...leafColumns(l),
+    ...(l.where ? exprColumns(l.where) : []),
+  ]);
 }
 
 /**
@@ -439,9 +481,11 @@ export function narrateGraph(
   const steps: string[] = [];
   const labels = g.clock.points.map((p) => p.label);
   steps.push(
-    g.clock.vectorized
-      ? `按观察时点序列逐点独立计算：${labels.join("、")}（共 ${labels.length} 个时点）`
-      : `观察时点：${labels[0]}`,
+    !g.clock.vectorized
+      ? `观察时点：${labels[0]}`
+      : g.output.type.clocked
+        ? `按观察时点序列逐点独立计算：${labels.join("、")}（共 ${labels.length} 个时点）`
+        : `该分析使用固定绝对时间口径，结果不随观察时点序列展开（请求时点：${labels.join("、")}）`,
   );
   let currentCall: string | undefined;
   let folded = new Map<string, string>();
@@ -469,8 +513,15 @@ export function narrateGraph(
     const hidden = meta ? `（本次隐藏 ${meta.suppressed_cell_count} 个单元格）` : "";
     steps.push(`隐私保护：支持样本数少于 ${out.k_anonymity} 的单元格自动隐藏${hidden}`);
   }
+  const dropped = g.nodes.flatMap((c) => c.suppression?.min_support ?? []);
+  if (dropped.length)
+    steps.push(
+      `隐私保护：按非公开维度分组时，支持样本数少于 ${Math.max(...dropped.map((d) => d.k))} 的分组整行不予展示`,
+    );
   if (out.layer === "cohort" && out.from_anonymous)
-    steps.push("匿名隔离：问卷数据仅按安全维度切片，禁止与个人身份关联或做反向差分筛选");
+    steps.push(
+      "匿名隔离：问卷数据仅限安全维度切片与单次查询等值/枚举筛选，禁止与个人身份关联（多查询组合发布仍需由外部发布策略控制）",
+    );
   const effective: Record<string, string> = {
     观察时点: labels.join("、"),
     数据版本: meta?.vintage ?? g.manifest.vintage,

@@ -80,27 +80,38 @@ export interface WindowExpr {
   title?: string;
   quantity?: QuantityKind;
 }
-export type MeasureOp =
-  | "count"
-  | "count_distinct"
-  | "sum"
-  | "avg"
-  | "min"
-  | "max"
-  | "quantile"
-  | "corr"
-  | "safe_ratio";
-export interface MeasureSpec {
-  op: MeasureOp;
-  column?: string;
-  column_b?: string;
-  quantile?: number;
-  where?: Expr;
-  numerator?: MeasureSpec;
-  denominator?: MeasureSpec;
+interface MeasureLabel {
   title?: string;
   quantity?: QuantityKind;
 }
+export type LeafMeasure = MeasureLabel & { where?: Expr } & (
+    | { op: "count"; column?: string }
+    | { op: "count_distinct" | "sum" | "avg" | "min" | "max"; column: string }
+    | { op: "quantile"; column: string; quantile: number }
+    | { op: "corr"; column: string; column_b: string }
+  );
+/** `safe_ratio` re-derives a rate from two measures; row conditions belong on its parts. */
+export type RatioMeasure = MeasureLabel & {
+  op: "safe_ratio";
+  numerator: MeasureSpec;
+  denominator: MeasureSpec;
+};
+export type MeasureSpec = LeafMeasure | RatioMeasure;
+export type MeasureOp = MeasureSpec["op"];
+
+/** Leaf measures of a (possibly nested) `safe_ratio`, in reading order. */
+export function measureLeaves(m: MeasureSpec): LeafMeasure[] {
+  return m.op === "safe_ratio"
+    ? [...measureLeaves(m.numerator), ...measureLeaves(m.denominator)]
+    : [m];
+}
+
+/** Value columns a leaf measure reads (not its `where`). */
+export function leafColumns(m: LeafMeasure): string[] {
+  if (m.op === "corr") return [m.column, m.column_b];
+  return m.column ? [m.column] : [];
+}
+
 export interface OrgAttribution {
   mode: "left" | "right" | "explicit";
   org_column?: string;
@@ -109,7 +120,15 @@ export interface OrgAttribution {
 export interface ColumnSpec {
   scalar: ScalarType;
   title: string;
-  identity?: { entity: string; class: "entity_key" | "anonymous_key"; person_entity?: boolean };
+  /**
+   * `entity_key`: subject key of the source's rows; `reference_key`: key of another referenced
+   * entity (e.g. a manager); `anonymous_key`: survey response key.
+   */
+  identity?: {
+    entity: string;
+    class: "entity_key" | "reference_key" | "anonymous_key";
+    person_entity?: boolean;
+  };
   pii?: boolean;
   quantity?: QuantityKind;
   sensitivity?: string[];
@@ -361,28 +380,28 @@ export const ExprSchema: z.ZodType<Expr> = z.lazy(() =>
 
 const orderSpec = z.strictObject({ column: columnRef, direction: z.enum(["asc", "desc"]) });
 
+const measureLabel = { title: z.string().optional(), quantity: quantity.optional() };
+const leafMeasure = <Op extends string, Shape extends z.ZodRawShape>(op: Op, shape: Shape) =>
+  z.strictObject({ op: z.literal(op), ...shape, where: ExprSchema.optional(), ...measureLabel });
+export const SAFE_RATIO_WHERE =
+  "safe_ratio 不接受 where：请把条件写在 numerator 和/或 denominator 上";
+
 export const MeasureSpecSchema: z.ZodType<MeasureSpec> = z.lazy(() =>
-  z.strictObject({
-    op: z.enum([
-      "count",
-      "count_distinct",
-      "sum",
-      "avg",
-      "min",
-      "max",
-      "quantile",
-      "corr",
-      "safe_ratio",
-    ]),
-    column: columnRef.optional(),
-    column_b: columnRef.optional(),
-    quantile: z.number().min(0).max(1).optional(),
-    where: ExprSchema.optional(),
-    numerator: MeasureSpecSchema.optional(),
-    denominator: MeasureSpecSchema.optional(),
-    title: z.string().optional(),
-    quantity: quantity.optional(),
-  }),
+  z.discriminatedUnion("op", [
+    leafMeasure("count", { column: columnRef.optional() }),
+    ...(["count_distinct", "sum", "avg", "min", "max"] as const).map((op) =>
+      leafMeasure(op, { column: columnRef }),
+    ),
+    leafMeasure("quantile", { column: columnRef, quantile: z.number().min(0).max(1) }),
+    leafMeasure("corr", { column: columnRef, column_b: columnRef }),
+    z.strictObject({
+      op: z.literal("safe_ratio"),
+      numerator: MeasureSpecSchema,
+      denominator: MeasureSpecSchema,
+      where: z.never({ error: SAFE_RATIO_WHERE }).optional(),
+      ...measureLabel,
+    }),
+  ]),
 );
 
 export const ColumnSpecSchema: z.ZodType<ColumnSpec> = z.strictObject({
@@ -391,7 +410,7 @@ export const ColumnSpecSchema: z.ZodType<ColumnSpec> = z.strictObject({
   identity: z
     .strictObject({
       entity: ident,
-      class: z.enum(["entity_key", "anonymous_key"]),
+      class: z.enum(["entity_key", "reference_key", "anonymous_key"]),
       person_entity: z.boolean().optional(),
     })
     .optional(),
@@ -723,8 +742,30 @@ export type ExprType = ScalarType | "null";
 
 export function sameFamily(a: ExprType, b: ExprType): boolean {
   if (a === "null" || b === "null" || a === b) return true;
-  const temporal = new Set<ExprType>(["date", "timestamp", "string"]);
-  return temporal.has(a) && temporal.has(b);
+  return isDate(a) && isDate(b);
+}
+
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?)?$/;
+
+/** True when `s` is a valid calendar ISO date or timestamp (rejects e.g. `2026-02-31`). */
+export function isValidIsoDate(s: string): boolean {
+  const m = ISO_DATE_RE.exec(s);
+  if (!m) return false;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== mo || dt.getUTCDate() !== d)
+    return false;
+  if (m[4] !== undefined) {
+    const [hh, mm, ss] = [Number(m[4]), Number(m[5]), Number(m[6])];
+    if (hh > 23 || mm > 59 || ss > 59) return false;
+  }
+  return true;
+}
+
+/** String literal formatted as a valid calendar ISO date/timestamp; string columns never qualify. */
+export function isDateLiteral(e: Expr): boolean {
+  return e.kind === "lit" && typeof e.value === "string" && isValidIsoDate(e.value);
 }
 
 function paramScalar(def: ParamDef): ScalarType {
@@ -758,15 +799,42 @@ export function exprScalar(
     case "contains":
       return "boolean";
     case "case_when":
-      return exprScalar(e.branches[0]!.result, columns, params);
-    case "coalesce":
-      return exprScalar(e.args[0]!, columns, params);
+    case "coalesce": {
+      const types = valueBranches(e).map((b) => exprScalar(b, columns, params));
+      return types.find((t) => isDate(t)) ?? types.find((t) => t !== "null") ?? "null";
+    }
     case "date_diff":
     case "extract":
       return "number";
     case "date_trunc":
     case "time_eval":
       return "date";
+  }
+}
+
+/** Result branches of a `case_when` (including `else`) or the arguments of a `coalesce`. */
+export function valueBranches(e: Extract<Expr, { kind: "case_when" | "coalesce" }>): Expr[] {
+  if (e.kind === "coalesce") return e.args;
+  return [...e.branches.map((b) => b.result), ...(e.else ? [e.else] : [])];
+}
+
+/** Columns whose values flow into an expression's result; predicates and comparisons cut the flow. */
+export function valueRefs(e: Expr): string[] {
+  switch (e.kind) {
+    case "col":
+      return [e.name];
+    case "binary":
+      return ARITHMETIC.has(e.op) ? [...valueRefs(e.left), ...valueRefs(e.right)] : [];
+    case "case_when":
+    case "coalesce":
+      return valueBranches(e).flatMap(valueRefs);
+    case "date_diff":
+      return [...valueRefs(e.from), ...valueRefs(e.to)];
+    case "date_trunc":
+    case "extract":
+      return valueRefs(e.arg);
+    default:
+      return [];
   }
 }
 
@@ -783,12 +851,26 @@ export function mapParamRefs(
   node: GraphNode,
   onExpr: (name: string) => Expr,
   onTime: (name: string) => TimeExpr,
+  onList?: (name: string) => Expr[] | undefined,
 ): GraphNode {
   const walk = (value: unknown, key?: string): unknown => {
     if (Array.isArray(value)) return value.map((v) => walk(v));
     if (!isRecord(value) || key === "config") return value;
     if (value.kind === "param" && typeof value.name === "string") return onExpr(value.name);
     if (value.kind === "param_ref" && typeof value.param === "string") return onTime(value.param);
+    if (value.kind === "in_set" && Array.isArray(value.values)) {
+      return {
+        ...value,
+        arg: walk(value.arg, "arg"),
+        values: value.values.flatMap((v) => {
+          if (isRecord(v) && v.kind === "param" && typeof v.name === "string") {
+            const expanded = onList?.(v.name);
+            if (expanded) return expanded;
+          }
+          return [walk(v)];
+        }),
+      };
+    }
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, k)]));
   };
   return walk(node) as GraphNode;
@@ -816,32 +898,42 @@ export function renameNodeRefs(
 
 const TIME_PARAM_TYPES = new Set<ParamType>(["date", "month", "year"]);
 
-function argAsTime(arg: Expr | TimeExpr, def: ParamDef): TimeExpr | undefined {
-  if (arg.kind === "param") return { kind: "param_ref", param: arg.name };
-  if (arg.kind === "time_eval") return arg.time;
+/** A call argument in both slot forms; a `year` is a number in `Expr` slots, as when run standalone. */
+interface BoundArg {
+  expr: Expr;
+  time?: TimeExpr;
+}
+
+function literalTime(value: Scalar, def: ParamDef): TimeExpr | undefined {
+  if (def.type === "year" && typeof value === "number") return { kind: "literal_year", value };
+  if (def.type === "month" && typeof value === "string") return { kind: "literal_month", value };
+  if (def.type === "date" && typeof value === "string") return { kind: "literal_date", value };
+  return undefined;
+}
+
+function bindArg(arg: Expr | TimeExpr, def: ParamDef): BoundArg {
+  if (arg.kind === "param") return { expr: arg, time: { kind: "param_ref", param: arg.name } };
   if (arg.kind === "lit") {
-    if (def.type === "year" && typeof arg.value === "number")
-      return { kind: "literal_year", value: arg.value };
-    if (def.type === "month" && typeof arg.value === "string")
-      return { kind: "literal_month", value: arg.value };
-    if (def.type === "date" && typeof arg.value === "string")
-      return { kind: "literal_date", value: arg.value };
-    return undefined;
+    const time = literalTime(arg.value, def);
+    if (time && (def.type === "month" || def.type === "date"))
+      return { expr: { kind: "time_eval", time }, time };
+    return { expr: arg, time };
   }
-  return ExprSchema.safeParse(arg).success ? undefined : (arg as TimeExpr);
-}
-
-function argAsExpr(arg: Expr | TimeExpr): Expr {
   const asExpr = ExprSchema.safeParse(arg);
-  return asExpr.success ? asExpr.data : { kind: "time_eval", time: arg as TimeExpr };
+  if (asExpr.success && asExpr.data.kind !== "time_eval") return { expr: asExpr.data };
+  const time =
+    asExpr.success && asExpr.data.kind === "time_eval" ? asExpr.data.time : (arg as TimeExpr);
+  if (time.kind === "param_ref") return { expr: { kind: "param", name: time.param }, time };
+  if (def.type === "year" && time.kind === "literal_year")
+    return { expr: { kind: "lit", value: time.value }, time };
+  return { expr: { kind: "time_eval", time }, time };
 }
 
-function defaultAsArg(def: ParamDef): Expr | TimeExpr | undefined {
-  if (def.default === undefined) return undefined;
-  if (Array.isArray(def.default)) return undefined;
-  if (TIME_PARAM_TYPES.has(def.type))
-    return argAsTime({ kind: "lit", value: def.default as Scalar }, def);
-  return { kind: "lit", value: def.default as Scalar };
+function defaultArg(def: ParamDef): BoundArg | undefined {
+  if (def.default === undefined || Array.isArray(def.default)) return undefined;
+  const value = def.default as Scalar;
+  if (TIME_PARAM_TYPES.has(def.type) && !literalTime(value, def)) return undefined;
+  return bindArg({ kind: "lit", value }, def);
 }
 
 /**
@@ -866,24 +958,32 @@ export function instantiateCall(
           `可用参数：${[...defs.keys()].join("、") || "（无）"}`,
         ),
       );
-  const bound = new Map<string, Expr | TimeExpr>();
+  const bound = new Map<string, BoundArg>();
   const listForwards = new Map<string, string>();
+  const listDefaults = new Map<string, Expr[]>();
   for (const def of callee.params) {
     const arg = call.args[def.name];
-    if (arg && (def.type === "string_list" || def.type === "number_list")) {
-      if (arg.kind === "param") listForwards.set(def.name, arg.name);
-      else
-        diagnostics.push(
-          diagnostic(
-            "PARAM_INVALID",
-            call.id,
-            `列表参数「${def.name}」只能转发调用方的同类参数`,
-            "请在调用方声明列表参数并以 param 引用传入",
-          ),
+    if (def.type === "string_list" || def.type === "number_list") {
+      if (arg) {
+        if (arg.kind === "param") listForwards.set(def.name, arg.name);
+        else
+          diagnostics.push(
+            diagnostic(
+              "PARAM_INVALID",
+              call.id,
+              `列表参数「${def.name}」只能转发调用方的同类参数`,
+              "请在调用方声明列表参数并以 param 引用传入",
+            ),
+          );
+      } else if (Array.isArray(def.default) && def.default.length) {
+        listDefaults.set(
+          def.name,
+          (def.default as Scalar[]).map((value) => ({ kind: "lit", value })),
         );
+      }
       continue;
     }
-    const value = arg ?? defaultAsArg(def);
+    const value = arg ? bindArg(arg, def) : defaultArg(def);
     if (value) bound.set(def.name, value);
   }
   const rename = (id: string) => (id === callee.output ? outputId : `${prefix}${id}`);
@@ -895,24 +995,17 @@ export function instantiateCall(
           const forward = listForwards.get(name);
           if (forward) return { kind: "param", name: forward };
           const arg = bound.get(name);
-          if (!arg) {
-            const def = defs.get(name);
-            if (!def || !(def.type === "string_list" || def.type === "number_list"))
-              diagnostics.push(missingArg(call, callee, name));
-            return { kind: "param", name: `${prefix}${name}` };
-          }
-          return argAsExpr(arg);
+          if (arg) return arg.expr;
+          diagnostics.push(missingArg(call, callee, name));
+          return { kind: "param", name: `${prefix}${name}` };
         },
         (name) => {
-          const arg = bound.get(name);
-          const def = defs.get(name);
-          const time = arg && def ? argAsTime(arg, def) : undefined;
-          if (!time) {
-            diagnostics.push(missingArg(call, callee, name));
-            return { kind: "param_ref", param: `${prefix}${name}` };
-          }
-          return time;
+          const time = bound.get(name)?.time;
+          if (time) return time;
+          diagnostics.push(missingArg(call, callee, name));
+          return { kind: "param_ref", param: `${prefix}${name}` };
         },
+        (name) => listDefaults.get(name),
       ),
       rename,
     ),

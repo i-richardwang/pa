@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import {
@@ -24,6 +25,8 @@ export interface KernelPackage {
   units: AnalysisUnit[];
   /** Real path of the immutable publication directory `current` resolved to at load time. */
   publication_dir: string;
+  /** Directory the catalog and units were read from: the publication's snapshot or the package. */
+  semantic_dir: string;
 }
 
 const DOCUMENT_EXTENSIONS = new Set([".yml", ".yaml", ".json"]);
@@ -33,12 +36,41 @@ async function readDocument(path: string): Promise<unknown> {
   return extname(path) === ".json" ? JSON.parse(text) : parse(text);
 }
 
-async function findCatalog(packageDir: string): Promise<string> {
+async function findCatalog(dir: string): Promise<string | undefined> {
   for (const name of ["catalog.yml", "catalog.yaml", "catalog.json"]) {
-    const path = await resolveInside(packageDir, name).catch(() => undefined);
+    const path = await resolveInside(dir, name).catch(() => undefined);
     if (path) return path;
   }
-  throw new Error("Kernel package is missing catalog.yml or catalog.json");
+  return undefined;
+}
+
+/**
+ * Semantic layer bound to a publication: a catalog snapshotted into the publication (directly or
+ * under `package/`) replays exactly as published; otherwise the live package is used.
+ */
+async function semanticDir(packageDir: string, publicationDir: string): Promise<string> {
+  const nested = await resolveInside(publicationDir, "package").catch(() => undefined);
+  for (const dir of [publicationDir, ...(nested ? [nested] : [])])
+    if (await findCatalog(dir)) return dir;
+  return packageDir;
+}
+
+/** Content-addressed cache key covering the publication directory, catalog and certified unit files. */
+export async function publicationCacheKey(
+  packageDir: string,
+  publicationDir: string,
+): Promise<string> {
+  const dir = await semanticDir(packageDir, publicationDir);
+  const hash = createHash("sha256").update(publicationDir).update("\0").update(dir);
+  const catalogPath = await findCatalog(dir);
+  if (catalogPath) hash.update("\0C:").update(await readFile(catalogPath));
+  for (const file of await listUnitFiles(dir))
+    hash
+      .update("\0U:")
+      .update(file)
+      .update("\0")
+      .update(await readFile(file));
+  return hash.digest("hex");
 }
 
 async function listUnitFiles(packageDir: string): Promise<string[]> {
@@ -57,7 +89,11 @@ async function bindTables(raw: unknown, publicationDir: string): Promise<unknown
     const ref = (source as { table_ref?: unknown } | null)?.table_ref;
     bound[key] =
       typeof ref === "string" && ref.endsWith(".parquet")
-        ? { ...(source as object), table_ref: await resolveInside(publicationDir, ref) }
+        ? {
+            ...(source as object),
+            table_ref: await resolveInside(publicationDir, ref),
+            logical_table_ref: ref.replaceAll("\\", "/"),
+          }
         : source;
   }
   return { ...raw, sources: bound };
@@ -116,23 +152,33 @@ export function loadKernelPackage(packageDir: string, dataDir: string): Promise<
 
 /**
  * Loads a kernel semantic package against one publication inside `dataDir` (`current` or an
- * immutable `versions/<vintage>` directory). Relative Parquet `table_ref`s bind to the resolved
- * directory, never to a moving link.
+ * immutable `versions/<vintage>` directory), resolved once to its real path.
  */
 export async function loadKernelPackageAt(
   packageDir: string,
   dataDir: string,
   publicationSubpath = "current",
 ): Promise<KernelPackage> {
-  const publicationDir = await resolveInside(dataDir, publicationSubpath);
+  return loadPublication(packageDir, await resolveInside(dataDir, publicationSubpath));
+}
+
+/**
+ * Loads a kernel semantic package against an already resolved publication directory. Relative
+ * Parquet `table_ref`s bind to that directory, never to a moving link.
+ */
+export async function loadPublication(
+  packageDir: string,
+  publicationDir: string,
+): Promise<KernelPackage> {
   const manifest = parseManifest(
     await readDocument(await resolveInside(publicationDir, "manifest.json")),
   );
-  const catalog = defineCatalog(
-    await bindTables(await readDocument(await findCatalog(packageDir)), publicationDir),
-  );
+  const dir = await semanticDir(packageDir, publicationDir);
+  const catalogPath = await findCatalog(dir);
+  if (!catalogPath) throw new Error("Kernel package is missing catalog.yml or catalog.json");
+  const catalog = defineCatalog(await bindTables(await readDocument(catalogPath), publicationDir));
   const units: AnalysisUnit[] = [];
-  for (const file of await listUnitFiles(packageDir)) {
+  for (const file of await listUnitFiles(dir)) {
     const unit = compileHybridUnit(await readDocument(file));
     if (unit.status !== "certified" || unit.space !== "certified")
       throw new KernelError([
@@ -150,5 +196,6 @@ export async function loadKernelPackageAt(
     manifest,
     units: registerUnits(units, catalog, manifest),
     publication_dir: publicationDir,
+    semantic_dir: dir,
   };
 }

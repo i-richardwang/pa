@@ -55,6 +55,8 @@ export interface CrystalBoxPayload {
   params: Record<string, unknown>;
   param_defs: ParamDef[];
   can_drilldown: boolean;
+  /** Output columns that key a drilldown cell, in the order `drilldown.ts` expects them. */
+  drilldown_dimensions?: string[];
   explore_url?: string;
 }
 
@@ -87,7 +89,8 @@ const ExecutionMetaSchema: z.ZodType<ExecutionMeta> = z.strictObject({
     z.strictObject({
       node_id: z.string(),
       clock_label: z.string(),
-      count: z.number().int().min(0),
+      count: z.number().int().min(0).nullable(),
+      suppressed: z.literal(true).optional(),
       amount: z.number(),
       unit: timeUnit,
     }),
@@ -124,6 +127,18 @@ const DiffSummarySchema: z.ZodType<DiffSummary> = z.strictObject({
       ]),
       node_id: z.string(),
       description: z.string(),
+      before: z.unknown().optional(),
+      after: z.unknown().optional(),
+      group_with: z.string().optional(),
+      rewired: z
+        .array(
+          z.strictObject({
+            node_id: z.string(),
+            before_inputs: z.array(z.string()),
+            after_inputs: z.array(z.string()),
+          }),
+        )
+        .optional(),
     }),
   ),
   unchanged_steps: z.number().int().min(0),
@@ -159,5 +174,6 @@ export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObj
   params: z.record(z.string(), z.unknown()),
   param_defs: z.array(ParamDefSchema),
   can_drilldown: z.boolean(),
+  drilldown_dimensions: z.array(z.string()).optional(),
   explore_url: z.string().optional(),
 });

@@ -1,5 +1,5 @@
 import type { ZodType } from "zod";
-import { ExprSchema, type BinaryOp, type Expr } from "./ir.ts";
+import { ExprSchema, isValidIsoDate, type BinaryOp, type Expr } from "./ir.ts";
 import {
   TimeBindingSchema,
   TimeExprSchema,
@@ -11,6 +11,7 @@ import {
 import { diagnostic, KernelError, type ScalarType } from "./types.ts";
 
 const DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+const isDateString = (s: string) => DATE_RE.test(s) && isValidIsoDate(s);
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const YEAR_RE = /^\d{4}$/;
 const COLUMN_RE = /^[a-z_][a-z0-9_]*$/;
@@ -440,7 +441,7 @@ class Parser {
     if (e.kind === "col") return { kind: "event_col", column: e.name };
     if (e.kind === "time_eval") return e.time;
     if (e.kind === "param") return { kind: "param_ref", param: e.name };
-    if (e.kind === "lit" && typeof e.value === "string" && DATE_RE.test(e.value))
+    if (e.kind === "lit" && typeof e.value === "string" && isDateString(e.value))
       return { kind: "literal_date", value: e.value };
     return this.fail(
       at,
@@ -494,7 +495,7 @@ class Parser {
     if (t.kind === "str") {
       this.next();
       const value = t.value as string;
-      return DATE_RE.test(value) ? { kind: "lit", value, scalar: "date" } : { kind: "lit", value };
+      return isDateString(value) ? { kind: "lit", value, scalar: "date" } : { kind: "lit", value };
     }
     if (t.kind === "qident") {
       this.next();
@@ -521,7 +522,7 @@ class Parser {
       this.next();
       this.next();
       const value = following.value as string;
-      if (word === "date" && !DATE_RE.test(value))
+      if (word === "date" && !isDateString(value))
         this.fail(following, "的日期字面量格式不合法", "写作 DATE 'YYYY-MM-DD'");
       return { kind: "lit", value, scalar: word };
     }
@@ -805,7 +806,7 @@ class Parser {
     if (t.kind === "date" || t.kind === "str") {
       this.next();
       const value = String(t.value);
-      if (DATE_RE.test(value)) return { kind: "literal_date", value };
+      if (isDateString(value)) return { kind: "literal_date", value };
       if (MONTH_RE.test(value)) return { kind: "literal_month", value };
       if (YEAR_RE.test(value)) return { kind: "literal_year", value: Number(value) };
       return this.fail(t, "的时间字面量格式不合法", "写作 2025、'2025-03' 或 '2025-03-31'");
@@ -826,7 +827,7 @@ class Parser {
     if (word === "date" && this.peek(1).kind === "str") {
       this.next();
       const lit = this.next();
-      if (!DATE_RE.test(String(lit.value)))
+      if (!isDateString(String(lit.value)))
         this.fail(lit, "的日期字面量格式不合法", "写作 DATE 'YYYY-MM-DD'");
       return { kind: "literal_date", value: String(lit.value) };
     }
@@ -1117,7 +1118,7 @@ function precOf(e: Expr): number {
 }
 
 function inferredScalar(value: Expr & { kind: "lit" }): ScalarType | undefined {
-  return typeof value.value === "string" && DATE_RE.test(value.value) ? "date" : undefined;
+  return typeof value.value === "string" && isDateString(value.value) ? "date" : undefined;
 }
 
 function formatLit(e: Expr & { kind: "lit" }): string {

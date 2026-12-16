@@ -413,7 +413,10 @@ export function catalogFor(paths: Record<keyof FixtureData, string>): Catalog {
           employee_name: { ...str("姓名"), pii: true },
           employee_type: str("员工类型"),
           ...orgCols,
-          manager_id: employeeKey("直属上级"),
+          manager_id: {
+            ...str("直属上级"),
+            identity: { entity: "employee", class: "reference_key" as const },
+          },
           management_level: { scalar: "number", title: "汇报层级", quantity: "attribute" },
           job_level: str("职级"),
           perf_rating: { ...str("绩效等级"), sensitivity: ["restricted_perf"] },
@@ -803,7 +806,15 @@ export function cohortSplitUnit(): AnalysisUnit {
             expr: {
               kind: "case_when",
               branches: [
-                { when: notNull("now_employee_id"), result: lit("retained_in_dept_a") },
+                {
+                  when: {
+                    kind: "binary",
+                    op: "and",
+                    left: notNull("now_employee_id"),
+                    right: eq(col("now_department_id"), col("department_id")),
+                  },
+                  result: lit("retained_in_dept"),
+                },
                 {
                   when: eq(col("surv_employment_status"), lit("active")),
                   result: lit("transferred_active_elsewhere"),

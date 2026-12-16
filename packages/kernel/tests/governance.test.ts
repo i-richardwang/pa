@@ -3,6 +3,7 @@ import { after, describe, test } from "node:test";
 import {
   defineCatalog,
   DIAGNOSTIC_CODES,
+  compileGraph,
   compileHybridUnit,
   executeUnit,
   KernelError,
@@ -896,58 +897,51 @@ describe("transform_plugin", () => {
   });
 
   test("session pseudonyms are salted per execution and consistent within one", async () => {
-    const captured: Record<string, unknown>[][] = [];
-    const capture: PluginFn = (rows) => {
-      captured.push(rows);
-      const byDept = new Map<string, Record<string, unknown>>();
-      for (const r of rows) {
-        const key = String(r.department_id);
-        const managed = rows.filter((x) => x.manager_id === r.employee_id).length;
-        const prev = byDept.get(key);
-        byDept.set(key, {
-          __clock_point: r.__clock_point,
-          __clock_label: r.__clock_label,
-          department_id: key,
-          linked_reports: Number(prev?.linked_reports ?? 0) + managed,
-        });
-      }
-      return [...byDept.values()] as never;
-    };
     const u = unit(
       "salted",
       [
         scan("a", "staff_snapshot"),
         {
-          id: "p",
-          op: "transform_plugin",
-          input: "a",
-          plugin_id: "capture",
-          output_schema: {
-            department_id: { scalar: "string", title: "部门" },
-            linked_reports: { scalar: "number", title: "可关联的下属数" },
-          },
+          id: "m",
+          op: "join",
+          left: "a",
+          right: "a",
+          join_type: "inner",
+          on: [{ left: "manager_id", right: "employee_id" }],
+          right_prefix: "m_",
         },
+        agg("n", "m", ["department_id"], { linked: { op: "count" } }),
       ],
-      "p",
+      "n",
     );
-    const first = await exec(u, { capture });
-    const second = await exec(u, { capture });
-    assert.ok(first.ok && second.ok);
-    const [a, b] = captured as [Record<string, unknown>[], Record<string, unknown>[]];
-    assert.ok(
-      a.every((r) => /^[0-9a-f]{64}$/.test(String(r.employee_id)) && !("employee_name" in r)),
-    );
-    const ids = (rows: Record<string, unknown>[]) => new Set(rows.map((r) => r.employee_id));
-    assert.equal([...ids(a)].filter((x) => ids(b).has(x)).length, 0);
-    assert.deepEqual(
-      plain(first.ok ? first.result.rows : []),
-      plain(second.ok ? second.result.rows : []),
-    );
-    const linked = plain(first.ok ? first.result.rows : []).reduce(
-      (s, r) => s + Number(r.linked_reports),
-      0,
-    );
-    assert.equal(linked, a.filter((r) => r.manager_id !== null).length);
+    const checked = check(u);
+    assert.ok(checked.ok);
+    const conn = await fx.instance.connect();
+    const execute = async (salt: string) => {
+      const { main } = compileGraph(checked.checked, salt);
+      const head = main.sql.slice(0, main.sql.lastIndexOf("SELECT o."));
+      const keys = await conn.runAndReadAll(
+        `${head}SELECT employee_id, manager_id FROM "a"`,
+        main.params,
+      );
+      const totals = await conn.runAndReadAll(main.sql, main.params);
+      return {
+        keys: keys.getRowObjectsJson() as { employee_id: string; manager_id: string | null }[],
+        linked: totals.getRowObjectsJson().reduce((s, r) => s + Number(r.linked), 0),
+      };
+    };
+    try {
+      const [a, b] = [await execute("salt-a"), await execute("salt-b")];
+      assert.ok(a.keys.every((r) => /^[0-9a-f]{64}$/.test(r.employee_id)));
+      const ids = (rows: typeof a.keys) => new Set(rows.map((r) => r.employee_id));
+      assert.equal([...ids(a.keys)].filter((x) => ids(b.keys).has(x)).length, 0);
+      const managed = a.keys.filter((r) => r.manager_id && ids(a.keys).has(r.manager_id));
+      assert.ok(managed.length > 0);
+      assert.equal(a.linked, managed.length);
+      assert.equal(b.linked, a.linked);
+    } finally {
+      conn.closeSync();
+    }
   });
 });
 

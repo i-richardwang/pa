@@ -247,15 +247,24 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
       }
     }
     for (const probe of plan.censor_probes) {
-      const counts = await readRows(conn, probe, { n: "number" });
-      for (const point of checked.clock.points)
+      const counts = await readRows(conn, probe, { n: "number", distinct_n: "number" });
+      for (const point of checked.clock.points) {
+        const match = counts.find((row) => row.label === point.label);
+        const count = Number(match?.n ?? 0);
+        const distinct = match?.distinct_n !== undefined ? Number(match.distinct_n) : count;
+        const hidden =
+          !!probe.k_anonymity &&
+          count > 0 &&
+          (count < probe.k_anonymity || distinct < probe.k_anonymity);
         censored.push({
           node_id: probe.node_id,
           clock_label: point.label,
-          count: Number(counts.find((row) => row.label === point.label)?.n ?? 0),
+          count: hidden ? null : count,
+          ...(hidden && { suppressed: true as const }),
           amount: probe.amount,
           unit: probe.unit,
         });
+      }
     }
     rows = await readRows(conn, plan.main, plan.output_scalars);
   } finally {

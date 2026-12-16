@@ -48,6 +48,8 @@ export interface CensorProbe extends CompiledStatement {
   node_id: string;
   amount: number;
   unit: "day" | "month" | "year";
+  /** Set when the guarded stream is k-protected: counts below it are a small-n side channel. */
+  k_anonymity?: number;
 }
 
 export interface PluginStage {
@@ -217,10 +219,13 @@ class GraphCompiler {
       }
       case "contains":
         return `contains(CAST(${sub(e.arg)} AS VARCHAR), CAST(${sub(e.value)} AS VARCHAR))`;
-      case "case_when":
-        return `(CASE ${e.branches.map((br) => `WHEN ${sub(br.when)} THEN ${sub(br.result)}`).join(" ")}${e.else ? ` ELSE ${sub(e.else)}` : ""} END)`;
+      case "case_when": {
+        const value = this.branchValue(e, s);
+        const whens = e.branches.map((br) => `WHEN ${sub(br.when)} THEN ${value(br.result)}`);
+        return `(CASE ${whens.join(" ")}${e.else ? ` ELSE ${value(e.else)}` : ""} END)`;
+      }
       case "coalesce":
-        return `coalesce(${e.args.map(sub).join(", ")})`;
+        return `coalesce(${e.args.map(this.branchValue(e, s)).join(", ")})`;
       case "date_diff":
         return `date_sub('${e.unit}', CAST(${sub(e.from)} AS DATE), CAST(${sub(e.to)} AS DATE))`;
       case "date_trunc":
@@ -230,6 +235,13 @@ class GraphCompiler {
       case "time_eval":
         return this.time(e.time, s);
     }
+  }
+
+  /** Branches typed as dates may be bound strings; cast them so every branch shares one type. */
+  private branchValue(e: Expr, s: ExprScope): (x: Expr) => string {
+    const t = exprScalar(e, s.scalars, this.defs);
+    const cast = t === "date" ? "DATE" : t === "timestamp" ? "TIMESTAMP" : undefined;
+    return (x) => (cast ? `CAST(${this.expr(x, s)} AS ${cast})` : this.expr(x, s));
   }
 
   private scope(alias: string, rel: RelationType, clocked: boolean): ExprScope {
@@ -394,7 +406,9 @@ class GraphCompiler {
 
   /** `keep` restricts every aggregated row, e.g. to rows whose inherited flags are all FALSE. */
   private measure(m: MeasureSpec, s: ExprScope, keep?: string): string {
-    const col = (name: string | undefined) => s.col(name!);
+    if (m.op === "safe_ratio")
+      return `(CAST(${this.measure(m.numerator, s, keep)} AS DOUBLE) / NULLIF(${this.measure(m.denominator, s, keep)}, 0))`;
+    const col = (name: string) => s.col(name);
     const conds = [...(m.where ? [this.expr(m.where, s)] : []), ...(keep ? [keep] : [])];
     const filter = conds.length ? ` FILTER (WHERE ${conds.join(" AND ")})` : "";
     switch (m.op) {
@@ -411,8 +425,6 @@ class GraphCompiler {
         return `quantile_cont(${col(m.column)}, ${Number(m.quantile)})${filter}`;
       case "corr":
         return `corr(${col(m.column)}, ${col(m.column_b)})${filter}`;
-      case "safe_ratio":
-        return `(CAST(${this.measure(m.numerator!, s, keep)} AS DOUBLE) / NULLIF(${this.measure(m.denominator!, s, keep)}, 0))`;
     }
   }
 
@@ -464,7 +476,12 @@ class GraphCompiler {
         (f) => `${this.suppressed(f.condition, s)} AS ${quoteIdent(f.name)}`,
       ),
     ];
-    const grouped = `SELECT ${inner.join(", ")} FROM ${from}${keys.length ? ` GROUP BY ${keys.join(", ")}` : ""}`;
+    // Groups keyed by non-public values below k are dropped: masking would still publish the key.
+    const support = plan?.min_support;
+    const having = support
+      ? ` HAVING count(DISTINCT ${s.col(support.key)}) >= ${Number(support.k)}`
+      : "";
+    const grouped = `SELECT ${inner.join(", ")} FROM ${from}${keys.length ? ` GROUP BY ${keys.join(", ")}` : ""}${having}`;
     if (!plan?.flags.length) return grouped;
     const outer = [
       ...groups.map((g) => `a.${quoteIdent(g)} AS ${quoteIdent(g)}`),
@@ -714,7 +731,7 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
     ...flagsOf(rel),
   ];
   const resolveOutputOrder = (): string => {
-    // Preserve upstream sort_limit ordering even when followed by select projections/renames.
+    // Preserve upstream sort_limit ordering through row-preserving operators and select renames.
     const byId = new Map(g.nodes.map((n) => [n.node.id, n]));
     let cur: CheckedNode | undefined = out;
     const renameStack: Map<string, string>[] = [];
@@ -729,6 +746,11 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
           if (!map.has(item.column)) map.set(item.column, item.as ?? item.column);
         }
         renameStack.push(map);
+        cur = byId.get(cur.node.input);
+        continue;
+      }
+      const op = cur.node.op;
+      if (op === "derive" || op === "filter" || op === "window") {
         cur = byId.get(cur.node.input);
         continue;
       }
@@ -759,23 +781,39 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
     const order = resolveOutputOrder();
     return `${gc.withClause(needed)}SELECT ${select.map((c) => `o.${quoteIdent(c)}`).join(", ")} FROM ${quoteIdent(outputId)} AS o ORDER BY ${order}`;
   });
+  const byId = new Map(g.nodes.map((c) => [c.node.id, c]));
+  const reachable = new Set<string>();
+  const markReachable = (id: string) => {
+    if (reachable.has(id)) return;
+    reachable.add(id);
+    const c = byId.get(id);
+    if (!c) return;
+    for (const input of c.alias_of ? [c.alias_of] : nodeInputs(c.node)) markReachable(input);
+  };
+  markReachable(outputId);
   const censor_probes: CensorProbe[] = [];
   const plugin_stages: PluginStage[] = [];
   for (const c of g.nodes) {
+    if (!reachable.has(c.node.id)) continue;
     const n = c.node;
     const horizon = horizonOf(c);
     if (horizon?.policy === "exclude_immature") {
+      const kGuard = c.type.layer === "entity" ? c.type.k_guard : undefined;
       const probe = statement(g, salt, (gc) => {
         const needed = gc.ancestors([primaryInput(n)!]);
         const guard = quoteIdent(guardCte(n.id));
         const body = `${guard} AS (${gc.guard(c, horizon)})`;
-        return `${gc.withClause(needed, [body])}SELECT ${guard}.${CLOCK_POINT_SAFE} AS p, ${guard}.${quoteIdent(CLOCK_LABEL)} AS label, count(*) AS n FROM ${guard} WHERE NOT ${quoteIdent(MATURITY_COLUMN)} GROUP BY 1, 2 ORDER BY 1`;
+        const distinct = kGuard
+          ? `, count(DISTINCT ${guard}.${quoteIdent(kGuard.key)}) AS distinct_n`
+          : "";
+        return `${gc.withClause(needed, [body])}SELECT ${guard}.${CLOCK_POINT_SAFE} AS p, ${guard}.${quoteIdent(CLOCK_LABEL)} AS label, count(*) AS n${distinct} FROM ${guard} WHERE NOT ${quoteIdent(MATURITY_COLUMN)} GROUP BY 1, 2 ORDER BY 1`;
       });
       censor_probes.push({
         ...probe,
         node_id: n.id,
         amount: horizon.amount,
         unit: horizon.unit,
+        ...(kGuard && { k_anonymity: kGuard.k }),
       });
     }
     if (n.op === "transform_plugin") {

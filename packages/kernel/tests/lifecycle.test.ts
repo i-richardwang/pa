@@ -238,6 +238,7 @@ describe("unfold", () => {
             id: "inner",
             op: "call",
             unit_id: "promoted_retention",
+            version: "1",
             args: { promo_year: { kind: "param", name: "year" } },
           },
         ],

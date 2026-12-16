@@ -1,17 +1,37 @@
 import {
+  KernelError,
   parseUnit,
   UnitRegistry,
   type AnalysisUnit,
   type ClockSpec,
   type CrystalBoxPayload,
+  type KernelDiagnostic,
   type SavedArtifactSpec,
   type TrustBadge,
+  type ViewerContext,
 } from "@pa/kernel";
 import type { Principal } from "../engine/access_control.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { kernelErrors } from "./errors.ts";
 
 export type RunMode = "certified" | "fork" | "compose";
+
+/** Governance and closure snapshot effective when a run executed. */
+export interface RunGovernanceSnapshot {
+  logic_digest: string;
+  source_k: Record<string, number>;
+  source_columns?: Record<string, string[]>;
+  /** Per-aggregate HAVING `min_support.k` enforced when producing the cached payload (0 when none). */
+  min_support?: Record<string, number>;
+}
+
+/** Legacy or invalid persisted unit isolated instead of breaking workspace discovery. */
+export interface QuarantinedUnit {
+  id: string;
+  version: string;
+  title: string;
+  diagnostics: KernelDiagnostic[];
+}
 
 export interface KernelRunRecord {
   id: string;
@@ -23,6 +43,10 @@ export interface KernelRunRecord {
   params: Record<string, unknown>;
   publication_version: string;
   payload: CrystalBoxPayload;
+  /** Viewer scope the payload was produced under; absent on pre-0008 legacy runs (fail closed). */
+  viewer?: ViewerContext;
+  /** Effective governance and logic digest at execution time; absent on legacy runs (fail closed). */
+  governance?: RunGovernanceSnapshot;
   created_at: string;
   expires_at: string;
 }
@@ -34,6 +58,8 @@ export interface LogicPin {
   unit_version: string;
   unit_status: AnalysisUnit["status"];
   params: Record<string, unknown>;
+  /** `logicDigest` of the unit's closure (callees and source specs) when saved. */
+  logic_digest: string;
 }
 export interface VintagePin {
   mode: "pinned" | "latest";
@@ -115,23 +141,45 @@ export class KernelStore {
   }
 
   /**
-   * Resolver over the units the principal may read: certified units (package then database),
-   * project units for analysts and admins, and only the principal's own personal units.
+   * Loads the principal's unit registry while isolating legacy/invalid database rows (such as
+   * pre-v3.3 certified units with unpinned calls) so database upgrades never break discovery.
    */
-  resolverFor(principal: Principal, baseUnits: readonly AnalysisUnit[]): UnitRegistry {
+  loadResolver(
+    principal: Principal,
+    baseUnits: readonly AnalysisUnit[],
+  ): { registry: UnitRegistry; quarantined: QuarantinedUnit[] } {
     const registry = new UnitRegistry();
+    const quarantined: QuarantinedUnit[] = [];
     for (const unit of baseUnits) registry.register(unit);
     const rows = this.db
       .prepare(
-        "SELECT space, owner_id, unit_json FROM kernel_unit WHERE space = 'certified' OR space = 'project' OR owner_id = ? ORDER BY created_at, rowid",
+        "SELECT id, version, title, space, owner_id, unit_json FROM kernel_unit WHERE space = 'certified' OR space = 'project' OR owner_id = ? ORDER BY created_at, rowid",
       )
       .all(principal.userId) as Row[];
     for (const row of rows) {
       const space = row.space as AnalysisUnit["space"];
       if (!canReadSpace(principal, space, String(row.owner_id))) continue;
-      registry.register(parseUnit(JSON.parse(String(row.unit_json))));
+      try {
+        registry.register(parseUnit(JSON.parse(String(row.unit_json))));
+      } catch (error) {
+        if (!(error instanceof KernelError)) throw error;
+        quarantined.push({
+          id: String(row.id),
+          version: String(row.version),
+          title: String(row.title),
+          diagnostics: error.diagnostics,
+        });
+      }
     }
-    return registry;
+    return { registry, quarantined };
+  }
+
+  /**
+   * Resolver over the units the principal may read: certified units (package then database),
+   * project units for analysts and admins, and only the principal's own personal units.
+   */
+  resolverFor(principal: Principal, baseUnits: readonly AnalysisUnit[]): UnitRegistry {
+    return this.loadResolver(principal, baseUnits).registry;
   }
 
   /**
@@ -143,7 +191,7 @@ export class KernelStore {
     artifact: KernelArtifactRecord,
     baseUnits: readonly AnalysisUnit[],
   ): UnitRegistry {
-    const registry = this.resolverFor(principal, baseUnits);
+    const { registry } = this.loadResolver(principal, baseUnits);
     if (
       artifact.visibility === "shared" &&
       artifact.owner_id !== principal.userId &&
@@ -154,7 +202,13 @@ export class KernelStore {
           "SELECT unit_json FROM kernel_unit WHERE id = ? AND owner_id = ? ORDER BY created_at, rowid",
         )
         .all(artifact.logic_pin.unit_id, artifact.owner_id) as Row[];
-      for (const row of rows) registry.register(parseUnit(JSON.parse(String(row.unit_json))));
+      for (const row of rows) {
+        try {
+          registry.register(parseUnit(JSON.parse(String(row.unit_json))));
+        } catch (error) {
+          if (!(error instanceof KernelError)) throw error;
+        }
+      }
     }
     return registry;
   }
@@ -200,10 +254,15 @@ export class KernelStore {
       );
   }
 
-  insertRun(run: Omit<KernelRunRecord, "created_at">): void {
+  insertRun(
+    run: Omit<KernelRunRecord, "created_at" | "viewer" | "governance"> & {
+      viewer: ViewerContext;
+      governance: RunGovernanceSnapshot;
+    },
+  ): void {
     this.db
       .prepare(
-        "INSERT INTO kernel_run(id, user_id, mode, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO kernel_run(id, user_id, mode, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, viewer_json, governance_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         run.id,
@@ -217,6 +276,8 @@ export class KernelStore {
         JSON.stringify(run.clock),
         JSON.stringify(run.params),
         JSON.stringify(run.payload),
+        JSON.stringify(run.viewer),
+        JSON.stringify(run.governance),
         this.now().toISOString(),
         run.expires_at,
       );
@@ -238,6 +299,10 @@ export class KernelStore {
       params: JSON.parse(String(row.params_json)) as Record<string, unknown>,
       publication_version: String(row.publication_version),
       payload: JSON.parse(String(row.payload_json)) as CrystalBoxPayload,
+      ...(row.viewer_json ? { viewer: JSON.parse(String(row.viewer_json)) as ViewerContext } : {}),
+      ...(row.governance_json
+        ? { governance: JSON.parse(String(row.governance_json)) as RunGovernanceSnapshot }
+        : {}),
       created_at: String(row.created_at),
       expires_at: String(row.expires_at),
     };

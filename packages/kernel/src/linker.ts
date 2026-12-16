@@ -1,6 +1,9 @@
 import {
   instantiateCall,
+  isValidIsoDate,
+  nodeInputs,
   primaryInput,
+  renameNodeRefs,
   rootSource,
   topoSort,
   type AnalysisUnit,
@@ -9,8 +12,8 @@ import {
   type ParamDef,
   type UnitResolver,
 } from "./ir.ts";
-import { paramValueToDate } from "./temporal.ts";
-import { diagnostic, type KernelDiagnostic } from "./types.ts";
+import { classifyTimeExpr, paramValueToDate, watermarkDate, type TimeBinding } from "./temporal.ts";
+import { diagnostic, KernelError, type KernelDiagnostic } from "./types.ts";
 
 export interface CallOrigin {
   call_id: string;
@@ -85,6 +88,26 @@ export function linkCalls(
   return out;
 }
 
+/**
+ * Canonical call expansion without aliases: each callee output takes its call node's id, so the
+ * result is a plain graph with the same node ids `linkCalls` assigns to callee internals.
+ */
+export function expandCalls(
+  unit: AnalysisUnit,
+  registry: UnitResolver,
+  diags: KernelDiagnostic[],
+): GraphNode[] | undefined {
+  const linked = linkCalls(unit, registry, diags);
+  if (!linked) return undefined;
+  const callOf = new Map(linked.flatMap((f) => (f.alias_of ? [[f.alias_of, f.node.id]] : [])));
+  const final = (id: string): string => {
+    let cursor = id;
+    while (callOf.has(cursor)) cursor = callOf.get(cursor)!;
+    return cursor;
+  };
+  return linked.filter((f) => !f.alias_of).map((f) => renameNodeRefs(f.node, final));
+}
+
 /** The catalog source whose watermark anchors the observation clock: the output's root read. */
 export function anchorSource(linked: LinkedNode[], output: string): string | undefined {
   const byId = new Map(linked.map((f) => [f.node.id, f]));
@@ -97,6 +120,66 @@ export function anchorSource(linked: LinkedNode[], output: string): string | und
     cursor = f.alias_of ?? primaryInput(f.node);
   }
   return undefined;
+}
+
+/** `latest_on_or_before` and `all_history` reads never require the clock period itself. */
+function clockExact(time: TimeBinding): boolean {
+  if (time.mode === "at") return classifyTimeExpr(time.point) === "clock_rel";
+  return time.mode === "during" && classifyTimeExpr(time.to) === "clock_rel";
+}
+
+/** Every node id reachable upstream from `output` (including through aliases and plugins). */
+export function reachableNodes(linked: LinkedNode[], output: string): Set<string> {
+  const byId = new Map(linked.map((f) => [f.node.id, f]));
+  const seen = new Set<string>();
+  const visit = (id: string) => {
+    const f = byId.get(id);
+    if (!f || seen.has(id)) return;
+    seen.add(id);
+    for (const input of f.alias_of ? [f.alias_of] : nodeInputs(f.node)) visit(input);
+  };
+  visit(output);
+  return seen;
+}
+
+/** Sources upstream of `output` read by `scan` / `attach_survival` exactly at a clock projection. */
+export function clockAnchorSources(linked: LinkedNode[], output: string): string[] {
+  const reachable = reachableNodes(linked, output);
+  const sources: string[] = [];
+  for (const { node: n } of linked) {
+    if (!reachable.has(n.id)) continue;
+    if ((n.op === "scan" || n.op === "attach_survival") && clockExact(n.time))
+      if (!sources.includes(n.source)) sources.push(n.source);
+  }
+  return sources;
+}
+
+/**
+ * Watermark `latest` resolves to: the earliest across clock-exact sources (the last period every
+ * one of them has published), else the output's anchor source.
+ */
+export function latestWatermark(
+  linked: LinkedNode[],
+  output: string,
+  watermarks: Record<string, string>,
+): string | undefined {
+  const anchors = clockAnchorSources(linked, output);
+  const primary = anchorSource(linked, output);
+  if (!anchors.length) return primary ? watermarks[primary] : undefined;
+  const missing = anchors.filter((s) => !watermarks[s]);
+  if (missing.length)
+    throw new KernelError([
+      diagnostic(
+        "CLOCK_INVALID",
+        "",
+        `数据源「${missing.join("、")}」缺少水位线，无法解析最新观察时点`,
+        "请先发布这些数据源的水位线，或改用固定观察时点",
+      ),
+    ]);
+  const date = (s: string) => watermarkDate(watermarks[s]!);
+  const earliest = anchors.map(date).toSorted()[0]!;
+  const tied = anchors.filter((s) => date(s) === earliest);
+  return watermarks[primary && tied.includes(primary) ? primary : tied[0]!];
 }
 
 export interface ResolvedParams {
@@ -163,7 +246,7 @@ function paramValueValid(def: ParamDef, value: unknown): boolean {
       return typeof value === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
     case "date":
       return (
-        typeof value === "string" && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(value)
+        typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && isValidIsoDate(value)
       );
     case "string_list":
       return list("string");

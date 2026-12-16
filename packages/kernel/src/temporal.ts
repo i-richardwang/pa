@@ -49,9 +49,10 @@ export interface ClockPoint {
 export interface SavedArtifactSpec {
   id: string;
   title: string;
+  /** `logic_digest`: `logicDigest` of the pinned unit's closure when the artifact was saved. */
   logic_pin:
     | { mode: "follow"; unit_id: string }
-    | { mode: "pinned"; unit_id: string; version: string };
+    | { mode: "pinned"; unit_id: string; version: string; logic_digest?: string };
   vintage_pin: { mode: "latest" } | { mode: "pinned"; vintage: string };
   clock_pin:
     | {
@@ -64,9 +65,14 @@ export interface SavedArtifactSpec {
 
 const DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const isRealDate = (s: string) => {
+  const [y, m, d] = s.split("-").map(Number);
+  const dt = new Date(Date.UTC(y!, m! - 1, d!));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+};
 const unit = z.enum(["day", "month", "year"]);
 const amount = z.number().int().min(-1200).max(1200);
-const dateString = z.string().regex(DATE_RE);
+const dateString = z.string().regex(DATE_RE).refine(isRealDate, "不是有效的日历日期");
 const monthString = z.string().regex(MONTH_RE);
 const pointString = z.union([dateString, monthString]);
 
@@ -224,7 +230,8 @@ export function paramValueToDate(
   const toDate = bound === "start" ? pointToStartDate : pointToDate;
   if (type === "year" && typeof value === "number") return toDate(value);
   if (type === "month" && typeof value === "string" && MONTH_RE.test(value)) return toDate(value);
-  if (type === "date" && typeof value === "string" && DATE_RE.test(value)) return value;
+  if (type === "date" && typeof value === "string" && DATE_RE.test(value) && isRealDate(value))
+    return value;
   throw new TypeError(`Invalid ${type} parameter value`);
 }
 
@@ -297,7 +304,7 @@ function clockError(message: string): KernelError {
 
 /**
  * Resolves a clock specification into ordered observation points. `anchorWatermark` is the
- * primary anchor source's `available_through`, used by `latest`.
+ * watermark `latest` resolves to (see `latestWatermark`).
  */
 export function resolveClock(spec: ClockSpec, anchorWatermark: string | undefined): ClockPoint[] {
   const parsed = ClockSpecSchema.safeParse(spec);
@@ -348,6 +355,8 @@ export function resolveClockPin(
   pin: SavedArtifactSpec["clock_pin"],
   anchorWatermark: string | undefined,
 ): ClockSpec {
+  if (pin.mode === "fixed" && pin.spec.kind === "latest")
+    throw clockError("固定观察时钟必须是具体时点，不能是 latest");
   if (pin.mode === "fixed") return pin.spec;
   if (pin.spec.kind === "latest") return { kind: "latest" };
   if (!anchorWatermark) throw clockError("主数据源缺少水位线，无法解析相对观察时钟");

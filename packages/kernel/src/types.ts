@@ -75,20 +75,44 @@ export function diagnostic(
   return { code, node_id, message, suggestion };
 }
 
+/** Visibility of an identity column after scan-boundary governance. */
 export type IdentityClass = "entity_key" | "join_only_pseudonym";
+
+/** `stock_period` of a stock column whose rows may repeat one entity's stock (fan-out, union). */
+export const DUPLICATED_PERIOD = "duplicated";
 
 /** Column type as seen by graph nodes after scan-boundary governance has been applied. */
 export interface ColumnType {
   scalar: ScalarType;
   title: string;
   quantity?: QuantityKind;
-  identity?: { entity: string; class: IdentityClass; person: boolean };
+  /** `subject`: the key identifies the relation's own rows rather than a referenced entity. */
+  identity?: { entity: string; class: IdentityClass; person: boolean; subject: boolean };
+  /**
+   * Stock columns only: canonical period key (`<source>:<time_col>`) a sum must group by, or
+   * `DUPLICATED_PERIOD` when the same stock may appear on several rows and can never be summed.
+   */
+  stock_period?: string;
+  /** Canonical period identity (`<source>:<time_col>`) carried by a source time column and its copies. */
+  period_key?: string;
+  /** Non-null org-scope grain key of an `org_aggregate` scan for that scan's `period_key`. */
+  org_grain_period?: string;
+  /** Coarser org column of a stream cropped by dept-path RLS without full-org grant. */
+  rls_cropped_org?: boolean;
+  /** Coarser org column brought from the right side of a left join whose rows were dept-path cropped. */
+  cropped_right_org?: boolean;
+  /** Value distinguishes individual rows (ranking window, derivation of a person key). */
+  row_identifying?: boolean;
+  /** Organization, time, safe-slice or clock column whose values are publishable as group keys. */
+  public_group_key?: boolean;
   sensitivity: string[];
   role: "dimension" | "measure";
   /** Cohort columns only: internal `__k_sup_*` boolean columns; the value is masked unless all are FALSE. */
   suppression_flags?: string[];
-  /** Entity columns under `k_guard` only: value selected by a row condition (CASE WHEN, cross-entity window, plugin). */
+  /** Entity columns under `k_guard` only: value selected by a row condition (CASE WHEN, cross-entity window). */
   conditional_derived?: boolean;
+  /** Entity columns under `k_guard` only: value copied across entities by a window (cannot group). */
+  cross_entity_derived?: boolean;
   /** Entity columns under `k_guard` only: columns whose non-null rows are the real support (hidden by coalesce). */
   non_null_deps?: string[];
 }
@@ -111,16 +135,14 @@ export interface DrillLineage {
   k_guard?: KGuard;
 }
 
-interface RelationBase {
+export interface RelationBase {
   columns: Record<string, ColumnType>;
   clocked: boolean;
   org_context: string | null;
   org_columns: string[];
   sensitivity: string[];
-  /** Time column of a stock-carrying source still present in the relation. */
-  period_column?: string;
-  /** Rows span more than one period of `period_column` without per-entity deduplication. */
-  multi_period: boolean;
+  /** Column sets proven unique per clock point; `[]` inside means at most one row. */
+  unique_keys: string[][];
   sources: string[];
 }
 
@@ -135,6 +157,8 @@ export interface EntityRelation extends RelationBase {
   withheld_pii: string[];
   /** Rows are still individual records of a drillable entity source. */
   drillable_base: boolean;
+  /** Row membership depends on a coarser org column cropped by dept-path RLS. */
+  rls_cropped_org_filtered?: boolean;
 }
 
 /** Layer 2: aggregated cells; values below k are already NULL in SQL. */
@@ -170,7 +194,9 @@ export interface OutputColumn {
 export interface CensoredCount {
   node_id: string;
   clock_label: string;
-  count: number;
+  /** `null` when a k-guarded stream had fewer than k (but some) immature samples. */
+  count: number | null;
+  suppressed?: true;
   amount: number;
   unit: "day" | "month" | "year";
 }

@@ -205,7 +205,8 @@ const filter = (id: string, input: string, where: string): GraphNode => ({
   input,
   predicate: parseExpr(where, id),
 });
-type Measures = Record<string, Omit<MeasureSpec, "where"> & { where?: string }>;
+type TextWhere<M> = M extends unknown ? Omit<M, "where"> & { where?: string } : never;
+type Measures = Record<string, TextWhere<MeasureSpec>>;
 const measuresOf = (id: string, measures: Measures) =>
   Object.fromEntries(
     Object.entries(measures).map(([k, m]) => [
@@ -494,7 +495,8 @@ describe("2 · per-measure and conditional-derive k-anonymity on governed source
     const cell = (band: string) =>
       rows.find((r) => r.department_id?.value === "D10" && r.band?.value === band)!;
     assert.deepEqual(cell("base").total, { value: 1000 });
-    assert.deepEqual(cell("high").total, HIDDEN);
+    // A derived bucket is not a public group key: its sub-k group is dropped, not masked.
+    assert.equal(cell("high"), undefined);
   });
 
   test("identical guards share one deduplicated suppression flag", () => {

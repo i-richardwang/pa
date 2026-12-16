@@ -361,7 +361,7 @@ export const HEADCOUNT_UNIT = {
   ],
 };
 
-const MANIFEST = (vintage: string) => ({
+const MANIFEST = (vintage: string, watermarks: Record<string, string> = {}) => ({
   vintage,
   published_at: "2026-12-01T00:00:00Z",
   watermarks: {
@@ -370,6 +370,7 @@ const MANIFEST = (vintage: string) => ({
     survival: "2026-11",
     hc_plan: "2026-12",
     pulse: "2026-10-15",
+    ...watermarks,
   },
 });
 
@@ -436,8 +437,16 @@ export interface KernelFixture {
   service: KernelService;
   dir: string;
   webDir: string;
-  /** Writes a new immutable publication and atomically re-points `current` to it. */
-  publish: (vintage: string) => Promise<void>;
+  /**
+   * Writes a new immutable publication and atomically re-points `current` to it; `catalog`
+   * snapshots a semantic package (that catalog plus the bundled unit) under `package/`.
+   */
+  publish: (vintage: string, extra?: PublishExtra) => Promise<void>;
+}
+
+export interface PublishExtra {
+  watermarks?: Record<string, string>;
+  catalog?: unknown;
 }
 
 /** Runs `fn` against a fresh package, publication, SQLite database and kernel service. */
@@ -454,11 +463,23 @@ export async function withKernel(fn: (fx: KernelFixture) => Promise<void>): Prom
     join(packageDir, "units", "headcount_by_org.json"),
     JSON.stringify(HEADCOUNT_UNIT),
   );
-  const publish = async (vintage: string) => {
+  const publish = async (vintage: string, extra: PublishExtra = {}) => {
     const versionDir = join(dataDir, "versions", vintage);
     await mkdir(versionDir, { recursive: true });
     await writeParquet(versionDir);
-    await writeFile(join(versionDir, "manifest.json"), JSON.stringify(MANIFEST(vintage)));
+    await writeFile(
+      join(versionDir, "manifest.json"),
+      JSON.stringify(MANIFEST(vintage, extra.watermarks)),
+    );
+    if (extra.catalog) {
+      const snapshot = join(versionDir, "package");
+      await mkdir(join(snapshot, "units"), { recursive: true });
+      await writeFile(join(snapshot, "catalog.json"), JSON.stringify(extra.catalog));
+      await writeFile(
+        join(snapshot, "units", "headcount_by_org.json"),
+        JSON.stringify(HEADCOUNT_UNIT),
+      );
+    }
     const next = join(dataDir, `current.${vintage}`);
     await symlink(join("versions", vintage), next);
     await rename(next, join(dataDir, "current"));

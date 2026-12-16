@@ -4,6 +4,7 @@ import {
   ExprSchema,
   exprColumns,
   IDENT_RE,
+  isValidIsoDate,
   type ColumnSpec,
   type Expr,
 } from "./ir.ts";
@@ -28,8 +29,10 @@ export interface SourceSpec {
   title: string;
   role: SourceRole;
   table_ref: string;
+  /** Optional publication-relative table path recorded by the host loader for stable logic digests. */
+  logical_table_ref?: string;
   privacy_tier: PrivacyTier;
-  /** Entity whose `entity_key` column identifies a row (person, process, ...). */
+  /** Entity whose single `entity_key` column identifies a row (person, process, ...). */
   entity?: string;
   time_column: string;
   time_grain: TimeGrain;
@@ -69,6 +72,7 @@ const SourceSpecSchema: z.ZodType<SourceSpec> = z.strictObject({
     .string()
     .min(1)
     .refine((s) => TABLE_RE.test(s) || s.endsWith(".parquet"), "须为表名或 Parquet 路径"),
+  logical_table_ref: z.string().min(1).optional(),
   privacy_tier: z.enum(["governed_business", "strict_anonymous"]),
   entity: ident.optional(),
   time_column: ident,
@@ -95,7 +99,10 @@ export const PublicationManifestSchema: z.ZodType<PublicationManifest> = z.stric
   published_at: z.string().min(1),
   watermarks: z.record(
     z.string(),
-    z.string().regex(/^\d{4}-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?$/),
+    z
+      .string()
+      .regex(/^\d{4}-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?$/)
+      .refine((v) => v.length === 7 || isValidIsoDate(v), "水位线不是有效的日历日期"),
   ),
 });
 
@@ -110,11 +117,9 @@ export function orgColumns(scope: OrgScopeSpec | undefined): string[] {
   );
 }
 
-/** Row-identifying `entity_key` column of an entity source. */
+/** Subject key of an entity source: the single `entity_key` column of `source.entity`. */
 export function entityKey(source: SourceSpec): string | undefined {
-  return Object.entries(source.columns).find(
-    ([, c]) => c.identity?.class === "entity_key" && c.identity.entity === source.entity,
-  )?.[0];
+  return Object.entries(source.columns).find(([, c]) => c.identity?.class === "entity_key")?.[0];
 }
 
 /** Response key of a strict-anonymous survey; its distinct count is the k-anonymity support. */
@@ -151,24 +156,34 @@ function validateSource(
   if (columns.some((c) => c.pii && c.identity))
     fail("实名列不得同时声明为实体键或匿名键", "为实名展示列与主键分别建列");
   const personKeys = columns.filter(
-    (c) => c.identity?.class === "entity_key" && isPersonIdentity(c.identity),
+    (c) => c.identity?.class !== "anonymous_key" && isPersonIdentity(c.identity),
   );
-  if (ROLES_WITH_ENTITY.has(s.role)) {
-    if (!s.entity) fail(`（${s.role}）缺少 entity 声明`, "声明该源的实体类型");
-    else if (
-      !columns.some((c) => c.identity?.class === "entity_key" && c.identity.entity === s.entity)
-    )
-      fail(`缺少实体「${s.entity}」的 entity_key 列`, "为主键列声明 identity");
-  }
+  const subjectKeys = columns.filter((c) => c.identity?.class === "entity_key");
+  if (ROLES_WITH_ENTITY.has(s.role) && !s.entity)
+    fail(`（${s.role}）缺少 entity 声明`, "声明该源的实体类型");
+  else if (ROLES_WITH_ENTITY.has(s.role) && subjectKeys.length !== 1)
+    fail(
+      `须且只能声明一个实体「${s.entity}」的 entity_key 列（当前 ${subjectKeys.length} 个）`,
+      "主体键声明为 entity_key，外键（如直属上级）声明为 reference_key",
+    );
+  if (subjectKeys.some((c) => c.identity!.entity !== s.entity))
+    fail("的 entity_key 只能标识本源主体实体", "引用其他实体的键请声明为 reference_key");
   if (s.role !== "entity_survival" && !s.org_scope)
     fail(`（${s.role}）缺少 org_scope`, "声明组织范围列以接受查看者行级权限");
   if (s.role === "entity_survival") {
     if (s.org_scope) fail("是全局存续流，不得声明 org_scope", "移除 org_scope");
-    if (s.sensitivity?.length || columns.some((c) => c.pii || c.sensitivity?.length))
-      fail("是全局存续流，不得包含敏感或实名列", "仅保留实体键、时间与在职状态列");
-    for (const c of Object.keys(s.columns))
-      if (otherOrgColumns.has(c))
-        fail(`是全局存续流，不得暴露其他组织属性列「${c}」`, "移除组织归属类列");
+    if (s.sensitivity?.length) fail("是全局存续流，不得声明敏感域", "移除 sensitivity");
+    for (const [name, c] of Object.entries(s.columns)) {
+      if (c.identity?.class === "entity_key" || name === s.time_column) continue;
+      const plain = c.scalar === "string" || c.scalar === "boolean";
+      if (!plain || c.identity || c.pii || c.quantity || c.sensitivity?.length)
+        fail(
+          `是全局存续流，列「${name}」只能是普通文本或布尔状态列`,
+          "仅保留实体键、时间与在职状态列",
+        );
+      if (otherOrgColumns.has(name))
+        fail(`是全局存续流，不得暴露其他组织属性列「${name}」`, "移除组织归属类列");
+    }
   }
   if (s.role === "org_aggregate" && personKeys.length)
     fail("是组织级事实，不得包含个人实体键", "移除个人主键列");
@@ -188,10 +203,18 @@ function validateSource(
   if (s.k_anonymity && (s.role === "entity_survival" || s.role === "org_aggregate"))
     fail(`（${s.role}）不得声明 k_anonymity`, "k 匿名只约束逐个体数据源与匿名问卷");
   if (s.privacy_tier === "strict_anonymous") {
+    if ((s.k_anonymity ?? 0) < 2)
+      fail("为强匿名源，必须声明不小于 2 的整数 k_anonymity", "设置 k_anonymity，例如 5");
     if (!s.safe_slice_dimensions?.length)
       fail("为强匿名源，必须声明 safe_slice_dimensions", "列出允许切片的维度");
-    for (const c of s.safe_slice_dimensions ?? [])
+    for (const c of s.safe_slice_dimensions ?? []) {
       if (!has(c)) fail(`的安全切片维度「${c}」未声明`, "补充列定义");
+      else if (s.columns[c]!.identity || s.columns[c]!.pii)
+        fail(
+          `的安全切片维度「${c}」不得是身份键或实名列`,
+          "从 safe_slice_dimensions 中移除身份键与实名列",
+        );
+    }
   }
   return out;
 }

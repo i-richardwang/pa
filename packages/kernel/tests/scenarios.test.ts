@@ -125,13 +125,14 @@ describe("scenario 2: promoted cohort retention with transfer-safe RLS", () => {
     const result = await run(cohortSplitUnit(), VIEWERS.deptA, { kind: "point", at: "2026-11" });
     const truth = await fx.query(`
       WITH cohort AS (
-        SELECT DISTINCT employee_id FROM ${P.promo}
-        WHERE promotion_date BETWEEN DATE '2025-01-01' AND DATE '2025-12-31' AND starts_with(dept_path, '/1/10/')),
+        SELECT employee_id, arg_max(department_id, promotion_date) AS department_id FROM ${P.promo}
+        WHERE promotion_date BETWEEN DATE '2025-01-01' AND DATE '2025-12-31' AND starts_with(dept_path, '/1/10/')
+        GROUP BY employee_id),
       now AS (
-        SELECT employee_id, dept_path FROM ${P.snap}
+        SELECT employee_id, dept_path, department_id FROM ${P.snap}
         WHERE snapshot_month = DATE '2026-11-01' AND employee_type = 'regular')
       SELECT CASE
-          WHEN starts_with(now.dept_path, '/1/10/') THEN 'retained_in_dept_a'
+          WHEN starts_with(now.dept_path, '/1/10/') AND now.department_id = cohort.department_id THEN 'retained_in_dept'
           WHEN now.employee_id IS NOT NULL THEN 'transferred_active_elsewhere'
           ELSE 'left_company' END AS status,
         count(*) AS employees
@@ -142,7 +143,7 @@ describe("scenario 2: promoted cohort retention with transfer-safe RLS", () => {
     );
     const statuses = plain(result.rows).map((r) => r.status);
     assert.ok(statuses.includes("transferred_active_elsewhere"));
-    assert.ok(statuses.includes("retained_in_dept_a"));
+    assert.ok(statuses.includes("retained_in_dept"));
   });
 
   test("the same manager cannot read other-org attributes from the survival stream", async () => {
@@ -192,7 +193,7 @@ describe("scenario 2: promoted cohort retention with transfer-safe RLS", () => {
     assert.equal(row!.cohort, expected.cohort);
     assert.equal(row!.retained, expected.retained);
     assert.equal(round(row!.retention_rate), round(expected.retained! / expected.cohort!));
-    const censored = result.meta.censored_counts.reduce((s, c) => s + c.count, 0);
+    const censored = result.meta.censored_counts.reduce((s, c) => s + (c.count ?? 0), 0);
     assert.ok(expected.censored! > 0);
     assert.equal(censored, expected.censored);
     assert.deepEqual(result.audit.censored_counts, result.meta.censored_counts);

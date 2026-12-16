@@ -138,7 +138,8 @@ function GovernanceStrip({ payload }: { payload: CrystalBoxPayload }) {
     ? marks
     : Object.entries(payload.effective_watermarks).map(([k, v]) => `${k} ${v}`);
   const suppressed = payload.meta.suppressed_cell_count;
-  const censored = payload.meta.censored_counts.reduce((n, c) => n + c.count, 0);
+  const censored = payload.meta.censored_counts.reduce((n, c) => n + (c.count ?? 0), 0);
+  const censorHidden = payload.meta.censored_counts.some((c) => c.suppressed);
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       <span className={pill}>
@@ -152,6 +153,11 @@ function GovernanceStrip({ payload }: { payload: CrystalBoxPayload }) {
       {censored > 0 && (
         <span className={pill} data-governance="censored">
           已排除 {censored} 条未满观察窗样本
+        </span>
+      )}
+      {censorHidden && (
+        <span className={pill} data-governance="censored">
+          少于最小样本量的未满观察窗样本数已隐藏
         </span>
       )}
     </div>
@@ -188,12 +194,17 @@ function ValueCell({
   );
 }
 
-function drillCell(row: Record<string, KernelCell>, columns: OutputColumn[]): CrystalDrillCell {
+/** Cell coordinates keyed by the kernel's drilldown dimensions, not every dimension column. */
+function drillCell(row: Record<string, KernelCell>, payload: CrystalBoxPayload): CrystalDrillCell {
+  const columns: OutputColumn[] = payload.columns;
+  const dims = new Set(
+    payload.drilldown_dimensions ?? columns.filter((c) => c.role === "dimension").map((c) => c.key),
+  );
   const coordinates: Record<string, Scalar> = {};
   let clockLabel: string | undefined;
   for (const c of columns) {
     const value = row[c.key]?.value ?? null;
-    if (c.role === "dimension") coordinates[c.key] = value;
+    if (dims.has(c.key)) coordinates[c.key] = value;
     else if (c.role === "clock" && typeof value === "string") clockLabel = value;
   }
   return clockLabel === undefined ? { coordinates } : { coordinates, clockLabel };
@@ -216,7 +227,7 @@ function KpiStage({
             <ValueCell
               cell={row[c.key]}
               column={c}
-              onDrill={onDrill ? () => onDrill(drillCell(row, payload.columns)) : undefined}
+              onDrill={onDrill ? () => onDrill(drillCell(row, payload)) : undefined}
             />
           </div>
         </div>
@@ -303,7 +314,7 @@ function TableStage({
                     column={c}
                     onDrill={
                       onDrill && c.role === "measure"
-                        ? () => onDrill(drillCell(row, payload.columns))
+                        ? () => onDrill(drillCell(row, payload))
                         : undefined
                     }
                   />

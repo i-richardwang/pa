@@ -1,6 +1,5 @@
 import type { Catalog, PublicationManifest } from "./catalog.ts";
 import {
-  instantiateCall,
   nodeInputs,
   parseUnit,
   primaryInput,
@@ -19,6 +18,7 @@ import {
   type RegressionAssertion,
   type UnitResolver,
 } from "./ir.ts";
+import { expandCalls, latestWatermark, linkCalls } from "./linker.ts";
 import {
   rawNames,
   renderBinding,
@@ -58,6 +58,13 @@ export class UnitRegistry implements UnitResolver {
         `单元《${unit.title}》的状态「${unit.status}」与空间「${unit.space}」不匹配`,
         "认证单元只能位于 certified 空间，草稿与派生单元只能位于 personal / project 空间",
       );
+    const floating = unit.nodes.find((n) => n.op === "call" && !n.version);
+    if (unit.status === "certified" && floating)
+      throw lifecycleError(
+        "认证单元内的 call 必须显式锁定被调用单元的版本号",
+        "请在 call 上写明 version，或通过 crystallize 自动锁定",
+        floating.id,
+      );
     const versions = this.units.get(unit.id) ?? [];
     if (versions.some((v) => v.version === unit.version))
       throw lifecycleError(
@@ -92,52 +99,86 @@ export class UnitRegistry implements UnitResolver {
   }
 }
 
-const MAX_DEPTH = 8;
-
 /** Recursively expands `call` nodes; the callee output takes the call node's id. */
 export function unfold(unit: AnalysisUnit, registry: UnitResolver): AnalysisUnit {
-  // Namespaces follow the original call path so a renamed callee output never collides.
-  const expand = (
-    nodes: GraphNode[],
-    namespaces: Map<string, string>,
-    stack: string[],
-  ): GraphNode[] => {
-    const out: GraphNode[] = [];
-    for (const node of nodes) {
-      if (node.op !== "call") {
-        out.push(node);
-        continue;
-      }
-      const callee = registry.resolve(node.unit_id, node.version);
-      if (!callee)
-        throw new KernelError([
-          diagnostic(
-            "REFERENCE_UNKNOWN",
-            node.id,
-            `被调用单元「${node.unit_id}」不存在`,
-            "请先登记该单元",
-          ),
-        ]);
-      if (stack.includes(callee.id) || stack.length >= MAX_DEPTH)
-        throw new KernelError([
-          diagnostic("GRAPH_INVALID", node.id, "调用链成环或过深", "移除循环调用"),
-        ]);
-      const prefix = namespaces.get(node.id) ?? `${node.id}__`;
-      const inst = instantiateCall(node, callee, node.id, prefix);
-      if (inst.diagnostics.length) throw new KernelError(inst.diagnostics);
-      const inner = new Map(
-        callee.nodes
-          .filter((n) => n.op === "call")
-          .map((n) => [
-            n.id === callee.output ? node.id : `${prefix}${n.id}`,
-            `${prefix}${n.id}__`,
-          ]),
-      );
-      out.push(...expand(inst.nodes, inner, [...stack, callee.id]));
-    }
-    return out;
+  const diagnostics: KernelDiagnostic[] = [];
+  const nodes = expandCalls(unit, registry, diagnostics);
+  if (!nodes) throw new KernelError(diagnostics);
+  return parseUnit({ ...unit, nodes });
+}
+
+/** Machine-independent logical table mapping: keeps relative paths intact and strips publication prefixes from absolute paths. */
+function stableTableRef(ref: string): string {
+  const normalized = ref.replaceAll("\\", "/");
+  const absolute = normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized);
+  if (!absolute) return normalized;
+  const versioned = /^.*?\/versions\/[^/]+\/(.+)$/.exec(normalized);
+  if (versioned) return versioned[1]!;
+  return normalized.split("/").at(-1)!;
+}
+
+/**
+ * Canonical logic closure of a unit: its fully unfolded graph, params and output plus the specs
+ * of every catalog source it reads. Equal closures compute equal results on equal data.
+ */
+export function logicClosure(unit: AnalysisUnit, registry: UnitResolver, catalog: Catalog) {
+  const full = unfold(unit, registry);
+  const read = full.nodes.flatMap(
+    (n) => (n.op === "attach_survival" ? n.source : rootSource(n)) ?? [],
+  );
+  const sources = [...new Set(read)].toSorted().map((id) => {
+    const spec = catalog.sources[id];
+    if (!spec) return [id, null] as const;
+    const { logical_table_ref, ...rest } = spec;
+    return [
+      id,
+      { ...rest, table_ref: logical_table_ref ?? stableTableRef(spec.table_ref) },
+    ] as const;
+  });
+  return canonical({
+    params: full.params,
+    nodes: full.nodes,
+    output: full.output,
+    sources: Object.fromEntries(sources),
+  });
+}
+
+/** Pins every `call` in `unit` to the exact callee version it currently resolves to. */
+export function pinUnitCalls(unit: AnalysisUnit, registry: UnitResolver): AnalysisUnit {
+  return {
+    ...unit,
+    nodes: unit.nodes.map((n) => {
+      if (n.op !== "call" || n.version) return n;
+      const callee = registry.resolve(n.unit_id);
+      return callee ? { ...n, version: callee.version } : n;
+    }),
   };
-  return parseUnit({ ...unit, nodes: expand(unit.nodes, new Map(), [unit.id]) });
+}
+
+/** Pins every `call` to the exact certified callee version it resolves to today. */
+function pinCalls(
+  nodes: GraphNode[],
+  registry: UnitResolver,
+  diagnostics: KernelDiagnostic[],
+): GraphNode[] {
+  return nodes.map((n) => {
+    if (n.op !== "call") return n;
+    const callee = registry.resolve(n.unit_id, n.version);
+    if (!callee)
+      diagnostics.push(
+        diagnostic("REFERENCE_UNKNOWN", n.id, `被调用单元「${n.unit_id}」不存在`, "请先登记该单元"),
+      );
+    else if (callee.status !== "certified")
+      diagnostics.push(
+        diagnostic(
+          "LIFECYCLE_INVALID",
+          n.id,
+          `认证单元只能调用认证口径，《${callee.title}》仍是${callee.status === "draft" ? "草稿" : "派生"}`,
+          "请先结晶被调用单元，或把其步骤直接并入本单元",
+        ),
+      );
+    return callee ? { ...n, version: callee.version } : n;
+  });
 }
 
 export interface LiftParamSpec {
@@ -194,7 +235,10 @@ export type LifecycleResult =
   | { ok: true; unit: AnalysisUnit }
   | { ok: false; diagnostics: KernelDiagnostic[] };
 
-/** Lifts literals into typed params, seals the unit as certified, and proves it type-checks. */
+/**
+ * Lifts literals into typed params, pins every call to its certified callee version, seals the
+ * unit as certified, and proves it type-checks.
+ */
 export function crystallize(draft: AnalysisUnit, options: CrystallizeOptions): LifecycleResult {
   let nodes = draft.nodes;
   const params: ParamDef[] = [...draft.params];
@@ -224,6 +268,7 @@ export function crystallize(draft: AnalysisUnit, options: CrystallizeOptions): L
       );
     params.push({ name: spec.name, type: spec.type, title: spec.title, default: spec.value });
   }
+  nodes = pinCalls(nodes, options.validation.registry, diagnostics);
   if (diagnostics.length) return { ok: false, diagnostics };
   const unit: AnalysisUnit = {
     ...draft,
@@ -445,6 +490,13 @@ export interface UnitDiffEntry {
   category: DiffCategory;
   node_id: string;
   description: string;
+  /** Canonical node or param definition before / after the change. */
+  before?: unknown;
+  after?: unknown;
+  /** Right-branch node of an inserted join, summarized in that join's entry. */
+  group_with?: string;
+  /** Downstream consumers rewired directly to consume this inserted refinement node. */
+  rewired?: { node_id: string; before_inputs: string[]; after_inputs: string[] }[];
 }
 
 export interface UnitDiff {
@@ -468,9 +520,11 @@ function nodeTitle(n: GraphNode | undefined, fallback: string): string {
   return n.label ?? rootSource(n) ?? n.id;
 }
 
+/** `branch`: right-branch nodes added with a join; their predicates qualify its description. */
 function addedDescription(
   n: GraphNode,
   byId: Map<string, GraphNode>,
+  branch: GraphNode[] = [],
 ): { category: DiffCategory; text: string } {
   switch (n.op) {
     case "filter":
@@ -480,17 +534,19 @@ function addedDescription(
       const keys = n.on
         .map((p) => (p.left === p.right ? p.left : `${p.left}=${p.right}`))
         .join("、");
+      const preds = branch.flatMap((b) => (b.op === "filter" ? [renderExpr(b.predicate)] : []));
+      const where = preds.length ? `（条件：${preds.join(" 且 ")}）` : "";
       if (n.join_type === "semi")
         return {
           category: "join",
-          text: `+ 新增限定条件：仅保留在「${right}」中存在的记录（按 ${keys} 匹配）`,
+          text: `+ 新增限定条件：仅保留在「${right}」${where}中存在的记录（按 ${keys} 匹配）`,
         };
       if (n.join_type === "anti")
         return {
           category: "join",
-          text: `+ 新增排除条件：剔除在「${right}」中存在的记录（按 ${keys} 匹配）`,
+          text: `+ 新增排除条件：剔除在「${right}」${where}中存在的记录（按 ${keys} 匹配）`,
         };
-      return { category: "join", text: `+ 新增关联「${right}」（按 ${keys} 匹配）` };
+      return { category: "join", text: `+ 新增关联「${right}」${where}（按 ${keys} 匹配）` };
     }
     case "attach_survival":
       return {
@@ -521,7 +577,7 @@ const readerOf = (n: GraphNode) =>
 const cubeOf = (n: GraphNode) =>
   n.op === "aggregate" || n.op === "survey_summarize" ? n : undefined;
 
-function modifiedEntries(a: GraphNode, b: GraphNode): UnitDiffEntry[] {
+function modifiedEntries(a: GraphNode, b: GraphNode, rawAfter: GraphNode = b): UnitDiffEntry[] {
   const id = a.id;
   const title = nodeTitle(a, id);
   const entry = (category: DiffCategory, description: string): UnitDiffEntry => ({
@@ -529,13 +585,20 @@ function modifiedEntries(a: GraphNode, b: GraphNode): UnitDiffEntry[] {
     category,
     node_id: id,
     description,
+    before: a,
+    after: rawAfter,
   });
   if (a.op !== b.op) return [entry("node", `~ 步骤「${title}」类型改为 ${b.op}`)];
-  if (a.op === "filter" && b.op === "filter")
-    return [
-      entry("filter", `~ 修改限定条件：${renderExpr(a.predicate)} → ${renderExpr(b.predicate)}`),
-    ];
   const out: UnitDiffEntry[] = [];
+  if (a.op === "filter" && b.op === "filter" && canonical(a.predicate) !== canonical(b.predicate))
+    out.push(
+      entry("filter", `~ 修改限定条件：${renderExpr(a.predicate)} → ${renderExpr(b.predicate)}`),
+    );
+  const [ia, ib] = [nodeInputs(a), nodeInputs(b)];
+  if (canonical(ia) !== canonical(ib))
+    out.push(
+      entry("node", `~ 「${title}」的上游改为「${ib.join("、")}」（原为「${ia.join("、")}」）`),
+    );
   const [ra, rb] = [readerOf(a), readerOf(b)];
   if (ra && rb && canonical(ra.time) !== canonical(rb.time))
     out.push(
@@ -591,6 +654,11 @@ function modifiedEntries(a: GraphNode, b: GraphNode): UnitDiffEntry[] {
       group_by: undefined,
       measures: undefined,
       org_attribution: undefined,
+      predicate: undefined,
+      input: undefined,
+      left: undefined,
+      right: undefined,
+      inputs: undefined,
     });
   if (rest(a) !== rest(b))
     out.push(
@@ -628,48 +696,90 @@ export function diffUnits(
     }
     return cursor;
   };
-  const absorbed = new Set<string>();
+  // Right-branch nodes added with a join stay in `entries`, grouped under that join.
+  const absorbedBy = new Map<string, string>();
   for (const n of added) {
     if (n.op !== "join") continue;
     const stack = [n.right];
     while (stack.length) {
       const id = stack.pop()!;
-      if (!addedIds.has(id) || absorbed.has(id)) continue;
-      absorbed.add(id);
+      if (!addedIds.has(id) || absorbedBy.has(id)) continue;
+      absorbedBy.set(id, n.id);
       stack.push(...nodeInputs(derivedById.get(id)!));
     }
   }
-  const entries: UnitDiffEntry[] = [];
-  for (const n of added) {
-    if (absorbed.has(n.id)) continue;
-    const d = addedDescription(n, derivedById);
-    entries.push({ change: "added", category: d.category, node_id: n.id, description: d.text });
-  }
+  const rewiredBy = new Map<
+    string,
+    { node_id: string; before_inputs: string[]; after_inputs: string[] }[]
+  >();
+  const baseConsumers = new Map<string, Set<string>>();
+  for (const a of base.nodes)
+    for (const inp of nodeInputs(a))
+      baseConsumers.set(inp, new Set([...(baseConsumers.get(inp) ?? []), a.id]));
   const touchedBase = new Set<string>();
+  const baseModEntries: UnitDiffEntry[] = [];
   for (const a of base.nodes) {
     const b = derivedById.get(a.id);
     if (!b) {
       touchedBase.add(a.id);
-      entries.push({
+      baseModEntries.push({
         change: "removed",
         category: "node",
         node_id: a.id,
         description: `- 删除步骤「${nodeTitle(a, a.id)}」`,
+        before: a,
       });
       continue;
     }
     const comparable = renameNodeRefs(b, through, false);
+    const [ia, ib] = [nodeInputs(a), nodeInputs(b)];
+    if (canonical(ia) !== canonical(ib)) {
+      for (const inp of new Set(ib.filter((x) => addedIds.has(x) && through(x) !== x))) {
+        const list = rewiredBy.get(inp) ?? [];
+        list.push({ node_id: a.id, before_inputs: ia, after_inputs: ib });
+        rewiredBy.set(inp, list);
+      }
+    }
     const strip = (n: GraphNode) => canonical({ ...n, label: undefined });
     if (strip(a) === strip(comparable)) continue;
     touchedBase.add(a.id);
-    entries.push(...modifiedEntries(a, comparable));
+    baseModEntries.push(...modifiedEntries(a, comparable, b));
   }
+  const entries: UnitDiffEntry[] = [];
+  for (const n of added) {
+    const join = absorbedBy.get(n.id);
+    const branch = added.filter((x) => absorbedBy.get(x.id) === n.id);
+    const d = addedDescription(n, derivedById, branch);
+    const rewired = rewiredBy.get(n.id);
+    const parent = primaryInput(n);
+    const baseParent = parent ? through(parent) : undefined;
+    const allParentConsumers = baseParent
+      ? (baseConsumers.get(baseParent) ?? new Set())
+      : new Set<string>();
+    const partial =
+      !!rewired?.length && allParentConsumers.size > 1 && rewired.length < allParentConsumers.size;
+    const scopeNote = partial
+      ? `（仅作用于「${rewired!.map((r) => nodeTitle(baseById.get(r.node_id), r.node_id)).join("、")}」）`
+      : "";
+    entries.push({
+      change: "added",
+      category: d.category,
+      node_id: n.id,
+      description: `${d.text}${scopeNote}`,
+      after: n,
+      ...(join && { group_with: join }),
+      ...(rewired?.length && { rewired }),
+    });
+  }
+  entries.push(...baseModEntries);
   if (through(derived.output) !== base.output)
     entries.push({
       change: "modified",
       category: "output",
       node_id: derived.output,
       description: `~ 输出改为「${nodeTitle(derivedById.get(derived.output), derived.output)}」`,
+      before: base.output,
+      after: derived.output,
     });
   const baseParams = new Map(base.params.map((p) => [p.name, p]));
   for (const p of derived.params) {
@@ -680,6 +790,7 @@ export function diffUnits(
         category: "param",
         node_id: "",
         description: `+ 新增参数「${p.title}」`,
+        after: p,
       });
     else if (canonical(old) !== canonical(p))
       entries.push({
@@ -687,6 +798,8 @@ export function diffUnits(
         category: "param",
         node_id: "",
         description: `~ 参数「${p.title}」默认值：${JSON.stringify(old.default)} → ${JSON.stringify(p.default)}`,
+        before: old,
+        after: p,
       });
   }
   for (const p of base.params)
@@ -696,6 +809,7 @@ export function diffUnits(
         category: "param",
         node_id: "",
         description: `- 删除参数「${p.title}」`,
+        before: p,
       });
   const unchanged = base.nodes.length - touchedBase.size;
   return {
@@ -704,7 +818,7 @@ export function diffUnits(
     unchanged_steps: unchanged,
     summary: renderDiffSummary(
       baseUnit,
-      entries.map((e) => e.description),
+      entries.flatMap((e) => (e.group_with ? [] : [e.description])),
       unchanged,
     ),
   };
@@ -725,33 +839,30 @@ export interface ArtifactDriftReport {
   vintage:
     | { status: "following" | "current"; resolved_vintage: string; current_vintage: string }
     | { status: "drifted"; resolved_vintage: string; current_vintage: string };
+  /**
+   * Pinned logic only: the recorded digest of the full closure (callees and source specs) against
+   * today's, catching drift the root version alone cannot show.
+   */
+  closure?: { status: "current" | "drifted"; recorded_digest: string; current_digest: string };
   /** Clock resolution is reported for transparency and never counted as drift. */
   clock: { mode: "relative" | "fixed"; resolved: ClockSpec };
 }
 
-function anchorOf(unit: AnalysisUnit): string | undefined {
-  const byId = new Map(unit.nodes.map((n) => [n.id, n]));
-  let cursor: string | undefined = unit.output;
-  for (let i = 0; cursor && i <= unit.nodes.length; i++) {
-    const n = byId.get(cursor);
-    if (!n) return undefined;
-    const source = rootSource(n);
-    if (source) return source;
-    cursor = primaryInput(n);
-  }
-  return undefined;
-}
-
-/** Reports logic and vintage drift of a saved artifact independently of its clock pin. */
+/**
+ * Reports logic and vintage drift of a saved artifact independently of its clock pin; `digest`
+ * (the host's `logicDigest`) enables the closure check of pinned logic.
+ */
 export function checkArtifactDrift(
   artifact: SavedArtifactSpec,
   registry: UnitRegistry,
   manifest: PublicationManifest,
+  digest?: (unit: AnalysisUnit) => string,
 ): ArtifactDriftReport {
   const pin = artifact.logic_pin;
   const latest = registry.resolve(pin.unit_id);
   if (!latest) throw lifecycleError(`制品引用的单元「${pin.unit_id}」不存在`, "请检查 logic_pin");
   let logic: ArtifactDriftReport["logic"];
+  let closure: ArtifactDriftReport["closure"];
   if (pin.mode === "follow")
     logic = {
       status: "following",
@@ -763,6 +874,11 @@ export function checkArtifactDrift(
     const pinned = registry.resolve(pin.unit_id, pin.version);
     if (!pinned)
       throw lifecycleError(`制品锁定的版本 ${pin.version} 不存在`, "请检查 logic_pin.version");
+    if (pin.logic_digest && digest) {
+      const current = digest(pinned);
+      const status = current === pin.logic_digest ? "current" : "drifted";
+      closure = { status, recorded_digest: pin.logic_digest, current_digest: current };
+    }
     logic =
       pinned.version === latest.version
         ? {
@@ -796,6 +912,7 @@ export function checkArtifactDrift(
     artifact_id: artifact.id,
     logic,
     vintage,
+    ...(closure && { closure }),
     clock: {
       mode: artifact.clock_pin.mode,
       resolved: resolveArtifactClock(artifact.clock_pin, latest, registry, manifest),
@@ -803,13 +920,16 @@ export function checkArtifactDrift(
   };
 }
 
-/** Resolves a clock pin for `unit` against the watermark of its anchor source in `manifest`. */
+/** Resolves a trailing clock pin against the watermark `latest` would resolve to for `unit`. */
 export function resolveArtifactClock(
   pin: SavedArtifactSpec["clock_pin"],
   unit: AnalysisUnit,
   registry: UnitResolver,
   manifest: PublicationManifest,
 ): ClockSpec {
-  const anchor = anchorOf(unfold(unit, registry));
-  return resolveClockPin(pin, anchor ? manifest.watermarks[anchor] : undefined);
+  if (pin.mode === "fixed" || pin.spec.kind === "latest") return resolveClockPin(pin, undefined);
+  const diagnostics: KernelDiagnostic[] = [];
+  const linked = linkCalls(unit, registry, diagnostics);
+  if (!linked) throw new KernelError(diagnostics);
+  return resolveClockPin(pin, latestWatermark(linked, unit.output, manifest.watermarks));
 }

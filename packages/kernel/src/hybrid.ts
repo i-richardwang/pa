@@ -7,6 +7,7 @@ import {
   parseTimeExpr,
 } from "./expr_parser.ts";
 import {
+  SAFE_RATIO_WHERE,
   validateUnit,
   type AnalysisUnit,
   type ColumnSpec,
@@ -428,6 +429,12 @@ function compileMeasure(value: unknown, nodeId: string, name: string): MeasureSp
       nodeId,
       `指标「${name}」必须是结构化对象，不能写成算式字符串${typeof value === "string" ? `「${value}」` : ""}`,
       `写作 { "op": "count_distinct", "column": "...", "where": "..." }；比率用 { "op": "safe_ratio", "numerator": {...}, "denominator": {...} }，聚合后的算术请在后续 derive 步骤完成`,
+    );
+  if (value.op === "safe_ratio" && value.where !== undefined)
+    throw syntax(
+      nodeId,
+      `指标「${name}」：${SAFE_RATIO_WHERE}`,
+      '写作 { "op": "safe_ratio", "numerator": { "op": "count", "where": "..." }, "denominator": { "op": "count" } }',
     );
   const out: Rec = { ...value };
   if (value.where !== undefined) out.where = leafExpr(value.where, nodeId);
@@ -994,12 +1001,13 @@ function formatCallArg(arg: Expr | TimeExpr): HybridArg {
 }
 
 function formatMeasure(m: MeasureSpec): HybridMeasure {
-  return {
-    ...m,
-    ...(m.where ? { where: formatLeaf(m.where) } : {}),
-    ...(m.numerator ? { numerator: formatMeasure(m.numerator) } : {}),
-    ...(m.denominator ? { denominator: formatMeasure(m.denominator) } : {}),
-  };
+  if (m.op === "safe_ratio")
+    return {
+      ...m,
+      numerator: formatMeasure(m.numerator),
+      denominator: formatMeasure(m.denominator),
+    };
+  return { ...m, ...(m.where ? { where: formatLeaf(m.where) } : {}) };
 }
 
 const formatOrder = (order: OrderSpec[]) => order.map((o) => `${o.column} ${o.direction}`);
@@ -1166,8 +1174,14 @@ function formatStep(node: GraphNode): HybridStep {
   }
 }
 
-/** Canonical Strict-Op Hybrid view of a unit; `compileHybridUnit` inverts it exactly. */
-export function formatHybridUnit(unit: AnalysisUnit): HybridUnit {
+/**
+ * Canonical Strict-Op Hybrid view of a unit; `compileHybridUnit` inverts it exactly. Published
+ * cards omit `assertions`: their expected values were recorded under the author's scope.
+ */
+export function formatHybridUnit(
+  unit: AnalysisUnit,
+  { include_assertions = true }: { include_assertions?: boolean } = {},
+): HybridUnit {
   return {
     id: unit.id,
     title: unit.title,
@@ -1179,6 +1193,6 @@ export function formatHybridUnit(unit: AnalysisUnit): HybridUnit {
     steps: unit.nodes.map(formatStep),
     output: unit.output,
     ...(unit.lineage !== undefined ? { lineage: unit.lineage } : {}),
-    ...(unit.assertions !== undefined ? { assertions: unit.assertions } : {}),
+    ...(include_assertions && unit.assertions !== undefined ? { assertions: unit.assertions } : {}),
   };
 }

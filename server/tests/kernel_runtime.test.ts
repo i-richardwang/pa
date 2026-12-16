@@ -1,13 +1,14 @@
 import { strict as assert } from "node:assert";
-import { rename, rm } from "node:fs/promises";
+import { copyFile, mkdir, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { CrystalBoxPayloadSchema, INSTRUCTION_LAYER_HEADINGS, type KernelRow } from "@pa/kernel";
 import type { Principal } from "../src/engine/access_control.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { serveKernelMcp } from "../src/kernel/mcp_v3.ts";
-import type { AnalyzeResult, AnalyzeSuccess, KernelService } from "../src/kernel/service.ts";
+import { KernelService, type AnalyzeResult, type AnalyzeSuccess } from "../src/kernel/service.ts";
 import { principalToViewer } from "../src/kernel/viewer_adapter.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
@@ -75,7 +76,7 @@ const byDepartment = {
 test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON constraints", async () => {
   const db = await openSqlite(":memory:");
   try {
-    assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7]);
+    assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8]);
     const tables = (
       db
         .prepare(
@@ -692,7 +693,9 @@ test("manageArtifacts pins logic, vintage and clock independently and re-runs pi
       artifact: { id: string; logic_pin: unknown; vintage_pin: unknown; clock_pin: unknown };
     };
     const id = saved.artifact.id;
-    assert.deepEqual(saved.artifact.logic_pin, {
+    const { logic_digest, ...logicPin } = saved.artifact.logic_pin as { logic_digest: string };
+    assert.match(logic_digest, /^[0-9a-f]{64}$/);
+    assert.deepEqual(logicPin, {
       mode: "pinned",
       unit_id: "headcount_by_org",
       unit_version: "1",
@@ -1239,4 +1242,939 @@ test("serveKernelMcp exposes the five atomic tools and the Crystal card over JSO
       uri: "ui://pa/crystal.html",
     });
     assert.equal(resource.contents[0].text, "<title>crystal</title>");
+  }));
+
+test("a fixed clock saved from latest is frozen and never drifts across publications", () =>
+  withKernel(async ({ service, publish }) => {
+    const run = ok(await certified(service, admin, "latest"));
+    assert.deepEqual(run.meta.clock_points, ["2026-11"]);
+    const saved = (await service.manageArtifacts(admin, {
+      action: "save",
+      run_id: run.run_id,
+      vintage_mode: "latest",
+    })) as { artifact: { id: string; clock_pin: { clock_spec: unknown } } };
+    assert.deepEqual(saved.artifact.clock_pin.clock_spec, { kind: "point", at: "2026-11" });
+    await publish(VINTAGE_2, { watermarks: { staff: "2026-12", survival: "2026-12" } });
+    assert.deepEqual(ok(await certified(service, admin, "latest")).meta.clock_points, ["2026-12"]);
+    const replay = (await service.manageArtifacts(admin, {
+      action: "run",
+      artifact_id: saved.artifact.id,
+    })) as AnalyzeSuccess & { resolved_pins: { clock: { clock_spec: unknown } } };
+    assert.equal(replay.publication_version, VINTAGE_2);
+    assert.deepEqual(replay.resolved_pins.clock.clock_spec, { kind: "point", at: "2026-11" });
+    assert.deepEqual(replay.meta.clock_points, ["2026-11"]);
+    assert.deepEqual(plain(replay.rows), plain(run.rows));
+  }));
+
+test("a cached Crystal payload is withheld once the caller's scope no longer covers it", () =>
+  withKernel(async ({ service }) => {
+    const run = ok(await certified(service, admin));
+    const payload = await service.getCrystalPayload(admin, run.run_id);
+    assert.equal(payload.run_id, run.run_id);
+    const demoted: Principal = {
+      ...admin,
+      role: "analyst",
+      orgScope: { kind: "scoped", organizations: ["Org A"] },
+    };
+    await rejectsWith(service.getCrystalPayload(demoted, run.run_id), 403, "FORBIDDEN");
+    const scoped = ok(await certified(service, analystA));
+    assert.ok(await service.getCrystalPayload(analystA, scoped.run_id));
+    const narrowed: Principal = {
+      ...analystA,
+      orgScope: { kind: "scoped", department_ids: ["D11"] },
+    };
+    await rejectsWith(service.getCrystalPayload(narrowed, scoped.run_id), 403, "FORBIDDEN");
+  }));
+
+test("workspace instructions omit sources and columns outside the viewer's sensitivities", () =>
+  withKernel(async ({ service }) => {
+    const instructions = async (p: Principal) =>
+      ((await service.discoverWorkspace(p)) as { instructions?: string }).instructions ?? "";
+    assert.match(await instructions(admin), /`perf_rating`/);
+    const scoped = await instructions(analystA);
+    assert.doesNotMatch(scoped, /perf_rating|restricted_perf/);
+    assert.match(scoped, /`job_level`/);
+  }));
+
+test("Crystal cards strip regression assertions and key drilldown by lineage dimensions", () =>
+  withKernel(async ({ service }) => {
+    const run = ok(await certified(service, admin));
+    const card = await service.getCrystalPayload(admin, run.run_id);
+    assert.equal(card.hybrid_unit.assertions, undefined);
+    const labelled = ok(
+      await service.analyze(admin, {
+        mode: "compose",
+        clock: "2026-10",
+        query: {
+          title: "带标签的组织人数",
+          steps: [
+            { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+            {
+              id: "by_org",
+              op: "aggregate",
+              from: "base",
+              by: ["org_name"],
+              measures: { headcount: { op: "count_distinct", column: "employee_id" } },
+            },
+            { id: "labelled", op: "derive", from: "by_org", cols: { org_label: "org_name" } },
+          ],
+        },
+      }),
+    );
+    const payload = await service.getCrystalPayload(admin, labelled.run_id);
+    assert.ok(payload.can_drilldown);
+    assert.deepEqual(
+      payload.columns.filter((c) => c.role === "dimension").map((c) => c.key),
+      ["org_name", "org_label"],
+    );
+    assert.deepEqual(payload.drilldown_dimensions, ["org_name"]);
+    const page = await service.inspectRecords(admin, {
+      run_id: labelled.run_id,
+      cell_coordinates: { org_name: "Org A" },
+    });
+    assert.ok(page.rows.length > 0);
+  }));
+
+const SNAPSHOT_CATALOG = {
+  sources: {
+    ...CATALOG.sources,
+    staff: {
+      ...CATALOG.sources.staff,
+      columns: {
+        ...CATALOG.sources.staff.columns,
+        org_name: { scalar: "string", title: "组织（发布快照）" },
+      },
+    },
+  },
+};
+const VINTAGE_3 = "20261220T000000Z";
+
+test("historical replays read the catalog snapshotted into their publication", () =>
+  withKernel(async ({ service, publish }) => {
+    await publish(VINTAGE_2, { catalog: SNAPSHOT_CATALOG });
+    const title = (r: AnalyzeSuccess) => r.columns.find((c) => c.key === "org_name")?.title;
+    const run = ok(await certified(service, admin));
+    assert.equal(title(run), "组织（发布快照）");
+    const saved = (await service.manageArtifacts(admin, {
+      action: "save",
+      run_id: run.run_id,
+    })) as {
+      artifact: { id: string };
+    };
+    await publish(VINTAGE_3);
+    assert.equal(title(ok(await certified(service, admin))), "组织");
+    const replay = (await service.manageArtifacts(admin, {
+      action: "run",
+      artifact_id: saved.artifact.id,
+    })) as AnalyzeSuccess;
+    assert.equal(replay.publication_version, VINTAGE_2);
+    assert.equal(title(replay), "组织（发布快照）");
+  }));
+
+test("artifact drift covers the logic closure: transitive callees and catalog rules", () =>
+  withKernel(async ({ service, publish }) => {
+    type Drift = { logic: { status: string }; closure?: { status: string } };
+    const drift = async (id: string) =>
+      (
+        (await service.manageArtifacts(admin, { action: "check_drift", artifact_id: id })) as {
+          drift: Drift;
+        }
+      ).drift;
+    const save = async (result: AnalyzeResult) =>
+      (
+        (await service.manageArtifacts(admin, { action: "save", run_id: ok(result).run_id })) as {
+          artifact: { id: string };
+        }
+      ).artifact.id;
+    const rooted = await save(await certified(service, admin));
+    const caller = await save(
+      await service.analyze(admin, {
+        mode: "compose",
+        clock: "2026-10",
+        query: {
+          title: "调用在职人数",
+          steps: [{ id: "hc", op: "call", unit_id: "headcount_by_org", args: {} }],
+        },
+      }),
+    );
+    for (const id of [rooted, caller])
+      assert.deepEqual(
+        [(await drift(id)).logic.status, (await drift(id)).closure?.status],
+        ["current", "current"],
+      );
+    const v2 = await service.crystallize(admin, {
+      query: { ...HEADCOUNT_V2 },
+      id: "headcount_by_org",
+      title: "在职人数（按组织）",
+      version: "2",
+      assertions: [
+        {
+          id: "org_a_october",
+          description: "Org A 10 月 P5/P6 在职 6 人",
+          clock: { kind: "point", at: "2026-10" },
+          row_where: { org_name: "Org A" },
+          column: "headcount",
+          expect: 6,
+        },
+      ],
+      validation_clock: "2026-10",
+    });
+    assert.ok(v2.ok, JSON.stringify(v2));
+    // Pinned draft callers auto-pin callee version 1 at execution time and replay v1 identically.
+    assert.deepEqual(
+      [(await drift(caller)).logic.status, (await drift(caller)).closure?.status],
+      ["current", "current"],
+    );
+    const replayedCaller = (await service.manageArtifacts(admin, {
+      action: "run",
+      artifact_id: caller,
+    })) as AnalyzeSuccess;
+    assert.deepEqual(plain(replayedCaller.rows), [
+      { org_name: "Org A", headcount: 6 },
+      { org_name: "Org B", headcount: 4 },
+    ]);
+    assert.equal((await drift(rooted)).closure?.status, "current");
+    const ruleChange = structuredClone(CATALOG);
+    delete (ruleChange.sources.staff as { default_predicate?: unknown }).default_predicate;
+    await publish(VINTAGE_2, { catalog: ruleChange });
+    assert.equal((await drift(rooted)).closure?.status, "drifted");
+    // Replaying pinned logic against a vintage whose catalog rule changed refuses silent drift.
+    await rejectsWith(
+      service.manageArtifacts(admin, {
+        action: "run",
+        artifact_id: rooted,
+        vintage_override: "latest",
+      }),
+      409,
+      "CONFLICT",
+    );
+  }));
+
+test("current governance tightenings block historical cards and replays, and workspace hides unauthorized sources", () =>
+  withKernel(async ({ service, publish }) => {
+    const query = {
+      title: "P5人数",
+      steps: [
+        { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+        { id: "p5", op: "filter", from: "base", where: "job_level = 'P5'" },
+        {
+          id: "m",
+          op: "aggregate",
+          from: "p5",
+          by: ["org_name"],
+          measures: { n: { op: "count" } },
+        },
+      ],
+    };
+    const v1Run = ok(await service.analyze(analystA, { mode: "compose", clock: "2026-10", query }));
+    const saved = (await service.manageArtifacts(analystA, {
+      action: "save",
+      run_id: v1Run.run_id,
+    })) as { artifact: { id: string } };
+
+    // V2 tightens job_level to a restricted sensitivity domain.
+    const tightened = structuredClone(CATALOG);
+    (tightened.sources.staff.columns.job_level as { sensitivity?: string[] }).sensitivity = [
+      "restricted_level",
+    ];
+    await publish(VINTAGE_2, { catalog: tightened });
+
+    const current = await service.analyze(analystA, { mode: "compose", clock: "2026-10", query });
+    assert.equal(current.ok, false);
+    await rejectsWith(service.getCrystalPayload(analystA, v1Run.run_id), 403, "FORBIDDEN");
+    const replay = (await service.manageArtifacts(analystA, {
+      action: "run",
+      artifact_id: saved.artifact.id,
+    })) as AnalyzeResult;
+    assert.equal(replay.ok, false);
+    if (!replay.ok)
+      assert.ok(replay.diagnostics.some((d) => d.code === "SENSITIVITY_UNAUTHORIZED"));
+
+    // Marking an entire source sensitive hides its watermark and certified units from unauthorized viewers.
+    const hiddenSource = structuredClone(CATALOG);
+    (hiddenSource.sources.staff as { sensitivity?: string[] }).sensitivity = ["restricted_staff"];
+    await publish(VINTAGE_3, { catalog: hiddenSource });
+    const ws = (await service.discoverWorkspace(analystA)) as {
+      watermarks: Record<string, string>;
+      sources: { id: string }[];
+      certified_units: { id: string }[];
+      instructions?: string;
+    };
+    assert.equal(ws.watermarks.staff, undefined);
+    assert.ok(!ws.sources.some((s) => s.id === "staff"));
+    assert.ok(!ws.certified_units.some((u) => u.id === "headcount_by_org"));
+    assert.doesNotMatch(ws.instructions ?? "", /headcount_by_org|scan staff/);
+  }));
+
+test("0008_kernel_v33 upgrades existing 0007 databases additively and fails closed on legacy cached runs", () =>
+  withKernel(async ({ dir, db, service }) => {
+    // Build a real pre-0008 database using only migrations 0001..0007, then upgrade to 0008.
+    const migSrc = fileURLToPath(new URL("../src/storage/migrations/", import.meta.url));
+    const v0007Dir = join(dir, "mig_0007");
+    await mkdir(v0007Dir, { recursive: true });
+    for (const name of (await readdir(migSrc)).filter(
+      (n) => n.endsWith(".sql") && Number(n.slice(0, 4)) <= 7,
+    ))
+      await copyFile(join(migSrc, name), join(v0007Dir, name));
+    const legacyDb = await openSqlite(":memory:");
+    try {
+      const applied0007 = await migrateDatabase(legacyDb, v0007Dir);
+      assert.equal(applied0007.at(-1), 7);
+      legacyDb
+        .prepare(
+          "INSERT INTO kernel_run(id, user_id, mode, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, created_at, expires_at) VALUES (?, ?, 'certified', 'certified', 'u', '1', ?, '{}', '{}', '{}', '{}', '2026-10-01T00:00:00Z', '2099-01-01T00:00:00Z')",
+        )
+        .run("legacy_run", admin.userId, VINTAGE_1);
+      const upgraded = await migrateDatabase(legacyDb);
+      assert.deepEqual(upgraded, [8]);
+      const cols = (
+        legacyDb.prepare("PRAGMA table_info(kernel_run)").all() as { name: string }[]
+      ).map((c) => c.name);
+      assert.ok(cols.includes("viewer_json"));
+    } finally {
+      legacyDb.close();
+    }
+
+    // Legacy cached run without viewer_json fails closed on read; new runs carry viewer_json & governance_json.
+    const run = ok(await certified(service, admin));
+    db.prepare("UPDATE kernel_run SET viewer_json = NULL WHERE id = ?").run(run.run_id);
+    await rejectsWith(service.getCrystalPayload(admin, run.run_id), 403, "FORBIDDEN");
+    const fresh = ok(await certified(service, admin));
+    assert.equal((await service.getCrystalPayload(admin, fresh.run_id)).run_id, fresh.run_id);
+  }));
+
+test("un-snapshotted k_anonymity raise blocks cached cards, and mid-flight catalog drift blocks pinned save", () =>
+  withKernel(async ({ dir, service, publish }) => {
+    const run = ok(await certified(service, analystA));
+    assert.deepEqual(plain(run.rows), [{ org_name: "Org A", headcount: 6 }]);
+    const savedBeforeDrift = (await service.manageArtifacts(analystA, {
+      action: "save",
+      run_id: run.run_id,
+    })) as { artifact: { id: string } };
+
+    // Raise k_anonymity from 3 to 7 in the live package catalog WITHOUT snapshotting V1 or V2.
+    const raisedK = structuredClone(CATALOG);
+    raisedK.sources.staff.k_anonymity = 7;
+    await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(raisedK));
+    await publish(VINTAGE_2);
+
+    const fresh = ok(await certified(service, analystA));
+    assert.equal(fresh.rows[0]?.headcount?.suppressed, true);
+    await rejectsWith(service.getCrystalPayload(analystA, run.run_id), 403, "FORBIDDEN");
+    await rejectsWith(
+      service.manageArtifacts(analystA, {
+        action: "run",
+        artifact_id: savedBeforeDrift.artifact.id,
+      }),
+      409,
+      "CONFLICT",
+    );
+    const latestReplay = ok(
+      (await service.manageArtifacts(analystA, {
+        action: "run",
+        artifact_id: savedBeforeDrift.artifact.id,
+        logic_override: "latest",
+      })) as AnalyzeResult,
+    );
+    assert.equal(latestReplay.rows[0]?.headcount?.suppressed, true);
+
+    // Mutate default_predicate between execute and save on an un-snapshotted catalog: pinned save refuses drift.
+    const restored = structuredClone(CATALOG);
+    await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(restored));
+    await publish("2026-10-v3");
+    const runBeforeRuleDrop = ok(await certified(service, analystA));
+    assert.deepEqual(plain(runBeforeRuleDrop.rows), [{ org_name: "Org A", headcount: 6 }]);
+    const droppedPred = structuredClone(CATALOG);
+    delete (droppedPred.sources.staff as { default_predicate?: unknown }).default_predicate;
+    await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(droppedPred));
+    await rejectsWith(
+      service.manageArtifacts(analystA, {
+        action: "save",
+        run_id: runBeforeRuleDrop.run_id,
+        logic_mode: "pinned",
+      }),
+      409,
+      "CONFLICT",
+    );
+  }));
+
+test("upgrading a 0007 database with legacy unpinned certified calls quarantines them instead of breaking discovery", () =>
+  withKernel(async ({ dir }) => {
+    const migSrc = fileURLToPath(new URL("../src/storage/migrations/", import.meta.url));
+    const v0007Dir = join(dir, "mig_0007_legacy_unit");
+    await mkdir(v0007Dir, { recursive: true });
+    for (const name of (await readdir(migSrc)).filter(
+      (n) => n.endsWith(".sql") && Number(n.slice(0, 4)) <= 7,
+    ))
+      await copyFile(join(migSrc, name), join(v0007Dir, name));
+    const upgradedDb = await openSqlite(":memory:");
+    let upgradedService: KernelService | undefined;
+    try {
+      await migrateDatabase(upgradedDb, v0007Dir);
+      const legacyUnit = {
+        id: "legacy_unpinned_wrapper",
+        version: "1",
+        title: "旧版未锁版本调用",
+        space: "certified",
+        status: "certified",
+        params: [],
+        nodes: [{ id: "c", op: "call", unit_id: "headcount_by_org", args: {} }],
+        output: "c",
+      };
+      upgradedDb
+        .prepare(
+          "INSERT INTO kernel_unit(id, version, space, status, owner_id, title, unit_json, assertions_json, created_at) VALUES (?, '1', 'certified', 'certified', 'admin', ?, ?, '[]', '2026-10-01T00:00:00Z')",
+        )
+        .run(legacyUnit.id, legacyUnit.title, JSON.stringify(legacyUnit));
+      assert.deepEqual(await migrateDatabase(upgradedDb), [8]);
+      upgradedService = await KernelService.open({
+        db: upgradedDb,
+        packageDir: join(dir, "package"),
+        dataDir: join(dir, "data"),
+        deptPathIndex: DEPT_PATHS,
+      });
+      const analystWs = (await upgradedService.discoverWorkspace(analystA)) as {
+        certified_units: { id: string }[];
+        quarantined_units?: unknown[];
+      };
+      assert.ok(analystWs.certified_units.some((u) => u.id === "headcount_by_org"));
+      assert.ok(!analystWs.certified_units.some((u) => u.id === "legacy_unpinned_wrapper"));
+      assert.equal(analystWs.quarantined_units, undefined);
+
+      const adminWs = (await upgradedService.discoverWorkspace(admin)) as {
+        quarantined_units?: { id: string; version: string; reason: string }[];
+      };
+      assert.equal(adminWs.quarantined_units?.length, 1);
+      assert.equal(adminWs.quarantined_units?.[0]?.id, "legacy_unpinned_wrapper");
+
+      const legacyRun = await upgradedService.analyze(admin, {
+        mode: "certified",
+        unit_id: "legacy_unpinned_wrapper",
+        clock: "2026-10",
+      });
+      assert.equal(legacyRun.ok, false);
+      assert.ok(codes(legacyRun).includes("LIFECYCLE_INVALID"));
+
+      const healthy = ok(await certified(upgradedService, analystA));
+      assert.deepEqual(plain(healthy.rows), [{ org_name: "Org A", headcount: 6 }]);
+    } finally {
+      upgradedService?.close();
+      upgradedDb.close();
+    }
+  }));
+
+test("revoking anonymous slice dimensions, same-mtime catalog edits, table remapping and deleted restricted predicates are all enforced", () =>
+  withKernel(async ({ dir, service, publish }) => {
+    // 1. Revoking a survey safe_slice_dimension blocks new queries, cached cards, pinned replays and latest replays.
+    const pulseByDept = {
+      mode: "compose" as const,
+      clock: "2026-10",
+      query: {
+        title: "部门问卷人数",
+        steps: [
+          {
+            id: "s",
+            op: "survey_summarize",
+            source: "pulse",
+            time: "all_history",
+            by: ["department_id"],
+            measures: { n: { op: "count_distinct", column: "response_id" } },
+          },
+        ],
+      },
+    };
+    const surveyRun = ok(await service.analyze(analystA, pulseByDept));
+    const surveyArt = (await service.manageArtifacts(analystA, {
+      action: "save",
+      run_id: surveyRun.run_id,
+    })) as { artifact: { id: string } };
+    const revokedSlice = structuredClone(CATALOG);
+    revokedSlice.sources.pulse.safe_slice_dimensions = ["org_name"];
+    await publish(VINTAGE_2, { catalog: revokedSlice });
+    assert.ok(
+      codes(await service.analyze(analystA, pulseByDept)).includes(
+        "STRICT_ANONYMOUS_GROUP_FORBIDDEN",
+      ),
+    );
+    await rejectsWith(service.getCrystalPayload(analystA, surveyRun.run_id), 403, "FORBIDDEN");
+    for (const extra of [{}, { logic_override: "latest" }]) {
+      const replay = (await service.manageArtifacts(analystA, {
+        action: "run",
+        artifact_id: surveyArt.artifact.id,
+        ...extra,
+      })) as AnalyzeResult;
+      assert.ok(codes(replay).includes("STRICT_ANONYMOUS_GROUP_FORBIDDEN"));
+    }
+
+    // 2. Content-addressed cache invalidation detects same-length, same-mtime catalog edits immediately.
+    await publish("2026-10-v3");
+    const catPath = join(dir, "package", "catalog.json");
+    const fixedTime = 1_700_000_000;
+    await utimes(catPath, fixedTime, fixedTime);
+    const sameMtimeRun = ok(await certified(service, analystA));
+    const raisedSameLen = structuredClone(CATALOG);
+    raisedSameLen.sources.staff.k_anonymity = 7;
+    await writeFile(catPath, JSON.stringify(raisedSameLen));
+    await utimes(catPath, fixedTime, fixedTime);
+    const suppressedNow = ok(await certified(service, analystA));
+    assert.equal(suppressedNow.rows[0]?.headcount?.suppressed, true);
+    await rejectsWith(service.getCrystalPayload(analystA, sameMtimeRun.run_id), 403, "FORBIDDEN");
+
+    // 3. Remapping table_ref inside the same vintage changes logicDigest and blocks silent pinned save/replay.
+    await writeFile(catPath, JSON.stringify(CATALOG));
+    const beforeRemap = ok(await certified(service, analystA));
+    const savedBeforeRemap = (await service.manageArtifacts(analystA, {
+      action: "save",
+      run_id: beforeRemap.run_id,
+      logic_mode: "pinned",
+    })) as { artifact: { id: string } };
+    await copyFile(
+      join(dir, "data", "versions", "2026-10-v3", "staff.parquet"),
+      join(dir, "data", "versions", "2026-10-v3", "staff_alt.parquet"),
+    );
+    const remapped = structuredClone(CATALOG);
+    remapped.sources.staff.table_ref = "staff_alt.parquet";
+    await writeFile(catPath, JSON.stringify(remapped));
+    await rejectsWith(
+      service.manageArtifacts(analystA, {
+        action: "save",
+        run_id: beforeRemap.run_id,
+        logic_mode: "pinned",
+      }),
+      409,
+      "CONFLICT",
+    );
+    await rejectsWith(
+      service.manageArtifacts(analystA, {
+        action: "run",
+        artifact_id: savedBeforeRemap.artifact.id,
+      }),
+      409,
+      "CONFLICT",
+    );
+
+    // 4. Deleting default_predicate while restricting its formerly-read column still blocks the cached card.
+    await writeFile(catPath, JSON.stringify(CATALOG));
+    const withDefaultPred = ok(await certified(service, analystA));
+    assert.deepEqual(plain(withDefaultPred.rows), [{ org_name: "Org A", headcount: 6 }]);
+    const restrictedDeletedPred = structuredClone(CATALOG);
+    (
+      restrictedDeletedPred.sources.staff.columns.employee_type as { sensitivity?: string[] }
+    ).sensitivity = ["restricted_perf"];
+    delete (restrictedDeletedPred.sources.staff as { default_predicate?: unknown })
+      .default_predicate;
+    await writeFile(catPath, JSON.stringify(restrictedDeletedPred));
+    await rejectsWith(
+      service.getCrystalPayload(analystA, withDefaultPred.run_id),
+      403,
+      "FORBIDDEN",
+    );
+    const afterPredRemoved = ok(await certified(service, analystA));
+    assert.deepEqual(plain(afterPredRemoved.rows), [{ org_name: "Org A", headcount: 7 }]);
+
+    // 5. Removing a source in V3 never resurrects V1 historical survey access across card, pinned or latest replay.
+    await writeFile(catPath, JSON.stringify(CATALOG));
+    await publish("2026-10-v4", { catalog: CATALOG });
+    const v4Survey = ok(await service.analyze(analystA, pulseByDept));
+    const v4Art = (await service.manageArtifacts(analystA, {
+      action: "save",
+      run_id: v4Survey.run_id,
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+    })) as { artifact: { id: string } };
+    const removedPulse = structuredClone(CATALOG);
+    delete (removedPulse.sources as Record<string, unknown>).pulse;
+    await publish("2026-10-v5", { catalog: removedPulse });
+    assert.ok(codes(await service.analyze(analystA, pulseByDept)).includes("REFERENCE_UNKNOWN"));
+    await rejectsWith(service.getCrystalPayload(analystA, v4Survey.run_id), 403, "FORBIDDEN");
+    for (const extra of [{}, { logic_override: "latest" }]) {
+      const replay = (await service.manageArtifacts(analystA, {
+        action: "run",
+        artifact_id: v4Art.artifact.id,
+        ...extra,
+      })) as AnalyzeResult;
+      assert.ok(codes(replay).includes("REFERENCE_UNKNOWN"));
+    }
+
+    // 6. Re-saving a historical replay produced under raised current k_anonymity uses the publication logic digest.
+    const raisedSnap = structuredClone(CATALOG);
+    raisedSnap.sources.staff.k_anonymity = 7;
+    await publish("2026-10-v6", { catalog: raisedSnap });
+    const v4Hc = ok(
+      (await service.manageArtifacts(analystA, {
+        action: "run",
+        artifact_id: (
+          (await service.manageArtifacts(analystA, {
+            action: "save",
+            run_id: (
+              await (async () => {
+                await publish("2026-10-v7", { catalog: CATALOG });
+                const r = ok(await certified(service, analystA));
+                await publish("2026-10-v8", { catalog: raisedSnap });
+                return r;
+              })()
+            ).run_id,
+            logic_mode: "pinned",
+            vintage_mode: "pinned",
+          })) as { artifact: { id: string } }
+        ).artifact.id,
+      })) as AnalyzeResult,
+    );
+    assert.equal(v4Hc.rows[0]?.headcount?.suppressed, true);
+    const resaved = (await service.manageArtifacts(analystA, {
+      action: "save",
+      run_id: v4Hc.run_id,
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+    })) as { artifact: { id: string; drift: { closure?: { status: string } } } };
+    assert.equal(resaved.artifact.drift.closure?.status, "drifted");
+
+    // 7. Implicit scan dependencies (dept_path RLS, k-guard count(*) key, survival entity key) stay consistent
+    //    between analyze, card & discovery, and removing structural columns fails closed without losing k_guard.
+    const countOnlyStaff = {
+      mode: "compose" as const,
+      clock: "2026-10",
+      query: {
+        title: "隐式主键计数",
+        steps: [
+          { id: "s", op: "scan", source: "staff", time: "at(clock)" },
+          { id: "m", op: "aggregate", from: "s", by: [], measures: { n: { op: "count" } } },
+        ],
+      },
+    };
+    const countRun = ok(await service.analyze(detailD11, countOnlyStaff));
+    const restrictedKey = structuredClone(CATALOG);
+    (restrictedKey.sources.staff.columns.employee_id as { sensitivity?: string[] }).sensitivity = [
+      "restricted_perf",
+    ];
+    await publish("2026-10-v9", { catalog: restrictedKey });
+    assert.ok(
+      codes(await service.analyze(detailD11, countOnlyStaff)).includes("SENSITIVITY_UNAUTHORIZED"),
+    );
+    await rejectsWith(service.getCrystalPayload(detailD11, countRun.run_id), 403, "FORBIDDEN");
+
+    const restrictedDeptPath = structuredClone(CATALOG);
+    (restrictedDeptPath.sources.staff.columns.dept_path as { sensitivity?: string[] }).sensitivity =
+      ["restricted_perf"];
+    await publish("2026-10-v9b", { catalog: restrictedDeptPath });
+    assert.ok(
+      codes(await service.analyze(detailD11, countOnlyStaff)).includes("SENSITIVITY_UNAUTHORIZED"),
+    );
+    await rejectsWith(service.getCrystalPayload(detailD11, countRun.run_id), 403, "FORBIDDEN");
+
+    // Renaming a k-guarded source's entity_key in V2 fails closed on V1 historical replay (never leaks sub-k count).
+    const guardedLeavers = structuredClone(CATALOG);
+    (guardedLeavers.sources.leavers as { k_anonymity?: number }).k_anonymity = 3;
+    await publish("2026-10-v9c", { catalog: guardedLeavers });
+    const leaverQuery = {
+      mode: "compose" as const,
+      clock: "2026-10",
+      query: {
+        title: "离职人数",
+        steps: [
+          { id: "s", op: "scan", source: "leavers", time: "all_history" },
+          { id: "m", op: "aggregate", from: "s", by: [], measures: { n: { op: "count" } } },
+        ],
+      },
+    };
+    const leaverRun = ok(await service.analyze(analystA, leaverQuery));
+    assert.equal(leaverRun.rows[0]?.n?.suppressed, true);
+    const leaverArt = (await service.manageArtifacts(analystA, {
+      action: "save",
+      run_id: leaverRun.run_id,
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+    })) as { artifact: { id: string } };
+    const renamedKeyLeavers = structuredClone(guardedLeavers);
+    const lc = renamedKeyLeavers.sources.leavers.columns as Record<string, unknown>;
+    lc.employee_key = lc.employee_id;
+    delete lc.employee_id;
+    await publish("2026-10-v9d", { catalog: renamedKeyLeavers });
+    await rejectsWith(service.getCrystalPayload(analystA, leaverRun.run_id), 403, "FORBIDDEN");
+    for (const extra of [{}, { logic_override: "latest" }]) {
+      const replay = (await service.manageArtifacts(analystA, {
+        action: "run",
+        artifact_id: leaverArt.artifact.id,
+        ...extra,
+      })) as AnalyzeResult;
+      assert.ok(codes(replay).includes("REFERENCE_UNKNOWN"));
+    }
+
+    // attach_survival implicit entity key and UNION DISTINCT restricted columns are hidden from discovery & blocked.
+    await publish("2026-10-v10");
+    await writeFile(catPath, JSON.stringify(CATALOG));
+    const distinctUnit = {
+      id: "distinct_staff_count",
+      version: "1",
+      title: "去重在职人数",
+      space: "certified",
+      status: "certified",
+      steps: [
+        { id: "a", op: "scan", source: "staff", time: "at(clock)" },
+        { id: "b", op: "scan", source: "staff", time: "at(clock)" },
+        { id: "u", op: "union", inputs: ["a", "b"], mode: "distinct" },
+        { id: "m", op: "aggregate", from: "u", by: [], measures: { n: { op: "count" } } },
+      ],
+    };
+    const survivalUnit = {
+      id: "active_survival_count",
+      version: "1",
+      title: "在职存续人数",
+      space: "certified",
+      status: "certified",
+      steps: [
+        { id: "s", op: "scan", source: "staff", time: "at(clock)" },
+        {
+          id: "j",
+          op: "attach_survival",
+          from: "s",
+          source: "survival",
+          time: "at(clock)",
+          entity_col: "employee_id",
+          right_prefix: "r_",
+        },
+        {
+          id: "m",
+          op: "aggregate",
+          from: "j",
+          by: [],
+          measures: { n: { op: "count", where: "r_is_active = true" } },
+        },
+      ],
+    };
+    await writeFile(
+      join(dir, "package", "units", "distinct_staff_count.json"),
+      JSON.stringify(distinctUnit),
+    );
+    await writeFile(
+      join(dir, "package", "units", "active_survival_count.json"),
+      JSON.stringify(survivalUnit),
+    );
+    await publish("2026-10-v10b", { catalog: CATALOG });
+    const survQuery = {
+      mode: "compose" as const,
+      clock: "2026-10",
+      query: { title: survivalUnit.title, steps: survivalUnit.steps },
+    };
+    const survRunBefore = ok(await service.analyze(analystA, survQuery));
+    const survArt = (await service.manageArtifacts(analystA, {
+      action: "save",
+      run_id: survRunBefore.run_id,
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+    })) as { artifact: { id: string } };
+    const restrictedSurvKey = structuredClone(CATALOG);
+    (
+      restrictedSurvKey.sources.survival.columns.employee_id as { sensitivity?: string[] }
+    ).sensitivity = ["restricted_perf"];
+    await publish("2026-10-v11", { catalog: restrictedSurvKey });
+    await rejectsWith(service.getCrystalPayload(analystA, survRunBefore.run_id), 403, "FORBIDDEN");
+    assert.ok(
+      codes(await service.analyze(analystA, survQuery)).includes("SENSITIVITY_UNAUTHORIZED"),
+    );
+    for (const extra of [{}, { logic_override: "latest" }]) {
+      const replay = (await service.manageArtifacts(analystA, {
+        action: "run",
+        artifact_id: survArt.artifact.id,
+        ...extra,
+      })) as AnalyzeResult;
+      assert.ok(codes(replay).includes("SENSITIVITY_UNAUTHORIZED"));
+    }
+    await publish("2026-10-v11b");
+    await writeFile(catPath, JSON.stringify(restrictedSurvKey));
+    const analystWs = (await service.discoverWorkspace(analystA)) as {
+      sources: { id: string }[];
+      certified_units: { id: string }[];
+    };
+    const adminWs = (await service.discoverWorkspace(admin)) as {
+      certified_units: { id: string }[];
+    };
+    assert.ok(!analystWs.sources.some((s) => s.id === "survival"));
+    assert.ok(!analystWs.certified_units.some((u) => u.id === "distinct_staff_count"));
+    assert.ok(!analystWs.certified_units.some((u) => u.id === "active_survival_count"));
+    assert.ok(adminWs.certified_units.some((u) => u.id === "distinct_staff_count"));
+    assert.ok(adminWs.certified_units.some((u) => u.id === "active_survival_count"));
+
+    // 8. Deleting default_predicate column or dept_path declaration fails closed on historical replays,
+    //    and revoking staff safe_slice_dimensions (omit / [] / replace) drops sub-k group labels across all surfaces.
+    await writeFile(catPath, JSON.stringify(CATALOG));
+    await publish("2026-10-v12", { catalog: CATALOG });
+    const d11Hc = ok(await certified(service, detailD11));
+    const d11Art = (await service.manageArtifacts(detailD11, {
+      action: "save",
+      run_id: d11Hc.run_id,
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+    })) as { artifact: { id: string } };
+    for (const [tag, mutate] of [
+      [
+        "del_pred",
+        (c: typeof CATALOG) => {
+          delete (c.sources.staff as { default_predicate?: unknown }).default_predicate;
+          delete (c.sources.staff.columns as Record<string, unknown>).employee_type;
+        },
+      ],
+      [
+        "del_path",
+        (c: typeof CATALOG) => {
+          delete (c.sources.staff.org_scope as { dept_path_column?: unknown }).dept_path_column;
+          delete (c.sources.staff.columns as Record<string, unknown>).dept_path;
+        },
+      ],
+    ] as const) {
+      const next = structuredClone(CATALOG);
+      mutate(next);
+      await publish(`2026-10-${tag}`, { catalog: next });
+      await rejectsWith(service.getCrystalPayload(detailD11, d11Hc.run_id), 403, "FORBIDDEN");
+      for (const extra of [{}, { logic_override: "latest" }]) {
+        const replay = (await service.manageArtifacts(detailD11, {
+          action: "run",
+          artifact_id: d11Art.artifact.id,
+          ...extra,
+        })) as AnalyzeResult;
+        assert.ok(codes(replay).includes("REFERENCE_UNKNOWN"));
+      }
+    }
+
+    const levelCounts = {
+      mode: "compose" as const,
+      clock: "2026-10",
+      query: {
+        title: "职级人数",
+        steps: [
+          { id: "s", op: "scan", source: "staff", time: "at(clock)" },
+          {
+            id: "m",
+            op: "aggregate",
+            from: "s",
+            by: ["job_level"],
+            measures: { n: { op: "count" } },
+          },
+        ],
+      },
+    };
+    const publicLevel = structuredClone(CATALOG);
+    (publicLevel.sources.staff as { safe_slice_dimensions?: string[] }).safe_slice_dimensions = [
+      "job_level",
+    ];
+    await publish("2026-10-slice-v1", { catalog: publicLevel });
+    const sliceRun = ok(await service.analyze(detailD11, levelCounts));
+    assert.equal(sliceRun.rows.length, 2);
+    const sliceArt = (await service.manageArtifacts(detailD11, {
+      action: "save",
+      run_id: sliceRun.run_id,
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+    })) as { artifact: { id: string } };
+    for (const [tag, slices] of [
+      ["omit", undefined],
+      ["empty", []],
+      ["replace", ["department_id"]],
+    ] as [string, string[] | undefined][]) {
+      const revoked = structuredClone(CATALOG);
+      if (slices !== undefined)
+        (revoked.sources.staff as { safe_slice_dimensions?: string[] }).safe_slice_dimensions =
+          slices;
+      else
+        delete (revoked.sources.staff as { safe_slice_dimensions?: string[] })
+          .safe_slice_dimensions;
+      await publish(`2026-10-slice-${tag}`, { catalog: revoked });
+      assert.deepEqual(ok(await service.analyze(detailD11, levelCounts)).rows, []);
+      await rejectsWith(service.getCrystalPayload(detailD11, sliceRun.run_id), 403, "FORBIDDEN");
+      for (const extra of [{}, { logic_override: "latest" }]) {
+        const replay = ok(
+          (await service.manageArtifacts(detailD11, {
+            action: "run",
+            artifact_id: sliceArt.artifact.id,
+            ...extra,
+          })) as AnalyzeResult,
+        );
+        assert.deepEqual(replay.rows, []);
+      }
+    }
+
+    // 9. Removing org_scope.dept_id_column in V2 drops department_id from public group keys across
+    //    new queries, cached cards, pinned replays and latest replays, unless explicitly preserved in safe_slice_dimensions.
+    const deptCounts = {
+      mode: "compose" as const,
+      clock: "2026-10",
+      query: {
+        title: "部门人数",
+        steps: [
+          { id: "s", op: "scan", source: "staff", time: "at(clock)" },
+          {
+            id: "m",
+            op: "aggregate",
+            from: "s",
+            by: ["department_id"],
+            measures: { n: { op: "count" } },
+          },
+        ],
+      },
+    };
+    const deptPublicV1 = structuredClone(CATALOG);
+    (deptPublicV1.sources.staff as { safe_slice_dimensions?: string[] }).safe_slice_dimensions = [
+      "department_id",
+    ];
+    await publish("2026-10-dept-v1", { catalog: deptPublicV1 });
+    const deptRun = ok(await service.analyze(viewerB, deptCounts));
+    assert.deepEqual(
+      deptRun.rows.map((r) => [r.department_id?.value, r.n?.value, Boolean(r.n?.suppressed)]),
+      [
+        ["D20", 3, false],
+        ["D21", null, true],
+      ],
+    );
+    const deptArt = (await service.manageArtifacts(viewerB, {
+      action: "save",
+      run_id: deptRun.run_id,
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+    })) as { artifact: { id: string } };
+    for (const [tag, slices] of [
+      ["omit", undefined],
+      ["empty", []],
+      ["replace", ["org_name"]],
+    ] as [string, string[] | undefined][]) {
+      const revoked = structuredClone(CATALOG);
+      delete (revoked.sources.staff.org_scope as { dept_id_column?: string }).dept_id_column;
+      if (slices !== undefined)
+        (revoked.sources.staff as { safe_slice_dimensions?: string[] }).safe_slice_dimensions =
+          slices;
+      else
+        delete (revoked.sources.staff as { safe_slice_dimensions?: string[] })
+          .safe_slice_dimensions;
+      await publish(`2026-10-dept-${tag}`, { catalog: revoked });
+      assert.deepEqual(plain(ok(await service.analyze(viewerB, deptCounts)).rows), [
+        { department_id: "D20", n: 3 },
+      ]);
+      await rejectsWith(service.getCrystalPayload(viewerB, deptRun.run_id), 403, "FORBIDDEN");
+      for (const extra of [{}, { logic_override: "latest" }]) {
+        const replay = ok(
+          (await service.manageArtifacts(viewerB, {
+            action: "run",
+            artifact_id: deptArt.artifact.id,
+            ...extra,
+          })) as AnalyzeResult,
+        );
+        assert.deepEqual(plain(replay.rows), [{ department_id: "D20", n: 3 }]);
+      }
+    }
+    // Positive control: removing dept_id_column while explicitly keeping department_id in safe_slice_dimensions preserves public-key visibility.
+    const keptViaSlice = structuredClone(CATALOG);
+    delete (keptViaSlice.sources.staff.org_scope as { dept_id_column?: string }).dept_id_column;
+    (keptViaSlice.sources.staff as { safe_slice_dimensions?: string[] }).safe_slice_dimensions = [
+      "department_id",
+    ];
+    await publish("2026-10-dept-kept", { catalog: keptViaSlice });
+    assert.equal(ok(await service.analyze(viewerB, deptCounts)).rows.length, 2);
+    const keptCard = await service.getCrystalPayload(viewerB, deptRun.run_id);
+    assert.equal(keptCard.rows.length, 2);
+    const keptReplay = ok(
+      (await service.manageArtifacts(viewerB, {
+        action: "run",
+        artifact_id: deptArt.artifact.id,
+      })) as AnalyzeResult,
+    );
+    assert.equal(keptReplay.rows.length, 2);
   }));

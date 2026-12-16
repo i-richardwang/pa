@@ -1,4 +1,4 @@
-import { exprColumns, type Expr, type MeasureSpec } from "./ir.ts";
+import { exprColumns, leafColumns, type Expr, type MeasureSpec } from "./ir.ts";
 import type { CohortRelation, ColumnType, KGuard } from "./types.ts";
 
 export const SUPPRESSION_PREFIX = "__k_sup_";
@@ -17,6 +17,8 @@ export interface AggregateSuppression {
   flags: { name: string; condition: SuppressionCondition }[];
   /** Measure -> its masking flag and the input flags whose rows it never reads. */
   measures: Record<string, { flag?: string; exclude: string[] }>;
+  /** Groups keyed by non-public values are dropped (HAVING) below this support, never masked. */
+  min_support?: KGuard;
 }
 
 /** Per output column of a union: the unified flag and each branch's flags it ORs together. */
@@ -32,7 +34,8 @@ export function flagsOf(columns: Record<string, ColumnType>, names: Iterable<str
 }
 
 export function countsKey(m: MeasureSpec, key: string): boolean {
-  return (m.op === "count" || m.op === "count_distinct") && (!m.column || m.column === key);
+  if (m.op !== "count" && m.op !== "count_distinct") return false;
+  return !m.column || m.column === key;
 }
 
 function anyCondition(parts: SuppressionCondition[]): SuppressionCondition {
@@ -62,7 +65,7 @@ export function measureGuard(
       measureGuard(m.denominator, guard, deps, answerCounts),
     ]);
   if (countsKey(m, guard.key) && (answerCounts || !m.where)) return belowK(guard, []);
-  const cols = [m.column, m.column_b].filter((c): c is string => !!c);
+  const cols = leafColumns(m);
   const nonNull = union(
     cols.filter((c) => c !== guard.key),
     ...cols.map(deps),
@@ -101,7 +104,7 @@ export function cohortMasking(
     };
   }
   const whereRefs = m.where ? exprColumns(m.where) : [];
-  const refs = [m.column, m.column_b, ...whereRefs].filter((c): c is string => !!c);
+  const refs = [...leafColumns(m), ...whereRefs];
   const read = flagsOf(input.columns, refs);
   const rowCount = m.op === "count" && !m.column;
   const exclude = read.length ? read : rowCount ? input.row_suppression_flags : [];
