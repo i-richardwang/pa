@@ -39,6 +39,13 @@ export {
   type ViewState,
 } from "./components/ViewRenderer.tsx";
 export { ActionButton } from "./components/ActionButton.tsx";
+export {
+  clockSummary,
+  CrystalBoxCard,
+  formatKernelValue,
+  type CrystalBoxCardProps,
+  type CrystalDrillCell,
+} from "./components/CrystalBoxCard.tsx";
 export { INLINE_ROWS } from "./components/TableContent.tsx";
 export { LoadingMark } from "./components/LoadingMark.tsx";
 export { QueryNotesDetails } from "./components/QueryNotes.tsx";

@@ -1,0 +1,950 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { DuckDBInstance } from "@duckdb/node-api";
+import {
+  buildWorkspaceInstructions,
+  checkArtifactDrift,
+  ClockSpecSchema,
+  compileHybridPatches,
+  compileHybridUnit,
+  crystallize as crystallizeUnit,
+  CrystalBoxPayloadSchema,
+  diagnostic,
+  diffUnits,
+  executeUnit,
+  fork,
+  formatHybridUnit,
+  KernelError,
+  primaryInput,
+  summarizeDiff,
+  unwrapJsonInput,
+  verifyAssertions,
+  type AnalysisUnit,
+  type ArtifactDriftReport,
+  type AssertionOutcome,
+  type CheckedGraph,
+  type CheckedNode,
+  type ClockSpec,
+  type CrystalBoxPayload,
+  type RegressionAssertion,
+  type DiffSummary,
+  type ExecutionMeta,
+  type KernelDiagnostic,
+  type KernelRow,
+  type NarrativeReport,
+  type OutputColumn,
+  type SavedArtifactSpec,
+  type TrustBadge,
+  type UnitRegistry,
+  type ViewerContext,
+} from "@pa/kernel";
+import { z } from "zod";
+import type { Principal } from "../engine/access_control.ts";
+import { resolveInside } from "../engine/resolve_inside.ts";
+import type { SqliteDatabase } from "../storage/sqlite.ts";
+import { loadKernelPackage, type KernelPackage } from "./catalog_loader.ts";
+import { canDrilldown, inspectRunRecords, type DrilldownPage } from "./drilldown.ts";
+import { describeKernelError, kernelErrors } from "./errors.ts";
+import {
+  KernelStore,
+  type ClockPin,
+  type KernelArtifactRecord,
+  type KernelAuditEntry,
+  type LogicPin,
+  type RunMode,
+  type VintagePin,
+} from "./store.ts";
+import { principalToViewer } from "./viewer_adapter.ts";
+
+/** Rows returned inline to the calling model; the full gated result stays in `kernel_run`. */
+export const ANALYZE_ROW_CAP = 200;
+const DEFAULT_RUN_TTL_MS = 24 * 60 * 60 * 1000;
+
+const ident = z.string().regex(/^[a-z][a-z0-9_]*$/, "必须为小写 ASCII snake_case 标识符");
+const jsonish = z.union([z.string(), z.record(z.string(), z.unknown())]);
+const clockInput = z
+  .union([z.string(), z.record(z.string(), z.unknown())])
+  .describe('观察时钟：{"kind":"point","at":"2026-11"}、{"kind":"latest"}、series 或 range');
+const paramsInput = jsonish.describe("参数取值，键为参数名").optional();
+
+export const analyzeInput = z.discriminatedUnion("mode", [
+  z.strictObject({
+    mode: z.literal("certified"),
+    unit_id: ident,
+    version: z.string().min(1).optional(),
+    clock: clockInput,
+    params: paramsInput,
+  }),
+  z.strictObject({
+    mode: z.literal("fork"),
+    parent_id: ident,
+    parent_version: z.string().min(1).optional(),
+    patches: z
+      .union([z.string(), z.array(z.record(z.string(), z.unknown()))])
+      .describe("Strict-Op Hybrid 补丁数组"),
+    clock: clockInput,
+    params: paramsInput,
+    title: z.string().min(1).max(200).optional(),
+  }),
+  z.strictObject({
+    mode: z.literal("compose"),
+    query: jsonish.describe("Strict-Op Hybrid 分析单元 { title, steps, output? }"),
+    clock: clockInput,
+    params: paramsInput,
+  }),
+]);
+
+const assertionInput = z.strictObject({
+  id: ident,
+  description: z.string().min(1),
+  clock: z.record(z.string(), z.unknown()),
+  params: z.record(z.string(), z.unknown()).optional(),
+  row_where: z
+    .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
+    .optional(),
+  column: z.string().min(1),
+  expect: z.number(),
+  tolerance: z.number().min(0).optional(),
+});
+
+export const crystallizeInput = z
+  .strictObject({
+    run_id: z.string().min(1).optional(),
+    query: jsonish.optional(),
+    id: ident,
+    title: z.string().min(1).max(200),
+    description: z.string().max(2000).optional(),
+    version: z.string().min(1).max(40),
+    lift_params: z
+      .array(
+        z.strictObject({
+          name: ident,
+          type: z.enum([
+            "string",
+            "number",
+            "boolean",
+            "date",
+            "month",
+            "year",
+            "string_list",
+            "number_list",
+          ]),
+          title: z.string().min(1),
+          value: z.union([z.string(), z.number(), z.boolean(), z.null()]),
+          node_ids: z.array(z.string()).optional(),
+        }),
+      )
+      .default([]),
+    assertions: z.array(assertionInput).min(1, "认证须至少附带一条回归断言"),
+    validation_clock: clockInput,
+    sample_params: z.record(z.string(), z.unknown()).optional(),
+  })
+  .refine(
+    (v) => (v.run_id === undefined) !== (v.query === undefined),
+    "run_id 与 query 须且只能提供一个",
+  );
+
+const relativeClock = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("latest") }),
+  z.strictObject({
+    kind: z.literal("trailing"),
+    count: z.number().int().min(1).max(60),
+    unit: z.enum(["month", "year"]),
+  }),
+]);
+const artifactId = z.string().min(1).max(200);
+
+export const manageArtifactsInput = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("save"),
+    run_id: z.string().min(1),
+    title: z.string().min(1).max(200).optional(),
+    description: z.string().max(2000).optional(),
+    visibility: z.enum(["private", "shared"]).default("private"),
+    logic_mode: z.enum(["pinned", "follow"]).default("pinned"),
+    vintage_mode: z.enum(["pinned", "latest"]).default("pinned"),
+    clock_mode: z.enum(["fixed", "relative"]).default("fixed"),
+    relative_clock: relativeClock.optional(),
+  }),
+  z.strictObject({ action: z.literal("list"), search: z.string().max(200).optional() }),
+  z.strictObject({ action: z.literal("get"), artifact_id: artifactId }),
+  z.strictObject({ action: z.literal("check_drift"), artifact_id: artifactId }),
+  z.strictObject({
+    action: z.literal("run"),
+    artifact_id: artifactId,
+    pin_mode: z.enum(["pinned", "latest"]).default("pinned"),
+  }),
+  z.strictObject({ action: z.literal("archive"), artifact_id: artifactId }),
+]);
+
+export const discoverInput = z.strictObject({
+  search: z.string().max(200).optional(),
+  include_instructions: z.boolean().default(true),
+});
+
+export type AnalyzeSuccess = {
+  ok: true;
+  run_id: string;
+  trust_badge: TrustBadge;
+  unit_id: string;
+  unit_version: string;
+  title: string;
+  publication_version: string;
+  effective_watermarks: Record<string, string>;
+  columns: OutputColumn[];
+  rows: KernelRow[];
+  total_rows: number;
+  truncated: boolean;
+  meta: ExecutionMeta;
+  narrative: NarrativeReport;
+  diff?: DiffSummary;
+  can_drilldown: boolean;
+};
+export type AnalyzeResult = AnalyzeSuccess | { ok: false; diagnostics: KernelDiagnostic[] };
+
+export type CrystallizeResult =
+  | {
+      ok: true;
+      unit_id: string;
+      version: string;
+      title: string;
+      params: AnalysisUnit["params"];
+      assertion_outcomes: AssertionOutcome[];
+    }
+  | { ok: false; diagnostics: KernelDiagnostic[]; assertion_outcomes?: AssertionOutcome[] };
+
+export interface ArtifactView {
+  id: string;
+  title: string;
+  description?: string;
+  owner: "self" | "shared";
+  visibility: "private" | "shared";
+  logic_pin: LogicPin;
+  vintage_pin: VintagePin;
+  clock_pin: ClockPin;
+  archived: boolean;
+  updated_at: string;
+  drift: ArtifactDriftReport | { status: "unavailable"; message: string };
+}
+
+export interface KernelServiceOptions {
+  db: SqliteDatabase;
+  packageDir: string;
+  dataDir: string;
+  deptPathIndex?: ReadonlyMap<string, string[]>;
+  runTtlMs?: number;
+  now?: () => Date;
+}
+
+interface RequestContext {
+  pkg: KernelPackage;
+  /** Drilldown-capable viewer derived from the principal. */
+  viewer: ViewerContext;
+  /** Viewer used for analysis; real-name columns never enter aggregate results or `kernel_run`. */
+  analysis: ViewerContext;
+  registry: UnitRegistry;
+}
+
+const MODE_BY_STATUS: Record<AnalysisUnit["status"], RunMode> = {
+  certified: "certified",
+  derived: "fork",
+  draft: "compose",
+};
+const BADGE_BY_STATUS: Record<AnalysisUnit["status"], TrustBadge> = {
+  certified: "certified",
+  derived: "derived",
+  draft: "draft",
+};
+
+function clockFrom(raw: unknown): ClockSpec {
+  if (typeof raw === "string") {
+    const text = raw.trim();
+    if (text === "latest") return { kind: "latest" };
+    if (/^\d{4}-\d{2}(-\d{2})?$/.test(text)) return { kind: "point", at: text };
+  }
+  const parsed = ClockSpecSchema.safeParse(unwrapJsonInput(raw, "clock"));
+  if (!parsed.success)
+    throw new KernelError([
+      diagnostic(
+        "CLOCK_INVALID",
+        "",
+        "观察时钟 clock 不合法",
+        '使用 {"kind":"point","at":"YYYY-MM"}、{"kind":"latest"}、{"kind":"series","points":[...]} 或 {"kind":"range","from":"YYYY-MM","to":"YYYY-MM","grain":"month"}',
+      ),
+    ]);
+  return parsed.data;
+}
+
+function paramsFrom(raw: unknown): Record<string, unknown> {
+  if (raw === undefined) return {};
+  const value = unwrapJsonInput(raw, "params");
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new KernelError([
+      diagnostic(
+        "PARAM_INVALID",
+        "",
+        "params 必须是以参数名为键的对象",
+        '写作 {"promo_year": 2025}',
+      ),
+    ]);
+  return value as Record<string, unknown>;
+}
+
+function aggregated(checked: CheckedGraph, node: CheckedNode = checked.output): boolean {
+  const byId = new Map(checked.nodes.map((c) => [c.node.id, c]));
+  const visit = (c: CheckedNode | undefined, depth: number): boolean => {
+    if (!c || depth > checked.nodes.length) return false;
+    if (c.alias_of) return visit(byId.get(c.alias_of), depth + 1);
+    if (c.node.op === "aggregate") return true;
+    if (c.node.op === "union") return c.node.inputs.every((id) => visit(byId.get(id), depth + 1));
+    if (c.node.op === "join") {
+      const leftOk = visit(byId.get(c.node.left), depth + 1);
+      if (c.node.join_type === "semi" || c.node.join_type === "anti") return leftOk;
+      return leftOk && visit(byId.get(c.node.right), depth + 1);
+    }
+    const next = primaryInput(c.node);
+    return next !== undefined && visit(byId.get(next), depth + 1);
+  };
+  return visit(node, 0);
+}
+
+function outputSensitivity(checked: CheckedGraph): string[] {
+  const rel = checked.output.type;
+  return [
+    ...new Set([...rel.sensitivity, ...Object.values(rel.columns).flatMap((c) => c.sensitivity)]),
+  ].sort();
+}
+
+function driftSpec(a: KernelArtifactRecord): SavedArtifactSpec {
+  return {
+    id: a.id,
+    title: a.title,
+    logic_pin:
+      a.logic_pin.mode === "follow"
+        ? { mode: "follow", unit_id: a.logic_pin.unit_id }
+        : { mode: "pinned", unit_id: a.logic_pin.unit_id, version: a.logic_pin.unit_version },
+    vintage_pin:
+      a.vintage_pin.mode === "latest"
+        ? { mode: "latest" }
+        : { mode: "pinned", vintage: a.vintage_pin.publication_version },
+    clock_pin:
+      a.clock_pin.mode === "relative" && a.clock_pin.relative
+        ? { mode: "relative", spec: a.clock_pin.relative }
+        : { mode: "fixed", spec: a.clock_pin.clock_spec },
+    params: a.logic_pin.params,
+  };
+}
+
+type Audited<T> = { value: T; audit?: Partial<Omit<KernelAuditEntry, "user_id">> };
+
+/** A diagnostics-only rejection: returned to the caller for self-healing and audited as an error. */
+function rejected(
+  diagnostics: KernelDiagnostic[],
+  audit?: Partial<KernelAuditEntry>,
+): Audited<{ ok: false; diagnostics: KernelDiagnostic[] }> {
+  return {
+    value: { ok: false, diagnostics },
+    audit: { ...audit, outcome: "error", error_code: diagnostics[0]?.code ?? "KERNEL_DIAGNOSTICS" },
+  };
+}
+
+function personalId(base: string): string {
+  return `${base.slice(0, 40)}_${randomBytes(4).toString("hex")}`;
+}
+
+/** PA Next kernel service: governed discovery, analysis, drilldown, promotion and artifacts. */
+export class KernelService {
+  readonly store: KernelStore;
+  private readonly options: KernelServiceOptions;
+  private readonly instance: DuckDBInstance;
+  private readonly now: () => Date;
+  private loaded?: { dir: string; pkg: Promise<KernelPackage> };
+
+  private constructor(options: KernelServiceOptions, instance: DuckDBInstance) {
+    this.options = options;
+    this.instance = instance;
+    this.now = options.now ?? (() => new Date());
+    this.store = new KernelStore(options.db, this.now);
+  }
+
+  static async open(options: KernelServiceOptions): Promise<KernelService> {
+    const instance = await DuckDBInstance.create(":memory:", { threads: "2" });
+    const service = new KernelService(options, instance);
+    try {
+      await service.snapshot();
+      return service;
+    } catch (error) {
+      instance.closeSync();
+      throw error;
+    }
+  }
+
+  close(): void {
+    this.instance.closeSync();
+  }
+
+  /** Package bound to the publication `current` resolves to now; reloads after an atomic switch. */
+  private async snapshot(): Promise<KernelPackage> {
+    const dir = await resolveInside(this.options.dataDir, "current");
+    if (this.loaded?.dir !== dir) {
+      const pkg = loadKernelPackage(this.options.packageDir, this.options.dataDir);
+      this.loaded = { dir, pkg };
+      pkg.catch(() => {
+        if (this.loaded?.pkg === pkg) this.loaded = undefined;
+      });
+    }
+    return this.loaded.pkg;
+  }
+
+  private async context(principal: Principal): Promise<RequestContext> {
+    const pkg = await this.snapshot();
+    const viewer = principalToViewer(principal, pkg.catalog, this.options.deptPathIndex);
+    return {
+      pkg,
+      viewer,
+      analysis: { ...viewer, capabilities: { ...viewer.capabilities, pii_drilldown: false } },
+      registry: this.store.resolverFor(principal, pkg.units),
+    };
+  }
+
+  private async audited<T>(
+    principal: Principal,
+    entry: Omit<KernelAuditEntry, "user_id" | "outcome">,
+    run: () => Promise<Audited<T>>,
+  ): Promise<T> {
+    const start = performance.now();
+    try {
+      const { value, audit } = await run();
+      this.store.audit({
+        user_id: principal.userId,
+        outcome: "ok",
+        ...entry,
+        ...audit,
+        duration_ms: performance.now() - start,
+      });
+      return value;
+    } catch (error) {
+      this.store.audit({
+        user_id: principal.userId,
+        ...entry,
+        outcome: "error",
+        error_code: describeKernelError(error).code,
+        duration_ms: performance.now() - start,
+      });
+      throw error;
+    }
+  }
+
+  async discoverWorkspace(principal: Principal, rawOptions: unknown = {}) {
+    const options = discoverInput.parse(rawOptions ?? {});
+    const ctx = await this.context(principal);
+    const { catalog, manifest } = ctx.pkg;
+    const granted = new Set(ctx.viewer.capabilities.sensitivities);
+    const search = options.search?.trim().toLowerCase();
+    const matches = (...texts: (string | undefined)[]) =>
+      !search || texts.some((t) => t?.toLowerCase().includes(search));
+    const sources = Object.values(catalog.sources)
+      .filter((s) => (s.sensitivity ?? []).every((t) => granted.has(t)))
+      .map((s) => {
+        const columns = Object.entries(s.columns);
+        const withheld = columns.filter(
+          ([, c]) => c.pii || (c.sensitivity ?? []).some((t) => !granted.has(t)),
+        );
+        return {
+          id: s.id,
+          title: s.title,
+          role: s.role,
+          privacy_tier: s.privacy_tier,
+          time_column: s.time_column,
+          time_grain: s.time_grain,
+          watermark: manifest.watermarks[s.id] ?? null,
+          ...(s.org_scope && { org_context: s.org_scope.context_label }),
+          ...(s.k_anonymity && { k_anonymity: s.k_anonymity }),
+          ...(s.safe_slice_dimensions && { safe_slice_dimensions: s.safe_slice_dimensions }),
+          columns: columns
+            .filter(([name]) => !withheld.some(([w]) => w === name))
+            .map(([name, c]) => ({
+              name,
+              title: c.title,
+              scalar: c.scalar,
+              ...(c.quantity && { quantity: c.quantity }),
+              ...(c.identity && { identity: c.identity.class }),
+            })),
+          withheld_columns: withheld.map(([name]) => name),
+        };
+      })
+      .filter((s) => matches(s.id, s.title));
+    const certified = ctx.registry
+      .listCertified()
+      .filter((u) => matches(u.id, u.title, u.description));
+    const artifacts = this.store
+      .listArtifacts(principal, options.search)
+      .map((a) => this.artifactView(principal, a, ctx));
+    return {
+      publication_version: manifest.vintage,
+      published_at: manifest.published_at,
+      watermarks: manifest.watermarks,
+      viewer: {
+        org_scope: ctx.viewer.authorized_orgs.includes("*")
+          ? ("all" as const)
+          : {
+              organizations: ctx.viewer.authorized_orgs,
+              dept_paths: ctx.viewer.authorized_dept_paths ?? [],
+            },
+        sensitivities: ctx.viewer.capabilities.sensitivities,
+        pii_drilldown: ctx.viewer.capabilities.pii_drilldown,
+      },
+      sources,
+      certified_units: certified.map((u) => ({
+        id: u.id,
+        version: u.version,
+        title: u.title,
+        ...(u.description && { description: u.description }),
+        params: u.params,
+        output: u.output,
+        node_ids: u.nodes.map((n) => ({ id: n.id, op: n.op, ...(n.label && { label: n.label }) })),
+      })),
+      artifacts,
+      ...(options.include_instructions && {
+        instructions: buildWorkspaceInstructions({
+          catalog,
+          certified_units: certified,
+          viewer: ctx.analysis,
+          watermarks: manifest.watermarks,
+        }),
+      }),
+    };
+  }
+
+  async analyze(principal: Principal, rawInput: unknown): Promise<AnalyzeResult> {
+    return this.audited<AnalyzeResult>(principal, { action: "analyze" }, async () => {
+      const ctx = await this.context(principal);
+      let unit: AnalysisUnit;
+      let clock: ClockSpec;
+      let params: Record<string, unknown>;
+      let diff: DiffSummary | undefined;
+      try {
+        const input = analyzeInput.parse(unwrapJsonInput(rawInput, "input"));
+        clock = clockFrom(input.clock);
+        params = paramsFrom(input.params);
+        if (input.mode === "certified") {
+          const found = ctx.registry.resolve(input.unit_id, input.version);
+          if (found?.status !== "certified")
+            return rejected([
+              diagnostic(
+                "REFERENCE_UNKNOWN",
+                "",
+                `认证单元「${input.unit_id}${input.version ? ` v${input.version}` : ""}」不存在`,
+                "先调用 discover_workspace 查看可用的认证单元",
+              ),
+            ]);
+          unit = found;
+        } else if (input.mode === "fork") {
+          const parent = ctx.registry.resolve(input.parent_id, input.parent_version);
+          unit = fork(input.parent_id, compileHybridPatches(input.patches), ctx.registry, {
+            id: `${input.parent_id.slice(0, 50)}_derived`,
+            title: input.title ?? `${parent?.title ?? input.parent_id}（派生）`,
+            parent_version: input.parent_version,
+          });
+          if (parent) diff = summarizeDiff(diffUnits(parent, unit, ctx.registry));
+        } else {
+          const { lineage: _lineage, ...composed } = compileHybridUnit(input.query);
+          unit = { ...composed, status: "draft", space: "personal" };
+        }
+      } catch (error) {
+        if (error instanceof KernelError) return rejected(error.diagnostics);
+        throw error;
+      }
+      return this.execute(principal, ctx, unit, clock, params, diff);
+    });
+  }
+
+  private async execute(
+    principal: Principal,
+    ctx: RequestContext,
+    unit: AnalysisUnit,
+    clock: ClockSpec,
+    params: Record<string, unknown>,
+    diff?: DiffSummary,
+  ): Promise<Audited<AnalyzeResult>> {
+    const { catalog, manifest } = ctx.pkg;
+    const unitAudit = {
+      unit_id: unit.id,
+      unit_version: unit.version,
+      publication_version: manifest.vintage,
+    };
+    const run = await executeUnit({
+      instance: this.instance,
+      unit,
+      catalog,
+      registry: ctx.registry,
+      viewer: ctx.analysis,
+      clock,
+      manifest,
+      params,
+    });
+    if (!run.ok) return rejected(run.diagnostics, unitAudit);
+    const { result } = run;
+    if (!aggregated(result.checked))
+      return rejected(
+        [
+          diagnostic(
+            "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
+            result.checked.output.node.id,
+            "分析结果是逐行明细，不能作为分析结果返回或保存",
+            "请以 aggregate 汇总后输出；逐人记录只能通过受控单元格下钻查看",
+          ),
+        ],
+        unitAudit,
+      );
+    const runId = randomUUID();
+    const payload = CrystalBoxPayloadSchema.parse({
+      run_id: runId,
+      trust_badge: BADGE_BY_STATUS[unit.status],
+      unit_id: unit.id,
+      unit_version: unit.version,
+      title: unit.title,
+      ...(unit.description && { description: unit.description }),
+      clock,
+      publication_version: manifest.vintage,
+      effective_watermarks: result.meta.effective_watermarks,
+      columns: result.columns,
+      rows: result.rows,
+      meta: result.meta,
+      narrative: result.narrative,
+      ...(diff && { diff }),
+      hybrid_unit: formatHybridUnit(unit),
+      params: result.checked.params,
+      param_defs: unit.params,
+      can_drilldown: ctx.viewer.capabilities.pii_drilldown && canDrilldown(result.checked),
+    } satisfies CrystalBoxPayload);
+    this.store.insertRun({
+      id: runId,
+      user_id: principal.userId,
+      mode: MODE_BY_STATUS[unit.status],
+      trust_badge: payload.trust_badge,
+      unit,
+      clock,
+      params: result.checked.params,
+      publication_version: manifest.vintage,
+      payload,
+      expires_at: new Date(
+        this.now().getTime() + (this.options.runTtlMs ?? DEFAULT_RUN_TTL_MS),
+      ).toISOString(),
+    });
+    return {
+      value: {
+        ok: true,
+        run_id: runId,
+        trust_badge: payload.trust_badge,
+        unit_id: unit.id,
+        unit_version: unit.version,
+        title: unit.title,
+        publication_version: manifest.vintage,
+        effective_watermarks: payload.effective_watermarks,
+        columns: payload.columns,
+        rows: payload.rows.slice(0, ANALYZE_ROW_CAP),
+        total_rows: payload.rows.length,
+        truncated: payload.rows.length > ANALYZE_ROW_CAP,
+        meta: payload.meta,
+        narrative: payload.narrative,
+        ...(diff && { diff }),
+        can_drilldown: payload.can_drilldown,
+      },
+      audit: {
+        ...unitAudit,
+        run_id: runId,
+        sensitivity_tags: outputSensitivity(result.checked),
+        suppressed_cell_count: result.meta.suppressed_cell_count,
+        censored_count: result.meta.censored_counts.reduce((n, c) => n + c.count, 0),
+        row_count: result.rows.length,
+      },
+    };
+  }
+
+  /** Full gated payload of the caller's own unexpired run, for the Crystal-Box card. */
+  async getCrystalPayload(principal: Principal, runId: string): Promise<CrystalBoxPayload> {
+    return this.store.getRun(principal, runId).payload;
+  }
+
+  async inspectRecords(principal: Principal, rawInput: unknown): Promise<DrilldownPage> {
+    const runId =
+      typeof rawInput === "object" && rawInput !== null && "run_id" in rawInput
+        ? String((rawInput as { run_id: unknown }).run_id)
+        : undefined;
+    return this.audited(principal, { action: "inspect_records", run_id: runId }, async () => {
+      const ctx = await this.context(principal);
+      const { page, run, sensitivity } = await inspectRunRecords(
+        {
+          principal,
+          viewer: ctx.viewer,
+          store: this.store,
+          catalog: ctx.pkg.catalog,
+          manifest: ctx.pkg.manifest,
+          registry: ctx.registry,
+          instance: this.instance,
+        },
+        rawInput,
+      );
+      return {
+        value: page,
+        audit: {
+          unit_id: run.unit.id,
+          unit_version: run.unit.version,
+          publication_version: run.publication_version,
+          sensitivity_tags: sensitivity,
+          row_count: page.rows.length,
+        },
+      };
+    });
+  }
+
+  async crystallize(principal: Principal, rawInput: unknown): Promise<CrystallizeResult> {
+    return this.audited<CrystallizeResult>(principal, { action: "crystallize" }, async () => {
+      if (principal.role !== "admin")
+        throw kernelErrors.forbidden("只有管理员可以将分析认证为官方口径");
+      const ctx = await this.context(principal);
+      let unit: AnalysisUnit;
+      let validationClock: ClockSpec;
+      let assertions: RegressionAssertion[];
+      let input: z.infer<typeof crystallizeInput>;
+      try {
+        input = crystallizeInput.parse(unwrapJsonInput(rawInput, "input"));
+        unit = input.run_id
+          ? this.store.getRun(principal, input.run_id).unit
+          : compileHybridUnit(input.query);
+        validationClock = clockFrom(input.validation_clock);
+        assertions = input.assertions.map((a) => ({ ...a, clock: clockFrom(a.clock) }));
+      } catch (error) {
+        if (error instanceof KernelError) return rejected(error.diagnostics);
+        throw error;
+      }
+      const audit = {
+        unit_id: input.id,
+        unit_version: input.version,
+        publication_version: ctx.pkg.manifest.vintage,
+      };
+      if (ctx.registry.resolve(input.id, input.version))
+        return rejected(
+          [
+            diagnostic(
+              "LIFECYCLE_INVALID",
+              "",
+              `单元「${input.id}」的版本 ${input.version} 已存在`,
+              "已认证版本不可变，请递增版本号",
+            ),
+          ],
+          audit,
+        );
+      const sealed = crystallizeUnit(unit, {
+        id: input.id,
+        title: input.title,
+        version: input.version,
+        lift_params: input.lift_params,
+        assertions,
+        validation: {
+          catalog: ctx.pkg.catalog,
+          registry: ctx.registry,
+          viewer: ctx.analysis,
+          clock: validationClock,
+          manifest: ctx.pkg.manifest,
+          sample_params: input.sample_params,
+        },
+      });
+      if (!sealed.ok) return rejected(sealed.diagnostics, audit);
+      unit = {
+        ...sealed.unit,
+        ...(input.description !== undefined && { description: input.description }),
+      };
+      const verified = await verifyAssertions({
+        instance: this.instance,
+        unit,
+        catalog: ctx.pkg.catalog,
+        registry: ctx.registry,
+        viewer: ctx.analysis,
+        manifest: ctx.pkg.manifest,
+      });
+      if (!verified.ok) return rejected(verified.diagnostics, audit);
+      const failed = verified.outcomes.filter((o) => !o.passed);
+      if (failed.length) {
+        const result = rejected(
+          failed.map((o) =>
+            diagnostic(
+              "LIFECYCLE_INVALID",
+              "",
+              `回归断言「${o.id}」未通过：期望 ${o.expected}，实际 ${o.actual === undefined ? "无匹配行" : String(o.actual)}`,
+              "核对口径或断言期望值后再认证",
+            ),
+          ),
+          audit,
+        );
+        return { ...result, value: { ...result.value, assertion_outcomes: verified.outcomes } };
+      }
+      this.store.registerUnit(principal.userId, unit, ctx.pkg.units);
+      return {
+        value: {
+          ok: true,
+          unit_id: unit.id,
+          version: unit.version,
+          title: unit.title,
+          params: unit.params,
+          assertion_outcomes: verified.outcomes,
+        },
+        audit,
+      };
+    });
+  }
+
+  private artifactView(
+    principal: Principal,
+    a: KernelArtifactRecord,
+    ctx: RequestContext,
+  ): ArtifactView {
+    const registry = this.store.resolverForArtifact(principal, a, ctx.pkg.units);
+    let drift: ArtifactView["drift"];
+    try {
+      drift = checkArtifactDrift(driftSpec(a), registry, ctx.pkg.manifest);
+    } catch (error) {
+      drift = {
+        status: "unavailable",
+        message:
+          error instanceof KernelError
+            ? error.diagnostics.map((d) => d.message).join("；")
+            : "无法解析制品引用的单元",
+      };
+    }
+    return {
+      id: a.id,
+      title: a.title,
+      ...(a.description && { description: a.description }),
+      owner: a.owner_id === principal.userId ? "self" : "shared",
+      visibility: a.visibility,
+      logic_pin: a.logic_pin,
+      vintage_pin: a.vintage_pin,
+      clock_pin: a.clock_pin,
+      archived: a.archived_at !== null,
+      updated_at: a.updated_at,
+      drift,
+    };
+  }
+
+  async manageArtifacts(principal: Principal, rawInput: unknown) {
+    const input = manageArtifactsInput.parse(unwrapJsonInput(rawInput, "input"));
+    const ctx = await this.context(principal);
+    switch (input.action) {
+      case "save":
+        return this.audited(
+          principal,
+          { action: "artifact_save", run_id: input.run_id },
+          async () => {
+            const run = this.store.getRun(principal, input.run_id);
+            let unit = run.unit;
+            if (unit.status !== "certified") {
+              unit = { ...unit, id: personalId(unit.id), version: "1", space: "personal" };
+              this.store.registerUnit(principal.userId, unit, ctx.pkg.units);
+            }
+            const artifact = this.store.insertArtifact({
+              id: randomUUID(),
+              owner_id: principal.userId,
+              title: input.title ?? run.payload.title,
+              ...(input.description && { description: input.description }),
+              visibility: input.visibility,
+              logic_pin: {
+                mode: input.logic_mode,
+                unit_id: unit.id,
+                unit_version: unit.version,
+                unit_status: unit.status,
+                params: run.params,
+              },
+              vintage_pin: {
+                mode: input.vintage_mode,
+                publication_version: run.publication_version,
+                effective_watermarks: run.payload.effective_watermarks,
+              },
+              clock_pin: {
+                mode: input.clock_mode,
+                clock_spec: run.clock,
+                ...(input.clock_mode === "relative" && {
+                  relative: input.relative_clock ?? { kind: "latest" as const },
+                }),
+                resolved_points: run.payload.meta.clock_points,
+              },
+            });
+            const refreshed = await this.context(principal);
+            return {
+              value: { artifact: this.artifactView(principal, artifact, refreshed) },
+              audit: { unit_id: unit.id, unit_version: unit.version },
+            };
+          },
+        );
+      case "list":
+        return {
+          artifacts: this.store
+            .listArtifacts(principal, input.search)
+            .map((a) => this.artifactView(principal, a, ctx)),
+        };
+      case "get":
+        return {
+          artifact: this.artifactView(
+            principal,
+            this.store.getArtifact(principal, input.artifact_id),
+            ctx,
+          ),
+        };
+      case "check_drift":
+        return {
+          drift: this.artifactView(
+            principal,
+            this.store.getArtifact(principal, input.artifact_id),
+            ctx,
+          ).drift,
+        };
+      case "archive":
+        return this.audited(principal, { action: "artifact_archive" }, async () => ({
+          value: {
+            artifact: this.artifactView(
+              principal,
+              this.store.archiveArtifact(principal, input.artifact_id),
+              ctx,
+            ),
+          },
+        }));
+      case "run":
+        return this.runArtifact(principal, ctx, input.artifact_id, input.pin_mode);
+    }
+  }
+
+  private async runArtifact(
+    principal: Principal,
+    ctx: RequestContext,
+    artifactId: string,
+    pinMode: "pinned" | "latest",
+  ): Promise<AnalyzeResult & { pin_mode: "pinned" | "latest" }> {
+    const artifact = this.store.getArtifact(principal, artifactId);
+    const { logic_pin: logic, vintage_pin: vintage, clock_pin: clockPin } = artifact;
+    const manifest = ctx.pkg.manifest;
+    if (pinMode === "pinned" && vintage.mode === "pinned")
+      if (vintage.publication_version !== manifest.vintage)
+        throw kernelErrors.conflict(
+          `制品锁定的数据版本 ${vintage.publication_version} 已不是当前发布版本 ${manifest.vintage}；请以 latest 模式重新运行`,
+        );
+    const registry = this.store.resolverForArtifact(principal, artifact, ctx.pkg.units);
+    const unit =
+      pinMode === "pinned"
+        ? registry.resolve(logic.unit_id, logic.unit_version)
+        : registry.resolve(logic.unit_id);
+    if (!unit) throw kernelErrors.notFound("制品引用的分析单元不存在或对当前账号不可见");
+    const clock =
+      pinMode === "latest" && clockPin.mode === "relative"
+        ? checkArtifactDrift(driftSpec(artifact), registry, manifest).clock.resolved
+        : clockPin.clock_spec;
+    let diff: DiffSummary | undefined;
+    if (unit.status === "derived" && unit.lineage) {
+      const parent = registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version);
+      if (parent) diff = summarizeDiff(diffUnits(parent, unit, registry));
+    }
+    const result = await this.audited(principal, { action: "artifact_run" }, () =>
+      this.execute(principal, { ...ctx, registry }, unit, clock, logic.params, diff),
+    );
+    return { ...result, pin_mode: pinMode };
+  }
+}

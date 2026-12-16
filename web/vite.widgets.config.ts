@@ -6,14 +6,15 @@ import { defineConfig } from "vite";
 import { viteSingleFile } from "vite-plugin-singlefile";
 
 export default defineConfig(({ mode }) => {
-  if (mode !== "result" && mode !== "records") throw new Error("Expected result or records mode");
+  if (mode !== "result" && mode !== "records" && mode !== "crystal")
+    throw new Error("Expected result, records or crystal mode");
   const root = import.meta.dirname;
   const html = resolve(root, "widget", `${mode}.html`);
   const widget = `${mode}_widget.tsx`;
   const script = existsSync(resolve(root, "src/widgets", widget))
     ? `/src/widgets/${widget}`
     : `/src/${widget}`;
-  const title = mode === "result" ? "分析结果" : "构成记录";
+  const title = mode === "records" ? "构成记录" : "分析结果";
   return {
     root,
     resolve: { tsconfigPaths: true },

@@ -18,7 +18,8 @@
     "yaml": "2.9.0",
     "zod": "4.6.7",
     "@duckdb/node-api": "2.0.1-r.1",
-    "@pa/semantic": "workspace:*"
+    "@pa/semantic": "workspace:*",
+    "@pa/kernel": "workspace:*"
   },
   "exports": {
     ".": {
@@ -65,6 +66,16 @@
       "types": "./src/interfaces/mcp_server.ts",
       "bun": "./src/interfaces/mcp_server.ts",
       "default": "./dist/interfaces/mcp_server.js"
+    },
+    "./kernel": {
+      "types": "./src/kernel/index.ts",
+      "bun": "./src/kernel/index.ts",
+      "default": "./dist/kernel/index.js"
+    },
+    "./kernel-mcp": {
+      "types": "./src/kernel/mcp_v3.ts",
+      "bun": "./src/kernel/mcp_v3.ts",
+      "default": "./dist/kernel/mcp_v3.js"
     },
     "./trusted-proxies": {
       "types": "./src/trusted_proxies.ts",
