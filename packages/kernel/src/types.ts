@@ -89,10 +89,16 @@ export interface ColumnType {
   safe_slice: boolean;
   /** The source's declared time column, usable in strict-anonymous time filters. */
   time_column: boolean;
-  /** Value derives from a k-anonymity-supported aggregate and is masked with its support. */
+  /** Value derives from a k-anonymity-guarded aggregate; true iff `suppression_flags` is non-empty. */
   k_protected?: boolean;
+  /** Internal `__k_sup_*` boolean columns; the value is masked when any flag is not FALSE. */
+  suppression_flags?: string[];
   /** Raw non-slicing response value from a strict-anonymous source, legal inside measure `where`. */
   anonymous_answer?: boolean;
+  /** Row-level value selected by a condition on a k-anonymity source; cannot be summarized directly. */
+  conditional_derived?: boolean;
+  /** Columns whose non-null rows are the real support of this value (it masks them via coalesce). */
+  non_null_deps?: string[];
 }
 
 export interface KernelCell {

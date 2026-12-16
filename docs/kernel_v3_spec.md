@@ -241,7 +241,7 @@ interface ViewerContext {
 6. **Sensitivity Taint, k-Anonymity Propagation & Quantity Additivity (`SENSITIVITY_UNAUTHORIZED`, `ADDITIVITY_VIOLATION`)**:
    - `sensitivity` sets and `max(k_anonymity)` propagate monotonically through `filter`, `derive`, `dedupe`, `join`, `window`, `aggregate`, `union`, `sort_limit`, `call`, and `transform_plugin`.
    - If the output node's `sensitivity` set contains any tag not in `viewer.capabilities.sensitivities`, compile fails with `SENSITIVITY_UNAUTHORIZED`.
-   - If an `aggregate` node has `k_anonymity > 0` in its lineage, the compiler records `support_column` (computing `COUNT(DISTINCT entity_or_anon_key)` if an identity/anonymous key exists upstream, else `COUNT(*)`) and the executor masks every measure cell where `__support_count < k_anonymity` (`null` + cell-level `suppressed: true`, never leaking `__support_count` itself when suppressed).
+   - If an `aggregate` node has `k_anonymity > 0` in its lineage, masking is materialized at aggregate exit: each measure gets a boolean `__k_sup_<node>_<idx>` flag (`COUNT(DISTINCT support_key) FILTER (measure predicates) < k`, or inherited from upstream flags when the input is already cohort-level) and the measure value is nulled in SQL. Flags propagate through every downstream operator, cannot be referenced by the IR, and the executor reports flagged cells as `null` + `suppressed: true` without exposing the flags (see `docs/kernel_tcb_closure_spec.md`).
    - Quantity additivity:
      - `sum` on a `stock` column across multi-period scans (e.g., `during` spanning >1 month without deduplicating to a single snapshot) fails with `ADDITIVITY_VIOLATION`.
      - `avg` or `sum` on a `rate` column fails with `ADDITIVITY_VIOLATION` (suggesting recomputing via `safe_ratio`).
@@ -267,7 +267,7 @@ interface ViewerContext {
 - **Session Pseudonymization**: Every `executeUnit()` invocation generates a fresh random 256-bit `sessionSalt` via `crypto.randomBytes(32).toString("hex")`. In DuckDB SQL, person `entity_key` columns are projected at Scan as `sha256('<salt>:' || CAST(col AS VARCHAR))` whenever `!viewer.capabilities.pii_drilldown` — deterministic across ALL scans within the same query so multi-table joins match 100%, completely unlinkable across sessions and non-reversible.
 - **Output Gate**:
   - Verifies no `join_only_pseudonym` column exists in returned columns;
-  - Enforces `k_anonymity` cell masking (`value: null, suppressed: true`) and strips internal `__support_count` columns;
+  - Enforces `k_anonymity` cell masking (`value: null, suppressed: true`) and strips internal `__k_sup_*` flag columns;
   - Records structured `AuditRecord` (`audit_id`, `viewer_id`, `unit_id`, `unit_status`, `vintage`, `effective_watermarks`, `clock_points`, `censored_counts`, `suppressed_cell_count`, `executed_at`).
 - **Narrator (`narrateGraph`)**:
   - Deterministically compiles `CheckedGraph` + `ExecutionMeta` into `NarrativeReport`:

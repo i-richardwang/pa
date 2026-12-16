@@ -1,5 +1,8 @@
 import { strict as assert } from "node:assert";
+import { rename, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
+import { DuckDBInstance } from "@duckdb/node-api";
 import { CrystalBoxPayloadSchema, INSTRUCTION_LAYER_HEADINGS, type KernelRow } from "@pa/kernel";
 import type { Principal } from "../src/engine/access_control.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
@@ -266,6 +269,7 @@ test("analyze returns actionable governance diagnostics instead of executing", (
     ]);
     assert.deepEqual(codes(await compose(admin, [scan, countBy(["employee_id"])])), [
       "IDENTITY_LEAK_FORBIDDEN",
+      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
     ]);
     assert.ok(
       codes(await compose(analystA, [scan, countBy(["perf_rating"])])).includes(
@@ -796,11 +800,11 @@ test("manageArtifacts pins logic, vintage and clock independently and re-runs pi
       [(await drift()).logic.status, (await drift()).vintage.status],
       ["drifted", "drifted"],
     );
-    await rejectsWith(
-      service.manageArtifacts(admin, { action: "run", artifact_id: id }),
-      409,
-      "CONFLICT",
-    );
+    const replayed = (await service.manageArtifacts(admin, {
+      action: "run",
+      artifact_id: id,
+    })) as AnalyzeSuccess;
+    assert.deepEqual([replayed.unit_version, replayed.publication_version], ["1", VINTAGE_1]);
     const fresh = (await service.manageArtifacts(admin, {
       action: "run",
       artifact_id: id,
@@ -851,6 +855,228 @@ test("manageArtifacts pins logic, vintage and clock independently and re-runs pi
     assert.equal(peerRun.trust_badge, "derived");
     assert.ok(peerRun.diff?.changed);
     assert.deepEqual(plain(peerRun.rows), [{ org_name: "Org A", headcount: 4 }]);
+  }));
+
+test("output grain and drill lineage are enforced statically and by a live support gate", () =>
+  withKernel(async ({ service, db }) => {
+    const runs = () =>
+      (db.prepare("SELECT count(*) AS n FROM kernel_run").get() as { n: number }).n;
+    const scan = { id: "base", op: "scan", source: "staff", time: "at(clock)" };
+    const compose = (steps: unknown[]) =>
+      service.analyze(admin, { mode: "compose", query: { steps }, clock: "2026-10" });
+    const before = runs();
+    assert.deepEqual(
+      codes(
+        await compose([
+          scan,
+          {
+            id: "per_person",
+            op: "aggregate",
+            from: "base",
+            by: ["employee_id", "department_id"],
+            measures: { n: { op: "count" } },
+          },
+          { id: "out", op: "select", from: "per_person", cols: ["department_id", "n"] },
+        ]),
+      ),
+      ["K_ANONYMITY_ROW_OUTPUT_FORBIDDEN"],
+    );
+    assert.deepEqual(
+      [
+        ...new Set(
+          codes(
+            await compose([
+              scan,
+              byDepartment.steps[1],
+              { id: "raw", op: "scan", source: "staff", time: "at(clock)" },
+              { id: "raw_cols", op: "select", from: "raw", cols: ["department_id", "job_level"] },
+              {
+                id: "joined",
+                op: "left_join",
+                left: "by_dept",
+                right: "raw_cols",
+                on: ["department_id"],
+              },
+            ]),
+          ),
+        ),
+      ],
+      ["K_ANONYMITY_ROW_OUTPUT_FORBIDDEN"],
+    );
+    assert.deepEqual(
+      codes(
+        await compose([
+          scan,
+          byDepartment.steps[1],
+          { id: "raw_l", op: "scan", source: "leavers", time: "all_history" },
+          { id: "raw_l_cols", op: "select", from: "raw_l", cols: ["department_id", "leave_type"] },
+          {
+            id: "joined_l",
+            op: "left_join",
+            left: "by_dept",
+            right: "raw_l_cols",
+            on: ["department_id"],
+            org_attribution: "left",
+          },
+        ]),
+      ),
+      ["K_ANONYMITY_ROW_OUTPUT_FORBIDDEN"],
+    );
+    assert.equal(runs(), before, "statically rejected units never execute");
+
+    const deptsOnly = ok(
+      await compose([
+        ...byDepartment.steps,
+        { id: "out", op: "select", from: "by_dept", cols: ["department_id"] },
+      ]),
+    );
+    assert.deepEqual(plain(deptsOnly.rows), [
+      { department_id: "D10" },
+      { department_id: "D11" },
+      { department_id: "D20" },
+      { department_id: "D21" },
+    ]);
+    assert.ok(deptsOnly.rows.every((r) => !r.department_id?.suppressed));
+    assert.equal(deptsOnly.can_drilldown, true);
+    await rejectsWith(
+      service.inspectRecords(admin, {
+        run_id: deptsOnly.run_id,
+        cell_coordinates: { department_id: "D21" },
+      }),
+      403,
+      "FORBIDDEN",
+    );
+    const d10 = await service.inspectRecords(admin, {
+      run_id: deptsOnly.run_id,
+      cell_coordinates: { department_id: "D10" },
+    });
+    assert.equal(d10.total_matched, 3);
+    assert.ok(
+      auditRows(db, "inspect_records").some(
+        (a) => a.outcome === "error" && a.error_code === "FORBIDDEN",
+      ),
+    );
+  }));
+
+test("artifact pins resolve independently and replay historical vintages", () =>
+  withKernel(async ({ service, dir, publish }) => {
+    type Run = AnalyzeSuccess & {
+      pin_mode: string;
+      resolved_pins: {
+        logic: { mode: string; unit_version: string };
+        vintage: { mode: string; publication_version: string };
+        clock: { mode: string; clock_spec: unknown };
+      };
+    };
+    const runArtifact = async (artifact_id: string, extra: Record<string, unknown> = {}) =>
+      (await service.manageArtifacts(admin, { action: "run", artifact_id, ...extra })) as Run;
+    const orgA = (r: Run) => plain(r.rows).find((row) => row.org_name === "Org A")?.headcount;
+    const save = async (extra: Record<string, unknown> = {}) => {
+      const source = ok(await certified(service, admin));
+      return (
+        (await service.manageArtifacts(admin, {
+          action: "save",
+          run_id: source.run_id,
+          ...extra,
+        })) as { artifact: { id: string } }
+      ).artifact.id;
+    };
+    const pinned = await save();
+    const live = await save({
+      logic_mode: "follow",
+      vintage_mode: "latest",
+      clock_mode: "relative",
+      relative_clock: { kind: "latest" },
+    });
+    const v2 = await service.crystallize(admin, {
+      query: { ...HEADCOUNT_V2 },
+      id: "headcount_by_org",
+      title: "在职人数（按组织）",
+      version: "2",
+      assertions: [
+        {
+          id: "org_a_october",
+          description: "Org A 10 月 P5/P6 在职 6 人",
+          clock: { kind: "point", at: "2026-10" },
+          row_where: { org_name: "Org A" },
+          column: "headcount",
+          expect: 6,
+        },
+      ],
+      validation_clock: "2026-10",
+    });
+    assert.ok(v2.ok, JSON.stringify(v2));
+
+    await publish(VINTAGE_2);
+    // The new publication drops E01, so each vintage yields a different Org A headcount.
+    const staffV2 = join(dir, "data", "versions", VINTAGE_2, "staff.parquet");
+    const rewritten = `${staffV2}.next`;
+    const duck = await DuckDBInstance.create(":memory:");
+    const conn = await duck.connect();
+    try {
+      await conn.run(
+        `COPY (SELECT * FROM read_parquet('${staffV2}') WHERE employee_id <> 'E01') TO '${rewritten}' (FORMAT parquet)`,
+      );
+    } finally {
+      conn.closeSync();
+      duck.closeSync();
+    }
+    await rename(rewritten, staffV2);
+
+    const replay = await runArtifact(pinned);
+    assert.deepEqual(
+      [replay.unit_version, replay.publication_version, orgA(replay)],
+      ["1", VINTAGE_1, 6],
+    );
+    assert.equal(replay.can_drilldown, false);
+    assert.deepEqual(replay.resolved_pins, {
+      logic: { mode: "pinned", unit_id: "headcount_by_org", unit_version: "1" },
+      vintage: { mode: "pinned", publication_version: VINTAGE_1 },
+      clock: { mode: "fixed", clock_spec: { kind: "point", at: "2026-10" } },
+    });
+    const newLogicOldData = await runArtifact(pinned, {
+      logic_override: "latest",
+      vintage_override: "pinned",
+    });
+    assert.deepEqual(
+      [newLogicOldData.unit_version, newLogicOldData.publication_version, orgA(newLogicOldData)],
+      ["2", VINTAGE_1, 6],
+    );
+    const oldLogicNewData = await runArtifact(pinned, {
+      logic_override: "pinned",
+      vintage_override: "latest",
+    });
+    assert.deepEqual(
+      [oldLogicNewData.unit_version, oldLogicNewData.publication_version, orgA(oldLogicNewData)],
+      ["1", VINTAGE_2, 5],
+    );
+    const latest = await runArtifact(pinned, { pin_mode: "latest" });
+    assert.deepEqual(
+      [latest.unit_version, latest.publication_version, latest.meta.clock_points],
+      ["2", VINTAGE_2, ["2026-10"]],
+    );
+    const relativeOnce = await runArtifact(pinned, { clock_override: "relative" });
+    assert.deepEqual(
+      [relativeOnce.publication_version, relativeOnce.meta.clock_points],
+      [VINTAGE_1, ["2026-11"]],
+    );
+
+    const dashboard = await runArtifact(live);
+    assert.deepEqual(
+      [dashboard.unit_version, dashboard.publication_version, dashboard.meta.clock_points],
+      ["2", VINTAGE_2, ["2026-11"]],
+    );
+    assert.deepEqual(dashboard.resolved_pins.clock, {
+      mode: "relative",
+      clock_spec: { kind: "latest" },
+    });
+    const frozen = await runArtifact(live, { clock_override: "fixed" });
+    assert.deepEqual(frozen.meta.clock_points, ["2026-10"]);
+
+    await rm(join(dir, "data", "versions", VINTAGE_1), { recursive: true, force: true });
+    await rejectsWith(runArtifact(pinned), 409, "CONFLICT");
+    const recovered = await runArtifact(pinned, { vintage_override: "latest" });
+    assert.equal(recovered.publication_version, VINTAGE_2);
   }));
 
 const HEADCOUNT_V2 = {

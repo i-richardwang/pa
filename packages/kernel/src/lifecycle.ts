@@ -761,17 +761,24 @@ export function checkArtifactDrift(
           resolved_vintage: vp.vintage,
           current_vintage: manifest.vintage,
         };
-  const anchor = anchorOf(unfold(latest, registry));
   return {
     artifact_id: artifact.id,
     logic,
     vintage,
     clock: {
       mode: artifact.clock_pin.mode,
-      resolved: resolveClockPin(
-        artifact.clock_pin,
-        anchor ? manifest.watermarks[anchor] : undefined,
-      ),
+      resolved: resolveArtifactClock(artifact.clock_pin, latest, registry, manifest),
     },
   };
+}
+
+/** Resolves a clock pin for `unit` against the watermark of its anchor source in `manifest`. */
+export function resolveArtifactClock(
+  pin: SavedArtifactSpec["clock_pin"],
+  unit: AnalysisUnit,
+  registry: UnitResolver,
+  manifest: PublicationManifest,
+): ClockSpec {
+  const anchor = anchorOf(unfold(unit, registry));
+  return resolveClockPin(pin, anchor ? manifest.watermarks[anchor] : undefined);
 }

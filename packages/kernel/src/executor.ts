@@ -13,13 +13,7 @@ import type { AnalysisUnit, RegressionAssertion, UnitResolver } from "./ir.ts";
 import { diffUnits } from "./lifecycle.ts";
 import { narrateGraph } from "./narrator.ts";
 import type { ClockSpec } from "./temporal.ts";
-import {
-  CLOCK_LABEL,
-  CLOCK_POINT,
-  SUPPORT_COUNT,
-  typeCheck,
-  type CheckedGraph,
-} from "./type_checker.ts";
+import { CLOCK_LABEL, CLOCK_POINT, typeCheck, type CheckedGraph } from "./type_checker.ts";
 import {
   diagnostic,
   type AuditRecord,
@@ -51,6 +45,8 @@ export interface ExecuteInput {
   manifest: PublicationManifest;
   params?: Record<string, unknown>;
   plugins?: Record<string, PluginFn>;
+  /** Forwarded to the type checker; services that persist or return results set it. */
+  require_aggregated?: boolean;
 }
 
 export interface ExecutionResult {
@@ -99,6 +95,35 @@ function scalarMatches(value: Scalar, scalar: ScalarType): boolean {
 
 class PluginOutputError extends Error {}
 
+/**
+ * A plugin may drop or regroup rows but never clear a suppression flag: a TRUE flag on any input
+ * row stays TRUE on every output row with the same clock point and unprotected dimension key, and
+ * on every output row of a clock point where all input rows were suppressed.
+ */
+function assertFlagsKept(input: PluginRow[], output: PluginRow[], stage: PluginStage): void {
+  const clockOf = (row: PluginRow) => (stage.internal.clock ? String(row[CLOCK_POINT] ?? "") : "");
+  const keyOf = (row: PluginRow) =>
+    JSON.stringify([clockOf(row), ...stage.internal.key_columns.map((k) => row[k] ?? null)]);
+  for (const flag of stage.internal.suppression_flags) {
+    const flaggedKeys = new Set<string>();
+    const clockRows = new Map<string, { all: number; flagged: number }>();
+    for (const row of input) {
+      const on = row[flag] === true;
+      if (on) flaggedKeys.add(keyOf(row));
+      const tally = clockRows.get(clockOf(row)) ?? { all: 0, flagged: 0 };
+      tally.all++;
+      if (on) tally.flagged++;
+      clockRows.set(clockOf(row), tally);
+    }
+    for (const row of output) {
+      if (row[flag] === true) continue;
+      const tally = clockRows.get(clockOf(row));
+      if (flaggedKeys.has(keyOf(row)) || (tally && tally.all === tally.flagged))
+        throw new PluginOutputError(`插件不得清除匿名保护标记「${flag}」`);
+    }
+  }
+}
+
 async function runPluginStage(
   conn: DuckDBConnection,
   stage: PluginStage,
@@ -109,6 +134,7 @@ async function runPluginStage(
     rows.map((r) => ({ ...r })),
     structuredClone(stage.config),
   );
+  const flags = stage.internal.suppression_flags;
   const columns = [
     ...(stage.internal.clock
       ? [
@@ -117,31 +143,16 @@ async function runPluginStage(
         ]
       : []),
     ...stage.columns,
-    ...(stage.internal.support ? [{ name: SUPPORT_COUNT, scalar: "number" as const }] : []),
+    ...flags.map((name) => ({ name, scalar: "boolean" as const })),
   ];
   if (!Array.isArray(output)) throw new PluginOutputError("插件必须返回行数组");
-  const maxSupportByClock = new Map<string, number>();
-  if (stage.internal.support) {
-    for (const row of rows) {
-      const ck = stage.internal.clock ? String(row[CLOCK_POINT] ?? "") : "";
-      const sup = row[SUPPORT_COUNT];
-      if (typeof sup === "number" && Number.isFinite(sup))
-        maxSupportByClock.set(ck, Math.max(maxSupportByClock.get(ck) ?? -Infinity, sup));
-    }
-  }
   for (const row of output) {
     if (typeof row !== "object" || row === null) throw new PluginOutputError("插件返回了非对象行");
     for (const c of columns)
       if (!(c.name in row) || !scalarMatches(row[c.name] ?? null, c.scalar))
         throw new PluginOutputError(`插件输出缺少字段「${c.name}」或类型不符`);
-    if (stage.internal.support) {
-      const ck = stage.internal.clock ? String(row[CLOCK_POINT] ?? "") : "";
-      const sup = row[SUPPORT_COUNT];
-      const cap = maxSupportByClock.get(ck);
-      if (typeof sup === "number" && (cap === undefined || sup > cap))
-        throw new PluginOutputError("插件不得篡改或放大匿名支持度计数");
-    }
   }
+  assertFlagsKept(rows, output, stage);
   const table = quoteIdent(stage.table);
   await conn.run(
     `CREATE TEMP TABLE ${table} (${columns.map((c) => `${quoteIdent(c.name)} ${sqlType(c.scalar)}`).join(", ")})`,
@@ -155,22 +166,17 @@ async function runPluginStage(
 }
 
 function gate(rows: PluginRow[], plan: CompiledPlan): { rows: KernelRow[]; suppressed: number } {
-  const masked = new Set(plan.output_columns.filter((c) => c.suppressible).map((c) => c.key));
   const visible = plan.output_columns.map((c) => c.key);
   let suppressed = 0;
   const out = rows.map((row) => {
-    const support = row[SUPPORT_COUNT];
-    const unmatched = support === null || support === undefined;
-    const belowThreshold =
-      plan.support_threshold > 0 && !unmatched && Number(support) < plan.support_threshold;
     const cells: KernelRow = {};
     for (const key of visible) {
       const value = row[key] ?? null;
-      // Mask rows below k; also mask non-null values fabricated on unmatched k-protected branches (e.g. coalesce).
-      if (
-        masked.has(key) &&
-        (belowThreshold || (plan.support_threshold > 0 && unmatched && value !== null))
-      ) {
+      const flags = plan.column_suppression[key] ?? [];
+      const hidden = flags.some((f) => row[f] === true);
+      // A NULL flag is an unmatched left-join row: only a fabricated non-null value is masked.
+      const unmatched = !hidden && flags.some((f) => row[f] === null || row[f] === undefined);
+      if (hidden || (unmatched && value !== null)) {
         cells[key] = { value: null, suppressed: true };
         suppressed++;
       } else cells[key] = { value };
@@ -193,6 +199,7 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
     clock: input.clock,
     manifest: input.manifest,
     params: input.params,
+    require_aggregated: input.require_aggregated,
   });
   if (!check.ok) return { ok: false, diagnostics: check.diagnostics };
   const checked = check.checked;

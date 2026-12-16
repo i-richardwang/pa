@@ -14,7 +14,7 @@ import {
   fork,
   formatHybridUnit,
   KernelError,
-  primaryInput,
+  resolveArtifactClock,
   summarizeDiff,
   unwrapJsonInput,
   verifyAssertions,
@@ -22,7 +22,6 @@ import {
   type ArtifactDriftReport,
   type AssertionOutcome,
   type CheckedGraph,
-  type CheckedNode,
   type ClockSpec,
   type CrystalBoxPayload,
   type RegressionAssertion,
@@ -41,7 +40,7 @@ import { z } from "zod";
 import type { Principal } from "../engine/access_control.ts";
 import { resolveInside } from "../engine/resolve_inside.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
-import { loadKernelPackage, type KernelPackage } from "./catalog_loader.ts";
+import { loadKernelPackage, loadKernelPackageAt, type KernelPackage } from "./catalog_loader.ts";
 import { canDrilldown, inspectRunRecords, type DrilldownPage } from "./drilldown.ts";
 import { describeKernelError, kernelErrors } from "./errors.ts";
 import {
@@ -172,6 +171,9 @@ export const manageArtifactsInput = z.discriminatedUnion("action", [
     action: z.literal("run"),
     artifact_id: artifactId,
     pin_mode: z.enum(["pinned", "latest"]).default("pinned"),
+    logic_override: z.enum(["pinned", "latest"]).optional(),
+    vintage_override: z.enum(["pinned", "latest"]).optional(),
+    clock_override: z.enum(["fixed", "relative"]).optional(),
   }),
   z.strictObject({ action: z.literal("archive"), artifact_id: artifactId }),
 ]);
@@ -235,8 +237,22 @@ export interface KernelServiceOptions {
   now?: () => Date;
 }
 
+type RunArtifactInput = Extract<z.infer<typeof manageArtifactsInput>, { action: "run" }>;
+
+export interface ResolvedPins {
+  logic: { mode: "pinned" | "latest"; unit_id: string; unit_version: string };
+  vintage: { mode: "pinned" | "latest"; publication_version: string };
+  clock: { mode: "fixed" | "relative"; clock_spec: ClockSpec };
+}
+
+/** Historical publications kept loaded for pinned artifact replays. */
+const VINTAGE_CACHE_SIZE = 8;
+const VINTAGE_RE = /^[A-Za-z0-9._-]+$/;
+
 interface RequestContext {
   pkg: KernelPackage;
+  /** `pkg` is a pinned historical publication rather than `current`. */
+  historical?: boolean;
   /** Drilldown-capable viewer derived from the principal. */
   viewer: ViewerContext;
   /** Viewer used for analysis; real-name columns never enter aggregate results or `kernel_run`. */
@@ -287,24 +303,6 @@ function paramsFrom(raw: unknown): Record<string, unknown> {
       ),
     ]);
   return value as Record<string, unknown>;
-}
-
-function aggregated(checked: CheckedGraph, node: CheckedNode = checked.output): boolean {
-  const byId = new Map(checked.nodes.map((c) => [c.node.id, c]));
-  const visit = (c: CheckedNode | undefined, depth: number): boolean => {
-    if (!c || depth > checked.nodes.length) return false;
-    if (c.alias_of) return visit(byId.get(c.alias_of), depth + 1);
-    if (c.node.op === "aggregate") return true;
-    if (c.node.op === "union") return c.node.inputs.every((id) => visit(byId.get(id), depth + 1));
-    if (c.node.op === "join") {
-      const leftOk = visit(byId.get(c.node.left), depth + 1);
-      if (c.node.join_type === "semi" || c.node.join_type === "anti") return leftOk;
-      return leftOk && visit(byId.get(c.node.right), depth + 1);
-    }
-    const next = primaryInput(c.node);
-    return next !== undefined && visit(byId.get(next), depth + 1);
-  };
-  return visit(node, 0);
 }
 
 function outputSensitivity(checked: CheckedGraph): string[] {
@@ -358,6 +356,7 @@ export class KernelService {
   private readonly instance: DuckDBInstance;
   private readonly now: () => Date;
   private loaded?: { dir: string; pkg: Promise<KernelPackage> };
+  private readonly vintages = new Map<string, { dir: string; pkg: Promise<KernelPackage> }>();
 
   private constructor(options: KernelServiceOptions, instance: DuckDBInstance) {
     this.options = options;
@@ -393,6 +392,47 @@ export class KernelService {
       });
     }
     return this.loaded.pkg;
+  }
+
+  /**
+   * Package bound to the immutable `versions/<vintage>` publication, for pinned replays. The
+   * directory is re-resolved on every call so a pruned vintage fails even when it is cached.
+   */
+  private async snapshotForVintage(vintage: string): Promise<KernelPackage> {
+    const current = await this.snapshot();
+    if (vintage === current.manifest.vintage) return current;
+    if (!VINTAGE_RE.test(vintage) || /^\.+$/.test(vintage))
+      throw kernelErrors.validation(`数据版本「${vintage}」不合法`);
+    const subpath = `versions/${vintage}`;
+    let dir: string;
+    try {
+      dir = await resolveInside(this.options.dataDir, subpath);
+    } catch (error) {
+      this.vintages.delete(vintage);
+      if ((error as NodeJS.ErrnoException).code === "ENOENT")
+        throw kernelErrors.conflict(
+          `制品锁定的历史数据版本 ${vintage} 已清理，请将 vintage_override 设为 latest 以当前版本重跑`,
+        );
+      throw error;
+    }
+    let entry = this.vintages.get(vintage);
+    if (entry?.dir !== dir) {
+      const pkg = loadKernelPackageAt(this.options.packageDir, this.options.dataDir, subpath);
+      entry = { dir, pkg };
+      pkg.catch(() => {
+        if (this.vintages.get(vintage)?.pkg === pkg) this.vintages.delete(vintage);
+      });
+    }
+    this.vintages.delete(vintage);
+    this.vintages.set(vintage, entry);
+    while (this.vintages.size > VINTAGE_CACHE_SIZE)
+      this.vintages.delete(this.vintages.keys().next().value!);
+    const pkg = await entry.pkg;
+    if (pkg.manifest.vintage !== vintage)
+      throw kernelErrors.conflict(
+        `数据版本目录 ${vintage} 的发布清单声明为 ${pkg.manifest.vintage}，拒绝重放`,
+      );
+    return pkg;
   }
 
   private async context(principal: Principal): Promise<RequestContext> {
@@ -581,21 +621,10 @@ export class KernelService {
       clock,
       manifest,
       params,
+      require_aggregated: true,
     });
     if (!run.ok) return rejected(run.diagnostics, unitAudit);
     const { result } = run;
-    if (!aggregated(result.checked))
-      return rejected(
-        [
-          diagnostic(
-            "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
-            result.checked.output.node.id,
-            "分析结果是逐行明细，不能作为分析结果返回或保存",
-            "请以 aggregate 汇总后输出；逐人记录只能通过受控单元格下钻查看",
-          ),
-        ],
-        unitAudit,
-      );
     const runId = randomUUID();
     const payload = CrystalBoxPayloadSchema.parse({
       run_id: runId,
@@ -615,7 +644,8 @@ export class KernelService {
       hybrid_unit: formatHybridUnit(unit),
       params: result.checked.params,
       param_defs: unit.params,
-      can_drilldown: ctx.viewer.capabilities.pii_drilldown && canDrilldown(result.checked),
+      can_drilldown:
+        !ctx.historical && ctx.viewer.capabilities.pii_drilldown && canDrilldown(result.checked),
     } satisfies CrystalBoxPayload);
     this.store.insertRun({
       id: runId,
@@ -762,6 +792,7 @@ export class KernelService {
         registry: ctx.registry,
         viewer: ctx.analysis,
         manifest: ctx.pkg.manifest,
+        require_aggregated: true,
       });
       if (!verified.ok) return rejected(verified.diagnostics, audit);
       const failed = verified.outcomes.filter((o) => !o.passed);
@@ -909,42 +940,82 @@ export class KernelService {
           },
         }));
       case "run":
-        return this.runArtifact(principal, ctx, input.artifact_id, input.pin_mode);
+        return this.runArtifact(principal, ctx, input);
     }
   }
 
+  /**
+   * Replays an artifact with each pin resolved independently: by default every pin follows its own
+   * saved mode, `pin_mode: "latest"` moves logic and vintage to latest, and each override wins.
+   */
   private async runArtifact(
     principal: Principal,
     ctx: RequestContext,
-    artifactId: string,
-    pinMode: "pinned" | "latest",
-  ): Promise<AnalyzeResult & { pin_mode: "pinned" | "latest" }> {
-    const artifact = this.store.getArtifact(principal, artifactId);
+    input: RunArtifactInput,
+  ): Promise<AnalyzeResult & { pin_mode: "pinned" | "latest"; resolved_pins: ResolvedPins }> {
+    const artifact = this.store.getArtifact(principal, input.artifact_id);
     const { logic_pin: logic, vintage_pin: vintage, clock_pin: clockPin } = artifact;
-    const manifest = ctx.pkg.manifest;
-    if (pinMode === "pinned" && vintage.mode === "pinned")
-      if (vintage.publication_version !== manifest.vintage)
-        throw kernelErrors.conflict(
-          `制品锁定的数据版本 ${vintage.publication_version} 已不是当前发布版本 ${manifest.vintage}；请以 latest 模式重新运行`,
-        );
-    const registry = this.store.resolverForArtifact(principal, artifact, ctx.pkg.units);
-    const unit =
-      pinMode === "pinned"
-        ? registry.resolve(logic.unit_id, logic.unit_version)
-        : registry.resolve(logic.unit_id);
+    const latestLogic = input.logic_override
+      ? input.logic_override === "latest"
+      : input.pin_mode === "latest" || logic.mode === "follow";
+    const latestVintage = input.vintage_override
+      ? input.vintage_override === "latest"
+      : input.pin_mode === "latest" || vintage.mode === "latest";
+    const relativeClock = input.clock_override
+      ? input.clock_override === "relative"
+      : clockPin.mode === "relative";
+    const pkg = latestVintage
+      ? ctx.pkg
+      : await this.snapshotForVintage(vintage.publication_version);
+    const registry = this.store.resolverForArtifact(principal, artifact, pkg.units);
+    const unit = latestLogic
+      ? registry.resolve(logic.unit_id)
+      : registry.resolve(logic.unit_id, logic.unit_version);
     if (!unit) throw kernelErrors.notFound("制品引用的分析单元不存在或对当前账号不可见");
-    const clock =
-      pinMode === "latest" && clockPin.mode === "relative"
-        ? checkArtifactDrift(driftSpec(artifact), registry, manifest).clock.resolved
-        : clockPin.clock_spec;
+    const clock = relativeClock
+      ? resolveArtifactClock(
+          { mode: "relative", spec: clockPin.relative ?? { kind: "latest" } },
+          unit,
+          registry,
+          pkg.manifest,
+        )
+      : clockPin.clock_spec;
     let diff: DiffSummary | undefined;
     if (unit.status === "derived" && unit.lineage) {
       const parent = registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version);
       if (parent) diff = summarizeDiff(diffUnits(parent, unit, registry));
     }
+    const historical = pkg !== ctx.pkg;
+    const viewer = historical
+      ? principalToViewer(principal, pkg.catalog, this.options.deptPathIndex)
+      : ctx.viewer;
+    const runCtx: RequestContext = {
+      pkg,
+      viewer,
+      analysis: historical
+        ? { ...viewer, capabilities: { ...viewer.capabilities, pii_drilldown: false } }
+        : ctx.analysis,
+      registry,
+      historical,
+    };
     const result = await this.audited(principal, { action: "artifact_run" }, () =>
-      this.execute(principal, { ...ctx, registry }, unit, clock, logic.params, diff),
+      this.execute(principal, runCtx, unit, clock, logic.params, diff),
     );
-    return { ...result, pin_mode: pinMode };
+    return {
+      ...result,
+      pin_mode: input.pin_mode,
+      resolved_pins: {
+        logic: {
+          mode: latestLogic ? "latest" : "pinned",
+          unit_id: unit.id,
+          unit_version: unit.version,
+        },
+        vintage: {
+          mode: latestVintage ? "latest" : "pinned",
+          publication_version: pkg.manifest.vintage,
+        },
+        clock: { mode: relativeClock ? "relative" : "fixed", clock_spec: clock },
+      },
+    };
   }
 }

@@ -792,11 +792,16 @@ describe("transform_plugin", () => {
       ? masked.result.rows.find((r) => r.department_id?.value === "D12")
       : undefined;
     assert.deepEqual(d12?.copied_score, { value: null, suppressed: true });
-    const inflated = await exec(surveyPlugin, {
+    const cleared = await exec(surveyPlugin, {
       score_copy: (rows) =>
-        rows.map((r) => ({ ...r, __support_count: 9999, copied_score: r.avg_score ?? 0 })),
+        rows.map((r) => ({
+          ...Object.fromEntries(
+            Object.entries(r).map(([k, v]) => [k, k.startsWith("__k_sup_") ? false : v]),
+          ),
+          copied_score: r.avg_score ?? 0,
+        })),
     });
-    expectCode(inflated, "PLUGIN_OUTPUT_INVALID", "p");
+    expectCode(cleared, "PLUGIN_OUTPUT_INVALID", "p");
   });
 
   test("session pseudonyms are salted per execution and consistent within one", async () => {

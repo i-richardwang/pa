@@ -238,7 +238,7 @@ describe("scenario 3: org structure and department-level eNPS", () => {
     let small = 0;
     for (const [i, row] of rows.entries()) {
       const exp = expected[i]!;
-      assert.ok(!(("__support_count" in row) as boolean));
+      assert.ok(!Object.keys(row).some((key) => key.startsWith("__")));
       for (const key of ["department_id", "max_depth", "headcount", "avg_span", "max_span"])
         assert.equal(round(row[key]!.value), exp[key], `${String(exp.department_id)}.${key}`);
       const suppressed = typeof exp.respondents === "number" && exp.respondents < 5;

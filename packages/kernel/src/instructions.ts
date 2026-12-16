@@ -112,11 +112,12 @@ const LAYER_2 = `${INSTRUCTION_LAYER_HEADINGS[1]}
 3. **derive 不可变**：derive / window 新增的列不能与已有列重名，aggregate 指标不能与分组列重名（COLUMN_CONFLICT）；要改口径就新建列名，再用 select 裁剪重命名。
 4. **行级权限与全局存续锚定**：除全局存续流外，每个 scan 都按查看者组织范围在源头过滤。全局存续流（entity_survival）不做组织过滤，只能作为 left / semi join 的右侧，且左侧必须已按组织范围限定（SURVIVAL_REQUIRES_SCOPED_ANCHOR）；不能单独读取。
 5. **身份与实名**：无实名明细权限时，实名列在 scan 处即被移除（PII_UNAUTHORIZED）；个人实体键变为仅可关联的假名，只能用于 join.on、dedupe / window 分区、count_distinct 与空值判断，不能出现在输出列、最终分组或排序中（IDENTITY_LEAK_FORBIDDEN）。
-6. **强匿名防差分**：强匿名源（如匿名问卷）上的 filter 只能对 safe_slice_dimensions 用等值或 IN（以 AND 连接）以及时间条件（STRICT_ANONYMOUS_FILTER_FORBIDDEN）；aggregate 只能按 safe_slice_dimensions 分组（STRICT_ANONYMOUS_GROUP_FORBIDDEN）；匿名键永远不能与个人实体键关联（ANONYMOUS_ENTITY_JOIN_FORBIDDEN）。带 k 匿名阈值的数据必须先聚合（K_ANONYMITY_ROW_OUTPUT_FORBIDDEN），支持度不足的单元格由内核自动隐藏。
-7. **多时点组织归属**：两侧都带组织上下文（例如事件发生时组织与当前组织）的 join 必须声明 \`org_attribution\`（left / right / explicit），明确按哪个时点的组织归属（ORG_ATTRIBUTION_AMBIGUOUS）。
-8. **可加性**：存量（stock）不能跨多个时期求和，先按单一快照去重或按时期分组后取平均；比率（rate）不能求和或平均，用 safe_ratio 或分子分母重算（ADDITIVITY_VIOLATION）。
-9. **敏感域**：结果携带的敏感域必须全部在查看者授权内（SENSITIVITY_UNAUTHORIZED），敏感性沿整张图单调传播。
-10. **拒绝纪律**：当请求从根本上违反治理或授权、不存在合法的精确实现时，明确拒绝，逐条列出全部阻断原因，并给出安全的替代建议；未经用户确认，不得自动执行用户未要求的降级查询。`;
+6. **强匿名防差分**：强匿名源（如匿名问卷）上的 filter 只能对 safe_slice_dimensions 用等值或 IN（以 AND 连接）以及时间条件；聚合前的 derive 只能引用作答数值字段，聚合前也不能开窗、按排序截取或交给插件（STRICT_ANONYMOUS_FILTER_FORBIDDEN）；aggregate 只能按 safe_slice_dimensions 分组（STRICT_ANONYMOUS_GROUP_FORBIDDEN）；匿名键永远不能与个人实体键关联（ANONYMOUS_ENTITY_JOIN_FORBIDDEN）。
+7. **k 匿名**：带 k 匿名阈值的数据必须汇总到非个体粒度后输出（K_ANONYMITY_ROW_OUTPUT_FORBIDDEN）。每个指标按自身的 measure.where 与非空样本单独校验支持度，不足的单元格在聚合出口即被置空，后续排序、筛选、关联与插件都看不到原值。条件汇总写在 measure.where 或 group_by 中；derive 里用 CASE WHEN 挑选取值的派生列不能直接汇总（K_ANONYMITY_ROW_OUTPUT_FORBIDDEN）。
+8. **多时点组织归属**：两侧都带组织上下文（例如事件发生时组织与当前组织）的 join 必须声明 \`org_attribution\`（left / right / explicit），明确按哪个时点的组织归属（ORG_ATTRIBUTION_AMBIGUOUS）。
+9. **可加性**：存量（stock）不能跨多个时期求和，先按单一快照去重或按时期分组后取平均；比率（rate）不能求和或平均，用 safe_ratio 或分子分母重算（ADDITIVITY_VIOLATION）。
+10. **敏感域**：结果携带的敏感域必须全部在查看者授权内（SENSITIVITY_UNAUTHORIZED），敏感性沿整张图单调传播。
+11. **拒绝纪律**：当请求从根本上违反治理或授权、不存在合法的精确实现时，明确拒绝，逐条列出全部阻断原因，并给出安全的替代建议；未经用户确认，不得自动执行用户未要求的降级查询。`;
 
 const ROLE_TEXT: Record<SourceRole, string> = {
   entity_state: "实体周期快照",

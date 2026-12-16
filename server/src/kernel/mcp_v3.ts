@@ -85,7 +85,22 @@ const manageInput = z.strictObject({
   relative_clock: jsonObject
     .optional()
     .describe('{"kind":"latest"} 或 {"kind":"trailing","count":12,"unit":"month"}'),
-  pin_mode: z.enum(["pinned", "latest"]).optional().describe("run：按锁定条件或最新条件重跑"),
+  pin_mode: z
+    .enum(["pinned", "latest"])
+    .optional()
+    .describe("run：pinned 按各项锁定重跑；latest 将口径与数据版本都切到最新"),
+  logic_override: z
+    .enum(["pinned", "latest"])
+    .optional()
+    .describe("run：单独覆盖口径锁定，优先于 pin_mode"),
+  vintage_override: z
+    .enum(["pinned", "latest"])
+    .optional()
+    .describe("run：单独覆盖数据版本锁定；pinned 在锁定的历史版本上重放"),
+  clock_override: z
+    .enum(["fixed", "relative"])
+    .optional()
+    .describe("run：单独覆盖观察时钟；relative 按所选数据版本的水位解析"),
   search: z.string().max(200).optional(),
 });
 
@@ -291,7 +306,7 @@ export function serveKernelMcp(
       {
         title: "管理分析制品",
         description:
-          "save 以口径、数据版本、观察时钟三项独立锁定保存结果；list / get 查看可见制品；check_drift 分别报告口径漂移与数据版本漂移；run 按 pinned 或 latest 重跑；archive 由所有者归档。",
+          "save 以口径、数据版本、观察时钟三项独立锁定保存结果；list / get 查看可见制品；check_drift 分别报告口径漂移与数据版本漂移；run 默认按每项锁定各自的模式重跑（历史数据版本原样重放），可用 pin_mode 或逐项 override 切换；archive 由所有者归档。",
         annotations: annotations(false, true),
         inputSchema: manageInput,
         outputSchema: z.looseObject({}),

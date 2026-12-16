@@ -109,15 +109,22 @@ function registerUnits(
   return ordered;
 }
 
+/** Loads a kernel semantic package against the publication `dataDir/current` points to. */
+export function loadKernelPackage(packageDir: string, dataDir: string): Promise<KernelPackage> {
+  return loadKernelPackageAt(packageDir, dataDir, "current");
+}
+
 /**
- * Loads a kernel semantic package against the publication `dataDir/current` points to. Relative
- * Parquet `table_ref`s bind to that one resolved version directory, never to the moving link.
+ * Loads a kernel semantic package against one publication inside `dataDir` (`current` or an
+ * immutable `versions/<vintage>` directory). Relative Parquet `table_ref`s bind to the resolved
+ * directory, never to a moving link.
  */
-export async function loadKernelPackage(
+export async function loadKernelPackageAt(
   packageDir: string,
   dataDir: string,
+  publicationSubpath = "current",
 ): Promise<KernelPackage> {
-  const publicationDir = await resolveInside(dataDir, "current");
+  const publicationDir = await resolveInside(dataDir, publicationSubpath);
   const manifest = parseManifest(
     await readDocument(await resolveInside(publicationDir, "manifest.json")),
   );

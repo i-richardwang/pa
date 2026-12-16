@@ -4,17 +4,15 @@ import {
   CLOCK_LABEL,
   compileGraph,
   nodeInputs,
-  primaryInput,
   quoteIdent,
   typeCheck,
-  type AggregateNode,
   type Catalog,
   type CheckedGraph,
   type CheckedNode,
+  type DrillLineage,
   type PublicationManifest,
   type Scalar,
   type ScalarType,
-  type SourceRole,
   type UnitResolver,
   type ViewerContext,
 } from "@pa/kernel";
@@ -64,63 +62,8 @@ export interface DrilldownContext {
   instance: DuckDBInstance;
 }
 
-const DRILLABLE_ROLES = new Set<SourceRole>(["entity_state", "entity_event", "process_event"]);
-
 function unavailable(message: string): KernelRequestError {
   return kernelErrors.forbidden(`该单元格不支持明细下钻：${message}`);
-}
-
-/** Output aggregation, the entity-grain relation feeding it, and output-to-group column mapping. */
-function drillTarget(checked: CheckedGraph): {
-  aggregate: AggregateNode;
-  input: CheckedNode;
-  outputToGroup: Map<string, string>;
-} {
-  const byId = new Map(checked.nodes.map((c) => [c.node.id, c]));
-  const step = (c: CheckedNode): CheckedNode | undefined => {
-    const next = c.alias_of ?? primaryInput(c.node);
-    return next === undefined ? undefined : byId.get(next);
-  };
-  const selectChain: Extract<CheckedNode["node"], { op: "select" }>[] = [];
-  let cursor: CheckedNode | undefined = checked.output;
-  while (cursor && (cursor.alias_of || cursor.node.op !== "aggregate")) {
-    if (!cursor.alias_of) {
-      const op = cursor.node.op;
-      if (op === "select") selectChain.push(cursor.node);
-      else if (op !== "derive" && op !== "sort_limit")
-        throw unavailable("聚合后又经过筛选、关联、窗口、合并或插件变换，无法定位单一明细来源");
-    }
-    cursor = step(cursor);
-  }
-  if (cursor?.node.op !== "aggregate") throw unavailable("结果不是聚合指标，没有可展开的单元格");
-  const aggregate = cursor.node;
-  const outputToGroup = new Map<string, string>();
-  for (const col of aggregate.group_by) {
-    let outName: string | undefined = col;
-    for (let i = selectChain.length - 1; i >= 0 && outName !== undefined; i--) {
-      const sel = selectChain[i]!;
-      const item = sel.columns.find((c) => c.column === outName);
-      outName = item ? (item.as ?? item.column) : undefined;
-    }
-    if (outName === undefined)
-      throw unavailable("汇总后的 select 移除了分组维度，无法唯一定位单元格");
-    outputToGroup.set(outName, col);
-  }
-  const input = byId.get(aggregate.input);
-  if (!input) throw unavailable("找不到汇总前的明细关系");
-  let scan: CheckedNode | undefined = input;
-  while (scan && !scan.scan) {
-    const op = scan.node.op;
-    if (!scan.alias_of && op === "aggregate")
-      throw unavailable("汇总前的关系已是聚合结果，不是逐人明细");
-    if (op === "union" || op === "transform_plugin")
-      throw unavailable("汇总前的关系经过合并或插件变换，无法定位单一明细来源");
-    scan = step(scan);
-  }
-  const role = scan?.scan?.source.role;
-  if (!role || !DRILLABLE_ROLES.has(role))
-    throw unavailable("主分支不是实体粒度的状态、事件或流程数据");
-  return { aggregate, input, outputToGroup };
 }
 
 function ancestors(checked: CheckedGraph, id: string): CheckedNode[] {
@@ -137,17 +80,19 @@ function ancestors(checked: CheckedGraph, id: string): CheckedNode[] {
   return [...seen.values()];
 }
 
-function assertDrillable(checked: CheckedGraph): {
-  aggregate: AggregateNode;
-  input: CheckedNode;
-  outputToGroup: Map<string, string>;
-} {
+function assertDrillable(checked: CheckedGraph): { lineage: DrillLineage; pre: CheckedNode } {
   if (checked.nodes.some((c) => c.scan?.source.privacy_tier === "strict_anonymous"))
     throw unavailable("分析引用了强匿名数据源，禁止定位到个体");
-  const target = drillTarget(checked);
-  if (ancestors(checked, target.input.node.id).some((c) => c.node.op === "transform_plugin"))
+  const lineage = checked.output.type.drill_source;
+  if (!lineage)
+    throw unavailable(
+      "结果不是单一聚合在实体粒度明细上的汇总，或汇总后经过了筛选、关联、窗口、合并或插件变换",
+    );
+  const pre = checked.nodes.find((c) => c.node.id === lineage.pre_node_id);
+  if (!pre) throw unavailable("找不到汇总前的明细关系");
+  if (ancestors(checked, pre.node.id).some((c) => c.node.op === "transform_plugin"))
     throw unavailable("汇总前的关系经过插件变换");
-  return target;
+  return { lineage, pre };
 }
 
 /** Whether cells of this checked result can be expanded into entity records at all. */
@@ -211,11 +156,13 @@ export async function inspectRunRecords(
     clock: run.clock,
     manifest: ctx.manifest,
     params: run.params,
+    require_aggregated: true,
   });
   if (!check.ok)
     throw kernelErrors.forbidden("当前权限下该分析已无法通过治理校验", check.diagnostics);
   const checked = check.checked;
-  const { input: pre, outputToGroup } = assertDrillable(checked);
+  const { lineage, pre } = assertDrillable(checked);
+  const outputToGroup = new Map(Object.entries(lineage.output_to_group));
 
   const expectedDims = [...outputToGroup.keys()];
   const keys = Object.keys(input.cell_coordinates);
@@ -269,15 +216,36 @@ export async function inspectRunRecords(
     const temporal = scalars.get(preCol) === "date" || scalars.get(preCol) === "timestamp";
     return `${temporal ? `CAST(${column} AS VARCHAR)` : column} = ${bind(value)}`;
   });
-  if (checked.clock.vectorized && input.clock_label !== undefined)
+  if (lineage.pre_clocked && checked.clock.vectorized && input.clock_label !== undefined)
     where.push(`d.${quoteIdent(CLOCK_LABEL)} = ${bind(input.clock_label)}`);
   const from = `FROM (${plan.main.sql}) AS d${where.length ? ` WHERE ${where.join(" AND ")}` : ""}`;
   const projection = columns.map((c) => `d.${quoteIdent(c.key)}`).join(", ");
   const order = columns.map((_, i) => `${i + 1} ASC NULLS LAST`).join(", ");
+  const obligations = pre.type.support_obligations.length
+    ? pre.type.support_obligations
+    : pre.type.k_anonymity > 0
+      ? [
+          {
+            ...(pre.type.support_key &&
+              pre.type.columns[pre.type.support_key] && { column: pre.type.support_key }),
+            k: pre.type.k_anonymity,
+          },
+        ]
+      : [];
   const conn = await ctx.instance.connect();
   let total: number;
   let rows: Record<string, Scalar>[];
   try {
+    // Live support gate: every active k-anonymity obligation must hold on the cell's own rows,
+    // even when the saved result projected away every k-protected measure.
+    for (const ob of obligations) {
+      const support = await conn.runAndReadAll(
+        `SELECT ${ob.column && pre.type.columns[ob.column] ? `count(DISTINCT d.${quoteIdent(ob.column)})` : "count(*)"} AS n ${from}`,
+        params,
+      );
+      if (Number(coerce(support.getRowObjectsJson()[0]?.n) ?? 0) < ob.k)
+        throw unavailable("该单元格低于匿名保护阈值，已隐藏");
+    }
     const counted = await conn.runAndReadAll(`SELECT count(*) AS n ${from}`, params);
     total = Number(coerce(counted.getRowObjectsJson()[0]?.n) ?? 0);
     const page = await conn.runAndReadAll(

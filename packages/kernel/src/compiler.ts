@@ -20,10 +20,10 @@ import {
   CLOCK_LABEL,
   CLOCK_POINT,
   exprScalar,
-  SUPPORT_COUNT,
   type CheckedGraph,
   type CheckedNode,
   type RelationType,
+  type SuppressionCondition,
 } from "./type_checker.ts";
 import type { OutputColumn, Scalar, ScalarType } from "./types.ts";
 
@@ -49,7 +49,13 @@ export interface PluginStage {
   input_scalars: Record<string, ScalarType>;
   table: string;
   columns: { name: string; scalar: ScalarType }[];
-  internal: { clock: boolean; support: boolean };
+  internal: {
+    clock: boolean;
+    /** `__k_sup_*` flags the plugin must return per row; it may never clear a TRUE flag. */
+    suppression_flags: string[];
+    /** Unprotected input dimensions kept in the output; they key the flag tamper check. */
+    key_columns: string[];
+  };
 }
 
 export interface CompiledPlan {
@@ -60,13 +66,24 @@ export interface CompiledPlan {
   /** Output columns returned by `main`, including kernel-internal ones stripped by the gate. */
   select_columns: string[];
   output_scalars: Record<string, ScalarType>;
-  support_threshold: number;
+  /** Output column key -> the `__k_sup_*` flags that mask it. */
+  column_suppression: Record<string, string[]>;
 }
 
 export const quoteIdent = (name: string) => `"${name.replaceAll('"', '""')}"`;
 export const pluginTable = (nodeId: string) => `__plugin_${nodeId}`;
 const guardCte = (nodeId: string) => `__guard_${nodeId}`;
 const CLOCK_POINT_SAFE = quoteIdent(CLOCK_POINT);
+
+/** NULL also counts: an unmatched left-join row has no proven support. */
+function masked(flags: string[] | undefined, alias: string, sql: string): string {
+  if (!flags?.length) return sql;
+  const hidden = flags.map((f) => `${alias}.${quoteIdent(f)} IS DISTINCT FROM FALSE`).join(" OR ");
+  return `CASE WHEN ${hidden} THEN NULL ELSE (${sql}) END`;
+}
+
+const anySuppressed = (flags: string[], alias: string) =>
+  flags.map((f) => `coalesce(${alias}.${quoteIdent(f)}, FALSE)`).join(" OR ");
 
 const SQL_TYPES: Record<ScalarType, string> = {
   string: "VARCHAR",
@@ -218,16 +235,11 @@ class GraphCompiler {
     return `(SELECT cp.${quoteIdent(CLOCK_POINT)}, cp.${quoteIdent(CLOCK_LABEL)}, x.* FROM ${quoteIdent(inputId)} AS x CROSS JOIN ${CLOCK_CTE} AS cp) AS i`;
   }
 
-  private order(order: OrderSpec[], alias: string, reverse = false, rel?: RelationType): string {
+  private order(order: OrderSpec[], alias: string, reverse = false): string {
     return order
       .map((o) => {
         const asc = o.direction === "asc" ? !reverse : reverse;
-        const raw = `${alias}.${quoteIdent(o.column)}`;
-        const expr =
-          rel?.has_support && rel.columns[o.column]?.k_protected
-            ? `CASE WHEN ${alias}.${quoteIdent(SUPPORT_COUNT)} IS NULL OR ${alias}.${quoteIdent(SUPPORT_COUNT)} < ${rel.k_anonymity} THEN NULL ELSE ${raw} END`
-            : raw;
-        return `${expr} ${asc ? "ASC" : "DESC"} NULLS LAST`;
+        return `${alias}.${quoteIdent(o.column)} ${asc ? "ASC" : "DESC"} NULLS LAST`;
       })
       .join(", ");
   }
@@ -319,7 +331,7 @@ class GraphCompiler {
   select(c: CheckedNode, node: SelectNode): string {
     const internal = [
       ...(c.type.clocked ? [CLOCK_POINT, CLOCK_LABEL] : []),
-      ...(c.type.has_support ? [SUPPORT_COUNT] : []),
+      ...c.type.suppression_flags,
     ].map((col) => `i.${quoteIdent(col)} AS ${quoteIdent(col)}`);
     const cols = node.columns.map(
       (item) => `i.${quoteIdent(item.column)} AS ${quoteIdent(item.as ?? item.column)}`,
@@ -330,7 +342,8 @@ class GraphCompiler {
   derive(c: CheckedNode, node: DeriveNode): string {
     const s = this.scope("i", c.input_types[0]!, c.type.clocked);
     const cols = Object.entries(node.columns).map(
-      ([name, d]) => `${this.expr(d.expr, s)} AS ${quoteIdent(name)}`,
+      ([name, d]) =>
+        `${masked(c.type.columns[name]?.suppression_flags, "i", this.expr(d.expr, s))} AS ${quoteIdent(name)}`,
     );
     return `SELECT i.*, ${cols.join(", ")} FROM ${this.from(node.input, c.cross_clock)}`;
   }
@@ -361,14 +374,17 @@ class GraphCompiler {
           : frameKind === "partition"
             ? " ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
             : "";
-      return `${call} OVER (${part}${order}${frame}) AS ${quoteIdent(name)}`;
+      const sql = `${call} OVER (${part}${order}${frame})`;
+      return `${masked(c.type.columns[name]?.suppression_flags, "i", sql)} AS ${quoteIdent(name)}`;
     });
     return `SELECT i.*, ${cols.join(", ")} FROM ${this.from(node.input, false)}`;
   }
 
-  private measure(m: MeasureSpec, s: ExprScope): string {
+  /** `keep` restricts every aggregated row, e.g. to rows whose inherited flags are all FALSE. */
+  private measure(m: MeasureSpec, s: ExprScope, keep?: string): string {
     const col = (name: string | undefined) => s.col(name!);
-    const filter = m.where ? ` FILTER (WHERE ${this.expr(m.where, s)})` : "";
+    const conds = [...(m.where ? [this.expr(m.where, s)] : []), ...(keep ? [keep] : [])];
+    const filter = conds.length ? ` FILTER (WHERE ${conds.join(" AND ")})` : "";
     switch (m.op) {
       case "count":
         return `count(${m.column ? col(m.column) : "*"})${filter}`;
@@ -384,10 +400,34 @@ class GraphCompiler {
       case "corr":
         return `corr(${col(m.column)}, ${col(m.column_b)})${filter}`;
       case "safe_ratio":
-        return `(CAST(${this.measure(m.numerator!, s)} AS DOUBLE) / NULLIF(${this.measure(m.denominator!, s)}, 0))`;
+        return `(CAST(${this.measure(m.numerator!, s, keep)} AS DOUBLE) / NULLIF(${this.measure(m.denominator!, s, keep)}, 0))`;
     }
   }
 
+  private suppressed(cond: SuppressionCondition, s: ExprScope): string {
+    switch (cond.kind) {
+      case "below_k": {
+        const preds = cond.predicates.map((p) =>
+          p.kind === "where" ? `(${this.expr(p.expr, s)})` : `${s.col(p.column)} IS NOT NULL`,
+        );
+        const count = cond.support_key ? `count(DISTINCT ${s.col(cond.support_key)})` : "count(*)";
+        const filter = preds.length ? ` FILTER (WHERE ${preds.join(" AND ")})` : "";
+        return `(NOT (${count}${filter} >= ${cond.k}))`;
+      }
+      case "residual": {
+        const any = anySuppressed(cond.flags, "i");
+        const ref = cond.column ? s.col(cond.column) : "*";
+        return `(bool_or(${any}) AND (count(${ref}) FILTER (WHERE NOT (${any})) = 0))`;
+      }
+      case "any":
+        return `(${cond.parts.map((p) => this.suppressed(p, s)).join(" OR ")})`;
+    }
+  }
+
+  /**
+   * Masks k-protected measures inside the aggregate's own CTE: raw values exist only in the inner
+   * grouping query, so no downstream operator can order, filter or join on them.
+   */
   aggregate(c: CheckedNode, node: AggregateNode): string {
     const input = c.input_types[0]!;
     const s = this.scope("i", input, c.type.clocked);
@@ -395,17 +435,31 @@ class GraphCompiler {
       ...(c.type.clocked ? [CLOCK_POINT, CLOCK_LABEL] : []),
       ...node.group_by.filter((g) => g !== CLOCK_POINT && g !== CLOCK_LABEL),
     ];
-    const measures = Object.entries(node.measures).map(
-      ([name, m]) => `${this.measure(m, s)} AS ${quoteIdent(name)}`,
-    );
-    const support = c.support;
-    if (support)
-      measures.push(
-        `${support.kind === "distinct" ? `count(DISTINCT i.${quoteIdent(support.column)})` : support.kind === "count" ? "count(*)" : `min(i.${quoteIdent(SUPPORT_COUNT)})`} AS ${quoteIdent(SUPPORT_COUNT)}`,
-      );
+    const plan = c.suppression;
     const keys = groups.map((g) => `i.${quoteIdent(g)}`);
-    const select = [...groups.map((g) => `i.${quoteIdent(g)} AS ${quoteIdent(g)}`), ...measures];
-    return `SELECT ${select.join(", ")} FROM ${this.from(node.input, c.cross_clock)}${keys.length ? ` GROUP BY ${keys.join(", ")}` : ""}`;
+    const inner = [
+      ...groups.map((g) => `i.${quoteIdent(g)} AS ${quoteIdent(g)}`),
+      ...Object.entries(node.measures).map(([name, m]) => {
+        const exclude = plan?.measures[name]?.exclude ?? [];
+        const keep = exclude.length ? `NOT (${anySuppressed(exclude, "i")})` : undefined;
+        return `${this.measure(m, s, keep)} AS ${quoteIdent(name)}`;
+      }),
+      ...(plan?.flags ?? []).map(
+        (f) => `${this.suppressed(f.condition, s)} AS ${quoteIdent(f.name)}`,
+      ),
+    ];
+    const grouped = `SELECT ${inner.join(", ")} FROM ${this.from(node.input, c.cross_clock)}${keys.length ? ` GROUP BY ${keys.join(", ")}` : ""}`;
+    if (!plan?.flags.length) return grouped;
+    const outer = [
+      ...groups.map((g) => `a.${quoteIdent(g)} AS ${quoteIdent(g)}`),
+      ...Object.keys(node.measures).map((name) => {
+        const flag = plan.measures[name]?.flag;
+        const value = `a.${quoteIdent(name)}`;
+        return `${flag ? `CASE WHEN a.${quoteIdent(flag)} THEN NULL ELSE ${value} END` : value} AS ${quoteIdent(name)}`;
+      }),
+      ...plan.flags.map((f) => `a.${quoteIdent(f.name)} AS ${quoteIdent(f.name)}`),
+    ];
+    return `SELECT ${outer.join(", ")} FROM (${grouped}) AS a`;
   }
 
   private clockedLeft(c: CheckedNode, node: JoinNode): string {
@@ -416,7 +470,6 @@ class GraphCompiler {
 
   join(c: CheckedNode, node: JoinNode): string {
     const plan = c.join!;
-    const [L, R] = c.input_types as [RelationType, RelationType];
     const guard = quoteIdent(guardCte(node.id));
     const maturity = quoteIdent(MATURITY_COLUMN);
     const left = !plan.horizon
@@ -427,15 +480,18 @@ class GraphCompiler {
     const conds = node.on.map((p) => `l.${quoteIdent(p.left)} = r.${quoteIdent(p.right)}`);
     if (plan.align_clock) conds.push(`l.${CLOCK_POINT_SAFE} = r.${CLOCK_POINT_SAFE}`);
     const on = conds.length ? conds.join(" AND ") : "TRUE";
-    if (node.join_type === "semi" || node.join_type === "anti")
-      return `SELECT l.* FROM ${left} AS l WHERE ${node.join_type === "anti" ? "NOT " : ""}EXISTS (SELECT 1 FROM ${quoteIdent(node.right)} AS r WHERE ${on})`;
-    const support = quoteIdent(SUPPORT_COUNT);
+    if (node.join_type === "semi" || node.join_type === "anti") {
+      const rightRowFlags = c.input_types[1]?.row_suppression_flags ?? [];
+      const visible = rightRowFlags.length
+        ? `${on} AND NOT (${anySuppressed(rightRowFlags, "r")})`
+        : on;
+      return `SELECT l.* FROM ${left} AS l WHERE ${node.join_type === "anti" ? "NOT " : ""}EXISTS (SELECT 1 FROM ${quoteIdent(node.right)} AS r WHERE ${visible})`;
+    }
     const cols = [
-      plan.support === "least" && L.has_support ? `l.* EXCLUDE (${support})` : "l.*",
+      "l.*",
       ...plan.right_columns.map((rc) => `r.${quoteIdent(rc.from)} AS ${quoteIdent(rc.to)}`),
+      ...plan.right_flags.map((f) => `r.${quoteIdent(f.from)} AS ${quoteIdent(f.to)}`),
     ];
-    if (plan.support === "least") cols.push(`least(l.${support}, r.${support}) AS ${support}`);
-    else if (plan.support === "right" && R.has_support) cols.push(`r.${support} AS ${support}`);
     return `SELECT ${cols.join(", ")} FROM ${left} AS l ${node.join_type === "inner" ? "JOIN" : "LEFT JOIN"} ${quoteIdent(node.right)} AS r ON ${on}`;
   }
 
@@ -451,19 +507,30 @@ class GraphCompiler {
   }
 
   union(c: CheckedNode, node: UnionNode): string {
-    const cols = Object.keys(c.type.columns);
-    const internal = [
+    const cols = [
       ...(c.type.clocked ? [CLOCK_POINT, CLOCK_LABEL] : []),
-      ...(c.type.has_support ? [SUPPORT_COUNT] : []),
-    ];
-    const list = [...internal, ...cols].map(quoteIdent).join(", ");
+      ...Object.keys(c.type.columns),
+    ].map((col) => `i.${quoteIdent(col)}`);
     return node.inputs
-      .map((id, i) => `SELECT ${list} FROM ${this.from(id, c.union_cross?.[i])}`)
+      .map((id, i) => {
+        const flags = (c.union_flags ?? []).map((f) => {
+          const branch = f.branches[i] ?? [];
+          // Keep SQL 3-valued OR (TRUE > NULL > FALSE) so unmatched LEFT JOIN NULL flags survive union.
+          const expr =
+            branch.length === 0
+              ? "FALSE"
+              : branch.length === 1
+                ? `i.${quoteIdent(branch[0]!)}`
+                : `(${branch.map((name) => `i.${quoteIdent(name)}`).join(" OR ")})`;
+          return `${expr} AS ${quoteIdent(f.name)}`;
+        });
+        return `SELECT ${[...cols, ...flags].join(", ")} FROM ${this.from(id, c.union_cross?.[i])}`;
+      })
       .join(node.mode === "all" ? " UNION ALL " : " UNION ");
   }
 
   sortLimit(c: CheckedNode, node: SortLimitNode): string {
-    const order = this.order(node.order_by, "i", false, c.input_types[0]);
+    const order = this.order(node.order_by, "i");
     if (!node.limit) return `SELECT i.* FROM ${this.from(node.input, false)}`;
     if (c.type.clocked)
       return `SELECT i.* FROM ${this.from(node.input, false)} QUALIFY row_number() OVER (PARTITION BY i.${quoteIdent(CLOCK_POINT)} ORDER BY ${order}) <= ${node.limit}`;
@@ -552,7 +619,7 @@ function scalarsOf(rel: RelationType): Record<string, ScalarType> {
     out[CLOCK_POINT] = "date";
     out[CLOCK_LABEL] = "string";
   }
-  if (rel.has_support) out[SUPPORT_COUNT] = "number";
+  for (const f of rel.suppression_flags) out[f] = "boolean";
   return out;
 }
 
@@ -565,7 +632,7 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
     ...(rel.clocked ? [CLOCK_POINT] : []),
     ...(rel.clocked && g.clock.vectorized ? [CLOCK_LABEL] : []),
     ...Object.keys(rel.columns),
-    ...(rel.has_support ? [SUPPORT_COUNT] : []),
+    ...rel.suppression_flags,
   ];
   const resolveOutputOrder = (): string => {
     // Preserve upstream sort_limit ordering even when followed by select projections/renames.
@@ -598,14 +665,10 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
         }
         return [
           ...(rel.clocked ? [`o.${CLOCK_POINT_SAFE} ASC`] : []),
-          ...mapped.map(({ col, direction }) => {
-            const raw = `o.${quoteIdent(col)}`;
-            const expr =
-              rel.has_support && rel.columns[col]?.k_protected
-                ? `CASE WHEN o.${quoteIdent(SUPPORT_COUNT)} IS NULL OR o.${quoteIdent(SUPPORT_COUNT)} < ${rel.k_anonymity} THEN NULL ELSE ${raw} END`
-                : raw;
-            return `${expr} ${direction === "asc" ? "ASC" : "DESC"} NULLS LAST`;
-          }),
+          ...mapped.map(
+            ({ col, direction }) =>
+              `o.${quoteIdent(col)} ${direction === "asc" ? "ASC" : "DESC"} NULLS LAST`,
+          ),
         ].join(", ");
       }
       break;
@@ -652,7 +715,14 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
           name,
           scalar: col.scalar,
         })),
-        internal: { clock: c.type.clocked, support: c.type.has_support },
+        internal: {
+          clock: c.type.clocked,
+          suppression_flags: input.suppression_flags,
+          key_columns: Object.keys(c.type.columns).filter((name) => {
+            const source = input.columns[name];
+            return !!source && !source.k_protected && source.role === "dimension";
+          }),
+        },
       });
     }
   }
@@ -663,6 +733,10 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
     output_columns: g.output_columns,
     select_columns: select,
     output_scalars: scalarsOf(rel),
-    support_threshold: rel.has_support ? rel.k_anonymity : 0,
+    column_suppression: Object.fromEntries(
+      Object.entries(rel.columns)
+        .filter(([, col]) => col.suppression_flags?.length)
+        .map(([key, col]) => [key, col.suppression_flags!]),
+    ),
   };
 }
