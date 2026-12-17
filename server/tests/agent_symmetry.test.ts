@@ -257,10 +257,7 @@ test("a multi-step turn runs real kernel tools under the caller's principal and 
     let runId = "";
     const { provider, requests } = scripted([
       () => [say("先查看工作区。"), call("discover_workspace", {})],
-      (request) => {
-        assert.match(lastToolResult(request), /publication_version/);
-        return [call("analyze", ANALYZE)];
-      },
+      () => [call("analyze", ANALYZE)],
       (request) => {
         runId = runIdFrom(request);
         return [say("Org A 10 月在职 6 人。")];
@@ -269,6 +266,7 @@ test("a multi-step turn runs real kernel tools under the caller's principal and 
     const agent = agentFor(service, db, provider);
     const question = "Org A 10 月在职多少人？";
     const events = await collect(agent.respond(analystA, { message: question }));
+    assert.equal(ofType(events, "error").length, 0, JSON.stringify(events));
     assert.deepEqual(
       events.map((e) => (e.type === "tool_status" ? `${e.tool}:${e.status}` : e.type)),
       [
@@ -295,6 +293,7 @@ test("a multi-step turn runs real kernel tools under the caller's principal and 
       run_ids: [runId],
     });
     assert.equal(requests.length, 3);
+    assert.match(lastToolResult(requests[1]!), /publication_version/);
     assert.deepEqual(requests[0]!.messages[1], { role: "user", content: question });
 
     const sessionId = sessionOf(events);
@@ -313,16 +312,7 @@ test("a multi-step turn runs real kernel tools under the caller's principal and 
     );
 
     // The next turn carries prior text and the referenced run ids, never tool payloads.
-    const followUp = scripted([
-      (request) => {
-        assert.deepEqual(
-          request.messages.slice(1).map((m) => m.role),
-          ["user", "assistant", "user"],
-        );
-        assert.match(request.messages[2]!.content, new RegExp(runId));
-        return [say("好的。")];
-      },
-    ]);
+    const followUp = scripted([() => [say("好的。")]]);
     const next = await collect(
       agentFor(service, db, followUp.provider).respond(analystA, {
         session_id: sessionId,
@@ -330,6 +320,12 @@ test("a multi-step turn runs real kernel tools under the caller's principal and 
       }),
     );
     assert.equal(ofType(next, "error").length, 0, JSON.stringify(next));
+    assert.equal(followUp.requests.length, 1);
+    assert.deepEqual(
+      followUp.requests[0]!.messages.slice(1).map((m) => m.role),
+      ["user", "assistant", "user"],
+    );
+    assert.match(followUp.requests[0]!.messages[2]!.content, new RegExp(runId));
     assert.equal(sessionOf(next), sessionId);
   }));
 
@@ -343,22 +339,22 @@ test("app-only and unknown tools are rejected by name and never executed", () =>
         const run_id = runIdFrom(request);
         return refused.map((name) => call(name, { run_id, limit: 50 }));
       },
-      (request) => {
-        const results = request.messages
-          .filter((m) => m.role === "tool")
-          .slice(1)
-          .map((m) => JSON.parse(m.content) as { code: string; disposition: string });
-        assert.deepEqual(
-          results.map((r) => [r.code, r.disposition]),
-          refused.map(() => ["TOOL_UNAVAILABLE", "stop_and_explain"]),
-        );
-        return [say("逐人记录只能在授权卡片内查看。")];
-      },
+      () => [say("逐人记录只能在授权卡片内查看。")],
     ]);
     const events = await collect(
       agentFor(service, db, provider, { surface }).respond(detailD11, {
         message: "列出 D11 每个人的姓名",
       }),
+    );
+    assert.equal(ofType(events, "error").length, 0, JSON.stringify(events));
+    assert.equal(requests.length, 3);
+    const refusalResults = requests[2]!.messages
+      .filter((m) => m.role === "tool")
+      .slice(1)
+      .map((m) => JSON.parse(m.content) as { code: string; disposition: string });
+    assert.deepEqual(
+      refusalResults.map((r) => [r.code, r.disposition]),
+      refused.map(() => ["TOOL_UNAVAILABLE", "stop_and_explain"]),
     );
     assert.deepEqual(
       ofType(events, "tool_status")
@@ -382,14 +378,14 @@ test("card payloads reach the browser but never the model context or the convers
     const { provider, requests } = scripted([
       () => [call("analyze", ANALYZE)],
       (request) => [call("show_crystal_card", { run_id: runIdFrom(request) })],
-      (request) => {
-        assert.equal(lastToolResult(request), "卡片已就绪。");
-        return [say("卡片已展示。")];
-      },
+      () => [say("卡片已展示。")],
     ]);
     const events = await collect(
       agentFor(service, db, provider, { surface }).respond(admin, { message: "展示在职人数" }),
     );
+    assert.equal(ofType(events, "error").length, 0, JSON.stringify(events));
+    assert.equal(requests.length, 3);
+    assert.equal(lastToolResult(requests[2]!), "卡片已就绪。");
     const cards = ofType(events, "card");
     assert.equal(cards.length, 1, "a shown card is not resolved a second time");
     assert.match(JSON.stringify(cards[0]!.payload), new RegExp(MARKER));
@@ -787,18 +783,20 @@ test("turns stop at the step limit, surface model failures and steer malformed t
     assert.equal(looping.requests.length, 2);
     assert.equal(limited.at(-1)?.type, "done");
 
-    const malformed = scripted([
-      () => [call("analyze", "{not json")],
-      (request) => {
-        const error = JSON.parse(lastToolResult(request)) as { code: string; disposition: string };
-        assert.deepEqual([error.code, error.disposition], ["VALIDATION_ERROR", "retry_with_fix"]);
-        return [say("参数有误。")];
-      },
-    ]);
+    const malformed = scripted([() => [call("analyze", "{not json")], () => [say("参数有误。")]]);
     const steered = await collect(
       agentFor(service, db, malformed.provider).respond(admin, { message: "分析" }),
     );
     assert.equal(ofType(steered, "error").length, 0, JSON.stringify(steered));
+    assert.equal(malformed.requests.length, 2);
+    const malformedError = JSON.parse(lastToolResult(malformed.requests[1]!)) as {
+      code: string;
+      disposition: string;
+    };
+    assert.deepEqual(
+      [malformedError.code, malformedError.disposition],
+      ["VALIDATION_ERROR", "retry_with_fix"],
+    );
 
     const failing = scripted([
       function* () {

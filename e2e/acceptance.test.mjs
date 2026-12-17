@@ -3,13 +3,19 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
+import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+
+const { DuckDBInstance } = createRequire(new URL("../server/package.json", import.meta.url))(
+  "@duckdb/node-api",
+);
 
 const root = new URL("../", import.meta.url);
 const password = randomBytes(24).toString("hex");
@@ -781,6 +787,134 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
   assert.equal(calls[0].arguments.widget_token, widgetToken);
 }
 
+/** Copies the source demo publication into an isolated versioned directory so E2E can atomically publish v2. */
+async function prepareIsolatedSemanticData(dir) {
+  const sourceBase = resolve(
+    fileURLToPath(root),
+    process.env.PA_DEMO_DATA_DIR || "data/demo_semantic_data",
+  );
+  const srcCurrent = join(sourceBase, "current");
+  const manifest = JSON.parse(await readFile(join(srcCurrent, "manifest.json"), "utf8"));
+  const v1 = String(manifest.version);
+  assert.ok(v1.length > 0, "Demo manifest must declare a non-empty version");
+  const semanticDir = join(dir, "semantic_data");
+  const versionsDir = join(semanticDir, "versions");
+  await mkdir(versionsDir, { recursive: true });
+  await cp(srcCurrent, join(versionsDir, v1), { recursive: true, dereference: true });
+  await symlink(join("versions", v1), join(semanticDir, "current"));
+  return { semanticDir, versionsDir, v1, manifest };
+}
+
+/** Publishes a real revised vintage (+10 planned_headcount for engineering in 2026-11) and atomically swaps `current`. */
+async function publishRevisedVintage({ semanticDir, versionsDir, v1, manifest }) {
+  const v2 = `${v1}_rev2`;
+  const v2Dir = join(versionsDir, v2);
+  await cp(join(versionsDir, v1), v2Dir, { recursive: true });
+
+  const planFile = "department_headcount_plan_fact.parquet";
+  const planPath = join(v2Dir, planFile);
+  const duck = await DuckDBInstance.create(":memory:");
+  const conn = await duck.connect();
+  try {
+    await conn.run(
+      `COPY (
+        SELECT * REPLACE (
+          CASE
+            WHEN department_id = 'engineering' AND period_month = DATE '2026-11-01'
+            THEN planned_headcount + 10
+            ELSE planned_headcount
+          END AS planned_headcount
+        )
+        FROM read_parquet('${planPath}')
+      ) TO '${planPath}.next' (FORMAT parquet)`,
+    );
+  } finally {
+    conn.closeSync();
+    duck.closeSync();
+  }
+  await rename(`${planPath}.next`, planPath);
+
+  const planSha = createHash("sha256")
+    .update(await readFile(planPath))
+    .digest("hex");
+  const nextFiles = {
+    ...manifest.files,
+    [planFile]: { ...manifest.files[planFile], sha256: planSha },
+  };
+  const nextFingerprint = createHash("sha256")
+    .update(JSON.stringify({ v2, files: nextFiles }))
+    .digest("hex");
+  await writeFile(
+    join(v2Dir, "manifest.json"),
+    `${JSON.stringify(
+      { ...manifest, version: v2, content_fingerprint: nextFingerprint, files: nextFiles },
+      null,
+      2,
+    )}\n`,
+  );
+
+  const nextLink = join(semanticDir, "current.next");
+  await symlink(join("versions", v2), nextLink);
+  await rename(nextLink, join(semanticDir, "current"));
+  return v2;
+}
+
+async function verifyMultiVintageDriftAndUpgrade(page, report, publication) {
+  const v2 = await publishRevisedVintage(publication);
+
+  await page.goto(`/boards/${report.id}`);
+  const gapTile = page.getByRole("region", { name: "编制缺口（定稿）" });
+  const healthTile = page.getByRole("region", { name: "组织健康快照（定稿）" });
+  await readyCard(gapTile).waitFor();
+  await readyCard(healthTile).waitFor();
+
+  // Both locked report tiles must detect the upstream vintage drift.
+  const gapDriftBtn = gapTile.getByRole("button", { name: /可升级/ });
+  const healthDriftBtn = healthTile.getByRole("button", { name: /可升级/ });
+  await gapDriftBtn.waitFor();
+  await healthDriftBtn.waitFor();
+
+  // Open DriftCompareSheet on 编制缺口（定稿） and assert real numeric +10 delta rows.
+  await gapDriftBtn.click();
+  const sheet = page.getByRole("dialog", { name: "版本对比" });
+  await sheet.getByText("数据", { exact: true }).waitFor();
+  await sheet.locator("tbody tr").first().waitFor();
+  await sheet.getByText("+10").first().waitFor();
+
+  // Upgrade only 编制缺口（定稿）'s vintage pin.
+  await button(sheet, "升级数据").click();
+  await sheet.waitFor({ state: "hidden" });
+  await gapDriftBtn.waitFor({ state: "detached" });
+  assert.equal(
+    await healthDriftBtn.count(),
+    1,
+    "Sibling locked tile must keep its original vintage pin and drift badge",
+  );
+
+  // Full page reload must preserve the upgraded tile's new data (647) and keep sibling pinned to v1.
+  await page.reload();
+  await readyCard(gapTile).waitFor();
+  await readyCard(healthTile).waitFor();
+  assert.equal(await gapDriftBtn.count(), 0, "Upgraded tile must remain drift-free after reload");
+  assert.equal(
+    await healthDriftBtn.count(),
+    1,
+    "Sibling tile must remain pinned to v1 after reload",
+  );
+  // headcount_plan_gap renders directly as a table; verify engineering's upgraded plan (647) & gap (57).
+  await gapTile.getByText("647").first().waitFor();
+  await gapTile.getByText("57").first().waitFor();
+
+  // Verify independent pins in /units?tab=artifacts.
+  await page.goto("/units?tab=artifacts");
+  await page.getByRole("row").filter({ hasText: "编制缺口（定稿）" }).getByText(v2).waitFor();
+  await page
+    .getByRole("row")
+    .filter({ hasText: "组织健康快照（定稿）" })
+    .getByText(publication.v1)
+    .waitFor();
+}
+
 async function verifyMobileAndDarkTheme(page, boardPath) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(boardPath);
@@ -813,6 +947,7 @@ async function main() {
   await new Promise((resolve) => socket.close(resolve));
   const baseURL = `http://127.0.0.1:${port}`;
   const dir = await mkdtemp(join(tmpdir(), "pa-acceptance-"));
+  const publication = await prepareIsolatedSemanticData(dir);
   const env = {
     ...process.env,
     PORT: String(port),
@@ -823,7 +958,7 @@ async function main() {
     PA_USER_PASSWORD: password,
     PA_SERVER_DATA_DIR: dir,
     PA_SEMANTIC_PACKAGE_DIR: "demo",
-    PA_SEMANTIC_DATA_DIR: process.env.PA_DEMO_DATA_DIR || "data/demo_semantic_data",
+    PA_SEMANTIC_DATA_DIR: publication.semanticDir,
     PA_WEB_DIR: "web/dist",
     PA_AGENT_BASE_URL: mockLlm.baseUrl,
     PA_AGENT_API_KEY: "acceptance-mock-key",
@@ -931,6 +1066,11 @@ async function main() {
     await verifyMcpAndWidget(admin, baseURL, apiKey);
     console.log(
       "✓ Unified /mcp: no inspect_records, cryptographic widget_token, rerun token minting & widget token relay",
+    );
+
+    await verifyMultiVintageDriftAndUpgrade(admin, report, publication);
+    console.log(
+      "✓ Multi-vintage publication switch: drift detection, numeric delta sheet, single-tile upgrade & reload isolation",
     );
 
     await verifyMobileAndDarkTheme(admin, boardPath);
