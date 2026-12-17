@@ -998,3 +998,64 @@ test("P1-B: concurrent board update during freezeAsReport rejects commit and pre
     assert.equal(after.preset, "dashboard");
     assert.equal(after.tiles.length, 2);
   }));
+
+test("P1-1: concurrent upgradeTilePin on the same exclusive artifact rejects lost updates with 409", () =>
+  withKernel(async ({ service, db, dir, publish }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const VINTAGE_SNAP = "20261205T000000Z";
+    await publish(VINTAGE_SNAP, { catalog: CATALOG });
+    const exclusive = await saveArtifact(service, admin, {
+      title: "独占定稿卡片",
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+      clock_mode: "fixed",
+    });
+    const board = await boards.create(admin, {
+      title: "并发升级保护画布",
+      preset: "report",
+      tiles: [{ kind: "artifact", artifact_id: exclusive, layout: layout() }],
+    });
+    const tileId = board.tiles[0]!.id;
+
+    // Publish package v2 + VINTAGE_2 so both logic and vintage can be upgraded independently.
+    await writeFile(
+      join(dir, "package", "units", "headcount_by_org_v2.json"),
+      JSON.stringify({
+        id: "headcount_by_org",
+        version: "2",
+        status: "certified",
+        space: "certified",
+        ...HEADCOUNT_V2,
+      }),
+    );
+    await publish(VINTAGE_2, { watermarks: { staff: "2026-12", survival: "2026-12" } });
+
+    // Concurrent logic + vintage upgrades on the same exclusive artifact: one wins, the other MUST
+    // fail with 409 CONFLICT instead of silently overwriting the winning pin with stale state.
+    const [rLogic, rVintage] = await Promise.allSettled([
+      boards.upgradeTilePin(admin, { board_id: board.id, tile_id: tileId, target: "logic" }),
+      boards.upgradeTilePin(admin, { board_id: board.id, tile_id: tileId, target: "vintage" }),
+    ]);
+    const fulfilled = [rLogic, rVintage].filter((r) => r.status === "fulfilled");
+    const rejected = [rLogic, rVintage].filter((r) => r.status === "rejected");
+    assert.equal(fulfilled.length, 1);
+    assert.equal(rejected.length, 1);
+    assert.ok(
+      rejected[0]!.reason instanceof KernelRequestError && rejected[0]!.reason.status === 409,
+      String(rejected[0]!.reason),
+    );
+    const winning = fulfilled[0]!.value.artifact;
+    const saved = await service.getArtifact(admin, exclusive);
+    assert.equal(saved.logic_pin.unit_version, winning.logic_pin.unit_version);
+    assert.equal(saved.vintage_pin.publication_version, winning.vintage_pin.publication_version);
+
+    // Retrying the other upgrade sequentially now merges cleanly so BOTH v2 and VINTAGE_2 land.
+    const nextTarget = saved.logic_pin.unit_version === "2" ? "vintage" : "logic";
+    const merged = await boards.upgradeTilePin(admin, {
+      board_id: board.id,
+      tile_id: tileId,
+      target: nextTarget,
+    });
+    assert.equal(merged.artifact.logic_pin.unit_version, "2");
+    assert.equal(merged.artifact.vintage_pin.publication_version, VINTAGE_2);
+  }));

@@ -210,39 +210,63 @@ test("the audit overview is admin-only and aggregates the kernel audit log", () 
 
 test("P0-B: null organization/dept_id and malformed dept_path prefixes poison orgsByDeptPath fail-closed", () =>
   withKernel(async ({ service, dir, publish }) => {
+    const narrowed = narrowPrincipal(analystA, {
+      kind: "scoped",
+      department_ids: ["/1/10/11/"],
+    });
+    // Baseline: before injecting any unowned row, Org A narrowing to D11 returns 3 real rows.
+    assert.deepEqual(
+      rowsOf(
+        await service.analyze(narrowed, {
+          mode: "certified",
+          unit_id: "headcount_by_org",
+          clock: "2026-10",
+        }),
+      ),
+      [{ org_name: { value: "Org A" }, headcount: { value: 3 } }],
+    );
+
     await publish(VINTAGE_2);
     const staff = join(dir, "data", "versions", VINTAGE_2, "staff.parquet");
     const duck = await DuckDBInstance.create(":memory:");
     const conn = await duck.connect();
     try {
-      // Inject a row with NULL org_name & NULL department_id but non-null malformed dept_path
-      // under /1/10/11/ (missing trailing slash yet matching DuckDB starts_with('/1/10/11/')).
+      // Parenthesize the LIMIT 1 branch so all 33 original rows are preserved + 1 NULL-org orphan row.
       await conn.run(
         `COPY (
           SELECT * FROM read_parquet('${staff}')
-          UNION ALL
-          SELECT * REPLACE (
-            'E_NULL' AS employee_id,
-            'Null Org' AS employee_name,
-            CAST(NULL AS VARCHAR) AS org_name,
-            CAST(NULL AS VARCHAR) AS department_id,
-            '/1/10/11/orphan' AS dept_path
+          UNION ALL (
+            SELECT * REPLACE (
+              'E_NULL' AS employee_id,
+              'Null Org' AS employee_name,
+              CAST(NULL AS VARCHAR) AS org_name,
+              CAST(NULL AS VARCHAR) AS department_id,
+              '/1/10/11/orphan' AS dept_path
+            )
+            FROM read_parquet('${staff}') LIMIT 1
           )
-          FROM read_parquet('${staff}') LIMIT 1
         ) TO '${staff}.next' (FORMAT parquet)`,
       );
+      await rename(`${staff}.next`, staff);
+      const check = await conn.runAndReadAll(
+        `SELECT count(*)::INT AS total,
+                count(*) FILTER (WHERE org_name IS NULL AND department_id IS NULL AND dept_path = '/1/10/11/orphan')::INT AS orphans,
+                count(*) FILTER (WHERE starts_with(dept_path, '/1/10/11/'))::INT AS subtree
+         FROM read_parquet('${staff}')`,
+      );
+      const stats = check.getRowObjectsJson()[0] as {
+        total: number;
+        orphans: number;
+        subtree: number;
+      };
+      assert.deepEqual(stats, { total: 34, orphans: 1, subtree: 10 });
     } finally {
       conn.closeSync();
       duck.closeSync();
     }
-    await rename(`${staff}.next`, staff);
 
     // Org A user narrowing to D11 (/1/10/11/) must fail closed because an unowned NULL-org row
     // matches starts_with(dept_path, '/1/10/11/').
-    const narrowed = narrowPrincipal(analystA, {
-      kind: "scoped",
-      department_ids: ["/1/10/11/"],
-    });
     const rows = rowsOf(
       await service.analyze(narrowed, {
         mode: "certified",

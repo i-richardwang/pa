@@ -133,6 +133,15 @@ export interface KernelBoardServiceOptions {
 
 const UNAVAILABLE_TILE = "该卡片已归档或当前账号无权访问";
 
+function sameArtifactPins(a: KernelArtifactRecord, b: KernelArtifactRecord): boolean {
+  return (
+    a.updated_at === b.updated_at &&
+    JSON.stringify(a.logic_pin) === JSON.stringify(b.logic_pin) &&
+    JSON.stringify(a.vintage_pin) === JSON.stringify(b.vintage_pin) &&
+    JSON.stringify(a.clock_pin) === JSON.stringify(b.clock_pin)
+  );
+}
+
 function hasDrift(drift: ArtifactDrift): boolean {
   if ("status" in drift) return false;
   return (
@@ -361,8 +370,12 @@ export class KernelBoardService {
 
       for (const { artifact, card } of copies.values()) {
         const currentArtifact = this.kernel.store.findArtifact(principal, artifact.id);
-        if (!currentArtifact || currentArtifact.archived_at)
-          throw kernelErrors.conflict("画布包含已归档或无权访问的卡片，请移除后再定稿");
+        if (
+          !currentArtifact ||
+          currentArtifact.archived_at ||
+          !sameArtifactPins(currentArtifact, artifact)
+        )
+          throw kernelErrors.conflict("画布卡片在定稿期间发生并发修改或已归档，请刷新后重试");
         const run = this.kernel.store.getRun(principal, card.run_id);
         const unit =
           run.unit.status !== "certified" && artifact.owner_id !== principal.userId
@@ -510,6 +523,9 @@ export class KernelBoardService {
       );
       if (liveTile?.kind !== "artifact" || liveTile.artifact_id !== artifact.id)
         throw kernelErrors.conflict("画布瓦片在升级期间发生并发修改，请刷新后重试");
+      const liveArtifact = this.kernel.store.findArtifact(principal, artifact.id);
+      if (!liveArtifact || liveArtifact.archived_at || !sameArtifactPins(liveArtifact, artifact))
+        throw kernelErrors.conflict("卡片锁定状态在升级期间发生并发修改，请刷新后重试");
       const sharedElsewhere =
         this.db
           .prepare(

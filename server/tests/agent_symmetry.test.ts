@@ -477,19 +477,7 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     ]);
 
     // Continuing the session under Org B never passes the prior Org A answer or run_id to the LLM.
-    const followUp = scripted([
-      (request) => {
-        assert.deepEqual(
-          request.messages.map((m) => m.role),
-          ["system", "user"],
-        );
-        const sent = JSON.stringify(request.messages);
-        assert.equal(sent.includes("Org A"), false, sent);
-        assert.equal(sent.includes("在职 6 人"), false, sent);
-        assert.equal(sent.includes(orgARunId!), false, sent);
-        return [say("请告诉我需要查询的当前可见组织指标。")];
-      },
-    ]);
+    const followUp = scripted([() => [say("请告诉我需要查询的当前可见组织指标。")]]);
     const resumed = await collect(
       agentFor(service, db, followUp.provider).respond(movedToB, {
         session_id: sessionId,
@@ -498,6 +486,14 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     );
     assert.equal(ofType(resumed, "error").length, 0, JSON.stringify(resumed));
     assert.equal(followUp.requests.length, 1);
+    assert.deepEqual(
+      followUp.requests[0]!.messages.map((m) => m.role),
+      ["system", "user"],
+    );
+    const resumedSent = JSON.stringify(followUp.requests[0]!.messages);
+    assert.equal(resumedSent.includes("Org A"), false, resumedSent);
+    assert.equal(resumedSent.includes("在职 6 人"), false, resumedSent);
+    assert.equal(resumedSent.includes(orgARunId!), false, resumedSent);
 
     // Reopening under Org B keeps the prior Org A turn redacted while showing the fresh Org B answer.
     const afterResume = await agentFor(service, db, followUp.provider).getSession(
@@ -545,28 +541,25 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     assert.equal(partial?.turns[1]?.content, "第一轮安全回答。");
     assert.equal(partial?.turns[3]?.redacted, true);
     assert.equal(partial?.turns[5]?.redacted, true);
-    const nextCheck = scripted([
-      (request) => {
-        // Only turn 1 exchange remains in history; turn 2's user+assistant pair and turn 3 are omitted.
-        assert.deepEqual(
-          request.messages.slice(1).map((m) => m.role),
-          ["user", "assistant", "user"],
-        );
-        const sent = JSON.stringify(request.messages);
-        assert.ok(sent.includes("第一轮安全回答"));
-        assert.equal(sent.includes("第二轮"), false, sent);
-        assert.equal(sent.includes("第三轮"), false, sent);
-        assert.equal(sent.includes(run2!), false, sent);
-        return [say("好的。")];
-      },
-    ]);
-    await collect(
+    const nextCheck = scripted([() => [say("好的。")]]);
+    const t4 = await collect(
       agentFor(service, db, nextCheck.provider).respond(analystA, {
         session_id: multiId,
         message: "第四轮",
       }),
     );
+    assert.equal(ofType(t4, "error").length, 0, JSON.stringify(t4));
     assert.equal(nextCheck.requests.length, 1);
+    // Only turn 1 exchange remains in history; turn 2's user+assistant pair and turn 3 are omitted.
+    assert.deepEqual(
+      nextCheck.requests[0]!.messages.slice(1).map((m) => m.role),
+      ["user", "assistant", "user"],
+    );
+    const nextSent = JSON.stringify(nextCheck.requests[0]!.messages);
+    assert.ok(nextSent.includes("第一轮安全回答"));
+    assert.equal(nextSent.includes("第二轮"), false, nextSent);
+    assert.equal(nextSent.includes("第三轮"), false, nextSent);
+    assert.equal(nextSent.includes(run2!), false, nextSent);
 
     // Widen (Org A -> All) then narrow back to Org A: turn 2 (All) is redacted while turn 1 stays
     // visible, and a new turn 3 branching from turn 1 stays visible under Org A yet taints if
@@ -575,12 +568,7 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     const scopeShift = scripted([
       () => [say("Org A 结论")],
       () => [say("全公司机密结论")],
-      (request) => {
-        const sent = JSON.stringify(request.messages);
-        assert.ok(sent.includes("Org A 结论"));
-        assert.equal(sent.includes("全公司机密结论"), false, sent);
-        return [say("基于 Org A 的后续结论")];
-      },
+      () => [say("基于 Org A 的后续结论")],
     ]);
     const shiftAgent = agentFor(service, db, scopeShift.provider);
     const s1 = await collect(shiftAgent.respond(analystA, { message: "看 Org A" }));
@@ -592,7 +580,14 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     assert.equal(narrowed?.turns[3]?.redacted, true);
     assert.equal(narrowed?.turns[3]?.content.includes("全公司"), false);
 
-    await collect(shiftAgent.respond(analystA, { session_id: shiftId, message: "继续看 Org A" }));
+    const s3 = await collect(
+      shiftAgent.respond(analystA, { session_id: shiftId, message: "继续看 Org A" }),
+    );
+    assert.equal(ofType(s3, "error").length, 0, JSON.stringify(s3));
+    const shiftReq3 = JSON.stringify(scopeShift.requests[2]!.messages);
+    assert.ok(shiftReq3.includes("Org A 结论"));
+    assert.equal(shiftReq3.includes("全公司机密结论"), false, shiftReq3);
+
     const afterBranch = await shiftAgent.getSession(analystA, shiftId);
     assert.equal(afterBranch?.turns[1]?.redacted, undefined);
     assert.equal(afterBranch?.turns[3]?.redacted, true);
@@ -611,19 +606,25 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
       () => [call("analyze", ANALYZE)],
       () => [say("Org A 结果：copied_A_result")],
       () => [say("Org B 独立结果")],
-      (request) => {
-        const sent = JSON.stringify(request.messages);
-        assert.ok(sent.includes("copied_A_result"));
-        assert.ok(sent.includes("Org B 独立结果"));
-        return [say("汇总：已引用 copied_A_result 与 Org B 独立结果")];
-      },
+      () => [say("汇总：已引用 copied_A_result 与 Org B 独立结果")],
     ]);
     const rejoinAgent = agentFor(service, db, rejoin.provider);
     const r1 = await collect(rejoinAgent.respond(analystA, { message: "查 A" }));
+    assert.equal(ofType(r1, "error").length, 0, JSON.stringify(r1));
     const rejoinId = sessionOf(r1);
     const [rejoinRunA] = ofType(r1, "done")[0]!.run_ids;
-    await collect(rejoinAgent.respond(movedToB, { session_id: rejoinId, message: "查 B" }));
-    await collect(rejoinAgent.respond(allOrgs, { session_id: rejoinId, message: "汇总 A 和 B" }));
+    const r2 = await collect(
+      rejoinAgent.respond(movedToB, { session_id: rejoinId, message: "查 B" }),
+    );
+    assert.equal(ofType(r2, "error").length, 0, JSON.stringify(r2));
+    const r3 = await collect(
+      rejoinAgent.respond(allOrgs, { session_id: rejoinId, message: "汇总 A 和 B" }),
+    );
+    assert.equal(ofType(r3, "error").length, 0, JSON.stringify(r3));
+    const rejoinReq3 = JSON.stringify(rejoin.requests[3]!.messages);
+    assert.ok(rejoinReq3.includes("copied_A_result"));
+    assert.ok(rejoinReq3.includes("Org B 独立结果"));
+
     // Invalidate Org A's run while still holding All scope.
     db.prepare("UPDATE kernel_run SET viewer_json = NULL WHERE id = ?").run(rejoinRunA);
     const afterExpire = await rejoinAgent.getSession(allOrgs, rejoinId);
@@ -633,22 +634,70 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     assert.equal(afterExpire?.turns[5]?.redacted, true);
     assert.equal(afterExpire?.turns[5]?.content.includes("copied_A_result"), false);
 
-    const afterRejoinExpire = scripted([
-      (request) => {
-        const sent = JSON.stringify(request.messages);
-        assert.equal(sent.includes("copied_A_result"), false, sent);
-        assert.equal(sent.includes(rejoinRunA!), false, sent);
-        assert.ok(sent.includes("Org B 独立结果"));
-        return [say("只参考了 Org B")];
-      },
-    ]);
-    await collect(
+    const afterRejoinExpire = scripted([() => [say("只参考了 Org B")]]);
+    const r4 = await collect(
       agentFor(service, db, afterRejoinExpire.provider).respond(allOrgs, {
         session_id: rejoinId,
         message: "继续",
       }),
     );
+    assert.equal(ofType(r4, "error").length, 0, JSON.stringify(r4));
     assert.equal(afterRejoinExpire.requests.length, 1);
+    const afterRejoinSent = JSON.stringify(afterRejoinExpire.requests[0]!.messages);
+    assert.equal(afterRejoinSent.includes("copied_A_result"), false, afterRejoinSent);
+    assert.equal(afterRejoinSent.includes(rejoinRunA!), false, afterRejoinSent);
+    assert.ok(afterRejoinSent.includes("Org B 独立结果"));
+
+    // P0-1 (pre-0011 migrated session): rows written under 0010 (context_turn_ids_json = NULL,
+    // with context_turn_id = 0 on the Org B turn and NULL on the All rejoin turn) MUST fail closed
+    // conservatively once Org A's run fails so unproven rejoin summaries never reach UI or LLM.
+    const migrated = scripted([
+      () => [call("analyze", ANALYZE)],
+      () => [say("旧版 Org A：legacy_copied_A")],
+      () => [say("旧版 Org B 独立结果")],
+      () => [say("旧版汇总：引用 legacy_copied_A")],
+    ]);
+    const migratedAgent = agentFor(service, db, migrated.provider);
+    const m1 = await collect(migratedAgent.respond(analystA, { message: "旧查 A" }));
+    const migratedId = sessionOf(m1);
+    const [migratedRunA] = ofType(m1, "done")[0]!.run_ids;
+    await collect(migratedAgent.respond(movedToB, { session_id: migratedId, message: "旧查 B" }));
+    await collect(
+      migratedAgent.respond(allOrgs, { session_id: migratedId, message: "旧汇总 A 和 B" }),
+    );
+    // Rewrite rows to exact 0010 on-disk shape: context_turn_ids_json = NULL, context_turn_id = 0
+    // on the Org B user turn (row index 2), and NULL on all other turns.
+    const migratedTurnRows = db
+      .prepare("SELECT id FROM kernel_agent_turn WHERE session_id = ? ORDER BY id")
+      .all(migratedId) as { id: number }[];
+    assert.equal(migratedTurnRows.length, 6);
+    db.prepare(
+      "UPDATE kernel_agent_turn SET context_turn_ids_json = NULL, context_turn_id = CASE WHEN id = ? THEN 0 ELSE NULL END WHERE session_id = ?",
+    ).run(migratedTurnRows[2]!.id, migratedId);
+    db.prepare("UPDATE kernel_run SET viewer_json = NULL WHERE id = ?").run(migratedRunA);
+
+    const migratedView = await migratedAgent.getSession(allOrgs, migratedId);
+    assert.equal(migratedView?.turns[1]?.redacted, true);
+    assert.equal(migratedView?.turns[3]?.redacted, true);
+    assert.equal(migratedView?.turns[5]?.redacted, true);
+    assert.equal(migratedView?.turns[5]?.content.includes("legacy_copied_A"), false);
+
+    const afterMigrated = scripted([() => [say("已按安全边界重新回答")]]);
+    const m4 = await collect(
+      agentFor(service, db, afterMigrated.provider).respond(allOrgs, {
+        session_id: migratedId,
+        message: "旧会话续问",
+      }),
+    );
+    assert.equal(ofType(m4, "error").length, 0, JSON.stringify(m4));
+    assert.equal(afterMigrated.requests.length, 1);
+    const migratedSent = JSON.stringify(afterMigrated.requests[0]!.messages);
+    assert.equal(migratedSent.includes("legacy_copied_A"), false, migratedSent);
+    assert.equal(migratedSent.includes(migratedRunA!), false, migratedSent);
+    assert.deepEqual(
+      afterMigrated.requests[0]!.messages.map((m) => m.role),
+      ["system", "user"],
+    );
 
     // P0-A (orphaned user turn): an unanswered user message under Org A (provider failure) never
     // enters LLM history after moving to Org B.
@@ -662,25 +711,23 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
         message: "Org A 机密未完成问题",
       }),
     );
+    assert.equal(ofType(orphanEvents, "error")[0]?.code, "PROVIDER_HTTP_ERROR");
     const orphanSessionId = sessionOf(orphanEvents);
-    const verifyOrphan = scripted([
-      (request) => {
-        const sent = JSON.stringify(request.messages);
-        assert.equal(sent.includes("Org A 机密未完成问题"), false, sent);
-        assert.deepEqual(
-          request.messages.map((m) => m.role),
-          ["system", "user"],
-        );
-        return [say("已按 Org B 权限处理")];
-      },
-    ]);
-    await collect(
+    const verifyOrphan = scripted([() => [say("已按 Org B 权限处理")]]);
+    const orphanFollow = await collect(
       agentFor(service, db, verifyOrphan.provider).respond(movedToB, {
         session_id: orphanSessionId,
         message: "Org B 新问题",
       }),
     );
+    assert.equal(ofType(orphanFollow, "error").length, 0, JSON.stringify(orphanFollow));
     assert.equal(verifyOrphan.requests.length, 1);
+    const orphanSent = JSON.stringify(verifyOrphan.requests[0]!.messages);
+    assert.equal(orphanSent.includes("Org A 机密未完成问题"), false, orphanSent);
+    assert.deepEqual(
+      verifyOrphan.requests[0]!.messages.map((m) => m.role),
+      ["system", "user"],
+    );
   }));
 
 test("a card handoff reaches the model as its identifiers only", () =>

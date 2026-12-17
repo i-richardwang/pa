@@ -24,12 +24,12 @@ Phase 1–2A 已经交付并验证了 PA Next 的分析底座：
 
 - 两者调用**完全同一份 `KernelToolSurface`**（同一组工具定义、同一份 JSON Schema、同一段通用系统指令、同一套引导式报错）；
 - 内置 Web Agent **不拥有任何私有后门、隐藏 SQL 通道或额外特权**；对公共协议或引导报错的任意一次改进，外部 MCP 与 Web 内置体验同步受益；
-- **PII 空气隔离铁律**：`inspect_records` 仅对 UI 视图可见（`visibility: ["app"]`），永不暴露给任何 LLM；逐人实名记录只走私有通道直达卡片下钻面板，**永不进入模型上下文、工具回执文本或对话持久化表**。
+- **PII 空气隔离铁律**：`inspect_records` 仅通过 Web 控制台专属 App RPC 提供（绝不注册到 `/mcp` 或 MCP Widget，也不进入前端 Query/Mutation 缓存），永不暴露给任何 LLM；逐人实名记录只走受控 Web 响应直达组件局部状态，**永不进入模型上下文、工具回执文本、前端缓存或对话持久化表**。
 
 ### 公理 P2 · 交互双轨分离（Deterministic Fast-Path vs Agentic Structural Edit）
 > **参数、时点、升维、基线对比、三钉重放与实名下钻走确定性直算；只有改变分析图结构时才唤起 Agent。**
 
-- 人类在卡片上点胶囊改参数、切换观察时点、把单点一键展开为近 12 个月趋势、拉出 🔵 派生 vs 🟢 官方基线对比、在画布上拨动三枚图钉或下钻实名，全部由前端直调确定性接口（Web RPC 或 MCP App `callServerTool`），**零 LLM 延迟、零幻觉风险**；
+- 人类在卡片上点胶囊改参数、切换观察时点、把单点一键展开为近 12 个月趋势、拉出 🔵 派生 vs 🟢 官方基线对比、导出聚合 CSV 或在画布上拨动三枚图钉，全部由前端直调确定性接口（Web RPC 或持 `_meta.widget_token` 的 MCP App `callServerTool`），实名明细下钻则仅通过 Web 控制台专属 App RPC 直调，**零 LLM 延迟、零幻觉风险**；
 - 当用户需要改变分析图拓扑（叠加对照组、关联新过程域、新增派生过滤条件），点击「让 Agent 调整」，将当前结果的紧凑结构句柄（`run_id`、`unit_id`、`clock`、`params`）注入 Agent 对话，由 Agent 通过 `analyze(mode: "fork" | "compose")` 完成结构修改。
 
 ### 公理 P3 · 唯一内核与三正交对象（One Kernel, Three Objects）

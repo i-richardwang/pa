@@ -287,19 +287,18 @@ export class KernelAgentService {
       return card;
     };
 
-    const clean = new Set<number>([0]);
+    const clean = new Set<number>();
     let legacyTainted = false;
     const ui: AgentTurnView[] = [];
     const historyEntries: { id: number; message: ProviderMessage }[] = [];
     for (const turn of rawTurns) {
-      let depsOk: boolean;
-      if (turn.context_turn_ids !== null) {
-        depsOk = turn.context_turn_ids.every((id) => clean.has(id));
-      } else {
-        if (turn.role === "user" && turn.context_turn_id !== null)
-          legacyTainted = !clean.has(turn.context_turn_id);
-        depsOk = !legacyTainted;
-      }
+      // Post-0011 turns carry exact DAG dependencies; pre-0011 turns (null `context_turn_ids`)
+      // cannot prove branch provenance across rejoins and therefore stay monotonically fail-closed
+      // once any earlier turn fails.
+      const depsOk =
+        turn.context_turn_ids !== null
+          ? turn.context_turn_ids.every((id) => clean.has(id))
+          : !legacyTainted;
       const scopeJson = turn.viewer_json ?? session.viewer_json;
       const scopeOk =
         depsOk && scopeJson !== null && (await this.viewerCovers(principal, scopeJson));
