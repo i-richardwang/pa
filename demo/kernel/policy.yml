@@ -236,3 +236,41 @@ sources:
       q10_score: { pii: false, sensitivity: [] }
       q11_score: { pii: false, sensitivity: [] }
       q12_score: { pii: false, sensitivity: [] }
+
+  q12_participation:
+    role: anonymous_survey
+    time_column: wave_month
+    anonymous_key: record_key
+    org_column: organization_name
+    dept_path_column: department_id_path
+    privacy_tier: strict_anonymous
+    k_anonymity: 5
+    sensitivity: []
+    public_group_keys:
+      - department_id
+      - department_id_path
+      - department_name
+      - job_family_name
+      - job_level_band
+      - organization_name
+      - tenure_band
+      - wave_month
+    strict_slice_keys:
+      - department_name
+      - job_family_name
+      - job_level_band
+      - organization_name
+      - tenure_band
+    strict_answer_keys:
+      - responded_flag
+    columns:
+      wave_month: { pii: false, sensitivity: [] }
+      record_key: { pii: false, sensitivity: [] }
+      organization_name: { pii: false, sensitivity: [] }
+      department_id: { pii: false, sensitivity: [] }
+      department_id_path: { pii: false, sensitivity: [] }
+      department_name: { pii: false, sensitivity: [] }
+      job_family_name: { pii: false, sensitivity: [] }
+      job_level_band: { pii: false, sensitivity: [] }
+      tenure_band: { pii: false, sensitivity: [] }
+      responded_flag: { pii: false, sensitivity: [] }

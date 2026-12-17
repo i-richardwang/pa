@@ -1,12 +1,13 @@
 import { strict as assert } from "node:assert";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
+  compileHybridUnit,
   KernelError,
   parsePolicy,
   UnitRegistry,
@@ -27,6 +28,21 @@ import { openSqlite } from "../src/storage/sqlite.ts";
 const DEMO_KERNEL_DIR = fileURLToPath(new URL("../../demo/kernel", import.meta.url));
 const DEMO_DATA_DIR = fileURLToPath(new URL("../../data/demo_semantic_data", import.meta.url));
 const HAS_DEMO_DATA = existsSync(join(DEMO_DATA_DIR, "current", "manifest.json"));
+
+const DEMO_UNIT_IDS = [
+  "active_headcount",
+  "headcount_plan_gap",
+  "hire_cohort_retention",
+  "monthly_workforce_flow",
+  "new_hire_90d_attrition",
+  "org_health_snapshot",
+  "q12_engagement_favorability",
+  "q12_survey_participation_rate",
+  "workforce_structure_by_level",
+  "year_end_plan_fulfillment",
+  "ytd_total_turnover",
+  "ytd_voluntary_turnover",
+];
 
 const principal = (
   userId: string,
@@ -234,6 +250,7 @@ test("demo/kernel loads with standalone policy.yml and passes every certified un
       leave_events: "2026-11",
       headcount_plan: "2026-11",
       q12_survey: "2026-09",
+      q12_participation: "2026-09",
     });
 
     const standalone = parsePolicy(
@@ -241,16 +258,12 @@ test("demo/kernel loads with standalone policy.yml and passes every certified un
     );
     assert.deepEqual(pkg.policy, standalone);
     assert.equal(pkg.policy.sources.q12_survey?.k_anonymity, 5);
+    assert.equal(pkg.policy.sources.q12_participation?.k_anonymity, 5);
+    assert.deepEqual(pkg.policy.sources.q12_participation?.strict_answer_keys, ["responded_flag"]);
     assert.deepEqual(pkg.policy.sources.headcount_plan?.sensitivity, ["restricted_plan"]);
     assert.equal(pkg.policy.sources.employee_snapshot?.columns.employee_name?.pii, true);
 
-    assert.deepEqual(pkg.units.map((u) => u.id).toSorted(), [
-      "active_headcount",
-      "hire_cohort_retention",
-      "q12_engagement_favorability",
-      "year_end_plan_fulfillment",
-      "ytd_voluntary_turnover",
-    ]);
+    assert.deepEqual(pkg.units.map((u) => u.id).toSorted(), DEMO_UNIT_IDS);
 
     const registry = new UnitRegistry();
     for (const u of pkg.units) registry.register(u);
@@ -280,20 +293,22 @@ test("demo/kernel loads with standalone policy.yml and passes every certified un
 });
 
 test(
-  "KernelService executes all 5 certified demo units, fork, 6-month trend, governance rejections, drilldown and MCP",
+  "KernelService executes the original 5 certified demo units, fork, 6-month trend, governance rejections, drilldown and MCP",
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service, webDir }) => {
       // 1. Workspace discovery scopes sensitivity and PII
       const adminWs = await service.discoverWorkspace(ADMIN, { include_instructions: false });
-      assert.equal(adminWs.sources.length, 6);
-      assert.equal(adminWs.certified_units.length, 5);
+      assert.equal(adminWs.sources.length, 7);
+      assert.equal(adminWs.certified_units.length, 12);
 
       const analystWs = await service.discoverWorkspace(ANALYST_ALL, {
         include_instructions: false,
       });
       assert.ok(!analystWs.sources.some((s) => s.id === "headcount_plan"));
       assert.ok(!analystWs.certified_units.some((u) => u.id === "year_end_plan_fulfillment"));
+      assert.ok(!analystWs.certified_units.some((u) => u.id === "headcount_plan_gap"));
+      assert.ok(analystWs.certified_units.some((u) => u.id === "org_health_snapshot"));
       const snapSource = analystWs.sources.find((s) => s.id === "employee_snapshot");
       assert.ok(snapSource?.withheld_columns.includes("employee_name"));
 
@@ -910,5 +925,254 @@ test(
       assert.ok(csv.content.startsWith("﻿"));
       assert.equal(csv.row_count, q12Fork.total_rows);
       assert.equal(csv.content.split("—").length - 1, q12Fork.meta.suppressed_cell_count);
+    }),
+);
+
+test(
+  "KernelService runs all 12 certified demo units with every assertion, forks and trends on new units, and governs the new survey source",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service }) => {
+      // 1. Every declared assertion of every unit through analyze(mode: "certified")
+      const dir = join(DEMO_KERNEL_DIR, "units");
+      const units = await Promise.all(
+        (await readdir(dir))
+          .toSorted()
+          .map(async (f) => compileHybridUnit(parseYaml(await readFile(join(dir, f), "utf8")))),
+      );
+      assert.deepEqual(units.map((u) => u.id).toSorted(), DEMO_UNIT_IDS);
+      let checked = 0;
+      for (const unit of units)
+        for (const a of unit.assertions ?? []) {
+          const run = ok(
+            await service.analyze(ADMIN, {
+              mode: "certified",
+              unit_id: unit.id,
+              clock: a.clock,
+              ...(a.params && { params: a.params }),
+            }),
+          );
+          assert.equal(run.trust_badge, "certified");
+          const row = plain(run.rows).find((r) =>
+            Object.entries(a.row_where ?? {}).every(([k, v]) => r[k] === v),
+          );
+          const actual = Number(row?.[a.column]);
+          assert.ok(
+            Math.abs(actual - a.expect) <= (a.tolerance ?? 1e-9),
+            `${unit.id}.${a.id}: expected ${a.expect}, got ${actual}`,
+          );
+          checked++;
+        }
+      assert.equal(checked, 42);
+
+      // 2. ytd_total_turnover fork on the shared population reconciles with the company-wide fork
+      const sweByOrg = ok(
+        await service.analyze(ADMIN, {
+          mode: "fork",
+          parent_id: "ytd_total_turnover",
+          title: "软件工程职族 YTD 离职率（按组织）",
+          patches: [
+            {
+              kind: "insert_filter",
+              after: "population",
+              id: "swe_only",
+              where: "job_family_name = '软件工程'",
+              label: "仅软件工程职族",
+            },
+          ],
+          clock: "2026-11",
+        }),
+      );
+      assert.equal(sweByOrg.trust_badge, "derived");
+      assert.ok(sweByOrg.diff?.changed);
+      const sweRows = plain(sweByOrg.rows);
+      const total = (key: string) => sweRows.reduce((sum, r) => sum + Number(r[key] ?? 0), 0);
+      assert.equal(total("voluntary_leavers"), 44);
+      assert.ok(Math.abs(total("avg_headcount") - 582) < 1e-9);
+      const baseline = await service.compareBaseline(ADMIN, { run_id: sweByOrg.run_id });
+      assert.equal(baseline.parent.id, "ytd_total_turnover");
+      assert.ok(baseline.deltas.some((d) => d.measure_key === "total_turnover_rate"));
+
+      // 3. monthly_workforce_flow 6-month trend matches monthly hire and leave event counts
+      const flow = ok(
+        await service.analyze(ADMIN, {
+          mode: "certified",
+          unit_id: "monthly_workforce_flow",
+          clock: { kind: "range", from: "2026-06", to: "2026-11", grain: "month" },
+        }),
+      );
+      assert.equal(flow.rows.length, 18);
+      const perMonth = (key: string) =>
+        flow.meta.clock_points.map((p) =>
+          plain(flow.rows)
+            .filter((r) => Object.values(r).includes(p))
+            .reduce((sum, r) => sum + Number(r[key]), 0),
+        );
+      assert.deepEqual(perMonth("hire_count"), [25, 31, 29, 37, 28, 32]);
+      assert.deepEqual(perMonth("leaver_count"), [24, 24, 25, 28, 27, 27]);
+
+      // 4. workforce_structure_by_level trend: shares sum to one at every clock point
+      const levels = ok(
+        await service.analyze(ADMIN, {
+          mode: "certified",
+          unit_id: "workforce_structure_by_level",
+          clock: { kind: "range", from: "2026-10", to: "2026-11", grain: "month" },
+        }),
+      );
+      assert.equal(levels.rows.length, 10);
+      for (const p of levels.meta.clock_points) {
+        const share = plain(levels.rows)
+          .filter((r) => Object.values(r).includes(p))
+          .reduce((sum, r) => sum + Number(r.headcount_share), 0);
+        assert.ok(Math.abs(share - 1) < 1e-9, `${p}: ${share}`);
+      }
+
+      // 5. new_hire_90d_attrition right-censors immature 2026 hires through a capsule rerun
+      const attrition = ok(
+        await service.analyze(ADMIN, {
+          mode: "certified",
+          unit_id: "new_hire_90d_attrition",
+          clock: "2026-11",
+        }),
+      );
+      assert.equal(
+        plain(attrition.rows).find((r) => r.organization_name === "产品与技术事业部")?.mature_hires,
+        234,
+      );
+      const censored = (counts: { count?: number | null }[]) =>
+        counts.reduce((sum, c) => sum + (c.count ?? 0), 0);
+      assert.equal(censored(attrition.meta.censored_counts), 0);
+      const rerun = await service.rerunCard(ADMIN, {
+        run_id: attrition.run_id,
+        params: { hire_year: 2026 },
+      });
+      assert.ok(rerun.ok, JSON.stringify(!rerun.ok && rerun.diagnostics));
+      assert.equal(censored(rerun.payload.meta.censored_counts), 93);
+      assert.equal(
+        plain(rerun.payload.rows).find((r) => r.organization_name === "产品与技术事业部")
+          ?.mature_hires,
+        96,
+      );
+
+      // 6. headcount_plan_gap is gated by restricted_plan and vectorizes over months for admins
+      const blockedGap = await service.analyze(ANALYST_ALL, {
+        mode: "certified",
+        unit_id: "headcount_plan_gap",
+        clock: "2026-11",
+      });
+      assert.ok(codes(blockedGap).includes("SENSITIVITY_UNAUTHORIZED"));
+      const gapTrend = ok(
+        await service.analyze(ADMIN, {
+          mode: "certified",
+          unit_id: "headcount_plan_gap",
+          clock: { kind: "range", from: "2026-10", to: "2026-11", grain: "month" },
+        }),
+      );
+      assert.equal(gapTrend.rows.length, 24);
+
+      // 7. org_health_snapshot composes three certified units under the viewer's row scope
+      const health = ok(
+        await service.analyze(ANALYST_PRODUCT_TECH, {
+          mode: "certified",
+          unit_id: "org_health_snapshot",
+          clock: "2026-11",
+        }),
+      );
+      assert.equal(health.can_drilldown, false);
+      const [ptHealth, ...others] = plain(health.rows);
+      assert.equal(others.length, 0);
+      assert.equal(ptHealth?.organization_name, "产品与技术事业部");
+      assert.equal(ptHealth?.active_headcount, 1078);
+      assert.equal(ptHealth?.respondents, 808);
+      assert.ok(Math.abs(Number(ptHealth?.voluntary_turnover_rate) - 81 / (6391 / 6)) < 1e-9);
+
+      // 8. q12_participation: column counts work, small slices are suppressed, answers stay unsliceable
+      const participation = ok(
+        await service.analyze(ANALYST_ALL, {
+          mode: "compose",
+          title: "企业职能中心 Q12 应答率（部门 × 职级）",
+          query: {
+            steps: [
+              {
+                id: "s",
+                op: "survey_summarize",
+                source: "q12_participation",
+                time: "latest_on_or_before(clock)",
+                where: "organization_name = '企业职能中心'",
+                by: ["department_name", "job_level_band"],
+                measures: {
+                  invited: { op: "count", column: "responded_flag" },
+                  responded: {
+                    op: "count",
+                    column: "responded_flag",
+                    where: "responded_flag = 1",
+                  },
+                  response_rate: {
+                    op: "safe_ratio",
+                    numerator: {
+                      op: "count",
+                      column: "responded_flag",
+                      where: "responded_flag = 1",
+                    },
+                    denominator: { op: "count", column: "responded_flag" },
+                  },
+                },
+              },
+            ],
+          },
+          clock: "2026-11",
+        }),
+      );
+      assert.equal(participation.can_drilldown, false);
+      const slices = plain(participation.rows);
+      assert.equal(slices.length, 20);
+      const hrExpert = slices.find(
+        (r) => r.department_name === "人力资源" && r.job_level_band === "专家",
+      );
+      assert.equal(hrExpert?.invited, 6);
+      assert.equal(hrExpert?.responded, 5);
+      const itManager = slices.find(
+        (r) => r.department_name === "信息技术" && r.job_level_band === "管理",
+      );
+      assert.equal(itManager?.invited, null);
+      assert.equal(participation.meta.suppressed_cell_count, 12);
+
+      const answerFilter = await service.analyze(ANALYST_ALL, {
+        mode: "compose",
+        query: {
+          title: "非法筛选：按是否作答切片",
+          steps: [
+            {
+              id: "s",
+              op: "survey_summarize",
+              source: "q12_participation",
+              time: "latest_on_or_before(clock)",
+              where: "responded_flag = 1",
+              by: ["organization_name"],
+              measures: { n: { op: "count" } },
+            },
+          ],
+        },
+        clock: "2026-11",
+      });
+      assert.ok(codes(answerFilter).includes("STRICT_ANONYMOUS_FILTER_FORBIDDEN"));
+      const answerGroup = await service.analyze(ANALYST_ALL, {
+        mode: "compose",
+        query: {
+          title: "非法分组：按是否作答分组",
+          steps: [
+            {
+              id: "s",
+              op: "survey_summarize",
+              source: "q12_participation",
+              time: "latest_on_or_before(clock)",
+              by: ["responded_flag"],
+              measures: { n: { op: "count" } },
+            },
+          ],
+        },
+        clock: "2026-11",
+      });
+      assert.ok(codes(answerGroup).includes("STRICT_ANONYMOUS_GROUP_FORBIDDEN"));
     }),
 );

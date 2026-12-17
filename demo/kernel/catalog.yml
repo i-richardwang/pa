@@ -394,3 +394,59 @@ sources:
         scalar: number
         title: Q12 学习与成长
         quantity: ordinal
+
+  q12_participation:
+    id: q12_participation
+    title: Q12 调研投放与应答
+    role: anonymous_survey
+    table_ref: q12_survey_participation_fact.parquet
+    privacy_tier: strict_anonymous
+    time_column: wave_month
+    time_grain: wave
+    org_scope:
+      org_column: organization_name
+      dept_id_column: department_id
+      dept_path_column: department_id_path
+      context_label: 调研投放时点组织
+    safe_slice_dimensions:
+      - organization_name
+      - department_name
+      - job_family_name
+      - job_level_band
+      - tenure_band
+    k_anonymity: 5
+    columns:
+      wave_month:
+        scalar: date
+        title: 调研月份
+      record_key:
+        scalar: string
+        title: 投放编号
+        identity:
+          entity: q12_invitation
+          class: anonymous_key
+      organization_name:
+        scalar: string
+        title: 事业部（一级组织）
+      department_id:
+        scalar: string
+        title: 部门编码
+      department_id_path:
+        scalar: string
+        title: 部门路径
+      department_name:
+        scalar: string
+        title: 二级部门
+      job_family_name:
+        scalar: string
+        title: 职族
+      job_level_band:
+        scalar: string
+        title: 职级
+      tenure_band:
+        scalar: string
+        title: 司龄段
+      responded_flag:
+        scalar: number
+        title: 是否完成作答（1 = 已作答）
+        quantity: attribute

@@ -16,7 +16,9 @@ import {
   UnitRegistry,
   type AnalysisUnit,
   type Catalog,
+  type ClockSpec,
   type GovernancePolicy,
+  type KernelDiagnostic,
   type PublicationManifest,
   type ViewerContext,
 } from "@pa/kernel";
@@ -40,7 +42,7 @@ export interface KernelPackage {
 
 const DOCUMENT_EXTENSIONS = new Set([".yml", ".yaml", ".json"]);
 
-async function readDocument(path: string): Promise<unknown> {
+export async function readDocument(path: string): Promise<unknown> {
   const text = await readFile(path, "utf8");
   return extname(path) === ".json" ? JSON.parse(text) : parse(text);
 }
@@ -84,8 +86,21 @@ async function findDocument(dir: string, stem: string): Promise<string | undefin
   return found[0];
 }
 
-const findCatalog = (dir: string) => findDocument(dir, "catalog");
-const findPolicy = (dir: string) => findDocument(dir, "policy");
+/** Files of a semantic package directory: its catalog, optional standalone policy and units. */
+export interface PackageFiles {
+  catalog: string | undefined;
+  policy: string | undefined;
+  /** Unit documents under `units/`, sorted by file name. */
+  units: string[];
+}
+
+export async function packageFiles(dir: string): Promise<PackageFiles> {
+  return {
+    catalog: await findDocument(dir, "catalog"),
+    policy: await findDocument(dir, "policy"),
+    units: await listUnitFiles(dir),
+  };
+}
 
 /**
  * Semantic layer bound to a publication: a catalog snapshotted into the publication (directly or
@@ -94,7 +109,7 @@ const findPolicy = (dir: string) => findDocument(dir, "policy");
 async function semanticDir(packageDir: string, publicationDir: string): Promise<string> {
   const nested = await resolveOptional(publicationDir, "package");
   for (const dir of [publicationDir, ...(nested ? [nested] : [])])
-    if (await findCatalog(dir)) return dir;
+    if (await findDocument(dir, "catalog")) return dir;
   return packageDir;
 }
 
@@ -108,11 +123,10 @@ export async function publicationCacheKey(
 ): Promise<string> {
   const dir = await semanticDir(packageDir, publicationDir);
   const hash = createHash("sha256").update(publicationDir).update("\0").update(dir);
-  const catalogPath = await findCatalog(dir);
-  if (catalogPath) hash.update("\0C:").update(await readFile(catalogPath));
-  const policyPath = await findPolicy(dir);
-  if (policyPath) hash.update("\0P:").update(await readFile(policyPath));
-  for (const file of await listUnitFiles(dir))
+  const files = await packageFiles(dir);
+  if (files.catalog) hash.update("\0C:").update(await readFile(files.catalog));
+  if (files.policy) hash.update("\0P:").update(await readFile(files.policy));
+  for (const file of files.units)
     hash
       .update("\0U:")
       .update(file)
@@ -128,7 +142,8 @@ async function listUnitFiles(packageDir: string): Promise<string[]> {
   return Promise.all(names.map((n) => resolveInside(packageDir, `units/${n}`)));
 }
 
-async function bindTables(raw: unknown, publicationDir: string): Promise<unknown> {
+/** Binds relative Parquet `table_ref`s of a raw catalog document to one publication directory. */
+export async function bindTables(raw: unknown, publicationDir: string): Promise<unknown> {
   if (typeof raw !== "object" || raw === null || !("sources" in raw)) return raw;
   const sources = (raw as { sources: unknown }).sources;
   if (typeof sources !== "object" || sources === null) return raw;
@@ -147,52 +162,116 @@ async function bindTables(raw: unknown, publicationDir: string): Promise<unknown
   return { ...raw, sources: bound };
 }
 
-function registerUnits(
-  units: AnalysisUnit[],
-  catalog: Catalog,
-  policy: GovernancePolicy,
-  manifest: PublicationManifest,
-): AnalysisUnit[] {
-  const registry = new UnitRegistry();
-  const checker: ViewerContext = {
+/** Full-scope viewer that certified package units are checked and regression-verified under. */
+export function packageChecker(policy: GovernancePolicy): ViewerContext {
+  return {
     viewer_id: "kernel_package_loader",
     authorized_orgs: ["*"],
     capabilities: { pii_drilldown: true, sensitivities: policySensitivities(policy) },
   };
+}
+
+/** Compiles one package unit document; a package may only bundle certified units. */
+export function compilePackageUnit(document: unknown): AnalysisUnit {
+  const unit = compileHybridUnit(document);
+  if (unit.status !== "certified" || unit.space !== "certified")
+    throw new KernelError([
+      diagnostic(
+        "LIFECYCLE_INVALID",
+        "",
+        `语义包单元「${unit.id}」必须是 certified 空间的认证单元`,
+        "将 status 与 space 设为 certified",
+      ),
+    ]);
+  return unit;
+}
+
+/** The standalone policy met with the catalog's inline policy; without one, the inline policy. */
+export function governingPolicy(
+  catalog: Catalog,
+  standalone: GovernancePolicy | undefined,
+): GovernancePolicy {
+  const inline = extractPolicy(catalog);
+  return standalone ? policyMeet(inline, standalone) : inline;
+}
+
+const LATEST: ClockSpec = { kind: "latest" };
+
+export interface UnitRejection {
+  unit: AnalysisUnit;
+  diagnostics: KernelDiagnostic[];
+}
+
+/**
+ * Type-checks and registers units callees first. Each unit is checked at its first assertion's
+ * clock and params, or with `everyAssertion` at each one's; a unit whose callee is missing or
+ * rejected is rejected too.
+ */
+export function checkUnitsInOrder(
+  units: AnalysisUnit[],
+  catalog: Catalog,
+  policy: GovernancePolicy,
+  manifest: PublicationManifest,
+  everyAssertion = false,
+): { registry: UnitRegistry; registered: AnalysisUnit[]; rejected: UnitRejection[] } {
+  const registry = new UnitRegistry();
+  const viewer = packageChecker(policy);
   const pending = [...units];
-  const ordered: AnalysisUnit[] = [];
-  // Callees must be registered before callers; a pass without progress means a missing callee.
-  while (pending.length) {
-    const ready = pending.filter((u) =>
-      u.nodes.every((n) => n.op !== "call" || registry.resolve(n.unit_id, n.version)),
-    );
-    if (!ready.length)
-      throw new KernelError([
-        diagnostic(
-          "REFERENCE_UNKNOWN",
-          "",
-          `认证单元「${pending.map((u) => u.id).join("、")}」引用了不存在的被调用单元`,
-          "补齐被调用单元或修正 call.unit_id",
-        ),
-      ]);
-    for (const unit of ready) {
-      const sample = unit.assertions?.[0];
-      const check = typeCheck({
+  const registered: AnalysisUnit[] = [];
+  const rejected: UnitRejection[] = [];
+  const check = (unit: AnalysisUnit): KernelDiagnostic[] => {
+    const assertions = unit.assertions ?? [];
+    const scenarios = (everyAssertion ? assertions : assertions.slice(0, 1)).map((a) => ({
+      clock: a.clock,
+      params: a.params,
+    }));
+    for (const { clock, params } of scenarios.length ? scenarios : [{ clock: LATEST }]) {
+      const result = typeCheck({
         unit,
         catalog,
         policy,
         registry,
-        viewer: checker,
-        clock: sample?.clock ?? { kind: "latest" },
+        viewer,
+        clock,
         manifest,
-        params: sample?.params,
+        params,
       });
-      if (!check.ok) throw new KernelError(check.diagnostics);
-      ordered.push(registry.register(unit));
+      if (!result.ok) return result.diagnostics;
+    }
+    try {
+      registered.push(registry.register(unit));
+      return [];
+    } catch (error) {
+      if (error instanceof KernelError) return error.diagnostics;
+      throw error;
+    }
+  };
+  while (pending.length) {
+    const ready = pending.filter((u) =>
+      u.nodes.every((n) => n.op !== "call" || registry.resolve(n.unit_id, n.version)),
+    );
+    if (!ready.length) {
+      for (const unit of pending)
+        rejected.push({
+          unit,
+          diagnostics: [
+            diagnostic(
+              "REFERENCE_UNKNOWN",
+              "",
+              `认证单元「${unit.id}」引用了不存在或未通过校验的被调用单元`,
+              "补齐被调用单元或修正 call.unit_id",
+            ),
+          ],
+        });
+      break;
+    }
+    for (const unit of ready) {
       pending.splice(pending.indexOf(unit), 1);
+      const diagnostics = check(unit);
+      if (diagnostics.length) rejected.push({ unit, diagnostics });
     }
   }
-  return ordered;
+  return { registry, registered, rejected };
 }
 
 /** Loads a kernel semantic package against the publication `dataDir/current` points to. */
@@ -224,7 +303,7 @@ const V2_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
  * v3 `PublicationManifest` shape via each source's `logical_table_ref`; native v3 manifests and
  * malformed inputs pass straight to `parseManifest` so missing or invalid fields fail closed.
  */
-function normalizeManifest(raw: unknown, catalog: Catalog): PublicationManifest {
+export function normalizeManifest(raw: unknown, catalog: Catalog): PublicationManifest {
   if (
     typeof raw === "object" &&
     raw !== null &&
@@ -269,38 +348,29 @@ export async function loadPublication(
   publicationDir: string,
 ): Promise<KernelPackage> {
   const dir = await semanticDir(packageDir, publicationDir);
-  const catalogPath = await findCatalog(dir);
-  if (!catalogPath) throw new Error("Kernel package is missing catalog.yml or catalog.json");
-  const declared = defineCatalog(await bindTables(await readDocument(catalogPath), publicationDir));
+  const files = await packageFiles(dir);
+  if (!files.catalog) throw new Error("Kernel package is missing catalog.yml or catalog.json");
+  const declared = defineCatalog(
+    await bindTables(await readDocument(files.catalog), publicationDir),
+  );
   const catalog = await stampPhysicalTypes(instance, declared);
   const manifest = normalizeManifest(
     await readDocument(await resolveInside(publicationDir, "manifest.json")),
     catalog,
   );
-  const policyPath = await findPolicy(dir);
-  const inline = extractPolicy(catalog);
-  const policy = policyPath
-    ? policyMeet(inline, parsePolicy(await readDocument(policyPath)))
-    : inline;
+  const policy = governingPolicy(
+    catalog,
+    files.policy ? parsePolicy(await readDocument(files.policy)) : undefined,
+  );
   const units: AnalysisUnit[] = [];
-  for (const file of await listUnitFiles(dir)) {
-    const unit = compileHybridUnit(await readDocument(file));
-    if (unit.status !== "certified" || unit.space !== "certified")
-      throw new KernelError([
-        diagnostic(
-          "LIFECYCLE_INVALID",
-          "",
-          `语义包单元「${unit.id}」必须是 certified 空间的认证单元`,
-          "将 status 与 space 设为 certified",
-        ),
-      ]);
-    units.push(unit);
-  }
+  for (const file of files.units) units.push(compilePackageUnit(await readDocument(file)));
+  const { registered, rejected } = checkUnitsInOrder(units, catalog, policy, manifest);
+  if (rejected.length) throw new KernelError(rejected[0]!.diagnostics);
   return {
     catalog,
     policy,
     manifest,
-    units: registerUnits(units, catalog, policy, manifest),
+    units: registered,
     publication_dir: publicationDir,
     semantic_dir: dir,
   };

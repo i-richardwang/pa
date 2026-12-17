@@ -1,0 +1,162 @@
+id: monthly_workforce_flow
+title: 月度人员流动总览（按组织）
+description: 观察月份各组织的月末在职人数、当月入职人数、离职人数（含主动与被动拆解）与净增人数；入职与离职按事件发生时点组织归属，支持多月趋势向量化。
+version: "1"
+status: certified
+space: certified
+params: []
+steps:
+  - id: month_end
+    label: 读取观察月份月末在职快照
+    op: scan
+    source: employee_snapshot
+    time: at(clock)
+  - id: hc_by_org
+    label: 按组织汇总月末在职人数
+    op: aggregate
+    from: month_end
+    by:
+      - organization_name
+    measures:
+      month_end_headcount:
+        op: count_distinct
+        column: employee_id
+        title: 月末在职人数
+        quantity: stock
+  - id: hires
+    label: 读取观察月份入职事件
+    op: scan
+    source: hire_events
+    time: during(start_of_month(clock), clock)
+  - id: hires_by_org
+    label: 按入职时点组织汇总入职人数
+    op: aggregate
+    from: hires
+    by:
+      - organization_name
+    measures:
+      hires:
+        op: count_distinct
+        column: employee_id
+        title: 入职人数
+        quantity: flow
+  - id: leaves
+    label: 读取观察月份离职事件
+    op: scan
+    source: leave_events
+    time: during(start_of_month(clock), clock)
+  - id: leaves_by_org
+    label: 按离职时点组织汇总离职人数与主被动拆解
+    op: aggregate
+    from: leaves
+    by:
+      - organization_name
+    measures:
+      leavers:
+        op: count_distinct
+        column: employee_id
+        title: 离职人数
+        quantity: flow
+      voluntary_leavers:
+        op: count_distinct
+        column: employee_id
+        where: "leave_type = '主动离职'"
+        title: 主动离职人数
+        quantity: flow
+      involuntary_leavers:
+        op: count_distinct
+        column: employee_id
+        where: "leave_type = '被动离职'"
+        title: 被动离职人数
+        quantity: flow
+  - id: with_hires
+    label: 对齐月末在职与当月入职
+    op: left_join
+    left: hc_by_org
+    right: hires_by_org
+    on:
+      - organization_name
+    org_attribution: left
+  - id: with_leaves
+    label: 对齐当月离职
+    op: left_join
+    left: with_hires
+    right: leaves_by_org
+    on:
+      - organization_name
+    org_attribution: left
+  - id: flow
+    label: 补零并计算当月净增人数
+    op: derive
+    from: with_leaves
+    cols:
+      hire_count:
+        expr: "coalesce(hires, 0)"
+        title: 当月入职人数
+        quantity: flow
+      leaver_count:
+        expr: "coalesce(leavers, 0)"
+        title: 当月离职人数
+        quantity: flow
+      voluntary_leaver_count:
+        expr: "coalesce(voluntary_leavers, 0)"
+        title: 当月主动离职人数
+        quantity: flow
+      involuntary_leaver_count:
+        expr: "coalesce(involuntary_leavers, 0)"
+        title: 当月被动离职人数
+        quantity: flow
+      net_change:
+        expr: "coalesce(hires, 0) - coalesce(leavers, 0)"
+        title: 当月净增人数
+        quantity: flow
+  - id: result
+    label: 输出月度流动总览
+    op: select
+    from: flow
+    cols:
+      - organization_name
+      - month_end_headcount
+      - hire_count
+      - leaver_count
+      - voluntary_leaver_count
+      - involuntary_leaver_count
+      - net_change
+output: result
+assertions:
+  - id: product_tech_hires_2026_11
+    description: 2026 年 11 月产品与技术事业部入职 12 人
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 产品与技术事业部
+    column: hire_count
+    expect: 12
+  - id: customer_solutions_leavers_2026_11
+    description: 2026 年 11 月客户解决方案事业部离职 14 人（主动 9 人、被动 4 人）
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 客户解决方案事业部
+    column: leaver_count
+    expect: 14
+  - id: customer_solutions_voluntary_2026_11
+    description: 2026 年 11 月客户解决方案事业部主动离职 9 人
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 客户解决方案事业部
+    column: voluntary_leaver_count
+    expect: 9
+  - id: product_tech_net_change_2026_11
+    description: 2026 年 11 月产品与技术事业部净增 2 人（入职 12 − 离职 10）
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 产品与技术事业部
+    column: net_change
+    expect: 2

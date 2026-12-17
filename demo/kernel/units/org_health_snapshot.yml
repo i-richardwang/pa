@@ -1,0 +1,105 @@
+id: org_health_snapshot
+title: 组织健康度跨源联动视图
+description: 以一级组织为共同粒度，调用三个认证单元并对齐观察时点在职规模、年初至今主动与综合离职率、最新一期 Q12 敬业度核心题项认同度（Q01 工作期望清晰、Q12 学习与成长）；调研指标先在强匿名域内完成 k = 5 抑制聚合，再与人员域组织级结果安全联动，绝不回连个体。
+version: "1"
+status: certified
+space: certified
+params: []
+steps:
+  - id: headcount
+    label: 调用认证单元：在职人数（按组织）
+    op: call
+    unit_id: active_headcount
+    version: "1"
+    args: {}
+  - id: turnover
+    label: 调用认证单元：年初至今综合离职率与主被动拆解
+    op: call
+    unit_id: ytd_total_turnover
+    version: "1"
+    args: {}
+  - id: engagement
+    label: 调用认证单元：Q12 敬业度核心题项认同度
+    op: call
+    unit_id: q12_engagement_favorability
+    version: "1"
+    args: {}
+  - id: workforce
+    label: 按组织对齐在职规模与年初至今离职
+    op: left_join
+    left: headcount
+    right: turnover
+    on:
+      - organization_name
+    org_attribution: left
+  - id: with_engagement
+    label: 按组织对齐强匿名调研认同度
+    op: left_join
+    left: workforce
+    right: engagement
+    on:
+      - organization_name
+    org_attribution: left
+  - id: snapshot
+    label: 输出组织健康度联动视图
+    op: select
+    from: with_engagement
+    cols:
+      - organization_name
+      - active_headcount
+      - avg_headcount
+      - voluntary_turnover_rate
+      - total_turnover_rate
+      - respondents
+      - q01_favorability
+      - q12_favorability
+output: snapshot
+assertions:
+  - id: customer_solutions_headcount_2026_11
+    description: 2026 年 11 月客户解决方案事业部在职 898 人
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 客户解决方案事业部
+    column: active_headcount
+    expect: 898
+  - id: customer_solutions_voluntary_rate_2026_11
+    description: 2026 年 1–11 月客户解决方案事业部主动离职率约 12.13%（108 / 890.17）
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 客户解决方案事业部
+    column: voluntary_turnover_rate
+    expect: 0.121326
+    tolerance: 0.0001
+  - id: product_tech_q01_favorability_2026_11
+    description: 产品与技术事业部最新一期（2026 年 9 月）Q01 工作期望清晰认同度约 83.17%
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 产品与技术事业部
+    column: q01_favorability
+    expect: 0.831683
+    tolerance: 0.0001
+  - id: product_tech_respondents_2026_11
+    description: 产品与技术事业部最新一期有效答卷 808 份
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 产品与技术事业部
+    column: respondents
+    expect: 808
+  - id: corporate_functions_q12_favorability_2026_11
+    description: 企业职能中心最新一期（2026 年 9 月）Q12 学习与成长认同度约 71.01%
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 企业职能中心
+    column: q12_favorability
+    expect: 0.710145
+    tolerance: 0.0001
