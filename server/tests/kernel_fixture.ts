@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import type { Principal } from "../src/engine/access_control.ts";
-import { KernelService } from "../src/kernel/service.ts";
+import { KernelService, type KernelServiceOptions } from "../src/kernel/service.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
 
@@ -179,12 +179,13 @@ const TABLES: Record<string, { columns: string; rows: (string | number | boolean
     columns: "status_month, employee_id, is_active",
     rows: PEOPLE.flatMap((p) => ALL.map((m) => [m, p.id, p.months.includes(m)])),
   },
-  // `department_id` is stored but undeclared in CATALOG: catalogs may adopt it as finer grain.
+  // `department_id` and `department_name` are stored but undeclared in CATALOG: catalogs may
+  // adopt them as finer grain or as the department label.
   hc_plan: {
-    columns: "plan_month, org_name, department_id, dept_path, planned_headcount",
+    columns: "plan_month, org_name, department_id, dept_path, planned_headcount, department_name",
     rows: [
-      ["2026-12-01", "Org A", "D10", "/1/10/", 8],
-      ["2026-12-01", "Org B", "D20", "/1/20/", 5],
+      ["2026-12-01", "Org A", "D10", "/1/10/", 8, "Platform"],
+      ["2026-12-01", "Org B", "D20", "/1/20/", 5, "Field Sales"],
     ],
   },
   pulse: {
@@ -453,8 +454,14 @@ export interface PublishExtra {
   policy?: unknown;
 }
 
-/** Runs `fn` against a fresh package, publication, SQLite database and kernel service. */
-export async function withKernel(fn: (fx: KernelFixture) => Promise<void>): Promise<void> {
+/**
+ * Runs `fn` against a fresh package, publication, SQLite database and kernel service. The service
+ * resolves departments through `DEPT_PATHS` unless `options` overrides the index.
+ */
+export async function withKernel(
+  fn: (fx: KernelFixture) => Promise<void>,
+  options: Pick<KernelServiceOptions, "deptPathIndex"> = { deptPathIndex: DEPT_PATHS },
+): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "pa-kernel-runtime-"));
   const packageDir = join(dir, "package");
   const dataDir = join(dir, "data");
@@ -499,7 +506,7 @@ export async function withKernel(fn: (fx: KernelFixture) => Promise<void>): Prom
       db,
       packageDir,
       dataDir,
-      deptPathIndex: DEPT_PATHS,
+      ...options,
     });
     await fn({ db, service, dir, webDir, publish });
   } finally {

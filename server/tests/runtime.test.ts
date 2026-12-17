@@ -36,7 +36,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     const path = join(dir, "app.db");
     let db = await openSqlite(path);
     try {
-      assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8]);
+      assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
       db.exec(
         "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','analyst','[]')",
       );
@@ -54,10 +54,10 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
       await writeFile(
-        join(migrations, "0009_fixture.sql"),
+        join(migrations, "0010_fixture.sql"),
         "CREATE INDEX user_role ON user_authorization(role);",
       );
-      assert.deepEqual(await migrateDatabase(db, migrations), [9]);
+      assert.deepEqual(await migrateDatabase(db, migrations), [10]);
       assert.equal(
         (
           db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='analyst'").get() as {
@@ -67,7 +67,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         1,
       );
       await writeFile(
-        join(migrations, "0010_fixture.sql"),
+        join(migrations, "0011_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
       );
       await assert.rejects(migrateDatabase(db, migrations));
@@ -75,7 +75,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
         0,
       );
-      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 9);
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 10);
     } finally {
       db.close();
     }
@@ -139,7 +139,7 @@ test("stored presentation migration preserves report revisions and query metadat
           is_summary,record_set,metric_id,outcome,row_count
         ) VALUES('fixture','','board','board-id','snapshot','2025-01',0,'records','count','ok',2);
       `);
-      assert.deepEqual(await migrateDatabase(db), [2, 3, 4, 5, 6, 7, 8]);
+      assert.deepEqual(await migrateDatabase(db), [2, 3, 4, 5, 6, 7, 8, 9]);
       assert.deepEqual(await migrateDatabase(db), []);
       assert.deepEqual(
         db

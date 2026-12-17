@@ -84,7 +84,7 @@ const byDepartment = {
 test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON constraints", async () => {
   const db = await openSqlite(":memory:");
   try {
-    assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     const tables = (
       db
         .prepare(
@@ -92,7 +92,16 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
         )
         .all() as { name: string }[]
     ).map((r) => r.name);
-    assert.deepEqual(tables, ["kernel_artifact", "kernel_audit_log", "kernel_run", "kernel_unit"]);
+    assert.deepEqual(tables, [
+      "kernel_agent_session",
+      "kernel_agent_turn",
+      "kernel_artifact",
+      "kernel_audit_log",
+      "kernel_board",
+      "kernel_board_tile",
+      "kernel_run",
+      "kernel_unit",
+    ]);
     const insertUnit = (space: string, json: string) =>
       db
         .prepare(
@@ -124,8 +133,12 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
         .all() as { name: string }[]
     ).map((r) => r.name);
     assert.deepEqual(indexes, [
+      "kernel_agent_session_user",
+      "kernel_agent_turn_session",
       "kernel_artifact_owner",
       "kernel_artifact_visibility",
+      "kernel_board_owner",
+      "kernel_board_tile_board",
       "kernel_run_expiry",
       "kernel_run_user",
       "kernel_unit_owner",
@@ -1538,7 +1551,7 @@ test("0008_kernel_v33 upgrades existing 0007 databases additively and fails clos
         )
         .run("legacy_run", admin.userId, VINTAGE_1);
       const upgraded = await migrateDatabase(legacyDb);
-      assert.deepEqual(upgraded, [8]);
+      assert.deepEqual(upgraded, [8, 9]);
       const cols = (
         legacyDb.prepare("PRAGMA table_info(kernel_run)").all() as { name: string }[]
       ).map((c) => c.name);
@@ -1638,7 +1651,7 @@ test("upgrading a 0007 database with legacy unpinned certified calls quarantines
           "INSERT INTO kernel_unit(id, version, space, status, owner_id, title, unit_json, assertions_json, created_at) VALUES (?, '1', 'certified', 'certified', 'admin', ?, ?, '[]', '2026-10-01T00:00:00Z')",
         )
         .run(legacyUnit.id, legacyUnit.title, JSON.stringify(legacyUnit));
-      assert.deepEqual(await migrateDatabase(upgradedDb), [8]);
+      assert.deepEqual(await migrateDatabase(upgradedDb), [8, 9]);
       upgradedService = await KernelService.open({
         db: upgradedDb,
         packageDir: join(dir, "package"),

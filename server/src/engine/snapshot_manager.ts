@@ -23,7 +23,7 @@ import {
   QueryTimeoutError,
   ConflictError,
 } from "./errors.ts";
-import { resolveInside } from "./resolve_inside.ts";
+import { resolveInside } from "../platform/resolve_inside.ts";
 import { bind, dimensionSql, type Params } from "./sql_expressions.ts";
 
 import { loadSnapshot, authorizedTimeContext, type DataSnapshot } from "./snapshot_context.ts";

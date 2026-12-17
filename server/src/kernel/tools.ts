@@ -1,6 +1,6 @@
 import type { KernelDiagnostic } from "@pa/kernel";
 import { z } from "zod";
-import type { Principal } from "../engine/access_control.ts";
+import type { Principal } from "../platform/principal.ts";
 import { DRILLDOWN_DEFAULT_LIMIT, DRILLDOWN_MAX_LIMIT } from "./drilldown.ts";
 import {
   describeDiagnosticsFailure,
@@ -49,8 +49,11 @@ export interface KernelTool<I extends z.ZodObject = z.ZodObject> {
   readonly outputSchema: z.ZodType<Record<string, unknown>>;
   /** Renders the Crystal card resource with the tool's `payload`. */
   readonly card?: { resourceUri: string; invoking: string; invoked: string };
-  /** Never throws: failures resolve to the steering `{ code, disposition, next_action }` error. */
-  execute(principal: Principal, input: z.infer<I>): Promise<KernelToolOutcome>;
+  /**
+   * Validates `input` against `inputSchema` and never throws: failures resolve to the steering
+   * `{ code, disposition, next_action }` error.
+   */
+  execute(principal: Principal, input: unknown): Promise<KernelToolOutcome>;
 }
 
 export interface KernelToolSurface {
@@ -222,7 +225,7 @@ function defineTool<I extends z.ZodObject>(
     ...definition,
     async execute(principal, input) {
       try {
-        return await run(principal, input as z.infer<I>);
+        return await run(principal, definition.inputSchema.parse(input) as z.infer<I>);
       } catch (error) {
         return { ok: false, error: describeKernelError(error) };
       }

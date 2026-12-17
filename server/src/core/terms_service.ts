@@ -1,16 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { z } from "zod";
-import {
-  names,
-  termInput,
-  type termCreateInputDto as termCreate,
-  type SemanticCatalog,
-} from "@pa/semantic";
-import { adminOnly, transaction } from "./contracts.ts";
-import { ConflictError, NotFoundError, ValidationError } from "../engine/errors.ts";
+import { names, termInput, type termCreateInputDto as termCreate } from "@pa/semantic";
+import { adminOnly } from "./contracts.ts";
+import { ConflictError, NotFoundError, ValidationError } from "../platform/errors.ts";
+import type { GovernanceDirectory } from "../platform/governance.ts";
+import type { Principal } from "../platform/principal.ts";
 import type { createFeedbackService } from "./feedback_service.ts";
-import type { SqliteDatabase } from "../storage/sqlite.ts";
-import type { Principal } from "../engine/access_control.ts";
+import { transaction, type SqliteDatabase } from "../storage/sqlite.ts";
 
 export const normalize = (s: string) =>
   s.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " ");
@@ -33,13 +29,10 @@ function termDocument({ aliases_json, members_json, ...row }: TermRow) {
 }
 export function createTermsService(
   db: SqliteDatabase,
-  catalog: SemanticCatalog,
+  governance: GovernanceDirectory,
   feedback: ReturnType<typeof createFeedbackService>,
 ) {
-  function activeMember(id: string) {
-    const member = catalog.metrics.get(id) ?? catalog.dimensions.get(id);
-    return member ? !member.internal : catalog.manifest.domains.some((d) => d.id === id);
-  }
+  const activeMember = (id: string) => governance.hasPublicMember(id);
   function document(row: TermRow) {
     const term = termDocument(row);
     return {

@@ -5,15 +5,16 @@ import type {
   McpUiToolResultNotification,
 } from "@modelcontextprotocol/ext-apps";
 import {
+  agentHandoffPrompt,
   type BaselineComparison,
   BaselineComparisonSchema,
   type ClockSpec,
+  type CrystalAgentHandoff,
   type CrystalBoxPayload,
   CrystalBoxPayloadSchema,
   type CsvExportResult,
   CsvExportResultSchema,
 } from "@pa/kernel/protocol";
-import type { CrystalAgentHandoff } from "@pa/result-view";
 import type { z } from "zod";
 
 type ToolResult = Partial<
@@ -34,8 +35,6 @@ export type BrowserDownload = {
   document: Pick<Document, "createElement" | "body">;
   url: Pick<typeof URL, "createObjectURL" | "revokeObjectURL">;
 };
-
-const TRUST_LABEL = { certified: "官方认证", derived: "基于官方派生", draft: "探索草稿" } as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -93,26 +92,13 @@ export function rerunArguments(runId: string, edit: CardEdit): Record<string, un
     : { run_id: runId, params: edit.params };
 }
 
-/** Follow-up prompt carrying only the card's structural handle, never result rows. */
-export function agentPrompt(handoff: CrystalAgentHandoff): string {
-  const params = Object.keys(handoff.params).length ? JSON.stringify(handoff.params) : "无";
-  return [
-    "请基于这张 PA 分析卡片继续调整分析结构：",
-    `- 卡片：《${handoff.title}》（${TRUST_LABEL[handoff.trust_badge]} · ${handoff.unit_id} v${handoff.unit_version}）`,
-    `- run_id：${handoff.run_id}`,
-    `- 观察时钟：${JSON.stringify(handoff.clock)}`,
-    `- 参数：${params}`,
-    "如需改变分析结构（新增筛选、按其他维度拆分、叠加对照组等），请用 analyze 的 fork 或 compose 完成；若我尚未说明具体调整，请先向我确认。",
-  ].join("\n");
-}
-
 /** Sends the handoff into the host conversation, or copies it when the host cannot take messages. */
 export async function handOffToAgent(
   host: CrystalActionHost,
   handoff: CrystalAgentHandoff,
   clipboard: Pick<Clipboard, "writeText"> | undefined,
 ): Promise<"sent" | "copied"> {
-  const text = agentPrompt(handoff);
+  const text = agentHandoffPrompt(handoff);
   if (host.getHostCapabilities()?.message && host.sendMessage) {
     const sent = await host.sendMessage({ role: "user", content: [{ type: "text", text }] });
     if (!sent.isError) return "sent";

@@ -6,7 +6,7 @@ import {
   registerAppResource,
   registerAppTool,
 } from "@modelcontextprotocol/ext-apps/server";
-import type { Principal } from "../engine/access_control.ts";
+import type { Principal } from "../platform/principal.ts";
 import type { KernelService } from "./service.ts";
 import {
   CRYSTAL_CARD_URI,

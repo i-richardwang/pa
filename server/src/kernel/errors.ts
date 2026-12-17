@@ -5,7 +5,7 @@ import {
   type KernelDiagnostic,
 } from "@pa/kernel";
 import { z } from "zod";
-import { EngineError } from "../engine/errors.ts";
+import { PlatformError } from "../platform/errors.ts";
 
 export type KernelErrorCode =
   | "VALIDATION_ERROR"
@@ -28,7 +28,7 @@ const RETRY_ACTION =
   "请按 diagnostics[].suggestion 修正分析定义或改用合法统计口径后继续推进；不要对多行原始结果做人工心算。";
 
 /** Request failure with a stable machine code; `diagnostics` carry kernel self-healing hints. */
-export class KernelRequestError extends EngineError {
+export class KernelRequestError extends PlatformError {
   readonly code: KernelErrorCode;
   readonly diagnostics?: KernelDiagnostic[];
   constructor(
@@ -133,7 +133,7 @@ export function describeKernelError(error: unknown): DescribedKernelError {
       next_action: "请按上述参数路径与约束修正工具入参后重试。",
       message: error.issues.map((i) => `${i.path.join(".") || "输入"}：${i.message}`).join("；"),
     };
-  if (error instanceof EngineError)
+  if (error instanceof PlatformError)
     return {
       code: error.status === 404 ? "NOT_FOUND" : "REQUEST_FAILED",
       disposition: "retry_with_fix",

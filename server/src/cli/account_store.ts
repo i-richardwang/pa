@@ -4,6 +4,7 @@ import { openAuth } from "../core/auth.ts";
 import { createUserService } from "../core/user_service.ts";
 import { createKeyService } from "../core/key_service.ts";
 import { loadSemanticPackage } from "../engine/package_loader.ts";
+import { semanticGovernance } from "../engine/semantic_governance.ts";
 import { openSqlite } from "../storage/sqlite.ts";
 import { migrateDatabase } from "../storage/migrator.ts";
 
@@ -27,7 +28,7 @@ export async function withAccounts<T>(
         auth: accounts.auth,
         db,
         catalog,
-        users: createUserService(db, catalog, accounts.auth),
+        users: createUserService(db, semanticGovernance(catalog), accounts.auth),
         keys: createKeyService(accounts.auth),
       });
     } finally {

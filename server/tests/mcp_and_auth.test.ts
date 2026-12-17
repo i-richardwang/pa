@@ -11,6 +11,7 @@ import { readConfig } from "../src/config.ts";
 import { localAdmin, openAuth, resolvePrincipalFromUser } from "../src/core/auth.ts";
 import type { createServices } from "../src/core/services.ts";
 import { UnauthorizedError } from "../src/engine/errors.ts";
+import { semanticGovernance } from "../src/engine/semantic_governance.ts";
 import { protocolFixture } from "./protocol_fixture.ts";
 import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
@@ -793,15 +794,20 @@ test("Unprovisioned accounts default to empty scope, expired bans and bootstrap 
     try {
       await migrateDatabase(db);
       const u = { id: "example", email: "u@example.com", name: "U" };
-      assert.deepEqual(resolvePrincipalFromUser(db, u, engine.catalog).orgScope, {
-        kind: "scoped",
-      });
+      assert.deepEqual(
+        resolvePrincipalFromUser(db, u, semanticGovernance(engine.catalog)).orgScope,
+        {
+          kind: "scoped",
+        },
+      );
       assert.equal(
-        resolvePrincipalFromUser(db, { ...u, role: "admin" }, engine.catalog).role,
+        resolvePrincipalFromUser(db, { ...u, role: "admin" }, semanticGovernance(engine.catalog))
+          .role,
         "admin",
       );
       assert.throws(
-        () => resolvePrincipalFromUser(db, { ...u, banned: true }, engine.catalog),
+        () =>
+          resolvePrincipalFromUser(db, { ...u, banned: true }, semanticGovernance(engine.catalog)),
         UnauthorizedError,
       );
     } finally {

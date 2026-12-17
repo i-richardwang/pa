@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import type { DuckDBConnection } from "@duckdb/node-api";
 import { ident } from "./sql_expressions.ts";
 import type { z } from "zod";
-import { resolveInside } from "./resolve_inside.ts";
+import { resolveInside } from "../platform/resolve_inside.ts";
 
 interface Publication {
   semanticPackage?: string;

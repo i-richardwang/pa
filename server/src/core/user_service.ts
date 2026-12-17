@@ -1,18 +1,23 @@
-import {
-  authorization,
-  adminUsersListQuery,
-  createUserInputDto,
-  type adminUserDto,
-  type SemanticCatalog,
-} from "@pa/semantic";
+import type { adminUserDto } from "@pa/semantic";
 import { z } from "zod";
 import { type Auth, userAuthorization } from "./auth.ts";
 import { adminOnly } from "./contracts.ts";
-import { ConflictError, NotFoundError, ValidationError } from "../engine/errors.ts";
+import { ConflictError, NotFoundError, ValidationError } from "../platform/errors.ts";
+import { grantableBy, type GovernanceDirectory } from "../platform/governance.ts";
+import {
+  adminUsersListQuerySchema,
+  authorizationSchema,
+  createUserInputSchema,
+  type AuthorizationGrant,
+  type Principal,
+} from "../platform/principal.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
-import type { Principal } from "../engine/access_control.ts";
 
-export function createUserService(db: SqliteDatabase, catalog: SemanticCatalog, auth?: Auth) {
+export function createUserService(
+  db: SqliteDatabase,
+  governance: GovernanceDirectory,
+  auth?: Auth,
+) {
   function accounts() {
     if (!auth) throw new ValidationError("当前未启用账号认证模式，无法管理用户账号");
     return auth;
@@ -23,21 +28,15 @@ export function createUserService(db: SqliteDatabase, catalog: SemanticCatalog, 
     return u;
   }
   function checkedGrant(input: unknown) {
-    const a = authorization.parse(input);
-    if (
-      a.sensitiveScopes.some(
-        (id) =>
-          !catalog.policies.sensitive_domains.some(
-            (s) => s.id === id && (!s.allowed_roles || s.allowed_roles.includes(a.role)),
-          ),
-      )
-    )
+    const a = authorizationSchema.parse(input);
+    const domains = governance.sensitiveDomains();
+    if (a.sensitiveScopes.some((id) => !domains.some((s) => s.id === id && grantableBy(s, a.role))))
       throw new ValidationError(
         "敏感数据范围无效或当前角色不可授予，请检查 sensitiveScopes 与角色设置",
       );
     return a;
   }
-  function grant(id: string, a: z.infer<typeof authorization>) {
+  function grant(id: string, a: AuthorizationGrant) {
     db.prepare(
       "INSERT INTO user_authorization(user_id,role,org_scope_json,sensitive_scopes_json) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET role=excluded.role,org_scope_json=excluded.org_scope_json,sensitive_scopes_json=excluded.sensitive_scopes_json,updated_at=CURRENT_TIMESTAMP",
     ).run(id, a.role, JSON.stringify(a.orgScope), JSON.stringify(a.sensitiveScopes));
@@ -46,7 +45,7 @@ export function createUserService(db: SqliteDatabase, catalog: SemanticCatalog, 
   return {
     async list(p: Principal, input: unknown = {}) {
       adminOnly(p);
-      const filter = adminUsersListQuery.parse(input);
+      const filter = adminUsersListQuerySchema.parse(input);
       const size = filter.page_size ?? filter.limit ?? 50;
       const ctx = await accounts().$context;
       const users: (z.infer<typeof adminUserDto> & { created_at: number })[] = [];
@@ -62,7 +61,7 @@ export function createUserService(db: SqliteDatabase, catalog: SemanticCatalog, 
             )
           )
             continue;
-          const a = userAuthorization(db, u, catalog);
+          const a = userAuthorization(db, u, governance);
           if (!filter.role || a.role === filter.role)
             users.push({
               id: u.id,
@@ -95,7 +94,7 @@ export function createUserService(db: SqliteDatabase, catalog: SemanticCatalog, 
     },
     async create(p: Principal, input: unknown) {
       adminOnly(p);
-      const u = createUserInputDto.parse(input);
+      const u = createUserInputSchema.parse(input);
       const a = checkedGrant({
         role: u.role ?? "viewer",
         orgScope: u.orgScope ?? { kind: "scoped" },
@@ -135,7 +134,7 @@ export function createUserService(db: SqliteDatabase, catalog: SemanticCatalog, 
       const ctx = await accounts().$context;
       await ctx.internalAdapter.updatePassword(
         id,
-        await ctx.password.hash(createUserInputDto.shape.password.parse(password)),
+        await ctx.password.hash(createUserInputSchema.shape.password.parse(password)),
       );
       await ctx.internalAdapter.deleteUserSessions(id);
       return { ok: true };

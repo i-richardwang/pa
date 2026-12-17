@@ -1,12 +1,15 @@
-import type {
-  BaselineComparison,
-  ClockSpec,
-  CrystalBoxPayload,
-  KernelCell,
-  OutputColumn,
-  ParamDef,
-  Scalar,
-  TrustBadge,
+import {
+  agentHandoff,
+  type BaselineComparison,
+  type ClockSpec,
+  type CrystalAgentHandoff,
+  type CrystalBoxPayload,
+  type KernelCell,
+  type OutputColumn,
+  type ParamDef,
+  type Scalar,
+  TRUST_BADGE_LABEL,
+  type TrustBadge,
 } from "@pa/kernel/protocol";
 import {
   ArrowDown,
@@ -26,9 +29,7 @@ import {
 import { type FormEvent, type KeyboardEvent, useId, useMemo, useState } from "react";
 import { compileCrystalChart } from "../compiler/crystal_chart.ts";
 import {
-  agentHandoff,
   CLOCK_PLACEHOLDER,
-  type CrystalAgentHandoff,
   clockValue,
   formatDelta,
   lastClockPoint,
@@ -71,9 +72,9 @@ export interface CrystalBoxCardProps {
 }
 
 const TRUST: Record<TrustBadge, { label: string; dot: string; tone: string }> = {
-  certified: { label: "官方认证", dot: "bg-positive", tone: "text-primary" },
-  derived: { label: "基于官方派生", dot: "bg-blue-base", tone: "text-blue-strong" },
-  draft: { label: "探索草稿", dot: "bg-yellow-base", tone: "text-yellow-strong" },
+  certified: { label: TRUST_BADGE_LABEL.certified, dot: "bg-positive", tone: "text-primary" },
+  derived: { label: TRUST_BADGE_LABEL.derived, dot: "bg-blue-base", tone: "text-blue-strong" },
+  draft: { label: TRUST_BADGE_LABEL.draft, dot: "bg-yellow-base", tone: "text-yellow-strong" },
 };
 const SUPPRESSED_TITLE = "样本量低于匿名保护阈值，已隐藏";
 const GRAIN_LABEL = { week: "按周", month: "按月", quarter: "按季", year: "按年" } as const;

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { assembleSemanticPackage, type SemanticCatalog } from "@pa/semantic";
 import { verifyPublication } from "./publication.ts";
-import { resolveInside } from "./resolve_inside.ts";
+import { resolveInside } from "../platform/resolve_inside.ts";
 import { parseDocument } from "yaml";
 import { z } from "zod";
 

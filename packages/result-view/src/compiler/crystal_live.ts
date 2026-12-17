@@ -3,19 +3,7 @@ import type {
   ClockSpec,
   CrystalBoxPayload,
   ParamDef,
-  TrustBadge,
 } from "@pa/kernel/protocol";
-
-/** Compact structural handle of a card, handed to an agent for structural edits. */
-export type CrystalAgentHandoff = {
-  run_id: string;
-  title: string;
-  trust_badge: TrustBadge;
-  unit_id: string;
-  unit_version: string;
-  clock: ClockSpec;
-  params: Record<string, unknown>;
-};
 
 export type ParsedInput<T> = { ok: true; value: T } | { ok: false; hint: string };
 
@@ -29,18 +17,6 @@ const GRAIN_LABEL = { week: "按周", month: "按月", quarter: "按季", year: 
 
 export const TREND_MONTHS = [6, 12] as const;
 export const CLOCK_PLACEHOLDER = "2026-11 或 2026-06..2026-11";
-
-export function agentHandoff(payload: CrystalBoxPayload): CrystalAgentHandoff {
-  return {
-    run_id: payload.run_id,
-    title: payload.title,
-    trust_badge: payload.trust_badge,
-    unit_id: payload.unit_id,
-    unit_version: payload.unit_version,
-    clock: payload.clock,
-    params: payload.params,
-  };
-}
 
 /** Clock in capsule form, without the “观察时点” prefix that `clockSummary` carries. */
 export function clockValue({ clock, meta }: ClockView): string {

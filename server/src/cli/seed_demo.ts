@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { reportCreate, termInput } from "@pa/semantic";
 import type { z } from "zod";
 import { localAdmin, resolvePrincipalFromUser } from "../core/auth.ts";
+import { semanticGovernance } from "../engine/semantic_governance.ts";
 import { openRuntime, type Runtime } from "../runtime.ts";
 
 const reports: z.input<typeof reportCreate>[] = [
@@ -110,7 +111,7 @@ export async function seedDemo({ db, engine, auth, services }: Runtime, email?: 
     const account = await (await auth.$context).internalAdapter.findUserByEmail(
       email.toLowerCase(),
     );
-    owner = resolvePrincipalFromUser(db, account?.user, engine.catalog);
+    owner = resolvePrincipalFromUser(db, account?.user, semanticGovernance(engine.catalog));
   }
   if (owner.role !== "admin") throw new Error("Demo owner must be an admin");
 

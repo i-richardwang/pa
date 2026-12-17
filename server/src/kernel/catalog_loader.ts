@@ -23,7 +23,8 @@ import {
   type ViewerContext,
 } from "@pa/kernel";
 import { parse } from "yaml";
-import { resolveInside } from "../engine/resolve_inside.ts";
+import { KernelOrgDirectory } from "../platform/org_directory.ts";
+import { resolveInside } from "../platform/resolve_inside.ts";
 import { policySensitivities } from "./viewer_adapter.ts";
 
 export interface KernelPackage {
@@ -34,6 +35,8 @@ export interface KernelPackage {
   manifest: PublicationManifest;
   /** Bundled certified units, registered in dependency order. */
   units: AnalysisUnit[];
+  /** Organizations and departments observed in the publication's org-scoped sources. */
+  orgDirectory: KernelOrgDirectory;
   /** Real path of the immutable publication directory `current` resolved to at load time. */
   publication_dir: string;
   /** Directory the catalog and units were read from: the publication's snapshot or the package. */
@@ -371,6 +374,7 @@ export async function loadPublication(
     policy,
     manifest,
     units: registered,
+    orgDirectory: await KernelOrgDirectory.load(instance, catalog, policy),
     publication_dir: publicationDir,
     semantic_dir: dir,
   };

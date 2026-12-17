@@ -1,27 +1,27 @@
 import type { PrivateReportsConflictDetails } from "@pa/semantic";
 import type { Diagnostic } from "@pa/semantic";
+import {
+  ConflictError as PlatformConflictError,
+  ForbiddenError,
+  PlatformError,
+  ValidationError as PlatformValidationError,
+} from "../platform/errors.ts";
 
-export class EngineError extends Error {
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-    this.name = new.target.name;
-  }
-  readonly status: number;
-}
-export class ValidationError extends EngineError {
+export {
+  ForbiddenError,
+  NotFoundError,
+  PlatformError as EngineError,
+  UnauthorizedError,
+} from "../platform/errors.ts";
+
+export class ValidationError extends PlatformValidationError {
   readonly diagnostics?: Diagnostic[];
   constructor(message: string, diagnostics?: Diagnostic[]) {
-    super(400, message);
+    super(message);
     this.diagnostics = diagnostics;
   }
   static at(diagnostic: Diagnostic): ValidationError {
     return new ValidationError(diagnostic.message, [diagnostic]);
-  }
-}
-export class ForbiddenError extends EngineError {
-  constructor(message = "当前账号无权执行此操作") {
-    super(403, message);
   }
 }
 export class OrgScopeForbiddenError extends ForbiddenError {
@@ -29,12 +29,7 @@ export class OrgScopeForbiddenError extends ForbiddenError {
     super("当前账号没有覆盖所选数据的组织或部门权限，请联系管理员配置");
   }
 }
-export class NotFoundError extends EngineError {
-  constructor(message: string) {
-    super(404, message);
-  }
-}
-export class LimitExceededError extends EngineError {
+export class LimitExceededError extends PlatformError {
   readonly limit: number;
   readonly actual: number;
   constructor(
@@ -47,24 +42,19 @@ export class LimitExceededError extends EngineError {
     this.actual = actual;
   }
 }
-export class QueryTimeoutError extends EngineError {
+export class QueryTimeoutError extends PlatformError {
   constructor() {
     super(504, "查询超时，请缩小时间范围、增加筛选或减少分组维度后重试");
   }
 }
-export class EngineClosedError extends EngineError {
+export class EngineClosedError extends PlatformError {
   constructor() {
     super(503, "查询引擎已关闭，请稍后重试");
   }
 }
-export class UnauthorizedError extends EngineError {
-  constructor() {
-    super(401, "未登录或凭证已失效，请重新登录后重试");
-  }
-}
-export class ConflictError extends EngineError {
+export class ConflictError extends PlatformConflictError {
   constructor(message = "文档版本已更新，请刷新获取最新修订号后再保存") {
-    super(409, message);
+    super(message);
   }
 }
 export class PrivateReportsConflictError extends ConflictError {

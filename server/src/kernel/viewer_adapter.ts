@@ -12,41 +12,7 @@ import {
   type UnitResolver,
   type ViewerContext,
 } from "@pa/kernel";
-import type { OrgScope } from "@pa/semantic";
-import type { Principal } from "../engine/access_control.ts";
-
-type Selection = Extract<OrgScope, { kind: "scoped" }>;
-type Grant = { all: true } | { all: false; orgs: string[]; paths: string[] };
-
-const CANONICAL_PATH = /^\/(?:[^/]+\/)+$/;
-
-function grantOf(scope: Selection, deptPathIndex?: ReadonlyMap<string, string[]>): Grant {
-  const paths = (scope.department_ids ?? []).flatMap((id) => {
-    if (CANONICAL_PATH.test(id)) return [id];
-    if (!id || id.includes("/")) return [];
-    return (deptPathIndex?.get(id) ?? []).filter((p) => CANONICAL_PATH.test(p));
-  });
-  // 内核把 "*" 视为全量授权，范围授权中的同名组织不得透传。
-  const orgs = (scope.organizations ?? []).filter((o) => o && o !== "*");
-  return { all: false, orgs: [...new Set(orgs)], paths: [...new Set(paths)] };
-}
-
-// 组织名与部门路径的交叉项无法在不读数据的情况下判定包含关系，按失败关闭丢弃。
-function intersect(a: Grant, b: Grant): Grant {
-  if (a.all) return b;
-  if (b.all) return a;
-  const within = (path: string, prefixes: string[]) => prefixes.some((p) => path.startsWith(p));
-  return {
-    all: false,
-    orgs: a.orgs.filter((o) => b.orgs.includes(o)),
-    paths: [
-      ...new Set([
-        ...a.paths.filter((p) => within(p, b.paths)),
-        ...b.paths.filter((p) => within(p, a.paths)),
-      ]),
-    ],
-  };
-}
+import { orgGrant, type Principal } from "../platform/principal.ts";
 
 /** Every sensitivity domain the policy declares on a source or column. */
 export function policySensitivities(policy: GovernancePolicy): string[] {
@@ -66,9 +32,7 @@ export function principalToViewer(
   policy: GovernancePolicy,
   deptPathIndex?: ReadonlyMap<string, string[]>,
 ): ViewerContext {
-  const toGrant = (scope: OrgScope | undefined): Grant =>
-    !scope || scope.kind === "all" ? { all: true } : grantOf(scope, deptPathIndex);
-  const grant = intersect(toGrant(principal.orgScope), toGrant(principal.orgFilter));
+  const grant = orgGrant(principal, deptPathIndex);
   return {
     viewer_id: principal.userId,
     authorized_orgs: grant.all ? ["*"] : grant.orgs,

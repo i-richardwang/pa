@@ -1,3 +1,21 @@
+export {
+  boardCreateInput,
+  boardListInput,
+  boardUpdateInput,
+  KernelBoardService,
+  tileDriftInput,
+  tileLayout,
+  tileRunInput,
+  tileUpgradeInput,
+  type BoardSummary,
+  type BoardTileView,
+  type BoardView,
+  type KernelBoardServiceOptions,
+  type TileDriftComparison,
+  type TileLayout,
+  type TileRun,
+  type TileUpgrade,
+} from "./boards.ts";
 export { loadKernelPackage, type KernelPackage } from "./catalog_loader.ts";
 export {
   canDrilldown,
@@ -13,6 +31,8 @@ export { describeKernelError, KernelRequestError, type KernelErrorCode } from ".
 export {
   analyzeInput,
   ANALYZE_ROW_CAP,
+  artifactRunInput,
+  auditOverviewInput,
   crystallizeInput,
   discoverInput,
   KernelService,
@@ -20,16 +40,21 @@ export {
   rerunCardInput,
   type AnalyzeResult,
   type AnalyzeSuccess,
+  type ArtifactRunResult,
   type ArtifactView,
   type CardResult,
   type CrystallizeResult,
   type KernelServiceOptions,
+  type LiveGovernanceInfo,
+  type ResolvedPins,
 } from "./service.ts";
 export {
   KernelStore,
+  type AuditLogEntry,
   type ClockPin,
   type KernelArtifactRecord,
   type KernelAuditEntry,
+  type KernelAuditOverview,
   type KernelRunRecord,
   type LogicPin,
   type RunMode,

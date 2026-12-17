@@ -21,7 +21,7 @@ import {
   type ViewerContext,
 } from "@pa/kernel";
 import { z } from "zod";
-import type { Principal } from "../engine/access_control.ts";
+import type { Principal } from "../platform/principal.ts";
 import { kernelErrors, KernelRequestError } from "./errors.ts";
 import type { KernelRunRecord, KernelStore } from "./store.ts";
 

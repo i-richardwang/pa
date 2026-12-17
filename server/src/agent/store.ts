@@ -1,0 +1,114 @@
+import { randomUUID } from "node:crypto";
+import type { SqliteDatabase } from "../storage/sqlite.ts";
+
+export interface AgentSessionRecord {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentTurnRecord {
+  id: number;
+  role: "user" | "assistant";
+  content: string;
+  run_ids: string[];
+  created_at: string;
+}
+
+type Row = Record<string, unknown>;
+
+const toSession = (row: Row): AgentSessionRecord => ({
+  id: String(row.id),
+  title: String(row.title),
+  created_at: String(row.created_at),
+  updated_at: String(row.updated_at),
+});
+
+/**
+ * Agent conversation persistence, scoped to one user on every statement. Turns hold only the
+ * question or answer text and the run ids they referenced; cards are re-resolved on read.
+ */
+export class AgentSessionStore {
+  private readonly db: SqliteDatabase;
+  private readonly now: () => Date;
+
+  constructor(db: SqliteDatabase, now: () => Date = () => new Date()) {
+    this.db = db;
+    this.now = now;
+  }
+
+  create(userId: string, title: string): AgentSessionRecord {
+    const at = this.now().toISOString();
+    const session = { id: randomUUID(), title, created_at: at, updated_at: at };
+    this.db
+      .prepare(
+        "INSERT INTO kernel_agent_session(id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(session.id, userId, title, at, at);
+    return session;
+  }
+
+  find(userId: string, sessionId: string): AgentSessionRecord | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM kernel_agent_session WHERE id = ? AND user_id = ?")
+      .get(sessionId, userId) as Row | undefined | null;
+    return row ? toSession(row) : undefined;
+  }
+
+  list(userId: string): AgentSessionRecord[] {
+    return (
+      this.db
+        .prepare(
+          "SELECT * FROM kernel_agent_session WHERE user_id = ? ORDER BY updated_at DESC, id LIMIT 200",
+        )
+        .all(userId) as Row[]
+    ).map(toSession);
+  }
+
+  turns(userId: string, sessionId: string): AgentTurnRecord[] {
+    return (
+      this.db
+        .prepare(
+          "SELECT t.* FROM kernel_agent_turn t JOIN kernel_agent_session s ON s.id = t.session_id WHERE t.session_id = ? AND s.user_id = ? ORDER BY t.id",
+        )
+        .all(sessionId, userId) as Row[]
+    ).map((row) => ({
+      id: Number(row.id),
+      role: row.role === "assistant" ? "assistant" : "user",
+      content: String(row.content),
+      run_ids: JSON.parse(String(row.run_ids_json)) as string[],
+      created_at: String(row.created_at),
+    }));
+  }
+
+  /** Appends a turn to the user's own session and returns its id. */
+  appendTurn(
+    userId: string,
+    sessionId: string,
+    role: AgentTurnRecord["role"],
+    content: string,
+    runIds: readonly string[],
+  ): number {
+    const at = this.now().toISOString();
+    const row = this.db
+      .prepare(
+        "INSERT INTO kernel_agent_turn(session_id, role, content, run_ids_json, created_at) SELECT id, ?, ?, ?, ? FROM kernel_agent_session WHERE id = ? AND user_id = ? RETURNING id",
+      )
+      .get(role, content, JSON.stringify(runIds), at, sessionId, userId) as Row | undefined | null;
+    if (!row) throw new Error("Agent session is not owned by the user");
+    this.db
+      .prepare("UPDATE kernel_agent_session SET updated_at = ? WHERE id = ? AND user_id = ?")
+      .run(at, sessionId, userId);
+    return Number(row.id);
+  }
+
+  delete(userId: string, sessionId: string): boolean {
+    const found = this.find(userId, sessionId);
+    if (found)
+      this.db
+        .prepare("DELETE FROM kernel_agent_session WHERE id = ? AND user_id = ?")
+        .run(sessionId, userId);
+    return found !== undefined;
+  }
+}

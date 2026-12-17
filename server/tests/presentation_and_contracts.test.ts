@@ -29,6 +29,7 @@ import { createServices } from "../src/core/services.ts";
 import { createCapabilities } from "../src/capabilities/registry.ts";
 import { inspectInput } from "../src/core/query_service.ts";
 import { describeError } from "../src/core/contracts.ts";
+import { ValidationError as PlatformValidationError } from "../src/platform/errors.ts";
 import {
   ForbiddenError,
   ValidationError,
@@ -289,7 +290,7 @@ test("shared DTOs, author visibility, tool projection, usage retention and proto
             definition: "说明",
             members: ["record_id"],
           }),
-        ValidationError,
+        PlatformValidationError,
       );
       const term = s.businessTerms.create(localAdmin, {
         name: "计数",
@@ -299,7 +300,7 @@ test("shared DTOs, author visibility, tool projection, usage retention and proto
       assert.equal(term.member_status.n, "active");
       assert.throws(
         () => s.businessTerms.update(localAdmin, term.id, { members: ["record_id"] }),
-        ValidationError,
+        PlatformValidationError,
       );
       db.prepare("UPDATE business_term SET members_json=? WHERE id=?").run('["removed"]', term.id);
       assert.equal(s.businessTerms.listAdmin(localAdmin)[0].member_status.removed, "offline");

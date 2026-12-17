@@ -1,4 +1,5 @@
 import type { SqliteDatabase } from "../storage/sqlite.ts";
+import { semanticGovernance } from "../engine/semantic_governance.ts";
 import type { DuckDbEngine } from "../engine/snapshot_manager.ts";
 import type { Accounts } from "./auth.ts";
 import { createBoardService } from "./board_service.ts";
@@ -17,8 +18,9 @@ export function createServices(
   accounts?: Accounts,
 ) {
   const auth = accounts?.auth;
+  const governance = semanticGovernance(engine.catalog);
   const feedback = createFeedbackService(db, accounts?.db),
-    businessTerms = createTermsService(db, engine.catalog, feedback),
+    businessTerms = createTermsService(db, governance, feedback),
     usage = createUsageService(db, engine.catalog, accounts?.db);
   const runs = createRunStore(db, engine, baseUrl, usage);
   const reports = createReportService(db, engine, runs, accounts?.db),
@@ -27,7 +29,7 @@ export function createServices(
     feedback,
     businessTerms,
     usage,
-    users: createUserService(db, engine.catalog, auth),
+    users: createUserService(db, governance, auth),
     keys: createKeyService(auth),
     reports,
     boards,

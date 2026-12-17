@@ -5,10 +5,14 @@ import { createAuthentication, openAuth } from "./core/auth.ts";
 import { openSqlite } from "./storage/sqlite.ts";
 import { migrateDatabase } from "./storage/migrator.ts";
 import { loadSemanticPackage } from "./engine/package_loader.ts";
+import { semanticGovernance } from "./engine/semantic_governance.ts";
 import { createDuckDbEngine, type DuckDbEngine } from "./engine/snapshot_manager.ts";
 import { createServices } from "./core/services.ts";
 import { createCapabilities } from "./capabilities/registry.ts";
+import { createOpenAiCompatibleProvider, KernelAgentService } from "./agent/index.ts";
+import { KernelBoardService } from "./kernel/boards.ts";
 import { KernelService } from "./kernel/service.ts";
+import { createKernelToolSurface } from "./kernel/tools.ts";
 
 async function detectKernelPackageDir(config: Config): Promise<string | undefined> {
   if (config.kernelPackageDir) return config.kernelPackageDir;
@@ -63,11 +67,25 @@ export async function openRuntime(config: Config = readConfig()) {
     authentication = config.authSecret ? await openAuth(config) : undefined;
     const auth = authentication?.auth;
     const services = createServices(db, engine, config.baseUrl, authentication);
-    const identity = createAuthentication(config, db, catalog, auth);
+    const identity = createAuthentication(config, db, semanticGovernance(catalog), auth);
+    const live = kernel;
+    const kernelBoards = live ? new KernelBoardService({ db, kernel: live }) : undefined;
+    const kernelAgent =
+      live && config.agent
+        ? new KernelAgentService({
+            surface: createKernelToolSurface(live),
+            provider: createOpenAiCompatibleProvider(config.agent),
+            db,
+            resolveCard: (principal, runId) => live.getCrystalPayload(principal, runId),
+            maxSteps: config.agent.maxSteps,
+          })
+        : undefined;
     return {
       db,
       engine,
       kernel,
+      kernelBoards,
+      kernelAgent,
       config,
       auth,
       services,

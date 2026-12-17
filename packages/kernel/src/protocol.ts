@@ -94,6 +94,48 @@ export interface BaselineComparison {
 
 export const CSV_MIME_TYPE = "text/csv; charset=utf-8";
 
+export const TRUST_BADGE_LABEL: Record<TrustBadge, string> = {
+  certified: "官方认证",
+  derived: "基于官方派生",
+  draft: "探索草稿",
+};
+
+/** Compact structural handle of a card, handed to an agent for structural edits; never rows. */
+export interface CrystalAgentHandoff {
+  run_id: string;
+  title: string;
+  trust_badge: TrustBadge;
+  unit_id: string;
+  unit_version: string;
+  clock: ClockSpec;
+  params: Record<string, unknown>;
+}
+
+export function agentHandoff(payload: CrystalBoxPayload): CrystalAgentHandoff {
+  return {
+    run_id: payload.run_id,
+    title: payload.title,
+    trust_badge: payload.trust_badge,
+    unit_id: payload.unit_id,
+    unit_version: payload.unit_version,
+    clock: payload.clock,
+    params: payload.params,
+  };
+}
+
+/** Follow-up prompt carrying only the card's structural handle, never result rows. */
+export function agentHandoffPrompt(handoff: CrystalAgentHandoff): string {
+  const params = Object.keys(handoff.params).length ? JSON.stringify(handoff.params) : "无";
+  return [
+    "请基于这张 PA 分析卡片继续调整分析结构：",
+    `- 卡片：《${handoff.title}》（${TRUST_BADGE_LABEL[handoff.trust_badge]} · ${handoff.unit_id} v${handoff.unit_version}）`,
+    `- run_id：${handoff.run_id}`,
+    `- 观察时钟：${JSON.stringify(handoff.clock)}`,
+    `- 参数：${params}`,
+    "如需改变分析结构（新增筛选、按其他维度拆分、叠加对照组等），请用 analyze 的 fork 或 compose 完成；若我尚未说明具体调整，请先向我确认。",
+  ].join("\n");
+}
+
 export interface CsvExportResult {
   run_id: string;
   filename: string;
@@ -237,6 +279,16 @@ export const BaselineComparisonSchema: z.ZodType<BaselineComparison> = z.strictO
   baseline: CrystalBoxPayloadSchema,
   deltas: z.array(BaselineDeltaEntrySchema),
   suppressed_delta_count: z.number().int().min(0),
+});
+
+export const CrystalAgentHandoffSchema: z.ZodType<CrystalAgentHandoff> = z.strictObject({
+  run_id: z.string().min(1).max(200),
+  title: z.string().max(200),
+  trust_badge: trustBadge,
+  unit_id: z.string().min(1).max(200),
+  unit_version: z.string().min(1).max(40),
+  clock: ClockSpecSchema,
+  params: z.record(z.string().max(100), z.union([scalar, z.array(scalar).max(100)])),
 });
 
 export const CsvExportResultSchema: z.ZodType<CsvExportResult> = z.strictObject({

@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import type { CrystalBoxPayload, CsvExportResult } from "@pa/kernel/protocol";
-import type { CrystalAgentHandoff } from "@pa/result-view";
 import {
-  agentPrompt,
+  agentHandoffPrompt,
+  type CrystalAgentHandoff,
+  type CrystalBoxPayload,
+  type CsvExportResult,
+} from "@pa/kernel/protocol";
+import {
   type BrowserDownload,
   type CrystalActionHost,
   crystalToolError,
@@ -133,7 +136,7 @@ describe("crystal_actions", () => {
   });
 
   test("让 Agent 调整：宿主支持消息时直接发送，否则复制紧凑上下文", async () => {
-    const prompt = agentPrompt(handoff);
+    const prompt = agentHandoffPrompt(handoff);
     expect(prompt).toContain("run_id：run-2");
     expect(prompt).toContain("《派生在职人数》（基于官方派生 · headcount_derived v1）");
     expect(prompt).toContain('观察时钟：{"kind":"point","at":"2026-11"}');

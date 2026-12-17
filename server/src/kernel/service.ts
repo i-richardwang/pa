@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { readdir } from "node:fs/promises";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
   buildWorkspaceInstructions,
@@ -47,8 +48,10 @@ import {
   type ViewerContext,
 } from "@pa/kernel";
 import { z } from "zod";
-import type { Principal } from "../engine/access_control.ts";
-import { resolveInside } from "../engine/resolve_inside.ts";
+import type { GovernanceDirectory } from "../platform/governance.ts";
+import type { KernelOrgDirectoryView } from "../platform/org_directory.ts";
+import type { Principal } from "../platform/principal.ts";
+import { resolveInside } from "../platform/resolve_inside.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { baselineDeltas, crystalCsv, csvFilename } from "./card_actions.ts";
 import { loadPublication, publicationCacheKey, type KernelPackage } from "./catalog_loader.ts";
@@ -59,6 +62,7 @@ import {
   type ClockPin,
   type KernelArtifactRecord,
   type KernelAuditEntry,
+  type KernelAuditOverview,
   type LogicPin,
   type QuarantinedUnit,
   type RunGovernanceSnapshot,
@@ -67,6 +71,7 @@ import {
 } from "./store.ts";
 import {
   policyForViewer,
+  policySensitivities,
   principalToViewer,
   unitVisibleToViewer,
   viewerSubsumes,
@@ -74,7 +79,8 @@ import {
 
 /** Rows returned inline to the calling model; the full gated result stays in `kernel_run`. */
 export const ANALYZE_ROW_CAP = 200;
-const DEFAULT_RUN_TTL_MS = 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_RUN_TTL_MS = DAY_MS;
 
 const ident = z.string().regex(/^[a-z][a-z0-9_]*$/, "必须为小写 ASCII snake_case 标识符");
 const jsonish = z.union([z.record(z.string(), z.unknown()), z.string()]);
@@ -196,6 +202,25 @@ export const manageArtifactsInput = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("archive"), artifact_id: artifactId }),
 ]);
 
+/** Artifact replay: pins resolve per saved mode unless overridden; `clock` is a one-off trial clock. */
+export const artifactRunInput = z.strictObject({
+  artifact_id: artifactId,
+  pin_mode: z.enum(["pinned", "latest"]).default("pinned"),
+  logic_override: z.enum(["pinned", "latest"]).optional(),
+  vintage_override: z.enum(["pinned", "latest"]).optional(),
+  clock_override: z.enum(["fixed", "relative"]).optional(),
+  clock: clockInput.optional(),
+});
+
+export const auditOverviewInput = z.strictObject({
+  days: z.coerce.number<number>().int().min(1).max(90).default(30),
+  user_id: z.string().min(1).max(300).optional(),
+  action: z.string().min(1).max(100).optional(),
+  outcome: z.enum(["ok", "error"]).optional(),
+  limit: z.coerce.number<number>().int().min(1).max(200).default(50),
+  offset: z.coerce.number<number>().int().min(0).default(0),
+});
+
 export const discoverInput = z.strictObject({
   search: z.string().max(200).optional(),
   include_instructions: z.boolean().default(true),
@@ -262,18 +287,53 @@ export interface KernelServiceOptions {
   db: SqliteDatabase;
   packageDir: string;
   dataDir: string;
+  /** Overrides the department path index the `current` publication's org directory derives. */
   deptPathIndex?: ReadonlyMap<string, string[]>;
   runTtlMs?: number;
   now?: () => Date;
 }
 
-type RunArtifactInput = Extract<z.infer<typeof manageArtifactsInput>, { action: "run" }>;
-
 export interface ResolvedPins {
   logic: { mode: "pinned" | "latest"; unit_id: string; unit_version: string };
   vintage: { mode: "pinned" | "latest"; publication_version: string };
-  clock: { mode: "fixed" | "relative"; clock_spec: ClockSpec };
+  /** `trial`: an explicit one-off clock replaced the clock pin. */
+  clock: { mode: "fixed" | "relative" | "trial"; clock_spec: ClockSpec };
 }
+
+/** A replayed artifact as a full gated card; pins are reported whether or not it ran. */
+export type ArtifactRunResult = CardResult & { resolved_pins: ResolvedPins };
+
+export interface LiveGovernanceInfo {
+  publication_version: string;
+  published_at: string;
+  /** Watermarks of the sources the caller may read. */
+  watermarks: Record<string, string>;
+  /** Sensitivity domains of the governance the caller reads under. */
+  sensitivities: string[];
+  /** Immutable publications retained for pinned replays, newest first. */
+  history_vintages: string[];
+}
+
+/** A viewer holding no org restriction, sensitivity grant or real-name access. */
+const PUBLIC_VIEWER: ViewerContext = {
+  viewer_id: "public",
+  authorized_orgs: ["*"],
+  capabilities: { pii_drilldown: false, sensitivities: [] },
+};
+/** Reads certified units only: a viewer role owns no personal units and reads no project ones. */
+const PUBLIC_PRINCIPAL: Principal = {
+  userId: "",
+  email: "",
+  name: "",
+  role: "viewer",
+  orgScope: { kind: "all" },
+  sensitiveScopes: [],
+};
+
+const withoutDrilldown = (viewer: ViewerContext): ViewerContext => ({
+  ...viewer,
+  capabilities: { ...viewer.capabilities, pii_drilldown: false },
+});
 
 /** Historical publications kept loaded for pinned artifact replays. */
 const VINTAGE_CACHE_SIZE = 8;
@@ -397,7 +457,7 @@ function outputSensitivity(checked: CheckedGraph): string[] {
 }
 
 /** A fixed clock is a concrete point or series; `latest` freezes to the points it resolved to. */
-function frozenClock(spec: ClockSpec, points: string[]): ClockSpec {
+export function frozenClock(spec: ClockSpec, points: string[]): ClockSpec {
   if (spec.kind !== "latest") return spec;
   return points.length === 1 ? { kind: "point", at: points[0]! } : { kind: "series", points };
 }
@@ -485,6 +545,9 @@ export class KernelService {
   private readonly instance: DuckDBInstance;
   private readonly now: () => Date;
   private loaded?: { key: string; pkg: Promise<KernelPackage> };
+  /** Last `current` package that finished loading; serves synchronous governance reads. */
+  private current?: KernelPackage;
+  private publicMembers?: { pkg: KernelPackage; certified: number; ids: ReadonlySet<string> };
   private readonly vintages = new Map<string, { key: string; pkg: Promise<KernelPackage> }>();
 
   private constructor(options: KernelServiceOptions, instance: DuckDBInstance) {
@@ -525,7 +588,15 @@ export class KernelService {
         if (this.loaded?.pkg === pkg) this.loaded = undefined;
       });
     }
-    return this.loaded.pkg;
+    const pending = this.loaded.pkg;
+    const pkg = await pending;
+    if (this.loaded?.pkg === pending) this.current = pkg;
+    return pkg;
+  }
+
+  /** Department id to path index that org grants resolve through. */
+  private deptPaths(current: KernelPackage): ReadonlyMap<string, string[]> {
+    return this.options.deptPathIndex ?? current.orgDirectory.deptPathIndex;
   }
 
   /**
@@ -572,13 +643,13 @@ export class KernelService {
 
   private async context(principal: Principal): Promise<RequestContext> {
     const pkg = await this.snapshot();
-    const viewer = principalToViewer(principal, pkg.policy, this.options.deptPathIndex);
+    const viewer = principalToViewer(principal, pkg.policy, this.deptPaths(pkg));
     const { registry, quarantined } = this.store.loadResolver(principal, pkg.units);
     return {
       pkg,
       policy: pkg.policy,
       viewer,
-      analysis: { ...viewer, capabilities: { ...viewer.capabilities, pii_drilldown: false } },
+      analysis: withoutDrilldown(viewer),
       registry,
       quarantined,
     };
@@ -904,7 +975,7 @@ export class KernelService {
         ? ctx.pkg
         : await this.snapshotForVintage(run.publication_version);
     const policy = effectivePolicy(pkg, ctx.pkg);
-    const viewer = principalToViewer(principal, policy, this.options.deptPathIndex);
+    const viewer = principalToViewer(principal, policy, this.deptPaths(ctx.pkg));
     const registry = this.store.resolverFor(principal, pkg.units);
     const { viewer: recordedViewer, governance } = run;
     if (!recordedViewer || !governance?.suppression || !viewerSubsumes(viewer, recordedViewer))
@@ -914,7 +985,7 @@ export class KernelService {
       catalog: pkg.catalog,
       policy,
       registry,
-      viewer: { ...viewer, capabilities: { ...viewer.capabilities, pii_drilldown: false } },
+      viewer: withoutDrilldown(viewer),
       clock: run.clock,
       manifest: pkg.manifest,
       params: run.params,
@@ -1260,6 +1331,15 @@ export class KernelService {
 
   async manageArtifacts(principal: Principal, rawInput: unknown) {
     const input = manageArtifactsInput.parse(unwrapJsonInput(rawInput, "input"));
+    if (input.action === "run") {
+      const { action: _, ...replay } = input;
+      const { resolved_pins, ...card } = await this.runArtifactCard(principal, replay);
+      return {
+        ...(card.ok ? analyzeSuccess(card.payload) : card),
+        pin_mode: input.pin_mode,
+        resolved_pins,
+      };
+    }
     const ctx = await this.context(principal);
     switch (input.action) {
       case "save":
@@ -1359,20 +1439,25 @@ export class KernelService {
             ),
           },
         }));
-      case "run":
-        return this.runArtifact(principal, ctx, input);
     }
   }
 
   /**
    * Replays an artifact with each pin resolved independently: by default every pin follows its own
-   * saved mode, `pin_mode: "latest"` moves logic and vintage to latest, and each override wins.
+   * saved mode, `pin_mode: "latest"` moves logic and vintage to latest, each override wins, and a
+   * trial `clock` replaces the clock pin for this run only.
    */
-  private async runArtifact(
-    principal: Principal,
-    ctx: RequestContext,
-    input: RunArtifactInput,
-  ): Promise<AnalyzeResult & { pin_mode: "pinned" | "latest"; resolved_pins: ResolvedPins }> {
+  async runArtifactCard(principal: Principal, rawInput: unknown): Promise<ArtifactRunResult> {
+    const input = artifactRunInput.parse(unwrapJsonInput(rawInput, "input"));
+    let trialClock: ClockSpec | undefined;
+    try {
+      trialClock = input.clock === undefined ? undefined : clockFrom(input.clock);
+    } catch (error) {
+      if (error instanceof KernelError)
+        throw kernelErrors.diagnostics("观察时钟 clock 不合法", error.diagnostics);
+      throw error;
+    }
+    const ctx = await this.context(principal);
     const artifact = this.store.getArtifact(principal, input.artifact_id);
     const { logic_pin: logic, vintage_pin: vintage, clock_pin: clockPin } = artifact;
     const latestLogic = input.logic_override
@@ -1408,14 +1493,16 @@ export class KernelService {
           "制品锁定的分析逻辑闭包已发生漂移，拒绝静默按新口径重放；请改用 logic_override: 'latest' 显式按最新口径运行",
         );
     }
-    const clock = relativeClock
-      ? resolveArtifactClock(
-          { mode: "relative", spec: clockPin.relative ?? { kind: "latest" } },
-          unit,
-          registry,
-          pkg.manifest,
-        )
-      : frozenClock(clockPin.clock_spec, clockPin.resolved_points);
+    const clock =
+      trialClock ??
+      (relativeClock
+        ? resolveArtifactClock(
+            { mode: "relative", spec: clockPin.relative ?? { kind: "latest" } },
+            unit,
+            registry,
+            pkg.manifest,
+          )
+        : frozenClock(clockPin.clock_spec, clockPin.resolved_points));
     let diff: DiffSummary | undefined;
     if (unit.status === "derived" && unit.lineage) {
       const parent = registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version);
@@ -1424,25 +1511,22 @@ export class KernelService {
     const historical = pkg !== ctx.pkg;
     const policy = effectivePolicy(pkg, ctx.pkg);
     const viewer = historical
-      ? principalToViewer(principal, policy, this.options.deptPathIndex)
+      ? principalToViewer(principal, policy, this.deptPaths(ctx.pkg))
       : ctx.viewer;
     const runCtx: RequestContext = {
       pkg,
       policy,
       viewer,
-      analysis: historical
-        ? { ...viewer, capabilities: { ...viewer.capabilities, pii_drilldown: false } }
-        : ctx.analysis,
+      analysis: historical ? withoutDrilldown(viewer) : ctx.analysis,
       registry,
       quarantined: ctx.quarantined,
       historical,
     };
-    const result = await this.audited(principal, { action: "artifact_run" }, () =>
-      this.execute(principal, runCtx, unit, clock, logic.params, diff),
+    const card = await this.audited(principal, { action: "artifact_run" }, () =>
+      this.executeCard(principal, runCtx, unit, clock, logic.params, diff),
     );
     return {
-      ...result,
-      pin_mode: input.pin_mode,
+      ...card,
       resolved_pins: {
         logic: {
           mode: latestLogic ? "latest" : "pinned",
@@ -1453,8 +1537,135 @@ export class KernelService {
           mode: latestVintage ? "latest" : "pinned",
           publication_version: pkg.manifest.vintage,
         },
-        clock: { mode: relativeClock ? "relative" : "fixed", clock_spec: clock },
+        clock: {
+          mode: trialClock ? "trial" : relativeClock ? "relative" : "fixed",
+          clock_spec: clock,
+        },
       },
     };
+  }
+
+  /** Views (pins and live drift) of the artifacts the caller may read; the rest are omitted. */
+  async describeArtifacts(
+    principal: Principal,
+    ids: readonly string[],
+  ): Promise<Map<string, ArtifactView>> {
+    const ctx = await this.context(principal);
+    const views = new Map<string, ArtifactView>();
+    for (const id of new Set(ids)) {
+      const record = this.store.findArtifact(principal, id);
+      if (record) views.set(id, this.artifactView(principal, record, ctx));
+    }
+    return views;
+  }
+
+  /** Structural diff from the unit one of the caller's runs of an artifact executed to another's. */
+  async diffArtifactRuns(
+    principal: Principal,
+    artifactId: string,
+    baseRunId: string,
+    runId: string,
+  ): Promise<DiffSummary> {
+    const artifact = this.store.getArtifact(principal, artifactId);
+    const pkg = await this.snapshot();
+    const registry = this.store.resolverForArtifact(principal, artifact, pkg.units);
+    return summarizeDiff(
+      diffUnits(
+        this.store.getRun(principal, baseRunId).unit,
+        this.store.getRun(principal, runId).unit,
+        registry,
+      ),
+    );
+  }
+
+  /** Organizations and departments inside the caller's org grant, from sources it may read. */
+  async getOrgDirectory(principal: Principal): Promise<KernelOrgDirectoryView> {
+    const pkg = await this.snapshot();
+    const viewer = principalToViewer(principal, pkg.policy, this.deptPaths(pkg));
+    const visible = policyForViewer(pkg.catalog, pkg.policy, withoutDrilldown(viewer));
+    return pkg.orgDirectory.visibleDirectory(principal, new Set(Object.keys(visible.sources)));
+  }
+
+  /** The `current` publication, its retained history and the governance the caller reads under. */
+  async getLiveGovernanceInfo(principal: Principal): Promise<LiveGovernanceInfo> {
+    const pkg = await this.snapshot();
+    const viewer = principalToViewer(principal, pkg.policy, this.deptPaths(pkg));
+    const visible = policyForViewer(pkg.catalog, pkg.policy, withoutDrilldown(viewer));
+    return {
+      publication_version: pkg.manifest.vintage,
+      published_at: pkg.manifest.published_at,
+      watermarks: Object.fromEntries(
+        Object.entries(pkg.manifest.watermarks).filter(([id]) =>
+          Object.hasOwn(visible.sources, id),
+        ),
+      ),
+      sensitivities: policySensitivities(visible),
+      history_vintages: await this.historyVintages(),
+    };
+  }
+
+  private async historyVintages(): Promise<string[]> {
+    let dir: string;
+    try {
+      dir = await resolveInside(this.options.dataDir, "versions");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    return (await readdir(dir, { withFileTypes: true }))
+      .filter((e) => e.isDirectory() && VINTAGE_RE.test(e.name) && !/^\.+$/.test(e.name))
+      .map((e) => e.name)
+      .sort()
+      .reverse();
+  }
+
+  /** Admin-only aggregates over `kernel_audit_log`. */
+  getAuditOverview(principal: Principal, rawQuery: unknown = {}): KernelAuditOverview {
+    if (principal.role !== "admin") throw kernelErrors.forbidden("只有管理员可以查看审计用量");
+    const { days, ...filter } = auditOverviewInput.parse(rawQuery ?? {});
+    return this.store.auditOverview({
+      ...filter,
+      since: new Date(this.now().getTime() - days * DAY_MS).toISOString(),
+    });
+  }
+
+  /**
+   * Governance vocabulary of the last loaded `current` publication, for account, grant and
+   * glossary services: its sensitivity domains, and the sources, columns and certified units a
+   * viewer holding no grants can see.
+   */
+  governance(): GovernanceDirectory {
+    return {
+      sensitiveDomains: () => policySensitivities(this.livePackage().policy).map((id) => ({ id })),
+      hasPublicMember: (id) => this.publicMemberIds().has(id),
+    };
+  }
+
+  private livePackage(): KernelPackage {
+    if (!this.current) throw new Error("Kernel publication is not loaded");
+    return this.current;
+  }
+
+  private publicMemberIds(): ReadonlySet<string> {
+    const pkg = this.livePackage();
+    const certified = this.store.certifiedUnitCount();
+    if (this.publicMembers?.pkg === pkg && this.publicMembers.certified === certified)
+      return this.publicMembers.ids;
+    const visible = policyForViewer(pkg.catalog, pkg.policy, PUBLIC_VIEWER);
+    const { registry } = this.store.loadResolver(PUBLIC_PRINCIPAL, pkg.units);
+    const ids = new Set([
+      ...Object.entries(visible.sources).flatMap(([id, source]) => [
+        id,
+        ...Object.entries(source.columns).flatMap(([name, c]) => (c.pii ? [] : [name])),
+      ]),
+      ...registry
+        .listCertified()
+        .filter((u) =>
+          unitVisibleToViewer(u, registry, pkg.catalog, pkg.policy, pkg.manifest, PUBLIC_VIEWER),
+        )
+        .map((u) => u.id),
+    ]);
+    this.publicMembers = { pkg, certified, ids };
+    return ids;
   }
 }

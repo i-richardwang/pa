@@ -6,16 +6,14 @@ import {
   type Dataset,
   type OrgScope,
   type OrgSelection,
-  type PrincipalDto,
   type Metric,
   type SemanticCatalog,
 } from "@pa/semantic";
+import type { Principal } from "../platform/principal.ts";
 import { ForbiddenError, OrgScopeForbiddenError } from "./errors.ts";
 import { bind, dimensionSql, ident, type Leaf, type Params } from "./sql_expressions.ts";
 
-export type Principal = PrincipalDto & {
-  orgFilter?: Extract<OrgScope, { kind: "scoped" }>;
-};
+export type { Principal };
 
 export function withQueryOrgFilter(p: Principal, selection?: OrgSelection): Principal {
   return selection?.organizations?.length || selection?.department_ids?.length

@@ -23,7 +23,7 @@ import {
   type SourceSpec,
 } from "@pa/kernel";
 import { YAMLParseError } from "yaml";
-import { resolveInside } from "../engine/resolve_inside.ts";
+import { resolveInside } from "../platform/resolve_inside.ts";
 import {
   bindTables,
   checkUnitsInOrder,

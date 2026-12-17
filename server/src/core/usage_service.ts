@@ -8,7 +8,8 @@ import {
 import { getUserProfiles } from "./auth.ts";
 import { adminOnly } from "./contracts.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
-import { authorizeCatalog, type Principal } from "../engine/access_control.ts";
+import { authorizeCatalog } from "../engine/access_control.ts";
+import type { Principal } from "../platform/principal.ts";
 
 export const capabilityTitles = {
   search_catalog: "检索目录",

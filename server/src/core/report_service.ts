@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import type { z } from "zod";
 import { authorizeCatalog, type Principal } from "../engine/access_control.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../engine/errors.ts";
-import type { SqliteDatabase } from "../storage/sqlite.ts";
+import { transaction, type SqliteDatabase } from "../storage/sqlite.ts";
 import {
   adminOnly,
   authorOnly,
@@ -26,7 +26,6 @@ import {
   listAssets,
   readable,
   canRead,
-  transaction,
   type Asset,
 } from "./contracts.ts";
 import { getUserProfiles } from "./auth.ts";
