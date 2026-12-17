@@ -1,8 +1,7 @@
 export const SHELL_PATHS = {
-  explore: "/explore",
-  reports: "/reports",
+  studio: "/studio",
   boards: "/boards",
-  catalog: "/catalog",
+  units: "/units",
   admin: "/admin",
 } as const;
 
@@ -32,16 +31,10 @@ const SHELL_NAV_GROUPS: readonly NavGroup[] = [
     label: "",
     adminOnly: false,
     items: [
-      { key: "explore", path: SHELL_PATHS.explore, label: "探索", icon: "explore" },
-      { key: "reports", path: SHELL_PATHS.reports, label: "报告", icon: "reports" },
-      { key: "boards", path: SHELL_PATHS.boards, label: "看板", icon: "boards" },
+      { key: "studio", path: SHELL_PATHS.studio, label: "工作台", icon: "studio" },
+      { key: "boards", path: SHELL_PATHS.boards, label: "画布", icon: "boards" },
+      { key: "units", path: SHELL_PATHS.units, label: "积木库", icon: "units" },
     ],
-  },
-  {
-    id: "dictionary",
-    label: "字典",
-    adminOnly: false,
-    items: [{ key: "catalog", path: SHELL_PATHS.catalog, label: "数据字典", icon: "catalog" }],
   },
   {
     id: "admin",
@@ -123,13 +116,13 @@ function matchNavEntry(pathname: string, isAdmin = true): NavEntry | undefined {
 
 export function resolveNavPath(pathname: string, isAdmin: boolean): ShellRoutePath {
   const matched = matchNavEntry(pathname, isAdmin);
-  return matched ? matched.path : SHELL_PATHS.boards;
+  return matched ? matched.path : SHELL_PATHS.studio;
 }
 
 export function routeTitle(
   pathname: string,
   items: readonly { path: string; label: string }[],
-  fallback = "看板",
+  fallback = "工作台",
 ): string {
   return items.find((item) => isNavPathActive(pathname, item.path))?.label ?? fallback;
 }

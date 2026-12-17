@@ -1,4 +1,4 @@
-import type { AgentEvent } from "./runner.ts";
+import type { AgentEvent } from "@pa/kernel/protocol";
 
 /** One `text/event-stream` frame; the event name mirrors `type` for `EventSource` listeners. */
 export function formatSseEvent(event: AgentEvent): string {

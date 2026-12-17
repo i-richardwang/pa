@@ -6,11 +6,18 @@ import {
   type ClockSpec,
   type CrystalBoxPayload,
   type KernelDiagnostic,
-  type SavedArtifactSpec,
   type SuppressionContract,
   type TrustBadge,
   type ViewerContext,
 } from "@pa/kernel";
+import type {
+  AuditCounts,
+  AuditLogEntry,
+  ClockPin,
+  KernelAuditOverview,
+  LogicPin,
+  VintagePin,
+} from "@pa/kernel/protocol";
 import type { Principal } from "../platform/principal.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { kernelErrors } from "./errors.ts";
@@ -51,27 +58,6 @@ export interface KernelRunRecord {
 }
 
 /** Logic pin; `params` travel with the logic because they parameterize the same unit. */
-export interface LogicPin {
-  mode: "pinned" | "follow";
-  unit_id: string;
-  unit_version: string;
-  unit_status: AnalysisUnit["status"];
-  params: Record<string, unknown>;
-  /** `logicDigest` of the unit's closure (callees and source specs) when saved. */
-  logic_digest: string;
-}
-export interface VintagePin {
-  mode: "pinned" | "latest";
-  publication_version: string;
-  effective_watermarks: Record<string, string>;
-}
-export interface ClockPin {
-  mode: "fixed" | "relative";
-  clock_spec: ClockSpec;
-  relative?: Extract<SavedArtifactSpec["clock_pin"], { mode: "relative" }>["spec"];
-  resolved_points: string[];
-}
-
 export interface KernelArtifactRecord {
   id: string;
   owner_id: string;
@@ -110,39 +96,6 @@ export interface AuditFilter {
   outcome?: "ok" | "error";
   limit: number;
   offset: number;
-}
-
-interface AuditCounts {
-  count: number;
-  errors: number;
-  avg_duration_ms: number;
-}
-
-export interface AuditLogEntry {
-  id: number;
-  user_id: string;
-  action: string;
-  run_id?: string;
-  unit_id?: string;
-  unit_version?: string;
-  publication_version?: string;
-  sensitivity_tags: string[];
-  suppressed_cell_count: number;
-  censored_count: number;
-  row_count: number | null;
-  outcome: "ok" | "error";
-  error_code: string | null;
-  duration_ms: number | null;
-  created_at: string;
-}
-
-export interface KernelAuditOverview {
-  overview: AuditCounts & { active_users: number };
-  by_user: (AuditCounts & { user_id: string })[];
-  by_action: (AuditCounts & { action: string })[];
-  error_groups: { action: string; error_code: string | null; count: number; last_seen: string }[];
-  recent: AuditLogEntry[];
-  recent_total: number;
 }
 
 type Row = Record<string, unknown>;

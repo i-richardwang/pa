@@ -1,8 +1,12 @@
-import type { z } from "zod";
-import { createApiKeyInputDto } from "@pa/semantic";
+import {
+  CreateApiKeyInputSchema,
+  type ApiKey,
+  type CreateApiKeyInput,
+  type CreatedApiKey,
+} from "@pa/kernel/protocol";
+import { NotFoundError, ValidationError } from "../platform/errors.ts";
+import type { Principal } from "../platform/principal.ts";
 import type { Auth } from "./auth.ts";
-import { NotFoundError, ValidationError } from "../engine/errors.ts";
-import type { Principal } from "../engine/access_control.ts";
 type KeyRow = {
   id: string;
   name?: string | null;
@@ -11,7 +15,7 @@ type KeyRow = {
   expiresAt?: Date | null;
   lastRequest?: Date | null;
 };
-function document(k: KeyRow) {
+function document(k: KeyRow): ApiKey {
   return {
     id: k.id,
     name: k.name ?? null,
@@ -27,8 +31,8 @@ export function createKeyService(auth?: Auth) {
     return auth;
   }
   return {
-    async create(p: Principal, input: z.input<typeof createApiKeyInputDto>) {
-      const { name, expires_in_days } = createApiKeyInputDto.parse(input);
+    async create(p: Principal, input: CreateApiKeyInput): Promise<CreatedApiKey> {
+      const { name, expires_in_days } = CreateApiKeyInputSchema.parse(input);
       const k = await accounts().api.createApiKey({
         body: {
           userId: p.userId,
@@ -38,7 +42,7 @@ export function createKeyService(auth?: Auth) {
       });
       return { ...document(k), key: k.key };
     },
-    async list(p: Principal) {
+    async list(p: Principal): Promise<ApiKey[]> {
       const ctx = await accounts().$context;
       const rows = await ctx.adapter.findMany<KeyRow>({
         model: "apikey",

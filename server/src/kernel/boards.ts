@@ -1,18 +1,25 @@
 import { randomUUID } from "node:crypto";
-import type { BaselineDeltaEntry, CrystalBoxPayload, DiffSummary } from "@pa/kernel";
+import {
+  OrgScopeSchema,
+  type ArtifactDrift,
+  type ArtifactView,
+  type BoardPreset,
+  type BoardSummary,
+  type BoardTileView,
+  type BoardView,
+  type BoardVisibility,
+  type CrystalBoxPayload,
+  type TileDriftComparison,
+  type TileLayout,
+  type TileRun,
+  type TileUpgrade,
+} from "@pa/kernel/protocol";
 import { z } from "zod";
-import { orgScopeSchema, type Principal } from "../platform/principal.ts";
+import type { Principal } from "../platform/principal.ts";
 import { transaction, type SqliteDatabase } from "../storage/sqlite.ts";
 import { baselineDeltas } from "./card_actions.ts";
 import { kernelErrors } from "./errors.ts";
-import {
-  clockInput,
-  frozenClock,
-  type ArtifactRunResult,
-  type ArtifactView,
-  type KernelService,
-  type ResolvedPins,
-} from "./service.ts";
+import { clockInput, frozenClock, type ArtifactRunResult, type KernelService } from "./service.ts";
 import type { KernelArtifactRecord } from "./store.ts";
 
 const GRID_COLUMNS = 12;
@@ -30,7 +37,6 @@ export const tileLayout = z
     h: z.number().int().min(1).max(48),
   })
   .refine((l) => l.x + l.w <= GRID_COLUMNS, "瓦片宽度超出 12 列网格，请调整 x 与 w 使 x + w ≤ 12");
-export type TileLayout = z.infer<typeof tileLayout>;
 
 const artifactTile = { kind: z.literal("artifact"), artifact_id: entityId, layout: tileLayout };
 const markdownTile = {
@@ -85,7 +91,7 @@ const tileRef = { board_id: entityId, tile_id: entityId };
  */
 export const tileRunInput = z.strictObject({
   ...tileRef,
-  org_override: orgScopeSchema.optional(),
+  org_override: OrgScopeSchema.optional(),
   pin_mode: z.enum(["pinned", "latest"]).default("pinned"),
   clock_override: z.enum(["fixed", "relative"]).optional(),
   clock: clockInput.optional(),
@@ -96,17 +102,13 @@ export const tileUpgradeInput = z.strictObject({
   target: z.enum(["logic", "vintage", "both"]),
 });
 
-type Preset = z.infer<typeof preset>;
-type Visibility = z.infer<typeof visibility>;
-type ArtifactDrift = ArtifactView["drift"];
-
 interface BoardRecord {
   id: string;
   owner_id: string;
   title: string;
   description: string | null;
-  preset: Preset;
-  visibility: Visibility;
+  preset: BoardPreset;
+  visibility: BoardVisibility;
   archived_at: string | null;
   created_at: string;
   updated_at: string;
@@ -122,66 +124,6 @@ type TileRecord = {
 type TileInput =
   | { id?: string; kind: "artifact"; artifact_id: string; layout: TileLayout }
   | { id?: string; kind: "markdown"; markdown_text: string; layout: TileLayout };
-
-export interface BoardSummary {
-  id: string;
-  title: string;
-  description?: string;
-  preset: Preset;
-  visibility: Visibility;
-  owner: "self" | "shared";
-  archived: boolean;
-  tile_count: number;
-  /** Some artifact tile's logic, closure or vintage pin lags its upstream. */
-  has_drift: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
-type TileBase = { id: string; layout: TileLayout; position: number };
-export type BoardTileView =
-  | (TileBase & { kind: "markdown"; markdown_text: string })
-  | (TileBase & {
-      kind: "artifact";
-      available: true;
-      artifact_id: string;
-      artifact: ArtifactView;
-      has_drift: boolean;
-    })
-  /** The caller cannot read the artifact; nothing about it is disclosed. */
-  | (TileBase & { kind: "artifact"; available: false; message: string });
-
-export interface BoardView extends BoardSummary {
-  tiles: BoardTileView[];
-}
-
-export interface TileRun {
-  tile_id: string;
-  artifact_id: string;
-  payload: CrystalBoxPayload;
-  drift: ArtifactDrift;
-  resolved_pins: ResolvedPins;
-}
-
-/** Pinned and latest runs side by side; deltas read latest minus pinned. */
-export interface TileDriftComparison {
-  tile_id: string;
-  artifact_id: string;
-  drift: ArtifactDrift;
-  /** Structural diff when the pinned and latest runs executed different logic versions. */
-  diff?: DiffSummary;
-  pinned: CrystalBoxPayload;
-  latest: CrystalBoxPayload;
-  deltas: BaselineDeltaEntry[];
-  suppressed_delta_count: number;
-}
-
-export interface TileUpgrade {
-  tile_id: string;
-  artifact: ArtifactView;
-  payload: CrystalBoxPayload;
-  resolved_pins: ResolvedPins;
-}
 
 export interface KernelBoardServiceOptions {
   db: SqliteDatabase;
@@ -635,7 +577,7 @@ export class KernelBoardService {
   private checkTiles(
     principal: Principal,
     tiles: readonly (TileInput | TileRecord)[],
-    boardVisibility: Visibility,
+    boardVisibility: BoardVisibility,
   ): void {
     for (const tile of tiles) {
       if (tile.kind !== "artifact") continue;

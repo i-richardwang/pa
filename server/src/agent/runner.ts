@@ -1,6 +1,10 @@
 import {
   agentHandoffPrompt,
   CrystalAgentHandoffSchema,
+  type AgentCard,
+  type AgentEvent,
+  type AgentSessionRecord,
+  type AgentSessionView,
   type CrystalBoxPayload,
 } from "@pa/kernel/protocol";
 import { z } from "zod";
@@ -14,7 +18,7 @@ import {
   type ProviderTool,
   type ProviderToolCall,
 } from "./provider.ts";
-import { AgentSessionStore, type AgentSessionRecord, type AgentTurnRecord } from "./store.ts";
+import { AgentSessionStore } from "./store.ts";
 
 export const DEFAULT_AGENT_MAX_STEPS = 10;
 const TITLE_LENGTH = 40;
@@ -26,25 +30,6 @@ export const agentTurnInput = z.strictObject({
   handoff: CrystalAgentHandoffSchema.optional(),
 });
 export type AgentTurnInput = z.input<typeof agentTurnInput>;
-
-export type AgentToolStatus = "running" | "succeeded" | "failed";
-
-/** Everything a turn streams to the browser; tool progress never carries arguments or SQL. */
-export type AgentEvent =
-  | { type: "session"; session_id: string; title: string }
-  | { type: "text_delta"; delta: string }
-  | { type: "tool_status"; call_id: string; tool: string; title: string; status: AgentToolStatus }
-  | { type: "card"; run_id: string; payload: CrystalBoxPayload }
-  | { type: "error"; code: string; message: string }
-  | { type: "done"; session_id?: string; run_ids: string[] };
-
-export type AgentCard =
-  | { run_id: string; unavailable: false; payload: CrystalBoxPayload }
-  | { run_id: string; unavailable: true; reason: string };
-
-export interface AgentSessionView extends AgentSessionRecord {
-  turns: (Omit<AgentTurnRecord, "run_ids"> & { cards: AgentCard[] })[];
-}
 
 export type ResolveAgentCard = (principal: Principal, runId: string) => Promise<CrystalBoxPayload>;
 

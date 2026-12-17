@@ -1,12 +1,14 @@
-import { adminOnly, authorOnly } from "@pa/server/contracts";
+import { adminOnly } from "@pa/server/contracts";
 import { getSharedRuntime } from "@pa/server/runtime";
 import { getRequest, getRequestHeaders } from "@tanstack/react-start/server";
 
-export async function access(role?: "analyst" | "admin") {
+/**
+ * The shared runtime and the caller resolved from the session cookie; `admin` gates the call.
+ * The request signal aborts when the browser cancels or disconnects.
+ */
+export async function access(role?: "admin") {
   const runtime = await getSharedRuntime();
   const principal = await runtime.identity.session(getRequestHeaders());
   if (role === "admin") adminOnly(principal);
-  if (role === "analyst") authorOnly(principal);
-  // 请求的 signal 在客户端取消或断开连接时中止。
-  return { services: runtime.services, auth: runtime.auth, principal, signal: getRequest().signal };
+  return { runtime, principal, signal: getRequest().signal };
 }

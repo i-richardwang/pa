@@ -1,4 +1,4 @@
-import type { Role } from "./principal.ts";
+import type { Role } from "@pa/kernel/protocol";
 
 /** A grantable sensitivity domain; `allowed_roles` absent means every role may hold it. */
 export interface SensitiveDomain {

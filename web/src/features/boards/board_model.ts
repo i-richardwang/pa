@@ -1,0 +1,147 @@
+import type {
+  ArtifactDrift,
+  BoardSummary,
+  BoardTileView,
+  OrgScope,
+  TileLayout,
+} from "@pa/kernel/protocol";
+
+export const GRID_COLUMNS = 12;
+export const DEFAULT_TILE = { w: 6, h: 8 } as const;
+export const TILE_WIDTHS = [
+  { w: 4, label: "三分之一宽" },
+  { w: 6, label: "半宽" },
+  { w: 8, label: "三分之二宽" },
+  { w: 12, label: "整行" },
+] as const;
+
+export type BoardScope = "all" | "mine" | "shared";
+export type BoardPresetFilter = "all" | BoardSummary["preset"];
+
+export const SCOPE_OPTIONS: ReadonlyArray<{ value: BoardScope; label: string }> = [
+  { value: "all", label: "全部" },
+  { value: "mine", label: "我的" },
+  { value: "shared", label: "团队共享" },
+];
+
+export const PRESET_LABELS: Record<BoardSummary["preset"], string> = {
+  dashboard: "动态画布",
+  report: "定稿汇报",
+};
+
+export function isBoardScope(value: unknown): value is BoardScope {
+  return value === "all" || value === "mine" || value === "shared";
+}
+
+export function filterBoards(
+  boards: readonly BoardSummary[],
+  preset: BoardPresetFilter,
+  driftOnly: boolean,
+): BoardSummary[] {
+  return boards.filter(
+    (board) => (preset === "all" || board.preset === preset) && (!driftOnly || board.has_drift),
+  );
+}
+
+/** CSS grid placement of a tile on the 12-column board. */
+export function tileGridStyle(layout: TileLayout): { gridColumn: string; gridRow: string } {
+  return {
+    gridColumn: `${layout.x + 1} / span ${layout.w}`,
+    gridRow: `${layout.y + 1} / span ${layout.h}`,
+  };
+}
+
+/** A new tile goes beside the bottom-most row's last tile when it fits, else below everything. */
+export function nextTileLayout(
+  tiles: readonly Pick<BoardTileView, "layout">[],
+  size: { w: number; h: number } = DEFAULT_TILE,
+): TileLayout {
+  if (tiles.length === 0) return { x: 0, y: 0, ...size };
+  const bottom = Math.max(...tiles.map((t) => t.layout.y + t.layout.h));
+  const lastRowY = Math.max(...tiles.map((t) => t.layout.y));
+  const lastRow = tiles.filter((t) => t.layout.y === lastRowY);
+  const right = Math.max(...lastRow.map((t) => t.layout.x + t.layout.w));
+  const rowBottom = Math.max(...lastRow.map((t) => t.layout.y + t.layout.h));
+  if (right + size.w <= GRID_COLUMNS && rowBottom === bottom) {
+    return { x: right, y: lastRowY, ...size };
+  }
+  return { x: 0, y: bottom, ...size };
+}
+
+export function resizeTile(layout: TileLayout, w: number): TileLayout {
+  const width = Math.min(Math.max(w, 1), GRID_COLUMNS);
+  return { ...layout, w: width, x: Math.min(layout.x, GRID_COLUMNS - width) };
+}
+
+export type TileInput =
+  | { id?: string; kind: "artifact"; artifact_id: string; layout: TileLayout }
+  | { id?: string; kind: "markdown"; markdown_text: string; layout: TileLayout };
+
+/**
+ * The whole-layout payload a board update takes. Tiles the caller cannot read carry no artifact
+ * id and the kernel would reject them, so saving a layout drops them.
+ */
+export function toTileInputs(tiles: readonly BoardTileView[]): TileInput[] {
+  return tiles.flatMap((tile): TileInput[] => {
+    if (tile.kind === "markdown") {
+      return [
+        { id: tile.id, kind: "markdown", markdown_text: tile.markdown_text, layout: tile.layout },
+      ];
+    }
+    return tile.available
+      ? [{ id: tile.id, kind: "artifact", artifact_id: tile.artifact_id, layout: tile.layout }]
+      : [];
+  });
+}
+
+export function orgScopeFilterLabel(scope: OrgScope | null): string {
+  if (!scope || scope.kind === "all") return "全部组织";
+  const count = (scope.organizations?.length ?? 0) + (scope.department_ids?.length ?? 0);
+  return count === 0 ? "全部组织" : `已选 ${count} 个组织/部门`;
+}
+
+export type DriftLine = { label: string; detail: string; drifted: boolean };
+
+/** Logic, closure and vintage drift as reader-facing lines; the clock never counts as drift. */
+export function describeDrift(drift: ArtifactDrift): DriftLine[] {
+  if ("status" in drift) return [{ label: "状态", detail: drift.message, drifted: false }];
+  const lines: DriftLine[] = [
+    {
+      label: "逻辑",
+      detail:
+        drift.logic.status === "following"
+          ? `跟随官方积木 · 当前 ${drift.logic.latest_version}`
+          : drift.logic.status === "drifted"
+            ? `锁定 ${drift.logic.resolved_version} · 官方已升级至 ${drift.logic.latest_version}`
+            : `锁定 ${drift.logic.resolved_version} · 已是最新`,
+      drifted: drift.logic.status === "drifted",
+    },
+    {
+      label: "数据",
+      detail:
+        drift.vintage.status === "drifted"
+          ? `锁定 ${drift.vintage.resolved_vintage} · 已有新发布 ${drift.vintage.current_vintage}`
+          : `读取 ${drift.vintage.resolved_vintage}`,
+      drifted: drift.vintage.status === "drifted",
+    },
+  ];
+  if (drift.closure?.status === "drifted") {
+    lines.push({ label: "依赖", detail: "引用的积木或数据源定义已变化", drifted: true });
+  }
+  return lines;
+}
+
+/** What every tile of an open board is run under; empty fields fall back to the tile's pins. */
+export type BoardViewport = { org: OrgScope | null; month: string | null; latest: boolean };
+
+export const EMPTY_VIEWPORT: BoardViewport = { org: null, month: null, latest: false };
+
+export function tileRunInput(boardId: string, tileId: string, viewport: BoardViewport) {
+  return {
+    board_id: boardId,
+    tile_id: tileId,
+    pin_mode: viewport.latest ? ("latest" as const) : ("pinned" as const),
+    ...(viewport.org && { org_override: viewport.org }),
+    ...(viewport.month && { clock: { kind: "point", at: viewport.month } }),
+  };
+}

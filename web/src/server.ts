@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { EngineError } from "@pa/server/errors";
+import { PlatformError } from "@pa/server/errors";
 import { limitRequestBody } from "srvx/body-limit";
 import { applySecurityHeaders, REQUEST_BODY_LIMIT } from "@pa/server/protocol";
 import { clientIp, parseTrustedProxies } from "@pa/server/trusted-proxies";
@@ -24,7 +24,7 @@ export default {
     try {
       response = await handler.fetch(
         limitRequestBody(request, REQUEST_BODY_LIMIT, {
-          createError: () => new EngineError(413, "请求内容超过大小限制"),
+          createError: () => new PlatformError(413, "请求内容超过大小限制"),
         }),
       );
     } catch (error) {

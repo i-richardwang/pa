@@ -1,10 +1,8 @@
 import {
   type AppErrorCode,
   type AppErrorPayload,
-  appErrorPayload,
-  privateReportsConflictDetails,
-  type PrivateReportsConflictDetails,
-} from "@pa/semantic";
+  AppErrorPayloadSchema,
+} from "@pa/kernel/protocol";
 
 export type { AppErrorCode, AppErrorPayload };
 
@@ -14,11 +12,10 @@ const CODE_TO_STATUS: Record<AppErrorCode, number> = {
   FORBIDDEN: 403,
   NOT_FOUND: 404,
   CONFLICT: 409,
-  private_reports_on_shared_board: 409,
-  LIMIT_EXCEEDED: 422,
+  LIMIT_EXCEEDED: 413,
   TOO_MANY_REQUESTS: 429,
   INTERNAL_ERROR: 500,
-  QUERY_TIMEOUT: 504,
+  SERVICE_UNAVAILABLE: 503,
 };
 
 const STATUS_TO_CODE: Record<number, AppErrorCode> = {
@@ -27,9 +24,11 @@ const STATUS_TO_CODE: Record<number, AppErrorCode> = {
   403: "FORBIDDEN",
   404: "NOT_FOUND",
   409: "CONFLICT",
-  422: "LIMIT_EXCEEDED",
+  413: "LIMIT_EXCEEDED",
+  415: "VALIDATION_ERROR",
+  422: "VALIDATION_ERROR",
   429: "TOO_MANY_REQUESTS",
-  504: "QUERY_TIMEOUT",
+  503: "SERVICE_UNAVAILABLE",
 };
 
 export class AppClientError extends Error {
@@ -71,7 +70,7 @@ export function parseAppErrorPayload(input: unknown): AppErrorPayload | null {
   if (input instanceof Error || !isRecord(input)) return null;
 
   const candidate = isRecord(input.error) ? input.error : input;
-  const parsed = appErrorPayload.safeParse(candidate);
+  const parsed = AppErrorPayloadSchema.safeParse(candidate);
   return parsed.success ? parsed.data : null;
 }
 
@@ -161,14 +160,6 @@ export function isConflictError(error: unknown): boolean {
   if (!error) return false;
   const normalized = normalizeAppError(error);
   return normalized.code === "CONFLICT" || normalized.status === 409;
-}
-
-export type PrivateReportPublication = PrivateReportsConflictDetails["reports"][number];
-
-export function getPrivateReportsConflict(error: unknown): PrivateReportPublication[] | null {
-  const { code, details } = normalizeAppError(error);
-  if (code !== "private_reports_on_shared_board") return null;
-  return privateReportsConflictDetails.safeParse(details).data?.reports ?? null;
 }
 
 export function errorText(error: unknown): string | null {

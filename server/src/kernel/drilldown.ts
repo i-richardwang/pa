@@ -16,10 +16,10 @@ import {
   type GovernancePolicy,
   type PublicationManifest,
   type Scalar,
-  type ScalarType,
   type UnitResolver,
   type ViewerContext,
 } from "@pa/kernel";
+import type { DrilldownColumn, DrilldownPage } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
 import { kernelErrors, KernelRequestError } from "./errors.ts";
@@ -37,24 +37,6 @@ export const inspectRecordsInput = z.strictObject({
   limit: z.number().int().min(1).max(DRILLDOWN_MAX_LIMIT).default(DRILLDOWN_DEFAULT_LIMIT),
 });
 export type InspectRecordsInput = z.input<typeof inspectRecordsInput>;
-
-export interface DrilldownColumn {
-  key: string;
-  title: string;
-  scalar: ScalarType;
-}
-
-export interface DrilldownPage {
-  run_id: string;
-  title: string;
-  total_matched: number;
-  offset: number;
-  limit: number;
-  has_more: boolean;
-  publication_version: string;
-  columns: DrilldownColumn[];
-  rows: Record<string, Scalar>[];
-}
 
 export interface DrilldownContext {
   principal: Principal;

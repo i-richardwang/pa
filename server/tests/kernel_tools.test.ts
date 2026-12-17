@@ -7,10 +7,10 @@ import {
   type CrystalBoxPayload,
   type KernelRow,
 } from "@pa/kernel";
-import type { Principal } from "../src/engine/access_control.ts";
+import type { Principal } from "../src/platform/principal.ts";
 import { baselineDeltas, crystalCsv, csvFilename } from "../src/kernel/card_actions.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
-import { serveKernelMcp } from "../src/kernel/mcp_v3.ts";
+import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import type {
   AnalyzeResult,
   AnalyzeSuccess,
@@ -478,7 +478,7 @@ async function rpc(
   return data.result;
 }
 
-test("/mcp/v3 serves rerun_card, compare_baseline and export_csv as app-only tools with private payloads", () =>
+test("/mcp serves rerun_card, compare_baseline and export_csv as app-only tools with private payloads", () =>
   withKernel(async ({ service, webDir }) => {
     const call = (p: Principal, name: string, args: unknown) =>
       rpc(service, p, webDir, "tools/call", { name, arguments: args });

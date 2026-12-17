@@ -9,13 +9,11 @@ import { fileURLToPath } from "node:url";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
   formatKernelReport,
-  isKernelPackage,
   validateKernelPackage,
   type KernelPackageReport,
 } from "../src/cli/kernel_package_validator.ts";
 
 const DEMO_DIR = fileURLToPath(new URL("../../demo", import.meta.url));
-const DEMO_KERNEL_DIR = join(DEMO_DIR, "kernel");
 const DEMO_DATA_DIR = fileURLToPath(new URL("../../data/demo_semantic_data", import.meta.url));
 const HAS_DEMO_DATA = existsSync(join(DEMO_DATA_DIR, "current", "manifest.json"));
 const CLI = fileURLToPath(new URL("../src/cli/validate_package.ts", import.meta.url));
@@ -39,7 +37,7 @@ async function withCopy(
   const data = join(tmp, "data");
   const publication = join(data, "versions", "demo_copy");
   try {
-    await cp(DEMO_KERNEL_DIR, pkg, { recursive: true });
+    await cp(DEMO_DIR, pkg, { recursive: true });
     if (withData) {
       await mkdir(join(data, "versions"), { recursive: true });
       await cp(await realpath(join(DEMO_DATA_DIR, "current")), publication, { recursive: true });
@@ -51,13 +49,8 @@ async function withCopy(
   }
 }
 
-test("validate-package detects PA Next kernel packages by their catalog", async () => {
-  assert.equal(await isKernelPackage(DEMO_KERNEL_DIR), true);
-  assert.equal(await isKernelPackage(DEMO_DIR), false);
-});
-
-test("static validation checks the demo kernel catalog, policy and all 12 units without data", async () => {
-  const report = await validateKernelPackage(DEMO_KERNEL_DIR);
+test("static validation checks the demo catalog, policy and all 12 units without data", async () => {
+  const report = await validateKernelPackage(DEMO_DIR);
   assert.deepEqual(report.issues, []);
   assert.equal(report.publication, undefined);
   assert.equal(report.sources.length, 7);
@@ -118,7 +111,7 @@ test("static validation collects every broken unit, call, policy and lifecycle i
 test("data validation verifies the publication, physical types and every demo assertion", {
   skip: !HAS_DEMO_DATA,
 }, async () => {
-  const report = await validateKernelPackage(DEMO_KERNEL_DIR, DEMO_DATA_DIR);
+  const report = await validateKernelPackage(DEMO_DIR, DEMO_DATA_DIR);
   assert.deepEqual(report.issues, []);
   assert.equal(report.units.length, 12);
   assert.deepEqual(report.assertions, {
@@ -157,8 +150,8 @@ test(
       assert.ok(issue(drift, "REFERENCE_UNKNOWN", "units/q12_survey_participation_rate.yml"));
       // One drifted assertion fails; the ungoverned participation unit's 3 assertions never run.
       assert.equal(drift.assertions.passed, DECLARED_ASSERTIONS - 1 - 3);
-      await cp(join(DEMO_KERNEL_DIR, "units"), join(pkg, "units"), { recursive: true });
-      await cp(join(DEMO_KERNEL_DIR, "policy.yml"), join(pkg, "policy.yml"));
+      await cp(join(DEMO_DIR, "units"), join(pkg, "units"), { recursive: true });
+      await cp(join(DEMO_DIR, "policy.yml"), join(pkg, "policy.yml"));
 
       // A watermark beyond the data would let at(clock) fabricate an empty month
       const manifestPath = join(publication, "manifest.json");
@@ -226,11 +219,11 @@ test(
     }),
 );
 
-test("validate-package CLI routes by package format and exits non-zero on kernel issues", () =>
+test("validate-package CLI defaults to the demo package and exits non-zero on kernel issues", () =>
   withCopy(false, async ({ pkg }) => {
     const run = (...args: string[]) =>
       spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", timeout: 60_000 });
-    const clean = run(DEMO_KERNEL_DIR);
+    const clean = run(DEMO_DIR);
     assert.equal(clean.status, 0, clean.stderr);
     assert.match(clean.stdout, /静态校验通过/);
 

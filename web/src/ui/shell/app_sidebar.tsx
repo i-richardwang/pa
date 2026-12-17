@@ -1,14 +1,13 @@
 import type { ThemePreference } from "@pa/result-view";
 import {
-  BookOpenIcon,
-  ChartBarIcon,
+  BlocksIcon,
   ChevronDownIcon,
-  CompassIcon,
   KeyboardIcon,
   KeyRoundIcon,
   LayoutDashboardIcon,
   LogOutIcon,
   SettingsIcon,
+  SparklesIcon,
   UserIcon,
 } from "lucide-react";
 import type * as React from "react";
@@ -54,14 +53,12 @@ export type NavMainGroup = {
 
 function navIconFor(icon: NavIconName): React.ReactElement {
   switch (icon) {
-    case "explore":
-      return <CompassIcon />;
-    case "reports":
-      return <ChartBarIcon />;
+    case "studio":
+      return <SparklesIcon />;
     case "boards":
       return <LayoutDashboardIcon />;
-    case "catalog":
-      return <BookOpenIcon />;
+    case "units":
+      return <BlocksIcon />;
     case "admin":
       return <SettingsIcon />;
   }

@@ -41,7 +41,7 @@ export default defineConfig(({ command, mode }) => {
                     name: "controls",
                     test: /node_modules[/\\](?:@(?:base|floating)-ui|tailwind-merge)[/\\]/,
                   },
-                  { name: "semantic", test: /packages[/\\]semantic[/\\]/ },
+                  { name: "kernel-protocol", test: /packages[/\\]kernel[/\\]/ },
                 ],
               },
             },

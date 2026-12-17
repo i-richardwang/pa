@@ -4,8 +4,8 @@
 
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { lstat, realpath } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { realpath } from "node:fs/promises";
+import { relative } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
   defineCatalog,
@@ -53,20 +53,11 @@ export interface KernelPackageReport {
   issues: PackageIssue[];
 }
 
-const CATALOG_FILES = ["catalog.yml", "catalog.yaml", "catalog.json"];
-
 /** Snapshot-like roles whose watermark period must actually be present in the published data. */
 const PERIOD_COMPLETE_ROLES = new Set(["entity_state", "entity_survival", "org_aggregate"]);
 
 /** A static check assumes every source is published through any clock a unit is checked at. */
 const STATIC_WATERMARK = "9999-12";
-
-export async function isKernelPackage(dir: string): Promise<boolean> {
-  const found = await Promise.all(
-    CATALOG_FILES.map((name) => lstat(join(dir, name)).then(Boolean, () => false)),
-  );
-  return found.includes(true);
-}
 
 /** Issues of a failed step; kernel diagnostics keep their code, node and suggestion. */
 function issuesOf(scope: string, error: unknown): PackageIssue[] {

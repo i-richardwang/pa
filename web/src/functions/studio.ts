@@ -1,0 +1,190 @@
+import { KernelError } from "@pa/kernel";
+import {
+  type AgentSessionRecord,
+  type AgentSessionView,
+  type ArtifactView,
+  type BaselineComparison,
+  type CertifiedUnitView,
+  type CrystalBoxPayload,
+  type CsvExportResult,
+  type DrilldownPage,
+  EntityIdSchema,
+  type KernelOrgDirectoryView,
+  type ResolvedPins,
+} from "@pa/kernel/protocol";
+import { NotFoundError } from "@pa/server/errors";
+import type {
+  artifactRunInput,
+  crystallizeInput,
+  inspectRecordsInput,
+  rerunCardInput,
+  saveArtifactInput,
+} from "@pa/server/kernel";
+import { createServerFn } from "@tanstack/react-start";
+import { z } from "zod";
+import { access } from "./access";
+import { byId, byRunId, kernelInput, validate, type Wire, wire } from "./inputs";
+
+type KernelOutcome<T> = ({ ok: true } & T) | { ok: false; diagnostics: KernelError["diagnostics"] };
+
+/** A kernel diagnostic outcome becomes the console's 422 error with its diagnostics. */
+function settled<T>(outcome: KernelOutcome<T>): T {
+  if (!outcome.ok) throw new KernelError(outcome.diagnostics);
+  return outcome;
+}
+
+/** Whether the built-in agent is configured; without it Studio runs as a quick launcher. */
+export const getStudioContextFn = createServerFn({ method: "GET" }).handler(async () => {
+  const { runtime } = await access();
+  return { agent_enabled: !!runtime.agent };
+});
+
+export const listCertifiedUnitsFn = createServerFn({ method: "GET" }).handler(
+  async (): Promise<Wire<CertifiedUnitView[]>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.kernel.listCertifiedUnits(principal));
+  },
+);
+
+export const getWorkspaceFn = createServerFn({ method: "GET" }).handler(async () => {
+  const { runtime, principal } = await access();
+  const { sources, publication_version } = await runtime.kernel.discoverWorkspace(principal, {
+    include_instructions: false,
+  });
+  return { sources, publication_version };
+});
+
+export const getOrgDirectoryFn = createServerFn({ method: "GET" }).handler(
+  async (): Promise<Wire<KernelOrgDirectoryView>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.kernel.getOrgDirectory(principal));
+  },
+);
+
+/** Runs a certified unit at the latest clock unless one is given, and renders its card. */
+export const runUnitFn = createServerFn({ method: "POST" })
+  .validator(
+    validate(
+      z.strictObject({
+        unit_id: EntityIdSchema,
+        clock: z.unknown().optional(),
+        params: z.record(z.string(), z.unknown()).optional(),
+      }),
+    ),
+  )
+  .handler(async ({ data }): Promise<Wire<CrystalBoxPayload>> => {
+    const { runtime, principal } = await access();
+    const run = settled(
+      await runtime.kernel.analyze(principal, {
+        mode: "certified",
+        unit_id: data.unit_id,
+        clock: data.clock ?? { kind: "latest" },
+        ...(data.params && { params: data.params }),
+      }),
+    );
+    return wire(await runtime.kernel.getCrystalPayload(principal, run.run_id));
+  });
+
+export const getCardFn = createServerFn({ method: "GET" })
+  .validator(validate(byRunId))
+  .handler(async ({ data }): Promise<Wire<CrystalBoxPayload>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.kernel.getCrystalPayload(principal, data.run_id));
+  });
+
+export const rerunCardFn = createServerFn({ method: "POST" })
+  .validator(kernelInput<z.input<typeof rerunCardInput>>())
+  .handler(async ({ data }): Promise<Wire<CrystalBoxPayload>> => {
+    const { runtime, principal } = await access();
+    return wire(settled(await runtime.kernel.rerunCard(principal, data)).payload);
+  });
+
+export const compareBaselineFn = createServerFn({ method: "POST" })
+  .validator(validate(byRunId))
+  .handler(async ({ data }): Promise<Wire<BaselineComparison>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.kernel.compareBaseline(principal, data));
+  });
+
+/** Real-name records behind one cell: served to the authorized console only, never to an agent. */
+export const inspectRecordsFn = createServerFn({ method: "POST" })
+  .validator(kernelInput<z.input<typeof inspectRecordsInput>>())
+  .handler(async ({ data }): Promise<Wire<DrilldownPage>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.kernel.inspectRecords(principal, data));
+  });
+
+export const exportCsvFn = createServerFn({ method: "POST" })
+  .validator(validate(byRunId))
+  .handler(async ({ data }): Promise<Wire<CsvExportResult>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.kernel.exportCsv(principal, data));
+  });
+
+export const saveArtifactFn = createServerFn({ method: "POST" })
+  .validator(kernelInput<z.input<typeof saveArtifactInput>>())
+  .handler(async ({ data }): Promise<Wire<ArtifactView>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.kernel.saveArtifact(principal, data));
+  });
+
+export const listArtifactsFn = createServerFn({ method: "GET" }).handler(
+  async (): Promise<Wire<ArtifactView[]>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.kernel.listArtifacts(principal));
+  },
+);
+
+export const archiveArtifactFn = createServerFn({ method: "POST" })
+  .validator(validate(byId))
+  .handler(async ({ data }): Promise<Wire<ArtifactView>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.kernel.archiveArtifact(principal, data.id));
+  });
+
+export const runArtifactFn = createServerFn({ method: "POST" })
+  .validator(kernelInput<z.input<typeof artifactRunInput>>())
+  .handler(
+    async ({
+      data,
+    }): Promise<Wire<{ payload: CrystalBoxPayload; resolved_pins: ResolvedPins }>> => {
+      const { runtime, principal } = await access();
+      const { payload, resolved_pins } = settled(
+        await runtime.kernel.runArtifactCard(principal, data),
+      );
+      return wire({ payload, resolved_pins });
+    },
+  );
+
+/** Promotes a run to an official certified unit; the kernel gates it on live assertions. */
+export const crystallizeFn = createServerFn({ method: "POST" })
+  .validator(kernelInput<z.input<typeof crystallizeInput>>())
+  .handler(async ({ data }) => {
+    const { runtime, principal } = await access("admin");
+    return wire(await runtime.kernel.crystallize(principal, data));
+  });
+
+export const listAgentSessionsFn = createServerFn({ method: "GET" }).handler(
+  async (): Promise<Wire<AgentSessionRecord[]>> => {
+    const { runtime, principal } = await access();
+    return wire((await runtime.agent?.listSessions(principal)) ?? []);
+  },
+);
+
+export const getAgentSessionFn = createServerFn({ method: "GET" })
+  .validator(validate(byId))
+  .handler(async ({ data }): Promise<Wire<AgentSessionView>> => {
+    const { runtime, principal } = await access();
+    const session = await runtime.agent?.getSession(principal, data.id);
+    if (!session) throw new NotFoundError("会话不存在或已删除");
+    return wire(session);
+  });
+
+export const deleteAgentSessionFn = createServerFn({ method: "POST" })
+  .validator(validate(byId))
+  .handler(async ({ data }) => {
+    const { runtime, principal } = await access();
+    if (!runtime.agent?.deleteSession(principal, data.id))
+      throw new NotFoundError("会话不存在或已删除");
+    return { ok: true };
+  });

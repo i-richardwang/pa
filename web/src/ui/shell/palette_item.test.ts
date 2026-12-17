@@ -6,79 +6,89 @@ import {
   visibleNavGroups,
   visibleNavItems,
 } from "./navigation.ts";
-import { buildPaletteGroups, itemLabel, itemText, type PaletteItem } from "./palette_item.tsx";
+import {
+  buildPaletteGroups,
+  itemHint,
+  itemLabel,
+  itemText,
+  type PaletteItem,
+  paletteItemPath,
+} from "./palette_item.tsx";
+import { buildPaletteSources } from "./palette_sources.ts";
 
-test("术语别名和指标域别名都能在命令面板中搜到", () => {
-  const term: PaletteItem = {
-    kind: "business_term",
-    id: "t1",
-    canonicalTerm: "主动离职",
-    aliases: ["自愿离职"],
-    definition: "由员工主动提出的离职事件。",
+test("官方积木可按标题、标识和说明搜索，选择后在工作台打开", () => {
+  const unit: PaletteItem = {
+    kind: "unit",
+    id: "active_headcount",
+    title: "在职人数",
+    description: "月末在职正式员工",
   };
-  expect(itemText(term)).toContain("自愿离职");
-  expect(itemText({ ...term, aliases: [] })).not.toContain("自愿离职");
-  expect(itemLabel(term)).toBe("主动离职");
-
-  const domain: PaletteItem = {
-    kind: "metric_domain",
-    id: "metric_domain:turnover",
-    title: "人员流动",
-    synonyms: ["Turnover"],
-  };
-  expect(itemText(domain)).toContain("Turnover");
-  expect(itemLabel(domain)).toBe("人员流动");
+  expect(itemText(unit)).toBe("在职人数 active_headcount 月末在职正式员工");
+  expect(itemLabel(unit)).toBe("在职人数");
+  expect(paletteItemPath(unit)).toBe("/studio?unit=active_headcount");
 });
 
-test("成员的语义 id 可被搜索，但不显示在标签里", () => {
-  const member: PaletteItem = {
-    kind: "member",
-    name: "dimension:work_location",
-    title: "工作地点",
-    memberKind: "dimension",
-  };
-  expect(itemText(member)).toBe("工作地点 dimension:work_location");
-  expect(itemLabel(member)).toBe("工作地点");
-});
-
-test("命令面板按快捷操作、看板、报告、指标、维度、业务术语分组且隐藏空组", () => {
-  const groups = buildPaletteGroups(
-    {
-      boards: [{ id: "b1", name: "人力总览" }],
-      reports: [{ id: "r1", name: "离职趋势" }],
-      measures: [{ id: "headcount", title: "在职人数" }],
-      dimensions: [{ id: "work_location", title: "工作地点" }],
-      businessTerms: [
-        { id: "t1", canonicalTerm: "主动离职", aliases: ["自愿离职"], definition: "定义" },
-      ],
-    },
-    visibleNavItems(false),
-    { hasAccount: true, hasKeys: true },
+test("画布按预设标注类型，已存卡片在工作台按卡片打开", () => {
+  const report: PaletteItem = { kind: "board", id: "b 1", title: "组织健康", preset: "report" };
+  expect(itemHint(report)).toBe("定稿汇报");
+  expect(itemHint({ ...report, preset: "dashboard" })).toBe("画布");
+  expect(paletteItemPath(report)).toBe("/boards/b%201");
+  expect(paletteItemPath({ kind: "artifact", id: "a1", title: "离职率" })).toBe(
+    "/studio?artifact=a1",
   );
-
-  expect(groups.map((g) => g.value)).toEqual([
-    "快捷操作",
-    "看板",
-    "报告",
-    "指标",
-    "维度",
-    "业务术语",
-  ]);
-  expect(groups[0]?.items.some((i) => i.kind === "action" && i.label === "新建探索")).toBe(true);
+  expect(paletteItemPath({ kind: "settings", tab: "keys" })).toBeNull();
 });
 
-test("导航分组按管理员权限裁剪并匹配 History API 路径", () => {
-  const userGroups = visibleNavGroups(false);
-  const adminGroups = visibleNavGroups(true);
+test("命令面板按快捷操作、官方积木、画布、已存卡片分组且隐藏空组", () => {
+  const sources = buildPaletteSources({
+    units: [
+      {
+        id: "active_headcount",
+        version: "1",
+        title: "在职人数",
+        params: [],
+        output: "by_org",
+        node_ids: [],
+        sources: ["employee_snapshot"],
+        calls: [],
+        assertion_count: 3,
+      },
+    ],
+    boards: [],
+    artifacts: undefined,
+    isLoading: false,
+  });
+  expect(sources.artifacts).toBeNull();
+  const groups = buildPaletteGroups(sources, visibleNavItems(false), {
+    hasAccount: true,
+    hasKeys: true,
+  });
+  expect(groups.map((g) => g.value)).toEqual(["快捷操作", "官方积木"]);
+  expect(groups[0]?.items.some((i) => i.kind === "action" && i.label === "新建分析")).toBe(true);
+  expect(groups[1]?.items[0]).toEqual({
+    kind: "unit",
+    id: "active_headcount",
+    title: "在职人数",
+    description: "",
+  });
+});
 
-  expect(userGroups.some((g) => g.id === "admin")).toBe(false);
-  expect(adminGroups.some((g) => g.id === "admin")).toBe(true);
+test("导航为工作台、画布、积木库，系统管理仅管理员可见", () => {
+  expect(visibleNavItems(false).map((item) => item.label)).toEqual(["工作台", "画布", "积木库"]);
+  expect(visibleNavGroups(false).some((g) => g.id === "admin")).toBe(false);
+  expect(visibleNavItems(true).map((item) => item.path)).toEqual([
+    "/studio",
+    "/boards",
+    "/units",
+    "/admin",
+  ]);
 
-  expect(isNavPathActive("/reports/abc", "/reports")).toBe(true);
-  expect(isNavPathActive("/reports-archive", "/reports")).toBe(false);
-  expect(isNavPathActive("/boards/123?tab=1", "/boards")).toBe(true);
+  expect(isNavPathActive("/boards/abc", "/boards")).toBe(true);
+  expect(isNavPathActive("/boards-archive", "/boards")).toBe(false);
+  expect(isNavPathActive("/studio?unit=x", "/studio")).toBe(true);
 
-  expect(resolveNavPath("/admin", false)).toBe("/boards");
+  expect(resolveNavPath("/admin", false)).toBe("/studio");
   expect(resolveNavPath("/admin", true)).toBe("/admin");
-  expect(routeTitle("/catalog/metrics", visibleNavItems(false))).toBe("数据字典");
+  expect(routeTitle("/units", visibleNavItems(false))).toBe("积木库");
+  expect(routeTitle("/missing", visibleNavItems(false))).toBe("工作台");
 });

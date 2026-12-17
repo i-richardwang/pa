@@ -1,9 +1,8 @@
 import { LoadingMark } from "@pa/result-view";
-import type { CatalogDto, FeedbackGroupDto } from "@pa/semantic";
+import type { FeedbackGroup, FeedbackStatus } from "@pa/kernel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { BookPlusIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, XIcon } from "lucide-react";
 import { type ReactElement, useEffect, useId, useState } from "react";
-import { TermEditorDialog, type TermFeedbackPrefill } from "#/features/catalog";
 import { errorText } from "#/lib/errors";
 import { feedbackQueryOptions, useResolveFeedbackMutation } from "#/queries";
 import {
@@ -34,6 +33,7 @@ import {
   Textarea,
   toastManager,
 } from "#/ui/index";
+import { TermEditorDialog, type TermFeedbackPrefill } from "./TermEditorDialog";
 import { formatAdminDateTime } from "./users_guard";
 
 type FeedbackStatusFilter = "open" | "accepted" | "rejected" | "all";
@@ -45,13 +45,13 @@ const STATUS_OPTIONS: ReadonlyArray<{ value: FeedbackStatusFilter; label: string
   { value: "all", label: "全部" },
 ];
 
-const STATUS_LABEL: Record<FeedbackGroupDto["status"], string> = {
+const STATUS_LABEL: Record<FeedbackStatus, string> = {
   open: "待处理",
   accepted: "已处理",
   rejected: "已忽略",
 };
 
-const STATUS_VARIANT: Record<FeedbackGroupDto["status"], "warning" | "success" | "neutral"> = {
+const STATUS_VARIANT: Record<FeedbackStatus, "warning" | "success" | "neutral"> = {
   open: "warning",
   accepted: "success",
   rejected: "neutral",
@@ -64,11 +64,11 @@ const SORT_OPTIONS = [
 ] as const;
 
 type ResolveTarget = {
-  group: FeedbackGroupDto;
+  group: FeedbackGroup;
   decision: "accepted" | "rejected";
 };
 
-export function FeedbackPanel({ catalog }: { catalog: CatalogDto | null }): ReactElement {
+export function FeedbackPanel(): ReactElement {
   const [statusFilter, setStatusFilter] = useState<FeedbackStatusFilter>("open");
   const [sort, setSort] = useState<(typeof SORT_OPTIONS)[number]["value"]>("last_seen");
   const [offset, setOffset] = useState(0);
@@ -290,7 +290,6 @@ export function FeedbackPanel({ catalog }: { catalog: CatalogDto | null }): Reac
       <ResolveFeedbackDialog onClose={() => setResolveTarget(null)} target={resolveTarget} />
 
       <TermEditorDialog
-        catalog={catalog}
         feedback={termFeedback}
         onOpenChange={(open) => {
           if (!open) setTermFeedback(null);

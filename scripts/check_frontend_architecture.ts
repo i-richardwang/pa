@@ -25,10 +25,9 @@ const PROTOCOL_ROUTE_FILES = new Set([
   "web/src/routes/healthz.ts",
   "web/src/routes/readyz.ts",
   "web/src/routes/mcp.ts",
-  "web/src/routes/mcp.v3.ts",
   "web/src/routes/[.]well-known.$.ts",
   "web/src/routes/api.auth.$.ts",
-  "web/src/routes/export.$ticket.ts",
+  "web/src/routes/api.agent.stream.ts",
 ]);
 
 type WebLayer =
@@ -50,7 +49,6 @@ type WebLayer =
 
 type GuardedTarget =
   | WebLayer
-  | "@pa/semantic"
   | "@pa/result-view"
   | "@pa/kernel/protocol"
   | "@pa/kernel"
@@ -60,12 +58,11 @@ type GuardedTarget =
   | "@base-ui/react";
 
 const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
-  lib: new Set<GuardedTarget>(["lib", "@pa/semantic", "@pa/kernel/protocol"]),
+  lib: new Set<GuardedTarget>(["lib", "@pa/kernel/protocol"]),
   "ui/primitives": new Set<GuardedTarget>([
     "ui/primitives",
     "lib",
     "@pa/result-view",
-    "@pa/semantic",
     "@pa/kernel/protocol",
     "@base-ui/react",
   ]),
@@ -74,7 +71,6 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "ui/primitives",
     "lib",
     "@pa/result-view",
-    "@pa/semantic",
     "@pa/kernel/protocol",
   ]),
   "ui/shell": new Set<GuardedTarget>([
@@ -83,7 +79,6 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "ui/primitives",
     "lib",
     "@pa/result-view",
-    "@pa/semantic",
     "@pa/kernel/protocol",
   ]),
   "ui/barrel": new Set<GuardedTarget>([
@@ -92,20 +87,18 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "ui/primitives",
     "lib",
     "@pa/result-view",
-    "@pa/semantic",
     "@pa/kernel/protocol",
   ]),
   functions: new Set<GuardedTarget>([
     "functions",
     "lib",
-    "@pa/semantic",
     "@pa/kernel/protocol",
     "@pa/kernel",
     "@pa/server/protocol",
     "@pa/server/runtime",
     "@pa/server/*",
   ]),
-  queries: new Set<GuardedTarget>(["queries", "functions", "lib", "@pa/semantic"]),
+  queries: new Set<GuardedTarget>(["queries", "functions", "lib", "@pa/kernel/protocol"]),
   features: new Set<GuardedTarget>([
     "features",
     "ui/barrel",
@@ -115,7 +108,6 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "queries",
     "lib",
     "@pa/result-view",
-    "@pa/semantic",
     "@pa/kernel/protocol",
   ]),
   routes: new Set<GuardedTarget>([
@@ -129,34 +121,25 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "lib",
     "styles",
     "@pa/result-view",
-    "@pa/semantic",
     "@pa/kernel/protocol",
   ]),
   "routes/protocol": new Set<GuardedTarget>([
     "routes/protocol",
     "lib",
-    "@pa/semantic",
     "@pa/server/protocol",
     "@pa/server/runtime",
   ]),
-  widgets: new Set<GuardedTarget>([
-    "widgets",
-    "lib",
-    "@pa/result-view",
-    "@pa/semantic",
-    "@pa/kernel/protocol",
-  ]),
+  widgets: new Set<GuardedTarget>(["widgets", "lib", "@pa/result-view", "@pa/kernel/protocol"]),
   "server-entry": new Set<GuardedTarget>([
     "functions",
     "lib",
-    "@pa/semantic",
     "@pa/kernel/protocol",
     "@pa/kernel",
     "@pa/server/protocol",
     "@pa/server/runtime",
     "@pa/server/*",
   ]),
-  router: new Set<GuardedTarget>(["queries", "lib", "routes", "route-tree", "@pa/semantic"]),
+  router: new Set<GuardedTarget>(["queries", "lib", "routes", "route-tree", "@pa/kernel/protocol"]),
   styles: new Set<GuardedTarget>(["styles"]),
   "route-tree": new Set<GuardedTarget>(["routes", "routes/protocol"]),
 };
@@ -252,9 +235,6 @@ function classifyWebPath(repoRelPath: string): WebLayer | null {
 }
 
 function classifyPackageTarget(specifier: string): GuardedTarget | null {
-  if (specifier === "@pa/semantic" || specifier.startsWith("@pa/semantic/")) {
-    return "@pa/semantic";
-  }
   if (specifier === "@pa/result-view" || specifier.startsWith("@pa/result-view/")) {
     return "@pa/result-view";
   }
@@ -434,8 +414,7 @@ export function analyzeFile(file: string, code: string): ParsedFile {
   const specifiers: SpecifierRef[] = [];
 
   const isWeb = file.startsWith("web/src/");
-  const isBrowserPkg =
-    file.startsWith("packages/semantic/src/") || file.startsWith("packages/result-view/src/");
+  const isBrowserPkg = file.startsWith("packages/result-view/src/");
   const webLayer = isWeb ? classifyWebPath(file) : null;
 
   if (isWeb && !webLayer) {
@@ -484,7 +463,7 @@ export function analyzeFile(file: string, code: string): ParsedFile {
       });
     }
 
-    // Rule 7: Zero node:* or bun:* imports in packages/semantic/src/ and packages/result-view/src/
+    // Rule 7: Zero node:* or bun:* imports in packages/result-view/src/
     if (isBrowserPkg && isRuntimeBuiltinSpecifier(specifier)) {
       violations.push({
         file,
@@ -821,11 +800,7 @@ function walkSourceFiles(rootDir: string): string[] {
 }
 
 function checkRepository(): { fileCount: number; violations: Violation[] } {
-  const scanRoots = [
-    resolve(REPO_ROOT, "web/src"),
-    resolve(REPO_ROOT, "packages/semantic/src"),
-    resolve(REPO_ROOT, "packages/result-view/src"),
-  ];
+  const scanRoots = [resolve(REPO_ROOT, "web/src"), resolve(REPO_ROOT, "packages/result-view/src")];
 
   const files = scanRoots.flatMap((dir) => walkSourceFiles(dir));
   const parsedWebFiles: ParsedFile[] = [];
@@ -858,7 +833,7 @@ function runSelfTest(): void {
   assertSelfTest(
     analyzeFile(
       "web/src/features/demo/Page.tsx",
-      `import { runQuery } from "#/functions/query";`,
+      `import { getSession } from "#/functions/session";`,
     ).violations.some((v) => v.rule === "layer-dag"),
     "features -> functions rejected",
   );
@@ -869,9 +844,9 @@ function runSelfTest(): void {
     "widgets -> styles/app.css rejected",
   );
   assertSelfTest(
-    analyzeFile("web/src/lib/helper.ts", `import type { SemanticQuery } from "@pa/semantic";`)
+    analyzeFile("web/src/lib/helper.ts", `import type { AgentEvent } from "@pa/kernel/protocol";`)
       .violations.length === 0,
-    "lib -> @pa/semantic allowed",
+    "lib -> @pa/kernel/protocol allowed",
   );
   assertSelfTest(
     analyzeFile("web/src/routes/healthz.ts", `import { handleHealthz } from "@pa/server/protocol";`)
@@ -1012,10 +987,10 @@ function runSelfTest(): void {
   // Rule 7: node:* / bun:* in browser packages
   assertSelfTest(
     analyzeFile(
-      "packages/semantic/src/bad.ts",
+      "packages/result-view/src/bad.ts",
       `import { readFile } from "node:fs";`,
     ).violations.some((v) => v.rule === "no-runtime-builtin-in-browser-package"),
-    "node:* in packages/semantic rejected",
+    "node:* in packages/result-view rejected",
   );
   assertSelfTest(
     analyzeFile(

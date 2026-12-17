@@ -11,8 +11,9 @@ const requireSession = createMiddleware().server(
   async ({ request, pathname, handlerType, next }) => {
     if (
       handlerType === "serverFn" ||
-      ["/healthz", "/readyz", "/login", "/mcp"].includes(pathname) ||
-      ["/.well-known/", "/api/auth/", "/export/"].some((prefix) => pathname.startsWith(prefix))
+      // Protocol routes authenticate themselves and answer with JSON or JSON-RPC envelopes.
+      ["/healthz", "/readyz", "/login", "/mcp", "/api/agent/stream"].includes(pathname) ||
+      ["/.well-known/", "/api/auth/"].some((prefix) => pathname.startsWith(prefix))
     )
       return next();
     const runtime = await getSharedRuntime();
@@ -22,7 +23,10 @@ const requireSession = createMiddleware().server(
       } catch (error) {
         if (!(error instanceof UnauthorizedError)) throw error;
         if (request.method !== "GET" && request.method !== "HEAD")
-          return Response.json({ code: "UNAUTHORIZED", message: error.message }, { status: 401 });
+          return Response.json(
+            { error: { code: "UNAUTHORIZED", message: error.message } },
+            { status: 401 },
+          );
         const url = new URL(request.url);
         return new Response(null, {
           status: 302,

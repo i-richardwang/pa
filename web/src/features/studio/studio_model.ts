@@ -1,0 +1,190 @@
+import type {
+  AgentEvent,
+  AgentSessionView,
+  AgentToolStatus,
+  CrystalBoxPayload,
+  KernelCell,
+  Scalar,
+} from "@pa/kernel/protocol";
+
+export type StudioSearch = {
+  /** Run a certified unit at its latest clock. */
+  unit?: string;
+  /** Replay a saved artifact under its pins. */
+  artifact?: string;
+  /** Run a certified unit and hand it to the agent as the base of a derivation. */
+  fork?: string;
+  /** Reopen an agent conversation. */
+  session?: string;
+};
+
+export function validateStudioSearch(search: Record<string, unknown>): StudioSearch {
+  const pick = (value: unknown) =>
+    typeof value === "string" && value.trim() && value.length <= 300 ? value.trim() : undefined;
+  const result: StudioSearch = {};
+  for (const key of ["unit", "artifact", "fork", "session"] as const) {
+    const value = pick(search[key]);
+    if (value) result[key] = value;
+  }
+  return result;
+}
+
+export type ChatTool = { call_id: string; title: string; status: AgentToolStatus };
+export type ChatCard = { run_id: string; payload: CrystalBoxPayload | null; reason?: string };
+export type ChatTurn = {
+  key: string;
+  role: "user" | "assistant";
+  text: string;
+  tools: ChatTool[];
+  cards: ChatCard[];
+  error?: string;
+};
+
+export function userTurn(key: string, text: string): ChatTurn {
+  return { key, role: "user", text, tools: [], cards: [] };
+}
+
+export function assistantTurn(key: string): ChatTurn {
+  return { key, role: "assistant", text: "", tools: [], cards: [] };
+}
+
+/** Folds one streamed event into the transcript's trailing assistant turn. */
+export function applyAgentEvent(turns: readonly ChatTurn[], event: AgentEvent): ChatTurn[] {
+  const last = turns.at(-1);
+  if (last?.role !== "assistant") return [...turns];
+  let next: ChatTurn = last;
+  switch (event.type) {
+    case "text_delta":
+      next = { ...last, text: last.text + event.delta };
+      break;
+    case "tool_status": {
+      const tool = { call_id: event.call_id, title: event.title, status: event.status };
+      const exists = last.tools.some((t) => t.call_id === event.call_id);
+      next = {
+        ...last,
+        tools: exists
+          ? last.tools.map((t) => (t.call_id === event.call_id ? tool : t))
+          : [...last.tools, tool],
+      };
+      break;
+    }
+    case "card":
+      next = {
+        ...last,
+        cards: [
+          ...last.cards.filter((c) => c.run_id !== event.run_id),
+          { run_id: event.run_id, payload: event.payload },
+        ],
+      };
+      break;
+    case "error":
+      next = { ...last, error: event.message };
+      break;
+    case "session":
+    case "done":
+      return [...turns];
+  }
+  return [...turns.slice(0, -1), next];
+}
+
+export function turnsFromSession(session: AgentSessionView): ChatTurn[] {
+  return session.turns.map((turn) => ({
+    key: `turn-${turn.id}`,
+    role: turn.role,
+    text: turn.content,
+    tools: [],
+    cards: turn.cards.map((card) =>
+      card.unavailable
+        ? { run_id: card.run_id, payload: null, reason: card.reason }
+        : { run_id: card.run_id, payload: card.payload },
+    ),
+  }));
+}
+
+// Saved-card pins --------------------------------------------------------------------------------
+
+export type PinForm = {
+  title: string;
+  description: string;
+  visibility: "private" | "shared";
+  logic_mode: "pinned" | "follow";
+  vintage_mode: "pinned" | "latest";
+  clock_mode: "fixed" | "relative";
+  relative: { kind: "latest" } | { kind: "trailing"; count: number; unit: "month" | "year" };
+};
+
+export const PIN_LABELS = {
+  logic: { pinned: "锁定当前逻辑版本", follow: "跟随官方积木升级" },
+  vintage: { pinned: "锁定当前数据发布", latest: "始终读取最新发布" },
+  clock: { fixed: "固定观察时点", relative: "相对时点滚动" },
+} as const;
+
+export function defaultPinForm(payload: CrystalBoxPayload): PinForm {
+  return {
+    title: payload.title,
+    description: "",
+    visibility: "private",
+    logic_mode: "pinned",
+    vintage_mode: "pinned",
+    clock_mode: "fixed",
+    relative: { kind: "latest" },
+  };
+}
+
+export function saveArtifactInput(runId: string, form: PinForm) {
+  return {
+    run_id: runId,
+    title: form.title.trim() || undefined,
+    ...(form.description.trim() && { description: form.description.trim() }),
+    visibility: form.visibility,
+    logic_mode: form.logic_mode,
+    vintage_mode: form.vintage_mode,
+    clock_mode: form.clock_mode,
+    ...(form.clock_mode === "relative" && { relative_clock: form.relative }),
+  };
+}
+
+// Crystallize ------------------------------------------------------------------------------------
+
+export type AssertionDraft = {
+  id: string;
+  description: string;
+  column: string;
+  row_where: Record<string, Scalar>;
+  expect: number;
+};
+
+function cellScalar(cell: KernelCell | undefined): Scalar {
+  return cell?.value ?? null;
+}
+
+/**
+ * A regression assertion pinned to the first non-suppressed numeric measure the card shows, so an
+ * admin starts from a value the live data reproduces today.
+ */
+export function suggestAssertion(payload: CrystalBoxPayload): AssertionDraft | null {
+  // Clock and dimension cells together locate one row of a multi-row result.
+  const keys = payload.columns.filter((c) => c.role !== "measure");
+  const measures = payload.columns.filter((c) => c.role === "measure");
+  for (const row of payload.rows) {
+    for (const measure of measures) {
+      const value = cellScalar(row[measure.key]);
+      if (typeof value !== "number" || row[measure.key]?.suppressed) continue;
+      const row_where: AssertionDraft["row_where"] = {};
+      for (const key of keys) row_where[key.key] = cellScalar(row[key.key]);
+      return {
+        id: `${measure.key}_baseline`.replace(/[^a-z0-9_]/g, "_").replace(/^[^a-z]+/, "m_"),
+        description: `${measure.title}与认证时的取值一致`,
+        column: measure.key,
+        row_where,
+        expect: value,
+      };
+    }
+  }
+  return null;
+}
+
+export function suggestUnitId(payload: CrystalBoxPayload): string {
+  const base = payload.unit_id.replace(/[^a-z0-9_]/g, "_").replace(/^[^a-z]+/, "u_");
+  return payload.trust_badge === "certified" ? `${base}_v2` : base;
+}

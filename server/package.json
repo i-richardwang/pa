@@ -18,7 +18,6 @@
     "yaml": "2.9.0",
     "zod": "4.6.7",
     "@duckdb/node-api": "2.0.1-r.1",
-    "@pa/semantic": "workspace:*",
     "@pa/kernel": "workspace:*"
   },
   "exports": {
@@ -48,9 +47,9 @@
       "default": "./dist/core/auth.js"
     },
     "./errors": {
-      "types": "./src/engine/errors.ts",
-      "bun": "./src/engine/errors.ts",
-      "default": "./dist/engine/errors.js"
+      "types": "./src/platform/errors.ts",
+      "bun": "./src/platform/errors.ts",
+      "default": "./dist/platform/errors.js"
     },
     "./config": {
       "types": "./src/config.ts",
@@ -62,30 +61,15 @@
       "bun": "./src/core/contracts.ts",
       "default": "./dist/core/contracts.js"
     },
-    "./mcp": {
-      "types": "./src/interfaces/mcp_server.ts",
-      "bun": "./src/interfaces/mcp_server.ts",
-      "default": "./dist/interfaces/mcp_server.js"
-    },
     "./kernel": {
       "types": "./src/kernel/index.ts",
       "bun": "./src/kernel/index.ts",
       "default": "./dist/kernel/index.js"
     },
-    "./kernel-mcp": {
-      "types": "./src/kernel/mcp_v3.ts",
-      "bun": "./src/kernel/mcp_v3.ts",
-      "default": "./dist/kernel/mcp_v3.js"
-    },
     "./trusted-proxies": {
       "types": "./src/trusted_proxies.ts",
       "bun": "./src/trusted_proxies.ts",
       "default": "./dist/trusted_proxies.js"
-    },
-    "./engine/*": {
-      "types": "./src/engine/*.ts",
-      "bun": "./src/engine/*.ts",
-      "default": "./dist/engine/*.js"
     },
     "./cli/*": {
       "types": "./src/cli/*.ts",

@@ -1,11 +1,16 @@
+import { EntityIdSchema } from "@pa/kernel/protocol";
 import { z } from "zod";
-import { name } from "@pa/semantic";
-import { EngineError, ForbiddenError, NotFoundError, ValidationError } from "../engine/errors.ts";
-import { describeError } from "../core/contracts.ts";
+import { streamAgentResponse } from "../agent/http.ts";
 import type { Config } from "../config.ts";
+import { describeError } from "../core/contracts.ts";
+import { serveKernelMcp } from "../kernel/mcp.ts";
+import {
+  ForbiddenError,
+  NotFoundError,
+  PlatformError,
+  ValidationError,
+} from "../platform/errors.ts";
 import { getSharedRuntime, type Runtime } from "../runtime.ts";
-import { serveKernelMcp } from "../kernel/mcp_v3.ts";
-import { serveMcp } from "./mcp_server.ts";
 
 export const REQUEST_BODY_LIMIT = 1024 * 1024;
 function enforceOrigin(request: Request, config: Config) {
@@ -35,7 +40,7 @@ function applyCorsHeaders(headers: Headers, request: Request, config: Config) {
   );
 }
 async function readBody(request: Request) {
-  const tooLarge = () => new EngineError(413, "请求内容超过大小限制");
+  const tooLarge = () => new PlatformError(413, "请求内容超过大小限制");
   if (Number(request.headers.get("Content-Length")) > REQUEST_BODY_LIMIT) throw tooLarge();
   const reader = request.body?.getReader();
   if (!reader) return undefined;
@@ -70,10 +75,7 @@ async function readJsonObject(request: Request) {
     throw new ValidationError("请求内容必须是 JSON 对象");
   }
 }
-type Dependencies = Pick<
-  Runtime,
-  "config" | "db" | "engine" | "services" | "identity" | "auth" | "capabilities"
-> & { kernel?: Runtime["kernel"] };
+type Dependencies = Pick<Runtime, "config" | "db" | "kernel" | "agent" | "identity" | "auth">;
 type Action = (r: Request, rt: Dependencies) => Response | Promise<Response>;
 function handler(
   action: Action,
@@ -138,7 +140,8 @@ export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
       async (_req, rt) => {
         try {
           rt.db.prepare("SELECT 1").get();
-          return Response.json(await rt.engine.health());
+          await rt.kernel.ready();
+          return Response.json({ ok: true });
         } catch {
           return Response.json({ ok: false }, { status: 503 });
         }
@@ -148,24 +151,24 @@ export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
     ),
     handleMcp: handler(
       (req, rt) =>
-        rt.identity.mcp(req, (p) =>
-          serveMcp(req, p, rt.capabilities, rt.services, !!rt.auth, rt.config.webDir),
-        ),
+        rt.identity.mcp(req, (p) => serveKernelMcp(req, p, rt.kernel, !!rt.auth, rt.config.webDir)),
       ["GET", "POST", "DELETE"],
       runtime,
       true,
     ),
-    handleKernelMcp: handler(
-      (req, rt) => {
-        const kernel = rt.kernel;
-        if (!kernel) throw new NotFoundError("PA Kernel v3 语义包未配置");
-        return rt.identity.mcp(req, (p) =>
-          serveKernelMcp(req, p, kernel, !!rt.auth, rt.config.webDir),
+    handleAgentStream: handler(
+      async (req, rt) => {
+        const principal = await rt.identity.session(req.headers);
+        if (!rt.agent)
+          throw new PlatformError(503, "未配置内置智能体模型，工作台以官方积木速选模式运行");
+        if (!req.headers.get("Content-Type")?.startsWith("application/json"))
+          throw new PlatformError(415, "对话请求须使用 application/json");
+        return streamAgentResponse(
+          rt.agent.respond(principal, await readJsonObject(req), req.signal),
         );
       },
-      ["GET", "POST", "DELETE"],
+      ["POST"],
       runtime,
-      true,
     ),
     handleWellKnown: handler(
       (req, { auth }) => {
@@ -182,7 +185,7 @@ export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
         if (!auth || !authPath.test(path)) throw new NotFoundError("认证接口不可用");
         if (req.method === "POST" && path === "/api/auth/oauth2/public-client") {
           const input = z
-            .strictObject({ client_id: name, oauth_query: z.string().min(1) })
+            .strictObject({ client_id: EntityIdSchema, oauth_query: z.string().min(1) })
             .parse(await readJsonObject(req));
           return Response.json(
             await auth.api.getOAuthClientPublicPrelogin({ body: input, headers: req.headers }),
@@ -193,29 +196,13 @@ export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
       ["GET", "POST"],
       runtime,
     ),
-    handleExportDownload: handler(
-      async (req, { identity, services }) => {
-        const ticket = new URL(req.url).pathname.match(/^\/export\/([^/]+)$/)?.[1];
-        if (!ticket) throw new NotFoundError("导出链接无效");
-        const p = await identity.exportDownload(req);
-        return new Response(await services.query.downloadExport(p, ticket), {
-          headers: {
-            "Content-Type": "text/csv; charset=utf-8",
-            "Content-Disposition": 'attachment; filename="pa_export.csv"',
-          },
-        });
-      },
-      ["GET"],
-      runtime,
-    ),
   };
 }
 export const {
   handleHealthz,
   handleReadyz,
   handleMcp,
-  handleKernelMcp,
+  handleAgentStream,
   handleWellKnown,
   handleAuth,
-  handleExportDownload,
 } = createProtocolHandlers(getSharedRuntime);

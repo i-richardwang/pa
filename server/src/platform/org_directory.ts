@@ -1,5 +1,6 @@
 import type { DuckDBInstance } from "@duckdb/node-api";
 import { quoteIdent, tableSql, type Catalog, type GovernancePolicy } from "@pa/kernel";
+import type { KernelOrgDepartment, KernelOrgDirectoryView } from "@pa/kernel/protocol";
 import { grantCovers, orgGrant, type Principal } from "./principal.ts";
 
 /**
@@ -7,20 +8,6 @@ import { grantCovers, orgGrant, type Principal } from "./principal.ts";
  * the label is read when the source declares this column and its policy leaves it public.
  */
 export const DEPARTMENT_LABEL_COLUMN = "department_name";
-
-export interface KernelOrgDepartment {
-  department_id: string;
-  department_name: string;
-  department_id_path: string;
-  organization: string | null;
-  /** Nearest visible department whose path is a proper prefix of this one's. */
-  parent_id: string | null;
-}
-
-export interface KernelOrgDirectoryView {
-  organizations: string[];
-  departments: KernelOrgDepartment[];
-}
 
 interface Observation {
   source: string;

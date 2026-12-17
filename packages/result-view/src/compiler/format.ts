@@ -1,122 +1,13 @@
-import {
-  formatRoundedNumber,
-  resultNumber,
-  type ColumnMetadata,
-  type Dataset,
-  type Period,
-  type PresentationType,
-  type Scalar,
-  type ValueBasis,
-  type ValueFormat,
-} from "@pa/semantic";
-import type { Cell, ColumnFormat } from "../components/ViewModels.ts";
-
-const TIME_KEYS = new Set(["year", "month", "bucket_idx"]);
-
-export const valueBasisLabels = {
-  bucket_end: "期末值",
-  whole_bucket: "整个期间",
-  ytd: "年初至今",
-  rolling: "滚动期间",
-} as const satisfies Record<ValueBasis, string>;
-
-export const formatLabels = {
-  integer: "整数",
-  decimal: "小数",
-  percent: "百分比",
-  percentage_point: "百分点",
-  currency: "金额",
-} as const satisfies Record<ValueFormat, string>;
-
-export const dimensionTypeLabels = {
-  string: "文本",
-  number: "数值",
-  boolean: "布尔",
-  date: "日期",
-} as const satisfies Record<Dataset["dimensions"][number]["type"], string>;
-
-export const chartTitles = {
-  table: "表格",
-  kpi: "指标卡",
-  line: "折线图",
-  bar: "柱状图",
-  pie: "饼图",
-} as const satisfies Record<PresentationType, string>;
-
-export function toCell(value: Scalar | undefined): Cell {
-  if (value === null || value === undefined) return null;
-  if (typeof value === "boolean") return String(value);
-  return value;
-}
-
-export function periodLabel(period?: Period): string {
-  if (!period) return "—";
-  return period.from === period.to ? period.to : `${period.from} 至 ${period.to}`;
-}
-
-export function formatValue(value: Scalar | undefined, col: ColumnMetadata): string {
-  if (value == null) return "—";
-  if (typeof value !== "number" || col.role !== "measure") return String(value);
-  const formatted = formatRoundedNumber(value, col.format ?? "decimal", col.decimals, true);
-  return (
-    (col.format === "currency" ? "¥" : "") +
-    formatted +
-    (col.format === "percent" ? "%" : col.format === "percentage_point" ? " pp" : "")
-  );
-}
-
-export function memberShortName(member: string): string {
-  const dot = member.lastIndexOf(".");
-  return dot >= 0 ? member.slice(dot + 1) : member;
-}
+import type { ColumnFormat } from "../components/ViewModels.ts";
 
 export const DEFAULT_DECIMALS = 1;
 
-export function columnDecimals(column: string, decimals?: Record<string, number>): number {
-  return decimals?.[column] ?? DEFAULT_DECIMALS;
-}
-
-export function isRateFormat(format: ColumnFormat | undefined): boolean {
-  return format === "percent" || format === "percentage_point";
-}
-
-export function isRateColumn(column: string, formats?: Record<string, ColumnFormat>): boolean {
-  return isRateFormat(formats?.[column]);
-}
-
-export function isTimeColumn(column: string): boolean {
-  return TIME_KEYS.has(memberShortName(column));
-}
-
-export function isBlankCell(value: string | number | null | undefined): boolean {
+function isBlankCell(value: string | number | null | undefined): boolean {
   return value === null || value === undefined || String(value).trim() === "";
 }
 
 export function cellLabel(value: string | number | null | undefined): string {
   return isBlankCell(value) ? "—" : String(value);
-}
-
-export function formatCell(
-  value: string | number | null,
-  column: string,
-  format?: ColumnFormat,
-  decimals: number = DEFAULT_DECIMALS,
-): string {
-  if (value === null) return "—";
-  if (isTimeColumn(column)) return String(value);
-  const n = resultNumber(value);
-  if (n === null) return String(value);
-  if (format === "percent") return `${(n * 100).toFixed(decimals)}%`;
-  if (format === "percentage_point") return `${(n * 100).toFixed(decimals)} pp`;
-  if (format === "integer") return Math.round(n).toLocaleString("en-US");
-  if (format === "currency") {
-    return `¥${n.toLocaleString("en-US", {
-      minimumFractionDigits: decimals,
-      maximumFractionDigits: decimals,
-    })}`;
-  }
-  if (Number.isInteger(n)) return n.toLocaleString("en-US");
-  return n.toLocaleString("en-US", { maximumFractionDigits: decimals });
 }
 
 // 仅标正负号不区分涨跌语义：模型未声明指标正负方向。
@@ -126,7 +17,7 @@ export function formatSignedDelta(
   decimals: number = DEFAULT_DECIMALS,
 ): string {
   if (value === null) return "—";
-  const text = formatCell(value, "", format, decimals);
+  const text = formatSeriesValue(value, format, decimals);
   return value > 0 ? `+${text}` : text;
 }
 
@@ -160,25 +51,4 @@ export function formatSeriesValue(
     })}`;
   }
   return n.toLocaleString("en-US", { maximumFractionDigits: decimals });
-}
-
-export function compareCells(a: string | number | null, b: string | number | null): number {
-  if (a === null) return b === null ? 0 : 1;
-  if (b === null) return -1;
-  const na = resultNumber(a);
-  const nb = resultNumber(b);
-  if (na !== null && nb !== null) return na - nb;
-  return String(a).localeCompare(String(b), "zh-CN");
-}
-
-export function monthLabel(month: string): string {
-  return `${Number(month.slice(0, 4))}年${Number(month.slice(5, 7))}月`;
-}
-
-export function monthRangeLabel(from: string, to: string): string {
-  if (from === to) return monthLabel(from);
-  if (from.slice(0, 4) === to.slice(0, 4)) {
-    return `${Number(from.slice(0, 4))}年${Number(from.slice(5, 7))}—${Number(to.slice(5, 7))}月`;
-  }
-  return `${monthLabel(from)}—${monthLabel(to)}`;
 }

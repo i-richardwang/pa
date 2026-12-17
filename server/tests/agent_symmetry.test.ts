@@ -5,20 +5,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { agentHandoff, agentHandoffPrompt } from "@pa/kernel/protocol";
+import { type AgentEvent, agentHandoff, agentHandoffPrompt } from "@pa/kernel/protocol";
 import {
   AgentProviderError,
   createOpenAiCompatibleProvider,
   formatSseEvent,
   KernelAgentService,
   streamAgentResponse,
-  type AgentEvent,
   type AgentModelProvider,
   type ProviderEvent,
   type ProviderRequest,
 } from "../src/agent/index.ts";
 import { readConfig } from "../src/config.ts";
-import { serveKernelMcp } from "../src/kernel/mcp_v3.ts";
+import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import {
   createKernelToolSurface,
@@ -72,7 +71,7 @@ test("the agent boundary check flags every privileged import and accepts the all
     'import { createKernelToolSurface } from "../kernel/tools.ts";',
     'import {\n  type KernelTool,\n} from "../kernel/tools.ts";',
     'export { ValidationError } from "../platform/errors.ts";',
-    'import "../engine/snapshot_manager.ts";',
+    'import "../kernel/catalog_loader.ts";',
     'const store = await import("../kernel/store.ts");',
     'import { helper } from "./nested/helper.ts";',
   ];
@@ -794,8 +793,8 @@ test("the runtime starts boards without a model and adds the agent only when one
     const plain = await openRuntime(readConfig(base));
     try {
       assert.ok(plain.kernel);
-      assert.ok(plain.kernelBoards);
-      assert.equal(plain.kernelAgent, undefined);
+      assert.ok(plain.boards);
+      assert.equal(plain.agent, undefined);
     } finally {
       await plain.close();
     }
@@ -808,7 +807,7 @@ test("the runtime starts boards without a model and adds the agent only when one
       }),
     );
     try {
-      assert.ok(withAgent.kernelAgent instanceof KernelAgentService);
+      assert.ok(withAgent.agent instanceof KernelAgentService);
     } finally {
       await withAgent.close();
     }

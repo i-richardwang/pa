@@ -1,16 +1,17 @@
-import type { adminUserDto } from "@pa/semantic";
+import {
+  AdminUsersListQuerySchema,
+  AuthorizationGrantSchema,
+  CreateUserInputSchema,
+  type AdminUser,
+  type AdminUsersPage,
+  type AuthorizationGrant,
+} from "@pa/kernel/protocol";
 import { z } from "zod";
 import { type Auth, userAuthorization } from "./auth.ts";
 import { adminOnly } from "./contracts.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../platform/errors.ts";
 import { grantableBy, type GovernanceDirectory } from "../platform/governance.ts";
-import {
-  adminUsersListQuerySchema,
-  authorizationSchema,
-  createUserInputSchema,
-  type AuthorizationGrant,
-  type Principal,
-} from "../platform/principal.ts";
+import type { Principal } from "../platform/principal.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 
 export function createUserService(
@@ -28,7 +29,7 @@ export function createUserService(
     return u;
   }
   function checkedGrant(input: unknown) {
-    const a = authorizationSchema.parse(input);
+    const a = AuthorizationGrantSchema.parse(input);
     const domains = governance.sensitiveDomains();
     if (a.sensitiveScopes.some((id) => !domains.some((s) => s.id === id && grantableBy(s, a.role))))
       throw new ValidationError(
@@ -43,12 +44,12 @@ export function createUserService(
     return a;
   }
   return {
-    async list(p: Principal, input: unknown = {}) {
+    async list(p: Principal, input: unknown = {}): Promise<AdminUsersPage> {
       adminOnly(p);
-      const filter = adminUsersListQuerySchema.parse(input);
+      const filter = AdminUsersListQuerySchema.parse(input ?? {});
       const size = filter.page_size ?? filter.limit ?? 50;
       const ctx = await accounts().$context;
-      const users: (z.infer<typeof adminUserDto> & { created_at: number })[] = [];
+      const users: (AdminUser & { created_at: number })[] = [];
       for (let offset = 0; ; offset += 200) {
         const batch = await ctx.internalAdapter.listUsers(200, offset, {
           field: "id",
@@ -92,9 +93,9 @@ export function createUserService(
         total: users.length,
       };
     },
-    async create(p: Principal, input: unknown) {
+    async create(p: Principal, input: unknown): Promise<AdminUser> {
       adminOnly(p);
-      const u = createUserInputSchema.parse(input);
+      const u = CreateUserInputSchema.parse(input);
       const a = checkedGrant({
         role: u.role ?? "viewer",
         orgScope: u.orgScope ?? { kind: "scoped" },
@@ -134,7 +135,7 @@ export function createUserService(
       const ctx = await accounts().$context;
       await ctx.internalAdapter.updatePassword(
         id,
-        await ctx.password.hash(createUserInputSchema.shape.password.parse(password)),
+        await ctx.password.hash(CreateUserInputSchema.shape.password.parse(password)),
       );
       await ctx.internalAdapter.deleteUserSessions(id);
       return { ok: true };

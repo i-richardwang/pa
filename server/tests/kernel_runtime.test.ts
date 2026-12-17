@@ -12,10 +12,10 @@ import {
   KernelError,
   type KernelRow,
 } from "@pa/kernel";
-import type { Principal } from "../src/engine/access_control.ts";
+import type { Principal } from "../src/platform/principal.ts";
 import { loadKernelPackage, publicationCacheKey } from "../src/kernel/catalog_loader.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
-import { serveKernelMcp } from "../src/kernel/mcp_v3.ts";
+import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import { KernelService, type AnalyzeResult, type AnalyzeSuccess } from "../src/kernel/service.ts";
 import { principalToViewer } from "../src/kernel/viewer_adapter.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";

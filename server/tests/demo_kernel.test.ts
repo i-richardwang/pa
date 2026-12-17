@@ -16,16 +16,16 @@ import {
   type ViewerContext,
 } from "@pa/kernel";
 import { parse as parseYaml } from "yaml";
-import type { Principal } from "../src/engine/access_control.ts";
+import type { Principal } from "../src/platform/principal.ts";
 import { loadKernelPackage } from "../src/kernel/catalog_loader.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
-import { serveKernelMcp } from "../src/kernel/mcp_v3.ts";
+import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import { KernelService, type AnalyzeResult, type AnalyzeSuccess } from "../src/kernel/service.ts";
 import { policySensitivities } from "../src/kernel/viewer_adapter.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
 import { openSqlite } from "../src/storage/sqlite.ts";
 
-const DEMO_KERNEL_DIR = fileURLToPath(new URL("../../demo/kernel", import.meta.url));
+const DEMO_KERNEL_DIR = fileURLToPath(new URL("../../demo", import.meta.url));
 const DEMO_DATA_DIR = fileURLToPath(new URL("../../data/demo_semantic_data", import.meta.url));
 const HAS_DEMO_DATA = existsSync(join(DEMO_DATA_DIR, "current", "manifest.json"));
 
@@ -232,7 +232,7 @@ test("loadKernelPackage adapts v2 manifests and fails closed on malformed v2 met
   }
 });
 
-test("demo/kernel loads with standalone policy.yml and passes every certified unit assertion", {
+test("demo loads with standalone policy.yml and passes every certified unit assertion", {
   skip: !HAS_DEMO_DATA,
 }, async () => {
   const instance = await DuckDBInstance.create(":memory:");
@@ -762,7 +762,7 @@ test(
         clock_mode: "relative",
         relative_clock: '{"kind":"latest"}',
       });
-      assert.ok("artifact" in savedRel && savedRel.artifact.clock_pin.mode === "relative");
+      assert.ok("artifact" in savedRel && savedRel.artifact?.clock_pin.mode === "relative");
     }),
 );
 

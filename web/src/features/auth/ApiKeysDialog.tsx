@@ -1,4 +1,4 @@
-import type { ApiKeyDto } from "@pa/semantic";
+import type { ApiKey } from "@pa/kernel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { KeyRoundIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { type FormEvent, type ReactElement, useState } from "react";
@@ -78,7 +78,7 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
   const revokeMutation = useRevokeApiKeyMutation();
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [revokeTarget, setRevokeTarget] = useState<ApiKeyDto | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<ApiKey | null>(null);
 
   const error = errorText(keysQuery.error) ?? errorText(revokeMutation.error);
   const keys = keysQuery.data;
@@ -87,17 +87,14 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
     if (!revokeTarget) return;
     const target = revokeTarget;
     setRevokeTarget(null);
-    revokeMutation.mutate(
-      { id: target.id },
-      {
-        onSuccess: () => {
-          toastManager.add({
-            type: "success",
-            title: `已吊销「${target.name || "未命名"}」`,
-          });
-        },
+    revokeMutation.mutate(target.id, {
+      onSuccess: () => {
+        toastManager.add({
+          type: "success",
+          title: `已吊销「${target.name || "未命名"}」`,
+        });
       },
-    );
+    });
   }
 
   return (

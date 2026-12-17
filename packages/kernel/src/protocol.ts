@@ -12,6 +12,9 @@ import type {
   Scalar,
 } from "./types.ts";
 
+// 服务端、Web 控制台与 MCP 卡片都经由本模块加载内核协议，zod 校验报错在此统一使用中文。
+z.config(z.locales.zhCN());
+
 export * from "./types.ts";
 export * from "./catalog.ts";
 export * from "./temporal.ts";
@@ -23,6 +26,8 @@ export * from "./narrator.ts";
 export * from "./expr_parser.ts";
 export * from "./hybrid.ts";
 export * from "./instructions.ts";
+export * from "./platform.ts";
+export * from "./console.ts";
 
 export type TrustBadge = "certified" | "derived" | "draft";
 
@@ -65,7 +70,6 @@ export interface CrystalBoxPayload {
   can_drilldown: boolean;
   /** Output columns that key a drilldown cell, in the order `drilldown.ts` expects them. */
   drilldown_dimensions?: string[];
-  explore_url?: string;
 }
 
 /** One shared measure of one aligned row: derived value against the certified baseline. */
@@ -258,7 +262,6 @@ export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObj
   param_defs: z.array(ParamDefSchema),
   can_drilldown: z.boolean(),
   drilldown_dimensions: z.array(z.string()).optional(),
-  explore_url: z.string().optional(),
 });
 
 export const BaselineDeltaEntrySchema: z.ZodType<BaselineDeltaEntry> = z.strictObject({

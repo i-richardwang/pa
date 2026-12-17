@@ -217,7 +217,7 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
 
   test("卸载页面后外壳清空该页的面包屑", () => {
     const { ShellChromeProvider, useSetDetailCrumb, useDetailCrumb } = chrome;
-    const crumb = { parentHref: "/reports", parentLabel: "报告", current: "留存" };
+    const crumb = { parentHref: "/boards", parentLabel: "画布", current: "留存" };
     function Page() {
       useSetDetailCrumb(crumb);
       return null;
@@ -322,8 +322,8 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
             onPaletteOpenChange={(open) => paletteEvents.push(open)}
             onSignOut={() => {}}
             paletteSources={{
-              boards: [{ id: "b1", name: "人力总览" }],
-              reports: [{ id: "r1", name: "离职趋势" }],
+              boards: [{ id: "b1", title: "人力总览", preset: "dashboard" }],
+              artifacts: [{ id: "a1", title: "离职趋势" }],
             }}
             pathname="/boards"
             user={{ email: "alice@example.com", name: "Alice", role: "analyst" }}
@@ -342,7 +342,7 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
     expect(paletteEvents).toEqual([true]);
     const search = view.getByLabelText("全局搜索");
     expect(view.queryByText("人力总览")).toBeNull();
-    expect(view.getByText("搜索指标、维度、报告、看板和页面")).toBeTruthy();
+    expect(view.getByText("搜索官方积木、画布、已存卡片和页面")).toBeTruthy();
 
     rtl.fireEvent.change(search, { target: { value: "人力" } });
     expect(view.getByText("人力总览")).toBeTruthy();

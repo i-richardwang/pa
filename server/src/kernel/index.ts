@@ -7,14 +7,7 @@ export {
   tileLayout,
   tileRunInput,
   tileUpgradeInput,
-  type BoardSummary,
-  type BoardTileView,
-  type BoardView,
   type KernelBoardServiceOptions,
-  type TileDriftComparison,
-  type TileLayout,
-  type TileRun,
-  type TileUpgrade,
 } from "./boards.ts";
 export { loadKernelPackage, type KernelPackage } from "./catalog_loader.ts";
 export {
@@ -23,11 +16,10 @@ export {
   DRILLDOWN_MAX_LIMIT,
   inspectRecordsInput,
   inspectRunRecords,
-  type DrilldownColumn,
-  type DrilldownPage,
   type InspectRecordsInput,
 } from "./drilldown.ts";
 export { describeKernelError, KernelRequestError, type KernelErrorCode } from "./errors.ts";
+export { serveKernelMcp } from "./mcp.ts";
 export {
   analyzeInput,
   ANALYZE_ROW_CAP,
@@ -38,27 +30,20 @@ export {
   KernelService,
   manageArtifactsInput,
   rerunCardInput,
+  saveArtifactInput,
   type AnalyzeResult,
   type AnalyzeSuccess,
   type ArtifactRunResult,
-  type ArtifactView,
   type CardResult,
   type CrystallizeResult,
   type KernelServiceOptions,
-  type LiveGovernanceInfo,
-  type ResolvedPins,
 } from "./service.ts";
 export {
   KernelStore,
-  type AuditLogEntry,
-  type ClockPin,
   type KernelArtifactRecord,
   type KernelAuditEntry,
-  type KernelAuditOverview,
   type KernelRunRecord,
-  type LogicPin,
   type RunMode,
-  type VintagePin,
 } from "./store.ts";
 export {
   createKernelToolSurface,

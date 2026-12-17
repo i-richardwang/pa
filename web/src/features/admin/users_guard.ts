@@ -1,8 +1,7 @@
-import type { CatalogDto, PrincipalDto } from "@pa/semantic";
+import type { OrgScope, Role } from "@pa/kernel/protocol";
 
-export type UserRole = PrincipalDto["role"];
+export type UserRole = Role;
 export type RoleFilterValue = "all" | UserRole;
-export type SensitiveDomainDef = NonNullable<CatalogDto["sensitive_domains"]>[number];
 
 export const USER_ROLE_LABELS: Record<UserRole, string> = {
   admin: "管理员",
@@ -51,43 +50,6 @@ export function guardSelfBan(
   return { allowed: true };
 }
 
-export function isSensitiveDomainAllowedForRole(
-  domain: SensitiveDomainDef,
-  role: UserRole,
-): boolean {
-  return !domain.allowed_roles || domain.allowed_roles.includes(role);
-}
-
-export function reconcileSensitiveScopesForRole(
-  scopes: readonly string[],
-  role: UserRole,
-  domains: readonly SensitiveDomainDef[],
-): string[] {
-  const allowedIds = new Set(
-    domains
-      .filter((domain) => isSensitiveDomainAllowedForRole(domain, role))
-      .map((domain) => domain.id),
-  );
-  return scopes.filter((scopeId) => allowedIds.has(scopeId));
-}
-
-const SENSITIVE_SCOPE_FALLBACK_LABELS: Record<string, string> = {
-  restricted_metrics: "受限指标",
-  restricted_detail: "人员明细",
-};
-
-export function formatSensitiveScopeTitle(
-  scopeId: string,
-  titleById: ReadonlyMap<string, string>,
-): string {
-  return titleById.get(scopeId) ?? SENSITIVE_SCOPE_FALLBACK_LABELS[scopeId] ?? "受限敏感域";
-}
-
-export function formatAllowedRolesHint(domain: SensitiveDomainDef): string | null {
-  if (!domain.allowed_roles?.length) return null;
-  return `仅限${domain.allowed_roles.map((role) => USER_ROLE_LABELS[role]).join("、")}`;
-}
-
 export function clampPage(page: number, total: number, pageSize: number): number {
   const safeSize = Math.max(Math.trunc(pageSize), 1);
   const totalPages = Math.max(Math.ceil(Math.max(total, 0) / safeSize), 1);
@@ -96,7 +58,7 @@ export function clampPage(page: number, total: number, pageSize: number): number
 }
 
 export function summarizeUserOrgScope(
-  scope: PrincipalDto["orgScope"],
+  scope: OrgScope,
   departmentNameById: ReadonlyMap<string, string>,
 ): { kind: "all" | "scoped" | "empty"; text: string } {
   if (scope.kind === "all") {

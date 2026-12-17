@@ -8,11 +8,12 @@ import { fileURLToPath } from "node:url";
 import { migrateDatabase } from "../storage/migrator.ts";
 import { admin, jwt } from "better-auth/plugins";
 import { z } from "zod";
+import { AuthorizationGrantSchema } from "@pa/kernel/protocol";
 import type { Config } from "../config.ts";
 import { openSqlite, type SqliteDatabase } from "../storage/sqlite.ts";
 import { PlatformError, UnauthorizedError } from "../platform/errors.ts";
 import type { GovernanceDirectory } from "../platform/governance.ts";
-import { authorizationSchema, type Principal } from "../platform/principal.ts";
+import type { Principal } from "../platform/principal.ts";
 
 const API_KEY_PREFIX = "pa_";
 export const localAdmin: Principal = {
@@ -112,7 +113,7 @@ export function userAuthorization(
           sensitiveScopes: governance.sensitiveDomains().map((s) => s.id),
         }
       : { role: "viewer" as const, orgScope: { kind: "scoped" as const }, sensitiveScopes: [] };
-  return authorizationSchema.parse({
+  return AuthorizationGrantSchema.parse({
     role: row.role,
     orgScope: JSON.parse(row.org_scope_json),
     sensitiveScopes: JSON.parse(row.sensitive_scopes_json),
@@ -156,29 +157,6 @@ export function createAuthentication(
   }
   return {
     async session(headers: Headers) {
-      return resolveId(auth ? (await auth.api.getSession({ headers }))?.user.id : undefined);
-    },
-    async exportDownload(request: Request | Headers) {
-      const headers = request instanceof Headers ? request : request.headers;
-      const apiKeyPrincipal = await resolveApiKey(headers);
-      if (apiKeyPrincipal) return apiKeyPrincipal;
-      if (auth && headers.has("Authorization")) {
-        let principal: Principal | undefined;
-        await requireMcpAuth(
-          auth,
-          async (_req, claims) => {
-            principal = await resolveId(claims.sub);
-            return new Response(null, { status: 204 });
-          },
-          { resource: `${config.baseUrl}/mcp`, requiredScopes: ["mcp"] },
-        )(
-          request instanceof Headers
-            ? new Request(`${config.baseUrl}/export`, { headers })
-            : request,
-        );
-        if (!principal) throw new UnauthorizedError();
-        return principal;
-      }
       return resolveId(auth ? (await auth.api.getSession({ headers }))?.user.id : undefined);
     },
     async mcp(request: Request, serve: (p: Principal) => Promise<Response>) {

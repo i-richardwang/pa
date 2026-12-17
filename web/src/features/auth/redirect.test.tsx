@@ -13,28 +13,26 @@ import { sanitizeRedirect } from "./redirect";
 
 describe("sanitizeRedirect", () => {
   test("阻止外部协议、协议相对路径、反斜杠、控制字符与登录页循环", () => {
-    expect(sanitizeRedirect("//evil.com")).toBe("/boards");
-    expect(sanitizeRedirect("//evil.com/path")).toBe("/boards");
-    expect(sanitizeRedirect("https://evil.com")).toBe("/boards");
-    expect(sanitizeRedirect("http://evil.com/boards")).toBe("/boards");
-    expect(sanitizeRedirect("javascript:alert(1)")).toBe("/boards");
-    expect(sanitizeRedirect("/\\evil.com")).toBe("/boards");
-    expect(sanitizeRedirect("/\t/evil.com")).toBe("/boards");
-    expect(sanitizeRedirect("/login")).toBe("/boards");
-    expect(sanitizeRedirect("/login?redirect=/boards")).toBe("/boards");
-    expect(sanitizeRedirect("")).toBe("/boards");
-    expect(sanitizeRedirect(null)).toBe("/boards");
-    expect(sanitizeRedirect(undefined)).toBe("/boards");
+    expect(sanitizeRedirect("//evil.com")).toBe("/studio");
+    expect(sanitizeRedirect("//evil.com/path")).toBe("/studio");
+    expect(sanitizeRedirect("https://evil.com")).toBe("/studio");
+    expect(sanitizeRedirect("http://evil.com/boards")).toBe("/studio");
+    expect(sanitizeRedirect("javascript:alert(1)")).toBe("/studio");
+    expect(sanitizeRedirect("/\\evil.com")).toBe("/studio");
+    expect(sanitizeRedirect("/\t/evil.com")).toBe("/studio");
+    expect(sanitizeRedirect("/login")).toBe("/studio");
+    expect(sanitizeRedirect("/login?redirect=/boards")).toBe("/studio");
+    expect(sanitizeRedirect("")).toBe("/studio");
+    expect(sanitizeRedirect(null)).toBe("/studio");
+    expect(sanitizeRedirect(undefined)).toBe("/studio");
   });
 
   test("允许合法站内相对路径并保留查询参数与锚点", () => {
-    expect(sanitizeRedirect("/explore?metric=active_headcount")).toBe(
-      "/explore?metric=active_headcount",
-    );
+    expect(sanitizeRedirect("/studio?unit=active_headcount")).toBe("/studio?unit=active_headcount");
     expect(sanitizeRedirect("/boards/board_1?tab=overview#top")).toBe(
       "/boards/board_1?tab=overview#top",
     );
-    expect(sanitizeRedirect("/catalog")).toBe("/catalog");
+    expect(sanitizeRedirect("/units")).toBe("/units");
   });
 });
 
@@ -106,7 +104,7 @@ test("SSR 安全：无 window 环境下渲染 LoginPage 与 ConsentPage 不抛�
 
   const loginHtml = renderToStaticMarkup(
     <QueryClientProvider client={queryClient}>
-      <LoginPage redirect="/explore?metric=active_headcount" />
+      <LoginPage redirect="/studio?unit=active_headcount" />
     </QueryClientProvider>,
   );
   expect(loginHtml).toContain("欢迎");

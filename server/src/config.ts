@@ -52,18 +52,11 @@ export function readConfig(env: Record<string, string | undefined> = process.env
     authSecret,
     allowOpen,
     packageDir: env.PA_SEMANTIC_PACKAGE_DIR || "demo",
-    kernelPackageDir: env.PA_KERNEL_PACKAGE_DIR || undefined,
     dataDir: env.PA_SEMANTIC_DATA_DIR || "data/demo_semantic_data",
     serverDataDir: env.PA_SERVER_DATA_DIR || "data/state",
     webDir: env.PA_WEB_DIR || "web/dist",
     memoryLimit: env.PA_DUCKDB_MEMORY_LIMIT || "1GB",
     threads: positive.optional().parse(env.PA_DUCKDB_THREADS || undefined),
-    queryTimeoutMs: positive.parse(env.PA_QUERY_TIMEOUT_MS || 30000),
-    pollIntervalMs: z.coerce
-      .number()
-      .int()
-      .nonnegative()
-      .parse(env.PA_POLL_INTERVAL_MS || 10000),
     agent: readAgentConfig(env),
   };
 }

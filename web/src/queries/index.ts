@@ -1,10 +1,5 @@
 export * from "./admin";
 export * from "./boards";
-export * from "./catalog";
-export * from "./feedback";
-export * from "./keys";
 export { queryDefaults, queryKeys } from "./keys_factory";
-export * from "./query";
-export * from "./reports";
 export * from "./session";
-export * from "./terms";
+export * from "./studio";

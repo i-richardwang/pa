@@ -27,7 +27,6 @@ import {
   unwrapJsonInput,
   verifyAssertions,
   type AnalysisUnit,
-  type ArtifactDriftReport,
   type AssertionOutcome,
   type BaselineComparison,
   type CheckedGraph,
@@ -47,27 +46,33 @@ import {
   type UnitRegistry,
   type ViewerContext,
 } from "@pa/kernel";
+import type {
+  ArtifactView,
+  CertifiedUnitView,
+  DrilldownPage,
+  KernelAuditOverview,
+  KernelOrgDirectoryView,
+  LiveGovernanceInfo,
+  ResolvedPins,
+  WorkspaceSource,
+  WorkspaceUnit,
+} from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { GovernanceDirectory } from "../platform/governance.ts";
-import type { KernelOrgDirectoryView } from "../platform/org_directory.ts";
 import type { Principal } from "../platform/principal.ts";
 import { resolveInside } from "../platform/resolve_inside.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { baselineDeltas, crystalCsv, csvFilename } from "./card_actions.ts";
 import { loadPublication, publicationCacheKey, type KernelPackage } from "./catalog_loader.ts";
-import { canDrilldown, inspectRunRecords, type DrilldownPage } from "./drilldown.ts";
+import { canDrilldown, inspectRunRecords } from "./drilldown.ts";
 import { describeKernelError, kernelErrors } from "./errors.ts";
 import {
   KernelStore,
-  type ClockPin,
   type KernelArtifactRecord,
   type KernelAuditEntry,
-  type KernelAuditOverview,
-  type LogicPin,
   type QuarantinedUnit,
   type RunGovernanceSnapshot,
   type RunMode,
-  type VintagePin,
 } from "./store.ts";
 import {
   policyForViewer,
@@ -176,18 +181,19 @@ export const relativeClockInput = z
   );
 const artifactId = z.string().min(1).max(200);
 
+export const saveArtifactInput = z.strictObject({
+  run_id: z.string().min(1),
+  title: z.string().min(1).max(200).optional(),
+  description: z.string().max(2000).optional(),
+  visibility: z.enum(["private", "shared"]).default("private"),
+  logic_mode: z.enum(["pinned", "follow"]).default("pinned"),
+  vintage_mode: z.enum(["pinned", "latest"]).default("pinned"),
+  clock_mode: z.enum(["fixed", "relative"]).default("fixed"),
+  relative_clock: relativeClockInput.optional(),
+});
+
 export const manageArtifactsInput = z.discriminatedUnion("action", [
-  z.strictObject({
-    action: z.literal("save"),
-    run_id: z.string().min(1),
-    title: z.string().min(1).max(200).optional(),
-    description: z.string().max(2000).optional(),
-    visibility: z.enum(["private", "shared"]).default("private"),
-    logic_mode: z.enum(["pinned", "follow"]).default("pinned"),
-    vintage_mode: z.enum(["pinned", "latest"]).default("pinned"),
-    clock_mode: z.enum(["fixed", "relative"]).default("fixed"),
-    relative_clock: relativeClockInput.optional(),
-  }),
+  saveArtifactInput.extend({ action: z.literal("save") }),
   z.strictObject({ action: z.literal("list"), search: z.string().max(200).optional() }),
   z.strictObject({ action: z.literal("get"), artifact_id: artifactId }),
   z.strictObject({ action: z.literal("check_drift"), artifact_id: artifactId }),
@@ -269,50 +275,21 @@ export type CrystallizeResult =
     }
   | { ok: false; diagnostics: KernelDiagnostic[]; assertion_outcomes?: AssertionOutcome[] };
 
-export interface ArtifactView {
-  id: string;
-  title: string;
-  description?: string;
-  owner: "self" | "shared";
-  visibility: "private" | "shared";
-  logic_pin: LogicPin;
-  vintage_pin: VintagePin;
-  clock_pin: ClockPin;
-  archived: boolean;
-  updated_at: string;
-  drift: ArtifactDriftReport | { status: "unavailable"; message: string };
-}
-
 export interface KernelServiceOptions {
   db: SqliteDatabase;
   packageDir: string;
   dataDir: string;
   /** Overrides the department path index the `current` publication's org directory derives. */
   deptPathIndex?: ReadonlyMap<string, string[]>;
+  /** DuckDB `memory_limit`, such as `1GB`. */
+  memoryLimit?: string;
+  threads?: number;
   runTtlMs?: number;
   now?: () => Date;
 }
 
-export interface ResolvedPins {
-  logic: { mode: "pinned" | "latest"; unit_id: string; unit_version: string };
-  vintage: { mode: "pinned" | "latest"; publication_version: string };
-  /** `trial`: an explicit one-off clock replaced the clock pin. */
-  clock: { mode: "fixed" | "relative" | "trial"; clock_spec: ClockSpec };
-}
-
 /** A replayed artifact as a full gated card; pins are reported whether or not it ran. */
 export type ArtifactRunResult = CardResult & { resolved_pins: ResolvedPins };
-
-export interface LiveGovernanceInfo {
-  publication_version: string;
-  published_at: string;
-  /** Watermarks of the sources the caller may read. */
-  watermarks: Record<string, string>;
-  /** Sensitivity domains of the governance the caller reads under. */
-  sensitivities: string[];
-  /** Immutable publications retained for pinned replays, newest first. */
-  history_vintages: string[];
-}
 
 /** A viewer holding no org restriction, sensitivity grant or real-name access. */
 const PUBLIC_VIEWER: ViewerContext = {
@@ -538,6 +515,16 @@ function analyzeSuccess(payload: CrystalBoxPayload): AnalyzeSuccess {
   };
 }
 
+const workspaceUnit = (u: AnalysisUnit): WorkspaceUnit => ({
+  id: u.id,
+  version: u.version,
+  title: u.title,
+  ...(u.description && { description: u.description }),
+  params: u.params,
+  output: u.output,
+  node_ids: u.nodes.map((n) => ({ id: n.id, op: n.op, ...(n.label && { label: n.label }) })),
+});
+
 /** PA Next kernel service: governed discovery, analysis, drilldown, promotion and artifacts. */
 export class KernelService {
   readonly store: KernelStore;
@@ -558,7 +545,10 @@ export class KernelService {
   }
 
   static async open(options: KernelServiceOptions): Promise<KernelService> {
-    const instance = await DuckDBInstance.create(":memory:", { threads: "2" });
+    const instance = await DuckDBInstance.create(":memory:", {
+      threads: String(options.threads ?? 2),
+      ...(options.memoryLimit && { memory_limit: options.memoryLimit }),
+    });
     const service = new KernelService(options, instance);
     try {
       await service.snapshot();
@@ -571,6 +561,11 @@ export class KernelService {
 
   close(): void {
     this.instance.closeSync();
+  }
+
+  /** Resolves `current` and loads its publication; rejects when analyses cannot be served. */
+  async ready(): Promise<void> {
+    await this.snapshot();
   }
 
   /**
@@ -692,7 +687,7 @@ export class KernelService {
       Object.entries(manifest.watermarks).filter(([id]) => Object.hasOwn(visible.sources, id)),
     );
     const granted = new Set(ctx.viewer.capabilities.sensitivities);
-    const allSources = Object.values(catalog.sources).flatMap((s) => {
+    const allSources = Object.values(catalog.sources).flatMap<WorkspaceSource>((s) => {
       const p = Object.hasOwn(ctx.policy.sources, s.id) ? ctx.policy.sources[s.id] : undefined;
       if (!p || !Object.hasOwn(visible.sources, s.id)) return [];
       const columns = Object.entries(s.columns).filter(([name]) => Object.hasOwn(p.columns, name));
@@ -761,15 +756,7 @@ export class KernelService {
           "以下仅列出当前账号可见的组织范围、数据源与认证口径。若用户询问的业务域未在列表中出现，可能是尚未接入，也可能受当前账号敏感域授权限制；请中性提示用户核对权限或数据接入情况，不要断定公司未上传该数据，也不要建议用户手工上传。",
       },
       sources,
-      certified_units: certified.map((u) => ({
-        id: u.id,
-        version: u.version,
-        title: u.title,
-        ...(u.description && { description: u.description }),
-        params: u.params,
-        output: u.output,
-        node_ids: u.nodes.map((n) => ({ id: n.id, op: n.op, ...(n.label && { label: n.label }) })),
-      })),
+      certified_units: certified.map(workspaceUnit),
       artifacts,
       ...(principal.role === "admin" &&
         ctx.quarantined.length > 0 && {
@@ -790,6 +777,25 @@ export class KernelService {
         }),
       }),
     };
+  }
+
+  /** Certified units the caller can see, with their sources, callees and regression coverage. */
+  async listCertifiedUnits(principal: Principal): Promise<CertifiedUnitView[]> {
+    const ctx = await this.context(principal);
+    const { catalog, manifest } = ctx.pkg;
+    return ctx.registry
+      .listCertified()
+      .filter((u) =>
+        unitVisibleToViewer(u, ctx.registry, catalog, ctx.policy, manifest, ctx.analysis),
+      )
+      .map((u) => ({
+        ...workspaceUnit(u),
+        sources: [...new Set(u.nodes.flatMap((n) => ("source" in n ? [n.source] : [])))],
+        calls: u.nodes.flatMap((n) =>
+          n.op === "call" ? [{ unit_id: n.unit_id, ...(n.version && { version: n.version }) }] : [],
+        ),
+        assertion_count: u.assertions?.length ?? 0,
+      }));
   }
 
   async analyze(principal: Principal, rawInput: unknown): Promise<AnalyzeResult> {
@@ -1331,115 +1337,112 @@ export class KernelService {
 
   async manageArtifacts(principal: Principal, rawInput: unknown) {
     const input = manageArtifactsInput.parse(unwrapJsonInput(rawInput, "input"));
-    if (input.action === "run") {
-      const { action: _, ...replay } = input;
-      const { resolved_pins, ...card } = await this.runArtifactCard(principal, replay);
-      return {
-        ...(card.ok ? analyzeSuccess(card.payload) : card),
-        pin_mode: input.pin_mode,
-        resolved_pins,
-      };
-    }
-    const ctx = await this.context(principal);
     switch (input.action) {
-      case "save":
-        return this.audited(
-          principal,
-          { action: "artifact_save", run_id: input.run_id },
-          async () => {
-            const run = this.store.getRun(principal, input.run_id);
-            if (!run.governance)
-              throw kernelErrors.conflict("历史运行记录缺少逻辑摘要快照，请重新运行后再保存制品");
-            const runPkg =
-              run.publication_version === ctx.pkg.manifest.vintage
-                ? ctx.pkg
-                : await this.snapshotForVintage(run.publication_version);
-            const preRegistry =
-              runPkg === ctx.pkg ? ctx.registry : this.store.resolverFor(principal, runPkg.units);
-            let unit =
-              run.unit.status === "certified" ? run.unit : pinUnitCalls(run.unit, preRegistry);
-            const currentDigest = logicDigest(unit, preRegistry, runPkg.catalog);
-            if (input.logic_mode === "pinned" && currentDigest !== run.governance.logic_digest)
-              throw kernelErrors.conflict(
-                "分析运行后底层目录口径或依赖单元已发生变更，无法保存固定口径制品；请重新运行后再保存",
-              );
-            if (unit.status !== "certified") {
-              unit = { ...unit, id: personalId(unit.id), version: "1", space: "personal" };
-              this.store.registerUnit(principal.userId, unit, ctx.pkg.units);
-            }
-            const saved = await this.context(principal);
-            const digest =
-              input.logic_mode === "pinned" ? run.governance.logic_digest : currentDigest;
-            const artifact = this.store.insertArtifact({
-              id: randomUUID(),
-              owner_id: principal.userId,
-              title: input.title ?? run.payload.title,
-              ...(input.description && { description: input.description }),
-              visibility: input.visibility,
-              logic_pin: {
-                mode: input.logic_mode,
-                unit_id: unit.id,
-                unit_version: unit.version,
-                unit_status: unit.status,
-                params: run.params,
-                logic_digest: digest,
-              },
-              vintage_pin: {
-                mode: input.vintage_mode,
-                publication_version: run.publication_version,
-                effective_watermarks: run.payload.effective_watermarks,
-              },
-              clock_pin: {
-                mode: input.clock_mode,
-                clock_spec:
-                  input.clock_mode === "fixed"
-                    ? frozenClock(run.clock, run.payload.meta.clock_points)
-                    : run.clock,
-                ...(input.clock_mode === "relative" && {
-                  relative: relativeClockFrom(input.relative_clock) ?? { kind: "latest" as const },
-                }),
-                resolved_points: run.payload.meta.clock_points,
-              },
-            });
-            return {
-              value: { artifact: this.artifactView(principal, artifact, saved) },
-              audit: { unit_id: unit.id, unit_version: unit.version },
-            };
-          },
-        );
+      case "run": {
+        const { action: _, ...replay } = input;
+        const { resolved_pins, ...card } = await this.runArtifactCard(principal, replay);
+        return {
+          ...(card.ok ? analyzeSuccess(card.payload) : card),
+          pin_mode: input.pin_mode,
+          resolved_pins,
+        };
+      }
+      case "save": {
+        const { action: _, ...save } = input;
+        return { artifact: await this.saveArtifact(principal, save) };
+      }
       case "list":
-        return {
-          artifacts: this.store
-            .listArtifacts(principal, input.search)
-            .map((a) => this.artifactView(principal, a, ctx)),
-        };
+        return { artifacts: await this.listArtifacts(principal, input.search) };
       case "get":
-        return {
-          artifact: this.artifactView(
-            principal,
-            this.store.getArtifact(principal, input.artifact_id),
-            ctx,
-          ),
-        };
+        return { artifact: await this.getArtifact(principal, input.artifact_id) };
       case "check_drift":
-        return {
-          drift: this.artifactView(
-            principal,
-            this.store.getArtifact(principal, input.artifact_id),
-            ctx,
-          ).drift,
-        };
+        return { drift: (await this.getArtifact(principal, input.artifact_id)).drift };
       case "archive":
-        return this.audited(principal, { action: "artifact_archive" }, async () => ({
-          value: {
-            artifact: this.artifactView(
-              principal,
-              this.store.archiveArtifact(principal, input.artifact_id),
-              ctx,
-            ),
-          },
-        }));
+        return { artifact: await this.archiveArtifact(principal, input.artifact_id) };
     }
+  }
+
+  /** Saves one of the caller's runs as an artifact under three independent pins. */
+  async saveArtifact(principal: Principal, rawInput: unknown): Promise<ArtifactView> {
+    const input = saveArtifactInput.parse(rawInput);
+    const ctx = await this.context(principal);
+    return this.audited(principal, { action: "artifact_save", run_id: input.run_id }, async () => {
+      const run = this.store.getRun(principal, input.run_id);
+      if (!run.governance)
+        throw kernelErrors.conflict("历史运行记录缺少逻辑摘要快照，请重新运行后再保存制品");
+      const runPkg =
+        run.publication_version === ctx.pkg.manifest.vintage
+          ? ctx.pkg
+          : await this.snapshotForVintage(run.publication_version);
+      const preRegistry =
+        runPkg === ctx.pkg ? ctx.registry : this.store.resolverFor(principal, runPkg.units);
+      let unit = run.unit.status === "certified" ? run.unit : pinUnitCalls(run.unit, preRegistry);
+      const currentDigest = logicDigest(unit, preRegistry, runPkg.catalog);
+      if (input.logic_mode === "pinned" && currentDigest !== run.governance.logic_digest)
+        throw kernelErrors.conflict(
+          "分析运行后底层目录口径或依赖单元已发生变更，无法保存固定口径制品；请重新运行后再保存",
+        );
+      if (unit.status !== "certified") {
+        unit = { ...unit, id: personalId(unit.id), version: "1", space: "personal" };
+        this.store.registerUnit(principal.userId, unit, ctx.pkg.units);
+      }
+      const saved = await this.context(principal);
+      const digest = input.logic_mode === "pinned" ? run.governance.logic_digest : currentDigest;
+      const artifact = this.store.insertArtifact({
+        id: randomUUID(),
+        owner_id: principal.userId,
+        title: input.title ?? run.payload.title,
+        ...(input.description && { description: input.description }),
+        visibility: input.visibility,
+        logic_pin: {
+          mode: input.logic_mode,
+          unit_id: unit.id,
+          unit_version: unit.version,
+          unit_status: unit.status,
+          params: run.params,
+          logic_digest: digest,
+        },
+        vintage_pin: {
+          mode: input.vintage_mode,
+          publication_version: run.publication_version,
+          effective_watermarks: run.payload.effective_watermarks,
+        },
+        clock_pin: {
+          mode: input.clock_mode,
+          clock_spec:
+            input.clock_mode === "fixed"
+              ? frozenClock(run.clock, run.payload.meta.clock_points)
+              : run.clock,
+          ...(input.clock_mode === "relative" && {
+            relative: relativeClockFrom(input.relative_clock) ?? { kind: "latest" as const },
+          }),
+          resolved_points: run.payload.meta.clock_points,
+        },
+      });
+      return {
+        value: this.artifactView(principal, artifact, saved),
+        audit: { unit_id: unit.id, unit_version: unit.version },
+      };
+    });
+  }
+
+  async listArtifacts(principal: Principal, search?: string): Promise<ArtifactView[]> {
+    const ctx = await this.context(principal);
+    return this.store
+      .listArtifacts(principal, search)
+      .map((a) => this.artifactView(principal, a, ctx));
+  }
+
+  async getArtifact(principal: Principal, artifactId: string): Promise<ArtifactView> {
+    const ctx = await this.context(principal);
+    return this.artifactView(principal, this.store.getArtifact(principal, artifactId), ctx);
+  }
+
+  async archiveArtifact(principal: Principal, artifactId: string): Promise<ArtifactView> {
+    const ctx = await this.context(principal);
+    return this.audited(principal, { action: "artifact_archive" }, async () => ({
+      value: this.artifactView(principal, this.store.archiveArtifact(principal, artifactId), ctx),
+    }));
   }
 
   /**

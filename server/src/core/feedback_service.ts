@@ -1,24 +1,26 @@
 import { randomUUID } from "node:crypto";
-import { z } from "zod";
 import {
-  name,
-  feedbackListQuery,
-  feedbackPageDto,
-  feedbackSubmitInputDto as feedbackInput,
-} from "@pa/semantic";
+  EntityIdSchema,
+  FeedbackListQuerySchema,
+  FeedbackResolveInputSchema,
+  FeedbackSubmitInputSchema,
+  type FeedbackGroup,
+  type FeedbackPage,
+} from "@pa/kernel/protocol";
+import type { z } from "zod";
+import { NotFoundError, ValidationError } from "../platform/errors.ts";
+import type { Principal } from "../platform/principal.ts";
+import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { getUserProfiles } from "./auth.ts";
 import { adminOnly } from "./contracts.ts";
-import { NotFoundError, ValidationError } from "../engine/errors.ts";
 import { normalize } from "./terms_service.ts";
-import type { SqliteDatabase } from "../storage/sqlite.ts";
-import type { Principal } from "../engine/access_control.ts";
 
 export function createFeedbackService(db: SqliteDatabase, authDb?: SqliteDatabase) {
   return {
-    submit(p: Principal, input: z.input<typeof feedbackInput>) {
-      const { ask, detail } = feedbackInput.parse(input);
+    submit(p: Principal, input: z.input<typeof FeedbackSubmitInputSchema>) {
+      const { ask, detail } = FeedbackSubmitInputSchema.parse(input);
       const topic_key = normalize(ask);
-      if (!name.safeParse(topic_key).success)
+      if (!EntityIdSchema.safeParse(topic_key).success)
         throw new ValidationError("反馈主题必须为 1 至 300 个字符。");
       const id = randomUUID();
       db.prepare("INSERT INTO feedback(id,user_id,topic_key,ask,detail) VALUES(?,?,?,?,?)").run(
@@ -30,9 +32,9 @@ export function createFeedbackService(db: SqliteDatabase, authDb?: SqliteDatabas
       );
       return { id, topic_key, status: "open" as const };
     },
-    listGrouped(p: Principal, input: unknown = {}) {
+    listGrouped(p: Principal, input: unknown = {}): FeedbackPage {
       adminOnly(p);
-      const { status, limit, offset, sort, order } = feedbackListQuery.parse(input);
+      const { status, limit, offset, sort, order } = FeedbackListQuerySchema.parse(input ?? {});
       const filter = "FROM feedback WHERE (? IS NULL OR status=?) GROUP BY topic_key,status";
       const args = [status ?? null, status ?? null];
       const { total } = db
@@ -52,17 +54,20 @@ export function createFeedbackService(db: SqliteDatabase, authDb?: SqliteDatabas
             ORDER BY created_at DESC,rowid DESC LIMIT 20
           )
         ) AS entries FROM groups g ORDER BY ${sort} ${order},topic_key,status`)
-        .all(...args, limit, offset) as { entries: string; caller_ids: string }[];
+        .all(...args, limit, offset) as (Omit<FeedbackGroup, "entries" | "callers"> & {
+        entries: string;
+        caller_ids: string;
+      })[];
       const groups = rows.map(({ entries, caller_ids, ...r }) => ({
         ...r,
-        entries: JSON.parse(entries),
+        entries: JSON.parse(entries) as FeedbackGroup["entries"],
         callerIds: JSON.parse(caller_ids) as string[],
       }));
       const users = getUserProfiles(
         authDb,
         groups.flatMap((g) => g.callerIds),
       );
-      return feedbackPageDto.parse({
+      return {
         groups: groups.map(({ callerIds, ...g }) => ({
           ...g,
           callers: callerIds.toSorted().flatMap((id) => {
@@ -73,13 +78,11 @@ export function createFeedbackService(db: SqliteDatabase, authDb?: SqliteDatabas
         total,
         limit,
         offset,
-      });
+      };
     },
     resolve(p: Principal, key: string, input: unknown) {
       adminOnly(p);
-      const { status, note } = z
-        .strictObject({ status: z.enum(["accepted", "rejected"]), note: z.string().max(8000) })
-        .parse(input);
+      const { status, note } = FeedbackResolveInputSchema.parse(input);
       const rows = db
         .prepare(
           "UPDATE feedback SET status=?,note=?,resolved_by=?,resolved_at=CURRENT_TIMESTAMP WHERE topic_key=? AND status='open' RETURNING id",

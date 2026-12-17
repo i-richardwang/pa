@@ -1,0 +1,45 @@
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { type ReactElement, useMemo } from "react";
+import { isUnitsTab, type UnitsNavigation, UnitsPage, type UnitsTab } from "#/features/units";
+import {
+  artifactsQueryOptions,
+  certifiedUnitsQueryOptions,
+  workspaceQueryOptions,
+} from "#/queries";
+
+type UnitsSearch = { tab?: UnitsTab };
+
+export const Route = createFileRoute("/_app/units")({
+  validateSearch: (search: Record<string, unknown>): UnitsSearch =>
+    isUnitsTab(search.tab) && search.tab !== "certified" ? { tab: search.tab } : {},
+  loaderDeps: ({ search }) => ({ tab: search.tab ?? ("certified" as const) }),
+  loader: async ({ context: { queryClient }, deps }) => {
+    if (deps.tab === "artifacts") await queryClient.prefetchQuery(artifactsQueryOptions);
+    else if (deps.tab === "sources") await queryClient.prefetchQuery(workspaceQueryOptions);
+    else await queryClient.prefetchQuery(certifiedUnitsQueryOptions);
+  },
+  head: () => ({ meta: [{ title: "积木库 · PA 人员分析" }] }),
+  component: UnitsRoute,
+});
+
+function UnitsRoute(): ReactElement {
+  const { tab } = Route.useSearch();
+  const navigate = useNavigate();
+  const navigation = useMemo<UnitsNavigation>(
+    () => ({
+      runUnit: (unit) => void navigate({ to: "/studio", search: { unit } }),
+      forkUnit: (fork) => void navigate({ to: "/studio", search: { fork } }),
+      openArtifact: (artifact) => void navigate({ to: "/studio", search: { artifact } }),
+    }),
+    [navigate],
+  );
+  return (
+    <UnitsPage
+      navigation={navigation}
+      onTabChange={(next) =>
+        void navigate({ to: "/units", search: next === "certified" ? {} : { tab: next } })
+      }
+      tab={tab ?? "certified"}
+    />
+  );
+}
