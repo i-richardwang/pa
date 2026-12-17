@@ -10,7 +10,14 @@ import {
   type CompiledStatement,
   type PluginStage,
 } from "./compiler.ts";
-import type { AnalysisUnit, RegressionAssertion, UnitResolver } from "./ir.ts";
+import {
+  exprColumns,
+  type AnalysisUnit,
+  type Expr,
+  type RegressionAssertion,
+  type UnitInvariant,
+  type UnitResolver,
+} from "./ir.ts";
 import { diffUnits } from "./lifecycle.ts";
 import { narrateGraph } from "./narrator.ts";
 import type { GovernancePolicy } from "./policy.ts";
@@ -582,4 +589,338 @@ export async function verifyAssertions(
 
 function matches(row: KernelRow, a: RegressionAssertion): boolean {
   return Object.entries(a.row_where ?? {}).every(([k, v]) => own(row, k)?.value === v);
+}
+
+export interface InvariantOutcome {
+  id: string;
+  passed: boolean;
+  scope: UnitInvariant["scope"];
+  detail: string;
+}
+
+function parseIsoDay(value: Scalar): Date | undefined {
+  if (typeof value !== "string") return undefined;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+  return m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : undefined;
+}
+
+class InvariantTypeError extends Error {}
+
+function isFiniteNum(v: Scalar): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
+/** Pure SQL-3VL evaluator over one gated `KernelRow`; rejects cross-type coercions and non-finite numbers. */
+function evalRowExpr(e: Expr, row: KernelRow): Scalar {
+  switch (e.kind) {
+    case "lit":
+      if (typeof e.value === "number" && !Number.isFinite(e.value))
+        throw new InvariantTypeError(`字面量 ${String(e.value)} 不是有限数值`);
+      return e.value;
+    case "col": {
+      const v = own(row, e.name)?.value ?? null;
+      if (typeof v === "number" && !Number.isFinite(v))
+        throw new InvariantTypeError(`列「${e.name}」包含非有限数值 ${String(v)}`);
+      return v;
+    }
+    case "unary": {
+      const v = evalRowExpr(e.arg, row);
+      if (e.op === "is_null") return v === null;
+      if (e.op === "is_not_null") return v !== null;
+      if (v === null) return null;
+      if (typeof v !== "boolean")
+        throw new InvariantTypeError(`逻辑非 NOT 的操作数不是布尔值（${typeof v}）`);
+      return !v;
+    }
+    case "binary": {
+      const l = evalRowExpr(e.left, row);
+      const r = evalRowExpr(e.right, row);
+      if (e.op === "and" || e.op === "or") {
+        if (l !== null && typeof l !== "boolean")
+          throw new InvariantTypeError(`逻辑运算「${e.op}」左侧不是布尔值（${typeof l}）`);
+        if (r !== null && typeof r !== "boolean")
+          throw new InvariantTypeError(`逻辑运算「${e.op}」右侧不是布尔值（${typeof r}）`);
+        if (e.op === "and") {
+          if (l === false || r === false) return false;
+          return l === true && r === true ? true : null;
+        }
+        if (l === true || r === true) return true;
+        return l === false && r === false ? false : null;
+      }
+      if (l === null || r === null) return null;
+      switch (e.op) {
+        case "+":
+        case "-":
+        case "*":
+        case "/":
+        case "safe_div": {
+          if (!isFiniteNum(l) || !isFiniteNum(r))
+            throw new InvariantTypeError(`算术运算「${e.op}」的两侧须为有限数值`);
+          if ((e.op === "/" || e.op === "safe_div") && r === 0) return null;
+          const out = e.op === "+" ? l + r : e.op === "-" ? l - r : e.op === "*" ? l * r : l / r;
+          if (!Number.isFinite(out))
+            throw new InvariantTypeError(`算术运算「${e.op}」产生了非有限数值`);
+          return out;
+        }
+        case "eq":
+        case "neq": {
+          if (typeof l !== typeof r)
+            throw new InvariantTypeError(
+              `比较运算「${e.op}」两侧类型不一致（${typeof l} 与 ${typeof r}）`,
+            );
+          return e.op === "eq" ? l === r : l !== r;
+        }
+        case "gt":
+        case "gte":
+        case "lt":
+        case "lte": {
+          if (typeof l !== typeof r || (typeof l !== "number" && typeof l !== "string"))
+            throw new InvariantTypeError(
+              `有序比较「${e.op}」两侧须为同类型数值或文本（当前 ${typeof l} 与 ${typeof r}）`,
+            );
+          return e.op === "gt" ? l > r : e.op === "gte" ? l >= r : e.op === "lt" ? l < r : l <= r;
+        }
+      }
+      return null;
+    }
+    case "in_set": {
+      const arg = evalRowExpr(e.arg, row);
+      if (arg === null) return null;
+      let sawNull = false;
+      for (const item of e.values) {
+        const v = evalRowExpr(item, row);
+        if (v === null) sawNull = true;
+        else if (typeof v !== typeof arg)
+          throw new InvariantTypeError(
+            `IN 集合元素类型与待比较值不一致（${typeof arg} 与 ${typeof v}）`,
+          );
+        else if (v === arg) return true;
+      }
+      return sawNull ? null : false;
+    }
+    case "contains": {
+      const arg = evalRowExpr(e.arg, row);
+      const val = evalRowExpr(e.value, row);
+      return arg === null || val === null ? null : String(arg).includes(String(val));
+    }
+    case "case_when": {
+      for (const b of e.branches) {
+        const cond = evalRowExpr(b.when, row);
+        if (cond !== null && typeof cond !== "boolean")
+          throw new InvariantTypeError(`CASE WHEN 条件不是布尔值（${typeof cond}）`);
+        if (cond === true) return evalRowExpr(b.result, row);
+      }
+      return e.else ? evalRowExpr(e.else, row) : null;
+    }
+    case "coalesce": {
+      for (const a of e.args) {
+        const v = evalRowExpr(a, row);
+        if (v !== null) return v;
+      }
+      return null;
+    }
+    case "extract": {
+      const d = parseIsoDay(evalRowExpr(e.arg, row));
+      if (!d) return null;
+      return e.part === "year" ? d.getUTCFullYear() : d.getUTCMonth() + 1;
+    }
+    case "date_trunc": {
+      const d = parseIsoDay(evalRowExpr(e.arg, row));
+      if (!d) return null;
+      const y = String(d.getUTCFullYear()).padStart(4, "0");
+      const m = e.unit === "year" ? "01" : String(d.getUTCMonth() + 1).padStart(2, "0");
+      return `${y}-${m}-01`;
+    }
+    case "date_diff": {
+      const from = parseIsoDay(evalRowExpr(e.from, row));
+      const to = parseIsoDay(evalRowExpr(e.to, row));
+      if (!from || !to) return null;
+      if (e.unit === "day") return Math.round((to.getTime() - from.getTime()) / 86_400_000);
+      if (e.unit === "year") return to.getUTCFullYear() - from.getUTCFullYear();
+      return (
+        (to.getUTCFullYear() - from.getUTCFullYear()) * 12 + (to.getUTCMonth() - from.getUTCMonth())
+      );
+    }
+    default:
+      throw new InvariantTypeError(`行级不变量不支持表达式类型「${e.kind}」`);
+  }
+}
+
+/** Verifies every declared algebraic row/table invariant of a unit; caches runs per (clock, params). */
+export async function verifyInvariants(
+  input: Omit<ExecuteInput, "clock" | "params">,
+): Promise<
+  { ok: true; outcomes: InvariantOutcome[] } | { ok: false; diagnostics: KernelDiagnostic[] }
+> {
+  const outcomes: InvariantOutcome[] = [];
+  const cache = new Map<string, ExecutionResult>();
+  for (const inv of input.unit.invariants ?? []) {
+    const key = JSON.stringify({ clock: inv.clock, params: inv.params ?? {} });
+    let res = cache.get(key);
+    if (!res) {
+      const run = await executeUnit({ ...input, clock: inv.clock, params: inv.params });
+      if (!run.ok) return run;
+      res = run.result;
+      cache.set(key, res);
+    }
+    const cols = new Set(res.columns.map((c) => c.key));
+    if (inv.scope === "row") {
+      const refs = [...new Set(exprColumns(inv.expr))];
+      const missing = refs.filter((c) => !cols.has(c));
+      if (missing.length) {
+        outcomes.push({
+          id: inv.id,
+          passed: false,
+          scope: "row",
+          detail: `输出中缺少不变量引用的列：${missing.join("、")}`,
+        });
+        continue;
+      }
+      const minRows = inv.min_rows ?? 1;
+      if (res.rows.length < minRows) {
+        outcomes.push({
+          id: inv.id,
+          passed: false,
+          scope: "row",
+          detail: `结果仅 ${res.rows.length} 行，少于最少行数 ${minRows}`,
+        });
+        continue;
+      }
+      let checked = 0;
+      let satisfied = 0;
+      let skipped = 0;
+      let failedDetail: string | undefined;
+      for (const [idx, row] of res.rows.entries()) {
+        if (refs.some((c) => own(row, c)?.suppressed)) {
+          skipped++;
+          continue;
+        }
+        checked++;
+        let val: Scalar;
+        try {
+          val = evalRowExpr(inv.expr, row);
+        } catch (error) {
+          if (error instanceof InvariantTypeError) {
+            failedDetail = `第 ${idx + 1} 行求值错误：${error.message}`;
+            break;
+          }
+          throw error;
+        }
+        if (val !== true && val !== false && val !== null) {
+          failedDetail = `第 ${idx + 1} 行求值结果为非布尔值 ${JSON.stringify(val)}（行级不变量必须返回布尔表达式）`;
+          break;
+        }
+        if (val === false) {
+          const preview = refs.map((c) => `${c}=${JSON.stringify(own(row, c)?.value)}`).join("，");
+          failedDetail = `第 ${idx + 1} 行不满足不变量（${preview}）`;
+          break;
+        }
+        if (val === true) satisfied++;
+      }
+      if (failedDetail)
+        outcomes.push({ id: inv.id, passed: false, scope: "row", detail: failedDetail });
+      else if (checked < minRows)
+        outcomes.push({
+          id: inv.id,
+          passed: false,
+          scope: "row",
+          detail: `仅 ${checked} 行可校验（跳过 ${skipped} 行隐藏单元格），少于最少行数 ${minRows}`,
+        });
+      else if (minRows > 0 && satisfied === 0)
+        outcomes.push({
+          id: inv.id,
+          passed: false,
+          scope: "row",
+          detail: `已校验 ${checked} 行但结果全部为 NULL（0 行求值为 TRUE），拒绝空真通过`,
+        });
+      else
+        outcomes.push({
+          id: inv.id,
+          passed: true,
+          scope: "row",
+          detail: `已校验 ${checked} 行（${satisfied} 行明确满足${skipped ? `，跳过 ${skipped} 行隐藏单元格` : ""}）`,
+        });
+      continue;
+    }
+
+    // Table-scoped invariant
+    let actual: number;
+    if (inv.op === "row_count") {
+      actual = res.rows.length;
+    } else {
+      const colName = inv.column!;
+      if (!cols.has(colName)) {
+        outcomes.push({
+          id: inv.id,
+          passed: false,
+          scope: "table",
+          detail: `输出中缺少不变量引用的列「${colName}」`,
+        });
+        continue;
+      }
+      let badValue: string | undefined;
+      const nums: number[] = [];
+      for (const row of res.rows) {
+        const cell = own(row, colName);
+        if (!cell || cell.suppressed || cell.value === null) continue;
+        if (typeof cell.value !== "number" || !Number.isFinite(cell.value)) {
+          badValue = String(cell.value);
+          break;
+        }
+        nums.push(cell.value);
+      }
+      if (badValue !== undefined) {
+        outcomes.push({
+          id: inv.id,
+          passed: false,
+          scope: "table",
+          detail: `列「${colName}」包含非法或非有限数值（${badValue}）`,
+        });
+        continue;
+      }
+      if (!nums.length) {
+        outcomes.push({
+          id: inv.id,
+          passed: false,
+          scope: "table",
+          detail: `列「${colName}」无有效非空数值，无法计算 ${inv.op}`,
+        });
+        continue;
+      }
+      if (inv.op === "sum") {
+        actual = nums.reduce((a, b) => a + b, 0);
+      } else if (inv.op === "min") {
+        actual = nums[0]!;
+        for (let i = 1; i < nums.length; i++) if (nums[i]! < actual) actual = nums[i]!;
+      } else {
+        actual = nums[0]!;
+        for (let i = 1; i < nums.length; i++) if (nums[i]! > actual) actual = nums[i]!;
+      }
+    }
+    const tol = inv.tolerance ?? (inv.expect !== undefined ? 1e-9 : 0);
+    let passed = true;
+    let boundText = "";
+    if (inv.expect !== undefined) {
+      passed = Math.abs(actual - inv.expect) <= tol;
+      boundText = `期望 ${inv.expect}（容差 ${tol}）`;
+    } else {
+      const parts: string[] = [];
+      if (inv.min !== undefined) {
+        if (actual < inv.min - tol) passed = false;
+        parts.push(`>= ${inv.min}`);
+      }
+      if (inv.max !== undefined) {
+        if (actual > inv.max + tol) passed = false;
+        parts.push(`<= ${inv.max}`);
+      }
+      boundText = parts.join(" 且 ");
+    }
+    outcomes.push({
+      id: inv.id,
+      passed,
+      scope: "table",
+      detail: `${inv.op}${inv.column ? `(${inv.column})` : ""} = ${actual}，${boundText}`,
+    });
+  }
+  return { ok: true, outcomes };
 }

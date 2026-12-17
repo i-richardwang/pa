@@ -146,3 +146,11 @@ assertions:
     column: voluntary_turnover_rate
     expect: 0.078091
     tolerance: 0.0001
+invariants:
+  - id: leavers_consistent
+    description: 综合离职人数不小于主动与被动离职之和，且综合离职率非负
+    clock:
+      kind: point
+      at: "2026-11"
+    scope: row
+    expr: "total_leavers >= coalesce(voluntary_leavers, 0) + coalesce(involuntary_leavers, 0) AND total_turnover_rate >= 0"

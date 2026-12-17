@@ -11,6 +11,7 @@ import {
 import {
   diagnostic,
   KernelError,
+  own,
   PHYSICAL_SCALAR,
   PRIVACY_TIERS,
   SOURCE_ROLES,
@@ -221,9 +222,127 @@ function validateSource(
   return out;
 }
 
+const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * Expands top-level `column_sets` and per-source `use` arrays before strict schema parsing so
+ * shared column groups have one source of truth while the resolved document stays identical.
+ */
+export function expandColumnSets(input: unknown, label: string, entrySchema: z.ZodType): unknown {
+  if (!isPlainRecord(input)) return input;
+  const rawSets = input.column_sets;
+  const rawSources = input.sources;
+  const hasUse =
+    isPlainRecord(rawSources) &&
+    Object.values(rawSources).some((s) => isPlainRecord(s) && s.use !== undefined);
+  if (rawSets === undefined && !hasUse) return input;
+
+  const diagnostics: KernelDiagnostic[] = [];
+  const fail = (message: string, suggestion: string) =>
+    diagnostics.push(diagnostic("CATALOG_INVALID", "", message, suggestion));
+
+  const sets: Record<string, Record<string, unknown>> = Object.create(null);
+  if (rawSets !== undefined) {
+    if (!isPlainRecord(rawSets)) {
+      fail(`${label}的 column_sets 必须是对象`, "按 column_sets: { set_name: { col: ... } } 声明");
+    } else {
+      for (const [setName, rawCols] of Object.entries(rawSets)) {
+        if (!IDENT_RE.test(setName)) {
+          fail(`${label}的 column_sets 键名「${setName}」不合法`, "使用小写 ASCII snake_case");
+          continue;
+        }
+        if (!isPlainRecord(rawCols)) {
+          fail(`${label}的 column_sets「${setName}」必须是列定义对象`, "在集合下按列名声明列定义");
+          continue;
+        }
+        const cleanCols: Record<string, unknown> = Object.create(null);
+        for (const [colName, colDef] of Object.entries(rawCols)) {
+          if (!IDENT_RE.test(colName)) {
+            fail(
+              `${label}的 column_sets「${setName}」包含非法列名「${colName}」`,
+              "使用小写 ASCII snake_case",
+            );
+            continue;
+          }
+          const parsed = entrySchema.safeParse(colDef);
+          if (!parsed.success)
+            for (const issue of parsed.error.issues)
+              fail(
+                `${label}字段「column_sets.${setName}.${colName}${issue.path.length ? `.${issue.path.join(".")}` : ""}」不合法：${issue.message}`,
+                "修正 column_sets 中的列定义",
+              );
+          cleanCols[colName] = colDef;
+        }
+        sets[setName] = cleanCols;
+      }
+    }
+  }
+
+  let expandedSources = rawSources;
+  if (isPlainRecord(rawSources)) {
+    const out: Record<string, unknown> = Object.create(null);
+    for (const [srcKey, rawSrc] of Object.entries(rawSources)) {
+      if (!IDENT_RE.test(srcKey)) {
+        fail(`${label}的数据源键名「${srcKey}」不合法`, "使用小写 ASCII snake_case");
+        continue;
+      }
+      if (!isPlainRecord(rawSrc) || rawSrc.use === undefined) {
+        out[srcKey] = rawSrc;
+        continue;
+      }
+      const { use, columns, ...rest } = rawSrc;
+      if (!Array.isArray(use) || !use.every((u) => typeof u === "string")) {
+        fail(`${label}的数据源「${srcKey}」的 use 必须是集合名数组`, "写作 use: [shared_cols]");
+        out[srcKey] = rawSrc;
+        continue;
+      }
+      const merged: Record<string, unknown> = Object.create(null);
+      for (const setName of use) {
+        const set = own(sets, setName);
+        if (!set) {
+          const avail = Object.keys(sets).join("、") || "（无）";
+          fail(
+            `${label}的数据源「${srcKey}」引用了未声明的 column_sets「${setName}」`,
+            `可用 column_sets：${avail}`,
+          );
+          continue;
+        }
+        for (const [colName, colDef] of Object.entries(set)) merged[colName] = colDef;
+      }
+      if (columns !== undefined) {
+        if (!isPlainRecord(columns)) {
+          fail(
+            `${label}的数据源「${srcKey}」的 columns 必须是对象`,
+            "在 columns 下声明列覆盖或附加列",
+          );
+        } else {
+          for (const [colName, colDef] of Object.entries(columns)) {
+            if (!IDENT_RE.test(colName)) {
+              fail(
+                `${label}的数据源「${srcKey}」包含非法列名「${colName}」`,
+                "使用小写 ASCII snake_case",
+              );
+              continue;
+            }
+            merged[colName] = colDef;
+          }
+        }
+      }
+      out[srcKey] = { ...rest, columns: { ...merged } };
+    }
+    expandedSources = { ...out };
+  }
+
+  if (diagnostics.length) throw new KernelError(diagnostics);
+  const { column_sets: _, ...restRoot } = input;
+  return { ...restRoot, sources: expandedSources };
+}
+
 /** Validates a catalog; role semantics are enforced here so the type checker can trust them. */
 export function defineCatalog(input: unknown): Catalog {
-  const parsed = CatalogSchema.safeParse(input);
+  const expanded = expandColumnSets(input, "目录", ColumnSpecSchema);
+  const parsed = CatalogSchema.safeParse(expanded);
   if (!parsed.success)
     throw new KernelError(
       parsed.error.issues.map((issue) =>

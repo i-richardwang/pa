@@ -1,4 +1,5 @@
 import {
+  IDENT_RE,
   instantiateCall,
   isValidIsoDate,
   nodeInputs,
@@ -252,5 +253,11 @@ function paramValueValid(def: ParamDef, value: unknown): boolean {
       return list("string");
     case "number_list":
       return list("number");
+    case "dimensions":
+      return (
+        Array.isArray(value) &&
+        value.every((v) => typeof v === "string" && IDENT_RE.test(v)) &&
+        new Set(value).size === value.length
+      );
   }
 }

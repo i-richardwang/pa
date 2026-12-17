@@ -433,7 +433,8 @@ function applyPatch(unit: AnalysisUnit, p: GraphPatch): AnalysisUnit {
             `「${p.node}」不是汇总节点`,
             "set_group_by 只能作用于 aggregate 或 survey_summarize",
           );
-        return { ...n, group_by: p.group_by };
+        const { group_by_param: _, ...rest } = n;
+        return { ...rest, group_by: p.group_by };
       });
     case "set_org_attribution":
       return patchNode(unit, p.node, (n) => {
@@ -491,6 +492,7 @@ export function fork(
     status: "derived",
     space: options.space ?? "personal",
     assertions: undefined,
+    invariants: undefined,
     lineage: {
       parent_id: parent.id,
       parent_version: parent.version,
@@ -557,22 +559,24 @@ function addedDescription(
       return { category: "filter", text: `+ 新增限定条件：${renderExpr(n.predicate)}` };
     case "join": {
       const right = nodeTitle(byId.get(n.right), n.right);
-      const keys = n.on
-        .map((p) => (p.left === p.right ? p.left : `${p.left}=${p.right}`))
-        .join("、");
+      const keyParts = [
+        ...(n.on_param ? [`param(${n.on_param})`] : []),
+        ...n.on.map((p) => (p.left === p.right ? p.left : `${p.left}=${p.right}`)),
+      ];
+      const matchText = keyParts.length ? `按 ${keyParts.join("、")} 匹配` : "按观察时点对齐";
       const preds = branch.flatMap((b) => (b.op === "filter" ? [renderExpr(b.predicate)] : []));
       const where = preds.length ? `（条件：${preds.join(" 且 ")}）` : "";
       if (n.join_type === "semi")
         return {
           category: "join",
-          text: `+ 新增限定条件：仅保留在「${right}」${where}中存在的记录（按 ${keys} 匹配）`,
+          text: `+ 新增限定条件：仅保留在「${right}」${where}中存在的记录（${matchText}）`,
         };
       if (n.join_type === "anti")
         return {
           category: "join",
-          text: `+ 新增排除条件：剔除在「${right}」${where}中存在的记录（按 ${keys} 匹配）`,
+          text: `+ 新增排除条件：剔除在「${right}」${where}中存在的记录（${matchText}）`,
         };
-      return { category: "join", text: `+ 新增关联「${right}」${where}（按 ${keys} 匹配）` };
+      return { category: "join", text: `+ 新增关联「${right}」${where}（${matchText}）` };
     }
     case "attach_survival":
       return {
@@ -650,13 +654,14 @@ function modifiedEntries(a: GraphNode, b: GraphNode, rawAfter: GraphNode = b): U
     );
   const [ca, cb] = [cubeOf(a), cubeOf(b)];
   if (ca && cb) {
-    if (canonical(ca.group_by) !== canonical(cb.group_by))
-      out.push(
-        entry(
-          "group_by",
-          `~ 修改分组维度：${ca.group_by.join("、") || "整体"} → ${cb.group_by.join("、") || "整体"}`,
-        ),
-      );
+    const groupText = (c: typeof ca) =>
+      [...(c.group_by_param ? [`param(${c.group_by_param})`] : []), ...c.group_by].join("、") ||
+      "整体";
+    if (
+      canonical(ca.group_by) !== canonical(cb.group_by) ||
+      ca.group_by_param !== cb.group_by_param
+    )
+      out.push(entry("group_by", `~ 修改分组维度：${groupText(ca)} → ${groupText(cb)}`));
     for (const [k, m] of Object.entries(cb.measures)) {
       const old = own(ca.measures, k);
       if (!old)
@@ -693,6 +698,7 @@ function modifiedEntries(a: GraphNode, b: GraphNode, rawAfter: GraphNode = b): U
       label: undefined,
       time: undefined,
       group_by: undefined,
+      group_by_param: undefined,
       measures: undefined,
       org_attribution: undefined,
       predicate: undefined,

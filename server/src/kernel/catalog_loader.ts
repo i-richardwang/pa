@@ -89,19 +89,22 @@ async function findDocument(dir: string, stem: string): Promise<string | undefin
   return found[0];
 }
 
-/** Files of a semantic package directory: its catalog, optional standalone policy and units. */
+/** Files of a semantic package directory: its catalog, optional standalone policy, units and fixtures. */
 export interface PackageFiles {
   catalog: string | undefined;
   policy: string | undefined;
   /** Unit documents under `units/`, sorted by file name. */
   units: string[];
+  /** Deterministic micro-fixture documents under `fixtures/`, sorted by file name. */
+  fixtures: string[];
 }
 
 export async function packageFiles(dir: string): Promise<PackageFiles> {
   return {
     catalog: await findDocument(dir, "catalog"),
     policy: await findDocument(dir, "policy"),
-    units: await listUnitFiles(dir),
+    units: await listDocumentFiles(dir, "units"),
+    fixtures: await listDocumentFiles(dir, "fixtures"),
   };
 }
 
@@ -138,11 +141,11 @@ export async function publicationCacheKey(
   return hash.digest("hex");
 }
 
-async function listUnitFiles(packageDir: string): Promise<string[]> {
-  const dir = await resolveOptional(packageDir, "units");
+async function listDocumentFiles(packageDir: string, subdir: string): Promise<string[]> {
+  const dir = await resolveOptional(packageDir, subdir);
   if (!dir) return [];
   const names = (await readdir(dir)).filter((n) => DOCUMENT_EXTENSIONS.has(extname(n))).sort();
-  return Promise.all(names.map((n) => resolveInside(packageDir, `units/${n}`)));
+  return Promise.all(names.map((n) => resolveInside(packageDir, `${subdir}/${n}`)));
 }
 
 /** Binds relative Parquet `table_ref`s of a raw catalog document to one publication directory. */
@@ -223,8 +226,8 @@ export function checkUnitsInOrder(
   const registered: AnalysisUnit[] = [];
   const rejected: UnitRejection[] = [];
   const check = (unit: AnalysisUnit): KernelDiagnostic[] => {
-    const assertions = unit.assertions ?? [];
-    const scenarios = (everyAssertion ? assertions : assertions.slice(0, 1)).map((a) => ({
+    const checks = [...(unit.assertions ?? []), ...(unit.invariants ?? [])];
+    const scenarios = (everyAssertion ? checks : checks.slice(0, 1)).map((a) => ({
       clock: a.clock,
       params: a.params,
     }));

@@ -19,6 +19,7 @@ import {
   protection,
   rejectCrossEntity,
   relabelViolation,
+  resolveDimensionParam,
   scopeOf,
   taint,
   type Ctx,
@@ -112,7 +113,12 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): Check
     fail("GRAPH_INVALID", `「${source.title}」不是强匿名问卷`, "请改用 scan 读取");
     return undefined;
   }
-  nonEmpty(fail, node.group_by, node.measures);
+  const dynamic = resolveDimensionParam(ctx, fail, node.group_by_param);
+  const groupBy = [...new Set([...dynamic, ...node.group_by])];
+  const resolvedNode: SurveySummarizeNode = node.group_by_param
+    ? { ...node, group_by: groupBy }
+    : node;
+  nonEmpty(fail, groupBy, node.measures);
   const bindingClock = checkBinding(ctx, fail, node.time);
   const spans = bindingSpansPeriods(ctx, source, node.time);
   const read = readSource(ctx, node.id, governed, node.time, bindingClock, spans, false);
@@ -170,7 +176,7 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): Check
     unique_keys: [],
   };
   const rows: RowScope = { ...baseRows, columns: read.columns };
-  const use = newUse(node.group_by);
+  const use = newUse(groupBy);
   for (const [name, def] of Object.entries(node.answer_derive ?? {})) {
     if (own(rows.columns, name)) fail("COLUMN_CONFLICT", `作答换算「${name}」与已有字段重名`);
     const local = newUse();
@@ -202,7 +208,7 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): Check
       );
   }
   const out: Record<string, ColumnType> = {};
-  const groups = node.group_by.filter((g) => !isClock(g));
+  const groups = groupBy.filter((g) => !isClock(g));
   for (const g of groups) {
     const col = lookup(ctx, fail, rows, g, false);
     if (col && !slices.has(g) && !isTime(g))
@@ -214,7 +220,7 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): Check
   for (const [name, m] of Object.entries(node.measures)) {
     if (own(out, name)) fail("COLUMN_CONFLICT", `指标「${name}」与分组字段重名`);
     const local = newUse();
-    const scalar = checkMeasure(ctx, fail, rows, node.group_by, name, m, local);
+    const scalar = checkMeasure(ctx, fail, rows, groupBy, name, m, local);
     absorb(use, local);
     for (const part of measureLeaves(m)) {
       answersOnly(`指标「${name}」的条件`, part.where ? exprColumns(part.where) : []);
@@ -222,14 +228,14 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): Check
     }
     const flag = guard && planner.allocate([measureGuard(m, guard, () => [], true)], false);
     planner.measures[name] = { ...(flag && { flag }), exclude: [] };
-    out[name] = measureColumn(fail, m, name, scalar, rows, node.group_by, local, flag);
+    out[name] = measureColumn(fail, m, name, scalar, rows, groupBy, local, flag);
   }
   const clocked = bindingClock || use.clock;
-  const keptOrg = orgColumns(source.org_scope).filter((c) => node.group_by.includes(c));
+  const keptOrg = orgColumns(source.org_scope).filter((c) => groupBy.includes(c));
   const flags = planner.flags.map((f) => f.name);
   const orgContext = node.alias_org_context ?? source.org_scope!.context_label;
   return {
-    node,
+    node: resolvedNode,
     input_types: [],
     scan: { ...read.plan, clock_relative: clocked },
     ...(guard && { suppression: { flags: planner.flags, measures: planner.measures } }),
@@ -372,12 +378,15 @@ function readableColumns(ctx: Ctx, rel: RelationType): string[] {
 
 export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationType): CheckedNode {
   const fail = at(ctx, node.id);
-  nonEmpty(fail, node.group_by, node.measures);
+  const dynamic = resolveDimensionParam(ctx, fail, node.group_by_param);
+  const groupBy = [...new Set([...dynamic, ...node.group_by])];
+  const resolvedNode: AggregateNode = node.group_by_param ? { ...node, group_by: groupBy } : node;
+  nonEmpty(fail, groupBy, node.measures);
   const entity = input.layer === "entity" ? input : undefined;
   const cohort = input.layer === "cohort" ? input : undefined;
   const columns: Record<string, ColumnType> = {};
-  const use = newUse(node.group_by);
-  const groups = node.group_by.filter((g) => !isClock(g));
+  const use = newUse(groupBy);
+  const groups = groupBy.filter((g) => !isClock(g));
   const groupCols: [string, ColumnType][] = [];
   let entityGroup: string | undefined;
   for (const g of groups) {
@@ -402,7 +411,7 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
   for (const [name, m] of Object.entries(node.measures)) {
     if (own(columns, name)) fail("COLUMN_CONFLICT", `指标「${name}」与分组字段重名`);
     const local = newUse();
-    const scalar = checkMeasure(ctx, fail, input, node.group_by, name, m, local);
+    const scalar = checkMeasure(ctx, fail, input, groupBy, name, m, local);
     absorb(use, local);
     const support = guard && measureGuard(m, guard, deps, false);
     for (const c of support ? missingGuardColumns(support, input.columns) : [])
@@ -415,10 +424,10 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
     const conds = [support, residual?.condition].filter((c): c is SuppressionCondition => !!c);
     const flag = planner.allocate(conds, !!residual?.wholeRow);
     planner.measures[name] = { ...(flag && { flag }), exclude: residual?.exclude ?? [] };
-    columns[name] = measureColumn(fail, m, name, scalar, input, node.group_by, local, flag);
+    columns[name] = measureColumn(fail, m, name, scalar, input, groupBy, local, flag);
   }
   const crossClock = use.clock && !input.clocked;
-  const keptOrg = input.org_columns.filter((c) => node.group_by.includes(c));
+  const keptOrg = input.org_columns.filter((c) => groupBy.includes(c));
   const flags = planner.flags.map((f) => f.name);
   const common: RelationBase = {
     columns,
@@ -462,7 +471,7 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
           ...(exposed && guard && { min_support: guard }),
         }
       : undefined;
-  return { node, input_types: [input], cross_clock: crossClock, suppression, type };
+  return { node: resolvedNode, input_types: [input], cross_clock: crossClock, suppression, type };
 }
 
 /**

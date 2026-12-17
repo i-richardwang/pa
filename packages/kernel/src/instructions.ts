@@ -74,7 +74,7 @@ const LAYER_1 = `${INSTRUCTION_LAYER_HEADINGS[0]}
 - \`select.cols\` 只列业务输出列，不要显式列出内核自动携带的 \`__clock_label\`。
 - \`measures\` 与 \`window.functions\` 只接受结构化对象；measure \`op\`：count、count_distinct、sum、avg、min、max、quantile（配 \`quantile\`）、corr（配 \`column_b\`）、safe_ratio；window \`fn\`：row_number、rank、dense_rank、lag、lead、first_value、last_value、sum、avg、min、max、count（可选 \`offset\`、\`frame: "running" | "partition"\`）。
 - \`safe_ratio\` 不接受 \`where\`：条件分别写在 \`numerator\` / \`denominator\` 上。
-- 列表参数（string_list / number_list）只能写在 \`IN (param(name))\` 中。
+- 列表参数（string_list / number_list）只能写在 \`IN (param(name))\` 中；维度列表参数（dimensions）用于 \`aggregate\` / \`survey_summarize\` 的 \`by\` 与 \`join\` 的 \`on\`（写作 \`"by": ["param(group_by)"]\`），传 \`[]\` 表示整体汇总。
 - 聚合后的算术（比率、差值、占比）放到后续 \`derive\`；比率与占比默认输出 \`0..1\` 小数，除非需求明确要求乘以 100。
 - 调用认证单元时 \`version\` 写纯版本号字符串（如 \`"1"\`，不要加 \`"v"\` 前缀），或省略以使用最新版本。
 
@@ -195,6 +195,7 @@ function columnLine(name: string, c: ColumnSpec, g: ColumnPolicy, viewer: Viewer
   }
   if (g.pii) notes.push("实名列");
   if (c.quantity) notes.push(c.quantity);
+  if (c.ordered_values?.length) notes.push(`可选值：${c.ordered_values.join(" / ")}`);
   for (const tag of g.sensitivity)
     notes.push(
       `敏感域 ${tag}${viewer.capabilities.sensitivities.includes(tag) ? "" : "（未授权，结果不可携带）"}`,
@@ -238,8 +239,10 @@ function sourceSection(
 
 function nodeSummary(n: GraphNode): string {
   const label = n.label ? `「${n.label}」` : "";
-  if (n.op === "aggregate" || n.op === "survey_summarize")
-    return `\`${n.id}\`(${n.op}${label}；分组 ${n.group_by.join("、") || "整体"}；指标 ${Object.keys(n.measures).join("、")})`;
+  if (n.op === "aggregate" || n.op === "survey_summarize") {
+    const groups = [...(n.group_by_param ? [`param(${n.group_by_param})`] : []), ...n.group_by];
+    return `\`${n.id}\`(${n.op}${label}；分组 ${groups.join("、") || "整体"}；指标 ${Object.keys(n.measures).join("、")})`;
+  }
   if (n.op === "scan" || n.op === "attach_survival")
     return `\`${n.id}\`(${n.op} ${n.source}${label})`;
   return `\`${n.id}\`(${n.op}${label})`;

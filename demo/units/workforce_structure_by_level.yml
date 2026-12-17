@@ -111,3 +111,21 @@ assertions:
       job_level_band: 中级
     column: active_headcount
     expect: 827
+invariants:
+  - id: shares_sum_to_one
+    description: 各职级在职人数占比之和等于 1
+    clock:
+      kind: point
+      at: "2026-11"
+    scope: table
+    op: sum
+    column: headcount_share
+    expect: 1
+    tolerance: 0.0001
+  - id: share_bounded
+    description: 各职级在职人数占比落在 [0, 1] 区间
+    clock:
+      kind: point
+      at: "2026-11"
+    scope: row
+    expr: "headcount_share >= 0 AND headcount_share <= 1"

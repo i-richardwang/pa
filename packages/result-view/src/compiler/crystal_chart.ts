@@ -44,6 +44,12 @@ function labelOf(cell: KernelCell | undefined): string {
   return String(cell.value);
 }
 
+function orderRank(orderedValues: readonly string[] | undefined, value: string): number {
+  if (!orderedValues?.length) return -1;
+  const idx = orderedValues.indexOf(value);
+  return idx >= 0 ? idx : orderedValues.length;
+}
+
 function assignAxes(measures: OutputColumn[]): (0 | 1)[] {
   const firstIsRate = measures[0]?.quantity === "rate";
   return measures.map((m) => ((m.quantity === "rate") === firstIsRate ? 0 : 1));
@@ -131,15 +137,21 @@ function compileMultiClock(
   if (dims.length !== 1) return null;
   const dim = dims[0]!;
   const active = measures.find((m) => m.key === measureKey) ?? measures[0]!;
-  const groups: string[] = [];
-  const groupIndex = new Map<string, number>();
+  const seenGroups = new Set<string>();
+  const rawGroups: string[] = [];
   for (const row of payload.rows) {
     const name = labelOf(row[dim.key]);
-    if (!groupIndex.has(name)) {
-      groupIndex.set(name, groups.length);
-      groups.push(name);
+    if (!seenGroups.has(name)) {
+      seenGroups.add(name);
+      rawGroups.push(name);
     }
   }
+  const groups = dim.ordered_values?.length
+    ? rawGroups.toSorted(
+        (a, b) => orderRank(dim.ordered_values, a) - orderRank(dim.ordered_values, b),
+      )
+    : rawGroups;
+  const groupIndex = new Map(groups.map((name, i) => [name, i]));
   if (groups.length === 0 || groups.length > MAX_SERIES) return null;
 
   const rows: ChartRow[] = clocks.map(() => ({}));
@@ -194,10 +206,18 @@ function compileCategorical(
   measureKey?: string,
 ): CompiledCrystalChart | null {
   if (payload.rows.length < 2 || payload.rows.length > MAX_CATEGORICAL_ROWS) return null;
+  const rawIndices = payload.rows.map((_, i) => i);
+  const indices = dim.ordered_values?.length
+    ? rawIndices.toSorted(
+        (a, b) =>
+          orderRank(dim.ordered_values, labelOf(payload.rows[a]![dim.key])) -
+          orderRank(dim.ordered_values, labelOf(payload.rows[b]![dim.key])),
+      )
+    : rawIndices;
   const categories: string[] = [];
   const seen = new Set<string>();
-  for (const row of payload.rows) {
-    const name = labelOf(row[dim.key]);
+  for (const r of indices) {
+    const name = labelOf(payload.rows[r]![dim.key]);
     if (seen.has(name)) return null;
     seen.add(name);
     categories.push(name);
@@ -209,7 +229,7 @@ function compileCategorical(
     const rows: ChartRow[] = [];
     const sourceRows: ChartSourceRow[] = [];
     let nonNull = 0;
-    for (let r = 0; r < payload.rows.length; r++) {
+    for (const r of indices) {
       const val = numericOf(payload.rows[r]![active.key]);
       if (val !== null) nonNull++;
       rows.push({ s0: val });
@@ -245,7 +265,7 @@ function compileCategorical(
   const rows: ChartRow[] = [];
   const sourceRows: ChartSourceRow[] = [];
   let nonNull = 0;
-  for (let r = 0; r < payload.rows.length; r++) {
+  for (const r of indices) {
     const entry: ChartRow = {};
     const src: ChartSourceRow = { series: {} };
     for (let s = 0; s < measures.length; s++) {

@@ -237,6 +237,7 @@ function outputColumns(rel: RelationType, vectorized: boolean): OutputColumn[] {
     scalar: c.scalar,
     role: c.role,
     quantity: c.quantity,
+    ...(c.ordered_values && { ordered_values: c.ordered_values }),
     suppressible: !!c.suppression_flags?.length,
   }));
   return vectorized && rel.clocked ? [clock, ...cols] : cols;
@@ -305,6 +306,7 @@ export function typeCheck(input: CheckInput): CheckResult {
     policy: input.policy ?? extractPolicy(input.catalog),
     diags,
     defs,
+    resolvedParams: params.values,
     timeEnds: params.ends,
     timeStarts: params.starts,
     points: [],

@@ -68,7 +68,7 @@ test("观察时点与参数输入先修剪再校验，非法输入返回中文�
   for (const bad of ["", "   ", "2026-13", "2026-11..2026-06", "next week"])
     assert.equal(parseClockText(bad).ok, false, bad);
 
-  const def = (type: "year" | "boolean" | "number_list" | "string") => ({
+  const def = (type: "year" | "boolean" | "number_list" | "string" | "dimensions") => ({
     name: "p",
     type,
     title: "参数",
@@ -80,6 +80,16 @@ test("观察时点与参数输入先修剪再校验，非法输入返回中文�
   assert.equal(parseParamText(def("number_list"), "1,x").ok, false);
   assert.deepEqual(parseParamText(def("string"), "  P6 "), { ok: true, value: "P6" });
   assert.deepEqual(parseParamText(def("string"), "  "), { ok: false, hint: "请输入参数" });
+  assert.deepEqual(parseParamText(def("dimensions"), ""), { ok: true, value: [] });
+  assert.deepEqual(parseParamText(def("dimensions"), "整体"), { ok: true, value: [] });
+  assert.deepEqual(
+    parseParamText(def("dimensions"), "organization_name，job_level_band, organization_name"),
+    {
+      ok: true,
+      value: ["organization_name", "job_level_band"],
+    },
+  );
+  assert.equal(parseParamText(def("dimensions"), "Bad-Col").ok, false);
 });
 
 test("基线差值对比率使用百分点，其余指标沿用原单位并附带相对变化", () => {

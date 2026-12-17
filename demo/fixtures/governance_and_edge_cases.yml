@@ -1,0 +1,73 @@
+id: governance_and_edge_cases
+description: 校验强匿名 k = 5 抑制边界、无编制计划时的 NULL 诚实性、敏感域拒绝与可变分组维度
+manifest:
+  watermarks:
+    employee_snapshot: "2026-11"
+    headcount_plan: "2026-11"
+    q12_survey: "2026-09"
+tables:
+  q12_survey:
+    - { wave_month: "2026-09-01", record_key: "S1", organization_name: "SmallOrg", department_id: "d_small", department_id_path: "/small/d_small/", q01_score: 5, q12_score: 5 }
+    - { wave_month: "2026-09-01", record_key: "S2", organization_name: "SmallOrg", department_id: "d_small", department_id_path: "/small/d_small/", q01_score: 5, q12_score: 4 }
+    - { wave_month: "2026-09-01", record_key: "S3", organization_name: "SmallOrg", department_id: "d_small", department_id_path: "/small/d_small/", q01_score: 4, q12_score: 4 }
+    - { wave_month: "2026-09-01", record_key: "S4", organization_name: "SmallOrg", department_id: "d_small", department_id_path: "/small/d_small/", q01_score: 4, q12_score: 5 }
+    - { wave_month: "2026-09-01", record_key: "N1", organization_name: "NormalOrg", department_id: "d_norm", department_id_path: "/norm/d_norm/", q01_score: 5, q12_score: 5 }
+    - { wave_month: "2026-09-01", record_key: "N2", organization_name: "NormalOrg", department_id: "d_norm", department_id_path: "/norm/d_norm/", q01_score: 5, q12_score: 4 }
+    - { wave_month: "2026-09-01", record_key: "N3", organization_name: "NormalOrg", department_id: "d_norm", department_id_path: "/norm/d_norm/", q01_score: 4, q12_score: 4 }
+    - { wave_month: "2026-09-01", record_key: "N4", organization_name: "NormalOrg", department_id: "d_norm", department_id_path: "/norm/d_norm/", q01_score: 4, q12_score: 3 }
+    - { wave_month: "2026-09-01", record_key: "N5", organization_name: "NormalOrg", department_id: "d_norm", department_id_path: "/norm/d_norm/", q01_score: 2, q12_score: 2 }
+  employee_snapshot:
+    - { period_month: "2026-11-01", employee_id: "E1", employee_name: "甲", organization_name: "AlphaOrg", department_id: "d_a", department_id_path: "/alpha/d_a/", job_level_band: "初级", fte: 1 }
+    - { period_month: "2026-11-01", employee_id: "E2", employee_name: "乙", organization_name: "AlphaOrg", department_id: "d_a", department_id_path: "/alpha/d_a/", job_level_band: "高级", fte: 1 }
+    - { period_month: "2026-11-01", employee_id: "E3", employee_name: "丙", organization_name: "BetaOrg", department_id: "d_b", department_id_path: "/beta/d_b/", job_level_band: "高级", fte: 0.5 }
+  headcount_plan:
+    - { period_month: "2026-11-01", organization_name: "BetaOrg", department_id: "d_b", department_id_path: "/beta/d_b/", planned_headcount: 2 }
+cases:
+  - id: q12_small_org_suppressed
+    description: 有效答卷 4 份低于 k = 5 阈值时必须隐藏认同度
+    unit_id: q12_engagement_favorability
+    clock: { kind: point, at: "2026-11" }
+    row_where: { organization_name: "SmallOrg" }
+    column: q01_favorability
+    expect_suppressed: true
+  - id: q12_normal_org_exact_favorability
+    description: 有效答卷恰达 k = 5（4/5 高分）时精确返回 0.8
+    unit_id: q12_engagement_favorability
+    clock: { kind: point, at: "2026-11" }
+    row_where: { organization_name: "NormalOrg" }
+    column: q01_favorability
+    expect: 0.8
+  - id: plan_missing_yields_null_rate
+    description: 缺失编制计划行时达成率返回 NULL 而非伪造 0
+    unit_id: year_end_plan_fulfillment
+    clock: { kind: point, at: "2026-11" }
+    row_where: { organization_name: "AlphaOrg" }
+    column: fulfillment_rate
+    expect: null
+  - id: plan_unauthorized_denied
+    description: 无 restricted_plan 敏感域权限时静态拒绝
+    unit_id: year_end_plan_fulfillment
+    clock: { kind: point, at: "2026-11" }
+    viewer: { authorized_orgs: ["*"], sensitivities: [] }
+    expect_error: SENSITIVITY_UNAUTHORIZED
+  - id: headcount_company_total_row_count
+    description: 传入空分组维度 group_by=[] 时返回全司 1 行汇总
+    unit_id: active_headcount
+    clock: { kind: point, at: "2026-11" }
+    params: { group_by: [] }
+    expect_row_count: 1
+  - id: headcount_company_total_sum
+    description: 传入空分组维度 group_by=[] 时精确汇总全司在职 3 人
+    unit_id: active_headcount
+    clock: { kind: point, at: "2026-11" }
+    params: { group_by: [] }
+    column: active_headcount
+    expect: 3
+  - id: headcount_by_job_level
+    description: 传入 group_by=["job_level_band"] 时按职级精确聚合高级 2 人
+    unit_id: active_headcount
+    clock: { kind: point, at: "2026-11" }
+    params: { group_by: ["job_level_band"] }
+    row_where: { job_level_band: "高级" }
+    column: active_headcount
+    expect: 2

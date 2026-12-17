@@ -74,6 +74,7 @@ export function columnFromSpec(
     ...(physical && { physical_type: physical }),
     title: spec.title,
     quantity: spec.quantity,
+    ...(spec.ordered_values && { ordered_values: [...spec.ordered_values] }),
     ...(id && { identity: { entity: id.entity, class: cls, person, subject } }),
     nullable: true,
     sensitivity: [...governance.sensitivity],

@@ -1,8 +1,9 @@
-import type {
-  BaselineDeltaEntry,
-  ClockSpec,
-  CrystalBoxPayload,
-  ParamDef,
+import {
+  IDENT_RE,
+  type BaselineDeltaEntry,
+  type ClockSpec,
+  type CrystalBoxPayload,
+  type ParamDef,
 } from "@pa/kernel/protocol";
 
 export type ParsedInput<T> = { ok: true; value: T } | { ok: false; hint: string };
@@ -102,6 +103,8 @@ export function paramPlaceholder(def: ParamDef): string {
     case "string_list":
     case "number_list":
       return "多个取值用逗号分隔";
+    case "dimensions":
+      return "留空表示整体，多列用逗号分隔";
     default:
       return def.title;
   }
@@ -109,6 +112,14 @@ export function paramPlaceholder(def: ParamDef): string {
 
 export function parseParamText(def: ParamDef, text: string): ParsedInput<unknown> {
   const trimmed = text.trim();
+  if (def.type === "dimensions") {
+    if (!trimmed || trimmed === "整体" || trimmed === "无") return { ok: true, value: [] };
+    const values = listOf(trimmed);
+    if (!values.length) return { ok: true, value: [] };
+    if (!values.every((v) => IDENT_RE.test(v)))
+      return { ok: false, hint: "维度列名须为小写 snake_case，如 organization_name" };
+    return { ok: true, value: [...new Set(values)] };
+  }
   if (!trimmed) return { ok: false, hint: `请输入${def.title}` };
   const fail = { ok: false as const, hint: `${def.title}格式示例：${paramPlaceholder(def)}` };
   switch (def.type) {

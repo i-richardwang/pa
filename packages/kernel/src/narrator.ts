@@ -472,6 +472,7 @@ function argText(args: CallNode["args"]): string {
   if (!entries.length) return "";
   return `（参数：${entries
     .map(([k, v]) => {
+      if (v.kind === "dimensions") return `${k} = [${v.columns.join("、") || "整体"}]`;
       const asExpr = ExprSchema.safeParse(v);
       return `${k} = ${asExpr.success ? renderExpr(asExpr.data) : renderTime(v as TimeExpr)}`;
     })

@@ -1,3 +1,106 @@
+column_sets:
+  org_dimensions:
+    organization_name:
+      scalar: string
+      title: 事业部（一级组织）
+    department_id:
+      scalar: string
+      title: 部门编码
+    department_id_path:
+      scalar: string
+      title: 部门路径
+    department_name:
+      scalar: string
+      title: 二级部门
+  legal_entity:
+    legal_entity_name:
+      scalar: string
+      title: 法人实体
+  employee_identity:
+    employee_id:
+      scalar: string
+      title: 员工编号
+      identity:
+        entity: employee
+        class: entity_key
+    employee_name:
+      scalar: string
+      title: 员工姓名
+      pii: true
+  employee_demographics:
+    work_location:
+      scalar: string
+      title: 工作地点
+    employment_type:
+      scalar: string
+      title: 雇佣类型
+    gender:
+      scalar: string
+      title: 性别
+    age_band:
+      scalar: string
+      title: 年龄段
+      ordered_values:
+        - 25岁以下
+        - 25-34岁
+        - 35-44岁
+        - 45-54岁
+        - 55岁及以上
+    age:
+      scalar: number
+      title: 年龄
+      quantity: attribute
+  employee_tenure:
+    tenure_band:
+      scalar: string
+      title: 司龄段
+      ordered_values:
+        - 1年以内
+        - 1-2年
+        - 3-4年
+        - 5年及以上
+    tenure_years:
+      scalar: number
+      title: 司龄
+      quantity: duration
+  employee_job:
+    job_family_name:
+      scalar: string
+      title: 职族
+    job_title:
+      scalar: string
+      title: 职位名称
+    job_level_band:
+      scalar: string
+      title: 职级
+      ordered_values:
+        - 初级
+        - 中级
+        - 高级
+        - 专家
+        - 管理
+  survey_slices:
+    job_family_name:
+      scalar: string
+      title: 职族
+    job_level_band:
+      scalar: string
+      title: 职级
+      ordered_values:
+        - 初级
+        - 中级
+        - 高级
+        - 专家
+        - 管理
+    tenure_band:
+      scalar: string
+      title: 司龄段
+      ordered_values:
+        - 1年以内
+        - 1-2年
+        - 3-4年
+        - 5年及以上
+
 sources:
   employee_snapshot:
     id: employee_snapshot
@@ -13,67 +116,17 @@ sources:
       dept_id_column: department_id
       dept_path_column: department_id_path
       context_label: 在职时点组织
+    use:
+      - employee_identity
+      - legal_entity
+      - org_dimensions
+      - employee_demographics
+      - employee_tenure
+      - employee_job
     columns:
       period_month:
         scalar: date
         title: 快照月份
-      employee_id:
-        scalar: string
-        title: 员工编号
-        identity:
-          entity: employee
-          class: entity_key
-      employee_name:
-        scalar: string
-        title: 员工姓名
-        pii: true
-      legal_entity_name:
-        scalar: string
-        title: 法人实体
-      organization_name:
-        scalar: string
-        title: 事业部（一级组织）
-      department_id:
-        scalar: string
-        title: 部门编码
-      department_id_path:
-        scalar: string
-        title: 部门路径
-      department_name:
-        scalar: string
-        title: 二级部门
-      work_location:
-        scalar: string
-        title: 工作地点
-      employment_type:
-        scalar: string
-        title: 雇佣类型
-      gender:
-        scalar: string
-        title: 性别
-      age_band:
-        scalar: string
-        title: 年龄段
-      age:
-        scalar: number
-        title: 年龄
-        quantity: attribute
-      tenure_band:
-        scalar: string
-        title: 司龄段
-      tenure_years:
-        scalar: number
-        title: 司龄
-        quantity: duration
-      job_family_name:
-        scalar: string
-        title: 职族
-      job_title:
-        scalar: string
-        title: 职位名称
-      job_level_band:
-        scalar: string
-        title: 职级
       fte:
         scalar: number
         title: 全职当量
@@ -116,6 +169,12 @@ sources:
       dept_id_column: department_id
       dept_path_column: department_id_path
       context_label: 入职时点组织
+    use:
+      - employee_identity
+      - legal_entity
+      - org_dimensions
+      - employee_demographics
+      - employee_job
     columns:
       record_date:
         scalar: date
@@ -123,56 +182,6 @@ sources:
       period_month:
         scalar: date
         title: 入职月份
-      employee_id:
-        scalar: string
-        title: 员工编号
-        identity:
-          entity: employee
-          class: entity_key
-      employee_name:
-        scalar: string
-        title: 员工姓名
-        pii: true
-      legal_entity_name:
-        scalar: string
-        title: 法人实体
-      organization_name:
-        scalar: string
-        title: 事业部（一级组织）
-      department_id:
-        scalar: string
-        title: 部门编码
-      department_id_path:
-        scalar: string
-        title: 部门路径
-      department_name:
-        scalar: string
-        title: 二级部门
-      work_location:
-        scalar: string
-        title: 工作地点
-      employment_type:
-        scalar: string
-        title: 雇佣类型
-      gender:
-        scalar: string
-        title: 性别
-      age_band:
-        scalar: string
-        title: 年龄段
-      age:
-        scalar: number
-        title: 年龄
-        quantity: attribute
-      job_family_name:
-        scalar: string
-        title: 职族
-      job_title:
-        scalar: string
-        title: 职位名称
-      job_level_band:
-        scalar: string
-        title: 职级
 
   leave_events:
     id: leave_events
@@ -188,6 +197,13 @@ sources:
       dept_id_column: department_id
       dept_path_column: department_id_path
       context_label: 离职时点组织
+    use:
+      - employee_identity
+      - legal_entity
+      - org_dimensions
+      - employee_demographics
+      - employee_tenure
+      - employee_job
     columns:
       record_date:
         scalar: date
@@ -195,63 +211,6 @@ sources:
       period_month:
         scalar: date
         title: 离职月份
-      employee_id:
-        scalar: string
-        title: 员工编号
-        identity:
-          entity: employee
-          class: entity_key
-      employee_name:
-        scalar: string
-        title: 员工姓名
-        pii: true
-      legal_entity_name:
-        scalar: string
-        title: 法人实体
-      organization_name:
-        scalar: string
-        title: 事业部（一级组织）
-      department_id:
-        scalar: string
-        title: 部门编码
-      department_id_path:
-        scalar: string
-        title: 部门路径
-      department_name:
-        scalar: string
-        title: 二级部门
-      work_location:
-        scalar: string
-        title: 工作地点
-      employment_type:
-        scalar: string
-        title: 雇佣类型
-      gender:
-        scalar: string
-        title: 性别
-      age_band:
-        scalar: string
-        title: 年龄段
-      age:
-        scalar: number
-        title: 年龄
-        quantity: attribute
-      tenure_band:
-        scalar: string
-        title: 司龄段
-      tenure_years:
-        scalar: number
-        title: 司龄
-        quantity: duration
-      job_family_name:
-        scalar: string
-        title: 职族
-      job_title:
-        scalar: string
-        title: 职位名称
-      job_level_band:
-        scalar: string
-        title: 职级
       leave_type:
         scalar: string
         title: 离职类型
@@ -271,25 +230,13 @@ sources:
       context_label: 编制归属组织
     sensitivity:
       - restricted_plan
+    use:
+      - legal_entity
+      - org_dimensions
     columns:
       period_month:
         scalar: date
         title: 计划月份
-      legal_entity_name:
-        scalar: string
-        title: 法人实体
-      organization_name:
-        scalar: string
-        title: 事业部（一级组织）
-      department_id:
-        scalar: string
-        title: 部门编码
-      department_id_path:
-        scalar: string
-        title: 部门路径
-      department_name:
-        scalar: string
-        title: 二级部门
       planned_headcount:
         scalar: number
         title: 计划编制
@@ -315,6 +262,9 @@ sources:
       - job_level_band
       - tenure_band
     k_anonymity: 5
+    use:
+      - org_dimensions
+      - survey_slices
     columns:
       wave_month:
         scalar: date
@@ -325,27 +275,6 @@ sources:
         identity:
           entity: q12_response
           class: anonymous_key
-      organization_name:
-        scalar: string
-        title: 事业部（一级组织）
-      department_id:
-        scalar: string
-        title: 部门编码
-      department_id_path:
-        scalar: string
-        title: 部门路径
-      department_name:
-        scalar: string
-        title: 二级部门
-      job_family_name:
-        scalar: string
-        title: 职族
-      job_level_band:
-        scalar: string
-        title: 职级
-      tenure_band:
-        scalar: string
-        title: 司龄段
       q01_score:
         scalar: number
         title: Q01 工作期望清晰
@@ -415,6 +344,9 @@ sources:
       - job_level_band
       - tenure_band
     k_anonymity: 5
+    use:
+      - org_dimensions
+      - survey_slices
     columns:
       wave_month:
         scalar: date
@@ -425,27 +357,6 @@ sources:
         identity:
           entity: q12_invitation
           class: anonymous_key
-      organization_name:
-        scalar: string
-        title: 事业部（一级组织）
-      department_id:
-        scalar: string
-        title: 部门编码
-      department_id_path:
-        scalar: string
-        title: 部门路径
-      department_name:
-        scalar: string
-        title: 二级部门
-      job_family_name:
-        scalar: string
-        title: 职族
-      job_level_band:
-        scalar: string
-        title: 职级
-      tenure_band:
-        scalar: string
-        title: 司龄段
       responded_flag:
         scalar: number
         title: 是否完成作答（1 = 已作答）

@@ -1,10 +1,15 @@
 id: active_headcount
 title: 在职人数（按组织）
-description: 所选观察时点各组织的月末在职人数与全职当量（FTE），支持单期查看与多月趋势向量化。
+description: 所选观察时点按分组维度（默认按组织，留空为全司整体）汇总月末在职人数与全职当量（FTE），支持单期查看与多月趋势向量化。
 version: "1"
 status: certified
 space: certified
-params: []
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
 steps:
   - id: base
     label: 读取观察时点月末在职快照
@@ -12,11 +17,11 @@ steps:
     source: employee_snapshot
     time: at(clock)
   - id: by_org
-    label: 按组织汇总在职人数与 FTE
+    label: 按分组维度汇总在职人数与 FTE
     op: aggregate
     from: base
     by:
-      - organization_name
+      - param(group_by)
     measures:
       active_headcount:
         op: count_distinct
@@ -48,3 +53,11 @@ assertions:
       organization_name: 客户解决方案事业部
     column: active_headcount
     expect: 898
+invariants:
+  - id: non_negative_headcount
+    description: 在职人数与 FTE 非负
+    clock:
+      kind: point
+      at: "2026-11"
+    scope: row
+    expr: "active_headcount >= 0 AND active_fte >= 0"
