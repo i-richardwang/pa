@@ -1,7 +1,11 @@
 import { strict as assert } from "node:assert";
+import { rename } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
+import { DuckDBInstance } from "@duckdb/node-api";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import type { AnalyzeResult } from "../src/kernel/service.ts";
+import { narrowPrincipal } from "../src/platform/principal.ts";
 import { CATALOG, PRINCIPALS, VINTAGE_1, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
 
 const { admin, analystA, detailD11, viewerB } = PRINCIPALS;
@@ -203,3 +207,48 @@ test("the audit overview is admin-only and aggregates the kernel audit log", () 
     assert.equal(service.getAuditOverview(admin, { user_id: "admin" }).overview.count, 0);
     assert.throws(() => service.getAuditOverview(admin, { days: 0 }));
   }));
+
+test("P0-B: null organization/dept_id and malformed dept_path prefixes poison orgsByDeptPath fail-closed", () =>
+  withKernel(async ({ service, dir, publish }) => {
+    await publish(VINTAGE_2);
+    const staff = join(dir, "data", "versions", VINTAGE_2, "staff.parquet");
+    const duck = await DuckDBInstance.create(":memory:");
+    const conn = await duck.connect();
+    try {
+      // Inject a row with NULL org_name & NULL department_id but non-null malformed dept_path
+      // under /1/10/11/ (missing trailing slash yet matching DuckDB starts_with('/1/10/11/')).
+      await conn.run(
+        `COPY (
+          SELECT * FROM read_parquet('${staff}')
+          UNION ALL
+          SELECT * REPLACE (
+            'E_NULL' AS employee_id,
+            'Null Org' AS employee_name,
+            CAST(NULL AS VARCHAR) AS org_name,
+            CAST(NULL AS VARCHAR) AS department_id,
+            '/1/10/11/orphan' AS dept_path
+          )
+          FROM read_parquet('${staff}') LIMIT 1
+        ) TO '${staff}.next' (FORMAT parquet)`,
+      );
+    } finally {
+      conn.closeSync();
+      duck.closeSync();
+    }
+    await rename(`${staff}.next`, staff);
+
+    // Org A user narrowing to D11 (/1/10/11/) must fail closed because an unowned NULL-org row
+    // matches starts_with(dept_path, '/1/10/11/').
+    const narrowed = narrowPrincipal(analystA, {
+      kind: "scoped",
+      department_ids: ["/1/10/11/"],
+    });
+    const rows = rowsOf(
+      await service.analyze(narrowed, {
+        mode: "certified",
+        unit_id: "headcount_by_org",
+        clock: "2026-10",
+      }),
+    );
+    assert.deepEqual(rows, []);
+  }, derivedIndex));

@@ -54,12 +54,16 @@ export class KernelOrgDirectory {
           o.department_id,
           (paths.get(o.department_id) ?? new Set()).add(o.department_id_path),
         );
-      if (o.department_id_path && /^\/(?:[^/]+\/)+$/.test(o.department_id_path)) {
+      if (o.department_id_path?.startsWith("/")) {
         const org = o.organization ?? "";
-        const segments = o.department_id_path.slice(1, -1).split("/");
-        for (let n = 1; n <= segments.length; n++) {
-          const prefix = `/${segments.slice(0, n).join("/")}/`;
-          pathOrgs.set(prefix, (pathOrgs.get(prefix) ?? new Set()).add(org));
+        const path = o.department_id_path;
+        // Record every `/…/` prefix so `orgsByDeptPath.get(prefix)` matches DuckDB `starts_with`
+        // exactly, even when a row carries a malformed path or null organization/department_id.
+        for (let i = 1; i < path.length; i++) {
+          if (path[i] === "/") {
+            const prefix = path.slice(0, i + 1);
+            pathOrgs.set(prefix, (pathOrgs.get(prefix) ?? new Set()).add(org));
+          }
         }
       }
     }
@@ -107,7 +111,12 @@ export class KernelOrgDirectory {
             last_seen: text(row.last_seen) ?? "",
           };
           if (!observation.department_id_path) observation.department_id = null;
-          if (observation.organization || observation.department_id) observations.push(observation);
+          if (
+            observation.organization ||
+            observation.department_id ||
+            observation.department_id_path
+          )
+            observations.push(observation);
         }
       }
       return new KernelOrgDirectory(observations);

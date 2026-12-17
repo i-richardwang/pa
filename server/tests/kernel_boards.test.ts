@@ -830,4 +830,171 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
     assert.equal(incompatible.comparable, false);
     assert.deepEqual(incompatible.deltas, []);
     assert.equal(incompatible.suppressed_delta_count, 0);
+
+    // P1-A: upgrading logic-only to package v2 (absent from VINTAGE_SNAP/package) while keeping
+    // historical VINTAGE_SNAP, AND freezing a board with follow-logic + pinned VINTAGE_SNAP, must
+    // both replay cleanly afterwards instead of returning 404.
+    const upgradeBoard = await boards.create(admin, {
+      title: "历史数据升级逻辑画布",
+      tiles: [{ kind: "artifact", artifact_id: fullyPinned, layout: layout() }],
+    });
+    const upgraded = await boards.upgradeTilePin(admin, {
+      board_id: upgradeBoard.id,
+      tile_id: upgradeBoard.tiles[0]!.id,
+      target: "logic",
+    });
+    assert.equal(upgraded.artifact.logic_pin.unit_version, "3");
+    assert.equal(upgraded.artifact.vintage_pin.publication_version, VINTAGE_SNAP);
+    const replayedUpgrade = await boards.runTile(admin, {
+      board_id: upgradeBoard.id,
+      tile_id: upgradeBoard.tiles[0]!.id,
+    });
+    assert.equal(replayedUpgrade.payload.unit_version, "3");
+    assert.equal(replayedUpgrade.payload.publication_version, VINTAGE_SNAP);
+
+    // Also verify package-only v2 (not DB-crystallized v3): delete v3 from DB so latest is package v2.
+    db.prepare("DELETE FROM kernel_unit WHERE id = 'headcount_by_org' AND version = '3'").run();
+    const pkgUpgradeBoard = await boards.create(admin, {
+      title: "包内新版逻辑搭配历史数据",
+      tiles: [{ kind: "artifact", artifact_id: fullyPinned, layout: layout() }],
+    });
+    const pkgUpgraded = await boards.upgradeTilePin(admin, {
+      board_id: pkgUpgradeBoard.id,
+      tile_id: pkgUpgradeBoard.tiles[0]!.id,
+      target: "logic",
+    });
+    assert.equal(pkgUpgraded.artifact.logic_pin.unit_version, "2");
+    assert.equal(pkgUpgraded.artifact.vintage_pin.publication_version, VINTAGE_SNAP);
+    const pkgReplayed = await boards.runTile(admin, {
+      board_id: pkgUpgradeBoard.id,
+      tile_id: pkgUpgradeBoard.tiles[0]!.id,
+    });
+    assert.equal(pkgReplayed.payload.unit_version, "2");
+    assert.equal(pkgReplayed.payload.publication_version, VINTAGE_SNAP);
+
+    const freezeHybridBoard = await boards.create(admin, {
+      title: "跟随包内新逻辑锁定历史数据并定稿",
+      tiles: [{ kind: "artifact", artifact_id: followLogicPinnedVintage, layout: layout() }],
+    });
+    const frozenHybrid = await boards.freezeAsReport(admin, freezeHybridBoard.id);
+    assert.equal(frozenHybrid.preset, "report");
+    const frozenReplayed = await boards.runTile(admin, {
+      board_id: frozenHybrid.id,
+      tile_id: frozenHybrid.tiles[0]!.id,
+    });
+    assert.equal(frozenReplayed.payload.unit_version, "2");
+    assert.equal(frozenReplayed.payload.publication_version, VINTAGE_SNAP);
+  }));
+
+test("P0-B: historical replay checks org ownership against the historical publication, not current", () =>
+  withKernel(
+    async ({ service, db, dir, publish }) => {
+      const boards = new KernelBoardService({ db, kernel: service });
+      // Snapshot VINTAGE_HIST where D20 (/1/20/ subtree) belongs to Org B.
+      const VINTAGE_HIST = "20261206T000000Z";
+      await publish(VINTAGE_HIST, { catalog: CATALOG });
+      const histArtifact = await saveArtifact(service, admin, {
+        visibility: "shared",
+        logic_mode: "pinned",
+        vintage_mode: "pinned",
+        clock_mode: "fixed",
+      });
+      const board = await boards.create(admin, {
+        title: "跨版本组织迁移校验画布",
+        visibility: "shared",
+        tiles: [{ kind: "artifact", artifact_id: histArtifact, layout: layout() }],
+      });
+
+      // Publish VINTAGE_2 where D20 (/1/20/ subtree) was reorganized from Org B into Org A across
+      // every org-scoped source!
+      await publish(VINTAGE_2, { catalog: CATALOG });
+      const orgParquets = [
+        "staff.parquet",
+        "leavers.parquet",
+        "hc_plan.parquet",
+        "pulse.parquet",
+      ].map((name) => join(dir, "data", "versions", VINTAGE_2, name));
+      const duck = await DuckDBInstance.create(":memory:");
+      const conn = await duck.connect();
+      try {
+        for (const parquet of orgParquets) {
+          await conn.run(
+            `COPY (
+              SELECT * REPLACE (
+                CASE WHEN starts_with(dept_path, '/1/20/') THEN 'Org A' ELSE org_name END AS org_name
+              )
+              FROM read_parquet('${parquet}')
+            ) TO '${parquet}.next' (FORMAT parquet)`,
+          );
+          await rename(`${parquet}.next`, parquet);
+        }
+      } finally {
+        conn.closeSync();
+        duck.closeSync();
+      }
+
+      // Under current VINTAGE_2, D20 (/1/20/) belongs solely to Org A, so Org A user narrowing to
+      // D20 reads Org A's 4 employees cleanly.
+      const liveRun = await boards.runTile(analystA, {
+        board_id: board.id,
+        tile_id: board.tiles[0]!.id,
+        pin_mode: "latest",
+        org_override: { kind: "scoped", department_ids: ["D20"] },
+      });
+      assert.deepEqual(liveRun.payload.rows, [
+        { org_name: { value: "Org A" }, headcount: { value: 4 } },
+      ]);
+
+      // Replaying the historical VINTAGE_HIST tile where D20 belonged to Org B MUST fail closed
+      // (zero rows) and never disclose Org B's historical records to analystA!
+      const histRun = await boards.runTile(analystA, {
+        board_id: board.id,
+        tile_id: board.tiles[0]!.id,
+        pin_mode: "pinned",
+        org_override: { kind: "scoped", department_ids: ["D20"] },
+      });
+      assert.deepEqual(histRun.payload.rows, []);
+    },
+    { deptPathIndex: undefined },
+  ));
+
+test("P1-B: concurrent board update during freezeAsReport rejects commit and preserves report lock invariant", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const liveA = await saveArtifact(service, admin, {
+      title: "动态卡片 A",
+      logic_mode: "follow",
+      vintage_mode: "latest",
+      clock_mode: "relative",
+    });
+    const liveB = await saveArtifact(service, admin, {
+      title: "动态卡片 B",
+      logic_mode: "follow",
+      vintage_mode: "latest",
+      clock_mode: "relative",
+    });
+    const board = await boards.create(admin, {
+      title: "并发定稿竞争画布",
+      tiles: [{ kind: "artifact", artifact_id: liveA, layout: layout() }],
+    });
+
+    // Trigger freezeAsReport and concurrently mutate the board to add an unlocked live tile while
+    // freezeAsReport awaits runArtifactCard.
+    const freezePromise = boards.freezeAsReport(admin, board.id);
+    const updatePromise = boards.update(admin, board.id, {
+      tiles: [
+        { id: board.tiles[0]!.id, kind: "artifact", artifact_id: liveA, layout: layout() },
+        { kind: "artifact", artifact_id: liveB, layout: layout(6) },
+      ],
+    });
+    const [freezeResult, updateResult] = await Promise.allSettled([freezePromise, updatePromise]);
+    assert.equal(updateResult.status, "fulfilled");
+    assert.equal(freezeResult.status, "rejected");
+    assert.ok(
+      freezeResult.reason instanceof KernelRequestError && freezeResult.reason.status === 409,
+      String(freezeResult.reason),
+    );
+    const after = await boards.get(admin, board.id);
+    assert.equal(after.preset, "dashboard");
+    assert.equal(after.tiles.length, 2);
   }));

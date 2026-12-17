@@ -150,20 +150,20 @@ export class KernelAgentService {
 
     const prior = session_id
       ? await this.validatedTurns(principal, session)
-      : { ui: [], history: [], contextTurnId: null };
+      : { ui: [], history: [], includedTurnIds: [] };
     const messages: ProviderMessage[] = [
       { role: "system", content: this.instructions },
       ...prior.history,
       { role: "user", content: handoff ? `${message}\n\n${agentHandoffPrompt(handoff)}` : message },
     ];
-    this.store.appendTurn(
+    const userTurnId = this.store.appendTurn(
       principal.userId,
       session.id,
       "user",
       message,
       handoff ? [handoff.run_id] : [],
       currentViewerJson,
-      prior.contextTurnId,
+      prior.includedTurnIds,
     );
 
     const runIds: string[] = [];
@@ -243,6 +243,7 @@ export class KernelAgentService {
           text,
           runIds,
           currentViewerJson,
+          [...prior.includedTurnIds, userTurnId],
         );
     }
     yield { type: "done", session_id: session.id, run_ids: runIds };
@@ -267,14 +268,15 @@ export class KernelAgentService {
 
   /**
    * Single validation boundary for both UI rendering (`getSession`) and LLM context (`history`).
-   * Every assistant turn must pass both its recorded viewer scope and live card checks; once a
-   * turn fails, it and subsequent turns are redacted in UI and omitted from LLM history unless a
-   * later user turn explicitly branched from an earlier still-clean turn (`context_turn_id`).
+   * Every turn (user and assistant) must pass its recorded viewer scope, every turn id recorded in
+   * `context_turn_ids` must still be clean (exact DAG provenance across branch rejoins), and every
+   * referenced card must still be available. Any turn failing those checks is excluded from LLM
+   * history, and failed assistant turns are redacted in UI.
    */
   private async validatedTurns(
     principal: Principal,
     session: StoredAgentSession,
-  ): Promise<{ ui: AgentTurnView[]; history: ProviderMessage[]; contextTurnId: number | null }> {
+  ): Promise<{ ui: AgentTurnView[]; history: ProviderMessage[]; includedTurnIds: number[] }> {
     const rawTurns = this.store.turns(principal.userId, session.id);
     const resolvedCards = new Map<string, AgentCard>();
     const cardFor = async (runId: string): Promise<AgentCard> => {
@@ -286,34 +288,41 @@ export class KernelAgentService {
     };
 
     const clean = new Set<number>([0]);
-    let tainted = false;
+    let legacyTainted = false;
     const ui: AgentTurnView[] = [];
     const historyEntries: { id: number; message: ProviderMessage }[] = [];
     for (const turn of rawTurns) {
-      if (turn.role === "user" && turn.context_turn_id !== null)
-        tainted = !clean.has(turn.context_turn_id);
-      const wasTainted = tainted;
-      const cards: AgentCard[] = [];
-      if (!tainted && turn.role === "assistant") {
-        const scopeJson = turn.viewer_json ?? session.viewer_json;
-        if (scopeJson === null || !(await this.viewerCovers(principal, scopeJson))) tainted = true;
+      let depsOk: boolean;
+      if (turn.context_turn_ids !== null) {
+        depsOk = turn.context_turn_ids.every((id) => clean.has(id));
+      } else {
+        if (turn.role === "user" && turn.context_turn_id !== null)
+          legacyTainted = !clean.has(turn.context_turn_id);
+        depsOk = !legacyTainted;
       }
-      if (!tainted && turn.run_ids.length > 0) {
+      const scopeJson = turn.viewer_json ?? session.viewer_json;
+      const scopeOk =
+        depsOk && scopeJson !== null && (await this.viewerCovers(principal, scopeJson));
+      const cards: AgentCard[] = [];
+      let cardsOk = scopeOk;
+      if (cardsOk && turn.run_ids.length > 0) {
         for (const id of turn.run_ids) {
           const card = await cardFor(id);
           cards.push(card);
-          if (card.unavailable) tainted = true;
+          if (card.unavailable) cardsOk = false;
         }
       }
-      const { run_ids, viewer_json: _, context_turn_id: __, ...base } = turn;
-      if (tainted) {
+      const { run_ids, viewer_json: _, context_turn_id: __, context_turn_ids: ___, ...base } = turn;
+      if (!cardsOk) {
+        if (turn.context_turn_ids === null) legacyTainted = true;
+        const prev = historyEntries.at(-1);
         if (
-          !wasTainted &&
           turn.role === "assistant" &&
-          historyEntries.at(-1)?.message.role === "user"
+          prev?.message.role === "user" &&
+          (turn.context_turn_ids === null || turn.context_turn_ids.at(-1) === prev.id)
         ) {
-          const popped = historyEntries.pop();
-          if (popped) clean.delete(popped.id);
+          historyEntries.pop();
+          clean.delete(prev.id);
         }
         const unavailableCards: AgentCard[] = run_ids.map((run_id) => ({
           run_id,
@@ -338,7 +347,7 @@ export class KernelAgentService {
     return {
       ui,
       history: historyEntries.map((entry) => entry.message),
-      contextTurnId: tainted ? (historyEntries.at(-1)?.id ?? 0) : null,
+      includedTurnIds: historyEntries.map((entry) => entry.id),
     };
   }
 

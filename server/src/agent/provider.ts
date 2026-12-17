@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 export interface ProviderTool {
   name: string;
   description: string;
@@ -92,20 +94,38 @@ async function* sseData(body: ReadableStream<Uint8Array>): AsyncGenerator<string
   }
 }
 
-interface ChatChunk {
-  error?: { message?: string };
-  choices?: {
-    finish_reason?: string | null;
-    delta?: {
-      content?: string | null;
-      tool_calls?: {
-        index: number;
-        id?: string;
-        function?: { name?: string; arguments?: string };
-      }[];
-    };
-  }[];
-}
+const toolCallDeltaSchema = z.object({
+  index: z.number().int().min(0),
+  id: z.string().nullable().optional(),
+  function: z
+    .object({
+      name: z.string().nullable().optional(),
+      arguments: z.string().nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+});
+
+const chatChunkSchema = z.object({
+  error: z.object({ message: z.string().nullable().optional() }).nullable().optional(),
+  choices: z
+    .array(
+      z.object({
+        finish_reason: z.string().nullable().optional(),
+        delta: z
+          .object({
+            content: z.string().nullable().optional(),
+            tool_calls: z.array(toolCallDeltaSchema).nullable().optional(),
+          })
+          .nullable()
+          .optional(),
+      }),
+    )
+    .nullable()
+    .optional(),
+});
+
+type ChatChunk = z.infer<typeof chatChunkSchema>;
 
 function wireMessage(message: ProviderMessage): Record<string, unknown> {
   if (message.role === "assistant" && message.tool_calls?.length)
@@ -172,9 +192,9 @@ export function createOpenAiCompatibleProvider(config: OpenAiProviderConfig): Ag
             completed = true;
             break;
           }
-          let chunk: ChatChunk;
+          let raw: unknown;
           try {
-            chunk = JSON.parse(data) as ChatChunk;
+            raw = JSON.parse(data);
           } catch {
             throw new AgentProviderError(
               "PROVIDER_PROTOCOL_ERROR",
@@ -182,6 +202,14 @@ export function createOpenAiCompatibleProvider(config: OpenAiProviderConfig): Ag
               data.slice(0, 500),
             );
           }
+          const parsedChunk = chatChunkSchema.safeParse(raw);
+          if (!parsedChunk.success)
+            throw new AgentProviderError(
+              "PROVIDER_PROTOCOL_ERROR",
+              "模型服务返回了不符合协议格式的流式数据",
+              data.slice(0, 500),
+            );
+          const chunk: ChatChunk = parsedChunk.data;
           if (chunk.error)
             throw new AgentProviderError(
               "PROVIDER_HTTP_ERROR",

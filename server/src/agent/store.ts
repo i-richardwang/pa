@@ -10,8 +10,10 @@ export interface StoredAgentSession extends AgentSessionRecord {
 
 export interface StoredAgentTurn extends AgentTurnRecord {
   viewer_json: string | null;
-  /** Preceding clean turn id included in this user turn's prompt after a redaction (`0` = empty history). */
+  /** Legacy 0010 clean-prefix marker (`0` = empty history) for rows written before 0011. */
   context_turn_id: number | null;
+  /** Exact turn ids included in the prompt that produced this turn (`null` for pre-0011 rows). */
+  context_turn_ids: number[] | null;
 }
 
 const toSession = (row: Row): AgentSessionRecord => ({
@@ -98,6 +100,10 @@ export class AgentSessionStore {
         row.context_turn_id === null || row.context_turn_id === undefined
           ? null
           : Number(row.context_turn_id),
+      context_turn_ids:
+        typeof row.context_turn_ids_json === "string"
+          ? (JSON.parse(row.context_turn_ids_json) as unknown[]).map(Number)
+          : null,
     }));
   }
 
@@ -109,19 +115,20 @@ export class AgentSessionStore {
     content: string,
     runIds: readonly string[],
     viewerJson: string | null = null,
-    contextTurnId: number | null = null,
+    contextTurnIds: readonly number[] | null = null,
   ): number {
     const at = this.now().toISOString();
     const row = this.db
       .prepare(
-        "INSERT INTO kernel_agent_turn(session_id, role, content, run_ids_json, viewer_json, context_turn_id, created_at) SELECT id, ?, ?, ?, ?, ?, ? FROM kernel_agent_session WHERE id = ? AND user_id = ? RETURNING id",
+        "INSERT INTO kernel_agent_turn(session_id, role, content, run_ids_json, viewer_json, context_turn_id, context_turn_ids_json, created_at) SELECT id, ?, ?, ?, ?, ?, ?, ? FROM kernel_agent_session WHERE id = ? AND user_id = ? RETURNING id",
       )
       .get(
         role,
         content,
         JSON.stringify(runIds),
         viewerJson,
-        contextTurnId,
+        contextTurnIds ? (contextTurnIds.at(-1) ?? 0) : null,
+        contextTurnIds ? JSON.stringify(contextTurnIds) : null,
         at,
         sessionId,
         userId,

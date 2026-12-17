@@ -86,10 +86,10 @@ flowchart TB
 | `crystallize` | `model` | 外部 MCP & 内置 Agent | 管理员将草稿/派生升参数并逐条过回归断言，凝结为不可变 🟢 认证积木 |
 | `manage_artifacts` | `model` | 外部 MCP & 内置 Agent | 以三枚图钉保存、列出、体检漂移、按钉重跑与归档 `Artifact` |
 | `show_crystal_card` | `model` | 外部 MCP & 内置 Agent | 触发前端渲染 `CrystalBoxCard`（MCP 走 `_meta.payload`；Web Agent 走 SSE `card` 事件） |
-| `rerun_card` | `app` | 仅前端（MCP Widget & Web） | 基于既有 `run_id` 的图与权限重验，覆盖 `clock` 或 `params` 执行确定性亚秒级重算，返回新 `CrystalBoxPayload` |
-| `compare_baseline` | `app` | 仅前端（MCP Widget & Web） | 对 🔵 派生 `run_id`，按同一 `clock` 与重叠 `params` 重跑父级 🟢 官方积木，返回并排基线结果与数值 Delta |
-| `inspect_records` | `app` | 仅前端（MCP Widget & Web） | 受控单元格实名分页下钻；逐人明细仅写入私有 `_meta.payload` / App RPC 响应，永不进入 LLM 上下文 |
-| `export_csv` | `app` | 仅前端（MCP Widget & Web） | 导出聚合结果为 CSV；经 `k_anonymity` 遮蔽的单元格保持 `—`，绝不导出原始未遮蔽值或逐人明细 |
+| `rerun_card` | `app` | 仅前端（MCP Widget 需持 `_meta.widget_token` & Web RPC） | 基于既有 `run_id` 的图与权限重验，覆盖 `clock` 或 `params` 执行确定性亚秒级重算，返回新 `CrystalBoxPayload` |
+| `compare_baseline` | `app` | 仅前端（MCP Widget 需持 `_meta.widget_token` & Web RPC） | 对 🔵 派生 `run_id`，按同一 `clock` 与重叠 `params` 重跑父级 🟢 官方积木，返回并排基线结果与数值 Delta |
+| `inspect_records` | `web-rpc` | 仅 Web 控制台 App RPC（绝不注册到 `/mcp` 或 MCP Widget） | 受控单元格实名分页下钻；逐人明细仅写入受控 Web 响应与组件局部状态，永不缓存、永不进入智能体或模型上下文 |
+| `export_csv` | `app` | 仅前端（MCP Widget 需持 `_meta.widget_token` & Web RPC） | 导出聚合结果为 CSV；经 `k_anonymity` 遮蔽的单元格保持 `—`，绝不导出原始未遮蔽值或逐人明细 |
 
 ### 3.2 内置 Web Agent 模块解耦规范 (`server/src/agent/`)
 
@@ -291,7 +291,7 @@ CREATE INDEX kernel_agent_turn_session ON kernel_agent_turn(session_id, id);
 ### Milestone 3.2 · 公开示范包补全 & 真实业务包实战验证
 - 扩充公开仓 `demo/` 虚构语义包（7 张示范数据源与 12 个认证单元）与数据生成脚本，完整覆盖组织人数与职级结构、月度人员流动、年度总离职与主动离职率、新员工 90 天流失与 12 个月留存（含转岗安全生存校验与右删失）、Q12 调研参与率与赞同率（含强匿名与最小样本量保护）、年末编制达成与缺口、以及跨过程域组织健康度快照全套场景；
 - 升级 `validate-package` CLI 支持原生校验 `@pa/kernel` 语义包（Schema + 活策略 + 全量认证单元回归断言 + Parquet 物理类型实证）；
-- 同步将外部私有企业语义包迁至 `@pa/kernel` v3 格式，通过 `/mcp/v3` 在真实日常分析场景下验证手感与缺口。
+- 同步将外部私有企业语义包迁至 `@pa/kernel` v3 格式，通过统一 `/mcp` 内核入口在真实日常分析场景下验证手感与缺口。
 - **验收门禁**：`bun run check` + 新版 `validate-package` 在真实生成 Demo Parquet 上零错误通过 + 公开仓边界扫描零泄露。
 
 ### Milestone 3.3 · 对称内置 Agent + 三图钉画布后端 + 平台解耦

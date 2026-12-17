@@ -603,6 +603,84 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     assert.equal(movedAllOut?.turns[1]?.redacted, true);
     assert.equal(movedAllOut?.turns[3]?.redacted, true);
     assert.equal(movedAllOut?.turns[5]?.redacted, true);
+
+    // P0-A (branch rejoin): Org A (runA) -> Org B (independent) -> widen to All (rejoin summary
+    // quoting A) -> invalidate runA. Both A and the rejoined summary must be redacted in UI and
+    // excluded from LLM history, while B's independent turn remains visible.
+    const rejoin = scripted([
+      () => [call("analyze", ANALYZE)],
+      () => [say("Org A 结果：copied_A_result")],
+      () => [say("Org B 独立结果")],
+      (request) => {
+        const sent = JSON.stringify(request.messages);
+        assert.ok(sent.includes("copied_A_result"));
+        assert.ok(sent.includes("Org B 独立结果"));
+        return [say("汇总：已引用 copied_A_result 与 Org B 独立结果")];
+      },
+    ]);
+    const rejoinAgent = agentFor(service, db, rejoin.provider);
+    const r1 = await collect(rejoinAgent.respond(analystA, { message: "查 A" }));
+    const rejoinId = sessionOf(r1);
+    const [rejoinRunA] = ofType(r1, "done")[0]!.run_ids;
+    await collect(rejoinAgent.respond(movedToB, { session_id: rejoinId, message: "查 B" }));
+    await collect(rejoinAgent.respond(allOrgs, { session_id: rejoinId, message: "汇总 A 和 B" }));
+    // Invalidate Org A's run while still holding All scope.
+    db.prepare("UPDATE kernel_run SET viewer_json = NULL WHERE id = ?").run(rejoinRunA);
+    const afterExpire = await rejoinAgent.getSession(allOrgs, rejoinId);
+    assert.equal(afterExpire?.turns[1]?.redacted, true);
+    assert.equal(afterExpire?.turns[3]?.redacted, undefined);
+    assert.equal(afterExpire?.turns[3]?.content, "Org B 独立结果");
+    assert.equal(afterExpire?.turns[5]?.redacted, true);
+    assert.equal(afterExpire?.turns[5]?.content.includes("copied_A_result"), false);
+
+    const afterRejoinExpire = scripted([
+      (request) => {
+        const sent = JSON.stringify(request.messages);
+        assert.equal(sent.includes("copied_A_result"), false, sent);
+        assert.equal(sent.includes(rejoinRunA!), false, sent);
+        assert.ok(sent.includes("Org B 独立结果"));
+        return [say("只参考了 Org B")];
+      },
+    ]);
+    await collect(
+      agentFor(service, db, afterRejoinExpire.provider).respond(allOrgs, {
+        session_id: rejoinId,
+        message: "继续",
+      }),
+    );
+    assert.equal(afterRejoinExpire.requests.length, 1);
+
+    // P0-A (orphaned user turn): an unanswered user message under Org A (provider failure) never
+    // enters LLM history after moving to Org B.
+    const crashThenResume = scripted([
+      () => {
+        throw new AgentProviderError("PROVIDER_HTTP_ERROR", "upstream down");
+      },
+    ]);
+    const orphanEvents = await collect(
+      agentFor(service, db, crashThenResume.provider).respond(analystA, {
+        message: "Org A 机密未完成问题",
+      }),
+    );
+    const orphanSessionId = sessionOf(orphanEvents);
+    const verifyOrphan = scripted([
+      (request) => {
+        const sent = JSON.stringify(request.messages);
+        assert.equal(sent.includes("Org A 机密未完成问题"), false, sent);
+        assert.deepEqual(
+          request.messages.map((m) => m.role),
+          ["system", "user"],
+        );
+        return [say("已按 Org B 权限处理")];
+      },
+    ]);
+    await collect(
+      agentFor(service, db, verifyOrphan.provider).respond(movedToB, {
+        session_id: orphanSessionId,
+        message: "Org B 新问题",
+      }),
+    );
+    assert.equal(verifyOrphan.requests.length, 1);
   }));
 
 test("a card handoff reaches the model as its identifiers only", () =>
@@ -895,6 +973,25 @@ test("the OpenAI-compatible provider streams text, assembles tool calls and maps
   );
   await assert.rejects(
     drain(failing(async () => sseResponse("data: {oops\n\n")).streamTurn(request)),
+    providerError("PROVIDER_PROTOCOL_ERROR"),
+  );
+  // P2-A: malformed field types inside valid JSON chunks fail loudly with PROVIDER_PROTOCOL_ERROR.
+  await assert.rejects(
+    drain(
+      failing(async () =>
+        sseResponse('data: {"choices":[{"delta":{"content":123}}]}\n\ndata: [DONE]\n\n'),
+      ).streamTurn(request),
+    ),
+    providerError("PROVIDER_PROTOCOL_ERROR"),
+  );
+  await assert.rejects(
+    drain(
+      failing(async () =>
+        sseResponse(
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":"bad","function":{"name":1}}]}}]}\n\n',
+        ),
+      ).streamTurn(request),
+    ),
     providerError("PROVIDER_PROTOCOL_ERROR"),
   );
   // Upstream SSE EOF without [DONE] or finish_reason fails loudly instead of silently truncating.

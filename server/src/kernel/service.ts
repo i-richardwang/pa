@@ -1061,8 +1061,8 @@ export class KernelService {
     const viewer = principalToViewer(
       scopedPrincipal,
       policy,
-      this.deptPaths(ctx.pkg),
-      ctx.pkg.orgDirectory.orgsByDeptPath,
+      this.deptPaths(pkg),
+      pkg.orgDirectory.orgsByDeptPath,
     );
     const registry = this.store.resolverFor(
       scopedPrincipal,
@@ -1072,7 +1072,7 @@ export class KernelService {
     if (
       !recordedViewer ||
       !governance?.suppression ||
-      !viewerSubsumes(viewer, recordedViewer, ctx.pkg.orgDirectory.orgsByDeptPath)
+      !viewerSubsumes(viewer, recordedViewer, pkg.orgDirectory.orgsByDeptPath)
     )
       throw kernelErrors.forbidden("当前账号权限或治理政策已变更，请重新运行分析");
     const check = typeCheck({
@@ -1163,8 +1163,8 @@ export class KernelService {
           ? principalToViewer(
               scopedPrincipal,
               policy,
-              this.deptPaths(ctx.pkg),
-              ctx.pkg.orgDirectory.orgsByDeptPath,
+              this.deptPaths(pkg),
+              pkg.orgDirectory.orgsByDeptPath,
             )
           : ctx.viewer;
         const { registry, quarantined } = historical
@@ -1500,7 +1500,9 @@ export class KernelService {
           ? ctx.pkg
           : await this.snapshotForVintage(run.publication_version);
       const preRegistry =
-        runPkg === ctx.pkg ? ctx.registry : this.store.resolverFor(principal, runPkg.units);
+        runPkg === ctx.pkg
+          ? ctx.registry
+          : this.store.resolverFor(principal, mergedUnits(runPkg.units, ctx.pkg.units));
       let unit = run.unit.status === "certified" ? run.unit : pinUnitCalls(run.unit, preRegistry);
       const currentDigest = logicDigest(unit, preRegistry, runPkg.catalog);
       if (input.logic_mode === "pinned" && currentDigest !== run.governance.logic_digest)
@@ -1603,7 +1605,11 @@ export class KernelService {
     const registry = this.store.resolverForArtifact(
       principal,
       artifact,
-      latestLogic ? ctx.pkg.units : pkg.units,
+      latestLogic
+        ? ctx.pkg.units
+        : pkg === ctx.pkg
+          ? pkg.units
+          : mergedUnits(pkg.units, ctx.pkg.units),
     );
     const unit = latestLogic
       ? registry.resolve(logic.unit_id)
@@ -1643,12 +1649,7 @@ export class KernelService {
     const historical = pkg !== ctx.pkg;
     const policy = effectivePolicy(pkg, ctx.pkg);
     const viewer = historical
-      ? principalToViewer(
-          principal,
-          policy,
-          this.deptPaths(ctx.pkg),
-          ctx.pkg.orgDirectory.orgsByDeptPath,
-        )
+      ? principalToViewer(principal, policy, this.deptPaths(pkg), pkg.orgDirectory.orgsByDeptPath)
       : ctx.viewer;
     const runCtx: RequestContext = {
       pkg,

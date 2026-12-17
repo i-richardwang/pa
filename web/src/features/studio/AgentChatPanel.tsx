@@ -98,7 +98,7 @@ export function AgentChatPanel({
       return;
     }
     pendingSelectRef.current = null;
-    if (sessionId !== streamedSessionRef.current) {
+    if (sessionId === undefined || sessionId !== streamedSessionRef.current) {
       requestSeqRef.current += 1;
       abortRef.current?.abort();
       abortRef.current = null;

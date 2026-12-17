@@ -325,6 +325,10 @@ export class KernelBoardService {
   async freezeAsReport(principal: Principal, boardId: string): Promise<BoardView> {
     const board = this.owned(principal, boardId);
     const tiles = this.tilesOf([board.id]).get(board.id) ?? [];
+    const initialTileSnapshot = tiles
+      .filter((t): t is Extract<TileRecord, { kind: "artifact" }> => t.kind === "artifact")
+      .map((t) => `${t.id}:${t.artifact_id}`)
+      .sort();
     const copies = new Map<string, { artifact: KernelArtifactRecord; card: CrystalBoxPayload }>();
     for (const tile of tiles) {
       if (tile.kind !== "artifact") continue;
@@ -340,7 +344,25 @@ export class KernelBoardService {
     }
     const at = this.now().toISOString();
     transaction(this.db, () => {
+      const liveBoard = this.owned(principal, boardId);
+      const liveTiles = this.tilesOf([board.id]).get(board.id) ?? [];
+      const liveTileSnapshot = liveTiles
+        .filter((t): t is Extract<TileRecord, { kind: "artifact" }> => t.kind === "artifact")
+        .map((t) => `${t.id}:${t.artifact_id}`)
+        .sort();
+      if (
+        liveBoard.updated_at !== board.updated_at ||
+        liveBoard.preset !== board.preset ||
+        liveBoard.visibility !== board.visibility ||
+        liveTileSnapshot.length !== initialTileSnapshot.length ||
+        liveTileSnapshot.some((entry, index) => entry !== initialTileSnapshot[index])
+      )
+        throw kernelErrors.conflict("画布在定稿期间发生并发修改，请刷新后重试");
+
       for (const { artifact, card } of copies.values()) {
+        const currentArtifact = this.kernel.store.findArtifact(principal, artifact.id);
+        if (!currentArtifact || currentArtifact.archived_at)
+          throw kernelErrors.conflict("画布包含已归档或无权访问的卡片，请移除后再定稿");
         const run = this.kernel.store.getRun(principal, card.run_id);
         const unit =
           run.unit.status !== "certified" && artifact.owner_id !== principal.userId
@@ -351,7 +373,7 @@ export class KernelBoardService {
           owner_id: principal.userId,
           title: artifact.title,
           ...(artifact.description && { description: artifact.description }),
-          visibility: board.visibility,
+          visibility: liveBoard.visibility,
           logic_pin: {
             ...artifact.logic_pin,
             mode: "pinned",
@@ -385,6 +407,14 @@ export class KernelBoardService {
           publication_version: card.publication_version,
           outcome: "ok",
         });
+      }
+      // Belt-and-suspenders invariant inside the write transaction: no report board may commit an unlocked tile.
+      const finalTiles = this.tilesOf([board.id]).get(board.id) ?? [];
+      for (const tile of finalTiles) {
+        if (tile.kind !== "artifact") continue;
+        const finalArtifact = this.kernel.store.findArtifact(principal, tile.artifact_id);
+        if (!finalArtifact || finalArtifact.archived_at || !fullyLocked(finalArtifact))
+          throw kernelErrors.conflict("定稿画布仍存在未锁定或已失效的卡片，请刷新后重试");
       }
       this.db
         .prepare(
@@ -474,6 +504,12 @@ export class KernelBoardService {
     const run = this.kernel.store.getRun(principal, card.run_id);
     let targetArtifactId = artifact.id;
     transaction(this.db, () => {
+      const liveBoard = this.owned(principal, input.board_id);
+      const liveTile = (this.tilesOf([liveBoard.id]).get(liveBoard.id) ?? []).find(
+        (t) => t.id === tile.id,
+      );
+      if (liveTile?.kind !== "artifact" || liveTile.artifact_id !== artifact.id)
+        throw kernelErrors.conflict("画布瓦片在升级期间发生并发修改，请刷新后重试");
       const sharedElsewhere =
         this.db
           .prepare(
@@ -507,13 +543,23 @@ export class KernelBoardService {
           }
         : artifact.vintage_pin;
       const nextClockPin = artifact.clock_pin;
+      if (
+        liveBoard.preset === "report" &&
+        !fullyLocked({
+          ...artifact,
+          logic_pin: nextLogicPin,
+          vintage_pin: nextVintagePin,
+          clock_pin: nextClockPin,
+        })
+      )
+        throw kernelErrors.conflict("定稿汇报中的卡片必须保持逻辑、数据版本与观察时钟全部锁定");
       if (copyOnWrite) {
         const copied = this.kernel.store.insertArtifact({
           id: randomUUID(),
           owner_id: principal.userId,
           title: artifact.title,
           ...(artifact.description && { description: artifact.description }),
-          visibility: board.visibility,
+          visibility: liveBoard.visibility,
           logic_pin: nextLogicPin,
           vintage_pin: nextVintagePin,
           clock_pin: nextClockPin,

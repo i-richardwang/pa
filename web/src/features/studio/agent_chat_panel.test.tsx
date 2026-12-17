@@ -1,6 +1,11 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { dirname, resolve } from "node:path";
-import type { AgentEvent, AgentSessionRecord, AgentSessionView } from "@pa/kernel/protocol";
+import type {
+  AgentEvent,
+  AgentSessionRecord,
+  AgentSessionView,
+  CrystalBoxPayload,
+} from "@pa/kernel/protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
 import * as React from "react";
@@ -330,5 +335,124 @@ describe("AgentChatPanel 隐藏历史回复与会话切换隔离", () => {
     expect(await view.findByText("流式完整回答")).toBeTruthy();
     expect(capturedSignal?.aborted).toBe(false);
     expect(fetchedSessionIds).toEqual([]);
+  });
+
+  test("首个 SSE 事件到达前从已有会话外部导航至空会话时中止旧流且忽略迟到卡片", async () => {
+    sessionsList = [
+      { id: "s_existing", title: "已有会话", created_at: "2026-11-01", updated_at: "2026-11-01" },
+    ];
+    sessionDetails = {
+      s_existing: {
+        id: "s_existing",
+        title: "已有会话",
+        created_at: "2026-11-01",
+        updated_at: "2026-11-01",
+        turns: [
+          { id: 1, role: "user", content: "历史问题", created_at: "2026-11-01", cards: [] },
+          { id: 2, role: "assistant", content: "历史回答", created_at: "2026-11-01", cards: [] },
+        ],
+      },
+    };
+
+    let capturedSignal: AbortSignal | undefined;
+    let emitStale: ((event: AgentEvent) => void) | undefined;
+    let finishStream: (() => void) | undefined;
+    const receivedCards: string[] = [];
+
+    // Hang BEFORE emitting the first `session` SSE event.
+    streamImpl = (_request, opts) => {
+      capturedSignal = opts.signal;
+      emitStale = opts.onEvent;
+      return new Promise<void>((resolve) => {
+        finishStream = resolve;
+      });
+    };
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    function ExistingToEmptyHarness() {
+      const [sessionId, setSessionId] = React.useState<string | undefined>("s_existing");
+      const [draft, setDraft] = React.useState("发往旧会话的新问题");
+      return (
+        <>
+          <button onClick={() => setSessionId(undefined)} type="button">
+            外部切空会话
+          </button>
+          <AgentChatPanel
+            draft={draft}
+            handoff={null}
+            onCard={(payload) => receivedCards.push(payload.run_id)}
+            onDraftChange={setDraft}
+            onHandoffClear={() => undefined}
+            onSessionChange={setSessionId}
+            sessionId={sessionId}
+          />
+        </>
+      );
+    }
+
+    const view = rtl.render(
+      <QueryClientProvider client={queryClient}>
+        <ExistingToEmptyHarness />
+      </QueryClientProvider>,
+    );
+    expect(await view.findByText("历史回答")).toBeTruthy();
+
+    rtl.fireEvent.click(view.getByRole("button", { name: "发送" }));
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Navigate externally to an empty studio (sessionId = undefined) BEFORE any SSE event arrives.
+    rtl.fireEvent.click(view.getByRole("button", { name: "外部切空会话" }));
+    expect(capturedSignal?.aborted).toBe(true);
+
+    // Late session, text, and card events from the aborted request must all be ignored.
+    await rtl.act(async () => {
+      emitStale?.({ type: "session", session_id: "s_existing", title: "已有会话" });
+      emitStale?.({ type: "text_delta", delta: "迟到的污染文本" });
+      emitStale?.({
+        type: "card",
+        run_id: "stale_run_1",
+        payload: {
+          run_id: "stale_run_1",
+          trust_badge: "certified",
+          unit_id: "active_headcount",
+          unit_version: "1",
+          title: "迟到卡片",
+          clock: { kind: "point", at: "2026-10" },
+          publication_version: "v1",
+          effective_watermarks: {},
+          columns: [],
+          rows: [],
+          meta: {
+            clock_points: ["2026-10"],
+            suppressed_cell_count: 0,
+            censored_counts: [],
+            effective_watermarks: {},
+          },
+          narrative: {
+            title: "迟到卡片",
+            steps: [],
+            watermarks: {},
+            privacy_notes: [],
+          },
+          hybrid_unit: {
+            id: "active_headcount",
+            title: "迟到卡片",
+            version: "1",
+            status: "certified",
+            space: "certified",
+            params: [],
+            steps: [],
+            output: { node: "out", kind: "table" },
+          },
+          params: {},
+          param_defs: [],
+          can_drilldown: false,
+        } as unknown as CrystalBoxPayload,
+      });
+      finishStream?.();
+    });
+
+    expect(receivedCards).toEqual([]);
+    expect(view.queryByText(/迟到的污染文本/)).toBeNull();
   });
 });
