@@ -32,7 +32,7 @@ sources:
         title: 法人实体
       organization_name:
         scalar: string
-        title: 组织
+        title: 事业部（一级组织）
       department_id:
         scalar: string
         title: 部门编码
@@ -41,7 +41,7 @@ sources:
         title: 部门路径
       department_name:
         scalar: string
-        title: 部门
+        title: 二级部门
       work_location:
         scalar: string
         title: 工作地点
@@ -138,7 +138,7 @@ sources:
         title: 法人实体
       organization_name:
         scalar: string
-        title: 组织
+        title: 事业部（一级组织）
       department_id:
         scalar: string
         title: 部门编码
@@ -147,7 +147,7 @@ sources:
         title: 部门路径
       department_name:
         scalar: string
-        title: 部门
+        title: 二级部门
       work_location:
         scalar: string
         title: 工作地点
@@ -210,7 +210,7 @@ sources:
         title: 法人实体
       organization_name:
         scalar: string
-        title: 组织
+        title: 事业部（一级组织）
       department_id:
         scalar: string
         title: 部门编码
@@ -219,7 +219,7 @@ sources:
         title: 部门路径
       department_name:
         scalar: string
-        title: 部门
+        title: 二级部门
       work_location:
         scalar: string
         title: 工作地点
@@ -280,7 +280,7 @@ sources:
         title: 法人实体
       organization_name:
         scalar: string
-        title: 组织
+        title: 事业部（一级组织）
       department_id:
         scalar: string
         title: 部门编码
@@ -289,7 +289,7 @@ sources:
         title: 部门路径
       department_name:
         scalar: string
-        title: 部门
+        title: 二级部门
       planned_headcount:
         scalar: number
         title: 计划编制
@@ -327,7 +327,7 @@ sources:
           class: anonymous_key
       organization_name:
         scalar: string
-        title: 组织
+        title: 事业部（一级组织）
       department_id:
         scalar: string
         title: 部门编码
@@ -336,7 +336,7 @@ sources:
         title: 部门路径
       department_name:
         scalar: string
-        title: 部门
+        title: 二级部门
       job_family_name:
         scalar: string
         title: 职族

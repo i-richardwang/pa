@@ -703,5 +703,50 @@ test(
       const sensBody = await sensResp.text();
       assert.ok(sensBody.includes("SENSITIVITY_UNAUTHORIZED"));
       assert.ok(sensBody.includes("stop_and_explain"));
+
+      // 13. Tokenized discover_workspace search, empty_result_note, and JSON-string relative_clock
+      const multiToken = await service.discoverWorkspace(ANALYST_ALL, {
+        search: "在职人数 全职当量 FTE 事业部",
+        include_instructions: false,
+      });
+      assert.ok(multiToken.certified_units.some((u) => u.id === "active_headcount"));
+      const fallbackOr = await service.discoverWorkspace(ANALYST_ALL, {
+        search: "在职人数 组织 FTE",
+        include_instructions: false,
+      });
+      assert.ok(fallbackOr.certified_units.some((u) => u.id === "active_headcount"));
+
+      const emptyRun = ok(
+        await service.analyze(ANALYST_ALL, {
+          mode: "fork",
+          parent_id: "q12_engagement_favorability",
+          patches: [
+            {
+              kind: "add_survey_filter",
+              node: "q12_summary",
+              where: "department_name = '产品与技术事业部'",
+            },
+          ],
+          clock: "2026-11",
+        }),
+      );
+      assert.equal(emptyRun.total_rows, 0);
+      assert.ok(emptyRun.empty_result_note?.includes("0 行"));
+
+      const hcRun = ok(
+        await service.analyze(ADMIN, {
+          mode: "certified",
+          unit_id: "active_headcount",
+          clock: "2026-11",
+        }),
+      );
+      const savedRel = await service.manageArtifacts(ADMIN, {
+        action: "save",
+        run_id: hcRun.run_id,
+        title: "相对时钟字符串容错制品",
+        clock_mode: "relative",
+        relative_clock: '{"kind":"latest"}',
+      });
+      assert.ok("artifact" in savedRel && savedRel.artifact.clock_pin.mode === "relative");
     }),
 );

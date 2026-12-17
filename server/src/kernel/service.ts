@@ -159,6 +159,11 @@ export const relativeClock = z.discriminatedUnion("kind", [
     unit: z.enum(["month", "year"]),
   }),
 ]);
+export const relativeClockInput = z
+  .union([relativeClock, z.string()])
+  .describe(
+    'clock_mode="relative" 时必填，推荐传 JSON 对象：{"kind":"latest"} 或 {"kind":"trailing","count":12,"unit":"month"}',
+  );
 const artifactId = z.string().min(1).max(200);
 
 export const manageArtifactsInput = z.discriminatedUnion("action", [
@@ -171,7 +176,7 @@ export const manageArtifactsInput = z.discriminatedUnion("action", [
     logic_mode: z.enum(["pinned", "follow"]).default("pinned"),
     vintage_mode: z.enum(["pinned", "latest"]).default("pinned"),
     clock_mode: z.enum(["fixed", "relative"]).default("fixed"),
-    relative_clock: relativeClock.optional(),
+    relative_clock: relativeClockInput.optional(),
   }),
   z.strictObject({ action: z.literal("list"), search: z.string().max(200).optional() }),
   z.strictObject({ action: z.literal("get"), artifact_id: artifactId }),
@@ -209,6 +214,7 @@ export type AnalyzeSuccess = {
   narrative: NarrativeReport;
   diff?: DiffSummary;
   can_drilldown: boolean;
+  empty_result_note?: string;
 };
 export type AnalyzeResult = AnalyzeSuccess | { ok: false; diagnostics: KernelDiagnostic[] };
 
@@ -316,6 +322,41 @@ function clockFrom(raw: unknown): ClockSpec {
       ),
     ]);
   return parsed.data;
+}
+
+function relativeClockFrom(raw: unknown): z.infer<typeof relativeClock> | undefined {
+  if (raw === undefined) return undefined;
+  const unwrapped = unwrapJsonInput(raw, "relative_clock");
+  const parsed = relativeClock.safeParse(unwrapped);
+  if (!parsed.success)
+    throw kernelErrors.validation(
+      'relative_clock 不合法，请传 {"kind":"latest"} 或 {"kind":"trailing","count":12,"unit":"month"}',
+    );
+  return parsed.data;
+}
+
+/** Multi-keyword token search: prefers AND matches and falls back to OR when AND is empty. */
+function filterBySearch<T>(
+  items: T[],
+  rawSearch: string | undefined,
+  textsOf: (item: T) => (string | undefined)[],
+): T[] {
+  const tokens = (rawSearch ?? "")
+    .trim()
+    .toLowerCase()
+    .split(/[\s,，、/]+/)
+    .filter(Boolean);
+  if (!tokens.length) return items;
+  const hay = (item: T) => textsOf(item).filter(Boolean).join(" ").toLowerCase();
+  const allMatch = items.filter((item) => {
+    const text = hay(item);
+    return tokens.every((tok) => text.includes(tok));
+  });
+  if (allMatch.length > 0 || tokens.length === 1) return allMatch;
+  return items.filter((item) => {
+    const text = hay(item);
+    return tokens.some((tok) => text.includes(tok));
+  });
 }
 
 function paramsFrom(raw: unknown): Record<string, unknown> {
@@ -532,55 +573,58 @@ export class KernelService {
       Object.entries(manifest.watermarks).filter(([id]) => Object.hasOwn(visible.sources, id)),
     );
     const granted = new Set(ctx.viewer.capabilities.sensitivities);
-    const search = options.search?.trim().toLowerCase();
-    const matches = (...texts: (string | undefined)[]) =>
-      !search || texts.some((t) => t?.toLowerCase().includes(search));
-    const sources = Object.values(catalog.sources)
-      .flatMap((s) => {
-        const p = Object.hasOwn(ctx.policy.sources, s.id) ? ctx.policy.sources[s.id] : undefined;
-        if (!p || !Object.hasOwn(visible.sources, s.id)) return [];
-        const columns = Object.entries(s.columns).filter(([name]) =>
-          Object.hasOwn(p.columns, name),
-        );
-        const withheld = columns.filter(([name]) => {
-          const g = p.columns[name]!;
-          return g.pii || g.sensitivity.some((t) => !granted.has(t));
-        });
-        const slices = safeSliceDimensions(s, p);
-        return {
-          id: s.id,
-          title: s.title,
-          role: s.role,
-          privacy_tier: p.privacy_tier,
-          time_column: s.time_column,
-          time_grain: s.time_grain,
-          watermark: visibleWatermarks[s.id] ?? null,
-          ...(s.org_scope && { org_context: s.org_scope.context_label }),
-          ...(p.k_anonymity > 0 && { k_anonymity: p.k_anonymity }),
-          ...(slices.length > 0 && { safe_slice_dimensions: slices }),
-          columns: columns
-            .filter(([name]) => !withheld.some(([w]) => w === name))
-            .map(([name, c]) => ({
-              name,
-              title: c.title,
-              scalar: c.scalar,
-              ...(c.quantity && { quantity: c.quantity }),
-              ...(c.identity && { identity: c.identity.class }),
-            })),
-          withheld_columns: withheld.map(([name]) => name),
-        };
-      })
-      .filter((s) => matches(s.id, s.title));
-    const certified = ctx.registry
+    const allSources = Object.values(catalog.sources).flatMap((s) => {
+      const p = Object.hasOwn(ctx.policy.sources, s.id) ? ctx.policy.sources[s.id] : undefined;
+      if (!p || !Object.hasOwn(visible.sources, s.id)) return [];
+      const columns = Object.entries(s.columns).filter(([name]) => Object.hasOwn(p.columns, name));
+      const withheld = columns.filter(([name]) => {
+        const g = p.columns[name]!;
+        return g.pii || g.sensitivity.some((t) => !granted.has(t));
+      });
+      const slices = safeSliceDimensions(s, p);
+      return {
+        id: s.id,
+        title: s.title,
+        role: s.role,
+        privacy_tier: p.privacy_tier,
+        time_column: s.time_column,
+        time_grain: s.time_grain,
+        watermark: visibleWatermarks[s.id] ?? null,
+        ...(s.org_scope && { org_context: s.org_scope.context_label }),
+        ...(p.k_anonymity > 0 && { k_anonymity: p.k_anonymity }),
+        ...(slices.length > 0 && { safe_slice_dimensions: slices }),
+        columns: columns
+          .filter(([name]) => !withheld.some(([w]) => w === name))
+          .map(([name, c]) => ({
+            name,
+            title: c.title,
+            scalar: c.scalar,
+            ...(c.quantity && { quantity: c.quantity }),
+            ...(c.identity && { identity: c.identity.class }),
+          })),
+        withheld_columns: withheld.map(([name]) => name),
+      };
+    });
+    const sources = filterBySearch(allSources, options.search, (s) => [
+      s.id,
+      s.title,
+      ...s.columns.flatMap((c) => [c.name, c.title]),
+    ]);
+    const visibleCertified = ctx.registry
       .listCertified()
-      .filter(
-        (u) =>
-          unitVisibleToViewer(u, ctx.registry, catalog, ctx.policy, manifest, ctx.analysis) &&
-          matches(u.id, u.title, u.description),
+      .filter((u) =>
+        unitVisibleToViewer(u, ctx.registry, catalog, ctx.policy, manifest, ctx.analysis),
       );
-    const artifacts = this.store
-      .listArtifacts(principal, options.search)
-      .map((a) => this.artifactView(principal, a, ctx));
+    const certified = filterBySearch(visibleCertified, options.search, (u) => [
+      u.id,
+      u.title,
+      u.description,
+    ]);
+    const artifacts = filterBySearch(
+      this.store.listArtifacts(principal).map((a) => this.artifactView(principal, a, ctx)),
+      options.search,
+      (a) => [a.id, a.title, a.description],
+    );
     return {
       publication_version: manifest.vintage,
       published_at: manifest.published_at,
@@ -789,6 +833,10 @@ export class KernelService {
         narrative: payload.narrative,
         ...(diff && { diff }),
         can_drilldown: payload.can_drilldown,
+        ...(payload.rows.length === 0 && {
+          empty_result_note:
+            "本次查询返回 0 行结果。若与预期不符，请先核对筛选条件是否写错了维度列（例如一级组织与二级部门混淆）或枚举值后再决定是否修正重查；若因查看者组织范围权限裁剪导致无行，切勿将空结果误报为 0 人。",
+        }),
       },
       audit: {
         ...unitAudit,
@@ -1072,7 +1120,7 @@ export class KernelService {
                     ? frozenClock(run.clock, run.payload.meta.clock_points)
                     : run.clock,
                 ...(input.clock_mode === "relative" && {
-                  relative: input.relative_clock ?? { kind: "latest" as const },
+                  relative: relativeClockFrom(input.relative_clock) ?? { kind: "latest" as const },
                 }),
                 resolved_points: run.payload.meta.clock_points,
               },

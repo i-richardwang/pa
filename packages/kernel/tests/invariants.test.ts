@@ -4126,4 +4126,35 @@ describe("10 · physical storage types", () => {
         badCheck.diagnostics.some((d) => d.code === "STRICT_ANONYMOUS_FILTER_FORBIDDEN"),
     );
   });
+
+  test("same-step derive chaining emits a pinpointed split-step suggestion", () => {
+    const res = typeCheck({
+      unit: compileHybridUnit({
+        title: "chained derive",
+        steps: [
+          { id: "p", op: "scan", source: "promotions", time: "during(2025, 2025)" },
+          {
+            id: "d1",
+            op: "derive",
+            from: "p",
+            cols: {
+              cp_month: "date_trunc('month', promotion_date) + 6 month",
+              is_ready: "cp_month <= clock",
+            },
+          },
+        ],
+      }),
+      catalog: fx.catalog,
+      manifest: fx.manifest,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.admin,
+      clock: { kind: "point", at: "2026-11" },
+    });
+    assert.ok(!res.ok);
+    const diag = res.diagnostics.find((d) => d.code === "REFERENCE_UNKNOWN");
+    assert.ok(diag, JSON.stringify(res.diagnostics));
+    assert.equal(diag.disposition, "retry_with_fix");
+    assert.ok(diag.message.includes("同一 derive 步骤内不可引用本步骤新建的列"), diag.message);
+    assert.ok(diag.suggestion.includes('from: "d1"'), diag.suggestion);
+  });
 });

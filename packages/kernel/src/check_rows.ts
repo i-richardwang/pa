@@ -21,6 +21,7 @@ import {
   taint,
   union,
   type Ctx,
+  type Fail,
 } from "./expr_check.ts";
 import {
   additivity,
@@ -132,7 +133,21 @@ export function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): Ch
   for (const [name, def] of Object.entries(node.columns)) {
     if (own(input.columns, name)) fail("COLUMN_CONFLICT", `新字段「${name}」与已有字段重名`);
     const local = newUse();
-    const t = checkExpr(ctx, fail, input, def.expr, local);
+    const deriveFail: Fail = (code, message, suggestion) => {
+      if (code === "REFERENCE_UNKNOWN") {
+        const ref = /^字段「([^」]+)」在上游结果中不存在$/.exec(message)?.[1];
+        if (ref && own(node.columns, ref) && !own(input.columns, ref)) {
+          fail(
+            code,
+            `字段「${ref}」在当前 derive 步骤「${node.id}」中定义，同一 derive 步骤内不可引用本步骤新建的列`,
+            `请将引用「${ref}」的列「${name}」拆分为紧随其后的下一个 derive 步骤（from: "${node.id}"）`,
+          );
+          return;
+        }
+      }
+      fail(code, message, suggestion);
+    };
+    const t = checkExpr(ctx, deriveFail, input, def.expr, local);
     absorb(use, local);
     const src = [...local.refs].flatMap((r) => own(input.columns, r) ?? []);
     const inheritedDeps = src.map((c) => c.guard_taint?.non_null_deps ?? []);

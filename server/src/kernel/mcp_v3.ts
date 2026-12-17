@@ -14,7 +14,7 @@ import {
   assertionInput,
   clockInput,
   liftParamInput,
-  relativeClock,
+  relativeClockInput,
   type KernelService,
 } from "./service.ts";
 import type { KernelDiagnostic } from "@pa/kernel";
@@ -23,7 +23,7 @@ const CRYSTAL_URI = "ui://pa/crystal.html";
 const ui = { prefersBorder: false, csp: { connectDomains: [], resourceDomains: [] } };
 
 const INSTRUCTIONS =
-  "先调用 discover_workspace 获取当前账号可见的数据源、认证口径与协议说明，再用 analyze 运行认证口径（certified）、基于认证口径派生（fork）或自由组合（compose）。只依据工具返回的结果与叙述作答，绝不编数，也绝不对多行原始结果做人工心算。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限，绝不擅自改查其他组织或无关替代口径（若用户同句还明确问了其他已授权子项，可正常返回已授权子项并对无权部分明确拒答）。用 show_crystal_card 展示结果；逐人记录只在授权卡片内下钻查看。";
+  "先调用 discover_workspace 获取当前账号可见的数据源、认证口径与协议说明，再用 analyze 运行认证口径（certified）、基于认证口径派生（fork）或自由组合（compose）。只依据工具返回的结果与叙述作答，绝不编数，也绝不对多行原始结果做人工心算（同比、环比、差值与增长率须在分析图内算完）。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。用 show_crystal_card 展示结果；逐人记录只在授权卡片内下钻查看。";
 
 const ident = z.string().regex(/^[a-z][a-z0-9_]*$/);
 const jsonObject = z.record(z.string(), z.unknown());
@@ -89,11 +89,7 @@ const manageInput = z.strictObject({
   logic_mode: z.enum(["pinned", "follow"]).optional().describe("口径锁定：固定版本或跟随最新"),
   vintage_mode: z.enum(["pinned", "latest"]).optional().describe("数据版本锁定"),
   clock_mode: z.enum(["fixed", "relative"]).optional().describe("观察时钟锁定"),
-  relative_clock: relativeClock
-    .optional()
-    .describe(
-      'clock_mode="relative" 时必填：{"kind":"latest"} 或 {"kind":"trailing","count":12,"unit":"month"}',
-    ),
+  relative_clock: relativeClockInput.optional(),
   pin_mode: z
     .enum(["pinned", "latest"])
     .optional()
