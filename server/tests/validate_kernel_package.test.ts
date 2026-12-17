@@ -58,9 +58,11 @@ test("static validation checks the demo catalog, policy and all 12 units without
   assert.ok(report.sources.includes("q12_participation"));
   assert.equal(report.units.length, 12);
   assert.deepEqual(report.assertions, { declared: DECLARED_ASSERTIONS, passed: 0 });
+  assert.deepEqual(report.invariants, { declared: 5, passed: 0 });
+  assert.deepEqual(report.fixtures, { declared: 7, passed: 7 });
   assert.match(
     formatKernelReport(report),
-    /静态校验通过[\s\S]*认证单元 12 个[\s\S]*回归断言 42 条已声明/,
+    /静态校验通过[\s\S]*认证单元 12 个[\s\S]*回归断言 42 条已声明[\s\S]*代数不变量 5 条已声明[\s\S]*微样本夹具 7\/7 条/,
   );
 });
 
@@ -119,6 +121,8 @@ test("data validation verifies the publication, physical types and every demo as
     declared: DECLARED_ASSERTIONS,
     passed: DECLARED_ASSERTIONS,
   });
+  assert.deepEqual(report.invariants, { declared: 5, passed: 5 });
+  assert.deepEqual(report.fixtures, { declared: 7, passed: 7 });
   const manifest = JSON.parse(
     await readFile(join(DEMO_DATA_DIR, "current", "manifest.json"), "utf8"),
   ) as { version: string; files: Record<string, unknown> };
@@ -126,7 +130,10 @@ test("data validation verifies the publication, physical types and every demo as
     vintage: manifest.version,
     verified_files: Object.keys(manifest.files).length,
   });
-  assert.match(formatKernelReport(report), /校验通过（发布版本 .*回归断言 42\/42 条/s);
+  assert.match(
+    formatKernelReport(report),
+    /校验通过（发布版本 .*回归断言 42\/42 条[\s\S]*代数不变量 5\/5 条[\s\S]*微样本夹具 7\/7 条/s,
+  );
 });
 
 test(
@@ -272,4 +279,133 @@ test("validate-package CLI defaults to the demo package and exits non-zero on ke
     const broken = run(pkg);
     assert.equal(broken.status, 1);
     assert.match(broken.stderr, /\[REFERENCE_UNKNOWN\] units\/active_headcount\.yml/);
+  }));
+
+test("validateKernelPackage runs fixtures in static mode, allows invariant/fixture-only coverage, and fails closed on breaches", () =>
+  withCopy(HAS_DEMO_DATA, async ({ pkg, data }) => {
+    // Strip assertions from monthly_workforce_flow and cover it purely with an invariant + a micro-fixture.
+    await edit(
+      join(pkg, "units", "monthly_workforce_flow.yml"),
+      (t) =>
+        `${t.slice(0, t.indexOf("assertions:"))}invariants:\n` +
+        `  - id: non_negative_counts\n` +
+        `    description: 月度入离职与净变满足代数定义\n` +
+        `    clock: { kind: point, at: "2026-11" }\n` +
+        `    scope: row\n` +
+        `    expr: "net_change = hire_count - leaver_count AND hire_count >= 0 AND leaver_count >= 0"\n`,
+    );
+    const fixturesDir = join(pkg, "fixtures");
+    await mkdir(fixturesDir, { recursive: true });
+    await writeFile(
+      join(fixturesDir, "edge_cases.yml"),
+      [
+        "id: edge_cases",
+        "description: 校验微样本夹具的精确数值、NULL 诚实性与权限拒绝",
+        "manifest:",
+        '  watermarks: { employee_snapshot: "2026-11", headcount_plan: "2026-11" }',
+        "tables:",
+        "  employee_snapshot:",
+        '    - { period_month: "2026-11-01", employee_id: "E1", employee_name: "甲", organization_name: "A部", department_id: "d1", department_id_path: "/a/d1/", fte: 1 }',
+        '    - { period_month: "2026-11-01", employee_id: "E2", employee_name: "乙", organization_name: "A部", department_id: "d1", department_id_path: "/a/d1/", fte: 1 }',
+        "  headcount_plan: []",
+        "cases:",
+        "  - id: missing_plan_yields_null_rate",
+        "    description: 无编制计划时达成率返回 NULL 而非 0",
+        "    unit_id: year_end_plan_fulfillment",
+        '    clock: { kind: point, at: "2026-11" }',
+        '    row_where: { organization_name: "A部" }',
+        "    column: fulfillment_rate",
+        "    expect: null",
+        "  - id: unauthorized_plan_denied",
+        "    description: 无受限编制敏感域权限时返回 SENSITIVITY_UNAUTHORIZED",
+        "    unit_id: year_end_plan_fulfillment",
+        '    clock: { kind: point, at: "2026-11" }',
+        '    viewer: { authorized_orgs: ["*"], sensitivities: [] }',
+        "    expect_error: SENSITIVITY_UNAUTHORIZED",
+        "  - id: single_org_row_count",
+        "    description: 微样本仅 1 个组织",
+        "    unit_id: active_headcount",
+        '    clock: { kind: point, at: "2026-11" }',
+        "    expect_row_count: 1",
+      ].join("\n"),
+    );
+
+    const staticReport = await validateKernelPackage(pkg);
+    assert.deepEqual(staticReport.issues, []);
+    assert.ok(staticReport.fixtures.declared >= 3);
+    assert.equal(staticReport.fixtures.passed, staticReport.fixtures.declared);
+    assert.ok(staticReport.invariants.declared >= 1);
+
+    if (HAS_DEMO_DATA) {
+      const liveReport = await validateKernelPackage(pkg, data);
+      assert.deepEqual(liveReport.issues, []);
+      assert.equal(liveReport.invariants.passed, liveReport.invariants.declared);
+
+      // Break the invariant and confirm INVARIANT_FAILED is reported.
+      await edit(join(pkg, "units", "monthly_workforce_flow.yml"), (t) =>
+        t.replace("hire_count >= 0", "hire_count < 0"),
+      );
+      const brokenInv = await validateKernelPackage(pkg, data);
+      assert.ok(issue(brokenInv, "INVARIANT_FAILED", "units/monthly_workforce_flow.yml"));
+    }
+
+    // Break a fixture expectation and confirm FIXTURE_FAILED.
+    await edit(join(fixturesDir, "edge_cases.yml"), (t) =>
+      t.replace("expect_row_count: 1", "expect_row_count: 99"),
+    );
+    const badFixture = await validateKernelPackage(pkg);
+    assert.ok(issue(badFixture, "FIXTURE_FAILED", "fixtures/edge_cases.yml"));
+
+    // Add a typo column to fixture tables and confirm FIXTURE_INVALID.
+    await edit(join(fixturesDir, "edge_cases.yml"), (t) =>
+      t.replace("fte: 1", "fte: 1, nonexistent_col: 42"),
+    );
+    const typoFixture = await validateKernelPackage(pkg);
+    assert.ok(issue(typoFixture, "FIXTURE_INVALID", "fixtures/edge_cases.yml"));
+
+    // Malformed date in fixture row yields FIXTURE_INVALID cleanly instead of throwing uncaught.
+    await writeFile(
+      join(fixturesDir, "edge_cases.yml"),
+      [
+        "id: edge_cases",
+        "tables:",
+        "  employee_snapshot:",
+        '    - { period_month: "2026-13-45", employee_id: "E1", employee_name: "甲", organization_name: "A部", department_id: "d1", department_id_path: "/a/d1/", fte: 1 }',
+        "cases:",
+        "  - id: c1",
+        "    description: 非法日期应报 FIXTURE_INVALID",
+        "    unit_id: active_headcount",
+        '    clock: { kind: point, at: "2026-11" }',
+        "    expect_row_count: 1",
+      ].join("\n"),
+    );
+    const badDate = await validateKernelPackage(pkg);
+    assert.ok(issue(badDate, "FIXTURE_INVALID", "fixtures/edge_cases.yml"));
+
+    // Default fixture viewer matches production (`pii_drilldown: false`) and unknown watermark fails closed.
+    await writeFile(
+      join(fixturesDir, "edge_cases.yml"),
+      [
+        "id: edge_cases",
+        "manifest:",
+        '  watermarks: { missing_source: "2026-11" }',
+        "tables:",
+        "  employee_snapshot:",
+        '    - { period_month: "2026-11-01", employee_id: "E1", employee_name: "甲", organization_name: "A部", department_id: "d1", department_id_path: "/a/d1/", fte: 1 }',
+        "cases:",
+        "  - id: pii_blocked_by_default",
+        "    description: 默认 viewer 无实名权限，注入 PII 维度应被拒绝",
+        "    unit_id: active_headcount",
+        '    clock: { kind: point, at: "2026-11" }',
+        '    params: { group_by: ["employee_name"] }',
+        "    expect_error: PII_UNAUTHORIZED",
+      ].join("\n"),
+    );
+    const badWatermark = await validateKernelPackage(pkg);
+    assert.ok(issue(badWatermark, "FIXTURE_INVALID", "fixtures/edge_cases.yml"));
+    await edit(join(fixturesDir, "edge_cases.yml"), (t) =>
+      t.replace("missing_source", "employee_snapshot"),
+    );
+    const piiBlocked = await validateKernelPackage(pkg);
+    assert.deepEqual(piiBlocked.issues, []);
   }));

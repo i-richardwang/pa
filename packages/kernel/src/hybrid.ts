@@ -7,9 +7,11 @@ import {
   parseTimeExpr,
 } from "./expr_parser.ts";
 import {
+  IDENT_RE,
   SAFE_RATIO_WHERE,
   validateUnit,
   type AnalysisUnit,
+  type CallArg,
   type ColumnSpec,
   type DerivedColumn,
   type Expr,
@@ -20,7 +22,10 @@ import {
   type OrgAttribution,
   type ParamDef,
   type RegressionAssertion,
+  type RowInvariant,
   type SelectItem,
+  type TableInvariant,
+  type UnitInvariant,
   type WindowExpr,
 } from "./ir.ts";
 import type { GraphPatch } from "./lifecycle.ts";
@@ -28,9 +33,10 @@ import type { HorizonGuard, TimeBinding, TimeExpr } from "./temporal.ts";
 import { diagnostic, KernelError, own, type KernelDiagnostic, type QuantityKind } from "./types.ts";
 
 export type HybridExpr = string | Expr;
-export type HybridArg = string | number | boolean | null | Expr | TimeExpr;
+export type HybridArg = string | number | boolean | null | string[] | CallArg;
 export type HybridOrder = string | OrderSpec;
 export type HybridJoinKey = string | JoinKeyPair;
+export type HybridInvariant = (Omit<RowInvariant, "expr"> & { expr: HybridExpr }) | TableInvariant;
 
 export interface HybridMeasure {
   op: MeasureSpec["op"];
@@ -184,6 +190,7 @@ export interface HybridUnit {
   output: string;
   lineage?: AnalysisUnit["lineage"];
   assertions?: RegressionAssertion[];
+  invariants?: HybridInvariant[];
 }
 
 export type HybridPatch =
@@ -475,11 +482,83 @@ function compileWindowFunctions(value: unknown, nodeId: string): Record<string, 
   return value as Record<string, WindowExpr>;
 }
 
-/** Call arguments: JSON scalars are literals, `param(x)` forwards, other strings try time syntax. */
-function compileCallArg(value: unknown, nodeId: string): Expr | TimeExpr {
+const PARAM_TOKEN_RE =
+  /^\s*param\s*\(\s*(?:'([a-z][a-z0-9_]*)'|"([a-z][a-z0-9_]*)"|([a-z][a-z0-9_]*))\s*\)\s*$/i;
+
+function paramToken(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const m = PARAM_TOKEN_RE.exec(value);
+  return m ? (m[1] ?? m[2] ?? m[3]) : undefined;
+}
+
+function compileGroupBy(
+  value: unknown,
+  nodeId: string,
+): { group_by: string[]; group_by_param?: string } {
+  const items = value === undefined ? [] : typeof value === "string" ? [value] : value;
+  if (!Array.isArray(items) || !items.every((x) => typeof x === "string"))
+    throw syntax(
+      nodeId,
+      `步骤「${nodeId}」的 by 必须是列名数组或 param(name)`,
+      '写作 ["organization_name"]、[] 或 ["param(group_by)"]',
+    );
+  let groupByParam: string | undefined;
+  const cols: string[] = [];
+  for (const item of items) {
+    const p = paramToken(item);
+    if (p) {
+      if (groupByParam)
+        throw syntax(
+          nodeId,
+          `步骤「${nodeId}」的 by 最多引用一个 dimensions 参数`,
+          "合并为一个 dimensions 参数传入",
+        );
+      groupByParam = p;
+    } else cols.push(item);
+  }
+  return groupByParam ? { group_by: cols, group_by_param: groupByParam } : { group_by: cols };
+}
+
+function compileJoinOn(value: unknown, nodeId: string): { on: JoinKeyPair[]; on_param?: string } {
+  const items = typeof value === "string" ? [value] : value;
+  if (!Array.isArray(items))
+    throw syntax(
+      nodeId,
+      `步骤「${nodeId}」的 on 必须是数组`,
+      '写作 ["employee_key"]、["left_col = right_col"] 或 ["param(group_by)"]；标量对齐写 []',
+    );
+  let onParam: string | undefined;
+  const staticItems: unknown[] = [];
+  for (const item of items) {
+    const p = paramToken(item);
+    if (p) {
+      if (onParam)
+        throw syntax(
+          nodeId,
+          `步骤「${nodeId}」的 on 最多引用一个 dimensions 参数`,
+          "合并为一个 dimensions 参数传入",
+        );
+      onParam = p;
+    } else staticItems.push(item);
+  }
+  const on = compileJoinKeys(staticItems, nodeId, "on");
+  return onParam ? { on, on_param: onParam } : { on };
+}
+
+/** Call arguments: JSON scalars are literals, string arrays are `dimensions`, `param(x)` forwards, other strings try time syntax. */
+function compileCallArg(value: unknown, nodeId: string): CallArg {
   if (value === null || typeof value === "number" || typeof value === "boolean")
     return { kind: "lit", value };
-  if (typeof value !== "string") return value as Expr | TimeExpr;
+  if (Array.isArray(value)) {
+    if (!value.every((v) => typeof v === "string" && IDENT_RE.test(v)))
+      throw syntax(
+        nodeId,
+        `步骤「${nodeId}」的维度参数数组包含非法列名`,
+        '维度列表参数必须为小写 snake_case 列名数组，例如 ["organization_name"] 或 []',
+      );
+    return { kind: "dimensions", columns: value };
+  }
+  if (typeof value !== "string") return value as CallArg;
   if (/^\s*param\s*\(/i.test(value)) return parseExpr(value, nodeId);
   try {
     const time = parseTimeExpr(value, nodeId);
@@ -563,7 +642,7 @@ function compileStep(raw: unknown, index: number): GraphNode {
         ...(raw.answer_derive !== undefined
           ? { answer_derive: compileDeriveColumns(raw.answer_derive, id, "answer_derive") }
           : {}),
-        group_by: (alias(raw, id, ["by", "group_by"]) ?? []) as string[],
+        ...compileGroupBy(alias(raw, id, ["by", "group_by"]), id),
         measures: compileMeasures(
           need(raw.measures, id, "measures", '写作 { "n": { "op": "count" } }'),
           id,
@@ -679,7 +758,7 @@ function compileStep(raw: unknown, index: number): GraphNode {
               "填写 inner / left / semi / anti，或改用 left_join 等简写",
             )
           : JOIN_OPS[op as string]) as JoinKind,
-        on: compileJoinKeys(need(raw.on, id, "on", "填写关联键；标量对齐写 []"), id),
+        ...compileJoinOn(need(raw.on, id, "on", "填写关联键；标量对齐写 []"), id),
         ...(prefix !== undefined ? { right_prefix: prefix as string } : {}),
         ...(raw.org_attribution !== undefined
           ? { org_attribution: compileOrgAttribution(raw.org_attribution) }
@@ -706,7 +785,7 @@ function compileStep(raw: unknown, index: number): GraphNode {
         ...base,
         op: "aggregate",
         input: from() as string,
-        group_by: (alias(raw, id, ["by", "group_by"]) ?? []) as string[],
+        ...compileGroupBy(alias(raw, id, ["by", "group_by"]), id),
         measures: compileMeasures(
           need(raw.measures, id, "measures", '写作 { "n": { "op": "count" } }'),
           id,
@@ -783,7 +862,22 @@ const UNIT_KEYS = [
   "output",
   "lineage",
   "assertions",
+  "invariants",
 ];
+
+function compileInvariants(raw: unknown): UnitInvariant[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw))
+    throw syntax(
+      "",
+      "invariants 必须是数组",
+      '写作 invariants: [{ id: "...", scope: "row", ... }]',
+    );
+  return raw.map((item) => {
+    if (!isRecord(item) || item.scope !== "row") return item as UnitInvariant;
+    return { ...item, expr: leafExpr(item.expr, "") } as UnitInvariant;
+  });
+}
 
 /** Compiles Strict-Op Hybrid (`steps`) or a raw `AnalysisUnit` (`nodes`) into a validated unit. */
 export function compileHybridUnit(input: unknown): AnalysisUnit {
@@ -814,6 +908,7 @@ export function compileHybridUnit(input: unknown): AnalysisUnit {
     output: raw.output ?? (isRecord(last) ? last.id : undefined),
     ...optional("lineage"),
     ...optional("assertions"),
+    ...(raw.invariants !== undefined ? { invariants: compileInvariants(raw.invariants) } : {}),
   });
   if (!result.ok) throw new KernelError(result.diagnostics);
   return result.unit;
@@ -1004,7 +1099,8 @@ const TIME_KINDS = new Set<string>([
   "param_ref",
 ]);
 
-function formatCallArg(arg: Expr | TimeExpr): HybridArg {
+function formatCallArg(arg: CallArg): HybridArg {
+  if (arg.kind === "dimensions") return arg.columns;
   if (arg.kind === "lit" && arg.scalar === undefined && typeof arg.value !== "string")
     return arg.value;
   const render = (): string => {
@@ -1079,7 +1175,7 @@ function formatStep(node: GraphNode): HybridStep {
         time: formatBinding(node.time),
         ...(node.where ? { where: formatLeaf(node.where) } : {}),
         ...(node.answer_derive ? { answer_derive: formatDerived(node.answer_derive) } : {}),
-        by: node.group_by,
+        by: [...(node.group_by_param ? [`param(${node.group_by_param})`] : []), ...node.group_by],
         measures: mapValues(node.measures, formatMeasure),
         ...(node.alias_org_context !== undefined
           ? { alias_org_context: node.alias_org_context }
@@ -1140,7 +1236,7 @@ function formatStep(node: GraphNode): HybridStep {
         op: `${node.join_type}_join`,
         left: node.left,
         right: node.right,
-        on: formatKeys(node.on),
+        on: [...(node.on_param ? [`param(${node.on_param})`] : []), ...formatKeys(node.on)],
         ...(node.right_prefix !== undefined ? { right_prefix: node.right_prefix } : {}),
         ...(oa
           ? {
@@ -1165,7 +1261,7 @@ function formatStep(node: GraphNode): HybridStep {
         ...base,
         op: "aggregate",
         from: node.input,
-        by: node.group_by,
+        by: [...(node.group_by_param ? [`param(${node.group_by_param})`] : []), ...node.group_by],
         measures: mapValues(node.measures, formatMeasure),
       };
     case "union":
@@ -1210,5 +1306,12 @@ export function formatHybridUnit(
     output: unit.output,
     ...(unit.lineage !== undefined ? { lineage: unit.lineage } : {}),
     ...(include_assertions && unit.assertions !== undefined ? { assertions: unit.assertions } : {}),
+    ...(include_assertions && unit.invariants !== undefined
+      ? {
+          invariants: unit.invariants.map((inv) =>
+            inv.scope === "row" ? { ...inv, expr: formatLeaf(inv.expr) } : inv,
+          ),
+        }
+      : {}),
   };
 }

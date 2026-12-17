@@ -155,9 +155,37 @@ export interface Ctx extends CheckInput {
   policy: GovernancePolicy;
   diags: KernelDiagnostic[];
   defs: Map<string, ParamDef>;
+  resolvedParams: Record<string, unknown>;
   timeEnds: Record<string, string>;
   timeStarts: Record<string, string>;
   points: ClockPoint[];
+}
+
+/** Expands a `dimensions` parameter reference into its validated column list. */
+export function resolveDimensionParam(
+  ctx: Ctx,
+  fail: Fail,
+  paramName: string | undefined,
+): string[] {
+  if (!paramName) return [];
+  const def = ctx.defs.get(paramName);
+  if (!def) {
+    fail(
+      "REFERENCE_UNKNOWN",
+      `维度参数「${paramName}」未声明`,
+      "在 params 中声明 type 为 dimensions 的参数",
+    );
+    return [];
+  }
+  if (def.type !== "dimensions") {
+    fail(
+      "PARAM_INVALID",
+      `参数「${paramName}」的类型是 ${def.type}，不能作为分组维度或关联键列表`,
+      "将该参数类型声明为 dimensions",
+    );
+    return [];
+  }
+  return (own(ctx.resolvedParams, paramName) as string[] | undefined) ?? [];
 }
 
 export function at(ctx: Ctx, nodeId: string): Fail {
@@ -289,6 +317,12 @@ export function checkExpr(
     lookup(ctx, fail, rel, e.name, allowPseudonym, use);
   } else if (e.kind === "param" && !ctx.defs.has(e.name))
     fail("REFERENCE_UNKNOWN", `参数「${e.name}」未声明`, "在 params 中声明该参数");
+  else if (e.kind === "param" && ctx.defs.get(e.name)?.type === "dimensions")
+    fail(
+      "TYPE_MISMATCH",
+      `维度列表参数「${e.name}」不能用于行级表达式`,
+      "dimensions 参数只能用于 aggregate / survey_summarize 的 by 或 join 的 on",
+    );
   else if (e.kind === "param" && !listSlot && isListParam(ctx.defs.get(e.name)))
     fail(
       "TYPE_MISMATCH",

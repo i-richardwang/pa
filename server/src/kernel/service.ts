@@ -786,6 +786,7 @@ export class KernelService {
             title: c.title,
             scalar: c.scalar,
             ...(c.quantity && { quantity: c.quantity }),
+            ...(c.ordered_values && { ordered_values: c.ordered_values }),
             ...(c.identity && { identity: c.identity.class }),
           })),
         withheld_columns: withheld.map(([name]) => name),

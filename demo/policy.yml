@@ -1,6 +1,41 @@
 # 独立治理策略（PA Kernel v3.6 正交治理层）：
 # 物理目录声明表与列结构，本文件显式声明 PII、敏感域、k 匿名与强匿名安全切片，
 # 运行时与目录内联策略取严格下确界（policyMeet）。
+column_sets:
+  org_dimensions:
+    organization_name: { pii: false, sensitivity: [] }
+    department_id: { pii: false, sensitivity: [] }
+    department_id_path: { pii: false, sensitivity: [] }
+    department_name: { pii: false, sensitivity: [] }
+  legal_entity:
+    legal_entity_name: { pii: false, sensitivity: [] }
+  employee_identity:
+    employee_id:
+      pii: false
+      sensitivity: []
+      personal_identity:
+        entity: employee
+        class: entity_key
+        person_entity: true
+    employee_name: { pii: true, sensitivity: [] }
+  employee_demographics:
+    work_location: { pii: false, sensitivity: [] }
+    employment_type: { pii: false, sensitivity: [] }
+    gender: { pii: false, sensitivity: [] }
+    age_band: { pii: false, sensitivity: [] }
+    age: { pii: false, sensitivity: [] }
+  employee_tenure:
+    tenure_band: { pii: false, sensitivity: [] }
+    tenure_years: { pii: false, sensitivity: [] }
+  employee_job:
+    job_family_name: { pii: false, sensitivity: [] }
+    job_title: { pii: false, sensitivity: [] }
+    job_level_band: { pii: false, sensitivity: [] }
+  survey_slices:
+    job_family_name: { pii: false, sensitivity: [] }
+    job_level_band: { pii: false, sensitivity: [] }
+    tenure_band: { pii: false, sensitivity: [] }
+
 sources:
   employee_snapshot:
     role: entity_state
@@ -18,31 +53,15 @@ sources:
       - period_month
     strict_slice_keys: []
     strict_answer_keys: []
+    use:
+      - employee_identity
+      - legal_entity
+      - org_dimensions
+      - employee_demographics
+      - employee_tenure
+      - employee_job
     columns:
       period_month: { pii: false, sensitivity: [] }
-      employee_id:
-        pii: false
-        sensitivity: []
-        personal_identity:
-          entity: employee
-          class: entity_key
-          person_entity: true
-      employee_name: { pii: true, sensitivity: [] }
-      legal_entity_name: { pii: false, sensitivity: [] }
-      organization_name: { pii: false, sensitivity: [] }
-      department_id: { pii: false, sensitivity: [] }
-      department_id_path: { pii: false, sensitivity: [] }
-      department_name: { pii: false, sensitivity: [] }
-      work_location: { pii: false, sensitivity: [] }
-      employment_type: { pii: false, sensitivity: [] }
-      gender: { pii: false, sensitivity: [] }
-      age_band: { pii: false, sensitivity: [] }
-      age: { pii: false, sensitivity: [] }
-      tenure_band: { pii: false, sensitivity: [] }
-      tenure_years: { pii: false, sensitivity: [] }
-      job_family_name: { pii: false, sensitivity: [] }
-      job_title: { pii: false, sensitivity: [] }
-      job_level_band: { pii: false, sensitivity: [] }
       fte: { pii: false, sensitivity: [] }
 
   employment_survival:
@@ -83,30 +102,15 @@ sources:
       - record_date
     strict_slice_keys: []
     strict_answer_keys: []
+    use:
+      - employee_identity
+      - legal_entity
+      - org_dimensions
+      - employee_demographics
+      - employee_job
     columns:
       record_date: { pii: false, sensitivity: [] }
       period_month: { pii: false, sensitivity: [] }
-      employee_id:
-        pii: false
-        sensitivity: []
-        personal_identity:
-          entity: employee
-          class: entity_key
-          person_entity: true
-      employee_name: { pii: true, sensitivity: [] }
-      legal_entity_name: { pii: false, sensitivity: [] }
-      organization_name: { pii: false, sensitivity: [] }
-      department_id: { pii: false, sensitivity: [] }
-      department_id_path: { pii: false, sensitivity: [] }
-      department_name: { pii: false, sensitivity: [] }
-      work_location: { pii: false, sensitivity: [] }
-      employment_type: { pii: false, sensitivity: [] }
-      gender: { pii: false, sensitivity: [] }
-      age_band: { pii: false, sensitivity: [] }
-      age: { pii: false, sensitivity: [] }
-      job_family_name: { pii: false, sensitivity: [] }
-      job_title: { pii: false, sensitivity: [] }
-      job_level_band: { pii: false, sensitivity: [] }
 
   leave_events:
     role: entity_event
@@ -124,32 +128,16 @@ sources:
       - record_date
     strict_slice_keys: []
     strict_answer_keys: []
+    use:
+      - employee_identity
+      - legal_entity
+      - org_dimensions
+      - employee_demographics
+      - employee_tenure
+      - employee_job
     columns:
       record_date: { pii: false, sensitivity: [] }
       period_month: { pii: false, sensitivity: [] }
-      employee_id:
-        pii: false
-        sensitivity: []
-        personal_identity:
-          entity: employee
-          class: entity_key
-          person_entity: true
-      employee_name: { pii: true, sensitivity: [] }
-      legal_entity_name: { pii: false, sensitivity: [] }
-      organization_name: { pii: false, sensitivity: [] }
-      department_id: { pii: false, sensitivity: [] }
-      department_id_path: { pii: false, sensitivity: [] }
-      department_name: { pii: false, sensitivity: [] }
-      work_location: { pii: false, sensitivity: [] }
-      employment_type: { pii: false, sensitivity: [] }
-      gender: { pii: false, sensitivity: [] }
-      age_band: { pii: false, sensitivity: [] }
-      age: { pii: false, sensitivity: [] }
-      tenure_band: { pii: false, sensitivity: [] }
-      tenure_years: { pii: false, sensitivity: [] }
-      job_family_name: { pii: false, sensitivity: [] }
-      job_title: { pii: false, sensitivity: [] }
-      job_level_band: { pii: false, sensitivity: [] }
       leave_type: { pii: false, sensitivity: [] }
 
   headcount_plan:
@@ -168,13 +156,11 @@ sources:
       - period_month
     strict_slice_keys: []
     strict_answer_keys: []
+    use:
+      - legal_entity
+      - org_dimensions
     columns:
       period_month: { pii: false, sensitivity: [] }
-      legal_entity_name: { pii: false, sensitivity: [] }
-      organization_name: { pii: false, sensitivity: [] }
-      department_id: { pii: false, sensitivity: [] }
-      department_id_path: { pii: false, sensitivity: [] }
-      department_name: { pii: false, sensitivity: [] }
       planned_headcount: { pii: false, sensitivity: [] }
 
   q12_survey:
@@ -214,16 +200,12 @@ sources:
       - q10_score
       - q11_score
       - q12_score
+    use:
+      - org_dimensions
+      - survey_slices
     columns:
       wave_month: { pii: false, sensitivity: [] }
       record_key: { pii: false, sensitivity: [] }
-      organization_name: { pii: false, sensitivity: [] }
-      department_id: { pii: false, sensitivity: [] }
-      department_id_path: { pii: false, sensitivity: [] }
-      department_name: { pii: false, sensitivity: [] }
-      job_family_name: { pii: false, sensitivity: [] }
-      job_level_band: { pii: false, sensitivity: [] }
-      tenure_band: { pii: false, sensitivity: [] }
       q01_score: { pii: false, sensitivity: [] }
       q02_score: { pii: false, sensitivity: [] }
       q03_score: { pii: false, sensitivity: [] }
@@ -263,14 +245,10 @@ sources:
       - tenure_band
     strict_answer_keys:
       - responded_flag
+    use:
+      - org_dimensions
+      - survey_slices
     columns:
       wave_month: { pii: false, sensitivity: [] }
       record_key: { pii: false, sensitivity: [] }
-      organization_name: { pii: false, sensitivity: [] }
-      department_id: { pii: false, sensitivity: [] }
-      department_id_path: { pii: false, sensitivity: [] }
-      department_name: { pii: false, sensitivity: [] }
-      job_family_name: { pii: false, sensitivity: [] }
-      job_level_band: { pii: false, sensitivity: [] }
-      tenure_band: { pii: false, sensitivity: [] }
       responded_flag: { pii: false, sensitivity: [] }

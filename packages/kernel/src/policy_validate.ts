@@ -1,7 +1,7 @@
 // Standalone governance policy schemas and role/referential invariant validation.
 
 import { z } from "zod";
-import { ROLES_WITH_ENTITY } from "./catalog.ts";
+import { expandColumnSets, ROLES_WITH_ENTITY } from "./catalog.ts";
 import { IDENT_RE } from "./ir.ts";
 import {
   diagnostic,
@@ -134,7 +134,8 @@ export function sourcePolicyIssues(id: string, p: SourcePolicy): KernelDiagnosti
 
 /** Validates a standalone `policy.yml` / `policy.json` document including role and ref invariants. */
 export function parsePolicy(input: unknown): GovernancePolicy {
-  const parsed = GovernancePolicySchema.safeParse(input);
+  const expanded = expandColumnSets(input, "治理策略", ColumnPolicySchema);
+  const parsed = GovernancePolicySchema.safeParse(expanded);
   if (!parsed.success) {
     const issue = (i: z.core.$ZodIssue) =>
       diagnostic(

@@ -15,6 +15,7 @@ import {
   protection,
   rejectCrossEntity,
   remapDeps,
+  resolveDimensionParam,
   scopeOf,
   taint,
   union,
@@ -303,15 +304,24 @@ export function checkJoin(
 ): CheckedNode | undefined {
   const fail = at(ctx, node.id);
   if (!sameLayer(fail, [L, R], "关联")) return undefined;
+  const dynamic = resolveDimensionParam(ctx, fail, node.on_param);
+  const seenKey = new Set<string>();
+  const resolvedOn = [...dynamic.map((c) => ({ left: c, right: c })), ...node.on].filter((p) => {
+    const k = `${p.left}=${p.right}`;
+    if (seenKey.has(k)) return false;
+    seenKey.add(k);
+    return true;
+  });
+  const resolvedNode: JoinNode = node.on_param ? { ...node, on: resolvedOn } : node;
   const semiLike = node.join_type === "semi" || node.join_type === "anti";
-  const keys = (side: "left" | "right") => node.on.map((p) => p[side]);
+  const keys = (side: "left" | "right") => resolvedOn.map((p) => p[side]);
   const use = newUse();
-  checkKeys(ctx, fail, L, R, node.on, use, node.right_prefix);
+  checkKeys(ctx, fail, L, R, resolvedOn, use, node.right_prefix);
   rejectCrossEntity(fail, L, keys("left"), "关联键");
   rejectCrossEntity(fail, R, keys("right"), "关联键");
   const entityJoin = L.layer === "entity" && R.layer === "entity";
   if (entityJoin && (node.join_type === "left" || semiLike)) {
-    const croppedKey = node.on.find((p) => own(R.columns, p.right)?.scope_tag);
+    const croppedKey = resolvedOn.find((p) => own(R.columns, p.right)?.scope_tag);
     if (croppedKey || R.org_tainted)
       fail(
         "ORG_ATTRIBUTION_AMBIGUOUS",
@@ -336,7 +346,7 @@ export function checkJoin(
   const flagTo = (f: string) => rightFlags.find((r) => r.from === f)?.to ?? f;
   const merged: RightMerge = semiLike
     ? { columns: { ...L.columns }, right_columns: [], renamed: () => undefined }
-    : mergeRight(fail, L, R, node.on, node.right_prefix, flagTo);
+    : mergeRight(fail, L, R, resolvedOn, node.right_prefix, flagTo);
   const { columns, renamed } = merged;
   let [orgContext, orgCols] = [L.org_context, L.org_columns];
   if (!semiLike && (attribution?.mode === "right" || (!attribution && !L.org_context))) {
@@ -367,12 +377,12 @@ export function checkJoin(
     sensitivity: union(taint(L, keys("left")), taint(R, keys("right")), horizon?.sensitivity ?? []),
     unique_keys: semiLike
       ? L.unique_keys
-      : joinGrain(L, R, node.on, inner, columns, merged.right_columns, renamed, node.id),
+      : joinGrain(L, R, resolvedOn, inner, columns, merged.right_columns, renamed, node.id),
     sources: union(L.sources, R.sources),
   };
   let type: RelationType;
   if (L.layer === "entity" && R.layer === "entity") {
-    const guard = joinGuard(fail, node, L, R);
+    const guard = joinGuard(fail, resolvedNode, L, R);
     type = {
       ...common,
       layer: "entity",
@@ -401,7 +411,7 @@ export function checkJoin(
     right_flags: rightFlags,
     horizon,
   };
-  return { node, input_types: [L, R], join, type };
+  return { node: resolvedNode, input_types: [L, R], join, type };
 }
 
 /** Column-level lattice join across union branches; reports identity mixing it cannot merge. */
@@ -436,12 +446,22 @@ function mergeUnionColumn(fail: Fail, name: string, cols: ColumnType[], guarded:
   const conditional = taints.some((t) => t?.conditional) || (guarded && !identity);
   const crossEntity = taints.some((t) => t?.cross_entity);
   const deps = union(...taints.map((t) => t?.non_null_deps ?? []));
+  const ordered =
+    first.ordered_values &&
+    cols.every(
+      (c) =>
+        c.ordered_values &&
+        JSON.stringify(c.ordered_values) === JSON.stringify(first.ordered_values),
+    )
+      ? first.ordered_values
+      : undefined;
   // A union can repeat one unit's stock across branches, so no stock proof survives it.
   return {
     scalar: first.scalar,
     ...(physical && { physical_type: physical }),
     title: first.title,
     ...(quantity && { quantity }),
+    ...(ordered && { ordered_values: ordered }),
     ...(quantity === "stock" && { stock: UNSUMMABLE_STOCK }),
     ...(identity && { identity }),
     nullable,

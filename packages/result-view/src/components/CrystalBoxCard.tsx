@@ -445,11 +445,20 @@ function KpiStage({
 
 type Sort = { key: string; direction: "asc" | "desc" } | null;
 
-function compareCells(a: Scalar, b: Scalar): number {
+function compareCells(a: Scalar, b: Scalar, orderedValues?: readonly string[]): number {
   if (a === b) return 0;
   if (a === null) return 1;
   if (b === null) return -1;
   if (typeof a === "number" && typeof b === "number") return a - b;
+  if (orderedValues?.length && typeof a === "string" && typeof b === "string") {
+    const ia = orderedValues.indexOf(a);
+    const ib = orderedValues.indexOf(b);
+    if (ia >= 0 || ib >= 0) {
+      const ra = ia >= 0 ? ia : orderedValues.length;
+      const rb = ib >= 0 ? ib : orderedValues.length;
+      if (ra !== rb) return ra - rb;
+    }
+  }
   return String(a).localeCompare(String(b), "zh-CN");
 }
 
@@ -464,12 +473,14 @@ function TableStage({
   const rows = useMemo(() => {
     const entries = payload.rows.map((row, position) => ({ row, position }));
     if (!sort) return entries;
+    const orderedValues = payload.columns.find((c) => c.key === sort.key)?.ordered_values;
     const factor = sort.direction === "asc" ? 1 : -1;
     return entries.toSorted(
       (a, b) =>
-        factor * compareCells(a.row[sort.key]?.value ?? null, b.row[sort.key]?.value ?? null),
+        factor *
+        compareCells(a.row[sort.key]?.value ?? null, b.row[sort.key]?.value ?? null, orderedValues),
     );
-  }, [payload.rows, sort]);
+  }, [payload.columns, payload.rows, sort]);
   const toggle = (key: string) =>
     setSort((s) =>
       s?.key !== key
@@ -536,7 +547,7 @@ function TableStage({
 }
 
 function displayParam(value: unknown): string {
-  if (Array.isArray(value)) return value.join("、");
+  if (Array.isArray(value)) return value.length ? value.join("、") : "整体";
   if (value === undefined || value === null) return "未设置";
   return String(value);
 }
@@ -676,17 +687,21 @@ function CapsuleBar({
           切回单点
         </button>
       )}
-      {payload.param_defs.map((def: ParamDef) => (
-        <Capsule
-          key={def.name}
-          label={def.title}
-          value={displayParam(payload.params[def.name] ?? def.default)}
-          placeholder={paramPlaceholder(def)}
-          disabled={busy}
-          parse={(text) => parseParamText(def, text)}
-          onSubmit={onEditParam ? (value) => onEditParam(def.name, value) : undefined}
-        />
-      ))}
+      {payload.param_defs.map((def: ParamDef) => {
+        const current = payload.params[def.name] ?? def.default;
+        return (
+          <Capsule
+            key={def.name}
+            label={def.title}
+            value={displayParam(current)}
+            editValue={Array.isArray(current) ? current.join(", ") : undefined}
+            placeholder={paramPlaceholder(def)}
+            disabled={busy}
+            parse={(text) => parseParamText(def, text)}
+            onSubmit={onEditParam ? (value) => onEditParam(def.name, value) : undefined}
+          />
+        );
+      })}
       {onAskAgent && (
         <span className="ml-auto">
           <ActionButton onClick={() => onAskAgent(agentHandoff(payload))} disabled={busy}>

@@ -57,6 +57,7 @@ export interface WorkspaceColumn {
   title: string;
   scalar: ScalarType;
   quantity?: string;
+  ordered_values?: string[];
   identity?: string;
 }
 

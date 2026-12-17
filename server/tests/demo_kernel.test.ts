@@ -262,6 +262,23 @@ test("demo loads with standalone policy.yml and passes every certified unit asse
     assert.deepEqual(pkg.policy.sources.q12_participation?.strict_answer_keys, ["responded_flag"]);
     assert.deepEqual(pkg.policy.sources.headcount_plan?.sensitivity, ["restricted_plan"]);
     assert.equal(pkg.policy.sources.employee_snapshot?.columns.employee_name?.pii, true);
+    assert.deepEqual(
+      pkg.catalog.sources.employee_snapshot?.columns.job_level_band?.ordered_values,
+      ["初级", "中级", "高级", "专家", "管理"],
+    );
+    assert.deepEqual(pkg.catalog.sources.employee_snapshot?.columns.age_band?.ordered_values, [
+      "25岁以下",
+      "25-34岁",
+      "35-44岁",
+      "45-54岁",
+      "55岁及以上",
+    ]);
+    assert.deepEqual(pkg.catalog.sources.employee_snapshot?.columns.tenure_band?.ordered_values, [
+      "1年以内",
+      "1-2年",
+      "3-4年",
+      "5年及以上",
+    ]);
 
     assert.deepEqual(pkg.units.map((u) => u.id).toSorted(), DEMO_UNIT_IDS);
 
@@ -333,6 +350,29 @@ test(
           ["客户解决方案事业部", 898],
         ],
       );
+
+      // Dimensions polymorphism: empty group_by returns a single company-wide total reconciling with orgs.
+      const hcTotal = ok(
+        await service.analyze(ADMIN, {
+          mode: "certified",
+          unit_id: "active_headcount",
+          clock: "2026-11",
+          params: { group_by: [] },
+        }),
+      );
+      assert.equal(hcTotal.rows.length, 1);
+      assert.equal(plain(hcTotal.rows)[0]?.active_headcount, 2246);
+
+      const planTotal = ok(
+        await service.analyze(ADMIN, {
+          mode: "certified",
+          unit_id: "year_end_plan_fulfillment",
+          clock: "2026-11",
+          params: { group_by: [] },
+        }),
+      );
+      assert.equal(planTotal.rows.length, 1);
+      assert.equal(plain(planTotal.rows)[0]?.active_headcount, 2246);
 
       const trend = ok(
         await service.analyze(ADMIN, {
@@ -1011,7 +1051,22 @@ test(
       assert.deepEqual(perMonth("hire_count"), [25, 31, 29, 37, 28, 32]);
       assert.deepEqual(perMonth("leaver_count"), [24, 24, 25, 28, 27, 27]);
 
-      // 4. workforce_structure_by_level trend: shares sum to one at every clock point
+      // 4. workforce_structure_by_level: exact business order via ordered_values + trend shares sum to one
+      const levelsPoint = ok(
+        await service.analyze(ADMIN, {
+          mode: "certified",
+          unit_id: "workforce_structure_by_level",
+          clock: "2026-11",
+        }),
+      );
+      assert.deepEqual(
+        plain(levelsPoint.rows).map((r) => r.job_level_band),
+        ["初级", "中级", "高级", "专家", "管理"],
+      );
+      assert.deepEqual(
+        levelsPoint.columns.find((c) => c.key === "job_level_band")?.ordered_values,
+        ["初级", "中级", "高级", "专家", "管理"],
+      );
       const levels = ok(
         await service.analyze(ADMIN, {
           mode: "certified",

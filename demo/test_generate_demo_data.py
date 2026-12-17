@@ -391,8 +391,24 @@ class DemoDataTest(unittest.TestCase):
 
     def test_kernel_package_binds_every_published_fact(self) -> None:
         demo_dir = Path(__file__).resolve().parent
-        catalog = yaml.safe_load((demo_dir / "catalog.yml").read_text(encoding="utf-8"))["sources"]
-        policy = yaml.safe_load((demo_dir / "policy.yml").read_text(encoding="utf-8"))["sources"]
+
+        def expand_sources(doc: dict) -> dict:
+            sets = doc.get("column_sets") or {}
+            out = {}
+            for source_id, source in doc["sources"].items():
+                cols = {}
+                for set_name in source.get("use") or ():
+                    cols.update(sets[set_name])
+                cols.update(source.get("columns") or {})
+                out[source_id] = {**source, "columns": cols}
+            return out
+
+        catalog = expand_sources(
+            yaml.safe_load((demo_dir / "catalog.yml").read_text(encoding="utf-8"))
+        )
+        policy = expand_sources(
+            yaml.safe_load((demo_dir / "policy.yml").read_text(encoding="utf-8"))
+        )
         units = {
             unit["id"]: unit
             for unit in (

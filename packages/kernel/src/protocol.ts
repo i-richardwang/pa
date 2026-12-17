@@ -160,6 +160,7 @@ const OutputColumnSchema: z.ZodType<OutputColumn> = z.strictObject({
   scalar: z.enum(["string", "number", "boolean", "date", "timestamp"]),
   role: z.enum(["clock", "dimension", "measure"]),
   quantity: quantityKind.optional(),
+  ordered_values: z.array(z.string().min(1)).min(1).optional(),
   suppressible: z.boolean(),
 });
 

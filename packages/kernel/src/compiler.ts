@@ -156,6 +156,10 @@ class GraphCompiler {
     this.byId = new Map(g.nodes.map((n) => [n.node.id, n]));
   }
 
+  bindValue(value: Scalar): string {
+    return this.b.bind(value);
+  }
+
   private paramSql(name: string, asTime: boolean, bound: "start" | "end" = "end"): string {
     const def = this.defs.get(name);
     const value = own(this.g.params, name);
@@ -739,7 +743,22 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
     ...Object.keys(rel.columns),
     ...flagsOf(rel),
   ];
-  const resolveOutputOrder = (): string => {
+  const defaultOrder = (gc: GraphCompiler): string => {
+    const entries = Object.entries(rel.columns);
+    if (!entries.some(([, c]) => c.ordered_values?.length)) return "ALL";
+    return [
+      ...(rel.clocked ? [`o.${CLOCK_POINT_SAFE} ASC`] : []),
+      ...entries.map(([name, c]) => {
+        const col = `o.${quoteIdent(name)}`;
+        if (!c.ordered_values?.length) return `${col} ASC NULLS LAST`;
+        const cases = c.ordered_values
+          .map((v, idx) => `WHEN ${gc.bindValue(v)} THEN ${idx}`)
+          .join(" ");
+        return `CASE ${col} ${cases} ELSE ${c.ordered_values.length} END ASC, ${col} ASC NULLS LAST`;
+      }),
+    ].join(", ");
+  };
+  const resolveOutputOrder = (gc: GraphCompiler): string => {
     // Preserve upstream sort_limit ordering through row-preserving operators and select renames.
     const byId = new Map(g.nodes.map((n) => [n.node.id, n]));
     let cur: CheckedNode | undefined = out;
@@ -770,7 +789,7 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
           for (let i = renameStack.length - 1; i >= 0 && name; i--) {
             name = renameStack[i]!.get(name);
           }
-          if (!name || !own(rel.columns, name)) return "ALL";
+          if (!name || !own(rel.columns, name)) return defaultOrder(gc);
           mapped.push({ col: name, direction: o.direction });
         }
         return [
@@ -783,12 +802,13 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
       }
       break;
     }
-    return "ALL";
+    return defaultOrder(gc);
   };
   const main = statement(g, salt, (gc) => {
     const needed = gc.ancestors([outputId]);
-    const order = resolveOutputOrder();
-    return `${gc.withClause(needed)}SELECT ${select.map((c) => `o.${quoteIdent(c)}`).join(", ")} FROM ${quoteIdent(outputId)} AS o ORDER BY ${order}`;
+    const withSql = gc.withClause(needed);
+    const order = resolveOutputOrder(gc);
+    return `${withSql}SELECT ${select.map((c) => `o.${quoteIdent(c)}`).join(", ")} FROM ${quoteIdent(outputId)} AS o ORDER BY ${order}`;
   });
   const byId = new Map(g.nodes.map((c) => [c.node.id, c]));
   const reachable = new Set<string>();

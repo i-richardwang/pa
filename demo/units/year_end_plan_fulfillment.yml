@@ -4,36 +4,31 @@ description: 各组织观察时点在职人数对比当年年末计划编制（�
 version: "1"
 status: certified
 space: certified
-params: []
-steps:
-  - id: active_snap
-    label: 读取观察时点月末在职快照
-    op: scan
-    source: employee_snapshot
-    time: at(clock)
-  - id: hc_by_org
-    label: 按组织汇总在职人数
-    op: aggregate
-    from: active_snap
-    by:
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
       - organization_name
-    measures:
-      active_headcount:
-        op: count_distinct
-        column: employee_id
-        title: 在职人数
-        quantity: stock
+steps:
+  - id: hc_by_org
+    label: 调用认证单元汇总观察时点在职人数
+    op: call
+    unit_id: active_headcount
+    version: "1"
+    args:
+      group_by: param(group_by)
   - id: year_end_plan
     label: 读取当年年末（或最新）编制计划
     op: scan
     source: headcount_plan
     time: latest_on_or_before(end_of_year(clock))
   - id: plan_by_org
-    label: 按组织汇总计划编制
+    label: 按分组维度汇总计划编制
     op: aggregate
     from: year_end_plan
     by:
-      - organization_name
+      - param(group_by)
     measures:
       planned_headcount:
         op: sum
@@ -41,12 +36,12 @@ steps:
         title: 计划编制
         quantity: stock
   - id: aligned
-    label: 按组织对齐在职人数与计划编制
+    label: 按分组维度对齐在职人数与计划编制
     op: left_join
     left: hc_by_org
     right: plan_by_org
     on:
-      - organization_name
+      - param(group_by)
     org_attribution: left
   - id: fulfillment
     label: 计算编制达成率与编制缺口
@@ -82,3 +77,11 @@ assertions:
     column: fulfillment_rate
     expect: 0.930915
     tolerance: 0.0001
+invariants:
+  - id: fulfillment_non_negative
+    description: 年末编制达成率非负
+    clock:
+      kind: point
+      at: "2026-11"
+    scope: row
+    expr: "fulfillment_rate >= 0"

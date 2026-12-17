@@ -135,6 +135,7 @@ export interface ColumnSpec {
   };
   pii?: boolean;
   quantity?: QuantityKind;
+  ordered_values?: string[];
   sensitivity?: string[];
 }
 
@@ -159,6 +160,8 @@ export interface SurveySummarizeNode extends NodeBase {
   answer_derive?: Record<string, DerivedColumn>;
   /** Safe-slice dimensions and the source time column. */
   group_by: string[];
+  /** Optional `dimensions` parameter expanded before `group_by`. */
+  group_by_param?: string;
   measures: Record<string, MeasureSpec>;
   alias_org_context?: string;
 }
@@ -175,11 +178,12 @@ export interface AttachSurvivalNode extends NodeBase {
   right_prefix?: string;
   horizon_guard?: HorizonGuard;
 }
+export type CallArg = Expr | TimeExpr | { kind: "dimensions"; columns: string[] };
 export interface CallNode extends NodeBase {
   op: "call";
   unit_id: string;
   version?: string;
-  args: Record<string, Expr | TimeExpr>;
+  args: Record<string, CallArg>;
 }
 export interface FilterNode extends NodeBase {
   op: "filter";
@@ -219,6 +223,8 @@ export interface JoinNode extends NodeBase {
   right: string;
   join_type: "inner" | "left" | "semi" | "anti";
   on: JoinKeyPair[];
+  /** Optional `dimensions` parameter expanded as same-name equality keys before `on`. */
+  on_param?: string;
   right_prefix?: string;
   org_attribution?: OrgAttribution;
   horizon_guard?: HorizonGuard;
@@ -234,6 +240,8 @@ export interface AggregateNode extends NodeBase {
   op: "aggregate";
   input: string;
   group_by: string[];
+  /** Optional `dimensions` parameter expanded before `group_by`. */
+  group_by_param?: string;
   measures: Record<string, MeasureSpec>;
 }
 export interface UnionNode extends NodeBase {
@@ -279,7 +287,8 @@ export type ParamType =
   | "month"
   | "year"
   | "string_list"
-  | "number_list";
+  | "number_list"
+  | "dimensions";
 export interface ParamDef {
   name: string;
   type: ParamType;
@@ -296,6 +305,30 @@ export interface RegressionAssertion {
   expect: number;
   tolerance?: number;
 }
+export interface RowInvariant {
+  id: string;
+  description: string;
+  clock: ClockSpec;
+  params?: Record<string, unknown>;
+  scope: "row";
+  expr: Expr;
+  /** Minimum rows required so empty results do not pass vacuously (default 1). */
+  min_rows?: number;
+}
+export interface TableInvariant {
+  id: string;
+  description: string;
+  clock: ClockSpec;
+  params?: Record<string, unknown>;
+  scope: "table";
+  op: "row_count" | "sum" | "min" | "max";
+  column?: string;
+  expect?: number;
+  min?: number;
+  max?: number;
+  tolerance?: number;
+}
+export type UnitInvariant = RowInvariant | TableInvariant;
 export interface AnalysisUnit {
   id: string;
   title: string;
@@ -308,6 +341,7 @@ export interface AnalysisUnit {
   output: string;
   lineage?: { parent_id: string; parent_version: string; patch_summary?: string[] };
   assertions?: RegressionAssertion[];
+  invariants?: UnitInvariant[];
 }
 
 export const IDENT_RE = /^[a-z][a-z0-9_]*$/;
@@ -420,21 +454,28 @@ export const MeasureSpecSchema: z.ZodType<MeasureSpec> = z.lazy(() =>
   ]),
 );
 
-export const ColumnSpecSchema: z.ZodType<ColumnSpec> = z.strictObject({
-  scalar: scalarType,
-  physical_type: physicalType.optional(),
-  title: z.string().min(1),
-  identity: z
-    .strictObject({
-      entity: ident,
-      class: z.enum(["entity_key", "reference_key", "anonymous_key"]),
-      person_entity: z.boolean().optional(),
-    })
-    .optional(),
-  pii: z.boolean().optional(),
-  quantity: quantity.optional(),
-  sensitivity: z.array(z.string().min(1)).optional(),
-});
+export const ColumnSpecSchema: z.ZodType<ColumnSpec> = z
+  .strictObject({
+    scalar: scalarType,
+    physical_type: physicalType.optional(),
+    title: z.string().min(1),
+    identity: z
+      .strictObject({
+        entity: ident,
+        class: z.enum(["entity_key", "reference_key", "anonymous_key"]),
+        person_entity: z.boolean().optional(),
+      })
+      .optional(),
+    pii: z.boolean().optional(),
+    quantity: quantity.optional(),
+    ordered_values: z
+      .array(z.string().min(1))
+      .min(1)
+      .refine((xs) => new Set(xs).size === xs.length, "ordered_values 不能包含重复值")
+      .optional(),
+    sensitivity: z.array(z.string().min(1)).optional(),
+  })
+  .refine((c) => !c.ordered_values || c.scalar === "string", "ordered_values 仅用于文本维度列");
 
 const base = { id: nodeId, label: z.string().optional() };
 const derivedColumns = z.record(
@@ -458,6 +499,7 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z.discriminatedUnion("op", [
     where: ExprSchema.optional(),
     answer_derive: derivedColumns.optional(),
     group_by: z.array(columnRef),
+    group_by_param: ident.optional(),
     measures: z.record(userIdent, MeasureSpecSchema),
     alias_org_context: z.string().min(1).optional(),
   }),
@@ -477,7 +519,19 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z.discriminatedUnion("op", [
     op: z.literal("call"),
     unit_id: ident,
     version: z.string().min(1).optional(),
-    args: z.record(ident, z.union([ExprSchema, TimeExprSchema])),
+    args: z.record(
+      ident,
+      z.union([
+        ExprSchema,
+        TimeExprSchema,
+        z.strictObject({
+          kind: z.literal("dimensions"),
+          columns: z
+            .array(userIdent)
+            .refine((xs) => new Set(xs).size === xs.length, "维度列表不能包含重复列名"),
+        }),
+      ]),
+    ),
   }),
   z.strictObject({ ...base, op: z.literal("filter"), input: nodeId, predicate: ExprSchema }),
   z.strictObject({
@@ -515,6 +569,7 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z.discriminatedUnion("op", [
     right: nodeId,
     join_type: z.enum(["inner", "left", "semi", "anti"]),
     on: joinKeys,
+    on_param: ident.optional(),
     right_prefix: userIdent.optional(),
     org_attribution: z
       .strictObject({
@@ -561,6 +616,7 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z.discriminatedUnion("op", [
     op: z.literal("aggregate"),
     input: nodeId,
     group_by: z.array(columnRef),
+    group_by_param: ident.optional(),
     measures: z.record(userIdent, MeasureSpecSchema),
   }),
   z.strictObject({
@@ -597,6 +653,7 @@ export const ParamDefSchema: z.ZodType<ParamDef> = z.strictObject({
     "year",
     "string_list",
     "number_list",
+    "dimensions",
   ]),
   title: z.string().min(1),
   default: z.unknown().optional(),
@@ -612,6 +669,54 @@ const RegressionAssertionSchema: z.ZodType<RegressionAssertion> = z.strictObject
   expect: z.number(),
   tolerance: z.number().min(0).optional(),
 });
+
+function exprUsesParamOrTime(e: Expr): boolean {
+  if (e.kind === "param" || e.kind === "time_eval") return true;
+  return exprChildren(e).some(exprUsesParamOrTime);
+}
+
+const RowInvariantSchema = z.strictObject({
+  id: ident,
+  description: z.string().min(1),
+  clock: ClockSpecSchema,
+  params: z.record(z.string(), z.unknown()).optional(),
+  scope: z.literal("row"),
+  expr: ExprSchema.refine(
+    (e) => !exprUsesParamOrTime(e),
+    "行级不变量 expr 只能引用输出结果列与字面量，不能包含 param 或时间表达式",
+  ),
+  min_rows: z.number().int().min(0).optional(),
+});
+
+const TableInvariantSchema = z.strictObject({
+  id: ident,
+  description: z.string().min(1),
+  clock: ClockSpecSchema,
+  params: z.record(z.string(), z.unknown()).optional(),
+  scope: z.literal("table"),
+  op: z.enum(["row_count", "sum", "min", "max"]),
+  column: columnRef.optional(),
+  expect: z.number().optional(),
+  min: z.number().optional(),
+  max: z.number().optional(),
+  tolerance: z.number().min(0).optional(),
+});
+
+const UnitInvariantSchema: z.ZodType<UnitInvariant> = z
+  .discriminatedUnion("scope", [RowInvariantSchema, TableInvariantSchema])
+  .superRefine((v, ctx) => {
+    if (v.scope !== "table") return;
+    if (v.op === "row_count" && v.column !== undefined)
+      ctx.addIssue({ code: "custom", path: ["column"], message: "row_count 不接受 column" });
+    if (v.op !== "row_count" && v.column === undefined)
+      ctx.addIssue({ code: "custom", path: ["column"], message: `${v.op} 必须指定 column` });
+    if (v.expect === undefined && v.min === undefined && v.max === undefined)
+      ctx.addIssue({ code: "custom", message: "表级不变量至少须声明 expect、min 或 max 之一" });
+    if (v.expect !== undefined && (v.min !== undefined || v.max !== undefined))
+      ctx.addIssue({ code: "custom", message: "expect 不能与 min / max 同时使用" });
+    if (v.min !== undefined && v.max !== undefined && v.min > v.max)
+      ctx.addIssue({ code: "custom", path: ["min"], message: "min 不能大于 max" });
+  });
 
 export const AnalysisUnitSchema: z.ZodType<AnalysisUnit> = z.strictObject({
   id: ident,
@@ -631,6 +736,7 @@ export const AnalysisUnitSchema: z.ZodType<AnalysisUnit> = z.strictObject({
     })
     .optional(),
   assertions: z.array(RegressionAssertionSchema).optional(),
+  invariants: z.array(UnitInvariantSchema).optional(),
 });
 
 export function nodeInputs(node: GraphNode): string[] {
@@ -807,7 +913,7 @@ export function exprScalar(
       return columns(e.name) ?? "null";
     case "param": {
       const def = params.get(e.name);
-      return def ? paramScalar(def) : "null";
+      return def && def.type !== "dimensions" ? paramScalar(def) : "null";
     }
     case "binary":
       return ARITHMETIC.has(e.op) ? "number" : "boolean";
@@ -953,6 +1059,24 @@ function defaultArg(def: ParamDef): BoundArg | undefined {
   return bindArg({ kind: "lit", value }, def);
 }
 
+function validDimensions(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.every((v) => typeof v === "string" && IDENT_RE.test(v)) &&
+    new Set(value).size === value.length
+  );
+}
+
+function dedupeJoinKeys(keys: JoinKeyPair[]): JoinKeyPair[] {
+  const seen = new Set<string>();
+  return keys.filter((p) => {
+    const k = `${p.left}=${p.right}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
 /**
  * Instantiates a callee's nodes under `prefix`, binding the call arguments to the callee params.
  * The callee output keeps `outputId` so existing consumers of the call node stay wired.
@@ -978,8 +1102,29 @@ export function instantiateCall(
   const bound = new Map<string, BoundArg>();
   const listForwards = new Map<string, string>();
   const listDefaults = new Map<string, Expr[]>();
+  const dimForwards = new Map<string, string>();
+  const dimLiterals = new Map<string, string[]>();
   for (const def of callee.params) {
     const arg = own(call.args, def.name);
+    if (def.type === "dimensions") {
+      if (arg) {
+        if (arg.kind === "param") dimForwards.set(def.name, arg.name);
+        else if (arg.kind === "dimensions" && validDimensions(arg.columns))
+          dimLiterals.set(def.name, arg.columns);
+        else
+          diagnostics.push(
+            diagnostic(
+              "PARAM_INVALID",
+              call.id,
+              `维度列表参数「${def.name}」只能传入列名数组或转发调用方的 dimensions 参数`,
+              '例如传入 ["organization_name"]、[] 或 "param(group_by)"',
+            ),
+          );
+      } else if (validDimensions(def.default)) {
+        dimLiterals.set(def.name, def.default);
+      }
+      continue;
+    }
     if (def.type === "string_list" || def.type === "number_list") {
       if (arg) {
         if (arg.kind === "param") listForwards.set(def.name, arg.name);
@@ -1000,33 +1145,96 @@ export function instantiateCall(
       }
       continue;
     }
+    if (arg && arg.kind === "dimensions") {
+      diagnostics.push(
+        diagnostic(
+          "PARAM_INVALID",
+          call.id,
+          `参数「${def.name}」类型为 ${def.type}，不能传入维度列表`,
+          "请按参数类型传值",
+        ),
+      );
+      continue;
+    }
     const value = arg ? bindArg(arg, def) : defaultArg(def);
     if (value) bound.set(def.name, value);
   }
+  const mapExprParam = (name: string): Expr => {
+    const forward = listForwards.get(name);
+    if (forward) return { kind: "param", name: forward };
+    const arg = bound.get(name);
+    if (arg) return arg.expr;
+    diagnostics.push(missingArg(call, callee, name));
+    return { kind: "param", name: `${prefix}${name}` };
+  };
+  const mapTimeParam = (name: string): TimeExpr => {
+    const time = bound.get(name)?.time;
+    if (time) return time;
+    diagnostics.push(missingArg(call, callee, name));
+    return { kind: "param_ref", param: `${prefix}${name}` };
+  };
   const rename = (id: string) => (id === callee.output ? outputId : `${prefix}${id}`);
-  const nodes = callee.nodes.map((node) =>
-    renameNodeRefs(
-      mapParamRefs(
-        node,
-        (name) => {
-          const forward = listForwards.get(name);
-          if (forward) return { kind: "param", name: forward };
-          const arg = bound.get(name);
-          if (arg) return arg.expr;
+  const nodes = callee.nodes.map((node) => {
+    let mapped: GraphNode;
+    if (node.op === "call") {
+      const args: Record<string, CallArg> = {};
+      for (const [k, v] of Object.entries(node.args)) {
+        if (v.kind === "dimensions") {
+          args[k] = v;
+        } else if (v.kind === "param" && defs.get(v.name)?.type === "dimensions") {
+          const dimFwd = dimForwards.get(v.name);
+          const dimLit = dimLiterals.get(v.name);
+          if (dimFwd) args[k] = { kind: "param", name: dimFwd };
+          else if (dimLit) args[k] = { kind: "dimensions", columns: dimLit };
+          else {
+            diagnostics.push(missingArg(call, callee, v.name));
+            args[k] = { kind: "param", name: `${prefix}${v.name}` };
+          }
+        } else {
+          const single = mapParamRefs(
+            { id: node.id, op: "call", unit_id: node.unit_id, args: { [k]: v } },
+            mapExprParam,
+            mapTimeParam,
+            (name) => listDefaults.get(name),
+          ) as CallNode;
+          args[k] = single.args[k]!;
+        }
+      }
+      mapped = { ...node, args };
+    } else {
+      let dimBound: GraphNode = node;
+      if ((node.op === "aggregate" || node.op === "survey_summarize") && node.group_by_param) {
+        const name = node.group_by_param;
+        const forward = dimForwards.get(name);
+        const cols = dimLiterals.get(name);
+        if (forward) dimBound = { ...node, group_by_param: forward };
+        else if (cols) {
+          const { group_by_param: _, ...rest } = node;
+          dimBound = { ...rest, group_by: [...new Set([...cols, ...node.group_by])] };
+        } else {
           diagnostics.push(missingArg(call, callee, name));
-          return { kind: "param", name: `${prefix}${name}` };
-        },
-        (name) => {
-          const time = bound.get(name)?.time;
-          if (time) return time;
+          dimBound = { ...node, group_by_param: `${prefix}${name}` };
+        }
+      } else if (node.op === "join" && node.on_param) {
+        const name = node.on_param;
+        const forward = dimForwards.get(name);
+        const cols = dimLiterals.get(name);
+        if (forward) dimBound = { ...node, on_param: forward };
+        else if (cols) {
+          const { on_param: _, ...rest } = node;
+          dimBound = {
+            ...rest,
+            on: dedupeJoinKeys([...cols.map((c) => ({ left: c, right: c })), ...node.on]),
+          };
+        } else {
           diagnostics.push(missingArg(call, callee, name));
-          return { kind: "param_ref", param: `${prefix}${name}` };
-        },
-        (name) => listDefaults.get(name),
-      ),
-      rename,
-    ),
-  );
+          dimBound = { ...node, on_param: `${prefix}${name}` };
+        }
+      }
+      mapped = mapParamRefs(dimBound, mapExprParam, mapTimeParam, (name) => listDefaults.get(name));
+    }
+    return renameNodeRefs(mapped, rename);
+  });
   return { nodes, diagnostics: dedupeDiagnostics(diagnostics) };
 }
 

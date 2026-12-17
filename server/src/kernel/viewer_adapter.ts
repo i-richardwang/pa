@@ -111,6 +111,7 @@ function sampleParams(
     year: Number(day.slice(0, 4)),
     string_list: [""],
     number_list: [0],
+    dimensions: [],
   };
   return Object.fromEntries(
     unit.params.map((p) => [p.name, given[p.name] ?? p.default ?? placeholder[p.type]]),
@@ -131,7 +132,7 @@ export function unitVisibleToViewer(
   viewer: ViewerContext,
   pluginIds: readonly string[] = [],
 ): boolean {
-  const sample = unit.assertions?.[0];
+  const sample = unit.assertions?.[0] ?? unit.invariants?.[0];
   return typeCheck({
     unit,
     catalog,

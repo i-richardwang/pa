@@ -171,6 +171,8 @@ export interface ColumnType {
   physical_type?: PhysicalScalarType;
   title: string;
   quantity?: QuantityKind;
+  /** Declared logical category order for string dimensions (propagated to charts and sorting). */
+  ordered_values?: string[];
   /** `subject`: the key identifies the relation's own rows rather than a referenced entity. */
   identity?: { entity: string; class: IdentityClass; person: boolean; subject: boolean };
   /** Some row may hold NULL (outer-join padding, nullable source data, partial expressions). */
@@ -284,6 +286,7 @@ export interface OutputColumn {
   scalar: ScalarType;
   role: "clock" | "dimension" | "measure";
   quantity?: QuantityKind;
+  ordered_values?: string[];
   suppressible: boolean;
 }
 
