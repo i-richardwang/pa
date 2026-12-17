@@ -327,7 +327,8 @@ export type GraphPatch =
   | { kind: "replace_param"; param: string; default: unknown }
   | { kind: "set_group_by"; node: string; group_by: string[] }
   | { kind: "set_org_attribution"; node: string; org_attribution: OrgAttribution }
-  | { kind: "add_measure"; node: string; name: string; measure: MeasureSpec };
+  | { kind: "add_measure"; node: string; name: string; measure: MeasureSpec }
+  | { kind: "add_survey_filter"; node: string; predicate: Expr };
 
 export interface ForkOptions {
   id: string;
@@ -380,6 +381,8 @@ function patchSummary(p: GraphPatch): string {
       return `「${p.node}」组织归属改为 ${p.org_attribution.mode}`;
     case "add_measure":
       return `「${p.node}」新增指标「${p.name}」`;
+    case "add_survey_filter":
+      return `「${p.node}」新增问卷切片条件：${renderExpr(p.predicate)}`;
   }
 }
 
@@ -448,6 +451,18 @@ function applyPatch(unit: AnalysisUnit, p: GraphPatch): AnalysisUnit {
         if (own(n.measures, p.name))
           throw lifecycleError(`指标「${p.name}」已存在`, "请换一个指标名");
         return { ...n, measures: { ...n.measures, [p.name]: p.measure } };
+      });
+    case "add_survey_filter":
+      return patchNode(unit, p.node, (n) => {
+        if (n.op !== "survey_summarize")
+          throw lifecycleError(
+            `「${p.node}」不是强匿名问卷汇总节点`,
+            "add_survey_filter 只能作用于 survey_summarize；普通节点请用 insert_filter",
+          );
+        const where: Expr = n.where
+          ? { kind: "binary", op: "and", left: n.where, right: p.predicate }
+          : p.predicate;
+        return { ...n, where };
       });
   }
 }
@@ -605,6 +620,21 @@ function modifiedEntries(a: GraphNode, b: GraphNode, rawAfter: GraphNode = b): U
     out.push(
       entry("filter", `~ 修改限定条件：${renderExpr(a.predicate)} → ${renderExpr(b.predicate)}`),
     );
+  if (
+    a.op === "survey_summarize" &&
+    b.op === "survey_summarize" &&
+    canonical(a.where) !== canonical(b.where)
+  )
+    out.push(
+      !a.where && b.where
+        ? { ...entry("filter", `+ 新增问卷切片条件：${renderExpr(b.where)}`), change: "added" }
+        : a.where && !b.where
+          ? { ...entry("filter", `- 移除问卷切片条件：${renderExpr(a.where)}`), change: "removed" }
+          : entry(
+              "filter",
+              `~ 修改问卷切片条件：${renderExpr(a.where!)} → ${renderExpr(b.where!)}`,
+            ),
+    );
   const [ia, ib] = [nodeInputs(a), nodeInputs(b)];
   if (canonical(ia) !== canonical(ib))
     out.push(
@@ -666,6 +696,7 @@ function modifiedEntries(a: GraphNode, b: GraphNode, rawAfter: GraphNode = b): U
       measures: undefined,
       org_attribution: undefined,
       predicate: undefined,
+      where: undefined,
       input: undefined,
       left: undefined,
       right: undefined,

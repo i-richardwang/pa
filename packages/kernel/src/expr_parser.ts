@@ -440,13 +440,18 @@ class Parser {
   timeOf(e: Expr, at: Token): TimeExpr {
     if (e.kind === "col") return { kind: "event_col", column: e.name };
     if (e.kind === "time_eval") return e.time;
+    if (e.kind === "date_trunc")
+      return {
+        kind: e.unit === "month" ? "start_of_month" : "start_of_year",
+        of: this.timeOf(e.arg, at),
+      };
     if (e.kind === "param") return { kind: "param_ref", param: e.name };
     if (e.kind === "lit" && typeof e.value === "string" && isDateString(e.value))
       return { kind: "literal_date", value: e.value };
     return this.fail(
       at,
       "的区间偏移作用在了非日期表达式上",
-      "区间偏移（如 + 18 month）只能作用于日期列、时间函数、日期参数或 DATE 字面量",
+      "区间偏移（如 + 18 month）只能作用于日期列、date_trunc、时间函数、日期参数或 DATE 字面量",
     );
   }
 

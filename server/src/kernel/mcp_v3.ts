@@ -9,21 +9,25 @@ import {
 import { z } from "zod";
 import type { Principal } from "../engine/access_control.ts";
 import { DRILLDOWN_DEFAULT_LIMIT, DRILLDOWN_MAX_LIMIT } from "./drilldown.ts";
-import { describeKernelError } from "./errors.ts";
-import type { KernelService } from "./service.ts";
+import { describeDiagnosticsFailure, describeKernelError } from "./errors.ts";
+import {
+  assertionInput,
+  clockInput,
+  liftParamInput,
+  relativeClock,
+  type KernelService,
+} from "./service.ts";
+import type { KernelDiagnostic } from "@pa/kernel";
 
 const CRYSTAL_URI = "ui://pa/crystal.html";
 const ui = { prefersBorder: false, csp: { connectDomains: [], resourceDomains: [] } };
 
 const INSTRUCTIONS =
-  "先调用 discover_workspace 获取当前账号可见的数据源、认证口径与协议说明，再用 analyze 运行认证口径（certified）、基于认证口径派生（fork）或自由组合（compose）。只依据返回的结果与叙述作答；遇到治理诊断按 suggestion 修正，不要猜测字段或口径。请求因权限或治理规则无法合法满足时，明确拒绝并列出原因与可行替代，不要自动执行未经用户确认的降级查询。用 show_crystal_card 展示结果；逐人记录只在授权卡片内下钻查看。";
+  "先调用 discover_workspace 获取当前账号可见的数据源、认证口径与协议说明，再用 analyze 运行认证口径（certified）、基于认证口径派生（fork）或自由组合（compose）。只依据工具返回的结果与叙述作答，绝不编数，也绝不对多行原始结果做人工心算。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限，绝不擅自改查其他组织或无关替代口径（若用户同句还明确问了其他已授权子项，可正常返回已授权子项并对无权部分明确拒答）。用 show_crystal_card 展示结果；逐人记录只在授权卡片内下钻查看。";
 
 const ident = z.string().regex(/^[a-z][a-z0-9_]*$/);
 const jsonObject = z.record(z.string(), z.unknown());
-const jsonText = z.union([z.string(), jsonObject]);
-const clock = jsonText.describe(
-  '观察时钟：{"kind":"point","at":"2026-11"}、{"kind":"latest"}、{"kind":"series","points":[...]} 或 {"kind":"range","from":"2026-01","to":"2026-11","grain":"month"}（按周 range 使用 YYYY-MM-DD 与 grain:"week"）',
-);
+const jsonText = z.union([jsonObject, z.string()]);
 const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 
 const discoverInput = z.strictObject({
@@ -37,19 +41,21 @@ const analyzeInput = z.strictObject({
   parent_id: ident.optional().describe("fork：父认证单元 ID"),
   parent_version: z.string().optional(),
   patches: z
-    .union([z.string(), z.array(jsonObject)])
+    .union([z.array(jsonObject), z.string()])
     .optional()
-    .describe("fork：Strict-Op Hybrid 补丁数组"),
+    .describe("fork：Strict-Op Hybrid 补丁数组（推荐直接传 JSON 数组）"),
   title: z
     .string()
     .max(200)
     .optional()
-    .describe("仅用于 fork：派生结果标题（compose 请写在 query.title 内）"),
+    .describe("可选：分析标题（fork 用于派生标题；compose 也可写在 query.title 内）"),
   query: jsonText
     .optional()
-    .describe("compose：Strict-Op Hybrid 分析单元 { title, steps, output? }"),
-  clock,
-  params: jsonText.optional().describe("参数取值，键为参数名"),
+    .describe(
+      "compose：Strict-Op Hybrid 分析单元对象 { title, steps, output? }（推荐直接传 JSON 对象）",
+    ),
+  clock: clockInput,
+  params: jsonText.optional().describe("参数取值对象，键为参数名（推荐直接传 JSON 对象）"),
 });
 const inspectInput = z.strictObject({
   run_id: z.string().min(1),
@@ -60,22 +66,17 @@ const inspectInput = z.strictObject({
 });
 const crystallizeInput = z.strictObject({
   run_id: z.string().optional().describe("已运行结果的 run_id，与 query 二选一"),
-  query: jsonText.optional().describe("Strict-Op Hybrid 草稿单元，与 run_id 二选一"),
-  id: ident,
-  title: z.string().min(1).max(200),
+  query: jsonText.optional().describe("Strict-Op Hybrid 草稿单元对象，与 run_id 二选一"),
+  id: ident.describe("认证单元标识符（小写 snake_case）"),
+  title: z.string().min(1).max(200).describe("认证单元中文标题"),
   description: z.string().max(2000).optional(),
-  version: z.string().min(1).max(40),
-  lift_params: z
-    .array(jsonObject)
-    .optional()
-    .describe("提升为参数的字面量 { name, type, title, value }"),
+  version: z.string().min(1).max(40).describe("版本号，如 1"),
+  lift_params: z.array(liftParamInput).optional().describe("可选：提升为参数的字面量列表"),
   assertions: z
-    .array(jsonObject)
+    .array(assertionInput)
     .min(1)
-    .describe(
-      "回归断言 { id, description, clock, params?, row_where?: { <dim>: <val> }, column, expect: <number>, tolerance? }；多行结果须用 row_where 定位目标行",
-    ),
-  validation_clock: clock,
+    .describe("回归断言列表（至少 1 条）；多行结果须用 row_where 定位目标行"),
+  validation_clock: clockInput,
   sample_params: jsonObject.optional(),
 });
 const manageInput = z.strictObject({
@@ -88,9 +89,11 @@ const manageInput = z.strictObject({
   logic_mode: z.enum(["pinned", "follow"]).optional().describe("口径锁定：固定版本或跟随最新"),
   vintage_mode: z.enum(["pinned", "latest"]).optional().describe("数据版本锁定"),
   clock_mode: z.enum(["fixed", "relative"]).optional().describe("观察时钟锁定"),
-  relative_clock: jsonObject
+  relative_clock: relativeClock
     .optional()
-    .describe('{"kind":"latest"} 或 {"kind":"trailing","count":12,"unit":"month"}'),
+    .describe(
+      'clock_mode="relative" 时必填：{"kind":"latest"} 或 {"kind":"trailing","count":12,"unit":"month"}',
+    ),
   pin_mode: z
     .enum(["pinned", "latest"])
     .optional()
@@ -155,17 +158,13 @@ function failure(error: unknown) {
   };
 }
 
-function diagnosticsFailure(diagnostics: unknown) {
+function diagnosticsFailure(diagnostics: KernelDiagnostic[]) {
   return {
     isError: true,
     content: [
       {
         type: "text" as const,
-        text: JSON.stringify({
-          code: "KERNEL_DIAGNOSTICS",
-          message: "分析单元未通过内核校验，请按 suggestion 修正后重试",
-          diagnostics,
-        }),
+        text: JSON.stringify(describeDiagnosticsFailure(diagnostics)),
       },
     ],
   };

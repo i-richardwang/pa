@@ -560,32 +560,148 @@ test(
           err.code === "PII_UNAUTHORIZED",
       );
 
-      // 10. serveKernelMcp works out-of-the-box against demo/kernel
-      const mcpResp = await serveKernelMcp(
-        new Request("http://127.0.0.1/mcp", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json, text/event-stream",
+      // 10. survey_summarize count(q01_score) matches bare count without over-suppressing n >= 5 cells
+      const q12ColCount = ok(
+        await service.analyze(ANALYST_ALL, {
+          mode: "compose",
+          title: "企业职能中心 Q01 认同度（带列名计数）",
+          query: {
+            steps: [
+              {
+                id: "s",
+                op: "survey_summarize",
+                source: "q12_survey",
+                time: "latest_on_or_before(clock)",
+                where: "organization_name = '企业职能中心'",
+                by: ["department_name", "job_level_band"],
+                measures: {
+                  respondents: { op: "count", column: "q01_score" },
+                  favorability: {
+                    op: "safe_ratio",
+                    numerator: {
+                      op: "count",
+                      column: "q01_score",
+                      where: "q01_score >= 4 AND q01_score <= 5",
+                    },
+                    denominator: { op: "count", column: "q01_score" },
+                  },
+                },
+              },
+            ],
           },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "tools/call",
-            params: {
-              name: "discover_workspace",
-              arguments: { include_instructions: false },
-            },
-          }),
+          clock: "2026-11",
         }),
-        ADMIN,
-        service,
-        false,
-        webDir,
       );
-      assert.equal(mcpResp.status, 200);
-      const body = await mcpResp.text();
-      assert.ok(body.includes("active_headcount"));
-      assert.ok(body.includes("q12_engagement_favorability"));
+      const q12Rows = plain(q12ColCount.rows);
+      const hrExpert = q12Rows.find(
+        (r) => r.department_name === "人力资源" && r.job_level_band === "专家",
+      );
+      const legalSenior = q12Rows.find(
+        (r) => r.department_name === "法务合规" && r.job_level_band === "高级",
+      );
+      assert.equal(Number(hrExpert?.respondents), 5);
+      assert.ok(Math.abs(Number(hrExpert?.favorability) - 0.8) < 1e-9);
+      assert.equal(Number(legalSenior?.respondents), 5);
+      assert.ok(Math.abs(Number(legalSenior?.favorability) - 0.8) < 1e-9);
+      assert.equal(q12ColCount.meta.suppressed_cell_count, 12);
+
+      // 11. fork q12_engagement_favorability with add_survey_filter + set_group_by
+      const forkedQ12 = ok(
+        await service.analyze(ANALYST_ALL, {
+          mode: "fork",
+          parent_id: "q12_engagement_favorability",
+          patches: [
+            {
+              kind: "add_survey_filter",
+              node: "q12_summary",
+              where: "organization_name = '企业职能中心'",
+            },
+            {
+              kind: "set_group_by",
+              node: "q12_summary",
+              by: ["department_name", "job_level_band"],
+            },
+          ],
+          clock: "2026-11",
+        }),
+      );
+      assert.equal(forkedQ12.trust_badge, "derived");
+      assert.ok(forkedQ12.diff?.changes.some((c) => c.category === "filter"));
+      assert.equal(forkedQ12.meta.suppressed_cell_count, 18);
+
+      // 12. serveKernelMcp works out-of-the-box: tools/list schemas, visibility_note, and steering dispositions
+      const mcpCall = (p: Principal, method: string, params: Record<string, unknown>) =>
+        serveKernelMcp(
+          new Request("http://127.0.0.1/mcp", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json, text/event-stream",
+            },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+          }),
+          p,
+          service,
+          false,
+          webDir,
+        );
+
+      const listResp = await mcpCall(ADMIN, "tools/list", {});
+      assert.equal(listResp.status, 200);
+      const listBody = await listResp.text();
+      assert.ok(listBody.includes('"row_where"'));
+      assert.ok(listBody.includes('"expect"'));
+      assert.ok(listBody.includes('"trailing"'));
+
+      const discoverResp = await mcpCall(ANALYST_ALL, "tools/call", {
+        name: "discover_workspace",
+        arguments: { include_instructions: false },
+      });
+      assert.equal(discoverResp.status, 200);
+      const discoverBody = await discoverResp.text();
+      assert.ok(discoverBody.includes("active_headcount"));
+      assert.ok(discoverBody.includes("q12_engagement_favorability"));
+      assert.ok(discoverBody.includes("visibility_note"));
+
+      // Recoverable ordinal error steers retry_with_fix
+      const ordinalResp = await mcpCall(ANALYST_ALL, "tools/call", {
+        name: "analyze",
+        arguments: {
+          mode: "compose",
+          query: {
+            title: "bad avg",
+            steps: [
+              {
+                id: "s",
+                op: "survey_summarize",
+                source: "q12_survey",
+                time: "latest_on_or_before(clock)",
+                by: ["organization_name"],
+                measures: { avg_q1: { op: "avg", column: "q01_score" } },
+              },
+            ],
+          },
+          clock: "2026-11",
+        },
+      });
+      const ordinalBody = await ordinalResp.text();
+      assert.ok(ordinalBody.includes("ADDITIVITY_VIOLATION"));
+      assert.ok(ordinalBody.includes("retry_with_fix"));
+
+      // Terminal sensitivity error steers stop_and_explain
+      const sensResp = await mcpCall(ANALYST_ALL, "tools/call", {
+        name: "analyze",
+        arguments: {
+          mode: "compose",
+          query: {
+            title: "blocked plan",
+            steps: [{ id: "p", op: "scan", source: "headcount_plan", time: "at(clock)" }],
+          },
+          clock: "2026-11",
+        },
+      });
+      const sensBody = await sensResp.text();
+      assert.ok(sensBody.includes("SENSITIVITY_UNAUTHORIZED"));
+      assert.ok(sensBody.includes("stop_and_explain"));
     }),
 );

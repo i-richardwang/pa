@@ -49,7 +49,8 @@ export const CLOCK_LABEL = "__clock_label";
 const HINT: Partial<Record<DiagnosticCode, string>> = {
   TYPE_MISMATCH: "请检查两侧字段或表达式的数据类型",
   COLUMN_CONFLICT: "请换一个字段名，或设置 right_prefix / as 区分",
-  PII_UNAUTHORIZED: "请改用假名化键做关联或计数，或申请实名下钻权限",
+  PII_UNAUTHORIZED:
+    "当前查看者无实名明细权限；请停止实名明细查询并向用户说明权限限制，禁止编造名单或未经同意擅自改查聚合替代",
   IDENTITY_LEAK_FORBIDDEN: "个人假名键仅可用于关联、去重分区与 count_distinct，请改为聚合后输出",
   ANONYMOUS_ENTITY_JOIN_FORBIDDEN: "请用 survey_summarize 汇总后再按部门等共享维度关联",
   STRICT_ANONYMOUS_FILTER_FORBIDDEN:
@@ -57,9 +58,10 @@ const HINT: Partial<Record<DiagnosticCode, string>> = {
   STRICT_ANONYMOUS_GROUP_FORBIDDEN: "仅允许按 safe_slice_dimensions 中的维度和问卷时间分组",
   SURVIVAL_REQUIRES_SCOPED_ANCHOR: "请用 attach_survival 按实体键补充到已授权的明细队列上",
   ORG_ATTRIBUTION_AMBIGUOUS: "请在 join 上声明 org_attribution（left / right / explicit）",
-  SENSITIVITY_UNAUTHORIZED: "请移除敏感字段，或申请对应敏感域授权",
+  SENSITIVITY_UNAUTHORIZED:
+    "当前查看者缺少所需敏感域授权；请停止该受限部分查询并提示用户核对权限（若用户同句明确询问了其他已授权子项，可仅返回已授权子项）",
   ADDITIVITY_VIOLATION:
-    "存量请先按期去重或按期分组后再汇总；比率请用 safe_ratio 由分子分母重算；序数评分请用条件计数（认同度/净推荐值）替代均值",
+    "存量请先按期去重或按期分组后再汇总；比率请用 safe_ratio 由分子分母重算；序数评分请说明量纲原因并直接改用高分认同度/分位数或已认证调研口径继续完成查询",
   K_ANONYMITY_ROW_OUTPUT_FORBIDDEN: "请先 aggregate 到非个体维度；逐人记录只能通过受控下钻查看",
   PLUGIN_NOT_REGISTERED: "请先在执行器中注册该插件的纯函数实现",
 };

@@ -73,11 +73,13 @@ export const ANALYZE_ROW_CAP = 200;
 const DEFAULT_RUN_TTL_MS = 24 * 60 * 60 * 1000;
 
 const ident = z.string().regex(/^[a-z][a-z0-9_]*$/, "必须为小写 ASCII snake_case 标识符");
-const jsonish = z.union([z.string(), z.record(z.string(), z.unknown())]);
-const clockInput = z
-  .union([z.string(), z.record(z.string(), z.unknown())])
-  .describe('观察时钟：{"kind":"point","at":"2026-11"}、{"kind":"latest"}、series 或 range');
-const paramsInput = jsonish.describe("参数取值，键为参数名").optional();
+const jsonish = z.union([z.record(z.string(), z.unknown()), z.string()]);
+export const clockInput = z
+  .union([ClockSpecSchema, z.record(z.string(), z.unknown()), z.string()])
+  .describe(
+    '推荐传 JSON 对象：{"kind":"point","at":"2026-11"}、{"kind":"latest"}、{"kind":"series","points":[...]} 或 {"kind":"range","from":"2026-01","to":"2026-11","grain":"month"}（按周 range 使用 YYYY-MM-DD 与 grain:"week"）',
+  );
+const paramsInput = jsonish.describe("参数取值对象，键为参数名").optional();
 
 export const analyzeInput = z.discriminatedUnion("mode", [
   z.strictObject({
@@ -92,7 +94,7 @@ export const analyzeInput = z.discriminatedUnion("mode", [
     parent_id: ident,
     parent_version: z.string().min(1).optional(),
     patches: z
-      .union([z.string(), z.array(z.record(z.string(), z.unknown()))])
+      .union([z.array(z.record(z.string(), z.unknown())), z.string()])
       .describe("Strict-Op Hybrid 补丁数组"),
     clock: clockInput,
     params: paramsInput,
@@ -103,20 +105,32 @@ export const analyzeInput = z.discriminatedUnion("mode", [
     query: jsonish.describe("Strict-Op Hybrid 分析单元 { title, steps, output? }"),
     clock: clockInput,
     params: paramsInput,
+    title: z.string().min(1).max(200).optional(),
   }),
 ]);
 
-const assertionInput = z.strictObject({
-  id: ident,
-  description: z.string().min(1),
-  clock: z.record(z.string(), z.unknown()),
-  params: z.record(z.string(), z.unknown()).optional(),
+export const assertionInput = z.strictObject({
+  id: ident.describe("断言标识符（小写 snake_case）"),
+  description: z.string().min(1).describe("断言中文说明"),
+  clock: clockInput,
+  params: z.record(z.string(), z.unknown()).optional().describe("可选参数取值"),
   row_where: z
     .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
-    .optional(),
-  column: z.string().min(1),
-  expect: z.number(),
-  tolerance: z.number().min(0).optional(),
+    .optional()
+    .describe('多行结果定位目标行的精确维度坐标，如 {"<dim>":"<value>"}'),
+  column: z.string().min(1).describe("要校验的数值指标列名"),
+  expect: z.number().describe("期望数值"),
+  tolerance: z.number().min(0).optional().describe("允许误差（默认精确匹配）"),
+});
+
+export const liftParamInput = z.strictObject({
+  name: ident.describe("参数名（小写 snake_case）"),
+  type: z
+    .enum(["string", "number", "boolean", "date", "month", "year", "string_list", "number_list"])
+    .describe("参数类型"),
+  title: z.string().min(1).describe("参数中文标题"),
+  value: z.union([z.string(), z.number(), z.boolean(), z.null()]).describe("要提升的字面量原值"),
+  node_ids: z.array(z.string()).optional().describe("可选：限定只替换这些节点内的字面量"),
 });
 
 export const crystallizeInput = z
@@ -127,26 +141,7 @@ export const crystallizeInput = z
     title: z.string().min(1).max(200),
     description: z.string().max(2000).optional(),
     version: z.string().min(1).max(40),
-    lift_params: z
-      .array(
-        z.strictObject({
-          name: ident,
-          type: z.enum([
-            "string",
-            "number",
-            "boolean",
-            "date",
-            "month",
-            "year",
-            "string_list",
-            "number_list",
-          ]),
-          title: z.string().min(1),
-          value: z.union([z.string(), z.number(), z.boolean(), z.null()]),
-          node_ids: z.array(z.string()).optional(),
-        }),
-      )
-      .default([]),
+    lift_params: z.array(liftParamInput).default([]),
     assertions: z.array(assertionInput).min(1, "认证须至少附带一条回归断言"),
     validation_clock: clockInput,
     sample_params: z.record(z.string(), z.unknown()).optional(),
@@ -156,7 +151,7 @@ export const crystallizeInput = z
     "run_id 与 query 须且只能提供一个",
   );
 
-const relativeClock = z.discriminatedUnion("kind", [
+export const relativeClock = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("latest") }),
   z.strictObject({
     kind: z.literal("trailing"),
@@ -599,6 +594,8 @@ export class KernelService {
             },
         sensitivities: ctx.viewer.capabilities.sensitivities,
         pii_drilldown: ctx.viewer.capabilities.pii_drilldown,
+        visibility_note:
+          "以下仅列出当前账号可见的组织范围、数据源与认证口径。若用户询问的业务域未在列表中出现，可能是尚未接入，也可能受当前账号敏感域授权限制；请中性提示用户核对权限或数据接入情况，不要断定公司未上传该数据，也不要建议用户手工上传。",
       },
       sources,
       certified_units: certified.map((u) => ({
@@ -675,7 +672,16 @@ export class KernelService {
           });
           if (parent) diff = summarizeDiff(diffUnits(parent, unit, ctx.registry));
         } else {
-          const { lineage: _lineage, ...composed } = compileHybridUnit(input.query);
+          const rawQuery = unwrapJsonInput(input.query, "query");
+          const mergedQuery =
+            input.title &&
+            typeof rawQuery === "object" &&
+            rawQuery !== null &&
+            !Array.isArray(rawQuery) &&
+            !("title" in rawQuery)
+              ? { title: input.title, ...rawQuery }
+              : rawQuery;
+          const { lineage: _lineage, ...composed } = compileHybridUnit(mergedQuery);
           unit = { ...composed, status: "draft", space: "personal" };
         }
       } catch (error) {

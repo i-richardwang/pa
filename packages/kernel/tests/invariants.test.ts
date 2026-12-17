@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { after, describe, test } from "node:test";
 import {
+  compileHybridPatches,
   compileHybridUnit,
   crystallize,
   defineCatalog,
@@ -2736,7 +2737,7 @@ describe("9 · closed-world axioms", () => {
       ],
       "attach_survival extra_on": [
         ...survivalBase,
-        attach({ extra_on: ["a = status_month"] }),
+        attach({ time: "all_history", extra_on: ["a = status_month"] }),
         { id: "f", op: "filter", from: "v", where: "v_status_month IS NOT NULL" },
       ],
       "attach_survival horizon_guard": [
@@ -3871,5 +3872,258 @@ describe("10 · physical storage types", () => {
     );
     assert.ok(topBox.ok, JSON.stringify(!topBox.ok && topBox.diagnostics));
     assert.equal(topBox.checked.output.type.columns.promoter_rate?.quantity, "rate");
+  });
+
+  test("survey_summarize count(answer_col) uses column non-null support, not where subset, while keeping avg/skipped guards strict", async () => {
+    const baseUnit = compileHybridUnit({
+      title: "survey count col",
+      steps: [
+        {
+          id: "s",
+          op: "survey_summarize",
+          source: "enps_survey",
+          time: "latest_on_or_before(clock)",
+          by: ["department_id"],
+          measures: {
+            n: { op: "count" },
+            promoters_bare: { op: "count", where: "score >= 9" },
+            promoters_col: { op: "count", column: "score", where: "score >= 9" },
+            rate_col: {
+              op: "safe_ratio",
+              numerator: { op: "count", column: "score", where: "score >= 9" },
+              denominator: { op: "count", column: "score" },
+            },
+            // avg with subset where (< k=5 promoters) MUST stay suppressed!
+            promoter_avg: { op: "avg", column: "score", where: "score >= 9" },
+          },
+        },
+      ],
+    });
+    const res = await executeUnit({
+      instance: fx.instance,
+      unit: baseUnit,
+      catalog: fx.catalog,
+      manifest: fx.manifest,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.admin,
+      clock: { kind: "point", at: "2026-10" },
+    });
+    assert.ok(res.ok, JSON.stringify(!res.ok && res.diagnostics));
+    const rows = plain(res.result.rows);
+    const eligible = rows.filter((r) => r.n !== null);
+    assert.ok(eligible.length > 0, JSON.stringify(rows));
+    // Every cell with n >= 5 matches bare count(where) and count(score, where) identically!
+    for (const row of eligible) {
+      assert.equal(row.promoters_col, row.promoters_bare, JSON.stringify(row));
+      assert.ok(row.rate_col !== null, JSON.stringify(row));
+      if (Number(row.promoters_bare) < 5) {
+        // Subset avg over < 5 rows must STILL remain suppressed even when count(score, where) passes.
+        assert.equal(row.promoter_avg, null, JSON.stringify(row));
+      }
+    }
+    // Every cell with n < 5 must remain fully suppressed.
+    const small = rows.filter((r) => r.n === null);
+    assert.ok(small.length > 0, JSON.stringify(rows));
+    for (const row of small) {
+      assert.equal(row.promoters_col, null);
+      assert.equal(row.rate_col, null);
+    }
+  });
+
+  test("attach_survival blocks single-point time with period extra_on and steers right_prefix mistakes", () => {
+    const check = (steps: unknown[]) =>
+      typeCheck({
+        unit: compileHybridUnit({ title: "survival guard", steps: steps as never }),
+        catalog: fx.catalog,
+        manifest: fx.manifest,
+        registry: new UnitRegistry(),
+        viewer: VIEWERS.admin,
+        clock: { kind: "point", at: "2026-11" },
+      });
+
+    // Single-point latest_on_or_before(clock) + extra_on referencing survival time_column must fail statically.
+    const singlePoint = check([
+      { id: "p", op: "scan", source: "promotions", time: "during(2025, 2025)" },
+      {
+        id: "cp",
+        op: "derive",
+        from: "p",
+        cols: { cp_month: "date_trunc('month', promotion_date) + 6 month" },
+      },
+      {
+        id: "s",
+        op: "attach_survival",
+        from: "cp",
+        source: "employment_survival",
+        time: "latest_on_or_before(clock)",
+        entity_col: "employee_id",
+        extra_on: ["cp_month = status_month"],
+        right_prefix: "s_",
+      },
+    ]);
+    assert.ok(!singlePoint.ok);
+    const tb = singlePoint.diagnostics.find((d) => d.code === "TIME_BINDING_INVALID");
+    assert.ok(tb, JSON.stringify(singlePoint.diagnostics));
+    assert.equal(tb.disposition, "retry_with_fix");
+    assert.ok(tb.suggestion.includes("all_history"));
+
+    // Writing right_prefix on the right side of extra_on emits a pinpointed suggestion.
+    const badPrefix = check([
+      { id: "p", op: "scan", source: "promotions", time: "during(2025, 2025)" },
+      {
+        id: "cp",
+        op: "derive",
+        from: "p",
+        cols: { cp_month: "date_trunc('month', promotion_date) + 6 month" },
+      },
+      {
+        id: "s",
+        op: "attach_survival",
+        from: "cp",
+        source: "employment_survival",
+        time: "all_history",
+        entity_col: "employee_id",
+        extra_on: ["cp_month = s_status_month"],
+        right_prefix: "s_",
+      },
+    ]);
+    assert.ok(!badPrefix.ok);
+    const refErr = badPrefix.diagnostics.find((d) => d.code === "REFERENCE_UNKNOWN");
+    assert.ok(refErr, JSON.stringify(badPrefix.diagnostics));
+    assert.equal(refErr.disposition, "retry_with_fix");
+    assert.ok(refErr.suggestion.includes("status_month"));
+
+    // Valid all_history + date_trunc('month', col) + 6 month compiles and checks cleanly.
+    const valid = check([
+      { id: "p", op: "scan", source: "promotions", time: "during(2025, 2025)" },
+      {
+        id: "cp",
+        op: "derive",
+        from: "p",
+        cols: { cp_month: "date_trunc('month', promotion_date) + 6 month" },
+      },
+      {
+        id: "s",
+        op: "attach_survival",
+        from: "cp",
+        source: "employment_survival",
+        time: "all_history",
+        entity_col: "employee_id",
+        extra_on: ["cp_month = status_month"],
+        right_prefix: "s_",
+      },
+    ]);
+    assert.ok(valid.ok, JSON.stringify(!valid.ok && valid.diagnostics));
+  });
+
+  test("diagnostics distinguish terminal stop_and_explain from recoverable retry_with_fix", () => {
+    const piiBlocked = typeCheck({
+      unit: compileHybridUnit({
+        title: "pii leak",
+        steps: [
+          { id: "e", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+          { id: "out", op: "select", from: "e", cols: ["employee_name"] },
+        ],
+      }),
+      catalog: fx.catalog,
+      manifest: fx.manifest,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: { kind: "point", at: "2026-11" },
+    });
+    assert.ok(!piiBlocked.ok);
+    assert.equal(piiBlocked.diagnostics[0]?.code, "PII_UNAUTHORIZED");
+    assert.equal(piiBlocked.diagnostics[0]?.disposition, "stop_and_explain");
+
+    const sensBlocked = typeCheck({
+      unit: compileHybridUnit({
+        title: "sens leak",
+        steps: [
+          { id: "e", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+          {
+            id: "a",
+            op: "aggregate",
+            from: "e",
+            by: ["org_name", "perf_rating"],
+            measures: { n: { op: "count_distinct", column: "employee_id" } },
+          },
+        ],
+      }),
+      catalog: fx.catalog,
+      manifest: fx.manifest,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: { kind: "point", at: "2026-11" },
+    });
+    assert.ok(!sensBlocked.ok);
+    const sensDiag = sensBlocked.diagnostics.find((d) => d.code === "SENSITIVITY_UNAUTHORIZED");
+    assert.equal(sensDiag?.disposition, "stop_and_explain");
+  });
+
+  test("fork add_survey_filter slices survey_summarize safely and produces exact filter diff", async () => {
+    const reg = new UnitRegistry();
+    const certifiedSurvey = compileHybridUnit({
+      id: "enps_certified",
+      title: "官方调研",
+      version: "1",
+      status: "certified",
+      space: "certified",
+      steps: [
+        {
+          id: "s",
+          op: "survey_summarize",
+          source: "enps_survey",
+          time: "latest_on_or_before(clock)",
+          by: ["org_name"],
+          measures: { respondents: { op: "count" } },
+        },
+      ],
+    });
+    reg.register(certifiedSurvey);
+    const patches = compileHybridPatches([
+      { kind: "add_survey_filter", node: "s", where: "org_name = 'Org A'" },
+      { kind: "set_group_by", node: "s", by: [] },
+    ]);
+    const derived = fork("enps_certified", patches, reg, {
+      id: "enps_org_a",
+      title: "Org A 调研",
+    });
+    const diff = diffUnits(certifiedSurvey, derived, reg);
+    assert.ok(diff.entries.some((e) => e.category === "filter" && e.change === "added"));
+    assert.ok(diff.entries.some((e) => e.category === "group_by"));
+
+    const res = await executeUnit({
+      instance: fx.instance,
+      unit: derived,
+      catalog: fx.catalog,
+      manifest: fx.manifest,
+      registry: reg,
+      viewer: VIEWERS.admin,
+      clock: { kind: "point", at: "2026-10" },
+    });
+    assert.ok(res.ok, JSON.stringify(!res.ok && res.diagnostics));
+    const rows = plain(res.result.rows);
+    assert.equal(rows.length, 1);
+    assert.ok(Number(rows[0]!.respondents) >= 5);
+
+    // Unsafe filter inside add_survey_filter is still blocked by strict_anonymous rules.
+    const unsafe = fork(
+      "enps_certified",
+      compileHybridPatches([{ kind: "add_survey_filter", node: "s", where: "score >= 9" }]),
+      reg,
+      { id: "enps_bad", title: "非法切片" },
+    );
+    const badCheck = typeCheck({
+      unit: unsafe,
+      catalog: fx.catalog,
+      manifest: fx.manifest,
+      registry: reg,
+      viewer: VIEWERS.admin,
+      clock: { kind: "point", at: "2026-10" },
+    });
+    assert.ok(
+      !badCheck.ok &&
+        badCheck.diagnostics.some((d) => d.code === "STRICT_ANONYMOUS_FILTER_FORBIDDEN"),
+    );
   });
 });

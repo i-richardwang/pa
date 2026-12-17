@@ -298,7 +298,7 @@ function checkMeasure(
     fail(
       "ADDITIVITY_VIOLATION",
       `序数评分字段「${m.column}」不可求和或求算术平均`,
-      "请改用条件计数（如高分认同度 Top-2 Box / 净推荐值）或分位数统计",
+      "请向用户说明序数评分（如 Likert 1–5 分）不宜求算术平均的原因，并直接改用高分认同度（如 >= 4 占比的 safe_ratio/条件计数）、分位数分布，或直接调用工作区已认证的调研认同率口径继续完成查询",
     );
   if (col?.quantity === "stock" && m.op === "sum") {
     const stock = col.stock ?? UNSUMMABLE_STOCK;

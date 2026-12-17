@@ -213,7 +213,8 @@ export type HybridPatch =
       node: string;
       org_attribution: "left" | "right" | OrgAttribution;
     }
-  | { kind: "add_measure"; node: string; name: string; measure: HybridMeasure };
+  | { kind: "add_measure"; node: string; name: string; measure: HybridMeasure }
+  | { kind: "add_survey_filter"; node: string; where: HybridExpr };
 
 type Rec = Record<string, unknown>;
 const isRecord = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -826,6 +827,7 @@ const PATCH_KEYS: Record<GraphPatch["kind"], string[]> = {
   set_group_by: ["node", "by", "group_by"],
   set_org_attribution: ["node", "org_attribution"],
   add_measure: ["node", "name", "measure"],
+  add_survey_filter: ["node", "where", "predicate"],
 };
 
 function compilePatch(raw: unknown, index: number): GraphPatch {
@@ -921,6 +923,20 @@ function compilePatch(raw: unknown, index: number): GraphPatch {
           need(raw.measure, nodeId, "measure", '写作 { "op": "count" }'),
           nodeId,
           String(raw.name),
+        ),
+      };
+    case "add_survey_filter":
+      return {
+        kind: "add_survey_filter",
+        node: ref("node"),
+        predicate: leafExpr(
+          need(
+            alias(raw, nodeId, ["where", "predicate"]),
+            nodeId,
+            "where",
+            "填写安全切片布尔条件，例如 <slice_dim> = 'x'",
+          ),
+          nodeId,
         ),
       };
   }

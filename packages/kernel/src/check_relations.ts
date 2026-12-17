@@ -47,9 +47,28 @@ import {
 } from "./types.ts";
 
 /** Pairwise key checks shared by `join.on` and `attach_survival.extra_on`. */
-function checkKeys(ctx: Ctx, fail: Fail, L: Scope, R: Scope, on: JoinKeyPair[], use: ExprUse) {
+function checkKeys(
+  ctx: Ctx,
+  fail: Fail,
+  L: Scope,
+  R: Scope,
+  on: JoinKeyPair[],
+  use: ExprUse,
+  rightPrefix?: string,
+) {
   for (const { left, right } of on) {
     const l = lookup(ctx, fail, L, left, true, use);
+    if (rightPrefix && right.startsWith(rightPrefix) && !own(R.columns, right)) {
+      const raw = right.slice(rightPrefix.length);
+      if (own(R.columns, raw)) {
+        fail(
+          "REFERENCE_UNKNOWN",
+          `关联键右侧字段「${right}」多写了 right_prefix 前缀「${rightPrefix}」`,
+          `on / extra_on 右侧应写源表原始列名「${raw}」（不带「${rightPrefix}」）；前缀只在后续步骤引用结果列时使用`,
+        );
+        continue;
+      }
+    }
     const r = lookup(ctx, fail, R, right, true, use);
     if (l && r && !sameFamily(l.scalar, r.scalar))
       fail("TYPE_MISMATCH", `关联键「${left}」与「${right}」类型不一致`);
@@ -191,7 +210,16 @@ export function checkAttachSurvival(
       `存续关联主体键「${node.entity_col}」与「${key}」的存储类型不具备精确无损等价性`,
     );
   const extra = node.extra_on ?? [];
-  checkKeys(ctx, fail, L, R, extra, use);
+  if (
+    (node.time.mode === "at" || node.time.mode === "latest_on_or_before") &&
+    extra.some((p) => p.right === source.time_column)
+  )
+    fail(
+      "TIME_BINDING_INVALID",
+      `存续流「${source.title}」在 extra_on 中按时间列「${source.time_column}」对齐多期检查点，但 time 为单期模式（${node.time.mode}），会导致非当期历史检查点全部静默失配`,
+      `将 attach_survival.time 改为 "all_history"（或覆盖全部检查点的 "during(...)"）；若只需观测单期 clock 状态，请移除 extra_on 中的「${source.time_column}」`,
+    );
+  checkKeys(ctx, fail, L, R, extra, use, node.right_prefix);
   const leftKeys = [node.entity_col, ...extra.map((p) => p.left)];
   rejectCrossEntity(fail, L, leftKeys, "存续关联键");
   const extraSens = extra.flatMap((p) => [
@@ -278,7 +306,7 @@ export function checkJoin(
   const semiLike = node.join_type === "semi" || node.join_type === "anti";
   const keys = (side: "left" | "right") => node.on.map((p) => p[side]);
   const use = newUse();
-  checkKeys(ctx, fail, L, R, node.on, use);
+  checkKeys(ctx, fail, L, R, node.on, use, node.right_prefix);
   rejectCrossEntity(fail, L, keys("left"), "关联键");
   rejectCrossEntity(fail, R, keys("right"), "关联键");
   const entityJoin = L.layer === "entity" && R.layer === "entity";

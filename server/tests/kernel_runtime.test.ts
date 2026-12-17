@@ -172,11 +172,10 @@ test("discoverWorkspace scopes catalog, PII and sensitivities to the viewer", ()
   withKernel(async ({ service }) => {
     const scoped = await service.discoverWorkspace(analystA, {});
     assert.equal(scoped.publication_version, VINTAGE_1);
-    assert.deepEqual(scoped.viewer, {
-      org_scope: { organizations: ["Org A"], dept_paths: [] },
-      sensitivities: [],
-      pii_drilldown: false,
-    });
+    assert.deepEqual(scoped.viewer.org_scope, { organizations: ["Org A"], dept_paths: [] });
+    assert.deepEqual(scoped.viewer.sensitivities, []);
+    assert.equal(scoped.viewer.pii_drilldown, false);
+    assert.ok(scoped.viewer.visibility_note.includes("权限"));
     const staff = scoped.sources.find((s) => s.id === "staff");
     assert.ok(staff);
     assert.deepEqual(staff.withheld_columns.toSorted(), ["employee_name", "perf_rating"]);

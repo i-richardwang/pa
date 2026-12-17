@@ -50,7 +50,8 @@ function belowK(guard: KGuard, predicates: GuardPredicate[]): SuppressionConditi
 
 /**
  * Support of one measure: distinct guarded entities among the rows the measure actually reads.
- * Survey answer counts keep the whole cell as support because their `where` only reads answers.
+ * Survey answer counts keep respondents who answered the counted column (or the whole cell when
+ * counting `*`/the key) as support, because their `where` only reads answers.
  */
 export function measureGuard(
   m: MeasureSpec | undefined,
@@ -65,6 +66,13 @@ export function measureGuard(
       measureGuard(m.denominator, guard, deps, answerCounts),
     ]);
   if (countsKey(m, guard.key) && (answerCounts || !m.where)) return belowK(guard, []);
+  if (answerCounts && m.op === "count" && m.column) {
+    const nonNull = union([m.column], deps(m.column));
+    return belowK(
+      guard,
+      nonNull.map((column) => ({ kind: "not_null" as const, column })),
+    );
+  }
   const cols = leafColumns(m);
   const nonNull = union(
     cols.filter((c) => c !== guard.key),

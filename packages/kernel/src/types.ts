@@ -79,12 +79,27 @@ export const DIAGNOSTIC_CODES = [
 ] as const;
 export type DiagnosticCode = (typeof DIAGNOSTIC_CODES)[number];
 
+export type DiagnosticDisposition = "retry_with_fix" | "stop_and_explain";
+
 export interface KernelDiagnostic {
   code: DiagnosticCode;
   /** Graph node the diagnostic belongs to, or `""` for unit-level problems. */
   node_id: string;
   message: string;
   suggestion: string;
+  /** Steers calling agents: repair and continue, or stop the blocked part and explain. */
+  disposition?: DiagnosticDisposition;
+}
+
+const TERMINAL_DIAGNOSTIC_CODES: ReadonlySet<DiagnosticCode> = new Set([
+  "PII_UNAUTHORIZED",
+  "SENSITIVITY_UNAUTHORIZED",
+  "CATALOG_INVALID",
+  "PLUGIN_NOT_REGISTERED",
+]);
+
+export function defaultDisposition(code: DiagnosticCode): DiagnosticDisposition {
+  return TERMINAL_DIAGNOSTIC_CODES.has(code) ? "stop_and_explain" : "retry_with_fix";
 }
 
 export class KernelError extends Error {
@@ -101,8 +116,9 @@ export function diagnostic(
   node_id: string,
   message: string,
   suggestion: string,
+  disposition: DiagnosticDisposition = defaultDisposition(code),
 ): KernelDiagnostic {
-  return { code, node_id, message, suggestion };
+  return { code, node_id, message, suggestion, disposition };
 }
 
 /** Visibility of an identity column after scan-boundary governance. */

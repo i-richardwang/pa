@@ -271,7 +271,7 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): Ch
       fail(
         "ADDITIVITY_VIOLATION",
         `序数评分字段「${w.column}」不可在窗口内求和或求算术平均`,
-        "请改用条件计数（如高分认同度 Top-2 Box / 净推荐值）或分位数统计",
+        "请向用户说明序数评分不宜求算术平均的原因，并直接改用高分认同度（条件计数/safe_ratio）、分位数分布或已认证调研口径继续完成查询",
       );
     const inferred = windowAdditivity(w, src, node, input);
     if (!inferred)
