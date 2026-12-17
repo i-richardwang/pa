@@ -40,18 +40,31 @@ function publicLabel(
 export class KernelOrgDirectory {
   /** Department id to every canonical `/id1/id2/` path it was observed under. */
   readonly deptPathIndex: ReadonlyMap<string, string[]>;
+  /** Canonical `/id1/id2/` path to every organization observed within its subtree (empty string marks null). */
+  readonly orgsByDeptPath: ReadonlyMap<string, ReadonlySet<string>>;
   private readonly observations: readonly Observation[];
 
   private constructor(observations: readonly Observation[]) {
     this.observations = observations;
     const paths = new Map<string, Set<string>>();
-    for (const o of observations)
+    const pathOrgs = new Map<string, Set<string>>();
+    for (const o of observations) {
       if (o.department_id && o.department_id_path)
         paths.set(
           o.department_id,
           (paths.get(o.department_id) ?? new Set()).add(o.department_id_path),
         );
+      if (o.department_id_path && /^\/(?:[^/]+\/)+$/.test(o.department_id_path)) {
+        const org = o.organization ?? "";
+        const segments = o.department_id_path.slice(1, -1).split("/");
+        for (let n = 1; n <= segments.length; n++) {
+          const prefix = `/${segments.slice(0, n).join("/")}/`;
+          pathOrgs.set(prefix, (pathOrgs.get(prefix) ?? new Set()).add(org));
+        }
+      }
+    }
     this.deptPathIndex = new Map([...paths].map(([id, set]) => [id, [...set].sort(compare)]));
+    this.orgsByDeptPath = pathOrgs;
   }
 
   static readonly empty = new KernelOrgDirectory([]);
@@ -109,7 +122,7 @@ export class KernelOrgDirectory {
    * security applies; `organizations` lists only whole organizations the caller holds.
    */
   visibleDirectory(principal: Principal, sources?: ReadonlySet<string>): KernelOrgDirectoryView {
-    const grant = orgGrant(principal, this.deptPathIndex);
+    const grant = orgGrant(principal, this.deptPathIndex, this.orgsByDeptPath);
     const seen = this.observations.filter(
       (o) =>
         (!sources || sources.has(o.source)) &&

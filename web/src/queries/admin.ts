@@ -5,6 +5,7 @@ import {
   createApiKeyFn,
   createTermFn,
   createUserFn,
+  type GrantableSensitivity,
   getAuditOverviewFn,
   getGovernanceInfoFn,
   listApiKeysFn,
@@ -21,6 +22,8 @@ import {
   updateUserAuthFn,
 } from "#/functions";
 import { queryKeys } from "./keys_factory";
+
+export type { GrantableSensitivity };
 
 type Input<F extends (...args: never[]) => unknown> = NonNullable<Parameters<F>[0]>["data"];
 

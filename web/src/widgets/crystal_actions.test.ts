@@ -15,6 +15,7 @@ import {
   handOffToAgent,
   rerunArguments,
   saveCsv,
+  widgetTokenFrom,
 } from "./crystal_actions.ts";
 
 const payload: CrystalBoxPayload = {
@@ -124,14 +125,27 @@ describe("crystal_actions", () => {
     expect(deliverCsv({ _meta: { payload: { ...csv, mime_type: "text/html" } } }).ok).toBe(false);
   });
 
-  test("胶囊编辑只携带被修改的时钟或参数", () => {
+  test("widgetTokenFrom 仅从 _meta.widget_token 提取非空字符串凭证", () => {
+    expect(widgetTokenFrom({ _meta: { widget_token: "tok_123" } })).toBe("tok_123");
+    expect(widgetTokenFrom({ _meta: { widget_token: "" } })).toBeNull();
+    expect(widgetTokenFrom({ _meta: { widget_token: 42 } })).toBeNull();
+    expect(widgetTokenFrom({ structuredContent: { widget_token: "leak" } })).toBeNull();
+    expect(widgetTokenFrom({})).toBeNull();
+  });
+
+  test("胶囊编辑只携带被修改的时钟或参数，并透传卡片凭证", () => {
     expect(rerunArguments("run-2", { clock: { kind: "latest" } })).toEqual({
       run_id: "run-2",
       clock: { kind: "latest" },
     });
-    expect(rerunArguments("run-2", { params: { level: "P6" } })).toEqual({
+    expect(rerunArguments("run-2", { params: { level: "P6" } }, "tok_abc")).toEqual({
       run_id: "run-2",
+      widget_token: "tok_abc",
       params: { level: "P6" },
+    });
+    expect(rerunArguments("run-2", { clock: { kind: "point", at: "2026-10" } }, null)).toEqual({
+      run_id: "run-2",
+      clock: { kind: "point", at: "2026-10" },
     });
   });
 

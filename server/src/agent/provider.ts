@@ -35,7 +35,8 @@ export interface AgentModelProvider {
 export type AgentProviderErrorCode =
   | "PROVIDER_HTTP_ERROR"
   | "PROVIDER_TIMEOUT"
-  | "PROVIDER_PROTOCOL_ERROR";
+  | "PROVIDER_PROTOCOL_ERROR"
+  | "STREAM_TRUNCATED";
 
 /** Model-service failure; `message` is safe to show users, `detail` is for operators only. */
 export class AgentProviderError extends Error {
@@ -94,6 +95,7 @@ async function* sseData(body: ReadableStream<Uint8Array>): AsyncGenerator<string
 interface ChatChunk {
   error?: { message?: string };
   choices?: {
+    finish_reason?: string | null;
     delta?: {
       content?: string | null;
       tool_calls?: {
@@ -164,8 +166,12 @@ export function createOpenAiCompatibleProvider(config: OpenAiProviderConfig): Ag
             (await response.text().catch(() => "")).slice(0, 500),
           );
         const calls = new Map<number, ProviderToolCall>();
+        let completed = false;
         for await (const data of sseData(response.body)) {
-          if (data === "[DONE]") break;
+          if (data === "[DONE]") {
+            completed = true;
+            break;
+          }
           let chunk: ChatChunk;
           try {
             chunk = JSON.parse(data) as ChatChunk;
@@ -182,7 +188,10 @@ export function createOpenAiCompatibleProvider(config: OpenAiProviderConfig): Ag
               "模型服务在生成过程中返回错误",
               chunk.error.message?.slice(0, 500),
             );
-          const delta = chunk.choices?.[0]?.delta;
+          const choice = chunk.choices?.[0];
+          if (choice?.finish_reason !== undefined && choice.finish_reason !== null)
+            completed = true;
+          const delta = choice?.delta;
           if (delta?.content) yield { type: "text_delta", delta: delta.content };
           for (const part of delta?.tool_calls ?? []) {
             const call = calls.get(part.index) ?? { id: "", name: "", arguments: "" };
@@ -192,6 +201,11 @@ export function createOpenAiCompatibleProvider(config: OpenAiProviderConfig): Ag
               arguments: call.arguments + (part.function?.arguments ?? ""),
             });
           }
+        }
+        if (!completed && !signal?.aborted) {
+          if (timedOut())
+            throw new AgentProviderError("PROVIDER_TIMEOUT", "模型服务响应超时，请稍后重试");
+          throw new AgentProviderError("STREAM_TRUNCATED", "模型响应流意外中断，请重试");
         }
         for (const [index, call] of [...calls].sort(([a], [b]) => a - b))
           yield { type: "tool_call", call: { ...call, id: call.id || `call_${index}` } };

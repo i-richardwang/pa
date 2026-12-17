@@ -16,6 +16,7 @@ import type {
   ClockPin,
   KernelAuditOverview,
   LogicPin,
+  ScopedOrgScope,
   VintagePin,
 } from "@pa/kernel/protocol";
 import type { Principal } from "../platform/principal.ts";
@@ -24,11 +25,15 @@ import { kernelErrors } from "./errors.ts";
 
 export type RunMode = "certified" | "fork" | "compose";
 
-/** Logic digest and the suppression contract a run was admitted under when it executed. */
+/** Logic digest, suppression contract and viewport org filters a run executed under. */
 export interface RunGovernanceSnapshot {
   logic_digest: string;
   /** `CheckedGraph.suppression` at execution; absent on older rows, so their cards fail closed. */
   suppression?: SuppressionContract;
+  /** Request-level viewport org filter active during execution; re-applied on card actions. */
+  org_filter?: ScopedOrgScope;
+  /** Additional chained viewport org filters when more than one filter was active. */
+  org_filters?: ScopedOrgScope[];
 }
 
 /** Legacy or invalid persisted unit isolated instead of breaking workspace discovery. */
@@ -259,7 +264,8 @@ export class KernelStore {
   insertRun(
     run: Omit<KernelRunRecord, "created_at" | "viewer" | "governance"> & {
       viewer: ViewerContext;
-      governance: Required<RunGovernanceSnapshot>;
+      governance: RunGovernanceSnapshot &
+        Required<Pick<RunGovernanceSnapshot, "logic_digest" | "suppression">>;
     },
   ): void {
     this.db

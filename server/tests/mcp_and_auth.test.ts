@@ -20,7 +20,7 @@ import type { KernelService } from "../src/kernel/service.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import { UnauthorizedError } from "../src/platform/errors.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
-import { personName, VINTAGE_1, withKernel } from "./kernel_fixture.ts";
+import { VINTAGE_1, withKernel } from "./kernel_fixture.ts";
 import { protocolFixture } from "./protocol_fixture.ts";
 
 const MODEL_TOOLS = [
@@ -30,7 +30,7 @@ const MODEL_TOOLS = [
   "manage_artifacts",
   "show_crystal_card",
 ];
-const APP_TOOLS = ["compare_baseline", "export_csv", "inspect_records", "rerun_card"];
+const APP_TOOLS = ["compare_baseline", "export_csv", "rerun_card"];
 const HEADCOUNT = { mode: "certified", unit_id: "headcount_by_org", clock: "2026-10" };
 
 type Step = (request: ProviderRequest) => Iterable<ProviderEvent>;
@@ -137,6 +137,8 @@ async function fixture(
           provider: options.provider,
           db,
           resolveCard: (principal, runId) => service.getCrystalPayload(principal, runId),
+          snapshotViewer: (principal) => service.viewerSnapshot(principal),
+          viewerCovers: (principal, recorded) => service.viewerCovers(principal, recorded),
         });
       const { identity, services, handlers } = protocolFixture(
         config,
@@ -325,14 +327,30 @@ test("open mode serves the kernel tools and Crystal widget over Streamable HTTP 
     const runId = analyzed.structuredContent.run_id as string;
     const card = await toolCall(base, "show_crystal_card", { run_id: runId });
     assert.equal(card._meta.payload.trust_badge, "certified");
+    const widgetToken = card._meta.widget_token as string;
+    assert.equal(typeof widgetToken, "string");
+    assert.equal(
+      JSON.stringify([card.content, card.structuredContent]).includes(widgetToken),
+      false,
+    );
 
-    // Real names reach only the card payload, never content the host forwards to a model.
-    const records = await toolCall(base, "inspect_records", {
+    // Real-name drilldown is physically absent from /mcp; aggregate app tools require widget_token.
+    const drillAttempt = await rpcEnvelope(
+      await rpc(base, "tools/call", {
+        name: "inspect_records",
+        arguments: { run_id: runId, cell_coordinates: { org_name: "Org A" } },
+      }),
+    );
+    assert.ok(drillAttempt.error ?? drillAttempt.result?.isError);
+    const missingToken = await toolCall(base, "export_csv", { run_id: runId });
+    assert.equal(missingToken.isError, true);
+    assert.equal(JSON.parse(missingToken.content[0].text).code, "FORBIDDEN");
+    const exported = await toolCall(base, "export_csv", {
       run_id: runId,
-      cell_coordinates: { org_name: "Org A" },
+      widget_token: widgetToken,
     });
-    assert.equal(records._meta.payload.rows[0].employee_name, personName("E01"));
-    assert.doesNotMatch(JSON.stringify([records.content, records.structuredContent]), /Person/);
+    assert.equal(exported.isError, undefined, JSON.stringify(exported));
+    assert.match(exported._meta.payload.content, /Org A,6/);
 
     assert.equal((await toolCall(base, "analyze", { mode: "certified" })).isError, true);
     const unknown = await rpcEnvelope(
@@ -360,7 +378,7 @@ test("open mode serves the kernel tools and Crystal widget over Streamable HTTP 
     // Every MCP execution lands in the kernel audit log under the resolved principal.
     const audit = service.getAuditOverview(localAdmin);
     assert.ok(audit.by_action.some((a) => a.action === "analyze" && a.errors === 0));
-    assert.ok(audit.by_action.some((a) => a.action === "inspect_records"));
+    assert.ok(audit.by_action.some((a) => a.action === "export_csv" && a.errors === 0));
     assert.deepEqual(
       audit.by_user.map((u) => u.user_id),
       [localAdmin.userId],
@@ -605,13 +623,29 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
         ),
         ["Org A"],
       );
-      const drill = await toolCall(
+      const drill = await rpcEnvelope(
+        await rpc(
+          base,
+          "tools/call",
+          {
+            name: "inspect_records",
+            arguments: {
+              run_id: analyzed.structuredContent.run_id,
+              cell_coordinates: { org_name: "Org A" },
+            },
+          },
+          credential,
+        ),
+      );
+      assert.ok(drill.error ?? drill.result?.isError);
+      const unauthExport = await toolCall(
         base,
-        "inspect_records",
-        { run_id: analyzed.structuredContent.run_id, cell_coordinates: { org_name: "Org A" } },
+        "export_csv",
+        { run_id: analyzed.structuredContent.run_id },
         credential,
       );
-      assert.equal(drill.isError, true);
+      assert.equal(unauthExport.isError, true);
+      assert.equal(JSON.parse(unauthExport.content[0].text).code, "FORBIDDEN");
     }
 
     // A live ban rejects the retained session, the API key and the OAuth token alike.

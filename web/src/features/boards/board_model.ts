@@ -1,8 +1,10 @@
 import type {
   ArtifactDrift,
+  ArtifactView,
   BoardSummary,
   BoardTileView,
   OrgScope,
+  TileDriftComparison,
   TileLayout,
 } from "@pa/kernel/protocol";
 
@@ -135,6 +137,49 @@ export function describeDrift(drift: ArtifactDrift): DriftLine[] {
 export type BoardViewport = { org: OrgScope | null; month: string | null; latest: boolean };
 
 export const EMPTY_VIEWPORT: BoardViewport = { org: null, month: null, latest: false };
+
+type ArtifactPinModes = {
+  logic_pin: Pick<ArtifactView["logic_pin"], "mode">;
+  vintage_pin: Pick<ArtifactView["vintage_pin"], "mode">;
+  clock_pin: Pick<ArtifactView["clock_pin"], "mode">;
+};
+
+export function isArtifactFullyLocked(artifact: ArtifactPinModes): boolean {
+  return (
+    artifact.logic_pin.mode === "pinned" &&
+    artifact.vintage_pin.mode === "pinned" &&
+    artifact.clock_pin.mode === "fixed"
+  );
+}
+
+export function artifactBlockReason(
+  artifact: ArtifactPinModes & Pick<ArtifactView, "visibility">,
+  { sharedBoard, reportBoard }: { sharedBoard: boolean; reportBoard: boolean },
+): string | null {
+  if (sharedBoard && artifact.visibility === "private") {
+    return "私有卡片不能放入共享画布";
+  }
+  if (reportBoard && !isArtifactFullyLocked(artifact)) {
+    return "汇报看板仅允许添加逻辑、数据版本与观察时钟全部锁定的卡片";
+  }
+  return null;
+}
+
+/** Empty-state explanation for tile drift comparison; returns null when per-cell deltas exist. */
+export function driftEmptyMessage(
+  data: Pick<TileDriftComparison, "comparable" | "deltas" | "suppressed_delta_count">,
+): string | null {
+  if (!data.comparable) {
+    return "锁定版本与最新版本的输出列或维度结构已变化，无法逐格比对（请查看上方结构变化后按需升级）";
+  }
+  if (data.deltas.length === 0 && data.suppressed_delta_count > 0) {
+    return "可比单元格均受隐私保护阈值（k-匿名）隐藏，暂不展示差值";
+  }
+  if (data.deltas.length === 0) {
+    return "锁定版本与最新版本之间没有可对齐的共同维度行";
+  }
+  return null;
+}
 
 export function tileRunInput(boardId: string, tileId: string, viewport: BoardViewport) {
   return {

@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +16,10 @@ const password = randomBytes(24).toString("hex");
 const adminEmail = "admin@example.test";
 const viewerEmail = "viewer@example.test";
 const savedTitle = "验收卡片 · 在职人数";
+const derivedCardTitle = "上海在职人数（按组织）";
+const crystallizedUnitId = "shanghai_active_headcount";
+const crystallizedUnitTitle = "上海在职人数（验收积木）";
+const agentAnswerText = "已完成上海地区在职人数派生分析，并展示与官方全量口径的基线对比。";
 
 const MODEL_TOOLS = [
   "analyze",
@@ -23,12 +28,148 @@ const MODEL_TOOLS = [
   "manage_artifacts",
   "show_crystal_card",
 ];
-const APP_TOOLS = ["compare_baseline", "export_csv", "inspect_records", "rerun_card"];
+const APP_TOOLS = ["compare_baseline", "export_csv", "rerun_card"];
 
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
 
 /** A CrystalBox card that finished (re)computing inside `scope`. */
 const readyCard = (scope) => scope.locator('article[aria-busy="false"]').first();
+
+/**
+ * In-process OpenAI-compatible `/chat/completions` SSE server driving a deterministic
+ * `discover_workspace` → `analyze(fork)` → `show_crystal_card` → final Chinese answer loop.
+ */
+async function startMockOpenAiServer() {
+  let requestCount = 0;
+
+  const writeSse = (res, chunks) => {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache",
+    });
+    for (const chunk of chunks) {
+      res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+    }
+    res.write("data: [DONE]\n\n");
+    res.end();
+  };
+
+  const server = createHttpServer(async (req, res) => {
+    if (req.method !== "POST" || req.url !== "/chat/completions") {
+      res.writeHead(404).end();
+      return;
+    }
+    requestCount += 1;
+    const chunks = [];
+    for await (const part of req) chunks.push(part);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    const toolMessages = messages.filter((m) => m.role === "tool");
+
+    if (toolMessages.length === 0) {
+      writeSse(res, [
+        {
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_discover",
+                    function: { name: "discover_workspace", arguments: "{}" },
+                  },
+                ],
+              },
+              finish_reason: "tool_calls",
+            },
+          ],
+        },
+      ]);
+      return;
+    }
+
+    if (toolMessages.length === 1) {
+      const forkArgs = {
+        mode: "fork",
+        parent_id: "active_headcount",
+        title: derivedCardTitle,
+        patches: [
+          {
+            kind: "insert_filter",
+            after: "base",
+            id: "shanghai_only",
+            where: "work_location = '上海'",
+            label: "仅保留工作地点为上海的员工",
+          },
+        ],
+        clock: { kind: "latest" },
+      };
+      writeSse(res, [
+        {
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_fork",
+                    function: { name: "analyze", arguments: JSON.stringify(forkArgs) },
+                  },
+                ],
+              },
+              finish_reason: "tool_calls",
+            },
+          ],
+        },
+      ]);
+      return;
+    }
+
+    if (toolMessages.length === 2) {
+      const analyzeResult = JSON.parse(String(toolMessages[1].content ?? "{}"));
+      assert.ok(
+        typeof analyzeResult.run_id === "string" && analyzeResult.run_id.length > 0,
+        `Mock LLM expected analyze tool to return run_id, got: ${String(toolMessages[1].content).slice(0, 400)}`,
+      );
+      writeSse(res, [
+        {
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_show",
+                    function: {
+                      name: "show_crystal_card",
+                      arguments: JSON.stringify({ run_id: analyzeResult.run_id }),
+                    },
+                  },
+                ],
+              },
+              finish_reason: "tool_calls",
+            },
+          ],
+        },
+      ]);
+      return;
+    }
+
+    writeSse(res, [
+      { choices: [{ delta: { content: agentAnswerText.slice(0, 14) }, finish_reason: null }] },
+      { choices: [{ delta: { content: agentAnswerText.slice(14) }, finish_reason: "stop" }] },
+    ]);
+  });
+
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address();
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    getRequestCount: () => requestCount,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
 
 async function login(page, path, email) {
   await page.goto(path);
@@ -41,7 +182,7 @@ async function login(page, path, email) {
   await page.waitForURL((url) => url.pathname + url.search === path);
 }
 
-async function verifyUnitsAndStudio(page) {
+async function verifyUnitsStudioAndDrilldown(page) {
   await page.getByRole("tablist", { name: "积木库" }).waitFor();
   const unitRow = page.getByRole("row").filter({ hasText: "在职人数（按组织）" });
   await button(unitRow, "运行").click();
@@ -57,14 +198,24 @@ async function verifyUnitsAndStudio(page) {
   await button(card, "导出 CSV").click();
   assert.match((await download).suggestedFilename(), /\.csv$/);
 
+  // Switch to table view so real-name drilldown cells are guaranteed to be exercised (no silent skip).
+  await button(card, "表格").click();
   const drillable = card.locator('button[title="查看构成记录"]');
-  if ((await drillable.count()) > 0) {
-    await drillable.first().click();
-    const sheet = page.getByRole("dialog", { name: "构成记录" });
-    await sheet.locator("tbody tr").first().waitFor();
-    await page.keyboard.press("Escape");
-    await sheet.waitFor({ state: "hidden" });
-  }
+  await drillable.first().waitFor();
+  assert.ok(
+    (await drillable.count()) > 0,
+    "Certified active_headcount must expose drillable cells",
+  );
+  await drillable.first().click();
+  const sheet = page.getByRole("dialog", { name: "构成记录" });
+  await sheet.locator("tbody tr").first().waitFor();
+  assert.ok(
+    (await sheet.locator("tbody tr").count()) > 0,
+    "Drilldown sheet must render employee rows",
+  );
+  await sheet.getByText(/共 \d+ 条/).waitFor();
+  await page.keyboard.press("Escape");
+  await sheet.waitFor({ state: "hidden" });
 
   await button(stage, "存为卡片").click();
   const dialog = page.getByRole("dialog", { name: "存为卡片" });
@@ -82,20 +233,9 @@ async function verifyUnitsAndStudio(page) {
 
   await page.goto("/units?tab=sources");
   await page.getByText("员工月末快照").first().waitFor();
-
-  await page.goto("/studio");
-  const launcher = page.getByRole("region", { name: "官方积木速选" });
-  await launcher.getByLabel("搜索官方积木").fill("敬业度");
-  await launcher
-    .getByRole("button", { name: /敬业度/ })
-    .first()
-    .click();
-  await readyCard(stage)
-    .getByRole("heading", { name: /敬业度/ })
-    .waitFor();
 }
 
-async function verifyAgentRoute(page, baseURL) {
+async function verifyAgentForkBaselineAndCrystallize(page, baseURL) {
   const anonymous = await fetch(`${baseURL}/api/agent/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -103,16 +243,97 @@ async function verifyAgentRoute(page, baseURL) {
   });
   assert.equal(anonymous.status, 401);
 
-  const unconfigured = await page.request.post("/api/agent/stream", {
-    data: { message: "在职人数是多少？" },
-  });
-  assert.equal(unconfigured.status(), 503);
-  assert.equal((await unconfigured.json()).error.code, "SERVICE_UNAVAILABLE");
+  await page.goto("/studio");
+  const chat = page.getByRole("region", { name: "智能体对话" });
+  const stage = page.getByRole("main", { name: "卡片舞台" });
+  await chat.waitFor();
+
+  await chat.getByLabel("向智能体提问").fill("请帮我查看上海在职人数并与官方口径对比");
+  await button(chat, "发送").click();
+
+  await chat.getByText(agentAnswerText).waitFor();
+  const derivedCard = readyCard(stage);
+  await derivedCard.getByRole("heading", { name: derivedCardTitle }).waitFor();
+  await derivedCard.locator('[data-trust="derived"]').waitFor();
+
+  // Compare derived card against its certified baseline and verify real delta rows render.
+  await button(derivedCard, "对比官方基线").click();
+  const baselinePanel = derivedCard.locator('[data-baseline="panel"]');
+  await baselinePanel.locator("tbody tr").first().waitFor();
+  assert.ok(
+    (await baselinePanel.locator("tbody tr").count()) > 0,
+    "Baseline comparison panel must render numeric delta rows",
+  );
+  await baselinePanel.getByText(/官方 v1《在职人数（按组织）》/).waitFor();
+
+  // Admin crystallizes the derived card into an official certified unit and verifies it in /units.
+  await button(stage, "凝结为官方积木").click();
+  const crystDialog = page.getByRole("dialog", { name: "凝结为官方积木" });
+  await crystDialog.getByLabel("积木标识（小写 snake_case）").fill(crystallizedUnitId);
+  await crystDialog.getByLabel("标题").fill(crystallizedUnitTitle);
+  await crystDialog.getByLabel("口径说明（可选）").fill("基于官方在职人数派生的上海地区在职人数");
+  await button(crystDialog, "认证并发布").click();
+  await crystDialog.waitFor({ state: "hidden" });
+
+  await page.goto("/units");
+  const newUnitRow = page.getByRole("row").filter({ hasText: crystallizedUnitTitle });
+  await newUnitRow.waitFor();
+  await newUnitRow.getByText(`${crystallizedUnitId}@1.0.0`).waitFor();
+}
+
+async function verifyDeterministicCapsulesAndTrend(page, mockLlm) {
+  const callsBefore = mockLlm.getRequestCount();
+  const stage = page.getByRole("main", { name: "卡片舞台" });
+
+  // 1. Parameter capsule edit on new_hire_90d_attrition: 2025 -> 2026 triggers right-censoring pill.
+  await page.goto("/studio?unit=new_hire_90d_attrition");
+  const cohortCard = readyCard(stage);
+  await cohortCard.getByRole("heading", { name: /新员工入职 90 天内流失率/ }).waitFor();
+  const hireYearCapsule = cohortCard.getByRole("button", { name: /入职年份/ });
+  await hireYearCapsule.waitFor();
+  await hireYearCapsule.click();
+  await cohortCard.getByLabel("入职年份").fill("2026");
+  await button(cohortCard, "应用").click();
+  await readyCard(stage)
+    .getByRole("button", { name: /入职年份\s+2026/ })
+    .waitFor();
+  await readyCard(stage).locator('[data-governance="censored"]').waitFor();
+
+  // 2. Trend expansion toggle on single-point active_headcount renders ECharts SVG line chart with multiple clocks.
+  await page.goto("/studio?unit=active_headcount");
+  const hcCard = readyCard(stage);
+  await hcCard.getByRole("heading", { name: "在职人数（按组织）" }).waitFor();
+  await hcCard.getByRole("button", { name: /近 6 月趋势/ }).click();
+  await readyCard(stage)
+    .getByRole("button", { name: /切回单点/ })
+    .waitFor();
+  await readyCard(stage)
+    .getByText(/至.*按月/)
+    .first()
+    .waitFor();
+  const chartStage = readyCard(stage).locator('[data-stage="chart"]');
+  const chartSvg = chartStage.locator("svg").first();
+  await chartSvg.waitFor();
+  const box = await chartSvg.boundingBox();
+  assert.ok(
+    box && box.width > 100 && box.height > 100,
+    "Trend ECharts SVG must have non-zero size",
+  );
+  assert.ok(
+    (await chartSvg.locator("path").count()) > 0,
+    "Trend ECharts SVG must render series paths",
+  );
+
+  assert.equal(
+    mockLlm.getRequestCount(),
+    callsBefore,
+    "Capsule parameter edits and trend toggles must execute deterministically with zero LLM calls",
+  );
 }
 
 async function verifyPalette(page, dashboardTitle, dashboardId) {
   await page.goto("/studio");
-  await page.getByRole("region", { name: "官方积木速选" }).waitFor();
+  await page.getByRole("main", { name: "卡片舞台" }).waitFor();
   await page.keyboard.press("ControlOrMeta+k");
   const search = page.getByRole("combobox", { name: "全局搜索" });
   await search.fill(dashboardTitle.slice(0, 6));
@@ -166,7 +387,7 @@ async function verifyConsent(page, base) {
   assert.ok(await button(page, "允许访问").isEnabled());
 }
 
-async function verifyBoards(page, dashboard, report) {
+async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await page.goto("/boards");
   await page.getByRole("link", { name: dashboard.title }).waitFor();
   await page.getByRole("link", { name: report.title }).waitFor();
@@ -202,22 +423,87 @@ async function verifyBoards(page, dashboard, report) {
   await page.reload();
   await readyCard(page.getByRole("region", { name: savedTitle })).waitFor();
 
+  // Report board only permits fully locked cards in AddArtifactDialog.
   await page.goto(`/boards/${report.id}`);
   await page.getByText("定稿汇报").first().waitFor();
   await readyCard(page.getByRole("region", { name: "编制缺口（定稿）" })).waitFor();
   assert.equal(await button(page, "冻结为汇报").count(), 0);
 
+  await button(page, "添加卡片").first().click();
+  const reportAddDialog = page.getByRole("dialog", { name: "添加卡片" });
+  const unlockedChoice = reportAddDialog.getByRole("button", { name: /各组织在职人数/ }).first();
+  await unlockedChoice.waitFor();
+  assert.equal(
+    await unlockedChoice.isDisabled(),
+    true,
+    "Report board must disable unlocked live artifacts",
+  );
+  const lockedChoice = reportAddDialog
+    .getByRole("button", { name: new RegExp(savedTitle) })
+    .first();
+  assert.equal(
+    await lockedChoice.isEnabled(),
+    true,
+    "Report board must allow fully locked shared artifacts",
+  );
+  await button(reportAddDialog, "关闭").first().click();
+  await reportAddDialog.waitFor({ state: "hidden" });
+
+  // Real freezeAsReport copy-on-write isolation: freeze a dashboard sharing the live artifact,
+  // verify the frozen board becomes a report, and verify the original dashboard & live artifact stay live.
   await page.goto("/boards");
   await button(page, "新建画布").first().click();
   const createDialog = page.getByRole("dialog", { name: "新建画布" });
-  await createDialog.getByRole("textbox").first().fill("验收临时画布");
+  await createDialog.getByRole("textbox").first().fill("验收冻结画布");
+  await createDialog.getByRole("radio", { name: /团队共享/ }).click();
   await button(createDialog, "创建").click();
   await page.waitForURL(/\/boards\/[^/?]+$/);
+  const freezeBoardUrl = new URL(page.url()).pathname;
   await page.getByText("画布还是空的").waitFor();
+
+  await button(page, "添加卡片").first().click();
+  const pickLiveDialog = page.getByRole("dialog", { name: "添加卡片" });
+  await pickLiveDialog.getByLabel("搜索已存卡片").fill("各组织在职人数");
+  await pickLiveDialog
+    .getByRole("button", { name: /各组织在职人数/ })
+    .first()
+    .click();
+  await pickLiveDialog.waitFor({ state: "hidden" });
+  await readyCard(page.getByRole("region", { name: "各组织在职人数" })).waitFor();
+
+  await button(page, "冻结为汇报").click();
+  const freezeDialog = page.getByRole("dialog", { name: "冻结为定稿汇报", exact: true });
+  await button(freezeDialog, "冻结").click();
+  await freezeDialog.waitFor({ state: "hidden" });
+  await page.getByText("定稿汇报").first().waitFor();
+  assert.equal(await button(page, "冻结为汇报").count(), 0);
+  await readyCard(page.getByRole("region", { name: "各组织在职人数" })).waitFor();
+
+  // Original seeded dynamic dashboard still remains live (not mutated).
+  await page.goto(`/boards/${dashboard.id}`);
+  await page.getByText("动态画布").first().waitFor();
+  assert.equal(await button(page, "冻结为汇报").count(), 1);
+  await readyCard(page.getByRole("region", { name: "各组织在职人数" })).waitFor();
+
+  // Artifacts catalog retains the original live artifact AND contains the new COW frozen copy.
+  await page.goto("/units?tab=artifacts");
+  const headcountArtifacts = page.getByRole("row").filter({ hasText: "各组织在职人数" });
+  await headcountArtifacts.nth(1).waitFor();
+  await headcountArtifacts
+    .filter({ hasText: "跟随 active_headcount · 最新数据 · 相对时点" })
+    .first()
+    .waitFor();
+  await headcountArtifacts
+    .filter({ hasText: /active_headcount@1 · / })
+    .first()
+    .waitFor();
+
+  // Archive the temporary frozen board cleanly.
+  await page.goto(freezeBoardUrl);
   await button(page, "归档").click();
   await page.waitForURL("/boards");
   await page.getByRole("link", { name: dashboard.title }).waitFor();
-  assert.equal(await page.getByRole("link", { name: "验收临时画布" }).count(), 0);
+  assert.equal(await page.getByRole("link", { name: "验收冻结画布" }).count(), 0);
 }
 
 async function verifyAdminAndViewer(admin, viewer, boardPath) {
@@ -240,6 +526,16 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
   await dialog.getByLabel("姓名").fill("验收成员");
   await dialog.getByLabel("邮箱").fill(viewerEmail);
   await dialog.getByLabel(/初始密码/).fill(password);
+
+  // Verify `restricted_detail` is disabled for default `viewer` role.
+  const detailCheckbox = dialog.getByRole("checkbox", { name: /实名明细/ });
+  await detailCheckbox.waitFor();
+  assert.equal(
+    await detailCheckbox.isDisabled(),
+    true,
+    "restricted_detail must be disabled for viewer role",
+  );
+
   const scopeSelect = dialog.getByRole("combobox").filter({ hasText: /组织/ }).first();
   if (!(await scopeSelect.innerText()).includes("全部组织")) {
     await scopeSelect.click();
@@ -320,6 +616,11 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
 
   const { tools } = (await mcpCall("tools/list")).result;
   const visibility = (tool) => tool._meta?.ui?.visibility ?? ["model"];
+  assert.equal(
+    tools.some((t) => t.name === "inspect_records"),
+    false,
+    "inspect_records must NOT be exposed on /mcp",
+  );
   assert.deepEqual(
     tools
       .filter((t) => visibility(t).includes("model"))
@@ -342,25 +643,81 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
   const runId = analyzed.result.structuredContent?.run_id;
   assert.ok(runId, `MCP analyze should return run_id: ${JSON.stringify(analyzed).slice(0, 600)}`);
 
+  // Calling removed inspect_records must be rejected.
+  const inspectAttempt = await mcpCall("tools/call", {
+    name: "inspect_records",
+    arguments: { run_id: runId, cell_coordinates: {} },
+  });
+  assert.ok(
+    inspectAttempt.error || inspectAttempt.result?.isError === true,
+    "inspect_records call on /mcp must be rejected",
+  );
+
   const shown = await mcpCall("tools/call", {
     name: "show_crystal_card",
     arguments: { run_id: runId },
   });
+  const widgetToken = shown.result._meta?.widget_token;
   assert.equal(shown.result._meta.payload.run_id, runId);
   assert.ok(
+    typeof widgetToken === "string" && widgetToken.length > 0,
+    "show_crystal_card must deliver _meta.widget_token",
+  );
+  assert.ok(
     !JSON.stringify(shown.result.content).includes('"rows"'),
-    "Card rows stay in private _meta, out of the model-visible content",
+    "Card rows stay in private _meta, out of model-visible content",
+  );
+  assert.ok(
+    !JSON.stringify(shown.result.structuredContent).includes(widgetToken) &&
+      !JSON.stringify(shown.result.content).includes(widgetToken),
+    "widget_token must never leak into structuredContent or content text",
   );
 
-  const exported = await mcpCall("tools/call", {
+  // App tools without widget_token must be rejected with isError: true.
+  const exportNoToken = await mcpCall("tools/call", {
     name: "export_csv",
     arguments: { run_id: runId },
   });
+  assert.equal(exportNoToken.result?.isError, true, "export_csv without widget_token must fail");
+
+  const rerunNoToken = await mcpCall("tools/call", {
+    name: "rerun_card",
+    arguments: { run_id: runId, clock: { kind: "point", at: "2026-10" } },
+  });
+  assert.equal(rerunNoToken.result?.isError, true, "rerun_card without widget_token must fail");
+
+  // App tools WITH valid widget_token succeed; rerun_card mints a fresh token for the new run_id.
+  const exported = await mcpCall("tools/call", {
+    name: "export_csv",
+    arguments: { run_id: runId, widget_token: widgetToken },
+  });
+  assert.ok(
+    !exported.result.isError,
+    `export_csv with widget_token failed: ${JSON.stringify(exported)}`,
+  );
   assert.match(exported.result.structuredContent.filename, /\.csv$/);
+
+  const rerun = await mcpCall("tools/call", {
+    name: "rerun_card",
+    arguments: {
+      run_id: runId,
+      clock: { kind: "point", at: "2026-10" },
+      widget_token: widgetToken,
+    },
+  });
+  assert.ok(!rerun.result.isError, `rerun_card with widget_token failed: ${JSON.stringify(rerun)}`);
+  const rerunId = rerun.result._meta?.payload?.run_id;
+  const rerunToken = rerun.result._meta?.widget_token;
+  assert.ok(rerunId && rerunId !== runId, "rerun_card must produce a new run_id");
+  assert.ok(
+    typeof rerunToken === "string" && rerunToken.length > 0 && rerunToken !== widgetToken,
+    "rerun_card must mint a fresh _meta.widget_token bound to the new run_id",
+  );
 
   const resource = await mcpCall("resources/read", { uri: "ui://pa/crystal.html" });
   assert.match(resource.result.contents[0].text, /<!doctype html>/i);
 
+  // Verify the built MCP widget carries _meta.widget_token on tool calls and omits drilldown UI.
   const crystalHtml = await readFile(new URL("../web/dist/widget/crystal.html", import.meta.url));
   await page.route("**/test-widget-host", (route) =>
     route.fulfill({ contentType: "text/html", body: "<!doctype html><main></main>" }),
@@ -369,33 +726,59 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
     route.fulfill({ contentType: "text/html", body: crystalHtml }),
   );
   await page.goto("/test-widget-host");
-  await page.evaluate((meta) => {
-    const frame = document.createElement("iframe");
-    frame.title = "crystal";
-    frame.style.width = "720px";
-    frame.style.height = "560px";
-    addEventListener("message", (e) => {
-      if (e.source !== frame.contentWindow || e.origin !== location.origin) return;
-      const send = (msg) => e.source.postMessage({ jsonrpc: "2.0", ...msg }, e.origin);
-      if (e.data.method === "ui/initialize") {
-        send({
-          id: e.data.id,
-          result: {
-            protocolVersion: e.data.params.protocolVersion,
-            hostInfo: { name: "Acceptance", version: "1" },
-            hostCapabilities: { openLinks: {} },
-            hostContext: { theme: "light" },
-          },
-        });
-      } else if (e.data.method === "ui/notifications/initialized") {
-        send({ method: "ui/notifications/tool-result", params: { content: [], _meta: meta } });
-      }
-    });
-    frame.src = "/widget/crystal.html";
-    document.body.append(frame);
-  }, shown.result._meta);
+  await page.evaluate(
+    ({ meta, exportedMeta }) => {
+      window.__widgetToolCalls = [];
+      const frame = document.createElement("iframe");
+      frame.title = "crystal";
+      frame.style.width = "720px";
+      frame.style.height = "560px";
+      addEventListener("message", (e) => {
+        if (e.source !== frame.contentWindow || e.origin !== location.origin) return;
+        const send = (msg) => e.source.postMessage({ jsonrpc: "2.0", ...msg }, e.origin);
+        if (e.data.method === "ui/initialize") {
+          send({
+            id: e.data.id,
+            result: {
+              protocolVersion: e.data.params.protocolVersion,
+              hostInfo: { name: "Acceptance", version: "1" },
+              hostCapabilities: { openLinks: {} },
+              hostContext: { theme: "light" },
+            },
+          });
+        } else if (e.data.method === "ui/notifications/initialized") {
+          send({ method: "ui/notifications/tool-result", params: { content: [], _meta: meta } });
+        } else if (e.data.method === "tools/call") {
+          window.__widgetToolCalls.push(e.data.params);
+          if (e.data.params?.name === "export_csv") {
+            send({
+              id: e.data.id,
+              result: { content: [], _meta: exportedMeta },
+            });
+          }
+        }
+      });
+      frame.src = "/widget/crystal.html";
+      document.body.append(frame);
+    },
+    { meta: shown.result._meta, exportedMeta: exported.result._meta },
+  );
   const widget = page.frameLocator('iframe[title="crystal"]');
   await widget.getByRole("heading", { name: "在职人数（按组织）" }).waitFor();
+  await button(widget, "表格").click();
+  await widget.locator("tbody tr").first().waitFor();
+  assert.equal(
+    await widget.locator('button[title="查看构成记录"]').count(),
+    0,
+    "MCP widget must never render real-name drilldown buttons",
+  );
+  const widgetDownload = page.waitForEvent("download");
+  await button(widget, "导出 CSV").click();
+  assert.match((await widgetDownload).suggestedFilename(), /\.csv$/);
+  const calls = await page.evaluate(() => window.__widgetToolCalls);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "export_csv");
+  assert.equal(calls[0].arguments.widget_token, widgetToken);
 }
 
 async function verifyMobileAndDarkTheme(page, boardPath) {
@@ -422,6 +805,7 @@ async function verifyMobileAndDarkTheme(page, boardPath) {
 }
 
 async function main() {
+  const mockLlm = await startMockOpenAiServer();
   const socket = createServer();
   socket.listen(0, "127.0.0.1");
   await once(socket, "listening");
@@ -441,10 +825,9 @@ async function main() {
     PA_SEMANTIC_PACKAGE_DIR: "demo",
     PA_SEMANTIC_DATA_DIR: process.env.PA_DEMO_DATA_DIR || "data/demo_semantic_data",
     PA_WEB_DIR: "web/dist",
-    // The acceptance run covers the quick-launcher Studio; the agent loop has its own tests.
-    PA_AGENT_BASE_URL: "",
-    PA_AGENT_API_KEY: "",
-    PA_AGENT_MODEL: "",
+    PA_AGENT_BASE_URL: mockLlm.baseUrl,
+    PA_AGENT_API_KEY: "acceptance-mock-key",
+    PA_AGENT_MODEL: "acceptance-mock-model",
   };
   let server;
   let browser;
@@ -494,12 +877,19 @@ async function main() {
           errors.push(`console.error: ${msg.text()}`);
         }
       });
-      context.on("page", (p) =>
+      context.on("page", (p) => {
         p.on("pageerror", (e) => {
           console.error("[BROWSER pageerror]", e.message);
           errors.push(`pageerror: ${e.message}`);
-        }),
-      );
+        });
+        p.on("response", (res) => {
+          if (res.status() >= 400) {
+            const entry = `http.${res.status()}: ${res.request().method()} ${res.url()}`;
+            console.error("[BROWSER http error]", entry);
+            errors.push(entry);
+          }
+        });
+      });
       context.setDefaultTimeout(15000);
       return context.newPage();
     }
@@ -508,13 +898,18 @@ async function main() {
     const viewer = await newPage();
 
     await login(admin, "/units", adminEmail);
-    await verifyUnitsAndStudio(admin);
+    await verifyUnitsStudioAndDrilldown(admin);
     console.log(
-      "✓ 积木库 → 工作台: certified run, CSV export, drilldown, 3-pin save & quick launcher",
+      "✓ 积木库 → 工作台: certified run, CSV export, mandatory real-name drilldown & 3-pin save",
     );
 
-    await verifyAgentRoute(admin, baseURL);
-    console.log("✓ /api/agent/stream requires a session and reports an unconfigured model");
+    await verifyAgentForkBaselineAndCrystallize(admin, baseURL);
+    console.log("✓ Web Agent SSE → fork → baseline delta comparison → crystallize → /units");
+
+    await verifyDeterministicCapsulesAndTrend(admin, mockLlm);
+    console.log(
+      "✓ Deterministic parameter capsule (right-censoring) + 6-month trend ECharts (0 LLM)",
+    );
 
     await verifyPalette(admin, dashboard.title, dashboard.id);
     console.log("✓ Cmd+K palette navigates to boards");
@@ -522,21 +917,27 @@ async function main() {
     await verifyConsent(admin, baseURL);
     console.log("✓ Server-verified OAuth consent with client_id & redirect_uri");
 
-    await verifyBoards(admin, dashboard, report);
-    console.log("✓ 画布: viewport, add card & safe Markdown tile, frozen report, create & archive");
+    await verifyBoardsAndFreezeCow(admin, dashboard, report);
+    console.log(
+      "✓ 画布: viewport, safe Markdown, report locked-card guard & copy-on-write freezeAsReport isolation",
+    );
 
     const boardPath = `/boards/${dashboard.id}`;
     await verifyAdminAndViewer(admin, viewer, boardPath);
-    console.log("✓ 系统管理: self-protection, governance, terms, audit, scoped viewer & live ban");
+    console.log(
+      "✓ 系统管理: self-protection, restricted_detail role gating, governance, terms, audit, scoped viewer & live ban",
+    );
 
     await verifyMcpAndWidget(admin, baseURL, apiKey);
-    console.log("✓ Unified /mcp: model/app tool split, private card payload, CSV & crystal widget");
+    console.log(
+      "✓ Unified /mcp: no inspect_records, cryptographic widget_token, rerun token minting & widget token relay",
+    );
 
     await verifyMobileAndDarkTheme(admin, boardPath);
     console.log("✓ Mobile viewport & dark theme verification");
 
-    assert.deepEqual(errors, [], `Unexpected browser errors:\n${errors.join("\n")}`);
-    console.log("ALL E2E ACCEPTANCE CHECKS PASSED (0 browser errors)");
+    assert.deepEqual(errors, [], `Unexpected browser/network errors:\n${errors.join("\n")}`);
+    console.log("ALL E2E ACCEPTANCE CHECKS PASSED (0 browser & HTTP>=400 errors)");
   } finally {
     await browser?.close();
     if (server && server.exitCode === null && server.signalCode === null) {
@@ -544,6 +945,7 @@ async function main() {
       server.kill("SIGTERM");
       await stopped;
     }
+    await mockLlm.close();
     await rm(dir, { recursive: true, force: true });
   }
 }

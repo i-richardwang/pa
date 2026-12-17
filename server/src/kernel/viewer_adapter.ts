@@ -12,7 +12,7 @@ import {
   type UnitResolver,
   type ViewerContext,
 } from "@pa/kernel";
-import { orgGrant, type Principal } from "../platform/principal.ts";
+import { orgGrant, pathCoveredByOrgs, type Principal } from "../platform/principal.ts";
 
 /** Every sensitivity domain the policy declares on a source or column. */
 export function policySensitivities(policy: GovernancePolicy): string[] {
@@ -31,8 +31,9 @@ export function principalToViewer(
   principal: Principal,
   policy: GovernancePolicy,
   deptPathIndex?: ReadonlyMap<string, string[]>,
+  orgsByDeptPath?: ReadonlyMap<string, ReadonlySet<string>>,
 ): ViewerContext {
-  const grant = orgGrant(principal, deptPathIndex);
+  const grant = orgGrant(principal, deptPathIndex, orgsByDeptPath);
   return {
     viewer_id: principal.userId,
     authorized_orgs: grant.all ? ["*"] : grant.orgs,
@@ -148,7 +149,11 @@ export function unitVisibleToViewer(
 const covers = (paths: string[], path: string) => paths.some((p) => path.startsWith(p));
 
 /** `current` can see everything `recorded` could: org scope, sensitivities and real-name drilldown. */
-export function viewerSubsumes(current: ViewerContext, recorded: ViewerContext): boolean {
+export function viewerSubsumes(
+  current: ViewerContext,
+  recorded: ViewerContext,
+  orgsByDeptPath?: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
   const caps = current.capabilities;
   if (!recorded.capabilities.sensitivities.every((t) => caps.sensitivities.includes(t)))
     return false;
@@ -158,6 +163,8 @@ export function viewerSubsumes(current: ViewerContext, recorded: ViewerContext):
   const paths = current.authorized_dept_paths ?? [];
   return (
     recorded.authorized_orgs.every((o) => current.authorized_orgs.includes(o)) &&
-    (recorded.authorized_dept_paths ?? []).every((p) => covers(paths, p))
+    (recorded.authorized_dept_paths ?? []).every(
+      (p) => covers(paths, p) || pathCoveredByOrgs(p, current.authorized_orgs, orgsByDeptPath),
+    )
   );
 }

@@ -1,7 +1,7 @@
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { formatSensitiveScope } from "#/features/auth";
+import { formatSensitiveScope, ROLE_LABELS } from "#/features/auth";
 import { errorText } from "#/lib/errors";
 import { governanceQueryOptions, workspaceQueryOptions } from "#/queries";
 import {
@@ -122,9 +122,16 @@ export function GovernancePanel(): ReactElement {
           ) : (
             <ul className="flex flex-col gap-1 px-4 pb-4">
               {info.grantable_sensitivities.map((domain) => (
-                <li className="flex items-center justify-between gap-2 text-xs" key={domain}>
-                  <span className="text-primary">{formatSensitiveScope(domain)}</span>
-                  <span className="font-mono text-secondary text-2xs">{domain}</span>
+                <li className="flex items-center justify-between gap-2 text-xs" key={domain.id}>
+                  <span className="flex items-center gap-1.5 text-primary">
+                    {formatSensitiveScope(domain.id)}
+                    {domain.allowed_roles ? (
+                      <Badge>
+                        仅限{domain.allowed_roles.map((r) => ROLE_LABELS[r]).join("、")}
+                      </Badge>
+                    ) : null}
+                  </span>
+                  <span className="font-mono text-secondary text-2xs">{domain.id}</span>
                 </li>
               ))}
             </ul>

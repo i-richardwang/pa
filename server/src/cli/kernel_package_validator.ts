@@ -176,11 +176,18 @@ async function verifyWatermarks(
         continue;
       const latest = await latestPeriod(conn, source);
       const len = Math.min(mark.length, periodLength(source));
-      if (latest === null || latest.slice(0, len) < mark.slice(0, len))
+      const target = mark.slice(0, len);
+      if (latest === null || latest.slice(0, len) < target)
         fail(
           scope,
           `发布水位线 ${mark} 晚于实际数据的最新时点 ${latest ?? "（无数据）"}，会在无数据的时点虚构状态`,
           "修正发布清单的水位线，或补齐该时点的数据",
+        );
+      else if (!(await hasPeriod(conn, source, target)))
+        fail(
+          scope,
+          `发布水位线声明的时点 ${mark} 在实际数据中不存在（实际最新时点 ${latest}），会在该时点虚构空状态`,
+          "补齐水位线对应时点的数据，或修正发布清单中的水位线",
         );
     }
   } finally {
@@ -190,6 +197,10 @@ async function verifyWatermarks(
 
 function periodLength(source: SourceSpec): number {
   return source.time_grain === "year" ? 4 : source.time_grain === "month" ? 7 : 10;
+}
+
+function periodFormat(length: number): string {
+  return length <= 4 ? "%Y" : length <= 7 ? "%Y-%m" : "%Y-%m-%d";
 }
 
 async function latestPeriod(
@@ -203,6 +214,20 @@ async function latestPeriod(
   );
   const latest = reader.getRowObjectsJson()[0]?.latest;
   return typeof latest === "string" ? latest : null;
+}
+
+async function hasPeriod(
+  conn: Awaited<ReturnType<DuckDBInstance["connect"]>>,
+  source: SourceSpec,
+  target: string,
+): Promise<boolean> {
+  const column = `"${source.time_column.replaceAll('"', '""')}"`;
+  const format = periodFormat(target.length);
+  const reader = await conn.runAndReadAll(
+    `SELECT count(*) AS n FROM read_parquet($1) WHERE strftime(${column}, '${format}') = $2`,
+    [source.table_ref, target],
+  );
+  return Number(reader.getRowObjectsJson()[0]?.n ?? 0) > 0;
 }
 
 /** Every catalog source must be governed by the effective policy, and the policy only by sources. */

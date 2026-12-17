@@ -4,6 +4,7 @@ import type {
   KernelOrgDirectoryView,
   OrgScope,
 } from "@pa/kernel/protocol";
+import type { GrantableSensitivity } from "#/queries";
 import type { SortState } from "#/ui/index";
 import type { RoleFilterValue, UserRole } from "./users_guard";
 
@@ -74,6 +75,23 @@ export function toggleSensitiveScope(
     return selectedScopes.filter((item) => item !== domainId);
   }
   return selectedScopes.includes(domainId) ? [...selectedScopes] : [...selectedScopes, domainId];
+}
+
+export function isDomainGrantableForRole(domain: GrantableSensitivity, role: UserRole): boolean {
+  return !domain.allowed_roles || domain.allowed_roles.includes(role);
+}
+
+/** Drops sensitive scopes not permitted for `role`, matching server-side `grantableBy` rules. */
+export function pruneSensitiveScopesForRole(
+  selectedScopes: readonly string[],
+  domains: readonly GrantableSensitivity[],
+  role: UserRole,
+): string[] {
+  const disallowed = new Set(
+    domains.filter((domain) => !isDomainGrantableForRole(domain, role)).map((domain) => domain.id),
+  );
+  if (disallowed.size === 0) return [...selectedScopes];
+  return selectedScopes.filter((scope) => !disallowed.has(scope));
 }
 
 export function resolveOrgScopeForMode(mode: unknown): OrgScope | null {

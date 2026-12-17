@@ -5,7 +5,7 @@ import { KeyRoundIcon, PlusIcon, ShieldIcon, UserCheckIcon, UserXIcon } from "lu
 import { type ReactElement, useEffect, useMemo, useState } from "react";
 import { formatSensitiveScope } from "#/features/auth";
 import { errorText } from "#/lib/errors";
-import { usersQueryOptions } from "#/queries";
+import { type GrantableSensitivity, usersQueryOptions } from "#/queries";
 import {
   Alert,
   AlertTitle,
@@ -62,7 +62,7 @@ export function UsersPanel({
 }: {
   authEnabled: boolean;
   directory: KernelOrgDirectoryView | undefined;
-  sensitivities: readonly string[];
+  sensitivities: readonly GrantableSensitivity[];
   currentPrincipal: PrincipalView;
 }): ReactElement {
   const [roleFilter, setRoleFilter] = useState<RoleFilterValue>("all");

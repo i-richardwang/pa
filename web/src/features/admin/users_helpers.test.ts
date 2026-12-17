@@ -4,8 +4,10 @@ import {
   buildUsersQueryParams,
   canSubmitCreateUser,
   DEFAULT_USER_SORT,
+  isDomainGrantableForRole,
   isUserRole,
   nextUserSort,
+  pruneSensitiveScopesForRole,
   resolveOrgScopeForMode,
   toggleSensitiveScope,
   USERS_PAGE_SIZE,
@@ -111,5 +113,23 @@ describe("users_helpers", () => {
 
     expect(buildDepartmentNameMap(directory).get("d_ai")).toBe("人工智能实验室");
     expect(buildDepartmentNameMap(undefined).size).toBe(0);
+  });
+
+  test("restricted_detail 等角色限定敏感域仅允许 analyst/admin，降级 viewer 时自动剔除", () => {
+    const domains = [
+      { id: "restricted_plan" },
+      { id: "restricted_detail", allowed_roles: ["analyst" as const, "admin" as const] },
+    ];
+    expect(isDomainGrantableForRole(domains[0]!, "viewer")).toBe(true);
+    expect(isDomainGrantableForRole(domains[1]!, "viewer")).toBe(false);
+    expect(isDomainGrantableForRole(domains[1]!, "analyst")).toBe(true);
+    expect(isDomainGrantableForRole(domains[1]!, "admin")).toBe(true);
+
+    expect(
+      pruneSensitiveScopesForRole(["restricted_plan", "restricted_detail"], domains, "viewer"),
+    ).toEqual(["restricted_plan"]);
+    expect(
+      pruneSensitiveScopesForRole(["restricted_plan", "restricted_detail"], domains, "analyst"),
+    ).toEqual(["restricted_plan", "restricted_detail"]);
   });
 });

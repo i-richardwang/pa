@@ -215,6 +215,8 @@ export interface TileDriftComparison {
   diff?: DiffSummary;
   pinned: CrystalBoxPayload;
   latest: CrystalBoxPayload;
+  /** False when key columns differ or no numeric measure is shared between the two runs. */
+  comparable: boolean;
   deltas: BaselineDeltaEntry[];
   suppressed_delta_count: number;
 }
@@ -256,6 +258,11 @@ export interface AgentTurnRecord {
   created_at: string;
 }
 
+export interface AgentTurnView extends Omit<AgentTurnRecord, "run_ids"> {
+  cards: AgentCard[];
+  redacted?: boolean;
+}
+
 export interface AgentSessionView extends AgentSessionRecord {
-  turns: (Omit<AgentTurnRecord, "run_ids"> & { cards: AgentCard[] })[];
+  turns: AgentTurnView[];
 }

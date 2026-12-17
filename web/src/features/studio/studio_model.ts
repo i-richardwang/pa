@@ -38,6 +38,7 @@ export type ChatTurn = {
   tools: ChatTool[];
   cards: ChatCard[];
   error?: string;
+  redacted?: boolean;
 };
 
 export function userTurn(key: string, text: string): ChatTurn {
@@ -98,6 +99,7 @@ export function turnsFromSession(session: AgentSessionView): ChatTurn[] {
         ? { run_id: card.run_id, payload: null, reason: card.reason }
         : { run_id: card.run_id, payload: card.payload },
     ),
+    redacted: Boolean(turn.redacted),
   }));
 }
 
@@ -187,4 +189,90 @@ export function suggestAssertion(payload: CrystalBoxPayload): AssertionDraft | n
 export function suggestUnitId(payload: CrystalBoxPayload): string {
   const base = payload.unit_id.replace(/[^a-z0-9_]/g, "_").replace(/^[^a-z]+/, "u_");
   return payload.trust_badge === "certified" ? `${base}_v2` : base;
+}
+
+export type LiftParamScalarType = "string" | "number" | "boolean" | "date" | "month" | "year";
+
+export const LIFT_PARAM_TYPE_OPTIONS: ReadonlyArray<{
+  value: LiftParamScalarType;
+  label: string;
+}> = [
+  { value: "string", label: "文本" },
+  { value: "number", label: "数值" },
+  { value: "year", label: "年份" },
+  { value: "month", label: "月份" },
+  { value: "date", label: "日期" },
+  { value: "boolean", label: "布尔" },
+];
+
+export type LiftParamDraft = {
+  key: string;
+  name: string;
+  type: LiftParamScalarType;
+  title: string;
+  valueText: string;
+  nodeIdsText: string;
+};
+
+export type ParsedLiftParam = {
+  name: string;
+  type: LiftParamScalarType;
+  title: string;
+  value: Scalar;
+  node_ids?: string[];
+};
+
+const LIFT_IDENT = /^[a-z][a-z0-9_]*$/;
+
+export function parseLiftParamDrafts(
+  drafts: readonly LiftParamDraft[],
+): { ok: true; value: ParsedLiftParam[] } | { ok: false; error: string } {
+  const seen = new Set<string>();
+  const parsed: ParsedLiftParam[] = [];
+  for (const draft of drafts) {
+    const name = draft.name.trim();
+    const title = draft.title.trim();
+    const rawValue = draft.valueText.trim();
+    if (!LIFT_IDENT.test(name)) {
+      return { ok: false, error: "参数名必须为小写 ASCII snake_case（如 target_city）" };
+    }
+    if (seen.has(name)) {
+      return { ok: false, error: `参数名「${name}」重复` };
+    }
+    seen.add(name);
+    if (!title) {
+      return { ok: false, error: `参数「${name}」缺少中文标题` };
+    }
+    let value: Scalar;
+    if (draft.type === "number" || draft.type === "year") {
+      if (!rawValue) return { ok: false, error: `参数「${name}」缺少字面量数值` };
+      const num = Number(rawValue);
+      if (!Number.isFinite(num) || (draft.type === "year" && !Number.isInteger(num))) {
+        return {
+          ok: false,
+          error: `参数「${name}」的字面量不是合法${draft.type === "year" ? "年份整数" : "数值"}`,
+        };
+      }
+      value = num;
+    } else if (draft.type === "boolean") {
+      if (rawValue === "true") value = true;
+      else if (rawValue === "false") value = false;
+      else return { ok: false, error: `参数「${name}」的布尔字面量请填写 true 或 false` };
+    } else {
+      if (!rawValue) return { ok: false, error: `参数「${name}」缺少要提升的字面量原值` };
+      value = rawValue;
+    }
+    const nodeIds = draft.nodeIdsText
+      .split(/[,，\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    parsed.push({
+      name,
+      type: draft.type,
+      title,
+      value,
+      ...(nodeIds.length > 0 && { node_ids: nodeIds }),
+    });
+  }
+  return { ok: true, value: parsed };
 }

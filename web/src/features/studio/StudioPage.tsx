@@ -120,19 +120,25 @@ export function StudioPage({
     });
   }, [search.fork, contextReady, agentEnabled, launchUnit]);
 
+  const launchArtifact = useCallback(
+    (artifactId: string) => {
+      setLaunching(artifactId);
+      setLaunchError(null);
+      mutateArtifact(
+        { artifact_id: artifactId },
+        {
+          onSuccess: (result) => showCard(result.payload, result.resolved_pins),
+          onError: (error) => setLaunchError(errorText(error) ?? "打开已存卡片失败"),
+          onSettled: () => setLaunching(null),
+        },
+      );
+    },
+    [mutateArtifact, showCard],
+  );
+
   useEffect(() => {
-    if (!search.artifact) return;
-    setLaunching(search.artifact);
-    setLaunchError(null);
-    mutateArtifact(
-      { artifact_id: search.artifact },
-      {
-        onSuccess: (result) => showCard(result.payload, result.resolved_pins),
-        onError: (error) => setLaunchError(errorText(error) ?? "打开已存卡片失败"),
-        onSettled: () => setLaunching(null),
-      },
-    );
-  }, [search.artifact, mutateArtifact, showCard]);
+    if (search.artifact) launchArtifact(search.artifact);
+  }, [search.artifact, launchArtifact]);
 
   function askAgent(next: CrystalAgentHandoff): void {
     if (!agentEnabled) {
@@ -158,7 +164,11 @@ export function StudioPage({
             sessionId={search.session}
           />
         ) : (
-          <QuickLauncher onRun={(unitId) => launchUnit(unitId)} runningId={launching} />
+          <QuickLauncher
+            onRun={(unitId) => launchUnit(unitId)}
+            onRunArtifact={(artifactId) => launchArtifact(artifactId)}
+            runningId={launching}
+          />
         )}
       </aside>
 

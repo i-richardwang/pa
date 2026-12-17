@@ -6,7 +6,11 @@ import type {
 } from "@pa/kernel/protocol";
 import { type FormEvent, type ReactElement, useEffect, useId, useState } from "react";
 import { errorText } from "#/lib/errors";
-import { useCreateUserMutation, useUpdateUserAuthMutation } from "#/queries";
+import {
+  type GrantableSensitivity,
+  useCreateUserMutation,
+  useUpdateUserAuthMutation,
+} from "#/queries";
 import {
   Alert,
   AlertTitle,
@@ -46,7 +50,12 @@ import {
   USER_ROLE_OPTIONS,
   type UserRole,
 } from "./users_guard";
-import { canSubmitCreateUser, isUserRole, MIN_PASSWORD_LENGTH } from "./users_helpers";
+import {
+  canSubmitCreateUser,
+  isUserRole,
+  MIN_PASSWORD_LENGTH,
+  pruneSensitiveScopesForRole,
+} from "./users_helpers";
 
 export function CreateUserDialog({
   open,
@@ -57,7 +66,7 @@ export function CreateUserDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   directory: KernelOrgDirectoryView | undefined;
-  sensitivities: readonly string[];
+  sensitivities: readonly GrantableSensitivity[];
 }): ReactElement {
   const idPrefix = useId();
   const createMutation = useCreateUserMutation();
@@ -91,7 +100,7 @@ export function CreateUserDialog({
         password,
         role,
         orgScope,
-        sensitiveScopes,
+        sensitiveScopes: pruneSensitiveScopesForRole(sensitiveScopes, sensitivities, role),
       });
       toastManager.add({ type: "success", title: `已创建用户「${created.name}」` });
       onOpenChange(false);
@@ -164,7 +173,12 @@ export function CreateUserDialog({
                 <Select
                   items={USER_ROLE_OPTIONS}
                   onValueChange={(next) => {
-                    if (isUserRole(next)) setRole(next);
+                    if (isUserRole(next)) {
+                      setRole(next);
+                      setSensitiveScopes((current) =>
+                        pruneSensitiveScopesForRole(current, sensitivities, next),
+                      );
+                    }
                   }}
                   value={role}
                 >
@@ -196,6 +210,7 @@ export function CreateUserDialog({
                   domains={sensitivities}
                   idPrefix={idPrefix}
                   onChange={setSensitiveScopes}
+                  role={role}
                   selectedScopes={sensitiveScopes}
                 />
               </SheetSection>
@@ -227,7 +242,7 @@ export function EditAuthorizationSheet({
 }: {
   user: AdminUser | null;
   directory: KernelOrgDirectoryView | undefined;
-  sensitivities: readonly string[];
+  sensitivities: readonly GrantableSensitivity[];
   currentPrincipal: PrincipalView;
   onClose: () => void;
 }): ReactElement {
@@ -254,6 +269,7 @@ export function EditAuthorizationSheet({
     const guard = guardSelfRoleChange(user.id, currentPrincipal.userId, nextRole);
     if (!guard.allowed) return;
     setRole(nextRole);
+    setSensitiveScopes((current) => pruneSensitiveScopesForRole(current, sensitivities, nextRole));
   }
 
   async function handleSubmit(event: FormEvent): Promise<void> {
@@ -267,7 +283,7 @@ export function EditAuthorizationSheet({
         id: user.id,
         role,
         orgScope,
-        sensitiveScopes,
+        sensitiveScopes: pruneSensitiveScopesForRole(sensitiveScopes, sensitivities, role),
       });
       toastManager.add({ type: "success", title: `已更新「${user.name}」的权限配置` });
       onClose();
@@ -346,6 +362,7 @@ export function EditAuthorizationSheet({
                     domains={sensitivities}
                     idPrefix={idPrefix}
                     onChange={setSensitiveScopes}
+                    role={role}
                     selectedScopes={sensitiveScopes}
                   />
                 </SheetSection>

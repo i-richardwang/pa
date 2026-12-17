@@ -47,7 +47,10 @@ export function useCreateBoardMutation() {
  */
 function useBoardMutation<T>(
   run: (input: T) => Promise<{ id: string }>,
-  { repinsTiles }: { repinsTiles: boolean },
+  {
+    repinsTiles,
+    invalidatesArtifacts = false,
+  }: { repinsTiles: boolean; invalidatesArtifacts?: boolean },
 ) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -58,6 +61,9 @@ function useBoardMutation<T>(
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.boards.lists, refetchType: "all" }),
         queryClient.invalidateQueries({ queryKey: queryKeys.boards.detail(board.id) }),
+        ...(invalidatesArtifacts
+          ? [queryClient.invalidateQueries({ queryKey: queryKeys.artifacts.all })]
+          : []),
       ]);
     },
   });
@@ -77,7 +83,10 @@ export function useArchiveBoardMutation() {
 }
 
 export function useFreezeBoardMutation() {
-  return useBoardMutation((id: string) => freezeBoardFn({ data: { id } }), { repinsTiles: true });
+  return useBoardMutation((id: string) => freezeBoardFn({ data: { id } }), {
+    repinsTiles: true,
+    invalidatesArtifacts: true,
+  });
 }
 
 export function useUpgradeTileMutation() {
@@ -86,7 +95,7 @@ export function useUpgradeTileMutation() {
       await upgradeTilePinFn({ data: input });
       return { id: input.board_id };
     },
-    { repinsTiles: true },
+    { repinsTiles: true, invalidatesArtifacts: true },
   );
 }
 

@@ -4,6 +4,7 @@ import { readConfig, type Config } from "./config.ts";
 import { type Accounts, createAuthentication, openAuth } from "./core/auth.ts";
 import { createPlatformServices } from "./core/services.ts";
 import { KernelBoardService } from "./kernel/boards.ts";
+import { deriveWidgetSecret } from "./kernel/mcp.ts";
 import { KernelService } from "./kernel/service.ts";
 import { createKernelToolSurface } from "./kernel/tools.ts";
 import { migrateDatabase } from "./storage/migrator.ts";
@@ -41,6 +42,7 @@ export async function openRuntime(config: Config = readConfig()) {
       db,
       config,
       kernel: live,
+      widgetSecret: deriveWidgetSecret(config.authSecret),
       boards: new KernelBoardService({ db, kernel: live }),
       agent: config.agent
         ? new KernelAgentService({
@@ -48,6 +50,8 @@ export async function openRuntime(config: Config = readConfig()) {
             provider: createOpenAiCompatibleProvider(config.agent),
             db,
             resolveCard: (principal, runId) => live.getCrystalPayload(principal, runId),
+            snapshotViewer: (principal) => live.viewerSnapshot(principal),
+            viewerCovers: (principal, recorded) => live.viewerCovers(principal, recorded),
             maxSteps: config.agent.maxSteps,
           })
         : undefined,

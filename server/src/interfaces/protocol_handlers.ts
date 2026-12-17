@@ -75,7 +75,10 @@ async function readJsonObject(request: Request) {
     throw new ValidationError("请求内容必须是 JSON 对象");
   }
 }
-type Dependencies = Pick<Runtime, "config" | "db" | "kernel" | "agent" | "identity" | "auth">;
+type Dependencies = Pick<
+  Runtime,
+  "config" | "db" | "kernel" | "widgetSecret" | "agent" | "identity" | "auth"
+>;
 type Action = (r: Request, rt: Dependencies) => Response | Promise<Response>;
 function handler(
   action: Action,
@@ -151,7 +154,9 @@ export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
     ),
     handleMcp: handler(
       (req, rt) =>
-        rt.identity.mcp(req, (p) => serveKernelMcp(req, p, rt.kernel, !!rt.auth, rt.config.webDir)),
+        rt.identity.mcp(req, (p) =>
+          serveKernelMcp(req, p, rt.kernel, !!rt.auth, rt.config.webDir, rt.widgetSecret),
+        ),
       ["GET", "POST", "DELETE"],
       runtime,
       true,

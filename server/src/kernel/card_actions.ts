@@ -23,6 +23,22 @@ function rowIndex(rows: KernelRow[], keys: string[]): Map<string, KernelRow | nu
   return index;
 }
 
+/** Whether both payloads share identical key columns and at least one shared numeric measure. */
+export function payloadsComparable(
+  derived: CrystalBoxPayload,
+  baseline: CrystalBoxPayload,
+): boolean {
+  const keys = keyColumns(derived);
+  const baselineKeys = new Set(keyColumns(baseline));
+  if (keys.length !== baselineKeys.size || keys.some((k) => !baselineKeys.has(k))) return false;
+  const baselineMeasures = new Set(
+    baseline.columns.filter((c) => c.role === "measure" && c.scalar === "number").map((c) => c.key),
+  );
+  return derived.columns.some(
+    (c) => c.role === "measure" && c.scalar === "number" && baselineMeasures.has(c.key),
+  );
+}
+
 /**
  * Deltas over the numeric measures both payloads share, for rows aligned on an identical
  * clock/dimension key set. A cell suppressed on either side never yields a delta.

@@ -22,7 +22,7 @@ import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import { PRINCIPALS, withKernel } from "./kernel_fixture.ts";
 
 const { admin, analystA } = PRINCIPALS;
-const APP_ONLY = ["compare_baseline", "export_csv", "inspect_records", "rerun_card"];
+const APP_ONLY = ["compare_baseline", "export_csv", "rerun_card"];
 
 function ok(result: AnalyzeResult): AnalyzeSuccess {
   assert.ok(result.ok, JSON.stringify(!result.ok && result.diagnostics));
@@ -116,7 +116,11 @@ test("the tool surface keeps app-only card tools out of every model-visible list
       "show_crystal_card",
     ]);
     assert.deepEqual(names(surface.appTools), APP_ONLY);
-    assert.equal(surface.allTools.length, 9);
+    assert.equal(surface.allTools.length, 8);
+    assert.equal(
+      surface.allTools.some((t) => t.name === "inspect_records"),
+      false,
+    );
     assert.ok(surface.modelTools.every((t) => t.visibility === "model"));
     assert.ok(surface.appTools.every((t) => t.visibility === "app"));
     assert.equal(surface.instructions, KERNEL_AGENT_INSTRUCTIONS);
@@ -443,7 +447,7 @@ test("crystalCsv quotes RFC 4180 fields and neutralizes spreadsheet formulas", (
   assert.equal(csvFilename("...", "r1"), "pa_export_r1.csv");
 });
 
-async function rpc(
+async function rpcEnvelope(
   service: KernelService,
   p: Principal,
   webDir: string,
@@ -466,7 +470,7 @@ async function rpc(
   );
   const body = await response.text();
   assert.equal(response.status, 200, body);
-  const data = JSON.parse(
+  return JSON.parse(
     body.startsWith("{")
       ? body
       : (body
@@ -474,11 +478,21 @@ async function rpc(
           .find((l) => l.startsWith("data:"))
           ?.slice(5) ?? "{}"),
   );
+}
+
+async function rpc(
+  service: KernelService,
+  p: Principal,
+  webDir: string,
+  method: string,
+  params: unknown,
+) {
+  const data = await rpcEnvelope(service, p, webDir, method, params);
   assert.ok(!data.error, JSON.stringify(data.error));
   return data.result;
 }
 
-test("/mcp serves rerun_card, compare_baseline and export_csv as app-only tools with private payloads", () =>
+test("/mcp serves only aggregate app tools gated by cryptographic widget_token and never exposes inspect_records", () =>
   withKernel(async ({ service, webDir }) => {
     const call = (p: Principal, name: string, args: unknown) =>
       rpc(service, p, webDir, "tools/call", { name, arguments: args });
@@ -486,18 +500,64 @@ test("/mcp serves rerun_card, compare_baseline and export_csv as app-only tools 
     const meta = new Map<string, { ui?: { visibility?: string[] } }>(
       listed.tools.map((t: { name: string; _meta: never }) => [t.name, t._meta]),
     );
+    assert.equal(listed.tools.length, 8);
+    assert.equal(meta.has("inspect_records"), false);
     for (const name of APP_ONLY) assert.deepEqual(meta.get(name)?.ui?.visibility, ["app"], name);
     for (const name of ["discover_workspace", "analyze", "crystallize", "manage_artifacts"])
       assert.equal(meta.get(name)?.ui, undefined, name);
     assert.deepEqual(meta.get("show_crystal_card")?.ui?.visibility, ["model"]);
 
     const point = ok(await certified(service, admin));
+    // Calling inspect_records on /mcp is rejected because the tool is physically absent.
+    const drillAttempt = await rpcEnvelope(service, admin, webDir, "tools/call", {
+      name: "inspect_records",
+      arguments: { run_id: point.run_id, cell_coordinates: { org_name: "Org A" } },
+    });
+    assert.ok(drillAttempt.error ?? drillAttempt.result?.isError);
+
+    // Without a widget_token or with a forged token, every aggregate app tool fails with FORBIDDEN.
+    for (const [toolName, args] of [
+      ["rerun_card", { run_id: point.run_id }],
+      ["compare_baseline", { run_id: point.run_id }],
+      ["export_csv", { run_id: point.run_id }],
+    ] as const) {
+      const missing = await call(admin, toolName, args);
+      assert.equal(missing.isError, true, toolName);
+      assert.equal(JSON.parse(missing.content[0].text).code, "FORBIDDEN", toolName);
+      const forged = await call(admin, toolName, { ...args, widget_token: "forged-token" });
+      assert.equal(forged.isError, true, toolName);
+      assert.equal(JSON.parse(forged.content[0].text).code, "FORBIDDEN", toolName);
+    }
+
+    // show_crystal_card delivers _meta.widget_token strictly outside content and structuredContent.
+    const shown = await call(admin, "show_crystal_card", { run_id: point.run_id });
+    const pointToken = shown._meta.widget_token as string;
+    assert.equal(typeof pointToken, "string");
+    assert.ok(pointToken.length >= 32);
+    assert.equal(
+      JSON.stringify([shown.content, shown.structuredContent]).includes(pointToken),
+      false,
+    );
+
+    // Another user cannot reuse admin's widget_token.
+    const wrongUser = await call(analystA, "export_csv", {
+      run_id: point.run_id,
+      widget_token: pointToken,
+    });
+    assert.equal(wrongUser.isError, true);
+    assert.equal(JSON.parse(wrongUser.content[0].text).code, "FORBIDDEN");
+
+    // Genuine widget_token unlocks rerun_card and mints a fresh token for the new run_id.
     const rerun = await call(admin, "rerun_card", {
       run_id: point.run_id,
+      widget_token: pointToken,
       clock: { kind: "range", from: "2026-09", to: "2026-10", grain: "month" },
     });
     assert.equal(rerun.isError, undefined, JSON.stringify(rerun));
     const payload = CrystalBoxPayloadSchema.parse(rerun._meta.payload);
+    const rerunToken = rerun._meta.widget_token as string;
+    assert.equal(typeof rerunToken, "string");
+    assert.notEqual(rerunToken, pointToken);
     assert.deepEqual(payload.meta.clock_points, ["2026-09", "2026-10"]);
     assert.deepEqual(rerun.structuredContent, {
       run_id: payload.run_id,
@@ -505,8 +565,24 @@ test("/mcp serves rerun_card, compare_baseline and export_csv as app-only tools 
       trust_badge: "certified",
     });
     assert.equal(rerun.content[0].text, "已按新条件重算卡片。");
+
+    // Old token cannot operate on the new run_id; the fresh rerun token succeeds.
+    const staleToken = await call(admin, "export_csv", {
+      run_id: payload.run_id,
+      widget_token: pointToken,
+    });
+    assert.equal(staleToken.isError, true);
+    assert.equal(JSON.parse(staleToken.content[0].text).code, "FORBIDDEN");
+    const chainedExport = await call(admin, "export_csv", {
+      run_id: payload.run_id,
+      widget_token: rerunToken,
+    });
+    assert.equal(chainedExport.isError, undefined, JSON.stringify(chainedExport));
+    assert.equal(CsvExportResultSchema.parse(chainedExport._meta.payload).run_id, payload.run_id);
+
     const badRerun = await call(admin, "rerun_card", {
       run_id: point.run_id,
+      widget_token: pointToken,
       clock: { kind: "point", at: "soon" },
     });
     assert.equal(badRerun.isError, true);
@@ -516,7 +592,20 @@ test("/mcp serves rerun_card, compare_baseline and export_csv as app-only tools 
     assert.equal(steering.diagnostics[0].code, "CLOCK_INVALID");
 
     const derived = ok(await forkD11D21(service, admin));
-    const compared = await call(admin, "compare_baseline", { run_id: derived.run_id });
+    // Token from point.run_id is rejected for derived.run_id.
+    const wrongRun = await call(admin, "compare_baseline", {
+      run_id: derived.run_id,
+      widget_token: pointToken,
+    });
+    assert.equal(wrongRun.isError, true);
+    assert.equal(JSON.parse(wrongRun.content[0].text).code, "FORBIDDEN");
+
+    const shownDerived = await call(admin, "show_crystal_card", { run_id: derived.run_id });
+    const derivedToken = shownDerived._meta.widget_token as string;
+    const compared = await call(admin, "compare_baseline", {
+      run_id: derived.run_id,
+      widget_token: derivedToken,
+    });
     const comparison = BaselineComparisonSchema.parse(compared._meta.payload);
     assert.deepEqual(compared.structuredContent, {
       derived_run_id: derived.run_id,
@@ -526,7 +615,10 @@ test("/mcp serves rerun_card, compare_baseline and export_csv as app-only tools 
       suppressed_delta_count: 1,
     });
 
-    const exported = await call(admin, "export_csv", { run_id: derived.run_id });
+    const exported = await call(admin, "export_csv", {
+      run_id: derived.run_id,
+      widget_token: derivedToken,
+    });
     const csv = CsvExportResultSchema.parse(exported._meta.payload);
     assert.ok(csv.content.includes("Org B,—"));
     assert.deepEqual(Object.keys(exported.structuredContent).toSorted(), [
@@ -536,6 +628,9 @@ test("/mcp serves rerun_card, compare_baseline and export_csv as app-only tools 
     ]);
     const visible = JSON.stringify([exported.content, exported.structuredContent]);
     assert.ok(!visible.includes("Org A"));
-    const denied = await call(analystA, "export_csv", { run_id: derived.run_id });
-    assert.equal(JSON.parse(denied.content[0].text).code, "NOT_FOUND");
+    const denied = await call(analystA, "export_csv", {
+      run_id: derived.run_id,
+      widget_token: derivedToken,
+    });
+    assert.equal(JSON.parse(denied.content[0].text).code, "FORBIDDEN");
   }));

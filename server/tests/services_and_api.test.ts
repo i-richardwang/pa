@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { APIError } from "better-auth";
 import { readConfig } from "../src/config.ts";
-import { localAdmin, openAuth } from "../src/core/auth.ts";
+import { localAdmin, openAuth, resolvePrincipalFromUser } from "../src/core/auth.ts";
 import { describeError } from "../src/core/contracts.ts";
 import { createFeedbackService } from "../src/core/feedback_service.ts";
 import { createPlatformServices } from "../src/core/services.ts";
@@ -126,6 +126,42 @@ test("user administration validates grants against live kernel governance", () =
         viewer.id,
       );
       await assert.rejects(users.resetPassword(localAdmin, viewer.id, "short"));
+
+      // `restricted_detail` is grantable to analysts/admins (enabling drilldown) but never viewers.
+      await assert.rejects(
+        users.create(localAdmin, {
+          name: "ViewerDetail",
+          email: "viewer-detail@example.com",
+          password,
+          role: "viewer",
+          orgScope: { kind: "scoped", organizations: ["Org A"] },
+          sensitiveScopes: ["restricted_detail"],
+        }),
+        /敏感数据范围无效或当前角色不可授予/,
+      );
+      const detailAnalyst = await users.create(localAdmin, {
+        name: "DetailAnalyst",
+        email: "detail-analyst@example.com",
+        password,
+        role: "analyst",
+        orgScope: { kind: "scoped", organizations: ["Org A"] },
+        sensitiveScopes: ["restricted_detail"],
+      });
+      assert.deepEqual(detailAnalyst.sensitiveScopes, ["restricted_detail"]);
+      const analystPrincipal = resolvePrincipalFromUser(
+        db,
+        { id: detailAnalyst.id, name: detailAnalyst.name, email: detailAnalyst.email },
+        service.governance(),
+      );
+      const analystRun = await service.analyze(analystPrincipal, HEADCOUNT);
+      assert.equal(analystRun.ok, true);
+      if (analystRun.ok) {
+        const page = await service.inspectRecords(analystPrincipal, {
+          run_id: analystRun.run_id,
+          cell_coordinates: { org_name: "Org A" },
+        });
+        assert.equal(page.total_matched, 6);
+      }
 
       // Without accounts the console reports that user management is unavailable.
       const open = createPlatformServices(db, service.governance());

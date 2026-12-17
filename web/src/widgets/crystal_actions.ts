@@ -86,10 +86,22 @@ export const deliverBaseline = (result: ToolResult): Delivered<BaselineCompariso
 export const deliverCsv = (result: ToolResult): Delivered<CsvExportResult> =>
   deliver(result, CsvExportResultSchema, "导出 CSV 失败。", "导出内容的数据格式无效。");
 
-export function rerunArguments(runId: string, edit: CardEdit): Record<string, unknown> {
-  return "clock" in edit
-    ? { run_id: runId, clock: edit.clock }
-    : { run_id: runId, params: edit.params };
+/** Reads the per-run widget capability token delivered exclusively through private `_meta`. */
+export function widgetTokenFrom(result: ToolResult): string | null {
+  const token = result._meta?.widget_token;
+  return typeof token === "string" && token.length > 0 ? token : null;
+}
+
+export function rerunArguments(
+  runId: string,
+  edit: CardEdit,
+  widgetToken?: string | null,
+): Record<string, unknown> {
+  return {
+    run_id: runId,
+    ...(widgetToken ? { widget_token: widgetToken } : {}),
+    ...("clock" in edit ? { clock: edit.clock } : { params: edit.params }),
+  };
 }
 
 /** Sends the handoff into the host conversation, or copies it when the host cannot take messages. */

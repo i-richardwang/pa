@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { AgentSessionView, CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
   applyAgentEvent,
   assistantTurn,
   defaultPinForm,
+  parseLiftParamDrafts,
   saveArtifactInput,
   suggestAssertion,
+  turnsFromSession,
   userTurn,
   validateStudioSearch,
 } from "./studio_model";
@@ -99,5 +101,130 @@ describe("studio_model", () => {
       row_where: { period_month: "2026-11", org_name: "Org B" },
       expect: 42,
     });
+  });
+
+  test("turnsFromSession 保留 redacted 标记与不可用卡片说明", () => {
+    const session: AgentSessionView = {
+      id: "s1",
+      title: "历史对话",
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: "2026-11-01T00:00:00Z",
+      turns: [
+        {
+          id: 1,
+          role: "user",
+          content: "在职人数",
+          created_at: "2026-11-01T00:00:00Z",
+          cards: [],
+        },
+        {
+          id: 2,
+          role: "assistant",
+          content: "当前账号权限或治理策略已变更，该历史回复已隐藏",
+          redacted: true,
+          created_at: "2026-11-01T00:00:01Z",
+          cards: [{ run_id: "run_1", unavailable: true, reason: "该卡片已过期" }],
+        },
+      ],
+    };
+    expect(turnsFromSession(session)).toEqual([
+      {
+        key: "turn-1",
+        role: "user",
+        text: "在职人数",
+        tools: [],
+        cards: [],
+        redacted: false,
+      },
+      {
+        key: "turn-2",
+        role: "assistant",
+        text: "当前账号权限或治理策略已变更，该历史回复已隐藏",
+        tools: [],
+        cards: [{ run_id: "run_1", payload: null, reason: "该卡片已过期" }],
+        redacted: true,
+      },
+    ]);
+  });
+
+  test("parseLiftParamDrafts 校验参数名、类型值转换与可选节点限定", () => {
+    expect(parseLiftParamDrafts([])).toEqual({ ok: true, value: [] });
+    expect(
+      parseLiftParamDrafts([
+        {
+          key: "1",
+          name: "target_city",
+          type: "string",
+          title: "目标城市",
+          valueText: "上海",
+          nodeIdsText: "filter_city, base",
+        },
+        {
+          key: "2",
+          name: "hire_year",
+          type: "year",
+          title: "入职年份",
+          valueText: "2025",
+          nodeIdsText: "",
+        },
+        {
+          key: "3",
+          name: "include_intern",
+          type: "boolean",
+          title: "包含实习生",
+          valueText: "false",
+          nodeIdsText: "",
+        },
+      ]),
+    ).toEqual({
+      ok: true,
+      value: [
+        {
+          name: "target_city",
+          type: "string",
+          title: "目标城市",
+          value: "上海",
+          node_ids: ["filter_city", "base"],
+        },
+        { name: "hire_year", type: "year", title: "入职年份", value: 2025 },
+        { name: "include_intern", type: "boolean", title: "包含实习生", value: false },
+      ],
+    });
+    expect(
+      parseLiftParamDrafts([
+        {
+          key: "1",
+          name: "BadName",
+          type: "string",
+          title: "标题",
+          valueText: "x",
+          nodeIdsText: "",
+        },
+      ]).ok,
+    ).toBe(false);
+    expect(
+      parseLiftParamDrafts([
+        {
+          key: "1",
+          name: "hire_year",
+          type: "year",
+          title: "年份",
+          valueText: "2025.5",
+          nodeIdsText: "",
+        },
+      ]).ok,
+    ).toBe(false);
+    expect(
+      parseLiftParamDrafts([
+        {
+          key: "1",
+          name: "flag",
+          type: "boolean",
+          title: "开关",
+          valueText: "yes",
+          nodeIdsText: "",
+        },
+      ]).ok,
+    ).toBe(false);
   });
 });

@@ -152,6 +152,8 @@ function agentFor(
     provider,
     db,
     resolveCard: (principal, runId) => service.getCrystalPayload(principal, runId),
+    snapshotViewer: (principal) => service.viewerSnapshot(principal),
+    viewerCovers: (principal, recorded) => service.viewerCovers(principal, recorded),
     ...(options.maxSteps !== undefined && { maxSteps: options.maxSteps }),
   });
 }
@@ -423,6 +425,8 @@ test("reopened sessions re-render cards only under the caller's live permissions
         },
       ],
     );
+    assert.equal(revoked!.turns[1]?.redacted, true);
+    assert.equal(revoked!.turns[1]?.content, "当前账号权限或治理策略已变更，该历史回复已隐藏");
 
     assert.equal(await agent.getSession(viewerB, sessionId), undefined);
     assert.equal(agent.deleteSession(viewerB, sessionId), false);
@@ -436,6 +440,169 @@ test("reopened sessions re-render cards only under the caller's live permissions
     assert.equal(agent.deleteSession(analystA, sessionId), true);
     assert.equal(await agent.getSession(analystA, sessionId), undefined);
     assert.equal(persisted(db), "[[],[]]");
+  }));
+
+test("moving a user across orgs redacts prior answers and omits them from LLM history", () =>
+  withKernel(async ({ service, db }) => {
+    const first = scripted([
+      () => [call("analyze", ANALYZE)],
+      () => [say("Org A 10 月在职 6 人。")],
+    ]);
+    const events = await collect(
+      agentFor(service, db, first.provider).respond(analystA, {
+        message: "Org A 10 月在职人数是多少？",
+      }),
+    );
+    const sessionId = sessionOf(events);
+    const [orgARunId] = ofType(events, "done")[0]!.run_ids;
+
+    // Move the same user account from Org A to Org B.
+    const movedToB: Principal = {
+      ...analystA,
+      orgScope: { kind: "scoped", organizations: ["Org B"] },
+    };
+
+    const reopened = await agentFor(service, db, first.provider).getSession(movedToB, sessionId);
+    assert.ok(reopened);
+    assert.equal(reopened.turns[1]?.redacted, true);
+    assert.equal(reopened.turns[1]?.content, "当前账号权限或治理策略已变更，该历史回复已隐藏");
+    assert.equal(reopened.turns[1]?.content.includes("Org A"), false);
+    assert.equal(reopened.turns[1]?.content.includes("6"), false);
+    assert.deepEqual(reopened.turns[1]?.cards, [
+      {
+        run_id: orgARunId,
+        unavailable: true,
+        reason: "该卡片已过期，或当前权限与治理策略已不允许查看，请重新运行分析",
+      },
+    ]);
+
+    // Continuing the session under Org B never passes the prior Org A answer or run_id to the LLM.
+    const followUp = scripted([
+      (request) => {
+        assert.deepEqual(
+          request.messages.map((m) => m.role),
+          ["system", "user"],
+        );
+        const sent = JSON.stringify(request.messages);
+        assert.equal(sent.includes("Org A"), false, sent);
+        assert.equal(sent.includes("在职 6 人"), false, sent);
+        assert.equal(sent.includes(orgARunId!), false, sent);
+        return [say("请告诉我需要查询的当前可见组织指标。")];
+      },
+    ]);
+    const resumed = await collect(
+      agentFor(service, db, followUp.provider).respond(movedToB, {
+        session_id: sessionId,
+        message: "对比一下现在呢？",
+      }),
+    );
+    assert.equal(ofType(resumed, "error").length, 0, JSON.stringify(resumed));
+    assert.equal(followUp.requests.length, 1);
+
+    // Reopening under Org B keeps the prior Org A turn redacted while showing the fresh Org B answer.
+    const afterResume = await agentFor(service, db, followUp.provider).getSession(
+      movedToB,
+      sessionId,
+    );
+    assert.equal(afterResume?.turns[1]?.redacted, true);
+    assert.equal(afterResume?.turns[3]?.redacted, undefined);
+    assert.equal(afterResume?.turns[3]?.content, "请告诉我需要查询的当前可见组织指标。");
+
+    // Pre-0010 sessions without viewer_json fail closed on both UI and LLM history.
+    const legacy = scripted([() => [say("旧版敏感结论")]]);
+    const legacyEvents = await collect(
+      agentFor(service, db, legacy.provider).respond(analystA, { message: "旧会话" }),
+    );
+    const legacyId = sessionOf(legacyEvents);
+    db.prepare("UPDATE kernel_agent_session SET viewer_json = NULL WHERE id = ?").run(legacyId);
+    db.prepare("UPDATE kernel_agent_turn SET viewer_json = NULL WHERE session_id = ?").run(
+      legacyId,
+    );
+    const legacyView = await agentFor(service, db, legacy.provider).getSession(analystA, legacyId);
+    assert.equal(legacyView?.turns[1]?.redacted, true);
+    assert.equal(legacyView?.turns[1]?.content.includes("旧版敏感结论"), false);
+
+    // When a mid-session card becomes unavailable under live governance, that exchange and later turns taint.
+    const multi = scripted([
+      () => [call("analyze", ANALYZE)],
+      () => [say("第一轮安全回答。")],
+      () => [call("analyze", ANALYZE)],
+      () => [say("第二轮基于即将失效卡片的回答。")],
+      () => [say("第三轮延续结论。")],
+    ]);
+    const multiAgent = agentFor(service, db, multi.provider);
+    const t1 = await collect(multiAgent.respond(analystA, { message: "第一轮" }));
+    const multiId = sessionOf(t1);
+    const t2 = await collect(
+      multiAgent.respond(analystA, { session_id: multiId, message: "第二轮" }),
+    );
+    const [run2] = ofType(t2, "done")[0]!.run_ids;
+    await collect(multiAgent.respond(analystA, { session_id: multiId, message: "第三轮" }));
+    // Invalidate run2 (simulating governance tightening or run expiry).
+    db.prepare("UPDATE kernel_run SET viewer_json = NULL WHERE id = ?").run(run2);
+    const partial = await multiAgent.getSession(analystA, multiId);
+    assert.equal(partial?.turns[1]?.redacted, undefined);
+    assert.equal(partial?.turns[1]?.content, "第一轮安全回答。");
+    assert.equal(partial?.turns[3]?.redacted, true);
+    assert.equal(partial?.turns[5]?.redacted, true);
+    const nextCheck = scripted([
+      (request) => {
+        // Only turn 1 exchange remains in history; turn 2's user+assistant pair and turn 3 are omitted.
+        assert.deepEqual(
+          request.messages.slice(1).map((m) => m.role),
+          ["user", "assistant", "user"],
+        );
+        const sent = JSON.stringify(request.messages);
+        assert.ok(sent.includes("第一轮安全回答"));
+        assert.equal(sent.includes("第二轮"), false, sent);
+        assert.equal(sent.includes("第三轮"), false, sent);
+        assert.equal(sent.includes(run2!), false, sent);
+        return [say("好的。")];
+      },
+    ]);
+    await collect(
+      agentFor(service, db, nextCheck.provider).respond(analystA, {
+        session_id: multiId,
+        message: "第四轮",
+      }),
+    );
+    assert.equal(nextCheck.requests.length, 1);
+
+    // Widen (Org A -> All) then narrow back to Org A: turn 2 (All) is redacted while turn 1 stays
+    // visible, and a new turn 3 branching from turn 1 stays visible under Org A yet taints if
+    // the user later moves to Org B.
+    const allOrgs: Principal = { ...analystA, orgScope: { kind: "all" } };
+    const scopeShift = scripted([
+      () => [say("Org A 结论")],
+      () => [say("全公司机密结论")],
+      (request) => {
+        const sent = JSON.stringify(request.messages);
+        assert.ok(sent.includes("Org A 结论"));
+        assert.equal(sent.includes("全公司机密结论"), false, sent);
+        return [say("基于 Org A 的后续结论")];
+      },
+    ]);
+    const shiftAgent = agentFor(service, db, scopeShift.provider);
+    const s1 = await collect(shiftAgent.respond(analystA, { message: "看 Org A" }));
+    const shiftId = sessionOf(s1);
+    await collect(shiftAgent.respond(allOrgs, { session_id: shiftId, message: "看全公司" }));
+    const narrowed = await shiftAgent.getSession(analystA, shiftId);
+    assert.equal(narrowed?.turns[1]?.redacted, undefined);
+    assert.equal(narrowed?.turns[1]?.content, "Org A 结论");
+    assert.equal(narrowed?.turns[3]?.redacted, true);
+    assert.equal(narrowed?.turns[3]?.content.includes("全公司"), false);
+
+    await collect(shiftAgent.respond(analystA, { session_id: shiftId, message: "继续看 Org A" }));
+    const afterBranch = await shiftAgent.getSession(analystA, shiftId);
+    assert.equal(afterBranch?.turns[1]?.redacted, undefined);
+    assert.equal(afterBranch?.turns[3]?.redacted, true);
+    assert.equal(afterBranch?.turns[5]?.redacted, undefined);
+    assert.equal(afterBranch?.turns[5]?.content, "基于 Org A 的后续结论");
+
+    const movedAllOut = await shiftAgent.getSession(movedToB, shiftId);
+    assert.equal(movedAllOut?.turns[1]?.redacted, true);
+    assert.equal(movedAllOut?.turns[3]?.redacted, true);
+    assert.equal(movedAllOut?.turns[5]?.redacted, true);
   }));
 
 test("a card handoff reaches the model as its identifiers only", () =>
@@ -729,6 +896,26 @@ test("the OpenAI-compatible provider streams text, assembles tool calls and maps
   await assert.rejects(
     drain(failing(async () => sseResponse("data: {oops\n\n")).streamTurn(request)),
     providerError("PROVIDER_PROTOCOL_ERROR"),
+  );
+  // Upstream SSE EOF without [DONE] or finish_reason fails loudly instead of silently truncating.
+  await assert.rejects(
+    drain(
+      failing(async () =>
+        sseResponse('data: {"choices":[{"delta":{"content":"半截"}}]}\n\n'),
+      ).streamTurn(request),
+    ),
+    providerError("STREAM_TRUNCATED"),
+  );
+  // A stream ending with an explicit finish_reason (without [DONE]) still completes cleanly.
+  assert.deepEqual(
+    await drain(
+      failing(async () =>
+        sseResponse(
+          'data: {"choices":[{"delta":{"content":"完整"},"finish_reason":null}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+        ),
+      ).streamTurn(request),
+    ),
+    [{ type: "text_delta", delta: "完整" }],
   );
   const hanging = (init: RequestInit) =>
     new Promise<Response>((_, reject) =>

@@ -82,6 +82,48 @@ test("visible directories never reveal organizations or subtrees outside the gra
       orgFilter: { kind: "scoped", department_ids: ["D20"] },
     });
     assert.deepEqual(narrowed, { organizations: [], departments: [D20, D21] });
+
+    // Org-grant ∩ department-filter keeps departments fully owned by the granted organization.
+    const inOrgDept = await service.getOrgDirectory({
+      ...analystA,
+      orgFilter: { kind: "scoped", department_ids: ["D11"] },
+    });
+    assert.deepEqual(inOrgDept, {
+      organizations: [],
+      departments: [{ ...D11, parent_id: null }],
+    });
+    const inOrgRows = rowsOf(
+      await service.analyze(
+        { ...analystA, orgFilter: { kind: "scoped", department_ids: ["D11"] } },
+        { mode: "certified", unit_id: "headcount_by_org", clock: "2026-10" },
+      ),
+    );
+    assert.deepEqual(inOrgRows, [{ org_name: { value: "Org A" }, headcount: { value: 3 } }]);
+
+    // A department outside the granted org or a shared ancestor prefix fails closed to 0 rows.
+    const foreignDept = rowsOf(
+      await service.analyze(
+        { ...analystA, orgFilter: { kind: "scoped", department_ids: ["D20"] } },
+        { mode: "certified", unit_id: "headcount_by_org", clock: "2026-10" },
+      ),
+    );
+    assert.deepEqual(foreignDept, []);
+    const sharedRoot = rowsOf(
+      await service.analyze(
+        { ...analystA, orgFilter: { kind: "scoped", department_ids: ["/1/"] } },
+        { mode: "certified", unit_id: "headcount_by_org", clock: "2026-10" },
+      ),
+    );
+    assert.deepEqual(sharedRoot, []);
+
+    // Symmetric intersection: department grant ∩ owning org filter preserves the department grant.
+    const deptInOrg = rowsOf(
+      await service.analyze(
+        { ...detailD11, orgFilter: { kind: "scoped", organizations: ["Org A"] } },
+        { mode: "certified", unit_id: "headcount_by_org", clock: "2026-10" },
+      ),
+    );
+    assert.deepEqual(deptInOrg, [{ org_name: { value: "Org A" }, headcount: { value: 3 } }]);
   }, derivedIndex));
 
 test("department labels come only from a declared, public department_name column", () =>
@@ -124,7 +166,10 @@ test("the kernel governance directory serves account services without the semant
   withKernel(async ({ service }) => {
     await service.getOrgDirectory(admin);
     const governance = service.governance();
-    assert.deepEqual(governance.sensitiveDomains(), [{ id: "restricted_perf" }]);
+    assert.deepEqual(governance.sensitiveDomains(), [
+      { id: "restricted_perf" },
+      { id: "restricted_detail", allowed_roles: ["analyst", "admin"] },
+    ]);
     for (const id of ["staff", "pulse", "score", "headcount_by_org"])
       assert.equal(governance.hasPublicMember(id), true, id);
     for (const id of ["employee_name", "perf_rating", "missing_member"])

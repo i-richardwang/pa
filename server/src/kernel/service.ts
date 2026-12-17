@@ -54,17 +54,18 @@ import type {
   KernelOrgDirectoryView,
   LiveGovernanceInfo,
   ResolvedPins,
+  ScopedOrgScope,
   WorkspaceSource,
   WorkspaceUnit,
 } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { GovernanceDirectory } from "../platform/governance.ts";
-import type { Principal } from "../platform/principal.ts";
+import { activeOrgFilters, narrowPrincipal, type Principal } from "../platform/principal.ts";
 import { resolveInside } from "../platform/resolve_inside.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { baselineDeltas, crystalCsv, csvFilename } from "./card_actions.ts";
 import { loadPublication, publicationCacheKey, type KernelPackage } from "./catalog_loader.ts";
-import { canDrilldown, inspectRunRecords } from "./drilldown.ts";
+import { canDrilldown, inspectRecordsInput, inspectRunRecords } from "./drilldown.ts";
 import { describeKernelError, kernelErrors } from "./errors.ts";
 import {
   KernelStore,
@@ -311,6 +312,32 @@ const withoutDrilldown = (viewer: ViewerContext): ViewerContext => ({
   ...viewer,
   capabilities: { ...viewer.capabilities, pii_drilldown: false },
 });
+
+const viewerContextSchema: z.ZodType<ViewerContext> = z.strictObject({
+  viewer_id: z.string(),
+  authorized_orgs: z.array(z.string()),
+  authorized_dept_paths: z.array(z.string()).optional(),
+  capabilities: z.strictObject({
+    pii_drilldown: z.boolean(),
+    sensitivities: z.array(z.string()),
+  }),
+});
+
+function savedOrgFilters(governance?: RunGovernanceSnapshot): ScopedOrgScope[] {
+  return [
+    ...(governance?.org_filter ? [governance.org_filter] : []),
+    ...(governance?.org_filters ?? []),
+  ];
+}
+
+/** Historical package units supplemented with non-conflicting newer versions from `current`. */
+function mergedUnits(
+  historical: readonly AnalysisUnit[],
+  current: readonly AnalysisUnit[],
+): AnalysisUnit[] {
+  const seen = new Set(historical.map((u) => `${u.id}@${u.version}`));
+  return [...historical, ...current.filter((u) => !seen.has(`${u.id}@${u.version}`))];
+}
 
 /** Historical publications kept loaded for pinned artifact replays. */
 const VINTAGE_CACHE_SIZE = 8;
@@ -638,7 +665,12 @@ export class KernelService {
 
   private async context(principal: Principal): Promise<RequestContext> {
     const pkg = await this.snapshot();
-    const viewer = principalToViewer(principal, pkg.policy, this.deptPaths(pkg));
+    const viewer = principalToViewer(
+      principal,
+      pkg.policy,
+      this.deptPaths(pkg),
+      pkg.orgDirectory.orgsByDeptPath,
+    );
     const { registry, quarantined } = this.store.loadResolver(principal, pkg.units);
     return {
       pkg,
@@ -648,6 +680,46 @@ export class KernelService {
       registry,
       quarantined,
     };
+  }
+
+  /** Live viewer snapshot resolved for `principal`, recorded on agent session creation. */
+  async viewerSnapshot(principal: Principal): Promise<ViewerContext> {
+    return (await this.context(principal)).viewer;
+  }
+
+  /**
+   * True iff `recorded` is a valid `ViewerContext` for `principal` covered by `principal`'s live
+   * permissions; missing, malformed or narrowed scopes fail closed.
+   */
+  async viewerCovers(principal: Principal, recorded: unknown): Promise<boolean> {
+    if (recorded === null || recorded === undefined) return false;
+    let raw: unknown = recorded;
+    if (typeof recorded === "string") {
+      try {
+        raw = JSON.parse(recorded);
+      } catch {
+        return false;
+      }
+    }
+    const parsed = viewerContextSchema.safeParse(raw);
+    if (!parsed.success) return false;
+    const ctx = await this.context(principal);
+    return (
+      parsed.data.viewer_id === ctx.viewer.viewer_id &&
+      viewerSubsumes(ctx.viewer, parsed.data, ctx.pkg.orgDirectory.orgsByDeptPath)
+    );
+  }
+
+  /** Registers a personal copy of a non-certified unit under `ownerId` for copy-on-write boards. */
+  clonePersonalUnit(ownerId: string, unit: AnalysisUnit): AnalysisUnit {
+    const copy: AnalysisUnit = {
+      ...unit,
+      id: personalId(unit.id),
+      version: "1",
+      space: "personal",
+    };
+    this.store.registerUnit(ownerId, copy, this.livePackage().units);
+    return copy;
   }
 
   private async audited<T>(
@@ -929,9 +1001,13 @@ export class KernelService {
       can_drilldown: canDrill,
       ...(canDrill && lineage && { drilldown_dimensions: Object.keys(lineage.output_to_group) }),
     } satisfies CrystalBoxPayload);
-    const governance: Required<RunGovernanceSnapshot> = {
+    const filters = activeOrgFilters(principal);
+    const governance: RunGovernanceSnapshot &
+      Required<Pick<RunGovernanceSnapshot, "logic_digest" | "suppression">> = {
       logic_digest: logicDigest(executedUnit, ctx.registry, catalog),
       suppression: result.checked.suppression,
+      ...(filters[0] && { org_filter: filters[0] }),
+      ...(filters.length > 1 && { org_filters: filters.slice(1) }),
     };
     this.store.insertRun({
       id: runId,
@@ -975,16 +1051,29 @@ export class KernelService {
    */
   async getCrystalPayload(principal: Principal, runId: string): Promise<CrystalBoxPayload> {
     const run = this.store.getRun(principal, runId);
-    const ctx = await this.context(principal);
+    const scopedPrincipal = narrowPrincipal(principal, savedOrgFilters(run.governance));
+    const ctx = await this.context(scopedPrincipal);
     const pkg =
       run.publication_version === ctx.pkg.manifest.vintage
         ? ctx.pkg
         : await this.snapshotForVintage(run.publication_version);
     const policy = effectivePolicy(pkg, ctx.pkg);
-    const viewer = principalToViewer(principal, policy, this.deptPaths(ctx.pkg));
-    const registry = this.store.resolverFor(principal, pkg.units);
+    const viewer = principalToViewer(
+      scopedPrincipal,
+      policy,
+      this.deptPaths(ctx.pkg),
+      ctx.pkg.orgDirectory.orgsByDeptPath,
+    );
+    const registry = this.store.resolverFor(
+      scopedPrincipal,
+      pkg === ctx.pkg ? pkg.units : mergedUnits(pkg.units, ctx.pkg.units),
+    );
     const { viewer: recordedViewer, governance } = run;
-    if (!recordedViewer || !governance?.suppression || !viewerSubsumes(viewer, recordedViewer))
+    if (
+      !recordedViewer ||
+      !governance?.suppression ||
+      !viewerSubsumes(viewer, recordedViewer, ctx.pkg.orgDirectory.orgsByDeptPath)
+    )
       throw kernelErrors.forbidden("当前账号权限或治理政策已变更，请重新运行分析");
     const check = typeCheck({
       unit: run.unit,
@@ -1014,10 +1103,17 @@ export class KernelService {
   async inspectRecords(principal: Principal, rawInput: unknown): Promise<DrilldownPage> {
     const runId = runIdOf(rawInput);
     return this.audited(principal, { action: "inspect_records", run_id: runId }, async () => {
-      const ctx = await this.context(principal);
-      const { page, run, sensitivity } = await inspectRunRecords(
+      const parsed = inspectRecordsInput.safeParse(rawInput);
+      if (!parsed.success)
+        throw kernelErrors.validation(
+          parsed.error.issues.map((i) => `${i.path.join(".") || "输入"}：${i.message}`).join("；"),
+        );
+      const run = this.store.getRun(principal, parsed.data.run_id);
+      const scopedPrincipal = narrowPrincipal(principal, savedOrgFilters(run.governance));
+      const ctx = await this.context(scopedPrincipal);
+      const { page, sensitivity } = await inspectRunRecords(
         {
-          principal,
+          principal: scopedPrincipal,
           viewer: ctx.viewer,
           store: this.store,
           catalog: ctx.pkg.catalog,
@@ -1026,7 +1122,7 @@ export class KernelService {
           registry: ctx.registry,
           instance: this.instance,
         },
-        rawInput,
+        parsed.data,
       );
       return {
         value: page,
@@ -1042,8 +1138,9 @@ export class KernelService {
   }
 
   /**
-   * Re-executes a cached run with an overridden clock or params under the caller's live scope,
-   * governance and `current` publication; the recorded payload is never reused.
+   * Re-executes a cached run with an overridden clock or params under the caller's live scope
+   * (preserving any viewport org filter) and the run's publication vintage under live governance;
+   * the recorded payload is never reused.
    */
   async rerunCard(principal: Principal, rawInput: unknown): Promise<CardResult> {
     return this.audited<CardResult>(
@@ -1054,7 +1151,34 @@ export class KernelService {
         const run = this.store.getRun(principal, input.run_id);
         if (!run.governance)
           throw kernelErrors.conflict("历史运行记录缺少治理快照，请重新运行分析后再调整");
-        const ctx = await this.context(principal);
+        const scopedPrincipal = narrowPrincipal(principal, savedOrgFilters(run.governance));
+        const ctx = await this.context(scopedPrincipal);
+        const pkg =
+          run.publication_version === ctx.pkg.manifest.vintage
+            ? ctx.pkg
+            : await this.snapshotForVintage(run.publication_version);
+        const historical = pkg !== ctx.pkg;
+        const policy = effectivePolicy(pkg, ctx.pkg);
+        const viewer = historical
+          ? principalToViewer(
+              scopedPrincipal,
+              policy,
+              this.deptPaths(ctx.pkg),
+              ctx.pkg.orgDirectory.orgsByDeptPath,
+            )
+          : ctx.viewer;
+        const { registry, quarantined } = historical
+          ? this.store.loadResolver(scopedPrincipal, mergedUnits(pkg.units, ctx.pkg.units))
+          : { registry: ctx.registry, quarantined: ctx.quarantined };
+        const runCtx: RequestContext = {
+          pkg,
+          policy,
+          viewer,
+          analysis: historical ? withoutDrilldown(viewer) : ctx.analysis,
+          registry,
+          quarantined,
+          historical,
+        };
         let clock: ClockSpec;
         let edits: Record<string, unknown>;
         try {
@@ -1064,15 +1188,15 @@ export class KernelService {
           if (error instanceof KernelError) return rejected(error.diagnostics);
           throw error;
         }
-        const resolved = this.liveUnit(ctx, run.unit);
+        const resolved = this.liveUnit(runCtx, run.unit);
         if (!resolved.ok)
           return rejected(resolved.diagnostics, {
             unit_id: run.unit.id,
             unit_version: run.unit.version,
           });
         return this.executeCard(
-          principal,
-          ctx,
+          scopedPrincipal,
+          runCtx,
           resolved.unit,
           clock,
           { ...run.params, ...edits },
@@ -1131,8 +1255,9 @@ export class KernelService {
         const lineage = run.unit.lineage;
         if (run.trust_badge !== "derived" || !lineage)
           throw kernelErrors.validation("只有基于官方口径派生的结果可以对比官方基线");
-        const derived = await this.getCrystalPayload(principal, run_id);
-        const ctx = await this.context(principal);
+        const scopedPrincipal = narrowPrincipal(principal, savedOrgFilters(run.governance));
+        const derived = await this.getCrystalPayload(scopedPrincipal, run_id);
+        const ctx = await this.context(scopedPrincipal);
         if (run.publication_version !== ctx.pkg.manifest.vintage)
           throw kernelErrors.conflict("该派生结果基于历史数据版本，请重新运行后再对比官方基线");
         const parent = ctx.registry.resolve(lineage.parent_id, lineage.parent_version);
@@ -1152,7 +1277,7 @@ export class KernelService {
         const params = Object.fromEntries(
           Object.entries(run.params).filter(([name]) => declared.has(name)),
         );
-        const executed = await this.executeCard(principal, ctx, parent, run.clock, params);
+        const executed = await this.executeCard(scopedPrincipal, ctx, parent, run.clock, params);
         if (!executed.value.ok)
           throw kernelErrors.diagnostics(
             "官方基线无法在当前权限与治理策略下运行",
@@ -1475,7 +1600,11 @@ export class KernelService {
     const pkg = latestVintage
       ? ctx.pkg
       : await this.snapshotForVintage(vintage.publication_version);
-    const registry = this.store.resolverForArtifact(principal, artifact, pkg.units);
+    const registry = this.store.resolverForArtifact(
+      principal,
+      artifact,
+      latestLogic ? ctx.pkg.units : pkg.units,
+    );
     const unit = latestLogic
       ? registry.resolve(logic.unit_id)
       : registry.resolve(logic.unit_id, logic.unit_version);
@@ -1514,7 +1643,12 @@ export class KernelService {
     const historical = pkg !== ctx.pkg;
     const policy = effectivePolicy(pkg, ctx.pkg);
     const viewer = historical
-      ? principalToViewer(principal, policy, this.deptPaths(ctx.pkg))
+      ? principalToViewer(
+          principal,
+          policy,
+          this.deptPaths(ctx.pkg),
+          ctx.pkg.orgDirectory.orgsByDeptPath,
+        )
       : ctx.viewer;
     const runCtx: RequestContext = {
       pkg,
@@ -1584,7 +1718,12 @@ export class KernelService {
   /** Organizations and departments inside the caller's org grant, from sources it may read. */
   async getOrgDirectory(principal: Principal): Promise<KernelOrgDirectoryView> {
     const pkg = await this.snapshot();
-    const viewer = principalToViewer(principal, pkg.policy, this.deptPaths(pkg));
+    const viewer = principalToViewer(
+      principal,
+      pkg.policy,
+      this.deptPaths(pkg),
+      pkg.orgDirectory.orgsByDeptPath,
+    );
     const visible = policyForViewer(pkg.catalog, pkg.policy, withoutDrilldown(viewer));
     return pkg.orgDirectory.visibleDirectory(principal, new Set(Object.keys(visible.sources)));
   }
@@ -1592,7 +1731,12 @@ export class KernelService {
   /** The `current` publication, its retained history and the governance the caller reads under. */
   async getLiveGovernanceInfo(principal: Principal): Promise<LiveGovernanceInfo> {
     const pkg = await this.snapshot();
-    const viewer = principalToViewer(principal, pkg.policy, this.deptPaths(pkg));
+    const viewer = principalToViewer(
+      principal,
+      pkg.policy,
+      this.deptPaths(pkg),
+      pkg.orgDirectory.orgsByDeptPath,
+    );
     const visible = policyForViewer(pkg.catalog, pkg.policy, withoutDrilldown(viewer));
     return {
       publication_version: pkg.manifest.vintage,
@@ -1639,7 +1783,16 @@ export class KernelService {
    */
   governance(): GovernanceDirectory {
     return {
-      sensitiveDomains: () => policySensitivities(this.livePackage().policy).map((id) => ({ id })),
+      sensitiveDomains: () => {
+        const domains = policySensitivities(this.livePackage().policy).map((id) => ({ id }));
+        const detail = {
+          id: "restricted_detail",
+          allowed_roles: ["analyst", "admin"] as const,
+        };
+        return domains.some((d) => d.id === detail.id)
+          ? domains.map((d) => (d.id === detail.id ? detail : d))
+          : [...domains, detail];
+      },
       hasPublicMember: (id) => this.publicMemberIds().has(id),
     };
   }

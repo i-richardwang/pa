@@ -5,6 +5,7 @@ import {
   type AgentEvent,
   type AgentSessionRecord,
   type AgentSessionView,
+  type AgentTurnView,
   type CrystalBoxPayload,
 } from "@pa/kernel/protocol";
 import { z } from "zod";
@@ -18,11 +19,12 @@ import {
   type ProviderTool,
   type ProviderToolCall,
 } from "./provider.ts";
-import { AgentSessionStore } from "./store.ts";
+import { AgentSessionStore, type StoredAgentSession } from "./store.ts";
 
 export const DEFAULT_AGENT_MAX_STEPS = 10;
 const TITLE_LENGTH = 40;
 const CARD_UNAVAILABLE = "该卡片已过期，或当前权限与治理策略已不允许查看，请重新运行分析";
+const TURN_REDACTED = "当前账号权限或治理策略已变更，该历史回复已隐藏";
 
 export const agentTurnInput = z.strictObject({
   session_id: z.uuid().optional(),
@@ -32,6 +34,8 @@ export const agentTurnInput = z.strictObject({
 export type AgentTurnInput = z.input<typeof agentTurnInput>;
 
 export type ResolveAgentCard = (principal: Principal, runId: string) => Promise<CrystalBoxPayload>;
+export type SnapshotAgentViewer = (principal: Principal) => Promise<unknown>;
+export type VerifyAgentViewer = (principal: Principal, recorded: unknown) => Promise<boolean>;
 
 export interface KernelAgentServiceOptions {
   surface: KernelToolSurface;
@@ -39,6 +43,10 @@ export interface KernelAgentServiceOptions {
   db: SqliteDatabase;
   /** Re-renders a run under the caller's live permissions and governance. */
   resolveCard: ResolveAgentCard;
+  /** Captures the caller's live viewer snapshot when creating a session. */
+  snapshotViewer: SnapshotAgentViewer;
+  /** Verifies the caller's live permissions still cover a recorded session viewer snapshot. */
+  viewerCovers: VerifyAgentViewer;
   maxSteps?: number;
   now?: () => Date;
 }
@@ -100,6 +108,8 @@ export class KernelAgentService {
   private readonly provider: AgentModelProvider;
   private readonly store: AgentSessionStore;
   private readonly resolveCard: ResolveAgentCard;
+  private readonly snapshotViewer: SnapshotAgentViewer;
+  private readonly viewerCovers: VerifyAgentViewer;
   private readonly maxSteps: number;
 
   constructor(options: KernelAgentServiceOptions) {
@@ -109,6 +119,8 @@ export class KernelAgentService {
     this.provider = options.provider;
     this.store = new AgentSessionStore(options.db, options.now);
     this.resolveCard = options.resolveCard;
+    this.snapshotViewer = options.snapshotViewer;
+    this.viewerCovers = options.viewerCovers;
     this.maxSteps = options.maxSteps ?? DEFAULT_AGENT_MAX_STEPS;
   }
 
@@ -125,9 +137,10 @@ export class KernelAgentService {
       return;
     }
     const { session_id, message, handoff } = parsed.data;
+    const currentViewerJson = JSON.stringify(await this.snapshotViewer(principal));
     const session = session_id
-      ? this.store.find(principal.userId, session_id)
-      : this.store.create(principal.userId, sessionTitle(message));
+      ? this.store.findWithScope(principal.userId, session_id)
+      : this.store.create(principal.userId, sessionTitle(message), currentViewerJson);
     if (!session) {
       yield { type: "error", code: "NOT_FOUND", message: "会话不存在或已删除" };
       yield { type: "done", run_ids: [] };
@@ -135,9 +148,12 @@ export class KernelAgentService {
     }
     yield { type: "session", session_id: session.id, title: session.title };
 
+    const prior = session_id
+      ? await this.validatedTurns(principal, session)
+      : { ui: [], history: [], contextTurnId: null };
     const messages: ProviderMessage[] = [
       { role: "system", content: this.instructions },
-      ...this.history(principal.userId, session.id),
+      ...prior.history,
       { role: "user", content: handoff ? `${message}\n\n${agentHandoffPrompt(handoff)}` : message },
     ];
     this.store.appendTurn(
@@ -146,6 +162,8 @@ export class KernelAgentService {
       "user",
       message,
       handoff ? [handoff.run_id] : [],
+      currentViewerJson,
+      prior.contextTurnId,
     );
 
     const runIds: string[] = [];
@@ -218,7 +236,14 @@ export class KernelAgentService {
           : { type: "error", code: "AGENT_ERROR", message: "智能体运行失败，请稍后重试" };
     } finally {
       if (text || runIds.length)
-        this.store.appendTurn(principal.userId, session.id, "assistant", text, runIds);
+        this.store.appendTurn(
+          principal.userId,
+          session.id,
+          "assistant",
+          text,
+          runIds,
+          currentViewerJson,
+        );
     }
     yield { type: "done", session_id: session.id, run_ids: runIds };
   }
@@ -227,33 +252,94 @@ export class KernelAgentService {
     return this.store.list(principal.userId);
   }
 
-  /** Reopens a session, re-rendering every referenced card under the caller's live permissions. */
+  /** Reopens a session, re-rendering every referenced card and redacting tainted history. */
   async getSession(principal: Principal, sessionId: string): Promise<AgentSessionView | undefined> {
-    const session = this.store.find(principal.userId, sessionId);
+    const session = this.store.findWithScope(principal.userId, sessionId);
     if (!session) return undefined;
-    const turns = this.store.turns(principal.userId, sessionId);
-    const ids = [...new Set(turns.flatMap((turn) => turn.run_ids))];
-    const cards = new Map<string, AgentCard>();
-    for (const id of ids) cards.set(id, await this.card(principal, id));
-    return {
-      ...session,
-      turns: turns.map(({ run_ids, ...turn }) => ({
-        ...turn,
-        cards: run_ids.flatMap((id) => cards.get(id) ?? []),
-      })),
-    };
+    const { viewer_json: _, ...publicSession } = session;
+    const { ui } = await this.validatedTurns(principal, session);
+    return { ...publicSession, turns: ui };
   }
 
   deleteSession(principal: Principal, sessionId: string): boolean {
     return this.store.delete(principal.userId, sessionId);
   }
 
-  /** Prior turns as plain text; referenced runs are carried by id only. */
-  private history(userId: string, sessionId: string): ProviderMessage[] {
-    return this.store
-      .turns(userId, sessionId)
-      .filter((turn) => turn.content || turn.run_ids.length)
-      .map((turn) => ({ role: turn.role, content: withRunReference(turn.content, turn.run_ids) }));
+  /**
+   * Single validation boundary for both UI rendering (`getSession`) and LLM context (`history`).
+   * Every assistant turn must pass both its recorded viewer scope and live card checks; once a
+   * turn fails, it and subsequent turns are redacted in UI and omitted from LLM history unless a
+   * later user turn explicitly branched from an earlier still-clean turn (`context_turn_id`).
+   */
+  private async validatedTurns(
+    principal: Principal,
+    session: StoredAgentSession,
+  ): Promise<{ ui: AgentTurnView[]; history: ProviderMessage[]; contextTurnId: number | null }> {
+    const rawTurns = this.store.turns(principal.userId, session.id);
+    const resolvedCards = new Map<string, AgentCard>();
+    const cardFor = async (runId: string): Promise<AgentCard> => {
+      const cached = resolvedCards.get(runId);
+      if (cached) return cached;
+      const card = await this.card(principal, runId);
+      resolvedCards.set(runId, card);
+      return card;
+    };
+
+    const clean = new Set<number>([0]);
+    let tainted = false;
+    const ui: AgentTurnView[] = [];
+    const historyEntries: { id: number; message: ProviderMessage }[] = [];
+    for (const turn of rawTurns) {
+      if (turn.role === "user" && turn.context_turn_id !== null)
+        tainted = !clean.has(turn.context_turn_id);
+      const wasTainted = tainted;
+      const cards: AgentCard[] = [];
+      if (!tainted && turn.role === "assistant") {
+        const scopeJson = turn.viewer_json ?? session.viewer_json;
+        if (scopeJson === null || !(await this.viewerCovers(principal, scopeJson))) tainted = true;
+      }
+      if (!tainted && turn.run_ids.length > 0) {
+        for (const id of turn.run_ids) {
+          const card = await cardFor(id);
+          cards.push(card);
+          if (card.unavailable) tainted = true;
+        }
+      }
+      const { run_ids, viewer_json: _, context_turn_id: __, ...base } = turn;
+      if (tainted) {
+        if (
+          !wasTainted &&
+          turn.role === "assistant" &&
+          historyEntries.at(-1)?.message.role === "user"
+        ) {
+          const popped = historyEntries.pop();
+          if (popped) clean.delete(popped.id);
+        }
+        const unavailableCards: AgentCard[] = run_ids.map((run_id) => ({
+          run_id,
+          unavailable: true,
+          reason: CARD_UNAVAILABLE,
+        }));
+        ui.push(
+          turn.role === "assistant"
+            ? { ...base, content: TURN_REDACTED, redacted: true, cards: unavailableCards }
+            : { ...base, cards: unavailableCards },
+        );
+        continue;
+      }
+      clean.add(turn.id);
+      ui.push({ ...base, cards });
+      if (turn.content || run_ids.length)
+        historyEntries.push({
+          id: turn.id,
+          message: { role: turn.role, content: withRunReference(turn.content, run_ids) },
+        });
+    }
+    return {
+      ui,
+      history: historyEntries.map((entry) => entry.message),
+      contextTurnId: tainted ? (historyEntries.at(-1)?.id ?? 0) : null,
+    };
   }
 
   private async card(principal: Principal, runId: string): Promise<AgentCard> {

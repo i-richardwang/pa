@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -163,6 +164,44 @@ test(
       assert.match(
         issue(late, "PUBLICATION_INVALID", "数据源 employee_snapshot")?.message ?? "",
         /2026-12.*2026-11-01/,
+      );
+      await writeFile(manifestPath, original);
+
+      // A gap where a newer month (2026-12) exists while the declared watermark (2026-11) is missing
+      const snapFile = join(publication, "employee_month_snapshot_fact.parquet");
+      const snapGap = join(publication, "snap_gap.parquet");
+      const gapDuck = await DuckDBInstance.create(":memory:");
+      try {
+        const conn = await gapDuck.connect();
+        try {
+          const q = (p: string) => `'${p.replaceAll("'", "''")}'`;
+          await conn.run(
+            `COPY (SELECT * REPLACE (CASE WHEN period_month = DATE '2026-11-01' THEN DATE '2026-12-01' ELSE period_month END AS period_month) FROM read_parquet(${q(snapFile)})) TO ${q(snapGap)} (FORMAT parquet)`,
+          );
+        } finally {
+          conn.closeSync();
+        }
+      } finally {
+        gapDuck.closeSync();
+      }
+      await cp(snapGap, snapFile);
+      await rm(snapGap);
+      const gapManifest = JSON.parse(original);
+      gapManifest.files["employee_month_snapshot_fact.parquet"].sha256 = createHash("sha256")
+        .update(await readFile(snapFile))
+        .digest("hex");
+      await writeFile(manifestPath, JSON.stringify(gapManifest));
+      const gapped = await validateKernelPackage(pkg, data);
+      assert.match(
+        issue(gapped, "PUBLICATION_INVALID", "数据源 employee_snapshot")?.message ?? "",
+        /2026-11.*不存在.*2026-12-01/,
+      );
+      await cp(
+        join(
+          await realpath(join(DEMO_DATA_DIR, "current")),
+          "employee_month_snapshot_fact.parquet",
+        ),
+        snapFile,
       );
       await writeFile(manifestPath, original);
 

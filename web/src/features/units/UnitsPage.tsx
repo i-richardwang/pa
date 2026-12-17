@@ -1,7 +1,8 @@
+import type { ParamDef } from "@pa/kernel/protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
-import { ArchiveIcon, GitForkIcon, PlayIcon } from "lucide-react";
-import { type ReactElement, useCallback, useMemo, useState } from "react";
+import { ArchiveIcon, ChevronDownIcon, GitForkIcon, PlayIcon } from "lucide-react";
+import { Fragment, type ReactElement, useCallback, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";
 import {
   artifactsQueryOptions,
@@ -134,6 +135,20 @@ function QueryState({ error, pending }: { error: unknown; pending: boolean }): R
   return pending ? <LoadingMark className="py-16" /> : null;
 }
 
+function formatParamDefault(value: unknown): string {
+  if (value === undefined) return "必填";
+  if (value === null) return "空";
+  if (typeof value === "boolean") return value ? "是" : "否";
+  if (Array.isArray(value)) return value.join("、");
+  return String(value);
+}
+
+function formatParamSummary(param: ParamDef): string {
+  return param.default !== undefined
+    ? `${param.title} (${param.name}=${formatParamDefault(param.default)})`
+    : `${param.title} (${param.name})`;
+}
+
 function CertifiedTab({
   keyword,
   navigation,
@@ -143,6 +158,7 @@ function CertifiedTab({
 }): ReactElement {
   const units = useQuery(certifiedUnitsQueryOptions);
   const context = useQuery(studioContextQueryOptions);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const rows = useMemo(() => filterCertified(units.data ?? [], keyword), [units.data, keyword]);
   if (!units.data) return <QueryState error={units.error} pending={units.isPending} />;
   if (rows.length === 0)
@@ -153,52 +169,146 @@ function CertifiedTab({
         <TableRow>
           <TableHead>官方积木</TableHead>
           <TableHead>数据源</TableHead>
-          <TableHead className="text-right">参数</TableHead>
+          <TableHead>参数与默认值</TableHead>
           <TableHead className="text-right">回归断言</TableHead>
-          <TableHead className="w-40" />
+          <TableHead className="w-48" />
         </TableRow>
       </TableHeader>
       <TableBody>
-        {rows.map((unit) => (
-          <TableRow key={unit.id}>
-            <TableCell className="max-w-96 whitespace-normal">
-              <div className="flex flex-col gap-0.5">
-                <span className="font-book text-primary">{unit.title}</span>
-                <span className="font-mono text-secondary text-2xs">
-                  {unit.id}@{unit.version}
-                </span>
-                {unit.description ? (
-                  <span className="line-clamp-2 text-secondary text-2xs leading-5">
-                    {unit.description}
-                  </span>
-                ) : null}
-              </div>
-            </TableCell>
-            <TableCell className="max-w-56 whitespace-normal">
-              <div className="flex flex-wrap gap-1">
-                {unit.sources.map((source) => (
-                  <Badge key={source}>{source}</Badge>
-                ))}
-              </div>
-            </TableCell>
-            <TableCell className="text-right tabular-nums">{unit.params.length}</TableCell>
-            <TableCell className="text-right tabular-nums">{unit.assertion_count}</TableCell>
-            <TableCell className="text-right">
-              <div className="flex justify-end gap-1">
-                <Button onClick={() => navigation.runUnit(unit.id)} size="xs" variant="secondary">
-                  <PlayIcon aria-hidden="true" />
-                  运行
-                </Button>
-                {context.data?.agent_enabled ? (
-                  <Button onClick={() => navigation.forkUnit(unit.id)} size="xs" variant="tertiary">
-                    <GitForkIcon aria-hidden="true" />
-                    派生
-                  </Button>
-                ) : null}
-              </div>
-            </TableCell>
-          </TableRow>
-        ))}
+        {rows.map((unit) => {
+          const expanded = expandedId === unit.id;
+          return (
+            <Fragment key={unit.id}>
+              <TableRow>
+                <TableCell className="max-w-96 whitespace-normal">
+                  <div className="flex flex-col gap-0.5">
+                    <span className="font-book text-primary">{unit.title}</span>
+                    <span className="font-mono text-secondary text-2xs">
+                      {unit.id}@{unit.version}
+                    </span>
+                    {unit.description ? (
+                      <span className="line-clamp-2 text-secondary text-2xs leading-5">
+                        {unit.description}
+                      </span>
+                    ) : null}
+                  </div>
+                </TableCell>
+                <TableCell className="max-w-56 whitespace-normal">
+                  <div className="flex flex-wrap gap-1">
+                    {unit.sources.map((source) => (
+                      <Badge key={source}>{source}</Badge>
+                    ))}
+                  </div>
+                </TableCell>
+                <TableCell className="max-w-64 whitespace-normal">
+                  {unit.params.length === 0 ? (
+                    <span className="text-secondary text-2xs">—</span>
+                  ) : (
+                    <div className="flex flex-wrap gap-1">
+                      {unit.params.map((param) => (
+                        <Badge key={param.name}>{formatParamSummary(param)}</Badge>
+                      ))}
+                    </div>
+                  )}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {unit.assertion_count > 0 ? (
+                    <Badge variant="success">{unit.assertion_count} 条已校验</Badge>
+                  ) : (
+                    "—"
+                  )}
+                </TableCell>
+                <TableCell className="text-right">
+                  <div className="flex justify-end gap-1">
+                    <Button
+                      aria-expanded={expanded}
+                      onClick={() => setExpandedId(expanded ? null : unit.id)}
+                      size="xs"
+                      variant="tertiary"
+                    >
+                      详情
+                      <ChevronDownIcon
+                        aria-hidden="true"
+                        className={`size-3 transition-transform ${expanded ? "rotate-180" : ""}`}
+                      />
+                    </Button>
+                    <Button
+                      onClick={() => navigation.runUnit(unit.id)}
+                      size="xs"
+                      variant="secondary"
+                    >
+                      <PlayIcon aria-hidden="true" />
+                      运行
+                    </Button>
+                    {context.data?.agent_enabled ? (
+                      <Button
+                        onClick={() => navigation.forkUnit(unit.id)}
+                        size="xs"
+                        variant="tertiary"
+                      >
+                        <GitForkIcon aria-hidden="true" />
+                        派生
+                      </Button>
+                    ) : null}
+                  </div>
+                </TableCell>
+              </TableRow>
+              {expanded ? (
+                <TableRow>
+                  <TableCell className="bg-trans-5 whitespace-normal" colSpan={5}>
+                    <div className="grid gap-3 py-1 text-2xs sm:grid-cols-3">
+                      <div className="flex flex-col gap-1">
+                        <span className="font-book text-primary">参数定义</span>
+                        {unit.params.length === 0 ? (
+                          <span className="text-secondary">无需参数</span>
+                        ) : (
+                          <ul className="flex flex-col gap-1 text-secondary">
+                            {unit.params.map((param) => (
+                              <li key={param.name}>
+                                <span className="font-mono text-primary">{param.name}</span>（
+                                {param.title} · {param.type} · 默认{" "}
+                                {formatParamDefault(param.default)}）
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <span className="font-book text-primary">计算步骤与引用</span>
+                        <ol className="list-decimal space-y-0.5 pl-4 text-secondary">
+                          {unit.node_ids.map((node) => (
+                            <li key={node.id}>
+                              <span className="font-mono">{node.id}</span>（{node.label ?? node.op}
+                              ）
+                            </li>
+                          ))}
+                        </ol>
+                        {unit.calls.length > 0 ? (
+                          <p className="text-secondary">
+                            调用积木：
+                            {unit.calls
+                              .map((call) =>
+                                call.version ? `${call.unit_id}@${call.version}` : call.unit_id,
+                              )
+                              .join("、")}
+                          </p>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <span className="font-book text-primary">回归质量门槛</span>
+                        <p className="text-secondary">
+                          {unit.assertion_count > 0
+                            ? `已绑定 ${unit.assertion_count} 条回归断言，数据发布与口径认证时自动校验。`
+                            : "暂无回归断言。"}
+                        </p>
+                      </div>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ) : null}
+            </Fragment>
+          );
+        })}
       </TableBody>
     </Table>
   );

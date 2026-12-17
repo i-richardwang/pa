@@ -249,6 +249,7 @@ function BoardCanvas({
         }
         open={addOpen}
         pending={update.isPending}
+        reportBoard={board.preset === "report"}
         sharedBoard={board.visibility === "shared"}
       />
       <MarkdownTileDialog

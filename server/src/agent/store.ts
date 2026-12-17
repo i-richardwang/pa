@@ -4,11 +4,26 @@ import type { SqliteDatabase } from "../storage/sqlite.ts";
 
 type Row = Record<string, unknown>;
 
+export interface StoredAgentSession extends AgentSessionRecord {
+  viewer_json: string | null;
+}
+
+export interface StoredAgentTurn extends AgentTurnRecord {
+  viewer_json: string | null;
+  /** Preceding clean turn id included in this user turn's prompt after a redaction (`0` = empty history). */
+  context_turn_id: number | null;
+}
+
 const toSession = (row: Row): AgentSessionRecord => ({
   id: String(row.id),
   title: String(row.title),
   created_at: String(row.created_at),
   updated_at: String(row.updated_at),
+});
+
+const toStoredSession = (row: Row): StoredAgentSession => ({
+  ...toSession(row),
+  viewer_json: typeof row.viewer_json === "string" ? row.viewer_json : null,
 });
 
 /**
@@ -24,14 +39,20 @@ export class AgentSessionStore {
     this.now = now;
   }
 
-  create(userId: string, title: string): AgentSessionRecord {
+  create(userId: string, title: string, viewerJson: string | null = null): StoredAgentSession {
     const at = this.now().toISOString();
-    const session = { id: randomUUID(), title, created_at: at, updated_at: at };
+    const session: StoredAgentSession = {
+      id: randomUUID(),
+      title,
+      viewer_json: viewerJson,
+      created_at: at,
+      updated_at: at,
+    };
     this.db
       .prepare(
-        "INSERT INTO kernel_agent_session(id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO kernel_agent_session(id, user_id, title, viewer_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
       )
-      .run(session.id, userId, title, at, at);
+      .run(session.id, userId, title, viewerJson, at, at);
     return session;
   }
 
@@ -40,6 +61,13 @@ export class AgentSessionStore {
       .prepare("SELECT * FROM kernel_agent_session WHERE id = ? AND user_id = ?")
       .get(sessionId, userId) as Row | undefined | null;
     return row ? toSession(row) : undefined;
+  }
+
+  findWithScope(userId: string, sessionId: string): StoredAgentSession | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM kernel_agent_session WHERE id = ? AND user_id = ?")
+      .get(sessionId, userId) as Row | undefined | null;
+    return row ? toStoredSession(row) : undefined;
   }
 
   list(userId: string): AgentSessionRecord[] {
@@ -52,7 +80,7 @@ export class AgentSessionStore {
     ).map(toSession);
   }
 
-  turns(userId: string, sessionId: string): AgentTurnRecord[] {
+  turns(userId: string, sessionId: string): StoredAgentTurn[] {
     return (
       this.db
         .prepare(
@@ -65,6 +93,11 @@ export class AgentSessionStore {
       content: String(row.content),
       run_ids: JSON.parse(String(row.run_ids_json)) as string[],
       created_at: String(row.created_at),
+      viewer_json: typeof row.viewer_json === "string" ? row.viewer_json : null,
+      context_turn_id:
+        row.context_turn_id === null || row.context_turn_id === undefined
+          ? null
+          : Number(row.context_turn_id),
     }));
   }
 
@@ -75,13 +108,24 @@ export class AgentSessionStore {
     role: AgentTurnRecord["role"],
     content: string,
     runIds: readonly string[],
+    viewerJson: string | null = null,
+    contextTurnId: number | null = null,
   ): number {
     const at = this.now().toISOString();
     const row = this.db
       .prepare(
-        "INSERT INTO kernel_agent_turn(session_id, role, content, run_ids_json, created_at) SELECT id, ?, ?, ?, ? FROM kernel_agent_session WHERE id = ? AND user_id = ? RETURNING id",
+        "INSERT INTO kernel_agent_turn(session_id, role, content, run_ids_json, viewer_json, context_turn_id, created_at) SELECT id, ?, ?, ?, ?, ?, ? FROM kernel_agent_session WHERE id = ? AND user_id = ? RETURNING id",
       )
-      .get(role, content, JSON.stringify(runIds), at, sessionId, userId) as Row | undefined | null;
+      .get(
+        role,
+        content,
+        JSON.stringify(runIds),
+        viewerJson,
+        contextTurnId,
+        at,
+        sessionId,
+        userId,
+      ) as Row | undefined | null;
     if (!row) throw new Error("Agent session is not owned by the user");
     this.db
       .prepare("UPDATE kernel_agent_session SET updated_at = ? WHERE id = ? AND user_id = ?")

@@ -3,7 +3,12 @@ import { useQuery } from "@tanstack/react-query";
 import { ShieldAlertIcon } from "lucide-react";
 import { useMemo, type ReactElement, useCallback } from "react";
 import { errorText } from "#/lib/errors";
-import { governanceQueryOptions, orgDirectoryQueryOptions, sessionQueryOptions } from "#/queries";
+import {
+  type GrantableSensitivity,
+  governanceQueryOptions,
+  orgDirectoryQueryOptions,
+  sessionQueryOptions,
+} from "#/queries";
 import {
   Alert,
   AlertTitle,
@@ -41,7 +46,7 @@ type AdminPageProps = {
   onTabChange: (tab: AdminTab) => void;
 };
 
-const NO_SENSITIVITIES: readonly string[] = [];
+const NO_SENSITIVITIES: readonly GrantableSensitivity[] = [];
 
 export function AdminPage({ tab, onTabChange }: AdminPageProps): ReactElement {
   const sessionQuery = useQuery(sessionQueryOptions);

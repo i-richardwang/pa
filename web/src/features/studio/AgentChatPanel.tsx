@@ -5,6 +5,7 @@ import {
   CheckIcon,
   CircleAlertIcon,
   LoaderIcon,
+  LockIcon,
   MessageSquarePlusIcon,
   SendIcon,
   SquareIcon,
@@ -70,8 +71,12 @@ export function AgentChatPanel({
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
+  const [streamedSessionId, setStreamedSessionId] = useState<string | undefined>(undefined);
   const streamedSessionRef = useRef<string | undefined>(undefined);
+  const abortRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
+  const prevSessionIdRef = useRef<string | undefined>(sessionId);
+  const pendingSelectRef = useRef<string | undefined | null>(null);
   const turnSeq = useRef(0);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -79,24 +84,57 @@ export function AgentChatPanel({
   const deleteSession = useDeleteAgentSessionMutation();
   const loadedSession = useQuery({
     ...agentSessionQueryOptions(sessionId ?? ""),
-    enabled: Boolean(sessionId) && !streaming && sessionId !== streamedSessionRef.current,
+    enabled: Boolean(sessionId) && !streaming && sessionId !== streamedSessionId,
   });
   const loaded = loadedSession.data;
+  const loadedAt = loadedSession.dataUpdatedAt;
+
+  // External navigation away from the streamed session cancels in-flight output and forces a fresh load.
+  useEffect(() => {
+    if (prevSessionIdRef.current === sessionId) return;
+    prevSessionIdRef.current = sessionId;
+    if (pendingSelectRef.current !== null && pendingSelectRef.current === sessionId) {
+      pendingSelectRef.current = null;
+      return;
+    }
+    pendingSelectRef.current = null;
+    if (sessionId !== streamedSessionRef.current) {
+      requestSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      setStreaming(false);
+      streamedSessionRef.current = undefined;
+      setStreamedSessionId(undefined);
+      setTurns([]);
+      setFailure(null);
+      if (sessionId) {
+        queryClient.removeQueries({ queryKey: queryKeys.agentSessions.detail(sessionId) });
+      }
+    }
+  }, [sessionId, queryClient]);
 
   // A reopened conversation replaces the transcript; the one just streamed is already on screen.
   useEffect(() => {
     if (!sessionId) {
-      if (!streamedSessionRef.current) setTurns([]);
+      if (!streamedSessionId && !streaming) setTurns([]);
       return;
     }
-    if (loaded?.id === sessionId) setTurns(turnsFromSession(loaded));
-  }, [sessionId, loaded]);
+    if (sessionId !== streamedSessionId && loaded?.id === sessionId && loadedAt > 0) {
+      setTurns(turnsFromSession(loaded));
+    }
+  }, [sessionId, streamedSessionId, streaming, loaded, loadedAt]);
 
   useEffect(() => {
     if (turns.length > 0) bottomRef.current?.scrollIntoView({ block: "end" });
   }, [turns]);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(
+    () => () => {
+      requestSeqRef.current += 1;
+      abortRef.current?.abort();
+    },
+    [],
+  );
 
   function nextKey(prefix: string): string {
     turnSeq.current += 1;
@@ -106,6 +144,7 @@ export function AgentChatPanel({
   async function send(message: string): Promise<void> {
     const text = message.trim();
     if (!text || streaming) return;
+    const reqId = ++requestSeqRef.current;
     const controller = new AbortController();
     abortRef.current = controller;
     setFailure(null);
@@ -124,8 +163,10 @@ export function AgentChatPanel({
         {
           signal: controller.signal,
           onEvent: (event: AgentEvent) => {
+            if (requestSeqRef.current !== reqId) return;
             if (event.type === "session") {
               streamedSessionRef.current = event.session_id;
+              setStreamedSessionId(event.session_id);
               if (event.session_id !== sessionId) onSessionChange(event.session_id);
             }
             if (event.type === "card") onCard(event.payload);
@@ -134,20 +175,39 @@ export function AgentChatPanel({
         },
       );
     } catch (error) {
+      if (requestSeqRef.current !== reqId) return;
       if (!controller.signal.aborted) setFailure(errorText(error) ?? "智能体暂时不可用");
     } finally {
-      setStreaming(false);
-      abortRef.current = null;
-      void queryClient.invalidateQueries({ queryKey: queryKeys.agentSessions.all });
+      if (requestSeqRef.current === reqId) {
+        setStreaming(false);
+        abortRef.current = null;
+      }
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agentSessions.list });
     }
   }
 
-  function startNew(): void {
+  function selectSession(nextId: string | undefined): void {
+    requestSeqRef.current += 1;
     abortRef.current?.abort();
+    abortRef.current = null;
+    setStreaming(false);
     streamedSessionRef.current = undefined;
+    setStreamedSessionId(undefined);
+    pendingSelectRef.current = nextId;
     setTurns([]);
     setFailure(null);
-    onSessionChange(undefined);
+    if (nextId) {
+      if (nextId === sessionId) {
+        void queryClient.resetQueries({ queryKey: queryKeys.agentSessions.detail(nextId) });
+      } else {
+        queryClient.removeQueries({ queryKey: queryKeys.agentSessions.detail(nextId) });
+      }
+    }
+    onSessionChange(nextId);
+  }
+
+  function startNew(): void {
+    selectSession(undefined);
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
@@ -169,7 +229,7 @@ export function AgentChatPanel({
               <MenuItem disabled>暂无历史对话</MenuItem>
             ) : (
               (sessions.data ?? []).map((session) => (
-                <MenuItem key={session.id} onClick={() => onSessionChange(session.id)}>
+                <MenuItem key={session.id} onClick={() => selectSession(session.id)}>
                   <span className="min-w-0 flex-1 truncate">{session.title}</span>
                   {session.id === sessionId ? <CheckIcon aria-hidden="true" /> : null}
                 </MenuItem>
@@ -315,7 +375,17 @@ function ChatTurnView({
           ))}
         </ul>
       ) : null}
-      {turn.text ? <TextMarkdown className="text-xs leading-6" md={turn.text} /> : null}
+      {turn.redacted ? (
+        <div
+          className="flex items-start gap-2 rounded-lg border border-trans-10 bg-trans-5 px-3 py-2 text-secondary text-xs leading-5"
+          data-redacted="true"
+        >
+          <LockIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+          <span>{turn.text}</span>
+        </div>
+      ) : turn.text ? (
+        <TextMarkdown className="text-xs leading-6" md={turn.text} />
+      ) : null}
       {turn.cards.map((card) =>
         card.payload ? (
           <Button

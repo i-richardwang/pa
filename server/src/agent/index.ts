@@ -18,5 +18,7 @@ export {
   type AgentTurnInput,
   type KernelAgentServiceOptions,
   type ResolveAgentCard,
+  type SnapshotAgentViewer,
+  type VerifyAgentViewer,
 } from "./runner.ts";
-export { AgentSessionStore } from "./store.ts";
+export { AgentSessionStore, type StoredAgentSession } from "./store.ts";

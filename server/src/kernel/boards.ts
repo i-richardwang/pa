@@ -15,9 +15,9 @@ import {
   type TileUpgrade,
 } from "@pa/kernel/protocol";
 import { z } from "zod";
-import type { Principal } from "../platform/principal.ts";
+import { narrowPrincipal, type Principal } from "../platform/principal.ts";
 import { transaction, type SqliteDatabase } from "../storage/sqlite.ts";
-import { baselineDeltas } from "./card_actions.ts";
+import { baselineDeltas, payloadsComparable } from "./card_actions.ts";
 import { kernelErrors } from "./errors.ts";
 import { clockInput, frozenClock, type ArtifactRunResult, type KernelService } from "./service.ts";
 import type { KernelArtifactRecord } from "./store.ts";
@@ -245,7 +245,7 @@ export class KernelBoardService {
 
   async create(principal: Principal, rawInput: unknown): Promise<BoardView> {
     const input = boardCreateInput.parse(rawInput);
-    this.checkTiles(principal, input.tiles, input.visibility);
+    this.checkTiles(principal, input.tiles, input.visibility, input.preset);
     const id = randomUUID();
     const at = this.now().toISOString();
     transaction(this.db, () => {
@@ -273,6 +273,7 @@ export class KernelBoardService {
     const board = this.owned(principal, boardId);
     const existing = this.tilesOf([board.id]).get(board.id) ?? [];
     const nextVisibility = input.visibility ?? board.visibility;
+    const nextPreset = input.preset ?? board.preset;
     const known = new Map(existing.map((t) => [t.id, t.created_at]));
     if (input.tiles) {
       const ids = input.tiles.flatMap((t) => (t.id ? [t.id] : []));
@@ -280,8 +281,8 @@ export class KernelBoardService {
         throw kernelErrors.validation("瓦片 id 只能引用本画布已有的瓦片，新瓦片请省略 id");
       if (new Set(ids).size !== ids.length) throw kernelErrors.validation("瓦片 id 不能重复");
     }
-    if (input.tiles || nextVisibility !== board.visibility)
-      this.checkTiles(principal, input.tiles ?? existing, nextVisibility);
+    if (input.tiles || nextVisibility !== board.visibility || nextPreset !== board.preset)
+      this.checkTiles(principal, input.tiles ?? existing, nextVisibility, nextPreset);
     const at = this.now().toISOString();
     transaction(this.db, () => {
       this.db
@@ -291,7 +292,7 @@ export class KernelBoardService {
         .run(
           input.title ?? board.title,
           input.description === undefined ? board.description : input.description,
-          input.preset ?? board.preset,
+          nextPreset,
           nextVisibility,
           at,
           board.id,
@@ -317,42 +318,46 @@ export class KernelBoardService {
   }
 
   /**
-   * One-click report: every artifact tile ends up locked to pinned logic, pinned vintage and a
-   * fixed clock frozen at what it resolves to now. The caller's own artifacts are re-run under their
-   * current pins and locked to that run; an artifact owned by anyone else must already be fully
-   * locked, otherwise nothing is changed. All pins and the preset are written in one transaction.
+   * One-click report: every unlocked artifact tile is copy-on-write frozen into a new fully locked
+   * artifact owned by the board owner and repointed only on this board, so shared or cross-board
+   * live artifacts stay untouched.
    */
   async freezeAsReport(principal: Principal, boardId: string): Promise<BoardView> {
     const board = this.owned(principal, boardId);
     const tiles = this.tilesOf([board.id]).get(board.id) ?? [];
-    const locks: { artifact: KernelArtifactRecord; card: CrystalBoxPayload }[] = [];
+    const copies = new Map<string, { artifact: KernelArtifactRecord; card: CrystalBoxPayload }>();
     for (const tile of tiles) {
       if (tile.kind !== "artifact") continue;
       const artifact = this.kernel.store.findArtifact(principal, tile.artifact_id);
-      if (!artifact) throw kernelErrors.conflict("画布包含已归档或无权访问的卡片，请移除后再定稿");
-      if (fullyLocked(artifact) || locks.some((l) => l.artifact.id === artifact.id)) continue;
-      if (artifact.owner_id !== principal.userId)
-        throw kernelErrors.conflict(
-          `卡片《${artifact.title}》属于其他用户且未完全锁定，无法代为封存；请移除该卡片或请其所有者锁定后再定稿`,
-        );
+      if (!artifact || artifact.archived_at)
+        throw kernelErrors.conflict("画布包含已归档或无权访问的卡片，请移除后再定稿");
+      if (fullyLocked(artifact) || copies.has(artifact.id)) continue;
       const card = ranCard(
         await this.kernel.runArtifactCard(principal, { artifact_id: artifact.id }),
         `卡片《${artifact.title}》无法在当前权限与治理策略下运行，无法定稿`,
       );
-      locks.push({ artifact, card });
+      copies.set(artifact.id, { artifact, card });
     }
     const at = this.now().toISOString();
     transaction(this.db, () => {
-      for (const { artifact, card } of locks) {
+      for (const { artifact, card } of copies.values()) {
         const run = this.kernel.store.getRun(principal, card.run_id);
-        this.kernel.store.updateArtifactPins(principal.userId, {
-          id: artifact.id,
+        const unit =
+          run.unit.status !== "certified" && artifact.owner_id !== principal.userId
+            ? this.kernel.clonePersonalUnit(principal.userId, run.unit)
+            : run.unit;
+        const frozen = this.kernel.store.insertArtifact({
+          id: randomUUID(),
+          owner_id: principal.userId,
+          title: artifact.title,
+          ...(artifact.description && { description: artifact.description }),
+          visibility: board.visibility,
           logic_pin: {
             ...artifact.logic_pin,
             mode: "pinned",
-            unit_id: card.unit_id,
-            unit_version: card.unit_version,
-            unit_status: run.unit.status,
+            unit_id: unit.id,
+            unit_version: unit.version,
+            unit_status: unit.status,
             logic_digest: run.governance!.logic_digest,
           },
           vintage_pin: {
@@ -366,12 +371,17 @@ export class KernelBoardService {
             resolved_points: card.meta.clock_points,
           },
         });
+        this.db
+          .prepare(
+            "UPDATE kernel_board_tile SET artifact_id = ? WHERE board_id = ? AND kind = 'artifact' AND artifact_id = ?",
+          )
+          .run(frozen.id, board.id, artifact.id);
         this.kernel.store.audit({
           user_id: principal.userId,
           action: "artifact_freeze",
           run_id: card.run_id,
-          unit_id: card.unit_id,
-          unit_version: card.unit_version,
+          unit_id: unit.id,
+          unit_version: unit.version,
           publication_version: card.publication_version,
           outcome: "ok",
         });
@@ -389,9 +399,9 @@ export class KernelBoardService {
   async runTile(principal: Principal, rawInput: unknown): Promise<TileRun> {
     const input = tileRunInput.parse(rawInput);
     const { tile, artifact } = this.artifactTile(principal, input.board_id, input.tile_id);
-    const viewer: Principal =
+    const viewer =
       input.org_override?.kind === "scoped"
-        ? { ...principal, orgFilter: input.org_override }
+        ? narrowPrincipal(principal, input.org_override)
         : principal;
     const result = await this.kernel.runArtifactCard(viewer, {
       artifact_id: artifact.id,
@@ -409,20 +419,23 @@ export class KernelBoardService {
     };
   }
 
-  /** Runs the tile under its pinned and its latest logic and vintage, aligned for comparison. */
+  /**
+   * Compares the tile under its saved pin modes against latest logic and vintage at the same
+   * resolved clock, isolating logic and vintage drift cleanly.
+   */
   async compareTileDrift(principal: Principal, rawInput: unknown): Promise<TileDriftComparison> {
     const input = tileDriftInput.parse(rawInput);
     const { tile, artifact } = this.artifactTile(principal, input.board_id, input.tile_id);
     const pinnedRun = await this.kernel.runArtifactCard(principal, {
       artifact_id: artifact.id,
-      logic_override: "pinned",
-      vintage_override: "pinned",
+      pin_mode: "pinned",
     });
-    const pinned = ranCard(pinnedRun, "锁定版本的卡片无法在当前权限与治理策略下重放");
+    const pinned = ranCard(pinnedRun, "当前保存版本的卡片无法在当前权限与治理策略下重放");
     const latestRun = await this.kernel.runArtifactCard(principal, {
       artifact_id: artifact.id,
       logic_override: "latest",
       vintage_override: "latest",
+      clock: frozenClock(pinned.clock, pinned.meta.clock_points),
     });
     const latest = ranCard(latestRun, "最新口径与账本下的卡片无法在当前权限与治理策略下运行");
     const diff =
@@ -436,20 +449,20 @@ export class KernelBoardService {
       ...(diff && { diff }),
       pinned,
       latest,
+      comparable: payloadsComparable(latest, pinned),
       ...baselineDeltas(latest, pinned),
     };
   }
 
   /**
    * Moves the tile artifact's logic and/or vintage pin to latest after a run proves the target is
-   * admissible under current governance. Owner-only for both the board and the artifact.
+   * admissible under current governance. Copy-on-write isolates upgrades when the artifact is
+   * referenced by any other live tile/board or is owned by another user.
    */
   async upgradeTilePin(principal: Principal, rawInput: unknown): Promise<TileUpgrade> {
     const input = tileUpgradeInput.parse(rawInput);
-    this.owned(principal, input.board_id);
+    const board = this.owned(principal, input.board_id);
     const { tile, artifact } = this.artifactTile(principal, input.board_id, input.tile_id);
-    if (artifact.owner_id !== principal.userId)
-      throw kernelErrors.forbidden("只有卡片所有者可以升级其锁定版本");
     const logic = input.target !== "vintage";
     const vintage = input.target !== "logic";
     const result = await this.kernel.runArtifactCard(principal, {
@@ -459,39 +472,76 @@ export class KernelBoardService {
     });
     const card = ranCard(result, "升级后的卡片无法在当前权限与治理策略下运行，已保持原锁定");
     const run = this.kernel.store.getRun(principal, card.run_id);
+    let targetArtifactId = artifact.id;
     transaction(this.db, () => {
-      this.kernel.store.updateArtifactPins(principal.userId, {
-        id: artifact.id,
-        logic_pin: {
-          ...artifact.logic_pin,
-          ...(logic && {
-            unit_id: card.unit_id,
-            unit_version: card.unit_version,
-            unit_status: run.unit.status,
-          }),
-          logic_digest: run.governance!.logic_digest,
-        },
-        vintage_pin: vintage
-          ? {
-              ...artifact.vintage_pin,
-              publication_version: card.publication_version,
-              effective_watermarks: card.effective_watermarks,
-            }
-          : artifact.vintage_pin,
-        clock_pin: artifact.clock_pin,
-      });
+      const sharedElsewhere =
+        this.db
+          .prepare(
+            "SELECT 1 FROM kernel_board_tile t JOIN kernel_board b ON b.id = t.board_id WHERE t.artifact_id = ? AND t.id <> ? AND b.archived_at IS NULL LIMIT 1",
+          )
+          .get(artifact.id, tile.id) != null;
+      const copyOnWrite = artifact.owner_id !== principal.userId || sharedElsewhere;
+      const clonedUnit =
+        copyOnWrite && run.unit.status !== "certified" && artifact.owner_id !== principal.userId
+          ? this.kernel.clonePersonalUnit(principal.userId, run.unit)
+          : undefined;
+      const nextLogicPin = {
+        ...artifact.logic_pin,
+        ...(logic && {
+          unit_id: (clonedUnit ?? run.unit).id,
+          unit_version: (clonedUnit ?? run.unit).version,
+          unit_status: (clonedUnit ?? run.unit).status,
+        }),
+        ...(clonedUnit && {
+          unit_id: clonedUnit.id,
+          unit_version: clonedUnit.version,
+          unit_status: clonedUnit.status,
+        }),
+        logic_digest: run.governance!.logic_digest,
+      };
+      const nextVintagePin = vintage
+        ? {
+            ...artifact.vintage_pin,
+            publication_version: card.publication_version,
+            effective_watermarks: card.effective_watermarks,
+          }
+        : artifact.vintage_pin;
+      const nextClockPin = artifact.clock_pin;
+      if (copyOnWrite) {
+        const copied = this.kernel.store.insertArtifact({
+          id: randomUUID(),
+          owner_id: principal.userId,
+          title: artifact.title,
+          ...(artifact.description && { description: artifact.description }),
+          visibility: board.visibility,
+          logic_pin: nextLogicPin,
+          vintage_pin: nextVintagePin,
+          clock_pin: nextClockPin,
+        });
+        targetArtifactId = copied.id;
+        this.db
+          .prepare("UPDATE kernel_board_tile SET artifact_id = ? WHERE id = ? AND board_id = ?")
+          .run(copied.id, tile.id, board.id);
+      } else {
+        this.kernel.store.updateArtifactPins(principal.userId, {
+          id: artifact.id,
+          logic_pin: nextLogicPin,
+          vintage_pin: nextVintagePin,
+          clock_pin: nextClockPin,
+        });
+      }
       this.kernel.store.audit({
         user_id: principal.userId,
         action: "artifact_upgrade",
         run_id: card.run_id,
-        unit_id: card.unit_id,
-        unit_version: card.unit_version,
+        unit_id: (clonedUnit ?? run.unit).id,
+        unit_version: (clonedUnit ?? run.unit).version,
         publication_version: card.publication_version,
         outcome: "ok",
       });
     });
-    const upgraded = (await this.kernel.describeArtifacts(principal, [artifact.id])).get(
-      artifact.id,
+    const upgraded = (await this.kernel.describeArtifacts(principal, [targetArtifactId])).get(
+      targetArtifactId,
     )!;
     return {
       tile_id: tile.id,
@@ -571,13 +621,14 @@ export class KernelBoardService {
   }
 
   /**
-   * Every artifact tile must be readable and live for the owner, and a shared board may only
-   * hold shared artifacts so its viewers never meet a card they cannot open.
+   * Every artifact tile must be readable and live for the owner, a shared board may only hold
+   * shared artifacts, and a report board may only hold fully locked artifacts.
    */
   private checkTiles(
     principal: Principal,
     tiles: readonly (TileInput | TileRecord)[],
     boardVisibility: BoardVisibility,
+    boardPreset: BoardPreset,
   ): void {
     for (const tile of tiles) {
       if (tile.kind !== "artifact") continue;
@@ -588,6 +639,10 @@ export class KernelBoardService {
       if (boardVisibility === "shared" && artifact.visibility === "private")
         throw kernelErrors.conflict(
           `共享画布不能包含私有卡片《${artifact.title}》；请先将该卡片另存为共享卡片，或将画布设为私有`,
+        );
+      if (boardPreset === "report" && !fullyLocked(artifact))
+        throw kernelErrors.conflict(
+          "定稿汇报画布只能包含三项全锁定的卡片；请先在工作台以固定版本与固定时点保存，或在动态画布整理后使用「冻结为汇报」",
         );
     }
   }

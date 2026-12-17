@@ -26,11 +26,14 @@ import {
   Textarea,
 } from "#/ui/index";
 
-/** Picks a saved card for a new tile; a shared board only takes shared cards. */
+import { artifactBlockReason, isArtifactFullyLocked } from "./board_model";
+
+/** Picks a saved card for a new tile; shared boards require shared cards, report boards require fully locked cards. */
 export function AddArtifactDialog({
   open,
   onOpenChange,
   sharedBoard,
+  reportBoard,
   pending,
   error,
   onPick,
@@ -38,6 +41,7 @@ export function AddArtifactDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   sharedBoard: boolean;
+  reportBoard: boolean;
   pending: boolean;
   error: string | null;
   onPick: (artifact: ArtifactView) => void;
@@ -53,14 +57,21 @@ export function AddArtifactDialog({
     );
   }, [artifacts.data, keyword]);
 
+  const description =
+    reportBoard && sharedBoard
+      ? "共享的汇报看板仅允许添加团队共享，且逻辑、数据版本与观察时钟全部锁定的卡片。"
+      : reportBoard
+        ? "汇报看板仅允许添加逻辑、数据版本与观察时钟全部锁定的卡片。"
+        : sharedBoard
+          ? "共享画布只能放入团队共享的卡片。"
+          : "从已存卡片中选择一张放入画布。";
+
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogPopup className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>添加卡片</DialogTitle>
-          <DialogDescription>
-            {sharedBoard ? "共享画布只能放入团队共享的卡片。" : "从已存卡片中选择一张放入画布。"}
-          </DialogDescription>
+          <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <DialogPanel className="grid gap-3">
           {error || loadError ? (
@@ -83,19 +94,26 @@ export function AddArtifactDialog({
                 <EmptyPanel text="没有可放入的已存卡片，先在工作台存一张卡片" />
               ) : null}
               {visible.map((artifact) => {
-                const blocked = sharedBoard && artifact.visibility === "private";
+                const locked = isArtifactFullyLocked(artifact);
+                const blockReason = artifactBlockReason(artifact, { sharedBoard, reportBoard });
                 return (
                   <button
                     className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left hover:bg-trans-5 disabled:cursor-not-allowed disabled:opacity-50"
-                    disabled={blocked || pending}
+                    disabled={Boolean(blockReason) || pending}
                     key={artifact.id}
                     onClick={() => onPick(artifact)}
-                    title={blocked ? "私有卡片不能放入共享画布" : undefined}
+                    title={blockReason ?? undefined}
                     type="button"
                   >
-                    <span className="min-w-0 flex-1 truncate text-primary text-xs">
-                      {artifact.title}
-                    </span>
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="truncate text-primary text-xs">{artifact.title}</span>
+                      {blockReason ? (
+                        <span className="truncate text-secondary text-2xs">{blockReason}</span>
+                      ) : null}
+                    </div>
+                    <Badge variant={locked ? "success" : "neutral"}>
+                      {locked ? "全锁定" : "动态"}
+                    </Badge>
                     <Badge>{artifact.visibility === "shared" ? "共享" : "私有"}</Badge>
                   </button>
                 );

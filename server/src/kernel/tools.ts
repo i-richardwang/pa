@@ -1,7 +1,6 @@
 import type { KernelDiagnostic } from "@pa/kernel";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
-import { DRILLDOWN_DEFAULT_LIMIT, DRILLDOWN_MAX_LIMIT } from "./drilldown.ts";
 import {
   describeDiagnosticsFailure,
   describeKernelError,
@@ -33,7 +32,7 @@ export interface KernelToolAnnotations {
 
 /**
  * A tool call result. `text` and `structured` may enter a model context; `payload` is private to
- * the card UI and is the only channel for full cards, CSV content and per-person records.
+ * the card UI and is the only channel for full cards and aggregate CSV content.
  */
 export type KernelToolOutcome =
   | { ok: true; structured: Record<string, unknown>; text: string; payload?: unknown }
@@ -66,7 +65,6 @@ export interface KernelToolSurface {
 const ident = z.string().regex(/^[a-z][a-z0-9_]*$/);
 const jsonObject = z.record(z.string(), z.unknown());
 const jsonText = z.union([jsonObject, z.string()]);
-const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 const runIdArgs = z.strictObject({ run_id: z.string().min(1) });
 const trustBadge = z.enum(["certified", "derived", "draft"]);
 
@@ -96,13 +94,6 @@ const analyzeArgs = z.strictObject({
     ),
   clock: clockInput,
   params: jsonText.optional().describe("参数取值对象，键为参数名（推荐直接传 JSON 对象）"),
-});
-const inspectArgs = z.strictObject({
-  run_id: z.string().min(1),
-  cell_coordinates: z.record(ident, scalar).describe("单元格坐标，键须与汇总分组维度完全一致"),
-  clock_label: z.string().optional().describe("多观察时点结果中的时点标签"),
-  offset: z.number().int().min(0).optional(),
-  limit: z.number().int().min(1).max(DRILLDOWN_MAX_LIMIT).optional(),
 });
 const crystallizeArgs = z.strictObject({
   run_id: z.string().optional().describe("已运行结果的 run_id，与 query 二选一"),
@@ -165,15 +156,6 @@ const analyzeOutput = z.looseObject({
   total_rows: z.number(),
   truncated: z.boolean(),
   can_drilldown: z.boolean(),
-});
-const recordsSummary = z.strictObject({
-  run_id: z.string(),
-  title: z.string(),
-  total_matched: z.number(),
-  offset: z.number(),
-  limit: z.number(),
-  has_more: z.boolean(),
-  publication_version: z.string(),
 });
 const cardOutput = z.strictObject({
   run_id: z.string(),
@@ -357,32 +339,6 @@ export function createKernelToolSurface(service: KernelService): KernelToolSurfa
           }),
           text: "已生成官方基线对比。",
           payload: comparison,
-        };
-      },
-    }),
-    defineTool({
-      name: "inspect_records",
-      title: "查看单元格明细",
-      description: `在卡片内读取一个聚合单元格的授权构成记录，每页默认 ${DRILLDOWN_DEFAULT_LIMIT} 条、最多 ${DRILLDOWN_MAX_LIMIT} 条。`,
-      visibility: "app",
-      annotations: annotations(true),
-      inputSchema: inspectArgs,
-      outputSchema: recordsSummary,
-      run: async (principal, input) => {
-        const page = await service.inspectRecords(principal, input);
-        return {
-          ok: true,
-          structured: recordsSummary.parse({
-            run_id: page.run_id,
-            title: page.title,
-            total_matched: page.total_matched,
-            offset: page.offset,
-            limit: page.limit,
-            has_more: page.has_more,
-            publication_version: page.publication_version,
-          }),
-          text: "已读取授权单元格记录。",
-          payload: page,
         };
       },
     }),

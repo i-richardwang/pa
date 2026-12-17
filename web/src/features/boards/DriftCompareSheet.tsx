@@ -25,7 +25,7 @@ import {
   TableRow,
   toastManager,
 } from "#/ui/index";
-import { describeDrift } from "./board_model";
+import { describeDrift, driftEmptyMessage } from "./board_model";
 
 type ArtifactTile = Extract<BoardTileView, { kind: "artifact"; available: true }>;
 
@@ -112,6 +112,8 @@ function DriftBody({
   const lines = describeDrift(data.drift);
   const logicDrift = lines.some((line) => line.label !== "数据" && line.drifted);
   const vintageDrift = lines.some((line) => line.label === "数据" && line.drifted);
+  const emptyMessage = driftEmptyMessage(data);
+  const allIdentical = emptyMessage === null && data.deltas.every((entry) => entry.diff === 0);
 
   return (
     <>
@@ -130,47 +132,52 @@ function DriftBody({
       </SheetSection>
 
       <SheetSection title={`取值变化（最新 − 锁定）`}>
-        {data.deltas.length === 0 ? (
-          <EmptyPanel text="锁定版本与最新版本的可比单元格取值一致" />
+        {emptyMessage !== null ? (
+          <EmptyPanel text={emptyMessage} />
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>维度</TableHead>
-                <TableHead>指标</TableHead>
-                <TableHead className="text-right">锁定</TableHead>
-                <TableHead className="text-right">最新</TableHead>
-                <TableHead className="text-right">变化</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {data.deltas.map((entry) => (
-                <TableRow key={deltaKey(entry)}>
-                  <TableCell className="max-w-48 truncate text-secondary">
-                    {Object.values(entry.key_values)
-                      .map((value) => (value === null ? "未分类" : String(value)))
-                      .join(" · ") || "—"}
-                  </TableCell>
-                  <TableCell>{entry.measure_title}</TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {formatKernelValue(entry.baseline_value, {
-                      scalar: "number",
-                      quantity: entry.quantity,
-                    })}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {formatKernelValue(entry.derived_value, {
-                      scalar: "number",
-                      quantity: entry.quantity,
-                    })}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {signed(entry.diff, entry)}
-                  </TableCell>
+          <>
+            {allIdentical ? (
+              <p className="text-secondary text-2xs">所有可比单元格取值完全一致。</p>
+            ) : null}
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>维度</TableHead>
+                  <TableHead>指标</TableHead>
+                  <TableHead className="text-right">锁定</TableHead>
+                  <TableHead className="text-right">最新</TableHead>
+                  <TableHead className="text-right">变化</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {data.deltas.map((entry) => (
+                  <TableRow key={deltaKey(entry)}>
+                    <TableCell className="max-w-48 truncate text-secondary">
+                      {Object.values(entry.key_values)
+                        .map((value) => (value === null ? "未分类" : String(value)))
+                        .join(" · ") || "—"}
+                    </TableCell>
+                    <TableCell>{entry.measure_title}</TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {formatKernelValue(entry.baseline_value, {
+                        scalar: "number",
+                        quantity: entry.quantity,
+                      })}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {formatKernelValue(entry.derived_value, {
+                        scalar: "number",
+                        quantity: entry.quantity,
+                      })}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {signed(entry.diff, entry)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </>
         )}
         {data.suppressed_delta_count > 0 ? (
           <p className="text-secondary text-2xs">

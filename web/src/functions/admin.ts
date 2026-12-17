@@ -14,6 +14,7 @@ import {
   FeedbackSubmitInputSchema,
   type KernelAuditOverview,
   type LiveGovernanceInfo,
+  type Role,
   TermCreateInputSchema,
   TermUpdateInputSchema,
 } from "@pa/kernel/protocol";
@@ -24,6 +25,7 @@ import { access } from "./access";
 import { byId, kernelInput, validate } from "./inputs";
 
 export type AuditOverviewQuery = z.input<typeof auditOverviewInput>;
+export type GrantableSensitivity = { id: string; allowed_roles?: Role[] };
 
 // Users ------------------------------------------------------------------------------------------
 
@@ -66,11 +68,17 @@ export const setUserBannedFn = createServerFn({ method: "POST" })
 
 /** Live governance as the admin reads it, plus every domain the grant editor may assign. */
 export const getGovernanceInfoFn = createServerFn({ method: "GET" }).handler(
-  async (): Promise<LiveGovernanceInfo & { grantable_sensitivities: string[] }> => {
+  async (): Promise<LiveGovernanceInfo & { grantable_sensitivities: GrantableSensitivity[] }> => {
     const { runtime, principal } = await access("admin");
     const info = await runtime.kernel.getLiveGovernanceInfo(principal);
     const domains = runtime.kernel.governance().sensitiveDomains();
-    return { ...info, grantable_sensitivities: domains.map((domain) => domain.id) };
+    return {
+      ...info,
+      grantable_sensitivities: domains.map((domain) => ({
+        id: domain.id,
+        ...(domain.allowed_roles ? { allowed_roles: [...domain.allowed_roles] } : {}),
+      })),
+    };
   },
 );
 

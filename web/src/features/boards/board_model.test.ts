@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import type { ArtifactDrift, BoardSummary, BoardTileView } from "@pa/kernel/protocol";
 import {
+  artifactBlockReason,
   describeDrift,
-  filterBoards,
-  nextTileLayout,
+  driftEmptyMessage,
   EMPTY_VIEWPORT,
+  filterBoards,
+  isArtifactFullyLocked,
+  nextTileLayout,
   resizeTile,
   tileGridStyle,
   tileRunInput,
@@ -114,5 +117,61 @@ describe("board_model", () => {
       org_override: { kind: "scoped", organizations: ["Org A"] },
       clock: { kind: "point", at: "2026-10" },
     });
+  });
+
+  test("isArtifactFullyLocked 与 artifactBlockReason 按共享画布与定稿汇报拦截不合规卡片", () => {
+    const lockedShared = {
+      visibility: "shared" as const,
+      logic_pin: { mode: "pinned" as const },
+      vintage_pin: { mode: "pinned" as const },
+      clock_pin: { mode: "fixed" as const },
+    };
+    const unlockedShared = {
+      ...lockedShared,
+      clock_pin: { mode: "relative" as const },
+    };
+    const lockedPrivate = { ...lockedShared, visibility: "private" as const };
+
+    expect(isArtifactFullyLocked(lockedShared)).toBe(true);
+    expect(isArtifactFullyLocked(unlockedShared)).toBe(false);
+    expect(artifactBlockReason(lockedShared, { sharedBoard: true, reportBoard: true })).toBeNull();
+    expect(artifactBlockReason(lockedPrivate, { sharedBoard: true, reportBoard: false })).toContain(
+      "私有卡片",
+    );
+    expect(
+      artifactBlockReason(unlockedShared, { sharedBoard: false, reportBoard: true }),
+    ).toContain("全部锁定");
+    expect(
+      artifactBlockReason(unlockedShared, { sharedBoard: true, reportBoard: false }),
+    ).toBeNull();
+  });
+
+  test("driftEmptyMessage 区分不可比、匿名隐藏、无共同维度行与可比表格", () => {
+    expect(
+      driftEmptyMessage({ comparable: false, deltas: [], suppressed_delta_count: 0 }),
+    ).toContain("输出列或维度结构已变化");
+    expect(
+      driftEmptyMessage({ comparable: true, deltas: [], suppressed_delta_count: 2 }),
+    ).toContain("k-匿名");
+    expect(
+      driftEmptyMessage({ comparable: true, deltas: [], suppressed_delta_count: 0 }),
+    ).toContain("没有可对齐的共同维度行");
+    expect(
+      driftEmptyMessage({
+        comparable: true,
+        deltas: [
+          {
+            key_values: { org_name: "Org A" },
+            measure_key: "hc",
+            measure_title: "人数",
+            baseline_value: 10,
+            derived_value: 10,
+            diff: 0,
+            pct_change: 0,
+          },
+        ],
+        suppressed_delta_count: 0,
+      }),
+    ).toBeNull();
   });
 });

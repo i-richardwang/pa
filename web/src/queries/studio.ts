@@ -1,3 +1,4 @@
+import type { DrilldownPage } from "@pa/kernel/protocol";
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   archiveArtifactFn,
@@ -72,6 +73,8 @@ export function agentSessionQueryOptions(id: string) {
   return queryOptions({
     queryKey: queryKeys.agentSessions.detail(id),
     queryFn: ({ signal }) => getAgentSessionFn({ data: { id }, signal }),
+    staleTime: 0,
+    gcTime: 0,
   });
 }
 
@@ -140,11 +143,15 @@ export function useCompareBaselineMutation() {
   });
 }
 
-/** Real-name records behind one cell; the console renders them, no agent ever receives them. */
-export function useInspectRecordsMutation() {
-  return useMutation({
-    mutationFn: (input: InspectRecordsInput) => inspectRecordsFn({ data: input }),
-  });
+/**
+ * Real-name records behind one cell; bypasses TanStack Query caches so PII never lingers in
+ * shared client memory and never enters any agent context.
+ */
+export function fetchDrilldownRecords(
+  input: InspectRecordsInput,
+  signal?: AbortSignal,
+): Promise<DrilldownPage> {
+  return inspectRecordsFn({ data: input, signal });
 }
 
 export function useExportCsvMutation() {

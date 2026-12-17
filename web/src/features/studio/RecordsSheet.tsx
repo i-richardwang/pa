@@ -1,9 +1,9 @@
 import type { CrystalBoxPayload, DrilldownPage, Scalar } from "@pa/kernel/protocol";
 import { type CrystalDrillCell, LoadingMark } from "@pa/result-view";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
-import { type ReactElement, useEffect, useState } from "react";
+import { type ReactElement, useEffect, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
-import { useInspectRecordsMutation } from "#/queries";
+import { fetchDrilldownRecords } from "#/queries";
 import {
   Alert,
   AlertTitle,
@@ -26,6 +26,7 @@ import {
 const PAGE_SIZE = 50;
 
 export type DrillTarget = { payload: CrystalBoxPayload; cell: CrystalDrillCell };
+export type DrilldownFetcher = typeof fetchDrilldownRecords;
 
 function display(value: Scalar | undefined): string {
   if (value === null || value === undefined) return "—";
@@ -44,14 +45,16 @@ export function drillContextLabel({ payload, cell }: DrillTarget): string {
 
 /**
  * Real-name records behind one aggregate cell. They travel only over the console's own RPC and
- * stay in this sheet: nothing here is ever forwarded to an agent session.
+ * live strictly in component-local state — never cached in TanStack Query or forwarded to agents.
  */
 export function RecordsSheet({
   target,
   onClose,
+  fetchRecords = fetchDrilldownRecords,
 }: {
   target: DrillTarget | null;
   onClose: () => void;
+  fetchRecords?: DrilldownFetcher;
 }): ReactElement {
   const identity = target
     ? JSON.stringify([target.payload.run_id, target.cell.coordinates, target.cell.clockLabel])
@@ -64,25 +67,38 @@ export function RecordsSheet({
           <SheetDescription>{target ? drillContextLabel(target) : null}</SheetDescription>
         </SheetHeader>
         <SheetPanel className="flex flex-col gap-3">
-          {target ? <RecordsBody key={identity} target={target} /> : null}
+          {target ? (
+            <RecordsBody fetchRecords={fetchRecords} key={identity} target={target} />
+          ) : null}
         </SheetPanel>
       </SheetPopup>
     </Sheet>
   );
 }
 
-function RecordsBody({ target }: { target: DrillTarget }): ReactElement {
-  const inspect = useInspectRecordsMutation();
-  const { mutate } = inspect;
+function RecordsBody({
+  target,
+  fetchRecords,
+}: {
+  target: DrillTarget;
+  fetchRecords: DrilldownFetcher;
+}): ReactElement {
   const [page, setPage] = useState<DrilldownPage | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<unknown>(null);
   const [offset, setOffset] = useState(0);
+  const seqRef = useRef(0);
 
   const runId = target.payload.run_id;
   const clockLabel = target.cell.clockLabel;
   const coordinatesKey = JSON.stringify(target.cell.coordinates);
 
   useEffect(() => {
-    mutate(
+    const seq = ++seqRef.current;
+    const controller = new AbortController();
+    setLoading(true);
+    setFetchError(null);
+    void fetchRecords(
       {
         run_id: runId,
         cell_coordinates: JSON.parse(coordinatesKey) as Record<string, Scalar>,
@@ -90,11 +106,34 @@ function RecordsBody({ target }: { target: DrillTarget }): ReactElement {
         offset,
         limit: PAGE_SIZE,
       },
-      { onSuccess: setPage },
+      controller.signal,
+    ).then(
+      (nextPage) => {
+        if (seqRef.current !== seq || controller.signal.aborted) return;
+        setPage(nextPage);
+        setLoading(false);
+      },
+      (reason: unknown) => {
+        if (seqRef.current !== seq || controller.signal.aborted) return;
+        setFetchError(reason);
+        setLoading(false);
+      },
     );
-  }, [runId, coordinatesKey, clockLabel, offset, mutate]);
+    return () => {
+      seqRef.current += 1;
+      controller.abort();
+    };
+  }, [runId, coordinatesKey, clockLabel, offset, fetchRecords]);
 
-  const error = errorText(inspect.error);
+  // Clear local PII state immediately when the inspected cell changes or the sheet unmounts.
+  useEffect(() => {
+    if (runId || coordinatesKey || clockLabel) {
+      setPage(null);
+    }
+    return () => setPage(null);
+  }, [runId, coordinatesKey, clockLabel]);
+
+  const error = errorText(fetchError);
   const from = page?.rows.length ? page.offset + 1 : 0;
   const to = page ? page.offset + page.rows.length : 0;
 
@@ -117,7 +156,7 @@ function RecordsBody({ target }: { target: DrillTarget }): ReactElement {
         </span>
         <span className="font-mono">{page.publication_version}</span>
       </div>
-      <div className={inspect.isPending ? "opacity-60" : undefined}>
+      <div className={loading ? "opacity-60" : undefined}>
         <Table>
           <TableHeader>
             <TableRow>
@@ -147,7 +186,7 @@ function RecordsBody({ target }: { target: DrillTarget }): ReactElement {
       {page.offset > 0 || page.has_more ? (
         <div className="flex justify-end gap-2">
           <Button
-            disabled={inspect.isPending || page.offset === 0}
+            disabled={loading || page.offset === 0}
             onClick={() => setOffset(Math.max(0, page.offset - page.limit))}
             size="xs"
             variant="tertiary"
@@ -156,7 +195,7 @@ function RecordsBody({ target }: { target: DrillTarget }): ReactElement {
             上一页
           </Button>
           <Button
-            disabled={inspect.isPending || !page.has_more}
+            disabled={loading || !page.has_more}
             onClick={() => setOffset(page.offset + page.limit)}
             size="xs"
             variant="tertiary"

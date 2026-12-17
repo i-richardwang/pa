@@ -84,7 +84,7 @@ const byDepartment = {
 test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON constraints", async () => {
   const db = await openSqlite(":memory:");
   try {
-    assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     const tables = (
       db
         .prepare(
@@ -1118,7 +1118,7 @@ const HEADCOUNT_V2 = {
   ],
 };
 
-async function rpc(
+async function rpcEnvelope(
   service: KernelService,
   p: Principal,
   webDir: string,
@@ -1141,7 +1141,7 @@ async function rpc(
   );
   const body = await response.text();
   assert.equal(response.status, 200, body);
-  const data = JSON.parse(
+  return JSON.parse(
     body.startsWith("{")
       ? body
       : (body
@@ -1149,11 +1149,21 @@ async function rpc(
           .find((l) => l.startsWith("data:"))
           ?.slice(5) ?? "{}"),
   );
+}
+
+async function rpc(
+  service: KernelService,
+  p: Principal,
+  webDir: string,
+  method: string,
+  params: unknown,
+) {
+  const data = await rpcEnvelope(service, p, webDir, method, params);
   assert.ok(!data.error, JSON.stringify(data.error));
   return data.result;
 }
 
-test("serveKernelMcp exposes the model tools, app-only card tools and the Crystal card over JSON-RPC", () =>
+test("serveKernelMcp exposes the model tools, aggregate app tools and the Crystal card over JSON-RPC", () =>
   withKernel(async ({ service, webDir }) => {
     const call = (p: Principal, name: string, args: unknown) =>
       rpc(service, p, webDir, "tools/call", { name, arguments: args });
@@ -1167,14 +1177,14 @@ test("serveKernelMcp exposes the model tools, app-only card tools and the Crysta
       "crystallize",
       "discover_workspace",
       "export_csv",
-      "inspect_records",
       "manage_artifacts",
       "rerun_card",
       "show_crystal_card",
     ]);
+    assert.equal(tools.has("inspect_records"), false);
     for (const tool of tools.values())
       assert.equal((tool.inputSchema as { type: string }).type, "object");
-    for (const name of ["inspect_records", "rerun_card", "compare_baseline", "export_csv"]) {
+    for (const name of ["rerun_card", "compare_baseline", "export_csv"]) {
       const meta = tools.get(name)?._meta as Record<string, unknown>;
       assert.equal(meta["openai/widgetAccessible"], true, name);
       assert.deepEqual(meta.ui, { visibility: ["app"] }, name);
@@ -1202,35 +1212,34 @@ test("serveKernelMcp exposes the model tools, app-only card tools and the Crysta
     const card = await call(admin, "show_crystal_card", { run_id: runId });
     const payload = CrystalBoxPayloadSchema.parse(card._meta.payload);
     assert.equal(payload.trust_badge, "certified");
+    assert.equal(typeof card._meta.widget_token, "string");
     assert.deepEqual(card.structuredContent, {
       run_id: runId,
       title: "在职人数（按组织）",
       trust_badge: "certified",
     });
 
-    const records = await call(admin, "inspect_records", {
-      run_id: runId,
-      cell_coordinates: { org_name: "Org A" },
+    const drillAttempt = await rpcEnvelope(service, admin, webDir, "tools/call", {
+      name: "inspect_records",
+      arguments: { run_id: runId, cell_coordinates: { org_name: "Org A" } },
     });
-    assert.equal(records._meta.payload.rows.length, 6);
-    assert.equal(records._meta.payload.rows[0].employee_name, "Person 01");
-    const visible = JSON.stringify([records.content, records.structuredContent]);
-    assert.ok(!visible.includes("Person") && !visible.includes("E01"));
-    assert.deepEqual(Object.keys(records.structuredContent).sort(), [
-      "has_more",
-      "limit",
-      "offset",
-      "publication_version",
-      "run_id",
-      "title",
-      "total_matched",
-    ]);
-    const denied = await call(analystA, "inspect_records", {
+    assert.ok(drillAttempt.error ?? drillAttempt.result?.isError);
+
+    const noToken = await call(admin, "export_csv", { run_id: runId });
+    assert.equal(noToken.isError, true);
+    assert.equal(JSON.parse(noToken.content[0].text).code, "FORBIDDEN");
+    const exported = await call(admin, "export_csv", {
       run_id: runId,
-      cell_coordinates: { org_name: "Org A" },
+      widget_token: card._meta.widget_token,
     });
-    assert.equal(denied.isError, true);
-    assert.equal(JSON.parse(denied.content[0].text).code, "NOT_FOUND");
+    assert.equal(exported.isError, undefined);
+    assert.match(exported._meta.payload.content, /Org A,6/);
+    const stolenToken = await call(analystA, "export_csv", {
+      run_id: runId,
+      widget_token: card._meta.widget_token,
+    });
+    assert.equal(stolenToken.isError, true);
+    assert.equal(JSON.parse(stolenToken.content[0].text).code, "FORBIDDEN");
 
     const promoted = await call(admin, "crystallize", {
       run_id: runId,
@@ -1551,7 +1560,7 @@ test("0008_kernel_v33 upgrades existing 0007 databases additively and fails clos
         )
         .run("legacy_run", admin.userId, VINTAGE_1);
       const upgraded = await migrateDatabase(legacyDb);
-      assert.deepEqual(upgraded, [8, 9]);
+      assert.deepEqual(upgraded, [8, 9, 10]);
       const cols = (
         legacyDb.prepare("PRAGMA table_info(kernel_run)").all() as { name: string }[]
       ).map((c) => c.name);
@@ -1651,7 +1660,7 @@ test("upgrading a 0007 database with legacy unpinned certified calls quarantines
           "INSERT INTO kernel_unit(id, version, space, status, owner_id, title, unit_json, assertions_json, created_at) VALUES (?, '1', 'certified', 'certified', 'admin', ?, ?, '[]', '2026-10-01T00:00:00Z')",
         )
         .run(legacyUnit.id, legacyUnit.title, JSON.stringify(legacyUnit));
-      assert.deepEqual(await migrateDatabase(upgradedDb), [8, 9]);
+      assert.deepEqual(await migrateDatabase(upgradedDb), [8, 9, 10]);
       upgradedService = await KernelService.open({
         db: upgradedDb,
         packageDir: join(dir, "package"),
