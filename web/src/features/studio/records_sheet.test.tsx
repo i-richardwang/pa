@@ -1,0 +1,224 @@
+import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { dirname } from "node:path";
+import type { CrystalBoxPayload, DrilldownPage } from "@pa/kernel/protocol";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Window } from "happy-dom";
+import * as React from "react";
+import * as queriesBarrel from "#/queries";
+import * as studioQueries from "#/queries/studio";
+
+const DOM_GLOBALS = [
+  "window",
+  "self",
+  "document",
+  "navigator",
+  "HTMLElement",
+  "SVGElement",
+  "Element",
+  "Node",
+  "Text",
+  "Comment",
+  "DocumentFragment",
+  "Document",
+  "HTMLInputElement",
+  "HTMLButtonElement",
+  "HTMLDivElement",
+  "HTMLSpanElement",
+  "Event",
+  "CustomEvent",
+  "MouseEvent",
+  "KeyboardEvent",
+  "FocusEvent",
+  "PointerEvent",
+  "MutationObserver",
+  "ResizeObserver",
+  "getComputedStyle",
+  "requestAnimationFrame",
+  "cancelAnimationFrame",
+  "NodeFilter",
+  "Range",
+] as const;
+
+function installHappyDom() {
+  const win = new Window({ url: "http://localhost:8788/" });
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  const globalRecord = globalThis as Record<string, unknown>;
+
+  saved.set(
+    "IS_REACT_ACT_ENVIRONMENT",
+    Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT"),
+  );
+  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
+    configurable: true,
+    writable: true,
+    value: true,
+  });
+
+  for (const key of DOM_GLOBALS) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    const value =
+      key === "window" || key === "self" ? win : (win as unknown as Record<string, unknown>)[key];
+    if (value !== undefined) {
+      const bound =
+        typeof value === "function" &&
+        (key === "getComputedStyle" ||
+          key === "requestAnimationFrame" ||
+          key === "cancelAnimationFrame")
+          ? value.bind(win)
+          : value;
+      Object.defineProperty(globalThis, key, {
+        configurable: true,
+        writable: true,
+        value: bound,
+      });
+    }
+  }
+
+  return {
+    resetBody() {
+      win.document.body.innerHTML = "";
+    },
+    async teardown() {
+      await win.happyDOM.close();
+      for (const [key, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else delete globalRecord[key];
+      }
+    },
+  };
+}
+
+const samplePayload = {
+  run_id: "run_drill_1",
+  title: "在职人数（按组织）",
+  columns: [
+    {
+      key: "organization_name",
+      title: "组织",
+      scalar: "string",
+      role: "dimension",
+      suppressible: false,
+    },
+    {
+      key: "active_headcount",
+      title: "在职人数",
+      scalar: "number",
+      role: "measure",
+      suppressible: true,
+    },
+  ],
+} as unknown as CrystalBoxPayload;
+
+const pageOne: DrilldownPage = {
+  run_id: "run_drill_1",
+  title: "在职人数（按组织）",
+  total_matched: 75,
+  offset: 0,
+  limit: 50,
+  has_more: true,
+  publication_version: "2026.11.01",
+  columns: [
+    { key: "employee_id", title: "员工编号", scalar: "string" },
+    { key: "employee_name", title: "员工姓名", scalar: "string" },
+  ],
+  rows: [{ employee_id: "E001", employee_name: "张明" }],
+};
+
+const pageTwo: DrilldownPage = {
+  ...pageOne,
+  offset: 50,
+  has_more: false,
+  rows: [{ employee_id: "E051", employee_name: "李华" }],
+};
+
+describe("RecordsSheet 实名明细不进入 TanStack Query 缓存", () => {
+  let dom: ReturnType<typeof installHappyDom>;
+  let rtl: typeof import("@testing-library/react/pure");
+  let RecordsSheet: typeof import("./RecordsSheet").RecordsSheet;
+
+  beforeAll(async () => {
+    const baseUiDir = dirname(Bun.resolveSync("@base-ui/react/package.json", import.meta.dir));
+    const isoEffectPath = Bun.resolveSync("@base-ui/utils/useIsoLayoutEffect", baseUiDir);
+    const runLayoutEffect = React.useLayoutEffect;
+    mock.module(isoEffectPath, () => ({
+      useIsoLayoutEffect(effect: React.EffectCallback, deps?: React.DependencyList) {
+        if (typeof document !== "undefined") runLayoutEffect(effect, deps);
+      },
+    }));
+    dom = installHappyDom();
+    rtl = await import("@testing-library/react/pure");
+    ({ RecordsSheet } = await import("./RecordsSheet"));
+  });
+
+  afterEach(() => {
+    rtl.cleanup();
+    dom.resetBody();
+  });
+
+  afterAll(async () => {
+    await dom.teardown();
+  });
+
+  test("queries 层不再导出 useInspectRecordsMutation", () => {
+    expect("useInspectRecordsMutation" in studioQueries).toBe(false);
+    expect("useInspectRecordsMutation" in queriesBarrel).toBe(false);
+    expect(typeof studioQueries.fetchDrilldownRecords).toBe("function");
+  });
+
+  test("打开、翻页并关闭构成记录时，QueryCache 与 MutationCache 均为空且中止过期请求", async () => {
+    const queryClient = new QueryClient();
+    const signals: AbortSignal[] = [];
+    const pending: Array<(page: DrilldownPage) => void> = [];
+    const fetcher = mock(
+      (_input: studioQueries.InspectRecordsInput, signal?: AbortSignal) =>
+        new Promise<DrilldownPage>((resolve) => {
+          if (signal) signals.push(signal);
+          pending.push(resolve);
+        }),
+    );
+
+    const target = {
+      payload: samplePayload,
+      cell: { coordinates: { organization_name: "研发中心" }, clockLabel: "2026-11" },
+    };
+
+    const view = rtl.render(
+      <QueryClientProvider client={queryClient}>
+        <RecordsSheet fetchRecords={fetcher} onClose={() => undefined} target={target} />
+      </QueryClientProvider>,
+    );
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    await rtl.act(async () => {
+      pending[0]?.(pageOne);
+    });
+    expect(await view.findByText("张明")).toBeTruthy();
+
+    // Verify neither QueryCache nor MutationCache holds any drilldown records.
+    expect(queryClient.getQueryCache().getAll()).toEqual([]);
+    expect(queryClient.getMutationCache().getAll()).toEqual([]);
+
+    // Trigger page 2, then close sheet before page 2 settles -> signal must be aborted and rows unmounted.
+    rtl.fireEvent.click(view.getByRole("button", { name: "下一页" }));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(signals[1]?.aborted).toBe(false);
+
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <RecordsSheet fetchRecords={fetcher} onClose={() => undefined} target={null} />
+      </QueryClientProvider>,
+    );
+    expect(signals[1]?.aborted).toBe(true);
+
+    // Late resolution after abort/unmount is ignored and leaves caches untouched.
+    await rtl.act(async () => {
+      pending[1]?.(pageTwo);
+    });
+    expect(view.queryByText("张明")).toBeNull();
+    expect(view.queryByText("李华")).toBeNull();
+    expect(queryClient.getQueryCache().getAll()).toEqual([]);
+    expect(queryClient.getMutationCache().getAll()).toEqual([]);
+  });
+});

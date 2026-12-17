@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { dirname, resolve } from "node:path";
-import type { ApiKeyDto, CreateApiKeyResponseDto, PrincipalDto } from "@pa/semantic";
+import type { ApiKey, CreatedApiKey, PrincipalView } from "@pa/kernel/protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
 import * as React from "react";
@@ -174,7 +174,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
   let originalFetch: typeof globalThis.fetch;
 
   const sessionFnPath = resolve(import.meta.dir, "../../functions/session.ts");
-  const keysFnPath = resolve(import.meta.dir, "../../functions/keys.ts");
+  const keysFnPath = resolve(import.meta.dir, "../../functions/admin.ts");
 
   let publicClientImpl: (opts: { data: { client_id: string; oauth_query: string } }) => Promise<{
     client_id: string;
@@ -182,10 +182,10 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     client_uri?: string;
     logo_uri?: string;
   }>;
-  let listApiKeysImpl: () => Promise<ApiKeyDto[]>;
+  let listApiKeysImpl: () => Promise<ApiKey[]>;
   let createApiKeyImpl: (opts: {
     data: { name: string; expires_in_days?: number | null };
-  }) => Promise<CreateApiKeyResponseDto>;
+  }) => Promise<CreatedApiKey>;
   let revokeApiKeyImpl: (opts: { data: { id: string } }) => Promise<{ ok: boolean }>;
 
   let originalSessionExports: Record<string, unknown>;
@@ -286,7 +286,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     const { container } = renderWithQuery(
       <LoginPage
         onNavigate={(target) => navigated.push(target)}
-        redirect="/explore?metric=active_headcount"
+        redirect="/studio?unit=active_headcount"
       />,
     );
     const view = rtl.within(container);
@@ -306,7 +306,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     rtl.fireEvent.click(view.getByRole("button", { name: "登录" }));
 
     await rtl.waitFor(() => {
-      expect(navigated).toEqual(["/explore?metric=active_headcount"]);
+      expect(navigated).toEqual(["/studio?unit=active_headcount"]);
     });
     expect(fetchCalls).toHaveLength(1);
     expect(fetchCalls[0]?.url).toBe("/api/auth/sign-in/email");
@@ -348,7 +348,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
 
     rtl.fireEvent.click(view.getByRole("button", { name: "登录" }));
     await rtl.waitFor(() => {
-      expect(navigated).toEqual(["/boards"]);
+      expect(navigated).toEqual(["/studio"]);
     });
   });
 
@@ -475,7 +475,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
 
   test("ApiKeysDialog 强制勾选一次性密钥保存确认，并通过 AlertDialog 二次确认吊销", async () => {
     const { ApiKeysDialog } = authMod;
-    let storedKeys: ApiKeyDto[] = [
+    let storedKeys: ApiKey[] = [
       {
         id: "key_1",
         name: "桌面客户端",
@@ -499,7 +499,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     listApiKeysImpl = async () => storedKeys;
     createApiKeyImpl = async ({ data }) => {
       createdInputs.push(data);
-      const created: CreateApiKeyResponseDto = {
+      const created: CreatedApiKey = {
         id: "key_new",
         name: data.name,
         prefix: "pa_new01",
@@ -581,7 +581,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
 
   test("AccountDialog 展示当前用户角色徽章、组织范围与敏感域权限", () => {
     const { AccountDialog } = authMod;
-    const principal: PrincipalDto = {
+    const principal: PrincipalView = {
       userId: "u_analyst",
       name: "林清",
       email: "linqing@example.com",

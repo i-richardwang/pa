@@ -1,39 +1,77 @@
 import assert from "node:assert/strict";
-import { randomBytes, createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { unlink } from "node:fs/promises";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createServer } from "node:http";
-import type { SemanticQuery } from "@pa/semantic";
+import type { AgentEvent } from "@pa/kernel/protocol";
 import { z } from "zod";
+import {
+  type AgentModelProvider,
+  KernelAgentService,
+  type ProviderEvent,
+  type ProviderRequest,
+} from "../src/agent/index.ts";
 import { readConfig } from "../src/config.ts";
-import { localAdmin, openAuth, resolvePrincipalFromUser } from "../src/core/auth.ts";
-import type { createServices } from "../src/core/services.ts";
-import { UnauthorizedError } from "../src/engine/errors.ts";
+import { type Accounts, localAdmin, openAuth, resolvePrincipalFromUser } from "../src/core/auth.ts";
+import { REQUEST_BODY_LIMIT } from "../src/interfaces/protocol_handlers.ts";
+import type { KernelService } from "../src/kernel/service.ts";
+import { createKernelToolSurface } from "../src/kernel/tools.ts";
+import { UnauthorizedError } from "../src/platform/errors.ts";
+import type { SqliteDatabase } from "../src/storage/sqlite.ts";
+import { VINTAGE_1, withKernel } from "./kernel_fixture.ts";
 import { protocolFixture } from "./protocol_fixture.ts";
-import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
-import { migrateDatabase } from "../src/storage/migrator.ts";
-import { withSample } from "./engine_fixture.ts";
 
-const query: SemanticQuery = {
-  time: { kind: "latest_month" },
-  dimensions: ["org"],
-  columns: [{ kind: "metric", key: "n", metric: "n" }],
-};
+const MODEL_TOOLS = [
+  "analyze",
+  "crystallize",
+  "discover_workspace",
+  "manage_artifacts",
+  "show_crystal_card",
+];
+const APP_TOOLS = ["compare_baseline", "export_csv", "rerun_card"];
+const HEADCOUNT = { mode: "certified", unit_id: "headcount_by_org", clock: "2026-10" };
+
+type Step = (request: ProviderRequest) => Iterable<ProviderEvent>;
+/** A model endpoint that replays `steps` in order and records every request it receives. */
+function scripted(steps: Step[]) {
+  const requests: ProviderRequest[] = [];
+  const provider: AgentModelProvider = {
+    async *streamTurn(request) {
+      requests.push(structuredClone({ messages: request.messages, tools: request.tools }));
+      const step = steps[requests.length - 1];
+      if (!step) throw new Error(`unscripted model step ${requests.length}`);
+      yield* step(request);
+    },
+  };
+  return { provider, requests };
+}
+const say = (delta: string): ProviderEvent => ({ type: "text_delta", delta });
+const callTool = (name: string, args: unknown): ProviderEvent => ({
+  type: "tool_call",
+  call: { id: `call_${name}`, name, arguments: JSON.stringify(args) },
+});
+
+interface Harness {
+  base: string;
+  db: SqliteDatabase;
+  service: KernelService;
+  webDir: string;
+  accounts?: Accounts;
+  identity: ReturnType<typeof protocolFixture>["identity"];
+  services: ReturnType<typeof protocolFixture>["services"];
+}
+
+/**
+ * Serves the real protocol handlers over a Node HTTP server, streaming response bodies as they
+ * are produced; `secure` enables accounts, `provider` configures the built-in agent.
+ */
 async function fixture(
-  secure: boolean,
-  fn: (f: {
-    base: string;
-    db: SqliteDatabase;
-    auth?: Awaited<ReturnType<typeof openAuth>>["auth"];
-    webDir: string;
-    identity: ReturnType<typeof protocolFixture>["identity"];
-    services: ReturnType<typeof createServices>;
-  }) => Promise<void>,
-  rows?: number,
+  options: { secure: boolean; provider?: AgentModelProvider },
+  fn: (h: Harness) => Promise<void>,
 ) {
-  await withSample(async (engine, dir) => {
+  await withKernel(async ({ db, service, dir, webDir }) => {
     let handle: (request: Request, peer?: string) => Promise<Response>;
     const server = createServer(async (req, res) => {
       try {
@@ -55,13 +93,15 @@ async function fixture(
           if (key !== "set-cookie") res.setHeader(key, value);
         });
         res.setHeader("set-cookie", response.headers.getSetCookie());
-        res.end(Buffer.from(await response.arrayBuffer()));
+        const reader = response.body?.getReader();
+        for (let next = await reader?.read(); next && !next.done; next = await reader?.read())
+          res.write(next.value);
+        res.end();
       } catch (error) {
         res.destroy(error instanceof Error ? error : undefined);
       }
     }).listen(0, "127.0.0.1");
-    const db = await openSqlite(":memory:");
-    let accounts: Awaited<ReturnType<typeof openAuth>> | undefined;
+    let accounts: Accounts | undefined;
     try {
       if (!server.listening) await once(server, "listening");
       const address = server.address();
@@ -69,13 +109,15 @@ async function fixture(
       const base = `http://127.0.0.1:${address.port}`;
       const config = readConfig({
         PA_BASE_URL: base,
-        PA_WEB_DIR: join(dir, "web"),
+        PA_WEB_DIR: webDir,
         PA_SERVER_DATA_DIR: dir,
-        ...(secure ? { PA_AUTH_SECRET: randomBytes(32).toString("hex") } : { PA_ALLOW_OPEN: "1" }),
+        PA_ALLOWED_ORIGINS: "https://host.example",
+        ...(options.secure
+          ? { PA_AUTH_SECRET: randomBytes(32).toString("hex") }
+          : { PA_ALLOW_OPEN: "1" }),
       });
-      await migrateDatabase(db);
       const authErrors: string[] = [];
-      accounts = secure
+      accounts = options.secure
         ? await openAuth(config, {
             level: "warn",
             log: (_level, message, ...args) => {
@@ -88,21 +130,34 @@ async function fixture(
             },
           })
         : undefined;
-      const webDir = join(dir, "web");
-      await mkdir(join(webDir, "widget"), { recursive: true });
-      for (const kind of ["result", "records"])
-        await writeFile(join(webDir, "widget", `${kind}.html`), `<title>${kind}</title>`);
-      const { services, identity, handlers } = protocolFixture(config, db, engine, accounts);
+      const agent =
+        options.provider &&
+        new KernelAgentService({
+          surface: createKernelToolSurface(service),
+          provider: options.provider,
+          db,
+          resolveCard: (principal, runId) => service.getCrystalPayload(principal, runId),
+          snapshotViewer: (principal) => service.viewerSnapshot(principal),
+          viewerCovers: (principal, recorded) => service.viewerCovers(principal, recorded),
+        });
+      const { identity, services, handlers } = protocolFixture(
+        config,
+        db,
+        service,
+        accounts,
+        agent,
+      );
       handle = async (request, peer) => {
         const { pathname } = new URL(request.url);
         if (pathname === "/mcp") return handlers.handleMcp(request, peer);
+        if (pathname === "/api/agent/stream") return handlers.handleAgentStream(request, peer);
         if (pathname.startsWith("/.well-known/")) return handlers.handleWellKnown(request, peer);
         if (pathname.startsWith("/api/auth/")) return handlers.handleAuth(request, peer);
-        if (pathname.startsWith("/export/")) return handlers.handleExportDownload(request, peer);
         if (pathname === "/readyz") return handlers.handleReadyz(request, peer);
+        if (pathname === "/healthz") return handlers.handleHealthz();
         return new Response(null, { status: 404 });
       };
-      await fn({ db, base, auth: accounts?.auth, services, identity, webDir });
+      await fn({ base, db, service, webDir, accounts, identity, services });
       assert.deepEqual(authErrors, []);
     } finally {
       await new Promise<void>((done) => {
@@ -110,10 +165,10 @@ async function fixture(
         if ("closeAllConnections" in server) server.closeAllConnections();
       });
       accounts?.db.close();
-      db.close();
     }
-  }, rows);
+  });
 }
+
 async function json(response: Response, expected = 200) {
   const text = await response.text();
   assert.equal(response.status, expected, text.slice(0, 600));
@@ -123,7 +178,7 @@ function post(base: string, path: string, input: unknown, headers: Record<string
   return fetch(base + path, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: base, ...headers },
-    body: JSON.stringify(input),
+    body: typeof input === "string" ? input : JSON.stringify(input),
   });
 }
 function rpc(base: string, method: string, params: unknown, token?: string) {
@@ -143,10 +198,10 @@ async function rpcEnvelope(response: Response) {
   return JSON.parse(
     body.startsWith("{")
       ? body
-      : body
+      : (body
           .split("\n")
-          .find((l) => l.startsWith("data:"))!
-          .slice(5),
+          .find((l) => l.startsWith("data:"))
+          ?.slice(5) ?? "{}"),
   );
 }
 async function rpcResult(response: Response) {
@@ -154,6 +209,25 @@ async function rpcResult(response: Response) {
   assert.ok(!data.error, JSON.stringify(data.error));
   return data.result;
 }
+const toolCall = async (base: string, name: string, args: unknown, token?: string) =>
+  rpcResult(await rpc(base, "tools/call", { name, arguments: args }, token));
+
+/** Parses an SSE body, checking each frame's event name mirrors its payload type. */
+async function sseEvents(response: Response): Promise<AgentEvent[]> {
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream/);
+  const frames = (await response.text()).split("\n\n").filter(Boolean);
+  return frames.map((frame) => {
+    const [eventLine, dataLine] = frame.split("\n");
+    const event = JSON.parse(dataLine!.replace(/^data: /, "")) as AgentEvent;
+    assert.equal(eventLine, `event: ${event.type}`);
+    return event;
+  });
+}
+function agentTurn(base: string, body: unknown, headers: Record<string, string> = {}) {
+  return post(base, "/api/agent/stream", body, { Accept: "text/event-stream", ...headers });
+}
+
 async function oauthToken(base: string, cookie: string) {
   const metadata = await json(await fetch(`${base}/.well-known/oauth-protected-resource/mcp`));
   assert.equal(metadata.resource, `${base}/mcp`);
@@ -199,7 +273,6 @@ async function oauthToken(base: string, cookie: string) {
     }),
   );
   assert.equal(details.client_name, "PA test");
-  assert.equal(details.client_id, reg.client_id);
   const decision = await json(
     await post(
       base,
@@ -227,350 +300,213 @@ async function oauthToken(base: string, cookie: string) {
   );
   return z.string().min(1).parse(tokens.access_token);
 }
-test("MCP logs each rejected tool input or execution once and ignores unknown tools", async () => {
-  await fixture(false, async ({ base, db, services }) => {
-    const errors = db.prepare(
-      "SELECT capability, outcome, error_code, duration_ms FROM usage_log ORDER BY rowid",
-    );
-    const cases = [
-      ["run_query", {}, "VALIDATION_ERROR"],
-      ["show_record_card", { run_id: "missing" }, "VALIDATION_ERROR"],
-      ["run_query", { query: { ...query, dimensions: ["missing"] } }, "VALIDATION_ERROR"],
-      ["show_result_card", { run_id: "missing" }, "NOT_FOUND"],
-    ] as const;
-    for (const [index, [name, args, expected]] of cases.entries()) {
-      const result = await rpcResult(await rpc(base, "tools/call", { name, arguments: args }));
-      assert.equal(result.isError, true);
-      const rows = errors.all();
-      assert.equal(rows.length, index + 1);
-      z.object({
-        capability: z.literal(name),
-        outcome: z.literal("error"),
-        error_code: z.literal(expected),
-        duration_ms: z.int().nonnegative(),
-      }).parse(rows[index]);
-    }
-    const inspect = services.query.inspectRecords;
-    services.query.inspectRecords = (async () => ({ rows: [], truncated: false })) as never;
-    try {
-      const badSummary = await rpcResult(
-        await rpc(base, "tools/call", {
-          name: "show_record_card",
-          arguments: { run_id: "r1", column: "n", cell_coordinates: {} },
-        }),
-      );
-      assert.equal(badSummary.isError, true);
-      const rows = errors.all();
-      assert.equal(rows.length, cases.length + 1);
-      z.object({
-        capability: z.literal("show_record_card"),
-        outcome: z.literal("error"),
-        error_code: z.literal("VALIDATION_ERROR"),
-        duration_ms: z.int().nonnegative(),
-      }).parse(rows.at(-1));
-    } finally {
-      services.query.inspectRecords = inspect;
-    }
-    const unknown = await rpcEnvelope(
-      await rpc(base, "tools/call", { name: "unknown_tool", arguments: {} }),
-    );
-    assert.ok(unknown.error);
-    assert.equal(errors.all().length, cases.length + 1);
-  });
-});
 
-test("MCP batch calls record validation outcomes independently", async () => {
-  await fixture(false, async ({ base, db }) => {
-    const calls = [
-      { name: "search_catalog", arguments: {} },
-      { name: "search_catalog", arguments: { terms: 1 } },
-      { name: "show_result_card", arguments: {} },
-    ];
-    const response = await post(
+test("open mode serves the kernel tools and Crystal widget over Streamable HTTP at /mcp", () =>
+  fixture({ secure: false }, async ({ base, service, webDir }) => {
+    assert.throws(() => readConfig({}), /PA_AUTH_SECRET/);
+    assert.deepEqual(await json(await fetch(`${base}/healthz`)), { ok: true });
+    assert.deepEqual(await json(await fetch(`${base}/readyz`)), { ok: true });
+
+    const { tools } = await rpcResult(await rpc(base, "tools/list", {}));
+    assert.deepEqual(
+      tools.map((t: { name: string }) => t.name).sort(),
+      [...APP_TOOLS, ...MODEL_TOOLS].sort(),
+    );
+    for (const tool of tools) {
+      assert.equal(tool.inputSchema.type, "object", tool.name);
+      assert.match(tool.title, /\p{Script=Han}/u, tool.name);
+      assert.deepEqual(tool._meta.securitySchemes, [{ type: "noauth" }], tool.name);
+      assert.equal(tool.annotations.openWorldHint, false, tool.name);
+      if (APP_TOOLS.includes(tool.name)) assert.deepEqual(tool._meta.ui.visibility, ["app"]);
+    }
+
+    const discovered = await toolCall(base, "discover_workspace", {});
+    assert.equal(discovered.structuredContent.publication_version, VINTAGE_1);
+    const analyzed = await toolCall(base, "analyze", HEADCOUNT);
+    assert.ok(!analyzed.isError, JSON.stringify(analyzed.content));
+    const runId = analyzed.structuredContent.run_id as string;
+    const card = await toolCall(base, "show_crystal_card", { run_id: runId });
+    assert.equal(card._meta.payload.trust_badge, "certified");
+    const widgetToken = card._meta.widget_token as string;
+    assert.equal(typeof widgetToken, "string");
+    assert.equal(
+      JSON.stringify([card.content, card.structuredContent]).includes(widgetToken),
+      false,
+    );
+
+    // Real-name drilldown is physically absent from /mcp; aggregate app tools require widget_token.
+    const drillAttempt = await rpcEnvelope(
+      await rpc(base, "tools/call", {
+        name: "inspect_records",
+        arguments: { run_id: runId, cell_coordinates: { org_name: "Org A" } },
+      }),
+    );
+    assert.ok(drillAttempt.error ?? drillAttempt.result?.isError);
+    const missingToken = await toolCall(base, "export_csv", { run_id: runId });
+    assert.equal(missingToken.isError, true);
+    assert.equal(JSON.parse(missingToken.content[0].text).code, "FORBIDDEN");
+    const exported = await toolCall(base, "export_csv", {
+      run_id: runId,
+      widget_token: widgetToken,
+    });
+    assert.equal(exported.isError, undefined, JSON.stringify(exported));
+    assert.match(exported._meta.payload.content, /Org A,6/);
+
+    assert.equal((await toolCall(base, "analyze", { mode: "certified" })).isError, true);
+    const unknown = await rpcEnvelope(
+      await rpc(base, "tools/call", { name: "run_query", arguments: {} }),
+    );
+    assert.ok(unknown.error ?? unknown.result?.isError);
+
+    const widget = await rpcResult(
+      await rpc(base, "resources/read", { uri: "ui://pa/crystal.html" }),
+    );
+    assert.deepEqual(
+      widget.contents.map((c: { uri: string; mimeType: string; text: string }) => [
+        c.uri,
+        c.mimeType,
+        c.text,
+      ]),
+      [["ui://pa/crystal.html", "text/html;profile=mcp-app", "<title>crystal</title>"]],
+    );
+    await unlink(join(webDir, "widget", "crystal.html"));
+    const missing = await rpcEnvelope(
+      await rpc(base, "resources/read", { uri: "ui://pa/crystal.html" }),
+    );
+    assert.match(missing.error.message, /卡片资源尚未构建/);
+
+    // Every MCP execution lands in the kernel audit log under the resolved principal.
+    const audit = service.getAuditOverview(localAdmin);
+    assert.ok(audit.by_action.some((a) => a.action === "analyze" && a.errors === 0));
+    assert.ok(audit.by_action.some((a) => a.action === "export_csv" && a.errors === 0));
+    assert.deepEqual(
+      audit.by_user.map((u) => u.user_id),
+      [localAdmin.userId],
+    );
+  }));
+
+test("protocol handlers enforce origin, CORS, methods, body limits and security headers", () =>
+  fixture({ secure: false }, async ({ base }) => {
+    const foreign = await post(
       base,
       "/mcp",
-      calls.map((params, id) => ({ id, jsonrpc: "2.0", method: "tools/call", params })),
-      { Accept: "application/json, text/event-stream" },
+      { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      {
+        Origin: "https://evil.example",
+        Accept: "application/json, text/event-stream",
+      },
     );
-    assert.equal(response.status, 200, await response.text());
-    const rows = db
-      .prepare("SELECT capability, outcome, error_code FROM usage_log ORDER BY capability, outcome")
-      .all();
+    assert.equal(foreign.status, 403);
+    assert.deepEqual(await foreign.json(), {
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32000, message: "请求来源未获授权" },
+    });
+    assert.equal(foreign.headers.get("access-control-allow-origin"), null);
+
+    const preflight = await fetch(`${base}/mcp`, {
+      method: "OPTIONS",
+      headers: { Origin: "https://host.example" },
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get("access-control-allow-origin"), "https://host.example");
+    assert.equal(preflight.headers.get("access-control-allow-credentials"), "true");
+    assert.match(preflight.headers.get("access-control-expose-headers") ?? "", /MCP-Session-Id/);
+
+    const listed = await rpc(base, "tools/list", {});
+    assert.equal(listed.headers.get("cache-control"), "no-store");
+    assert.equal(listed.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(listed.headers.get("referrer-policy"), "no-referrer");
+
+    const put = await fetch(`${base}/mcp`, { method: "PUT", headers: { Origin: base } });
+    assert.equal(put.status, 405);
+    assert.equal(put.headers.get("allow"), "GET, POST, DELETE");
+    assert.equal((await fetch(`${base}/api/agent/stream`)).status, 405);
+
+    const oversized = await post(base, "/api/agent/stream", "x".repeat(REQUEST_BODY_LIMIT + 1));
+    assert.equal(oversized.status, 413);
+    assert.equal((await oversized.json()).error.code, "LIMIT_EXCEEDED");
+
+    // Without accounts there is no OAuth metadata, and no auth endpoints.
+    assert.equal((await fetch(`${base}/.well-known/oauth-protected-resource/mcp`)).status, 404);
+    assert.equal((await post(base, "/api/auth/sign-in/email", {})).status, 404);
+  }));
+
+test("/api/agent/stream answers 503 without a configured model and streams SSE with one", async () => {
+  await fixture({ secure: false }, async ({ base }) => {
+    const unavailable = await agentTurn(base, { message: "现在有多少人？" });
+    assert.equal(unavailable.status, 503);
+    assert.equal(unavailable.headers.get("cache-control"), "no-store");
+    const body = await unavailable.json();
+    assert.equal(body.error.code, "SERVICE_UNAVAILABLE");
+    assert.match(body.error.message, /未配置内置智能体模型/);
+  });
+
+  const { provider, requests } = scripted([
+    () => [say("先查看工作区。"), callTool("discover_workspace", {})],
+    () => [callTool("analyze", HEADCOUNT)],
+    (request) => {
+      const last = request.messages.at(-1);
+      assert.ok(last?.role === "tool");
+      return [callTool("show_crystal_card", { run_id: JSON.parse(last.content).run_id })];
+    },
+    () => [say("Org A 在职 6 人。")],
+  ]);
+  await fixture({ secure: false, provider }, async ({ base, db }) => {
+    const wrongType = await post(base, "/api/agent/stream", "message=hi", {
+      "Content-Type": "text/plain",
+    });
+    assert.equal(wrongType.status, 415);
+    assert.equal((await wrongType.json()).error.code, "VALIDATION_ERROR");
+
+    const events = await sseEvents(await agentTurn(base, { message: "Org A 现在有多少人？" }));
+    const types = events.map((e) => e.type);
+    assert.equal(types[0], "session");
+    assert.equal(types.at(-1), "done");
+    const statuses = events.flatMap((e) =>
+      e.type === "tool_status" ? [`${e.tool}:${e.status}`] : [],
+    );
+    assert.deepEqual(statuses, [
+      "discover_workspace:running",
+      "discover_workspace:succeeded",
+      "analyze:running",
+      "analyze:succeeded",
+      "show_crystal_card:running",
+      "show_crystal_card:succeeded",
+    ]);
+    const card = events.find((e) => e.type === "card");
+    assert.ok(card?.type === "card");
+    assert.equal(card.payload.trust_badge, "certified");
+    const done = events.at(-1);
+    assert.ok(done?.type === "done");
+    assert.deepEqual(done.run_ids, [card.run_id]);
+    assert.equal(
+      events.flatMap((e) => (e.type === "text_delta" ? [e.delta] : [])).join(""),
+      "先查看工作区。Org A 在职 6 人。",
+    );
+
+    // The model saw exactly the MCP model tools and never an app-only drilldown surface.
+    assert.deepEqual(requests[0]!.tools.map((t) => t.name).sort(), MODEL_TOOLS);
+    const persisted = JSON.stringify([
+      db.prepare("SELECT * FROM kernel_agent_turn").all(),
+      requests.map((r) => r.messages),
+    ]);
+    assert.doesNotMatch(persisted, /Person \d\d/);
+
+    const session = events[0];
+    assert.ok(session?.type === "session");
+    const malformed = await sseEvents(await agentTurn(base, { session_id: session.session_id }));
     assert.deepEqual(
-      rows.map((row) => Object.assign({}, row)),
-      [
-        { capability: "search_catalog", outcome: "error", error_code: "VALIDATION_ERROR" },
-        { capability: "search_catalog", outcome: "ok", error_code: null },
-        { capability: "show_result_card", outcome: "error", error_code: "VALIDATION_ERROR" },
-      ],
+      malformed.map((e) => e.type),
+      ["error", "done"],
     );
   });
 });
 
-test("Open mode serves MCP tools, widgets and CSV exports over Streamable HTTP", async () => {
-  assert.throws(() => readConfig({}), /PA_AUTH_SECRET/);
-  await fixture(false, async ({ base, db, webDir, services }) => {
-    assert.equal((await json(await fetch(`${base}/readyz`))).ok, true);
-    const list = await rpcResult(await rpc(base, "tools/list", {}));
-    for (const tool of list.tools) {
-      assert.equal(tool.inputSchema.type, "object", tool.name);
-      for (const combinator of ["anyOf", "oneOf", "allOf"])
-        assert.equal(Object.hasOwn(tool.inputSchema, combinator), false, tool.name);
-    }
-    const runQueryTool = list.tools.find((t: { name: string }) => t.name === "run_query");
-    assert.match(runQueryTool.inputSchema.properties.query.properties.org_filter.description, /\S/);
-    type JsonSchema = {
-      properties: Record<string, JsonSchema & { const?: string }>;
-      oneOf: JsonSchema[];
-      enum?: string[];
-      required?: string[];
-    };
-    const metricColumn = (
-      runQueryTool.inputSchema.properties.query.properties.columns.items as JsonSchema
-    ).oneOf.find((option) => option.properties.kind.const === "metric");
-    const columnTimes = metricColumn?.properties.time.oneOf ?? [];
-    assert.ok(columnTimes.length);
-    for (const option of columnTimes) {
-      assert.equal(Object.hasOwn(option.properties, "compare"), false);
-      if (option.properties.grain) assert.deepEqual(option.properties.grain.enum, ["total"]);
-    }
-    const selections = columnTimes.find((option) => option.properties.kind.const === "observation")
-      ?.properties.selection.oneOf;
-    assert.deepEqual(selections?.map((option) => option.properties.kind.const).sort(), [
-      "as_of",
-      "latest",
-      "occurrence",
-    ]);
-    assert.ok(selections?.every((option) => !Object.hasOwn(option.properties, "compare_id")));
-    const sorts = (runQueryTool.inputSchema.properties.query.properties.sort as JsonSchema).oneOf;
-    assert.deepEqual(
-      sorts.map((option) => [option.properties.kind.const, Object.keys(option.properties).sort()]),
-      [
-        ["dimension", ["dimension", "direction", "kind", "limit"]],
-        ["column", ["column", "direction", "kind", "limit"]],
-      ],
-    );
-    const sortLimit = (kind: string) =>
-      sorts.find((option) => option.properties.kind.const === kind)?.properties.limit;
-    assert.deepEqual(Object.keys(sortLimit("dimension")?.properties ?? {}), ["count"]);
-    assert.deepEqual(Object.keys(sortLimit("column")?.properties ?? {}).sort(), ["count", "level"]);
-    assert.deepEqual(sortLimit("column")?.required, ["count"]);
-    const recordCard = list.tools.find((t: { name: string }) => t.name === "show_record_card");
-    assert.deepEqual(Object.keys(recordCard.inputSchema.properties).sort(), [
-      "cell_coordinates",
-      "column",
-      "run_id",
-      "summary",
-    ]);
-    const names = list.tools.map((t: { name: string }) => t.name);
-    assert.equal(names.length, 10);
-    for (const tool of list.tools) {
-      assert.equal(tool.annotations.openWorldHint, false);
-      assert.ok(tool.outputSchema);
-      assert.match(tool.title, /\p{Script=Han}/u, tool.name);
-      assert.equal(
-        tool._meta["openai/widgetAccessible"],
-        ["inspect_records", "export_csv"].includes(tool.name) ? true : undefined,
-      );
-    }
-    const card = list.tools.find((t: { name: string }) => t.name === "show_result_card");
-    assert.equal(card.annotations.readOnlyHint, true);
-    assert.equal(card.annotations.idempotentHint, true);
-    assert.equal(card._meta["openai/outputTemplate"], card._meta.ui.resourceUri);
-    for (const tool of list.tools.filter((t: { name: string }) => t.name.startsWith("show_")))
-      assert.equal(tool._meta["ui/resourceUri"], tool._meta.ui.resourceUri);
-    const annotations = (name: string) =>
-      list.tools.find((t: { name: string }) => t.name === name).annotations;
-    assert.deepEqual(annotations("find_reports"), {
-      readOnlyHint: true,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: false,
-    });
-    assert.deepEqual(annotations("manage_report"), {
-      readOnlyHint: false,
-      destructiveHint: true,
-      idempotentHint: false,
-      openWorldHint: false,
-    });
-    const call = async (name: string, input: unknown) => {
-      assert.ok(names.includes(name));
-      const r = await rpcResult(await rpc(base, "tools/call", { name, arguments: input }));
-      assert.ok(!r.isError, JSON.stringify(r.content));
-      return r.structuredContent;
-    };
-    assert.ok((await call("search_catalog", { terms: ["org"] })).dimensions.length);
-    assert.equal((await call("list_dimension_values", { dimension: "org" })).values.length, 2);
-    const customTitle = "Caller title for private work";
-    const run = await call("run_query", {
-      query: {
-        ...query,
-        org_filter: { department_ids: ["p"] },
-        columns: [{ kind: "metric", key: "n", metric: "n", title: customTitle }],
-      },
-    });
-    assert.equal(run.result.rows[0].n, 2);
-    assert.equal(run.explore_url, `${base}/explore?from_run=${run.run_id}`);
-    assert.deepEqual(
-      list.tools.find((t: { name: string }) => t.name === "inspect_records")._meta.ui.visibility,
-      ["app"],
-    );
-    const cell = { column: "n", cell_coordinates: { org: "org" } };
-    for (const [name, args] of [
-      ["inspect_records", { ...cell, source: { kind: "run", run_id: run.run_id } }],
-      ["show_record_card", { ...cell, run_id: run.run_id }],
-    ] as const) {
-      const result = await rpcResult(await rpc(base, "tools/call", { name, arguments: args }));
-      assert.equal(result.structuredContent.total_matched, 2);
-      assert.equal(result._meta.payload.rows.length, 2);
-      assert.deepEqual(
-        result._meta.locator,
-        name === "show_record_card" ? { ...cell, run_id: run.run_id } : undefined,
-      );
-      assert.deepEqual(
-        Object.keys(result.structuredContent).sort(),
-        (name === "inspect_records"
-          ? ["record_set_id", "title", "total_matched", "offset", "limit", "has_more", "data_as_of"]
-          : ["record_set_id", "title", "total_matched", "data_as_of"]
-        ).sort(),
-      );
-      assert.doesNotMatch(
-        JSON.stringify([result.content, result.structuredContent]),
-        /rows|record_id|employee_name|employee_id/,
-      );
-    }
-    const exportTool = await rpcResult(
-      await rpc(base, "tools/call", {
-        name: "export_csv",
-        arguments: { run_id: run.run_id },
-      }),
-    );
-    assert.ok(!exportTool.isError);
-    const exported = exportTool.structuredContent;
-    assert.ok(
-      exportTool.content.some(
-        (item: { type: string; uri?: string }) =>
-          item.type === "resource_link" && item.uri === exported.resource_uri,
-      ),
-    );
-    const { resourceTemplates } = await rpcResult(await rpc(base, "resources/templates/list", {}));
-    assert.ok(
-      resourceTemplates.some(
-        (template: { name: string; uriTemplate: string; mimeType: string }) =>
-          template.name === "export_csv" &&
-          template.uriTemplate === "pa://export/{ticket}" &&
-          template.mimeType === "text/csv; charset=utf-8",
-      ),
-    );
-    const exportedResource = await rpcResult(
-      await rpc(base, "resources/read", { uri: exported.resource_uri }),
-    );
-    assert.equal(exportedResource.contents[0].mimeType, "text/csv; charset=utf-8");
-    assert.match(exportedResource.contents[0].text, /org/);
-    const csv = await fetch(exported.download_url);
-    assert.equal(csv.headers.get("cache-control"), "no-store");
-    const body = await csv.text();
-    assert.match(body, /org,2/);
-    assert.doesNotMatch(body, /=1[+]1/);
-    const report = await call("manage_report", {
-      operation: {
-        action: "save",
-        name: "MCP",
-        visibility: "shared",
-        source: { kind: "query", query },
-      },
-    });
-    assert.equal(report.reports[0].revision, 1);
-    assert.equal(
-      (await call("submit_gap_feedback", { ask: "Gap", detail: "Need another measure" })).status,
-      "open",
-    );
-    for (const kind of ["result", "records"]) {
-      const uri = `ui://pa/${kind}.html`;
-      const resource = await rpcResult(await rpc(base, "resources/read", { uri }));
-      assert.deepEqual(resource.contents[0]._meta.ui, {
-        prefersBorder: false,
-        csp: { connectDomains: [], resourceDomains: [] },
-      });
-      assert.deepEqual(
-        resource.contents.map(
-          ({ uri, mimeType, text }: { uri: string; mimeType: string; text: string }) => ({
-            uri,
-            mimeType,
-            text,
-          }),
-        ),
-        [{ uri, mimeType: "text/html;profile=mcp-app", text: `<title>${kind}</title>` }],
-      );
-    }
-    await unlink(join(webDir, "widget", "records.html"));
-    const missing = await rpc(base, "resources/read", { uri: "ui://pa/records.html" });
-    const envelope = await rpcEnvelope(missing);
-    assert.equal(envelope.result, undefined);
-    assert.match(envelope.error.message, /卡片资源尚未构建/);
-    const display = await call("show_result_card", { run_id: run.run_id });
-    assert.equal(display.explore_url, run.explore_url);
-    assert.equal(display.run_id, run.run_id);
-    const usage = services.usage.summary(localAdmin, { capability: "show_result_card" });
-    assert.equal(usage.recent_logs[0].subject_label, "Measure、org");
-    assert.ok(!JSON.stringify(db.prepare("SELECT * FROM usage_log").all()).includes(customTitle));
-    assert.equal(db.prepare("SELECT id FROM query_run").all().length, 1);
-    assert.deepEqual(
-      {
-        ...(db
-          .prepare("SELECT row_count FROM export_audit WHERE outcome='downloaded'")
-          .get() as object),
-      },
-      { row_count: run.result.rows.length },
-    );
-    const invalidInput = await rpcResult(
-      await rpc(base, "tools/call", {
-        name: "list_dimension_values",
-        arguments: { dimension: 123 },
-      }),
-    );
-    assert.equal(invalidInput.isError, true);
-    assert.match(
-      invalidInput.content[0].text,
-      /^Input validation error: Invalid arguments for tool list_dimension_values: .*[\u4e00-\u9fff]/,
-    );
-    const saved = report.reports[0];
-    assert.throws(
-      () => services.reports.restoreRevision(localAdmin, saved.id, 1, 2),
-      /文档版本已更新/,
-    );
-    const competing = await Promise.allSettled(
-      ["First", "Second"].map(async (name) =>
-        services.reports.update(localAdmin, saved.id, { name }, 1),
-      ),
-    );
-    assert.deepEqual(competing.map((r) => r.status).sort(), ["fulfilled", "rejected"]);
-    const restored = services.reports.restoreRevision(localAdmin, saved.id, 1, 2);
-    assert.equal(restored.revision, 3);
-    assert.deepEqual(restored.query_ir, query);
-    const found = await call("find_reports", { search: "MCP" });
-    assert.equal(found.reports[0].id, saved.id);
-    assert.equal(db.prepare("SELECT DISTINCT capability FROM usage_log").all().length, 10);
-    assert.deepEqual(
-      { ...(db.prepare("SELECT outcome,row_count FROM record_projection_audit").get() as object) },
-      { outcome: "ok", row_count: 2 },
-    );
-    assert.deepEqual(
-      db
-        .prepare("SELECT outcome FROM export_audit ORDER BY id")
-        .all()
-        .map((r) => (r as { outcome: string }).outcome),
-      ["created", "downloaded", "downloaded"],
-    );
-    assert.equal(
-      (db.prepare("SELECT length(token_hash) AS n FROM export_ticket").get() as { n: number }).n,
-      64,
-    );
-  });
-});
-test("Live session, API key and OAuth authorization, revocation and ban across all entrances", () =>
-  fixture(true, async ({ base, services, auth, identity }) => {
-    assert.ok(auth);
+test("session, API key and OAuth authorize every entrance; revocation and bans apply live", () => {
+  const { provider } = scripted([() => [say("你好")], () => [say("再见")]]);
+  return fixture({ secure: true, provider }, async ({ base, services, accounts, identity }) => {
+    assert.ok(accounts);
     const password = randomBytes(18).toString("base64url"),
       email = "fixture@example.com";
     const user = await services.users.create(localAdmin, {
@@ -587,191 +523,148 @@ test("Live session, API key and OAuth authorization, revocation and ban across a
       .map((c) => c.split(";")[0])
       .join("; ");
     assert.ok(cookie);
-    const own = { cookie };
-    const current = () => identity.session(new Headers(own));
+    const current = () => identity.session(new Headers({ cookie }));
     const principal = await current();
     assert.equal(principal.role, "admin");
-    const accounts = await services.users.list(principal, { limit: 1 });
-    assert.equal(accounts.users[0].id, user.id);
-    const authorization = {
-      role: "viewer" as const,
-      orgScope: { kind: "all" as const },
-      sensitiveScopes: [],
-    };
-    await assert.rejects(
-      services.users.updateAuthorization(principal, user.id, authorization),
-      /管理员权限/,
+
+    // /mcp demands a bearer credential and points clients at its protected-resource metadata.
+    const anonymous = await rpc(base, "tools/list", {});
+    assert.equal(anonymous.status, 401);
+    assert.match(
+      anonymous.headers.get("www-authenticate") ?? "",
+      /resource_metadata="http:\/\/127\.0\.0\.1:\d+\/\.well-known\/oauth-protected-resource\/mcp"/,
     );
-    await assert.rejects(
-      services.users.create(localAdmin, {
-        ...authorization,
-        name: "Visitor",
-        email: "visitor@example.com",
-        password,
-        sensitiveScopes: ["restricted_metrics"],
-      }),
-    );
-    const page = await services.users.list(localAdmin, {
-      search: "fixture",
-      role: "admin",
-      sort: "email",
-      order: "asc",
-      page: 1,
-      page_size: 1,
-    });
-    assert.equal(page.total, 1);
-    assert.equal(page.users[0].id, user.id);
-    assert.deepEqual((await services.users.list(localAdmin, { page: 2, page_size: 1 })).users, []);
-    await assert.rejects(services.users.list(localAdmin, { page_size: 0 }));
     const key = await services.keys.create(principal, { name: "Agent", expires_in_days: 30 });
+    assert.match(key.key, /^pa_/);
     assert.ok(key.expires_at);
     assert.ok(
       Math.abs(Date.parse(key.expires_at) - Date.parse(key.created_at) - 30 * 86400000) < 2000,
     );
-    assert.match(key.key, /^pa_/);
     const keys = await services.keys.list(principal);
-    assert.equal(keys[0].id, key.id);
-    assert.ok(!("key" in keys[0]));
-    assert.equal((await rpc(base, "tools/list", {})).status, 401);
+    assert.equal(keys[0]?.id, key.id);
+    assert.ok(!("key" in keys[0]!));
     const token = await oauthToken(base, cookie);
-    for (const credential of [key.key, token])
-      assert.ok((await rpcResult(await rpc(base, "tools/list", {}, credential))).tools.length);
-    const userTwo = await services.users.create(principal, {
-      ...authorization,
+    for (const credential of [key.key, token]) {
+      const { tools } = await rpcResult(await rpc(base, "tools/list", {}, credential));
+      assert.equal(tools.length, MODEL_TOOLS.length + APP_TOOLS.length);
+      assert.deepEqual(tools[0]._meta.securitySchemes, [{ type: "oauth2", scopes: ["mcp"] }]);
+      const workspace = await toolCall(base, "discover_workspace", {}, credential);
+      assert.equal(workspace.structuredContent.publication_version, VINTAGE_1);
+    }
+
+    // The agent route is a browser surface: only the session cookie authorizes it.
+    assert.equal((await agentTurn(base, { message: "你好" })).status, 401);
+    assert.equal(
+      (await agentTurn(base, { message: "你好" }, { Authorization: `Bearer ${key.key}` })).status,
+      401,
+    );
+    const turn = await sseEvents(await agentTurn(base, { message: "你好" }, { cookie }));
+    const session = turn[0];
+    assert.ok(session?.type === "session");
+
+    // Sessions belong to their owner: another account cannot continue them.
+    const second = await services.users.create(principal, {
       name: "Second caller",
       email: "second@example.com",
       password,
+      role: "viewer",
+      orgScope: { kind: "scoped", organizations: ["Org B"] },
+      sensitiveScopes: [],
     });
-    const second = {
-      ...principal,
-      ...authorization,
-      userId: userTwo.id,
-      name: userTwo.name,
-      email: userTwo.email,
-    } as const;
-    for (const caller of [principal, principal, second])
-      services.feedback.submit(caller, { ask: "Shared feedback" });
-    services.feedback.submit(second, { ask: "Other feedback" });
-    services.feedback.resolve(principal, "Other feedback", {
-      status: "rejected",
-      note: "Out of scope",
-    });
-    const pageOne = await services.feedback.listGrouped(principal, {
-      sort: "count",
-      order: "desc",
-      limit: 1,
-    });
-    assert.deepEqual([pageOne.total, pageOne.limit, pageOne.offset], [2, 1, 0]);
-    assert.equal(pageOne.groups[0].count, 3);
-    assert.deepEqual(
-      new Set(
-        pageOne.groups[0].callers?.map(({ user_id, name, email }) =>
-          [user_id, name, email].join("/"),
-        ),
-      ),
-      new Set([
-        [user.id, user.name, user.email].join("/"),
-        [second.userId, second.name, second.email].join("/"),
-      ]),
-    );
-    const pageTwo = await services.feedback.listGrouped(principal, {
-      sort: "status",
-      order: "asc",
-      offset: 1,
-      limit: 1,
-    });
-    assert.equal(pageTwo.groups[0].status, "rejected");
-    assert.equal((await services.feedback.listGrouped(principal, { status: "open" })).total, 1);
-    await services.users.setBanned(principal, second.userId, true);
-    assert.equal(
-      (await services.users.list(principal, { sort: "banned", order: "desc" })).users[0].id,
-      second.userId,
-    );
-    assert.equal(
-      (await services.users.list(principal, { sort: "banned", order: "asc" })).users[0].id,
-      principal.userId,
-    );
-
-    const edited = services.reports.create(principal, { name: "Authenticated report", query });
-    const [revision] = await services.reports.listRevisions(principal, edited.id);
-    assert.equal(revision.editor_name, principal.name);
-    assert.equal(revision.editor_email, principal.email);
-
-    const run = await services.query.runQuery(principal, query);
-    const ticket = services.query.createExportTicket(principal, { run_id: run.run_id });
-    assert.match(await (await fetch(ticket.download_url, { headers: own })).text(), /org/);
-    assert.equal((await rpc(base, "resources/read", { uri: ticket.resource_uri })).status, 401);
-    const resource = await rpcResult(
-      await rpc(base, "resources/read", { uri: ticket.resource_uri }, token),
-    );
-    assert.match(resource.contents[0].text, /org/);
-    const otherSession = await post(base, "/api/auth/sign-in/email", {
+    const secondLogin = await post(base, "/api/auth/sign-in/email", {
       email: second.email,
       password,
     });
-    assert.equal(otherSession.status, 403);
-    await services.users.setBanned(principal, second.userId, false);
-    const otherKey = await services.keys.create(second, { name: "Other key" });
-    const inaccessible = await rpcEnvelope(
-      await rpc(base, "resources/read", { uri: ticket.resource_uri }, otherKey.key),
+    const secondCookie = secondLogin.headers
+      .getSetCookie()
+      .map((c) => c.split(";")[0])
+      .join("; ");
+    const hijack = await sseEvents(
+      await agentTurn(
+        base,
+        { session_id: session.session_id, message: "继续" },
+        { cookie: secondCookie },
+      ),
     );
-    assert.match(inaccessible.error.message, /导出凭证不存在/);
-    assert.match(
-      await (
-        await fetch(ticket.download_url, { headers: { Authorization: `Bearer ${key.key}` } })
-      ).text(),
-      /org/,
+    assert.deepEqual(
+      hijack.map((e) => (e.type === "error" ? e.code : e.type)),
+      ["NOT_FOUND", "done"],
     );
+
+    // Banning blocks sign-in, then lifting it restores access.
+    await services.users.setBanned(principal, second.id, true);
+    assert.equal(
+      (await post(base, "/api/auth/sign-in/email", { email: second.email, password })).status,
+      403,
+    );
+    await services.users.setBanned(principal, second.id, false);
     await assert.rejects(
       services.users.setBanned(principal, user.id, true),
       /不能停用当前登录账号/,
     );
-    const revoke = await services.keys.create(principal, { name: "Revoke" });
-    await services.keys.revoke(principal, revoke.id);
-    assert.equal((await rpc(base, "tools/list", {}, revoke.key)).status, 401);
+
+    const revoked = await services.keys.create(principal, { name: "Revoke" });
+    await services.keys.revoke(principal, revoked.id);
+    assert.equal((await rpc(base, "tools/list", {}, revoked.key)).status, 401);
+
+    // Authorization changes apply to live sessions and bearer credentials on their next request.
     await services.users.updateAuthorization(localAdmin, user.id, {
       role: "viewer",
-      orgScope: { kind: "scoped", organizations: ["org"] },
+      orgScope: { kind: "scoped", organizations: ["Org A"] },
       sensitiveScopes: [],
     });
     assert.equal((await current()).role, "viewer");
     await assert.rejects(services.users.list(await current()), /当前账号无权执行此操作/);
     for (const credential of [key.key, token]) {
-      const r = await rpcResult(
+      const analyzed = await toolCall(base, "analyze", HEADCOUNT, credential);
+      assert.deepEqual(
+        analyzed.structuredContent.rows.map(
+          (r: { org_name: { value: string } }) => r.org_name.value,
+        ),
+        ["Org A"],
+      );
+      const drill = await rpcEnvelope(
         await rpc(
           base,
           "tools/call",
-          { name: "list_dimension_values", arguments: { dimension: "org" } },
+          {
+            name: "inspect_records",
+            arguments: {
+              run_id: analyzed.structuredContent.run_id,
+              cell_coordinates: { org_name: "Org A" },
+            },
+          },
           credential,
         ),
       );
-      assert.deepEqual(r.structuredContent.values, ["org"]);
+      assert.ok(drill.error ?? drill.result?.isError);
+      const unauthExport = await toolCall(
+        base,
+        "export_csv",
+        { run_id: analyzed.structuredContent.run_id },
+        credential,
+      );
+      assert.equal(unauthExport.isError, true);
+      assert.equal(JSON.parse(unauthExport.content[0].text).code, "FORBIDDEN");
     }
-    const bearerDownload = await fetch(ticket.download_url, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    assert.equal(bearerDownload.status, 200);
-    assert.doesNotMatch(await bearerDownload.text(), /=1\+1/);
-    const narrowedCsv = await fetch(ticket.download_url, { headers: own });
-    assert.equal(narrowedCsv.status, 200);
-    assert.doesNotMatch(await narrowedCsv.text(), /=1\+1/);
-    const ctx = await auth.$context;
-    // Retain the original session to exercise the live ban check independently of session deletion.
+
+    // A live ban rejects the retained session, the API key and the OAuth token alike.
+    const ctx = await accounts.auth.$context;
     await ctx.internalAdapter.updateUser(user.id, {
       banned: true,
       banExpires: new Date(Date.now() + 60000),
     });
     await assert.rejects(current(), UnauthorizedError);
-    assert.equal((await fetch(ticket.download_url, { headers: own })).status, 401);
-    assert.equal(
-      (await fetch(ticket.download_url, { headers: { Authorization: `Bearer ${key.key}` } }))
-        .status,
-      401,
-    );
+    assert.equal((await agentTurn(base, { message: "你好" }, { cookie })).status, 401);
     for (const credential of [key.key, token])
       assert.equal((await rpc(base, "tools/list", {}, credential)).status, 401);
     await ctx.internalAdapter.updateUser(user.id, { banExpires: new Date(Date.now() - 60000) });
     assert.equal((await current()).userId, user.id);
+    const resumed = await sseEvents(
+      await agentTurn(base, { session_id: session.session_id, message: "再见" }, { cookie }),
+    );
+    assert.equal(resumed.at(-1)?.type, "done");
+
     await services.users.setBanned(localAdmin, user.id, true, "Disabled");
     assert.equal((await rpc(base, "tools/list", {}, key.key)).status, 401);
     await services.users.setBanned(localAdmin, user.id, false);
@@ -780,214 +673,40 @@ test("Live session, API key and OAuth authorization, revocation and ban across a
       (await post(base, "/api/auth/sign-in/email", { email, password: `${password}x` })).status,
       200,
     );
-    await ctx.internalAdapter.deleteUser(second.userId);
-    const feedback = await services.feedback.listGrouped(principal, { sort: "count" });
+  });
+});
+
+test("unprovisioned accounts default to an empty scope; bootstrap admins hold live sensitivities", () =>
+  withKernel(async ({ db, service }) => {
+    const governance = service.governance();
+    const u = { id: "example", email: "u@example.com", name: "U" };
+    assert.deepEqual(resolvePrincipalFromUser(db, u, governance), {
+      userId: "example",
+      email: "u@example.com",
+      name: "U",
+      role: "viewer",
+      orgScope: { kind: "scoped" },
+      sensitiveScopes: [],
+    });
+    const admin = resolvePrincipalFromUser(db, { ...u, role: "admin" }, governance);
+    assert.equal(admin.role, "admin");
+    assert.deepEqual(admin.orgScope, { kind: "all" });
     assert.deepEqual(
-      feedback.groups[0].callers?.map((caller) => caller.user_id),
-      [principal.userId],
+      admin.sensitiveScopes,
+      governance.sensitiveDomains().map((d) => d.id),
     );
-  }));
-test("Unprovisioned accounts default to empty scope, expired bans and bootstrap admins resolve", () =>
-  withSample(async (engine) => {
-    const db = await openSqlite(":memory:");
-    try {
-      await migrateDatabase(db);
-      const u = { id: "example", email: "u@example.com", name: "U" };
-      assert.deepEqual(resolvePrincipalFromUser(db, u, engine.catalog).orgScope, {
-        kind: "scoped",
-      });
-      assert.equal(
-        resolvePrincipalFromUser(db, { ...u, role: "admin" }, engine.catalog).role,
-        "admin",
-      );
-      assert.throws(
-        () => resolvePrincipalFromUser(db, { ...u, banned: true }, engine.catalog),
-        UnauthorizedError,
-      );
-    } finally {
-      db.close();
-    }
-  }));
-
-test("MCP limits model rows while cards, report saves from runs, and CSV retain the full result", () =>
-  fixture(
-    false,
-    async ({ base, services }) => {
-      const large: SemanticQuery = {
-        ...query,
-        dimensions: ["segment"],
-        org_filter: { organizations: ["org"] },
-        sort: { kind: "column", column: "n", direction: "desc" },
-      };
-      const call = async (name: string, args: unknown) =>
-        rpcResult(await rpc(base, "tools/call", { name, arguments: args }));
-      const full = await call("run_query", {
-        query: large,
-        presentation: { type: "table", columns: [] },
-      });
-      assert.ok(!full.isError, JSON.stringify(full.content));
-      const run = full.structuredContent;
-      assert.equal(run.result.rows.length, 200);
-      assert.equal(run.total_rows, 263);
-      assert.equal(run.truncated_for_model, true);
-      const ranked = await call("run_query", {
-        query: {
-          ...large,
-          columns: [{ kind: "metric", key: "dimension", metric: "n" }],
-          sort: { kind: "column", column: "dimension", direction: "desc", limit: { count: 3 } },
-        },
-        presentation: { type: "table", columns: [] },
-      });
-      assert.ok(!ranked.isError, JSON.stringify(ranked.content));
-      assert.equal(ranked.structuredContent.result.rows.length, 3);
-      const card = await call("show_result_card", { run_id: run.run_id });
-      assert.equal(card._meta.payload.result.rows.length, 263);
-      assert.deepEqual(card._meta.payload.result.rows.slice(0, 200), run.result.rows);
-      assert.ok(!Object.hasOwn(card.structuredContent, "result"));
-      assert.equal(services.query.getQueryRun(localAdmin, run.run_id).metadata.row_count, 263);
-
-      const saved = await call("manage_report", {
-        operation: {
-          action: "save",
-          name: "From run",
-          source: { kind: "run", run_id: run.run_id },
-        },
-      });
-      assert.ok(!saved.isError, JSON.stringify(saved.content));
-      const report = saved.structuredContent.reports[0];
-      assert.deepEqual(report.query_ir, large);
-      assert.deepEqual(report.presentation, { type: "table", columns: [] });
-      const explicit = await call("manage_report", {
-        operation: {
-          action: "save",
-          name: "Custom view",
-          source: { kind: "run", run_id: run.run_id },
-          presentation: { type: "bar", x: "segment" },
-        },
-      });
-      assert.deepEqual(explicit.structuredContent.reports[0].presentation, {
-        type: "bar",
-        x: "segment",
-      });
-      const ofTwoSources = await call("manage_report", {
-        operation: {
-          action: "save",
-          name: "Invalid",
-          source: { kind: "run", run_id: run.run_id, query },
-        },
-      });
-      assert.ok(ofTwoSources.isError);
-      const lineStack = await call("run_query", {
-        query,
-        presentation: { type: "line", stack: true },
-      });
-      assert.ok(lineStack.isError);
-      const scoped = { ...query, org_filter: { department_ids: ["p"] } };
-      const replacement = await call("run_query", {
-        query: scoped,
-        presentation: { type: "bar", x: "org" },
-      });
-      const updated = await call("manage_report", {
-        operation: {
-          action: "update",
-          report_id: report.id,
-          if_revision: 1,
-          source: { kind: "run", run_id: replacement.structuredContent.run_id },
-        },
-      });
-      assert.deepEqual(updated.structuredContent.reports[0].query_ir, scoped);
-      assert.deepEqual(updated.structuredContent.reports[0].presentation, {
-        type: "bar",
-        x: "org",
-      });
-      const runId = replacement.structuredContent.run_id;
-      const stored = services.query.getQueryRun(localAdmin, runId);
-      assert.deepEqual(stored.query.org_filter, scoped.org_filter);
-      assert.equal(Object.hasOwn(stored.metadata, "org_filter"), false);
-      const board = services.boards.create(localAdmin, { name: "Scoped tile" });
-      services.boards.addReport(localAdmin, board.id, report.id, board.revision);
-      assert.deepEqual(services.boards.tileQuery(localAdmin, board.id, report.id).query, scoped);
-      const tile = await services.boards.runTile(localAdmin, board.id, report.id);
-      assert.deepEqual(tile.query, scoped);
-      assert.equal(tile.result.rows[0].n, 263);
-      assert.deepEqual(
-        (
-          await services.boards.runTile(localAdmin, board.id, report.id, {
-            org_filter: { organizations: ["outside"] },
-          })
-        ).result.rows,
-        [],
-      );
-      const projection = await services.query.inspectRecords(localAdmin, {
-        source: { kind: "run", run_id: tile.run_id },
-        column: "n",
-        cell_coordinates: { org: "org" },
-      });
-      assert.equal(projection.total_matched, 263);
-      const archived = await call("manage_report", {
-        operation: { action: "archive", report_id: report.id, if_revision: 2 },
-      });
-      assert.equal(archived.structuredContent.reports[0].revision, 3);
-      assert.equal(
-        (await call("find_reports", { scope: "archived" })).structuredContent.reports[0].id,
-        report.id,
-      );
-      const restored = await call("manage_report", {
-        operation: { action: "restore", report_id: report.id, if_revision: 3 },
-      });
-      assert.equal(restored.structuredContent.reports[0].revision, 4);
-      assert.equal(
-        (await call("find_reports", { scope: "archived" })).structuredContent.reports.length,
-        0,
-      );
-      const exportResult = await call("export_csv", { run_id: run.run_id });
-      const contents = await rpcResult(
-        await rpc(base, "resources/read", { uri: exportResult.structuredContent.resource_uri }),
-      );
-      assert.equal(contents.contents[0].text.trim().split("\n").length, 264);
-    },
-    263,
-  ));
-
-test("MCP CSV resources count streamed UTF-8 bytes and cancel above 10 MiB", () =>
-  fixture(false, async ({ base, services }) => {
-    const max = 10 * 1024 * 1024;
-    const chunk = new TextEncoder().encode("中".repeat(Math.floor(max / 3)));
-    const overflow = new Uint8Array([0x61, 0x62]);
-    const uri = "pa://export/test";
-    let cancelled = 0;
-    let pulled = 0;
-    function stream(tail: Uint8Array) {
-      const chunks = [chunk.subarray(0, 1), chunk.subarray(1), tail];
-      let index = 0;
-      return new ReadableStream<Uint8Array>(
-        {
-          pull(controller) {
-            pulled++;
-            if (index < chunks.length) controller.enqueue(chunks[index++]);
-            else controller.close();
-          },
-          cancel() {
-            cancelled++;
-          },
-        },
-        { highWaterMark: 0 },
-      );
-    }
-    services.query.downloadExport = async () => stream(overflow.subarray(0, 1));
-    const success = await rpcResult(await rpc(base, "resources/read", { uri }));
-    assert.equal(Buffer.byteLength(success.contents[0].text, "utf8"), max);
-    assert.ok(success.contents[0].text.startsWith("中"));
-    assert.equal(cancelled, 0);
-    pulled = 0;
-    services.query.downloadExport = async () => stream(overflow);
-    const rejected = await rpcEnvelope(await rpc(base, "resources/read", { uri }));
-    assert.match(rejected.error.message, /10 MiB.*download_url/);
-    assert.equal(cancelled, 1);
-    assert.equal(pulled, 3);
-
-    const http = await fetch(`${base}/export/test`);
-    assert.equal(http.status, 200);
-    assert.equal((await http.arrayBuffer()).byteLength, max + 1);
-    assert.equal(cancelled, 1);
+    assert.ok(admin.sensitiveScopes.length);
+    assert.throws(
+      () => resolvePrincipalFromUser(db, { ...u, banned: true }, governance),
+      UnauthorizedError,
+    );
+    assert.equal(
+      resolvePrincipalFromUser(
+        db,
+        { ...u, banned: true, banExpires: new Date(Date.now() - 1000) },
+        governance,
+      ).role,
+      "viewer",
+    );
+    assert.throws(() => resolvePrincipalFromUser(db, { id: 1 }, governance), UnauthorizedError);
   }));

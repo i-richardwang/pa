@@ -1,28 +1,9 @@
-import type {
-  AdminUsersListQuery,
-  FeedbackListQuery,
-  QueryHistoryListQuery,
-  UsageSummaryQuery,
-} from "@pa/semantic";
+import type { AdminUsersListQuery, FeedbackListQuery } from "@pa/kernel/protocol";
 import type { DefaultOptions } from "@tanstack/react-query";
+import type { AuditOverviewQuery, BoardListInput } from "#/functions";
 import { normalizeAppError } from "#/lib/errors";
 
-export type AssetListParams = {
-  scope?: "all" | "mine" | "official" | "archived";
-  search?: string;
-};
-
-export type DimensionValuesParams = {
-  dimension: string;
-  search?: string;
-  limit?: number;
-};
-
-export type TermsListParams = {
-  scope?: "catalog" | "admin";
-};
-
-const NON_RETRYABLE_STATUSES = new Set([400, 401, 403, 404, 409, 422]);
+const NON_RETRYABLE_STATUSES = new Set([400, 401, 403, 404, 409, 413, 422, 503]);
 
 export const queryDefaults: DefaultOptions = {
   queries: {
@@ -43,40 +24,38 @@ export const queryKeys = {
   session: ["session"] as const,
   oauthClient: (clientId: string, oauthQuery: string) =>
     ["oauth-client", clientId, oauthQuery] as const,
-  catalog: ["catalog"] as const,
-  dimensionValues: (params: DimensionValuesParams) =>
-    ["dimension-values", params.dimension, params.search ?? "", params.limit ?? 200] as const,
-  queryRuns: {
-    all: ["query-runs"] as const,
-    list: (params?: QueryHistoryListQuery) => ["query-runs", "list", params ?? {}] as const,
-    detail: (runId: string) => ["query-runs", "detail", runId] as const,
+  studio: ["studio"] as const,
+  units: ["units"] as const,
+  workspace: ["workspace"] as const,
+  orgDirectory: ["org-directory"] as const,
+  card: (runId: string) => ["card", runId] as const,
+  artifacts: {
+    all: ["artifacts"] as const,
+    list: ["artifacts", "list"] as const,
   },
-  reports: {
-    all: ["reports"] as const,
-    list: (params?: AssetListParams) => ["reports", "list", params ?? {}] as const,
-    detail: (id: string) => ["reports", "detail", id] as const,
-    versions: (id: string) => ["reports", "versions", id] as const,
+  agentSessions: {
+    all: ["agent-sessions"] as const,
+    list: ["agent-sessions", "list"] as const,
+    detail: (id: string) => ["agent-sessions", "detail", id] as const,
   },
   boards: {
     all: ["boards"] as const,
-    list: (params?: AssetListParams) => ["boards", "list", params ?? {}] as const,
+    lists: ["boards", "list"] as const,
+    list: (params: BoardListInput) => ["boards", "list", params] as const,
+    details: ["boards", "detail"] as const,
     detail: (id: string) => ["boards", "detail", id] as const,
-  },
-  terms: {
-    all: ["terms"] as const,
-    list: (params?: TermsListParams) => ["terms", "list", params?.scope ?? "catalog"] as const,
-  },
-  feedback: {
-    all: ["feedback"] as const,
-    list: (params?: FeedbackListQuery) => ["feedback", "list", params ?? {}] as const,
-  },
-  usage: {
-    all: ["usage"] as const,
-    summary: (params?: UsageSummaryQuery) => ["usage", "summary", params ?? {}] as const,
+    tiles: (boardId: string) => ["boards", "tiles", boardId] as const,
   },
   users: {
     all: ["users"] as const,
     list: (params?: AdminUsersListQuery) => ["users", "list", params ?? {}] as const,
+  },
+  governance: ["governance"] as const,
+  audit: (params?: AuditOverviewQuery) => ["audit", params ?? {}] as const,
+  terms: ["terms"] as const,
+  feedback: {
+    all: ["feedback"] as const,
+    list: (params?: FeedbackListQuery) => ["feedback", "list", params ?? {}] as const,
   },
   apiKeys: ["api-keys"] as const,
 } as const;

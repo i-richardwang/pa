@@ -8,28 +8,21 @@ import {
 } from "@tanstack/react-router";
 import { type ReactElement, useCallback, useMemo, useState } from "react";
 import { AccountDialog, ApiKeysDialog } from "#/features/auth";
-import { buildPaletteSources } from "#/ui/shell/palette_sources";
 import {
+  artifactsQueryOptions,
   boardsQueryOptions,
-  catalogQueryOptions,
-  queryRunsQueryOptions,
-  reportsQueryOptions,
+  certifiedUnitsQueryOptions,
+  orgDirectoryQueryOptions,
   sessionQueryOptions,
 } from "#/queries";
-import { PublicationConsentProvider } from "#/ui/kit/publication_consent";
-import {
-  AppShell,
-  type PaletteItem,
-  type PaletteSources,
-  SHELL_PATHS,
-  type ShellUser,
-} from "#/ui/index";
+import { AppShell, type PaletteSources, SHELL_PATHS, type ShellUser } from "#/ui/index";
+import { buildPaletteSources } from "#/ui/shell/palette_sources";
 
 export const Route = createFileRoute("/_app")({
   beforeLoad: async ({ context, location }) => {
     const session = await context.queryClient.ensureQueryData(sessionQueryOptions);
     if (session.authEnabled && (!session.authenticated || !session.principal)) {
-      const target = location.href || SHELL_PATHS.boards;
+      const target = location.href || SHELL_PATHS.studio;
       throw redirect({
         href: `/login?${new URLSearchParams({ redirect: target }).toString()}`,
         replace: true,
@@ -39,6 +32,13 @@ export const Route = createFileRoute("/_app")({
   },
   component: AppLayout,
 });
+
+/** List pages own a fixed control bar and scroll their body themselves. */
+const LIST_CHROME_PATHS = new Set<string>([
+  SHELL_PATHS.boards,
+  SHELL_PATHS.units,
+  SHELL_PATHS.admin,
+]);
 
 function AppLayout(): ReactElement | null {
   const routeContext = Route.useRouteContext();
@@ -54,23 +54,10 @@ function AppLayout(): ReactElement | null {
   const [accountOpen, setAccountOpen] = useState(false);
   const [keysOpen, setKeysOpen] = useState(false);
 
-  const catalogQuery = useQuery({
-    ...catalogQueryOptions,
-    enabled: paletteOpen || accountOpen,
-  });
-  const boardsQuery = useQuery({
-    ...boardsQueryOptions(),
-    enabled: paletteOpen,
-  });
-  const reportsQuery = useQuery({
-    ...reportsQueryOptions(),
-    enabled: paletteOpen,
-  });
-
-  const analysesQuery = useQuery({
-    ...queryRunsQueryOptions({ days: 90, limit: 30 }),
-    enabled: paletteOpen,
-  });
+  const unitsQuery = useQuery({ ...certifiedUnitsQueryOptions, enabled: paletteOpen });
+  const boardsQuery = useQuery({ ...boardsQueryOptions(), enabled: paletteOpen });
+  const artifactsQuery = useQuery({ ...artifactsQueryOptions, enabled: paletteOpen });
+  const directoryQuery = useQuery({ ...orgDirectoryQueryOptions, enabled: accountOpen });
 
   const navigate = useCallback(
     (path: string) => {
@@ -82,10 +69,7 @@ function AppLayout(): ReactElement | null {
   const handleSignOut = useCallback(async () => {
     try {
       if (session.authEnabled) {
-        await fetch("/api/auth/sign-out", {
-          method: "POST",
-          credentials: "include",
-        });
+        await fetch("/api/auth/sign-out", { method: "POST", credentials: "include" });
       }
     } finally {
       queryClient.clear();
@@ -93,72 +77,25 @@ function AppLayout(): ReactElement | null {
     }
   }, [queryClient, router, session.authEnabled]);
 
-  const handlePaletteSelect = useCallback(
-    (item: PaletteItem) => {
-      switch (item.kind) {
-        case "action":
-          if (item.path) navigate(item.path);
-          return;
-        case "nav":
-          navigate(item.path);
-          return;
-        case "settings":
-          if (item.tab === "keys") setKeysOpen(true);
-          else setAccountOpen(true);
-          return;
-        case "board":
-          navigate(`${SHELL_PATHS.boards}/${encodeURIComponent(item.id)}`);
-          return;
-        case "report":
-          navigate(`${SHELL_PATHS.reports}/${encodeURIComponent(item.id)}`);
-          return;
-        case "analysis":
-          navigate(`${SHELL_PATHS.explore}?from_run=${encodeURIComponent(item.id)}`);
-          return;
-        case "member":
-          navigate(
-            `${SHELL_PATHS.catalog}?tab=${item.memberKind === "dimension" ? "dimensions" : "metrics"}&item=${encodeURIComponent(item.name)}`,
-          );
-          return;
-        case "metric_domain":
-          navigate(`${SHELL_PATHS.catalog}?tab=metrics&item=${encodeURIComponent(item.id)}`);
-          return;
-        case "business_term":
-          navigate(`${SHELL_PATHS.catalog}?tab=terms&item=${encodeURIComponent(item.id)}`);
-          return;
-      }
-    },
-    [navigate],
-  );
-
   const paletteSources = useMemo<PaletteSources>(() => {
     if (!paletteOpen) return {};
     return buildPaletteSources({
-      catalog: catalogQuery.data,
+      units: unitsQuery.data ?? (unitsQuery.isError ? [] : undefined),
       boards: boardsQuery.data ?? (boardsQuery.isError ? [] : undefined),
-      reports: reportsQuery.data ?? (reportsQuery.isError ? [] : undefined),
-      analyses: analysesQuery.data?.runs ?? (analysesQuery.isError ? [] : undefined),
-      catalogFailed: catalogQuery.isError,
-      isLoading:
-        catalogQuery.isPending ||
-        boardsQuery.isPending ||
-        reportsQuery.isPending ||
-        analysesQuery.isPending,
+      artifacts: artifactsQuery.data ?? (artifactsQuery.isError ? [] : undefined),
+      isLoading: unitsQuery.isPending || boardsQuery.isPending || artifactsQuery.isPending,
     });
   }, [
     paletteOpen,
+    unitsQuery.data,
+    unitsQuery.isError,
+    unitsQuery.isPending,
     boardsQuery.data,
-    boardsQuery.isPending,
     boardsQuery.isError,
-    reportsQuery.data,
-    reportsQuery.isPending,
-    reportsQuery.isError,
-    catalogQuery.data,
-    catalogQuery.isPending,
-    catalogQuery.isError,
-    analysesQuery.data,
-    analysesQuery.isPending,
-    analysesQuery.isError,
+    boardsQuery.isPending,
+    artifactsQuery.data,
+    artifactsQuery.isError,
+    artifactsQuery.isPending,
   ]);
 
   if (!principal) return null;
@@ -170,21 +107,14 @@ function AppLayout(): ReactElement | null {
     isAdmin: principal.role === "admin",
   };
 
-  const listChrome =
-    pathname === SHELL_PATHS.reports ||
-    pathname === SHELL_PATHS.boards ||
-    pathname === SHELL_PATHS.catalog ||
-    pathname === SHELL_PATHS.admin;
-
   return (
-    <PublicationConsentProvider>
+    <>
       <AppShell
-        listChrome={listChrome}
+        listChrome={LIST_CHROME_PATHS.has(pathname)}
         onNavigate={navigate}
         onOpenAccount={() => setAccountOpen(true)}
         onOpenKeys={() => setKeysOpen(true)}
         onPaletteOpenChange={setPaletteOpen}
-        onPaletteSelect={handlePaletteSelect}
         onSignOut={() => {
           void handleSignOut();
         }}
@@ -195,12 +125,12 @@ function AppLayout(): ReactElement | null {
         <Outlet />
       </AppShell>
       <AccountDialog
-        catalog={catalogQuery.data}
         onOpenChange={setAccountOpen}
         open={accountOpen}
+        orgDirectory={directoryQuery.data}
         principal={principal}
       />
       <ApiKeysDialog onOpenChange={setKeysOpen} open={keysOpen} />
-    </PublicationConsentProvider>
+    </>
   );
 }

@@ -18,13 +18,11 @@ import { Route as McpRouteImport } from './routes/mcp'
 import { Route as ReadyzRouteImport } from './routes/readyz'
 import { Route as DotwellKnownSplatRouteImport } from './routes/[.]well-known.$'
 import { Route as AppAdminRouteImport } from './routes/_app/admin'
-import { Route as AppCatalogRouteImport } from './routes/_app/catalog'
-import { Route as AppExploreRouteImport } from './routes/_app/explore'
-import { Route as ExportTicketRouteImport } from './routes/export.$ticket'
+import { Route as AppStudioRouteImport } from './routes/_app/studio'
+import { Route as AppUnitsRouteImport } from './routes/_app/units'
 import { Route as AppBoardsIndexRouteImport } from './routes/_app/boards.index'
 import { Route as AppBoardsBoardIdRouteImport } from './routes/_app/boards.$boardId'
-import { Route as AppReportsIndexRouteImport } from './routes/_app/reports.index'
-import { Route as AppReportsReportIdRouteImport } from './routes/_app/reports.$reportId'
+import { Route as ApiAgentStreamRouteImport } from './routes/api.agent.stream'
 import { Route as ApiAuthSplatRouteImport } from './routes/api.auth.$'
 
 const IndexRoute = IndexRouteImport.update({
@@ -71,20 +69,15 @@ const AppAdminRoute = AppAdminRouteImport.update({
   path: '/admin',
   getParentRoute: () => AppRoute,
 } as any)
-const AppCatalogRoute = AppCatalogRouteImport.update({
-  id: '/catalog',
-  path: '/catalog',
+const AppStudioRoute = AppStudioRouteImport.update({
+  id: '/studio',
+  path: '/studio',
   getParentRoute: () => AppRoute,
 } as any)
-const AppExploreRoute = AppExploreRouteImport.update({
-  id: '/explore',
-  path: '/explore',
+const AppUnitsRoute = AppUnitsRouteImport.update({
+  id: '/units',
+  path: '/units',
   getParentRoute: () => AppRoute,
-} as any)
-const ExportTicketRoute = ExportTicketRouteImport.update({
-  id: '/export/$ticket',
-  path: '/export/$ticket',
-  getParentRoute: () => rootRouteImport,
 } as any)
 const AppBoardsIndexRoute = AppBoardsIndexRouteImport.update({
   id: '/boards/',
@@ -96,15 +89,10 @@ const AppBoardsBoardIdRoute = AppBoardsBoardIdRouteImport.update({
   path: '/boards/$boardId',
   getParentRoute: () => AppRoute,
 } as any)
-const AppReportsIndexRoute = AppReportsIndexRouteImport.update({
-  id: '/reports/',
-  path: '/reports/',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppReportsReportIdRoute = AppReportsReportIdRouteImport.update({
-  id: '/reports/$reportId',
-  path: '/reports/$reportId',
-  getParentRoute: () => AppRoute,
+const ApiAgentStreamRoute = ApiAgentStreamRouteImport.update({
+  id: '/api/agent/stream',
+  path: '/api/agent/stream',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   id: '/api/auth/$',
@@ -121,14 +109,12 @@ export interface FileRoutesByFullPath {
   '/readyz': typeof ReadyzRoute
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/admin': typeof AppAdminRoute
-  '/catalog': typeof AppCatalogRoute
-  '/explore': typeof AppExploreRoute
-  '/export/$ticket': typeof ExportTicketRoute
+  '/studio': typeof AppStudioRoute
+  '/units': typeof AppUnitsRoute
   '/boards/$boardId': typeof AppBoardsBoardIdRoute
-  '/reports/$reportId': typeof AppReportsReportIdRoute
+  '/api/agent/stream': typeof ApiAgentStreamRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/boards/': typeof AppBoardsIndexRoute
-  '/reports/': typeof AppReportsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -139,14 +125,12 @@ export interface FileRoutesByTo {
   '/readyz': typeof ReadyzRoute
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/admin': typeof AppAdminRoute
-  '/catalog': typeof AppCatalogRoute
-  '/explore': typeof AppExploreRoute
-  '/export/$ticket': typeof ExportTicketRoute
+  '/studio': typeof AppStudioRoute
+  '/units': typeof AppUnitsRoute
   '/boards/$boardId': typeof AppBoardsBoardIdRoute
-  '/reports/$reportId': typeof AppReportsReportIdRoute
+  '/api/agent/stream': typeof ApiAgentStreamRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/boards': typeof AppBoardsIndexRoute
-  '/reports': typeof AppReportsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -159,14 +143,12 @@ export interface FileRoutesById {
   '/readyz': typeof ReadyzRoute
   '/.well-known/$': typeof DotwellKnownSplatRoute
   '/_app/admin': typeof AppAdminRoute
-  '/_app/catalog': typeof AppCatalogRoute
-  '/_app/explore': typeof AppExploreRoute
-  '/export/$ticket': typeof ExportTicketRoute
+  '/_app/studio': typeof AppStudioRoute
+  '/_app/units': typeof AppUnitsRoute
   '/_app/boards/$boardId': typeof AppBoardsBoardIdRoute
-  '/_app/reports/$reportId': typeof AppReportsReportIdRoute
+  '/api/agent/stream': typeof ApiAgentStreamRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/_app/boards/': typeof AppBoardsIndexRoute
-  '/_app/reports/': typeof AppReportsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -179,14 +161,12 @@ export interface FileRouteTypes {
     | '/readyz'
     | '/.well-known/$'
     | '/admin'
-    | '/catalog'
-    | '/explore'
-    | '/export/$ticket'
+    | '/studio'
+    | '/units'
     | '/boards/$boardId'
-    | '/reports/$reportId'
+    | '/api/agent/stream'
     | '/api/auth/$'
     | '/boards/'
-    | '/reports/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -197,14 +177,12 @@ export interface FileRouteTypes {
     | '/readyz'
     | '/.well-known/$'
     | '/admin'
-    | '/catalog'
-    | '/explore'
-    | '/export/$ticket'
+    | '/studio'
+    | '/units'
     | '/boards/$boardId'
-    | '/reports/$reportId'
+    | '/api/agent/stream'
     | '/api/auth/$'
     | '/boards'
-    | '/reports'
   id:
     | '__root__'
     | '/'
@@ -216,14 +194,12 @@ export interface FileRouteTypes {
     | '/readyz'
     | '/.well-known/$'
     | '/_app/admin'
-    | '/_app/catalog'
-    | '/_app/explore'
-    | '/export/$ticket'
+    | '/_app/studio'
+    | '/_app/units'
     | '/_app/boards/$boardId'
-    | '/_app/reports/$reportId'
+    | '/api/agent/stream'
     | '/api/auth/$'
     | '/_app/boards/'
-    | '/_app/reports/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -235,7 +211,7 @@ export interface RootRouteChildren {
   McpRoute: typeof McpRoute
   ReadyzRoute: typeof ReadyzRoute
   DotwellKnownSplatRoute: typeof DotwellKnownSplatRoute
-  ExportTicketRoute: typeof ExportTicketRoute
+  ApiAgentStreamRoute: typeof ApiAgentStreamRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
 }
 
@@ -304,26 +280,19 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAdminRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/catalog': {
-      id: '/_app/catalog'
-      path: '/catalog'
-      fullPath: '/catalog'
-      preLoaderRoute: typeof AppCatalogRouteImport
+    '/_app/studio': {
+      id: '/_app/studio'
+      path: '/studio'
+      fullPath: '/studio'
+      preLoaderRoute: typeof AppStudioRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/explore': {
-      id: '/_app/explore'
-      path: '/explore'
-      fullPath: '/explore'
-      preLoaderRoute: typeof AppExploreRouteImport
+    '/_app/units': {
+      id: '/_app/units'
+      path: '/units'
+      fullPath: '/units'
+      preLoaderRoute: typeof AppUnitsRouteImport
       parentRoute: typeof AppRoute
-    }
-    '/export/$ticket': {
-      id: '/export/$ticket'
-      path: '/export/$ticket'
-      fullPath: '/export/$ticket'
-      preLoaderRoute: typeof ExportTicketRouteImport
-      parentRoute: typeof rootRouteImport
     }
     '/_app/boards/': {
       id: '/_app/boards/'
@@ -339,19 +308,12 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppBoardsBoardIdRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/reports/': {
-      id: '/_app/reports/'
-      path: '/reports'
-      fullPath: '/reports/'
-      preLoaderRoute: typeof AppReportsIndexRouteImport
-      parentRoute: typeof AppRoute
-    }
-    '/_app/reports/$reportId': {
-      id: '/_app/reports/$reportId'
-      path: '/reports/$reportId'
-      fullPath: '/reports/$reportId'
-      preLoaderRoute: typeof AppReportsReportIdRouteImport
-      parentRoute: typeof AppRoute
+    '/api/agent/stream': {
+      id: '/api/agent/stream'
+      path: '/api/agent/stream'
+      fullPath: '/api/agent/stream'
+      preLoaderRoute: typeof ApiAgentStreamRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/api/auth/$': {
       id: '/api/auth/$'
@@ -365,22 +327,18 @@ declare module '@tanstack/react-router' {
 
 interface AppRouteChildren {
   AppAdminRoute: typeof AppAdminRoute
-  AppCatalogRoute: typeof AppCatalogRoute
-  AppExploreRoute: typeof AppExploreRoute
+  AppStudioRoute: typeof AppStudioRoute
+  AppUnitsRoute: typeof AppUnitsRoute
   AppBoardsBoardIdRoute: typeof AppBoardsBoardIdRoute
-  AppReportsReportIdRoute: typeof AppReportsReportIdRoute
   AppBoardsIndexRoute: typeof AppBoardsIndexRoute
-  AppReportsIndexRoute: typeof AppReportsIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
   AppAdminRoute: AppAdminRoute,
-  AppCatalogRoute: AppCatalogRoute,
-  AppExploreRoute: AppExploreRoute,
+  AppStudioRoute: AppStudioRoute,
+  AppUnitsRoute: AppUnitsRoute,
   AppBoardsBoardIdRoute: AppBoardsBoardIdRoute,
-  AppReportsReportIdRoute: AppReportsReportIdRoute,
   AppBoardsIndexRoute: AppBoardsIndexRoute,
-  AppReportsIndexRoute: AppReportsIndexRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
@@ -394,7 +352,7 @@ const rootRouteChildren: RootRouteChildren = {
   McpRoute: McpRoute,
   ReadyzRoute: ReadyzRoute,
   DotwellKnownSplatRoute: DotwellKnownSplatRoute,
-  ExportTicketRoute: ExportTicketRoute,
+  ApiAgentStreamRoute: ApiAgentStreamRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
 }
 export const routeTree = rootRouteImport

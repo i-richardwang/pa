@@ -1,47 +1,35 @@
-import { createFileRoute, useRouter } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import type { ReactElement } from "react";
-import { type BoardListTab, BoardsListPage, validateBoardListTab } from "#/features/boards";
+import { type BoardScope, BoardsListPage, isBoardScope } from "#/features/boards";
 import { boardsQueryOptions } from "#/queries";
-import { SHELL_PATHS } from "#/ui/index";
 
-type BoardsIndexSearch = {
-  tab?: BoardListTab;
-};
-
-function validateBoardsIndexSearch(search: Record<string, unknown>): BoardsIndexSearch {
-  const tab = validateBoardListTab(search.tab);
-  return tab ? { tab } : {};
-}
+type BoardsIndexSearch = { scope?: BoardScope };
 
 export const Route = createFileRoute("/_app/boards/")({
-  validateSearch: validateBoardsIndexSearch,
-  loaderDeps: ({ search }) => ({ tab: search.tab ?? ("all" as const) }),
+  validateSearch: (search: Record<string, unknown>): BoardsIndexSearch =>
+    isBoardScope(search.scope) && search.scope !== "all" ? { scope: search.scope } : {},
+  loaderDeps: ({ search }) => ({ scope: search.scope ?? ("all" as const) }),
   loader: async ({ context, deps }) => {
-    await context.queryClient.prefetchQuery(boardsQueryOptions({ scope: deps.tab }));
+    await context.queryClient.prefetchQuery(boardsQueryOptions({ scope: deps.scope }));
   },
-  head: () => ({
-    meta: [{ title: "看板 · PA 人员分析" }],
-  }),
+  head: () => ({ meta: [{ title: "画布 · PA 人员分析" }] }),
   component: BoardsIndexRoute,
 });
 
 function BoardsIndexRoute(): ReactElement {
-  const { tab } = Route.useSearch();
-  const router = useRouter();
-
+  const { scope } = Route.useSearch();
+  const navigate = useNavigate();
   return (
     <BoardsListPage
-      onNavigateBoard={(boardId) => {
-        void router.navigate({
-          href: `${SHELL_PATHS.boards}/${encodeURIComponent(boardId)}`,
-        });
-      }}
-      onTabChange={(nextTab) => {
-        const href =
-          nextTab === "all" ? SHELL_PATHS.boards : `${SHELL_PATHS.boards}?tab=${nextTab}`;
-        void router.navigate({ href, replace: true });
-      }}
-      tab={tab ?? "all"}
+      onNavigateBoard={(boardId) => void navigate({ to: "/boards/$boardId", params: { boardId } })}
+      onScopeChange={(next) =>
+        void navigate({
+          to: "/boards",
+          search: next === "all" ? {} : { scope: next },
+          replace: true,
+        })
+      }
+      scope={scope ?? "all"}
     />
   );
 }

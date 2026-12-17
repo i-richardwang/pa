@@ -1,29 +1,35 @@
+import type { KernelAgentService } from "../src/agent/index.ts";
 import type { Config } from "../src/config.ts";
-import { createCapabilities } from "../src/capabilities/registry.ts";
-import { createAuthentication, type Accounts } from "../src/core/auth.ts";
-import { createServices } from "../src/core/services.ts";
-import type { DuckDbEngine } from "../src/engine/snapshot_manager.ts";
+import { type Accounts, createAuthentication } from "../src/core/auth.ts";
+import { createPlatformServices } from "../src/core/services.ts";
 import { createProtocolHandlers } from "../src/interfaces/protocol_handlers.ts";
+import { deriveWidgetSecret } from "../src/kernel/mcp.ts";
+import type { KernelService } from "../src/kernel/service.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 
+/**
+ * The HTTP protocol surface and platform services wired exactly as `openRuntime` wires them, over
+ * a test kernel; `agent` stands in for a configured model endpoint.
+ */
 export function protocolFixture(
   config: Config,
   db: SqliteDatabase,
-  engine: DuckDbEngine,
+  kernel: KernelService,
   accounts?: Accounts,
+  agent?: KernelAgentService,
 ) {
-  const services = createServices(db, engine, config.baseUrl, accounts);
-  const auth = accounts?.auth;
-  const identity = createAuthentication(config, db, engine.catalog, auth);
-  const capabilities = createCapabilities(services, config.baseUrl);
+  const governance = kernel.governance();
+  const identity = createAuthentication(config, db, governance, accounts?.auth);
+  const services = createPlatformServices(db, governance, accounts);
+  const widgetSecret = deriveWidgetSecret(config.authSecret);
   const handlers = createProtocolHandlers(async () => ({
     config,
     db,
-    engine,
-    auth,
-    services,
+    kernel,
+    widgetSecret,
+    agent,
     identity,
-    capabilities,
+    auth: accounts?.auth,
   }));
-  return { services, identity, handlers };
+  return { identity, services, handlers };
 }

@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { dirname } from "node:path";
-import type { OrgSelection } from "@pa/semantic";
+import type { OrgSelection } from "@pa/kernel/protocol";
 import { Window } from "happy-dom";
 import * as React from "react";
 import type { OrgDepartment, OrgDirectory } from "./org_tree.tsx";
@@ -151,7 +151,6 @@ function buildNineLevelDirectory(): OrgDirectory {
       department_id_path: [...ancestors, id].join("/"),
       organization: "产品研发部",
       parent_id: parentId,
-      covered_by: [...ancestors],
     });
     ancestors.push(id);
   }
@@ -161,7 +160,6 @@ function buildNineLevelDirectory(): OrgDirectory {
     department_id_path: "dept_sibling",
     organization: "职能中心",
     parent_id: null,
-    covered_by: [],
   });
   return {
     organizations: ["产品研发部", "职能中心"],
@@ -306,7 +304,6 @@ describe("OrgTree 9 层部门树", () => {
         department_id_path: `r${i}`,
         organization: null,
         parent_id: null,
-        covered_by: [],
       })),
     };
     rerender(

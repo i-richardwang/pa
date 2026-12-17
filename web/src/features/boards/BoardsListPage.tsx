@@ -1,18 +1,18 @@
-import { useBoardArchive } from "./use_board_archive";
+import type { BoardSummary } from "@pa/kernel/protocol";
 import { LoadingMark } from "@pa/result-view";
-import type { BoardDto } from "@pa/semantic";
 import { useQuery } from "@tanstack/react-query";
+import { ArchiveIcon, ExternalLinkIcon, LayoutDashboardIcon, PlusIcon } from "lucide-react";
 import {
-  ArchiveIcon,
-  ArchiveRestoreIcon,
-  ExternalLinkIcon,
-  LayoutDashboardIcon,
-  PlusIcon,
-  StarIcon,
-} from "lucide-react";
-import { type FormEvent, type MouseEvent, type ReactElement, useMemo, useState } from "react";
+  type FormEvent,
+  type MouseEvent,
+  type ReactElement,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+} from "react";
 import { errorText } from "#/lib/errors";
-import { boardsQueryOptions, sessionQueryOptions, useCreateBoardMutation } from "#/queries";
+import { boardsQueryOptions, useArchiveBoardMutation, useCreateBoardMutation } from "#/queries";
 import {
   Alert,
   AlertTitle,
@@ -28,25 +28,22 @@ import {
   DialogTitle,
   EmptyPanel,
   Field,
-  FieldError,
   FieldLabel,
   Form,
   HeaderTextAction,
   Input,
   ListControlBar,
+  ListControlCategory,
   ListControlSearch,
   ListPageBody,
   ListScrollBody,
   ListSegment,
   ListSegmentGroup,
   MenuItem,
+  RadioField,
+  RadioGroup,
   ResourceName,
   RowMenu,
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
   SortableHead,
   Table,
   TableBody,
@@ -59,8 +56,24 @@ import {
   useSetTitlebarActions,
   useTableSort,
 } from "#/ui/index";
-import type { BoardListTab } from "./board_filters";
-import { canEditBoard } from "./board_draft";
+import {
+  type BoardPresetFilter,
+  type BoardScope,
+  filterBoards,
+  PRESET_LABELS,
+  SCOPE_OPTIONS,
+} from "./board_model";
+
+const SEARCH_DEBOUNCE_MS = 250;
+const PRESET_FILTER_OPTIONS: ReadonlyArray<{ value: BoardPresetFilter; label: string }> = [
+  { value: "all", label: "全部类型" },
+  { value: "dashboard", label: PRESET_LABELS.dashboard },
+  { value: "report", label: PRESET_LABELS.report },
+];
+const DRIFT_OPTIONS = [
+  { value: "all", label: "全部状态" },
+  { value: "drift", label: "有可升级卡片" },
+] as const;
 
 const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric",
@@ -73,122 +86,124 @@ const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
 
 function formatUpdatedAt(iso: string): string {
   const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return iso.slice(0, 16);
-  return DATE_TIME_FORMATTER.format(parsed);
+  return Number.isNaN(parsed.getTime()) ? iso.slice(0, 16) : DATE_TIME_FORMATTER.format(parsed);
 }
 
 const BOARD_SORT: Record<
-  "name" | "visibility" | "tiles" | "updated",
-  (row: BoardDto) => string | number | null | undefined
+  "title" | "preset" | "tiles" | "updated",
+  (row: BoardSummary) => string | number
 > = {
-  name: (row) => row.name,
-  visibility: (row) => (row.visibility === "shared" ? "团队共享" : "仅自己"),
-  tiles: (row) => row.tiles.length,
+  title: (row) => row.title,
+  preset: (row) => row.preset,
+  tiles: (row) => row.tile_count,
   updated: (row) => row.updated_at,
 };
 
-type BoardsListPageProps = {
-  tab: BoardListTab;
-  onTabChange: (tab: BoardListTab) => void;
-  onNavigateBoard: (boardId: string) => void;
-};
-
+/** 画布: dashboards and frozen reports of saved cards, with drift badges where a pin lags. */
 export function BoardsListPage({
-  tab,
-  onTabChange,
+  scope,
+  onScopeChange,
   onNavigateBoard,
-}: BoardsListPageProps): ReactElement {
+}: {
+  scope: BoardScope;
+  onScopeChange: (scope: BoardScope) => void;
+  onNavigateBoard: (boardId: string) => void;
+}): ReactElement {
+  const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
+  const [preset, setPreset] = useState<BoardPresetFilter>("all");
+  const [driftOnly, setDriftOnly] = useState(false);
   const [offset, setOffset] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
 
-  const sessionQuery = useQuery(sessionQueryOptions);
-  const principal = sessionQuery.data?.principal ?? null;
-  const canCreate = Boolean(principal && principal.role !== "viewer");
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearch(searchInput.trim());
+      setOffset(0);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
-  const boardsQuery = useQuery(boardsQueryOptions({ scope: tab }));
-
-  const { archive, restore, archiving, restoring } = useBoardArchive();
-  const allBoards = boardsQuery.data;
+  const boardsQuery = useQuery(boardsQueryOptions({ scope, ...(search ? { search } : {}) }));
+  const archive = useArchiveBoardMutation();
   const loadError = errorText(boardsQuery.error);
-
-  const filtered = useMemo(() => {
-    const list = allBoards ?? [];
-    const q = search.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter((board) => board.name.toLowerCase().includes(q));
-  }, [allBoards, search]);
-
-  const { rows: sortedRows, sort, toggle: toggleSort } = useTableSort(filtered, BOARD_SORT);
-  const safeOffset = offset >= sortedRows.length ? 0 : offset;
-  const pageRows = useMemo(
-    () => sortedRows.slice(safeOffset, safeOffset + DEFAULT_PAGE_SIZE),
-    [sortedRows, safeOffset],
+  const filtered = useMemo(
+    () => filterBoards(boardsQuery.data ?? [], preset, driftOnly),
+    [boardsQuery.data, preset, driftOnly],
   );
+  const { rows, sort, toggle } = useTableSort(filtered, BOARD_SORT);
+  const safeOffset = offset >= rows.length ? 0 : offset;
+  const pageRows = rows.slice(safeOffset, safeOffset + DEFAULT_PAGE_SIZE);
 
   useSetTitlebarActions(
     useMemo(
-      () =>
-        canCreate ? (
-          <HeaderTextAction onClick={() => setCreateOpen(true)}>
-            <PlusIcon aria-hidden="true" />
-            新建看板
-          </HeaderTextAction>
-        ) : null,
-      [canCreate],
+      () => (
+        <HeaderTextAction onClick={() => setCreateOpen(true)}>
+          <PlusIcon aria-hidden="true" />
+          新建画布
+        </HeaderTextAction>
+      ),
+      [],
     ),
   );
 
-  function handleTabSelect(next: BoardListTab): void {
-    setOffset(0);
-    onTabChange(next);
-  }
-
-  function handleSearchChange(next: string): void {
-    setSearch(next);
-    setOffset(0);
-  }
-
-  function handleBoardLinkClick(event: MouseEvent<HTMLAnchorElement>, boardId: string): void {
-    if (
-      event.defaultPrevented ||
-      event.button !== 0 ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.shiftKey ||
-      event.altKey
-    ) {
-      return;
-    }
+  function openBoard(event: MouseEvent<HTMLAnchorElement>, boardId: string): void {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey) return;
+    if (event.shiftKey || event.altKey) return;
     event.preventDefault();
     onNavigateBoard(boardId);
+  }
+
+  function sortBy(key: keyof typeof BOARD_SORT): void {
+    setOffset(0);
+    toggle(key);
   }
 
   return (
     <ListPageBody>
       <ListControlBar
         left={
-          <ListSegmentGroup label="看板范围">
-            <ListSegment onClick={() => handleTabSelect("all")} selected={tab === "all"}>
-              全部看板
-            </ListSegment>
-            <ListSegment onClick={() => handleTabSelect("mine")} selected={tab === "mine"}>
-              我创建的
-            </ListSegment>
-            <ListSegment onClick={() => handleTabSelect("official")} selected={tab === "official"}>
-              官方推荐
-            </ListSegment>
-            <ListSegment onClick={() => handleTabSelect("archived")} selected={tab === "archived"}>
-              已归档
-            </ListSegment>
-          </ListSegmentGroup>
+          <>
+            <ListSegmentGroup label="画布范围">
+              {SCOPE_OPTIONS.map((option) => (
+                <ListSegment
+                  key={option.value}
+                  onClick={() => {
+                    setOffset(0);
+                    onScopeChange(option.value);
+                  }}
+                  selected={scope === option.value}
+                >
+                  {option.label}
+                </ListSegment>
+              ))}
+            </ListSegmentGroup>
+            <ListControlCategory
+              aria-label="画布类型"
+              onValueChange={(next) => {
+                setPreset(next);
+                setOffset(0);
+              }}
+              options={PRESET_FILTER_OPTIONS}
+              value={preset}
+            />
+            <ListControlCategory
+              aria-label="版本状态"
+              onValueChange={(next) => {
+                setDriftOnly(next === "drift");
+                setOffset(0);
+              }}
+              options={DRIFT_OPTIONS}
+              value={driftOnly ? "drift" : "all"}
+            />
+          </>
         }
         right={
           <ListControlSearch
-            aria-label="搜索看板"
-            onValueChange={handleSearchChange}
-            placeholder="搜索看板"
-            value={search}
+            aria-label="搜索画布"
+            onValueChange={setSearchInput}
+            placeholder="搜索画布"
+            value={searchInput}
           />
         }
       />
@@ -199,144 +214,98 @@ export function BoardsListPage({
             <AlertTitle>{loadError}</AlertTitle>
           </Alert>
         ) : null}
-
-        {boardsQuery.isPending && !allBoards ? (
-          <LoadingMark className="py-16" label="正在加载看板列表…" />
-        ) : !allBoards || allBoards.length === 0 ? (
+        {boardsQuery.isPending ? (
+          <LoadingMark className="py-16" />
+        ) : rows.length === 0 ? (
           <EmptyPanel
             action={
-              tab !== "archived" && canCreate ? (
+              !search && preset === "all" && !driftOnly ? (
                 <Button onClick={() => setCreateOpen(true)} variant="primary">
                   <PlusIcon aria-hidden="true" />
-                  新建看板
+                  新建画布
                 </Button>
               ) : undefined
             }
-            description={
-              tab === "archived" ? undefined : "新建看板，将常用报告与说明整理在同一视图中。"
-            }
+            description="把已存卡片排成看板，或冻结为可复现的定稿汇报。"
             icon={<LayoutDashboardIcon aria-hidden="true" />}
-            text={
-              tab === "archived"
-                ? "没有已归档的看板"
-                : tab === "mine"
-                  ? "还没有创建过看板"
-                  : "还没有看板"
-            }
+            text={search || preset !== "all" || driftOnly ? "没有匹配的画布" : "还没有画布"}
           />
-        ) : sortedRows.length === 0 ? (
-          <EmptyPanel icon={<LayoutDashboardIcon aria-hidden="true" />} text="没有匹配的看板" />
         ) : (
           <>
             <Table>
               <TableHeader>
                 <TableRow>
-                  <SortableHead
-                    k="name"
-                    label="名称"
-                    onToggle={(k) => {
-                      setOffset(0);
-                      toggleSort(k);
-                    }}
-                    sort={sort}
-                  />
-                  <SortableHead
-                    className="min-w-28"
-                    k="visibility"
-                    label="可见性"
-                    onToggle={(k) => {
-                      setOffset(0);
-                      toggleSort(k);
-                    }}
-                    sort={sort}
-                  />
-                  <SortableHead
-                    className="min-w-24"
-                    k="tiles"
-                    label="瓦片数"
-                    onToggle={(k) => {
-                      setOffset(0);
-                      toggleSort(k);
-                    }}
-                    sort={sort}
-                  />
-                  <SortableHead
-                    className="min-w-36"
-                    k="updated"
-                    label="更新时间"
-                    onToggle={(k) => {
-                      setOffset(0);
-                      toggleSort(k);
-                    }}
-                    sort={sort}
-                  />
-                  <TableHead className="w-12 text-right" />
+                  <SortableHead k="title" label="名称" onToggle={sortBy} sort={sort} />
+                  <SortableHead k="preset" label="类型" onToggle={sortBy} sort={sort} />
+                  <TableHead>可见性</TableHead>
+                  <SortableHead k="tiles" label="瓦片" onToggle={sortBy} sort={sort} />
+                  <SortableHead k="updated" label="更新时间" onToggle={sortBy} sort={sort} />
+                  <TableHead className="w-12" />
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {pageRows.map((row) => {
-                  const editable = canEditBoard(row, principal);
-                  const href = `/boards/${encodeURIComponent(row.id)}`;
-                  return (
-                    <TableRow key={row.id}>
-                      <TableCell>
-                        <div className="flex min-w-0 items-center gap-2">
-                          <ResourceName
-                            href={href}
-                            onClick={(event) => handleBoardLinkClick(event, row.id)}
+                {pageRows.map((row) => (
+                  <TableRow key={row.id}>
+                    <TableCell>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <ResourceName
+                          href={`/boards/${encodeURIComponent(row.id)}`}
+                          onClick={(event) => openBoard(event, row.id)}
+                        >
+                          {row.title}
+                        </ResourceName>
+                        {row.has_drift ? <Badge variant="warning">可升级</Badge> : null}
+                        {row.owner === "shared" ? <Badge>他人共享</Badge> : null}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-secondary">{PRESET_LABELS[row.preset]}</TableCell>
+                    <TableCell className="text-secondary">
+                      {row.visibility === "shared" ? "团队共享" : "仅自己"}
+                    </TableCell>
+                    <TableCell className="text-secondary tabular-nums">{row.tile_count}</TableCell>
+                    <TableCell className="text-secondary tabular-nums">
+                      {formatUpdatedAt(row.updated_at)}
+                    </TableCell>
+                    <TableCell className="p-2 text-right">
+                      <RowMenu label={`画布操作：${row.title}`}>
+                        <MenuItem onClick={() => onNavigateBoard(row.id)}>
+                          <ExternalLinkIcon aria-hidden="true" />
+                          打开画布
+                        </MenuItem>
+                        {row.owner === "self" ? (
+                          <MenuItem
+                            disabled={archive.isPending}
+                            onClick={() =>
+                              archive.mutate(row.id, {
+                                onSuccess: () =>
+                                  toastManager.add({
+                                    type: "success",
+                                    title: `已归档画布「${row.title}」`,
+                                  }),
+                                onError: (error) =>
+                                  toastManager.add({
+                                    type: "error",
+                                    title: errorText(error) ?? "归档画布失败",
+                                  }),
+                              })
+                            }
                           >
-                            {row.name}
-                          </ResourceName>
-                          {row.is_official ? (
-                            <Badge>
-                              <StarIcon aria-hidden="true" />
-                              官方推荐
-                            </Badge>
-                          ) : null}
-                          {row.archived_at ? <Badge variant="warning">已归档</Badge> : null}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-secondary">
-                        {row.visibility === "shared" ? "团队共享" : "仅自己"}
-                      </TableCell>
-                      <TableCell className="text-secondary tabular-nums">
-                        {row.tiles.length}
-                      </TableCell>
-                      <TableCell className="text-secondary tabular-nums">
-                        {formatUpdatedAt(row.updated_at)}
-                      </TableCell>
-                      <TableCell className="relative p-2 text-right">
-                        <RowMenu label="看板操作">
-                          <MenuItem onClick={() => onNavigateBoard(row.id)}>
-                            <ExternalLinkIcon aria-hidden="true" />
-                            打开看板
+                            <ArchiveIcon aria-hidden="true" />
+                            归档画布
                           </MenuItem>
-                          {editable ? (
-                            row.archived_at ? (
-                              <MenuItem disabled={restoring} onClick={() => void restore(row)}>
-                                <ArchiveRestoreIcon aria-hidden="true" />
-                                恢复看板
-                              </MenuItem>
-                            ) : (
-                              <MenuItem disabled={archiving} onClick={() => void archive(row)}>
-                                <ArchiveIcon aria-hidden="true" />
-                                归档看板
-                              </MenuItem>
-                            )
-                          ) : null}
-                        </RowMenu>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
+                        ) : null}
+                      </RowMenu>
+                    </TableCell>
+                  </TableRow>
+                ))}
               </TableBody>
             </Table>
-            {sortedRows.length > DEFAULT_PAGE_SIZE ? (
+            {rows.length > DEFAULT_PAGE_SIZE ? (
               <TablePager
                 offset={safeOffset}
                 onOffset={setOffset}
                 pageSize={DEFAULT_PAGE_SIZE}
-                total={sortedRows.length}
+                total={rows.length}
               />
             ) : null}
           </>
@@ -344,10 +313,10 @@ export function BoardsListPage({
       </ListScrollBody>
 
       <CreateBoardDialog
-        onCreated={(created) => {
+        onCreated={(board) => {
           setCreateOpen(false);
-          toastManager.add({ type: "success", title: `已创建看板「${created.name}」` });
-          onNavigateBoard(created.id);
+          toastManager.add({ type: "success", title: `已创建画布「${board.title}」` });
+          onNavigateBoard(board.id);
         }}
         onOpenChange={setCreateOpen}
         open={createOpen}
@@ -363,92 +332,71 @@ function CreateBoardDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onCreated: (board: BoardDto) => void;
+  onCreated: (board: { id: string; title: string }) => void;
 }): ReactElement {
-  const [name, setName] = useState("");
-  const [visibility, setVisibility] = useState<"private" | "shared">("private");
+  const fieldId = useId();
   const createBoard = useCreateBoardMutation();
+  const { reset } = createBoard;
+  const [title, setTitle] = useState("");
+  const [visibility, setVisibility] = useState<"private" | "shared">("private");
   const formError = errorText(createBoard.error);
 
-  function reset(): void {
-    setName("");
+  useEffect(() => {
+    if (!open) return;
+    reset();
+    setTitle("");
     setVisibility("private");
-    createBoard.reset();
-  }
+  }, [open, reset]);
 
-  function handleOpenChange(next: boolean): void {
-    if (!next) reset();
-    onOpenChange(next);
-  }
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
+  async function handleSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
-    const trimmed = name.trim();
+    const trimmed = title.trim();
     if (!trimmed || createBoard.isPending) return;
     try {
-      const created = await createBoard.mutateAsync({
-        name: trimmed,
-        visibility,
-      });
-      reset();
-      onCreated(created);
+      onCreated(await createBoard.mutateAsync({ title: trimmed, visibility }));
     } catch {
       // Surfaced via createBoard.error.
     }
   }
 
   return (
-    <Dialog onOpenChange={handleOpenChange} open={open}>
+    <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogPopup className="sm:max-w-sm">
         <DialogHeader>
-          <DialogTitle>新建看板</DialogTitle>
+          <DialogTitle>新建画布</DialogTitle>
         </DialogHeader>
         <Form className="contents" onSubmit={(event) => void handleSubmit(event)}>
           <DialogPanel className="grid gap-4">
+            {formError ? (
+              <Alert variant="error">
+                <AlertTitle>{formError}</AlertTitle>
+              </Alert>
+            ) : null}
             <Field>
-              <FieldLabel htmlFor="create-board-name">名称</FieldLabel>
+              <FieldLabel htmlFor={`${fieldId}-title`}>名称</FieldLabel>
               <Input
                 autoFocus
-                id="create-board-name"
-                maxLength={100}
-                onChange={(event) => setName(event.target.value)}
-                placeholder="如：组织效能月度看板"
+                id={`${fieldId}-title`}
+                maxLength={200}
+                onChange={(event) => setTitle(event.target.value)}
+                placeholder="如：组织效能月度画布"
                 required
-                value={name}
+                value={title}
               />
             </Field>
-
-            <Select
-              items={[
-                { label: "仅自己可见", value: "private" },
-                { label: "共享给团队", value: "shared" },
-              ]}
-              onValueChange={(value) => {
-                if (value === "private" || value === "shared") {
-                  setVisibility(value);
-                }
-              }}
+            <RadioGroup<"private" | "shared">
+              layout="wrap"
+              onValueChange={setVisibility}
               value={visibility}
             >
-              <SelectTrigger label="可见范围">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="private">仅自己可见</SelectItem>
-                <SelectItem value="shared">共享给团队</SelectItem>
-              </SelectPopup>
-            </Select>
-
-            {formError ? (
-              <Field>
-                <FieldError match>{formError}</FieldError>
-              </Field>
-            ) : null}
+              <RadioField label="仅自己" value="private" />
+              <RadioField label="团队共享（只能放入共享卡片）" value="shared" />
+            </RadioGroup>
           </DialogPanel>
           <DialogFooter>
             <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
             <Button
-              disabled={name.trim().length === 0}
+              disabled={!title.trim()}
               loading={createBoard.isPending}
               type="submit"
               variant="primary"

@@ -4,7 +4,7 @@
   "type": "module",
   "packageManager": "bun@1.4.4",
   "workspaces": [
-    "packages/semantic",
+    "packages/kernel",
     "packages/result-view",
     "server",
     "web"
@@ -23,7 +23,6 @@
     "key:issue": "bun server/src/cli/issue_key.ts",
     "seed:demo": "bun server/src/cli/seed_demo.ts",
     "validate-package": "bun server/src/cli/validate_package.ts",
-    "migrate-package": "bun server/src/cli/migrate_package.ts",
     "check:architecture": "bun scripts/check_frontend_architecture.ts",
     "check:open-source": "uv run scripts/check_open_source_boundary.py",
     "check": "bun run format:check && bun run lint && bun run typecheck && bun run check:architecture && bun run test && bun run test:python && bun run build && bun run test:node && bun run check:open-source",

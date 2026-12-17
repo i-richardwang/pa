@@ -1,29 +1,28 @@
-import { name, type SessionInfoDto } from "@pa/semantic";
-import { getSharedRuntime } from "@pa/server/runtime";
+import { EntityIdSchema, type SessionInfo } from "@pa/kernel/protocol";
 import { NotFoundError, UnauthorizedError } from "@pa/server/errors";
+import { getSharedRuntime } from "@pa/server/runtime";
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeaders } from "@tanstack/react-start/server";
 import { z } from "zod";
-import { access } from "./access";
 import { validate } from "./inputs";
 
-export const getSessionFn = createServerFn({ method: "GET" }).handler(async () => {
-  const { auth, identity } = await getSharedRuntime();
-  const principal = await identity.session(getRequestHeaders()).catch((error: unknown) => {
-    if (error instanceof UnauthorizedError) return null;
-    throw error;
-  });
-  return {
-    principal,
-    authenticated: !!auth && !!principal,
-    authEnabled: !!auth,
-  } satisfies SessionInfoDto;
-});
+export const getSessionFn = createServerFn({ method: "GET" }).handler(
+  async (): Promise<SessionInfo> => {
+    const { auth, identity } = await getSharedRuntime();
+    const principal = await identity.session(getRequestHeaders()).catch((error: unknown) => {
+      if (error instanceof UnauthorizedError) return null;
+      throw error;
+    });
+    return { principal, authenticated: !!auth && !!principal, authEnabled: !!auth };
+  },
+);
 
 export const getPublicOAuthClientFn = createServerFn({ method: "POST" })
-  .validator(validate(z.strictObject({ client_id: name, oauth_query: z.string().min(1) })))
+  .validator(
+    validate(z.strictObject({ client_id: EntityIdSchema, oauth_query: z.string().min(1) })),
+  )
   .handler(async ({ data }) => {
-    const { auth } = await access();
+    const { auth } = await getSharedRuntime();
     if (!auth) throw new NotFoundError("认证接口不可用");
     const client = await auth.api.getOAuthClientPublicPrelogin({
       body: data,

@@ -1,7 +1,16 @@
-import type { AdminUserDto, CatalogDto, OrgScope, PrincipalDto } from "@pa/semantic";
+import type {
+  AdminUser,
+  KernelOrgDirectoryView,
+  OrgScope,
+  PrincipalView,
+} from "@pa/kernel/protocol";
 import { type FormEvent, type ReactElement, useEffect, useId, useState } from "react";
 import { errorText } from "#/lib/errors";
-import { useCreateUserMutation, useUpdateUserAuthMutation } from "#/queries";
+import {
+  type GrantableSensitivity,
+  useCreateUserMutation,
+  useUpdateUserAuthMutation,
+} from "#/queries";
 import {
   Alert,
   AlertTitle,
@@ -36,22 +45,28 @@ import { OrgScopeFields, SensitiveScopesEditor } from "./UserPermissionFields";
 import {
   guardSelfRoleChange,
   isSelfAccount,
-  reconcileSensitiveScopesForRole,
   SELF_ROLE_DEMOTION_HINT,
   USER_ROLE_LABELS,
   USER_ROLE_OPTIONS,
   type UserRole,
 } from "./users_guard";
-import { canSubmitCreateUser, isUserRole, MIN_PASSWORD_LENGTH } from "./users_helpers";
+import {
+  canSubmitCreateUser,
+  isUserRole,
+  MIN_PASSWORD_LENGTH,
+  pruneSensitiveScopesForRole,
+} from "./users_helpers";
 
 export function CreateUserDialog({
   open,
   onOpenChange,
-  catalog,
+  directory,
+  sensitivities,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  catalog: CatalogDto | null;
+  directory: KernelOrgDirectoryView | undefined;
+  sensitivities: readonly GrantableSensitivity[];
 }): ReactElement {
   const idPrefix = useId();
   const createMutation = useCreateUserMutation();
@@ -64,8 +79,6 @@ export function CreateUserDialog({
   const [orgScope, setOrgScope] = useState<OrgScope>({ kind: "scoped" });
   const [sensitiveScopes, setSensitiveScopes] = useState<string[]>([]);
 
-  const sensitiveDomains = catalog?.sensitive_domains ?? [];
-
   useEffect(() => {
     if (!open) return;
     reset();
@@ -77,13 +90,6 @@ export function CreateUserDialog({
     setSensitiveScopes([]);
   }, [open, reset]);
 
-  function handleRoleChange(nextRole: UserRole): void {
-    setRole(nextRole);
-    setSensitiveScopes((current) =>
-      reconcileSensitiveScopesForRole(current, nextRole, sensitiveDomains),
-    );
-  }
-
   async function handleSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
     if (createMutation.isPending) return;
@@ -94,7 +100,7 @@ export function CreateUserDialog({
         password,
         role,
         orgScope,
-        sensitiveScopes: reconcileSensitiveScopesForRole(sensitiveScopes, role, sensitiveDomains),
+        sensitiveScopes: pruneSensitiveScopesForRole(sensitiveScopes, sensitivities, role),
       });
       toastManager.add({ type: "success", title: `已创建用户「${created.name}」` });
       onOpenChange(false);
@@ -168,7 +174,10 @@ export function CreateUserDialog({
                   items={USER_ROLE_OPTIONS}
                   onValueChange={(next) => {
                     if (isUserRole(next)) {
-                      handleRoleChange(next);
+                      setRole(next);
+                      setSensitiveScopes((current) =>
+                        pruneSensitiveScopesForRole(current, sensitivities, next),
+                      );
                     }
                   }}
                   value={role}
@@ -188,17 +197,17 @@ export function CreateUserDialog({
             </div>
 
             <OrgScopeFields
-              directory={catalog?.org_directory}
+              directory={directory}
               label="组织范围"
               maxHeightClassName="max-h-56"
               onChange={setOrgScope}
               orgScope={orgScope}
             />
 
-            {sensitiveDomains.length > 0 ? (
+            {sensitivities.length > 0 ? (
               <SheetSection title="敏感域授权">
                 <SensitiveScopesEditor
-                  domains={sensitiveDomains}
+                  domains={sensitivities}
                   idPrefix={idPrefix}
                   onChange={setSensitiveScopes}
                   role={role}
@@ -226,13 +235,15 @@ export function CreateUserDialog({
 
 export function EditAuthorizationSheet({
   user,
-  catalog,
+  directory,
+  sensitivities,
   currentPrincipal,
   onClose,
 }: {
-  user: AdminUserDto | null;
-  catalog: CatalogDto | null;
-  currentPrincipal: PrincipalDto;
+  user: AdminUser | null;
+  directory: KernelOrgDirectoryView | undefined;
+  sensitivities: readonly GrantableSensitivity[];
+  currentPrincipal: PrincipalView;
   onClose: () => void;
 }): ReactElement {
   const idPrefix = useId();
@@ -243,7 +254,6 @@ export function EditAuthorizationSheet({
   const [orgScope, setOrgScope] = useState<OrgScope>({ kind: "scoped" });
   const [sensitiveScopes, setSensitiveScopes] = useState<string[]>([]);
 
-  const sensitiveDomains = catalog?.sensitive_domains ?? [];
   const isSelf = user ? isSelfAccount(user.id, currentPrincipal.userId) : false;
 
   useEffect(() => {
@@ -259,9 +269,7 @@ export function EditAuthorizationSheet({
     const guard = guardSelfRoleChange(user.id, currentPrincipal.userId, nextRole);
     if (!guard.allowed) return;
     setRole(nextRole);
-    setSensitiveScopes((current) =>
-      reconcileSensitiveScopesForRole(current, nextRole, sensitiveDomains),
-    );
+    setSensitiveScopes((current) => pruneSensitiveScopesForRole(current, sensitivities, nextRole));
   }
 
   async function handleSubmit(event: FormEvent): Promise<void> {
@@ -275,7 +283,7 @@ export function EditAuthorizationSheet({
         id: user.id,
         role,
         orgScope,
-        sensitiveScopes: reconcileSensitiveScopesForRole(sensitiveScopes, role, sensitiveDomains),
+        sensitiveScopes: pruneSensitiveScopesForRole(sensitiveScopes, sensitivities, role),
       });
       toastManager.add({ type: "success", title: `已更新「${user.name}」的权限配置` });
       onClose();
@@ -341,17 +349,17 @@ export function EditAuthorizationSheet({
               </SheetSection>
 
               <OrgScopeFields
-                directory={catalog?.org_directory}
+                directory={directory}
                 label="授权范围"
                 maxHeightClassName="max-h-72"
                 onChange={setOrgScope}
                 orgScope={orgScope}
               />
 
-              {sensitiveDomains.length > 0 ? (
+              {sensitivities.length > 0 ? (
                 <SheetSection title="敏感域授权">
                   <SensitiveScopesEditor
-                    domains={sensitiveDomains}
+                    domains={sensitivities}
                     idPrefix={idPrefix}
                     onChange={setSensitiveScopes}
                     role={role}

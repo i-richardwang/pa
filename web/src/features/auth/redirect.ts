@@ -1,4 +1,4 @@
-const DEFAULT_AUTH_REDIRECT = "/boards";
+const DEFAULT_AUTH_REDIRECT = "/studio";
 
 const SANITIZE_ORIGIN = "https://pa.invalid";
 

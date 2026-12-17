@@ -1,4 +1,4 @@
-import type { AdminUserDto, PrincipalDto } from "@pa/semantic";
+import type { AdminUser, PrincipalView } from "@pa/kernel/protocol";
 import { type FormEvent, type ReactElement, useEffect, useId, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useResetUserPasswordMutation, useSetUserBannedMutation } from "#/queries";
@@ -36,7 +36,7 @@ export function ResetPasswordDialog({
   user,
   onClose,
 }: {
-  user: AdminUserDto | null;
+  user: AdminUser | null;
   onClose: () => void;
 }): ReactElement {
   const inputId = useId();
@@ -128,8 +128,8 @@ export function BanUserAlertDialog({
   currentPrincipal,
   onClose,
 }: {
-  user: AdminUserDto | null;
-  currentPrincipal: PrincipalDto;
+  user: AdminUser | null;
+  currentPrincipal: PrincipalView;
   onClose: () => void;
 }): ReactElement {
   const reasonId = useId();

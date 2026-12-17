@@ -1,4 +1,10 @@
-import type { AdminUserDto, AdminUsersListQuery, CatalogDto, OrgScope } from "@pa/semantic";
+import type {
+  AdminUser,
+  AdminUsersListQuery,
+  KernelOrgDirectoryView,
+  OrgScope,
+} from "@pa/kernel/protocol";
+import type { GrantableSensitivity } from "#/queries";
 import type { SortState } from "#/ui/index";
 import type { RoleFilterValue, UserRole } from "./users_guard";
 
@@ -22,7 +28,7 @@ export function isUserRole(value: unknown): value is UserRole {
   return value === "viewer" || value === "analyst" || value === "admin";
 }
 
-export function userInitial(user: Pick<AdminUserDto, "name" | "email">): string {
+export function userInitial(user: Pick<AdminUser, "name" | "email">): string {
   return (user.name.trim().charAt(0) || user.email.charAt(0) || "?").toUpperCase();
 }
 
@@ -52,17 +58,12 @@ export function buildUsersQueryParams(input: {
   };
 }
 
-export function buildDepartmentNameMap(catalog: CatalogDto | null): Map<string, string> {
+export function buildDepartmentNameMap(
+  directory: KernelOrgDirectoryView | undefined,
+): Map<string, string> {
   return new Map(
-    (catalog?.org_directory.departments ?? []).map((dept) => [
-      dept.department_id,
-      dept.department_name,
-    ]),
+    (directory?.departments ?? []).map((dept) => [dept.department_id, dept.department_name]),
   );
-}
-
-export function buildSensitiveTitleMap(catalog: CatalogDto | null): Map<string, string> {
-  return new Map((catalog?.sensitive_domains ?? []).map((domain) => [domain.id, domain.title]));
 }
 
 export function toggleSensitiveScope(
@@ -74,6 +75,23 @@ export function toggleSensitiveScope(
     return selectedScopes.filter((item) => item !== domainId);
   }
   return selectedScopes.includes(domainId) ? [...selectedScopes] : [...selectedScopes, domainId];
+}
+
+export function isDomainGrantableForRole(domain: GrantableSensitivity, role: UserRole): boolean {
+  return !domain.allowed_roles || domain.allowed_roles.includes(role);
+}
+
+/** Drops sensitive scopes not permitted for `role`, matching server-side `grantableBy` rules. */
+export function pruneSensitiveScopesForRole(
+  selectedScopes: readonly string[],
+  domains: readonly GrantableSensitivity[],
+  role: UserRole,
+): string[] {
+  const disallowed = new Set(
+    domains.filter((domain) => !isDomainGrantableForRole(domain, role)).map((domain) => domain.id),
+  );
+  if (disallowed.size === 0) return [...selectedScopes];
+  return selectedScopes.filter((scope) => !disallowed.has(scope));
 }
 
 export function resolveOrgScopeForMode(mode: unknown): OrgScope | null {

@@ -1,2 +1,1 @@
-export { AdminPage, type AdminTab } from "./AdminPage";
-export type { UsageView } from "./UsagePanel";
+export { ADMIN_TABS, AdminPage, type AdminTab, isAdminTab } from "./AdminPage";

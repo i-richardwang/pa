@@ -1,0 +1,517 @@
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DuckDBInstance } from "@duckdb/node-api";
+import type { Principal } from "../src/platform/principal.ts";
+import { KernelService, type KernelServiceOptions } from "../src/kernel/service.ts";
+import { migrateDatabase } from "../src/storage/migrator.ts";
+import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
+
+type Person = {
+  id: string;
+  org: "Org A" | "Org B";
+  dept: string;
+  path: string;
+  level: string;
+  perf: string;
+  type: "regular" | "intern";
+  months: string[];
+};
+
+const ALL = ["2026-09-01", "2026-10-01", "2026-11-01"];
+// Department D21 holds a single employee so its cells fall below k-anonymity 3.
+const PEOPLE: Person[] = [
+  {
+    id: "E01",
+    org: "Org A",
+    dept: "D10",
+    path: "/1/10/",
+    level: "P5",
+    perf: "A",
+    type: "regular",
+    months: ALL,
+  },
+  {
+    id: "E02",
+    org: "Org A",
+    dept: "D10",
+    path: "/1/10/",
+    level: "P5",
+    perf: "B",
+    type: "regular",
+    months: ALL,
+  },
+  {
+    id: "E03",
+    org: "Org A",
+    dept: "D10",
+    path: "/1/10/",
+    level: "P6",
+    perf: "B",
+    type: "regular",
+    months: ALL,
+  },
+  {
+    id: "E04",
+    org: "Org A",
+    dept: "D10",
+    path: "/1/10/",
+    level: "P6",
+    perf: "C",
+    type: "regular",
+    months: ["2026-09-01"],
+  },
+  {
+    id: "E05",
+    org: "Org A",
+    dept: "D10",
+    path: "/1/10/",
+    level: "P4",
+    perf: "B",
+    type: "intern",
+    months: ALL,
+  },
+  {
+    id: "E06",
+    org: "Org A",
+    dept: "D11",
+    path: "/1/10/11/",
+    level: "P5",
+    perf: "A",
+    type: "regular",
+    months: ALL,
+  },
+  {
+    id: "E07",
+    org: "Org A",
+    dept: "D11",
+    path: "/1/10/11/",
+    level: "P5",
+    perf: "B",
+    type: "regular",
+    months: ALL,
+  },
+  {
+    id: "E08",
+    org: "Org A",
+    dept: "D11",
+    path: "/1/10/11/",
+    level: "P6",
+    perf: "B",
+    type: "regular",
+    months: ALL,
+  },
+  {
+    id: "E09",
+    org: "Org B",
+    dept: "D20",
+    path: "/1/20/",
+    level: "P5",
+    perf: "B",
+    type: "regular",
+    months: ALL,
+  },
+  {
+    id: "E10",
+    org: "Org B",
+    dept: "D20",
+    path: "/1/20/",
+    level: "P6",
+    perf: "A",
+    type: "regular",
+    months: ALL,
+  },
+  {
+    id: "E11",
+    org: "Org B",
+    dept: "D20",
+    path: "/1/20/",
+    level: "P5",
+    perf: "C",
+    type: "regular",
+    months: ALL,
+  },
+  {
+    id: "E12",
+    org: "Org B",
+    dept: "D21",
+    path: "/1/20/21/",
+    level: "P5",
+    perf: "B",
+    type: "regular",
+    months: ALL.slice(1),
+  },
+];
+export const personName = (id: string) => `Person ${id.slice(1)}`;
+
+const sql = (v: string | number | boolean) =>
+  typeof v === "string" ? `'${v.replaceAll("'", "''")}'` : String(v);
+const values = (rows: (string | number | boolean)[][]) =>
+  rows.map((r) => `(${r.map(sql).join(", ")})`).join(", ");
+
+const TABLES: Record<string, { columns: string; rows: (string | number | boolean)[][] }> = {
+  staff: {
+    columns:
+      "snapshot_month, employee_id, employee_name, employee_type, org_name, department_id, dept_path, job_level, perf_rating",
+    rows: PEOPLE.flatMap((p) =>
+      p.months.map((m) => [
+        m,
+        p.id,
+        personName(p.id),
+        p.type,
+        p.org,
+        p.dept,
+        p.path,
+        p.level,
+        p.perf,
+      ]),
+    ),
+  },
+  leavers: {
+    columns:
+      "leave_date, employee_id, employee_name, org_name, department_id, dept_path, leave_type",
+    rows: [
+      ["2026-10-15", "E04", personName("E04"), "Org A", "D10", "/1/10/", "voluntary"],
+      ["2026-09-20", "E13", personName("E13"), "Org B", "D20", "/1/20/", "involuntary"],
+    ],
+  },
+  survival: {
+    columns: "status_month, employee_id, is_active",
+    rows: PEOPLE.flatMap((p) => ALL.map((m) => [m, p.id, p.months.includes(m)])),
+  },
+  // `department_id` and `department_name` are stored but undeclared in CATALOG: catalogs may
+  // adopt them as finer grain or as the department label.
+  hc_plan: {
+    columns: "plan_month, org_name, department_id, dept_path, planned_headcount, department_name",
+    rows: [
+      ["2026-12-01", "Org A", "D10", "/1/10/", 8, "Platform"],
+      ["2026-12-01", "Org B", "D20", "/1/20/", 5, "Field Sales"],
+    ],
+  },
+  pulse: {
+    columns: "wave_date, response_id, org_name, department_id, dept_path, score",
+    rows: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => [
+      "2026-10-15",
+      `R${i}`,
+      i <= 5 ? "Org A" : "Org B",
+      i <= 5 ? "D10" : "D20",
+      i <= 5 ? "/1/10/" : "/1/20/",
+      6 + (i % 4),
+    ]),
+  },
+};
+const DATE_COLUMNS = new Set([
+  "snapshot_month",
+  "leave_date",
+  "status_month",
+  "plan_month",
+  "wave_date",
+]);
+
+const str = (title: string) => ({ scalar: "string", title });
+const date = (title: string) => ({ scalar: "date", title });
+const employeeKey = {
+  scalar: "string",
+  title: "员工",
+  identity: { entity: "employee", class: "entity_key" },
+};
+const orgScope = (context_label: string) => ({
+  org_column: "org_name",
+  dept_id_column: "department_id",
+  dept_path_column: "dept_path",
+  context_label,
+});
+const orgColumns = {
+  org_name: str("组织"),
+  department_id: str("部门"),
+  dept_path: str("部门路径"),
+};
+
+export const CATALOG = {
+  sources: {
+    staff: {
+      id: "staff",
+      title: "员工月末快照",
+      role: "entity_state",
+      table_ref: "staff.parquet",
+      privacy_tier: "governed_business",
+      entity: "employee",
+      time_column: "snapshot_month",
+      time_grain: "month",
+      org_scope: orgScope("快照组织"),
+      default_predicate: {
+        kind: "binary",
+        op: "eq",
+        left: { kind: "col", name: "employee_type" },
+        right: { kind: "lit", value: "regular" },
+      },
+      k_anonymity: 3,
+      columns: {
+        snapshot_month: date("快照月份"),
+        employee_id: employeeKey,
+        employee_name: { ...str("姓名"), pii: true },
+        employee_type: str("员工类型"),
+        ...orgColumns,
+        job_level: str("职级"),
+        perf_rating: { ...str("绩效等级"), sensitivity: ["restricted_perf"] },
+      },
+    },
+    leavers: {
+      id: "leavers",
+      title: "离职事件",
+      role: "entity_event",
+      table_ref: "leavers.parquet",
+      privacy_tier: "governed_business",
+      entity: "employee",
+      time_column: "leave_date",
+      time_grain: "day",
+      org_scope: orgScope("离职时组织"),
+      columns: {
+        leave_date: date("离职日期"),
+        employee_id: employeeKey,
+        employee_name: { ...str("姓名"), pii: true },
+        ...orgColumns,
+        leave_type: str("离职类型"),
+      },
+    },
+    survival: {
+      id: "survival",
+      title: "全局在职状态",
+      role: "entity_survival",
+      table_ref: "survival.parquet",
+      privacy_tier: "governed_business",
+      entity: "employee",
+      time_column: "status_month",
+      time_grain: "month",
+      columns: {
+        status_month: date("状态月份"),
+        employee_id: employeeKey,
+        is_active: { scalar: "boolean", title: "是否在职" },
+      },
+    },
+    hc_plan: {
+      id: "hc_plan",
+      title: "编制计划",
+      role: "org_aggregate",
+      table_ref: "hc_plan.parquet",
+      privacy_tier: "governed_business",
+      time_column: "plan_month",
+      time_grain: "month",
+      org_scope: {
+        org_column: "org_name",
+        dept_path_column: "dept_path",
+        context_label: "编制组织",
+      },
+      columns: {
+        plan_month: date("计划月份"),
+        org_name: str("组织"),
+        dept_path: str("部门路径"),
+        planned_headcount: { scalar: "number", title: "计划编制", quantity: "stock" },
+      },
+    },
+    pulse: {
+      id: "pulse",
+      title: "敬业度脉冲问卷",
+      role: "anonymous_survey",
+      table_ref: "pulse.parquet",
+      privacy_tier: "strict_anonymous",
+      time_column: "wave_date",
+      time_grain: "wave",
+      org_scope: orgScope("答卷组织"),
+      safe_slice_dimensions: ["org_name", "department_id"],
+      k_anonymity: 3,
+      columns: {
+        wave_date: date("调研日期"),
+        response_id: {
+          scalar: "string",
+          title: "答卷",
+          identity: { entity: "response", class: "anonymous_key" },
+        },
+        ...orgColumns,
+        score: { scalar: "number", title: "评分", quantity: "attribute" },
+      },
+    },
+  },
+};
+
+export const HEADCOUNT_UNIT = {
+  id: "headcount_by_org",
+  title: "在职人数（按组织）",
+  description: "月末在职正式员工人数",
+  version: "1",
+  status: "certified",
+  space: "certified",
+  steps: [
+    { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+    {
+      id: "by_org",
+      op: "aggregate",
+      from: "base",
+      by: ["org_name"],
+      measures: { headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" } },
+    },
+  ],
+  assertions: [
+    {
+      id: "org_a_october",
+      description: "Org A 10 月在职 6 人",
+      clock: { kind: "point", at: "2026-10" },
+      row_where: { org_name: "Org A" },
+      column: "headcount",
+      expect: 6,
+    },
+  ],
+};
+
+const MANIFEST = (vintage: string, watermarks: Record<string, string> = {}) => ({
+  vintage,
+  published_at: "2026-12-01T00:00:00Z",
+  watermarks: {
+    staff: "2026-11",
+    leavers: "2026-11-30",
+    survival: "2026-11",
+    hc_plan: "2026-12",
+    pulse: "2026-10-15",
+    ...watermarks,
+  },
+});
+
+export const VINTAGE_1 = "20261201T000000Z";
+export const VINTAGE_2 = "20261215T000000Z";
+
+const all = { kind: "all" } as const;
+const principal = (
+  userId: string,
+  rest: Omit<Principal, "userId" | "email" | "name">,
+): Principal => ({
+  userId,
+  email: `${userId}@example.test`,
+  name: userId,
+  ...rest,
+});
+export const PRINCIPALS = {
+  admin: principal("admin", { role: "admin", orgScope: all, sensitiveScopes: [] }),
+  analystA: principal("analyst_a", {
+    role: "analyst",
+    orgScope: { kind: "scoped", organizations: ["Org A"] },
+    sensitiveScopes: [],
+  }),
+  detailD11: principal("detail_d11", {
+    role: "analyst",
+    orgScope: { kind: "scoped", department_ids: ["D11"] },
+    sensitiveScopes: ["restricted_detail"],
+  }),
+  viewerB: principal("viewer_b", {
+    role: "viewer",
+    orgScope: { kind: "scoped", organizations: ["Org B"] },
+    sensitiveScopes: [],
+  }),
+};
+export const DEPT_PATHS: ReadonlyMap<string, string[]> = new Map([
+  ["D10", ["/1/10/"]],
+  ["D11", ["/1/10/11/"]],
+  ["D20", ["/1/20/"]],
+  ["D21", ["/1/20/21/"]],
+]);
+
+async function writeParquet(dir: string): Promise<void> {
+  const instance = await DuckDBInstance.create(":memory:");
+  const conn = await instance.connect();
+  try {
+    for (const [name, table] of Object.entries(TABLES)) {
+      const columns = table.columns.split(", ");
+      const projection = columns
+        .map((c) => (DATE_COLUMNS.has(c) ? `CAST(${c} AS DATE) AS ${c}` : c))
+        .join(", ");
+      const path = join(dir, `${name}.parquet`).replaceAll("'", "''");
+      await conn.run(
+        `COPY (SELECT ${projection} FROM (VALUES ${values(table.rows)}) AS t(${table.columns})) TO '${path}' (FORMAT parquet)`,
+      );
+    }
+  } finally {
+    conn.closeSync();
+    instance.closeSync();
+  }
+}
+
+export interface KernelFixture {
+  db: SqliteDatabase;
+  service: KernelService;
+  dir: string;
+  webDir: string;
+  /**
+   * Writes a new immutable publication and atomically re-points `current` to it; `catalog`
+   * snapshots a semantic package (that catalog, an optional standalone `policy` and the bundled
+   * unit) under `package/`.
+   */
+  publish: (vintage: string, extra?: PublishExtra) => Promise<void>;
+}
+
+export interface PublishExtra {
+  watermarks?: Record<string, string>;
+  catalog?: unknown;
+  /** Standalone `policy.json` beside the snapshotted catalog; requires `catalog`. */
+  policy?: unknown;
+}
+
+/**
+ * Runs `fn` against a fresh package, publication, SQLite database and kernel service. The service
+ * resolves departments through `DEPT_PATHS` unless `options` overrides the index.
+ */
+export async function withKernel(
+  fn: (fx: KernelFixture) => Promise<void>,
+  options: Pick<KernelServiceOptions, "deptPathIndex"> = { deptPathIndex: DEPT_PATHS },
+): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), "pa-kernel-runtime-"));
+  const packageDir = join(dir, "package");
+  const dataDir = join(dir, "data");
+  const webDir = join(dir, "web");
+  await mkdir(join(packageDir, "units"), { recursive: true });
+  await mkdir(join(webDir, "widget"), { recursive: true });
+  await writeFile(join(webDir, "widget", "crystal.html"), "<title>crystal</title>");
+  await writeFile(join(packageDir, "catalog.json"), JSON.stringify(CATALOG));
+  await writeFile(
+    join(packageDir, "units", "headcount_by_org.json"),
+    JSON.stringify(HEADCOUNT_UNIT),
+  );
+  const publish = async (vintage: string, extra: PublishExtra = {}) => {
+    const versionDir = join(dataDir, "versions", vintage);
+    await mkdir(versionDir, { recursive: true });
+    await writeParquet(versionDir);
+    await writeFile(
+      join(versionDir, "manifest.json"),
+      JSON.stringify(MANIFEST(vintage, extra.watermarks)),
+    );
+    if (extra.catalog) {
+      const snapshot = join(versionDir, "package");
+      await mkdir(join(snapshot, "units"), { recursive: true });
+      await writeFile(join(snapshot, "catalog.json"), JSON.stringify(extra.catalog));
+      if (extra.policy)
+        await writeFile(join(snapshot, "policy.json"), JSON.stringify(extra.policy));
+      await writeFile(
+        join(snapshot, "units", "headcount_by_org.json"),
+        JSON.stringify(HEADCOUNT_UNIT),
+      );
+    }
+    const next = join(dataDir, `current.${vintage}`);
+    await symlink(join("versions", vintage), next);
+    await rename(next, join(dataDir, "current"));
+  };
+  await publish(VINTAGE_1);
+  const db = await openSqlite(":memory:");
+  let service: KernelService | undefined;
+  try {
+    await migrateDatabase(db);
+    service = await KernelService.open({
+      db,
+      packageDir,
+      dataDir,
+      ...options,
+    });
+    await fn({ db, service, dir, webDir, publish });
+  } finally {
+    service?.close();
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+}

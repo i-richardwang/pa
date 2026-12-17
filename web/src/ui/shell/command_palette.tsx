@@ -14,7 +14,6 @@ import {
   CommandList,
   CommandPanel,
 } from "#/ui/primitives/command";
-import { SHELL_PATHS } from "./navigation.ts";
 import {
   buildPaletteGroups,
   itemHint,
@@ -22,6 +21,7 @@ import {
   itemKey,
   itemLabel,
   itemText,
+  paletteItemPath,
   type PaletteItem,
   type PaletteSources,
 } from "./palette_item.tsx";
@@ -39,29 +39,6 @@ export type CommandPaletteProps = {
   onSelectItem?: (item: PaletteItem) => void;
   placeholder?: string;
 };
-
-function defaultPathForItem(item: PaletteItem): string | null {
-  switch (item.kind) {
-    case "action":
-      return item.path ?? null;
-    case "nav":
-      return item.path;
-    case "board":
-      return `${SHELL_PATHS.boards}/${encodeURIComponent(item.id)}`;
-    case "report":
-      return `${SHELL_PATHS.reports}/${encodeURIComponent(item.id)}`;
-    case "analysis":
-      return `${SHELL_PATHS.explore}?from_run=${encodeURIComponent(item.id)}`;
-    case "member":
-      return `${SHELL_PATHS.catalog}?tab=${item.memberKind === "dimension" ? "dimensions" : "metrics"}&q=${encodeURIComponent(item.title)}`;
-    case "metric_domain":
-      return `${SHELL_PATHS.catalog}?tab=metrics&q=${encodeURIComponent(item.title)}`;
-    case "business_term":
-      return `${SHELL_PATHS.catalog}?tab=terms&q=${encodeURIComponent(item.canonicalTerm)}`;
-    case "settings":
-      return null;
-  }
-}
 
 export function CommandPalette({
   open,
@@ -101,15 +78,7 @@ export function CommandPalette({
   const isLoading = Boolean(
     sources?.isLoading ||
       (sources &&
-        [
-          sources.boards,
-          sources.reports,
-          sources.analyses,
-          sources.measures,
-          sources.dimensions,
-          sources.metricDomains,
-          sources.businessTerms,
-        ].some((source) => source === null)),
+        [sources.units, sources.boards, sources.artifacts].some((source) => source === null)),
   );
 
   function pick(item: PaletteItem): void {
@@ -128,7 +97,7 @@ export function CommandPalette({
       }
       return;
     }
-    const targetPath = defaultPathForItem(item);
+    const targetPath = paletteItemPath(item);
     if (targetPath) onNavigate(targetPath);
   }
 
@@ -174,7 +143,7 @@ export function CommandPalette({
               </>
             ) : (
               <>
-                <span className="flex-1 text-tertiary">搜索指标、维度、报告、看板和页面</span>
+                <span className="flex-1 text-tertiary">搜索官方积木、画布、已存卡片和页面</span>
                 <CommandKbd>Esc</CommandKbd>
               </>
             )}

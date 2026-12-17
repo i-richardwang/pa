@@ -1,4 +1,4 @@
-import type { CatalogDto, PrincipalDto } from "@pa/semantic";
+import type { KernelOrgDirectoryView, PrincipalView, Role } from "@pa/kernel/protocol";
 import { CheckIcon } from "lucide-react";
 import type { ReactElement } from "react";
 import {
@@ -19,23 +19,23 @@ import { formatSensitiveScope, ROLE_LABELS, summarizeOrgScope } from "./auth_for
 type AccountDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  principal: PrincipalDto;
-  catalog?: CatalogDto;
+  principal: PrincipalView;
+  orgDirectory?: KernelOrgDirectoryView;
 };
 
-function capabilitiesForRole(role: PrincipalDto["role"]): string[] {
+function capabilitiesForRole(role: Role): string[] {
   const viewerCapabilities = [
-    "在授权组织与敏感域范围内浏览看板、报告与数据字典",
-    "在 AI 客户端通过 MCP 或个人 API 密钥按本人权限发起分析查询",
-    "管理本人的 API 密钥与查询记录",
+    "在授权组织与敏感域范围内运行官方积木、浏览画布与积木库",
+    "在工作台或 AI 客户端（MCP / 个人 API 密钥）按本人权限发起分析",
+    "保存本人的分析卡片并管理个人 API 密钥",
   ];
   if (role === "viewer") return viewerCapabilities;
-  const analystCapabilities = [...viewerCapabilities, "在工作台创建、编辑、归档报告与看板"];
+  const analystCapabilities = [...viewerCapabilities, "派生与组合分析，创建、冻结与归档画布"];
   if (role === "analyst") return analystCapabilities;
   return [
     ...analystCapabilities,
-    "管理用户账号、角色与数据权限范围",
-    "维护业务术语、审核缺口反馈并查看全局使用概览",
+    "将分析凝结为官方积木，管理用户账号、角色与数据权限范围",
+    "维护业务术语、审核缺口反馈并查看审计用量",
   ];
 }
 
@@ -43,14 +43,14 @@ export function AccountDialog({
   open,
   onOpenChange,
   principal,
-  catalog,
+  orgDirectory,
 }: AccountDialogProps): ReactElement {
   const initial = (
     principal.name.trim().charAt(0) ||
     principal.email.charAt(0) ||
     "?"
   ).toUpperCase();
-  const orgSummary = summarizeOrgScope(principal.orgScope, catalog);
+  const orgSummary = summarizeOrgScope(principal.orgScope, orgDirectory);
   const roleLabel = ROLE_LABELS[principal.role];
 
   return (
@@ -105,7 +105,7 @@ export function AccountDialog({
               ) : (
                 <div className="flex flex-wrap justify-end gap-1">
                   {principal.sensitiveScopes.map((scope) => (
-                    <Badge key={scope}>{formatSensitiveScope(scope, catalog)}</Badge>
+                    <Badge key={scope}>{formatSensitiveScope(scope)}</Badge>
                   ))}
                 </div>
               )}

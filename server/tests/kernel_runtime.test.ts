@@ -1,0 +1,2789 @@
+import { strict as assert } from "node:assert";
+import { copyFile, mkdir, readdir, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { DuckDBInstance } from "@duckdb/node-api";
+import {
+  CrystalBoxPayloadSchema,
+  defineCatalog,
+  extractPolicy,
+  INSTRUCTION_LAYER_HEADINGS,
+  KernelError,
+  type KernelRow,
+} from "@pa/kernel";
+import type { Principal } from "../src/platform/principal.ts";
+import { loadKernelPackage, publicationCacheKey } from "../src/kernel/catalog_loader.ts";
+import { KernelRequestError } from "../src/kernel/errors.ts";
+import { serveKernelMcp } from "../src/kernel/mcp.ts";
+import { KernelService, type AnalyzeResult, type AnalyzeSuccess } from "../src/kernel/service.ts";
+import { principalToViewer } from "../src/kernel/viewer_adapter.ts";
+import { migrateDatabase } from "../src/storage/migrator.ts";
+import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
+import {
+  CATALOG,
+  DEPT_PATHS,
+  PRINCIPALS,
+  VINTAGE_1,
+  VINTAGE_2,
+  withKernel,
+} from "./kernel_fixture.ts";
+
+const { admin, analystA, detailD11, viewerB } = PRINCIPALS;
+const policy = extractPolicy(defineCatalog(CATALOG));
+
+function ok(result: AnalyzeResult): AnalyzeSuccess {
+  assert.ok(result.ok, JSON.stringify(!result.ok && result.diagnostics));
+  return result;
+}
+const plain = (rows: KernelRow[]) =>
+  rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, c]) => [k, c.value])));
+const codes = (result: AnalyzeResult) => (result.ok ? [] : result.diagnostics.map((d) => d.code));
+
+async function rejectsWith(promise: Promise<unknown>, status: number, code: string) {
+  await assert.rejects(promise, (error: unknown) => {
+    assert.ok(error instanceof KernelRequestError, String(error));
+    assert.equal(error.code, code, error.message);
+    assert.equal(error.status, status);
+    return true;
+  });
+}
+
+function auditRows(db: SqliteDatabase, action: string) {
+  return (
+    db
+      .prepare(
+        "SELECT user_id, outcome, error_code, run_id, row_count, sensitivity_tags_json FROM kernel_audit_log WHERE action = ? ORDER BY id",
+      )
+      .all(action) as Record<string, unknown>[]
+  ).map((r) => ({ ...r }));
+}
+
+function persistedText(db: SqliteDatabase): string {
+  const tables = ["kernel_unit", "kernel_artifact", "kernel_run", "kernel_audit_log"];
+  return tables.map((t) => JSON.stringify(db.prepare(`SELECT * FROM ${t}`).all())).join("\n");
+}
+
+const certified = (service: KernelService, p: Principal, clock: unknown = "2026-10") =>
+  service.analyze(p, { mode: "certified", unit_id: "headcount_by_org", clock });
+
+const byDepartment = {
+  title: "部门在职人数",
+  steps: [
+    { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+    {
+      id: "by_dept",
+      op: "aggregate",
+      from: "base",
+      by: ["department_id"],
+      measures: { headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" } },
+    },
+  ],
+};
+
+test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON constraints", async () => {
+  const db = await openSqlite(":memory:");
+  try {
+    assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    const tables = (
+      db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'kernel_%' ORDER BY name",
+        )
+        .all() as { name: string }[]
+    ).map((r) => r.name);
+    assert.deepEqual(tables, [
+      "kernel_agent_session",
+      "kernel_agent_turn",
+      "kernel_artifact",
+      "kernel_audit_log",
+      "kernel_board",
+      "kernel_board_tile",
+      "kernel_run",
+      "kernel_unit",
+    ]);
+    const insertUnit = (space: string, json: string) =>
+      db
+        .prepare(
+          "INSERT INTO kernel_unit(id, version, space, status, owner_id, title, unit_json) VALUES ('u', ?, ?, 'draft', 'o', 't', ?)",
+        )
+        .run(space + json.length, space, json);
+    assert.throws(() => insertUnit("global", "{}"));
+    assert.throws(() => insertUnit("personal", "{not json"));
+    insertUnit("personal", "{}");
+    assert.throws(() =>
+      db
+        .prepare(
+          "INSERT INTO kernel_run(id, user_id, mode, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, payload_json, expires_at) VALUES ('r', 'u', 'adhoc', 'draft', 'u', '1', 'v', '{}', '{}', '{}', 'x')",
+        )
+        .run(),
+    );
+    assert.throws(() =>
+      db
+        .prepare(
+          "INSERT INTO kernel_audit_log(user_id, action, outcome) VALUES ('u', 'a', 'maybe')",
+        )
+        .run(),
+    );
+    const indexes = (
+      db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'kernel_%' ORDER BY name",
+        )
+        .all() as { name: string }[]
+    ).map((r) => r.name);
+    assert.deepEqual(indexes, [
+      "kernel_agent_session_user",
+      "kernel_agent_turn_session",
+      "kernel_artifact_owner",
+      "kernel_artifact_visibility",
+      "kernel_board_owner",
+      "kernel_board_tile_board",
+      "kernel_run_expiry",
+      "kernel_run_user",
+      "kernel_unit_owner",
+      "kernel_unit_space",
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test("principalToViewer narrows scope by intersection and fails closed", () => {
+  const viewer = (p: Principal) => principalToViewer(p, policy, DEPT_PATHS);
+  assert.deepEqual(viewer(admin), {
+    viewer_id: "admin",
+    authorized_orgs: ["*"],
+    authorized_dept_paths: [],
+    capabilities: { pii_drilldown: true, sensitivities: ["restricted_perf"] },
+  });
+  assert.deepEqual(viewer(analystA).authorized_orgs, ["Org A"]);
+  assert.equal(viewer(analystA).capabilities.pii_drilldown, false);
+  assert.deepEqual(viewer(detailD11).authorized_dept_paths, ["/1/10/11/"]);
+  assert.equal(viewer(detailD11).capabilities.pii_drilldown, true);
+  assert.deepEqual(viewer(detailD11).capabilities.sensitivities, ["restricted_detail"]);
+  const filtered = viewer({
+    ...admin,
+    orgFilter: { kind: "scoped", organizations: ["Org B"] },
+  });
+  assert.deepEqual([filtered.authorized_orgs, filtered.authorized_dept_paths], [["Org B"], []]);
+  const widened = viewer({ ...analystA, orgFilter: { kind: "scoped", organizations: ["Org B"] } });
+  assert.deepEqual([widened.authorized_orgs, widened.authorized_dept_paths], [[], []]);
+  const nested = viewer({
+    ...admin,
+    orgScope: { kind: "scoped", department_ids: ["D10"] },
+    orgFilter: { kind: "scoped", department_ids: ["D11", "D20"] },
+  });
+  assert.deepEqual(nested.authorized_dept_paths, ["/1/10/11/"]);
+  const wildcard = viewer({ ...analystA, orgScope: { kind: "scoped", organizations: ["*"] } });
+  assert.deepEqual(wildcard.authorized_orgs, []);
+  const unindexed = principalToViewer(detailD11, policy);
+  assert.deepEqual([unindexed.authorized_orgs, unindexed.authorized_dept_paths], [[], []]);
+});
+
+test("discoverWorkspace scopes catalog, PII and sensitivities to the viewer", () =>
+  withKernel(async ({ service }) => {
+    const scoped = await service.discoverWorkspace(analystA, {});
+    assert.equal(scoped.publication_version, VINTAGE_1);
+    assert.deepEqual(scoped.viewer.org_scope, { organizations: ["Org A"], dept_paths: [] });
+    assert.deepEqual(scoped.viewer.sensitivities, []);
+    assert.equal(scoped.viewer.pii_drilldown, false);
+    assert.ok(scoped.viewer.visibility_note.includes("权限"));
+    const staff = scoped.sources.find((s) => s.id === "staff");
+    assert.ok(staff);
+    assert.deepEqual(staff.withheld_columns.toSorted(), ["employee_name", "perf_rating"]);
+    assert.ok(!staff.columns.some((c) => c.name === "employee_name" || c.name === "perf_rating"));
+    assert.equal(staff.watermark, "2026-11");
+    assert.deepEqual(
+      scoped.certified_units.map((u) => [u.id, u.version, u.node_ids.map((n) => n.id)]),
+      [["headcount_by_org", "1", ["base", "by_org"]]],
+    );
+    assert.ok(scoped.instructions);
+    for (const heading of INSTRUCTION_LAYER_HEADINGS)
+      assert.ok(scoped.instructions.includes(heading));
+    const full = await service.discoverWorkspace(admin, { include_instructions: false });
+    assert.equal(full.instructions, undefined);
+    assert.equal(full.viewer.org_scope, "all");
+    assert.equal(full.viewer.pii_drilldown, true);
+    const adminStaff = full.sources.find((s) => s.id === "staff");
+    assert.ok(adminStaff?.columns.some((c) => c.name === "perf_rating"));
+    assert.deepEqual(adminStaff?.withheld_columns, ["employee_name"]);
+    const searched = await service.discoverWorkspace(analystA, { search: "编制" });
+    assert.deepEqual(
+      searched.sources.map((s) => s.id),
+      ["hc_plan"],
+    );
+    assert.deepEqual(searched.certified_units, []);
+  }));
+
+test("analyze runs certified, fork and compose units with RLS, diff and JSON-string unwrap", () =>
+  withKernel(async ({ service, db }) => {
+    const all = ok(await certified(service, admin));
+    assert.equal(all.trust_badge, "certified");
+    assert.deepEqual(plain(all.rows), [
+      { org_name: "Org A", headcount: 6 },
+      { org_name: "Org B", headcount: 4 },
+    ]);
+    assert.equal(all.can_drilldown, true);
+    assert.equal(all.truncated, false);
+    const scoped = ok(await certified(service, analystA));
+    assert.deepEqual(plain(scoped.rows), [{ org_name: "Org A", headcount: 6 }]);
+    assert.equal(scoped.can_drilldown, false);
+    const dept = ok(await certified(service, detailD11));
+    assert.deepEqual(plain(dept.rows), [{ org_name: "Org A", headcount: 3 }]);
+
+    const derived = ok(
+      await service.analyze(admin, {
+        mode: "fork",
+        parent_id: "headcount_by_org",
+        patches: JSON.stringify([
+          { kind: "insert_filter", after: "base", id: "p5_only", where: "job_level = 'P5'" },
+        ]),
+        clock: JSON.stringify({ kind: "point", at: "2026-10" }),
+      }),
+    );
+    assert.equal(derived.trust_badge, "derived");
+    assert.deepEqual(plain(derived.rows), [
+      { org_name: "Org A", headcount: 4 },
+      { org_name: "Org B", headcount: 3 },
+    ]);
+    assert.ok(derived.diff?.changed);
+    assert.equal(derived.diff?.changes.length, 1);
+    assert.match(derived.diff?.summary ?? "", /基于《在职人数（按组织） v1》派生 · 仅变更 1 处/);
+
+    const draft = ok(
+      await service.analyze(
+        admin,
+        JSON.stringify({ mode: "compose", query: JSON.stringify(byDepartment), clock: "2026-10" }),
+      ),
+    );
+    assert.equal(draft.trust_badge, "draft");
+    assert.deepEqual(plain(draft.rows), [
+      { department_id: "D10", headcount: 3 },
+      { department_id: "D11", headcount: 3 },
+      { department_id: "D20", headcount: 3 },
+      { department_id: "D21", headcount: null },
+    ]);
+    assert.equal(draft.meta.suppressed_cell_count, 1);
+    const stored = await service.getCrystalPayload(admin, draft.run_id);
+    assert.equal(CrystalBoxPayloadSchema.parse(stored).hybrid_unit.steps.length, 2);
+    await rejectsWith(service.getCrystalPayload(analystA, draft.run_id), 404, "NOT_FOUND");
+    const audits = auditRows(db, "analyze");
+    assert.equal(audits.length, 5);
+    assert.ok(audits.every((a) => a.outcome === "ok" && a.run_id));
+  }));
+
+test("analyze returns actionable governance diagnostics instead of executing", () =>
+  withKernel(async ({ service, db }) => {
+    const compose = (p: Principal, steps: unknown[]) =>
+      service.analyze(p, { mode: "compose", query: { steps }, clock: "2026-10" });
+    const scan = { id: "base", op: "scan", source: "staff", time: "at(clock)" };
+    const countBy = (by: string[]) => ({
+      id: "agg",
+      op: "aggregate",
+      from: "base",
+      by,
+      measures: { n: { op: "count" } },
+    });
+    assert.deepEqual(codes(await compose(admin, [scan, countBy(["employee_name"])])), [
+      "PII_UNAUTHORIZED",
+    ]);
+    assert.deepEqual(codes(await compose(admin, [scan, countBy(["employee_id"])])), [
+      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
+      "IDENTITY_LEAK_FORBIDDEN",
+      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
+    ]);
+    assert.ok(
+      codes(await compose(analystA, [scan, countBy(["perf_rating"])])).includes(
+        "SENSITIVITY_UNAUTHORIZED",
+      ),
+    );
+    assert.deepEqual(
+      codes(
+        await compose(admin, [
+          { id: "base", op: "scan", source: "leavers", time: "all_history" },
+          { id: "cols", op: "select", from: "base", cols: ["department_id", "leave_type"] },
+        ]),
+      ),
+      ["K_ANONYMITY_ROW_OUTPUT_FORBIDDEN"],
+    );
+    assert.deepEqual(
+      codes(
+        await compose(admin, [
+          scan,
+          countBy(["department_id"]),
+          { id: "raw_leaves", op: "scan", source: "leavers", time: "all_history" },
+          {
+            id: "raw_cols",
+            op: "select",
+            from: "raw_leaves",
+            cols: ["department_id", "leave_type"],
+          },
+          {
+            id: "joined",
+            op: "left_join",
+            left: "agg",
+            right: "raw_cols",
+            on: ["department_id"],
+            org_attribution: "left",
+          },
+        ]),
+      ),
+      ["K_ANONYMITY_ROW_OUTPUT_FORBIDDEN"],
+    );
+    assert.ok(
+      codes(
+        await compose(admin, [
+          { id: "base", op: "scan", source: "survival", time: "at(clock)" },
+          { id: "agg", op: "aggregate", from: "base", by: [], measures: { n: { op: "count" } } },
+        ]),
+      ).includes("SURVIVAL_REQUIRES_SCOPED_ANCHOR"),
+    );
+    assert.deepEqual(
+      codes(await service.analyze(admin, { mode: "compose", query: "{oops", clock: "2026-10" })),
+      ["SYNTAX_ERROR"],
+    );
+    assert.deepEqual(
+      codes(
+        await service.analyze(admin, {
+          mode: "certified",
+          unit_id: "missing_unit",
+          clock: "2026-10",
+        }),
+      ),
+      ["REFERENCE_UNKNOWN"],
+    );
+    assert.deepEqual(codes(await certified(service, admin, { kind: "point", at: "Oct" })), [
+      "CLOCK_INVALID",
+    ]);
+    const audits = auditRows(db, "analyze");
+    assert.ok(audits.length >= 8 && audits.every((a) => a.outcome === "error" && a.error_code));
+  }));
+
+test("inspectRecords enforces every drilldown gate, RLS and cell filters without caching rows", () =>
+  withKernel(async ({ service, db, publish }) => {
+    const run = ok(await certified(service, admin));
+    const page = await service.inspectRecords(admin, {
+      run_id: run.run_id,
+      cell_coordinates: { org_name: "Org A" },
+      limit: 4,
+    });
+    assert.equal(page.total_matched, 6);
+    assert.equal(page.has_more, true);
+    assert.deepEqual(
+      page.rows.map((r) => r.employee_id),
+      ["E01", "E02", "E03", "E06"],
+    );
+    assert.ok(page.columns.some((c) => c.key === "employee_name"));
+    assert.ok(page.columns.some((c) => c.key === "perf_rating"));
+    const next = await service.inspectRecords(admin, {
+      run_id: run.run_id,
+      cell_coordinates: { org_name: "Org A" },
+      limit: 4,
+      offset: 4,
+    });
+    assert.deepEqual([next.rows.map((r) => r.employee_id), next.has_more], [["E07", "E08"], false]);
+
+    const deptRun = ok(await certified(service, detailD11));
+    const scoped = await service.inspectRecords(detailD11, {
+      run_id: deptRun.run_id,
+      cell_coordinates: { org_name: "Org A" },
+    });
+    assert.deepEqual(
+      scoped.rows.map((r) => r.employee_id),
+      ["E06", "E07", "E08"],
+    );
+    assert.ok(!scoped.columns.some((c) => c.key === "perf_rating"));
+    await rejectsWith(
+      service.inspectRecords(admin, {
+        run_id: deptRun.run_id,
+        cell_coordinates: { org_name: "Org A" },
+      }),
+      404,
+      "NOT_FOUND",
+    );
+    const analystRun = ok(await certified(service, analystA));
+    await rejectsWith(
+      service.inspectRecords(analystA, {
+        run_id: analystRun.run_id,
+        cell_coordinates: { org_name: "Org A" },
+      }),
+      403,
+      "PII_UNAUTHORIZED",
+    );
+    await rejectsWith(
+      service.inspectRecords(admin, { run_id: run.run_id, cell_coordinates: { job_level: "P5" } }),
+      400,
+      "VALIDATION_ERROR",
+    );
+    await rejectsWith(
+      service.inspectRecords(admin, { run_id: run.run_id, cell_coordinates: {} }),
+      400,
+      "VALIDATION_ERROR",
+    );
+    await rejectsWith(
+      service.inspectRecords(admin, {
+        run_id: run.run_id,
+        cell_coordinates: { org_name: "Org Z" },
+      }),
+      404,
+      "NOT_FOUND",
+    );
+    await rejectsWith(
+      service.inspectRecords(admin, {
+        run_id: run.run_id,
+        cell_coordinates: { org_name: "Org A" },
+        limit: 101,
+      }),
+      400,
+      "VALIDATION_ERROR",
+    );
+
+    const deptCells = ok(
+      await service.analyze(admin, { mode: "compose", query: byDepartment, clock: "2026-10" }),
+    );
+    await rejectsWith(
+      service.inspectRecords(admin, {
+        run_id: deptCells.run_id,
+        cell_coordinates: { department_id: "D21" },
+      }),
+      403,
+      "FORBIDDEN",
+    );
+    const renamedDept = ok(
+      await service.analyze(admin, {
+        mode: "compose",
+        query: {
+          title: "重命名部门在职人数",
+          steps: [
+            ...byDepartment.steps,
+            {
+              id: "out",
+              op: "select",
+              from: "by_dept",
+              cols: ["department_id as dept", "headcount"],
+            },
+          ],
+        },
+        clock: "2026-10",
+      }),
+    );
+    assert.equal(renamedDept.can_drilldown, true);
+    await rejectsWith(
+      service.inspectRecords(admin, {
+        run_id: renamedDept.run_id,
+        cell_coordinates: { dept: "D21" },
+      }),
+      403,
+      "FORBIDDEN",
+    );
+    const renamedD10 = await service.inspectRecords(admin, {
+      run_id: renamedDept.run_id,
+      cell_coordinates: { dept: "D10" },
+    });
+    assert.equal(renamedD10.total_matched, 3);
+    const filteredAfterAgg = ok(
+      await service.analyze(admin, {
+        mode: "compose",
+        query: {
+          title: "聚合后筛选",
+          steps: [
+            ...byDepartment.steps,
+            { id: "big", op: "filter", from: "by_dept", where: "headcount >= 3" },
+          ],
+        },
+        clock: "2026-10",
+      }),
+    );
+    assert.equal(filteredAfterAgg.can_drilldown, false);
+    await rejectsWith(
+      service.inspectRecords(admin, {
+        run_id: filteredAfterAgg.run_id,
+        cell_coordinates: { department_id: "D10" },
+      }),
+      403,
+      "FORBIDDEN",
+    );
+    const series = ok(
+      await service.analyze(admin, {
+        mode: "certified",
+        unit_id: "headcount_by_org",
+        clock: { kind: "range", from: "2026-09", to: "2026-11", grain: "month" },
+      }),
+    );
+    await rejectsWith(
+      service.inspectRecords(admin, {
+        run_id: series.run_id,
+        cell_coordinates: { org_name: "Org A" },
+      }),
+      400,
+      "VALIDATION_ERROR",
+    );
+    const september = await service.inspectRecords(admin, {
+      run_id: series.run_id,
+      cell_coordinates: { org_name: "Org A" },
+      clock_label: "2026-09",
+    });
+    assert.deepEqual(
+      september.rows.map((r) => r.employee_id),
+      ["E01", "E02", "E03", "E04", "E06", "E07", "E08"],
+    );
+
+    const survey = ok(
+      await service.analyze(admin, {
+        mode: "compose",
+        query: {
+          steps: [
+            {
+              id: "agg",
+              op: "survey_summarize",
+              source: "pulse",
+              time: "latest_on_or_before(clock)",
+              by: ["org_name"],
+              measures: { avg_score: { op: "avg", column: "score" } },
+            },
+          ],
+        },
+        clock: "2026-10",
+      }),
+    );
+    assert.equal(survey.can_drilldown, false);
+    await rejectsWith(
+      service.inspectRecords(admin, {
+        run_id: survey.run_id,
+        cell_coordinates: { org_name: "Org A" },
+      }),
+      403,
+      "FORBIDDEN",
+    );
+    const plan = ok(
+      await service.analyze(admin, {
+        mode: "compose",
+        query: {
+          steps: [
+            { id: "base", op: "scan", source: "hc_plan", time: "at(end_of_year(clock))" },
+            {
+              id: "agg",
+              op: "aggregate",
+              from: "base",
+              by: ["org_name"],
+              measures: { planned: { op: "sum", column: "planned_headcount" } },
+            },
+          ],
+        },
+        clock: "2026-10",
+      }),
+    );
+    assert.equal(plan.can_drilldown, false);
+    await rejectsWith(
+      service.inspectRecords(admin, {
+        run_id: plan.run_id,
+        cell_coordinates: { org_name: "Org A" },
+      }),
+      403,
+      "FORBIDDEN",
+    );
+
+    await publish(VINTAGE_2);
+    await rejectsWith(
+      service.inspectRecords(admin, {
+        run_id: run.run_id,
+        cell_coordinates: { org_name: "Org A" },
+      }),
+      409,
+      "STALE_PUBLICATION",
+    );
+
+    const persisted = persistedText(db);
+    assert.ok(!persisted.includes("Person "), "employee names must never be persisted");
+    assert.ok(!persisted.includes("E01"), "employee keys must never be persisted");
+    const audits = auditRows(db, "inspect_records");
+    assert.ok(audits.length >= 12);
+    assert.deepEqual(audits[0], {
+      user_id: "admin",
+      outcome: "ok",
+      error_code: null,
+      run_id: run.run_id,
+      row_count: 4,
+      sensitivity_tags_json: '["restricted_perf"]',
+    });
+    assert.ok(audits.some((a) => a.error_code === "PII_UNAUTHORIZED"));
+    assert.ok(audits.some((a) => a.error_code === "STALE_PUBLICATION"));
+  }));
+
+test("crystallize is admin-only, lifts params and gates promotion on live assertions", () =>
+  withKernel(async ({ service, db }) => {
+    const draftQuery = {
+      title: "P5 在职人数",
+      steps: [
+        { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+        { id: "level", op: "filter", from: "base", where: "job_level = 'P5'" },
+        {
+          id: "agg",
+          op: "aggregate",
+          from: "level",
+          by: ["org_name"],
+          measures: { headcount: { op: "count_distinct", column: "employee_id" } },
+        },
+      ],
+    };
+    const draft = ok(
+      await service.analyze(admin, { mode: "compose", query: draftQuery, clock: "2026-10" }),
+    );
+    const request = (expect: number, version = "1") => ({
+      run_id: draft.run_id,
+      id: "level_headcount",
+      title: "职级在职人数",
+      description: "按职级筛选的在职人数",
+      version,
+      lift_params: [{ name: "level", type: "string", title: "职级", value: "P5" }],
+      assertions: [
+        {
+          id: "org_a_p5",
+          description: "Org A P5 在职 4 人",
+          clock: { kind: "point", at: "2026-10" },
+          row_where: { org_name: "Org A" },
+          column: "headcount",
+          expect,
+        },
+      ],
+      validation_clock: "2026-10",
+    });
+    await rejectsWith(service.crystallize(analystA, request(4)), 403, "FORBIDDEN");
+    const failing = await service.crystallize(admin, request(99));
+    assert.equal(failing.ok, false);
+    assert.ok(!failing.ok && failing.assertion_outcomes?.[0]?.passed === false);
+    assert.deepEqual(
+      codes(
+        await service.analyze(admin, {
+          mode: "certified",
+          unit_id: "level_headcount",
+          clock: "2026-10",
+        }),
+      ),
+      ["REFERENCE_UNKNOWN"],
+    );
+    const sealed = await service.crystallize(admin, request(4));
+    assert.ok(sealed.ok, JSON.stringify(sealed));
+    assert.deepEqual(
+      sealed.params.map((p) => [p.name, p.type, p.default]),
+      [["level", "string", "P5"]],
+    );
+    const duplicate = await service.crystallize(admin, request(4));
+    assert.ok(!duplicate.ok && duplicate.diagnostics[0]?.code === "LIFECYCLE_INVALID");
+    const p6 = ok(
+      await service.analyze(viewerB, {
+        mode: "certified",
+        unit_id: "level_headcount",
+        clock: "2026-10",
+        params: { level: "P6" },
+      }),
+    );
+    assert.equal(p6.trust_badge, "certified");
+    assert.deepEqual(plain(p6.rows), [{ org_name: "Org B", headcount: null }]);
+    const row = db
+      .prepare(
+        "SELECT space, status, owner_id, assertions_json FROM kernel_unit WHERE id = 'level_headcount'",
+      )
+      .get() as Record<string, unknown>;
+    assert.deepEqual(
+      { ...row, assertions_json: JSON.parse(String(row.assertions_json)).length },
+      { space: "certified", status: "certified", owner_id: "admin", assertions_json: 1 },
+    );
+    assert.deepEqual(
+      auditRows(db, "crystallize").map((a) => [a.outcome, a.error_code]),
+      [
+        ["error", "FORBIDDEN"],
+        ["error", "LIFECYCLE_INVALID"],
+        ["ok", null],
+        ["error", "LIFECYCLE_INVALID"],
+      ],
+    );
+  }));
+
+test("manageArtifacts pins logic, vintage and clock independently and re-runs pinned vs latest", () =>
+  withKernel(async ({ service, publish }) => {
+    const run = ok(await certified(service, admin));
+    const saved = (await service.manageArtifacts(admin, {
+      action: "save",
+      run_id: run.run_id,
+      title: "组织在职人数",
+      visibility: "shared",
+    })) as {
+      artifact: { id: string; logic_pin: unknown; vintage_pin: unknown; clock_pin: unknown };
+    };
+    const id = saved.artifact.id;
+    const { logic_digest, ...logicPin } = saved.artifact.logic_pin as { logic_digest: string };
+    assert.match(logic_digest, /^[0-9a-f]{64}$/);
+    assert.deepEqual(logicPin, {
+      mode: "pinned",
+      unit_id: "headcount_by_org",
+      unit_version: "1",
+      unit_status: "certified",
+      params: {},
+    });
+    assert.deepEqual(saved.artifact.vintage_pin, {
+      mode: "pinned",
+      publication_version: VINTAGE_1,
+      effective_watermarks: { staff: "2026-11" },
+    });
+    assert.deepEqual(saved.artifact.clock_pin, {
+      mode: "fixed",
+      clock_spec: { kind: "point", at: "2026-10" },
+      resolved_points: ["2026-10"],
+    });
+    const drift = async () =>
+      (
+        (await service.manageArtifacts(admin, { action: "check_drift", artifact_id: id })) as {
+          drift: { logic: { status: string }; vintage: { status: string } };
+        }
+      ).drift;
+    assert.deepEqual(
+      [(await drift()).logic.status, (await drift()).vintage.status],
+      ["current", "current"],
+    );
+
+    const draft = ok(
+      await service.analyze(admin, { mode: "compose", query: byDepartment, clock: "2026-10" }),
+    );
+    const personal = (await service.manageArtifacts(admin, {
+      action: "save",
+      run_id: draft.run_id,
+    })) as {
+      artifact: {
+        id: string;
+        logic_pin: { unit_id: string; unit_status: string };
+        drift: { logic: { status: string } };
+      };
+    };
+    assert.match(personal.artifact.logic_pin.unit_id, /^draft_query_[0-9a-f]{8}$/);
+    assert.equal(personal.artifact.logic_pin.unit_status, "draft");
+    assert.equal(personal.artifact.drift.logic.status, "current");
+
+    const listed = (await service.manageArtifacts(analystA, { action: "list" })) as {
+      artifacts: { id: string; owner: string }[];
+    };
+    assert.deepEqual(
+      listed.artifacts.map((a) => [a.id, a.owner]),
+      [[id, "shared"]],
+    );
+    await rejectsWith(
+      service.manageArtifacts(analystA, { action: "get", artifact_id: personal.artifact.id }),
+      404,
+      "NOT_FOUND",
+    );
+    await rejectsWith(
+      service.manageArtifacts(analystA, { action: "archive", artifact_id: id }),
+      403,
+      "FORBIDDEN",
+    );
+    const sharedRun = (await service.manageArtifacts(analystA, {
+      action: "run",
+      artifact_id: id,
+    })) as AnalyzeResult;
+    assert.deepEqual(plain(ok(sharedRun).rows), [{ org_name: "Org A", headcount: 6 }]);
+
+    const v2 = await service.crystallize(admin, {
+      query: { ...HEADCOUNT_V2 },
+      id: "headcount_by_org",
+      title: "在职人数（按组织）",
+      version: "2",
+      assertions: [
+        {
+          id: "org_a_october",
+          description: "Org A 10 月 P5/P6 在职 6 人",
+          clock: { kind: "point", at: "2026-10" },
+          row_where: { org_name: "Org A" },
+          column: "headcount",
+          expect: 6,
+        },
+      ],
+      validation_clock: "2026-10",
+    });
+    assert.ok(v2.ok, JSON.stringify(v2));
+    assert.deepEqual(
+      [(await drift()).logic.status, (await drift()).vintage.status],
+      ["drifted", "current"],
+    );
+    const pinned = (await service.manageArtifacts(admin, {
+      action: "run",
+      artifact_id: id,
+    })) as AnalyzeSuccess & {
+      pin_mode: string;
+    };
+    const latest = (await service.manageArtifacts(admin, {
+      action: "run",
+      artifact_id: id,
+      pin_mode: "latest",
+    })) as AnalyzeSuccess;
+    assert.deepEqual([pinned.unit_version, latest.unit_version], ["1", "2"]);
+    assert.notEqual(pinned.run_id, run.run_id);
+
+    await publish(VINTAGE_2);
+    assert.deepEqual(
+      [(await drift()).logic.status, (await drift()).vintage.status],
+      ["drifted", "drifted"],
+    );
+    const replayed = (await service.manageArtifacts(admin, {
+      action: "run",
+      artifact_id: id,
+    })) as AnalyzeSuccess;
+    assert.deepEqual([replayed.unit_version, replayed.publication_version], ["1", VINTAGE_1]);
+    const fresh = (await service.manageArtifacts(admin, {
+      action: "run",
+      artifact_id: id,
+      pin_mode: "latest",
+    })) as AnalyzeSuccess;
+    assert.equal(fresh.publication_version, VINTAGE_2);
+
+    const archived = (await service.manageArtifacts(admin, {
+      action: "archive",
+      artifact_id: id,
+    })) as {
+      artifact: { archived: boolean };
+    };
+    assert.equal(archived.artifact.archived, true);
+    const after = (await service.manageArtifacts(analystA, { action: "list" })) as {
+      artifacts: unknown[];
+    };
+    assert.deepEqual(after.artifacts, []);
+
+    const forked = ok(
+      await service.analyze(admin, {
+        mode: "fork",
+        parent_id: "headcount_by_org",
+        parent_version: "1",
+        patches: [
+          { kind: "insert_filter", after: "base", id: "p5_only", where: "job_level = 'P5'" },
+        ],
+        clock: "2026-10",
+      }),
+    );
+    const sharedDerived = (await service.manageArtifacts(admin, {
+      action: "save",
+      run_id: forked.run_id,
+      title: "共享派生口径",
+      visibility: "shared",
+    })) as { artifact: { id: string } };
+    const peerDrift = (await service.manageArtifacts(analystA, {
+      action: "check_drift",
+      artifact_id: sharedDerived.artifact.id,
+    })) as { drift: { logic: { status: string } } };
+    assert.equal(peerDrift.drift.logic.status, "current");
+    const peerRun = ok(
+      (await service.manageArtifacts(analystA, {
+        action: "run",
+        artifact_id: sharedDerived.artifact.id,
+      })) as AnalyzeResult,
+    );
+    assert.equal(peerRun.trust_badge, "derived");
+    assert.ok(peerRun.diff?.changed);
+    assert.deepEqual(plain(peerRun.rows), [{ org_name: "Org A", headcount: 4 }]);
+  }));
+
+test("output grain and drill lineage are enforced statically and by a live support gate", () =>
+  withKernel(async ({ service, db }) => {
+    const runs = () =>
+      (db.prepare("SELECT count(*) AS n FROM kernel_run").get() as { n: number }).n;
+    const scan = { id: "base", op: "scan", source: "staff", time: "at(clock)" };
+    const compose = (steps: unknown[]) =>
+      service.analyze(admin, { mode: "compose", query: { steps }, clock: "2026-10" });
+    const before = runs();
+    assert.deepEqual(
+      codes(
+        await compose([
+          scan,
+          {
+            id: "per_person",
+            op: "aggregate",
+            from: "base",
+            by: ["employee_id", "department_id"],
+            measures: { n: { op: "count" } },
+          },
+          { id: "out", op: "select", from: "per_person", cols: ["department_id", "n"] },
+        ]),
+      ),
+      ["K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN"],
+    );
+    assert.deepEqual(
+      [
+        ...new Set(
+          codes(
+            await compose([
+              scan,
+              byDepartment.steps[1],
+              { id: "raw", op: "scan", source: "staff", time: "at(clock)" },
+              { id: "raw_cols", op: "select", from: "raw", cols: ["department_id", "job_level"] },
+              {
+                id: "joined",
+                op: "left_join",
+                left: "by_dept",
+                right: "raw_cols",
+                on: ["department_id"],
+              },
+            ]),
+          ),
+        ),
+      ],
+      ["K_ANONYMITY_ROW_OUTPUT_FORBIDDEN"],
+    );
+    assert.deepEqual(
+      codes(
+        await compose([
+          scan,
+          byDepartment.steps[1],
+          { id: "raw_l", op: "scan", source: "leavers", time: "all_history" },
+          { id: "raw_l_cols", op: "select", from: "raw_l", cols: ["department_id", "leave_type"] },
+          {
+            id: "joined_l",
+            op: "left_join",
+            left: "by_dept",
+            right: "raw_l_cols",
+            on: ["department_id"],
+            org_attribution: "left",
+          },
+        ]),
+      ),
+      ["K_ANONYMITY_ROW_OUTPUT_FORBIDDEN"],
+    );
+    assert.equal(runs(), before, "statically rejected units never execute");
+
+    const deptsOnly = ok(
+      await compose([
+        ...byDepartment.steps,
+        { id: "out", op: "select", from: "by_dept", cols: ["department_id"] },
+      ]),
+    );
+    assert.deepEqual(plain(deptsOnly.rows), [
+      { department_id: "D10" },
+      { department_id: "D11" },
+      { department_id: "D20" },
+      { department_id: "D21" },
+    ]);
+    assert.ok(deptsOnly.rows.every((r) => !r.department_id?.suppressed));
+    assert.equal(deptsOnly.can_drilldown, true);
+    await rejectsWith(
+      service.inspectRecords(admin, {
+        run_id: deptsOnly.run_id,
+        cell_coordinates: { department_id: "D21" },
+      }),
+      403,
+      "FORBIDDEN",
+    );
+    const d10 = await service.inspectRecords(admin, {
+      run_id: deptsOnly.run_id,
+      cell_coordinates: { department_id: "D10" },
+    });
+    assert.equal(d10.total_matched, 3);
+    assert.ok(
+      auditRows(db, "inspect_records").some(
+        (a) => a.outcome === "error" && a.error_code === "FORBIDDEN",
+      ),
+    );
+  }));
+
+test("artifact pins resolve independently and replay historical vintages", () =>
+  withKernel(async ({ service, dir, publish }) => {
+    type Run = AnalyzeSuccess & {
+      pin_mode: string;
+      resolved_pins: {
+        logic: { mode: string; unit_version: string };
+        vintage: { mode: string; publication_version: string };
+        clock: { mode: string; clock_spec: unknown };
+      };
+    };
+    const runArtifact = async (artifact_id: string, extra: Record<string, unknown> = {}) =>
+      (await service.manageArtifacts(admin, { action: "run", artifact_id, ...extra })) as Run;
+    const orgA = (r: Run) => plain(r.rows).find((row) => row.org_name === "Org A")?.headcount;
+    const save = async (extra: Record<string, unknown> = {}) => {
+      const source = ok(await certified(service, admin));
+      return (
+        (await service.manageArtifacts(admin, {
+          action: "save",
+          run_id: source.run_id,
+          ...extra,
+        })) as { artifact: { id: string } }
+      ).artifact.id;
+    };
+    const pinned = await save();
+    const live = await save({
+      logic_mode: "follow",
+      vintage_mode: "latest",
+      clock_mode: "relative",
+      relative_clock: { kind: "latest" },
+    });
+    const v2 = await service.crystallize(admin, {
+      query: { ...HEADCOUNT_V2 },
+      id: "headcount_by_org",
+      title: "在职人数（按组织）",
+      version: "2",
+      assertions: [
+        {
+          id: "org_a_october",
+          description: "Org A 10 月 P5/P6 在职 6 人",
+          clock: { kind: "point", at: "2026-10" },
+          row_where: { org_name: "Org A" },
+          column: "headcount",
+          expect: 6,
+        },
+      ],
+      validation_clock: "2026-10",
+    });
+    assert.ok(v2.ok, JSON.stringify(v2));
+
+    await publish(VINTAGE_2);
+    // The new publication drops E01, so each vintage yields a different Org A headcount.
+    const staffV2 = join(dir, "data", "versions", VINTAGE_2, "staff.parquet");
+    const rewritten = `${staffV2}.next`;
+    const duck = await DuckDBInstance.create(":memory:");
+    const conn = await duck.connect();
+    try {
+      await conn.run(
+        `COPY (SELECT * FROM read_parquet('${staffV2}') WHERE employee_id <> 'E01') TO '${rewritten}' (FORMAT parquet)`,
+      );
+    } finally {
+      conn.closeSync();
+      duck.closeSync();
+    }
+    await rename(rewritten, staffV2);
+
+    const replay = await runArtifact(pinned);
+    assert.deepEqual(
+      [replay.unit_version, replay.publication_version, orgA(replay)],
+      ["1", VINTAGE_1, 6],
+    );
+    assert.equal(replay.can_drilldown, false);
+    assert.deepEqual(replay.resolved_pins, {
+      logic: { mode: "pinned", unit_id: "headcount_by_org", unit_version: "1" },
+      vintage: { mode: "pinned", publication_version: VINTAGE_1 },
+      clock: { mode: "fixed", clock_spec: { kind: "point", at: "2026-10" } },
+    });
+    const newLogicOldData = await runArtifact(pinned, {
+      logic_override: "latest",
+      vintage_override: "pinned",
+    });
+    assert.deepEqual(
+      [newLogicOldData.unit_version, newLogicOldData.publication_version, orgA(newLogicOldData)],
+      ["2", VINTAGE_1, 6],
+    );
+    const oldLogicNewData = await runArtifact(pinned, {
+      logic_override: "pinned",
+      vintage_override: "latest",
+    });
+    assert.deepEqual(
+      [oldLogicNewData.unit_version, oldLogicNewData.publication_version, orgA(oldLogicNewData)],
+      ["1", VINTAGE_2, 5],
+    );
+    const latest = await runArtifact(pinned, { pin_mode: "latest" });
+    assert.deepEqual(
+      [latest.unit_version, latest.publication_version, latest.meta.clock_points],
+      ["2", VINTAGE_2, ["2026-10"]],
+    );
+    const relativeOnce = await runArtifact(pinned, { clock_override: "relative" });
+    assert.deepEqual(
+      [relativeOnce.publication_version, relativeOnce.meta.clock_points],
+      [VINTAGE_1, ["2026-11"]],
+    );
+
+    const dashboard = await runArtifact(live);
+    assert.deepEqual(
+      [dashboard.unit_version, dashboard.publication_version, dashboard.meta.clock_points],
+      ["2", VINTAGE_2, ["2026-11"]],
+    );
+    assert.deepEqual(dashboard.resolved_pins.clock, {
+      mode: "relative",
+      clock_spec: { kind: "latest" },
+    });
+    const frozen = await runArtifact(live, { clock_override: "fixed" });
+    assert.deepEqual(frozen.meta.clock_points, ["2026-10"]);
+
+    await rm(join(dir, "data", "versions", VINTAGE_1), { recursive: true, force: true });
+    await rejectsWith(runArtifact(pinned), 409, "CONFLICT");
+    const recovered = await runArtifact(pinned, { vintage_override: "latest" });
+    assert.equal(recovered.publication_version, VINTAGE_2);
+  }));
+
+const HEADCOUNT_V2 = {
+  title: "在职人数（按组织）",
+  steps: [
+    { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+    { id: "senior", op: "filter", from: "base", where: "job_level IN ('P5', 'P6')" },
+    {
+      id: "by_org",
+      op: "aggregate",
+      from: "senior",
+      by: ["org_name"],
+      measures: { headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" } },
+    },
+  ],
+};
+
+async function rpcEnvelope(
+  service: KernelService,
+  p: Principal,
+  webDir: string,
+  method: string,
+  params: unknown,
+) {
+  const response = await serveKernelMcp(
+    new Request("http://127.0.0.1/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    }),
+    p,
+    service,
+    false,
+    webDir,
+  );
+  const body = await response.text();
+  assert.equal(response.status, 200, body);
+  return JSON.parse(
+    body.startsWith("{")
+      ? body
+      : (body
+          .split("\n")
+          .find((l) => l.startsWith("data:"))
+          ?.slice(5) ?? "{}"),
+  );
+}
+
+async function rpc(
+  service: KernelService,
+  p: Principal,
+  webDir: string,
+  method: string,
+  params: unknown,
+) {
+  const data = await rpcEnvelope(service, p, webDir, method, params);
+  assert.ok(!data.error, JSON.stringify(data.error));
+  return data.result;
+}
+
+test("serveKernelMcp exposes the model tools, aggregate app tools and the Crystal card over JSON-RPC", () =>
+  withKernel(async ({ service, webDir }) => {
+    const call = (p: Principal, name: string, args: unknown) =>
+      rpc(service, p, webDir, "tools/call", { name, arguments: args });
+    const listed = await rpc(service, admin, webDir, "tools/list", {});
+    const tools = new Map<string, Record<string, unknown>>(
+      listed.tools.map((t: { name: string }) => [t.name, t]),
+    );
+    assert.deepEqual([...tools.keys()].sort(), [
+      "analyze",
+      "compare_baseline",
+      "crystallize",
+      "discover_workspace",
+      "export_csv",
+      "manage_artifacts",
+      "rerun_card",
+      "show_crystal_card",
+    ]);
+    assert.equal(tools.has("inspect_records"), false);
+    for (const tool of tools.values())
+      assert.equal((tool.inputSchema as { type: string }).type, "object");
+    for (const name of ["rerun_card", "compare_baseline", "export_csv"]) {
+      const meta = tools.get(name)?._meta as Record<string, unknown>;
+      assert.equal(meta["openai/widgetAccessible"], true, name);
+      assert.deepEqual(meta.ui, { visibility: ["app"] }, name);
+    }
+    const cardMeta = tools.get("show_crystal_card")?._meta as { ui: { resourceUri: string } };
+    assert.equal(cardMeta.ui.resourceUri, "ui://pa/crystal.html");
+
+    const discovered = await call(analystA, "discover_workspace", {});
+    assert.equal(discovered.structuredContent.publication_version, VINTAGE_1);
+    const analyzed = await call(admin, "analyze", {
+      mode: "certified",
+      unit_id: "headcount_by_org",
+      clock: "2026-10",
+    });
+    assert.equal(analyzed.isError, undefined);
+    const runId = analyzed.structuredContent.run_id as string;
+    const failed = await call(admin, "analyze", {
+      mode: "compose",
+      query: "{bad",
+      clock: "2026-10",
+    });
+    assert.equal(failed.isError, true);
+    assert.equal(JSON.parse(failed.content[0].text).code, "KERNEL_DIAGNOSTICS");
+
+    const card = await call(admin, "show_crystal_card", { run_id: runId });
+    const payload = CrystalBoxPayloadSchema.parse(card._meta.payload);
+    assert.equal(payload.trust_badge, "certified");
+    assert.equal(typeof card._meta.widget_token, "string");
+    assert.deepEqual(card.structuredContent, {
+      run_id: runId,
+      title: "在职人数（按组织）",
+      trust_badge: "certified",
+    });
+
+    const drillAttempt = await rpcEnvelope(service, admin, webDir, "tools/call", {
+      name: "inspect_records",
+      arguments: { run_id: runId, cell_coordinates: { org_name: "Org A" } },
+    });
+    assert.ok(drillAttempt.error ?? drillAttempt.result?.isError);
+
+    const noToken = await call(admin, "export_csv", { run_id: runId });
+    assert.equal(noToken.isError, true);
+    assert.equal(JSON.parse(noToken.content[0].text).code, "FORBIDDEN");
+    const exported = await call(admin, "export_csv", {
+      run_id: runId,
+      widget_token: card._meta.widget_token,
+    });
+    assert.equal(exported.isError, undefined);
+    assert.match(exported._meta.payload.content, /Org A,6/);
+    const stolenToken = await call(analystA, "export_csv", {
+      run_id: runId,
+      widget_token: card._meta.widget_token,
+    });
+    assert.equal(stolenToken.isError, true);
+    assert.equal(JSON.parse(stolenToken.content[0].text).code, "FORBIDDEN");
+
+    const promoted = await call(admin, "crystallize", {
+      run_id: runId,
+      id: "headcount_copy",
+      title: "在职人数副本",
+      version: "1",
+      assertions: [
+        {
+          id: "org_a",
+          description: "Org A 6 人",
+          clock: { kind: "point", at: "2026-10" },
+          row_where: { org_name: "Org A" },
+          column: "headcount",
+          expect: 6,
+        },
+      ],
+      validation_clock: "2026-10",
+    });
+    assert.equal(promoted.structuredContent.ok, true, JSON.stringify(promoted));
+    const forbidden = await call(viewerB, "crystallize", {
+      run_id: runId,
+      id: "x_copy",
+      title: "x",
+      version: "1",
+      assertions: [
+        { id: "a", description: "a", clock: { kind: "latest" }, column: "x", expect: 1 },
+      ],
+      validation_clock: "2026-10",
+    });
+    assert.equal(JSON.parse(forbidden.content[0].text).code, "FORBIDDEN");
+    const saved = await call(admin, "manage_artifacts", { action: "save", run_id: runId });
+    assert.equal(saved.structuredContent.artifact.logic_pin.unit_id, "headcount_by_org");
+    const resource = await rpc(service, admin, webDir, "resources/read", {
+      uri: "ui://pa/crystal.html",
+    });
+    assert.equal(resource.contents[0].text, "<title>crystal</title>");
+  }));
+
+test("a fixed clock saved from latest is frozen and never drifts across publications", () =>
+  withKernel(async ({ service, publish }) => {
+    const run = ok(await certified(service, admin, "latest"));
+    assert.deepEqual(run.meta.clock_points, ["2026-11"]);
+    const saved = (await service.manageArtifacts(admin, {
+      action: "save",
+      run_id: run.run_id,
+      vintage_mode: "latest",
+    })) as { artifact: { id: string; clock_pin: { clock_spec: unknown } } };
+    assert.deepEqual(saved.artifact.clock_pin.clock_spec, { kind: "point", at: "2026-11" });
+    await publish(VINTAGE_2, { watermarks: { staff: "2026-12", survival: "2026-12" } });
+    assert.deepEqual(ok(await certified(service, admin, "latest")).meta.clock_points, ["2026-12"]);
+    const replay = (await service.manageArtifacts(admin, {
+      action: "run",
+      artifact_id: saved.artifact.id,
+    })) as AnalyzeSuccess & { resolved_pins: { clock: { clock_spec: unknown } } };
+    assert.equal(replay.publication_version, VINTAGE_2);
+    assert.deepEqual(replay.resolved_pins.clock.clock_spec, { kind: "point", at: "2026-11" });
+    assert.deepEqual(replay.meta.clock_points, ["2026-11"]);
+    assert.deepEqual(plain(replay.rows), plain(run.rows));
+  }));
+
+test("a cached Crystal payload is withheld once the caller's scope no longer covers it", () =>
+  withKernel(async ({ service }) => {
+    const run = ok(await certified(service, admin));
+    const payload = await service.getCrystalPayload(admin, run.run_id);
+    assert.equal(payload.run_id, run.run_id);
+    const demoted: Principal = {
+      ...admin,
+      role: "analyst",
+      orgScope: { kind: "scoped", organizations: ["Org A"] },
+    };
+    await rejectsWith(service.getCrystalPayload(demoted, run.run_id), 403, "FORBIDDEN");
+    const scoped = ok(await certified(service, analystA));
+    assert.ok(await service.getCrystalPayload(analystA, scoped.run_id));
+    const narrowed: Principal = {
+      ...analystA,
+      orgScope: { kind: "scoped", department_ids: ["D11"] },
+    };
+    await rejectsWith(service.getCrystalPayload(narrowed, scoped.run_id), 403, "FORBIDDEN");
+  }));
+
+test("workspace instructions omit sources and columns outside the viewer's sensitivities", () =>
+  withKernel(async ({ service }) => {
+    const instructions = async (p: Principal) =>
+      ((await service.discoverWorkspace(p)) as { instructions?: string }).instructions ?? "";
+    assert.match(await instructions(admin), /`perf_rating`/);
+    const scoped = await instructions(analystA);
+    assert.doesNotMatch(scoped, /perf_rating|restricted_perf/);
+    assert.match(scoped, /`job_level`/);
+  }));
+
+test("Crystal cards strip regression assertions and key drilldown by lineage dimensions", () =>
+  withKernel(async ({ service }) => {
+    const run = ok(await certified(service, admin));
+    const card = await service.getCrystalPayload(admin, run.run_id);
+    assert.equal(card.hybrid_unit.assertions, undefined);
+    const labelled = ok(
+      await service.analyze(admin, {
+        mode: "compose",
+        clock: "2026-10",
+        query: {
+          title: "带标签的组织人数",
+          steps: [
+            { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+            {
+              id: "by_org",
+              op: "aggregate",
+              from: "base",
+              by: ["org_name"],
+              measures: { headcount: { op: "count_distinct", column: "employee_id" } },
+            },
+            { id: "labelled", op: "derive", from: "by_org", cols: { org_label: "org_name" } },
+          ],
+        },
+      }),
+    );
+    const payload = await service.getCrystalPayload(admin, labelled.run_id);
+    assert.ok(payload.can_drilldown);
+    assert.deepEqual(
+      payload.columns.filter((c) => c.role === "dimension").map((c) => c.key),
+      ["org_name", "org_label"],
+    );
+    assert.deepEqual(payload.drilldown_dimensions, ["org_name"]);
+    const page = await service.inspectRecords(admin, {
+      run_id: labelled.run_id,
+      cell_coordinates: { org_name: "Org A" },
+    });
+    assert.ok(page.rows.length > 0);
+  }));
+
+const SNAPSHOT_CATALOG = {
+  sources: {
+    ...CATALOG.sources,
+    staff: {
+      ...CATALOG.sources.staff,
+      columns: {
+        ...CATALOG.sources.staff.columns,
+        org_name: { scalar: "string", title: "组织（发布快照）" },
+      },
+    },
+  },
+};
+const VINTAGE_3 = "20261220T000000Z";
+
+test("historical replays read the catalog snapshotted into their publication", () =>
+  withKernel(async ({ service, publish }) => {
+    await publish(VINTAGE_2, { catalog: SNAPSHOT_CATALOG });
+    const title = (r: AnalyzeSuccess) => r.columns.find((c) => c.key === "org_name")?.title;
+    const run = ok(await certified(service, admin));
+    assert.equal(title(run), "组织（发布快照）");
+    const saved = (await service.manageArtifacts(admin, {
+      action: "save",
+      run_id: run.run_id,
+    })) as {
+      artifact: { id: string };
+    };
+    await publish(VINTAGE_3);
+    assert.equal(title(ok(await certified(service, admin))), "组织");
+    const replay = (await service.manageArtifacts(admin, {
+      action: "run",
+      artifact_id: saved.artifact.id,
+    })) as AnalyzeSuccess;
+    assert.equal(replay.publication_version, VINTAGE_2);
+    assert.equal(title(replay), "组织（发布快照）");
+  }));
+
+test("artifact drift covers the logic closure: transitive callees and catalog rules", () =>
+  withKernel(async ({ service, publish }) => {
+    type Drift = { logic: { status: string }; closure?: { status: string } };
+    const drift = async (id: string) =>
+      (
+        (await service.manageArtifacts(admin, { action: "check_drift", artifact_id: id })) as {
+          drift: Drift;
+        }
+      ).drift;
+    const save = async (result: AnalyzeResult) =>
+      (
+        (await service.manageArtifacts(admin, { action: "save", run_id: ok(result).run_id })) as {
+          artifact: { id: string };
+        }
+      ).artifact.id;
+    const rooted = await save(await certified(service, admin));
+    const caller = await save(
+      await service.analyze(admin, {
+        mode: "compose",
+        clock: "2026-10",
+        query: {
+          title: "调用在职人数",
+          steps: [{ id: "hc", op: "call", unit_id: "headcount_by_org", args: {} }],
+        },
+      }),
+    );
+    for (const id of [rooted, caller])
+      assert.deepEqual(
+        [(await drift(id)).logic.status, (await drift(id)).closure?.status],
+        ["current", "current"],
+      );
+    const v2 = await service.crystallize(admin, {
+      query: { ...HEADCOUNT_V2 },
+      id: "headcount_by_org",
+      title: "在职人数（按组织）",
+      version: "2",
+      assertions: [
+        {
+          id: "org_a_october",
+          description: "Org A 10 月 P5/P6 在职 6 人",
+          clock: { kind: "point", at: "2026-10" },
+          row_where: { org_name: "Org A" },
+          column: "headcount",
+          expect: 6,
+        },
+      ],
+      validation_clock: "2026-10",
+    });
+    assert.ok(v2.ok, JSON.stringify(v2));
+    // Pinned draft callers auto-pin callee version 1 at execution time and replay v1 identically.
+    assert.deepEqual(
+      [(await drift(caller)).logic.status, (await drift(caller)).closure?.status],
+      ["current", "current"],
+    );
+    const replayedCaller = (await service.manageArtifacts(admin, {
+      action: "run",
+      artifact_id: caller,
+    })) as AnalyzeSuccess;
+    assert.deepEqual(plain(replayedCaller.rows), [
+      { org_name: "Org A", headcount: 6 },
+      { org_name: "Org B", headcount: 4 },
+    ]);
+    assert.equal((await drift(rooted)).closure?.status, "current");
+    const ruleChange = structuredClone(CATALOG);
+    delete (ruleChange.sources.staff as { default_predicate?: unknown }).default_predicate;
+    await publish(VINTAGE_2, { catalog: ruleChange });
+    assert.equal((await drift(rooted)).closure?.status, "drifted");
+    // Replaying pinned logic against a vintage whose catalog rule changed refuses silent drift.
+    await rejectsWith(
+      service.manageArtifacts(admin, {
+        action: "run",
+        artifact_id: rooted,
+        vintage_override: "latest",
+      }),
+      409,
+      "CONFLICT",
+    );
+  }));
+
+test("current governance tightenings block historical cards and replays, and workspace hides unauthorized sources", () =>
+  withKernel(async ({ service, publish }) => {
+    const query = {
+      title: "P5人数",
+      steps: [
+        { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+        { id: "p5", op: "filter", from: "base", where: "job_level = 'P5'" },
+        {
+          id: "m",
+          op: "aggregate",
+          from: "p5",
+          by: ["org_name"],
+          measures: { n: { op: "count" } },
+        },
+      ],
+    };
+    const v1Run = ok(await service.analyze(analystA, { mode: "compose", clock: "2026-10", query }));
+    const saved = (await service.manageArtifacts(analystA, {
+      action: "save",
+      run_id: v1Run.run_id,
+    })) as { artifact: { id: string } };
+
+    // V2 tightens job_level to a restricted sensitivity domain.
+    const tightened = structuredClone(CATALOG);
+    (tightened.sources.staff.columns.job_level as { sensitivity?: string[] }).sensitivity = [
+      "restricted_level",
+    ];
+    await publish(VINTAGE_2, { catalog: tightened });
+
+    const current = await service.analyze(analystA, { mode: "compose", clock: "2026-10", query });
+    assert.equal(current.ok, false);
+    await rejectsWith(service.getCrystalPayload(analystA, v1Run.run_id), 403, "FORBIDDEN");
+    const replay = (await service.manageArtifacts(analystA, {
+      action: "run",
+      artifact_id: saved.artifact.id,
+    })) as AnalyzeResult;
+    assert.equal(replay.ok, false);
+    if (!replay.ok)
+      assert.ok(replay.diagnostics.some((d) => d.code === "SENSITIVITY_UNAUTHORIZED"));
+
+    // Marking an entire source sensitive hides its watermark and certified units from unauthorized viewers.
+    const hiddenSource = structuredClone(CATALOG);
+    (hiddenSource.sources.staff as { sensitivity?: string[] }).sensitivity = ["restricted_staff"];
+    await publish(VINTAGE_3, { catalog: hiddenSource });
+    const ws = (await service.discoverWorkspace(analystA)) as {
+      watermarks: Record<string, string>;
+      sources: { id: string }[];
+      certified_units: { id: string }[];
+      instructions?: string;
+    };
+    assert.equal(ws.watermarks.staff, undefined);
+    assert.ok(!ws.sources.some((s) => s.id === "staff"));
+    assert.ok(!ws.certified_units.some((u) => u.id === "headcount_by_org"));
+    assert.doesNotMatch(ws.instructions ?? "", /headcount_by_org|scan staff/);
+  }));
+
+test("0008_kernel_v33 upgrades existing 0007 databases additively and fails closed on legacy cached runs", () =>
+  withKernel(async ({ dir, db, service }) => {
+    // Build a real pre-0008 database using only migrations 0001..0007, then upgrade to 0008.
+    const migSrc = fileURLToPath(new URL("../src/storage/migrations/", import.meta.url));
+    const v0007Dir = join(dir, "mig_0007");
+    await mkdir(v0007Dir, { recursive: true });
+    for (const name of (await readdir(migSrc)).filter(
+      (n) => n.endsWith(".sql") && Number(n.slice(0, 4)) <= 7,
+    ))
+      await copyFile(join(migSrc, name), join(v0007Dir, name));
+    const legacyDb = await openSqlite(":memory:");
+    try {
+      const applied0007 = await migrateDatabase(legacyDb, v0007Dir);
+      assert.equal(applied0007.at(-1), 7);
+      legacyDb
+        .prepare(
+          "INSERT INTO kernel_run(id, user_id, mode, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, created_at, expires_at) VALUES (?, ?, 'certified', 'certified', 'u', '1', ?, '{}', '{}', '{}', '{}', '2026-10-01T00:00:00Z', '2099-01-01T00:00:00Z')",
+        )
+        .run("legacy_run", admin.userId, VINTAGE_1);
+      const upgraded = await migrateDatabase(legacyDb);
+      assert.deepEqual(upgraded, [8, 9, 10, 11]);
+      const cols = (
+        legacyDb.prepare("PRAGMA table_info(kernel_run)").all() as { name: string }[]
+      ).map((c) => c.name);
+      assert.ok(cols.includes("viewer_json"));
+    } finally {
+      legacyDb.close();
+    }
+
+    // Legacy cached run without viewer_json fails closed on read; new runs carry viewer_json & governance_json.
+    const run = ok(await certified(service, admin));
+    db.prepare("UPDATE kernel_run SET viewer_json = NULL WHERE id = ?").run(run.run_id);
+    await rejectsWith(service.getCrystalPayload(admin, run.run_id), 403, "FORBIDDEN");
+    const fresh = ok(await certified(service, admin));
+    assert.equal((await service.getCrystalPayload(admin, fresh.run_id)).run_id, fresh.run_id);
+  }));
+
+test("un-snapshotted k_anonymity raise blocks cached cards, and mid-flight catalog drift blocks pinned save", () =>
+  withKernel(async ({ dir, service, publish }) => {
+    const run = ok(await certified(service, analystA));
+    assert.deepEqual(plain(run.rows), [{ org_name: "Org A", headcount: 6 }]);
+    const savedBeforeDrift = (await service.manageArtifacts(analystA, {
+      action: "save",
+      run_id: run.run_id,
+    })) as { artifact: { id: string } };
+
+    // Raise k_anonymity from 3 to 7 in the live package catalog WITHOUT snapshotting V1 or V2.
+    const raisedK = structuredClone(CATALOG);
+    raisedK.sources.staff.k_anonymity = 7;
+    await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(raisedK));
+    await publish(VINTAGE_2);
+
+    const fresh = ok(await certified(service, analystA));
+    assert.equal(fresh.rows[0]?.headcount?.suppressed, true);
+    await rejectsWith(service.getCrystalPayload(analystA, run.run_id), 403, "FORBIDDEN");
+    await rejectsWith(
+      service.manageArtifacts(analystA, {
+        action: "run",
+        artifact_id: savedBeforeDrift.artifact.id,
+      }),
+      409,
+      "CONFLICT",
+    );
+    const latestReplay = ok(
+      (await service.manageArtifacts(analystA, {
+        action: "run",
+        artifact_id: savedBeforeDrift.artifact.id,
+        logic_override: "latest",
+      })) as AnalyzeResult,
+    );
+    assert.equal(latestReplay.rows[0]?.headcount?.suppressed, true);
+
+    // Mutate default_predicate between execute and save on an un-snapshotted catalog: pinned save refuses drift.
+    const restored = structuredClone(CATALOG);
+    await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(restored));
+    await publish("2026-10-v3");
+    const runBeforeRuleDrop = ok(await certified(service, analystA));
+    assert.deepEqual(plain(runBeforeRuleDrop.rows), [{ org_name: "Org A", headcount: 6 }]);
+    const droppedPred = structuredClone(CATALOG);
+    delete (droppedPred.sources.staff as { default_predicate?: unknown }).default_predicate;
+    await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(droppedPred));
+    await rejectsWith(
+      service.manageArtifacts(analystA, {
+        action: "save",
+        run_id: runBeforeRuleDrop.run_id,
+        logic_mode: "pinned",
+      }),
+      409,
+      "CONFLICT",
+    );
+  }));
+
+test("upgrading a 0007 database with legacy unpinned certified calls quarantines them instead of breaking discovery", () =>
+  withKernel(async ({ dir }) => {
+    const migSrc = fileURLToPath(new URL("../src/storage/migrations/", import.meta.url));
+    const v0007Dir = join(dir, "mig_0007_legacy_unit");
+    await mkdir(v0007Dir, { recursive: true });
+    for (const name of (await readdir(migSrc)).filter(
+      (n) => n.endsWith(".sql") && Number(n.slice(0, 4)) <= 7,
+    ))
+      await copyFile(join(migSrc, name), join(v0007Dir, name));
+    const upgradedDb = await openSqlite(":memory:");
+    let upgradedService: KernelService | undefined;
+    try {
+      await migrateDatabase(upgradedDb, v0007Dir);
+      const legacyUnit = {
+        id: "legacy_unpinned_wrapper",
+        version: "1",
+        title: "旧版未锁版本调用",
+        space: "certified",
+        status: "certified",
+        params: [],
+        nodes: [{ id: "c", op: "call", unit_id: "headcount_by_org", args: {} }],
+        output: "c",
+      };
+      upgradedDb
+        .prepare(
+          "INSERT INTO kernel_unit(id, version, space, status, owner_id, title, unit_json, assertions_json, created_at) VALUES (?, '1', 'certified', 'certified', 'admin', ?, ?, '[]', '2026-10-01T00:00:00Z')",
+        )
+        .run(legacyUnit.id, legacyUnit.title, JSON.stringify(legacyUnit));
+      assert.deepEqual(await migrateDatabase(upgradedDb), [8, 9, 10, 11]);
+      upgradedService = await KernelService.open({
+        db: upgradedDb,
+        packageDir: join(dir, "package"),
+        dataDir: join(dir, "data"),
+        deptPathIndex: DEPT_PATHS,
+      });
+      const analystWs = (await upgradedService.discoverWorkspace(analystA)) as {
+        certified_units: { id: string }[];
+        quarantined_units?: unknown[];
+      };
+      assert.ok(analystWs.certified_units.some((u) => u.id === "headcount_by_org"));
+      assert.ok(!analystWs.certified_units.some((u) => u.id === "legacy_unpinned_wrapper"));
+      assert.equal(analystWs.quarantined_units, undefined);
+
+      const adminWs = (await upgradedService.discoverWorkspace(admin)) as {
+        quarantined_units?: { id: string; version: string; reason: string }[];
+      };
+      assert.equal(adminWs.quarantined_units?.length, 1);
+      assert.equal(adminWs.quarantined_units?.[0]?.id, "legacy_unpinned_wrapper");
+
+      const legacyRun = await upgradedService.analyze(admin, {
+        mode: "certified",
+        unit_id: "legacy_unpinned_wrapper",
+        clock: "2026-10",
+      });
+      assert.equal(legacyRun.ok, false);
+      assert.ok(codes(legacyRun).includes("LIFECYCLE_INVALID"));
+
+      const healthy = ok(await certified(upgradedService, analystA));
+      assert.deepEqual(plain(healthy.rows), [{ org_name: "Org A", headcount: 6 }]);
+    } finally {
+      upgradedService?.close();
+      upgradedDb.close();
+    }
+  }));
+
+test("revoking anonymous slice dimensions, same-mtime catalog edits, table remapping and deleted restricted predicates are all enforced", () =>
+  withKernel(async ({ dir, service, publish }) => {
+    // 1. Revoking a survey safe_slice_dimension blocks new queries, cached cards, pinned replays and latest replays.
+    const pulseByDept = {
+      mode: "compose" as const,
+      clock: "2026-10",
+      query: {
+        title: "部门问卷人数",
+        steps: [
+          {
+            id: "s",
+            op: "survey_summarize",
+            source: "pulse",
+            time: "all_history",
+            by: ["department_id"],
+            measures: { n: { op: "count_distinct", column: "response_id" } },
+          },
+        ],
+      },
+    };
+    const surveyRun = ok(await service.analyze(analystA, pulseByDept));
+    const surveyArt = (await service.manageArtifacts(analystA, {
+      action: "save",
+      run_id: surveyRun.run_id,
+    })) as { artifact: { id: string } };
+    const revokedSlice = structuredClone(CATALOG);
+    revokedSlice.sources.pulse.safe_slice_dimensions = ["org_name"];
+    await publish(VINTAGE_2, { catalog: revokedSlice });
+    assert.ok(
+      codes(await service.analyze(analystA, pulseByDept)).includes(
+        "STRICT_ANONYMOUS_GROUP_FORBIDDEN",
+      ),
+    );
+    await rejectsWith(service.getCrystalPayload(analystA, surveyRun.run_id), 403, "FORBIDDEN");
+    for (const extra of [{}, { logic_override: "latest" }]) {
+      const replay = (await service.manageArtifacts(analystA, {
+        action: "run",
+        artifact_id: surveyArt.artifact.id,
+        ...extra,
+      })) as AnalyzeResult;
+      assert.ok(codes(replay).includes("STRICT_ANONYMOUS_GROUP_FORBIDDEN"));
+    }
+
+    // 2. Content-addressed cache invalidation detects same-length, same-mtime catalog edits immediately.
+    await publish("2026-10-v3");
+    const catPath = join(dir, "package", "catalog.json");
+    const fixedTime = 1_700_000_000;
+    await utimes(catPath, fixedTime, fixedTime);
+    const sameMtimeRun = ok(await certified(service, analystA));
+    const raisedSameLen = structuredClone(CATALOG);
+    raisedSameLen.sources.staff.k_anonymity = 7;
+    await writeFile(catPath, JSON.stringify(raisedSameLen));
+    await utimes(catPath, fixedTime, fixedTime);
+    const suppressedNow = ok(await certified(service, analystA));
+    assert.equal(suppressedNow.rows[0]?.headcount?.suppressed, true);
+    await rejectsWith(service.getCrystalPayload(analystA, sameMtimeRun.run_id), 403, "FORBIDDEN");
+
+    // 3. Remapping table_ref inside the same vintage changes logicDigest and blocks silent pinned save/replay.
+    await writeFile(catPath, JSON.stringify(CATALOG));
+    const beforeRemap = ok(await certified(service, analystA));
+    const savedBeforeRemap = (await service.manageArtifacts(analystA, {
+      action: "save",
+      run_id: beforeRemap.run_id,
+      logic_mode: "pinned",
+    })) as { artifact: { id: string } };
+    await copyFile(
+      join(dir, "data", "versions", "2026-10-v3", "staff.parquet"),
+      join(dir, "data", "versions", "2026-10-v3", "staff_alt.parquet"),
+    );
+    const remapped = structuredClone(CATALOG);
+    remapped.sources.staff.table_ref = "staff_alt.parquet";
+    await writeFile(catPath, JSON.stringify(remapped));
+    await rejectsWith(
+      service.manageArtifacts(analystA, {
+        action: "save",
+        run_id: beforeRemap.run_id,
+        logic_mode: "pinned",
+      }),
+      409,
+      "CONFLICT",
+    );
+    await rejectsWith(
+      service.manageArtifacts(analystA, {
+        action: "run",
+        artifact_id: savedBeforeRemap.artifact.id,
+      }),
+      409,
+      "CONFLICT",
+    );
+
+    // 4. Deleting default_predicate while restricting its formerly-read column still blocks the cached card.
+    await writeFile(catPath, JSON.stringify(CATALOG));
+    const withDefaultPred = ok(await certified(service, analystA));
+    assert.deepEqual(plain(withDefaultPred.rows), [{ org_name: "Org A", headcount: 6 }]);
+    const restrictedDeletedPred = structuredClone(CATALOG);
+    (
+      restrictedDeletedPred.sources.staff.columns.employee_type as { sensitivity?: string[] }
+    ).sensitivity = ["restricted_perf"];
+    delete (restrictedDeletedPred.sources.staff as { default_predicate?: unknown })
+      .default_predicate;
+    await writeFile(catPath, JSON.stringify(restrictedDeletedPred));
+    await rejectsWith(
+      service.getCrystalPayload(analystA, withDefaultPred.run_id),
+      403,
+      "FORBIDDEN",
+    );
+    const afterPredRemoved = ok(await certified(service, analystA));
+    assert.deepEqual(plain(afterPredRemoved.rows), [{ org_name: "Org A", headcount: 7 }]);
+    // Adding a default_predicate referencing a restricted column in-place also blocks cached cards.
+    const addedRestrictedPred = structuredClone(CATALOG);
+    (addedRestrictedPred.sources.staff as { default_predicate?: unknown }).default_predicate = {
+      kind: "binary",
+      op: "gte",
+      left: { kind: "col", name: "perf_rating" },
+      right: { kind: "lit", value: 1 },
+    };
+    await writeFile(catPath, JSON.stringify(addedRestrictedPred));
+    await rejectsWith(
+      service.getCrystalPayload(analystA, afterPredRemoved.run_id),
+      403,
+      "FORBIDDEN",
+    );
+
+    // 5. Removing a source in V3 never resurrects V1 historical survey access across card, pinned or latest replay.
+    await writeFile(catPath, JSON.stringify(CATALOG));
+    await publish("2026-10-v4", { catalog: CATALOG });
+    const v4Survey = ok(await service.analyze(analystA, pulseByDept));
+    const v4Art = (await service.manageArtifacts(analystA, {
+      action: "save",
+      run_id: v4Survey.run_id,
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+    })) as { artifact: { id: string } };
+    const removedPulse = structuredClone(CATALOG);
+    delete (removedPulse.sources as Record<string, unknown>).pulse;
+    await publish("2026-10-v5", { catalog: removedPulse });
+    assert.ok(codes(await service.analyze(analystA, pulseByDept)).includes("REFERENCE_UNKNOWN"));
+    await rejectsWith(service.getCrystalPayload(analystA, v4Survey.run_id), 403, "FORBIDDEN");
+    for (const extra of [{}, { logic_override: "latest" }]) {
+      const replay = (await service.manageArtifacts(analystA, {
+        action: "run",
+        artifact_id: v4Art.artifact.id,
+        ...extra,
+      })) as AnalyzeResult;
+      assert.ok(codes(replay).includes("REFERENCE_UNKNOWN"));
+    }
+
+    // 6. Re-saving a historical replay produced under raised current k_anonymity uses the publication logic digest.
+    const raisedSnap = structuredClone(CATALOG);
+    raisedSnap.sources.staff.k_anonymity = 7;
+    await publish("2026-10-v6", { catalog: raisedSnap });
+    const v4Hc = ok(
+      (await service.manageArtifacts(analystA, {
+        action: "run",
+        artifact_id: (
+          (await service.manageArtifacts(analystA, {
+            action: "save",
+            run_id: (
+              await (async () => {
+                await publish("2026-10-v7", { catalog: CATALOG });
+                const r = ok(await certified(service, analystA));
+                await publish("2026-10-v8", { catalog: raisedSnap });
+                return r;
+              })()
+            ).run_id,
+            logic_mode: "pinned",
+            vintage_mode: "pinned",
+          })) as { artifact: { id: string } }
+        ).artifact.id,
+      })) as AnalyzeResult,
+    );
+    assert.equal(v4Hc.rows[0]?.headcount?.suppressed, true);
+    const resaved = (await service.manageArtifacts(analystA, {
+      action: "save",
+      run_id: v4Hc.run_id,
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+    })) as { artifact: { id: string; drift: { closure?: { status: string } } } };
+    assert.equal(resaved.artifact.drift.closure?.status, "drifted");
+
+    // 7. Implicit scan dependencies (dept_path RLS, k-guard count(*) key, survival entity key) stay consistent
+    //    between analyze, card & discovery, and removing structural columns fails closed without losing k_guard.
+    const countOnlyStaff = {
+      mode: "compose" as const,
+      clock: "2026-10",
+      query: {
+        title: "隐式主键计数",
+        steps: [
+          { id: "s", op: "scan", source: "staff", time: "at(clock)" },
+          { id: "m", op: "aggregate", from: "s", by: [], measures: { n: { op: "count" } } },
+        ],
+      },
+    };
+    const countRun = ok(await service.analyze(detailD11, countOnlyStaff));
+    const restrictedKey = structuredClone(CATALOG);
+    (restrictedKey.sources.staff.columns.employee_id as { sensitivity?: string[] }).sensitivity = [
+      "restricted_perf",
+    ];
+    await publish("2026-10-v9", { catalog: restrictedKey });
+    assert.ok(
+      codes(await service.analyze(detailD11, countOnlyStaff)).includes("SENSITIVITY_UNAUTHORIZED"),
+    );
+    await rejectsWith(service.getCrystalPayload(detailD11, countRun.run_id), 403, "FORBIDDEN");
+
+    const restrictedDeptPath = structuredClone(CATALOG);
+    (restrictedDeptPath.sources.staff.columns.dept_path as { sensitivity?: string[] }).sensitivity =
+      ["restricted_perf"];
+    await publish("2026-10-v9b", { catalog: restrictedDeptPath });
+    assert.ok(
+      codes(await service.analyze(detailD11, countOnlyStaff)).includes("SENSITIVITY_UNAUTHORIZED"),
+    );
+    await rejectsWith(service.getCrystalPayload(detailD11, countRun.run_id), 403, "FORBIDDEN");
+
+    // Renaming a k-guarded source's entity_key in V2 fails closed on V1 historical replay (never leaks sub-k count).
+    const guardedLeavers = structuredClone(CATALOG);
+    (guardedLeavers.sources.leavers as { k_anonymity?: number }).k_anonymity = 3;
+    await publish("2026-10-v9c", { catalog: guardedLeavers });
+    const leaverQuery = {
+      mode: "compose" as const,
+      clock: "2026-10",
+      query: {
+        title: "离职人数",
+        steps: [
+          { id: "s", op: "scan", source: "leavers", time: "all_history" },
+          { id: "m", op: "aggregate", from: "s", by: [], measures: { n: { op: "count" } } },
+        ],
+      },
+    };
+    const leaverRun = ok(await service.analyze(analystA, leaverQuery));
+    assert.equal(leaverRun.rows[0]?.n?.suppressed, true);
+    const leaverArt = (await service.manageArtifacts(analystA, {
+      action: "save",
+      run_id: leaverRun.run_id,
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+    })) as { artifact: { id: string } };
+    const renamedKeyLeavers = structuredClone(guardedLeavers);
+    const lc = renamedKeyLeavers.sources.leavers.columns as Record<string, unknown>;
+    lc.employee_key = lc.employee_id;
+    delete lc.employee_id;
+    await publish("2026-10-v9d", { catalog: renamedKeyLeavers });
+    // Keep the physical Parquet schema aligned with V2's renamed entity key column.
+    const v9dParquet = join(dir, "data", "versions", "2026-10-v9d", "leavers.parquet").replaceAll(
+      "'",
+      "''",
+    );
+    const v9dDuck = await DuckDBInstance.create(":memory:");
+    try {
+      const conn = await v9dDuck.connect();
+      try {
+        await conn.run(
+          `COPY (SELECT * EXCLUDE (employee_id), employee_id AS employee_key FROM read_parquet('${v9dParquet}')) TO '${v9dParquet}' (FORMAT parquet)`,
+        );
+      } finally {
+        conn.closeSync();
+      }
+    } finally {
+      v9dDuck.closeSync();
+    }
+    await rejectsWith(service.getCrystalPayload(analystA, leaverRun.run_id), 403, "FORBIDDEN");
+    for (const extra of [{}, { logic_override: "latest" }]) {
+      const replay = (await service.manageArtifacts(analystA, {
+        action: "run",
+        artifact_id: leaverArt.artifact.id,
+        ...extra,
+      })) as AnalyzeResult;
+      assert.ok(codes(replay).includes("REFERENCE_UNKNOWN"));
+    }
+
+    // attach_survival implicit entity key and UNION DISTINCT restricted columns are hidden from discovery & blocked.
+    await publish("2026-10-v10");
+    await writeFile(catPath, JSON.stringify(CATALOG));
+    const distinctUnit = {
+      id: "distinct_staff_count",
+      version: "1",
+      title: "去重在职人数",
+      space: "certified",
+      status: "certified",
+      steps: [
+        { id: "a", op: "scan", source: "staff", time: "at(clock)" },
+        { id: "b", op: "scan", source: "staff", time: "at(clock)" },
+        { id: "u", op: "union", inputs: ["a", "b"], mode: "distinct" },
+        { id: "m", op: "aggregate", from: "u", by: [], measures: { n: { op: "count" } } },
+      ],
+    };
+    const survivalUnit = {
+      id: "active_survival_count",
+      version: "1",
+      title: "在职存续人数",
+      space: "certified",
+      status: "certified",
+      steps: [
+        { id: "s", op: "scan", source: "staff", time: "at(clock)" },
+        {
+          id: "j",
+          op: "attach_survival",
+          from: "s",
+          source: "survival",
+          time: "at(clock)",
+          entity_col: "employee_id",
+          right_prefix: "r_",
+        },
+        {
+          id: "m",
+          op: "aggregate",
+          from: "j",
+          by: [],
+          measures: { n: { op: "count", where: "r_is_active = true" } },
+        },
+      ],
+    };
+    await writeFile(
+      join(dir, "package", "units", "distinct_staff_count.json"),
+      JSON.stringify(distinctUnit),
+    );
+    await writeFile(
+      join(dir, "package", "units", "active_survival_count.json"),
+      JSON.stringify(survivalUnit),
+    );
+    await publish("2026-10-v10b", { catalog: CATALOG });
+    const survQuery = {
+      mode: "compose" as const,
+      clock: "2026-10",
+      query: { title: survivalUnit.title, steps: survivalUnit.steps },
+    };
+    const survRunBefore = ok(await service.analyze(analystA, survQuery));
+    const survArt = (await service.manageArtifacts(analystA, {
+      action: "save",
+      run_id: survRunBefore.run_id,
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+    })) as { artifact: { id: string } };
+    const restrictedSurvKey = structuredClone(CATALOG);
+    (
+      restrictedSurvKey.sources.survival.columns.employee_id as { sensitivity?: string[] }
+    ).sensitivity = ["restricted_perf"];
+    await publish("2026-10-v11", { catalog: restrictedSurvKey });
+    await rejectsWith(service.getCrystalPayload(analystA, survRunBefore.run_id), 403, "FORBIDDEN");
+    assert.ok(
+      codes(await service.analyze(analystA, survQuery)).includes("SENSITIVITY_UNAUTHORIZED"),
+    );
+    for (const extra of [{}, { logic_override: "latest" }]) {
+      const replay = (await service.manageArtifacts(analystA, {
+        action: "run",
+        artifact_id: survArt.artifact.id,
+        ...extra,
+      })) as AnalyzeResult;
+      assert.ok(codes(replay).includes("SENSITIVITY_UNAUTHORIZED"));
+    }
+    await publish("2026-10-v11b");
+    await writeFile(catPath, JSON.stringify(restrictedSurvKey));
+    const analystWs = (await service.discoverWorkspace(analystA)) as {
+      sources: { id: string }[];
+      certified_units: { id: string }[];
+    };
+    const adminWs = (await service.discoverWorkspace(admin)) as {
+      certified_units: { id: string }[];
+    };
+    assert.ok(!analystWs.sources.some((s) => s.id === "survival"));
+    assert.ok(!analystWs.certified_units.some((u) => u.id === "distinct_staff_count"));
+    assert.ok(!analystWs.certified_units.some((u) => u.id === "active_survival_count"));
+    assert.ok(adminWs.certified_units.some((u) => u.id === "distinct_staff_count"));
+    assert.ok(adminWs.certified_units.some((u) => u.id === "active_survival_count"));
+
+    // 8. Deleting default_predicate column or dept_path declaration fails closed on historical replays,
+    //    and revoking staff safe_slice_dimensions (omit / [] / replace) drops sub-k group labels across all surfaces.
+    await writeFile(catPath, JSON.stringify(CATALOG));
+    await publish("2026-10-v12", { catalog: CATALOG });
+    const d11Hc = ok(await certified(service, detailD11));
+    const d11Art = (await service.manageArtifacts(detailD11, {
+      action: "save",
+      run_id: d11Hc.run_id,
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+    })) as { artifact: { id: string } };
+    for (const [tag, mutate] of [
+      [
+        "del_pred",
+        (c: typeof CATALOG) => {
+          delete (c.sources.staff as { default_predicate?: unknown }).default_predicate;
+          delete (c.sources.staff.columns as Record<string, unknown>).employee_type;
+        },
+      ],
+      [
+        "del_path",
+        (c: typeof CATALOG) => {
+          delete (c.sources.staff.org_scope as { dept_path_column?: unknown }).dept_path_column;
+          delete (c.sources.staff.columns as Record<string, unknown>).dept_path;
+        },
+      ],
+    ] as const) {
+      const next = structuredClone(CATALOG);
+      mutate(next);
+      await publish(`2026-10-${tag}`, { catalog: next });
+      await rejectsWith(service.getCrystalPayload(detailD11, d11Hc.run_id), 403, "FORBIDDEN");
+      for (const extra of [{}, { logic_override: "latest" }]) {
+        const replay = (await service.manageArtifacts(detailD11, {
+          action: "run",
+          artifact_id: d11Art.artifact.id,
+          ...extra,
+        })) as AnalyzeResult;
+        assert.ok(codes(replay).includes("REFERENCE_UNKNOWN"));
+      }
+    }
+
+    const levelCounts = {
+      mode: "compose" as const,
+      clock: "2026-10",
+      query: {
+        title: "职级人数",
+        steps: [
+          { id: "s", op: "scan", source: "staff", time: "at(clock)" },
+          {
+            id: "m",
+            op: "aggregate",
+            from: "s",
+            by: ["job_level"],
+            measures: { n: { op: "count" } },
+          },
+        ],
+      },
+    };
+    const publicLevel = structuredClone(CATALOG);
+    (publicLevel.sources.staff as { safe_slice_dimensions?: string[] }).safe_slice_dimensions = [
+      "job_level",
+    ];
+    await publish("2026-10-slice-v1", { catalog: publicLevel });
+    const sliceRun = ok(await service.analyze(detailD11, levelCounts));
+    assert.equal(sliceRun.rows.length, 2);
+    const sliceArt = (await service.manageArtifacts(detailD11, {
+      action: "save",
+      run_id: sliceRun.run_id,
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+    })) as { artifact: { id: string } };
+    for (const [tag, slices] of [
+      ["omit", undefined],
+      ["empty", []],
+      ["replace", ["department_id"]],
+    ] as [string, string[] | undefined][]) {
+      const revoked = structuredClone(CATALOG);
+      if (slices !== undefined)
+        (revoked.sources.staff as { safe_slice_dimensions?: string[] }).safe_slice_dimensions =
+          slices;
+      else
+        delete (revoked.sources.staff as { safe_slice_dimensions?: string[] })
+          .safe_slice_dimensions;
+      await publish(`2026-10-slice-${tag}`, { catalog: revoked });
+      assert.deepEqual(ok(await service.analyze(detailD11, levelCounts)).rows, []);
+      await rejectsWith(service.getCrystalPayload(detailD11, sliceRun.run_id), 403, "FORBIDDEN");
+      for (const extra of [{}, { logic_override: "latest" }]) {
+        const replay = ok(
+          (await service.manageArtifacts(detailD11, {
+            action: "run",
+            artifact_id: sliceArt.artifact.id,
+            ...extra,
+          })) as AnalyzeResult,
+        );
+        assert.deepEqual(replay.rows, []);
+      }
+    }
+
+    // 9. Removing org_scope.dept_id_column in V2 drops department_id from public group keys across
+    //    new queries, cached cards, pinned replays and latest replays, unless explicitly preserved in safe_slice_dimensions.
+    const deptCounts = {
+      mode: "compose" as const,
+      clock: "2026-10",
+      query: {
+        title: "部门人数",
+        steps: [
+          { id: "s", op: "scan", source: "staff", time: "at(clock)" },
+          {
+            id: "m",
+            op: "aggregate",
+            from: "s",
+            by: ["department_id"],
+            measures: { n: { op: "count" } },
+          },
+        ],
+      },
+    };
+    const deptPublicV1 = structuredClone(CATALOG);
+    (deptPublicV1.sources.staff as { safe_slice_dimensions?: string[] }).safe_slice_dimensions = [
+      "department_id",
+    ];
+    await publish("2026-10-dept-v1", { catalog: deptPublicV1 });
+    const deptRun = ok(await service.analyze(viewerB, deptCounts));
+    assert.deepEqual(
+      deptRun.rows.map((r) => [r.department_id?.value, r.n?.value, Boolean(r.n?.suppressed)]),
+      [
+        ["D20", 3, false],
+        ["D21", null, true],
+      ],
+    );
+    const deptArt = (await service.manageArtifacts(viewerB, {
+      action: "save",
+      run_id: deptRun.run_id,
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+    })) as { artifact: { id: string } };
+    for (const [tag, slices] of [
+      ["omit", undefined],
+      ["empty", []],
+      ["replace", ["org_name"]],
+    ] as [string, string[] | undefined][]) {
+      const revoked = structuredClone(CATALOG);
+      delete (revoked.sources.staff.org_scope as { dept_id_column?: string }).dept_id_column;
+      if (slices !== undefined)
+        (revoked.sources.staff as { safe_slice_dimensions?: string[] }).safe_slice_dimensions =
+          slices;
+      else
+        delete (revoked.sources.staff as { safe_slice_dimensions?: string[] })
+          .safe_slice_dimensions;
+      await publish(`2026-10-dept-${tag}`, { catalog: revoked });
+      assert.deepEqual(plain(ok(await service.analyze(viewerB, deptCounts)).rows), [
+        { department_id: "D20", n: 3 },
+      ]);
+      await rejectsWith(service.getCrystalPayload(viewerB, deptRun.run_id), 403, "FORBIDDEN");
+      for (const extra of [{}, { logic_override: "latest" }]) {
+        const replay = ok(
+          (await service.manageArtifacts(viewerB, {
+            action: "run",
+            artifact_id: deptArt.artifact.id,
+            ...extra,
+          })) as AnalyzeResult,
+        );
+        assert.deepEqual(plain(replay.rows), [{ department_id: "D20", n: 3 }]);
+      }
+    }
+    // Positive control: removing dept_id_column while explicitly keeping department_id in safe_slice_dimensions preserves public-key visibility.
+    const keptViaSlice = structuredClone(CATALOG);
+    delete (keptViaSlice.sources.staff.org_scope as { dept_id_column?: string }).dept_id_column;
+    (keptViaSlice.sources.staff as { safe_slice_dimensions?: string[] }).safe_slice_dimensions = [
+      "department_id",
+    ];
+    await publish("2026-10-dept-kept", { catalog: keptViaSlice });
+    assert.equal(ok(await service.analyze(viewerB, deptCounts)).rows.length, 2);
+    const keptCard = await service.getCrystalPayload(viewerB, deptRun.run_id);
+    assert.equal(keptCard.rows.length, 2);
+    const keptReplay = ok(
+      (await service.manageArtifacts(viewerB, {
+        action: "run",
+        artifact_id: deptArt.artifact.id,
+      })) as AnalyzeResult,
+    );
+    assert.equal(keptReplay.rows.length, 2);
+  }));
+
+// v3.5 closed-world axioms: one admissibility boundary across discovery, execution, cards and replays.
+const compose = (steps: unknown[]) => ({
+  mode: "compose",
+  clock: "2026-10",
+  query: { title: "probe", steps },
+});
+const staffScan = { id: "s", op: "scan", source: "staff", time: "at(clock)" };
+const countBy = (from: string, by: string[] = []) => ({
+  id: "m",
+  op: "aggregate",
+  from,
+  by,
+  measures: { n: { op: "count" } },
+});
+const savePinned = async (service: KernelService, p: Principal, runId: string) =>
+  (
+    (await service.manageArtifacts(p, {
+      action: "save",
+      run_id: runId,
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+    })) as { artifact: { id: string } }
+  ).artifact.id;
+const replayArtifact = async (
+  service: KernelService,
+  p: Principal,
+  artifactId: string,
+  extra: Record<string, unknown> = {},
+) =>
+  (await service.manageArtifacts(p, {
+    action: "run",
+    artifact_id: artifactId,
+    ...extra,
+  })) as AnalyzeResult;
+
+test("P0-4: a dept-scoped entity left join never drills into the right side's cropped org", () =>
+  withKernel(async ({ service }) => {
+    const joined = [
+      staffScan,
+      { ...staffScan, id: "r" },
+      {
+        id: "j",
+        op: "left_join",
+        left: "s",
+        right: "r",
+        on: ["employee_id"],
+        right_prefix: "r_",
+        org_attribution: "left",
+      },
+    ];
+    const direct = await service.analyze(
+      detailD11,
+      compose([...joined, countBy("j", ["r_org_name"])]),
+    );
+    assert.deepEqual([...new Set(codes(direct))], ["ORG_ATTRIBUTION_AMBIGUOUS"]);
+    const run = ok(
+      await service.analyze(detailD11, compose([...joined, countBy("j", ["department_id"])])),
+    );
+    const page = await service.inspectRecords(detailD11, {
+      run_id: run.run_id,
+      cell_coordinates: { department_id: "D11" },
+    });
+    assert.ok(page.rows.length > 0);
+    const keys = page.columns.map((c) => c.key);
+    assert.ok(keys.includes("org_name") && keys.includes("r_employee_type"), keys.join(","));
+    assert.ok(!keys.includes("r_org_name"), keys.join(","));
+    assert.ok(page.rows.every((r) => !Object.hasOwn(r, "r_org_name")));
+  }));
+
+for (const mode of ["in-place", "cross-version"] as const)
+  test(`P0-5 (${mode}): a personal reference_key and a score promoted to a slice reject fresh queries, cached cards and pinned replays`, () =>
+    withKernel(async ({ service, publish, dir }) => {
+      if (mode === "cross-version") await publish("2026-12-p05-v1", { catalog: CATALOG });
+      const byLevel = compose([staffScan, countBy("s", ["job_level"])]);
+      const scoreAvg = compose([
+        {
+          id: "s",
+          op: "survey_summarize",
+          source: "pulse",
+          time: "all_history",
+          by: [],
+          measures: { x: { op: "avg", column: "score" } },
+        },
+      ]);
+      const cases = [
+        [byLevel, "IDENTITY_LEAK_FORBIDDEN"],
+        [scoreAvg, "STRICT_ANONYMOUS_FILTER_FORBIDDEN"],
+      ] as const;
+      const runs = [];
+      for (const [query] of cases) {
+        const run = ok(await service.analyze(analystA, query));
+        runs.push({ run, artifact: await savePinned(service, analystA, run.run_id) });
+      }
+      const reclassified = structuredClone(CATALOG);
+      (reclassified.sources.staff.columns.job_level as { identity?: unknown }).identity = {
+        entity: "employee",
+        class: "reference_key",
+      };
+      reclassified.sources.pulse.safe_slice_dimensions.push("score");
+      if (mode === "cross-version") await publish("2026-12-p05-v2", { catalog: reclassified });
+      else await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(reclassified));
+      for (const [i, [query, code]] of cases.entries()) {
+        const { run, artifact } = runs[i]!;
+        assert.ok(codes(await service.analyze(analystA, query)).includes(code), code);
+        await rejectsWith(service.getCrystalPayload(analystA, run.run_id), 403, "FORBIDDEN");
+        if (mode === "in-place")
+          await rejectsWith(replayArtifact(service, analystA, artifact), 409, "CONFLICT");
+        else assert.ok(codes(await replayArtifact(service, analystA, artifact)).includes(code));
+        assert.ok(
+          codes(
+            await replayArtifact(service, analystA, artifact, { logic_override: "latest" }),
+          ).includes(code),
+        );
+      }
+    }));
+
+test("P0-6: a default_predicate reading PII rejects on first execution, is never persisted and is hidden from discovery", () =>
+  withKernel(async ({ service, publish, db, dir }) => {
+    const leaky = structuredClone(CATALOG);
+    leaky.sources.staff.default_predicate = {
+      kind: "binary",
+      op: "neq",
+      left: { kind: "col", name: "employee_name" },
+      right: { kind: "lit", value: "Person 01" },
+    };
+    // In place: the cached card and the latest-logic replay re-check the mutated predicate.
+    const before = ok(await certified(service, analystA));
+    const artifact = await savePinned(service, analystA, before.run_id);
+    await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(leaky));
+    await rejectsWith(service.getCrystalPayload(analystA, before.run_id), 403, "FORBIDDEN");
+    await rejectsWith(replayArtifact(service, analystA, artifact), 409, "CONFLICT");
+    assert.ok(
+      codes(
+        await replayArtifact(service, analystA, artifact, { logic_override: "latest" }),
+      ).includes("PII_UNAUTHORIZED"),
+    );
+    // A published vintage: no viewer (admin included) executes or discovers it.
+    await publish("2026-12-p06", { catalog: leaky });
+    for (const p of [analystA, admin]) {
+      assert.deepEqual([...new Set(codes(await certified(service, p)))], ["PII_UNAUTHORIZED"]);
+      const workspace = await service.discoverWorkspace(p, {});
+      assert.ok(!workspace.certified_units.some((u) => u.id === "headcount_by_org"));
+    }
+    assert.ok(!persistedText(db).includes("Person 01"));
+  }));
+
+test("P1: pinned replays keep their vintage's frozen default_predicate under today's column security", () =>
+  withKernel(async ({ service, publish, dir }) => {
+    await publish("2026-12-p1-v1", { catalog: CATALOG });
+    const v1 = ok(await certified(service, analystA));
+    assert.deepEqual(plain(v1.rows), [{ org_name: "Org A", headcount: 6 }]);
+    const artifact = await savePinned(service, analystA, v1.run_id);
+    const frozen = [{ org_name: "Org A", headcount: 6 }];
+    const predicate = (column: string, value: string) => ({
+      kind: "binary",
+      op: "eq",
+      left: { kind: "col", name: column },
+      right: { kind: "lit", value },
+    });
+    const variants: Record<string, (staff: (typeof CATALOG)["sources"]["staff"]) => void> = {
+      intern: (staff) => {
+        staff.default_predicate = predicate("employee_type", "intern");
+      },
+      perf: (staff) => {
+        staff.default_predicate = predicate("perf_rating", "A");
+      },
+      pii: (staff) => {
+        (staff.columns.employee_type as { pii?: boolean }).pii = true;
+      },
+      restricted: (staff) => {
+        (staff.columns.employee_type as { sensitivity?: string[] }).sensitivity = [
+          "restricted_perf",
+        ];
+      },
+      k8: (staff) => {
+        staff.k_anonymity = 8;
+      },
+    };
+    for (const [name, edit] of Object.entries(variants)) {
+      const current = structuredClone(CATALOG);
+      edit(current.sources.staff);
+      await publish(`2026-12-p1-${name}`, { catalog: current });
+      const fresh = await certified(service, analystA);
+      const card = () => service.getCrystalPayload(analystA, v1.run_id);
+      const replay = await replayArtifact(service, analystA, artifact);
+      if (name === "intern" || name === "perf") {
+        // V2 rewrote its own business predicate: V1 stays reproducible, V2 obeys its own rule.
+        if (name === "perf") assert.ok(codes(fresh).includes("SENSITIVITY_UNAUTHORIZED"));
+        else assert.notDeepEqual(plain(ok(fresh).rows), frozen);
+        assert.deepEqual(plain((await card()).rows), frozen);
+        assert.deepEqual(plain(ok(replay).rows), frozen);
+      } else if (name === "k8") {
+        await rejectsWith(card(), 403, "FORBIDDEN");
+        assert.equal(ok(replay).rows[0]?.headcount?.suppressed, true);
+      } else {
+        // The frozen predicate still reads employee_type, which now carries current security.
+        const code = name === "pii" ? "PII_UNAUTHORIZED" : "SENSITIVITY_UNAUTHORIZED";
+        assert.ok(codes(fresh).includes(code), name);
+        await rejectsWith(card(), 403, "FORBIDDEN");
+        assert.ok(codes(replay).includes(code), name);
+      }
+    }
+    // In place, the active vintage itself changed: the card re-checks it and the pinned logic drifts.
+    await publish("2026-12-p1-live");
+    const live = ok(await certified(service, analystA));
+    const liveArtifact = await savePinned(service, analystA, live.run_id);
+    const perf = structuredClone(CATALOG);
+    perf.sources.staff.default_predicate = predicate("perf_rating", "A");
+    await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(perf));
+    assert.ok(codes(await certified(service, analystA)).includes("SENSITIVITY_UNAUTHORIZED"));
+    await rejectsWith(service.getCrystalPayload(analystA, live.run_id), 403, "FORBIDDEN");
+    await rejectsWith(replayArtifact(service, analystA, liveArtifact), 409, "CONFLICT");
+  }));
+
+test("P2: discovery lists only certified units that pass the aggregated admissibility boundary", () =>
+  withKernel(async ({ service, dir }) => {
+    const unit = (id: string, steps: unknown[]) => ({
+      id,
+      version: "1",
+      status: "certified",
+      space: "certified",
+      title: id,
+      steps,
+    });
+    const leavers = { id: "s", op: "scan", source: "leavers", time: "all_history" };
+    const units = {
+      leaver_types: unit("leaver_types", [leavers, countBy("s", ["leave_type"])]),
+      leaver_rows: unit("leaver_rows", [
+        leavers,
+        { id: "out", op: "select", from: "s", cols: ["leave_type"] },
+      ]),
+      leaver_plugin: unit("leaver_plugin", [
+        leavers,
+        countBy("s", ["leave_type"]),
+        {
+          id: "out",
+          op: "transform_plugin",
+          from: "m",
+          plugin_id: "unregistered_stats",
+          output_schema: { leave_type: { scalar: "string", title: "离职类型" } },
+        },
+      ]),
+    };
+    for (const [id, u] of Object.entries(units))
+      await writeFile(join(dir, "package", "units", `${id}.json`), JSON.stringify(u));
+    const workspace = await service.discoverWorkspace(analystA, {});
+    const listed = new Set(workspace.certified_units.map((u) => u.id));
+    assert.ok(listed.has("leaver_types") && listed.has("headcount_by_org"), [...listed].join(","));
+    assert.ok(!listed.has("leaver_rows"));
+    assert.ok(!listed.has("leaver_plugin"));
+    const rows = await service.analyze(analystA, {
+      mode: "certified",
+      unit_id: "leaver_rows",
+      clock: "2026-10",
+    });
+    assert.ok(!rows.ok);
+    const plug = await service.analyze(analystA, {
+      mode: "certified",
+      unit_id: "leaver_plugin",
+      clock: "2026-10",
+    });
+    assert.ok(codes(plug).includes("PLUGIN_NOT_REGISTERED"));
+  }));
+
+// v3.6: the physical catalog and the live governance policy are orthogonal inputs.
+type DiscoveredSource = {
+  id: string;
+  k_anonymity?: number;
+  columns: { name: string }[];
+  withheld_columns: string[];
+};
+
+test("v3.6: a standalone policy.json governs discovery, execution, cards, replays and the cache key", () =>
+  withKernel(async ({ service, publish, dir }) => {
+    const byLevel = compose([staffScan, countBy("s", ["job_level"])]);
+    await publish("2026-10-pol-v1", { catalog: CATALOG });
+    const run = ok(await service.analyze(admin, byLevel));
+    assert.ok(run.rows.length > 0);
+    const artifact = await savePinned(service, admin, run.run_id);
+
+    // The standalone policy drops `pulse`, revokes `staff.job_level` and raises the staff k.
+    const inline = extractPolicy(defineCatalog(CATALOG));
+    const { pulse: _pulse, ...kept } = inline.sources;
+    const { job_level: _level, ...staffColumns } = kept.staff!.columns;
+    const tightened = {
+      sources: { ...kept, staff: { ...kept.staff!, k_anonymity: 4, columns: staffColumns } },
+    };
+    await publish("2026-10-pol-v2", { catalog: CATALOG, policy: tightened });
+    const discover = async () =>
+      (await service.discoverWorkspace(admin, { include_instructions: true })) as {
+        sources: DiscoveredSource[];
+        instructions: string;
+      };
+    const ws = await discover();
+    assert.ok(!ws.sources.some((s) => s.id === "pulse"));
+    const staff = ws.sources.find((s) => s.id === "staff")!;
+    assert.equal(staff.k_anonymity, 4);
+    const listed = [...staff.columns.map((c) => c.name), ...staff.withheld_columns];
+    assert.ok(listed.includes("department_id") && !listed.includes("job_level"));
+    assert.ok(!ws.instructions.includes("`pulse`") && !ws.instructions.includes("`job_level`"));
+
+    assert.ok(codes(await service.analyze(admin, byLevel)).includes("REFERENCE_UNKNOWN"));
+    await rejectsWith(service.getCrystalPayload(admin, run.run_id), 403, "FORBIDDEN");
+    for (const extra of [{}, { logic_override: "latest" }])
+      assert.ok(
+        codes(await replayArtifact(service, admin, artifact, extra)).includes("REFERENCE_UNKNOWN"),
+      );
+
+    // The policy file is hashed into the publication cache key: an in-place edit reloads it, and a
+    // standalone policy only ever tightens the catalog's inline governance.
+    const policyPath = join(dir, "data", "versions", "2026-10-pol-v2", "package", "policy.json");
+    const looser = {
+      sources: { ...inline.sources, staff: { ...inline.sources.staff!, k_anonymity: 0 } },
+    };
+    await writeFile(policyPath, JSON.stringify(looser));
+    assert.ok(ok(await service.analyze(admin, byLevel)).rows.length > 0);
+    assert.equal((await discover()).sources.find((s) => s.id === "staff")?.k_anonymity, 3);
+    assert.equal(ok(await replayArtifact(service, admin, artifact)).rows.length, run.rows.length);
+
+    await writeFile(policyPath, JSON.stringify({ sources: { staff: { role: "entity_state" } } }));
+    await assert.rejects(
+      service.discoverWorkspace(admin),
+      (e: unknown) =>
+        e instanceof KernelError && e.diagnostics.every((d) => d.code === "CATALOG_INVALID"),
+    );
+  }));
+
+test("v3.6: revoking an org_aggregate dept_id_column keeps its physical grain across replays", () =>
+  withKernel(async ({ service, publish }) => {
+    const plan = (deptScoped: boolean) => {
+      const c = structuredClone(CATALOG);
+      const hc = c.sources.hc_plan as {
+        columns: Record<string, unknown>;
+        org_scope: Record<string, unknown>;
+      };
+      hc.columns.department_id = { scalar: "string", title: "部门" };
+      if (deptScoped) hc.org_scope.dept_id_column = "department_id";
+      return c;
+    };
+    const planScan = { id: "s", op: "scan", source: "hc_plan", time: "at(clock)" };
+    const planned = { t: { op: "sum", column: "planned_headcount" } };
+    const query = (title: string, steps: unknown[]) => ({
+      mode: "compose" as const,
+      clock: "2026-12",
+      query: { title, steps },
+    });
+    const byDept = query("部门编制", [
+      planScan,
+      { id: "m", op: "aggregate", from: "s", by: ["department_id"], measures: planned },
+    ]);
+    const selfJoin = (on: string[]) =>
+      query("编制自关联", [
+        planScan,
+        { ...planScan, id: "r" },
+        { id: "j", op: "inner_join", left: "s", right: "r", on, right_prefix: "r_" },
+        { id: "m", op: "aggregate", from: "j", by: [], measures: planned },
+      ]);
+    const fullGrain = selfJoin([
+      "org_name = org_name",
+      "department_id = department_id",
+      "dept_path = dept_path",
+    ]);
+    const deptRows = [
+      { department_id: "D10", t: 8 },
+      { department_id: "D20", t: 5 },
+    ];
+
+    await publish("2026-12-plan-v1", { catalog: plan(true) });
+    const deptRun = ok(await service.analyze(admin, byDept));
+    assert.deepEqual(plain(deptRun.rows), deptRows);
+    const joinRun = ok(await service.analyze(admin, fullGrain));
+    assert.deepEqual(plain(joinRun.rows), [{ t: 13 }]);
+    const deptArt = await savePinned(service, admin, deptRun.run_id);
+    const joinArt = await savePinned(service, admin, joinRun.run_id);
+
+    // V2 drops `dept_id_column`, revoking `department_id` as a public org key. Pinned V1 replays
+    // keep V1's physical grain (org, dept, dept path, month) and the source survives the meet.
+    await publish("2026-12-plan-v2", { catalog: plan(false) });
+    assert.deepEqual(plain(ok(await replayArtifact(service, admin, deptArt)).rows), deptRows);
+    assert.deepEqual(plain(ok(await replayArtifact(service, admin, joinArt)).rows), [{ t: 13 }]);
+    assert.equal((await service.getCrystalPayload(admin, joinRun.run_id)).rows.length, 1);
+    // The org key alone never proves uniqueness of the plan's org grain.
+    const coarse = await service.analyze(admin, selfJoin(["org_name = org_name"]));
+    assert.deepEqual([...new Set(codes(coarse))], ["ADDITIVITY_VIOLATION"]);
+    assert.deepEqual(plain(ok(await service.analyze(admin, fullGrain)).rows), [{ t: 13 }]);
+  }));
+
+test("v3.6: package load verifies and stamps Parquet storage types and rejects mismatches", () =>
+  withKernel(async ({ service, publish, dir }) => {
+    const metrics = (columns: Record<string, unknown>) => ({
+      sources: {
+        ...CATALOG.sources,
+        metrics: {
+          id: "metrics",
+          title: "组织指标",
+          role: "org_aggregate",
+          table_ref: "metrics.parquet",
+          privacy_tier: "governed_business",
+          time_column: "month",
+          time_grain: "month",
+          org_scope: { org_column: "org_name", context_label: "指标组织" },
+          columns: {
+            month: { scalar: "date", title: "月份" },
+            org_name: { scalar: "string", title: "组织" },
+            total: { scalar: "number", title: "总量", quantity: "stock" },
+            ratio: { scalar: "number", title: "比率", quantity: "rate" },
+            ...columns,
+          },
+        },
+      },
+    });
+    const instance = await DuckDBInstance.create(":memory:");
+    try {
+      const publishMetrics = async (vintage: string, columns: Record<string, unknown> = {}) => {
+        const versionDir = join(dir, "data", "versions", vintage);
+        await mkdir(versionDir, { recursive: true });
+        const conn = await instance.connect();
+        try {
+          await conn.run(
+            `COPY (SELECT DATE '2026-12-01' AS month, 'Org A' AS org_name, CAST(42 AS BIGINT) AS total, CAST(0.5 AS DOUBLE) AS ratio) TO '${join(versionDir, "metrics.parquet").replaceAll("'", "''")}' (FORMAT parquet)`,
+          );
+        } finally {
+          conn.closeSync();
+        }
+        await publish(vintage, { catalog: metrics(columns), watermarks: { metrics: "2026-12" } });
+      };
+      const load = () => loadKernelPackage(instance, join(dir, "package"), join(dir, "data"));
+      const physical = (pkg: Awaited<ReturnType<typeof load>>, id: string) =>
+        Object.fromEntries(
+          Object.entries(pkg.catalog.sources[id]!.columns).map(([n, c]) => [n, c.physical_type]),
+        );
+
+      await publishMetrics("2026-12-phys-v1");
+      const pkg = await load();
+      assert.deepEqual(physical(pkg, "metrics"), {
+        month: "date",
+        org_name: "utf8",
+        total: "int64",
+        ratio: "float64",
+      });
+      assert.deepEqual(physical(pkg, "hc_plan"), {
+        plan_month: "date",
+        org_name: "utf8",
+        dept_path: "utf8",
+        planned_headcount: "int32",
+      });
+      assert.equal(physical(pkg, "survival").is_active, "boolean");
+      const total = ok(
+        await service.analyze(admin, {
+          mode: "compose",
+          clock: "2026-12",
+          query: {
+            title: "总量",
+            steps: [
+              { id: "s", op: "scan", source: "metrics", time: "at(clock)" },
+              {
+                id: "m",
+                op: "aggregate",
+                from: "s",
+                by: [],
+                measures: { t: { op: "sum", column: "total" } },
+              },
+            ],
+          },
+        }),
+      );
+      assert.deepEqual(plain(total.rows), [{ t: 42 }]);
+
+      for (const [vintage, column] of [
+        ["2026-12-phys-scalar", { total: { scalar: "string", title: "总量" } }],
+        [
+          "2026-12-phys-width",
+          { total: { scalar: "number", title: "总量", physical_type: "int32" } },
+        ],
+        [
+          "2026-12-phys-exact",
+          { ratio: { scalar: "number", title: "比率", physical_type: "decimal" } },
+        ],
+      ] as const) {
+        await publishMetrics(vintage, column);
+        const invalid = (e: unknown) =>
+          e instanceof KernelError &&
+          e.diagnostics.length === 1 &&
+          e.diagnostics[0]!.code === "CATALOG_INVALID";
+        await assert.rejects(load(), invalid, vintage);
+        await assert.rejects(service.discoverWorkspace(admin), invalid, vintage);
+      }
+
+      // P0-3 & P1-2: standalone policy role violations fail load, and escaping/dangling/duplicate
+      // policy files never silently fall back to the inline catalog policy.
+      const badSurvivalPolicy = structuredClone(policy);
+      badSurvivalPolicy.sources.survival!.k_anonymity = 5;
+      await publish("2026-12-bad-survival-policy", { catalog: CATALOG, policy: badSurvivalPolicy });
+      await assert.rejects(
+        load(),
+        (e: unknown) =>
+          e instanceof KernelError && e.diagnostics.some((d) => d.code === "CATALOG_INVALID"),
+      );
+
+      // R2 P0: standalone policy cannot promote a plain column into a second `entity_key`.
+      const promotedKeyPolicy = structuredClone(policy);
+      promotedKeyPolicy.sources.staff!.columns.job_level = {
+        pii: false,
+        sensitivity: [],
+        personal_identity: { entity: "employee", class: "entity_key", person_entity: true },
+      };
+      await publish("2026-12-promoted-key-policy", { catalog: CATALOG, policy: promotedKeyPolicy });
+      await assert.rejects(
+        load(),
+        (e: unknown) =>
+          e instanceof KernelError && e.diagnostics.some((d) => d.code === "CATALOG_INVALID"),
+      );
+
+      await publish("2026-12-escaped-policy", { catalog: CATALOG });
+      const pkgDir = join(dir, "data", "versions", "2026-12-escaped-policy", "package");
+      const outside = join(dir, "outside-policy.json");
+      await writeFile(outside, JSON.stringify(policy));
+      await symlink(outside, join(pkgDir, "policy.json"));
+      await assert.rejects(load(), /Path outside root/);
+      await rm(join(pkgDir, "policy.json"));
+      // R2 P1: a dangling/broken `policy.json` symlink fails closed on both load and cache key.
+      await symlink(join(pkgDir, "missing-target.json"), join(pkgDir, "policy.json"));
+      await assert.rejects(load(), { code: "ENOENT" });
+      await assert.rejects(
+        publicationCacheKey(
+          join(dir, "package"),
+          join(dir, "data", "versions", "2026-12-escaped-policy"),
+        ),
+        { code: "ENOENT" },
+      );
+      await rm(join(pkgDir, "policy.json"));
+      await writeFile(join(pkgDir, "policy.json"), JSON.stringify(policy));
+      await writeFile(join(pkgDir, "policy.yml"), JSON.stringify(policy));
+      await assert.rejects(
+        load(),
+        (e: unknown) =>
+          e instanceof KernelError && e.diagnostics.some((d) => d.code === "CATALOG_INVALID"),
+      );
+    } finally {
+      instance.closeSync();
+    }
+  }));

@@ -1,79 +1,38 @@
 import {
   authErrorMessage,
   authStatusMessage,
-  type visibility,
   type AppErrorCode,
   type AppErrorPayload,
-} from "@pa/semantic";
-import { z } from "zod";
+} from "@pa/kernel/protocol";
+import { KernelError } from "@pa/kernel";
 import { APIError } from "better-auth";
-import {
-  ForbiddenError,
-  NotFoundError,
-  ValidationError,
-  EngineError,
-  LimitExceededError,
-  PrivateReportsConflictError,
-} from "../engine/errors.ts";
-import type { Principal } from "../engine/access_control.ts";
-import type { SqliteDatabase } from "../storage/sqlite.ts";
-export const listFilter = z.object({
-  scope: z.enum(["all", "mine", "official", "archived"]).default("all"),
-  search: z.string().optional(),
-});
+import { z } from "zod";
+import { KernelRequestError } from "../kernel/errors.ts";
+import { ForbiddenError, PlatformError } from "../platform/errors.ts";
+import type { Principal } from "../platform/principal.ts";
+
 export function adminOnly(p: Principal) {
   if (p.role !== "admin") throw new ForbiddenError();
 }
-export function authorOnly(p: Principal) {
-  if (p.role === "viewer") throw new ForbiddenError();
-}
-export type Asset = {
-  id: string;
-  owner_id: string;
-  name: string;
-  visibility: z.infer<typeof visibility>;
-  is_official: number;
-  revision: number;
-  archived_at: string | null;
-  created_at: string;
-  updated_at: string;
-};
-export function canRead(p: Principal, row: Asset) {
-  return (
-    row.owner_id === p.userId ||
-    (row.visibility === "shared" && (!row.archived_at || p.role === "admin"))
-  );
-}
-export function readable(p: Principal, row: Asset | undefined): asserts row is Asset {
-  if (!row || !canRead(p, row)) throw new NotFoundError("文档不可用");
-}
-export function editable(p: Principal, row: Asset) {
-  authorOnly(p);
-  if (row.owner_id !== p.userId && !(p.role === "admin" && row.visibility === "shared"))
-    throw new ForbiddenError();
-}
-export function transaction<T>(db: SqliteDatabase, fn: () => T) {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const result = fn();
-    db.exec("COMMIT");
-    return result;
-  } catch (e) {
-    db.exec("ROLLBACK");
-    throw e;
-  }
-}
-const codes: Record<number, AppErrorCode> = {
+
+const CODES: Record<number, AppErrorCode> = {
   400: "VALIDATION_ERROR",
   401: "UNAUTHORIZED",
   403: "FORBIDDEN",
   404: "NOT_FOUND",
   409: "CONFLICT",
   413: "LIMIT_EXCEEDED",
+  415: "VALIDATION_ERROR",
   422: "VALIDATION_ERROR",
   429: "TOO_MANY_REQUESTS",
-  504: "QUERY_TIMEOUT",
+  503: "SERVICE_UNAVAILABLE",
 };
+
+const diagnosticsOf = (
+  diagnostics: readonly { code: string; message: string; suggestion: string }[],
+) => diagnostics.map(({ code, message, suggestion }) => ({ code, message, suggestion }));
+
+/** Maps any request failure to its HTTP status and the console's error payload. */
 export function describeError(e: unknown): { status: number; error: AppErrorPayload } {
   if (e instanceof z.ZodError)
     return {
@@ -89,48 +48,26 @@ export function describeError(e: unknown): { status: number; error: AppErrorPayl
     const status = code === "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL" ? 409 : e.statusCode;
     const message =
       authErrorMessage(code) ?? authStatusMessage(status) ?? "认证请求失败，请检查请求后重试";
-    return { status, error: { code: codes[status] ?? "INTERNAL_ERROR", message } };
+    return { status, error: { code: CODES[status] ?? "INTERNAL_ERROR", message } };
   }
-  if (e instanceof EngineError) {
-    const status = e.status;
+  if (e instanceof KernelError)
     return {
-      status,
+      status: 422,
       error: {
-        code:
-          e instanceof LimitExceededError
-            ? "LIMIT_EXCEEDED"
-            : e instanceof PrivateReportsConflictError
-              ? "private_reports_on_shared_board"
-              : (codes[status] ?? "INTERNAL_ERROR"),
-        message: e.message,
-        ...(e instanceof ValidationError && e.diagnostics && { diagnostics: e.diagnostics }),
-        ...(e instanceof LimitExceededError && { details: { limit: e.limit, actual: e.actual } }),
-        ...(e instanceof PrivateReportsConflictError && {
-          details: e.details,
-        }),
+        code: "VALIDATION_ERROR",
+        message: "分析单元未通过内核校验",
+        diagnostics: diagnosticsOf(e.diagnostics),
       },
     };
-  }
+  if (e instanceof PlatformError)
+    return {
+      status: e.status,
+      error: {
+        code: CODES[e.status] ?? "INTERNAL_ERROR",
+        message: e.message,
+        ...(e instanceof KernelRequestError &&
+          e.diagnostics?.length && { diagnostics: diagnosticsOf(e.diagnostics) }),
+      },
+    };
   return { status: 500, error: { code: "INTERNAL_ERROR", message: "服务暂时不可用" } };
-}
-export function listAssets(
-  db: SqliteDatabase,
-  table: "report" | "board",
-  p: Principal,
-  input: unknown,
-) {
-  const { scope, search } = listFilter.parse(input);
-  const archived = scope === "archived";
-  const access = archived
-    ? "(owner_id=? OR (?='admin' AND visibility='shared'))"
-    : "(owner_id=? OR visibility='shared')";
-  return db
-    .prepare(`SELECT id FROM ${table}
-    WHERE ${access} AND archived_at IS ${archived ? "NOT NULL" : "NULL"}
-      AND (?<>'mine' OR owner_id=?) AND (?<>'official' OR is_official=1)
-      AND instr(lower(name),lower(?))>0
-    ORDER BY updated_at DESC,id`)
-    .all(p.userId, ...(archived ? [p.role] : []), scope, p.userId, scope, search ?? "") as {
-    id: string;
-  }[];
 }

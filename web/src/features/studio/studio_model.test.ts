@@ -1,0 +1,230 @@
+import { describe, expect, test } from "bun:test";
+import type { AgentSessionView, CrystalBoxPayload } from "@pa/kernel/protocol";
+import {
+  applyAgentEvent,
+  assistantTurn,
+  defaultPinForm,
+  parseLiftParamDrafts,
+  saveArtifactInput,
+  suggestAssertion,
+  turnsFromSession,
+  userTurn,
+  validateStudioSearch,
+} from "./studio_model";
+
+const payload = {
+  run_id: "run_1",
+  trust_badge: "derived",
+  unit_id: "active_headcount",
+  unit_version: "1.0.0",
+  title: "在职人数",
+  clock: { kind: "latest" },
+  columns: [
+    { key: "period_month", title: "月份", scalar: "string", role: "clock", suppressible: false },
+    { key: "org_name", title: "组织", scalar: "string", role: "dimension", suppressible: false },
+    { key: "headcount", title: "人数", scalar: "number", role: "measure", suppressible: true },
+  ],
+  rows: [
+    {
+      period_month: { value: "2026-11" },
+      org_name: { value: "Org A" },
+      headcount: { value: null, suppressed: true },
+    },
+    {
+      period_month: { value: "2026-11" },
+      org_name: { value: "Org B" },
+      headcount: { value: 42 },
+    },
+  ],
+} as unknown as CrystalBoxPayload;
+
+describe("studio_model", () => {
+  test("validateStudioSearch 只保留非空字符串参数", () => {
+    expect(validateStudioSearch({ unit: " active_headcount ", artifact: 3, fork: "" })).toEqual({
+      unit: "active_headcount",
+    });
+  });
+
+  test("applyAgentEvent 累积文本、更新工具状态并去重卡片", () => {
+    let turns = [userTurn("u1", "在职人数"), assistantTurn("a1")];
+    turns = applyAgentEvent(turns, { type: "text_delta", delta: "正在" });
+    turns = applyAgentEvent(turns, { type: "text_delta", delta: "分析" });
+    turns = applyAgentEvent(turns, {
+      type: "tool_status",
+      call_id: "c1",
+      tool: "analyze",
+      title: "运行分析",
+      status: "running",
+    });
+    turns = applyAgentEvent(turns, {
+      type: "tool_status",
+      call_id: "c1",
+      tool: "analyze",
+      title: "运行分析",
+      status: "succeeded",
+    });
+    turns = applyAgentEvent(turns, { type: "card", run_id: "run_1", payload });
+    turns = applyAgentEvent(turns, { type: "card", run_id: "run_1", payload });
+    turns = applyAgentEvent(turns, { type: "error", code: "MODEL_ERROR", message: "模型超时" });
+    const last = turns.at(-1);
+    expect(last?.text).toBe("正在分析");
+    expect(last?.tools).toEqual([{ call_id: "c1", title: "运行分析", status: "succeeded" }]);
+    expect(last?.cards.map((c) => c.run_id)).toEqual(["run_1"]);
+    expect(last?.error).toBe("模型超时");
+    expect(turns[0]?.text).toBe("在职人数");
+  });
+
+  test("saveArtifactInput 仅在相对时点模式下携带 relative_clock", () => {
+    const form = defaultPinForm(payload);
+    expect(saveArtifactInput("run_1", form)).toEqual({
+      run_id: "run_1",
+      title: "在职人数",
+      visibility: "private",
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+      clock_mode: "fixed",
+    });
+    expect(
+      saveArtifactInput("run_1", {
+        ...form,
+        clock_mode: "relative",
+        relative: { kind: "trailing", count: 12, unit: "month" },
+      }).relative_clock,
+    ).toEqual({ kind: "trailing", count: 12, unit: "month" });
+  });
+
+  test("suggestAssertion 跳过被抑制单元格并以时点与维度定位行", () => {
+    expect(suggestAssertion(payload)).toEqual({
+      id: "headcount_baseline",
+      description: "人数与认证时的取值一致",
+      column: "headcount",
+      row_where: { period_month: "2026-11", org_name: "Org B" },
+      expect: 42,
+    });
+  });
+
+  test("turnsFromSession 保留 redacted 标记与不可用卡片说明", () => {
+    const session: AgentSessionView = {
+      id: "s1",
+      title: "历史对话",
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: "2026-11-01T00:00:00Z",
+      turns: [
+        {
+          id: 1,
+          role: "user",
+          content: "在职人数",
+          created_at: "2026-11-01T00:00:00Z",
+          cards: [],
+        },
+        {
+          id: 2,
+          role: "assistant",
+          content: "当前账号权限或治理策略已变更，该历史回复已隐藏",
+          redacted: true,
+          created_at: "2026-11-01T00:00:01Z",
+          cards: [{ run_id: "run_1", unavailable: true, reason: "该卡片已过期" }],
+        },
+      ],
+    };
+    expect(turnsFromSession(session)).toEqual([
+      {
+        key: "turn-1",
+        role: "user",
+        text: "在职人数",
+        tools: [],
+        cards: [],
+        redacted: false,
+      },
+      {
+        key: "turn-2",
+        role: "assistant",
+        text: "当前账号权限或治理策略已变更，该历史回复已隐藏",
+        tools: [],
+        cards: [{ run_id: "run_1", payload: null, reason: "该卡片已过期" }],
+        redacted: true,
+      },
+    ]);
+  });
+
+  test("parseLiftParamDrafts 校验参数名、类型值转换与可选节点限定", () => {
+    expect(parseLiftParamDrafts([])).toEqual({ ok: true, value: [] });
+    expect(
+      parseLiftParamDrafts([
+        {
+          key: "1",
+          name: "target_city",
+          type: "string",
+          title: "目标城市",
+          valueText: "上海",
+          nodeIdsText: "filter_city, base",
+        },
+        {
+          key: "2",
+          name: "hire_year",
+          type: "year",
+          title: "入职年份",
+          valueText: "2025",
+          nodeIdsText: "",
+        },
+        {
+          key: "3",
+          name: "include_intern",
+          type: "boolean",
+          title: "包含实习生",
+          valueText: "false",
+          nodeIdsText: "",
+        },
+      ]),
+    ).toEqual({
+      ok: true,
+      value: [
+        {
+          name: "target_city",
+          type: "string",
+          title: "目标城市",
+          value: "上海",
+          node_ids: ["filter_city", "base"],
+        },
+        { name: "hire_year", type: "year", title: "入职年份", value: 2025 },
+        { name: "include_intern", type: "boolean", title: "包含实习生", value: false },
+      ],
+    });
+    expect(
+      parseLiftParamDrafts([
+        {
+          key: "1",
+          name: "BadName",
+          type: "string",
+          title: "标题",
+          valueText: "x",
+          nodeIdsText: "",
+        },
+      ]).ok,
+    ).toBe(false);
+    expect(
+      parseLiftParamDrafts([
+        {
+          key: "1",
+          name: "hire_year",
+          type: "year",
+          title: "年份",
+          valueText: "2025.5",
+          nodeIdsText: "",
+        },
+      ]).ok,
+    ).toBe(false);
+    expect(
+      parseLiftParamDrafts([
+        {
+          key: "1",
+          name: "flag",
+          type: "boolean",
+          title: "开关",
+          valueText: "yes",
+          nodeIdsText: "",
+        },
+      ]).ok,
+    ).toBe(false);
+  });
+});

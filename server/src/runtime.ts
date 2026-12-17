@@ -1,48 +1,63 @@
 import { join } from "node:path";
+import { createOpenAiCompatibleProvider, KernelAgentService } from "./agent/index.ts";
 import { readConfig, type Config } from "./config.ts";
-import { createAuthentication, openAuth } from "./core/auth.ts";
-import { openSqlite } from "./storage/sqlite.ts";
+import { type Accounts, createAuthentication, openAuth } from "./core/auth.ts";
+import { createPlatformServices } from "./core/services.ts";
+import { KernelBoardService } from "./kernel/boards.ts";
+import { deriveWidgetSecret } from "./kernel/mcp.ts";
+import { KernelService } from "./kernel/service.ts";
+import { createKernelToolSurface } from "./kernel/tools.ts";
 import { migrateDatabase } from "./storage/migrator.ts";
-import { loadSemanticPackage } from "./engine/package_loader.ts";
-import { createDuckDbEngine, type DuckDbEngine } from "./engine/snapshot_manager.ts";
-import { createServices } from "./core/services.ts";
-import { createCapabilities } from "./capabilities/registry.ts";
+import { openSqlite } from "./storage/sqlite.ts";
 
+/**
+ * The single-kernel runtime: one `KernelService` over the configured semantic package, its boards,
+ * the optional built-in agent (only when a model endpoint is configured) and the account services
+ * validated by the kernel's live governance.
+ */
 export async function openRuntime(config: Config = readConfig()) {
   const db = await openSqlite(join(config.serverDataDir, "app.db"));
-  let engine: DuckDbEngine | undefined,
-    authentication: Awaited<ReturnType<typeof openAuth>> | undefined;
+  let kernel: KernelService | undefined, accounts: Accounts | undefined;
   async function close() {
     try {
-      await engine?.close();
+      kernel?.close();
     } finally {
-      authentication?.db.close();
+      accounts?.db.close();
       db.close();
     }
   }
   try {
     await migrateDatabase(db);
-    const catalog = await loadSemanticPackage(config.packageDir);
-    engine = await createDuckDbEngine({
-      catalog,
+    const live = await KernelService.open({
+      db,
+      packageDir: config.packageDir,
       dataDir: config.dataDir,
       memoryLimit: config.memoryLimit,
       threads: config.threads,
-      queryTimeoutMs: config.queryTimeoutMs,
-      pollIntervalMs: config.pollIntervalMs,
     });
-    authentication = config.authSecret ? await openAuth(config) : undefined;
-    const auth = authentication?.auth;
-    const services = createServices(db, engine, config.baseUrl, authentication);
-    const identity = createAuthentication(config, db, catalog, auth);
+    kernel = live;
+    accounts = config.authSecret ? await openAuth(config) : undefined;
+    const governance = live.governance();
     return {
       db,
-      engine,
       config,
-      auth,
-      services,
-      identity,
-      capabilities: createCapabilities(services, config.baseUrl),
+      kernel: live,
+      widgetSecret: deriveWidgetSecret(config.authSecret),
+      boards: new KernelBoardService({ db, kernel: live }),
+      agent: config.agent
+        ? new KernelAgentService({
+            surface: createKernelToolSurface(live),
+            provider: createOpenAiCompatibleProvider(config.agent),
+            db,
+            resolveCard: (principal, runId) => live.getCrystalPayload(principal, runId),
+            snapshotViewer: (principal) => live.viewerSnapshot(principal),
+            viewerCovers: (principal, recorded) => live.viewerCovers(principal, recorded),
+            maxSteps: config.agent.maxSteps,
+          })
+        : undefined,
+      auth: accounts?.auth,
+      identity: createAuthentication(config, db, governance, accounts?.auth),
+      ...createPlatformServices(db, governance, accounts),
       close,
     };
   } catch (e) {

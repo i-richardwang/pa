@@ -1,7 +1,8 @@
-import type { CatalogDto, OrgScope } from "@pa/semantic";
+import type { KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
 import type { ReactElement } from "react";
+import { formatSensitiveScope, ROLE_LABELS } from "#/features/auth";
+import type { GrantableSensitivity } from "#/queries";
 import {
-  Badge,
   Checkbox,
   Hint,
   OrgTree,
@@ -12,13 +13,9 @@ import {
   SelectValue,
   SheetSection,
 } from "#/ui/index";
+import type { UserRole } from "./users_guard";
 import {
-  formatAllowedRolesHint,
-  isSensitiveDomainAllowedForRole,
-  type SensitiveDomainDef,
-  type UserRole,
-} from "./users_guard";
-import {
+  isDomainGrantableForRole,
   ORG_SCOPE_MODE_OPTIONS,
   resolveOrgScopeForMode,
   toggleSensitiveScope,
@@ -34,7 +31,7 @@ export function OrgScopeFields({
   label: string;
   orgScope: OrgScope;
   onChange: (next: OrgScope) => void;
-  directory: CatalogDto["org_directory"] | undefined;
+  directory: KernelOrgDirectoryView | undefined;
   maxHeightClassName: string;
 }): ReactElement {
   const isEmptyScope =
@@ -83,6 +80,7 @@ export function OrgScopeFields({
   );
 }
 
+/** Sensitivity domains of the live governance; domains with `allowed_roles` lock out ineligible roles. */
 export function SensitiveScopesEditor({
   domains,
   role,
@@ -90,7 +88,7 @@ export function SensitiveScopesEditor({
   onChange,
   idPrefix,
 }: {
-  domains: readonly SensitiveDomainDef[];
+  domains: readonly GrantableSensitivity[];
   role: UserRole;
   selectedScopes: readonly string[];
   onChange: (next: string[]) => void;
@@ -101,23 +99,22 @@ export function SensitiveScopesEditor({
   return (
     <div className="flex flex-col gap-2">
       {domains.map((domain) => {
-        const allowed = isSensitiveDomainAllowedForRole(domain, role);
-        const roleHint = formatAllowedRolesHint(domain);
-        const checked = allowed && selectedScopes.includes(domain.id);
         const inputId = `${idPrefix}-scope-${domain.id}`;
-
+        const allowed = isDomainGrantableForRole(domain, role);
+        const roleHint = domain.allowed_roles
+          ? `仅限${domain.allowed_roles.map((r) => ROLE_LABELS[r]).join("、")}`
+          : null;
         return (
           <label
-            className={
-              allowed
-                ? "flex cursor-pointer items-start gap-2.5 rounded-md border border-trans-10 px-3 py-2.5 transition-colors hover:bg-trans-5"
-                : "flex cursor-not-allowed items-start gap-2.5 rounded-md border border-trans-10 bg-surface-tertiary px-3 py-2.5 opacity-60"
-            }
+            className={`flex items-start gap-2.5 rounded-md border border-trans-10 px-3 py-2.5 transition-colors ${
+              allowed ? "cursor-pointer hover:bg-trans-5" : "cursor-not-allowed opacity-50"
+            }`}
             htmlFor={inputId}
             key={domain.id}
+            title={!allowed && roleHint ? roleHint : undefined}
           >
             <Checkbox
-              checked={checked}
+              checked={allowed && selectedScopes.includes(domain.id)}
               className="mt-0.5"
               disabled={!allowed}
               id={inputId}
@@ -128,12 +125,12 @@ export function SensitiveScopesEditor({
             />
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-book text-primary text-xs">{domain.title}</span>
-                {roleHint ? <Badge>{roleHint}</Badge> : null}
+                <span className="font-book text-primary text-xs">
+                  {formatSensitiveScope(domain.id)}
+                </span>
+                {roleHint ? <span className="text-secondary text-2xs">{roleHint}</span> : null}
               </div>
-              {domain.description ? (
-                <span className="text-secondary text-2xs leading-5">{domain.description}</span>
-              ) : null}
+              <span className="font-mono text-secondary text-2xs">{domain.id}</span>
             </div>
           </label>
         );

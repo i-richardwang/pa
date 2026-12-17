@@ -1,37 +1,48 @@
 import { join } from "node:path";
 import { readConfig } from "../config.ts";
-import { openAuth } from "../core/auth.ts";
-import { createUserService } from "../core/user_service.ts";
+import { type Auth, openAuth } from "../core/auth.ts";
 import { createKeyService } from "../core/key_service.ts";
-import { loadSemanticPackage } from "../engine/package_loader.ts";
-import { openSqlite } from "../storage/sqlite.ts";
+import { createUserService } from "../core/user_service.ts";
+import { KernelService } from "../kernel/service.ts";
+import type { GovernanceDirectory } from "../platform/governance.ts";
 import { migrateDatabase } from "../storage/migrator.ts";
+import { openSqlite, type SqliteDatabase } from "../storage/sqlite.ts";
 
+/** Runs `fn` against the configured account store, validated by the live governance policy. */
 export async function withAccounts<T>(
   fn: (context: {
-    auth: Awaited<ReturnType<typeof openAuth>>["auth"];
+    auth: Auth;
+    db: SqliteDatabase;
+    governance: GovernanceDirectory;
     users: ReturnType<typeof createUserService>;
     keys: ReturnType<typeof createKeyService>;
-    db: Awaited<ReturnType<typeof openSqlite>>;
-    catalog: Awaited<ReturnType<typeof loadSemanticPackage>>;
   }) => Promise<T>,
 ) {
-  const config = readConfig(),
-    catalog = await loadSemanticPackage(config.packageDir),
-    db = await openSqlite(join(config.serverDataDir, "app.db"));
+  const config = readConfig();
+  const db = await openSqlite(join(config.serverDataDir, "app.db"));
   try {
     await migrateDatabase(db);
-    const accounts = await openAuth(config);
+    const kernel = await KernelService.open({
+      db,
+      packageDir: config.packageDir,
+      dataDir: config.dataDir,
+    });
     try {
-      return await fn({
-        auth: accounts.auth,
-        db,
-        catalog,
-        users: createUserService(db, catalog, accounts.auth),
-        keys: createKeyService(accounts.auth),
-      });
+      const accounts = await openAuth(config);
+      try {
+        const governance = kernel.governance();
+        return await fn({
+          auth: accounts.auth,
+          db,
+          governance,
+          users: createUserService(db, governance, accounts.auth),
+          keys: createKeyService(accounts.auth),
+        });
+      } finally {
+        accounts.db.close();
+      }
     } finally {
-      accounts.db.close();
+      kernel.close();
     }
   } finally {
     db.close();

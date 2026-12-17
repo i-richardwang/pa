@@ -1,0 +1,66 @@
+id: q12_engagement_favorability
+title: Q12 敬业度核心题项认同度
+description: 基于强匿名 Q12 调研（k = 5），通过作答高分换算计算最新一期 Q01（工作期望清晰）与 Q12（学习与成长）的 Top-2 Box 认同度（4–5 分占比），严守序数评分不可求均值的公理。
+version: "1"
+status: certified
+space: certified
+params: []
+steps:
+  - id: q12_summary
+    label: 按组织汇总最新一期 Q12 核心题项认同度
+    op: survey_summarize
+    source: q12_survey
+    time: latest_on_or_before(clock)
+    answer_derive:
+      q01_top2:
+        expr: "CASE WHEN q01_score >= 4 THEN 1 ELSE 0 END"
+        title: Q01 高分认同（4-5分）
+      q12_top2:
+        expr: "CASE WHEN q12_score >= 4 THEN 1 ELSE 0 END"
+        title: Q12 高分认同（4-5分）
+    by:
+      - organization_name
+    measures:
+      respondents:
+        op: count
+        title: 有效答卷人数
+      q01_favorability:
+        op: safe_ratio
+        title: Q01 工作期望清晰认同度
+        numerator:
+          op: count
+          where: "q01_top2 = 1"
+        denominator:
+          op: count
+          where: "q01_score IS NOT NULL"
+      q12_favorability:
+        op: safe_ratio
+        title: Q12 学习与成长认同度
+        numerator:
+          op: count
+          where: "q12_top2 = 1"
+        denominator:
+          op: count
+          where: "q12_score IS NOT NULL"
+output: q12_summary
+assertions:
+  - id: q01_favorability_product_tech_2026_09
+    description: 2026 年 9 月期产品与技术事业部 Q01 工作期望清晰认同度约 83.17%
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 产品与技术事业部
+    column: q01_favorability
+    expect: 0.831683
+    tolerance: 0.0001
+  - id: q12_favorability_product_tech_2026_09
+    description: 2026 年 9 月期产品与技术事业部 Q12 学习与成长认同度约 78.47%
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 产品与技术事业部
+    column: q12_favorability
+    expect: 0.784653
+    tolerance: 0.0001

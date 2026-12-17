@@ -1,23 +1,21 @@
 import { LoadingMark } from "@pa/result-view";
-import type { BusinessTermDto, CatalogDto } from "@pa/semantic";
+import type { BusinessTerm } from "@pa/kernel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { ArchiveIcon, PencilIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
 import { type ReactElement, useMemo, useState } from "react";
-import {
-  filterBusinessTerms,
-  formatTermAliases,
-  resolveTermMembers,
-  TermEditorDialog,
-} from "#/features/catalog";
 import { errorText } from "#/lib/errors";
-import { termsQueryOptions, useArchiveTermMutation, useRestoreTermMutation } from "#/queries";
+import {
+  certifiedUnitsQueryOptions,
+  termsQueryOptions,
+  useSetTermArchivedMutation,
+  workspaceQueryOptions,
+} from "#/queries";
 import {
   Alert,
   AlertTitle,
   Badge,
   EmptyPanel,
   HeaderTextAction,
-  ListCategoryPill,
   ListControlBar,
   ListControlSearch,
   ListSegment,
@@ -35,6 +33,14 @@ import {
   toastWithUndo,
   useSetTitlebarActions,
 } from "#/ui/index";
+import { TermEditorDialog } from "./TermEditorDialog";
+import {
+  buildTermMemberOptions,
+  filterBusinessTerms,
+  formatTermAliases,
+  resolveTermMembers,
+  TERM_MEMBER_KIND_LABELS,
+} from "./term_helpers";
 import { formatAdminDateTime } from "./users_guard";
 
 type TermArchiveFilter = "active" | "archived" | "all";
@@ -45,23 +51,27 @@ const ARCHIVE_FILTER_OPTIONS: ReadonlyArray<{ value: TermArchiveFilter; label: s
   { value: "all", label: "全部" },
 ];
 
-export function TermsAdminPanel({
-  catalog,
-  onNavigateCatalog,
-}: {
-  catalog: CatalogDto | null;
-  onNavigateCatalog?: (tab: "metrics" | "dimensions", itemId: string) => void;
-}): ReactElement {
+export function TermsAdminPanel(): ReactElement {
   const [filter, setFilter] = useState<TermArchiveFilter>("active");
   const [keyword, setKeyword] = useState("");
-  const [editorState, setEditorState] = useState<{ open: boolean; term: BusinessTermDto | null }>({
+  const [editorState, setEditorState] = useState<{ open: boolean; term: BusinessTerm | null }>({
     open: false,
     term: null,
   });
 
-  const termsQuery = useQuery(termsQueryOptions({ scope: "admin" }));
-  const archiveMutation = useArchiveTermMutation();
-  const restoreMutation = useRestoreTermMutation();
+  const termsQuery = useQuery(termsQueryOptions);
+  const workspaceQuery = useQuery(workspaceQueryOptions);
+  const unitsQuery = useQuery(certifiedUnitsQueryOptions);
+  const archiveMutation = useSetTermArchivedMutation();
+  const memberById = useMemo(
+    () =>
+      new Map(
+        buildTermMemberOptions(workspaceQuery.data?.sources ?? [], unitsQuery.data ?? []).map(
+          (option) => [option.id, option],
+        ),
+      ),
+    [workspaceQuery.data, unitsQuery.data],
+  );
 
   const error = errorText(termsQuery.error);
 
@@ -84,17 +94,17 @@ export function TermsAdminPanel({
       if (filter === "archived") return term.archived_at !== null;
       return true;
     });
-    return filterBusinessTerms(byStatus, catalog, keyword);
-  }, [termsQuery.data, filter, catalog, keyword]);
+    return filterBusinessTerms(byStatus, keyword);
+  }, [termsQuery.data, filter, keyword]);
 
-  function handleArchive(term: BusinessTermDto): void {
+  function handleArchive(term: BusinessTerm): void {
     archiveMutation.mutate(
-      { id: term.id },
+      { id: term.id, archived: true },
       {
         onSuccess: () => {
           toastWithUndo({
             title: `已归档术语「${term.name}」`,
-            undo: () => restoreMutation.mutateAsync({ id: term.id }),
+            undo: () => archiveMutation.mutateAsync({ id: term.id, archived: false }),
           });
         },
         onError: (reason) => toastMutationFailure("归档术语失败", reason),
@@ -102,14 +112,14 @@ export function TermsAdminPanel({
     );
   }
 
-  function handleRestore(term: BusinessTermDto): void {
-    restoreMutation.mutate(
-      { id: term.id },
+  function handleRestore(term: BusinessTerm): void {
+    archiveMutation.mutate(
+      { id: term.id, archived: false },
       {
         onSuccess: () => {
           toastWithUndo({
             title: `已恢复术语「${term.name}」`,
-            undo: () => archiveMutation.mutateAsync({ id: term.id }),
+            undo: () => archiveMutation.mutateAsync({ id: term.id, archived: true }),
           });
         },
         onError: (reason) => toastMutationFailure("恢复术语失败", reason),
@@ -174,7 +184,7 @@ export function TermsAdminPanel({
           </TableHeader>
           <TableBody>
             {visibleTerms.map((term) => {
-              const resolvedMembers = resolveTermMembers(term, catalog);
+              const resolvedMembers = resolveTermMembers(term, memberById);
               const isArchived = term.archived_at !== null;
               return (
                 <TableRow key={term.id}>
@@ -201,27 +211,16 @@ export function TermsAdminPanel({
                     <div className="flex flex-wrap gap-1">
                       {resolvedMembers.length > 0 ? (
                         resolvedMembers.map((member) =>
-                          member.status === "offline" ? (
+                          member.offline ? (
                             <Badge key={member.id} variant="warning">
-                              {member.title === "已下线成员"
-                                ? "已下线"
-                                : `${member.title} · 已下线`}
+                              {`${member.title} · 已下线`}
                             </Badge>
-                          ) : (member.kind === "measure" || member.kind === "dimension") &&
-                            onNavigateCatalog ? (
-                            <ListCategoryPill
-                              key={member.id}
-                              onClick={() =>
-                                onNavigateCatalog(
-                                  member.kind === "dimension" ? "dimensions" : "metrics",
-                                  member.id,
-                                )
-                              }
-                            >
-                              {member.title}
-                            </ListCategoryPill>
                           ) : (
-                            <Badge key={member.id}>{member.title}</Badge>
+                            <Badge key={member.id}>
+                              {member.kind
+                                ? `${TERM_MEMBER_KIND_LABELS[member.kind]} · ${member.title}`
+                                : member.title}
+                            </Badge>
                           ),
                         )
                       ) : (
@@ -261,7 +260,6 @@ export function TermsAdminPanel({
       )}
 
       <TermEditorDialog
-        catalog={catalog}
         onOpenChange={(open) => setEditorState((prev) => ({ ...prev, open }))}
         open={editorState.open}
         term={editorState.term}

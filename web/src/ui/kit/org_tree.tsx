@@ -1,5 +1,9 @@
 import { LoadingMark } from "@pa/result-view";
-import type { CatalogDto, OrgSelection } from "@pa/semantic";
+import type {
+  KernelOrgDepartment,
+  KernelOrgDirectoryView,
+  OrgSelection,
+} from "@pa/kernel/protocol";
 import { ChevronDownIcon, ChevronRightIcon, SearchIcon, XIcon } from "lucide-react";
 import type * as React from "react";
 import { useId, useMemo, useState } from "react";
@@ -13,8 +17,8 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "#/ui/primitive
 import { Input } from "#/ui/primitives/input";
 import { ScrollArea } from "#/ui/primitives/scroll-area";
 
-export type OrgDirectory = CatalogDto["org_directory"];
-export type OrgDepartment = OrgDirectory["departments"][number];
+export type OrgDirectory = KernelOrgDirectoryView;
+export type OrgDepartment = KernelOrgDepartment;
 
 type DepartmentChildren = Map<string | null, OrgDepartment[]>;
 
@@ -264,7 +268,11 @@ export function OrgTree({
                 const { department_id: id, department_name: name } = dept;
                 const hasChildren = children.has(id);
                 const open = matches ? matches.children.has(id) : expanded.has(id);
-                const covered = dept.covered_by.some((ancestor) => selectedDepts.has(ancestor));
+                // A selected ancestor already grants this department through its id path.
+                const covered = dept.department_id_path
+                  .split("/")
+                  .slice(0, -1)
+                  .some((ancestor) => selectedDepts.has(ancestor));
                 const inputId = `${baseId}-dept-${id}`;
                 return (
                   <li

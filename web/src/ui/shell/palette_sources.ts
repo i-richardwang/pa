@@ -1,54 +1,28 @@
-import type { BoardDto, CatalogDto, QueryRunListItemDto, ReportDto } from "@pa/semantic";
-import { queryRunTitle } from "#/lib/query_history";
+import type { ArtifactView, BoardSummary, CertifiedUnitView } from "@pa/kernel/protocol";
 import type { PaletteSources } from "./palette_item";
 
+/** Palette entries from loaded lists; `undefined` means still loading and renders a placeholder. */
 export function buildPaletteSources({
-  catalog,
+  units,
   boards,
-  reports,
-  analyses,
-  catalogFailed,
+  artifacts,
   isLoading,
 }: {
-  catalog?: CatalogDto;
-  boards?: BoardDto[];
-  reports?: ReportDto[];
-  analyses?: QueryRunListItemDto[];
-  catalogFailed: boolean;
+  units?: readonly CertifiedUnitView[];
+  boards?: readonly BoardSummary[];
+  artifacts?: readonly ArtifactView[];
   isLoading: boolean;
 }): PaletteSources {
-  const catalogPlaceholder = catalogFailed ? [] : null;
   return {
-    boards: boards?.map((board) => ({ id: board.id, name: board.name })) ?? null,
-    reports: reports?.map((report) => ({ id: report.id, name: report.name })) ?? null,
-    analyses:
-      analyses?.map((run) => ({
-        id: run.run_id,
-        title: queryRunTitle(run.query, run.title, catalog),
+    units:
+      units?.map((unit) => ({
+        id: unit.id,
+        title: unit.title,
+        description: unit.description ?? "",
       })) ?? null,
-    measures:
-      catalog?.measures.map((measure) => ({
-        id: measure.id,
-        title: measure.title,
-      })) ?? catalogPlaceholder,
-    dimensions:
-      catalog?.dimensions.map((dimension) => ({
-        id: dimension.id,
-        title: dimension.title,
-      })) ?? catalogPlaceholder,
-    metricDomains:
-      catalog?.domains.map((domain) => ({
-        id: domain.id,
-        title: domain.title,
-        synonyms: [...new Set([...(domain.synonyms ?? []), domain.description].filter(Boolean))],
-      })) ?? catalogPlaceholder,
-    businessTerms:
-      catalog?.business_terms.map((term) => ({
-        id: term.id,
-        canonicalTerm: term.name,
-        aliases: term.aliases,
-        definition: term.definition,
-      })) ?? catalogPlaceholder,
+    boards:
+      boards?.map((board) => ({ id: board.id, title: board.title, preset: board.preset })) ?? null,
+    artifacts: artifacts?.map((artifact) => ({ id: artifact.id, title: artifact.title })) ?? null,
     isLoading,
   };
 }

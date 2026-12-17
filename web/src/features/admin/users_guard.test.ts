@@ -1,15 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   clampPage,
-  formatAllowedRolesHint,
-  formatSensitiveScopeTitle,
   guardSelfBan,
   guardSelfRoleChange,
-  isSensitiveDomainAllowedForRole,
-  reconcileSensitiveScopesForRole,
   SELF_BAN_HINT,
   SELF_ROLE_DEMOTION_HINT,
-  type SensitiveDomainDef,
   summarizeUserOrgScope,
 } from "./users_guard";
 
@@ -31,36 +26,6 @@ describe("users_guard", () => {
       reason: SELF_BAN_HINT,
     });
     expect(guardSelfBan("u_other", "u_admin")).toEqual({ allowed: true });
-  });
-
-  test("角色切换时自动裁剪该角色不可授权的敏感域", () => {
-    const metricsDomain: SensitiveDomainDef = { id: "restricted_metrics", title: "受限指标" };
-    const detailDomain: SensitiveDomainDef = {
-      id: "restricted_detail",
-      title: "人员明细",
-      allowed_roles: ["admin", "analyst"],
-    };
-    const domains: SensitiveDomainDef[] = [metricsDomain, detailDomain];
-
-    expect(isSensitiveDomainAllowedForRole(metricsDomain, "viewer")).toBe(true);
-    expect(isSensitiveDomainAllowedForRole(detailDomain, "viewer")).toBe(false);
-    expect(isSensitiveDomainAllowedForRole(detailDomain, "analyst")).toBe(true);
-    expect(formatAllowedRolesHint(detailDomain)).toBe("仅限管理员、分析师");
-
-    expect(
-      reconcileSensitiveScopesForRole(
-        ["restricted_metrics", "restricted_detail"],
-        "viewer",
-        domains,
-      ),
-    ).toEqual(["restricted_metrics"]);
-    expect(
-      reconcileSensitiveScopesForRole(
-        ["restricted_metrics", "restricted_detail"],
-        "analyst",
-        domains,
-      ),
-    ).toEqual(["restricted_metrics", "restricted_detail"]);
   });
 
   test("clampPage 在筛选缩减总条数或输入越界页码时安全夹紧", () => {
@@ -91,11 +56,5 @@ describe("users_guard", () => {
       kind: "scoped",
       text: "研发中心、人工智能实验室",
     });
-
-    const titleMap = new Map([["custom_salary", "薪酬数据"]]);
-    expect(formatSensitiveScopeTitle("custom_salary", titleMap)).toBe("薪酬数据");
-    expect(formatSensitiveScopeTitle("restricted_metrics", titleMap)).toBe("受限指标");
-    expect(formatSensitiveScopeTitle("restricted_detail", titleMap)).toBe("人员明细");
-    expect(formatSensitiveScopeTitle("unknown_scope", titleMap)).toBe("受限敏感域");
   });
 });

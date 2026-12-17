@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import type { CatalogDto } from "@pa/semantic";
 import {
   buildDepartmentNameMap,
-  buildSensitiveTitleMap,
   buildUsersQueryParams,
   canSubmitCreateUser,
   DEFAULT_USER_SORT,
+  isDomainGrantableForRole,
   isUserRole,
   nextUserSort,
+  pruneSensitiveScopesForRole,
   resolveOrgScopeForMode,
   toggleSensitiveScope,
   USERS_PAGE_SIZE,
@@ -98,17 +98,38 @@ describe("users_helpers", () => {
     );
     expect(canSubmitCreateUser({ name: "Alice", email: "a@b.com", password: "short" })).toBe(false);
 
-    const partialCatalog = {
-      org_directory: {
-        organizations: ["研发中心"],
-        departments: [{ department_id: "d_ai", department_name: "人工智能实验室" }],
-      },
-      sensitive_domains: [{ id: "restricted_metrics", title: "受限指标" }],
-    } as unknown as CatalogDto;
+    const directory = {
+      organizations: ["研发中心"],
+      departments: [
+        {
+          department_id: "d_ai",
+          department_name: "人工智能实验室",
+          department_id_path: "d_rd/d_ai",
+          organization: "研发中心",
+          parent_id: null,
+        },
+      ],
+    };
 
-    expect(buildDepartmentNameMap(partialCatalog).get("d_ai")).toBe("人工智能实验室");
-    expect(buildSensitiveTitleMap(partialCatalog).get("restricted_metrics")).toBe("受限指标");
-    expect(buildDepartmentNameMap(null).size).toBe(0);
-    expect(buildSensitiveTitleMap(null).size).toBe(0);
+    expect(buildDepartmentNameMap(directory).get("d_ai")).toBe("人工智能实验室");
+    expect(buildDepartmentNameMap(undefined).size).toBe(0);
+  });
+
+  test("restricted_detail 等角色限定敏感域仅允许 analyst/admin，降级 viewer 时自动剔除", () => {
+    const domains = [
+      { id: "restricted_plan" },
+      { id: "restricted_detail", allowed_roles: ["analyst" as const, "admin" as const] },
+    ];
+    expect(isDomainGrantableForRole(domains[0]!, "viewer")).toBe(true);
+    expect(isDomainGrantableForRole(domains[1]!, "viewer")).toBe(false);
+    expect(isDomainGrantableForRole(domains[1]!, "analyst")).toBe(true);
+    expect(isDomainGrantableForRole(domains[1]!, "admin")).toBe(true);
+
+    expect(
+      pruneSensitiveScopesForRole(["restricted_plan", "restricted_detail"], domains, "viewer"),
+    ).toEqual(["restricted_plan"]);
+    expect(
+      pruneSensitiveScopesForRole(["restricted_plan", "restricted_detail"], domains, "analyst"),
+    ).toEqual(["restricted_plan", "restricted_detail"]);
   });
 });

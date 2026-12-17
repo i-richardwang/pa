@@ -1,188 +1,189 @@
-import { randomUUID } from "node:crypto";
-import type { reportCreate, termInput } from "@pa/semantic";
-import type { z } from "zod";
+import type { ArtifactView, BoardView, TermInput } from "@pa/kernel/protocol";
 import { localAdmin, resolvePrincipalFromUser } from "../core/auth.ts";
+import type { Principal } from "../platform/principal.ts";
 import { openRuntime, type Runtime } from "../runtime.ts";
 
-const reports: z.input<typeof reportCreate>[] = [
-  {
-    name: "组织人员规模与上月对比",
-    query: {
-      time: { kind: "latest_month", compare: "previous_period" },
-      dimensions: ["organization_name"],
-      columns: [
-        { kind: "metric", key: "headcount", metric: "active_headcount" },
-        { kind: "metric", key: "fte", metric: "active_fte" },
-      ],
-      summary: "grand_total",
-    },
-    presentation: { type: "table", columns: [{ kind: "time" }, { kind: "metrics" }] },
-  },
-  {
-    name: "年初至今人员流动趋势",
-    query: {
-      time: { kind: "ytd", grain: "month" },
-      columns: [
-        { kind: "metric", key: "hires", metric: "hire_count" },
-        { kind: "metric", key: "separations", metric: "separation_count" },
-        { kind: "metric", key: "separation_rate", metric: "monthly_separation_rate" },
-      ],
-    },
-    presentation: { type: "line", y: ["hires", "separations"], y2: ["separation_rate"] },
-  },
-  {
-    name: "各组织月末人数排名",
-    query: {
-      time: { kind: "latest_month" },
-      dimensions: ["organization_name"],
-      columns: [{ kind: "metric", key: "headcount", metric: "active_headcount" }],
-      sort: { kind: "column", column: "headcount", direction: "desc", limit: { count: 10 } },
-    },
-    presentation: { type: "bar", x: "organization_name", y: ["headcount"] },
-  },
-  {
-    name: "月末在职人员性别结构",
-    query: {
-      time: { kind: "latest_month" },
-      dimensions: ["gender"],
-      columns: [
-        { kind: "metric", key: "headcount", metric: "active_headcount" },
-        {
-          kind: "percent_of_total",
-          key: "share",
-          metric: "active_headcount",
-          over_dimension: "gender",
-        },
-      ],
-    },
-    presentation: { type: "pie", x: "gender", y: ["headcount"] },
-  },
-  {
-    name: "Q12 调研得分与参与情况",
-    query: {
-      time: { kind: "observation", selection: { kind: "latest" } },
-      dimensions: ["organization_name"],
-      columns: [
-        { kind: "metric", key: "score", metric: "q12_score" },
-        { kind: "metric", key: "response_rate", metric: "q12_response_rate" },
-      ],
-    },
-    presentation: { type: "bar", x: "organization_name", y: ["score"], y2: ["response_rate"] },
-  },
-];
+type ArtifactSeed = {
+  title: string;
+  unit_id: string;
+  clock: Record<string, unknown>;
+  pins: {
+    logic_mode: "pinned" | "follow";
+    vintage_mode: "pinned" | "latest";
+    clock_mode: "fixed" | "relative";
+    relative_clock?: Record<string, unknown>;
+  };
+};
 
-const terms: z.input<typeof termInput>[] = [
+const LIVE = {
+  logic_mode: "follow",
+  vintage_mode: "latest",
+  clock_mode: "relative",
+  relative_clock: { kind: "latest" },
+} as const;
+const TRAILING_YEAR = { ...LIVE, relative_clock: { kind: "trailing", count: 12, unit: "month" } };
+const LOCKED = { logic_mode: "pinned", vintage_mode: "pinned", clock_mode: "fixed" } as const;
+
+const DASHBOARD = {
+  title: "演示经营看板 · 人员分析",
+  description: "跟随最新口径与账本的经营看板，每张卡片按相对时钟滚动到最新观察时点。",
+  narrative:
+    "## 本月人员概览\n\n- 在职规模与结构按最新月末快照计算；\n- 流动趋势滚动展示近 12 个月；\n- 敬业度以最近一期已发布调研为准。",
+  artifacts: [
+    { title: "各组织在职人数", unit_id: "active_headcount", clock: { kind: "latest" }, pins: LIVE },
+    {
+      title: "近 12 个月人员流动",
+      unit_id: "monthly_workforce_flow",
+      clock: { kind: "latest" },
+      pins: TRAILING_YEAR,
+    },
+    {
+      title: "年初至今累计离职率",
+      unit_id: "ytd_total_turnover",
+      clock: { kind: "latest" },
+      pins: LIVE,
+    },
+    {
+      title: "Q12 敬业度好评率",
+      unit_id: "q12_engagement_favorability",
+      clock: { kind: "latest" },
+      pins: LIVE,
+    },
+  ] satisfies ArtifactSeed[],
+};
+
+const REPORT = {
+  title: "演示定稿汇报 · 组织健康",
+  description: "口径、账本与时钟全部锁定的定稿汇报，上游更新后可在漂移对比中逐卡升级。",
+  narrative:
+    "## 汇报结论\n\n本页全部卡片已锁定口径版本、数据账本与观察时点，汇报后的上游更新不会静默改变数字。",
+  artifacts: [
+    {
+      title: "组织健康快照（定稿）",
+      unit_id: "org_health_snapshot",
+      clock: { kind: "latest" },
+      pins: LOCKED,
+    },
+    {
+      title: "编制缺口（定稿）",
+      unit_id: "headcount_plan_gap",
+      clock: { kind: "latest" },
+      pins: LOCKED,
+    },
+  ] satisfies ArtifactSeed[],
+};
+
+const TERMS: TermInput[] = [
   {
-    name: "月末人员规模",
-    definition: "月末仍在职的人员，以及按工时折算的全职当量。",
+    name: "月末在职人数",
+    definition: "观察月月末仍在职的员工人数，以及按工时折算的全职当量。",
     aliases: ["月底人数", "在册规模", "Headcount"],
-    context: "适用于月末快照和组织结构对比。期间内的月末人数不能相加。",
-    members: ["active_headcount", "active_fte"],
+    context: "月末快照口径，不同月份的人数不能相加。",
+    members: ["active_headcount", "employee_snapshot"],
   },
   {
-    name: "人员流动",
-    definition: "选定期间内发生的入职、离职，以及以月度人员暴露量计算的流动率。",
-    aliases: ["入离职", "人员进出", "Workforce movement"],
-    context: "观察月度趋势时用月度流动率。汇总组织时按指标口径重算。",
-    members: ["hire_count", "separation_count", "monthly_separation_rate"],
-  },
-  {
-    name: "编制达成",
-    definition: "按组织比较实际在职人数与计划编制。",
-    aliases: ["编制完成率", "员额", "Plan attainment"],
-    context: "计划与实际的发布时间可能不同，比较前应核对可用月份。",
-    members: ["planned_headcount", "headcount_plan_attainment_rate"],
+    name: "年初至今离职率",
+    definition: "当年 1 月至观察月的累计离职人数除以同期平均在职人数。",
+    aliases: ["YTD 离职率", "累计流失率", "Turnover"],
+    context: "主动离职另见「年初至今主动离职率」积木。",
+    members: ["ytd_total_turnover", "ytd_voluntary_turnover", "leave_events"],
   },
   {
     name: "员工敬业度",
-    definition: "以 Q12 调研期次为单位查看员工敬业度得分与回复情况。",
+    definition: "以 Q12 调研期次为单位的题目好评率与参与率。",
     aliases: ["Q12", "敬业度调研", "Employee engagement"],
-    context: "使用已发布的调研期次。样本量不足的分组按最低支持规则隐藏。",
-    members: ["q12_score", "q12_response_rate"],
+    context: "调研数据强匿名：样本量低于阈值的分组会隐藏。",
+    members: ["q12_engagement_favorability", "q12_survey_participation_rate"],
+  },
+  {
+    name: "编制达成",
+    definition: "按组织比较实际在职人数与年度计划编制。",
+    aliases: ["编制完成率", "员额", "Plan attainment"],
+    // Plan data sits in a sensitive domain, so its units are not public term members.
+    context: "编制计划属于敏感域，需单独授权后才能在积木库中看到相关积木。",
   },
 ];
 
-export async function seedDemo({ db, engine, auth, services }: Runtime, email?: string) {
-  if (engine.catalog.manifest.id !== "pa_demo") throw new Error("Seed requires the demo package");
-  let owner = localAdmin;
-  if (auth) {
-    if (!email) throw new Error("Usage: seed_demo <admin-email>");
-    const account = await (await auth.$context).internalAdapter.findUserByEmail(
-      email.toLowerCase(),
-    );
-    owner = resolvePrincipalFromUser(db, account?.user, engine.catalog);
-  }
+async function demoOwner({ db, auth, kernel }: Runtime, email?: string): Promise<Principal> {
+  if (!auth) return localAdmin;
+  if (!email) throw new Error("Usage: seed_demo <admin-email>");
+  const account = await (await auth.$context).internalAdapter.findUserByEmail(email.toLowerCase());
+  const owner = resolvePrincipalFromUser(db, account?.user, kernel.governance());
   if (owner.role !== "admin") throw new Error("Demo owner must be an admin");
+  return owner;
+}
 
-  const existingReports = services.reports.list(owner, { scope: "mine" });
-  const seeded = reports.map((report) => {
-    const existing = existingReports.find((r) => r.name === report.name);
-    return existing ?? services.reports.create(owner, { ...report, visibility: "shared" });
+async function seedArtifact(
+  { kernel }: Runtime,
+  owner: Principal,
+  existing: readonly ArtifactView[],
+  seed: ArtifactSeed,
+): Promise<ArtifactView> {
+  const found = existing.find((a) => a.owner === "self" && a.title === seed.title);
+  if (found) return found;
+  const run = await kernel.analyze(owner, {
+    mode: "certified",
+    unit_id: seed.unit_id,
+    clock: seed.clock,
   });
-  const boardName = "演示看板 · 人员分析";
-  let board =
-    services.boards.list(owner, { scope: "mine" }).find((b) => b.name === boardName) ??
-    services.boards.create(owner, { name: boardName });
-  const existingTiles = new Set(
-    board.tiles.flatMap((tile) => (tile.type === "report" ? [tile.report_id] : [])),
-  );
-  const missing = seeded.filter((r) => !existingTiles.has(r.id));
-  if (
-    !board.is_official ||
-    board.visibility !== "shared" ||
-    missing.length ||
-    seeded.some((r) => r.visibility === "private")
-  ) {
-    const y = Math.max(0, ...board.tiles.map((t) => t.y + t.h));
-    board = services.boards.update(
-      owner,
-      board.id,
-      {
-        visibility: "shared",
-        is_official: true,
-        publish_private_reports: seeded
-          .filter((r) => r.visibility === "private")
-          .map((r) => ({ id: r.id, if_revision: r.revision })),
-        tiles: [
-          ...board.tiles.map((t) =>
-            t.type === "text"
-              ? t
-              : {
-                  type: t.type,
-                  id: t.id,
-                  report_id: t.report_id,
-                  x: t.x,
-                  y: t.y,
-                  w: t.w,
-                  h: t.h,
-                },
-          ),
-          ...missing.map((r, i) => ({
-            type: "report" as const,
-            id: randomUUID(),
-            report_id: r.id,
-            x: (i % 2) * 6,
-            y: y + Math.floor(i / 2) * 4,
-            w: 6,
-            h: 4,
-          })),
-        ],
-      },
-      board.revision,
-    );
-  }
-  const existingTerms = services.businessTerms.listAdmin(owner);
-  for (const term of terms)
-    if (!existingTerms.some((t) => t.name === term.name))
-      services.businessTerms.create(owner, term);
-  return board;
+  if (!run.ok)
+    throw new Error(`${seed.unit_id}: ${run.diagnostics.map((d) => d.message).join("；")}`);
+  return kernel.saveArtifact(owner, {
+    run_id: run.run_id,
+    title: seed.title,
+    visibility: "shared",
+    ...seed.pins,
+  });
+}
+
+async function seedBoard(
+  runtime: Runtime,
+  owner: Principal,
+  existing: readonly ArtifactView[],
+  spec: typeof DASHBOARD | typeof REPORT,
+  preset: "dashboard" | "report",
+): Promise<BoardView> {
+  const { boards } = runtime;
+  const known = (await boards.list(owner, { scope: "mine" })).find((b) => b.title === spec.title);
+  if (known) return boards.get(owner, known.id);
+  const artifacts: ArtifactView[] = [];
+  for (const seed of spec.artifacts)
+    artifacts.push(await seedArtifact(runtime, owner, existing, seed));
+  const board = await boards.create(owner, {
+    title: spec.title,
+    description: spec.description,
+    preset,
+    visibility: "shared",
+    tiles: [
+      { kind: "markdown", markdown_text: spec.narrative, layout: { x: 0, y: 0, w: 12, h: 3 } },
+      ...artifacts.map((a, i) => ({
+        kind: "artifact" as const,
+        artifact_id: a.id,
+        layout: { x: (i % 2) * 6, y: 3 + Math.floor(i / 2) * 8, w: 6, h: 8 },
+      })),
+    ],
+  });
+  return preset === "report" ? boards.freezeAsReport(owner, board.id) : board;
+}
+
+/** Seeds shared demo artifacts, a live dashboard, a frozen report and glossary terms. */
+export async function seedDemo(runtime: Runtime, email?: string) {
+  const owner = await demoOwner(runtime, email);
+  const existing = await runtime.kernel.listArtifacts(owner);
+  const dashboard = await seedBoard(runtime, owner, existing, DASHBOARD, "dashboard");
+  const report = await seedBoard(runtime, owner, existing, REPORT, "report");
+  const terms = runtime.terms.listAdmin(owner);
+  for (const term of TERMS)
+    if (!terms.some((t) => t.name === term.name)) runtime.terms.create(owner, term);
+  return { dashboard, report };
 }
 
 if (import.meta.main) {
   const runtime = await openRuntime();
   try {
-    const board = await seedDemo(runtime, process.argv[2]);
-    console.log(board.id);
+    const { dashboard, report } = await seedDemo(runtime, process.argv[2]);
+    console.log(dashboard.id);
+    console.log(report.id);
   } finally {
     await runtime.close();
   }

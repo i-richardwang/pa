@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["duckdb"]
+# dependencies = ["duckdb", "pyyaml"]
 # ///
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import duckdb
+import yaml
 from generate_demo_data import (
     AGE_BANDS,
     LEVELS,
@@ -388,21 +389,48 @@ class DemoDataTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "YYYY-MM"):
                 configured_anchor()
 
-    def test_advanced_semantic_features_are_covered_by_demo_package_and_data(self) -> None:
+    def test_kernel_package_binds_every_published_fact(self) -> None:
         demo_dir = Path(__file__).resolve().parent
-        shared_yaml = (demo_dir / "datasets" / "_shared.yml").read_text(encoding="utf-8")
-        workforce_yaml = (demo_dir / "metrics" / "workforce.yml").read_text(encoding="utf-8")
-        plan_yaml = (demo_dir / "metrics" / "headcount_plan.yml").read_text(encoding="utf-8")
+        catalog = yaml.safe_load((demo_dir / "catalog.yml").read_text(encoding="utf-8"))["sources"]
+        policy = yaml.safe_load((demo_dir / "policy.yml").read_text(encoding="utf-8"))["sources"]
+        units = {
+            unit["id"]: unit
+            for unit in (
+                yaml.safe_load(path.read_text(encoding="utf-8"))
+                for path in sorted((demo_dir / "units").glob("*.yml"))
+            )
+        }
 
-        self.assertIn("id: organization_hierarchy", shared_yaml)
-        self.assertIn("id: job_hierarchy", shared_yaml)
-        self.assertIn("value_order:", shared_yaml)
-        for ordered_value in (*AGE_BANDS, *TENURE_BANDS, *LEVELS):
-            self.assertIn(f"- {ordered_value}", shared_yaml)
-        self.assertGreaterEqual(shared_yaml.count("numeric_filterable: true"), 2)
-        self.assertIn("op: availability_guard", workforce_yaml)
-        self.assertIn("op: availability_guard", plan_yaml)
+        self.assertEqual(set(policy), set(catalog))
+        for source_id, source in catalog.items():
+            with self.subTest(source=source_id):
+                self.assertEqual(source["id"], source_id)
+                self.assertLessEqual(set(policy[source_id]["columns"]), set(source["columns"]))
+                self.assertIn(source["time_column"], source["columns"])
+                if source.get("org_scope"):
+                    self.assertIn("department_name", source["columns"])
 
+        self.assertGreaterEqual(len(units), 12)
+        for unit_id, unit in units.items():
+            with self.subTest(unit=unit_id):
+                self.assertEqual(unit["status"], "certified")
+                self.assertTrue(
+                    unit.get("assertions"), "certified units carry regression assertions"
+                )
+                for step in unit["steps"]:
+                    if "source" in step:
+                        self.assertIn(step["source"], catalog)
+                    if step["op"] == "call":
+                        self.assertIn(step["unit_id"], units)
+
+    def test_published_facts_cover_demo_scenarios(self) -> None:
+        demo_dir = Path(__file__).resolve().parent
+        table_refs = {
+            source["table_ref"]
+            for source in yaml.safe_load((demo_dir / "catalog.yml").read_text(encoding="utf-8"))[
+                "sources"
+            ].values()
+        }
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "semantic_data"
             manifest = self.generate(root, "2026-07")
@@ -414,10 +442,7 @@ class DemoDataTest(unittest.TestCase):
 
             self.assertEqual(manifest["schema_version"], 2)
             self.assertEqual(manifest["semantic_package"], "pa_demo")
-            self.assertIn("employee_month_snapshot_fact.parquet", manifest["files"])
-            self.assertIn("employee_leave_event_fact.parquet", manifest["files"])
-            self.assertIn("workforce_month_exposure_fact.parquet", manifest["files"])
-            self.assertIn("department_headcount_plan_fact.parquet", manifest["files"])
+            self.assertLessEqual(table_refs, set(manifest["files"]))
 
             with duckdb.connect() as connection:
                 for file_name in manifest["files"]:

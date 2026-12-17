@@ -1,0 +1,55 @@
+import { describe, expect, test } from "bun:test";
+import type { ArtifactView } from "@pa/kernel/protocol";
+import { artifactHasDrift, filterArtifacts, isUnitsTab, pinSummary } from "./units_model";
+
+const artifact = {
+  id: "a1",
+  title: "研发在职人数",
+  owner: "self",
+  visibility: "private",
+  archived: false,
+  updated_at: "2026-12-01T00:00:00Z",
+  logic_pin: { mode: "pinned", unit_id: "active_headcount", unit_version: "1.0.0" },
+  vintage_pin: { mode: "latest", publication_version: "v2", effective_watermarks: {} },
+  clock_pin: { mode: "fixed", clock_spec: { kind: "latest" }, resolved_points: ["2026-11"] },
+  drift: {
+    artifact_id: "a1",
+    logic: {
+      status: "current",
+      unit_id: "active_headcount",
+      resolved_version: "1.0.0",
+      latest_version: "1.0.0",
+    },
+    vintage: { status: "following", resolved_vintage: "v2", current_vintage: "v2" },
+    clock: { mode: "fixed", resolved: { kind: "latest" } },
+  },
+} as unknown as ArtifactView;
+
+describe("units_model", () => {
+  test("pinSummary 依次列出逻辑、数据与时点三个锁定", () => {
+    expect(pinSummary(artifact)).toBe("active_headcount@1.0.0 · 最新数据 · 2026-11");
+  });
+
+  test("artifactHasDrift 只看逻辑、数据与依赖，不看时点", () => {
+    expect(artifactHasDrift(artifact)).toBe(false);
+    const drifted = {
+      ...artifact,
+      drift: {
+        ...artifact.drift,
+        closure: { status: "drifted", recorded_digest: "a", current_digest: "b" },
+      },
+    } as ArtifactView;
+    expect(artifactHasDrift(drifted)).toBe(true);
+    expect(artifactHasDrift({ ...artifact, drift: { status: "unavailable", message: "x" } })).toBe(
+      false,
+    );
+  });
+
+  test("filterArtifacts 排除已归档卡片，isUnitsTab 校验页签", () => {
+    expect(
+      filterArtifacts([artifact, { ...artifact, id: "a2", archived: true }], "研发"),
+    ).toHaveLength(1);
+    expect(isUnitsTab("sources")).toBe(true);
+    expect(isUnitsTab("catalog")).toBe(false);
+  });
+});

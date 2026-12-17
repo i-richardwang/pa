@@ -1,0 +1,60 @@
+import type { ArtifactView, CertifiedUnitView, WorkspaceSource } from "@pa/kernel/protocol";
+
+export const UNITS_TABS = [
+  { value: "certified", label: "官方积木" },
+  { value: "artifacts", label: "已存卡片" },
+  { value: "sources", label: "数据源" },
+] as const;
+
+export type UnitsTab = (typeof UNITS_TABS)[number]["value"];
+
+export function isUnitsTab(value: unknown): value is UnitsTab {
+  return UNITS_TABS.some((tab) => tab.value === value);
+}
+
+function matches(keyword: string, ...fields: (string | undefined)[]): boolean {
+  const needle = keyword.trim().toLowerCase();
+  return !needle || fields.some((field) => field?.toLowerCase().includes(needle));
+}
+
+export function filterCertified(units: readonly CertifiedUnitView[], keyword: string) {
+  return units.filter((unit) => matches(keyword, unit.title, unit.id, unit.description));
+}
+
+export function filterArtifacts(artifacts: readonly ArtifactView[], keyword: string) {
+  return artifacts.filter(
+    (artifact) => !artifact.archived && matches(keyword, artifact.title, artifact.description),
+  );
+}
+
+export function filterSources(sources: readonly WorkspaceSource[], keyword: string) {
+  return sources.filter((source) =>
+    matches(keyword, source.title, source.id, ...source.columns.map((c) => c.title)),
+  );
+}
+
+/** One line per pin, as the console names them. */
+export function pinSummary(artifact: ArtifactView): string {
+  const logic =
+    artifact.logic_pin.mode === "follow"
+      ? `跟随 ${artifact.logic_pin.unit_id}`
+      : `${artifact.logic_pin.unit_id}@${artifact.logic_pin.unit_version}`;
+  const vintage =
+    artifact.vintage_pin.mode === "latest" ? "最新数据" : artifact.vintage_pin.publication_version;
+  const clock =
+    artifact.clock_pin.mode === "relative"
+      ? "相对时点"
+      : (artifact.clock_pin.resolved_points.at(-1) ?? "固定时点");
+  return [logic, vintage, clock].join(" · ");
+}
+
+/** Whether a saved card's pins lag upstream; the clock never counts. */
+export function artifactHasDrift(artifact: ArtifactView): boolean {
+  const drift = artifact.drift;
+  if ("status" in drift) return false;
+  return (
+    drift.logic.status === "drifted" ||
+    drift.vintage.status === "drifted" ||
+    drift.closure?.status === "drifted"
+  );
+}

@@ -1,10 +1,11 @@
 import { LoadingMark } from "@pa/result-view";
-import type { AdminUserDto, CatalogDto, PrincipalDto } from "@pa/semantic";
+import type { AdminUser, KernelOrgDirectoryView, PrincipalView } from "@pa/kernel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { KeyRoundIcon, PlusIcon, ShieldIcon, UserCheckIcon, UserXIcon } from "lucide-react";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
+import { formatSensitiveScope } from "#/features/auth";
 import { errorText } from "#/lib/errors";
-import { usersQueryOptions } from "#/queries";
+import { type GrantableSensitivity, usersQueryOptions } from "#/queries";
 import {
   Alert,
   AlertTitle,
@@ -34,7 +35,6 @@ import { BanUserAlertDialog, ResetPasswordDialog } from "./UserActionDialogs";
 import { CreateUserDialog, EditAuthorizationSheet } from "./UserEditorDialog";
 import {
   clampPage,
-  formatSensitiveScopeTitle,
   guardSelfBan,
   isSelfAccount,
   ROLE_FILTER_OPTIONS,
@@ -45,7 +45,6 @@ import {
 } from "./users_guard";
 import {
   buildDepartmentNameMap,
-  buildSensitiveTitleMap,
   buildUsersQueryParams,
   DEFAULT_USER_SORT,
   nextUserSort,
@@ -56,11 +55,15 @@ import {
 } from "./users_helpers";
 
 export function UsersPanel({
-  catalog,
+  authEnabled,
+  directory,
+  sensitivities,
   currentPrincipal,
 }: {
-  catalog: CatalogDto | null;
-  currentPrincipal: PrincipalDto;
+  authEnabled: boolean;
+  directory: KernelOrgDirectoryView | undefined;
+  sensitivities: readonly GrantableSensitivity[];
+  currentPrincipal: PrincipalView;
 }): ReactElement {
   const [roleFilter, setRoleFilter] = useState<RoleFilterValue>("all");
   const [searchInput, setSearchInput] = useState("");
@@ -69,9 +72,9 @@ export function UsersPanel({
   const [page, setPage] = useState(1);
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [editTarget, setEditTarget] = useState<AdminUserDto | null>(null);
-  const [resetTarget, setResetTarget] = useState<AdminUserDto | null>(null);
-  const [banTarget, setBanTarget] = useState<AdminUserDto | null>(null);
+  const [editTarget, setEditTarget] = useState<AdminUser | null>(null);
+  const [resetTarget, setResetTarget] = useState<AdminUser | null>(null);
+  const [banTarget, setBanTarget] = useState<AdminUser | null>(null);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -93,7 +96,7 @@ export function UsersPanel({
     [debouncedSearch, roleFilter, sort, page],
   );
 
-  const usersQuery = useQuery(usersQueryOptions(queryParams));
+  const usersQuery = useQuery({ ...usersQueryOptions(queryParams), enabled: authEnabled });
   const data = usersQuery.data;
   const error = errorText(usersQuery.error);
 
@@ -105,22 +108,32 @@ export function UsersPanel({
 
   useSetTitlebarActions(
     useMemo(
-      () => (
-        <HeaderTextAction onClick={() => setCreateOpen(true)}>
-          <PlusIcon aria-hidden="true" />
-          新建用户
-        </HeaderTextAction>
-      ),
-      [],
+      () =>
+        authEnabled ? (
+          <HeaderTextAction onClick={() => setCreateOpen(true)}>
+            <PlusIcon aria-hidden="true" />
+            新建用户
+          </HeaderTextAction>
+        ) : null,
+      [authEnabled],
     ),
   );
 
-  const departmentNameById = useMemo(() => buildDepartmentNameMap(catalog), [catalog]);
-  const sensitiveTitleById = useMemo(() => buildSensitiveTitleMap(catalog), [catalog]);
+  const departmentNameById = useMemo(() => buildDepartmentNameMap(directory), [directory]);
 
   function toggleSort(key: UserSortKey): void {
     setPage(1);
     setSort((current) => nextUserSort(current, key));
+  }
+
+  if (!authEnabled) {
+    return (
+      <EmptyPanel
+        description="服务正以本地开放模式运行。配置 PA_AUTH_SECRET 后即可管理成员账号、组织范围与敏感域权限。"
+        icon={<ShieldIcon />}
+        text="当前未启用账号认证模式"
+      />
+    );
   }
 
   return (
@@ -190,9 +203,7 @@ export function UsersPanel({
                 const isSelf = isSelfAccount(user.id, currentPrincipal.userId);
                 const banGuard = guardSelfBan(user.id, currentPrincipal.userId);
                 const orgSummary = summarizeUserOrgScope(user.orgScope, departmentNameById);
-                const sensitiveLabels = user.sensitiveScopes.map((scopeId) =>
-                  formatSensitiveScopeTitle(scopeId, sensitiveTitleById),
-                );
+                const sensitiveLabels = user.sensitiveScopes.map(formatSensitiveScope);
 
                 return (
                   <TableRow key={user.id}>
@@ -278,10 +289,16 @@ export function UsersPanel({
         </div>
       )}
 
-      <CreateUserDialog catalog={catalog} onOpenChange={setCreateOpen} open={createOpen} />
+      <CreateUserDialog
+        directory={directory}
+        onOpenChange={setCreateOpen}
+        open={createOpen}
+        sensitivities={sensitivities}
+      />
 
       <EditAuthorizationSheet
-        catalog={catalog}
+        directory={directory}
+        sensitivities={sensitivities}
         currentPrincipal={currentPrincipal}
         onClose={() => setEditTarget(null)}
         user={editTarget}

@@ -1,6 +1,4 @@
-import { PRESENTATION_LIMITS, resultNumber } from "@pa/semantic";
 import { CHART_CHROME, CHART_SERIES, FONT_FAMILY } from "./design_tokens.ts";
-import { DIVERGING_PALETTES, shadingStops } from "./compiler/table_shading.ts";
 import { formatSeriesValue } from "./compiler/format.ts";
 import type { ViewScene } from "./scene.ts";
 import type {
@@ -13,7 +11,7 @@ import type {
   ViewChart,
 } from "./components/ViewModels.ts";
 
-export { CHART_CHROME, DIVERGING_PALETTES, FONT_FAMILY, shadingStops };
+export { CHART_CHROME, FONT_FAMILY };
 export type { ViewScene };
 
 const MOTION = {
@@ -184,8 +182,9 @@ export function valueLabelPillWidth(text: string): number {
 }
 
 // 每条系列占两层（衬底在下）；对照期系列整体压在主系列之下，聚焦系列置顶。
+const MAX_SERIES = 60;
 const FOCUSED_SERIES_Z = 1000;
-const PRIMARY_SERIES_Z = 2 * PRESENTATION_LIMITS.maxSeries + 2;
+const PRIMARY_SERIES_Z = 2 * MAX_SERIES + 2;
 const seriesZ = (index: number, baseline = false) =>
   2 * index + 2 + (baseline ? 0 : PRIMARY_SERIES_Z);
 
@@ -388,7 +387,9 @@ type ResolvedSeries = SeriesDef & {
 };
 
 function cellNumber(value: string | number | null | undefined): number | null {
-  return value === undefined ? null : resultNumber(value);
+  if (typeof value !== "number" && (typeof value !== "string" || value.trim() === "")) return null;
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : null;
 }
 
 function resolveSeries(series: SeriesDef[], rows: ChartRow[], form: Mark): ResolvedSeries[] {

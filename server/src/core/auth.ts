@@ -1,4 +1,3 @@
-import { authorization, type SemanticCatalog } from "@pa/semantic";
 import { join } from "node:path";
 import { apiKey } from "@better-auth/api-key";
 import { cimd } from "@better-auth/cimd";
@@ -9,10 +8,12 @@ import { fileURLToPath } from "node:url";
 import { migrateDatabase } from "../storage/migrator.ts";
 import { admin, jwt } from "better-auth/plugins";
 import { z } from "zod";
+import { AuthorizationGrantSchema } from "@pa/kernel/protocol";
 import type { Config } from "../config.ts";
 import { openSqlite, type SqliteDatabase } from "../storage/sqlite.ts";
-import type { Principal } from "../engine/access_control.ts";
-import { UnauthorizedError, EngineError } from "../engine/errors.ts";
+import { PlatformError, UnauthorizedError } from "../platform/errors.ts";
+import type { GovernanceDirectory } from "../platform/governance.ts";
+import type { Principal } from "../platform/principal.ts";
 
 const API_KEY_PREFIX = "pa_";
 export const localAdmin: Principal = {
@@ -95,7 +96,7 @@ const storedUser = z.object({
 export function userAuthorization(
   db: SqliteDatabase,
   user: { id: string; role?: string | null },
-  catalog: SemanticCatalog,
+  governance: GovernanceDirectory,
 ) {
   const row = db
     .prepare(
@@ -109,10 +110,10 @@ export function userAuthorization(
       ? {
           role: "admin" as const,
           orgScope: { kind: "all" as const },
-          sensitiveScopes: catalog.policies.sensitive_domains.map((s) => s.id),
+          sensitiveScopes: governance.sensitiveDomains().map((s) => s.id),
         }
       : { role: "viewer" as const, orgScope: { kind: "scoped" as const }, sensitiveScopes: [] };
-  return authorization.parse({
+  return AuthorizationGrantSchema.parse({
     role: row.role,
     orgScope: JSON.parse(row.org_scope_json),
     sensitiveScopes: JSON.parse(row.sensitive_scopes_json),
@@ -121,19 +122,19 @@ export function userAuthorization(
 export function resolvePrincipalFromUser(
   db: SqliteDatabase,
   input: unknown,
-  catalog: SemanticCatalog,
+  governance: GovernanceDirectory,
 ): Principal {
   const parsed = storedUser.safeParse(input);
   if (!parsed.success) throw new UnauthorizedError();
   const u = parsed.data;
   if (u.banned && (!u.banExpires || u.banExpires.getTime() >= Date.now()))
     throw new UnauthorizedError();
-  return { userId: u.id, name: u.name, email: u.email, ...userAuthorization(db, u, catalog) };
+  return { userId: u.id, name: u.name, email: u.email, ...userAuthorization(db, u, governance) };
 }
 export function createAuthentication(
   config: Config,
   db: SqliteDatabase,
-  catalog: SemanticCatalog,
+  governance: GovernanceDirectory,
   auth?: Auth,
 ) {
   if (!auth && (!config.allowOpen || config.authSecret))
@@ -142,7 +143,7 @@ export function createAuthentication(
     if (!auth) return localAdmin;
     if (!id) throw new UnauthorizedError();
     const user = await (await auth.$context).internalAdapter.findUserById(id);
-    return resolvePrincipalFromUser(db, user, catalog);
+    return resolvePrincipalFromUser(db, user, governance);
   }
   async function resolveApiKey(headers: Headers) {
     if (!auth) return undefined;
@@ -150,35 +151,12 @@ export function createAuthentication(
     if (!key?.startsWith(API_KEY_PREFIX)) return undefined;
     const v = await auth.api.verifyApiKey({ body: { key } });
     if (v.error?.code === "RATE_LIMITED")
-      throw new EngineError(429, "API 密钥请求过于频繁，请稍后重试");
+      throw new PlatformError(429, "API 密钥请求过于频繁，请稍后重试");
     if (!v.valid || !v.key) throw new UnauthorizedError();
     return resolveId(v.key.referenceId);
   }
   return {
     async session(headers: Headers) {
-      return resolveId(auth ? (await auth.api.getSession({ headers }))?.user.id : undefined);
-    },
-    async exportDownload(request: Request | Headers) {
-      const headers = request instanceof Headers ? request : request.headers;
-      const apiKeyPrincipal = await resolveApiKey(headers);
-      if (apiKeyPrincipal) return apiKeyPrincipal;
-      if (auth && headers.has("Authorization")) {
-        let principal: Principal | undefined;
-        await requireMcpAuth(
-          auth,
-          async (_req, claims) => {
-            principal = await resolveId(claims.sub);
-            return new Response(null, { status: 204 });
-          },
-          { resource: `${config.baseUrl}/mcp`, requiredScopes: ["mcp"] },
-        )(
-          request instanceof Headers
-            ? new Request(`${config.baseUrl}/export`, { headers })
-            : request,
-        );
-        if (!principal) throw new UnauthorizedError();
-        return principal;
-      }
       return resolveId(auth ? (await auth.api.getSession({ headers }))?.user.id : undefined);
     },
     async mcp(request: Request, serve: (p: Principal) => Promise<Response>) {

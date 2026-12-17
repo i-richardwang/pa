@@ -1,12 +1,13 @@
 import {
   authErrorMessage,
   authStatusMessage,
-  type CatalogDto,
-  type PrincipalDto,
-} from "@pa/semantic";
+  type KernelOrgDirectoryView,
+  type OrgScope,
+  type Role,
+} from "@pa/kernel/protocol";
 import { parseAppErrorPayload } from "#/lib/errors";
 
-export const ROLE_LABELS: Record<PrincipalDto["role"], string> = {
+export const ROLE_LABELS: Record<Role, string> = {
   admin: "管理员",
   analyst: "分析师",
   viewer: "查看者",
@@ -20,9 +21,10 @@ const OAUTH_SCOPE_TITLES: Record<string, string> = {
   email: "读取邮箱地址",
 };
 
-const SENSITIVE_SCOPE_FALLBACK_LABELS: Record<string, string> = {
+const SENSITIVE_SCOPE_LABELS: Record<string, string> = {
   restricted_metrics: "受限指标",
   restricted_detail: "实名明细",
+  restricted_perf: "绩效数据",
 };
 
 const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
@@ -89,10 +91,8 @@ export function formatDateTime(iso: string | null | undefined, emptyLabel = "—
   return DATE_TIME_FORMATTER.format(parsed);
 }
 
-export function formatSensitiveScope(scope: string, catalog?: CatalogDto): string {
-  const fromCatalog = catalog?.sensitive_domains?.find((domain) => domain.id === scope)?.title;
-  if (fromCatalog) return fromCatalog;
-  return SENSITIVE_SCOPE_FALLBACK_LABELS[scope] ?? scope;
+export function formatSensitiveScope(scope: string): string {
+  return SENSITIVE_SCOPE_LABELS[scope] ?? scope;
 }
 
 type OrgScopeSummary =
@@ -101,18 +101,15 @@ type OrgScopeSummary =
   | { kind: "scoped"; organizations: string[]; departments: string[] };
 
 export function summarizeOrgScope(
-  scope: PrincipalDto["orgScope"],
-  catalog?: CatalogDto,
+  scope: OrgScope,
+  directory?: KernelOrgDirectoryView,
 ): OrgScopeSummary {
   if (scope.kind === "all") {
     return { kind: "all", label: "全公司" };
   }
   const organizations = scope.organizations ?? [];
   const departmentNameById = new Map(
-    (catalog?.org_directory.departments ?? []).map((dept) => [
-      dept.department_id,
-      dept.department_name,
-    ]),
+    (directory?.departments ?? []).map((dept) => [dept.department_id, dept.department_name]),
   );
   const departments = (scope.department_ids ?? []).map(
     (deptId) => departmentNameById.get(deptId) ?? deptId,

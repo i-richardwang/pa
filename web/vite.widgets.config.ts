@@ -1,19 +1,13 @@
-import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import viteReact from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { viteSingleFile } from "vite-plugin-singlefile";
 
-export default defineConfig(({ mode }) => {
-  if (mode !== "result" && mode !== "records") throw new Error("Expected result or records mode");
+/** Builds the single MCP App card, `dist/widget/crystal.html`, as one self-contained file. */
+export default defineConfig(() => {
   const root = import.meta.dirname;
-  const html = resolve(root, "widget", `${mode}.html`);
-  const widget = `${mode}_widget.tsx`;
-  const script = existsSync(resolve(root, "src/widgets", widget))
-    ? `/src/widgets/${widget}`
-    : `/src/${widget}`;
-  const title = mode === "result" ? "分析结果" : "构成记录";
+  const html = resolve(root, "widget", "crystal.html");
   return {
     root,
     resolve: { tsconfigPaths: true },
@@ -24,7 +18,7 @@ export default defineConfig(({ mode }) => {
         resolveId: (id) => (id === html ? html : null),
         load: (id) =>
           id === html
-            ? `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title></head><body><div id="root"></div><script type="module" src="${script}"></script></body></html>`
+            ? `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>分析结果</title></head><body><div id="root"></div><script type="module" src="/src/widgets/crystal_widget.tsx"></script></body></html>`
             : null,
       },
       tailwindcss(),

@@ -1,0 +1,61 @@
+id: q12_survey_participation_rate
+title: Q12 调研应答率（按组织）
+description: 基于强匿名 Q12 调研投放记录（k = 5），统计最新一期各组织受邀人数、完成作答人数与应答率；受邀人数不足 5 人的切片自动抑制，只允许按安全切片维度分组与筛选。
+version: "1"
+status: certified
+space: certified
+params: []
+steps:
+  - id: participation
+    label: 按组织汇总最新一期 Q12 投放与应答
+    op: survey_summarize
+    source: q12_participation
+    time: latest_on_or_before(clock)
+    by:
+      - organization_name
+    measures:
+      invited:
+        op: count
+        title: 受邀人数
+      responded:
+        op: count
+        where: "responded_flag = 1"
+        title: 完成作答人数
+      response_rate:
+        op: safe_ratio
+        title: Q12 应答率
+        numerator:
+          op: count
+          where: "responded_flag = 1"
+        denominator:
+          op: count
+output: participation
+assertions:
+  - id: product_tech_invited_2026_09
+    description: 2026 年 9 月期产品与技术事业部受邀 1075 人
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 产品与技术事业部
+    column: invited
+    expect: 1075
+  - id: product_tech_responded_2026_09
+    description: 2026 年 9 月期产品与技术事业部完成作答 808 人（与 Q12 有效答卷人数一致）
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 产品与技术事业部
+    column: responded
+    expect: 808
+  - id: corporate_functions_rate_2026_09
+    description: 2026 年 9 月期企业职能中心应答率约 76.67%（207 / 270）
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 企业职能中心
+    column: response_rate
+    expect: 0.766667
+    tolerance: 0.0001

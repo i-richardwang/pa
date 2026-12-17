@@ -1,83 +1,87 @@
+import type {
+  BoardSummary,
+  BoardView,
+  TileDriftComparison,
+  TileRun,
+  TileUpgrade,
+} from "@pa/kernel/protocol";
+import type {
+  boardCreateInput,
+  boardListInput,
+  boardUpdateInput,
+  tileDriftInput,
+  tileRunInput,
+  tileUpgradeInput,
+} from "@pa/server/kernel";
 import { createServerFn } from "@tanstack/react-start";
-import {
-  name,
-  queryOverrides,
-  boardCreate,
-  boardPatchInputDto,
-  reportPublicationConsent,
-} from "@pa/semantic";
+import type { z } from "zod";
 import { access } from "./access";
-import { byId, byRevision, listAssets, validate } from "./inputs";
+import { byId, kernelInput, validate, type Wire, wire } from "./inputs";
+
+export type BoardListInput = z.input<typeof boardListInput>;
+export type BoardCreateInput = z.input<typeof boardCreateInput>;
+export type BoardUpdateInput = z.input<typeof boardUpdateInput>;
 
 export const listBoardsFn = createServerFn({ method: "GET" })
-  .validator(validate(listAssets))
-  .handler(async ({ data }) => {
-    const { services, principal } = await access();
-    return services.boards.list(principal, data);
+  .validator(kernelInput<BoardListInput>())
+  .handler(async ({ data }): Promise<Wire<BoardSummary[]>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.boards.list(principal, data));
   });
 
 export const getBoardFn = createServerFn({ method: "GET" })
   .validator(validate(byId))
-  .handler(async ({ data }) => {
-    const { services, principal } = await access();
-    return services.boards.get(principal, data.id);
+  .handler(async ({ data }): Promise<Wire<BoardView>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.boards.get(principal, data.id));
   });
 
 export const createBoardFn = createServerFn({ method: "POST" })
-  .validator(validate(boardCreate))
-  .handler(async ({ data }) => {
-    const { services, principal } = await access("analyst");
-    return services.boards.create(principal, data);
+  .validator(kernelInput<BoardCreateInput>())
+  .handler(async ({ data }): Promise<Wire<BoardView>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.boards.create(principal, data));
   });
 
 export const updateBoardFn = createServerFn({ method: "POST" })
-  .validator(validate(boardPatchInputDto.extend({ id: name })))
-  .handler(async ({ data: { id, if_revision, ...patch } }) => {
-    const { services, principal } = await access("analyst");
-    return services.boards.update(principal, id, patch, if_revision);
+  .validator(kernelInput<{ id: string; patch: BoardUpdateInput }>())
+  .handler(async ({ data }): Promise<Wire<BoardView>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.boards.update(principal, data.id, data.patch));
   });
 
 export const archiveBoardFn = createServerFn({ method: "POST" })
-  .validator(validate(byRevision))
-  .handler(async ({ data }) => {
-    const { services, principal } = await access("analyst");
-    return services.boards.archive(principal, data.id, data.if_revision);
+  .validator(validate(byId))
+  .handler(async ({ data }): Promise<Wire<BoardView>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.boards.archive(principal, data.id));
   });
 
-export const restoreBoardFn = createServerFn({ method: "POST" })
-  .validator(
-    validate(
-      byRevision.extend({
-        publish_private_reports: reportPublicationConsent.array().max(200).optional(),
-      }),
-    ),
-  )
-  .handler(async ({ data }) => {
-    const { services, principal } = await access("analyst");
-    return services.boards.restore(principal, data.id, data.if_revision, {
-      publish_private_reports: data.publish_private_reports,
-    });
+/** Pins every live tile to its current logic, vintage and clock and turns the board into a report. */
+export const freezeBoardFn = createServerFn({ method: "POST" })
+  .validator(validate(byId))
+  .handler(async ({ data }): Promise<Wire<BoardView>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.boards.freezeAsReport(principal, data.id));
   });
 
-export const addReportToBoardFn = createServerFn({ method: "POST" })
-  .validator(
-    validate(
-      byRevision.extend({
-        report_id: name,
-        publish_private_reports: reportPublicationConsent.array().max(200).optional(),
-      }),
-    ),
-  )
-  .handler(async ({ data }) => {
-    const { services, principal } = await access("analyst");
-    return services.boards.addReport(principal, data.id, data.report_id, data.if_revision, {
-      publish_private_reports: data.publish_private_reports,
-    });
+export const runTileFn = createServerFn({ method: "POST" })
+  .validator(kernelInput<z.input<typeof tileRunInput>>())
+  .handler(async ({ data }): Promise<Wire<TileRun>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.boards.runTile(principal, data));
   });
 
-export const runBoardTileFn = createServerFn({ method: "POST" })
-  .validator(validate(queryOverrides.extend({ board_id: name, report_id: name })))
-  .handler(async ({ data: { board_id, report_id, ...filters } }) => {
-    const { services, principal, signal } = await access();
-    return services.boards.runTile(principal, board_id, report_id, filters, signal);
+export const compareTileDriftFn = createServerFn({ method: "POST" })
+  .validator(kernelInput<z.input<typeof tileDriftInput>>())
+  .handler(async ({ data }): Promise<Wire<TileDriftComparison>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.boards.compareTileDrift(principal, data));
+  });
+
+export const upgradeTilePinFn = createServerFn({ method: "POST" })
+  .validator(kernelInput<z.input<typeof tileUpgradeInput>>())
+  .handler(async ({ data }): Promise<Wire<TileUpgrade>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.boards.upgradeTilePin(principal, data));
   });

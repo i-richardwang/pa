@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.json"
+    "build": "rm -rf dist && tsc -p tsconfig.json"
   },
   "exports": {
     ".": {
@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.0",
-    "@pa/semantic": "workspace:*",
+    "@pa/kernel": "workspace:*",
     "echarts": "^6.0.0",
     "lucide-react": "^1.24.0"
   },

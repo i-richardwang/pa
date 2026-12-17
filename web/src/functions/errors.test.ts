@@ -1,72 +1,61 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  LimitExceededError,
-  PrivateReportsConflictError,
-  UnauthorizedError,
-  ValidationError,
-} from "@pa/server/errors";
+import { KernelError } from "@pa/kernel";
+import { PlatformError, UnauthorizedError, ValidationError } from "@pa/server/errors";
 import { z } from "zod";
-import {
-  normalizeAppError,
-  parseAppErrorPayload,
-  getPrivateReportsConflict,
-} from "../lib/errors.ts";
+import { getErrorMessage, normalizeAppError, parseAppErrorPayload } from "../lib/errors.ts";
 import { serializeBusinessError } from "./errors.ts";
 import { validate } from "./inputs.ts";
 
-test("serialized server errors retain business codes, limit details and field diagnostics", () => {
+test("serialized server errors keep their business code, status and kernel diagnostics", () => {
   const diagnostics = [
-    { code: "missing", field: "metric", message: "缺少指标", suggestion: "选择指标" },
+    {
+      code: "REFERENCE_UNKNOWN" as const,
+      node_id: "",
+      message: "认证单元「missing」不存在",
+      suggestion: "先查看可用的认证单元",
+      disposition: "retry_with_fix" as const,
+    },
   ];
-  for (const [error, payload] of [
+  for (const [error, status, payload] of [
     [
       new UnauthorizedError(),
+      401,
       { code: "UNAUTHORIZED", message: "未登录或凭证已失效，请重新登录后重试" },
     ],
+    [new ValidationError("无效输入"), 400, { code: "VALIDATION_ERROR", message: "无效输入" }],
     [
-      new LimitExceededError(5, 8),
-      {
-        code: "LIMIT_EXCEEDED",
-        message:
-          "查询结果共 8 行，超出上限（5 行），请增加筛选、减少分组维度，或设置 sort.limit.count",
-        details: { limit: 5, actual: 8 },
-      },
+      new PlatformError(503, "未配置内置智能体模型"),
+      503,
+      { code: "SERVICE_UNAVAILABLE", message: "未配置内置智能体模型" },
     ],
     [
-      new ValidationError("无效查询", diagnostics),
-      { code: "VALIDATION_ERROR", message: "无效查询", diagnostics },
+      new KernelError(diagnostics),
+      422,
+      {
+        code: "VALIDATION_ERROR",
+        message: "分析单元未通过内核校验",
+        diagnostics: [
+          {
+            code: "REFERENCE_UNKNOWN",
+            message: "认证单元「missing」不存在",
+            suggestion: "先查看可用的认证单元",
+          },
+        ],
+      },
     ],
   ] as const) {
     const transmitted = serializeBusinessError(error);
-    assert.deepEqual(parseAppErrorPayload(JSON.parse(transmitted.message)), payload);
-    assert.deepEqual(parseAppErrorPayload(normalizeAppError(transmitted)), payload);
+    assert.equal(transmitted.status, status);
+    const received = normalizeAppError(new Error(transmitted.message));
+    assert.deepEqual(parseAppErrorPayload(received), payload);
+    assert.equal(received.status, status);
   }
+  const kernel = normalizeAppError(serializeBusinessError(new KernelError(diagnostics)));
+  assert.equal(getErrorMessage(kernel), "认证单元「missing」不存在");
 });
 
-test("shared-board conflicts preserve the report list and status after serialization", () => {
-  const reports = [
-    { id: "private-report", name: "私有报告", revision: 3 },
-    { id: "another-report", name: "另一个私有报告", revision: 1 },
-  ];
-  const serialized = serializeBusinessError(new PrivateReportsConflictError(reports));
-  const received = new Error(serialized.message);
-
-  assert.equal(normalizeAppError(received).code, "private_reports_on_shared_board");
-  assert.equal(normalizeAppError(received).status, 409);
-  assert.deepEqual(getPrivateReportsConflict(received), reports);
-  assert.equal(getPrivateReportsConflict(new Error("其他冲突")), null);
-  assert.equal(
-    getPrivateReportsConflict({
-      code: "private_reports_on_shared_board",
-      message: "共享看板包含私有报告",
-      details: { reports: [...reports, { id: "invalid", name: "缺少修订号" }] },
-    }),
-    null,
-  );
-});
-
-test("input validation reaches the client with field errors and hides internal failures", () => {
+test("input validation reaches the client with Chinese field errors and hides internal failures", () => {
   try {
     validate(z.object({ count: z.int().positive() }))({ count: 0 });
     assert.fail("expected invalid input");
@@ -76,7 +65,7 @@ test("input validation reaches the client with field errors and hides internal f
     assert.equal(failure.status, 400);
     assert.ok(Array.isArray(failure.details));
     assert.equal(failure.details[0].field, "count");
-    assert.match(failure.details[0].message, /[\u4e00-\u9fff]/);
+    assert.match(failure.details[0].message, /[一-鿿]/);
   }
   const error = normalizeAppError(serializeBusinessError(new Error("private data")));
   assert.equal(error.code, "INTERNAL_ERROR");

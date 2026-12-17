@@ -1,0 +1,275 @@
+import { strict as assert } from "node:assert";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { DuckDBInstance } from "@duckdb/node-api";
+import {
+  formatKernelReport,
+  validateKernelPackage,
+  type KernelPackageReport,
+} from "../src/cli/kernel_package_validator.ts";
+
+const DEMO_DIR = fileURLToPath(new URL("../../demo", import.meta.url));
+const DEMO_DATA_DIR = fileURLToPath(new URL("../../data/demo_semantic_data", import.meta.url));
+const HAS_DEMO_DATA = existsSync(join(DEMO_DATA_DIR, "current", "manifest.json"));
+const CLI = fileURLToPath(new URL("../src/cli/validate_package.ts", import.meta.url));
+const DECLARED_ASSERTIONS = 42;
+
+const codes = (report: KernelPackageReport) => report.issues.map((i) => i.code);
+const issue = (report: KernelPackageReport, code: string, scope: string) =>
+  report.issues.find((i) => i.code === code && i.scope.startsWith(scope));
+
+async function edit(path: string, change: (text: string) => string) {
+  await writeFile(path, change(await readFile(path, "utf8")));
+}
+
+/** A writable copy of the demo package, and with `withData` of its current publication too. */
+async function withCopy(
+  withData: boolean,
+  fn: (dirs: { pkg: string; data: string; publication: string }) => Promise<void>,
+) {
+  const tmp = await mkdtemp(join(tmpdir(), "pa-validate-kernel-"));
+  const pkg = join(tmp, "pkg");
+  const data = join(tmp, "data");
+  const publication = join(data, "versions", "demo_copy");
+  try {
+    await cp(DEMO_DIR, pkg, { recursive: true });
+    if (withData) {
+      await mkdir(join(data, "versions"), { recursive: true });
+      await cp(await realpath(join(DEMO_DATA_DIR, "current")), publication, { recursive: true });
+      await symlink(join("versions", "demo_copy"), join(data, "current"));
+    }
+    await fn({ pkg, data, publication });
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+}
+
+test("static validation checks the demo catalog, policy and all 12 units without data", async () => {
+  const report = await validateKernelPackage(DEMO_DIR);
+  assert.deepEqual(report.issues, []);
+  assert.equal(report.publication, undefined);
+  assert.equal(report.sources.length, 7);
+  assert.ok(report.sources.includes("q12_participation"));
+  assert.equal(report.units.length, 12);
+  assert.deepEqual(report.assertions, { declared: DECLARED_ASSERTIONS, passed: 0 });
+  assert.match(
+    formatKernelReport(report),
+    /静态校验通过[\s\S]*认证单元 12 个[\s\S]*回归断言 42 条已声明/,
+  );
+});
+
+test("static validation collects every broken unit, call, policy and lifecycle issue", () =>
+  withCopy(false, async ({ pkg }) => {
+    const units = join(pkg, "units");
+    await writeFile(join(units, "zz_broken.yml"), "id: broken\n  title: [unclosed\n");
+    await edit(join(units, "workforce_structure_by_level.yml"), (t) =>
+      t.replace("column: fte", "column: fte_missing"),
+    );
+    await edit(join(units, "org_health_snapshot.yml"), (t) =>
+      t.replace("unit_id: ytd_total_turnover", "unit_id: ytd_total_turnover_gone"),
+    );
+    await edit(join(units, "monthly_workforce_flow.yml"), (t) =>
+      t.slice(0, t.indexOf("assertions:")),
+    );
+    await edit(join(units, "active_headcount.yml"), (t) =>
+      t.replace("status: certified\nspace: certified", "status: draft\nspace: personal"),
+    );
+    await edit(join(pkg, "policy.yml"), (t) => {
+      const at = t.indexOf("  q12_participation:");
+      return t.slice(0, at) + t.slice(at).replace("    dept_path_column: department_id_path\n", "");
+    });
+
+    const report = await validateKernelPackage(pkg);
+    assert.ok(issue(report, "SYNTAX_ERROR", "units/zz_broken.yml"));
+    assert.ok(
+      issue(
+        report,
+        "REFERENCE_UNKNOWN",
+        "units/workforce_structure_by_level.yml",
+      )?.message.includes("fte_missing"),
+    );
+    assert.ok(issue(report, "REFERENCE_UNKNOWN", "units/org_health_snapshot.yml"));
+    assert.ok(issue(report, "ASSERTION_MISSING", "units/monthly_workforce_flow.yml"));
+    assert.ok(issue(report, "LIFECYCLE_INVALID", "units/active_headcount.yml"));
+    assert.ok(issue(report, "GOVERNANCE_INVALID", "数据源 q12_participation"));
+    assert.ok(issue(report, "REFERENCE_UNKNOWN", "units/q12_survey_participation_rate.yml"));
+    // Untouched units still pass: each issue is attributed, nothing stops at the first failure.
+    assert.ok(!report.issues.some((i) => i.scope.startsWith("units/ytd_voluntary_turnover.yml")));
+    assert.match(formatKernelReport(report), /^PA Next 语义包 .* 校验失败，共 \d+ 个问题：/);
+
+    await edit(join(pkg, "policy.yml"), (t) => t.replace("k_anonymity: 5", "k_anonymity: 1"));
+    const invalidPolicy = await validateKernelPackage(pkg);
+    assert.ok(issue(invalidPolicy, "CATALOG_INVALID", "policy.yml"));
+    assert.deepEqual(invalidPolicy.units, []);
+  }));
+
+test("data validation verifies the publication, physical types and every demo assertion", {
+  skip: !HAS_DEMO_DATA,
+}, async () => {
+  const report = await validateKernelPackage(DEMO_DIR, DEMO_DATA_DIR);
+  assert.deepEqual(report.issues, []);
+  assert.equal(report.units.length, 12);
+  assert.deepEqual(report.assertions, {
+    declared: DECLARED_ASSERTIONS,
+    passed: DECLARED_ASSERTIONS,
+  });
+  const manifest = JSON.parse(
+    await readFile(join(DEMO_DATA_DIR, "current", "manifest.json"), "utf8"),
+  ) as { version: string; files: Record<string, unknown> };
+  assert.deepEqual(report.publication, {
+    vintage: manifest.version,
+    verified_files: Object.keys(manifest.files).length,
+  });
+  assert.match(formatKernelReport(report), /校验通过（发布版本 .*回归断言 42\/42 条/s);
+});
+
+test(
+  "data validation fails closed on assertion drift, governance, watermark, digest and type tampering",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withCopy(true, async ({ pkg, data, publication }) => {
+      // Assertion drift and a policy.yml that no longer governs its catalog source
+      await edit(join(pkg, "units", "active_headcount.yml"), (t) =>
+        t.replace("expect: 1078", "expect: 1079"),
+      );
+      await edit(join(pkg, "policy.yml"), (t) => {
+        const at = t.indexOf("  q12_participation:");
+        return (
+          t.slice(0, at) + t.slice(at).replace("    dept_path_column: department_id_path\n", "")
+        );
+      });
+      const drift = await validateKernelPackage(pkg, data);
+      const failed = issue(drift, "ASSERTION_FAILED", "units/active_headcount.yml");
+      assert.match(failed?.message ?? "", /期望 1079.*实际 1078/);
+      assert.ok(issue(drift, "GOVERNANCE_INVALID", "数据源 q12_participation"));
+      assert.ok(issue(drift, "REFERENCE_UNKNOWN", "units/q12_survey_participation_rate.yml"));
+      // One drifted assertion fails; the ungoverned participation unit's 3 assertions never run.
+      assert.equal(drift.assertions.passed, DECLARED_ASSERTIONS - 1 - 3);
+      await cp(join(DEMO_DIR, "units"), join(pkg, "units"), { recursive: true });
+      await cp(join(DEMO_DIR, "policy.yml"), join(pkg, "policy.yml"));
+
+      // A watermark beyond the data would let at(clock) fabricate an empty month
+      const manifestPath = join(publication, "manifest.json");
+      const original = await readFile(manifestPath, "utf8");
+      const overreach = JSON.parse(original);
+      overreach.files["employee_month_snapshot_fact.parquet"].available_through = "2026-12";
+      await writeFile(manifestPath, JSON.stringify(overreach));
+      const late = await validateKernelPackage(pkg, data);
+      assert.match(
+        issue(late, "PUBLICATION_INVALID", "数据源 employee_snapshot")?.message ?? "",
+        /2026-12.*2026-11-01/,
+      );
+      await writeFile(manifestPath, original);
+
+      // A gap where a newer month (2026-12) exists while the declared watermark (2026-11) is missing
+      const snapFile = join(publication, "employee_month_snapshot_fact.parquet");
+      const snapGap = join(publication, "snap_gap.parquet");
+      const gapDuck = await DuckDBInstance.create(":memory:");
+      try {
+        const conn = await gapDuck.connect();
+        try {
+          const q = (p: string) => `'${p.replaceAll("'", "''")}'`;
+          await conn.run(
+            `COPY (SELECT * REPLACE (CASE WHEN period_month = DATE '2026-11-01' THEN DATE '2026-12-01' ELSE period_month END AS period_month) FROM read_parquet(${q(snapFile)})) TO ${q(snapGap)} (FORMAT parquet)`,
+          );
+        } finally {
+          conn.closeSync();
+        }
+      } finally {
+        gapDuck.closeSync();
+      }
+      await cp(snapGap, snapFile);
+      await rm(snapGap);
+      const gapManifest = JSON.parse(original);
+      gapManifest.files["employee_month_snapshot_fact.parquet"].sha256 = createHash("sha256")
+        .update(await readFile(snapFile))
+        .digest("hex");
+      await writeFile(manifestPath, JSON.stringify(gapManifest));
+      const gapped = await validateKernelPackage(pkg, data);
+      assert.match(
+        issue(gapped, "PUBLICATION_INVALID", "数据源 employee_snapshot")?.message ?? "",
+        /2026-11.*不存在.*2026-12-01/,
+      );
+      await cp(
+        join(
+          await realpath(join(DEMO_DATA_DIR, "current")),
+          "employee_month_snapshot_fact.parquet",
+        ),
+        snapFile,
+      );
+      await writeFile(manifestPath, original);
+
+      // A rewritten Parquet file breaks its digest and its physical column type
+      const file = join(publication, "q12_survey_participation_fact.parquet");
+      const tampered = join(publication, "tampered.parquet");
+      const instance = await DuckDBInstance.create(":memory:");
+      try {
+        const conn = await instance.connect();
+        try {
+          const quote = (p: string) => `'${p.replaceAll("'", "''")}'`;
+          await conn.run(
+            `COPY (SELECT * REPLACE (CAST(responded_flag AS VARCHAR) AS responded_flag) FROM read_parquet(${quote(file)})) TO ${quote(tampered)} (FORMAT parquet)`,
+          );
+        } finally {
+          conn.closeSync();
+        }
+      } finally {
+        instance.closeSync();
+      }
+      await cp(tampered, file);
+      await rm(tampered);
+      const tamperedReport = await validateKernelPackage(pkg, data);
+      assert.ok(
+        issue(
+          tamperedReport,
+          "PUBLICATION_INVALID",
+          "发布文件 q12_survey_participation_fact.parquet",
+        ),
+      );
+      assert.match(
+        issue(tamperedReport, "CATALOG_INVALID", "catalog.yml")?.message ?? "",
+        /responded_flag.*VARCHAR/,
+      );
+      assert.equal(tamperedReport.assertions.passed, 0);
+
+      // A catalog that declares the wrong scalar for an untouched file fails the type check
+      await cp(
+        join(
+          await realpath(join(DEMO_DATA_DIR, "current")),
+          "q12_survey_participation_fact.parquet",
+        ),
+        file,
+      );
+      await edit(join(pkg, "catalog.yml"), (t) =>
+        t.replace(
+          "      planned_headcount:\n        scalar: number",
+          "      planned_headcount:\n        scalar: string",
+        ),
+      );
+      const mistyped = await validateKernelPackage(pkg, data);
+      assert.deepEqual(codes(mistyped), ["CATALOG_INVALID"]);
+      assert.match(mistyped.issues[0]?.message ?? "", /planned_headcount.*string/);
+    }),
+);
+
+test("validate-package CLI defaults to the demo package and exits non-zero on kernel issues", () =>
+  withCopy(false, async ({ pkg }) => {
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", timeout: 60_000 });
+    const clean = run(DEMO_DIR);
+    assert.equal(clean.status, 0, clean.stderr);
+    assert.match(clean.stdout, /静态校验通过/);
+
+    await edit(join(pkg, "units", "active_headcount.yml"), (t) =>
+      t.replace("column: employee_id", "column: employee_key"),
+    );
+    const broken = run(pkg);
+    assert.equal(broken.status, 1);
+    assert.match(broken.stderr, /\[REFERENCE_UNKNOWN\] units\/active_headcount\.yml/);
+  }));

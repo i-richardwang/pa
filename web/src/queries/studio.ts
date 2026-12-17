@@ -1,0 +1,161 @@
+import type { DrilldownPage } from "@pa/kernel/protocol";
+import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  archiveArtifactFn,
+  compareBaselineFn,
+  crystallizeFn,
+  deleteAgentSessionFn,
+  exportCsvFn,
+  getAgentSessionFn,
+  getCardFn,
+  getOrgDirectoryFn,
+  getStudioContextFn,
+  getWorkspaceFn,
+  inspectRecordsFn,
+  listAgentSessionsFn,
+  listArtifactsFn,
+  listCertifiedUnitsFn,
+  rerunCardFn,
+  runArtifactFn,
+  runUnitFn,
+  saveArtifactFn,
+} from "#/functions";
+import { queryKeys } from "./keys_factory";
+
+export type SaveArtifactInput = Parameters<typeof saveArtifactFn>[0]["data"];
+export type CrystallizeInput = Parameters<typeof crystallizeFn>[0]["data"];
+export type RunUnitInput = Parameters<typeof runUnitFn>[0]["data"];
+export type RerunCardInput = Parameters<typeof rerunCardFn>[0]["data"];
+export type InspectRecordsInput = Parameters<typeof inspectRecordsFn>[0]["data"];
+export type ArtifactRunInput = Parameters<typeof runArtifactFn>[0]["data"];
+
+export const studioContextQueryOptions = queryOptions({
+  queryKey: queryKeys.studio,
+  queryFn: ({ signal }) => getStudioContextFn({ signal }),
+  staleTime: 5 * 60_000,
+});
+
+export const certifiedUnitsQueryOptions = queryOptions({
+  queryKey: queryKeys.units,
+  queryFn: ({ signal }) => listCertifiedUnitsFn({ signal }),
+});
+
+export const workspaceQueryOptions = queryOptions({
+  queryKey: queryKeys.workspace,
+  queryFn: ({ signal }) => getWorkspaceFn({ signal }),
+});
+
+export const orgDirectoryQueryOptions = queryOptions({
+  queryKey: queryKeys.orgDirectory,
+  queryFn: ({ signal }) => getOrgDirectoryFn({ signal }),
+  staleTime: 5 * 60_000,
+});
+
+export const artifactsQueryOptions = queryOptions({
+  queryKey: queryKeys.artifacts.list,
+  queryFn: ({ signal }) => listArtifactsFn({ signal }),
+});
+
+export function cardQueryOptions(runId: string) {
+  return queryOptions({
+    queryKey: queryKeys.card(runId),
+    queryFn: ({ signal }) => getCardFn({ data: { run_id: runId }, signal }),
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
+export const agentSessionsQueryOptions = queryOptions({
+  queryKey: queryKeys.agentSessions.list,
+  queryFn: ({ signal }) => listAgentSessionsFn({ signal }),
+});
+
+export function agentSessionQueryOptions(id: string) {
+  return queryOptions({
+    queryKey: queryKeys.agentSessions.detail(id),
+    queryFn: ({ signal }) => getAgentSessionFn({ data: { id }, signal }),
+    staleTime: 0,
+    gcTime: 0,
+  });
+}
+
+export function useSaveArtifactMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: SaveArtifactInput) => saveArtifactFn({ data: input }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.artifacts.all });
+    },
+  });
+}
+
+export function useArchiveArtifactMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => archiveArtifactFn({ data: { id } }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.artifacts.all });
+      // Boards holding the card show it as unavailable; their other tiles keep their results.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.boards.lists });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.boards.details });
+    },
+  });
+}
+
+export function useCrystallizeMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: CrystallizeInput) => crystallizeFn({ data: input }),
+    onSuccess: (result) => {
+      if (!result.ok) return;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.units });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workspace });
+    },
+  });
+}
+
+export function useDeleteAgentSessionMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => deleteAgentSessionFn({ data: { id } }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agentSessions.all });
+    },
+  });
+}
+
+// Card actions: each one runs under the caller's live grant and is audited by the kernel.
+
+export function useRunUnitMutation() {
+  return useMutation({ mutationFn: (input: RunUnitInput) => runUnitFn({ data: input }) });
+}
+
+export function useRunArtifactMutation() {
+  return useMutation({ mutationFn: (input: ArtifactRunInput) => runArtifactFn({ data: input }) });
+}
+
+export function useRerunCardMutation() {
+  return useMutation({ mutationFn: (input: RerunCardInput) => rerunCardFn({ data: input }) });
+}
+
+export function useCompareBaselineMutation() {
+  return useMutation({
+    mutationFn: (runId: string) => compareBaselineFn({ data: { run_id: runId } }),
+  });
+}
+
+/**
+ * Real-name records behind one cell; bypasses TanStack Query caches so PII never lingers in
+ * shared client memory and never enters any agent context.
+ */
+export function fetchDrilldownRecords(
+  input: InspectRecordsInput,
+  signal?: AbortSignal,
+): Promise<DrilldownPage> {
+  return inspectRecordsFn({ data: input, signal });
+}
+
+export function useExportCsvMutation() {
+  return useMutation({
+    mutationFn: (runId: string) => exportCsvFn({ data: { run_id: runId } }),
+  });
+}
