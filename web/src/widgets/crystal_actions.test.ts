@@ -1,0 +1,235 @@
+import { describe, expect, test } from "bun:test";
+import type { CrystalBoxPayload, CsvExportResult } from "@pa/kernel/protocol";
+import type { CrystalAgentHandoff } from "@pa/result-view";
+import {
+  agentPrompt,
+  type BrowserDownload,
+  type CrystalActionHost,
+  crystalToolError,
+  deliverBaseline,
+  deliverCard,
+  deliverCsv,
+  handOffToAgent,
+  rerunArguments,
+  saveCsv,
+} from "./crystal_actions.ts";
+
+const payload: CrystalBoxPayload = {
+  run_id: "run-2",
+  trust_badge: "derived",
+  unit_id: "headcount_derived",
+  unit_version: "1",
+  title: "派生在职人数",
+  clock: { kind: "point", at: "2026-11" },
+  publication_version: "v1",
+  effective_watermarks: {},
+  columns: [
+    { key: "org", title: "组织", scalar: "string", role: "dimension", suppressible: false },
+    { key: "hc", title: "人数", scalar: "number", role: "measure", suppressible: true },
+  ],
+  rows: [{ org: { value: "Org A" }, hc: { value: 3 } }],
+  meta: {
+    vintage: "v1",
+    clock_points: ["2026-11"],
+    effective_watermarks: {},
+    censored_counts: [],
+    suppressed_cell_count: 0,
+  },
+  narrative: { title: "派生在职人数", trust_badge: "derived", effective_dates: {}, steps: [] },
+  hybrid_unit: {
+    id: "headcount_derived",
+    title: "派生在职人数",
+    version: "1",
+    status: "derived",
+    space: "personal",
+    params: [],
+    steps: [{ id: "base", op: "scan", source: "staff", time: "at(clock)" }],
+    output: "base",
+  },
+  params: {},
+  param_defs: [],
+  can_drilldown: false,
+};
+
+const handoff: CrystalAgentHandoff = {
+  run_id: "run-2",
+  title: "派生在职人数",
+  trust_badge: "derived",
+  unit_id: "headcount_derived",
+  unit_version: "1",
+  clock: { kind: "point", at: "2026-11" },
+  params: { hire_year: 2025 },
+};
+
+const csv: CsvExportResult = {
+  run_id: "run-2",
+  filename: "派生在职人数_run2.csv",
+  mime_type: "text/csv; charset=utf-8",
+  content: "﻿组织,人数\r\nOrg A,3\r\n",
+  row_count: 1,
+};
+
+const textResult = (text: string) => ({
+  isError: true,
+  content: [{ type: "text" as const, text }],
+});
+
+describe("crystal_actions", () => {
+  test("工具失败优先展示诊断中的中文原因，其次是报错信息", () => {
+    const steering = JSON.stringify({
+      code: "KERNEL_DIAGNOSTICS",
+      disposition: "retry_with_fix",
+      next_action: "请按 diagnostics[].suggestion 修正",
+      message: "分析单元未通过内核校验",
+      diagnostics: [
+        { code: "CLOCK_INVALID", message: "观察时钟 clock 不合法", suggestion: "…" },
+        { code: "CLOCK_INVALID", message: "观察时钟 clock 不合法", suggestion: "…" },
+      ],
+    });
+    expect(crystalToolError(textResult(steering), "兜底")).toBe("观察时钟 clock 不合法");
+    expect(
+      crystalToolError(
+        textResult(JSON.stringify({ code: "NOT_FOUND", message: "分析结果不存在" })),
+        "兜底",
+      ),
+    ).toBe("分析结果不存在");
+    expect(crystalToolError(textResult("纯文本错误"), "兜底")).toBe("纯文本错误");
+    expect(crystalToolError({ isError: true, content: [] }, "兜底")).toBe("兜底");
+  });
+
+  test("重算、基线与导出结果只从私有 _meta.payload 读取并校验", () => {
+    expect(deliverCard({ _meta: { payload } })).toEqual({ ok: true, value: payload });
+    expect(deliverCard({ structuredContent: payload as never })).toEqual({
+      ok: false,
+      error: "重算结果的数据格式无效。",
+    });
+    expect(deliverCard(textResult(JSON.stringify({ message: "无权访问" })))).toEqual({
+      ok: false,
+      error: "无权访问",
+    });
+    const comparison = {
+      derived_run_id: "run-2",
+      baseline_run_id: "run-base",
+      parent: { id: "headcount_by_org", version: "1", title: "在职人数" },
+      baseline: { ...payload, run_id: "run-base", trust_badge: "certified" },
+      deltas: [],
+      suppressed_delta_count: 1,
+    };
+    expect(deliverBaseline({ _meta: { payload: comparison } }).ok).toBe(true);
+    expect(deliverBaseline({ _meta: { payload: { ...comparison, deltas: "x" } } }).ok).toBe(false);
+    expect(deliverCsv({ _meta: { payload: csv } })).toEqual({ ok: true, value: csv });
+    expect(deliverCsv({ _meta: { payload: { ...csv, mime_type: "text/html" } } }).ok).toBe(false);
+  });
+
+  test("胶囊编辑只携带被修改的时钟或参数", () => {
+    expect(rerunArguments("run-2", { clock: { kind: "latest" } })).toEqual({
+      run_id: "run-2",
+      clock: { kind: "latest" },
+    });
+    expect(rerunArguments("run-2", { params: { level: "P6" } })).toEqual({
+      run_id: "run-2",
+      params: { level: "P6" },
+    });
+  });
+
+  test("让 Agent 调整：宿主支持消息时直接发送，否则复制紧凑上下文", async () => {
+    const prompt = agentPrompt(handoff);
+    expect(prompt).toContain("run_id：run-2");
+    expect(prompt).toContain("《派生在职人数》（基于官方派生 · headcount_derived v1）");
+    expect(prompt).toContain('观察时钟：{"kind":"point","at":"2026-11"}');
+    expect(prompt).toContain('参数：{"hire_year":2025}');
+
+    const sent: unknown[] = [];
+    const copied: string[] = [];
+    const clipboard = { writeText: async (text: string) => void copied.push(text) };
+    const messaging: CrystalActionHost = {
+      getHostCapabilities: () => ({ message: {} }),
+      sendMessage: async (params) => {
+        sent.push(params);
+        return {};
+      },
+    };
+    expect(await handOffToAgent(messaging, handoff, clipboard)).toBe("sent");
+    expect(sent).toEqual([{ role: "user", content: [{ type: "text", text: prompt }] }]);
+    expect(copied).toEqual([]);
+
+    const rejecting: CrystalActionHost = {
+      ...messaging,
+      sendMessage: async () => ({ isError: true }),
+    };
+    expect(await handOffToAgent(rejecting, handoff, clipboard)).toBe("copied");
+    const silent: CrystalActionHost = {
+      getHostCapabilities: () => ({}),
+      sendMessage: messaging.sendMessage,
+    };
+    expect(await handOffToAgent(silent, handoff, clipboard)).toBe("copied");
+    expect(copied).toEqual([prompt, prompt]);
+    expect(sent.length).toBe(1);
+    await expect(handOffToAgent(silent, handoff, undefined)).rejects.toThrow("无法写入剪贴板");
+  });
+
+  test("导出 CSV 优先走宿主下载桥，否则以带 BOM 的 Blob 触发浏览器下载", async () => {
+    const downloads: unknown[] = [];
+    const bridge: CrystalActionHost = {
+      getHostCapabilities: () => ({ downloadFile: {} }),
+      downloadFile: async (params) => {
+        downloads.push(params);
+        return {};
+      },
+    };
+    const clicks: { href: string; download: string }[] = [];
+    const revoked: string[] = [];
+    let blob: Blob | undefined;
+    const browser: BrowserDownload = {
+      document: {
+        body: { append: () => undefined } as unknown as HTMLElement,
+        createElement: (() => {
+          const link = {
+            href: "",
+            download: "",
+            rel: "",
+            style: { display: "" },
+            click: () => clicks.push({ href: link.href, download: link.download }),
+            remove: () => undefined,
+          };
+          return link;
+        }) as unknown as Document["createElement"],
+      },
+      url: {
+        createObjectURL: (value) => {
+          blob = value as Blob;
+          return "blob:csv";
+        },
+        revokeObjectURL: (href) => void revoked.push(href),
+      },
+    };
+    await saveCsv(bridge, csv, browser);
+    expect(downloads).toEqual([
+      {
+        contents: [
+          {
+            type: "resource",
+            resource: {
+              uri: `file:///${encodeURIComponent(csv.filename)}`,
+              mimeType: "text/csv; charset=utf-8",
+              text: csv.content,
+            },
+          },
+        ],
+      },
+    ]);
+    expect(clicks).toEqual([]);
+    await expect(
+      saveCsv({ ...bridge, downloadFile: async () => ({ isError: true }) }, csv, browser),
+    ).rejects.toThrow("下载被拒绝或已取消。");
+
+    await saveCsv({ getHostCapabilities: () => ({}) }, csv, browser);
+    expect(clicks).toEqual([{ href: "blob:csv", download: csv.filename }]);
+    expect(blob?.type.replace(/\s/g, "")).toBe("text/csv;charset=utf-8");
+    expect(new Uint8Array(await blob!.arrayBuffer()).slice(0, 3)).toEqual(
+      new Uint8Array([0xef, 0xbb, 0xbf]),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(revoked).toEqual(["blob:csv"]);
+  });
+});

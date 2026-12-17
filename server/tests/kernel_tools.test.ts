@@ -1,0 +1,541 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import {
+  BaselineComparisonSchema,
+  CrystalBoxPayloadSchema,
+  CsvExportResultSchema,
+  type CrystalBoxPayload,
+  type KernelRow,
+} from "@pa/kernel";
+import type { Principal } from "../src/engine/access_control.ts";
+import { baselineDeltas, crystalCsv, csvFilename } from "../src/kernel/card_actions.ts";
+import { KernelRequestError } from "../src/kernel/errors.ts";
+import { serveKernelMcp } from "../src/kernel/mcp_v3.ts";
+import type {
+  AnalyzeResult,
+  AnalyzeSuccess,
+  CardResult,
+  KernelService,
+} from "../src/kernel/service.ts";
+import { createKernelToolSurface, KERNEL_AGENT_INSTRUCTIONS } from "../src/kernel/tools.ts";
+import type { SqliteDatabase } from "../src/storage/sqlite.ts";
+import { PRINCIPALS, withKernel } from "./kernel_fixture.ts";
+
+const { admin, analystA } = PRINCIPALS;
+const APP_ONLY = ["compare_baseline", "export_csv", "inspect_records", "rerun_card"];
+
+function ok(result: AnalyzeResult): AnalyzeSuccess {
+  assert.ok(result.ok, JSON.stringify(!result.ok && result.diagnostics));
+  return result;
+}
+function card(result: CardResult): CrystalBoxPayload {
+  assert.ok(result.ok, JSON.stringify(!result.ok && result.diagnostics));
+  return result.payload;
+}
+const plain = (rows: KernelRow[]) =>
+  rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, c]) => [k, c.value])));
+
+async function rejectsWith(promise: Promise<unknown>, status: number, code: string) {
+  await assert.rejects(promise, (error: unknown) => {
+    assert.ok(error instanceof KernelRequestError, String(error));
+    assert.equal(error.code, code, error.message);
+    assert.equal(error.status, status);
+    return true;
+  });
+}
+
+const audits = (db: SqliteDatabase, action: string) =>
+  (
+    db
+      .prepare(
+        "SELECT outcome, error_code, run_id FROM kernel_audit_log WHERE action = ? ORDER BY id",
+      )
+      .all(action) as Record<string, unknown>[]
+  ).map((r) => [r.outcome, r.error_code, r.run_id]);
+
+const certified = (service: KernelService, p: Principal, clock: unknown = "2026-10") =>
+  service.analyze(p, { mode: "certified", unit_id: "headcount_by_org", clock });
+
+const levelDraft = {
+  title: "职级在职人数",
+  params: [{ name: "level", type: "string", title: "职级", default: "P5" }],
+  steps: [
+    { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+    { id: "level", op: "filter", from: "base", where: "job_level = param(level)" },
+    {
+      id: "agg",
+      op: "aggregate",
+      from: "level",
+      by: ["org_name"],
+      measures: { headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" } },
+    },
+  ],
+};
+
+const byDepartment = {
+  title: "部门在职人数",
+  steps: [
+    { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+    {
+      id: "by_dept",
+      op: "aggregate",
+      from: "base",
+      by: ["department_id"],
+      measures: { headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" } },
+    },
+  ],
+};
+
+// Org A keeps 3 people in D11; Org B keeps only E12 in D21, below k-anonymity 3.
+const forkD11D21 = (service: KernelService, p: Principal) =>
+  service.analyze(p, {
+    mode: "fork",
+    parent_id: "headcount_by_org",
+    title: "D11 与 D21 在职人数",
+    patches: [
+      {
+        kind: "insert_filter",
+        after: "base",
+        id: "sub_depts",
+        where: "department_id = 'D11' OR department_id = 'D21'",
+        label: "仅 D11 与 D21",
+      },
+    ],
+    clock: "2026-10",
+  });
+
+test("the tool surface keeps app-only card tools out of every model-visible list", () =>
+  withKernel(async ({ service }) => {
+    const surface = createKernelToolSurface(service);
+    const names = (tools: readonly { name: string }[]) => tools.map((t) => t.name).toSorted();
+    assert.deepEqual(names(surface.modelTools), [
+      "analyze",
+      "crystallize",
+      "discover_workspace",
+      "manage_artifacts",
+      "show_crystal_card",
+    ]);
+    assert.deepEqual(names(surface.appTools), APP_ONLY);
+    assert.equal(surface.allTools.length, 9);
+    assert.ok(surface.modelTools.every((t) => t.visibility === "model"));
+    assert.ok(surface.appTools.every((t) => t.visibility === "app"));
+    assert.equal(surface.instructions, KERNEL_AGENT_INSTRUCTIONS);
+    for (const rule of [
+      "先调用 discover_workspace",
+      "绝不编数",
+      "disposition=retry_with_fix",
+      "disposition=stop_and_explain",
+      "禁止调用工具或主动展示已授权组织数据“作为参考”",
+      "逐人记录只在授权卡片内下钻查看",
+    ])
+      assert.ok(KERNEL_AGENT_INSTRUCTIONS.includes(rule), rule);
+
+    const tool = (name: string) => surface.allTools.find((t) => t.name === name)!;
+    const missing = await tool("show_crystal_card").execute(admin, { run_id: "missing" });
+    assert.ok(!missing.ok);
+    assert.deepEqual(Object.keys(missing.error).toSorted(), [
+      "code",
+      "disposition",
+      "message",
+      "next_action",
+    ]);
+    assert.equal(missing.error.code, "NOT_FOUND");
+    const blocked = await tool("analyze").execute(analystA, {
+      mode: "compose",
+      query: {
+        ...byDepartment,
+        steps: [byDepartment.steps[0], { ...byDepartment.steps[1], by: ["perf_rating"] }],
+      },
+      clock: "2026-10",
+    });
+    assert.ok(!blocked.ok && blocked.error.disposition === "stop_and_explain");
+  }));
+
+test("rerunCard edits params and expands a point into a range under live governance", () =>
+  withKernel(async ({ service, db }) => {
+    const draft = ok(
+      await service.analyze(admin, { mode: "compose", query: levelDraft, clock: "2026-10" }),
+    );
+    assert.deepEqual(plain(draft.rows), [
+      { org_name: "Org A", headcount: 4 },
+      { org_name: "Org B", headcount: 3 },
+    ]);
+    const p6 = card(
+      await service.rerunCard(admin, { run_id: draft.run_id, params: { level: "P6" } }),
+    );
+    assert.notEqual(p6.run_id, draft.run_id);
+    assert.equal(p6.trust_badge, "draft");
+    assert.deepEqual(p6.params, { level: "P6" });
+    assert.deepEqual(p6.clock, { kind: "point", at: "2026-10" });
+    assert.deepEqual(
+      p6.rows.map((r) => [r.org_name?.value, r.headcount?.suppressed ?? r.headcount?.value]),
+      [
+        ["Org A", true],
+        ["Org B", true],
+      ],
+    );
+    assert.equal(CrystalBoxPayloadSchema.parse(p6).run_id, p6.run_id);
+    assert.deepEqual(
+      await service.getCrystalPayload(admin, p6.run_id),
+      JSON.parse(JSON.stringify(p6)),
+    );
+
+    const point = ok(await certified(service, admin));
+    const trend = card(
+      await service.rerunCard(admin, {
+        run_id: point.run_id,
+        clock: '{"kind":"range","from":"2026-09","to":"2026-11","grain":"month"}',
+      }),
+    );
+    assert.equal(trend.trust_badge, "certified");
+    assert.deepEqual(trend.meta.clock_points, ["2026-09", "2026-10", "2026-11"]);
+    assert.equal(trend.rows.length, 6);
+    assert.ok(trend.columns.some((c) => c.role === "clock"));
+    const back = card(await service.rerunCard(admin, { run_id: trend.run_id, clock: "2026-11" }));
+    assert.deepEqual(back.meta.clock_points, ["2026-11"]);
+
+    const badClock = await service.rerunCard(admin, {
+      run_id: point.run_id,
+      clock: { kind: "range", from: "2026-09" },
+    });
+    assert.ok(!badClock.ok && badClock.diagnostics[0]?.code === "CLOCK_INVALID");
+    const badParam = await service.rerunCard(admin, {
+      run_id: point.run_id,
+      params: { level: "P6" },
+    });
+    assert.ok(!badParam.ok && badParam.diagnostics[0]?.code === "REFERENCE_UNKNOWN");
+    const badType = await service.rerunCard(admin, { run_id: draft.run_id, params: { level: 6 } });
+    assert.ok(!badType.ok && badType.diagnostics[0]?.code === "PARAM_INVALID");
+
+    await rejectsWith(service.rerunCard(analystA, { run_id: draft.run_id }), 404, "NOT_FOUND");
+    assert.deepEqual(
+      audits(db, "card_rerun").map(([outcome, code]) => [outcome, code]),
+      [
+        ["ok", null],
+        ["ok", null],
+        ["ok", null],
+        ["error", "CLOCK_INVALID"],
+        ["error", "REFERENCE_UNKNOWN"],
+        ["error", "PARAM_INVALID"],
+        ["error", "NOT_FOUND"],
+      ],
+    );
+  }));
+
+test("rerunCard re-applies the caller's live scope and sensitivities instead of the recorded ones", () =>
+  withKernel(async ({ service }) => {
+    const scoped = ok(await certified(service, analystA));
+    assert.deepEqual(plain(scoped.rows), [{ org_name: "Org A", headcount: 6 }]);
+    const narrowed: Principal = {
+      ...analystA,
+      orgScope: { kind: "scoped", department_ids: ["D11"] },
+    };
+    const rerun = card(
+      await service.rerunCard(narrowed, { run_id: scoped.run_id, clock: "2026-11" }),
+    );
+    assert.deepEqual(plain(rerun.rows), [{ org_name: "Org A", headcount: 3 }]);
+
+    const perf = ok(
+      await service.analyze(admin, {
+        mode: "compose",
+        query: {
+          title: "绩效分布",
+          steps: [
+            byDepartment.steps[0],
+            {
+              id: "by_perf",
+              op: "aggregate",
+              from: "base",
+              by: ["perf_rating"],
+              measures: { headcount: { op: "count_distinct", column: "employee_id" } },
+            },
+          ],
+        },
+        clock: "2026-10",
+      }),
+    );
+    const demoted: Principal = { ...admin, role: "analyst", orgScope: { kind: "all" } };
+    const denied = await service.rerunCard(demoted, { run_id: perf.run_id, clock: "2026-11" });
+    assert.ok(!denied.ok);
+    assert.ok(denied.diagnostics.some((d) => d.code === "SENSITIVITY_UNAUTHORIZED"));
+  }));
+
+test("compareBaseline re-runs the certified parent and never derives a delta from a suppressed cell", () =>
+  withKernel(async ({ service, db }) => {
+    const derived = ok(await forkD11D21(service, admin));
+    assert.equal(derived.trust_badge, "derived");
+    assert.deepEqual(
+      derived.rows.map((r) => [r.org_name?.value, r.headcount?.suppressed ?? r.headcount?.value]),
+      [
+        ["Org A", 3],
+        ["Org B", true],
+      ],
+    );
+    const comparison = BaselineComparisonSchema.parse(
+      await service.compareBaseline(admin, { run_id: derived.run_id }),
+    );
+    assert.equal(comparison.derived_run_id, derived.run_id);
+    assert.notEqual(comparison.baseline_run_id, derived.run_id);
+    assert.deepEqual(comparison.parent, {
+      id: "headcount_by_org",
+      version: "1",
+      title: "在职人数（按组织）",
+    });
+    assert.equal(comparison.baseline.trust_badge, "certified");
+    assert.deepEqual(comparison.baseline.clock, { kind: "point", at: "2026-10" });
+    assert.deepEqual(plain(comparison.baseline.rows), [
+      { org_name: "Org A", headcount: 6 },
+      { org_name: "Org B", headcount: 4 },
+    ]);
+    assert.deepEqual(comparison.deltas, [
+      {
+        key_values: { org_name: "Org A" },
+        measure_key: "headcount",
+        measure_title: "在职人数",
+        baseline_value: 6,
+        derived_value: 3,
+        diff: -3,
+        pct_change: -0.5,
+      },
+    ]);
+    assert.equal(comparison.suppressed_delta_count, 1);
+    assert.ok(!JSON.stringify(comparison.deltas).includes("Org B"));
+    assert.deepEqual(
+      (await service.getCrystalPayload(admin, comparison.baseline_run_id)).rows,
+      comparison.baseline.rows,
+    );
+
+    const official = ok(await certified(service, admin));
+    await rejectsWith(
+      service.compareBaseline(admin, { run_id: official.run_id }),
+      400,
+      "VALIDATION_ERROR",
+    );
+    await rejectsWith(
+      service.compareBaseline(analystA, { run_id: derived.run_id }),
+      404,
+      "NOT_FOUND",
+    );
+    const demoted: Principal = {
+      ...admin,
+      role: "analyst",
+      orgScope: { kind: "scoped", organizations: ["Org A"] },
+    };
+    await rejectsWith(
+      service.compareBaseline(demoted, { run_id: derived.run_id }),
+      403,
+      "FORBIDDEN",
+    );
+    assert.deepEqual(audits(db, "compare_baseline"), [
+      ["ok", null, derived.run_id],
+      ["error", "VALIDATION_ERROR", official.run_id],
+      ["error", "NOT_FOUND", derived.run_id],
+      ["error", "FORBIDDEN", derived.run_id],
+    ]);
+  }));
+
+test("baselineDeltas aligns identical key sets only and reports pct_change against |baseline|", () => {
+  const column = (key: string, role: "clock" | "dimension" | "measure", quantity?: "rate") => ({
+    key,
+    title: key,
+    scalar: role === "measure" ? ("number" as const) : ("string" as const),
+    role,
+    ...(quantity && { quantity }),
+    suppressible: role === "measure",
+  });
+  const payload = (
+    rows: KernelRow[],
+    columns = [column("org", "dimension"), column("rate", "measure", "rate")],
+  ) => ({ columns, rows }) as unknown as CrystalBoxPayload;
+  const derived = payload([
+    { org: { value: "A" }, rate: { value: 0.1 } },
+    { org: { value: "B" }, rate: { value: 0.2 } },
+    { org: { value: "C" }, rate: { value: null, suppressed: true } },
+    { org: { value: "D" }, rate: { value: null } },
+  ]);
+  const baseline = payload([
+    { org: { value: "A" }, rate: { value: -0.2 } },
+    { org: { value: "B" }, rate: { value: 0 } },
+    { org: { value: "C" }, rate: { value: 0.3 } },
+    { org: { value: "D" }, rate: { value: 0.4 } },
+  ]);
+  const { deltas, suppressed_delta_count } = baselineDeltas(derived, baseline);
+  assert.equal(suppressed_delta_count, 1);
+  assert.deepEqual(
+    deltas.map((d) => [
+      d.key_values.org,
+      d.quantity,
+      d.diff.toFixed(2),
+      d.pct_change?.toFixed(2) ?? null,
+    ]),
+    [
+      ["A", "rate", "0.30", "1.50"],
+      ["B", "rate", "0.20", null],
+    ],
+  );
+  const regrouped = payload(derived.rows, [
+    column("org", "dimension"),
+    column("dept", "dimension"),
+    column("rate", "measure", "rate"),
+  ]);
+  assert.deepEqual(baselineDeltas(regrouped, baseline), { deltas: [], suppressed_delta_count: 0 });
+});
+
+test("exportCsv re-verifies the card, writes a BOM and never exports a suppressed value", () =>
+  withKernel(async ({ service, db }) => {
+    const depts = ok(
+      await service.analyze(admin, { mode: "compose", query: byDepartment, clock: "2026-10" }),
+    );
+    const exported = CsvExportResultSchema.parse(
+      await service.exportCsv(admin, { run_id: depts.run_id }),
+    );
+    assert.equal(exported.mime_type, "text/csv; charset=utf-8");
+    assert.equal(exported.row_count, 4);
+    assert.match(exported.filename, /^部门在职人数_[A-Za-z0-9]{8}\.csv$/);
+    assert.ok(exported.content.startsWith("﻿"));
+    assert.deepEqual(exported.content.slice(1).split("\r\n"), [
+      "部门,在职人数",
+      "D10,3",
+      "D11,3",
+      "D20,3",
+      "D21,—",
+      "",
+    ]);
+
+    await rejectsWith(service.exportCsv(analystA, { run_id: depts.run_id }), 404, "NOT_FOUND");
+    const demoted: Principal = {
+      ...admin,
+      role: "analyst",
+      orgScope: { kind: "scoped", organizations: ["Org A"] },
+    };
+    await rejectsWith(service.exportCsv(demoted, { run_id: depts.run_id }), 403, "FORBIDDEN");
+    assert.deepEqual(audits(db, "export_csv"), [
+      ["ok", null, depts.run_id],
+      ["error", "NOT_FOUND", depts.run_id],
+      ["error", "FORBIDDEN", depts.run_id],
+    ]);
+  }));
+
+test("crystalCsv quotes RFC 4180 fields and neutralizes spreadsheet formulas", () => {
+  const payload = {
+    columns: [
+      { key: "name", title: "=HEADER()", scalar: "string", role: "dimension", suppressible: false },
+      { key: "flag", title: "标记", scalar: "boolean", role: "dimension", suppressible: false },
+      { key: "value", title: "数值, 单位", scalar: "number", role: "measure", suppressible: true },
+    ],
+    rows: [
+      { name: { value: "=CMD()" }, flag: { value: true }, value: { value: -1.5 } },
+      {
+        name: { value: '+1 "quoted"' },
+        flag: { value: false },
+        value: { value: 42, suppressed: true },
+      },
+      { name: { value: "@SUM(A1)\nnext" }, flag: { value: null }, value: { value: null } },
+      { name: { value: "\tTAB" }, flag: { value: true }, value: { value: 0 } },
+    ],
+  } as unknown as CrystalBoxPayload;
+  assert.equal(
+    crystalCsv(payload),
+    `﻿'=HEADER(),标记,"数值, 单位"\r\n'=CMD(),是,-1.5\r\n"'+1 ""quoted""",否,—\r\n"'@SUM(A1)\nnext",,\r\n'\tTAB,是,0\r\n`,
+  );
+  assert.ok(!crystalCsv(payload).includes("42"));
+  assert.equal(csvFilename('Q4 报表/汇总:"终"‮', "ab-cd_1234-5678"), "Q4_报表_汇总_终_abcd1234.csv");
+  assert.equal(csvFilename("...", "r1"), "pa_export_r1.csv");
+});
+
+async function rpc(
+  service: KernelService,
+  p: Principal,
+  webDir: string,
+  method: string,
+  params: unknown,
+) {
+  const response = await serveKernelMcp(
+    new Request("http://127.0.0.1/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    }),
+    p,
+    service,
+    false,
+    webDir,
+  );
+  const body = await response.text();
+  assert.equal(response.status, 200, body);
+  const data = JSON.parse(
+    body.startsWith("{")
+      ? body
+      : (body
+          .split("\n")
+          .find((l) => l.startsWith("data:"))
+          ?.slice(5) ?? "{}"),
+  );
+  assert.ok(!data.error, JSON.stringify(data.error));
+  return data.result;
+}
+
+test("/mcp/v3 serves rerun_card, compare_baseline and export_csv as app-only tools with private payloads", () =>
+  withKernel(async ({ service, webDir }) => {
+    const call = (p: Principal, name: string, args: unknown) =>
+      rpc(service, p, webDir, "tools/call", { name, arguments: args });
+    const listed = await rpc(service, admin, webDir, "tools/list", {});
+    const meta = new Map<string, { ui?: { visibility?: string[] } }>(
+      listed.tools.map((t: { name: string; _meta: never }) => [t.name, t._meta]),
+    );
+    for (const name of APP_ONLY) assert.deepEqual(meta.get(name)?.ui?.visibility, ["app"], name);
+    for (const name of ["discover_workspace", "analyze", "crystallize", "manage_artifacts"])
+      assert.equal(meta.get(name)?.ui, undefined, name);
+    assert.deepEqual(meta.get("show_crystal_card")?.ui?.visibility, ["model"]);
+
+    const point = ok(await certified(service, admin));
+    const rerun = await call(admin, "rerun_card", {
+      run_id: point.run_id,
+      clock: { kind: "range", from: "2026-09", to: "2026-10", grain: "month" },
+    });
+    assert.equal(rerun.isError, undefined, JSON.stringify(rerun));
+    const payload = CrystalBoxPayloadSchema.parse(rerun._meta.payload);
+    assert.deepEqual(payload.meta.clock_points, ["2026-09", "2026-10"]);
+    assert.deepEqual(rerun.structuredContent, {
+      run_id: payload.run_id,
+      title: "在职人数（按组织）",
+      trust_badge: "certified",
+    });
+    assert.equal(rerun.content[0].text, "已按新条件重算卡片。");
+    const badRerun = await call(admin, "rerun_card", {
+      run_id: point.run_id,
+      clock: { kind: "point", at: "soon" },
+    });
+    assert.equal(badRerun.isError, true);
+    const steering = JSON.parse(badRerun.content[0].text);
+    assert.equal(steering.code, "KERNEL_DIAGNOSTICS");
+    assert.equal(steering.disposition, "retry_with_fix");
+    assert.equal(steering.diagnostics[0].code, "CLOCK_INVALID");
+
+    const derived = ok(await forkD11D21(service, admin));
+    const compared = await call(admin, "compare_baseline", { run_id: derived.run_id });
+    const comparison = BaselineComparisonSchema.parse(compared._meta.payload);
+    assert.deepEqual(compared.structuredContent, {
+      derived_run_id: derived.run_id,
+      baseline_run_id: comparison.baseline_run_id,
+      parent: comparison.parent,
+      delta_count: 1,
+      suppressed_delta_count: 1,
+    });
+
+    const exported = await call(admin, "export_csv", { run_id: derived.run_id });
+    const csv = CsvExportResultSchema.parse(exported._meta.payload);
+    assert.ok(csv.content.includes("Org B,—"));
+    assert.deepEqual(Object.keys(exported.structuredContent).toSorted(), [
+      "filename",
+      "row_count",
+      "run_id",
+    ]);
+    const visible = JSON.stringify([exported.content, exported.structuredContent]);
+    assert.ok(!visible.includes("Org A"));
+    const denied = await call(analystA, "export_csv", { run_id: derived.run_id });
+    assert.equal(JSON.parse(denied.content[0].text).code, "NOT_FOUND");
+  }));

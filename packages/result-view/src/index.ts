@@ -47,6 +47,7 @@ export {
   clockSummary,
   CrystalBoxCard,
   formatKernelValue,
+  type CrystalAgentHandoff,
   type CrystalBoxCardProps,
   type CrystalDrillCell,
 } from "./components/CrystalBoxCard.tsx";

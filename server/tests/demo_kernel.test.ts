@@ -750,3 +750,165 @@ test(
       assert.ok("artifact" in savedRel && savedRel.artifact.clock_pin.mode === "relative");
     }),
 );
+
+test(
+  "app-only card fast paths on demo data: capsule rerun, 6-month trend, live RLS, official baseline and CSV",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service }) => {
+      const card = (result: Awaited<ReturnType<KernelService["rerunCard"]>>) => {
+        assert.ok(result.ok, JSON.stringify(!result.ok && result.diagnostics));
+        return result.payload;
+      };
+      const hc = ok(
+        await service.analyze(ADMIN, {
+          mode: "certified",
+          unit_id: "active_headcount",
+          clock: "2026-11",
+        }),
+      );
+      const trend = card(
+        await service.rerunCard(ADMIN, {
+          run_id: hc.run_id,
+          clock: { kind: "range", from: "2026-06", to: "2026-11", grain: "month" },
+        }),
+      );
+      assert.deepEqual(trend.meta.clock_points, [
+        "2026-06",
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-10",
+        "2026-11",
+      ]);
+      assert.equal(trend.rows.length, 18);
+      assert.deepEqual(
+        plain(trend.rows)
+          .filter((r) => Object.values(r).includes("2026-11"))
+          .map((r) => [r.organization_name, r.active_headcount])
+          .toSorted((a, b) => String(a[0]).localeCompare(String(b[0]))),
+        [
+          ["产品与技术事业部", 1078],
+          ["企业职能中心", 270],
+          ["客户解决方案事业部", 898],
+        ],
+      );
+
+      const scoped = ok(
+        await service.analyze(ANALYST_PRODUCT_TECH, {
+          mode: "certified",
+          unit_id: "active_headcount",
+          clock: "2026-11",
+        }),
+      );
+      const scopedTrend = card(
+        await service.rerunCard(ANALYST_PRODUCT_TECH, {
+          run_id: scoped.run_id,
+          clock: { kind: "range", from: "2026-06", to: "2026-11", grain: "month" },
+        }),
+      );
+      assert.equal(scopedTrend.rows.length, 6);
+      assert.ok(plain(scopedTrend.rows).every((r) => r.organization_name === "产品与技术事业部"));
+      await assert.rejects(
+        service.rerunCard(ANALYST_ALL, { run_id: hc.run_id }),
+        (err: unknown) => err instanceof KernelRequestError && err.status === 404,
+      );
+
+      const cohort = ok(
+        await service.analyze(ADMIN, {
+          mode: "certified",
+          unit_id: "hire_cohort_retention",
+          clock: "2026-11",
+        }),
+      );
+      const cohort2025 = card(
+        await service.rerunCard(ADMIN, { run_id: cohort.run_id, params: { hire_year: 2025 } }),
+      );
+      assert.equal(cohort2025.params.hire_year, 2025);
+      assert.equal(
+        plain(cohort2025.rows).find((r) => r.organization_name === "产品与技术事业部")
+          ?.mature_cohort,
+        220,
+      );
+      assert.equal(
+        cohort2025.meta.censored_counts.reduce((sum, c) => sum + (c.count ?? 0), 0),
+        36,
+      );
+
+      const plan = ok(
+        await service.analyze(ADMIN, {
+          mode: "certified",
+          unit_id: "year_end_plan_fulfillment",
+          clock: "2026-11",
+        }),
+      );
+      const demoted: Principal = { ...ADMIN, role: "analyst" };
+      const blocked = await service.rerunCard(demoted, { run_id: plan.run_id, clock: "2026-10" });
+      assert.ok(!blocked.ok);
+      assert.ok(blocked.diagnostics.some((d) => d.code === "SENSITIVITY_UNAUTHORIZED"));
+
+      const sweFork = ok(
+        await service.analyze(ADMIN, {
+          mode: "fork",
+          parent_id: "ytd_voluntary_turnover",
+          title: "软件工程职族 YTD 主动离职率",
+          patches: [
+            {
+              kind: "insert_filter",
+              after: "population",
+              id: "swe_only",
+              where: "job_family_name = '软件工程'",
+              label: "仅软件工程职族",
+            },
+          ],
+          clock: "2026-11",
+        }),
+      );
+      const comparison = await service.compareBaseline(ADMIN, { run_id: sweFork.run_id });
+      assert.deepEqual(comparison.parent, {
+        id: "ytd_voluntary_turnover",
+        version: "1",
+        title: "年初至今主动离职率",
+      });
+      assert.equal(comparison.suppressed_delta_count, 0);
+      const delta = new Map(comparison.deltas.map((d) => [d.measure_key, d]));
+      assert.equal(delta.size, 3);
+      assert.deepEqual(
+        [
+          delta.get("voluntary_leavers")?.baseline_value,
+          delta.get("voluntary_leavers")?.derived_value,
+        ],
+        [210, 44],
+      );
+      assert.equal(delta.get("voluntary_leavers")?.diff, -166);
+      assert.ok(Math.abs(Number(delta.get("voluntary_leavers")?.pct_change) + 166 / 210) < 1e-12);
+      assert.equal(delta.get("avg_headcount")?.diff, 582 - 2224.25);
+      const rate = delta.get("voluntary_turnover_rate");
+      assert.equal(rate?.quantity, "rate");
+      assert.ok(Math.abs(Number(rate?.diff) - (44 / 582 - 210 / 2224.25)) < 1e-12);
+
+      const q12Fork = ok(
+        await service.analyze(ANALYST_ALL, {
+          mode: "fork",
+          parent_id: "q12_engagement_favorability",
+          patches: [
+            {
+              kind: "add_survey_filter",
+              node: "q12_summary",
+              where: "organization_name = '企业职能中心'",
+            },
+            {
+              kind: "set_group_by",
+              node: "q12_summary",
+              by: ["department_name", "job_level_band"],
+            },
+          ],
+          clock: "2026-11",
+        }),
+      );
+      const csv = await service.exportCsv(ANALYST_ALL, { run_id: q12Fork.run_id });
+      assert.ok(csv.content.startsWith("﻿"));
+      assert.equal(csv.row_count, q12Fork.total_rows);
+      assert.equal(csv.content.split("—").length - 1, q12Fork.meta.suppressed_cell_count);
+    }),
+);

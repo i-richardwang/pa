@@ -17,9 +17,11 @@ export {
   discoverInput,
   KernelService,
   manageArtifactsInput,
+  rerunCardInput,
   type AnalyzeResult,
   type AnalyzeSuccess,
   type ArtifactView,
+  type CardResult,
   type CrystallizeResult,
   type KernelServiceOptions,
 } from "./service.ts";
@@ -33,4 +35,14 @@ export {
   type RunMode,
   type VintagePin,
 } from "./store.ts";
+export {
+  createKernelToolSurface,
+  CRYSTAL_CARD_URI,
+  KERNEL_AGENT_INSTRUCTIONS,
+  type KernelTool,
+  type KernelToolAnnotations,
+  type KernelToolOutcome,
+  type KernelToolSurface,
+  type KernelToolVisibility,
+} from "./tools.ts";
 export { policySensitivities, principalToViewer } from "./viewer_adapter.ts";

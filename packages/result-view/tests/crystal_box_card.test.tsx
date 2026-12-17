@@ -1,7 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { BaselineComparison, ClockSpec, CrystalBoxPayload } from "@pa/kernel/protocol";
 import { compileCrystalChart } from "../src/compiler/crystal_chart.ts";
-import { CrystalBoxCard, type CrystalDrillCell } from "../src/components/CrystalBoxCard.tsx";
+import {
+  type CrystalAgentHandoff,
+  CrystalBoxCard,
+  type CrystalDrillCell,
+} from "../src/components/CrystalBoxCard.tsx";
 import { act, cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
 
 afterEach(cleanup);
@@ -356,4 +360,260 @@ test("单时点分类对比自动编译为排名条形图，支持周度区间�
     fireEvent.submit(input.closest("form")!);
   });
   expect(clocks).toEqual([{ kind: "range", from: "2026-10-04", to: "2026-10-25", grain: "week" }]);
+});
+
+const pointCard: CrystalBoxPayload = {
+  ...base,
+  clock: { kind: "point", at: "2026-11" },
+  columns: [base.columns[1]!, base.columns[2]!, base.columns[3]!],
+  rows: [
+    { org_name: { value: "Org A" }, headcount: { value: 1200 }, leave_rate: { value: 0.042 } },
+    { org_name: { value: "Org B" }, headcount: { value: 800 }, leave_rate: { value: 0.05 } },
+  ],
+  meta: { ...base.meta, clock_points: ["2026-11"], suppressed_cell_count: 0, censored_counts: [] },
+};
+
+const comparison: BaselineComparison = {
+  derived_run_id: "run-1",
+  baseline_run_id: "run-base",
+  parent: { id: "headcount_by_org", version: "3", title: "在职人数（按组织）" },
+  baseline: { ...pointCard, run_id: "run-base", trust_badge: "certified" },
+  deltas: [
+    {
+      key_values: { org_name: "Org A" },
+      measure_key: "headcount",
+      measure_title: "在职人数",
+      quantity: "stock",
+      baseline_value: 1500,
+      derived_value: 1200,
+      diff: -300,
+      pct_change: -0.2,
+    },
+    {
+      key_values: { org_name: "Org A" },
+      measure_key: "leave_rate",
+      measure_title: "离职率",
+      quantity: "rate",
+      baseline_value: 0.06,
+      derived_value: 0.042,
+      diff: -0.018,
+      pct_change: -0.3,
+    },
+  ],
+  suppressed_delta_count: 2,
+};
+
+test("胶囊栏无需展开口径抽屉即可编辑，Esc 取消、空值与非法时点给出提示且不提交", async () => {
+  const clocks: unknown[] = [];
+  const params: [string, unknown][] = [];
+  const { container } = render(
+    <CrystalBoxCard
+      payload={pointCard}
+      onEditClock={(clock) => clocks.push(clock)}
+      onEditParam={(name, value) => params.push([name, value])}
+    />,
+  );
+  expect(container.querySelector('[data-capsules="live"]')).not.toBeNull();
+  expect(button(container, "透明口径步骤").getAttribute("aria-expanded")).toBe("false");
+
+  await act(() => {
+    fireEvent.click(button(container, "职级"));
+  });
+  const level = container.querySelector('input[aria-label="职级"]') as HTMLInputElement;
+  await act(() => {
+    fireEvent.change(level, { target: { value: "   " } });
+  });
+  await act(() => {
+    fireEvent.submit(level.closest("form")!);
+  });
+  expect(params).toEqual([]);
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("请输入职级");
+  await act(() => {
+    fireEvent.keyDown(level, { key: "Escape" });
+  });
+  expect(container.querySelector('input[aria-label="职级"]')).toBeNull();
+
+  await act(() => {
+    fireEvent.click(button(container, "观察时点 2026-11"));
+  });
+  const clock = container.querySelector('input[aria-label="观察时点"]') as HTMLInputElement;
+  expect(clock.value).toBe("2026-11");
+  expect(clock.getAttribute("placeholder")).toContain("2026-06..2026-11");
+  await act(() => {
+    fireEvent.change(clock, { target: { value: "2026-13" } });
+  });
+  await act(() => {
+    fireEvent.submit(clock.closest("form")!);
+  });
+  expect(clocks).toEqual([]);
+  expect(clock.getAttribute("aria-invalid")).toBe("true");
+  await act(() => {
+    fireEvent.change(clock, { target: { value: " 2026-06..2026-10 " } });
+  });
+  await act(() => {
+    fireEvent.submit(clock.closest("form")!);
+  });
+  expect(clocks).toEqual([{ kind: "range", from: "2026-06", to: "2026-10", grain: "month" }]);
+});
+
+test("单点卡片一键展开近 6/12 月趋势，区间卡片一键切回单点", async () => {
+  const clocks: ClockSpec[] = [];
+  const point = render(<CrystalBoxCard payload={pointCard} onEditClock={(c) => clocks.push(c)} />);
+  expect(point.container.textContent).not.toContain("切回单点");
+  await act(() => {
+    fireEvent.click(button(point.container, "近 6 月趋势"));
+  });
+  await act(() => {
+    fireEvent.click(button(point.container, "近 12 月趋势"));
+  });
+  expect(clocks).toEqual([
+    { kind: "range", from: "2026-06", to: "2026-11", grain: "month" },
+    { kind: "range", from: "2025-12", to: "2026-11", grain: "month" },
+  ]);
+  cleanup();
+
+  const latest = render(
+    <CrystalBoxCard
+      payload={{ ...pointCard, clock: { kind: "latest" } }}
+      onEditClock={(c) => clocks.push(c)}
+    />,
+  );
+  await act(() => {
+    fireEvent.click(button(latest.container, "近 6 月趋势"));
+  });
+  expect(clocks.at(-1)).toEqual({ kind: "range", from: "2026-06", to: "2026-11", grain: "month" });
+  cleanup();
+
+  const range = render(<CrystalBoxCard payload={base} onEditClock={(c) => clocks.push(c)} />);
+  expect(range.container.textContent).not.toContain("近 6 月趋势");
+  await act(() => {
+    fireEvent.click(button(range.container, "切回单点"));
+  });
+  expect(clocks.at(-1)).toEqual({ kind: "point", at: "2026-10" });
+  cleanup();
+
+  const readOnly = renderHtml(<CrystalBoxCard payload={pointCard} />);
+  expect(readOnly).not.toContain("近 6 月趋势");
+});
+
+test("派生卡片可对比官方基线：加载、差值面板（比率用百分点）与遮蔽说明", async () => {
+  let toggles = 0;
+  const derivedPoint: CrystalBoxPayload = {
+    ...pointCard,
+    trust_badge: "derived",
+    diff: derived.diff,
+  };
+  const closed = render(
+    <CrystalBoxCard payload={derivedPoint} onCompareBaseline={() => (toggles += 1)} />,
+  );
+  const toggle = button(closed.container, "对比官方基线");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  await act(() => {
+    fireEvent.click(toggle);
+  });
+  expect(toggles).toBe(1);
+  cleanup();
+
+  const loading = render(
+    <CrystalBoxCard payload={derivedPoint} baselineLoading onCompareBaseline={() => undefined} />,
+  );
+  expect(loading.container.textContent).toContain("正在运行官方基线…");
+  expect(button(loading.container, "收起官方基线").getAttribute("aria-expanded")).toBe("true");
+  cleanup();
+
+  const failed = renderHtml(
+    <CrystalBoxCard
+      payload={derivedPoint}
+      baselineError="官方基线不可用"
+      onCompareBaseline={() => undefined}
+    />,
+  );
+  expect(failed).toContain("官方基线不可用");
+
+  const { container } = render(
+    <CrystalBoxCard
+      payload={derivedPoint}
+      baseline={comparison}
+      onCompareBaseline={() => undefined}
+    />,
+  );
+  const panel = container.querySelector('[data-baseline="panel"]');
+  expect(panel?.textContent).toContain("官方 v3《在职人数（按组织）》");
+  const headcount = panel?.querySelector('[data-delta="headcount"]')?.textContent ?? "";
+  expect(headcount).toContain("Org A");
+  expect(headcount).toContain("1,500");
+  expect(headcount).toContain("−300");
+  expect(headcount).toContain("−20%");
+  const rate = panel?.querySelector('[data-delta="leave_rate"]')?.textContent ?? "";
+  expect(rate).toContain("6%");
+  expect(rate).toContain("4.2%");
+  expect(rate).toContain("−1.8 pp");
+  expect(panel?.querySelector('[data-baseline="suppressed"]')?.textContent).toContain(
+    "另有 2 个单元格因最小样本量保护未计算差值",
+  );
+  // The certified card itself never offers a baseline comparison.
+  expect(
+    renderHtml(<CrystalBoxCard payload={pointCard} onCompareBaseline={() => undefined} />),
+  ).not.toContain("对比官方基线");
+});
+
+test("让 Agent 调整回传紧凑结构句柄，导出 CSV 触发回调", async () => {
+  const handoffs: CrystalAgentHandoff[] = [];
+  let exports = 0;
+  const { container } = render(
+    <CrystalBoxCard
+      payload={pointCard}
+      onAskAgent={(context) => handoffs.push(context)}
+      onExportCsv={() => (exports += 1)}
+    />,
+  );
+  await act(() => {
+    fireEvent.click(button(container, "让 Agent 调整"));
+  });
+  await act(() => {
+    fireEvent.click(button(container, "导出 CSV"));
+  });
+  expect(handoffs).toEqual([
+    {
+      run_id: "run-1",
+      title: "在职人数（按组织）",
+      trust_badge: "certified",
+      unit_id: "headcount_by_org",
+      unit_version: "3",
+      clock: { kind: "point", at: "2026-11" },
+      params: { level: "P5" },
+    },
+  ]);
+  expect(exports).toBe(1);
+});
+
+test("重算中保留原图表并禁用操作，操作失败以可关闭提示呈现而不清空卡片", async () => {
+  let dismissed = 0;
+  const { container } = render(
+    <CrystalBoxCard
+      payload={pointCard}
+      busy
+      actionError="当前账号无权查看该组织"
+      onDismissActionError={() => (dismissed += 1)}
+      onEditClock={() => undefined}
+      onEditParam={() => undefined}
+      onExportCsv={() => undefined}
+      onAskAgent={() => undefined}
+    />,
+  );
+  expect(container.querySelector("article")?.getAttribute("aria-busy")).toBe("true");
+  expect(container.querySelector('[data-stage="chart"]')).not.toBeNull();
+  expect(container.textContent).toContain("正在重算…");
+  for (const text of ["近 6 月趋势", "职级", "导出 CSV", "让 Agent 调整"])
+    expect(button(container, text).hasAttribute("disabled")).toBe(true);
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    "当前账号无权查看该组织",
+  );
+  await act(() => {
+    fireEvent.click(container.querySelector('button[aria-label="关闭提示"]')!);
+  });
+  expect(dismissed).toBe(1);
+  cleanup();
+  const notice = renderHtml(<CrystalBoxCard payload={pointCard} actionNotice="已复制调整上下文" />);
+  expect(notice).toContain("已复制调整上下文");
 });

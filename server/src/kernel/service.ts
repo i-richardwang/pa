@@ -8,6 +8,7 @@ import {
   compileHybridUnit,
   crystallize as crystallizeUnit,
   CrystalBoxPayloadSchema,
+  CSV_MIME_TYPE,
   diagnostic,
   diffUnits,
   executeUnit,
@@ -27,9 +28,11 @@ import {
   type AnalysisUnit,
   type ArtifactDriftReport,
   type AssertionOutcome,
+  type BaselineComparison,
   type CheckedGraph,
   type ClockSpec,
   type CrystalBoxPayload,
+  type CsvExportResult,
   type RegressionAssertion,
   type DiffSummary,
   type ExecutionMeta,
@@ -47,6 +50,7 @@ import { z } from "zod";
 import type { Principal } from "../engine/access_control.ts";
 import { resolveInside } from "../engine/resolve_inside.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
+import { baselineDeltas, crystalCsv, csvFilename } from "./card_actions.ts";
 import { loadPublication, publicationCacheKey, type KernelPackage } from "./catalog_loader.ts";
 import { canDrilldown, inspectRunRecords, type DrilldownPage } from "./drilldown.ts";
 import { describeKernelError, kernelErrors } from "./errors.ts";
@@ -197,6 +201,13 @@ export const discoverInput = z.strictObject({
   include_instructions: z.boolean().default(true),
 });
 
+const runIdInput = z.strictObject({ run_id: z.string().min(1) });
+export const rerunCardInput = z.strictObject({
+  run_id: z.string().min(1),
+  clock: clockInput.optional(),
+  params: paramsInput,
+});
+
 export type AnalyzeSuccess = {
   ok: true;
   run_id: string;
@@ -217,6 +228,10 @@ export type AnalyzeSuccess = {
   empty_result_note?: string;
 };
 export type AnalyzeResult = AnalyzeSuccess | { ok: false; diagnostics: KernelDiagnostic[] };
+/** Full gated card of a fresh run, for app-only fast paths that never reach a model. */
+export type CardResult =
+  | { ok: true; payload: CrystalBoxPayload }
+  | { ok: false; diagnostics: KernelDiagnostic[] };
 
 export type CrystallizeResult =
   | {
@@ -428,6 +443,39 @@ function rejected(
 
 function personalId(base: string): string {
   return `${base.slice(0, 40)}_${randomBytes(4).toString("hex")}`;
+}
+
+/** Best-effort run id for auditing a request before its input is validated. */
+function runIdOf(raw: unknown): string | undefined {
+  return typeof raw === "object" && raw !== null && "run_id" in raw
+    ? String((raw as { run_id: unknown }).run_id)
+    : undefined;
+}
+
+/** The model-facing view of a card: rows capped inline, the full gated result stays in `kernel_run`. */
+function analyzeSuccess(payload: CrystalBoxPayload): AnalyzeSuccess {
+  return {
+    ok: true,
+    run_id: payload.run_id,
+    trust_badge: payload.trust_badge,
+    unit_id: payload.unit_id,
+    unit_version: payload.unit_version,
+    title: payload.title,
+    publication_version: payload.publication_version,
+    effective_watermarks: payload.effective_watermarks,
+    columns: payload.columns,
+    rows: payload.rows.slice(0, ANALYZE_ROW_CAP),
+    total_rows: payload.rows.length,
+    truncated: payload.rows.length > ANALYZE_ROW_CAP,
+    meta: payload.meta,
+    narrative: payload.narrative,
+    ...(payload.diff && { diff: payload.diff }),
+    can_drilldown: payload.can_drilldown,
+    ...(payload.rows.length === 0 && {
+      empty_result_note:
+        "本次查询返回 0 行结果。若与预期不符，请先核对筛选条件是否写错了维度列（例如一级组织与二级部门混淆）或枚举值后再决定是否修正重查；若因查看者组织范围权限裁剪导致无行，切勿将空结果误报为 0 人。",
+    }),
+  };
 }
 
 /** PA Next kernel service: governed discovery, analysis, drilldown, promotion and artifacts. */
@@ -744,6 +792,18 @@ export class KernelService {
     params: Record<string, unknown>,
     diff?: DiffSummary,
   ): Promise<Audited<AnalyzeResult>> {
+    const { value, audit } = await this.executeCard(principal, ctx, unit, clock, params, diff);
+    return { value: value.ok ? analyzeSuccess(value.payload) : value, audit };
+  }
+
+  private async executeCard(
+    principal: Principal,
+    ctx: RequestContext,
+    unit: AnalysisUnit,
+    clock: ClockSpec,
+    params: Record<string, unknown>,
+    diff?: DiffSummary,
+  ): Promise<Audited<CardResult>> {
     const { catalog, manifest } = ctx.pkg;
     const unitAudit = {
       unit_id: unit.id,
@@ -816,28 +876,7 @@ export class KernelService {
       ).toISOString(),
     });
     return {
-      value: {
-        ok: true,
-        run_id: runId,
-        trust_badge: payload.trust_badge,
-        unit_id: unit.id,
-        unit_version: unit.version,
-        title: unit.title,
-        publication_version: manifest.vintage,
-        effective_watermarks: payload.effective_watermarks,
-        columns: payload.columns,
-        rows: payload.rows.slice(0, ANALYZE_ROW_CAP),
-        total_rows: payload.rows.length,
-        truncated: payload.rows.length > ANALYZE_ROW_CAP,
-        meta: payload.meta,
-        narrative: payload.narrative,
-        ...(diff && { diff }),
-        can_drilldown: payload.can_drilldown,
-        ...(payload.rows.length === 0 && {
-          empty_result_note:
-            "本次查询返回 0 行结果。若与预期不符，请先核对筛选条件是否写错了维度列（例如一级组织与二级部门混淆）或枚举值后再决定是否修正重查；若因查看者组织范围权限裁剪导致无行，切勿将空结果误报为 0 人。",
-        }),
-      },
+      value: { ok: true, payload },
       audit: {
         ...unitAudit,
         run_id: runId,
@@ -896,10 +935,7 @@ export class KernelService {
   }
 
   async inspectRecords(principal: Principal, rawInput: unknown): Promise<DrilldownPage> {
-    const runId =
-      typeof rawInput === "object" && rawInput !== null && "run_id" in rawInput
-        ? String((rawInput as { run_id: unknown }).run_id)
-        : undefined;
+    const runId = runIdOf(rawInput);
     return this.audited(principal, { action: "inspect_records", run_id: runId }, async () => {
       const ctx = await this.context(principal);
       const { page, run, sensitivity } = await inspectRunRecords(
@@ -926,6 +962,166 @@ export class KernelService {
         },
       };
     });
+  }
+
+  /**
+   * Re-executes a cached run with an overridden clock or params under the caller's live scope,
+   * governance and `current` publication; the recorded payload is never reused.
+   */
+  async rerunCard(principal: Principal, rawInput: unknown): Promise<CardResult> {
+    return this.audited<CardResult>(
+      principal,
+      { action: "card_rerun", run_id: runIdOf(rawInput) },
+      async () => {
+        const input = rerunCardInput.parse(unwrapJsonInput(rawInput, "input"));
+        const run = this.store.getRun(principal, input.run_id);
+        if (!run.governance)
+          throw kernelErrors.conflict("历史运行记录缺少治理快照，请重新运行分析后再调整");
+        const ctx = await this.context(principal);
+        let clock: ClockSpec;
+        let edits: Record<string, unknown>;
+        try {
+          clock = input.clock === undefined ? run.clock : clockFrom(input.clock);
+          edits = paramsFrom(input.params);
+        } catch (error) {
+          if (error instanceof KernelError) return rejected(error.diagnostics);
+          throw error;
+        }
+        const resolved = this.liveUnit(ctx, run.unit);
+        if (!resolved.ok)
+          return rejected(resolved.diagnostics, {
+            unit_id: run.unit.id,
+            unit_version: run.unit.version,
+          });
+        return this.executeCard(
+          principal,
+          ctx,
+          resolved.unit,
+          clock,
+          { ...run.params, ...edits },
+          resolved.diff,
+        );
+      },
+    );
+  }
+
+  /**
+   * The unit a cached run re-executes as: a certified unit re-resolved by id and version from the
+   * live registry (fail closed when quarantined or gone), otherwise the recorded graph itself.
+   */
+  private liveUnit(
+    ctx: RequestContext,
+    recorded: AnalysisUnit,
+  ):
+    | { ok: true; unit: AnalysisUnit; diff?: DiffSummary }
+    | { ok: false; diagnostics: KernelDiagnostic[] } {
+    if (recorded.status === "certified") {
+      const unit = ctx.registry.resolve(recorded.id, recorded.version);
+      if (unit?.status === "certified") return { ok: true, unit };
+      const isolated = findQuarantined(ctx.quarantined, recorded.id, recorded.version);
+      return {
+        ok: false,
+        diagnostics: isolated?.diagnostics ?? [
+          diagnostic(
+            "REFERENCE_UNKNOWN",
+            "",
+            `认证单元「${recorded.id} v${recorded.version}」已不可用`,
+            "重新运行分析，或改用当前可见的认证口径",
+          ),
+        ],
+      };
+    }
+    const lineage = recorded.status === "derived" ? recorded.lineage : undefined;
+    const parent = lineage && ctx.registry.resolve(lineage.parent_id, lineage.parent_version);
+    return {
+      ok: true,
+      unit: recorded,
+      ...(parent && { diff: summarizeDiff(diffUnits(parent, recorded, ctx.registry)) }),
+    };
+  }
+
+  /**
+   * Runs a derived run's certified parent under the same clock and the params the parent declares,
+   * then aligns both cards. Both sides pass the live admissibility gates.
+   */
+  async compareBaseline(principal: Principal, rawInput: unknown): Promise<BaselineComparison> {
+    return this.audited(
+      principal,
+      { action: "compare_baseline", run_id: runIdOf(rawInput) },
+      async () => {
+        const { run_id } = runIdInput.parse(unwrapJsonInput(rawInput, "input"));
+        const run = this.store.getRun(principal, run_id);
+        const lineage = run.unit.lineage;
+        if (run.trust_badge !== "derived" || !lineage)
+          throw kernelErrors.validation("只有基于官方口径派生的结果可以对比官方基线");
+        const derived = await this.getCrystalPayload(principal, run_id);
+        const ctx = await this.context(principal);
+        if (run.publication_version !== ctx.pkg.manifest.vintage)
+          throw kernelErrors.conflict("该派生结果基于历史数据版本，请重新运行后再对比官方基线");
+        const parent = ctx.registry.resolve(lineage.parent_id, lineage.parent_version);
+        if (parent?.status !== "certified") {
+          const isolated = findQuarantined(
+            ctx.quarantined,
+            lineage.parent_id,
+            lineage.parent_version,
+          );
+          if (isolated)
+            throw kernelErrors.conflict(isolated.diagnostics.map((d) => d.message).join("；"));
+          throw kernelErrors.notFound(
+            `官方基线「${lineage.parent_id} v${lineage.parent_version}」不存在或对当前账号不可见`,
+          );
+        }
+        const declared = new Set(parent.params.map((p) => p.name));
+        const params = Object.fromEntries(
+          Object.entries(run.params).filter(([name]) => declared.has(name)),
+        );
+        const executed = await this.executeCard(principal, ctx, parent, run.clock, params);
+        if (!executed.value.ok)
+          throw kernelErrors.diagnostics(
+            "官方基线无法在当前权限与治理策略下运行",
+            executed.value.diagnostics,
+          );
+        const baseline = executed.value.payload;
+        return {
+          value: {
+            derived_run_id: run_id,
+            baseline_run_id: baseline.run_id,
+            parent: { id: parent.id, version: parent.version, title: parent.title },
+            baseline,
+            ...baselineDeltas(derived, baseline),
+          },
+          audit: { ...executed.audit, run_id },
+        };
+      },
+    );
+  }
+
+  /** Aggregate CSV of a card the caller may still view; suppressed cells export as the mark. */
+  async exportCsv(principal: Principal, rawInput: unknown): Promise<CsvExportResult> {
+    return this.audited(
+      principal,
+      { action: "export_csv", run_id: runIdOf(rawInput) },
+      async () => {
+        const { run_id } = runIdInput.parse(unwrapJsonInput(rawInput, "input"));
+        const payload = await this.getCrystalPayload(principal, run_id);
+        return {
+          value: {
+            run_id,
+            filename: csvFilename(payload.title, run_id),
+            mime_type: CSV_MIME_TYPE,
+            content: crystalCsv(payload),
+            row_count: payload.rows.length,
+          },
+          audit: {
+            unit_id: payload.unit_id,
+            unit_version: payload.unit_version,
+            publication_version: payload.publication_version,
+            suppressed_cell_count: payload.meta.suppressed_cell_count,
+            row_count: payload.rows.length,
+          },
+        };
+      },
+    );
   }
 
   async crystallize(principal: Principal, rawInput: unknown): Promise<CrystallizeResult> {

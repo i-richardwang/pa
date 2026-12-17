@@ -1140,7 +1140,7 @@ async function rpc(
   return data.result;
 }
 
-test("serveKernelMcp exposes the five atomic tools and the Crystal card over JSON-RPC", () =>
+test("serveKernelMcp exposes the model tools, app-only card tools and the Crystal card over JSON-RPC", () =>
   withKernel(async ({ service, webDir }) => {
     const call = (p: Principal, name: string, args: unknown) =>
       rpc(service, p, webDir, "tools/call", { name, arguments: args });
@@ -1150,17 +1150,22 @@ test("serveKernelMcp exposes the five atomic tools and the Crystal card over JSO
     );
     assert.deepEqual([...tools.keys()].sort(), [
       "analyze",
+      "compare_baseline",
       "crystallize",
       "discover_workspace",
+      "export_csv",
       "inspect_records",
       "manage_artifacts",
+      "rerun_card",
       "show_crystal_card",
     ]);
     for (const tool of tools.values())
       assert.equal((tool.inputSchema as { type: string }).type, "object");
-    const inspectMeta = tools.get("inspect_records")?._meta as Record<string, unknown>;
-    assert.equal(inspectMeta["openai/widgetAccessible"], true);
-    assert.deepEqual(inspectMeta.ui, { visibility: ["app"] });
+    for (const name of ["inspect_records", "rerun_card", "compare_baseline", "export_csv"]) {
+      const meta = tools.get(name)?._meta as Record<string, unknown>;
+      assert.equal(meta["openai/widgetAccessible"], true, name);
+      assert.deepEqual(meta.ui, { visibility: ["app"] }, name);
+    }
     const cardMeta = tools.get("show_crystal_card")?._meta as { ui: { resourceUri: string } };
     assert.equal(cardMeta.ui.resourceUri, "ui://pa/crystal.html");
 

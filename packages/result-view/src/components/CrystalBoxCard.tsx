@@ -1,4 +1,5 @@
 import type {
+  BaselineComparison,
   ClockSpec,
   CrystalBoxPayload,
   KernelCell,
@@ -12,16 +13,40 @@ import {
   ArrowUp,
   BarChart3,
   ChevronDown,
+  CircleDot,
+  Download,
+  GitCompareArrows,
   Maximize2,
   Minimize2,
+  Sparkles,
   Table2,
+  TrendingUp,
+  X,
 } from "lucide-react";
-import { type FormEvent, useId, useMemo, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useId, useMemo, useState } from "react";
 import { compileCrystalChart } from "../compiler/crystal_chart.ts";
+import {
+  agentHandoff,
+  CLOCK_PLACEHOLDER,
+  type CrystalAgentHandoff,
+  clockValue,
+  formatDelta,
+  lastClockPoint,
+  type ParsedInput,
+  paramPlaceholder,
+  parseClockText,
+  parseParamText,
+  TREND_MONTHS,
+  trailingMonths,
+  trendAnchor,
+} from "../compiler/crystal_live.ts";
 import { cellLabel } from "../compiler/format.ts";
+import { ActionButton } from "./ActionButton.tsx";
 import { ViewChartCanvas } from "./EChart.tsx";
 import { IconButton } from "./IconButton.tsx";
+import { LoadingMark } from "./LoadingMark.tsx";
 
+export type { CrystalAgentHandoff };
 export type CrystalDrillCell = { coordinates: Record<string, Scalar>; clockLabel?: string };
 
 export interface CrystalBoxCardProps {
@@ -31,6 +56,18 @@ export interface CrystalBoxCardProps {
   onDrilldown?: (cell: CrystalDrillCell) => void;
   onEditParam?: (name: string, value: unknown) => void;
   onEditClock?: (clock: ClockSpec) => void;
+  /** A host request for this card is in flight; the current result stays on screen. */
+  busy?: boolean;
+  actionError?: string | null;
+  onDismissActionError?: () => void;
+  actionNotice?: string | null;
+  baseline?: BaselineComparison | null;
+  baselineLoading?: boolean;
+  baselineError?: string | null;
+  /** Toggles the certified-baseline comparison of a derived card. */
+  onCompareBaseline?: () => void;
+  onAskAgent?: (context: CrystalAgentHandoff) => void;
+  onExportCsv?: () => void;
 }
 
 const TRUST: Record<TrustBadge, { label: string; dot: string; tone: string }> = {
@@ -74,7 +111,12 @@ function TrustHeader({
   payload,
   fullscreen,
   onToggleFullscreen,
-}: Pick<CrystalBoxCardProps, "payload" | "fullscreen" | "onToggleFullscreen">) {
+  busy,
+  onExportCsv,
+}: Pick<
+  CrystalBoxCardProps,
+  "payload" | "fullscreen" | "onToggleFullscreen" | "busy" | "onExportCsv"
+>) {
   const trust = TRUST[payload.trust_badge];
   return (
     <header className="flex items-start justify-between gap-3">
@@ -92,10 +134,22 @@ function TrustHeader({
         <h2 className="truncate font-medium text-base text-primary">{payload.title}</h2>
         {payload.description && <p className="text-secondary text-xs">{payload.description}</p>}
       </div>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+        {busy && (
+          <span role="status" className="inline-flex items-center gap-1 text-secondary text-2xs">
+            <LoadingMark size="small" decorative className="w-auto" />
+            正在重算…
+          </span>
+        )}
         <span className="text-secondary text-2xs tabular-nums">
           {clockSummary(payload.clock, payload.meta.clock_points)}
         </span>
+        {onExportCsv && (
+          <ActionButton onClick={onExportCsv} disabled={busy}>
+            <Download />
+            导出 CSV
+          </ActionButton>
+        )}
         {onToggleFullscreen && (
           <IconButton label={fullscreen ? "退出全屏" : "全屏"} onClick={onToggleFullscreen}>
             {fullscreen ? <Minimize2 /> : <Maximize2 />}
@@ -106,34 +160,176 @@ function TrustHeader({
   );
 }
 
-function DiffBanner({ diff }: { diff: NonNullable<CrystalBoxPayload["diff"]> }) {
+const textButton =
+  "inline-flex shrink-0 cursor-pointer items-center gap-1 font-book pa-focus disabled:cursor-default disabled:opacity-50";
+
+function DiffBanner({
+  diff,
+  baselineOpen,
+  baselinePanelId,
+  busy,
+  onCompareBaseline,
+}: {
+  diff: CrystalBoxPayload["diff"];
+  baselineOpen: boolean;
+  baselinePanelId: string;
+  busy?: boolean;
+  onCompareBaseline?: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const id = useId();
+  const changes = diff?.changed ? diff.changes : [];
   return (
     <section className="rounded-lg bg-blue-weaker px-3 py-2 text-blue-strong text-xs">
-      <div className="flex items-start justify-between gap-2">
-        <p>{diff.summary}</p>
-        {diff.changes.length > 0 && (
-          <button
-            type="button"
-            aria-expanded={open}
-            aria-controls={id}
-            onClick={() => setOpen(!open)}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-book pa-focus"
-          >
-            查看变更（{diff.changes.length}）
-            <ChevronDown className={`size-3.5 transition-transform ${open ? "rotate-180" : ""}`} />
-          </button>
-        )}
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <p className="min-w-0">{diff?.changed ? diff.summary : "基于官方口径派生"}</p>
+        <div className="flex shrink-0 items-center gap-3">
+          {changes.length > 0 && (
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-controls={id}
+              onClick={() => setOpen(!open)}
+              className={textButton}
+            >
+              查看变更（{changes.length}）
+              <ChevronDown
+                className={`size-3.5 transition-transform ${open ? "rotate-180" : ""}`}
+              />
+            </button>
+          )}
+          {onCompareBaseline && (
+            <button
+              type="button"
+              aria-expanded={baselineOpen}
+              aria-controls={baselinePanelId}
+              disabled={busy}
+              onClick={onCompareBaseline}
+              className={textButton}
+            >
+              <GitCompareArrows className="size-3.5" />
+              {baselineOpen ? "收起官方基线" : "对比官方基线"}
+            </button>
+          )}
+        </div>
       </div>
       {open && (
         <ul id={id} className="mt-2 space-y-1">
-          {diff.changes.map((c) => (
+          {changes.map((c) => (
             <li key={`${c.node_id}|${c.description}`} data-change={c.change}>
               {c.description}
             </li>
           ))}
         </ul>
+      )}
+    </section>
+  );
+}
+
+function keyLabel(
+  keys: Record<string, Scalar>,
+  columns: readonly OutputColumn[],
+): string | undefined {
+  const parts = columns.flatMap((c) =>
+    Object.hasOwn(keys, c.key) ? [formatKernelValue(keys[c.key] ?? null, c)] : [],
+  );
+  return parts.length ? parts.join(" · ") : undefined;
+}
+
+function BaselinePanel({
+  id,
+  payload,
+  baseline,
+  loading,
+  error,
+}: {
+  id: string;
+  payload: CrystalBoxPayload;
+  baseline?: BaselineComparison | null;
+  loading?: boolean;
+  error?: string | null;
+}) {
+  const columns = new Map(payload.columns.map((c) => [c.key, c]));
+  const keyed = payload.columns.some((c) => c.role !== "measure");
+  return (
+    <section
+      id={id}
+      aria-label="官方基线对比"
+      data-baseline="panel"
+      className="space-y-2 rounded-lg border border-trans-10 px-3 py-2 text-xs"
+    >
+      {baseline && (
+        <p className="flex flex-wrap items-center gap-x-1.5 text-secondary">
+          <span aria-hidden="true" className="size-2 rounded-full bg-positive" />
+          <span className="text-primary">
+            官方 v{baseline.parent.version}《{baseline.parent.title}》
+          </span>
+          <span>对比</span>
+          <span aria-hidden="true" className="size-2 rounded-full bg-blue-base" />
+          <span className="text-primary">当前派生</span>
+        </p>
+      )}
+      {loading && (
+        <p role="status" className="text-secondary">
+          正在运行官方基线…
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="text-negative">
+          {error}
+        </p>
+      )}
+      {baseline && baseline.deltas.length > 0 && (
+        <div className="max-h-64 overflow-auto">
+          <table className="w-full border-collapse tabular-nums">
+            <thead className="text-secondary">
+              <tr>
+                {keyed && <th className="py-1 pr-3 text-left font-book">分组</th>}
+                <th className="py-1 pr-3 text-left font-book">指标</th>
+                <th className="py-1 pr-3 text-right font-book">官方</th>
+                <th className="py-1 pr-3 text-right font-book">当前派生</th>
+                <th className="py-1 pr-3 text-right font-book">差值</th>
+                <th className="py-1 text-right font-book">变化</th>
+              </tr>
+            </thead>
+            <tbody>
+              {baseline.deltas.map((d) => {
+                const column = columns.get(d.measure_key) ?? {
+                  scalar: "number" as const,
+                  quantity: d.quantity,
+                };
+                const delta = formatDelta(d);
+                const group = keyLabel(d.key_values, payload.columns);
+                return (
+                  <tr
+                    key={`${JSON.stringify(d.key_values)}|${d.measure_key}`}
+                    data-delta={d.measure_key}
+                    className="border-trans-10 border-t text-primary"
+                  >
+                    {keyed && <td className="py-1 pr-3">{cellLabel(group)}</td>}
+                    <td className="py-1 pr-3">{d.measure_title}</td>
+                    <td className="py-1 pr-3 text-right">
+                      {formatKernelValue(d.baseline_value, column)}
+                    </td>
+                    <td className="py-1 pr-3 text-right">
+                      {formatKernelValue(d.derived_value, column)}
+                    </td>
+                    <td className="py-1 pr-3 text-right font-book">{delta.diff}</td>
+                    <td className="py-1 text-right text-secondary">{cellLabel(delta.change)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {baseline && baseline.deltas.length === 0 && baseline.suppressed_delta_count === 0 && (
+        <p className="text-secondary">派生结果与官方基线的分组维度不同，无法逐项对齐差值。</p>
+      )}
+      {baseline && baseline.suppressed_delta_count > 0 && (
+        <p data-baseline="suppressed" className="text-secondary">
+          另有 {baseline.suppressed_delta_count} 个单元格因最小样本量保护未计算差值。
+        </p>
       )}
     </section>
   );
@@ -338,26 +534,6 @@ function TableStage({
   );
 }
 
-function parseParam(def: ParamDef, text: string): unknown {
-  const trimmed = text.trim();
-  switch (def.type) {
-    case "number":
-    case "year":
-      return Number(trimmed);
-    case "boolean":
-      return trimmed === "true" || trimmed === "是";
-    case "string_list":
-      return trimmed
-        .split(/[,，]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-    case "number_list":
-      return trimmed.split(/[,，]/).map((s) => Number(s.trim()));
-    default:
-      return trimmed;
-  }
-}
-
 function displayParam(value: unknown): string {
   if (Array.isArray(value)) return value.join("、");
   if (value === undefined || value === null) return "未设置";
@@ -368,68 +544,160 @@ function Capsule({
   label,
   value,
   editValue = value,
+  placeholder,
+  disabled,
+  parse,
   onSubmit,
 }: {
   label: string;
   value: string;
   editValue?: string;
-  onSubmit?: (text: string) => void;
+  placeholder?: string;
+  disabled?: boolean;
+  parse: (text: string) => ParsedInput<unknown>;
+  onSubmit?: (value: unknown) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(editValue);
-  if (editing && onSubmit)
+  const [hint, setHint] = useState<string | null>(null);
+  const hintId = useId();
+  if (editing && onSubmit && !disabled)
     return (
       <form
-        className={pill}
+        className={`${pill} flex-wrap`}
         onSubmit={(event: FormEvent) => {
           event.preventDefault();
+          const parsed = parse(draft);
+          if (!parsed.ok) {
+            setHint(parsed.hint);
+            return;
+          }
           setEditing(false);
-          onSubmit(draft);
+          onSubmit(parsed.value);
         }}
       >
         <span>{label}</span>
         <input
           aria-label={label}
+          aria-invalid={hint !== null}
+          aria-describedby={hint ? hintId : undefined}
           value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          className="w-24 bg-transparent text-primary outline-none"
+          placeholder={placeholder}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setHint(null);
+          }}
+          onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
+            if (event.key !== "Escape") return;
+            event.stopPropagation();
+            setEditing(false);
+          }}
+          className="w-28 bg-transparent text-primary outline-none placeholder:text-tertiary"
         />
         <button type="submit" className="cursor-pointer font-book text-interactive-base pa-focus">
           应用
         </button>
+        <button
+          type="button"
+          onClick={() => setEditing(false)}
+          className="cursor-pointer text-secondary pa-focus"
+        >
+          取消
+        </button>
+        {hint && (
+          <span id={hintId} role="alert" className="basis-full text-negative">
+            {hint}
+          </span>
+        )}
       </form>
     );
   return (
     <button
       type="button"
-      disabled={!onSubmit}
+      disabled={!onSubmit || disabled}
       onClick={() => {
         setDraft(editValue);
+        setHint(null);
         setEditing(true);
       }}
       className={`${pill} cursor-pointer enabled:hover:bg-trans-5 disabled:cursor-default pa-focus`}
     >
-      <span>{label}</span>
-      <span className="text-primary tabular-nums">{value}</span>
+      <span>{label}</span> <span className="text-primary tabular-nums">{value}</span>
     </button>
   );
 }
 
-function parseClockInput(text: string, fallback: string): ClockSpec {
-  const trimmed = text.trim();
-  const monthRange = /^(\d{4}-\d{2})\s*(?:\.\.|~|至)\s*(\d{4}-\d{2})$/.exec(trimmed);
-  if (monthRange)
-    return { kind: "range", from: monthRange[1]!, to: monthRange[2]!, grain: "month" };
-  const weekRange = /^(\d{4}-\d{2}-\d{2})\s*(?:\.\.|~|至)\s*(\d{4}-\d{2}-\d{2})$/.exec(trimmed);
-  if (weekRange) return { kind: "range", from: weekRange[1]!, to: weekRange[2]!, grain: "week" };
-  return { kind: "point", at: trimmed || fallback };
-}
+const trendPill = `${pill} cursor-pointer enabled:hover:bg-trans-5 disabled:cursor-default disabled:opacity-50 pa-focus [&_svg]:size-3`;
 
-function CaliberDrawer({
+/** Clock, one-click trend expansion and parameter capsules, edited in place without an agent. */
+function CapsuleBar({
   payload,
+  busy,
   onEditParam,
   onEditClock,
-}: Pick<CrystalBoxCardProps, "payload" | "onEditParam" | "onEditClock">) {
+  onAskAgent,
+}: Pick<CrystalBoxCardProps, "payload" | "busy" | "onEditParam" | "onEditClock" | "onAskAgent">) {
+  const anchor = trendAnchor(payload);
+  const collapsible = payload.clock.kind === "range" || payload.clock.kind === "series";
+  const lastPoint = lastClockPoint(payload);
+  return (
+    <div data-capsules="live" className="flex flex-wrap items-center gap-1.5">
+      <Capsule
+        label="观察时点"
+        value={clockValue(payload)}
+        editValue={lastPoint ?? ""}
+        placeholder={CLOCK_PLACEHOLDER}
+        disabled={busy}
+        parse={parseClockText}
+        onSubmit={onEditClock ? (clock) => onEditClock(clock as ClockSpec) : undefined}
+      />
+      {onEditClock &&
+        anchor &&
+        TREND_MONTHS.map((months) => (
+          <button
+            key={months}
+            type="button"
+            disabled={busy}
+            onClick={() => onEditClock(trailingMonths(anchor, months))}
+            className={trendPill}
+          >
+            <TrendingUp />近 {months} 月趋势
+          </button>
+        ))}
+      {onEditClock && collapsible && lastPoint && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onEditClock({ kind: "point", at: lastPoint })}
+          className={trendPill}
+        >
+          <CircleDot />
+          切回单点
+        </button>
+      )}
+      {payload.param_defs.map((def: ParamDef) => (
+        <Capsule
+          key={def.name}
+          label={def.title}
+          value={displayParam(payload.params[def.name] ?? def.default)}
+          placeholder={paramPlaceholder(def)}
+          disabled={busy}
+          parse={(text) => parseParamText(def, text)}
+          onSubmit={onEditParam ? (value) => onEditParam(def.name, value) : undefined}
+        />
+      ))}
+      {onAskAgent && (
+        <span className="ml-auto">
+          <ActionButton onClick={() => onAskAgent(agentHandoff(payload))} disabled={busy}>
+            <Sparkles />让 Agent 调整
+          </ActionButton>
+        </span>
+      )}
+    </div>
+  );
+}
+
+function CaliberDrawer({ payload }: Pick<CrystalBoxCardProps, "payload">) {
   const [open, setOpen] = useState(false);
   const [recipeOpen, setRecipeOpen] = useState(false);
   const id = useId();
@@ -446,8 +714,6 @@ function CaliberDrawer({
     () => (recipeOpen ? JSON.stringify(payload.hybrid_unit, null, 2) : ""),
     [payload.hybrid_unit, recipeOpen],
   );
-  const clockValue =
-    payload.clock.kind === "point" ? payload.clock.at : (payload.meta.clock_points.at(-1) ?? "");
   return (
     <section className="border-trans-10 border-t pt-2">
       <button
@@ -467,38 +733,18 @@ function CaliberDrawer({
               <li key={step.key}>{step.text}</li>
             ))}
           </ol>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Capsule
-              label="观察时点"
-              value={clockSummary(payload.clock, payload.meta.clock_points)}
-              editValue={clockValue}
-              onSubmit={
-                onEditClock ? (text) => onEditClock(parseClockInput(text, clockValue)) : undefined
-              }
+          <button
+            type="button"
+            aria-expanded={recipeOpen}
+            aria-controls={recipeId}
+            onClick={() => setRecipeOpen((v) => !v)}
+            className={`${pill} cursor-pointer hover:bg-trans-5 pa-focus`}
+          >
+            查看计算配方
+            <ChevronDown
+              className={`size-3 transition-transform ${recipeOpen ? "rotate-180" : ""}`}
             />
-            {payload.param_defs.map((def) => (
-              <Capsule
-                key={def.name}
-                label={def.title}
-                value={displayParam(payload.params[def.name] ?? def.default)}
-                onSubmit={
-                  onEditParam ? (text) => onEditParam(def.name, parseParam(def, text)) : undefined
-                }
-              />
-            ))}
-            <button
-              type="button"
-              aria-expanded={recipeOpen}
-              aria-controls={recipeId}
-              onClick={() => setRecipeOpen((v) => !v)}
-              className={`${pill} ml-auto cursor-pointer hover:bg-trans-5 pa-focus`}
-            >
-              查看计算配方
-              <ChevronDown
-                className={`size-3 transition-transform ${recipeOpen ? "rotate-180" : ""}`}
-              />
-            </button>
-          </div>
+          </button>
           {recipeOpen && (
             <pre
               id={recipeId}
@@ -513,6 +759,43 @@ function CaliberDrawer({
   );
 }
 
+function ActionFeedback({
+  error,
+  notice,
+  onDismiss,
+}: {
+  error?: string | null;
+  notice?: string | null;
+  onDismiss?: () => void;
+}) {
+  if (error)
+    return (
+      <div
+        role="alert"
+        className="flex items-start justify-between gap-2 rounded-lg bg-negative-surface px-3 py-2 text-negative text-xs"
+      >
+        <p className="min-w-0">{error}</p>
+        {onDismiss && (
+          <button
+            type="button"
+            aria-label="关闭提示"
+            onClick={onDismiss}
+            className="shrink-0 cursor-pointer rounded-xs pa-focus [&_svg]:size-3.5"
+          >
+            <X />
+          </button>
+        )}
+      </div>
+    );
+  if (notice)
+    return (
+      <p role="status" className="text-secondary text-xs">
+        {notice}
+      </p>
+    );
+  return null;
+}
+
 /** Crystal-Box result card: trust level, certified diff, governance strip, chart/table and caliber. */
 export function CrystalBoxCard({
   payload,
@@ -521,107 +804,158 @@ export function CrystalBoxCard({
   onDrilldown,
   onEditParam,
   onEditClock,
+  busy = false,
+  actionError,
+  onDismissActionError,
+  actionNotice,
+  baseline,
+  baselineLoading = false,
+  baselineError,
+  onCompareBaseline,
+  onAskAgent,
+  onExportCsv,
 }: CrystalBoxCardProps) {
   const [viewMode, setViewMode] = useState<"chart" | "table">("chart");
   const [measureKey, setMeasureKey] = useState<string | undefined>(undefined);
+  const baselinePanelId = useId();
   const compiled = useMemo(() => compileCrystalChart(payload, measureKey), [payload, measureKey]);
-  const onDrill = payload.can_drilldown ? onDrilldown : undefined;
+  const onDrill = payload.can_drilldown && !busy ? onDrilldown : undefined;
   const scalar = payload.rows.length === 1 && payload.columns.every((c) => c.role === "measure");
   const showChart = !scalar && compiled !== null && viewMode === "chart";
+  const compareBaseline = payload.trust_badge === "derived" ? onCompareBaseline : undefined;
+  const baselineOpen =
+    compareBaseline !== undefined && (!!baseline || baselineLoading || !!baselineError);
+  const editable = onEditClock || onEditParam || onAskAgent || payload.param_defs.length > 0;
   return (
-    <article className="flex flex-col gap-3 rounded-xl border border-trans-10 bg-surface-primary p-4 text-primary">
+    <article
+      aria-busy={busy}
+      className="flex flex-col gap-3 rounded-xl border border-trans-10 bg-surface-primary p-4 text-primary"
+    >
       <TrustHeader
         payload={payload}
         fullscreen={fullscreen}
         onToggleFullscreen={onToggleFullscreen}
+        busy={busy}
+        onExportCsv={onExportCsv}
       />
-      {payload.diff?.changed && <DiffBanner diff={payload.diff} />}
-      <GovernanceStrip payload={payload} />
-      {payload.rows.length === 0 ? (
-        <p className="py-6 text-center text-secondary text-xs">当前条件下没有结果</p>
-      ) : scalar ? (
-        <KpiStage payload={payload} onDrill={onDrill} />
-      ) : (
-        <div className="space-y-2">
-          {compiled && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1">
-                {compiled.measureOptions.map((m) => {
-                  const active = m.key === compiled.activeMeasureKey;
-                  return (
-                    <button
-                      key={m.key}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setMeasureKey(m.key)}
-                      className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-2xs pa-focus ${
-                        active
-                          ? "border-trans-20 bg-surface-secondary font-book text-primary"
-                          : "border-trans-10 text-secondary hover:bg-trans-5"
-                      }`}
-                    >
-                      {m.title}
-                    </button>
-                  );
-                })}
-              </div>
-              <fieldset
-                aria-label="视图切换"
-                className="m-0 inline-flex rounded-lg border border-trans-10 bg-surface-secondary p-0.5 text-2xs"
-              >
-                <button
-                  type="button"
-                  aria-pressed={viewMode === "chart"}
-                  onClick={() => setViewMode("chart")}
-                  className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 pa-focus ${
-                    viewMode === "chart"
-                      ? "bg-surface-primary font-book text-primary"
-                      : "text-secondary hover:text-primary"
-                  }`}
-                >
-                  <BarChart3 className="size-3.5" />
-                  图表
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={viewMode === "table"}
-                  onClick={() => setViewMode("table")}
-                  className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 pa-focus ${
-                    viewMode === "table"
-                      ? "bg-surface-primary font-book text-primary"
-                      : "text-secondary hover:text-primary"
-                  }`}
-                >
-                  <Table2 className="size-3.5" />
-                  表格
-                </button>
-              </fieldset>
-            </div>
-          )}
-          {showChart ? (
-            <div data-stage="chart" data-chart-form={compiled.chart.form}>
-              <ViewChartCanvas
-                chart={compiled.chart}
-                scene="card"
-                onPointClick={
-                  onDrill
-                    ? (point) => {
-                        const row = payload.rows[point.row];
-                        if (row) onDrill(drillCell(row, payload));
-                      }
-                    : undefined
-                }
-                canOpenPoint={
-                  onDrill ? (point) => point.row >= 0 && point.row < payload.rows.length : undefined
-                }
-              />
-            </div>
-          ) : (
-            <TableStage payload={payload} onDrill={onDrill} />
-          )}
-        </div>
+      <ActionFeedback error={actionError} notice={actionNotice} onDismiss={onDismissActionError} />
+      {(payload.diff?.changed || compareBaseline) && (
+        <DiffBanner
+          diff={payload.diff}
+          baselineOpen={baselineOpen}
+          baselinePanelId={baselinePanelId}
+          busy={busy}
+          onCompareBaseline={compareBaseline}
+        />
       )}
-      <CaliberDrawer payload={payload} onEditParam={onEditParam} onEditClock={onEditClock} />
+      {baselineOpen && (
+        <BaselinePanel
+          id={baselinePanelId}
+          payload={payload}
+          baseline={baseline}
+          loading={baselineLoading}
+          error={baselineError}
+        />
+      )}
+      <GovernanceStrip payload={payload} />
+      {editable && (
+        <CapsuleBar
+          payload={payload}
+          busy={busy}
+          onEditParam={onEditParam}
+          onEditClock={onEditClock}
+          onAskAgent={onAskAgent}
+        />
+      )}
+      <div className={`transition-opacity ${busy ? "opacity-60" : ""}`}>
+        {payload.rows.length === 0 ? (
+          <p className="py-6 text-center text-secondary text-xs">当前条件下没有结果</p>
+        ) : scalar ? (
+          <KpiStage payload={payload} onDrill={onDrill} />
+        ) : (
+          <div className="space-y-2">
+            {compiled && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1">
+                  {compiled.measureOptions.map((m) => {
+                    const active = m.key === compiled.activeMeasureKey;
+                    return (
+                      <button
+                        key={m.key}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setMeasureKey(m.key)}
+                        className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-2xs pa-focus ${
+                          active
+                            ? "border-trans-20 bg-surface-secondary font-book text-primary"
+                            : "border-trans-10 text-secondary hover:bg-trans-5"
+                        }`}
+                      >
+                        {m.title}
+                      </button>
+                    );
+                  })}
+                </div>
+                <fieldset
+                  aria-label="视图切换"
+                  className="m-0 inline-flex rounded-lg border border-trans-10 bg-surface-secondary p-0.5 text-2xs"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={viewMode === "chart"}
+                    onClick={() => setViewMode("chart")}
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 pa-focus ${
+                      viewMode === "chart"
+                        ? "bg-surface-primary font-book text-primary"
+                        : "text-secondary hover:text-primary"
+                    }`}
+                  >
+                    <BarChart3 className="size-3.5" />
+                    图表
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={viewMode === "table"}
+                    onClick={() => setViewMode("table")}
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 pa-focus ${
+                      viewMode === "table"
+                        ? "bg-surface-primary font-book text-primary"
+                        : "text-secondary hover:text-primary"
+                    }`}
+                  >
+                    <Table2 className="size-3.5" />
+                    表格
+                  </button>
+                </fieldset>
+              </div>
+            )}
+            {showChart ? (
+              <div data-stage="chart" data-chart-form={compiled.chart.form}>
+                <ViewChartCanvas
+                  chart={compiled.chart}
+                  scene="card"
+                  onPointClick={
+                    onDrill
+                      ? (point) => {
+                          const row = payload.rows[point.row];
+                          if (row) onDrill(drillCell(row, payload));
+                        }
+                      : undefined
+                  }
+                  canOpenPoint={
+                    onDrill
+                      ? (point) => point.row >= 0 && point.row < payload.rows.length
+                      : undefined
+                  }
+                />
+              </div>
+            ) : (
+              <TableStage payload={payload} onDrill={onDrill} />
+            )}
+          </div>
+        )}
+      </div>
+      <CaliberDrawer payload={payload} />
     </article>
   );
 }

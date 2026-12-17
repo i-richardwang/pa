@@ -3,7 +3,14 @@ import { compileHybridUnit, type HybridUnit } from "./hybrid.ts";
 import { ParamDefSchema, type ParamDef } from "./ir.ts";
 import type { UnitDiff, UnitDiffEntry } from "./lifecycle.ts";
 import { ClockSpecSchema, type ClockSpec } from "./temporal.ts";
-import type { ExecutionMeta, KernelRow, NarrativeReport, OutputColumn } from "./types.ts";
+import type {
+  ExecutionMeta,
+  KernelRow,
+  NarrativeReport,
+  OutputColumn,
+  QuantityKind,
+  Scalar,
+} from "./types.ts";
 
 export * from "./types.ts";
 export * from "./catalog.ts";
@@ -61,25 +68,58 @@ export interface CrystalBoxPayload {
   explore_url?: string;
 }
 
+/** One shared measure of one aligned row: derived value against the certified baseline. */
+export interface BaselineDeltaEntry {
+  key_values: Record<string, Scalar>;
+  measure_key: string;
+  measure_title: string;
+  quantity?: QuantityKind;
+  baseline_value: number;
+  derived_value: number;
+  diff: number;
+  /** `null` when the baseline is 0. */
+  pct_change: number | null;
+}
+
+/** A derived run re-run against its certified parent under the same clock and shared params. */
+export interface BaselineComparison {
+  derived_run_id: string;
+  baseline_run_id: string;
+  parent: { id: string; version: string; title: string };
+  baseline: CrystalBoxPayload;
+  deltas: BaselineDeltaEntry[];
+  /** Aligned cells left without a delta because either side was suppressed. */
+  suppressed_delta_count: number;
+}
+
+export const CSV_MIME_TYPE = "text/csv; charset=utf-8";
+
+export interface CsvExportResult {
+  run_id: string;
+  filename: string;
+  mime_type: typeof CSV_MIME_TYPE;
+  content: string;
+  row_count: number;
+}
+
 const trustBadge = z.enum(["certified", "derived", "draft"]);
 const timeUnit = z.enum(["day", "month", "year"]);
 const stringRecord = z.record(z.string(), z.string());
+const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+const quantityKind = z.enum(["stock", "flow", "rate", "duration", "ordinal", "attribute"]);
 
 const OutputColumnSchema: z.ZodType<OutputColumn> = z.strictObject({
   key: z.string(),
   title: z.string(),
   scalar: z.enum(["string", "number", "boolean", "date", "timestamp"]),
   role: z.enum(["clock", "dimension", "measure"]),
-  quantity: z.enum(["stock", "flow", "rate", "duration", "ordinal", "attribute"]).optional(),
+  quantity: quantityKind.optional(),
   suppressible: z.boolean(),
 });
 
 const KernelRowSchema: z.ZodType<KernelRow> = z.record(
   z.string(),
-  z.strictObject({
-    value: z.union([z.string(), z.number(), z.boolean(), z.null()]),
-    suppressed: z.literal(true).optional(),
-  }),
+  z.strictObject({ value: scalar, suppressed: z.literal(true).optional() }),
 );
 
 const ExecutionMetaSchema: z.ZodType<ExecutionMeta> = z.strictObject({
@@ -177,4 +217,32 @@ export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObj
   can_drilldown: z.boolean(),
   drilldown_dimensions: z.array(z.string()).optional(),
   explore_url: z.string().optional(),
+});
+
+export const BaselineDeltaEntrySchema: z.ZodType<BaselineDeltaEntry> = z.strictObject({
+  key_values: z.record(z.string(), scalar),
+  measure_key: z.string().min(1),
+  measure_title: z.string(),
+  quantity: quantityKind.optional(),
+  baseline_value: z.number(),
+  derived_value: z.number(),
+  diff: z.number(),
+  pct_change: z.number().nullable(),
+});
+
+export const BaselineComparisonSchema: z.ZodType<BaselineComparison> = z.strictObject({
+  derived_run_id: z.string().min(1),
+  baseline_run_id: z.string().min(1),
+  parent: z.strictObject({ id: z.string().min(1), version: z.string().min(1), title: z.string() }),
+  baseline: CrystalBoxPayloadSchema,
+  deltas: z.array(BaselineDeltaEntrySchema),
+  suppressed_delta_count: z.number().int().min(0),
+});
+
+export const CsvExportResultSchema: z.ZodType<CsvExportResult> = z.strictObject({
+  run_id: z.string().min(1),
+  filename: z.string().min(1),
+  mime_type: z.literal(CSV_MIME_TYPE),
+  content: z.string(),
+  row_count: z.number().int().min(0),
 });
