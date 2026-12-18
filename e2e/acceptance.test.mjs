@@ -236,8 +236,13 @@ async function verifyUnitsStudioAndDrilldown(page) {
   await button(stage, "存为视图").click();
   const dialog = page.getByRole("dialog", { name: "存为视图" });
   await dialog.getByLabel("视图名称").fill(savedTitle);
-  // Exercise 2-intent cards + Advanced 3-pin disclosure, then lock as shared snapshot for report board checks.
-  await dialog.getByRole("button", { name: /动态追踪/ }).click();
+  // Default save intent must be 动态追踪 (matching the dialog's own guidance), then switch to 定格快照 for report board checks.
+  const dynamicBtn = dialog.getByRole("button", { name: /动态追踪/ });
+  assert.equal(
+    await dynamicBtn.getAttribute("aria-pressed"),
+    "true",
+    "SaveArtifactDialog must default to 动态追踪",
+  );
   await dialog.getByRole("button", { name: /定格快照/ }).click();
   const advancedToggle = dialog.getByRole("button", { name: /高级设置/ });
   await advancedToggle.click();
@@ -249,10 +254,15 @@ async function verifyUnitsStudioAndDrilldown(page) {
 
   await page.goto("/units?tab=artifacts");
   const artifactRow = page.getByRole("row").filter({ hasText: savedTitle });
+  await artifactRow.getByText(/定格快照/).waitFor();
   await button(artifactRow, savedTitle).click();
   await page.waitForURL((url) => url.pathname === "/studio" && url.searchParams.has("artifact"));
   await readyCard(stage).getByRole("heading").first().waitFor();
-  await stage.getByText(/^逻辑 /).waitFor();
+  const modePill = stage.getByRole("button", { name: /定格快照/ });
+  await modePill.waitFor();
+  await modePill.click();
+  await page.getByText("已存视图更新规则", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
 
   await page.goto("/units?tab=sources");
   await page.getByText("员工月末快照").first().waitFor();
@@ -289,17 +299,39 @@ async function verifyAgentForkBaselineAndCrystallize(page, baseURL) {
   );
   await baselinePanel.getByText(/官方 v1《在职人数》/).waitFor();
 
-  // Admin crystallizes the derived card into an official certified metric with domain and verifies it in /units.
+  // Admin crystallizes the derived card into an official certified metric: verify AI assist closes modal cleanly,
+  // then expand technical publishing settings to customize snake_case ID and publish under a domain.
+  await button(stage, "沉淀为官方指标").click();
+  const assistDialog = page.getByRole("dialog", { name: "沉淀为官方指标" });
+  await button(assistDialog, "让 AI 辅助起草").click();
+  await assistDialog.waitFor({ state: "hidden" });
+  assert.ok(
+    (await chat.getByLabel("向智能体提问").inputValue()).includes("沉淀为官方指标"),
+    "AI assist must close modal and prefill the Studio chat composer",
+  );
+
   await button(stage, "沉淀为官方指标").click();
   const crystDialog = page.getByRole("dialog", { name: "沉淀为官方指标" });
   await crystDialog.getByLabel("指标名称").fill(crystallizedUnitTitle);
   await crystDialog.getByLabel("所属业务域").fill("区域专题");
   await crystDialog.getByLabel("口径说明（可选）").fill("基于官方在职人数派生的上海地区在职人数");
+  await crystDialog.getByRole("button", { name: /发布标识与高级设置/ }).click();
   await crystDialog.getByLabel("指标标识（小写 snake_case）").fill(crystallizedUnitId);
   await button(crystDialog, "认证并发布").click();
   await crystDialog.waitFor({ state: "hidden" });
 
   await page.goto("/units");
+  // Verify Metric Dictionary detail hides raw AST nodes by default and surfaces linked Official Views.
+  const hcUnitRow = page
+    .getByRole("row")
+    .filter({ has: page.getByText("active_headcount@1", { exact: true }) });
+  await button(hcUnitRow, "详情").click();
+  await page.getByText("口径依赖与关联视图", { exact: true }).waitFor();
+  const techToggle = page.getByRole("button", { name: /技术计算步骤（专家）/ });
+  assert.equal(await techToggle.getAttribute("aria-expanded"), "false");
+  await techToggle.click();
+  assert.equal(await techToggle.getAttribute("aria-expanded"), "true");
+
   await button(page, "区域专题").click();
   const newUnitRow = page.getByRole("row").filter({ hasText: crystallizedUnitTitle });
   await newUnitRow.waitFor();
@@ -549,11 +581,29 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
     "Executive board tile must not repeat publication vintage pill on every tile",
   );
   await page
-    .getByText(/^数据版本 /)
+    .getByText(/^数据截止 \d{4}-\d{2}/)
     .first()
     .waitFor();
+  assert.equal(
+    await page.getByText(/demo_v2_/).count(),
+    0,
+    "Executive board must never expose raw publication SHA hashes",
+  );
+  assert.equal(
+    await page.getByRole("switch", { name: "预览最新数据" }).count(),
+    0,
+    "Live operating board without drift must not show a redundant latest-preview switch",
+  );
 
-  // On-demand tile controls toggle via RowMenu.
+  // Board settings dialog updates board description cleanly.
+  await button(page, "看板设置").click();
+  const settingsDialog = page.getByRole("dialog", { name: "看板设置", exact: true });
+  await settingsDialog.getByLabel("看板简介（可选）").fill("管理层月度组织效能经营总览");
+  await button(settingsDialog, "保存设置").click();
+  await settingsDialog.waitFor({ state: "hidden" });
+  await page.getByText("管理层月度组织效能经营总览").waitFor();
+
+  // Board tile supports on-demand controls, fullscreen modal inspection, and direct CSV export.
   await tile.getByRole("button", { name: "卡片操作：各组织在职人数" }).click();
   await page.getByRole("menuitem", { name: "调整时点与维度" }).click();
   await readyCard(tile)
@@ -561,13 +611,22 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
     .first()
     .waitFor();
 
-  await page.getByRole("switch", { name: "查看最新版本" }).click();
-  await readyCard(tile).waitFor();
-  await button(page, "重置").click();
+  await tile.getByRole("button", { name: "卡片操作：各组织在职人数" }).click();
+  await page.getByRole("menuitem", { name: "放大查看" }).click();
+  const expandedDialog = page.getByRole("dialog", { name: "各组织在职人数" });
+  await readyCard(expandedDialog).waitFor();
+  await page.keyboard.press("Escape");
+  await expandedDialog.waitFor({ state: "hidden" });
+
+  await tile.getByRole("button", { name: "卡片操作：各组织在职人数" }).click();
+  const tileCsvDownload = page.waitForEvent("download");
+  await page.getByRole("menuitem", { name: "导出 CSV" }).click();
+  assert.match((await tileCsvDownload).suggestedFilename(), /\.csv$/);
 
   await button(page, "添加视图").first().click();
   const addDialog = page.getByRole("dialog", { name: "添加视图" });
-  await addDialog.getByLabel("搜索已存视图").fill("验收卡片");
+  await addDialog.getByRole("tab", { name: /已存视图/ }).click();
+  await addDialog.getByLabel("搜索视图或指标").fill("验收卡片");
   await addDialog.getByRole("button", { name: new RegExp(savedTitle) }).click();
   await addDialog.waitFor({ state: "hidden" });
   await readyCard(page.getByRole("region", { name: savedTitle })).waitFor();
@@ -625,14 +684,19 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await page.reload();
   await readyCard(page.getByRole("region", { name: savedTitle })).waitFor();
 
-  // Report board only permits fully locked cards in AddArtifactDialog.
+  // Report board shows 口径与数据已锁定 + 预览最新数据 toggle and only permits fully locked cards in 已存视图 tab.
   await page.goto(`/boards/${report.id}`);
   await page.getByText("定稿汇报").first().waitFor();
+  await page.getByText("口径与数据已锁定").first().waitFor();
   await readyCard(page.getByRole("region", { name: "编制缺口（定稿）" })).waitFor();
   assert.equal(await button(page, "冻结为汇报").count(), 0);
+  await page.getByRole("switch", { name: "预览最新数据" }).click();
+  await readyCard(page.getByRole("region", { name: "编制缺口（定稿）" })).waitFor();
+  await button(page, "重置").click();
 
   await button(page, "添加视图").first().click();
   const reportAddDialog = page.getByRole("dialog", { name: "添加视图" });
+  await reportAddDialog.getByRole("tab", { name: /已存视图/ }).click();
   const unlockedChoice = reportAddDialog.getByRole("button", { name: /各组织在职人数/ }).first();
   await unlockedChoice.waitFor();
   assert.equal(
@@ -651,8 +715,7 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await button(reportAddDialog, "关闭").first().click();
   await reportAddDialog.waitFor({ state: "hidden" });
 
-  // Real freezeAsReport copy-on-write isolation: freeze a dashboard sharing the live artifact,
-  // verify the frozen board becomes a report, and verify the original dashboard & live artifact stay live.
+  // Real freezeAsReport copy-on-write isolation + direct Official View picking from inside an empty board.
   await page.goto("/boards");
   await button(page, "新建看板").first().click();
   const createDialog = page.getByRole("dialog", { name: "新建看板" });
@@ -663,9 +726,21 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   const freezeBoardUrl = new URL(page.url()).pathname;
   await page.getByText("看板还是空的").waitFor();
 
+  // Direct 1-click Official View add right inside the new empty board (no Studio round-trip!).
+  await button(page, "添加视图").first().click();
+  const pickOfficialDialog = page.getByRole("dialog", { name: "添加视图" });
+  await pickOfficialDialog
+    .getByRole("button", { name: /年初至今离职率总览/ })
+    .first()
+    .click();
+  await pickOfficialDialog.waitFor({ state: "hidden" });
+  await readyCard(page.getByRole("region", { name: "年初至今离职率总览" })).waitFor();
+
+  // Also add the shared live saved artifact to verify COW freeze isolation against the seeded dashboard.
   await button(page, "添加视图").first().click();
   const pickLiveDialog = page.getByRole("dialog", { name: "添加视图" });
-  await pickLiveDialog.getByLabel("搜索已存视图").fill("各组织在职人数");
+  await pickLiveDialog.getByRole("tab", { name: /已存视图/ }).click();
+  await pickLiveDialog.getByLabel("搜索视图或指标").fill("各组织在职人数");
   await pickLiveDialog
     .getByRole("button", { name: /各组织在职人数/ })
     .first()
@@ -687,16 +762,13 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   assert.equal(await button(page, "冻结为汇报").count(), 1);
   await readyCard(page.getByRole("region", { name: "各组织在职人数" })).waitFor();
 
-  // Artifacts catalog retains the original live artifact AND contains the new COW frozen copy.
+  // Artifacts catalog retains the original live artifact AND contains the new COW frozen copy with clean mode badges.
   await page.goto("/units?tab=artifacts");
   const headcountArtifacts = page.getByRole("row").filter({ hasText: "各组织在职人数" });
   await headcountArtifacts.nth(1).waitFor();
+  await headcountArtifacts.filter({ hasText: "动态追踪" }).first().waitFor();
   await headcountArtifacts
-    .filter({ hasText: /跟随 (在职人数|active_headcount) · 最新数据 · 相对时点/ })
-    .first()
-    .waitFor();
-  await headcountArtifacts
-    .filter({ hasText: /(在职人数 v1|active_headcount@1) · / })
+    .filter({ hasText: /定格快照/ })
     .first()
     .waitFor();
 
@@ -1109,14 +1181,17 @@ async function verifyMultiVintageDriftAndUpgrade(page, report, publication) {
   await gapTile.getByText("647").first().waitFor();
   await gapTile.getByText("57").first().waitFor();
 
-  // Verify independent pins in /units?tab=artifacts.
+  // Verify independent pins in /units?tab=artifacts (exposed via expert tooltip, zero raw hash spam in visible text).
   await page.goto("/units?tab=artifacts");
-  await page.getByRole("row").filter({ hasText: "编制缺口（定稿）" }).getByText(v2).waitFor();
-  await page
-    .getByRole("row")
-    .filter({ hasText: "组织健康快照（定稿）" })
-    .getByText(publication.v1)
-    .waitFor();
+  const gapArtifactRow = page.getByRole("row").filter({ hasText: "编制缺口（定稿）" });
+  const healthArtifactRow = page.getByRole("row").filter({ hasText: "组织健康快照（定稿）" });
+  await gapArtifactRow.locator(`[title*="${v2}"]`).waitFor();
+  await healthArtifactRow.locator(`[title*="${publication.v1}"]`).waitFor();
+  assert.equal(
+    await gapArtifactRow.getByText(v2).count(),
+    0,
+    "Saved views catalog must not dump raw publication hashes into visible cells",
+  );
 }
 
 async function verifyMobileAndDarkTheme(page, boardPath) {

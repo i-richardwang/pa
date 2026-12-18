@@ -1,7 +1,15 @@
 import type { BoardSummary } from "@pa/kernel/protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
-import { ArchiveIcon, ExternalLinkIcon, LayoutDashboardIcon, PlusIcon } from "lucide-react";
+import {
+  ArchiveIcon,
+  ClockIcon,
+  ExternalLinkIcon,
+  FileCheckIcon,
+  LayoutDashboardIcon,
+  LayoutGridIcon,
+  PlusIcon,
+} from "lucide-react";
 import {
   type FormEvent,
   type MouseEvent,
@@ -42,19 +50,11 @@ import {
   MenuItem,
   RadioField,
   RadioGroup,
-  ResourceName,
   RowMenu,
-  SortableHead,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
   TablePager,
-  TableRow,
+  Textarea,
   toastManager,
   useSetTitlebarActions,
-  useTableSort,
 } from "#/ui/index";
 import {
   type BoardPresetFilter,
@@ -75,6 +75,13 @@ const DRIFT_OPTIONS = [
   { value: "drift", label: "有可升级视图" },
 ] as const;
 
+type BoardSortKey = "updated" | "title" | "tiles";
+const SORT_OPTIONS: ReadonlyArray<{ value: BoardSortKey; label: string }> = [
+  { value: "updated", label: "最近更新" },
+  { value: "title", label: "按名称" },
+  { value: "tiles", label: "按视图数" },
+];
+
 const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric",
   month: "2-digit",
@@ -89,17 +96,17 @@ function formatUpdatedAt(iso: string): string {
   return Number.isNaN(parsed.getTime()) ? iso.slice(0, 16) : DATE_TIME_FORMATTER.format(parsed);
 }
 
-const BOARD_SORT: Record<
-  "title" | "preset" | "tiles" | "updated",
-  (row: BoardSummary) => string | number
-> = {
-  title: (row) => row.title,
-  preset: (row) => row.preset,
-  tiles: (row) => row.tile_count,
-  updated: (row) => row.updated_at,
-};
+function sortBoards(boards: readonly BoardSummary[], sortBy: BoardSortKey): BoardSummary[] {
+  const next = [...boards];
+  next.sort((a, b) => {
+    if (sortBy === "title") return a.title.localeCompare(b.title, "zh-CN");
+    if (sortBy === "tiles") return b.tile_count - a.tile_count;
+    return b.updated_at.localeCompare(a.updated_at);
+  });
+  return next;
+}
 
-/** 看板: dashboards and frozen reports of saved views, with drift badges where a pin lags. */
+/** 看板画廊: executive gallery of live operating dashboards and frozen reports. */
 export function BoardsListPage({
   scope,
   onScopeChange,
@@ -113,6 +120,7 @@ export function BoardsListPage({
   const [search, setSearch] = useState("");
   const [preset, setPreset] = useState<BoardPresetFilter>("all");
   const [driftOnly, setDriftOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<BoardSortKey>("updated");
   const [offset, setOffset] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
 
@@ -127,11 +135,10 @@ export function BoardsListPage({
   const boardsQuery = useQuery(boardsQueryOptions({ scope, ...(search ? { search } : {}) }));
   const archive = useArchiveBoardMutation();
   const loadError = errorText(boardsQuery.error);
-  const filtered = useMemo(
-    () => filterBoards(boardsQuery.data ?? [], preset, driftOnly),
-    [boardsQuery.data, preset, driftOnly],
+  const rows = useMemo(
+    () => sortBoards(filterBoards(boardsQuery.data ?? [], preset, driftOnly), sortBy),
+    [boardsQuery.data, preset, driftOnly, sortBy],
   );
-  const { rows, sort, toggle } = useTableSort(filtered, BOARD_SORT);
   const safeOffset = offset >= rows.length ? 0 : offset;
   const pageRows = rows.slice(safeOffset, safeOffset + DEFAULT_PAGE_SIZE);
 
@@ -152,11 +159,6 @@ export function BoardsListPage({
     if (event.shiftKey || event.altKey) return;
     event.preventDefault();
     onNavigateBoard(boardId);
-  }
-
-  function sortBy(key: keyof typeof BOARD_SORT): void {
-    setOffset(0);
-    toggle(key);
   }
 
   return (
@@ -196,6 +198,15 @@ export function BoardsListPage({
               options={DRIFT_OPTIONS}
               value={driftOnly ? "drift" : "all"}
             />
+            <ListControlCategory
+              aria-label="排序方式"
+              onValueChange={(next) => {
+                setSortBy(next);
+                setOffset(0);
+              }}
+              options={SORT_OPTIONS}
+              value={sortBy}
+            />
           </>
         }
         right={
@@ -226,87 +237,105 @@ export function BoardsListPage({
                 </Button>
               ) : undefined
             }
-            description="将常用视图编排成经营看板，或一键冻结为可复现的定稿汇报。"
+            description="把官方视图或常用分析排成经营看板，或一键冻结为可复现的定稿汇报。"
             icon={<LayoutDashboardIcon aria-hidden="true" />}
             text={search || preset !== "all" || driftOnly ? "没有匹配的看板" : "还没有看板"}
           />
         ) : (
           <>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <SortableHead k="title" label="名称" onToggle={sortBy} sort={sort} />
-                  <SortableHead k="preset" label="类型" onToggle={sortBy} sort={sort} />
-                  <TableHead>可见性</TableHead>
-                  <SortableHead k="tiles" label="视图数" onToggle={sortBy} sort={sort} />
-                  <SortableHead k="updated" label="更新时间" onToggle={sortBy} sort={sort} />
-                  <TableHead className="w-12" />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {pageRows.map((row) => (
-                  <TableRow key={row.id}>
-                    <TableCell>
-                      <div className="flex min-w-0 items-center gap-2">
-                        <ResourceName
-                          href={`/boards/${encodeURIComponent(row.id)}`}
-                          onClick={(event) => openBoard(event, row.id)}
-                        >
-                          {row.title}
-                        </ResourceName>
-                        {row.has_drift ? <Badge variant="warning">可升级</Badge> : null}
-                        {row.owner === "shared" ? <Badge>他人共享</Badge> : null}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-secondary">{PRESET_LABELS[row.preset]}</TableCell>
-                    <TableCell className="text-secondary">
-                      {row.visibility === "shared" ? "团队共享" : "仅自己"}
-                    </TableCell>
-                    <TableCell className="text-secondary tabular-nums">{row.tile_count}</TableCell>
-                    <TableCell className="text-secondary tabular-nums">
-                      {formatUpdatedAt(row.updated_at)}
-                    </TableCell>
-                    <TableCell className="p-2 text-right">
-                      <RowMenu label={`看板操作：${row.title}`}>
-                        <MenuItem onClick={() => onNavigateBoard(row.id)}>
-                          <ExternalLinkIcon aria-hidden="true" />
-                          打开看板
-                        </MenuItem>
-                        {row.owner === "self" ? (
-                          <MenuItem
-                            disabled={archive.isPending}
-                            onClick={() =>
-                              archive.mutate(row.id, {
-                                onSuccess: () =>
-                                  toastManager.add({
-                                    type: "success",
-                                    title: `已归档看板「${row.title}」`,
-                                  }),
-                                onError: (error) =>
-                                  toastManager.add({
-                                    type: "error",
-                                    title: errorText(error) ?? "归档看板失败",
-                                  }),
-                              })
-                            }
-                          >
-                            <ArchiveIcon aria-hidden="true" />
-                            归档看板
+            <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+              {pageRows.map((row) => {
+                const isReport = row.preset === "report";
+                return (
+                  <article
+                    className="group flex flex-col justify-between gap-3 rounded-xl border border-trans-10 bg-surface-primary p-4 transition-colors hover:border-trans-20"
+                    key={row.id}
+                  >
+                    <div className="flex flex-col gap-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-surface-secondary text-secondary">
+                            {isReport ? (
+                              <FileCheckIcon aria-hidden="true" className="size-3.5" />
+                            ) : (
+                              <LayoutDashboardIcon aria-hidden="true" className="size-3.5" />
+                            )}
+                          </span>
+                          <Badge variant={isReport ? "success" : "neutral"}>
+                            {PRESET_LABELS[row.preset]}
+                          </Badge>
+                          <Badge>{row.visibility === "shared" ? "团队共享" : "仅自己"}</Badge>
+                          {row.has_drift ? <Badge variant="warning">可升级</Badge> : null}
+                          {row.owner === "shared" ? <Badge>他人共享</Badge> : null}
+                        </div>
+                        <RowMenu label={`看板操作：${row.title}`}>
+                          <MenuItem onClick={() => onNavigateBoard(row.id)}>
+                            <ExternalLinkIcon aria-hidden="true" />
+                            打开看板
                           </MenuItem>
-                        ) : null}
-                      </RowMenu>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                          {row.owner === "self" ? (
+                            <MenuItem
+                              disabled={archive.isPending}
+                              onClick={() =>
+                                archive.mutate(row.id, {
+                                  onSuccess: () =>
+                                    toastManager.add({
+                                      type: "success",
+                                      title: `已归档看板「${row.title}」`,
+                                    }),
+                                  onError: (error) =>
+                                    toastManager.add({
+                                      type: "error",
+                                      title: errorText(error) ?? "归档看板失败",
+                                    }),
+                                })
+                              }
+                            >
+                              <ArchiveIcon aria-hidden="true" />
+                              归档看板
+                            </MenuItem>
+                          ) : null}
+                        </RowMenu>
+                      </div>
+
+                      <a
+                        className="line-clamp-1 font-medium text-primary text-sm hover:text-interactive-base pa-focus"
+                        href={`/boards/${encodeURIComponent(row.id)}`}
+                        onClick={(event) => openBoard(event, row.id)}
+                      >
+                        {row.title}
+                      </a>
+                      <p className="line-clamp-2 min-h-10 text-2xs text-secondary leading-5">
+                        {row.description?.trim() ||
+                          (isReport
+                            ? "口径、数据与观察时点均已锁定的定稿汇报，适合管理层复盘与留档。"
+                            : "跟随每月新数据自动刷新的经营看板，按权限展示组织数据。")}
+                      </p>
+                    </div>
+
+                    <footer className="flex items-center justify-between gap-2 border-trans-10 border-t pt-2.5 text-2xs text-tertiary tabular-nums">
+                      <span className="inline-flex items-center gap-1">
+                        <LayoutGridIcon aria-hidden="true" className="size-3" />
+                        {row.tile_count} 张视图
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <ClockIcon aria-hidden="true" className="size-3" />
+                        {formatUpdatedAt(row.updated_at)}
+                      </span>
+                    </footer>
+                  </article>
+                );
+              })}
+            </div>
             {rows.length > DEFAULT_PAGE_SIZE ? (
-              <TablePager
-                offset={safeOffset}
-                onOffset={setOffset}
-                pageSize={DEFAULT_PAGE_SIZE}
-                total={rows.length}
-              />
+              <div className="mt-4">
+                <TablePager
+                  offset={safeOffset}
+                  onOffset={setOffset}
+                  pageSize={DEFAULT_PAGE_SIZE}
+                  total={rows.length}
+                />
+              </div>
             ) : null}
           </>
         )}
@@ -338,6 +367,7 @@ function CreateBoardDialog({
   const createBoard = useCreateBoardMutation();
   const { reset } = createBoard;
   const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
   const [visibility, setVisibility] = useState<"private" | "shared">("private");
   const formError = errorText(createBoard.error);
 
@@ -345,6 +375,7 @@ function CreateBoardDialog({
     if (!open) return;
     reset();
     setTitle("");
+    setDescription("");
     setVisibility("private");
   }, [open, reset]);
 
@@ -353,7 +384,13 @@ function CreateBoardDialog({
     const trimmed = title.trim();
     if (!trimmed || createBoard.isPending) return;
     try {
-      onCreated(await createBoard.mutateAsync({ title: trimmed, visibility }));
+      onCreated(
+        await createBoard.mutateAsync({
+          title: trimmed,
+          ...(description.trim() && { description: description.trim() }),
+          visibility,
+        }),
+      );
     } catch {
       // Surfaced via createBoard.error.
     }
@@ -361,7 +398,7 @@ function CreateBoardDialog({
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup className="sm:max-w-sm">
+      <DialogPopup className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>新建看板</DialogTitle>
         </DialogHeader>
@@ -382,6 +419,17 @@ function CreateBoardDialog({
                 placeholder="如：组织效能月度看板"
                 required
                 value={title}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor={`${fieldId}-desc`}>简介（可选）</FieldLabel>
+              <Textarea
+                id={`${fieldId}-desc`}
+                maxLength={2000}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="简要说明看板面向的读者与关注主题"
+                rows={2}
+                value={description}
               />
             </Field>
             <RadioGroup<"private" | "shared">

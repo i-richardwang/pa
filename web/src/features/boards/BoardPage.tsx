@@ -1,4 +1,10 @@
-import type { BoardTileView, BoardView, OrgScope, OrgSelection } from "@pa/kernel/protocol";
+import type {
+  BoardTileView,
+  BoardView,
+  BoardVisibility,
+  OrgScope,
+  OrgSelection,
+} from "@pa/kernel/protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -7,10 +13,11 @@ import {
   CalendarIcon,
   LockIcon,
   PlusIcon,
+  SettingsIcon,
   TypeIcon,
   XIcon,
 } from "lucide-react";
-import { type ReactElement, useMemo, useState } from "react";
+import { type FormEvent, type ReactElement, useEffect, useId, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";
 import {
   boardQueryOptions,
@@ -30,16 +37,24 @@ import {
   DialogDescription,
   DialogFooter,
   DialogHeader,
+  DialogPanel,
   DialogPopup,
   DialogTitle,
   EmptyPanel,
+  Field,
+  FieldLabel,
+  Form,
   HeaderTextAction,
+  Input,
   MonthPickerDialog,
   OrgTree,
   Popover,
   PopoverPopup,
   PopoverTrigger,
+  RadioField,
+  RadioGroup,
   SwitchField,
+  Textarea,
   toastManager,
   useSetDetailCrumb,
   useSetTitlebarActions,
@@ -47,6 +62,7 @@ import {
 import {
   type BoardViewport,
   EMPTY_VIEWPORT,
+  latestWatermarkOf,
   moveTile,
   nextTileLayout,
   orgScopeFilterLabel,
@@ -123,11 +139,17 @@ function BoardCanvas({
   const { mutate: archiveBoard, isPending: archiving } = useArchiveBoardMutation();
   const [viewport, setViewport] = useState<BoardViewport>(EMPTY_VIEWPORT);
   const [addOpen, setAddOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [markdown, setMarkdown] = useState<{ tile: MarkdownTile | null } | null>(null);
   const [comparing, setComparing] = useState<ArtifactTile | null>(null);
   const [freezeOpen, setFreezeOpen] = useState(false);
   const [monthOpen, setMonthOpen] = useState(false);
   const updateError = errorText(update.error);
+  const latestWatermark = useMemo(
+    () => latestWatermarkOf(workspace.data?.sources),
+    [workspace.data?.sources],
+  );
+  const showLatestPreviewToggle = board.preset === "report" || board.has_drift || viewport.latest;
 
   function saveTiles(tiles: TileInput[], onSaved?: () => void): void {
     update.mutate(
@@ -171,6 +193,10 @@ function BoardCanvas({
               <TypeIcon aria-hidden="true" />
               添加文本
             </HeaderTextAction>
+            <HeaderTextAction onClick={() => setSettingsOpen(true)}>
+              <SettingsIcon aria-hidden="true" />
+              看板设置
+            </HeaderTextAction>
             {board.preset === "dashboard" ? (
               <HeaderTextAction onClick={() => setFreezeOpen(true)}>
                 <LockIcon aria-hidden="true" />
@@ -204,8 +230,10 @@ function BoardCanvas({
           {PRESET_LABELS[board.preset]}
         </Badge>
         <Badge>{board.visibility === "shared" ? "团队共享" : "仅自己"}</Badge>
-        {workspace.data?.publication_version ? (
-          <Badge variant="neutral">数据版本 {workspace.data.publication_version}</Badge>
+        {board.preset === "report" ? (
+          <Badge variant="neutral">口径与数据已锁定</Badge>
+        ) : latestWatermark ? (
+          <Badge variant="neutral">数据截止 {latestWatermark}</Badge>
         ) : null}
         {board.has_drift ? <Badge variant="warning">有视图可升级</Badge> : null}
         {board.archived ? <Badge variant="warning">已归档</Badge> : null}
@@ -213,6 +241,7 @@ function BoardCanvas({
         <ViewportBar
           onMonthOpen={() => setMonthOpen(true)}
           onViewportChange={setViewport}
+          showLatestPreview={showLatestPreviewToggle}
           viewport={viewport}
         />
       </div>
@@ -238,7 +267,7 @@ function BoardCanvas({
               </Button>
             ) : undefined
           }
-          description="在探索页保存视图或直接点击「添加到看板」，即可组合成经营看板。"
+          description="可直接挑选官方视图与官方指标上板，或从已存视图中添加。"
           text="看板还是空的"
         />
       ) : (
@@ -260,21 +289,26 @@ function BoardCanvas({
 
       <AddArtifactDialog
         error={updateError}
-        onOpenChange={setAddOpen}
-        onPick={(artifact) =>
+        onAdd={({ artifactId, size }) =>
           saveTiles(
-            [
+            reflowTiles([
               ...current,
-              { kind: "artifact", artifact_id: artifact.id, layout: nextTileLayout(board.tiles) },
-            ],
+              {
+                kind: "artifact",
+                artifact_id: artifactId,
+                layout: nextTileLayout(board.tiles, size),
+              },
+            ]),
             () => setAddOpen(false),
           )
         }
+        onOpenChange={setAddOpen}
         open={addOpen}
         pending={update.isPending}
         reportBoard={board.preset === "report"}
         sharedBoard={board.visibility === "shared"}
       />
+      <BoardSettingsDialog board={board} onOpenChange={setSettingsOpen} open={settingsOpen} />
       <MarkdownTileDialog
         error={updateError}
         initialText={markdown?.tile?.markdown_text ?? ""}
@@ -288,14 +322,14 @@ function BoardCanvas({
                     ? { ...input, markdown_text: text }
                     : input,
                 )
-              : [
+              : reflowTiles([
                   ...current,
                   {
                     kind: "markdown",
                     markdown_text: text,
                     layout: nextTileLayout(board.tiles, { w: 12, h: 3 }),
                   },
-                ],
+                ]),
             () => setMarkdown(null),
           );
         }}
@@ -348,13 +382,121 @@ function BoardCanvas({
   );
 }
 
-/** Narrows every tile at once: an org filter within the caller's grant, a trial month, or latest pins. */
+function BoardSettingsDialog({
+  board,
+  open,
+  onOpenChange,
+}: {
+  board: BoardView;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}): ReactElement {
+  const fieldId = useId();
+  const update = useUpdateBoardMutation();
+  const { reset } = update;
+  const [title, setTitle] = useState(board.title);
+  const [description, setDescription] = useState(board.description ?? "");
+  const [visibility, setVisibility] = useState<BoardVisibility>(board.visibility);
+  const formError = errorText(update.error);
+
+  useEffect(() => {
+    if (!open) return;
+    reset();
+    setTitle(board.title);
+    setDescription(board.description ?? "");
+    setVisibility(board.visibility);
+  }, [open, reset, board.title, board.description, board.visibility]);
+
+  async function handleSubmit(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    const trimmed = title.trim();
+    if (!trimmed || update.isPending) return;
+    try {
+      await update.mutateAsync({
+        id: board.id,
+        patch: {
+          title: trimmed,
+          description: description.trim() || null,
+          visibility,
+        },
+      });
+      toastManager.add({ type: "success", title: "已更新看板设置" });
+      onOpenChange(false);
+    } catch {
+      // Surfaced via update.error.
+    }
+  }
+
+  return (
+    <Dialog onOpenChange={onOpenChange} open={open}>
+      <DialogPopup className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>看板设置</DialogTitle>
+          <DialogDescription>修改看板名称、说明或团队可见范围。</DialogDescription>
+        </DialogHeader>
+        <Form className="contents" onSubmit={(event) => void handleSubmit(event)}>
+          <DialogPanel className="grid gap-4">
+            {formError ? (
+              <Alert variant="error">
+                <AlertTitle>{formError}</AlertTitle>
+              </Alert>
+            ) : null}
+            <Field>
+              <FieldLabel htmlFor={`${fieldId}-title`}>看板名称</FieldLabel>
+              <Input
+                autoFocus
+                id={`${fieldId}-title`}
+                maxLength={200}
+                onChange={(event) => setTitle(event.target.value)}
+                required
+                value={title}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor={`${fieldId}-desc`}>看板简介（可选）</FieldLabel>
+              <Textarea
+                id={`${fieldId}-desc`}
+                maxLength={2000}
+                onChange={(event) => setDescription(event.target.value)}
+                rows={3}
+                value={description}
+              />
+            </Field>
+            <RadioGroup<BoardVisibility>
+              layout="wrap"
+              onValueChange={setVisibility}
+              value={visibility}
+            >
+              <RadioField label="仅自己" value="private" />
+              <RadioField label="团队共享（看板内视图须均为团队共享）" value="shared" />
+            </RadioGroup>
+          </DialogPanel>
+          <DialogFooter>
+            <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
+            <Button
+              disabled={!title.trim()}
+              loading={update.isPending}
+              type="submit"
+              variant="primary"
+            >
+              保存设置
+            </Button>
+          </DialogFooter>
+        </Form>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+/** Narrows every tile at once: an org filter within the caller's grant, a trial month, or latest preview. */
 function ViewportBar({
   viewport,
+  showLatestPreview,
   onViewportChange,
   onMonthOpen,
 }: {
   viewport: BoardViewport;
+  showLatestPreview: boolean;
   onViewportChange: (next: BoardViewport) => void;
   onMonthOpen: () => void;
 }): ReactElement {
@@ -387,13 +529,15 @@ function ViewportBar({
       </Popover>
       <Button onClick={onMonthOpen} size="xs" variant="secondary">
         <CalendarIcon aria-hidden="true" />
-        {viewport.month ? `试算 ${viewport.month}` : "按视图时点"}
+        {viewport.month ? `观察月：${viewport.month}` : "默认时点"}
       </Button>
-      <SwitchField
-        checked={viewport.latest}
-        label="查看最新版本"
-        onCheckedChange={(latest) => onViewportChange({ ...viewport, latest })}
-      />
+      {showLatestPreview ? (
+        <SwitchField
+          checked={viewport.latest}
+          label="预览最新数据"
+          onCheckedChange={(latest) => onViewportChange({ ...viewport, latest })}
+        />
+      ) : null}
       {viewport.org || viewport.month || viewport.latest ? (
         <Button onClick={() => onViewportChange(EMPTY_VIEWPORT)} size="xs" variant="tertiary">
           <XIcon aria-hidden="true" />

@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import type { ArtifactDrift, BoardSummary, BoardTileView } from "@pa/kernel/protocol";
+import type {
+  ArtifactDrift,
+  BoardSummary,
+  BoardTileView,
+  WorkspaceSource,
+} from "@pa/kernel/protocol";
 import {
   artifactBlockReason,
   describeDrift,
@@ -7,6 +12,7 @@ import {
   EMPTY_VIEWPORT,
   filterBoards,
   isArtifactFullyLocked,
+  latestWatermarkOf,
   moveTile,
   nextTileLayout,
   reflowTiles,
@@ -60,6 +66,19 @@ describe("board_model", () => {
     ]);
     expect(moveTile(tiles, "t1", "prev").map((t) => t.id)).toEqual(["t1", "t2", "t3"]);
     expect(moveTile(tiles, "t3", "next").map((t) => t.id)).toEqual(["t1", "t2", "t3"]);
+  });
+
+  test("latestWatermarkOf 提取可见数据源中最新的业务数据截止期", () => {
+    expect(latestWatermarkOf(undefined)).toBeNull();
+    expect(latestWatermarkOf([])).toBeNull();
+    expect(
+      latestWatermarkOf([
+        { watermark: "2026-09" },
+        { watermark: null },
+        { watermark: "2026-11" },
+        { watermark: "2026-10" },
+      ] as WorkspaceSource[]),
+    ).toBe("2026-11");
   });
 
   test("toTileInputs 保留瓦片 id 并丢弃无权读取的卡片瓦片", () => {

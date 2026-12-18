@@ -64,6 +64,38 @@ export function filterSources(sources: readonly WorkspaceSource[], keyword: stri
   );
 }
 
+/** Business-facing metric composition summary for an artifact (no pin verbs or raw hashes). */
+export function artifactMetricSummary(
+  artifact: Pick<ArtifactView, "logic_pin" | "view_spec">,
+): string {
+  const { unit_id, metrics } = artifact.logic_pin;
+  if (metrics && metrics.length > 1) {
+    const names = metrics.map((m) => m.title ?? m.unit_id);
+    return names.length === 2
+      ? `${names[0]} + ${names[1]}`
+      : `${names[0]} 等 ${names.length} 项指标`;
+  }
+  return metrics?.[0]?.title ?? unit_id;
+}
+
+/** Reader-facing update mode badge for a saved view (hides raw publication hashes). */
+export function artifactModeBadge(
+  artifact: Pick<ArtifactView, "logic_pin" | "vintage_pin" | "clock_pin">,
+): { label: string; tone: "neutral" | "success" } {
+  if (
+    artifact.logic_pin.mode === "pinned" &&
+    artifact.vintage_pin.mode === "pinned" &&
+    artifact.clock_pin.mode === "fixed"
+  ) {
+    const point = artifact.clock_pin.resolved_points.at(-1);
+    return { label: point ? `定格快照 · ${point}` : "定格快照", tone: "success" };
+  }
+  if (artifact.vintage_pin.mode === "latest" && artifact.clock_pin.mode === "relative") {
+    return { label: "动态追踪", tone: "neutral" };
+  }
+  return { label: "自定义规则", tone: "neutral" };
+}
+
 /** Compact label for an artifact's bound metric(s) without leaking synthetic view IDs. */
 export function artifactLogicLabel(
   artifact: Pick<ArtifactView, "logic_pin" | "view_spec">,

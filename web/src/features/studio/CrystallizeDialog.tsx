@@ -121,7 +121,9 @@ function CrystallizeForm({
   const [version, setVersion] = useState("1.0.0");
   const [expectText, setExpectText] = useState(suggested ? String(suggested.expect) : "");
   const [liftDrafts, setLiftDrafts] = useState<LiftParamDraft[]>([]);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(
+    () => !UNIT_ID_PATTERN.test(suggestUnitId(payload)),
+  );
   const [diagnostics, setDiagnostics] = useState<string[]>([]);
 
   const parsedLifts = useMemo(() => parseLiftParamDrafts(liftDrafts), [liftDrafts]);
@@ -301,26 +303,6 @@ function CrystallizeForm({
             />
           </Field>
 
-          <div className="grid gap-4 sm:grid-cols-[2fr_1fr]">
-            <Field>
-              <FieldLabel htmlFor={`${fieldId}-id`}>指标标识（小写 snake_case）</FieldLabel>
-              <Input
-                id={`${fieldId}-id`}
-                onChange={(event) => setUnitId(event.target.value.trim())}
-                value={unitId}
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor={`${fieldId}-version`}>版本</FieldLabel>
-              <Input
-                id={`${fieldId}-version`}
-                maxLength={40}
-                onChange={(event) => setVersion(event.target.value)}
-                value={version}
-              />
-            </Field>
-          </div>
-
           {suggested ? (
             <div className="rounded-lg border border-trans-10 bg-surface-secondary px-3 py-2 text-2xs text-secondary leading-5">
               <div className="font-book text-primary">自动生成的回归基线校验</div>
@@ -335,11 +317,14 @@ function CrystallizeForm({
             <button
               aria-controls={advancedId}
               aria-expanded={advancedOpen}
-              className="inline-flex cursor-pointer items-center gap-1 font-book text-secondary text-xs hover:text-primary pa-focus"
+              className="inline-flex cursor-pointer items-center gap-1.5 font-book text-secondary text-xs hover:text-primary pa-focus"
               onClick={() => setAdvancedOpen((v) => !v)}
               type="button"
             >
-              高级设置（参数化提取与基线数值微调）
+              <span>发布标识与高级设置</span>
+              <span className="font-mono text-2xs text-tertiary">
+                （{unitId || "待填"} · v{version || "1.0.0"}）
+              </span>
               <ChevronDownIcon
                 aria-hidden="true"
                 className={`size-3.5 transition-transform ${advancedOpen ? "rotate-180" : ""}`}
@@ -347,6 +332,25 @@ function CrystallizeForm({
             </button>
             {advancedOpen ? (
               <div className="mt-3 flex flex-col gap-3" id={advancedId}>
+                <div className="grid gap-4 sm:grid-cols-[2fr_1fr]">
+                  <Field>
+                    <FieldLabel htmlFor={`${fieldId}-id`}>指标标识（小写 snake_case）</FieldLabel>
+                    <Input
+                      id={`${fieldId}-id`}
+                      onChange={(event) => setUnitId(event.target.value.trim())}
+                      value={unitId}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor={`${fieldId}-version`}>版本</FieldLabel>
+                    <Input
+                      id={`${fieldId}-version`}
+                      maxLength={40}
+                      onChange={(event) => setVersion(event.target.value)}
+                      value={version}
+                    />
+                  </Field>
+                </div>
                 {suggested ? (
                   <Field>
                     <FieldLabel htmlFor={`${fieldId}-expect`}>回归基线期望值</FieldLabel>

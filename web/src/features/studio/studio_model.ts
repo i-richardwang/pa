@@ -7,6 +7,7 @@ import type {
   KernelCell,
   OfficialViewSummary,
   OrgScope,
+  ResolvedPins,
   Scalar,
 } from "@pa/kernel/protocol";
 
@@ -261,11 +262,35 @@ export function defaultPinForm(payload: CrystalBoxPayload): PinForm {
     title: payload.title,
     description: "",
     visibility: "private",
-    logic_mode: "pinned",
-    vintage_mode: "pinned",
-    clock_mode: "fixed",
+    logic_mode: payload.trust_badge === "certified" ? "follow" : "pinned",
+    vintage_mode: "latest",
+    clock_mode: "relative",
     relative: defaultRelativeClock(payload),
   };
+}
+
+/** Reader-facing save mode badge for an opened saved view (never leaks raw publication hashes). */
+export function resolvedPinsBadge(
+  pins: ResolvedPins,
+  stage: {
+    trust_badge: CrystalBoxPayload["trust_badge"];
+    meta: Pick<CrystalBoxPayload["meta"], "clock_points">;
+  },
+): { label: string; tone: "neutral" | "success" } {
+  if (
+    pins.logic.mode === "pinned" &&
+    pins.vintage.mode === "pinned" &&
+    pins.clock.mode === "fixed"
+  ) {
+    const point = stage.meta.clock_points.at(-1);
+    return { label: point ? `定格快照 · ${point}` : "定格快照", tone: "success" };
+  }
+  const dynamicLogic =
+    stage.trust_badge === "certified" ? pins.logic.mode === "latest" : pins.logic.mode === "pinned";
+  if (dynamicLogic && pins.vintage.mode === "latest" && pins.clock.mode === "relative") {
+    return { label: "动态追踪", tone: "neutral" };
+  }
+  return { label: "自定义规则", tone: "neutral" };
 }
 
 export function saveArtifactInput(runId: string, form: PinForm) {
@@ -323,7 +348,8 @@ export function suggestAssertion(payload: CrystalBoxPayload): AssertionDraft | n
 
 export function suggestUnitId(payload: CrystalBoxPayload): string {
   const base = payload.unit_id.replace(/[^a-z0-9_]/g, "_").replace(/^[^a-z]+/, "u_");
-  return payload.trust_badge === "certified" ? `${base}_v2` : base;
+  const normalized = base || "custom_metric";
+  return payload.trust_badge === "certified" ? `${normalized}_v2` : normalized;
 }
 
 export type LiftParamScalarType = "string" | "number" | "boolean" | "date" | "month" | "year";

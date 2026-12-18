@@ -26,7 +26,7 @@ import {
   Input,
   ScrollArea,
 } from "#/ui/index";
-import { artifactHasDrift, artifactLogicLabel } from "../units/units_model";
+import { artifactHasDrift, artifactMetricSummary, artifactModeBadge } from "../units/units_model";
 import { filterOfficialViews, groupUnitsByDomain } from "./studio_model";
 
 export function filterUnits(units: readonly CertifiedUnitView[], keyword: string) {
@@ -308,33 +308,37 @@ export function QuickLauncher({
                   text={keyword ? "没有匹配的已存视图" : "还没有已存视图"}
                 />
               ) : null}
-              {visibleArtifacts.map((artifact) => (
-                <button
-                  className="group flex w-full cursor-pointer flex-col gap-1 rounded-md px-2.5 py-2 text-left hover:bg-trans-5 disabled:opacity-60 pa-focus"
-                  disabled={busy}
-                  key={artifact.id}
-                  onClick={() => onRunArtifact(artifact.id)}
-                  type="button"
-                >
-                  <span className="flex items-center gap-1.5 font-book text-primary text-xs">
-                    <BookmarkIcon aria-hidden="true" className="size-3 shrink-0 text-secondary" />
-                    <span className="min-w-0 flex-1 truncate">{artifact.title}</span>
-                    {runningId === artifact.id ? (
-                      <LoadingMark className="size-3" />
-                    ) : (
-                      <PlayIcon
-                        aria-hidden="true"
-                        className="size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-100"
-                      />
-                    )}
-                  </span>
-                  <span className="flex flex-wrap items-center gap-1 pl-4 text-2xs text-secondary">
-                    <Badge>{artifact.visibility === "shared" ? "共享" : "私有"}</Badge>
-                    {artifactHasDrift(artifact) ? <Badge variant="warning">可升级</Badge> : null}
-                    <span className="truncate">{artifactLogicLabel(artifact)}</span>
-                  </span>
-                </button>
-              ))}
+              {visibleArtifacts.map((artifact) => {
+                const mode = artifactModeBadge(artifact);
+                return (
+                  <button
+                    className="group flex w-full cursor-pointer flex-col gap-1 rounded-md px-2.5 py-2 text-left hover:bg-trans-5 disabled:opacity-60 pa-focus"
+                    disabled={busy}
+                    key={artifact.id}
+                    onClick={() => onRunArtifact(artifact.id)}
+                    type="button"
+                  >
+                    <span className="flex items-center gap-1.5 font-book text-primary text-xs">
+                      <BookmarkIcon aria-hidden="true" className="size-3 shrink-0 text-secondary" />
+                      <span className="min-w-0 flex-1 truncate">{artifact.title}</span>
+                      {runningId === artifact.id ? (
+                        <LoadingMark className="size-3" />
+                      ) : (
+                        <PlayIcon
+                          aria-hidden="true"
+                          className="size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-100"
+                        />
+                      )}
+                    </span>
+                    <span className="flex flex-wrap items-center gap-1 pl-4 text-2xs text-secondary">
+                      <Badge variant={mode.tone}>{mode.label}</Badge>
+                      <Badge>{artifact.visibility === "shared" ? "共享" : "私有"}</Badge>
+                      {artifactHasDrift(artifact) ? <Badge variant="warning">可升级</Badge> : null}
+                      <span className="truncate">{artifactMetricSummary(artifact)}</span>
+                    </span>
+                  </button>
+                );
+              })}
             </>
           )}
         </div>

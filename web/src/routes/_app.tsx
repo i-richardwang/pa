@@ -23,7 +23,7 @@ export const Route = createFileRoute("/_app")({
   beforeLoad: async ({ context, location }) => {
     const session = await context.queryClient.ensureQueryData(sessionQueryOptions);
     if (session.authEnabled && (!session.authenticated || !session.principal)) {
-      const target = location.href || SHELL_PATHS.studio;
+      const target = location.href || SHELL_PATHS.boards;
       throw redirect({
         href: `/login?${new URLSearchParams({ redirect: target }).toString()}`,
         replace: true,

@@ -13,18 +13,18 @@ import { sanitizeRedirect } from "./redirect";
 
 describe("sanitizeRedirect", () => {
   test("阻止外部协议、协议相对路径、反斜杠、控制字符与登录页循环", () => {
-    expect(sanitizeRedirect("//evil.com")).toBe("/studio");
-    expect(sanitizeRedirect("//evil.com/path")).toBe("/studio");
-    expect(sanitizeRedirect("https://evil.com")).toBe("/studio");
-    expect(sanitizeRedirect("http://evil.com/boards")).toBe("/studio");
-    expect(sanitizeRedirect("javascript:alert(1)")).toBe("/studio");
-    expect(sanitizeRedirect("/\\evil.com")).toBe("/studio");
-    expect(sanitizeRedirect("/\t/evil.com")).toBe("/studio");
-    expect(sanitizeRedirect("/login")).toBe("/studio");
-    expect(sanitizeRedirect("/login?redirect=/boards")).toBe("/studio");
-    expect(sanitizeRedirect("")).toBe("/studio");
-    expect(sanitizeRedirect(null)).toBe("/studio");
-    expect(sanitizeRedirect(undefined)).toBe("/studio");
+    expect(sanitizeRedirect("//evil.com")).toBe("/boards");
+    expect(sanitizeRedirect("//evil.com/path")).toBe("/boards");
+    expect(sanitizeRedirect("https://evil.com")).toBe("/boards");
+    expect(sanitizeRedirect("http://evil.com/boards")).toBe("/boards");
+    expect(sanitizeRedirect("javascript:alert(1)")).toBe("/boards");
+    expect(sanitizeRedirect("/\\evil.com")).toBe("/boards");
+    expect(sanitizeRedirect("/\t/evil.com")).toBe("/boards");
+    expect(sanitizeRedirect("/login")).toBe("/boards");
+    expect(sanitizeRedirect("/login?redirect=/boards")).toBe("/boards");
+    expect(sanitizeRedirect("")).toBe("/boards");
+    expect(sanitizeRedirect(null)).toBe("/boards");
+    expect(sanitizeRedirect(undefined)).toBe("/boards");
   });
 
   test("允许合法站内相对路径并保留查询参数与锚点", () => {

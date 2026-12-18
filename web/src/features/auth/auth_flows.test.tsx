@@ -348,7 +348,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
 
     rtl.fireEvent.click(view.getByRole("button", { name: "登录" }));
     await rtl.waitFor(() => {
-      expect(navigated).toEqual(["/studio"]);
+      expect(navigated).toEqual(["/boards"]);
     });
   });
 

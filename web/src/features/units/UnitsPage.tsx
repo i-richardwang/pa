@@ -49,6 +49,8 @@ import {
 } from "#/ui/index";
 import {
   artifactHasDrift,
+  artifactMetricSummary,
+  artifactModeBadge,
   filterArtifacts,
   filterCertified,
   filterOfficialViews,
@@ -317,9 +319,11 @@ function CertifiedTab({
   navigation: UnitsNavigation;
 }): ReactElement {
   const units = useQuery(certifiedUnitsQueryOptions);
+  const views = useQuery(officialViewsQueryOptions);
   const workspace = useQuery(workspaceQueryOptions);
   const context = useQuery(studioContextQueryOptions);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [techExpandedId, setTechExpandedId] = useState<string | null>(null);
   const [domainFilter, setDomainFilter] = useState("全部");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
@@ -328,6 +332,21 @@ function CertifiedTab({
     () => new Map((units.data ?? []).map((u) => [u.id, u.title])),
     [units.data],
   );
+  const viewsByUnitId = useMemo(() => {
+    const map = new Map<string, Array<{ id: string; title: string }>>();
+    for (const view of views.data ?? []) {
+      for (const ref of view.metrics) {
+        const list = map.get(ref.unit_id);
+        const item = { id: view.id, title: view.title };
+        if (list) {
+          if (!list.some((existing) => existing.id === view.id)) list.push(item);
+        } else {
+          map.set(ref.unit_id, [item]);
+        }
+      }
+    }
+    return map;
+  }, [views.data]);
   const domains = useMemo(
     () => ["全部", ...groupByDomain(units.data ?? []).map((g) => g.domain)],
     [units.data],
@@ -500,48 +519,95 @@ function CertifiedTab({
                     {expanded ? (
                       <TableRow>
                         <TableCell className="bg-trans-5 whitespace-normal" colSpan={6}>
-                          <div className="grid gap-3 py-1 text-2xs sm:grid-cols-3">
-                            <div className="flex flex-col gap-1">
-                              <span className="font-book text-primary">可调参数</span>
-                              {unit.params.length === 0 ? (
-                                <span className="text-secondary">无需参数</span>
-                              ) : (
-                                <ul className="flex flex-col gap-1 text-secondary">
-                                  {unit.params.map((param) => (
-                                    <li key={param.name}>
-                                      <span className="text-primary">{param.title}</span>（默认{" "}
-                                      {formatParamDefault(param, sources)}）
+                          <div className="flex flex-col gap-3 py-1 text-2xs">
+                            <div className="grid gap-3 sm:grid-cols-3">
+                              <div className="flex flex-col gap-1.5">
+                                <span className="font-book text-primary">口径依赖与关联视图</span>
+                                {unit.sources.length > 0 ? (
+                                  <p className="text-secondary">
+                                    数据来源：
+                                    {unit.sources
+                                      .map((source) => resolveSourceTitle(source, sources))
+                                      .join("、")}
+                                  </p>
+                                ) : null}
+                                {unit.calls.length > 0 ? (
+                                  <p className="text-secondary">
+                                    引用官方指标：
+                                    {unit.calls
+                                      .map(
+                                        (call) => unitTitleById.get(call.unit_id) ?? call.unit_id,
+                                      )
+                                      .join("、")}
+                                  </p>
+                                ) : null}
+                                {(viewsByUnitId.get(unit.id)?.length ?? 0) > 0 ? (
+                                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                    <span className="text-secondary">已收录于官方视图：</span>
+                                    {viewsByUnitId.get(unit.id)?.map((view) => (
+                                      <button
+                                        className="cursor-pointer rounded-full border border-trans-10 bg-surface-primary px-2 py-0.5 text-2xs text-primary hover:bg-trans-5 pa-focus"
+                                        key={view.id}
+                                        onClick={() => navigation.runView(view.id)}
+                                        type="button"
+                                      >
+                                        {view.title}
+                                      </button>
+                                    ))}
+                                  </div>
+                                ) : null}
+                              </div>
+                              <div className="flex flex-col gap-1">
+                                <span className="font-book text-primary">可调维度与参数</span>
+                                {unit.params.length === 0 ? (
+                                  <span className="text-secondary">无需参数</span>
+                                ) : (
+                                  <ul className="flex flex-col gap-1 text-secondary">
+                                    {unit.params.map((param) => (
+                                      <li key={param.name}>
+                                        <span className="text-primary">{param.title}</span>（默认{" "}
+                                        {formatParamDefault(param, sources)}）
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </div>
+                              <div className="flex flex-col gap-1">
+                                <span className="font-book text-primary">质量校验保障</span>
+                                <p className="text-secondary leading-5">
+                                  {unit.assertion_count > 0
+                                    ? `已绑定 ${unit.assertion_count} 条回归断言，数据发布与口径升级时自动核验。`
+                                    : "暂无回归断言。"}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="border-trans-10 border-t pt-2">
+                              <button
+                                aria-expanded={techExpandedId === unit.id}
+                                className="inline-flex cursor-pointer items-center gap-1 text-2xs text-tertiary hover:text-primary pa-focus"
+                                onClick={() =>
+                                  setTechExpandedId(techExpandedId === unit.id ? null : unit.id)
+                                }
+                                type="button"
+                              >
+                                <span>技术计算步骤（专家）</span>
+                                <ChevronDownIcon
+                                  aria-hidden="true"
+                                  className={`size-3 transition-transform ${
+                                    techExpandedId === unit.id ? "rotate-180" : ""
+                                  }`}
+                                />
+                              </button>
+                              {techExpandedId === unit.id ? (
+                                <ol className="mt-1.5 list-decimal space-y-0.5 pl-4 text-secondary">
+                                  {unit.node_ids.map((node) => (
+                                    <li key={node.id}>
+                                      <span className="font-mono">{node.id}</span>（
+                                      {node.label ?? node.op}）
                                     </li>
                                   ))}
-                                </ul>
-                              )}
-                            </div>
-                            <div className="flex flex-col gap-1">
-                              <span className="font-book text-primary">依赖与计算血缘</span>
-                              {unit.calls.length > 0 ? (
-                                <p className="text-secondary">
-                                  引用指标：
-                                  {unit.calls
-                                    .map((call) => unitTitleById.get(call.unit_id) ?? call.unit_id)
-                                    .join("、")}
-                                </p>
+                                </ol>
                               ) : null}
-                              <ol className="list-decimal space-y-0.5 pl-4 text-secondary">
-                                {unit.node_ids.map((node) => (
-                                  <li key={node.id}>
-                                    <span className="font-mono">{node.id}</span>（
-                                    {node.label ?? node.op}）
-                                  </li>
-                                ))}
-                              </ol>
-                            </div>
-                            <div className="flex flex-col gap-1">
-                              <span className="font-book text-primary">回归质量门槛</span>
-                              <p className="text-secondary">
-                                {unit.assertion_count > 0
-                                  ? `已绑定 ${unit.assertion_count} 条回归断言，数据发布与口径认证时自动校验。`
-                                  : "暂无回归断言。"}
-                              </p>
                             </div>
                           </div>
                         </TableCell>
@@ -585,66 +651,75 @@ function ArtifactsTab({
       <TableHeader>
         <TableRow>
           <TableHead>视图</TableHead>
-          <TableHead>版本与时点</TableHead>
+          <TableHead>包含指标</TableHead>
+          <TableHead>更新方式</TableHead>
           <TableHead>可见性</TableHead>
           <TableHead className="w-12" />
         </TableRow>
       </TableHeader>
       <TableBody>
-        {rows.map((artifact) => (
-          <TableRow key={artifact.id}>
-            <TableCell className="max-w-80 whitespace-normal">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Button
-                  className="h-auto px-0 py-0 text-left"
-                  onClick={() => navigation.openArtifact(artifact.id)}
-                  size="xs"
-                  variant="tertiary"
-                >
-                  {artifact.title}
-                </Button>
-                {artifactHasDrift(artifact) ? <Badge variant="warning">可升级</Badge> : null}
-                {artifact.owner === "shared" ? <Badge>他人共享</Badge> : null}
-              </div>
-            </TableCell>
-            <TableCell className="max-w-96 truncate font-mono text-2xs text-secondary">
-              {pinSummary(artifact)}
-            </TableCell>
-            <TableCell className="text-secondary">
-              {artifact.visibility === "shared" ? "团队共享" : "仅自己"}
-            </TableCell>
-            <TableCell className="p-2 text-right">
-              <RowMenu label={`视图操作：${artifact.title}`}>
-                <MenuItem onClick={() => navigation.openArtifact(artifact.id)}>
-                  <PlayIcon aria-hidden="true" />
-                  在探索中打开
-                </MenuItem>
-                {artifact.owner === "self" ? (
-                  <MenuItem
-                    disabled={archive.isPending}
-                    onClick={() =>
-                      archive.mutate(artifact.id, {
-                        onSuccess: () =>
-                          toastManager.add({
-                            type: "success",
-                            title: `已归档视图「${artifact.title}」`,
-                          }),
-                        onError: (error) =>
-                          toastManager.add({
-                            type: "error",
-                            title: errorText(error) ?? "归档视图失败",
-                          }),
-                      })
-                    }
+        {rows.map((artifact) => {
+          const mode = artifactModeBadge(artifact);
+          return (
+            <TableRow key={artifact.id}>
+              <TableCell className="max-w-80 whitespace-normal">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    className="h-auto px-0 py-0 text-left"
+                    onClick={() => navigation.openArtifact(artifact.id)}
+                    size="xs"
+                    variant="tertiary"
                   >
-                    <ArchiveIcon aria-hidden="true" />
-                    归档视图
+                    {artifact.title}
+                  </Button>
+                  {artifactHasDrift(artifact) ? <Badge variant="warning">可升级</Badge> : null}
+                  {artifact.owner === "shared" ? <Badge>他人共享</Badge> : null}
+                </div>
+              </TableCell>
+              <TableCell className="max-w-72 truncate text-secondary text-xs">
+                {artifactMetricSummary(artifact)}
+              </TableCell>
+              <TableCell>
+                <span title={pinSummary(artifact)}>
+                  <Badge variant={mode.tone}>{mode.label}</Badge>
+                </span>
+              </TableCell>
+              <TableCell className="text-secondary">
+                {artifact.visibility === "shared" ? "团队共享" : "仅自己"}
+              </TableCell>
+              <TableCell className="p-2 text-right">
+                <RowMenu label={`视图操作：${artifact.title}`}>
+                  <MenuItem onClick={() => navigation.openArtifact(artifact.id)}>
+                    <PlayIcon aria-hidden="true" />
+                    在探索中打开
                   </MenuItem>
-                ) : null}
-              </RowMenu>
-            </TableCell>
-          </TableRow>
-        ))}
+                  {artifact.owner === "self" ? (
+                    <MenuItem
+                      disabled={archive.isPending}
+                      onClick={() =>
+                        archive.mutate(artifact.id, {
+                          onSuccess: () =>
+                            toastManager.add({
+                              type: "success",
+                              title: `已归档视图「${artifact.title}」`,
+                            }),
+                          onError: (error) =>
+                            toastManager.add({
+                              type: "error",
+                              title: errorText(error) ?? "归档视图失败",
+                            }),
+                        })
+                      }
+                    >
+                      <ArchiveIcon aria-hidden="true" />
+                      归档视图
+                    </MenuItem>
+                  ) : null}
+                </RowMenu>
+              </TableCell>
+            </TableRow>
+          );
+        })}
       </TableBody>
     </Table>
   );
@@ -659,11 +734,19 @@ function SourcesTab({ keyword }: { keyword: string }): ReactElement {
   if (!workspace.data) return <QueryState error={workspace.error} pending={workspace.isPending} />;
   if (rows.length === 0)
     return <EmptyPanel text={keyword ? "没有匹配的数据源" : "暂无可见数据源"} />;
+  const latestMark = workspace.data.sources
+    .map((s) => s.watermark)
+    .filter((w): w is string => Boolean(w))
+    .sort()
+    .at(-1);
   return (
     <div className="flex flex-col gap-2">
-      <p className="text-2xs text-secondary">
-        当前发布 <span className="font-mono">{workspace.data.publication_version}</span>
-        ；受限字段按你的权限隐藏。
+      <p
+        className="text-2xs text-secondary"
+        title={`发布标识：${workspace.data.publication_version}`}
+      >
+        {latestMark ? `最新数据截至 ${latestMark}` : "已连接当前发布"}
+        ；受限字段按你的权限自动隐藏。
       </p>
       <Table>
         <TableHeader>

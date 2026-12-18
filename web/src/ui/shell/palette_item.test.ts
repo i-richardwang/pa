@@ -101,7 +101,7 @@ test("导航为看板、探索、指标字典，系统管理仅管理员可见",
   expect(isNavPathActive("/boards-archive", "/boards")).toBe(false);
   expect(isNavPathActive("/studio?unit=x", "/studio")).toBe(true);
 
-  expect(resolveNavPath("/admin", false)).toBe("/studio");
+  expect(resolveNavPath("/admin", false)).toBe("/boards");
   expect(resolveNavPath("/admin", true)).toBe("/admin");
   expect(routeTitle("/units", visibleNavItems(false))).toBe("指标字典");
   expect(routeTitle("/missing", visibleNavItems(false))).toBe("探索");

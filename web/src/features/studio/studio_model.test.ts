@@ -11,6 +11,7 @@ import {
   orgOverrideLabel,
   parseLiftParamDrafts,
   parseMetricsParam,
+  resolvedPinsBadge,
   saveArtifactInput,
   suggestAssertion,
   suggestTileSize,
@@ -105,9 +106,18 @@ describe("studio_model", () => {
     expect(turns[0]?.text).toBe("在职人数");
   });
 
-  test("saveArtifactInput 仅在相对时点模式下携带 relative_clock", () => {
+  test("saveArtifactInput 默认动态追踪，仅在相对时点模式下携带 relative_clock", () => {
     const form = defaultPinForm(payload);
     expect(saveArtifactInput("run_1", form)).toEqual({
+      run_id: "run_1",
+      title: "在职人数",
+      visibility: "private",
+      logic_mode: "pinned",
+      vintage_mode: "latest",
+      clock_mode: "relative",
+      relative_clock: { kind: "latest" },
+    });
+    expect(saveArtifactInput("run_1", applySaveIntent(form, "snapshot", payload))).toEqual({
       run_id: "run_1",
       title: "在职人数",
       visibility: "private",
@@ -122,6 +132,43 @@ describe("studio_model", () => {
         relative: { kind: "trailing", count: 12, unit: "month" },
       }).relative_clock,
     ).toEqual({ kind: "trailing", count: 12, unit: "month" });
+  });
+
+  test("resolvedPinsBadge 以业务状态呈现动态追踪、定格快照与自定义规则", () => {
+    const metaStage = {
+      trust_badge: "certified" as const,
+      meta: { clock_points: ["2026-11"] },
+    };
+    expect(
+      resolvedPinsBadge(
+        {
+          logic: { mode: "latest", unit_id: "u", unit_version: "1" },
+          vintage: { mode: "latest", publication_version: "v2" },
+          clock: { mode: "relative" },
+        } as Parameters<typeof resolvedPinsBadge>[0],
+        metaStage,
+      ),
+    ).toEqual({ label: "动态追踪", tone: "neutral" });
+    expect(
+      resolvedPinsBadge(
+        {
+          logic: { mode: "pinned", unit_id: "u", unit_version: "1" },
+          vintage: { mode: "pinned", publication_version: "v2" },
+          clock: { mode: "fixed" },
+        } as Parameters<typeof resolvedPinsBadge>[0],
+        metaStage,
+      ),
+    ).toEqual({ label: "定格快照 · 2026-11", tone: "success" });
+    expect(
+      resolvedPinsBadge(
+        {
+          logic: { mode: "pinned", unit_id: "u", unit_version: "1" },
+          vintage: { mode: "latest", publication_version: "v2" },
+          clock: { mode: "fixed" },
+        } as Parameters<typeof resolvedPinsBadge>[0],
+        metaStage,
+      ),
+    ).toEqual({ label: "自定义规则", tone: "neutral" });
   });
 
   test("applySaveIntent 与 inferSaveIntent 支持动态追踪与定格快照双意图及自动匹配相对时钟", () => {

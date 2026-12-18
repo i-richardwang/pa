@@ -9,27 +9,35 @@ import { useQuery } from "@tanstack/react-query";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
+  DownloadIcon,
   ExternalLinkIcon,
   GitCompareArrowsIcon,
+  Maximize2Icon,
   PencilIcon,
-  RulerIcon,
   SlidersHorizontalIcon,
   Trash2Icon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { type CSSProperties, type ReactElement, type ReactNode, useState } from "react";
 import { LiveCard } from "#/features/studio";
+import { downloadText } from "#/lib/download";
 import { errorText } from "#/lib/errors";
-import { tileRunQueryOptions } from "#/queries";
+import { tileRunQueryOptions, useExportCsvMutation } from "#/queries";
 import {
   Alert,
   AlertTitle,
   Badge,
   Button,
+  Dialog,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
   MenuItem,
   PopupSection,
   RowMenu,
   TextMarkdown,
+  toastManager,
 } from "#/ui/index";
 import { type BoardViewport, TILE_WIDTHS, tileGridStyle, tileRunInput } from "./board_model";
 
@@ -54,6 +62,7 @@ function TileFrame({
   trustBadge,
   meta,
   badges,
+  quickActions,
   menuExtras,
   editable,
   canMovePrev,
@@ -66,6 +75,7 @@ function TileFrame({
   trustBadge?: TrustBadge;
   meta?: ReactNode;
   badges?: ReactNode;
+  quickActions?: ReactNode;
   menuExtras?: ReactNode;
   editable: boolean;
   canMovePrev: boolean;
@@ -78,7 +88,7 @@ function TileFrame({
   return (
     <section
       aria-label={title}
-      className="flex min-w-0 flex-col rounded-xl border border-trans-10 bg-surface-primary lg:[grid-column:var(--tile-col)]"
+      className="group/tile flex min-w-0 flex-col rounded-xl border border-trans-10 bg-surface-primary lg:[grid-column:var(--tile-col)]"
       style={{ "--tile-col": placement.gridColumn } as CSSProperties}
     >
       <header className="flex items-center gap-2 border-trans-10 border-b px-3.5 py-2">
@@ -93,6 +103,7 @@ function TileFrame({
         <h3 className="min-w-0 flex-1 truncate font-medium text-primary text-xs">{title}</h3>
         {meta}
         {badges}
+        {quickActions}
         {showMenu ? (
           <RowMenu label={`卡片操作：${title}`}>
             {menuExtras}
@@ -116,16 +127,31 @@ function TileFrame({
             ) : null}
             {editable ? (
               <PopupSection>
-                {TILE_WIDTHS.map((option) => (
-                  <MenuItem
-                    disabled={tile.layout.w === option.w}
-                    key={option.w}
-                    onClick={() => actions.onResize(tile, option.w)}
-                  >
-                    <RulerIcon aria-hidden="true" />
-                    {option.label}
-                  </MenuItem>
-                ))}
+                <div className="flex flex-col gap-1 px-2 py-1">
+                  <span className="text-2xs text-tertiary">卡片宽度</span>
+                  <div className="grid grid-cols-5 gap-1">
+                    {TILE_WIDTHS.map((option) => {
+                      const active = tile.layout.w === option.w;
+                      return (
+                        <button
+                          aria-label={option.label}
+                          aria-pressed={active}
+                          className={`cursor-pointer rounded-md border px-1.5 py-1 text-center text-2xs transition-colors pa-focus ${
+                            active
+                              ? "border-interactive-base bg-surface-secondary font-book text-primary"
+                              : "border-trans-10 text-secondary hover:bg-trans-5 hover:text-primary"
+                          }`}
+                          key={option.w}
+                          onClick={() => actions.onResize(tile, option.w)}
+                          title={option.label}
+                          type="button"
+                        >
+                          {option.short}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </PopupSection>
             ) : null}
             {editable ? (
@@ -223,65 +249,125 @@ function ArtifactTile({
   actions: TileActions;
 }): ReactElement {
   const run = useQuery(tileRunQueryOptions(tileRunInput(boardId, tile.id, viewport)));
+  const exportCsv = useExportCsvMutation();
   // A re-run from the card's own controls replaces this tile's card until the viewport changes.
   const [edited, setEdited] = useState<{ base: string; payload: CrystalBoxPayload } | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
+  const [expandedOpen, setExpandedOpen] = useState(false);
   const error = errorText(run.error);
   const base = run.data?.payload.run_id ?? null;
   const payload = base ? (edited?.base === base ? edited.payload : run.data?.payload) : undefined;
 
+  function handleExportCsv(): void {
+    if (!payload || exportCsv.isPending) return;
+    exportCsv.mutate(payload.run_id, {
+      onSuccess: (csv) => {
+        downloadText(csv.filename, csv.content, csv.mime_type);
+        toastManager.add({ type: "success", title: `已导出 ${csv.filename}` });
+      },
+      onError: (reason) =>
+        toastManager.add({ type: "error", title: errorText(reason) ?? "导出 CSV 失败" }),
+    });
+  }
+
   return (
-    <TileFrame
-      actions={actions}
-      badges={
-        tile.has_drift ? (
-          <Button onClick={() => actions.onCompare(tile)} size="xs" variant="tertiary">
-            <GitCompareArrowsIcon aria-hidden="true" />
-            <Badge variant="warning">可升级</Badge>
-          </Button>
-        ) : null
-      }
-      canMoveNext={canMoveNext}
-      canMovePrev={canMovePrev}
-      editable={editable}
-      menuExtras={
-        <>
-          <MenuItem onClick={() => setControlsOpen((open) => !open)}>
-            <SlidersHorizontalIcon aria-hidden="true" />
-            {controlsOpen ? "收起筛选控件" : "调整时点与维度"}
-          </MenuItem>
-          <MenuItem onClick={() => actions.onOpenInStudio(tile.artifact.id)}>
-            <ExternalLinkIcon aria-hidden="true" />
-            在探索中打开
-          </MenuItem>
-        </>
-      }
-      meta={
-        payload ? (
-          <span className="hidden shrink-0 text-2xs text-secondary tabular-nums sm:inline">
-            {clockSummary(payload.clock, payload.meta.clock_points)}
-          </span>
-        ) : null
-      }
-      tile={tile}
-      title={tile.artifact.title}
-      trustBadge={payload?.trust_badge}
-    >
-      {error ? (
-        <Alert variant="error">
-          <AlertTitle>{error}</AlertTitle>
-        </Alert>
-      ) : !payload || !base ? (
-        <LoadingMark className="py-10" />
-      ) : (
-        <LiveCard
-          key={payload.run_id}
-          onPayloadChange={(next) => setEdited({ base, payload: next })}
-          payload={payload}
-          showControls={controlsOpen}
-          variant="tile"
-        />
-      )}
-    </TileFrame>
+    <>
+      <TileFrame
+        actions={actions}
+        badges={
+          tile.has_drift ? (
+            <Button onClick={() => actions.onCompare(tile)} size="xs" variant="tertiary">
+              <GitCompareArrowsIcon aria-hidden="true" />
+              <Badge variant="warning">可升级</Badge>
+            </Button>
+          ) : null
+        }
+        canMoveNext={canMoveNext}
+        canMovePrev={canMovePrev}
+        editable={editable}
+        menuExtras={
+          <>
+            {payload ? (
+              <MenuItem onClick={() => setExpandedOpen(true)}>
+                <Maximize2Icon aria-hidden="true" />
+                放大查看
+              </MenuItem>
+            ) : null}
+            <MenuItem onClick={() => setControlsOpen((open) => !open)}>
+              <SlidersHorizontalIcon aria-hidden="true" />
+              {controlsOpen ? "收起筛选控件" : "调整时点与维度"}
+            </MenuItem>
+            {payload ? (
+              <MenuItem disabled={exportCsv.isPending} onClick={handleExportCsv}>
+                <DownloadIcon aria-hidden="true" />
+                导出 CSV
+              </MenuItem>
+            ) : null}
+            <MenuItem onClick={() => actions.onOpenInStudio(tile.artifact.id)}>
+              <ExternalLinkIcon aria-hidden="true" />
+              在探索中打开
+            </MenuItem>
+          </>
+        }
+        meta={
+          payload ? (
+            <span className="hidden shrink-0 text-2xs text-secondary tabular-nums sm:inline">
+              {clockSummary(payload.clock, payload.meta.clock_points)}
+            </span>
+          ) : null
+        }
+        quickActions={
+          payload ? (
+            <Button
+              aria-label={`放大查看：${tile.artifact.title}`}
+              className="opacity-0 transition-opacity focus-visible:opacity-100 group-hover/tile:opacity-100"
+              onClick={() => setExpandedOpen(true)}
+              size="icon-xs"
+              title="放大查看"
+              variant="tertiary"
+            >
+              <Maximize2Icon aria-hidden="true" className="size-3.5" />
+            </Button>
+          ) : null
+        }
+        tile={tile}
+        title={tile.artifact.title}
+        trustBadge={payload?.trust_badge}
+      >
+        {error ? (
+          <Alert variant="error">
+            <AlertTitle>{error}</AlertTitle>
+          </Alert>
+        ) : !payload || !base ? (
+          <LoadingMark className="py-10" />
+        ) : (
+          <LiveCard
+            key={payload.run_id}
+            onPayloadChange={(next) => setEdited({ base, payload: next })}
+            payload={payload}
+            showControls={controlsOpen}
+            variant="tile"
+          />
+        )}
+      </TileFrame>
+
+      {payload && base ? (
+        <Dialog onOpenChange={setExpandedOpen} open={expandedOpen}>
+          <DialogPopup className="sm:max-w-5xl">
+            <DialogHeader>
+              <DialogTitle>{tile.artifact.title}</DialogTitle>
+            </DialogHeader>
+            <DialogPanel>
+              <LiveCard
+                key={`expanded-${payload.run_id}`}
+                onPayloadChange={(next) => setEdited({ base, payload: next })}
+                payload={payload}
+                variant="default"
+              />
+            </DialogPanel>
+          </DialogPopup>
+        </Dialog>
+      ) : null}
+    </>
   );
 }

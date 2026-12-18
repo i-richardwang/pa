@@ -6,17 +6,30 @@ import type {
   OrgScope,
   TileDriftComparison,
   TileLayout,
+  WorkspaceSource,
 } from "@pa/kernel/protocol";
 
 export const GRID_COLUMNS = 12;
 export const DEFAULT_TILE = { w: 6, h: 8 } as const;
 export const TILE_WIDTHS = [
-  { w: 3, label: "四分之一宽" },
-  { w: 4, label: "三分之一宽" },
-  { w: 6, label: "半宽" },
-  { w: 8, label: "三分之二宽" },
-  { w: 12, label: "整行" },
+  { w: 3, label: "四分之一宽", short: "1/4" },
+  { w: 4, label: "三分之一宽", short: "1/3" },
+  { w: 6, label: "半宽", short: "1/2" },
+  { w: 8, label: "三分之二宽", short: "2/3" },
+  { w: 12, label: "整行", short: "整行" },
 ] as const;
+
+/** Latest human-readable period watermark across visible sources (never exposes raw publication hashes). */
+export function latestWatermarkOf(sources: readonly WorkspaceSource[] | undefined): string | null {
+  if (!sources || sources.length === 0) return null;
+  let latest: string | null = null;
+  for (const source of sources) {
+    const mark = source.watermark?.trim();
+    if (!mark) continue;
+    if (latest === null || mark > latest) latest = mark;
+  }
+  return latest;
+}
 
 export type BoardScope = "all" | "mine" | "shared";
 export type BoardPresetFilter = "all" | BoardSummary["preset"];

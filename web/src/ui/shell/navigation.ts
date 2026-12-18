@@ -116,7 +116,7 @@ function matchNavEntry(pathname: string, isAdmin = true): NavEntry | undefined {
 
 export function resolveNavPath(pathname: string, isAdmin: boolean): ShellRoutePath {
   const matched = matchNavEntry(pathname, isAdmin);
-  return matched ? matched.path : SHELL_PATHS.studio;
+  return matched ? matched.path : SHELL_PATHS.boards;
 }
 
 export function routeTitle(

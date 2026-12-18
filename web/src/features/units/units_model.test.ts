@@ -3,6 +3,8 @@ import type { ArtifactView } from "@pa/kernel/protocol";
 import {
   artifactHasDrift,
   artifactLogicLabel,
+  artifactMetricSummary,
+  artifactModeBadge,
   filterArtifacts,
   filterOfficialViews,
   groupByDomain,
@@ -64,6 +66,22 @@ describe("units_model", () => {
     } as unknown as ArtifactView;
     expect(artifactLogicLabel(multiView)).toBe("跟随 在职人数 等 3 项指标");
     expect(pinSummary(multiView)).toBe("跟随 在职人数 等 3 项指标 · 最新数据 · 2026-11");
+    expect(artifactMetricSummary(multiView)).toBe("在职人数 等 3 项指标");
+    expect(artifactModeBadge(artifact)).toEqual({ label: "自定义规则", tone: "neutral" });
+    expect(
+      artifactModeBadge({
+        ...artifact,
+        vintage_pin: { ...artifact.vintage_pin, mode: "pinned" },
+      }),
+    ).toEqual({ label: "定格快照 · 2026-11", tone: "success" });
+    expect(
+      artifactModeBadge({
+        ...artifact,
+        logic_pin: { ...artifact.logic_pin, mode: "follow" },
+        vintage_pin: { ...artifact.vintage_pin, mode: "latest" },
+        clock_pin: { ...artifact.clock_pin, mode: "relative" },
+      }),
+    ).toEqual({ label: "动态追踪", tone: "neutral" });
   });
 
   test("artifactHasDrift 只看逻辑、数据与依赖，不看时点", () => {
