@@ -1252,6 +1252,14 @@ export class KernelService {
       !ctx.historical && ctx.viewer.capabilities.pii_drilldown && canDrilldown(result.checked);
     const out = result.checked.output.type;
     const lineage = out.layer === "cohort" ? out.drill_source : undefined;
+    const overall_row = await this.computeOverallRow(
+      ctx,
+      executedUnit,
+      clock,
+      params,
+      result,
+      composed,
+    );
     const payload = CrystalBoxPayloadSchema.parse({
       run_id: runId,
       trust_badge: composed?.trust_badge ?? BADGE_BY_STATUS[executedUnit.status],
@@ -1267,6 +1275,7 @@ export class KernelService {
       effective_watermarks: result.meta.effective_watermarks,
       columns: result.columns,
       rows: result.rows,
+      ...(overall_row && { overall_row }),
       meta: result.meta,
       narrative: result.narrative,
       ...(diff && { diff }),
@@ -1316,6 +1325,73 @@ export class KernelService {
         row_count: result.rows.length,
       },
     };
+  }
+
+  /**
+   * Computes an exact DuckDB `group_by: []` benchmark row (true weighted rates, averages and
+   * deduplicated totals) ONLY when zero rows/cells could be dropped or suppressed by k-anonymity
+   * or strict-anonymous rules (provably immune to complementary disclosure).
+   */
+  private async computeOverallRow(
+    ctx: RequestContext,
+    executedUnit: AnalysisUnit,
+    clock: ClockSpec,
+    params: Record<string, unknown>,
+    result: {
+      columns: OutputColumn[];
+      rows: KernelRow[];
+      meta: ExecutionMeta;
+      checked: CheckedGraph;
+    },
+    composed?: ComposedView,
+  ): Promise<KernelRow | undefined> {
+    if (result.rows.length < 2 || result.meta.suppressed_cell_count > 0) return undefined;
+    const out = result.checked.output.type;
+    if (out.layer !== "cohort" || out.from_anonymous) return undefined;
+    const singleClock =
+      result.columns.every((c) => c.role !== "clock") || result.meta.clock_points.length <= 1;
+    if (!singleClock) return undefined;
+    const dims = result.columns.filter((c) => c.role === "dimension");
+    if (dims.length === 0) return undefined;
+    if (out.k_anonymity > 1 && !dims.every((d) => out.columns[d.key]?.public_group_key))
+      return undefined;
+    let rollupUnit: AnalysisUnit;
+    let rollupParams: Record<string, unknown>;
+    try {
+      if (composed) {
+        // Skip when a view filters on one of the grouped dimensions of a share-denominator view?
+        // `composeView` already handles late/early filter placement identically for `group_by: []`.
+        const overall = prepareView(ctx, { ...composed.view_spec, group_by: [] }, clock);
+        rollupUnit = overall.unit;
+        rollupParams = overall.params;
+      } else {
+        const dimParam = executedUnit.params.find((p) => p.type === "dimensions");
+        if (!dimParam) return undefined;
+        rollupUnit = executedUnit;
+        rollupParams = { ...params, [dimParam.name]: [] };
+      }
+      const rollup = await executeUnit({
+        instance: this.instance,
+        unit: rollupUnit,
+        catalog: ctx.pkg.catalog,
+        policy: ctx.policy,
+        registry: ctx.registry,
+        viewer: ctx.analysis,
+        clock,
+        manifest: ctx.pkg.manifest,
+        params: rollupParams,
+        require_aggregated: true,
+      });
+      if (
+        !rollup.ok ||
+        rollup.result.rows.length !== 1 ||
+        rollup.result.meta.suppressed_cell_count > 0
+      )
+        return undefined;
+      return rollup.result.rows[0];
+    } catch {
+      return undefined;
+    }
   }
 
   /**

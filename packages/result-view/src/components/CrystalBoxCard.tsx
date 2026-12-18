@@ -576,38 +576,8 @@ function TableStage({
     return entries;
   }, [payload.columns, payload.rows, sort, singleClock, dims, primaryMeasure]);
 
-  const summaryTotals = useMemo(() => {
-    if (!singleClock || dims.length !== 1 || payload.rows.length < 2) return null;
-    if (payload.meta.suppressed_cell_count > 0) return null;
-    if (payload.narrative.caliber.notices.some((n) => n.includes("隐藏") || n.includes("匿名")))
-      return null;
-    const totals = new Map<string, number>();
-    for (const col of payload.columns) {
-      if (
-        col.role !== "measure" ||
-        col.scalar !== "number" ||
-        (col.quantity !== "stock" && col.quantity !== "flow")
-      )
-        continue;
-      let sum = 0;
-      let complete = true;
-      for (const row of payload.rows) {
-        const cell = row[col.key];
-        if (
-          !cell ||
-          cell.suppressed ||
-          typeof cell.value !== "number" ||
-          !Number.isFinite(cell.value)
-        ) {
-          complete = false;
-          break;
-        }
-        sum += cell.value;
-      }
-      if (complete) totals.set(col.key, sum);
-    }
-    return totals.size > 0 ? totals : null;
-  }, [singleClock, dims.length, payload]);
+  const overallRow =
+    singleClock && dims.length >= 1 && payload.rows.length >= 2 ? payload.overall_row : undefined;
   const toggle = (key: string) =>
     setSort((s) =>
       s?.key !== key
@@ -691,26 +661,23 @@ function TableStage({
             </tr>
           ))}
         </tbody>
-        {summaryTotals && (
+        {overallRow && (
           <tfoot className="sticky bottom-0 bg-surface-secondary font-book">
             <tr className="border-trans-15 border-t">
-              {payload.columns.map((c, colIndex) => {
-                const total = summaryTotals.get(c.key);
-                return (
-                  <td
-                    key={c.key}
-                    className={`px-3 py-1.5 text-primary ${c.role === "measure" ? "text-right" : "text-left"}`}
-                  >
-                    {colIndex === 0 ? (
-                      "合计"
-                    ) : total !== undefined ? (
-                      formatKernelValue(total, c)
-                    ) : (
-                      <span className="text-tertiary">—</span>
-                    )}
-                  </td>
-                );
-              })}
+              {payload.columns.map((c, colIndex) => (
+                <td
+                  key={c.key}
+                  className={`px-3 py-1.5 text-primary ${c.role === "measure" ? "text-right" : "text-left"}`}
+                >
+                  {colIndex === 0 ? (
+                    "整体"
+                  ) : c.role === "measure" ? (
+                    <ValueCell cell={overallRow[c.key]} column={c} />
+                  ) : (
+                    <span className="text-tertiary">—</span>
+                  )}
+                </td>
+              ))}
             </tr>
           </tfoot>
         )}

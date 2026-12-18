@@ -110,22 +110,14 @@ function orderedClocks(payload: CrystalBoxPayload, clockKey: string): string[] {
   return ordered.filter((c) => present.has(c));
 }
 
-function safeAdditiveTotal(
+function overallBenchmark(
   payload: CrystalBoxPayload,
-  indices: readonly number[],
   measure: OutputColumn,
-): number | undefined {
-  if (measure.quantity !== "stock" && measure.quantity !== "flow") return undefined;
-  if (payload.meta.suppressed_cell_count > 0) return undefined;
-  const notices = payload.narrative.caliber.notices;
-  if (notices.some((n) => n.includes("隐藏") || n.includes("匿名"))) return undefined;
-  let sum = 0;
-  for (const r of indices) {
-    const val = numericOf(payload.rows[r]?.[measure.key]);
-    if (val === null) return undefined;
-    sum += val;
-  }
-  return sum;
+): { value: number; label: string } | undefined {
+  const val = numericOf(payload.overall_row?.[measure.key]);
+  if (val === null) return undefined;
+  const label = measure.quantity === "stock" || measure.quantity === "flow" ? "合计" : "整体基准";
+  return { value: val, label };
 }
 
 function compileMultiClock(
@@ -341,7 +333,7 @@ function compileCategorical(
     }
     if (nonNull < 2) return null;
     const fmt = formatOf(active);
-    const total = safeAdditiveTotal(payload, indices, active);
+    const overall = overallBenchmark(payload, active);
     return {
       chart: buildHorizontalBarChart({
         categories,
@@ -349,7 +341,7 @@ function compileCategorical(
         sourceRows,
         categoryTitle: dim.title,
         format: fmt.format,
-        ...(total !== undefined && { total }),
+        ...(overall !== undefined && { total: overall.value, totalLabel: overall.label }),
         series: [
           {
             key: "s0",

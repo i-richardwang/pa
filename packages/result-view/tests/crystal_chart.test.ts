@@ -249,6 +249,7 @@ test("compileCrystalChart renders 29-org categorical rankings with Top-15 defaul
       },
     ],
     rows,
+    overall_row: { active_headcount: { value: 43500 } },
   });
 
   const top15 = compileCrystalChart(payload);

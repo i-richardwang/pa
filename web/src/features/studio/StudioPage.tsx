@@ -96,6 +96,7 @@ export function StudioPage({
   const [orgOverride, setOrgOverride] = useState<OrgScope | null>(null);
   const orgOverrideRef = useRef<OrgScope | null>(null);
   orgOverrideRef.current = orgOverride;
+  const activeUrlKeyRef = useRef<string | null>(null);
 
   const [stage, setStage] = useState<CrystalBoxPayload | null>(null);
   const [pins, setPins] = useState<ResolvedPins | null>(null);
@@ -122,7 +123,11 @@ export function StudioPage({
   const { mutate: mutateRerun } = rerunCard;
 
   const launchUnit = useCallback(
-    (unitId: string, onRun?: (payload: CrystalBoxPayload) => void) => {
+    (unitId: string, onRun?: (payload: CrystalBoxPayload) => void, syncUrl = false) => {
+      if (syncUrl) {
+        activeUrlKeyRef.current = `unit:${unitId}`;
+        onSearchChange({ unit: unitId });
+      }
       setLaunching(unitId);
       setLaunchError(null);
       const override = orgOverrideRef.current;
@@ -141,11 +146,15 @@ export function StudioPage({
         },
       );
     },
-    [mutateUnit, showCard],
+    [mutateUnit, onSearchChange, showCard],
   );
 
   const launchView = useCallback(
-    (viewId: string) => {
+    (viewId: string, syncUrl = false) => {
+      if (syncUrl) {
+        activeUrlKeyRef.current = `view:${viewId}`;
+        onSearchChange({ view: viewId });
+      }
       setLaunching(viewId);
       setLaunchError(null);
       const override = orgOverrideRef.current;
@@ -161,15 +170,20 @@ export function StudioPage({
         },
       );
     },
-    [mutateView, showCard],
+    [mutateView, onSearchChange, showCard],
   );
 
   const composeMetrics = useCallback(
-    (unitIds: string[]) => {
+    (unitIds: string[], syncUrl = false) => {
       if (unitIds.length === 0) return;
       if (unitIds.length === 1) {
-        launchUnit(unitIds[0]!);
+        launchUnit(unitIds[0]!, undefined, syncUrl);
         return;
+      }
+      if (syncUrl) {
+        const joined = unitIds.join(",");
+        activeUrlKeyRef.current = `metrics:${joined}`;
+        onSearchChange({ metrics: joined });
       }
       setLaunching("compose");
       setLaunchError(null);
@@ -186,11 +200,15 @@ export function StudioPage({
         },
       );
     },
-    [launchUnit, mutateView, showCard],
+    [launchUnit, mutateView, onSearchChange, showCard],
   );
 
   const launchArtifact = useCallback(
-    (artifactId: string) => {
+    (artifactId: string, syncUrl = false) => {
+      if (syncUrl) {
+        activeUrlKeyRef.current = `artifact:${artifactId}`;
+        onSearchChange({ artifact: artifactId });
+      }
       setLaunching(artifactId);
       setLaunchError(null);
       const override = orgOverrideRef.current;
@@ -206,29 +224,38 @@ export function StudioPage({
         },
       );
     },
-    [mutateArtifact, showCard],
+    [mutateArtifact, onSearchChange, showCard],
   );
 
   useEffect(() => {
-    if (search.view) {
-      setSidebarTab("catalog");
-      launchView(search.view);
+    if (!search.view) return;
+    if (activeUrlKeyRef.current === `view:${search.view}`) {
+      activeUrlKeyRef.current = null;
+      return;
     }
+    setSidebarTab("catalog");
+    launchView(search.view);
   }, [search.view, launchView]);
 
   useEffect(() => {
     const ids = parseMetricsParam(search.metrics);
-    if (ids.length > 0) {
-      setSidebarTab("catalog");
-      composeMetrics(ids);
+    if (ids.length === 0) return;
+    if (activeUrlKeyRef.current === `metrics:${search.metrics}`) {
+      activeUrlKeyRef.current = null;
+      return;
     }
+    setSidebarTab("catalog");
+    composeMetrics(ids);
   }, [search.metrics, composeMetrics]);
 
   useEffect(() => {
-    if (search.unit) {
-      setSidebarTab("catalog");
-      launchUnit(search.unit);
+    if (!search.unit) return;
+    if (activeUrlKeyRef.current === `unit:${search.unit}`) {
+      activeUrlKeyRef.current = null;
+      return;
     }
+    setSidebarTab("catalog");
+    launchUnit(search.unit);
   }, [search.unit, launchUnit]);
 
   useEffect(() => {
@@ -242,10 +269,13 @@ export function StudioPage({
   }, [search.fork, contextReady, agentEnabled, launchUnit]);
 
   useEffect(() => {
-    if (search.artifact) {
-      setSidebarTab("catalog");
-      launchArtifact(search.artifact);
+    if (!search.artifact) return;
+    if (activeUrlKeyRef.current === `artifact:${search.artifact}`) {
+      activeUrlKeyRef.current = null;
+      return;
     }
+    setSidebarTab("catalog");
+    launchArtifact(search.artifact);
   }, [search.artifact, launchArtifact]);
 
   useEffect(() => {
@@ -418,10 +448,10 @@ export function StudioPage({
 
             <div className={!showChat ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
               <QuickLauncher
-                onComposeMetrics={composeMetrics}
-                onRun={(unitId) => launchUnit(unitId)}
-                onRunArtifact={(artifactId) => launchArtifact(artifactId)}
-                onRunView={(viewId) => launchView(viewId)}
+                onComposeMetrics={(ids) => composeMetrics(ids, true)}
+                onRun={(unitId) => launchUnit(unitId, undefined, true)}
+                onRunArtifact={(artifactId) => launchArtifact(artifactId, true)}
+                onRunView={(viewId) => launchView(viewId, true)}
                 runningId={launching}
               />
             </div>
@@ -504,7 +534,7 @@ export function StudioPage({
                   <button
                     className="group flex cursor-pointer flex-col gap-1.5 rounded-lg border border-trans-10 p-3.5 text-left transition-colors hover:bg-trans-5 pa-focus"
                     key={view.id}
-                    onClick={() => launchView(view.id)}
+                    onClick={() => launchView(view.id, true)}
                     type="button"
                   >
                     <div className="flex items-center justify-between gap-2">

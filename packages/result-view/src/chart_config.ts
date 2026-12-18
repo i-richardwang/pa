@@ -625,8 +625,9 @@ type HorizontalBarChartInput = {
   series: SeriesDef[];
   format: ColumnFormat;
   categoryTitle?: string;
-  /** 服务端总体行中的指标值，仅排名布局展示。 */
+  /** 服务端总体/整体基准行中的指标值，仅排名布局展示。 */
   total?: number;
+  totalLabel?: string;
   stacked?: boolean;
   valueLabels?: "main" | "all";
   mainSeries?: number;
@@ -654,6 +655,7 @@ export function buildHorizontalBarChart(input: HorizontalBarChartInput): ViewCha
             value: input.total,
             format: series[0].format,
             ...(series[0].decimals === undefined ? {} : { decimals: series[0].decimals }),
+            ...(input.totalLabel ? { label: input.totalLabel } : {}),
           };
     return {
       form: "bar",

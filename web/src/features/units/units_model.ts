@@ -75,6 +75,10 @@ export function artifactLogicLabel(
       names.length === 2 ? `${names[0]} + ${names[1]}` : `${names[0]} 等 ${names.length} 项指标`;
     return mode === "follow" ? `跟随 ${group}` : group;
   }
+  const singleTitle = metrics?.[0]?.title;
+  if (singleTitle) {
+    return mode === "follow" ? `跟随 ${singleTitle}` : `${singleTitle} v${unit_version}`;
+  }
   return mode === "follow" ? `跟随 ${unit_id}` : `${unit_id}@${unit_version}`;
 }
 

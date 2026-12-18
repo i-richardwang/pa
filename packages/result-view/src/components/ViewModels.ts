@@ -47,8 +47,8 @@ export type ChartModel = {
   legend: ChartLegendItem[];
   axes: AxisFormats;
   axis_decimals?: AxisDecimals;
-  /** 饼图中心总计与排名总计行。 */
-  total?: { value: number; format: ColumnFormat; decimals?: number };
+  /** 饼图中心总计与排名总计/整体基准行。 */
+  total?: { value: number; format: ColumnFormat; decimals?: number; label?: string };
   latest?: { index: number; label: string };
   pointer: "axis" | "item";
   records?: { points: (ChartRecordPoint | null)[][] };

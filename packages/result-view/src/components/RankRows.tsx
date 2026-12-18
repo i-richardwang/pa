@@ -139,7 +139,7 @@ export function RankRows({
           })}
           {total && (
             <tr className="border-gray-weaker border-t font-book">
-              <td className={label}>{RANK_TOTAL_LABEL}</td>
+              <td className={label}>{total.label ?? RANK_TOTAL_LABEL}</td>
               <td />
               <td className={number}>
                 {formatSeriesValue(total.value, total.format, total.decimals)}

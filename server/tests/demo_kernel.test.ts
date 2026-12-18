@@ -1612,5 +1612,35 @@ test(
         column: "job_family_name",
       });
       assert.ok(q12Safe.length >= 2);
+
+      // Kernel-computed exact overall_row: computes exact weighted rate for business views,
+      // and fails closed (omits overall_row) for strict_anonymous survey views.
+      const turnoverView = ok(
+        await service.analyze(ADMIN, {
+          mode: "view",
+          view_id: "ytd_turnover_overview",
+          clock: "2026-11",
+        }),
+      );
+      const turnoverCard = await service.getCrystalPayload(ADMIN, turnoverView.run_id);
+      assert.ok(turnoverCard.overall_row, "business grouped view must carry exact overall_row");
+      const overallVolRate = Number(turnoverCard.overall_row?.voluntary_turnover_rate?.value);
+      assert.ok(
+        Number.isFinite(overallVolRate) && overallVolRate > 0 && overallVolRate < 1,
+        `expected exact overall voluntary turnover rate, got ${overallVolRate}`,
+      );
+      const overallHealth = ok(
+        await service.analyze(ADMIN, {
+          mode: "view",
+          view_id: "org_health_snapshot",
+          clock: "2026-11",
+        }),
+      );
+      const healthCard = await service.getCrystalPayload(ADMIN, overallHealth.run_id);
+      assert.equal(
+        healthCard.overall_row,
+        undefined,
+        "strict_anonymous view must omit overall_row to prevent complementary disclosure",
+      );
     }),
 );

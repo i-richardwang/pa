@@ -69,6 +69,8 @@ export interface CrystalBoxPayload {
   effective_watermarks: Record<string, string>;
   columns: OutputColumn[];
   rows: KernelRow[];
+  /** Kernel-computed `group_by: []` benchmark row when provably safe against complementary disclosure. */
+  overall_row?: KernelRow;
   meta: ExecutionMeta;
   narrative: NarrativeReport;
   diff?: DiffSummary;
@@ -303,6 +305,7 @@ export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObj
   effective_watermarks: stringRecord,
   columns: z.array(OutputColumnSchema),
   rows: z.array(KernelRowSchema),
+  overall_row: KernelRowSchema.optional(),
   meta: ExecutionMetaSchema,
   narrative: NarrativeReportSchema,
   diff: DiffSummarySchema.optional(),
