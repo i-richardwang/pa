@@ -180,11 +180,81 @@ export type PinForm = {
   relative: { kind: "latest" } | { kind: "trailing"; count: number; unit: "month" | "year" };
 };
 
+export type SaveIntent = "dynamic" | "snapshot" | "custom";
+
 export const PIN_LABELS = {
-  logic: { pinned: "锁定当前逻辑版本", follow: "跟随官方积木升级" },
+  logic: { pinned: "锁定当前逻辑版本", follow: "跟随官方指标升级" },
   vintage: { pinned: "锁定当前数据发布", latest: "始终读取最新发布" },
   clock: { fixed: "固定观察时点", relative: "相对时点滚动" },
 } as const;
+
+export function defaultRelativeClock(payload: CrystalBoxPayload): PinForm["relative"] {
+  const points = payload.meta?.clock_points?.length ?? 0;
+  if (payload.clock.kind === "range" && points >= 2) {
+    const count = Math.min(Math.max(points, 2), 24);
+    return { kind: "trailing", count, unit: "month" };
+  }
+  return { kind: "latest" };
+}
+
+export function applySaveIntent(
+  form: PinForm,
+  intent: "dynamic" | "snapshot",
+  payload: CrystalBoxPayload,
+): PinForm {
+  if (intent === "dynamic") {
+    return {
+      ...form,
+      logic_mode: payload.trust_badge === "certified" ? "follow" : "pinned",
+      vintage_mode: "latest",
+      clock_mode: "relative",
+      relative: defaultRelativeClock(payload),
+    };
+  }
+  return {
+    ...form,
+    logic_mode: "pinned",
+    vintage_mode: "pinned",
+    clock_mode: "fixed",
+  };
+}
+
+export function inferSaveIntent(
+  form: Pick<PinForm, "logic_mode" | "vintage_mode" | "clock_mode">,
+  trustBadge: CrystalBoxPayload["trust_badge"] = "certified",
+): SaveIntent {
+  if (
+    form.logic_mode === "pinned" &&
+    form.vintage_mode === "pinned" &&
+    form.clock_mode === "fixed"
+  ) {
+    return "snapshot";
+  }
+  const dynamicLogic =
+    trustBadge === "certified" ? form.logic_mode === "follow" : form.logic_mode === "pinned";
+  if (dynamicLogic && form.vintage_mode === "latest" && form.clock_mode === "relative") {
+    return "dynamic";
+  }
+  return "custom";
+}
+
+export function suggestTileSize(payload: CrystalBoxPayload): { w: number; h: number } {
+  const scalar = payload.rows.length === 1 && payload.columns.every((c) => c.role === "measure");
+  if (scalar) return { w: 4, h: 4 };
+  const dimensions = payload.columns.filter((c) => c.role === "dimension").length;
+  const measures = payload.columns.filter((c) => c.role === "measure").length;
+  if (dimensions >= 2 || measures >= 4 || payload.columns.length >= 6) return { w: 12, h: 8 };
+  return { w: 6, h: 8 };
+}
+
+export function crystallizeAssistPrompt(payload: CrystalBoxPayload): string {
+  return [
+    `请帮我把当前分析《${payload.title}》沉淀为官方指标：`,
+    "1. 建议规范的英文 snake_case 标识、所属业务域（domain）与清晰的中文口径说明；",
+    "2. 检查步骤中是否有适合提升为可调参数（lift_params）的字面量；",
+    "3. 给出 1–2 条回归断言建议，待我确认后再执行认证。",
+  ].join("\n");
+}
 
 export function defaultPinForm(payload: CrystalBoxPayload): PinForm {
   return {
@@ -194,7 +264,7 @@ export function defaultPinForm(payload: CrystalBoxPayload): PinForm {
     logic_mode: "pinned",
     vintage_mode: "pinned",
     clock_mode: "fixed",
-    relative: { kind: "latest" },
+    relative: defaultRelativeClock(payload),
   };
 }
 

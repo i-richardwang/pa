@@ -83,6 +83,10 @@ export interface CrystalDimensionOption {
 
 export interface CrystalBoxCardProps {
   payload: CrystalBoxPayload;
+  /** `tile`: lightweight executive mode for dashboard/report tiles (no double frame/header/vintage spam). */
+  variant?: "default" | "tile";
+  /** In `tile` variant, controls whether the interactive CapsuleBar is revealed. */
+  showControls?: boolean;
   fullscreen?: boolean;
   onToggleFullscreen?: () => void;
   onDrilldown?: (cell: CrystalDrillCell) => void;
@@ -379,7 +383,13 @@ function BaselinePanel({
   );
 }
 
-function GovernanceStrip({ payload }: { payload: CrystalBoxPayload }) {
+function GovernanceStrip({
+  payload,
+  compact = false,
+}: {
+  payload: CrystalBoxPayload;
+  compact?: boolean;
+}) {
   const marks = Object.entries(payload.narrative.effective_dates).flatMap(([key, value]) => {
     const source = /^「(.+)」数据截至$/.exec(key)?.[1];
     return source ? [`${source} ${value}`] : [];
@@ -390,11 +400,14 @@ function GovernanceStrip({ payload }: { payload: CrystalBoxPayload }) {
   const suppressed = payload.meta.suppressed_cell_count;
   const censored = payload.meta.censored_counts.reduce((n, c) => n + (c.count ?? 0), 0);
   const censorHidden = payload.meta.censored_counts.some((c) => c.suppressed);
+  if (compact && suppressed === 0 && censored === 0 && !censorHidden) return null;
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <span className={pill}>
-        数据水位：{cellLabel(watermarks.join("；"))} · 版本 {payload.publication_version}
-      </span>
+      {!compact && (
+        <span className={pill}>
+          数据水位：{cellLabel(watermarks.join("；"))} · 版本 {payload.publication_version}
+        </span>
+      )}
       {suppressed > 0 && (
         <span className={pill} data-governance="suppressed">
           已按最小样本量隐藏 {suppressed} 个单元格
@@ -462,12 +475,29 @@ function drillCell(row: Record<string, KernelCell>, payload: CrystalBoxPayload):
 
 function KpiStage({
   payload,
+  compact = false,
   onDrill,
 }: {
   payload: CrystalBoxPayload;
+  compact?: boolean;
   onDrill?: (cell: CrystalDrillCell) => void;
 }) {
   const row = payload.rows[0] ?? {};
+  if (compact && payload.columns.length === 1) {
+    const c = payload.columns[0]!;
+    return (
+      <div className="py-1">
+        <div className="text-secondary text-xs">{c.title}</div>
+        <div className="mt-1 font-medium text-3xl text-primary tabular-nums tracking-tight">
+          <ValueCell
+            cell={row[c.key]}
+            column={c}
+            onDrill={onDrill ? () => onDrill(drillCell(row, payload)) : undefined}
+          />
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-2">
       {payload.columns.map((c) => (
@@ -1537,6 +1567,8 @@ function ActionFeedback({
 /** Crystal-Box result card: trust level, certified diff, governance strip, chart/table and caliber. */
 export function CrystalBoxCard({
   payload,
+  variant = "default",
+  showControls,
   fullscreen = false,
   onToggleFullscreen,
   onDrilldown,
@@ -1589,26 +1621,37 @@ export function CrystalBoxCard({
   const compareBaseline = payload.trust_badge === "derived" ? onCompareBaseline : undefined;
   const baselineOpen =
     compareBaseline !== undefined && (!!baseline || baselineLoading || !!baselineError);
+  const isTile = variant === "tile";
   const editable =
-    onEditClock ||
-    onEditParam ||
-    onEditGroupBy ||
-    clockControl ||
-    onAskAgent ||
-    payload.param_defs.length > 0 ||
-    (activeFilters ?? payload.view_spec?.filters ?? []).length > 0;
+    (showControls ?? !isTile) &&
+    Boolean(
+      onEditClock ||
+        onEditParam ||
+        onEditGroupBy ||
+        clockControl ||
+        onAskAgent ||
+        payload.param_defs.length > 0 ||
+        (activeFilters ?? payload.view_spec?.filters ?? []).length > 0,
+    );
   return (
     <article
       aria-busy={busy}
-      className="flex flex-col gap-3 rounded-xl border border-trans-10 bg-surface-primary p-4 text-primary"
+      data-trust={isTile ? payload.trust_badge : undefined}
+      className={
+        isTile
+          ? "flex flex-col gap-2.5 text-primary"
+          : "flex flex-col gap-3 rounded-xl border border-trans-10 bg-surface-primary p-4 text-primary"
+      }
     >
-      <TrustHeader
-        payload={payload}
-        fullscreen={fullscreen}
-        onToggleFullscreen={onToggleFullscreen}
-        busy={busy}
-        onExportCsv={onExportCsv}
-      />
+      {!isTile && (
+        <TrustHeader
+          payload={payload}
+          fullscreen={fullscreen}
+          onToggleFullscreen={onToggleFullscreen}
+          busy={busy}
+          onExportCsv={onExportCsv}
+        />
+      )}
       <ActionFeedback error={actionError} notice={actionNotice} onDismiss={onDismissActionError} />
       {(payload.diff?.changed || compareBaseline) && (
         <DiffBanner
@@ -1628,7 +1671,7 @@ export function CrystalBoxCard({
           error={baselineError}
         />
       )}
-      <GovernanceStrip payload={payload} />
+      <GovernanceStrip payload={payload} compact={isTile} />
       {editable && (
         <CapsuleBar
           payload={payload}
@@ -1647,7 +1690,7 @@ export function CrystalBoxCard({
         {payload.rows.length === 0 ? (
           <p className="py-6 text-center text-secondary text-xs">当前条件下没有结果</p>
         ) : scalar ? (
-          <KpiStage payload={payload} onDrill={onDrill} />
+          <KpiStage payload={payload} compact={isTile} onDrill={onDrill} />
         ) : (
           <div className="space-y-2">
             {(compiled || matrix) && (
@@ -1740,7 +1783,7 @@ export function CrystalBoxCard({
               <div data-stage="chart" data-chart-form={compiled.chart.form}>
                 <ViewChartCanvas
                   chart={compiled.chart}
-                  scene="card"
+                  scene={isTile ? "tile" : "card"}
                   maxHeight={showAllCategories ? 480 : undefined}
                   onLabelClick={
                     canDrillRankLabel && drillableDimension && onDrillGroup

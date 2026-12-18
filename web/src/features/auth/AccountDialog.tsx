@@ -25,16 +25,16 @@ type AccountDialogProps = {
 
 function capabilitiesForRole(role: Role): string[] {
   const viewerCapabilities = [
-    "在授权组织与敏感域范围内运行官方积木、浏览画布与积木库",
-    "在工作台或 AI 客户端（MCP / 个人 API 密钥）按本人权限发起分析",
-    "保存本人的分析卡片并管理个人 API 密钥",
+    "在授权组织与敏感域范围内查看官方指标、看板与指标字典",
+    "在探索页或 AI 客户端（MCP / 个人 API 密钥）按本人权限发起分析",
+    "保存本人的分析视图并管理个人 API 密钥",
   ];
   if (role === "viewer") return viewerCapabilities;
-  const analystCapabilities = [...viewerCapabilities, "派生与组合分析，创建、冻结与归档画布"];
+  const analystCapabilities = [...viewerCapabilities, "派生与组合分析，创建、冻结与归档看板"];
   if (role === "analyst") return analystCapabilities;
   return [
     ...analystCapabilities,
-    "将分析凝结为官方积木，管理用户账号、角色与数据权限范围",
+    "将分析沉淀为官方指标，管理用户账号、角色与数据权限范围",
     "维护业务术语、审核缺口反馈并查看审计用量",
   ];
 }

@@ -75,7 +75,7 @@ const TIME_GRAIN_LABELS: Record<string, string> = {
   year: "按年",
 };
 
-/** 积木库: certified atomic metrics, official preset views, saved cards and governed data sources. */
+/** 指标字典: certified atomic metrics, official preset views, saved views and governed data sources. */
 export function UnitsPage({
   tab,
   onTabChange,
@@ -101,7 +101,7 @@ export function UnitsPage({
           }}
           value={tab}
         >
-          <TextTabsList aria-label="积木库" placement="titlebar">
+          <TextTabsList aria-label="指标字典" placement="titlebar">
             {UNITS_TABS.map((entry) => (
               <TextTab
                 key={entry.value}
@@ -124,7 +124,7 @@ export function UnitsPage({
       <ListControlBar
         right={
           <ListControlSearch
-            aria-label="搜索积木库"
+            aria-label="搜索指标字典"
             onValueChange={setKeyword}
             placeholder="搜索名称、业务域或说明"
             value={keyword}
@@ -575,8 +575,8 @@ function ArtifactsTab({
   if (rows.length === 0) {
     return (
       <EmptyPanel
-        description="在工作台运行分析后，点击「存为卡片」即可保存。"
-        text={keyword ? "没有匹配的已存卡片" : "还没有已存卡片"}
+        description="在探索页运行分析后，点击「存为视图」即可保存。"
+        text={keyword ? "没有匹配的已存视图" : "还没有已存视图"}
       />
     );
   }
@@ -584,8 +584,8 @@ function ArtifactsTab({
     <Table>
       <TableHeader>
         <TableRow>
-          <TableHead>卡片</TableHead>
-          <TableHead>锁定</TableHead>
+          <TableHead>视图</TableHead>
+          <TableHead>版本与时点</TableHead>
           <TableHead>可见性</TableHead>
           <TableHead className="w-12" />
         </TableRow>
@@ -614,10 +614,10 @@ function ArtifactsTab({
               {artifact.visibility === "shared" ? "团队共享" : "仅自己"}
             </TableCell>
             <TableCell className="p-2 text-right">
-              <RowMenu label={`卡片操作：${artifact.title}`}>
+              <RowMenu label={`视图操作：${artifact.title}`}>
                 <MenuItem onClick={() => navigation.openArtifact(artifact.id)}>
                   <PlayIcon aria-hidden="true" />
-                  在工作台打开
+                  在探索中打开
                 </MenuItem>
                 {artifact.owner === "self" ? (
                   <MenuItem
@@ -627,18 +627,18 @@ function ArtifactsTab({
                         onSuccess: () =>
                           toastManager.add({
                             type: "success",
-                            title: `已归档卡片「${artifact.title}」`,
+                            title: `已归档视图「${artifact.title}」`,
                           }),
                         onError: (error) =>
                           toastManager.add({
                             type: "error",
-                            title: errorText(error) ?? "归档卡片失败",
+                            title: errorText(error) ?? "归档视图失败",
                           }),
                       })
                     }
                   >
                     <ArchiveIcon aria-hidden="true" />
-                    归档卡片
+                    归档视图
                   </MenuItem>
                 ) : null}
               </RowMenu>

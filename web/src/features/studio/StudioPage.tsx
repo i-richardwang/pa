@@ -10,6 +10,7 @@ import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
   BookmarkPlusIcon,
+  LayoutDashboardIcon,
   LayoutGridIcon,
   MessageSquareIcon,
   PlayIcon,
@@ -33,10 +34,11 @@ import { AgentChatPanel } from "./AgentChatPanel";
 import { CrystallizeDialog } from "./CrystallizeDialog";
 import { activeGroupBy, resolveDimensionTitle, upsertViewFilter } from "./dimension_catalog";
 import { LiveCard } from "./LiveCard";
+import { PinToBoardDialog } from "./PinToBoardDialog";
 import { QuickLauncher } from "./QuickLauncher";
 import { SaveArtifactDialog } from "./SaveArtifactDialog";
 import { type DrillStep, StudioScopeBar } from "./StudioScopeBar";
-import { parseMetricsParam, type StudioSearch } from "./studio_model";
+import { crystallizeAssistPrompt, parseMetricsParam, type StudioSearch } from "./studio_model";
 
 const PIN_MODE_LABEL: Record<string, string> = {
   pinned: "锁定",
@@ -67,15 +69,17 @@ function PinsLine({ pins, stage }: { pins: ResolvedPins; stage: CrystalBoxPayloa
 }
 
 /**
- * 工作台: seamless combination of self-service exploration (official preset views, atomic metrics,
+ * 探索页: seamless combination of self-service exploration (official preset views, atomic metrics,
  * multi-metric composition, OrgTree & dimension filters) and built-in Agent chat.
  */
 export function StudioPage({
   search,
   onSearchChange,
+  onOpenBoard,
 }: {
   search: StudioSearch;
   onSearchChange: (next: StudioSearch) => void;
+  onOpenBoard?: (boardId: string) => void;
 }): ReactElement {
   const context = useQuery(studioContextQueryOptions);
   const session = useQuery(sessionQueryOptions);
@@ -104,6 +108,7 @@ export function StudioPage({
   const [handoff, setHandoff] = useState<CrystalAgentHandoff | null>(null);
   const [draft, setDraft] = useState("");
   const [saveOpen, setSaveOpen] = useState(false);
+  const [pinBoardOpen, setPinBoardOpen] = useState(false);
   const [crystallizeOpen, setCrystallizeOpen] = useState(false);
   const [launching, setLaunching] = useState<string | null>(null);
   const [launchError, setLaunchError] = useState<string | null>(null);
@@ -378,7 +383,7 @@ export function StudioPage({
 
   function askAgent(next: CrystalAgentHandoff): void {
     if (!agentEnabled) {
-      toastManager.add({ type: "info", title: "未配置内置智能体，无法在工作台内追问" });
+      toastManager.add({ type: "info", title: "未配置内置智能体，无法在探索页内追问" });
       return;
     }
     setHandoff(next);
@@ -397,7 +402,7 @@ export function StudioPage({
           <>
             {agentEnabled ? (
               <div
-                aria-label="工作台左侧模式"
+                aria-label="探索侧栏模式"
                 className="grid grid-cols-2 gap-1 border-trans-10 border-b bg-surface-secondary p-1.5 text-xs"
                 role="tablist"
               >
@@ -486,14 +491,18 @@ export function StudioPage({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 {pins ? <PinsLine pins={pins} stage={stage} /> : <span />}
                 <div className="flex items-center gap-2">
+                  <Button onClick={() => setPinBoardOpen(true)} size="xs" variant="secondary">
+                    <LayoutDashboardIcon aria-hidden="true" />
+                    添加到看板
+                  </Button>
                   <Button onClick={() => setSaveOpen(true)} size="xs" variant="secondary">
                     <BookmarkPlusIcon aria-hidden="true" />
-                    存为卡片
+                    存为视图
                   </Button>
                   {isAdmin && stage.trust_badge !== "certified" ? (
                     <Button onClick={() => setCrystallizeOpen(true)} size="xs" variant="secondary">
                       <ShieldCheckIcon aria-hidden="true" />
-                      凝结为官方积木
+                      沉淀为官方指标
                     </Button>
                   ) : null}
                 </div>
@@ -562,8 +571,23 @@ export function StudioPage({
         {stage ? (
           <>
             <SaveArtifactDialog onOpenChange={setSaveOpen} open={saveOpen} payload={stage} />
+            <PinToBoardDialog
+              onOpenBoard={onOpenBoard}
+              onOpenChange={setPinBoardOpen}
+              open={pinBoardOpen}
+              payload={stage}
+            />
             {isAdmin ? (
               <CrystallizeDialog
+                onAskAiAssist={
+                  agentEnabled
+                    ? () => {
+                        setHandoff(agentHandoff(stage));
+                        setDraft(crystallizeAssistPrompt(stage));
+                        setSidebarTab("chat");
+                      }
+                    : undefined
+                }
                 onOpenChange={setCrystallizeOpen}
                 open={crystallizeOpen}
                 payload={stage}

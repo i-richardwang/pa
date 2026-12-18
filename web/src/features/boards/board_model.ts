@@ -11,6 +11,7 @@ import type {
 export const GRID_COLUMNS = 12;
 export const DEFAULT_TILE = { w: 6, h: 8 } as const;
 export const TILE_WIDTHS = [
+  { w: 3, label: "四分之一宽" },
   { w: 4, label: "三分之一宽" },
   { w: 6, label: "半宽" },
   { w: 8, label: "三分之二宽" },
@@ -27,7 +28,7 @@ export const SCOPE_OPTIONS: ReadonlyArray<{ value: BoardScope; label: string }> 
 ];
 
 export const PRESET_LABELS: Record<BoardSummary["preset"], string> = {
-  dashboard: "动态画布",
+  dashboard: "经营看板",
   report: "定稿汇报",
 };
 
@@ -75,6 +76,44 @@ export function resizeTile(layout: TileLayout, w: number): TileLayout {
   return { ...layout, w: width, x: Math.min(layout.x, GRID_COLUMNS - width) };
 }
 
+/** Packs tiles left-to-right on the 12-column grid in their array order with zero overlaps. */
+export function reflowTiles(tiles: readonly TileInput[]): TileInput[] {
+  let cursorX = 0;
+  let cursorY = 0;
+  let rowHeight = 0;
+  return tiles.map((tile) => {
+    const w = Math.min(Math.max(tile.layout.w, 1), GRID_COLUMNS);
+    const h = Math.max(tile.layout.h, 1);
+    if (cursorX > 0 && cursorX + w > GRID_COLUMNS) {
+      cursorY += rowHeight;
+      cursorX = 0;
+      rowHeight = 0;
+    }
+    const layout: TileLayout = { x: cursorX, y: cursorY, w, h };
+    cursorX += w;
+    rowHeight = Math.max(rowHeight, h);
+    return { ...tile, layout };
+  });
+}
+
+/** Swaps a tile with its previous or next neighbor and reflows coordinates cleanly. */
+export function moveTile(
+  tiles: readonly TileInput[],
+  tileId: string,
+  direction: "prev" | "next",
+): TileInput[] {
+  const index = tiles.findIndex((tile) => tile.id === tileId);
+  const swapIndex = direction === "prev" ? index - 1 : index + 1;
+  if (index < 0 || swapIndex < 0 || swapIndex >= tiles.length) return [...tiles];
+  const next = [...tiles];
+  const current = next[index];
+  const target = next[swapIndex];
+  if (!current || !target) return [...tiles];
+  next[index] = target;
+  next[swapIndex] = current;
+  return reflowTiles(next);
+}
+
 export type TileInput =
   | { id?: string; kind: "artifact"; artifact_id: string; layout: TileLayout }
   | { id?: string; kind: "markdown"; markdown_text: string; layout: TileLayout };
@@ -112,7 +151,7 @@ export function describeDrift(drift: ArtifactDrift): DriftLine[] {
       label: "逻辑",
       detail:
         drift.logic.status === "following"
-          ? `跟随官方积木 · 当前 ${drift.logic.latest_version}`
+          ? `跟随官方指标 · 当前 ${drift.logic.latest_version}`
           : drift.logic.status === "drifted"
             ? `锁定 ${drift.logic.resolved_version} · 官方已升级至 ${drift.logic.latest_version}`
             : `锁定 ${drift.logic.resolved_version} · 已是最新`,
@@ -128,7 +167,7 @@ export function describeDrift(drift: ArtifactDrift): DriftLine[] {
     },
   ];
   if (drift.closure?.status === "drifted") {
-    lines.push({ label: "依赖", detail: "引用的积木或数据源定义已变化", drifted: true });
+    lines.push({ label: "依赖", detail: "引用的指标或数据源定义已变化", drifted: true });
   }
   return lines;
 }
@@ -157,10 +196,10 @@ export function artifactBlockReason(
   { sharedBoard, reportBoard }: { sharedBoard: boolean; reportBoard: boolean },
 ): string | null {
   if (sharedBoard && artifact.visibility === "private") {
-    return "私有卡片不能放入共享画布";
+    return "私有视图不能放入团队共享看板";
   }
   if (reportBoard && !isArtifactFullyLocked(artifact)) {
-    return "汇报看板仅允许添加逻辑、数据版本与观察时钟全部锁定的卡片";
+    return "定稿汇报仅允许添加「定格快照」视图（逻辑、数据版本与观察时点均锁定）";
   }
   return null;
 }

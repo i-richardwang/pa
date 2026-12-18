@@ -18,6 +18,7 @@ import {
   useArchiveBoardMutation,
   useFreezeBoardMutation,
   useUpdateBoardMutation,
+  workspaceQueryOptions,
 } from "#/queries";
 import {
   Alert,
@@ -46,9 +47,11 @@ import {
 import {
   type BoardViewport,
   EMPTY_VIEWPORT,
+  moveTile,
   nextTileLayout,
   orgScopeFilterLabel,
   PRESET_LABELS,
+  reflowTiles,
   resizeTile,
   type TileInput,
   toTileInputs,
@@ -63,9 +66,11 @@ type MarkdownTile = Extract<BoardTileView, { kind: "markdown" }>;
 export function BoardPage({
   boardId,
   onNavigateList,
+  onOpenArtifactInStudio,
 }: {
   boardId: string;
   onNavigateList: () => void;
+  onOpenArtifactInStudio: (artifactId: string) => void;
 }): ReactElement {
   const board = useQuery(boardQueryOptions(boardId));
   const error = errorText(board.error);
@@ -76,7 +81,7 @@ export function BoardPage({
         board.data
           ? {
               parentHref: "/boards",
-              parentLabel: "画布",
+              parentLabel: "看板",
               current: board.data.title,
               onParentNavigate: onNavigateList,
             }
@@ -93,17 +98,26 @@ export function BoardPage({
     );
   }
   if (!board.data) return <LoadingMark className="py-24" />;
-  return <BoardCanvas board={board.data} onArchived={onNavigateList} />;
+  return (
+    <BoardCanvas
+      board={board.data}
+      onArchived={onNavigateList}
+      onOpenArtifactInStudio={onOpenArtifactInStudio}
+    />
+  );
 }
 
 function BoardCanvas({
   board,
   onArchived,
+  onOpenArtifactInStudio,
 }: {
   board: BoardView;
   onArchived: () => void;
+  onOpenArtifactInStudio: (artifactId: string) => void;
 }): ReactElement {
   const editable = board.owner === "self" && !board.archived;
+  const workspace = useQuery(workspaceQueryOptions);
   const update = useUpdateBoardMutation();
   const freeze = useFreezeBoardMutation();
   const { mutate: archiveBoard, isPending: archiving } = useArchiveBoardMutation();
@@ -121,7 +135,7 @@ function BoardCanvas({
       {
         onSuccess: () => onSaved?.(),
         onError: (reason) =>
-          toastManager.add({ type: "error", title: errorText(reason) ?? "保存画布失败" }),
+          toastManager.add({ type: "error", title: errorText(reason) ?? "保存看板失败" }),
       },
     );
   }
@@ -130,13 +144,17 @@ function BoardCanvas({
   const actions: TileActions = {
     onResize: (tile, w) =>
       saveTiles(
-        current.map((input) =>
-          input.id === tile.id ? { ...input, layout: resizeTile(input.layout, w) } : input,
+        reflowTiles(
+          current.map((input) =>
+            input.id === tile.id ? { ...input, layout: resizeTile(input.layout, w) } : input,
+          ),
         ),
       ),
-    onRemove: (tile) => saveTiles(current.filter((input) => input.id !== tile.id)),
+    onMove: (tile, direction) => saveTiles(moveTile(current, tile.id, direction)),
+    onRemove: (tile) => saveTiles(reflowTiles(current.filter((input) => input.id !== tile.id))),
     onEditText: (tile) => setMarkdown({ tile }),
     onCompare: setComparing,
+    onOpenInStudio: onOpenArtifactInStudio,
   };
   const dropped = board.tiles.length - current.length;
 
@@ -147,7 +165,7 @@ function BoardCanvas({
           <>
             <HeaderTextAction onClick={() => setAddOpen(true)}>
               <PlusIcon aria-hidden="true" />
-              添加卡片
+              添加视图
             </HeaderTextAction>
             <HeaderTextAction onClick={() => setMarkdown({ tile: null })}>
               <TypeIcon aria-hidden="true" />
@@ -164,7 +182,7 @@ function BoardCanvas({
               onClick={() =>
                 archiveBoard(board.id, {
                   onSuccess: () => {
-                    toastManager.add({ type: "success", title: `已归档画布「${board.title}」` });
+                    toastManager.add({ type: "success", title: `已归档看板「${board.title}」` });
                     onArchived();
                   },
                 })
@@ -186,7 +204,10 @@ function BoardCanvas({
           {PRESET_LABELS[board.preset]}
         </Badge>
         <Badge>{board.visibility === "shared" ? "团队共享" : "仅自己"}</Badge>
-        {board.has_drift ? <Badge variant="warning">有卡片可升级</Badge> : null}
+        {workspace.data?.publication_version ? (
+          <Badge variant="neutral">数据版本 {workspace.data.publication_version}</Badge>
+        ) : null}
+        {board.has_drift ? <Badge variant="warning">有视图可升级</Badge> : null}
         {board.archived ? <Badge variant="warning">已归档</Badge> : null}
         <span className="flex-1" />
         <ViewportBar
@@ -198,7 +219,7 @@ function BoardCanvas({
       {board.description ? <p className="text-secondary text-xs">{board.description}</p> : null}
       {editable && dropped > 0 ? (
         <Alert variant="warning">
-          <AlertTitle>有 {dropped} 张卡片已不可用，下次调整布局时会从画布移除。</AlertTitle>
+          <AlertTitle>有 {dropped} 张视图已不可用，下次调整布局时会从看板移除。</AlertTitle>
         </Alert>
       ) : null}
       {updateError ? (
@@ -213,19 +234,21 @@ function BoardCanvas({
             editable ? (
               <Button onClick={() => setAddOpen(true)} variant="primary">
                 <PlusIcon aria-hidden="true" />
-                添加卡片
+                添加视图
               </Button>
             ) : undefined
           }
-          description="在工作台存下卡片后，即可放入画布。"
-          text="画布还是空的"
+          description="在探索页保存视图或直接点击「添加到看板」，即可组合成经营看板。"
+          text="看板还是空的"
         />
       ) : (
         <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
-          {board.tiles.map((tile) => (
+          {board.tiles.map((tile, index) => (
             <BoardTile
               actions={actions}
               boardId={board.id}
+              canMoveNext={index < board.tiles.length - 1}
+              canMovePrev={index > 0}
               editable={editable}
               key={tile.id}
               tile={tile}
@@ -297,7 +320,7 @@ function BoardCanvas({
           <DialogHeader>
             <DialogTitle>冻结为定稿汇报</DialogTitle>
             <DialogDescription>
-              每张卡片将锁定当前的逻辑版本、数据发布与观察时点，之后打开得到相同的结果。
+              每张视图将锁定当前的口径版本、数据发布与观察时点，确保后续随时复现同一份汇报口径。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -364,7 +387,7 @@ function ViewportBar({
       </Popover>
       <Button onClick={onMonthOpen} size="xs" variant="secondary">
         <CalendarIcon aria-hidden="true" />
-        {viewport.month ? `试算 ${viewport.month}` : "按卡片时点"}
+        {viewport.month ? `试算 ${viewport.month}` : "按视图时点"}
       </Button>
       <SwitchField
         checked={viewport.latest}

@@ -12,7 +12,7 @@ export const Route = createFileRoute("/_app/boards/")({
   loader: async ({ context, deps }) => {
     await context.queryClient.prefetchQuery(boardsQueryOptions({ scope: deps.scope }));
   },
-  head: () => ({ meta: [{ title: "画布 · PA 人员分析" }] }),
+  head: () => ({ meta: [{ title: "看板 · PA 人员分析" }] }),
   component: BoardsIndexRoute,
 });
 

@@ -112,6 +112,7 @@ const crystallizeArgs = z.strictObject({
   query: jsonText.optional().describe("Strict-Op Hybrid 草稿单元对象，与 run_id 二选一"),
   id: ident.describe("认证单元标识符（小写 snake_case）"),
   title: z.string().min(1).max(200).describe("认证单元中文标题"),
+  domain: z.string().trim().min(1).max(60).optional().describe("可选：所属业务域中文名"),
   description: z.string().max(2000).optional(),
   version: z.string().min(1).max(40).describe("版本号，如 1"),
   lift_params: z.array(liftParamInput).optional().describe("可选：提升为参数的字面量列表"),

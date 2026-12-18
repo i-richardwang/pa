@@ -72,7 +72,7 @@ const PRESET_FILTER_OPTIONS: ReadonlyArray<{ value: BoardPresetFilter; label: st
 ];
 const DRIFT_OPTIONS = [
   { value: "all", label: "全部状态" },
-  { value: "drift", label: "有可升级卡片" },
+  { value: "drift", label: "有可升级视图" },
 ] as const;
 
 const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
@@ -99,7 +99,7 @@ const BOARD_SORT: Record<
   updated: (row) => row.updated_at,
 };
 
-/** 画布: dashboards and frozen reports of saved cards, with drift badges where a pin lags. */
+/** 看板: dashboards and frozen reports of saved views, with drift badges where a pin lags. */
 export function BoardsListPage({
   scope,
   onScopeChange,
@@ -140,7 +140,7 @@ export function BoardsListPage({
       () => (
         <HeaderTextAction onClick={() => setCreateOpen(true)}>
           <PlusIcon aria-hidden="true" />
-          新建画布
+          新建看板
         </HeaderTextAction>
       ),
       [],
@@ -164,7 +164,7 @@ export function BoardsListPage({
       <ListControlBar
         left={
           <>
-            <ListSegmentGroup label="画布范围">
+            <ListSegmentGroup label="看板范围">
               {SCOPE_OPTIONS.map((option) => (
                 <ListSegment
                   key={option.value}
@@ -179,7 +179,7 @@ export function BoardsListPage({
               ))}
             </ListSegmentGroup>
             <ListControlCategory
-              aria-label="画布类型"
+              aria-label="看板类型"
               onValueChange={(next) => {
                 setPreset(next);
                 setOffset(0);
@@ -200,9 +200,9 @@ export function BoardsListPage({
         }
         right={
           <ListControlSearch
-            aria-label="搜索画布"
+            aria-label="搜索看板"
             onValueChange={setSearchInput}
-            placeholder="搜索画布"
+            placeholder="搜索看板"
             value={searchInput}
           />
         }
@@ -222,13 +222,13 @@ export function BoardsListPage({
               !search && preset === "all" && !driftOnly ? (
                 <Button onClick={() => setCreateOpen(true)} variant="primary">
                   <PlusIcon aria-hidden="true" />
-                  新建画布
+                  新建看板
                 </Button>
               ) : undefined
             }
-            description="把已存卡片排成看板，或冻结为可复现的定稿汇报。"
+            description="将常用视图编排成经营看板，或一键冻结为可复现的定稿汇报。"
             icon={<LayoutDashboardIcon aria-hidden="true" />}
-            text={search || preset !== "all" || driftOnly ? "没有匹配的画布" : "还没有画布"}
+            text={search || preset !== "all" || driftOnly ? "没有匹配的看板" : "还没有看板"}
           />
         ) : (
           <>
@@ -238,7 +238,7 @@ export function BoardsListPage({
                   <SortableHead k="title" label="名称" onToggle={sortBy} sort={sort} />
                   <SortableHead k="preset" label="类型" onToggle={sortBy} sort={sort} />
                   <TableHead>可见性</TableHead>
-                  <SortableHead k="tiles" label="瓦片" onToggle={sortBy} sort={sort} />
+                  <SortableHead k="tiles" label="视图数" onToggle={sortBy} sort={sort} />
                   <SortableHead k="updated" label="更新时间" onToggle={sortBy} sort={sort} />
                   <TableHead className="w-12" />
                 </TableRow>
@@ -267,10 +267,10 @@ export function BoardsListPage({
                       {formatUpdatedAt(row.updated_at)}
                     </TableCell>
                     <TableCell className="p-2 text-right">
-                      <RowMenu label={`画布操作：${row.title}`}>
+                      <RowMenu label={`看板操作：${row.title}`}>
                         <MenuItem onClick={() => onNavigateBoard(row.id)}>
                           <ExternalLinkIcon aria-hidden="true" />
-                          打开画布
+                          打开看板
                         </MenuItem>
                         {row.owner === "self" ? (
                           <MenuItem
@@ -280,18 +280,18 @@ export function BoardsListPage({
                                 onSuccess: () =>
                                   toastManager.add({
                                     type: "success",
-                                    title: `已归档画布「${row.title}」`,
+                                    title: `已归档看板「${row.title}」`,
                                   }),
                                 onError: (error) =>
                                   toastManager.add({
                                     type: "error",
-                                    title: errorText(error) ?? "归档画布失败",
+                                    title: errorText(error) ?? "归档看板失败",
                                   }),
                               })
                             }
                           >
                             <ArchiveIcon aria-hidden="true" />
-                            归档画布
+                            归档看板
                           </MenuItem>
                         ) : null}
                       </RowMenu>
@@ -315,7 +315,7 @@ export function BoardsListPage({
       <CreateBoardDialog
         onCreated={(board) => {
           setCreateOpen(false);
-          toastManager.add({ type: "success", title: `已创建画布「${board.title}」` });
+          toastManager.add({ type: "success", title: `已创建看板「${board.title}」` });
           onNavigateBoard(board.id);
         }}
         onOpenChange={setCreateOpen}
@@ -363,7 +363,7 @@ function CreateBoardDialog({
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogPopup className="sm:max-w-sm">
         <DialogHeader>
-          <DialogTitle>新建画布</DialogTitle>
+          <DialogTitle>新建看板</DialogTitle>
         </DialogHeader>
         <Form className="contents" onSubmit={(event) => void handleSubmit(event)}>
           <DialogPanel className="grid gap-4">
@@ -379,7 +379,7 @@ function CreateBoardDialog({
                 id={`${fieldId}-title`}
                 maxLength={200}
                 onChange={(event) => setTitle(event.target.value)}
-                placeholder="如：组织效能月度画布"
+                placeholder="如：组织效能月度看板"
                 required
                 value={title}
               />
@@ -390,7 +390,7 @@ function CreateBoardDialog({
               value={visibility}
             >
               <RadioField label="仅自己" value="private" />
-              <RadioField label="团队共享（只能放入共享卡片）" value="shared" />
+              <RadioField label="团队共享（只能放入团队共享视图）" value="shared" />
             </RadioGroup>
           </DialogPanel>
           <DialogFooter>

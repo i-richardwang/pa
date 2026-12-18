@@ -117,11 +117,11 @@ export function itemHint(item: PaletteItem): string {
     case "view":
       return "官方视图";
     case "unit":
-      return "官方积木";
+      return "官方指标";
     case "board":
-      return item.preset === "report" ? "定稿汇报" : "画布";
+      return item.preset === "report" ? "定稿汇报" : "看板";
     case "artifact":
-      return "已存卡片";
+      return "已存视图";
   }
 }
 
@@ -178,15 +178,15 @@ export function buildPaletteGroups(
       items: (sources?.views ?? []).map((view) => ({ kind: "view", ...view })),
     },
     {
-      value: "官方积木",
+      value: "官方指标",
       items: (sources?.units ?? []).map((unit) => ({ kind: "unit", ...unit })),
     },
     {
-      value: "画布",
+      value: "看板",
       items: (sources?.boards ?? []).map((board) => ({ kind: "board", ...board })),
     },
     {
-      value: "已存卡片",
+      value: "已存视图",
       items: (sources?.artifacts ?? []).map((artifact) => ({ kind: "artifact", ...artifact })),
     },
   ];

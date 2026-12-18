@@ -8,7 +8,7 @@ import type {
 export const UNITS_TABS = [
   { value: "certified", label: "官方指标" },
   { value: "views", label: "官方视图" },
-  { value: "artifacts", label: "已存卡片" },
+  { value: "artifacts", label: "已存视图" },
   { value: "sources", label: "数据源" },
 ] as const;
 

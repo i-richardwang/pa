@@ -91,7 +91,7 @@ function DriftBody({
       { board_id: boardId, tile_id: tile.id, target },
       {
         onSuccess: () => {
-          toastManager.add({ type: "success", title: `已升级卡片《${tile.artifact.title}》` });
+          toastManager.add({ type: "success", title: `已升级视图《${tile.artifact.title}》` });
           onDone();
         },
         onError: (reason) =>
@@ -217,7 +217,7 @@ function DriftBody({
           ) : null}
         </div>
       ) : !canUpgrade ? (
-        <p className="text-secondary text-2xs">只有卡片所有者可以升级锁定版本。</p>
+        <p className="text-secondary text-2xs">只有视图所有者可以升级锁定版本。</p>
       ) : null}
     </>
   );

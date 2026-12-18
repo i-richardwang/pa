@@ -59,18 +59,18 @@ export function AddArtifactDialog({
 
   const description =
     reportBoard && sharedBoard
-      ? "共享的汇报看板仅允许添加团队共享，且逻辑、数据版本与观察时钟全部锁定的卡片。"
+      ? "共享的定稿汇报仅允许添加团队共享的「定格快照」视图（逻辑、数据版本与观察时点均锁定）。"
       : reportBoard
-        ? "汇报看板仅允许添加逻辑、数据版本与观察时钟全部锁定的卡片。"
+        ? "定稿汇报仅允许添加「定格快照」视图（逻辑、数据版本与观察时点均锁定）。"
         : sharedBoard
-          ? "共享画布只能放入团队共享的卡片。"
-          : "从已存卡片中选择一张放入画布。";
+          ? "团队共享看板只能放入团队共享的视图。"
+          : "从已存视图中选择一张放入看板。";
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogPopup className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>添加卡片</DialogTitle>
+          <DialogTitle>添加视图</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <DialogPanel className="grid gap-3">
@@ -80,9 +80,9 @@ export function AddArtifactDialog({
             </Alert>
           ) : null}
           <Input
-            aria-label="搜索已存卡片"
+            aria-label="搜索已存视图"
             onChange={(event) => setKeyword(event.target.value)}
-            placeholder="搜索已存卡片"
+            placeholder="搜索已存视图"
             size="sm"
             type="search"
             value={keyword}
@@ -91,7 +91,7 @@ export function AddArtifactDialog({
             <div className="flex flex-col gap-0.5 p-1">
               {artifacts.isPending ? <LoadingMark className="py-10" /> : null}
               {artifacts.data && visible.length === 0 ? (
-                <EmptyPanel text="没有可放入的已存卡片，先在工作台存一张卡片" />
+                <EmptyPanel text="没有可放入的已存视图，先在探索页存一张视图" />
               ) : null}
               {visible.map((artifact) => {
                 const locked = isArtifactFullyLocked(artifact);
@@ -112,9 +112,9 @@ export function AddArtifactDialog({
                       ) : null}
                     </div>
                     <Badge variant={locked ? "success" : "neutral"}>
-                      {locked ? "全锁定" : "动态"}
+                      {locked ? "定格快照" : "动态追踪"}
                     </Badge>
-                    <Badge>{artifact.visibility === "shared" ? "共享" : "私有"}</Badge>
+                    <Badge>{artifact.visibility === "shared" ? "团队共享" : "仅自己"}</Badge>
                   </button>
                 );
               })}
@@ -182,7 +182,7 @@ function MarkdownForm({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{initialText ? "编辑文本瓦片" : "添加文本瓦片"}</DialogTitle>
+        <DialogTitle>{initialText ? "编辑文本说明" : "添加文本说明"}</DialogTitle>
       </DialogHeader>
       <Form className="contents" onSubmit={handleSubmit}>
         <DialogPanel className="grid gap-3">

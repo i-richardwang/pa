@@ -30,7 +30,7 @@ export const Route = createFileRoute("/_app/units")({
       ]);
     }
   },
-  head: () => ({ meta: [{ title: "积木库 · PA 人员分析" }] }),
+  head: () => ({ meta: [{ title: "指标字典 · PA 人员分析" }] }),
   component: UnitsRoute,
 });
 

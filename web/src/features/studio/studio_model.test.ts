@@ -2,13 +2,18 @@ import { describe, expect, test } from "bun:test";
 import type { AgentSessionView, CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
   applyAgentEvent,
+  applySaveIntent,
   assistantTurn,
+  crystallizeAssistPrompt,
   defaultPinForm,
+  defaultRelativeClock,
+  inferSaveIntent,
   orgOverrideLabel,
   parseLiftParamDrafts,
   parseMetricsParam,
   saveArtifactInput,
   suggestAssertion,
+  suggestTileSize,
   turnsFromSession,
   userTurn,
   validateStudioSearch,
@@ -117,6 +122,70 @@ describe("studio_model", () => {
         relative: { kind: "trailing", count: 12, unit: "month" },
       }).relative_clock,
     ).toEqual({ kind: "trailing", count: 12, unit: "month" });
+  });
+
+  test("applySaveIntent 与 inferSaveIntent 支持动态追踪与定格快照双意图及自动匹配相对时钟", () => {
+    const certifiedPayload = {
+      ...payload,
+      trust_badge: "certified" as const,
+      clock: { kind: "range" as const, from: "2026-06", to: "2026-11", grain: "month" as const },
+      meta: { clock_points: ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"] },
+    } as unknown as CrystalBoxPayload;
+    expect(defaultRelativeClock(certifiedPayload)).toEqual({
+      kind: "trailing",
+      count: 6,
+      unit: "month",
+    });
+
+    const base = defaultPinForm(certifiedPayload);
+    const dynamic = applySaveIntent(base, "dynamic", certifiedPayload);
+    expect(dynamic.logic_mode).toBe("follow");
+    expect(dynamic.vintage_mode).toBe("latest");
+    expect(dynamic.clock_mode).toBe("relative");
+    expect(dynamic.relative).toEqual({ kind: "trailing", count: 6, unit: "month" });
+    expect(inferSaveIntent(dynamic)).toBe("dynamic");
+
+    const snapshot = applySaveIntent(dynamic, "snapshot", certifiedPayload);
+    expect(snapshot.logic_mode).toBe("pinned");
+    expect(snapshot.vintage_mode).toBe("pinned");
+    expect(snapshot.clock_mode).toBe("fixed");
+    expect(inferSaveIntent(snapshot)).toBe("snapshot");
+
+    expect(inferSaveIntent({ ...snapshot, vintage_mode: "latest" })).toBe("custom");
+
+    // Non-certified (derived/draft) cards stay logic-pinned in dynamic mode so server never rejects them.
+    const derivedDynamic = applySaveIntent(defaultPinForm(payload), "dynamic", payload);
+    expect(derivedDynamic.logic_mode).toBe("pinned");
+    expect(derivedDynamic.vintage_mode).toBe("latest");
+    expect(derivedDynamic.clock_mode).toBe("relative");
+    expect(inferSaveIntent(derivedDynamic, "derived")).toBe("dynamic");
+    expect(inferSaveIntent(derivedDynamic, "certified")).toBe("custom");
+  });
+
+  test("suggestTileSize 根据标量、宽表与图表自动匹配看板瓦片宽度", () => {
+    const kpi = {
+      ...payload,
+      columns: [
+        { key: "hc", title: "在职人数", scalar: "number", role: "measure", suppressible: true },
+      ],
+      rows: [{ hc: { value: 1200 } }],
+    } as unknown as CrystalBoxPayload;
+    expect(suggestTileSize(kpi)).toEqual({ w: 4, h: 4 });
+
+    const wide = {
+      ...payload,
+      columns: [
+        { key: "org", title: "组织", scalar: "string", role: "dimension", suppressible: false },
+        { key: "m1", title: "人数", scalar: "number", role: "measure", suppressible: true },
+        { key: "m2", title: "FTE", scalar: "number", role: "measure", suppressible: true },
+        { key: "m3", title: "离职率", scalar: "number", role: "measure", suppressible: true },
+        { key: "m4", title: "敬业度", scalar: "number", role: "measure", suppressible: true },
+      ],
+    } as unknown as CrystalBoxPayload;
+    expect(suggestTileSize(wide)).toEqual({ w: 12, h: 8 });
+    expect(suggestTileSize(payload)).toEqual({ w: 6, h: 8 });
+    expect(crystallizeAssistPrompt(payload)).toContain("在职人数");
+    expect(crystallizeAssistPrompt(payload)).toContain("domain");
   });
 
   test("suggestAssertion 跳过被抑制单元格并以时点与维度定位行", () => {

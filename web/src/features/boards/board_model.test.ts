@@ -7,8 +7,12 @@ import {
   EMPTY_VIEWPORT,
   filterBoards,
   isArtifactFullyLocked,
+  moveTile,
   nextTileLayout,
+  reflowTiles,
   resizeTile,
+  TILE_WIDTHS,
+  type TileInput,
   tileGridStyle,
   tileRunInput,
   toTileInputs,
@@ -34,6 +38,28 @@ describe("board_model", () => {
       gridColumn: "7 / span 6",
       gridRow: "9 / span 4",
     });
+    expect(TILE_WIDTHS.some((opt) => opt.w === 3)).toBe(true);
+  });
+
+  test("reflowTiles 与 moveTile 保持 12 列无重叠排布并支持前移与后移", () => {
+    const tiles: TileInput[] = [
+      { id: "t1", kind: "artifact", artifact_id: "a1", layout: layout(0, 0, 3, 4) },
+      { id: "t2", kind: "artifact", artifact_id: "a2", layout: layout(3, 0, 6, 8) },
+      { id: "t3", kind: "artifact", artifact_id: "a3", layout: layout(0, 8, 6, 8) },
+    ];
+    expect(reflowTiles(tiles).map((t) => [t.id, t.layout])).toEqual([
+      ["t1", layout(0, 0, 3, 4)],
+      ["t2", layout(3, 0, 6, 8)],
+      ["t3", layout(0, 8, 6, 8)],
+    ]);
+    const moved = moveTile(tiles, "t3", "prev");
+    expect(moved.map((t) => [t.id, t.layout])).toEqual([
+      ["t1", layout(0, 0, 3, 4)],
+      ["t3", layout(3, 0, 6, 8)],
+      ["t2", layout(0, 8, 6, 8)],
+    ]);
+    expect(moveTile(tiles, "t1", "prev").map((t) => t.id)).toEqual(["t1", "t2", "t3"]);
+    expect(moveTile(tiles, "t3", "next").map((t) => t.id)).toEqual(["t1", "t2", "t3"]);
   });
 
   test("toTileInputs 保留瓦片 id 并丢弃无权读取的卡片瓦片", () => {
@@ -119,7 +145,7 @@ describe("board_model", () => {
     });
   });
 
-  test("isArtifactFullyLocked 与 artifactBlockReason 按共享画布与定稿汇报拦截不合规卡片", () => {
+  test("isArtifactFullyLocked 与 artifactBlockReason 按团队共享看板与定稿汇报拦截不合规视图", () => {
     const lockedShared = {
       visibility: "shared" as const,
       logic_pin: { mode: "pinned" as const },
@@ -136,11 +162,11 @@ describe("board_model", () => {
     expect(isArtifactFullyLocked(unlockedShared)).toBe(false);
     expect(artifactBlockReason(lockedShared, { sharedBoard: true, reportBoard: true })).toBeNull();
     expect(artifactBlockReason(lockedPrivate, { sharedBoard: true, reportBoard: false })).toContain(
-      "私有卡片",
+      "私有视图",
     );
     expect(
       artifactBlockReason(unlockedShared, { sharedBoard: false, reportBoard: true }),
-    ).toContain("全部锁定");
+    ).toContain("定格快照");
     expect(
       artifactBlockReason(unlockedShared, { sharedBoard: true, reportBoard: false }),
     ).toBeNull();

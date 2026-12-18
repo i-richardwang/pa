@@ -189,7 +189,7 @@ async function login(page, path, email) {
 }
 
 async function verifyUnitsStudioAndDrilldown(page) {
-  await page.getByRole("tablist", { name: "积木库" }).waitFor();
+  await page.getByRole("tablist", { name: "指标字典" }).waitFor();
   const unitRow = page.getByRole("row").filter({ hasText: "active_headcount@1" });
   await button(unitRow, "运行").click();
   await page.waitForURL(
@@ -233,11 +233,18 @@ async function verifyUnitsStudioAndDrilldown(page) {
   await page.keyboard.press("Escape");
   await sheet.waitFor({ state: "hidden" });
 
-  await button(stage, "存为卡片").click();
-  const dialog = page.getByRole("dialog", { name: "存为卡片" });
-  await dialog.getByLabel("卡片标题").fill(savedTitle);
+  await button(stage, "存为视图").click();
+  const dialog = page.getByRole("dialog", { name: "存为视图" });
+  await dialog.getByLabel("视图名称").fill(savedTitle);
+  // Exercise 2-intent cards + Advanced 3-pin disclosure, then lock as shared snapshot for report board checks.
+  await dialog.getByRole("button", { name: /动态追踪/ }).click();
+  await dialog.getByRole("button", { name: /定格快照/ }).click();
+  const advancedToggle = dialog.getByRole("button", { name: /高级设置/ });
+  await advancedToggle.click();
+  await dialog.getByText("锁定当前逻辑版本", { exact: true }).waitFor();
+  await dialog.getByText("锁定当前数据发布", { exact: true }).waitFor();
   await dialog.getByRole("radio", { name: "团队共享" }).click();
-  await button(dialog, "保存卡片").click();
+  await button(dialog, "保存视图").click();
   await dialog.waitFor({ state: "hidden" });
 
   await page.goto("/units?tab=artifacts");
@@ -282,16 +289,18 @@ async function verifyAgentForkBaselineAndCrystallize(page, baseURL) {
   );
   await baselinePanel.getByText(/官方 v1《在职人数》/).waitFor();
 
-  // Admin crystallizes the derived card into an official certified unit and verifies it in /units.
-  await button(stage, "凝结为官方积木").click();
-  const crystDialog = page.getByRole("dialog", { name: "凝结为官方积木" });
-  await crystDialog.getByLabel("积木标识（小写 snake_case）").fill(crystallizedUnitId);
-  await crystDialog.getByLabel("标题").fill(crystallizedUnitTitle);
+  // Admin crystallizes the derived card into an official certified metric with domain and verifies it in /units.
+  await button(stage, "沉淀为官方指标").click();
+  const crystDialog = page.getByRole("dialog", { name: "沉淀为官方指标" });
+  await crystDialog.getByLabel("指标名称").fill(crystallizedUnitTitle);
+  await crystDialog.getByLabel("所属业务域").fill("区域专题");
   await crystDialog.getByLabel("口径说明（可选）").fill("基于官方在职人数派生的上海地区在职人数");
+  await crystDialog.getByLabel("指标标识（小写 snake_case）").fill(crystallizedUnitId);
   await button(crystDialog, "认证并发布").click();
   await crystDialog.waitFor({ state: "hidden" });
 
   await page.goto("/units");
+  await button(page, "区域专题").click();
   const newUnitRow = page.getByRole("row").filter({ hasText: crystallizedUnitTitle });
   await newUnitRow.waitFor();
   await newUnitRow.getByText(`${crystallizedUnitId}@1.0.0`).waitFor();
@@ -527,21 +536,82 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await page.getByRole("link", { name: dashboard.title }).click();
   await page.waitForURL(`/boards/${dashboard.id}`);
   const tile = page.getByRole("region", { name: "各组织在职人数" });
-  await readyCard(tile).getByRole("heading").first().waitFor();
+  await tile.getByRole("heading", { name: "各组织在职人数" }).waitFor();
+  await readyCard(tile).waitFor();
+  assert.equal(
+    await readyCard(tile).locator("h2").count(),
+    0,
+    "Executive board tile must not render duplicate card title heading inside article",
+  );
+  assert.equal(
+    await readyCard(tile).getByText("数据发布").count(),
+    0,
+    "Executive board tile must not repeat publication vintage pill on every tile",
+  );
+  await page
+    .getByText(/^数据版本 /)
+    .first()
+    .waitFor();
+
+  // On-demand tile controls toggle via RowMenu.
+  await tile.getByRole("button", { name: "卡片操作：各组织在职人数" }).click();
+  await page.getByRole("menuitem", { name: "调整时点与维度" }).click();
+  await readyCard(tile)
+    .getByRole("button", { name: /观察时点|近 6 月趋势/ })
+    .first()
+    .waitFor();
 
   await page.getByRole("switch", { name: "查看最新版本" }).click();
-  await readyCard(tile).getByRole("heading").first().waitFor();
+  await readyCard(tile).waitFor();
   await button(page, "重置").click();
 
-  await button(page, "添加卡片").first().click();
-  const addDialog = page.getByRole("dialog", { name: "添加卡片" });
-  await addDialog.getByLabel("搜索已存卡片").fill("验收卡片");
+  await button(page, "添加视图").first().click();
+  const addDialog = page.getByRole("dialog", { name: "添加视图" });
+  await addDialog.getByLabel("搜索已存视图").fill("验收卡片");
   await addDialog.getByRole("button", { name: new RegExp(savedTitle) }).click();
   await addDialog.waitFor({ state: "hidden" });
   await readyCard(page.getByRole("region", { name: savedTitle })).waitFor();
 
+  // Exercise 1-click Pin to Board from Studio directly onto the dashboard, then reorder the tile.
+  const pinnedTitle = "验收直钉视图 · 在职人数";
+  await page.goto("/studio?unit=active_headcount");
+  const studioStage = page.getByRole("main", { name: "卡片舞台" });
+  await readyCard(studioStage).waitFor();
+  await button(studioStage, "添加到看板").click();
+  const pinDialog = page.getByRole("dialog", { name: "添加到看板" });
+  await pinDialog.getByLabel("视图标题").fill(pinnedTitle);
+  await pinDialog.getByRole("button", { name: new RegExp(dashboard.title) }).click();
+  await button(pinDialog, "确认添加").click();
+  await pinDialog.waitFor({ state: "hidden" });
+
+  await page.goto(`/boards/${dashboard.id}`);
+  const pinnedTile = page.getByRole("region", { name: pinnedTitle });
+  await readyCard(pinnedTile).waitFor();
+  const orderBefore = await page.locator("section[aria-label] > header > h3").allInnerTexts();
+  const idxBefore = orderBefore.indexOf(pinnedTitle);
+  assert.ok(idxBefore > 0, "Pinned tile should start after existing tiles");
+  await pinnedTile.getByRole("button", { name: `卡片操作：${pinnedTitle}` }).click();
+  await page.getByRole("menuitem", { name: "前移" }).click();
+  await page.waitForFunction(
+    ({ title, expectedIdx }) => {
+      const titles = [...document.querySelectorAll("section[aria-label] > header > h3")].map((el) =>
+        el.textContent?.trim(),
+      );
+      return titles.indexOf(title) === expectedIdx;
+    },
+    { title: pinnedTitle, expectedIdx: idxBefore - 1 },
+  );
+  await page.reload();
+  await readyCard(page.getByRole("region", { name: pinnedTitle })).waitFor();
+  const orderAfterReload = await page.locator("section[aria-label] > header > h3").allInnerTexts();
+  assert.equal(
+    orderAfterReload.indexOf(pinnedTitle),
+    idxBefore - 1,
+    "Reordered board tile position must persist across reload",
+  );
+
   await button(page, "添加文本").click();
-  const textDialog = page.getByRole("dialog", { name: "添加文本瓦片" });
+  const textDialog = page.getByRole("dialog", { name: "添加文本说明" });
   await textDialog
     .getByLabel("内容（支持 Markdown）")
     .fill('**验收文本**\n\n<img src="x" onerror="window.__pwned = true">');
@@ -561,8 +631,8 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await readyCard(page.getByRole("region", { name: "编制缺口（定稿）" })).waitFor();
   assert.equal(await button(page, "冻结为汇报").count(), 0);
 
-  await button(page, "添加卡片").first().click();
-  const reportAddDialog = page.getByRole("dialog", { name: "添加卡片" });
+  await button(page, "添加视图").first().click();
+  const reportAddDialog = page.getByRole("dialog", { name: "添加视图" });
   const unlockedChoice = reportAddDialog.getByRole("button", { name: /各组织在职人数/ }).first();
   await unlockedChoice.waitFor();
   assert.equal(
@@ -584,18 +654,18 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   // Real freezeAsReport copy-on-write isolation: freeze a dashboard sharing the live artifact,
   // verify the frozen board becomes a report, and verify the original dashboard & live artifact stay live.
   await page.goto("/boards");
-  await button(page, "新建画布").first().click();
-  const createDialog = page.getByRole("dialog", { name: "新建画布" });
+  await button(page, "新建看板").first().click();
+  const createDialog = page.getByRole("dialog", { name: "新建看板" });
   await createDialog.getByRole("textbox").first().fill("验收冻结画布");
   await createDialog.getByRole("radio", { name: /团队共享/ }).click();
   await button(createDialog, "创建").click();
   await page.waitForURL(/\/boards\/[^/?]+$/);
   const freezeBoardUrl = new URL(page.url()).pathname;
-  await page.getByText("画布还是空的").waitFor();
+  await page.getByText("看板还是空的").waitFor();
 
-  await button(page, "添加卡片").first().click();
-  const pickLiveDialog = page.getByRole("dialog", { name: "添加卡片" });
-  await pickLiveDialog.getByLabel("搜索已存卡片").fill("各组织在职人数");
+  await button(page, "添加视图").first().click();
+  const pickLiveDialog = page.getByRole("dialog", { name: "添加视图" });
+  await pickLiveDialog.getByLabel("搜索已存视图").fill("各组织在职人数");
   await pickLiveDialog
     .getByRole("button", { name: /各组织在职人数/ })
     .first()
@@ -613,7 +683,7 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
 
   // Original seeded dynamic dashboard still remains live (not mutated).
   await page.goto(`/boards/${dashboard.id}`);
-  await page.getByText("动态画布").first().waitFor();
+  await page.getByText("经营看板").first().waitFor();
   assert.equal(await button(page, "冻结为汇报").count(), 1);
   await readyCard(page.getByRole("region", { name: "各组织在职人数" })).waitFor();
 
@@ -622,11 +692,11 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   const headcountArtifacts = page.getByRole("row").filter({ hasText: "各组织在职人数" });
   await headcountArtifacts.nth(1).waitFor();
   await headcountArtifacts
-    .filter({ hasText: "跟随 active_headcount · 最新数据 · 相对时点" })
+    .filter({ hasText: /跟随 (在职人数|active_headcount) · 最新数据 · 相对时点/ })
     .first()
     .waitFor();
   await headcountArtifacts
-    .filter({ hasText: /active_headcount@1 · / })
+    .filter({ hasText: /(在职人数 v1|active_headcount@1) · / })
     .first()
     .waitFor();
 
@@ -696,7 +766,7 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
   await admin.goto("/admin?tab=audit");
   await admin.getByRole("heading", { name: "调用明细" }).waitFor();
   await admin
-    .getByRole("cell", { name: /^(分析|存为卡片)$/ })
+    .getByRole("cell", { name: /^(分析|存为视图)$/ })
     .first()
     .waitFor();
 

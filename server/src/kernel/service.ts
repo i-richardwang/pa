@@ -12,6 +12,7 @@ import {
   CSV_MIME_TYPE,
   diagnostic,
   diffUnits,
+  DomainSchema,
   executeUnit,
   fork,
   formatHybridUnit,
@@ -206,6 +207,7 @@ export const crystallizeInput = z
     query: jsonish.optional(),
     id: ident,
     title: z.string().min(1).max(200),
+    domain: DomainSchema.optional(),
     description: z.string().max(2000).optional(),
     version: z.string().min(1).max(40),
     lift_params: z.array(liftParamInput).default([]),
@@ -1781,6 +1783,7 @@ export class KernelService {
       const sealed = crystallizeUnit(unit, {
         id: input.id,
         title: input.title,
+        ...(input.domain !== undefined && { domain: input.domain }),
         version: input.version,
         lift_params: input.lift_params,
         assertions,

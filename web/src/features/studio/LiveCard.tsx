@@ -201,6 +201,8 @@ export function LiveCard({
   onAskAgent,
   orgOverride,
   onDrillGroup,
+  variant = "default",
+  showControls,
   busyExternal = false,
   footer,
 }: {
@@ -214,6 +216,8 @@ export function LiveCard({
     nextKey: string;
     nextTitle: string;
   }) => void;
+  variant?: "default" | "tile";
+  showControls?: boolean;
   busyExternal?: boolean;
   footer?: ReactNode;
 }): ReactElement {
@@ -364,8 +368,10 @@ export function LiveCard({
         onEditParam={(name, value) => runEdit({ params: { ...payload.params, [name]: value } })}
         onExportCsv={handleExport}
         onRemoveFilter={canSliceView ? handleRemoveFilter : undefined}
-        onToggleFullscreen={() => setFullscreen((value) => !value)}
+        onToggleFullscreen={variant === "tile" ? undefined : () => setFullscreen((value) => !value)}
         payload={payload}
+        showControls={showControls}
+        variant={variant}
       />
       {footer}
       <RecordsSheet onClose={() => setDrill(null)} target={drill} />

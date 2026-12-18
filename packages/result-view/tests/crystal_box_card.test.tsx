@@ -714,3 +714,41 @@ test("重算中保留原图表并禁用操作，操作失败以可关闭提示�
   const notice = renderHtml(<CrystalBoxCard payload={pointCard} actionNotice="已复制调整上下文" />);
   expect(notice).toContain("已复制调整上下文");
 });
+
+test("tile 变体去除重复标题框与常规数据版本噪音，仅按需展开筛选控件并保留异常治理提示", () => {
+  const tileHtml = renderHtml(
+    <CrystalBoxCard
+      payload={pointCard}
+      variant="tile"
+      onEditClock={() => undefined}
+      onEditParam={() => undefined}
+    />,
+  );
+  expect(tileHtml).toContain('data-trust="certified"');
+  expect(tileHtml).not.toContain("<h2");
+  expect(tileHtml).not.toContain("数据发布");
+  expect(tileHtml).not.toContain("近 6 月趋势");
+  expect(tileHtml).toContain("口径说明");
+
+  const withControlsHtml = renderHtml(
+    <CrystalBoxCard
+      payload={pointCard}
+      variant="tile"
+      showControls
+      onEditClock={() => undefined}
+      onEditParam={() => undefined}
+    />,
+  );
+  expect(withControlsHtml).toContain("近 6 月趋势");
+
+  const suppressedHtml = renderHtml(
+    <CrystalBoxCard
+      payload={{
+        ...pointCard,
+        meta: { ...pointCard.meta, suppressed_cell_count: 3 },
+      }}
+      variant="tile"
+    />,
+  );
+  expect(suppressedHtml).toContain("已按最小样本量隐藏 3 个单元格");
+});

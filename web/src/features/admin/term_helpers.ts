@@ -15,7 +15,7 @@ export type TermMemberOption = {
 export const TERM_MEMBER_KIND_LABELS: Record<TermMemberKind, string> = {
   source: "数据源",
   column: "字段",
-  unit: "官方积木",
+  unit: "官方指标",
 };
 
 export function parseTermAliases(raw: string): string[] {
