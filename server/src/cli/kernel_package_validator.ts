@@ -287,6 +287,49 @@ interface Bound {
   manifest: PublicationManifest;
 }
 
+async function verifyOrderedDomains(
+  conn: Awaited<ReturnType<DuckDBInstance["connect"]>>,
+  catalog: Catalog,
+  issues: PackageIssue[],
+  scopePrefix = "",
+): Promise<void> {
+  const checkedTables = new Set<string>();
+  for (const source of Object.values(catalog.sources)) {
+    const isParquet = source.table_ref.endsWith(".parquet");
+    const from = isParquet
+      ? "read_parquet($1)"
+      : source.table_ref.split(".").map(quoteIdent).join(".");
+    const paramOffset = isParquet ? 2 : 1;
+    for (const [colName, colSpec] of Object.entries(source.columns)) {
+      const allowed = colSpec.ordered_values;
+      if (!allowed?.length) continue;
+      const dedupeKey = `${source.table_ref}\0${colName}\0${allowed.join("\0")}`;
+      if (checkedTables.has(dedupeKey)) continue;
+      checkedTables.add(dedupeKey);
+      const col = quoteIdent(colName);
+      const placeholders = allowed.map((_, i) => `$${i + paramOffset}`).join(", ");
+      const params = isParquet ? [source.table_ref, ...allowed] : [...allowed];
+      const scope = `${scopePrefix}数据源 ${source.id} · 列 ${colName}`;
+      const rows = await attempt(issues, scope, async () => {
+        const reader = await conn.runAndReadAll(
+          `SELECT ${col} AS bad_val, count(*) AS n FROM ${from} WHERE ${col} IS NOT NULL AND ${col} NOT IN (${placeholders}) GROUP BY 1 ORDER BY 2 DESC, 1 ASC LIMIT 5`,
+          params,
+        );
+        return reader.getRowObjectsJson();
+      });
+      if (rows?.length) {
+        const offenders = rows.map((r) => `「${String(r.bad_val)}」(${Number(r.n)}行)`).join("、");
+        issues.push({
+          scope,
+          code: "DOMAIN_VIOLATION",
+          message: `物理数据包含未在 ordered_values 封闭枚举域中登记的取值：${offenders}`,
+          suggestion: `清洗数据或补充 catalog.yml 中 ${colName}.ordered_values；若为开放文本列请移除 ordered_values`,
+        });
+      }
+    }
+  }
+}
+
 /** Catalog bound to `dataDir/current`, stamped with verified physical types, and its manifest. */
 async function bindPublication(
   instance: DuckDBInstance,
@@ -313,6 +356,12 @@ async function bindPublication(
   const manifest = await attempt(issues, scope, () => normalizeManifest(raw, catalog));
   if (!manifest) return undefined;
   await verifyWatermarks(instance, catalog, manifest, files, issues);
+  const conn = await instance.connect();
+  try {
+    await verifyOrderedDomains(conn, catalog, issues);
+  } finally {
+    conn.closeSync();
+  }
   report.publication = { vintage: manifest.vintage, verified_files: verified };
   return { catalog, manifest };
 }
@@ -544,6 +593,7 @@ async function verifyFixtures(
             };
           }
           fixtureCatalog = await stampPhysicalTypes(duck, { sources: fixtureSources });
+          await verifyOrderedDomains(conn, fixtureCatalog, report.issues, `${scope} · `);
         } catch (error) {
           report.issues.push({
             scope,
@@ -941,7 +991,7 @@ export function formatKernelReport(report: KernelPackageReport): string {
       : []),
     ...(publication
       ? [
-          `  已核验发布清单水位线、${publication.verified_files} 个文件 SHA-256 与全部声明列的 Parquet 物理类型`,
+          `  已核验发布清单水位线、${publication.verified_files} 个文件 SHA-256、全部声明列的 Parquet 物理类型与封闭枚举域`,
         ]
       : []),
   ].join("\n");

@@ -696,20 +696,48 @@ function compileStep(raw: unknown, index: number): GraphNode {
         alias(raw, id, ["cols", "columns"]),
         id,
         "cols",
-        '写作 ["col", "col as alias"]',
+        '写作 ["col", "col as alias"] 或 ["param(group_by)", "metric"]',
       );
       if (!Array.isArray(cols))
-        throw syntax(id, `步骤「${id}」的 cols 必须是数组`, '写作 ["col", "col as alias"]');
+        throw syntax(
+          id,
+          `步骤「${id}」的 cols 必须是数组`,
+          '写作 ["col", "col as alias"] 或 ["param(group_by)", "metric"]',
+        );
+      let columnsParam: string | undefined;
+      const items: SelectItem[] = [];
+      for (const c of cols) {
+        if (typeof c === "string") {
+          const p = paramToken(c);
+          if (p) {
+            if (columnsParam)
+              throw syntax(
+                id,
+                `步骤「${id}」的 cols 最多引用一个 dimensions 参数`,
+                "合并为一个 dimensions 参数传入",
+              );
+            columnsParam = p;
+            continue;
+          }
+          const m = /^\s*(\S+)(?:\s+as\s+(\S+))?\s*$/i.exec(c);
+          if (!m) throw syntax(id, `选择列「${c}」格式不合法`, '写作 "col" 或 "col as alias"');
+          items.push(m[2] ? { column: m[1]!, as: m[2] } : { column: m[1]! });
+        } else {
+          items.push(c as SelectItem);
+        }
+      }
+      if (!columnsParam && items.length === 0)
+        throw syntax(
+          id,
+          `步骤「${id}」的 cols 不能为空`,
+          '至少保留一列，例如 ["param(group_by)", "metric"]',
+        );
       return {
         ...base,
         op: "select",
         input: from() as string,
-        columns: cols.map((c) => {
-          if (typeof c !== "string") return c as SelectItem;
-          const m = /^\s*(\S+)(?:\s+as\s+(\S+))?\s*$/i.exec(c);
-          if (!m) throw syntax(id, `选择列「${c}」格式不合法`, '写作 "col" 或 "col as alias"');
-          return m[2] ? { column: m[1]!, as: m[2] } : { column: m[1]! };
-        }),
+        columns: items,
+        ...(columnsParam ? { columns_param: columnsParam } : {}),
       };
     }
     case "derive":
@@ -1208,9 +1236,12 @@ function formatStep(node: GraphNode): HybridStep {
         ...base,
         op: "select",
         from: node.input,
-        cols: node.columns.map((c) =>
-          c.title !== undefined ? c : c.as !== undefined ? `${c.column} as ${c.as}` : c.column,
-        ),
+        cols: [
+          ...(node.columns_param ? [`param(${node.columns_param})`] : []),
+          ...node.columns.map((c) =>
+            c.title !== undefined ? c : c.as !== undefined ? `${c.column} as ${c.as}` : c.column,
+          ),
+        ],
       };
     case "derive":
       return {

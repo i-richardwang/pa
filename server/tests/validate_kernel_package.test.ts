@@ -408,4 +408,33 @@ test("validateKernelPackage runs fixtures in static mode, allows invariant/fixtu
     );
     const piiBlocked = await validateKernelPackage(pkg);
     assert.deepEqual(piiBlocked.issues, []);
+
+    // Out-of-domain value inside a synthetic fixture table fails closed with DOMAIN_VIOLATION.
+    await writeFile(
+      join(fixturesDir, "edge_cases.yml"),
+      [
+        "id: edge_cases",
+        "tables:",
+        "  employee_snapshot:",
+        '    - { period_month: "2026-11-01", employee_id: "E1", employee_name: "甲", organization_name: "A部", department_id: "d1", department_id_path: "/a/d1/", job_level_band: "非法职级", fte: 1 }',
+        "cases:",
+        "  - id: c1",
+        "    description: 夹具中出现封闭枚举域外值应报 DOMAIN_VIOLATION",
+        "    unit_id: active_headcount",
+        '    clock: { kind: point, at: "2026-11" }',
+        "    expect_row_count: 1",
+      ].join("\n"),
+    );
+    const badFixtureDomain = await validateKernelPackage(pkg);
+    assert.ok(issue(badFixtureDomain, "DOMAIN_VIOLATION", "fixtures/edge_cases.yml"));
+
+    // Live Parquet physical data is verified against catalog ordered_values too.
+    if (HAS_DEMO_DATA) {
+      await rm(join(fixturesDir, "edge_cases.yml"));
+      await edit(join(pkg, "catalog.yml"), (t) => t.replace("        - 中级\n", ""));
+      const badParquetDomain = await validateKernelPackage(pkg, data);
+      assert.ok(
+        issue(badParquetDomain, "DOMAIN_VIOLATION", "数据源 employee_snapshot · 列 job_level_band"),
+      );
+    }
   }));

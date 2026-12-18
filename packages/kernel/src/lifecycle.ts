@@ -583,11 +583,13 @@ function addedDescription(
         category: "join",
         text: `+ 按「${n.entity_col}」补充存续流「${n.source}」的状态${n.horizon_guard ? `（观测期 ${n.horizon_guard.amount} ${n.horizon_guard.unit}）` : ""}`,
       };
-    case "select":
-      return {
-        category: "node",
-        text: `+ 裁剪输出字段：${n.columns.map((c) => (c.as ? `${c.column} → ${c.as}` : c.column)).join("、")}`,
-      };
+    case "select": {
+      const items = [
+        ...(n.columns_param ? [`param(${n.columns_param})`] : []),
+        ...n.columns.map((c) => (c.as ? `${c.column} → ${c.as}` : c.column)),
+      ];
+      return { category: "node", text: `+ 裁剪输出字段：${items.join("、")}` };
+    }
     case "derive":
       return {
         category: "derive",

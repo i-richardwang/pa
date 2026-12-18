@@ -199,6 +199,8 @@ export interface SelectNode extends NodeBase {
   op: "select";
   input: string;
   columns: SelectItem[];
+  /** Optional `dimensions` parameter expanded as pass-through columns before `columns`. */
+  columns_param?: string;
 }
 export interface DerivedColumn {
   expr: Expr;
@@ -483,164 +485,172 @@ const derivedColumns = z.record(
   z.strictObject({ expr: ExprSchema, title: z.string().optional(), quantity: quantity.optional() }),
 );
 const joinKeys = z.array(z.strictObject({ left: columnRef, right: columnRef }));
-const GraphNodeSchema: z.ZodType<GraphNode> = z.discriminatedUnion("op", [
-  z.strictObject({
-    ...base,
-    op: z.literal("scan"),
-    source: ident,
-    time: TimeBindingSchema,
-    alias_org_context: z.string().min(1).optional(),
-  }),
-  z.strictObject({
-    ...base,
-    op: z.literal("survey_summarize"),
-    source: ident,
-    time: TimeBindingSchema,
-    where: ExprSchema.optional(),
-    answer_derive: derivedColumns.optional(),
-    group_by: z.array(columnRef),
-    group_by_param: ident.optional(),
-    measures: z.record(userIdent, MeasureSpecSchema),
-    alias_org_context: z.string().min(1).optional(),
-  }),
-  z.strictObject({
-    ...base,
-    op: z.literal("attach_survival"),
-    input: nodeId,
-    source: ident,
-    time: TimeBindingSchema,
-    entity_col: columnRef,
-    extra_on: joinKeys.optional(),
-    right_prefix: userIdent.optional(),
-    horizon_guard: HorizonGuardSchema.optional(),
-  }),
-  z.strictObject({
-    ...base,
-    op: z.literal("call"),
-    unit_id: ident,
-    version: z.string().min(1).optional(),
-    args: z.record(
-      ident,
-      z.union([
-        ExprSchema,
-        TimeExprSchema,
-        z.strictObject({
-          kind: z.literal("dimensions"),
-          columns: z
-            .array(userIdent)
-            .refine((xs) => new Set(xs).size === xs.length, "维度列表不能包含重复列名"),
-        }),
-      ]),
-    ),
-  }),
-  z.strictObject({ ...base, op: z.literal("filter"), input: nodeId, predicate: ExprSchema }),
-  z.strictObject({
-    ...base,
-    op: z.literal("select"),
-    input: nodeId,
-    columns: z
-      .array(
+const GraphNodeSchema: z.ZodType<GraphNode> = z
+  .discriminatedUnion("op", [
+    z.strictObject({
+      ...base,
+      op: z.literal("scan"),
+      source: ident,
+      time: TimeBindingSchema,
+      alias_org_context: z.string().min(1).optional(),
+    }),
+    z.strictObject({
+      ...base,
+      op: z.literal("survey_summarize"),
+      source: ident,
+      time: TimeBindingSchema,
+      where: ExprSchema.optional(),
+      answer_derive: derivedColumns.optional(),
+      group_by: z.array(columnRef),
+      group_by_param: ident.optional(),
+      measures: z.record(userIdent, MeasureSpecSchema),
+      alias_org_context: z.string().min(1).optional(),
+    }),
+    z.strictObject({
+      ...base,
+      op: z.literal("attach_survival"),
+      input: nodeId,
+      source: ident,
+      time: TimeBindingSchema,
+      entity_col: columnRef,
+      extra_on: joinKeys.optional(),
+      right_prefix: userIdent.optional(),
+      horizon_guard: HorizonGuardSchema.optional(),
+    }),
+    z.strictObject({
+      ...base,
+      op: z.literal("call"),
+      unit_id: ident,
+      version: z.string().min(1).optional(),
+      args: z.record(
+        ident,
+        z.union([
+          ExprSchema,
+          TimeExprSchema,
+          z.strictObject({
+            kind: z.literal("dimensions"),
+            columns: z
+              .array(userIdent)
+              .refine((xs) => new Set(xs).size === xs.length, "维度列表不能包含重复列名"),
+          }),
+        ]),
+      ),
+    }),
+    z.strictObject({ ...base, op: z.literal("filter"), input: nodeId, predicate: ExprSchema }),
+    z.strictObject({
+      ...base,
+      op: z.literal("select"),
+      input: nodeId,
+      columns: z.array(
         z.strictObject({
           column: columnRef,
           as: userIdent.optional(),
           title: z.string().optional(),
         }),
-      )
-      .min(1),
-  }),
-  z.strictObject({
-    ...base,
-    op: z.literal("derive"),
-    input: nodeId,
-    columns: derivedColumns,
-  }),
-  z.strictObject({
-    ...base,
-    op: z.literal("dedupe"),
-    input: nodeId,
-    partition_by: z.array(columnRef).min(1),
-    order_by: z.array(orderSpec),
-    keep: z.enum(["first", "last"]),
-  }),
-  z.strictObject({
-    ...base,
-    op: z.literal("join"),
-    left: nodeId,
-    right: nodeId,
-    join_type: z.enum(["inner", "left", "semi", "anti"]),
-    on: joinKeys,
-    on_param: ident.optional(),
-    right_prefix: userIdent.optional(),
-    org_attribution: z
-      .strictObject({
-        mode: z.enum(["left", "right", "explicit"]),
-        org_column: columnRef.optional(),
-        context_label: z.string().min(1).optional(),
-      })
-      .optional(),
-    horizon_guard: HorizonGuardSchema.optional(),
-  }),
-  z.strictObject({
-    ...base,
-    op: z.literal("window"),
-    input: nodeId,
-    partition_by: z.array(columnRef),
-    order_by: z.array(orderSpec),
-    functions: z.record(
-      userIdent,
-      z.strictObject({
-        fn: z.enum([
-          "row_number",
-          "rank",
-          "dense_rank",
-          "lag",
-          "lead",
-          "first_value",
-          "last_value",
-          "sum",
-          "avg",
-          "min",
-          "max",
-          "count",
-        ]),
-        column: columnRef.optional(),
-        offset: z.number().int().min(1).max(1000).optional(),
-        frame: z.enum(["running", "partition"]).optional(),
-        title: z.string().optional(),
-        quantity: quantity.optional(),
-      }),
-    ),
-  }),
-  z.strictObject({
-    ...base,
-    op: z.literal("aggregate"),
-    input: nodeId,
-    group_by: z.array(columnRef),
-    group_by_param: ident.optional(),
-    measures: z.record(userIdent, MeasureSpecSchema),
-  }),
-  z.strictObject({
-    ...base,
-    op: z.literal("union"),
-    inputs: z.array(nodeId).min(2),
-    mode: z.enum(["all", "distinct"]),
-  }),
-  z.strictObject({
-    ...base,
-    op: z.literal("sort_limit"),
-    input: nodeId,
-    order_by: z.array(orderSpec).min(1),
-    limit: z.number().int().min(1).max(1_000_000).optional(),
-  }),
-  z.strictObject({
-    ...base,
-    op: z.literal("transform_plugin"),
-    input: nodeId,
-    plugin_id: z.string().regex(/^[a-z][a-z0-9_.-]*$/),
-    config: z.record(z.string(), z.unknown()).optional(),
-    output_schema: z.record(userIdent, ColumnSpecSchema),
-  }),
-]);
+      ),
+      columns_param: ident.optional(),
+    }),
+    z.strictObject({
+      ...base,
+      op: z.literal("derive"),
+      input: nodeId,
+      columns: derivedColumns,
+    }),
+    z.strictObject({
+      ...base,
+      op: z.literal("dedupe"),
+      input: nodeId,
+      partition_by: z.array(columnRef).min(1),
+      order_by: z.array(orderSpec),
+      keep: z.enum(["first", "last"]),
+    }),
+    z.strictObject({
+      ...base,
+      op: z.literal("join"),
+      left: nodeId,
+      right: nodeId,
+      join_type: z.enum(["inner", "left", "semi", "anti"]),
+      on: joinKeys,
+      on_param: ident.optional(),
+      right_prefix: userIdent.optional(),
+      org_attribution: z
+        .strictObject({
+          mode: z.enum(["left", "right", "explicit"]),
+          org_column: columnRef.optional(),
+          context_label: z.string().min(1).optional(),
+        })
+        .optional(),
+      horizon_guard: HorizonGuardSchema.optional(),
+    }),
+    z.strictObject({
+      ...base,
+      op: z.literal("window"),
+      input: nodeId,
+      partition_by: z.array(columnRef),
+      order_by: z.array(orderSpec),
+      functions: z.record(
+        userIdent,
+        z.strictObject({
+          fn: z.enum([
+            "row_number",
+            "rank",
+            "dense_rank",
+            "lag",
+            "lead",
+            "first_value",
+            "last_value",
+            "sum",
+            "avg",
+            "min",
+            "max",
+            "count",
+          ]),
+          column: columnRef.optional(),
+          offset: z.number().int().min(1).max(1000).optional(),
+          frame: z.enum(["running", "partition"]).optional(),
+          title: z.string().optional(),
+          quantity: quantity.optional(),
+        }),
+      ),
+    }),
+    z.strictObject({
+      ...base,
+      op: z.literal("aggregate"),
+      input: nodeId,
+      group_by: z.array(columnRef),
+      group_by_param: ident.optional(),
+      measures: z.record(userIdent, MeasureSpecSchema),
+    }),
+    z.strictObject({
+      ...base,
+      op: z.literal("union"),
+      inputs: z.array(nodeId).min(2),
+      mode: z.enum(["all", "distinct"]),
+    }),
+    z.strictObject({
+      ...base,
+      op: z.literal("sort_limit"),
+      input: nodeId,
+      order_by: z.array(orderSpec).min(1),
+      limit: z.number().int().min(1).max(1_000_000).optional(),
+    }),
+    z.strictObject({
+      ...base,
+      op: z.literal("transform_plugin"),
+      input: nodeId,
+      plugin_id: z.string().regex(/^[a-z][a-z0-9_.-]*$/),
+      config: z.record(z.string(), z.unknown()).optional(),
+      output_schema: z.record(userIdent, ColumnSpecSchema),
+    }),
+  ])
+  .superRefine((node, ctx) => {
+    if (node.op === "select" && node.columns.length === 0 && node.columns_param === undefined)
+      ctx.addIssue({
+        code: "custom",
+        path: ["columns"],
+        message: "select 至少需保留一列或引用 dimensions 参数",
+      });
+  });
 
 export const ParamDefSchema: z.ZodType<ParamDef> = z.strictObject({
   name: ident,
@@ -1229,6 +1239,27 @@ export function instantiateCall(
         } else {
           diagnostics.push(missingArg(call, callee, name));
           dimBound = { ...node, on_param: `${prefix}${name}` };
+        }
+      } else if (node.op === "select" && node.columns_param) {
+        const name = node.columns_param;
+        const forward = dimForwards.get(name);
+        const cols = dimLiterals.get(name);
+        if (forward) dimBound = { ...node, columns_param: forward };
+        else if (cols) {
+          const { columns_param: _, ...rest } = node;
+          const staticPassthrough = new Set(
+            node.columns
+              .filter((item) => item.as === undefined || item.as === item.column)
+              .map((item) => item.column),
+          );
+          const dynamicItems: SelectItem[] = [];
+          for (const c of cols)
+            if (!staticPassthrough.has(c) && !dynamicItems.some((item) => item.column === c))
+              dynamicItems.push({ column: c });
+          dimBound = { ...rest, columns: [...dynamicItems, ...node.columns] };
+        } else {
+          diagnostics.push(missingArg(call, callee, name));
+          dimBound = { ...node, columns_param: `${prefix}${name}` };
         }
       }
       mapped = mapParamRefs(dimBound, mapExprParam, mapTimeParam, (name) => listDefaults.get(name));
