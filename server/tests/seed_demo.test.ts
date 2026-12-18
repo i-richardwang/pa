@@ -42,6 +42,9 @@ test("seed_demo seeds shared cards, a live dashboard, a frozen report and public
       assert.equal(artifacts.length, 6);
       assert.ok(artifacts.every((a) => a.visibility === "shared"));
 
+      assert.ok(artifacts.every((a) => a.view_spec?.metrics.every((m) => m.version === "1")));
+      assert.ok(artifacts.some((a) => a.view_spec?.id === "org_health_snapshot"));
+      assert.equal(runtime.kernel.store.certifiedUnitCount(), 0);
       const terms = runtime.terms.listAdmin(localAdmin);
       assert.equal(terms.length, 4);
       for (const term of terms)

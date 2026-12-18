@@ -1,0 +1,47 @@
+id: q12_q12_favorability
+title: Q12 第 12 题 · 学习与成长认同度
+domain: 组织氛围
+primary_measure: q12_favorability
+version: "1"
+status: certified
+space: certified
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
+steps:
+  - id: q12_summary
+    label: Q12 学习与成长认同度
+    op: survey_summarize
+    source: q12_survey
+    time: latest_on_or_before(clock)
+    answer_derive:
+      q12_top2:
+        expr: CASE WHEN q12_score >= 4 THEN 1 ELSE 0 END
+        title: Q12 高分认同（4-5分）
+    by:
+      - param(group_by)
+    measures:
+      q12_favorability:
+        op: safe_ratio
+        title: Q12 学习与成长认同度
+        numerator:
+          op: count
+          where: q12_top2 = 1
+        denominator:
+          op: count
+          where: q12_score IS NOT NULL
+output: q12_summary
+assertions:
+  - id: q12_favorability_product_tech_2026_09
+    description: 2026 年 9 月期产品与技术事业部 Q12 学习与成长认同度约 78.47%
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 产品与技术事业部
+    column: q12_favorability
+    expect: 0.784653
+    tolerance: 0.0001

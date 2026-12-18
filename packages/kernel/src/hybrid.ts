@@ -898,7 +898,7 @@ const UNIT_KEYS = [
   "invariants",
 ];
 
-function compileInvariants(raw: unknown): UnitInvariant[] | undefined {
+export function compileInvariants(raw: unknown): UnitInvariant[] | undefined {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw))
     throw syntax(

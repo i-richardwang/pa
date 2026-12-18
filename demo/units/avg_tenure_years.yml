@@ -1,0 +1,42 @@
+id: avg_tenure_years
+title: 平均司龄（年）
+domain: 人员规模
+primary_measure: avg_tenure_years
+version: "1"
+status: certified
+space: certified
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - job_level_band
+steps:
+  - id: base
+    label: 读取观察时点月末在职快照
+    op: scan
+    source: employee_snapshot
+    time: at(clock)
+  - id: by_level
+    label: 平均司龄（年）
+    op: aggregate
+    from: base
+    by:
+      - param(group_by)
+    measures:
+      avg_tenure_years:
+        op: avg
+        column: tenure_years
+        title: 平均司龄（年）
+output: by_level
+assertions:
+  - id: expert_avg_tenure_2026_11
+    description: 2026 年 11 月专家职级平均司龄约 10.75 年
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      job_level_band: 专家
+    column: avg_tenure_years
+    expect: 10.753577
+    tolerance: 0.0001

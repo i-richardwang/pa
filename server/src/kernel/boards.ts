@@ -136,6 +136,7 @@ const UNAVAILABLE_TILE = "该卡片已归档或当前账号无权访问";
 function sameArtifactPins(a: KernelArtifactRecord, b: KernelArtifactRecord): boolean {
   return (
     a.updated_at === b.updated_at &&
+    JSON.stringify(a.view_spec) === JSON.stringify(b.view_spec) &&
     JSON.stringify(a.logic_pin) === JSON.stringify(b.logic_pin) &&
     JSON.stringify(a.vintage_pin) === JSON.stringify(b.vintage_pin) &&
     JSON.stringify(a.clock_pin) === JSON.stringify(b.clock_pin)
@@ -377,18 +378,20 @@ export class KernelBoardService {
         )
           throw kernelErrors.conflict("画布卡片在定稿期间发生并发修改或已归档，请刷新后重试");
         const run = this.kernel.store.getRun(principal, card.run_id);
-        const unit =
-          run.unit.status !== "certified" && artifact.owner_id !== principal.userId
-            ? this.kernel.clonePersonalUnit(principal.userId, run.unit)
-            : run.unit;
+        const { unit, view_spec } =
+          artifact.owner_id !== principal.userId || run.view_spec
+            ? this.kernel.copyRunLogic(principal, run, liveBoard.visibility)
+            : run;
         const frozen = this.kernel.store.insertArtifact({
           id: randomUUID(),
           owner_id: principal.userId,
           title: artifact.title,
           ...(artifact.description && { description: artifact.description }),
           visibility: liveBoard.visibility,
+          view_spec,
           logic_pin: {
             ...artifact.logic_pin,
+            params: run.params,
             mode: "pinned",
             unit_id: unit.id,
             unit_version: unit.version,
@@ -482,7 +485,9 @@ export class KernelBoardService {
     });
     const latest = ranCard(latestRun, "最新口径与账本下的卡片无法在当前权限与治理策略下运行");
     const diff =
-      pinned.unit_id === latest.unit_id && pinned.unit_version === latest.unit_version
+      pinned.unit_id === latest.unit_id &&
+      pinned.unit_version === latest.unit_version &&
+      JSON.stringify(pinned.view_spec?.metrics) === JSON.stringify(latest.view_spec?.metrics)
         ? undefined
         : await this.kernel.diffArtifactRuns(principal, artifact.id, pinned.run_id, latest.run_id);
     return {
@@ -533,24 +538,22 @@ export class KernelBoardService {
           )
           .get(artifact.id, tile.id) != null;
       const copyOnWrite = artifact.owner_id !== principal.userId || sharedElsewhere;
-      const clonedUnit =
-        copyOnWrite && run.unit.status !== "certified" && artifact.owner_id !== principal.userId
-          ? this.kernel.clonePersonalUnit(principal.userId, run.unit)
+      const copiedLogic =
+        copyOnWrite && (artifact.owner_id !== principal.userId || run.view_spec)
+          ? this.kernel.copyRunLogic(principal, run, liveBoard.visibility)
           : undefined;
+      const unit = copiedLogic?.unit ?? run.unit;
       const nextLogicPin = {
         ...artifact.logic_pin,
-        ...(logic && {
-          unit_id: (clonedUnit ?? run.unit).id,
-          unit_version: (clonedUnit ?? run.unit).version,
-          unit_status: (clonedUnit ?? run.unit).status,
-        }),
-        ...(clonedUnit && {
-          unit_id: clonedUnit.id,
-          unit_version: clonedUnit.version,
-          unit_status: clonedUnit.status,
+        ...((logic || copiedLogic) && {
+          params: run.params,
+          unit_id: unit.id,
+          unit_version: unit.version,
+          unit_status: unit.status,
         }),
         logic_digest: run.governance!.logic_digest,
       };
+      const nextView = copiedLogic?.view_spec ?? (logic ? run.view_spec : artifact.view_spec);
       const nextVintagePin = vintage
         ? {
             ...artifact.vintage_pin,
@@ -563,6 +566,7 @@ export class KernelBoardService {
         liveBoard.preset === "report" &&
         !fullyLocked({
           ...artifact,
+          view_spec: nextView,
           logic_pin: nextLogicPin,
           vintage_pin: nextVintagePin,
           clock_pin: nextClockPin,
@@ -576,6 +580,7 @@ export class KernelBoardService {
           title: artifact.title,
           ...(artifact.description && { description: artifact.description }),
           visibility: liveBoard.visibility,
+          view_spec: nextView,
           logic_pin: nextLogicPin,
           vintage_pin: nextVintagePin,
           clock_pin: nextClockPin,
@@ -587,6 +592,7 @@ export class KernelBoardService {
       } else {
         this.kernel.store.updateArtifactPins(principal.userId, {
           id: artifact.id,
+          view_spec: nextView,
           logic_pin: nextLogicPin,
           vintage_pin: nextVintagePin,
           clock_pin: nextClockPin,
@@ -596,8 +602,8 @@ export class KernelBoardService {
         user_id: principal.userId,
         action: "artifact_upgrade",
         run_id: card.run_id,
-        unit_id: (clonedUnit ?? run.unit).id,
-        unit_version: (clonedUnit ?? run.unit).version,
+        unit_id: unit.id,
+        unit_version: unit.version,
         publication_version: card.publication_version,
         outcome: "ok",
       });

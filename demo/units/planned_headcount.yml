@@ -1,0 +1,44 @@
+id: planned_headcount
+title: 当月计划编制
+domain: 编制计划
+primary_measure: planned_headcount
+version: "1"
+status: certified
+space: certified
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
+      - department_id
+      - department_name
+steps:
+  - id: plan
+    label: 读取观察月份部门计划编制
+    op: scan
+    source: headcount_plan
+    time: at(clock)
+  - id: plan_by_dept
+    label: 按组织与部门汇总计划编制
+    op: aggregate
+    from: plan
+    by:
+      - param(group_by)
+    measures:
+      planned_headcount:
+        op: sum
+        column: planned_headcount
+        title: 计划编制
+        quantity: stock
+output: plan_by_dept
+assertions:
+  - id: engineering_plan_2026_11
+    description: 2026 年 11 月工程研发部门计划编制 637
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      department_id: engineering
+    column: planned_headcount
+    expect: 637

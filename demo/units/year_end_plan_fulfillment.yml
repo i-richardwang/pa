@@ -1,6 +1,7 @@
 id: year_end_plan_fulfillment
 title: 年末编制达成进度
-description: 各组织观察时点在职人数对比当年年末计划编制（若年末尚未发布则取当年最新已发布编制），计算编制达成率与编制缺口；依赖受限编制敏感域（restricted_plan）。
+domain: 编制计划
+primary_measure: fulfillment_rate
 version: "1"
 status: certified
 space: certified
@@ -11,67 +12,46 @@ params:
     default:
       - organization_name
 steps:
-  - id: hc_by_org
-    label: 调用认证单元汇总观察时点在职人数
+  - id: actual
     op: call
     unit_id: active_headcount
     version: "1"
     args:
       group_by: param(group_by)
-  - id: year_end_plan
-    label: 读取当年年末（或最新）编制计划
-    op: scan
-    source: headcount_plan
-    time: latest_on_or_before(end_of_year(clock))
-  - id: plan_by_org
-    label: 按分组维度汇总计划编制
-    op: aggregate
-    from: year_end_plan
-    by:
-      - param(group_by)
-    measures:
-      planned_headcount:
-        op: sum
-        column: planned_headcount
-        title: 计划编制
-        quantity: stock
+  - id: plan
+    op: call
+    unit_id: year_end_planned_headcount
+    version: "1"
+    args:
+      group_by: param(group_by)
   - id: aligned
-    label: 按分组维度对齐在职人数与计划编制
     op: left_join
-    left: hc_by_org
-    right: plan_by_org
+    left: actual
+    right: plan
     on:
       - param(group_by)
     org_attribution: left
-  - id: fulfillment
-    label: 计算编制达成率与编制缺口
+  - id: result
     op: derive
     from: aligned
     cols:
       fulfillment_rate:
-        expr: "active_headcount / planned_headcount"
+        expr: active_headcount / planned_headcount
         title: 年末编制达成率
         quantity: rate
-      headcount_variance:
-        expr: "planned_headcount - active_headcount"
-        title: 编制缺口
-  - id: projected
-    label: 输出干净的编制达成结果列
+  - id: clean
     op: select
-    from: fulfillment
+    from: result
     cols:
       - param(group_by)
-      - active_headcount
-      - planned_headcount
       - fulfillment_rate
-      - headcount_variance
-output: projected
+output: clean
 assertions:
   - id: product_tech_2025_11_vs_dec_plan
     description: 2025 年 11 月产品与技术事业部对比 2025 年 12 月编制达成率约 96.24%
     clock:
       kind: point
-      at: "2025-11"
+      at: 2025-11
     row_where:
       organization_name: 产品与技术事业部
     column: fulfillment_rate
@@ -81,7 +61,7 @@ assertions:
     description: 2026 年 11 月产品与技术事业部对比 2026 年最新编制计划（1158）达成率约 93.09%
     clock:
       kind: point
-      at: "2026-11"
+      at: 2026-11
     row_where:
       organization_name: 产品与技术事业部
     column: fulfillment_rate
@@ -92,6 +72,6 @@ invariants:
     description: 年末编制达成率非负
     clock:
       kind: point
-      at: "2026-11"
+      at: 2026-11
     scope: row
-    expr: "fulfillment_rate >= 0"
+    expr: fulfillment_rate >= 0

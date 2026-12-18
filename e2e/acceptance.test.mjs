@@ -200,6 +200,16 @@ async function verifyUnitsStudioAndDrilldown(page) {
   await card.getByRole("heading", { name: "在职人数（按组织）" }).waitFor();
   await card.locator('[data-trust="certified"]').waitFor();
 
+  const drawer = button(card, "口径说明");
+  assert.equal(await drawer.getAttribute("aria-expanded"), "false");
+  await drawer.click();
+  await card.getByText("指标公式", { exact: true }).waitFor();
+  const expert = button(card, "专家血缘与计算配方");
+  assert.equal(await expert.getAttribute("aria-expanded"), "false");
+  await expert.click();
+  await button(card, "查看计算配方").click();
+  await card.locator("pre").filter({ hasText: "active_headcount" }).waitFor();
+  await drawer.click();
   const download = page.waitForEvent("download");
   await button(card, "导出 CSV").click();
   assert.match((await download).suggestedFilename(), /\.csv$/);
@@ -348,6 +358,18 @@ async function verifyPalette(page, dashboardTitle, dashboardId) {
     .first()
     .click();
   await page.waitForURL(`/boards/${dashboardId}`);
+  for (const name of ["各组织在职人数", "年初至今累计离职率", "Q12 敬业度好评率"]) {
+    await readyCard(page.getByRole("region", { name })).waitFor();
+  }
+  const flow = readyCard(page.getByRole("region", { name: "近 12 个月人员流动" }));
+  await button(flow, "口径说明").click();
+  const ref = flow
+    .locator("section")
+    .filter({ has: page.getByText("指标公式", { exact: true }) })
+    .getByRole("button", { name: "当月入职人数", exact: true });
+  await ref.click();
+  assert.equal(await ref.getAttribute("aria-expanded"), "true");
+  await flow.getByText("v1", { exact: true }).first().waitFor();
 }
 
 async function verifyConsent(page, base) {
@@ -644,8 +666,13 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
 
   const analyzed = await mcpCall("tools/call", {
     name: "analyze",
-    arguments: { mode: "certified", unit_id: "active_headcount", clock: { kind: "latest" } },
+    arguments: {
+      mode: "view",
+      metrics: [{ unit_id: "active_headcount" }],
+      clock: { kind: "latest" },
+    },
   });
+  assert.equal(analyzed.result.structuredContent.trust_badge, "certified");
   const runId = analyzed.result.structuredContent?.run_id;
   assert.ok(runId, `MCP analyze should return run_id: ${JSON.stringify(analyzed).slice(0, 600)}`);
 
@@ -708,10 +735,12 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
     arguments: {
       run_id: runId,
       clock: { kind: "point", at: "2026-10" },
+      group_by: ["job_level_band"],
       widget_token: widgetToken,
     },
   });
   assert.ok(!rerun.result.isError, `rerun_card with widget_token failed: ${JSON.stringify(rerun)}`);
+  assert.deepEqual(rerun.result._meta.payload.view_spec.group_by, ["job_level_band"]);
   const rerunId = rerun.result._meta?.payload?.run_id;
   const rerunToken = rerun.result._meta?.widget_token;
   assert.ok(rerunId && rerunId !== runId, "rerun_card must produce a new run_id");
@@ -891,6 +920,7 @@ async function verifyMultiVintageDriftAndUpgrade(page, report, publication) {
     "Sibling locked tile must keep its original vintage pin and drift badge",
   );
 
+  await gapTile.getByText("647").first().waitFor();
   // Full page reload must preserve the upgraded tile's new data (647) and keep sibling pinned to v1.
   await page.reload();
   await readyCard(gapTile).waitFor();
@@ -901,7 +931,7 @@ async function verifyMultiVintageDriftAndUpgrade(page, report, publication) {
     1,
     "Sibling tile must remain pinned to v1 after reload",
   );
-  // headcount_plan_gap renders directly as a table; verify engineering's upgraded plan (647) & gap (57).
+  // headcount_plan_overview renders directly as a table; verify engineering's upgraded plan (647) & gap (57).
   await gapTile.getByText("647").first().waitFor();
   await gapTile.getByText("57").first().waitFor();
 

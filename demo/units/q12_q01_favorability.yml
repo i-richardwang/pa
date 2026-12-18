@@ -1,0 +1,47 @@
+id: q12_q01_favorability
+title: Q12 第 1 题 · 工作期望清晰认同度
+domain: 组织氛围
+primary_measure: q01_favorability
+version: "1"
+status: certified
+space: certified
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
+steps:
+  - id: q12_summary
+    label: Q01 工作期望清晰认同度
+    op: survey_summarize
+    source: q12_survey
+    time: latest_on_or_before(clock)
+    answer_derive:
+      q01_top2:
+        expr: CASE WHEN q01_score >= 4 THEN 1 ELSE 0 END
+        title: Q01 高分认同（4-5分）
+    by:
+      - param(group_by)
+    measures:
+      q01_favorability:
+        op: safe_ratio
+        title: Q01 工作期望清晰认同度
+        numerator:
+          op: count
+          where: q01_top2 = 1
+        denominator:
+          op: count
+          where: q01_score IS NOT NULL
+output: q12_summary
+assertions:
+  - id: q01_favorability_product_tech_2026_09
+    description: 2026 年 9 月期产品与技术事业部 Q01 工作期望清晰认同度约 83.17%
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 产品与技术事业部
+    column: q01_favorability
+    expect: 0.831683
+    tolerance: 0.0001

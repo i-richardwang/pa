@@ -1,6 +1,8 @@
 id: new_hire_90d_attrition
 title: 新员工入职 90 天内流失率（按入职组织）
 description: 按指定入职年份构建新员工队列，关联离职事件判定是否在入职后 90 天内离职；通过 90 天观测期保护（自动排除截至观察时点与数据水位线尚未满 90 天的未成熟样本），按入职时点组织统计成熟入职人数、90 天内离职人数与 90 天流失率。
+domain: 人员流动
+primary_measure: attrition_90d_rate
 version: "1"
 status: certified
 space: certified

@@ -1,6 +1,8 @@
 id: hire_cohort_retention
 title: 入职队列 12 个月留存与去向分布
 description: 按指定入职年份构建入职队列，通过全局在职存续流与 12 个月观测期保护（自动排除未满 12 个月的未成熟样本），按入职时点组织归属区分仍在原组织、跨组织仍在职与已离职。
+domain: 人员流动
+primary_measure: origin_org_retention_rate
 version: "1"
 status: certified
 space: certified

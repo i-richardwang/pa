@@ -53,6 +53,11 @@ function installDom(): void {
     value: true,
   });
   const win = new Window({ url: "http://localhost/" });
+  // happy-dom 不计算布局，给图表挂载容器提供可测量的视口。
+  Object.defineProperties(win.HTMLDivElement.prototype, {
+    clientWidth: { configurable: true, get: () => 640 },
+    clientHeight: { configurable: true, get: () => 320 },
+  });
   activeWin = win;
   const winRecord = win as unknown as Record<string, unknown>;
   for (const key of DOM_GLOBALS) {

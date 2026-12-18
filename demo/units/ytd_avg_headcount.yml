@@ -1,0 +1,56 @@
+id: ytd_avg_headcount
+title: 年初至今月均在职人数
+domain: 人员流动
+primary_measure: avg_headcount
+description: 月末在职人数的算术平均值，含上年年末期初人数。
+version: "1"
+status: certified
+space: certified
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
+steps:
+  - id: population
+    label: 读取年初至今在职人员基数（含期初月末）
+    op: scan
+    source: employee_snapshot
+    time: during(shift(start_of_year(clock), -1, 'month'), clock)
+  - id: monthly_hc
+    label: 分月统计月末在职人数
+    op: aggregate
+    from: population
+    by:
+      - param(group_by)
+      - period_month
+    measures:
+      headcount:
+        op: count_distinct
+        column: employee_id
+        title: 月末在职人数
+        quantity: stock
+  - id: avg_hc
+    label: 计算同期月均在职人数
+    op: aggregate
+    from: monthly_hc
+    by:
+      - param(group_by)
+    measures:
+      avg_headcount:
+        op: avg
+        column: headcount
+        title: 月均在职人数
+output: avg_hc
+assertions:
+  - id: product_tech_avg_headcount_2026_11
+    description: 2026 年 1–11 月产品与技术事业部月均在职约 1065.17 人（含 2025 年 12 月期初）
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 产品与技术事业部
+    column: avg_headcount
+    expect: 1065.166667
+    tolerance: 0.0001

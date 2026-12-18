@@ -8,6 +8,8 @@ import {
 } from "./errors.ts";
 import {
   assertionInput,
+  viewArgs,
+  viewSliceArgs,
   clockInput,
   liftParamInput,
   relativeClockInput,
@@ -16,7 +18,7 @@ import {
 
 /** System instructions shared verbatim by every agent consumer of the kernel tools. */
 export const KERNEL_AGENT_INSTRUCTIONS =
-  "先调用 discover_workspace 获取当前账号可见的数据源、认证口径与协议说明，再用 analyze 运行认证口径（certified）、基于认证口径派生（fork）或自由组合（compose）。只依据工具返回的结果与叙述作答，绝不编数，也绝不对多行原始结果做人工心算（同比、环比、差值与增长率须在分析图内算完）。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。用 show_crystal_card 展示结果；逐人记录只在授权卡片内下钻查看。";
+  "先调用 discover_workspace 获取当前账号可见的数据源、认证口径、official_views 与协议说明，再用 analyze 按 view_id 或 metrics 运行视图（view）、运行认证口径（certified）、基于认证口径派生（fork）或自由组合（compose）。只依据工具返回的结果与叙述作答，绝不编数，也绝不对多行原始结果做人工心算（同比、环比、差值与增长率须在分析图内算完）。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。用 show_crystal_card 展示结果；逐人记录只在授权卡片内下钻查看。";
 
 export const CRYSTAL_CARD_URI = "ui://pa/crystal.html";
 
@@ -69,32 +71,42 @@ const runIdArgs = z.strictObject({ run_id: z.string().min(1) });
 const trustBadge = z.enum(["certified", "derived", "draft"]);
 
 const discoverArgs = z.strictObject({
-  search: z.string().max(200).optional().describe("按标题或 ID 过滤数据源、认证口径和制品"),
-  include_instructions: z.boolean().optional().describe("是否返回协议与治理说明，默认返回"),
-});
-const analyzeArgs = z.strictObject({
-  mode: z.enum(["certified", "fork", "compose"]),
-  unit_id: ident.optional().describe("certified：认证单元 ID"),
-  version: z.string().optional().describe("certified：版本，缺省为最新"),
-  parent_id: ident.optional().describe("fork：父认证单元 ID"),
-  parent_version: z.string().optional(),
-  patches: z
-    .union([z.array(jsonObject), z.string()])
-    .optional()
-    .describe("fork：Strict-Op Hybrid 补丁数组（推荐直接传 JSON 数组）"),
-  title: z
+  search: z
     .string()
     .max(200)
     .optional()
-    .describe("可选：分析标题（fork 用于派生标题；compose 也可写在 query.title 内）"),
-  query: jsonText
-    .optional()
-    .describe(
-      "compose：Strict-Op Hybrid 分析单元对象 { title, steps, output? }（推荐直接传 JSON 对象）",
-    ),
-  clock: clockInput,
-  params: jsonText.optional().describe("参数取值对象，键为参数名（推荐直接传 JSON 对象）"),
+    .describe("按标题或 ID 过滤数据源、认证口径、官方视图和制品"),
+  include_instructions: z.boolean().optional().describe("是否返回协议与治理说明，默认返回"),
 });
+const analyzeArgs = z
+  .strictObject({
+    mode: z.enum(["certified", "fork", "compose", "view"]),
+    ...viewArgs,
+    unit_id: ident.optional().describe("certified：认证单元 ID"),
+    version: z.string().optional().describe("certified：版本，缺省为最新"),
+    parent_id: ident.optional().describe("fork：父认证单元 ID"),
+    parent_version: z.string().optional(),
+    patches: z
+      .union([z.array(jsonObject), z.string()])
+      .optional()
+      .describe("fork：Strict-Op Hybrid 补丁数组（推荐直接传 JSON 数组）"),
+    title: z
+      .string()
+      .max(200)
+      .optional()
+      .describe("可选：分析标题（fork 用于派生标题；compose 也可写在 query.title 内）"),
+    query: jsonText
+      .optional()
+      .describe(
+        "compose：Strict-Op Hybrid 分析单元对象 { title, steps, output? }（推荐直接传 JSON 对象）",
+      ),
+    clock: clockInput.optional().describe("view 可省略并沿用视图时钟或最新时点，其他模式必填"),
+    params: jsonText.optional().describe("参数取值对象，键为参数名（推荐直接传 JSON 对象）"),
+  })
+  .refine((input) => input.mode === "view" || input.clock !== undefined, {
+    path: ["clock"],
+    message: "该模式须指定观察时钟",
+  });
 const crystallizeArgs = z.strictObject({
   run_id: z.string().optional().describe("已运行结果的 run_id，与 query 二选一"),
   query: jsonText.optional().describe("Strict-Op Hybrid 草稿单元对象，与 run_id 二选一"),
@@ -140,6 +152,7 @@ const manageArgs = z.strictObject({
   search: z.string().max(200).optional(),
 });
 const rerunArgs = z.strictObject({
+  ...viewSliceArgs,
   run_id: z.string().min(1),
   clock: clockInput.optional(),
   params: jsonText.optional().describe("要覆盖的参数取值，未提及的参数沿用原结果"),
@@ -222,18 +235,21 @@ export function createKernelToolSurface(service: KernelService): KernelToolSurfa
       name: "discover_workspace",
       title: "查看分析工作区",
       description:
-        "返回当前账号可见的数据源与字段、发布版本与水位、认证口径（含参数与节点 ID）、已保存制品及其漂移状态，以及 Strict-Op Hybrid 协议与治理说明。分析前先调用。",
+        "返回当前账号可见的数据源与字段、发布版本与水位、认证口径（含 domain、primary_measure、参数与节点 ID）、官方视图 official_views、已保存制品及其漂移状态，以及 Strict-Op Hybrid 协议与治理说明。分析前先调用。",
       visibility: "model",
       annotations: annotations(true),
       inputSchema: discoverArgs,
-      outputSchema: z.looseObject({ publication_version: z.string() }),
+      outputSchema: z.looseObject({
+        publication_version: z.string(),
+        official_views: z.array(jsonObject),
+      }),
       run: async (principal, input) => replied(await service.discoverWorkspace(principal, input)),
     }),
     defineTool({
       name: "analyze",
       title: "运行分析",
       description:
-        "mode=certified 运行认证口径；mode=fork 以补丁派生认证口径并返回与官方口径的差异；mode=compose 运行 Strict-Op Hybrid 草稿。结果均为聚合数据，最多内联 200 行，完整结果用 show_crystal_card 展示。",
+        "mode=view 传官方或保存的 view_id 或 metrics 数组，可用 group_by 与 filters 切片，全部认证指标组合仍为认证。mode=certified 运行认证口径；mode=fork 以补丁派生认证口径并返回与官方口径的差异；mode=compose 运行 Strict-Op Hybrid 草稿。结果均为聚合数据，最多内联 200 行，完整结果用 show_crystal_card 展示。",
       visibility: "model",
       annotations: annotations(false),
       inputSchema: analyzeArgs,
@@ -282,7 +298,7 @@ export function createKernelToolSurface(service: KernelService): KernelToolSurfa
       name: "show_crystal_card",
       title: "展示分析卡片",
       description:
-        "在卡片中展示一次 analyze 结果，包含可信等级、差异说明、数据水位与透明口径步骤。",
+        "在卡片中展示一次 analyze 结果，包含可信等级、差异说明、数据水位、视图指标公式、筛选条件与口径说明。",
       visibility: "model",
       annotations: annotations(true),
       inputSchema: runIdArgs,
@@ -302,7 +318,7 @@ export function createKernelToolSurface(service: KernelService): KernelToolSurfa
       name: "rerun_card",
       title: "调整卡片条件",
       description:
-        "按卡片原 run_id 覆盖观察时钟或参数后重算，在当前账号权限与治理策略下重新校验并返回新卡片。",
+        "按卡片原 run_id 覆盖观察时钟或参数后重算，认证与视图卡片支持 group_by、filters，在当前账号权限与治理策略下重新校验并返回新卡片。",
       visibility: "app",
       annotations: annotations(false),
       inputSchema: rerunArgs,

@@ -1,123 +1,59 @@
 id: headcount_plan_gap
-title: 部门编制缺口与使用率
-description: 观察月份按一级组织与二级部门对齐当月计划编制与月末实际在职人数，计算编制缺口（计划编制 − 实际在职）与编制使用率（实际在职 ÷ 计划编制）；依赖受限编制敏感域（restricted_plan），支持多月趋势向量化。
+title: 编制缺口
+domain: 编制计划
+primary_measure: headcount_gap
 version: "1"
 status: certified
 space: certified
-params: []
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
+      - department_id
+      - department_name
 steps:
   - id: plan
-    label: 读取观察月份部门计划编制
-    op: scan
-    source: headcount_plan
-    time: at(clock)
-  - id: plan_by_dept
-    label: 按组织与部门汇总计划编制
-    op: aggregate
-    from: plan
-    by:
-      - organization_name
-      - department_id
-      - department_name
-    measures:
-      planned_headcount:
-        op: sum
-        column: planned_headcount
-        title: 计划编制
-        quantity: stock
-  - id: active
-    label: 读取观察月份月末在职快照
-    op: scan
-    source: employee_snapshot
-    time: at(clock)
-  - id: hc_by_dept
-    label: 按组织与部门汇总月末在职人数
-    op: aggregate
-    from: active
-    by:
-      - organization_name
-      - department_id
-      - department_name
-    measures:
-      active_headcount:
-        op: count_distinct
-        column: employee_id
-        title: 实际在职人数
-        quantity: stock
+    op: call
+    unit_id: planned_headcount
+    version: "1"
+    args:
+      group_by: param(group_by)
+  - id: actual
+    op: call
+    unit_id: active_headcount
+    version: "1"
+    args:
+      group_by: param(group_by)
   - id: aligned
-    label: 按组织与部门对齐计划编制与实际在职
     op: left_join
-    left: plan_by_dept
-    right: hc_by_dept
+    left: plan
+    right: actual
     on:
-      - organization_name
-      - department_id
-      - department_name
+      - param(group_by)
     org_attribution: left
-  - id: gap
-    label: 计算编制缺口与编制使用率
+  - id: result
     op: derive
     from: aligned
     cols:
-      actual_headcount:
-        expr: "coalesce(active_headcount, 0)"
-        title: 实际在职人数
-        quantity: stock
       headcount_gap:
-        expr: "planned_headcount - coalesce(active_headcount, 0)"
+        expr: planned_headcount - coalesce(active_headcount, 0)
         title: 编制缺口
-      utilization_rate:
-        expr: "safe_div(coalesce(active_headcount, 0), planned_headcount)"
-        title: 编制使用率
-        quantity: rate
-  - id: result
-    label: 输出部门编制缺口与使用率
+  - id: clean
     op: select
-    from: gap
+    from: result
     cols:
-      - organization_name
-      - department_id
-      - department_name
-      - planned_headcount
-      - actual_headcount
+      - param(group_by)
       - headcount_gap
-      - utilization_rate
-output: result
+output: clean
 assertions:
   - id: engineering_gap_2026_11
     description: 2026 年 11 月工程研发部门计划编制 637、实际在职 590，编制缺口 47
     clock:
       kind: point
-      at: "2026-11"
+      at: 2026-11
     row_where:
       department_id: engineering
     column: headcount_gap
     expect: 47
-  - id: engineering_plan_2026_11
-    description: 2026 年 11 月工程研发部门计划编制 637
-    clock:
-      kind: point
-      at: "2026-11"
-    row_where:
-      department_id: engineering
-    column: planned_headcount
-    expect: 637
-  - id: sales_utilization_2026_11
-    description: 2026 年 11 月销售部门编制使用率约 92.21%（296 / 321）
-    clock:
-      kind: point
-      at: "2026-11"
-    row_where:
-      department_id: sales
-    column: utilization_rate
-    expect: 0.922118
-    tolerance: 0.0001
-  - id: finance_actual_2026_11
-    description: 2026 年 11 月财务部门实际在职 77 人
-    clock:
-      kind: point
-      at: "2026-11"
-    row_where:
-      department_id: finance
-    column: actual_headcount
-    expect: 77

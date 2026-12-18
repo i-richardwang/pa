@@ -1,6 +1,8 @@
 import {
   agentHandoff,
   type BaselineComparison,
+  type CaliberFormulaRef,
+  type CaliberCard,
   type ClockSpec,
   type CrystalAgentHandoff,
   type CrystalBoxPayload,
@@ -128,7 +130,7 @@ function TrustHeader({
         >
           <span aria-hidden="true" className={`size-2 rounded-full ${trust.dot}`} />
           {trust.label}
-          {payload.trust_badge === "certified" && (
+          {payload.trust_badge === "certified" && !payload.view_spec && (
             <span className="text-secondary tabular-nums">v{payload.unit_version}</span>
           )}
         </span>
@@ -713,8 +715,112 @@ function CapsuleBar({
   );
 }
 
+function FormulaRef({ item }: { item: CaliberFormulaRef }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <div className="min-w-0">
+      <button
+        type="button"
+        className={`${pill} cursor-pointer hover:bg-trans-5 pa-focus`}
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen(!open)}
+      >
+        <span aria-hidden="true" className={`size-1.5 rounded-full ${TRUST[item.status].dot}`} />
+        {item.title}
+        <ChevronDown className={open ? "size-3 rotate-180" : "size-3"} />
+      </button>
+      {open && (
+        <div id={id} className="mt-1 space-y-1 border-trans-10 border-l pl-3">
+          <p>
+            <span className="mr-1 font-mono text-2xs">v{item.version}</span>
+            {item.summary}
+          </p>
+          {item.children?.map((child) => (
+            <FormulaRef key={`${child.unit_id}@${child.version}:${child.summary}`} item={child} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ReaderCaliber({ caliber }: { caliber: CaliberCard }) {
+  return (
+    <>
+      {caliber.diff_highlight && (
+        <p className="rounded-lg bg-blue-weaker px-3 py-2 text-blue-strong">
+          {caliber.diff_highlight}
+        </p>
+      )}
+      {caliber.metrics.length > 0 && (
+        <section className="space-y-2">
+          <h4 className="font-book text-primary">指标公式</h4>
+          {caliber.metrics.map((metric) => (
+            <div key={metric.key} className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-book text-primary">{metric.title}</span>
+                {metric.org_context && <span className={pill}>{metric.org_context}</span>}
+              </div>
+              <p>{metric.formula}</p>
+              {metric.refs.length > 0 && (
+                <div className="flex flex-wrap items-start gap-1">
+                  {metric.refs.map((item) => (
+                    <FormulaRef
+                      key={`${item.unit_id}@${item.version}:${item.summary}`}
+                      item={item}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </section>
+      )}
+      {!!caliber.exploration_stages?.length && (
+        <section className="space-y-1.5">
+          <h4 className="font-book text-primary">探索过程</h4>
+          {caliber.exploration_stages.map(({ stage, detail }) => (
+            <p key={stage + detail}>
+              <span className={`${pill} mr-2`}>{stage}</span>
+              {detail}
+            </p>
+          ))}
+        </section>
+      )}
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5">
+        {caliber.scope.length > 0 && (
+          <>
+            <dt>统计范围</dt>
+            <dd>{caliber.scope.join("、")}</dd>
+          </>
+        )}
+        {caliber.filters.length > 0 && (
+          <>
+            <dt>当前筛选</dt>
+            <dd>{caliber.filters.join("、")}</dd>
+          </>
+        )}
+        <dt>时间与归属</dt>
+        <dd>{caliber.time_and_org}</dd>
+      </dl>
+      {caliber.notices.length > 0 && (
+        <section className="rounded-lg bg-surface-secondary p-2">
+          <h4 className="font-book text-primary">治理提醒</h4>
+          {caliber.notices.map((notice) => (
+            <p key={notice}>{notice}</p>
+          ))}
+        </section>
+      )}
+    </>
+  );
+}
+
 function CaliberDrawer({ payload }: Pick<CrystalBoxCardProps, "payload">) {
   const [open, setOpen] = useState(false);
+  const [expertOpen, setExpertOpen] = useState(false);
+  const expertId = useId();
   const [recipeOpen, setRecipeOpen] = useState(false);
   const id = useId();
   const recipeId = useId();
@@ -727,8 +833,8 @@ function CaliberDrawer({ payload }: Pick<CrystalBoxCardProps, "payload">) {
     });
   }, [payload.narrative.steps]);
   const recipeJson = useMemo(
-    () => (recipeOpen ? JSON.stringify(payload.hybrid_unit, null, 2) : ""),
-    [payload.hybrid_unit, recipeOpen],
+    () => (open && expertOpen && recipeOpen ? JSON.stringify(payload.hybrid_unit, null, 2) : ""),
+    [payload.hybrid_unit, open, expertOpen, recipeOpen],
   );
   return (
     <section className="border-trans-10 border-t pt-2">
@@ -739,35 +845,50 @@ function CaliberDrawer({ payload }: Pick<CrystalBoxCardProps, "payload">) {
         onClick={() => setOpen(!open)}
         className="inline-flex cursor-pointer items-center gap-1.5 font-book text-primary text-xs pa-focus"
       >
-        透明口径步骤
+        口径说明
         <ChevronDown className={`size-4 transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
       {open && (
-        <div id={id} className="space-y-3 pt-2">
-          <ol className="list-decimal space-y-1 pl-5 text-secondary text-xs">
-            {numberedSteps.map((step) => (
-              <li key={step.key}>{step.text}</li>
-            ))}
-          </ol>
+        <div id={id} className="space-y-3 pt-2 text-secondary text-xs leading-relaxed">
+          <ReaderCaliber caliber={payload.narrative.caliber} />
           <button
             type="button"
-            aria-expanded={recipeOpen}
-            aria-controls={recipeId}
-            onClick={() => setRecipeOpen((v) => !v)}
-            className={`${pill} cursor-pointer hover:bg-trans-5 pa-focus`}
+            className="inline-flex cursor-pointer items-center gap-1 font-book text-primary pa-focus"
+            aria-expanded={expertOpen}
+            aria-controls={expertId}
+            onClick={() => setExpertOpen(!expertOpen)}
           >
-            查看计算配方
-            <ChevronDown
-              className={`size-3 transition-transform ${recipeOpen ? "rotate-180" : ""}`}
-            />
+            专家血缘与计算配方
+            <ChevronDown className={expertOpen ? "size-3 rotate-180" : "size-3"} />
           </button>
-          {recipeOpen && (
-            <pre
-              id={recipeId}
-              className="max-h-64 overflow-auto rounded-lg border border-trans-10 bg-surface-secondary p-3 font-mono text-2xs text-secondary"
-            >
-              {recipeJson}
-            </pre>
+          {expertOpen && (
+            <div id={expertId} className="space-y-2">
+              <ol className="list-decimal space-y-1 pl-5 text-secondary text-xs">
+                {numberedSteps.map((step) => (
+                  <li key={step.key}>{step.text}</li>
+                ))}
+              </ol>
+              <button
+                type="button"
+                aria-expanded={recipeOpen}
+                aria-controls={recipeId}
+                onClick={() => setRecipeOpen((v) => !v)}
+                className={`${pill} cursor-pointer hover:bg-trans-5 pa-focus`}
+              >
+                查看计算配方
+                <ChevronDown
+                  className={`size-3 transition-transform ${recipeOpen ? "rotate-180" : ""}`}
+                />
+              </button>
+              {recipeOpen && (
+                <pre
+                  id={recipeId}
+                  className="max-h-64 overflow-auto rounded-lg border border-trans-10 bg-surface-secondary p-3 font-mono text-2xs text-secondary"
+                >
+                  {recipeJson}
+                </pre>
+              )}
+            </div>
           )}
         </div>
       )}

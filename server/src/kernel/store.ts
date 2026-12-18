@@ -1,6 +1,8 @@
 import {
   KernelError,
   parseUnit,
+  ViewSpecSchema,
+  type ViewSpec,
   UnitRegistry,
   type AnalysisUnit,
   type ClockSpec,
@@ -23,10 +25,11 @@ import type { Principal } from "../platform/principal.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { kernelErrors } from "./errors.ts";
 
-export type RunMode = "certified" | "fork" | "compose";
+export type RunMode = "certified" | "fork" | "compose" | "view";
 
 /** Logic digest, suppression contract and viewport org filters a run executed under. */
 export interface RunGovernanceSnapshot {
+  artifact_id?: string;
   logic_digest: string;
   /** `CheckedGraph.suppression` at execution; absent on older rows, so their cards fail closed. */
   suppression?: SuppressionContract;
@@ -45,6 +48,7 @@ export interface QuarantinedUnit {
 }
 
 export interface KernelRunRecord {
+  view_spec?: ViewSpec;
   id: string;
   user_id: string;
   mode: RunMode;
@@ -64,6 +68,7 @@ export interface KernelRunRecord {
 
 /** Logic pin; `params` travel with the logic because they parameterize the same unit. */
 export interface KernelArtifactRecord {
+  view_spec?: ViewSpec;
   id: string;
   owner_id: string;
   title: string;
@@ -117,6 +122,9 @@ function canReadSpace(principal: Principal, space: AnalysisUnit["space"], owner:
 function toArtifact(row: Row): KernelArtifactRecord {
   return {
     id: String(row.id),
+    ...(row.view_spec_json
+      ? { view_spec: ViewSpecSchema.parse(JSON.parse(String(row.view_spec_json))) }
+      : {}),
     owner_id: String(row.owner_id),
     title: String(row.title),
     ...(text(row.description) && { description: text(row.description) }),
@@ -192,16 +200,14 @@ export class KernelStore {
     baseUnits: readonly AnalysisUnit[],
   ): UnitRegistry {
     const { registry } = this.loadResolver(principal, baseUnits);
-    if (
-      artifact.visibility === "shared" &&
-      artifact.owner_id !== principal.userId &&
-      !registry.resolve(artifact.logic_pin.unit_id, artifact.logic_pin.unit_version)
-    ) {
+    if (artifact.visibility !== "shared" || artifact.owner_id === principal.userId) return registry;
+    const ids = artifact.view_spec?.metrics.map((m) => m.unit_id) ?? [artifact.logic_pin.unit_id];
+    for (const id of new Set(ids)) {
       const rows = this.db
         .prepare(
-          "SELECT unit_json FROM kernel_unit WHERE id = ? AND owner_id = ? ORDER BY created_at, rowid",
+          "SELECT unit_json FROM kernel_unit WHERE id = ? AND owner_id = ? AND space IN ('personal', 'project') ORDER BY created_at, rowid",
         )
-        .all(artifact.logic_pin.unit_id, artifact.owner_id) as Row[];
+        .all(id, artifact.owner_id) as Row[];
       for (const row of rows) {
         try {
           registry.register(parseUnit(JSON.parse(String(row.unit_json))));
@@ -270,7 +276,7 @@ export class KernelStore {
   ): void {
     this.db
       .prepare(
-        "INSERT INTO kernel_run(id, user_id, mode, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, viewer_json, governance_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO kernel_run(id, user_id, mode, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, viewer_json, governance_json, view_spec_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         run.id,
@@ -286,6 +292,7 @@ export class KernelStore {
         JSON.stringify(run.payload),
         JSON.stringify(run.viewer),
         JSON.stringify(run.governance),
+        JSON.stringify(run.view_spec) ?? null,
         this.now().toISOString(),
         run.expires_at,
       );
@@ -299,6 +306,9 @@ export class KernelStore {
     if (!row) throw kernelErrors.notFound("分析结果不存在或已过期，请重新运行分析");
     return {
       id: String(row.id),
+      ...(row.view_spec_json
+        ? { view_spec: ViewSpecSchema.parse(JSON.parse(String(row.view_spec_json))) }
+        : {}),
       user_id: String(row.user_id),
       mode: row.mode as RunMode,
       trust_badge: row.trust_badge as TrustBadge,
@@ -322,7 +332,7 @@ export class KernelStore {
     const at = this.now().toISOString();
     this.db
       .prepare(
-        "INSERT INTO kernel_artifact(id, owner_id, title, description, visibility, logic_pin_json, vintage_pin_json, clock_pin_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO kernel_artifact(id, owner_id, title, description, visibility, logic_pin_json, vintage_pin_json, clock_pin_json, view_spec_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         artifact.id,
@@ -333,6 +343,7 @@ export class KernelStore {
         JSON.stringify(artifact.logic_pin),
         JSON.stringify(artifact.vintage_pin),
         JSON.stringify(artifact.clock_pin),
+        JSON.stringify(artifact.view_spec) ?? null,
         at,
         at,
       );
@@ -361,16 +372,20 @@ export class KernelStore {
    */
   updateArtifactPins(
     ownerId: string,
-    update: Pick<KernelArtifactRecord, "id" | "logic_pin" | "vintage_pin" | "clock_pin">,
+    update: Pick<
+      KernelArtifactRecord,
+      "id" | "logic_pin" | "vintage_pin" | "clock_pin" | "view_spec"
+    >,
   ): void {
     this.db
       .prepare(
-        "UPDATE kernel_artifact SET logic_pin_json = ?, vintage_pin_json = ?, clock_pin_json = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+        "UPDATE kernel_artifact SET logic_pin_json = ?, vintage_pin_json = ?, clock_pin_json = ?, view_spec_json = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
       )
       .run(
         JSON.stringify(update.logic_pin),
         JSON.stringify(update.vintage_pin),
         JSON.stringify(update.clock_pin),
+        JSON.stringify(update.view_spec) ?? null,
         this.now().toISOString(),
         update.id,
         ownerId,

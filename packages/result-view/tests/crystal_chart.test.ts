@@ -160,3 +160,67 @@ test("compileCrystalChart sorts multi-clock series legends by ordered_values", (
     ["初级", "高级"],
   );
 });
+
+test("compileCrystalChart defaults to primary_measure when multiple measures exist", () => {
+  const payload = basePayload({
+    primary_measure: "attrition_90d_rate",
+    clock: { kind: "range", from: "2026-10", to: "2026-11", grain: "month" },
+    meta: {
+      clock_points: ["2026-10", "2026-11"],
+      suppressed_cell_count: 0,
+      censored_counts: [],
+      effective_watermarks: {},
+      vintage: "v1",
+    },
+    columns: [
+      {
+        key: "__clock_label",
+        title: "观察时点",
+        scalar: "string",
+        role: "clock",
+        suppressible: false,
+      },
+      {
+        key: "organization_name",
+        title: "组织",
+        scalar: "string",
+        role: "dimension",
+        suppressible: false,
+      },
+      {
+        key: "mature_hires",
+        title: "成熟入职人数",
+        scalar: "number",
+        role: "measure",
+        quantity: "flow",
+        suppressible: false,
+      },
+      {
+        key: "attrition_90d_rate",
+        title: "入职 90 天流失率",
+        scalar: "number",
+        role: "measure",
+        quantity: "rate",
+        suppressible: false,
+      },
+    ],
+    rows: [
+      {
+        __clock_label: { value: "2026-10" },
+        organization_name: { value: "Org A" },
+        mature_hires: { value: 100 },
+        attrition_90d_rate: { value: 0.12 },
+      },
+      {
+        __clock_label: { value: "2026-11" },
+        organization_name: { value: "Org A" },
+        mature_hires: { value: 110 },
+        attrition_90d_rate: { value: 0.1 },
+      },
+    ],
+  });
+  const compiled = compileCrystalChart(payload);
+  assert.ok(compiled);
+  assert.equal(compiled.activeMeasureKey, "attrition_90d_rate");
+  assert.equal(compileCrystalChart(payload, "mature_hires")?.activeMeasureKey, "mature_hires");
+});

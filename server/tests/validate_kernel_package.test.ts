@@ -18,7 +18,7 @@ const DEMO_DIR = fileURLToPath(new URL("../../demo", import.meta.url));
 const DEMO_DATA_DIR = fileURLToPath(new URL("../../data/demo_semantic_data", import.meta.url));
 const HAS_DEMO_DATA = existsSync(join(DEMO_DATA_DIR, "current", "manifest.json"));
 const CLI = fileURLToPath(new URL("../src/cli/validate_package.ts", import.meta.url));
-const DECLARED_ASSERTIONS = 42;
+const DECLARED_ASSERTIONS = 66;
 
 const codes = (report: KernelPackageReport) => report.issues.map((i) => i.code);
 const issue = (report: KernelPackageReport, code: string, scope: string) =>
@@ -50,19 +50,20 @@ async function withCopy(
   }
 }
 
-test("static validation checks the demo catalog, policy and all 12 units without data", async () => {
+test("static validation checks the demo catalog, policy and all 28 metrics and six official views without data", async () => {
   const report = await validateKernelPackage(DEMO_DIR);
   assert.deepEqual(report.issues, []);
   assert.equal(report.publication, undefined);
   assert.equal(report.sources.length, 7);
   assert.ok(report.sources.includes("q12_participation"));
-  assert.equal(report.units.length, 12);
+  assert.equal(report.units.length, 28);
+  assert.equal(report.views.length, 6);
   assert.deepEqual(report.assertions, { declared: DECLARED_ASSERTIONS, passed: 0 });
-  assert.deepEqual(report.invariants, { declared: 5, passed: 0 });
+  assert.deepEqual(report.invariants, { declared: 6, passed: 0 });
   assert.deepEqual(report.fixtures, { declared: 7, passed: 7 });
   assert.match(
     formatKernelReport(report),
-    /静态校验通过[\s\S]*认证单元 12 个[\s\S]*回归断言 42 条已声明[\s\S]*代数不变量 5 条已声明[\s\S]*微样本夹具 7\/7 条/,
+    /静态校验通过[\s\S]*认证单元 28 个[\s\S]*官方视图 6 个[\s\S]*回归断言 66 条已声明[\s\S]*代数不变量 6 条已声明[\s\S]*微样本夹具 7\/7 条/,
   );
 });
 
@@ -70,15 +71,13 @@ test("static validation collects every broken unit, call, policy and lifecycle i
   withCopy(false, async ({ pkg }) => {
     const units = join(pkg, "units");
     await writeFile(join(units, "zz_broken.yml"), "id: broken\n  title: [unclosed\n");
-    await edit(join(units, "workforce_structure_by_level.yml"), (t) =>
+    await edit(join(units, "active_fte.yml"), (t) =>
       t.replace("column: fte", "column: fte_missing"),
     );
-    await edit(join(units, "org_health_snapshot.yml"), (t) =>
-      t.replace("unit_id: ytd_total_turnover", "unit_id: ytd_total_turnover_gone"),
+    await edit(join(units, "ytd_total_turnover_rate.yml"), (t) =>
+      t.replace("unit_id: ytd_leavers", "unit_id: ytd_leavers_gone"),
     );
-    await edit(join(units, "monthly_workforce_flow.yml"), (t) =>
-      t.slice(0, t.indexOf("assertions:")),
-    );
+    await edit(join(units, "monthly_net_change.yml"), (t) => t.slice(0, t.indexOf("assertions:")));
     await edit(join(units, "active_headcount.yml"), (t) =>
       t.replace("status: certified\nspace: certified", "status: draft\nspace: personal"),
     );
@@ -90,19 +89,17 @@ test("static validation collects every broken unit, call, policy and lifecycle i
     const report = await validateKernelPackage(pkg);
     assert.ok(issue(report, "SYNTAX_ERROR", "units/zz_broken.yml"));
     assert.ok(
-      issue(
-        report,
-        "REFERENCE_UNKNOWN",
-        "units/workforce_structure_by_level.yml",
-      )?.message.includes("fte_missing"),
+      issue(report, "REFERENCE_UNKNOWN", "units/active_fte.yml")?.message.includes("fte_missing"),
     );
-    assert.ok(issue(report, "REFERENCE_UNKNOWN", "units/org_health_snapshot.yml"));
-    assert.ok(issue(report, "ASSERTION_MISSING", "units/monthly_workforce_flow.yml"));
+    assert.ok(issue(report, "REFERENCE_UNKNOWN", "units/ytd_total_turnover_rate.yml"));
+    assert.ok(issue(report, "ASSERTION_MISSING", "units/monthly_net_change.yml"));
     assert.ok(issue(report, "LIFECYCLE_INVALID", "units/active_headcount.yml"));
     assert.ok(issue(report, "GOVERNANCE_INVALID", "数据源 q12_participation"));
     assert.ok(issue(report, "REFERENCE_UNKNOWN", "units/q12_survey_participation_rate.yml"));
     // Untouched units still pass: each issue is attributed, nothing stops at the first failure.
-    assert.ok(!report.issues.some((i) => i.scope.startsWith("units/ytd_voluntary_turnover.yml")));
+    assert.ok(
+      !report.issues.some((i) => i.scope.startsWith("units/ytd_voluntary_turnover_rate.yml")),
+    );
     assert.match(formatKernelReport(report), /^PA Next 语义包 .* 校验失败，共 \d+ 个问题：/);
 
     await edit(join(pkg, "policy.yml"), (t) => t.replace("k_anonymity: 5", "k_anonymity: 1"));
@@ -116,12 +113,13 @@ test("data validation verifies the publication, physical types and every demo as
 }, async () => {
   const report = await validateKernelPackage(DEMO_DIR, DEMO_DATA_DIR);
   assert.deepEqual(report.issues, []);
-  assert.equal(report.units.length, 12);
+  assert.equal(report.units.length, 28);
+  assert.equal(report.views.length, 6);
   assert.deepEqual(report.assertions, {
     declared: DECLARED_ASSERTIONS,
     passed: DECLARED_ASSERTIONS,
   });
-  assert.deepEqual(report.invariants, { declared: 5, passed: 5 });
+  assert.deepEqual(report.invariants, { declared: 6, passed: 6 });
   assert.deepEqual(report.fixtures, { declared: 7, passed: 7 });
   const manifest = JSON.parse(
     await readFile(join(DEMO_DATA_DIR, "current", "manifest.json"), "utf8"),
@@ -132,7 +130,7 @@ test("data validation verifies the publication, physical types and every demo as
   });
   assert.match(
     formatKernelReport(report),
-    /校验通过（发布版本 .*回归断言 42\/42 条[\s\S]*代数不变量 5\/5 条[\s\S]*微样本夹具 7\/7 条/s,
+    /校验通过（发布版本 .*回归断言 66\/66 条[\s\S]*代数不变量 6\/6 条[\s\S]*微样本夹具 7\/7 条/s,
   );
 });
 
@@ -156,8 +154,8 @@ test(
       assert.match(failed?.message ?? "", /期望 1079.*实际 1078/);
       assert.ok(issue(drift, "GOVERNANCE_INVALID", "数据源 q12_participation"));
       assert.ok(issue(drift, "REFERENCE_UNKNOWN", "units/q12_survey_participation_rate.yml"));
-      // One drifted assertion fails; the ungoverned participation unit's 3 assertions never run.
-      assert.equal(drift.assertions.passed, DECLARED_ASSERTIONS - 1 - 3);
+      // One drifted assertion fails; the ungoverned participation metric and its view cannot run.
+      assert.equal(drift.assertions.passed, DECLARED_ASSERTIONS - 1 - 3 - 3);
       await cp(join(DEMO_DIR, "units"), join(pkg, "units"), { recursive: true });
       await cp(join(DEMO_DIR, "policy.yml"), join(pkg, "policy.yml"));
 
@@ -283,16 +281,16 @@ test("validate-package CLI defaults to the demo package and exits non-zero on ke
 
 test("validateKernelPackage runs fixtures in static mode, allows invariant/fixture-only coverage, and fails closed on breaches", () =>
   withCopy(HAS_DEMO_DATA, async ({ pkg, data }) => {
-    // Strip assertions from monthly_workforce_flow and cover it purely with an invariant + a micro-fixture.
+    // Strip assertions from monthly_net_change and cover it purely with an invariant + a micro-fixture.
     await edit(
-      join(pkg, "units", "monthly_workforce_flow.yml"),
+      join(pkg, "units", "monthly_net_change.yml"),
       (t) =>
         `${t.slice(0, t.indexOf("assertions:"))}invariants:\n` +
         `  - id: non_negative_counts\n` +
-        `    description: 月度入离职与净变满足代数定义\n` +
+        `    description: 月度净变人数处于合理有界区间\n` +
         `    clock: { kind: point, at: "2026-11" }\n` +
         `    scope: row\n` +
-        `    expr: "net_change = hire_count - leaver_count AND hire_count >= 0 AND leaver_count >= 0"\n`,
+        `    expr: "net_change IS NOT NULL AND net_change >= -500"\n`,
     );
     const fixturesDir = join(pkg, "fixtures");
     await mkdir(fixturesDir, { recursive: true });
@@ -342,11 +340,11 @@ test("validateKernelPackage runs fixtures in static mode, allows invariant/fixtu
       assert.equal(liveReport.invariants.passed, liveReport.invariants.declared);
 
       // Break the invariant and confirm INVARIANT_FAILED is reported.
-      await edit(join(pkg, "units", "monthly_workforce_flow.yml"), (t) =>
-        t.replace("hire_count >= 0", "hire_count < 0"),
+      await edit(join(pkg, "units", "monthly_net_change.yml"), (t) =>
+        t.replace("net_change >= -500", "net_change > 10000"),
       );
       const brokenInv = await validateKernelPackage(pkg, data);
-      assert.ok(issue(brokenInv, "INVARIANT_FAILED", "units/monthly_workforce_flow.yml"));
+      assert.ok(issue(brokenInv, "INVARIANT_FAILED", "units/monthly_net_change.yml"));
     }
 
     // Break a fixture expectation and confirm FIXTURE_FAILED.
@@ -438,3 +436,73 @@ test("validateKernelPackage runs fixtures in static mode, allows invariant/fixtu
       );
     }
   }));
+
+test("official view validation isolates syntax, lifecycle, duplicates, missing references and invalid grouping", () =>
+  withCopy(false, async ({ pkg }) => {
+    const views = join(pkg, "views");
+    const good = {
+      id: "sample",
+      title: "人数",
+      space: "official",
+      metrics: [{ unit_id: "active_headcount" }],
+    };
+    for (const [file, doc] of Object.entries({
+      a: good,
+      b: good,
+      personal: { ...good, space: "personal" },
+      unknown: { ...good, id: "missing", metrics: [{ unit_id: "unknown" }] },
+      invalid: { ...good, id: "invalid", group_by: ["unknown_column"] },
+      empty: { ...good, metrics: [] },
+    }))
+      await writeFile(join(views, `${file}.json`), JSON.stringify(doc));
+    const report = await validateKernelPackage(pkg);
+    for (const [file, code] of Object.entries({
+      b: "LIFECYCLE_INVALID",
+      personal: "LIFECYCLE_INVALID",
+      unknown: "REFERENCE_UNKNOWN",
+      invalid: "REFERENCE_UNKNOWN",
+      empty: "PARAM_INVALID",
+    }))
+      assert.ok(issue(report, code, `views/${file}.json`), JSON.stringify(report.issues));
+  }));
+
+test(
+  "unwrapped view executes its own assertions and invariants with inherited grouping",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withCopy(true, async ({ pkg, data }) => {
+      const clock = { kind: "point", at: "2026-11" };
+      await writeFile(
+        join(pkg, "views", "single.json"),
+        JSON.stringify({
+          id: "single",
+          title: "总计",
+          space: "official",
+          metrics: [{ unit_id: "active_headcount" }],
+          group_by: [],
+          assertions: [
+            { id: "total", description: "全员", clock, column: "active_headcount", expect: 2246 },
+            { id: "wrong", description: "错误期望", clock, column: "active_headcount", expect: 0 },
+          ],
+          invariants: [
+            {
+              id: "one_row",
+              description: "单行",
+              scope: "table",
+              clock,
+              op: "row_count",
+              expect: 1,
+            },
+          ],
+        }),
+      );
+      const report = await validateKernelPackage(pkg, data);
+      assert.ok(issue(report, "ASSERTION_FAILED", "views/single.json")?.scope.includes("wrong"));
+      assert.equal(report.issues.length, 1);
+      assert.deepEqual(report.assertions, {
+        declared: DECLARED_ASSERTIONS + 2,
+        passed: DECLARED_ASSERTIONS + 1,
+      });
+      assert.deepEqual(report.invariants, { declared: 7, passed: 7 });
+    }),
+);

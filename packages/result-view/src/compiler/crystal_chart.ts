@@ -308,14 +308,15 @@ export function compileCrystalChart(
 ): CompiledCrystalChart | null {
   const measures = payload.columns.filter((c) => c.role === "measure" && c.scalar === "number");
   if (payload.rows.length < 2 || measures.length === 0) return null;
+  const preferredMeasure = measureKey ?? payload.primary_measure;
   const clockCol = payload.columns.find((c) => c.role === "clock");
   const dims = payload.columns.filter((c) => c.role === "dimension");
   if (clockCol) {
-    const multi = compileMultiClock(payload, clockCol.key, dims, measures, measureKey);
+    const multi = compileMultiClock(payload, clockCol.key, dims, measures, preferredMeasure);
     if (multi) return multi;
     const clocks = orderedClocks(payload, clockCol.key);
     if (clocks.length > 1) return null;
   }
-  if (dims.length === 1) return compileCategorical(payload, dims[0]!, measures, measureKey);
+  if (dims.length === 1) return compileCategorical(payload, dims[0]!, measures, preferredMeasure);
   return null;
 }

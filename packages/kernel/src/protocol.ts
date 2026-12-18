@@ -1,3 +1,4 @@
+import { ViewSpecSchema, type ViewSpec } from "./view.ts";
 import { z } from "zod";
 import { compileHybridUnit, type HybridUnit } from "./hybrid.ts";
 import { ParamDefSchema, type ParamDef } from "./ir.ts";
@@ -55,6 +56,8 @@ export function summarizeDiff(diff: UnitDiff): DiffSummary {
 }
 
 export interface CrystalBoxPayload {
+  view_spec?: ViewSpec;
+  primary_measure?: string;
   run_id: string;
   trust_badge: TrustBadge;
   unit_id: string;
@@ -282,6 +285,8 @@ const HybridUnitSchema = z.custom<HybridUnit>((value) => {
 
 /** Contract for the Crystal-Box card payload crossing the MCP App / widget boundary. */
 export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObject({
+  view_spec: ViewSpecSchema.optional(),
+  primary_measure: z.string().min(1).optional(),
   run_id: z.string().min(1),
   trust_badge: trustBadge,
   unit_id: z.string().min(1),

@@ -1,0 +1,58 @@
+id: monthly_net_change
+title: 当月净增人数
+domain: 人员流动
+primary_measure: net_change
+version: "1"
+status: certified
+space: certified
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
+steps:
+  - id: hires
+    op: call
+    unit_id: monthly_hires
+    version: "1"
+    args:
+      group_by: param(group_by)
+  - id: leavers
+    op: call
+    unit_id: monthly_leavers
+    version: "1"
+    args:
+      group_by: param(group_by)
+  - id: aligned
+    op: full_join
+    left: hires
+    right: leavers
+    on:
+      - param(group_by)
+    org_attribution: left
+  - id: result
+    op: derive
+    from: aligned
+    cols:
+      net_change:
+        expr: coalesce(hire_count, 0) - coalesce(leaver_count, 0)
+        title: 当月净增人数
+        quantity: flow
+  - id: clean
+    op: select
+    from: result
+    cols:
+      - param(group_by)
+      - net_change
+output: clean
+assertions:
+  - id: product_tech_net_change_2026_11
+    description: 2026 年 11 月产品与技术事业部净增 2 人（入职 12 − 离职 10）
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 产品与技术事业部
+    column: net_change
+    expect: 2

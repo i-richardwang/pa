@@ -277,6 +277,7 @@ export function buildWorkspaceInstructions(input: WorkspaceInstructionsInput): s
   const layer3 = [
     INSTRUCTION_LAYER_HEADINGS[2],
     viewerSection(viewer),
+    '用 analyze(mode="view") 运行 official_views 中的 view_id 或已保存的视图制品 ID，也可传 metrics（每项含 unit_id，可选 version、as、params）。group_by 统一分组，filters 按 column 与 eq、neq 或 in 筛选，clock 默认沿用视图或最新时点。组合与切片保留认证身份。',
     "### 数据源",
     ...sources,
     "### 认证口径",

@@ -1,3 +1,4 @@
+import type { ViewSpec } from "./view.ts";
 import type { AnalysisUnit, ParamDef } from "./ir.ts";
 import type { ArtifactDriftReport } from "./lifecycle.ts";
 import type { BaselineDeltaEntry, CrystalBoxPayload, DiffSummary } from "./protocol.ts";
@@ -32,6 +33,7 @@ export interface ClockPin {
 export type ArtifactDrift = ArtifactDriftReport | { status: "unavailable"; message: string };
 
 export interface ArtifactView {
+  view_spec?: ViewSpec;
   id: string;
   title: string;
   description?: string;
@@ -77,7 +79,11 @@ export interface WorkspaceSource {
   withheld_columns: string[];
 }
 
+export type OfficialViewSummary = Omit<ViewSpec, "space" | "assertions" | "invariants">;
+
 export interface WorkspaceUnit {
+  domain?: string;
+  primary_measure?: string;
   id: string;
   version: string;
   title: string;

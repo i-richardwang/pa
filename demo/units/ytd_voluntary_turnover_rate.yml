@@ -1,0 +1,69 @@
+id: ytd_voluntary_turnover_rate
+title: 年初至今主动离职率
+domain: 人员流动
+primary_measure: voluntary_turnover_rate
+version: "1"
+status: certified
+space: certified
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
+steps:
+  - id: base
+    op: call
+    unit_id: ytd_avg_headcount
+    version: "1"
+    args:
+      group_by: param(group_by)
+  - id: events
+    op: call
+    unit_id: ytd_voluntary_leavers
+    version: "1"
+    args:
+      group_by: param(group_by)
+  - id: aligned
+    op: left_join
+    left: base
+    right: events
+    on:
+      - param(group_by)
+    org_attribution: left
+  - id: result
+    op: derive
+    from: aligned
+    cols:
+      voluntary_turnover_rate:
+        expr: coalesce(voluntary_leavers, 0) / avg_headcount
+        title: 年初至今主动离职率
+        quantity: rate
+  - id: clean
+    op: select
+    from: result
+    cols:
+      - param(group_by)
+      - voluntary_turnover_rate
+output: clean
+assertions:
+  - id: corporate_functions_voluntary_rate_2026_11
+    description: 2026 年 1–11 月企业职能中心主动离职率约 7.81%（21 / 268.92）
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 企业职能中心
+    column: voluntary_turnover_rate
+    expect: 0.078091
+    tolerance: 0.0001
+  - id: ytd_voluntary_rate_2026_11
+    description: 2026 年 1–11 月全公司 YTD 主动离职率约 9.44%
+    clock:
+      kind: point
+      at: 2026-11
+    column: voluntary_turnover_rate
+    expect: 0.094414
+    tolerance: 0.0001
+    params:
+      group_by: []

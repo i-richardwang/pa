@@ -1,0 +1,42 @@
+id: year_end_planned_headcount
+title: 年末计划编制
+domain: 编制计划
+primary_measure: planned_headcount
+version: "1"
+status: certified
+space: certified
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
+steps:
+  - id: year_end_plan
+    label: 读取当年年末（或最新）编制计划
+    op: scan
+    source: headcount_plan
+    time: latest_on_or_before(end_of_year(clock))
+  - id: plan_by_org
+    label: 按分组维度汇总计划编制
+    op: aggregate
+    from: year_end_plan
+    by:
+      - param(group_by)
+    measures:
+      planned_headcount:
+        op: sum
+        column: planned_headcount
+        title: 计划编制
+        quantity: stock
+output: plan_by_org
+assertions:
+  - id: planned_headcount_2026_11
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 产品与技术事业部
+    column: planned_headcount
+    expect: 1158
+    description: 2026 年 11 月口径下产品与技术事业部的年末计划编制

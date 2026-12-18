@@ -1,0 +1,65 @@
+id: ytd_voluntary_leavers
+title: 年初至今主动离职人数
+domain: 人员流动
+primary_measure: voluntary_leavers
+description: 按离职时点归属，限期初至观察月出现在月末在职快照中的员工。
+version: "1"
+status: certified
+space: certified
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
+steps:
+  - id: population
+    label: 读取年初至今在职人员基数（含期初月末）
+    op: scan
+    source: employee_snapshot
+    time: during(shift(start_of_year(clock), -1, 'month'), clock)
+  - id: leaves
+    label: 读取年初至今离职事件
+    op: scan
+    source: leave_events
+    time: during(start_of_year(clock), clock)
+  - id: leavers_in_pop
+    label: 与在职人群基数对齐
+    op: semi_join
+    left: leaves
+    right: population
+    on:
+      - employee_id
+  - id: leaves_by_org
+    label: 年初至今主动离职人数
+    op: aggregate
+    from: leavers_in_pop
+    by:
+      - param(group_by)
+    measures:
+      voluntary_leavers:
+        op: count_distinct
+        column: employee_id
+        where: leave_type = '主动离职'
+        title: 年初至今主动离职人数
+        quantity: flow
+output: leaves_by_org
+assertions:
+  - id: customer_solutions_voluntary_2026_11
+    description: 2026 年 1–11 月客户解决方案事业部主动离职 108 人
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 客户解决方案事业部
+    column: voluntary_leavers
+    expect: 108
+  - id: ytd_voluntary_leavers_2026_11
+    description: 2026 年 1–11 月全公司主动离职 210 人
+    clock:
+      kind: point
+      at: 2026-11
+    column: voluntary_leavers
+    expect: 210
+    params:
+      group_by: []

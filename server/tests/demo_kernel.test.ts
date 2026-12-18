@@ -17,6 +17,7 @@ import {
 } from "@pa/kernel";
 import { parse as parseYaml } from "yaml";
 import type { Principal } from "../src/platform/principal.ts";
+import { KernelBoardService } from "../src/kernel/boards.ts";
 import { loadKernelPackage } from "../src/kernel/catalog_loader.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
@@ -30,18 +31,34 @@ const DEMO_DATA_DIR = fileURLToPath(new URL("../../data/demo_semantic_data", imp
 const HAS_DEMO_DATA = existsSync(join(DEMO_DATA_DIR, "current", "manifest.json"));
 
 const DEMO_UNIT_IDS = [
+  "active_fte",
   "active_headcount",
+  "avg_age",
+  "avg_tenure_years",
   "headcount_plan_gap",
+  "headcount_plan_utilization",
+  "headcount_share",
   "hire_cohort_retention",
-  "monthly_workforce_flow",
+  "monthly_hires",
+  "monthly_involuntary_leavers",
+  "monthly_leavers",
+  "monthly_net_change",
+  "monthly_voluntary_leavers",
   "new_hire_90d_attrition",
-  "org_health_snapshot",
-  "q12_engagement_favorability",
+  "planned_headcount",
+  "q12_q01_favorability",
+  "q12_q12_favorability",
+  "q12_respondents",
   "q12_survey_participation_rate",
-  "workforce_structure_by_level",
   "year_end_plan_fulfillment",
-  "ytd_total_turnover",
-  "ytd_voluntary_turnover",
+  "year_end_planned_headcount",
+  "ytd_avg_headcount",
+  "ytd_involuntary_leavers",
+  "ytd_involuntary_turnover_rate",
+  "ytd_leavers",
+  "ytd_total_turnover_rate",
+  "ytd_voluntary_leavers",
+  "ytd_voluntary_turnover_rate",
 ];
 
 const principal = (
@@ -86,10 +103,22 @@ function ok(result: AnalyzeResult): AnalyzeSuccess {
 const plain = (rows: KernelRow[]) =>
   rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, c]) => [k, c.value])));
 
+const softwareFilters = ["base__population", "events__population"].map((after) => ({
+  kind: "insert_filter",
+  after,
+  id: `${after}_software`,
+  where: "job_family_name = '软件工程'",
+  label: "仅软件工程职族",
+}));
+
 const codes = (result: AnalyzeResult) => (result.ok ? [] : result.diagnostics.map((d) => d.code));
 
 async function withDemoService(
-  fn: (ctx: { service: KernelService; webDir: string }) => Promise<void>,
+  fn: (ctx: {
+    service: KernelService;
+    webDir: string;
+    boards: KernelBoardService;
+  }) => Promise<void>,
 ) {
   const tmp = await mkdtemp(join(tmpdir(), "pa-demo-kernel-"));
   const webDir = join(tmp, "web");
@@ -104,7 +133,7 @@ async function withDemoService(
       packageDir: DEMO_KERNEL_DIR,
       dataDir: DEMO_DATA_DIR,
     });
-    await fn({ service, webDir });
+    await fn({ service, webDir, boards: new KernelBoardService({ db, kernel: service }) });
   } finally {
     service?.close();
     db.close();
@@ -310,14 +339,14 @@ test("demo loads with standalone policy.yml and passes every certified unit asse
 });
 
 test(
-  "KernelService executes the original 5 certified demo units, fork, 6-month trend, governance rejections, drilldown and MCP",
+  "KernelService executes the certified demo metrics and official views, fork, 6-month trend, governance rejections, drilldown and MCP",
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service, webDir }) => {
       // 1. Workspace discovery scopes sensitivity and PII
       const adminWs = await service.discoverWorkspace(ADMIN, { include_instructions: false });
       assert.equal(adminWs.sources.length, 7);
-      assert.equal(adminWs.certified_units.length, 12);
+      assert.equal(adminWs.certified_units.length, 28);
 
       const analystWs = await service.discoverWorkspace(ANALYST_ALL, {
         include_instructions: false,
@@ -325,7 +354,7 @@ test(
       assert.ok(!analystWs.sources.some((s) => s.id === "headcount_plan"));
       assert.ok(!analystWs.certified_units.some((u) => u.id === "year_end_plan_fulfillment"));
       assert.ok(!analystWs.certified_units.some((u) => u.id === "headcount_plan_gap"));
-      assert.ok(analystWs.certified_units.some((u) => u.id === "org_health_snapshot"));
+      assert.ok(analystWs.official_views.some((u) => u.id === "org_health_snapshot"));
       const snapSource = analystWs.sources.find((s) => s.id === "employee_snapshot");
       assert.ok(snapSource?.withheld_columns.includes("employee_name"));
 
@@ -372,7 +401,11 @@ test(
         }),
       );
       assert.equal(planTotal.rows.length, 1);
-      assert.equal(plain(planTotal.rows)[0]?.active_headcount, 2246);
+      assert.deepEqual(
+        planTotal.columns.map((c) => c.key),
+        ["fulfillment_rate"],
+      );
+      assert.ok(Number(plain(planTotal.rows)[0]?.fulfillment_rate) > 0.8);
 
       const trend = ok(
         await service.analyze(ADMIN, {
@@ -391,45 +424,60 @@ test(
       ]);
       assert.equal(trend.rows.length, 18);
 
-      // 3. Certified unit 2: ytd_voluntary_turnover + fork filtering job_family_name = '软件工程'
+      // 3. Certified unit 2: ytd_voluntary_turnover_rate + fork & filtered view reconciliation
       const turnover = ok(
         await service.analyze(ADMIN, {
           mode: "certified",
-          unit_id: "ytd_voluntary_turnover",
+          unit_id: "ytd_voluntary_turnover_rate",
+          params: { group_by: [] },
           clock: "2026-11",
         }),
       );
       assert.equal(turnover.trust_badge, "certified");
+      assert.deepEqual(
+        turnover.columns.map((c) => c.key),
+        ["voluntary_turnover_rate"],
+      );
       const [turnoverRow] = plain(turnover.rows);
-      assert.equal(turnoverRow?.voluntary_leavers, 210);
-      assert.equal(turnoverRow?.avg_headcount, 2224.25);
       assert.ok(Math.abs(Number(turnoverRow?.voluntary_turnover_rate) - 210 / 2224.25) < 1e-9);
+      const turnoverCard = await service.getCrystalPayload(ADMIN, turnover.run_id);
+      assert.equal(turnoverCard.narrative.caliber.metrics.length, 1);
+      assert.equal(turnoverCard.narrative.caliber.metrics[0]?.refs.length, 2);
 
       const sweFork = ok(
         await service.analyze(ADMIN, {
           mode: "fork",
-          parent_id: "ytd_voluntary_turnover",
+          parent_id: "ytd_voluntary_turnover_rate",
           title: "软件工程职族 YTD 主动离职率",
-          patches: [
-            {
-              kind: "insert_filter",
-              after: "population",
-              id: "swe_only",
-              where: "job_family_name = '软件工程'",
-              label: "仅软件工程职族",
-            },
-          ],
+          params: { group_by: [] },
+          patches: softwareFilters,
           clock: "2026-11",
         }),
       );
       assert.equal(sweFork.trust_badge, "derived");
       assert.ok(sweFork.diff?.changed);
-      assert.equal(sweFork.diff?.changes.length, 1);
+      assert.equal(sweFork.diff?.changes.length, 2);
       assert.match(sweFork.diff?.summary ?? "", /年初至今主动离职率/);
       const [sweRow] = plain(sweFork.rows);
-      assert.equal(sweRow?.voluntary_leavers, 44);
-      assert.equal(sweRow?.avg_headcount, 582);
       assert.ok(Math.abs(Number(sweRow?.voluntary_turnover_rate) - 44 / 582) < 1e-9);
+      const sweView = ok(
+        await service.analyze(ADMIN, {
+          mode: "view",
+          metrics: [
+            { unit_id: "ytd_voluntary_leavers" },
+            { unit_id: "ytd_avg_headcount" },
+            { unit_id: "ytd_voluntary_turnover_rate" },
+          ],
+          group_by: [],
+          filters: [{ column: "job_family_name", op: "eq", value: "软件工程" }],
+          clock: "2026-11",
+        }),
+      );
+      assert.equal(sweView.trust_badge, "certified");
+      const [sweViewRow] = plain(sweView.rows);
+      assert.equal(sweViewRow?.voluntary_leavers, 44);
+      assert.equal(sweViewRow?.avg_headcount, 582);
+      assert.ok(Math.abs(Number(sweViewRow?.voluntary_turnover_rate) - 44 / 582) < 1e-9);
 
       // 4. Certified unit 3: year_end_plan_fulfillment (2025-11 vs Dec 2025 & 2026-11 latest plan)
       const plan2025 = ok(
@@ -440,11 +488,13 @@ test(
         }),
       );
       assert.equal(plan2025.trust_badge, "certified");
+      assert.deepEqual(
+        plan2025.columns.map((c) => c.key),
+        ["organization_name", "fulfillment_rate"],
+      );
       const ptPlan2025 = plain(plan2025.rows).find(
         (r) => r.organization_name === "产品与技术事业部",
       );
-      assert.equal(ptPlan2025?.active_headcount, 1048);
-      assert.equal(ptPlan2025?.planned_headcount, 1089);
       assert.ok(Math.abs(Number(ptPlan2025?.fulfillment_rate) - 1048 / 1089) < 1e-9);
 
       const planLatest = ok(
@@ -457,8 +507,7 @@ test(
       const ptPlanLatest = plain(planLatest.rows).find(
         (r) => r.organization_name === "产品与技术事业部",
       );
-      assert.equal(ptPlanLatest?.active_headcount, 1078);
-      assert.equal(ptPlanLatest?.planned_headcount, 1158);
+      assert.ok(Math.abs(Number(ptPlanLatest?.fulfillment_rate) - 1078 / 1158) < 1e-9);
 
       // 5. Certified unit 4: hire_cohort_retention (default 2024 + censored 2025 + org-scoped RLS)
       const cohort2024 = ok(
@@ -508,11 +557,11 @@ test(
         [["产品与技术事业部", 154]],
       );
 
-      // 6. Certified unit 5: q12_engagement_favorability
+      // 6. Certified unit 5: q12_engagement_overview
       const q12 = ok(
         await service.analyze(ANALYST_ALL, {
-          mode: "certified",
-          unit_id: "q12_engagement_favorability",
+          mode: "view",
+          view_id: "q12_engagement_overview",
           clock: "2026-11",
         }),
       );
@@ -660,11 +709,11 @@ test(
       assert.ok(Math.abs(Number(legalSenior?.favorability) - 0.8) < 1e-9);
       assert.equal(q12ColCount.meta.suppressed_cell_count, 12);
 
-      // 11. fork q12_engagement_favorability with add_survey_filter + set_group_by
+      // 11. fork q12_q01_favorability with add_survey_filter + set_group_by
       const forkedQ12 = ok(
         await service.analyze(ANALYST_ALL, {
           mode: "fork",
-          parent_id: "q12_engagement_favorability",
+          parent_id: "q12_q01_favorability",
           patches: [
             {
               kind: "add_survey_filter",
@@ -682,7 +731,7 @@ test(
       );
       assert.equal(forkedQ12.trust_badge, "derived");
       assert.ok(forkedQ12.diff?.changes.some((c) => c.category === "filter"));
-      assert.equal(forkedQ12.meta.suppressed_cell_count, 18);
+      assert.equal(forkedQ12.meta.suppressed_cell_count, 6);
 
       // 12. serveKernelMcp works out-of-the-box: tools/list schemas, visibility_note, and steering dispositions
       const mcpCall = (p: Principal, method: string, params: Record<string, unknown>) =>
@@ -715,7 +764,7 @@ test(
       assert.equal(discoverResp.status, 200);
       const discoverBody = await discoverResp.text();
       assert.ok(discoverBody.includes("active_headcount"));
-      assert.ok(discoverBody.includes("q12_engagement_favorability"));
+      assert.ok(discoverBody.includes("q12_engagement_overview"));
       assert.ok(discoverBody.includes("visibility_note"));
 
       // Recoverable ordinal error steers retry_with_fix
@@ -774,7 +823,7 @@ test(
       const emptyRun = ok(
         await service.analyze(ANALYST_ALL, {
           mode: "fork",
-          parent_id: "q12_engagement_favorability",
+          parent_id: "q12_q01_favorability",
           patches: [
             {
               kind: "add_survey_filter",
@@ -905,47 +954,32 @@ test(
       const sweFork = ok(
         await service.analyze(ADMIN, {
           mode: "fork",
-          parent_id: "ytd_voluntary_turnover",
+          parent_id: "ytd_voluntary_turnover_rate",
           title: "软件工程职族 YTD 主动离职率",
-          patches: [
-            {
-              kind: "insert_filter",
-              after: "population",
-              id: "swe_only",
-              where: "job_family_name = '软件工程'",
-              label: "仅软件工程职族",
-            },
-          ],
+          params: { group_by: [] },
+          patches: softwareFilters,
           clock: "2026-11",
         }),
       );
       const comparison = await service.compareBaseline(ADMIN, { run_id: sweFork.run_id });
       assert.deepEqual(comparison.parent, {
-        id: "ytd_voluntary_turnover",
+        id: "ytd_voluntary_turnover_rate",
         version: "1",
         title: "年初至今主动离职率",
       });
       assert.equal(comparison.suppressed_delta_count, 0);
       const delta = new Map(comparison.deltas.map((d) => [d.measure_key, d]));
-      assert.equal(delta.size, 3);
-      assert.deepEqual(
-        [
-          delta.get("voluntary_leavers")?.baseline_value,
-          delta.get("voluntary_leavers")?.derived_value,
-        ],
-        [210, 44],
-      );
-      assert.equal(delta.get("voluntary_leavers")?.diff, -166);
-      assert.ok(Math.abs(Number(delta.get("voluntary_leavers")?.pct_change) + 166 / 210) < 1e-12);
-      assert.equal(delta.get("avg_headcount")?.diff, 582 - 2224.25);
+      assert.equal(delta.size, 1);
       const rate = delta.get("voluntary_turnover_rate");
       assert.equal(rate?.quantity, "rate");
+      assert.ok(Math.abs(Number(rate?.baseline_value) - 210 / 2224.25) < 1e-12);
+      assert.ok(Math.abs(Number(rate?.derived_value) - 44 / 582) < 1e-12);
       assert.ok(Math.abs(Number(rate?.diff) - (44 / 582 - 210 / 2224.25)) < 1e-12);
 
       const q12Fork = ok(
         await service.analyze(ANALYST_ALL, {
           mode: "fork",
-          parent_id: "q12_engagement_favorability",
+          parent_id: "q12_q01_favorability",
           patches: [
             {
               kind: "add_survey_filter",
@@ -969,7 +1003,7 @@ test(
 );
 
 test(
-  "KernelService runs all 12 certified demo units with every assertion, forks and trends on new units, and governs the new survey source",
+  "KernelService runs all 28 certified demo units with every assertion, forks and trends on new units, and governs the new survey source",
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service }) => {
@@ -1003,41 +1037,50 @@ test(
           );
           checked++;
         }
-      assert.equal(checked, 42);
+      assert.equal(checked, 40);
 
-      // 2. ytd_total_turnover fork on the shared population reconciles with the company-wide fork
+      // 2. ytd_voluntary_turnover_rate fork on the shared population reconciles with the company-wide fork
       const sweByOrg = ok(
         await service.analyze(ADMIN, {
           mode: "fork",
-          parent_id: "ytd_total_turnover",
-          title: "软件工程职族 YTD 离职率（按组织）",
-          patches: [
-            {
-              kind: "insert_filter",
-              after: "population",
-              id: "swe_only",
-              where: "job_family_name = '软件工程'",
-              label: "仅软件工程职族",
-            },
-          ],
+          parent_id: "ytd_voluntary_turnover_rate",
+          title: "软件工程职族 YTD 主动离职率（按组织）",
+          patches: softwareFilters,
           clock: "2026-11",
         }),
       );
       assert.equal(sweByOrg.trust_badge, "derived");
       assert.ok(sweByOrg.diff?.changed);
       const sweRows = plain(sweByOrg.rows);
-      const total = (key: string) => sweRows.reduce((sum, r) => sum + Number(r[key] ?? 0), 0);
+      assert.equal(sweRows.length, 1);
+      assert.equal(sweRows[0]?.organization_name, "产品与技术事业部");
+      assert.ok(Math.abs(Number(sweRows[0]?.voluntary_turnover_rate) - 44 / 582) < 1e-9);
+      const sweViewByOrg = ok(
+        await service.analyze(ADMIN, {
+          mode: "view",
+          metrics: [
+            { unit_id: "ytd_voluntary_leavers" },
+            { unit_id: "ytd_avg_headcount" },
+            { unit_id: "ytd_voluntary_turnover_rate" },
+          ],
+          group_by: ["organization_name"],
+          filters: [{ column: "job_family_name", op: "eq", value: "软件工程" }],
+          clock: "2026-11",
+        }),
+      );
+      const sweViewRows = plain(sweViewByOrg.rows);
+      const total = (key: string) => sweViewRows.reduce((sum, r) => sum + Number(r[key] ?? 0), 0);
       assert.equal(total("voluntary_leavers"), 44);
       assert.ok(Math.abs(total("avg_headcount") - 582) < 1e-9);
       const baseline = await service.compareBaseline(ADMIN, { run_id: sweByOrg.run_id });
-      assert.equal(baseline.parent.id, "ytd_total_turnover");
-      assert.ok(baseline.deltas.some((d) => d.measure_key === "total_turnover_rate"));
+      assert.equal(baseline.parent.id, "ytd_voluntary_turnover_rate");
+      assert.ok(baseline.deltas.some((d) => d.measure_key === "voluntary_turnover_rate"));
 
       // 3. monthly_workforce_flow 6-month trend matches monthly hire and leave event counts
       const flow = ok(
         await service.analyze(ADMIN, {
-          mode: "certified",
-          unit_id: "monthly_workforce_flow",
+          mode: "view",
+          view_id: "monthly_workforce_flow",
           clock: { kind: "range", from: "2026-06", to: "2026-11", grain: "month" },
         }),
       );
@@ -1054,8 +1097,8 @@ test(
       // 4. workforce_structure_by_level: exact business order via ordered_values + trend shares sum to one
       const levelsPoint = ok(
         await service.analyze(ADMIN, {
-          mode: "certified",
-          unit_id: "workforce_structure_by_level",
+          mode: "view",
+          view_id: "workforce_structure_by_level",
           clock: "2026-11",
         }),
       );
@@ -1069,8 +1112,8 @@ test(
       );
       const levels = ok(
         await service.analyze(ADMIN, {
-          mode: "certified",
-          unit_id: "workforce_structure_by_level",
+          mode: "view",
+          view_id: "workforce_structure_by_level",
           clock: { kind: "range", from: "2026-10", to: "2026-11", grain: "month" },
         }),
       );
@@ -1125,11 +1168,11 @@ test(
       );
       assert.equal(gapTrend.rows.length, 24);
 
-      // 7. org_health_snapshot composes three certified units under the viewer's row scope
+      // 7. org_health_snapshot combines seven certified metrics under the viewer's row scope
       const health = ok(
         await service.analyze(ANALYST_PRODUCT_TECH, {
-          mode: "certified",
-          unit_id: "org_health_snapshot",
+          mode: "view",
+          view_id: "org_health_snapshot",
           clock: "2026-11",
         }),
       );
@@ -1229,5 +1272,210 @@ test(
         clock: "2026-11",
       });
       assert.ok(codes(answerGroup).includes("STRICT_ANONYMOUS_GROUP_FORBIDDEN"));
+    }),
+);
+
+test(
+  "views preserve certification, isolate restricted presets, rerun slices and pin every dependency on boards",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service, boards }) => {
+      const admin = await service.discoverWorkspace(ADMIN);
+      assert.equal(admin.official_views.length, 6);
+      assert.ok(admin.certified_units.every((u) => u.domain && u.primary_measure));
+      assert.deepEqual(
+        (await service.discoverWorkspace(ADMIN, { search: "组织健康" })).official_views.map(
+          (v) => v.id,
+        ),
+        ["org_health_snapshot"],
+      );
+      for (const principal of [ANALYST_ALL, { ...ANALYST_ALL, role: "viewer" as const }]) {
+        const views = await service.listOfficialViews(principal);
+        assert.equal(views.length, 5);
+        assert.ok(!views.some((v) => v.id === "headcount_plan_overview"));
+        for (const ref of [
+          { view_id: "headcount_plan_overview" },
+          { metrics: [{ unit_id: "planned_headcount" }] },
+        ])
+          assert.equal((await service.analyze(principal, { mode: "view", ...ref })).ok, false);
+      }
+      const first = ok(
+        await service.analyze(ADMIN, {
+          mode: "certified",
+          unit_id: "active_headcount",
+          clock: "2026-11",
+        }),
+      );
+      const filters = [{ column: "organization_name", op: "eq", value: "产品与技术事业部" }];
+      const sliced = await service.rerunCard(ADMIN, {
+        run_id: first.run_id,
+        group_by: [],
+        filters,
+      });
+      assert.ok(sliced.ok);
+      assert.equal(sliced.payload.trust_badge, "certified");
+      assert.equal(sliced.payload.rows[0]?.active_headcount?.value, 1078);
+      assert.ok(
+        sliced.payload.narrative.caliber.filters.some((t) => t.includes("产品与技术事业部")),
+      );
+      const run = ok(
+        await service.analyze(ADMIN, {
+          mode: "view",
+          metrics: JSON.stringify([
+            { unit_id: "active_fte" },
+            { unit_id: "active_headcount", as: "people" },
+          ]),
+          filters: JSON.stringify(filters),
+          group_by: '["organization_name"]',
+          title: "规模",
+        }),
+      );
+      assert.equal(run.trust_badge, "certified");
+      assert.equal(run.rows[0]?.people?.value, 1078);
+      const again = await service.rerunCard(ADMIN, {
+        run_id: run.run_id,
+        filters: [],
+        group_by: ["job_level_band"],
+        clock: "2026-10",
+      });
+      assert.ok(again.ok);
+      assert.equal(again.payload.rows.length, 5);
+      assert.equal(again.payload.trust_badge, "certified");
+      const saved = await service.saveArtifact(ADMIN, { run_id: run.run_id, visibility: "shared" });
+      assert.deepEqual(
+        saved.view_spec?.metrics.map((m) => m.version),
+        ["1", "1"],
+      );
+      assert.equal(service.store.certifiedUnitCount(), 0);
+      const custom = ok(
+        await service.analyze(ANALYST_ALL, {
+          mode: "view",
+          view_id: saved.id,
+          filters: [],
+          group_by: [],
+          title: "全司",
+        }),
+      );
+      assert.equal(custom.title, "全司");
+      assert.equal(custom.rows[0]?.people?.value, 2246);
+      const board = await boards.create(ADMIN, {
+        title: "规模看板",
+        tiles: [{ kind: "artifact", artifact_id: saved.id, layout: { x: 0, y: 0, w: 6, h: 4 } }],
+      });
+      const tile = { board_id: board.id, tile_id: board.tiles[0]!.id };
+      const original = service.store.getRun(ADMIN, first.run_id).unit;
+      service.store.registerUnit(
+        ADMIN.userId,
+        {
+          ...original,
+          version: "2",
+          nodes: original.nodes.map((n) =>
+            n.op === "aggregate"
+              ? {
+                  ...n,
+                  measures: {
+                    active_headcount: { op: "count", where: { kind: "lit", value: false } },
+                  },
+                }
+              : n,
+          ),
+        },
+        [original],
+      );
+      const drift = (await service.getArtifact(ADMIN, saved.id)).drift;
+      assert.ok("logic" in drift && drift.logic.status === "drifted");
+      assert.equal((await boards.runTile(ADMIN, tile)).payload.rows[0]?.people?.value, 1078);
+      const comparison = await boards.compareTileDrift(ADMIN, tile);
+      assert.ok(comparison.diff?.changed);
+      assert.equal(comparison.latest.rows[0]?.people?.value, 0);
+      const upgrade = await boards.upgradeTilePin(ADMIN, { ...tile, target: "logic" });
+      assert.deepEqual(
+        upgrade.artifact.view_spec?.metrics.map((m) => m.version),
+        ["1", "2"],
+      );
+      assert.equal((await boards.runTile(ADMIN, tile)).payload.rows[0]?.people?.value, 0);
+      assert.equal(service.store.certifiedUnitCount(), 1);
+    }),
+);
+
+test(
+  "shared views bind personal metrics only for authorized replay and hide plan metadata",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service }) => {
+      const plan = ok(
+        await service.analyze(ADMIN, { mode: "view", view_id: "headcount_plan_overview" }),
+      );
+      const restricted = await service.saveArtifact(ADMIN, {
+        run_id: plan.run_id,
+        visibility: "shared",
+      });
+      const ws = await service.discoverWorkspace(ANALYST_ALL);
+      assert.doesNotMatch(JSON.stringify(ws), /headcount_plan_overview/);
+      assert.ok(!ws.artifacts.some((a) => a.id === restricted.id));
+      const derived = ok(
+        await service.analyze(ADMIN, {
+          mode: "fork",
+          parent_id: "active_headcount",
+          clock: "2026-11",
+          patches: [
+            {
+              kind: "insert_filter",
+              after: "base",
+              id: "subset",
+              where: "job_level_band = '中级'",
+            },
+          ],
+        }),
+      );
+      const personal = await service.saveArtifact(ADMIN, { run_id: derived.run_id });
+      const metrics = [
+        { unit_id: personal.logic_pin.unit_id, as: "subset" },
+        { unit_id: "active_headcount" },
+      ];
+      const view = ok(await service.analyze(ADMIN, { mode: "view", metrics }));
+      assert.equal(view.trust_badge, "derived");
+      const shared = await service.saveArtifact(ADMIN, {
+        run_id: view.run_id,
+        visibility: "shared",
+      });
+      const replay = await service.runArtifactCard(ANALYST_PRODUCT_TECH, {
+        artifact_id: shared.id,
+      });
+      assert.ok(replay.ok);
+      assert.equal(replay.payload.rows.length, 1);
+      assert.ok(
+        (await service.getCrystalPayload(ANALYST_PRODUCT_TECH, replay.payload.run_id)).narrative
+          .caliber.diff_highlight,
+      );
+      const copied = await service.saveArtifact(ANALYST_PRODUCT_TECH, {
+        run_id: replay.payload.run_id,
+      });
+      assert.notEqual(copied.view_spec?.metrics[0]?.unit_id, personal.logic_pin.unit_id);
+      assert.ok(
+        (await service.runArtifactCard(ANALYST_PRODUCT_TECH, { artifact_id: copied.id })).ok,
+      );
+      const rerun = await service.rerunCard(ANALYST_PRODUCT_TECH, {
+        run_id: replay.payload.run_id,
+        clock: "2026-10",
+      });
+      assert.ok(rerun.ok);
+      assert.equal(
+        (await service.analyze(ANALYST_PRODUCT_TECH, { mode: "view", metrics })).ok,
+        false,
+      );
+      const cohort = ok(
+        await service.analyze(ADMIN, {
+          mode: "view",
+          metrics: [{ unit_id: "new_hire_90d_attrition" }],
+          params: { hire_year: 2025 },
+        }),
+      );
+      const changed = await service.rerunCard(ADMIN, {
+        run_id: cohort.run_id,
+        params: { hire_year: 2026 },
+      });
+      assert.ok(changed.ok);
+      assert.equal(changed.payload.view_spec?.metrics[0]?.params?.hire_year, 2026);
     }),
 );

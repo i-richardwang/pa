@@ -41,6 +41,9 @@ export function useCreateBoardMutation() {
   });
 }
 
+// Upgrading closes the comparison sheet. Only rerun the visible cards, not both sides of the closing comparison.
+const tileRuns = (id: string) => [...queryKeys.boards.tiles(id), "run"] as const;
+
 /**
  * Settles only once every board list and this board are fresh, so callers that navigate on
  * success land on current data. Tile results re-run only when the mutation changed their pins.
@@ -56,8 +59,7 @@ function useBoardMutation<T>(
   return useMutation({
     mutationFn: run,
     onSuccess: async (board) => {
-      if (repinsTiles)
-        void queryClient.invalidateQueries({ queryKey: queryKeys.boards.tiles(board.id) });
+      if (repinsTiles) void queryClient.invalidateQueries({ queryKey: tileRuns(board.id) });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.boards.lists, refetchType: "all" }),
         queryClient.invalidateQueries({ queryKey: queryKeys.boards.detail(board.id) }),
@@ -102,7 +104,7 @@ export function useUpgradeTileMutation() {
 /** One tile under the board's viewport; keyed by every viewport field so filters refetch. */
 export function tileRunQueryOptions(input: TileRunInput) {
   return queryOptions({
-    queryKey: [...queryKeys.boards.tiles(input.board_id), input] as const,
+    queryKey: [...tileRuns(input.board_id), input] as const,
     queryFn: ({ signal }) => runTileFn({ data: input, signal }),
     staleTime: 5 * 60_000,
   });
@@ -111,6 +113,7 @@ export function tileRunQueryOptions(input: TileRunInput) {
 export function tileDriftQueryOptions(boardId: string, tileId: string) {
   return queryOptions({
     queryKey: [...queryKeys.boards.tiles(boardId), "drift", tileId] as const,
+    gcTime: 0,
     queryFn: ({ signal }) =>
       compareTileDriftFn({ data: { board_id: boardId, tile_id: tileId }, signal }),
   });

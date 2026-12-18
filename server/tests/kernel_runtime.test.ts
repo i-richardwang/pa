@@ -23,6 +23,7 @@ import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
 import {
   CATALOG,
   DEPT_PATHS,
+  HEADCOUNT_UNIT,
   PRINCIPALS,
   VINTAGE_1,
   VINTAGE_2,
@@ -84,7 +85,7 @@ const byDepartment = {
 test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON constraints", async () => {
   const db = await openSqlite(":memory:");
   try {
-    assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     const tables = (
       db
         .prepare(
@@ -1560,7 +1561,7 @@ test("0008_kernel_v33 upgrades existing 0007 databases additively and fails clos
         )
         .run("legacy_run", admin.userId, VINTAGE_1);
       const upgraded = await migrateDatabase(legacyDb);
-      assert.deepEqual(upgraded, [8, 9, 10, 11]);
+      assert.deepEqual(upgraded, [8, 9, 10, 11, 12]);
       const cols = (
         legacyDb.prepare("PRAGMA table_info(kernel_run)").all() as { name: string }[]
       ).map((c) => c.name);
@@ -1660,7 +1661,7 @@ test("upgrading a 0007 database with legacy unpinned certified calls quarantines
           "INSERT INTO kernel_unit(id, version, space, status, owner_id, title, unit_json, assertions_json, created_at) VALUES (?, '1', 'certified', 'certified', 'admin', ?, ?, '[]', '2026-10-01T00:00:00Z')",
         )
         .run(legacyUnit.id, legacyUnit.title, JSON.stringify(legacyUnit));
-      assert.deepEqual(await migrateDatabase(upgradedDb), [8, 9, 10, 11]);
+      assert.deepEqual(await migrateDatabase(upgradedDb), [8, 9, 10, 11, 12]);
       upgradedService = await KernelService.open({
         db: upgradedDb,
         packageDir: join(dir, "package"),
@@ -2786,4 +2787,43 @@ test("v3.6: package load verifies and stamps Parquet storage types and rejects m
     } finally {
       instance.closeSync();
     }
+  }));
+
+test("publication cache follows official views and pinned filtered views detect same-version metric drift", () =>
+  withKernel(async ({ dir, service }) => {
+    const root = join(dir, "package");
+    await mkdir(join(root, "views"));
+    const view = {
+      id: "by_org",
+      space: "official",
+      title: "人数",
+      metrics: [{ unit_id: "headcount_by_org" }],
+      filters: [{ column: "org_name", op: "eq", value: "Org A" }],
+    };
+    const write = async (title: string) =>
+      writeFile(join(root, "views", "preset.json"), JSON.stringify({ ...view, title }));
+    await write("人数");
+    assert.equal((await service.listOfficialViews(admin))[0]?.title, "人数");
+    await write("月末人数");
+    assert.equal((await service.listOfficialViews(admin))[0]?.title, "月末人数");
+    const run = ok(
+      await service.analyze(admin, { mode: "view", view_id: view.id, clock: "2026-10" }),
+    );
+    const saved = await service.saveArtifact(admin, { run_id: run.run_id });
+    await writeFile(
+      join(root, "units", "headcount_by_org.json"),
+      JSON.stringify({
+        ...HEADCOUNT_UNIT,
+        steps: [
+          HEADCOUNT_UNIT.steps[0],
+          { ...HEADCOUNT_UNIT.steps[1], measures: { headcount: { op: "count", title: "人数" } } },
+        ],
+      }),
+    );
+    const drift = (await service.getArtifact(admin, saved.id)).drift;
+    assert.ok(
+      "logic" in drift && drift.logic.status === "current" && drift.closure?.status === "drifted",
+    );
+    await rejectsWith(service.runArtifactCard(admin, { artifact_id: saved.id }), 409, "CONFLICT");
+    await rejectsWith(service.getCrystalPayload(admin, run.run_id), 403, "FORBIDDEN");
   }));
