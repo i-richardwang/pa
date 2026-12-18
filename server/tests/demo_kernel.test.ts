@@ -1517,7 +1517,7 @@ test(
 
 test(
   "rerunCard org_override narrows/resets within caller grant and listDimensionValues stays governed",
-  { timeout: 60_000 },
+  { skip: !HAS_DEMO_DATA, timeout: 60_000 },
   () =>
     withDemoService(async ({ service }) => {
       // Admin narrows active_headcount via org_override, then resets back to full grant.
