@@ -196,6 +196,7 @@ function columnLine(name: string, c: ColumnSpec, g: ColumnPolicy, viewer: Viewer
   }
   if (g.pii) notes.push("实名列");
   if (c.quantity) notes.push(c.quantity);
+  if (c.description) notes.push(c.description);
   if (c.ordered_values?.length) notes.push(`可选值：${c.ordered_values.join(" / ")}`);
   for (const tag of g.sensitivity)
     notes.push(

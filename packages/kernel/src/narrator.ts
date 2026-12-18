@@ -239,6 +239,17 @@ export function renderExpr(e: Expr, n: NarrationNames = rawNames): string {
         const { when, result } = e.branches[0]!;
         if (when.kind === "unary" && when.op === "is_not_null")
           return `${r(result)}（无有效基数时为空）`;
+        if (
+          when.kind === "binary" &&
+          when.op === "gt" &&
+          when.right.kind === "lit" &&
+          when.right.value === 0
+        ) {
+          const guard =
+            when.left.kind === "col" ? n.column(when.left.name).replace(/^「|」$/g, "") : "";
+          const label = guard && !/^[a-zA-Z0-9_]+$/.test(guard) ? guard : "有效数据";
+          return `${r(result)}（无${label}时为空）`;
+        }
       }
       return `按条件取值（${e.branches.map((b) => `当 ${r(b.when)} 时取 ${r(b.result)}`).join("；")}${e.else ? `；否则取 ${r(e.else)}` : ""}）`;
     case "coalesce":
@@ -623,7 +634,7 @@ interface Formula {
 
 function entityNounFromTitle(title: string): string {
   const stem = stripHint(title)
-    .replace(/(?:编号|工号|标识|编码|主键|ID|id)$/u, "")
+    .replace(/(?:匿名)?(?:编号|工号|标识|编码|主键|ID|id)$/u, "")
     .trim();
   if (!stem) return "人数";
   if (stem.endsWith("人数")) return stem;
@@ -637,7 +648,7 @@ function surveyRecordNoun(
   for (const col of Object.values(columns)) {
     if (col.identity?.class === "anonymous_key" && col.title) {
       const stem = stripHint(col.title)
-        .replace(/(?:编号|标识|编码|主键|ID|id)$/u, "")
+        .replace(/(?:匿名)?(?:编号|标识|编码|主键|ID|id)$/u, "")
         .trim();
       if (stem) return stem;
     }
@@ -876,8 +887,10 @@ export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
       scopes.push(node.answer_derive ?? {}, c.scan!.source.columns);
     const names = namesFor(scopes, g.param_defs);
     const indicators = indicatorsOf(c);
-    const inputCols = c.input_types[0]?.columns;
+    const inputCols: Record<string, { title: string; identity?: { class: string } }> | undefined =
+      node.op === "survey_summarize" ? c.scan!.source.columns : c.input_types[0]?.columns;
     const refs = new Map<string, CaliberFormulaRef>();
+    const upstreamContexts: Pick<Formula, "source" | "time_window" | "org_context">[] = [];
     const addRef = (ref: CaliberFormulaRef) => {
       const k = JSON.stringify([ref.unit_id, ref.version, ref.title, ref.summary]);
       if (!refs.has(k)) refs.set(k, ref);
@@ -887,7 +900,10 @@ export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
       reader: true,
       entityNoun(name) {
         const col = inputCols ? own(inputCols, name) : undefined;
-        return col?.identity?.class === "entity_key" ? entityNounFromTitle(col.title) : undefined;
+        const cls = col?.identity?.class;
+        return cls === "entity_key" || cls === "join_only_pseudonym" || cls === "anonymous_key"
+          ? entityNounFromTitle(col!.title)
+          : undefined;
       },
       recordNoun:
         node.op === "survey_summarize" ? surveyRecordNoun(c.scan!.source.columns) : undefined,
@@ -898,9 +914,28 @@ export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
           return names.column(name);
         const upstream = trace(node.input, name);
         for (const ref of upstream.refs) addRef(ref);
+        if (!upstream.refs.length && upstream.source)
+          upstreamContexts.push({
+            source: upstream.source,
+            ...(upstream.time_window ? { time_window: upstream.time_window } : {}),
+            ...(upstream.org_context ? { org_context: upstream.org_context } : {}),
+          });
         if (upstream.refs.length || names.column(name) === `「${name}」`) return upstream.formula;
         return names.column(name);
       },
+    };
+    const resolvedContext = (): Pick<Formula, "source" | "time_window" | "org_context"> => {
+      const unique = new Map(
+        upstreamContexts.map((ctx) => [`${ctx.source ?? ""}\0${ctx.time_window ?? ""}`, ctx]),
+      );
+      if (unique.size === 1) {
+        const only = [...unique.values()][0]!;
+        return {
+          ...only,
+          ...(c.type.org_context ? { org_context: c.type.org_context } : {}),
+        };
+      }
+      return spineContext(c);
     };
     const computed = (formula: string): Formula => {
       const collected = [...refs.values()];
@@ -908,7 +943,7 @@ export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
         formula,
         refs: collected,
         ...(!collected.length
-          ? spineContext(c)
+          ? resolvedContext()
           : c.type.org_context
             ? { org_context: c.type.org_context }
             : {}),
@@ -1019,9 +1054,10 @@ function caliberCard(
       );
     }
     if (node.op === "dedupe") {
-      const entity = node.partition_by.every(
-        (col) => own(c.input_types[0]!.columns, col)?.identity?.class === "entity_key",
-      );
+      const entity = node.partition_by.every((col) => {
+        const cls = own(c.input_types[0]!.columns, col)?.identity?.class;
+        return cls === "entity_key" || cls === "join_only_pseudonym";
+      });
       tracking.add(
         entity
           ? "按员工去重锁定分析队列"
@@ -1090,7 +1126,7 @@ function caliberCard(
     ...(tracking.size ? [{ stage: "追踪观测", detail: [...tracking].join("；") }] : []),
     {
       stage: "汇总计算",
-      detail: `${groups.length ? `按${groups.join("、")}分组` : "全量"}计算${metrics.map((m) => m.title).join("、") || "结果"}`,
+      detail: `${groups.length ? `按${groups.join("、")}分组` : "全量"}计算${metrics.length ? metrics.map((m) => `「${m.title}」`).join("、") : "结果"}`,
     },
   ];
   const diff = options.diff_from_certified ?? g.unit.lineage?.patch_summary?.join("，");

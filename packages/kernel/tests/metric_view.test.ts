@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import {
+  buildWorkspaceInstructions,
   compileHybridUnit,
   composeView,
   crystallize,
+  defineCatalog,
   executeUnit,
   extractPolicy,
   fork,
@@ -469,4 +471,130 @@ test("fixed view dimensions cannot be overridden per branch, unmarked metrics re
   });
   const r = typeCheck({ ...ctx, unit: nested });
   assert.ok(!r.ok && r.diagnostics.some((d) => d.code === "GRAPH_INVALID"));
+});
+
+test("reader caliber uses human nouns for pseudonymized/anonymous keys, availability guards, upstream derive source, and column descriptions", async () => {
+  const catalog = defineCatalog({
+    sources: {
+      ...fx.catalog.sources,
+      staff_snapshot: {
+        ...fx.catalog.sources.staff_snapshot!,
+        columns: {
+          ...fx.catalog.sources.staff_snapshot!.columns,
+          org_name: {
+            ...fx.catalog.sources.staff_snapshot!.columns.org_name!,
+            title: "组织归属",
+            description: "默认按组织口径归属，不等同于部门树节点",
+          },
+          employee_id: {
+            ...fx.catalog.sources.staff_snapshot!.columns.employee_id!,
+            title: "工号",
+          },
+        },
+      },
+      enps_survey: {
+        ...fx.catalog.sources.enps_survey!,
+        columns: {
+          ...fx.catalog.sources.enps_survey!.columns,
+          response_id: {
+            ...fx.catalog.sources.enps_survey!.columns.response_id!,
+            title: "答卷人匿名编码",
+          },
+        },
+      },
+    },
+  });
+  const doc = buildWorkspaceInstructions({
+    catalog,
+    policy: extractPolicy(catalog),
+    viewer: VIEWERS.all,
+    watermarks: fx.manifest.watermarks,
+    certified_units: [],
+  });
+  assert.match(doc, /`org_name`：string，组织归属 · 默认按组织口径归属，不等同于部门树节点/);
+
+  const noPiiViewer = {
+    ...VIEWERS.all,
+    capabilities: { ...VIEWERS.all.capabilities, pii_drilldown: false },
+  };
+  const dedupeGuarded = metric("dedupe_guarded", "高潜基数", "hp_base", [
+    { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+    { id: "d", op: "dedupe", from: "s", by: ["employee_id"], order: ["snapshot_month desc"] },
+    {
+      id: "agg",
+      op: "aggregate",
+      from: "d",
+      by: ["param(dims)"],
+      measures: {
+        assessed: { op: "count", column: "employee_type", title: "盘点覆盖" },
+        raw_cnt: { op: "count_distinct", column: "employee_id" },
+      },
+    },
+    {
+      id: "guarded",
+      op: "derive",
+      from: "agg",
+      cols: {
+        hp_base: {
+          expr: "CASE WHEN assessed > 0 THEN raw_cnt ELSE NULL END",
+          title: "高潜基数",
+        },
+      },
+    },
+    { id: "out", op: "select", from: "guarded", cols: ["param(dims)", "hp_base"] },
+  ]);
+  const dedupeRes = await run(dedupeGuarded, { catalog, viewer: noPiiViewer });
+  assert.equal(dedupeRes.columns[0]?.title, "组织归属");
+  assert.equal(dedupeRes.narrative.caliber.metrics[0]?.formula, "人数（无盘点覆盖时为空）");
+  assert.ok(
+    dedupeRes.narrative.caliber.exploration_stages?.some(
+      (s) => s.stage === "追踪观测" && s.detail === "按员工去重锁定分析队列",
+    ),
+  );
+  assert.ok(
+    dedupeRes.narrative.caliber.exploration_stages?.some(
+      (s) => s.stage === "汇总计算" && s.detail.includes("计算「高潜基数」"),
+    ),
+  );
+
+  const rightDerived = metric("right_derived", "问卷答卷数", "resp_cnt", [
+    { id: "left_base", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+    {
+      id: "left_agg",
+      op: "aggregate",
+      from: "left_base",
+      by: ["param(dims)"],
+      measures: { base_n: { op: "count" } },
+    },
+    {
+      id: "right_agg",
+      op: "survey_summarize",
+      source: "enps_survey",
+      time: "latest_on_or_before(clock)",
+      by: ["param(dims)"],
+      measures: {
+        raw_resp: { op: "count_distinct", column: "response_id" },
+      },
+    },
+    {
+      id: "joined",
+      op: "left_join",
+      left: "left_agg",
+      right: "right_agg",
+      on: ["param(dims)"],
+      org_attribution: "left",
+    },
+    {
+      id: "calc",
+      op: "derive",
+      from: "joined",
+      cols: { resp_cnt: { expr: "coalesce(raw_resp, 0)", title: "问卷答卷数" } },
+    },
+    { id: "out", op: "select", from: "calc", cols: ["param(dims)", "resp_cnt"] },
+  ]);
+  const rightRes = await run(rightDerived, { catalog, viewer: noPiiViewer });
+  const rm = rightRes.narrative.caliber.metrics[0]!;
+  assert.equal(rm.formula, "答卷人数");
+  assert.equal(rm.source, catalog.sources.enps_survey!.title);
+  assert.equal(rm.time_window, "截至观察时点最新一期");
 });

@@ -124,6 +124,8 @@ export interface ColumnSpec {
   /** Declared storage type; verified against the live relation, which also stamps it when absent. */
   physical_type?: PhysicalScalarType;
   title: string;
+  /** Optional usage note surfaced in agent instructions without cluttering reader-facing column titles. */
+  description?: string;
   /**
    * `entity_key`: subject key of the source's rows; `reference_key`: key of another referenced
    * entity (e.g. a manager); `anonymous_key`: survey response key.
@@ -464,6 +466,7 @@ export const ColumnSpecSchema: z.ZodType<ColumnSpec> = z
     scalar: scalarType,
     physical_type: physicalType.optional(),
     title: z.string().min(1),
+    description: z.string().trim().min(1).optional(),
     identity: z
       .strictObject({
         entity: ident,
