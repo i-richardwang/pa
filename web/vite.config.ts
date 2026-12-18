@@ -41,6 +41,7 @@ export default defineConfig(({ command, mode }) => {
                     name: "controls",
                     test: /node_modules[/\\](?:@(?:base|floating)-ui|tailwind-merge)[/\\]/,
                   },
+                  { name: "zod", test: /node_modules[/\\]zod[/\\]/ },
                   { name: "kernel-protocol", test: /packages[/\\]kernel[/\\]/ },
                 ],
               },

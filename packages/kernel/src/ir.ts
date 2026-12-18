@@ -223,7 +223,7 @@ export interface JoinNode extends NodeBase {
   op: "join";
   left: string;
   right: string;
-  join_type: "inner" | "left" | "semi" | "anti";
+  join_type: "inner" | "left" | "full" | "semi" | "anti";
   on: JoinKeyPair[];
   /** Optional `dimensions` parameter expanded as same-name equality keys before `on`. */
   on_param?: string;
@@ -335,6 +335,8 @@ export interface AnalysisUnit {
   id: string;
   title: string;
   description?: string;
+  domain?: string;
+  primary_measure?: string;
   version: string;
   status: "draft" | "derived" | "certified";
   space: "personal" | "project" | "certified";
@@ -349,8 +351,9 @@ export interface AnalysisUnit {
 export const IDENT_RE = /^[a-z][a-z0-9_]*$/;
 const ident = z.string().regex(IDENT_RE, "必须为小写 ASCII snake_case 标识符");
 /** Double-underscore names are reserved for kernel-internal columns and namespaced node ids. */
-const userIdent = ident.refine((s) => !s.startsWith("__"), "双下划线前缀为内核保留");
-const nodeId = z.string().regex(/^[a-z][a-z0-9_]*$/);
+export const USER_IDENT_RE = IDENT_RE;
+const userIdent = ident;
+const nodeId = z.string().regex(IDENT_RE);
 const quantity = z.enum(["stock", "flow", "rate", "duration", "ordinal", "attribute"]);
 const scalarType = z.enum(["string", "number", "boolean", "date", "timestamp"]);
 const physicalType = z.enum([
@@ -569,7 +572,7 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z
       op: z.literal("join"),
       left: nodeId,
       right: nodeId,
-      join_type: z.enum(["inner", "left", "semi", "anti"]),
+      join_type: z.enum(["inner", "left", "full", "semi", "anti"]),
       on: joinKeys,
       on_param: ident.optional(),
       right_prefix: userIdent.optional(),
@@ -669,7 +672,7 @@ export const ParamDefSchema: z.ZodType<ParamDef> = z.strictObject({
   default: z.unknown().optional(),
 });
 
-const RegressionAssertionSchema: z.ZodType<RegressionAssertion> = z.strictObject({
+export const RegressionAssertionSchema: z.ZodType<RegressionAssertion> = z.strictObject({
   id: ident,
   description: z.string().min(1),
   clock: ClockSpecSchema,
@@ -712,7 +715,7 @@ const TableInvariantSchema = z.strictObject({
   tolerance: z.number().min(0).optional(),
 });
 
-const UnitInvariantSchema: z.ZodType<UnitInvariant> = z
+export const UnitInvariantSchema: z.ZodType<UnitInvariant> = z
   .discriminatedUnion("scope", [RowInvariantSchema, TableInvariantSchema])
   .superRefine((v, ctx) => {
     if (v.scope !== "table") return;
@@ -728,10 +731,14 @@ const UnitInvariantSchema: z.ZodType<UnitInvariant> = z
       ctx.addIssue({ code: "custom", path: ["min"], message: "min 不能大于 max" });
   });
 
+export const DomainSchema = z.string().trim().min(1).max(60);
+
 export const AnalysisUnitSchema: z.ZodType<AnalysisUnit> = z.strictObject({
   id: ident,
   title: z.string().min(1),
   description: z.string().optional(),
+  domain: DomainSchema.optional(),
+  primary_measure: userIdent.optional(),
   version: z.string().regex(/^[0-9A-Za-z][0-9A-Za-z.\-+]*$/),
   status: z.enum(["draft", "derived", "certified"]),
   space: z.enum(["personal", "project", "certified"]),

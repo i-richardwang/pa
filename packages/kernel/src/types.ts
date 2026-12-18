@@ -327,7 +327,38 @@ export interface AuditRecord {
 export const own = <T>(record: Readonly<Record<string, T>>, key: string): T | undefined =>
   Object.hasOwn(record, key) ? record[key] : undefined;
 
+export interface CaliberFormulaRef {
+  unit_id: string;
+  version: string;
+  title: string;
+  status: NarrativeReport["trust_badge"];
+  summary: string;
+  children?: CaliberFormulaRef[];
+}
+export interface CaliberMetricItem {
+  key: string;
+  title: string;
+  formula: string;
+  org_context?: string;
+  refs: CaliberFormulaRef[];
+}
+export interface CaliberStage {
+  stage: string;
+  detail: string;
+}
+export interface CaliberCard {
+  diff_highlight?: string;
+  metrics: CaliberMetricItem[];
+  exploration_stages?: CaliberStage[];
+  scope: string[];
+  filters: string[];
+  time_and_org: string;
+  notices: string[];
+  watermarks: { source: string; through: string }[];
+}
+
 export interface NarrativeReport {
+  caliber: CaliberCard;
   title: string;
   trust_badge: "certified" | "derived" | "draft";
   diff_from_certified?: string;

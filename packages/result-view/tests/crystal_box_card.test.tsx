@@ -72,6 +72,7 @@ const base: CrystalBoxPayload = {
   narrative: {
     title: "在职人数（按组织）",
     trust_badge: "certified",
+    caliber: { metrics: [], scope: [], filters: [], time_and_org: "", notices: [], watermarks: [] },
     effective_dates: { 观察时点: "2026-09 至 2026-10", "「员工月末快照」数据截至": "2026-11" },
     steps: ["读取「员工月末快照」", "按「组织」分组汇总：「在职人数」= 「员工」去重计数"],
   },

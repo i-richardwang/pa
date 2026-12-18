@@ -147,6 +147,7 @@ export function logicClosure(unit: AnalysisUnit, registry: UnitResolver, catalog
     params: full.params,
     nodes: full.nodes,
     output: full.output,
+    ...(full.primary_measure && { primary_measure: full.primary_measure }),
     sources: Object.fromEntries(sources),
   });
 }
@@ -209,6 +210,8 @@ export interface ValidationContext {
 }
 
 export interface CrystallizeOptions {
+  domain?: string;
+  primary_measure?: string;
   id?: string;
   title?: string;
   version: string;
@@ -283,6 +286,8 @@ export function crystallize(draft: AnalysisUnit, options: CrystallizeOptions): L
     ...draft,
     id: options.id ?? draft.id,
     title: options.title ?? draft.title,
+    ...(options.domain !== undefined && { domain: options.domain }),
+    ...(options.primary_measure !== undefined && { primary_measure: options.primary_measure }),
     version: options.version,
     status: "certified",
     space: "certified",
@@ -719,6 +724,14 @@ function modifiedEntries(a: GraphNode, b: GraphNode, rawAfter: GraphNode = b): U
           : entry(a.op === "derive" ? "derive" : "node", `~ 修改步骤「${title}」`),
     );
   return out;
+}
+
+export function derivedSummary(unit: AnalysisUnit, registry: UnitResolver): string | undefined {
+  if (unit.status !== "derived" || !unit.lineage) return undefined;
+  const parent = registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version);
+  return parent
+    ? diffUnits(parent, unit, registry).summary
+    : unit.lineage.patch_summary?.join("，");
 }
 
 /** Structural diff of two units in unfolded canonical form plus a one-line Chinese summary. */

@@ -39,7 +39,13 @@ const payload: CrystalBoxPayload = {
     censored_counts: [],
     suppressed_cell_count: 0,
   },
-  narrative: { title: "派生在职人数", trust_badge: "derived", effective_dates: {}, steps: [] },
+  narrative: {
+    title: "派生在职人数",
+    trust_badge: "derived",
+    caliber: { metrics: [], scope: [], filters: [], time_and_org: "", notices: [], watermarks: [] },
+    effective_dates: {},
+    steps: [],
+  },
   hybrid_unit: {
     id: "headcount_derived",
     title: "派生在职人数",

@@ -25,6 +25,14 @@ function basePayload(patch: Partial<CrystalBoxPayload>): CrystalBoxPayload {
     narrative: {
       title: "职级结构",
       trust_badge: "certified",
+      caliber: {
+        metrics: [],
+        scope: [],
+        filters: [],
+        time_and_org: "",
+        notices: [],
+        watermarks: [],
+      },
       effective_dates: {},
       steps: [],
     },

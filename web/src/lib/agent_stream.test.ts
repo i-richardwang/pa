@@ -27,6 +27,7 @@ const validPayload: CrystalBoxPayload = {
   narrative: {
     title: "在职人数",
     trust_badge: "certified",
+    caliber: { metrics: [], scope: [], filters: [], time_and_org: "", notices: [], watermarks: [] },
     effective_dates: {},
     steps: ["读取快照"],
   },
