@@ -6,6 +6,7 @@ import { type ReactElement, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { artifactsQueryOptions, certifiedUnitsQueryOptions } from "#/queries";
 import { Alert, AlertTitle, Badge, EmptyPanel, Input, ScrollArea } from "#/ui/index";
+import { artifactLogicLabel } from "../units/units_model";
 
 export function filterUnits(units: readonly CertifiedUnitView[], keyword: string) {
   const needle = keyword.trim().toLowerCase();
@@ -136,7 +137,7 @@ export function QuickLauncher({
                   </span>
                   <span className="flex flex-wrap items-center gap-1 pl-4 text-2xs text-secondary">
                     <Badge>{artifact.visibility === "shared" ? "共享" : "私有"}</Badge>
-                    <span className="truncate font-mono">{artifact.logic_pin.unit_id}</span>
+                    <span className="truncate">{artifactLogicLabel(artifact)}</span>
                   </span>
                 </button>
               ))}

@@ -38,6 +38,7 @@ const DEMO_UNIT_IDS = [
   "headcount_plan_gap",
   "headcount_plan_utilization",
   "headcount_share",
+  "hire_cohort_company_retention",
   "hire_cohort_retention",
   "monthly_hires",
   "monthly_involuntary_leavers",
@@ -46,8 +47,10 @@ const DEMO_UNIT_IDS = [
   "monthly_voluntary_leavers",
   "new_hire_90d_attrition",
   "planned_headcount",
+  "q12_invited",
   "q12_q01_favorability",
   "q12_q12_favorability",
+  "q12_responded",
   "q12_respondents",
   "q12_survey_participation_rate",
   "year_end_plan_fulfillment",
@@ -346,7 +349,7 @@ test(
       // 1. Workspace discovery scopes sensitivity and PII
       const adminWs = await service.discoverWorkspace(ADMIN, { include_instructions: false });
       assert.equal(adminWs.sources.length, 7);
-      assert.equal(adminWs.certified_units.length, 28);
+      assert.equal(adminWs.certified_units.length, 31);
 
       const analystWs = await service.discoverWorkspace(ANALYST_ALL, {
         include_instructions: false,
@@ -518,11 +521,12 @@ test(
         }),
       );
       assert.equal(cohort2024.trust_badge, "certified");
+      assert.deepEqual(
+        cohort2024.columns.map((c) => c.key),
+        ["organization_name", "origin_org_retention_rate"],
+      );
       const pt2024 = plain(cohort2024.rows).find((r) => r.organization_name === "产品与技术事业部");
-      assert.equal(pt2024?.mature_cohort, 154);
-      assert.equal(pt2024?.retained_in_origin_org, 71);
-      assert.equal(pt2024?.transferred_active_elsewhere, 0);
-      assert.equal(pt2024?.left_company, 83);
+      assert.ok(Math.abs(Number(pt2024?.origin_org_retention_rate) - 71 / 154) < 1e-9);
       assert.equal(
         cohort2024.meta.censored_counts.reduce((sum, c) => sum + (c.count ?? 0), 0),
         0,
@@ -541,8 +545,7 @@ test(
         36,
       );
       const pt2025 = plain(cohort2025.rows).find((r) => r.organization_name === "产品与技术事业部");
-      assert.equal(pt2025?.mature_cohort, 220);
-      assert.equal(pt2025?.retained_in_origin_org, 91);
+      assert.ok(Math.abs(Number(pt2025?.origin_org_retention_rate) - 91 / 220) < 1e-9);
 
       const scopedCohort = ok(
         await service.analyze(ANALYST_PRODUCT_TECH, {
@@ -553,8 +556,8 @@ test(
         }),
       );
       assert.deepEqual(
-        plain(scopedCohort.rows).map((r) => [r.organization_name, r.mature_cohort]),
-        [["产品与技术事业部", 154]],
+        plain(scopedCohort.rows).map((r) => r.organization_name),
+        ["产品与技术事业部"],
       );
 
       // 6. Certified unit 5: q12_engagement_overview
@@ -929,10 +932,14 @@ test(
         await service.rerunCard(ADMIN, { run_id: cohort.run_id, params: { hire_year: 2025 } }),
       );
       assert.equal(cohort2025.params.hire_year, 2025);
-      assert.equal(
-        plain(cohort2025.rows).find((r) => r.organization_name === "产品与技术事业部")
-          ?.mature_cohort,
-        220,
+      assert.ok(
+        Math.abs(
+          Number(
+            plain(cohort2025.rows).find((r) => r.organization_name === "产品与技术事业部")
+              ?.origin_org_retention_rate,
+          ) -
+            91 / 220,
+        ) < 1e-9,
       );
       assert.equal(
         cohort2025.meta.censored_counts.reduce((sum, c) => sum + (c.count ?? 0), 0),
@@ -1037,7 +1044,7 @@ test(
           );
           checked++;
         }
-      assert.equal(checked, 40);
+      assert.equal(checked, 38);
 
       // 2. ytd_voluntary_turnover_rate fork on the shared population reconciles with the company-wide fork
       const sweByOrg = ok(
@@ -1133,9 +1140,18 @@ test(
           clock: "2026-11",
         }),
       );
-      assert.equal(
-        plain(attrition.rows).find((r) => r.organization_name === "产品与技术事业部")?.mature_hires,
-        234,
+      assert.deepEqual(
+        attrition.columns.map((c) => c.key),
+        ["organization_name", "attrition_90d_rate"],
+      );
+      assert.ok(
+        Math.abs(
+          Number(
+            plain(attrition.rows).find((r) => r.organization_name === "产品与技术事业部")
+              ?.attrition_90d_rate,
+          ) -
+            46 / 234,
+        ) < 1e-9,
       );
       const censored = (counts: { count?: number | null }[]) =>
         counts.reduce((sum, c) => sum + (c.count ?? 0), 0);
@@ -1146,10 +1162,14 @@ test(
       });
       assert.ok(rerun.ok, JSON.stringify(!rerun.ok && rerun.diagnostics));
       assert.equal(censored(rerun.payload.meta.censored_counts), 93);
-      assert.equal(
-        plain(rerun.payload.rows).find((r) => r.organization_name === "产品与技术事业部")
-          ?.mature_hires,
-        96,
+      assert.ok(
+        Math.abs(
+          Number(
+            plain(rerun.payload.rows).find((r) => r.organization_name === "客户解决方案事业部")
+              ?.attrition_90d_rate,
+          ) -
+            36 / 110,
+        ) < 1e-9,
       );
 
       // 6. headcount_plan_gap is gated by restricted_plan and vectorizes over months for admins
@@ -1342,6 +1362,15 @@ test(
       assert.equal(again.payload.rows.length, 5);
       assert.equal(again.payload.trust_badge, "certified");
       const saved = await service.saveArtifact(ADMIN, { run_id: run.run_id, visibility: "shared" });
+      assert.equal(saved.logic_pin.unit_id, "active_fte+active_headcount");
+      assert.equal(saved.logic_pin.unit_version, "1+1");
+      assert.deepEqual(
+        saved.logic_pin.metrics?.map((m) => [m.unit_id, m.version, m.title]),
+        [
+          ["active_fte", "1", "在职 FTE"],
+          ["active_headcount", "1", "在职人数"],
+        ],
+      );
       assert.deepEqual(
         saved.view_spec?.metrics.map((m) => m.version),
         ["1", "1"],
@@ -1389,6 +1418,12 @@ test(
       assert.ok(comparison.diff?.changed);
       assert.equal(comparison.latest.rows[0]?.people?.value, 0);
       const upgrade = await boards.upgradeTilePin(ADMIN, { ...tile, target: "logic" });
+      assert.equal(upgrade.artifact.logic_pin.unit_id, "active_fte+active_headcount");
+      assert.equal(upgrade.artifact.logic_pin.unit_version, "1+2");
+      assert.deepEqual(
+        upgrade.artifact.logic_pin.metrics?.map((m) => m.version),
+        ["1", "2"],
+      );
       assert.deepEqual(
         upgrade.artifact.view_spec?.metrics.map((m) => m.version),
         ["1", "2"],

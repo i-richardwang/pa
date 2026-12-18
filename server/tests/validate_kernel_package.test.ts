@@ -18,7 +18,7 @@ const DEMO_DIR = fileURLToPath(new URL("../../demo", import.meta.url));
 const DEMO_DATA_DIR = fileURLToPath(new URL("../../data/demo_semantic_data", import.meta.url));
 const HAS_DEMO_DATA = existsSync(join(DEMO_DATA_DIR, "current", "manifest.json"));
 const CLI = fileURLToPath(new URL("../src/cli/validate_package.ts", import.meta.url));
-const DECLARED_ASSERTIONS = 66;
+const DECLARED_ASSERTIONS = 65;
 
 const codes = (report: KernelPackageReport) => report.issues.map((i) => i.code);
 const issue = (report: KernelPackageReport, code: string, scope: string) =>
@@ -50,20 +50,20 @@ async function withCopy(
   }
 }
 
-test("static validation checks the demo catalog, policy and all 28 metrics and six official views without data", async () => {
+test("static validation checks the demo catalog, policy and all 31 metrics and six official views without data", async () => {
   const report = await validateKernelPackage(DEMO_DIR);
   assert.deepEqual(report.issues, []);
   assert.equal(report.publication, undefined);
   assert.equal(report.sources.length, 7);
   assert.ok(report.sources.includes("q12_participation"));
-  assert.equal(report.units.length, 28);
+  assert.equal(report.units.length, 31);
   assert.equal(report.views.length, 6);
   assert.deepEqual(report.assertions, { declared: DECLARED_ASSERTIONS, passed: 0 });
   assert.deepEqual(report.invariants, { declared: 6, passed: 0 });
   assert.deepEqual(report.fixtures, { declared: 7, passed: 7 });
   assert.match(
     formatKernelReport(report),
-    /静态校验通过[\s\S]*认证单元 28 个[\s\S]*官方视图 6 个[\s\S]*回归断言 66 条已声明[\s\S]*代数不变量 6 条已声明[\s\S]*微样本夹具 7\/7 条/,
+    /静态校验通过[\s\S]*认证单元 31 个[\s\S]*官方视图 6 个[\s\S]*回归断言 65 条已声明[\s\S]*代数不变量 6 条已声明[\s\S]*微样本夹具 7\/7 条/,
   );
 });
 
@@ -113,7 +113,7 @@ test("data validation verifies the publication, physical types and every demo as
 }, async () => {
   const report = await validateKernelPackage(DEMO_DIR, DEMO_DATA_DIR);
   assert.deepEqual(report.issues, []);
-  assert.equal(report.units.length, 28);
+  assert.equal(report.units.length, 31);
   assert.equal(report.views.length, 6);
   assert.deepEqual(report.assertions, {
     declared: DECLARED_ASSERTIONS,
@@ -130,7 +130,7 @@ test("data validation verifies the publication, physical types and every demo as
   });
   assert.match(
     formatKernelReport(report),
-    /校验通过（发布版本 .*回归断言 66\/66 条[\s\S]*代数不变量 6\/6 条[\s\S]*微样本夹具 7\/7 条/s,
+    /校验通过（发布版本 .*回归断言 65\/65 条[\s\S]*代数不变量 6\/6 条[\s\S]*微样本夹具 7\/7 条/s,
   );
 });
 
@@ -154,8 +154,8 @@ test(
       assert.match(failed?.message ?? "", /期望 1079.*实际 1078/);
       assert.ok(issue(drift, "GOVERNANCE_INVALID", "数据源 q12_participation"));
       assert.ok(issue(drift, "REFERENCE_UNKNOWN", "units/q12_survey_participation_rate.yml"));
-      // One drifted assertion fails; the ungoverned participation metric and its view cannot run.
-      assert.equal(drift.assertions.passed, DECLARED_ASSERTIONS - 1 - 3 - 3);
+      // One drifted assertion fails; the 3 ungoverned participation metrics and their view (4 assertions) cannot run.
+      assert.equal(drift.assertions.passed, DECLARED_ASSERTIONS - 1 - 3 - 4);
       await cp(join(DEMO_DIR, "units"), join(pkg, "units"), { recursive: true });
       await cp(join(DEMO_DIR, "policy.yml"), join(pkg, "policy.yml"));
 

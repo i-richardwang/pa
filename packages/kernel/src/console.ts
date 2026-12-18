@@ -7,11 +7,20 @@ import type { Scalar, ScalarType } from "./types.ts";
 
 /** Artifacts, boards, workspace, audit and agent views the web console reads over RPC and SSE. */
 
+export interface MetricPin {
+  unit_id: string;
+  version: string;
+  status: AnalysisUnit["status"];
+  title?: string;
+}
+
 export interface LogicPin {
   mode: "pinned" | "follow";
   unit_id: string;
   unit_version: string;
   unit_status: AnalysisUnit["status"];
+  /** First-class metric pins for saved Views (1..N metrics). */
+  metrics?: MetricPin[];
   params: Record<string, unknown>;
   /** Closure digest when the artifact was saved; drift compares it with today's. */
   logic_digest: string;

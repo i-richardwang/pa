@@ -333,12 +333,17 @@ export interface CaliberFormulaRef {
   title: string;
   status: NarrativeReport["trust_badge"];
   summary: string;
+  source?: string;
+  time_window?: string;
+  org_context?: string;
   children?: CaliberFormulaRef[];
 }
 export interface CaliberMetricItem {
   key: string;
   title: string;
   formula: string;
+  source?: string;
+  time_window?: string;
   org_context?: string;
   refs: CaliberFormulaRef[];
 }

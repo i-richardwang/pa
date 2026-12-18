@@ -1,0 +1,94 @@
+id: hire_cohort_company_retention
+title: 入职队列 12 个月公司留存率
+description: 按指定入职年份构建入职队列，通过全局在职存续流与 12 个月观测期保护（自动排除未满 12 个月样本），按分组维度（默认按入职组织）统计满 12 个月时仍在公司在职的比例。
+domain: 人员流动
+primary_measure: company_retention_rate
+version: "1"
+status: certified
+space: certified
+params:
+  - name: hire_year
+    type: year
+    title: 入职年份
+    default: 2024
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
+steps:
+  - id: hires
+    label: 读取指定入职年份的入职事件
+    op: scan
+    source: hire_events
+    time: during(start_of_year(param(hire_year)), end_of_year(param(hire_year)))
+  - id: cohort
+    label: 按员工去重形成入职队列
+    op: dedupe
+    from: hires
+    by:
+      - employee_id
+    order:
+      - record_date desc
+    keep: first
+  - id: checkpoint
+    label: 计算入职满 12 个月观测月份
+    op: derive
+    from: cohort
+    cols:
+      check_month:
+        expr: "date_trunc('month', record_date + 12 month)"
+        title: 12个月观测月份
+  - id: with_survival
+    label: 关联全局存续流并排除未满 12 个月样本
+    op: attach_survival
+    from: checkpoint
+    source: employment_survival
+    time: all_history
+    entity_col: employee_id
+    extra_on:
+      - check_month = period_month
+    right_prefix: surv_
+    horizon_guard:
+      anchor_col: record_date
+      window: 12 month
+      policy: exclude_immature
+  - id: classified
+    label: 判定入职满 12 个月时是否仍在公司在职
+    op: derive
+    from: with_survival
+    cols:
+      still_active:
+        expr: "CASE WHEN surv_employee_id IS NOT NULL THEN 1 ELSE 0 END"
+        title: 满 12 个月仍在公司在职
+  - id: summary
+    label: 按分组维度汇总 12 个月公司留存率
+    op: aggregate
+    from: classified
+    by:
+      - param(group_by)
+    measures:
+      company_retention_rate:
+        op: safe_ratio
+        title: 12 个月公司留存率
+        numerator:
+          op: count_distinct
+          column: employee_id
+          where: "still_active = 1"
+        denominator:
+          op: count_distinct
+          column: employee_id
+output: summary
+assertions:
+  - id: hire_2024_product_tech_company_rate
+    description: 2024 年产品与技术事业部入职队列 12 个月公司留存率约 46.10%（71 / 154）
+    clock:
+      kind: point
+      at: "2026-11"
+    params:
+      hire_year: 2024
+    row_where:
+      organization_name: 产品与技术事业部
+    column: company_retention_rate
+    expect: 0.461039
+    tolerance: 0.0001

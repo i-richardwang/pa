@@ -18,7 +18,7 @@ import {
   type ViewerContext,
   type ViewSpec,
 } from "@pa/kernel";
-import type { OfficialViewSummary } from "@pa/kernel/protocol";
+import type { LogicPin, MetricPin, OfficialViewSummary } from "@pa/kernel/protocol";
 import type { KernelPackage } from "./catalog_loader.ts";
 import type { KernelArtifactRecord } from "./store.ts";
 import { unitVisibleToViewer } from "./viewer_adapter.ts";
@@ -127,6 +127,56 @@ export function executionDigest(
   return createHash("sha256")
     .update(JSON.stringify([digest, dependencies]))
     .digest("hex");
+}
+
+export function buildLogicPin(
+  mode: LogicPin["mode"],
+  unit: AnalysisUnit,
+  params: Record<string, unknown>,
+  logic_digest: string,
+  registry: UnitRegistry,
+  view?: ViewSpec,
+): LogicPin {
+  if (!view) {
+    return {
+      mode,
+      unit_id: unit.id,
+      unit_version: unit.version,
+      unit_status: unit.status,
+      params,
+      logic_digest,
+    };
+  }
+  const metrics: MetricPin[] = view.metrics.map((ref) => {
+    const resolved = registry.resolve(ref.unit_id, ref.version);
+    return {
+      unit_id: ref.unit_id,
+      version: ref.version ?? resolved?.version ?? "1",
+      status: resolved?.status ?? "certified",
+      ...(resolved?.title && { title: resolved.title }),
+    };
+  });
+  const unit_id =
+    metrics.length === 1
+      ? metrics[0]!.unit_id
+      : !/^view_[0-9a-f]{8}$/.test(view.id)
+        ? view.id
+        : metrics.map((m) => m.unit_id).join("+");
+  const unit_version = metrics.map((m) => m.version).join("+");
+  const unit_status = metrics.some((m) => m.status === "draft")
+    ? "draft"
+    : metrics.some((m) => m.status === "derived")
+      ? "derived"
+      : "certified";
+  return {
+    mode,
+    unit_id,
+    unit_version,
+    unit_status,
+    metrics,
+    params,
+    logic_digest,
+  };
 }
 
 export function viewDrift(

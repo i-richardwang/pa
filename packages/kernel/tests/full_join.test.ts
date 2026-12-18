@@ -342,3 +342,84 @@ test("a non-exact numeric key loses uniqueness and a private key retains its who
   assert.ok(!out.columns.amount!.public_group_key);
   assert.match(r.result.narrative.caliber.notices.join(), /整行不展示/);
 });
+
+test("compatible survey_summarize metrics fuse into one scan and preserve per-member k-suppression", async () => {
+  const s1: GraphNode = {
+    id: "s1",
+    op: "survey_summarize",
+    source: "enps_survey",
+    time: { mode: "latest_on_or_before", point: clock },
+    group_by: ["department_id"],
+    measures: { total_n: { op: "count", title: "总答卷" } },
+  };
+  const s2: GraphNode = {
+    id: "s2",
+    op: "survey_summarize",
+    source: "enps_survey",
+    time: { mode: "latest_on_or_before", point: clock },
+    group_by: ["department_id"],
+    answer_derive: {
+      top: {
+        expr: {
+          kind: "case_when",
+          branches: [
+            {
+              when: { kind: "binary", op: "gte", left: col("score"), right: lit(9) },
+              result: lit(1),
+            },
+          ],
+          else: lit(0),
+        },
+        title: "高分",
+      },
+    },
+    measures: {
+      top_n: { op: "count", where: eq(col("top"), lit(1)), title: "高分答卷" },
+      perfect_n: { op: "count", where: eq(col("score"), lit(10)), title: "满分答卷" },
+    },
+  };
+  const runFx = (u: AnalysisUnit) =>
+    executeUnit({
+      ...fx,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: { kind: "point", at: "2026-11" },
+      unit: u,
+    });
+  const combined = await runFx(
+    unit(
+      "fused_survey",
+      [
+        s1,
+        s2,
+        {
+          id: "joined",
+          op: "join",
+          left: "s1",
+          right: "s2",
+          join_type: "full",
+          on: [{ left: "department_id", right: "department_id" }],
+          org_attribution: { mode: "left" },
+        },
+      ],
+      "joined",
+    ),
+  );
+  if (!combined.ok) assert.fail(JSON.stringify(combined.diagnostics));
+  const solo1 = await runFx(unit("solo1", [s1], "s1"));
+  const solo2 = await runFx(unit("solo2", [s2], "s2"));
+  if (!solo1.ok || !solo2.ok) assert.fail("solo survey execution failed");
+  assert.equal(combined.result.sql.match(/read_parquet\(/g)?.length, 2);
+  assert.match(combined.result.sql, /"__latest_0" AS \(/);
+  assert.match(combined.result.sql, /"__survey_0" AS \(/);
+  const rows1 = solo1.result.rows;
+  const rows2 = solo2.result.rows;
+  for (const row of combined.result.rows) {
+    const dept = row.department_id!.value;
+    const r1 = rows1.find((x) => x.department_id!.value === dept)!;
+    const r2 = rows2.find((x) => x.department_id!.value === dept)!;
+    assert.deepEqual(row.total_n, r1.total_n);
+    assert.deepEqual(row.top_n, r2.top_n);
+    assert.deepEqual(row.perfect_n, r2.perfect_n);
+  }
+});

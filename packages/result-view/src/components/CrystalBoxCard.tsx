@@ -715,9 +715,14 @@ function CapsuleBar({
   );
 }
 
+function caliberMeta(item: { source?: string; time_window?: string; org_context?: string }) {
+  return [item.source, item.time_window, item.org_context].filter(Boolean).join(" · ");
+}
+
 function FormulaRef({ item }: { item: CaliberFormulaRef }) {
   const [open, setOpen] = useState(false);
   const id = useId();
+  const meta = caliberMeta(item);
   return (
     <div className="min-w-0">
       <button
@@ -733,10 +738,11 @@ function FormulaRef({ item }: { item: CaliberFormulaRef }) {
       </button>
       {open && (
         <div id={id} className="mt-1 space-y-1 border-trans-10 border-l pl-3">
-          <p>
-            <span className="mr-1 font-mono text-2xs">v{item.version}</span>
+          <p className="text-primary">
+            <span className="mr-1.5 font-mono text-2xs text-secondary">v{item.version}</span>
             {item.summary}
           </p>
+          {meta && <p className="text-2xs text-secondary">{meta}</p>}
           {item.children?.map((child) => (
             <FormulaRef key={`${child.unit_id}@${child.version}:${child.summary}`} item={child} />
           ))}
@@ -755,27 +761,31 @@ function ReaderCaliber({ caliber }: { caliber: CaliberCard }) {
         </p>
       )}
       {caliber.metrics.length > 0 && (
-        <section className="space-y-2">
+        <section className="space-y-2.5">
           <h4 className="font-book text-primary">指标公式</h4>
-          {caliber.metrics.map((metric) => (
-            <div key={metric.key} className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-book text-primary">{metric.title}</span>
-                {metric.org_context && <span className={pill}>{metric.org_context}</span>}
-              </div>
-              <p>{metric.formula}</p>
-              {metric.refs.length > 0 && (
-                <div className="flex flex-wrap items-start gap-1">
-                  {metric.refs.map((item) => (
-                    <FormulaRef
-                      key={`${item.unit_id}@${item.version}:${item.summary}`}
-                      item={item}
-                    />
-                  ))}
+          {caliber.metrics.map((metric) => {
+            const origin = [metric.source, metric.time_window].filter(Boolean).join(" · ");
+            return (
+              <div key={metric.key} className="space-y-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="font-book text-primary">{metric.title}</span>
+                  {origin && <span className="text-2xs text-secondary">{origin}</span>}
+                  {metric.org_context && <span className={pill}>{metric.org_context}</span>}
                 </div>
-              )}
-            </div>
-          ))}
+                <p>{metric.formula}</p>
+                {metric.refs.length > 0 && (
+                  <div className="flex flex-wrap items-start gap-1">
+                    {metric.refs.map((item) => (
+                      <FormulaRef
+                        key={`${item.unit_id}@${item.version}:${item.summary}`}
+                        item={item}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </section>
       )}
       {!!caliber.exploration_stages?.length && (

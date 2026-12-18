@@ -389,15 +389,14 @@ export class KernelBoardService {
           ...(artifact.description && { description: artifact.description }),
           visibility: liveBoard.visibility,
           view_spec,
-          logic_pin: {
-            ...artifact.logic_pin,
-            params: run.params,
-            mode: "pinned",
-            unit_id: unit.id,
-            unit_version: unit.version,
-            unit_status: unit.status,
-            logic_digest: run.governance!.logic_digest,
-          },
+          logic_pin: this.kernel.logicPinForRun(
+            principal,
+            "pinned",
+            unit,
+            run.params,
+            run.governance!.logic_digest,
+            view_spec,
+          ),
           vintage_pin: {
             mode: "pinned",
             publication_version: card.publication_version,
@@ -543,17 +542,19 @@ export class KernelBoardService {
           ? this.kernel.copyRunLogic(principal, run, liveBoard.visibility)
           : undefined;
       const unit = copiedLogic?.unit ?? run.unit;
-      const nextLogicPin = {
-        ...artifact.logic_pin,
-        ...((logic || copiedLogic) && {
-          params: run.params,
-          unit_id: unit.id,
-          unit_version: unit.version,
-          unit_status: unit.status,
-        }),
-        logic_digest: run.governance!.logic_digest,
-      };
       const nextView = copiedLogic?.view_spec ?? (logic ? run.view_spec : artifact.view_spec);
+      const nextLogicPin =
+        logic || copiedLogic
+          ? this.kernel.logicPinForRun(
+              principal,
+              artifact.logic_pin.mode,
+              unit,
+              run.params,
+              run.governance!.logic_digest,
+              nextView,
+              { ...artifact, view_spec: nextView },
+            )
+          : { ...artifact.logic_pin, logic_digest: run.governance!.logic_digest };
       const nextVintagePin = vintage
         ? {
             ...artifact.vintage_pin,

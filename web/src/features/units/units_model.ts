@@ -33,12 +33,23 @@ export function filterSources(sources: readonly WorkspaceSource[], keyword: stri
   );
 }
 
+/** Compact label for an artifact's bound metric(s) without leaking synthetic view IDs. */
+export function artifactLogicLabel(
+  artifact: Pick<ArtifactView, "logic_pin" | "view_spec">,
+): string {
+  const { mode, unit_id, unit_version, metrics } = artifact.logic_pin;
+  if (metrics && metrics.length > 1) {
+    const names = metrics.map((m) => m.title ?? m.unit_id);
+    const group =
+      names.length === 2 ? `${names[0]} + ${names[1]}` : `${names[0]} 等 ${names.length} 项指标`;
+    return mode === "follow" ? `跟随 ${group}` : group;
+  }
+  return mode === "follow" ? `跟随 ${unit_id}` : `${unit_id}@${unit_version}`;
+}
+
 /** One line per pin, as the console names them. */
 export function pinSummary(artifact: ArtifactView): string {
-  const logic =
-    artifact.logic_pin.mode === "follow"
-      ? `跟随 ${artifact.logic_pin.unit_id}`
-      : `${artifact.logic_pin.unit_id}@${artifact.logic_pin.unit_version}`;
+  const logic = artifactLogicLabel(artifact);
   const vintage =
     artifact.vintage_pin.mode === "latest" ? "最新数据" : artifact.vintage_pin.publication_version;
   const clock =

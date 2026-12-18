@@ -201,6 +201,9 @@ export const CaliberFormulaRefSchema: z.ZodType<CaliberFormulaRef> = z.lazy(() =
     title: z.string(),
     status: trustBadge,
     summary: z.string(),
+    source: z.string().optional(),
+    time_window: z.string().optional(),
+    org_context: z.string().optional(),
     children: z.array(CaliberFormulaRefSchema).optional(),
   }),
 );
@@ -208,6 +211,8 @@ export const CaliberMetricItemSchema: z.ZodType<CaliberMetricItem> = z.strictObj
   key: z.string(),
   title: z.string(),
   formula: z.string(),
+  source: z.string().optional(),
+  time_window: z.string().optional(),
   org_context: z.string().optional(),
   refs: z.array(CaliberFormulaRefSchema),
 });

@@ -1,6 +1,6 @@
 id: hire_cohort_retention
-title: 入职队列 12 个月留存与去向分布
-description: 按指定入职年份构建入职队列，通过全局在职存续流与 12 个月观测期保护（自动排除未满 12 个月的未成熟样本），按入职时点组织归属区分仍在原组织、跨组织仍在职与已离职。
+title: 入职队列 12 个月原组织留存率
+description: 按指定入职年份构建入职队列，通过全局在职存续流与 12 个月观测期保护（自动排除未满 12 个月样本），按分组维度（默认按入职组织）统计满 12 个月时仍留在原组织的比例。
 domain: 人员流动
 primary_measure: origin_org_retention_rate
 version: "1"
@@ -11,6 +11,11 @@ params:
     type: year
     title: 入职年份
     default: 2024
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
 steps:
   - id: hires
     label: 读取指定入职年份的入职事件
@@ -69,58 +74,29 @@ steps:
     from: with_survival
     cols:
       retention_status:
-        expr: "CASE WHEN at12_employee_id IS NOT NULL AND at12_organization_name = organization_name THEN 'retained_in_origin_org' WHEN surv_employee_id IS NOT NULL THEN 'transferred_active_elsewhere' ELSE 'left_company' END"
+        expr: "CASE WHEN at12_employee_id IS NOT NULL AND at12_organization_name = organization_name THEN '仍在原组织' WHEN surv_employee_id IS NOT NULL THEN '跨组织仍在职' ELSE '已离职' END"
         title: 12个月留存去向
   - id: summary
-    label: 按入职组织汇总 12 个月留存结果
+    label: 按分组维度汇总 12 个月原组织留存率
     op: aggregate
     from: classified
     by:
-      - organization_name
+      - param(group_by)
     measures:
-      mature_cohort:
-        op: count_distinct
-        column: employee_id
-        title: 成熟队列人数
-      retained_in_origin_org:
-        op: count_distinct
-        column: employee_id
-        where: "retention_status = 'retained_in_origin_org'"
-        title: 仍在原组织人数
-      transferred_active_elsewhere:
-        op: count_distinct
-        column: employee_id
-        where: "retention_status = 'transferred_active_elsewhere'"
-        title: 跨组织仍在职人数
-      left_company:
-        op: count_distinct
-        column: employee_id
-        where: "retention_status = 'left_company'"
-        title: 已离职人数
       origin_org_retention_rate:
         op: safe_ratio
-        title: 12个月原组织留存率
+        title: 12 个月原组织留存率
         numerator:
           op: count_distinct
           column: employee_id
-          where: "retention_status = 'retained_in_origin_org'"
-        denominator:
-          op: count_distinct
-          column: employee_id
-      company_retention_rate:
-        op: safe_ratio
-        title: 12个月公司留存率
-        numerator:
-          op: count_distinct
-          column: employee_id
-          where: "retention_status != 'left_company'"
+          where: "retention_status = '仍在原组织'"
         denominator:
           op: count_distinct
           column: employee_id
 output: summary
 assertions:
-  - id: hire_2024_product_tech_mature
-    description: 2024 年产品与技术事业部入职队列截至 2026-11 成熟 154 人
+  - id: hire_2024_product_tech_origin_rate
+    description: 2024 年产品与技术事业部入职队列 12 个月原组织留存率约 46.10%（71 / 154）
     clock:
       kind: point
       at: "2026-11"
@@ -128,21 +104,11 @@ assertions:
       hire_year: 2024
     row_where:
       organization_name: 产品与技术事业部
-    column: mature_cohort
-    expect: 154
-  - id: hire_2024_product_tech_retained
-    description: 2024 年产品与技术事业部入职队列满 12 个月仍在原组织 71 人
-    clock:
-      kind: point
-      at: "2026-11"
-    params:
-      hire_year: 2024
-    row_where:
-      organization_name: 产品与技术事业部
-    column: retained_in_origin_org
-    expect: 71
-  - id: hire_2025_product_tech_mature_censored
-    description: 2025 年产品与技术事业部入职队列截至 2026-11 自动排除未满 12 个月样本后成熟 220 人
+    column: origin_org_retention_rate
+    expect: 0.461039
+    tolerance: 0.0001
+  - id: hire_2025_product_tech_origin_rate_censored
+    description: 2025 年产品与技术事业部成熟入职队列 12 个月原组织留存率约 41.36%（91 / 220）
     clock:
       kind: point
       at: "2026-11"
@@ -150,5 +116,6 @@ assertions:
       hire_year: 2025
     row_where:
       organization_name: 产品与技术事业部
-    column: mature_cohort
-    expect: 220
+    column: origin_org_retention_rate
+    expect: 0.413636
+    tolerance: 0.0001

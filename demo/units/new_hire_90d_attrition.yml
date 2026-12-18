@@ -1,6 +1,6 @@
 id: new_hire_90d_attrition
-title: 新员工入职 90 天内流失率（按入职组织）
-description: 按指定入职年份构建新员工队列，关联离职事件判定是否在入职后 90 天内离职；通过 90 天观测期保护（自动排除截至观察时点与数据水位线尚未满 90 天的未成熟样本），按入职时点组织统计成熟入职人数、90 天内离职人数与 90 天流失率。
+title: 新员工入职 90 天流失率
+description: 按指定入职年份构建新员工队列，自动排除截至观察时点与数据水位线尚未满 90 天的未成熟样本，按分组维度（默认按入职组织）统计入职 90 天内离职人数占成熟入职队列的比例。
 domain: 人员流动
 primary_measure: attrition_90d_rate
 version: "1"
@@ -11,6 +11,11 @@ params:
     type: year
     title: 入职年份
     default: 2025
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
 steps:
   - id: hires
     label: 读取指定入职年份的入职事件
@@ -53,21 +58,12 @@ steps:
         expr: "CASE WHEN leave_record_date IS NOT NULL AND leave_record_date >= record_date AND date_diff('day', record_date, leave_record_date) <= 90 THEN 1 ELSE 0 END"
         title: 入职 90 天内离职
   - id: summary
-    label: 按入职组织汇总 90 天流失结果
+    label: 按分组维度汇总入职 90 天流失率
     op: aggregate
     from: classified
     by:
-      - organization_name
+      - param(group_by)
     measures:
-      mature_hires:
-        op: count_distinct
-        column: employee_id
-        title: 成熟入职人数
-      left_within_90d_count:
-        op: count_distinct
-        column: employee_id
-        where: "left_within_90d = 1"
-        title: 90 天内离职人数
       attrition_90d_rate:
         op: safe_ratio
         title: 入职 90 天流失率
@@ -80,15 +76,6 @@ steps:
           column: employee_id
 output: summary
 assertions:
-  - id: hire_2025_product_tech_mature
-    description: 2025 年产品与技术事业部入职队列截至 2026-11 成熟 234 人
-    clock:
-      kind: point
-      at: "2026-11"
-    row_where:
-      organization_name: 产品与技术事业部
-    column: mature_hires
-    expect: 234
   - id: hire_2025_customer_solutions_rate
     description: 2025 年客户解决方案事业部入职队列 90 天流失率约 32.30%（73 / 226）
     clock:
@@ -99,26 +86,16 @@ assertions:
     column: attrition_90d_rate
     expect: 0.323009
     tolerance: 0.0001
-  - id: hire_2025_product_tech_left_90d
-    description: 2025 年产品与技术事业部入职队列 90 天内离职 46 人
+  - id: hire_2025_product_tech_rate
+    description: 2025 年产品与技术事业部入职队列 90 天流失率约 19.66%（46 / 234）
     clock:
       kind: point
       at: "2026-11"
     row_where:
       organization_name: 产品与技术事业部
-    column: left_within_90d_count
-    expect: 46
-  - id: hire_2026_product_tech_mature_censored
-    description: 2026 年产品与技术事业部入职队列截至 2026-11 自动排除未满 90 天样本后成熟 96 人
-    clock:
-      kind: point
-      at: "2026-11"
-    params:
-      hire_year: 2026
-    row_where:
-      organization_name: 产品与技术事业部
-    column: mature_hires
-    expect: 96
+    column: attrition_90d_rate
+    expect: 0.196581
+    tolerance: 0.0001
   - id: hire_2026_customer_solutions_rate_censored
     description: 2026 年客户解决方案事业部成熟入职队列 90 天流失率约 32.73%（36 / 110）
     clock:

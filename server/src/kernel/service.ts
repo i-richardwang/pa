@@ -69,7 +69,14 @@ import { resolveInside } from "../platform/resolve_inside.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { baselineDeltas, crystalCsv, csvFilename } from "./card_actions.ts";
 import { loadPublication, publicationCacheKey, type KernelPackage } from "./catalog_loader.ts";
-import { executionDigest, prepareView, viewDrift, viewSummary, visibleView } from "./views.ts";
+import {
+  buildLogicPin,
+  executionDigest,
+  prepareView,
+  viewDrift,
+  viewSummary,
+  visibleView,
+} from "./views.ts";
 import { canDrilldown, inspectRecordsInput, inspectRunRecords } from "./drilldown.ts";
 import { describeKernelError, kernelErrors } from "./errors.ts";
 import {
@@ -839,6 +846,26 @@ export class KernelService {
       return { ...ref, unit_id: copy.id, version: copy.version };
     });
     return { unit: root, view_spec: view };
+  }
+
+  /** Builds a canonical LogicPin with first-class per-metric pins for View runs. */
+  logicPinForRun(
+    principal: Principal,
+    mode: "pinned" | "follow",
+    unit: AnalysisUnit,
+    params: Record<string, unknown>,
+    logicDigestValue: string,
+    view?: ViewSpec,
+    artifact?: Pick<
+      KernelArtifactRecord,
+      "id" | "owner_id" | "visibility" | "logic_pin" | "view_spec"
+    >,
+  ) {
+    const units = this.livePackage().units;
+    const registry = artifact
+      ? this.store.resolverForArtifact(principal, artifact as KernelArtifactRecord, units)
+      : this.store.resolverFor(principal, units);
+    return buildLogicPin(mode, unit, params, logicDigestValue, registry, view);
   }
 
   private async audited<T>(
@@ -1820,14 +1847,14 @@ export class KernelService {
         ...(input.description && { description: input.description }),
         visibility: input.visibility,
         view_spec,
-        logic_pin: {
-          mode: input.logic_mode,
-          unit_id: unit.id,
-          unit_version: unit.version,
-          unit_status: unit.status,
-          params: run.params,
-          logic_digest: digest,
-        },
+        logic_pin: buildLogicPin(
+          input.logic_mode,
+          unit,
+          run.params,
+          digest,
+          saved.registry,
+          view_spec,
+        ),
         vintage_pin: {
           mode: input.vintage_mode,
           publication_version: run.publication_version,

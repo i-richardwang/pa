@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { ArtifactView } from "@pa/kernel/protocol";
-import { artifactHasDrift, filterArtifacts, isUnitsTab, pinSummary } from "./units_model";
+import {
+  artifactHasDrift,
+  artifactLogicLabel,
+  filterArtifacts,
+  isUnitsTab,
+  pinSummary,
+} from "./units_model";
 
 const artifact = {
   id: "a1",
@@ -26,8 +32,36 @@ const artifact = {
 } as unknown as ArtifactView;
 
 describe("units_model", () => {
-  test("pinSummary 依次列出逻辑、数据与时点三个锁定", () => {
+  test("pinSummary 依次列出逻辑、数据与时点三个锁定，多指标视图展示业务指标名称而非合成 ID", () => {
     expect(pinSummary(artifact)).toBe("active_headcount@1.0.0 · 最新数据 · 2026-11");
+    const multiView = {
+      ...artifact,
+      logic_pin: {
+        mode: "follow",
+        unit_id: "org_health_snapshot",
+        unit_version: "1+1+1",
+        unit_status: "certified",
+        metrics: [
+          { unit_id: "active_headcount", version: "1", status: "certified", title: "在职人数" },
+          {
+            unit_id: "ytd_total_turnover_rate",
+            version: "1",
+            status: "certified",
+            title: "年初至今综合离职率",
+          },
+          {
+            unit_id: "q12_q01_favorability",
+            version: "1",
+            status: "certified",
+            title: "Q01 认同度",
+          },
+        ],
+        params: {},
+        logic_digest: "d",
+      },
+    } as unknown as ArtifactView;
+    expect(artifactLogicLabel(multiView)).toBe("跟随 在职人数 等 3 项指标");
+    expect(pinSummary(multiView)).toBe("跟随 在职人数 等 3 项指标 · 最新数据 · 2026-11");
   });
 
   test("artifactHasDrift 只看逻辑、数据与依赖，不看时点", () => {

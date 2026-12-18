@@ -59,6 +59,8 @@ PA Next 的全部资产收敛为 **3 个正交对象**，且三者共享对称�
 
 - **实现契约**：
   - 在 `GraphCompiler.withClause` 按拓扑序逐节点编译时，维护 `aliasMap: Map<string, string>`（重复节点 ID → 先前等价规范节点 ID）与 `emitted: Map<string, string>`（规范签名 → 规范节点 ID）。
+  - 消除纯直通 `call_alias` 与恒等 `select` 包装 CTE，避免调用链产生多余空壳层。
+  - `latest_on_or_before` 的日期锚点子查询抽为无行级数据的共享 helper CTE（`__latest_N`），同源同波次同过滤且分组一致的多条 `survey_summarize` 指标融合为单次扫描与单 CTE 聚合遮蔽（`__survey_N`），答卷明细依然绝不离开汇总 CTE。
   - 所有输入 CTE 引用均先通过 `aliasMap` 重写到规范 ID。
   - 每个候选节点先在独立临时 `LocalBuilder` 中编译，将参数占位符写成唯一哨兵（如 `\u0000P0\u0000`）并记录 `localParams: Scalar[]`，彻底免疫任何字面量冲突。
   - **严格排除**：`transform_plugin` 节点与带 `horizon_guard` 的节点不参与去重（保留精确 `node_id` 供 `plugin_stages` / `censor_probes` 引用）。
@@ -143,6 +145,10 @@ export interface CaliberFormulaRef {
   status: "certified" | "derived" | "draft";
   /** 该被引用指标的一句话人话公式摘要。 */
   summary: string;
+  /** 基础被引用指标的数据源、业务时间窗与组织归属口径。 */
+  source?: string;
+  time_window?: string;
+  org_context?: string;
   /** 递归子引用，供前端点击胶囊逐层展开。 */
   children?: CaliberFormulaRef[];
 }
@@ -150,8 +156,11 @@ export interface CaliberFormulaRef {
 export interface CaliberMetricItem {
   key: string;
   title: string;
-  /** 面向读者的一行公式（不含 coalesce/left_join/select 等工程噪音）。 */
+  /** 面向读者的一行公式（不含 coalesce/left_join/select/去重计数/分母为0 等工程噪音）。 */
   formula: string;
+  /** 叶指标自身的数据源与业务时间窗（复合指标由 refs 各自携带）。 */
+  source?: string;
+  time_window?: string;
   /** 当视图内不同指标组织归属口径不同时，标明该指标自身归属口径。 */
   org_context?: string;
   /** 本公式直接引用的子指标胶囊。 */

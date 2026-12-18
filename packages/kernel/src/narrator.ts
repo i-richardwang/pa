@@ -43,6 +43,10 @@ export interface NarrationNames {
   reader?: boolean;
   column: (name: string) => string;
   param: (name: string) => string;
+  entityNoun?: (name: string) => string | undefined;
+  recordNoun?: string;
+  indicator?: (name: string) => { expr: Expr; title?: string } | undefined;
+  avgPeriodHint?: (name: string) => string | undefined;
 }
 
 export const rawNames: NarrationNames = {
@@ -114,22 +118,58 @@ export function renderBinding(b: TimeBinding, n: NarrationNames = rawNames): str
   }
 }
 
-const literal = (v: Scalar) => (typeof v === "string" ? `“${v}”` : String(v));
+const literal = (v: Scalar, reader = false) =>
+  typeof v === "string" ? (reader ? v : `“${v}”`) : String(v);
+
+function stripHint(title: string): string {
+  return title.replace(/[（(][^）)]*[=＝][^）)]*[）)]\s*$/u, "").trim();
+}
+
+function isSimpleExpr(e: Expr, depth = 0): boolean {
+  if (depth > 2) return false;
+  switch (e.kind) {
+    case "lit":
+    case "col":
+    case "param":
+      return true;
+    case "binary":
+      return (
+        ["eq", "neq", "gt", "gte", "lt", "lte", "and", "or"].includes(e.op) &&
+        isSimpleExpr(e.left, depth + 1) &&
+        isSimpleExpr(e.right, depth + 1)
+      );
+    case "unary":
+      return e.op === "not" && isSimpleExpr(e.arg, depth + 1);
+    case "in_set":
+      return isSimpleExpr(e.arg, depth + 1) && e.values.length <= 4;
+    default:
+      return false;
+  }
+}
 
 export function renderExpr(e: Expr, n: NarrationNames = rawNames): string {
   const r = (x: Expr) => renderExpr(x, n);
   switch (e.kind) {
     case "lit":
-      return e.value === null ? "空值" : literal(e.value);
+      return e.value === null ? "空值" : literal(e.value, n.reader);
     case "col":
       return n.column(e.name);
     case "param":
       return n.param(e.name);
     case "binary": {
       if (n.reader && e.op === "eq" && e.left.kind === "col" && e.right.kind === "lit") {
-        const raw = n.column(e.left.name);
-        const title = raw.startsWith("「") && raw.endsWith("」") ? raw.slice(1, -1) : raw;
         const value = e.right.value;
+        const ind = n.indicator?.(e.left.name);
+        if (ind && (value === 1 || value === true)) {
+          if (isSimpleExpr(ind.expr)) return renderExpr(ind.expr, n);
+          if (ind.title) return stripHint(ind.title);
+        }
+        if (ind && (value === 0 || value === false) && ind.title)
+          return `非${stripHint(ind.title)}`;
+        const raw = n.column(e.left.name);
+        const title = stripHint(
+          raw.startsWith("「") && raw.endsWith("」") ? raw.slice(1, -1) : raw,
+        );
         if (typeof value === "boolean") {
           const stem = title.startsWith("是否属于")
             ? title.slice(4)
@@ -142,22 +182,40 @@ export function renderExpr(e: Expr, n: NarrationNames = rawNames): string {
           return `${value === "是" ? "" : "不含"}${title.slice(4)}`;
         if (title.startsWith("是否") && (value === "是" || value === "否"))
           return `${value === "是" ? "" : "非"}${title.slice(2)}`;
+        if (title.startsWith("是否") && (value === 1 || value === 0))
+          return `${value === 1 ? "" : "未"}${title.slice(2)}`;
       }
-      const text: Record<string, string> = {
-        "+": "+",
-        "-": "-",
-        "*": "×",
-        "/": "÷",
-        safe_div: "÷",
-        eq: "等于",
-        neq: "不等于",
-        gt: "大于",
-        gte: "不小于",
-        lt: "小于",
-        lte: "不大于",
-        and: "且",
-        or: "或",
-      };
+      const text: Record<string, string> = n.reader
+        ? {
+            "+": "+",
+            "-": "−",
+            "*": "×",
+            "/": "÷",
+            safe_div: "÷",
+            eq: "=",
+            neq: "≠",
+            gt: ">",
+            gte: "≥",
+            lt: "<",
+            lte: "≤",
+            and: "且",
+            or: "或",
+          }
+        : {
+            "+": "+",
+            "-": "-",
+            "*": "×",
+            "/": "÷",
+            safe_div: "÷",
+            eq: "等于",
+            neq: "不等于",
+            gt: "大于",
+            gte: "不小于",
+            lt: "小于",
+            lte: "不大于",
+            and: "且",
+            or: "或",
+          };
       const arithmetic = (x: Expr) =>
         x.kind === "binary" && ["+", "-", "*", "/", "safe_div"].includes(x.op);
       const side = (x: Expr) => (arithmetic(x) && arithmetic(e) ? `（${r(x)}）` : r(x));
@@ -168,6 +226,7 @@ export function renderExpr(e: Expr, n: NarrationNames = rawNames): string {
       if (e.op === "not") return `非（${r(e.arg)}）`;
       return `${r(e.arg)}${e.op === "is_null" ? "为空" : "不为空"}`;
     case "in_set":
+      if (n.reader && e.values.length === 1) return `${r(e.arg)} = ${r(e.values[0]!)}`;
       return `${r(e.arg)}属于 {${e.values.map(r).join("、")}}`;
     case "contains":
       return `${r(e.arg)}包含 ${r(e.value)}`;
@@ -199,18 +258,45 @@ export function renderExpr(e: Expr, n: NarrationNames = rawNames): string {
 
 export function renderMeasure(m: MeasureSpec, n: NarrationNames = rawNames): string {
   if (m.op === "safe_ratio")
-    return `${renderMeasure(m.numerator, n)} ÷ ${renderMeasure(m.denominator, n)}（分母为 0 时记为空）`;
-  const where = m.where ? `满足 ${renderExpr(m.where, n)} 的` : "";
+    return n.reader
+      ? `${renderMeasure(m.numerator, n)} ÷ ${renderMeasure(m.denominator, n)}`
+      : `${renderMeasure(m.numerator, n)} ÷ ${renderMeasure(m.denominator, n)}（分母为 0 时记为空）`;
+  const recordUnit = n.reader ? (n.recordNoun ?? "记录") : "记录";
+  if (
+    n.reader &&
+    m.op === "count" &&
+    !m.column &&
+    m.where?.kind === "unary" &&
+    m.where.op === "is_not_null"
+  ) {
+    return `${renderExpr(m.where.arg, n)}有效${recordUnit}数`;
+  }
+  const cond = m.where ? renderExpr(m.where, n) : "";
+  const where = m.where
+    ? n.reader
+      ? /[=≠><≥≤]/.test(cond)
+        ? `${cond} 的`
+        : `${cond}的`
+      : `满足 ${cond} 的`
+    : "";
   const col = (c?: string) => (c ? n.column(c) : "");
   switch (m.op) {
     case "count":
+      if (n.reader && !m.column) return `${where}${recordUnit}数`;
       return m.column ? `${where}${col(m.column)}非空计数` : `${where}记录数`;
-    case "count_distinct":
-      return `${where}${col(m.column)}去重计数`;
+    case "count_distinct": {
+      const entity = n.reader && m.column ? n.entityNoun?.(m.column) : undefined;
+      if (entity) return `${where}${entity}`;
+      return `${where}${col(m.column)}${n.reader ? "去重数" : "去重计数"}`;
+    }
     case "sum":
       return `${where}${col(m.column)}合计`;
-    case "avg":
-      return `${where}${col(m.column)}平均值`;
+    case "avg": {
+      const hint = n.reader && m.column ? n.avgPeriodHint?.(m.column) : undefined;
+      return hint
+        ? `${where}${hint}${col(m.column)}均值`
+        : `${where}${col(m.column)}${n.reader ? "均值" : "平均值"}`;
+    }
     case "min":
       return `${where}${col(m.column)}最小值`;
     case "max":
@@ -530,12 +616,206 @@ export interface NarrateOptions {
 interface Formula {
   formula: string;
   refs: CaliberFormulaRef[];
+  source?: string;
+  time_window?: string;
+  org_context?: string;
+}
+
+function entityNounFromTitle(title: string): string {
+  const stem = stripHint(title)
+    .replace(/(?:编号|工号|标识|编码|主键|ID|id)$/u, "")
+    .trim();
+  if (!stem) return "人数";
+  if (stem.endsWith("人数")) return stem;
+  if (stem.endsWith("人")) return `${stem}数`;
+  return `${stem}人数`;
+}
+
+function surveyRecordNoun(
+  columns: Record<string, { title?: string; identity?: { class: string } }>,
+): string {
+  for (const col of Object.values(columns)) {
+    if (col.identity?.class === "anonymous_key" && col.title) {
+      const stem = stripHint(col.title)
+        .replace(/(?:编号|标识|编码|主键|ID|id)$/u, "")
+        .trim();
+      if (stem) return stem;
+    }
+  }
+  return "答卷";
+}
+
+function extractBinaryIndicator(expr: Expr): Expr | undefined {
+  if (expr.kind !== "case_when" || expr.branches.length !== 1) return undefined;
+  const br = expr.branches[0]!;
+  const truthy = br.result.kind === "lit" && (br.result.value === 1 || br.result.value === true);
+  const falsy =
+    !expr.else ||
+    (expr.else.kind === "lit" &&
+      (expr.else.value === 0 || expr.else.value === false || expr.else.value === null));
+  return truthy && falsy ? br.when : undefined;
+}
+
+function sameTimeExpr(a: TimeExpr, b: TimeExpr): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function renderReaderTime(
+  t: TimeExpr,
+  params: Record<string, unknown>,
+  defs: Map<string, ParamDef>,
+): string {
+  switch (t.kind) {
+    case "clock":
+      return "观察时点";
+    case "param_ref": {
+      const def = defs.get(t.param);
+      const val = own(params, t.param);
+      if (val !== undefined && val !== null && !Array.isArray(val))
+        return def?.type === "year" ? `${val} 年` : String(val);
+      return `「${def?.title ?? t.param}」`;
+    }
+    case "literal_year":
+      return `${t.value} 年`;
+    case "literal_month":
+    case "literal_date":
+      return t.value;
+    case "start_of_year":
+      return `${renderReaderTime(t.of, params, defs)}年初`;
+    case "end_of_year":
+      return `${renderReaderTime(t.of, params, defs)}年末`;
+    case "start_of_month":
+      return `${renderReaderTime(t.of, params, defs)}月初`;
+    case "end_of_month":
+      return `${renderReaderTime(t.of, params, defs)}月末`;
+    case "shift":
+    case "shift_event":
+      return shiftText(renderReaderTime(t.of, params, defs), t.amount, t.unit);
+    case "event_col":
+      return `「${t.column}」`;
+  }
+}
+
+function renderReaderBinding(
+  b: TimeBinding,
+  grain: string | undefined,
+  params: Record<string, unknown>,
+  defs: Map<string, ParamDef>,
+): string {
+  switch (b.mode) {
+    case "at":
+      if (b.point.kind === "clock")
+        return grain === "month" ? "观察月末" : grain === "year" ? "观察年度" : "观察时点";
+      return `${renderReaderTime(b.point, params, defs)}当期`;
+    case "during": {
+      const { from, to } = b;
+      if (from.kind === "start_of_month" && from.of.kind === "clock" && to.kind === "clock")
+        return "观察当月";
+      if (from.kind === "start_of_year" && from.of.kind === "clock" && to.kind === "clock")
+        return "年初至今";
+      if (
+        from.kind === "shift" &&
+        from.amount === -1 &&
+        from.unit === "month" &&
+        from.of.kind === "start_of_year" &&
+        from.of.of.kind === "clock" &&
+        to.kind === "clock"
+      )
+        return "上年年末至观察月末（含期初）";
+      if (
+        from.kind === "start_of_year" &&
+        to.kind === "end_of_year" &&
+        sameTimeExpr(from.of, to.of)
+      ) {
+        if (from.of.kind === "clock") return "观察当年全年";
+        return `${renderReaderTime(from.of, params, defs)}全年`;
+      }
+      if (
+        from.kind === "start_of_month" &&
+        to.kind === "end_of_month" &&
+        sameTimeExpr(from.of, to.of)
+      )
+        return `${renderReaderTime(from.of, params, defs)}当月`;
+      return `${renderReaderTime(from, params, defs)}至${renderReaderTime(to, params, defs)}`;
+    }
+    case "latest_on_or_before":
+      if (b.point.kind === "clock") return "截至观察时点最新一期";
+      if (b.point.kind === "end_of_year" && b.point.of.kind === "clock")
+        return "当年年末（或当年最新一期）";
+      return `不晚于${renderReaderTime(b.point, params, defs)}的最近一期`;
+    case "all_history":
+      return "全历史";
+  }
 }
 
 /** Follow column lineage, stopping at each call alias. Only its capsule descends into the callee. */
 export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
   const byId = new Map(g.nodes.map((c) => [c.node.id, c]));
+  const defs = new Map(g.param_defs.map((d) => [d.name, d]));
   const cache = new Map<string, Formula>();
+
+  function spineContext(
+    start: CheckedNode,
+  ): Pick<Formula, "source" | "time_window" | "org_context"> {
+    const seen = new Set<string>();
+    let cur: CheckedNode | undefined = start;
+    while (cur && !seen.has(cur.node.id)) {
+      seen.add(cur.node.id);
+      if (cur.scan && "time" in cur.node && cur.node.op !== "attach_survival") {
+        const src = cur.scan.source;
+        return {
+          source: src.title,
+          time_window: renderReaderBinding(cur.node.time, src.time_grain, g.params, defs),
+          ...(start.type.org_context ? { org_context: start.type.org_context } : {}),
+        };
+      }
+      const nextId: string | undefined = cur.alias_of ?? primaryInput(cur.node);
+      cur = nextId ? byId.get(nextId) : undefined;
+    }
+    return start.type.org_context ? { org_context: start.type.org_context } : {};
+  }
+
+  function indicatorsOf(c: CheckedNode): Map<string, { expr: Expr; title?: string }> {
+    const map = new Map<string, { expr: Expr; title?: string }>();
+    const collect = (cols: DeriveNode["columns"] | undefined) => {
+      if (!cols) return;
+      for (const [name, def] of Object.entries(cols)) {
+        const when = extractBinaryIndicator(def.expr);
+        if (when) map.set(name, { expr: when, title: def.title });
+      }
+    };
+    if (c.node.op === "survey_summarize") collect(c.node.answer_derive);
+    if (c.node.op === "aggregate") {
+      let cur = byId.get(c.node.input);
+      const seen = new Set<string>();
+      while (cur && !seen.has(cur.node.id)) {
+        seen.add(cur.node.id);
+        if (cur.node.op === "derive") collect(cur.node.columns);
+        if (cur.node.op === "aggregate" || cur.node.op === "scan") break;
+        const nextId: string | undefined = cur.alias_of ?? primaryInput(cur.node);
+        cur = nextId ? byId.get(nextId) : undefined;
+      }
+    }
+    return map;
+  }
+
+  function avgPeriodHintFor(c: CheckedNode, col: string): string | undefined {
+    if (c.node.op !== "aggregate") return undefined;
+    const up = byId.get(c.node.input);
+    if (up?.node.op !== "aggregate" || !own(up.node.measures, col)) return undefined;
+    const timeDim = up.node.group_by.find((k) => {
+      const t = own(up.type.columns, k);
+      return (
+        t?.scalar === "date" ||
+        t?.scalar === "timestamp" ||
+        /month|月份/i.test(k + (t?.title ?? ""))
+      );
+    });
+    if (!timeDim) return undefined;
+    const title = own(up.type.columns, timeDim)?.title ?? timeDim;
+    return /年/.test(title) && !/月/.test(title) ? "各年" : /日|天/.test(title) ? "每日" : "各月";
+  }
+
   function trace(id: string, key: string): Formula {
     const token = `${id}.${key}`;
     const cached = cache.get(token);
@@ -568,6 +848,9 @@ export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
               overall && !child.formula.includes("（整体）")
                 ? `${child.formula}（整体）`
                 : child.formula,
+            ...(!child.refs.length && child.source ? { source: child.source } : {}),
+            ...(!child.refs.length && child.time_window ? { time_window: child.time_window } : {}),
+            ...(child.org_context ? { org_context: child.org_context } : {}),
             ...(child.refs.length && { children: child.refs }),
           },
         ],
@@ -592,6 +875,8 @@ export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
     if (node.op === "survey_summarize")
       scopes.push(node.answer_derive ?? {}, c.scan!.source.columns);
     const names = namesFor(scopes, g.param_defs);
+    const indicators = indicatorsOf(c);
+    const inputCols = c.input_types[0]?.columns;
     const refs = new Map<string, CaliberFormulaRef>();
     const addRef = (ref: CaliberFormulaRef) => {
       const k = JSON.stringify([ref.unit_id, ref.version, ref.title, ref.summary]);
@@ -600,6 +885,14 @@ export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
     const reader: NarrationNames = {
       ...names,
       reader: true,
+      entityNoun(name) {
+        const col = inputCols ? own(inputCols, name) : undefined;
+        return col?.identity?.class === "entity_key" ? entityNounFromTitle(col.title) : undefined;
+      },
+      recordNoun:
+        node.op === "survey_summarize" ? surveyRecordNoun(c.scan!.source.columns) : undefined,
+      indicator: (name) => indicators.get(name),
+      avgPeriodHint: (name) => avgPeriodHintFor(c, name),
       column(name) {
         if (!("input" in node) || own(c.input_types[0]!.columns, name)?.role !== "measure")
           return names.column(name);
@@ -609,7 +902,18 @@ export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
         return names.column(name);
       },
     };
-    const computed = (formula: string) => ({ formula, refs: [...refs.values()] });
+    const computed = (formula: string): Formula => {
+      const collected = [...refs.values()];
+      return {
+        formula,
+        refs: collected,
+        ...(!collected.length
+          ? spineContext(c)
+          : c.type.org_context
+            ? { org_context: c.type.org_context }
+            : {}),
+      };
+    };
     if (node.op === "aggregate" || node.op === "survey_summarize") {
       const m = own(node.measures, key);
       if (m) return computed(renderMeasure(m, reader));
@@ -644,13 +948,20 @@ export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
           key,
           title: displayTitle,
           formula: only.summary,
+          ...(only.source ? { source: only.source } : {}),
+          ...(only.time_window ? { time_window: only.time_window } : {}),
+          ...(only.org_context ? { org_context: only.org_context } : {}),
           refs: only.children ?? [],
         };
       }
       return {
         key,
         title: displayTitle,
-        ...traced,
+        formula: traced.formula,
+        ...(traced.source ? { source: traced.source } : {}),
+        ...(traced.time_window ? { time_window: traced.time_window } : {}),
+        ...(traced.org_context ? { org_context: traced.org_context } : {}),
+        refs: traced.refs,
       };
     });
 }
@@ -660,11 +971,12 @@ function caliberCard(
   meta: ExecutionMeta | undefined,
   options: NarrateOptions,
 ): CaliberCard {
+  const defs = new Map(g.param_defs.map((d) => [d.name, d]));
   const scope = new Set<string>();
   const filters = new Set<string>();
   const notices = new Set<string>();
-  const bindings = new Set<string>();
-  const sources = new Set<string>();
+  const anchorSources = new Set<string>();
+  const allSources = new Set<string>();
   const tracking = new Set<string>();
   const addFilters = (expr: Expr, names: NarrationNames) => {
     if (expr.kind === "binary" && expr.op === "and") {
@@ -675,13 +987,16 @@ function caliberCard(
   for (const c of g.nodes) {
     const node = c.node;
     const src = c.scan?.source;
-    const n = {
+    const n: NarrationNames = {
       ...namesFor(src ? [src.columns] : c.input_types.map((t) => t.columns), g.param_defs),
       reader: true,
     };
     if (src && "time" in node) {
-      sources.add(src.title);
-      bindings.add(renderBinding(node.time, n));
+      allSources.add(src.title);
+      if (src.role !== "entity_survival" && node.time.mode !== "all_history") {
+        const span = renderReaderBinding(node.time, src.time_grain, g.params, defs);
+        anchorSources.add(`「${src.title}」（${span}）`);
+      }
       if (src.default_predicate) {
         const addScope = (expr: Expr) => {
           if (expr.kind === "binary" && expr.op === "and") {
@@ -703,12 +1018,24 @@ function caliberCard(
           : "强匿名保护：仅按安全维度汇总，不关联个人身份",
       );
     }
-    if (node.op === "dedupe")
-      tracking.add(
-        `按${node.partition_by.map(n.column).join("、")}去重，保留${node.keep === "first" ? "首条" : "末条"}记录`,
+    if (node.op === "dedupe") {
+      const entity = node.partition_by.every(
+        (col) => own(c.input_types[0]!.columns, col)?.identity?.class === "entity_key",
       );
-    if (node.op === "attach_survival")
-      tracking.add(`按${n.column(node.entity_col)}追踪${src!.title}`);
+      tracking.add(
+        entity
+          ? "按员工去重锁定分析队列"
+          : `按${node.partition_by.map(n.column).join("、")}去重锁定对象`,
+      );
+    }
+    if (node.op === "attach_survival") tracking.add(`关联「${src!.title}」核验全司在职去向`);
+    if (
+      (node.op === "join" || node.op === "attach_survival") &&
+      node.horizon_guard?.policy === "exclude_immature"
+    ) {
+      const span = `${node.horizon_guard.amount} ${UNIT_TEXT[node.horizon_guard.unit]}`;
+      tracking.add(`设 ${span}观测期保护，自动排除未满 ${span}的未成熟样本`);
+    }
     if (node.op === "window")
       tracking.add(
         node.label ??
@@ -742,22 +1069,28 @@ function caliberCard(
     );
   }
   const contexts = options.metric_contexts ?? {};
+  const rawMetrics = options.metric_formulas ?? caliberMetrics(g);
   const orgs = new Set(Object.values(contexts));
+  for (const m of rawMetrics) if (m.org_context) orgs.add(m.org_context);
   if (!orgs.size && out.org_context) orgs.add(out.org_context);
-  const metrics = (options.metric_formulas ?? caliberMetrics(g)).map((m) => {
-    const org = own(contexts, m.key);
-    return orgs.size > 1 && org ? { ...m, org_context: org } : m;
+  const metrics = rawMetrics.map((m) => {
+    const org = own(contexts, m.key) ?? m.org_context;
+    const { org_context: _drop, ...rest } = m;
+    return orgs.size > 1 && org ? { ...rest, org_context: org } : rest;
   });
   const labels = g.clock.points.map((p) => p.label);
   const time =
     labels.length === 1 ? labels[0] : `${labels[0]} 至 ${labels.at(-1)}（${labels.length} 期）`;
   const groups = g.output_columns.filter((c) => c.role === "dimension").map((c) => c.title);
+  const sourceDesc = anchorSources.size
+    ? [...anchorSources].join("、")
+    : [...allSources].map((s) => `「${s}」`).join("、");
   const stages: CaliberStage[] = [
-    { stage: "圈定对象", detail: `从${[...sources].join("、")}中选取符合统计范围的记录` },
-    ...(tracking.size ? [{ stage: "追踪对比", detail: [...tracking].join("，") }] : []),
+    { stage: "圈定对象", detail: `从${sourceDesc}圈定统计对象` },
+    ...(tracking.size ? [{ stage: "追踪观测", detail: [...tracking].join("；") }] : []),
     {
       stage: "汇总计算",
-      detail: `${groups.length ? `按${groups.join("、")}分组` : "整体"}计算${metrics.map((m) => m.title).join("、") || "结果"}`,
+      detail: `${groups.length ? `按${groups.join("、")}分组` : "全量"}计算${metrics.map((m) => m.title).join("、") || "结果"}`,
     },
   ];
   const diff = options.diff_from_certified ?? g.unit.lineage?.patch_summary?.join("，");
@@ -769,9 +1102,8 @@ function caliberCard(
     filters: [...filters],
     time_and_org: [
       `观察时点 ${time}`,
-      ...bindings,
       ...(orgs.size ? [`组织归属按${[...orgs].join("、")}`] : []),
-    ].join("，"),
+    ].join(" · "),
     notices: [...notices],
     watermarks: Object.entries(meta?.effective_watermarks ?? g.effective_watermarks).map(
       ([id, through]) => ({ source: own(g.catalog.sources, id)?.title ?? id, through }),

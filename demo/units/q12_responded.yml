@@ -1,0 +1,38 @@
+id: q12_responded
+title: Q12 完成作答人数
+description: 基于强匿名 Q12 调研投放记录（k = 5），按安全切片维度统计最新一期完成作答人数；样本量不足 5 人的切片自动抑制。
+domain: 组织氛围
+primary_measure: responded
+version: "1"
+status: certified
+space: certified
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
+steps:
+  - id: participation
+    label: 按分组维度汇总最新一期 Q12 完成作答人数
+    op: survey_summarize
+    source: q12_participation
+    time: latest_on_or_before(clock)
+    by:
+      - param(group_by)
+    measures:
+      responded:
+        op: count
+        where: "responded_flag = 1"
+        title: 完成作答人数
+output: participation
+assertions:
+  - id: product_tech_responded_2026_09
+    description: 2026 年 9 月期产品与技术事业部完成作答 808 人（与 Q12 有效答卷人数一致）
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 产品与技术事业部
+    column: responded
+    expect: 808

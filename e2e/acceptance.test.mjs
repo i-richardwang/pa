@@ -22,7 +22,7 @@ const password = randomBytes(24).toString("hex");
 const adminEmail = "admin@example.test";
 const viewerEmail = "viewer@example.test";
 const savedTitle = "验收卡片 · 在职人数";
-const derivedCardTitle = "上海在职人数（按组织）";
+const derivedCardTitle = "上海在职人数";
 const crystallizedUnitId = "shanghai_active_headcount";
 const crystallizedUnitTitle = "上海在职人数（验收积木）";
 const agentAnswerText = "已完成上海地区在职人数派生分析，并展示与官方全量口径的基线对比。";
@@ -190,14 +190,14 @@ async function login(page, path, email) {
 
 async function verifyUnitsStudioAndDrilldown(page) {
   await page.getByRole("tablist", { name: "积木库" }).waitFor();
-  const unitRow = page.getByRole("row").filter({ hasText: "在职人数（按组织）" });
+  const unitRow = page.getByRole("row").filter({ hasText: "active_headcount@1" });
   await button(unitRow, "运行").click();
   await page.waitForURL(
     (url) => url.pathname === "/studio" && url.searchParams.get("unit") === "active_headcount",
   );
   const stage = page.getByRole("main", { name: "卡片舞台" });
   const card = readyCard(stage);
-  await card.getByRole("heading", { name: "在职人数（按组织）" }).waitFor();
+  await card.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
   await card.locator('[data-trust="certified"]').waitFor();
 
   const drawer = button(card, "口径说明");
@@ -280,7 +280,7 @@ async function verifyAgentForkBaselineAndCrystallize(page, baseURL) {
     (await baselinePanel.locator("tbody tr").count()) > 0,
     "Baseline comparison panel must render numeric delta rows",
   );
-  await baselinePanel.getByText(/官方 v1《在职人数（按组织）》/).waitFor();
+  await baselinePanel.getByText(/官方 v1《在职人数》/).waitFor();
 
   // Admin crystallizes the derived card into an official certified unit and verifies it in /units.
   await button(stage, "凝结为官方积木").click();
@@ -304,7 +304,7 @@ async function verifyDeterministicCapsulesAndTrend(page, mockLlm) {
   // 1. Parameter capsule edit on new_hire_90d_attrition: 2025 -> 2026 triggers right-censoring pill.
   await page.goto("/studio?unit=new_hire_90d_attrition");
   const cohortCard = readyCard(stage);
-  await cohortCard.getByRole("heading", { name: /新员工入职 90 天内流失率/ }).waitFor();
+  await cohortCard.getByRole("heading", { name: /新员工入职 90 天流失率/ }).waitFor();
   const hireYearCapsule = cohortCard.getByRole("button", { name: /入职年份/ });
   await hireYearCapsule.waitFor();
   await hireYearCapsule.click();
@@ -318,7 +318,7 @@ async function verifyDeterministicCapsulesAndTrend(page, mockLlm) {
   // 2. Trend expansion toggle on single-point active_headcount renders ECharts SVG line chart with multiple clocks.
   await page.goto("/studio?unit=active_headcount");
   const hcCard = readyCard(stage);
-  await hcCard.getByRole("heading", { name: "在职人数（按组织）" }).waitFor();
+  await hcCard.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
   await hcCard.getByRole("button", { name: /近 6 月趋势/ }).click();
   await readyCard(stage)
     .getByRole("button", { name: /切回单点/ })
@@ -799,7 +799,7 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
     { meta: shown.result._meta, exportedMeta: exported.result._meta },
   );
   const widget = page.frameLocator('iframe[title="crystal"]');
-  await widget.getByRole("heading", { name: "在职人数（按组织）" }).waitFor();
+  await widget.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
   await button(widget, "表格").click();
   await widget.locator("tbody tr").first().waitFor();
   assert.equal(
