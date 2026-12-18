@@ -8,7 +8,7 @@ export const Route = createFileRoute("/_app/studio")({
   loader: async ({ context }) => {
     await context.queryClient.prefetchQuery(studioContextQueryOptions);
   },
-  head: () => ({ meta: [{ title: "工作台 · PA 人员分析" }] }),
+  head: () => ({ meta: [{ title: "探索 · PA 人员分析" }] }),
   component: StudioRoute,
 });
 
@@ -17,6 +17,7 @@ function StudioRoute(): ReactElement {
   const navigate = useNavigate();
   return (
     <StudioPage
+      onOpenBoard={(boardId) => void navigate({ to: "/boards/$boardId", params: { boardId } })}
       onSearchChange={(next) => void navigate({ to: "/studio", search: next, replace: true })}
       search={search}
     />

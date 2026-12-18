@@ -12,11 +12,14 @@ import {
   CSV_MIME_TYPE,
   diagnostic,
   diffUnits,
+  DomainSchema,
   executeUnit,
   fork,
   formatHybridUnit,
   KernelError,
   logicDigest,
+  OrgScopeSchema,
+  parseUnit,
   pinUnitCalls,
   policyMeet,
   resolveArtifactClock,
@@ -26,6 +29,9 @@ import {
   typeCheck,
   unwrapJsonInput,
   verifyAssertions,
+  ViewSpecSchema,
+  type ViewSpec,
+  type ComposedView,
   type AnalysisUnit,
   type AssertionOutcome,
   type BaselineComparison,
@@ -48,12 +54,15 @@ import {
 } from "@pa/kernel";
 import type {
   ArtifactView,
+  OfficialViewSummary,
   CertifiedUnitView,
   DrilldownPage,
   KernelAuditOverview,
   KernelOrgDirectoryView,
   LiveGovernanceInfo,
+  OrgScope,
   ResolvedPins,
+  Scalar,
   ScopedOrgScope,
   WorkspaceSource,
   WorkspaceUnit,
@@ -65,11 +74,20 @@ import { resolveInside } from "../platform/resolve_inside.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { baselineDeltas, crystalCsv, csvFilename } from "./card_actions.ts";
 import { loadPublication, publicationCacheKey, type KernelPackage } from "./catalog_loader.ts";
+import {
+  buildLogicPin,
+  executionDigest,
+  prepareView,
+  viewDrift,
+  viewSummary,
+  visibleView,
+} from "./views.ts";
 import { canDrilldown, inspectRecordsInput, inspectRunRecords } from "./drilldown.ts";
 import { describeKernelError, kernelErrors } from "./errors.ts";
 import {
   KernelStore,
   type KernelArtifactRecord,
+  type KernelRunRecord,
   type KernelAuditEntry,
   type QuarantinedUnit,
   type RunGovernanceSnapshot,
@@ -97,7 +115,41 @@ export const clockInput = z
   );
 const paramsInput = jsonish.describe("参数取值对象，键为参数名").optional();
 
+const viewFields = ViewSpecSchema.shape;
+export const viewSliceArgs = {
+  group_by: z
+    .union([viewFields.group_by.unwrap(), z.string()])
+    .optional()
+    .describe("统一分组维度，空数组表示整体"),
+  filters: z
+    .union([viewFields.filters.unwrap(), z.string()])
+    .optional()
+    .describe("视图切片，eq/neq 用 value，in 用 values"),
+};
+export const viewArgs = {
+  ...viewSliceArgs,
+  view_id: z
+    .string()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe("official_views 的 ID 或可见的视图制品 ID，与 metrics 二选一"),
+  metrics: z
+    .union([viewFields.metrics, z.string()])
+    .optional()
+    .describe("即时组合的指标引用，重名度量用 as 区分"),
+  description: viewFields.description,
+  domain: viewFields.domain,
+  presentation: viewFields.presentation,
+};
 export const analyzeInput = z.discriminatedUnion("mode", [
+  z.strictObject({
+    mode: z.literal("view"),
+    ...viewArgs,
+    clock: clockInput.optional(),
+    title: z.string().min(1).max(200).optional(),
+    params: paramsInput,
+  }),
   z.strictObject({
     mode: z.literal("certified"),
     unit_id: ident,
@@ -155,6 +207,7 @@ export const crystallizeInput = z
     query: jsonish.optional(),
     id: ident,
     title: z.string().min(1).max(200),
+    domain: DomainSchema.optional(),
     description: z.string().max(2000).optional(),
     version: z.string().min(1).max(40),
     lift_params: z.array(liftParamInput).default([]),
@@ -235,9 +288,15 @@ export const discoverInput = z.strictObject({
 
 const runIdInput = z.strictObject({ run_id: z.string().min(1) });
 export const rerunCardInput = z.strictObject({
+  ...viewSliceArgs,
   run_id: z.string().min(1),
   clock: clockInput.optional(),
   params: paramsInput,
+});
+export const dimensionValuesInput = z.strictObject({
+  source_ids: z.array(ident).min(1).max(20),
+  column: ident,
+  org_override: OrgScopeSchema.optional(),
 });
 
 export type AnalyzeSuccess = {
@@ -344,6 +403,7 @@ const VINTAGE_CACHE_SIZE = 8;
 const VINTAGE_RE = /^[A-Za-z0-9._-]+$/;
 
 interface RequestContext {
+  artifactId?: string;
   pkg: KernelPackage;
   /** Governance `pkg.catalog` is read under: see `effectivePolicy`. */
   policy: GovernancePolicy;
@@ -453,6 +513,45 @@ function paramsFrom(raw: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function editView(
+  view: ViewSpec,
+  input: { group_by?: unknown; filters?: unknown },
+  edits: Record<string, unknown>,
+): ViewSpec {
+  const { group_by, ...params } = edits;
+  const group = input.group_by ?? group_by;
+  const metrics = view.metrics.map((m) => ({ ...m }));
+  for (const [key, value] of Object.entries(params)) {
+    // Composed cards expose scalar inputs under the composer's m_<index>_ prefix.
+    const qualified = /^m_([0-9]+)_(.+)$/.exec(key);
+    const ref = qualified
+      ? metrics[Number(qualified[1])]
+      : metrics.length === 1
+        ? metrics[0]
+        : undefined;
+    if (!ref)
+      throw new KernelError([
+        diagnostic(
+          "PARAM_INVALID",
+          "",
+          `无法确定参数所属指标：${key}`,
+          "请在 metrics 各项中指定 params",
+        ),
+      ]);
+    ref.params = { ...ref.params, [qualified?.[2] ?? key]: value };
+  }
+  return {
+    ...view,
+    metrics,
+    ...(group !== undefined && {
+      group_by: viewFields.group_by.parse(unwrapJsonInput(group, "group_by")),
+    }),
+    ...(input.filters !== undefined && {
+      filters: viewFields.filters.parse(unwrapJsonInput(input.filters, "filters")),
+    }),
+  };
+}
+
 function outputSensitivity(checked: CheckedGraph): string[] {
   const rel = checked.output.type;
   return [
@@ -546,6 +645,8 @@ const workspaceUnit = (u: AnalysisUnit): WorkspaceUnit => ({
   id: u.id,
   version: u.version,
   title: u.title,
+  ...(u.domain && { domain: u.domain }),
+  ...(u.primary_measure && { primary_measure: u.primary_measure }),
   ...(u.description && { description: u.description }),
   params: u.params,
   output: u.output,
@@ -710,16 +811,72 @@ export class KernelService {
     );
   }
 
-  /** Registers a personal copy of a non-certified unit under `ownerId` for copy-on-write boards. */
-  clonePersonalUnit(ownerId: string, unit: AnalysisUnit): AnalysisUnit {
+  private clonePersonalUnit(ownerId: string, unit: AnalysisUnit, version = "1"): AnalysisUnit {
     const copy: AnalysisUnit = {
       ...unit,
       id: personalId(unit.id),
-      version: "1",
+      version,
       space: "personal",
     };
     this.store.registerUnit(ownerId, copy, this.livePackage().units);
     return copy;
+  }
+
+  /** A copied view must remain runnable without access to the original owner's personal space. */
+  copyRunLogic(
+    principal: Principal,
+    run: KernelRunRecord,
+    visibility: KernelArtifactRecord["visibility"],
+  ) {
+    if (!run.view_spec)
+      return {
+        unit:
+          run.unit.status === "certified"
+            ? run.unit
+            : this.clonePersonalUnit(principal.userId, run.unit),
+        view_spec: undefined,
+      };
+    const view: ViewSpec = {
+      ...run.view_spec,
+      space: visibility === "shared" ? "shared" : "personal",
+    };
+    const sourceId = run.governance?.artifact_id;
+    if (!sourceId) return { unit: run.unit, view_spec: view };
+    const source = this.store.getArtifact(principal, sourceId);
+    const registry = this.store.resolverForArtifact(principal, source, this.livePackage().units);
+    const copies = new Map<AnalysisUnit, AnalysisUnit>();
+    let root = run.unit;
+    view.metrics = view.metrics.map((ref) => {
+      const metric = registry.resolve(ref.unit_id, ref.version);
+      if (!metric) throw kernelErrors.notFound("无法复制制品所引用的指标");
+      if (metric.status === "certified") return ref;
+      const copy =
+        copies.get(metric) ?? this.clonePersonalUnit(principal.userId, metric, metric.version);
+      copies.set(metric, copy);
+      if (view.metrics.length === 1 && !view.filters?.length && !ref.as) root = copy;
+      return { ...ref, unit_id: copy.id, version: copy.version };
+    });
+    return { unit: root, view_spec: view };
+  }
+
+  /** Builds a canonical LogicPin with first-class per-metric pins for View runs. */
+  logicPinForRun(
+    principal: Principal,
+    mode: "pinned" | "follow",
+    unit: AnalysisUnit,
+    params: Record<string, unknown>,
+    logicDigestValue: string,
+    view?: ViewSpec,
+    artifact?: Pick<
+      KernelArtifactRecord,
+      "id" | "owner_id" | "visibility" | "logic_pin" | "view_spec"
+    >,
+  ) {
+    const units = this.livePackage().units;
+    const registry = artifact
+      ? this.store.resolverForArtifact(principal, artifact as KernelArtifactRecord, units)
+      : this.store.resolverFor(principal, units);
+    return buildLogicPin(mode, unit, params, logicDigestValue, registry, view);
   }
 
   private async audited<T>(
@@ -806,9 +963,13 @@ export class KernelService {
       u.id,
       u.title,
       u.description,
+      u.domain,
+      u.primary_measure,
     ]);
     const artifacts = filterBySearch(
-      this.store.listArtifacts(principal).map((a) => this.artifactView(principal, a, ctx)),
+      this.store
+        .listArtifacts(principal)
+        .flatMap((a) => this.readableArtifact(principal, a, ctx) ?? []),
       options.search,
       (a) => [a.id, a.title, a.description],
     );
@@ -830,6 +991,13 @@ export class KernelService {
       },
       sources,
       certified_units: certified.map(workspaceUnit),
+      official_views: filterBySearch(this.officialViews(ctx), options.search, (v) => [
+        v.id,
+        v.title,
+        v.description,
+        v.domain,
+        ...v.metrics.map((m) => m.unit_id),
+      ]),
       artifacts,
       ...(principal.role === "admin" &&
         ctx.quarantined.length > 0 && {
@@ -871,15 +1039,106 @@ export class KernelService {
       }));
   }
 
-  async analyze(principal: Principal, rawInput: unknown): Promise<AnalyzeResult> {
-    return this.audited<AnalyzeResult>(principal, { action: "analyze" }, async () => {
-      const ctx = await this.context(principal);
+  private officialViews(ctx: RequestContext): OfficialViewSummary[] {
+    return ctx.pkg.views.filter((view) => visibleView(ctx, view)).map(viewSummary);
+  }
+
+  async listOfficialViews(principal: Principal): Promise<OfficialViewSummary[]> {
+    return this.officialViews(await this.context(principal));
+  }
+
+  private analyzeView(
+    principal: Principal,
+    ctx: RequestContext,
+    input: Extract<z.infer<typeof analyzeInput>, { mode: "view" }>,
+  ) {
+    if (!!input.view_id === (input.metrics !== undefined))
+      throw new KernelError([
+        diagnostic("PARAM_INVALID", "", "视图须指定 view_id 或 metrics", "两者只填一个"),
+      ]);
+    let view: ViewSpec;
+    let latest = false;
+    if (input.view_id) {
+      const preset = ctx.pkg.views.find((v) => v.id === input.view_id);
+      const saved = !preset ? this.store.findArtifact(principal, input.view_id) : undefined;
+      if (preset && visibleView(ctx, preset)) view = { ...viewSummary(preset), space: "official" };
+      else if (saved?.view_spec && !saved.archived_at) {
+        view = { ...saved.view_spec, title: saved.title };
+        ctx.registry = this.store.resolverForArtifact(principal, saved, ctx.pkg.units);
+        if (!visibleView(ctx, view))
+          throw new KernelError([
+            diagnostic("REFERENCE_UNKNOWN", "", "视图不存在或无权访问", "请从当前工作区选择视图"),
+          ]);
+        if (saved.owner_id !== principal.userId && saved.logic_pin.unit_status !== "certified")
+          ctx.artifactId = saved.id;
+        latest = saved.logic_pin.mode === "follow";
+      } else
+        throw new KernelError([
+          diagnostic("REFERENCE_UNKNOWN", "", "视图不存在或无权访问", "请从当前工作区选择视图"),
+        ]);
+    } else {
+      const metrics = viewFields.metrics.parse(unwrapJsonInput(input.metrics, "metrics"));
+      view = {
+        id: personalId("view"),
+        space: "personal",
+        metrics,
+        title: metrics
+          .map((m) => ctx.registry.resolve(m.unit_id, m.version)?.title ?? m.unit_id)
+          .join("、"),
+        description: input.description,
+        domain: input.domain,
+        presentation: input.presentation,
+      };
+    }
+    const clock =
+      input.clock === undefined
+        ? (view.clock ?? { kind: "latest" as const })
+        : clockFrom(input.clock);
+    const edited = editView(
+      { ...view, title: input.title ?? view.title },
+      input,
+      paramsFrom(input.params),
+    );
+    return prepareView(ctx, edited, clock, latest);
+  }
+
+  async analyze(
+    principal: Principal,
+    rawInput: unknown,
+    options?: { org_override?: OrgScope },
+  ): Promise<AnalyzeResult> {
+    const override =
+      options?.org_override !== undefined ? OrgScopeSchema.parse(options.org_override) : undefined;
+    const effective =
+      override?.kind === "scoped" ? narrowPrincipal(principal, override) : principal;
+    return this.audited<AnalyzeResult>(effective, { action: "analyze" }, async () => {
+      const ctx = await this.context(effective);
       let unit: AnalysisUnit;
       let clock: ClockSpec;
       let params: Record<string, unknown>;
       let diff: DiffSummary | undefined;
       try {
         const input = analyzeInput.parse(unwrapJsonInput(rawInput, "input"));
+        if (input.mode === "view") {
+          const composed = this.analyzeView(effective, ctx, input);
+          let viewDiff: DiffSummary | undefined;
+          if (composed.unit.status === "derived" && composed.unit.lineage) {
+            const parent = ctx.registry.resolve(
+              composed.unit.lineage.parent_id,
+              composed.unit.lineage.parent_version,
+            );
+            if (parent) viewDiff = summarizeDiff(diffUnits(parent, composed.unit, ctx.registry));
+          }
+          return this.execute(
+            effective,
+            ctx,
+            composed.unit,
+            composed.view_spec.clock!,
+            composed.params,
+            viewDiff,
+            composed,
+          );
+        }
         clock = clockFrom(input.clock);
         params = paramsFrom(input.params);
         if (input.mode === "certified") {
@@ -930,7 +1189,7 @@ export class KernelService {
         if (error instanceof KernelError) return rejected(error.diagnostics);
         throw error;
       }
-      return this.execute(principal, ctx, unit, clock, params, diff);
+      return this.execute(effective, ctx, unit, clock, params, diff);
     });
   }
 
@@ -941,8 +1200,17 @@ export class KernelService {
     clock: ClockSpec,
     params: Record<string, unknown>,
     diff?: DiffSummary,
+    composed?: ComposedView,
   ): Promise<Audited<AnalyzeResult>> {
-    const { value, audit } = await this.executeCard(principal, ctx, unit, clock, params, diff);
+    const { value, audit } = await this.executeCard(
+      principal,
+      ctx,
+      unit,
+      clock,
+      params,
+      diff,
+      composed,
+    );
     return { value: value.ok ? analyzeSuccess(value.payload) : value, audit };
   }
 
@@ -953,6 +1221,7 @@ export class KernelService {
     clock: ClockSpec,
     params: Record<string, unknown>,
     diff?: DiffSummary,
+    composed?: ComposedView,
   ): Promise<Audited<CardResult>> {
     const { catalog, manifest } = ctx.pkg;
     const unitAudit = {
@@ -964,6 +1233,10 @@ export class KernelService {
     const executedUnit = unit.status === "certified" ? unit : pinUnitCalls(unit, ctx.registry);
     const run = await executeUnit({
       instance: this.instance,
+      metric_contexts: composed?.metric_contexts,
+      metric_formulas: composed?.metric_formulas,
+      active_filters: composed?.active_filters,
+      diff_from_certified: composed?.diff_from_certified,
       unit: executedUnit,
       catalog,
       policy: ctx.policy,
@@ -981,18 +1254,30 @@ export class KernelService {
       !ctx.historical && ctx.viewer.capabilities.pii_drilldown && canDrilldown(result.checked);
     const out = result.checked.output.type;
     const lineage = out.layer === "cohort" ? out.drill_source : undefined;
+    const overall_row = await this.computeOverallRow(
+      ctx,
+      executedUnit,
+      clock,
+      params,
+      result,
+      composed,
+    );
     const payload = CrystalBoxPayloadSchema.parse({
       run_id: runId,
-      trust_badge: BADGE_BY_STATUS[executedUnit.status],
+      trust_badge: composed?.trust_badge ?? BADGE_BY_STATUS[executedUnit.status],
+      ...(composed && { view_spec: composed.view_spec }),
+      ...(!composed &&
+        executedUnit.primary_measure && { primary_measure: executedUnit.primary_measure }),
       unit_id: executedUnit.id,
       unit_version: executedUnit.version,
-      title: executedUnit.title,
-      ...(executedUnit.description && { description: executedUnit.description }),
+      title: composed?.view_spec.title ?? executedUnit.title,
+      description: composed?.view_spec.description ?? executedUnit.description,
       clock,
       publication_version: manifest.vintage,
       effective_watermarks: result.meta.effective_watermarks,
       columns: result.columns,
       rows: result.rows,
+      ...(overall_row && { overall_row }),
       meta: result.meta,
       narrative: result.narrative,
       ...(diff && { diff }),
@@ -1005,7 +1290,8 @@ export class KernelService {
     const filters = activeOrgFilters(principal);
     const governance: RunGovernanceSnapshot &
       Required<Pick<RunGovernanceSnapshot, "logic_digest" | "suppression">> = {
-      logic_digest: logicDigest(executedUnit, ctx.registry, catalog),
+      logic_digest: executionDigest(executedUnit, ctx.registry, catalog, composed?.view_spec),
+      ...(ctx.artifactId && { artifact_id: ctx.artifactId }),
       suppression: result.checked.suppression,
       ...(filters[0] && { org_filter: filters[0] }),
       ...(filters.length > 1 && { org_filters: filters.slice(1) }),
@@ -1013,7 +1299,8 @@ export class KernelService {
     this.store.insertRun({
       id: runId,
       user_id: principal.userId,
-      mode: MODE_BY_STATUS[executedUnit.status],
+      mode: composed ? "view" : MODE_BY_STATUS[executedUnit.status],
+      view_spec: composed?.view_spec,
       trust_badge: payload.trust_badge,
       unit: executedUnit,
       clock,
@@ -1043,6 +1330,73 @@ export class KernelService {
   }
 
   /**
+   * Computes an exact DuckDB `group_by: []` benchmark row (true weighted rates, averages and
+   * deduplicated totals) ONLY when zero rows/cells could be dropped or suppressed by k-anonymity
+   * or strict-anonymous rules (provably immune to complementary disclosure).
+   */
+  private async computeOverallRow(
+    ctx: RequestContext,
+    executedUnit: AnalysisUnit,
+    clock: ClockSpec,
+    params: Record<string, unknown>,
+    result: {
+      columns: OutputColumn[];
+      rows: KernelRow[];
+      meta: ExecutionMeta;
+      checked: CheckedGraph;
+    },
+    composed?: ComposedView,
+  ): Promise<KernelRow | undefined> {
+    if (result.rows.length < 2 || result.meta.suppressed_cell_count > 0) return undefined;
+    const out = result.checked.output.type;
+    if (out.layer !== "cohort" || out.from_anonymous) return undefined;
+    const singleClock =
+      result.columns.every((c) => c.role !== "clock") || result.meta.clock_points.length <= 1;
+    if (!singleClock) return undefined;
+    const dims = result.columns.filter((c) => c.role === "dimension");
+    if (dims.length === 0) return undefined;
+    if (out.k_anonymity > 1 && !dims.every((d) => out.columns[d.key]?.public_group_key))
+      return undefined;
+    let rollupUnit: AnalysisUnit;
+    let rollupParams: Record<string, unknown>;
+    try {
+      if (composed) {
+        // Skip when a view filters on one of the grouped dimensions of a share-denominator view?
+        // `composeView` already handles late/early filter placement identically for `group_by: []`.
+        const overall = prepareView(ctx, { ...composed.view_spec, group_by: [] }, clock);
+        rollupUnit = overall.unit;
+        rollupParams = overall.params;
+      } else {
+        const dimParam = executedUnit.params.find((p) => p.type === "dimensions");
+        if (!dimParam) return undefined;
+        rollupUnit = executedUnit;
+        rollupParams = { ...params, [dimParam.name]: [] };
+      }
+      const rollup = await executeUnit({
+        instance: this.instance,
+        unit: rollupUnit,
+        catalog: ctx.pkg.catalog,
+        policy: ctx.policy,
+        registry: ctx.registry,
+        viewer: ctx.analysis,
+        clock,
+        manifest: ctx.pkg.manifest,
+        params: rollupParams,
+        require_aggregated: true,
+      });
+      if (
+        !rollup.ok ||
+        rollup.result.rows.length !== 1 ||
+        rollup.result.meta.suppressed_cell_count > 0
+      )
+        return undefined;
+      return rollup.result.rows[0];
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * Full gated payload of the caller's own unexpired run, for the Crystal-Box card. A cached
    * payload is served only while the caller's current scope covers the one it was produced under,
    * its logic closure is unchanged (an in-place edit of the vintage, such as a rewritten
@@ -1065,10 +1419,14 @@ export class KernelService {
       this.deptPaths(pkg),
       pkg.orgDirectory.orgsByDeptPath,
     );
-    const registry = this.store.resolverFor(
-      scopedPrincipal,
-      pkg === ctx.pkg ? pkg.units : mergedUnits(pkg.units, ctx.pkg.units),
-    );
+    const units = pkg === ctx.pkg ? pkg.units : mergedUnits(pkg.units, ctx.pkg.units);
+    const registry = run.governance?.artifact_id
+      ? this.store.resolverForArtifact(
+          scopedPrincipal,
+          this.store.getArtifact(scopedPrincipal, run.governance.artifact_id),
+          units,
+        )
+      : this.store.resolverFor(scopedPrincipal, units);
     const { viewer: recordedViewer, governance } = run;
     if (
       !recordedViewer ||
@@ -1094,7 +1452,7 @@ export class KernelService {
         check.diagnostics,
       );
     if (
-      logicDigest(run.unit, registry, pkg.catalog) !== governance.logic_digest ||
+      executionDigest(run.unit, registry, pkg.catalog, run.view_spec) !== governance.logic_digest ||
       !suppressionSubsumes(check.checked.suppression, governance.suppression)
     )
       throw kernelErrors.forbidden("当前账号权限或治理政策已变更，请重新运行分析");
@@ -1143,7 +1501,11 @@ export class KernelService {
    * (preserving any viewport org filter) and the run's publication vintage under live governance;
    * the recorded payload is never reused.
    */
-  async rerunCard(principal: Principal, rawInput: unknown): Promise<CardResult> {
+  async rerunCard(
+    principal: Principal,
+    rawInput: unknown,
+    options?: { org_override?: OrgScope },
+  ): Promise<CardResult> {
     return this.audited<CardResult>(
       principal,
       { action: "card_rerun", run_id: runIdOf(rawInput) },
@@ -1152,7 +1514,16 @@ export class KernelService {
         const run = this.store.getRun(principal, input.run_id);
         if (!run.governance)
           throw kernelErrors.conflict("历史运行记录缺少治理快照，请重新运行分析后再调整");
-        const scopedPrincipal = narrowPrincipal(principal, savedOrgFilters(run.governance));
+        const override =
+          options?.org_override !== undefined
+            ? OrgScopeSchema.parse(options.org_override)
+            : undefined;
+        const scopedPrincipal =
+          override !== undefined
+            ? override.kind === "scoped"
+              ? narrowPrincipal(principal, override)
+              : principal
+            : narrowPrincipal(principal, savedOrgFilters(run.governance));
         const ctx = await this.context(scopedPrincipal);
         const pkg =
           run.publication_version === ctx.pkg.manifest.vintage
@@ -1185,6 +1556,43 @@ export class KernelService {
         try {
           clock = input.clock === undefined ? run.clock : clockFrom(input.clock);
           edits = paramsFrom(input.params);
+          if (run.view_spec || input.group_by !== undefined || input.filters !== undefined) {
+            if (!run.view_spec && run.mode !== "certified")
+              return rejected([
+                diagnostic("PARAM_INVALID", "", "当前卡片不支持视图切片", "请使用认证指标或视图"),
+              ]);
+            if (run.governance.artifact_id) {
+              runCtx.artifactId = run.governance.artifact_id;
+              runCtx.registry = this.store.resolverForArtifact(
+                scopedPrincipal,
+                this.store.getArtifact(scopedPrincipal, runCtx.artifactId),
+                historical ? mergedUnits(pkg.units, ctx.pkg.units) : pkg.units,
+              );
+            }
+            const base =
+              run.view_spec ??
+              editView(
+                {
+                  id: personalId("view"),
+                  title: run.payload.title,
+                  space: "personal",
+                  metrics: [{ unit_id: run.unit.id, version: run.unit.version }],
+                },
+                {},
+                run.params,
+              );
+            const view = editView(base, input, edits);
+            const composed = prepareView(runCtx, view, clock);
+            return this.executeCard(
+              scopedPrincipal,
+              runCtx,
+              composed.unit,
+              clock,
+              composed.params,
+              undefined,
+              composed,
+            );
+          }
         } catch (error) {
           if (error instanceof KernelError) return rejected(error.diagnostics);
           throw error;
@@ -1338,9 +1746,17 @@ export class KernelService {
       let input: z.infer<typeof crystallizeInput>;
       try {
         input = crystallizeInput.parse(unwrapJsonInput(rawInput, "input"));
-        unit = input.run_id
-          ? this.store.getRun(principal, input.run_id).unit
-          : compileHybridUnit(input.query);
+        const source = input.run_id ? this.store.getRun(principal, input.run_id) : undefined;
+        if (source?.view_spec)
+          return rejected([
+            diagnostic(
+              "LIFECYCLE_INVALID",
+              "",
+              "视图不能登记为认证指标",
+              "请保存视图制品或提交独立指标定义",
+            ),
+          ]);
+        unit = source?.unit ?? compileHybridUnit(input.query);
         validationClock = clockFrom(input.validation_clock);
         assertions = input.assertions.map((a) => ({ ...a, clock: clockFrom(a.clock) }));
       } catch (error) {
@@ -1367,6 +1783,7 @@ export class KernelService {
       const sealed = crystallizeUnit(unit, {
         id: input.id,
         title: input.title,
+        ...(input.domain !== undefined && { domain: input.domain }),
         version: input.version,
         lift_params: input.lift_params,
         assertions,
@@ -1426,17 +1843,29 @@ export class KernelService {
     });
   }
 
+  private readableArtifact(
+    principal: Principal,
+    a: KernelArtifactRecord,
+    ctx: RequestContext,
+  ): ArtifactView | undefined {
+    const registry = this.store.resolverForArtifact(principal, a, ctx.pkg.units);
+    if (a.view_spec && !visibleView({ ...ctx, registry }, a.view_spec)) return undefined;
+    return this.artifactView(principal, a, ctx, registry);
+  }
+
   private artifactView(
     principal: Principal,
     a: KernelArtifactRecord,
     ctx: RequestContext,
+    registry = this.store.resolverForArtifact(principal, a, ctx.pkg.units),
   ): ArtifactView {
-    const registry = this.store.resolverForArtifact(principal, a, ctx.pkg.units);
     let drift: ArtifactView["drift"];
     try {
-      drift = checkArtifactDrift(driftSpec(a), registry, ctx.pkg.manifest, (unit) =>
-        logicDigest(unit, registry, ctx.pkg.catalog),
-      );
+      drift = a.view_spec
+        ? viewDrift({ ...ctx, registry }, a, a.view_spec, driftSpec(a))
+        : checkArtifactDrift(driftSpec(a), registry, ctx.pkg.manifest, (unit) =>
+            logicDigest(unit, registry, ctx.pkg.catalog),
+          );
     } catch (error) {
       drift = {
         status: "unavailable",
@@ -1452,6 +1881,7 @@ export class KernelService {
       ...(a.description && { description: a.description }),
       owner: a.owner_id === principal.userId ? "self" : "shared",
       visibility: a.visibility,
+      ...(a.view_spec && !("status" in drift) && { view_spec: a.view_spec }),
       logic_pin: a.logic_pin,
       vintage_pin: a.vintage_pin,
       clock_pin: a.clock_pin,
@@ -1500,20 +1930,23 @@ export class KernelService {
         run.publication_version === ctx.pkg.manifest.vintage
           ? ctx.pkg
           : await this.snapshotForVintage(run.publication_version);
-      const preRegistry =
-        runPkg === ctx.pkg
+      const baseUnits =
+        runPkg === ctx.pkg ? ctx.pkg.units : mergedUnits(runPkg.units, ctx.pkg.units);
+      const preRegistry = run.governance.artifact_id
+        ? this.store.resolverForArtifact(
+            principal,
+            this.store.getArtifact(principal, run.governance.artifact_id),
+            baseUnits,
+          )
+        : runPkg === ctx.pkg
           ? ctx.registry
-          : this.store.resolverFor(principal, mergedUnits(runPkg.units, ctx.pkg.units));
-      let unit = run.unit.status === "certified" ? run.unit : pinUnitCalls(run.unit, preRegistry);
-      const currentDigest = logicDigest(unit, preRegistry, runPkg.catalog);
+          : this.store.resolverFor(principal, baseUnits);
+      const currentDigest = executionDigest(run.unit, preRegistry, runPkg.catalog, run.view_spec);
       if (input.logic_mode === "pinned" && currentDigest !== run.governance.logic_digest)
         throw kernelErrors.conflict(
           "分析运行后底层目录口径或依赖单元已发生变更，无法保存固定口径制品；请重新运行后再保存",
         );
-      if (unit.status !== "certified") {
-        unit = { ...unit, id: personalId(unit.id), version: "1", space: "personal" };
-        this.store.registerUnit(principal.userId, unit, ctx.pkg.units);
-      }
+      const { unit, view_spec } = this.copyRunLogic(principal, run, input.visibility);
       const saved = await this.context(principal);
       const digest = input.logic_mode === "pinned" ? run.governance.logic_digest : currentDigest;
       const artifact = this.store.insertArtifact({
@@ -1522,14 +1955,15 @@ export class KernelService {
         title: input.title ?? run.payload.title,
         ...(input.description && { description: input.description }),
         visibility: input.visibility,
-        logic_pin: {
-          mode: input.logic_mode,
-          unit_id: unit.id,
-          unit_version: unit.version,
-          unit_status: unit.status,
-          params: run.params,
-          logic_digest: digest,
-        },
+        view_spec,
+        logic_pin: buildLogicPin(
+          input.logic_mode,
+          unit,
+          run.params,
+          digest,
+          saved.registry,
+          view_spec,
+        ),
         vintage_pin: {
           mode: input.vintage_mode,
           publication_version: run.publication_version,
@@ -1558,12 +1992,18 @@ export class KernelService {
     const ctx = await this.context(principal);
     return this.store
       .listArtifacts(principal, search)
-      .map((a) => this.artifactView(principal, a, ctx));
+      .flatMap((a) => this.readableArtifact(principal, a, ctx) ?? []);
   }
 
   async getArtifact(principal: Principal, artifactId: string): Promise<ArtifactView> {
     const ctx = await this.context(principal);
-    return this.artifactView(principal, this.store.getArtifact(principal, artifactId), ctx);
+    const result = this.readableArtifact(
+      principal,
+      this.store.getArtifact(principal, artifactId),
+      ctx,
+    );
+    if (!result) throw kernelErrors.notFound("分析制品不存在或无权访问");
+    return result;
   }
 
   async archiveArtifact(principal: Principal, artifactId: string): Promise<ArtifactView> {
@@ -1578,7 +2018,22 @@ export class KernelService {
    * saved mode, `pin_mode: "latest"` moves logic and vintage to latest, each override wins, and a
    * trial `clock` replaces the clock pin for this run only.
    */
-  async runArtifactCard(principal: Principal, rawInput: unknown): Promise<ArtifactRunResult> {
+  async runArtifactCard(
+    principal: Principal,
+    rawInput: unknown,
+    options?: { org_override?: OrgScope },
+  ): Promise<ArtifactRunResult> {
+    const override =
+      options?.org_override !== undefined ? OrgScopeSchema.parse(options.org_override) : undefined;
+    const effective =
+      override?.kind === "scoped" ? narrowPrincipal(principal, override) : principal;
+    return this.runArtifactCardScoped(effective, rawInput);
+  }
+
+  private async runArtifactCardScoped(
+    principal: Principal,
+    rawInput: unknown,
+  ): Promise<ArtifactRunResult> {
     const input = artifactRunInput.parse(unwrapJsonInput(rawInput, "input"));
     let trialClock: ClockSpec | undefined;
     try {
@@ -1612,41 +2067,6 @@ export class KernelService {
           ? pkg.units
           : mergedUnits(pkg.units, ctx.pkg.units),
     );
-    const unit = latestLogic
-      ? registry.resolve(logic.unit_id)
-      : registry.resolve(logic.unit_id, logic.unit_version);
-    if (!unit) {
-      const isolated = findQuarantined(
-        ctx.quarantined,
-        logic.unit_id,
-        latestLogic ? undefined : logic.unit_version,
-      );
-      if (isolated)
-        throw kernelErrors.conflict(isolated.diagnostics.map((d) => d.message).join("；"));
-      throw kernelErrors.notFound("制品引用的分析单元不存在或对当前账号不可见");
-    }
-    if (!latestLogic && logic.logic_digest) {
-      const currentDigest = logicDigest(unit, registry, pkg.catalog);
-      if (currentDigest !== logic.logic_digest)
-        throw kernelErrors.conflict(
-          "制品锁定的分析逻辑闭包已发生漂移，拒绝静默按新口径重放；请改用 logic_override: 'latest' 显式按最新口径运行",
-        );
-    }
-    const clock =
-      trialClock ??
-      (relativeClock
-        ? resolveArtifactClock(
-            { mode: "relative", spec: clockPin.relative ?? { kind: "latest" } },
-            unit,
-            registry,
-            pkg.manifest,
-          )
-        : frozenClock(clockPin.clock_spec, clockPin.resolved_points));
-    let diff: DiffSummary | undefined;
-    if (unit.status === "derived" && unit.lineage) {
-      const parent = registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version);
-      if (parent) diff = summarizeDiff(diffUnits(parent, unit, registry));
-    }
     const historical = pkg !== ctx.pkg;
     const policy = effectivePolicy(pkg, ctx.pkg);
     const viewer = historical
@@ -1661,8 +2081,63 @@ export class KernelService {
       quarantined: ctx.quarantined,
       historical,
     };
+    const trialOrFixed =
+      trialClock ??
+      (relativeClock ? undefined : frozenClock(clockPin.clock_spec, clockPin.resolved_points));
+    let composed = artifact.view_spec
+      ? prepareView(runCtx, artifact.view_spec, trialOrFixed ?? { kind: "latest" }, latestLogic)
+      : undefined;
+    const unit =
+      composed?.unit ??
+      (latestLogic
+        ? registry.resolve(logic.unit_id)
+        : registry.resolve(logic.unit_id, logic.unit_version));
+    if (!unit) {
+      const isolated = findQuarantined(
+        ctx.quarantined,
+        logic.unit_id,
+        latestLogic ? undefined : logic.unit_version,
+      );
+      if (isolated)
+        throw kernelErrors.conflict(isolated.diagnostics.map((d) => d.message).join("；"));
+      throw kernelErrors.notFound("制品引用的分析单元不存在或对当前账号不可见");
+    }
+    if (!latestLogic && logic.logic_digest) {
+      const currentDigest = executionDigest(unit, registry, pkg.catalog, composed?.view_spec);
+      if (currentDigest !== logic.logic_digest)
+        throw kernelErrors.conflict(
+          "制品锁定的分析逻辑闭包已发生漂移，拒绝静默按新口径重放；请改用 logic_override: 'latest' 显式按最新口径运行",
+        );
+    }
+    const clock =
+      trialOrFixed ??
+      resolveArtifactClock(
+        { mode: "relative", spec: clockPin.relative ?? { kind: "latest" } },
+        unit,
+        registry,
+        pkg.manifest,
+      );
+    if (composed) {
+      if (artifact.owner_id !== principal.userId && composed.trust_badge !== "certified")
+        runCtx.artifactId = artifact.id;
+      if (!trialOrFixed && clock.kind !== "latest")
+        composed = prepareView(runCtx, composed.view_spec, clock);
+    }
+    let diff: DiffSummary | undefined;
+    if (unit.status === "derived" && unit.lineage) {
+      const parent = registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version);
+      if (parent) diff = summarizeDiff(diffUnits(parent, unit, registry));
+    }
     const card = await this.audited(principal, { action: "artifact_run" }, () =>
-      this.executeCard(principal, runCtx, unit, clock, logic.params, diff),
+      this.executeCard(
+        principal,
+        runCtx,
+        composed?.unit ?? unit,
+        clock,
+        composed?.params ?? logic.params,
+        diff,
+        composed,
+      ),
     );
     return {
       ...card,
@@ -1693,7 +2168,8 @@ export class KernelService {
     const views = new Map<string, ArtifactView>();
     for (const id of new Set(ids)) {
       const record = this.store.findArtifact(principal, id);
-      if (record) views.set(id, this.artifactView(principal, record, ctx));
+      const view = record && this.readableArtifact(principal, record, ctx);
+      if (view) views.set(id, view);
     }
     return views;
   }
@@ -1728,6 +2204,129 @@ export class KernelService {
     );
     const visible = policyForViewer(pkg.catalog, pkg.policy, withoutDrilldown(viewer));
     return pkg.orgDirectory.visibleDirectory(principal, new Set(Object.keys(visible.sources)));
+  }
+
+  /**
+   * Governed candidate values for a filterable dimension across `source_ids`.
+   * Executes through the single `@pa/kernel` pipeline so RLS, `default_predicate`,
+   * `safe_slice_dimensions` and k-anonymity suppression are never bypassed.
+   */
+  async listDimensionValues(principal: Principal, rawInput: unknown): Promise<Scalar[]> {
+    const input = dimensionValuesInput.parse(unwrapJsonInput(rawInput, "input"));
+    const viewerPrincipal =
+      input.org_override?.kind === "scoped"
+        ? narrowPrincipal(principal, input.org_override)
+        : principal;
+    const ctx = await this.context(viewerPrincipal);
+    const { catalog, manifest } = ctx.pkg;
+    const visible = policyForViewer(catalog, ctx.policy, ctx.analysis);
+    const granted = new Set(ctx.viewer.capabilities.sensitivities);
+    const sources = [...new Set(input.source_ids)]
+      .map((id) => ({ id, spec: catalog.sources[id], vis: visible.sources[id] }))
+      .filter((entry) => entry.spec?.role !== "entity_survival");
+    if (!sources.length) return [];
+    let orderedValues: readonly string[] | undefined;
+    for (const { id, spec, vis } of sources) {
+      if (!spec || !vis) return [];
+      const col = spec.columns[input.column];
+      const colPolicy = vis.columns[input.column];
+      if (
+        !col ||
+        !colPolicy ||
+        col.pii ||
+        colPolicy.pii ||
+        col.identity ||
+        (col.scalar !== "string" && col.scalar !== "boolean") ||
+        colPolicy.sensitivity.some((tag) => !granted.has(tag))
+      )
+        return [];
+      if (
+        vis.privacy_tier === "strict_anonymous" &&
+        !safeSliceDimensions(spec, vis).includes(input.column)
+      )
+        return [];
+      if (!orderedValues && col.ordered_values?.length) orderedValues = col.ordered_values;
+      if (!Object.hasOwn(catalog.sources, id)) return [];
+    }
+    if (orderedValues) return [...orderedValues];
+    const probe =
+      sources.find((s) => s.vis?.privacy_tier === "strict_anonymous")?.spec ?? sources[0]!.spec!;
+    const time =
+      probe.role === "entity_event"
+        ? ({ mode: "all_history" } as const)
+        : ({ mode: "latest_on_or_before", point: { kind: "clock" } } as const);
+    const unit = parseUnit(
+      probe.privacy_tier === "strict_anonymous"
+        ? {
+            id: "dim_values_probe",
+            title: "维度候选取值",
+            version: "1",
+            status: "draft",
+            space: "personal",
+            params: [],
+            nodes: [
+              {
+                id: "agg",
+                op: "survey_summarize",
+                source: probe.id,
+                time,
+                group_by: [input.column],
+                measures: { n: { op: "count", title: "计数" } },
+              },
+            ],
+            output: "agg",
+          }
+        : {
+            id: "dim_values_probe",
+            title: "维度候选取值",
+            version: "1",
+            status: "draft",
+            space: "personal",
+            params: [],
+            nodes: [
+              { id: "base", op: "scan", source: probe.id, time },
+              {
+                id: "agg",
+                op: "aggregate",
+                input: "base",
+                group_by: [input.column],
+                measures: { n: { op: "count", title: "计数" } },
+              },
+            ],
+            output: "agg",
+          },
+    );
+    const run = await executeUnit({
+      instance: this.instance,
+      unit,
+      catalog,
+      policy: ctx.policy,
+      registry: ctx.registry,
+      viewer: ctx.analysis,
+      clock: { kind: "latest" },
+      manifest,
+      require_aggregated: true,
+    });
+    if (!run.ok) return [];
+    return run.result.rows
+      .flatMap((row) => {
+        const cell = row[input.column];
+        const count = row.n;
+        if (
+          !cell ||
+          cell.suppressed ||
+          !count ||
+          count.suppressed ||
+          (typeof cell.value !== "string" && typeof cell.value !== "boolean")
+        )
+          return [];
+        return [{ value: cell.value, count: typeof count.value === "number" ? count.value : 0 }];
+      })
+      .toSorted(
+        (a, b) => b.count - a.count || String(a.value).localeCompare(String(b.value), "zh-CN"),
+      )
+      .slice(0, 100)
+      .map((entry) => entry.value);
   }
 
   /** The `current` publication, its retained history and the governance the caller reads under. */

@@ -31,9 +31,9 @@ const SHELL_NAV_GROUPS: readonly NavGroup[] = [
     label: "",
     adminOnly: false,
     items: [
-      { key: "studio", path: SHELL_PATHS.studio, label: "工作台", icon: "studio" },
-      { key: "boards", path: SHELL_PATHS.boards, label: "画布", icon: "boards" },
-      { key: "units", path: SHELL_PATHS.units, label: "积木库", icon: "units" },
+      { key: "boards", path: SHELL_PATHS.boards, label: "看板", icon: "boards" },
+      { key: "studio", path: SHELL_PATHS.studio, label: "探索", icon: "studio" },
+      { key: "units", path: SHELL_PATHS.units, label: "指标字典", icon: "units" },
     ],
   },
   {
@@ -116,13 +116,13 @@ function matchNavEntry(pathname: string, isAdmin = true): NavEntry | undefined {
 
 export function resolveNavPath(pathname: string, isAdmin: boolean): ShellRoutePath {
   const matched = matchNavEntry(pathname, isAdmin);
-  return matched ? matched.path : SHELL_PATHS.studio;
+  return matched ? matched.path : SHELL_PATHS.boards;
 }
 
 export function routeTitle(
   pathname: string,
   items: readonly { path: string; label: string }[],
-  fallback = "工作台",
+  fallback = "探索",
 ): string {
   return items.find((item) => isNavPathActive(pathname, item.path))?.label ?? fallback;
 }

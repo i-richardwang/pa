@@ -62,6 +62,7 @@ const LAYER_1 = `${INSTRUCTION_LAYER_HEADINGS[0]}
 | \`select\` | \`{ "from": "<step>", "cols": ["param(group_by)", "<col>", "<col> as <alias>"] }\` |
 | \`derive\` | \`{ "from": "<step>", "cols": { "<new_col>": "<a> / <b>", "<new_col_2>": { "expr": "...", "title": "..." } } }\` |
 | \`dedupe\` | \`{ "from": "<step>", "by": ["<key>"], "order": ["<date_col> desc"], "keep": "first" }\` |
+| \`full_join\` | 仅用于两侧已汇总的群体结果，保留单边分组并匹配空键；参数同 left_join，禁止 horizon_guard |
 | \`left_join\` / \`inner_join\` / \`semi_join\` / \`anti_join\` | \`{ "left": "<step>", "right": "<step>", "on": ["<key>", "<l_col> = <r_col>"], "right_prefix"?: "r_", "org_attribution"?: "left", "horizon_guard"?: { "anchor_col": "<date_col>", "window": "18 month", "policy": "exclude_immature" } }\`；\`"on": []\` 表示按观察时点对齐的标量关联；\`on\` 右侧写原始列名，\`right_prefix\` 会作用于右侧全部引入列，后续步骤须使用带前缀的列名 |
 | \`window\` | \`{ "from": "<step>", "by": ["<key>"], "order": ["<date_col> asc"], "functions": { "<prev>": { "fn": "lag", "column": "<date_col>" } } }\` |
 | \`aggregate\` | \`{ "from": "<step>", "by": ["<dim>"], "measures": { "<n>": { "op": "count_distinct", "column": "<key>", "where"?: "..." }, "<rate>": { "op": "safe_ratio", "numerator": {...}, "denominator": {...} } } }\`：明细层 → 群体层的唯一出口 |
@@ -195,6 +196,7 @@ function columnLine(name: string, c: ColumnSpec, g: ColumnPolicy, viewer: Viewer
   }
   if (g.pii) notes.push("实名列");
   if (c.quantity) notes.push(c.quantity);
+  if (c.description) notes.push(c.description);
   if (c.ordered_values?.length) notes.push(`可选值：${c.ordered_values.join(" / ")}`);
   for (const tag of g.sensitivity)
     notes.push(
@@ -276,6 +278,7 @@ export function buildWorkspaceInstructions(input: WorkspaceInstructionsInput): s
   const layer3 = [
     INSTRUCTION_LAYER_HEADINGS[2],
     viewerSection(viewer),
+    '用 analyze(mode="view") 运行 official_views 中的 view_id 或已保存的视图制品 ID，也可传 metrics（每项含 unit_id，可选 version、as、params）。group_by 统一分组，filters 按 column 与 eq、neq 或 in 筛选，clock 默认沿用视图或最新时点。组合与切片保留认证身份。',
     "### 数据源",
     ...sources,
     "### 认证口径",

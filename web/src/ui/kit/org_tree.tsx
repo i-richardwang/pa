@@ -230,32 +230,34 @@ export function OrgTree({
       {directory?.organizations.length ? (
         <section aria-label="组织归属" className="flex flex-col gap-1.5">
           <h4 className="font-book text-secondary text-2xs">组织归属</h4>
-          <div className="flex flex-col gap-0.5">
-            {orgs.map((org, idx) => {
-              const inputId = `${baseId}-org-${idx}`;
-              return (
-                <label
-                  className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-primary text-xs transition-colors hover:bg-trans-5"
-                  htmlFor={inputId}
-                  key={org}
-                >
-                  <Checkbox
-                    checked={selectedOrgs.has(org)}
-                    id={inputId}
-                    onCheckedChange={() => toggle("organizations", org)}
-                  />
-                  <span className="min-w-0 truncate">{org}</span>
-                </label>
-              );
-            })}
-            {orgs.length === 0 ? (
-              <Empty className="py-3 md:py-3">
-                <EmptyHeader>
-                  <EmptyDescription>未找到匹配的组织</EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : null}
-          </div>
+          <ScrollArea className="max-h-48" scrollFade>
+            <div className="flex flex-col gap-0.5 pr-1">
+              {orgs.map((org, idx) => {
+                const inputId = `${baseId}-org-${idx}`;
+                return (
+                  <label
+                    className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-primary text-xs transition-colors hover:bg-trans-5"
+                    htmlFor={inputId}
+                    key={org}
+                  >
+                    <Checkbox
+                      checked={selectedOrgs.has(org)}
+                      id={inputId}
+                      onCheckedChange={() => toggle("organizations", org)}
+                    />
+                    <span className="min-w-0 truncate">{org}</span>
+                  </label>
+                );
+              })}
+              {orgs.length === 0 ? (
+                <Empty className="py-3 md:py-3">
+                  <EmptyHeader>
+                    <EmptyDescription>未找到匹配的组织</EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              ) : null}
+            </div>
+          </ScrollArea>
         </section>
       ) : null}
 

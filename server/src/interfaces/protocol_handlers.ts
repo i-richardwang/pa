@@ -165,7 +165,7 @@ export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
       async (req, rt) => {
         const principal = await rt.identity.session(req.headers);
         if (!rt.agent)
-          throw new PlatformError(503, "未配置内置智能体模型，工作台以官方积木速选模式运行");
+          throw new PlatformError(503, "未配置内置智能体模型，探索页以指标与视图速选模式运行");
         if (!req.headers.get("Content-Type")?.startsWith("application/json"))
           throw new PlatformError(415, "对话请求须使用 application/json");
         return streamAgentResponse(

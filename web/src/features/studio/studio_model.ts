@@ -2,12 +2,20 @@ import type {
   AgentEvent,
   AgentSessionView,
   AgentToolStatus,
+  CertifiedUnitView,
   CrystalBoxPayload,
   KernelCell,
+  OfficialViewSummary,
+  OrgScope,
+  ResolvedPins,
   Scalar,
 } from "@pa/kernel/protocol";
 
 export type StudioSearch = {
+  /** Run an official preset view by view_id. */
+  view?: string;
+  /** Compose comma-separated certified metric unit IDs into a certified multi-metric view. */
+  metrics?: string;
   /** Run a certified unit at its latest clock. */
   unit?: string;
   /** Replay a saved artifact under its pins. */
@@ -18,15 +26,73 @@ export type StudioSearch = {
   session?: string;
 };
 
+const SEARCH_KEYS = ["view", "metrics", "unit", "artifact", "fork", "session"] as const;
+
 export function validateStudioSearch(search: Record<string, unknown>): StudioSearch {
   const pick = (value: unknown) =>
-    typeof value === "string" && value.trim() && value.length <= 300 ? value.trim() : undefined;
+    typeof value === "string" && value.trim() && value.length <= 600 ? value.trim() : undefined;
   const result: StudioSearch = {};
-  for (const key of ["unit", "artifact", "fork", "session"] as const) {
+  for (const key of SEARCH_KEYS) {
     const value = pick(search[key]);
     if (value) result[key] = value;
   }
   return result;
+}
+
+const METRIC_IDENT_RE = /^[a-z][a-z0-9_]*$/;
+
+export function parseMetricsParam(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const part of raw.split(",")) {
+    const id = part.trim();
+    if (!id || !METRIC_IDENT_RE.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+    if (ids.length >= 12) break;
+  }
+  return ids;
+}
+
+export function groupUnitsByDomain(
+  units: readonly CertifiedUnitView[],
+): { domain: string; units: CertifiedUnitView[] }[] {
+  const order: string[] = [];
+  const grouped = new Map<string, CertifiedUnitView[]>();
+  for (const unit of units) {
+    const domain = unit.domain?.trim() || "其他";
+    const list = grouped.get(domain);
+    if (list) list.push(unit);
+    else {
+      order.push(domain);
+      grouped.set(domain, [unit]);
+    }
+  }
+  return order.map((domain) => ({ domain, units: grouped.get(domain)! }));
+}
+
+export function filterOfficialViews(
+  views: readonly OfficialViewSummary[],
+  keyword: string,
+): OfficialViewSummary[] {
+  const needle = keyword.trim().toLowerCase();
+  if (!needle) return [...views];
+  return views.filter((view) =>
+    `${view.title} ${view.id} ${view.domain ?? ""} ${view.description ?? ""}`
+      .toLowerCase()
+      .includes(needle),
+  );
+}
+
+export function orgOverrideLabel(scope: OrgScope | null): string {
+  if (scope?.kind !== "scoped") return "全部可见组织";
+  const orgs = scope.organizations ?? [];
+  const depts = scope.department_ids ?? [];
+  const total = orgs.length + depts.length;
+  if (total === 0) return "全部可见组织";
+  if (orgs.length === 1 && depts.length === 0) return orgs[0]!;
+  return `已选 ${total} 个组织范围`;
 }
 
 export type ChatTool = { call_id: string; title: string; status: AgentToolStatus };
@@ -115,22 +181,116 @@ export type PinForm = {
   relative: { kind: "latest" } | { kind: "trailing"; count: number; unit: "month" | "year" };
 };
 
+export type SaveIntent = "dynamic" | "snapshot" | "custom";
+
 export const PIN_LABELS = {
-  logic: { pinned: "锁定当前逻辑版本", follow: "跟随官方积木升级" },
+  logic: { pinned: "锁定当前逻辑版本", follow: "跟随官方指标升级" },
   vintage: { pinned: "锁定当前数据发布", latest: "始终读取最新发布" },
   clock: { fixed: "固定观察时点", relative: "相对时点滚动" },
 } as const;
+
+export function defaultRelativeClock(payload: CrystalBoxPayload): PinForm["relative"] {
+  const points = payload.meta?.clock_points?.length ?? 0;
+  if (payload.clock.kind === "range" && points >= 2) {
+    const count = Math.min(Math.max(points, 2), 24);
+    return { kind: "trailing", count, unit: "month" };
+  }
+  return { kind: "latest" };
+}
+
+export function applySaveIntent(
+  form: PinForm,
+  intent: "dynamic" | "snapshot",
+  payload: CrystalBoxPayload,
+): PinForm {
+  if (intent === "dynamic") {
+    return {
+      ...form,
+      logic_mode: payload.trust_badge === "certified" ? "follow" : "pinned",
+      vintage_mode: "latest",
+      clock_mode: "relative",
+      relative: defaultRelativeClock(payload),
+    };
+  }
+  return {
+    ...form,
+    logic_mode: "pinned",
+    vintage_mode: "pinned",
+    clock_mode: "fixed",
+  };
+}
+
+export function inferSaveIntent(
+  form: Pick<PinForm, "logic_mode" | "vintage_mode" | "clock_mode">,
+  trustBadge: CrystalBoxPayload["trust_badge"] = "certified",
+): SaveIntent {
+  if (
+    form.logic_mode === "pinned" &&
+    form.vintage_mode === "pinned" &&
+    form.clock_mode === "fixed"
+  ) {
+    return "snapshot";
+  }
+  const dynamicLogic =
+    trustBadge === "certified" ? form.logic_mode === "follow" : form.logic_mode === "pinned";
+  if (dynamicLogic && form.vintage_mode === "latest" && form.clock_mode === "relative") {
+    return "dynamic";
+  }
+  return "custom";
+}
+
+export function suggestTileSize(payload: CrystalBoxPayload): { w: number; h: number } {
+  const scalar = payload.rows.length === 1 && payload.columns.every((c) => c.role === "measure");
+  if (scalar) return { w: 4, h: 4 };
+  const dimensions = payload.columns.filter((c) => c.role === "dimension").length;
+  const measures = payload.columns.filter((c) => c.role === "measure").length;
+  if (dimensions >= 2 || measures >= 4 || payload.columns.length >= 6) return { w: 12, h: 8 };
+  return { w: 6, h: 8 };
+}
+
+export function crystallizeAssistPrompt(payload: CrystalBoxPayload): string {
+  return [
+    `请帮我把当前分析《${payload.title}》沉淀为官方指标：`,
+    "1. 建议规范的英文 snake_case 标识、所属业务域（domain）与清晰的中文口径说明；",
+    "2. 检查步骤中是否有适合提升为可调参数（lift_params）的字面量；",
+    "3. 给出 1–2 条回归断言建议，待我确认后再执行认证。",
+  ].join("\n");
+}
 
 export function defaultPinForm(payload: CrystalBoxPayload): PinForm {
   return {
     title: payload.title,
     description: "",
     visibility: "private",
-    logic_mode: "pinned",
-    vintage_mode: "pinned",
-    clock_mode: "fixed",
-    relative: { kind: "latest" },
+    logic_mode: payload.trust_badge === "certified" ? "follow" : "pinned",
+    vintage_mode: "latest",
+    clock_mode: "relative",
+    relative: defaultRelativeClock(payload),
   };
+}
+
+/** Reader-facing save mode badge for an opened saved view (never leaks raw publication hashes). */
+export function resolvedPinsBadge(
+  pins: ResolvedPins,
+  stage: {
+    trust_badge: CrystalBoxPayload["trust_badge"];
+    meta: Pick<CrystalBoxPayload["meta"], "clock_points">;
+  },
+): { label: string; tone: "neutral" | "success" } {
+  if (
+    pins.logic.mode === "pinned" &&
+    pins.vintage.mode === "pinned" &&
+    pins.clock.mode === "fixed"
+  ) {
+    const point = stage.meta.clock_points.at(-1);
+    return { label: point ? `定格快照 · ${point}` : "定格快照", tone: "success" };
+  }
+  const dynamicLogic =
+    stage.trust_badge === "certified" ? pins.logic.mode === "latest" : pins.logic.mode === "pinned";
+  if (dynamicLogic && pins.vintage.mode === "latest" && pins.clock.mode === "relative") {
+    return { label: "动态追踪", tone: "neutral" };
+  }
+  return { label: "自定义规则", tone: "neutral" };
 }
 
 export function saveArtifactInput(runId: string, form: PinForm) {
@@ -188,7 +348,8 @@ export function suggestAssertion(payload: CrystalBoxPayload): AssertionDraft | n
 
 export function suggestUnitId(payload: CrystalBoxPayload): string {
   const base = payload.unit_id.replace(/[^a-z0-9_]/g, "_").replace(/^[^a-z]+/, "u_");
-  return payload.trust_badge === "certified" ? `${base}_v2` : base;
+  const normalized = base || "custom_metric";
+  return payload.trust_badge === "certified" ? `${normalized}_v2` : normalized;
 }
 
 export type LiftParamScalarType = "string" | "number" | "boolean" | "date" | "month" | "year";

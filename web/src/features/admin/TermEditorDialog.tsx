@@ -226,7 +226,7 @@ function TermEditorSession({
 
             <fieldset className="flex min-w-0 flex-col gap-2">
               <legend className="font-book text-primary text-xs">
-                关联公开数据源、字段或官方积木（可选）
+                关联公开数据源、字段或官方指标（可选）
               </legend>
 
               {offlineMembers.length > 0 ? (
@@ -238,7 +238,7 @@ function TermEditorSession({
               <Input
                 aria-label="搜索关联成员"
                 onChange={(event) => setMemberSearch(event.target.value)}
-                placeholder="搜索数据源、字段或积木名称"
+                placeholder="搜索数据源、字段或官方指标名称"
                 size="sm"
                 type="search"
                 value={memberSearch}

@@ -1,0 +1,36 @@
+id: q12_respondents
+title: Q12 有效答卷人数
+domain: 组织氛围
+primary_measure: respondents
+version: "1"
+status: certified
+space: certified
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
+steps:
+  - id: q12_summary
+    label: 有效答卷人数
+    op: survey_summarize
+    source: q12_survey
+    time: latest_on_or_before(clock)
+    by:
+      - param(group_by)
+    measures:
+      respondents:
+        op: count
+        title: 有效答卷人数
+output: q12_summary
+assertions:
+  - id: respondents_2026_11
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 产品与技术事业部
+    column: respondents
+    expect: 808
+    description: 2026 年 11 月口径下产品与技术事业部的Q12 有效答卷人数

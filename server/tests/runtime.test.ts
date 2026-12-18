@@ -24,7 +24,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     const path = join(dir, "app.db");
     let db = await openSqlite(path);
     try {
-      assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+      assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
       db.exec(
         "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','analyst','[]')",
       );
@@ -42,10 +42,10 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
       await writeFile(
-        join(migrations, "0012_fixture.sql"),
+        join(migrations, "0013_fixture.sql"),
         "CREATE INDEX user_role ON user_authorization(role);",
       );
-      assert.deepEqual(await migrateDatabase(db, migrations), [12]);
+      assert.deepEqual(await migrateDatabase(db, migrations), [13]);
       assert.equal(
         (
           db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='analyst'").get() as {
@@ -55,7 +55,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         1,
       );
       await writeFile(
-        join(migrations, "0013_fixture.sql"),
+        join(migrations, "0014_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
       );
       await assert.rejects(migrateDatabase(db, migrations));
@@ -63,7 +63,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
         0,
       );
-      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 12);
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 13);
     } finally {
       db.close();
     }
@@ -143,3 +143,44 @@ test("client IP resolution trusts only configured hops", () => {
       /PA_TRUSTED_PROXIES/,
     );
 });
+
+test("0012 upgrades populated 0011 runs and artifacts and validates view JSON", () =>
+  temporary(async (dir) => {
+    const db = await openSqlite(":memory:");
+    try {
+      const migrations = join(dir, "migrations");
+      await cp(resolve("server/src/storage/migrations"), migrations, {
+        recursive: true,
+        filter: (path) => !path.endsWith("0012_view_specs.sql"),
+      });
+      assert.equal((await migrateDatabase(db, migrations)).at(-1), 11);
+      db.exec(`INSERT INTO kernel_run(id,user_id,mode,trust_badge,unit_id,unit_version,publication_version,unit_json,clock_json,params_json,payload_json,expires_at,viewer_json,governance_json)
+    VALUES('old','owner','fork','derived','metric','3','v1','{}','{}','{"n":3}','{}','2099','{"viewer_id":"owner"}','{"logic_digest":"d"}');
+    INSERT INTO kernel_artifact(id,owner_id,title,logic_pin_json,vintage_pin_json,clock_pin_json) VALUES('a','owner','saved','{"unit_id":"metric"}','{}','{}');`);
+      const snapshot = () =>
+        ["kernel_run", "kernel_artifact"].map(
+          (table) => db.prepare(`SELECT * FROM ${table}`).get() as Record<string, unknown>,
+        );
+      const before = snapshot();
+      assert.deepEqual(await migrateDatabase(db), [12]);
+      assert.deepEqual(
+        snapshot().map((row) => ({ ...row })),
+        before.map((row) => ({ ...row, view_spec_json: null })),
+      );
+      db.exec(`INSERT INTO kernel_run(id,user_id,mode,trust_badge,unit_id,unit_version,publication_version,unit_json,clock_json,payload_json,expires_at,view_spec_json)
+    VALUES('new','owner','view','certified','v','1','v1','{}','{}','{}','2099','{"id":"v"}');
+    UPDATE kernel_artifact SET view_spec_json='{"id":"v"}';`);
+      for (const table of ["kernel_run", "kernel_artifact"])
+        assert.throws(() => db.exec(`UPDATE ${table} SET view_spec_json='bad'`));
+      assert.equal(
+        db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type='index' AND name IN ('kernel_run_user','kernel_run_expiry')",
+          )
+          .all().length,
+        2,
+      );
+    } finally {
+      db.close();
+    }
+  }));

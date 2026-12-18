@@ -353,11 +353,11 @@ sources:
         title: 调研月份
       record_key:
         scalar: string
-        title: 投放编号
+        title: 受邀人编号
         identity:
           entity: q12_invitation
           class: anonymous_key
       responded_flag:
         scalar: number
-        title: 是否完成作答（1 = 已作答）
+        title: 是否完成作答
         quantity: attribute

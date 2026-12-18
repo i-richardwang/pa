@@ -277,3 +277,25 @@ export function measureStock(source: ColumnType | undefined, groupBy: string[], 
   const collapsed = own.unit && isUnitPartition(groupBy, own.unit, rel.columns);
   return collapsed ? SINGLE_STOCK : UNSUMMABLE_STOCK;
 }
+
+/** Unmatched rows may come from either side, so neither input's proof alone suffices. */
+export function fullJoinGrain(
+  L: Grained,
+  R: Grained,
+  on: JoinKeyPair[],
+  columns: Columns,
+): string[][] {
+  const left = on.map((p) => p.left);
+  const right = on.map((p) => p.right);
+  const covers = (rel: Grained, names: string[]) =>
+    rel.unique_keys.some((k) => k.every((name) => names.includes(name)));
+  const proven =
+    covers(L, left) &&
+    covers(R, right) &&
+    on.every((p) => exactPair(own(L.columns, p.left), own(R.columns, p.right)));
+  for (const col of Object.values(columns)) {
+    if (col.quantity === "stock")
+      col.stock = proven ? survivingStock(col.stock, columns) : UNSUMMABLE_STOCK;
+  }
+  return proven ? [left] : [];
+}

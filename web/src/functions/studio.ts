@@ -10,12 +10,21 @@ import {
   type DrilldownPage,
   EntityIdSchema,
   type KernelOrgDirectoryView,
+  type OfficialViewSummary,
+  type OrgScope,
+  OrgScopeSchema,
   type ResolvedPins,
+  type Scalar,
+  type ViewFilter,
+  type ViewMetricRef,
+  ViewMetricRefSchema,
+  ViewFilterSchema,
 } from "@pa/kernel/protocol";
 import { NotFoundError } from "@pa/server/errors";
 import type {
   artifactRunInput,
   crystallizeInput,
+  dimensionValuesInput,
   inspectRecordsInput,
   rerunCardInput,
   saveArtifactInput,
@@ -46,6 +55,20 @@ export const listCertifiedUnitsFn = createServerFn({ method: "GET" }).handler(
   },
 );
 
+export const listOfficialViewsFn = createServerFn({ method: "GET" }).handler(
+  async (): Promise<Wire<OfficialViewSummary[]>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.kernel.listOfficialViews(principal));
+  },
+);
+
+export const listDimensionValuesFn = createServerFn({ method: "POST" })
+  .validator(kernelInput<z.input<typeof dimensionValuesInput>>())
+  .handler(async ({ data }): Promise<Wire<Scalar[]>> => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.kernel.listDimensionValues(principal, data));
+  });
+
 export const getWorkspaceFn = createServerFn({ method: "GET" }).handler(async () => {
   const { runtime, principal } = await access();
   const { sources, publication_version } = await runtime.kernel.discoverWorkspace(principal, {
@@ -69,18 +92,63 @@ export const runUnitFn = createServerFn({ method: "POST" })
         unit_id: EntityIdSchema,
         clock: z.unknown().optional(),
         params: z.record(z.string(), z.unknown()).optional(),
+        org_override: OrgScopeSchema.optional(),
       }),
     ),
   )
   .handler(async ({ data }): Promise<Wire<CrystalBoxPayload>> => {
     const { runtime, principal } = await access();
     const run = settled(
-      await runtime.kernel.analyze(principal, {
-        mode: "certified",
-        unit_id: data.unit_id,
-        clock: data.clock ?? { kind: "latest" },
-        ...(data.params && { params: data.params }),
+      await runtime.kernel.analyze(
+        principal,
+        {
+          mode: "certified",
+          unit_id: data.unit_id,
+          clock: data.clock ?? { kind: "latest" },
+          ...(data.params && { params: data.params }),
+        },
+        data.org_override ? { org_override: data.org_override } : undefined,
+      ),
+    );
+    return wire(await runtime.kernel.getCrystalPayload(principal, run.run_id));
+  });
+
+export type RunViewRequest = {
+  view_id?: string;
+  metrics?: ViewMetricRef[];
+  title?: string;
+  group_by?: string[];
+  filters?: ViewFilter[];
+  clock?: unknown;
+  params?: Record<string, unknown>;
+  org_override?: OrgScope;
+};
+
+/** Runs an official/saved view or composes 1..N certified metrics into a certified View card. */
+export const runViewFn = createServerFn({ method: "POST" })
+  .validator(
+    validate(
+      z.strictObject({
+        view_id: z.string().min(1).max(200).optional(),
+        metrics: z.array(ViewMetricRefSchema).min(1).max(20).optional(),
+        title: z.string().min(1).max(200).optional(),
+        group_by: z.array(EntityIdSchema).max(16).optional(),
+        filters: z.array(ViewFilterSchema).max(32).optional(),
+        clock: z.unknown().optional(),
+        params: z.record(z.string(), z.unknown()).optional(),
+        org_override: OrgScopeSchema.optional(),
       }),
+    ),
+  )
+  .handler(async ({ data }): Promise<Wire<CrystalBoxPayload>> => {
+    const { runtime, principal } = await access();
+    const { org_override, ...viewInput } = data;
+    const run = settled(
+      await runtime.kernel.analyze(
+        principal,
+        { mode: "view", ...viewInput },
+        org_override ? { org_override } : undefined,
+      ),
     );
     return wire(await runtime.kernel.getCrystalPayload(principal, run.run_id));
   });
@@ -92,11 +160,22 @@ export const getCardFn = createServerFn({ method: "GET" })
     return wire(await runtime.kernel.getCrystalPayload(principal, data.run_id));
   });
 
+export type RerunCardRequest = z.input<typeof rerunCardInput> & { org_override?: OrgScope };
+
 export const rerunCardFn = createServerFn({ method: "POST" })
-  .validator(kernelInput<z.input<typeof rerunCardInput>>())
+  .validator(kernelInput<RerunCardRequest>())
   .handler(async ({ data }): Promise<Wire<CrystalBoxPayload>> => {
     const { runtime, principal } = await access();
-    return wire(settled(await runtime.kernel.rerunCard(principal, data)).payload);
+    const { org_override, ...rerunInput } = data;
+    return wire(
+      settled(
+        await runtime.kernel.rerunCard(
+          principal,
+          rerunInput,
+          org_override !== undefined ? { org_override } : undefined,
+        ),
+      ).payload,
+    );
   });
 
 export const compareBaselineFn = createServerFn({ method: "POST" })
@@ -142,15 +221,22 @@ export const archiveArtifactFn = createServerFn({ method: "POST" })
     return wire(await runtime.kernel.archiveArtifact(principal, data.id));
   });
 
+export type RunArtifactRequest = z.input<typeof artifactRunInput> & { org_override?: OrgScope };
+
 export const runArtifactFn = createServerFn({ method: "POST" })
-  .validator(kernelInput<z.input<typeof artifactRunInput>>())
+  .validator(kernelInput<RunArtifactRequest>())
   .handler(
     async ({
       data,
     }): Promise<Wire<{ payload: CrystalBoxPayload; resolved_pins: ResolvedPins }>> => {
       const { runtime, principal } = await access();
+      const { org_override, ...artifactInput } = data;
       const { payload, resolved_pins } = settled(
-        await runtime.kernel.runArtifactCard(principal, data),
+        await runtime.kernel.runArtifactCard(
+          principal,
+          artifactInput,
+          org_override ? { org_override } : undefined,
+        ),
       );
       return wire({ payload, resolved_pins });
     },

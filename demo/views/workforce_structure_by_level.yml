@@ -1,74 +1,22 @@
 id: workforce_structure_by_level
-title: 人员职级结构分布
+title: 人员职级结构总览
 description: 观察时点各职级的月末在职人数、在职 FTE、平均司龄、平均年龄与在职人数占比，支持单期查看与多月趋势向量化。
-version: "1"
-status: certified
-space: certified
-params: []
-steps:
-  - id: base
-    label: 读取观察时点月末在职快照
-    op: scan
-    source: employee_snapshot
-    time: at(clock)
-  - id: by_level
-    label: 按职级汇总在职规模、司龄与年龄
-    op: aggregate
-    from: base
-    by:
-      - job_level_band
-    measures:
-      active_headcount:
-        op: count_distinct
-        column: employee_id
-        title: 在职人数
-        quantity: stock
-      active_fte:
-        op: sum
-        column: fte
-        title: 在职FTE
-        quantity: stock
-      avg_tenure_years:
-        op: avg
-        column: tenure_years
-        title: 平均司龄（年）
-      avg_age:
-        op: avg
-        column: age
-        title: 平均年龄
-  - id: total
-    label: 汇总观察时点全部在职人数
-    op: aggregate
-    from: base
-    by: []
-    measures:
-      total_headcount:
-        op: count_distinct
-        column: employee_id
-        title: 在职总人数
-        quantity: stock
-  - id: aligned
-    label: 对齐各职级与在职总人数
-    op: left_join
-    left: by_level
-    right: total
-    on: []
-  - id: structure
-    label: 计算各职级在职人数占比
-    op: derive
-    from: aligned
-    cols:
-      headcount_share:
-        expr: "active_headcount / total_headcount"
-        title: 在职人数占比
-        quantity: rate
-output: structure
+domain: 人员规模
+space: official
+metrics:
+  - unit_id: active_headcount
+  - unit_id: active_fte
+  - unit_id: avg_tenure_years
+  - unit_id: avg_age
+  - unit_id: headcount_share
+group_by:
+  - job_level_band
 assertions:
   - id: mid_level_headcount_2026_11
     description: 2026 年 11 月中级职级在职 838 人
     clock:
       kind: point
-      at: "2026-11"
+      at: 2026-11
     row_where:
       job_level_band: 中级
     column: active_headcount
@@ -77,7 +25,7 @@ assertions:
     description: 2026 年 11 月专家职级在职 137 人
     clock:
       kind: point
-      at: "2026-11"
+      at: 2026-11
     row_where:
       job_level_band: 专家
     column: active_headcount
@@ -86,7 +34,7 @@ assertions:
     description: 2026 年 11 月中级职级占在职总人数（2246）约 37.31%
     clock:
       kind: point
-      at: "2026-11"
+      at: 2026-11
     row_where:
       job_level_band: 中级
     column: headcount_share
@@ -96,7 +44,7 @@ assertions:
     description: 2026 年 11 月专家职级平均司龄约 10.75 年
     clock:
       kind: point
-      at: "2026-11"
+      at: 2026-11
     row_where:
       job_level_band: 专家
     column: avg_tenure_years
@@ -106,7 +54,7 @@ assertions:
     description: 2026 年 6 月中级职级在职 827 人
     clock:
       kind: point
-      at: "2026-06"
+      at: 2026-06
     row_where:
       job_level_band: 中级
     column: active_headcount
@@ -116,7 +64,7 @@ invariants:
     description: 各职级在职人数占比之和等于 1
     clock:
       kind: point
-      at: "2026-11"
+      at: 2026-11
     scope: table
     op: sum
     column: headcount_share
@@ -126,6 +74,6 @@ invariants:
     description: 各职级在职人数占比落在 [0, 1] 区间
     clock:
       kind: point
-      at: "2026-11"
+      at: 2026-11
     scope: row
-    expr: "headcount_share >= 0 AND headcount_share <= 1"
+    expr: headcount_share >= 0 AND headcount_share <= 1

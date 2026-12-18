@@ -25,14 +25,14 @@ tables:
 cases:
   - id: q12_small_org_suppressed
     description: 有效答卷 4 份低于 k = 5 阈值时必须隐藏认同度
-    unit_id: q12_engagement_favorability
+    unit_id: q12_q01_favorability
     clock: { kind: point, at: "2026-11" }
     row_where: { organization_name: "SmallOrg" }
     column: q01_favorability
     expect_suppressed: true
   - id: q12_normal_org_exact_favorability
     description: 有效答卷恰达 k = 5（4/5 高分）时精确返回 0.8
-    unit_id: q12_engagement_favorability
+    unit_id: q12_q01_favorability
     clock: { kind: point, at: "2026-11" }
     row_where: { organization_name: "NormalOrg" }
     column: q01_favorability

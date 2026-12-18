@@ -311,8 +311,11 @@ function ReadoutLayer({
 type ViewChartCanvasProps = {
   chart: ViewChart;
   scene: ViewScene;
+  maxHeight?: number;
   onPointClick?: (point: ChartRecordPoint) => void;
   canOpenPoint?: (point: ChartRecordPoint) => boolean;
+  onLabelClick?: (label: string) => void;
+  labelClickTitle?: string;
 };
 
 // 卡片内可滚动的横向柱图最大高度；排名最多露出 8 行明细。
@@ -330,9 +333,11 @@ export function ViewChartCanvas(props: ViewChartCanvasProps) {
           <RankRows
             chart={props.chart}
             dark={dark}
-            maxHeight={fill ? undefined : CARD_RANK_MAX_HEIGHT}
+            maxHeight={props.maxHeight ?? (fill ? undefined : CARD_RANK_MAX_HEIGHT)}
             onPointClick={props.onPointClick}
             canOpenPoint={props.canOpenPoint}
+            onLabelClick={props.onLabelClick}
+            labelClickTitle={props.labelClickTitle}
           />
         </PlotSlab>
       </div>

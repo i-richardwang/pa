@@ -72,6 +72,7 @@ const base: CrystalBoxPayload = {
   narrative: {
     title: "在职人数（按组织）",
     trust_badge: "certified",
+    caliber: { metrics: [], scope: [], filters: [], time_and_org: "", notices: [], watermarks: [] },
     effective_dates: { 观察时点: "2026-09 至 2026-10", "「员工月末快照」数据截至": "2026-11" },
     steps: ["读取「员工月末快照」", "按「组织」分组汇总：「在职人数」= 「员工」去重计数"],
   },
@@ -198,7 +199,7 @@ test("可下钻时点击指标单元格回传维度坐标与观察时点，被�
   expect(locked.container.querySelectorAll('button[title="查看构成记录"]').length).toBe(0);
 });
 
-test("透明口径步骤默认折叠，展开后可编辑参数与观察时点胶囊", async () => {
+test("口径说明默认折叠，展开后可编辑参数与观察时点胶囊", async () => {
   const params: [string, unknown][] = [];
   const clocks: unknown[] = [];
   const { container } = render(
@@ -208,13 +209,21 @@ test("透明口径步骤默认折叠，展开后可编辑参数与观察时点�
       onEditClock={(clock) => clocks.push(clock)}
     />,
   );
-  const toggle = button(container, "透明口径步骤");
+  const toggle = button(container, "口径说明");
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
   expect(container.textContent).not.toContain("读取「员工月末快照」");
   await act(() => {
     fireEvent.click(toggle);
   });
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(container.textContent).not.toContain("治理提醒");
+  expect(container.textContent).not.toContain("当前筛选");
+  const expert = button(container, "专家血缘与计算配方");
+  expect(expert.getAttribute("aria-expanded")).toBe("false");
+  expect(container.querySelector("ol")).toBeNull();
+  await act(() => {
+    fireEvent.click(expert);
+  });
   expect(container.querySelectorAll("ol li").length).toBe(2);
   expect(container.textContent).toContain("按「组织」分组汇总");
 
@@ -244,10 +253,94 @@ test("透明口径步骤默认折叠，展开后可编辑参数与观察时点�
   expect(clocks).toEqual([{ kind: "point", at: "2026-11" }]);
 });
 
+test("读者口径按需逐级展开指标引用与治理信息", async () => {
+  const child = {
+    unit_id: "leaves",
+    version: "2",
+    title: "离职人数",
+    status: "certified" as const,
+    summary: "按员工去重",
+  };
+  const payload = {
+    ...base,
+    narrative: {
+      ...base.narrative,
+      caliber: {
+        ...base.narrative.caliber,
+        metrics: [
+          {
+            key: "rate",
+            title: "累计离职率",
+            formula: "离职人数 ÷ 月均人数",
+            org_context: "离职时组织",
+            refs: [
+              {
+                ...child,
+                title: "累计离职人数",
+                unit_id: "ytd",
+                version: "3",
+                summary: "从年初累计",
+                children: [child],
+              },
+            ],
+          },
+        ],
+        exploration_stages: [{ stage: "确定队列", detail: "筛选已成熟样本" }],
+        scope: ["月末在职"],
+        filters: ["地区为东区"],
+        time_and_org: "按月末组织归属",
+        notices: ["小样本已隐藏"],
+        diff_highlight: "仅统计全职员工",
+      },
+    },
+  };
+  const { container } = render(<CrystalBoxCard payload={payload} />);
+  const click = async (name: string) => {
+    await act(() => {
+      fireEvent.click(button(container, name));
+    });
+  };
+  expect(container.textContent).not.toContain("指标公式");
+  await click("口径说明");
+  for (const text of [
+    "指标公式",
+    "累计离职率",
+    "离职人数 ÷ 月均人数",
+    "离职时组织",
+    "探索过程",
+    "确定队列",
+    "筛选已成熟样本",
+    "统计范围",
+    "月末在职",
+    "当前筛选",
+    "地区为东区",
+    "时间与归属",
+    "按月末组织归属",
+    "治理提醒",
+    "小样本已隐藏",
+    "仅统计全职员工",
+  ])
+    expect(container.textContent).toContain(text);
+  const parent = button(container, "累计离职人数");
+  expect(parent.getAttribute("aria-expanded")).toBe("false");
+  expect(container.textContent).not.toContain("从年初累计");
+  await click("累计离职人数");
+  expect(parent.getAttribute("aria-expanded")).toBe("true");
+  const panel = document.getElementById(parent.getAttribute("aria-controls")!)!;
+  expect(panel.textContent).toContain("v3从年初累计");
+  expect(panel.textContent).not.toContain("按员工去重");
+  await act(() => {
+    fireEvent.click(button(panel, "离职人数"));
+  });
+  expect(panel.textContent).toContain("v2按员工去重");
+  await click("累计离职人数");
+  expect(container.textContent).not.toContain("按员工去重");
+});
+
 test("未提供编辑回调时参数胶囊只读", async () => {
   const { container } = render(<CrystalBoxCard payload={base} />);
   await act(() => {
-    fireEvent.click(button(container, "透明口径步骤"));
+    fireEvent.click(button(container, "口径说明"));
   });
   expect(button(container, "职级").hasAttribute("disabled")).toBe(true);
 });
@@ -342,8 +435,12 @@ test("单时点分类对比自动编译为排名条形图，支持周度区间�
     "bar",
   );
   await act(() => {
-    fireEvent.click(button(container, "透明口径步骤"));
+    fireEvent.click(button(container, "口径说明"));
   });
+  await act(() => {
+    fireEvent.click(button(container, "专家血缘与计算配方"));
+  });
+  expect(container.querySelector("pre")).toBeNull();
   await act(() => {
     fireEvent.click(button(container, "查看计算配方"));
   });
@@ -414,7 +511,7 @@ test("胶囊栏无需展开口径抽屉即可编辑，Esc 取消、空值与非�
     />,
   );
   expect(container.querySelector('[data-capsules="live"]')).not.toBeNull();
-  expect(button(container, "透明口径步骤").getAttribute("aria-expanded")).toBe("false");
+  expect(button(container, "口径说明").getAttribute("aria-expanded")).toBe("false");
 
   await act(() => {
     fireEvent.click(button(container, "职级"));
@@ -616,4 +713,42 @@ test("重算中保留原图表并禁用操作，操作失败以可关闭提示�
   cleanup();
   const notice = renderHtml(<CrystalBoxCard payload={pointCard} actionNotice="已复制调整上下文" />);
   expect(notice).toContain("已复制调整上下文");
+});
+
+test("tile 变体去除重复标题框与常规数据版本噪音，仅按需展开筛选控件并保留异常治理提示", () => {
+  const tileHtml = renderHtml(
+    <CrystalBoxCard
+      payload={pointCard}
+      variant="tile"
+      onEditClock={() => undefined}
+      onEditParam={() => undefined}
+    />,
+  );
+  expect(tileHtml).toContain('data-trust="certified"');
+  expect(tileHtml).not.toContain("<h2");
+  expect(tileHtml).not.toContain("数据发布");
+  expect(tileHtml).not.toContain("近 6 月趋势");
+  expect(tileHtml).toContain("口径说明");
+
+  const withControlsHtml = renderHtml(
+    <CrystalBoxCard
+      payload={pointCard}
+      variant="tile"
+      showControls
+      onEditClock={() => undefined}
+      onEditParam={() => undefined}
+    />,
+  );
+  expect(withControlsHtml).toContain("近 6 月趋势");
+
+  const suppressedHtml = renderHtml(
+    <CrystalBoxCard
+      payload={{
+        ...pointCard,
+        meta: { ...pointCard.meta, suppressed_cell_count: 3 },
+      }}
+      variant="tile"
+    />,
+  );
+  expect(suppressedHtml).toContain("已按最小样本量隐藏 3 个单元格");
 });

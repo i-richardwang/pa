@@ -4,6 +4,7 @@ import { isUnitsTab, type UnitsNavigation, UnitsPage, type UnitsTab } from "#/fe
 import {
   artifactsQueryOptions,
   certifiedUnitsQueryOptions,
+  officialViewsQueryOptions,
   workspaceQueryOptions,
 } from "#/queries";
 
@@ -16,9 +17,20 @@ export const Route = createFileRoute("/_app/units")({
   loader: async ({ context: { queryClient }, deps }) => {
     if (deps.tab === "artifacts") await queryClient.prefetchQuery(artifactsQueryOptions);
     else if (deps.tab === "sources") await queryClient.prefetchQuery(workspaceQueryOptions);
-    else await queryClient.prefetchQuery(certifiedUnitsQueryOptions);
+    else if (deps.tab === "views") {
+      await Promise.all([
+        queryClient.prefetchQuery(officialViewsQueryOptions),
+        queryClient.prefetchQuery(certifiedUnitsQueryOptions),
+        queryClient.prefetchQuery(workspaceQueryOptions),
+      ]);
+    } else {
+      await Promise.all([
+        queryClient.prefetchQuery(certifiedUnitsQueryOptions),
+        queryClient.prefetchQuery(workspaceQueryOptions),
+      ]);
+    }
   },
-  head: () => ({ meta: [{ title: "积木库 · PA 人员分析" }] }),
+  head: () => ({ meta: [{ title: "指标字典 · PA 人员分析" }] }),
   component: UnitsRoute,
 });
 
@@ -28,6 +40,9 @@ function UnitsRoute(): ReactElement {
   const navigation = useMemo<UnitsNavigation>(
     () => ({
       runUnit: (unit) => void navigate({ to: "/studio", search: { unit } }),
+      runView: (view) => void navigate({ to: "/studio", search: { view } }),
+      composeMetrics: (unitIds) =>
+        void navigate({ to: "/studio", search: { metrics: unitIds.join(",") } }),
       forkUnit: (fork) => void navigate({ to: "/studio", search: { fork } }),
       openArtifact: (artifact) => void navigate({ to: "/studio", search: { artifact } }),
     }),

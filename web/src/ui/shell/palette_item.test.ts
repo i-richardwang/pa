@@ -16,22 +16,36 @@ import {
 } from "./palette_item.tsx";
 import { buildPaletteSources } from "./palette_sources.ts";
 
-test("官方积木可按标题、标识和说明搜索，选择后在工作台打开", () => {
+test("官方视图可按标题与业务域搜索，选择后在探索页按 view 打开", () => {
+  const view: PaletteItem = {
+    kind: "view",
+    id: "org_health_snapshot",
+    title: "组织健康度总览",
+    domain: "组织健康",
+    description: "对齐在职规模、离职率与敬业度",
+  };
+  expect(itemHint(view)).toBe("官方视图");
+  expect(itemText(view)).toContain("组织健康");
+  expect(paletteItemPath(view)).toBe("/studio?view=org_health_snapshot");
+});
+
+test("官方指标可按标题、标识和说明搜索，选择后在探索页打开", () => {
   const unit: PaletteItem = {
     kind: "unit",
     id: "active_headcount",
     title: "在职人数",
     description: "月末在职正式员工",
   };
+  expect(itemHint(unit)).toBe("官方指标");
   expect(itemText(unit)).toBe("在职人数 active_headcount 月末在职正式员工");
   expect(itemLabel(unit)).toBe("在职人数");
   expect(paletteItemPath(unit)).toBe("/studio?unit=active_headcount");
 });
 
-test("画布按预设标注类型，已存卡片在工作台按卡片打开", () => {
+test("看板按预设标注类型，已存视图在探索页打开", () => {
   const report: PaletteItem = { kind: "board", id: "b 1", title: "组织健康", preset: "report" };
   expect(itemHint(report)).toBe("定稿汇报");
-  expect(itemHint({ ...report, preset: "dashboard" })).toBe("画布");
+  expect(itemHint({ ...report, preset: "dashboard" })).toBe("看板");
   expect(paletteItemPath(report)).toBe("/boards/b%201");
   expect(paletteItemPath({ kind: "artifact", id: "a1", title: "离职率" })).toBe(
     "/studio?artifact=a1",
@@ -39,7 +53,7 @@ test("画布按预设标注类型，已存卡片在工作台按卡片打开", ()
   expect(paletteItemPath({ kind: "settings", tab: "keys" })).toBeNull();
 });
 
-test("命令面板按快捷操作、官方积木、画布、已存卡片分组且隐藏空组", () => {
+test("命令面板按快捷操作、官方指标、看板、已存视图分组且隐藏空组", () => {
   const sources = buildPaletteSources({
     units: [
       {
@@ -63,7 +77,7 @@ test("命令面板按快捷操作、官方积木、画布、已存卡片分组�
     hasAccount: true,
     hasKeys: true,
   });
-  expect(groups.map((g) => g.value)).toEqual(["快捷操作", "官方积木"]);
+  expect(groups.map((g) => g.value)).toEqual(["快捷操作", "官方指标"]);
   expect(groups[0]?.items.some((i) => i.kind === "action" && i.label === "新建分析")).toBe(true);
   expect(groups[1]?.items[0]).toEqual({
     kind: "unit",
@@ -73,12 +87,12 @@ test("命令面板按快捷操作、官方积木、画布、已存卡片分组�
   });
 });
 
-test("导航为工作台、画布、积木库，系统管理仅管理员可见", () => {
-  expect(visibleNavItems(false).map((item) => item.label)).toEqual(["工作台", "画布", "积木库"]);
+test("导航为看板、探索、指标字典，系统管理仅管理员可见", () => {
+  expect(visibleNavItems(false).map((item) => item.label)).toEqual(["看板", "探索", "指标字典"]);
   expect(visibleNavGroups(false).some((g) => g.id === "admin")).toBe(false);
   expect(visibleNavItems(true).map((item) => item.path)).toEqual([
-    "/studio",
     "/boards",
+    "/studio",
     "/units",
     "/admin",
   ]);
@@ -87,8 +101,8 @@ test("导航为工作台、画布、积木库，系统管理仅管理员可见",
   expect(isNavPathActive("/boards-archive", "/boards")).toBe(false);
   expect(isNavPathActive("/studio?unit=x", "/studio")).toBe(true);
 
-  expect(resolveNavPath("/admin", false)).toBe("/studio");
+  expect(resolveNavPath("/admin", false)).toBe("/boards");
   expect(resolveNavPath("/admin", true)).toBe("/admin");
-  expect(routeTitle("/units", visibleNavItems(false))).toBe("积木库");
-  expect(routeTitle("/missing", visibleNavItems(false))).toBe("工作台");
+  expect(routeTitle("/units", visibleNavItems(false))).toBe("指标字典");
+  expect(routeTitle("/missing", visibleNavItems(false))).toBe("探索");
 });

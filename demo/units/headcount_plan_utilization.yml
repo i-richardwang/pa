@@ -1,0 +1,61 @@
+id: headcount_plan_utilization
+title: 编制使用率
+domain: 编制计划
+primary_measure: utilization_rate
+version: "1"
+status: certified
+space: certified
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
+      - department_id
+      - department_name
+steps:
+  - id: plan
+    op: call
+    unit_id: planned_headcount
+    version: "1"
+    args:
+      group_by: param(group_by)
+  - id: actual
+    op: call
+    unit_id: active_headcount
+    version: "1"
+    args:
+      group_by: param(group_by)
+  - id: aligned
+    op: left_join
+    left: plan
+    right: actual
+    on:
+      - param(group_by)
+    org_attribution: left
+  - id: result
+    op: derive
+    from: aligned
+    cols:
+      utilization_rate:
+        expr: safe_div(coalesce(active_headcount, 0), planned_headcount)
+        title: 编制使用率
+        quantity: rate
+  - id: clean
+    op: select
+    from: result
+    cols:
+      - param(group_by)
+      - utilization_rate
+output: clean
+assertions:
+  - id: sales_utilization_2026_11
+    description: 2026 年 11 月销售部门编制使用率约 92.21%（296 / 321）
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      department_id: sales
+    column: utilization_rate
+    expect: 0.922118
+    tolerance: 0.0001

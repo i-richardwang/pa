@@ -1,3 +1,4 @@
+import type { ViewSpec } from "./view.ts";
 import type { AnalysisUnit, ParamDef } from "./ir.ts";
 import type { ArtifactDriftReport } from "./lifecycle.ts";
 import type { BaselineDeltaEntry, CrystalBoxPayload, DiffSummary } from "./protocol.ts";
@@ -6,11 +7,20 @@ import type { Scalar, ScalarType } from "./types.ts";
 
 /** Artifacts, boards, workspace, audit and agent views the web console reads over RPC and SSE. */
 
+export interface MetricPin {
+  unit_id: string;
+  version: string;
+  status: AnalysisUnit["status"];
+  title?: string;
+}
+
 export interface LogicPin {
   mode: "pinned" | "follow";
   unit_id: string;
   unit_version: string;
   unit_status: AnalysisUnit["status"];
+  /** First-class metric pins for saved Views (1..N metrics). */
+  metrics?: MetricPin[];
   params: Record<string, unknown>;
   /** Closure digest when the artifact was saved; drift compares it with today's. */
   logic_digest: string;
@@ -32,6 +42,7 @@ export interface ClockPin {
 export type ArtifactDrift = ArtifactDriftReport | { status: "unavailable"; message: string };
 
 export interface ArtifactView {
+  view_spec?: ViewSpec;
   id: string;
   title: string;
   description?: string;
@@ -77,7 +88,11 @@ export interface WorkspaceSource {
   withheld_columns: string[];
 }
 
+export type OfficialViewSummary = Omit<ViewSpec, "space" | "assertions" | "invariants">;
+
 export interface WorkspaceUnit {
+  domain?: string;
+  primary_measure?: string;
   id: string;
   version: string;
   title: string;

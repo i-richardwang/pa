@@ -24,7 +24,7 @@ import {
   type Fail,
   type Scope,
 } from "./expr_check.ts";
-import { exactPair, joinGrain } from "./grain.ts";
+import { exactPair, fullJoinGrain, joinGrain } from "./grain.ts";
 import {
   isDate,
   sameFamily,
@@ -303,6 +303,19 @@ export function checkJoin(
   R: RelationType,
 ): CheckedNode | undefined {
   const fail = at(ctx, node.id);
+  const full = node.join_type === "full";
+  if (full && (L.layer !== "cohort" || R.layer !== "cohort")) {
+    fail(
+      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
+      "全外关联仅支持群体结果",
+      "请先将两侧明细汇总到相同维度",
+    );
+    return undefined;
+  }
+  if (full && node.horizon_guard) {
+    fail("GRAPH_INVALID", "全外关联不支持观测期保护", "请在汇总前完成观测期判断");
+    return undefined;
+  }
   if (!sameLayer(fail, [L, R], "关联")) return undefined;
   const dynamic = resolveDimensionParam(ctx, fail, node.on_param);
   const seenKey = new Set<string>();
@@ -312,7 +325,7 @@ export function checkJoin(
     seenKey.add(k);
     return true;
   });
-  const resolvedNode: JoinNode = node.on_param ? { ...node, on: resolvedOn } : node;
+  const resolvedNode: JoinNode = node.on_param || full ? { ...node, on: resolvedOn } : node;
   const semiLike = node.join_type === "semi" || node.join_type === "anti";
   const keys = (side: "left" | "right") => resolvedOn.map((p) => p[side]);
   const use = newUse();
@@ -339,15 +352,40 @@ export function checkJoin(
       `关联两侧分别按「${contexts[0]}」与「${contexts[1]}」时点的组织归属，未声明以哪一侧为准`,
     );
   const leftFlags = L.layer === "cohort" ? L.suppression_flags : [];
-  const rightFlags = (R.layer === "cohort" && !semiLike ? R.suppression_flags : []).map((f) => ({
-    from: f,
-    to: leftFlags.includes(f) ? `${f}__r_${node.id}` : f,
-  }));
+  const usedFlags = new Set(leftFlags);
+  const rightFlags = (R.layer === "cohort" && !semiLike ? R.suppression_flags : []).map((from) => {
+    let to = from;
+    while (usedFlags.has(to)) to += `__r_${node.id}`;
+    usedFlags.add(to);
+    return { from, to };
+  });
   const flagTo = (f: string) => rightFlags.find((r) => r.from === f)?.to ?? f;
   const merged: RightMerge = semiLike
     ? { columns: { ...L.columns }, right_columns: [], renamed: () => undefined }
     : mergeRight(fail, L, R, resolvedOn, node.right_prefix, flagTo);
   const { columns, renamed } = merged;
+  if (full) {
+    if (new Set(keys("left")).size !== resolvedOn.length)
+      fail("GRAPH_INVALID", "全外关联的同一左键不能对应多个右键", "请为每个左键指定唯一的右键");
+    for (const [name, col] of Object.entries(columns)) {
+      columns[name] = { ...col, nullable: true };
+      delete columns[name]!.grain_role;
+    }
+    for (const { left, right } of resolvedOn) {
+      const l = own(L.columns, left);
+      const r = own(R.columns, right);
+      if (!l || !r) continue;
+      const key = mergeUnionColumn(fail, left, [l, r], false);
+      columns[left] = {
+        ...key,
+        ordered_values:
+          l.ordered_values && r.ordered_values
+            ? key.ordered_values
+            : (l.ordered_values ?? r.ordered_values),
+        ...protection(union(l.suppression_flags ?? [], (r.suppression_flags ?? []).map(flagTo))),
+      };
+    }
+  }
   let [orgContext, orgCols] = [L.org_context, L.org_columns];
   if (!semiLike && (attribution?.mode === "right" || (!attribution && !L.org_context))) {
     orgContext = R.org_context;
@@ -377,7 +415,9 @@ export function checkJoin(
     sensitivity: union(taint(L, keys("left")), taint(R, keys("right")), horizon?.sensitivity ?? []),
     unique_keys: semiLike
       ? L.unique_keys
-      : joinGrain(L, R, resolvedOn, inner, columns, merged.right_columns, renamed, node.id),
+      : full
+        ? fullJoinGrain(L, R, resolvedOn, columns)
+        : joinGrain(L, R, resolvedOn, inner, columns, merged.right_columns, renamed, node.id),
     sources: union(L.sources, R.sources),
   };
   let type: RelationType;
@@ -402,11 +442,15 @@ export function checkJoin(
     );
     const k = Math.max(l.k_anonymity, r.k_anonymity);
     const anonymous = l.from_anonymous || r.from_anonymous;
-    type = { ...common, ...cohortLayer(flags, union(l.row_suppression_flags, rows), k, anonymous) };
+    type = {
+      ...common,
+      ...cohortLayer(flags, full ? [] : union(l.row_suppression_flags, rows), k, anonymous),
+    };
   }
   const join: JoinPlan = {
     cross_left: !L.clocked && (R.clocked || !!horizon),
-    align_clock: R.clocked,
+    cross_right: full && L.clocked && !R.clocked,
+    align_clock: R.clocked || (full && L.clocked),
     right_columns: merged.right_columns,
     right_flags: rightFlags,
     horizon,

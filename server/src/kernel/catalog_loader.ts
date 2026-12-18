@@ -4,6 +4,10 @@ import { extname, join } from "node:path";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   compileHybridUnit,
+  compileInvariants,
+  composeView,
+  ViewSpecSchema,
+  type ViewSpec,
   defineCatalog,
   diagnostic,
   extractPolicy,
@@ -35,6 +39,7 @@ export interface KernelPackage {
   manifest: PublicationManifest;
   /** Bundled certified units, registered in dependency order. */
   units: AnalysisUnit[];
+  views: ViewSpec[];
   /** Organizations and departments observed in the publication's org-scoped sources. */
   orgDirectory: KernelOrgDirectory;
   /** Real path of the immutable publication directory `current` resolved to at load time. */
@@ -89,12 +94,13 @@ async function findDocument(dir: string, stem: string): Promise<string | undefin
   return found[0];
 }
 
-/** Files of a semantic package directory: its catalog, optional standalone policy, units and fixtures. */
+/** Files of a semantic package directory: its catalog, optional standalone policy, units, views and fixtures. */
 export interface PackageFiles {
   catalog: string | undefined;
   policy: string | undefined;
   /** Unit documents under `units/`, sorted by file name. */
   units: string[];
+  views: string[];
   /** Deterministic micro-fixture documents under `fixtures/`, sorted by file name. */
   fixtures: string[];
 }
@@ -103,6 +109,7 @@ export async function packageFiles(dir: string): Promise<PackageFiles> {
   return {
     catalog: await findDocument(dir, "catalog"),
     policy: await findDocument(dir, "policy"),
+    views: await listDocumentFiles(dir, "views"),
     units: await listDocumentFiles(dir, "units"),
     fixtures: await listDocumentFiles(dir, "fixtures"),
   };
@@ -121,7 +128,7 @@ async function semanticDir(packageDir: string, publicationDir: string): Promise<
 
 /**
  * Content-addressed cache key covering the publication directory, catalog, standalone policy and
- * certified unit files.
+ * certified unit and official view files.
  */
 export async function publicationCacheKey(
   packageDir: string,
@@ -135,6 +142,12 @@ export async function publicationCacheKey(
   for (const file of files.units)
     hash
       .update("\0U:")
+      .update(file)
+      .update("\0")
+      .update(await readFile(file));
+  for (const file of files.views)
+    hash
+      .update("\0V:")
       .update(file)
       .update("\0")
       .update(await readFile(file));
@@ -202,6 +215,78 @@ export function governingPolicy(
 }
 
 const LATEST: ClockSpec = { kind: "latest" };
+
+export function compilePackageView(document: unknown): ViewSpec {
+  const raw =
+    document && typeof document === "object" && "invariants" in document
+      ? { ...document, invariants: compileInvariants(document.invariants) }
+      : document;
+  const parsed = ViewSpecSchema.safeParse(raw);
+  if (!parsed.success)
+    throw new KernelError(
+      parsed.error.issues.map((i) =>
+        diagnostic("PARAM_INVALID", "", `视图字段 ${i.path.join(".")} 不合法`, i.message),
+      ),
+    );
+  if (parsed.data.space !== "official")
+    throw new KernelError([
+      diagnostic("LIFECYCLE_INVALID", "", "包内视图必须属于官方空间", "请设置 space: official"),
+    ]);
+  return parsed.data;
+}
+
+export function checkViews(
+  views: ViewSpec[],
+  registry: UnitRegistry,
+  catalog: Catalog,
+  policy: GovernancePolicy,
+  manifest: PublicationManifest,
+  everyAssertion = false,
+) {
+  const viewer = packageChecker(policy);
+  const ids = new Set<string>();
+  const rejected = [];
+  for (const view of views) {
+    try {
+      if (ids.has(view.id))
+        throw new KernelError([
+          diagnostic("LIFECYCLE_INVALID", "", `视图 ID 重复：${view.id}`, "请使用唯一 ID"),
+        ]);
+      ids.add(view.id);
+      for (const ref of view.metrics) {
+        if (registry.resolve(ref.unit_id, ref.version)?.status !== "certified")
+          throw new KernelError([
+            diagnostic(
+              "REFERENCE_UNKNOWN",
+              "",
+              `未找到认证指标 ${ref.unit_id}`,
+              "请检查指标 ID 与版本",
+            ),
+          ]);
+      }
+      const scenarios = everyAssertion
+        ? [...(view.assertions ?? []), ...(view.invariants ?? [])]
+        : [];
+      const context = { registry, catalog, policy, manifest, viewer };
+      for (const scenario of [{ clock: view.clock ?? LATEST, params: {} }, ...scenarios]) {
+        const { clock } = scenario;
+        const { unit, params } = composeView({ ...context, view: { ...view, clock } });
+        const check = typeCheck({
+          ...context,
+          unit,
+          clock,
+          params: { ...params, ...scenario.params },
+          require_aggregated: true,
+        });
+        if (!check.ok) throw new KernelError(check.diagnostics);
+      }
+    } catch (error) {
+      if (!(error instanceof KernelError)) throw error;
+      rejected.push({ view, diagnostics: error.diagnostics });
+    }
+  }
+  return rejected;
+}
 
 export interface UnitRejection {
   unit: AnalysisUnit;
@@ -370,12 +455,18 @@ export async function loadPublication(
   );
   const units: AnalysisUnit[] = [];
   for (const file of files.units) units.push(compilePackageUnit(await readDocument(file)));
-  const { registered, rejected } = checkUnitsInOrder(units, catalog, policy, manifest);
+  const { registry, registered, rejected } = checkUnitsInOrder(units, catalog, policy, manifest);
   if (rejected.length) throw new KernelError(rejected[0]!.diagnostics);
+  const views = await Promise.all(
+    files.views.map(async (file) => compilePackageView(await readDocument(file))),
+  );
+  const [invalid] = checkViews(views, registry, catalog, policy, manifest);
+  if (invalid) throw new KernelError(invalid.diagnostics);
   return {
     catalog,
     policy,
     manifest,
+    views,
     units: registered,
     orgDirectory: await KernelOrgDirectory.load(instance, catalog, policy),
     publication_dir: publicationDir,

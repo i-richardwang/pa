@@ -1,0 +1,52 @@
+id: monthly_workforce_flow
+title: 月度人员流动总览
+description: 观察月份各组织的月末在职人数、当月入职人数、离职人数（含主动与被动拆解）与净增人数；入职与离职按事件发生时点组织归属，支持多月趋势向量化。
+domain: 人员流动
+space: official
+metrics:
+  - unit_id: active_headcount
+    as: month_end_headcount
+  - unit_id: monthly_hires
+  - unit_id: monthly_leavers
+  - unit_id: monthly_voluntary_leavers
+  - unit_id: monthly_involuntary_leavers
+  - unit_id: monthly_net_change
+group_by:
+  - organization_name
+assertions:
+  - id: product_tech_hires_2026_11
+    description: 2026 年 11 月产品与技术事业部入职 12 人
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 产品与技术事业部
+    column: hire_count
+    expect: 12
+  - id: customer_solutions_leavers_2026_11
+    description: 2026 年 11 月客户解决方案事业部离职 14 人（主动 9 人、被动 4 人）
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 客户解决方案事业部
+    column: leaver_count
+    expect: 14
+  - id: customer_solutions_voluntary_2026_11
+    description: 2026 年 11 月客户解决方案事业部主动离职 9 人
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 客户解决方案事业部
+    column: voluntary_leaver_count
+    expect: 9
+  - id: product_tech_net_change_2026_11
+    description: 2026 年 11 月产品与技术事业部净增 2 人（入职 12 − 离职 10）
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 产品与技术事业部
+    column: net_change
+    expect: 2

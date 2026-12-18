@@ -1,8 +1,14 @@
-import type { ArtifactView, CertifiedUnitView, WorkspaceSource } from "@pa/kernel/protocol";
+import type {
+  ArtifactView,
+  CertifiedUnitView,
+  OfficialViewSummary,
+  WorkspaceSource,
+} from "@pa/kernel/protocol";
 
 export const UNITS_TABS = [
-  { value: "certified", label: "官方积木" },
-  { value: "artifacts", label: "已存卡片" },
+  { value: "certified", label: "官方指标" },
+  { value: "views", label: "官方视图" },
+  { value: "artifacts", label: "已存视图" },
   { value: "sources", label: "数据源" },
 ] as const;
 
@@ -18,7 +24,32 @@ function matches(keyword: string, ...fields: (string | undefined)[]): boolean {
 }
 
 export function filterCertified(units: readonly CertifiedUnitView[], keyword: string) {
-  return units.filter((unit) => matches(keyword, unit.title, unit.id, unit.description));
+  return units.filter((unit) =>
+    matches(keyword, unit.title, unit.id, unit.domain, unit.description),
+  );
+}
+
+export function filterOfficialViews(views: readonly OfficialViewSummary[], keyword: string) {
+  return views.filter((view) =>
+    matches(keyword, view.title, view.id, view.domain, view.description),
+  );
+}
+
+export function groupByDomain<T extends { domain?: string }>(
+  items: readonly T[],
+): { domain: string; items: T[] }[] {
+  const order: string[] = [];
+  const map = new Map<string, T[]>();
+  for (const item of items) {
+    const domain = item.domain?.trim() || "其他";
+    const list = map.get(domain);
+    if (list) list.push(item);
+    else {
+      order.push(domain);
+      map.set(domain, [item]);
+    }
+  }
+  return order.map((domain) => ({ domain, items: map.get(domain)! }));
 }
 
 export function filterArtifacts(artifacts: readonly ArtifactView[], keyword: string) {
@@ -33,12 +64,59 @@ export function filterSources(sources: readonly WorkspaceSource[], keyword: stri
   );
 }
 
+/** Business-facing metric composition summary for an artifact (no pin verbs or raw hashes). */
+export function artifactMetricSummary(
+  artifact: Pick<ArtifactView, "logic_pin" | "view_spec">,
+): string {
+  const { unit_id, metrics } = artifact.logic_pin;
+  if (metrics && metrics.length > 1) {
+    const names = metrics.map((m) => m.title ?? m.unit_id);
+    return names.length === 2
+      ? `${names[0]} + ${names[1]}`
+      : `${names[0]} 等 ${names.length} 项指标`;
+  }
+  return metrics?.[0]?.title ?? unit_id;
+}
+
+/** Reader-facing update mode badge for a saved view (hides raw publication hashes). */
+export function artifactModeBadge(
+  artifact: Pick<ArtifactView, "logic_pin" | "vintage_pin" | "clock_pin">,
+): { label: string; tone: "neutral" | "success" } {
+  if (
+    artifact.logic_pin.mode === "pinned" &&
+    artifact.vintage_pin.mode === "pinned" &&
+    artifact.clock_pin.mode === "fixed"
+  ) {
+    const point = artifact.clock_pin.resolved_points.at(-1);
+    return { label: point ? `定格快照 · ${point}` : "定格快照", tone: "success" };
+  }
+  if (artifact.vintage_pin.mode === "latest" && artifact.clock_pin.mode === "relative") {
+    return { label: "动态追踪", tone: "neutral" };
+  }
+  return { label: "自定义规则", tone: "neutral" };
+}
+
+/** Compact label for an artifact's bound metric(s) without leaking synthetic view IDs. */
+export function artifactLogicLabel(
+  artifact: Pick<ArtifactView, "logic_pin" | "view_spec">,
+): string {
+  const { mode, unit_id, unit_version, metrics } = artifact.logic_pin;
+  if (metrics && metrics.length > 1) {
+    const names = metrics.map((m) => m.title ?? m.unit_id);
+    const group =
+      names.length === 2 ? `${names[0]} + ${names[1]}` : `${names[0]} 等 ${names.length} 项指标`;
+    return mode === "follow" ? `跟随 ${group}` : group;
+  }
+  const singleTitle = metrics?.[0]?.title;
+  if (singleTitle) {
+    return mode === "follow" ? `跟随 ${singleTitle}` : `${singleTitle} v${unit_version}`;
+  }
+  return mode === "follow" ? `跟随 ${unit_id}` : `${unit_id}@${unit_version}`;
+}
+
 /** One line per pin, as the console names them. */
 export function pinSummary(artifact: ArtifactView): string {
-  const logic =
-    artifact.logic_pin.mode === "follow"
-      ? `跟随 ${artifact.logic_pin.unit_id}`
-      : `${artifact.logic_pin.unit_id}@${artifact.logic_pin.unit_version}`;
+  const logic = artifactLogicLabel(artifact);
   const vintage =
     artifact.vintage_pin.mode === "latest" ? "最新数据" : artifact.vintage_pin.publication_version;
   const clock =

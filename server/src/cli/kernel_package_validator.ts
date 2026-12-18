@@ -9,6 +9,8 @@ import { relative } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
   ClockSpecSchema,
+  composeView,
+  type ViewSpec,
   defineCatalog,
   DIAGNOSTIC_CODES,
   executeUnit,
@@ -41,6 +43,8 @@ import { resolveInside } from "../platform/resolve_inside.ts";
 import {
   bindTables,
   checkUnitsInOrder,
+  checkViews,
+  compilePackageView,
   compilePackageUnit,
   governingPolicy,
   normalizeManifest,
@@ -63,6 +67,7 @@ export interface KernelPackageReport {
   publication?: { vintage: string; verified_files: number };
   sources: string[];
   units: string[];
+  views: string[];
   assertions: { declared: number; passed: number };
   invariants: { declared: number; passed: number };
   fixtures: { declared: number; passed: number };
@@ -746,13 +751,47 @@ async function verifyRegressions(
   { catalog, manifest }: Bound,
   policy: GovernancePolicy,
   scopeOf: (unit: AnalysisUnit) => string,
+  views: Map<ViewSpec, string>,
   report: KernelPackageReport,
 ) {
   const viewer = packageChecker(policy);
   const { registry } = checked;
-  for (const unit of checked.registered) {
-    const scope = scopeOf(unit);
-    const input = { instance, unit, catalog, policy, registry, viewer, manifest };
+  const context = {
+    instance,
+    catalog,
+    policy,
+    registry,
+    viewer,
+    manifest,
+    require_aggregated: true,
+  };
+  for (const unit of checked.registered) await verify({ ...context, unit }, scopeOf(unit));
+  for (const [view, scope] of views) {
+    await attempt(report.issues, scope, async () => {
+      const composed = composeView({ ...context, view });
+      const input = { ...context, ...composed };
+      const run = await executeUnit({ ...input, clock: view.clock ?? { kind: "latest" } });
+      if (!run.ok) throw new KernelError(run.diagnostics);
+      // A single unwrapped metric carries its own tests, distinct from this view's contract.
+      const bind = <T extends { params?: Record<string, unknown> }>(a: T) => ({
+        ...a,
+        params: { ...composed.params, ...a.params },
+      });
+      await verify(
+        {
+          ...input,
+          unit: {
+            ...composed.unit,
+            assertions: (view.assertions ?? []).map(bind),
+            invariants: (view.invariants ?? []).map(bind),
+          },
+        },
+        scope,
+      );
+    });
+  }
+  async function verify(input: Parameters<typeof verifyAssertions>[0], scope: string) {
+    const { unit } = input;
     const verified = await attempt(report.issues, scope, () => verifyAssertions(input));
     if (verified) {
       if (!verified.ok) {
@@ -775,12 +814,12 @@ async function verifyRegressions(
         }
       }
     }
-    if (!unit.invariants?.length) continue;
+    if (!unit.invariants?.length) return;
     const invResult = await attempt(report.issues, scope, () => verifyInvariants(input));
-    if (!invResult) continue;
+    if (!invResult) return;
     if (!invResult.ok) {
       report.issues.push(...issuesOf(scope, new KernelError(invResult.diagnostics)));
-      continue;
+      return;
     }
     for (const outcome of invResult.outcomes) {
       if (outcome.passed) {
@@ -814,6 +853,7 @@ export async function validateKernelPackage(
     package_dir: packageDir,
     sources: [],
     units: [],
+    views: [],
     assertions: { declared: 0, passed: 0 },
     invariants: { declared: 0, passed: 0 },
     fixtures: { declared: 0, passed: 0 },
@@ -940,9 +980,31 @@ export async function validateKernelPackage(
     const checked = checkUnitsInOrder(units, catalog, policy, manifest, true);
     for (const { unit, diagnostics } of checked.rejected)
       issues.push(...issuesOf(scopeOf(unit), new KernelError(diagnostics)));
+    const views = new Map<ViewSpec, string>();
+    for (const path of files.views) {
+      const view = await attempt(issues, name(path), async () =>
+        compilePackageView(await readDocument(path)),
+      );
+      if (!view) continue;
+      views.set(view, name(path));
+      report.views.push(view.id);
+      report.assertions.declared += view.assertions?.length ?? 0;
+      report.invariants.declared += view.invariants?.length ?? 0;
+    }
+    for (const { view, diagnostics } of checkViews(
+      [...views.keys()],
+      checked.registry,
+      catalog,
+      policy,
+      manifest,
+      true,
+    )) {
+      issues.push(...issuesOf(views.get(view)!, new KernelError(diagnostics)));
+      views.delete(view);
+    }
     if (parsedFixtures.length)
       await verifyFixtures(parsedFixtures, catalog, policy, checked, report);
-    if (instance) await verifyRegressions(instance, checked, bound, policy, scopeOf, report);
+    if (instance) await verifyRegressions(instance, checked, bound, policy, scopeOf, views, report);
     return report;
   } finally {
     instance?.closeSync();
@@ -956,6 +1018,7 @@ export function formatKernelReport(report: KernelPackageReport): string {
     publication,
     sources,
     units,
+    views,
     assertions,
     invariants,
     fixtures,
@@ -976,6 +1039,7 @@ export function formatKernelReport(report: KernelPackageReport): string {
     head,
     `  数据源 ${sources.length} 个：${sources.join("、")}`,
     `  认证单元 ${units.length} 个：${units.join("、")}`,
+    `  官方视图 ${views.length} 个：${views.join("、")}`,
     publication
       ? `  回归断言 ${assertions.passed}/${assertions.declared} 条在真实发布数据上通过`
       : `  回归断言 ${assertions.declared} 条已声明；使用 --data-dir 在真实发布数据上执行`,

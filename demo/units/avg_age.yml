@@ -1,0 +1,41 @@
+id: avg_age
+title: 平均年龄
+domain: 人员规模
+primary_measure: avg_age
+version: "1"
+status: certified
+space: certified
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - job_level_band
+steps:
+  - id: base
+    label: 读取观察时点月末在职快照
+    op: scan
+    source: employee_snapshot
+    time: at(clock)
+  - id: by_level
+    label: 平均年龄
+    op: aggregate
+    from: base
+    by:
+      - param(group_by)
+    measures:
+      avg_age:
+        op: avg
+        column: age
+        title: 平均年龄
+output: by_level
+assertions:
+  - id: avg_age_2026_11
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      job_level_band: 中级
+    column: avg_age
+    expect: 38.70286396181384
+    description: 2026 年 11 月口径下中级的平均年龄

@@ -77,6 +77,7 @@ export interface ScanPlan {
 
 export interface JoinPlan {
   cross_left: boolean;
+  cross_right?: boolean;
   align_clock: boolean;
   right_columns: { from: string; to: string }[];
   /** Right-side suppression flags, renamed when a self-join would collide with the left side. */
@@ -99,6 +100,7 @@ export interface CheckedNode {
   /** Set on callee nodes inlined for a `call`; the call node itself aliases `alias_of`. */
   origin?: CallOrigin;
   alias_of?: string;
+  callee?: CallOrigin;
   input_types: RelationType[];
 }
 
@@ -329,7 +331,15 @@ export function typeCheck(input: CheckInput): CheckResult {
   if (diags.length) return failed();
   const types = new Map<string, RelationType | undefined>();
   const checked: CheckedNode[] = [];
-  for (const { node, origin, alias_of } of linked) {
+  for (const { node, origin, alias_of, callee } of linked) {
+    if (types.has(node.id)) {
+      at(ctx, node.id)(
+        "GRAPH_INVALID",
+        `展开调用后步骤「${node.id}」重名`,
+        "请修改步骤名以避免与子调用冲突",
+      );
+      return failed();
+    }
     const inputs = nodeInputs(node).map((id) => types.get(id));
     const aliased = alias_of ? types.get(alias_of) : undefined;
     const result: CheckedNode | undefined = alias_of
@@ -338,7 +348,16 @@ export function typeCheck(input: CheckInput): CheckResult {
         ? (CHECKERS[node.op] as Checker<GraphNode>)(ctx, node, inputs as RelationType[])
         : undefined;
     types.set(node.id, result?.type);
-    if (result) checked.push({ ...result, origin });
+    if (result) {
+      const primary = callee?.primary_measure;
+      if (primary && own(result.type.columns, primary)?.role !== "measure")
+        at(ctx, node.id)(
+          "GRAPH_INVALID",
+          `被调用指标《${callee.title}》的主指标「${primary}」不是输出中的度量列`,
+          "请修正被调用指标的 primary_measure",
+        );
+      checked.push({ ...result, origin, ...(callee && { callee }) });
+    }
   }
   checkPluginsTerminal(ctx, linked);
   const reachable = reachableNodes(linked, unit.output);
@@ -355,7 +374,15 @@ export function typeCheck(input: CheckInput): CheckResult {
   }
   const active = checked.filter((c) => reachable.has(c.node.id));
   const output = active.find((c) => c.node.id === unit.output);
-  if (output) checkOutput(ctx, output);
+  if (output) {
+    checkOutput(ctx, output);
+    if (unit.primary_measure && own(output.type.columns, unit.primary_measure)?.role !== "measure")
+      at(ctx, unit.output)(
+        "GRAPH_INVALID",
+        `主指标「${unit.primary_measure}」不是输出中的度量列`,
+        "请将 primary_measure 设为最终输出中保留的指标列名",
+      );
+  }
   if (diags.length || !output) return failed();
   const vectorized = ctx.points.length > 1;
   const sources = union(active.flatMap((c) => (c.scan ? [c.scan.source.id] : [])));

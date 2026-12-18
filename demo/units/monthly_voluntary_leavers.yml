@@ -1,0 +1,43 @@
+id: monthly_voluntary_leavers
+title: 当月主动离职人数
+domain: 人员流动
+primary_measure: voluntary_leaver_count
+version: "1"
+status: certified
+space: certified
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
+steps:
+  - id: leaves
+    label: 读取观察月份离职事件
+    op: scan
+    source: leave_events
+    time: during(start_of_month(clock), clock)
+  - id: leaves_by_org
+    label: 当月主动离职人数
+    op: aggregate
+    from: leaves
+    by:
+      - param(group_by)
+    measures:
+      voluntary_leaver_count:
+        op: count_distinct
+        column: employee_id
+        where: leave_type = '主动离职'
+        title: 当月主动离职人数
+        quantity: flow
+output: leaves_by_org
+assertions:
+  - id: customer_solutions_voluntary_2026_11
+    description: 2026 年 11 月客户解决方案事业部主动离职 9 人
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 客户解决方案事业部
+    column: voluntary_leaver_count
+    expect: 9

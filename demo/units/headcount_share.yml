@@ -1,0 +1,63 @@
+id: headcount_share
+title: 在职人数占比
+domain: 人员规模
+primary_measure: headcount_share
+version: "1"
+status: certified
+space: certified
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - job_level_band
+steps:
+  - id: grouped
+    op: call
+    unit_id: active_headcount
+    version: "1"
+    args:
+      group_by: param(group_by)
+  - id: total
+    op: call
+    unit_id: active_headcount
+    version: "1"
+    args:
+      group_by: []
+  - id: denominator
+    op: select
+    from: total
+    cols:
+      - active_headcount as total_headcount
+  - id: aligned
+    op: left_join
+    left: grouped
+    right: denominator
+    on: []
+    org_attribution: left
+  - id: result
+    op: derive
+    from: aligned
+    cols:
+      headcount_share:
+        expr: active_headcount / total_headcount
+        title: 在职人数占比
+        quantity: rate
+  - id: clean
+    op: select
+    from: result
+    cols:
+      - param(group_by)
+      - headcount_share
+output: clean
+assertions:
+  - id: mid_level_share_2026_11
+    description: 2026 年 11 月中级职级占在职总人数（2246）约 37.31%
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      job_level_band: 中级
+    column: headcount_share
+    expect: 0.373108
+    tolerance: 0.0001

@@ -1,0 +1,53 @@
+id: headcount_plan_overview
+title: 部门编制达成总览
+description: 观察月份按一级组织与二级部门对齐当月计划编制与月末实际在职人数，计算编制缺口（计划编制 − 实际在职）与编制使用率（实际在职 ÷ 计划编制）；依赖受限编制敏感域（restricted_plan），支持多月趋势向量化。
+domain: 编制计划
+space: official
+metrics:
+  - unit_id: planned_headcount
+  - unit_id: active_headcount
+    as: actual_headcount
+  - unit_id: headcount_plan_gap
+  - unit_id: headcount_plan_utilization
+group_by:
+  - organization_name
+  - department_id
+  - department_name
+assertions:
+  - id: engineering_gap_2026_11
+    description: 2026 年 11 月工程研发部门计划编制 637、实际在职 590，编制缺口 47
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      department_id: engineering
+    column: headcount_gap
+    expect: 47
+  - id: engineering_plan_2026_11
+    description: 2026 年 11 月工程研发部门计划编制 637
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      department_id: engineering
+    column: planned_headcount
+    expect: 637
+  - id: sales_utilization_2026_11
+    description: 2026 年 11 月销售部门编制使用率约 92.21%（296 / 321）
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      department_id: sales
+    column: utilization_rate
+    expect: 0.922118
+    tolerance: 0.0001
+  - id: finance_actual_2026_11
+    description: 2026 年 11 月财务部门实际在职 77 人
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      department_id: finance
+    column: actual_headcount
+    expect: 77

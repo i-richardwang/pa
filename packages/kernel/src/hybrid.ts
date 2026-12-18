@@ -123,7 +123,7 @@ export interface HybridDedupeStep extends HybridStepBase {
   keep: "first" | "last";
 }
 export interface HybridJoinStep extends HybridStepBase {
-  op: "left_join" | "inner_join" | "semi_join" | "anti_join";
+  op: "left_join" | "full_join" | "inner_join" | "semi_join" | "anti_join";
   left: string;
   right: string;
   on: HybridJoinKey[];
@@ -182,6 +182,8 @@ export interface HybridUnit {
   id: string;
   title: string;
   description?: string;
+  domain?: string;
+  primary_measure?: string;
   version: string;
   status: AnalysisUnit["status"];
   space: AnalysisUnit["space"];
@@ -297,6 +299,7 @@ const STEP_KEYS: Record<string, string[]> = {
 };
 const JOIN_OPS: Record<string, JoinKind> = {
   left_join: "left",
+  full_join: "full",
   inner_join: "inner",
   semi_join: "semi",
   anti_join: "anti",
@@ -783,7 +786,7 @@ function compileStep(raw: unknown, index: number): GraphNode {
               declared,
               id,
               "join_type",
-              "填写 inner / left / semi / anti，或改用 left_join 等简写",
+              "填写 inner / left / full / semi / anti，或改用 left_join 等简写",
             )
           : JOIN_OPS[op as string]) as JoinKind,
         ...compileJoinOn(need(raw.on, id, "on", "填写关联键；标量对齐写 []"), id),
@@ -881,6 +884,8 @@ const UNIT_KEYS = [
   "id",
   "title",
   "description",
+  "domain",
+  "primary_measure",
   "version",
   "status",
   "space",
@@ -893,7 +898,7 @@ const UNIT_KEYS = [
   "invariants",
 ];
 
-function compileInvariants(raw: unknown): UnitInvariant[] | undefined {
+export function compileInvariants(raw: unknown): UnitInvariant[] | undefined {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw))
     throw syntax(
@@ -928,6 +933,8 @@ export function compileHybridUnit(input: unknown): AnalysisUnit {
     id: raw.id ?? "draft_query",
     title: raw.title ?? "探索分析",
     ...optional("description"),
+    ...optional("domain"),
+    ...optional("primary_measure"),
     version: typeof raw.version === "number" ? String(raw.version) : (raw.version ?? "1"),
     status: raw.status ?? "draft",
     space: raw.space ?? "personal",
@@ -1328,6 +1335,8 @@ export function formatHybridUnit(
   return {
     id: unit.id,
     title: unit.title,
+    ...(unit.domain && { domain: unit.domain }),
+    ...(unit.primary_measure && { primary_measure: unit.primary_measure }),
     ...(unit.description !== undefined ? { description: unit.description } : {}),
     version: unit.version,
     status: unit.status,

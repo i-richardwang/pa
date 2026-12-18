@@ -140,7 +140,7 @@ export function GovernancePanel(): ReactElement {
         <Card>
           <CardHeader className="p-4">
             <CardTitle render={<h3>历史发布</h3>} />
-            <CardDescription>固定版本的卡片与冻结画布从这些不可变发布回放。</CardDescription>
+            <CardDescription>锁定版本的视图与定稿汇报从这些不可变发布回放。</CardDescription>
           </CardHeader>
           {info.history_vintages.length === 0 ? (
             <EmptyPanel text="暂无保留的历史发布" />

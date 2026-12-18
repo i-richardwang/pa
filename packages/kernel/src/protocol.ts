@@ -1,9 +1,14 @@
+import { ViewSpecSchema, type ViewSpec } from "./view.ts";
 import { z } from "zod";
 import { compileHybridUnit, type HybridUnit } from "./hybrid.ts";
 import { ParamDefSchema, type ParamDef } from "./ir.ts";
 import type { UnitDiff, UnitDiffEntry } from "./lifecycle.ts";
 import { ClockSpecSchema, type ClockSpec } from "./temporal.ts";
 import type {
+  CaliberCard,
+  CaliberFormulaRef,
+  CaliberMetricItem,
+  CaliberStage,
   ExecutionMeta,
   KernelRow,
   NarrativeReport,
@@ -16,6 +21,7 @@ import type {
 z.config(z.locales.zhCN());
 
 export * from "./types.ts";
+export * from "./view.ts";
 export * from "./catalog.ts";
 export * from "./temporal.ts";
 export * from "./ir.ts";
@@ -50,6 +56,8 @@ export function summarizeDiff(diff: UnitDiff): DiffSummary {
 }
 
 export interface CrystalBoxPayload {
+  view_spec?: ViewSpec;
+  primary_measure?: string;
   run_id: string;
   trust_badge: TrustBadge;
   unit_id: string;
@@ -61,6 +69,8 @@ export interface CrystalBoxPayload {
   effective_watermarks: Record<string, string>;
   columns: OutputColumn[];
   rows: KernelRow[];
+  /** Kernel-computed `group_by: []` benchmark row when provably safe against complementary disclosure. */
+  overall_row?: KernelRow;
   meta: ExecutionMeta;
   narrative: NarrativeReport;
   diff?: DiffSummary;
@@ -186,11 +196,49 @@ const ExecutionMetaSchema: z.ZodType<ExecutionMeta> = z.strictObject({
   suppressed_cell_count: z.number().int().min(0),
 });
 
-const NarrativeReportSchema: z.ZodType<NarrativeReport> = z.strictObject({
+export const CaliberFormulaRefSchema: z.ZodType<CaliberFormulaRef> = z.lazy(() =>
+  z.strictObject({
+    unit_id: z.string(),
+    version: z.string(),
+    title: z.string(),
+    status: trustBadge,
+    summary: z.string(),
+    source: z.string().optional(),
+    time_window: z.string().optional(),
+    org_context: z.string().optional(),
+    children: z.array(CaliberFormulaRefSchema).optional(),
+  }),
+);
+export const CaliberMetricItemSchema: z.ZodType<CaliberMetricItem> = z.strictObject({
+  key: z.string(),
+  title: z.string(),
+  formula: z.string(),
+  source: z.string().optional(),
+  time_window: z.string().optional(),
+  org_context: z.string().optional(),
+  refs: z.array(CaliberFormulaRefSchema),
+});
+export const CaliberStageSchema: z.ZodType<CaliberStage> = z.strictObject({
+  stage: z.string(),
+  detail: z.string(),
+});
+export const CaliberCardSchema: z.ZodType<CaliberCard> = z.strictObject({
+  diff_highlight: z.string().optional(),
+  metrics: z.array(CaliberMetricItemSchema),
+  exploration_stages: z.array(CaliberStageSchema).min(2).max(4).optional(),
+  scope: z.array(z.string()),
+  filters: z.array(z.string()),
+  time_and_org: z.string(),
+  notices: z.array(z.string()),
+  watermarks: z.array(z.strictObject({ source: z.string(), through: z.string() })),
+});
+
+export const NarrativeReportSchema: z.ZodType<NarrativeReport> = z.strictObject({
   title: z.string(),
   trust_badge: trustBadge,
   diff_from_certified: z.string().optional(),
   effective_dates: stringRecord,
+  caliber: CaliberCardSchema,
   steps: z.array(z.string()),
 });
 
@@ -244,6 +292,8 @@ const HybridUnitSchema = z.custom<HybridUnit>((value) => {
 
 /** Contract for the Crystal-Box card payload crossing the MCP App / widget boundary. */
 export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObject({
+  view_spec: ViewSpecSchema.optional(),
+  primary_measure: z.string().min(1).optional(),
   run_id: z.string().min(1),
   trust_badge: trustBadge,
   unit_id: z.string().min(1),
@@ -255,6 +305,7 @@ export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObj
   effective_watermarks: stringRecord,
   columns: z.array(OutputColumnSchema),
   rows: z.array(KernelRowSchema),
+  overall_row: KernelRowSchema.optional(),
   meta: ExecutionMetaSchema,
   narrative: NarrativeReportSchema,
   diff: DiffSummarySchema.optional(),

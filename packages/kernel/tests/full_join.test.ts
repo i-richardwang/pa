@@ -1,0 +1,425 @@
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import {
+  compileGraph,
+  compileHybridUnit,
+  defineCatalog,
+  executeUnit,
+  formatHybridUnit,
+  typeCheck,
+  UnitRegistry,
+  type AnalysisUnit,
+  type ClockSpec,
+  type GraphNode,
+  type JoinNode,
+  type SourceSpec,
+  type TimeBinding,
+} from "../src/index.ts";
+import {
+  buildFixture,
+  clock,
+  col,
+  eq,
+  lit,
+  plain,
+  retention18mUnit,
+  unit,
+  VIEWERS,
+} from "./fixture.ts";
+
+const fx = await buildFixture();
+after(() => fx.cleanup());
+const conn = await fx.instance.connect();
+try {
+  for (const [name, keys] of [
+    ["data_a", ["A", "A", "B", null, null]],
+    ["data_b", ["B", "B", "B", "C", null, null, null]],
+  ] as const) {
+    await conn.run(
+      `create table ${name} (person varchar, org varchar, period date, amount double)`,
+    );
+    for (const month of ["2026-10-01", "2026-11-01"])
+      for (const [i, key] of keys.entries())
+        await conn.run(`insert into ${name} values ($1,$2,$3,1)`, [String(i), key, month]);
+  }
+} finally {
+  conn.closeSync();
+}
+function source(id: string, k: number): SourceSpec {
+  return {
+    id,
+    title: id,
+    table_ref: id,
+    entity: "person",
+    role: "entity_state",
+    privacy_tier: "governed_business",
+    k_anonymity: k,
+    time_column: "period",
+    time_grain: "month",
+    org_scope: { org_column: "org", context_label: "所属组织" },
+    columns: {
+      org: {
+        title: "组织",
+        scalar: "string",
+        ...(id === "data_a" && { ordered_values: ["A", "B", "C"] }),
+      },
+      person: {
+        title: "主体",
+        scalar: "string",
+        identity: { class: "entity_key", entity: "person" },
+      },
+      period: { title: "时期", scalar: "date" },
+      amount: { title: "数量", scalar: "number", quantity: "stock" },
+    },
+  };
+}
+const catalog = defineCatalog({
+  sources: { data_a: source("data_a", 2), data_b: source("data_b", 3) },
+});
+const ctx = {
+  catalog,
+  registry: new UnitRegistry(),
+  viewer: VIEWERS.all,
+  instance: fx.instance,
+  manifest: { ...fx.manifest, watermarks: { data_a: "2026-11", data_b: "2026-11" } },
+  clock: { kind: "series", points: ["2026-10", "2026-11"] } as ClockSpec,
+};
+const at: TimeBinding = { mode: "at", point: clock };
+const fixed: TimeBinding = { mode: "at", point: { kind: "literal_month", value: "2026-11" } };
+const join: JoinNode = {
+  id: "both",
+  op: "join",
+  join_type: "full",
+  left: "a",
+  right: "b",
+  on: [{ left: "org", right: "org" }],
+};
+function graph(left = at, right = at, patch: Partial<JoinNode> = {}) {
+  const nodes: GraphNode[] = [];
+  for (const [id, time] of [
+    ["a", left],
+    ["b", right],
+  ] as const) {
+    const input = `raw_${id}`;
+    nodes.push(
+      { id: input, op: "scan", source: `data_${id}`, time },
+      { id, op: "aggregate", input, group_by: ["org"], measures: { [id]: { op: "count" } } },
+    );
+  }
+  return unit("aligned", [...nodes, { ...join, ...patch }], "both");
+}
+function check(u: AnalysisUnit) {
+  const result = typeCheck({ ...ctx, unit: u });
+  if (!result.ok) assert.fail(JSON.stringify(result.diagnostics));
+  return result.checked;
+}
+function rejected(u: AnalysisUnit, code: string) {
+  const result = typeCheck({ ...ctx, unit: u });
+  assert.ok(!result.ok && result.diagnostics.some((d) => d.code === code));
+}
+
+test("full join matches NULL groups, preserves both sides independently and broadcasts either clock", async () => {
+  for (const [left, right] of [
+    [at, at],
+    [at, fixed],
+    [fixed, at],
+    [fixed, fixed],
+  ] as const) {
+    const u = graph(left, right);
+    assert.deepEqual(compileHybridUnit(formatHybridUnit(u)), u);
+    const r = await executeUnit({ ...ctx, unit: u });
+    if (!r.ok) assert.fail(JSON.stringify(r.diagnostics));
+    const { sql, checked, rows, meta, narrative } = r.result;
+    assert.match(sql, /FULL OUTER JOIN/);
+    assert.match(sql, /l\."org" IS NOT DISTINCT FROM r\."org"/);
+    assert.match(sql, /coalesce\(l\."org", r\."org"\) AS "org"/);
+    const out = checked.output.type;
+    assert.ok(out.layer === "cohort");
+    assert.equal(out.k_anonymity, 3);
+    assert.deepEqual(out.unique_keys, [["org"]]);
+    assert.deepEqual(out.columns.org!.ordered_values, ["A", "B", "C"]);
+    assert.ok(
+      out.columns.org!.public_group_key && out.columns.a!.nullable && out.columns.b!.nullable,
+    );
+    assert.deepEqual(out.row_suppression_flags, []);
+    assert.equal(out.suppression_flags.length, 2);
+    assert.equal(out.drill_source, undefined);
+    const clocks: (string | undefined)[] =
+      left === fixed && right === fixed ? [undefined] : ["2026-10", "2026-11"];
+    assert.equal(rows.length, clocks.length * 4);
+    assert.equal(meta.suppressed_cell_count, clocks.length * 2);
+    assert.match(narrative.caliber.notices.join(), /已隐藏.*k = 2、3/);
+    for (const label of clocks) {
+      const rs = rows.filter((row) => row.__clock_label?.value === label);
+      assert.equal(rs.length, 4);
+      const find = (v: string | null) => rs.find((row) => row.org!.value === v)!;
+      assert.deepEqual(find("A").a, { value: 2 });
+      assert.deepEqual(find("A").b, { value: null });
+      assert.deepEqual(find("B").a, { value: null, suppressed: true });
+      assert.deepEqual(find("B").b, { value: 3 });
+      assert.deepEqual(find("C").a, { value: null });
+      assert.deepEqual(find("C").b, { value: null, suppressed: true });
+      assert.deepEqual(find(null).a, { value: 2 });
+      assert.deepEqual(find(null).b, { value: 3 });
+    }
+  }
+});
+
+test("cohort-only and guarded join boundaries, attribution, key validation and stock proof", () => {
+  rejected(graph(at, at, { left: "raw_a", right: "raw_b" }), "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN");
+  rejected(graph(at, at, { right: "raw_b" }), "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN");
+  rejected(graph(at, at, { on: [{ left: "constructor", right: "org" }] }), "REFERENCE_UNKNOWN");
+  rejected(
+    graph(at, at, {
+      horizon_guard: { policy: "exclude_immature", anchor_col: "org", amount: 1, unit: "month" },
+    }),
+    "GRAPH_INVALID",
+  );
+  const org = graph();
+  const scan = org.nodes[0]!;
+  if (scan.op === "scan") scan.alias_org_context = "原组织";
+  rejected(org, "ORG_ATTRIBUTION_AMBIGUOUS");
+  const cross = graph(at, at, { on: [], right_prefix: "r_" });
+  for (const n of cross.nodes)
+    if (n.op === "aggregate") n.measures[`stock_${n.id}`] = { op: "sum", column: "amount" };
+  const out = check(cross).output.type;
+  assert.deepEqual(out.unique_keys, []);
+  assert.equal(out.columns.stock_a!.stock?.kind, "unsummable");
+  assert.equal(out.columns.r_stock_b!.stock?.kind, "unsummable");
+});
+
+test("self-alignment renames flag collisions and never fills an unsupported value", async () => {
+  const u = graph(at, at, { right: "a", right_prefix: "other_" });
+  u.nodes.push({
+    id: "fill",
+    op: "derive",
+    input: u.output,
+    columns: { filled: { expr: { kind: "coalesce", args: [col("other_a"), lit(99)] } } },
+  });
+  u.output = "fill";
+  const r = await executeUnit({ ...ctx, unit: u });
+  assert.ok(r.ok);
+  const out = r.result.checked.output.type;
+  assert.ok(out.layer === "cohort");
+  assert.equal(new Set(out.suppression_flags).size, 2);
+  assert.notDeepEqual(out.columns.a!.suppression_flags, out.columns.other_a!.suppression_flags);
+  for (const row of r.result.rows.filter((row) => row.org!.value === "B"))
+    assert.deepEqual(row.filled, { value: null, suppressed: true });
+  assert.equal(r.result.meta.suppressed_cell_count, 6);
+});
+
+test("CSE distinguishes equal SQL with different bound literals and reuses a salt independently", async () => {
+  const values = ["A", "B", "A", "\0P0\0", "$1"];
+  const nodes: GraphNode[] = [];
+  const inputs = values.map((value, i) => {
+    const input = `read_${i}`;
+    const filter = `filter_${i}`;
+    const id = `n_${i}`;
+    nodes.push(
+      { id: input, op: "scan", source: "staff_snapshot", time: at },
+      {
+        id: filter,
+        op: "filter",
+        input,
+        predicate: eq(col("org_name"), lit(value.length === 1 ? `Org ${value}` : value)),
+      },
+      {
+        id,
+        op: "aggregate",
+        input: filter,
+        group_by: ["org_name"],
+        measures: { size: { op: "count" } },
+      },
+    );
+    return id;
+  });
+  const u = unit(
+    "combined",
+    [...nodes, { id: "result", op: "union", inputs, mode: "all" }],
+    "result",
+  );
+  const r = await executeUnit({ ...ctx, ...fx, unit: u });
+  if (!r.ok) assert.fail(JSON.stringify(r.diagnostics));
+  const plan = compileGraph(r.result.checked, "Org A");
+  assert.equal(plan.main.params.filter((p) => p === "Org A").length, 2);
+  assert.ok(plan.main.params.includes("$1") && plan.main.params.includes("\0P0\0"));
+  assert.equal(plan.main.sql.match(/read_parquet\(/g)?.length, 1);
+  assert.equal(plan.main.sql.match(/count\(\*\)/g)?.length, 4);
+  assert.ok(!plan.main.sql.includes("\0"));
+  const names = plain(r.result.rows).map((row) => row.org_name);
+  assert.deepEqual(names, ["Org A", "Org A", "Org B", "Org A", "Org A", "Org B"]);
+});
+
+test("identical horizon branches retain distinct probes even with a shared upstream", async () => {
+  const base = retention18mUnit();
+  const registry = new UnitRegistry();
+  registry.register(base);
+  const u = unit(
+    "twice",
+    [
+      { id: "l", op: "call", unit_id: base.id, args: {} },
+      { id: "r", op: "call", unit_id: base.id, args: {} },
+      {
+        id: "aligned",
+        op: "join",
+        left: "l",
+        right: "r",
+        join_type: "full",
+        on: [],
+        right_prefix: "r_",
+      },
+    ],
+    "aligned",
+  );
+  const result = await executeUnit({
+    ...ctx,
+    ...fx,
+    registry,
+    unit: u,
+    clock: { kind: "point", at: "2026-11" },
+  });
+  if (!result.ok) assert.fail(JSON.stringify(result.diagnostics));
+  const probes = result.result.meta.censored_counts;
+  assert.deepEqual(
+    probes.map((p) => p.node_id),
+    ["l__joined", "r__joined"],
+  );
+  assert.equal(probes[0]!.count, probes[1]!.count);
+  assert.equal(result.result.sql.match(/"__guard_[lr]__joined" AS \(/g)?.length, 2);
+});
+
+test("an unmatched row cannot fabricate a value through a plugin or an ordinary expression", async () => {
+  const u = graph();
+  u.nodes.push({
+    id: "fill",
+    op: "derive",
+    input: "both",
+    columns: { filled: { expr: { kind: "coalesce", args: [col("a"), lit(99)] } } },
+  });
+  u.output = "fill";
+  const plainResult = await executeUnit({ ...ctx, unit: u });
+  assert.ok(plainResult.ok);
+  assert.deepEqual(plainResult.result.rows.find((r) => r.org!.value === "C")!.filled, {
+    value: null,
+  });
+  u.nodes.push({
+    id: "adjust",
+    op: "transform_plugin",
+    plugin_id: "fill",
+    input: "fill",
+    output_schema: {
+      org: { scalar: "string", title: "组织" },
+      a: { scalar: "number", title: "数量" },
+    },
+  });
+  u.output = "adjust";
+  const r = await executeUnit({
+    ...ctx,
+    unit: u,
+    plugins: { fill: (rows) => rows.map((row) => ({ ...row, a: row.a ?? 99 })) },
+  });
+  if (!r.ok) assert.fail(JSON.stringify(r.diagnostics));
+  assert.deepEqual(r.result.rows.find((row) => row.org!.value === "C")!.a, {
+    value: null,
+    suppressed: true,
+  });
+  assert.deepEqual(r.result.rows.find((row) => row.org!.value === "A")!.a, { value: 2 });
+  const plan = compileGraph(r.result.checked, "test");
+  assert.deepEqual(
+    plan.plugin_stages.map((stage) => stage.node_id),
+    ["adjust"],
+  );
+  assert.match(plan.main.sql, /"__plugin_adjust"/);
+});
+
+test("a non-exact numeric key loses uniqueness and a private key retains its whole-row gate", async () => {
+  const u = graph(at, at, { on: [{ left: "amount", right: "amount" }] });
+  for (const node of u.nodes) if (node.op === "aggregate") node.group_by = ["amount"];
+  const r = await executeUnit({ ...ctx, unit: u });
+  if (!r.ok) assert.fail(JSON.stringify(r.diagnostics));
+  const out = r.result.checked.output.type;
+  assert.deepEqual(out.unique_keys, []);
+  assert.ok(!out.columns.amount!.public_group_key);
+  assert.match(r.result.narrative.caliber.notices.join(), /整行不展示/);
+});
+
+test("compatible survey_summarize metrics fuse into one scan and preserve per-member k-suppression", async () => {
+  const s1: GraphNode = {
+    id: "s1",
+    op: "survey_summarize",
+    source: "enps_survey",
+    time: { mode: "latest_on_or_before", point: clock },
+    group_by: ["department_id"],
+    measures: { total_n: { op: "count", title: "总答卷" } },
+  };
+  const s2: GraphNode = {
+    id: "s2",
+    op: "survey_summarize",
+    source: "enps_survey",
+    time: { mode: "latest_on_or_before", point: clock },
+    group_by: ["department_id"],
+    answer_derive: {
+      top: {
+        expr: {
+          kind: "case_when",
+          branches: [
+            {
+              when: { kind: "binary", op: "gte", left: col("score"), right: lit(9) },
+              result: lit(1),
+            },
+          ],
+          else: lit(0),
+        },
+        title: "高分",
+      },
+    },
+    measures: {
+      top_n: { op: "count", where: eq(col("top"), lit(1)), title: "高分答卷" },
+      perfect_n: { op: "count", where: eq(col("score"), lit(10)), title: "满分答卷" },
+    },
+  };
+  const runFx = (u: AnalysisUnit) =>
+    executeUnit({
+      ...fx,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: { kind: "point", at: "2026-11" },
+      unit: u,
+    });
+  const combined = await runFx(
+    unit(
+      "fused_survey",
+      [
+        s1,
+        s2,
+        {
+          id: "joined",
+          op: "join",
+          left: "s1",
+          right: "s2",
+          join_type: "full",
+          on: [{ left: "department_id", right: "department_id" }],
+          org_attribution: { mode: "left" },
+        },
+      ],
+      "joined",
+    ),
+  );
+  if (!combined.ok) assert.fail(JSON.stringify(combined.diagnostics));
+  const solo1 = await runFx(unit("solo1", [s1], "s1"));
+  const solo2 = await runFx(unit("solo2", [s2], "s2"));
+  if (!solo1.ok || !solo2.ok) assert.fail("solo survey execution failed");
+  assert.equal(combined.result.sql.match(/read_parquet\(/g)?.length, 2);
+  assert.match(combined.result.sql, /"__latest_0" AS \(/);
+  assert.match(combined.result.sql, /"__survey_0" AS \(/);
+  const rows1 = solo1.result.rows;
+  const rows2 = solo2.result.rows;
+  for (const row of combined.result.rows) {
+    const dept = row.department_id!.value;
+    const r1 = rows1.find((x) => x.department_id!.value === dept)!;
+    const r2 = rows2.find((x) => x.department_id!.value === dept)!;
+    assert.deepEqual(row.total_n, r1.total_n);
+    assert.deepEqual(row.top_n, r2.top_n);
+    assert.deepEqual(row.perfect_n, r2.perfect_n);
+  }
+});

@@ -1,0 +1,72 @@
+id: ytd_turnover_overview
+title: 年初至今离职率总览
+description: 各组织年初至今离职人数（综合、主动、被动）除以同期月均在职人数（含上年年末期初在职基数）；离职按离职时点组织归属，月均在职按在职时点组织归属。
+domain: 人员流动
+space: official
+metrics:
+  - unit_id: ytd_avg_headcount
+  - unit_id: ytd_leavers
+  - unit_id: ytd_voluntary_leavers
+  - unit_id: ytd_involuntary_leavers
+  - unit_id: ytd_voluntary_turnover_rate
+  - unit_id: ytd_involuntary_turnover_rate
+  - unit_id: ytd_total_turnover_rate
+group_by:
+  - organization_name
+assertions:
+  - id: customer_solutions_voluntary_2026_11
+    description: 2026 年 1–11 月客户解决方案事业部主动离职 108 人
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 客户解决方案事业部
+    column: voluntary_leavers
+    expect: 108
+  - id: customer_solutions_total_rate_2026_11
+    description: 2026 年 1–11 月客户解决方案事业部综合离职率约 16.06%（143 / 890.17）
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 客户解决方案事业部
+    column: total_turnover_rate
+    expect: 0.160644
+    tolerance: 0.0001
+  - id: product_tech_avg_headcount_2026_11
+    description: 2026 年 1–11 月产品与技术事业部月均在职约 1065.17 人（含 2025 年 12 月期初）
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 产品与技术事业部
+    column: avg_headcount
+    expect: 1065.166667
+    tolerance: 0.0001
+  - id: product_tech_involuntary_2026_11
+    description: 2026 年 1–11 月产品与技术事业部被动离职 19 人
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 产品与技术事业部
+    column: involuntary_leavers
+    expect: 19
+  - id: corporate_functions_voluntary_rate_2026_11
+    description: 2026 年 1–11 月企业职能中心主动离职率约 7.81%（21 / 268.92）
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 企业职能中心
+    column: voluntary_turnover_rate
+    expect: 0.078091
+    tolerance: 0.0001
+invariants:
+  - id: leavers_consistent
+    description: 综合离职人数不小于主动与被动离职之和，且综合离职率非负
+    clock:
+      kind: point
+      at: 2026-11
+    scope: row
+    expr: total_leavers >= coalesce(voluntary_leavers, 0) + coalesce(involuntary_leavers, 0) AND total_turnover_rate >= 0

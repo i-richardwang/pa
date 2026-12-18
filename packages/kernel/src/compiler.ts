@@ -17,7 +17,7 @@ import type {
   UnionNode,
   WindowNode,
 } from "./ir.ts";
-import { exprScalar, nodeInputs, primaryInput } from "./ir.ts";
+import { exprScalar, nodeInputs, primaryInput, renameNodeRefs } from "./ir.ts";
 import type { SuppressionCondition } from "./suppression.ts";
 import {
   paramValueToDate,
@@ -137,6 +137,24 @@ class Builder {
   }
 }
 
+// Identifiers cannot contain NUL. Literal values (including paths) are always bound separately.
+class LocalBuilder {
+  readonly params: Scalar[] = [];
+  bind(value: Scalar) {
+    const index = this.params.push(value) - 1;
+    return `\0P${index}\0`;
+  }
+  saltRef() {
+    return "\0S\0";
+  }
+  materialize(sql: string, outer: Builder): string {
+    const refs = this.params.map((value) => outer.bind(value));
+    return sql.replace(/\0(S|P[0-9]+)\0/g, (_, token: string) =>
+      token === "S" ? outer.saltRef() : refs[Number(token.slice(1))]!,
+    );
+  }
+}
+
 interface ExprScope {
   col: (name: string) => string;
   clock?: string;
@@ -146,12 +164,20 @@ interface ExprScope {
 const UNIT_FN = { day: "to_days", month: "to_months", year: "to_years" } as const;
 
 class GraphCompiler {
+  private readonly aliasMap = new Map<string, string>();
+  private readonly helperCtes: string[] = [];
+  private readonly latestAnchors = new Map<string, string>();
+  resolve(id: string): string {
+    return this.aliasMap.get(id) ?? id;
+  }
+  private b: Pick<Builder, "bind" | "saltRef">;
   private readonly defs: Map<string, ParamDef>;
   private readonly byId: Map<string, CheckedNode>;
   constructor(
     private readonly g: CheckedGraph,
-    private readonly b: Builder,
+    private readonly outer: Builder,
   ) {
+    this.b = outer;
     this.defs = new Map(g.param_defs.map((d) => [d.name, d]));
     this.byId = new Map(g.nodes.map((n) => [n.node.id, n]));
   }
@@ -317,19 +343,36 @@ class GraphCompiler {
         `${tcol} BETWEEN ${this.truncate(src.time_grain, this.time(binding.from, s, "start"))} AND ${this.truncate(src.time_grain, this.time(binding.to, s, "end"))}`,
       );
     else if (binding.mode === "latest_on_or_before") {
+      const prev = this.b;
+      const anchorLocal = new LocalBuilder();
+      this.b = anchorLocal;
+      const anchorTable = tableSql(src.table_ref, (path) => this.b.bind(path));
       const inner = this.truncate(src.time_grain, `s2.${quoteIdent(src.time_column)}`);
-      const point = this.truncate(src.time_grain, this.time(binding.point, s));
       const s2Scope: ExprScope = {
         col: (name) => `s2.${quoteIdent(name)}`,
         clock: clocked ? `cp.${quoteIdent(CLOCK_POINT)}` : undefined,
         scalars: (name) => own(src.columns, name)?.scalar,
       };
+      const point = this.truncate(src.time_grain, this.time(binding.point, s2Scope));
       const defaultPred = src.default_predicate
         ? ` AND ${this.expr(src.default_predicate, s2Scope)}`
         : "";
+      const anchorSql = clocked
+        ? `SELECT cp.${quoteIdent(CLOCK_POINT)} AS cpk, max(${inner}) AS latest FROM ${anchorTable} AS s2 CROSS JOIN ${CLOCK_CTE} AS cp WHERE ${inner} <= ${point}${defaultPred} GROUP BY 1`
+        : `SELECT max(${inner}) AS latest FROM ${anchorTable} AS s2 WHERE ${inner} <= ${point}${defaultPred}`;
+      this.b = prev;
+      const anchorKey = JSON.stringify([anchorSql, anchorLocal.params]);
+      let anchorName = this.latestAnchors.get(anchorKey);
+      if (!anchorName) {
+        anchorName = `__latest_${this.latestAnchors.size}`;
+        this.latestAnchors.set(anchorKey, anchorName);
+        this.helperCtes.push(
+          `${quoteIdent(anchorName)} AS (${anchorLocal.materialize(anchorSql, this.outer)})`,
+        );
+      }
       latestJoin = clocked
-        ? ` JOIN (SELECT cp.${quoteIdent(CLOCK_POINT)} AS cpk, max(${inner}) AS latest FROM ${table} AS s2 CROSS JOIN ${CLOCK_CTE} AS cp WHERE ${inner} <= ${point}${defaultPred} GROUP BY 1) AS lt ON lt.cpk = cp.${quoteIdent(CLOCK_POINT)} AND ${tcol} = lt.latest`
-        : ` JOIN (SELECT max(${inner}) AS latest FROM ${table} AS s2 WHERE ${inner} <= ${point}${defaultPred}) AS lt ON ${tcol} = lt.latest`;
+        ? ` JOIN ${quoteIdent(anchorName)} AS lt ON lt.cpk = cp.${quoteIdent(CLOCK_POINT)} AND ${tcol} = lt.latest`
+        : ` JOIN ${quoteIdent(anchorName)} AS lt ON ${tcol} = lt.latest`;
     }
     if (src.default_predicate) where.push(this.expr(src.default_predicate, s));
     if (plan.rls.kind === "scoped") {
@@ -540,8 +583,8 @@ class GraphCompiler {
     return this.summarize(c, from, scope("i"), node.group_by, node.measures);
   }
 
-  private clockedLeft(c: CheckedNode, leftId: string): string {
-    return c.join!.cross_left
+  private clockedSide(leftId: string, cross?: boolean): string {
+    return cross
       ? `(SELECT cp.${quoteIdent(CLOCK_POINT)}, cp.${quoteIdent(CLOCK_LABEL)}, x.* FROM ${quoteIdent(leftId)} AS x CROSS JOIN ${CLOCK_CTE} AS cp)`
       : quoteIdent(leftId);
   }
@@ -558,11 +601,12 @@ class GraphCompiler {
     const guard = quoteIdent(guardCte(c.node.id));
     const maturity = quoteIdent(MATURITY_COLUMN);
     const left = !plan.horizon
-      ? this.clockedLeft(c, leftId)
+      ? this.clockedSide(leftId, plan.cross_left)
       : plan.horizon.flag
         ? `(SELECT * EXCLUDE (${maturity}), ${maturity} AS ${quoteIdent(plan.horizon.flag)} FROM ${guard})`
         : `(SELECT * EXCLUDE (${maturity}) FROM ${guard} WHERE ${maturity})`;
-    const conds = keys.map((p) => `l.${quoteIdent(p.left)} = r.${quoteIdent(p.right)}`);
+    const equality = type === "full" ? "IS NOT DISTINCT FROM" : "=";
+    const conds = keys.map((p) => `l.${quoteIdent(p.left)} ${equality} r.${quoteIdent(p.right)}`);
     if (plan.align_clock) conds.push(`l.${CLOCK_POINT_SAFE} = r.${CLOCK_POINT_SAFE}`);
     const on = conds.length ? conds.join(" AND ") : "TRUE";
     if (type === "semi" || type === "anti") {
@@ -573,16 +617,41 @@ class GraphCompiler {
         : on;
       return `SELECT l.* FROM ${left} AS l WHERE ${type === "anti" ? "NOT " : ""}EXISTS (SELECT 1 FROM ${right} AS r WHERE ${visible})`;
     }
+    const leftCols = ["l.*"];
+    if (type === "full") {
+      const pairs = new Map(keys.map((p) => [p.left, p.right]));
+      if (plan.align_clock) {
+        pairs.set(CLOCK_POINT, CLOCK_POINT);
+        pairs.set(CLOCK_LABEL, CLOCK_LABEL);
+      }
+      const l = c.input_types[0]!;
+      leftCols.length = 0;
+      for (const name of [
+        ...(plan.align_clock ? [CLOCK_POINT, CLOCK_LABEL] : []),
+        ...Object.keys(l.columns),
+        ...flagsOf(l),
+      ]) {
+        const other = pairs.get(name);
+        const col = quoteIdent(name);
+        leftCols.push(other ? `coalesce(l.${col}, r.${quoteIdent(other)}) AS ${col}` : `l.${col}`);
+      }
+    }
     const cols = [
-      "l.*",
+      ...leftCols,
       ...plan.right_columns.map((rc) => `r.${quoteIdent(rc.from)} AS ${quoteIdent(rc.to)}`),
       ...plan.right_flags.map((f) => `r.${quoteIdent(f.from)} AS ${quoteIdent(f.to)}`),
     ];
-    return `SELECT ${cols.join(", ")} FROM ${left} AS l ${type === "inner" ? "JOIN" : "LEFT JOIN"} ${right} AS r ON ${on}`;
+    return `SELECT ${cols.join(", ")} FROM ${left} AS l ${type === "inner" ? "JOIN" : type === "full" ? "FULL OUTER JOIN" : "LEFT JOIN"} ${right} AS r ON ${on}`;
   }
 
   join(c: CheckedNode, node: JoinNode): string {
-    return this.joinSql(c, node.left, quoteIdent(node.right), node.on, node.join_type);
+    return this.joinSql(
+      c,
+      node.left,
+      this.clockedSide(node.right, c.join!.cross_right),
+      node.on,
+      node.join_type,
+    );
   }
 
   /** Left join of the governed survival read onto the scoped entity rows, key by key. */
@@ -598,7 +667,7 @@ class GraphCompiler {
   /** Maturity of each left row: the horizon has elapsed by the observation point and watermark. */
   guard(c: CheckedNode, g: HorizonGuard): string {
     const plan = c.join!;
-    const left = this.clockedLeft(c, primaryInput(c.node)!);
+    const left = this.clockedSide(this.resolve(primaryInput(c.node)!), plan.cross_left);
     const horizon = `x.${quoteIdent(CLOCK_POINT)}`;
     const observed = plan.horizon?.watermark
       ? `least(${horizon}, CAST(${this.b.bind(plan.horizon.watermark)} AS DATE))`
@@ -688,20 +757,198 @@ class GraphCompiler {
     return seen;
   }
 
-  withClause(needed: Set<string>, extra: string[] = []): string {
+  /** Fuses 2+ survey_summarize nodes sharing one governed scan, filter and grouping into one CTE. */
+  private fuseSurveys(needed: Set<string>): Map<string, string> {
+    const groups = new Map<string, CheckedNode[]>();
+    for (const c of this.g.nodes) {
+      if (!needed.has(c.node.id) || c.node.op !== "survey_summarize") continue;
+      const node = c.node;
+      const plan = c.scan!;
+      const local = new LocalBuilder();
+      const prev = this.b;
+      this.b = local;
+      const scanSql = this.scan(plan, node.time);
+      const baseScope: ExprScope = {
+        col: (name) => `w.${quoteIdent(name)}`,
+        clock: plan.clock_relative ? `w.${CLOCK_POINT_SAFE}` : undefined,
+        scalars: (name) =>
+          own(plan.source.columns, name)?.scalar ??
+          (name === CLOCK_POINT ? "date" : name === CLOCK_LABEL ? "string" : undefined),
+      };
+      const whereSql = node.where ? this.expr(node.where, baseScope) : "";
+      this.b = prev;
+      const key = JSON.stringify([
+        scanSql,
+        whereSql,
+        local.params,
+        c.type.clocked,
+        node.group_by,
+        c.suppression?.min_support ?? null,
+      ]);
+      const list = groups.get(key) ?? [];
+      list.push(c);
+      groups.set(key, list);
+    }
+    const fusedProjection = new Map<string, string>();
+    let fusedIndex = 0;
+    for (const members of groups.values()) {
+      if (members.length < 2) continue;
+      const first = members[0]!;
+      const firstNode = first.node as SurveySummarizeNode;
+      const plan = first.scan!;
+      const cteName = `__survey_${fusedIndex++}`;
+      const local = new LocalBuilder();
+      const prev = this.b;
+      this.b = local;
+      const baseScalars = (name: string): ScalarType | undefined =>
+        own(plan.source.columns, name)?.scalar ??
+        (name === CLOCK_POINT ? "date" : name === CLOCK_LABEL ? "string" : undefined);
+      const answers: string[] = [];
+      const groupCols = [
+        ...(first.type.clocked ? [CLOCK_POINT, CLOCK_LABEL] : []),
+        ...firstNode.group_by.filter((g) => g !== CLOCK_POINT && g !== CLOCK_LABEL),
+      ];
+      const innerCols: string[] = groupCols.map((g) => `i.${quoteIdent(g)} AS ${quoteIdent(g)}`);
+      const outerCols: string[] = groupCols.map((g) => `a.${quoteIdent(g)} AS ${quoteIdent(g)}`);
+      const memberProjections: { id: string; sql: string }[] = [];
+      for (const [mIdx, member] of members.entries()) {
+        const node = member.node as SurveySummarizeNode;
+        const derived = node.answer_derive ?? {};
+        const derivedAlias = new Map<string, string>();
+        const scalars = (name: string): ScalarType | undefined => {
+          const d = own(derived, name);
+          const t = d ? exprScalar(d.expr, baseScalars, this.defs) : baseScalars(name);
+          return t && t !== "null" ? t : undefined;
+        };
+        const rawScope: ExprScope = {
+          col: (name) => `r.${quoteIdent(name)}`,
+          clock: plan.clock_relative ? `r.${CLOCK_POINT_SAFE}` : undefined,
+          scalars,
+        };
+        for (const [name, d] of Object.entries(derived)) {
+          const alias = `__ad_${mIdx}_${name}`;
+          derivedAlias.set(name, alias);
+          answers.push(`${this.expr(d.expr, rawScope)} AS ${quoteIdent(alias)}`);
+        }
+        const memberScope: ExprScope = {
+          col: (name) => `i.${quoteIdent(derivedAlias.get(name) ?? name)}`,
+          clock: plan.clock_relative ? `i.${CLOCK_POINT_SAFE}` : undefined,
+          scalars,
+        };
+        const sPlan = member.suppression;
+        const projCols: string[] = groupCols.map((g) => `s.${quoteIdent(g)} AS ${quoteIdent(g)}`);
+        for (const [name, m] of Object.entries(node.measures)) {
+          const alias = `__m_${mIdx}_${name}`;
+          const exclude = (sPlan && own(sPlan.measures, name)?.exclude) ?? [];
+          const keep = exclude.length ? `NOT (${anySuppressed(exclude, "i")})` : undefined;
+          innerCols.push(`${this.measure(m, memberScope, keep)} AS ${quoteIdent(alias)}`);
+          const flag = sPlan && own(sPlan.measures, name)?.flag;
+          const flagAlias = flag ? `__f_${mIdx}_${flag}` : undefined;
+          outerCols.push(
+            `${flagAlias ? `CASE WHEN a.${quoteIdent(flagAlias)} THEN NULL ELSE a.${quoteIdent(alias)} END` : `a.${quoteIdent(alias)}`} AS ${quoteIdent(alias)}`,
+          );
+          projCols.push(`s.${quoteIdent(alias)} AS ${quoteIdent(name)}`);
+        }
+        for (const f of sPlan?.flags ?? []) {
+          const flagAlias = `__f_${mIdx}_${f.name}`;
+          innerCols.push(
+            `${this.suppressed(f.condition, memberScope)} AS ${quoteIdent(flagAlias)}`,
+          );
+          outerCols.push(`a.${quoteIdent(flagAlias)} AS ${quoteIdent(flagAlias)}`);
+          projCols.push(`s.${quoteIdent(flagAlias)} AS ${quoteIdent(f.name)}`);
+        }
+        memberProjections.push({
+          id: member.node.id,
+          sql: `SELECT ${projCols.join(", ")} FROM ${quoteIdent(cteName)} AS s`,
+        });
+      }
+      const rows = `SELECT ${["r.*", ...answers].join(", ")} FROM (${this.scan(plan, firstNode.time)}) AS r`;
+      const whereScope: ExprScope = {
+        col: (name) => `w.${quoteIdent(name)}`,
+        clock: plan.clock_relative ? `w.${CLOCK_POINT_SAFE}` : undefined,
+        scalars: baseScalars,
+      };
+      const where = firstNode.where ? ` WHERE ${this.expr(firstNode.where, whereScope)}` : "";
+      const from = `(SELECT w.* FROM (${rows}) AS w${where}) AS i`;
+      const keys = groupCols.map((g) => `i.${quoteIdent(g)}`);
+      const support = first.suppression?.min_support;
+      const having = support
+        ? ` HAVING count(DISTINCT i.${quoteIdent(support.key)}) >= ${Number(support.k)}`
+        : "";
+      const grouped = `SELECT ${innerCols.join(", ")} FROM ${from}${keys.length ? ` GROUP BY ${keys.join(", ")}` : ""}${having}`;
+      const fusedSql = `SELECT ${outerCols.join(", ")} FROM (${grouped}) AS a`;
+      this.b = prev;
+      this.helperCtes.push(
+        `${quoteIdent(cteName)} AS (${local.materialize(fusedSql, this.outer)})`,
+      );
+      for (const { id, sql } of memberProjections) fusedProjection.set(id, sql);
+    }
+    return fusedProjection;
+  }
+
+  private isIdentitySelect(c: CheckedNode): boolean {
+    if (c.node.op !== "select") return false;
+    const input = c.input_types[0];
+    if (!input || c.type.clocked !== input.clocked) return false;
+    const inKeys = Object.keys(input.columns);
+    if (inKeys.length !== c.node.columns.length) return false;
+    const inFlags = flagsOf(input);
+    const outFlags = flagsOf(c.type);
+    if (inFlags.length !== outFlags.length || inFlags.some((f, i) => outFlags[i] !== f))
+      return false;
+    return c.node.columns.every(
+      (item, i) => (item.as ?? item.column) === item.column && inKeys[i] === item.column,
+    );
+  }
+
+  withClause(needed: Set<string>, extra?: () => string): string {
     const points = this.g.clock.points
       .map((p) => `(CAST(${this.b.bind(p.date)} AS DATE), ${this.b.bind(p.label)})`)
       .join(", ");
-    const ctes = [
-      `${CLOCK_CTE}(${quoteIdent(CLOCK_POINT)}, ${quoteIdent(CLOCK_LABEL)}) AS (VALUES ${points})`,
-    ];
-    for (const c of this.g.nodes) {
-      if (!needed.has(c.node.id)) continue;
+    const ctes: string[] = [];
+    const emitted = new Map<string, string>();
+    const fusedSurveys = this.fuseSurveys(needed);
+    for (const original of this.g.nodes) {
+      const id = original.node.id;
+      if (!needed.has(id)) continue;
+      const c = {
+        ...original,
+        node: renameNodeRefs(original.node, (ref) => this.resolve(ref), false),
+        alias_of: original.alias_of && this.resolve(original.alias_of),
+      };
       const horizon = horizonOf(c);
-      if (horizon) ctes.push(`${quoteIdent(guardCte(c.node.id))} AS (${this.guard(c, horizon)})`);
-      ctes.push(`${quoteIdent(c.node.id)} AS (${this.node(c)})`);
+      if (horizon || c.node.op === "transform_plugin") {
+        if (horizon) ctes.push(`${quoteIdent(guardCte(id))} AS (${this.guard(c, horizon)})`);
+        ctes.push(`${quoteIdent(id)} AS (${this.node(c)})`);
+        continue;
+      }
+      if (c.alias_of) {
+        this.aliasMap.set(id, c.alias_of);
+        continue;
+      }
+      if (this.isIdentitySelect(c)) {
+        this.aliasMap.set(id, (c.node as SelectNode).input);
+        continue;
+      }
+      const local = new LocalBuilder();
+      this.b = local;
+      const sql = fusedSurveys.get(id) ?? this.node(c);
+      this.b = this.outer;
+      const key = JSON.stringify([sql, local.params]);
+      const canonical = emitted.get(key);
+      if (canonical) {
+        this.aliasMap.set(id, canonical);
+        continue;
+      }
+      emitted.set(key, id);
+      ctes.push(`${quoteIdent(id)} AS (${local.materialize(sql, this.outer)})`);
     }
-    return `WITH ${[...ctes, ...extra].join(",\n")}\n`;
+    if (extra) ctes.push(extra());
+    const header = [
+      `${CLOCK_CTE}(${quoteIdent(CLOCK_POINT)}, ${quoteIdent(CLOCK_LABEL)}) AS (VALUES ${points})`,
+      ...this.helperCtes,
+    ];
+    return `WITH ${[...header, ...ctes].join(",\n")}\n`;
   }
 }
 
@@ -761,11 +1008,11 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
   const resolveOutputOrder = (gc: GraphCompiler): string => {
     // Preserve upstream sort_limit ordering through row-preserving operators and select renames.
     const byId = new Map(g.nodes.map((n) => [n.node.id, n]));
-    let cur: CheckedNode | undefined = out;
+    let cur = byId.get(gc.resolve(outputId));
     const renameStack: Map<string, string>[] = [];
     for (let guard = 0; cur && guard < 16; guard++) {
       if (cur.alias_of) {
-        cur = byId.get(cur.alias_of);
+        cur = byId.get(gc.resolve(cur.alias_of));
         continue;
       }
       if (cur.node.op === "select") {
@@ -774,12 +1021,12 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
           if (!map.has(item.column)) map.set(item.column, item.as ?? item.column);
         }
         renameStack.push(map);
-        cur = byId.get(cur.node.input);
+        cur = byId.get(gc.resolve(cur.node.input));
         continue;
       }
       const op = cur.node.op;
       if (op === "derive" || op === "filter" || op === "window") {
-        cur = byId.get(cur.node.input);
+        cur = byId.get(gc.resolve(cur.node.input));
         continue;
       }
       if (cur.node.op === "sort_limit") {
@@ -808,7 +1055,7 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
     const needed = gc.ancestors([outputId]);
     const withSql = gc.withClause(needed);
     const order = resolveOutputOrder(gc);
-    return `${withSql}SELECT ${select.map((c) => `o.${quoteIdent(c)}`).join(", ")} FROM ${quoteIdent(outputId)} AS o ORDER BY ${order}`;
+    return `${withSql}SELECT ${select.map((c) => `o.${quoteIdent(c)}`).join(", ")} FROM ${quoteIdent(gc.resolve(outputId))} AS o ORDER BY ${order}`;
   });
   const byId = new Map(g.nodes.map((c) => [c.node.id, c]));
   const reachable = new Set<string>();
@@ -831,11 +1078,11 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
       const probe = statement(g, salt, (gc) => {
         const needed = gc.ancestors([primaryInput(n)!]);
         const guard = quoteIdent(guardCte(n.id));
-        const body = `${guard} AS (${gc.guard(c, horizon)})`;
+        const body = () => `${guard} AS (${gc.guard(c, horizon)})`;
         const distinct = kGuard
           ? `, count(DISTINCT ${guard}.${quoteIdent(kGuard.key)}) AS distinct_n`
           : "";
-        return `${gc.withClause(needed, [body])}SELECT ${guard}.${CLOCK_POINT_SAFE} AS p, ${guard}.${quoteIdent(CLOCK_LABEL)} AS label, count(*) AS n${distinct} FROM ${guard} WHERE NOT ${quoteIdent(MATURITY_COLUMN)} GROUP BY 1, 2 ORDER BY 1`;
+        return `${gc.withClause(needed, body)}SELECT ${guard}.${CLOCK_POINT_SAFE} AS p, ${guard}.${quoteIdent(CLOCK_LABEL)} AS label, count(*) AS n${distinct} FROM ${guard} WHERE NOT ${quoteIdent(MATURITY_COLUMN)} GROUP BY 1, 2 ORDER BY 1`;
       });
       censor_probes.push({
         ...probe,
@@ -849,7 +1096,7 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
       const input = c.input_types[0]!;
       const stmt = statement(g, salt, (gc) => {
         const needed = gc.ancestors([n.input]);
-        return `${gc.withClause(needed)}SELECT * FROM ${quoteIdent(n.input)}`;
+        return `${gc.withClause(needed)}SELECT * FROM ${quoteIdent(gc.resolve(n.input))}`;
       });
       plugin_stages.push({
         node_id: n.id,

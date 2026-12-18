@@ -2,11 +2,19 @@ import { describe, expect, test } from "bun:test";
 import type { AgentSessionView, CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
   applyAgentEvent,
+  applySaveIntent,
   assistantTurn,
+  crystallizeAssistPrompt,
   defaultPinForm,
+  defaultRelativeClock,
+  inferSaveIntent,
+  orgOverrideLabel,
   parseLiftParamDrafts,
+  parseMetricsParam,
+  resolvedPinsBadge,
   saveArtifactInput,
   suggestAssertion,
+  suggestTileSize,
   turnsFromSession,
   userTurn,
   validateStudioSearch,
@@ -39,10 +47,34 @@ const payload = {
 } as unknown as CrystalBoxPayload;
 
 describe("studio_model", () => {
-  test("validateStudioSearch 只保留非空字符串参数", () => {
-    expect(validateStudioSearch({ unit: " active_headcount ", artifact: 3, fork: "" })).toEqual({
+  test("validateStudioSearch 只保留非空字符串参数并支持 view 与 metrics", () => {
+    expect(
+      validateStudioSearch({
+        unit: " active_headcount ",
+        view: " org_health_snapshot ",
+        metrics: "active_headcount,active_fte",
+        artifact: 3,
+        fork: "",
+      }),
+    ).toEqual({
       unit: "active_headcount",
+      view: "org_health_snapshot",
+      metrics: "active_headcount,active_fte",
     });
+    expect(parseMetricsParam("active_headcount, active_fte, active_headcount, BAD!")).toEqual([
+      "active_headcount",
+      "active_fte",
+    ]);
+    expect(orgOverrideLabel(null)).toBe("全部可见组织");
+    expect(orgOverrideLabel({ kind: "scoped", organizations: ["产品与技术事业部"] })).toBe(
+      "产品与技术事业部",
+    );
+    expect(
+      orgOverrideLabel({
+        kind: "scoped",
+        organizations: ["产品与技术事业部", "企业职能中心"],
+      }),
+    ).toBe("已选 2 个组织范围");
   });
 
   test("applyAgentEvent 累积文本、更新工具状态并去重卡片", () => {
@@ -74,9 +106,18 @@ describe("studio_model", () => {
     expect(turns[0]?.text).toBe("在职人数");
   });
 
-  test("saveArtifactInput 仅在相对时点模式下携带 relative_clock", () => {
+  test("saveArtifactInput 默认动态追踪，仅在相对时点模式下携带 relative_clock", () => {
     const form = defaultPinForm(payload);
     expect(saveArtifactInput("run_1", form)).toEqual({
+      run_id: "run_1",
+      title: "在职人数",
+      visibility: "private",
+      logic_mode: "pinned",
+      vintage_mode: "latest",
+      clock_mode: "relative",
+      relative_clock: { kind: "latest" },
+    });
+    expect(saveArtifactInput("run_1", applySaveIntent(form, "snapshot", payload))).toEqual({
       run_id: "run_1",
       title: "在职人数",
       visibility: "private",
@@ -91,6 +132,107 @@ describe("studio_model", () => {
         relative: { kind: "trailing", count: 12, unit: "month" },
       }).relative_clock,
     ).toEqual({ kind: "trailing", count: 12, unit: "month" });
+  });
+
+  test("resolvedPinsBadge 以业务状态呈现动态追踪、定格快照与自定义规则", () => {
+    const metaStage = {
+      trust_badge: "certified" as const,
+      meta: { clock_points: ["2026-11"] },
+    };
+    expect(
+      resolvedPinsBadge(
+        {
+          logic: { mode: "latest", unit_id: "u", unit_version: "1" },
+          vintage: { mode: "latest", publication_version: "v2" },
+          clock: { mode: "relative" },
+        } as Parameters<typeof resolvedPinsBadge>[0],
+        metaStage,
+      ),
+    ).toEqual({ label: "动态追踪", tone: "neutral" });
+    expect(
+      resolvedPinsBadge(
+        {
+          logic: { mode: "pinned", unit_id: "u", unit_version: "1" },
+          vintage: { mode: "pinned", publication_version: "v2" },
+          clock: { mode: "fixed" },
+        } as Parameters<typeof resolvedPinsBadge>[0],
+        metaStage,
+      ),
+    ).toEqual({ label: "定格快照 · 2026-11", tone: "success" });
+    expect(
+      resolvedPinsBadge(
+        {
+          logic: { mode: "pinned", unit_id: "u", unit_version: "1" },
+          vintage: { mode: "latest", publication_version: "v2" },
+          clock: { mode: "fixed" },
+        } as Parameters<typeof resolvedPinsBadge>[0],
+        metaStage,
+      ),
+    ).toEqual({ label: "自定义规则", tone: "neutral" });
+  });
+
+  test("applySaveIntent 与 inferSaveIntent 支持动态追踪与定格快照双意图及自动匹配相对时钟", () => {
+    const certifiedPayload = {
+      ...payload,
+      trust_badge: "certified" as const,
+      clock: { kind: "range" as const, from: "2026-06", to: "2026-11", grain: "month" as const },
+      meta: { clock_points: ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"] },
+    } as unknown as CrystalBoxPayload;
+    expect(defaultRelativeClock(certifiedPayload)).toEqual({
+      kind: "trailing",
+      count: 6,
+      unit: "month",
+    });
+
+    const base = defaultPinForm(certifiedPayload);
+    const dynamic = applySaveIntent(base, "dynamic", certifiedPayload);
+    expect(dynamic.logic_mode).toBe("follow");
+    expect(dynamic.vintage_mode).toBe("latest");
+    expect(dynamic.clock_mode).toBe("relative");
+    expect(dynamic.relative).toEqual({ kind: "trailing", count: 6, unit: "month" });
+    expect(inferSaveIntent(dynamic)).toBe("dynamic");
+
+    const snapshot = applySaveIntent(dynamic, "snapshot", certifiedPayload);
+    expect(snapshot.logic_mode).toBe("pinned");
+    expect(snapshot.vintage_mode).toBe("pinned");
+    expect(snapshot.clock_mode).toBe("fixed");
+    expect(inferSaveIntent(snapshot)).toBe("snapshot");
+
+    expect(inferSaveIntent({ ...snapshot, vintage_mode: "latest" })).toBe("custom");
+
+    // Non-certified (derived/draft) cards stay logic-pinned in dynamic mode so server never rejects them.
+    const derivedDynamic = applySaveIntent(defaultPinForm(payload), "dynamic", payload);
+    expect(derivedDynamic.logic_mode).toBe("pinned");
+    expect(derivedDynamic.vintage_mode).toBe("latest");
+    expect(derivedDynamic.clock_mode).toBe("relative");
+    expect(inferSaveIntent(derivedDynamic, "derived")).toBe("dynamic");
+    expect(inferSaveIntent(derivedDynamic, "certified")).toBe("custom");
+  });
+
+  test("suggestTileSize 根据标量、宽表与图表自动匹配看板瓦片宽度", () => {
+    const kpi = {
+      ...payload,
+      columns: [
+        { key: "hc", title: "在职人数", scalar: "number", role: "measure", suppressible: true },
+      ],
+      rows: [{ hc: { value: 1200 } }],
+    } as unknown as CrystalBoxPayload;
+    expect(suggestTileSize(kpi)).toEqual({ w: 4, h: 4 });
+
+    const wide = {
+      ...payload,
+      columns: [
+        { key: "org", title: "组织", scalar: "string", role: "dimension", suppressible: false },
+        { key: "m1", title: "人数", scalar: "number", role: "measure", suppressible: true },
+        { key: "m2", title: "FTE", scalar: "number", role: "measure", suppressible: true },
+        { key: "m3", title: "离职率", scalar: "number", role: "measure", suppressible: true },
+        { key: "m4", title: "敬业度", scalar: "number", role: "measure", suppressible: true },
+      ],
+    } as unknown as CrystalBoxPayload;
+    expect(suggestTileSize(wide)).toEqual({ w: 12, h: 8 });
+    expect(suggestTileSize(payload)).toEqual({ w: 6, h: 8 });
+    expect(crystallizeAssistPrompt(payload)).toContain("在职人数");
+    expect(crystallizeAssistPrompt(payload)).toContain("domain");
   });
 
   test("suggestAssertion 跳过被抑制单元格并以时点与维度定位行", () => {

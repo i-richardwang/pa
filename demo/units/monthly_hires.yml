@@ -1,0 +1,42 @@
+id: monthly_hires
+title: 当月入职人数
+domain: 人员流动
+primary_measure: hire_count
+version: "1"
+status: certified
+space: certified
+params:
+  - name: group_by
+    type: dimensions
+    title: 分组维度
+    default:
+      - organization_name
+steps:
+  - id: hires
+    label: 读取观察月份入职事件
+    op: scan
+    source: hire_events
+    time: during(start_of_month(clock), clock)
+  - id: hires_by_org
+    label: 当月入职人数
+    op: aggregate
+    from: hires
+    by:
+      - param(group_by)
+    measures:
+      hire_count:
+        op: count_distinct
+        column: employee_id
+        title: 当月入职人数
+        quantity: flow
+output: hires_by_org
+assertions:
+  - id: product_tech_hires_2026_11
+    description: 2026 年 11 月产品与技术事业部入职 12 人
+    clock:
+      kind: point
+      at: 2026-11
+    row_where:
+      organization_name: 产品与技术事业部
+    column: hire_count
+    expect: 12

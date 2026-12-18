@@ -12,6 +12,7 @@ import {
   artifactsQueryOptions,
   boardsQueryOptions,
   certifiedUnitsQueryOptions,
+  officialViewsQueryOptions,
   orgDirectoryQueryOptions,
   sessionQueryOptions,
 } from "#/queries";
@@ -22,7 +23,7 @@ export const Route = createFileRoute("/_app")({
   beforeLoad: async ({ context, location }) => {
     const session = await context.queryClient.ensureQueryData(sessionQueryOptions);
     if (session.authEnabled && (!session.authenticated || !session.principal)) {
-      const target = location.href || SHELL_PATHS.studio;
+      const target = location.href || SHELL_PATHS.boards;
       throw redirect({
         href: `/login?${new URLSearchParams({ redirect: target }).toString()}`,
         replace: true,
@@ -54,6 +55,7 @@ function AppLayout(): ReactElement | null {
   const [accountOpen, setAccountOpen] = useState(false);
   const [keysOpen, setKeysOpen] = useState(false);
 
+  const viewsQuery = useQuery({ ...officialViewsQueryOptions, enabled: paletteOpen });
   const unitsQuery = useQuery({ ...certifiedUnitsQueryOptions, enabled: paletteOpen });
   const boardsQuery = useQuery({ ...boardsQueryOptions(), enabled: paletteOpen });
   const artifactsQuery = useQuery({ ...artifactsQueryOptions, enabled: paletteOpen });
@@ -80,13 +82,21 @@ function AppLayout(): ReactElement | null {
   const paletteSources = useMemo<PaletteSources>(() => {
     if (!paletteOpen) return {};
     return buildPaletteSources({
+      views: viewsQuery.data ?? (viewsQuery.isError ? [] : undefined),
       units: unitsQuery.data ?? (unitsQuery.isError ? [] : undefined),
       boards: boardsQuery.data ?? (boardsQuery.isError ? [] : undefined),
       artifacts: artifactsQuery.data ?? (artifactsQuery.isError ? [] : undefined),
-      isLoading: unitsQuery.isPending || boardsQuery.isPending || artifactsQuery.isPending,
+      isLoading:
+        viewsQuery.isPending ||
+        unitsQuery.isPending ||
+        boardsQuery.isPending ||
+        artifactsQuery.isPending,
     });
   }, [
     paletteOpen,
+    viewsQuery.data,
+    viewsQuery.isError,
+    viewsQuery.isPending,
     unitsQuery.data,
     unitsQuery.isError,
     unitsQuery.isPending,

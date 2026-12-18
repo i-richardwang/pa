@@ -1,6 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import type { ArtifactView } from "@pa/kernel/protocol";
-import { artifactHasDrift, filterArtifacts, isUnitsTab, pinSummary } from "./units_model";
+import {
+  artifactHasDrift,
+  artifactLogicLabel,
+  artifactMetricSummary,
+  artifactModeBadge,
+  filterArtifacts,
+  filterOfficialViews,
+  groupByDomain,
+  isUnitsTab,
+  pinSummary,
+} from "./units_model";
 
 const artifact = {
   id: "a1",
@@ -26,8 +36,52 @@ const artifact = {
 } as unknown as ArtifactView;
 
 describe("units_model", () => {
-  test("pinSummary 依次列出逻辑、数据与时点三个锁定", () => {
+  test("pinSummary 依次列出逻辑、数据与时点三个锁定，多指标视图展示业务指标名称而非合成 ID", () => {
     expect(pinSummary(artifact)).toBe("active_headcount@1.0.0 · 最新数据 · 2026-11");
+    const multiView = {
+      ...artifact,
+      logic_pin: {
+        mode: "follow",
+        unit_id: "org_health_snapshot",
+        unit_version: "1+1+1",
+        unit_status: "certified",
+        metrics: [
+          { unit_id: "active_headcount", version: "1", status: "certified", title: "在职人数" },
+          {
+            unit_id: "ytd_total_turnover_rate",
+            version: "1",
+            status: "certified",
+            title: "年初至今综合离职率",
+          },
+          {
+            unit_id: "q12_q01_favorability",
+            version: "1",
+            status: "certified",
+            title: "Q01 认同度",
+          },
+        ],
+        params: {},
+        logic_digest: "d",
+      },
+    } as unknown as ArtifactView;
+    expect(artifactLogicLabel(multiView)).toBe("跟随 在职人数 等 3 项指标");
+    expect(pinSummary(multiView)).toBe("跟随 在职人数 等 3 项指标 · 最新数据 · 2026-11");
+    expect(artifactMetricSummary(multiView)).toBe("在职人数 等 3 项指标");
+    expect(artifactModeBadge(artifact)).toEqual({ label: "自定义规则", tone: "neutral" });
+    expect(
+      artifactModeBadge({
+        ...artifact,
+        vintage_pin: { ...artifact.vintage_pin, mode: "pinned" },
+      }),
+    ).toEqual({ label: "定格快照 · 2026-11", tone: "success" });
+    expect(
+      artifactModeBadge({
+        ...artifact,
+        logic_pin: { ...artifact.logic_pin, mode: "follow" },
+        vintage_pin: { ...artifact.vintage_pin, mode: "latest" },
+        clock_pin: { ...artifact.clock_pin, mode: "relative" },
+      }),
+    ).toEqual({ label: "动态追踪", tone: "neutral" });
   });
 
   test("artifactHasDrift 只看逻辑、数据与依赖，不看时点", () => {
@@ -45,11 +99,37 @@ describe("units_model", () => {
     );
   });
 
-  test("filterArtifacts 排除已归档卡片，isUnitsTab 校验页签", () => {
+  test("filterArtifacts 排除已归档卡片，isUnitsTab 校验页签，支持官方视图与域分组", () => {
     expect(
       filterArtifacts([artifact, { ...artifact, id: "a2", archived: true }], "研发"),
     ).toHaveLength(1);
+    expect(isUnitsTab("views")).toBe(true);
     expect(isUnitsTab("sources")).toBe(true);
     expect(isUnitsTab("catalog")).toBe(false);
+    expect(
+      groupByDomain([
+        { id: "a", domain: "人员规模" },
+        { id: "b", domain: "人员流动" },
+        { id: "c", domain: "人员规模" },
+        { id: "d" },
+      ]).map((g) => [g.domain, g.items.length]),
+    ).toEqual([
+      ["人员规模", 2],
+      ["人员流动", 1],
+      ["其他", 1],
+    ]);
+    expect(
+      filterOfficialViews(
+        [
+          {
+            id: "ytd_turnover_overview",
+            title: "年初至今入离职率总览",
+            domain: "人员流动",
+            metrics: [{ unit_id: "ytd_total_turnover_rate" }],
+          },
+        ],
+        "流动",
+      ),
+    ).toHaveLength(1);
   });
 });

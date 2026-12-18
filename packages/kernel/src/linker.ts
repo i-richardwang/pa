@@ -22,6 +22,7 @@ export interface CallOrigin {
   version: string;
   title: string;
   status: AnalysisUnit["status"];
+  primary_measure?: string;
   args: CallNode["args"];
 }
 
@@ -30,6 +31,7 @@ export interface LinkedNode {
   node: GraphNode;
   origin?: CallOrigin;
   alias_of?: string;
+  callee?: CallOrigin;
 }
 
 const MAX_CALL_DEPTH = 8;
@@ -76,15 +78,24 @@ export function linkCalls(
     diags.push(...inst.diagnostics);
     if (inst.diagnostics.length) return undefined;
     const { id: unit_id, version, title, status } = callee;
+    const called = {
+      call_id: node.id,
+      unit_id,
+      version,
+      title,
+      status,
+      args: node.args,
+      primary_measure: callee.primary_measure,
+    };
     const inner = linkCalls(
       { ...callee, nodes: inst.nodes, output: outputId, params: unit.params },
       registry,
       diags,
       [...stack, callee.id],
-      { call_id: node.id, unit_id, version, title, status, args: node.args },
+      called,
     );
     if (!inner) return undefined;
-    out.push(...inner, { node, origin, alias_of: outputId });
+    out.push(...inner, { node, origin, alias_of: outputId, callee: called });
   }
   return out;
 }

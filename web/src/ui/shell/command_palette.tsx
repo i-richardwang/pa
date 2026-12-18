@@ -78,7 +78,9 @@ export function CommandPalette({
   const isLoading = Boolean(
     sources?.isLoading ||
       (sources &&
-        [sources.units, sources.boards, sources.artifacts].some((source) => source === null)),
+        [sources.views, sources.units, sources.boards, sources.artifacts].some(
+          (source) => source === null,
+        )),
   );
 
   function pick(item: PaletteItem): void {
@@ -143,7 +145,9 @@ export function CommandPalette({
               </>
             ) : (
               <>
-                <span className="flex-1 text-tertiary">搜索官方积木、画布、已存卡片和页面</span>
+                <span className="flex-1 text-tertiary">
+                  搜索官方视图、指标、看板、已存视图和页面
+                </span>
                 <CommandKbd>Esc</CommandKbd>
               </>
             )}

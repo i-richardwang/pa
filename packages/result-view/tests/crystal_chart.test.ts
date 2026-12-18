@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
-import { compileCrystalChart } from "../src/compiler/crystal_chart.ts";
+import { compileCrystalChart, compileCrystalMatrix } from "../src/compiler/crystal_chart.ts";
 
 function basePayload(patch: Partial<CrystalBoxPayload>): CrystalBoxPayload {
   return {
@@ -25,6 +25,14 @@ function basePayload(patch: Partial<CrystalBoxPayload>): CrystalBoxPayload {
     narrative: {
       title: "职级结构",
       trust_badge: "certified",
+      caliber: {
+        metrics: [],
+        scope: [],
+        filters: [],
+        time_and_org: "",
+        notices: [],
+        watermarks: [],
+      },
       effective_dates: {},
       steps: [],
     },
@@ -151,4 +159,242 @@ test("compileCrystalChart sorts multi-clock series legends by ordered_values", (
     compiled.chart.model.legend.map((s) => s.name),
     ["初级", "高级"],
   );
+});
+
+test("compileCrystalChart defaults to primary_measure when multiple measures exist", () => {
+  const payload = basePayload({
+    primary_measure: "attrition_90d_rate",
+    clock: { kind: "range", from: "2026-10", to: "2026-11", grain: "month" },
+    meta: {
+      clock_points: ["2026-10", "2026-11"],
+      suppressed_cell_count: 0,
+      censored_counts: [],
+      effective_watermarks: {},
+      vintage: "v1",
+    },
+    columns: [
+      {
+        key: "__clock_label",
+        title: "观察时点",
+        scalar: "string",
+        role: "clock",
+        suppressible: false,
+      },
+      {
+        key: "organization_name",
+        title: "组织",
+        scalar: "string",
+        role: "dimension",
+        suppressible: false,
+      },
+      {
+        key: "mature_hires",
+        title: "成熟入职人数",
+        scalar: "number",
+        role: "measure",
+        quantity: "flow",
+        suppressible: false,
+      },
+      {
+        key: "attrition_90d_rate",
+        title: "入职 90 天流失率",
+        scalar: "number",
+        role: "measure",
+        quantity: "rate",
+        suppressible: false,
+      },
+    ],
+    rows: [
+      {
+        __clock_label: { value: "2026-10" },
+        organization_name: { value: "Org A" },
+        mature_hires: { value: 100 },
+        attrition_90d_rate: { value: 0.12 },
+      },
+      {
+        __clock_label: { value: "2026-11" },
+        organization_name: { value: "Org A" },
+        mature_hires: { value: 110 },
+        attrition_90d_rate: { value: 0.1 },
+      },
+    ],
+  });
+  const compiled = compileCrystalChart(payload);
+  assert.ok(compiled);
+  assert.equal(compiled.activeMeasureKey, "attrition_90d_rate");
+  assert.equal(compileCrystalChart(payload, "mature_hires")?.activeMeasureKey, "mature_hires");
+});
+
+test("compileCrystalChart renders 29-org categorical rankings with Top-15 default, descending sort, full total, and showAll expand", () => {
+  const rows = Array.from({ length: 29 }, (_, idx) => ({
+    organization_name: { value: `事业部_${String(idx + 1).padStart(2, "0")}` },
+    active_headcount: { value: (idx + 1) * 100 },
+  }));
+  const payload = basePayload({
+    columns: [
+      {
+        key: "organization_name",
+        title: "事业部",
+        scalar: "string",
+        role: "dimension",
+        suppressible: false,
+      },
+      {
+        key: "active_headcount",
+        title: "在职人数",
+        scalar: "number",
+        role: "measure",
+        quantity: "stock",
+        suppressible: false,
+      },
+    ],
+    rows,
+    overall_row: { active_headcount: { value: 43500 } },
+  });
+
+  const top15 = compileCrystalChart(payload);
+  assert.ok(top15);
+  assert.equal(top15.chart.layout, "rank");
+  assert.equal(top15.totalCategories, 29);
+  assert.equal(top15.shownCategories, 15);
+  assert.equal(top15.chart.model.categories.length, 15);
+  assert.equal(top15.chart.model.categories[0], "事业部_29");
+  assert.equal(top15.chart.model.legend[0]?.values[0], 2900);
+  // Safe additive stock total reflects all 29 rows: sum(1..29)*100 = 43500
+  assert.equal(top15.chart.model.total?.value, 43500);
+
+  const all29 = compileCrystalChart(payload, { showAllCategories: true });
+  assert.ok(all29);
+  assert.equal(all29.shownCategories, 29);
+  assert.equal(all29.chart.model.categories.length, 29);
+});
+
+test("compileCrystalChart renders 29-org multi-month trend with Top-6 default and custom series picker", () => {
+  const clocks = ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"];
+  const rows = [];
+  for (const clk of clocks) {
+    for (let i = 1; i <= 29; i++) {
+      rows.push({
+        __clock_label: { value: clk },
+        organization_name: { value: `组织_${String(i).padStart(2, "0")}` },
+        active_headcount: { value: i * 50 + clocks.indexOf(clk) * 10 },
+      });
+    }
+  }
+  const payload = basePayload({
+    clock: { kind: "range", from: "2026-06", to: "2026-11", grain: "month" },
+    meta: {
+      vintage: "v1",
+      clock_points: clocks,
+      effective_watermarks: { employee_snapshot: "2026-11" },
+      censored_counts: [],
+      suppressed_cell_count: 0,
+    },
+    columns: [
+      {
+        key: "__clock_label",
+        title: "观察时点",
+        scalar: "string",
+        role: "clock",
+        suppressible: false,
+      },
+      {
+        key: "organization_name",
+        title: "组织",
+        scalar: "string",
+        role: "dimension",
+        suppressible: false,
+      },
+      {
+        key: "active_headcount",
+        title: "在职人数",
+        scalar: "number",
+        role: "measure",
+        quantity: "stock",
+        suppressible: false,
+      },
+    ],
+    rows,
+  });
+
+  const top6 = compileCrystalChart(payload);
+  assert.ok(top6);
+  assert.equal(top6.chart.form, "line");
+  assert.equal(top6.allSeriesNames?.length, 29);
+  assert.equal(top6.selectedSeriesNames?.length, 6);
+  assert.equal(top6.selectedSeriesNames?.[0], "组织_29");
+
+  const custom = compileCrystalChart(payload, { selectedSeries: ["组织_01", "组织_02"] });
+  assert.ok(custom);
+  assert.deepEqual(custom.selectedSeriesNames, ["组织_01", "组织_02"]);
+  assert.deepEqual(
+    custom.chart.model.legend.map((s) => s.name),
+    ["组织_01", "组织_02"],
+  );
+});
+
+test("compileCrystalMatrix pivots 2D cross-tab respecting ordered_values and preserving drilldown indices", () => {
+  const payload = basePayload({
+    columns: [
+      {
+        key: "organization_name",
+        title: "事业部",
+        scalar: "string",
+        role: "dimension",
+        suppressible: false,
+      },
+      {
+        key: "job_level_band",
+        title: "职级",
+        scalar: "string",
+        role: "dimension",
+        ordered_values: ["初级", "中级", "高级"],
+        suppressible: false,
+      },
+      {
+        key: "active_headcount",
+        title: "在职人数",
+        scalar: "number",
+        role: "measure",
+        quantity: "stock",
+        suppressible: false,
+      },
+    ],
+    rows: [
+      {
+        organization_name: { value: "研发" },
+        job_level_band: { value: "高级" },
+        active_headcount: { value: 300 },
+      },
+      {
+        organization_name: { value: "研发" },
+        job_level_band: { value: "初级" },
+        active_headcount: { value: 100 },
+      },
+      {
+        organization_name: { value: "运营" },
+        job_level_band: { value: "中级" },
+        active_headcount: { value: 50 },
+      },
+      {
+        organization_name: { value: "运营" },
+        job_level_band: { value: "高级" },
+        active_headcount: { value: 20 },
+      },
+    ],
+  });
+
+  assert.equal(compileCrystalChart(payload), null);
+  const matrix = compileCrystalMatrix(payload);
+  assert.ok(matrix);
+  assert.deepEqual(matrix.colLabels, ["初级", "中级", "高级"]);
+  assert.deepEqual(
+    matrix.rows.map((r) => r.label),
+    ["研发", "运营"],
+  );
+  assert.equal(matrix.rows[0]?.cells[0]?.cell?.value, 100);
+  assert.equal(matrix.rows[0]?.cells[0]?.rowIndex, 1);
+  assert.equal(matrix.rows[0]?.cells[2]?.cell?.value, 300);
+  assert.equal(matrix.rows[0]?.cells[2]?.rowIndex, 0);
+  assert.equal(matrix.rows[1]?.cells[0]?.rowIndex, -1);
 });

@@ -18,8 +18,8 @@ import {
   type UnitInvariant,
   type UnitResolver,
 } from "./ir.ts";
-import { diffUnits } from "./lifecycle.ts";
-import { narrateGraph } from "./narrator.ts";
+import { derivedSummary } from "./lifecycle.ts";
+import { narrateGraph, type NarrateOptions } from "./narrator.ts";
 import type { GovernancePolicy } from "./policy.ts";
 import type { ClockSpec } from "./temporal.ts";
 import { CLOCK_LABEL, CLOCK_POINT, typeCheck, type CheckedGraph } from "./type_checker.ts";
@@ -48,7 +48,7 @@ export type PluginFn = (
   config: Record<string, unknown>,
 ) => PluginRow[] | Promise<PluginRow[]>;
 
-export interface ExecuteInput {
+export interface ExecuteInput extends NarrateOptions {
   instance: DuckDBInstance;
   unit: AnalysisUnit;
   catalog: Catalog;
@@ -529,11 +529,10 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
     suppressed_cell_count: suppressed,
   };
   const unit = checked.unit;
-  let diff: string | undefined;
-  if (unit.status === "derived" && unit.lineage) {
-    const parent = input.registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version);
-    if (parent) diff = diffUnits(parent, unit, input.registry).summary;
-  }
+  const diff =
+    unit.status === "derived"
+      ? (derivedSummary(unit, input.registry) ?? input.diff_from_certified)
+      : undefined;
   const audit: AuditRecord = {
     audit_id: randomUUID(),
     viewer_id: input.viewer.viewer_id,
@@ -554,7 +553,12 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
       rows: gated,
       meta,
       audit,
-      narrative: narrateGraph(checked, meta, diff ? { diff_from_certified: diff } : {}),
+      narrative: narrateGraph(checked, meta, {
+        diff_from_certified: diff,
+        metric_contexts: input.metric_contexts,
+        active_filters: input.active_filters,
+        metric_formulas: input.metric_formulas,
+      }),
       checked,
       sql: plan.main.sql,
     },

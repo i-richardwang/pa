@@ -26,6 +26,9 @@ export const queryKeys = {
     ["oauth-client", clientId, oauthQuery] as const,
   studio: ["studio"] as const,
   units: ["units"] as const,
+  officialViews: ["official-views"] as const,
+  dimensionValues: (sourceIds: readonly string[], column: string, orgKey: string) =>
+    ["dimension-values", [...sourceIds].sort().join(","), column, orgKey] as const,
   workspace: ["workspace"] as const,
   orgDirectory: ["org-directory"] as const,
   card: (runId: string) => ["card", runId] as const,

@@ -1,0 +1,54 @@
+id: q12_engagement_overview
+title: Q12 敬业度总览
+description: 汇总最新一期 Q12 调研的受邀人数、完成作答人数、应答率及核心题项认同度；全部调研指标在强匿名域内聚合与 k = 5 抑制。
+domain: 组织氛围
+space: official
+metrics:
+  - unit_id: q12_invited
+  - unit_id: q12_responded
+  - unit_id: q12_survey_participation_rate
+  - unit_id: q12_respondents
+  - unit_id: q12_q01_favorability
+  - unit_id: q12_q12_favorability
+group_by:
+  - organization_name
+assertions:
+  - id: product_tech_invited_2026_09
+    description: 2026 年 9 月期产品与技术事业部受邀 1075 人
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 产品与技术事业部
+    column: invited
+    expect: 1075
+  - id: corporate_functions_rate_2026_09
+    description: 2026 年 9 月期企业职能中心应答率约 76.67%（207 / 270）
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 企业职能中心
+    column: response_rate
+    expect: 0.766667
+    tolerance: 0.0001
+  - id: q01_favorability_product_tech_2026_09
+    description: 2026 年 9 月期产品与技术事业部 Q01 工作期望清晰认同度约 83.17%
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 产品与技术事业部
+    column: q01_favorability
+    expect: 0.831683
+    tolerance: 0.0001
+  - id: q12_favorability_product_tech_2026_09
+    description: 2026 年 9 月期产品与技术事业部 Q12 学习与成长认同度约 78.47%
+    clock:
+      kind: point
+      at: "2026-11"
+    row_where:
+      organization_name: 产品与技术事业部
+    column: q12_favorability
+    expect: 0.784653
+    tolerance: 0.0001
