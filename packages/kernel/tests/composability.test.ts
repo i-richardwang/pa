@@ -774,4 +774,490 @@ describe("algebraic unit invariants", () => {
       ["GRAPH_INVALID"],
     );
   });
+
+  test("row-polymorphic select projects param(group_by) cleanly across direct runs and op: call", async () => {
+    const base = compileHybridUnit({
+      id: "poly_select_base",
+      title: "带中间列裁剪的在职与辅助指标",
+      version: "1",
+      status: "certified",
+      space: "certified",
+      params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: ["org_name"] }],
+      steps: [
+        { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+        {
+          id: "agg",
+          op: "aggregate",
+          from: "s",
+          by: ["param(group_by)"],
+          measures: {
+            hc_raw: { op: "count_distinct", column: "employee_id", title: "原始在职" },
+            helper_rows: { op: "count", title: "内部行数" },
+          },
+        },
+        {
+          id: "calc",
+          op: "derive",
+          from: "agg",
+          cols: { headcount: { expr: "hc_raw", title: "在职人数", quantity: "stock" } },
+        },
+        {
+          id: "clean",
+          op: "select",
+          from: "calc",
+          cols: ["param(group_by)", "headcount"],
+        },
+      ],
+      output: "clean",
+    });
+    // Hybrid round-trip preserves columns_param
+    assert.deepEqual(compileHybridUnit(formatHybridUnit(base)), base);
+    assert.equal(
+      (base.nodes.find((n) => n.id === "clean") as { columns_param?: string }).columns_param,
+      "group_by",
+    );
+
+    const caller = compileHybridUnit({
+      id: "poly_select_caller",
+      title: "透传并裁剪的外层单元",
+      version: "1",
+      status: "certified",
+      space: "certified",
+      params: [{ name: "dims", type: "dimensions", title: "维度", default: ["org_name"] }],
+      steps: [
+        {
+          id: "called",
+          op: "call",
+          unit_id: "poly_select_base",
+          version: "1",
+          args: { group_by: "param(dims)" },
+        },
+        {
+          id: "doubled",
+          op: "derive",
+          from: "called",
+          cols: { double_hc: { expr: "headcount * 2", title: "双倍人数" } },
+        },
+        {
+          id: "out",
+          op: "select",
+          from: "doubled",
+          cols: ["param(dims)", "double_hc"],
+        },
+      ],
+      output: "out",
+    });
+
+    const staticCaller = compileHybridUnit({
+      id: "poly_select_static",
+      title: "静态空维度绑定调用",
+      version: "1",
+      status: "certified",
+      space: "certified",
+      params: [],
+      steps: [
+        {
+          id: "called",
+          op: "call",
+          unit_id: "poly_select_base",
+          version: "1",
+          args: { group_by: [] },
+        },
+      ],
+      output: "called",
+    });
+
+    const reg = new UnitRegistry();
+    reg.register(base);
+
+    // 1. Default group_by: only org_name + headcount exposed (helper_rows & hc_raw dropped).
+    const rDefault = await executeUnit({
+      instance: fx.instance,
+      unit: base,
+      catalog: fx.catalog,
+      registry: reg,
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest: fx.manifest,
+      require_aggregated: true,
+    });
+    assert.ok(rDefault.ok, JSON.stringify(!rDefault.ok && rDefault.diagnostics));
+    assert.deepEqual(
+      rDefault.result.columns.map((c) => c.key),
+      ["org_name", "headcount"],
+    );
+
+    // 2. Empty group_by: company-wide scalar row with only headcount.
+    const rTotal = await executeUnit({
+      instance: fx.instance,
+      unit: base,
+      catalog: fx.catalog,
+      registry: reg,
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest: fx.manifest,
+      params: { group_by: [] },
+      require_aggregated: true,
+    });
+    assert.ok(rTotal.ok, JSON.stringify(!rTotal.ok && rTotal.diagnostics));
+    assert.deepEqual(
+      rTotal.result.columns.map((c) => c.key),
+      ["headcount"],
+    );
+    assert.equal(rTotal.result.rows.length, 1);
+    const totalSum = rDefault.result.rows.reduce((sum, r) => sum + Number(r.headcount!.value), 0);
+    assert.equal(Number(rTotal.result.rows[0]!.headcount!.value), totalSum);
+
+    // 3. Forwarded via op: call with custom dimension.
+    const rCaller = await executeUnit({
+      instance: fx.instance,
+      unit: caller,
+      catalog: fx.catalog,
+      registry: reg,
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest: fx.manifest,
+      params: { dims: ["job_level"] },
+      require_aggregated: true,
+    });
+    assert.ok(rCaller.ok, JSON.stringify(!rCaller.ok && rCaller.diagnostics));
+    assert.deepEqual(
+      rCaller.result.columns.map((c) => c.key),
+      ["job_level", "double_hc"],
+    );
+
+    // 4. Static empty [] binding via op: call resolves select cleanly.
+    const rStatic = await executeUnit({
+      instance: fx.instance,
+      unit: staticCaller,
+      catalog: fx.catalog,
+      registry: reg,
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest: fx.manifest,
+      require_aggregated: true,
+    });
+    assert.ok(rStatic.ok, JSON.stringify(!rStatic.ok && rStatic.diagnostics));
+    assert.deepEqual(
+      rStatic.result.columns.map((c) => c.key),
+      ["headcount"],
+    );
+    assert.equal(Number(rStatic.result.rows[0]!.headcount!.value), totalSum);
+
+    // 5. Reject select that resolves to zero columns.
+    const onlyDynamic = compileHybridUnit({
+      id: "only_dyn_select",
+      title: "仅动态列裁剪",
+      version: "1",
+      status: "draft",
+      space: "personal",
+      params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: ["org_name"] }],
+      steps: [
+        { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+        {
+          id: "agg",
+          op: "aggregate",
+          from: "s",
+          by: ["param(group_by)"],
+          measures: { hc: { op: "count" } },
+        },
+        { id: "out", op: "select", from: "agg", cols: ["param(group_by)"] },
+      ],
+      output: "out",
+    });
+    const emptyRes = typeCheck({
+      unit: onlyDynamic,
+      catalog: fx.catalog,
+      registry: reg,
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest: fx.manifest,
+      params: { group_by: [] },
+    });
+    assert.equal(emptyRes.ok, false);
+    assert.ok(!emptyRes.ok && emptyRes.diagnostics.some((d) => d.code === "GRAPH_INVALID"));
+
+    // 6. Governance still blocks PII passed into select's dimensions param.
+    const piiSelect = compileHybridUnit({
+      id: "pii_select_check",
+      title: "实名列裁剪拦截",
+      version: "1",
+      status: "draft",
+      space: "personal",
+      params: [{ name: "cols", type: "dimensions", title: "列", default: ["org_name"] }],
+      steps: [
+        { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+        { id: "out", op: "select", from: "s", cols: ["param(cols)", "job_level"] },
+      ],
+      output: "out",
+    });
+    const piiBlocked = typeCheck({
+      unit: piiSelect,
+      catalog: fx.catalog,
+      registry: reg,
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest: fx.manifest,
+      params: { cols: ["employee_name"] },
+    });
+    assert.equal(piiBlocked.ok, false);
+    assert.ok(!piiBlocked.ok && piiBlocked.diagnostics.some((d) => d.code === "PII_UNAUTHORIZED"));
+  });
+
+  test("ordered_values acts as a closed ordered domain in typeCheck (eq, neq, in_set, param, CASE)", () => {
+    const baseStaff = fx.catalog.sources.staff_snapshot!;
+    const orderedCatalog = defineCatalog({
+      sources: {
+        ...fx.catalog.sources,
+        staff_snapshot: {
+          ...baseStaff,
+          columns: {
+            ...baseStaff.columns,
+            job_level: {
+              ...baseStaff.columns.job_level!,
+              ordered_values: ["P5", "P6", "P7", "P8", "M1"],
+            },
+          },
+        },
+      },
+    });
+    const checkWhere = (
+      where: string,
+      paramsDef: {
+        name: string;
+        type: "string" | "string_list";
+        title: string;
+        default: unknown;
+      }[] = [],
+      params?: Record<string, unknown>,
+    ) => {
+      const unit = compileHybridUnit({
+        id: "domain_check",
+        title: "封闭域校验",
+        version: "1",
+        status: "draft",
+        space: "personal",
+        params: paramsDef,
+        steps: [
+          { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+          { id: "f", op: "filter", from: "s", where },
+          {
+            id: "a",
+            op: "aggregate",
+            from: "f",
+            by: ["org_name"],
+            measures: { hc: { op: "count" } },
+          },
+        ],
+        output: "a",
+      });
+      return typeCheck({
+        unit,
+        catalog: orderedCatalog,
+        registry: new UnitRegistry(),
+        viewer: VIEWERS.all,
+        clock: NOV,
+        manifest: fx.manifest,
+        params,
+      });
+    };
+
+    // Valid closed-domain equality, inequality, IN set, contains substring, NULL check, and open string column pass.
+    assert.equal(checkWhere("job_level = 'P7'").ok, true);
+    assert.equal(checkWhere("job_level != 'P5'").ok, true);
+    assert.equal(checkWhere("job_level IN ('P6', 'P7')").ok, true);
+    assert.equal(checkWhere("contains(job_level, 'P')").ok, true);
+    assert.equal(checkWhere("job_level IS NOT NULL").ok, true);
+    assert.equal(checkWhere("org_name = '任意组织名'").ok, true);
+
+    // Invalid literal in eq, reversed eq, neq, in_set, and CASE WHEN are rejected with DOMAIN_VIOLATION.
+    for (const bad of [
+      "job_level = 'P9'",
+      "'P9' = job_level",
+      "job_level != '不存在职级'",
+      "job_level IN ('P6', 'P9')",
+      "CASE WHEN job_level = 'M9' THEN 1 ELSE 0 END = 1",
+    ]) {
+      const res = checkWhere(bad);
+      assert.equal(res.ok, false, `expected DOMAIN_VIOLATION for ${bad}`);
+      assert.ok(
+        !res.ok && res.diagnostics.some((d) => d.code === "DOMAIN_VIOLATION"),
+        `expected DOMAIN_VIOLATION for ${bad}, got ${JSON.stringify(!res.ok && res.diagnostics)}`,
+      );
+      if (!res.ok) {
+        const diag = res.diagnostics.find((d) => d.code === "DOMAIN_VIOLATION")!;
+        assert.equal(diag.disposition, "retry_with_fix");
+        assert.ok(diag.suggestion.includes("P7"));
+      }
+    }
+
+    // Resolved string and string_list params (both explicit and default) are checked against the closed domain too.
+    const badDefaultParam = checkWhere("job_level = param(lv)", [
+      { name: "lv", type: "string", title: "职级", default: "P9" },
+    ]);
+    assert.equal(badDefaultParam.ok, false);
+    assert.ok(
+      !badDefaultParam.ok && badDefaultParam.diagnostics.some((d) => d.code === "DOMAIN_VIOLATION"),
+    );
+
+    const badParam = checkWhere(
+      "job_level = param(lv)",
+      [{ name: "lv", type: "string", title: "职级", default: "P6" }],
+      { lv: "P9" },
+    );
+    assert.equal(badParam.ok, false);
+    assert.ok(!badParam.ok && badParam.diagnostics.some((d) => d.code === "DOMAIN_VIOLATION"));
+
+    const badListParam = checkWhere(
+      "job_level IN (param(lvs))",
+      [{ name: "lvs", type: "string_list", title: "职级列表", default: ["P6"] }],
+      { lvs: ["P6", "M9"] },
+    );
+    assert.equal(badListParam.ok, false);
+    assert.ok(
+      !badListParam.ok && badListParam.diagnostics.some((d) => d.code === "DOMAIN_VIOLATION"),
+    );
+
+    const okListParam = checkWhere(
+      "job_level IN (param(lvs))",
+      [{ name: "lvs", type: "string_list", title: "职级列表", default: ["P6"] }],
+      { lvs: ["P6", "P7"] },
+    );
+    assert.equal(okListParam.ok, true);
+
+    // Passing explicit `{ lv: undefined }` falls back to default and MUST NOT bypass DOMAIN_VIOLATION.
+    const undefOverride = checkWhere(
+      "job_level = param(lv)",
+      [{ name: "lv", type: "string", title: "职级", default: "P9" }],
+      { lv: undefined },
+    );
+    assert.equal(undefOverride.ok, false);
+    assert.ok(
+      !undefOverride.ok && undefOverride.diagnostics.some((d) => d.code === "DOMAIN_VIOLATION"),
+    );
+
+    // Misusing a `dimensions` param in a row expression emits TYPE_MISMATCH only (no spurious DOMAIN_VIOLATION).
+    const dimInExpr = compileHybridUnit({
+      id: "dim_in_expr",
+      title: "误用维度参数",
+      version: "1",
+      status: "draft",
+      space: "personal",
+      params: [{ name: "dims", type: "dimensions", title: "维度", default: ["org_name"] }],
+      steps: [
+        { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+        { id: "f", op: "filter", from: "s", where: "job_level = param(dims)" },
+        {
+          id: "a",
+          op: "aggregate",
+          from: "f",
+          by: ["org_name"],
+          measures: { hc: { op: "count" } },
+        },
+      ],
+      output: "a",
+    });
+    const dimRes = typeCheck({
+      unit: dimInExpr,
+      catalog: orderedCatalog,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest: fx.manifest,
+    });
+    assert.equal(dimRes.ok, false);
+    if (!dimRes.ok) {
+      assert.ok(dimRes.diagnostics.some((d) => d.code === "TYPE_MISMATCH"));
+      assert.ok(!dimRes.diagnostics.some((d) => d.code === "DOMAIN_VIOLATION"));
+    }
+
+    // Unauthorized viewers probing a sensitive ordered_values column must NEVER receive its title or enum list.
+    const sensitiveCatalog = defineCatalog({
+      sources: {
+        ...orderedCatalog.sources,
+        staff_snapshot: {
+          ...orderedCatalog.sources.staff_snapshot!,
+          columns: {
+            ...orderedCatalog.sources.staff_snapshot!.columns,
+            perf_rating: {
+              ...orderedCatalog.sources.staff_snapshot!.columns.perf_rating!,
+              title: "机密绩效评级",
+              sensitivity: ["restricted_perf"],
+              ordered_values: ["S", "A", "B", "C"],
+            },
+          },
+        },
+      },
+    });
+    const probe = compileHybridUnit({
+      id: "probe_sensitive_domain",
+      title: "探测受限列词表",
+      version: "1",
+      status: "draft",
+      space: "personal",
+      params: [],
+      steps: [
+        { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+        { id: "f", op: "filter", from: "s", where: "perf_rating = 'probe'" },
+        {
+          id: "a",
+          op: "aggregate",
+          from: "f",
+          by: ["org_name"],
+          measures: { hc: { op: "count" } },
+        },
+      ],
+      output: "a",
+    });
+    const probeRes = typeCheck({
+      unit: probe,
+      catalog: sensitiveCatalog,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest: fx.manifest,
+    });
+    assert.equal(probeRes.ok, false);
+    if (!probeRes.ok) {
+      assert.ok(probeRes.diagnostics.some((d) => d.code === "SENSITIVITY_UNAUTHORIZED"));
+      assert.ok(!probeRes.diagnostics.some((d) => d.code === "DOMAIN_VIOLATION"));
+      assert.ok(!JSON.stringify(probeRes.diagnostics).includes("机密绩效评级"));
+    }
+
+    // No-op rename `{ column: "org_name", as: "org_name" }` alongside param(group_by) deduplicates cleanly.
+    const noopAlias = compileHybridUnit({
+      id: "noop_alias_select",
+      title: "同名重命名去重",
+      version: "1",
+      status: "draft",
+      space: "personal",
+      params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: ["org_name"] }],
+      steps: [
+        { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+        {
+          id: "a",
+          op: "aggregate",
+          from: "s",
+          by: ["param(group_by)"],
+          measures: { hc: { op: "count" } },
+        },
+        {
+          id: "out",
+          op: "select",
+          from: "a",
+          cols: ["param(group_by)", { column: "org_name", as: "org_name", title: "组织" }, "hc"],
+        },
+      ],
+      output: "out",
+    });
+    const noopRes = typeCheck({
+      unit: noopAlias,
+      catalog: orderedCatalog,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: NOV,
+      manifest: fx.manifest,
+    });
+    assert.equal(noopRes.ok, true);
+  });
 });

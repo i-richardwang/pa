@@ -180,7 +180,7 @@ export function resolveDimensionParam(
   if (def.type !== "dimensions") {
     fail(
       "PARAM_INVALID",
-      `参数「${paramName}」的类型是 ${def.type}，不能作为分组维度或关联键列表`,
+      `参数「${paramName}」的类型是 ${def.type}，不能作为分组维度、关联键或输出列列表`,
       "将该参数类型声明为 dimensions",
     );
     return [];
@@ -299,6 +299,45 @@ export function absorb(use: ExprUse, own: ExprUse) {
 const isListParam = (def: ParamDef | undefined) =>
   def?.type === "string_list" || def?.type === "number_list";
 
+/** Concrete string value(s) from a string literal or resolved string/string_list parameter. */
+function extractDomainValues(e: Expr, ctx: Ctx, allowList = false): string[] | undefined {
+  if (e.kind === "lit") return typeof e.value === "string" ? [e.value] : undefined;
+  if (e.kind === "param") {
+    const def = ctx.defs.get(e.name);
+    if (def?.type !== "string" && !(allowList && def?.type === "string_list")) return undefined;
+    const value = own(ctx.resolvedParams, e.name);
+    if (typeof value === "string") return [value];
+    if (Array.isArray(value) && value.every((v): v is string => typeof v === "string"))
+      return value;
+  }
+  return undefined;
+}
+
+/** Rejects equality/set literals outside a column's closed `ordered_values` domain at compile time. */
+function checkClosedDomain(
+  ctx: Ctx,
+  fail: Fail,
+  rel: Scope,
+  col: ColumnType | undefined,
+  values: string[] | undefined,
+) {
+  if (!col?.ordered_values?.length || !values?.length) return;
+  if (col.scope_tag === "unreadable") return;
+  // Never leak restricted column titles or enum vocabularies to unauthorized viewers.
+  const granted = ctx.viewer.capabilities.sensitivities;
+  const relSens = "sensitivity" in rel && Array.isArray(rel.sensitivity) ? rel.sensitivity : [];
+  const required = [...col.sensitivity, ...relSens];
+  if (required.some((tag) => !granted.includes(tag))) return;
+  const allowed = new Set(col.ordered_values);
+  const invalid = [...new Set(values.filter((v) => !allowed.has(v)))];
+  if (invalid.length)
+    fail(
+      "DOMAIN_VIOLATION",
+      `字段「${col.title}」的封闭枚举域不包含「${invalid.join("」「")}」`,
+      `请从合法取值中选择：${col.ordered_values.join(" / ")}`,
+    );
+}
+
 /** `listSlot`: the expression is a member of `in_set.values`, the only slot a list param fits. */
 export function checkExpr(
   ctx: Ctx,
@@ -321,7 +360,7 @@ export function checkExpr(
     fail(
       "TYPE_MISMATCH",
       `维度列表参数「${e.name}」不能用于行级表达式`,
-      "dimensions 参数只能用于 aggregate / survey_summarize 的 by 或 join 的 on",
+      "dimensions 参数只能用于 aggregate / survey_summarize 的 by、join 的 on 或 select 的 cols",
     );
   else if (e.kind === "param" && !listSlot && isListParam(ctx.defs.get(e.name)))
     fail(
@@ -352,11 +391,37 @@ export function checkExpr(
   else if (e.kind === "binary") {
     if (!compatible(first, e.left, second, e.right))
       fail("TYPE_MISMATCH", `比较运算两侧类型不一致（${first} 与 ${second}）`);
+    else if (e.op === "eq" || e.op === "neq") {
+      if (e.left.kind === "col")
+        checkClosedDomain(
+          ctx,
+          fail,
+          rel,
+          own(rel.columns, e.left.name),
+          extractDomainValues(e.right, ctx),
+        );
+      if (e.right.kind === "col")
+        checkClosedDomain(
+          ctx,
+          fail,
+          rel,
+          own(rel.columns, e.right.name),
+          extractDomainValues(e.left, ctx),
+        );
+    }
   } else if (e.kind === "unary" && e.op === "not")
     want(kids, (t) => t === "boolean", "「非」运算的参数必须是布尔条件");
   else if (e.kind === "in_set") {
     if (!kids.slice(1).every((t, i) => compatible(first, e.arg, t, e.values[i]!)))
       fail("TYPE_MISMATCH", "集合成员类型与字段类型不一致");
+    else if (e.arg.kind === "col")
+      checkClosedDomain(
+        ctx,
+        fail,
+        rel,
+        own(rel.columns, e.arg.name),
+        e.values.flatMap((v) => extractDomainValues(v, ctx, true) ?? []),
+      );
   } else if (e.kind === "date_diff" || e.kind === "date_trunc" || e.kind === "extract") {
     if (!kids.every((t, i) => t === "null" || dateCompatible(t, children[i]!)))
       fail("TYPE_MISMATCH", `${e.kind} 的参数必须是日期`);

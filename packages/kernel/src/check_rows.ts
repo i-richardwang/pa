@@ -17,6 +17,7 @@ import {
   rejectCrossEntity,
   relabelViolation,
   remapDeps,
+  resolveDimensionParam,
   scopeOf,
   taint,
   union,
@@ -70,9 +71,29 @@ export function checkFilter(ctx: Ctx, node: FilterNode, input: RelationType): Ch
 /** Pure projection / rename: it cannot branch on, deduplicate by or copy a value, so taint is kept. */
 export function checkSelect(ctx: Ctx, node: SelectNode, input: RelationType): CheckedNode {
   const fail = at(ctx, node.id);
+  const dynamic = resolveDimensionParam(ctx, fail, node.columns_param);
+  const staticPassthrough = new Set(
+    node.columns
+      .filter((item) => item.as === undefined || item.as === item.column)
+      .map((item) => item.column),
+  );
+  const dynamicItems: SelectNode["columns"] = [];
+  for (const col of dynamic)
+    if (!staticPassthrough.has(col) && !dynamicItems.some((item) => item.column === col))
+      dynamicItems.push({ column: col });
+  const resolvedColumns = [...dynamicItems, ...node.columns];
+  if (resolvedColumns.length === 0)
+    fail(
+      "GRAPH_INVALID",
+      "select 步骤解析后不包含任何输出列",
+      "请在 cols 中至少保留一个静态列，或为 dimensions 参数传入非空列名列表",
+    );
+  const resolvedNode: SelectNode = node.columns_param
+    ? { ...node, columns: resolvedColumns }
+    : node;
   const columns: Record<string, ColumnType> = {};
   const projectedAs = new Map<string, string[]>();
-  for (const item of node.columns) {
+  for (const item of resolvedColumns) {
     const target = item.as ?? item.column;
     if (item.column.startsWith("__")) {
       fail(
@@ -113,7 +134,7 @@ export function checkSelect(ctx: Ctx, node: SelectNode, input: RelationType): Ch
       );
     const k_guard = guard && key ? { key, k: guard.k } : undefined;
     const type = { ...input, ...patch, primary_key: to(input.primary_key), k_guard };
-    return { node, input_types: [input], type };
+    return { node: resolvedNode, input_types: [input], type };
   }
   const lineage = input.drill_source;
   const groups = Object.entries(lineage?.output_to_group ?? {}).map(([o, g]) => [to(o), g]);
@@ -121,7 +142,11 @@ export function checkSelect(ctx: Ctx, node: SelectNode, input: RelationType): Ch
     lineage && groups.every(([o]) => o !== undefined)
       ? { ...lineage, output_to_group: Object.fromEntries(groups) }
       : undefined;
-  return { node, input_types: [input], type: { ...input, ...patch, drill_source: drill } };
+  return {
+    node: resolvedNode,
+    input_types: [input],
+    type: { ...input, ...patch, drill_source: drill },
+  };
 }
 
 export function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): CheckedNode {

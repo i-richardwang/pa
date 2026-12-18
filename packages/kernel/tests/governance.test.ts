@@ -1122,6 +1122,46 @@ describe("protocol syntax", () => {
       "b",
     );
   });
+
+  test("closed ordered_values domain rejects out-of-domain filter literals", () => {
+    const baseStaff = fx.catalog.sources.staff_snapshot!;
+    const orderedCatalog = defineCatalog({
+      sources: {
+        ...fx.catalog.sources,
+        staff_snapshot: {
+          ...baseStaff,
+          columns: {
+            ...baseStaff.columns,
+            job_level: {
+              ...baseStaff.columns.job_level!,
+              ordered_values: ["P5", "P6", "P7", "P8", "M1"],
+            },
+          },
+        },
+      },
+    });
+    const bad = compileHybridUnit({
+      id: "bad_domain_filter",
+      title: "非法枚举值筛选",
+      version: "1",
+      status: "draft",
+      space: "personal",
+      steps: [
+        { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+        { id: "f", op: "filter", from: "s", where: "job_level = 'P99'" },
+        { id: "a", op: "aggregate", from: "f", by: ["org_name"], measures: { n: { op: "count" } } },
+      ],
+    });
+    const res = typeCheck({
+      unit: bad,
+      catalog: orderedCatalog,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: { kind: "point", at: "2026-11" },
+      manifest: fx.manifest,
+    });
+    expectCode(res, "DOMAIN_VIOLATION", "f");
+  });
 });
 
 describe("diagnostic coverage", () => {

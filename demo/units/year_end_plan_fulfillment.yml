@@ -55,7 +55,17 @@ steps:
       headcount_variance:
         expr: "planned_headcount - active_headcount"
         title: 编制缺口
-output: fulfillment
+  - id: projected
+    label: 输出干净的编制达成结果列
+    op: select
+    from: fulfillment
+    cols:
+      - param(group_by)
+      - active_headcount
+      - planned_headcount
+      - fulfillment_rate
+      - headcount_variance
+output: projected
 assertions:
   - id: product_tech_2025_11_vs_dec_plan
     description: 2025 年 11 月产品与技术事业部对比 2025 年 12 月编制达成率约 96.24%
