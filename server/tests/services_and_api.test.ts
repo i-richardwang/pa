@@ -190,7 +190,7 @@ test("glossary terms link only public kernel members and follow live governance"
     for (const member of ["employee_name", "perf_rating", "unknown_unit"])
       assert.throws(
         () => terms.create(admin, { name: member, definition: "x", members: [member] }),
-        /只能关联当前公开的数据源、字段或官方认证积木/,
+        /只能关联当前公开的数据源、字段或官方认证指标/,
       );
     assert.throws(
       () => terms.create(admin, { name: "在职人数", definition: "重复" }),
@@ -241,7 +241,7 @@ test("glossary terms link only public kernel members and follow live governance"
     });
     assert.throws(
       () => terms.update(admin, term.id, { definition: "仍关联已下线字段" }),
-      /只能关联当前公开的数据源、字段或官方认证积木/,
+      /只能关联当前公开的数据源、字段或官方认证指标/,
     );
   }));
 

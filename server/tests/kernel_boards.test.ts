@@ -200,7 +200,7 @@ test("shared boards hold only shared artifacts and never disclose tiles a viewer
         tiles: [{ kind: "artifact", artifact_id: personal, layout: layout() }],
       }),
       409,
-      /共享画布不能包含私有卡片《私有卡片》/,
+      /共享看板不能包含私有视图《私有卡片》/,
     );
     const privateBoard = await boards.create(admin, {
       title: "草稿",
@@ -209,7 +209,7 @@ test("shared boards hold only shared artifacts and never disclose tiles a viewer
     await rejectsWith(
       boards.update(admin, privateBoard.id, { visibility: "shared" }),
       409,
-      /共享画布不能包含私有卡片/,
+      /共享看板不能包含私有视图/,
     );
 
     const board = await boards.create(admin, {
@@ -409,14 +409,14 @@ test("report boards enforce fully locked tiles on create and update", () =>
         tiles: [{ kind: "artifact", artifact_id: live, layout: layout() }],
       }),
       409,
-      /三项全锁定/,
+      /定格快照/,
     );
     const dashboard = await boards.create(admin, {
       title: "动态看板",
       preset: "dashboard",
       tiles: [{ kind: "artifact", artifact_id: live, layout: layout() }],
     });
-    await rejectsWith(boards.update(admin, dashboard.id, { preset: "report" }), 409, /三项全锁定/);
+    await rejectsWith(boards.update(admin, dashboard.id, { preset: "report" }), 409, /定格快照/);
 
     const report = await boards.create(admin, {
       title: "合规定稿",
@@ -432,7 +432,7 @@ test("report boards enforce fully locked tiles on create and update", () =>
         ],
       }),
       409,
-      /三项全锁定/,
+      /定格快照/,
     );
   }));
 

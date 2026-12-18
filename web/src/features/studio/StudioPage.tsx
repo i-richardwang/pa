@@ -468,15 +468,17 @@ export function StudioPage({
         aria-label="卡片舞台"
         className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto"
       >
-        <StudioScopeBar
-          busy={stageBusy}
-          drillTrail={drillTrail}
-          onDrillBack={handleDrillBack}
-          onFiltersChange={handleFiltersChange}
-          onOrgOverrideChange={handleOrgOverrideChange}
-          orgOverride={orgOverride}
-          payload={stage}
-        />
+        {stage || orgOverride ? (
+          <StudioScopeBar
+            busy={stageBusy}
+            drillTrail={drillTrail}
+            onDrillBack={handleDrillBack}
+            onFiltersChange={handleFiltersChange}
+            onOrgOverrideChange={handleOrgOverrideChange}
+            orgOverride={orgOverride}
+            payload={stage}
+          />
+        ) : null}
 
         {launchError ? (
           <Alert variant="error">

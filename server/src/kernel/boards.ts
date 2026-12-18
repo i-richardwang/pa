@@ -288,7 +288,7 @@ export class KernelBoardService {
     if (input.tiles) {
       const ids = input.tiles.flatMap((t) => (t.id ? [t.id] : []));
       if (ids.some((id) => !known.has(id)))
-        throw kernelErrors.validation("瓦片 id 只能引用本画布已有的瓦片，新瓦片请省略 id");
+        throw kernelErrors.validation("瓦片 id 只能引用本看板已有的瓦片，新瓦片请省略 id");
       if (new Set(ids).size !== ids.length) throw kernelErrors.validation("瓦片 id 不能重复");
     }
     if (input.tiles || nextVisibility !== board.visibility || nextPreset !== board.preset)
@@ -344,7 +344,7 @@ export class KernelBoardService {
       if (tile.kind !== "artifact") continue;
       const artifact = this.kernel.store.findArtifact(principal, tile.artifact_id);
       if (!artifact || artifact.archived_at)
-        throw kernelErrors.conflict("画布包含已归档或无权访问的卡片，请移除后再定稿");
+        throw kernelErrors.conflict("看板包含已归档或无权访问的视图，请移除后再定稿");
       if (fullyLocked(artifact) || copies.has(artifact.id)) continue;
       const card = ranCard(
         await this.kernel.runArtifactCard(principal, { artifact_id: artifact.id }),
@@ -367,7 +367,7 @@ export class KernelBoardService {
         liveTileSnapshot.length !== initialTileSnapshot.length ||
         liveTileSnapshot.some((entry, index) => entry !== initialTileSnapshot[index])
       )
-        throw kernelErrors.conflict("画布在定稿期间发生并发修改，请刷新后重试");
+        throw kernelErrors.conflict("看板在定稿期间发生并发修改，请刷新后重试");
 
       for (const { artifact, card } of copies.values()) {
         const currentArtifact = this.kernel.store.findArtifact(principal, artifact.id);
@@ -376,7 +376,7 @@ export class KernelBoardService {
           currentArtifact.archived_at ||
           !sameArtifactPins(currentArtifact, artifact)
         )
-          throw kernelErrors.conflict("画布卡片在定稿期间发生并发修改或已归档，请刷新后重试");
+          throw kernelErrors.conflict("看板视图在定稿期间发生并发修改或已归档，请刷新后重试");
         const run = this.kernel.store.getRun(principal, card.run_id);
         const { unit, view_spec } =
           artifact.owner_id !== principal.userId || run.view_spec
@@ -429,7 +429,7 @@ export class KernelBoardService {
         if (tile.kind !== "artifact") continue;
         const finalArtifact = this.kernel.store.findArtifact(principal, tile.artifact_id);
         if (!finalArtifact || finalArtifact.archived_at || !fullyLocked(finalArtifact))
-          throw kernelErrors.conflict("定稿画布仍存在未锁定或已失效的卡片，请刷新后重试");
+          throw kernelErrors.conflict("定稿汇报仍存在未锁定或已失效的视图，请刷新后重试");
       }
       this.db
         .prepare(
@@ -526,7 +526,7 @@ export class KernelBoardService {
         (t) => t.id === tile.id,
       );
       if (liveTile?.kind !== "artifact" || liveTile.artifact_id !== artifact.id)
-        throw kernelErrors.conflict("画布瓦片在升级期间发生并发修改，请刷新后重试");
+        throw kernelErrors.conflict("看板视图在升级期间发生并发修改，请刷新后重试");
       const liveArtifact = this.kernel.store.findArtifact(principal, artifact.id);
       if (!liveArtifact || liveArtifact.archived_at || !sameArtifactPins(liveArtifact, artifact))
         throw kernelErrors.conflict("卡片锁定状态在升级期间发生并发修改，请刷新后重试");
@@ -651,7 +651,7 @@ export class KernelBoardService {
         "SELECT * FROM kernel_board WHERE id = ? AND (owner_id = ? OR (visibility = 'shared' AND archived_at IS NULL))",
       )
       .get(boardId, principal.userId) as Record<string, unknown> | undefined | null;
-    if (!row) throw kernelErrors.notFound("画布不存在或无权访问");
+    if (!row) throw kernelErrors.notFound("看板不存在或无权访问");
     return toBoard(row);
   }
 
@@ -662,8 +662,8 @@ export class KernelBoardService {
   ): BoardRecord {
     const board = this.readable(principal, boardId);
     if (board.owner_id !== principal.userId)
-      throw kernelErrors.forbidden("只有画布所有者可以修改该画布");
-    if (board.archived_at && !allowArchived) throw kernelErrors.conflict("画布已归档，无法修改");
+      throw kernelErrors.forbidden("只有看板所有者可以修改该看板");
+    if (board.archived_at && !allowArchived) throw kernelErrors.conflict("看板已归档，无法修改");
     return board;
   }
 
@@ -676,8 +676,8 @@ export class KernelBoardService {
     const tile = this.tilesOf([board.id])
       .get(board.id)
       ?.find((t) => t.id === tileId);
-    if (!tile) throw kernelErrors.notFound("画布瓦片不存在");
-    if (tile.kind !== "artifact") throw kernelErrors.validation("只有卡片瓦片可以运行");
+    if (!tile) throw kernelErrors.notFound("看板视图不存在");
+    if (tile.kind !== "artifact") throw kernelErrors.validation("只有视图瓦片可以运行");
     const artifact = this.kernel.store.findArtifact(principal, tile.artifact_id);
     if (!artifact) throw kernelErrors.notFound(UNAVAILABLE_TILE);
     return { tile, artifact };
@@ -702,16 +702,16 @@ export class KernelBoardService {
     for (const tile of tiles) {
       if (tile.kind !== "artifact") continue;
       const artifact = this.kernel.store.findArtifact(principal, tile.artifact_id);
-      if (!artifact) throw kernelErrors.notFound(`分析卡片「${tile.artifact_id}」不存在或无权访问`);
+      if (!artifact) throw kernelErrors.notFound(`分析视图「${tile.artifact_id}」不存在或无权访问`);
       if (artifact.archived_at)
-        throw kernelErrors.conflict(`卡片《${artifact.title}》已归档，不能放入画布`);
+        throw kernelErrors.conflict(`视图《${artifact.title}》已归档，不能放入看板`);
       if (boardVisibility === "shared" && artifact.visibility === "private")
         throw kernelErrors.conflict(
-          `共享画布不能包含私有卡片《${artifact.title}》；请先将该卡片另存为共享卡片，或将画布设为私有`,
+          `共享看板不能包含私有视图《${artifact.title}》；请先将该视图另存为团队共享，或将看板设为仅自己可见`,
         );
       if (boardPreset === "report" && !fullyLocked(artifact))
         throw kernelErrors.conflict(
-          "定稿汇报画布只能包含三项全锁定的卡片；请先在工作台以固定版本与固定时点保存，或在动态画布整理后使用「冻结为汇报」",
+          "定稿汇报只能包含「定格快照」视图（口径、数据版本与观察时点均锁定）；请在探索页以定格快照保存，或在经营看板整理后使用「冻结为汇报」",
         );
     }
   }
