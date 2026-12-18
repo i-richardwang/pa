@@ -26,6 +26,7 @@ export {
   artifactRunInput,
   auditOverviewInput,
   crystallizeInput,
+  dimensionValuesInput,
   discoverInput,
   KernelService,
   manageArtifactsInput,

@@ -1514,3 +1514,103 @@ test(
       assert.equal(changed.payload.view_spec?.metrics[0]?.params?.hire_year, 2026);
     }),
 );
+
+test(
+  "rerunCard org_override narrows/resets within caller grant and listDimensionValues stays governed",
+  { timeout: 60_000 },
+  () =>
+    withDemoService(async ({ service }) => {
+      // Admin narrows active_headcount via org_override, then resets back to full grant.
+      const narrowed = ok(
+        await service.analyze(
+          ADMIN,
+          { mode: "certified", unit_id: "active_headcount", clock: "2026-11" },
+          { org_override: { kind: "scoped", organizations: ["产品与技术事业部"] } },
+        ),
+      );
+      assert.equal(narrowed.rows.length, 1);
+      assert.equal(narrowed.rows[0]?.organization_name?.value, "产品与技术事业部");
+
+      // Without explicit org_override, rerun preserves the saved org narrowing.
+      const kept = await service.rerunCard(ADMIN, {
+        run_id: narrowed.run_id,
+        clock: "2026-10",
+      });
+      assert.ok(kept.ok);
+      assert.equal(kept.payload.rows.length, 1);
+
+      // Explicit org_override: { kind: "all" } resets Admin back to full grant.
+      const reset = await service.rerunCard(
+        ADMIN,
+        { run_id: narrowed.run_id },
+        { org_override: { kind: "all" } },
+      );
+      assert.ok(reset.ok);
+      assert.equal(reset.payload.rows.length, 3);
+
+      // Scoped viewer passing org_override: { kind: "all" } NEVER escapes their own org grant.
+      const viewerRun = ok(
+        await service.analyze(ANALYST_PRODUCT_TECH, {
+          mode: "certified",
+          unit_id: "active_headcount",
+          clock: "2026-11",
+        }),
+      );
+      const viewerReset = await service.rerunCard(
+        ANALYST_PRODUCT_TECH,
+        { run_id: viewerRun.run_id },
+        { org_override: { kind: "all" } },
+      );
+      assert.ok(viewerReset.ok);
+      assert.equal(viewerReset.payload.rows.length, 1);
+      assert.equal(viewerReset.payload.rows[0]?.organization_name?.value, "产品与技术事业部");
+
+      // Governed dimension candidate values: ordered_values, RLS, PII fail-closed, strict_anonymous safe_slice.
+      const levels = await service.listDimensionValues(ADMIN, {
+        source_ids: ["employee_snapshot"],
+        column: "job_level_band",
+      });
+      assert.deepEqual(levels, ["初级", "中级", "高级", "专家", "管理"]);
+
+      const cities = await service.listDimensionValues(ADMIN, {
+        source_ids: ["employee_snapshot"],
+        column: "work_location",
+      });
+      assert.ok(cities.includes("上海"));
+      assert.ok(cities.length >= 2);
+
+      const scopedOrgs = await service.listDimensionValues(ANALYST_PRODUCT_TECH, {
+        source_ids: ["employee_snapshot"],
+        column: "organization_name",
+      });
+      assert.deepEqual(scopedOrgs, ["产品与技术事业部"]);
+
+      // PII and identity columns fail closed to empty.
+      assert.deepEqual(
+        await service.listDimensionValues(DETAIL_ANALYST, {
+          source_ids: ["employee_snapshot"],
+          column: "employee_name",
+        }),
+        [],
+      );
+      assert.deepEqual(
+        await service.listDimensionValues(ADMIN, {
+          source_ids: ["employee_snapshot"],
+          column: "employee_id",
+        }),
+        [],
+      );
+
+      // Strict anonymous enforces safe_slice_dimensions.
+      const q12Unsafe = await service.listDimensionValues(ADMIN, {
+        source_ids: ["employee_snapshot", "q12_survey"],
+        column: "work_location",
+      });
+      assert.deepEqual(q12Unsafe, []);
+      const q12Safe = await service.listDimensionValues(ADMIN, {
+        source_ids: ["employee_snapshot", "q12_survey"],
+        column: "job_family_name",
+      });
+      assert.ok(q12Safe.length >= 2);
+    }),
+);

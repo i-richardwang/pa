@@ -8,15 +8,47 @@ import type {
   ViewChart,
 } from "../components/ViewModels.ts";
 
+export interface CompileCrystalChartOptions {
+  /** Override active measure column key. */
+  measureKey?: string;
+  /** For large categorical rankings (> 15 rows), show every row instead of Top 15. */
+  showAllCategories?: boolean;
+  /** For multi-clock trends with > 8 groups, explicit selected group names (capped at 8). */
+  selectedSeries?: readonly string[];
+}
+
 export interface CompiledCrystalChart {
   chart: ViewChart<"line" | "bar">;
   measureOptions: OutputColumn[];
   activeMeasureKey?: string;
+  /** Total category count when categorical ranking exceeds the default top window. */
+  totalCategories?: number;
+  /** Number of categories currently plotted. */
+  shownCategories?: number;
+  /** All available trend series names when multi-clock groups exceed the default cap. */
+  allSeriesNames?: string[];
+  /** Currently plotted trend series names. */
+  selectedSeriesNames?: string[];
 }
 
-const MAX_SERIES = 8;
-const MAX_CATEGORICAL_ROWS = 20;
+export interface CompiledCrystalMatrix {
+  rowDim: OutputColumn;
+  colDim: OutputColumn;
+  measureOptions: OutputColumn[];
+  activeMeasure: OutputColumn;
+  colLabels: string[];
+  rows: {
+    label: string;
+    cells: { cell: KernelCell | undefined; rowIndex: number }[];
+  }[];
+}
+
+export const MAX_TREND_SERIES = 8;
+export const DEFAULT_TREND_SERIES = 6;
+export const DEFAULT_TOP_CATEGORIES = 15;
+const MAX_GROUPED_BAR_CATEGORIES = 12;
 const MAX_MULTI_MEASURES = 4;
+const MAX_MATRIX_COLUMNS = 24;
 
 function formatOf(column: OutputColumn): { format: ColumnFormat; decimals?: number } {
   switch (column.quantity) {
@@ -78,12 +110,31 @@ function orderedClocks(payload: CrystalBoxPayload, clockKey: string): string[] {
   return ordered.filter((c) => present.has(c));
 }
 
+function safeAdditiveTotal(
+  payload: CrystalBoxPayload,
+  indices: readonly number[],
+  measure: OutputColumn,
+): number | undefined {
+  if (measure.quantity !== "stock" && measure.quantity !== "flow") return undefined;
+  if (payload.meta.suppressed_cell_count > 0) return undefined;
+  const notices = payload.narrative.caliber.notices;
+  if (notices.some((n) => n.includes("隐藏") || n.includes("匿名"))) return undefined;
+  let sum = 0;
+  for (const r of indices) {
+    const val = numericOf(payload.rows[r]?.[measure.key]);
+    if (val === null) return undefined;
+    sum += val;
+  }
+  return sum;
+}
+
 function compileMultiClock(
   payload: CrystalBoxPayload,
   clockKey: string,
   dims: OutputColumn[],
   measures: OutputColumn[],
   measureKey?: string,
+  selectedSeries?: readonly string[],
 ): CompiledCrystalChart | null {
   const clocks = orderedClocks(payload, clockKey);
   if (clocks.length < 2) return null;
@@ -139,20 +190,49 @@ function compileMultiClock(
   const active = measures.find((m) => m.key === measureKey) ?? measures[0]!;
   const seenGroups = new Set<string>();
   const rawGroups: string[] = [];
+  const latestByGroup = new Map<string, { clockPos: number; value: number }>();
   for (const row of payload.rows) {
     const name = labelOf(row[dim.key]);
     if (!seenGroups.has(name)) {
       seenGroups.add(name);
       rawGroups.push(name);
     }
+    const clk = row[clockKey]?.value;
+    const cPos = typeof clk === "string" ? clockIndex.get(clk) : undefined;
+    const val = numericOf(row[active.key]);
+    if (cPos !== undefined && val !== null) {
+      const prev = latestByGroup.get(name);
+      if (!prev || cPos >= prev.clockPos) latestByGroup.set(name, { clockPos: cPos, value: val });
+    }
   }
-  const groups = dim.ordered_values?.length
+  if (rawGroups.length === 0) return null;
+
+  const allGroups = dim.ordered_values?.length
     ? rawGroups.toSorted(
         (a, b) => orderRank(dim.ordered_values, a) - orderRank(dim.ordered_values, b),
       )
-    : rawGroups;
+    : rawGroups.length > MAX_TREND_SERIES
+      ? rawGroups.toSorted((a, b) => {
+          const va = latestByGroup.get(a)?.value ?? Number.NEGATIVE_INFINITY;
+          const vb = latestByGroup.get(b)?.value ?? Number.NEGATIVE_INFINITY;
+          if (va !== vb) return vb - va;
+          return a.localeCompare(b, "zh-CN");
+        })
+      : rawGroups;
+
+  const crowded = allGroups.length > MAX_TREND_SERIES;
+  let groups: string[];
+  if (crowded) {
+    const picked = selectedSeries?.length
+      ? selectedSeries
+          .filter((name, i, arr) => seenGroups.has(name) && arr.indexOf(name) === i)
+          .slice(0, MAX_TREND_SERIES)
+      : [];
+    groups = picked.length > 0 ? picked : allGroups.slice(0, DEFAULT_TREND_SERIES);
+  } else {
+    groups = allGroups;
+  }
   const groupIndex = new Map(groups.map((name, i) => [name, i]));
-  if (groups.length === 0 || groups.length > MAX_SERIES) return null;
 
   const rows: ChartRow[] = clocks.map(() => ({}));
   const sourceRows: ChartSourceRow[] = clocks.map(() => ({ series: {} }));
@@ -196,6 +276,7 @@ function compileMultiClock(
     }),
     measureOptions: measures.length > 1 ? measures : [],
     activeMeasureKey: active.key,
+    ...(crowded && { allSeriesNames: allGroups, selectedSeriesNames: groups }),
   };
 }
 
@@ -204,8 +285,15 @@ function compileCategorical(
   dim: OutputColumn,
   measures: OutputColumn[],
   measureKey?: string,
+  showAllCategories = false,
 ): CompiledCrystalChart | null {
-  if (payload.rows.length < 2 || payload.rows.length > MAX_CATEGORICAL_ROWS) return null;
+  if (payload.rows.length < 2) return null;
+  const active = measures.find((m) => m.key === measureKey) ?? measures[0]!;
+  const singleMode =
+    measures.length === 1 ||
+    measures.length > MAX_MULTI_MEASURES ||
+    payload.rows.length > MAX_GROUPED_BAR_CATEGORIES;
+
   const rawIndices = payload.rows.map((_, i) => i);
   const indices = dim.ordered_values?.length
     ? rawIndices.toSorted(
@@ -213,23 +301,39 @@ function compileCategorical(
           orderRank(dim.ordered_values, labelOf(payload.rows[a]![dim.key])) -
           orderRank(dim.ordered_values, labelOf(payload.rows[b]![dim.key])),
       )
-    : rawIndices;
-  const categories: string[] = [];
+    : rawIndices.toSorted((a, b) => {
+        const va = numericOf(payload.rows[a]![active.key]);
+        const vb = numericOf(payload.rows[b]![active.key]);
+        if (va === null && vb === null)
+          return labelOf(payload.rows[a]![dim.key]).localeCompare(
+            labelOf(payload.rows[b]![dim.key]),
+            "zh-CN",
+          );
+        if (va === null) return 1;
+        if (vb === null) return -1;
+        if (va !== vb) return vb - va;
+        return labelOf(payload.rows[a]![dim.key]).localeCompare(
+          labelOf(payload.rows[b]![dim.key]),
+          "zh-CN",
+        );
+      });
+
   const seen = new Set<string>();
   for (const r of indices) {
     const name = labelOf(payload.rows[r]![dim.key]);
     if (seen.has(name)) return null;
     seen.add(name);
-    categories.push(name);
   }
 
-  const singleMode = measures.length === 1 || measures.length > MAX_MULTI_MEASURES;
   if (singleMode) {
-    const active = measures.find((m) => m.key === measureKey) ?? measures[0]!;
+    const truncated = !showAllCategories && indices.length > DEFAULT_TOP_CATEGORIES;
+    const visibleIndices = truncated ? indices.slice(0, DEFAULT_TOP_CATEGORIES) : indices;
+    const categories: string[] = [];
     const rows: ChartRow[] = [];
     const sourceRows: ChartSourceRow[] = [];
     let nonNull = 0;
-    for (const r of indices) {
+    for (const r of visibleIndices) {
+      categories.push(labelOf(payload.rows[r]![dim.key]));
       const val = numericOf(payload.rows[r]![active.key]);
       if (val !== null) nonNull++;
       rows.push({ s0: val });
@@ -237,6 +341,7 @@ function compileCategorical(
     }
     if (nonNull < 2) return null;
     const fmt = formatOf(active);
+    const total = safeAdditiveTotal(payload, indices, active);
     return {
       chart: buildHorizontalBarChart({
         categories,
@@ -244,6 +349,7 @@ function compileCategorical(
         sourceRows,
         categoryTitle: dim.title,
         format: fmt.format,
+        ...(total !== undefined && { total }),
         series: [
           {
             key: "s0",
@@ -258,9 +364,14 @@ function compileCategorical(
       }),
       measureOptions: measures.length > 1 ? measures : [],
       activeMeasureKey: active.key,
+      ...(indices.length > DEFAULT_TOP_CATEGORIES && {
+        totalCategories: indices.length,
+        shownCategories: visibleIndices.length,
+      }),
     };
   }
 
+  const categories = indices.map((r) => labelOf(payload.rows[r]![dim.key]));
   const axes = assignAxes(measures);
   const rows: ChartRow[] = [];
   const sourceRows: ChartSourceRow[] = [];
@@ -304,19 +415,113 @@ function compileCategorical(
 /** Compiles a `CrystalBoxPayload` into a native `@pa/result-view` chart when chart-worthy. */
 export function compileCrystalChart(
   payload: CrystalBoxPayload,
-  measureKey?: string,
+  measureKeyOrOptions?: string | CompileCrystalChartOptions,
 ): CompiledCrystalChart | null {
+  const options: CompileCrystalChartOptions =
+    typeof measureKeyOrOptions === "string"
+      ? { measureKey: measureKeyOrOptions }
+      : (measureKeyOrOptions ?? {});
   const measures = payload.columns.filter((c) => c.role === "measure" && c.scalar === "number");
   if (payload.rows.length < 2 || measures.length === 0) return null;
-  const preferredMeasure = measureKey ?? payload.primary_measure;
+  const preferredMeasure = options.measureKey ?? payload.primary_measure;
   const clockCol = payload.columns.find((c) => c.role === "clock");
   const dims = payload.columns.filter((c) => c.role === "dimension");
   if (clockCol) {
-    const multi = compileMultiClock(payload, clockCol.key, dims, measures, preferredMeasure);
+    const multi = compileMultiClock(
+      payload,
+      clockCol.key,
+      dims,
+      measures,
+      preferredMeasure,
+      options.selectedSeries,
+    );
     if (multi) return multi;
     const clocks = orderedClocks(payload, clockCol.key);
     if (clocks.length > 1) return null;
   }
-  if (dims.length === 1) return compileCategorical(payload, dims[0]!, measures, preferredMeasure);
+  if (dims.length === 1)
+    return compileCategorical(
+      payload,
+      dims[0]!,
+      measures,
+      preferredMeasure,
+      options.showAllCategories,
+    );
   return null;
+}
+
+/** Compiles a single-clock 2-dimension result into an interactive 2D pivot matrix. */
+export function compileCrystalMatrix(
+  payload: CrystalBoxPayload,
+  measureKey?: string,
+): CompiledCrystalMatrix | null {
+  const measures = payload.columns.filter((c) => c.role === "measure" && c.scalar === "number");
+  const dims = payload.columns.filter((c) => c.role === "dimension");
+  if (payload.rows.length < 2 || dims.length !== 2 || measures.length === 0) return null;
+  const clockCol = payload.columns.find((c) => c.role === "clock");
+  if (clockCol && orderedClocks(payload, clockCol.key).length > 1) return null;
+
+  const [rowDim, colDim] = dims as [OutputColumn, OutputColumn];
+  const preferred = measureKey ?? payload.primary_measure;
+  const activeMeasure = measures.find((m) => m.key === preferred) ?? measures[0]!;
+
+  const rowSet = new Set<string>();
+  const rawRowLabels: string[] = [];
+  const colSet = new Set<string>();
+  const rawColLabels: string[] = [];
+  const lookup = new Map<string, { cell: KernelCell | undefined; rowIndex: number }>();
+  const rowSums = new Map<string, number>();
+
+  for (let i = 0; i < payload.rows.length; i++) {
+    const row = payload.rows[i]!;
+    const rLabel = labelOf(row[rowDim.key]);
+    const cLabel = labelOf(row[colDim.key]);
+    const key = `${rLabel}\u0000${cLabel}`;
+    if (lookup.has(key)) return null;
+    if (!rowSet.has(rLabel)) {
+      rowSet.add(rLabel);
+      rawRowLabels.push(rLabel);
+    }
+    if (!colSet.has(cLabel)) {
+      colSet.add(cLabel);
+      rawColLabels.push(cLabel);
+    }
+    const cell = row[activeMeasure.key];
+    lookup.set(key, { cell, rowIndex: i });
+    const val = numericOf(cell);
+    if (val !== null) rowSums.set(rLabel, (rowSums.get(rLabel) ?? 0) + val);
+  }
+
+  if (rawColLabels.length < 2 || rawColLabels.length > MAX_MATRIX_COLUMNS) return null;
+
+  const colLabels = colDim.ordered_values?.length
+    ? rawColLabels.toSorted(
+        (a, b) => orderRank(colDim.ordered_values, a) - orderRank(colDim.ordered_values, b),
+      )
+    : rawColLabels;
+
+  const rowLabels = rowDim.ordered_values?.length
+    ? rawRowLabels.toSorted(
+        (a, b) => orderRank(rowDim.ordered_values, a) - orderRank(rowDim.ordered_values, b),
+      )
+    : rawRowLabels.toSorted((a, b) => {
+        const sa = rowSums.get(a) ?? Number.NEGATIVE_INFINITY;
+        const sb = rowSums.get(b) ?? Number.NEGATIVE_INFINITY;
+        if (sa !== sb) return sb - sa;
+        return a.localeCompare(b, "zh-CN");
+      });
+
+  return {
+    rowDim,
+    colDim,
+    measureOptions: measures.length > 1 ? measures : [],
+    activeMeasure,
+    colLabels,
+    rows: rowLabels.map((label) => ({
+      label,
+      cells: colLabels.map(
+        (col) => lookup.get(`${label}\u0000${col}`) ?? { cell: undefined, rowIndex: -1 },
+      ),
+    })),
+  };
 }

@@ -5,6 +5,7 @@ import {
   FileCheckIcon,
   KeyRoundIcon,
   LayoutDashboardIcon,
+  LayoutGridIcon,
   PlusIcon,
   SettingsIcon,
   UserIcon,
@@ -16,6 +17,7 @@ export type PaletteItem =
   | { kind: "action"; id: string; label: string; path?: string; keywords?: readonly string[] }
   | { kind: "nav"; key: string; path: string; label: string }
   | { kind: "settings"; tab?: "account" | "keys"; label?: string }
+  | { kind: "view"; id: string; title: string; description: string; domain?: string }
   | { kind: "unit"; id: string; title: string; description: string }
   | { kind: "board"; id: string; title: string; preset: "dashboard" | "report" }
   | { kind: "artifact"; id: string; title: string };
@@ -27,6 +29,7 @@ export type PaletteGroup = {
 
 /** Searchable lists; `null` marks a list still loading. */
 export type PaletteSources = {
+  views?: ReadonlyArray<{ id: string; title: string; description: string; domain?: string }> | null;
   units?: ReadonlyArray<{ id: string; title: string; description: string }> | null;
   boards?: ReadonlyArray<{ id: string; title: string; preset: "dashboard" | "report" }> | null;
   artifacts?: ReadonlyArray<{ id: string; title: string }> | null;
@@ -41,6 +44,8 @@ export function itemText(item: PaletteItem): string {
       return `${item.label} ${item.path}`;
     case "settings":
       return item.label ?? (item.tab === "keys" ? "API 密钥 keys" : "账户设置");
+    case "view":
+      return `${item.title} ${item.id} ${item.domain ?? ""} ${item.description}`.trim();
     case "unit":
       return `${item.title} ${item.id} ${item.description}`.trim();
     case "board":
@@ -56,6 +61,7 @@ export function itemLabel(item: PaletteItem): string {
       return item.label;
     case "settings":
       return item.label ?? (item.tab === "keys" ? "API 密钥" : "账户信息");
+    case "view":
     case "unit":
     case "board":
     case "artifact":
@@ -71,6 +77,7 @@ export function itemKey(item: PaletteItem): string {
       return `nav:${item.key}`;
     case "settings":
       return `settings:${item.tab ?? "default"}`;
+    case "view":
     case "unit":
     case "board":
     case "artifact":
@@ -88,6 +95,8 @@ export function itemIcon(item: PaletteItem): React.ReactElement {
       if (item.tab === "keys") return <KeyRoundIcon />;
       if (item.tab === "account") return <UserIcon />;
       return <SettingsIcon />;
+    case "view":
+      return <LayoutGridIcon />;
     case "unit":
       return <BlocksIcon />;
     case "board":
@@ -105,6 +114,8 @@ export function itemHint(item: PaletteItem): string {
       return "页面";
     case "settings":
       return "设置";
+    case "view":
+      return "官方视图";
     case "unit":
       return "官方积木";
     case "board":
@@ -121,6 +132,8 @@ export function paletteItemPath(item: PaletteItem): string | null {
       return item.path ?? null;
     case "nav":
       return item.path;
+    case "view":
+      return `${SHELL_PATHS.studio}?view=${encodeURIComponent(item.id)}`;
     case "unit":
       return `${SHELL_PATHS.studio}?unit=${encodeURIComponent(item.id)}`;
     case "board":
@@ -160,6 +173,10 @@ export function buildPaletteGroups(
   ];
   const rawGroups: PaletteGroup[] = [
     { value: "快捷操作", items: quickActions },
+    {
+      value: "官方视图",
+      items: (sources?.views ?? []).map((view) => ({ kind: "view", ...view })),
+    },
     {
       value: "官方积木",
       items: (sources?.units ?? []).map((unit) => ({ kind: "unit", ...unit })),

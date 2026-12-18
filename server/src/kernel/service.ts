@@ -17,6 +17,8 @@ import {
   formatHybridUnit,
   KernelError,
   logicDigest,
+  OrgScopeSchema,
+  parseUnit,
   pinUnitCalls,
   policyMeet,
   resolveArtifactClock,
@@ -57,7 +59,9 @@ import type {
   KernelAuditOverview,
   KernelOrgDirectoryView,
   LiveGovernanceInfo,
+  OrgScope,
   ResolvedPins,
+  Scalar,
   ScopedOrgScope,
   WorkspaceSource,
   WorkspaceUnit,
@@ -286,6 +290,11 @@ export const rerunCardInput = z.strictObject({
   run_id: z.string().min(1),
   clock: clockInput.optional(),
   params: paramsInput,
+});
+export const dimensionValuesInput = z.strictObject({
+  source_ids: z.array(ident).min(1).max(20),
+  column: ident,
+  org_override: OrgScopeSchema.optional(),
 });
 
 export type AnalyzeSuccess = {
@@ -1091,9 +1100,17 @@ export class KernelService {
     return prepareView(ctx, edited, clock, latest);
   }
 
-  async analyze(principal: Principal, rawInput: unknown): Promise<AnalyzeResult> {
-    return this.audited<AnalyzeResult>(principal, { action: "analyze" }, async () => {
-      const ctx = await this.context(principal);
+  async analyze(
+    principal: Principal,
+    rawInput: unknown,
+    options?: { org_override?: OrgScope },
+  ): Promise<AnalyzeResult> {
+    const override =
+      options?.org_override !== undefined ? OrgScopeSchema.parse(options.org_override) : undefined;
+    const effective =
+      override?.kind === "scoped" ? narrowPrincipal(principal, override) : principal;
+    return this.audited<AnalyzeResult>(effective, { action: "analyze" }, async () => {
+      const ctx = await this.context(effective);
       let unit: AnalysisUnit;
       let clock: ClockSpec;
       let params: Record<string, unknown>;
@@ -1101,7 +1118,7 @@ export class KernelService {
       try {
         const input = analyzeInput.parse(unwrapJsonInput(rawInput, "input"));
         if (input.mode === "view") {
-          const composed = this.analyzeView(principal, ctx, input);
+          const composed = this.analyzeView(effective, ctx, input);
           let viewDiff: DiffSummary | undefined;
           if (composed.unit.status === "derived" && composed.unit.lineage) {
             const parent = ctx.registry.resolve(
@@ -1111,7 +1128,7 @@ export class KernelService {
             if (parent) viewDiff = summarizeDiff(diffUnits(parent, composed.unit, ctx.registry));
           }
           return this.execute(
-            principal,
+            effective,
             ctx,
             composed.unit,
             composed.view_spec.clock!,
@@ -1170,7 +1187,7 @@ export class KernelService {
         if (error instanceof KernelError) return rejected(error.diagnostics);
         throw error;
       }
-      return this.execute(principal, ctx, unit, clock, params, diff);
+      return this.execute(effective, ctx, unit, clock, params, diff);
     });
   }
 
@@ -1406,7 +1423,11 @@ export class KernelService {
    * (preserving any viewport org filter) and the run's publication vintage under live governance;
    * the recorded payload is never reused.
    */
-  async rerunCard(principal: Principal, rawInput: unknown): Promise<CardResult> {
+  async rerunCard(
+    principal: Principal,
+    rawInput: unknown,
+    options?: { org_override?: OrgScope },
+  ): Promise<CardResult> {
     return this.audited<CardResult>(
       principal,
       { action: "card_rerun", run_id: runIdOf(rawInput) },
@@ -1415,7 +1436,16 @@ export class KernelService {
         const run = this.store.getRun(principal, input.run_id);
         if (!run.governance)
           throw kernelErrors.conflict("历史运行记录缺少治理快照，请重新运行分析后再调整");
-        const scopedPrincipal = narrowPrincipal(principal, savedOrgFilters(run.governance));
+        const override =
+          options?.org_override !== undefined
+            ? OrgScopeSchema.parse(options.org_override)
+            : undefined;
+        const scopedPrincipal =
+          override !== undefined
+            ? override.kind === "scoped"
+              ? narrowPrincipal(principal, override)
+              : principal
+            : narrowPrincipal(principal, savedOrgFilters(run.governance));
         const ctx = await this.context(scopedPrincipal);
         const pkg =
           run.publication_version === ctx.pkg.manifest.vintage
@@ -1909,7 +1939,22 @@ export class KernelService {
    * saved mode, `pin_mode: "latest"` moves logic and vintage to latest, each override wins, and a
    * trial `clock` replaces the clock pin for this run only.
    */
-  async runArtifactCard(principal: Principal, rawInput: unknown): Promise<ArtifactRunResult> {
+  async runArtifactCard(
+    principal: Principal,
+    rawInput: unknown,
+    options?: { org_override?: OrgScope },
+  ): Promise<ArtifactRunResult> {
+    const override =
+      options?.org_override !== undefined ? OrgScopeSchema.parse(options.org_override) : undefined;
+    const effective =
+      override?.kind === "scoped" ? narrowPrincipal(principal, override) : principal;
+    return this.runArtifactCardScoped(effective, rawInput);
+  }
+
+  private async runArtifactCardScoped(
+    principal: Principal,
+    rawInput: unknown,
+  ): Promise<ArtifactRunResult> {
     const input = artifactRunInput.parse(unwrapJsonInput(rawInput, "input"));
     let trialClock: ClockSpec | undefined;
     try {
@@ -2080,6 +2125,129 @@ export class KernelService {
     );
     const visible = policyForViewer(pkg.catalog, pkg.policy, withoutDrilldown(viewer));
     return pkg.orgDirectory.visibleDirectory(principal, new Set(Object.keys(visible.sources)));
+  }
+
+  /**
+   * Governed candidate values for a filterable dimension across `source_ids`.
+   * Executes through the single `@pa/kernel` pipeline so RLS, `default_predicate`,
+   * `safe_slice_dimensions` and k-anonymity suppression are never bypassed.
+   */
+  async listDimensionValues(principal: Principal, rawInput: unknown): Promise<Scalar[]> {
+    const input = dimensionValuesInput.parse(unwrapJsonInput(rawInput, "input"));
+    const viewerPrincipal =
+      input.org_override?.kind === "scoped"
+        ? narrowPrincipal(principal, input.org_override)
+        : principal;
+    const ctx = await this.context(viewerPrincipal);
+    const { catalog, manifest } = ctx.pkg;
+    const visible = policyForViewer(catalog, ctx.policy, ctx.analysis);
+    const granted = new Set(ctx.viewer.capabilities.sensitivities);
+    const sources = [...new Set(input.source_ids)]
+      .map((id) => ({ id, spec: catalog.sources[id], vis: visible.sources[id] }))
+      .filter((entry) => entry.spec?.role !== "entity_survival");
+    if (!sources.length) return [];
+    let orderedValues: readonly string[] | undefined;
+    for (const { id, spec, vis } of sources) {
+      if (!spec || !vis) return [];
+      const col = spec.columns[input.column];
+      const colPolicy = vis.columns[input.column];
+      if (
+        !col ||
+        !colPolicy ||
+        col.pii ||
+        colPolicy.pii ||
+        col.identity ||
+        (col.scalar !== "string" && col.scalar !== "boolean") ||
+        colPolicy.sensitivity.some((tag) => !granted.has(tag))
+      )
+        return [];
+      if (
+        vis.privacy_tier === "strict_anonymous" &&
+        !safeSliceDimensions(spec, vis).includes(input.column)
+      )
+        return [];
+      if (!orderedValues && col.ordered_values?.length) orderedValues = col.ordered_values;
+      if (!Object.hasOwn(catalog.sources, id)) return [];
+    }
+    if (orderedValues) return [...orderedValues];
+    const probe =
+      sources.find((s) => s.vis?.privacy_tier === "strict_anonymous")?.spec ?? sources[0]!.spec!;
+    const time =
+      probe.role === "entity_event"
+        ? ({ mode: "all_history" } as const)
+        : ({ mode: "latest_on_or_before", point: { kind: "clock" } } as const);
+    const unit = parseUnit(
+      probe.privacy_tier === "strict_anonymous"
+        ? {
+            id: "dim_values_probe",
+            title: "维度候选取值",
+            version: "1",
+            status: "draft",
+            space: "personal",
+            params: [],
+            nodes: [
+              {
+                id: "agg",
+                op: "survey_summarize",
+                source: probe.id,
+                time,
+                group_by: [input.column],
+                measures: { n: { op: "count", title: "计数" } },
+              },
+            ],
+            output: "agg",
+          }
+        : {
+            id: "dim_values_probe",
+            title: "维度候选取值",
+            version: "1",
+            status: "draft",
+            space: "personal",
+            params: [],
+            nodes: [
+              { id: "base", op: "scan", source: probe.id, time },
+              {
+                id: "agg",
+                op: "aggregate",
+                input: "base",
+                group_by: [input.column],
+                measures: { n: { op: "count", title: "计数" } },
+              },
+            ],
+            output: "agg",
+          },
+    );
+    const run = await executeUnit({
+      instance: this.instance,
+      unit,
+      catalog,
+      policy: ctx.policy,
+      registry: ctx.registry,
+      viewer: ctx.analysis,
+      clock: { kind: "latest" },
+      manifest,
+      require_aggregated: true,
+    });
+    if (!run.ok) return [];
+    return run.result.rows
+      .flatMap((row) => {
+        const cell = row[input.column];
+        const count = row.n;
+        if (
+          !cell ||
+          cell.suppressed ||
+          !count ||
+          count.suppressed ||
+          (typeof cell.value !== "string" && typeof cell.value !== "boolean")
+        )
+          return [];
+        return [{ value: cell.value, count: typeof count.value === "number" ? count.value : 0 }];
+      })
+      .toSorted(
+        (a, b) => b.count - a.count || String(a.value).localeCompare(String(b.value), "zh-CN"),
+      )
+      .slice(0, 100)
+      .map((entry) => entry.value);
   }
 
   /** The `current` publication, its retained history and the governance the caller reads under. */

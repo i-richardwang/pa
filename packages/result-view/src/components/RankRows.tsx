@@ -1,3 +1,4 @@
+import { ChevronRight } from "lucide-react";
 import { RANK_ROW, themedColor } from "../chart_config.ts";
 import { formatSeriesValue } from "../compiler/format.ts";
 import type { ChartRecordPoint, ViewChart } from "./ViewModels.ts";
@@ -28,12 +29,16 @@ export function RankRows({
   maxHeight,
   onPointClick,
   canOpenPoint,
+  onLabelClick,
+  labelClickTitle,
 }: {
   chart: ViewChart;
   dark: boolean;
   maxHeight?: number;
   onPointClick?: (point: ChartRecordPoint) => void;
   canOpenPoint?: (point: ChartRecordPoint) => boolean;
+  onLabelClick?: (label: string) => void;
+  labelClickTitle?: string;
 }) {
   const rows = rankRows(chart);
   const { categoryTitle, total } = chart.model;
@@ -67,13 +72,32 @@ export function RankRows({
                 onClick={open}
               >
                 <td className={label}>
-                  <div
-                    className="truncate"
-                    style={{ width: RANK_ROW.labelColumn }}
-                    title={row.label}
-                  >
-                    {row.label}
-                  </div>
+                  {onLabelClick ? (
+                    <button
+                      type="button"
+                      title={labelClickTitle ? `${labelClickTitle}：${row.label}` : row.label}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onLabelClick(row.label);
+                      }}
+                      className="group inline-flex cursor-pointer items-center gap-1 rounded-sm border-0 bg-transparent p-0 text-left text-primary hover:text-interactive-base pa-focus"
+                      style={{ width: RANK_ROW.labelColumn }}
+                    >
+                      <span className="min-w-0 truncate">{row.label}</span>
+                      <ChevronRight
+                        aria-hidden="true"
+                        className="size-3 shrink-0 text-tertiary opacity-0 transition-opacity group-hover:opacity-100"
+                      />
+                    </button>
+                  ) : (
+                    <div
+                      className="truncate"
+                      style={{ width: RANK_ROW.labelColumn }}
+                      title={row.label}
+                    >
+                      {row.label}
+                    </div>
+                  )}
                 </td>
                 <td className="w-full py-2">
                   <div className="flex h-4">

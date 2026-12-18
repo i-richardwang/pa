@@ -12,24 +12,46 @@ import {
   type Scalar,
   TRUST_BADGE_LABEL,
   type TrustBadge,
+  type ViewFilter,
 } from "@pa/kernel/protocol";
 import {
   ArrowDown,
   ArrowUp,
   BarChart3,
+  Check,
   ChevronDown,
+  ChevronRight,
   CircleDot,
   Download,
   GitCompareArrows,
+  Grid3X3,
+  Layers,
   Maximize2,
   Minimize2,
+  Plus,
+  SlidersHorizontal,
   Sparkles,
   Table2,
   TrendingUp,
   X,
 } from "lucide-react";
-import { type FormEvent, type KeyboardEvent, useId, useMemo, useState } from "react";
-import { compileCrystalChart } from "../compiler/crystal_chart.ts";
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  compileCrystalChart,
+  compileCrystalMatrix,
+  type CompiledCrystalMatrix,
+  DEFAULT_TOP_CATEGORIES,
+  DEFAULT_TREND_SERIES,
+  MAX_TREND_SERIES,
+} from "../compiler/crystal_chart.ts";
 import {
   CLOCK_PLACEHOLDER,
   clockValue,
@@ -44,6 +66,7 @@ import {
   trendAnchor,
 } from "../compiler/crystal_live.ts";
 import { cellLabel } from "../compiler/format.ts";
+import { useDismiss } from "../theme/dismiss.ts";
 import { ActionButton } from "./ActionButton.tsx";
 import { ViewChartCanvas } from "./EChart.tsx";
 import { IconButton } from "./IconButton.tsx";
@@ -52,6 +75,12 @@ import { LoadingMark } from "./LoadingMark.tsx";
 export type { CrystalAgentHandoff };
 export type CrystalDrillCell = { coordinates: Record<string, Scalar>; clockLabel?: string };
 
+export interface CrystalDimensionOption {
+  key: string;
+  title: string;
+  ordered_values?: readonly string[];
+}
+
 export interface CrystalBoxCardProps {
   payload: CrystalBoxPayload;
   fullscreen?: boolean;
@@ -59,6 +88,18 @@ export interface CrystalBoxCardProps {
   onDrilldown?: (cell: CrystalDrillCell) => void;
   onEditParam?: (name: string, value: unknown) => void;
   onEditClock?: (clock: ClockSpec) => void;
+  /** Available Chinese grouping dimensions for this card; falls back to payload columns when omitted. */
+  dimensionOptions?: readonly CrystalDimensionOption[];
+  /** Unified group-by edit handler supporting both certified single metrics and multi-metric Views. */
+  onEditGroupBy?: (groupBy: string[]) => void;
+  /** Active view filters rendered as Chinese chips on the card. */
+  activeFilters?: readonly ViewFilter[];
+  onRemoveFilter?: (index: number) => void;
+  /** Enables clicking an org-hierarchy dimension value to drill into its next child level. */
+  drillableDimension?: { columnKey: string; nextTitle: string };
+  onDrillGroup?: (columnKey: string, value: string) => void;
+  /** Optional rich clock picker control (e.g. visual month/range picker supplied by the web console). */
+  clockControl?: ReactNode;
   /** A host request for this card is in flight; the current result stays on screen. */
   busy?: boolean;
   actionError?: string | null;
@@ -467,22 +508,106 @@ function compareCells(a: Scalar, b: Scalar, orderedValues?: readonly string[]): 
 function TableStage({
   payload,
   onDrill,
+  drillableDimension,
+  onDrillGroup,
 }: {
   payload: CrystalBoxPayload;
   onDrill?: (cell: CrystalDrillCell) => void;
+  drillableDimension?: { columnKey: string; nextTitle: string };
+  onDrillGroup?: (columnKey: string, value: string) => void;
 }) {
   const [sort, setSort] = useState<Sort>(null);
+  const singleClock =
+    payload.columns.every((c) => c.role !== "clock") || payload.meta.clock_points.length <= 1;
+  const dims = useMemo(
+    () => payload.columns.filter((c) => c.role === "dimension"),
+    [payload.columns],
+  );
+  const primaryMeasure = useMemo(() => {
+    const measures = payload.columns.filter((c) => c.role === "measure" && c.scalar === "number");
+    return measures.find((m) => m.key === payload.primary_measure) ?? measures[0];
+  }, [payload.columns, payload.primary_measure]);
+
   const rows = useMemo(() => {
     const entries = payload.rows.map((row, position) => ({ row, position }));
-    if (!sort) return entries;
-    const orderedValues = payload.columns.find((c) => c.key === sort.key)?.ordered_values;
-    const factor = sort.direction === "asc" ? 1 : -1;
-    return entries.toSorted(
-      (a, b) =>
-        factor *
-        compareCells(a.row[sort.key]?.value ?? null, b.row[sort.key]?.value ?? null, orderedValues),
-    );
-  }, [payload.columns, payload.rows, sort]);
+    if (sort) {
+      const orderedValues = payload.columns.find((c) => c.key === sort.key)?.ordered_values;
+      const factor = sort.direction === "asc" ? 1 : -1;
+      return entries.toSorted(
+        (a, b) =>
+          factor *
+          compareCells(
+            a.row[sort.key]?.value ?? null,
+            b.row[sort.key]?.value ?? null,
+            orderedValues,
+          ),
+      );
+    }
+    if (singleClock && dims.length === 1) {
+      const dim = dims[0]!;
+      if (dim.ordered_values?.length) {
+        return entries.toSorted((a, b) =>
+          compareCells(
+            a.row[dim.key]?.value ?? null,
+            b.row[dim.key]?.value ?? null,
+            dim.ordered_values,
+          ),
+        );
+      }
+      if (primaryMeasure) {
+        return entries.toSorted((a, b) => {
+          const va = a.row[primaryMeasure.key]?.suppressed
+            ? null
+            : (a.row[primaryMeasure.key]?.value ?? null);
+          const vb = b.row[primaryMeasure.key]?.suppressed
+            ? null
+            : (b.row[primaryMeasure.key]?.value ?? null);
+          if (va === null && vb === null)
+            return compareCells(a.row[dim.key]?.value ?? null, b.row[dim.key]?.value ?? null);
+          if (va === null) return 1;
+          if (vb === null) return -1;
+          const cmp = compareCells(vb, va);
+          return cmp !== 0
+            ? cmp
+            : compareCells(a.row[dim.key]?.value ?? null, b.row[dim.key]?.value ?? null);
+        });
+      }
+    }
+    return entries;
+  }, [payload.columns, payload.rows, sort, singleClock, dims, primaryMeasure]);
+
+  const summaryTotals = useMemo(() => {
+    if (!singleClock || dims.length !== 1 || payload.rows.length < 2) return null;
+    if (payload.meta.suppressed_cell_count > 0) return null;
+    if (payload.narrative.caliber.notices.some((n) => n.includes("隐藏") || n.includes("匿名")))
+      return null;
+    const totals = new Map<string, number>();
+    for (const col of payload.columns) {
+      if (
+        col.role !== "measure" ||
+        col.scalar !== "number" ||
+        (col.quantity !== "stock" && col.quantity !== "flow")
+      )
+        continue;
+      let sum = 0;
+      let complete = true;
+      for (const row of payload.rows) {
+        const cell = row[col.key];
+        if (
+          !cell ||
+          cell.suppressed ||
+          typeof cell.value !== "number" ||
+          !Number.isFinite(cell.value)
+        ) {
+          complete = false;
+          break;
+        }
+        sum += cell.value;
+      }
+      if (complete) totals.set(col.key, sum);
+    }
+    return totals.size > 0 ? totals : null;
+  }, [singleClock, dims.length, payload]);
   const toggle = (key: string) =>
     setSort((s) =>
       s?.key !== key
@@ -524,26 +649,259 @@ function TableStage({
         <tbody>
           {rows.map(({ row, position }) => (
             <tr key={position} className="border-trans-10 border-t">
-              {payload.columns.map((c) => (
-                <td
-                  key={c.key}
-                  className={`px-3 py-1.5 text-primary ${c.role === "measure" ? "text-right" : "text-left"}`}
-                >
-                  <ValueCell
-                    cell={row[c.key]}
-                    column={c}
-                    onDrill={
-                      onDrill && c.role === "measure"
-                        ? () => onDrill(drillCell(row, payload))
-                        : undefined
-                    }
-                  />
-                </td>
-              ))}
+              {payload.columns.map((c) => {
+                const rawVal = row[c.key]?.value;
+                const canDrillOrg =
+                  onDrillGroup &&
+                  drillableDimension?.columnKey === c.key &&
+                  typeof rawVal === "string" &&
+                  rawVal.length > 0;
+                return (
+                  <td
+                    key={c.key}
+                    className={`px-3 py-1.5 text-primary ${c.role === "measure" ? "text-right" : "text-left"}`}
+                  >
+                    {canDrillOrg ? (
+                      <button
+                        type="button"
+                        title={`下钻查看「${rawVal}」下级${drillableDimension.nextTitle}`}
+                        onClick={() => onDrillGroup(c.key, rawVal)}
+                        className="group inline-flex cursor-pointer items-center gap-0.5 rounded-xs text-primary hover:text-interactive-base pa-focus"
+                      >
+                        <span>{rawVal}</span>
+                        <ChevronRight
+                          aria-hidden="true"
+                          className="size-3 text-tertiary opacity-0 transition-opacity group-hover:opacity-100"
+                        />
+                      </button>
+                    ) : (
+                      <ValueCell
+                        cell={row[c.key]}
+                        column={c}
+                        onDrill={
+                          onDrill && c.role === "measure"
+                            ? () => onDrill(drillCell(row, payload))
+                            : undefined
+                        }
+                      />
+                    )}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+        {summaryTotals && (
+          <tfoot className="sticky bottom-0 bg-surface-secondary font-book">
+            <tr className="border-trans-15 border-t">
+              {payload.columns.map((c, colIndex) => {
+                const total = summaryTotals.get(c.key);
+                return (
+                  <td
+                    key={c.key}
+                    className={`px-3 py-1.5 text-primary ${c.role === "measure" ? "text-right" : "text-left"}`}
+                  >
+                    {colIndex === 0 ? (
+                      "合计"
+                    ) : total !== undefined ? (
+                      formatKernelValue(total, c)
+                    ) : (
+                      <span className="text-tertiary">—</span>
+                    )}
+                  </td>
+                );
+              })}
+            </tr>
+          </tfoot>
+        )}
+      </table>
+    </div>
+  );
+}
+
+function MatrixStage({
+  payload,
+  matrix,
+  onDrill,
+  drillableDimension,
+  onDrillGroup,
+}: {
+  payload: CrystalBoxPayload;
+  matrix: CompiledCrystalMatrix;
+  onDrill?: (cell: CrystalDrillCell) => void;
+  drillableDimension?: { columnKey: string; nextTitle: string };
+  onDrillGroup?: (columnKey: string, value: string) => void;
+}) {
+  const canDrillRow = Boolean(onDrillGroup && drillableDimension?.columnKey === matrix.rowDim.key);
+  return (
+    <div
+      data-stage="matrix"
+      className="max-h-[28rem] overflow-auto rounded-lg border border-trans-10"
+    >
+      <table className="w-full border-collapse text-xs tabular-nums">
+        <thead className="sticky top-0 z-10 bg-surface-secondary">
+          <tr>
+            <th className="sticky left-0 z-20 bg-surface-secondary px-3 py-2 text-left font-book text-secondary">
+              {matrix.rowDim.title} \ {matrix.colDim.title}
+            </th>
+            {matrix.colLabels.map((label) => (
+              <th
+                key={label}
+                className="whitespace-nowrap px-3 py-2 text-right font-book text-secondary"
+              >
+                {label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {matrix.rows.map((r) => (
+            <tr key={r.label} className="border-trans-10 border-t hover:bg-trans-2">
+              <td className="sticky left-0 bg-surface-primary px-3 py-1.5 text-left font-book text-primary">
+                {canDrillRow && drillableDimension && r.label !== "未分类" ? (
+                  <button
+                    type="button"
+                    title={`下钻查看「${r.label}」下级${drillableDimension.nextTitle}`}
+                    onClick={() => onDrillGroup?.(matrix.rowDim.key, r.label)}
+                    className="group inline-flex cursor-pointer items-center gap-0.5 rounded-xs text-primary hover:text-interactive-base pa-focus"
+                  >
+                    <span>{r.label}</span>
+                    <ChevronRight
+                      aria-hidden="true"
+                      className="size-3 text-tertiary opacity-0 transition-opacity group-hover:opacity-100"
+                    />
+                  </button>
+                ) : (
+                  r.label
+                )}
+              </td>
+              {r.cells.map((entry, colIdx) => {
+                const sourceRow = entry.rowIndex >= 0 ? payload.rows[entry.rowIndex] : undefined;
+                return (
+                  <td
+                    key={matrix.colLabels[colIdx]}
+                    className="whitespace-nowrap px-3 py-1.5 text-right text-primary"
+                  >
+                    <ValueCell
+                      cell={entry.cell}
+                      column={matrix.activeMeasure}
+                      onDrill={
+                        onDrill && sourceRow
+                          ? () => onDrill(drillCell(sourceRow, payload))
+                          : undefined
+                      }
+                    />
+                  </td>
+                );
+              })}
             </tr>
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+function SeriesPicker({
+  allSeries,
+  selectedSeries,
+  onChange,
+}: {
+  allSeries: readonly string[];
+  selectedSeries: readonly string[];
+  onChange: (next: string[] | undefined) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [keyword, setKeyword] = useState("");
+  const boxRef = useRef<HTMLDivElement>(null);
+  useDismiss(open, boxRef, () => setOpen(false));
+  const selectedSet = new Set(selectedSeries);
+  const needle = keyword.trim().toLowerCase();
+  const visible = needle
+    ? allSeries.filter((name) => name.toLowerCase().includes(needle))
+    : allSeries;
+
+  function toggle(name: string): void {
+    if (selectedSet.has(name)) {
+      if (selectedSeries.length <= 1) return;
+      onChange(selectedSeries.filter((s) => s !== name));
+    } else if (selectedSeries.length < MAX_TREND_SERIES) {
+      onChange([...selectedSeries, name]);
+    }
+  }
+
+  return (
+    <div ref={boxRef} className="relative">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className={`${pill} cursor-pointer hover:bg-trans-5 pa-focus`}
+      >
+        <SlidersHorizontal className="size-3" />
+        对比项 {selectedSeries.length}/{allSeries.length}
+      </button>
+      {open && (
+        <div
+          role="dialog"
+          aria-label="选择趋势对比项"
+          className="absolute right-0 z-30 mt-1.5 w-64 rounded-lg border border-trans-10 bg-surface-primary p-2.5 shadow-lg"
+        >
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="font-book text-2xs text-primary">
+              最多同时对比 {MAX_TREND_SERIES} 项
+            </span>
+            <button
+              type="button"
+              onClick={() => onChange(undefined)}
+              className="cursor-pointer text-2xs text-interactive-base hover:underline pa-focus"
+            >
+              重置前 {DEFAULT_TREND_SERIES} 项
+            </button>
+          </div>
+          <input
+            type="search"
+            aria-label="搜索对比项"
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+            placeholder="搜索名称…"
+            className="mb-2 w-full rounded-md border border-trans-10 bg-surface-secondary px-2 py-1 text-2xs text-primary outline-none placeholder:text-tertiary"
+          />
+          <div className="max-h-56 space-y-0.5 overflow-y-auto">
+            {visible.map((name) => {
+              const checked = selectedSet.has(name);
+              const disabled =
+                (!checked && selectedSeries.length >= MAX_TREND_SERIES) ||
+                (checked && selectedSeries.length <= 1);
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  aria-pressed={checked}
+                  disabled={disabled}
+                  onClick={() => toggle(name)}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left text-2xs text-primary hover:bg-trans-5 disabled:cursor-default disabled:opacity-45 pa-focus"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`grid size-3.5 shrink-0 place-items-center rounded-xs border ${
+                      checked
+                        ? "border-interactive-base bg-interactive-base text-surface-primary"
+                        : "border-trans-20"
+                    }`}
+                  >
+                    {checked && <Check className="size-2.5" />}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{name}</span>
+                </button>
+              );
+            })}
+            {visible.length === 0 && (
+              <p className="py-3 text-center text-2xs text-secondary">没有匹配项</p>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -643,28 +1001,256 @@ function Capsule({
 
 const trendPill = `${pill} cursor-pointer enabled:hover:bg-trans-5 disabled:cursor-default disabled:opacity-50 pa-focus [&_svg]:size-3`;
 
-/** Clock, one-click trend expansion and parameter capsules, edited in place without an agent. */
+function asStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+function resolveDimTitle(
+  key: string,
+  options: readonly CrystalDimensionOption[] | undefined,
+  columns: readonly OutputColumn[],
+): string {
+  return (
+    options?.find((d) => d.key === key)?.title ?? columns.find((c) => c.key === key)?.title ?? key
+  );
+}
+
+function formatFilterChip(
+  filter: ViewFilter,
+  options: readonly CrystalDimensionOption[] | undefined,
+  columns: readonly OutputColumn[],
+): string {
+  const title = resolveDimTitle(filter.column, options, columns);
+  const fmtVal = (v: Scalar) =>
+    v === null ? "空" : typeof v === "boolean" ? (v ? "是" : "否") : String(v);
+  if (filter.op === "eq") return `${title}：${fmtVal(filter.value)}`;
+  if (filter.op === "neq") return `${title} ≠ ${fmtVal(filter.value)}`;
+  if (filter.op === "in") return `${title}：${filter.values.map(fmtVal).join("、")}`;
+  return title;
+}
+
+function DimensionCapsule({
+  label,
+  current,
+  options,
+  columns,
+  disabled,
+  onCommit,
+}: {
+  label: string;
+  current: readonly string[];
+  options: readonly CrystalDimensionOption[];
+  columns: readonly OutputColumn[];
+  disabled?: boolean;
+  onCommit: (next: string[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<string[]>([...current]);
+  const [multiDirty, setMultiDirty] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+  useDismiss(open, boxRef, () => {
+    setOpen(false);
+    setMultiDirty(false);
+  });
+
+  const displayValue =
+    current.length === 0
+      ? "整体"
+      : current.map((key) => resolveDimTitle(key, options, columns)).join(" × ");
+
+  function toggleOpen(): void {
+    if (disabled) return;
+    if (!open) {
+      setDraft([...current]);
+      setMultiDirty(false);
+    }
+    setOpen((v) => !v);
+  }
+
+  function applySingle(next: string[]): void {
+    setOpen(false);
+    setMultiDirty(false);
+    onCommit(next);
+  }
+
+  function toggleMulti(key: string): void {
+    setMultiDirty(true);
+    setDraft((prev) => {
+      if (prev.includes(key)) return prev.filter((k) => k !== key);
+      if (prev.length >= 3) return prev;
+      return [...prev, key];
+    });
+  }
+
+  return (
+    <div ref={boxRef} className="relative">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        disabled={disabled}
+        onClick={toggleOpen}
+        className={`${pill} cursor-pointer enabled:hover:bg-trans-5 disabled:cursor-default pa-focus`}
+      >
+        <Layers className="size-3" />
+        <span>{label}</span>
+        <span className="text-primary">{displayValue}</span>
+        <ChevronDown className={`size-3 transition-transform ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && (
+        <div
+          role="dialog"
+          aria-label="选择分组维度"
+          className="absolute left-0 z-30 mt-1.5 w-64 rounded-lg border border-trans-10 bg-surface-primary p-2 shadow-lg"
+        >
+          <p className="px-2 pb-1.5 text-2xs text-tertiary">
+            点名称立即切换，点右侧 + 可叠加二维透视
+          </p>
+          <button
+            type="button"
+            onClick={() => applySingle([])}
+            className={`mb-1 flex w-full cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-left text-xs pa-focus ${
+              current.length === 0 && !multiDirty
+                ? "bg-surface-secondary font-book text-primary"
+                : "text-secondary hover:bg-trans-5 hover:text-primary"
+            }`}
+          >
+            <span>整体（不分组）</span>
+            {current.length === 0 && !multiDirty && <Check className="size-3.5 text-positive" />}
+          </button>
+          <div className="max-h-56 space-y-0.5 overflow-y-auto border-trans-10 border-t pt-1">
+            {options.map((opt) => {
+              const idx = draft.indexOf(opt.key);
+              const selected = idx >= 0;
+              const isOnlyCurrent = !multiDirty && current.length === 1 && current[0] === opt.key;
+              return (
+                <div
+                  key={opt.key}
+                  className={`flex items-center gap-1 rounded-md pr-1 ${
+                    isOnlyCurrent || (multiDirty && selected)
+                      ? "bg-surface-secondary"
+                      : "hover:bg-trans-5"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => applySingle([opt.key])}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center justify-between px-2 py-1.5 text-left text-xs text-primary pa-focus"
+                  >
+                    <span className="truncate">{opt.title}</span>
+                    {isOnlyCurrent && <Check className="size-3.5 shrink-0 text-positive" />}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={selected}
+                    aria-label={`叠加维度 ${opt.title}`}
+                    title={selected ? "取消叠加此维度" : "叠加为多维交叉"}
+                    onClick={() => toggleMulti(opt.key)}
+                    className={`grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm border text-2xs pa-focus ${
+                      selected
+                        ? "border-interactive-base bg-interactive-base text-surface-primary"
+                        : "border-trans-15 text-secondary hover:border-trans-20 hover:text-primary"
+                    }`}
+                  >
+                    {selected ? idx + 1 : <Plus className="size-3" />}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          {multiDirty && (
+            <div className="mt-2 flex items-center justify-between gap-2 border-trans-10 border-t pt-2">
+              <span className="text-2xs text-secondary">
+                {draft.length === 0 ? "整体" : `已选 ${draft.length} 个维度`}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    setMultiDirty(false);
+                  }}
+                  className="cursor-pointer px-1.5 py-0.5 text-2xs text-secondary hover:text-primary pa-focus"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applySingle(draft)}
+                  className="cursor-pointer rounded-md bg-interactive-base px-2.5 py-1 font-book text-2xs text-surface-primary pa-focus"
+                >
+                  应用
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Clock, one-click trend expansion, Chinese dimension picker, filter pills and scalar params. */
 function CapsuleBar({
   payload,
   busy,
+  dimensionOptions,
+  onEditGroupBy,
+  activeFilters,
+  onRemoveFilter,
+  clockControl,
   onEditParam,
   onEditClock,
   onAskAgent,
-}: Pick<CrystalBoxCardProps, "payload" | "busy" | "onEditParam" | "onEditClock" | "onAskAgent">) {
+}: Pick<
+  CrystalBoxCardProps,
+  | "payload"
+  | "busy"
+  | "dimensionOptions"
+  | "onEditGroupBy"
+  | "activeFilters"
+  | "onRemoveFilter"
+  | "clockControl"
+  | "onEditParam"
+  | "onEditClock"
+  | "onAskAgent"
+>) {
   const anchor = trendAnchor(payload);
   const collapsible = payload.clock.kind === "range" || payload.clock.kind === "series";
   const lastPoint = lastClockPoint(payload);
+  const dimParam = payload.param_defs.find((def) => def.type === "dimensions");
+  const currentGroupBy = useMemo(() => {
+    if (payload.view_spec?.group_by !== undefined) return payload.view_spec.group_by;
+    if (dimParam) return asStringArray(payload.params[dimParam.name] ?? dimParam.default);
+    return payload.columns.filter((c) => c.role === "dimension").map((c) => c.key);
+  }, [payload.view_spec?.group_by, dimParam, payload.params, payload.columns]);
+  const commitGroupBy =
+    onEditGroupBy ??
+    (dimParam && onEditParam ? (next: string[]) => onEditParam(dimParam.name, next) : undefined);
+  const showRichDimensionPicker = Boolean(
+    commitGroupBy &&
+      dimensionOptions &&
+      dimensionOptions.length > 0 &&
+      (dimParam || payload.view_spec),
+  );
+  const filters = activeFilters ?? payload.view_spec?.filters ?? [];
+  const otherParams = showRichDimensionPicker
+    ? payload.param_defs.filter((def) => def.name !== dimParam?.name)
+    : payload.param_defs;
+
   return (
     <div data-capsules="live" className="flex flex-wrap items-center gap-1.5">
-      <Capsule
-        label="观察时点"
-        value={clockValue(payload)}
-        editValue={lastPoint ?? ""}
-        placeholder={CLOCK_PLACEHOLDER}
-        disabled={busy}
-        parse={parseClockText}
-        onSubmit={onEditClock ? (clock) => onEditClock(clock as ClockSpec) : undefined}
-      />
+      {clockControl ?? (
+        <Capsule
+          label="观察时点"
+          value={clockValue(payload)}
+          editValue={lastPoint ?? ""}
+          placeholder={CLOCK_PLACEHOLDER}
+          disabled={busy}
+          parse={parseClockText}
+          onSubmit={onEditClock ? (clock) => onEditClock(clock as ClockSpec) : undefined}
+        />
+      )}
       {onEditClock &&
         anchor &&
         TREND_MONTHS.map((months) => (
@@ -689,13 +1275,31 @@ function CapsuleBar({
           切回单点
         </button>
       )}
-      {payload.param_defs.map((def: ParamDef) => {
+      {showRichDimensionPicker && commitGroupBy && dimensionOptions && (
+        <DimensionCapsule
+          label={dimParam?.title ?? "分组维度"}
+          current={currentGroupBy}
+          options={dimensionOptions}
+          columns={payload.columns}
+          disabled={busy}
+          onCommit={commitGroupBy}
+        />
+      )}
+      {otherParams.map((def: ParamDef) => {
         const current = payload.params[def.name] ?? def.default;
+        const display =
+          def.type === "dimensions"
+            ? asStringArray(current).length
+              ? asStringArray(current)
+                  .map((k) => resolveDimTitle(k, dimensionOptions, payload.columns))
+                  .join(" × ")
+              : "整体"
+            : displayParam(current);
         return (
           <Capsule
             key={def.name}
             label={def.title}
-            value={displayParam(current)}
+            value={display}
             editValue={Array.isArray(current) ? current.join(", ") : undefined}
             placeholder={paramPlaceholder(def)}
             disabled={busy}
@@ -704,6 +1308,26 @@ function CapsuleBar({
           />
         );
       })}
+      {filters.map((filter, index) => (
+        <span
+          key={`${filter.column}:${filter.op}:${JSON.stringify(filter)}`}
+          data-filter-chip={filter.column}
+          className={`${pill} bg-surface-secondary text-primary`}
+        >
+          <span>{formatFilterChip(filter, dimensionOptions, payload.columns)}</span>
+          {onRemoveFilter && (
+            <button
+              type="button"
+              disabled={busy}
+              aria-label={`移除筛选 ${resolveDimTitle(filter.column, dimensionOptions, payload.columns)}`}
+              onClick={() => onRemoveFilter(index)}
+              className="cursor-pointer rounded-xs text-secondary hover:text-primary pa-focus"
+            >
+              <X className="size-3" />
+            </button>
+          )}
+        </span>
+      ))}
       {onAskAgent && (
         <span className="ml-auto">
           <ActionButton onClick={() => onAskAgent(agentHandoff(payload))} disabled={busy}>
@@ -951,6 +1575,13 @@ export function CrystalBoxCard({
   onDrilldown,
   onEditParam,
   onEditClock,
+  dimensionOptions,
+  onEditGroupBy,
+  activeFilters,
+  onRemoveFilter,
+  drillableDimension,
+  onDrillGroup,
+  clockControl,
   busy = false,
   actionError,
   onDismissActionError,
@@ -964,15 +1595,41 @@ export function CrystalBoxCard({
 }: CrystalBoxCardProps) {
   const [viewMode, setViewMode] = useState<"chart" | "table">("chart");
   const [measureKey, setMeasureKey] = useState<string | undefined>(undefined);
+  const [showAllCategories, setShowAllCategories] = useState(false);
+  const [selectedSeries, setSelectedSeries] = useState<string[] | undefined>(undefined);
   const baselinePanelId = useId();
-  const compiled = useMemo(() => compileCrystalChart(payload, measureKey), [payload, measureKey]);
+  const compiled = useMemo(
+    () => compileCrystalChart(payload, { measureKey, showAllCategories, selectedSeries }),
+    [payload, measureKey, showAllCategories, selectedSeries],
+  );
+  const matrix = useMemo(
+    () => (compiled === null ? compileCrystalMatrix(payload, measureKey) : null),
+    [compiled, payload, measureKey],
+  );
   const onDrill = payload.can_drilldown && !busy ? onDrilldown : undefined;
   const scalar = payload.rows.length === 1 && payload.columns.every((c) => c.role === "measure");
   const showChart = !scalar && compiled !== null && viewMode === "chart";
+  const showMatrix = !scalar && compiled === null && matrix !== null && viewMode === "chart";
+  const stageMeasureOptions = compiled?.measureOptions ?? matrix?.measureOptions ?? [];
+  const stageActiveMeasureKey = compiled?.activeMeasureKey ?? matrix?.activeMeasure.key;
+  const singleDim = payload.columns.filter((c) => c.role === "dimension");
+  const canDrillRankLabel = Boolean(
+    onDrillGroup &&
+      drillableDimension &&
+      singleDim.length === 1 &&
+      singleDim[0]?.key === drillableDimension.columnKey,
+  );
   const compareBaseline = payload.trust_badge === "derived" ? onCompareBaseline : undefined;
   const baselineOpen =
     compareBaseline !== undefined && (!!baseline || baselineLoading || !!baselineError);
-  const editable = onEditClock || onEditParam || onAskAgent || payload.param_defs.length > 0;
+  const editable =
+    onEditClock ||
+    onEditParam ||
+    onEditGroupBy ||
+    clockControl ||
+    onAskAgent ||
+    payload.param_defs.length > 0 ||
+    (activeFilters ?? payload.view_spec?.filters ?? []).length > 0;
   return (
     <article
       aria-busy={busy}
@@ -1009,6 +1666,11 @@ export function CrystalBoxCard({
         <CapsuleBar
           payload={payload}
           busy={busy}
+          dimensionOptions={dimensionOptions}
+          onEditGroupBy={onEditGroupBy}
+          activeFilters={activeFilters}
+          onRemoveFilter={onRemoveFilter}
+          clockControl={clockControl}
           onEditParam={onEditParam}
           onEditClock={onEditClock}
           onAskAgent={onAskAgent}
@@ -1021,11 +1683,11 @@ export function CrystalBoxCard({
           <KpiStage payload={payload} onDrill={onDrill} />
         ) : (
           <div className="space-y-2">
-            {compiled && (
+            {(compiled || matrix) && (
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1">
-                  {compiled.measureOptions.map((m) => {
-                    const active = m.key === compiled.activeMeasureKey;
+                  {stageMeasureOptions.map((m) => {
+                    const active = m.key === stageActiveMeasureKey;
                     return (
                       <button
                         key={m.key}
@@ -1043,37 +1705,68 @@ export function CrystalBoxCard({
                     );
                   })}
                 </div>
-                <fieldset
-                  aria-label="视图切换"
-                  className="m-0 inline-flex rounded-lg border border-trans-10 bg-surface-secondary p-0.5 text-2xs"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={viewMode === "chart"}
-                    onClick={() => setViewMode("chart")}
-                    className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 pa-focus ${
-                      viewMode === "chart"
-                        ? "bg-surface-primary font-book text-primary"
-                        : "text-secondary hover:text-primary"
-                    }`}
+                <div className="flex flex-wrap items-center gap-2">
+                  {showChart && compiled.allSeriesNames && compiled.selectedSeriesNames && (
+                    <SeriesPicker
+                      allSeries={compiled.allSeriesNames}
+                      selectedSeries={compiled.selectedSeriesNames}
+                      onChange={setSelectedSeries}
+                    />
+                  )}
+                  {showChart &&
+                    compiled.totalCategories &&
+                    compiled.totalCategories > DEFAULT_TOP_CATEGORIES && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllCategories((v) => !v)}
+                        className={`${pill} cursor-pointer hover:bg-trans-5 pa-focus`}
+                      >
+                        {showAllCategories
+                          ? `收起为前 ${DEFAULT_TOP_CATEGORIES} 项`
+                          : `展示全部 ${compiled.totalCategories} 项（当前前 ${compiled.shownCategories} 项）`}
+                      </button>
+                    )}
+                  <fieldset
+                    aria-label="视图切换"
+                    className="m-0 inline-flex rounded-lg border border-trans-10 bg-surface-secondary p-0.5 text-2xs"
                   >
-                    <BarChart3 className="size-3.5" />
-                    图表
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={viewMode === "table"}
-                    onClick={() => setViewMode("table")}
-                    className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 pa-focus ${
-                      viewMode === "table"
-                        ? "bg-surface-primary font-book text-primary"
-                        : "text-secondary hover:text-primary"
-                    }`}
-                  >
-                    <Table2 className="size-3.5" />
-                    表格
-                  </button>
-                </fieldset>
+                    <button
+                      type="button"
+                      aria-pressed={viewMode === "chart"}
+                      onClick={() => setViewMode("chart")}
+                      className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 pa-focus ${
+                        viewMode === "chart"
+                          ? "bg-surface-primary font-book text-primary"
+                          : "text-secondary hover:text-primary"
+                      }`}
+                    >
+                      {compiled ? (
+                        <>
+                          <BarChart3 className="size-3.5" />
+                          图表
+                        </>
+                      ) : (
+                        <>
+                          <Grid3X3 className="size-3.5" />
+                          透视表
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={viewMode === "table"}
+                      onClick={() => setViewMode("table")}
+                      className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 pa-focus ${
+                        viewMode === "table"
+                          ? "bg-surface-primary font-book text-primary"
+                          : "text-secondary hover:text-primary"
+                      }`}
+                    >
+                      <Table2 className="size-3.5" />
+                      {compiled ? "表格" : "明细表"}
+                    </button>
+                  </fieldset>
+                </div>
               </div>
             )}
             {showChart ? (
@@ -1081,6 +1774,17 @@ export function CrystalBoxCard({
                 <ViewChartCanvas
                   chart={compiled.chart}
                   scene="card"
+                  maxHeight={showAllCategories ? 480 : undefined}
+                  onLabelClick={
+                    canDrillRankLabel && drillableDimension && onDrillGroup
+                      ? (label) => onDrillGroup(drillableDimension.columnKey, label)
+                      : undefined
+                  }
+                  labelClickTitle={
+                    canDrillRankLabel && drillableDimension
+                      ? `下钻查看下级${drillableDimension.nextTitle}`
+                      : undefined
+                  }
                   onPointClick={
                     onDrill
                       ? (point) => {
@@ -1096,8 +1800,21 @@ export function CrystalBoxCard({
                   }
                 />
               </div>
+            ) : showMatrix ? (
+              <MatrixStage
+                payload={payload}
+                matrix={matrix}
+                onDrill={onDrill}
+                drillableDimension={drillableDimension}
+                onDrillGroup={onDrillGroup}
+              />
             ) : (
-              <TableStage payload={payload} onDrill={onDrill} />
+              <TableStage
+                payload={payload}
+                onDrill={onDrill}
+                drillableDimension={drillableDimension}
+                onDrillGroup={onDrillGroup}
+              />
             )}
           </div>
         )}

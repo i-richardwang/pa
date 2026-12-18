@@ -78,7 +78,9 @@ export function CommandPalette({
   const isLoading = Boolean(
     sources?.isLoading ||
       (sources &&
-        [sources.units, sources.boards, sources.artifacts].some((source) => source === null)),
+        [sources.views, sources.units, sources.boards, sources.artifacts].some(
+          (source) => source === null,
+        )),
   );
 
   function pick(item: PaletteItem): void {

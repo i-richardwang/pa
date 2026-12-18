@@ -1,19 +1,33 @@
-import type { ArtifactView, BoardSummary, CertifiedUnitView } from "@pa/kernel/protocol";
+import type {
+  ArtifactView,
+  BoardSummary,
+  CertifiedUnitView,
+  OfficialViewSummary,
+} from "@pa/kernel/protocol";
 import type { PaletteSources } from "./palette_item";
 
 /** Palette entries from loaded lists; `undefined` means still loading and renders a placeholder. */
 export function buildPaletteSources({
+  views,
   units,
   boards,
   artifacts,
   isLoading,
 }: {
+  views?: readonly OfficialViewSummary[];
   units?: readonly CertifiedUnitView[];
   boards?: readonly BoardSummary[];
   artifacts?: readonly ArtifactView[];
   isLoading: boolean;
 }): PaletteSources {
   return {
+    views:
+      views?.map((view) => ({
+        id: view.id,
+        title: view.title,
+        description: view.description ?? "",
+        domain: view.domain,
+      })) ?? null,
     units:
       units?.map((unit) => ({
         id: unit.id,

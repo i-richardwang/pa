@@ -4,6 +4,8 @@ import {
   artifactHasDrift,
   artifactLogicLabel,
   filterArtifacts,
+  filterOfficialViews,
+  groupByDomain,
   isUnitsTab,
   pinSummary,
 } from "./units_model";
@@ -79,11 +81,37 @@ describe("units_model", () => {
     );
   });
 
-  test("filterArtifacts 排除已归档卡片，isUnitsTab 校验页签", () => {
+  test("filterArtifacts 排除已归档卡片，isUnitsTab 校验页签，支持官方视图与域分组", () => {
     expect(
       filterArtifacts([artifact, { ...artifact, id: "a2", archived: true }], "研发"),
     ).toHaveLength(1);
+    expect(isUnitsTab("views")).toBe(true);
     expect(isUnitsTab("sources")).toBe(true);
     expect(isUnitsTab("catalog")).toBe(false);
+    expect(
+      groupByDomain([
+        { id: "a", domain: "人员规模" },
+        { id: "b", domain: "人员流动" },
+        { id: "c", domain: "人员规模" },
+        { id: "d" },
+      ]).map((g) => [g.domain, g.items.length]),
+    ).toEqual([
+      ["人员规模", 2],
+      ["人员流动", 1],
+      ["其他", 1],
+    ]);
+    expect(
+      filterOfficialViews(
+        [
+          {
+            id: "ytd_turnover_overview",
+            title: "年初至今入离职率总览",
+            domain: "人员流动",
+            metrics: [{ unit_id: "ytd_total_turnover_rate" }],
+          },
+        ],
+        "流动",
+      ),
+    ).toHaveLength(1);
   });
 });

@@ -4,7 +4,9 @@ import {
   applyAgentEvent,
   assistantTurn,
   defaultPinForm,
+  orgOverrideLabel,
   parseLiftParamDrafts,
+  parseMetricsParam,
   saveArtifactInput,
   suggestAssertion,
   turnsFromSession,
@@ -39,10 +41,34 @@ const payload = {
 } as unknown as CrystalBoxPayload;
 
 describe("studio_model", () => {
-  test("validateStudioSearch 只保留非空字符串参数", () => {
-    expect(validateStudioSearch({ unit: " active_headcount ", artifact: 3, fork: "" })).toEqual({
+  test("validateStudioSearch 只保留非空字符串参数并支持 view 与 metrics", () => {
+    expect(
+      validateStudioSearch({
+        unit: " active_headcount ",
+        view: " org_health_snapshot ",
+        metrics: "active_headcount,active_fte",
+        artifact: 3,
+        fork: "",
+      }),
+    ).toEqual({
       unit: "active_headcount",
+      view: "org_health_snapshot",
+      metrics: "active_headcount,active_fte",
     });
+    expect(parseMetricsParam("active_headcount, active_fte, active_headcount, BAD!")).toEqual([
+      "active_headcount",
+      "active_fte",
+    ]);
+    expect(orgOverrideLabel(null)).toBe("全部可见组织");
+    expect(orgOverrideLabel({ kind: "scoped", organizations: ["产品与技术事业部"] })).toBe(
+      "产品与技术事业部",
+    );
+    expect(
+      orgOverrideLabel({
+        kind: "scoped",
+        organizations: ["产品与技术事业部", "企业职能中心"],
+      }),
+    ).toBe("已选 2 个组织范围");
   });
 
   test("applyAgentEvent 累积文本、更新工具状态并去重卡片", () => {

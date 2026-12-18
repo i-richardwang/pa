@@ -1,7 +1,13 @@
-import type { ArtifactView, CertifiedUnitView, WorkspaceSource } from "@pa/kernel/protocol";
+import type {
+  ArtifactView,
+  CertifiedUnitView,
+  OfficialViewSummary,
+  WorkspaceSource,
+} from "@pa/kernel/protocol";
 
 export const UNITS_TABS = [
-  { value: "certified", label: "官方积木" },
+  { value: "certified", label: "官方指标" },
+  { value: "views", label: "官方视图" },
   { value: "artifacts", label: "已存卡片" },
   { value: "sources", label: "数据源" },
 ] as const;
@@ -18,7 +24,32 @@ function matches(keyword: string, ...fields: (string | undefined)[]): boolean {
 }
 
 export function filterCertified(units: readonly CertifiedUnitView[], keyword: string) {
-  return units.filter((unit) => matches(keyword, unit.title, unit.id, unit.description));
+  return units.filter((unit) =>
+    matches(keyword, unit.title, unit.id, unit.domain, unit.description),
+  );
+}
+
+export function filterOfficialViews(views: readonly OfficialViewSummary[], keyword: string) {
+  return views.filter((view) =>
+    matches(keyword, view.title, view.id, view.domain, view.description),
+  );
+}
+
+export function groupByDomain<T extends { domain?: string }>(
+  items: readonly T[],
+): { domain: string; items: T[] }[] {
+  const order: string[] = [];
+  const map = new Map<string, T[]>();
+  for (const item of items) {
+    const domain = item.domain?.trim() || "其他";
+    const list = map.get(domain);
+    if (list) list.push(item);
+    else {
+      order.push(domain);
+      map.set(domain, [item]);
+    }
+  }
+  return order.map((domain) => ({ domain, items: map.get(domain)! }));
 }
 
 export function filterArtifacts(artifacts: readonly ArtifactView[], keyword: string) {

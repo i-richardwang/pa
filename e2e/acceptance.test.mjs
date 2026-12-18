@@ -347,6 +347,110 @@ async function verifyDeterministicCapsulesAndTrend(page, mockLlm) {
   );
 }
 
+async function verifyStep2ViewExplorerAndInteractiveControls(page, mockLlm) {
+  const callsBefore = mockLlm.getRequestCount();
+  const stage = page.getByRole("main", { name: "卡片舞台" });
+
+  // 1. Official Views tab on /units -> launch official preset view into /studio?view=...
+  await page.goto("/units?tab=views");
+  const overviewCard = page.locator("article").filter({ hasText: "年初至今离职率总览" });
+  await overviewCard.waitFor();
+  await button(overviewCard, "打开视图").click();
+  await page.waitForURL(
+    (url) => url.pathname === "/studio" && url.searchParams.get("view") === "ytd_turnover_overview",
+  );
+  const viewCard = readyCard(stage);
+  await viewCard.getByRole("heading", { name: "年初至今离职率总览", exact: true }).waitFor();
+  await viewCard.locator('[data-trust="certified"]').waitFor();
+
+  // 2. Chinese dimension picker (zero snake_case typing!): switch to 职级 -> stays certified.
+  await viewCard.getByRole("button", { name: /分组维度/ }).click();
+  const dimDialog = viewCard.getByRole("dialog", { name: "选择分组维度" });
+  await dimDialog.waitFor();
+  await button(dimDialog, "职级").click();
+  await readyCard(stage)
+    .getByRole("button", { name: /分组维度.*职级/ })
+    .waitFor();
+  await readyCard(stage).locator('[data-trust="certified"]').waitFor();
+
+  // 3. 2D cross-tab matrix: add 事业部（一级组织） alongside 职级 -> renders 透视表 matrix stage.
+  await readyCard(stage)
+    .getByRole("button", { name: /分组维度/ })
+    .click();
+  const dimDialog2 = readyCard(stage).getByRole("dialog", { name: "选择分组维度" });
+  await dimDialog2.getByRole("button", { name: "叠加维度 事业部（一级组织）" }).click();
+  await button(dimDialog2, "应用").click();
+  await readyCard(stage).locator('[data-stage="matrix"]').waitFor();
+
+  // 4. Switch back to single org dimension, apply governed dimension filter (工作地点：上海), then org drill-down.
+  await readyCard(stage)
+    .getByRole("button", { name: /分组维度/ })
+    .click();
+  const dimDialog3 = readyCard(stage).getByRole("dialog", { name: "选择分组维度" });
+  await button(dimDialog3, "事业部（一级组织）").click();
+  await readyCard(stage)
+    .getByRole("button", { name: /分组维度.*事业部（一级组织）/ })
+    .waitFor();
+
+  const scopeBar = stage.getByRole("region", { name: "探索筛选栏" });
+  await button(scopeBar, "添加筛选").click();
+  const filterPopup = page.getByText("选择要筛选的维度").locator("..");
+  await filterPopup.getByRole("button", { name: "工作地点" }).click();
+  await page.getByLabel("搜索工作地点取值").waitFor();
+  await page.locator("label").filter({ hasText: "上海" }).first().click();
+  await button(page, "应用筛选").click();
+  await readyCard(stage).locator('[data-filter-chip="work_location"]').waitFor();
+
+  // Click org name in table to drill down to 二级部门, then return cleanly.
+  await button(readyCard(stage), "表格").click();
+  await readyCard(stage)
+    .locator("tbody button")
+    .filter({ hasText: "客户解决方案事业部" })
+    .first()
+    .click();
+  await scopeBar.getByRole("button", { name: /返回事业部/ }).waitFor();
+  await readyCard(stage)
+    .getByRole("button", { name: /分组维度.*二级部门/ })
+    .waitFor();
+  await scopeBar.getByRole("button", { name: /返回事业部/ }).click();
+  await readyCard(stage)
+    .getByRole("button", { name: /分组维度.*事业部（一级组织）/ })
+    .waitFor();
+
+  // 5. Studio OrgTree filter narrows active card, then resets cleanly back to full grant.
+  await button(scopeBar, "全部可见组织").click();
+  await page.locator("label").filter({ hasText: "产品与技术事业部" }).first().click();
+  await button(scopeBar, "清除组织范围").waitFor();
+  await button(scopeBar, "清除组织范围").click();
+  await button(scopeBar, "全部可见组织").waitFor();
+
+  // 6. Visual clock picker popover works cleanly (no raw string typing).
+  await readyCard(stage)
+    .getByRole("button", { name: /观察时点/ })
+    .click();
+  await button(page, "近 3 个月趋势").click();
+  await readyCard(stage)
+    .getByText(/至.*按月/)
+    .first()
+    .waitFor();
+
+  // 7. Multi-metric composition in Studio catalog (available alongside Agent chat!).
+  const catalog = page.getByRole("region", { name: "指标与视图目录" });
+  await catalog.getByRole("tab", { name: /原子指标/ }).click();
+  await catalog.getByRole("checkbox", { name: "勾选组合指标 在职人数", exact: true }).click();
+  await catalog.getByRole("checkbox", { name: "勾选组合指标 在职 FTE", exact: true }).click();
+  await button(catalog, "组合查看（2 项）").click();
+  const composedCard = readyCard(stage);
+  await composedCard.getByRole("heading", { name: /在职人数、在职 FTE/ }).waitFor();
+  await composedCard.locator('[data-trust="certified"]').waitFor();
+
+  assert.equal(
+    mockLlm.getRequestCount(),
+    callsBefore,
+    "Step 2 view launch, Chinese dimension switch, 2D matrix, filters, org drilldown and multi-metric compose must execute with zero LLM calls",
+  );
+}
+
 async function verifyPalette(page, dashboardTitle, dashboardId) {
   await page.goto("/studio");
   await page.getByRole("main", { name: "卡片舞台" }).waitFor();
@@ -1074,6 +1178,11 @@ async function main() {
     await verifyDeterministicCapsulesAndTrend(admin, mockLlm);
     console.log(
       "✓ Deterministic parameter capsule (right-censoring) + 6-month trend ECharts (0 LLM)",
+    );
+
+    await verifyStep2ViewExplorerAndInteractiveControls(admin, mockLlm);
+    console.log(
+      "✓ Step 2 UX: official views, Chinese dimension picker, 2D matrix, governed filter, org drilldown & multi-metric compose (0 LLM)",
     );
 
     await verifyPalette(admin, dashboard.title, dashboard.id);

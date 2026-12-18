@@ -15,9 +15,12 @@ import {
   listAgentSessionsFn,
   listArtifactsFn,
   listCertifiedUnitsFn,
+  listDimensionValuesFn,
+  listOfficialViewsFn,
   rerunCardFn,
   runArtifactFn,
   runUnitFn,
+  runViewFn,
   saveArtifactFn,
 } from "#/functions";
 import { queryKeys } from "./keys_factory";
@@ -25,9 +28,11 @@ import { queryKeys } from "./keys_factory";
 export type SaveArtifactInput = Parameters<typeof saveArtifactFn>[0]["data"];
 export type CrystallizeInput = Parameters<typeof crystallizeFn>[0]["data"];
 export type RunUnitInput = Parameters<typeof runUnitFn>[0]["data"];
+export type RunViewInput = Parameters<typeof runViewFn>[0]["data"];
 export type RerunCardInput = Parameters<typeof rerunCardFn>[0]["data"];
 export type InspectRecordsInput = Parameters<typeof inspectRecordsFn>[0]["data"];
 export type ArtifactRunInput = Parameters<typeof runArtifactFn>[0]["data"];
+export type DimensionValuesInput = Parameters<typeof listDimensionValuesFn>[0]["data"];
 
 export const studioContextQueryOptions = queryOptions({
   queryKey: queryKeys.studio,
@@ -39,6 +44,20 @@ export const certifiedUnitsQueryOptions = queryOptions({
   queryKey: queryKeys.units,
   queryFn: ({ signal }) => listCertifiedUnitsFn({ signal }),
 });
+
+export const officialViewsQueryOptions = queryOptions({
+  queryKey: queryKeys.officialViews,
+  queryFn: ({ signal }) => listOfficialViewsFn({ signal }),
+});
+
+export function dimensionValuesQueryOptions(input: DimensionValuesInput) {
+  const orgKey = input.org_override ? JSON.stringify(input.org_override) : "";
+  return queryOptions({
+    queryKey: queryKeys.dimensionValues(input.source_ids, input.column, orgKey),
+    queryFn: ({ signal }) => listDimensionValuesFn({ data: input, signal }),
+    staleTime: 5 * 60_000,
+  });
+}
 
 export const workspaceQueryOptions = queryOptions({
   queryKey: queryKeys.workspace,
@@ -127,6 +146,10 @@ export function useDeleteAgentSessionMutation() {
 
 export function useRunUnitMutation() {
   return useMutation({ mutationFn: (input: RunUnitInput) => runUnitFn({ data: input }) });
+}
+
+export function useRunViewMutation() {
+  return useMutation({ mutationFn: (input: RunViewInput) => runViewFn({ data: input }) });
 }
 
 export function useRunArtifactMutation() {

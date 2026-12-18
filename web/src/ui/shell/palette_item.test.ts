@@ -16,6 +16,19 @@ import {
 } from "./palette_item.tsx";
 import { buildPaletteSources } from "./palette_sources.ts";
 
+test("官方视图可按标题与业务域搜索，选择后在工作台按 view 打开", () => {
+  const view: PaletteItem = {
+    kind: "view",
+    id: "org_health_snapshot",
+    title: "组织健康度总览",
+    domain: "组织健康",
+    description: "对齐在职规模、离职率与敬业度",
+  };
+  expect(itemHint(view)).toBe("官方视图");
+  expect(itemText(view)).toContain("组织健康");
+  expect(paletteItemPath(view)).toBe("/studio?view=org_health_snapshot");
+});
+
 test("官方积木可按标题、标识和说明搜索，选择后在工作台打开", () => {
   const unit: PaletteItem = {
     kind: "unit",

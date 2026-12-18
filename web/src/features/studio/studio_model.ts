@@ -2,12 +2,19 @@ import type {
   AgentEvent,
   AgentSessionView,
   AgentToolStatus,
+  CertifiedUnitView,
   CrystalBoxPayload,
   KernelCell,
+  OfficialViewSummary,
+  OrgScope,
   Scalar,
 } from "@pa/kernel/protocol";
 
 export type StudioSearch = {
+  /** Run an official preset view by view_id. */
+  view?: string;
+  /** Compose comma-separated certified metric unit IDs into a certified multi-metric view. */
+  metrics?: string;
   /** Run a certified unit at its latest clock. */
   unit?: string;
   /** Replay a saved artifact under its pins. */
@@ -18,15 +25,73 @@ export type StudioSearch = {
   session?: string;
 };
 
+const SEARCH_KEYS = ["view", "metrics", "unit", "artifact", "fork", "session"] as const;
+
 export function validateStudioSearch(search: Record<string, unknown>): StudioSearch {
   const pick = (value: unknown) =>
-    typeof value === "string" && value.trim() && value.length <= 300 ? value.trim() : undefined;
+    typeof value === "string" && value.trim() && value.length <= 600 ? value.trim() : undefined;
   const result: StudioSearch = {};
-  for (const key of ["unit", "artifact", "fork", "session"] as const) {
+  for (const key of SEARCH_KEYS) {
     const value = pick(search[key]);
     if (value) result[key] = value;
   }
   return result;
+}
+
+const METRIC_IDENT_RE = /^[a-z][a-z0-9_]*$/;
+
+export function parseMetricsParam(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const part of raw.split(",")) {
+    const id = part.trim();
+    if (!id || !METRIC_IDENT_RE.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+    if (ids.length >= 12) break;
+  }
+  return ids;
+}
+
+export function groupUnitsByDomain(
+  units: readonly CertifiedUnitView[],
+): { domain: string; units: CertifiedUnitView[] }[] {
+  const order: string[] = [];
+  const grouped = new Map<string, CertifiedUnitView[]>();
+  for (const unit of units) {
+    const domain = unit.domain?.trim() || "其他";
+    const list = grouped.get(domain);
+    if (list) list.push(unit);
+    else {
+      order.push(domain);
+      grouped.set(domain, [unit]);
+    }
+  }
+  return order.map((domain) => ({ domain, units: grouped.get(domain)! }));
+}
+
+export function filterOfficialViews(
+  views: readonly OfficialViewSummary[],
+  keyword: string,
+): OfficialViewSummary[] {
+  const needle = keyword.trim().toLowerCase();
+  if (!needle) return [...views];
+  return views.filter((view) =>
+    `${view.title} ${view.id} ${view.domain ?? ""} ${view.description ?? ""}`
+      .toLowerCase()
+      .includes(needle),
+  );
+}
+
+export function orgOverrideLabel(scope: OrgScope | null): string {
+  if (scope?.kind !== "scoped") return "全部可见组织";
+  const orgs = scope.organizations ?? [];
+  const depts = scope.department_ids ?? [];
+  const total = orgs.length + depts.length;
+  if (total === 0) return "全部可见组织";
+  if (orgs.length === 1 && depts.length === 0) return orgs[0]!;
+  return `已选 ${total} 个组织范围`;
 }
 
 export type ChatTool = { call_id: string; title: string; status: AgentToolStatus };
