@@ -2,6 +2,7 @@ import { hasDrift } from "./views.ts";
 import { randomUUID } from "node:crypto";
 import {
   OrgScopeSchema,
+  isArtifactFullyLocked,
   type ArtifactDrift,
   type ArtifactView,
   type BoardPreset,
@@ -143,9 +144,6 @@ function sameArtifactPins(a: KernelArtifactRecord, b: KernelArtifactRecord): boo
     JSON.stringify(a.clock_pin) === JSON.stringify(b.clock_pin)
   );
 }
-
-const fullyLocked = (a: KernelArtifactRecord) =>
-  a.logic_pin.mode === "pinned" && a.vintage_pin.mode === "pinned" && a.clock_pin.mode === "fixed";
 
 function toBoard(row: Record<string, unknown>): BoardRecord {
   return {
@@ -337,7 +335,7 @@ export class KernelBoardService {
       const artifact = this.kernel.store.findArtifact(principal, tile.artifact_id);
       if (!artifact || artifact.archived_at)
         throw kernelErrors.conflict("看板包含已归档或无权访问的视图，请移除后再定稿");
-      if (fullyLocked(artifact) || copies.has(artifact.id)) continue;
+      if (isArtifactFullyLocked(artifact) || copies.has(artifact.id)) continue;
       const card = ranCard(
         await this.kernel.runArtifactCard(principal, { artifact_id: artifact.id }),
         `卡片《${artifact.title}》无法在当前权限与治理策略下运行，无法定稿`,
@@ -420,7 +418,7 @@ export class KernelBoardService {
       for (const tile of finalTiles) {
         if (tile.kind !== "artifact") continue;
         const finalArtifact = this.kernel.store.findArtifact(principal, tile.artifact_id);
-        if (!finalArtifact || finalArtifact.archived_at || !fullyLocked(finalArtifact))
+        if (!finalArtifact || finalArtifact.archived_at || !isArtifactFullyLocked(finalArtifact))
           throw kernelErrors.conflict("定稿汇报仍存在未锁定或已失效的视图，请刷新后重试");
       }
       this.db
@@ -557,9 +555,7 @@ export class KernelBoardService {
       const nextClockPin = artifact.clock_pin;
       if (
         liveBoard.preset === "report" &&
-        !fullyLocked({
-          ...artifact,
-          view_spec: nextView,
+        !isArtifactFullyLocked({
           logic_pin: nextLogicPin,
           vintage_pin: nextVintagePin,
           clock_pin: nextClockPin,
@@ -695,17 +691,25 @@ export class KernelBoardService {
       if (tile.kind !== "artifact") continue;
       const artifact = this.kernel.store.findArtifact(principal, tile.artifact_id);
       if (!artifact) throw kernelErrors.notFound(`分析视图「${tile.artifact_id}」不存在或无权访问`);
-      if (artifact.archived_at)
-        throw kernelErrors.conflict(`视图《${artifact.title}》已归档，不能放入看板`);
-      if (boardVisibility === "shared" && artifact.visibility === "private")
-        throw kernelErrors.conflict(
-          `共享看板不能包含私有视图《${artifact.title}》；请先将该视图另存为团队共享，或将看板设为仅自己可见`,
-        );
-      if (boardPreset === "report" && !fullyLocked(artifact))
-        throw kernelErrors.conflict(
-          "定稿汇报只能包含「定格快照」视图（口径、数据版本与观察时点均锁定）；请在探索页以定格快照保存，或在经营看板整理后使用「冻结为汇报」",
-        );
+      this.checkArtifact(artifact, boardVisibility, boardPreset);
     }
+  }
+
+  checkArtifact(
+    artifact: ArtifactView | KernelArtifactRecord,
+    boardVisibility: BoardVisibility,
+    boardPreset: BoardPreset,
+  ) {
+    if ("archived" in artifact ? artifact.archived : artifact.archived_at)
+      throw kernelErrors.conflict(`视图《${artifact.title}》已归档，不能放入看板`);
+    if (boardVisibility === "shared" && artifact.visibility === "private")
+      throw kernelErrors.conflict(
+        `共享看板不能包含私有视图《${artifact.title}》；请先将该视图另存为团队共享，或将看板设为仅自己可见`,
+      );
+    if (boardPreset === "report" && !isArtifactFullyLocked(artifact))
+      throw kernelErrors.conflict(
+        "定稿汇报只能包含「定格快照」视图（口径、数据版本与观察时点均锁定）；请在探索页以定格快照保存，或在经营看板整理后使用「冻结为汇报」",
+      );
   }
 
   private writeTiles(

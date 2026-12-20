@@ -1,5 +1,13 @@
-import type { CrystalBoxPayload, KernelRow, OutputColumn, Scalar } from "@pa/kernel";
-import type { alignComparison } from "./comparison.ts";
+import type {
+  DiffSummary,
+  QueryComparison,
+  QueryComparisonDelta,
+  CrystalBoxPayload,
+  KernelRow,
+  OutputColumn,
+  Scalar,
+} from "@pa/kernel";
+
 export const ANALYZE_ROW_CAP = 200;
 export const SUPPRESSED_SENTINEL = "<suppressed>";
 
@@ -14,9 +22,41 @@ export function compactRow(row: KernelRow, columns: OutputColumn[]): Record<stri
   );
 }
 
+function compactSummary({ base, changed, summary, changes, unchanged_steps }: DiffSummary) {
+  return {
+    base,
+    changed,
+    summary,
+    changes: changes.map(({ change, category, node_id, description }) => ({
+      change,
+      category,
+      node_id,
+      description,
+    })),
+    unchanged_steps,
+  };
+}
+type CompactDiff = ReturnType<typeof compactSummary>;
+export function compactDiff(diff: DiffSummary): CompactDiff;
+export function compactDiff(diff: DiffSummary | DiffSummary[]): CompactDiff | CompactDiff[];
+export function compactDiff(diff: DiffSummary | DiffSummary[]) {
+  return Array.isArray(diff) ? diff.map(compactSummary) : compactSummary(diff);
+}
+export function compactComparisonForAgent(comparison: QueryComparison, columns: OutputColumn[]) {
+  const keys = new Set(columns.map((c) => c.key));
+  const compact = ({ measure_title, quantity, ...entry }: QueryComparisonDelta) =>
+    keys.has(entry.measure_key) ? entry : { ...entry, measure_title, quantity };
+  const { diff, deltas, overall_delta, ...meta } = comparison;
+  return {
+    ...meta,
+    ...(diff && { diff: compactDiff(diff) }),
+    deltas: deltas.map(compact),
+    ...(overall_delta && { overall_delta: overall_delta.map(compact) }),
+  };
+}
+
 export function formatQueryForAgent(
   payload: CrystalBoxPayload,
-  comparison?: ReturnType<typeof alignComparison>,
   extras?: { card_presented?: boolean },
 ) {
   const {
@@ -30,6 +70,7 @@ export function formatQueryForAgent(
     overall_row,
     narrative,
     diff,
+    comparison,
     meta,
     can_drilldown,
   } = payload;
@@ -47,8 +88,8 @@ export function formatQueryForAgent(
     truncated: rows.length > ANALYZE_ROW_CAP,
     ...(overall_row && { overall_row: compactRow(overall_row, columns) }),
     caliber: narrative.caliber,
-    ...(diff && { diff }),
-    ...(comparison && { comparison }),
+    ...(diff && { diff: compactDiff(diff) }),
+    ...(comparison && { comparison: compactComparisonForAgent(comparison, columns) }),
     meta: {
       suppressed_cell_count: meta.suppressed_cell_count,
       censored_counts: meta.censored_counts,

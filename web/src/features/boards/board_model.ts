@@ -1,5 +1,7 @@
+import { isArtifactFullyLocked } from "@pa/kernel/protocol";
 import type {
   ArtifactDrift,
+  ArtifactPinModes,
   ArtifactView,
   BoardSummary,
   BoardTileView,
@@ -190,19 +192,7 @@ export type BoardViewport = { org: OrgScope | null; month: string | null; latest
 
 export const EMPTY_VIEWPORT: BoardViewport = { org: null, month: null, latest: false };
 
-type ArtifactPinModes = {
-  logic_pin: Pick<ArtifactView["logic_pin"], "mode">;
-  vintage_pin: Pick<ArtifactView["vintage_pin"], "mode">;
-  clock_pin: Pick<ArtifactView["clock_pin"], "mode">;
-};
-
-export function isArtifactFullyLocked(artifact: ArtifactPinModes): boolean {
-  return (
-    artifact.logic_pin.mode === "pinned" &&
-    artifact.vintage_pin.mode === "pinned" &&
-    artifact.clock_pin.mode === "fixed"
-  );
-}
+export { isArtifactFullyLocked };
 
 export function artifactBlockReason(
   artifact: ArtifactPinModes & Pick<ArtifactView, "visibility">,

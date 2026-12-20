@@ -1,3 +1,10 @@
+import { pinIntentBadge } from "../units/units_model";
+import {
+  classifyPinIntent,
+  pinsForIntent,
+  type RelativeClockSpec,
+  type SaveIntent,
+} from "@pa/kernel/protocol";
 import type {
   AgentEvent,
   AgentSessionView,
@@ -178,10 +185,8 @@ export type PinForm = {
   logic_mode: "pinned" | "follow";
   vintage_mode: "pinned" | "latest";
   clock_mode: "fixed" | "relative";
-  relative: { kind: "latest" } | { kind: "trailing"; count: number; unit: "month" | "year" };
+  relative: RelativeClockSpec;
 };
-
-export type SaveIntent = "dynamic" | "snapshot" | "custom";
 
 export const PIN_LABELS = {
   logic: { pinned: "锁定当前逻辑版本", follow: "跟随官方指标升级" },
@@ -198,45 +203,21 @@ export function defaultRelativeClock(payload: CrystalBoxPayload): PinForm["relat
   return { kind: "latest" };
 }
 
+function pinPreset(payload: CrystalBoxPayload, intent: Exclude<SaveIntent, "custom">) {
+  const relative = defaultRelativeClock(payload);
+  const { logic_mode, vintage_mode, clock_mode } = pinsForIntent(
+    intent,
+    payload.trust_badge,
+    relative,
+  );
+  return { logic_mode, vintage_mode, clock_mode, relative };
+}
 export function applySaveIntent(
   form: PinForm,
-  intent: "dynamic" | "snapshot",
+  intent: Exclude<SaveIntent, "custom">,
   payload: CrystalBoxPayload,
 ): PinForm {
-  if (intent === "dynamic") {
-    return {
-      ...form,
-      logic_mode: payload.trust_badge === "certified" ? "follow" : "pinned",
-      vintage_mode: "latest",
-      clock_mode: "relative",
-      relative: defaultRelativeClock(payload),
-    };
-  }
-  return {
-    ...form,
-    logic_mode: "pinned",
-    vintage_mode: "pinned",
-    clock_mode: "fixed",
-  };
-}
-
-export function inferSaveIntent(
-  form: Pick<PinForm, "logic_mode" | "vintage_mode" | "clock_mode">,
-  trustBadge: CrystalBoxPayload["trust_badge"] = "certified",
-): SaveIntent {
-  if (
-    form.logic_mode === "pinned" &&
-    form.vintage_mode === "pinned" &&
-    form.clock_mode === "fixed"
-  ) {
-    return "snapshot";
-  }
-  const dynamicLogic =
-    trustBadge === "certified" ? form.logic_mode === "follow" : form.logic_mode === "pinned";
-  if (dynamicLogic && form.vintage_mode === "latest" && form.clock_mode === "relative") {
-    return "dynamic";
-  }
-  return "custom";
+  return { ...form, ...pinPreset(payload, intent) };
 }
 
 export function suggestTileSize(payload: CrystalBoxPayload): { w: number; h: number } {
@@ -251,9 +232,9 @@ export function suggestTileSize(payload: CrystalBoxPayload): { w: number; h: num
 export function crystallizeAssistPrompt(payload: CrystalBoxPayload): string {
   return [
     `请帮我把当前分析《${payload.title}》沉淀为官方指标：`,
-    "1. 建议规范的英文 snake_case 标识、所属业务域（domain）与清晰的中文口径说明；",
+    "1. 建议规范的英文 snake_case 标识、主度量列（primary_measure）、所属业务域（domain）与清晰的中文口径说明；",
     "2. 检查步骤中是否有适合提升为可调参数（lift_params）的字面量；",
-    "3. 给出 1–2 条回归断言建议，待我确认后再执行认证。",
+    "3. 给出 1–2 条回归断言建议，待我确认后再调用 certify_metric 认证。",
   ].join("\n");
 }
 
@@ -262,10 +243,7 @@ export function defaultPinForm(payload: CrystalBoxPayload): PinForm {
     title: payload.title,
     description: "",
     visibility: "private",
-    logic_mode: payload.trust_badge === "certified" ? "follow" : "pinned",
-    vintage_mode: "latest",
-    clock_mode: "relative",
-    relative: defaultRelativeClock(payload),
+    ...pinPreset(payload, "live"),
   };
 }
 
@@ -277,20 +255,11 @@ export function resolvedPinsBadge(
     meta: Pick<CrystalBoxPayload["meta"], "clock_points">;
   },
 ): { label: string; tone: "neutral" | "success" } {
-  if (
-    pins.logic.mode === "pinned" &&
-    pins.vintage.mode === "pinned" &&
-    pins.clock.mode === "fixed"
-  ) {
-    const point = stage.meta.clock_points.at(-1);
-    return { label: point ? `定格快照 · ${point}` : "定格快照", tone: "success" };
-  }
-  const dynamicLogic =
-    stage.trust_badge === "certified" ? pins.logic.mode === "latest" : pins.logic.mode === "pinned";
-  if (dynamicLogic && pins.vintage.mode === "latest" && pins.clock.mode === "relative") {
-    return { label: "动态追踪", tone: "neutral" };
-  }
-  return { label: "自定义规则", tone: "neutral" };
+  const intent = classifyPinIntent(
+    { logic_mode: pins.logic.mode, vintage_mode: pins.vintage.mode, clock_mode: pins.clock.mode },
+    stage.trust_badge,
+  );
+  return pinIntentBadge(intent, stage.meta.clock_points);
 }
 
 export function saveArtifactInput(runId: string, form: PinForm) {

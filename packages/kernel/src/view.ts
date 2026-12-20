@@ -12,6 +12,7 @@ import {
   type Expr,
   type GraphNode,
   type ParamDef,
+  type SelectItem,
   type UnitResolver,
 } from "./ir.ts";
 import { derivedSummary, unfold } from "./lifecycle.ts";
@@ -248,13 +249,25 @@ export function composeView(input: ComposeInput): ComposedView {
   const first = refs[0]!;
   const sorted = !!view.sort?.length || view.limit !== undefined;
   if (refs.length === 1 && !filters.length && !first.ref.as && !sorted) {
-    const { params, dimension } = metricParams(first.unit, first.ref, view.group_by);
-    if (view.group_by?.length && !dimension)
-      reject(
-        "PARAM_INVALID",
-        `《${first.unit.title}》未声明可变分组`,
-        "请移除 group_by 或选用支持分组的指标",
-      );
+    const { params, values, dimension } = metricParams(first.unit, first.ref, view.group_by);
+    if (!dimension && view.group_by !== undefined) {
+      const check = typeCheck({
+        ...projectionContext(input, view),
+        unit: first.unit,
+        params: values,
+      });
+      if (!check.ok) throw new KernelError(check.diagnostics);
+      const fixed = check.checked.output_columns
+        .filter((c) => c.role === "dimension")
+        .map((c) => c.key);
+      const requested = new Set(view.group_by);
+      if (requested.size !== fixed.length || fixed.some((key) => !requested.has(key)))
+        reject(
+          "PARAM_INVALID",
+          `《${first.unit.title}》固定分组维度为 ${JSON.stringify(fixed)}`,
+          "请移除 group_by 或使用指标的固定分组维度",
+        );
+    }
     return { ...meta, unit: first.unit, params, trust_badge: first.unit.status };
   }
   const status = refs.some((r) => r.unit.status === "draft")
@@ -305,7 +318,7 @@ export function composeView(input: ComposeInput): ComposedView {
         "请指定 primary_measure 或移除 as",
       );
     const id = `m_${i}`;
-    const columns = keys.map((column) => ({ column }));
+    const columns: SelectItem[] = keys.map((column) => ({ column }));
     for (const m of projected) {
       const key = ref.as ?? m.key;
       if (keys.includes(key) || measures.includes(key))
@@ -315,7 +328,7 @@ export function composeView(input: ComposeInput): ComposedView {
       columns.push({
         column: m.key,
         ...(ref.as && { as: ref.as }),
-        ...(m.title === m.key && m.key === unit.primary_measure && { title: unit.title }),
+        ...(m.title !== own(type.columns, m.key)?.title && { title: m.title }),
       });
     }
     if (filters.length) {

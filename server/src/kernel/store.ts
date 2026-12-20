@@ -8,6 +8,7 @@ import {
   type AnalysisUnit,
   type ClockSpec,
   type CrystalBoxPayload,
+  type QueryComparison,
   type KernelDiagnostic,
   type SuppressionContract,
   type TrustBadge,
@@ -322,12 +323,26 @@ export class KernelStore {
       );
   }
 
+  attachComparison(userId: string, runId: string, comparison: QueryComparison): void {
+    const result = this.db
+      .prepare(
+        "UPDATE kernel_run SET payload_json=json_set(payload_json, '$.comparison',json(?)) WHERE id=? AND user_id=? AND expires_at>? RETURNING id",
+      )
+      .get(JSON.stringify(comparison), runId, userId, this.now().toISOString());
+    if (!result) throw kernelErrors.notFound("分析结果不存在或已过期，请重新运行分析");
+  }
+
   /** Returns the caller's own unexpired run; anything else is indistinguishable from missing. */
   getRun(principal: Principal, runId: string): KernelRunRecord {
+    const run = this.findRun(principal, runId);
+    if (!run) throw kernelErrors.notFound("分析结果不存在或已过期，请重新运行分析");
+    return run;
+  }
+  findRun(principal: Principal, runId: string): KernelRunRecord | undefined {
     const row = this.db
       .prepare("SELECT * FROM kernel_run WHERE id = ? AND user_id = ? AND expires_at > ?")
       .get(runId, principal.userId, this.now().toISOString()) as Row | undefined | null;
-    if (!row) throw kernelErrors.notFound("分析结果不存在或已过期，请重新运行分析");
+    if (!row) return;
     return {
       id: String(row.id),
       ...(row.view_spec_json

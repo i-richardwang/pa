@@ -118,16 +118,71 @@
 
 ---
 
-## 五、验收门禁
+## 五、Milestone 3 · 第一性原理深度收口（五项单一真源统一）
+
+> 对抗式 Review 暴露出的 12 处裂缝全部源于 5 个尚未完全收敛的真源接缝。拒绝逐条打补丁，通过以下 **5 项结构统一** 一次性从根上消除：
+
+### 5.1 统一 `Metric × View` 执行等价性与来源血缘（零快路径分叉、零血缘丢失）
+1. **主指标中文列名唯一真源（`packages/kernel/src/type_checker.ts`）**：
+   - 在 `outputColumns(rel, vectorized, unit.primary_measure, unit.title)` 处统一落定：`role === "measure" && title === key && key === primary_measure && unit.title` 时取 `unit.title`；同步移除 `narrator.ts` 与 `view.ts` 中重复的兜底分支，保证快路径、包装路径、卡片与对比表 100% 一致。
+2. **`composeView` 单指标快路径观察等价律（`packages/kernel/src/view.ts`）**：
+   - 快路径在 `!dimension && view.group_by !== undefined` 时，不再盲目拒绝所有非空 `group_by`（也不再静默忽略 `group_by: []`），而是经静态 `typeCheck` 校验实际输出维度集合是否与 `view.group_by` 完全一致：一致则保持零包装放行，不一致则抛出 `PARAM_INVALID` 并报出实际固定分组维度。
+3. **派生 Diff 与单指标身份唯一解析（`packages/kernel/src/view.ts` & `protocol.ts`、`server/src/kernel/query.ts` & `service.ts`）**：
+   - 无论视图是否因 `filters` / `sort` / `limit` 触发包装，均从 `view_spec.metrics` 追溯唯一派生指标与官方父版本的 `DiffSummary` 传入 `executeCard`（同时补齐 `rerunCard` 路径），彻底保证 `payload.diff`、前端 `CrystalBoxCard` Diff 横幅与 `CrystallizeDialog` 父域预填全链路不丢；
+   - `agentHandoff` 在 `payload.view_spec?.metrics.length === 1` 时透出真实的底层 `metric_id` / `version`（绝不把合成的 `view_xxxxxxxx` 交给 Agent）；`catalog({ inspect: { run_id } })` 同步暴露 `unit_id`、`unit_version` 与 `metrics`（来自 `view_spec.metrics`）；
+   - `service.ts:crystallize(run_id)` 允许 Web 控制台对无筛选的单个人指标视图（`view_spec.metrics.length === 1 && !view_spec.filters?.length`）直接认证其底层个人指标定义，绝不把视图筛选条件污染进官方指标。
+4. **`define_metric` 编译闭包完备性（`server/src/kernel/metric_definition.ts`）**：
+   - 支持可选 `sample_params` 供声明了无 `default` 参数的指标通过静态 `typeCheck`；
+   - 带 `based_on` 派生时先校验可见官方父指标，自动继承未显式传入的 `domain` 与 `params`（以及仍在输出度量列中的 `primary_measure`）；显式入参优先；
+   - 未显式指定 `primary_measure` 且静态输出恰好只有 1 个度量列时，自动推断 `primary_measure` 为该唯一度量列并刷新输出列标题与 `caliber_preview`；
+   - 对 Agent 返回的 `diff` 经 `compactDiff` 剥离原始 IR AST（`before` / `after` / `rewired`）。
+
+### 5.2 统一 `SaveIntent` 唯一代数真源（`@pa/kernel/protocol` → Server / MCP / Web）
+- 在 `packages/kernel/src/protocol.ts` 导出浏览器安全纯函数：
+  - `SaveIntent = "live" | "snapshot" | "custom"`
+  - `pinsForIntent(intent: "live" | "snapshot", trustBadge: TrustBadge, relative?: RelativeClockSpec)`：官方指标 `live` 使用 `logic_mode: "follow"`，草稿/派生指标 `live` 使用 `logic_mode: "pinned"`（均配 `vintage_mode: "latest"`、`clock_mode: "relative"`）；`snapshot` 统一三锁（`pinned` / `pinned` / `fixed`）。
+  - `classifyPinIntent(pins, trustBadge): SaveIntent`：双向同构判定。
+- `server/src/kernel/service.ts`（`saveViewByIntent`）、`server/src/kernel/discovery.ts`（`browse`）与 `web/src/features/studio/studio_model.ts`（`defaultPinForm` / `pinPreset` / `resolvedPinsBadge`）全部收束至这一处唯一真源。
+
+### 5.3 统一全工具面 `ClockShorthand` 时钟语法
+- `certify_metric` 的 `validation_clock` 与 `assertions[].clock` 复用与 `query` 一致的紧凑 `ClockShorthand` Schema（支持 `"latest"`、`"YYYY-MM"`、`"YYYY-MM-DD"`、`string[]` 与 `ClockSpec`，并在 `certify_metric` 拒绝 `last_N_*` 相对尾随简写），将 `certify_metric` 工具 Schema 从 5.4KB 压缩至 ~2KB，全工具面时钟语法 100% 统一。
+
+### 5.4 统一一等代数对比契约 `QueryComparison`（Protocol → Server → Agent → `CrystalBoxCard`）
+1. **浏览器安全协议（`packages/kernel/src/protocol.ts`）**：
+   - 定义 `QueryComparisonDeltaSchema` 与 `QueryComparisonSchema`，在 `CrystalBoxPayload` / `CrystalBoxPayloadSchema` 中新增可选 `comparison?: QueryComparison`。
+2. **自解释标签与诚实可比性（`server/src/kernel/query.ts` & `comparison.ts`）**：
+   - `baselineView` 用父级官方指标标题重算 `view.title`；
+   - `peer` 对比标签自动按实际变化轴生成（`org_scope` 组织/部门名、`filters` 列中文标题条件、`clock` 时点、`metrics` 指标名）；
+   - `alignComparison` 始终输出 `reference_row_count`、在版本不同时输出 `reference_publication_version`、并在每条 delta 携带 `quantity`；
+   - 诚实判定 `comparable`：当参照侧 0 行、或两侧均有行但分组键值 0 交集（如按默认 `organization_name` 分组却在两侧分别限定不同组织）时，`comparable = false` 并给出清晰自愈 `note`（引导核对 `lookup` 或设 `group_by: []` / 改按共有维度分组）。
+3. **高信噪 Agent 投影（`server/src/kernel/agent_format.ts`）**：
+   - `compactDiff` 剥离 `before / after / rewired` 原始 IR AST；
+   - `compactComparisonForAgent` 在顶层 `columns` 已包含同 key 度量时省略每条 delta 上重复的 `measure_title` 与 `quantity`（仅跨指标配对保留 `reference_measure_key` / `reference_measure_title`）。
+4. **双侧实时权限重验与卡片统一可视化（`server/src/kernel/store.ts` & `service.ts`、`packages/result-view/src/components/CrystalBoxCard.tsx`）**：
+   - `runAlgebraicQuery` 产出 `comparison` 时，将其挂回主 run 载荷并通过 `store.attachComparison` 持久化至 `kernel_run`；
+   - `getCrystalPayload` 遇到 `payload.comparison.reference_run_id` 时，经防环校验同步对参照 run 执行完整实时权限与治理重验（任一侧失效均 fail-closed 拦截）；
+   - `CrystalBoxCard.tsx` 抽出统一 `<ComparisonTable />`，同时承接 `payload.comparison`（同比/环比/官方基线/版本漂移/对照切片全部在卡片内清晰呈现，含 `overall_delta`、`pp`/`%` 格式化、遮蔽计数与不可比提示）与按需点击的 `BaselinePanel`，零重复表格实现。
+
+### 5.5 渐进式目录纯度、防错自愈、原子看板与收口卫生
+- **`catalog({ inspect: { metrics } })`**：静态跑 1ms `typeCheck` + `narrateGraph` 直接输出人话 **`caliber`（业务口径卡）**；消除顶层与 `hybrid_unit` 元数据双重重复，仅在 `unfold: true` 时返回展开后的 `steps` 与 `output`（1:1 对齐 `define_metric` 入参）。
+- **`lookup`**：当维度列 `source_ids.length === 0` 时返回 fail-closed 的 `note` 引导调用 `catalog({ inspect: { sources } })` 核对字段名或权限。
+- **`query`**：支持 `limit: null` 显式清除继承的 `limit`；当 `from` 未命中视图/run 但恰好匹配当前查看者**可见的**指标 ID 时，报 `PARAM_INVALID` 提示改用 `metrics: [...]`（不可见对象仍 fail-closed 报 `NOT_FOUND`）。
+- **`board`**：收敛冗余 `tile`/`tiles` 为唯一 `tiles` 数组；在落库任何自动保存视图之前先预校验全部瓦片的 `run_id` / `view_id` 与可见性，杜绝半途失败留下孤儿视图。
+- **控制台与指南卫生**：`web/src/features/admin/audit_format.ts` 补齐 `query: "查询分析"` 与 `define_metric: "定义个人指标"`；`packages/kernel/src/instructions.ts` 在 `buildExploreGuide()` 示范 `param(group_by)` 默认值与中文度量 `title`，并清理 `buildWorkspaceInstructions` 中过时的 `analyze(mode="view")` 文案。
+
+---
+
+## 六、验收门禁
 
 1. `bun run check` 全绿零警告（Biome、Ruff、tsc、前端架构护栏、全部 Bun / Node 24 / Python 单测、Workspace 构建含 `crystal` widget、开源边界检查）。
 2. `bun run validate-package demo --data-dir data/demo_semantic_data`（Bun 与 Node 24 双运行时一致通过）。
 3. `bun run test:e2e`（Playwright 真实 Chromium + `/mcp` 协议 + Web Agent + 多版本漂移全绿）。
 4. 新增与更新测试覆盖：
-   - `catalog({})` 载荷体积门禁（Demo < 8KB）、`inspect(unfold: true)`、`include_guide: true`、术语检索；
-   - `lookup` 组织树与维度值 RLS / k-匿名 / 强匿名边界；
-   - `define_metric` 草稿与 `based_on` 派生、零 Diff 拒绝、跨用户无碰撞无存在性泄露、同用户修订递增；
-   - `query` 全部切片组合（含 `sort` / `limit` Top N、跨 🟢/🔵/🟣 混排、`overall_row` 及 `limit + k > 1` 互补披露守卫、全部 6 种 `compare_to` 对齐与遮蔽、`present: false`）；
-   - `save_view` 双自然意图与 `board` 自动排版/定稿封存；
-   - `certify_metric` 仅对 `admin` 动态注册（P1 对称校验：`/mcp` 与 Web Agent 对同一角色看到完全一致的工具集），支持 `primary_measure`；
+   - `catalog({})` 载荷体积门禁（Demo < 8KB）、`inspect(metrics)` 业务口径卡 `caliber` 与去重、`inspect(unfold: true)` 展开 `steps`/`output`、`inspect(run_id)` 透出 `unit_id`/`metrics`、`include_guide: true`、术语检索；
+   - `lookup` 组织树与维度值 RLS / k-匿名 / 强匿名边界及无效列 fail-closed 提示；
+   - `define_metric` 草稿与 `based_on` 自动继承 `params`/`domain`/`primary_measure`、单度量自动推断、中文主度量标题、`sample_params`、零 Diff 拒绝、无 AST 泄露、跨用户无碰撞无存在性泄露、同用户修订递增；
+   - `query` 全部切片组合（含单指标快路径固定分组等价、`sort` / `limit` / `limit: null` 清除、跨 🟢/🔵/🟣 混排、派生视图保留 `payload.diff`、`from=<visible_metric_id>` 自愈报错、`overall_row` 及 `limit + k > 1` 互补披露守卫、全部 6 种 `compare_to` 自解释标签 / 诚实 `comparable` / `reference_row_count` / `reference_publication_version` / 卡片挂载与双侧实时权限重验、`present: false`）；
+   - `save_view` 与 Web Studio 共用唯一 `SaveIntent`（草稿/派生 `live` 一致性）及 `board` 单 `tiles` 原子校验、自动排版与定稿封存；
+   - `certify_metric` 紧凑 `ClockShorthand` Schema、仅对 `admin` 动态注册（P1 对称校验）及 Studio 单个人指标视图认证闭合；
+   - `CrystalBoxCard` 统一 `<ComparisonTable />` 单测与真实浏览器渲染校验；
    - Web 控制台既有功能零回退。

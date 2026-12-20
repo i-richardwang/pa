@@ -1,5 +1,8 @@
 import {
   buildExploreGuide,
+  classifyPinIntent,
+  typeCheck,
+  narrateGraph,
   diagnostic,
   formatExpr,
   formatHybridUnit,
@@ -128,7 +131,7 @@ function unknownReference(): never {
     diagnostic("REFERENCE_UNKNOWN", "", "对象不存在或当前账号不可见", "请用 catalog 核对可见对象"),
   ]);
 }
-function readable(ctx: RequestContext, u: AnalysisUnit) {
+export function readable(ctx: RequestContext, u: AnalysisUnit) {
   return unitVisibleToViewer(
     u,
     ctx.registry,
@@ -137,6 +140,24 @@ function readable(ctx: RequestContext, u: AnalysisUnit) {
     ctx.pkg.manifest,
     ctx.analysis,
   );
+}
+export function checkMetric(
+  ctx: RequestContext,
+  unit: AnalysisUnit,
+  params: Record<string, unknown> = {},
+) {
+  return typeCheck({
+    unit,
+    catalog: ctx.pkg.catalog,
+    policy: ctx.policy,
+    registry: ctx.registry,
+    viewer: ctx.analysis,
+    clock: { kind: "latest" },
+    manifest: ctx.pkg.manifest,
+    params,
+    plugin_ids: [],
+    require_aggregated: true,
+  });
 }
 export function requireMetric(ctx: RequestContext, id: string, version?: string) {
   const unit = ctx.registry.resolve(id, version);
@@ -244,12 +265,10 @@ export async function browse(
         title,
         visibility,
         has_drift: hasDrift(drift),
-        intent:
-          l.mode === "follow" && v.mode === "latest" && c.mode === "relative"
-            ? "live"
-            : l.mode === "pinned" && v.mode === "pinned" && c.mode === "fixed"
-              ? "snapshot"
-              : "custom",
+        intent: classifyPinIntent(
+          { logic_mode: l.mode, vintage_mode: v.mode, clock_mode: c.mode },
+          l.unit_status,
+        ),
       }),
     ),
     ...(deps.boards && {
@@ -291,6 +310,12 @@ export async function inspect(
   if (i.metrics)
     result.metrics = i.metrics.map((id) => {
       const u = requireMetric(ctx, id);
+      const check = checkMetric(ctx, u);
+      if (!check.ok && !u.params.some((p) => p.default === undefined))
+        throw new KernelError(check.diagnostics);
+      const formatted = i.unfold
+        ? formatHybridUnit(unfold(u, ctx.registry), { include_assertions: false })
+        : undefined;
       const { version, status, title, domain, primary_measure, description, params } = u;
       return {
         id,
@@ -301,9 +326,8 @@ export async function inspect(
         primary_measure,
         description,
         params,
-        hybrid_unit: formatHybridUnit(i.unfold ? unfold(u, ctx.registry) : u, {
-          include_assertions: false,
-        }),
+        ...(check.ok && { caliber: narrateGraph(check.checked).caliber }),
+        ...(formatted && { steps: formatted.steps, output: formatted.output }),
       };
     });
   if (i.views) {
@@ -324,6 +348,9 @@ export async function inspect(
   if (i.run_id) {
     const {
       run_id,
+      unit_id,
+      unit_version,
+      view_spec,
       title,
       trust_badge,
       clock,
@@ -336,6 +363,9 @@ export async function inspect(
     } = await service.getCrystalPayload(p, i.run_id);
     result.run = {
       run_id,
+      unit_id,
+      unit_version,
+      metrics: view_spec?.metrics,
       title,
       trust_badge,
       clock,
@@ -424,6 +454,9 @@ export async function lookup(
       column,
       values,
       total_matched: matched.length,
+      ...(!source_ids.length && {
+        note: "该列在当前账号可见数据源中无可用维度取值，请用 catalog({ inspect: { sources } }) 核对字段名或权限",
+      }),
       truncated: matched.length > values.length,
     });
   }

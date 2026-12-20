@@ -20,6 +20,9 @@ import {
   logicDigest,
   OrgScopeSchema,
   parseUnit,
+  parseClockShorthand,
+  pinsForIntent,
+  type RelativeClockSpec,
   pinUnitCalls,
   policyMeet,
   resolveArtifactClock,
@@ -74,6 +77,8 @@ import { resolveInside } from "../platform/resolve_inside.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import {
   baselineView,
+  clockShorthandSchema,
+  viewDerivedDiff,
   frozenClock,
   evaluateQuery,
   queryInput,
@@ -93,6 +98,7 @@ import {
   filterBySearch,
   type CatalogDeps,
   requireMetric,
+  readable,
 } from "./discovery.ts";
 import { baselineDeltas, crystalCsv, csvFilename } from "./card_actions.ts";
 import { loadPublication, publicationCacheKey, type KernelPackage } from "./catalog_loader.ts";
@@ -200,27 +206,33 @@ export const analyzeInput = z.discriminatedUnion("mode", [
 ]);
 
 export const assertionInput = z.strictObject({
-  id: ident.describe("断言标识符（小写 snake_case）"),
-  description: z.string().min(1).describe("断言中文说明"),
-  clock: clockInput,
-  params: z.record(z.string(), z.unknown()).optional().describe("可选参数取值"),
+  id: ident,
+  description: z.string().min(1),
+  clock: clockShorthandSchema,
+  params: z.record(z.string(), z.unknown()).optional(),
   row_where: z
     .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
-    .optional()
-    .describe('多行结果定位目标行的精确维度坐标，如 {"<dim>":"<value>"}'),
-  column: z.string().min(1).describe("要校验的数值指标列名"),
-  expect: z.number().describe("期望数值"),
-  tolerance: z.number().min(0).optional().describe("允许误差（默认精确匹配）"),
+    .optional(),
+  column: z.string().min(1),
+  expect: z.number(),
+  tolerance: z.number().min(0).optional(),
 });
 
 export const liftParamInput = z.strictObject({
-  name: ident.describe("参数名（小写 snake_case）"),
-  type: z
-    .enum(["string", "number", "boolean", "date", "month", "year", "string_list", "number_list"])
-    .describe("参数类型"),
-  title: z.string().min(1).describe("参数中文标题"),
-  value: z.union([z.string(), z.number(), z.boolean(), z.null()]).describe("要提升的字面量原值"),
-  node_ids: z.array(z.string()).optional().describe("可选：限定只替换这些节点内的字面量"),
+  name: ident,
+  type: z.enum([
+    "string",
+    "number",
+    "boolean",
+    "date",
+    "month",
+    "year",
+    "string_list",
+    "number_list",
+  ]),
+  title: z.string().min(1),
+  value: z.union([z.string(), z.number(), z.boolean(), z.null()]),
+  node_ids: z.array(z.string()).optional(),
 });
 
 const crystallizeFields = z.strictObject({
@@ -234,7 +246,7 @@ const crystallizeFields = z.strictObject({
   version: z.string().min(1).max(40),
   lift_params: z.array(liftParamInput).default([]),
   assertions: z.array(assertionInput).min(1, "认证须至少附带一条回归断言"),
-  validation_clock: clockInput,
+  validation_clock: clockShorthandSchema,
   sample_params: z.record(z.string(), z.unknown()).optional(),
 });
 export const crystallizeInput = crystallizeFields.refine(
@@ -245,7 +257,7 @@ export const crystallizeInput = crystallizeFields.refine(
 export const certifyInput = crystallizeFields.omit({ query: true, run_id: true }).extend({
   metric_id: ident,
   version_to_certify: z.string().optional(),
-  validation_clock: clockInput.optional(),
+  validation_clock: clockShorthandSchema.optional(),
 });
 
 export const relativeClock = z.discriminatedUnion("kind", [
@@ -491,22 +503,19 @@ const BADGE_BY_STATUS: Record<AnalysisUnit["status"], TrustBadge> = {
 };
 
 function clockFrom(raw: unknown): ClockSpec {
-  if (typeof raw === "string") {
-    const text = raw.trim();
-    if (text === "latest") return { kind: "latest" };
-    if (/^\d{4}-\d{2}(-\d{2})?$/.test(text)) return { kind: "point", at: text };
-  }
-  const parsed = ClockSpecSchema.safeParse(unwrapJsonInput(raw, "clock"));
-  if (!parsed.success)
+  const parsed = parseClockShorthand(
+    typeof raw === "string" && /^\s*[[{"]/.test(raw) ? unwrapJsonInput(raw, "clock") : raw,
+  );
+  if (parsed.kind === "trailing")
     throw new KernelError([
       diagnostic(
         "CLOCK_INVALID",
         "",
-        "观察时钟 clock 不合法",
-        '使用 {"kind":"point","at":"YYYY-MM"}、{"kind":"latest"}、{"kind":"series","points":[...]} 或 {"kind":"range","from":"YYYY-MM","to":"YYYY-MM","grain":"month"}',
+        "此处不支持相对尾随时钟",
+        "请使用 latest、固定时点、时点数组或明确的时间范围",
       ),
     ]);
-  return parsed.data;
+  return parsed.clock;
 }
 
 function relativeClockFrom(raw: unknown): z.infer<typeof relativeClock> | undefined {
@@ -1120,10 +1129,29 @@ export class KernelService {
     if (preset && !visibleView(ctx, preset)) throw kernelErrors.notFound("视图不存在或不可见");
     const saved = from && !preset ? this.store.findArtifact(principal, from) : undefined;
     if (saved?.archived_at) throw kernelErrors.notFound("视图不存在或不可见");
-    const prior = from && !preset && !saved ? this.store.getRun(principal, from) : undefined;
+    const prior = from && !preset && !saved ? this.store.findRun(principal, from) : undefined;
+    if (from && !preset && !saved && !prior) {
+      const metric = ctx.registry.resolve(from);
+      if (metric && readable(ctx, metric))
+        return {
+          ok: false,
+          diagnostics: [
+            diagnostic(
+              "PARAM_INVALID",
+              "",
+              `「${from}」是指标标识而非视图，请改用 metrics: ["${from}"]`,
+              "请用 metrics 指定指标",
+            ),
+          ],
+        };
+      throw kernelErrors.notFound(
+        `找不到视图或运行记录「${from}」，请用 catalog 核对可见视图与指标`,
+      );
+    }
     if (prior) {
       const payload = await this.getCrystalPayload(principal, prior.id);
-      if (Object.values(overrides).every((v) => v === undefined)) return { ok: true, payload };
+      if (Object.values(overrides).every((v) => v === undefined))
+        return { ok: true, payload, comparison: payload.comparison };
     }
     // A console draft may exist only in kernel_run. Inline its graph on replay rather than
     // creating a new personal metric or persisting a reference to a request-local registry.
@@ -1156,7 +1184,7 @@ export class KernelService {
       return { ctx: current, view: prior?.view_spec ?? official };
     };
     try {
-      return await evaluateQuery(
+      const result = await evaluateQuery(
         {
           service: this,
           inherited: savedOrgFilters(prior?.governance),
@@ -1179,6 +1207,10 @@ export class KernelService {
         input,
         saved?.id,
       );
+      if (!result.ok || !result.comparison) return result;
+      const { payload, comparison } = result;
+      this.store.attachComparison(principal.userId, payload.run_id, comparison);
+      return { ...result, payload: { ...payload, comparison } };
     } catch (error) {
       if (error instanceof KernelError) return { ok: false, diagnostics: error.diagnostics };
       throw error;
@@ -1204,14 +1236,7 @@ export class KernelService {
         const input = analyzeInput.parse(unwrapJsonInput(rawInput, "input"));
         if (input.mode === "view") {
           const composed = this.analyzeView(effective, ctx, input);
-          let viewDiff: DiffSummary | undefined;
-          if (composed.unit.status === "derived" && composed.unit.lineage) {
-            const parent = ctx.registry.resolve(
-              composed.unit.lineage.parent_id,
-              composed.unit.lineage.parent_version,
-            );
-            if (parent) viewDiff = summarizeDiff(diffUnits(parent, composed.unit, ctx.registry));
-          }
+          const viewDiff = viewDerivedDiff(ctx, composed.view_spec);
           return this.execute(
             effective,
             ctx,
@@ -1492,7 +1517,14 @@ export class KernelService {
    * (`typeCheck` under current governance) and that check enforces no suppression the recorded
    * run did not.
    */
-  async getCrystalPayload(principal: Principal, runId: string): Promise<CrystalBoxPayload> {
+  async getCrystalPayload(
+    principal: Principal,
+    runId: string,
+    visited = new Set<string>(),
+  ): Promise<CrystalBoxPayload> {
+    if (visited.has(runId))
+      throw kernelErrors.forbidden("对照运行记录存在循环引用，请重新运行分析");
+    visited.add(runId);
     const run = this.store.getRun(principal, runId);
     const scopedPrincipal = narrowPrincipal(principal, savedOrgFilters(run.governance));
     const ctx = await this.context(scopedPrincipal);
@@ -1544,6 +1576,8 @@ export class KernelService {
       !suppressionSubsumes(check.checked.suppression, governance.suppression)
     )
       throw kernelErrors.forbidden("当前账号权限或治理政策已变更，请重新运行分析");
+    const reference = run.payload.comparison?.reference_run_id;
+    if (reference) await this.getCrystalPayload(principal, reference, visited);
     return run.payload;
   }
 
@@ -1677,7 +1711,7 @@ export class KernelService {
               composed.unit,
               clock,
               composed.params,
-              undefined,
+              viewDerivedDiff(runCtx, composed.view_spec),
               composed,
             );
           }
@@ -1893,12 +1927,11 @@ export class KernelService {
       try {
         input = crystallizeInput.parse(unwrapJsonInput(rawInput, "input"));
         const source = input.run_id ? this.store.getRun(principal, input.run_id) : undefined;
-        if (
-          source?.view_spec &&
-          (source.unit.status === "certified" ||
-            source.view_spec.metrics.length !== 1 ||
-            source.view_spec.metrics[0]?.unit_id !== source.unit.id)
-        )
+        const view = source?.view_spec;
+        const ref =
+          view?.metrics.length === 1 && !view.filters?.length ? view.metrics[0] : undefined;
+        const underlying = ref ? ctx.registry.resolve(ref.unit_id, ref.version) : undefined;
+        if (view && (underlying?.space !== "personal" || underlying.status === "certified"))
           return rejected([
             diagnostic(
               "LIFECYCLE_INVALID",
@@ -1907,7 +1940,7 @@ export class KernelService {
               "请保存视图制品或提交独立指标定义",
             ),
           ]);
-        unit = source?.unit ?? compileHybridUnit(input.query);
+        unit = underlying ?? source?.unit ?? compileHybridUnit(input.query);
         validationClock = clockFrom(input.validation_clock);
         assertions = input.assertions.map((a) => ({ ...a, clock: clockFrom(a.clock) }));
       } catch (error) {
@@ -2079,19 +2112,15 @@ export class KernelService {
       return this.archiveArtifact(principal, view_id);
     }
     if (!run_id) throw kernelErrors.validation("保存须指定 run_id");
-    await this.getCrystalPayload(principal, run_id);
-    const live = intent !== "snapshot";
-    const relative =
+    const payload = await this.getCrystalPayload(principal, run_id);
+    const relative: RelativeClockSpec =
       trailing_window && trailing_window !== "latest"
         ? { kind: "trailing", unit: "month", count: trailing_window === "last_6_months" ? 6 : 12 }
         : { kind: "latest" };
     return this.saveArtifact(principal, {
       ...input,
       run_id,
-      logic_mode: live ? "follow" : "pinned",
-      vintage_mode: live ? "latest" : "pinned",
-      clock_mode: live ? "relative" : "fixed",
-      relative_clock: relative,
+      ...pinsForIntent(intent ?? "live", payload.trust_badge, relative),
       ...advanced_pins,
     });
   }
@@ -2228,8 +2257,8 @@ export class KernelService {
       relativeClock,
       pkg,
     } = await this.resolveArtifact(principal, rawInput);
-    let diff: DiffSummary | undefined;
-    if (unit.status === "derived" && unit.lineage) {
+    let diff = composed ? viewDerivedDiff(runCtx, composed.view_spec) : undefined;
+    if (!composed && unit.status === "derived" && unit.lineage) {
       const parent = registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version);
       if (parent) diff = summarizeDiff(diffUnits(parent, unit, registry));
     }

@@ -967,7 +967,6 @@ export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
   return g.output_columns
     .filter((col) => col.role === "measure")
     .map(({ key, title }) => {
-      const displayTitle = title === key && key === g.unit.primary_measure ? g.unit.title : title;
       const traced = trace(g.unit.output, key);
       // Unwrap a single outer view-level call so the reader sees the metric's real formula
       // rather than a tautology like "YTD 入职率 = 「YTD 入职率」".
@@ -975,13 +974,13 @@ export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
         traced.refs.length === 1 &&
         (traced.formula === `「${traced.refs[0]!.title}」` ||
           traced.formula === `「${traced.refs[0]!.title}」（整体）` ||
-          traced.formula === `「${displayTitle}」` ||
-          traced.formula === `「${displayTitle}」（整体）`)
+          traced.formula === `「${title}」` ||
+          traced.formula === `「${title}」（整体）`)
       ) {
         const only = traced.refs[0]!;
         return {
           key,
-          title: displayTitle,
+          title,
           formula: only.summary,
           ...(only.source ? { source: only.source } : {}),
           ...(only.time_window ? { time_window: only.time_window } : {}),
@@ -991,7 +990,7 @@ export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
       }
       return {
         key,
-        title: displayTitle,
+        title,
         formula: traced.formula,
         ...(traced.source ? { source: traced.source } : {}),
         ...(traced.time_window ? { time_window: traced.time_window } : {}),

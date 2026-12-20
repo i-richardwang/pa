@@ -2,6 +2,7 @@ import { ViewSpecSchema, type ViewSpec } from "./view.ts";
 import { z } from "zod";
 import { compileHybridUnit, type HybridUnit } from "./hybrid.ts";
 import { ParamDefSchema, type ParamDef } from "./ir.ts";
+import type { ClockPin, LogicPin, VintagePin } from "./console.ts";
 import type { UnitDiff, UnitDiffEntry } from "./lifecycle.ts";
 import { ClockSpecSchema, type ClockSpec } from "./temporal.ts";
 import type {
@@ -36,6 +37,58 @@ export * from "./platform.ts";
 export * from "./console.ts";
 
 export type TrustBadge = "certified" | "derived" | "draft";
+
+export type SaveIntent = "live" | "snapshot" | "custom";
+export type RelativeClockSpec = NonNullable<ClockPin["relative"]>;
+const snapshotPins = { logic_mode: "pinned", vintage_mode: "pinned", clock_mode: "fixed" } as const;
+export type ArtifactPinModes = {
+  logic_pin: Pick<LogicPin, "mode">;
+  vintage_pin: Pick<VintagePin, "mode">;
+  clock_pin: Pick<ClockPin, "mode">;
+};
+export function isArtifactFullyLocked(artifact: ArtifactPinModes) {
+  return (
+    artifact.logic_pin.mode === snapshotPins.logic_mode &&
+    artifact.vintage_pin.mode === snapshotPins.vintage_mode &&
+    artifact.clock_pin.mode === snapshotPins.clock_mode
+  );
+}
+
+export function pinsForIntent(
+  intent: Exclude<SaveIntent, "custom">,
+  trustBadge: TrustBadge,
+  relative: RelativeClockSpec = { kind: "latest" },
+) {
+  return intent === "snapshot"
+    ? snapshotPins
+    : ({
+        logic_mode: trustBadge === "certified" ? "follow" : "pinned",
+        vintage_mode: "latest",
+        clock_mode: "relative",
+        relative_clock: relative,
+      } as const);
+}
+
+export function classifyPinIntent(
+  pins: {
+    logic_mode: "follow" | "latest" | "pinned";
+    vintage_mode: "latest" | "pinned";
+    clock_mode: "relative" | "fixed" | "trial";
+  },
+  trustBadge: TrustBadge,
+): SaveIntent {
+  const logic = pins.logic_mode === "latest" ? "follow" : pins.logic_mode;
+  for (const intent of ["live", "snapshot"] as const) {
+    const preset = pinsForIntent(intent, trustBadge);
+    if (
+      logic === preset.logic_mode &&
+      pins.vintage_mode === preset.vintage_mode &&
+      pins.clock_mode === preset.clock_mode
+    )
+      return intent;
+  }
+  return "custom";
+}
 
 export interface DiffSummary {
   base: UnitDiff["base"];
@@ -74,6 +127,7 @@ export interface CrystalBoxPayload {
   meta: ExecutionMeta;
   narrative: NarrativeReport;
   diff?: DiffSummary;
+  comparison?: QueryComparison;
   hybrid_unit: HybridUnit;
   params: Record<string, unknown>;
   param_defs: ParamDef[];
@@ -126,12 +180,13 @@ export interface CrystalAgentHandoff {
 }
 
 export function agentHandoff(payload: CrystalBoxPayload): CrystalAgentHandoff {
+  const metric = payload.view_spec?.metrics.length === 1 ? payload.view_spec.metrics[0] : undefined;
   return {
     run_id: payload.run_id,
     title: payload.title,
     trust_badge: payload.trust_badge,
-    unit_id: payload.unit_id,
-    unit_version: payload.unit_version,
+    unit_id: metric?.unit_id ?? payload.unit_id,
+    unit_version: metric?.version ?? payload.unit_version,
     clock: payload.clock,
     params: payload.params,
   };
@@ -290,6 +345,49 @@ const HybridUnitSchema = z.custom<HybridUnit>((value) => {
   }
 }, "hybrid_unit 不是可编译的 Strict-Op Hybrid 单元");
 
+const deltaFields = {
+  key_values: z.record(z.string(), scalar),
+  measure_key: z.string().min(1),
+  measure_title: z.string(),
+  quantity: quantityKind.optional(),
+  diff: z.number(),
+  pct_change: z.number().nullable(),
+};
+export const BaselineDeltaEntrySchema: z.ZodType<BaselineDeltaEntry> = z.strictObject({
+  ...deltaFields,
+  baseline_value: z.number(),
+  derived_value: z.number(),
+});
+export const QueryComparisonDeltaSchema = z.strictObject({
+  ...deltaFields,
+  clock_label: z.string().optional(),
+  reference_clock_label: z.string().optional(),
+  reference_measure_key: z.string().optional(),
+  reference_measure_title: z.string().optional(),
+  current_value: z.number(),
+  reference_value: z.number(),
+});
+export type QueryComparisonDelta = z.infer<typeof QueryComparisonDeltaSchema>;
+export const QueryComparisonSchema = z.strictObject({
+  kind: z.enum(["yoy", "mom", "baseline", "latest", "run", "peer"]),
+  current_label: z.string(),
+  reference_label: z.string(),
+  comparable: z.boolean(),
+  note: z.string().optional(),
+  formula: z.literal("current - reference"),
+  reference_run_id: z.string().min(1),
+  reference_clock: ClockSpecSchema,
+  reference_row_count: z.number().int().nonnegative(),
+  reference_publication_version: z.string().min(1).optional(),
+  diff: z.union([DiffSummarySchema, z.array(DiffSummarySchema)]).optional(),
+  deltas: z.array(QueryComparisonDeltaSchema),
+  overall_delta: z.array(QueryComparisonDeltaSchema).optional(),
+  suppressed_delta_count: z.number().int().nonnegative(),
+  truncated: z.boolean().optional(),
+});
+export type QueryComparison = z.infer<typeof QueryComparisonSchema>;
+export type QueryComparisonKind = QueryComparison["kind"];
+
 /** Contract for the Crystal-Box card payload crossing the MCP App / widget boundary. */
 export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObject({
   view_spec: ViewSpecSchema.optional(),
@@ -309,22 +407,12 @@ export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObj
   meta: ExecutionMetaSchema,
   narrative: NarrativeReportSchema,
   diff: DiffSummarySchema.optional(),
+  comparison: QueryComparisonSchema.optional(),
   hybrid_unit: HybridUnitSchema,
   params: z.record(z.string(), z.unknown()),
   param_defs: z.array(ParamDefSchema),
   can_drilldown: z.boolean(),
   drilldown_dimensions: z.array(z.string()).optional(),
-});
-
-export const BaselineDeltaEntrySchema: z.ZodType<BaselineDeltaEntry> = z.strictObject({
-  key_values: z.record(z.string(), scalar),
-  measure_key: z.string().min(1),
-  measure_title: z.string(),
-  quantity: quantityKind.optional(),
-  baseline_value: z.number(),
-  derived_value: z.number(),
-  diff: z.number(),
-  pct_change: z.number().nullable(),
 });
 
 export const BaselineComparisonSchema: z.ZodType<BaselineComparison> = z.strictObject({

@@ -1,5 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import type { BaselineComparison, ClockSpec, CrystalBoxPayload } from "@pa/kernel/protocol";
+import type {
+  QueryComparison,
+  BaselineComparison,
+  ClockSpec,
+  CrystalBoxPayload,
+} from "@pa/kernel/protocol";
 import { compileCrystalChart } from "../src/compiler/crystal_chart.ts";
 import {
   type CrystalAgentHandoff,
@@ -751,4 +756,73 @@ test("tile 变体去除重复标题框与常规数据版本噪音，仅按需展
     />,
   );
   expect(suppressedHtml).toContain("已按最小样本量隐藏 3 个单元格");
+});
+
+test("查询卡片展示六类对比、分期与整体差值、保护和不可比说明", () => {
+  const delta = {
+    measure_key: "leave_rate",
+    measure_title: "离职率",
+    quantity: "rate" as const,
+    reference_value: 0.06,
+    current_value: 0.042,
+    diff: -0.018,
+    pct_change: -0.3,
+    key_values: {},
+  };
+  const comparison: QueryComparison = {
+    kind: "baseline",
+    current_label: "本期",
+    reference_label: "上期",
+    formula: "current - reference",
+    reference_clock: { kind: "latest" },
+    reference_run_id: "ref",
+    reference_row_count: 2,
+    comparable: true,
+    suppressed_delta_count: 1,
+    overall_delta: [delta],
+    deltas: [
+      {
+        ...delta,
+        key_values: { org_name: "Org A" },
+        clock_label: "2026-10",
+        reference_clock_label: "2025-10",
+        reference_measure_title: "主动离职率",
+        reference_measure_key: "active_rate",
+      },
+    ],
+  };
+  for (const kind of ["baseline", "latest", "yoy", "mom", "run", "peer"] as const) {
+    const { container } = render(
+      <CrystalBoxCard
+        payload={{ ...derived, comparison: { ...comparison, kind } }}
+        onCompareBaseline={() => undefined}
+      />,
+    );
+    const panel = container.querySelector(`[data-comparison="${kind}"]`);
+    for (const label of [
+      "本期",
+      "上期",
+      "整体",
+      "2026-10",
+      "2025-10",
+      "主动离职率",
+      "−1.8 pp",
+      "−30%",
+      "4.2%",
+      "最小样本量",
+    ])
+      expect(panel?.textContent).toContain(label);
+    expect(container.textContent?.includes("对比官方基线")).toBe(kind !== "baseline");
+    cleanup();
+  }
+  const unavailable = {
+    ...comparison,
+    comparable: false,
+    note: "请核对分组",
+    deltas: [],
+    overall_delta: undefined,
+  };
+  expect(renderHtml(<CrystalBoxCard payload={{ ...base, comparison: unavailable }} />)).toContain(
+    "请核对分组",
+  );
 });

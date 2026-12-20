@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { classifyPinIntent } from "@pa/kernel/protocol";
 import type { AgentSessionView, CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
   applyAgentEvent,
@@ -7,7 +8,6 @@ import {
   crystallizeAssistPrompt,
   defaultPinForm,
   defaultRelativeClock,
-  inferSaveIntent,
   orgOverrideLabel,
   parseLiftParamDrafts,
   parseMetricsParam,
@@ -171,7 +171,7 @@ describe("studio_model", () => {
     ).toEqual({ label: "自定义规则", tone: "neutral" });
   });
 
-  test("applySaveIntent 与 inferSaveIntent 支持动态追踪与定格快照双意图及自动匹配相对时钟", () => {
+  test("applySaveIntent 与 classifyPinIntent 支持动态追踪与定格快照双意图及自动匹配相对时钟", () => {
     const certifiedPayload = {
       ...payload,
       trust_badge: "certified" as const,
@@ -185,28 +185,38 @@ describe("studio_model", () => {
     });
 
     const base = defaultPinForm(certifiedPayload);
-    const dynamic = applySaveIntent(base, "dynamic", certifiedPayload);
+    const dynamic = applySaveIntent(base, "live", certifiedPayload);
     expect(dynamic.logic_mode).toBe("follow");
     expect(dynamic.vintage_mode).toBe("latest");
     expect(dynamic.clock_mode).toBe("relative");
     expect(dynamic.relative).toEqual({ kind: "trailing", count: 6, unit: "month" });
-    expect(inferSaveIntent(dynamic)).toBe("dynamic");
+    expect(classifyPinIntent(dynamic, "certified")).toBe("live");
 
     const snapshot = applySaveIntent(dynamic, "snapshot", certifiedPayload);
     expect(snapshot.logic_mode).toBe("pinned");
     expect(snapshot.vintage_mode).toBe("pinned");
     expect(snapshot.clock_mode).toBe("fixed");
-    expect(inferSaveIntent(snapshot)).toBe("snapshot");
+    expect(classifyPinIntent(snapshot, "certified")).toBe("snapshot");
 
-    expect(inferSaveIntent({ ...snapshot, vintage_mode: "latest" })).toBe("custom");
+    expect(classifyPinIntent({ ...snapshot, vintage_mode: "latest" }, "certified")).toBe("custom");
 
-    // Non-certified (derived/draft) cards stay logic-pinned in dynamic mode so server never rejects them.
-    const derivedDynamic = applySaveIntent(defaultPinForm(payload), "dynamic", payload);
+    expect(defaultPinForm({ ...payload, trust_badge: "draft" }).logic_mode).toBe("pinned");
+    expect(
+      resolvedPinsBadge(
+        {
+          logic: { mode: "pinned", unit_id: "m", unit_version: "1" },
+          vintage: { mode: "latest", publication_version: "v" },
+          clock: { mode: "relative", clock_spec: { kind: "latest" } },
+        },
+        { trust_badge: "draft", meta: { clock_points: [] } },
+      ).label,
+    ).toBe("动态追踪");
+    const derivedDynamic = applySaveIntent(defaultPinForm(payload), "live", payload);
     expect(derivedDynamic.logic_mode).toBe("pinned");
     expect(derivedDynamic.vintage_mode).toBe("latest");
     expect(derivedDynamic.clock_mode).toBe("relative");
-    expect(inferSaveIntent(derivedDynamic, "derived")).toBe("dynamic");
-    expect(inferSaveIntent(derivedDynamic, "certified")).toBe("custom");
+    expect(classifyPinIntent(derivedDynamic, "derived")).toBe("live");
+    expect(classifyPinIntent(derivedDynamic, "certified")).toBe("custom");
   });
 
   test("suggestTileSize 根据标量、宽表与图表自动匹配看板瓦片宽度", () => {
@@ -233,6 +243,8 @@ describe("studio_model", () => {
     expect(suggestTileSize(payload)).toEqual({ w: 6, h: 8 });
     expect(crystallizeAssistPrompt(payload)).toContain("在职人数");
     expect(crystallizeAssistPrompt(payload)).toContain("domain");
+    expect(crystallizeAssistPrompt(payload)).toContain("primary_measure");
+    expect(crystallizeAssistPrompt(payload)).toContain("certify_metric");
   });
 
   test("suggestAssertion 跳过被抑制单元格并以时点与维度定位行", () => {

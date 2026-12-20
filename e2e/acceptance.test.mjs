@@ -100,15 +100,6 @@ async function startMockOpenAiServer() {
       const definition = {
         based_on: { unit_id: "active_headcount" },
         title: derivedCardTitle,
-        primary_measure: "active_headcount",
-        params: [
-          {
-            name: "group_by",
-            type: "dimensions",
-            title: "分组维度",
-            default: ["organization_name"],
-          },
-        ],
         steps: [
           { id: "base", op: "scan", source: "employee_snapshot", time: "at(clock)" },
           {
@@ -172,7 +163,11 @@ async function startMockOpenAiServer() {
                     id: "call_show",
                     function: {
                       name: "query",
-                      arguments: JSON.stringify({ metrics: [definitionResult.metric_id] }),
+                      arguments: JSON.stringify({
+                        metrics: [definitionResult.metric_id],
+                        limit: 5,
+                        compare_to: "mom",
+                      }),
                     },
                   },
                 ],
@@ -313,6 +308,7 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   await derivedCard.getByRole("heading", { name: derivedCardTitle }).waitFor();
   await derivedCard.locator('[data-trust="derived"]').waitFor();
 
+  await derivedCard.getByRole("region", { name: "环比" }).locator("[data-delta]").first().waitFor();
   // Compare derived card against its certified baseline and verify real delta rows render.
   await button(derivedCard, "对比官方基线").click();
   const baselinePanel = derivedCard.locator('[data-baseline="panel"]');
@@ -944,6 +940,7 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
     arguments: {
       metrics: [{ unit_id: "active_headcount" }],
       clock: { kind: "latest" },
+      compare_to: "mom",
     },
   });
   assert.equal(analyzed.result.structuredContent.trust_badge, "certified");
@@ -966,6 +963,14 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
     arguments: { from: runId, present: false },
   });
   assert.deepEqual(silent.result._meta, { suppressed_card: true });
+  const comparison = shown.result._meta.payload.comparison;
+  assert.equal(comparison.kind, "mom");
+  assert.ok(comparison.deltas.length);
+  assert.equal(
+    silent.result.structuredContent.comparison.reference_run_id,
+    comparison.reference_run_id,
+  );
+  assert.equal("measure_title" in silent.result.structuredContent.comparison.deltas[0], false);
   const widgetToken = shown.result._meta?.widget_token;
   assert.equal(shown.result._meta.payload.run_id, runId);
   assert.ok(
@@ -1076,6 +1081,7 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
   );
   const widget = page.frameLocator('iframe[title="crystal"]');
   await widget.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
+  await widget.getByRole("region", { name: "环比" }).locator("[data-delta]").first().waitFor();
   await button(widget, "表格").click();
   await widget.locator("tbody tr").first().waitFor();
   assert.equal(
@@ -1197,6 +1203,7 @@ async function verifyMultiVintageDriftAndUpgrade(page, report, publication, mcpC
   const v2 = await publishRevisedVintage(publication);
   const current = await call("query", { from: snapshot.view_id, compare_to: "latest" });
   assert.equal(current.publication_version, v2);
+  assert.equal(current.comparison.reference_publication_version, plan.publication_version);
   const delta = current.comparison.deltas.find(
     (d) => d.measure_key === "planned_headcount" && d.key_values.department_id === "engineering",
   );

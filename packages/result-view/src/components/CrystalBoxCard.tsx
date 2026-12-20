@@ -1,6 +1,8 @@
 import {
   agentHandoff,
   type BaselineComparison,
+  type QueryComparison,
+  type QueryComparisonDelta,
   type CaliberFormulaRef,
   type CaliberCard,
   type ClockSpec,
@@ -284,6 +286,141 @@ function keyLabel(
   return parts.length ? parts.join(" · ") : undefined;
 }
 
+function ComparisonTable({
+  payload,
+  currentLabel,
+  referenceLabel,
+  deltas,
+  overallDelta = [],
+  suppressed,
+}: {
+  payload: CrystalBoxPayload;
+  currentLabel: string;
+  referenceLabel: string;
+  deltas: QueryComparisonDelta[];
+  overallDelta?: QueryComparisonDelta[];
+  suppressed: number;
+}) {
+  const columns = new Map(payload.columns.map((c) => [c.key, c]));
+  const keyed = overallDelta.length > 0 || deltas.some((d) => Object.keys(d.key_values).length > 0);
+  const rows = [
+    ...overallDelta.map((d) => ({ d, overall: true })),
+    ...deltas.map((d) => ({ d, overall: false })),
+  ];
+  return (
+    <>
+      {rows.length > 0 && (
+        <div className="max-h-64 overflow-auto">
+          <table className="w-full border-collapse tabular-nums">
+            <thead className="text-secondary">
+              <tr>
+                {keyed && <th className="py-1 pr-3 text-left font-book">分组</th>}
+                <th className="py-1 pr-3 text-left font-book">指标</th>
+                <th className="py-1 pr-3 text-right font-book">{referenceLabel}</th>
+                <th className="py-1 pr-3 text-right font-book">{currentLabel}</th>
+                <th className="py-1 pr-3 text-right font-book">差值</th>
+                <th className="py-1 text-right font-book">变化</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(({ d, overall }) => {
+                const column = columns.get(d.measure_key) ?? {
+                  scalar: "number" as const,
+                  quantity: d.quantity,
+                };
+                const delta = formatDelta(d);
+                const group = overall ? "整体" : keyLabel(d.key_values, payload.columns);
+                return (
+                  <tr
+                    key={JSON.stringify([overall, d.key_values, d.measure_key, d.clock_label])}
+                    data-delta={d.measure_key}
+                    className={
+                      overall
+                        ? "border-trans-10 border-t bg-surface-secondary font-book text-primary"
+                        : "border-trans-10 border-t text-primary"
+                    }
+                  >
+                    {keyed && <td className="py-1 pr-3">{cellLabel(group)}</td>}
+                    <td className="py-1 pr-3">
+                      {d.reference_measure_title && d.reference_measure_title !== d.measure_title
+                        ? `${d.reference_measure_title} → ${d.measure_title}`
+                        : d.measure_title}
+                    </td>
+                    <td className="py-1 pr-3 text-right">
+                      {d.reference_clock_label && (
+                        <span className="block text-secondary">{d.reference_clock_label}</span>
+                      )}
+                      {formatKernelValue(d.reference_value, column)}
+                    </td>
+                    <td className="py-1 pr-3 text-right">
+                      {d.clock_label && (
+                        <span className="block text-secondary">{d.clock_label}</span>
+                      )}
+                      {formatKernelValue(d.current_value, column)}
+                    </td>
+                    <td className="py-1 pr-3 text-right font-book">{delta.diff}</td>
+                    <td className="py-1 text-right text-secondary">{cellLabel(delta.change)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {suppressed > 0 && (
+        <p data-baseline="suppressed" className="text-secondary">
+          另有 {suppressed} 个单元格因最小样本量保护未计算差值。
+        </p>
+      )}
+    </>
+  );
+}
+const comparisonTitles: Record<QueryComparison["kind"], string> = {
+  yoy: "同比",
+  mom: "环比",
+  baseline: "官方基线对比",
+  latest: "版本对比",
+  run: "历史运行对比",
+  peer: "切片对比",
+};
+function ComparisonPanel({
+  payload,
+  comparison: c,
+}: {
+  payload: CrystalBoxPayload;
+  comparison: QueryComparison;
+}) {
+  const title = comparisonTitles[c.kind];
+  return (
+    <section
+      aria-label={title}
+      data-comparison={c.kind}
+      className="space-y-2 rounded-lg border border-trans-10 px-3 py-2 text-xs"
+    >
+      <p className="flex flex-wrap items-baseline gap-x-2 text-secondary">
+        <strong className="font-book text-primary">{title}</strong>
+        <span>
+          {c.current_label} − {c.reference_label}
+        </span>
+        <span>
+          对照 {c.reference_row_count} 行
+          {c.reference_publication_version && ` · 版本 ${c.reference_publication_version}`}
+        </span>
+      </p>
+      {!c.comparable && <p className="text-secondary">{c.note ?? "两侧结果无法逐行对齐"}</p>}
+      <ComparisonTable
+        payload={payload}
+        currentLabel={[...c.current_label].length <= 14 ? c.current_label : "当前"}
+        referenceLabel={[...c.reference_label].length <= 14 ? c.reference_label : "对照"}
+        deltas={c.deltas}
+        overallDelta={c.overall_delta}
+        suppressed={c.suppressed_delta_count}
+      />
+      {c.truncated && <p className="text-secondary">仅显示前 {c.deltas.length} 项差值。</p>}
+    </section>
+  );
+}
+
 function BaselinePanel({
   id,
   payload,
@@ -297,8 +434,6 @@ function BaselinePanel({
   loading?: boolean;
   error?: string | null;
 }) {
-  const columns = new Map(payload.columns.map((c) => [c.key, c]));
-  const keyed = payload.columns.some((c) => c.role !== "measure");
   return (
     <section
       id={id}
@@ -327,57 +462,21 @@ function BaselinePanel({
           {error}
         </p>
       )}
-      {baseline && baseline.deltas.length > 0 && (
-        <div className="max-h-64 overflow-auto">
-          <table className="w-full border-collapse tabular-nums">
-            <thead className="text-secondary">
-              <tr>
-                {keyed && <th className="py-1 pr-3 text-left font-book">分组</th>}
-                <th className="py-1 pr-3 text-left font-book">指标</th>
-                <th className="py-1 pr-3 text-right font-book">官方</th>
-                <th className="py-1 pr-3 text-right font-book">当前派生</th>
-                <th className="py-1 pr-3 text-right font-book">差值</th>
-                <th className="py-1 text-right font-book">变化</th>
-              </tr>
-            </thead>
-            <tbody>
-              {baseline.deltas.map((d) => {
-                const column = columns.get(d.measure_key) ?? {
-                  scalar: "number" as const,
-                  quantity: d.quantity,
-                };
-                const delta = formatDelta(d);
-                const group = keyLabel(d.key_values, payload.columns);
-                return (
-                  <tr
-                    key={`${JSON.stringify(d.key_values)}|${d.measure_key}`}
-                    data-delta={d.measure_key}
-                    className="border-trans-10 border-t text-primary"
-                  >
-                    {keyed && <td className="py-1 pr-3">{cellLabel(group)}</td>}
-                    <td className="py-1 pr-3">{d.measure_title}</td>
-                    <td className="py-1 pr-3 text-right">
-                      {formatKernelValue(d.baseline_value, column)}
-                    </td>
-                    <td className="py-1 pr-3 text-right">
-                      {formatKernelValue(d.derived_value, column)}
-                    </td>
-                    <td className="py-1 pr-3 text-right font-book">{delta.diff}</td>
-                    <td className="py-1 text-right text-secondary">{cellLabel(delta.change)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+      {baseline && (
+        <ComparisonTable
+          payload={payload}
+          currentLabel="当前派生"
+          referenceLabel="官方"
+          deltas={baseline.deltas.map(({ baseline_value, derived_value, ...d }) => ({
+            ...d,
+            reference_value: baseline_value,
+            current_value: derived_value,
+          }))}
+          suppressed={baseline.suppressed_delta_count}
+        />
       )}
       {baseline && baseline.deltas.length === 0 && baseline.suppressed_delta_count === 0 && (
         <p className="text-secondary">派生结果与官方基线的分组维度不同，无法逐项对齐差值。</p>
-      )}
-      {baseline && baseline.suppressed_delta_count > 0 && (
-        <p data-baseline="suppressed" className="text-secondary">
-          另有 {baseline.suppressed_delta_count} 个单元格因最小样本量保护未计算差值。
-        </p>
       )}
     </section>
   );
@@ -1618,7 +1717,10 @@ export function CrystalBoxCard({
       singleDim.length === 1 &&
       singleDim[0]?.key === drillableDimension.columnKey,
   );
-  const compareBaseline = payload.trust_badge === "derived" ? onCompareBaseline : undefined;
+  const compareBaseline =
+    payload.trust_badge === "derived" && payload.comparison?.kind !== "baseline"
+      ? onCompareBaseline
+      : undefined;
   const baselineOpen =
     compareBaseline !== undefined && (!!baseline || baselineLoading || !!baselineError);
   const isTile = variant === "tile";
@@ -1662,6 +1764,7 @@ export function CrystalBoxCard({
           onCompareBaseline={compareBaseline}
         />
       )}
+      {payload.comparison && <ComparisonPanel payload={payload} comparison={payload.comparison} />}
       {baselineOpen && (
         <BaselinePanel
           id={baselinePanelId}

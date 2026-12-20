@@ -1,12 +1,9 @@
-import type { CrystalBoxPayload, DiffSummary, KernelRow, Scalar } from "@pa/kernel";
+import type { CrystalBoxPayload, QueryComparison, KernelRow, Scalar } from "@pa/kernel";
 
-interface ComparisonOptions {
-  kind: "yoy" | "mom" | "latest" | "baseline" | "run" | "peer";
-  current_label: string;
-  reference_label: string;
-  alignClockByIndex?: boolean;
-  diff?: DiffSummary | DiffSummary[];
-}
+type ComparisonOptions = Pick<
+  QueryComparison,
+  "kind" | "current_label" | "reference_label" | "diff"
+>;
 
 const measures = (p: CrystalBoxPayload) =>
   p.columns.filter((c) => c.role === "measure" && c.scalar === "number");
@@ -33,8 +30,8 @@ export function alignComparison(
   current: CrystalBoxPayload,
   reference: CrystalBoxPayload,
   options: ComparisonOptions,
-) {
-  const { alignClockByIndex = false, ...labels } = options;
+): QueryComparison {
+  const alignClockByIndex = options.kind === "yoy" || options.kind === "mom";
   const currentDims = dimensions(current);
   const referenceDims = dimensions(reference);
   const referenceKeys = new Set(referenceDims);
@@ -63,13 +60,15 @@ export function alignComparison(
       return [
         {
           key_values,
-          ...(row.__clock_label && {
-            clock_label: row.__clock_label.value,
-            reference_clock_label: base.__clock_label?.value,
-          }),
+          ...(typeof row.__clock_label?.value === "string" &&
+            typeof base.__clock_label?.value === "string" && {
+              clock_label: row.__clock_label.value,
+              reference_clock_label: base.__clock_label.value,
+            }),
           measure_key: m.key,
           ...(other.key !== m.key && { reference_measure_key: other.key }),
           measure_title: m.title,
+          quantity: m.quantity,
           ...(other.key !== m.key && { reference_measure_title: other.title }),
           current_value: a.value,
           reference_value: b.value,
@@ -100,11 +99,28 @@ export function alignComparison(
     current.overall_row &&
     reference.overall_row &&
     compare(current.overall_row, reference.overall_row, {});
-  const comparable = sameDimensions && pairs.length > 0;
+  let note: string | undefined;
+  if (!sameDimensions) note = "两侧分组维度不同，无法逐行对齐对比";
+  else if (!pairs.length) note = "两侧没有可配对的数值指标列";
+  else if (!reference.rows.length && current.rows.length)
+    note =
+      "对照侧结果为空（0 行），请用 lookup 核对筛选值或组织全名（也可能受组织权限裁剪），禁止将对照侧报为 0";
+  else if (
+    current.rows.length &&
+    reference.rows.length &&
+    !deltas.length &&
+    !suppressed_delta_count
+  )
+    note =
+      "两侧分组键值无交集，无法逐行对齐（例如按组织分组却分别限定了不同组织）；跨组织或跨单值对比请将 group_by 设为 [] 或改按共有维度分组";
   return {
-    ...labels,
-    comparable,
-    ...(!sameDimensions && { note: "两侧分组维度不同，无法逐行对齐对比" }),
+    ...options,
+    comparable: !note,
+    ...(note && { note }),
+    reference_row_count: reference.rows.length,
+    ...(reference.publication_version !== current.publication_version && {
+      reference_publication_version: reference.publication_version,
+    }),
     formula: "current - reference" as const,
     reference_run_id: reference.run_id,
     reference_clock: reference.clock,

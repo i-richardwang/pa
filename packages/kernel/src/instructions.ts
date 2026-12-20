@@ -96,41 +96,44 @@ const PATCH_GUIDE = `### fork 补丁（基于认证单元派生）
 
 const METRIC_GUIDE = `### 基于认证口径派生
 切片、分组、排序和趋势直接用 \`query\`，同比或环比用 \`compare_to\`（\`yoy\` / \`mom\`）。
-需要改变计算结构时，先用 \`catalog({ inspect: { metrics: ["<unit_id>"], unfold: true } })\` 取得展开配方。保留未改动步骤的 \`id\`，只修改必要步骤。用 \`define_metric\` 提交完整配方和 \`based_on: { unit_id, version }\`，由内核比对父版本、证明最小结构差异（Diff）。再用 \`query\` 查询返回的 \`metric_id\`。`;
+需要改变计算结构时，先用 \`catalog({ inspect: { metrics: ["<unit_id>"], unfold: true } })\` 取得展开配方。保留未改动步骤的 \`id\`，只修改必要步骤。用 \`define_metric\` 提交完整配方和 \`based_on: { unit_id, version }\`，由内核比对父版本、证明最小结构差异（Diff）。未传 params 或 domain 时沿用父指标定义。再用 \`query\` 查询返回的 \`metric_id\`。
+可变分组声明 \`params: [{ name: "group_by", type: "dimensions", title: "分组维度", default: ["organization_name"] }]\`，聚合用 \`"by": ["param(group_by)"]\`。按实际源替换列名，给度量写中文 title。参数优先提供 default，必填参数可用 sample_params 提供静态校验样例，运行时另传实际值。`;
 
+const GROUP_PARAMS =
+  '"params": [{ "name": "group_by", "type": "dimensions", "title": "分组维度", "default": ["organization_name"] }]';
 const PATTERNS = `### 结构模式 A：队列 → 结局
 \`\`\`json
-[
+{ "title": "队列留存人数", ${GROUP_PARAMS}, "steps": [
   { "id": "events", "op": "scan", "source": "<event_source>", "time": "during(start_of_year(clock - 1 year), end_of_year(clock - 1 year))" },
   { "id": "cohort", "op": "dedupe", "from": "events", "by": ["<entity_key>"], "order": ["<event_date> desc"], "keep": "first" },
   { "id": "now", "op": "scan", "source": "<state_source>", "time": "at(clock)" },
   { "id": "linked", "op": "left_join", "left": "cohort", "right": "now", "on": ["<entity_key>"], "right_prefix": "now_", "org_attribution": "left" },
   { "id": "classified", "op": "derive", "from": "linked", "cols": { "<outcome>": "CASE WHEN now_<entity_key> IS NOT NULL AND now_<org_col> = <org_col> THEN 'retained' ELSE 'left_org' END" } },
-  { "id": "result", "op": "aggregate", "from": "classified", "by": ["<outcome>"], "measures": { "<n>": { "op": "count_distinct", "column": "<entity_key>" } } }
-]
+  { "id": "result", "op": "aggregate", "from": "classified", "by": ["param(group_by)"], "measures": { "<n>": { "title": "留存人数", "where": "<outcome> = 'retained'", "op": "count_distinct", "column": "<entity_key>" } } }
+]}
 \`\`\`
 
 ### 结构模式 B：分子分母分别聚合再求比
 \`\`\`json
-[
+{ "title": "事件发生率", ${GROUP_PARAMS}, "steps": [
   { "id": "base", "op": "scan", "source": "<state_source>", "time": "at(clock)" },
-  { "id": "denominator", "op": "aggregate", "from": "base", "by": [], "measures": { "<den>": { "op": "count_distinct", "column": "<entity_key>" } } },
+  { "id": "denominator", "op": "aggregate", "from": "base", "by": ["param(group_by)"], "measures": { "<den>": { "title": "基准人数", "op": "count_distinct", "column": "<entity_key>" } } },
   { "id": "flows", "op": "scan", "source": "<event_source>", "time": "during(start_of_year(clock), clock)" },
-  { "id": "numerator", "op": "aggregate", "from": "flows", "by": [], "measures": { "<num>": { "op": "count_distinct", "column": "<entity_key>" } } },
-  { "id": "aligned", "op": "left_join", "left": "denominator", "right": "numerator", "on": [] },
-  { "id": "rate", "op": "derive", "from": "aligned", "cols": { "<rate>": { "expr": "<num> / <den>", "quantity": "rate" } } }
-]
+  { "id": "numerator", "op": "aggregate", "from": "flows", "by": ["param(group_by)"], "measures": { "<num>": { "title": "事件人数", "op": "count_distinct", "column": "<entity_key>" } } },
+  { "id": "aligned", "op": "left_join", "left": "denominator", "right": "numerator", "on": ["param(group_by)"] },
+  { "id": "rate", "op": "derive", "from": "aligned", "cols": { "<rate>": { "title": "事件发生率", "expr": "<num> / <den>", "quantity": "rate" } } }
+]}
 \`\`\`
 
 ### 结构模式 C：跨转岗队列留存（全局存续流 + 右删失）
 \`\`\`json
-[
+{ "title": "跨转岗留存人数", ${GROUP_PARAMS}, "steps": [
   { "id": "events", "op": "scan", "source": "<event_source>", "time": "during(start_of_year(clock - 1 year), end_of_year(clock - 1 year))" },
   { "id": "cohort", "op": "dedupe", "from": "events", "by": ["<entity_key>"], "order": ["<event_date> desc"], "keep": "first" },
   { "id": "with_cp", "op": "derive", "from": "cohort", "cols": { "<checkpoint_col>": "date_trunc('month', <event_date>) + 12 month" } },
   { "id": "survived", "op": "attach_survival", "from": "with_cp", "source": "<survival_source>", "time": "all_history", "entity_col": "<entity_key>", "extra_on": ["<checkpoint_col> = <period_col>"], "right_prefix": "s_", "horizon_guard": { "anchor_col": "<event_date>", "window": "12 month", "policy": "exclude_immature" } },
-  { "id": "result", "op": "aggregate", "from": "survived", "by": ["<org_col>"], "measures": { "<mature>": { "op": "count_distinct", "column": "<entity_key>" }, "<retained>": { "op": "count_distinct", "column": "<entity_key>", "where": "s_<period_col> IS NOT NULL" } } }
-]
+  { "id": "result", "op": "aggregate", "from": "survived", "by": ["param(group_by)"], "measures": { "<mature>": { "title": "到期人数", "op": "count_distinct", "column": "<entity_key>" }, "<retained>": { "title": "留存人数", "op": "count_distinct", "column": "<entity_key>", "where": "s_<period_col> IS NOT NULL" } } }
+]}
 \`\`\`
 若同时需关联历史快照核验事件后归属组织，该历史快照同样建议使用 \`"all_history"\` 并按检查点月份对齐，避免手算起止月份遗漏边界期。`;
 
@@ -290,7 +293,7 @@ export function buildWorkspaceInstructions(input: WorkspaceInstructionsInput): s
   const layer3 = [
     INSTRUCTION_LAYER_HEADINGS[2],
     viewerSection(viewer),
-    '用 analyze(mode="view") 运行 official_views 中的 view_id 或已保存的视图制品 ID，也可传 metrics（每项含 unit_id，可选 version、as、params）。group_by 统一分组，filters 按 column 与 eq、neq 或 in 筛选，clock 默认沿用视图或最新时点。组合与切片保留认证身份。',
+    "用 query 的 from 运行 official_views 中的 view_id 或已保存的视图制品 ID，也可传 metrics（每项含 unit_id，可选 version、as、params）。group_by 统一分组，filters 按 column 与 eq、neq 或 in 筛选，clock 默认沿用视图或最新时点。组合与切片保留认证身份。",
     "### 数据源",
     ...sources,
     "### 认证口径",

@@ -218,7 +218,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
         const result = await service.runAlgebraicQuery(p, input);
         if (!result.ok) return diagnosed(result.diagnostics);
         const present = input.present !== false;
-        const structured = formatQueryForAgent(result.payload, result.comparison, {
+        const structured = formatQueryForAgent(result.payload, {
           card_presented: present,
         });
         return {
@@ -234,7 +234,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       name: "save_view",
       title: "保存或归档视图",
       description:
-        "按 run_id 保存。live 默认跟随最新口径、数据与时钟，snapshot 固定三项。归档传 view_id。",
+        "按 run_id 保存。live 跟随最新数据与时钟，仅官方指标跟随口径升级，snapshot 固定三项。归档传 view_id。",
       visibility: "model",
       annotations: annotations(false, true),
       inputSchema: saveViewInput,
@@ -250,7 +250,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
             name: "board",
             title: "编排看板",
             description:
-              "创建看板、追加 tile、定稿为报告或归档。瓦片填 run_id 自动保存，也可填 view_id 或 markdown，按 width 自动排版。",
+              "创建看板、追加瓦片、定稿为报告或归档。add_tile 必传非空 tiles 数组，每项填 run_id 自动保存，也可填 view_id 或 markdown，按 width 自动排版。",
             visibility: "model",
             annotations: annotations(false, true),
             inputSchema: boardInput,
@@ -266,7 +266,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       name: "certify_metric",
       title: "认证官方指标",
       description:
-        "将个人 metric_id 提升为不可变官方版本。指定 primary_measure 并通过实测回归断言，多行断言须用 row_where。",
+        "将个人 metric_id 提升为不可变官方版本。指定 primary_measure 并通过实测回归断言，多行断言须用 row_where。时钟支持 latest、年月、日期、月份区间、时点数组或 ClockSpec，不接受 last_N_*。",
       visibility: "model",
       adminOnly: true,
       annotations: annotations(false),

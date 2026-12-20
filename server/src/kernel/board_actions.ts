@@ -18,16 +18,20 @@ const tile = z
     (t) => [t.run_id, t.view_id, t.markdown].filter(Boolean).length === 1,
     "瓦片请指定 run_id、view_id 或 markdown 其中一项",
   );
-export const boardInput = z.strictObject({
-  action: z.enum(["create", "add_tile", "freeze_report", "archive"]),
-  board_id: id.optional(),
-  title: id.optional(),
-  description: z.string().max(2000).optional(),
-  preset: z.enum(["dashboard", "report"]).optional(),
-  visibility: z.enum(["private", "shared"]).optional(),
-  tiles: z.array(tile).max(100).optional(),
-  tile: tile.optional(),
-});
+export const boardInput = z
+  .strictObject({
+    action: z.enum(["create", "add_tile", "freeze_report", "archive"]),
+    board_id: id.optional(),
+    title: id.trim().min(1).optional(),
+    description: z.string().max(2000).optional(),
+    preset: z.enum(["dashboard", "report"]).optional(),
+    visibility: z.enum(["private", "shared"]).optional(),
+    tiles: z.array(tile).max(100).optional(),
+  })
+  .refine((input) => input.action !== "add_tile" || !!input.tiles?.length, {
+    path: ["tiles"],
+    message: "add_tile 须指定至少一个瓦片",
+  });
 
 function layoutFor(existing: { layout: TileLayout }[], input: z.infer<typeof tile>): TileLayout {
   const w = widths[input.width ?? (input.markdown ? "full" : "1/2")],
@@ -66,10 +70,13 @@ export async function manageBoard(
       if (!t.available) throw kernelErrors.conflict(t.message);
       return { id, layout, kind: t.kind, artifact_id: t.artifact_id };
     }) ?? [];
-  const additions = [...(input.tiles ?? []), ...(input.tile ? [input.tile] : [])];
-  if (board && !additions.length) throw kernelErrors.validation("请指定 tile");
+  const additions = input.tiles ?? [];
   if (tiles.length + additions.length > 100)
     throw kernelErrors.validation("看板最多容纳 100 个瓦片");
+  for (const t of additions) {
+    if (t.run_id) await kernel.getCrystalPayload(p, t.run_id);
+    if (t.view_id) boards.checkArtifact(await kernel.getArtifact(p, t.view_id), visibility, preset);
+  }
   for (const t of additions) {
     const layout = layoutFor(tiles, t);
     if (t.markdown) tiles.push({ kind: "markdown", layout, markdown_text: t.markdown });

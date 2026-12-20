@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import {
   buildWorkspaceInstructions,
+  classifyPinIntent,
+  pinsForIntent,
+  buildExploreGuide,
   compileHybridUnit,
   composeView,
   crystallize,
@@ -712,4 +715,54 @@ test("view ordering rejects unknown, unprojected and pre-alias columns and inval
       sort: [{ column: "people", direction: "up" }],
     }).success,
   );
+});
+
+test("primary titles and fixed dimensions agree across direct and wrapped views", async () => {
+  const fixed = registry.register(
+    compileHybridUnit({
+      id: "fixed_people",
+      title: "固定分组人数",
+      primary_measure: "people",
+      steps: [
+        scan,
+        {
+          id: "counted",
+          op: "aggregate",
+          from: "raw",
+          by: ["org_name"],
+          measures: { people: { op: "count_distinct", column: "employee_id" } },
+        },
+      ],
+    }),
+  );
+  const projection = compose([population], { limit: 1 }).unit.nodes.find((n) => n.id === "m_0");
+  assert.ok(projection?.op === "select");
+  assert.deepEqual(projection.columns.at(-1), { column: "people" });
+  const refs = [{ unit_id: fixed.id }];
+  const fast = compose(refs, { group_by: ["org_name"] });
+  assert.equal(fast.unit.id, fixed.id);
+  for (const view of [fast, compose(refs, { limit: 1 }), compose(refs, { filters: [slice] })]) {
+    const result = await run(view.unit, { params: view.params });
+    assert.equal(result.columns.find((c) => c.key === "people")?.title, fixed.title);
+    assert.equal(result.narrative.caliber.metrics[0]?.title, fixed.title);
+  }
+  for (const group_by of [[], ["job_level"], ["org_name", "job_level"]])
+    assert.throws(() => compose(refs, { group_by }), /org_name/);
+});
+
+test("shared pin presets round-trip resolved and stored modes for every trust badge", () => {
+  for (const badge of ["draft", "derived", "certified"] as const) {
+    const live = pinsForIntent("live", badge);
+    assert.equal(live.logic_mode, badge === "certified" ? "follow" : "pinned");
+    assert.equal(classifyPinIntent(live, badge), "live");
+    assert.equal(
+      classifyPinIntent({ ...live, logic_mode: "latest" }, badge),
+      badge === "certified" ? "live" : "custom",
+    );
+    assert.equal(classifyPinIntent({ ...live, clock_mode: "trial" }, badge), "custom");
+    assert.equal(classifyPinIntent(pinsForIntent("snapshot", badge), badge), "snapshot");
+  }
+  const guide = buildExploreGuide();
+  assert.match(guide, /sample_params/);
+  assert.equal(guide.match(/"default": \["organization_name"\]/g)?.length, 3);
 });

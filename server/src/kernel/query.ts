@@ -17,23 +17,24 @@ import {
   type ComposedView,
   type CrystalBoxPayload,
   type DiffSummary,
+  type QueryComparison,
   type ScopedOrgScope,
   type ViewSpec,
 } from "@pa/kernel";
 import { z } from "zod";
-import { narrowPrincipal, type Principal } from "../platform/principal.ts";
+import { activeOrgFilters, narrowPrincipal, type Principal } from "../platform/principal.ts";
 import { alignComparison } from "./comparison.ts";
-import { requireMetric } from "./discovery.ts";
+import { readable, requireMetric, visibleSources } from "./discovery.ts";
 import type { CardResult, KernelService, RequestContext } from "./service.ts";
 import { prepareView } from "./views.ts";
 
 const ident = z.string().regex(USER_IDENT_RE);
 const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
-const clock = z
-  .union([z.string(), z.array(z.string()), z.record(z.string(), z.unknown())])
-  .describe(
-    "latest、YYYY-MM、YYYY-MM-DD、YYYY-MM..YYYY-MM、last_N_months / last_N_years、时点数组或 ClockSpec",
-  );
+export const clockShorthandSchema = z.union([
+  z.string(),
+  z.array(z.string()),
+  z.record(z.string(), z.unknown()),
+]);
 const metric = z.union([
   ident,
   z.strictObject({
@@ -52,7 +53,11 @@ const filter = z.strictObject({
 });
 const filters = z.array(filter);
 const peer = z.strictObject({
-  clock: clock.optional(),
+  clock: clockShorthandSchema
+    .optional()
+    .describe(
+      "latest、YYYY-MM、YYYY-MM-DD、YYYY-MM..YYYY-MM、last_N_months / last_N_years、时点数组或 ClockSpec",
+    ),
   metrics: z.array(metric).min(1).optional(),
   filters: filters.optional(),
   org_scope: OrgScopeSchema.optional(),
@@ -65,7 +70,7 @@ export const queryInput = peer.extend({
     .union([z.string(), z.array(z.string()), ViewSpecSchema.shape.sort.unwrap()])
     .optional()
     .describe("-列名 降序，+列名 或 列名 升序"),
-  limit: ViewSpecSchema.shape.limit,
+  limit: ViewSpecSchema.shape.limit.nullable().describe("null 清除继承的条数限制").optional(),
   compare_to: z
     .union([z.string().min(1), peer])
     .optional()
@@ -131,12 +136,16 @@ function clockRangeLabel(points: readonly string[]): string {
   return points.length === 1 ? points[0]! : `${points[0]}..${points.at(-1)}`;
 }
 
+function metricTitle(ctx: RequestContext, metrics: ViewSpec["metrics"]) {
+  return metrics
+    .map((m) => ctx.registry.resolve(m.unit_id, m.version)?.title ?? m.unit_id)
+    .join("、");
+}
+
 function edit(ctx: RequestContext, input: Query, base?: ViewSpec): ComposedView {
   const metrics = input.metrics?.map(parseMetricRef) ?? base?.metrics;
   if (!metrics) invalid("请指定 from 或 metrics");
-  const title = input.metrics
-    ? metrics.map((m) => ctx.registry.resolve(m.unit_id, m.version)?.title ?? m.unit_id).join("、")
-    : base?.title;
+  const title = input.metrics ? metricTitle(ctx, metrics) : base?.title;
   const sort = typeof input.sort === "string" ? [input.sort] : input.sort;
   const view: ViewSpec = {
     id: base?.id ?? `view_${randomBytes(4).toString("hex")}`,
@@ -155,7 +164,7 @@ function edit(ctx: RequestContext, input: Query, base?: ViewSpec): ComposedView 
             }
           : s,
       ) ?? base?.sort,
-    limit: input.limit ?? base?.limit,
+    limit: input.limit === undefined ? base?.limit : (input.limit ?? undefined),
   };
   const parsed = parseClockShorthand(input.clock ?? view.clock ?? "latest");
   if (parsed.kind === "clock") return prepareView(ctx, view, parsed.clock);
@@ -172,14 +181,32 @@ function edit(ctx: RequestContext, input: Query, base?: ViewSpec): ComposedView 
   );
 }
 
+function derivation(ctx: RequestContext, ref: ViewSpec["metrics"][number]) {
+  const unit = ctx.registry.resolve(ref.unit_id, ref.version);
+  if (unit?.status !== "derived" || !unit.lineage) return;
+  const parent = requireMetric(ctx, unit.lineage.parent_id, unit.lineage.parent_version);
+  if (parent.status !== "certified") invalid("派生指标缺少官方基线");
+  return { parent, diff: summarizeDiff(diffUnits(parent, unit, ctx.registry)) };
+}
+export function viewDerivedDiff(ctx: RequestContext, view: ViewSpec) {
+  const diffs: DiffSummary[] = [];
+  for (const ref of view.metrics) {
+    const unit = ctx.registry.resolve(ref.unit_id, ref.version);
+    if (unit?.status !== "derived" || !unit.lineage) continue;
+    const parent = ctx.registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version);
+    if (parent?.status !== "certified" || !readable(ctx, parent)) continue;
+    diffs.push(summarizeDiff(diffUnits(parent, unit, ctx.registry)));
+  }
+  return diffs.length === 1 ? diffs[0] : undefined;
+}
+
 export function baselineView(ctx: RequestContext, view: ViewSpec) {
   const diffs: DiffSummary[] = [];
   const metrics = view.metrics.map((ref) => {
-    const unit = ctx.registry.resolve(ref.unit_id, ref.version);
-    if (unit?.status !== "derived" || !unit.lineage) return ref;
-    const parent = requireMetric(ctx, unit.lineage.parent_id, unit.lineage.parent_version);
-    if (parent.status !== "certified") invalid("派生指标缺少官方基线");
-    diffs.push(summarizeDiff(diffUnits(parent, unit, ctx.registry)));
+    const derived = derivation(ctx, ref);
+    if (!derived) return ref;
+    const { parent, diff } = derived;
+    diffs.push(diff);
     const params = Object.fromEntries(
       Object.entries(ref.params ?? {}).filter(([k]) => parent.params.some((p) => p.name === k)),
     );
@@ -187,12 +214,57 @@ export function baselineView(ctx: RequestContext, view: ViewSpec) {
   });
   if (!diffs.length) invalid("baseline 需要至少一个派生指标");
   return {
-    view: { ...view, metrics, limit: undefined },
+    view: { ...view, metrics, title: metricTitle(ctx, metrics), limit: undefined },
     diff: diffs.length === 1 ? diffs[0] : diffs,
   };
 }
 
-export type QueryResult = CardResult & { comparison?: ReturnType<typeof alignComparison> };
+export type QueryResult = CardResult & { comparison?: QueryComparison };
+
+function peerLabels(
+  ctx: RequestContext,
+  left: CrystalBoxPayload,
+  right: CrystalBoxPayload,
+  current: Principal,
+  peer: Principal,
+  departments: Map<string, string>,
+) {
+  const org = (p: Principal) =>
+    activeOrgFilters(p)
+      .map(
+        (s) =>
+          [
+            ...(s.organizations ?? []),
+            ...(s.department_ids ?? []).map((id) => departments.get(id) ?? id),
+          ].join("、") || "空范围",
+      )
+      .join(" ∩ ") || "全部授权组织";
+  const titles = new Map(
+    visibleSources(ctx).flatMap((s) => s.columns.map((c) => [c.name, c.title] as const)),
+  );
+  const filters = (p: CrystalBoxPayload) =>
+    p.view_spec?.filters
+      ?.map((f) => {
+        const title = titles.get(f.column) ?? f.column;
+        return f.op === "in"
+          ? `${title} ∈ ${f.values.map(String).join("、")}`
+          : `${title}${f.op === "neq" ? "≠" : "="}${f.value}`;
+      })
+      .join("、") || "无筛选";
+  const metrics = (p: CrystalBoxPayload) =>
+    p.view_spec ? metricTitle(ctx, p.view_spec.metrics) : p.title;
+  const axes = [
+    [org(current), org(peer)],
+    [filters(left), filters(right)],
+    [clockRangeLabel(left.meta.clock_points), clockRangeLabel(right.meta.clock_points)],
+    [metrics(left), metrics(right)],
+  ].filter(([a, b]) => a !== b);
+  if (!axes.length) return;
+  return {
+    current_label: axes.map((a) => a[0]).join(" · "),
+    reference_label: axes.map((a) => a[1]).join(" · "),
+  };
+}
 interface QueryRuntime {
   service: KernelService;
   inherited: ScopedOrgScope[];
@@ -221,17 +293,7 @@ export async function evaluateQuery(
   const { ctx, view } = await resolve(principal, kind !== "latest" && input.pin_mode === "latest");
   const target = edit(ctx, input, view);
   async function run(p: Principal, ctx: RequestContext, c: ComposedView) {
-    const { unit } = c;
-    const parent =
-      unit.status === "derived" &&
-      unit.lineage &&
-      ctx.registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version);
-    const result = await execute(
-      p,
-      ctx,
-      c,
-      parent ? summarizeDiff(diffUnits(parent, unit, ctx.registry)) : undefined,
-    );
+    const result = await execute(p, ctx, c, viewDerivedDiff(ctx, c.view_spec));
     if (!result.ok) throw new KernelError(result.diagnostics);
     return result.payload;
   }
@@ -269,6 +331,7 @@ export async function evaluateQuery(
   const payload = await run(principal, ctx, target);
   if (!kind) return { ok: true, payload };
   let reference: CrystalBoxPayload;
+  let peerNames: ReturnType<typeof peerLabels>;
   let diff: DiffSummary | DiffSummary[] | undefined;
   const base = { ...target.view_spec, limit: undefined };
   if (kind === "yoy" || kind === "mom") {
@@ -294,6 +357,18 @@ export async function evaluateQuery(
       peerCtx,
       edit(peerCtx, kind, { ...base, ...(kind.metrics && { sort: undefined }) }),
     );
+    const hasDepartments = [principal, peerPrincipal].some((s) =>
+      activeOrgFilters(s).some((f) => f.department_ids?.length),
+    );
+    const departments = hasDepartments ? (await service.getOrgDirectory(p)).departments : [];
+    peerNames = peerLabels(
+      ctx,
+      payload,
+      reference,
+      principal,
+      peerPrincipal,
+      new Map(departments.map((d) => [d.department_id, d.department_name])),
+    );
   }
   const compareKind =
     typeof kind === "object"
@@ -301,36 +376,22 @@ export async function evaluateQuery(
       : kind === "yoy" || kind === "mom" || kind === "baseline"
         ? kind
         : "run";
-  const currentClockLabel = clockRangeLabel(payload.meta.clock_points);
-  const refClockLabel = clockRangeLabel(reference.meta.clock_points);
-  const current_label =
-    compareKind === "yoy" || compareKind === "mom"
-      ? currentClockLabel || payload.title
-      : compareKind === "baseline"
-        ? `${payload.title}（派生）`
-        : payload.title === reference.title && currentClockLabel !== refClockLabel
-          ? `${payload.title}（${currentClockLabel}）`
-          : payload.title === reference.title
-            ? `${payload.title}（当前）`
-            : payload.title;
-  const reference_label =
-    compareKind === "yoy" || compareKind === "mom"
-      ? refClockLabel || reference.title
-      : compareKind === "baseline"
-        ? `${reference.title}（官方基线）`
-        : payload.title === reference.title && currentClockLabel !== refClockLabel
-          ? `${reference.title}（${refClockLabel}）`
-          : payload.title === reference.title
-            ? `${reference.title}（对照）`
-            : reference.title;
+  function label(side: CrystalBoxPayload, other: CrystalBoxPayload, isCurrent: boolean) {
+    const clock = clockRangeLabel(side.meta.clock_points);
+    if (compareKind === "yoy" || compareKind === "mom") return clock || side.title;
+    if (compareKind === "baseline") return `${side.title}（${isCurrent ? "派生" : "官方基线"}）`;
+    if (side.title !== other.title) return side.title;
+    const qualifier =
+      clock !== clockRangeLabel(other.meta.clock_points) ? clock : isCurrent ? "当前" : "对照";
+    return `${side.title}（${qualifier}）`;
+  }
   return {
     ok: true,
     payload,
     comparison: alignComparison(payload, reference, {
       kind: compareKind,
-      current_label,
-      reference_label,
-      alignClockByIndex: compareKind === "yoy" || compareKind === "mom",
+      current_label: peerNames?.current_label ?? label(payload, reference, true),
+      reference_label: peerNames?.reference_label ?? label(reference, payload, false),
       diff,
     }),
   };

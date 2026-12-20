@@ -104,7 +104,7 @@ function PinToBoardForm({
   const [newBoardTitle, setNewBoardTitle] = useState("");
   const [newBoardPreset, setNewBoardPreset] = useState<BoardPreset>("dashboard");
   const [newBoardVisibility, setNewBoardVisibility] = useState<BoardVisibility>("private");
-  const [intentOverride, setIntentOverride] = useState<"dynamic" | "snapshot" | null>(null);
+  const [intentOverride, setIntentOverride] = useState<"live" | "snapshot" | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const effectiveMode =
@@ -119,8 +119,8 @@ function PinToBoardForm({
     effectiveMode === "new"
       ? newBoardVisibility === "shared"
       : activeBoard?.visibility === "shared";
-  const intent: "dynamic" | "snapshot" =
-    targetPreset === "report" ? "snapshot" : (intentOverride ?? "dynamic");
+  const intent: "live" | "snapshot" =
+    targetPreset === "report" ? "snapshot" : (intentOverride ?? "live");
 
   const pending = saveArtifact.isPending || createBoard.isPending || updateBoard.isPending;
   const canSubmit =
@@ -339,13 +339,13 @@ function PinToBoardForm({
             ) : (
               <div className="grid gap-2 sm:grid-cols-2">
                 <button
-                  aria-pressed={intent === "dynamic"}
+                  aria-pressed={intent === "live"}
                   className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors pa-focus ${
-                    intent === "dynamic"
+                    intent === "live"
                       ? "border-interactive-base bg-surface-secondary font-book text-primary"
                       : "border-trans-10 text-secondary hover:bg-trans-5"
                   }`}
-                  onClick={() => setIntentOverride("dynamic")}
+                  onClick={() => setIntentOverride("live")}
                   type="button"
                 >
                   <RefreshCwIcon aria-hidden="true" className="size-3.5 shrink-0" />

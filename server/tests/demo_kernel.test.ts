@@ -1660,10 +1660,10 @@ test(
         },
       });
       const [detail] = inspected.metrics as {
-        hybrid_unit: { steps: { id: string; op: string }[] };
+        steps: { id: string; op: string }[];
       }[];
-      assert.ok(detail!.hybrid_unit.steps.every((s) => s.op !== "call"));
-      assert.ok(detail!.hybrid_unit.steps.some((s) => s.id.startsWith("hires__")));
+      assert.ok(detail!.steps.every((s) => s.op !== "call"));
+      assert.ok(detail!.steps.some((s) => s.id.startsWith("hires__")));
       for (const inspect of [
         { sources: ["headcount_plan"] },
         { metrics: ["planned_headcount"] },

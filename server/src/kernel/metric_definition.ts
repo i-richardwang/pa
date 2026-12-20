@@ -7,14 +7,14 @@ import {
   narrateGraph,
   pinUnitCalls,
   summarizeDiff,
-  typeCheck,
   unwrapJsonInput,
   USER_IDENT_RE,
   type AnalysisUnit,
   type DiffSummary,
 } from "@pa/kernel";
 import { z } from "zod";
-import { requireMetric } from "./discovery.ts";
+import { compactDiff } from "./agent_format.ts";
+import { checkMetric, requireMetric } from "./discovery.ts";
 import type { RequestContext } from "./service.ts";
 const ident = z.string().regex(USER_IDENT_RE);
 const list = z.union([z.array(z.record(z.string(), z.unknown())), z.string()]);
@@ -28,6 +28,7 @@ export const defineInput = z.strictObject({
   steps: list,
   output: ident.optional(),
   params: list.optional(),
+  sample_params: z.record(ident, z.unknown()).optional(),
 });
 
 export function compileMetric(
@@ -35,25 +36,26 @@ export function compileMetric(
   raw: unknown,
   identity: (hint?: string) => { id: string; version: string },
 ) {
-  const { metric_id, based_on, steps, params, ...input } = defineInput.parse(
+  const { metric_id, based_on, steps, params, sample_params, ...input } = defineInput.parse(
     unwrapJsonInput(raw, "input"),
   );
+  const parent = based_on ? requireMetric(ctx, based_on.unit_id, based_on.version) : undefined;
+  if (parent && parent.status !== "certified")
+    throw new KernelError([
+      diagnostic("REFERENCE_UNKNOWN", "", "未找到可用的官方指标", "用 catalog 查看官方指标"),
+    ]);
   const unit: AnalysisUnit = pinUnitCalls(
     compileHybridUnit({
       ...input,
+      domain: input.domain ?? parent?.domain,
       ...identity(metric_id),
       steps: unwrapJsonInput(steps, "steps"),
-      params: params === undefined ? [] : unwrapJsonInput(params, "params"),
+      params: params === undefined ? (parent?.params ?? []) : unwrapJsonInput(params, "params"),
     }),
     ctx.registry,
   );
   let diff: DiffSummary | undefined;
-  if (based_on) {
-    const parent = requireMetric(ctx, based_on.unit_id, based_on.version);
-    if (parent.status !== "certified")
-      throw new KernelError([
-        diagnostic("REFERENCE_UNKNOWN", "", "未找到可用的官方指标", "用 catalog 查看官方指标"),
-      ]);
+  if (parent) {
     diff = summarizeDiff(diffUnits(parent, unit, ctx.registry));
     if (!diff.changed)
       throw new KernelError([
@@ -71,19 +73,19 @@ export function compileMetric(
       patch_summary: diff.changes.map((e) => e.description),
     };
   }
-  const check = typeCheck({
-    unit,
-    catalog: ctx.pkg.catalog,
-    policy: ctx.policy,
-    registry: ctx.registry,
-    viewer: ctx.analysis,
-    clock: { kind: "latest" },
-    manifest: ctx.pkg.manifest,
-    params: {},
-    plugin_ids: [],
-    require_aggregated: true,
-  });
+  let check = checkMetric(ctx, unit, sample_params);
   if (!check.ok) throw new KernelError(check.diagnostics);
+  if (unit.primary_measure === undefined) {
+    const measures = check.checked.output_columns.filter((c) => c.role === "measure");
+    const primary =
+      measures.find((c) => c.key === parent?.primary_measure) ??
+      (measures.length === 1 ? measures[0] : undefined);
+    if (primary) {
+      unit.primary_measure = primary.key;
+      check = checkMetric(ctx, unit, sample_params);
+      if (!check.ok) throw new KernelError(check.diagnostics);
+    }
+  }
   const { id, version, status, title, domain, primary_measure } = unit;
   return {
     unit,
@@ -98,7 +100,7 @@ export function compileMetric(
       params: unit.params,
       columns: check.checked.output_columns,
       caliber_preview: narrateGraph(check.checked).caliber,
-      ...(diff && { diff }),
+      ...(diff && { diff: compactDiff(diff) }),
     },
   };
 }

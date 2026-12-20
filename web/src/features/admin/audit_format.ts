@@ -2,6 +2,8 @@ import type { AuditCounts } from "@pa/kernel/protocol";
 
 /** Kernel audit actions as the console names them; unknown actions fall back to their id. */
 const AUDIT_ACTION_LABELS: Record<string, string> = {
+  query: "查询分析",
+  define_metric: "定义个人指标",
   analyze: "分析",
   card_rerun: "重算视图",
   compare_baseline: "基线对比",
