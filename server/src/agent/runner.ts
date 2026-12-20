@@ -102,9 +102,7 @@ const sessionTitle = (message: string) => {
  * reach the model or the conversation log.
  */
 export class KernelAgentService {
-  private readonly tools: ReadonlyMap<string, KernelTool>;
-  private readonly providerTools: readonly ProviderTool[];
-  private readonly instructions: string;
+  private readonly surface: KernelToolSurface;
   private readonly provider: AgentModelProvider;
   private readonly store: AgentSessionStore;
   private readonly resolveCard: ResolveAgentCard;
@@ -113,9 +111,7 @@ export class KernelAgentService {
   private readonly maxSteps: number;
 
   constructor(options: KernelAgentServiceOptions) {
-    this.tools = new Map(options.surface.modelTools.map((tool) => [tool.name, tool]));
-    this.providerTools = options.surface.modelTools.map(providerTool);
-    this.instructions = options.surface.instructions;
+    this.surface = options.surface;
     this.provider = options.provider;
     this.store = new AgentSessionStore(options.db, options.now);
     this.resolveCard = options.resolveCard;
@@ -151,8 +147,11 @@ export class KernelAgentService {
     const prior = session_id
       ? await this.validatedTurns(principal, session)
       : { ui: [], history: [], includedTurnIds: [] };
+    const visible = this.surface.modelToolsFor(principal);
+    const tools = new Map(visible.map((t) => [t.name, t]));
+    const providerTools = visible.map(providerTool);
     const messages: ProviderMessage[] = [
-      { role: "system", content: this.instructions },
+      { role: "system", content: this.surface.instructions },
       ...prior.history,
       { role: "user", content: handoff ? `${message}\n\n${agentHandoffPrompt(handoff)}` : message },
     ];
@@ -167,8 +166,9 @@ export class KernelAgentService {
     );
 
     const runIds: string[] = [];
+    const presented = new Set<string>();
     let text = "";
-    let cardShown = false;
+
     try {
       let finished = false;
       for (let step = 0; step < this.maxSteps && !finished; step++) {
@@ -176,7 +176,7 @@ export class KernelAgentService {
         let stepText = "";
         const calls: ProviderToolCall[] = [];
         for await (const event of this.provider.streamTurn(
-          { messages, tools: this.providerTools },
+          { messages, tools: providerTools },
           signal,
         )) {
           if (event.type === "text_delta") {
@@ -192,7 +192,7 @@ export class KernelAgentService {
         });
         finished = calls.length === 0;
         for (const call of calls) {
-          const tool = this.tools.get(call.name);
+          const tool = tools.get(call.name);
           const progress = {
             type: "tool_status",
             call_id: call.id,
@@ -206,8 +206,12 @@ export class KernelAgentService {
           yield { ...progress, status: outcome.ok ? "succeeded" : "failed" };
           const runId = runIdOf(outcome);
           if (runId && !runIds.includes(runId)) runIds.push(runId);
+          if (outcome.ok)
+            for (const ref of outcome.referencedRuns ?? [])
+              if (!runIds.includes(ref)) runIds.push(ref);
           if (runId && outcome.ok && tool?.card && outcome.payload !== undefined) {
-            cardShown = true;
+            presented.add(runId);
+
             yield { type: "card", run_id: runId, payload: outcome.payload as CrystalBoxPayload };
           }
           messages.push({
@@ -223,11 +227,6 @@ export class KernelAgentService {
           code: "STEP_LIMIT",
           message: `本轮已达到 ${this.maxSteps} 步上限，请缩小问题范围后继续`,
         };
-      const lastRunId = runIds.at(-1);
-      if (!cardShown && lastRunId) {
-        const card = await this.card(principal, lastRunId);
-        if (!card.unavailable) yield { type: "card", run_id: card.run_id, payload: card.payload };
-      }
     } catch (error) {
       yield signal?.aborted
         ? { type: "error", code: "ABORTED", message: "已停止生成" }
@@ -244,6 +243,7 @@ export class KernelAgentService {
           runIds,
           currentViewerJson,
           [...prior.includedTurnIds, userTurnId],
+          presented,
         );
     }
     yield { type: "done", session_id: session.id, run_ids: runIds };
@@ -307,11 +307,18 @@ export class KernelAgentService {
       if (cardsOk && turn.run_ids.length > 0) {
         for (const id of turn.run_ids) {
           const card = await cardFor(id);
-          cards.push(card);
+          if (turn.card_ids.includes(id)) cards.push(card);
           if (card.unavailable) cardsOk = false;
         }
       }
-      const { run_ids, viewer_json: _, context_turn_id: __, context_turn_ids: ___, ...base } = turn;
+      const {
+        run_ids,
+        card_ids,
+        viewer_json: _,
+        context_turn_id: __,
+        context_turn_ids: ___,
+        ...base
+      } = turn;
       if (!cardsOk) {
         if (turn.context_turn_ids === null) legacyTainted = true;
         const prev = historyEntries.at(-1);
@@ -323,7 +330,7 @@ export class KernelAgentService {
           historyEntries.pop();
           clean.delete(prev.id);
         }
-        const unavailableCards: AgentCard[] = run_ids.map((run_id) => ({
+        const unavailableCards: AgentCard[] = card_ids.map((run_id) => ({
           run_id,
           unavailable: true,
           reason: CARD_UNAVAILABLE,

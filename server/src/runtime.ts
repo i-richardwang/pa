@@ -38,15 +38,17 @@ export async function openRuntime(config: Config = readConfig()) {
     kernel = live;
     accounts = config.authSecret ? await openAuth(config) : undefined;
     const governance = live.governance();
+    const platforms = createPlatformServices(db, governance, accounts);
+    const boards = new KernelBoardService({ db, kernel: live });
     return {
       db,
       config,
       kernel: live,
       widgetSecret: deriveWidgetSecret(config.authSecret),
-      boards: new KernelBoardService({ db, kernel: live }),
+      boards,
       agent: config.agent
         ? new KernelAgentService({
-            surface: createKernelToolSurface(live),
+            surface: createKernelToolSurface({ kernel: live, boards, terms: platforms.terms }),
             provider: createOpenAiCompatibleProvider(config.agent),
             db,
             resolveCard: (principal, runId) => live.getCrystalPayload(principal, runId),
@@ -57,7 +59,7 @@ export async function openRuntime(config: Config = readConfig()) {
         : undefined,
       auth: accounts?.auth,
       identity: createAuthentication(config, db, governance, accounts?.auth),
-      ...createPlatformServices(db, governance, accounts),
+      ...platforms,
       close,
     };
   } catch (e) {

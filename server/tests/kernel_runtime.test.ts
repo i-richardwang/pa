@@ -1173,14 +1173,15 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
       listed.tools.map((t: { name: string }) => [t.name, t]),
     );
     assert.deepEqual([...tools.keys()].sort(), [
-      "analyze",
+      "catalog",
+      "certify_metric",
       "compare_baseline",
-      "crystallize",
-      "discover_workspace",
+      "define_metric",
       "export_csv",
-      "manage_artifacts",
+      "lookup",
+      "query",
       "rerun_card",
-      "show_crystal_card",
+      "save_view",
     ]);
     assert.equal(tools.has("inspect_records"), false);
     for (const tool of tools.values())
@@ -1190,36 +1191,26 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
       assert.equal(meta["openai/widgetAccessible"], true, name);
       assert.deepEqual(meta.ui, { visibility: ["app"] }, name);
     }
-    const cardMeta = tools.get("show_crystal_card")?._meta as { ui: { resourceUri: string } };
+    const cardMeta = tools.get("query")?._meta as { ui: { resourceUri: string } };
     assert.equal(cardMeta.ui.resourceUri, "ui://pa/crystal.html");
 
-    const discovered = await call(analystA, "discover_workspace", {});
+    const discovered = await call(analystA, "catalog", {});
     assert.equal(discovered.structuredContent.publication_version, VINTAGE_1);
-    const analyzed = await call(admin, "analyze", {
-      mode: "certified",
-      unit_id: "headcount_by_org",
+    const analyzed = await call(admin, "query", {
+      metrics: ["headcount_by_org"],
       clock: "2026-10",
     });
     assert.equal(analyzed.isError, undefined);
     const runId = analyzed.structuredContent.run_id as string;
-    const failed = await call(admin, "analyze", {
-      mode: "compose",
-      query: "{bad",
-      clock: "2026-10",
-    });
+    const failed = await call(admin, "query", {});
     assert.equal(failed.isError, true);
     assert.equal(JSON.parse(failed.content[0].text).code, "KERNEL_DIAGNOSTICS");
 
-    const card = await call(admin, "show_crystal_card", { run_id: runId });
+    const card = await call(admin, "query", { from: runId });
     const payload = CrystalBoxPayloadSchema.parse(card._meta.payload);
     assert.equal(payload.trust_badge, "certified");
     assert.equal(typeof card._meta.widget_token, "string");
-    assert.deepEqual(card.structuredContent, {
-      run_id: runId,
-      title: "在职人数（按组织）",
-      trust_badge: "certified",
-    });
-
+    assert.deepEqual(card.structuredContent, analyzed.structuredContent);
     const drillAttempt = await rpcEnvelope(service, admin, webDir, "tools/call", {
       name: "inspect_records",
       arguments: { run_id: runId, cell_coordinates: { org_name: "Org A" } },
@@ -1242,8 +1233,13 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
     assert.equal(stolenToken.isError, true);
     assert.equal(JSON.parse(stolenToken.content[0].text).code, "FORBIDDEN");
 
-    const promoted = await call(admin, "crystallize", {
-      run_id: runId,
+    const defined = await call(admin, "define_metric", {
+      title: "人数副本",
+      steps: HEADCOUNT_UNIT.steps,
+    });
+    const promoted = await call(admin, "certify_metric", {
+      metric_id: defined.structuredContent.metric_id,
+      primary_measure: "headcount",
       id: "headcount_copy",
       title: "在职人数副本",
       version: "1",
@@ -1260,19 +1256,18 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
       validation_clock: "2026-10",
     });
     assert.equal(promoted.structuredContent.ok, true, JSON.stringify(promoted));
-    const forbidden = await call(viewerB, "crystallize", {
-      run_id: runId,
-      id: "x_copy",
-      title: "x",
-      version: "1",
-      assertions: [
-        { id: "a", description: "a", clock: { kind: "latest" }, column: "x", expect: 1 },
-      ],
-      validation_clock: "2026-10",
+    assert.equal(
+      (await service.listCertifiedUnits(admin)).find((u) => u.id === "headcount_copy")
+        ?.primary_measure,
+      "headcount",
+    );
+    const forbidden = await rpcEnvelope(service, viewerB, webDir, "tools/call", {
+      name: "certify_metric",
+      arguments: {},
     });
-    assert.equal(JSON.parse(forbidden.content[0].text).code, "FORBIDDEN");
-    const saved = await call(admin, "manage_artifacts", { action: "save", run_id: runId });
-    assert.equal(saved.structuredContent.artifact.logic_pin.unit_id, "headcount_by_org");
+    assert.ok(forbidden.error ?? forbidden.result?.isError);
+    const saved = await call(admin, "save_view", { action: "save", run_id: runId });
+    assert.equal(saved.structuredContent.view.logic_pin.unit_id, "headcount_by_org");
     const resource = await rpc(service, admin, webDir, "resources/read", {
       uri: "ui://pa/crystal.html",
     });

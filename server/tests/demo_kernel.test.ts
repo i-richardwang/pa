@@ -345,7 +345,7 @@ test(
   "KernelService executes the certified demo metrics and official views, fork, 6-month trend, governance rejections, drilldown and MCP",
   { skip: !HAS_DEMO_DATA },
   () =>
-    withDemoService(async ({ service, webDir }) => {
+    withDemoService(async ({ service, webDir, boards }) => {
       // 1. Workspace discovery scopes sensitivity and PII
       const adminWs = await service.discoverWorkspace(ADMIN, { include_instructions: false });
       assert.equal(adminWs.sources.length, 7);
@@ -753,6 +753,13 @@ test(
           webDir,
         );
 
+      const map = await service.browseCatalog(ADMIN, {}, { boards });
+      assert.deepEqual(
+        [map.sources.length, map.metrics.length, map.official_views.length],
+        [7, 31, 6],
+      );
+      const bytes = Buffer.byteLength(JSON.stringify(map));
+      assert.ok(bytes < 8000, String(bytes));
       const listResp = await mcpCall(ADMIN, "tools/list", {});
       assert.equal(listResp.status, 200);
       const listBody = await listResp.text();
@@ -761,8 +768,8 @@ test(
       assert.ok(listBody.includes('"trailing"'));
 
       const discoverResp = await mcpCall(ANALYST_ALL, "tools/call", {
-        name: "discover_workspace",
-        arguments: { include_instructions: false },
+        name: "catalog",
+        arguments: {},
       });
       assert.equal(discoverResp.status, 200);
       const discoverBody = await discoverResp.text();
@@ -772,23 +779,19 @@ test(
 
       // Recoverable ordinal error steers retry_with_fix
       const ordinalResp = await mcpCall(ANALYST_ALL, "tools/call", {
-        name: "analyze",
+        name: "define_metric",
         arguments: {
-          mode: "compose",
-          query: {
-            title: "bad avg",
-            steps: [
-              {
-                id: "s",
-                op: "survey_summarize",
-                source: "q12_survey",
-                time: "latest_on_or_before(clock)",
-                by: ["organization_name"],
-                measures: { avg_q1: { op: "avg", column: "q01_score" } },
-              },
-            ],
-          },
-          clock: "2026-11",
+          title: "bad avg",
+          steps: [
+            {
+              id: "s",
+              op: "survey_summarize",
+              source: "q12_survey",
+              time: "latest_on_or_before(clock)",
+              by: ["organization_name"],
+              measures: { avg_q1: { op: "avg", column: "q01_score" } },
+            },
+          ],
         },
       });
       const ordinalBody = await ordinalResp.text();
@@ -797,21 +800,17 @@ test(
 
       // Terminal sensitivity error steers stop_and_explain
       const sensResp = await mcpCall(ANALYST_ALL, "tools/call", {
-        name: "analyze",
+        name: "define_metric",
         arguments: {
-          mode: "compose",
-          query: {
-            title: "blocked plan",
-            steps: [{ id: "p", op: "scan", source: "headcount_plan", time: "at(clock)" }],
-          },
-          clock: "2026-11",
+          title: "blocked plan",
+          steps: [{ id: "p", op: "scan", source: "headcount_plan", time: "at(clock)" }],
         },
       });
       const sensBody = await sensResp.text();
       assert.ok(sensBody.includes("SENSITIVITY_UNAUTHORIZED"));
       assert.ok(sensBody.includes("stop_and_explain"));
 
-      // 13. Tokenized discover_workspace search, empty_result_note, and JSON-string relative_clock
+      // 13. Tokenized catalog search, empty_result_note, and JSON-string relative_clock
       const multiToken = await service.discoverWorkspace(ANALYST_ALL, {
         search: "在职人数 全职当量 FTE 事业部",
         include_instructions: false,
@@ -1010,7 +1009,7 @@ test(
 );
 
 test(
-  "KernelService runs all 28 certified demo units with every assertion, forks and trends on new units, and governs the new survey source",
+  "KernelService runs all certified demo units with every assertion, forks and trends on new units, and governs the new survey source",
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service }) => {
@@ -1642,5 +1641,88 @@ test(
         undefined,
         "strict_anonymous view must omit overall_row to prevent complementary disclosure",
       );
+    }),
+);
+
+test(
+  "algebraic demo catalog and time comparisons preserve recipe IDs, scope and exact Top 1 benchmarks",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service, boards }) => {
+      const catalog = await service.browseCatalog(ADMIN, { domain: "人员规模" }, { boards });
+      assert.ok(catalog.metrics.every((m) => m.domain === "人员规模"));
+      assert.ok(catalog.official_views.every((v) => v.domain === "人员规模"));
+      const inspected = await service.inspectCatalog(ADMIN, {
+        inspect: {
+          metrics: ["monthly_net_change"],
+          unfold: true,
+          views: ["workforce_structure_by_level"],
+        },
+      });
+      const [detail] = inspected.metrics as {
+        hybrid_unit: { steps: { id: string; op: string }[] };
+      }[];
+      assert.ok(detail!.hybrid_unit.steps.every((s) => s.op !== "call"));
+      assert.ok(detail!.hybrid_unit.steps.some((s) => s.id.startsWith("hires__")));
+      for (const inspect of [
+        { sources: ["headcount_plan"] },
+        { metrics: ["planned_headcount"] },
+        { views: ["headcount_plan_overview"] },
+      ]) {
+        await assert.rejects(
+          service.inspectCatalog(ANALYST_ALL, { inspect }),
+          (e) => e instanceof KernelError && e.diagnostics[0]?.code === "REFERENCE_UNKNOWN",
+        );
+      }
+      const scoped = await service.lookupEntities(ANALYST_PRODUCT_TECH, {
+        orgs: { parent: "产品与技术事业部" },
+        dimensions: [
+          { column: "organization_name", sources: ["employee_snapshot"] },
+          { column: "q01_score", sources: ["q12_survey"] },
+        ],
+      });
+      assert.ok(scoped.orgs?.departments.length);
+      assert.ok(scoped.orgs?.departments.every((d) => d.organization === "产品与技术事业部"));
+      assert.deepEqual(
+        scoped.dimensions?.map((d) => d.values),
+        [["产品与技术事业部"], []],
+      );
+      const run = async (input: unknown) => {
+        const result = await service.runAlgebraicQuery(ADMIN, input);
+        assert.ok(result.ok, JSON.stringify(result));
+        return result;
+      };
+      const metrics = ["active_headcount"];
+      const total = await run({ metrics, group_by: [] });
+      const top = await run({
+        metrics,
+        sort: ["-active_headcount", "+organization_name"],
+        limit: 1,
+        compare_to: "yoy",
+      });
+      assert.equal(top.payload.rows.length, 1);
+      assert.deepEqual(top.payload.overall_row, total.payload.rows[0]);
+      assert.ok(top.comparison?.overall_delta?.length);
+      const view = await run({
+        from: "workforce_structure_by_level",
+        limit: 2,
+        sort: "-active_headcount",
+      });
+      assert.equal(view.payload.rows.length, 2);
+      assert.equal(view.payload.trust_badge, "certified");
+      for (const compare_to of ["yoy", "mom"]) {
+        const trend = await run({ metrics, clock: "last_2_months", compare_to });
+        assert.deepEqual(trend.payload.meta.clock_points, ["2026-10", "2026-11"]);
+        const changes = trend.comparison!.deltas.filter(
+          (d) => d.key_values.organization_name === "产品与技术事业部",
+        );
+        assert.equal(changes.length, 2);
+        const nov = changes.find((d) => d.clock_label === "2026-11")!;
+        assert.equal(nov.reference_clock_label, compare_to === "mom" ? "2026-10" : "2025-11");
+        assert.equal(nov.diff, nov.current_value - nov.reference_value);
+        if (compare_to === "mom") assert.equal(nov.diff, 2);
+      }
+      const years = await run({ metrics, clock: "last_2_years" });
+      assert.equal(years.payload.meta.clock_points.length, 2);
     }),
 );

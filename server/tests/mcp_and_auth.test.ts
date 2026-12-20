@@ -1,3 +1,4 @@
+import { KernelBoardService } from "../src/kernel/boards.ts";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
@@ -24,14 +25,16 @@ import { VINTAGE_1, withKernel } from "./kernel_fixture.ts";
 import { protocolFixture } from "./protocol_fixture.ts";
 
 const MODEL_TOOLS = [
-  "analyze",
-  "crystallize",
-  "discover_workspace",
-  "manage_artifacts",
-  "show_crystal_card",
+  "board",
+  "catalog",
+  "certify_metric",
+  "define_metric",
+  "lookup",
+  "query",
+  "save_view",
 ];
 const APP_TOOLS = ["compare_baseline", "export_csv", "rerun_card"];
-const HEADCOUNT = { mode: "certified", unit_id: "headcount_by_org", clock: "2026-10" };
+const HEADCOUNT = { metrics: ["headcount_by_org"], clock: "2026-10" };
 
 type Step = (request: ProviderRequest) => Iterable<ProviderEvent>;
 /** A model endpoint that replays `steps` in order and records every request it receives. */
@@ -133,7 +136,10 @@ async function fixture(
       const agent =
         options.provider &&
         new KernelAgentService({
-          surface: createKernelToolSurface(service),
+          surface: createKernelToolSurface({
+            kernel: service,
+            boards: new KernelBoardService({ db, kernel: service }),
+          }),
           provider: options.provider,
           db,
           resolveCard: (principal, runId) => service.getCrystalPayload(principal, runId),
@@ -320,12 +326,12 @@ test("open mode serves the kernel tools and Crystal widget over Streamable HTTP 
       if (APP_TOOLS.includes(tool.name)) assert.deepEqual(tool._meta.ui.visibility, ["app"]);
     }
 
-    const discovered = await toolCall(base, "discover_workspace", {});
+    const discovered = await toolCall(base, "catalog", {});
     assert.equal(discovered.structuredContent.publication_version, VINTAGE_1);
-    const analyzed = await toolCall(base, "analyze", HEADCOUNT);
+    const analyzed = await toolCall(base, "query", HEADCOUNT);
     assert.ok(!analyzed.isError, JSON.stringify(analyzed.content));
     const runId = analyzed.structuredContent.run_id as string;
-    const card = await toolCall(base, "show_crystal_card", { run_id: runId });
+    const card = analyzed;
     assert.equal(card._meta.payload.trust_badge, "certified");
     const widgetToken = card._meta.widget_token as string;
     assert.equal(typeof widgetToken, "string");
@@ -352,7 +358,7 @@ test("open mode serves the kernel tools and Crystal widget over Streamable HTTP 
     assert.equal(exported.isError, undefined, JSON.stringify(exported));
     assert.match(exported._meta.payload.content, /Org A,6/);
 
-    assert.equal((await toolCall(base, "analyze", { mode: "certified" })).isError, true);
+    assert.equal((await toolCall(base, "query", { mode: "certified" })).isError, true);
     const unknown = await rpcEnvelope(
       await rpc(base, "tools/call", { name: "run_query", arguments: {} }),
     );
@@ -377,7 +383,7 @@ test("open mode serves the kernel tools and Crystal widget over Streamable HTTP 
 
     // Every MCP execution lands in the kernel audit log under the resolved principal.
     const audit = service.getAuditOverview(localAdmin);
-    assert.ok(audit.by_action.some((a) => a.action === "analyze" && a.errors === 0));
+    assert.ok(audit.by_action.some((a) => a.action === "query" && a.errors === 0));
     assert.ok(audit.by_action.some((a) => a.action === "export_csv" && a.errors === 0));
     assert.deepEqual(
       audit.by_user.map((u) => u.user_id),
@@ -443,13 +449,8 @@ test("/api/agent/stream answers 503 without a configured model and streams SSE w
   });
 
   const { provider, requests } = scripted([
-    () => [say("先查看工作区。"), callTool("discover_workspace", {})],
-    () => [callTool("analyze", HEADCOUNT)],
-    (request) => {
-      const last = request.messages.at(-1);
-      assert.ok(last?.role === "tool");
-      return [callTool("show_crystal_card", { run_id: JSON.parse(last.content).run_id })];
-    },
+    () => [say("先查看工作区。"), callTool("catalog", {})],
+    () => [callTool("query", HEADCOUNT)],
     () => [say("Org A 在职 6 人。")],
   ]);
   await fixture({ secure: false, provider }, async ({ base, db }) => {
@@ -467,12 +468,10 @@ test("/api/agent/stream answers 503 without a configured model and streams SSE w
       e.type === "tool_status" ? [`${e.tool}:${e.status}`] : [],
     );
     assert.deepEqual(statuses, [
-      "discover_workspace:running",
-      "discover_workspace:succeeded",
-      "analyze:running",
-      "analyze:succeeded",
-      "show_crystal_card:running",
-      "show_crystal_card:succeeded",
+      "catalog:running",
+      "catalog:succeeded",
+      "query:running",
+      "query:succeeded",
     ]);
     const card = events.find((e) => e.type === "card");
     assert.ok(card?.type === "card");
@@ -548,7 +547,7 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
       const { tools } = await rpcResult(await rpc(base, "tools/list", {}, credential));
       assert.equal(tools.length, MODEL_TOOLS.length + APP_TOOLS.length);
       assert.deepEqual(tools[0]._meta.securitySchemes, [{ type: "oauth2", scopes: ["mcp"] }]);
-      const workspace = await toolCall(base, "discover_workspace", {}, credential);
+      const workspace = await toolCall(base, "catalog", {}, credential);
       assert.equal(workspace.structuredContent.publication_version, VINTAGE_1);
     }
 
@@ -616,11 +615,9 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
     assert.equal((await current()).role, "viewer");
     await assert.rejects(services.users.list(await current()), /当前账号无权执行此操作/);
     for (const credential of [key.key, token]) {
-      const analyzed = await toolCall(base, "analyze", HEADCOUNT, credential);
+      const analyzed = await toolCall(base, "query", HEADCOUNT, credential);
       assert.deepEqual(
-        analyzed.structuredContent.rows.map(
-          (r: { org_name: { value: string } }) => r.org_name.value,
-        ),
+        analyzed.structuredContent.rows.map((r: { org_name: string }) => r.org_name),
         ["Org A"],
       );
       const drill = await rpcEnvelope(

@@ -28,6 +28,7 @@ import {
   suppressionSubsumes,
   typeCheck,
   unwrapJsonInput,
+  unfold,
   verifyAssertions,
   ViewSpecSchema,
   type ViewSpec,
@@ -64,7 +65,6 @@ import type {
   ResolvedPins,
   Scalar,
   ScopedOrgScope,
-  WorkspaceSource,
   WorkspaceUnit,
 } from "@pa/kernel/protocol";
 import { z } from "zod";
@@ -72,6 +72,28 @@ import type { GovernanceDirectory } from "../platform/governance.ts";
 import { activeOrgFilters, narrowPrincipal, type Principal } from "../platform/principal.ts";
 import { resolveInside } from "../platform/resolve_inside.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
+import {
+  baselineView,
+  frozenClock,
+  evaluateQuery,
+  queryInput,
+  standalone,
+  type QueryResult,
+} from "./query.ts";
+import { compileMetric, type DefinitionResult } from "./metric_definition.ts";
+import { manageBoard } from "./board_actions.ts";
+import type { KernelBoardService } from "./boards.ts";
+import { ANALYZE_ROW_CAP } from "./agent_format.ts";
+
+import {
+  browse,
+  inspect,
+  lookup,
+  visibleSources,
+  filterBySearch,
+  type CatalogDeps,
+  requireMetric,
+} from "./discovery.ts";
 import { baselineDeltas, crystalCsv, csvFilename } from "./card_actions.ts";
 import { loadPublication, publicationCacheKey, type KernelPackage } from "./catalog_loader.ts";
 import {
@@ -101,8 +123,8 @@ import {
   viewerSubsumes,
 } from "./viewer_adapter.ts";
 
-/** Rows returned inline to the calling model; the full gated result stays in `kernel_run`. */
-export const ANALYZE_ROW_CAP = 200;
+export { frozenClock, ANALYZE_ROW_CAP };
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_RUN_TTL_MS = DAY_MS;
 
@@ -201,24 +223,30 @@ export const liftParamInput = z.strictObject({
   node_ids: z.array(z.string()).optional().describe("可选：限定只替换这些节点内的字面量"),
 });
 
-export const crystallizeInput = z
-  .strictObject({
-    run_id: z.string().min(1).optional(),
-    query: jsonish.optional(),
-    id: ident,
-    title: z.string().min(1).max(200),
-    domain: DomainSchema.optional(),
-    description: z.string().max(2000).optional(),
-    version: z.string().min(1).max(40),
-    lift_params: z.array(liftParamInput).default([]),
-    assertions: z.array(assertionInput).min(1, "认证须至少附带一条回归断言"),
-    validation_clock: clockInput,
-    sample_params: z.record(z.string(), z.unknown()).optional(),
-  })
-  .refine(
-    (v) => (v.run_id === undefined) !== (v.query === undefined),
-    "run_id 与 query 须且只能提供一个",
-  );
+const crystallizeFields = z.strictObject({
+  run_id: z.string().min(1).optional(),
+  query: jsonish.optional(),
+  id: ident,
+  primary_measure: ident.optional(),
+  title: z.string().min(1).max(200),
+  domain: DomainSchema.optional(),
+  description: z.string().max(2000).optional(),
+  version: z.string().min(1).max(40),
+  lift_params: z.array(liftParamInput).default([]),
+  assertions: z.array(assertionInput).min(1, "认证须至少附带一条回归断言"),
+  validation_clock: clockInput,
+  sample_params: z.record(z.string(), z.unknown()).optional(),
+});
+export const crystallizeInput = crystallizeFields.refine(
+  (v) => (v.run_id === undefined) !== (v.query === undefined),
+  "run_id 与 query 须且只能提供一个",
+);
+
+export const certifyInput = crystallizeFields.omit({ query: true, run_id: true }).extend({
+  metric_id: ident,
+  version_to_certify: z.string().optional(),
+  validation_clock: clockInput.optional(),
+});
 
 export const relativeClock = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("latest") }),
@@ -246,6 +274,24 @@ export const saveArtifactInput = z.strictObject({
   relative_clock: relativeClockInput.optional(),
 });
 
+export const saveViewInput = z.strictObject({
+  action: z.enum(["save", "archive"]).optional(),
+  view_id: artifactId.optional(),
+  intent: z.enum(["live", "snapshot"]).optional(),
+  run_id: artifactId.optional(),
+  title: saveArtifactInput.shape.title,
+  description: saveArtifactInput.shape.description,
+  visibility: saveArtifactInput.shape.visibility,
+  trailing_window: z.enum(["latest", "last_6_months", "last_12_months"]).optional(),
+  advanced_pins: z
+    .strictObject({
+      logic_mode: saveArtifactInput.shape.logic_mode.removeDefault().optional(),
+      vintage_mode: saveArtifactInput.shape.vintage_mode.removeDefault().optional(),
+      clock_mode: saveArtifactInput.shape.clock_mode.removeDefault().optional(),
+      relative_clock: relativeClockInput.optional(),
+    })
+    .optional(),
+});
 export const manageArtifactsInput = z.discriminatedUnion("action", [
   saveArtifactInput.extend({ action: z.literal("save") }),
   z.strictObject({ action: z.literal("list"), search: z.string().max(200).optional() }),
@@ -402,7 +448,7 @@ function mergedUnits(
 const VINTAGE_CACHE_SIZE = 8;
 const VINTAGE_RE = /^[A-Za-z0-9._-]+$/;
 
-interface RequestContext {
+export interface RequestContext {
   artifactId?: string;
   pkg: KernelPackage;
   /** Governance `pkg.catalog` is read under: see `effectivePolicy`. */
@@ -475,29 +521,6 @@ function relativeClockFrom(raw: unknown): z.infer<typeof relativeClock> | undefi
 }
 
 /** Multi-keyword token search: prefers AND matches and falls back to OR when AND is empty. */
-function filterBySearch<T>(
-  items: T[],
-  rawSearch: string | undefined,
-  textsOf: (item: T) => (string | undefined)[],
-): T[] {
-  const tokens = (rawSearch ?? "")
-    .trim()
-    .toLowerCase()
-    .split(/[\s,，、/]+/)
-    .filter(Boolean);
-  if (!tokens.length) return items;
-  const hay = (item: T) => textsOf(item).filter(Boolean).join(" ").toLowerCase();
-  const allMatch = items.filter((item) => {
-    const text = hay(item);
-    return tokens.every((tok) => text.includes(tok));
-  });
-  if (allMatch.length > 0 || tokens.length === 1) return allMatch;
-  return items.filter((item) => {
-    const text = hay(item);
-    return tokens.some((tok) => text.includes(tok));
-  });
-}
-
 function paramsFrom(raw: unknown): Record<string, unknown> {
   if (raw === undefined) return {};
   const value = unwrapJsonInput(raw, "params");
@@ -557,12 +580,6 @@ function outputSensitivity(checked: CheckedGraph): string[] {
   return [
     ...new Set([...rel.sensitivity, ...Object.values(rel.columns).flatMap((c) => c.sensitivity)]),
   ].sort();
-}
-
-/** A fixed clock is a concrete point or series; `latest` freezes to the points it resolved to. */
-export function frozenClock(spec: ClockSpec, points: string[]): ClockSpec {
-  if (spec.kind !== "latest") return spec;
-  return points.length === 1 ? { kind: "point", at: points[0]! } : { kind: "series", points };
 }
 
 function driftSpec(a: KernelArtifactRecord): SavedArtifactSpec {
@@ -907,48 +924,41 @@ export class KernelService {
     }
   }
 
+  async browseCatalog(principal: Principal, input: unknown = {}, deps: CatalogDeps = {}) {
+    const ctx = await this.context(principal);
+    return browse(
+      principal,
+      ctx,
+      this.workspace(principal, ctx, { include_instructions: false }),
+      input,
+      deps,
+    );
+  }
+
+  async inspectCatalog(principal: Principal, input: unknown, deps: CatalogDeps = {}) {
+    return inspect(this, principal, await this.context(principal), input, deps);
+  }
+
+  async lookupEntities(principal: Principal, input: unknown) {
+    return lookup(this, principal, await this.context(principal), input);
+  }
+
   async discoverWorkspace(principal: Principal, rawOptions: unknown = {}) {
     const options = discoverInput.parse(rawOptions ?? {});
-    const ctx = await this.context(principal);
+    return this.workspace(principal, await this.context(principal), options);
+  }
+
+  private workspace(
+    principal: Principal,
+    ctx: RequestContext,
+    options: z.infer<typeof discoverInput>,
+  ) {
     const { catalog, manifest } = ctx.pkg;
     const visible = policyForViewer(catalog, ctx.policy, ctx.analysis);
     const visibleWatermarks = Object.fromEntries(
       Object.entries(manifest.watermarks).filter(([id]) => Object.hasOwn(visible.sources, id)),
     );
-    const granted = new Set(ctx.viewer.capabilities.sensitivities);
-    const allSources = Object.values(catalog.sources).flatMap<WorkspaceSource>((s) => {
-      const p = Object.hasOwn(ctx.policy.sources, s.id) ? ctx.policy.sources[s.id] : undefined;
-      if (!p || !Object.hasOwn(visible.sources, s.id)) return [];
-      const columns = Object.entries(s.columns).filter(([name]) => Object.hasOwn(p.columns, name));
-      const withheld = columns.filter(([name]) => {
-        const g = p.columns[name]!;
-        return g.pii || g.sensitivity.some((t) => !granted.has(t));
-      });
-      const slices = safeSliceDimensions(s, p);
-      return {
-        id: s.id,
-        title: s.title,
-        role: s.role,
-        privacy_tier: p.privacy_tier,
-        time_column: s.time_column,
-        time_grain: s.time_grain,
-        watermark: visibleWatermarks[s.id] ?? null,
-        ...(s.org_scope && { org_context: s.org_scope.context_label }),
-        ...(p.k_anonymity > 0 && { k_anonymity: p.k_anonymity }),
-        ...(slices.length > 0 && { safe_slice_dimensions: slices }),
-        columns: columns
-          .filter(([name]) => !withheld.some(([w]) => w === name))
-          .map(([name, c]) => ({
-            name,
-            title: c.title,
-            scalar: c.scalar,
-            ...(c.quantity && { quantity: c.quantity }),
-            ...(c.ordered_values && { ordered_values: c.ordered_values }),
-            ...(c.identity && { identity: c.identity.class }),
-          })),
-        withheld_columns: withheld.map(([name]) => name),
-      };
-    });
+    const allSources = visibleSources(ctx);
     const sources = filterBySearch(allSources, options.search, (s) => [
       s.id,
       s.title,
@@ -1102,6 +1112,79 @@ export class KernelService {
     return prepareView(ctx, edited, clock, latest);
   }
 
+  async runAlgebraicQuery(principal: Principal, raw: unknown): Promise<QueryResult> {
+    const input = queryInput.parse(unwrapJsonInput(raw, "input"));
+    const { from, present: _, ...overrides } = input;
+    const ctx = await this.context(principal);
+    const preset = from ? ctx.pkg.views.find((v) => v.id === from) : undefined;
+    if (preset && !visibleView(ctx, preset)) throw kernelErrors.notFound("视图不存在或不可见");
+    const saved = from && !preset ? this.store.findArtifact(principal, from) : undefined;
+    if (saved?.archived_at) throw kernelErrors.notFound("视图不存在或不可见");
+    const prior = from && !preset && !saved ? this.store.getRun(principal, from) : undefined;
+    if (prior) {
+      const payload = await this.getCrystalPayload(principal, prior.id);
+      if (Object.values(overrides).every((v) => v === undefined)) return { ok: true, payload };
+    }
+    // A console draft may exist only in kernel_run. Inline its graph on replay rather than
+    // creating a new personal metric or persisting a reference to a request-local registry.
+    const inline =
+      prior && !prior.view_spec && prior.unit.status !== "certified"
+        ? { ...prior.unit, id: personalId("inline") }
+        : undefined;
+    const resolve = async (p: Principal, latest: boolean) => {
+      if (saved) {
+        const { runCtx, composed, unit, logic, clock } = await this.resolveArtifact(p, {
+          artifact_id: saved.id,
+          pin_mode: latest ? "latest" : "pinned",
+        });
+        return { ctx: runCtx, view: composed?.view_spec ?? standalone(unit, logic.params, clock) };
+      }
+      const current = p === principal && !prior ? ctx : await this.context(p);
+      if (prior?.governance?.artifact_id) {
+        current.artifactId = prior.governance.artifact_id;
+        current.registry = this.store.resolverForArtifact(
+          p,
+          this.store.getArtifact(p, current.artifactId),
+          current.pkg.units,
+        );
+      }
+      if (prior && !prior.view_spec) {
+        if (inline) current.registry.register(inline);
+        return { ctx: current, view: standalone(inline ?? prior.unit, prior.params, prior.clock) };
+      }
+      const official = preset ? { ...viewSummary(preset), space: "official" as const } : undefined;
+      return { ctx: current, view: prior?.view_spec ?? official };
+    };
+    try {
+      return await evaluateQuery(
+        {
+          service: this,
+          inherited: savedOrgFilters(prior?.governance),
+          resolve,
+          execute: (p, c, v, diff) =>
+            this.audited(p, { action: "query" }, () =>
+              inline && v.view_spec.metrics.some((m) => m.unit_id === inline.id)
+                ? this.executeCard(
+                    p,
+                    c,
+                    unfold(v.unit, c.registry),
+                    v.view_spec.clock!,
+                    v.params,
+                    diff,
+                  )
+                : this.executeCard(p, c, v.unit, v.view_spec.clock!, v.params, diff, v),
+            ),
+        },
+        principal,
+        input,
+        saved?.id,
+      );
+    } catch (error) {
+      if (error instanceof KernelError) return { ok: false, diagnostics: error.diagnostics };
+      throw error;
+    }
+  }
+
   async analyze(
     principal: Principal,
     rawInput: unknown,
@@ -1151,7 +1234,7 @@ export class KernelService {
                 "REFERENCE_UNKNOWN",
                 "",
                 `认证单元「${input.unit_id}${input.version ? ` v${input.version}` : ""}」不存在`,
-                "先调用 discover_workspace 查看可用的认证单元",
+                "先调用 catalog 查看可用的认证单元",
               ),
             ]);
           }
@@ -1347,9 +1430,12 @@ export class KernelService {
     },
     composed?: ComposedView,
   ): Promise<KernelRow | undefined> {
-    if (result.rows.length < 2 || result.meta.suppressed_cell_count > 0) return undefined;
+    const limited = composed?.view_spec.limit !== undefined;
+    if (result.rows.length < (limited ? 1 : 2) || result.meta.suppressed_cell_count > 0)
+      return undefined;
     const out = result.checked.output.type;
-    if (out.layer !== "cohort" || out.from_anonymous) return undefined;
+    if (out.layer !== "cohort" || out.from_anonymous || (limited && out.k_anonymity > 1))
+      return undefined;
     const singleClock =
       result.columns.every((c) => c.role !== "clock") || result.meta.clock_points.length <= 1;
     if (!singleClock) return undefined;
@@ -1361,9 +1447,11 @@ export class KernelService {
     let rollupParams: Record<string, unknown>;
     try {
       if (composed) {
-        // Skip when a view filters on one of the grouped dimensions of a share-denominator view?
-        // `composeView` already handles late/early filter placement identically for `group_by: []`.
-        const overall = prepareView(ctx, { ...composed.view_spec, group_by: [] }, clock);
+        const overall = prepareView(
+          ctx,
+          { ...composed.view_spec, group_by: [], sort: undefined, limit: undefined },
+          clock,
+        );
         rollupUnit = overall.unit;
         rollupParams = overall.params;
       } else {
@@ -1661,32 +1749,51 @@ export class KernelService {
       async () => {
         const { run_id } = runIdInput.parse(unwrapJsonInput(rawInput, "input"));
         const run = this.store.getRun(principal, run_id);
-        const lineage = run.unit.lineage;
-        if (run.trust_badge !== "derived" || !lineage)
+        if (run.trust_badge !== "derived")
           throw kernelErrors.validation("只有基于官方口径派生的结果可以对比官方基线");
         const scopedPrincipal = narrowPrincipal(principal, savedOrgFilters(run.governance));
-        const derived = await this.getCrystalPayload(scopedPrincipal, run_id);
+        const derived = await this.getCrystalPayload(principal, run_id);
         const ctx = await this.context(scopedPrincipal);
         if (run.publication_version !== ctx.pkg.manifest.vintage)
           throw kernelErrors.conflict("该派生结果基于历史数据版本，请重新运行后再对比官方基线");
-        const parent = ctx.registry.resolve(lineage.parent_id, lineage.parent_version);
-        if (parent?.status !== "certified") {
-          const isolated = findQuarantined(
-            ctx.quarantined,
-            lineage.parent_id,
-            lineage.parent_version,
+        let parent: AnalysisUnit;
+        let executed: Audited<CardResult>;
+        if (run.view_spec) {
+          if (run.governance?.artifact_id) {
+            ctx.artifactId = run.governance.artifact_id;
+            ctx.registry = this.store.resolverForArtifact(
+              principal,
+              this.store.getArtifact(principal, ctx.artifactId),
+              ctx.pkg.units,
+            );
+          }
+          const { view } = baselineView(ctx, run.view_spec);
+          const baseline = prepareView(ctx, view, run.clock);
+          const ref = view.metrics[0]!;
+          parent =
+            view.metrics.length === 1
+              ? requireMetric(ctx, ref.unit_id, ref.version)
+              : baseline.unit;
+          executed = await this.executeCard(
+            scopedPrincipal,
+            ctx,
+            baseline.unit,
+            run.clock,
+            baseline.params,
+            undefined,
+            baseline,
           );
-          if (isolated)
-            throw kernelErrors.conflict(isolated.diagnostics.map((d) => d.message).join("；"));
-          throw kernelErrors.notFound(
-            `官方基线「${lineage.parent_id} v${lineage.parent_version}」不存在或对当前账号不可见`,
+        } else {
+          const lineage = run.unit.lineage;
+          if (!lineage) throw kernelErrors.validation("派生卡片缺少官方基线");
+          parent = requireMetric(ctx, lineage.parent_id, lineage.parent_version);
+          if (parent.status !== "certified") throw kernelErrors.notFound("官方基线不可用");
+          const declared = new Set(parent.params.map((p) => p.name));
+          const params = Object.fromEntries(
+            Object.entries(run.params).filter(([name]) => declared.has(name)),
           );
+          executed = await this.executeCard(scopedPrincipal, ctx, parent, run.clock, params);
         }
-        const declared = new Set(parent.params.map((p) => p.name));
-        const params = Object.fromEntries(
-          Object.entries(run.params).filter(([name]) => declared.has(name)),
-        );
-        const executed = await this.executeCard(scopedPrincipal, ctx, parent, run.clock, params);
         if (!executed.value.ok)
           throw kernelErrors.diagnostics(
             "官方基线无法在当前权限与治理策略下运行",
@@ -1735,6 +1842,45 @@ export class KernelService {
     );
   }
 
+  async defineMetric(principal: Principal, raw: unknown) {
+    return this.audited<DefinitionResult | { ok: false; diagnostics: KernelDiagnostic[] }>(
+      principal,
+      { action: "define_metric" },
+      async () => {
+        const ctx = await this.context(principal);
+        try {
+          const { unit, result } = compileMetric(ctx, raw, (hint) =>
+            this.store.personalIdentity(principal.userId, ctx.pkg.units, hint),
+          );
+          this.store.registerUnit(principal.userId, unit, ctx.pkg.units);
+          return {
+            value: result,
+            audit: {
+              unit_id: unit.id,
+              unit_version: unit.version,
+              publication_version: ctx.pkg.manifest.vintage,
+            },
+          };
+        } catch (error) {
+          if (error instanceof KernelError) return rejected(error.diagnostics);
+          throw error;
+        }
+      },
+    );
+  }
+
+  async certifyMetric(principal: Principal, raw: unknown) {
+    if (principal.role !== "admin") throw kernelErrors.forbidden("只有管理员可以认证指标");
+    const { metric_id, version_to_certify, validation_clock, ...input } = certifyInput.parse(raw);
+    const unit = requireMetric(await this.context(principal), metric_id, version_to_certify);
+    if (unit.space !== "personal") throw kernelErrors.validation("请指定个人草稿或派生指标");
+    return this.crystallize(principal, {
+      ...input,
+      query: unit,
+      validation_clock: validation_clock ?? "latest",
+    });
+  }
+
   async crystallize(principal: Principal, rawInput: unknown): Promise<CrystallizeResult> {
     return this.audited<CrystallizeResult>(principal, { action: "crystallize" }, async () => {
       if (principal.role !== "admin")
@@ -1747,7 +1893,12 @@ export class KernelService {
       try {
         input = crystallizeInput.parse(unwrapJsonInput(rawInput, "input"));
         const source = input.run_id ? this.store.getRun(principal, input.run_id) : undefined;
-        if (source?.view_spec)
+        if (
+          source?.view_spec &&
+          (source.unit.status === "certified" ||
+            source.view_spec.metrics.length !== 1 ||
+            source.view_spec.metrics[0]?.unit_id !== source.unit.id)
+        )
           return rejected([
             diagnostic(
               "LIFECYCLE_INVALID",
@@ -1785,6 +1936,7 @@ export class KernelService {
         title: input.title,
         ...(input.domain !== undefined && { domain: input.domain }),
         version: input.version,
+        primary_measure: input.primary_measure,
         lift_params: input.lift_params,
         assertions,
         validation: {
@@ -1919,6 +2071,35 @@ export class KernelService {
   }
 
   /** Saves one of the caller's runs as an artifact under three independent pins. */
+  async saveViewByIntent(principal: Principal, raw: unknown) {
+    const { action, view_id, run_id, intent, trailing_window, advanced_pins, ...input } =
+      saveViewInput.parse(raw);
+    if (action === "archive") {
+      if (!view_id) throw kernelErrors.validation("归档须指定 view_id");
+      return this.archiveArtifact(principal, view_id);
+    }
+    if (!run_id) throw kernelErrors.validation("保存须指定 run_id");
+    await this.getCrystalPayload(principal, run_id);
+    const live = intent !== "snapshot";
+    const relative =
+      trailing_window && trailing_window !== "latest"
+        ? { kind: "trailing", unit: "month", count: trailing_window === "last_6_months" ? 6 : 12 }
+        : { kind: "latest" };
+    return this.saveArtifact(principal, {
+      ...input,
+      run_id,
+      logic_mode: live ? "follow" : "pinned",
+      vintage_mode: live ? "latest" : "pinned",
+      clock_mode: live ? "relative" : "fixed",
+      relative_clock: relative,
+      ...advanced_pins,
+    });
+  }
+
+  async manageBoardForAgent(principal: Principal, boards: KernelBoardService, raw: unknown) {
+    return manageBoard(this, principal, boards, raw);
+  }
+
   async saveArtifact(principal: Principal, rawInput: unknown): Promise<ArtifactView> {
     const input = saveArtifactInput.parse(rawInput);
     const ctx = await this.context(principal);
@@ -2034,6 +2215,56 @@ export class KernelService {
     principal: Principal,
     rawInput: unknown,
   ): Promise<ArtifactRunResult> {
+    const {
+      runCtx,
+      composed,
+      unit,
+      clock,
+      logic,
+      registry,
+      latestLogic,
+      latestVintage,
+      trialClock,
+      relativeClock,
+      pkg,
+    } = await this.resolveArtifact(principal, rawInput);
+    let diff: DiffSummary | undefined;
+    if (unit.status === "derived" && unit.lineage) {
+      const parent = registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version);
+      if (parent) diff = summarizeDiff(diffUnits(parent, unit, registry));
+    }
+    const card = await this.audited(principal, { action: "artifact_run" }, () =>
+      this.executeCard(
+        principal,
+        runCtx,
+        composed?.unit ?? unit,
+        clock,
+        composed?.params ?? logic.params,
+        diff,
+        composed,
+      ),
+    );
+    return {
+      ...card,
+      resolved_pins: {
+        logic: {
+          mode: latestLogic ? "latest" : "pinned",
+          unit_id: unit.id,
+          unit_version: unit.version,
+        },
+        vintage: {
+          mode: latestVintage ? "latest" : "pinned",
+          publication_version: pkg.manifest.vintage,
+        },
+        clock: {
+          mode: trialClock ? "trial" : relativeClock ? "relative" : "fixed",
+          clock_spec: clock,
+        },
+      },
+    };
+  }
+
+  private async resolveArtifact(principal: Principal, rawInput: unknown) {
     const input = artifactRunInput.parse(unwrapJsonInput(rawInput, "input"));
     let trialClock: ClockSpec | undefined;
     try {
@@ -2123,39 +2354,18 @@ export class KernelService {
       if (!trialOrFixed && clock.kind !== "latest")
         composed = prepareView(runCtx, composed.view_spec, clock);
     }
-    let diff: DiffSummary | undefined;
-    if (unit.status === "derived" && unit.lineage) {
-      const parent = registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version);
-      if (parent) diff = summarizeDiff(diffUnits(parent, unit, registry));
-    }
-    const card = await this.audited(principal, { action: "artifact_run" }, () =>
-      this.executeCard(
-        principal,
-        runCtx,
-        composed?.unit ?? unit,
-        clock,
-        composed?.params ?? logic.params,
-        diff,
-        composed,
-      ),
-    );
     return {
-      ...card,
-      resolved_pins: {
-        logic: {
-          mode: latestLogic ? "latest" : "pinned",
-          unit_id: unit.id,
-          unit_version: unit.version,
-        },
-        vintage: {
-          mode: latestVintage ? "latest" : "pinned",
-          publication_version: pkg.manifest.vintage,
-        },
-        clock: {
-          mode: trialClock ? "trial" : relativeClock ? "relative" : "fixed",
-          clock_spec: clock,
-        },
-      },
+      runCtx,
+      composed,
+      unit,
+      clock,
+      logic,
+      registry,
+      latestLogic,
+      latestVintage,
+      trialClock,
+      relativeClock,
+      pkg,
     };
   }
 
@@ -2211,7 +2421,11 @@ export class KernelService {
    * Executes through the single `@pa/kernel` pipeline so RLS, `default_predicate`,
    * `safe_slice_dimensions` and k-anonymity suppression are never bypassed.
    */
-  async listDimensionValues(principal: Principal, rawInput: unknown): Promise<Scalar[]> {
+  async listDimensionValues(
+    principal: Principal,
+    rawInput: unknown,
+    options?: { uncapped: boolean },
+  ): Promise<Scalar[]> {
     const input = dimensionValuesInput.parse(unwrapJsonInput(rawInput, "input"));
     const viewerPrincipal =
       input.org_override?.kind === "scoped"
@@ -2325,7 +2539,7 @@ export class KernelService {
       .toSorted(
         (a, b) => b.count - a.count || String(a.value).localeCompare(String(b.value), "zh-CN"),
       )
-      .slice(0, 100)
+      .slice(0, options?.uncapped ? undefined : 100)
       .map((entry) => entry.value);
   }
 

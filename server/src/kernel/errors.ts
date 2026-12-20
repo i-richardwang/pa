@@ -139,7 +139,7 @@ export function describeKernelError(error: unknown): DescribedKernelError {
       disposition: "retry_with_fix",
       next_action:
         error.status === 404
-          ? "请检查目标 ID 或先调用 discover_workspace 确认可见对象后重试。"
+          ? "请检查目标 ID 或先调用 catalog 确认可见对象后重试。"
           : "请检查入参并调整后重试。",
       message: error.message,
     };

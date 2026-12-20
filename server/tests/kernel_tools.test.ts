@@ -108,24 +108,33 @@ test("the tool surface keeps app-only card tools out of every model-visible list
   withKernel(async ({ service }) => {
     const surface = createKernelToolSurface(service);
     const names = (tools: readonly { name: string }[]) => tools.map((t) => t.name).toSorted();
-    assert.deepEqual(names(surface.modelTools), [
-      "analyze",
-      "crystallize",
-      "discover_workspace",
-      "manage_artifacts",
-      "show_crystal_card",
+    const allTools = [...surface.modelToolsFor(admin), ...surface.appTools];
+    assert.deepEqual(names(surface.modelToolsFor(analystA)), [
+      "catalog",
+      "define_metric",
+      "lookup",
+      "query",
+      "save_view",
+    ]);
+    assert.deepEqual(names(surface.modelToolsFor(admin)), [
+      "catalog",
+      "certify_metric",
+      "define_metric",
+      "lookup",
+      "query",
+      "save_view",
     ]);
     assert.deepEqual(names(surface.appTools), APP_ONLY);
-    assert.equal(surface.allTools.length, 8);
+    assert.equal(allTools.length, 9);
     assert.equal(
-      surface.allTools.some((t) => t.name === "inspect_records"),
+      allTools.some((t) => t.name === "inspect_records"),
       false,
     );
-    assert.ok(surface.modelTools.every((t) => t.visibility === "model"));
+    assert.ok(surface.modelToolsFor(admin).every((t) => t.visibility === "model"));
     assert.ok(surface.appTools.every((t) => t.visibility === "app"));
     assert.equal(surface.instructions, KERNEL_AGENT_INSTRUCTIONS);
     for (const rule of [
-      "先调用 discover_workspace",
+      "先调用 catalog",
       "绝不编数",
       "disposition=retry_with_fix",
       "disposition=stop_and_explain",
@@ -134,8 +143,8 @@ test("the tool surface keeps app-only card tools out of every model-visible list
     ])
       assert.ok(KERNEL_AGENT_INSTRUCTIONS.includes(rule), rule);
 
-    const tool = (name: string) => surface.allTools.find((t) => t.name === name)!;
-    const missing = await tool("show_crystal_card").execute(admin, { run_id: "missing" });
+    const tool = (name: string) => allTools.find((t) => t.name === name)!;
+    const missing = await tool("query").execute(admin, { from: "missing" });
     assert.ok(!missing.ok);
     assert.deepEqual(Object.keys(missing.error).toSorted(), [
       "code",
@@ -144,13 +153,9 @@ test("the tool surface keeps app-only card tools out of every model-visible list
       "next_action",
     ]);
     assert.equal(missing.error.code, "NOT_FOUND");
-    const blocked = await tool("analyze").execute(analystA, {
-      mode: "compose",
-      query: {
-        ...byDepartment,
-        steps: [byDepartment.steps[0], { ...byDepartment.steps[1], by: ["perf_rating"] }],
-      },
-      clock: "2026-10",
+    const blocked = await tool("define_metric").execute(analystA, {
+      ...byDepartment,
+      steps: [byDepartment.steps[0], { ...byDepartment.steps[1], by: ["perf_rating"] }],
     });
     assert.ok(!blocked.ok && blocked.error.disposition === "stop_and_explain");
   }));
@@ -500,12 +505,12 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
     const meta = new Map<string, { ui?: { visibility?: string[] } }>(
       listed.tools.map((t: { name: string; _meta: never }) => [t.name, t._meta]),
     );
-    assert.equal(listed.tools.length, 8);
+    assert.equal(listed.tools.length, 9);
     assert.equal(meta.has("inspect_records"), false);
     for (const name of APP_ONLY) assert.deepEqual(meta.get(name)?.ui?.visibility, ["app"], name);
-    for (const name of ["discover_workspace", "analyze", "crystallize", "manage_artifacts"])
+    for (const name of ["catalog", "define_metric", "lookup", "certify_metric", "save_view"])
       assert.equal(meta.get(name)?.ui, undefined, name);
-    assert.deepEqual(meta.get("show_crystal_card")?.ui?.visibility, ["model"]);
+    assert.deepEqual(meta.get("query")?.ui?.visibility, ["model"]);
 
     const point = ok(await certified(service, admin));
     // Calling inspect_records on /mcp is rejected because the tool is physically absent.
@@ -529,8 +534,14 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
       assert.equal(JSON.parse(forged.content[0].text).code, "FORBIDDEN", toolName);
     }
 
-    // show_crystal_card delivers _meta.widget_token strictly outside content and structuredContent.
-    const shown = await call(admin, "show_crystal_card", { run_id: point.run_id });
+    // query delivers _meta.widget_token strictly outside content and structuredContent.
+    const shown = await call(admin, "query", { from: point.run_id });
+    const silent = await call(admin, "query", { from: point.run_id, present: false });
+    assert.deepEqual(silent._meta, { suppressed_card: true });
+    assert.equal(silent.structuredContent.card_presented, false);
+    assert.equal(silent.structuredContent.run_id, point.run_id);
+    assert.deepEqual(silent.structuredContent.rows[0], { org_name: "Org A", headcount: 6 });
+    assert.equal("narrative" in silent.structuredContent, false);
     const pointToken = shown._meta.widget_token as string;
     assert.equal(typeof pointToken, "string");
     assert.ok(pointToken.length >= 32);
@@ -600,7 +611,7 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
     assert.equal(wrongRun.isError, true);
     assert.equal(JSON.parse(wrongRun.content[0].text).code, "FORBIDDEN");
 
-    const shownDerived = await call(admin, "show_crystal_card", { run_id: derived.run_id });
+    const shownDerived = await call(admin, "query", { from: derived.run_id });
     const derivedToken = shownDerived._meta.widget_token as string;
     const compared = await call(admin, "compare_baseline", {
       run_id: derived.run_id,

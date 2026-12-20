@@ -30,6 +30,7 @@ import {
 import { createRequestCoordinator, isAbortError } from "./request_coordinator.ts";
 import { extractErrorMessage, extractToolError, runIdFrom } from "./result_delivery.ts";
 
+const SILENT_STATUS = "中间查询已完成（静默模式，未展开卡片）";
 const WAITING_STATUS = "等待分析结果…";
 const EXPORTING_NOTICE = "正在导出 CSV…";
 const NOTICE_MS = 4000;
@@ -215,6 +216,10 @@ function connectCrystalHost(): void {
         store.set({ ...CARD_RESET, payload: null, error: message, status: message });
         return;
       }
+      if (params._meta?.suppressed_card === true) {
+        store.set({ ...CARD_RESET, payload: null, error: null, status: SILENT_STATUS });
+        return;
+      }
       const parsed = CrystalBoxPayloadSchema.safeParse(params._meta?.payload);
       if (!parsed.success) {
         const message = "分析结果的数据格式无效。";
@@ -259,7 +264,11 @@ function HostedCrystalWidget() {
       <div className={frame} style={style}>
         <p
           role={state.error ? "alert" : "status"}
-          className={`rounded-xl border border-trans-10 bg-surface-primary px-4 py-8 text-center text-xs ${state.error ? "text-negative" : "text-secondary"}`}
+          className={
+            state.status === SILENT_STATUS
+              ? "inline-flex rounded-full bg-surface-primary px-3 py-1 text-xs text-secondary"
+              : `rounded-xl border border-trans-10 bg-surface-primary px-4 py-8 text-center text-xs ${state.error ? "text-negative" : "text-secondary"}`
+          }
         >
           {state.status || WAITING_STATUS}
         </p>

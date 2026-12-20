@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   KernelError,
   parseUnit,
@@ -224,6 +225,29 @@ export class KernelStore {
       .prepare("SELECT count(*) AS n FROM kernel_unit WHERE space = 'certified'")
       .get() as Row;
     return Number(row.n);
+  }
+
+  personalIdentity(owner: string, baseUnits: readonly AnalysisUnit[], hint?: string) {
+    if (hint) {
+      const own = this.db
+        .prepare("SELECT version FROM kernel_unit WHERE owner_id=? AND id=? AND space='personal'")
+        .all(owner, hint) as Row[];
+      if (own.length) {
+        const highest = own.reduce((max, row) => {
+          const value = String(row.version);
+          return /^\d+$/.test(value) && BigInt(value) > max ? BigInt(value) : max;
+        }, 0n);
+        return { id: hint, version: String(highest + 1n) };
+      }
+    }
+    const used = this.db.prepare("SELECT 1 FROM kernel_unit WHERE id=? LIMIT 1");
+    let id: string;
+    do {
+      id = hint
+        ? `${hint}_${randomBytes(3).toString("hex")}`
+        : `m_${randomBytes(4).toString("hex")}`;
+    } while (baseUnits.some((u) => u.id === id) || exists(used.get(id)));
+    return { id, version: "1" };
   }
 
   /** Registers an immutable unit version; a unit id keeps the space of its first version. */

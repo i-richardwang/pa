@@ -18,7 +18,7 @@ import {
   type ViewerContext,
   type ViewSpec,
 } from "@pa/kernel";
-import type { LogicPin, MetricPin, OfficialViewSummary } from "@pa/kernel/protocol";
+import type { ArtifactDrift, LogicPin, MetricPin, OfficialViewSummary } from "@pa/kernel/protocol";
 import type { KernelPackage } from "./catalog_loader.ts";
 import type { KernelArtifactRecord } from "./store.ts";
 import { unitVisibleToViewer } from "./viewer_adapter.ts";
@@ -229,4 +229,13 @@ export function viewDrift(
       resolved: resolveArtifactClock(spec.clock_pin, latest.unit, registry, manifest),
     },
   };
+}
+
+export function hasDrift(drift: ArtifactDrift): boolean {
+  if ("status" in drift) return false;
+  return (
+    drift.logic.status === "drifted" ||
+    drift.vintage.status === "drifted" ||
+    drift.closure?.status === "drifted"
+  );
 }

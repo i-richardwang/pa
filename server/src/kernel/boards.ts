@@ -1,3 +1,4 @@
+import { hasDrift } from "./views.ts";
 import { randomUUID } from "node:crypto";
 import {
   OrgScopeSchema,
@@ -87,7 +88,7 @@ const tileRef = { board_id: entityId, tile_id: entityId };
 
 /**
  * A viewport run: `org_override` only ever narrows the caller's grant, `clock` is a one-off trial
- * clock, and `pin_mode` / `clock_override` follow `manage_artifacts` run semantics.
+ * clock, and `pin_mode` / `clock_override` follow artifact run semantics.
  */
 export const tileRunInput = z.strictObject({
   ...tileRef,
@@ -140,15 +141,6 @@ function sameArtifactPins(a: KernelArtifactRecord, b: KernelArtifactRecord): boo
     JSON.stringify(a.logic_pin) === JSON.stringify(b.logic_pin) &&
     JSON.stringify(a.vintage_pin) === JSON.stringify(b.vintage_pin) &&
     JSON.stringify(a.clock_pin) === JSON.stringify(b.clock_pin)
-  );
-}
-
-function hasDrift(drift: ArtifactDrift): boolean {
-  if ("status" in drift) return false;
-  return (
-    drift.logic.status === "drifted" ||
-    drift.vintage.status === "drifted" ||
-    drift.closure?.status === "drifted"
   );
 }
 
