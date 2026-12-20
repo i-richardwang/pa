@@ -146,7 +146,7 @@ export function agentHandoffPrompt(handoff: CrystalAgentHandoff): string {
     `- run_id：${handoff.run_id}`,
     `- 观察时钟：${JSON.stringify(handoff.clock)}`,
     `- 参数：${params}`,
-    "如需改变分析结构（新增筛选、按其他维度拆分、叠加对照组等），请用 analyze 的 fork 或 compose 完成；若我尚未说明具体调整，请先向我确认。",
+    "切片、分组、趋势或对比请用 query，从上述 run_id 继续。若需改变指标计算结构，请先用 define_metric 定义指标，再用 query 运行。若我尚未说明具体调整，请先向我确认。",
   ].join("\n");
 }
 

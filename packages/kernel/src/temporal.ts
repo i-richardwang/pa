@@ -32,6 +32,10 @@ export type ClockSpec =
   | { kind: "series"; points: string[] }
   | { kind: "range"; from: string; to: string; grain: "week" | "month" | "quarter" | "year" };
 
+export type ClockShorthandInput = string | string[] | ClockSpec;
+type TrailingClock = { kind: "trailing"; count: number; unit: "month" | "year" };
+export type ParsedClockShorthand = { kind: "clock"; clock: ClockSpec } | TrailingClock;
+
 export interface HorizonGuard {
   anchor_col: string;
   amount: number;
@@ -57,7 +61,7 @@ export interface SavedArtifactSpec {
   clock_pin:
     | {
         mode: "relative";
-        spec: { kind: "latest" } | { kind: "trailing"; count: number; unit: "month" | "year" };
+        spec: { kind: "latest" } | TrailingClock;
       }
     | { mode: "fixed"; spec: ClockSpec };
   params: Record<string, unknown>;
@@ -300,6 +304,43 @@ function clockError(message: string): KernelError {
       "请使用 YYYY-MM 或 YYYY-MM-DD 时点，且范围起点不晚于终点",
     ),
   ]);
+}
+
+export function parseClockShorthand(raw: unknown): ParsedClockShorthand {
+  let spec = raw;
+  if (typeof raw === "string") {
+    const text = raw.trim();
+    const trailing = /^last_([1-9]\d*)_(months?|years?)$/.exec(text);
+    if (trailing) {
+      const count = Number(trailing[1]);
+      const unit = trailing[2]!.startsWith("month") ? "month" : "year";
+      if (count > (unit === "month" ? 60 : 10))
+        throw clockError("相对观察时钟最多支持 60 个月或 10 年");
+      return { kind: "trailing", count, unit };
+    }
+    if (text.includes("..")) {
+      const [from, to, extra] = text.split("..");
+      if (!from || !to || extra !== undefined || !MONTH_RE.test(from) || !MONTH_RE.test(to))
+        throw clockError("观察月份范围须使用 YYYY-MM..YYYY-MM");
+      if (from > to) throw clockError("观察时钟范围起点晚于终点");
+      spec = { kind: "range", from, to, grain: "month" };
+    } else spec = text === "latest" ? { kind: "latest" } : { kind: "point", at: text };
+  } else if (Array.isArray(raw)) spec = { kind: "series", points: raw };
+  const parsed = ClockSpecSchema.safeParse(spec);
+  if (!parsed.success) throw clockError("观察时钟定义不合法");
+  return { kind: "clock", clock: parsed.data };
+}
+
+export function shiftComparisonClock(points: readonly string[], kind: "yoy" | "mom"): ClockSpec {
+  if (!points.length) throw clockError("对比时钟至少需要一个观察时点");
+  const shifted = points.map((point) => {
+    if (!pointString.safeParse(point).success) throw clockError("对比时钟只支持有效的月份或日期");
+    const date = shiftDate(pointToStartDate(point), -1, kind === "yoy" ? "year" : "month");
+    return date.slice(0, point.length);
+  });
+  return shifted.length === 1
+    ? { kind: "point", at: shifted[0]! }
+    : { kind: "series", points: shifted };
 }
 
 /**
