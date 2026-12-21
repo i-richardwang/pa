@@ -307,7 +307,7 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
     }
   });
 
-  test("AppShell 支持 Cmd/Ctrl+K 命令面板、[ 切换侧栏与 ? 快捷键说明", () => {
+  test("AppShell 支持 Cmd/Ctrl+K 命令面板、[ 切换侧栏与 ? 快捷键说明", async () => {
     const { AppShell } = shellMod;
     const { ToastProvider } = toastMod;
     const { TooltipProvider } = tooltipMod;
@@ -353,6 +353,7 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
 
     rtl.fireEvent.keyDown(window, { key: "?" });
     expect(view.getByText("打开快捷键说明")).toBeTruthy();
+    await rtl.act(() => Promise.resolve());
   });
 
   test("ErrorBoundary 捕获渲染异常并在点击重试后恢复", () => {

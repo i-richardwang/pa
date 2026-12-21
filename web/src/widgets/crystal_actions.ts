@@ -6,6 +6,8 @@ import type {
 } from "@modelcontextprotocol/ext-apps";
 import {
   agentHandoffPrompt,
+  isRecord,
+  type CrystalDimensionOption,
   type BaselineComparison,
   BaselineComparisonSchema,
   type ClockSpec,
@@ -25,6 +27,8 @@ type ToolResult = Partial<
 export type Delivered<T> = { ok: true; value: T } | { ok: false; error: string };
 
 export type CardEdit =
+  | { compare_to: "yoy" | "mom" | undefined }
+  | { sort: string[]; limit: number | null }
   | { clock: ClockSpec }
   | { params: Record<string, unknown> }
   | { group_by: string[] }
@@ -40,10 +44,6 @@ export type BrowserDownload = {
   document: Pick<Document, "createElement" | "body">;
   url: Pick<typeof URL, "createObjectURL" | "revokeObjectURL">;
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /**
  * User-facing message of a failed kernel tool call: the diagnostics' own Chinese messages when
@@ -97,31 +97,31 @@ export function widgetTokenFrom(result: ToolResult): string | null {
   return typeof token === "string" && token.length > 0 ? token : null;
 }
 
-export type DimensionOption = { key: string; title: string };
-
-export function mergeDimensions(
-  previous: readonly DimensionOption[],
-  payload: CrystalBoxPayload,
-): DimensionOption[] {
-  const options = new Map(previous.map((item) => [item.key, item]));
-  for (const col of payload.columns) {
-    if (col.role === "dimension") options.set(col.key, { key: col.key, title: col.title });
-  }
-  const dimensions = payload.param_defs.find((p) => p.type === "dimensions");
-  if (Array.isArray(dimensions?.default)) {
-    for (const key of dimensions.default)
-      if (typeof key === "string" && !options.has(key)) options.set(key, { key, title: key });
-  }
-  return [...options.values()];
+export function widgetDimensions(result: ToolResult): CrystalDimensionOption[] | undefined {
+  const context = result._meta?.widget_context;
+  if (!isRecord(context) || !Array.isArray(context.dimensions)) return undefined;
+  return context.dimensions.flatMap((d) => {
+    if (!isRecord(d) || typeof d.key !== "string" || typeof d.title !== "string") return [];
+    const ordered = d.ordered_values;
+    return [
+      {
+        key: d.key,
+        title: d.title,
+        ...(Array.isArray(ordered) &&
+          ordered.every((v) => typeof v === "string") && { ordered_values: ordered }),
+      },
+    ];
+  });
 }
-
 export function sliceControls(
   payload: CrystalBoxPayload,
   rerun: (edit: CardEdit) => void,
-  knownDimensions: readonly DimensionOption[] = [],
+  knownDimensions?: readonly CrystalDimensionOption[],
 ) {
   const dimensions = payload.param_defs.find((p) => p.type === "dimensions");
-  const dimensionOptions = mergeDimensions(knownDimensions, payload);
+  const dimensionOptions =
+    knownDimensions ??
+    payload.columns.filter((c) => c.role === "dimension").map(({ key, title }) => ({ key, title }));
   const filters = payload.view_spec?.filters;
   return {
     dimensionOptions,
@@ -141,10 +141,15 @@ export function rerunArguments(
   runId: string,
   edit: CardEdit,
   widgetToken?: string | null,
+  comparison?: CrystalBoxPayload["comparison"],
 ): Record<string, unknown> {
   return {
     run_id: runId,
     ...(widgetToken ? { widget_token: widgetToken } : {}),
+    ...(!("compare_to" in edit) &&
+      (comparison?.kind === "yoy" || comparison?.kind === "mom") && {
+        compare_to: comparison.kind,
+      }),
     ...edit,
   };
 }
@@ -184,7 +189,7 @@ export async function saveCsv(
   host: CrystalActionHost,
   csv: CsvExportResult,
   browser: BrowserDownload,
-): Promise<void> {
+): Promise<"host" | "browser"> {
   if (host.getHostCapabilities()?.downloadFile && host.downloadFile) {
     const result = await host.downloadFile({
       contents: [
@@ -199,7 +204,8 @@ export async function saveCsv(
       ],
     });
     if (result.isError) throw new Error("下载被拒绝或已取消。");
-    return;
+    return "host";
   }
   browserDownload(csv, browser);
+  return "browser";
 }

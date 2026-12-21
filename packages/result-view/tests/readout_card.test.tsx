@@ -52,12 +52,22 @@ test("没有标题时不渲染标题行", async () => {
   expect(await card({ header: "", rows: rows(2) })).not.toContain("pt-3");
 });
 
-test("占比和差值显示在值下方，使用中性色", async () => {
+test("当期、对照与差值并排显示", async () => {
   const html = await card({
     header: "2026-07",
-    rows: [{ series: 0, color: "#3b6fdb", name: "2025 年", value: "1,000", delta: "-200" }],
+    rows: [
+      {
+        series: 0,
+        color: "#3b6fdb",
+        name: "2025 年",
+        value: "1,000",
+        prior: "1,200",
+        delta: "−200",
+      },
+    ],
   });
-  expect(html).toContain("-200");
+  expect(html).toContain("−200");
+  expect(html).toContain("1,200");
   expect(html).not.toContain("text-positive");
   expect(html).not.toContain("text-negative");
 });
@@ -71,6 +81,7 @@ test("只有钉住后才显示关闭按钮和可点击的行", async () => {
   };
   const open = () => {};
   const hovering = await card(model, { onRowClick: open });
+  expect(hovering).toContain("点击钉住查看明细");
   expect(hovering).not.toContain("关闭读数卡");
   expect(hovering).not.toContain("cursor-pointer");
 

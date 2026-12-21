@@ -26,6 +26,9 @@ import {
 } from "#/queries";
 import {
   Button,
+  Dialog,
+  DialogPopup,
+  DialogTitle,
   MonthPickerDialog,
   MonthRangePickerDialog,
   Popover,
@@ -331,50 +334,69 @@ export function LiveCard({
   const currentBaseline = baseline?.runId === payload.run_id ? baseline.data : null;
   const busy = busyExternal || rerun.isPending || exportCsv.isPending;
 
+  const card = (
+    <CrystalBoxCard
+      actionError={actionError}
+      actionNotice={notice}
+      baseline={baselineOpen ? currentBaseline : null}
+      baselineError={baselineOpen ? errorText(compare.error) : null}
+      baselineLoading={baselineOpen && compare.isPending}
+      busy={busy}
+      clockControl={
+        <ClockPickerControl
+          disabled={busy}
+          onSelect={(clock) => runEdit({ clock })}
+          payload={payload}
+        />
+      }
+      dimensionOptions={dimensionOptions}
+      drillableDimension={
+        drillTarget
+          ? { columnKey: drillTarget.columnKey, nextTitle: drillTarget.nextTitle }
+          : undefined
+      }
+      fullscreen={fullscreen}
+      onAskAgent={onAskAgent}
+      onCompareBaseline={payload.trust_badge === "certified" ? undefined : toggleBaseline}
+      onDismissActionError={() => setActionError(null)}
+      onDrilldown={payload.can_drilldown ? (cell) => setDrill({ payload, cell }) : undefined}
+      onDrillGroup={drillTarget ? handleDrillGroup : undefined}
+      onEditClock={(clock) => runEdit({ clock })}
+      onEditGroupBy={
+        canSliceView || payload.param_defs.some((p) => p.type === "dimensions")
+          ? handleEditGroupBy
+          : undefined
+      }
+      onEditParam={(name, value) => runEdit({ params: { ...payload.params, [name]: value } })}
+      onExportCsv={handleExport}
+      onRemoveFilter={canSliceView ? handleRemoveFilter : undefined}
+      onToggleFullscreen={variant === "tile" ? undefined : () => setFullscreen((value) => !value)}
+      payload={payload}
+      showControls={showControls}
+      variant={variant}
+      tileCaliberInHeader={variant === "tile"}
+    />
+  );
+  const records = <RecordsSheet onClose={() => setDrill(null)} target={drill} />;
   return (
     <div className="flex flex-col gap-2">
-      <CrystalBoxCard
-        actionError={actionError}
-        actionNotice={notice}
-        baseline={baselineOpen ? currentBaseline : null}
-        baselineError={baselineOpen ? errorText(compare.error) : null}
-        baselineLoading={baselineOpen && compare.isPending}
-        busy={busy}
-        clockControl={
-          <ClockPickerControl
-            disabled={busy}
-            onSelect={(clock) => runEdit({ clock })}
-            payload={payload}
-          />
-        }
-        dimensionOptions={dimensionOptions}
-        drillableDimension={
-          drillTarget
-            ? { columnKey: drillTarget.columnKey, nextTitle: drillTarget.nextTitle }
-            : undefined
-        }
-        fullscreen={fullscreen}
-        onAskAgent={onAskAgent}
-        onCompareBaseline={payload.trust_badge === "certified" ? undefined : toggleBaseline}
-        onDismissActionError={() => setActionError(null)}
-        onDrilldown={payload.can_drilldown ? (cell) => setDrill({ payload, cell }) : undefined}
-        onDrillGroup={drillTarget ? handleDrillGroup : undefined}
-        onEditClock={(clock) => runEdit({ clock })}
-        onEditGroupBy={
-          canSliceView || payload.param_defs.some((p) => p.type === "dimensions")
-            ? handleEditGroupBy
-            : undefined
-        }
-        onEditParam={(name, value) => runEdit({ params: { ...payload.params, [name]: value } })}
-        onExportCsv={handleExport}
-        onRemoveFilter={canSliceView ? handleRemoveFilter : undefined}
-        onToggleFullscreen={variant === "tile" ? undefined : () => setFullscreen((value) => !value)}
-        payload={payload}
-        showControls={showControls}
-        variant={variant}
-      />
+      {fullscreen ? (
+        <Dialog open onOpenChange={setFullscreen}>
+          <DialogPopup showCloseButton={false} variant="fullscreen">
+            <DialogTitle className="sr-only">{payload.title} · 全屏预览</DialogTitle>
+            <div className="mx-auto max-w-screen-2xl">
+              {card}
+              {records}
+            </div>
+          </DialogPopup>
+        </Dialog>
+      ) : (
+        <>
+          {card}
+          {records}
+        </>
+      )}
       {footer}
-      <RecordsSheet onClose={() => setDrill(null)} target={drill} />
     </div>
   );
 }

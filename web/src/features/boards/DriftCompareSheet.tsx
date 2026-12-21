@@ -1,5 +1,5 @@
 import type { QueryComparisonDelta, BoardTileView } from "@pa/kernel/protocol";
-import { formatKernelValue, LoadingMark } from "@pa/result-view";
+import { formatMeasureDelta, formatMeasureValue, LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { errorText } from "#/lib/errors";
@@ -31,11 +31,6 @@ type ArtifactTile = Extract<BoardTileView, { kind: "artifact"; available: true }
 
 function deltaKey(entry: QueryComparisonDelta, overall: boolean): string {
   return JSON.stringify([overall, entry.key_values, entry.measure_key, entry.clock_label]);
-}
-
-function signed(value: number, entry: QueryComparisonDelta): string {
-  const text = formatKernelValue(value, { scalar: "number", quantity: entry.quantity });
-  return value > 0 ? `+${String(text)}` : String(text);
 }
 
 /**
@@ -152,39 +147,51 @@ function DriftBody({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.map((entry, index) => (
-                  <TableRow key={deltaKey(entry, index < overall_delta.length)}>
-                    <TableCell className="max-w-48 truncate text-secondary">
-                      {index < overall_delta.length
-                        ? "整体"
-                        : Object.values(entry.key_values)
-                            .map((value) => (value === null ? "未分类" : String(value)))
-                            .join(" · ") || "—"}
-                    </TableCell>
-                    <TableCell>{entry.measure_title}</TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {entry.reference_clock_label && (
-                        <span className="block text-secondary">{entry.reference_clock_label}</span>
-                      )}
-                      {formatKernelValue(entry.reference_value, {
-                        scalar: "number",
-                        quantity: entry.quantity,
-                      })}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {entry.clock_label && (
-                        <span className="block text-secondary">{entry.clock_label}</span>
-                      )}
-                      {formatKernelValue(entry.current_value, {
-                        scalar: "number",
-                        quantity: entry.quantity,
-                      })}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {signed(entry.diff, entry)}
-                    </TableCell>
-                  </TableRow>
-                ))}
+                {rows.map((entry, index) => {
+                  const delta = formatMeasureDelta(entry);
+                  return (
+                    <TableRow key={deltaKey(entry, index < overall_delta.length)}>
+                      <TableCell className="max-w-48 truncate text-secondary">
+                        {index < overall_delta.length
+                          ? "整体"
+                          : Object.values(entry.key_values)
+                              .map((value) => (value === null ? "未分类" : String(value)))
+                              .join(" · ") || "—"}
+                      </TableCell>
+                      <TableCell>{entry.measure_title}</TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {entry.reference_clock_label && (
+                          <span className="block text-secondary">
+                            {entry.reference_clock_label}
+                          </span>
+                        )}
+                        {formatMeasureValue(entry.reference_value, entry)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {entry.clock_label && (
+                          <span className="block text-secondary">{entry.clock_label}</span>
+                        )}
+                        {formatMeasureValue(entry.current_value, entry)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        <span
+                          className={
+                            entry.diff > 0
+                              ? "text-chart-positive"
+                              : entry.diff < 0
+                                ? "text-chart-negative"
+                                : ""
+                          }
+                        >
+                          {delta.diff}
+                          {delta.change && (
+                            <span className="ml-1 text-2xs">（{delta.change}）</span>
+                          )}
+                        </span>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </>

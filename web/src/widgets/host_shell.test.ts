@@ -14,6 +14,7 @@ import {
   HOST_SHELL_INITIAL,
   type HostShellLifecycleApp,
   requestFullscreen,
+  toggleFullscreen,
   safeAreaPaddingStyle,
 } from "./host_shell.ts";
 
@@ -198,4 +199,24 @@ describe("host_shell", () => {
     expect(store.get().connected).toBe(false);
     expect(captured).toBe("无法连接到 MCP 客户端：handshake failed");
   });
+});
+
+test("宿主尺寸变动独立于主题，进入和退出全屏被拒时提示错误并保留显示模式", async () => {
+  const store = createHostStore({ ...HOST_SHELL_INITIAL, actionError: null as string | null });
+  applyHostContext(store, { containerDimensions: { width: 320, maxHeight: 480 } });
+  applyHostContext(store, { availableDisplayModes: ["inline", "fullscreen"] });
+  expect(store.get().containerDimensions).toEqual({ width: 320, maxHeight: 480 });
+  for (const displayMode of ["inline", "fullscreen"] as const) {
+    store.set({ displayMode, actionError: null });
+    await toggleFullscreen(
+      {
+        requestDisplayMode: async () => {
+          throw new Error("宿主拒绝切换");
+        },
+      },
+      store,
+    );
+    expect(store.get().actionError).toBe("宿主拒绝切换");
+    expect(store.get().displayMode).toBe(displayMode);
+  }
 });

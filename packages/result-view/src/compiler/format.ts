@@ -1,54 +1,42 @@
-import type { ColumnFormat } from "../components/ViewModels.ts";
+import type { OutputColumn, QueryComparisonDelta, Scalar } from "@pa/kernel/protocol";
 
-export const DEFAULT_DECIMALS = 1;
-
-function isBlankCell(value: string | number | null | undefined): boolean {
-  return value === null || value === undefined || String(value).trim() === "";
+export function cellLabel(value: Scalar | undefined): string {
+  return value == null || String(value).trim() === "" ? "—" : String(value);
 }
 
-export function cellLabel(value: string | number | null | undefined): string {
-  return isBlankCell(value) ? "—" : String(value);
-}
+const decimal = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
+const percent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 });
+const points = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
 
-// 仅标正负号不区分涨跌语义：模型未声明指标正负方向。
-export function formatSignedDelta(
-  value: number | null,
-  format: ColumnFormat,
-  decimals: number = DEFAULT_DECIMALS,
+export function formatMeasureValue(
+  value: Scalar | undefined,
+  column: Partial<Pick<OutputColumn, "quantity" | "scalar">>,
 ): string {
-  if (value === null) return "—";
-  const text = formatSeriesValue(value, format, decimals);
+  if (typeof value === "boolean") return value ? "是" : "否";
+  if (typeof value !== "number") return cellLabel(value);
+  if (!Number.isFinite(value)) return "—";
+  return (column.quantity === "rate" ? percent : decimal).format(value || 0).replace(/^-/, "−");
+}
+
+function signed(value: number, text: string) {
   return value > 0 ? `+${text}` : text;
 }
 
-const compact = new Intl.NumberFormat("zh-CN", { notation: "compact" });
-
-export function formatTick(
-  value: number,
-  format: ColumnFormat,
-  decimals: number = DEFAULT_DECIMALS,
-): string {
-  if (format === "percent") return `${Number((value * 100).toFixed(decimals))}%`;
-  if (format === "percentage_point") return `${Number((value * 100).toFixed(decimals))} pp`;
-  if (format === "currency") return `¥${compact.format(value)}`;
-  return compact.format(value);
-}
-
-export function formatSeriesValue(
-  value: unknown,
-  format: ColumnFormat,
-  decimals: number = DEFAULT_DECIMALS,
-): string {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return "—";
-  if (format === "percent") return `${(n * 100).toFixed(decimals)}%`;
-  if (format === "percentage_point") return `${(n * 100).toFixed(decimals)} pp`;
-  if (format === "integer") return Math.round(n).toLocaleString("en-US");
-  if (format === "currency") {
-    return `¥${n.toLocaleString("en-US", {
-      minimumFractionDigits: decimals,
-      maximumFractionDigits: decimals,
-    })}`;
-  }
-  return n.toLocaleString("en-US", { maximumFractionDigits: decimals });
+export function formatMeasureDelta({
+  quantity,
+  diff,
+  pct_change,
+}: Pick<QueryComparisonDelta, "diff" | "quantity" | "pct_change">) {
+  return {
+    diff: signed(
+      diff,
+      quantity === "rate"
+        ? `${points.format((diff || 0) * 100).replace(/^-/, "−")} pp`
+        : formatMeasureValue(diff, { quantity }),
+    ),
+    change:
+      pct_change === null
+        ? null
+        : signed(pct_change, formatMeasureValue(pct_change, { quantity: "rate" })),
+  };
 }

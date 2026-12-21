@@ -308,7 +308,8 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   await derivedCard.getByRole("heading", { name: derivedCardTitle }).waitFor();
   await derivedCard.locator('[data-trust="derived"]').waitFor();
 
-  await derivedCard.getByRole("region", { name: "环比" }).locator("[data-delta]").first().waitFor();
+  await derivedCard.locator('details[data-comparison="mom"] summary').click();
+  await derivedCard.locator('details[data-comparison="mom"] [data-delta]').first().waitFor();
   // Compare derived card against its certified baseline and verify real delta rows render.
   await button(derivedCard, "对比官方基线").click();
   const baselinePanel = derivedCard.locator('[data-baseline="panel"]');
@@ -380,16 +381,14 @@ async function verifyDeterministicCapsulesAndTrend(page, mockLlm) {
   await page.goto("/studio?unit=active_headcount");
   const hcCard = readyCard(stage);
   await hcCard.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
-  await hcCard.getByRole("button", { name: /近 6 月趋势/ }).click();
-  await readyCard(stage)
-    .getByRole("button", { name: /切回单点/ })
-    .waitFor();
+  await hcCard.getByRole("button", { name: /观察时点/ }).click();
+  await button(page, "近 6 个月趋势").click();
   await readyCard(stage)
     .getByText(/至.*按月/)
     .first()
     .waitFor();
   const chartStage = readyCard(stage).locator('[data-stage="chart"]');
-  const chartSvg = chartStage.locator("svg").first();
+  const chartSvg = chartStage.locator('[data-slot="chart-canvas"] svg').first();
   await chartSvg.waitFor();
   const box = await chartSvg.boundingBox();
   assert.ok(
@@ -401,6 +400,16 @@ async function verifyDeterministicCapsulesAndTrend(page, mockLlm) {
     "Trend ECharts SVG must render series paths",
   );
 
+  await chartSvg.hover();
+  await chartStage.getByText("点击钉住查看明细").waitFor();
+  await chartSvg.click();
+  await button(chartStage, "关闭读数卡").click();
+  await button(hcCard, "全屏").click();
+  const preview = page.getByRole("dialog", { name: /全屏预览/ });
+  await preview.waitFor();
+  assert.ok((await preview.boundingBox()).height >= page.viewportSize().height - 1);
+  await button(preview, "退出全屏").click();
+  await preview.waitFor({ state: "hidden" });
   assert.equal(
     mockLlm.getRequestCount(),
     callsBefore,
@@ -426,7 +435,7 @@ async function verifyStep2ViewExplorerAndInteractiveControls(page, mockLlm) {
 
   // 2. Chinese dimension picker (zero snake_case typing!): switch to 职级 -> stays certified.
   await viewCard.getByRole("button", { name: /分组维度/ }).click();
-  const dimDialog = viewCard.getByRole("dialog", { name: "选择分组维度" });
+  const dimDialog = page.getByRole("dialog", { name: "选择分组维度" });
   await dimDialog.waitFor();
   await button(dimDialog, "职级").click();
   await readyCard(stage)
@@ -438,16 +447,22 @@ async function verifyStep2ViewExplorerAndInteractiveControls(page, mockLlm) {
   await readyCard(stage)
     .getByRole("button", { name: /分组维度/ })
     .click();
-  const dimDialog2 = readyCard(stage).getByRole("dialog", { name: "选择分组维度" });
+  const dimDialog2 = page.getByRole("dialog", { name: "选择分组维度" });
   await dimDialog2.getByRole("button", { name: "叠加维度 事业部（一级组织）" }).click();
   await button(dimDialog2, "应用").click();
   await readyCard(stage).locator('[data-stage="matrix"]').waitFor();
 
+  const heat = readyCard(stage).locator('[data-stage="matrix"] td[style*="--heat"]').first();
+  await heat.waitFor();
+  assert.notEqual(
+    await heat.evaluate((cell) => getComputedStyle(cell).backgroundColor),
+    "rgba(0, 0, 0, 0)",
+  );
   // 4. Switch back to single org dimension, apply governed dimension filter (工作地点：上海), then org drill-down.
   await readyCard(stage)
     .getByRole("button", { name: /分组维度/ })
     .click();
-  const dimDialog3 = readyCard(stage).getByRole("dialog", { name: "选择分组维度" });
+  const dimDialog3 = page.getByRole("dialog", { name: "选择分组维度" });
   await button(dimDialog3, "事业部（一级组织）").click();
   await readyCard(stage)
     .getByRole("button", { name: /分组维度.*事业部（一级组织）/ })
@@ -527,14 +542,22 @@ async function verifyPalette(page, dashboardTitle, dashboardId) {
     await readyCard(page.getByRole("region", { name })).waitFor();
   }
   const flow = readyCard(page.getByRole("region", { name: "近 12 个月人员流动" }));
-  await button(flow, "口径说明").click();
-  const ref = flow
+  const tileSvg = flow.locator('[data-slot="chart-canvas"] svg').first();
+  await tileSvg.waitFor();
+  assert.ok(
+    (await tileSvg.boundingBox()).height >= 220,
+    "auto-height board grid must reserve intrinsic SVG height",
+  );
+  await button(page.getByRole("region", { name: "近 12 个月人员流动" }), "口径说明").click();
+  const caliber = page.getByRole("dialog", { name: "口径说明" });
+  const ref = caliber
     .locator("section")
     .filter({ has: page.getByText("指标公式", { exact: true }) })
     .getByRole("button", { name: "当月入职人数", exact: true });
   await ref.click();
   assert.equal(await ref.getAttribute("aria-expanded"), "true");
-  await flow.getByText("v1", { exact: true }).first().waitFor();
+  await caliber.getByText("v1", { exact: true }).first().waitFor();
+  await page.keyboard.press("Escape");
 }
 
 async function verifyConsent(page, base) {
@@ -903,7 +926,8 @@ async function mcpClient(baseURL, apiKey) {
   return mcpCall;
 }
 
-async function verifyMcpAndWidget(page, baseURL, apiKey, sliceCall) {
+async function verifyMcpAndWidget(page, baseURL, apiKey, slicesCall, controlsCall) {
+  let sliceCall = slicesCall;
   const anonymous = await fetch(`${baseURL}/mcp`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
@@ -935,6 +959,8 @@ async function verifyMcpAndWidget(page, baseURL, apiKey, sliceCall) {
     APP_TOOLS,
   );
 
+  const schema = tools.find((t) => t.name === "rerun_card").inputSchema;
+  for (const key of ["compare_to", "sort", "limit"]) assert.ok(schema.properties[key]);
   const analyzed = await mcpCall("tools/call", {
     name: "query",
     arguments: {
@@ -1089,7 +1115,8 @@ async function verifyMcpAndWidget(page, baseURL, apiKey, sliceCall) {
   );
   const widget = page.frameLocator('iframe[title="crystal"]');
   await widget.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
-  await widget.getByRole("region", { name: "环比" }).locator("[data-delta]").first().waitFor();
+  await widget.locator('details[data-comparison="mom"] summary').click();
+  await widget.locator('details[data-comparison="mom"] [data-delta]').first().waitFor();
   await button(widget, "表格").click();
   await widget.locator("tbody tr").first().waitFor();
   assert.equal(
@@ -1136,7 +1163,7 @@ async function verifyMcpAndWidget(page, baseURL, apiKey, sliceCall) {
   const group = widget.getByRole("button", { name: /分组维度/ });
   await group.click();
   const picker = widget.getByRole("dialog", { name: "选择分组维度" });
-  await picker.getByRole("button", { name: "organization_name", exact: true }).click();
+  await picker.getByRole("button", { name: /^事业部/ }).click();
   await widget.getByRole("button", { name: /分组维度.*事业部/ }).click();
   await picker.getByRole("button", { name: "整体（不分组）" }).click();
   await widget.getByRole("button", { name: /分组维度.*整体/ }).waitFor();
@@ -1154,7 +1181,10 @@ async function verifyMcpAndWidget(page, baseURL, apiKey, sliceCall) {
     });
   }
   assert.equal(reruns[2].meta.payload.rows.length, 1);
+  sliceCall = controlsCall;
   const ascending = await queryCard({ sort: "active_headcount" });
+  await widget.locator('[data-stage="chart"]').waitFor();
+  await button(widget, "表格").click();
   const labels = widget.locator("tbody tr td:first-child");
   await labels.first().waitFor();
   const orgs = ascending.payload.rows.map((r) => r.organization_name.value);
@@ -1163,10 +1193,16 @@ async function verifyMcpAndWidget(page, baseURL, apiKey, sliceCall) {
   await widget.locator('[data-stage="chart"]').waitFor();
   assert.deepEqual(await labels.allTextContents(), [...orgs, "合计"]);
   await button(widget, "表格").click();
+  const caliber = button(widget, "口径说明");
+  await caliber.click();
+  assert.equal(await caliber.getAttribute("aria-expanded"), "true");
   const secondary = await queryCard({
     metrics: ["active_headcount", "ytd_voluntary_turnover_rate"],
     sort: "-voluntary_turnover_rate",
   });
+  await widget.locator('[data-stage="chart"]').waitFor();
+  assert.equal(await caliber.getAttribute("aria-expanded"), "false");
+  await button(widget, "表格").click();
   await widget
     .locator("thead")
     .getByText(/主动离职率/)
@@ -1186,6 +1222,35 @@ async function verifyMcpAndWidget(page, baseURL, apiKey, sliceCall) {
     .getByText(top.payload.overall_row.active_headcount.value.toLocaleString("en-US"))
     .waitFor();
   assert.equal(await labels.count(), 1);
+  await widget.getByRole("button", { name: /^排序.*前 1 项/ }).click();
+  await widget.getByLabel("前 N 项").fill("3");
+  await button(widget, "应用排序").click();
+  await widget.getByRole("button", { name: /排序.*前 3 项/ }).waitFor();
+  assert.deepEqual(reruns.at(-1).args.sort, ["-active_headcount"]);
+  assert.equal(reruns.at(-1).args.limit, 3);
+  assert.equal(reruns.at(-1).meta.payload.rows.length, 3);
+  await button(widget, "同比").click();
+  await widget.locator('details[data-comparison="yoy"]').waitFor();
+  assert.equal(reruns.at(-1).args.compare_to, "yoy");
+  await button(widget, "显示差值").click();
+  await button(widget, "分组对比").waitFor();
+  await widget.getByRole("button", { name: /^排序.*前 3 项/ }).click();
+  await button(widget, "清除排序与限制").click();
+  await button(widget, "排序").waitFor();
+  await widget.getByRole("button", { name: /观察时点/ }).click();
+  await button(widget, "近 3 月").click();
+  await widget.locator('[data-chart-form="line"] svg').first().waitFor();
+  assert.equal(reruns.at(-1).args.clock.kind, "range");
+  assert.equal(reruns.at(-1).args.compare_to, "yoy");
+  await page.evaluate(() =>
+    document
+      .querySelector("iframe")
+      .contentWindow.postMessage(
+        { jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: {} } },
+        location.origin,
+      ),
+  );
+  await widget.locator('article[aria-busy="true"] [data-chart-form="line"]').waitFor();
   await showCard(silent.result._meta);
   await widget.getByText("中间查询已完成（静默模式，未展开卡片）").waitFor();
   assert.equal(await widget.getByRole("alert").count(), 0);
@@ -1401,6 +1466,7 @@ async function main() {
     const [dashboardId, reportId] = cli("seed_demo", adminEmail).trim().split("\n").slice(-2);
     const apiKey = cli("issue_key", adminEmail, "acceptance-mcp").trim();
     const sliceKey = cli("issue_key", adminEmail, "acceptance-widget-slices").trim();
+    const controlsKey = cli("issue_key", adminEmail, "acceptance-widget-controls").trim();
     const driftKey = cli("issue_key", adminEmail, "acceptance-drift").trim();
     const dashboard = { id: dashboardId, title: "演示经营看板 · 人员分析" };
     const report = { id: reportId, title: "演示定稿汇报 · 组织健康" };
@@ -1496,7 +1562,13 @@ async function main() {
       "✓ 系统管理: self-protection, allowDrilldown role gating, governance, terms, audit, scoped viewer & live ban",
     );
 
-    await verifyMcpAndWidget(admin, baseURL, apiKey, await mcpClient(baseURL, sliceKey));
+    await verifyMcpAndWidget(
+      admin,
+      baseURL,
+      apiKey,
+      await mcpClient(baseURL, sliceKey),
+      await mcpClient(baseURL, controlsKey),
+    );
     console.log(
       "✓ Unified /mcp: no inspect_records, cryptographic widget_token, rerun token minting & widget token relay",
     );

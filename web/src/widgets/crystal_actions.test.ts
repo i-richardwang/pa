@@ -16,6 +16,7 @@ import {
   rerunArguments,
   saveCsv,
   sliceControls,
+  widgetDimensions,
   widgetTokenFrom,
 } from "./crystal_actions.ts";
 
@@ -106,10 +107,7 @@ describe("crystal_actions", () => {
       calls.push(rerunArguments(card.run_id, edit, "token"));
     };
     const controls = sliceControls(card, send);
-    expect(controls.dimensionOptions).toEqual([
-      { key: "org", title: "组织" },
-      { key: "level", title: "level" },
-    ]);
+    expect(controls.dimensionOptions).toEqual([{ key: "org", title: "组织" }]);
     controls.onEditGroupBy([]);
     controls.onEditGroupBy(["level"]);
     controls.onRemoveFilter!(0);
@@ -290,7 +288,7 @@ describe("crystal_actions", () => {
         revokeObjectURL: (href) => void revoked.push(href),
       },
     };
-    await saveCsv(bridge, csv, browser);
+    expect(await saveCsv(bridge, csv, browser)).toBe("host");
     expect(downloads).toEqual([
       {
         contents: [
@@ -310,7 +308,7 @@ describe("crystal_actions", () => {
       saveCsv({ ...bridge, downloadFile: async () => ({ isError: true }) }, csv, browser),
     ).rejects.toThrow("下载被拒绝或已取消。");
 
-    await saveCsv({ getHostCapabilities: () => ({}) }, csv, browser);
+    expect(await saveCsv({ getHostCapabilities: () => ({}) }, csv, browser)).toBe("browser");
     expect(clicks).toEqual([{ href: "blob:csv", download: csv.filename }]);
     expect(blob?.type.replace(/\s/g, "")).toBe("text/csv;charset=utf-8");
     expect(new Uint8Array(await blob!.arrayBuffer()).slice(0, 3)).toEqual(
@@ -319,4 +317,52 @@ describe("crystal_actions", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(revoked).toEqual(["blob:csv"]);
   });
+});
+
+test("每次使用当前运行的受治理中文维度目录，包括未分组卡片与空目录", () => {
+  const dimensions = [{ key: "level", title: "职级", ordered_values: ["A", "B"] }];
+  const fromMeta = widgetDimensions({ _meta: { widget_context: { dimensions } } });
+  expect(fromMeta).toEqual(dimensions);
+  expect(sliceControls({ ...payload, columns: [] }, () => {}, fromMeta).dimensionOptions).toEqual(
+    dimensions,
+  );
+  expect(sliceControls(payload, () => {}, []).dimensionOptions).toEqual([]);
+  expect(widgetDimensions({ _meta: { widget_context: { dimensions: [{}, null] } } })).toEqual([]);
+});
+test("时间、同比环比、排序和条数直接传给重算工具，切换条件保留对比", () => {
+  const comparison = { kind: "mom" } as NonNullable<CrystalBoxPayload["comparison"]>;
+  const common = { run_id: "r", widget_token: "t" };
+  for (const kind of ["yoy", "mom"] as const)
+    expect(rerunArguments("r", { compare_to: kind }, "t")).toEqual({ ...common, compare_to: kind });
+  const clock = { kind: "range" as const, grain: "month" as const, from: "2026-01", to: "2026-03" };
+  expect(rerunArguments("r", { clock }, "t", comparison)).toEqual({
+    ...common,
+    clock,
+    compare_to: "mom",
+  });
+  expect(rerunArguments("r", { sort: ["-hc"], limit: 10 }, "t", comparison)).toEqual({
+    ...common,
+    sort: ["-hc"],
+    limit: 10,
+    compare_to: "mom",
+  });
+  expect(rerunArguments("r", { sort: [], limit: null }, "t")).toEqual({
+    ...common,
+    sort: [],
+    limit: null,
+  });
+  expect(
+    JSON.parse(JSON.stringify(rerunArguments("r", { compare_to: undefined }, "t", comparison))),
+  ).toEqual(common);
+});
+
+test("宿主按结果 run_id 重建整张卡片，避免沿用同一指标上一次的本地状态", async () => {
+  const keyedByRun = (source: string) =>
+    /<CrystalBoxCard\b[^>]*\bkey=\{state\.payload\.run_id\}/.test(source);
+  expect(keyedByRun("<CrystalBoxCard key={state.payload.run_id} />")).toBe(true);
+  expect(keyedByRun("<CrystalBoxCard key={state.payload.unit_id} />")).toBe(false);
+  expect(keyedByRun("<CrystalBoxCard payload={state.payload} />")).toBe(false);
+  expect(keyedByRun(await Bun.file(new URL("./crystal_widget.tsx", import.meta.url)).text())).toBe(
+    true,
+  );
 });

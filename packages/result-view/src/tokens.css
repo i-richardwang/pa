@@ -1,4 +1,9 @@
 :root {
+  --chart-positive: light-dark(#08795c, #54d5a4);
+  --chart-negative: light-dark(#c03850, #ff8595);
+  --chart-reference: light-dark(#687789, #a3b3ca);
+  --chart-benchmark: light-dark(#93600d, #edbd69);
+
   color-scheme: light dark;
 
   --gray-0: #ffffff;
@@ -112,6 +117,11 @@
 }
 
 @theme inline {
+  --color-chart-positive: var(--chart-positive);
+  --color-chart-negative: var(--chart-negative);
+  --color-chart-reference: var(--chart-reference);
+  --color-chart-benchmark: var(--chart-benchmark);
+
   /* Inter Variable 须排在静态 Inter 之前，否则 420 / 450 / 520 字重会退化为 400 / 500；须与 design_tokens.ts 的 FONT_FAMILY 一致 */
   --font-sans:
     "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",

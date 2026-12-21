@@ -1,6 +1,5 @@
 import {
   IDENT_RE,
-  type QueryComparisonDelta,
   type ClockSpec,
   type CrystalBoxPayload,
   type ParamDef,
@@ -117,7 +116,7 @@ export function parseParamText(def: ParamDef, text: string): ParsedInput<unknown
     const values = listOf(trimmed);
     if (!values.length) return { ok: true, value: [] };
     if (!values.every((v) => IDENT_RE.test(v)))
-      return { ok: false, hint: "维度列名须为小写 snake_case，如 organization_name" };
+      return { ok: false, hint: "维度列名须为小写 snake_case" };
     return { ok: true, value: [...new Set(values)] };
   }
   if (!trimmed) return { ok: false, hint: `请输入${def.title}` };
@@ -148,29 +147,4 @@ export function parseParamText(def: ParamDef, text: string): ParsedInput<unknown
     default:
       return { ok: true, value: trimmed };
   }
-}
-
-const SIGN_MINUS = "−";
-const signed = (value: number, text: string) =>
-  value > 0 ? `+${text}` : value < 0 ? `${SIGN_MINUS}${text}` : text;
-const decimals = (value: number, max: number) =>
-  value.toLocaleString("zh-CN", { maximumFractionDigits: max });
-
-/** Delta in percentage points for rates, otherwise in the measure's own unit. */
-export function formatDelta(
-  entry: Pick<QueryComparisonDelta, "quantity" | "diff" | "pct_change">,
-): {
-  diff: string;
-  change: string | null;
-} {
-  const abs = Math.abs(entry.diff);
-  const diff =
-    entry.quantity === "rate"
-      ? `${signed(entry.diff, decimals(abs * 100, 1))} pp`
-      : signed(entry.diff, decimals(abs, Number.isInteger(abs) ? 0 : 2));
-  const change =
-    entry.pct_change === null
-      ? null
-      : `${signed(entry.pct_change, decimals(Math.abs(entry.pct_change) * 100, 1))}%`;
-  return { diff, change };
 }

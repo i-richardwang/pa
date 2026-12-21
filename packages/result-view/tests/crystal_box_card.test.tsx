@@ -1,16 +1,14 @@
+import { readoutModel } from "../src/compiler/readout.ts";
 import { afterEach, expect, test } from "bun:test";
 import type {
+  CrystalAgentHandoff,
   QueryComparison,
   BaselineComparison,
   ClockSpec,
   CrystalBoxPayload,
 } from "@pa/kernel/protocol";
 import { compileCrystalChart } from "../src/compiler/crystal_chart.ts";
-import {
-  type CrystalAgentHandoff,
-  CrystalBoxCard,
-  type CrystalDrillCell,
-} from "../src/components/CrystalBoxCard.tsx";
+import { CrystalBoxCard, type CrystalDrillCell } from "../src/components/CrystalBoxCard.tsx";
 import { act, cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
 
 afterEach(cleanup);
@@ -132,7 +130,7 @@ test("信任徽标区分官方认证、派生与探索草稿", () => {
   expect(renderHtml(<CrystalBoxCard payload={derived} />)).toContain("基于官方派生");
   const draft = renderHtml(<CrystalBoxCard payload={{ ...base, trust_badge: "draft" }} />);
   expect(draft).toContain("探索草稿");
-  expect(draft).not.toContain("v3");
+  expect(draft).not.toContain(">v3<");
 });
 
 test("派生结果展示与官方口径的差异，并可展开变更明细", async () => {
@@ -159,7 +157,7 @@ test("治理条展示数据水位、最小样本隐藏与未满观察窗排除�
   expect(quiet).not.toContain('data-governance="');
 });
 
-test("表格以中性破折号呈现被隐藏的单元格并格式化比率", () => {
+test("表格以锁形标记呈现被隐藏的单元格并格式化比率", () => {
   const { container } = render(<CrystalBoxCard payload={base} />);
   const suppressed = container.querySelectorAll('[data-suppressed="true"]');
   expect(suppressed.length).toBe(2);
@@ -941,5 +939,197 @@ test("律 7 · 表格按维度和主度量降序展示内核行序，单行仍�
     expect(labels()).toEqual([String(rows[0]!.org_name!.value)]);
     expect(container.querySelector("tfoot")?.textContent).toContain("整体");
     unmount();
+  }
+});
+
+test("有负值的排行以零为中心，整体基准与遮蔽保护按行标识", () => {
+  const payload = {
+    ...pointCard,
+    columns: [pointCard.columns[0]!, pointCard.columns[2]!],
+    overall_row: { leave_rate: { value: 0.1 } },
+    rows: [0.2, -0.1, null].map((value, i) => ({
+      org_name: { value: String(i) },
+      leave_rate: { value, ...(i === 2 && { suppressed: true as const }) },
+    })),
+  };
+  const { container } = render(<CrystalBoxCard payload={payload} variant="tile" />);
+  expect(container.querySelector('[data-bar="negative"]')?.getAttribute("style")).toContain(
+    "left: 25%",
+  );
+  expect(container.querySelector('[data-bar="positive"]')?.getAttribute("style")).toContain(
+    "left: 50%",
+  );
+  expect(container.querySelectorAll('[data-axis="zero"]').length).toBe(3);
+  expect(container.querySelectorAll('[title="整体基准"]').length).toBe(3);
+  expect(container.querySelector("[data-suppressed]")?.textContent).toBe("已隐藏");
+});
+
+test("同比趋势按时点对齐参考虚线，读数展示当期、对照与差值", () => {
+  const payload: CrystalBoxPayload = {
+    ...base,
+    columns: [base.columns[0]!, base.columns[2]!],
+    rows: base.meta.clock_points.map((value) => ({
+      __clock_label: { value },
+      headcount: { value: 1200 },
+    })),
+    comparison: {
+      ...comparison.comparison,
+      kind: "yoy",
+      deltas: base.meta.clock_points
+        .map((clock_label, i) => ({
+          ...comparison.comparison.deltas[0]!,
+          clock_label,
+          key_values: {},
+          reference_value: 1500 + i,
+          diff: -300 - i,
+        }))
+        .reverse(),
+    },
+  };
+  const chart = compileCrystalChart(payload)!.chart;
+  const [main, ref] = chart.option.series as {
+    z: number;
+    lineStyle: { type: string };
+    data: number[];
+  }[];
+  expect(ref!.lineStyle.type).toBe("dashed");
+  expect(ref!.z).toBeLessThan(main!.z);
+  expect(ref!.data).toEqual([1500, 1501]);
+  expect(readoutModel(chart, 1).rows).toMatchObject([
+    { value: "1,200", prior: "1,501", delta: "−301" },
+  ]);
+  expect(renderHtml(<CrystalBoxCard payload={payload} />)).toContain("data-censored");
+});
+
+test("分类对比先画分组柱，可切换差值，明细对比表位于图下", async () => {
+  const payload = { ...pointCard, comparison: comparison.comparison };
+  const chart = compileCrystalChart(payload)!.chart;
+  expect((chart.option.series as { type: string }[]).map((s) => s.type)).toEqual(["bar", "bar"]);
+  const { container } = render(<CrystalBoxCard payload={payload} />);
+  expect(container.innerHTML.indexOf('data-stage="chart"')).toBeLessThan(
+    container.innerHTML.indexOf("data-comparison"),
+  );
+  await act(() => {
+    fireEvent.click(button(container, "显示差值"));
+  });
+  expect(container.querySelector('[data-bar="negative"]')).not.toBeNull();
+  expect(container.textContent).toContain("−300");
+});
+
+test("默认展示方式优先于自动选择，单时点或筛定的单维结果进入 KPI 并内联对照", () => {
+  const payload = {
+    ...pointCard,
+    rows: pointCard.rows.slice(0, 1),
+    comparison: comparison.comparison,
+  };
+  const html = renderHtml(<CrystalBoxCard payload={payload} />);
+  expect(html).toContain('data-stage="kpi"');
+  expect(html).toContain("−1.8 pp");
+  expect(html).toContain("−20%");
+  expect(html.indexOf("−1.8 pp")).toBeLessThan(html.indexOf("data-comparison"));
+  expect(
+    renderHtml(
+      <CrystalBoxCard
+        payload={{
+          ...base,
+          columns: [base.columns[0]!, base.columns[2]!],
+          rows: base.rows.slice(0, 1),
+        }}
+      />,
+    ),
+  ).toContain('data-stage="kpi"');
+  for (const default_view of ["auto", "chart", "table", "kpi"] as const) {
+    const view = {
+      ...sortedCard,
+      view_spec: { ...sortedCard.view_spec!, presentation: { default_view } },
+    };
+    const output = renderHtml(<CrystalBoxCard payload={view} />);
+    expect(output).toContain(
+      default_view === "table"
+        ? "复制表格"
+        : default_view === "kpi"
+          ? 'data-stage="kpi"'
+          : 'data-stage="chart"',
+    );
+  }
+});
+
+test("时点在首列时整体标记放在维度列，升降序均将空值与遮蔽值置底", async () => {
+  const payload: CrystalBoxPayload = {
+    ...pointCard,
+    columns: base.columns,
+    view_spec: { ...sortedCard.view_spec!, presentation: { default_view: "table" } },
+    overall_row: { headcount: { value: 3 } },
+    rows: [null, 2, 999, 1].map((value, i) => ({
+      org_name: { value: String(i) },
+      headcount: { value, ...(i === 2 && { suppressed: true as const }) },
+    })),
+  };
+  const { container } = render(<CrystalBoxCard payload={payload} />);
+  const labels = () =>
+    Array.from(container.querySelectorAll("tbody tr td:nth-child(2)"), (td) => td.textContent);
+  for (const expected of [
+    ["1", "3", "0", "2"],
+    ["3", "1", "0", "2"],
+  ]) {
+    await act(() => {
+      fireEvent.click(button(container, "在职人数"));
+    });
+    expect(labels()).toEqual(expected);
+  }
+  expect(container.querySelector("tfoot td:nth-child(2)")?.textContent).toBe("整体");
+  expect(container.innerHTML).not.toContain("999");
+});
+
+test("矩阵热力颜色编码正负值，零、缺失和受保护单元格各自可辨", () => {
+  const payload: CrystalBoxPayload = {
+    ...pointCard,
+    columns: [
+      pointCard.columns[0]!,
+      { ...pointCard.columns[0]!, key: "dim" },
+      pointCard.columns[1]!,
+    ],
+    rows: [-2, 1, 0, null, null].map((value, i) => ({
+      org_name: { value: "A" },
+      dim: { value: String(i) },
+      headcount: { value, ...(i === 4 && { suppressed: true as const }) },
+    })),
+  };
+  const html = renderHtml(<CrystalBoxCard payload={payload} />);
+  expect(html).toContain("var(--chart-positive)");
+  expect(html).toContain("var(--chart-negative)");
+  expect(html).toContain('data-suppressed="true"');
+  expect(html).toContain(">0</span>");
+});
+
+test("宿主时钟替代快捷趋势，大表按可见文本筛选且隐藏值无法命中", async () => {
+  const payload: CrystalBoxPayload = {
+    ...pointCard,
+    view_spec: { ...sortedCard.view_spec!, presentation: { default_view: "table" } },
+    rows: Array.from({ length: 16 }, (_, i) => ({
+      org_name: { value: `分组 ${i}` },
+      headcount: i ? { value: i } : { value: 987654, suppressed: true },
+    })),
+  };
+  const { container } = render(
+    <CrystalBoxCard
+      payload={payload}
+      clockControl={<button type="button">宿主时间</button>}
+      onEditClock={() => {}}
+    />,
+  );
+  expect(container.textContent).toContain("宿主时间");
+  expect(container.textContent).not.toContain("月趋势");
+  const search = container.querySelector('input[type="search"]')!;
+  for (const [value, count] of [
+    ["分组 15", 1],
+    ["987,654", 0],
+    ["已隐藏", 1],
+    ["", 16],
+  ] as const) {
+    await act(() => {
+      fireEvent.change(search, { target: { value } });
+    });
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(count);
   }
 });

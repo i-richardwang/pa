@@ -549,3 +549,66 @@ test("律 7 · 图表和矩阵按主指标、次指标或维度双向排序时�
       assert.equal(compileCrystalMatrix({ ...top, columns: matrixColumns }), null);
     }
 });
+
+const clockColumn = {
+  key: "clock",
+  title: "月份",
+  role: "clock",
+  scalar: "string",
+  suppressible: false,
+} as const;
+const measures = (["stock", "flow", "rate", "duration", "flow"] as const).map((quantity, i) => ({
+  key: `m${i}`,
+  title: `指标${i}`,
+  quantity,
+  role: "measure" as const,
+  scalar: "number" as const,
+  suppressible: false,
+}));
+const trend = basePayload({
+  primary_measure: "m4",
+  columns: [clockColumn, ...measures],
+  rows: ["2026-10", "2026-11"].map((value, i) => ({
+    clock: { value },
+    ...Object.fromEntries(measures.map((m, k) => [m.key, { value: i + k }])),
+  })),
+});
+test("多时点先呈现主指标，超出容量或两个量纲后每项均可选", () => {
+  const first = compileCrystalChart(trend)!;
+  assert.equal(first.activeMeasureKey, "m4");
+  assert.deepEqual(
+    first.measureOptions.map((m) => m.key),
+    ["m4", "m0", "m1", "m2", "m3"],
+  );
+  for (const m of measures) {
+    const selected = compileCrystalChart(trend, m.key)!;
+    assert.equal(selected.chart.model.legend[0]?.name, m.title);
+    assert.deepEqual(selected.measureOptions, first.measureOptions);
+  }
+  assert.equal(
+    compileCrystalChart({ ...trend, columns: trend.columns.slice(0, 4) })?.measureOptions.length,
+    3,
+  );
+});
+test("存量与流量组合为双轴线柱，时长与存量各用独立刻度", () => {
+  for (const other of [measures[1]!, measures[3]!]) {
+    const chart = compileCrystalChart({
+      ...trend,
+      columns: [clockColumn, measures[0]!, other],
+    })!.chart;
+    const series = chart.option.series as { type: string; yAxisIndex: number }[];
+    assert.deepEqual(
+      series.slice(0, 2).map((s) => [s.type, s.yAxisIndex]),
+      [
+        ["line", 0],
+        [other.quantity === "flow" ? "bar" : "line", 1],
+      ],
+    );
+    const axes = chart.option.yAxis as { name: string; nameTextStyle: { color: string } }[];
+    assert.deepEqual(
+      axes.map((a) => a.name),
+      ["指标0", other.title],
+    );
+    assert.notEqual(axes[0]?.nameTextStyle.color, axes[1]?.nameTextStyle.color);
+  }
+});

@@ -29,6 +29,7 @@ export type HostShellState = {
   displayMode: McpUiDisplayMode;
   canFullscreen: boolean;
   safeAreaInsets: SafeAreaInsets;
+  containerDimensions?: McpUiHostContext["containerDimensions"];
   connected: boolean;
   capabilities: McpUiHostCapabilities | undefined;
 };
@@ -124,6 +125,7 @@ export function applyHostContext<S extends HostShellState>(
   }
   const current = store.get();
   store.set({
+    containerDimensions: ctx.containerDimensions ?? current.containerDimensions,
     displayMode: ctx.displayMode ?? current.displayMode,
     canFullscreen: ctx.availableDisplayModes
       ? ctx.availableDisplayModes.includes("fullscreen")
@@ -208,5 +210,24 @@ export async function connectHostShell<S extends HostShellState>(
     store.set({ connected: false } as Partial<S>);
     handlers.onConnectError?.(message, error);
     return false;
+  }
+}
+
+export async function toggleFullscreen<S extends HostShellState & { actionError: string | null }>(
+  app: Pick<App, "requestDisplayMode">,
+  store: HostStore<S>,
+) {
+  const exit = store.get().displayMode === "fullscreen";
+  try {
+    await (exit ? exitFullscreen : requestFullscreen)(app, store);
+  } catch (error) {
+    store.set({
+      actionError:
+        error instanceof Error && error.message
+          ? error.message
+          : exit
+            ? "无法退出全屏。"
+            : "无法切换到全屏。",
+    } as Partial<S>);
   }
 }

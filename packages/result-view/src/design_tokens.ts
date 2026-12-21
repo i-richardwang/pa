@@ -3,6 +3,10 @@ export type TokenPair = { readonly light: string; readonly dark: string };
 
 // 须与 tokens.css 中同名语义变量解析后的值一致（由 design_tokens.test.ts 校验）。
 export const UI_TOKENS: Record<string, TokenPair> = {
+  "chart-positive": { light: "#08795c", dark: "#54d5a4" },
+  "chart-negative": { light: "#c03850", dark: "#ff8595" },
+  "chart-reference": { light: "#687789", dark: "#a3b3ca" },
+  "chart-benchmark": { light: "#93600d", dark: "#edbd69" },
   primary: { light: "#191919", dark: "#fafafb" },
   secondary: { light: "#767676", dark: "#9e9e9e" },
   tertiary: { light: "#aaaaaa", dark: "#767676" },
@@ -48,30 +52,23 @@ export const UI_TOKENS: Record<string, TokenPair> = {
   "shadow-color": { light: "rgba(25, 25, 25, 0.12)", dark: "rgba(0, 0, 0, 0.4)" },
 };
 
-const SERIES_PALETTE = [
-  "#5695f1",
-  "#f7bfb4",
-  "#68c198",
-  "#e9c750",
-  "#c6a6f0",
-  "#ade5b9",
-  "#eb8080",
-  "#a6cbee",
-  "#b2966d",
-  "#e3d0fb",
-  "#a8bfd0",
-  "#e0efa2",
-] as const;
-
-// 默认色板在浅色与深色主题下取同一组色值。
-export const CHART_SERIES: readonly TokenPair[] = SERIES_PALETTE.map((color) => ({
-  light: color,
-  dark: color,
-}));
-
+export const CHART_SERIES: readonly TokenPair[] = [
+  { light: "#3564cf", dark: "#80aaff" },
+  { light: "#098477", dark: "#53d0bf" },
+  { light: "#ad580c", dark: "#f9b468" },
+  { light: "#8252bb", dark: "#c4a3ff" },
+  { light: "#bf4167", dark: "#ff96b0" },
+  { light: "#127499", dark: "#70c8f2" },
+  { light: "#647822", dark: "#c0d574" },
+  { light: "#b34231", dark: "#ff9986" },
+  { light: "#5560a6", dark: "#a4aafa" },
+  { light: "#8e6371", dark: "#e9acc2" },
+  { light: "#377745", dark: "#8bd58f" },
+  { light: "#925122", dark: "#e4af83" },
+];
 export const CHART_CHROME = {
-  axisText: UI_TOKENS.tertiary,
-  valueText: UI_TOKENS.secondary,
+  axisText: UI_TOKENS.secondary,
+  reference: UI_TOKENS["chart-reference"],
   gridLine: UI_TOKENS["trans-10"],
   gridEdge: UI_TOKENS["trans-15"],
   surface: UI_TOKENS["surface-primary"],
@@ -80,12 +77,6 @@ export const CHART_CHROME = {
   pointerLine: UI_TOKENS.secondary,
 
   blurred: { light: "#dedede", dark: "#4c4c4c" },
-} as const satisfies Record<string, TokenPair>;
-
-// 数值标签底片由渲染端按主题直接取值：浅色底片与绘图面同为白色，不能进入按浅色值查表的暗色映射。
-export const VALUE_LABEL_CHIP = {
-  fill: { light: UI_TOKENS["surface-primary"].light, dark: UI_TOKENS["surface-secondary"].dark },
-  edge: UI_TOKENS["trans-10"],
 } as const satisfies Record<string, TokenPair>;
 
 // 须与 tokens.css 的 --font-sans 保持一致。

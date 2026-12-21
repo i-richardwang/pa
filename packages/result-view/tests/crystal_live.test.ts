@@ -1,9 +1,9 @@
+import { formatMeasureDelta } from "../src/compiler/format.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { QueryComparisonDelta, CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
   clockValue,
-  formatDelta,
   lastClockPoint,
   parseClockText,
   parseParamText,
@@ -103,15 +103,18 @@ test("基线差值对比率使用百分点，其余指标沿用原单位并附�
     pct_change: null,
     ...patch,
   });
-  assert.deepEqual(formatDelta(entry({ quantity: "rate", diff: -0.0188, pct_change: -0.199 })), {
-    diff: "−1.9 pp",
-    change: "−19.9%",
-  });
-  assert.deepEqual(formatDelta(entry({ diff: 1642.25, pct_change: 0.5 })), {
+  assert.deepEqual(
+    formatMeasureDelta(entry({ quantity: "rate", diff: -0.0188, pct_change: -0.199 })),
+    {
+      diff: "−1.9 pp",
+      change: "−19.9%",
+    },
+  );
+  assert.deepEqual(formatMeasureDelta(entry({ diff: 1642.25, pct_change: 0.5 })), {
     diff: "+1,642.25",
     change: "+50%",
   });
-  assert.deepEqual(formatDelta(entry({ diff: -166, pct_change: null })), {
+  assert.deepEqual(formatMeasureDelta(entry({ diff: -166, pct_change: null })), {
     diff: "−166",
     change: null,
   });

@@ -4,7 +4,7 @@ import {
   TRUST_BADGE_LABEL,
   type TrustBadge,
 } from "@pa/kernel/protocol";
-import { clockSummary, LoadingMark } from "@pa/result-view";
+import { clockSummary, LoadingMark, TileCaliber } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowDownIcon,
@@ -318,16 +318,19 @@ function ArtifactTile({
         }
         quickActions={
           payload ? (
-            <Button
-              aria-label={`放大查看：${tile.artifact.title}`}
-              className="opacity-0 transition-opacity focus-visible:opacity-100 group-hover/tile:opacity-100"
-              onClick={() => setExpandedOpen(true)}
-              size="icon-xs"
-              title="放大查看"
-              variant="tertiary"
-            >
-              <Maximize2Icon aria-hidden="true" className="size-3.5" />
-            </Button>
+            <>
+              <TileCaliber payload={payload} />
+              <Button
+                aria-label={`放大查看：${tile.artifact.title}`}
+                className="opacity-0 transition-opacity focus-visible:opacity-100 group-hover/tile:opacity-100"
+                onClick={() => setExpandedOpen(true)}
+                size="icon-xs"
+                title="放大查看"
+                variant="tertiary"
+              >
+                <Maximize2Icon aria-hidden="true" className="size-3.5" />
+              </Button>
+            </>
           ) : null
         }
         tile={tile}

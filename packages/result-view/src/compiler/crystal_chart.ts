@@ -1,16 +1,12 @@
+import { CHART_CHROME } from "../design_tokens.ts";
 import type { CrystalBoxPayload, KernelCell, OutputColumn } from "@pa/kernel/protocol";
 import { buildCartesianChart, buildHorizontalBarChart, seriesColorAt } from "../chart_config.ts";
-import type {
-  ChartRow,
-  ChartSourceRow,
-  ColumnFormat,
-  SeriesDef,
-  ViewChart,
-} from "../components/ViewModels.ts";
+import type { ChartRow, ChartSourceRow, SeriesDef, ViewChart } from "../components/ViewModels.ts";
 
 export interface CompileCrystalChartOptions {
   /** Override active measure column key. */
   measureKey?: string;
+  deltaOnly?: boolean;
   /** For large categorical rankings (> 15 rows), show every row instead of Top 15. */
   showAllCategories?: boolean;
   /** For multi-clock trends with > 8 groups, explicit selected group names (capped at 8). */
@@ -18,6 +14,7 @@ export interface CompileCrystalChartOptions {
 }
 
 export interface CompiledCrystalChart {
+  categoricalComparison?: boolean;
   chart: ViewChart<"line" | "bar">;
   measureOptions: OutputColumn[];
   activeMeasureKey?: string;
@@ -50,20 +47,6 @@ const MAX_GROUPED_BAR_CATEGORIES = 12;
 const MAX_MULTI_MEASURES = 4;
 const MAX_MATRIX_COLUMNS = 24;
 
-function formatOf(column: OutputColumn): { format: ColumnFormat; decimals?: number } {
-  switch (column.quantity) {
-    case "rate":
-      return { format: "percent", decimals: 1 };
-    case "stock":
-    case "flow":
-      return { format: "integer" };
-    case "duration":
-      return { format: "decimal", decimals: 1 };
-    default:
-      return { format: "number" };
-  }
-}
-
 function numericOf(cell: KernelCell | undefined): number | null {
   if (!cell || cell.suppressed || typeof cell.value !== "number" || !Number.isFinite(cell.value))
     return null;
@@ -71,6 +54,7 @@ function numericOf(cell: KernelCell | undefined): number | null {
 }
 
 function labelOf(cell: KernelCell | undefined): string {
+  if (cell?.suppressed) return "已隐藏";
   if (!cell || cell.value === null || cell.value === undefined) return "未分类";
   if (typeof cell.value === "boolean") return cell.value ? "是" : "否";
   return String(cell.value);
@@ -83,8 +67,93 @@ function orderRank(orderedValues: readonly string[] | undefined, value: string):
 }
 
 function assignAxes(measures: OutputColumn[]): (0 | 1)[] {
-  const firstIsRate = measures[0]?.quantity === "rate";
-  return measures.map((m) => ((m.quantity === "rate") === firstIsRate ? 0 : 1));
+  return measures.map((m) => (m.quantity === measures[0]?.quantity ? 0 : 1));
+}
+
+export function comparisonLookup(payload: CrystalBoxPayload) {
+  const dims = payload.columns.filter((c) => c.role === "dimension");
+  const clock = payload.columns.find((c) => c.role === "clock");
+  const entries = new Map(
+    payload.comparison?.deltas.map((d) => [
+      JSON.stringify([d.measure_key, d.clock_label, ...dims.map((c) => d.key_values[c.key])]),
+      d,
+    ]),
+  );
+  return (row: CrystalBoxPayload["rows"][number], key: string) => {
+    if (row[key]?.suppressed || dims.some((c) => row[c.key]?.suppressed)) return undefined;
+    return entries.get(
+      JSON.stringify([
+        key,
+        clock ? row[clock.key]?.value : undefined,
+        ...dims.map((c) => row[c.key]?.value),
+      ]),
+    );
+  };
+}
+
+function cartesian(
+  payload: CrystalBoxPayload,
+  form: "line" | "bar",
+  categories: string[],
+  rows: ChartRow[],
+  sourceRows: ChartSourceRow[],
+  series: SeriesDef[],
+) {
+  const lookup = comparisonLookup(payload);
+  const comparison = payload.comparison;
+  const refs: SeriesDef[] = [];
+  for (const item of series) {
+    const sources = sourceRows.map((src) => {
+      const i = src.series?.[item.key] ?? src.row;
+      return i === undefined ? undefined : payload.rows[i];
+    });
+    item.suppressed = sources.map((row) => Boolean(row?.[item.column!]?.suppressed));
+    if (
+      !comparison?.comparable ||
+      (form === "line" && comparison.kind !== "yoy" && comparison.kind !== "mom")
+    )
+      continue;
+    const deltas = sources.map((row) => row && lookup(row, item.column!));
+    if (!deltas.some(Boolean)) continue;
+    item.deltas = deltas;
+    const key = `ref_${item.key}`;
+    rows.forEach((row, i) => {
+      row[key] = deltas[i]?.reference_value ?? null;
+    });
+    refs.push({
+      key,
+      axis: item.axis,
+      quantity: item.quantity,
+      name: series.length === 1 ? comparison.reference_label : `${item.name} · 对照`,
+      baseline: true,
+      mark: form,
+      color: series.length === 1 ? CHART_CHROME.reference.light : item.color,
+    });
+  }
+  const censored =
+    form === "line"
+      ? [
+          ...new Set(
+            payload.meta.censored_counts
+              .filter((c) => (c.count || c.suppressed) && categories.includes(c.clock_label))
+              .map((c) => c.clock_label),
+          ),
+        ]
+      : [];
+  return buildCartesianChart({
+    form,
+    categories,
+    rows,
+    sourceRows,
+    series: [...series, ...refs],
+    markLatest: form === "line",
+    censored,
+  });
+}
+
+function orderedMeasures(payload: CrystalBoxPayload, preferred?: string) {
+  const measures = payload.columns.filter((c) => c.role === "measure" && c.scalar === "number");
+  return measures.toSorted((a, b) => Number(b.key === preferred) - Number(a.key === preferred));
 }
 
 function orderedClocks(payload: CrystalBoxPayload, clockKey: string): string[] {
@@ -133,7 +202,12 @@ function compileMultiClock(
   const clockIndex = new Map(clocks.map((c, i) => [c, i]));
 
   if (dims.length === 0) {
-    const picked = measures.slice(0, MAX_MULTI_MEASURES);
+    const kinds = new Set(measures.map((m) => m.quantity));
+    const overflow = kinds.size > 2 || measures.length > MAX_MULTI_MEASURES;
+    const picked =
+      overflow || payload.comparison?.comparable
+        ? [measures.find((m) => m.key === measureKey) ?? measures[0]!]
+        : measures;
     const axes = assignAxes(picked);
     const rows: ChartRow[] = clocks.map(() => ({}));
     const sourceRows: ChartSourceRow[] = clocks.map(() => ({}));
@@ -154,26 +228,20 @@ function compileMultiClock(
         }
       }
     }
-    if (nonNull < 2 || populatedClocks.size < 2) return null;
+    if (picked.length === measures.length && (nonNull < 2 || populatedClocks.size < 2)) return null;
     const series: SeriesDef[] = picked.map((m, i) => ({
       key: `s${i}`,
       name: m.title,
       column: m.key,
-      ...formatOf(m),
+      quantity: m.quantity,
       axis: axes[i]!,
-      mark: "line",
+      mark: picked.length > 1 && m.quantity === "flow" ? "bar" : "line",
       color: seriesColorAt(i),
     }));
     return {
-      chart: buildCartesianChart({
-        form: "line",
-        categories: clocks,
-        rows,
-        sourceRows,
-        series,
-        markLatest: true,
-      }),
-      measureOptions: [],
+      chart: cartesian(payload, "line", clocks, rows, sourceRows, series),
+      measureOptions: picked.length < measures.length ? measures : [],
+      activeMeasureKey: picked[0]!.key,
     };
   }
 
@@ -239,33 +307,25 @@ function compileMultiClock(
     const key = `s${gPos}`;
     const val = numericOf(row[active.key]);
     rows[cPos]![key] = val;
+    sourceRows[cPos]!.series![key] = r;
     if (val !== null) {
       nonNull++;
       populatedClocks.add(cPos);
-      sourceRows[cPos]!.series![key] = r;
     }
   }
   if (nonNull < 2 || populatedClocks.size < 2) return null;
 
-  const fmt = formatOf(active);
   const series: SeriesDef[] = groups.map((name, i) => ({
     key: `s${i}`,
     name,
     column: active.key,
-    ...fmt,
+    quantity: active.quantity,
     axis: 0,
     mark: "line",
     color: seriesColorAt(i),
   }));
   return {
-    chart: buildCartesianChart({
-      form: "line",
-      categories: clocks,
-      rows,
-      sourceRows,
-      series,
-      markLatest: true,
-    }),
+    chart: cartesian(payload, "line", clocks, rows, sourceRows, series),
     measureOptions: measures.length > 1 ? measures : [],
     activeMeasureKey: active.key,
     ...(crowded && { allSeriesNames: allGroups, selectedSeriesNames: groups }),
@@ -278,10 +338,13 @@ function compileCategorical(
   measures: OutputColumn[],
   measureKey?: string,
   showAllCategories = false,
+  deltaOnly = false,
 ): CompiledCrystalChart | null {
   if (payload.rows.length < 2) return null;
   const active = measures.find((m) => m.key === measureKey) ?? measures[0]!;
   const singleMode =
+    !!payload.comparison?.comparable ||
+    new Set(measures.map((m) => m.quantity)).size > 2 ||
     measures.length === 1 ||
     measures.length > MAX_MULTI_MEASURES ||
     payload.rows.length > MAX_GROUPED_BAR_CATEGORIES;
@@ -331,40 +394,56 @@ function compileCategorical(
       const val = numericOf(payload.rows[r]![active.key]);
       if (val !== null) nonNull++;
       rows.push({ s0: val });
-      sourceRows.push(val !== null ? { row: r } : {});
+      sourceRows.push({ row: r });
     }
-    if (nonNull < 2) return null;
-    const fmt = formatOf(active);
-    const overall = overallBenchmark(payload, active);
+    if (!nonNull && measures.length === 1) return null;
+
+    const lookup = comparisonLookup(payload);
+    const deltas = visibleIndices.map((i) => lookup(payload.rows[i]!, active.key));
+    const compare = payload.comparison?.comparable && deltas.some(Boolean);
+    const item: SeriesDef = {
+      key: "s0",
+      name: active.title,
+      column: active.key,
+      quantity: active.quantity,
+      axis: 0,
+      mark: "bar",
+      color: seriesColorAt(0),
+      suppressed: visibleIndices.map((i) => !!payload.rows[i]![active.key]?.suppressed),
+    };
+    const options = {
+      measureOptions: measures.length > 1 ? measures : [],
+      activeMeasureKey: active.key,
+      categoricalComparison: compare,
+      ...(indices.length > DEFAULT_TOP_CATEGORIES && {
+        totalCategories: indices.length,
+        shownCategories: visibleIndices.length,
+      }),
+    };
+    if (compare && !deltaOnly)
+      return { ...options, chart: cartesian(payload, "bar", categories, rows, sourceRows, [item]) };
+    if (compare) {
+      item.deltaOnly = true;
+      item.deltas = deltas;
+      item.name += " · 差值";
+      item.column = undefined;
+      rows.forEach((row, i) => {
+        row.s0 = deltas[i]?.diff ?? null;
+      });
+    }
+    const overall = compare ? undefined : overallBenchmark(payload, active);
     return {
       chart: buildHorizontalBarChart({
         categories,
         rows,
         sourceRows,
         categoryTitle: dim.title,
-        format: fmt.format,
-        ...(overall !== undefined && { total: overall.value, totalLabel: overall.label }),
-        series: [
-          {
-            key: "s0",
-            name: active.title,
-            column: active.key,
-            ...fmt,
-            axis: 0,
-            mark: "bar",
-            color: seriesColorAt(0),
-          },
-        ],
+        ...(overall && { total: overall.value, totalLabel: overall.label }),
+        series: [item],
       }),
-      measureOptions: measures.length > 1 ? measures : [],
-      activeMeasureKey: active.key,
-      ...(indices.length > DEFAULT_TOP_CATEGORIES && {
-        totalCategories: indices.length,
-        shownCategories: visibleIndices.length,
-      }),
+      ...options,
     };
   }
-
   const categories = indices.map((r) => labelOf(payload.rows[r]![dim.key]));
   const axes = assignAxes(measures);
   const rows: ChartRow[] = [];
@@ -376,9 +455,9 @@ function compileCategorical(
     for (let s = 0; s < measures.length; s++) {
       const val = numericOf(payload.rows[r]![measures[s]!.key]);
       entry[`s${s}`] = val;
+      src.series![`s${s}`] = r;
       if (val !== null) {
         nonNull++;
-        src.series![`s${s}`] = r;
       }
     }
     rows.push(entry);
@@ -389,19 +468,13 @@ function compileCategorical(
     key: `s${i}`,
     name: m.title,
     column: m.key,
-    ...formatOf(m),
+    quantity: m.quantity,
     axis: axes[i]!,
     mark: "bar",
     color: seriesColorAt(i),
   }));
   return {
-    chart: buildCartesianChart({
-      form: "bar",
-      categories,
-      rows,
-      sourceRows,
-      series,
-    }),
+    chart: cartesian(payload, "bar", categories, rows, sourceRows, series),
     measureOptions: [],
   };
 }
@@ -415,7 +488,7 @@ export function compileCrystalChart(
     typeof measureKeyOrOptions === "string"
       ? { measureKey: measureKeyOrOptions }
       : (measureKeyOrOptions ?? {});
-  const measures = payload.columns.filter((c) => c.role === "measure" && c.scalar === "number");
+  const measures = orderedMeasures(payload, payload.primary_measure);
   if (payload.rows.length < 2 || measures.length === 0) return null;
   const preferredMeasure = options.measureKey ?? payload.primary_measure;
   const clockCol = payload.columns.find((c) => c.role === "clock");
@@ -440,6 +513,7 @@ export function compileCrystalChart(
       measures,
       preferredMeasure,
       options.showAllCategories,
+      options.deltaOnly,
     );
   return null;
 }

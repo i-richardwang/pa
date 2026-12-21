@@ -579,7 +579,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     });
   });
 
-  test("AccountDialog 展示当前用户角色徽章、组织范围与敏感域权限", () => {
+  test("AccountDialog 展示当前用户角色徽章、组织范围与敏感域权限", async () => {
     const { AccountDialog } = authMod;
     const principal: PrincipalView = {
       userId: "u_analyst",
@@ -601,6 +601,7 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
     );
     const view = rtl.within(baseElement);
 
+    await rtl.act(() => Promise.resolve());
     expect(view.getAllByText("林清").length).toBeGreaterThan(0);
     expect(view.getAllByText("linqing@example.com").length).toBeGreaterThan(0);
     expect(view.getAllByText("分析师").length).toBeGreaterThan(0);

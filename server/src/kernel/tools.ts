@@ -273,7 +273,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       name: "rerun_card",
       title: "调整卡片条件",
       description:
-        "按卡片原 run_id 覆盖观察时钟或参数后重算，认证与视图卡片支持 group_by、filters，在当前账号权限与治理策略下重新校验并返回新卡片。",
+        "按卡片原 run_id 覆盖观察时钟或参数后重算，认证与视图卡片支持 group_by、filters、sort、limit 和 compare_to（如 yoy、mom），在当前账号权限与治理策略下重新校验并返回新卡片。",
       visibility: "app",
       annotations: annotations(false),
       inputSchema: rerunCardInput,

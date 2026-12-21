@@ -1,18 +1,15 @@
 import { CHART_CHROME, CHART_SERIES, FONT_FAMILY } from "./design_tokens.ts";
-import { formatSeriesValue } from "./compiler/format.ts";
+
 import type { ViewScene } from "./scene.ts";
 import type {
   ChartLegendItem,
-  ChartModel,
   ChartRow,
   ChartSourceRow,
-  ColumnFormat,
   SeriesDef,
   ViewChart,
 } from "./components/ViewModels.ts";
 
-export { CHART_CHROME, FONT_FAMILY };
-export type { ViewScene };
+export { CHART_CHROME };
 
 const MOTION = {
   animation: true,
@@ -48,14 +45,12 @@ export const PLOT_PADDING: Record<
 > = {
   card: { left: 16, right: 16, top: 0, bottom: 30 },
   tile: { left: 0, right: 0, top: 0, bottom: 26 },
-  page: { left: 0, right: 0, top: 0, bottom: 30 },
 };
 
 // 绘图区圆角边框由外层 DOM（PlotSlab）绘制，不由 ECharts grid 绘制（grid 不支持圆角）。
 export const PLOT_FRAME: Record<ViewScene, boolean> = {
   card: true,
   tile: false,
-  page: true,
 };
 
 export const PLOT_RADIUS = 10;
@@ -80,41 +75,7 @@ export function chartMarkerClass(variant: "row" | "lead" = "row"): string {
   return `${drop} size-2 shrink-0 self-start rounded-full pointer-coarse:size-3`;
 }
 
-const CHART_HEIGHT = { cartesian: 300, pie: 320 } as const;
-
-// 行高 36 = 上下各 10 留白 + 16 行高；外加 1px 行分隔线。表头为 16 行高 + 8 下留白 + 1px 顶线。
-export const RANK_ROW = {
-  height: 37,
-  header: 25,
-  bar: 16,
-  radius: 3,
-  labelColumn: 160,
-} as const;
-
-export const PIE_DONUT = {
-  radius: ["48%", "80%"] as const,
-  center: ["50%", "50%"] as const,
-  borderWidth: 2,
-  totalFontSize: 22,
-  totalFontWeight: 600,
-  labelFontSize: 14,
-  totalLabel: "总计",
-} as const;
-
-const LABEL_COLUMN = { max: 160, gap: 8 } as const;
-
-function labelColumnWidth(labels: string[]): number {
-  const width = (text: string) =>
-    [...text].reduce((sum, ch) => sum + (/[⺀-￯]/.test(ch) ? 12 : 6.6), 0);
-  const widest = labels.reduce((max, label) => Math.max(max, width(label)), 0);
-  return Math.ceil(Math.min(widest, LABEL_COLUMN.max));
-}
-
-function barChartHeight(categories: number, seriesCount: number): number {
-  const rowHeight = seriesCount > 1 ? seriesCount * 20 + 16 : 32;
-  return categories * rowHeight + (seriesCount > 1 ? 72 : 40);
-}
-
+export const RANK_ROW = { bar: 14, radius: 3 } as const;
 export function seriesColorAt(index: number): string {
   return SERIES_COLORS[index % SERIES_COLORS.length];
 }
@@ -163,24 +124,6 @@ const VALUE_SPLIT = 4;
 // 纵向柱图在绘图框内为数值轴标签留出的列宽：柱子从这一列之后开始，轴线与标签回到框边。
 const BAR_TICK_GUTTER = 32;
 
-// 值标签顶部留白（px）：间距 6 + 标签高 20（行高 13 + 上下内边距 6 + 描边）+ 顶点缓冲 4。
-const VALUE_LABEL_HEADROOM = 30;
-const VALUE_LABEL_GAP = 6;
-
-// 估算 12px 值标签宽度（px，含左右内边距与描边），供渲染层密度控制与横向条形图右侧留白共用。
-export function valueLabelPillWidth(text: string): number {
-  const width = [...text].reduce((sum, ch) => {
-    if (/\d/.test(ch)) return sum + 7;
-    if (ch === ",") return sum + 3.5;
-    if (ch === ".") return sum + 3.5;
-    if (ch === "%") return sum + 9;
-    if (ch === "-") return sum + 5;
-    if (/[⺀-￯]/.test(ch)) return sum + 12;
-    return sum + 7;
-  }, 0);
-  return Math.max(Math.ceil(width) + 12, 20);
-}
-
 // 每条系列占两层（衬底在下）；对照期系列整体压在主系列之下，聚焦系列置顶。
 const MAX_SERIES = 60;
 const FOCUSED_SERIES_Z = 1000;
@@ -214,11 +157,8 @@ function recolor<T>(node: T, from: string, to: string): T {
 export function focusPatch(
   chart: ViewChart,
   focused: number | null,
-): { series?: Record<string, unknown>[]; color?: string[] } {
+): { series: Record<string, unknown>[] } {
   const items = chart.model.legend;
-  if (chart.model.pointer === "item") {
-    return { color: items.map((item, i) => focusedColor(item.color, i, focused)) };
-  }
   const series = (Array.isArray(chart.option.series) ? chart.option.series : []) as Record<
     string,
     unknown
@@ -234,14 +174,10 @@ export function focusPatch(
         recolor(source[key], item.color, shown),
       ]),
     );
-    const label = source.label as { show?: boolean } | undefined;
     const z = focused === i ? FOCUSED_SERIES_Z : (source.z as number);
     patches[i] = {
       ...styles,
       z,
-      ...(label && {
-        label: { ...label, show: active && (focused !== null || label.show === true) },
-      }),
     };
     const haloIndex = series.findIndex((candidate) => candidate.id === haloId(i));
     const halo = series[haloIndex];
@@ -317,7 +253,7 @@ function barSeriesPreferences(color: string) {
   return {
     color,
     itemStyle: { color },
-    barGap: 0,
+
     barCategoryGap: "40%",
     emphasis: { itemStyle: { color } },
   };
@@ -338,25 +274,6 @@ function pointerOption(hasBar: boolean) {
   };
 }
 
-// 所有真实系列均须输出完整 label 样式，焦点切换时仅通过 label.show 控制显隐；
-// 字色与底片色由渲染端按主题注入（见 chart_render.ts injectValueLabelColors）。
-function valueLabel(show: boolean, position: "inside" | "top" | "right") {
-  if (position === "inside") {
-    return { show, position, fontSize: 11, fontWeight: 450 };
-  }
-  return {
-    show,
-    position,
-    distance: VALUE_LABEL_GAP,
-    fontSize: 12,
-    fontWeight: 450,
-    lineHeight: 13,
-    padding: [3, 5],
-    borderWidth: 1,
-    borderRadius: 5,
-  };
-}
-
 function valueAxisOption(side: "left" | "right", first: boolean, offset: number) {
   return {
     type: "value",
@@ -374,7 +291,7 @@ const OPTION_BASE = {
   ...MOTION,
 } as const;
 
-// containLabel 须为 false，确保绘图区边距由渲染端按 PLOT_PADDING 与 plot_gutter/plot_inset 精确对齐 DOM 边框。
+// containLabel 须为 false，确保绘图区边距由渲染端按 PLOT_PADDING 与 plot_inset 精确对齐 DOM 边框。
 const GRID = { containLabel: false } as const;
 
 type Mark = "line" | "bar";
@@ -383,78 +300,28 @@ type ResolvedSeries = SeriesDef & {
   mark: Mark;
   color: string;
   values: (number | null)[];
-  comparisonValues?: (number | null)[];
 };
-
-function cellNumber(value: string | number | null | undefined): number | null {
-  if (typeof value !== "number" && (typeof value !== "string" || value.trim() === "")) return null;
-  const numeric = Number(value);
-  return Number.isFinite(numeric) ? numeric : null;
-}
-
 function resolveSeries(series: SeriesDef[], rows: ChartRow[], form: Mark): ResolvedSeries[] {
-  return series.map((s, i) => {
-    const comparisonKey = s.comparison?.key;
-    return {
-      ...s,
-      mark: s.mark ?? form,
-      color: s.color ?? seriesColorAt(i),
-      values: rows.map((row) => cellNumber(row[s.key])),
-      ...(comparisonKey
-        ? { comparisonValues: rows.map((row) => cellNumber(row[comparisonKey])) }
-        : {}),
-    };
-  });
-}
-
-function valueAxes(series: ResolvedSeries[]) {
-  const count = Math.max(1, ...series.map((s) => s.axis + 1));
-  const axes = Array.from({ length: count }, (_, axis) => {
-    const on = series.filter((s) => s.axis === axis);
-    const declared = on.flatMap((s) => (s.decimals === undefined ? [] : [s.decimals]));
-    return {
-      format: on[0]?.format ?? null,
-      decimals: declared.length ? Math.max(...declared) : null,
-    };
-  });
-  return {
-    formats: axes.map((a) => a.format),
-    decimals: axes.map((a) => a.decimals),
-  };
-}
-
-function axisDecimals(key: "x" | "y", values: (number | null)[]) {
-  return values.some((v) => v !== null) ? { axis_decimals: { [key]: values } } : {};
-}
-
-function legendOf(series: ResolvedSeries[]): ChartLegendItem[] {
-  return series.map((s) => ({
-    name: s.name,
-    color: s.color,
-    format: s.format,
-    ...(s.decimals === undefined ? {} : { decimals: s.decimals }),
-    values: s.values,
-    axis: s.axis,
-    ...(s.share ? { share: s.share } : {}),
-    ...(s.comparison && s.comparisonValues
-      ? {
-          comparison: {
-            values: s.comparisonValues,
-            format: s.comparison.format,
-            ...(s.comparison.decimals === undefined ? {} : { decimals: s.comparison.decimals }),
-          },
-        }
-      : {}),
+  return series.map((s, i) => ({
+    ...s,
+    mark: s.mark ?? form,
+    color: s.color ?? seriesColorAt(i),
+    values: rows.map((row, j) => (s.suppressed?.[j] ? null : (row[s.key] ?? null))),
   }));
 }
-
+function legendOf(series: ResolvedSeries[]): ChartLegendItem[] {
+  return series.map(({ key, column, mark, ...item }) => item);
+}
 function recordPoints(rows: ChartRow[], sourceRows: ChartSourceRow[], series: SeriesDef[]) {
   return {
     points: series.map((item) =>
       rows.map((_, rowIndex) => {
         const source = sourceRows[rowIndex];
         const value = source?.series?.[item.key] ?? source?.row;
-        return typeof value === "number" && item.column
+        return typeof value === "number" &&
+          item.column &&
+          !item.suppressed?.[rowIndex] &&
+          rows[rowIndex]?.[item.key] != null
           ? { row: value, column: item.column }
           : null;
       }),
@@ -462,130 +329,72 @@ function recordPoints(rows: ChartRow[], sourceRows: ChartSourceRow[], series: Se
   };
 }
 
-function valueLabelSpan(series: ResolvedSeries[]): number {
-  let widest = 0;
-  for (const s of series) {
-    for (const value of s.values) {
-      if (value === null) continue;
-      widest = Math.max(
-        widest,
-        valueLabelPillWidth(formatSeriesValue(value, s.format, s.decimals)),
-      );
-    }
-  }
-  return widest === 0 ? 0 : widest + VALUE_LABEL_GAP + 2;
-}
-
-type SeriesContext = {
-  /** 唯一的非对照折线系列铺面积，对照期系列只描线。 */
-  areaSeries: number | null;
-  orientation: "vertical" | "horizontal";
-  latest?: number;
-  stacked?: boolean;
-  valueLabels?: "main" | "all";
-  mainSeries?: number;
-};
-
-function seriesOption(s: ResolvedSeries, index: number, ctx: SeriesContext) {
-  const label =
-    ctx.valueLabels === undefined
-      ? {}
-      : {
-          label: valueLabel(
-            ctx.valueLabels === "all" || index === (ctx.mainSeries ?? 0),
-            ctx.stacked ? "inside" : ctx.orientation === "horizontal" ? "right" : "top",
-          ),
-        };
+function seriesOption(s: ResolvedSeries, index: number, area: boolean, latest?: number) {
   return {
     name: s.name,
     type: s.mark,
     data: s.values,
     z: seriesZ(index, s.baseline),
-    ...(ctx.orientation === "vertical" ? { yAxisIndex: s.axis } : {}),
+    yAxisIndex: s.axis,
     ...(s.mark === "bar"
-      ? {
-          ...barSeriesPreferences(s.color),
-          ...(ctx.stacked ? { stack: "total" } : {}),
-        }
+      ? { ...barSeriesPreferences(s.color), barGap: "12%", barMaxWidth: 42 }
       : {
-          ...lineSeriesPreferences(s.color, ctx.areaSeries === index),
-          ...latestMarkPoint(s.values, ctx.latest, s.color),
+          ...lineSeriesPreferences(s.color, area),
+          ...(s.baseline
+            ? {
+                lineStyle: { width: 1.5, type: "dashed", color: s.color },
+                symbol: "circle",
+                symbolSize: 3,
+              }
+            : latestMarkPoint(s.values, latest, s.color)),
         }),
-    ...label,
   };
 }
 
-function seriesWithHalo(series: ResolvedSeries[], ctx: SeriesContext) {
-  return [
-    ...series.map((s, i) => seriesOption(s, i, ctx)),
-    ...series.flatMap((s, i) =>
-      s.mark === "line" ? [lineHalo(s.values, i, s.axis, seriesZ(i, s.baseline))] : [],
-    ),
-  ];
-}
-
-function areaSeriesOf(series: ResolvedSeries[]): number | null {
-  const leads = series.flatMap((s, i) => (s.baseline ? [] : [i]));
-  return leads.length === 1 && series[leads[0]].mark === "line" ? leads[0] : null;
-}
-
-function valueLabelInset(
-  series: ResolvedSeries[],
-  ctx: SeriesContext,
-): { top?: number; right?: number } {
-  if (ctx.valueLabels === undefined || ctx.stacked) return {};
-  return ctx.orientation === "horizontal"
-    ? { right: valueLabelSpan(series) }
-    : { top: VALUE_LABEL_HEADROOM };
-}
-
-function lastIndexWhere(length: number, test: (index: number) => boolean): number {
-  for (let i = length - 1; i >= 0; i--) if (test(i)) return i;
-  return -1;
-}
-
-type CartesianChartInput<Form extends "line" | "bar" = "line" | "bar"> = {
-  form: Form;
-  categories: string[];
-  rows: ChartRow[];
-  sourceRows?: ChartSourceRow[];
-  series: SeriesDef[];
-  valueLabels?: "main" | "all";
-  mainSeries?: number;
-  stacked?: boolean;
-  /** 仅时间趋势折线标记最新完整时间桶的实心点。 */
-  markLatest?: boolean;
-};
-
-export function buildCartesianChart(input: CartesianChartInput<"line">): ViewChart<"line">;
-export function buildCartesianChart(input: CartesianChartInput<"bar">): ViewChart<"bar">;
-export function buildCartesianChart(input: CartesianChartInput): ViewChart<"line" | "bar">;
-export function buildCartesianChart(input: CartesianChartInput): ViewChart<"line" | "bar"> {
+type ChartInput = { categories: string[]; rows: ChartRow[]; sourceRows?: ChartSourceRow[] };
+export function buildCartesianChart<Form extends Mark>(
+  input: ChartInput & {
+    form: Form;
+    series: SeriesDef[];
+    markLatest?: boolean;
+    censored?: string[];
+  },
+): ViewChart<Form> {
   const series = resolveSeries(input.series, input.rows, input.form);
-  // 最新点取所有系列均有值的最后一个时间桶，避免当月未结账时存量有数而流量为空导致截面残缺。
+  const current = series.filter((s) => !s.baseline);
   const latestIndex = input.markLatest
-    ? lastIndexWhere(input.rows.length, (i) => series.every((s) => s.values[i] !== null))
+    ? input.categories.findLastIndex(
+        (label, i) => !input.censored?.includes(label) && current.every((s) => s.values[i] != null),
+      )
     : -1;
   const latest =
-    latestIndex >= 0 ? { index: latestIndex, label: input.categories[latestIndex] } : undefined;
-  const ctx: SeriesContext = {
-    areaSeries: areaSeriesOf(series),
-    orientation: "vertical",
-    latest: latest?.index,
-    stacked: input.stacked,
-    valueLabels: input.valueLabels,
-    mainSeries: input.mainSeries,
-  };
-  const axes = valueAxes(series);
+    latestIndex < 0 ? undefined : { index: latestIndex, label: input.categories[latestIndex] };
   const hasBar = series.some((s) => s.mark === "bar");
-  const gutter = hasBar ? BAR_TICK_GUTTER : 0;
-  const inset = {
-    ...valueLabelInset(series, ctx),
-    ...(gutter ? { left: gutter, ...(axes.formats.length > 1 ? { right: gutter } : {}) } : {}),
-  };
-  const base = {
-    height: CHART_HEIGHT.cartesian,
-    ...(Object.keys(inset).length ? { plot_inset: inset } : {}),
+  const dual = series.some((s) => s.axis === 1);
+  const gutter = hasBar || dual ? BAR_TICK_GUTTER : 0;
+  const axes = Array.from({ length: dual ? 2 : 1 }, (_, i) => {
+    const on = current.filter((s) => s.axis === i);
+    const first = on[0]!;
+    const axis = valueAxisOption(i === 0 ? "left" : "right", i === 0, gutter);
+    if (!dual) return axis;
+    const unit = first.quantity === "rate" ? " (%)" : "";
+    return {
+      ...axis,
+      name: on.map((s) => s.name).join(" · ") + unit,
+      nameGap: 8,
+      nameTextStyle: {
+        align: i === 0 ? "left" : "right",
+        color: first.color,
+        fontSize: 11,
+        width: 128,
+        overflow: "truncate",
+      },
+      axisLabel: { ...axis.axisLabel, color: first.color },
+    };
+  });
+  return {
+    form: input.form,
+    plot_inset: { left: gutter, right: dual ? gutter : 0, top: dual ? 24 : 0 },
     option: {
       ...OPTION_BASE,
       grid: GRID,
@@ -598,179 +407,50 @@ export function buildCartesianChart(input: CartesianChartInput): ViewChart<"line
         axisTick: axisTickStyle,
         splitLine: hasBar ? noSplit : gridSplitEdge,
       },
-      yAxis: axes.formats.map((_, i) =>
-        valueAxisOption(i === 0 ? "left" : "right", i === 0, gutter),
-      ),
-      series: seriesWithHalo(series, ctx),
+      yAxis: axes,
+      series: [
+        ...series.map((s, i) =>
+          seriesOption(s, i, current.length === 1 && !s.baseline, latest?.index),
+        ),
+        ...series.flatMap((s, i) =>
+          s.mark === "line" && !s.baseline ? [lineHalo(s.values, i, s.axis, seriesZ(i))] : [],
+        ),
+      ],
     },
     model: {
       categories: input.categories,
       legend: legendOf(series),
-      axes: { y: axes.formats },
-      ...axisDecimals("y", axes.decimals),
-      ...(latest ? { latest } : {}),
-      pointer: "axis" as const,
+      latest,
+      censored: input.censored,
       ...(input.sourceRows
         ? { records: recordPoints(input.rows, input.sourceRows, input.series) }
         : {}),
     },
   };
-  return input.form === "line" ? { ...base, form: "line" } : { ...base, form: "bar" };
 }
 
-type HorizontalBarChartInput = {
-  categories: string[];
-  rows: ChartRow[];
-  sourceRows?: ChartSourceRow[];
-  series: SeriesDef[];
-  format: ColumnFormat;
-  categoryTitle?: string;
-  /** 服务端总体/整体基准行中的指标值，仅排名布局展示。 */
-  total?: number;
-  totalLabel?: string;
-  stacked?: boolean;
-  valueLabels?: "main" | "all";
-  mainSeries?: number;
-};
-
-export function buildHorizontalBarChart(input: HorizontalBarChartInput): ViewChart<"bar"> {
+export function buildHorizontalBarChart(
+  input: ChartInput & {
+    series: [SeriesDef];
+    categoryTitle?: string;
+    total?: number;
+    totalLabel?: string;
+  },
+): ViewChart<"bar"> {
   const series = resolveSeries(input.series, input.rows, "bar");
-  const declared = series.flatMap((s) => (s.decimals === undefined ? [] : [s.decimals]));
-  const model: ChartModel = {
-    categories: input.categories,
-    ...(input.categoryTitle === undefined ? {} : { categoryTitle: input.categoryTitle }),
-    legend: legendOf(series),
-    axes: { x: [input.format] },
-    ...axisDecimals("x", [declared.length ? Math.max(...declared) : null]),
-    pointer: "axis",
-    ...(input.sourceRows
-      ? { records: recordPoints(input.rows, input.sourceRows, input.series) }
-      : {}),
-  };
-  if (series.length === 1 && !input.stacked) {
-    const total =
-      input.total === undefined
-        ? undefined
-        : {
-            value: input.total,
-            format: series[0].format,
-            ...(series[0].decimals === undefined ? {} : { decimals: series[0].decimals }),
-            ...(input.totalLabel ? { label: input.totalLabel } : {}),
-          };
-    return {
-      form: "bar",
-      height: (input.categories.length + (total ? 1 : 0)) * RANK_ROW.height + RANK_ROW.header,
-      layout: "rank",
-      option: {},
-      model: total ? { ...model, total } : model,
-    };
-  }
-  const ctx: SeriesContext = {
-    areaSeries: null,
-    orientation: "horizontal",
-    stacked: input.stacked,
-    valueLabels: input.valueLabels,
-    mainSeries: input.mainSeries,
-  };
-  const gutter = { left: labelColumnWidth(input.categories) + LABEL_COLUMN.gap };
-  const labelInset = valueLabelInset(series, ctx);
   return {
     form: "bar",
-    height: barChartHeight(input.categories.length, input.stacked ? 1 : series.length) + 24,
-    scrollable: true,
-    plot_gutter: gutter,
-    ...(labelInset.right === undefined ? {} : { plot_inset: labelInset }),
-    option: {
-      ...OPTION_BASE,
-      grid: GRID,
-      tooltip: pointerOption(true),
-      xAxis: {
-        type: "value",
-        splitNumber: VALUE_SPLIT,
-        axisLabel: axisLabelStyle,
-        axisLine: axisLineStyle,
-        axisTick: axisTickStyle,
-        splitLine: gridSplit,
-      },
-      yAxis: {
-        type: "category",
-        data: input.categories,
-        inverse: true,
-        axisLabel: {
-          ...axisLabelStyle,
-          width: gutter.left - LABEL_COLUMN.gap,
-          overflow: "truncate",
-        },
-        axisLine: axisLineStyle,
-        axisTick: axisTickStyle,
-        splitLine: noSplit,
-      },
-      series: seriesWithHalo(series, ctx),
-    },
-    model,
-  };
-}
-
-type PieChartInput = {
-  seriesName: string;
-  column?: string;
-  format: ColumnFormat;
-  decimals?: number;
-  total: number;
-  rows: { label: string; value: number | null; share: number | null }[];
-  sourceRows?: ChartSourceRow[];
-};
-
-export function buildPieChart(input: PieChartInput): ViewChart<"pie"> {
-  const legend: ChartLegendItem[] = input.rows.map((r, i) => ({
-    name: r.label,
-    color: seriesColorAt(i),
-    format: input.format,
-    ...(input.decimals === undefined ? {} : { decimals: input.decimals }),
-    values: [r.value],
-    axis: 0 as const,
-    share: { values: [r.share] },
-  }));
-  return {
-    form: "pie",
-    height: CHART_HEIGHT.pie,
-    option: {
-      ...OPTION_BASE,
-      color: legend.map((item) => item.color),
-      tooltip: { show: false },
-      series: [
-        {
-          name: input.seriesName,
-          type: "pie",
-          radius: [...PIE_DONUT.radius],
-          center: [...PIE_DONUT.center],
-          label: { show: false },
-          labelLine: { show: false },
-          itemStyle: { borderColor: CHART_SURFACE, borderWidth: PIE_DONUT.borderWidth },
-          emphasis: { disabled: true },
-          data: input.rows.map((r) => ({ name: r.label, value: r.value })),
-        },
-      ],
-    },
+    layout: "rank",
+    option: {},
     model: {
-      categories: [input.seriesName],
-      legend,
-      axes: {},
-      total: {
-        value: input.total,
-        format: input.format,
-        ...(input.decimals === undefined ? {} : { decimals: input.decimals }),
-      },
-      pointer: "item",
-      ...(input.sourceRows && input.column
-        ? {
-            records: {
-              points: input.rows.map((_, rowIndex) => {
-                const source = input.sourceRows?.[rowIndex]?.row;
-                return [source === undefined ? null : { row: source, column: input.column! }];
-              }),
-            },
-          }
+      categories: input.categories,
+      categoryTitle: input.categoryTitle,
+      legend: legendOf(series),
+      ...(input.total !== undefined
+        ? { total: { value: input.total, label: input.totalLabel } }
+        : {}),
+      ...(input.sourceRows
+        ? { records: recordPoints(input.rows, input.sourceRows, input.series) }
         : {}),
     },
   };

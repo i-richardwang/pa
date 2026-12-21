@@ -1,5 +1,10 @@
-import type { CrystalBoxPayload, Scalar, ViewFilter, WorkspaceSource } from "@pa/kernel/protocol";
-import type { CrystalDimensionOption } from "@pa/result-view";
+import type {
+  CrystalDimensionOption,
+  CrystalBoxPayload,
+  Scalar,
+  ViewFilter,
+  WorkspaceSource,
+} from "@pa/kernel/protocol";
 
 const ORG_HIERARCHY = [
   "organization_name",

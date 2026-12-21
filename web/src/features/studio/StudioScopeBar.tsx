@@ -1,11 +1,12 @@
 import type {
   CrystalBoxPayload,
+  CrystalDimensionOption,
   OrgScope,
   OrgSelection,
   Scalar,
   ViewFilter,
 } from "@pa/kernel/protocol";
-import { type CrystalDimensionOption, LoadingMark } from "@pa/result-view";
+import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeftIcon, BuildingIcon, ChevronRightIcon, FilterIcon, XIcon } from "lucide-react";
 import { type ReactElement, useId, useMemo, useState } from "react";
