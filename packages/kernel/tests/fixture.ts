@@ -2,19 +2,16 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
+import { renameNodeRefs, type AnalysisUnit, type Expr, type GraphNode } from "../src/engine/ir.ts";
 import {
-  renameNodeRefs,
   defineCatalog,
   parseManifest,
-  type AnalysisUnit,
   type Catalog,
-  type Expr,
-  type GraphNode,
-  type KernelRow,
   type PublicationManifest,
-  type TimeExpr,
-  type ViewerContext,
-} from "../src/index.ts";
+} from "../src/engine/catalog.ts";
+import type { KernelRow } from "../src/protocol/types.ts";
+import type { TimeExpr } from "../src/engine/temporal.ts";
+import type { ViewerContext } from "../src/engine/types.ts";
 
 /** Deterministic PRNG so every run generates identical synthetic data. */
 function mulberry32(seed: number) {

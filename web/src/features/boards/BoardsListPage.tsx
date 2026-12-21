@@ -62,6 +62,7 @@ import {
   filterBoards,
   PRESET_LABELS,
   SCOPE_OPTIONS,
+  tileGridStyle,
 } from "./board_model";
 import { ArchiveBoardDialog } from "./ArchiveBoardDialog";
 
@@ -306,18 +307,23 @@ export function BoardsListPage({
                       </p>
                     </div>
 
-                    <div aria-hidden="true" className="grid grid-cols-12 gap-0.5">
-                      {row.composition?.slice(0, 6).map((t) => (
-                        <span
-                          key={t.id}
-                          style={{ gridColumn: `${t.layout.x + 1}/ span ${t.layout.w}` }}
-                          className={
-                            "h-1 rounded-full " +
-                            (t.kind === "artifact" ? "bg-blue-weaker" : "bg-trans-10")
-                          }
-                        />
-                      ))}
-                    </div>
+                    {row.composition?.length ? (
+                      <div
+                        aria-hidden="true"
+                        className="grid max-h-12 auto-rows-[2px] grid-cols-12 gap-px overflow-hidden"
+                      >
+                        {row.composition.map((t) => (
+                          <span
+                            className={
+                              "rounded-xs " +
+                              (t.kind === "artifact" ? "bg-interactive-weak" : "bg-trans-20")
+                            }
+                            key={t.id}
+                            style={tileGridStyle(t.layout)}
+                          />
+                        ))}
+                      </div>
+                    ) : null}
                     <footer className="flex items-center justify-between gap-2 border-trans-10 border-t pt-2.5 text-2xs text-tertiary tabular-nums">
                       <span className="inline-flex items-center gap-1">
                         <LayoutGridIcon aria-hidden="true" className="size-3" />

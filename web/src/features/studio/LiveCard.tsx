@@ -7,6 +7,7 @@ import {
 import { type CardHost, CrystalBoxCard, type ViewEditPatch } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
+import { copyText } from "#/lib/clipboard";
 import { downloadText } from "#/lib/download";
 import { errorText } from "#/lib/errors";
 import {
@@ -117,6 +118,7 @@ export function LiveCard({
         onError: (error) => setActionError(errorText(error) ?? "导出 CSV 失败"),
       });
     },
+    copyText,
     compareBaseline: (signal) => fetchBaseline(payload.run_id, signal),
     handoff: onAskAgent,
     drilldown: payload.can_drilldown ? (cell) => setDrill({ payload, cell }) : undefined,

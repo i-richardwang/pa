@@ -149,7 +149,7 @@ export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
       async (_req, rt) => {
         try {
           rt.db.prepare("SELECT 1").get();
-          await rt.kernel.ready();
+          await rt.kernel.publications.ready();
           return Response.json({ ok: true });
         } catch {
           return Response.json({ ok: false }, { status: 503 });

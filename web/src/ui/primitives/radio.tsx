@@ -28,7 +28,7 @@ export function RadioGroup<Value>({
   );
 }
 
-export function Radio({ className, ...props }: RadioPrimitive.Root.Props): React.ReactElement {
+function Radio({ className, ...props }: RadioPrimitive.Root.Props): React.ReactElement {
   return (
     <RadioPrimitive.Root
       className={(state) =>

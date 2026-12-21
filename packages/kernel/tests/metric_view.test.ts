@@ -1,27 +1,18 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import {
-  classifyPinIntent,
-  pinsForIntent,
-  buildExploreGuide,
-  compileHybridUnit,
-  composeView,
-  crystallize,
-  defineCatalog,
-  executeUnit,
-  extractPolicy,
-  formatHybridUnit,
-  logicDigest,
-  NarrativeReportSchema,
-  parseUnit,
-  typeCheck,
-  unfold,
-  UnitRegistry,
-  ViewSpecSchema,
-  type AnalysisUnit,
-  type ExecuteInput,
-  type ViewSpec,
-} from "../src/index.ts";
+import { classifyPinIntent, pinsForIntent } from "../src/protocol/console.ts";
+import { buildExploreGuide } from "../src/engine/instructions.ts";
+import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
+import { composeView } from "../src/engine/view.ts";
+import { crystallize, unfold, UnitRegistry } from "../src/engine/lifecycle.ts";
+import { defineCatalog } from "../src/engine/catalog.ts";
+import { executeUnit, type ExecuteInput } from "../src/engine/executor.ts";
+import { extractPolicy } from "../src/engine/policy.ts";
+import { logicDigest } from "../src/engine/digest.ts";
+import { NarrativeReportSchema } from "../src/protocol/card.ts";
+import { parseUnit, type AnalysisUnit } from "../src/engine/ir.ts";
+import { typeCheck } from "../src/engine/type_checker.ts";
+import { ViewSpecSchema, type ViewSpec } from "../src/protocol/view_spec.ts";
 import { buildFixture, plain, retention18mUnit, VIEWERS } from "./fixture.ts";
 
 const fx = await buildFixture();

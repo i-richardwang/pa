@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { encodeCsv } from "../src/csv.ts";
+import { encodeCsv } from "../src/protocol/csv.ts";
 
 test("CSV quotes multiline cells and neutralizes formulas without changing negative numbers", () => {
   assert.equal(

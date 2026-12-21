@@ -3,7 +3,6 @@ import type { AdminUser, KernelOrgDirectoryView, PrincipalView } from "@pa/kerne
 import { useQuery } from "@tanstack/react-query";
 import { KeyRoundIcon, PlusIcon, ShieldIcon, UserCheckIcon, UserXIcon } from "lucide-react";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
-import { formatSensitiveScope } from "#/features/auth";
 import { errorText } from "#/lib/errors";
 import { type GrantableSensitivity, usersQueryOptions } from "#/queries";
 import {
@@ -206,8 +205,7 @@ export function UsersPanel({
                 const sensitiveLabels = user.implicit_all_sensitivities
                   ? ["管理员默认拥有全部敏感域和实名明细权限"]
                   : user.sensitiveScopes.map(
-                      (id) =>
-                        sensitivities.find((d) => d.id === id)?.title ?? formatSensitiveScope(id),
+                      (id) => sensitivities.find((d) => d.id === id)?.title ?? id,
                     );
                 if (user.allowDrilldown && !user.implicit_all_sensitivities)
                   sensitiveLabels.push("实名明细");

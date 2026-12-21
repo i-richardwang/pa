@@ -672,8 +672,8 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     assert.equal(afterRejoinSent.includes(rejoinRunA!), false, afterRejoinSent);
     assert.ok(afterRejoinSent.includes("Org B 独立结果"));
 
-    // P0-1 (pre-0011 migrated session): rows written under 0010 (context_turn_ids_json = NULL,
-    // with context_turn_id = 0 on the Org B turn and NULL on the All rejoin turn) MUST fail closed
+    // Rows written under 0010 (context_turn_ids_json = NULL, with context_turn_id = 0 on the
+    // Org B turn and NULL on the All rejoin turn) MUST fail closed
     // conservatively once Org A's run fails so unproven rejoin summaries never reach UI or LLM.
     const migrated = scripted([
       () => [call("query", QUERY)],
@@ -756,12 +756,12 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
 
 test("a card handoff reaches the model as its identifiers only", () =>
   withKernel(async ({ service, db }) => {
-    const run = await service.runAlgebraicQuery(admin, {
+    const run = await service.queries.runAlgebraicQuery(admin, {
       metrics: ["headcount_by_org"],
       clock: "2026-10",
     });
     assert.ok(run.ok);
-    const handoff = agentHandoff(await service.getCrystalPayload(admin, run.payload.run_id));
+    const handoff = agentHandoff(await service.views.getCrystalPayload(admin, run.payload.run_id));
     assert.deepEqual(Object.keys(handoff).sort(), [
       "clock",
       "params",
@@ -1250,7 +1250,7 @@ test("cards a turn references outlive run GC and vintage changes while session l
       );
       assert.ok(ofType(failed, "error").length);
     }
-    const stray = await service.runAlgebraicQuery(analystA, { ...QUERY, clock: "2026-11" });
+    const stray = await service.queries.runAlgebraicQuery(analystA, { ...QUERY, clock: "2026-11" });
     assert.ok(stray.ok);
     db.prepare("UPDATE kernel_run SET expires_at='2000-01-01T00:00:00.000Z'").run();
     new KernelStore(db).purgeExpiredRuns();
@@ -1271,16 +1271,16 @@ test("cards a turn references outlive run GC and vintage changes while session l
     assert.equal(card.payload.run_id, run_id);
 
     // Past its TTL and on an earlier publication, the referenced card still serves every action.
-    assert.equal((await service.exportCsv(analystA, { run_id })).row_count, 1);
+    assert.equal((await service.queries.exportCsv(analystA, { run_id })).row_count, 1);
     assert.equal(
-      (await service.saveViewByIntent(analystA, { run_id, intent: "snapshot" })).vintage_pin
+      (await service.views.saveViewByIntent(analystA, { run_id, intent: "snapshot" })).vintage_pin
         .publication_version,
       VINTAGE_1,
     );
-    const replayed = await service.rerunCard(analystA, { run_id });
+    const replayed = await service.queries.rerunCard(analystA, { run_id });
     assert.ok(replayed.ok);
     assert.equal(replayed.payload.publication_version, VINTAGE_1);
-    const latest = await service.rerunCard(analystA, { run_id, pin_mode: "latest" });
+    const latest = await service.queries.rerunCard(analystA, { run_id, pin_mode: "latest" });
     assert.ok(latest.ok);
     assert.equal(latest.payload.publication_version, VINTAGE_2);
     const followUp = scripted([() => [say("已接手。")]]);
@@ -1314,7 +1314,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
     );
     const session_id = sessionOf(events);
     const [cardId, referenceId] = ofType(events, "done")[0]!.run_ids as [string, string];
-    const card = await service.getCrystalPayload(admin, cardId);
+    const card = await service.views.getCrystalPayload(admin, cardId);
     assert.equal(card.comparison?.reference_run_id, referenceId);
     type Stored = Record<string, string | number | null>;
     const read = (from: SqliteDatabase, sql: string, ...args: string[]) =>
@@ -1409,7 +1409,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
         packageDir: join(dir, "package"),
         dataDir: join(dir, "data"),
       });
-      const restored = await upgraded.getCrystalPayload(admin, cardId);
+      const restored = await upgraded.views.getCrystalPayload(admin, cardId);
       assert.deepEqual(restored, card);
       const reopened = await agentFor(upgraded, legacy, provider).getSession(admin, session_id);
       const shown = reopened?.turns.at(-1)?.cards;
@@ -1417,10 +1417,10 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
       assert.ok(shown[0] && !shown[0].unavailable);
       assert.deepEqual(shown[0].payload, card);
       assert.equal(
-        (await upgraded.exportCsv(admin, { run_id: cardId })).row_count,
+        (await upgraded.queries.exportCsv(admin, { run_id: cardId })).row_count,
         card.rows.length,
       );
-      const rerun = await upgraded.rerunCard(admin, { run_id: cardId, compare_to: "mom" });
+      const rerun = await upgraded.queries.rerunCard(admin, { run_id: cardId, compare_to: "mom" });
       assert.ok(rerun.ok);
       assert.deepEqual(rerun.payload.comparison?.deltas, card.comparison?.deltas);
     } finally {

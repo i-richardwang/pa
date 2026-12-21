@@ -1,27 +1,23 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { alignComparison, quantitiesCompatible } from "../src/protocol/comparison.ts";
+import { classifyPinIntent, pinsForIntent } from "../src/protocol/console.ts";
+import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
+import { compileMetricRevision } from "../src/engine/metric_revision.ts";
+import { composeView } from "../src/engine/view.ts";
 import {
-  alignComparison,
-  classifyPinIntent,
-  compileHybridUnit,
-  compileMetricRevision,
-  composeView,
   diffFrames,
-  executeUnit,
-  formatHybridUnit,
   frameOfView,
   frameToViewSpec,
-  KernelError,
-  pinsForIntent,
-  quantitiesCompatible,
   QueryFrameSchema,
   transformFrame,
-  UnitRegistry,
-  type AnalysisUnit,
-  type CrystalBoxPayload,
-  type QuantityKind,
-  type ViewSpec,
-} from "../src/index.ts";
+} from "../src/engine/frame.ts";
+import { executeUnit } from "../src/engine/executor.ts";
+import { KernelError, type QuantityKind } from "../src/protocol/types.ts";
+import { UnitRegistry } from "../src/engine/lifecycle.ts";
+import type { AnalysisUnit } from "../src/engine/ir.ts";
+import type { CrystalBoxPayload } from "../src/protocol/card.ts";
+import type { ViewSpec } from "../src/protocol/view_spec.ts";
 import { buildFixture, VIEWERS } from "./fixture.ts";
 
 const fx = await buildFixture();
@@ -143,8 +139,6 @@ test("律 2 · 查询变换保持坐标闭包，只继承仍有效的排序", ()
     domain: "规模",
     space: "official",
     presentation: { default_view: "table" },
-    assertions: [],
-    invariants: [],
     metrics: [ref],
     group_by: ["org_name"],
     filters,
@@ -267,7 +261,7 @@ test("律 3 · 五个变化轴的任意组合都能生成精确标签", () => {
   );
 });
 
-test("律 4 · 空集、量纲、时点拓扑与遮蔽约束逐对成立", async () => {
+test("律 4 · 空集、量纲、时点拓扑与隐藏约束逐对成立", async () => {
   const unit = compileHybridUnit({
     ...certified,
     id: "population",

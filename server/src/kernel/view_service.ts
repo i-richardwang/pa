@@ -26,13 +26,7 @@ import type { AuditService } from "./audit_service.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
-import {
-  type ArtifactRunResult,
-  artifactRunInput,
-  relativeClock,
-  saveArtifactInput,
-  saveViewInput,
-} from "./inputs.ts";
+import { artifactRunInput, relativeClock, saveArtifactInput, saveViewInput } from "./inputs.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import { frozenClock, resolveFixedClock } from "./query.ts";
 import type {
@@ -91,7 +85,7 @@ function savedClockPin({ clock_pin: pin }: KernelArtifactRecord): SavedArtifactS
     : { mode: "fixed", spec: frozenClock(pin.clock_spec, pin.resolved_points) };
 }
 
-export function personalId(base: string): string {
+function personalId(base: string): string {
   return `${base.slice(0, 40)}_${randomBytes(4).toString("hex")}`;
 }
 
@@ -577,47 +571,33 @@ export class ViewService {
     return isArtifactFullyLocked(artifact) && this.store.shownOnLiveBoard(artifact.id);
   }
 
-  async upgradeArtifact(
-    p: Principal,
-    id: string,
-    run: (id: string) => Promise<ArtifactRunResult>,
-    envelope: ExecutionEnvelope = {},
-  ) {
-    const entry = { action: "artifact_upgrade", target_id: id };
-    return this.audit.audited(p, envelope, entry, async () => {
-      const a = this.requireArtifact(p, id);
-      if (a.owner_id !== p.userId || a.archived_at)
-        throw kernelErrors.forbidden("仅所有者可升级有效视图");
-      const result = await run(id);
-      if (!result.ok) throw kernelErrors.diagnostics("无法升级", result.diagnostics);
-      const { payload } = result;
-      const value = this.atomic(() => {
-        const live = this.requireArtifact(p, id);
-        if (live.updated_at !== a.updated_at || live.archived_at)
-          throw kernelErrors.conflict("视图已变化，请刷新");
-        if (this.frozenOnBoard(live))
-          throw kernelErrors.conflict(
-            "此视图已作为定格快照用于看板，请在对应看板中升级以保留其他看板的版本",
-          );
-        return this.upgrade(
-          p,
-          a,
-          payload,
-          { visibility: a.visibility, preset: "dashboard" },
-          false,
-          true,
-          true,
+  /** The caller's own live view, as an in-place upgrade starts from it. */
+  requireOwnedArtifact(p: Principal, id: string) {
+    const artifact = this.requireArtifact(p, id);
+    if (artifact.owner_id !== p.userId || artifact.archived_at)
+      throw kernelErrors.forbidden("仅所有者可升级有效视图");
+    return artifact;
+  }
+
+  /** Moves `artifact`'s pins to the run in `payload`, unless it changed since `artifact` was read. */
+  upgradeArtifact(p: Principal, artifact: KernelArtifactRecord, payload: CrystalBoxPayload) {
+    return this.atomic(() => {
+      const live = this.requireArtifact(p, artifact.id);
+      if (live.updated_at !== artifact.updated_at || live.archived_at)
+        throw kernelErrors.conflict("视图已变化，请刷新");
+      if (this.frozenOnBoard(live))
+        throw kernelErrors.conflict(
+          "此视图已作为定格快照用于看板，请在对应看板中升级以保留其他看板的版本",
         );
-      });
-      return {
-        value,
-        audit: {
-          run_id: payload.run_id,
-          unit_id: payload.unit_id,
-          unit_version: payload.unit_version,
-          publication_version: payload.publication_version,
-        },
-      };
+      return this.upgrade(
+        p,
+        artifact,
+        payload,
+        { visibility: artifact.visibility, preset: "dashboard" },
+        false,
+        true,
+        true,
+      );
     });
   }
 

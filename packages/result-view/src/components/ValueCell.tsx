@@ -3,7 +3,7 @@ import { LockKeyhole } from "lucide-react";
 import { formatMeasureValue } from "../compiler/format.ts";
 import type { CrystalDrillCell } from "../card_host.ts";
 
-export const SUPPRESSED_TITLE = "样本量低于匿名保护阈值，已隐藏";
+export const SUPPRESSED_TITLE = "样本量低于隐私保护阈值，已隐藏";
 export function ValueCell({
   cell,
   column,

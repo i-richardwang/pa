@@ -62,17 +62,10 @@ export const SHELL_SHORTCUTS = [
   },
   {
     id: "toggle_sidebar",
-    key: "[",
-    primaryModifier: false,
-    withinEditable: false,
-    description: "收起 / 展开侧栏",
-  },
-  {
-    id: "toggle_sidebar_mod",
     key: "b",
     primaryModifier: true,
     withinEditable: false,
-    description: "收起 / 展开侧栏（备选）",
+    description: "收起 / 展开侧栏",
   },
   {
     id: "shortcuts_help",
@@ -102,7 +95,7 @@ export function visibleNavItems(isAdmin: boolean): NavEntry[] {
   return visibleNavGroups(isAdmin).flatMap((group) => group.items);
 }
 
-export function isNavPathActive(pathname: string, targetPath: string): boolean {
+function isNavPathActive(pathname: string, targetPath: string): boolean {
   const current = normalizePathname(pathname);
   const target = normalizePathname(targetPath);
   if (current === target) return true;
@@ -110,13 +103,11 @@ export function isNavPathActive(pathname: string, targetPath: string): boolean {
   return current.startsWith(`${target}/`);
 }
 
-function matchNavEntry(pathname: string, isAdmin = true): NavEntry | undefined {
-  return visibleNavItems(isAdmin).find((entry) => isNavPathActive(pathname, entry.path));
-}
-
-export function resolveNavPath(pathname: string, isAdmin: boolean): ShellRoutePath {
-  const matched = matchNavEntry(pathname, isAdmin);
-  return matched ? matched.path : SHELL_PATHS.boards;
+/** The one entry to highlight: the most specific path the location sits under. */
+export function activeNavPath(pathname: string, paths: readonly string[]): string | undefined {
+  return paths
+    .filter((path) => isNavPathActive(pathname, path))
+    .sort((a, b) => b.length - a.length)[0];
 }
 
 export function routeTitle(

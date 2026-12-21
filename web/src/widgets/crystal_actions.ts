@@ -118,19 +118,18 @@ export function extractErrorMessage(error: unknown, fallback: string): string {
 export async function handOffToAgent(
   host: CrystalActionHost,
   handoff: CrystalAgentHandoff,
-  clipboard: Pick<Clipboard, "writeText"> | undefined,
+  copy: (text: string) => Promise<boolean>,
 ): Promise<"sent" | "copied"> {
   const text = agentHandoffPrompt(handoff);
   if (host.getHostCapabilities()?.message && host.sendMessage) {
     const sent = await host.sendMessage({ role: "user", content: [{ type: "text", text }] });
     if (!sent.isError) return "sent";
   }
-  if (!clipboard) throw new Error("当前客户端无法发送消息，也无法写入剪贴板。");
-  await clipboard.writeText(text);
+  if (!(await copy(text))) throw new Error("当前客户端无法发送消息，也无法写入剪贴板。");
   return "copied";
 }
 
-export function browserDownload(csv: CsvExportResult, browser: BrowserDownload): void {
+function browserDownload(csv: CsvExportResult, browser: BrowserDownload): void {
   const href = browser.url.createObjectURL(new Blob([csv.content], { type: csv.mime_type }));
   const link = browser.document.createElement("a");
   link.href = href;

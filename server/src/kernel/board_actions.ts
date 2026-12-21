@@ -52,7 +52,7 @@ export async function manageBoard(
   p: Principal,
   boards: KernelBoardService,
   raw: unknown,
-  envelope: ExecutionEnvelope,
+  envelope: ExecutionEnvelope = {},
 ) {
   const input = boardInput.parse(raw);
   const { action, board_id: id, title, description } = input;
@@ -61,7 +61,7 @@ export async function manageBoard(
   if (action === "freeze_report") return boards.freezeAsReport(p, id!, envelope);
   if (action === "create" && !title) throw kernelErrors.validation("须指定看板标题");
   const entry = action === "create" ? { action: "board_create" } : { action: "board_update" };
-  return kernel.audited(p, envelope, { ...entry, target_id: id }, async () => {
+  return kernel.audit.audited(p, envelope, { ...entry, target_id: id }, async () => {
     const board = action === "add_tile" ? await boards.get(p, id!) : undefined;
     if (board && board.owner !== "self") throw kernelErrors.forbidden("只有看板所有者可以添加瓦片");
     const preset = board?.preset ?? input.preset ?? "dashboard",
@@ -77,7 +77,7 @@ export async function manageBoard(
       if (t.run_id)
         saves.set(t.run_id, await kernel.views.prepareTile(p, t.run_id, visibility, preset));
       if (t.view_id)
-        boards.checkArtifact(await kernel.getArtifact(p, t.view_id), visibility, preset);
+        boards.checkArtifact(await kernel.views.getArtifact(p, t.view_id), visibility, preset);
     }
     const target = kernel.views.atomic(() => {
       for (const t of additions) {

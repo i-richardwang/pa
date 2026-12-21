@@ -3,7 +3,7 @@ import { mergeProps } from "@base-ui/react/merge-props";
 import type * as React from "react";
 import { cn } from "#/lib/cn";
 
-export type TextareaProps = React.ComponentPropsWithoutRef<"textarea"> &
+type TextareaProps = React.ComponentPropsWithoutRef<"textarea"> &
   React.RefAttributes<HTMLTextAreaElement> & {
     unstyled?: boolean;
   };

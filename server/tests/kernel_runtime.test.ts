@@ -95,7 +95,7 @@ function persistedText(db: SqliteDatabase): string {
 }
 
 const certified = (service: KernelService, p: Principal, clock: unknown = "2026-10") =>
-  service.runAlgebraicQuery(p, { metrics: ["headcount_by_org"], clock });
+  service.queries.runAlgebraicQuery(p, { metrics: ["headcount_by_org"], clock });
 
 const byDepartment = {
   title: "部门在职人数",
@@ -296,12 +296,12 @@ test("an artifact recorded before views reads and replays as the view of its met
     db.prepare(
       "UPDATE kernel_artifact SET view_spec_json = NULL, logic_pin_json = ? WHERE id = ?",
     ).run(JSON.stringify(pin), id);
-    const artifact = await service.getArtifact(admin, id);
+    const artifact = await service.views.getArtifact(admin, id);
     assert.deepEqual(artifact.view_spec.metrics, [
       { unit_id: metric.id, version: metric.version, params: {} },
     ]);
     assert.equal(availableDrift(artifact.drift).closure?.status, "current");
-    const replayed = ok(await service.runArtifactCard(admin, { artifact_id: id }));
+    const replayed = ok(await service.queries.runArtifactCard(admin, { artifact_id: id }));
     assert.deepEqual(plain(replayed.rows), plain(run.rows));
     assert.deepEqual(replayed.resolved_pins.logic, {
       mode: "pinned",
@@ -445,9 +445,9 @@ test("query runs certified, derived and draft metrics with RLS, diff and JSON-st
       { department_id: "D21", headcount: null },
     ]);
     assert.equal(draft.meta.suppressed_cell_count, 1);
-    const stored = await service.getCrystalPayload(admin, draft.run_id);
+    const stored = await service.views.getCrystalPayload(admin, draft.run_id);
     assert.equal(CrystalBoxPayloadSchema.parse(stored).hybrid_unit.steps.length, 2);
-    await rejectsWith(service.getCrystalPayload(analystA, draft.run_id), 404, "NOT_FOUND");
+    await rejectsWith(service.views.getCrystalPayload(analystA, draft.run_id), 404, "NOT_FOUND");
     const audits = auditRows(db, "query");
     assert.equal(audits.length, 5);
     assert.ok(audits.every((a) => a.outcome === "ok" && a.run_id));
@@ -524,7 +524,10 @@ test("metric definitions and queries return actionable governance diagnostics in
     ]);
     assert.deepEqual(
       codes(
-        await service.runAlgebraicQuery(admin, { metrics: ["missing_unit"], clock: "2026-10" }),
+        await service.queries.runAlgebraicQuery(admin, {
+          metrics: ["missing_unit"],
+          clock: "2026-10",
+        }),
       ),
       ["REFERENCE_UNKNOWN"],
     );
@@ -538,7 +541,7 @@ test("metric definitions and queries return actionable governance diagnostics in
 test("inspectRecords enforces every drilldown gate, RLS and cell filters without caching rows", () =>
   withKernel(async ({ service, db, publish }) => {
     const run = ok(await certified(service, admin));
-    const page = await service.inspectRecords(admin, {
+    const page = await service.drilldown.inspectRecords(admin, {
       run_id: run.run_id,
       cell_coordinates: { org_name: "Org A" },
       limit: 4,
@@ -551,7 +554,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     );
     assert.ok(page.columns.some((c) => c.key === "employee_name"));
     assert.ok(page.columns.some((c) => c.key === "perf_rating"));
-    const next = await service.inspectRecords(admin, {
+    const next = await service.drilldown.inspectRecords(admin, {
       run_id: run.run_id,
       cell_coordinates: { org_name: "Org A" },
       limit: 4,
@@ -560,7 +563,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     assert.deepEqual([next.rows.map((r) => r.employee_id), next.has_more], [["E07", "E08"], false]);
 
     const deptRun = ok(await certified(service, detailD11));
-    const scoped = await service.inspectRecords(detailD11, {
+    const scoped = await service.drilldown.inspectRecords(detailD11, {
       run_id: deptRun.run_id,
       cell_coordinates: { org_name: "Org A" },
     });
@@ -570,7 +573,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     );
     assert.ok(!scoped.columns.some((c) => c.key === "perf_rating"));
     await rejectsWith(
-      service.inspectRecords(admin, {
+      service.drilldown.inspectRecords(admin, {
         run_id: deptRun.run_id,
         cell_coordinates: { org_name: "Org A" },
       }),
@@ -579,7 +582,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     );
     const analystRun = ok(await certified(service, analystA));
     await rejectsWith(
-      service.inspectRecords(analystA, {
+      service.drilldown.inspectRecords(analystA, {
         run_id: analystRun.run_id,
         cell_coordinates: { org_name: "Org A" },
       }),
@@ -587,17 +590,20 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
       "PII_UNAUTHORIZED",
     );
     await rejectsWith(
-      service.inspectRecords(admin, { run_id: run.run_id, cell_coordinates: { job_level: "P5" } }),
+      service.drilldown.inspectRecords(admin, {
+        run_id: run.run_id,
+        cell_coordinates: { job_level: "P5" },
+      }),
       400,
       "VALIDATION_ERROR",
     );
     await rejectsWith(
-      service.inspectRecords(admin, { run_id: run.run_id, cell_coordinates: {} }),
+      service.drilldown.inspectRecords(admin, { run_id: run.run_id, cell_coordinates: {} }),
       400,
       "VALIDATION_ERROR",
     );
     await rejectsWith(
-      service.inspectRecords(admin, {
+      service.drilldown.inspectRecords(admin, {
         run_id: run.run_id,
         cell_coordinates: { org_name: "Org Z" },
       }),
@@ -605,7 +611,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
       "NOT_FOUND",
     );
     await rejectsWith(
-      service.inspectRecords(admin, {
+      service.drilldown.inspectRecords(admin, {
         run_id: run.run_id,
         cell_coordinates: { org_name: "Org A" },
         limit: 101,
@@ -616,7 +622,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
 
     const deptCells = ok(await defineAndQuery(service, admin, byDepartment, "2026-10"));
     await rejectsWith(
-      service.inspectRecords(admin, {
+      service.drilldown.inspectRecords(admin, {
         run_id: deptCells.run_id,
         cell_coordinates: { department_id: "D21" },
       }),
@@ -644,14 +650,14 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     );
     assert.equal(renamedDept.can_drilldown, true);
     await rejectsWith(
-      service.inspectRecords(admin, {
+      service.drilldown.inspectRecords(admin, {
         run_id: renamedDept.run_id,
         cell_coordinates: { dept: "D21" },
       }),
       403,
       "FORBIDDEN",
     );
-    const renamedD10 = await service.inspectRecords(admin, {
+    const renamedD10 = await service.drilldown.inspectRecords(admin, {
       run_id: renamedDept.run_id,
       cell_coordinates: { dept: "D10" },
     });
@@ -672,7 +678,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     );
     assert.equal(filteredAfterAgg.can_drilldown, false);
     await rejectsWith(
-      service.inspectRecords(admin, {
+      service.drilldown.inspectRecords(admin, {
         run_id: filteredAfterAgg.run_id,
         cell_coordinates: { department_id: "D10" },
       }),
@@ -680,20 +686,20 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
       "FORBIDDEN",
     );
     const series = ok(
-      await service.runAlgebraicQuery(admin, {
+      await service.queries.runAlgebraicQuery(admin, {
         metrics: ["headcount_by_org"],
         clock: { kind: "range", from: "2026-09", to: "2026-11", grain: "month" },
       }),
     );
     await rejectsWith(
-      service.inspectRecords(admin, {
+      service.drilldown.inspectRecords(admin, {
         run_id: series.run_id,
         cell_coordinates: { org_name: "Org A" },
       }),
       400,
       "VALIDATION_ERROR",
     );
-    const september = await service.inspectRecords(admin, {
+    const september = await service.drilldown.inspectRecords(admin, {
       run_id: series.run_id,
       cell_coordinates: { org_name: "Org A" },
       clock_label: "2026-09",
@@ -725,7 +731,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     );
     assert.equal(survey.can_drilldown, false);
     await rejectsWith(
-      service.inspectRecords(admin, {
+      service.drilldown.inspectRecords(admin, {
         run_id: survey.run_id,
         cell_coordinates: { org_name: "Org A" },
       }),
@@ -754,7 +760,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
     );
     assert.equal(plan.can_drilldown, false);
     await rejectsWith(
-      service.inspectRecords(admin, {
+      service.drilldown.inspectRecords(admin, {
         run_id: plan.run_id,
         cell_coordinates: { org_name: "Org A" },
       }),
@@ -764,7 +770,7 @@ test("inspectRecords enforces every drilldown gate, RLS and cell filters without
 
     await publish(VINTAGE_2);
     await rejectsWith(
-      service.inspectRecords(admin, {
+      service.drilldown.inspectRecords(admin, {
         run_id: run.run_id,
         cell_coordinates: { org_name: "Org A" },
       }),
@@ -825,26 +831,29 @@ test("crystallize is admin-only, lifts params and gates promotion on live assert
       ],
       validation_clock: "2026-10",
     });
-    await rejectsWith(service.crystallize(analystA, request(4)), 403, "FORBIDDEN");
-    const failing = await service.crystallize(admin, request(99));
+    await rejectsWith(service.units.crystallize(analystA, request(4)), 403, "FORBIDDEN");
+    const failing = await service.units.crystallize(admin, request(99));
     assert.equal(failing.ok, false);
     assert.ok(!failing.ok && failing.assertion_outcomes?.[0]?.passed === false);
     assert.deepEqual(
       codes(
-        await service.runAlgebraicQuery(admin, { metrics: ["level_headcount"], clock: "2026-10" }),
+        await service.queries.runAlgebraicQuery(admin, {
+          metrics: ["level_headcount"],
+          clock: "2026-10",
+        }),
       ),
       ["REFERENCE_UNKNOWN"],
     );
-    const sealed = await service.crystallize(admin, request(4));
+    const sealed = await service.units.crystallize(admin, request(4));
     assert.ok(sealed.ok, JSON.stringify(sealed));
     assert.deepEqual(
       sealed.params.map((p) => [p.name, p.type, p.default]),
       [["level", "string", "P5"]],
     );
-    const duplicate = await service.crystallize(admin, request(4));
+    const duplicate = await service.units.crystallize(admin, request(4));
     assert.ok(!duplicate.ok && duplicate.diagnostics[0]?.code === "LIFECYCLE_INVALID");
     const p6 = ok(
-      await service.runAlgebraicQuery(
+      await service.queries.runAlgebraicQuery(
         viewerB,
         { metrics: ["level_headcount"], clock: "2026-10" },
         { params: { level: "P6" } },
@@ -875,7 +884,7 @@ test("crystallize is admin-only, lifts params and gates promotion on live assert
 test("artifact storage pins logic, vintage and clock independently and re-runs pinned vs latest", () =>
   withKernel(async ({ service, publish, db }) => {
     const run = ok(await certified(service, admin));
-    const saved = await service.saveArtifact(admin, {
+    const saved = await service.views.saveArtifact(admin, {
       run_id: run.run_id,
       title: "组织在职人数",
       visibility: "shared",
@@ -908,14 +917,14 @@ test("artifact storage pins logic, vintage and clock independently and re-runs p
       clock_spec: { kind: "point", at: "2026-10" },
       resolved_points: ["2026-10"],
     });
-    const drift = async () => availableDrift((await service.getArtifact(admin, id)).drift);
+    const drift = async () => availableDrift((await service.views.getArtifact(admin, id)).drift);
     assert.deepEqual(
       [(await drift()).logic.status, (await drift()).vintage.status],
       ["current", "current"],
     );
 
     const draft = ok(await defineAndQuery(service, admin, byDepartment, "2026-10"));
-    const personal = await service.saveArtifact(admin, {
+    const personal = await service.views.saveArtifact(admin, {
       run_id: draft.run_id,
     });
     assert.match(personal.logic_pin.unit_id, /^m_[0-9a-f]{8}$/);
@@ -923,19 +932,19 @@ test("artifact storage pins logic, vintage and clock independently and re-runs p
     assert.equal(personal.logic_pin.unit_status, "draft");
     assert.equal(availableDrift(personal.drift).logic.status, "current");
 
-    const listed = await service.listArtifacts(analystA);
+    const listed = await service.views.listArtifacts(analystA);
     assert.deepEqual(
       listed.map((a) => [a.id, a.owner]),
       [[id, "shared"]],
     );
-    await rejectsWith(service.getArtifact(analystA, personal.id), 404, "NOT_FOUND");
-    await rejectsWith(service.archiveArtifact(analystA, id), 403, "FORBIDDEN");
-    const sharedRun = await service.runArtifactCard(analystA, {
+    await rejectsWith(service.views.getArtifact(analystA, personal.id), 404, "NOT_FOUND");
+    await rejectsWith(service.views.archiveArtifact(analystA, id), 403, "FORBIDDEN");
+    const sharedRun = await service.queries.runArtifactCard(analystA, {
       artifact_id: id,
     });
     assert.deepEqual(plain(ok(sharedRun).rows), [{ org_name: "Org A", headcount: 6 }]);
 
-    const v2 = await service.crystallize(admin, {
+    const v2 = await service.units.crystallize(admin, {
       query: { ...HEADCOUNT_V2 },
       id: "headcount_by_org",
       title: "在职人数（按组织）",
@@ -958,12 +967,12 @@ test("artifact storage pins logic, vintage and clock independently and re-runs p
       ["drifted", "current"],
     );
     const pinned = ok(
-      await service.runArtifactCard(admin, {
+      await service.queries.runArtifactCard(admin, {
         artifact_id: id,
       }),
     );
     const latest = ok(
-      await service.runArtifactCard(admin, {
+      await service.queries.runArtifactCard(admin, {
         artifact_id: id,
         pin_mode: "latest",
       }),
@@ -977,22 +986,22 @@ test("artifact storage pins logic, vintage and clock independently and re-runs p
       ["drifted", "drifted"],
     );
     const replayed = ok(
-      await service.runArtifactCard(admin, {
+      await service.queries.runArtifactCard(admin, {
         artifact_id: id,
       }),
     );
     assert.deepEqual([replayed.unit_version, replayed.publication_version], ["1", VINTAGE_1]);
     const fresh = ok(
-      await service.runArtifactCard(admin, {
+      await service.queries.runArtifactCard(admin, {
         artifact_id: id,
         pin_mode: "latest",
       }),
     );
     assert.equal(fresh.publication_version, VINTAGE_2);
 
-    const archived = await service.archiveArtifact(admin, id);
+    const archived = await service.views.archiveArtifact(admin, id);
     assert.equal(archived.archived, true);
-    const after = await service.listArtifacts(analystA);
+    const after = await service.views.listArtifacts(analystA);
     assert.deepEqual(after, []);
 
     const derivedRun = ok(
@@ -1006,15 +1015,15 @@ test("artifact storage pins logic, vintage and clock independently and re-runs p
         "2026-10",
       ),
     );
-    const sharedDerived = await service.saveArtifact(admin, {
+    const sharedDerived = await service.views.saveArtifact(admin, {
       run_id: derivedRun.run_id,
       title: "共享派生口径",
       visibility: "shared",
     });
-    const peerDrift = await service.getArtifact(analystA, sharedDerived.id);
+    const peerDrift = await service.views.getArtifact(analystA, sharedDerived.id);
     assert.equal(availableDrift(peerDrift.drift).logic.status, "current");
     const peerRun = ok(
-      await service.runArtifactCard(analystA, {
+      await service.queries.runArtifactCard(analystA, {
         artifact_id: sharedDerived.id,
       }),
     );
@@ -1118,14 +1127,14 @@ test("output grain and drill lineage are enforced statically and by a live suppo
     assert.ok(deptsOnly.rows.every((r) => !r.department_id?.suppressed));
     assert.equal(deptsOnly.can_drilldown, true);
     await rejectsWith(
-      service.inspectRecords(admin, {
+      service.drilldown.inspectRecords(admin, {
         run_id: deptsOnly.run_id,
         cell_coordinates: { department_id: "D21" },
       }),
       403,
       "FORBIDDEN",
     );
-    const d10 = await service.inspectRecords(admin, {
+    const d10 = await service.drilldown.inspectRecords(admin, {
       run_id: deptsOnly.run_id,
       cell_coordinates: { department_id: "D10" },
     });
@@ -1140,13 +1149,13 @@ test("output grain and drill lineage are enforced statically and by a live suppo
 test("artifact pins resolve independently and replay historical vintages", () =>
   withKernel(async ({ service, dir, publish }) => {
     const runArtifact = async (artifact_id: string, extra: Record<string, unknown> = {}) =>
-      ok(await service.runArtifactCard(admin, { artifact_id, ...extra }));
+      ok(await service.queries.runArtifactCard(admin, { artifact_id, ...extra }));
     const orgA = (r: { rows: KernelRow[] }) =>
       plain(r.rows).find((row) => row.org_name === "Org A")?.headcount;
     const save = async (extra: Record<string, unknown> = {}) => {
       const source = ok(await certified(service, admin));
       return (
-        await service.saveArtifact(admin, {
+        await service.views.saveArtifact(admin, {
           run_id: source.run_id,
           ...extra,
         })
@@ -1159,7 +1168,7 @@ test("artifact pins resolve independently and replay historical vintages", () =>
       clock_mode: "relative",
       relative_clock: { kind: "latest" },
     });
-    const v2 = await service.crystallize(admin, {
+    const v2 = await service.units.crystallize(admin, {
       query: { ...HEADCOUNT_V2 },
       id: "headcount_by_org",
       title: "在职人数（按组织）",
@@ -1404,7 +1413,7 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
     });
     assert.equal(promoted.structuredContent.ok, true, JSON.stringify(promoted));
     assert.equal(
-      (await service.listCertifiedUnits(admin)).find((u) => u.id === "headcount_copy")
+      (await service.units.listCertifiedUnits(admin)).find((u) => u.id === "headcount_copy")
         ?.primary_measure,
       "headcount",
     );
@@ -1425,7 +1434,7 @@ test("a fixed clock saved from latest is frozen and never drifts across publicat
   withKernel(async ({ service, publish }) => {
     const run = ok(await certified(service, admin, "latest"));
     assert.deepEqual(run.meta.clock_points, ["2026-11"]);
-    const saved = await service.saveArtifact(admin, {
+    const saved = await service.views.saveArtifact(admin, {
       run_id: run.run_id,
       vintage_mode: "latest",
     });
@@ -1433,7 +1442,7 @@ test("a fixed clock saved from latest is frozen and never drifts across publicat
     await publish(VINTAGE_2, { watermarks: { staff: "2026-12", survival: "2026-12" } });
     assert.deepEqual(ok(await certified(service, admin, "latest")).meta.clock_points, ["2026-12"]);
     const replay = ok(
-      await service.runArtifactCard(admin, {
+      await service.queries.runArtifactCard(admin, {
         artifact_id: saved.id,
       }),
     );
@@ -1446,21 +1455,21 @@ test("a fixed clock saved from latest is frozen and never drifts across publicat
 test("a cached Crystal payload is withheld once the caller's scope no longer covers it", () =>
   withKernel(async ({ service }) => {
     const run = ok(await certified(service, admin));
-    const payload = await service.getCrystalPayload(admin, run.run_id);
+    const payload = await service.views.getCrystalPayload(admin, run.run_id);
     assert.equal(payload.run_id, run.run_id);
     const demoted: Principal = {
       ...admin,
       role: "analyst",
       orgScope: { kind: "scoped", organizations: ["Org A"] },
     };
-    await rejectsWith(service.getCrystalPayload(demoted, run.run_id), 403, "FORBIDDEN");
+    await rejectsWith(service.views.getCrystalPayload(demoted, run.run_id), 403, "FORBIDDEN");
     const scoped = ok(await certified(service, analystA));
-    assert.ok(await service.getCrystalPayload(analystA, scoped.run_id));
+    assert.ok(await service.views.getCrystalPayload(analystA, scoped.run_id));
     const narrowed: Principal = {
       ...analystA,
       orgScope: { kind: "scoped", department_ids: ["D11"] },
     };
-    await rejectsWith(service.getCrystalPayload(narrowed, scoped.run_id), 403, "FORBIDDEN");
+    await rejectsWith(service.views.getCrystalPayload(narrowed, scoped.run_id), 403, "FORBIDDEN");
   }));
 
 test("workspace guide contains no catalog data", () =>
@@ -1474,8 +1483,8 @@ test("workspace guide contains no catalog data", () =>
 test("Crystal cards strip regression assertions and key drilldown by lineage dimensions", () =>
   withKernel(async ({ service }) => {
     const run = ok(await certified(service, admin));
-    const card = await service.getCrystalPayload(admin, run.run_id);
-    assert.equal(card.hybrid_unit.assertions, undefined);
+    const card = await service.views.getCrystalPayload(admin, run.run_id);
+    assert.equal("assertions" in card.hybrid_unit, false);
     const labelled = ok(
       await defineAndQuery(
         service,
@@ -1497,14 +1506,14 @@ test("Crystal cards strip regression assertions and key drilldown by lineage dim
         "2026-10",
       ),
     );
-    const payload = await service.getCrystalPayload(admin, labelled.run_id);
+    const payload = await service.views.getCrystalPayload(admin, labelled.run_id);
     assert.ok(payload.can_drilldown);
     assert.deepEqual(
       payload.columns.filter((c) => c.role === "dimension").map((c) => c.key),
       ["org_name", "org_label"],
     );
     assert.deepEqual(payload.drilldown_dimensions, ["org_name"]);
-    const page = await service.inspectRecords(admin, {
+    const page = await service.drilldown.inspectRecords(admin, {
       run_id: labelled.run_id,
       cell_coordinates: { org_name: "Org A" },
     });
@@ -1532,13 +1541,13 @@ test("historical replays read the catalog snapshotted into their publication", (
       r.columns.find((c) => c.key === "org_name")?.title;
     const run = ok(await certified(service, admin));
     assert.equal(title(run), "组织（发布快照）");
-    const saved = await service.saveArtifact(admin, {
+    const saved = await service.views.saveArtifact(admin, {
       run_id: run.run_id,
     });
     await publish(VINTAGE_3);
     assert.equal(title(ok(await certified(service, admin))), "组织");
     const replay = ok(
-      await service.runArtifactCard(admin, {
+      await service.queries.runArtifactCard(admin, {
         artifact_id: saved.id,
       }),
     );
@@ -1549,9 +1558,9 @@ test("historical replays read the catalog snapshotted into their publication", (
 test("artifact drift covers the logic closure: transitive callees and catalog rules", () =>
   withKernel(async ({ service, publish }) => {
     const drift = async (id: string) =>
-      availableDrift((await service.getArtifact(admin, id)).drift);
+      availableDrift((await service.views.getArtifact(admin, id)).drift);
     const save = async (result: CardResult) =>
-      (await service.saveArtifact(admin, { run_id: ok(result).run_id })).id;
+      (await service.views.saveArtifact(admin, { run_id: ok(result).run_id })).id;
     const rooted = await save(await certified(service, admin));
     const caller = await save(
       await defineAndQuery(
@@ -1569,7 +1578,7 @@ test("artifact drift covers the logic closure: transitive callees and catalog ru
         [(await drift(id)).logic.status, (await drift(id)).closure?.status],
         ["current", "current"],
       );
-    const v2 = await service.crystallize(admin, {
+    const v2 = await service.units.crystallize(admin, {
       query: { ...HEADCOUNT_V2 },
       id: "headcount_by_org",
       title: "在职人数（按组织）",
@@ -1593,7 +1602,7 @@ test("artifact drift covers the logic closure: transitive callees and catalog ru
       ["current", "current"],
     );
     const replayedCaller = ok(
-      await service.runArtifactCard(admin, {
+      await service.queries.runArtifactCard(admin, {
         artifact_id: caller,
       }),
     );
@@ -1608,7 +1617,7 @@ test("artifact drift covers the logic closure: transitive callees and catalog ru
     assert.equal((await drift(rooted)).closure?.status, "drifted");
     // Replaying pinned logic against a vintage whose catalog rule changed refuses silent drift.
     await rejectsWith(
-      service.runArtifactCard(admin, {
+      service.queries.runArtifactCard(admin, {
         artifact_id: rooted,
         vintage_override: "latest",
       }),
@@ -1635,7 +1644,7 @@ test("current governance tightenings block historical cards and replays, and wor
       ],
     };
     const v1Run = ok(await defineAndQuery(service, analystA, query, "2026-10"));
-    const saved = await service.saveArtifact(analystA, {
+    const saved = await service.views.saveArtifact(analystA, {
       run_id: v1Run.run_id,
     });
 
@@ -1648,8 +1657,8 @@ test("current governance tightenings block historical cards and replays, and wor
 
     const current = await defineAndQuery(service, analystA, query, "2026-10");
     assert.equal(current.ok, false);
-    await rejectsWith(service.getCrystalPayload(analystA, v1Run.run_id), 403, "FORBIDDEN");
-    const replay = await service.runArtifactCard(analystA, {
+    await rejectsWith(service.views.getCrystalPayload(analystA, v1Run.run_id), 403, "FORBIDDEN");
+    const replay = await service.queries.runArtifactCard(analystA, {
       artifact_id: saved.id,
     });
     assert.equal(replay.ok, false);
@@ -1674,7 +1683,7 @@ test("current governance tightenings block historical cards and replays, and wor
 
 test("0008_kernel_v33 upgrades existing 0007 databases additively and fails closed on legacy cached runs", () =>
   withKernel(async ({ dir, db, service }) => {
-    // Build a real pre-0008 database using only migrations 0001..0007, then upgrade to 0008.
+    // Build a real database using only migrations 0001..0007, then upgrade to 0008.
     const migSrc = fileURLToPath(new URL("../src/storage/migrations/", import.meta.url));
     const v0007Dir = join(dir, "mig_0007");
     await mkdir(v0007Dir, { recursive: true });
@@ -1706,17 +1715,17 @@ test("0008_kernel_v33 upgrades existing 0007 databases additively and fails clos
     db.prepare("UPDATE kernel_run SET viewer_json = NULL, content_key = NULL WHERE id = ?").run(
       run.run_id,
     );
-    await rejectsWith(service.getCrystalPayload(admin, run.run_id), 403, "FORBIDDEN");
+    await rejectsWith(service.views.getCrystalPayload(admin, run.run_id), 403, "FORBIDDEN");
     const fresh = ok(await certified(service, admin));
     assert.notEqual(fresh.run_id, run.run_id);
-    assert.equal((await service.getCrystalPayload(admin, fresh.run_id)).run_id, fresh.run_id);
+    assert.equal((await service.views.getCrystalPayload(admin, fresh.run_id)).run_id, fresh.run_id);
   }));
 
 test("un-snapshotted k_anonymity raise blocks cached cards, and mid-flight catalog drift blocks pinned save", () =>
   withKernel(async ({ dir, service, publish }) => {
     const run = ok(await certified(service, analystA));
     assert.deepEqual(plain(run.rows), [{ org_name: "Org A", headcount: 6 }]);
-    const savedBeforeDrift = await service.saveArtifact(analystA, {
+    const savedBeforeDrift = await service.views.saveArtifact(analystA, {
       run_id: run.run_id,
     });
 
@@ -1728,16 +1737,16 @@ test("un-snapshotted k_anonymity raise blocks cached cards, and mid-flight catal
 
     const fresh = ok(await certified(service, analystA));
     assert.equal(fresh.rows[0]?.headcount?.suppressed, true);
-    await rejectsWith(service.getCrystalPayload(analystA, run.run_id), 403, "FORBIDDEN");
+    await rejectsWith(service.views.getCrystalPayload(analystA, run.run_id), 403, "FORBIDDEN");
     await rejectsWith(
-      service.runArtifactCard(analystA, {
+      service.queries.runArtifactCard(analystA, {
         artifact_id: savedBeforeDrift.id,
       }),
       409,
       "CONFLICT",
     );
     const latestReplay = ok(
-      await service.runArtifactCard(analystA, {
+      await service.queries.runArtifactCard(analystA, {
         artifact_id: savedBeforeDrift.id,
         logic_override: "latest",
       }),
@@ -1754,7 +1763,7 @@ test("un-snapshotted k_anonymity raise blocks cached cards, and mid-flight catal
     delete (droppedPred.sources.staff as { default_predicate?: unknown }).default_predicate;
     await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(droppedPred));
     await rejectsWith(
-      service.saveArtifact(analystA, {
+      service.views.saveArtifact(analystA, {
         run_id: runBeforeRuleDrop.run_id,
         logic_mode: "pinned",
       }),
@@ -1811,7 +1820,7 @@ test("upgrading a 0007 database with legacy unpinned certified calls quarantines
       assert.equal(adminWs.quarantined_units?.length, 1);
       assert.equal(adminWs.quarantined_units?.[0]?.id, "legacy_unpinned_wrapper");
 
-      const legacyRun = await upgradedService.runAlgebraicQuery(admin, {
+      const legacyRun = await upgradedService.queries.runAlgebraicQuery(admin, {
         metrics: ["legacy_unpinned_wrapper"],
         clock: "2026-10",
       });
@@ -1843,7 +1852,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
       ],
     };
     const surveyRun = ok(await defineAndQuery(service, analystA, pulseByDept, "2026-10"));
-    const surveyArt = await service.saveArtifact(analystA, {
+    const surveyArt = await service.views.saveArtifact(analystA, {
       run_id: surveyRun.run_id,
     });
     const revokedSlice = structuredClone(CATALOG);
@@ -1854,9 +1863,13 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
         "STRICT_ANONYMOUS_GROUP_FORBIDDEN",
       ),
     );
-    await rejectsWith(service.getCrystalPayload(analystA, surveyRun.run_id), 403, "FORBIDDEN");
+    await rejectsWith(
+      service.views.getCrystalPayload(analystA, surveyRun.run_id),
+      403,
+      "FORBIDDEN",
+    );
     for (const extra of [{}, { logic_override: "latest" }]) {
-      const replay = await service.runArtifactCard(analystA, {
+      const replay = await service.queries.runArtifactCard(analystA, {
         artifact_id: surveyArt.id,
         ...extra,
       });
@@ -1875,12 +1888,16 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     await utimes(catPath, fixedTime, fixedTime);
     const suppressedNow = ok(await certified(service, analystA));
     assert.equal(suppressedNow.rows[0]?.headcount?.suppressed, true);
-    await rejectsWith(service.getCrystalPayload(analystA, sameMtimeRun.run_id), 403, "FORBIDDEN");
+    await rejectsWith(
+      service.views.getCrystalPayload(analystA, sameMtimeRun.run_id),
+      403,
+      "FORBIDDEN",
+    );
 
     // 3. Remapping table_ref inside the same vintage changes logicDigest and blocks silent pinned save/replay.
     await writeFile(catPath, JSON.stringify(CATALOG));
     const beforeRemap = ok(await certified(service, analystA));
-    const savedBeforeRemap = await service.saveArtifact(analystA, {
+    const savedBeforeRemap = await service.views.saveArtifact(analystA, {
       run_id: beforeRemap.run_id,
       logic_mode: "pinned",
     });
@@ -1892,7 +1909,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     remapped.sources.staff.table_ref = "staff_alt.parquet";
     await writeFile(catPath, JSON.stringify(remapped));
     await rejectsWith(
-      service.saveArtifact(analystA, {
+      service.views.saveArtifact(analystA, {
         run_id: beforeRemap.run_id,
         logic_mode: "pinned",
       }),
@@ -1900,7 +1917,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
       "CONFLICT",
     );
     await rejectsWith(
-      service.runArtifactCard(analystA, {
+      service.queries.runArtifactCard(analystA, {
         artifact_id: savedBeforeRemap.id,
       }),
       409,
@@ -1919,7 +1936,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
       .default_predicate;
     await writeFile(catPath, JSON.stringify(restrictedDeletedPred));
     await rejectsWith(
-      service.getCrystalPayload(analystA, withDefaultPred.run_id),
+      service.views.getCrystalPayload(analystA, withDefaultPred.run_id),
       403,
       "FORBIDDEN",
     );
@@ -1934,7 +1951,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     };
     await writeFile(catPath, JSON.stringify(addedRestrictedPred));
     await rejectsWith(
-      service.getCrystalPayload(analystA, afterPredRemoved.run_id),
+      service.views.getCrystalPayload(analystA, afterPredRemoved.run_id),
       403,
       "FORBIDDEN",
     );
@@ -1943,7 +1960,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     await writeFile(catPath, JSON.stringify(CATALOG));
     await publish("2026-10-v4", { catalog: CATALOG });
     const v4Survey = ok(await defineAndQuery(service, analystA, pulseByDept, "2026-10"));
-    const v4Art = await service.saveArtifact(analystA, {
+    const v4Art = await service.views.saveArtifact(analystA, {
       run_id: v4Survey.run_id,
       logic_mode: "pinned",
       vintage_mode: "pinned",
@@ -1956,9 +1973,9 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
         "REFERENCE_UNKNOWN",
       ),
     );
-    await rejectsWith(service.getCrystalPayload(analystA, v4Survey.run_id), 403, "FORBIDDEN");
+    await rejectsWith(service.views.getCrystalPayload(analystA, v4Survey.run_id), 403, "FORBIDDEN");
     for (const extra of [{}, { logic_override: "latest" }]) {
-      const replay = await service.runArtifactCard(analystA, {
+      const replay = await service.queries.runArtifactCard(analystA, {
         artifact_id: v4Art.id,
         ...extra,
       });
@@ -1970,9 +1987,9 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     raisedSnap.sources.staff.k_anonymity = 7;
     await publish("2026-10-v6", { catalog: raisedSnap });
     const v4Hc = ok(
-      await service.runArtifactCard(analystA, {
+      await service.queries.runArtifactCard(analystA, {
         artifact_id: (
-          await service.saveArtifact(analystA, {
+          await service.views.saveArtifact(analystA, {
             run_id: (
               await (async () => {
                 await publish("2026-10-v7", { catalog: CATALOG });
@@ -1988,7 +2005,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
       }),
     );
     assert.equal(v4Hc.rows[0]?.headcount?.suppressed, true);
-    const resaved = await service.saveArtifact(analystA, {
+    const resaved = await service.views.saveArtifact(analystA, {
       run_id: v4Hc.run_id,
       logic_mode: "pinned",
       vintage_mode: "pinned",
@@ -2015,7 +2032,11 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
         "SENSITIVITY_UNAUTHORIZED",
       ),
     );
-    await rejectsWith(service.getCrystalPayload(detailD11, countRun.run_id), 403, "FORBIDDEN");
+    await rejectsWith(
+      service.views.getCrystalPayload(detailD11, countRun.run_id),
+      403,
+      "FORBIDDEN",
+    );
 
     const restrictedDeptPath = structuredClone(CATALOG);
     (restrictedDeptPath.sources.staff.columns.dept_path as { sensitivity?: string[] }).sensitivity =
@@ -2026,7 +2047,11 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
         "SENSITIVITY_UNAUTHORIZED",
       ),
     );
-    await rejectsWith(service.getCrystalPayload(detailD11, countRun.run_id), 403, "FORBIDDEN");
+    await rejectsWith(
+      service.views.getCrystalPayload(detailD11, countRun.run_id),
+      403,
+      "FORBIDDEN",
+    );
 
     // Renaming a k-guarded source's entity_key in V2 fails closed on V1 historical replay (never leaks sub-k count).
     const guardedLeavers = structuredClone(CATALOG);
@@ -2041,7 +2066,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     };
     const leaverRun = ok(await defineAndQuery(service, analystA, leaverQuery, "2026-10"));
     assert.equal(leaverRun.rows[0]?.n?.suppressed, true);
-    const leaverArt = await service.saveArtifact(analystA, {
+    const leaverArt = await service.views.saveArtifact(analystA, {
       run_id: leaverRun.run_id,
       logic_mode: "pinned",
       vintage_mode: "pinned",
@@ -2069,9 +2094,13 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     } finally {
       v9dDuck.closeSync();
     }
-    await rejectsWith(service.getCrystalPayload(analystA, leaverRun.run_id), 403, "FORBIDDEN");
+    await rejectsWith(
+      service.views.getCrystalPayload(analystA, leaverRun.run_id),
+      403,
+      "FORBIDDEN",
+    );
     for (const extra of [{}, { logic_override: "latest" }]) {
-      const replay = await service.runArtifactCard(analystA, {
+      const replay = await service.queries.runArtifactCard(analystA, {
         artifact_id: leaverArt.id,
         ...extra,
       });
@@ -2131,7 +2160,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     await publish("2026-10-v10b", { catalog: CATALOG });
     const survQuery = { title: survivalUnit.title, steps: survivalUnit.steps };
     const survRunBefore = ok(await defineAndQuery(service, analystA, survQuery, "2026-10"));
-    const survArt = await service.saveArtifact(analystA, {
+    const survArt = await service.views.saveArtifact(analystA, {
       run_id: survRunBefore.run_id,
       logic_mode: "pinned",
       vintage_mode: "pinned",
@@ -2141,14 +2170,18 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
       restrictedSurvKey.sources.survival.columns.employee_id as { sensitivity?: string[] }
     ).sensitivity = ["restricted_perf"];
     await publish("2026-10-v11", { catalog: restrictedSurvKey });
-    await rejectsWith(service.getCrystalPayload(analystA, survRunBefore.run_id), 403, "FORBIDDEN");
+    await rejectsWith(
+      service.views.getCrystalPayload(analystA, survRunBefore.run_id),
+      403,
+      "FORBIDDEN",
+    );
     assert.ok(
       codes(await defineAndQuery(service, analystA, survQuery, "2026-10")).includes(
         "SENSITIVITY_UNAUTHORIZED",
       ),
     );
     for (const extra of [{}, { logic_override: "latest" }]) {
-      const replay = await service.runArtifactCard(analystA, {
+      const replay = await service.queries.runArtifactCard(analystA, {
         artifact_id: survArt.id,
         ...extra,
       });
@@ -2174,7 +2207,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     await writeFile(catPath, JSON.stringify(CATALOG));
     await publish("2026-10-v12", { catalog: CATALOG });
     const d11Hc = ok(await certified(service, detailD11));
-    const d11Art = await service.saveArtifact(detailD11, {
+    const d11Art = await service.views.saveArtifact(detailD11, {
       run_id: d11Hc.run_id,
       logic_mode: "pinned",
       vintage_mode: "pinned",
@@ -2198,9 +2231,9 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
       const next = structuredClone(CATALOG);
       mutate(next);
       await publish(`2026-10-${tag}`, { catalog: next });
-      await rejectsWith(service.getCrystalPayload(detailD11, d11Hc.run_id), 403, "FORBIDDEN");
+      await rejectsWith(service.views.getCrystalPayload(detailD11, d11Hc.run_id), 403, "FORBIDDEN");
       for (const extra of [{}, { logic_override: "latest" }]) {
-        const replay = await service.runArtifactCard(detailD11, {
+        const replay = await service.queries.runArtifactCard(detailD11, {
           artifact_id: d11Art.id,
           ...extra,
         });
@@ -2228,7 +2261,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     await publish("2026-10-slice-v1", { catalog: publicLevel });
     const sliceRun = ok(await defineAndQuery(service, detailD11, levelCounts, "2026-10"));
     assert.equal(sliceRun.rows.length, 2);
-    const sliceArt = await service.saveArtifact(detailD11, {
+    const sliceArt = await service.views.saveArtifact(detailD11, {
       run_id: sliceRun.run_id,
       logic_mode: "pinned",
       vintage_mode: "pinned",
@@ -2250,10 +2283,14 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
         ok(await defineAndQuery(service, detailD11, levelCounts, "2026-10")).rows,
         [],
       );
-      await rejectsWith(service.getCrystalPayload(detailD11, sliceRun.run_id), 403, "FORBIDDEN");
+      await rejectsWith(
+        service.views.getCrystalPayload(detailD11, sliceRun.run_id),
+        403,
+        "FORBIDDEN",
+      );
       for (const extra of [{}, { logic_override: "latest" }]) {
         const replay = ok(
-          await service.runArtifactCard(detailD11, {
+          await service.queries.runArtifactCard(detailD11, {
             artifact_id: sliceArt.id,
             ...extra,
           }),
@@ -2290,7 +2327,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
         ["D21", null, true],
       ],
     );
-    const deptArt = await service.saveArtifact(viewerB, {
+    const deptArt = await service.views.saveArtifact(viewerB, {
       run_id: deptRun.run_id,
       logic_mode: "pinned",
       vintage_mode: "pinned",
@@ -2313,10 +2350,10 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
         plain(ok(await defineAndQuery(service, viewerB, deptCounts, "2026-10")).rows),
         [{ department_id: "D20", n: 3 }],
       );
-      await rejectsWith(service.getCrystalPayload(viewerB, deptRun.run_id), 403, "FORBIDDEN");
+      await rejectsWith(service.views.getCrystalPayload(viewerB, deptRun.run_id), 403, "FORBIDDEN");
       for (const extra of [{}, { logic_override: "latest" }]) {
         const replay = ok(
-          await service.runArtifactCard(viewerB, {
+          await service.queries.runArtifactCard(viewerB, {
             artifact_id: deptArt.id,
             ...extra,
           }),
@@ -2332,17 +2369,17 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     ];
     await publish("2026-10-dept-kept", { catalog: keptViaSlice });
     assert.equal(ok(await defineAndQuery(service, viewerB, deptCounts, "2026-10")).rows.length, 2);
-    const keptCard = await service.getCrystalPayload(viewerB, deptRun.run_id);
+    const keptCard = await service.views.getCrystalPayload(viewerB, deptRun.run_id);
     assert.equal(keptCard.rows.length, 2);
     const keptReplay = ok(
-      await service.runArtifactCard(viewerB, {
+      await service.queries.runArtifactCard(viewerB, {
         artifact_id: deptArt.id,
       }),
     );
     assert.equal(keptReplay.rows.length, 2);
   }));
 
-// v3.5 closed-world axioms: one admissibility boundary across discovery, execution, cards and replays.
+// One admissibility boundary across discovery, execution, cards and replays.
 const compose = (steps: unknown[]) => ({ title: "probe", steps });
 const staffScan = { id: "s", op: "scan", source: "staff", time: "at(clock)" };
 const countBy = (from: string, by: string[] = []) => ({
@@ -2354,7 +2391,7 @@ const countBy = (from: string, by: string[] = []) => ({
 });
 const savePinned = async (service: KernelService, p: Principal, runId: string) =>
   (
-    await service.saveArtifact(p, {
+    await service.views.saveArtifact(p, {
       run_id: runId,
       logic_mode: "pinned",
       vintage_mode: "pinned",
@@ -2366,12 +2403,12 @@ const replayArtifact = async (
   artifactId: string,
   extra: Record<string, unknown> = {},
 ) =>
-  await service.runArtifactCard(p, {
+  await service.queries.runArtifactCard(p, {
     artifact_id: artifactId,
     ...extra,
   });
 
-test("P0-4: a dept-scoped entity left join never drills into the right side's cropped org", () =>
+test("A dept-scoped entity left join never drills into the right side's cropped org", () =>
   withKernel(async ({ service }) => {
     const joined = [
       staffScan,
@@ -2401,7 +2438,7 @@ test("P0-4: a dept-scoped entity left join never drills into the right side's cr
         "2026-10",
       ),
     );
-    const page = await service.inspectRecords(detailD11, {
+    const page = await service.drilldown.inspectRecords(detailD11, {
       run_id: run.run_id,
       cell_coordinates: { department_id: "D11" },
     });
@@ -2413,7 +2450,7 @@ test("P0-4: a dept-scoped entity left join never drills into the right side's cr
   }));
 
 for (const mode of ["in-place", "cross-version"] as const)
-  test(`P0-5 (${mode}): a personal reference_key and a score promoted to a slice reject fresh queries, cached cards and pinned replays`, () =>
+  test(`${mode}: a personal reference_key and a score promoted to a slice reject fresh queries, cached cards and pinned replays`, () =>
     withKernel(async ({ service, publish, dir }) => {
       if (mode === "cross-version") await publish("2026-12-p05-v1", { catalog: CATALOG });
       const byLevel = compose([staffScan, countBy("s", ["job_level"])]);
@@ -2451,7 +2488,7 @@ for (const mode of ["in-place", "cross-version"] as const)
           codes(await defineAndQuery(service, analystA, query, "2026-10")).includes(code),
           code,
         );
-        await rejectsWith(service.getCrystalPayload(analystA, run.run_id), 403, "FORBIDDEN");
+        await rejectsWith(service.views.getCrystalPayload(analystA, run.run_id), 403, "FORBIDDEN");
         assert.ok(codes(await replayArtifact(service, analystA, artifact)).includes(code));
         assert.ok(
           codes(
@@ -2461,7 +2498,7 @@ for (const mode of ["in-place", "cross-version"] as const)
       }
     }));
 
-test("P0-6: a default_predicate reading PII rejects on first execution, is never persisted and is hidden from discovery", () =>
+test("A default_predicate reading PII rejects on first execution, is never persisted and is hidden from discovery", () =>
   withKernel(async ({ service, publish, db, dir }) => {
     const leaky = structuredClone(CATALOG);
     leaky.sources.staff.default_predicate = {
@@ -2474,7 +2511,7 @@ test("P0-6: a default_predicate reading PII rejects on first execution, is never
     const before = ok(await certified(service, analystA));
     const artifact = await savePinned(service, analystA, before.run_id);
     await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(leaky));
-    await rejectsWith(service.getCrystalPayload(analystA, before.run_id), 403, "FORBIDDEN");
+    await rejectsWith(service.views.getCrystalPayload(analystA, before.run_id), 403, "FORBIDDEN");
     for (const extra of [{}, { logic_override: "latest" }])
       assert.ok(
         codes(await replayArtifact(service, analystA, artifact, extra)).includes(
@@ -2491,7 +2528,7 @@ test("P0-6: a default_predicate reading PII rejects on first execution, is never
     assert.ok(!persistedText(db).includes("Person 01"));
   }));
 
-test("P1: pinned replays keep their vintage's frozen default_predicate under today's column security", () =>
+test("Pinned replays keep their vintage's frozen default_predicate under today's column security", () =>
   withKernel(async ({ service, publish, dir }) => {
     await publish("2026-12-p1-v1", { catalog: CATALOG });
     const v1 = ok(await certified(service, analystA));
@@ -2528,7 +2565,7 @@ test("P1: pinned replays keep their vintage's frozen default_predicate under tod
       edit(current.sources.staff);
       await publish(`2026-12-p1-${name}`, { catalog: current });
       const fresh = await certified(service, analystA);
-      const card = () => service.getCrystalPayload(analystA, v1.run_id);
+      const card = () => service.views.getCrystalPayload(analystA, v1.run_id);
       const replay = await replayArtifact(service, analystA, artifact);
       if (name === "intern" || name === "perf") {
         // V2 rewrote its own business predicate: V1 stays reproducible, V2 obeys its own rule.
@@ -2555,7 +2592,7 @@ test("P1: pinned replays keep their vintage's frozen default_predicate under tod
     perf.sources.staff.default_predicate = predicate("perf_rating", "A");
     await writeFile(join(dir, "package", "catalog.json"), JSON.stringify(perf));
     assert.ok(codes(await certified(service, analystA)).includes("SENSITIVITY_UNAUTHORIZED"));
-    await rejectsWith(service.getCrystalPayload(analystA, live.run_id), 403, "FORBIDDEN");
+    await rejectsWith(service.views.getCrystalPayload(analystA, live.run_id), 403, "FORBIDDEN");
     assert.ok(
       codes(await replayArtifact(service, analystA, liveArtifact)).includes(
         "SENSITIVITY_UNAUTHORIZED",
@@ -2563,7 +2600,7 @@ test("P1: pinned replays keep their vintage's frozen default_predicate under tod
     );
   }));
 
-test("P2: discovery lists only certified units that pass the aggregated admissibility boundary", () =>
+test("Discovery lists only certified units that pass the aggregated admissibility boundary", () =>
   withKernel(async ({ service, dir }) => {
     const unit = (id: string, steps: unknown[]) => ({
       id,
@@ -2588,14 +2625,14 @@ test("P2: discovery lists only certified units that pass the aggregated admissib
     assert.ok(listed.has("leaver_types") && listed.has("headcount_by_org"), [...listed].join(","));
     assert.ok(!listed.has("leaver_rows"));
 
-    const rows = await service.runAlgebraicQuery(analystA, {
+    const rows = await service.queries.runAlgebraicQuery(analystA, {
       metrics: ["leaver_rows"],
       clock: "2026-10",
     });
     assert.ok(!rows.ok);
   }));
 
-// v3.6: the physical catalog and the live governance policy are orthogonal inputs.
+// The physical catalog and the live governance policy are orthogonal inputs.
 type DiscoveredSource = {
   id: string;
   k_anonymity?: number;
@@ -2603,7 +2640,7 @@ type DiscoveredSource = {
   withheld_columns: string[];
 };
 
-test("v3.6: a standalone policy.json governs discovery, execution, cards, replays and the cache key", () =>
+test("A standalone policy.json governs discovery, execution, cards, replays and the cache key", () =>
   withKernel(async ({ service, publish, dir }) => {
     const byLevel = compose([staffScan, countBy("s", ["job_level"])]);
     await publish("2026-10-pol-v1", { catalog: CATALOG });
@@ -2636,7 +2673,7 @@ test("v3.6: a standalone policy.json governs discovery, execution, cards, replay
     assert.ok(
       codes(await defineAndQuery(service, admin, byLevel, "2026-10")).includes("REFERENCE_UNKNOWN"),
     );
-    await rejectsWith(service.getCrystalPayload(admin, run.run_id), 403, "FORBIDDEN");
+    await rejectsWith(service.views.getCrystalPayload(admin, run.run_id), 403, "FORBIDDEN");
     for (const extra of [{}, { logic_override: "latest" }])
       assert.ok(
         codes(await replayArtifact(service, admin, artifact, extra)).includes("REFERENCE_UNKNOWN"),
@@ -2674,7 +2711,7 @@ test("v3.6: a standalone policy.json governs discovery, execution, cards, replay
     assert.ok((await discover()).sources.some((s) => s.id === "pulse"));
   }));
 
-test("v3.6: revoking an org_aggregate dept_id_column keeps its physical grain across replays", () =>
+test("Revoking an org_aggregate dept_id_column keeps its physical grain across replays", () =>
   withKernel(async ({ service, publish }) => {
     const plan = (deptScoped: boolean) => {
       const c = structuredClone(CATALOG);
@@ -2723,7 +2760,7 @@ test("v3.6: revoking an org_aggregate dept_id_column keeps its physical grain ac
     await publish("2026-12-plan-v2", { catalog: plan(false) });
     assert.deepEqual(plain(ok(await replayArtifact(service, admin, deptArt)).rows), deptRows);
     assert.deepEqual(plain(ok(await replayArtifact(service, admin, joinArt)).rows), [{ t: 13 }]);
-    assert.equal((await service.getCrystalPayload(admin, joinRun.run_id)).rows.length, 1);
+    assert.equal((await service.views.getCrystalPayload(admin, joinRun.run_id)).rows.length, 1);
     // The org key alone never proves uniqueness of the plan's org grain.
     const coarse = await defineAndQuery(
       service,
@@ -2737,7 +2774,7 @@ test("v3.6: revoking an org_aggregate dept_id_column keeps its physical grain ac
     ]);
   }));
 
-test("v3.6: package load verifies and stamps Parquet storage types and rejects mismatches", () =>
+test("Package load verifies and stamps Parquet storage types and rejects mismatches", () =>
   withKernel(async ({ service, publish, dir }) => {
     const metrics = (columns: Record<string, unknown>) => ({
       sources: {
@@ -2839,7 +2876,7 @@ test("v3.6: package load verifies and stamps Parquet storage types and rejects m
         await assert.rejects(service.discoverWorkspace(admin), invalid, vintage);
       }
 
-      // P0-3 & P1-2: standalone policy role violations fail load, and escaping/dangling/duplicate
+      // Standalone policy role violations fail load, and escaping/dangling/duplicate
       // policy files never silently fall back to the inline catalog policy.
       const badSurvivalPolicy = structuredClone(policy);
       badSurvivalPolicy.sources.survival!.k_anonymity = 5;
@@ -2850,7 +2887,7 @@ test("v3.6: package load verifies and stamps Parquet storage types and rejects m
           e instanceof KernelError && e.diagnostics.some((d) => d.code === "CATALOG_INVALID"),
       );
 
-      // R2 P0: standalone policy cannot promote a plain column into a second `entity_key`.
+      // Standalone policy cannot promote a plain column into a second `entity_key`.
       const promotedKeyPolicy = structuredClone(policy);
       promotedKeyPolicy.sources.staff!.columns.job_level = {
         pii: false,
@@ -2871,7 +2908,7 @@ test("v3.6: package load verifies and stamps Parquet storage types and rejects m
       await symlink(outside, join(pkgDir, "policy.json"));
       await assert.rejects(load(), /Path outside root/);
       await rm(join(pkgDir, "policy.json"));
-      // R2 P1: a dangling/broken `policy.json` symlink fails closed on both load and cache key.
+      // A dangling/broken `policy.json` symlink fails closed on both load and cache key.
       await symlink(join(pkgDir, "missing-target.json"), join(pkgDir, "policy.json"));
       await assert.rejects(load(), { code: "ENOENT" });
       await assert.rejects(
@@ -2911,8 +2948,10 @@ test("publication cache follows official views and pinned filtered views detect 
     assert.equal((await service.listOfficialViews(admin))[0]?.title, "人数");
     await write("月末人数");
     assert.equal((await service.listOfficialViews(admin))[0]?.title, "月末人数");
-    const run = ok(await service.runAlgebraicQuery(admin, { from: view.id, clock: "2026-10" }));
-    const saved = await service.saveArtifact(admin, { run_id: run.run_id });
+    const run = ok(
+      await service.queries.runAlgebraicQuery(admin, { from: view.id, clock: "2026-10" }),
+    );
+    const saved = await service.views.saveArtifact(admin, { run_id: run.run_id });
     await writeFile(
       join(root, "units", "headcount_by_org.json"),
       JSON.stringify({
@@ -2923,10 +2962,14 @@ test("publication cache follows official views and pinned filtered views detect 
         ],
       }),
     );
-    const drift = (await service.getArtifact(admin, saved.id)).drift;
+    const drift = (await service.views.getArtifact(admin, saved.id)).drift;
     assert.ok(
       "logic" in drift && drift.logic.status === "current" && drift.closure?.status === "drifted",
     );
-    await rejectsWith(service.runArtifactCard(admin, { artifact_id: saved.id }), 409, "CONFLICT");
-    await rejectsWith(service.getCrystalPayload(admin, run.run_id), 403, "FORBIDDEN");
+    await rejectsWith(
+      service.queries.runArtifactCard(admin, { artifact_id: saved.id }),
+      409,
+      "CONFLICT",
+    );
+    await rejectsWith(service.views.getCrystalPayload(admin, run.run_id), 403, "FORBIDDEN");
   }));

@@ -12,8 +12,9 @@ import {
 import {
   Alert,
   AlertTitle,
-  ListControlCategory,
+  Badge,
   Button,
+  CheckboxField,
   Dialog,
   DialogClose,
   DialogDescription,
@@ -25,7 +26,9 @@ import {
   Field,
   FieldLabel,
   Form,
+  Hint,
   Input,
+  ListControlCategory,
   Select,
   SelectItem,
   SelectPopup,
@@ -127,9 +130,9 @@ function CrystallizeForm({
     return [...set];
   }, [units.data]);
 
-  const [unitId, setUnitId] = useState(() =>
-    personal ? `${personal.id}_official` : suggestUnitId(payload),
-  );
+  // The identifier is permanent once published, so the administrator types or accepts it.
+  const [unitId, setUnitId] = useState("");
+  const suggestedId = personal ? `${personal.id}_official` : suggestUnitId(payload);
   const [title, setTitle] = useState(payload.title);
   const [domain, setDomain] = useState(() => {
     const parentId = payload.diff?.base.id;
@@ -144,19 +147,16 @@ function CrystallizeForm({
   const [diagnostics, setDiagnostics] = useState<string[]>([]);
 
   const parsedLifts = useMemo(() => parseLiftParamDrafts(liftDrafts), [liftDrafts]);
-  const availableNodes = useMemo(
-    () => payload.hybrid_unit.steps.map((step) => step.id).join("、"),
-    [payload.hybrid_unit.steps],
-  );
+  const stepTitle = (id: string) =>
+    payload.hybrid_unit.steps.find((step) => step.id === id)?.label ?? id;
   const sources = workspace.data?.sources ?? [];
 
-  const temporary = /^view_[0-9a-f]{8}$/.test(unitId);
+  const validId = UNIT_ID_PATTERN.test(unitId) && !/^view_[0-9a-f]{8}$/.test(unitId);
   const canSubmit = Boolean(
     suggested &&
-      UNIT_ID_PATTERN.test(unitId) &&
+      validId &&
       title.trim() &&
       version.trim() &&
-      !temporary &&
       Object.keys(selected).length > 0 &&
       Object.values(selected).every((s) => s.trim() && Number.isFinite(Number(s))) &&
       parsedLifts.ok,
@@ -297,18 +297,16 @@ function CrystallizeForm({
           {existingDomains.length > 0 ? (
             <div className="flex flex-wrap items-center gap-1 -mt-2">
               {existingDomains.map((item) => (
-                <button
-                  className={`cursor-pointer rounded-full border px-2 py-0.5 text-2xs pa-focus ${
-                    domain === item
-                      ? "border-trans-20 bg-surface-secondary font-book text-primary"
-                      : "border-trans-10 text-secondary hover:bg-trans-5"
-                  }`}
+                <Button
+                  aria-pressed={domain === item}
                   key={item}
                   onClick={() => setDomain(item)}
+                  size="xs"
                   type="button"
+                  variant={domain === item ? "secondary" : "tertiary"}
                 >
                   {item}
-                </button>
+                </Button>
               ))}
             </div>
           ) : null}
@@ -324,207 +322,219 @@ function CrystallizeForm({
             />
           </Field>
 
-          {measures.length > 1 && (
-            <div>
-              主要度量{" "}
+          <div className="grid gap-x-4 gap-y-1.5 sm:grid-cols-[2fr_1fr]">
+            <Field>
+              <FieldLabel htmlFor={`${fieldId}-id`}>指标标识（小写字母、数字与下划线）</FieldLabel>
+              <Input
+                aria-invalid={unitId !== "" && !validId ? true : undefined}
+                id={`${fieldId}-id`}
+                onChange={(event) => setUnitId(event.target.value.trim())}
+                placeholder={suggestedId}
+                value={unitId}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor={`${fieldId}-version`}>版本</FieldLabel>
+              <Input
+                id={`${fieldId}-version`}
+                maxLength={40}
+                onChange={(event) => setVersion(event.target.value)}
+                value={version}
+              />
+            </Field>
+            {validId ? (
+              <Hint className="sm:col-span-2">
+                标识发布后不可修改，将作为指标字典、看板与 API 中的永久名称。
+              </Hint>
+            ) : (
+              <p
+                className="flex flex-wrap items-center gap-2 text-2xs text-secondary sm:col-span-2"
+                role={unitId ? "alert" : undefined}
+              >
+                {unitId
+                  ? "临时视图标识或格式无效，请使用小写字母开头的业务标识。"
+                  : "请填写业务标识：发布后不可修改。"}
+                <Button onClick={() => setUnitId(suggestedId)} size="xs" type="button">
+                  采用建议 {suggestedId}
+                </Button>
+              </p>
+            )}
+          </div>
+
+          {measures.length > 1 ? (
+            <div className="flex items-center gap-2 text-secondary text-xs">
+              主要度量
               <ListControlCategory
                 aria-label="主要度量"
-                value={primary ?? ""}
                 onValueChange={setPrimary}
                 options={measures.map((m) => ({ value: m.key, label: m.title }))}
+                value={primary ?? ""}
               />
             </div>
-          )}
-          <fieldset className="grid max-h-52 gap-2 overflow-auto rounded-xl bg-surface-secondary p-3 text-xs">
-            <legend>回归断言 · 勾选单元格并核对期望值</legend>
+          ) : null}
+          <section
+            aria-labelledby={`${fieldId}-assertions`}
+            className="flex max-h-52 flex-col gap-2 overflow-auto rounded-xl bg-surface-secondary p-3 text-xs"
+          >
+            <h4 className="font-book text-secondary" id={`${fieldId}-assertions`}>
+              回归断言 · 勾选单元格并核对期望值
+            </h4>
             {cells.map((c, i) => (
-              <div key={c.id + JSON.stringify(c.row_where)} className="flex items-center gap-2">
-                <label className="flex-1">
-                  <input
-                    type="checkbox"
-                    checked={selected[i] !== undefined}
-                    onChange={(e) => {
-                      const next = { ...selected };
-                      if (e.target.checked) next[i] = String(c.expect);
-                      else delete next[i];
-                      setSelected(next);
-                    }}
-                  />{" "}
-                  {measures.find((m) => m.key === c.column)?.title} ·{" "}
-                  {Object.entries(c.row_where)
-                    .map(([k, v]) => `${resolveDimensionTitle(k, sources)} ${v}`)
-                    .join("，") || "整体"}{" "}
-                  = {c.expect}
-                </label>
-                {selected[i] !== undefined && (
-                  <input
-                    className="w-24 rounded border border-trans-10 p-1"
+              <div
+                className="flex items-center justify-between gap-2"
+                key={c.id + JSON.stringify(c.row_where)}
+              >
+                <CheckboxField
+                  checked={selected[i] !== undefined}
+                  label={`${measures.find((m) => m.key === c.column)?.title ?? "指标"} · ${
+                    Object.entries(c.row_where)
+                      .map(([k, v]) => `${resolveDimensionTitle(k, sources)} ${v}`)
+                      .join("，") || "整体"
+                  } = ${c.expect}`}
+                  onCheckedChange={(checked) => {
+                    const next = { ...selected };
+                    if (checked) next[i] = String(c.expect);
+                    else delete next[i];
+                    setSelected(next);
+                  }}
+                />
+                {selected[i] !== undefined ? (
+                  <Input
                     aria-label={`回归基线期望值 ${i + 1}`}
-                    value={selected[i]}
+                    className="w-28 shrink-0 bg-surface-primary"
+                    inputMode="decimal"
                     onChange={(e) => setSelected({ ...selected, [i]: e.target.value })}
+                    size="sm"
+                    value={selected[i]}
                   />
-                )}
+                ) : null}
               </div>
             ))}
-          </fieldset>
+          </section>
           <div className="border-trans-10 border-t pt-3">
-            <button
+            <Button
               aria-controls={advancedId}
               aria-expanded={advancedOpen}
-              className="inline-flex cursor-pointer items-center gap-1.5 font-book text-secondary text-xs hover:text-primary pa-focus"
               onClick={() => setAdvancedOpen((v) => !v)}
+              size="xs"
               type="button"
+              variant="tertiary"
             >
-              <span>发布标识与高级设置</span>
-              <span className="font-mono text-2xs text-tertiary">
-                （{unitId || "待填"} · v{version || "1"}）
-              </span>
+              高级设置 · 把固定取值提升为参数
+              {liftDrafts.length > 0 ? <Badge>{liftDrafts.length}</Badge> : null}
               <ChevronDownIcon
                 aria-hidden="true"
                 className={`size-3.5 transition-transform ${advancedOpen ? "rotate-180" : ""}`}
               />
-            </button>
+            </Button>
             {advancedOpen ? (
-              <div className="mt-3 flex flex-col gap-3" id={advancedId}>
-                <div className="grid gap-4 sm:grid-cols-[2fr_1fr]">
-                  <Field>
-                    <FieldLabel htmlFor={`${fieldId}-id`}>指标标识（小写 snake_case）</FieldLabel>
-                    <Input
-                      id={`${fieldId}-id`}
-                      onChange={(event) => setUnitId(event.target.value.trim())}
-                      value={unitId}
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor={`${fieldId}-version`}>版本</FieldLabel>
-                    <Input
-                      id={`${fieldId}-version`}
-                      maxLength={40}
-                      onChange={(event) => setVersion(event.target.value)}
-                      value={version}
-                    />
-                  </Field>
-                </div>
-                {(temporary || !UNIT_ID_PATTERN.test(unitId)) && (
-                  <p role="alert" className="text-negative text-xs">
-                    临时视图标识或格式无效，请使用小写业务标识。
-                    <Button
-                      type="button"
-                      size="xs"
-                      onClick={() => setUnitId(suggestUnitId(payload))}
-                    >
-                      采用建议 {suggestUnitId(payload)}
-                    </Button>
-                  </p>
-                )}
-                <div className="flex flex-col gap-2 rounded-lg border border-trans-10 p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-book text-primary text-xs">提升字面量为参数（可选）</span>
-                    <Button onClick={addLiftParam} size="xs" type="button" variant="secondary">
-                      <PlusIcon aria-hidden="true" />
-                      添加参数
-                    </Button>
-                  </div>
+              <div className="mt-3 flex flex-col gap-2" id={advancedId}>
+                <div className="flex items-center justify-between gap-2">
                   <p className="text-2xs text-secondary leading-5">
-                    将分析步骤中的固定字面量提升为可调参数（原值自动作为默认值）。可用节点：
-                    <span className="font-mono">{availableNodes || "—"}</span>
+                    勾选计算步骤里的固定取值，它会成为使用者可调的参数，原值作为默认值。
                   </p>
-                  {candidates.map((c) => (
-                    <label key={c.key} className="text-xs">
-                      <input
-                        type="checkbox"
-                        checked={liftDrafts.some((d) => d.key === c.key)}
-                        onChange={(e) =>
-                          e.target.checked
-                            ? setLiftDrafts([...liftDrafts, c])
-                            : removeLiftParam(c.key)
-                        }
-                      />{" "}
-                      {c.title}（{c.nodeIdsText}） · {c.valueText}
-                    </label>
-                  ))}
-                  {liftDrafts.map((item) => (
-                    <div
-                      className="grid gap-2 rounded-md border border-trans-10 bg-trans-5 p-2.5"
-                      key={item.key}
-                    >
-                      <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
-                        <Input
-                          aria-label="参数名"
-                          onChange={(event) =>
-                            updateLiftParam(item.key, { name: event.target.value })
-                          }
-                          placeholder="参数名（如 target_city）"
-                          size="sm"
-                          value={item.name}
-                        />
-                        <Input
-                          aria-label="参数标题"
-                          onChange={(event) =>
-                            updateLiftParam(item.key, { title: event.target.value })
-                          }
-                          placeholder="中文标题（如 目标城市）"
-                          size="sm"
-                          value={item.title}
-                        />
-                        <Button
-                          aria-label="移除参数"
-                          onClick={() => removeLiftParam(item.key)}
-                          size="icon-xs"
-                          type="button"
-                          variant="tertiary"
-                        >
-                          <Trash2Icon aria-hidden="true" />
-                        </Button>
-                      </div>
-                      <div className="grid gap-2 sm:grid-cols-[120px_1fr_1fr]">
-                        <Select
-                          items={LIFT_PARAM_TYPE_OPTIONS}
-                          onValueChange={(next) => {
-                            if (next && next in TYPE_LABELS) {
-                              updateLiftParam(item.key, { type: next as LiftParamScalarType });
-                            }
-                          }}
-                          value={item.type}
-                        >
-                          <SelectTrigger label="参数类型">
-                            <SelectValue>{TYPE_LABELS[item.type]}</SelectValue>
-                          </SelectTrigger>
-                          <SelectPopup>
-                            {LIFT_PARAM_TYPE_OPTIONS.map((opt) => (
-                              <SelectItem key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </SelectItem>
-                            ))}
-                          </SelectPopup>
-                        </Select>
-                        <Input
-                          aria-label="字面量原值"
-                          onChange={(event) =>
-                            updateLiftParam(item.key, { valueText: event.target.value })
-                          }
-                          placeholder="原字面量值（如 上海）"
-                          size="sm"
-                          value={item.valueText}
-                        />
-                        <Input
-                          aria-label="限定节点（可选）"
-                          onChange={(event) =>
-                            updateLiftParam(item.key, { nodeIdsText: event.target.value })
-                          }
-                          placeholder="限定节点 ID（可选，逗号分隔）"
-                          size="sm"
-                          value={item.nodeIdsText}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                  {!parsedLifts.ok ? (
-                    <p className="text-2xs text-negative" role="alert">
-                      {parsedLifts.error}
-                    </p>
-                  ) : null}
+                  <Button onClick={addLiftParam} size="xs" type="button" variant="secondary">
+                    <PlusIcon aria-hidden="true" />
+                    添加参数
+                  </Button>
                 </div>
+                {candidates.map((c) => (
+                  <CheckboxField
+                    checked={liftDrafts.some((d) => d.key === c.key)}
+                    className="text-xs"
+                    key={c.key}
+                    label={
+                      <>
+                        {stepTitle(c.nodeIdsText)} 中的「{c.valueText}」
+                        <span className="ml-1.5 text-2xs text-tertiary">{TYPE_LABELS[c.type]}</span>
+                      </>
+                    }
+                    onCheckedChange={(checked) =>
+                      checked ? setLiftDrafts([...liftDrafts, c]) : removeLiftParam(c.key)
+                    }
+                  />
+                ))}
+                {liftDrafts.map((item) => (
+                  <div
+                    className="grid gap-2 rounded-md border border-trans-10 bg-trans-5 p-2.5"
+                    key={item.key}
+                  >
+                    <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                      <Input
+                        aria-label="参数名"
+                        onChange={(event) =>
+                          updateLiftParam(item.key, { name: event.target.value })
+                        }
+                        placeholder="参数名（如 target_city）"
+                        size="sm"
+                        value={item.name}
+                      />
+                      <Input
+                        aria-label="参数标题"
+                        onChange={(event) =>
+                          updateLiftParam(item.key, { title: event.target.value })
+                        }
+                        placeholder="中文标题（如 目标城市）"
+                        size="sm"
+                        value={item.title}
+                      />
+                      <Button
+                        aria-label="移除参数"
+                        onClick={() => removeLiftParam(item.key)}
+                        size="icon-xs"
+                        type="button"
+                        variant="tertiary"
+                      >
+                        <Trash2Icon aria-hidden="true" />
+                      </Button>
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-[120px_1fr_1fr]">
+                      <Select
+                        items={LIFT_PARAM_TYPE_OPTIONS}
+                        onValueChange={(next) => {
+                          if (next && next in TYPE_LABELS) {
+                            updateLiftParam(item.key, { type: next as LiftParamScalarType });
+                          }
+                        }}
+                        value={item.type}
+                      >
+                        <SelectTrigger label="参数类型">
+                          <SelectValue>{TYPE_LABELS[item.type]}</SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {LIFT_PARAM_TYPE_OPTIONS.map((opt) => (
+                            <SelectItem key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                      <Input
+                        aria-label="字面量原值"
+                        onChange={(event) =>
+                          updateLiftParam(item.key, { valueText: event.target.value })
+                        }
+                        placeholder="原字面量值（如 上海）"
+                        size="sm"
+                        value={item.valueText}
+                      />
+                      <Input
+                        aria-label="限定计算步骤（可选）"
+                        onChange={(event) =>
+                          updateLiftParam(item.key, { nodeIdsText: event.target.value })
+                        }
+                        placeholder="限定计算步骤（可选，逗号分隔）"
+                        size="sm"
+                        value={item.nodeIdsText}
+                      />
+                    </div>
+                  </div>
+                ))}
+                {!parsedLifts.ok ? (
+                  <p className="text-2xs text-negative" role="alert">
+                    {parsedLifts.error}
+                  </p>
+                ) : null}
               </div>
             ) : null}
           </div>

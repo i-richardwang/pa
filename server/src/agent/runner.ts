@@ -94,7 +94,7 @@ const withRunReference = (content: string, runIds: readonly string[]) =>
     .filter(Boolean)
     .join("\n\n");
 
-export interface HistoryEntry {
+interface HistoryEntry {
   id: number;
   message: { role: "user" | "assistant"; content: string };
   summary: string;
@@ -409,9 +409,9 @@ export class KernelAgentService {
     const ui: AgentTurnView[] = [];
     const historyEntries: HistoryEntry[] = [];
     for (const turn of rawTurns) {
-      // Post-0011 turns carry exact DAG dependencies; pre-0011 turns (null `context_turn_ids`)
-      // cannot prove branch provenance across rejoins and therefore stay monotonically fail-closed
-      // once any earlier turn fails.
+      // A turn carries its exact DAG dependencies; one recorded without them (null
+      // `context_turn_ids`) cannot prove branch provenance across rejoins and therefore stays
+      // monotonically fail-closed once any earlier turn fails.
       const depsOk =
         turn.context_turn_ids !== null
           ? turn.context_turn_ids.every((id) => clean.has(id))

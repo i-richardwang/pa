@@ -36,6 +36,7 @@ import {
   safeAreaPaddingStyle,
   toggleFullscreen,
 } from "./host_shell.ts";
+import { copyText } from "#/lib/clipboard";
 import { createRequestCoordinator, isAbortError } from "./request_coordinator.ts";
 
 const SILENT_STATUS = "中间查询已完成（静默模式，未展开卡片）";
@@ -154,8 +155,7 @@ async function exportCsv(): Promise<void> {
 async function askAgent(handoff: CrystalAgentHandoff): Promise<void> {
   store.set({ actionError: null, actionNotice: null });
   try {
-    const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
-    const outcome = await handOffToAgent(app, handoff, clipboard);
+    const outcome = await handOffToAgent(app, handoff, copyText);
     store.set({
       actionNotice:
         outcome === "sent" ? "已将卡片上下文发送到对话" : "已复制调整上下文，可粘贴到对话中继续",
@@ -242,6 +242,7 @@ function cardHost(state: CrystalWidgetState): CardHost {
         .values,
     compareBaseline: (signal) => callCardTool("compare_baseline", deliverBaseline, signal),
     exportCsv: () => void exportCsv(),
+    copyText,
     handoff: (handoff) => void askAgent(handoff),
     fullscreen: {
       active: state.displayMode === "fullscreen",

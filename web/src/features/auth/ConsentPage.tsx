@@ -112,7 +112,7 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
 
   return (
     <main className="flex min-h-svh w-full items-center justify-center bg-app-background px-6 py-10 text-primary">
-      <Card className="w-full max-w-[440px] rounded-xl border border-trans-10 bg-surface-primary shadow-login">
+      <Card className="w-full max-w-[440px] border-trans-10 bg-surface-primary shadow-login">
         <CardHeader className="gap-3 p-8 pb-5">
           <div className="flex items-center gap-3">
             <Avatar aria-hidden="true" size="lg" tone="ink">

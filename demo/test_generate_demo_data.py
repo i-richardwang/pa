@@ -99,7 +99,6 @@ class DemoDataTest(unittest.TestCase):
                     "employee_month_snapshot_fact.parquet",
                     "q12_survey_participation_fact.parquet",
                     "q12_survey_response_fact.parquet",
-                    "workforce_month_exposure_fact.parquet",
                 },
             )
             with duckdb.connect() as connection:
@@ -152,7 +151,6 @@ class DemoDataTest(unittest.TestCase):
             snapshot = str(current / "employee_month_snapshot_fact.parquet")
             hires = str(current / "employee_hire_event_fact.parquet")
             leaves = str(current / "employee_leave_event_fact.parquet")
-            exposure = str(current / "workforce_month_exposure_fact.parquet")
             plans = str(current / "department_headcount_plan_fact.parquet")
             survey_participation = str(current / "q12_survey_participation_fact.parquet")
             survey_response = str(current / "q12_survey_response_fact.parquet")
@@ -181,15 +179,6 @@ class DemoDataTest(unittest.TestCase):
                     [snapshot],
                 ).fetchone()[0]
                 self.assertEqual(invalid_ids, 0)
-
-                invalid_exposure = connection.execute(
-                    """
-                    SELECT count(*) FROM read_parquet(?)
-                    WHERE workforce_exposure <= 0 OR workforce_exposure > 1
-                    """,
-                    [exposure],
-                ).fetchone()[0]
-                self.assertEqual(invalid_exposure, 0)
 
                 plan_coverage = connection.execute(
                     """
@@ -471,7 +460,6 @@ class DemoDataTest(unittest.TestCase):
             current = root / "current"
             snapshot = str(current / "employee_month_snapshot_fact.parquet")
             leaves = str(current / "employee_leave_event_fact.parquet")
-            exposure = str(current / "workforce_month_exposure_fact.parquet")
             plans = str(current / "department_headcount_plan_fact.parquet")
 
             self.assertEqual(manifest["schema_version"], 3)
@@ -577,24 +565,14 @@ class DemoDataTest(unittest.TestCase):
                       WHERE period_month > latest.month - INTERVAL '12 month'
                         AND period_month <= latest.month
                       GROUP BY ALL
-                    ),
-                    rolling_exposure AS (
-                      SELECT department_name, employment_type, age_band, job_level_band,
-                             sum(workforce_exposure) AS exposure
-                      FROM read_parquet(?), latest
-                      WHERE period_month > latest.month - INTERVAL '12 month'
-                        AND period_month <= latest.month
-                      GROUP BY ALL
                     )
                     SELECT count(*)
                     FROM rolling_leaves
-                    JOIN rolling_exposure USING (department_name, employment_type, age_band, job_level_band)
                     LEFT JOIN active USING (department_name, employment_type, age_band, job_level_band)
                     WHERE rolling_leaves.leaves > 0
-                      AND rolling_exposure.exposure > 0
                       AND coalesce(active.active_headcount, 0) = 0
                     """,
-                    [snapshot, snapshot, leaves, exposure],
+                    [snapshot, snapshot, leaves],
                 ).fetchone()[0]
                 self.assertGreater(zero_active_rolling_slices, 0)
 

@@ -17,4 +17,3 @@ export function createPlatformServices(
     terms: createTermsService(db, governance),
   };
 }
-export type PlatformServices = ReturnType<typeof createPlatformServices>;

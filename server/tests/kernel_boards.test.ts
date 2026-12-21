@@ -39,12 +39,12 @@ async function saveArtifact(
   principal: Principal,
   extra: Record<string, unknown> = {},
 ): Promise<string> {
-  const run = await service.runAlgebraicQuery(principal, {
+  const run = await service.queries.runAlgebraicQuery(principal, {
     metrics: ["headcount_by_org"],
     clock: "2026-10",
   });
   assert.ok(run.ok, JSON.stringify(run));
-  const saved = await service.saveArtifact(principal, {
+  const saved = await service.views.saveArtifact(principal, {
     run_id: run.payload.run_id,
     ...extra,
   });
@@ -220,7 +220,7 @@ test("shared boards hold only shared artifacts and never disclose tiles a viewer
       409,
       /共享看板不能包含私有视图/,
     );
-    await rejectsWith(service.archiveArtifact(admin, personal), 409, /定格快照用于看板/);
+    await rejectsWith(service.views.archiveArtifact(admin, personal), 409, /定格快照用于看板/);
 
     const board = await boards.create(admin, {
       title: "团队看板",
@@ -236,7 +236,7 @@ test("shared boards hold only shared artifacts and never disclose tiles a viewer
     await rejectsWith(boards.update(analystA, board.id, { title: "x" }), 403);
     await rejectsWith(boards.freezeAsReport(analystA, board.id), 403);
 
-    await service.archiveArtifact(admin, shared);
+    await service.views.archiveArtifact(admin, shared);
     const hidden = await boards.get(analystA, board.id);
     const tile = artifactTileOf(hidden.tiles);
     assert.equal(tile.available, false);
@@ -258,7 +258,7 @@ test("shared boards hold only shared artifacts and never disclose tiles a viewer
     );
     await service.views.changeArtifact(admin, shared, { title: "updated", visibility: "private" });
     assert.equal(artifactTileOf((await boards.get(analystA, board.id)).tiles).available, false);
-    await service.archiveArtifact(admin, shared);
+    await service.views.archiveArtifact(admin, shared);
     assert.deepEqual(
       (await boards.update(admin, board.id, { tiles: [], clear_unavailable: true })).tiles,
       [],
@@ -322,7 +322,7 @@ test("card actions preserve viewport org_filter and historical vintage on board 
     );
     assert.ok(forked.ok);
     const derivedArt = (
-      await service.saveArtifact(admin, {
+      await service.views.saveArtifact(admin, {
         run_id: forked.payload.run_id,
         visibility: "shared",
       })
@@ -345,7 +345,7 @@ test("card actions preserve viewport org_filter and historical vintage on board 
       org_override: { kind: "scoped", organizations: ["Org B"] },
     });
     assert.deepEqual(plain(filtered.payload.rows), [{ org_name: "Org B", headcount: 4 }]);
-    const rerun = await service.rerunCard(admin, {
+    const rerun = await service.queries.rerunCard(admin, {
       run_id: filtered.payload.run_id,
       clock: "2026-11",
     });
@@ -353,7 +353,7 @@ test("card actions preserve viewport org_filter and historical vintage on board 
     assert.deepEqual(plain(rerun.payload.rows), [{ org_name: "Org B", headcount: 4 }]);
 
     // 2. inspectRecords on a filtered tile run returns ONLY people inside the viewport filter.
-    const filteredRecords = await service.inspectRecords(admin, {
+    const filteredRecords = await service.drilldown.inspectRecords(admin, {
       run_id: filtered.payload.run_id,
       cell_coordinates: { org_name: "Org B" },
     });
@@ -367,7 +367,7 @@ test("card actions preserve viewport org_filter and historical vintage on board 
       org_override: { kind: "scoped", department_ids: ["D11"] },
     });
     assert.deepEqual(plain(deptFiltered.payload.rows), [{ org_name: "Org A", headcount: 3 }]);
-    const deptRecords = await service.inspectRecords(admin, {
+    const deptRecords = await service.drilldown.inspectRecords(admin, {
       run_id: deptFiltered.payload.run_id,
       cell_coordinates: { org_name: "Org A" },
     });
@@ -383,7 +383,9 @@ test("card actions preserve viewport org_filter and historical vintage on board 
       org_override: { kind: "scoped", organizations: ["Org A"] },
     });
     assert.deepEqual(plain(derivedRun.payload.rows), [{ org_name: "Org A", headcount: 4 }]);
-    const compared = await service.compareBaseline(admin, { run_id: derivedRun.payload.run_id });
+    const compared = await service.queries.compareBaseline(admin, {
+      run_id: derivedRun.payload.run_id,
+    });
     assert.deepEqual(plain(compared.baseline.rows), [{ org_name: "Org A", headcount: 6 }]);
     assert.equal(compared.comparison.deltas.length, 1);
     assert.equal(compared.comparison.deltas[0]?.key_values.org_name, "Org A");
@@ -410,7 +412,7 @@ test("card actions preserve viewport org_filter and historical vintage on board 
     });
     assert.equal(historicalRun.payload.publication_version, VINTAGE_1);
     assert.deepEqual(plain(historicalRun.payload.rows), [{ org_name: "Org A", headcount: 6 }]);
-    const historicalRerun = await service.rerunCard(admin, {
+    const historicalRerun = await service.queries.rerunCard(admin, {
       run_id: historicalRun.payload.run_id,
       clock: "2026-11",
     });
@@ -484,7 +486,7 @@ test("freezing a board as a report uses copy-on-write so live and shared artifac
     );
     assert.ok(forked.ok);
     const sharedDerivedLive = (
-      await service.saveArtifact(admin, {
+      await service.views.saveArtifact(admin, {
         run_id: forked.payload.run_id,
         visibility: "shared",
         vintage_mode: "latest",
@@ -600,7 +602,7 @@ test("tile drift compares pinned and latest runs and only the owner can upgrade 
     const ref = { board_id: board.id, tile_id: board.tiles[0]!.id };
     assert.equal((await boards.get(admin, board.id)).has_drift, false);
 
-    const v2 = await service.crystallize(admin, {
+    const v2 = await service.units.crystallize(admin, {
       query: { ...HEADCOUNT_V2 },
       id: "headcount_by_org",
       title: "在职人数（按组织）",
@@ -771,8 +773,8 @@ test("batch upgrade copies others' shared views, isolates a failing tile and cou
     });
 
     await publish(VINTAGE_2);
-    const run = service.runArtifactCard.bind(service);
-    service.runArtifactCard = async (principal, input, ...rest) => {
+    const run = service.queries.runArtifactCard.bind(service.queries);
+    service.queries.runArtifactCard = async (principal, input, ...rest) => {
       const result = await run(principal, input, ...rest);
       const { artifact_id, vintage_override } = input as Record<string, unknown>;
       return artifact_id === broken && vintage_override
@@ -809,7 +811,7 @@ test("batch upgrade copies others' shared views, isolates a failing tile and cou
     assert.equal(copy.has_drift, false);
     assert.equal(after.get(tileOf(broken))!.has_drift, true);
 
-    service.runArtifactCard = run;
+    service.queries.runArtifactCard = run;
     assert.deepEqual((await boards.batchUpgradeDrift(analystA, board.id)).summary, {
       drifted: 1,
       upgraded: 1,
@@ -873,7 +875,7 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
     await rename(`${staffV2}.next`, staffV2);
 
     // 1. Live logic (package v2, absent from VINTAGE_SNAP/package) executes against historical VINTAGE_SNAP!
-    const hybrid = await service.runArtifactCard(admin, {
+    const hybrid = await service.queries.runArtifactCard(admin, {
       artifact_id: fullyPinned,
       logic_override: "latest",
       vintage_override: "pinned",
@@ -881,7 +883,7 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
     assert.ok(hybrid.ok);
     assert.equal(hybrid.payload.unit_version, "2");
     assert.equal(hybrid.payload.publication_version, VINTAGE_SNAP);
-    const hybridRerun = await service.rerunCard(admin, {
+    const hybridRerun = await service.queries.rerunCard(admin, {
       run_id: hybrid.payload.run_id,
       clock: "2026-11",
     });
@@ -911,7 +913,7 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
     );
 
     // 3. When v3 changes output grouping dimensions, compareTileDrift sets comparable: false.
-    const v3 = await service.crystallize(admin, {
+    const v3 = await service.units.crystallize(admin, {
       query: {
         title: "在职人数（按部门）",
         steps: [
@@ -1118,7 +1120,7 @@ test("P1-B: concurrent board update during freezeAsReport rejects commit and pre
     assert.equal(after.tiles.length, 2);
   }));
 
-test("P1-1: concurrent upgradeTilePin on the same exclusive artifact rejects lost updates with 409", () =>
+test("Concurrent upgradeTilePin on the same exclusive artifact rejects lost updates with 409", () =>
   withKernel(async ({ service, db, dir, publish }) => {
     const boards = new KernelBoardService({ db, kernel: service });
     const VINTAGE_SNAP = "20261205T000000Z";
@@ -1164,7 +1166,7 @@ test("P1-1: concurrent upgradeTilePin on the same exclusive artifact rejects los
       String(rejected[0]!.reason),
     );
     const winning = fulfilled[0]!.value.artifact;
-    const saved = await service.getArtifact(admin, exclusive);
+    const saved = await service.views.getArtifact(admin, exclusive);
     assert.equal(saved.logic_pin.unit_version, winning.logic_pin.unit_version);
     assert.equal(saved.vintage_pin.publication_version, winning.vintage_pin.publication_version);
 

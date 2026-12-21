@@ -38,12 +38,12 @@ import {
 } from "#/functions";
 import { queryKeys } from "./keys_factory";
 
-export type SaveArtifactInput = Parameters<typeof saveArtifactFn>[0]["data"];
-export type CrystallizeInput = Parameters<typeof crystallizeFn>[0]["data"];
-export type RunQueryInput = Parameters<typeof runQueryFn>[0]["data"];
-export type RerunCardInput = Parameters<typeof rerunCardFn>[0]["data"];
+type SaveArtifactInput = Parameters<typeof saveArtifactFn>[0]["data"];
+type CrystallizeInput = Parameters<typeof crystallizeFn>[0]["data"];
+type RunQueryInput = Parameters<typeof runQueryFn>[0]["data"];
+type RerunCardInput = Parameters<typeof rerunCardFn>[0]["data"];
 export type InspectRecordsInput = Parameters<typeof inspectRecordsFn>[0]["data"];
-export type ArtifactRunInput = Parameters<typeof runArtifactFn>[0]["data"];
+type ArtifactRunInput = Parameters<typeof runArtifactFn>[0]["data"];
 
 export const studioContextQueryOptions = queryOptions({
   queryKey: queryKeys.studio,
@@ -52,7 +52,7 @@ export const studioContextQueryOptions = queryOptions({
 });
 
 export const visibleTermsQueryOptions = queryOptions({
-  queryKey: ["terms", "visible"],
+  queryKey: queryKeys.visibleTerms,
   queryFn: ({ signal }) => listVisibleTermsFn({ signal }),
 });
 export const certifiedUnitsQueryOptions = queryOptions({
@@ -81,7 +81,7 @@ export const artifactsQueryOptions = queryOptions({
   queryFn: ({ signal }) => listArtifactsFn({ signal }),
 });
 
-export function cardQueryOptions(runId: string) {
+function cardQueryOptions(runId: string) {
   return queryOptions({
     queryKey: queryKeys.card(runId),
     queryFn: ({ signal }) => getCardFn({ data: { run_id: runId }, signal }),
@@ -258,7 +258,7 @@ export function useAssetMutation() {
 }
 export const artifactDriftOptions = (id: string) =>
   queryOptions({
-    queryKey: [...queryKeys.artifacts.all, "drift", id],
+    queryKey: queryKeys.artifacts.drift(id),
     gcTime: 0,
     queryFn: ({ signal }) => compareArtifactDriftFn({ data: { id }, signal }),
   });

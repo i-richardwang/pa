@@ -1,11 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
   type ArtifactDrift,
-  shiftDate,
-  pointToDate,
   type ClockPin,
   type ClockSpec,
-  pointToStartDate,
   type ArtifactView,
   type BoardBatchUpgrade,
   type BoardPreset,
@@ -21,6 +18,7 @@ import {
   type TileRun,
   type TileUpgrade,
 } from "@pa/kernel/protocol";
+import { pointToDate, pointToStartDate, shiftDate } from "@pa/kernel";
 import { z } from "zod";
 import { PlatformError } from "../platform/errors.ts";
 import type { Principal } from "../platform/principal.ts";
@@ -229,7 +227,7 @@ export class KernelBoardService {
       >[]
     ).map(toBoard);
     const tiles = this.tilesOf(boards.map((b) => b.id));
-    const artifacts = await this.kernel.describeArtifacts(
+    const artifacts = await this.kernel.views.describeArtifacts(
       principal,
       artifactIds([...tiles.values()].flat()),
     );
@@ -241,7 +239,7 @@ export class KernelBoardService {
   async get(principal: Principal, boardId: string): Promise<BoardView> {
     const board = this.readable(principal, boardId);
     const tiles = this.tilesOf([board.id]).get(board.id) ?? [];
-    const artifacts = await this.kernel.describeArtifacts(principal, artifactIds(tiles));
+    const artifacts = await this.kernel.views.describeArtifacts(principal, artifactIds(tiles));
     return {
       ...this.summary(principal, board, tiles, artifacts),
       tiles: tiles.map((tile): BoardTileView => {
@@ -268,7 +266,7 @@ export class KernelBoardService {
     rawInput: unknown,
     envelope: ExecutionEnvelope = {},
   ): Promise<BoardView> {
-    return this.kernel.audited(principal, envelope, { action: "board_create" }, async () => {
+    return this.kernel.audit.audited(principal, envelope, { action: "board_create" }, async () => {
       const id = this.createRecord(principal, rawInput);
       return { value: await this.get(principal, id), audit: { target_id: id } };
     });
@@ -305,7 +303,7 @@ export class KernelBoardService {
     envelope: ExecutionEnvelope = {},
   ): Promise<BoardView> {
     const entry = { action: "board_update", target_id: boardId };
-    return this.kernel.audited(principal, envelope, entry, async () => ({
+    return this.kernel.audit.audited(principal, envelope, entry, async () => ({
       value: await this.get(principal, this.updateRecord(principal, boardId, rawInput)),
     }));
   }
@@ -393,7 +391,7 @@ export class KernelBoardService {
     envelope: ExecutionEnvelope = {},
   ): Promise<BoardView> {
     const entry = { action: "board_archive", target_id: boardId };
-    return this.kernel.audited(principal, envelope, entry, async () => {
+    return this.kernel.audit.audited(principal, envelope, entry, async () => {
       const board = this.owned(principal, boardId, { allowArchived: true });
       const at = this.now().toISOString();
       this.db
@@ -412,7 +410,7 @@ export class KernelBoardService {
    */
   freezeAsReport(principal: Principal, boardId: string, envelope: ExecutionEnvelope = {}) {
     const entry = { action: "board_freeze", target_id: boardId };
-    return this.kernel.audited(principal, envelope, entry, async () => ({
+    return this.kernel.audit.audited(principal, envelope, entry, async () => ({
       value: await this.freeze(principal, boardId, envelope),
     }));
   }
@@ -423,10 +421,15 @@ export class KernelBoardService {
     envelope: ExecutionEnvelope = {},
   ) {
     const clone = z.strictObject({ title: title.optional() }).parse(input);
-    return this.kernel.audited(principal, envelope, { action: "board_clone_freeze" }, async () => {
-      const report = await this.freeze(principal, boardId, envelope, clone);
-      return { value: report, audit: { target_id: report.id } };
-    });
+    return this.kernel.audit.audited(
+      principal,
+      envelope,
+      { action: "board_clone_freeze" },
+      async () => {
+        const report = await this.freeze(principal, boardId, envelope, clone);
+        return { value: report, audit: { target_id: report.id } };
+      },
+    );
   }
   private async freeze(
     principal: Principal,
@@ -447,7 +450,12 @@ export class KernelBoardService {
         throw kernelErrors.conflict("看板包含已归档或无权访问的视图，请移除后再定稿");
       if ((!clone && isArtifactFullyLocked(artifact)) || copies.has(artifact.id)) continue;
       const card = ranCard(
-        await this.kernel.runArtifactCard(principal, { artifact_id: artifact.id }, {}, envelope),
+        await this.kernel.queries.runArtifactCard(
+          principal,
+          { artifact_id: artifact.id },
+          {},
+          envelope,
+        ),
         `卡片《${artifact.title}》无法在当前权限与治理策略下运行，无法定稿`,
       );
       copies.set(artifact.id, { artifact, card });
@@ -522,7 +530,7 @@ export class KernelBoardService {
   ): Promise<TileRun> {
     const input = tileRunInput.parse(rawInput);
     const { tile, artifact } = this.artifactTile(principal, input.board_id, input.tile_id);
-    const result = await this.kernel.runArtifactCard(
+    const result = await this.kernel.queries.runArtifactCard(
       principal,
       {
         artifact_id: artifact.id,
@@ -553,7 +561,11 @@ export class KernelBoardService {
   ): Promise<TileDriftComparison> {
     const input = tileDriftInput.parse(rawInput);
     const { tile, artifact } = this.artifactTile(principal, input.board_id, input.tile_id);
-    const compared = await this.kernel.compareArtifactDrift(principal, artifact.id, envelope);
+    const compared = await this.kernel.queries.compareArtifactDrift(
+      principal,
+      artifact.id,
+      envelope,
+    );
     return {
       tile_id: tile.id,
       artifact_id: artifact.id,
@@ -573,7 +585,7 @@ export class KernelBoardService {
   ): Promise<TileUpgrade> {
     const input = tileUpgradeInput.parse(rawInput);
     const entry = { action: "board_tile_upgrade", target_id: input.board_id };
-    return this.kernel.audited(principal, envelope, entry, async () => {
+    return this.kernel.audit.audited(principal, envelope, entry, async () => {
       const prepared = await this.prepareUpgrade(principal, input, envelope);
       this.applyUpgrades(principal, prepared.board, [prepared]);
       const { payload } = prepared;
@@ -599,7 +611,7 @@ export class KernelBoardService {
     envelope: ExecutionEnvelope = {},
   ): Promise<BoardBatchUpgrade> {
     const entry = { action: "board_upgrade_drift", target_id: boardId };
-    return this.kernel.audited(principal, envelope, entry, async () => ({
+    return this.kernel.audit.audited(principal, envelope, entry, async () => ({
       value: await this.upgradeDrifted(principal, boardId, envelope),
     }));
   }
@@ -667,7 +679,7 @@ export class KernelBoardService {
     const { tile, artifact } = this.artifactTile(principal, input.board_id, input.tile_id);
     const logic = input.target !== "vintage";
     const vintage = input.target !== "logic";
-    const result = await this.kernel.runArtifactCard(
+    const result = await this.kernel.queries.runArtifactCard(
       principal,
       {
         artifact_id: artifact.id,
@@ -712,9 +724,9 @@ export class KernelBoardService {
           .run(targetArtifactId, tile.id, board.id);
     };
     const describe = async () => {
-      const upgraded = (await this.kernel.describeArtifacts(principal, [targetArtifactId])).get(
-        targetArtifactId,
-      )!;
+      const upgraded = (
+        await this.kernel.views.describeArtifacts(principal, [targetArtifactId])
+      ).get(targetArtifactId)!;
       return {
         tile_id: tile.id,
         artifact: upgraded,
@@ -790,7 +802,9 @@ export class KernelBoardService {
   }
 
   private async driftOf(principal: Principal, artifactId: string): Promise<ArtifactDrift> {
-    const view = (await this.kernel.describeArtifacts(principal, [artifactId])).get(artifactId);
+    const view = (await this.kernel.views.describeArtifacts(principal, [artifactId])).get(
+      artifactId,
+    );
     if (!view) throw kernelErrors.notFound(UNAVAILABLE_TILE);
     return view.drift;
   }

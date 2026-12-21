@@ -1,15 +1,10 @@
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
-import {
-  crystallize,
-  diffUnits,
-  executeUnit,
-  UnitRegistry,
-  type AnalysisUnit,
-  type ClockSpec,
-  type ExecutionResult,
-  type ViewerContext,
-} from "../src/index.ts";
+import { crystallize, diffUnits, UnitRegistry } from "../src/engine/lifecycle.ts";
+import { executeUnit, type ExecutionResult } from "../src/engine/executor.ts";
+import type { AnalysisUnit } from "../src/engine/ir.ts";
+import type { ClockSpec } from "../src/protocol/clock.ts";
+import type { ViewerContext } from "../src/engine/types.ts";
 import {
   promotedTurnover,
   buildFixture,

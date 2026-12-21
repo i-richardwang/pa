@@ -15,6 +15,7 @@ import {
   type WorkspaceSource,
   type WorkspaceUnit,
 } from "@pa/kernel";
+import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
 import { compactComparisonForAgent, compactDiff } from "./agent_format.ts";
@@ -99,6 +100,7 @@ export function visibleSources(
         ]
           .filter((id) => granted.has(id))
           .map((id) => ctx.policy.sensitivity_domains?.[id]?.title ?? id),
+        withheld_titles: Object.fromEntries(withheld.map(([name, c]) => [name, c.title])),
         withheld_reasons: Object.fromEntries(
           withheld.map(([name]) => [
             name,
@@ -384,7 +386,7 @@ export async function inspect(
       };
     });
   if (i.views) {
-    const saved = await service.describeArtifacts(p, i.views);
+    const saved = await service.views.describeArtifacts(p, i.views);
     result.views = i.views.map((id) => {
       const preset = ctx.pkg.views.find((v) => v.id === id);
       if (preset) return visibleView(ctx, preset) ? viewSummary(preset) : unknownReference();
@@ -415,7 +417,7 @@ export async function inspect(
       columns,
       comparison,
       diff,
-    } = await service.getCrystalPayload(p, i.run_id);
+    } = await service.views.getCrystalPayload(p, i.run_id);
     result.run = {
       run_id,
       unit_id,
@@ -457,10 +459,7 @@ export async function lookup(
         "提供组织或维度查找条件",
       ),
     ]);
-  function orgResults(
-    directory: Awaited<ReturnType<KernelService["getOrgDirectory"]>>,
-    input: NonNullable<typeof orgs>,
-  ) {
+  function orgResults(directory: KernelOrgDirectoryView, input: NonNullable<typeof orgs>) {
     const { parent, search } = input;
     const cap = Math.min(100, input.limit ?? 50);
     const parents = new Set(
@@ -506,7 +505,7 @@ export async function lookup(
           )
           .map((s) => s.id));
     const all = source_ids.length
-      ? await service.listDimensionValues(
+      ? await service.queries.listDimensionValues(
           p,
           { source_ids, column, org_override: org_scope },
           { uncapped: true },
@@ -528,7 +527,7 @@ export async function lookup(
     });
   }
   return {
-    ...(orgs && { orgs: orgResults(await service.getOrgDirectory(p), orgs) }),
+    ...(orgs && { orgs: orgResults(await service.publications.getOrgDirectory(p), orgs) }),
     ...(dimensions && { dimensions: results }),
   };
 }

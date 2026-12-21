@@ -100,7 +100,7 @@ test("static validation collects every broken unit, call, policy and lifecycle i
     assert.ok(
       !report.issues.some((i) => i.scope.startsWith("units/ytd_voluntary_turnover_rate.yml")),
     );
-    assert.match(formatKernelReport(report), /^PA Next 语义包 .* 校验失败，共 \d+ 个问题：/);
+    assert.match(formatKernelReport(report), /^PA 语义包 .* 校验失败，共 \d+ 个问题：/);
 
     await edit(join(pkg, "policy.yml"), (t) => t.replace("k_anonymity: 5", "k_anonymity: 1"));
     const invalidPolicy = await validateKernelPackage(pkg);

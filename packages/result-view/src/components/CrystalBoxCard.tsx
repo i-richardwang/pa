@@ -8,7 +8,7 @@ import { ActionFeedback, CardHeader, GovernanceNotes } from "./CardHeader.tsx";
 import { ChartStage } from "./ChartStage.tsx";
 import { BaselinePanel, ComparisonPanel, DiffBanner } from "./ComparisonView.tsx";
 
-export interface CrystalBoxCardProps {
+interface CrystalBoxCardProps {
   payload: CrystalBoxPayload;
   /** What the surface showing the card lends it; a bare card is read-only. */
   host?: CardHost;

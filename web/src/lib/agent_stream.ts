@@ -2,9 +2,9 @@ import { type AgentEvent, type OrgScope, CrystalBoxPayloadSchema } from "@pa/ker
 import { z } from "zod";
 import { AppClientError, parseAppErrorPayload } from "./errors";
 
-export const AGENT_STREAM_PATH = "/api/agent/stream";
+const AGENT_STREAM_PATH = "/api/agent/stream";
 
-export type AgentTurnRequest = {
+type AgentTurnRequest = {
   session_id?: string;
   message: string;
   handoff?: { run_id: string; org_override?: OrgScope };

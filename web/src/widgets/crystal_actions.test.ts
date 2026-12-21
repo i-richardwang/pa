@@ -247,7 +247,7 @@ describe("crystal_actions", () => {
 
     const sent: unknown[] = [];
     const copied: string[] = [];
-    const clipboard = { writeText: async (text: string) => void copied.push(text) };
+    const clipboard = async (text: string) => copied.push(text) > 0;
     const messaging: CrystalActionHost = {
       getHostCapabilities: () => ({ message: {} }),
       sendMessage: async (params) => {
@@ -271,7 +271,9 @@ describe("crystal_actions", () => {
     expect(await handOffToAgent(silent, handoff, clipboard)).toBe("copied");
     expect(copied).toEqual([prompt, prompt]);
     expect(sent.length).toBe(1);
-    await expect(handOffToAgent(silent, handoff, undefined)).rejects.toThrow("无法写入剪贴板");
+    await expect(handOffToAgent(silent, handoff, async () => false)).rejects.toThrow(
+      "无法写入剪贴板",
+    );
   });
 
   test("导出 CSV 优先走宿主下载桥，否则以带 BOM 的 Blob 触发浏览器下载", async () => {

@@ -1,23 +1,19 @@
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
+import { resolveArtifactClock, UnitRegistry } from "../src/engine/lifecycle.ts";
 import {
-  checkArtifactDrift,
   classifyTimeExpr,
   evalTimeExpr,
-  executeUnit,
-  KernelError,
-  parseClockShorthand,
   resolveClock,
   resolveClockPin,
   shiftComparisonClock,
-  UnitRegistry,
-  type AnalysisUnit,
-  type ClockSpec,
-  type ExecutionResult,
-  type SavedArtifactSpec,
   type TimeExpr,
-  type ViewerContext,
-} from "../src/index.ts";
+} from "../src/engine/temporal.ts";
+import { executeUnit, type ExecutionResult } from "../src/engine/executor.ts";
+import { KernelError } from "../src/protocol/types.ts";
+import { parseClockShorthand, type ClockSpec } from "../src/protocol/clock.ts";
+import type { AnalysisUnit } from "../src/engine/ir.ts";
+import type { ViewerContext } from "../src/engine/types.ts";
 import {
   buildFixture,
   clock,
@@ -341,78 +337,20 @@ describe("HorizonGuard right-censoring", () => {
   });
 });
 
-describe("three independent pins and drift", () => {
+describe("clock pins", () => {
   const registry = new UnitRegistry();
   registry.register(ytdTurnoverUnit("1"));
-  registry.register(ytdTurnoverUnit("2", ["voluntary", "mutual"]));
-  const artifact = (over: Partial<SavedArtifactSpec>): SavedArtifactSpec => ({
-    id: "board_tile",
-    title: "看板卡片",
-    logic_pin: { mode: "follow", unit_id: "ytd_voluntary_turnover_rate" },
-    vintage_pin: { mode: "latest" },
-    clock_pin: { mode: "relative", spec: { kind: "latest" } },
-    params: {},
-    ...over,
-  });
 
-  test("logic drift is reported with a structural diff, independent of vintage", () => {
-    const report = checkArtifactDrift(
-      artifact({
-        logic_pin: { mode: "pinned", unit_id: "ytd_voluntary_turnover_rate", version: "1" },
-      }),
-      registry,
-      fx.manifest,
-    );
-    assert.equal(report.logic.status, "drifted");
-    assert.equal(report.vintage.status, "following");
-    assert.ok(report.logic.status === "drifted");
-    if (report.logic.status !== "drifted") return;
+  test("clock pins move with the publication", () => {
     assert.deepEqual(
-      report.logic.diff.entries.map((e) => [e.change, e.category, e.node_id]),
-      [["modified", "filter", "voluntary"]],
+      resolveArtifactClock(
+        { mode: "relative", spec: { kind: "trailing", count: 3, unit: "month" } },
+        ytdTurnoverUnit("1"),
+        registry,
+        fx.manifest,
+      ),
+      { kind: "series", points: ["2026-10", "2026-11", "2026-12"] },
     );
-    assert.ok(report.logic.diff.summary.includes("仅变更 1 处"));
-  });
-
-  test("vintage drift is reported independently of logic", () => {
-    const report = checkArtifactDrift(
-      artifact({ vintage_pin: { mode: "pinned", vintage: "20261101T000000Z" } }),
-      registry,
-      fx.manifest,
-    );
-    assert.equal(report.logic.status, "following");
-    assert.equal(report.logic.resolved_version, "2");
-    assert.deepEqual(report.vintage, {
-      status: "drifted",
-      resolved_vintage: "20261101T000000Z",
-      current_vintage: fx.manifest.vintage,
-    });
-    const current = checkArtifactDrift(
-      artifact({
-        logic_pin: { mode: "pinned", unit_id: "ytd_voluntary_turnover_rate", version: "2" },
-        vintage_pin: { mode: "pinned", vintage: fx.manifest.vintage },
-      }),
-      registry,
-      fx.manifest,
-    );
-    assert.equal(current.logic.status, "current");
-    assert.equal(current.vintage.status, "current");
-  });
-
-  test("clock pins move with the publication without counting as drift", () => {
-    const trailing = checkArtifactDrift(
-      artifact({
-        clock_pin: { mode: "relative", spec: { kind: "trailing", count: 3, unit: "month" } },
-      }),
-      registry,
-      fx.manifest,
-    );
-    assert.deepEqual(trailing.clock, {
-      mode: "relative",
-      resolved: { kind: "series", points: ["2026-10", "2026-11", "2026-12"] },
-    });
-    assert.equal(trailing.logic.status, "following");
-    assert.equal(trailing.vintage.status, "following");
     const fixed: ClockSpec = { kind: "point", at: "2025-12" };
     assert.deepEqual(resolveClockPin({ mode: "fixed", spec: fixed }, "2026-12"), fixed);
     assert.deepEqual(

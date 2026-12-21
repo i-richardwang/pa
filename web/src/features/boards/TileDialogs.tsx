@@ -1,4 +1,3 @@
-import type { CertifiedUnitView, OfficialViewSummary } from "@pa/kernel/protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { LayoutGridIcon, PlusIcon } from "lucide-react";
@@ -16,6 +15,7 @@ import {
   artifactsQueryOptions,
   certifiedUnitsQueryOptions,
   officialViewsQueryOptions,
+  personalMetricsQueryOptions,
   useRunQueryMutation,
   useSaveArtifactMutation,
 } from "#/queries";
@@ -43,11 +43,20 @@ import {
 } from "#/ui/index";
 import { artifactBlockReason, isArtifactFullyLocked } from "./board_model";
 
-type PickerTab = "views" | "metrics" | "saved";
+type PickerTab = "views" | "metrics" | "personal" | "saved";
+type RunQueryInput = Parameters<ReturnType<typeof useRunQueryMutation>["mutateAsync"]>[0];
+
+const SEARCH_PLACEHOLDER: Record<PickerTab, string> = {
+  views: "搜索官方视图",
+  metrics: "搜索官方指标或业务域",
+  personal: "搜索我的指标",
+  saved: "搜索已存视图",
+};
 
 /**
- * Adds a view to a board directly: pick an Official View, an Official Metric (auto-run, saved
- * with board-matched pins & visibility, and auto-sized), or an existing Saved View.
+ * Adds a view to a board directly: pick an official view, an official metric or one of the
+ * caller's own metrics (run, saved with pins and visibility matching the board, and sized to
+ * its result), or an existing saved view.
  */
 export function AddArtifactDialog({
   open,
@@ -73,29 +82,36 @@ export function AddArtifactDialog({
 
   const views = useQuery({ ...officialViewsQueryOptions, enabled: open });
   const units = useQuery({ ...certifiedUnitsQueryOptions, enabled: open });
+  const personal = useQuery({ ...personalMetricsQueryOptions, enabled: open });
   const artifacts = useQuery({ ...artifactsQueryOptions, enabled: open });
 
   const query = useRunQueryMutation();
   const saveArtifact = useSaveArtifactMutation();
 
-  const loadError = errorText(views.error) ?? errorText(units.error) ?? errorText(artifacts.error);
+  const loadError =
+    errorText(views.error) ??
+    errorText(units.error) ??
+    errorText(personal.error) ??
+    errorText(artifacts.error);
   const busy = pending || busyId !== null;
 
   const visibleViews = useMemo(
     () => filterOfficialViews(views.data ?? [], keyword),
     [views.data, keyword],
   );
-  const groupedUnits = useMemo(() => {
+  const metricGroups = useMemo(() => {
     const needle = keyword.trim().toLowerCase();
-    const list = (units.data ?? []).filter(
-      (u) =>
-        !needle ||
-        `${u.title} ${u.id} ${u.domain ?? ""} ${u.description ?? ""}`
-          .toLowerCase()
-          .includes(needle),
+    const list = (tab === "personal" ? personal.data : units.data) ?? [];
+    return groupUnitsByDomain(
+      list.filter(
+        (u) =>
+          !needle ||
+          `${u.title} ${u.id} ${u.domain ?? ""} ${u.description ?? ""}`
+            .toLowerCase()
+            .includes(needle),
+      ),
     );
-    return groupUnitsByDomain(list);
-  }, [units.data, keyword]);
+  }, [tab, units.data, personal.data, keyword]);
   const visibleArtifacts = useMemo(() => {
     const needle = keyword.trim().toLowerCase();
     return (artifacts.data ?? []).filter(
@@ -104,59 +120,32 @@ export function AddArtifactDialog({
     );
   }, [artifacts.data, keyword]);
 
-  async function pickOfficialView(view: OfficialViewSummary): Promise<void> {
+  /** Runs the pick, saves the card as a view matching the board, and hands it over as a tile. */
+  async function pick(key: string, title: string, launch: RunQueryInput): Promise<void> {
     if (busy) return;
-    setBusyId(`view:${view.id}`);
+    setBusyId(key);
     setActionError(null);
     try {
-      const payload = await query.mutateAsync({ from: view.id });
+      const payload = await query.mutateAsync(launch);
       const pinForm = applySaveIntent(
-        {
-          ...defaultPinForm(payload),
-          title: view.title,
-          visibility: sharedBoard ? "shared" : "private",
-        },
+        { ...defaultPinForm(payload), title, visibility: sharedBoard ? "shared" : "private" },
         reportBoard ? "snapshot" : "live",
         payload,
       );
       const artifact = await saveArtifact.mutateAsync(saveArtifactInput(payload.run_id, pinForm));
       onAdd({ artifactId: artifact.id, size: suggestTileSize(payload) });
     } catch (reason) {
-      setActionError(errorText(reason) ?? "添加官方视图失败");
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function pickOfficialMetric(unit: CertifiedUnitView): Promise<void> {
-    if (busy) return;
-    setBusyId(`unit:${unit.id}`);
-    setActionError(null);
-    try {
-      const payload = await query.mutateAsync({ metrics: [unit.id] });
-      const pinForm = applySaveIntent(
-        {
-          ...defaultPinForm(payload),
-          title: unit.title,
-          visibility: sharedBoard ? "shared" : "private",
-        },
-        reportBoard ? "snapshot" : "live",
-        payload,
-      );
-      const artifact = await saveArtifact.mutateAsync(saveArtifactInput(payload.run_id, pinForm));
-      onAdd({ artifactId: artifact.id, size: suggestTileSize(payload) });
-    } catch (reason) {
-      setActionError(errorText(reason) ?? "添加官方指标失败");
+      setActionError(errorText(reason) ?? `添加「${title}」失败`);
     } finally {
       setBusyId(null);
     }
   }
 
   const description = reportBoard
-    ? "可直接选择官方视图或官方指标（将自动以「定格快照」锁定加入），或从已有的定格快照视图中选择。"
+    ? "可直接选择官方视图、官方指标或我的指标（将自动以「定格快照」锁定加入），或从已有的定格快照视图中选择。"
     : sharedBoard
-      ? "可直接选择官方视图或官方指标（将自动设为团队共享并随月更新），或选择团队共享的已存视图。"
-      : "可直接选择官方视图、官方指标一键上板，或从已存视图中添加。";
+      ? "可直接选择官方视图、官方指标或我的指标（将自动设为团队共享并随月更新），或选择团队共享的已存视图。"
+      : "可直接选择官方视图、官方指标或我的指标一键上板，或从已存视图中添加。";
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
@@ -174,13 +163,14 @@ export function AddArtifactDialog({
 
           <div
             aria-label="视图来源分类"
-            className="grid grid-cols-3 gap-1 rounded-lg bg-surface-secondary p-0.5 text-xs"
+            className="grid grid-cols-4 gap-1 rounded-lg bg-surface-secondary p-0.5 text-xs"
             role="tablist"
           >
             {(
               [
                 { id: "views", label: "官方视图", count: views.data?.length },
                 { id: "metrics", label: "官方指标", count: units.data?.length },
+                { id: "personal", label: "我的指标", count: personal.data?.length },
                 { id: "saved", label: "已存视图", count: visibleArtifacts.length },
               ] as const
             ).map((item) => {
@@ -210,13 +200,7 @@ export function AddArtifactDialog({
           <Input
             aria-label="搜索视图或指标"
             onChange={(event) => setKeyword(event.target.value)}
-            placeholder={
-              tab === "views"
-                ? "搜索官方视图"
-                : tab === "metrics"
-                  ? "搜索官方指标或业务域"
-                  : "搜索已存视图"
-            }
+            placeholder={SEARCH_PLACEHOLDER[tab]}
             size="sm"
             type="search"
             value={keyword}
@@ -235,7 +219,7 @@ export function AddArtifactDialog({
                       className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-left hover:bg-trans-5 disabled:cursor-not-allowed disabled:opacity-50 pa-focus"
                       disabled={busy}
                       key={view.id}
-                      onClick={() => void pickOfficialView(view)}
+                      onClick={() => void pick(`view:${view.id}`, view.title, { from: view.id })}
                       type="button"
                     >
                       <LayoutGridIcon
@@ -261,13 +245,22 @@ export function AddArtifactDialog({
                     </button>
                   ))}
                 </>
-              ) : tab === "metrics" ? (
+              ) : tab !== "saved" ? (
                 <>
-                  {units.isPending ? <LoadingMark className="py-10" /> : null}
-                  {units.data && groupedUnits.length === 0 ? (
-                    <EmptyPanel text="没有匹配的官方指标" />
+                  {(tab === "personal" ? personal : units).isPending ? (
+                    <LoadingMark className="py-10" />
+                  ) : metricGroups.length === 0 ? (
+                    <EmptyPanel
+                      text={
+                        keyword
+                          ? "没有匹配的指标"
+                          : tab === "personal"
+                            ? "还没有个人指标，可在探索中基于官方指标派生"
+                            : "暂无官方指标"
+                      }
+                    />
                   ) : null}
-                  {groupedUnits.map((group) => (
+                  {metricGroups.map((group) => (
                     <div className="flex flex-col gap-0.5" key={group.domain}>
                       <div className="px-2.5 pt-2 pb-0.5 font-book text-2xs text-tertiary">
                         {group.domain}
@@ -277,7 +270,9 @@ export function AddArtifactDialog({
                           className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-trans-5 disabled:cursor-not-allowed disabled:opacity-50 pa-focus"
                           disabled={busy}
                           key={unit.id}
-                          onClick={() => void pickOfficialMetric(unit)}
+                          onClick={() =>
+                            void pick(`unit:${unit.id}`, unit.title, { metrics: [unit.id] })
+                          }
                           type="button"
                         >
                           <div className="flex min-w-0 flex-1 flex-col gap-0.5">

@@ -30,7 +30,7 @@ async function demoOwner({ db, auth, kernel }: Runtime, email?: string): Promise
   if (!auth) return localAdmin;
   if (!email) throw new Error("Usage: seed_demo <admin-email>");
   const account = await (await auth.$context).internalAdapter.findUserByEmail(email.toLowerCase());
-  const owner = resolvePrincipalFromUser(db, account?.user, kernel.governance());
+  const owner = resolvePrincipalFromUser(db, account?.user, kernel.units.governance());
   if (owner.role !== "admin") throw new Error("Demo owner must be an admin");
   return owner;
 }
@@ -44,7 +44,7 @@ async function seedArtifact(
 ): Promise<ArtifactView> {
   const found = existing.find((a) => a.owner === "self" && a.title === seed.title);
   if (found) return found;
-  const run = await kernel.runAlgebraicQuery(
+  const run = await kernel.queries.runAlgebraicQuery(
     owner,
     {
       ...("unit_id" in seed ? { metrics: [seed.unit_id] } : { from: seed.view_id }),
@@ -54,7 +54,7 @@ async function seedArtifact(
   );
   if (!run.ok)
     throw new Error(`${seed.title}: ${run.diagnostics.map((d) => d.message).join("；")}`);
-  return kernel.saveArtifact(owner, {
+  return kernel.views.saveArtifact(owner, {
     run_id: run.payload.run_id,
     title: seed.title,
     visibility: "shared",
@@ -104,7 +104,7 @@ export async function seedDemo(runtime: Runtime, email?: string) {
     await readDocument(await resolveInside(runtime.config.packageDir, "seed.json")),
   );
   const owner = await demoOwner(runtime, email);
-  const existing = await runtime.kernel.listArtifacts(owner);
+  const existing = await runtime.kernel.views.listArtifacts(owner);
   const dashboard = await seedBoard(runtime, owner, existing, spec.dashboard, "dashboard");
   const report = await seedBoard(runtime, owner, existing, spec.report, "report");
   const terms = runtime.terms.listAdmin(owner);

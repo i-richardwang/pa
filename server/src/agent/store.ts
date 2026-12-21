@@ -18,11 +18,11 @@ function decodeReferences(json: string) {
     card_ids: refs.filter((r) => typeof r === "string"),
   };
 }
-export interface StoredAgentTurn extends AgentTurnRecord {
+interface StoredAgentTurn extends AgentTurnRecord {
   card_ids: string[];
   viewer_json: string | null;
   tool_summary: string;
-  /** Exact turn ids included in the prompt that produced this turn (`null` for pre-0011 rows). */
+  /** Exact turn ids included in the prompt that produced this turn; `null` when none was recorded. */
   context_turn_ids: number[] | null;
 }
 

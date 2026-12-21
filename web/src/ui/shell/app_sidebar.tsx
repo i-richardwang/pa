@@ -28,7 +28,7 @@ import {
   useSidebar,
 } from "#/ui/primitives/sidebar";
 import { PopupSection } from "#/ui/primitives/surface";
-import { isNavPathActive, type NavIconName, visibleNavGroups } from "./navigation.ts";
+import { activeNavPath, type NavIconName, visibleNavGroups } from "./navigation.ts";
 import { ThemeSwitcher } from "./view_chrome.tsx";
 
 export type ShellUser = {
@@ -38,7 +38,7 @@ export type ShellUser = {
   isAdmin?: boolean;
 };
 
-export type NavMainItem = {
+type NavMainItem = {
   key: string;
   path: string;
   title: string;
@@ -216,6 +216,11 @@ function NavMain({
     if (isMobile) setOpenMobile(false);
   }
 
+  const activePath = activeNavPath(
+    pathname,
+    groups.flatMap((group) => group.items.map((item) => item.path)),
+  );
+
   return (
     <>
       {groups.map((group) =>
@@ -224,7 +229,7 @@ function NavMain({
             {group.label ? <SidebarGroupLabel>{group.label}</SidebarGroupLabel> : null}
             <SidebarMenu>
               {group.items.map((item) => {
-                const active = isNavPathActive(pathname, item.path);
+                const active = item.path === activePath;
                 return (
                   <SidebarMenuItem key={item.key}>
                     <SidebarMenuButton
@@ -250,7 +255,7 @@ function NavMain({
   );
 }
 
-export type AppSidebarProps = React.ComponentProps<typeof Sidebar> & {
+type AppSidebarProps = React.ComponentProps<typeof Sidebar> & {
   recent?: readonly { id: string; title: string }[];
   watermark?: string;
   groups?: readonly NavMainGroup[];
@@ -319,24 +324,26 @@ export function AppSidebar({
         </div>
       </SidebarHeader>
       <SidebarContent>
-        <NavMain groups={resolvedGroups} onNavigate={onNavigate} pathname={pathname} />
-        {recent?.length ? (
-          <NavMain
-            groups={[
-              {
-                label: "最近看板",
-                items: recent.map((b) => ({
-                  key: b.id,
-                  path: `/boards/${encodeURIComponent(b.id)}`,
-                  title: b.title,
-                  icon: <LayoutDashboardIcon />,
-                })),
-              },
-            ]}
-            onNavigate={onNavigate}
-            pathname={pathname}
-          />
-        ) : null}
+        <NavMain
+          groups={
+            recent?.length
+              ? [
+                  ...resolvedGroups,
+                  {
+                    label: "最近看板",
+                    items: recent.map((b) => ({
+                      key: b.id,
+                      path: `/boards/${encodeURIComponent(b.id)}`,
+                      title: b.title,
+                      icon: <LayoutDashboardIcon />,
+                    })),
+                  },
+                ]
+              : resolvedGroups
+          }
+          onNavigate={onNavigate}
+          pathname={pathname}
+        />
       </SidebarContent>
       {watermark ? (
         <div className="mx-3 mb-4 rounded-full bg-trans-5 px-3 py-2 text-2xs text-secondary tabular-nums">

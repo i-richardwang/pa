@@ -3,7 +3,7 @@ import { useRender } from "@base-ui/react/use-render";
 import type React from "react";
 import { cn } from "#/lib/cn";
 
-export type TableProps = React.ComponentProps<"table"> & {
+type TableProps = React.ComponentProps<"table"> & {
   render?: useRender.ComponentProps<"div">["render"];
 };
 

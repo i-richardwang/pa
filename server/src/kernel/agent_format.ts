@@ -11,9 +11,9 @@ import type {
 const QUERY_ROW_CAP = 200;
 const EMPTY_RESULT_GUIDANCE =
   "请用 lookup 核对筛选值和组织全名。空结果可能由组织权限裁剪造成，禁止报为 0。";
-export const SUPPRESSED_SENTINEL = "<suppressed>";
+const SUPPRESSED_SENTINEL = "<suppressed>";
 
-export function compactRow(row: KernelRow, columns: OutputColumn[]): Record<string, Scalar> {
+function compactRow(row: KernelRow, columns: OutputColumn[]): Record<string, Scalar> {
   return Object.fromEntries(
     columns
       .filter((c) => Object.hasOwn(row, c.key))

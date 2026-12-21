@@ -41,7 +41,7 @@ export async function openRuntime(config: Config = readConfig()) {
     });
     kernel = live;
 
-    const governance = live.governance();
+    const governance = live.units.governance();
     const platforms = createPlatformServices(db, governance, accounts);
     const boards = new KernelBoardService({ db, kernel: live });
     return {
@@ -81,6 +81,7 @@ export function getSharedRuntime(): Promise<Runtime> {
   }
   return shared;
 }
+
 export async function closeSharedRuntime() {
   const prior = shared;
   shared = undefined;

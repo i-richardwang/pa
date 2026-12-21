@@ -20,22 +20,6 @@ export function isEditableTarget(target: AnyTarget): boolean {
   );
 }
 
-type NavigatorWithUAData = Navigator & {
-  userAgentData?: { platform?: string };
-};
-
-export function isMacPlatform(): boolean {
-  if (typeof navigator === "undefined") return false;
-  const nav = navigator as NavigatorWithUAData;
-  const platform = nav.userAgentData?.platform ?? nav.platform ?? nav.userAgent ?? "";
-  return /mac|iphone|ipad|ipod/i.test(platform);
-}
-
 export function hasPrimaryModifier(event: { metaKey: boolean; ctrlKey: boolean }): boolean {
   return event.metaKey || event.ctrlKey;
-}
-
-export function primaryModifierLabel(): "⌘" | "Ctrl" {
-  if (typeof window === "undefined") return "Ctrl";
-  return isMacPlatform() ? "⌘" : "Ctrl";
 }

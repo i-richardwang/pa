@@ -11,7 +11,6 @@ import {
   EntityIdSchema,
   type KernelOrgDirectoryView,
   type OfficialViewSummary,
-  type OrgScope,
   OrgScopeSchema,
   type ResolvedPins,
   type Scalar,
@@ -55,7 +54,7 @@ export const listCertifiedUnitsFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
   .handler(async (): Promise<Wire<CertifiedUnitView[]>> => {
     const { runtime, principal } = await access();
-    return wire(await runtime.kernel.listCertifiedUnits(principal));
+    return wire(await runtime.kernel.units.listCertifiedUnits(principal));
   });
 
 export const listOfficialViewsFn = createServerFn({ method: "GET" })
@@ -70,7 +69,7 @@ export const listCardDimensionValuesFn = createServerFn({ method: "POST" })
   .validator(validate(cardDimensionValuesInput))
   .handler(async ({ data }): Promise<Wire<Scalar[]>> => {
     const { runtime, principal, envelope } = await access();
-    return wire(await runtime.kernel.listCardDimensionValues(principal, data, envelope));
+    return wire(await runtime.kernel.queries.listCardDimensionValues(principal, data, envelope));
   });
 
 export const listSourcesFn = createServerFn({ method: "GET" })
@@ -83,7 +82,7 @@ export const listPersonalMetricsFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
   .handler(async () => {
     const { runtime, principal } = await access();
-    return wire(await runtime.kernel.listPersonalMetrics(principal));
+    return wire(await runtime.kernel.units.listPersonalMetrics(principal));
   });
 export const inspectMetricFn = createServerFn({ method: "GET" })
   .validator(
@@ -91,19 +90,19 @@ export const inspectMetricFn = createServerFn({ method: "GET" })
   )
   .handler(async ({ data }) => {
     const { runtime, principal } = await access();
-    return wire(await runtime.kernel.inspectMetric(principal, data.unit_id, data.version));
+    return wire(await runtime.kernel.units.inspectMetric(principal, data.unit_id, data.version));
   });
 export const certifyMetricFn = createServerFn({ method: "POST" })
   .validator(validate(certifyInput))
   .handler(async ({ data }) => {
     const { runtime, principal, envelope } = await access("admin");
-    return wire(await runtime.kernel.certifyMetric(principal, data, envelope));
+    return wire(await runtime.kernel.units.certifyMetric(principal, data, envelope));
   });
 export const getOrgDirectoryFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
   .handler(async (): Promise<Wire<KernelOrgDirectoryView>> => {
     const { runtime, principal } = await access();
-    return wire(await runtime.kernel.getOrgDirectory(principal));
+    return wire(await runtime.kernel.publications.getOrgDirectory(principal));
   });
 
 export const runQueryFn = createServerFn({ method: "POST" })
@@ -119,7 +118,7 @@ export const runQueryFn = createServerFn({ method: "POST" })
     const { org_override, ...query } = data;
     return wire(
       settled(
-        await runtime.kernel.runAlgebraicQuery(
+        await runtime.kernel.queries.runAlgebraicQuery(
           principal,
           { ...query, org_scope: org_override ?? query.org_scope },
           undefined,
@@ -132,24 +131,22 @@ export const getCardFn = createServerFn({ method: "GET" })
   .validator(validate(byRunId))
   .handler(async ({ data }): Promise<Wire<CrystalBoxPayload>> => {
     const { runtime, principal } = await access();
-    return wire(await runtime.kernel.getCrystalPayload(principal, data.run_id));
+    return wire(await runtime.kernel.views.getCrystalPayload(principal, data.run_id));
   });
-
-export type RerunCardRequest = z.input<typeof rerunCardInput> & { org_override?: OrgScope };
 
 export const rerunCardFn = createServerFn({ method: "POST" })
   .validator(validate(rerunCardInput))
   .handler(async ({ data }): Promise<Wire<CrystalBoxPayload>> => {
     const { runtime, principal, envelope } = await access();
     return wire(
-      settled(await runtime.kernel.rerunCard(principal, data, undefined, envelope)).payload,
+      settled(await runtime.kernel.queries.rerunCard(principal, data, undefined, envelope)).payload,
     );
   });
 export const compareBaselineFn = createServerFn({ method: "POST" })
   .validator(validate(byRunId))
   .handler(async ({ data }): Promise<Wire<BaselineComparison>> => {
     const { runtime, principal, envelope } = await access();
-    return wire(await runtime.kernel.compareBaseline(principal, data, envelope));
+    return wire(await runtime.kernel.queries.compareBaseline(principal, data, envelope));
   });
 
 /** Real-name records behind one cell: served to the authorized console only, never to an agent. */
@@ -157,38 +154,36 @@ export const inspectRecordsFn = createServerFn({ method: "POST" })
   .validator(validate(inspectRecordsInput))
   .handler(async ({ data }): Promise<Wire<DrilldownPage>> => {
     const { runtime, principal, envelope } = await access();
-    return wire(await runtime.kernel.inspectRecords(principal, data, envelope));
+    return wire(await runtime.kernel.drilldown.inspectRecords(principal, data, envelope));
   });
 
 export const exportCsvFn = createServerFn({ method: "POST" })
   .validator(validate(byRunId))
   .handler(async ({ data }): Promise<Wire<CsvExportResult>> => {
     const { runtime, principal, envelope } = await access();
-    return wire(await runtime.kernel.exportCsv(principal, data, envelope));
+    return wire(await runtime.kernel.queries.exportCsv(principal, data, envelope));
   });
 
 export const saveArtifactFn = createServerFn({ method: "POST" })
   .validator(validate(saveArtifactInput))
   .handler(async ({ data }): Promise<Wire<ArtifactView>> => {
     const { runtime, principal, envelope } = await access();
-    return wire(await runtime.kernel.saveArtifact(principal, data, envelope));
+    return wire(await runtime.kernel.views.saveArtifact(principal, data, envelope));
   });
 
 export const listArtifactsFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
   .handler(async (): Promise<Wire<ArtifactView[]>> => {
     const { runtime, principal } = await access();
-    return wire(await runtime.kernel.listArtifacts(principal));
+    return wire(await runtime.kernel.views.listArtifacts(principal));
   });
 
 export const archiveArtifactFn = createServerFn({ method: "POST" })
   .validator(validate(byId))
   .handler(async ({ data }): Promise<Wire<ArtifactView>> => {
     const { runtime, principal, envelope } = await access();
-    return wire(await runtime.kernel.archiveArtifact(principal, data.id, envelope));
+    return wire(await runtime.kernel.views.archiveArtifact(principal, data.id, envelope));
   });
-
-export type RunArtifactRequest = z.input<typeof artifactRunInput> & { org_override?: OrgScope };
 
 export const runArtifactFn = createServerFn({ method: "POST" })
   .validator(validate(artifactRunInput.extend({ org_override: OrgScopeSchema.optional() })))
@@ -199,7 +194,12 @@ export const runArtifactFn = createServerFn({ method: "POST" })
       const { runtime, principal, envelope } = await access();
       const { org_override, ...artifactInput } = data;
       const { payload, resolved_pins } = settled(
-        await runtime.kernel.runArtifactCard(principal, artifactInput, { org_override }, envelope),
+        await runtime.kernel.queries.runArtifactCard(
+          principal,
+          artifactInput,
+          { org_override },
+          envelope,
+        ),
       );
       return wire({ payload, resolved_pins });
     },
@@ -210,7 +210,7 @@ export const crystallizeFn = createServerFn({ method: "POST" })
   .validator(validate(crystallizeInput))
   .handler(async ({ data }) => {
     const { runtime, principal, envelope } = await access("admin");
-    return wire(await runtime.kernel.crystallize(principal, data, envelope));
+    return wire(await runtime.kernel.units.crystallize(principal, data, envelope));
   });
 
 export const listAgentSessionsFn = createServerFn({ method: "GET" })
@@ -242,7 +242,7 @@ export const archivePersonalMetricFn = createServerFn({ method: "POST" })
   .validator(validate(byId))
   .handler(async ({ data }) => {
     const { runtime, principal, envelope } = await access();
-    return runtime.kernel.archivePersonalMetric(principal, data.id, envelope);
+    return runtime.kernel.units.archivePersonalMetric(principal, data.id, envelope);
   });
 export const changeArtifactFn = createServerFn({ method: "POST" })
   .validator(
@@ -268,31 +268,16 @@ export const compareArtifactDriftFn = createServerFn({ method: "POST" })
   .validator(validate(byId))
   .handler(async ({ data }) => {
     const { runtime, principal, envelope } = await access();
-    return wire(
-      settled(
-        await runtime.kernel.runAlgebraicQuery(
-          principal,
-          { from: data.id, compare_to: "latest" },
-          undefined,
-          envelope,
-        ),
-      ).payload.comparison,
+    const { comparison, diff } = await runtime.kernel.queries.compareArtifactDrift(
+      principal,
+      data.id,
+      envelope,
     );
+    return wire({ comparison, ...(diff && { diff }) });
   });
 export const upgradeArtifactFn = createServerFn({ method: "POST" })
   .validator(validate(byId))
   .handler(async ({ data }) => {
     const { runtime, principal, envelope } = await access();
-    return runtime.kernel.views.upgradeArtifact(
-      principal,
-      data.id,
-      (id) =>
-        runtime.kernel.runArtifactCard(
-          principal,
-          { artifact_id: id, pin_mode: "latest" },
-          {},
-          envelope,
-        ),
-      envelope,
-    );
+    return runtime.kernel.queries.upgradeArtifact(principal, data.id, envelope);
   });

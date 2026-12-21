@@ -15,6 +15,32 @@ export const primaryButton =
 export const quietButton =
   "cursor-pointer rounded-md px-1.5 py-1 text-2xs text-secondary hover:text-primary disabled:cursor-default disabled:opacity-50 pa-focus";
 
+/** The one search box of a card's popups and stages. */
+export function SearchField({
+  label,
+  placeholder = `${label}…`,
+  value,
+  onChange,
+  className = field,
+}: {
+  label: string;
+  placeholder?: string;
+  value: string;
+  onChange: (value: string) => void;
+  className?: string;
+}) {
+  return (
+    <input
+      type="search"
+      aria-label={label}
+      placeholder={placeholder}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className={className}
+    />
+  );
+}
+
 /** A pill that opens a popup: icon, what it controls, and the value it currently holds. */
 export function ControlPopup({
   icon,
@@ -87,7 +113,7 @@ export function Segmented<T extends string>({
   );
 }
 
-export function CheckBox({ checked }: { checked: boolean }) {
+function CheckBox({ checked }: { checked: boolean }) {
   return (
     <span
       aria-hidden="true"

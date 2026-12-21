@@ -2,7 +2,7 @@ import { encodeCsv } from "@pa/kernel/protocol";
 import type { CrystalBoxPayload } from "@pa/kernel";
 
 /** Marker for k-anonymity suppressed cells; matches the card so exports never carry the value. */
-export const SUPPRESSED_MARK = "—";
+const SUPPRESSED_MARK = "—";
 
 export function crystalCsv(payload: CrystalBoxPayload) {
   return encodeCsv([

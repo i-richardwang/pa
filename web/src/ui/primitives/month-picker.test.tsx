@@ -111,7 +111,7 @@ function installHappyDom(): {
   };
 }
 
-describe("MonthPickerDialog 与 MonthRangePickerDialog", () => {
+describe("MonthPickerDialog", () => {
   let dom: ReturnType<typeof installHappyDom>;
   let rtl: typeof import("@testing-library/react/pure");
   let picker: typeof import("./month-picker.tsx");
@@ -201,36 +201,6 @@ describe("MonthPickerDialog 与 MonthRangePickerDialog", () => {
     rtl.fireEvent.change(input, { target: { value: "2025-11" } });
     expect(input.getAttribute("aria-invalid")).toBeNull();
     expect(changes).toEqual(["2025-11"]);
-  });
-
-  test("月份区间选择器支持反向两次点选并自动按先后排序", () => {
-    const { MonthRangePickerDialog } = picker;
-    let range = { from: "2026-01", to: "2026-06" };
-    let closed = false;
-
-    const { baseElement } = rtl.render(
-      <MonthRangePickerDialog
-        fromLabel="开始月份"
-        label="选择期间"
-        onOpenChange={(next) => {
-          if (!next) closed = true;
-        }}
-        onValueChange={(next) => {
-          range = next;
-        }}
-        open
-        toLabel="结束月份"
-        value={range}
-      />,
-    );
-    const view = rtl.within(baseElement);
-
-    rtl.fireEvent.click(view.getByRole("button", { name: "9月" }));
-    expect(closed).toBe(false);
-    rtl.fireEvent.click(view.getByRole("button", { name: "4月" }));
-
-    expect(range).toEqual({ from: "2026-04", to: "2026-09" });
-    expect(closed).toBe(true);
   });
 });
 

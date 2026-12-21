@@ -19,10 +19,10 @@ import { catalogInput, lookupInput, type CatalogDeps } from "./discovery.ts";
 import { defineInput } from "./metric_definition.ts";
 import { queryInput } from "./query.ts";
 import { formatQueryForAgent } from "./agent_format.ts";
-import { boardInput } from "./board_actions.ts";
+import { boardInput, manageBoard } from "./board_actions.ts";
 
 export const KERNEL_AGENT_INSTRUCTIONS =
-  "先调用 catalog 查看当前账号可见的目录。需要字段、配方、视图、看板或运行步骤时用 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。改变计算逻辑才用 define_metric，派生时基于展开配方保留未改动步骤 ID。统一用 query 求值、切片、趋势与展示卡片，中间查询用 present:false。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。<suppressed> 表示遮蔽，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
+  "先调用 catalog 查看当前账号可见的目录。需要字段、配方、视图、看板或运行步骤时用 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。改变计算逻辑才用 define_metric，派生时基于展开配方保留未改动步骤 ID。统一用 query 求值、切片、趋势与展示卡片，中间查询用 present:false。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
 
 export const CRYSTAL_CARD_URI = "ui://pa/crystal.html";
 
@@ -211,7 +211,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       inputSchema: defineInput,
       outputSchema: z.looseObject({ metric_id: z.string(), version: z.string() }),
       run: async (p, input, envelope) => {
-        const result = await service.defineMetric(p, input, envelope);
+        const result = await service.units.defineMetric(p, input, envelope);
         return result.ok ? replied(result) : diagnosed(result.diagnostics);
       },
     }),
@@ -227,7 +227,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       card: { resourceUri: CRYSTAL_CARD_URI, invoking: "正在查询", invoked: "查询完成" },
       run: async (p, input, envelope) => {
         const present = input.present !== false;
-        const result = await service.runAlgebraicQuery(
+        const result = await service.queries.runAlgebraicQuery(
           p,
           input,
           { hostContext: present },
@@ -256,7 +256,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       inputSchema: saveViewInput,
       outputSchema: z.looseObject({ view_id: z.string() }),
       run: async (p, input, envelope) => {
-        const view = await service.saveViewByIntent(p, input, envelope);
+        const view = await service.views.saveViewByIntent(p, input, envelope);
         return replied({ view_id: view.id, view });
       },
     }),
@@ -272,7 +272,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
             inputSchema: boardInput,
             outputSchema: z.looseObject({ board_id: z.string() }),
             run: async (p, input, envelope) => {
-              const board = await service.manageBoardForAgent(p, boards, input, envelope);
+              const board = await manageBoard(service, p, boards, input, envelope);
               return replied({ board_id: board.id, board });
             },
           }),
@@ -289,7 +289,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       inputSchema: certifyInput,
       outputSchema: z.looseObject({ unit_id: z.string() }),
       run: async (p, input, envelope) => {
-        const result = await service.certifyMetric(p, input, envelope);
+        const result = await service.units.certifyMetric(p, input, envelope);
         return result.ok ? replied(result) : diagnosed(result.diagnostics);
       },
     }),
@@ -305,7 +305,12 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       inputSchema: rerunCardInput,
       outputSchema: cardOutput,
       run: async (principal, input, envelope) => {
-        const result = await service.rerunCard(principal, input, { hostContext: true }, envelope);
+        const result = await service.queries.rerunCard(
+          principal,
+          input,
+          { hostContext: true },
+          envelope,
+        );
         if (!result.ok) return diagnosed(result.diagnostics);
         return {
           ok: true,
@@ -326,7 +331,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       inputSchema: cardDimensionValuesInput,
       outputSchema: dimensionValuesSummary,
       run: async (principal, input, envelope) => {
-        const values = await service.listCardDimensionValues(principal, input, envelope);
+        const values = await service.queries.listCardDimensionValues(principal, input, envelope);
         return {
           ok: true,
           structured: dimensionValuesSummary.parse({
@@ -348,7 +353,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       inputSchema: runIdArgs,
       outputSchema: baselineSummary,
       run: async (principal, input, envelope) => {
-        const comparison = await service.compareBaseline(principal, input, envelope);
+        const comparison = await service.queries.compareBaseline(principal, input, envelope);
         return {
           ok: true,
           structured: baselineSummary.parse({
@@ -372,7 +377,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       inputSchema: runIdArgs,
       outputSchema: csvSummary,
       run: async (principal, input, envelope) => {
-        const exported = await service.exportCsv(principal, input, envelope);
+        const exported = await service.queries.exportCsv(principal, input, envelope);
         return {
           ok: true,
           structured: csvSummary.parse({

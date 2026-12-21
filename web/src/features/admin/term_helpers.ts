@@ -2,10 +2,10 @@ import type { BusinessTerm, CertifiedUnitView, WorkspaceSource } from "@pa/kerne
 
 const ALIAS_SEPARATOR = /[,，、;；\n]+/;
 
-export type TermMemberKind = "source" | "column" | "unit";
+type TermMemberKind = "source" | "column" | "unit";
 
 /** A public workspace member a business term may explain; the server re-checks visibility. */
-export type TermMemberOption = {
+type TermMemberOption = {
   id: string;
   title: string;
   kind: TermMemberKind;
@@ -74,10 +74,9 @@ export function filterTermMemberOptions(
   );
 }
 
-export function filterBusinessTerms(
-  terms: readonly BusinessTerm[],
-  keyword: string,
-): BusinessTerm[] {
+export function filterBusinessTerms<
+  Term extends Pick<BusinessTerm, "name" | "definition" | "context" | "aliases" | "members">,
+>(terms: readonly Term[], keyword: string): Term[] {
   const needle = keyword.trim().toLowerCase();
   if (!needle) return [...terms];
   return terms.filter((term) =>
@@ -88,7 +87,7 @@ export function filterBusinessTerms(
   );
 }
 
-export type ResolvedTermMember = {
+type ResolvedTermMember = {
   id: string;
   title: string;
   kind: TermMemberKind | null;

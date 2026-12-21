@@ -10,9 +10,9 @@ import {
   workspaceQueryOptions,
 } from "#/queries";
 
-export type AdminSearch = { tab?: AdminTab };
+type AdminSearch = { tab?: AdminTab };
 
-export function validateAdminSearch(search: Record<string, unknown>): AdminSearch {
+function validateAdminSearch(search: Record<string, unknown>): AdminSearch {
   return isAdminTab(search.tab) ? { tab: search.tab } : {};
 }
 

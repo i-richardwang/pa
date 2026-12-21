@@ -6,7 +6,7 @@ import type {
   OrgSelection,
 } from "@pa/kernel/protocol";
 import { LoadingMark } from "@pa/result-view";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArchiveIcon,
   BuildingIcon,
@@ -66,15 +66,17 @@ import {
   type BoardViewport,
   batchUpgradeToast,
   EMPTY_VIEWPORT,
+  GRID_COLUMNS,
   latestWatermarkOf,
-  positionTile,
-  tileGridStyle,
-  moveTile,
   nextTileLayout,
   orgScopeFilterLabel,
   PRESET_LABELS,
-  resizeTile,
+  placeTile,
+  readingOrder,
+  settleTiles,
+  shiftTile,
   type TileInput,
+  tileGridStyle,
   toTileInputs,
 } from "./board_model";
 import { ArchiveBoardDialog } from "./ArchiveBoardDialog";
@@ -84,6 +86,19 @@ import { AddArtifactDialog, MarkdownTileDialog } from "./TileDialogs";
 
 type ArtifactTile = Extract<BoardTileView, { kind: "artifact"; available: true }>;
 type MarkdownTile = Extract<BoardTileView, { kind: "markdown" }>;
+
+/** The grid cell under the pointer, measured from the board grid's own tracks. */
+function gridCell(handle: Element, pointer: { clientX: number; clientY: number }) {
+  const grid = handle.closest("[data-board-grid]");
+  if (!grid) return null;
+  const rect = grid.getBoundingClientRect();
+  const css = getComputedStyle(grid);
+  const gap = parseFloat(css.columnGap);
+  return {
+    x: Math.floor(((pointer.clientX - rect.left) * GRID_COLUMNS) / (rect.width + gap)),
+    y: Math.floor((pointer.clientY - rect.top) / (parseFloat(css.gridAutoRows) + gap)),
+  };
+}
 
 type BoardNavigation = {
   viewport: BoardViewport;
@@ -167,7 +182,8 @@ function BoardCanvas({
   const [inPlace, setInPlace] = useState(false);
   const [copyTitle, setCopyTitle] = useState<string>();
   const [upgrading, setUpgrading] = useState(false);
-  const [preview, setPreview] = useState<BoardTileView["layout"]>();
+  const [drop, setDrop] = useState<{ x: number; y: number; id: string; tiles: TileInput[] }>();
+  const queryClient = useQueryClient();
   const failed = (reason: unknown) =>
     toastManager.add({ type: "error", title: errorText(reason) ?? "操作失败" });
   const [addOpen, setAddOpen] = useState(false);
@@ -185,30 +201,30 @@ function BoardCanvas({
 
   const title =
     copyTitle ?? `${board.title.slice(0, 180)} · ${latestWatermark?.slice(0, 7) ?? "最新"} 定稿`;
+  /** Undo runs against the board as it is when clicked, however many edits came after the toast. */
+  function restoreTiles(snapshot: TileInput[]): void {
+    const latest = queryClient.getQueryData(boardQueryOptions(board.id).queryKey) ?? board;
+    const live = new Set(latest.tiles.map((t) => t.id));
+    const tiles = snapshot.map((t) =>
+      t.kind !== "retain" && t.id && !live.has(t.id) ? { ...t, id: undefined } : t,
+    );
+    update.mutate(
+      { id: board.id, patch: { revision: latest.revision, tiles } },
+      { onError: failed },
+    );
+  }
   function saveTiles(tiles: TileInput[], onSaved?: () => void, clear = false): void {
     update.mutate(
       { id: board.id, patch: { revision: board.revision, tiles, clear_unavailable: clear } },
       {
-        onSuccess: (savedBoard) => {
+        onSuccess: () => {
           onSaved?.();
-          if (!clear) {
-            const ids = new Set(tiles.map((t) => t.id));
-            const before = current.map((t) =>
-              t.kind !== "retain" && !ids.has(t.id) ? { ...t, id: undefined } : t,
-            );
-            toastManager.add({
-              title: "已更新布局",
-              type: "success",
-              actionProps: {
-                children: "撤销",
-                onClick: () =>
-                  update.mutate(
-                    { id: board.id, patch: { revision: savedBoard.revision, tiles: before } },
-                    { onError: failed },
-                  ),
-              },
-            });
-          }
+          if (clear) return;
+          toastManager.add({
+            title: "已更新布局",
+            type: "success",
+            actionProps: { children: "撤销", onClick: () => restoreTiles(current) },
+          });
         },
         onError: (reason) =>
           toastManager.add({ type: "error", title: errorText(reason) ?? "保存看板失败" }),
@@ -216,50 +232,46 @@ function BoardCanvas({
     );
   }
 
-  const current = toTileInputs(board.tiles);
-  function resize(id: string, layout: BoardTileView["layout"]) {
-    const resized = current.map((t) => (t.id === id ? { ...t, layout } : t));
-    saveTiles(positionTile(resized, id, layout.x, layout.y));
-  }
+  const ordered = readingOrder(board.tiles);
+  const current = toTileInputs(ordered);
   const actions: TileActions = {
-    onHeight: (tile, h) => resize(tile.id, { ...tile.layout, h }),
+    onHeight: (tile, h) => saveTiles(placeTile(current, tile.id, { ...tile.layout, h })),
     onDrag: (tile, e, phase) => {
       const handle = e.currentTarget;
       if (phase === "start") {
-        if (e.button !== 0 || update.isPending) return;
-        handle.setPointerCapture(e.pointerId);
+        if (e.button === 0 && !update.isPending) handle.setPointerCapture(e.pointerId);
         return;
       }
       if (!handle.hasPointerCapture(e.pointerId)) return;
-      if (phase === "cancel") {
-        setPreview(undefined);
-        return;
-      }
-      const grid = handle.closest("[data-board-grid]");
-      if (!grid) return;
-      const rect = grid.getBoundingClientRect();
-      const css = getComputedStyle(grid);
-      const gap = parseFloat(css.columnGap);
-      const x = Math.floor(((e.clientX - rect.left) * 12) / (rect.width + gap));
-      const y = Math.floor((e.clientY - rect.top) / (parseFloat(css.gridAutoRows) + gap));
-      const next = positionTile(current, tile.id, x, y);
-      const target = next.find((t) => t.id === tile.id)?.layout;
       if (phase === "move") {
-        setPreview(target);
+        const cell = gridCell(handle, e);
+        if (cell && (cell.x !== drop?.x || cell.y !== drop.y))
+          setDrop({
+            ...cell,
+            id: tile.id,
+            tiles: placeTile(current, tile.id, { ...tile.layout, ...cell }),
+          });
         return;
       }
       handle.releasePointerCapture(e.pointerId);
-      setPreview(undefined);
-      if (preview && target && (target.x !== tile.layout.x || target.y !== tile.layout.y))
-        saveTiles(next);
+      setDrop(undefined);
+      const target = drop?.tiles.find((t) => t.id === tile.id)?.layout;
+      if (
+        phase === "end" &&
+        drop &&
+        target &&
+        (target.x !== tile.layout.x || target.y !== tile.layout.y)
+      )
+        saveTiles(drop.tiles);
     },
-    onResize: (tile, w) => resize(tile.id, resizeTile(tile.layout, w)),
-    onMove: (tile, direction) => saveTiles(moveTile(current, tile.id, direction)),
-    onRemove: (tile) => saveTiles(current.filter((input) => input.id !== tile.id)),
+    onResize: (tile, w) => saveTiles(placeTile(current, tile.id, { ...tile.layout, w })),
+    onMove: (tile, direction) => saveTiles(shiftTile(current, tile.id, direction)),
+    onRemove: (tile) => saveTiles(settleTiles(current.filter((input) => input.id !== tile.id))),
     onEditText: (tile) => setMarkdown({ tile }),
     onCompare: setComparing,
     onOpenInStudio: onOpenArtifactInStudio,
   };
+  const preview = drop?.tiles.find((t) => t.id === drop.id)?.layout;
   const dropped = current.filter((t) => t.kind === "retain").length;
 
   useSetTitlebarActions(
@@ -428,11 +440,7 @@ function BoardCanvas({
           <Button
             size="xs"
             onClick={() =>
-              saveTiles(
-                current.filter((t) => t.kind !== "retain"),
-                undefined,
-                true,
-              )
+              saveTiles(settleTiles(current.filter((t) => t.kind !== "retain")), undefined, true)
             }
           >
             清理不可用视图
@@ -469,11 +477,11 @@ function BoardCanvas({
               style={tileGridStyle(preview)}
             />
           )}
-          {board.tiles.map((tile, index) => (
+          {ordered.map((tile, index) => (
             <BoardTile
               actions={actions}
               boardId={board.id}
-              canMoveNext={index < board.tiles.length - 1}
+              canMoveNext={index < ordered.length - 1}
               canMovePrev={index > 0}
               editable={editable}
               key={tile.id}
@@ -488,14 +496,14 @@ function BoardCanvas({
         error={updateError}
         onAdd={({ artifactId, size }) =>
           saveTiles(
-            [
+            settleTiles([
               ...current,
               {
                 kind: "artifact",
                 artifact_id: artifactId,
                 layout: nextTileLayout(board.tiles, size),
               },
-            ],
+            ]),
             () => setAddOpen(false),
           )
         }
@@ -519,14 +527,14 @@ function BoardCanvas({
                     ? { ...input, markdown_text: text }
                     : input,
                 )
-              : [
+              : settleTiles([
                   ...current,
                   {
                     kind: "markdown",
                     markdown_text: text,
                     layout: nextTileLayout(board.tiles, { w: 12, h: 3 }),
                   },
-                ],
+                ]),
             () => setMarkdown(null),
           );
         }}
@@ -540,7 +548,7 @@ function BoardCanvas({
       />
       <DriftCompareSheet
         boardId={board.id}
-        canUpgrade={comparing?.artifact.owner === "self"}
+        canUpgrade={editable}
         onClose={() => setComparing(null)}
         tile={comparing}
       />
@@ -586,7 +594,17 @@ function BoardCanvas({
                 !inPlace
                   ? clone.mutate(
                       { id: board.id, title },
-                      { onSuccess: (b) => onOpenBoard(b.id), onError: failed },
+                      {
+                        onSuccess: (b) => {
+                          setFreezeOpen(false);
+                          toastManager.add({
+                            type: "success",
+                            title: "已另存为定稿汇报副本，原经营看板保持不变",
+                          });
+                          onOpenBoard(b.id);
+                        },
+                        onError: failed,
+                      },
                     )
                   : freeze.mutate(board.id, {
                       onSuccess: () => {

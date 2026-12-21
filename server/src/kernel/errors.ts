@@ -80,7 +80,7 @@ export const kernelErrors = {
 };
 
 /** `retry_later` is a transient capacity failure: the same call may succeed unchanged. */
-export type ErrorDisposition = DiagnosticDisposition | "retry_later";
+type ErrorDisposition = DiagnosticDisposition | "retry_later";
 
 export interface DescribedKernelError {
   code: string;
@@ -90,14 +90,14 @@ export interface DescribedKernelError {
   diagnostics?: KernelDiagnostic[];
 }
 
-export function normalizeDiagnostics(diagnostics: KernelDiagnostic[]): KernelDiagnostic[] {
+function normalizeDiagnostics(diagnostics: KernelDiagnostic[]): KernelDiagnostic[] {
   return diagnostics.map((d) => ({
     ...d,
     disposition: d.disposition ?? defaultDisposition(d.code),
   }));
 }
 
-export function diagnosticsDisposition(diagnostics: KernelDiagnostic[]): DiagnosticDisposition {
+function diagnosticsDisposition(diagnostics: KernelDiagnostic[]): DiagnosticDisposition {
   return diagnostics.some(
     (d) => (d.disposition ?? defaultDisposition(d.code)) === "stop_and_explain",
   )

@@ -62,7 +62,7 @@ export function resultShape(payload: CrystalBoxPayload): ResultShape {
 }
 
 export type ViewMode = "kpi" | "chart" | "table";
-export const KPI_GRID_ROWS = 12;
+const KPI_GRID_ROWS = 12;
 
 /**
  * Presentations a result can switch between and the one it opens in. A view's `default_view` only
@@ -133,7 +133,7 @@ export function seriesMark(
   return axis === 0 ? "bar" : "point";
 }
 
-export type CategoricalForm = "rank" | "grouped_bars" | "comparison_bars" | "delta_rank";
+type CategoricalForm = "rank" | "grouped_bars" | "comparison_bars" | "delta_rank";
 
 /** How one dimension at one clock is drawn. */
 export function categoricalForm(input: {

@@ -4,7 +4,7 @@ PA 是面向组织和人才数据的语义分析服务。用指标定义计算�
 
 - 在 `/studio` 选择指标或官方视图，调整组织、时间、分组、筛选、对比和排序，也可以把当前分析交给 AI 助手。
 - 在 `/boards` 编排视图和文字，分享带观察条件的链接，或另存一份锁定口径、数据版本和时点的汇报。接收者仍按自己的权限运行。
-- 在 `/units` 查看指标公式、断言、上下游关系、已存视图、业务术语和数据源。
+- 在 `/units` 查看指标公式、断言、从数据源到看板的血缘、已存视图、业务术语和数据源。
 - 管理员在 `/admin` 管理成员、术语、治理与发布、审计与用量。
 
 ## 本地启动
@@ -41,16 +41,16 @@ bun run check
 node --env-file=.env web/serve.js
 ```
 
-打开 `http://127.0.0.1:8788`，使用 `Cmd/Ctrl+K` 搜索指标、视图、看板与术语。生成器默认发布最近五年的完整月份，设置 `PA_DEMO_AS_OF_MONTH=YYYY-MM` 可固定截止月。`bun run check` 包含格式、静态检查、类型检查、前端架构守卫、Bun / Node / Python 测试、全部构建和开源边界检查。完成构建后，使用 `bun run test:e2e` 启动隔离的临时服务并运行真实浏览器验收。可通过 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定 Chromium，或执行 `bunx playwright-core install chromium`。
+打开 `http://127.0.0.1:8788`，使用 `Cmd/Ctrl+K` 搜索指标、视图、看板与术语。生成器默认发布最近五年的完整月份，设置 `PA_DEMO_AS_OF_MONTH=YYYY-MM` 可固定截止月。`bun run check` 包含格式、静态检查、类型检查、前端架构守卫、Bun / Node / Python 测试、全部构建和开源边界检查。完成构建后，使用 `bun run test:e2e` 针对 `web/dist` 启动隔离的临时服务并运行真实浏览器验收。可通过 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定 Chromium，或执行 `bunx playwright-core install chromium`。
 
 ## 工作区结构
 
 | 工作区 / 模块 | 职责 |
 | --- | --- |
-| `packages/kernel` | 语义内核：语义包加载与校验、逻辑图类型检查、DuckDB 执行、抑制与叙述；`@pa/kernel/protocol` 导出浏览器共享类型 |
-| `packages/result-view` | CrystalBox 结果卡编译渲染与设计令牌 |
+| `packages/kernel` | 语义内核。`src/engine` 负责语义包加载与校验、逻辑图类型检查、DuckDB 执行、隐私保护与叙述，`src/protocol` 是经 `@pa/kernel/protocol` 导出的浏览器可用线上合同 |
+| `packages/result-view` | CrystalBox 结果卡的图形编译、渲染与设计令牌，通过 `CardHost` 接入控制台和 MCP App |
 | `web/src` | TanStack Start SSR 控制台（探索、看板、指标字典、系统管理）、Server Functions、协议路由与单文件 MCP App 卡片 |
-| `server/src/kernel` | 内核服务、模型工具膜、`/mcp` 服务、卡片动作、受控明细下钻与看板 |
+| `server/src/kernel` | 发布、指标、查询、视图、审计与受控明细下钻等域服务，模型工具注册表、卡片动作与看板 |
 | `server/src/agent` | 内置 AI 助手：仅使用内核模型工具与指令，经 `/api/agent/stream` 以 SSE 推送 |
 | `server/src/platform` | 主体、组织目录、治理发布与平台错误 |
 | `server/src/core` | 账户、OAuth、API Key、术语与审计 |
@@ -79,7 +79,7 @@ docker compose ps
 
 ## 连接 MCP
 
-在支持 Streamable HTTP 的客户端添加 `<PA_BASE_URL>/mcp`。选择 OAuth 2.0 时，客户端通过资源元数据发现授权服务器，完成浏览器登录并授权 `mcp` 作用域。使用 API Key 时，在控制台账户菜单创建密钥，将其放入客户端的 `Authorization: Bearer <key>` 请求头。支持 MCP Apps 的客户端可打开 CrystalBox 结果卡。实名明细下钻只在 Web 控制台提供。
+在支持 Streamable HTTP 的客户端添加 `<PA_BASE_URL>/mcp`。选择 OAuth 2.0 时，客户端通过资源元数据发现授权服务器，完成浏览器登录并授权 `mcp` 作用域。使用 API Key 时，在控制台账户菜单创建密钥，将其放入客户端的 `Authorization: Bearer <key>` 请求头，密钥对话框提供 Cursor、Claude Desktop 与 Codex 的配置片段。支持 MCP Apps 的客户端可打开 CrystalBox 结果卡。实名明细下钻只在 Web 控制台提供。
 
 模型工具由 [tools.ts](server/src/kernel/tools.ts) 注册。`catalog` 发现能力，`lookup` 查找上下文，`define_metric` 创建个人指标，`query` 执行分析，`save_view` 保存或归档视图。配置看板服务后提供 `board`，只有管理员可用 `certify_metric`。已打开的 MCP App 另凭卡片令牌调用 `rerun_card`、`compare_baseline`、`list_dimension_values` 和 `export_csv`。语义接口不开放 SQL。
 

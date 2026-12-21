@@ -1,22 +1,18 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
+import { CalendarGrainSchema, TimeUnitSchema } from "../src/protocol/schema_primitives.ts";
+import { compileHybridUnit } from "../src/engine/hybrid.ts";
+import { composeView } from "../src/engine/view.ts";
+import { defineCatalog, isPersonIdentity } from "../src/engine/catalog.ts";
+import { executeUnit, stampPhysicalTypes, verifyInvariants } from "../src/engine/executor.ts";
 import {
-  CalendarGrainSchema,
-  TimeUnitSchema,
-  compileHybridUnit,
-  composeView,
-  defineCatalog,
-  executeUnit,
-  isPersonIdentity,
   NULL_FILTER_HINT,
-  stampPhysicalTypes,
-  UnitRegistry,
-  verifyInvariants,
   ViewFilterSchema,
   type ViewFilter,
-  type AnalysisUnit,
-} from "../src/index.ts";
+} from "../src/protocol/view_filter.ts";
+import { UnitRegistry } from "../src/engine/lifecycle.ts";
+import type { AnalysisUnit } from "../src/engine/ir.ts";
 import { VIEWERS } from "./fixture.ts";
 
 const instance = await DuckDBInstance.create(":memory:");

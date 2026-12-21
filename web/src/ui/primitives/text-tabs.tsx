@@ -41,19 +41,6 @@ export function TextTab({ className, ...props }: TabsPrimitive.Tab.Props): React
   );
 }
 
-export function TextTabsPanel({
-  className,
-  ...props
-}: TabsPrimitive.Panel.Props): React.ReactElement {
-  return (
-    <TabsPrimitive.Panel
-      className={cn("outline-none", className)}
-      data-slot="text-tabs-panel"
-      {...props}
-    />
-  );
-}
-
 /**
  * 页签在标题栏、内容在页面主体时两者不在同一棵子树，用同一组 id 关联 tab 与 tabpanel：
  * tabProps 展开到每个 TextTab，panelProps 展开到承载当前内容的元素。

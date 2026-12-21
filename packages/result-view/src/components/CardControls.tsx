@@ -58,6 +58,7 @@ import {
   pillButton,
   primaryButton,
   quietButton,
+  SearchField,
   Segmented,
 } from "./control_kit.tsx";
 import { FilterControl, FilterEditor } from "./FilterControl.tsx";
@@ -65,7 +66,7 @@ import { FilterControl, FilterEditor } from "./FilterControl.tsx";
 type ControlProps = { payload: CrystalBoxPayload; host: CardHost };
 type Edit = NonNullable<CardHost["edit"]>;
 
-export const DRILL_HINT = "实名明细需在 PA Web 控制台查看";
+const DRILL_HINT = "实名明细需在 PA Web 控制台查看";
 
 function ClockControl({ payload, host, edit }: ControlProps & { edit: Edit }) {
   const [open, setOpen] = useState(false);
@@ -514,12 +515,10 @@ function MetricsControl({ payload, host, edit }: ControlProps & { edit: Edit }) 
           </li>
         ))}
       </ul>
-      <input
-        type="search"
-        aria-label="搜索可添加指标"
-        placeholder="搜索可添加指标…"
+      <SearchField
+        label="搜索可添加指标"
         value={needle}
-        onChange={(e) => setNeedle(e.target.value)}
+        onChange={setNeedle}
         className={`${field} mt-2`}
       />
       <div className="mt-1 max-h-48 space-y-0.5 overflow-y-auto">
@@ -613,14 +612,7 @@ function OrgControl({ host, edit }: { host: CardHost; edit: Edit }) {
       disabled={host.busy}
       wide
     >
-      <input
-        type="search"
-        aria-label="搜索组织或部门"
-        placeholder="搜索组织或部门…"
-        value={needle}
-        onChange={(e) => setNeedle(e.target.value)}
-        className={field}
-      />
+      <SearchField label="搜索组织或部门" value={needle} onChange={setNeedle} />
       <div className="mt-1 max-h-72 space-y-0.5 overflow-y-auto">
         {directory.organizations
           .filter((org) => !query || org.toLowerCase().includes(query))

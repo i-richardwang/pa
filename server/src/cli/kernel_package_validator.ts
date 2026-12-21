@@ -1,4 +1,4 @@
-// Native validation of a PA Next `@pa/kernel` semantic package. Without data it checks the catalog,
+// Native validation of a `@pa/kernel` semantic package. Without data it checks the catalog,
 // the standalone policy and every certified unit statically; against a publication it also verifies
 // the manifest, file digests and physical types and executes every regression assertion.
 
@@ -9,7 +9,7 @@ import {
   ScalarSchema,
   ClockSpecSchema,
   composeView,
-  type ViewSpec,
+  type ViewDefinition,
   defineCatalog,
   DIAGNOSTIC_CODES,
   executeUnit,
@@ -483,7 +483,7 @@ async function verifyRegressions(
   { catalog, manifest }: Bound,
   policy: GovernancePolicy,
   scopeOf: (unit: AnalysisUnit) => string,
-  views: Map<ViewSpec, string>,
+  views: Map<ViewDefinition, string>,
   report: KernelPackageReport,
 ) {
   const viewer = packageChecker(policy);
@@ -712,7 +712,7 @@ export async function validateKernelPackage(
     const checked = checkUnitsInOrder(units, catalog, policy, manifest, true);
     for (const { unit, diagnostics } of checked.rejected)
       issues.push(...issuesOf(scopeOf(unit), new KernelError(diagnostics)));
-    const views = new Map<ViewSpec, string>();
+    const views = new Map<ViewDefinition, string>();
     for (const path of files.views) {
       const view = await attempt(issues, name(path), async () =>
         compilePackageView(await readDocument(path)),
@@ -758,15 +758,15 @@ export function formatKernelReport(report: KernelPackageReport): string {
   } = report;
   if (issues.length)
     return [
-      `PA Next 语义包 ${dir} 校验失败，共 ${issues.length} 个问题：`,
+      `PA 语义包 ${dir} 校验失败，共 ${issues.length} 个问题：`,
       ...issues.map(
         (i) =>
           `  - [${i.code}] ${i.scope}：${i.message}${i.suggestion ? `（建议：${i.suggestion}）` : ""}`,
       ),
     ].join("\n");
   const head = publication
-    ? `PA Next 语义包 ${dir} 校验通过（发布版本 ${publication.vintage}）`
-    : `PA Next 语义包 ${dir} 静态校验通过（目录、治理策略与认证单元类型检查）`;
+    ? `PA 语义包 ${dir} 校验通过（发布版本 ${publication.vintage}）`
+    : `PA 语义包 ${dir} 静态校验通过（目录、治理策略与认证单元类型检查）`;
   return [
     head,
     `  数据源 ${sources.length} 个：${sources.join("、")}`,

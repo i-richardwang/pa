@@ -374,9 +374,6 @@ FACTS = {
     "employee_leave_event_fact": FactSpec(
         COMMON_COLUMNS + (("leave_type", "VARCHAR"),), publish_through_anchor=True
     ),
-    "workforce_month_exposure_fact": FactSpec(
-        COMMON_COLUMNS + (("workforce_exposure", "DOUBLE"),), publish_through_anchor=True
-    ),
     "q12_survey_participation_fact": FactSpec(
         COMMON_COLUMNS
         + (
@@ -848,19 +845,6 @@ def simulate(anchor: date) -> tuple[dict[str, list[tuple[object, ...]]], date]:
         if not published:
             continue
         for employee in employees:
-            active_from = max(employee.hire_date, period_month)
-            active_to = min(employee.leave_date or month_end, month_end)
-            if active_from <= active_to:
-                exposure = ((active_to - active_from).days + 1) / month_end.day
-                rows["workforce_month_exposure_fact"].append(
-                    common_row(
-                        employee,
-                        f"{employee.employee_id}:{period_month:%Y-%m}:exposure",
-                        period_month,
-                        active_to,
-                    )
-                    + (round(exposure, 8),)
-                )
             if employee.hire_date <= month_end and (
                 employee.leave_date is None or employee.leave_date > month_end
             ):
@@ -920,7 +904,6 @@ def validate(staging: Path, history_start: date, anchor: date) -> dict[str, obje
     snapshot = staging / "employee_month_snapshot_fact.parquet"
     hires = staging / "employee_hire_event_fact.parquet"
     leaves = staging / "employee_leave_event_fact.parquet"
-    exposure = staging / "workforce_month_exposure_fact.parquet"
     plans = staging / "department_headcount_plan_fact.parquet"
     survey_participation = staging / "q12_survey_participation_fact.parquet"
     survey_response = staging / "q12_survey_response_fact.parquet"
@@ -957,12 +940,6 @@ def validate(staging: Path, history_start: date, anchor: date) -> dict[str, obje
         )
         if duplicate_keys:
             raise RuntimeError(f"record_key 重复的行数：{duplicate_keys}")
-        invalid_exposure = connection.execute(
-            "SELECT count(*) FROM read_parquet(?) WHERE workforce_exposure <= 0 OR workforce_exposure > 1",
-            [str(exposure)],
-        ).fetchone()[0]
-        if invalid_exposure:
-            raise RuntimeError(f"在职人月不在 (0, 1] 范围内的行数：{invalid_exposure}")
         balance_errors = connection.execute(
             """
             WITH closing AS (

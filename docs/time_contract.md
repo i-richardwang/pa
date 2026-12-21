@@ -1,6 +1,6 @@
 # 观察时钟与发布水位
 
-[temporal.ts](../packages/kernel/src/temporal.ts) 负责解析、校验、展开时点和对比平移。查询时钟决定“在哪些时点观察”，指标图中的时间表达式决定每个时点读哪些事实期间。两者和物理发布版本分别记录。
+[clock.ts](../packages/kernel/src/protocol/clock.ts) 定义线上的时钟与版本策略合同并解析简写，[temporal.ts](../packages/kernel/src/engine/temporal.ts) 在服务端校验、展开时点并做对比平移。查询时钟决定“在哪些时点观察”，指标图中的时间表达式决定每个时点读哪些事实期间。两者和物理发布版本分别记录。
 
 ## 输入与展开
 

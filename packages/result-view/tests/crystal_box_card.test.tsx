@@ -291,7 +291,7 @@ test("表格以锁形标记呈现被隐藏的单元格并格式化比率", () =>
   const { container } = render(<CrystalBoxCard payload={asTable(base)} />);
   const suppressed = container.querySelectorAll('[data-suppressed="true"]');
   expect(suppressed.length).toBe(2);
-  expect(suppressed[0]?.getAttribute("title")).toBe("样本量低于匿名保护阈值，已隐藏");
+  expect(suppressed[0]?.getAttribute("title")).toBe("样本量低于隐私保护阈值，已隐藏");
   expect(suppressed[0]?.textContent).toBe("—");
   expect(container.textContent).toContain("1,200");
   expect(container.textContent).toContain("4.2%");
@@ -1143,7 +1143,7 @@ const derivedPoint: CrystalBoxPayload = {
   diff: derived.diff,
 };
 
-test("派生卡片向宿主取官方基线：加载、差值面板（比率用百分点）与遮蔽说明，再次展开不重取", async () => {
+test("派生卡片向宿主取官方基线：加载、差值面板（比率用百分点）与隐藏说明，再次展开不重取", async () => {
   const pending = deferred<BaselineComparison>();
   let calls = 0;
   const { container } = render(
@@ -1481,7 +1481,7 @@ test("律 7 · 表格按维度和主度量降序展示内核行序，单行仍�
   }
 });
 
-test("有负值的排行以零为中心，整体基准与遮蔽保护按行标识", () => {
+test("有负值的排行以零为中心，整体基准与受保护行按行标识", () => {
   const payload = {
     ...pointCard,
     columns: [pointCard.columns[0]!, pointCard.columns[2]!],
@@ -1604,7 +1604,7 @@ test("default_view 只决定初始视图：多行结果始终保留切换器，�
   }
 });
 
-test("时点在首列时整体标记放在维度列，升降序均将空值与遮蔽值置底", async () => {
+test("时点在首列时整体标记放在维度列，升降序均将空值与隐藏值置底", async () => {
   const payload: CrystalBoxPayload = asTable({
     ...pointCard,
     columns: base.columns,

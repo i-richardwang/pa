@@ -1,6 +1,6 @@
 id: q12_survey_participation_rate
 title: Q12 调研应答率
-description: 基于强匿名 Q12 调研投放记录（k = 5），统计最新一期完成作答人数占受邀人数的比例；受邀人数不足 5 人的切片自动抑制。
+description: 基于强匿名 Q12 调研投放记录（k = 5），统计最新一期完成作答人数占受邀人数的比例；受邀人数不足 5 人的切片自动隐藏。
 domain: 组织氛围
 primary_measure: response_rate
 version: "1"

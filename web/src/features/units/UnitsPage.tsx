@@ -1,25 +1,19 @@
-import {
-  MetricDetails,
-  PersonalTab,
-  SourceDetails,
-  TermList,
-  ArtifactEditor,
-} from "./AssetDetails";
-import { TIME_GRAIN_LABELS } from "#/lib/governance";
-import { LoadingMark } from "@pa/result-view";
+import type { WorkspaceSource } from "@pa/kernel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArchiveIcon,
-  ChevronDownIcon,
   GitForkIcon,
   LayersIcon,
   LayoutGridIcon,
+  PanelRightOpenIcon,
+  PencilIcon,
   PlayIcon,
   XIcon,
 } from "lucide-react";
 import { Fragment, type ReactElement, useCallback, useMemo, useState } from "react";
 import { resolveDimensionTitle, resolveSourceTitle } from "#/features/studio/dimension_catalog";
 import { errorText } from "#/lib/errors";
+import { TIME_GRAIN_LABELS } from "#/lib/governance";
 import {
   artifactsQueryOptions,
   certifiedUnitsQueryOptions,
@@ -30,8 +24,6 @@ import {
   workspaceQueryOptions,
 } from "#/queries";
 import {
-  Alert,
-  AlertTitle,
   Badge,
   Button,
   Checkbox,
@@ -55,6 +47,10 @@ import {
   useDetachedTabs,
   useSetTitlebarTabs,
 } from "#/ui/index";
+import { ArtifactDriftSheet, ArtifactEditor, MetricDetails, SourceSheet } from "./AssetDetails";
+import { PersonalTab } from "./PersonalTab";
+import { QueryState } from "./QueryState";
+import { TermList } from "./TermList";
 import {
   artifactHasDrift,
   artifactMetricSummary,
@@ -67,10 +63,10 @@ import {
   groupByDomain,
   pinSummary,
   UNITS_TABS,
+  type UnitsNavigation,
   type UnitsTab,
 } from "./units_model";
 
-import type { UnitsNavigation } from "./units_model";
 export function UnitsPage({
   term,
   tab,
@@ -131,7 +127,7 @@ export function UnitsPage({
       <ListScrollBody>
         <div className="outline-none" {...panelProps}>
           {tab === "terms" ? (
-            <TermList term={term} keyword={keyword} />
+            <TermList keyword={keyword} onShowAll={() => onTabChange("terms")} term={term} />
           ) : tab === "personal" ? (
             <PersonalTab keyword={keyword} navigation={navigation} />
           ) : tab === "certified" ? (
@@ -147,18 +143,6 @@ export function UnitsPage({
       </ListScrollBody>
     </ListPageBody>
   );
-}
-
-function QueryState({ error, pending }: { error: unknown; pending: boolean }): ReactElement | null {
-  const message = errorText(error);
-  if (message) {
-    return (
-      <Alert variant="error">
-        <AlertTitle>{message}</AlertTitle>
-      </Alert>
-    );
-  }
-  return pending ? <LoadingMark className="py-16" /> : null;
 }
 
 function DomainPills({
@@ -317,7 +301,7 @@ function CertifiedTab({
   const units = useQuery(certifiedUnitsQueryOptions);
   const workspace = useQuery(workspaceQueryOptions);
   const context = useQuery(studioContextQueryOptions);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [detailId, setDetailId] = useState<string | null>(null);
 
   const [domainFilter, setDomainFilter] = useState("全部");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -403,110 +387,96 @@ function CertifiedTab({
                   </TableCell>
                 </TableRow>
               ) : null}
-              {group.items.map((unit) => {
-                const expanded = expandedId === unit.id;
-                const checked = selectedIds.includes(unit.id);
-                return (
-                  <Fragment key={unit.id}>
-                    <TableRow>
-                      <TableCell className="w-9 pr-0">
-                        <Checkbox
-                          aria-label={`勾选组合 ${unit.title}`}
-                          checked={checked}
-                          onCheckedChange={() => toggleSelected(unit.id)}
-                        />
-                      </TableCell>
-                      <TableCell className="max-w-96 whitespace-normal">
-                        <div className="flex flex-col gap-0.5">
-                          <button
-                            type="button"
-                            className="text-left font-book text-primary hover:underline"
-                            onClick={() => setExpandedId(unit.id)}
-                          >
-                            {unit.title}
-                          </button>
-                          <span className="font-mono text-2xs text-tertiary">
-                            {unit.id}@{unit.version}
-                          </span>
-                          {unit.description ? (
-                            <span className="line-clamp-2 text-2xs text-secondary leading-5">
-                              {unit.description}
-                            </span>
-                          ) : null}
-                        </div>
-                      </TableCell>
-                      <TableCell className="max-w-56 whitespace-normal">
-                        <div className="flex flex-wrap gap-1">
-                          {unit.sources.map((source) => (
-                            <Badge key={source}>{resolveSourceTitle(source, sources)}</Badge>
-                          ))}
-                          {unit.sources.length === 0 && unit.calls.length > 0 ? (
-                            <Badge>复合指标（引用 {unit.calls.length} 项）</Badge>
-                          ) : null}
-                        </div>
-                      </TableCell>
-                      <TableCell className="max-w-64 whitespace-normal">
-                        {unit.params.length === 0 ? (
-                          <span className="text-2xs text-secondary">—</span>
-                        ) : (
-                          <div className="flex flex-wrap gap-1">
-                            {unit.params.map((param) => (
-                              <Badge key={param.name}>{formatParamSummary(param, sources)}</Badge>
-                            ))}
-                          </div>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {unit.assertion_count > 0 ? (
-                          <Badge variant="success">{unit.assertion_count} 条已校验</Badge>
-                        ) : (
-                          "—"
-                        )}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex justify-end gap-1">
-                          <Button
-                            aria-expanded={expanded}
-                            onClick={() => setExpandedId(expanded ? null : unit.id)}
-                            size="xs"
-                            variant="tertiary"
-                          >
-                            详情
-                            <ChevronDownIcon
-                              aria-hidden="true"
-                              className={`size-3 transition-transform ${expanded ? "rotate-180" : ""}`}
-                            />
-                          </Button>
-                          <Button
-                            onClick={() => navigation.runUnit(unit.id)}
-                            size="xs"
-                            variant="secondary"
-                          >
-                            <PlayIcon aria-hidden="true" />
-                            运行
-                          </Button>
-                          {context.data?.agent_enabled ? (
-                            <Button
-                              onClick={() => navigation.forkUnit(unit.id)}
-                              size="xs"
-                              variant="tertiary"
-                            >
-                              <GitForkIcon aria-hidden="true" />
-                              派生
-                            </Button>
-                          ) : null}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  </Fragment>
-                );
-              })}
+              {group.items.map((unit) => (
+                <TableRow key={unit.id}>
+                  <TableCell className="w-9 pr-0">
+                    <Checkbox
+                      aria-label={`勾选组合 ${unit.title}`}
+                      checked={selectedIds.includes(unit.id)}
+                      onCheckedChange={() => toggleSelected(unit.id)}
+                    />
+                  </TableCell>
+                  <TableCell className="max-w-96 whitespace-normal">
+                    <div className="flex flex-col gap-0.5">
+                      <button
+                        type="button"
+                        className="text-left font-book text-primary hover:underline"
+                        onClick={() => setDetailId(unit.id)}
+                      >
+                        {unit.title}
+                      </button>
+                      <span className="font-mono text-2xs text-tertiary">
+                        {unit.id}@{unit.version}
+                      </span>
+                      {unit.description ? (
+                        <span className="line-clamp-2 text-2xs text-secondary leading-5">
+                          {unit.description}
+                        </span>
+                      ) : null}
+                    </div>
+                  </TableCell>
+                  <TableCell className="max-w-56 whitespace-normal">
+                    <div className="flex flex-wrap gap-1">
+                      {unit.sources.map((source) => (
+                        <Badge key={source}>{resolveSourceTitle(source, sources)}</Badge>
+                      ))}
+                      {unit.sources.length === 0 && unit.calls.length > 0 ? (
+                        <Badge>复合指标（引用 {unit.calls.length} 项）</Badge>
+                      ) : null}
+                    </div>
+                  </TableCell>
+                  <TableCell className="max-w-64 whitespace-normal">
+                    {unit.params.length === 0 ? (
+                      <span className="text-2xs text-secondary">—</span>
+                    ) : (
+                      <div className="flex flex-wrap gap-1">
+                        {unit.params.map((param) => (
+                          <Badge key={param.name}>{formatParamSummary(param, sources)}</Badge>
+                        ))}
+                      </div>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {unit.assertion_count > 0 ? (
+                      <Badge variant="success">{unit.assertion_count} 条已校验</Badge>
+                    ) : (
+                      "—"
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <div className="flex justify-end gap-1">
+                      <Button onClick={() => setDetailId(unit.id)} size="xs" variant="tertiary">
+                        <PanelRightOpenIcon aria-hidden="true" />
+                        详情
+                      </Button>
+                      <Button
+                        onClick={() => navigation.runUnit(unit.id)}
+                        size="xs"
+                        variant="secondary"
+                      >
+                        <PlayIcon aria-hidden="true" />
+                        运行
+                      </Button>
+                      {context.data?.agent_enabled ? (
+                        <Button
+                          onClick={() => navigation.forkUnit(unit.id)}
+                          size="xs"
+                          variant="tertiary"
+                        >
+                          <GitForkIcon aria-hidden="true" />
+                          派生
+                        </Button>
+                      ) : null}
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
             </Fragment>
           ))}
         </TableBody>
       </Table>
-      {expandedId ? (
-        <MetricDetails id={expandedId} close={() => setExpandedId(null)} navigation={navigation} />
+      {detailId ? (
+        <MetricDetails close={() => setDetailId(null)} id={detailId} navigation={navigation} />
       ) : null}
     </div>
   );
@@ -565,12 +535,19 @@ function ArtifactsTab({
                       {artifact.title}
                     </Button>
                     {artifactHasDrift(artifact) ? (
-                      <button
-                        type="button"
-                        onClick={() => setSelected({ id: artifact.id, drift: true })}
+                      <Badge
+                        render={
+                          <button
+                            aria-label={`查看版本对比：${artifact.title}`}
+                            className="pa-focus cursor-pointer"
+                            onClick={() => setSelected({ id: artifact.id, drift: true })}
+                            type="button"
+                          />
+                        }
+                        variant="warning"
                       >
-                        <Badge variant="warning">可升级</Badge>
-                      </button>
+                        可升级
+                      </Badge>
                     ) : null}
                     {artifact.owner === "shared" ? <Badge>他人共享</Badge> : null}
                   </div>
@@ -594,6 +571,7 @@ function ArtifactsTab({
                     </MenuItem>
                     {artifact.owner === "self" && (
                       <MenuItem onClick={() => setSelected({ id: artifact.id, drift: false })}>
+                        <PencilIcon aria-hidden="true" />
                         编辑视图
                       </MenuItem>
                     )}
@@ -640,19 +618,18 @@ function ArtifactsTab({
           })}
         </TableBody>
       </Table>
-      {selected && activeArtifact ? (
-        <ArtifactEditor
-          artifact={activeArtifact}
-          drift={selected.drift}
-          close={() => setSelected(undefined)}
-        />
-      ) : null}
+      {!selected || !activeArtifact ? null : selected.drift ? (
+        <ArtifactDriftSheet artifact={activeArtifact} close={() => setSelected(undefined)} />
+      ) : (
+        <ArtifactEditor artifact={activeArtifact} close={() => setSelected(undefined)} />
+      )}
     </>
   );
 }
 
 function SourcesTab({ keyword }: { keyword: string }): ReactElement {
   const workspace = useQuery(workspaceQueryOptions);
+  const [detail, setDetail] = useState<WorkspaceSource>();
   const rows = useMemo(
     () => filterSources(workspace.data?.sources ?? [], keyword),
     [workspace.data, keyword],
@@ -690,7 +667,14 @@ function SourcesTab({ keyword }: { keyword: string }): ReactElement {
             <TableRow key={source.id}>
               <TableCell className="max-w-72 whitespace-normal">
                 <div className="flex flex-col gap-0.5">
-                  <SourceDetails source={source} />
+                  <Button
+                    className="h-auto self-start px-0 py-0 text-left"
+                    onClick={() => setDetail(source)}
+                    size="xs"
+                    variant="tertiary"
+                  >
+                    {source.title}
+                  </Button>
                   <span className="font-mono text-2xs text-tertiary">{source.id}</span>
                 </div>
               </TableCell>
@@ -719,6 +703,7 @@ function SourcesTab({ keyword }: { keyword: string }): ReactElement {
           ))}
         </TableBody>
       </Table>
+      {detail ? <SourceSheet onClose={() => setDetail(undefined)} source={detail} /> : null}
     </div>
   );
 }

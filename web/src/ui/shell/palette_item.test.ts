@@ -1,11 +1,5 @@
 import { expect, test } from "bun:test";
-import {
-  isNavPathActive,
-  resolveNavPath,
-  routeTitle,
-  visibleNavGroups,
-  visibleNavItems,
-} from "./navigation.ts";
+import { activeNavPath, routeTitle, visibleNavGroups, visibleNavItems } from "./navigation.ts";
 import {
   buildPaletteGroups,
   itemHint,
@@ -97,12 +91,12 @@ test("导航为看板、探索、指标字典，系统管理仅管理员可见",
     "/admin",
   ]);
 
-  expect(isNavPathActive("/boards/abc", "/boards")).toBe(true);
-  expect(isNavPathActive("/boards-archive", "/boards")).toBe(false);
-  expect(isNavPathActive("/studio?unit=x", "/studio")).toBe(true);
+  const paths = ["/boards", "/studio", "/boards/abc"];
+  expect(activeNavPath("/boards/abc", paths)).toBe("/boards/abc");
+  expect(activeNavPath("/boards/other", paths)).toBe("/boards");
+  expect(activeNavPath("/boards-archive", paths)).toBeUndefined();
+  expect(activeNavPath("/studio?unit=x", paths)).toBe("/studio");
 
-  expect(resolveNavPath("/admin", false)).toBe("/boards");
-  expect(resolveNavPath("/admin", true)).toBe("/admin");
   expect(routeTitle("/units", visibleNavItems(false))).toBe("指标字典");
   expect(routeTitle("/missing", visibleNavItems(false))).toBe("探索");
 });

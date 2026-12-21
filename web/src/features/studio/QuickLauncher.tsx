@@ -30,7 +30,7 @@ import {
 import { artifactHasDrift, artifactMetricSummary, artifactModeBadge } from "../units/units_model";
 import { filterOfficialViews, groupUnitsByDomain } from "./studio_model";
 
-export function filterUnits(units: readonly WorkspaceUnit[], keyword: string) {
+function filterUnits(units: readonly WorkspaceUnit[], keyword: string) {
   const needle = keyword.trim().toLowerCase();
   if (!needle) return [...units];
   return units.filter((unit) =>
@@ -40,7 +40,7 @@ export function filterUnits(units: readonly WorkspaceUnit[], keyword: string) {
   );
 }
 
-export function filterSavedArtifacts(artifacts: readonly ArtifactView[], keyword: string) {
+function filterSavedArtifacts(artifacts: readonly ArtifactView[], keyword: string) {
   const needle = keyword.trim().toLowerCase();
   return artifacts.filter(
     (artifact) =>

@@ -5,6 +5,8 @@ import {
   artifactsQueryOptions,
   certifiedUnitsQueryOptions,
   officialViewsQueryOptions,
+  personalMetricsQueryOptions,
+  visibleTermsQueryOptions,
   workspaceQueryOptions,
 } from "#/queries";
 
@@ -22,7 +24,18 @@ export const Route = createFileRoute("/_app/units")({
   loader: async ({ context: { queryClient }, deps }) => {
     if (deps.tab === "artifacts") await queryClient.prefetchQuery(artifactsQueryOptions);
     else if (deps.tab === "sources") await queryClient.prefetchQuery(workspaceQueryOptions);
-    else if (deps.tab === "views") {
+    else if (deps.tab === "personal") {
+      await Promise.all([
+        queryClient.prefetchQuery(personalMetricsQueryOptions),
+        queryClient.prefetchQuery(certifiedUnitsQueryOptions),
+      ]);
+    } else if (deps.tab === "terms") {
+      await Promise.all([
+        queryClient.prefetchQuery(visibleTermsQueryOptions),
+        queryClient.prefetchQuery(certifiedUnitsQueryOptions),
+        queryClient.prefetchQuery(workspaceQueryOptions),
+      ]);
+    } else if (deps.tab === "views") {
       await Promise.all([
         queryClient.prefetchQuery(officialViewsQueryOptions),
         queryClient.prefetchQuery(certifiedUnitsQueryOptions),
@@ -58,7 +71,6 @@ function UnitsRoute(): ReactElement {
   return (
     <UnitsPage
       term={term}
-      key={term ?? tab}
       navigation={navigation}
       onTabChange={(next) =>
         void navigate({ to: "/units", search: next === "certified" ? {} : { tab: next } })

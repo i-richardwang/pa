@@ -30,8 +30,10 @@ const compared = (payload: CrystalBoxPayload): QueryComparison => {
 test("编辑卡片时省略 compare_to 沿用同比、环比与官方基线，null 才取消对比", () =>
   withKernel(async ({ service }) => {
     const rerun = async (run_id: string, edit: Record<string, unknown>) =>
-      ok(await service.rerunCard(admin, { run_id, ...edit }));
-    const card = ok(await service.runAlgebraicQuery(admin, { ...query, compare_to: "mom" }));
+      ok(await service.queries.rerunCard(admin, { run_id, ...edit }));
+    const card = ok(
+      await service.queries.runAlgebraicQuery(admin, { ...query, compare_to: "mom" }),
+    );
     assert.equal(compared(card).kind, "mom");
 
     // Every other edit of the view leaves the comparison in place and recomputes it.
@@ -53,13 +55,13 @@ test("编辑卡片时省略 compare_to 沿用同比、环比与官方基线，nu
     assert.equal(plain.comparison, undefined);
     assert.equal((await rerun(plain.run_id, { clock: november })).comparison, undefined);
 
-    const metric = await service.defineMetric(
+    const metric = await service.units.defineMetric(
       admin,
       filteredHeadcount("p5_only", "job_level = 'P5'", "P5 在职人数", "仅 P5"),
     );
     assert.ok(metric.ok);
     const derived = ok(
-      await service.runAlgebraicQuery(admin, {
+      await service.queries.runAlgebraicQuery(admin, {
         metrics: [{ id: metric.metric_id, version: metric.version }],
         clock: "2026-10",
         compare_to: "baseline",
@@ -74,12 +76,18 @@ test("编辑卡片时省略 compare_to 沿用同比、环比与官方基线，nu
 test("切片对照连同它的切片一起沿用；历史运行与版本对比不随编辑重放", () =>
   withKernel(async ({ service }) => {
     const slice = { filters: [{ column: "job_level", op: "eq", value: "P5" }] };
-    const peer = ok(await service.runAlgebraicQuery(admin, { ...query, compare_to: slice }));
+    const peer = ok(
+      await service.queries.runAlgebraicQuery(admin, { ...query, compare_to: slice }),
+    );
     assert.equal(compared(peer).kind, "peer");
     assert.deepEqual(compared(peer).slice, slice);
 
     const edited = ok(
-      await service.rerunCard(admin, { run_id: peer.run_id, clock: november, sort: "-headcount" }),
+      await service.queries.rerunCard(admin, {
+        run_id: peer.run_id,
+        clock: november,
+        sort: "-headcount",
+      }),
     );
     assert.equal(compared(edited).kind, "peer");
     assert.deepEqual(compared(edited).slice, slice);
@@ -87,24 +95,24 @@ test("切片对照连同它的切片一起沿用；历史运行与版本对比�
     assert.deepEqual(compared(edited).reference_clock, november);
 
     // A comparison against one stored run is a fact about that run, not a rule to re-apply.
-    const first = ok(await service.runAlgebraicQuery(admin, query));
+    const first = ok(await service.queries.runAlgebraicQuery(admin, query));
     const against = ok(
-      await service.runAlgebraicQuery(admin, {
+      await service.queries.runAlgebraicQuery(admin, {
         ...query,
         clock: "2026-11",
         compare_to: first.run_id,
       }),
     );
     assert.equal(compared(against).kind, "run");
-    const next = ok(await service.rerunCard(admin, { run_id: against.run_id, limit: 1 }));
+    const next = ok(await service.queries.rerunCard(admin, { run_id: against.run_id, limit: 1 }));
     assert.equal(next.comparison, undefined);
   }));
 
 test("卡片候选值按卡片自己的组织范围与来源读取，敏感列、实名列与匿名源的非安全切片一律为空", () =>
   withKernel(async ({ service }) => {
     const values = async (p: Principal, run_id: string, column: string) =>
-      (await service.listCardDimensionValues(p, { run_id, column })).toSorted();
-    const card = ok(await service.runAlgebraicQuery(admin, query));
+      (await service.queries.listCardDimensionValues(p, { run_id, column })).toSorted();
+    const card = ok(await service.queries.runAlgebraicQuery(admin, query));
     assert.deepEqual(await values(admin, card.run_id, "org_name"), ["Org A", "Org B"]);
     assert.deepEqual(await values(admin, card.run_id, "department_id"), ["D10", "D11", "D20"]);
     for (const column of ["employee_name", "employee_id", "no_such_column"])
@@ -114,7 +122,7 @@ test("卡片候选值按卡片自己的组织范围与来源读取，敏感列�
 
     // The card narrowed to Org A offers Org A's values, whatever its viewer could see elsewhere.
     const narrowed = ok(
-      await service.rerunCard(admin, {
+      await service.queries.rerunCard(admin, {
         run_id: card.run_id,
         org_override: { kind: "scoped", organizations: ["Org A"] },
       }),
@@ -123,16 +131,19 @@ test("卡片候选值按卡片自己的组织范围与来源读取，敏感列�
     assert.deepEqual(await values(admin, narrowed.run_id, "department_id"), ["D10", "D11"]);
 
     // A viewer's own grant bounds the values, and another user's run is not theirs to probe.
-    const own = ok(await service.runAlgebraicQuery(analystA, query));
+    const own = ok(await service.queries.runAlgebraicQuery(analystA, query));
     assert.deepEqual(await values(analystA, own.run_id, "org_name"), ["Org A"]);
     assert.deepEqual(await values(analystA, own.run_id, "perf_rating"), []);
     await assert.rejects(
-      service.listCardDimensionValues(viewerB, { run_id: card.run_id, column: "org_name" }),
+      service.queries.listCardDimensionValues(viewerB, { run_id: card.run_id, column: "org_name" }),
       (e) => e instanceof KernelRequestError && ["NOT_FOUND", "FORBIDDEN"].includes(e.code),
     );
-    await assert.rejects(service.listCardDimensionValues(admin, { run_id: card.run_id }), /column/);
+    await assert.rejects(
+      service.queries.listCardDimensionValues(admin, { run_id: card.run_id }),
+      /column/,
+    );
 
-    const survey = await service.defineMetric(admin, {
+    const survey = await service.units.defineMetric(admin, {
       title: "组织问卷人数",
       steps: [
         {
@@ -147,7 +158,7 @@ test("卡片候选值按卡片自己的组织范围与来源读取，敏感列�
     });
     assert.ok(survey.ok);
     const anonymous = ok(
-      await service.runAlgebraicQuery(admin, {
+      await service.queries.runAlgebraicQuery(admin, {
         metrics: [{ id: survey.metric_id, version: survey.version }],
         clock: "2026-10",
       }),

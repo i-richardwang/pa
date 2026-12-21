@@ -171,7 +171,7 @@ describe("ShellChromeProvider 交互", () => {
     expect(view.container.textContent).toBe("");
   });
 
-  test("AppShell 支持 Cmd/Ctrl+K 命令面板、[ 切换侧栏与 ? 快捷键说明", async () => {
+  test("AppShell 支持 Cmd/Ctrl+K 命令面板、Cmd/Ctrl+B 切换侧栏与 ? 快捷键说明", async () => {
     const { AppShell } = shellMod;
     const { ToastProvider } = toastMod;
     const { TooltipProvider } = tooltipMod;
@@ -200,6 +200,8 @@ describe("ShellChromeProvider 交互", () => {
     const view = rtl.within(baseElement);
 
     rtl.fireEvent.keyDown(window, { key: "[" });
+    expect(view.queryByTitle("打开侧栏")).toBeNull();
+    rtl.fireEvent.keyDown(window, { key: "b", metaKey: true });
     expect(view.getByTitle("打开侧栏")).toBeTruthy();
 
     rtl.fireEvent.keyDown(window, { key: "b", ctrlKey: true });

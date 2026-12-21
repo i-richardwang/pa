@@ -20,8 +20,8 @@ import {
   typeCheck,
   UnitRegistry,
   type ViewerContext,
-  type ViewSpec,
-  ViewSpecSchema,
+  type ViewDefinition,
+  ViewDefinitionSchema,
 } from "@pa/kernel";
 import { KernelOrgDirectory } from "../platform/org_directory.ts";
 import { resolveInside } from "../platform/resolve_inside.ts";
@@ -42,7 +42,7 @@ export interface KernelPackage {
   manifest: PublicationManifest;
   /** Bundled certified units, registered in dependency order. */
   units: AnalysisUnit[];
-  views: ViewSpec[];
+  views: ViewDefinition[];
   /** Organizations and departments observed in the publication's org-scoped sources. */
   orgDirectory: KernelOrgDirectory;
   /** Real path of the immutable publication directory `current` resolved to at load time. */
@@ -95,7 +95,7 @@ async function findDocument(dir: string, stem: string): Promise<string | undefin
 }
 
 /** Files of a semantic package directory: its catalog, optional standalone policy, units, views and fixtures. */
-export interface PackageFiles {
+interface PackageFiles {
   catalog: string | undefined;
   policy: string | undefined;
   /** Unit documents under `units/`, sorted by file name. */
@@ -226,12 +226,12 @@ export function governingPolicy(
 
 const LATEST: ClockSpec = { kind: "latest" };
 
-export function compilePackageView(document: unknown): ViewSpec {
+export function compilePackageView(document: unknown): ViewDefinition {
   const raw =
     isRecord(document) && "invariants" in document
       ? { ...document, invariants: compileInvariants(document.invariants) }
       : document;
-  const parsed = ViewSpecSchema.safeParse(raw);
+  const parsed = ViewDefinitionSchema.safeParse(raw);
   if (!parsed.success)
     throw new KernelError(
       parsed.error.issues.map((i) =>
@@ -246,7 +246,7 @@ export function compilePackageView(document: unknown): ViewSpec {
 }
 
 export function checkViews(
-  views: ViewSpec[],
+  views: ViewDefinition[],
   registry: UnitRegistry,
   catalog: Catalog,
   policy: GovernancePolicy,
@@ -298,7 +298,7 @@ export function checkViews(
   return rejected;
 }
 
-export interface UnitRejection {
+interface UnitRejection {
   unit: AnalysisUnit;
   diagnostics: KernelDiagnostic[];
 }
@@ -388,7 +388,7 @@ export function loadKernelPackage(
  * Loads a kernel semantic package against one publication inside `dataDir` (`current` or an
  * immutable `versions/<vintage>` directory), resolved once to its real path.
  */
-export async function loadKernelPackageAt(
+async function loadKernelPackageAt(
   instance: DuckDBInstance,
   packageDir: string,
   dataDir: string,

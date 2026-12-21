@@ -1,22 +1,15 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import {
-  defineCatalog,
-  executeUnit,
-  parseExpr,
-  parseManifest,
-  typeCheck,
-  UnitRegistry,
-  type AnalysisUnit,
-  type ClockSpec,
-  type DiagnosticCode,
-  type GraphNode,
-  type KernelDiagnostic,
-  type KernelRow,
-  type MeasureSpec,
-  type ViewerContext,
-} from "../src/index.ts";
+import { defineCatalog, parseManifest } from "../src/engine/catalog.ts";
+import { executeUnit } from "../src/engine/executor.ts";
+import { parseExpr } from "../src/engine/expr_parser.ts";
+import { typeCheck } from "../src/engine/type_checker.ts";
+import { UnitRegistry } from "../src/engine/lifecycle.ts";
+import type { AnalysisUnit, GraphNode, MeasureSpec } from "../src/engine/ir.ts";
+import type { ClockSpec } from "../src/protocol/clock.ts";
+import type { DiagnosticCode, KernelDiagnostic, KernelRow } from "../src/protocol/types.ts";
+import type { ViewerContext } from "../src/engine/types.ts";
 import { buildFixture, clock, pq, unit, VIEWERS } from "./fixture.ts";
 
 const fx = await buildFixture();

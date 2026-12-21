@@ -35,6 +35,7 @@ export const queryKeys = {
   artifacts: {
     all: ["artifacts"] as const,
     list: ["artifacts", "list"] as const,
+    drift: (id: string) => ["artifacts", "drift", id] as const,
   },
   agentSessions: {
     all: ["agent-sessions"] as const,
@@ -47,7 +48,11 @@ export const queryKeys = {
     list: (params: BoardListInput) => ["boards", "list", params] as const,
     details: ["boards", "detail"] as const,
     detail: (id: string) => ["boards", "detail", id] as const,
-    tiles: (boardId: string) => ["boards", "tiles", boardId] as const,
+    tileRuns: (boardId: string) => ["boards", "tiles", boardId, "run"] as const,
+    tileRun: (input: { board_id: string }) =>
+      ["boards", "tiles", input.board_id, "run", input] as const,
+    tileDrift: (boardId: string, tileId: string) =>
+      ["boards", "tiles", boardId, "drift", tileId] as const,
   },
   users: {
     all: ["users"] as const,
@@ -56,5 +61,6 @@ export const queryKeys = {
   governance: ["governance"] as const,
   audit: (params?: AuditOverviewQuery) => ["audit", params ?? {}] as const,
   terms: ["terms"] as const,
+  visibleTerms: ["terms", "visible"] as const,
   apiKeys: ["api-keys"] as const,
 } as const;

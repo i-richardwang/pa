@@ -6,7 +6,7 @@ import type {
 } from "@pa/kernel/protocol";
 import { ValidationError } from "./errors.ts";
 
-export type SensitiveDomain = GrantableSensitivity;
+type SensitiveDomain = GrantableSensitivity;
 
 /**
  * Live governance vocabulary that account, grant and glossary services validate against,

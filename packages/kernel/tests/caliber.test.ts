@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import {
-  compileHybridUnit,
-  defineCatalog,
-  narrateGraph,
-  typeCheck,
-  UnitRegistry,
-} from "../src/index.ts";
+import { compileHybridUnit } from "../src/engine/hybrid.ts";
+import { defineCatalog } from "../src/engine/catalog.ts";
+import { narrateGraph } from "../src/engine/narrator.ts";
+import { typeCheck } from "../src/engine/type_checker.ts";
+import { UnitRegistry } from "../src/engine/lifecycle.ts";
 import { buildFixture, VIEWERS } from "./fixture.ts";
 
 const fx = await buildFixture();

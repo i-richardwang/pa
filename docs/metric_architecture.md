@@ -8,18 +8,20 @@
 | 视图 View | 指标引用及其参数、观察时钟、分组、过滤、排序与条数 | 官方视图由语义包声明。已存视图可选择动态追踪或定格快照 |
 | 看板 Board | 带位置和尺寸的视图引用及 Markdown | 经营看板可另存为定稿汇报。定稿要求三个版本策略全部锁定 |
 
-`run_id` 标识一次受权计算。多指标组合生成的 `view_XXXXXXXX` 临时标识不能充当认证指标 ID。认证需要指定业务 ID、版本、主度量与实测断言。多行断言以 `row_where` 定位单行。提取参数时按节点和值定位字面量。指标归档保留已有版本，已存视图仍可解析原引用。
+`run_id` 标识一次受权计算。多指标组合生成的 `view_XXXXXXXX` 临时标识不能充当认证指标 ID。认证需要指定业务 ID、版本、主度量与实测断言。多行断言以 `row_where` 定位单行。提取参数时按计算步骤和值定位字面量。指标归档保留已有版本，已存视图仍可解析原引用。
 
 ## 计算与权限
 
 1. [示例语义包](../demo) 声明数据源、组织层级、治理策略、指标及官方视图。加载器检查包路径、引用、参数、类型和依赖关系。
 2. 每个事实查询只读一张宽表。跨事实计算沿指标依赖图独立聚合，在共同维度键上对齐并重算。队列分析先约束锚点，再展开观察窗口。
-3. 服务端从当前主体推导组织范围、敏感域和实名下钻能力。视图共享只授予引用权限。读取、重算和导出都须遵守当前权限与抑制策略。
+3. 服务端从当前主体推导组织范围、敏感域和实名下钻能力。视图共享只授予引用权限。读取、重算和导出都须遵守当前权限与隐私保护阈值。
 4. `ViewFilter` 支持 `eq/neq/in/not_in/gt/gte/lt/lte/is_null/is_not_null`。同列可有多条约束。排序使用列键和方向，限制条数应用于结果。时间与切片对比保留原查询的治理约束。
-5. 静态口径检查由 `inspectMetric` 返回公式、参数、断言和可见引用。结果卡从实际运行中获得有效水位、抑制信息和口径。
+5. 静态口径检查由 `inspectMetric` 返回公式、参数、断言和可见引用，其中引用看板带有它所承载的官方视图，血缘图据此连接视图与看板。结果卡从实际运行中获得有效水位、隐藏单元格数和口径。
 
 ## 执行边界
 
-[KernelService](../server/src/kernel/service.ts) 协调 PublicationManager、UnitRepository、QueryExecutionService、ViewService、AuditService 与 DrilldownService。看板服务处理布局、视口、定稿与漂移升级。浏览器从 `@pa/kernel/protocol` 取得可移植的合同，DuckDB、文件系统和 SQLite 留在服务端。
+[KernelService](../server/src/kernel/service.ts) 只做装配，调用方直接使用它公开的域服务：`publications`、`units`、`queries`、`views`、`drilldown` 与 `audit`。看板服务处理布局、视口、定稿与漂移升级。
+
+内核源码分为两个目录。[protocol](../packages/kernel/src/protocol) 是线上合同，只依赖自身与 zod，浏览器经 `@pa/kernel/protocol` 使用。[engine](../packages/kernel/src/engine) 承载类型检查、编译、执行与治理，DuckDB、文件系统和 SQLite 留在服务端。线上的 `ViewSpec` 描述一次视图请求，引擎内的 `ViewDefinition` 是语义包声明并经校验的视图。
 
 [MCP 工具注册表](../server/src/kernel/tools.ts) 也是 AI 对话的模型工具来源。模型可用声明式查询与个人指标定义。仅已打开的 MCP App 能凭令牌发起卡片动作。实名投影限定于控制台单元格下钻，禁止进入对话、模型、已存视图及导出。

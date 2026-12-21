@@ -75,7 +75,7 @@ export const getAuditOverviewFn = createServerFn({ method: "GET" })
   .validator(validate(auditOverviewInput.optional()))
   .handler(async ({ data }): Promise<KernelAuditOverview> => {
     const { runtime, principal } = await access("admin");
-    return runtime.kernel.getAuditOverview(principal, data);
+    return runtime.kernel.audit.getAuditOverview(principal, data);
   });
 
 /** Audit entries of the current filter for CSV export: one bounded read, never paged. */
@@ -83,7 +83,7 @@ export const exportAuditEntriesFn = createServerFn({ method: "GET" })
   .validator(validate(auditExportInput.optional()))
   .handler(async ({ data }): Promise<KernelAuditExport> => {
     const { runtime, principal } = await access("admin");
-    return runtime.kernel.exportAuditEntries(principal, data);
+    return runtime.kernel.audit.exportAuditEntries(principal, data);
   });
 
 // Business terms ---------------------------------------------------------------------------------

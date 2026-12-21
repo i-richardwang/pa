@@ -277,7 +277,7 @@ async function verifyUnitsStudioAndDrilldown(page) {
   await button(sheet, "跳转").click();
   await button(sheet, "上一页").waitFor();
   await sheet.getByLabel("搜索明细").fill("no-such-record-00000");
-  await sheet.getByText("该单元格没有可查看的记录").waitFor();
+  await sheet.getByText("没有匹配「no-such-record-00000」的记录").waitFor();
   await sheet.getByLabel("搜索明细").clear();
   await sheet.locator("tbody tr").first().waitFor();
   await page.keyboard.press("Escape");
@@ -367,8 +367,8 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   assert.equal(new URL(page.url()).searchParams.get("session"), answeredSession);
   await chat.getByText(agentAnswerText).waitFor();
 
-  // Admin crystallizes the derived card into an official certified metric: verify AI assist closes modal cleanly,
-  // then expand technical publishing settings to customize snake_case ID and publish under a domain.
+  // Admin crystallizes the derived card into an official certified metric: AI assist closes the modal cleanly,
+  // and publishing waits for an explicit business identifier.
   await button(stage, "沉淀为官方指标").click();
   const assistDialog = page.getByRole("dialog", { name: "沉淀为官方指标" });
   await button(assistDialog, "让 AI 助手辅助起草").click();
@@ -383,8 +383,9 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   await crystDialog.getByLabel("指标名称").fill(crystallizedUnitTitle);
   await crystDialog.getByLabel("所属业务域").fill("区域专题");
   await crystDialog.getByLabel("口径说明（可选）").fill("基于官方在职人数派生的上海地区在职人数");
-  await crystDialog.getByRole("button", { name: /发布标识与高级设置/ }).click();
-  const idField = crystDialog.getByLabel("指标标识（小写 snake_case）");
+  const idField = crystDialog.getByLabel("指标标识（小写字母、数字与下划线）");
+  assert.equal(await idField.inputValue(), "", "the identifier must never be silently defaulted");
+  assert.ok(await button(crystDialog, "认证并发布").isDisabled());
   await idField.fill("view_1234abcd");
   assert.ok(await button(crystDialog, "认证并发布").isDisabled());
   await crystDialog.getByRole("button", { name: /采用建议/ }).click();

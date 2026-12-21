@@ -16,6 +16,7 @@ import {
   type SavedArtifactSpec,
   type UnitRegistry,
   type ViewerContext,
+  type ViewDefinition,
   type ViewSpec,
 } from "@pa/kernel";
 import type { ArtifactDrift, LogicPin, MetricPin, OfficialViewSummary } from "@pa/kernel/protocol";
@@ -23,7 +24,7 @@ import type { KernelPackage } from "./catalog_loader.ts";
 import type { KernelArtifactRecord, QuarantinedUnit } from "./store.ts";
 import { unitVisibleToViewer } from "./viewer_adapter.ts";
 
-export function findQuarantined(
+function findQuarantined(
   list: readonly QuarantinedUnit[],
   id: string,
   version?: string,
@@ -45,7 +46,7 @@ export function viewSummary({
   assertions: _tests,
   invariants: _checks,
   ...summary
-}: ViewSpec): OfficialViewSummary {
+}: ViewDefinition): OfficialViewSummary {
   return summary;
 }
 

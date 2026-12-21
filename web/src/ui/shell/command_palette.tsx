@@ -26,7 +26,7 @@ import {
   type PaletteSources,
 } from "./palette_item.tsx";
 
-export type CommandPaletteProps = {
+type CommandPaletteProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   finalFocus?: CommandFinalFocus;

@@ -55,6 +55,8 @@ export interface CardHost {
   availableMetrics?: readonly { id: string; title: string }[];
 
   exportCsv?: () => void;
+  /** Writes text to the viewer's clipboard; resolves `false` when the surface refuses. */
+  copyText?: (text: string) => Promise<boolean>;
   /** Runs the certified baseline of a derived card. */
   compareBaseline?: (signal: AbortSignal) => Promise<BaselineComparison>;
   handoff?: (context: CrystalAgentHandoff) => void;

@@ -1,23 +1,17 @@
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
-import {
-  compileHybridUnit,
-  defineCatalog,
-  evalTimeExpr,
-  executeUnit,
-  formatExpr,
-  formatTimeExpr,
-  narrateGraph,
-  parseExpr,
-  parseManifest,
-  parseTimeExpr,
-  typeCheck,
-  UnitRegistry,
-  type ClockSpec,
-  type Expr,
-  type ViewerContext,
-} from "../src/index.ts";
+import { compileHybridUnit } from "../src/engine/hybrid.ts";
+import { defineCatalog, parseManifest } from "../src/engine/catalog.ts";
+import { evalTimeExpr } from "../src/engine/temporal.ts";
+import { executeUnit } from "../src/engine/executor.ts";
+import { formatExpr, formatTimeExpr, parseExpr, parseTimeExpr } from "../src/engine/expr_parser.ts";
+import { narrateGraph } from "../src/engine/narrator.ts";
+import { typeCheck } from "../src/engine/type_checker.ts";
+import { UnitRegistry } from "../src/engine/lifecycle.ts";
+import type { ClockSpec } from "../src/protocol/clock.ts";
+import type { Expr } from "../src/engine/ir.ts";
+import type { ViewerContext } from "../src/engine/types.ts";
 import { plain } from "./fixture.ts";
 
 const instance = await DuckDBInstance.create(":memory:", { threads: "1" });

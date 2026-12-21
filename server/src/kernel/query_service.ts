@@ -129,12 +129,6 @@ export class QueryExecutionService {
     this.runTtlMs = runTtlMs;
     this.maxResultRows = maxResultRows;
   }
-  diffArtifactRuns(...args: Parameters<typeof this.views.diffArtifactRuns>) {
-    return this.views.diffArtifactRuns(...args);
-  }
-  getOrgDirectory(...args: Parameters<typeof this.publications.getOrgDirectory>) {
-    return this.publications.getOrgDirectory(...args);
-  }
 
   async runAlgebraicQuery(
     principal: Principal,
@@ -279,7 +273,8 @@ export class QueryExecutionService {
     const audits = new Map<string, CardAudit>();
     let refused: CardAudit;
     const runtime: QueryRuntime = {
-      service: this,
+      diffRuns: (...args) => this.views.diffArtifactRuns(...args),
+      orgDirectory: (p) => this.publications.getOrgDirectory(p),
       inherited,
       resolve,
       maxDeltas,
@@ -697,6 +692,31 @@ export class QueryExecutionService {
       },
     );
     return { ...card, resolved_pins };
+  }
+
+  /** Re-runs the caller's saved view on the latest logic and data, then moves its pins there. */
+  async upgradeArtifact(principal: Principal, id: string, envelope: ExecutionEnvelope = {}) {
+    const entry = { action: "artifact_upgrade", target_id: id };
+    return this.audit.audited(principal, envelope, entry, async () => {
+      const artifact = this.views.requireOwnedArtifact(principal, id);
+      const result = await this.runArtifactCard(
+        principal,
+        { artifact_id: id, pin_mode: "latest" },
+        {},
+        envelope,
+      );
+      if (!result.ok) throw kernelErrors.diagnostics("无法升级", result.diagnostics);
+      const { payload } = result;
+      return {
+        value: this.views.upgradeArtifact(principal, artifact, payload),
+        audit: {
+          run_id: payload.run_id,
+          unit_id: payload.unit_id,
+          unit_version: payload.unit_version,
+          publication_version: payload.publication_version,
+        },
+      };
+    });
   }
 
   /**

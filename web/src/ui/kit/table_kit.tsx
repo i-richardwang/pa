@@ -1,6 +1,5 @@
 import { ChevronDownIcon, ChevronUpIcon, EllipsisIcon } from "lucide-react";
 import type * as React from "react";
-import { useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
 import { Button, FOCUS_RING } from "#/ui/primitives/button";
 import { Menu, MenuPopup, MenuTrigger } from "#/ui/primitives/menu";
@@ -74,31 +73,6 @@ export function DaysRangeChips({
   );
 }
 
-export function ResourceName({
-  href,
-  onClick,
-  children,
-  className,
-}: {
-  href: string;
-  onClick?: React.MouseEventHandler<HTMLAnchorElement>;
-  children: React.ReactNode;
-  className?: string;
-}): React.ReactElement {
-  return (
-    <a
-      className={cn(
-        "inline-flex min-w-0 max-w-full items-center font-normal text-primary transition-colors duration-150",
-        className,
-      )}
-      href={href}
-      onClick={onClick}
-    >
-      <span className="truncate">{children}</span>
-    </a>
-  );
-}
-
 const ROW_MENU_REVEAL = {
   row: "opacity-0 group-hover/row:opacity-100",
   tile: "opacity-0 group-hover/tile:opacity-100",
@@ -138,37 +112,8 @@ export function RowMenu({
   );
 }
 
-export type SortDir = "asc" | "desc";
+type SortDir = "asc" | "desc";
 export type SortState<K extends string> = { key: K; dir: SortDir } | null;
-
-// accessors 须保持稳定引用（如模块级常量），否则每次渲染都会触发重排。
-export function useTableSort<T, K extends string>(
-  rows: readonly T[] | undefined,
-  accessors: Record<K, (row: T) => string | number | null | undefined>,
-): { rows: T[]; sort: SortState<K>; toggle: (key: K) => void } {
-  const [sort, setSort] = useState<SortState<K>>(null);
-  const sorted = useMemo(() => {
-    const list = [...(rows ?? [])];
-    if (!sort) return list;
-    const get = accessors[sort.key];
-    const flip = sort.dir === "asc" ? 1 : -1;
-    return list.sort((a, b) => {
-      const va = get(a);
-      const vb = get(b);
-      if (va == null && vb == null) return 0;
-      if (va == null) return 1;
-      if (vb == null) return -1;
-      if (typeof va === "number" && typeof vb === "number") return (va - vb) * flip;
-      return String(va).localeCompare(String(vb), "zh-Hans-CN") * flip;
-    });
-  }, [rows, sort, accessors]);
-  function toggle(key: K): void {
-    setSort((s) =>
-      s?.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" },
-    );
-  }
-  return { rows: sorted, sort, toggle };
-}
 
 export function SortableHead<K extends string>({
   label,

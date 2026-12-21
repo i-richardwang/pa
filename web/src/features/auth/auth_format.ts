@@ -85,10 +85,6 @@ export function formatDateTime(iso: string | null | undefined, emptyLabel = "—
   return DATE_TIME_FORMATTER.format(parsed);
 }
 
-export function formatSensitiveScope(scope: string): string {
-  return scope;
-}
-
 type OrgScopeSummary =
   | { kind: "all"; label: string }
   | { kind: "empty"; label: string }

@@ -1,25 +1,22 @@
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
+import { defineCatalog } from "../src/engine/catalog.ts";
 import {
-  defineCatalog,
   DIAGNOSTIC_CODES,
-  compileGraph,
-  compileHybridUnit,
-  executeUnit,
   KernelError,
-  orgClauseAdmits,
-  parseExpr,
-  typeCheck,
-  UnitRegistry,
-  type AnalysisUnit,
-  type ClockSpec,
   type DiagnosticCode,
-  type Expr,
-  type GraphNode,
   type KernelDiagnostic,
-  type OrgClause,
-  type ViewerContext,
-} from "../src/index.ts";
+} from "../src/protocol/types.ts";
+import { compileGraph } from "../src/engine/compiler.ts";
+import { compileHybridUnit } from "../src/engine/hybrid.ts";
+import { executeUnit } from "../src/engine/executor.ts";
+import { orgClauseAdmits } from "../src/engine/source_read.ts";
+import { parseExpr } from "../src/engine/expr_parser.ts";
+import { typeCheck } from "../src/engine/type_checker.ts";
+import { UnitRegistry } from "../src/engine/lifecycle.ts";
+import type { AnalysisUnit, Expr, GraphNode } from "../src/engine/ir.ts";
+import type { ClockSpec } from "../src/protocol/clock.ts";
+import type { OrgClause, ViewerContext } from "../src/engine/types.ts";
 import {
   buildFixture,
   catalogFor,

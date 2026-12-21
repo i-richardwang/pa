@@ -137,7 +137,7 @@ function toolMeta(tool: KernelTool, securitySchemes: unknown[]): Record<string, 
   return { securitySchemes };
 }
 
-/** PA Next MCP endpoint: registers the kernel tool surface and the Crystal card resource. */
+/** The MCP endpoint: registers the kernel tool surface and the Crystal card resource. */
 export function serveKernelMcp(
   request: Request,
   principal: Principal,

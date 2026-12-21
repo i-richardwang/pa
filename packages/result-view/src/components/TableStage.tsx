@@ -1,11 +1,12 @@
 import type { CrystalBoxPayload, KernelCell, OutputColumn, Scalar } from "@pa/kernel/protocol";
 import { ArrowDown, ArrowUp, ChevronRight, Copy } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import type { CrystalDrillCell } from "../card_host.ts";
+import type { CardHost, CrystalDrillCell } from "../card_host.ts";
 import { formatMeasureValue } from "../compiler/format.ts";
 import { HIDDEN_VALUE } from "../compiler/readout.ts";
 import { scrollPane } from "../scene.ts";
 import type { OrgDrill } from "../view_edit.ts";
+import { SearchField } from "./control_kit.tsx";
 import { drillCell, ValueCell } from "./ValueCell.tsx";
 
 function cellText(cell: KernelCell | undefined, c: OutputColumn) {
@@ -60,12 +61,14 @@ export function TableStage({
   onDrill,
   orgDrill,
   onDrillGroup,
+  copyText,
 }: {
   payload: CrystalBoxPayload;
   fill: boolean;
   onDrill?: (cell: CrystalDrillCell) => void;
   orgDrill?: OrgDrill;
   onDrillGroup?: (value: string) => void;
+  copyText?: CardHost["copyText"];
 }) {
   const [search, setSearch] = useState("");
   const [notice, setNotice] = useState("");
@@ -115,19 +118,14 @@ export function TableStage({
     payload.rows.length >= (payload.view_spec.limit !== undefined ? 1 : 2)
       ? payload.overall_row
       : undefined;
-  async function copy() {
+  async function copy(write: NonNullable<CardHost["copyText"]>) {
     const text = [
       payload.columns.map((c) => c.title),
       ...rows.map(({ row }) => payload.columns.map((c) => cellText(row[c.key], c))),
     ]
       .map((row) => row.join("\t"))
       .join("\n");
-    try {
-      await navigator.clipboard.writeText(text);
-      setNotice("已复制");
-    } catch {
-      setNotice("复制失败，请检查剪贴板权限");
-    }
+    setNotice((await write(text)) ? "已复制" : "复制失败，请检查剪贴板权限");
   }
   const toggle = (key: string) =>
     setChosen((s) =>
@@ -141,26 +139,27 @@ export function TableStage({
     <div data-stage="table" className={fill ? "flex min-h-0 flex-1 flex-col gap-2" : "space-y-2"}>
       <div className="flex shrink-0 flex-wrap items-center gap-2 text-secondary text-xs">
         {payload.rows.length > 15 && (
-          <input
-            type="search"
-            className="rounded-md border border-trans-10 px-2 py-1 pa-focus"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+          <SearchField
+            label="筛选表内数据"
             placeholder="筛选表内数据"
-            aria-label="筛选表内数据"
+            value={search}
+            onChange={setSearch}
+            className="rounded-md border border-trans-10 px-2 py-1 pa-focus"
           />
         )}
         <span className="ml-auto" role="status">
           {notice}
         </span>
-        <button
-          type="button"
-          className="inline-flex cursor-pointer items-center gap-1 rounded-md p-1 hover:bg-trans-5 pa-focus"
-          onClick={() => void copy()}
-        >
-          <Copy className="size-3" />
-          复制表格
-        </button>
+        {copyText && (
+          <button
+            type="button"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-md p-1 hover:bg-trans-5 pa-focus"
+            onClick={() => void copy(copyText)}
+          >
+            <Copy className="size-3" />
+            复制表格
+          </button>
+        )}
       </div>
       <div className={`rounded-lg border border-trans-10 ${scrollPane(fill)}`}>
         <table className="w-full border-collapse text-xs tabular-nums">

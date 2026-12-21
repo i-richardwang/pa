@@ -55,7 +55,7 @@ function LoginFloatingField({
     <div className="relative w-full">
       <div
         className={cn(
-          "flex h-13 w-full items-center rounded-[7px] border bg-surface-primary transition-colors",
+          "flex h-13 w-full items-center rounded-lg border bg-surface-primary transition-colors",
           focused ? "border-highlight shadow-[0_0_0_1px_var(--blue-base)]" : "border-trans-15",
         )}
       >
@@ -211,7 +211,7 @@ export function LoginPage({ redirect, searchStr, onNavigate }: LoginPageProps): 
           ) : null}
 
           <Button
-            className="mt-2 h-13 w-full rounded-[7px] text-base font-normal"
+            className="mt-2 h-13 w-full rounded-lg text-base font-normal"
             loading={pending}
             type="submit"
             variant="primary"

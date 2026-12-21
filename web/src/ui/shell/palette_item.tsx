@@ -23,7 +23,7 @@ export type PaletteItem =
   | { kind: "board"; id: string; title: string; preset: "dashboard" | "report" }
   | { kind: "artifact"; id: string; title: string };
 
-export type PaletteGroup = {
+type PaletteGroup = {
   value: string;
   items: PaletteItem[];
 };

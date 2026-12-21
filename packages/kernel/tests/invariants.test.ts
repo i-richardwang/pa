@@ -1,39 +1,32 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { after, describe, test } from "node:test";
+import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
+import { crystallize, diffUnits, unfold, UnitRegistry } from "../src/engine/lifecycle.ts";
 import {
-  compileHybridUnit,
-  crystallize,
   defineCatalog,
-  diffUnits,
-  executeUnit,
-  extractPolicy,
-  formatHybridUnit,
-  governs,
-  KernelError,
-  logicDigest,
-  mapDuckDbType,
-  parseExpr,
   parseManifest,
-  parsePolicy,
-  policyMeet,
-  resolveClockPin,
-  stampPhysicalTypes,
-  suppressionSubsumes,
-  typeCheck,
-  unfold,
-  UnitRegistry,
-  type AnalysisUnit,
   type Catalog,
-  type ClockSpec,
-  type DiagnosticCode,
-  type ExecutionResult,
-  type GovernancePolicy,
-  type GraphNode,
   type PublicationManifest,
-  type SuppressionContract,
-  type ViewerContext,
-} from "../src/index.ts";
+} from "../src/engine/catalog.ts";
+import {
+  executeUnit,
+  mapDuckDbType,
+  stampPhysicalTypes,
+  type ExecutionResult,
+} from "../src/engine/executor.ts";
+import { extractPolicy, policyMeet } from "../src/engine/policy.ts";
+import { governs } from "../src/engine/source_read.ts";
+import { KernelError, type DiagnosticCode } from "../src/protocol/types.ts";
+import { logicDigest } from "../src/engine/digest.ts";
+import { parseExpr } from "../src/engine/expr_parser.ts";
+import { parsePolicy, type GovernancePolicy } from "../src/engine/policy_validate.ts";
+import { resolveClockPin } from "../src/engine/temporal.ts";
+import { suppressionSubsumes } from "../src/engine/check_aggregate.ts";
+import { typeCheck } from "../src/engine/type_checker.ts";
+import type { AnalysisUnit, GraphNode } from "../src/engine/ir.ts";
+import type { ClockSpec } from "../src/protocol/clock.ts";
+import type { SuppressionContract, ViewerContext } from "../src/engine/types.ts";
 import {
   buildFixture,
   cohortSplitUnit,
@@ -2511,7 +2504,7 @@ describe("9 · closed-world axioms", () => {
       by,
       measures: { sum_fte: { op: "sum", column }, n: { op: "count" } },
     });
-    // P0-1a: a self-join against the latest snapshot replicates each person per left month.
+    // A self-join against the latest snapshot replicates each person per left month.
     for (const op of ["left_join", "inner_join"])
       for (const self of [true, false]) {
         const steps = [
@@ -2523,7 +2516,7 @@ describe("9 · closed-world axioms", () => {
         ];
         rejectsOnly(draft(steps), "ADDITIVITY_VIOLATION");
       }
-    // P0-1b: deduping a period join by the left unit must not count right stocks once.
+    // Deduping a period join by the left unit must not count right stocks once.
     const byMonth = {
       id: "l",
       op: "dedupe",
@@ -2566,7 +2559,7 @@ describe("9 · closed-world axioms", () => {
           "ADDITIVITY_VIOLATION",
           { viewer: VIEWERS.admin },
         );
-    // P0-2: window outputs, coalesced periods and unions are unsummable.
+    // Window outputs, coalesced periods and unions are unsummable.
     const lag = (by: string[]) => ({
       id: "w",
       op: "window",
@@ -2822,8 +2815,8 @@ describe("9 · closed-world axioms", () => {
     }
   });
 
-  test("v3.5 review regressions: org_aggregate physical grain, lossless join domains and normalized personal identity", () => {
-    // P0-1: revoking `dept_id_column` is governance only: the `org_aggregate` source survives the
+  test("Org_aggregate physical grain, lossless join domains and normalized personal identity", () => {
+    // Revoking `dept_id_column` is governance only: the `org_aggregate` source survives the
     // meet, its physical grain stays (org, dept, month) and only the public org key is revoked.
     const planWithDept = variant((s) => {
       s.headcount_plan!.columns.department_id = { scalar: "string", title: "部门" };
@@ -2868,7 +2861,7 @@ describe("9 · closed-world axioms", () => {
     assert.equal(deptKey(metPlan), undefined);
     assert.equal(deptKey(extractPolicy(planWithDept)), true);
 
-    // P0-2: numeric join keys can coerce widths lossily in SQL (FLOAT/INT, DOUBLE/BIGINT), so
+    // Numeric join keys can coerce widths lossily in SQL (FLOAT/INT, DOUBLE/BIGINT), so
     // `joinGrain` refuses to treat a numeric join key as a uniqueness proof for stocks.
     const numericJoinStock = draft([
       staffAt,
@@ -3117,8 +3110,8 @@ describe("10 · physical storage types", () => {
       assert.equal(logicDigest(unit, registry, stamped), logicDigest(unit, registry, fx.catalog));
   });
 
-  test("v3.6 review regressions: case-insensitive DESCRIBE, exactPair in joinGuard, role policy invariants and safe BIGINT output", async () => {
-    // P0-1: DuckDB matches identifiers case-insensitively; uppercase `K FLOAT` cannot hide behind
+  test("Case-insensitive DESCRIBE, exactPair in joinGuard, role policy invariants and safe BIGINT output", async () => {
+    // DuckDB matches identifiers case-insensitively; uppercase `K FLOAT` cannot hide behind
     // lowercase `k int32`, and missing or case-ambiguous columns fail closed at stamping & execution.
     const upperPath = `${fx.dir}/ledger_upper.parquet`;
     await fx.query(
@@ -3244,7 +3237,7 @@ describe("10 · physical storage types", () => {
           headcount_plan: { ...basePolicy.sources.headcount_plan!, k_anonymity: 3 },
         },
       },
-      // P2: dangling column in public_group_keys breaks idempotence and is rejected on parse
+      // Dangling column in public_group_keys breaks idempotence and is rejected on parse
       {
         sources: {
           ...basePolicy.sources,
@@ -3269,7 +3262,7 @@ describe("10 · physical storage types", () => {
       );
     }
 
-    // P1-1: BIGINT values outside JS Number.MAX_SAFE_INTEGER fail closed instead of silently rounding.
+    // BIGINT values outside JS Number.MAX_SAFE_INTEGER fail closed instead of silently rounding.
     const bigPath = await table("ledger_unsafe_bigint", "BIGINT", [
       "9007199254740992",
       "9007199254740993",
@@ -3295,7 +3288,7 @@ describe("10 · physical storage types", () => {
       ["TYPE_MISMATCH"],
     );
 
-    // R2 P0: policies may classify plain columns as personal `reference_key`s, never promote them
+    // Policies may classify plain columns as personal `reference_key`s, never promote them
     // into a second `entity_key` (nor mismatch or strip a declared physical identity).
     const promotedJob = {
       sources: {
@@ -3424,7 +3417,7 @@ describe("10 · physical storage types", () => {
       false,
     );
 
-    // R2 P1: real Parquet with case-colliding columns (`col_k INTEGER` + `COL_K FLOAT`) whose
+    // Real Parquet with case-colliding columns (`col_k INTEGER` + `COL_K FLOAT`) whose
     // `DESCRIBE` auto-renames `COL_K` -> `COL_K_1` is still caught via raw `parquet_schema`.
     const dupPath = `${fx.dir}/ledger_dup_case.parquet`;
     await fx.query(
@@ -3496,7 +3489,7 @@ describe("10 · physical storage types", () => {
     );
     assert.equal(nestedStamped.sources.ledger!.columns.col_k!.physical_type, "int32");
 
-    // R2 P2-1: non-`strict_anonymous` sources reject non-empty survey-only key lists.
+    // Non-`strict_anonymous` sources reject non-empty survey-only key lists.
     for (const badSurveyFields of [
       { strict_slice_keys: ["org_name"] },
       { strict_answer_keys: ["fte"] },
@@ -3511,7 +3504,7 @@ describe("10 · physical storage types", () => {
       assert.equal(governs(fx.catalog.sources.staff_snapshot!, bad.sources.staff_snapshot!), false);
     }
 
-    // R2 P2-2: prototype-named columns/sources (`constructor`) stay closed under `policyMeet`.
+    // Prototype-named columns/sources (`constructor`) stay closed under `policyMeet`.
     const withCtorCol = parsePolicy({
       sources: {
         ...basePolicy.sources,
@@ -3535,7 +3528,7 @@ describe("10 · physical storage types", () => {
     assert.deepEqual(policyMeet(withCtorSrc, basePolicy), basePolicy);
     assert.deepEqual(policyMeet(basePolicy, withCtorSrc), basePolicy);
 
-    // R3 P2-1 & P2-2: prototype-named columns and sources (`constructor`) work across select,
+    // Prototype-named columns and sources (`constructor`) work across select,
     // derive, window, aggregate measures, unknown-ref errors and missing watermarks (fixed & latest).
     const ctorPath = `${fx.dir}/ctor_source.parquet`;
     await fx.query(
@@ -3647,7 +3640,7 @@ describe("10 · physical storage types", () => {
     ]);
     rejectsOnly(ctorMissingCol, "REFERENCE_UNKNOWN");
 
-    // R4 P2-1: defaulted `string_list` parameter named `constructor` stays equivalent across
+    // Defaulted `string_list` parameter named `constructor` stays equivalent across
     // direct execution, `call` with empty `args`, and `unfold`.
     const ctorCallee = compileHybridUnit({
       id: "ctor_param_callee",

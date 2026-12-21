@@ -262,7 +262,7 @@ function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps):
 
                   {filteredOptions.length === 0 ? (
                     <p className="px-2 py-6 text-center text-secondary text-xs">
-                      {workspaceQuery.isPending ? "正在加载工作区…" : "没有匹配的成员"}
+                      {workspaceQuery.isPending ? "正在加载目录…" : "没有匹配的成员"}
                     </p>
                   ) : null}
                 </div>

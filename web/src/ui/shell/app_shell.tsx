@@ -33,7 +33,7 @@ import { ShortcutsDialog } from "./view_chrome.tsx";
 
 const NAV_OPEN_KEY = "pa.nav-open";
 
-export type AppShellProps = {
+type AppShellProps = {
   user: ShellUser;
   pathname: string;
   onNavigate: (path: string) => void;
@@ -139,7 +139,6 @@ export function AppShell({
           setPaletteOpen(!paletteOpen);
           break;
         case "toggle_sidebar":
-        case "toggle_sidebar_mod":
           setSidebarOpen(!sidebarOpen);
           break;
         case "shortcuts_help":

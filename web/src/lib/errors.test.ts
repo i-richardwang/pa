@@ -4,7 +4,6 @@ import {
   errorText,
   getErrorMessage,
   isConflictError,
-  isForbiddenError,
   isUnauthorizedError,
   normalizeAppError,
 } from "./errors.ts";
@@ -38,7 +37,6 @@ test("规范化服务端 describeError 包装结构与扁平 AppErrorPayload", (
   });
   expect(conflict.status).toBe(409);
   expect(isConflictError(conflict)).toBe(true);
-  expect(isForbiddenError(conflict)).toBe(false);
   expect(isUnauthorizedError(conflict)).toBe(false);
 });
 

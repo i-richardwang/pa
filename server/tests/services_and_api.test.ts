@@ -59,7 +59,7 @@ test("user administration validates grants against live kernel governance", () =
     });
     const accounts = await openAuth(config);
     try {
-      const { users } = createPlatformServices(db, service.governance(), accounts);
+      const { users } = createPlatformServices(db, service.units.governance(), accounts);
       const password = randomBytes(18).toString("base64url");
       const created = await users.create(localAdmin, {
         name: "Analyst",
@@ -216,12 +216,12 @@ test("user administration validates grants against live kernel governance", () =
       const analystPrincipal = resolvePrincipalFromUser(
         db,
         { id: detailAnalyst.id, name: detailAnalyst.name, email: detailAnalyst.email },
-        service.governance(),
+        service.units.governance(),
       );
-      const analystRun = await service.runAlgebraicQuery(analystPrincipal, HEADCOUNT);
+      const analystRun = await service.queries.runAlgebraicQuery(analystPrincipal, HEADCOUNT);
       assert.equal(analystRun.ok, true);
       if (analystRun.ok) {
-        const page = await service.inspectRecords(analystPrincipal, {
+        const page = await service.drilldown.inspectRecords(analystPrincipal, {
           run_id: analystRun.payload.run_id,
           cell_coordinates: { org_name: "Org A" },
         });
@@ -229,7 +229,7 @@ test("user administration validates grants against live kernel governance", () =
       }
 
       // Without accounts the console reports that user management is unavailable.
-      const open = createPlatformServices(db, service.governance());
+      const open = createPlatformServices(db, service.units.governance());
       await assert.rejects(open.users.list(localAdmin), /当前未启用账号认证模式/);
       await assert.rejects(open.keys.list(localAdmin), /当前未启用账号认证模式/);
     } finally {
@@ -239,7 +239,7 @@ test("user administration validates grants against live kernel governance", () =
 
 test("glossary terms link only public kernel members and follow live governance", () =>
   withKernel(async ({ db, service, publish }) => {
-    const { terms } = createPlatformServices(db, service.governance());
+    const { terms } = createPlatformServices(db, service.units.governance());
     const term = terms.create(admin, {
       name: "在职人数",
       definition: "月末在职正式员工人数",
@@ -286,7 +286,7 @@ test("glossary terms link only public kernel members and follow live governance"
         sources: { ...CATALOG.sources, staff: { ...CATALOG.sources.staff, columns: staffColumns } },
       },
     });
-    await service.ready();
+    await service.publications.ready();
     const live = terms.listActive().find((t) => t.id === term.id);
     assert.deepEqual(live?.member_status, {
       headcount_by_org: "active",
@@ -301,14 +301,14 @@ test("glossary terms link only public kernel members and follow live governance"
 
 test("the kernel audit overview aggregates executions per user and action for admins only", () =>
   withKernel(async ({ service }) => {
-    await service.runAlgebraicQuery(admin, HEADCOUNT);
-    await service.runAlgebraicQuery(analystA, HEADCOUNT);
-    const missing = await service.runAlgebraicQuery(analystA, {
+    await service.queries.runAlgebraicQuery(admin, HEADCOUNT);
+    await service.queries.runAlgebraicQuery(analystA, HEADCOUNT);
+    const missing = await service.queries.runAlgebraicQuery(analystA, {
       ...HEADCOUNT,
       metrics: ["missing"],
     });
     assert.equal(missing.ok, false);
-    const overview = service.getAuditOverview(admin);
+    const overview = service.audit.getAuditOverview(admin);
     assert.deepEqual(
       [overview.overview.count, overview.overview.errors, overview.overview.active_users],
       [3, 1, 2],
@@ -327,12 +327,15 @@ test("the kernel audit overview aggregates executions per user and action for ad
     );
     assert.equal(overview.recent_total, 3);
 
-    const failures = service.getAuditOverview(admin, { user_id: "analyst_a", outcome: "error" });
+    const failures = service.audit.getAuditOverview(admin, {
+      user_id: "analyst_a",
+      outcome: "error",
+    });
     assert.equal(failures.recent_total, 1);
     assert.equal(failures.recent[0]?.outcome, "error");
-    assert.equal(service.getAuditOverview(admin, { limit: 1, offset: 1 }).recent.length, 1);
-    assert.throws(() => service.getAuditOverview(analystA), /只有管理员可以查看审计用量/);
-    assert.throws(() => service.getAuditOverview(admin, { days: 91 }));
+    assert.equal(service.audit.getAuditOverview(admin, { limit: 1, offset: 1 }).recent.length, 1);
+    assert.throws(() => service.audit.getAuditOverview(analystA), /只有管理员可以查看审计用量/);
+    assert.throws(() => service.audit.getAuditOverview(admin, { days: 91 }));
   }));
 
 test("describeError maps validation, auth, kernel and platform failures to console errors", () => {

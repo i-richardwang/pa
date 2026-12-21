@@ -14,7 +14,7 @@ import {
 import { compileCrystalChart, compileCrystalMatrix } from "../compiler/crystal_chart.ts";
 import { drillPatch, orgDrill } from "../view_edit.ts";
 import { CardPopup } from "./CardPopup.tsx";
-import { CheckRow, field, pillButton, quietButton } from "./control_kit.tsx";
+import { CheckRow, field, pillButton, quietButton, SearchField } from "./control_kit.tsx";
 import { ViewChartCanvas } from "./EChart.tsx";
 import { KpiStage } from "./KpiStage.tsx";
 import { MatrixStage } from "./MatrixStage.tsx";
@@ -52,12 +52,11 @@ function SeriesPicker({
           重置前 {DEFAULT_TREND_SERIES} 项
         </button>
       </div>
-      <input
-        type="search"
-        aria-label="搜索对比项"
-        value={keyword}
-        onChange={(e) => setKeyword(e.target.value)}
+      <SearchField
+        label="搜索对比项"
         placeholder="搜索名称…"
+        value={keyword}
+        onChange={setKeyword}
         className={`${field} mb-2`}
       />
       <div className="max-h-56 space-y-0.5 overflow-y-auto">
@@ -289,6 +288,7 @@ export function ChartStage({
           onDrill={onDrill}
           orgDrill={drill}
           onDrillGroup={onDrillGroup}
+          copyText={host.copyText}
         />
       )}
     </div>

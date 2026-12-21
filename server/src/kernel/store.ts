@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   parseUnit,
-  ViewSpecSchema,
+  ViewDefinitionSchema,
   type ViewSpec,
   type AnalysisUnit,
   type ClockSpec,
@@ -64,7 +64,7 @@ export interface KernelRunRecord {
   params: Record<string, unknown>;
   publication_version: string;
   payload: CrystalBoxPayload;
-  /** Viewer scope the payload was produced under; absent on pre-0008 legacy runs (fail closed). */
+  /** Viewer scope the payload was produced under; a run recorded without one fails closed. */
   viewer?: ViewerContext;
   /** Effective governance and logic digest at execution time; absent on legacy runs (fail closed). */
   governance?: RunGovernanceSnapshot;
@@ -73,7 +73,7 @@ export interface KernelRunRecord {
 }
 
 /** A run as it executed, before it is stored under `content_key`. */
-export type NewRun = Omit<
+type NewRun = Omit<
   KernelRunRecord,
   "run_id" | "reference_run_id" | "created_at" | "viewer" | "governance"
 > & {
@@ -167,8 +167,16 @@ const auditEntry = (r: Row): AuditLogEntry => ({
  */
 const recordedViewId = (rowId: string) =>
   `view_${createHash("sha256").update(rowId).digest("hex").slice(0, 8)}`;
-const storedView = (row: Row) =>
-  row.view_spec_json ? ViewSpecSchema.parse(JSON.parse(String(row.view_spec_json))) : undefined;
+function storedView(row: Row): ViewSpec | undefined {
+  if (!row.view_spec_json) return undefined;
+  // Runs of official views recorded the package's checks beside the view; only the view is read.
+  const {
+    assertions: _tests,
+    invariants: _checks,
+    ...view
+  } = ViewDefinitionSchema.parse(JSON.parse(String(row.view_spec_json)));
+  return view;
+}
 
 function toArtifact(
   row: Row,
@@ -432,10 +440,11 @@ export class KernelStore {
   }
 
   /** Board links contain no saved payloads. A following pin points to the latest version. */
+  /** Boards showing the metric, one row per saved view that carries it there. */
   metricBoards(principal: Principal, id: string, version: string, latest: boolean) {
     return this.db
       .prepare(`
-      SELECT DISTINCT b.id, b.title
+      SELECT DISTINCT b.id, b.title, json_extract(a.view_spec_json,'$.id') AS view_id
         FROM kernel_board b
         JOIN kernel_board_tile t ON t.board_id=b.id
         JOIN kernel_artifact a ON a.id=t.artifact_id
@@ -446,10 +455,11 @@ export class KernelStore {
          AND json_extract(m.value,'$.unit_id')=?
          AND CASE WHEN json_extract(a.logic_pin_json,'$.mode')='follow' THEN ?
                   ELSE coalesce(json_extract(m.value,'$.version'),json_extract(m.value,'$.unit_version'))=? END
-       ORDER BY b.title,b.id`)
+       ORDER BY b.title,b.id,view_id`)
       .all(principal.userId, principal.userId, id, Number(latest), version) as {
       id: string;
       title: string;
+      view_id: string | null;
     }[];
   }
 

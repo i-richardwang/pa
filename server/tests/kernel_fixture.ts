@@ -382,9 +382,9 @@ export async function defineAndQuery(
   clock: string,
   group_by?: string[],
 ) {
-  const metric = await service.defineMetric(principal, definition);
+  const metric = await service.units.defineMetric(principal, definition);
   if (!metric.ok) return metric;
-  return service.runAlgebraicQuery(principal, {
+  return service.queries.runAlgebraicQuery(principal, {
     metrics: [{ id: metric.metric_id, version: metric.version }],
     clock,
     group_by,

@@ -14,12 +14,11 @@ import {
   filterBoards,
   isArtifactFullyLocked,
   latestWatermarkOf,
-  moveTile,
-  positionTile,
   nextTileLayout,
-  reflowTiles,
-  resizeTile,
-  TILE_WIDTHS,
+  placeTile,
+  readingOrder,
+  settleTiles,
+  shiftTile,
   type TileInput,
   tileGridStyle,
   tileRunInput,
@@ -43,34 +42,11 @@ describe("board_model", () => {
     expect(nextTileLayout(tall)).toEqual(layout(0, 12, 6, 8));
   });
 
-  test("resizeTile 收紧 x 以保持在 12 列内，tileGridStyle 输出 1 起始网格线", () => {
-    expect(resizeTile(layout(8, 2, 4, 6), 12)).toEqual(layout(0, 2, 12, 6));
+  test("tileGridStyle 输出 1 起始网格线", () => {
     expect(tileGridStyle(layout(6, 8, 6, 4))).toEqual({
       gridColumn: "7 / span 6",
       gridRow: "9 / span 4",
     });
-    expect(TILE_WIDTHS.some((opt) => opt.w === 3)).toBe(true);
-  });
-
-  test("reflowTiles 与 moveTile 保持 12 列无重叠排布并支持前移与后移", () => {
-    const tiles: TileInput[] = [
-      { id: "t1", kind: "artifact", artifact_id: "a1", layout: layout(0, 0, 3, 4) },
-      { id: "t2", kind: "artifact", artifact_id: "a2", layout: layout(3, 0, 6, 8) },
-      { id: "t3", kind: "artifact", artifact_id: "a3", layout: layout(0, 8, 6, 8) },
-    ];
-    expect(reflowTiles(tiles).map((t) => [t.id, t.layout])).toEqual([
-      ["t1", layout(0, 0, 3, 4)],
-      ["t2", layout(3, 0, 6, 8)],
-      ["t3", layout(0, 8, 6, 8)],
-    ]);
-    const moved = moveTile(tiles, "t3", "prev");
-    expect(moved.map((t) => [t.id, t.layout])).toEqual([
-      ["t1", layout(0, 0, 3, 4)],
-      ["t3", layout(3, 0, 6, 8)],
-      ["t2", layout(0, 8, 6, 8)],
-    ]);
-    expect(moveTile(tiles, "t1", "prev").map((t) => t.id)).toEqual(["t1", "t2", "t3"]);
-    expect(moveTile(tiles, "t3", "next").map((t) => t.id)).toEqual(["t1", "t2", "t3"]);
   });
 
   test("latestWatermarkOf 提取可见数据源中最新的业务数据截止期", () => {
@@ -211,7 +187,7 @@ describe("board_model", () => {
     ).toContain("输出列或维度结构已变化");
     expect(
       driftEmptyMessage({ comparable: true, deltas: [], suppressed_delta_count: 2 }),
-    ).toContain("k-匿名");
+    ).toContain("受隐私保护阈值隐藏");
     expect(
       driftEmptyMessage({ comparable: true, deltas: [], suppressed_delta_count: 0 }),
     ).toContain("没有可对齐的共同维度行");
@@ -235,17 +211,130 @@ describe("board_model", () => {
   });
 });
 
-test("拖动边界夹紧，碰撞时下推保留占位，未知瓦片不改布局", () => {
-  const tiles: TileInput[] = [
-    { kind: "retain", id: "hidden", layout: layout(6, 0, 6, 6) },
-    { kind: "markdown", id: "move", markdown_text: "text", layout: layout(0, 0, 6, 4) },
-  ];
-  expect(positionTile(tiles, "unknown", 0, 0)).toBe(tiles);
-  expect(positionTile(tiles, "move", 17, -2).map((t) => t.layout)).toEqual([
-    layout(6, 0, 6, 4),
-    layout(6, 4, 6, 6),
-  ]);
-  expect(tiles[0]?.layout.y).toBe(0);
+describe("看板压实网格", () => {
+  const tile = (id: string, x: number, y: number, w: number, h: number): TileInput => ({
+    id,
+    kind: "artifact",
+    artifact_id: id,
+    layout: layout(x, y, w, h),
+  });
+  const placed = (tiles: readonly TileInput[]) =>
+    Object.fromEntries(tiles.map((t) => [t.id, t.layout]));
+  /** Zero overlap, and every tile rests on the top edge or directly beneath another tile. */
+  const compact = (tiles: readonly TileInput[]) =>
+    tiles.every(({ layout: a }, i) => {
+      const columns = (b: typeof a) => a.x < b.x + b.w && b.x < a.x + a.w;
+      const others = tiles.filter((_, j) => j !== i).map((t) => t.layout);
+      const overlaps = others.some((b) => columns(b) && a.y < b.y + b.h && b.y < a.y + a.h);
+      const rests = a.y === 0 || others.some((b) => columns(b) && b.y + b.h === a.y);
+      return !overlaps && rests && a.x >= 0 && a.x + a.w <= 12;
+    });
+  const grid = [tile("a", 0, 0, 6, 8), tile("b", 6, 0, 6, 8), tile("c", 0, 8, 6, 8)];
+
+  test("settleTiles 消除重叠与悬空，越界夹紧，结果按阅读顺序且幂等", () => {
+    const messy = [
+      tile("low", 0, 30, 6, 4),
+      tile("wide", -3, 2, 20, 2),
+      tile("clash", 2, 2, 6, 0),
+      tile("far", 9, 50, 9, 3),
+    ];
+    const settled = settleTiles(messy);
+    expect(placed(settled)).toEqual({
+      wide: layout(0, 0, 12, 2),
+      clash: layout(2, 2, 6, 1),
+      low: layout(0, 3, 6, 4),
+      far: layout(3, 7, 9, 3),
+    });
+    expect(compact(settled)).toBe(true);
+    expect(settled).toEqual(readingOrder(settled));
+    expect(settleTiles(settled)).toEqual(settled);
+    expect(messy[0]?.layout.y).toBe(30);
+  });
+
+  test("placeTile 上移或横移占位并下推，下移落到所压瓦片之下，未变更的落点保持原布局", () => {
+    expect(placed(placeTile(grid, "c", layout(0, 7, 6, 8)))).toEqual({
+      c: layout(0, 0, 6, 8),
+      a: layout(0, 8, 6, 8),
+      b: layout(6, 0, 6, 8),
+    });
+    expect(placed(placeTile(grid, "a", layout(0, 7, 6, 8)))).toEqual(placed(grid));
+    expect(placed(placeTile(grid, "a", layout(0, 8, 6, 8)))).toEqual({
+      c: layout(0, 0, 6, 8),
+      a: layout(0, 8, 6, 8),
+      b: layout(6, 0, 6, 8),
+    });
+    expect(placed(placeTile(grid, "b", layout(3, 0, 6, 8)))).toEqual({
+      b: layout(3, 0, 6, 8),
+      a: layout(0, 8, 6, 8),
+      c: layout(0, 16, 6, 8),
+    });
+    expect(placed(placeTile(grid, "c", layout(17, -2, 6, 8)))).toEqual({
+      a: layout(0, 0, 6, 8),
+      c: layout(6, 0, 6, 8),
+      b: layout(6, 8, 6, 8),
+    });
+    expect(placed(placeTile(grid, "unknown", layout(0, 0, 1, 1)))).toEqual(placed(grid));
+  });
+
+  test("placeTile 调整宽高后其余瓦片让位并向上压实", () => {
+    expect(placed(placeTile(grid, "b", layout(6, 0, 12, 8)))).toEqual({
+      b: layout(0, 0, 12, 8),
+      a: layout(0, 8, 6, 8),
+      c: layout(0, 16, 6, 8),
+    });
+    expect(placed(placeTile(grid, "a", layout(0, 0, 6, 4)))).toEqual({
+      a: layout(0, 0, 6, 4),
+      b: layout(6, 0, 6, 8),
+      c: layout(0, 4, 6, 8),
+    });
+    expect(placed(placeTile(grid, "a", layout(0, 0, 6, 12))).c).toEqual(layout(0, 12, 6, 8));
+  });
+
+  test("shiftTile 与阅读顺序上的邻居互换位置，首尾越界不改布局", () => {
+    expect(placed(shiftTile(grid, "b", "prev"))).toEqual({
+      b: layout(0, 0, 6, 8),
+      a: layout(6, 0, 6, 8),
+      c: layout(0, 8, 6, 8),
+    });
+    const uneven = [tile("a", 0, 0, 8, 4), tile("b", 8, 0, 4, 4), tile("c", 0, 4, 12, 2)];
+    expect(placed(shiftTile(uneven, "a", "next"))).toEqual({
+      b: layout(0, 0, 4, 4),
+      a: layout(4, 0, 8, 4),
+      c: layout(0, 4, 12, 2),
+    });
+    expect(shiftTile(uneven, "c", "prev").map((t) => t.id)).toEqual(["a", "c", "b"]);
+    expect(placed(shiftTile(grid, "a", "prev"))).toEqual(placed(grid));
+    expect(placed(shiftTile(grid, "c", "next"))).toEqual(placed(grid));
+  });
+
+  test("任意连续操作后布局始终零重叠、零悬空", () => {
+    let seed = 7;
+    const next = (bound: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed % bound;
+    };
+    let tiles = settleTiles(
+      Array.from({ length: 9 }, (_, i) =>
+        tile(`t${i}`, next(12), next(40), 1 + next(12), 1 + next(12)),
+      ),
+    );
+    for (let step = 0; step < 300; step++) {
+      const id = `t${next(9)}`;
+      const current = tiles.find((t) => t.id === id)!.layout;
+      const op = next(4);
+      tiles =
+        op === 0
+          ? placeTile(tiles, id, { ...current, x: next(14) - 1, y: next(60) - 2 })
+          : op === 1
+            ? placeTile(tiles, id, { ...current, w: [3, 4, 6, 8, 12][next(5)]! })
+            : op === 2
+              ? placeTile(tiles, id, { ...current, h: [4, 8, 12][next(3)]! })
+              : shiftTile(tiles, id, next(2) ? "prev" : "next");
+      expect(compact(tiles)).toBe(true);
+      expect(tiles).toHaveLength(9);
+      expect(settleTiles(tiles)).toEqual(tiles);
+    }
+  });
 });
 
 test("批量升级提示区分全部成功、部分失败与全部失败，并说明副本与失败原因", () => {

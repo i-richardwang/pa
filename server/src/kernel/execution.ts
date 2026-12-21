@@ -21,9 +21,9 @@ export interface ExecutionEnvelope {
 export const isAbort = (error: unknown) =>
   error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
 
-export const DEFAULT_QUERY_TIMEOUT_MS = 30_000;
-export const DEFAULT_QUERY_CONCURRENCY = 4;
-export const DEFAULT_QUERY_QUEUE = 32;
+const DEFAULT_QUERY_TIMEOUT_MS = 30_000;
+const DEFAULT_QUERY_CONCURRENCY = 4;
+const DEFAULT_QUERY_QUEUE = 32;
 
 export interface ExecutionGateOptions {
   queryTimeoutMs?: number;

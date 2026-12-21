@@ -171,8 +171,8 @@ export function filterOfficialViews(
   );
 }
 
-export type ChatTool = { call_id: string; title: string; status: AgentToolStatus };
-export type ChatCard = {
+type ChatTool = { call_id: string; title: string; status: AgentToolStatus };
+type ChatCard = {
   run_id: string;
   payload: CrystalBoxPayload | null;
   stale_publication?: boolean;
@@ -355,7 +355,7 @@ export function saveArtifactInput(runId: string, form: PinForm) {
 
 // Crystallize ------------------------------------------------------------------------------------
 
-export type AssertionDraft = {
+type AssertionDraft = {
   id: string;
   description: string;
   column: string;
@@ -427,7 +427,7 @@ export type LiftParamDraft = {
   nodeIdsText: string;
 };
 
-export type ParsedLiftParam = {
+type ParsedLiftParam = {
   name: string;
   type: LiftParamScalarType;
   title: string;

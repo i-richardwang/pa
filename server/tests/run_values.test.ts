@@ -46,18 +46,23 @@ const turn = () => new Promise((resolve) => setImmediate(resolve));
 test("an equal run is one stored value, served without entering the execution gate", () =>
   withKernel(async ({ service, db, publish }) => {
     const first = asStored(
-      await service.runAlgebraicQuery(admin, query, undefined, { channel: "web" }),
+      await service.queries.runAlgebraicQuery(admin, query, undefined, { channel: "web" }),
     );
     assert.ok(first.ok);
     const stored = values(db);
     // A cancelled call fails as soon as it asks for a DuckDB slot; a stored value never asks.
     const cancelled = () => ({ signal: AbortSignal.abort(), channel: "web" }) as const;
-    const again = await service.runAlgebraicQuery(admin, query, undefined, cancelled());
+    const again = await service.queries.runAlgebraicQuery(admin, query, undefined, cancelled());
     assert.ok(again.ok);
     assert.deepEqual(again.payload, first.payload);
     assert.deepEqual(values(db), stored);
     await assert.rejects(
-      service.runAlgebraicQuery(admin, { ...query, clock: "2026-11" }, undefined, cancelled()),
+      service.queries.runAlgebraicQuery(
+        admin,
+        { ...query, clock: "2026-11" },
+        undefined,
+        cancelled(),
+      ),
       { name: "AbortError" },
     );
     const run_id = first.payload.run_id;
@@ -76,14 +81,14 @@ test("an equal run is one stored value, served without entering the execution ga
 
     const twin = { ...admin, userId: "admin_twin", email: "twin@example.test", name: "twin" };
     const others = [
-      await service.runAlgebraicQuery(twin, query),
-      await service.runAlgebraicQuery(admin, { ...query, clock: "2026-11" }),
-      await service.runAlgebraicQuery(admin, { ...query, limit: 1 }),
-      await service.runAlgebraicQuery(admin, {
+      await service.queries.runAlgebraicQuery(twin, query),
+      await service.queries.runAlgebraicQuery(admin, { ...query, clock: "2026-11" }),
+      await service.queries.runAlgebraicQuery(admin, { ...query, limit: 1 }),
+      await service.queries.runAlgebraicQuery(admin, {
         ...query,
         org_scope: { kind: "scoped", organizations: ["Org A"] },
       }),
-      await service.runAlgebraicQuery(analystA, query),
+      await service.queries.runAlgebraicQuery(analystA, query),
     ];
     const ids = others.map((result) => {
       assert.ok(result.ok, JSON.stringify(result));
@@ -91,11 +96,14 @@ test("an equal run is one stored value, served without entering the execution ga
     });
     assert.equal(new Set([run_id, ...ids]).size, 6);
     assert.deepEqual(others[0]!.ok && others[0].payload.rows, first.payload.rows);
-    await assert.rejects(service.getCrystalPayload(twin, run_id), refused(404, "NOT_FOUND"));
-    await assert.rejects(service.getCrystalPayload(admin, ids[0]!), refused(404, "NOT_FOUND"));
+    await assert.rejects(service.views.getCrystalPayload(twin, run_id), refused(404, "NOT_FOUND"));
+    await assert.rejects(
+      service.views.getCrystalPayload(admin, ids[0]!),
+      refused(404, "NOT_FOUND"),
+    );
 
     await publish(VINTAGE_2);
-    const republished = await service.runAlgebraicQuery(admin, query);
+    const republished = await service.queries.runAlgebraicQuery(admin, query);
     assert.ok(republished.ok);
     assert.notEqual(republished.payload.run_id, run_id);
     assert.equal(republished.payload.publication_version, VINTAGE_2);
@@ -105,7 +113,7 @@ test("an equal run is one stored value, served without entering the execution ga
 test("equal runs racing each other settle on the one that was stored first", () =>
   withKernel(async ({ service, db }) => {
     const raced = await Promise.all(
-      Array.from({ length: 4 }, () => service.runAlgebraicQuery(admin, query)),
+      Array.from({ length: 4 }, () => service.queries.runAlgebraicQuery(admin, query)),
     );
     const ids = raced.map((result) => (result.ok ? result.payload.run_id : undefined));
     assert.equal(new Set(ids).size, 1);
@@ -117,13 +125,13 @@ test("equal runs racing each other settle on the one that was stored first", () 
 
 test("a comparison is an immutable record over two runs and its card restores whole", () =>
   withKernel(async ({ service, db }) => {
-    const plain = asStored(await service.runAlgebraicQuery(admin, query));
+    const plain = asStored(await service.queries.runAlgebraicQuery(admin, query));
     assert.ok(plain.ok);
     const base = plain.payload.run_id;
     const stored = values(db);
 
     const compared = asStored(
-      await service.runAlgebraicQuery(admin, { ...query, compare_to: "mom" }),
+      await service.queries.runAlgebraicQuery(admin, { ...query, compare_to: "mom" }),
     );
     assert.ok(compared.ok && compared.comparison);
     const card = compared.payload.run_id;
@@ -144,22 +152,25 @@ test("a comparison is an immutable record over two runs and its card restores wh
     );
     assert.equal(count(db, "kernel_run"), 2);
 
-    assert.deepEqual(await service.getCrystalPayload(admin, card), compared.payload);
-    assert.deepEqual(await service.getCrystalPayload(admin, base), plain.payload);
-    const reopened = await service.runAlgebraicQuery(admin, { from: card });
+    assert.deepEqual(await service.views.getCrystalPayload(admin, card), compared.payload);
+    assert.deepEqual(await service.views.getCrystalPayload(admin, base), plain.payload);
+    const reopened = await service.queries.runAlgebraicQuery(admin, { from: card });
     assert.ok(reopened.ok);
     assert.deepEqual(reopened.payload, compared.payload);
-    const repeated = await service.runAlgebraicQuery(admin, { ...query, compare_to: "mom" });
+    const repeated = await service.queries.runAlgebraicQuery(admin, {
+      ...query,
+      compare_to: "mom",
+    });
     assert.ok(repeated.ok);
     assert.equal(repeated.payload.run_id, card);
-    const rerun = await service.rerunCard(admin, { run_id: card, compare_to: "mom" });
+    const rerun = await service.queries.rerunCard(admin, { run_id: card, compare_to: "mom" });
     assert.ok(rerun.ok);
     assert.equal(rerun.payload.run_id, card);
     assert.equal(count(db, "kernel_run_comparison"), 1);
     assert.equal(count(db, "kernel_run"), 2);
 
     // A card compared against a comparison card is measured against that card's run.
-    const againstCard = await service.runAlgebraicQuery(admin, {
+    const againstCard = await service.queries.runAlgebraicQuery(admin, {
       ...query,
       clock: "2026-11",
       compare_to: card,
@@ -167,8 +178,8 @@ test("a comparison is an immutable record over two runs and its card restores wh
     assert.ok(againstCard.ok);
     assert.equal(againstCard.comparison?.reference_run_id, base);
 
-    assert.equal((await service.exportCsv(admin, { run_id: card })).row_count, 2);
-    const saved = await service.saveArtifact(admin, { run_id: card });
+    assert.equal((await service.queries.exportCsv(admin, { run_id: card })).row_count, 2);
+    const saved = await service.views.saveArtifact(admin, { run_id: card });
     assert.deepEqual(saved.view_spec.metrics, plain.payload.view_spec.metrics);
     assert.deepEqual(
       audits(db).map((a) => [a.action, a.run_id]),
@@ -186,18 +197,18 @@ test("a comparison is an immutable record over two runs and its card restores wh
 
     // Reclaiming a run reclaims the comparisons over it.
     db.prepare("UPDATE kernel_run SET expires_at = ? WHERE id = ?").run(EXPIRED, reference);
-    await assert.rejects(service.getCrystalPayload(admin, card), refused(404, "NOT_FOUND"));
+    await assert.rejects(service.views.getCrystalPayload(admin, card), refused(404, "NOT_FOUND"));
     new KernelStore(db).purgeExpiredRuns();
     assert.deepEqual(
       all(db, "SELECT id FROM kernel_run_comparison").map((row) => row.id),
       [againstCard.payload.run_id],
     );
-    assert.deepEqual(await service.getCrystalPayload(admin, base), plain.payload);
+    assert.deepEqual(await service.views.getCrystalPayload(admin, base), plain.payload);
   }));
 
 test("a card on an earlier publication is stale, a card the caller no longer covers is refused", () =>
   withKernel(async ({ service, publish }) => {
-    const ran = asStored(await service.runAlgebraicQuery(analystA, query));
+    const ran = asStored(await service.queries.runAlgebraicQuery(analystA, query));
     assert.ok(ran.ok);
     const { run_id } = ran.payload;
     assert.deepEqual(await service.views.resolveCard(analystA, run_id), {
@@ -350,7 +361,11 @@ test("every action leaves one audit entry naming its channel and target", () =>
       },
     );
     assert.ok(rerun.ok);
-    const saved = await service.saveArtifact(admin, { run_id: card, visibility: "shared" }, web());
+    const saved = await service.views.saveArtifact(
+      admin,
+      { run_id: card, visibility: "shared" },
+      web(),
+    );
     const board = await boards.create(
       admin,
       {
@@ -380,9 +395,9 @@ test("every action leaves one audit entry naming its channel and target", () =>
 test("a tile compares one reference period and shows the card alone when that period cannot run", () =>
   withKernel(async ({ service, db }) => {
     const boards = new KernelBoardService({ db, kernel: service });
-    const ran = await service.runAlgebraicQuery(admin, query);
+    const ran = await service.queries.runAlgebraicQuery(admin, query);
     assert.ok(ran.ok);
-    const saved = await service.saveArtifact(admin, { run_id: ran.payload.run_id });
+    const saved = await service.views.saveArtifact(admin, { run_id: ran.payload.run_id });
     const board = await boards.create(admin, {
       title: "对比看板",
       tiles: [{ kind: "artifact", artifact_id: saved.id, layout: { x: 0, y: 0, w: 6, h: 4 } }],
@@ -396,7 +411,7 @@ test("a tile compares one reference period and shows the card alone when that pe
     assert.deepEqual(compared.payload.meta.clock_points, ["2026-10"]);
     // The tile shows the run the view was saved from; only the reference period is new.
     assert.equal(runs(), before + 1);
-    const reference = await service.getCrystalPayload(
+    const reference = await service.views.getCrystalPayload(
       admin,
       compared.payload.comparison.reference_run_id,
     );
@@ -427,9 +442,9 @@ test("a tile compares one reference period and shows the card alone when that pe
 test("pinned-versus-latest is one comparison whether asked from a query or from a tile", () =>
   withKernel(async ({ service, db, publish }) => {
     const boards = new KernelBoardService({ db, kernel: service });
-    const ran = await service.runAlgebraicQuery(admin, query);
+    const ran = await service.queries.runAlgebraicQuery(admin, query);
     assert.ok(ran.ok);
-    const saved = await service.saveArtifact(admin, { run_id: ran.payload.run_id });
+    const saved = await service.views.saveArtifact(admin, { run_id: ran.payload.run_id });
     const board = await boards.create(admin, {
       title: "漂移看板",
       tiles: [{ kind: "artifact", artifact_id: saved.id, layout: { x: 0, y: 0, w: 6, h: 4 } }],
@@ -439,7 +454,10 @@ test("pinned-versus-latest is one comparison whether asked from a query or from 
       board_id: board.id,
       tile_id: board.tiles[0]!.id,
     });
-    const asked = await service.runAlgebraicQuery(admin, { from: saved.id, compare_to: "latest" });
+    const asked = await service.queries.runAlgebraicQuery(admin, {
+      from: saved.id,
+      compare_to: "latest",
+    });
     assert.ok(asked.ok && asked.comparison);
     assert.deepEqual(
       [asked.comparison.reference_run_id, asked.comparison.kind, asked.comparison.deltas],
@@ -448,7 +466,7 @@ test("pinned-versus-latest is one comparison whether asked from a query or from 
     assert.equal(drift.pinned.publication_version, VINTAGE_1);
     assert.equal(drift.latest.publication_version, VINTAGE_2);
     assert.deepEqual(
-      await service.getCrystalPayload(admin, asked.payload.run_id),
+      await service.views.getCrystalPayload(admin, asked.payload.run_id),
       asStored({ ...drift.latest, run_id: asked.payload.run_id, comparison: asked.comparison }),
     );
   }));

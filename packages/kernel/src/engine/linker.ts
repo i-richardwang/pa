@@ -1,0 +1,271 @@
+import { isValidIsoDate, ISO_DATE_RE, ISO_MONTH_RE } from "../protocol/schema_primitives.ts";
+import { IDENT_RE, type ParamDef } from "../protocol/schema_primitives.ts";
+import {
+  instantiateCall,
+  nodeInputs,
+  primaryInput,
+  renameNodeRefs,
+  rootSource,
+  topoSort,
+  type AnalysisUnit,
+  type CallNode,
+  type GraphNode,
+  type UnitResolver,
+} from "./ir.ts";
+import { classifyTimeExpr, paramValueToDate, watermarkDate, type TimeBinding } from "./temporal.ts";
+import { diagnostic, KernelError, own, type KernelDiagnostic } from "../protocol/types.ts";
+
+export interface CallOrigin {
+  call_id: string;
+  unit_id: string;
+  version: string;
+  title: string;
+  status: AnalysisUnit["status"];
+  primary_measure?: string;
+  args: CallNode["args"];
+}
+
+/** A node of the call-inlined graph; a `call` node remains as an alias of its callee output. */
+interface LinkedNode {
+  node: GraphNode;
+  origin?: CallOrigin;
+  alias_of?: string;
+  callee?: CallOrigin;
+}
+
+const MAX_CALL_DEPTH = 8;
+
+/** Inlines every `call` in dependency order. */
+export function linkCalls(
+  unit: AnalysisUnit,
+  registry: UnitResolver,
+  diags: KernelDiagnostic[],
+  stack: string[] = [unit.id],
+  origin?: CallOrigin,
+): LinkedNode[] | undefined {
+  const { order, diagnostics } = topoSort(unit);
+  diags.push(...diagnostics);
+  if (diagnostics.length) return undefined;
+  const out: LinkedNode[] = [];
+  for (const node of order) {
+    if (node.op !== "call") {
+      out.push({ node, origin });
+      continue;
+    }
+    const callee = registry.resolve(node.unit_id, node.version);
+    const fail = (code: "REFERENCE_UNKNOWN" | "GRAPH_INVALID", message: string, hint: string) =>
+      diags.push(diagnostic(code, node.id, message, hint));
+    if (!callee) {
+      const version = node.version ? ` v${node.version}` : "";
+      fail(
+        "REFERENCE_UNKNOWN",
+        `被调用单元「${node.unit_id}${version}」不存在`,
+        "请先在注册表中登记该单元",
+      );
+      return undefined;
+    }
+    if (stack.includes(callee.id) || stack.length >= MAX_CALL_DEPTH) {
+      fail(
+        "GRAPH_INVALID",
+        `调用链「${[...stack, callee.id].join(" → ")}」成环或过深`,
+        "移除循环调用",
+      );
+      return undefined;
+    }
+    const outputId = `${node.id}__${callee.output}`;
+    const inst = instantiateCall(node, callee, outputId);
+    diags.push(...inst.diagnostics);
+    if (inst.diagnostics.length) return undefined;
+    const { id: unit_id, version, title, status } = callee;
+    const called = {
+      call_id: node.id,
+      unit_id,
+      version,
+      title,
+      status,
+      args: node.args,
+      primary_measure: callee.primary_measure,
+    };
+    const inner = linkCalls(
+      { ...callee, nodes: inst.nodes, output: outputId, params: unit.params },
+      registry,
+      diags,
+      [...stack, callee.id],
+      called,
+    );
+    if (!inner) return undefined;
+    out.push(...inner, { node, origin, alias_of: outputId, callee: called });
+  }
+  return out;
+}
+
+/**
+ * Canonical call expansion without aliases: each callee output takes its call node's id, so the
+ * result is a plain graph with the same node ids `linkCalls` assigns to callee internals.
+ */
+export function expandCalls(
+  unit: AnalysisUnit,
+  registry: UnitResolver,
+  diags: KernelDiagnostic[],
+): GraphNode[] | undefined {
+  const linked = linkCalls(unit, registry, diags);
+  if (!linked) return undefined;
+  const callOf = new Map(linked.flatMap((f) => (f.alias_of ? [[f.alias_of, f.node.id]] : [])));
+  const final = (id: string): string => {
+    let cursor = id;
+    while (callOf.has(cursor)) cursor = callOf.get(cursor)!;
+    return cursor;
+  };
+  return linked.filter((f) => !f.alias_of).map((f) => renameNodeRefs(f.node, final));
+}
+
+/** The catalog source whose watermark anchors the observation clock: the output's root read. */
+export function anchorSource(linked: LinkedNode[], output: string): string | undefined {
+  const byId = new Map(linked.map((f) => [f.node.id, f]));
+  let cursor: string | undefined = output;
+  for (let hops = 0; cursor && hops < 10_000; hops++) {
+    const f = byId.get(cursor);
+    if (!f) return undefined;
+    const source = rootSource(f.node);
+    if (source) return source;
+    cursor = f.alias_of ?? primaryInput(f.node);
+  }
+  return undefined;
+}
+
+/** `latest_on_or_before` and `all_history` reads never require the clock period itself. */
+function clockExact(time: TimeBinding): boolean {
+  if (time.mode === "at") return classifyTimeExpr(time.point) === "clock_rel";
+  return time.mode === "during" && classifyTimeExpr(time.to) === "clock_rel";
+}
+
+/** Every node id reachable upstream from `output` (including through aliases). */
+export function reachableNodes(linked: LinkedNode[], output: string): Set<string> {
+  const byId = new Map(linked.map((f) => [f.node.id, f]));
+  const seen = new Set<string>();
+  const visit = (id: string) => {
+    const f = byId.get(id);
+    if (!f || seen.has(id)) return;
+    seen.add(id);
+    for (const input of f.alias_of ? [f.alias_of] : nodeInputs(f.node)) visit(input);
+  };
+  visit(output);
+  return seen;
+}
+
+/** Sources upstream of `output` read by `scan` / `attach_survival` exactly at a clock projection. */
+function clockAnchorSources(linked: LinkedNode[], output: string): string[] {
+  const reachable = reachableNodes(linked, output);
+  const sources: string[] = [];
+  for (const { node: n } of linked) {
+    if (!reachable.has(n.id)) continue;
+    if ((n.op === "scan" || n.op === "attach_survival") && clockExact(n.time))
+      if (!sources.includes(n.source)) sources.push(n.source);
+  }
+  return sources;
+}
+
+/**
+ * Watermark `latest` resolves to: the earliest across clock-exact sources (the last period every
+ * one of them has published), else the output's anchor source.
+ */
+export function latestWatermark(
+  linked: LinkedNode[],
+  output: string,
+  watermarks: Record<string, string>,
+): string | undefined {
+  const anchors = clockAnchorSources(linked, output);
+  const primary = anchorSource(linked, output);
+  if (!anchors.length) return primary ? own(watermarks, primary) : undefined;
+  const missing = anchors.filter((s) => !own(watermarks, s));
+  if (missing.length)
+    throw new KernelError([
+      diagnostic(
+        "CLOCK_INVALID",
+        "",
+        `数据源「${missing.join("、")}」缺少水位线，无法解析最新观察时点`,
+        "请先发布这些数据源的水位线，或改用固定观察时点",
+      ),
+    ]);
+  const date = (s: string) => watermarkDate(own(watermarks, s)!);
+  const earliest = anchors.map(date).toSorted()[0]!;
+  const tied = anchors.filter((s) => date(s) === earliest);
+  return own(watermarks, primary && tied.includes(primary) ? primary : tied[0]!);
+}
+
+interface ResolvedParams {
+  values: Record<string, unknown>;
+  /** Time params as inclusive end / start dates for time evaluation. */
+  ends: Record<string, string>;
+  starts: Record<string, string>;
+}
+
+const TIME_PARAM_TYPES = new Set(["date", "month", "year"]);
+
+export function isTimeParam(def: ParamDef): boolean {
+  return TIME_PARAM_TYPES.has(def.type);
+}
+
+export function resolveParams(
+  defs: ParamDef[],
+  provided: Record<string, unknown>,
+  diags: KernelDiagnostic[],
+): ResolvedParams {
+  const out: ResolvedParams = { values: {}, ends: {}, starts: {} };
+  const invalid = (message: string, hint: string) =>
+    diags.push(diagnostic("PARAM_INVALID", "", message, hint));
+  const known = new Set(defs.map((d) => d.name));
+  for (const name of Object.keys(provided))
+    if (!known.has(name))
+      diags.push(
+        diagnostic(
+          "REFERENCE_UNKNOWN",
+          "",
+          `传入了未声明的参数「${name}」`,
+          `已声明参数：${[...known].join("、")}`,
+        ),
+      );
+  for (const def of defs) {
+    const value = own(provided, def.name) ?? def.default;
+    if (value === undefined)
+      invalid(`参数「${def.title}」缺少取值且无默认值`, `请传入「${def.name}」`);
+    else if (!paramValueValid(def, value))
+      invalid(`参数「${def.title}」的取值与类型 ${def.type} 不符`, "请按参数类型传值");
+    else {
+      out.values[def.name] = value;
+      if (!isTimeParam(def)) continue;
+      const type = def.type as "date" | "month" | "year";
+      out.ends[def.name] = paramValueToDate(type, value, "end");
+      out.starts[def.name] = paramValueToDate(type, value, "start");
+    }
+  }
+  return out;
+}
+
+function paramValueValid(def: ParamDef, value: unknown): boolean {
+  const list = (t: string) =>
+    Array.isArray(value) && value.length > 0 && value.every((v) => typeof v === t);
+  switch (def.type) {
+    case "string":
+    case "boolean":
+      return typeof value === def.type;
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    case "year":
+      return Number.isInteger(value) && (value as number) >= 1900 && (value as number) <= 2200;
+    case "month":
+      return typeof value === "string" && ISO_MONTH_RE.test(value);
+    case "date":
+      return typeof value === "string" && ISO_DATE_RE.test(value) && isValidIsoDate(value);
+    case "string_list":
+      return list("string");
+    case "number_list":
+      return list("number");
+    case "dimensions":
+      return (
+        Array.isArray(value) &&
+        value.every((v) => typeof v === "string" && IDENT_RE.test(v)) &&
+        new Set(value).size === value.length
+      );
+  }
+}

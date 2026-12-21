@@ -7,6 +7,7 @@ import {
   DownloadIcon,
   ExternalLinkIcon,
   GitCompareArrowsIcon,
+  GripVerticalIcon,
   Maximize2Icon,
   PencilIcon,
   SlidersHorizontalIcon,
@@ -27,9 +28,17 @@ import {
   PopupSection,
   RowMenu,
   TextMarkdown,
+  ToggleGroup,
+  ToggleGroupItem,
   toastManager,
 } from "#/ui/index";
-import { type BoardViewport, TILE_WIDTHS, tileGridStyle, tileRunInput } from "./board_model";
+import {
+  type BoardViewport,
+  TILE_HEIGHTS,
+  TILE_WIDTHS,
+  tileGridStyle,
+  tileRunInput,
+} from "./board_model";
 
 export type TileActions = {
   onDrag: (
@@ -104,13 +113,13 @@ function TileFrame({
           <button
             type="button"
             aria-label={`拖动 ${title}`}
-            className="hidden touch-none cursor-grab text-tertiary lg:inline"
+            className="pa-focus hidden shrink-0 cursor-grab touch-none rounded text-tertiary hover:text-primary active:cursor-grabbing lg:inline-flex"
             onPointerDown={(e) => actions.onDrag(tile, e, "start")}
             onPointerMove={(e) => actions.onDrag(tile, e, "move")}
             onPointerUp={(e) => actions.onDrag(tile, e, "end")}
             onPointerCancel={(e) => actions.onDrag(tile, e, "cancel")}
           >
-            ⠿
+            <GripVerticalIcon aria-hidden="true" className="size-3.5" />
           </button>
         )}
         {trustBadge ? (
@@ -152,42 +161,38 @@ function TileFrame({
               <PopupSection>
                 <div className="flex flex-col gap-1 px-2 py-1">
                   <span className="text-2xs text-tertiary">卡片高度</span>
-                  <div className="flex gap-1">
-                    {[5, 8, 12].map((h, i) => (
-                      <button
-                        key={h}
-                        aria-pressed={tile.layout.h === h}
-                        className="rounded px-2 py-1 text-xs hover:bg-trans-5 aria-pressed:bg-trans-10"
-                        type="button"
-                        onClick={() => actions.onHeight(tile, h)}
-                      >
-                        {["紧凑", "标准", "宽大"][i]}
-                      </button>
+                  <ToggleGroup
+                    aria-label="卡片高度"
+                    grow
+                    onValueChange={(h) => h && actions.onHeight(tile, Number(h))}
+                    size="small"
+                    value={String(tile.layout.h)}
+                  >
+                    {TILE_HEIGHTS.map((option) => (
+                      <ToggleGroupItem key={option.h} value={String(option.h)}>
+                        {option.label}
+                      </ToggleGroupItem>
                     ))}
-                  </div>
+                  </ToggleGroup>
                   <span className="text-2xs text-tertiary">卡片宽度</span>
-                  <div className="grid grid-cols-5 gap-1">
-                    {TILE_WIDTHS.map((option) => {
-                      const active = tile.layout.w === option.w;
-                      return (
-                        <button
-                          aria-label={option.label}
-                          aria-pressed={active}
-                          className={`cursor-pointer rounded-md border px-1.5 py-1 text-center text-2xs transition-colors pa-focus ${
-                            active
-                              ? "border-interactive-base bg-surface-secondary font-book text-primary"
-                              : "border-trans-10 text-secondary hover:bg-trans-5 hover:text-primary"
-                          }`}
-                          key={option.w}
-                          onClick={() => actions.onResize(tile, option.w)}
-                          title={option.label}
-                          type="button"
-                        >
-                          {option.short}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <ToggleGroup
+                    aria-label="卡片宽度"
+                    grow
+                    onValueChange={(w) => w && actions.onResize(tile, Number(w))}
+                    size="small"
+                    value={String(tile.layout.w)}
+                  >
+                    {TILE_WIDTHS.map((option) => (
+                      <ToggleGroupItem
+                        aria-label={option.label}
+                        key={option.w}
+                        title={option.label}
+                        value={String(option.w)}
+                      >
+                        {option.short}
+                      </ToggleGroupItem>
+                    ))}
+                  </ToggleGroup>
                 </div>
               </PopupSection>
             ) : null}

@@ -3,36 +3,25 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { buildExploreGuide, INSTRUCTION_LAYER_HEADINGS } from "../src/engine/instructions.ts";
+import { compileHybridSteps, compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
+import { crystallize, diffUnits, summarizeDiff, UnitRegistry } from "../src/engine/lifecycle.ts";
+import { CrystalBoxPayloadSchema, type CrystalBoxPayload } from "../src/protocol/card.ts";
+import { executeUnit, type ExecutionResult } from "../src/engine/executor.ts";
 import {
-  buildExploreGuide,
-  compileHybridSteps,
-  compileHybridUnit,
-  crystallize,
-  CrystalBoxPayloadSchema,
-  diffUnits,
-  executeUnit,
   formatExpr,
-  formatHybridUnit,
   formatTimeBinding,
   formatTimeExpr,
-  INSTRUCTION_LAYER_HEADINGS,
-  KernelError,
   parseExpr,
   parseTimeBinding,
   parseTimeExpr,
-  parseUnit,
-  summarizeDiff,
-  unwrapJsonInput,
-  UnitRegistry,
-  type AnalysisUnit,
-  type ClockSpec,
-  type CrystalBoxPayload,
-  type ExecutionResult,
-  type Expr,
-  type KernelDiagnostic,
-  type TimeExpr,
-  type ViewerContext,
-} from "../src/index.ts";
+} from "../src/engine/expr_parser.ts";
+import { KernelError, type KernelDiagnostic } from "../src/protocol/types.ts";
+import { parseUnit, type AnalysisUnit, type Expr } from "../src/engine/ir.ts";
+import { unwrapJsonInput } from "../src/engine/json_input.ts";
+import type { ClockSpec } from "../src/protocol/clock.ts";
+import type { TimeExpr } from "../src/engine/temporal.ts";
+import type { ViewerContext } from "../src/engine/types.ts";
 import * as protocol from "../src/protocol.ts";
 import {
   promotedTurnover,
@@ -1014,10 +1003,6 @@ test("clock helpers are browser-safe and the exploration guide stays server-side
   assert.deepEqual(protocol.parseClockShorthand("latest"), {
     kind: "clock",
     clock: { kind: "latest" },
-  });
-  assert.deepEqual(protocol.shiftComparisonClock(["2026-01"], "mom"), {
-    kind: "point",
-    at: "2025-12",
   });
   const guide = buildExploreGuide();
   const [syntax, axioms] = guide.split(INSTRUCTION_LAYER_HEADINGS[1]);

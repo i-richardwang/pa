@@ -382,7 +382,7 @@ test("open mode serves the kernel tools and Crystal widget over Streamable HTTP 
     assert.match(missing.error.message, /卡片资源尚未构建/);
 
     // Every MCP execution lands in the kernel audit log under the resolved principal.
-    const audit = service.getAuditOverview(localAdmin);
+    const audit = service.audit.getAuditOverview(localAdmin);
     assert.ok(audit.by_action.some((a) => a.action === "query" && a.errors === 0));
     assert.ok(audit.by_action.some((a) => a.action === "export_csv" && a.errors === 0));
     assert.deepEqual(
@@ -699,7 +699,7 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
 
 test("unprovisioned accounts default to an empty scope; bootstrap admins hold live sensitivities", () =>
   withKernel(async ({ db, service }) => {
-    const governance = service.governance();
+    const governance = service.units.governance();
     const u = { id: "example", email: "u@example.com", name: "U" };
     assert.deepEqual(resolvePrincipalFromUser(db, u, governance), {
       userId: "example",

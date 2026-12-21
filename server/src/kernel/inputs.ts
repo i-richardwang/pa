@@ -4,8 +4,10 @@ import {
   ClockSpecSchema,
   type CrystalBoxPayload,
   DomainSchema,
+  IdentSchema,
   type KernelDiagnostic,
   OrgScopeSchema,
+  ParamTypeSchema,
   ScalarSchema,
   ViewSpecSchema,
 } from "@pa/kernel";
@@ -19,7 +21,7 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_RUN_TTL_MS = DAY_MS;
 export const DEFAULT_MAX_RESULT_ROWS = 10_000;
 
-const ident = z.string().regex(/^[a-z][a-z0-9_]*$/, "必须为小写 ASCII snake_case 标识符");
+const ident = IdentSchema;
 const jsonish = z.union([z.record(z.string(), z.unknown()), z.string()]);
 export const clockInput = z
   .union([ClockSpecSchema, z.record(z.string(), z.unknown()), z.string()])
@@ -29,7 +31,7 @@ export const clockInput = z
 const paramsInput = jsonish.describe("参数取值对象，键为参数名").optional();
 
 const viewFields = ViewSpecSchema.shape;
-export const viewSliceArgs = {
+const viewSliceArgs = {
   group_by: z
     .union([viewFields.group_by.unwrap(), z.string()])
     .optional()
@@ -39,7 +41,7 @@ export const viewSliceArgs = {
     .optional()
     .describe("视图切片，比较用 value，in/not_in 用 values，is_null/is_not_null 无需值"),
 };
-export const assertionInput = z.strictObject({
+const assertionInput = z.strictObject({
   id: ident,
   description: z.string().min(1),
   clock: clockShorthandSchema,
@@ -50,18 +52,9 @@ export const assertionInput = z.strictObject({
   tolerance: z.number().min(0).optional(),
 });
 
-export const liftParamInput = z.strictObject({
+const liftParamInput = z.strictObject({
   name: ident,
-  type: z.enum([
-    "string",
-    "number",
-    "boolean",
-    "date",
-    "month",
-    "year",
-    "string_list",
-    "number_list",
-  ]),
+  type: ParamTypeSchema.exclude(["dimensions"]),
   title: z.string().min(1),
   value: ScalarSchema,
   node_ids: z.array(z.string()).optional(),
@@ -100,7 +93,7 @@ export const relativeClock = z.discriminatedUnion("kind", [
     unit: z.enum(["month", "year"]),
   }),
 ]);
-export const relativeClockInput = z
+const relativeClockInput = z
   .union([relativeClock, z.string()])
   .describe(
     'clock_mode="relative" 时必填，推荐传 JSON 对象：{"kind":"latest"} 或 {"kind":"trailing","count":12,"unit":"month"}',

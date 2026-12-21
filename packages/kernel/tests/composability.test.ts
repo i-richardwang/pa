@@ -1,20 +1,15 @@
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
-import {
-  compileHybridUnit,
-  defineCatalog,
-  executeUnit,
-  extractPolicy,
-  formatHybridUnit,
-  KernelError,
-  logicDigest,
-  parsePolicy,
-  typeCheck,
-  UnitRegistry,
-  verifyInvariants,
-  type ClockSpec,
-  type GovernancePolicy,
-} from "../src/index.ts";
+import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
+import { defineCatalog } from "../src/engine/catalog.ts";
+import { executeUnit, verifyInvariants } from "../src/engine/executor.ts";
+import { extractPolicy } from "../src/engine/policy.ts";
+import { KernelError } from "../src/protocol/types.ts";
+import { logicDigest } from "../src/engine/digest.ts";
+import { parsePolicy, type GovernancePolicy } from "../src/engine/policy_validate.ts";
+import { typeCheck } from "../src/engine/type_checker.ts";
+import { UnitRegistry } from "../src/engine/lifecycle.ts";
+import type { ClockSpec } from "../src/protocol/clock.ts";
 import { buildFixture, plain, VIEWERS } from "./fixture.ts";
 
 const fx = await buildFixture();

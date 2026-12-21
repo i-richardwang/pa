@@ -140,8 +140,8 @@ export class UnitRepository {
     this.gate = gate;
   }
   /**
-   * Loads the principal's unit registry while isolating legacy/invalid database rows (such as
-   * pre-v3.3 certified units with unpinned calls) so database upgrades never break discovery.
+   * Loads the principal's unit registry while isolating invalid database rows (such as certified
+   * units with unpinned calls) so database upgrades never break discovery.
    */
   loadResolver(principal: Principal, baseUnits: readonly AnalysisUnit[]): ResolverSnapshot {
     // `data_version` moves when another connection commits; the row fingerprint covers appends
@@ -609,12 +609,17 @@ export class UnitRepository {
     const views = ctx.pkg.views
       .filter((v) => v.metrics.some(refers) && visibleView(ctx, v))
       .map(viewSummary);
-    const boards = this.store.metricBoards(
+    const boards = new Map<string, { id: string; title: string; official_views: string[] }>();
+    for (const { view_id, ...board } of this.store.metricBoards(
       principal,
       unit.id,
       unit.version,
       ctx.registry.resolve(unit.id)?.version === unit.version,
-    );
+    )) {
+      const entry = boards.get(board.id) ?? { ...board, official_views: [] };
+      if (views.some((v) => v.id === view_id)) entry.official_views.push(view_id!);
+      boards.set(board.id, entry);
+    }
     const parent = unit.lineage
       ? ctx.registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version)
       : undefined;
@@ -640,7 +645,8 @@ export class UnitRepository {
       }),
       downstream: affected.map(workspaceUnit),
       official_views: views,
-      boards,
+      /** `official_views`: the official views among the above whose saved copies put the metric on the board. */
+      boards: [...boards.values()],
     };
   }
 }

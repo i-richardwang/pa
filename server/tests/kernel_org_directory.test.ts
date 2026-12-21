@@ -54,13 +54,13 @@ function labelledCatalog(label: Record<string, unknown>) {
 
 test("the publication's org directory supplies the department index row-level security uses", () =>
   withKernel(async ({ service }) => {
-    assert.deepEqual(await service.getOrgDirectory(admin), {
+    assert.deepEqual(await service.publications.getOrgDirectory(admin), {
       organizations: ["Org A", "Org B"],
       departments: [D10, D11, D20, D21],
     });
     // detail_d11 is granted department D11 only; its path comes from the derived index.
     const rows = rowsOf(
-      await service.runAlgebraicQuery(detailD11, {
+      await service.queries.runAlgebraicQuery(detailD11, {
         metrics: ["headcount_by_org"],
         clock: "2026-10",
       }),
@@ -70,27 +70,27 @@ test("the publication's org directory supplies the department index row-level se
 
 test("visible directories never reveal organizations or subtrees outside the grant", () =>
   withKernel(async ({ service }) => {
-    assert.deepEqual(await service.getOrgDirectory(analystA), {
+    assert.deepEqual(await service.publications.getOrgDirectory(analystA), {
       organizations: ["Org A"],
       departments: [D10, D11],
     });
-    assert.deepEqual(await service.getOrgDirectory(viewerB), {
+    assert.deepEqual(await service.publications.getOrgDirectory(viewerB), {
       organizations: ["Org B"],
       departments: [D20, D21],
     });
     // A department grant holds no whole organization and no ancestor department.
-    assert.deepEqual(await service.getOrgDirectory(detailD11), {
+    assert.deepEqual(await service.publications.getOrgDirectory(detailD11), {
       organizations: [],
       departments: [{ ...D11, parent_id: null }],
     });
-    const narrowed = await service.getOrgDirectory({
+    const narrowed = await service.publications.getOrgDirectory({
       ...admin,
       orgFilter: { kind: "scoped", department_ids: ["D20"] },
     });
     assert.deepEqual(narrowed, { organizations: [], departments: [D20, D21] });
 
     // Org-grant ∩ department-filter keeps departments fully owned by the granted organization.
-    const inOrgDept = await service.getOrgDirectory({
+    const inOrgDept = await service.publications.getOrgDirectory({
       ...analystA,
       orgFilter: { kind: "scoped", department_ids: ["D11"] },
     });
@@ -99,7 +99,7 @@ test("visible directories never reveal organizations or subtrees outside the gra
       departments: [{ ...D11, parent_id: null }],
     });
     const inOrgRows = rowsOf(
-      await service.runAlgebraicQuery(
+      await service.queries.runAlgebraicQuery(
         { ...analystA, orgFilter: { kind: "scoped", department_ids: ["D11"] } },
         { metrics: ["headcount_by_org"], clock: "2026-10" },
       ),
@@ -108,7 +108,7 @@ test("visible directories never reveal organizations or subtrees outside the gra
 
     // A department outside the granted organization intersects to no row.
     const foreignDept = rowsOf(
-      await service.runAlgebraicQuery(
+      await service.queries.runAlgebraicQuery(
         { ...analystA, orgFilter: { kind: "scoped", department_ids: ["D20"] } },
         { metrics: ["headcount_by_org"], clock: "2026-10" },
       ),
@@ -116,7 +116,7 @@ test("visible directories never reveal organizations or subtrees outside the gra
     assert.deepEqual(foreignDept, []);
     // A prefix shared with other organizations keeps exactly the granted organization's rows.
     const sharedRoot = rowsOf(
-      await service.runAlgebraicQuery(
+      await service.queries.runAlgebraicQuery(
         { ...analystA, orgFilter: { kind: "scoped", department_ids: ["/1/"] } },
         { metrics: ["headcount_by_org"], clock: "2026-10" },
       ),
@@ -125,7 +125,7 @@ test("visible directories never reveal organizations or subtrees outside the gra
 
     // Symmetric intersection: department grant ∩ owning org filter preserves the department grant.
     const deptInOrg = rowsOf(
-      await service.runAlgebraicQuery(
+      await service.queries.runAlgebraicQuery(
         { ...detailD11, orgFilter: { kind: "scoped", organizations: ["Org A"] } },
         { metrics: ["headcount_by_org"], clock: "2026-10" },
       ),
@@ -136,7 +136,7 @@ test("visible directories never reveal organizations or subtrees outside the gra
 test("department labels come only from a declared, public department_name column", () =>
   withKernel(async ({ service, publish }) => {
     await publish(VINTAGE_2, { catalog: labelledCatalog({}) });
-    const labelled = await service.getOrgDirectory(admin);
+    const labelled = await service.publications.getOrgDirectory(admin);
     assert.deepEqual(
       labelled.departments.map((d) => [d.department_id, d.department_name]),
       [
@@ -146,10 +146,13 @@ test("department labels come only from a declared, public department_name column
         ["D21", "D21"],
       ],
     );
-    assert.doesNotMatch(JSON.stringify(await service.getOrgDirectory(analystA)), /Field Sales/);
+    assert.doesNotMatch(
+      JSON.stringify(await service.publications.getOrgDirectory(analystA)),
+      /Field Sales/,
+    );
 
     await publish(VINTAGE_3, { catalog: labelledCatalog({ pii: true }) });
-    const withheld = await service.getOrgDirectory(admin);
+    const withheld = await service.publications.getOrgDirectory(admin);
     assert.ok(withheld.departments.every((d) => d.department_name === d.department_id));
   }));
 
@@ -171,8 +174,8 @@ test("live governance info reports the current publication, history and caller s
 
 test("the kernel governance directory serves account services without the semantic catalog", () =>
   withKernel(async ({ service }) => {
-    await service.getOrgDirectory(admin);
-    const governance = service.governance();
+    await service.publications.getOrgDirectory(admin);
+    const governance = service.units.governance();
     assert.deepEqual(governance.sensitiveDomains(), [{ id: "restricted_perf" }]);
     for (const id of ["staff", "pulse", "score", "headcount_by_org"])
       assert.equal(governance.hasPublicMember(id), true, id);
@@ -182,12 +185,15 @@ test("the kernel governance directory serves account services without the semant
 
 test("the audit overview is admin-only and aggregates the kernel audit log", () =>
   withKernel(async ({ service }) => {
-    await service.runAlgebraicQuery(detailD11, { metrics: ["headcount_by_org"], clock: "2026-10" });
+    await service.queries.runAlgebraicQuery(detailD11, {
+      metrics: ["headcount_by_org"],
+      clock: "2026-10",
+    });
     assert.throws(
-      () => service.getAuditOverview(analystA, {}),
+      () => service.audit.getAuditOverview(analystA, {}),
       (e: unknown) => e instanceof KernelRequestError && e.status === 403,
     );
-    const overview = service.getAuditOverview(admin, {});
+    const overview = service.audit.getAuditOverview(admin, {});
     assert.equal(overview.overview.count, 1);
     assert.equal(overview.overview.active_users, 1);
     assert.deepEqual(
@@ -200,8 +206,8 @@ test("the audit overview is admin-only and aggregates the kernel audit log", () 
     );
     assert.equal(overview.recent_total, 1);
     assert.equal(overview.recent[0]?.unit_id, "headcount_by_org");
-    assert.equal(service.getAuditOverview(admin, { user_id: "admin" }).overview.count, 0);
-    assert.throws(() => service.getAuditOverview(admin, { days: 0 }));
+    assert.equal(service.audit.getAuditOverview(admin, { user_id: "admin" }).overview.count, 0);
+    assert.throws(() => service.audit.getAuditOverview(admin, { days: 0 }));
   }));
 
 test("a row with no organization under a granted path never passes an organization clause", () =>
@@ -213,7 +219,7 @@ test("a row with no organization under a granted path never passes an organizati
     // Baseline: before injecting any unowned row, Org A narrowing to D11 returns 3 real rows.
     assert.deepEqual(
       rowsOf(
-        await service.runAlgebraicQuery(narrowed, {
+        await service.queries.runAlgebraicQuery(narrowed, {
           metrics: ["headcount_by_org"],
           clock: "2026-10",
         }),
@@ -263,7 +269,7 @@ test("a row with no organization under a granted path never passes an organizati
     // The intersection is decided per row: the null-organization row fails the Org A clause while
     // the three Org A rows under the path still pass both clauses.
     const rows = rowsOf(
-      await service.runAlgebraicQuery(narrowed, {
+      await service.queries.runAlgebraicQuery(narrowed, {
         metrics: ["headcount_by_org"],
         clock: "2026-10",
       }),
@@ -318,7 +324,12 @@ test("a department grant follows the department id across an organization transf
       duck.closeSync();
     }
     const headcount = async (principal: typeof admin, clock: string) =>
-      rowsOf(await service.runAlgebraicQuery(principal, { metrics: ["headcount_by_org"], clock }));
+      rowsOf(
+        await service.queries.runAlgebraicQuery(principal, {
+          metrics: ["headcount_by_org"],
+          clock,
+        }),
+      );
     const inD11 = (principal: typeof admin) =>
       narrowPrincipal(principal, { kind: "scoped", department_ids: ["D11"] });
     const underA = [{ org_name: { value: "Org A" }, headcount: { value: 3 } }];
@@ -337,12 +348,16 @@ test("a department grant follows the department id across an organization transf
     // The directory places D11 by period end, so the November snapshot outranks the mid-November
     // event under the old path; a caller whose grant misses that current home is not shown it.
     const D11B = dept("D11", "/1/D20/D11/", "Org B", "D20");
-    const all = await service.getOrgDirectory(admin);
+    const all = await service.publications.getOrgDirectory(admin);
     assert.deepEqual(all.organizations, ["Org A", "Org B"]);
     assert.deepEqual(all.departments, [D10, D20, D11B, D21]);
-    assert.deepEqual((await service.getOrgDirectory(viewerB)).departments, [D20, D11B, D21]);
-    assert.deepEqual((await service.getOrgDirectory(analystA)).departments, [D10]);
-    assert.deepEqual((await service.getOrgDirectory(detailD11)).departments, [
+    assert.deepEqual((await service.publications.getOrgDirectory(viewerB)).departments, [
+      D20,
+      D11B,
+      D21,
+    ]);
+    assert.deepEqual((await service.publications.getOrgDirectory(analystA)).departments, [D10]);
+    assert.deepEqual((await service.publications.getOrgDirectory(detailD11)).departments, [
       { ...D11B, parent_id: null },
     ]);
   }));

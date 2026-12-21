@@ -25,7 +25,7 @@ import {
   seriesMark,
 } from "./chart_decision.ts";
 
-export interface CompileCrystalChartOptions {
+interface CompileCrystalChartOptions {
   /** Override active measure column key. */
   measureKey?: string;
   /** Compared categories as differences instead of paired bars; unset lets the result decide. */
@@ -36,7 +36,7 @@ export interface CompileCrystalChartOptions {
   selectedSeries?: readonly string[];
 }
 
-export interface CompiledCrystalChart {
+interface CompiledCrystalChart {
   chart: ChartModel;
   measureOptions: OutputColumn[];
   activeMeasureKey?: string;

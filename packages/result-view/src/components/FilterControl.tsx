@@ -32,6 +32,7 @@ import {
   pill,
   primaryButton,
   quietButton,
+  SearchField,
   Segmented,
 } from "./control_kit.tsx";
 import { LoadingMark } from "./LoadingMark.tsx";
@@ -128,16 +129,7 @@ export function FilterEditor({
     return (
       <div className="flex flex-col gap-1">
         <p className="px-2 pb-1 font-book text-2xs text-secondary">选择要筛选的列</p>
-        {options.length > 8 && (
-          <input
-            type="search"
-            aria-label="搜索列"
-            placeholder="搜索列…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className={field}
-          />
-        )}
+        {options.length > 8 && <SearchField label="搜索列" value={search} onChange={setSearch} />}
         <div className="max-h-64 space-y-0.5 overflow-y-auto">
           {shown.map((option) => (
             <button
@@ -207,13 +199,11 @@ export function FilterEditor({
       {mode === "is_null" || mode === "is_not_null" ? null : listed ? (
         <>
           {(candidates.values?.length ?? 0) > 8 && (
-            <input
-              type="search"
-              aria-label={`搜索${dimension.title}取值`}
+            <SearchField
+              label={`搜索${dimension.title}取值`}
               placeholder={`搜索${dimension.title}…`}
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className={field}
+              onChange={setSearch}
             />
           )}
           {candidates.values === null ? (

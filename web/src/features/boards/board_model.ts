@@ -13,7 +13,12 @@ import type {
 } from "@pa/kernel/protocol";
 
 export const GRID_COLUMNS = 12;
-export const DEFAULT_TILE = { w: 6, h: 8 } as const;
+const DEFAULT_TILE = { w: 6, h: 8 } as const;
+export const TILE_HEIGHTS = [
+  { h: 4, label: "紧凑" },
+  { h: 8, label: "标准" },
+  { h: 12, label: "宽大" },
+] as const;
 export const TILE_WIDTHS = [
   { w: 3, label: "四分之一宽", short: "1/4" },
   { w: 4, label: "三分之一宽", short: "1/3" },
@@ -90,47 +95,83 @@ export function nextTileLayout(
   return { x: 0, y: bottom, ...size };
 }
 
-export function resizeTile(layout: TileLayout, w: number): TileLayout {
+type Placed = { layout: TileLayout };
+
+/** Top to bottom, then left to right: how tiles are read, tabbed through and stacked on narrow screens. */
+export function readingOrder<T extends Placed>(tiles: readonly T[]): T[] {
+  return [...tiles].sort((a, b) => a.layout.y - b.layout.y || a.layout.x - b.layout.x);
+}
+
+function fit({ x, y, w, h }: TileLayout): TileLayout {
   const width = Math.min(Math.max(w, 1), GRID_COLUMNS);
-  return { ...layout, w: width, x: Math.min(layout.x, GRID_COLUMNS - width) };
+  return {
+    x: Math.min(Math.max(x, 0), GRID_COLUMNS - width),
+    y: Math.max(y, 0),
+    w: width,
+    h: Math.max(h, 1),
+  };
 }
 
-/** Packs tiles left-to-right on the 12-column grid in their array order with zero overlaps. */
-export function reflowTiles(tiles: readonly TileInput[]): TileInput[] {
-  let cursorX = 0;
-  let cursorY = 0;
-  let rowHeight = 0;
-  return tiles.map((tile) => {
-    const w = Math.min(Math.max(tile.layout.w, 1), GRID_COLUMNS);
-    const h = Math.max(tile.layout.h, 1);
-    if (cursorX > 0 && cursorX + w > GRID_COLUMNS) {
-      cursorY += rowHeight;
-      cursorX = 0;
-      rowHeight = 0;
-    }
-    const layout: TileLayout = { x: cursorX, y: cursorY, w, h };
-    cursorX += w;
-    rowHeight = Math.max(rowHeight, h);
-    return { ...tile, layout };
-  });
+/**
+ * The one layout rule of a board: taken in order, every tile drops onto the skyline of the columns
+ * it spans. Tiles therefore never overlap, and none floats above a row it could rest on.
+ */
+function settle(ordered: readonly TileInput[]): TileInput[] {
+  const skyline = new Array<number>(GRID_COLUMNS).fill(0);
+  return readingOrder(
+    ordered.map((tile) => {
+      const { x, w, h } = fit(tile.layout);
+      const y = Math.max(...skyline.slice(x, x + w));
+      skyline.fill(y + h, x, x + w);
+      return { ...tile, layout: { x, y, w, h } };
+    }),
+  );
 }
 
-/** Swaps a tile with its previous or next neighbor and reflows coordinates cleanly. */
-export function moveTile(
+export function settleTiles(tiles: readonly TileInput[]): TileInput[] {
+  return settle(readingOrder(tiles));
+}
+
+/**
+ * Moves or resizes one tile and lets the others settle around it. Landing on rows another tile
+ * holds, it takes them when it moved up or sideways and rests beneath them when it moved down.
+ */
+export function placeTile(
   tiles: readonly TileInput[],
-  tileId: string,
+  id: string,
+  layout: TileLayout,
+): TileInput[] {
+  const tile = tiles.find((t) => t.id === id);
+  if (!tile) return settleTiles(tiles);
+  const target = fit(layout);
+  const down = target.y > tile.layout.y;
+  const others = readingOrder(tiles.filter((t) => t !== tile));
+  const above = ({ layout: l }: TileInput) => (down ? l.y : l.y + l.h) <= target.y;
+  return settle([
+    ...others.filter(above),
+    { ...tile, layout: target },
+    ...others.filter((t) => !above(t)),
+  ]);
+}
+
+/** Trades places with the previous or next tile in reading order. */
+export function shiftTile(
+  tiles: readonly TileInput[],
+  id: string,
   direction: "prev" | "next",
 ): TileInput[] {
-  const index = tiles.findIndex((tile) => tile.id === tileId);
-  const swapIndex = direction === "prev" ? index - 1 : index + 1;
-  if (index < 0 || swapIndex < 0 || swapIndex >= tiles.length) return [...tiles];
-  const next = [...tiles];
-  const current = next[index];
-  const target = next[swapIndex];
-  if (!current || !target) return [...tiles];
-  next[index] = target;
-  next[swapIndex] = current;
-  return reflowTiles(next);
+  const ordered = readingOrder(tiles);
+  const from = ordered.findIndex((t) => t.id === id);
+  const tile = ordered[from];
+  const neighbor = ordered[from + (direction === "prev" ? -1 : 1)];
+  if (!tile || !neighbor) return settleTiles(tiles);
+  const at = (moved: TileInput, { layout: to }: TileInput) => ({
+    ...moved,
+    layout: { ...moved.layout, x: to.x, y: to.y },
+  });
+  return settleTiles(
+    tiles.map((t) => (t === tile ? at(tile, neighbor) : t === neighbor ? at(neighbor, tile) : t)),
+  );
 }
 
 export type TileInput =
@@ -157,7 +198,7 @@ export function orgScopeFilterLabel(scope: OrgScope | null): string {
   return count === 0 ? "全部组织" : `已选 ${count} 个组织/部门`;
 }
 
-export type DriftLine = { label: string; detail: string; drifted: boolean };
+type DriftLine = { label: string; detail: string; drifted: boolean };
 
 /** Logic, closure and vintage drift as reader-facing lines; the clock never counts as drift. */
 export function describeDrift(drift: ArtifactDrift): DriftLine[] {
@@ -186,6 +227,15 @@ export function describeDrift(drift: ArtifactDrift): DriftLine[] {
     lines.push({ label: "依赖", detail: "引用的指标或数据源定义已变化", drifted: true });
   }
   return lines;
+}
+
+/** Which pins an upgrade of a drifted view would move; drifted dependencies count as logic. */
+export function driftTargets(drift: ArtifactDrift): { logic: boolean; vintage: boolean } {
+  if ("status" in drift) return { logic: false, vintage: false };
+  return {
+    logic: drift.logic.status === "drifted" || drift.closure?.status === "drifted",
+    vintage: drift.vintage.status === "drifted",
+  };
 }
 
 /** What every tile of an open board is run under; empty fields fall back to the tile's pins. */
@@ -228,7 +278,7 @@ export function driftEmptyMessage(
   }
   if (data.overall_delta?.length) return null;
   if (data.deltas.length === 0 && data.suppressed_delta_count > 0) {
-    return "可比单元格均受隐私保护阈值（k-匿名）隐藏，暂不展示差值";
+    return "可比单元格均受隐私保护阈值隐藏，暂不展示差值";
   }
   if (data.deltas.length === 0) {
     return "锁定版本与最新版本之间没有可对齐的共同维度行";
@@ -245,34 +295,6 @@ export function tileRunInput(boardId: string, tileId: string, viewport: BoardVie
     ...(viewport.month && { month: viewport.month }),
     ...(viewport.compare && { compare_to: viewport.compare }),
   };
-}
-
-export function positionTile(tiles: TileInput[], id: string, x: number, y: number) {
-  const tile = tiles.find((t) => t.id === id);
-  if (!tile) return tiles;
-  const placed = [
-    {
-      ...tile,
-      layout: {
-        ...tile.layout,
-        x: Math.max(0, Math.min(x, 12 - tile.layout.w)),
-        y: Math.max(0, y),
-      },
-    },
-  ];
-  for (const t of tiles) {
-    if (t.id === id) continue;
-    const l = { ...t.layout };
-    for (;;) {
-      const collision = placed.find(
-        ({ layout: b }) => l.x < b.x + b.w && b.x < l.x + l.w && l.y < b.y + b.h && b.y < l.y + l.h,
-      );
-      if (!collision) break;
-      l.y = collision.layout.y + collision.layout.h;
-    }
-    placed.push({ ...t, layout: l });
-  }
-  return placed.sort((a, b) => a.layout.y - b.layout.y || a.layout.x - b.layout.x);
 }
 
 /** One toast for a batch upgrade: what moved, what was copied first, and what stayed and why. */

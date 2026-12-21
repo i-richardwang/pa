@@ -71,7 +71,7 @@ const CLIENT_GRACE_MS = 60 * 60 * 1000;
  * Deletes self-registered clients past the grace window that hold no unexpired, unrevoked token,
  * so a registration flood cannot keep the client table full forever.
  */
-export function pruneAbandonedClients(db: SqliteDatabase, now: number): void {
+function pruneAbandonedClients(db: SqliteDatabase, now: number): void {
   const live = (table: string) =>
     `SELECT 1 FROM ${table} t WHERE t.clientId = oauthClient.clientId AND t.revoked IS NULL AND t.expiresAt > ?2`;
   db.prepare(
@@ -182,7 +182,7 @@ export function effectiveGrant(
     implicit_all_sensitivities: admin,
   };
 }
-export function userAuthorization(
+function userAuthorization(
   db: SqliteDatabase,
   user: { id: string; role?: string | null },
   governance: GovernanceDirectory,

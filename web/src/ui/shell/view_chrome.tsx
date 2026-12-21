@@ -81,7 +81,7 @@ const THEME_OPTIONS: ReadonlyArray<{
   { value: "dark", label: "深色模式", shortLabel: "深色", icon: <MoonIcon /> },
 ];
 
-export type ThemeSwitcherProps = {
+type ThemeSwitcherProps = {
   value?: ThemePreference;
   onValueChange?: (theme: ThemePreference) => void;
   compact?: boolean;

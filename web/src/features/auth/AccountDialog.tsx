@@ -14,7 +14,7 @@ import {
   DialogTitle,
   InspectorRow,
 } from "#/ui/index";
-import { formatSensitiveScope, ROLE_LABELS, summarizeOrgScope } from "./auth_format";
+import { ROLE_LABELS, summarizeOrgScope } from "./auth_format";
 
 type AccountDialogProps = {
   open: boolean;
@@ -32,7 +32,7 @@ function capabilitiesForRole(role: Role): string[] {
   if (role === "viewer") return viewerCapabilities;
   const analystCapabilities = [
     ...viewerCapabilities,
-    "读取获准的项目指标，经授权后可在控制台查看受控实名明细",
+    "查询已获授权的敏感域指标，经授权后可在控制台查看受控的实名明细",
   ];
   if (role === "analyst") return analystCapabilities;
   return [
@@ -117,8 +117,7 @@ export function AccountDialog({
                 <div className="flex flex-wrap justify-end gap-1">
                   {principal.sensitiveScopes.map((scope) => (
                     <Badge key={scope}>
-                      {principal.sensitivity_domain_meta?.[scope]?.title ??
-                        formatSensitiveScope(scope)}
+                      {principal.sensitivity_domain_meta?.[scope]?.title ?? scope}
                     </Badge>
                   ))}
                 </div>

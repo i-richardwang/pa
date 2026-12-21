@@ -1,20 +1,14 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import {
-  compileGraph,
-  compileHybridUnit,
-  defineCatalog,
-  executeUnit,
-  formatHybridUnit,
-  typeCheck,
-  UnitRegistry,
-  type AnalysisUnit,
-  type ClockSpec,
-  type GraphNode,
-  type JoinNode,
-  type SourceSpec,
-  type TimeBinding,
-} from "../src/index.ts";
+import { compileGraph } from "../src/engine/compiler.ts";
+import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
+import { defineCatalog, type SourceSpec } from "../src/engine/catalog.ts";
+import { executeUnit } from "../src/engine/executor.ts";
+import { typeCheck } from "../src/engine/type_checker.ts";
+import { UnitRegistry } from "../src/engine/lifecycle.ts";
+import type { AnalysisUnit, GraphNode, JoinNode } from "../src/engine/ir.ts";
+import type { ClockSpec } from "../src/protocol/clock.ts";
+import type { TimeBinding } from "../src/engine/temporal.ts";
 import {
   buildFixture,
   clock,

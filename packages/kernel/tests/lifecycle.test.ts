@@ -3,17 +3,16 @@ import { after, describe, test } from "node:test";
 import {
   crystallize,
   diffUnits,
-  executeUnit,
-  KernelError,
-  narrateGraph,
-  typeCheck,
   unfold,
   UnitRegistry,
-  verifyAssertions,
-  type AnalysisUnit,
-  type ClockSpec,
   type ValidationContext,
-} from "../src/index.ts";
+} from "../src/engine/lifecycle.ts";
+import { executeUnit, verifyAssertions } from "../src/engine/executor.ts";
+import { KernelError } from "../src/protocol/types.ts";
+import { narrateGraph } from "../src/engine/narrator.ts";
+import { typeCheck } from "../src/engine/type_checker.ts";
+import type { AnalysisUnit } from "../src/engine/ir.ts";
+import type { ClockSpec } from "../src/protocol/clock.ts";
 import {
   buildFixture,
   col,

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cardContext, cardSourceIds } from "../src/console.ts";
-import type { CrystalBoxPayload, WorkspaceSource } from "../src/protocol.ts";
+import { cardContext, cardSourceIds } from "../src/protocol/console.ts";
+import type { CrystalBoxPayload } from "../src/protocol/card.ts";
+import type { WorkspaceSource } from "../src/protocol/console.ts";
 
 const SOURCES: WorkspaceSource[] = [
   {

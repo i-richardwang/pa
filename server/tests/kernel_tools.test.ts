@@ -46,7 +46,7 @@ const audits = (db: SqliteDatabase, action: string) =>
   ).map((r) => [r.outcome, r.error_code, r.run_id]);
 
 const certified = (service: KernelService, p: Principal, clock: unknown = "2026-10") =>
-  service.runAlgebraicQuery(p, { metrics: ["headcount_by_org"], clock });
+  service.queries.runAlgebraicQuery(p, { metrics: ["headcount_by_org"], clock });
 
 const levelDraft = {
   title: "职级在职人数",
@@ -156,7 +156,7 @@ test("rerunCard edits params and expands a point into a range under live governa
       { org_name: "Org B", headcount: 3 },
     ]);
     const p6 = card(
-      await service.rerunCard(admin, { run_id: draft.run_id, params: { level: "P6" } }),
+      await service.queries.rerunCard(admin, { run_id: draft.run_id, params: { level: "P6" } }),
     );
     assert.notEqual(p6.run_id, draft.run_id);
     assert.equal(p6.trust_badge, "draft");
@@ -171,13 +171,13 @@ test("rerunCard edits params and expands a point into a range under live governa
     );
     assert.equal(CrystalBoxPayloadSchema.parse(p6).run_id, p6.run_id);
     assert.deepEqual(
-      await service.getCrystalPayload(admin, p6.run_id),
+      await service.views.getCrystalPayload(admin, p6.run_id),
       JSON.parse(JSON.stringify(p6)),
     );
 
     const point = card(await certified(service, admin));
     const trend = card(
-      await service.rerunCard(admin, {
+      await service.queries.rerunCard(admin, {
         run_id: point.run_id,
         clock: '{"kind":"range","from":"2026-09","to":"2026-11","grain":"month"}',
       }),
@@ -186,23 +186,32 @@ test("rerunCard edits params and expands a point into a range under live governa
     assert.deepEqual(trend.meta.clock_points, ["2026-09", "2026-10", "2026-11"]);
     assert.equal(trend.rows.length, 6);
     assert.ok(trend.columns.some((c) => c.role === "clock"));
-    const back = card(await service.rerunCard(admin, { run_id: trend.run_id, clock: "2026-11" }));
+    const back = card(
+      await service.queries.rerunCard(admin, { run_id: trend.run_id, clock: "2026-11" }),
+    );
     assert.deepEqual(back.meta.clock_points, ["2026-11"]);
 
-    const badClock = await service.rerunCard(admin, {
+    const badClock = await service.queries.rerunCard(admin, {
       run_id: point.run_id,
       clock: { kind: "range", from: "2026-09" },
     });
     assert.ok(!badClock.ok && badClock.diagnostics[0]?.code === "CLOCK_INVALID");
-    const badParam = await service.rerunCard(admin, {
+    const badParam = await service.queries.rerunCard(admin, {
       run_id: point.run_id,
       params: { level: "P6" },
     });
     assert.ok(!badParam.ok && badParam.diagnostics[0]?.code === "REFERENCE_UNKNOWN");
-    const badType = await service.rerunCard(admin, { run_id: draft.run_id, params: { level: 6 } });
+    const badType = await service.queries.rerunCard(admin, {
+      run_id: draft.run_id,
+      params: { level: 6 },
+    });
     assert.ok(!badType.ok && badType.diagnostics[0]?.code === "PARAM_INVALID");
 
-    await rejectsWith(service.rerunCard(analystA, { run_id: draft.run_id }), 404, "NOT_FOUND");
+    await rejectsWith(
+      service.queries.rerunCard(analystA, { run_id: draft.run_id }),
+      404,
+      "NOT_FOUND",
+    );
     assert.deepEqual(
       audits(db, "card_rerun").map(([outcome, code]) => [outcome, code]),
       [
@@ -226,7 +235,7 @@ test("rerunCard re-applies the caller's live scope and sensitivities instead of 
       orgScope: { kind: "scoped", department_ids: ["D11"] },
     };
     const rerun = card(
-      await service.rerunCard(narrowed, { run_id: scoped.run_id, clock: "2026-11" }),
+      await service.queries.rerunCard(narrowed, { run_id: scoped.run_id, clock: "2026-11" }),
     );
     assert.deepEqual(plain(rerun.rows), [{ org_name: "Org A", headcount: 3 }]);
 
@@ -251,7 +260,10 @@ test("rerunCard re-applies the caller's live scope and sensitivities instead of 
       ),
     );
     const demoted: Principal = { ...admin, role: "analyst", orgScope: { kind: "all" } };
-    const denied = await service.rerunCard(demoted, { run_id: perf.run_id, clock: "2026-11" });
+    const denied = await service.queries.rerunCard(demoted, {
+      run_id: perf.run_id,
+      clock: "2026-11",
+    });
     assert.ok(!denied.ok);
     assert.ok(denied.diagnostics.some((d) => d.code === "SENSITIVITY_UNAUTHORIZED"));
   }));
@@ -268,7 +280,7 @@ test("compareBaseline re-runs the certified parent and never derives a delta fro
       ],
     );
     const comparison = BaselineComparisonSchema.parse(
-      await service.compareBaseline(admin, { run_id: derived.run_id }),
+      await service.queries.compareBaseline(admin, { run_id: derived.run_id }),
     );
     assert.equal(comparison.derived_run_id, derived.run_id);
     assert.equal(comparison.comparison.kind, "baseline");
@@ -301,18 +313,18 @@ test("compareBaseline re-runs the certified parent and never derives a delta fro
     assert.equal(comparison.comparison.suppressed_delta_count, 1);
     assert.ok(!JSON.stringify(comparison.comparison.deltas).includes("Org B"));
     assert.deepEqual(
-      (await service.getCrystalPayload(admin, comparison.baseline_run_id)).rows,
+      (await service.views.getCrystalPayload(admin, comparison.baseline_run_id)).rows,
       comparison.baseline.rows,
     );
 
     const official = card(await certified(service, admin));
     await rejectsWith(
-      service.compareBaseline(admin, { run_id: official.run_id }),
+      service.queries.compareBaseline(admin, { run_id: official.run_id }),
       400,
       "VALIDATION_ERROR",
     );
     await rejectsWith(
-      service.compareBaseline(analystA, { run_id: derived.run_id }),
+      service.queries.compareBaseline(analystA, { run_id: derived.run_id }),
       404,
       "NOT_FOUND",
     );
@@ -322,7 +334,7 @@ test("compareBaseline re-runs the certified parent and never derives a delta fro
       orgScope: { kind: "scoped", organizations: ["Org A"] },
     };
     await rejectsWith(
-      service.compareBaseline(demoted, { run_id: derived.run_id }),
+      service.queries.compareBaseline(demoted, { run_id: derived.run_id }),
       403,
       "FORBIDDEN",
     );
@@ -390,7 +402,7 @@ test("exportCsv re-verifies the card, writes a BOM and never exports a suppresse
   withKernel(async ({ service, db }) => {
     const depts = card(await defineAndQuery(service, admin, byDepartment, "2026-10"));
     const exported = CsvExportResultSchema.parse(
-      await service.exportCsv(admin, { run_id: depts.run_id }),
+      await service.queries.exportCsv(admin, { run_id: depts.run_id }),
     );
     assert.equal(exported.mime_type, "text/csv; charset=utf-8");
     assert.equal(exported.row_count, 4);
@@ -405,13 +417,21 @@ test("exportCsv re-verifies the card, writes a BOM and never exports a suppresse
       "",
     ]);
 
-    await rejectsWith(service.exportCsv(analystA, { run_id: depts.run_id }), 404, "NOT_FOUND");
+    await rejectsWith(
+      service.queries.exportCsv(analystA, { run_id: depts.run_id }),
+      404,
+      "NOT_FOUND",
+    );
     const demoted: Principal = {
       ...admin,
       role: "analyst",
       orgScope: { kind: "scoped", organizations: ["Org A"] },
     };
-    await rejectsWith(service.exportCsv(demoted, { run_id: depts.run_id }), 403, "FORBIDDEN");
+    await rejectsWith(
+      service.queries.exportCsv(demoted, { run_id: depts.run_id }),
+      403,
+      "FORBIDDEN",
+    );
     assert.deepEqual(audits(db, "export_csv"), [
       ["ok", null, depts.run_id],
       ["error", "NOT_FOUND", depts.run_id],
@@ -530,7 +550,7 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
     }
     // Each refused attempt is on record, and none of them reached the card.
     assert.deepEqual(
-      service
+      service.audit
         .getAuditOverview(admin, { user_id: admin.userId })
         .recent.filter((a) => a.outcome === "error")
         .map((a) => [a.action, a.channel, a.error_code])
@@ -583,13 +603,13 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
     });
     assert.equal(rerun.content[0].text, "已按新条件重算卡片。");
     assert.deepEqual(
-      service
+      service.audit
         .getAuditOverview(admin, { action: "card_rerun" })
         .recent.map((a) => [a.channel, a.outcome, a.run_id]),
       [["mcp", "ok", payload.run_id]],
     );
     assert.deepEqual(
-      service
+      service.audit
         .getAuditOverview(admin, { action: "tool.rerun_card" })
         .recent.filter((a) => a.outcome === "ok"),
       [],

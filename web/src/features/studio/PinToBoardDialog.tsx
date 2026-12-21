@@ -180,6 +180,7 @@ function PinToBoardForm({
       await updateBoard.mutateAsync({
         id: activeBoard.id,
         patch: {
+          revision: fullBoard.revision,
           tiles: [
             ...existingTiles,
             {

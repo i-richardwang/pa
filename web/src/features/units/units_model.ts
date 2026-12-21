@@ -158,7 +158,7 @@ export type UnitsNavigation = {
   composeMetrics: (unitIds: string[]) => void;
   forkUnit: (unitId: string) => void;
   openArtifact: (artifactId: string) => void;
-  openBoard?: (boardId: string) => void;
+  openBoard: (boardId: string) => void;
 };
 
 export function formatParamDefault(

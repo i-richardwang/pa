@@ -15,7 +15,7 @@ import {
   summarizeDiff,
   transformFrame,
   unwrapJsonInput,
-  USER_IDENT_RE,
+  IDENT_RE,
   ScalarSchema,
   NULL_FILTER_HINT,
   ViewFilterSchema,
@@ -33,10 +33,12 @@ import {
 import { z } from "zod";
 import { activeOrgFilters, narrowPrincipal, type Principal } from "../platform/principal.ts";
 import { readable, rejectArchivedMetric, requireMetric, visibleSources } from "./discovery.ts";
-import type { CardResult, KernelService, RequestContext } from "./service.ts";
+import type { PublicationManager } from "./publication_manager.ts";
+import type { CardResult, RequestContext } from "./service.ts";
+import type { ViewService } from "./view_service.ts";
 import { prepareView } from "./views.ts";
 
-const ident = z.string().regex(USER_IDENT_RE);
+const ident = z.string().regex(IDENT_RE);
 
 export const clockShorthandSchema = z.union([
   z.string(),
@@ -175,7 +177,7 @@ function implicitGroupBy(ctx: RequestContext, first: ViewSpec["metrics"][number]
   );
 }
 
-export function prepareQueryView(
+function prepareQueryView(
   ctx: RequestContext,
   input: Query,
   base?: ViewSpec,
@@ -314,7 +316,7 @@ export function replayedComparison(comparison?: QueryComparison): Query["compare
   return slice.success ? slice.data : undefined;
 }
 /** A query's own run, plus what it was compared against when a comparison was asked for. */
-export type EvaluatedQuery =
+type EvaluatedQuery =
   | {
       ok: true;
       payload: CrystalBoxPayload;
@@ -337,7 +339,8 @@ function orgLabel(p: Principal, departments: Map<string, string>) {
   );
 }
 export interface QueryRuntime {
-  service: Pick<KernelService, "diffArtifactRuns" | "getOrgDirectory">;
+  diffRuns: ViewService["diffArtifactRuns"];
+  orgDirectory: PublicationManager["getOrgDirectory"];
   inherited: ScopedOrgScope[];
   resolve: (p: Principal, latest: boolean) => Promise<{ ctx: RequestContext; view?: ViewSpec }>;
   /** Runs a composed view as an immutable run; an equal run of the caller is returned as is. */
@@ -423,7 +426,7 @@ export async function comparePinnedToLatest(
     pinned.unit_version !== latest.unit_version ||
     JSON.stringify(pinned.view_spec.metrics) !== JSON.stringify(latest.view_spec.metrics);
   const diff = changed
-    ? await runtime.service.diffArtifactRuns(p, savedId, pinned.run_id, latest.run_id)
+    ? await runtime.diffRuns(p, savedId, pinned.run_id, latest.run_id)
     : undefined;
   return {
     pinned,
@@ -445,7 +448,7 @@ export async function evaluateQuery(
   savedId?: string,
   options?: QueryOptions,
 ): Promise<EvaluatedQuery> {
-  const { service, resolve } = runtime;
+  const { orgDirectory, resolve } = runtime;
   const kind = input.compare_to;
   if (kind === "latest" && !savedId) invalid("latest 对比须从已存视图发起");
   const scope = (s: Query["org_scope"]) => narrowPrincipal(p, s?.kind === "scoped" ? s : undefined);
@@ -489,7 +492,7 @@ export async function evaluateQuery(
     const hasDepartments = [principal, peerPrincipal].some((s) =>
       activeOrgFilters(s).some((f) => f.department_ids?.length),
     );
-    const departments = hasDepartments ? (await service.getOrgDirectory(p)).departments : [];
+    const departments = hasDepartments ? (await orgDirectory(p)).departments : [];
     const names = new Map(departments.map((d) => [d.department_id, d.department_name]));
     const titles = new Map(
       visibleSources(ctx).flatMap((s) => s.columns.map((c) => [c.name, c.title] as const)),

@@ -2,7 +2,6 @@ import { SearchIcon } from "lucide-react";
 import type * as React from "react";
 import { createContext, useCallback, useContext, useLayoutEffect, useState } from "react";
 import { cn } from "#/lib/cn";
-import { Button } from "#/ui/primitives/button";
 import {
   Select,
   SelectItem,
@@ -56,7 +55,7 @@ const titlebarTabsSlot = createShellSlot<React.ReactNode>();
 export const useTitlebarTabs = titlebarTabsSlot.useValue;
 export const useSetTitlebarTabs = titlebarTabsSlot.usePublish;
 
-export type DetailCrumb = {
+type DetailCrumb = {
   parentHref: string;
   parentLabel: string;
   current: string;
@@ -167,29 +166,6 @@ export function ListControlCategory<T extends string>({
         ))}
       </SelectPopup>
     </Select>
-  );
-}
-
-export function ListCategoryPill({
-  children,
-  className,
-  absent = false,
-  ...props
-}: React.ComponentProps<"button"> & { absent?: boolean }): React.ReactElement {
-  return (
-    <Button
-      className={cn(
-        "text-secondary",
-        !props.onClick && "cursor-default hover:border-trans-10",
-        absent && "border-dashed",
-        className,
-      )}
-      render={props.onClick ? undefined : <span />}
-      size="xs"
-      {...props}
-    >
-      {children}
-    </Button>
   );
 }
 

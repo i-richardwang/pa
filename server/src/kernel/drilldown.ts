@@ -150,7 +150,7 @@ async function inspectRunRecords(
     throw kernelErrors.validation(`clock_label「${input.clock_label}」不在该结果的观察时点中`);
   const cell = cellMatches(run, input.cell_coordinates, input.clock_label);
   if (cell === "missing") throw kernelErrors.notFound("该单元格不在本次分析结果中");
-  if (cell === "suppressed") throw unavailable("该单元格低于匿名保护阈值，已隐藏");
+  if (cell === "suppressed") throw unavailable("该单元格低于隐私保护阈值，已隐藏");
   if (cell !== "visible") throw unavailable("单元格坐标无法与结果列对齐，拒绝下钻");
 
   const columns: DrilldownColumn[] = Object.entries(pre.type.columns)
@@ -230,7 +230,7 @@ async function inspectRunRecords(
     const result = page.getRowObjectsJson();
     total = Number(coerceSafeScalar(result[0]?.__pa_total, "number") ?? 0);
     if (guard && Number(result[0]?.__pa_support) < guard.k)
-      throw unavailable("该单元格低于匿名保护阈值，已隐藏");
+      throw unavailable("该单元格低于隐私保护阈值，已隐藏");
     rows = result
       .filter((row) => row.__pa_position != null)
       .map((row) =>

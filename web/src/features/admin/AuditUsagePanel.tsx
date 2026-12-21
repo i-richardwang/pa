@@ -106,14 +106,6 @@ export function AuditUsagePanel(): ReactElement {
         )}
         <Button
           size="xs"
-          variant={filters.pii_only ? "primary" : "secondary"}
-          aria-pressed={!!filters.pii_only}
-          onClick={() => update({ action: undefined, pii_only: !filters.pii_only })}
-        >
-          仅实名下钻合规
-        </Button>
-        <Button
-          size="xs"
           className="ml-auto"
           disabled={!data?.recent_total}
           loading={exporting}
@@ -399,7 +391,7 @@ function AuditRecent({
                       <Badge key={tag}>{meta?.[tag]?.title ?? tag}</Badge>
                     ))}
                     {entry.suppressed_cell_count > 0 ? (
-                      <Badge variant="warning">抑制 {entry.suppressed_cell_count}</Badge>
+                      <Badge variant="warning">隐藏 {entry.suppressed_cell_count}</Badge>
                     ) : null}
                     {entry.sensitivity_tags.length === 0 && entry.suppressed_cell_count === 0
                       ? "—"

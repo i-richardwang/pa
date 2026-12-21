@@ -315,7 +315,7 @@ describe("studio_model", () => {
       expect(suggestion).not.toMatch(/^view_[0-9a-f]{8}$/);
     }
   });
-  test("assertionOptions 跳过被抑制单元格并以时点与维度定位行", () => {
+  test("assertionOptions 跳过被隐藏单元格并以时点与维度定位行", () => {
     expect(assertionOptions(payload)[0]).toEqual({
       id: "headcount_baseline",
       description: "人数与认证时的取值一致",

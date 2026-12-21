@@ -13,8 +13,6 @@ import type { GovernanceDirectory } from "../platform/governance.ts";
 import type { Principal } from "../platform/principal.ts";
 import { transaction, type SqliteDatabase } from "../storage/sqlite.ts";
 
-export const normalize = (s: string) =>
-  s.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " ");
 type TermRow = {
   id: string;
   name: string;
