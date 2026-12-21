@@ -14,8 +14,6 @@ import type {
   KernelRow,
   NarrativeReport,
   OutputColumn,
-  QuantityKind,
-  Scalar,
 } from "./types.ts";
 
 // 服务端、Web 控制台与 MCP 卡片都经由本模块加载内核协议，zod 校验报错在此统一使用中文。
@@ -121,28 +119,13 @@ export interface CrystalBoxPayload {
   drilldown_dimensions?: string[];
 }
 
-/** One shared measure of one aligned row: derived value against the certified baseline. */
-export interface BaselineDeltaEntry {
-  key_values: Record<string, Scalar>;
-  measure_key: string;
-  measure_title: string;
-  quantity?: QuantityKind;
-  baseline_value: number;
-  derived_value: number;
-  diff: number;
-  /** `null` when the baseline is 0. */
-  pct_change: number | null;
-}
-
 /** A derived run re-run against its certified parent under the same clock and shared params. */
 export interface BaselineComparison {
   derived_run_id: string;
   baseline_run_id: string;
   parent: { id: string; version: string; title: string };
   baseline: CrystalBoxPayload;
-  deltas: BaselineDeltaEntry[];
-  /** Aligned cells left without a delta because either side was suppressed. */
-  suppressed_delta_count: number;
+  comparison: QueryComparison;
 }
 
 export const CSV_MIME_TYPE = "text/csv; charset=utf-8";
@@ -330,21 +313,13 @@ const HybridUnitSchema = z.custom<HybridUnit>((value) => {
   }
 }, "hybrid_unit 不是可编译的 Strict-Op Hybrid 单元");
 
-const deltaFields = {
+export const QueryComparisonDeltaSchema = z.strictObject({
   key_values: z.record(z.string(), scalar),
   measure_key: z.string().min(1),
   measure_title: z.string(),
   quantity: quantityKind.optional(),
   diff: z.number(),
   pct_change: z.number().nullable(),
-};
-export const BaselineDeltaEntrySchema: z.ZodType<BaselineDeltaEntry> = z.strictObject({
-  ...deltaFields,
-  baseline_value: z.number(),
-  derived_value: z.number(),
-});
-export const QueryComparisonDeltaSchema = z.strictObject({
-  ...deltaFields,
   clock_label: z.string().optional(),
   reference_clock_label: z.string().optional(),
   reference_measure_key: z.string().optional(),
@@ -405,8 +380,7 @@ export const BaselineComparisonSchema: z.ZodType<BaselineComparison> = z.strictO
   baseline_run_id: z.string().min(1),
   parent: z.strictObject({ id: z.string().min(1), version: z.string().min(1), title: z.string() }),
   baseline: CrystalBoxPayloadSchema,
-  deltas: z.array(BaselineDeltaEntrySchema),
-  suppressed_delta_count: z.number().int().min(0),
+  comparison: QueryComparisonSchema,
 });
 
 export const CrystalAgentHandoffSchema: z.ZodType<CrystalAgentHandoff> = z.strictObject({

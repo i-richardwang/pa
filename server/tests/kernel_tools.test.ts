@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  alignBaselineDeltas,
+  alignComparison,
   BaselineComparisonSchema,
   CrystalBoxPayloadSchema,
   CsvExportResultSchema,
@@ -12,23 +12,14 @@ import type { Principal } from "../src/platform/principal.ts";
 import { crystalCsv, csvFilename } from "../src/kernel/card_actions.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
-import type {
-  AnalyzeResult,
-  AnalyzeSuccess,
-  CardResult,
-  KernelService,
-} from "../src/kernel/service.ts";
+import type { CardResult, KernelService } from "../src/kernel/service.ts";
 import { createKernelToolSurface, KERNEL_AGENT_INSTRUCTIONS } from "../src/kernel/tools.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
-import { PRINCIPALS, withKernel } from "./kernel_fixture.ts";
+import { PRINCIPALS, withKernel, defineAndQuery, filteredHeadcount } from "./kernel_fixture.ts";
 
 const { admin, analystA } = PRINCIPALS;
 const APP_ONLY = ["compare_baseline", "export_csv", "rerun_card"];
 
-function ok(result: AnalyzeResult): AnalyzeSuccess {
-  assert.ok(result.ok, JSON.stringify(!result.ok && result.diagnostics));
-  return result;
-}
 function card(result: CardResult): CrystalBoxPayload {
   assert.ok(result.ok, JSON.stringify(!result.ok && result.diagnostics));
   return result.payload;
@@ -55,7 +46,7 @@ const audits = (db: SqliteDatabase, action: string) =>
   ).map((r) => [r.outcome, r.error_code, r.run_id]);
 
 const certified = (service: KernelService, p: Principal, clock: unknown = "2026-10") =>
-  service.analyze(p, { mode: "certified", unit_id: "headcount_by_org", clock });
+  service.runAlgebraicQuery(p, { metrics: ["headcount_by_org"], clock });
 
 const levelDraft = {
   title: "职级在职人数",
@@ -89,21 +80,17 @@ const byDepartment = {
 
 // Org A keeps 3 people in D11; Org B keeps only E12 in D21, below k-anonymity 3.
 const forkD11D21 = (service: KernelService, p: Principal) =>
-  service.analyze(p, {
-    mode: "fork",
-    parent_id: "headcount_by_org",
-    title: "D11 与 D21 在职人数",
-    patches: [
-      {
-        kind: "insert_filter",
-        after: "base",
-        id: "sub_depts",
-        where: "department_id = 'D11' OR department_id = 'D21'",
-        label: "仅 D11 与 D21",
-      },
-    ],
-    clock: "2026-10",
-  });
+  defineAndQuery(
+    service,
+    p,
+    filteredHeadcount(
+      "sub_depts",
+      "department_id = 'D11' OR department_id = 'D21'",
+      "D11 与 D21 在职人数",
+      "仅 D11 与 D21",
+    ),
+    "2026-10",
+  );
 
 test("the tool surface keeps app-only card tools out of every model-visible list", () =>
   withKernel(async ({ service }) => {
@@ -163,9 +150,7 @@ test("the tool surface keeps app-only card tools out of every model-visible list
 
 test("rerunCard edits params and expands a point into a range under live governance", () =>
   withKernel(async ({ service, db }) => {
-    const draft = ok(
-      await service.analyze(admin, { mode: "compose", query: levelDraft, clock: "2026-10" }),
-    );
+    const draft = card(await defineAndQuery(service, admin, levelDraft, "2026-10"));
     assert.deepEqual(plain(draft.rows), [
       { org_name: "Org A", headcount: 4 },
       { org_name: "Org B", headcount: 3 },
@@ -190,7 +175,7 @@ test("rerunCard edits params and expands a point into a range under live governa
       JSON.parse(JSON.stringify(p6)),
     );
 
-    const point = ok(await certified(service, admin));
+    const point = card(await certified(service, admin));
     const trend = card(
       await service.rerunCard(admin, {
         run_id: point.run_id,
@@ -234,7 +219,7 @@ test("rerunCard edits params and expands a point into a range under live governa
 
 test("rerunCard re-applies the caller's live scope and sensitivities instead of the recorded ones", () =>
   withKernel(async ({ service }) => {
-    const scoped = ok(await certified(service, analystA));
+    const scoped = card(await certified(service, analystA));
     assert.deepEqual(plain(scoped.rows), [{ org_name: "Org A", headcount: 6 }]);
     const narrowed: Principal = {
       ...analystA,
@@ -245,10 +230,11 @@ test("rerunCard re-applies the caller's live scope and sensitivities instead of 
     );
     assert.deepEqual(plain(rerun.rows), [{ org_name: "Org A", headcount: 3 }]);
 
-    const perf = ok(
-      await service.analyze(admin, {
-        mode: "compose",
-        query: {
+    const perf = card(
+      await defineAndQuery(
+        service,
+        admin,
+        {
           title: "绩效分布",
           steps: [
             byDepartment.steps[0],
@@ -261,8 +247,8 @@ test("rerunCard re-applies the caller's live scope and sensitivities instead of 
             },
           ],
         },
-        clock: "2026-10",
-      }),
+        "2026-10",
+      ),
     );
     const demoted: Principal = { ...admin, role: "analyst", orgScope: { kind: "all" } };
     const denied = await service.rerunCard(demoted, { run_id: perf.run_id, clock: "2026-11" });
@@ -272,7 +258,7 @@ test("rerunCard re-applies the caller's live scope and sensitivities instead of 
 
 test("compareBaseline re-runs the certified parent and never derives a delta from a suppressed cell", () =>
   withKernel(async ({ service, db }) => {
-    const derived = ok(await forkD11D21(service, admin));
+    const derived = card(await forkD11D21(service, admin));
     assert.equal(derived.trust_badge, "derived");
     assert.deepEqual(
       derived.rows.map((r) => [r.org_name?.value, r.headcount?.suppressed ?? r.headcount?.value]),
@@ -285,6 +271,10 @@ test("compareBaseline re-runs the certified parent and never derives a delta fro
       await service.compareBaseline(admin, { run_id: derived.run_id }),
     );
     assert.equal(comparison.derived_run_id, derived.run_id);
+    assert.equal(comparison.comparison.kind, "baseline");
+    assert.equal(comparison.comparison.reference_run_id, comparison.baseline_run_id);
+    assert.equal(comparison.comparison.reference_label, "官方 v1《在职人数（按组织）》");
+    assert.equal(comparison.comparison.current_label, "当前派生");
     assert.notEqual(comparison.baseline_run_id, derived.run_id);
     assert.deepEqual(comparison.parent, {
       id: "headcount_by_org",
@@ -297,25 +287,25 @@ test("compareBaseline re-runs the certified parent and never derives a delta fro
       { org_name: "Org A", headcount: 6 },
       { org_name: "Org B", headcount: 4 },
     ]);
-    assert.deepEqual(comparison.deltas, [
+    assert.deepEqual(comparison.comparison.deltas, [
       {
         key_values: { org_name: "Org A" },
         measure_key: "headcount",
         measure_title: "在职人数",
-        baseline_value: 6,
-        derived_value: 3,
+        reference_value: 6,
+        current_value: 3,
         diff: -3,
         pct_change: -0.5,
       },
     ]);
-    assert.equal(comparison.suppressed_delta_count, 1);
-    assert.ok(!JSON.stringify(comparison.deltas).includes("Org B"));
+    assert.equal(comparison.comparison.suppressed_delta_count, 1);
+    assert.ok(!JSON.stringify(comparison.comparison.deltas).includes("Org B"));
     assert.deepEqual(
       (await service.getCrystalPayload(admin, comparison.baseline_run_id)).rows,
       comparison.baseline.rows,
     );
 
-    const official = ok(await certified(service, admin));
+    const official = card(await certified(service, admin));
     await rejectsWith(
       service.compareBaseline(admin, { run_id: official.run_id }),
       400,
@@ -344,7 +334,7 @@ test("compareBaseline re-runs the certified parent and never derives a delta fro
     ]);
   }));
 
-test("alignBaselineDeltas aligns identical key sets only and reports pct_change against |baseline|", () => {
+test("alignComparison aligns identical key sets only and reports pct_change against |baseline|", () => {
   const column = (key: string, role: "clock" | "dimension" | "measure", quantity?: "rate") => ({
     key,
     title: key,
@@ -369,7 +359,8 @@ test("alignBaselineDeltas aligns identical key sets only and reports pct_change 
     { org: { value: "C" }, rate: { value: 0.3 } },
     { org: { value: "D" }, rate: { value: 0.4 } },
   ]);
-  const { deltas, suppressed_delta_count } = alignBaselineDeltas(derived, baseline);
+  const options = { kind: "baseline" as const, current_label: "当前派生", reference_label: "官方" };
+  const { deltas, suppressed_delta_count } = alignComparison(derived, baseline, options);
   assert.equal(suppressed_delta_count, 1);
   assert.deepEqual(
     deltas.map((d) => [
@@ -388,18 +379,16 @@ test("alignBaselineDeltas aligns identical key sets only and reports pct_change 
     column("dept", "dimension"),
     column("rate", "measure", "rate"),
   ]);
-  assert.deepEqual(alignBaselineDeltas(regrouped, baseline), {
-    comparable: false,
-    deltas: [],
-    suppressed_delta_count: 0,
-  });
+  const mismatch = alignComparison(regrouped, baseline, options);
+  assert.equal(mismatch.comparable, false);
+  assert.match(mismatch.note!, /分组维度不同/);
+  assert.deepEqual(mismatch.deltas, []);
+  assert.equal(mismatch.suppressed_delta_count, 0);
 });
 
 test("exportCsv re-verifies the card, writes a BOM and never exports a suppressed value", () =>
   withKernel(async ({ service, db }) => {
-    const depts = ok(
-      await service.analyze(admin, { mode: "compose", query: byDepartment, clock: "2026-10" }),
-    );
+    const depts = card(await defineAndQuery(service, admin, byDepartment, "2026-10"));
     const exported = CsvExportResultSchema.parse(
       await service.exportCsv(admin, { run_id: depts.run_id }),
     );
@@ -517,7 +506,7 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
       assert.equal(meta.get(name)?.ui, undefined, name);
     assert.deepEqual(meta.get("query")?.ui?.visibility, ["model"]);
 
-    const point = ok(await certified(service, admin));
+    const point = card(await certified(service, admin));
     // Calling inspect_records on /mcp is rejected because the tool is physically absent.
     const drillAttempt = await rpcEnvelope(service, admin, webDir, "tools/call", {
       name: "inspect_records",
@@ -607,7 +596,7 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
     assert.equal(steering.disposition, "retry_with_fix");
     assert.equal(steering.diagnostics[0].code, "CLOCK_INVALID");
 
-    const derived = ok(await forkD11D21(service, admin));
+    const derived = card(await forkD11D21(service, admin));
     // Token from point.run_id is rejected for derived.run_id.
     const wrongRun = await call(admin, "compare_baseline", {
       run_id: derived.run_id,

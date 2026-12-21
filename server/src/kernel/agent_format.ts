@@ -8,7 +8,7 @@ import type {
   Scalar,
 } from "@pa/kernel";
 
-export const ANALYZE_ROW_CAP = 200;
+const QUERY_ROW_CAP = 200;
 export const SUPPRESSED_SENTINEL = "<suppressed>";
 
 export function compactRow(row: KernelRow, columns: OutputColumn[]): Record<string, Scalar> {
@@ -83,9 +83,9 @@ export function formatQueryForAgent(
     effective_watermarks,
     clock_points: meta.clock_points,
     columns: columns.map(({ suppressible: _, ...column }) => column),
-    rows: rows.slice(0, ANALYZE_ROW_CAP).map((row) => compactRow(row, columns)),
+    rows: rows.slice(0, QUERY_ROW_CAP).map((row) => compactRow(row, columns)),
     total_rows: rows.length,
-    truncated: rows.length > ANALYZE_ROW_CAP,
+    truncated: rows.length > QUERY_ROW_CAP,
     ...(overall_row && { overall_row: compactRow(overall_row, columns) }),
     caliber: narrative.caliber,
     ...(diff && { diff: compactDiff(diff) }),
@@ -98,7 +98,7 @@ export function formatQueryForAgent(
     card_presented: extras?.card_presented ?? true,
     ...(!rows.length && {
       empty_result_note:
-        "请用 lookup 核对筛选值和组织全名。空结果可能由组织权限裁剪造成，禁止报为 0。",
+        "本次查询返回 0 行，请用 lookup 核对筛选值和组织全名。空结果可能由组织权限裁剪造成，禁止报为 0。",
     }),
   };
 }

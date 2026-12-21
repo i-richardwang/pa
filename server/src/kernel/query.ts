@@ -14,6 +14,7 @@ import {
   shiftComparisonClock,
   summarizeDiff,
   transformFrame,
+  unwrapJsonInput,
   USER_IDENT_RE,
   ViewFilterSchema,
   ViewMetricRefSchema,
@@ -146,19 +147,73 @@ function metricTitle(ctx: RequestContext, metrics: ViewSpec["metrics"]) {
     .join("、");
 }
 
-function edit(ctx: RequestContext, input: Query, base?: ViewSpec): ComposedView {
+export interface QueryOptions {
+  title?: string;
+  params?: Record<string, unknown>;
+  certifiedOnly?: boolean;
+}
+
+function parseQueryClock(raw: unknown) {
+  return parseClockShorthand(
+    typeof raw === "string" && /^\s*[[{"]/.test(raw) ? unwrapJsonInput(raw, "clock") : raw,
+  );
+}
+
+export function resolveFixedClock(raw: unknown): ClockSpec {
+  const parsed = parseQueryClock(raw);
+  if (parsed.kind === "trailing")
+    throw new KernelError([
+      diagnostic(
+        "CLOCK_INVALID",
+        "",
+        "此处不支持相对尾随时钟",
+        "请使用 latest、固定时点、时点数组或明确的时间范围",
+      ),
+    ]);
+  return parsed.clock;
+}
+
+// 分组省略时，排序仍可能引用首个指标的默认维度。
+function implicitGroupBy(ctx: RequestContext, first: ViewSpec["metrics"][number]) {
+  const unit = ctx.registry.resolve(first.unit_id, first.version);
+  return ViewSpecSchema.shape.group_by.parse(
+    unit?.params.find((p) => p.type === "dimensions")?.default,
+  );
+}
+
+export function prepareQueryView(
+  ctx: RequestContext,
+  input: Query,
+  base?: ViewSpec,
+  options: QueryOptions = {},
+): ComposedView {
   const sort = typeof input.sort === "string" ? [input.sort] : input.sort;
-  const parsed = parseClockShorthand(input.clock ?? base?.clock ?? "latest");
+  const parsed = parseQueryClock(input.clock ?? base?.clock ?? "latest");
   const previous = base && frameOfView(base);
-  if (previous && !previous.group_by && input.group_by) {
-    // composeView 以首个指标的默认分组确定隐式维度，切换分组时也要识别这些旧列。
-    const first = previous.metrics[0]!;
-    const unit = ctx.registry.resolve(first.unit_id, first.version);
-    const defaults = unit?.params.find((p) => p.type === "dimensions")?.default;
-    previous.group_by = ViewSpecSchema.shape.group_by.parse(defaults);
+  const metrics = input.metrics?.map(parseMetricRef);
+  const refs = metrics ?? previous?.metrics;
+  const first = refs?.[0];
+  const unit = first && ctx.registry.resolve(first.unit_id, first.version);
+  if (options.certifiedOnly && (refs?.length !== 1 || unit?.status !== "certified"))
+    throw new KernelError([
+      diagnostic("REFERENCE_UNKNOWN", "", "认证指标不存在", "请从当前工作区选择认证指标"),
+    ]);
+  const dimension = unit?.params.find((p) => p.type === "dimensions");
+  const edits = { ...options.params };
+  if (
+    refs?.length === 1 &&
+    dimension &&
+    dimension.name !== "group_by" &&
+    Object.hasOwn(edits, dimension.name)
+  ) {
+    edits.group_by = edits[dimension.name];
+    delete edits[dimension.name];
   }
+  if (previous && !previous.group_by && (input.group_by || edits.group_by !== undefined))
+    previous.group_by = implicitGroupBy(ctx, previous.metrics[0]!);
   const frame = transformFrame(previous, {
-    metrics: input.metrics?.map(parseMetricRef),
+    metrics,
+    param_edits: edits,
     group_by: input.group_by,
     filters: input.filters?.map(parseFilter),
     sort: sort?.map((s) =>
@@ -170,6 +225,8 @@ function edit(ctx: RequestContext, input: Query, base?: ViewSpec): ComposedView 
     clock: parsed.kind === "clock" ? parsed.clock : { kind: "latest" },
   });
   const modified = [
+    options.title,
+    options.params,
     input.group_by,
     input.filters,
     input.sort,
@@ -182,13 +239,13 @@ function edit(ctx: RequestContext, input: Query, base?: ViewSpec): ComposedView 
     base && !input.metrics
       ? {
           id: base.id,
-          title: base.title,
+          title: options.title ?? base.title,
           domain: base.domain,
           description: base.description,
           presentation: base.presentation,
           space: modified ? "personal" : base.space,
         }
-      : { id: newViewId(), title: metricTitle(ctx, frame.metrics) },
+      : { id: newViewId(), title: options.title ?? metricTitle(ctx, frame.metrics) },
   );
   if (parsed.kind === "clock") return prepareView(ctx, view, parsed.clock);
   const probe = prepareView(ctx, view, { kind: "latest" });
@@ -277,6 +334,7 @@ export async function evaluateQuery(
   p: Principal,
   input: Query,
   savedId?: string,
+  options?: QueryOptions,
 ): Promise<QueryResult> {
   const { service, resolve, execute } = runtime;
   const kind = input.compare_to;
@@ -286,20 +344,24 @@ export async function evaluateQuery(
     ? scope(input.org_scope)
     : narrowPrincipal(p, runtime.inherited);
   const { ctx, view } = await resolve(principal, kind !== "latest" && input.pin_mode === "latest");
-  const target = edit(ctx, input, view);
+  const target = prepareQueryView(ctx, input, view, options);
   async function run(p: Principal, ctx: RequestContext, c: ComposedView) {
     const result = await execute(p, ctx, c, viewDerivedDiff(ctx, c.view_spec));
     if (!result.ok) throw new KernelError(result.diagnostics);
     return result.payload;
   }
   if (kind === "latest" && savedId) {
-    const pinned = await run(principal, ctx, edit(ctx, { limit: null }, target.view_spec));
+    const pinned = await run(
+      principal,
+      ctx,
+      prepareQueryView(ctx, { limit: null }, target.view_spec),
+    );
     const latest = await resolve(principal, true);
     const clock = frozenClock(pinned.clock, pinned.meta.clock_points);
     const current = await run(
       principal,
       latest.ctx,
-      edit(latest.ctx, { ...input, clock }, latest.view),
+      prepareQueryView(latest.ctx, { ...input, clock }, latest.view, options),
     );
     const changed =
       pinned.unit_id !== current.unit_id ||
@@ -329,7 +391,7 @@ export async function evaluateQuery(
     reference = await run(
       principal,
       ctx,
-      edit(
+      prepareQueryView(
         ctx,
         { limit: null, clock: shiftComparisonClock(payload.meta.clock_points, kind) },
         base,
@@ -347,7 +409,7 @@ export async function evaluateQuery(
       peerPrincipal === principal
         ? ctx
         : (await resolve(peerPrincipal, input.pin_mode === "latest")).ctx;
-    const peerView = edit(peerCtx, { ...kind, limit: null }, base);
+    const peerView = prepareQueryView(peerCtx, { ...kind, limit: null }, base);
     reference = await run(peerPrincipal, peerCtx, peerView);
     const hasDepartments = [principal, peerPrincipal].some((s) =>
       activeOrgFilters(s).some((f) => f.department_ids?.length),

@@ -2,7 +2,6 @@ import {
   agentHandoff,
   type BaselineComparison,
   type QueryComparison,
-  type QueryComparisonDelta,
   type CaliberFormulaRef,
   type CaliberCard,
   type ClockSpec,
@@ -288,19 +287,25 @@ function keyLabel(
 
 function ComparisonTable({
   payload,
-  currentLabel,
-  referenceLabel,
-  deltas,
-  overallDelta = [],
-  suppressed,
+  comparison,
 }: {
   payload: CrystalBoxPayload;
-  currentLabel: string;
-  referenceLabel: string;
-  deltas: QueryComparisonDelta[];
-  overallDelta?: QueryComparisonDelta[];
-  suppressed: number;
+  comparison: QueryComparison;
 }) {
+  const {
+    current_label,
+    reference_label,
+    deltas,
+    overall_delta: overallDelta = [],
+    suppressed_delta_count: suppressed,
+  } = comparison;
+  const currentLabel = [...current_label].length <= 14 ? current_label : "当前";
+  const referenceLabel =
+    comparison.kind === "baseline"
+      ? "官方"
+      : [...reference_label].length <= 14
+        ? reference_label
+        : "对照";
   const columns = new Map(payload.columns.map((c) => [c.key, c]));
   const keyed = overallDelta.length > 0 || deltas.some((d) => Object.keys(d.key_values).length > 0);
   const rows = [
@@ -309,6 +314,9 @@ function ComparisonTable({
   ];
   return (
     <>
+      {!comparison.comparable && (
+        <p className="text-secondary">{comparison.note ?? "两侧结果无法逐行对齐"}</p>
+      )}
       {rows.length > 0 && (
         <div className="max-h-64 overflow-auto">
           <table className="w-full border-collapse tabular-nums">
@@ -367,6 +375,7 @@ function ComparisonTable({
           </table>
         </div>
       )}
+      {comparison.truncated && <p className="text-secondary">仅显示前 {deltas.length} 项差值。</p>}
       {suppressed > 0 && (
         <p data-baseline="suppressed" className="text-secondary">
           另有 {suppressed} 个单元格因最小样本量保护未计算差值。
@@ -407,16 +416,7 @@ function ComparisonPanel({
           {c.reference_publication_version && ` · 版本 ${c.reference_publication_version}`}
         </span>
       </p>
-      {!c.comparable && <p className="text-secondary">{c.note ?? "两侧结果无法逐行对齐"}</p>}
-      <ComparisonTable
-        payload={payload}
-        currentLabel={[...c.current_label].length <= 14 ? c.current_label : "当前"}
-        referenceLabel={[...c.reference_label].length <= 14 ? c.reference_label : "对照"}
-        deltas={c.deltas}
-        overallDelta={c.overall_delta}
-        suppressed={c.suppressed_delta_count}
-      />
-      {c.truncated && <p className="text-secondary">仅显示前 {c.deltas.length} 项差值。</p>}
+      <ComparisonTable payload={payload} comparison={c} />
     </section>
   );
 }
@@ -444,12 +444,10 @@ function BaselinePanel({
       {baseline && (
         <p className="flex flex-wrap items-center gap-x-1.5 text-secondary">
           <span aria-hidden="true" className="size-2 rounded-full bg-positive" />
-          <span className="text-primary">
-            官方 v{baseline.parent.version}《{baseline.parent.title}》
-          </span>
+          <span className="text-primary">{baseline.comparison.reference_label}</span>
           <span>对比</span>
           <span aria-hidden="true" className="size-2 rounded-full bg-blue-base" />
-          <span className="text-primary">当前派生</span>
+          <span className="text-primary">{baseline.comparison.current_label}</span>
         </p>
       )}
       {loading && (
@@ -462,22 +460,7 @@ function BaselinePanel({
           {error}
         </p>
       )}
-      {baseline && (
-        <ComparisonTable
-          payload={payload}
-          currentLabel="当前派生"
-          referenceLabel="官方"
-          deltas={baseline.deltas.map(({ baseline_value, derived_value, ...d }) => ({
-            ...d,
-            reference_value: baseline_value,
-            current_value: derived_value,
-          }))}
-          suppressed={baseline.suppressed_delta_count}
-        />
-      )}
-      {baseline && baseline.deltas.length === 0 && baseline.suppressed_delta_count === 0 && (
-        <p className="text-secondary">派生结果与官方基线的分组维度不同，无法逐项对齐差值。</p>
-      )}
+      {baseline && <ComparisonTable payload={payload} comparison={baseline.comparison} />}
     </section>
   );
 }

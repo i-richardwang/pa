@@ -729,13 +729,12 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
 
 test("a card handoff reaches the model as its identifiers only", () =>
   withKernel(async ({ service, db }) => {
-    const run = await service.analyze(admin, {
-      mode: "certified",
-      unit_id: "headcount_by_org",
+    const run = await service.runAlgebraicQuery(admin, {
+      metrics: ["headcount_by_org"],
       clock: "2026-10",
     });
     assert.ok(run.ok);
-    const handoff = agentHandoff(await service.getCrystalPayload(admin, run.run_id));
+    const handoff = agentHandoff(await service.getCrystalPayload(admin, run.payload.run_id));
     assert.deepEqual(Object.keys(handoff).sort(), [
       "clock",
       "params",
@@ -757,7 +756,7 @@ test("a card handoff reaches the model as its identifiers only", () =>
     assert.deepEqual(
       reopened!.turns.map((t) => [t.role, t.content, t.cards.map((c) => c.run_id)]),
       [
-        ["user", message, [run.run_id]],
+        ["user", message, [run.payload.run_id]],
         ["assistant", "请确认按哪个维度拆分。", []],
       ],
     );

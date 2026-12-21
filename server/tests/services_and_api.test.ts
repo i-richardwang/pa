@@ -21,7 +21,7 @@ import { openSqlite } from "../src/storage/sqlite.ts";
 import { CATALOG, PRINCIPALS, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
 
 const { admin, analystA, viewerB } = PRINCIPALS;
-const HEADCOUNT = { mode: "certified", unit_id: "headcount_by_org", clock: "2026-10" };
+const HEADCOUNT = { metrics: ["headcount_by_org"], clock: "2026-10" };
 
 test("user administration validates grants against live kernel governance", () =>
   withKernel(async ({ db, service, dir }) => {
@@ -153,11 +153,11 @@ test("user administration validates grants against live kernel governance", () =
         { id: detailAnalyst.id, name: detailAnalyst.name, email: detailAnalyst.email },
         service.governance(),
       );
-      const analystRun = await service.analyze(analystPrincipal, HEADCOUNT);
+      const analystRun = await service.runAlgebraicQuery(analystPrincipal, HEADCOUNT);
       assert.equal(analystRun.ok, true);
       if (analystRun.ok) {
         const page = await service.inspectRecords(analystPrincipal, {
-          run_id: analystRun.run_id,
+          run_id: analystRun.payload.run_id,
           cell_coordinates: { org_name: "Org A" },
         });
         assert.equal(page.total_matched, 6);
@@ -316,9 +316,12 @@ test("feedback normalizes topics, groups callers and resolves open topics only",
 
 test("the kernel audit overview aggregates executions per user and action for admins only", () =>
   withKernel(async ({ service }) => {
-    await service.analyze(admin, HEADCOUNT);
-    await service.analyze(analystA, HEADCOUNT);
-    const missing = await service.analyze(analystA, { ...HEADCOUNT, unit_id: "missing" });
+    await service.runAlgebraicQuery(admin, HEADCOUNT);
+    await service.runAlgebraicQuery(analystA, HEADCOUNT);
+    const missing = await service.runAlgebraicQuery(analystA, {
+      ...HEADCOUNT,
+      metrics: ["missing"],
+    });
     assert.equal(missing.ok, false);
     const overview = service.getAuditOverview(admin);
     assert.deepEqual(
@@ -331,11 +334,11 @@ test("the kernel audit overview aggregates executions per user and action for ad
     ]);
     assert.deepEqual(
       overview.by_action.map((a) => [a.action, a.count]),
-      [["analyze", 3]],
+      [["query", 3]],
     );
     assert.deepEqual(
       overview.error_groups.map((g) => [g.action, g.error_code, g.count]),
-      [["analyze", "REFERENCE_UNKNOWN", 1]],
+      [["query", "REFERENCE_UNKNOWN", 1]],
     );
     assert.equal(overview.recent_total, 3);
 

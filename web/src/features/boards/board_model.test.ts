@@ -193,6 +193,14 @@ describe("board_model", () => {
 
   test("driftEmptyMessage 区分不可比、匿名隐藏、无共同维度行与可比表格", () => {
     expect(
+      driftEmptyMessage({
+        comparable: false,
+        note: "两侧指标量纲不同",
+        deltas: [],
+        suppressed_delta_count: 0,
+      }),
+    ).toBe("两侧指标量纲不同");
+    expect(
       driftEmptyMessage({ comparable: false, deltas: [], suppressed_delta_count: 0 }),
     ).toContain("输出列或维度结构已变化");
     expect(
@@ -209,8 +217,8 @@ describe("board_model", () => {
             key_values: { org_name: "Org A" },
             measure_key: "hc",
             measure_title: "人数",
-            baseline_value: 10,
-            derived_value: 10,
+            reference_value: 10,
+            current_value: 10,
             diff: 0,
             pct_change: 0,
           },

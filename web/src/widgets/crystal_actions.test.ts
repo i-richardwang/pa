@@ -170,11 +170,27 @@ describe("crystal_actions", () => {
       baseline_run_id: "run-base",
       parent: { id: "headcount_by_org", version: "1", title: "在职人数" },
       baseline: { ...payload, run_id: "run-base", trust_badge: "certified" },
-      deltas: [],
-      suppressed_delta_count: 1,
+      comparison: {
+        kind: "baseline",
+        comparable: true,
+        current_label: "当前派生",
+        reference_label: "官方 v1《在职人数》",
+        formula: "current - reference",
+        reference_run_id: "run-base",
+        reference_clock: payload.clock,
+        reference_row_count: 2,
+        deltas: [],
+        suppressed_delta_count: 1,
+      },
     };
     expect(deliverBaseline({ _meta: { payload: comparison } }).ok).toBe(true);
-    expect(deliverBaseline({ _meta: { payload: { ...comparison, deltas: "x" } } }).ok).toBe(false);
+    expect(
+      deliverBaseline({
+        _meta: {
+          payload: { ...comparison, comparison: { ...comparison.comparison, deltas: "x" } },
+        },
+      }).ok,
+    ).toBe(false);
     expect(deliverCsv({ _meta: { payload: csv } })).toEqual({ ok: true, value: csv });
     expect(deliverCsv({ _meta: { payload: { ...csv, mime_type: "text/html" } } }).ok).toBe(false);
   });

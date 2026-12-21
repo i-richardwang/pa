@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   agentHandoff,
-  alignBaselineDeltas,
+  logicDigest,
+  defineCatalog,
+  UnitRegistry,
   alignComparison,
   quantitiesCompatible,
   CrystalBoxPayloadSchema,
@@ -15,7 +17,7 @@ import { KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import { HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
-import { HEADCOUNT_UNIT, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
+import { CATALOG, HEADCOUNT_UNIT, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
 
 const { admin, analystA, viewerB } = PRINCIPALS;
 const unit_id = HEADCOUNT_UNIT.id;
@@ -376,7 +378,15 @@ test("comparison caps deltas and computes zero and negative reference changes wi
     });
     assert.equal(result.truncated, true);
     assert.equal(result.deltas.length, 200);
-    assert.equal(alignBaselineDeltas(make(1), make(-2)).deltas.length, 201);
+    assert.equal(
+      alignComparison(
+        make(1),
+        make(-2),
+        { kind: "baseline", current_label: "派生", reference_label: "官方" },
+        { maxDeltas: Infinity },
+      ).deltas.length,
+      201,
+    );
     assert.equal(result.deltas[0]?.pct_change, null);
     assert.equal(result.deltas[1]?.pct_change, 1.5);
     assert.equal(result.suppressed_delta_count, 1);
@@ -487,11 +497,20 @@ test("board tiles follow visibility, wrap at twelve columns and freeze by copy o
     );
   }));
 
-test("standalone console drafts can be queried without registering implicit personal metrics", () =>
-  withKernel(async ({ service }) => {
+test("historical standalone console drafts replay without registering implicit personal metrics", () =>
+  withKernel(async ({ service, db }) => {
+    const metric = success(await service.defineMetric(admin, draft));
     const original = success(
-      await service.analyze(admin, { mode: "compose", clock: "2026-10", query: draft }),
-    );
+      await service.runAlgebraicQuery(admin, { ...query, metrics: [metric.metric_id] }),
+    ).payload;
+    // 模拟仅在 kernel_run 保存图、没有 view_spec 或独立指标的历史草稿。
+    const { unit } = service.store.getRun(admin, original.run_id);
+    const digest = logicDigest(unit, new UnitRegistry(), defineCatalog(CATALOG));
+    db.prepare(
+      "UPDATE kernel_run SET mode='compose', view_spec_json=NULL, payload_json=json_remove(payload_json,'$.view_spec'), governance_json=json_set(governance_json,'$.logic_digest',?) WHERE id=?",
+    ).run(digest, original.run_id);
+    db.prepare("DELETE FROM kernel_unit WHERE id=?").run(metric.metric_id);
+    assert.equal((await service.getCrystalPayload(admin, original.run_id)).view_spec, undefined);
     const replay = success(
       await service.runAlgebraicQuery(admin, {
         from: original.run_id,
@@ -503,6 +522,46 @@ test("standalone console drafts can be queried without registering implicit pers
     assert.equal(replay.payload.rows.length, 1);
     await service.getCrystalPayload(admin, replay.payload.run_id);
     assert.equal((await service.browseCatalog(admin)).personal_metrics, undefined);
+  }));
+
+test("Studio 参数与卡片切维共用 F2，显式分组和默认分组都清理失效排序", () =>
+  withKernel(async ({ service }) => {
+    const metric = success(
+      await service.defineMetric(admin, {
+        title: "人数",
+        params: [{ name: "dimensions", type: "dimensions", title: "维度", default: ["org_name"] }],
+        steps: [draft.steps[0], { ...draft.steps[1], by: ["param(dimensions)"] }],
+      }),
+    );
+    const metrics = [metric.metric_id];
+    const studio = success(
+      await service.runAlgebraicQuery(
+        admin,
+        { ...query, metrics },
+        { title: "全体人数", params: { dimensions: [] } },
+      ),
+    ).payload;
+    assert.equal(studio.title, "全体人数");
+    assert.deepEqual(studio.view_spec?.group_by, []);
+    assert.equal(studio.rows[0]?.headcount?.value, 10);
+    assert.equal(
+      (await service.runAlgebraicQuery(admin, { ...query, metrics }, { certifiedOnly: true })).ok,
+      false,
+    );
+    for (const group_by of [undefined, ["org_name"]]) {
+      const grouped = success(
+        await service.runAlgebraicQuery(admin, { ...query, metrics, group_by, sort: "+org_name" }),
+      ).payload;
+      assert.equal(grouped.view_spec?.sort?.[0]?.column, "org_name");
+      for (const edit of [{ group_by: [] }, { params: { dimensions: [] } }]) {
+        const result = success(
+          await service.rerunCard(admin, { run_id: grouped.run_id, ...edit }),
+        ).payload;
+        assert.equal(result.view_spec?.sort, undefined);
+        assert.deepEqual(result.view_spec?.group_by, []);
+        assert.deepEqual(result.rows, studio.rows);
+      }
+    }
   }));
 
 test("definition pins calls, certification rejects incorrect assertions, and baseline card actions retain slices", () =>
@@ -545,13 +604,15 @@ test("definition pins calls, certification rejects incorrect assertions, and bas
     const comparison = await service.compareBaseline(admin, { run_id: sliced.payload.run_id });
     assert.equal(comparison.parent.id, unit_id);
     assert.equal(comparison.baseline.rows.length, 1);
-    assert.equal(comparison.deltas[0]?.diff, -2);
+    assert.equal(comparison.comparison.deltas[0]?.diff, -2);
   }));
 
 test("query schema stays compact, disjoint-dimension comparisons fail safe, labels disambiguate and empty lookup rejects", () =>
   withKernel(async ({ service }) => {
     const surface = createKernelToolSurface(service);
     const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
+    for (const extra of [{ title: "标题" }, { params: { group_by: [] } }, { certifiedOnly: true }])
+      assert.equal(queryTool.inputSchema.safeParse({ ...query, ...extra }).success, false);
     const schemaLen = JSON.stringify(
       z.toJSONSchema(queryTool.inputSchema, {
         io: "input",
@@ -739,6 +800,15 @@ test("static metric previews, inherited parameters, certification and wrapped pr
     assert.equal(next.domain, "其他");
     assert.deepEqual(next.params, customParams);
     assert.equal(next.primary_measure, "extra");
+    const multiMeasure = success(
+      await service.runAlgebraicQuery(admin, { ...query, metrics: [next.metric_id] }),
+    ).payload;
+    assert.equal(multiMeasure.primary_measure, "extra");
+    assert.equal(
+      success(await service.rerunCard(admin, { run_id: multiMeasure.run_id })).payload
+        .primary_measure,
+      "extra",
+    );
     assert.equal(next.columns.find((c) => c.key === "extra")?.title, revision.title);
     assert.ok(next.caliber_preview.metrics.some((m) => m.title === revision.title));
     const nextInfo = await inspect(next.metric_id);
@@ -946,7 +1016,11 @@ test("comparisons require compatible quantities and nonempty results on both sid
       assert.match(result.note!, /量纲不同（存量 vs (流量|比率)）/);
       assert.deepEqual(result.deltas, []);
       assert.equal(result.overall_delta, undefined);
-      assert.equal(alignBaselineDeltas(stock, other).comparable, false);
+      assert.equal(
+        alignComparison(stock, other, { ...options, kind: "baseline" }, { maxDeltas: Infinity })
+          .comparable,
+        false,
+      );
     }
     for (const q of ["ordinal", "duration", "rate"] as const) {
       assert.equal(quantitiesCompatible(q, q), true);
@@ -1019,10 +1093,15 @@ test("clock structure and period alignment apply to peer, stored run and drift c
         assert.deepEqual(invalid.deltas, []);
       }
     }
-    const drift = alignBaselineDeltas(current, reference);
+    const drift = alignComparison(
+      current,
+      reference,
+      { kind: "latest", current_label: "最新", reference_label: "锁定" },
+      { maxDeltas: Infinity },
+    );
     assert.ok(drift.comparable);
     assert.deepEqual(
-      new Set(drift.deltas.map((d) => d.key_values.__clock_label)),
+      new Set(drift.deltas.map((d) => d.clock_label)),
       new Set(current.meta.clock_points),
     );
   }));
@@ -1121,6 +1200,12 @@ test("Demo 查询换指标与取消分组清理失效排序，官方身份限定
       const overall = await run({ from: grouped.run_id, group_by: [] });
       assert.equal(overall.view_spec?.sort, undefined);
       assert.equal(overall.rows.length, 1);
+      const rerun = success(
+        await service.rerunCard(admin, { run_id: grouped.run_id, group_by: [] }),
+      ).payload;
+      assert.equal(rerun.view_spec?.sort, undefined);
+      assert.deepEqual(rerun.view_spec?.group_by, []);
+      assert.deepEqual(rerun.rows, overall.rows);
     }
     const from = "workforce_structure_by_level";
     const official = (await run({ from })).view_spec!;

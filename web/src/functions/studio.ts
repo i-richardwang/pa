@@ -98,19 +98,18 @@ export const runUnitFn = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }): Promise<Wire<CrystalBoxPayload>> => {
     const { runtime, principal } = await access();
-    const run = settled(
-      await runtime.kernel.analyze(
+    const result = settled(
+      await runtime.kernel.runAlgebraicQuery(
         principal,
         {
-          mode: "certified",
-          unit_id: data.unit_id,
-          clock: data.clock ?? { kind: "latest" },
-          ...(data.params && { params: data.params }),
+          metrics: [data.unit_id],
+          clock: data.clock ?? "latest",
+          org_scope: data.org_override,
         },
-        data.org_override ? { org_override: data.org_override } : undefined,
+        { params: data.params, certifiedOnly: true },
       ),
     );
-    return wire(await runtime.kernel.getCrystalPayload(principal, run.run_id));
+    return wire(result.payload);
   });
 
 export type RunViewRequest = {
@@ -128,29 +127,38 @@ export type RunViewRequest = {
 export const runViewFn = createServerFn({ method: "POST" })
   .validator(
     validate(
-      z.strictObject({
-        view_id: z.string().min(1).max(200).optional(),
-        metrics: z.array(ViewMetricRefSchema).min(1).max(20).optional(),
-        title: z.string().min(1).max(200).optional(),
-        group_by: z.array(EntityIdSchema).max(16).optional(),
-        filters: z.array(ViewFilterSchema).max(32).optional(),
-        clock: z.unknown().optional(),
-        params: z.record(z.string(), z.unknown()).optional(),
-        org_override: OrgScopeSchema.optional(),
-      }),
+      z
+        .strictObject({
+          view_id: z.string().min(1).max(200).optional(),
+          metrics: z.array(ViewMetricRefSchema).min(1).max(20).optional(),
+          title: z.string().min(1).max(200).optional(),
+          group_by: z.array(EntityIdSchema).max(16).optional(),
+          filters: z.array(ViewFilterSchema).max(32).optional(),
+          clock: z.unknown().optional(),
+          params: z.record(z.string(), z.unknown()).optional(),
+          org_override: OrgScopeSchema.optional(),
+        })
+        .refine(
+          ({ view_id, metrics }) => !!view_id !== !!metrics,
+          "视图须指定 view_id 或 metrics，两者只填一个",
+        ),
     ),
   )
   .handler(async ({ data }): Promise<Wire<CrystalBoxPayload>> => {
     const { runtime, principal } = await access();
-    const { org_override, ...viewInput } = data;
-    const run = settled(
-      await runtime.kernel.analyze(
+    const { org_override, view_id, title, params, ...query } = data;
+    const result = settled(
+      await runtime.kernel.runAlgebraicQuery(
         principal,
-        { mode: "view", ...viewInput },
-        org_override ? { org_override } : undefined,
+        {
+          ...query,
+          from: view_id,
+          org_scope: org_override,
+        },
+        { title, params },
       ),
     );
-    return wire(await runtime.kernel.getCrystalPayload(principal, run.run_id));
+    return wire(result.payload);
   });
 
 export const getCardFn = createServerFn({ method: "GET" })

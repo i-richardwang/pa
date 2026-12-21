@@ -21,8 +21,6 @@ export {
 export { describeKernelError, KernelRequestError, type KernelErrorCode } from "./errors.ts";
 export { serveKernelMcp } from "./mcp.ts";
 export {
-  analyzeInput,
-  ANALYZE_ROW_CAP,
   artifactRunInput,
   auditOverviewInput,
   crystallizeInput,
@@ -31,8 +29,6 @@ export {
   KernelService,
   rerunCardInput,
   saveArtifactInput,
-  type AnalyzeResult,
-  type AnalyzeSuccess,
   type ArtifactRunResult,
   type CardResult,
   type CrystallizeResult,

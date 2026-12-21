@@ -19,7 +19,7 @@ import {
 import { z } from "zod";
 import { narrowPrincipal, type Principal } from "../platform/principal.ts";
 import { transaction, type SqliteDatabase } from "../storage/sqlite.ts";
-import { alignBaselineDeltas } from "@pa/kernel";
+import { alignComparison } from "@pa/kernel";
 import { kernelErrors } from "./errors.ts";
 import { clockInput, frozenClock, type ArtifactRunResult, type KernelService } from "./service.ts";
 import type { KernelArtifactRecord } from "./store.ts";
@@ -486,7 +486,12 @@ export class KernelBoardService {
       ...(diff && { diff }),
       pinned,
       latest,
-      ...alignBaselineDeltas(latest, pinned),
+      comparison: alignComparison(
+        latest,
+        pinned,
+        { kind: "latest", current_label: "最新口径与数据", reference_label: "锁定版本", diff },
+        { maxDeltas: Infinity },
+      ),
     };
   }
 

@@ -480,29 +480,39 @@ const comparison: BaselineComparison = {
   baseline_run_id: "run-base",
   parent: { id: "headcount_by_org", version: "3", title: "在职人数（按组织）" },
   baseline: { ...pointCard, run_id: "run-base", trust_badge: "certified" },
-  deltas: [
-    {
-      key_values: { org_name: "Org A" },
-      measure_key: "headcount",
-      measure_title: "在职人数",
-      quantity: "stock",
-      baseline_value: 1500,
-      derived_value: 1200,
-      diff: -300,
-      pct_change: -0.2,
-    },
-    {
-      key_values: { org_name: "Org A" },
-      measure_key: "leave_rate",
-      measure_title: "离职率",
-      quantity: "rate",
-      baseline_value: 0.06,
-      derived_value: 0.042,
-      diff: -0.018,
-      pct_change: -0.3,
-    },
-  ],
-  suppressed_delta_count: 2,
+  comparison: {
+    kind: "baseline",
+    comparable: true,
+    current_label: "当前派生",
+    reference_label: "官方 v3《在职人数（按组织）》",
+    formula: "current - reference",
+    reference_run_id: "run-base",
+    reference_clock: pointCard.clock,
+    reference_row_count: 2,
+    deltas: [
+      {
+        key_values: { org_name: "Org A" },
+        measure_key: "headcount",
+        measure_title: "在职人数",
+        quantity: "stock",
+        reference_value: 1500,
+        current_value: 1200,
+        diff: -300,
+        pct_change: -0.2,
+      },
+      {
+        key_values: { org_name: "Org A" },
+        measure_key: "leave_rate",
+        measure_title: "离职率",
+        quantity: "rate",
+        reference_value: 0.06,
+        current_value: 0.042,
+        diff: -0.018,
+        pct_change: -0.3,
+      },
+    ],
+    suppressed_delta_count: 2,
+  },
 };
 
 test("胶囊栏无需展开口径抽屉即可编辑，Esc 取消、空值与非法时点给出提示且不提交", async () => {
@@ -653,6 +663,23 @@ test("派生卡片可对比官方基线：加载、差值面板（比率用百�
   expect(panel?.querySelector('[data-baseline="suppressed"]')?.textContent).toContain(
     "另有 2 个单元格因最小样本量保护未计算差值",
   );
+  const unavailable = renderHtml(
+    <CrystalBoxCard
+      payload={derivedPoint}
+      baseline={{
+        ...comparison,
+        comparison: {
+          ...comparison.comparison,
+          comparable: false,
+          deltas: [],
+          note: "两侧指标量纲不同",
+        },
+      }}
+      onCompareBaseline={() => undefined}
+    />,
+  );
+  expect(unavailable).toContain("两侧指标量纲不同");
+  expect(unavailable).not.toContain("分组维度不同");
   // The certified card itself never offers a baseline comparison.
   expect(
     renderHtml(<CrystalBoxCard payload={pointCard} onCompareBaseline={() => undefined} />),

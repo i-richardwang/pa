@@ -1,5 +1,4 @@
 import type {
-  BaselineDeltaEntry,
   CrystalBoxPayload,
   QueryComparison,
   KernelRow,
@@ -53,7 +52,7 @@ export function alignComparison(
   current: CrystalBoxPayload,
   reference: CrystalBoxPayload,
   options: ComparisonOptions,
-  { maxDeltas = 200, includeOverall = true } = {},
+  { maxDeltas = 200 } = {},
 ): QueryComparison {
   let alignClockByIndex = options.kind === "yoy" || options.kind === "mom";
   const currentDims = dimensions(current);
@@ -113,7 +112,7 @@ export function alignComparison(
           measure_key: m.key,
           ...(other.key !== m.key && { reference_measure_key: other.key }),
           measure_title: m.title,
-          quantity: m.quantity,
+          ...(m.quantity && { quantity: m.quantity }),
           ...(other.key !== m.key && { reference_measure_title: other.title }),
           current_value: a.value,
           reference_value: b.value,
@@ -150,7 +149,7 @@ export function alignComparison(
           : "两侧没有可唯一对齐的行，无法逐行对比";
   }
   const overall =
-    includeOverall && !note && current.overall_row && reference.overall_row
+    !note && current.overall_row && reference.overall_row
       ? compare(current.overall_row, reference.overall_row, {})
       : undefined;
   return {
@@ -168,33 +167,5 @@ export function alignComparison(
     ...(overall?.length && { overall_delta: overall }),
     suppressed_delta_count,
     ...(truncated && { truncated }),
-  };
-}
-
-export function alignBaselineDeltas(derived: CrystalBoxPayload, baseline: CrystalBoxPayload) {
-  const { comparable, deltas, suppressed_delta_count } = alignComparison(
-    derived,
-    baseline,
-    { kind: "baseline", current_label: derived.title, reference_label: baseline.title },
-    { maxDeltas: Infinity, includeOverall: false },
-  );
-  return {
-    comparable,
-    suppressed_delta_count,
-    deltas: deltas.map(
-      (d): BaselineDeltaEntry => ({
-        key_values:
-          d.clock_label === undefined
-            ? d.key_values
-            : { ...d.key_values, __clock_label: d.clock_label },
-        measure_key: d.measure_key,
-        measure_title: d.measure_title,
-        ...(d.quantity && { quantity: d.quantity }),
-        baseline_value: d.reference_value,
-        derived_value: d.current_value,
-        diff: d.diff,
-        pct_change: d.pct_change,
-      }),
-    ),
   };
 }

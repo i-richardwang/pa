@@ -10,7 +10,15 @@ import { KernelRequestError } from "../src/kernel/errors.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import type { Principal } from "../src/platform/principal.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
-import { CATALOG, PRINCIPALS, VINTAGE_1, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
+import {
+  CATALOG,
+  PRINCIPALS,
+  VINTAGE_1,
+  VINTAGE_2,
+  withKernel,
+  defineAndQuery,
+  filteredHeadcount,
+} from "./kernel_fixture.ts";
 
 const { admin, analystA } = PRINCIPALS;
 const layout = (x = 0, y = 0, w = 6, h = 4) => ({ x, y, w, h });
@@ -31,14 +39,13 @@ async function saveArtifact(
   principal: Principal,
   extra: Record<string, unknown> = {},
 ): Promise<string> {
-  const run = await service.analyze(principal, {
-    mode: "certified",
-    unit_id: "headcount_by_org",
+  const run = await service.runAlgebraicQuery(principal, {
+    metrics: ["headcount_by_org"],
     clock: "2026-10",
   });
   assert.ok(run.ok, JSON.stringify(run));
   const saved = await service.saveArtifact(principal, {
-    run_id: run.run_id,
+    run_id: run.payload.run_id,
     ...extra,
   });
   return saved.id;
@@ -281,17 +288,16 @@ test("card actions preserve viewport org_filter and historical vintage on board 
   withKernel(async ({ service, db, dir, publish }) => {
     const boards = new KernelBoardService({ db, kernel: service });
     const certifiedId = await saveArtifact(service, admin, { visibility: "shared" });
-    const forked = await service.analyze(admin, {
-      mode: "fork",
-      parent_id: "headcount_by_org",
-      title: "P5 在职人数",
-      patches: [{ kind: "insert_filter", after: "base", id: "p5_only", where: "job_level = 'P5'" }],
-      clock: "2026-10",
-    });
+    const forked = await defineAndQuery(
+      service,
+      admin,
+      filteredHeadcount("p5_only", "job_level = 'P5'", "P5 在职人数"),
+      "2026-10",
+    );
     assert.ok(forked.ok);
     const derivedArt = (
       await service.saveArtifact(admin, {
-        run_id: forked.run_id,
+        run_id: forked.payload.run_id,
         visibility: "shared",
       })
     ).id;
@@ -353,8 +359,8 @@ test("card actions preserve viewport org_filter and historical vintage on board 
     assert.deepEqual(plain(derivedRun.payload.rows), [{ org_name: "Org A", headcount: 4 }]);
     const compared = await service.compareBaseline(admin, { run_id: derivedRun.payload.run_id });
     assert.deepEqual(plain(compared.baseline.rows), [{ org_name: "Org A", headcount: 6 }]);
-    assert.equal(compared.deltas.length, 1);
-    assert.equal(compared.deltas[0]?.key_values.org_name, "Org A");
+    assert.equal(compared.comparison.deltas.length, 1);
+    assert.equal(compared.comparison.deltas[0]?.key_values.org_name, "Org A");
 
     // 4. rerunCard on a frozen historical-vintage tile stays on that historical vintage after a newer publish.
     await publish(VINTAGE_2);
@@ -444,16 +450,16 @@ test("freezing a board as a report uses copy-on-write so live and shared artifac
       clock_mode: "relative",
       relative_clock: { kind: "latest" },
     });
-    const forked = await service.analyze(admin, {
-      mode: "fork",
-      parent_id: "headcount_by_org",
-      patches: [{ kind: "insert_filter", after: "base", id: "p5_only", where: "job_level = 'P5'" }],
-      clock: "2026-10",
-    });
+    const forked = await defineAndQuery(
+      service,
+      admin,
+      filteredHeadcount("p5_only", "job_level = 'P5'", "P5 在职人数"),
+      "2026-10",
+    );
     assert.ok(forked.ok);
     const sharedDerivedLive = (
       await service.saveArtifact(admin, {
-        run_id: forked.run_id,
+        run_id: forked.payload.run_id,
         visibility: "shared",
         vintage_mode: "latest",
       })
@@ -603,17 +609,20 @@ test("tile drift compares pinned and latest runs and only the owner can upgrade 
     assert.equal(artifactTileOf(viewed.tiles).kind === "artifact", true);
 
     const comparison = await boards.compareTileDrift(analystA, ref);
-    assert.equal(comparison.comparable, true);
+    assert.equal(comparison.comparison.comparable, true);
+    assert.equal(comparison.comparison.kind, "latest");
+    assert.equal(comparison.comparison.reference_run_id, comparison.pinned.run_id);
+    assert.deepEqual(comparison.comparison.diff, comparison.diff);
     assert.equal(comparison.pinned.unit_version, "1");
     assert.equal(comparison.pinned.publication_version, VINTAGE_1);
     assert.equal(comparison.latest.unit_version, "2");
     assert.equal(comparison.latest.publication_version, VINTAGE_2);
     assert.ok(comparison.diff, "a logic version change carries a structural diff");
     assert.deepEqual(
-      comparison.deltas.map((d) => [
+      comparison.comparison.deltas.map((d) => [
         d.key_values.org_name,
-        d.baseline_value,
-        d.derived_value,
+        d.reference_value,
+        d.current_value,
         d.diff,
       ]),
       [["Org A", 6, 5, -1]],
@@ -636,9 +645,9 @@ test("tile drift compares pinned and latest runs and only the owner can upgrade 
     assert.equal(auditCount(db, "artifact_upgrade"), 2);
     assert.equal((await boards.get(admin, board.id)).has_drift, false);
     const settled = await boards.compareTileDrift(admin, ref);
-    assert.equal(settled.comparable, true);
+    assert.equal(settled.comparison.comparable, true);
     assert.equal(settled.diff, undefined);
-    assert.ok(settled.deltas.every((d) => d.diff === 0));
+    assert.ok(settled.comparison.deltas.every((d) => d.diff === 0));
   }));
 
 test("upgradeTilePin uses copy-on-write when shared across boards or owned by another user", () =>
@@ -770,7 +779,7 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
       board_id: board.id,
       tile_id: followTile!.id,
     });
-    assert.equal(drift.comparable, true);
+    assert.equal(drift.comparison.comparable, true);
     assert.equal(drift.pinned.unit_version, "2");
     assert.equal(drift.pinned.publication_version, VINTAGE_SNAP);
     assert.deepEqual(drift.pinned.meta.clock_points, ["2026-11"]);
@@ -779,7 +788,7 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
     assert.deepEqual(drift.latest.meta.clock_points, ["2026-11"]);
     assert.equal(drift.diff, undefined);
     assert.deepEqual(
-      drift.deltas.map((d) => [d.key_values.org_name, d.diff]),
+      drift.comparison.deltas.map((d) => [d.key_values.org_name, d.diff]),
       [
         ["Org A", -1],
         ["Org B", 0],
@@ -824,9 +833,10 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
       board_id: board.id,
       tile_id: pinnedTile!.id,
     });
-    assert.equal(incompatible.comparable, false);
-    assert.deepEqual(incompatible.deltas, []);
-    assert.equal(incompatible.suppressed_delta_count, 0);
+    assert.equal(incompatible.comparison.comparable, false);
+    assert.ok(incompatible.comparison.note);
+    assert.deepEqual(incompatible.comparison.deltas, []);
+    assert.equal(incompatible.comparison.suppressed_delta_count, 0);
 
     // P1-A: upgrading logic-only to package v2 (absent from VINTAGE_SNAP/package) while keeping
     // historical VINTAGE_SNAP, AND freezing a board with follow-logic + pinned VINTAGE_SNAP, must

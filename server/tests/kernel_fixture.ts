@@ -363,6 +363,34 @@ export const HEADCOUNT_UNIT = {
   ],
 };
 
+export function filteredHeadcount(id: string, where: string, title: string, label?: string) {
+  return {
+    based_on: { unit_id: HEADCOUNT_UNIT.id },
+    title,
+    steps: [
+      HEADCOUNT_UNIT.steps[0],
+      { op: "filter", id, from: "base", where, label },
+      { ...HEADCOUNT_UNIT.steps[1], from: id },
+    ],
+  };
+}
+
+export async function defineAndQuery(
+  service: KernelService,
+  principal: Principal,
+  definition: unknown,
+  clock: string,
+  group_by?: string[],
+) {
+  const metric = await service.defineMetric(principal, definition);
+  if (!metric.ok) return metric;
+  return service.runAlgebraicQuery(principal, {
+    metrics: [{ id: metric.metric_id, version: metric.version }],
+    clock,
+    group_by,
+  });
+}
+
 const MANIFEST = (vintage: string, watermarks: Record<string, string> = {}) => ({
   vintage,
   published_at: "2026-12-01T00:00:00Z",
