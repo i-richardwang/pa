@@ -2,6 +2,7 @@ export {
   boardCreateInput,
   boardListInput,
   boardUpdateInput,
+  updateBoardRequest,
   KernelBoardService,
   tileDriftInput,
   tileLayout,
@@ -15,7 +16,6 @@ export {
   DRILLDOWN_DEFAULT_LIMIT,
   DRILLDOWN_MAX_LIMIT,
   inspectRecordsInput,
-  inspectRunRecords,
   type InspectRecordsInput,
 } from "./drilldown.ts";
 export { describeKernelError, KernelRequestError, type KernelErrorCode } from "./errors.ts";
@@ -52,3 +52,6 @@ export {
   type KernelToolVisibility,
 } from "./tools.ts";
 export { policySensitivities, principalToViewer } from "./viewer_adapter.ts";
+
+export { queryInput } from "./query.ts";
+export { certifyInput } from "./inputs.ts";

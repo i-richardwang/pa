@@ -28,7 +28,8 @@ import {
 import type { Principal } from "../src/platform/principal.ts";
 import { openRuntime } from "../src/runtime.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
-import { personName, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
+import { KernelStore } from "../src/kernel/store.ts";
+import { CATALOG, personName, PRINCIPALS, withKernel, VINTAGE_2 } from "./kernel_fixture.ts";
 
 const { admin, analystA, detailD11, viewerB } = PRINCIPALS;
 const QUERY = { metrics: ["headcount_by_org"], clock: "2026-10" };
@@ -38,7 +39,13 @@ const APP_ONLY = ["inspect_records", "export_csv", "rerun_card", "compare_baseli
 // Static dependency boundary of server/src/agent/
 
 const AGENT_DIR = fileURLToPath(new URL("../src/agent/", import.meta.url));
-const RUNTIME_IMPORTS = new Set(["@pa/kernel/protocol", "zod", "node:crypto"]);
+const RUNTIME_IMPORTS = new Set([
+  "@pa/kernel/protocol",
+  "zod",
+  "node:crypto",
+  "node:timers/promises",
+  "../storage/sqlite.ts",
+]);
 const TYPE_ONLY_IMPORTS = new Set([
   "../kernel/tools.ts",
   "../platform/principal.ts",
@@ -152,9 +159,7 @@ function agentFor(
     surface: options.surface ?? createKernelToolSurface(service),
     provider,
     db,
-    resolveCard: (principal, runId) => service.getCrystalPayload(principal, runId),
-    snapshotViewer: (principal) => service.viewerSnapshot(principal),
-    viewerCovers: (principal, recorded) => service.viewerCovers(principal, recorded),
+    agentContext: (p) => service.agentContext(p),
     ...(options.maxSteps !== undefined && { maxSteps: options.maxSteps }),
   });
 }
@@ -282,6 +287,7 @@ test("a multi-step turn runs real kernel tools under the caller's principal and 
         "query:succeeded",
         "card",
         "text_delta",
+        "text_delta",
         "done",
       ],
     );
@@ -311,7 +317,7 @@ test("a multi-step turn runs real kernel tools under the caller's principal and 
       reopened!.turns.map((t) => [t.role, t.content, t.cards.map((c) => c.run_id)]),
       [
         ["user", question, []],
-        ["assistant", "先查看工作区。Org A 10 月在职 6 人。", [runId]],
+        ["assistant", "先查看工作区。\n\nOrg A 10 月在职 6 人。", [runId]],
       ],
     );
 
@@ -421,12 +427,15 @@ test("reopened sessions re-render cards only under the caller's live permissions
         {
           run_id: runId,
           unavailable: true,
-          reason: "该卡片已过期，或当前权限与治理策略已不允许查看，请重新运行分析",
+          reason: "无法在当前权限与治理策略下验证该卡片，请重新运行分析",
         },
       ],
     );
     assert.equal(revoked!.turns[1]?.redacted, true);
-    assert.equal(revoked!.turns[1]?.content, "当前账号权限或治理策略已变更，该历史回复已隐藏");
+    assert.equal(
+      revoked!.turns[1]?.content,
+      "无法在当前权限与治理策略下验证该历史回复，内容已隐藏",
+    );
 
     assert.equal(await agent.getSession(viewerB, sessionId), undefined);
     assert.equal(agent.deleteSession(viewerB, sessionId), false);
@@ -462,14 +471,17 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     const reopened = await agentFor(service, db, first.provider).getSession(movedToB, sessionId);
     assert.ok(reopened);
     assert.equal(reopened.turns[1]?.redacted, true);
-    assert.equal(reopened.turns[1]?.content, "当前账号权限或治理策略已变更，该历史回复已隐藏");
+    assert.equal(
+      reopened.turns[1]?.content,
+      "无法在当前权限与治理策略下验证该历史回复，内容已隐藏",
+    );
     assert.equal(reopened.turns[1]?.content.includes("Org A"), false);
     assert.equal(reopened.turns[1]?.content.includes("6"), false);
     assert.deepEqual(reopened.turns[1]?.cards, [
       {
         run_id: orgARunId,
         unavailable: true,
-        reason: "该卡片已过期，或当前权限与治理策略已不允许查看，请重新运行分析",
+        reason: "无法在当前权限与治理策略下验证该卡片，请重新运行分析",
       },
     ]);
 
@@ -532,7 +544,7 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     const [run2] = ofType(t2, "done")[0]!.run_ids;
     await collect(multiAgent.respond(analystA, { session_id: multiId, message: "第三轮" }));
     // Invalidate run2 (simulating governance tightening or run expiry).
-    db.prepare("UPDATE kernel_run SET viewer_json = NULL WHERE id = ?").run(run2);
+    db.prepare("UPDATE kernel_agent_card SET viewer_json=NULL WHERE run_id=?").run(run2);
     const partial = await multiAgent.getSession(analystA, multiId);
     assert.equal(partial?.turns[1]?.redacted, undefined);
     assert.equal(partial?.turns[1]?.content, "第一轮安全回答。");
@@ -623,7 +635,7 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     assert.ok(rejoinReq3.includes("Org B 独立结果"));
 
     // Invalidate Org A's run while still holding All scope.
-    db.prepare("UPDATE kernel_run SET viewer_json = NULL WHERE id = ?").run(rejoinRunA);
+    db.prepare("UPDATE kernel_agent_card SET viewer_json=NULL WHERE run_id=?").run(rejoinRunA);
     const afterExpire = await rejoinAgent.getSession(allOrgs, rejoinId);
     assert.equal(afterExpire?.turns[1]?.redacted, true);
     assert.equal(afterExpire?.turns[3]?.redacted, undefined);
@@ -671,7 +683,7 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     db.prepare(
       "UPDATE kernel_agent_turn SET context_turn_ids_json = NULL, context_turn_id = CASE WHEN id = ? THEN 0 ELSE NULL END WHERE session_id = ?",
     ).run(migratedTurnRows[2]!.id, migratedId);
-    db.prepare("UPDATE kernel_run SET viewer_json = NULL WHERE id = ?").run(migratedRunA);
+    db.prepare("UPDATE kernel_agent_card SET viewer_json=NULL WHERE run_id=?").run(migratedRunA);
 
     const migratedView = await migratedAgent.getSession(allOrgs, migratedId);
     assert.equal(migratedView?.turns[1]?.redacted, true);
@@ -747,7 +759,9 @@ test("a card handoff reaches the model as its identifiers only", () =>
     const { provider, requests } = scripted([() => [say("请确认按哪个维度拆分。")]]);
     const agent = agentFor(service, db, provider);
     const message = "按职级拆开看";
-    const events = await collect(agent.respond(admin, { message, handoff }));
+    const events = await collect(
+      agent.respond(admin, { message, handoff: { run_id: handoff.run_id } }),
+    );
     assert.deepEqual(requests[0]!.messages.at(-1), {
       role: "user",
       content: `${message}\n\n${agentHandoffPrompt(handoff)}`,
@@ -756,11 +770,22 @@ test("a card handoff reaches the model as its identifiers only", () =>
     assert.deepEqual(
       reopened!.turns.map((t) => [t.role, t.content, t.cards.map((c) => c.run_id)]),
       [
-        ["user", message, [run.payload.run_id]],
+        ["user", message, []],
         ["assistant", "请确认按哪个维度拆分。", []],
       ],
     );
 
+    const forgedScope = await collect(
+      agent.respond(admin, {
+        message,
+        handoff: {
+          run_id: handoff.run_id,
+          org_override: { kind: "scoped", organizations: ["Unknown"] },
+        },
+      }),
+    );
+    assert.equal(ofType(forgedScope, "error")[0]?.code, "HANDOFF_UNAVAILABLE");
+    assert.equal(requests.length, 1);
     const smuggled = await collect(
       agent.respond(admin, { message, handoff: { ...handoff, rows: [{ name: "Person 01" }] } }),
     );
@@ -990,6 +1015,19 @@ test("the OpenAI-compatible provider streams text, assembles tool calls and maps
       ...(timeoutMs !== undefined && { timeoutMs }),
       fetch: ((_url: string, init: RequestInit) => respond(init)) as typeof fetch,
     });
+  let attempts = 0;
+  const retried = await drain(
+    failing(async () =>
+      ++attempts === 1
+        ? new Response(null, { status: 429 })
+        : sseResponse(
+            'data: {"choices":[{"delta":{"content":"摘要"},"finish_reason":"length"}]}\n\ndata: {"choices":[],"usage":{"total_tokens":12}}\n\ndata: [DONE]\n\n',
+          ),
+    ).streamTurn(request),
+  );
+  assert.equal(attempts, 2);
+  assert.ok(retried.some((e) => e.type === "usage" && e.usage.total_tokens === 12));
+  assert.ok(retried.some((e) => e.type === "text_delta" && e.delta.includes("截断")));
   const providerError = (code: string) => (error: unknown) => {
     assert.ok(error instanceof AgentProviderError, String(error));
     assert.equal(error.code, code);
@@ -1156,5 +1194,95 @@ test("silent runs stay hidden on session reopen but still govern history redacti
     const session = sessionOf(events);
     assert.deepEqual((await agent.getSession(admin, session))?.turns.at(-1)?.cards, []);
     db.prepare("DELETE FROM kernel_run WHERE id=?").run(ids[1]);
+    assert.equal((await agent.getSession(admin, session))?.turns.at(-1)?.redacted, undefined);
+    db.prepare("DELETE FROM kernel_agent_card WHERE run_id=?").run(ids[1]);
     assert.equal((await agent.getSession(admin, session))?.turns.at(-1)?.redacted, true);
+  }));
+
+test("durable assistant cards outlive run GC and vintage changes while session locks and live grants remain authoritative", () =>
+  withKernel(async ({ service, db, publish }) => {
+    const script = scripted([
+      () => [say("先核对。"), call("query", QUERY)],
+      () => [say("已完成。")],
+    ]);
+    const agent = agentFor(service, db, script.provider);
+    const active = agent.respond(analystA, { message: "查询人数" });
+    const start = await active.next();
+    assert.ok(start.value?.type === "session");
+    const session_id = start.value.session_id;
+    const busy = await collect(agent.respond(analystA, { session_id, message: "并发请求" }));
+    assert.equal(ofType(busy, "error")[0]?.code, "SESSION_BUSY");
+    const events = await collect(active);
+    assert.equal(
+      ofType(events, "text_delta")
+        .map((e) => e.delta)
+        .join(""),
+      "先核对。\n\n已完成。",
+    );
+    const run_id = ofType(events, "done")[0]!.run_ids[0]!;
+    for (const handoff of [{ run_id, title: "伪造" }, { run_id: "missing" }]) {
+      const failed = await collect(
+        agent.respond(analystA, { message: "继续", session_id, handoff }),
+      );
+      assert.ok(ofType(failed, "error").length);
+    }
+    new KernelStore(db, () => new Date(Date.now() + 7 * 86400000)).purgeExpiredRuns();
+    assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 0);
+    await publish(VINTAGE_2);
+    const session = await agent.getSession(analystA, session_id);
+    assert.equal(session?.turns.length, 2);
+    assert.deepEqual(session.turns[0]?.cards, []);
+    const card = session.turns[1]?.cards[0];
+    assert.ok(card && !card.unavailable);
+    assert.equal(card.stale_publication, true);
+    assert.equal(card.payload.run_id, run_id);
+    const revoked = await agent.getSession({ ...analystA, orgScope: viewerB.orgScope }, session_id);
+    assert.ok(revoked?.turns[1]?.redacted);
+  }));
+
+test("a budgeted conversation keeps the goal, previous tool identifiers and complete recent exchanges", () =>
+  withKernel(async ({ service, db }) => {
+    const script = scripted([
+      () => [call("query", QUERY)],
+      () => [say("长".repeat(48000))],
+      () => [say("最近回答")],
+      () => [say("完成")],
+    ]);
+    const agent = agentFor(service, db, script.provider);
+    const first = await collect(agent.respond(analystA, { message: "原始目标" }));
+    const session_id = sessionOf(first);
+    for (const message of ["最近问题", "继续"])
+      await collect(agent.respond(analystA, { message, session_id }));
+    const history = script.requests
+      .at(-1)!
+      .messages.slice(1)
+      .map((m) => m.content);
+    assert.equal(history[0], "原始目标");
+    assert.ok(history[1]?.includes(ofType(first, "done")[0]!.run_ids[0]!));
+    assert.deepEqual(history.slice(-3), ["最近问题", "最近回答", "继续"]);
+    assert.ok(history.join("").length < 48000);
+  }));
+
+test("published governance can redact durable comparisons even after cache GC", () =>
+  withKernel(async ({ service, db, publish }) => {
+    const script = scripted([
+      () => [call("query", { ...QUERY, compare_to: "mom" })],
+      () => [say("对照结果。")],
+      () => [say("重新分析。")],
+    ]);
+    const agent = agentFor(service, db, script.provider);
+    const events = await collect(agent.respond(admin, { message: "对照上月" }));
+    const session_id = sessionOf(events);
+    new KernelStore(db, () => new Date(Date.now() + 7 * 86400000)).purgeExpiredRuns();
+    const card = (await agent.getSession(admin, session_id))?.turns[1]?.cards[0];
+    assert.ok(card && !card.unavailable && card.payload.comparison);
+    const catalog = structuredClone(CATALOG);
+    catalog.sources.staff.k_anonymity = 10;
+    await publish(VINTAGE_2, { catalog });
+    assert.ok((await agent.getSession(admin, session_id))?.turns[1]?.redacted);
+    await collect(agent.respond(admin, { session_id, message: "继续" }));
+    assert.deepEqual(
+      script.requests.at(-1)?.messages.map((m) => m.role),
+      ["system", "user"],
+    );
   }));

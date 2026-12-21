@@ -142,9 +142,7 @@ async function fixture(
           }),
           provider: options.provider,
           db,
-          resolveCard: (principal, runId) => service.getCrystalPayload(principal, runId),
-          snapshotViewer: (principal) => service.viewerSnapshot(principal),
-          viewerCovers: (principal, recorded) => service.viewerCovers(principal, recorded),
+          agentContext: (p) => service.agentContext(p),
         });
       const { identity, services, handlers } = protocolFixture(
         config,
@@ -333,6 +331,8 @@ test("open mode serves the kernel tools and Crystal widget over Streamable HTTP 
     const runId = analyzed.structuredContent.run_id as string;
     const card = analyzed;
     assert.equal(card._meta.payload.trust_badge, "certified");
+    assert.ok(card._meta.widget_context.dimensions.length > 0);
+    assert.ok(!JSON.stringify(card._meta.widget_context).includes("employee_name"));
     const widgetToken = card._meta.widget_token as string;
     assert.equal(typeof widgetToken, "string");
     assert.equal(
@@ -420,7 +420,7 @@ test("protocol handlers enforce origin, CORS, methods, body limits and security 
     assert.match(preflight.headers.get("access-control-expose-headers") ?? "", /MCP-Session-Id/);
 
     const listed = await rpc(base, "tools/list", {});
-    assert.equal(listed.headers.get("cache-control"), "no-store");
+    assert.equal(listed.headers.get("cache-control"), "no-cache, no-transform");
     assert.equal(listed.headers.get("x-content-type-options"), "nosniff");
     assert.equal(listed.headers.get("referrer-policy"), "no-referrer");
 
@@ -460,7 +460,9 @@ test("/api/agent/stream answers 503 without a configured model and streams SSE w
     assert.equal(wrongType.status, 415);
     assert.equal((await wrongType.json()).error.code, "VALIDATION_ERROR");
 
-    const events = await sseEvents(await agentTurn(base, { message: "Org A 现在有多少人？" }));
+    const stream = await agentTurn(base, { message: "Org A 现在有多少人？" });
+    assert.equal(stream.headers.get("cache-control"), "no-cache, no-transform");
+    const events = await sseEvents(stream);
     const types = events.map((e) => e.type);
     assert.equal(types[0], "session");
     assert.equal(types.at(-1), "done");
@@ -481,7 +483,7 @@ test("/api/agent/stream answers 503 without a configured model and streams SSE w
     assert.deepEqual(done.run_ids, [card.run_id]);
     assert.equal(
       events.flatMap((e) => (e.type === "text_delta" ? [e.delta] : [])).join(""),
-      "先查看工作区。Org A 在职 6 人。",
+      "先查看工作区。\n\nOrg A 在职 6 人。",
     );
 
     // The model saw exactly the MCP model tools and never an app-only drilldown surface.
@@ -665,7 +667,29 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
     await services.users.setBanned(localAdmin, user.id, true, "Disabled");
     assert.equal((await rpc(base, "tools/list", {}, key.key)).status, 401);
     await services.users.setBanned(localAdmin, user.id, false);
+    assert.equal((await rpc(base, "tools/list", {}, token)).status, 401);
+    const assertRevoked = () => {
+      for (const table of ["oauthAccessToken", "oauthRefreshToken", "apikey"]) {
+        const owner = table === "apikey" ? "referenceId" : "userId";
+        assert.equal(
+          accounts.db.prepare(`SELECT id FROM ${table} WHERE ${owner}=?`).all(user.id).length,
+          0,
+        );
+      }
+    };
+    assertRevoked();
+    const loginAfterBan = await post(base, "/api/auth/sign-in/email", { email, password });
+    const afterBanCookie = loginAfterBan.headers
+      .getSetCookie()
+      .map((c) => c.split(";")[0])
+      .join("; ");
+    const freshToken = await oauthToken(base, afterBanCookie);
+    assert.equal((await rpc(base, "tools/list", {}, freshToken)).status, 200);
+    const replacement = await services.keys.create(principal, { name: "Replacement" });
     await services.users.resetPassword(localAdmin, user.id, `${password}x`);
+    assertRevoked();
+    assert.equal((await rpc(base, "tools/list", {}, freshToken)).status, 401);
+    assert.equal((await rpc(base, "tools/list", {}, replacement.key)).status, 401);
     assert.equal(
       (await post(base, "/api/auth/sign-in/email", { email, password: `${password}x` })).status,
       200,
@@ -679,6 +703,8 @@ test("unprovisioned accounts default to an empty scope; bootstrap admins hold li
     const u = { id: "example", email: "u@example.com", name: "U" };
     assert.deepEqual(resolvePrincipalFromUser(db, u, governance), {
       userId: "example",
+      allowDrilldown: false,
+      implicit_all_sensitivities: false,
       email: "u@example.com",
       name: "U",
       role: "viewer",
@@ -706,4 +732,23 @@ test("unprovisioned accounts default to an empty scope; bootstrap admins hold li
       "viewer",
     );
     assert.throws(() => resolvePrincipalFromUser(db, { id: 1 }, governance), UnauthorizedError);
+  }));
+
+test("dynamic registration limits a peer even with changing client-supplied peer headers", () =>
+  fixture({ secure: true }, async ({ base }) => {
+    const register = (i: number) =>
+      post(
+        base,
+        "/api/auth/oauth2/register",
+        {
+          redirect_uris: ["http://localhost:8080/callback"],
+          client_name: "Local",
+          token_endpoint_auth_method: "none",
+        },
+        { "x-pa-peer-ip": `192.0.2.${i}` },
+      );
+    for (let n = 0; n < 10; n++) assert.notEqual((await register(n)).status, 429);
+    const blocked = await register(11);
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.headers.get("retry-after"), "60");
   }));

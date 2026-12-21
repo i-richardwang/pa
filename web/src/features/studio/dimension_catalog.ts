@@ -1,10 +1,4 @@
-import type {
-  CrystalBoxPayload,
-  Scalar,
-  ViewFilter,
-  WorkspaceColumn,
-  WorkspaceSource,
-} from "@pa/kernel/protocol";
+import type { CrystalBoxPayload, Scalar, ViewFilter, WorkspaceSource } from "@pa/kernel/protocol";
 import type { CrystalDimensionOption } from "@pa/result-view";
 
 const ORG_HIERARCHY = [
@@ -15,104 +9,7 @@ const ORG_HIERARCHY = [
   "department_name",
 ] as const;
 
-const HIDDEN_TECHNICAL_COLUMNS = new Set([
-  "department_id",
-  "department_id_path",
-  "org_id",
-  "employee_id",
-  "respondent_id",
-]);
-
-const DIMENSION_ORDER_PRIORITY = new Map<string, number>([
-  ["organization_name", 1],
-  ["department_t1_name", 2],
-  ["department_t2_name", 3],
-  ["department_t3_name", 4],
-  ["department_name", 5],
-  ["job_family_name", 10],
-  ["job_level_band", 11],
-  ["job_title", 12],
-  ["work_location", 20],
-  ["tenure_band", 21],
-  ["age_band", 22],
-  ["gender", 23],
-  ["employment_type", 24],
-  ["leave_type", 25],
-  ["legal_entity_name", 30],
-]);
-
-function isGroupableColumn(source: WorkspaceSource, col: WorkspaceColumn): boolean {
-  if (col.identity) return false;
-  if (col.name === source.time_column) return false;
-  if (col.scalar !== "string" && col.scalar !== "boolean") return false;
-  if (HIDDEN_TECHNICAL_COLUMNS.has(col.name)) return false;
-  if (source.privacy_tier === "strict_anonymous") {
-    return Boolean(source.safe_slice_dimensions?.includes(col.name));
-  }
-  return true;
-}
-
-/** Non-survival source IDs read by a card run. */
-export function cardSourceIds(
-  payload: Pick<CrystalBoxPayload, "effective_watermarks">,
-  sources: readonly WorkspaceSource[],
-): string[] {
-  const byId = new Map(sources.map((s) => [s.id, s]));
-  return Object.keys(payload.effective_watermarks).filter(
-    (id) => byId.get(id)?.role !== "entity_survival",
-  );
-}
-
-/**
- * Common Chinese grouping/filtering dimensions supported by every non-survival source of a card.
- * Respects `strict_anonymous` safe_slice_dimensions and viewer withheld columns.
- */
-export function dimensionsForCard(
-  payload: Pick<CrystalBoxPayload, "effective_watermarks" | "columns">,
-  sources: readonly WorkspaceSource[],
-): CrystalDimensionOption[] {
-  const byId = new Map(sources.map((s) => [s.id, s]));
-  const activeSources = cardSourceIds(payload, sources)
-    .map((id) => byId.get(id))
-    .filter((s): s is WorkspaceSource => s !== undefined);
-  if (activeSources.length === 0) {
-    return payload.columns
-      .filter((c) => c.role === "dimension")
-      .map((c) => ({
-        key: c.key,
-        title: c.title,
-        ...(c.ordered_values && { ordered_values: c.ordered_values }),
-      }));
-  }
-
-  let shared: Map<string, CrystalDimensionOption> | null = null;
-  for (const source of activeSources) {
-    const next = new Map<string, CrystalDimensionOption>();
-    for (const col of source.columns) {
-      if (!isGroupableColumn(source, col)) continue;
-      if (shared && !shared.has(col.name)) continue;
-      const existing = shared?.get(col.name);
-      next.set(col.name, {
-        key: col.name,
-        title: existing?.title ?? col.title,
-        ...(existing?.ordered_values
-          ? { ordered_values: existing.ordered_values }
-          : col.ordered_values
-            ? { ordered_values: col.ordered_values }
-            : {}),
-      });
-    }
-    shared = next;
-  }
-
-  return [...(shared?.values() ?? [])].toSorted((a, b) => {
-    const pa = DIMENSION_ORDER_PRIORITY.get(a.key) ?? 100;
-    const pb = DIMENSION_ORDER_PRIORITY.get(b.key) ?? 100;
-    if (pa !== pb) return pa - pb;
-    return a.title.localeCompare(b.title, "zh-CN");
-  });
-}
-
+export { cardSourceIds, dimensionsForCard } from "@pa/kernel/protocol";
 export type DrillTargetDimension = {
   columnKey: string;
   nextKey: string;

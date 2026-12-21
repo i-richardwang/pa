@@ -591,8 +591,9 @@ describe("Auth / Consent / Account / API Keys 交互", () => {
         organizations: ["研发中心"],
         department_ids: ["dept_ai"],
       },
-      sensitiveScopes: ["restricted_metrics"],
-      sensitivity_domain_meta: { restricted_metrics: { title: "受限指标" } },
+      allowDrilldown: false,
+      sensitiveScopes: ["restricted_plan"],
+      sensitivity_domain_meta: { restricted_plan: { title: "受限指标" } },
     };
 
     const { baseElement } = renderWithQuery(

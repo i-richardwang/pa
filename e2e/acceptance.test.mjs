@@ -821,13 +821,13 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
   await dialog.getByLabel("邮箱").fill(viewerEmail);
   await dialog.getByLabel(/初始密码/).fill(password);
 
-  // Verify `restricted_detail` is disabled for default `viewer` role.
+  // Verify `allowDrilldown` is disabled for default `viewer` role.
   const detailCheckbox = dialog.getByRole("checkbox", { name: /实名明细/ });
   await detailCheckbox.waitFor();
   assert.equal(
     await detailCheckbox.isDisabled(),
     true,
-    "restricted_detail must be disabled for viewer role",
+    "allowDrilldown must be disabled for viewer role",
   );
 
   const scopeSelect = dialog.getByRole("combobox").filter({ hasText: /组织/ }).first();
@@ -1493,7 +1493,7 @@ async function main() {
     const boardPath = `/boards/${dashboard.id}`;
     await verifyAdminAndViewer(admin, viewer, boardPath);
     console.log(
-      "✓ 系统管理: self-protection, restricted_detail role gating, governance, terms, audit, scoped viewer & live ban",
+      "✓ 系统管理: self-protection, allowDrilldown role gating, governance, terms, audit, scoped viewer & live ban",
     );
 
     await verifyMcpAndWidget(admin, baseURL, apiKey, await mcpClient(baseURL, sliceKey));

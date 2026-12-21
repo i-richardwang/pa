@@ -5,6 +5,7 @@ import { PlatformError, UnauthorizedError, ValidationError } from "@pa/server/er
 import { z } from "zod";
 import { getErrorMessage, normalizeAppError, parseAppErrorPayload } from "../lib/errors.ts";
 import { serializeBusinessError } from "./errors.ts";
+import { updateBoardRequest } from "@pa/server/kernel";
 import { validate } from "./inputs.ts";
 
 test("serialized server errors keep their business code, status and kernel diagnostics", () => {
@@ -35,13 +36,7 @@ test("serialized server errors keep their business code, status and kernel diagn
       {
         code: "VALIDATION_ERROR",
         message: "分析单元未通过内核校验",
-        diagnostics: [
-          {
-            code: "REFERENCE_UNKNOWN",
-            message: "认证单元「missing」不存在",
-            suggestion: "先查看可用的认证单元",
-          },
-        ],
+        diagnostics,
       },
     ],
   ] as const) {
@@ -70,4 +65,18 @@ test("input validation reaches the client with Chinese field errors and hides in
   const error = normalizeAppError(serializeBusinessError(new Error("private data")));
   assert.equal(error.code, "INTERNAL_ERROR");
   assert.doesNotMatch(error.message, /private data/);
+});
+
+test("invalid board updates are rejected at the RPC boundary with status 400", () => {
+  for (const input of [
+    null,
+    { id: "board" },
+    { id: "board", patch: null },
+    { id: "board", patch: { revision: 0 } },
+    { id: "board", patch: { title: "Title", unknown: true } },
+  ]) {
+    const result = updateBoardRequest.safeParse(input);
+    assert.ok(!result.success);
+    assert.equal(serializeBusinessError(result.error).status, 400);
+  }
 });

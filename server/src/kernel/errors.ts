@@ -133,6 +133,13 @@ export function describeKernelError(error: unknown): DescribedKernelError {
       next_action: "请按上述参数路径与约束修正工具入参后重试。",
       message: error.issues.map((i) => `${i.path.join(".") || "输入"}：${i.message}`).join("；"),
     };
+  if (error instanceof PlatformError && [401, 403].includes(error.status))
+    return {
+      code: error.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+      disposition: "stop_and_explain",
+      next_action: STOP_ACTION,
+      message: error.message,
+    };
   if (error instanceof PlatformError)
     return {
       code: error.status === 404 ? "NOT_FOUND" : "REQUEST_FAILED",

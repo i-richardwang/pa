@@ -86,7 +86,7 @@ export function formatDateTime(iso: string | null | undefined, emptyLabel = "—
 }
 
 export function formatSensitiveScope(scope: string): string {
-  return scope === "restricted_detail" ? "实名明细" : scope;
+  return scope;
 }
 
 type OrgScopeSummary =

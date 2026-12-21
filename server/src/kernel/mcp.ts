@@ -1,4 +1,10 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createRequire } from "node:module";
+import {
+  dimensionsForCard,
+  type CrystalBoxPayload,
+  type CrystalDimensionOption,
+} from "@pa/kernel/protocol";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
@@ -13,14 +19,17 @@ import { describeKernelError, kernelErrors } from "./errors.ts";
 
 import {
   CRYSTAL_CARD_URI,
-  createKernelToolSurface,
+  sharedToolSurface,
   type SurfaceDeps,
   type KernelTool,
   type KernelToolOutcome,
 } from "./tools.ts";
 
 const ui = { prefersBorder: false, csp: { connectDomains: [], resourceDomains: [] } };
-const FALLBACK_WIDGET_SECRET = randomBytes(32).toString("hex");
+const { version } = createRequire(import.meta.url)("../../package.json") as { version: string };
+const FALLBACK_WIDGET_SECRET = deriveWidgetSecret(process.env.PA_AUTH_SECRET);
+const SCOPES = ["rerun_card", "compare_baseline", "export_csv"] as const;
+type WidgetScope = (typeof SCOPES)[number];
 const WIDGET_TOKEN_FORBIDDEN = "该操作仅限已打开的分析卡片发起，缺少有效卡片凭证";
 
 /** Derives a process-stable MCP widget capability secret from `authSecret`, or random in open mode. */
@@ -30,27 +39,46 @@ export function deriveWidgetSecret(authSecret?: string): string {
     : randomBytes(32).toString("hex");
 }
 
-/** Signs a per-user, per-run capability token delivered only via `_meta.widget_token`. */
-export function signWidgetToken(secret: string, userId: string, runId: string): string {
+function signature(secret: string, userId: string, runId: string, claims: string) {
   return createHmac("sha256", secret)
-    .update(`${userId.length}:${userId}\0${runId.length}:${runId}`)
+    .update(JSON.stringify([userId, runId, claims]))
     .digest("base64url");
 }
-
-/** Constant-time verification of a widget capability token bound to `(userId, runId)`. */
+export function signWidgetToken(
+  secret: string,
+  userId: string,
+  runId: string,
+  scopes: readonly WidgetScope[] = SCOPES,
+  now = Date.now(),
+) {
+  const claims = Buffer.from(JSON.stringify({ expires_at: now + 86400000, scopes })).toString(
+    "base64url",
+  );
+  return `${claims}.${signature(secret, userId, runId, claims)}`;
+}
 export function verifyWidgetToken(
   secret: string,
   userId: string,
   runId: string,
   token: unknown,
-): boolean {
-  if (typeof token !== "string" || !token || !runId) return false;
-  const expected = signWidgetToken(secret, userId, runId);
-  const actual = Buffer.from(token, "utf8");
-  const target = Buffer.from(expected, "utf8");
-  return actual.length === target.length && timingSafeEqual(actual, target);
+  tool: string,
+  now = Date.now(),
+) {
+  if (typeof token !== "string" || token.length > 1024 || !runId || !SCOPES.some((s) => s === tool))
+    return false;
+  const [claims, mac, ...rest] = token.split(".");
+  if (!claims || !mac || rest.length) return false;
+  const expected = Buffer.from(signature(secret, userId, runId, claims));
+  const supplied = Buffer.from(mac);
+  if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) return false;
+  const { expires_at, scopes } = JSON.parse(Buffer.from(claims, "base64url").toString());
+  return (
+    Number.isSafeInteger(expires_at) &&
+    now < expires_at &&
+    Array.isArray(scopes) &&
+    scopes.includes(tool)
+  );
 }
-
 const widgetCache = new Map<string, string>();
 async function widgetHtml(path: string): Promise<string> {
   const cached = process.env.NODE_ENV === "production" && widgetCache.get(path);
@@ -68,6 +96,7 @@ function toCallResult(
   toolName: string,
   userId: string,
   widgetSecret: string,
+  dimensions: CrystalDimensionOption[] = [],
 ) {
   if (!outcome.ok)
     return {
@@ -90,7 +119,10 @@ function toCallResult(
     ...(outcome.payload !== undefined && {
       _meta: {
         payload: outcome.payload,
-        ...(widgetToken !== undefined && { widget_token: widgetToken }),
+        ...(widgetToken !== undefined && {
+          widget_token: widgetToken,
+          widget_context: { dimensions },
+        }),
       },
     }),
   };
@@ -119,12 +151,10 @@ export function serveKernelMcp(
   webDir: string,
   widgetSecret: string = FALLBACK_WIDGET_SECRET,
 ): Promise<Response> {
-  const surface = createKernelToolSurface(deps);
+  const kernel = "kernel" in deps ? deps.kernel : deps;
+  const surface = sharedToolSurface(deps);
   return createMcpHandler(() => {
-    const server = new McpServer(
-      { name: "pa-next", version: "0.1.0" },
-      { instructions: surface.instructions },
-    );
+    const server = new McpServer({ name: "pa", version }, { instructions: surface.instructions });
     const securitySchemes = authenticated
       ? [{ type: "oauth2", scopes: ["mcp"] }]
       : [{ type: "noauth" }];
@@ -148,7 +178,7 @@ export function serveKernelMcp(
         if (tool.visibility === "app") {
           const { widget_token: token, ...rest } = input;
           const runId = typeof rest.run_id === "string" ? rest.run_id : "";
-          if (!verifyWidgetToken(widgetSecret, principal.userId, runId, token)) {
+          if (!verifyWidgetToken(widgetSecret, principal.userId, runId, token, tool.name)) {
             return toCallResult(
               {
                 ok: false,
@@ -161,12 +191,15 @@ export function serveKernelMcp(
           }
           args = rest;
         }
-        return toCallResult(
-          await tool.execute(principal, args),
-          tool.name,
-          principal.userId,
-          widgetSecret,
-        );
+        const outcome = await tool.execute(principal, args, request.signal);
+        const dimensions =
+          outcome.ok && outcome.payload && (tool.name === "query" || tool.name === "rerun_card")
+            ? dimensionsForCard(
+                outcome.payload as CrystalBoxPayload,
+                (await kernel.listSources(principal)).sources,
+              )
+            : [];
+        return toCallResult(outcome, tool.name, principal.userId, widgetSecret, dimensions);
       };
       if (tool.card) registerAppTool(server, tool.name, config, handler);
       else server.registerTool(tool.name, config, handler);

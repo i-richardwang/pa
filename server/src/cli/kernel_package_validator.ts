@@ -8,9 +8,6 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import {
   ScalarSchema,
   ClockSpecSchema,
-  periodStart,
-  truncatePeriodSql,
-  watermarkDate,
   composeView,
   type ViewSpec,
   defineCatalog,
@@ -39,32 +36,27 @@ import {
   type SourceSpec,
   type ViewerContext,
 } from "@pa/kernel";
-import { YAMLParseError } from "yaml";
 import { z } from "zod";
 import { resolveInside } from "../platform/resolve_inside.ts";
 import {
-  bindTables,
   checkUnitsInOrder,
   checkViews,
   compilePackageView,
   compilePackageUnit,
   governingPolicy,
-  normalizeManifest,
-  manifestFiles,
-  verifyPublicationFiles,
   packageChecker,
   packageFiles,
   readDocument,
 } from "../kernel/catalog_loader.ts";
 
-export interface PackageIssue {
-  /** Where the issue was found: a package file, source, unit, assertion or publication file. */
-  scope: string;
-  code: string;
-  message: string;
-  suggestion?: string;
-}
-
+import {
+  verifyPublication,
+  verifyOrderedDomains,
+  attempt,
+  issuesOf,
+  type PackageIssue,
+} from "../kernel/publication_verification.ts";
+export type { PackageIssue };
 export interface KernelPackageReport {
   package_dir: string;
   /** Publication verified against; absent for a static check. */
@@ -78,136 +70,8 @@ export interface KernelPackageReport {
   issues: PackageIssue[];
 }
 
-/** Snapshot-like roles whose watermark period must actually be present in the published data. */
-const PERIOD_COMPLETE_ROLES = new Set(["entity_state", "entity_survival", "org_aggregate"]);
-
 /** A static check assumes every source is published through any clock a unit is checked at. */
 const STATIC_WATERMARK = "9999-12";
-
-/** Issues of a failed step; kernel diagnostics keep their code, node and suggestion. */
-function issuesOf(scope: string, error: unknown): PackageIssue[] {
-  if (error instanceof KernelError)
-    return error.diagnostics.map((d) => ({
-      scope: d.node_id ? `${scope} · 节点 ${d.node_id}` : scope,
-      code: d.code,
-      message: d.message,
-      suggestion: d.suggestion,
-    }));
-  if (error instanceof YAMLParseError || error instanceof SyntaxError)
-    return [
-      {
-        scope,
-        code: "SYNTAX_ERROR",
-        message: `文档解析失败：${error.message.split("\n")[0]}`,
-        suggestion: "修正 YAML / JSON 语法",
-      },
-    ];
-  const { code, path } = (error ?? {}) as { code?: unknown; path?: unknown };
-  const message =
-    code === "ENOENT" && typeof path === "string"
-      ? `文件不存在或无法访问：${path}`
-      : error instanceof Error
-        ? error.message
-        : String(error);
-  return [{ scope, code: "PACKAGE_INVALID", message }];
-}
-
-async function attempt<T>(
-  issues: PackageIssue[],
-  scope: string,
-  run: () => Promise<T> | T,
-): Promise<T | undefined> {
-  try {
-    return await run();
-  } catch (error) {
-    issues.push(...issuesOf(scope, error));
-    return undefined;
-  }
-}
-
-/**
- * Every source's file is registered and has a watermark, and a snapshot-like source's watermark
- * period is actually present in its data.
- */
-async function verifyWatermarks(
-  instance: DuckDBInstance,
-  catalog: Catalog,
-  manifest: PublicationManifest,
-  files: Record<string, unknown> | undefined,
-  issues: PackageIssue[],
-) {
-  const fail = (scope: string, message: string, suggestion: string) =>
-    issues.push({ scope, code: "PUBLICATION_INVALID", message, suggestion });
-  const conn = await instance.connect();
-  try {
-    for (const source of Object.values(catalog.sources)) {
-      const scope = `数据源 ${source.id}`;
-      const ref = source.logical_table_ref;
-      if (files && ref && !Object.hasOwn(files, ref))
-        fail(
-          scope,
-          `发布清单未登记数据源文件「${ref}」`,
-          "重新发布并在 manifest.json 中登记该文件",
-        );
-      const mark = manifest.watermarks[source.id];
-      if (!mark) {
-        fail(
-          scope,
-          "发布清单缺少该数据源的水位线",
-          "在发布清单中声明 available_through 或 watermarks",
-        );
-        continue;
-      }
-      if (!PERIOD_COMPLETE_ROLES.has(source.role) || !source.table_ref.endsWith(".parquet"))
-        continue;
-      const latest = await latestPeriod(conn, source);
-      // A month-only watermark certifies a month of daily observations, not a specific day.
-      const grain = source.time_grain === "day" && mark.length === 7 ? "month" : source.time_grain;
-      const target = periodStart(watermarkDate(mark), grain);
-      if (latest === null || periodStart(latest, grain) < target)
-        fail(
-          scope,
-          `发布水位线 ${mark} 晚于实际数据的最新时点 ${latest ?? "（无数据）"}，会在无数据的时点虚构状态`,
-          "修正发布清单的水位线，或补齐该时点的数据",
-        );
-      else if (!(await hasPeriod(conn, source, grain, target)))
-        fail(
-          scope,
-          `发布水位线声明的时点 ${mark} 在实际数据中不存在（实际最新时点 ${latest}），会在该时点虚构空状态`,
-          "补齐水位线对应时点的数据，或修正发布清单中的水位线",
-        );
-    }
-  } finally {
-    conn.closeSync();
-  }
-}
-
-async function latestPeriod(
-  conn: Awaited<ReturnType<DuckDBInstance["connect"]>>,
-  source: SourceSpec,
-): Promise<string | null> {
-  const column = `"${source.time_column.replaceAll('"', '""')}"`;
-  const reader = await conn.runAndReadAll(
-    `SELECT strftime(max(${column}), '%Y-%m-%d') AS latest FROM read_parquet($1)`,
-    [source.table_ref],
-  );
-  const latest = reader.getRowObjectsJson()[0]?.latest;
-  return typeof latest === "string" ? latest : null;
-}
-
-async function hasPeriod(
-  conn: Awaited<ReturnType<DuckDBInstance["connect"]>>,
-  source: SourceSpec,
-  grain: SourceSpec["time_grain"],
-  target: string,
-): Promise<boolean> {
-  const column = `"${source.time_column.replaceAll('"', '""')}"`;
-  const reader = await conn.runAndReadAll(
-    `SELECT count(*) AS n FROM read_parquet($1) WHERE ${truncatePeriodSql(grain, column)} = CAST($2 AS DATE)`,
-    [source.table_ref, target],
-  );
-  return Number(reader.getRowObjectsJson()[0]?.n ?? 0) > 0;
-}
 
 /** Every catalog source must be governed by the effective policy, and the policy only by sources. */
 function verifyGovernance(
@@ -250,49 +114,6 @@ interface Bound {
   manifest: PublicationManifest;
 }
 
-async function verifyOrderedDomains(
-  conn: Awaited<ReturnType<DuckDBInstance["connect"]>>,
-  catalog: Catalog,
-  issues: PackageIssue[],
-  scopePrefix = "",
-): Promise<void> {
-  const checkedTables = new Set<string>();
-  for (const source of Object.values(catalog.sources)) {
-    const isParquet = source.table_ref.endsWith(".parquet");
-    const from = isParquet
-      ? "read_parquet($1)"
-      : source.table_ref.split(".").map(quoteIdent).join(".");
-    const paramOffset = isParquet ? 2 : 1;
-    for (const [colName, colSpec] of Object.entries(source.columns)) {
-      const allowed = colSpec.ordered_values;
-      if (!allowed?.length) continue;
-      const dedupeKey = `${source.table_ref}\0${colName}\0${allowed.join("\0")}`;
-      if (checkedTables.has(dedupeKey)) continue;
-      checkedTables.add(dedupeKey);
-      const col = quoteIdent(colName);
-      const placeholders = allowed.map((_, i) => `$${i + paramOffset}`).join(", ");
-      const params = isParquet ? [source.table_ref, ...allowed] : [...allowed];
-      const scope = `${scopePrefix}数据源 ${source.id} · 列 ${colName}`;
-      const rows = await attempt(issues, scope, async () => {
-        const reader = await conn.runAndReadAll(
-          `SELECT ${col} AS bad_val, count(*) AS n FROM ${from} WHERE ${col} IS NOT NULL AND ${col} NOT IN (${placeholders}) GROUP BY 1 ORDER BY 2 DESC, 1 ASC LIMIT 5`,
-          params,
-        );
-        return reader.getRowObjectsJson();
-      });
-      if (rows?.length) {
-        const offenders = rows.map((r) => `「${String(r.bad_val)}」(${Number(r.n)}行)`).join("、");
-        issues.push({
-          scope,
-          code: "DOMAIN_VIOLATION",
-          message: `物理数据包含未在 ordered_values 封闭枚举域中登记的取值：${offenders}`,
-          suggestion: `清洗数据或补充 catalog.yml 中 ${colName}.ordered_values；若为开放文本列请移除 ordered_values`,
-        });
-      }
-    }
-  }
-}
-
 /** Catalog bound to `dataDir/current`, stamped with verified physical types, and its manifest. */
 async function bindPublication(
   instance: DuckDBInstance,
@@ -304,38 +125,11 @@ async function bindPublication(
   const { issues } = report;
   const publicationDir = await attempt(issues, "发布目录", () => resolveInside(dataDir, "current"));
   if (!publicationDir) return undefined;
-  const scope = "发布清单 manifest.json";
-  const raw = await attempt(issues, scope, async () =>
-    readDocument(await resolveInside(publicationDir, "manifest.json")),
-  );
-  if (raw === undefined) return undefined;
-  // Digests first: a tampered file reports its integrity breach even when its schema drifted too.
-  const files = manifestFiles(raw);
-  const verified = await verifyPublicationFiles(files, publicationDir, (name, error) =>
-    issues.push({
-      scope: `发布文件 ${name}`,
-      code: "PUBLICATION_INVALID",
-      message: error instanceof Error ? error.message : String(error),
-      suggestion: "重新生成并发布该数据版本",
-    }),
-  );
-  const catalog = await attempt(issues, catalogName, async () =>
-    stampPhysicalTypes(instance, defineCatalog(await bindTables(rawCatalog, publicationDir))),
-  );
-  if (!catalog) return undefined;
-  const manifest = await attempt(issues, scope, () => normalizeManifest(raw, catalog));
-  if (!manifest) return undefined;
-  await verifyWatermarks(instance, catalog, manifest, files, issues);
-  const conn = await instance.connect();
-  try {
-    await verifyOrderedDomains(conn, catalog, issues);
-  } finally {
-    conn.closeSync();
-  }
-  report.publication = { vintage: manifest.vintage, verified_files: verified };
-  return { catalog: { ...catalog, verified_vintage: manifest.vintage }, manifest };
+  const result = await verifyPublication(instance, rawCatalog, catalogName, publicationDir, issues);
+  if (!result) return;
+  report.publication = { vintage: result.manifest.vintage, verified_files: result.verified };
+  return result;
 }
-
 /** Catalog checked against its declared schema under a manifest publishing every source. */
 async function bindStatic(
   rawCatalog: unknown,

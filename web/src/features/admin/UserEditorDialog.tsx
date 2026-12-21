@@ -77,6 +77,7 @@ export function CreateUserDialog({
   const [password, setPassword] = useState("");
   const [role, setRole] = useState<UserRole>("viewer");
   const [orgScope, setOrgScope] = useState<OrgScope>({ kind: "scoped" });
+  const [allowDrilldown, setAllowDrilldown] = useState(false);
   const [sensitiveScopes, setSensitiveScopes] = useState<string[]>([]);
 
   useEffect(() => {
@@ -100,7 +101,9 @@ export function CreateUserDialog({
         password,
         role,
         orgScope,
-        sensitiveScopes: pruneSensitiveScopesForRole(sensitiveScopes, sensitivities, role),
+        allowDrilldown: role === "analyst" && allowDrilldown,
+        sensitiveScopes:
+          role === "admin" ? [] : pruneSensitiveScopesForRole(sensitiveScopes, sensitivities, role),
       });
       toastManager.add({ type: "success", title: `已创建用户「${created.name}」` });
       onOpenChange(false);
@@ -204,17 +207,17 @@ export function CreateUserDialog({
               orgScope={orgScope}
             />
 
-            {sensitivities.length > 0 ? (
-              <SheetSection title="敏感域授权">
-                <SensitiveScopesEditor
-                  domains={sensitivities}
-                  idPrefix={idPrefix}
-                  onChange={setSensitiveScopes}
-                  role={role}
-                  selectedScopes={sensitiveScopes}
-                />
-              </SheetSection>
-            ) : null}
+            <SheetSection title="敏感域与实名权限">
+              <SensitiveScopesEditor
+                domains={sensitivities}
+                idPrefix={idPrefix}
+                onChange={setSensitiveScopes}
+                role={role}
+                allowDrilldown={allowDrilldown}
+                onDrilldownChange={setAllowDrilldown}
+                selectedScopes={sensitiveScopes}
+              />
+            </SheetSection>
           </DialogPanel>
           <DialogFooter>
             <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
@@ -252,6 +255,7 @@ export function EditAuthorizationSheet({
 
   const [role, setRole] = useState<UserRole>("viewer");
   const [orgScope, setOrgScope] = useState<OrgScope>({ kind: "scoped" });
+  const [allowDrilldown, setAllowDrilldown] = useState(false);
   const [sensitiveScopes, setSensitiveScopes] = useState<string[]>([]);
 
   const isSelf = user ? isSelfAccount(user.id, currentPrincipal.userId) : false;
@@ -261,7 +265,8 @@ export function EditAuthorizationSheet({
     reset();
     setRole(user.role);
     setOrgScope(user.orgScope);
-    setSensitiveScopes(user.sensitiveScopes);
+    setAllowDrilldown(user.role === "analyst" && user.allowDrilldown);
+    setSensitiveScopes(user.role === "admin" ? [] : user.sensitiveScopes);
   }, [user, reset]);
 
   function handleRoleChange(nextRole: UserRole): void {
@@ -283,7 +288,9 @@ export function EditAuthorizationSheet({
         id: user.id,
         role,
         orgScope,
-        sensitiveScopes: pruneSensitiveScopesForRole(sensitiveScopes, sensitivities, role),
+        allowDrilldown: role === "analyst" && allowDrilldown,
+        sensitiveScopes:
+          role === "admin" ? [] : pruneSensitiveScopesForRole(sensitiveScopes, sensitivities, role),
       });
       toastManager.add({ type: "success", title: `已更新「${user.name}」的权限配置` });
       onClose();
@@ -356,17 +363,17 @@ export function EditAuthorizationSheet({
                 orgScope={orgScope}
               />
 
-              {sensitivities.length > 0 ? (
-                <SheetSection title="敏感域授权">
-                  <SensitiveScopesEditor
-                    domains={sensitivities}
-                    idPrefix={idPrefix}
-                    onChange={setSensitiveScopes}
-                    role={role}
-                    selectedScopes={sensitiveScopes}
-                  />
-                </SheetSection>
-              ) : null}
+              <SheetSection title="敏感域与实名权限">
+                <SensitiveScopesEditor
+                  domains={sensitivities}
+                  idPrefix={idPrefix}
+                  onChange={setSensitiveScopes}
+                  role={role}
+                  allowDrilldown={allowDrilldown}
+                  onDrilldownChange={setAllowDrilldown}
+                  selectedScopes={sensitiveScopes}
+                />
+              </SheetSection>
             </SheetPanel>
             <div className="flex shrink-0 items-center justify-end gap-2 border-trans-10 border-t px-6 py-4">
               <Button onClick={onClose} variant="tertiary">

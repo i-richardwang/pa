@@ -6,7 +6,7 @@ import { createPlatformServices } from "./core/services.ts";
 import { KernelBoardService } from "./kernel/boards.ts";
 import { deriveWidgetSecret } from "./kernel/mcp.ts";
 import { KernelService } from "./kernel/service.ts";
-import { createKernelToolSurface } from "./kernel/tools.ts";
+import { sharedToolSurface } from "./kernel/tools.ts";
 import { migrateDatabase } from "./storage/migrator.ts";
 import { openSqlite } from "./storage/sqlite.ts";
 
@@ -28,7 +28,9 @@ export async function openRuntime(config: Config = readConfig()) {
   }
   try {
     await migrateDatabase(db);
+    accounts = config.authSecret ? await openAuth(config) : undefined;
     const live = await KernelService.open({
+      authDb: accounts?.db,
       db,
       packageDir: config.packageDir,
       dataDir: config.dataDir,
@@ -36,7 +38,7 @@ export async function openRuntime(config: Config = readConfig()) {
       threads: config.threads,
     });
     kernel = live;
-    accounts = config.authSecret ? await openAuth(config) : undefined;
+
     const governance = live.governance();
     const platforms = createPlatformServices(db, governance, accounts);
     const boards = new KernelBoardService({ db, kernel: live });
@@ -48,12 +50,10 @@ export async function openRuntime(config: Config = readConfig()) {
       boards,
       agent: config.agent
         ? new KernelAgentService({
-            surface: createKernelToolSurface({ kernel: live, boards, terms: platforms.terms }),
+            surface: sharedToolSurface({ kernel: live, boards, terms: platforms.terms }),
             provider: createOpenAiCompatibleProvider(config.agent),
             db,
-            resolveCard: (principal, runId) => live.getCrystalPayload(principal, runId),
-            snapshotViewer: (principal) => live.viewerSnapshot(principal),
-            viewerCovers: (principal, recorded) => live.viewerCovers(principal, recorded),
+            agentContext: (p) => live.agentContext(p),
             maxSteps: config.agent.maxSteps,
           })
         : undefined,

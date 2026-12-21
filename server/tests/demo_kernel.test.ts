@@ -1,3 +1,4 @@
+import { KernelStore } from "../src/kernel/store.ts";
 import { strict as assert } from "node:assert";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -73,25 +74,29 @@ const principal = (
 const ADMIN = principal("demo_admin", {
   role: "admin",
   orgScope: { kind: "all" },
+  allowDrilldown: false,
   sensitiveScopes: [],
 });
 
 const ANALYST_ALL = principal("demo_analyst_all", {
   role: "analyst",
   orgScope: { kind: "all" },
+  allowDrilldown: false,
   sensitiveScopes: [],
 });
 
 const ANALYST_PRODUCT_TECH = principal("demo_analyst_pt", {
   role: "analyst",
   orgScope: { kind: "scoped", organizations: ["产品与技术事业部"] },
+  allowDrilldown: false,
   sensitiveScopes: [],
 });
 
 const DETAIL_ANALYST = principal("demo_detail_analyst", {
   role: "analyst",
   orgScope: { kind: "scoped", organizations: ["产品与技术事业部"] },
-  sensitiveScopes: ["restricted_detail"],
+  allowDrilldown: true,
+  sensitiveScopes: [],
 });
 
 function ok(result: CardResult) {
@@ -1284,7 +1289,7 @@ test(
   "views preserve certification, isolate restricted presets, rerun slices and pin every dependency on boards",
   { skip: !HAS_DEMO_DATA },
   () =>
-    withDemoService(async ({ service, boards }) => {
+    withDemoService(async ({ service, boards, db }) => {
       const admin = await service.discoverWorkspace(ADMIN);
       assert.equal(admin.official_views.length, 6);
       assert.ok(admin.certified_units.every((u) => u.domain && u.primary_measure));
@@ -1367,7 +1372,14 @@ test(
         saved.view_spec?.metrics.map((m) => m.version),
         ["1", "1"],
       );
-      assert.equal(service.store.certifiedUnitCount(), 0);
+      assert.equal(
+        (
+          db.prepare("select count(*) as n from kernel_unit where space='certified'").get() as {
+            n: number;
+          }
+        ).n,
+        0,
+      );
       const custom = ok(
         await service.runAlgebraicQuery(
           ANALYST_ALL,
@@ -1382,25 +1394,24 @@ test(
         tiles: [{ kind: "artifact", artifact_id: saved.id, layout: { x: 0, y: 0, w: 6, h: 4 } }],
       });
       const tile = { board_id: board.id, tile_id: board.tiles[0]!.id };
-      const original = service.store.getRun(ADMIN, first.run_id).unit;
-      service.store.registerUnit(
-        ADMIN.userId,
-        {
-          ...original,
-          version: "2",
-          nodes: original.nodes.map((n) =>
-            n.op === "aggregate"
-              ? {
-                  ...n,
-                  measures: {
-                    active_headcount: { op: "count", where: { kind: "lit", value: false } },
-                  },
-                }
-              : n,
-          ),
-        },
-        [original],
-      );
+      const original = new KernelStore(db).getRun(ADMIN, first.run_id).unit;
+      const next: typeof original = {
+        ...original,
+        version: "2",
+        nodes: original.nodes.map((n) =>
+          n.op === "aggregate"
+            ? {
+                ...n,
+                measures: {
+                  active_headcount: { op: "count", where: { kind: "lit", value: false } },
+                },
+              }
+            : n,
+        ),
+      };
+      db.prepare(
+        "INSERT INTO kernel_unit(id,version,space,status,owner_id,title,unit_json) VALUES(?,?,'certified','certified',?,?,?)",
+      ).run(next.id, next.version, ADMIN.userId, next.title, JSON.stringify(next));
       const drift = (await service.getArtifact(ADMIN, saved.id)).drift;
       assert.ok("logic" in drift && drift.logic.status === "drifted");
       assert.equal((await boards.runTile(ADMIN, tile)).payload.rows[0]?.people?.value, 1078);
@@ -1419,7 +1430,14 @@ test(
         ["1", "2"],
       );
       assert.equal((await boards.runTile(ADMIN, tile)).payload.rows[0]?.people?.value, 0);
-      assert.equal(service.store.certifiedUnitCount(), 1);
+      assert.equal(
+        (
+          db.prepare("select count(*) as n from kernel_unit where space='certified'").get() as {
+            n: number;
+          }
+        ).n,
+        1,
+      );
     }),
 );
 

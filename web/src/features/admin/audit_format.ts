@@ -2,6 +2,13 @@ import type { AuditCounts } from "@pa/kernel/protocol";
 
 /** Kernel audit actions as the console names them; unknown actions fall back to their id. */
 const AUDIT_ACTION_LABELS: Record<string, string> = {
+  "tool.catalog": "智能体 · 浏览目录",
+  "tool.lookup": "智能体 · 查找成员",
+  "tool.query": "智能体 · 查询分析",
+  "tool.define_metric": "智能体 · 定义指标",
+  "tool.certify_metric": "智能体 · 认证指标",
+  "tool.save_view": "智能体 · 保存视图",
+  "tool.board": "智能体 · 管理看板",
   query: "查询分析",
   define_metric: "定义个人指标",
   analyze: "分析",

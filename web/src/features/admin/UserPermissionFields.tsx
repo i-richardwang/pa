@@ -84,20 +84,33 @@ export function OrgScopeFields({
 export function SensitiveScopesEditor({
   domains,
   role,
+  allowDrilldown,
+  onDrilldownChange,
   selectedScopes,
   onChange,
   idPrefix,
 }: {
   domains: readonly GrantableSensitivity[];
   role: UserRole;
+  allowDrilldown: boolean;
+  onDrilldownChange: (v: boolean) => void;
   selectedScopes: readonly string[];
   onChange: (next: string[]) => void;
   idPrefix: string;
 }): ReactElement | null {
-  if (domains.length === 0) return null;
+  if (role === "admin") return <Hint>管理员默认拥有全部敏感域和实名明细权限</Hint>;
 
   return (
     <div className="flex flex-col gap-2">
+      <label htmlFor={`${idPrefix}-drilldown`} className="flex items-center gap-2">
+        <Checkbox
+          id={`${idPrefix}-drilldown`}
+          disabled={role !== "analyst"}
+          checked={role === "analyst" && allowDrilldown}
+          onCheckedChange={(v) => onDrilldownChange(Boolean(v))}
+        />
+        实名明细（仅分析师）
+      </label>
       {domains.map((domain) => {
         const inputId = `${idPrefix}-scope-${domain.id}`;
         const allowed = isDomainGrantableForRole(domain, role);

@@ -1,3 +1,4 @@
+import { toolSignal } from "./execution_signal.ts";
 import { TrustBadgeSchema as trustBadge, type KernelDiagnostic } from "@pa/kernel";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
@@ -6,13 +7,7 @@ import {
   describeKernelError,
   type DescribedKernelError,
 } from "./errors.ts";
-import {
-  viewSliceArgs,
-  clockInput,
-  saveViewInput,
-  certifyInput,
-  type KernelService,
-} from "./service.ts";
+import { rerunCardInput, saveViewInput, certifyInput, type KernelService } from "./service.ts";
 import { catalogInput, lookupInput, type CatalogDeps } from "./discovery.ts";
 import { defineInput } from "./metric_definition.ts";
 import { queryInput } from "./query.ts";
@@ -63,7 +58,7 @@ export interface KernelTool<I extends z.ZodObject = z.ZodObject> {
    * Validates `input` against `inputSchema` and never throws: failures resolve to the steering
    * `{ code, disposition, next_action }` error.
    */
-  execute(principal: Principal, input: unknown): Promise<KernelToolOutcome>;
+  execute(principal: Principal, input: unknown, signal?: AbortSignal): Promise<KernelToolOutcome>;
 }
 
 export interface KernelToolSurface {
@@ -73,15 +68,7 @@ export interface KernelToolSurface {
 }
 
 const jsonObject = z.record(z.string(), z.unknown());
-const jsonText = z.union([jsonObject, z.string()]);
 const runIdArgs = z.strictObject({ run_id: z.string().min(1) });
-
-const rerunArgs = z.strictObject({
-  ...viewSliceArgs,
-  run_id: z.string().min(1),
-  clock: clockInput.optional(),
-  params: jsonText.optional().describe("要覆盖的参数取值，未提及的参数沿用原结果"),
-});
 
 const queryOutput = z.looseObject({
   ok: z.literal(true),
@@ -143,9 +130,12 @@ function defineTool<I extends z.ZodObject>(
   const { run, ...definition } = tool;
   return {
     ...definition,
-    async execute(principal, input) {
+    async execute(principal, input, signal) {
       try {
-        return await run(principal, definition.inputSchema.parse(input) as z.infer<I>);
+        signal?.throwIfAborted();
+        return await toolSignal.run(signal, () =>
+          run(principal, definition.inputSchema.parse(input) as z.infer<I>),
+        );
       } catch (error) {
         return { ok: false, error: describeKernelError(error) };
       }
@@ -286,7 +276,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
         "按卡片原 run_id 覆盖观察时钟或参数后重算，认证与视图卡片支持 group_by、filters，在当前账号权限与治理策略下重新校验并返回新卡片。",
       visibility: "app",
       annotations: annotations(false),
-      inputSchema: rerunArgs,
+      inputSchema: rerunCardInput,
       outputSchema: cardOutput,
       run: async (principal, input) => {
         const result = await service.rerunCard(principal, input);
@@ -346,10 +336,26 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       },
     }),
   ];
+  for (const tool of modelTools) {
+    const execute = tool.execute;
+    tool.execute = (p, args, signal) =>
+      service.auditTool(p, tool.name, () => execute(p, args, signal));
+  }
   return {
     instructions: KERNEL_AGENT_INSTRUCTIONS,
     modelToolsFor: (principal) =>
       modelTools.filter((t) => !t.adminOnly || principal.role === "admin"),
     appTools,
   };
+}
+
+const shared = new WeakMap<KernelService, CatalogDeps & { surface: KernelToolSurface }>();
+export function sharedToolSurface(deps: SurfaceDeps) {
+  const { kernel, boards, terms } =
+    "kernel" in deps ? deps : { kernel: deps, boards: undefined, terms: undefined };
+  const hit = shared.get(kernel);
+  if (hit && hit.boards === boards && hit.terms === terms) return hit.surface;
+  const surface = createKernelToolSurface(deps);
+  shared.set(kernel, { surface, boards, terms });
+  return surface;
 }

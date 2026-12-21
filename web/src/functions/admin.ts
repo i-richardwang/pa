@@ -8,20 +8,16 @@ import {
   CreateApiKeyInputSchema,
   CreateUserInputSchema,
   EntityIdSchema,
-  FeedbackListQuerySchema,
-  type FeedbackPage,
-  FeedbackResolveInputSchema,
-  FeedbackSubmitInputSchema,
   type KernelAuditOverview,
   type LiveGovernanceInfo,
-  TermCreateInputSchema,
+  TermInputSchema,
   TermUpdateInputSchema,
 } from "@pa/kernel/protocol";
-import type { auditOverviewInput } from "@pa/server/kernel";
+import { auditOverviewInput } from "@pa/server/kernel";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { access } from "./access";
-import { byId, kernelInput, validate } from "./inputs";
+import { byId, validate } from "./inputs";
 
 export type AuditOverviewQuery = z.input<typeof auditOverviewInput>;
 export type { GrantableSensitivity } from "@pa/kernel/protocol";
@@ -66,15 +62,15 @@ export const setUserBannedFn = createServerFn({ method: "POST" })
 // Governance and audit ---------------------------------------------------------------------------
 
 /** Live governance as the admin reads it, plus every domain the grant editor may assign. */
-export const getGovernanceInfoFn = createServerFn({ method: "GET" }).handler(
-  async (): Promise<LiveGovernanceInfo> => {
+export const getGovernanceInfoFn = createServerFn({ method: "GET" })
+  .validator(validate(z.undefined()))
+  .handler(async (): Promise<LiveGovernanceInfo> => {
     const { runtime, principal } = await access("admin");
     return runtime.kernel.getLiveGovernanceInfo(principal);
-  },
-);
+  });
 
 export const getAuditOverviewFn = createServerFn({ method: "GET" })
-  .validator(kernelInput<AuditOverviewQuery | undefined>())
+  .validator(validate(auditOverviewInput.optional()))
   .handler(async ({ data }): Promise<KernelAuditOverview> => {
     const { runtime, principal } = await access("admin");
     return runtime.kernel.getAuditOverview(principal, data);
@@ -82,15 +78,15 @@ export const getAuditOverviewFn = createServerFn({ method: "GET" })
 
 // Business terms ---------------------------------------------------------------------------------
 
-export const listTermsFn = createServerFn({ method: "GET" }).handler(
-  async (): Promise<BusinessTerm[]> => {
+export const listTermsFn = createServerFn({ method: "GET" })
+  .validator(validate(z.undefined()))
+  .handler(async (): Promise<BusinessTerm[]> => {
     const { runtime, principal } = await access("admin");
     return runtime.terms.listAdmin(principal);
-  },
-);
+  });
 
 export const createTermFn = createServerFn({ method: "POST" })
-  .validator(validate(TermCreateInputSchema))
+  .validator(validate(TermInputSchema))
   .handler(async ({ data }): Promise<BusinessTerm> => {
     const { runtime, principal } = await access("admin");
     return runtime.terms.create(principal, data);
@@ -112,37 +108,14 @@ export const setTermArchivedFn = createServerFn({ method: "POST" })
       : runtime.terms.restore(principal, data.id);
   });
 
-// Feedback ---------------------------------------------------------------------------------------
-
-export const submitFeedbackFn = createServerFn({ method: "POST" })
-  .validator(validate(FeedbackSubmitInputSchema))
-  .handler(async ({ data }) => {
-    const { runtime, principal } = await access();
-    return runtime.feedback.submit(principal, data);
-  });
-
-export const listFeedbackFn = createServerFn({ method: "GET" })
-  .validator(validate(FeedbackListQuerySchema.optional()))
-  .handler(async ({ data }): Promise<FeedbackPage> => {
-    const { runtime, principal } = await access("admin");
-    return runtime.feedback.listGrouped(principal, data);
-  });
-
-export const resolveFeedbackFn = createServerFn({ method: "POST" })
-  .validator(validate(FeedbackResolveInputSchema.extend({ topic_key: EntityIdSchema })))
-  .handler(async ({ data: { topic_key, ...resolution } }) => {
-    const { runtime, principal } = await access("admin");
-    return runtime.feedback.resolve(principal, topic_key, resolution);
-  });
-
 // API keys (every account manages its own) -------------------------------------------------------
 
-export const listApiKeysFn = createServerFn({ method: "GET" }).handler(
-  async (): Promise<ApiKey[]> => {
+export const listApiKeysFn = createServerFn({ method: "GET" })
+  .validator(validate(z.undefined()))
+  .handler(async (): Promise<ApiKey[]> => {
     const { runtime, principal } = await access();
     return runtime.keys.list(principal);
-  },
-);
+  });
 
 export const createApiKeyFn = createServerFn({ method: "POST" })
   .validator(validate(CreateApiKeyInputSchema))

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { PlatformError } from "@pa/server/errors";
 import { limitRequestBody } from "srvx/body-limit";
 import { applySecurityHeaders, REQUEST_BODY_LIMIT } from "@pa/server/protocol";
-import { clientIp, parseTrustedProxies } from "@pa/server/trusted-proxies";
+import { peerAddress, clientIp, parseTrustedProxies } from "@pa/server/trusted-proxies";
 import handler from "@tanstack/react-start/server-entry";
 import type { ServerRequest } from "srvx";
 
@@ -18,14 +18,16 @@ export default {
         trustedProxies,
       );
     request.headers.delete("x-pa-peer-ip");
-    if (address) request.headers.set("x-pa-peer-ip", address);
+
     const requestId = randomUUID();
     let response: Response;
     try {
-      response = await handler.fetch(
-        limitRequestBody(request, REQUEST_BODY_LIMIT, {
-          createError: () => new PlatformError(413, "请求内容超过大小限制"),
-        }),
+      response = await peerAddress.run(address, () =>
+        handler.fetch(
+          limitRequestBody(request, REQUEST_BODY_LIMIT, {
+            createError: () => new PlatformError(413, "请求内容超过大小限制"),
+          }),
+        ),
       );
     } catch (error) {
       console.error("Request failed", requestId, error);

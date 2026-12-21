@@ -28,10 +28,6 @@ const CODES: Record<number, AppErrorCode> = {
   503: "SERVICE_UNAVAILABLE",
 };
 
-const diagnosticsOf = (
-  diagnostics: readonly { code: string; message: string; suggestion: string }[],
-) => diagnostics.map(({ code, message, suggestion }) => ({ code, message, suggestion }));
-
 /** Maps any request failure to its HTTP status and the console's error payload. */
 export function describeError(e: unknown): { status: number; error: AppErrorPayload } {
   if (e instanceof z.ZodError)
@@ -56,17 +52,17 @@ export function describeError(e: unknown): { status: number; error: AppErrorPayl
       error: {
         code: "VALIDATION_ERROR",
         message: "分析单元未通过内核校验",
-        diagnostics: diagnosticsOf(e.diagnostics),
+        diagnostics: e.diagnostics,
       },
     };
   if (e instanceof PlatformError)
     return {
       status: e.status,
       error: {
-        code: CODES[e.status] ?? "INTERNAL_ERROR",
+        code: e instanceof KernelRequestError ? e.code : (CODES[e.status] ?? "INTERNAL_ERROR"),
         message: e.message,
         ...(e instanceof KernelRequestError &&
-          e.diagnostics?.length && { diagnostics: diagnosticsOf(e.diagnostics) }),
+          e.diagnostics?.length && { diagnostics: e.diagnostics }),
       },
     };
   return { status: 500, error: { code: "INTERNAL_ERROR", message: "服务暂时不可用" } };

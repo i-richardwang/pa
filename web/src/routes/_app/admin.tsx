@@ -3,14 +3,12 @@ import type { ReactElement } from "react";
 import { AdminPage, type AdminTab, isAdminTab } from "#/features/admin";
 import {
   auditQueryOptions,
-  feedbackQueryOptions,
   governanceQueryOptions,
   orgDirectoryQueryOptions,
   termsQueryOptions,
   usersQueryOptions,
   workspaceQueryOptions,
 } from "#/queries";
-import { DEFAULT_PAGE_SIZE } from "#/ui/index";
 
 export type AdminSearch = { tab?: AdminTab };
 
@@ -41,18 +39,6 @@ export const Route = createFileRoute("/_app/admin")({
         break;
       case "terms":
         tasks.push(queryClient.prefetchQuery(termsQueryOptions));
-        break;
-      case "feedback":
-        tasks.push(
-          queryClient.prefetchQuery(
-            feedbackQueryOptions({
-              status: "open",
-              limit: DEFAULT_PAGE_SIZE,
-              offset: 0,
-              sort: "last_seen",
-            }),
-          ),
-        );
         break;
       case "audit":
         tasks.push(queryClient.prefetchQuery(auditQueryOptions()));

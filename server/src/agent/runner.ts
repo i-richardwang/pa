@@ -1,6 +1,7 @@
 import {
   agentHandoffPrompt,
-  CrystalAgentHandoffSchema,
+  agentHandoff,
+  OrgScopeSchema,
   type AgentCard,
   type AgentEvent,
   type AgentSessionRecord,
@@ -23,30 +24,30 @@ import { AgentSessionStore, type StoredAgentSession } from "./store.ts";
 
 export const DEFAULT_AGENT_MAX_STEPS = 10;
 const TITLE_LENGTH = 40;
-const CARD_UNAVAILABLE = "该卡片已过期，或当前权限与治理策略已不允许查看，请重新运行分析";
-const TURN_REDACTED = "当前账号权限或治理策略已变更，该历史回复已隐藏";
+const CARD_UNAVAILABLE = "无法在当前权限与治理策略下验证该卡片，请重新运行分析";
+const TURN_REDACTED = "无法在当前权限与治理策略下验证该历史回复，内容已隐藏";
 
 export const agentTurnInput = z.strictObject({
   session_id: z.uuid().optional(),
   message: z.string().trim().min(1).max(4000),
-  handoff: CrystalAgentHandoffSchema.optional(),
+  handoff: z
+    .strictObject({ run_id: z.string().min(1).max(200), org_override: OrgScopeSchema.optional() })
+    .optional(),
 });
 export type AgentTurnInput = z.input<typeof agentTurnInput>;
 
-export type ResolveAgentCard = (principal: Principal, runId: string) => Promise<CrystalBoxPayload>;
-export type SnapshotAgentViewer = (principal: Principal) => Promise<unknown>;
-export type VerifyAgentViewer = (principal: Principal, recorded: unknown) => Promise<boolean>;
-
+interface AgentContext {
+  viewer: unknown;
+  vintage: string;
+  covers: (recorded: unknown) => boolean;
+  verify: (cards: ReadonlyMap<string, Record<string, unknown>>, id: string) => CrystalBoxPayload;
+  resolveCard: (id: string, scope?: z.infer<typeof OrgScopeSchema>) => Promise<CrystalBoxPayload>;
+}
 export interface KernelAgentServiceOptions {
   surface: KernelToolSurface;
   provider: AgentModelProvider;
   db: SqliteDatabase;
-  /** Re-renders a run under the caller's live permissions and governance. */
-  resolveCard: ResolveAgentCard;
-  /** Captures the caller's live viewer snapshot when creating a session. */
-  snapshotViewer: SnapshotAgentViewer;
-  /** Verifies the caller's live permissions still cover a recorded session viewer snapshot. */
-  viewerCovers: VerifyAgentViewer;
+  agentContext: (p: Principal) => Promise<AgentContext>;
   maxSteps?: number;
   now?: () => Date;
 }
@@ -91,6 +92,40 @@ const withRunReference = (content: string, runIds: readonly string[]) =>
     .filter(Boolean)
     .join("\n\n");
 
+interface HistoryEntry {
+  id: number;
+  message: ProviderMessage;
+  summary: string;
+}
+
+/** Preserve the original goal and complete recent exchanges. Only verified tool identifiers
+ * may survive a trimmed answer, and remain dependencies of the new answer. */
+function historyWindow(entries: HistoryEntry[], budget = 48000) {
+  const goal = entries[0];
+  if (!goal) return [];
+  let remaining = budget - goal.message.content.length;
+  let start = entries.length;
+  while (start > 1) {
+    const last = entries[start - 1]!;
+    const paired =
+      last.message.role === "assistant" && start > 2 && entries[start - 2]?.message.role === "user";
+    const index = start - (paired ? 2 : 1);
+    const size =
+      last.message.content.length + (paired ? entries[index]!.message.content.length : 0);
+    if (size > remaining) break;
+    remaining -= size;
+    start = index;
+  }
+  const summaries: HistoryEntry[] = [];
+  for (let i = start - 1; i > 0 && remaining > 0; i--) {
+    const entry = entries[i]!;
+    if (!entry.summary || entry.summary.length > remaining) continue;
+    summaries.push({ ...entry, message: { role: "assistant", content: entry.summary } });
+    remaining -= entry.summary.length;
+  }
+  return [goal, ...summaries.reverse(), ...entries.slice(start)];
+}
+
 const sessionTitle = (message: string) => {
   const line = message.split("\n")[0]?.trim() ?? "";
   return [...line].length > TITLE_LENGTH ? `${[...line].slice(0, TITLE_LENGTH).join("")}…` : line;
@@ -99,24 +134,21 @@ const sessionTitle = (message: string) => {
 /**
  * The built-in web agent. It drives the same model-visible tools, with the same instructions and
  * the caller's own principal, as any external MCP agent; app-only tools and card payloads never
- * reach the model or the conversation log.
+ * reach the model.
  */
 export class KernelAgentService {
   private readonly surface: KernelToolSurface;
   private readonly provider: AgentModelProvider;
   private readonly store: AgentSessionStore;
-  private readonly resolveCard: ResolveAgentCard;
-  private readonly snapshotViewer: SnapshotAgentViewer;
-  private readonly viewerCovers: VerifyAgentViewer;
+  private readonly agentContext: KernelAgentServiceOptions["agentContext"];
+  private readonly active = new Set<string>();
   private readonly maxSteps: number;
 
   constructor(options: KernelAgentServiceOptions) {
     this.surface = options.surface;
     this.provider = options.provider;
     this.store = new AgentSessionStore(options.db, options.now);
-    this.resolveCard = options.resolveCard;
-    this.snapshotViewer = options.snapshotViewer;
-    this.viewerCovers = options.viewerCovers;
+    this.agentContext = options.agentContext;
     this.maxSteps = options.maxSteps ?? DEFAULT_AGENT_MAX_STEPS;
   }
 
@@ -133,7 +165,21 @@ export class KernelAgentService {
       return;
     }
     const { session_id, message, handoff } = parsed.data;
-    const currentViewerJson = JSON.stringify(await this.snapshotViewer(principal));
+    const live = await this.agentContext(principal);
+    const currentViewerJson = JSON.stringify(live.viewer);
+    let prompt = message;
+    if (handoff) {
+      try {
+        const payload = await live.resolveCard(handoff.run_id, handoff.org_override);
+        prompt += `\n\n${agentHandoffPrompt(agentHandoff(payload))}`;
+        if (handoff.org_override)
+          prompt += `\n本次组织筛选 org_scope：${JSON.stringify(handoff.org_override)}`;
+      } catch {
+        yield { type: "error", code: "HANDOFF_UNAVAILABLE", message: "卡片不可用，请重新运行分析" };
+        yield { type: "done", run_ids: [] };
+        return;
+      }
+    }
     const session = session_id
       ? this.store.findWithScope(principal.userId, session_id)
       : this.store.create(principal.userId, sessionTitle(message), currentViewerJson);
@@ -142,109 +188,130 @@ export class KernelAgentService {
       yield { type: "done", run_ids: [] };
       return;
     }
-    yield { type: "session", session_id: session.id, title: session.title };
-
-    const prior = session_id
-      ? await this.validatedTurns(principal, session)
-      : { ui: [], history: [], includedTurnIds: [] };
-    const visible = this.surface.modelToolsFor(principal);
-    const tools = new Map(visible.map((t) => [t.name, t]));
-    const providerTools = visible.map(providerTool);
-    const messages: ProviderMessage[] = [
-      { role: "system", content: this.surface.instructions },
-      ...prior.history,
-      { role: "user", content: handoff ? `${message}\n\n${agentHandoffPrompt(handoff)}` : message },
-    ];
-    const userTurnId = this.store.appendTurn(
-      principal.userId,
-      session.id,
-      "user",
-      message,
-      handoff ? [handoff.run_id] : [],
-      currentViewerJson,
-      prior.includedTurnIds,
-    );
-
+    if (this.active.has(session.id)) {
+      yield { type: "error", code: "SESSION_BUSY", message: "该会话正在生成回复，请稍后重试" };
+      yield { type: "done", run_ids: [] };
+      return;
+    }
     const runIds: string[] = [];
-    const presented = new Set<string>();
-    let text = "";
-
+    this.active.add(session.id);
     try {
-      let finished = false;
-      for (let step = 0; step < this.maxSteps && !finished; step++) {
-        signal?.throwIfAborted();
-        let stepText = "";
-        const calls: ProviderToolCall[] = [];
-        for await (const event of this.provider.streamTurn(
-          { messages, tools: providerTools },
-          signal,
-        )) {
-          if (event.type === "text_delta") {
-            stepText += event.delta;
-            text += event.delta;
-            yield event;
-          } else calls.push(event.call);
-        }
-        messages.push({
-          role: "assistant",
-          content: stepText,
-          ...(calls.length > 0 && { tool_calls: calls }),
-        });
-        finished = calls.length === 0;
-        for (const call of calls) {
-          const tool = tools.get(call.name);
-          const progress = {
-            type: "tool_status",
-            call_id: call.id,
-            tool: call.name,
-            title: tool?.title ?? call.name,
-          } as const;
-          yield { ...progress, status: "running" };
-          const outcome = tool
-            ? await tool.execute(principal, toolArguments(call.arguments))
-            : unavailableTool(call.name);
-          yield { ...progress, status: outcome.ok ? "succeeded" : "failed" };
-          const runId = runIdOf(outcome);
-          if (runId && !runIds.includes(runId)) runIds.push(runId);
-          if (outcome.ok)
-            for (const ref of outcome.referencedRuns ?? [])
-              if (!runIds.includes(ref)) runIds.push(ref);
-          if (runId && outcome.ok && tool?.card && outcome.payload !== undefined) {
-            presented.add(runId);
+      yield { type: "session", session_id: session.id, title: session.title };
 
-            yield { type: "card", run_id: runId, payload: outcome.payload as CrystalBoxPayload };
+      const prior = session_id
+        ? await this.validatedTurns(principal, session, live)
+        : { ui: [], history: [], includedTurnIds: [] };
+      const visible = this.surface.modelToolsFor(principal);
+      const tools = new Map(visible.map((t) => [t.name, t]));
+      const providerTools = visible.map(providerTool);
+      const messages: ProviderMessage[] = [
+        { role: "system", content: this.surface.instructions },
+        ...prior.history,
+        { role: "user", content: prompt },
+      ];
+      const userTurnId = this.store.appendTurn(
+        principal.userId,
+        session.id,
+        "user",
+        message,
+        [],
+        currentViewerJson,
+        prior.includedTurnIds,
+      );
+
+      const summaries: string[] = [];
+      const presented = new Set<string>();
+      let text = "";
+
+      try {
+        let finished = false;
+        for (let step = 0; step < this.maxSteps && !finished; step++) {
+          signal?.throwIfAborted();
+          let stepText = "";
+          const calls: ProviderToolCall[] = [];
+          for await (const event of this.provider.streamTurn(
+            { messages, tools: providerTools },
+            signal,
+          )) {
+            if (event.type === "text_delta") {
+              if (!stepText && text && event.delta) {
+                text += "\n\n";
+                yield { type: "text_delta", delta: "\n\n" };
+              }
+              stepText += event.delta;
+              text += event.delta;
+              yield event;
+            } else if (event.type === "tool_call") calls.push(event.call);
           }
           messages.push({
-            role: "tool",
-            tool_call_id: call.id,
-            content: outcome.ok ? outcome.text : JSON.stringify(outcome.error),
+            role: "assistant",
+            content: stepText,
+            ...(calls.length > 0 && { tool_calls: calls }),
           });
+          finished = calls.length === 0;
+          for (const call of calls) {
+            const tool = tools.get(call.name);
+            const progress = {
+              type: "tool_status",
+              call_id: call.id,
+              tool: call.name,
+              title: tool?.title ?? call.name,
+            } as const;
+            yield { ...progress, status: "running" };
+            const outcome = tool
+              ? await tool.execute(principal, toolArguments(call.arguments), signal)
+              : unavailableTool(call.name);
+            yield { ...progress, status: outcome.ok ? "succeeded" : "failed" };
+            if (outcome.ok)
+              for (const key of ["metric_id", "view_id", "board_id"]) {
+                const id = outcome.structured[key];
+                if (typeof id === "string") summaries.push(`${call.name} ${key}=${id}`);
+              }
+            const runId = runIdOf(outcome);
+            if (runId && !runIds.includes(runId)) runIds.push(runId);
+            if (outcome.ok)
+              for (const ref of outcome.referencedRuns ?? [])
+                if (!runIds.includes(ref)) runIds.push(ref);
+            if (runId && outcome.ok && tool?.card && outcome.payload !== undefined) {
+              presented.add(runId);
+
+              yield { type: "card", run_id: runId, payload: outcome.payload as CrystalBoxPayload };
+            }
+            messages.push({
+              role: "tool",
+              tool_call_id: call.id,
+              content: outcome.ok ? outcome.text : JSON.stringify(outcome.error),
+            });
+          }
         }
+        if (!finished)
+          yield {
+            type: "error",
+            code: "STEP_LIMIT",
+            message: `本轮已达到 ${this.maxSteps} 步上限，请缩小问题范围后继续`,
+          };
+      } catch (error) {
+        yield signal?.aborted
+          ? { type: "error", code: "ABORTED", message: "已停止生成" }
+          : error instanceof AgentProviderError
+            ? { type: "error", code: error.code, message: error.message }
+            : { type: "error", code: "AGENT_ERROR", message: "智能体运行失败，请稍后重试" };
+      } finally {
+        if (text || runIds.length || summaries.length)
+          this.store.appendTurn(
+            principal.userId,
+            session.id,
+            "assistant",
+            text,
+            handoff ? [...new Set([...runIds, handoff.run_id])] : runIds,
+            currentViewerJson,
+            [...prior.includedTurnIds, userTurnId],
+            presented,
+            summaries.join(", ").slice(0, 1000),
+          );
       }
-      if (!finished)
-        yield {
-          type: "error",
-          code: "STEP_LIMIT",
-          message: `本轮已达到 ${this.maxSteps} 步上限，请缩小问题范围后继续`,
-        };
-    } catch (error) {
-      yield signal?.aborted
-        ? { type: "error", code: "ABORTED", message: "已停止生成" }
-        : error instanceof AgentProviderError
-          ? { type: "error", code: error.code, message: error.message }
-          : { type: "error", code: "AGENT_ERROR", message: "智能体运行失败，请稍后重试" };
     } finally {
-      if (text || runIds.length)
-        this.store.appendTurn(
-          principal.userId,
-          session.id,
-          "assistant",
-          text,
-          runIds,
-          currentViewerJson,
-          [...prior.includedTurnIds, userTurnId],
-          presented,
-        );
+      this.active.delete(session.id);
     }
     yield { type: "done", session_id: session.id, run_ids: runIds };
   }
@@ -258,7 +325,11 @@ export class KernelAgentService {
     const session = this.store.findWithScope(principal.userId, sessionId);
     if (!session) return undefined;
     const { viewer_json: _, ...publicSession } = session;
-    const { ui } = await this.validatedTurns(principal, session);
+    const { ui } = await this.validatedTurns(
+      principal,
+      session,
+      await this.agentContext(principal),
+    );
     return { ...publicSession, turns: ui };
   }
 
@@ -276,21 +347,14 @@ export class KernelAgentService {
   private async validatedTurns(
     principal: Principal,
     session: StoredAgentSession,
+    live: AgentContext,
   ): Promise<{ ui: AgentTurnView[]; history: ProviderMessage[]; includedTurnIds: number[] }> {
     const rawTurns = this.store.turns(principal.userId, session.id);
-    const resolvedCards = new Map<string, AgentCard>();
-    const cardFor = async (runId: string): Promise<AgentCard> => {
-      const cached = resolvedCards.get(runId);
-      if (cached) return cached;
-      const card = await this.card(principal, runId);
-      resolvedCards.set(runId, card);
-      return card;
-    };
-
+    const snapshots = this.store.cards(principal.userId, session.id);
     const clean = new Set<number>();
     let legacyTainted = false;
     const ui: AgentTurnView[] = [];
-    const historyEntries: { id: number; message: ProviderMessage }[] = [];
+    const historyEntries: HistoryEntry[] = [];
     for (const turn of rawTurns) {
       // Post-0011 turns carry exact DAG dependencies; pre-0011 turns (null `context_turn_ids`)
       // cannot prove branch provenance across rejoins and therefore stay monotonically fail-closed
@@ -300,13 +364,23 @@ export class KernelAgentService {
           ? turn.context_turn_ids.every((id) => clean.has(id))
           : !legacyTainted;
       const scopeJson = turn.viewer_json ?? session.viewer_json;
-      const scopeOk =
-        depsOk && scopeJson !== null && (await this.viewerCovers(principal, scopeJson));
+      const scopeOk = depsOk && scopeJson !== null && live.covers(scopeJson);
       const cards: AgentCard[] = [];
       let cardsOk = scopeOk;
       if (cardsOk && turn.run_ids.length > 0) {
         for (const id of turn.run_ids) {
-          const card = await cardFor(id);
+          let card: AgentCard;
+          try {
+            const payload = live.verify(snapshots.get(turn.id) ?? new Map(), id);
+            card = {
+              run_id: id,
+              payload,
+              unavailable: false,
+              ...(payload.publication_version !== live.vintage && { stale_publication: true }),
+            };
+          } catch {
+            card = { run_id: id, unavailable: true, reason: CARD_UNAVAILABLE };
+          }
           if (turn.card_ids.includes(id)) cards.push(card);
           if (card.unavailable) cardsOk = false;
         }
@@ -315,7 +389,7 @@ export class KernelAgentService {
         run_ids,
         card_ids,
         viewer_json: _,
-        context_turn_id: __,
+        tool_summary,
         context_turn_ids: ___,
         ...base
       } = turn;
@@ -344,28 +418,20 @@ export class KernelAgentService {
       }
       clean.add(turn.id);
       ui.push({ ...base, cards });
-      if (turn.content || run_ids.length)
+      if (turn.content || run_ids.length || tool_summary)
         historyEntries.push({
           id: turn.id,
-          message: { role: turn.role, content: withRunReference(turn.content, run_ids) },
+          summary: withRunReference(tool_summary, run_ids),
+          message: {
+            role: turn.role,
+            content: withRunReference(
+              [turn.content, tool_summary].filter(Boolean).join("\n"),
+              run_ids,
+            ),
+          },
         });
     }
-    return {
-      ui,
-      history: historyEntries.map((entry) => entry.message),
-      includedTurnIds: historyEntries.map((entry) => entry.id),
-    };
-  }
-
-  private async card(principal: Principal, runId: string): Promise<AgentCard> {
-    try {
-      return {
-        run_id: runId,
-        unavailable: false,
-        payload: await this.resolveCard(principal, runId),
-      };
-    } catch {
-      return { run_id: runId, unavailable: true, reason: CARD_UNAVAILABLE };
-    }
+    const chosen = historyWindow(historyEntries);
+    return { ui, history: chosen.map((e) => e.message), includedTurnIds: chosen.map((e) => e.id) };
   }
 }

@@ -1,5 +1,7 @@
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
+  cloneFreezeBoardFn,
+  batchUpgradeBoardFn,
   archiveBoardFn,
   type BoardCreateInput,
   compareTileDriftFn,
@@ -116,5 +118,27 @@ export function tileDriftQueryOptions(boardId: string, tileId: string) {
     gcTime: 0,
     queryFn: ({ signal }) =>
       compareTileDriftFn({ data: { board_id: boardId, tile_id: tileId }, signal }),
+  });
+}
+
+export function useCloneFreezeBoardMutation() {
+  return useBoardMutation(
+    (data: Parameters<typeof cloneFreezeBoardFn>[0]["data"]) => cloneFreezeBoardFn({ data }),
+    { repinsTiles: false, invalidatesArtifacts: true },
+  );
+}
+export function useBatchUpgradeBoardMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => batchUpgradeBoardFn({ data: { id } }),
+    onSuccess: (_, id) =>
+      Promise.all(
+        [
+          queryKeys.boards.lists,
+          queryKeys.boards.detail(id),
+          tileRuns(id),
+          queryKeys.artifacts.all,
+        ].map((queryKey) => client.invalidateQueries({ queryKey })),
+      ),
   });
 }

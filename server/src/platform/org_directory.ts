@@ -19,7 +19,7 @@ function publicLabel(
   source: Catalog["sources"][string],
   policy: GovernancePolicy,
 ): string | undefined {
-  const label = source.org_scope?.dept_label_column;
+  const label = source.org_scope?.dept_label_column ?? "department_name";
   if (!label) return undefined;
   const column = source.columns[label];
   const governed = policy.sources[source.id]?.columns[label];
@@ -34,7 +34,7 @@ function publicLabel(
  * never reveal an organization or subtree outside the caller's grant.
  */
 export class KernelOrgDirectory {
-  /** Department id to every canonical `/id1/id2/` path it was observed under. */
+  /** Department grants resolve only to the most recently observed canonical path. */
   readonly deptPathIndex: ReadonlyMap<string, string[]>;
   /** Canonical `/id1/id2/` path to every organization observed within its subtree (empty string marks null). */
   readonly orgsByDeptPath: ReadonlyMap<string, ReadonlySet<string>>;
@@ -42,14 +42,20 @@ export class KernelOrgDirectory {
 
   private constructor(observations: readonly Observation[]) {
     this.observations = observations;
-    const paths = new Map<string, Set<string>>();
+    const paths = new Map<string, string[]>();
     const pathOrgs = new Map<string, Set<string>>();
-    for (const o of observations) {
-      if (o.department_id && o.department_id_path)
-        paths.set(
-          o.department_id,
-          (paths.get(o.department_id) ?? new Set()).add(o.department_id_path),
-        );
+    for (const o of [...observations].sort(
+      (a, b) =>
+        compare(b.last_seen, a.last_seen) ||
+        compare(a.department_id_path ?? "", b.department_id_path ?? ""),
+    )) {
+      if (
+        o.department_id &&
+        o.department_id_path &&
+        /^\/(?:[^/]+\/)+$/.test(o.department_id_path) &&
+        !paths.has(o.department_id)
+      )
+        paths.set(o.department_id, [o.department_id_path]);
       if (o.department_id_path?.startsWith("/")) {
         const org = o.organization ?? "";
         const path = o.department_id_path;
@@ -63,7 +69,7 @@ export class KernelOrgDirectory {
         }
       }
     }
-    this.deptPathIndex = new Map([...paths].map(([id, set]) => [id, [...set].sort(compare)]));
+    this.deptPathIndex = paths;
     this.orgsByDeptPath = pathOrgs;
   }
 
@@ -141,7 +147,10 @@ export class KernelOrgDirectory {
       ),
     );
     const latestFirst = seen
-      .filter((o) => o.department_id && o.department_id_path)
+      .filter(
+        (o) =>
+          o.department_id && this.deptPathIndex.get(o.department_id)?.[0] === o.department_id_path,
+      )
       .sort(
         (a, b) =>
           compare(b.last_seen, a.last_seen) ||

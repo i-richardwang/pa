@@ -1,3 +1,4 @@
+import { KernelStore } from "../src/kernel/store.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -504,7 +505,7 @@ test("historical standalone console drafts replay without registering implicit p
       await service.runAlgebraicQuery(admin, { ...query, metrics: [metric.metric_id] }),
     ).payload;
     // 模拟仅在 kernel_run 保存图、没有 view_spec 或独立指标的历史草稿。
-    const { unit } = service.store.getRun(admin, original.run_id);
+    const { unit } = new KernelStore(db).getRun(admin, original.run_id);
     const digest = logicDigest(unit, new UnitRegistry(), defineCatalog(CATALOG));
     db.prepare(
       "UPDATE kernel_run SET mode='compose', view_spec_json=NULL, payload_json=json_remove(payload_json,'$.view_spec'), governance_json=json_set(governance_json,'$.logic_digest',?) WHERE id=?",
@@ -963,7 +964,7 @@ test("fixed grouping, self-healing from and peer labels describe the actual comp
   }));
 
 test("stored comparisons revalidate both live grants and reject cyclic references", () =>
-  withKernel(async ({ service }) => {
+  withKernel(async ({ service, db }) => {
     const scope = { kind: "scoped" as const, organizations: ["Org A"] };
     const restricted = { ...admin, orgScope: scope };
     const allowed = success(
@@ -990,7 +991,7 @@ test("stored comparisons revalidate both live grants and reject cyclic reference
       service.runAlgebraicQuery(restricted, { from: payload.run_id }),
       KernelRequestError,
     );
-    service.store.attachComparison(admin.userId, stored.comparison!.reference_run_id, {
+    new KernelStore(db).attachComparison(admin.userId, stored.comparison!.reference_run_id, {
       ...stored.comparison!,
       reference_run_id: payload.run_id,
     });

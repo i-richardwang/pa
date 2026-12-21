@@ -418,20 +418,28 @@ const principal = (
   ...rest,
 });
 export const PRINCIPALS = {
-  admin: principal("admin", { role: "admin", orgScope: all, sensitiveScopes: [] }),
+  admin: principal("admin", {
+    role: "admin",
+    allowDrilldown: true,
+    orgScope: all,
+    sensitiveScopes: [],
+  }),
   analystA: principal("analyst_a", {
     role: "analyst",
     orgScope: { kind: "scoped", organizations: ["Org A"] },
+    allowDrilldown: false,
     sensitiveScopes: [],
   }),
   detailD11: principal("detail_d11", {
     role: "analyst",
     orgScope: { kind: "scoped", department_ids: ["D11"] },
-    sensitiveScopes: ["restricted_detail"],
+    allowDrilldown: true,
+    sensitiveScopes: [],
   }),
   viewerB: principal("viewer_b", {
     role: "viewer",
     orgScope: { kind: "scoped", organizations: ["Org B"] },
+    allowDrilldown: false,
     sensitiveScopes: [],
   }),
 };
@@ -442,18 +450,27 @@ export const DEPT_PATHS: ReadonlyMap<string, string[]> = new Map([
   ["D21", ["/1/20/21/"]],
 ]);
 
-async function writeParquet(dir: string): Promise<void> {
+async function writeParquet(dir: string, marks?: Record<string, string>): Promise<void> {
   const instance = await DuckDBInstance.create(":memory:");
   const conn = await instance.connect();
   try {
     for (const [name, table] of Object.entries(TABLES)) {
+      const rows =
+        marks?.[name] === "2026-12" && ["staff", "survival"].includes(name)
+          ? [
+              ...table.rows,
+              ...table.rows
+                .filter((r) => r[0] === "2026-11-01")
+                .map((r) => ["2026-12-01", ...r.slice(1)]),
+            ]
+          : table.rows;
       const columns = table.columns.split(", ");
       const projection = columns
         .map((c) => (DATE_COLUMNS.has(c) ? `CAST(${c} AS DATE) AS ${c}` : c))
         .join(", ");
       const path = join(dir, `${name}.parquet`).replaceAll("'", "''");
       await conn.run(
-        `COPY (SELECT ${projection} FROM (VALUES ${values(table.rows)}) AS t(${table.columns})) TO '${path}' (FORMAT parquet)`,
+        `COPY (SELECT ${projection} FROM (VALUES ${values(rows)}) AS t(${table.columns})) TO '${path}' (FORMAT parquet)`,
       );
     }
   } finally {
@@ -505,7 +522,7 @@ export async function withKernel(
   const publish = async (vintage: string, extra: PublishExtra = {}) => {
     const versionDir = join(dataDir, "versions", vintage);
     await mkdir(versionDir, { recursive: true });
-    await writeParquet(versionDir);
+    await writeParquet(versionDir, extra.watermarks);
     await writeFile(
       join(versionDir, "manifest.json"),
       JSON.stringify(MANIFEST(vintage, extra.watermarks)),

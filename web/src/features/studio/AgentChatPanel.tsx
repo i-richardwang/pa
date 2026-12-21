@@ -1,3 +1,4 @@
+import { handoffRequest } from "./studio_model";
 import type { AgentEvent, CrystalAgentHandoff, CrystalBoxPayload } from "@pa/kernel/protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -54,6 +55,7 @@ export function AgentChatPanel({
   sessionId,
   onSessionChange,
   onCard,
+  orgOverride,
   handoff,
   onHandoffClear,
   draft,
@@ -62,6 +64,7 @@ export function AgentChatPanel({
   sessionId: string | undefined;
   onSessionChange: (id: string | undefined) => void;
   onCard: (payload: CrystalBoxPayload) => void;
+  orgOverride?: import("@pa/kernel/protocol").OrgScope;
   handoff: CrystalAgentHandoff | null;
   onHandoffClear: () => void;
   draft: string;
@@ -158,7 +161,7 @@ export function AgentChatPanel({
         {
           ...(sessionId && { session_id: sessionId }),
           message: text,
-          ...(usedHandoff && { handoff: usedHandoff }),
+          ...(usedHandoff && { handoff: handoffRequest(usedHandoff.run_id, orgOverride) }),
         },
         {
           signal: controller.signal,
@@ -396,6 +399,7 @@ function ChatTurnView({
             variant="secondary"
           >
             查看卡片：{card.payload.title}
+            {card.stale_publication && "（数据版本已更新）"}
           </Button>
         ) : (
           <p className="text-secondary text-2xs" key={card.run_id}>

@@ -1,8 +1,4 @@
-import {
-  type AgentEvent,
-  type CrystalAgentHandoff,
-  CrystalBoxPayloadSchema,
-} from "@pa/kernel/protocol";
+import { type AgentEvent, type OrgScope, CrystalBoxPayloadSchema } from "@pa/kernel/protocol";
 import { z } from "zod";
 import { AppClientError, parseAppErrorPayload } from "./errors";
 
@@ -11,7 +7,7 @@ export const AGENT_STREAM_PATH = "/api/agent/stream";
 export type AgentTurnRequest = {
   session_id?: string;
   message: string;
-  handoff?: CrystalAgentHandoff;
+  handoff?: { run_id: string; org_override?: OrgScope };
 };
 
 const AgentEventSchema: z.ZodType<AgentEvent> = z.discriminatedUnion("type", [

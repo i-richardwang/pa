@@ -1,4 +1,4 @@
-import type { AdminUsersListQuery, FeedbackListQuery } from "@pa/kernel/protocol";
+import type { AdminUsersListQuery } from "@pa/kernel/protocol";
 import type { DefaultOptions } from "@tanstack/react-query";
 import type { AuditOverviewQuery, BoardListInput } from "#/functions";
 import { normalizeAppError } from "#/lib/errors";
@@ -26,6 +26,8 @@ export const queryKeys = {
     ["oauth-client", clientId, oauthQuery] as const,
   studio: ["studio"] as const,
   units: ["units"] as const,
+  personalMetrics: ["personal-metrics"] as const,
+  metric: (id: string, version?: string) => ["units", id, version] as const,
   officialViews: ["official-views"] as const,
   dimensionValues: (sourceIds: readonly string[], column: string, orgKey: string) =>
     ["dimension-values", [...sourceIds].sort().join(","), column, orgKey] as const,
@@ -56,9 +58,5 @@ export const queryKeys = {
   governance: ["governance"] as const,
   audit: (params?: AuditOverviewQuery) => ["audit", params ?? {}] as const,
   terms: ["terms"] as const,
-  feedback: {
-    all: ["feedback"] as const,
-    list: (params?: FeedbackListQuery) => ["feedback", "list", params ?? {}] as const,
-  },
   apiKeys: ["api-keys"] as const,
 } as const;

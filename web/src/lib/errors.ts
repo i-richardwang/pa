@@ -7,6 +7,9 @@ import {
 export type { AppErrorCode, AppErrorPayload };
 
 const CODE_TO_STATUS: Record<AppErrorCode, number> = {
+  PII_UNAUTHORIZED: 403,
+  STALE_PUBLICATION: 409,
+  KERNEL_DIAGNOSTICS: 422,
   VALIDATION_ERROR: 400,
   UNAUTHORIZED: 401,
   FORBIDDEN: 403,

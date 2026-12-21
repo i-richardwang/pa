@@ -1,4 +1,4 @@
-import type { AdminUsersListQuery, FeedbackListQuery } from "@pa/kernel/protocol";
+import type { AdminUsersListQuery } from "@pa/kernel/protocol";
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   type AuditOverviewQuery,
@@ -9,15 +9,12 @@ import {
   getAuditOverviewFn,
   getGovernanceInfoFn,
   listApiKeysFn,
-  listFeedbackFn,
   listTermsFn,
   listUsersFn,
   resetUserPasswordFn,
-  resolveFeedbackFn,
   revokeApiKeyFn,
   setTermArchivedFn,
   setUserBannedFn,
-  submitFeedbackFn,
   updateTermFn,
   updateUserAuthFn,
 } from "#/functions";
@@ -99,7 +96,6 @@ function useTermsMutation<T, R>(run: (input: T) => Promise<R>) {
     mutationFn: run,
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.terms });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.feedback.all });
     },
   });
 }
@@ -116,33 +112,6 @@ export function useSetTermArchivedMutation() {
   return useTermsMutation((input: Input<typeof setTermArchivedFn>) =>
     setTermArchivedFn({ data: input }),
   );
-}
-
-export function feedbackQueryOptions(params?: FeedbackListQuery) {
-  return queryOptions({
-    queryKey: queryKeys.feedback.list(params),
-    queryFn: ({ signal }) => listFeedbackFn({ data: params, signal }),
-  });
-}
-
-export function useSubmitFeedbackMutation() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (input: Input<typeof submitFeedbackFn>) => submitFeedbackFn({ data: input }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.feedback.all });
-    },
-  });
-}
-
-export function useResolveFeedbackMutation() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (input: Input<typeof resolveFeedbackFn>) => resolveFeedbackFn({ data: input }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.feedback.all });
-    },
-  });
 }
 
 export const apiKeysQueryOptions = queryOptions({

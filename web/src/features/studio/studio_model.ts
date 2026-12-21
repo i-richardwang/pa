@@ -103,7 +103,12 @@ export function orgOverrideLabel(scope: OrgScope | null): string {
 }
 
 export type ChatTool = { call_id: string; title: string; status: AgentToolStatus };
-export type ChatCard = { run_id: string; payload: CrystalBoxPayload | null; reason?: string };
+export type ChatCard = {
+  run_id: string;
+  payload: CrystalBoxPayload | null;
+  stale_publication?: boolean;
+  reason?: string;
+};
 export type ChatTurn = {
   key: string;
   role: "user" | "assistant";
@@ -170,7 +175,11 @@ export function turnsFromSession(session: AgentSessionView): ChatTurn[] {
     cards: turn.cards.map((card) =>
       card.unavailable
         ? { run_id: card.run_id, payload: null, reason: card.reason }
-        : { run_id: card.run_id, payload: card.payload },
+        : {
+            run_id: card.run_id,
+            payload: card.payload,
+            ...(card.stale_publication && { stale_publication: true }),
+          },
     ),
     redacted: Boolean(turn.redacted),
   }));
@@ -405,4 +414,8 @@ export function parseLiftParamDrafts(
     });
   }
   return { ok: true, value: parsed };
+}
+
+export function handoffRequest(run_id: string, org_override?: OrgScope) {
+  return { run_id, ...(org_override && { org_override }) };
 }

@@ -173,10 +173,7 @@ test("the kernel governance directory serves account services without the semant
   withKernel(async ({ service }) => {
     await service.getOrgDirectory(admin);
     const governance = service.governance();
-    assert.deepEqual(governance.sensitiveDomains(), [
-      { id: "restricted_perf" },
-      { id: "restricted_detail", allowed_roles: ["analyst", "admin"] },
-    ]);
+    assert.deepEqual(governance.sensitiveDomains(), [{ id: "restricted_perf" }]);
     for (const id of ["staff", "pulse", "score", "headcount_by_org"])
       assert.equal(governance.hasPublicMember(id), true, id);
     for (const id of ["employee_name", "perf_rating", "missing_member"])

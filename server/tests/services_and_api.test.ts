@@ -5,19 +5,17 @@ import { APIError } from "better-auth";
 import { readConfig } from "../src/config.ts";
 import { localAdmin, openAuth, resolvePrincipalFromUser } from "../src/core/auth.ts";
 import { describeError } from "../src/core/contracts.ts";
-import { createFeedbackService } from "../src/core/feedback_service.ts";
 import { createPlatformServices } from "../src/core/services.ts";
+import { AuditService } from "../src/kernel/audit_service.ts";
+import { KernelStore } from "../src/kernel/store.ts";
 import { kernelErrors } from "../src/kernel/errors.ts";
 import {
   ConflictError,
   ForbiddenError,
   NotFoundError,
   PlatformError,
-  ValidationError,
 } from "../src/platform/errors.ts";
 import type { Principal } from "../src/platform/principal.ts";
-import { migrateDatabase } from "../src/storage/migrator.ts";
-import { openSqlite } from "../src/storage/sqlite.ts";
 import { CATALOG, PRINCIPALS, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
 
 const { admin, analystA, viewerB } = PRINCIPALS;
@@ -46,9 +44,44 @@ test("user administration validates grants against live kernel governance", () =
         name: "Analyst",
         email: "analyst@example.com",
         banned: false,
+        allowDrilldown: false,
+        implicit_all_sensitivities: false,
         role: "analyst",
         orgScope: { kind: "scoped", organizations: ["Org A"] },
         sensitiveScopes: ["restricted_perf"],
+      });
+      for (const scope of [{ organizations: ["Unknown"] }, { department_ids: ["D999"] }]) {
+        await assert.rejects(
+          users.updateAuthorization(localAdmin, created.id, {
+            role: "analyst",
+            orgScope: { kind: "scoped", ...scope },
+            sensitiveScopes: [],
+          }),
+          (e) => e instanceof PlatformError && e.status === 400 && /未知/.test(e.message),
+        );
+      }
+      const canonical = await users.updateAuthorization(localAdmin, created.id, {
+        role: "admin",
+        orgScope: { kind: "all" },
+        sensitiveScopes: [],
+        allowDrilldown: false,
+      });
+      assert.equal(canonical.implicit_all_sensitivities, true);
+      assert.ok(canonical.allowDrilldown);
+      assert.deepEqual(canonical.sensitiveScopes, ["restricted_perf"]);
+      const store = new KernelStore(db);
+      const audit = new AuditService(store, () => new Date(), accounts.db);
+      for (const action of ["inspect_records", "query"])
+        store.audit({ user_id: created.id, action, outcome: "ok" });
+      const entries = audit.getAuditOverview(localAdmin, { pii_only: true, user_id: created.id });
+      assert.equal(entries.recent.length, 1);
+      assert.equal(entries.recent[0]?.action, "inspect_records");
+      assert.equal(entries.recent[0]?.user_name, created.name);
+      assert.equal(entries.by_user[0]?.user_email, created.email);
+      await users.updateAuthorization(localAdmin, created.id, {
+        role: "analyst",
+        orgScope: created.orgScope,
+        sensitiveScopes: created.sensitiveScopes,
       });
       // Sensitivity grants must name a domain the live policy declares.
       await assert.rejects(
@@ -105,6 +138,8 @@ test("user administration validates grants against live kernel governance", () =
           sensitiveScopes: ["restricted_perf"],
         }),
         {
+          allowDrilldown: false,
+          implicit_all_sensitivities: false,
           role: "analyst",
           orgScope: { kind: "scoped", department_ids: ["D11"] },
           sensitiveScopes: ["restricted_perf"],
@@ -127,7 +162,6 @@ test("user administration validates grants against live kernel governance", () =
       );
       await assert.rejects(users.resetPassword(localAdmin, viewer.id, "short"));
 
-      // `restricted_detail` is grantable to analysts/admins (enabling drilldown) but never viewers.
       await assert.rejects(
         users.create(localAdmin, {
           name: "ViewerDetail",
@@ -135,9 +169,9 @@ test("user administration validates grants against live kernel governance", () =
           password,
           role: "viewer",
           orgScope: { kind: "scoped", organizations: ["Org A"] },
-          sensitiveScopes: ["restricted_detail"],
+          allowDrilldown: true,
         }),
-        /敏感数据范围无效或当前角色不可授予/,
+        /实名明细权限/,
       );
       const detailAnalyst = await users.create(localAdmin, {
         name: "DetailAnalyst",
@@ -145,9 +179,10 @@ test("user administration validates grants against live kernel governance", () =
         password,
         role: "analyst",
         orgScope: { kind: "scoped", organizations: ["Org A"] },
-        sensitiveScopes: ["restricted_detail"],
+        allowDrilldown: true,
       });
-      assert.deepEqual(detailAnalyst.sensitiveScopes, ["restricted_detail"]);
+      assert.deepEqual(detailAnalyst.sensitiveScopes, []);
+      assert.equal(detailAnalyst.allowDrilldown, true);
       const analystPrincipal = resolvePrincipalFromUser(
         db,
         { id: detailAnalyst.id, name: detailAnalyst.name, email: detailAnalyst.email },
@@ -174,7 +209,7 @@ test("user administration validates grants against live kernel governance", () =
 
 test("glossary terms link only public kernel members and follow live governance", () =>
   withKernel(async ({ db, service, publish }) => {
-    const { terms, feedback } = createPlatformServices(db, service.governance());
+    const { terms } = createPlatformServices(db, service.governance());
     const term = terms.create(admin, {
       name: "在职人数",
       definition: "月末在职正式员工人数",
@@ -214,17 +249,6 @@ test("glossary terms link only public kernel members and follow live governance"
     assert.equal(terms.restore(admin, other.id).archived_at, null);
     assert.throws(() => terms.archive(admin, "missing"), NotFoundError);
 
-    // A term created from a feedback topic accepts that topic with the term name as the note.
-    feedback.submit(viewerB, { ask: "  离职率  口径 " });
-    feedback.submit(analystA, { ask: "离职率 口径" });
-    terms.create(admin, {
-      name: "离职率",
-      definition: "期间离职人数",
-      feedback_topic_key: "离职率 口径",
-    });
-    const [accepted] = feedback.listGrouped(admin, { status: "accepted" }).groups;
-    assert.deepEqual([accepted?.count, accepted?.note], [2, "离职率"]);
-
     // Withdrawing a column from the next publication marks the link offline without deleting it.
     const { job_level: _, ...staffColumns } = CATALOG.sources.staff.columns;
     await publish(VINTAGE_2, {
@@ -244,75 +268,6 @@ test("glossary terms link only public kernel members and follow live governance"
       /只能关联当前公开的数据源、字段或官方认证指标/,
     );
   }));
-
-test("feedback normalizes topics, groups callers and resolves open topics only", async () => {
-  const db = await openSqlite(":memory:");
-  const auth = await openSqlite(":memory:");
-  try {
-    await migrateDatabase(db);
-    auth.exec(`CREATE TABLE "user" (id TEXT, name TEXT, email TEXT);
-      INSERT INTO "user" VALUES ('admin','Admin','admin@example.org'), ('viewer_b','Viewer','viewer@example.org');`);
-    const queries: string[] = [];
-    const s = createFeedbackService(db, {
-      prepare(sql) {
-        queries.push(sql);
-        return auth.prepare(sql);
-      },
-      exec: auth.exec.bind(auth),
-      close: auth.close.bind(auth),
-    });
-    assert.throws(() => s.submit(admin, { ask: "ﬃ".repeat(101) }), ValidationError);
-    assert.deepEqual(
-      { ...(db.prepare("SELECT count(*) AS n FROM feedback").get() as object) },
-      { n: 0 },
-    );
-    const oldest = s.submit(viewerB, { ask: "Shared topic", detail: "old" });
-    const recent = Array.from({ length: 24 }, (_, i) =>
-      s.submit(admin, { ask: " shared   topic ", detail: String(i) }),
-    );
-    s.submit(viewerB, { ask: "Another topic" });
-    const { groups, total } = s.listGrouped(admin, { sort: "count" });
-    assert.equal(total, 2);
-    assert.equal(groups[0]?.count, 25);
-    assert.equal(groups[0]?.topic_key, oldest.topic_key);
-    assert.deepEqual(
-      groups[0]?.entries.map((r) => r.id),
-      recent
-        .slice(-20)
-        .reverse()
-        .map((r) => r.id),
-    );
-    assert.deepEqual(
-      groups[0]?.callers.map((p) => p.user_id),
-      ["admin", "viewer_b"],
-    );
-    assert.equal(queries.length, 1);
-    assert.match(queries[0] ?? "", /WHERE id IN/);
-    assert.throws(() => s.listGrouped(viewerB), ForbiddenError);
-
-    assert.deepEqual(
-      s.resolve(admin, "SHARED TOPIC", { status: "rejected", note: "Out of scope" }),
-      {
-        status: "rejected",
-        count: 25,
-      },
-    );
-    assert.throws(() => s.resolve(admin, "shared topic", { status: "accepted" }), NotFoundError);
-    const open = s.listGrouped(admin, { status: "open" });
-    assert.deepEqual(
-      open.groups.map((g) => g.topic_key),
-      ["another topic"],
-    );
-    const page = s.listGrouped(admin, { sort: "status", order: "asc", offset: 1, limit: 1 });
-    assert.deepEqual(
-      [page.total, page.limit, page.offset, page.groups[0]?.status],
-      [2, 1, 1, "rejected"],
-    );
-  } finally {
-    auth.close();
-    db.close();
-  }
-});
 
 test("the kernel audit overview aggregates executions per user and action for admins only", () =>
   withKernel(async ({ service }) => {
@@ -388,7 +343,9 @@ test("describeError maps validation, auth, kernel and platform failures to conso
     error: {
       code: "FORBIDDEN",
       message: "无权访问",
-      diagnostics: [{ code: "PII_UNAUTHORIZED", message: "超出组织范围", suggestion: "核对权限" }],
+      diagnostics: [
+        { code: "PII_UNAUTHORIZED", node_id: "", message: "超出组织范围", suggestion: "核对权限" },
+      ],
     },
   });
   assert.deepEqual(describeError(new PlatformError(503, "未配置模型")), {

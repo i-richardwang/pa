@@ -8,7 +8,7 @@ import { getMigrations } from "better-auth/db/migration";
 import { readConfig } from "../src/config.ts";
 import { openAuth } from "../src/core/auth.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
-import { openSqlite } from "../src/storage/sqlite.ts";
+import { openSqlite, transaction } from "../src/storage/sqlite.ts";
 import { clientIp } from "../src/trusted_proxies.ts";
 
 async function temporary(fn: (dir: string) => Promise<void>) {
@@ -24,7 +24,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     const path = join(dir, "app.db");
     let db = await openSqlite(path);
     try {
-      assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+      assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
       db.exec(
         "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','analyst','[]')",
       );
@@ -42,10 +42,10 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
       await writeFile(
-        join(migrations, "0013_fixture.sql"),
+        join(migrations, "0014_fixture.sql"),
         "CREATE INDEX user_role ON user_authorization(role);",
       );
-      assert.deepEqual(await migrateDatabase(db, migrations), [13]);
+      assert.deepEqual(await migrateDatabase(db, migrations), [14]);
       assert.equal(
         (
           db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='analyst'").get() as {
@@ -55,7 +55,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         1,
       );
       await writeFile(
-        join(migrations, "0014_fixture.sql"),
+        join(migrations, "0015_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
       );
       await assert.rejects(migrateDatabase(db, migrations));
@@ -63,7 +63,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
         0,
       );
-      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 13);
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 14);
     } finally {
       db.close();
     }
@@ -151,7 +151,9 @@ test("0012 upgrades populated 0011 runs and artifacts and validates view JSON", 
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, {
         recursive: true,
-        filter: (path) => !path.endsWith("0012_view_specs.sql"),
+        filter: (path) =>
+          !path.endsWith("0012_view_specs.sql") &&
+          !path.endsWith("0013_purify_storage_and_agent_cards.sql"),
       });
       assert.equal((await migrateDatabase(db, migrations)).at(-1), 11);
       db.exec(`INSERT INTO kernel_run(id,user_id,mode,trust_badge,unit_id,unit_version,publication_version,unit_json,clock_json,params_json,payload_json,expires_at,viewer_json,governance_json)
@@ -162,7 +164,7 @@ test("0012 upgrades populated 0011 runs and artifacts and validates view JSON", 
           (table) => db.prepare(`SELECT * FROM ${table}`).get() as Record<string, unknown>,
         );
       const before = snapshot();
-      assert.deepEqual(await migrateDatabase(db), [12]);
+      assert.deepEqual(await migrateDatabase(db), [12, 13]);
       assert.deepEqual(
         snapshot().map((row) => ({ ...row })),
         before.map((row) => ({ ...row, view_spec_json: null })),
@@ -184,3 +186,100 @@ test("0012 upgrades populated 0011 runs and artifacts and validates view JSON", 
       db.close();
     }
   }));
+
+test("0013 migrates legacy grants without retaining dead storage", () =>
+  temporary(async (dir) => {
+    const db = await openSqlite(":memory:");
+    try {
+      const path = join(dir, "migrations");
+      await cp(resolve("server/src/storage/migrations"), path, {
+        recursive: true,
+        filter: (f) => !f.includes("0013_purify"),
+      });
+      await migrateDatabase(db, path);
+      db.exec(`INSERT INTO user_authorization(user_id,role,org_scope_json,sensitive_scopes_json) VALUES
+ ('a','admin','{}','[]'),('b','analyst','{}','["restricted_detail","salary","restricted_metrics"]'),('c','viewer','{}','["restricted_metrics"]')`);
+      assert.deepEqual(await migrateDatabase(db), [13]);
+      assert.deepEqual(
+        db
+          .prepare(
+            "SELECT allow_drilldown,sensitive_scopes_json FROM user_authorization ORDER BY user_id",
+          )
+          .all()
+          .map((x) => Object.values(x as object)),
+        [
+          [1, "[]"],
+          [1, '["salary"]'],
+          [0, "[]"],
+        ],
+      );
+      assert.throws(() => db.exec("UPDATE user_authorization SET allow_drilldown=2"));
+      const names = new Set(
+        (db.prepare("SELECT name FROM sqlite_master").all() as { name: string }[]).map(
+          (row) => row.name,
+        ),
+      );
+      for (const name of [
+        "export_ticket",
+        "report_revision",
+        "report",
+        "board",
+        "query_run",
+        "usage_log",
+        "record_projection_audit",
+        "export_audit",
+        "feedback",
+      ])
+        assert.ok(!names.has(name), name);
+      for (const name of [
+        "kernel_agent_card",
+        "kernel_agent_card_turn",
+        "kernel_audit_log_created",
+        "kernel_audit_log_user",
+        "kernel_audit_log_action",
+        "kernel_board_visibility",
+        "kernel_board_tile_artifact",
+      ])
+        assert.ok(names.has(name), name);
+      assert.ok(
+        db
+          .prepare(
+            "SELECT name FROM pragma_table_info('kernel_board') WHERE name='revision' AND dflt_value='1'",
+          )
+          .get(),
+      );
+    } finally {
+      db.close();
+    }
+  }));
+
+test("savepoints isolate inner failures and preserve the original exception on rollback failure", async () => {
+  const db = await openSqlite(":memory:");
+  try {
+    db.exec("CREATE TABLE items(n INTEGER)");
+    transaction(db, () => {
+      db.exec("INSERT INTO items VALUES(1)");
+      assert.throws(
+        () =>
+          transaction(db, () => {
+            db.exec("INSERT INTO items VALUES(2)");
+            throw Error("inner");
+          }),
+        /inner/,
+      );
+      transaction(db, () => db.exec("INSERT INTO items VALUES(3)"));
+    });
+    assert.equal((db.prepare("SELECT sum(n) AS n FROM items").get() as { n: number }).n, 4);
+    assert.throws(
+      () =>
+        transaction(db, () => {
+          db.exec("ROLLBACK");
+          throw Error("original");
+        }),
+      /original/,
+    );
+    transaction(db, () => db.exec("INSERT INTO items VALUES(4)"));
+  } finally {
+    db.close();
+  }
+});

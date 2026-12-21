@@ -1,3 +1,4 @@
+import { peerAddress } from "../trusted_proxies.ts";
 import { EntityIdSchema } from "@pa/kernel/protocol";
 import { z } from "zod";
 import { streamAgentResponse } from "../agent/http.ts";
@@ -19,7 +20,12 @@ function enforceOrigin(request: Request, config: Config) {
     throw new ForbiddenError("请求来源未获授权");
 }
 export function applySecurityHeaders(headers: Headers) {
-  headers.set("Cache-Control", "no-store");
+  headers.set(
+    "Cache-Control",
+    headers.get("content-type")?.startsWith("text/event-stream")
+      ? "no-cache, no-transform"
+      : "no-store",
+  );
   headers.set("Referrer-Policy", "no-referrer");
   headers.set("X-Content-Type-Options", "nosniff");
 }
@@ -86,7 +92,7 @@ function handler(
   runtime: () => Promise<Dependencies>,
   mcp = false,
 ) {
-  return async (request: Request, clientAddress?: string) => {
+  return async (request: Request, clientAddress = peerAddress.getStore()) => {
     let config: Config | undefined, response: Response;
     try {
       const rt = await runtime();

@@ -13,11 +13,17 @@ const SOURCES: WorkspaceSource[] = [
     watermark: "2026-11",
     columns: [
       { name: "employee_id", title: "员工编号", scalar: "string", identity: "entity_key" },
-      { name: "organization_name", title: "事业部（一级组织）", scalar: "string" },
-      { name: "department_id", title: "部门编码", scalar: "string" },
-      { name: "department_id_path", title: "部门路径", scalar: "string" },
-      { name: "department_name", title: "二级部门", scalar: "string" },
       {
+        display_order: 1,
+        name: "organization_name",
+        title: "事业部（一级组织）",
+        scalar: "string",
+      },
+      { hidden: true, name: "department_id", title: "部门编码", scalar: "string" },
+      { hidden: true, name: "department_id_path", title: "部门路径", scalar: "string" },
+      { display_order: 2, name: "department_name", title: "二级部门", scalar: "string" },
+      {
+        display_order: 3,
         name: "job_level_band",
         title: "职级",
         scalar: "string",
@@ -49,9 +55,15 @@ const SOURCES: WorkspaceSource[] = [
     watermark: "2026-09",
     safe_slice_dimensions: ["organization_name", "job_level_band"],
     columns: [
-      { name: "organization_name", title: "事业部（一级组织）", scalar: "string" },
-      { name: "department_name", title: "二级部门", scalar: "string" },
       {
+        display_order: 1,
+        name: "organization_name",
+        title: "事业部（一级组织）",
+        scalar: "string",
+      },
+      { display_order: 2, name: "department_name", title: "二级部门", scalar: "string" },
+      {
+        display_order: 3,
         name: "job_level_band",
         title: "职级",
         scalar: "string",

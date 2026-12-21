@@ -1,37 +1,32 @@
-import { createReadStream } from "node:fs";
-import { createHash } from "node:crypto";
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { lstat, readdir, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
-  isRecord,
-  ISO_MONTH_RE,
-  compileHybridUnit,
-  compileInvariants,
-  composeView,
-  ViewSpecSchema,
-  type ViewSpec,
-  defineCatalog,
-  diagnostic,
-  extractPolicy,
-  KernelError,
-  parseManifest,
-  parsePolicy,
-  policyMeet,
-  stampPhysicalTypes,
-  typeCheck,
-  UnitRegistry,
   type AnalysisUnit,
   type Catalog,
   type ClockSpec,
+  compileHybridUnit,
+  compileInvariants,
+  composeView,
+  diagnostic,
+  extractPolicy,
   type GovernancePolicy,
+  isRecord,
   type KernelDiagnostic,
+  KernelError,
   type PublicationManifest,
+  parsePolicy,
+  policyMeet,
+  typeCheck,
+  UnitRegistry,
   type ViewerContext,
+  type ViewSpec,
+  ViewSpecSchema,
 } from "@pa/kernel";
-import { parse } from "yaml";
 import { KernelOrgDirectory } from "../platform/org_directory.ts";
 import { resolveInside } from "../platform/resolve_inside.ts";
+import { readDocument } from "./package_documents.ts";
+import { manifestFiles, type PackageIssue, verifyPublication } from "./publication_verification.ts";
 import { policySensitivities } from "./viewer_adapter.ts";
 
 export interface KernelPackage {
@@ -53,10 +48,7 @@ export interface KernelPackage {
 
 const DOCUMENT_EXTENSIONS = new Set([".yml", ".yaml", ".json"]);
 
-export async function readDocument(path: string): Promise<unknown> {
-  const text = await readFile(path, "utf8");
-  return extname(path) === ".json" ? JSON.parse(text) : parse(text);
-}
+export { readDocument };
 
 const isMissing = (error: unknown): boolean =>
   typeof error === "object" &&
@@ -122,39 +114,69 @@ export async function packageFiles(dir: string): Promise<PackageFiles> {
  * Semantic layer bound to a publication: a catalog snapshotted into the publication (directly or
  * under `package/`) replays exactly as published; otherwise the live package is used.
  */
-async function semanticDir(packageDir: string, publicationDir: string): Promise<string> {
+export async function semanticDir(packageDir: string, publicationDir: string): Promise<string> {
   const nested = await resolveOptional(publicationDir, "package");
   for (const dir of [publicationDir, ...(nested ? [nested] : [])])
     if (await findDocument(dir, "catalog")) return dir;
   return packageDir;
 }
 
-/**
- * Content-addressed cache key covering the publication directory, catalog, standalone policy and
- * certified unit and official view files.
- */
+export interface PublicationFingerprint {
+  directory: string;
+  paths: string[];
+  key: string;
+}
+
+async function metadata(paths: string[]) {
+  return JSON.stringify(
+    await Promise.all(
+      paths.map(async (path) => {
+        const info = await stat(path);
+        return [path, info.mtimeMs, info.ctimeMs, info.size, info.ino];
+      }),
+    ),
+  );
+}
+
+/** Directory timestamps detect new documents and link replacements. On a cache hit the only
+ * file operations are stat calls on already resolved paths. */
 export async function publicationCacheKey(
   packageDir: string,
   publicationDir: string,
-): Promise<string> {
+  previous?: PublicationFingerprint,
+): Promise<PublicationFingerprint> {
+  if (previous?.directory === publicationDir) {
+    try {
+      if ((await metadata(previous.paths)) === previous.key) return previous;
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
+  }
   const dir = await semanticDir(packageDir, publicationDir);
-  const hash = createHash("sha256").update(publicationDir).update("\0").update(dir);
   const files = await packageFiles(dir);
-  if (files.catalog) hash.update("\0C:").update(await readFile(files.catalog));
-  if (files.policy) hash.update("\0P:").update(await readFile(files.policy));
-  for (const file of files.units)
-    hash
-      .update("\0U:")
-      .update(file)
-      .update("\0")
-      .update(await readFile(file));
-  for (const file of files.views)
-    hash
-      .update("\0V:")
-      .update(file)
-      .update("\0")
-      .update(await readFile(file));
-  return hash.digest("hex");
+  const manifest = await resolveInside(publicationDir, "manifest.json");
+  const entries = manifestFiles(await readDocument(manifest));
+  const dataFiles = entries
+    ? Object.keys(entries)
+    : (await readdir(publicationDir, { recursive: true })).filter((f) => f.endsWith(".parquet"));
+  const paths = [
+    ...new Set(
+      [
+        publicationDir,
+        dir,
+        manifest,
+        files.catalog,
+        files.policy,
+        await resolveOptional(publicationDir, "package"),
+        await resolveOptional(dir, "units"),
+        await resolveOptional(dir, "views"),
+        ...files.units,
+        ...files.views,
+        ...(await Promise.all(dataFiles.sort().map((f) => resolveInside(publicationDir, f)))),
+      ].filter((p): p is string => !!p),
+    ),
+  ];
+  return { directory: publicationDir, paths, key: await metadata(paths) };
 }
 
 async function listDocumentFiles(packageDir: string, subdir: string): Promise<string[]> {
@@ -162,25 +184,6 @@ async function listDocumentFiles(packageDir: string, subdir: string): Promise<st
   if (!dir) return [];
   const names = (await readdir(dir)).filter((n) => DOCUMENT_EXTENSIONS.has(extname(n))).sort();
   return Promise.all(names.map((n) => resolveInside(packageDir, `${subdir}/${n}`)));
-}
-
-/** Binds relative Parquet `table_ref`s of a raw catalog document to one publication directory. */
-export async function bindTables(raw: unknown, publicationDir: string): Promise<unknown> {
-  if (!isRecord(raw) || !isRecord(raw.sources)) return raw;
-  const sources = raw.sources;
-  const bound: Record<string, unknown> = {};
-  for (const [key, source] of Object.entries(sources)) {
-    const ref = isRecord(source) ? source.table_ref : undefined;
-    bound[key] =
-      typeof ref === "string" && ref.endsWith(".parquet")
-        ? {
-            ...(source as object),
-            table_ref: await resolveInside(publicationDir, ref),
-            logical_table_ref: ref.replaceAll("\\", "/"),
-          }
-        : source;
-  }
-  return { ...raw, sources: bound };
 }
 
 /** Full-scope viewer that certified package units are checked and regression-verified under. */
@@ -389,53 +392,6 @@ export async function loadKernelPackageAt(
   return loadPublication(instance, packageDir, await resolveInside(dataDir, publicationSubpath));
 }
 
-export function normalizeManifest(raw: unknown, catalog: Catalog): PublicationManifest {
-  if (!isRecord(raw) || raw.schema_version !== 2 || "watermarks" in raw || !isRecord(raw.files))
-    return parseManifest(raw);
-  const files = raw.files;
-  const watermarks = Object.fromEntries(
-    Object.entries(catalog.sources).flatMap(([key, source]) => {
-      const ref = source.logical_table_ref;
-      if (!ref || !Object.hasOwn(files, ref)) return [];
-      const entry = files[ref];
-      return [[key, isRecord(entry) ? entry.available_through : undefined]];
-    }),
-  );
-  const published_at =
-    raw.published_at === undefined &&
-    typeof raw.as_of_month === "string" &&
-    ISO_MONTH_RE.test(raw.as_of_month)
-      ? `${raw.as_of_month}-01T00:00:00Z`
-      : raw.published_at;
-  return parseManifest({ vintage: raw.version, published_at, watermarks });
-}
-
-export function manifestFiles(raw: unknown) {
-  return isRecord(raw) && isRecord(raw.files) ? raw.files : undefined;
-}
-
-export async function verifyPublicationFiles(
-  files: Record<string, unknown> | undefined,
-  dir: string,
-  onError: (name: string, error: unknown) => void,
-): Promise<number> {
-  let verified = 0;
-  for (const [name, meta] of Object.entries(files ?? {})) {
-    if (!isRecord(meta) || meta.sha256 === undefined) continue;
-    try {
-      const hash = createHash("sha256");
-      for await (const chunk of createReadStream(await resolveInside(dir, name)))
-        hash.update(chunk);
-      if (typeof meta.sha256 !== "string" || hash.digest("hex") !== meta.sha256.toLowerCase())
-        throw new Error("文件 SHA-256 与发布清单不一致，数据可能被篡改或未完整发布");
-      verified++;
-    } catch (error) {
-      onError(name, error);
-    }
-  }
-  return verified;
-}
-
 /**
  * Loads a kernel semantic package against an already resolved publication directory. Relative
  * Parquet `table_ref`s bind to that directory, never to a moving link; every source's storage
@@ -449,15 +405,18 @@ export async function loadPublication(
   const dir = await semanticDir(packageDir, publicationDir);
   const files = await packageFiles(dir);
   if (!files.catalog) throw new Error("Kernel package is missing catalog.yml or catalog.json");
-  const declared = defineCatalog(
-    await bindTables(await readDocument(files.catalog), publicationDir),
+  const issues: PackageIssue[] = [];
+  const result = await verifyPublication(
+    instance,
+    await readDocument(files.catalog),
+    files.catalog,
+    publicationDir,
+    issues,
+    true,
   );
-  const raw = await readDocument(await resolveInside(publicationDir, "manifest.json"));
-  const manifest = normalizeManifest(raw, declared);
-  await verifyPublicationFiles(manifestFiles(raw), publicationDir, (name, error) => {
-    throw new Error(`发布文件 ${name}：${error}`, { cause: error });
-  });
-  const catalog = await stampPhysicalTypes(instance, declared, manifest.vintage);
+  if (!result || issues.length)
+    throw new Error(issues.map((i) => `${i.scope}：${i.message}`).join("；"));
+  const { catalog, manifest } = result;
   const policy = governingPolicy(
     catalog,
     files.policy ? parsePolicy(await readDocument(files.policy)) : undefined,

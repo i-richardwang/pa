@@ -46,7 +46,9 @@ export function filterBySearch<T>(
   });
 }
 
-export function visibleSources(ctx: RequestContext) {
+export function visibleSources(
+  ctx: Pick<RequestContext, "pkg" | "viewer" | "analysis" | "policy">,
+) {
   const { catalog, manifest } = ctx.pkg;
   const visible = policyForViewer(catalog, ctx.policy, ctx.analysis);
   const granted = new Set(ctx.viewer.capabilities.sensitivities);

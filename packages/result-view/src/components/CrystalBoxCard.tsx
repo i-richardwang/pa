@@ -77,12 +77,8 @@ import { LoadingMark } from "./LoadingMark.tsx";
 export type { CrystalAgentHandoff };
 export type CrystalDrillCell = { coordinates: Record<string, Scalar>; clockLabel?: string };
 
-export interface CrystalDimensionOption {
-  key: string;
-  title: string;
-  ordered_values?: readonly string[];
-}
-
+import type { CrystalDimensionOption } from "@pa/kernel/protocol";
+export type { CrystalDimensionOption };
 export interface CrystalBoxCardProps {
   payload: CrystalBoxPayload;
   /** `tile`: lightweight executive mode for dashboard/report tiles (no double frame/header/vintage spam). */

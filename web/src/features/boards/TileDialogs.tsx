@@ -16,8 +16,7 @@ import {
   artifactsQueryOptions,
   certifiedUnitsQueryOptions,
   officialViewsQueryOptions,
-  useRunUnitMutation,
-  useRunViewMutation,
+  useRunQueryMutation,
   useSaveArtifactMutation,
 } from "#/queries";
 import {
@@ -75,8 +74,7 @@ export function AddArtifactDialog({
   const units = useQuery({ ...certifiedUnitsQueryOptions, enabled: open });
   const artifacts = useQuery({ ...artifactsQueryOptions, enabled: open });
 
-  const runView = useRunViewMutation();
-  const runUnit = useRunUnitMutation();
+  const query = useRunQueryMutation();
   const saveArtifact = useSaveArtifactMutation();
 
   const loadError = errorText(views.error) ?? errorText(units.error) ?? errorText(artifacts.error);
@@ -110,7 +108,7 @@ export function AddArtifactDialog({
     setBusyId(`view:${view.id}`);
     setActionError(null);
     try {
-      const payload = await runView.mutateAsync({ view_id: view.id });
+      const payload = await query.mutateAsync({ from: view.id });
       const pinForm = applySaveIntent(
         {
           ...defaultPinForm(payload),
@@ -134,7 +132,7 @@ export function AddArtifactDialog({
     setBusyId(`unit:${unit.id}`);
     setActionError(null);
     try {
-      const payload = await runUnit.mutateAsync({ unit_id: unit.id });
+      const payload = await query.mutateAsync({ metrics: [unit.id] });
       const pinForm = applySaveIntent(
         {
           ...defaultPinForm(payload),

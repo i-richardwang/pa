@@ -1,4 +1,6 @@
+import type { GrantableSensitivity } from "@pa/kernel/protocol";
 import {
+  own,
   governs,
   implicitScanColumns,
   rlsFor,
@@ -14,13 +16,25 @@ import {
 } from "@pa/kernel";
 import { orgGrant, pathCoveredByOrgs, type Principal } from "../platform/principal.ts";
 
+export const withoutDrilldown = (viewer: ViewerContext): ViewerContext => ({
+  ...viewer,
+  capabilities: { ...viewer.capabilities, pii_drilldown: false },
+});
+
 /** Every sensitivity domain the policy declares on a source or column. */
 export function policySensitivities(policy: GovernancePolicy): string[] {
   const tags = Object.values(policy.sources).flatMap((s) => [
     ...s.sensitivity,
     ...Object.values(s.columns).flatMap((c) => c.sensitivity),
   ]);
-  return [...new Set(tags)].sort();
+  return [...new Set([...tags, ...Object.keys(policy.sensitivity_domains ?? {})])].sort();
+}
+
+export function grantableSensitivities(policy: GovernancePolicy): GrantableSensitivity[] {
+  return policySensitivities(policy).map((id) => ({
+    id,
+    ...own(policy.sensitivity_domains ?? {}, id),
+  }));
 }
 
 /**
@@ -40,7 +54,7 @@ export function principalToViewer(
     authorized_dept_paths: grant.all ? [] : grant.paths,
     capabilities: {
       pii_drilldown:
-        principal.role === "admin" || principal.sensitiveScopes.includes("restricted_detail"),
+        principal.role === "admin" || (principal.role === "analyst" && principal.allowDrilldown),
       sensitivities:
         principal.role === "admin" ? policySensitivities(policy) : [...principal.sensitiveScopes],
     },
@@ -96,7 +110,7 @@ export function policyForViewer(
  * Required params without a value or default get typed placeholders; time placeholders sit at the
  * earliest watermark so state reads never pass their publication.
  */
-function sampleParams(
+export function sampleParams(
   unit: AnalysisUnit,
   given: Record<string, unknown>,
   manifest: PublicationManifest,

@@ -6,14 +6,6 @@ export function validate<T extends z.ZodType>(schema: T) {
   return (input: z.input<T>): z.output<T> => schema.parse(input);
 }
 
-/**
- * A typed passthrough for inputs the kernel validates with its own schema, so each server rule
- * has exactly one definition; a rejected input surfaces as the same 400 a local schema would.
- */
-export function kernelInput<T>() {
-  return (input: T): T => input;
-}
-
 export const byId = z.strictObject({ id: EntityIdSchema });
 export const byRunId = z.strictObject({ run_id: EntityIdSchema });
 

@@ -301,16 +301,6 @@ export const BaselineComparisonSchema: z.ZodType<BaselineComparison> = z.strictO
   comparison: QueryComparisonSchema,
 });
 
-export const CrystalAgentHandoffSchema: z.ZodType<CrystalAgentHandoff> = z.strictObject({
-  run_id: z.string().min(1).max(200),
-  title: z.string().max(200),
-  trust_badge: trustBadge,
-  unit_id: z.string().min(1).max(200),
-  unit_version: z.string().min(1).max(40),
-  clock: ClockSpecSchema,
-  params: z.record(z.string().max(100), z.union([scalar, z.array(scalar).max(100)])),
-});
-
 export const CsvExportResultSchema: z.ZodType<CsvExportResult> = z.strictObject({
   run_id: z.string().min(1),
   filename: z.string().min(1),

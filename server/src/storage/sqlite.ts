@@ -34,15 +34,25 @@ export async function openSqlite(
   }
 }
 
-/** Runs `fn` inside one immediate write transaction, rolling back when it throws. */
+const depths = new WeakMap<SqliteDatabase, number>();
+/** Nested synchronous writes use savepoints within the outer immediate transaction. */
 export function transaction<T>(db: SqliteDatabase, fn: () => T): T {
-  db.exec("BEGIN IMMEDIATE");
+  const depth = depths.get(db) ?? 0;
+  const name = `pa_${depth}`;
+  db.exec(depth ? `SAVEPOINT ${name}` : "BEGIN IMMEDIATE");
+  depths.set(db, depth + 1);
   try {
     const result = fn();
-    db.exec("COMMIT");
+    db.exec(depth ? `RELEASE SAVEPOINT ${name}` : "COMMIT");
     return result;
   } catch (e) {
-    db.exec("ROLLBACK");
+    try {
+      db.exec(depth ? `ROLLBACK TO SAVEPOINT ${name}; RELEASE SAVEPOINT ${name}` : "ROLLBACK");
+    } catch {
+      /* SQLite may already have rolled back the transaction. */
+    }
     throw e;
+  } finally {
+    depths.set(db, depth);
   }
 }

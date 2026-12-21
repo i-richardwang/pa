@@ -1,4 +1,4 @@
-import type { BusinessTerm, FeedbackGroup } from "@pa/kernel/protocol";
+import type { BusinessTerm } from "@pa/kernel/protocol";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactElement, useId, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";
@@ -38,39 +38,17 @@ import {
   TERM_MEMBER_KIND_LABELS,
 } from "./term_helpers";
 
-export type TermFeedbackPrefill = Pick<
-  FeedbackGroup,
-  "topic_key" | "topic_title" | "status" | "entries"
->;
-
 type TermEditorDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   term?: BusinessTerm | null;
-  feedback?: TermFeedbackPrefill | null;
 };
 
-function feedbackContextText(feedback: TermFeedbackPrefill | null | undefined): string {
-  if (!feedback) return "";
-  return feedback.entries
-    .map((entry) => entry.detail.trim())
-    .filter(Boolean)
-    .join("\n")
-    .slice(0, 8000);
-}
-
 export function TermEditorDialog(props: TermEditorDialogProps): ReactElement | null {
-  return props.open ? (
-    <TermEditorSession key={props.term?.id ?? props.feedback?.topic_key ?? "new"} {...props} />
-  ) : null;
+  return props.open ? <TermEditorSession key={props.term?.id ?? "new"} {...props} /> : null;
 }
 
-function TermEditorSession({
-  open,
-  onOpenChange,
-  term,
-  feedback,
-}: TermEditorDialogProps): ReactElement {
+function TermEditorSession({ open, onOpenChange, term }: TermEditorDialogProps): ReactElement {
   const fieldPrefix = useId();
   const editing = term ?? null;
   const createMutation = useCreateTermMutation();
@@ -78,11 +56,9 @@ function TermEditorSession({
   const workspaceQuery = useQuery(workspaceQueryOptions);
   const unitsQuery = useQuery(certifiedUnitsQueryOptions);
 
-  const [name, setName] = useState(
-    editing?.name ?? feedback?.topic_title ?? feedback?.entries[0]?.ask ?? "",
-  );
+  const [name, setName] = useState(editing?.name ?? "");
   const [definition, setDefinition] = useState(editing?.definition ?? "");
-  const [context, setContext] = useState(() => editing?.context ?? feedbackContextText(feedback));
+  const [context, setContext] = useState(() => editing?.context ?? "");
   const [aliasesText, setAliasesText] = useState(() => formatTermAliases(editing?.aliases ?? []));
   const [memberSearch, setMemberSearch] = useState("");
   const [selectedMembers, setSelectedMembers] = useState<string[]>(editing?.members ?? []);
@@ -129,7 +105,6 @@ function TermEditorSession({
         ? await updateMutation.mutateAsync({ id: editing.id, patch: fields })
         : await createMutation.mutateAsync({
             ...fields,
-            ...(feedback?.status === "open" ? { feedback_topic_key: feedback.topic_key } : {}),
           });
       toastManager.add({
         type: "success",
@@ -154,14 +129,6 @@ function TermEditorSession({
         </DialogHeader>
         <Form className="contents" onSubmit={(event) => void handleSubmit(event)}>
           <DialogPanel className="grid gap-5">
-            {feedback && !editing ? (
-              <div className="rounded-md border border-trans-10 bg-trans-2 px-3 py-2 text-2xs text-secondary">
-                {feedback.status === "open"
-                  ? `保存后将同步采纳关联反馈「${feedback.topic_title}」`
-                  : `基于反馈「${feedback.topic_title}」创建业务术语`}
-              </div>
-            ) : null}
-
             {displayError ? (
               <Alert variant="error">
                 <AlertTitle>{displayError}</AlertTitle>

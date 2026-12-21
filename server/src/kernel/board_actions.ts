@@ -62,38 +62,30 @@ export async function manageBoard(
   if (board && board.owner !== "self") throw kernelErrors.forbidden("只有看板所有者可以添加瓦片");
   const preset = board?.preset ?? input.preset ?? "dashboard",
     visibility = board?.visibility ?? input.visibility ?? "private";
-  const tiles: z.infer<typeof boardUpdateInput>["tiles"] =
-    board?.tiles.map((t) => {
-      const { id, layout } = t;
-      if (t.kind === "markdown")
-        return { id, layout, kind: t.kind, markdown_text: t.markdown_text };
-      if (!t.available) throw kernelErrors.conflict(t.message);
-      return { id, layout, kind: t.kind, artifact_id: t.artifact_id };
-    }) ?? [];
+  const tiles: z.infer<typeof boardUpdateInput>["tiles"] = board
+    ? boards.existingTiles(board.id, p)
+    : [];
   const additions = input.tiles ?? [];
   if (tiles.length + additions.length > 100)
     throw kernelErrors.validation("看板最多容纳 100 个瓦片");
+  const saves = new Map<string, () => string>();
   for (const t of additions) {
-    if (t.run_id) await kernel.getCrystalPayload(p, t.run_id);
+    if (t.run_id)
+      saves.set(t.run_id, await kernel.views.prepareTile(p, t.run_id, visibility, preset));
     if (t.view_id) boards.checkArtifact(await kernel.getArtifact(p, t.view_id), visibility, preset);
   }
-  for (const t of additions) {
-    const layout = layoutFor(tiles, t);
-    if (t.markdown) tiles.push({ kind: "markdown", layout, markdown_text: t.markdown });
-    else {
-      const artifact_id =
-        t.view_id ??
-        (
-          await kernel.saveViewByIntent(p, {
-            run_id: t.run_id,
-            visibility,
-            intent: preset === "dashboard" ? "live" : "snapshot",
-          })
-        ).id;
-      tiles.push({ kind: "artifact", layout, artifact_id });
+  const target = kernel.views.atomic(() => {
+    for (const t of additions) {
+      const layout = layoutFor(tiles, t);
+      if (t.markdown) tiles.push({ kind: "markdown", layout, markdown_text: t.markdown });
+      else {
+        const artifact_id = t.view_id ?? saves.get(t.run_id!)!();
+        tiles.push({ kind: "artifact", layout, artifact_id });
+      }
     }
-  }
-  return board
-    ? boards.update(p, board.id, { tiles })
-    : boards.create(p, { title, description, preset, visibility, tiles });
+    return board
+      ? boards.updateRecord(p, board.id, { tiles, revision: board.revision })
+      : boards.createRecord(p, { title, description, preset, visibility, tiles });
+  });
+  return boards.get(p, target);
 }

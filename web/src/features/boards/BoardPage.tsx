@@ -153,7 +153,7 @@ function BoardCanvas({
 
   function saveTiles(tiles: TileInput[], onSaved?: () => void): void {
     update.mutate(
-      { id: board.id, patch: { tiles } },
+      { id: board.id, patch: { revision: board.revision, tiles } },
       {
         onSuccess: () => onSaved?.(),
         onError: (reason) =>
@@ -415,6 +415,7 @@ function BoardSettingsDialog({
       await update.mutateAsync({
         id: board.id,
         patch: {
+          revision: board.revision,
           title: trimmed,
           description: description.trim() || null,
           visibility,

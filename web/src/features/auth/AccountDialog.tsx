@@ -35,7 +35,7 @@ function capabilitiesForRole(role: Role): string[] {
   return [
     ...analystCapabilities,
     "将分析沉淀为官方指标，管理用户账号、角色与数据权限范围",
-    "维护业务术语、审核缺口反馈并查看审计用量",
+    "维护业务术语并查看审计用量",
   ];
 }
 
@@ -99,8 +99,13 @@ export function AccountDialog({
                 </div>
               )}
             </InspectorRow>
+            <InspectorRow label="实名明细">
+              {principal.role === "admin" || principal.allowDrilldown ? "已授权" : "未授权"}
+            </InspectorRow>
             <InspectorRow label="敏感域权限">
-              {principal.sensitiveScopes.length === 0 ? (
+              {principal.role === "admin" ? (
+                "管理员默认拥有全部敏感域"
+              ) : principal.sensitiveScopes.length === 0 ? (
                 <span className="text-secondary text-2xs">无受限敏感域权限</span>
               ) : (
                 <div className="flex flex-wrap justify-end gap-1">

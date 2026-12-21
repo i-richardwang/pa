@@ -16,6 +16,7 @@ export const HAS_DEMO_DATA = existsSync(join(DEMO_DATA_DIR, "current", "manifest
 
 export async function withDemoService(
   fn: (ctx: {
+    db: Awaited<ReturnType<typeof openSqlite>>;
     service: KernelService;
     webDir: string;
     boards: KernelBoardService;
@@ -34,7 +35,7 @@ export async function withDemoService(
       packageDir: DEMO_KERNEL_DIR,
       dataDir: DEMO_DATA_DIR,
     });
-    await fn({ service, webDir, boards: new KernelBoardService({ db, kernel: service }) });
+    await fn({ db, service, webDir, boards: new KernelBoardService({ db, kernel: service }) });
   } finally {
     service?.close();
     db.close();

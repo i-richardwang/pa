@@ -52,7 +52,7 @@ async function saveArtifact(
 }
 
 const artifactRecord = (service: KernelService, principal: Principal, id: string) =>
-  service.store.findArtifact(principal, id)!;
+  service.views.findArtifact(principal, id)!;
 
 const rowCount = (db: SqliteDatabase, table: string) =>
   Number((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n);

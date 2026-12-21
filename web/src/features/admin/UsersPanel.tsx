@@ -203,9 +203,14 @@ export function UsersPanel({
                 const isSelf = isSelfAccount(user.id, currentPrincipal.userId);
                 const banGuard = guardSelfBan(user.id, currentPrincipal.userId);
                 const orgSummary = summarizeUserOrgScope(user.orgScope, departmentNameById);
-                const sensitiveLabels = user.sensitiveScopes.map(
-                  (id) => sensitivities.find((d) => d.id === id)?.title ?? formatSensitiveScope(id),
-                );
+                const sensitiveLabels = user.implicit_all_sensitivities
+                  ? ["管理员默认拥有全部敏感域和实名明细权限"]
+                  : user.sensitiveScopes.map(
+                      (id) =>
+                        sensitivities.find((d) => d.id === id)?.title ?? formatSensitiveScope(id),
+                    );
+                if (user.allowDrilldown && !user.implicit_all_sensitivities)
+                  sensitiveLabels.push("实名明细");
 
                 return (
                   <TableRow key={user.id}>

@@ -10,7 +10,7 @@ import {
   getCardFn,
   getOrgDirectoryFn,
   getStudioContextFn,
-  getWorkspaceFn,
+  listSourcesFn,
   inspectRecordsFn,
   listAgentSessionsFn,
   listArtifactsFn,
@@ -19,16 +19,17 @@ import {
   listOfficialViewsFn,
   rerunCardFn,
   runArtifactFn,
-  runUnitFn,
-  runViewFn,
+  runQueryFn,
+  inspectMetricFn,
+  certifyMetricFn,
+  listPersonalMetricsFn,
   saveArtifactFn,
 } from "#/functions";
 import { queryKeys } from "./keys_factory";
 
 export type SaveArtifactInput = Parameters<typeof saveArtifactFn>[0]["data"];
 export type CrystallizeInput = Parameters<typeof crystallizeFn>[0]["data"];
-export type RunUnitInput = Parameters<typeof runUnitFn>[0]["data"];
-export type RunViewInput = Parameters<typeof runViewFn>[0]["data"];
+export type RunQueryInput = Parameters<typeof runQueryFn>[0]["data"];
 export type RerunCardInput = Parameters<typeof rerunCardFn>[0]["data"];
 export type InspectRecordsInput = Parameters<typeof inspectRecordsFn>[0]["data"];
 export type ArtifactRunInput = Parameters<typeof runArtifactFn>[0]["data"];
@@ -61,7 +62,7 @@ export function dimensionValuesQueryOptions(input: DimensionValuesInput) {
 
 export const workspaceQueryOptions = queryOptions({
   queryKey: queryKeys.workspace,
-  queryFn: ({ signal }) => getWorkspaceFn({ signal }),
+  queryFn: ({ signal }) => listSourcesFn({ signal }),
 });
 
 export const orgDirectoryQueryOptions = queryOptions({
@@ -144,14 +145,31 @@ export function useDeleteAgentSessionMutation() {
 
 // Card actions: each one runs under the caller's live grant and is audited by the kernel.
 
-export function useRunUnitMutation() {
-  return useMutation({ mutationFn: (input: RunUnitInput) => runUnitFn({ data: input }) });
+export function useRunQueryMutation() {
+  return useMutation({ mutationFn: (data: RunQueryInput) => runQueryFn({ data }) });
 }
-
-export function useRunViewMutation() {
-  return useMutation({ mutationFn: (input: RunViewInput) => runViewFn({ data: input }) });
+export const personalMetricsQueryOptions = queryOptions({
+  queryKey: queryKeys.personalMetrics,
+  queryFn: ({ signal }) => listPersonalMetricsFn({ signal }),
+});
+export function inspectMetricQueryOptions(unit_id: string, version?: string) {
+  return queryOptions({
+    queryKey: queryKeys.metric(unit_id, version),
+    queryFn: ({ signal }) => inspectMetricFn({ data: { unit_id, version }, signal }),
+  });
 }
-
+export function useCertifyMetricMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (data: Parameters<typeof certifyMetricFn>[0]["data"]) => certifyMetricFn({ data }),
+    onSuccess: () =>
+      Promise.all(
+        [queryKeys.units, queryKeys.personalMetrics, queryKeys.artifacts.all].map((queryKey) =>
+          client.invalidateQueries({ queryKey }),
+        ),
+      ),
+  });
+}
 export function useRunArtifactMutation() {
   return useMutation({ mutationFn: (input: ArtifactRunInput) => runArtifactFn({ data: input }) });
 }

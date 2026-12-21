@@ -31,6 +31,7 @@ import { formatAdminDateTime } from "./users_guard";
 
 type AuditFilters = {
   action?: string;
+  pii_only?: boolean;
   user_id?: string;
   outcome?: "ok" | "error";
   offset: number;
@@ -52,7 +53,9 @@ export function AuditUsagePanel(): ReactElement {
   const overview = useQuery(auditQueryOptions(params));
   const data = overview.data;
   const error = errorText(overview.error);
-  const hasFilters = Boolean(filters.action || filters.user_id || filters.outcome);
+  const hasFilters = Boolean(
+    filters.action || filters.user_id || filters.outcome || filters.pii_only,
+  );
 
   function update(patch: Partial<AuditFilters>): void {
     setFilters((current) => ({ ...current, ...patch, offset: 0 }));
@@ -73,15 +76,23 @@ export function AuditUsagePanel(): ReactElement {
             />
             <ListControlCategory
               aria-label="按动作筛选"
-              onValueChange={(next) => update({ action: next === ALL_VALUE ? undefined : next })}
+              onValueChange={(next) =>
+                update({
+                  action: next === ALL_VALUE || next === "inspect_records" ? undefined : next,
+                  pii_only: next === "inspect_records",
+                })
+              }
               options={[
                 { value: ALL_VALUE, label: "全部动作" },
-                ...(data?.by_action ?? []).map((row) => ({
-                  value: row.action,
-                  label: auditActionLabel(row.action),
-                })),
+                { value: "inspect_records", label: "仅实名下钻" },
+                ...(data?.by_action ?? [])
+                  .filter((row) => row.action !== "inspect_records")
+                  .map((row) => ({
+                    value: row.action,
+                    label: auditActionLabel(row.action),
+                  })),
               ]}
-              value={filters.action ?? ALL_VALUE}
+              value={filters.pii_only ? "inspect_records" : (filters.action ?? ALL_VALUE)}
             />
             {hasFilters ? (
               <Button onClick={() => setFilters(EMPTY_FILTERS)} size="xs" variant="tertiary">
@@ -117,7 +128,7 @@ export function AuditUsagePanel(): ReactElement {
           <AuditKpiStrip overview={data.overview} />
           <div className="grid gap-5 lg:grid-cols-2">
             <AuditDistribution
-              onOpen={(action) => update({ action })}
+              onOpen={(action) => update({ action, pii_only: false })}
               rows={data.by_action.map((row) => ({
                 ...row,
                 id: row.action,
@@ -127,7 +138,11 @@ export function AuditUsagePanel(): ReactElement {
             />
             <AuditDistribution
               onOpen={(userId) => update({ user_id: userId })}
-              rows={data.by_user.map((row) => ({ ...row, id: row.user_id, label: row.user_id }))}
+              rows={data.by_user.map((row) => ({
+                ...row,
+                id: row.user_id,
+                label: row.user_name ?? row.user_email ?? "已注销用户",
+              }))}
               title="成员排行"
             />
           </div>
@@ -302,7 +317,10 @@ function AuditRecent({
                 <TableCell className="text-secondary tabular-nums">
                   {formatAdminDateTime(entry.created_at)}
                 </TableCell>
-                <TableCell className="max-w-36 truncate">{entry.user_id}</TableCell>
+                <TableCell className="max-w-36 truncate">
+                  {entry.user_name ?? "已注销用户"}
+                  <div className="text-2xs text-secondary">{entry.user_email}</div>
+                </TableCell>
                 <TableCell>{auditActionLabel(entry.action)}</TableCell>
                 <TableCell className="max-w-56 truncate text-secondary">
                   {entry.unit_id

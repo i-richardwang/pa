@@ -6,8 +6,9 @@ import { getRequestHeaders } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { validate } from "./inputs";
 
-export const getSessionFn = createServerFn({ method: "GET" }).handler(
-  async (): Promise<SessionInfo> => {
+export const getSessionFn = createServerFn({ method: "GET" })
+  .validator(validate(z.undefined()))
+  .handler(async (): Promise<SessionInfo> => {
     const { auth, identity, kernel } = await getSharedRuntime();
     const principal = await identity.session(getRequestHeaders()).catch((error: unknown) => {
       if (error instanceof UnauthorizedError) return null;
@@ -29,8 +30,7 @@ export const getSessionFn = createServerFn({ method: "GET" }).handler(
       authenticated: !!auth && !!principal,
       authEnabled: !!auth,
     };
-  },
-);
+  });
 
 export const getPublicOAuthClientFn = createServerFn({ method: "POST" })
   .validator(

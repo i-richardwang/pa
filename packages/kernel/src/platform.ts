@@ -1,12 +1,11 @@
 import type { GovernancePolicy } from "./policy.ts";
 import { z } from "zod";
 
-/** Accounts, grants, glossary, feedback and API keys shared by the server and the web console. */
+/** Accounts, grants, glossary and API keys shared by the server and the web console. */
 
 export const EntityIdSchema = z.string().trim().min(1).max(300);
 const entityIds = z.array(EntityIdSchema).max(500);
 const listLimit = z.coerce.number<number>().int().min(1).max(200);
-const listOffset = z.coerce.number<number>().int().nonnegative().default(0);
 const listOrder = z.enum(["asc", "desc"]).default("desc");
 
 export const RoleSchema = z.enum(["viewer", "analyst", "admin"]);
@@ -34,6 +33,7 @@ export const AuthorizationGrantSchema = z.strictObject({
   role: RoleSchema,
   orgScope: OrgScopeSchema,
   sensitiveScopes: entityIds,
+  allowDrilldown: z.boolean().default(false),
 });
 export type AuthorizationGrant = z.infer<typeof AuthorizationGrantSchema>;
 
@@ -74,6 +74,7 @@ export interface AdminUser extends AuthorizationGrant {
   name: string;
   email: string;
   banned: boolean;
+  implicit_all_sensitivities: boolean;
 }
 
 export interface AdminUsersPage {
@@ -107,9 +108,6 @@ export const TermInputSchema = z.strictObject({
   members: entityIds.optional(),
 });
 export type TermInput = z.infer<typeof TermInputSchema>;
-export const TermCreateInputSchema = TermInputSchema.extend({
-  feedback_topic_key: EntityIdSchema.optional(),
-});
 export const TermUpdateInputSchema = TermInputSchema.partial();
 
 export interface BusinessTerm {
@@ -123,50 +121,6 @@ export interface BusinessTerm {
   member_status: Record<string, "active" | "offline">;
   archived_at: string | null;
   updated_at: string;
-}
-
-const feedbackStatus = z.enum(["open", "accepted", "rejected"]);
-export type FeedbackStatus = z.infer<typeof feedbackStatus>;
-
-export const FeedbackSubmitInputSchema = z.strictObject({
-  ask: EntityIdSchema,
-  detail: z.string().max(8000).default(""),
-});
-export const FeedbackListQuerySchema = z.strictObject({
-  status: feedbackStatus.optional(),
-  limit: listLimit.default(50),
-  offset: listOffset,
-  sort: z.enum(["last_seen", "status", "count"]).default("last_seen"),
-  order: listOrder,
-});
-export type FeedbackListQuery = z.input<typeof FeedbackListQuerySchema>;
-export const FeedbackResolveInputSchema = z.strictObject({
-  status: z.enum(["accepted", "rejected"]),
-  note: z.string().max(8000).default(""),
-});
-
-export interface UserProfile {
-  user_id: string;
-  name: string;
-  email: string;
-}
-
-export interface FeedbackGroup {
-  topic_key: string;
-  topic_title: string;
-  status: FeedbackStatus;
-  count: number;
-  last_seen: string;
-  note: string | null;
-  entries: { id: string; ask: string; detail: string }[];
-  callers: UserProfile[];
-}
-
-export interface FeedbackPage {
-  groups: FeedbackGroup[];
-  total: number;
-  limit: number;
-  offset: number;
 }
 
 export const CreateApiKeyInputSchema = z.strictObject({
@@ -198,6 +152,9 @@ export const AppErrorCodeSchema = z.enum([
   "LIMIT_EXCEEDED",
   "TOO_MANY_REQUESTS",
   "SERVICE_UNAVAILABLE",
+  "PII_UNAUTHORIZED",
+  "STALE_PUBLICATION",
+  "KERNEL_DIAGNOSTICS",
   "INTERNAL_ERROR",
 ]);
 export type AppErrorCode = z.infer<typeof AppErrorCodeSchema>;
@@ -207,7 +164,15 @@ export const AppErrorPayloadSchema = z.object({
   message: z.string(),
   details: z.unknown().optional(),
   diagnostics: z
-    .array(z.object({ code: z.string(), message: z.string(), suggestion: z.string().optional() }))
+    .array(
+      z.object({
+        node_id: z.string().optional(),
+        disposition: z.enum(["stop_and_explain", "retry_with_fix"]).optional(),
+        code: z.string(),
+        message: z.string(),
+        suggestion: z.string().optional(),
+      }),
+    )
     .optional(),
 });
 export type AppErrorPayload = z.infer<typeof AppErrorPayloadSchema>;

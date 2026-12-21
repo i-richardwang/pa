@@ -146,6 +146,7 @@ function metricTitle(ctx: RequestContext, metrics: ViewSpec["metrics"]) {
 }
 
 export interface QueryOptions {
+  rerun?: boolean;
   title?: string;
   params?: Record<string, unknown>;
   certifiedOnly?: boolean;
@@ -316,7 +317,7 @@ function orgLabel(p: Principal, departments: Map<string, string>) {
   );
 }
 interface QueryRuntime {
-  service: KernelService;
+  service: Pick<KernelService, "getCrystalPayload" | "diffArtifactRuns" | "getOrgDirectory">;
   inherited: ScopedOrgScope[];
   resolve: (p: Principal, latest: boolean) => Promise<{ ctx: RequestContext; view?: ViewSpec }>;
   execute: (
@@ -361,23 +362,8 @@ export async function evaluateQuery(
       latest.ctx,
       prepareQueryView(latest.ctx, { ...input, clock }, latest.view, options),
     );
-    const changed =
-      pinned.unit_id !== current.unit_id ||
-      pinned.unit_version !== current.unit_version ||
-      JSON.stringify(pinned.view_spec?.metrics) !== JSON.stringify(current.view_spec?.metrics);
-    const diff = changed
-      ? await service.diffArtifactRuns(principal, savedId, pinned.run_id, current.run_id)
-      : undefined;
-    return {
-      ok: true,
-      payload: current,
-      comparison: alignComparison(current, pinned, {
-        kind,
-        current_label: "最新口径与数据",
-        reference_label: "锁定版本",
-        diff,
-      }),
-    };
+    const { comparison } = await compareDrift(service, principal, savedId, pinned, current);
+    return { ok: true, payload: current, comparison };
   }
   const payload = await run(principal, ctx, target);
   if (!kind) return { ok: true, payload };
@@ -458,5 +444,31 @@ export async function evaluateQuery(
       reference_label: peerNames?.reference_label ?? label(reference, payload, false),
       diff,
     }),
+  };
+}
+
+export async function compareDrift(
+  service: Pick<KernelService, "diffArtifactRuns">,
+  principal: Principal,
+  id: string,
+  pinned: CrystalBoxPayload,
+  current: CrystalBoxPayload,
+  maxDeltas?: number,
+) {
+  const changed =
+    pinned.unit_id !== current.unit_id ||
+    pinned.unit_version !== current.unit_version ||
+    JSON.stringify(pinned.view_spec?.metrics) !== JSON.stringify(current.view_spec?.metrics);
+  const diff = changed
+    ? await service.diffArtifactRuns(principal, id, pinned.run_id, current.run_id)
+    : undefined;
+  return {
+    ...(diff && { diff }),
+    comparison: alignComparison(
+      current,
+      pinned,
+      { kind: "latest", current_label: "最新口径与数据", reference_label: "锁定版本", diff },
+      { maxDeltas },
+    ),
   };
 }

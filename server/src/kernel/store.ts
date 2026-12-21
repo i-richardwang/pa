@@ -1,10 +1,7 @@
-import { randomBytes } from "node:crypto";
 import {
-  KernelError,
   parseUnit,
   ViewSpecSchema,
   type ViewSpec,
-  UnitRegistry,
   type AnalysisUnit,
   type ClockSpec,
   type CrystalBoxPayload,
@@ -112,14 +109,6 @@ export interface AuditFilter {
 
 type Row = Record<string, unknown>;
 const text = (v: unknown) => (typeof v === "string" ? v : undefined);
-// bun:sqlite returns null and node:sqlite returns undefined for a missing row.
-const exists = (row: unknown) => row !== undefined && row !== null;
-
-function canReadSpace(principal: Principal, space: AnalysisUnit["space"], owner: string): boolean {
-  if (space === "certified") return true;
-  if (space === "project") return principal.role !== "viewer" || owner === principal.userId;
-  return owner === principal.userId;
-}
 
 function toArtifact(row: Row): KernelArtifactRecord {
   return {
@@ -140,6 +129,26 @@ function toArtifact(row: Row): KernelArtifactRecord {
   };
 }
 
+export type StoredCard = Pick<
+  KernelRunRecord,
+  "id" | "unit" | "view_spec" | "clock" | "params" | "payload" | "viewer" | "governance"
+>;
+export function decodeCard(row: Row): StoredCard {
+  return {
+    id: String(row.id),
+    ...(row.view_spec_json
+      ? { view_spec: ViewSpecSchema.parse(JSON.parse(String(row.view_spec_json))) }
+      : {}),
+    unit: parseUnit(JSON.parse(String(row.unit_json))),
+    clock: JSON.parse(String(row.clock_json)) as ClockSpec,
+    params: JSON.parse(String(row.params_json)) as Record<string, unknown>,
+    payload: JSON.parse(String(row.payload_json)) as CrystalBoxPayload,
+    ...(row.viewer_json ? { viewer: JSON.parse(String(row.viewer_json)) as ViewerContext } : {}),
+    ...(row.governance_json
+      ? { governance: JSON.parse(String(row.governance_json)) as RunGovernanceSnapshot }
+      : {}),
+  };
+}
 /** Kernel persistence. Every statement is parameterized; employee-level records are never stored. */
 export class KernelStore {
   private readonly db: SqliteDatabase;
@@ -150,148 +159,12 @@ export class KernelStore {
     this.now = now;
   }
 
-  /**
-   * Loads the principal's unit registry while isolating legacy/invalid database rows (such as
-   * pre-v3.3 certified units with unpinned calls) so database upgrades never break discovery.
-   */
-  loadResolver(
-    principal: Principal,
-    baseUnits: readonly AnalysisUnit[],
-  ): { registry: UnitRegistry; quarantined: QuarantinedUnit[] } {
-    const registry = new UnitRegistry();
-    const quarantined: QuarantinedUnit[] = [];
-    for (const unit of baseUnits) registry.register(unit);
-    const rows = this.db
-      .prepare(
-        "SELECT id, version, title, space, owner_id, unit_json FROM kernel_unit WHERE space = 'certified' OR space = 'project' OR owner_id = ? ORDER BY created_at, rowid",
-      )
-      .all(principal.userId) as Row[];
-    for (const row of rows) {
-      const space = row.space as AnalysisUnit["space"];
-      if (!canReadSpace(principal, space, String(row.owner_id))) continue;
-      try {
-        registry.register(parseUnit(JSON.parse(String(row.unit_json))));
-      } catch (error) {
-        if (!(error instanceof KernelError)) throw error;
-        quarantined.push({
-          id: String(row.id),
-          version: String(row.version),
-          title: String(row.title),
-          diagnostics: error.diagnostics,
-        });
-      }
-    }
-    return { registry, quarantined };
+  private nextPurge = 0;
+  purgeExpiredRuns() {
+    const now = this.now();
+    this.db.prepare("DELETE FROM kernel_run WHERE expires_at <= ?").run(now.toISOString());
+    this.nextPurge = now.getTime() + 60_000;
   }
-
-  /**
-   * Resolver over the units the principal may read: certified units (package then database),
-   * project units for analysts and admins, and only the principal's own personal units.
-   */
-  resolverFor(principal: Principal, baseUnits: readonly AnalysisUnit[]): UnitRegistry {
-    return this.loadResolver(principal, baseUnits).registry;
-  }
-
-  /**
-   * Resolver scoped to a single authorized artifact: includes the shared artifact's own pinned
-   * personal/project unit without leaking other users' personal units into general discovery.
-   */
-  resolverForArtifact(
-    principal: Principal,
-    artifact: KernelArtifactRecord,
-    baseUnits: readonly AnalysisUnit[],
-  ): UnitRegistry {
-    const { registry } = this.loadResolver(principal, baseUnits);
-    if (artifact.visibility !== "shared" || artifact.owner_id === principal.userId) return registry;
-    const ids = artifact.view_spec?.metrics.map((m) => m.unit_id) ?? [artifact.logic_pin.unit_id];
-    for (const id of new Set(ids)) {
-      const rows = this.db
-        .prepare(
-          "SELECT unit_json FROM kernel_unit WHERE id = ? AND owner_id = ? AND space IN ('personal', 'project') ORDER BY created_at, rowid",
-        )
-        .all(id, artifact.owner_id) as Row[];
-      for (const row of rows) {
-        try {
-          registry.register(parseUnit(JSON.parse(String(row.unit_json))));
-        } catch (error) {
-          if (!(error instanceof KernelError)) throw error;
-        }
-      }
-    }
-    return registry;
-  }
-
-  certifiedUnitCount(): number {
-    const row = this.db
-      .prepare("SELECT count(*) AS n FROM kernel_unit WHERE space = 'certified'")
-      .get() as Row;
-    return Number(row.n);
-  }
-
-  personalIdentity(owner: string, baseUnits: readonly AnalysisUnit[], hint?: string) {
-    if (hint) {
-      const own = this.db
-        .prepare("SELECT version FROM kernel_unit WHERE owner_id=? AND id=? AND space='personal'")
-        .all(owner, hint) as Row[];
-      if (own.length) {
-        const highest = own.reduce((max, row) => {
-          const value = String(row.version);
-          return /^\d+$/.test(value) && BigInt(value) > max ? BigInt(value) : max;
-        }, 0n);
-        return { id: hint, version: String(highest + 1n) };
-      }
-    }
-    const used = this.db.prepare("SELECT 1 FROM kernel_unit WHERE id=? LIMIT 1");
-    let id: string;
-    do {
-      id = hint
-        ? `${hint}_${randomBytes(3).toString("hex")}`
-        : `m_${randomBytes(4).toString("hex")}`;
-    } while (baseUnits.some((u) => u.id === id) || exists(used.get(id)));
-    return { id, version: "1" };
-  }
-
-  /** Registers an immutable unit version; a unit id keeps the space of its first version. */
-  registerUnit(ownerId: string, unit: AnalysisUnit, baseUnits: readonly AnalysisUnit[]): void {
-    const spaces = new Set([
-      ...baseUnits.filter((u) => u.id === unit.id).map((u) => u.space),
-      ...(
-        this.db.prepare("SELECT DISTINCT space FROM kernel_unit WHERE id = ?").all(unit.id) as Row[]
-      ).map((r) => String(r.space)),
-    ]);
-    if ([...spaces].some((s) => s !== unit.space))
-      throw kernelErrors.conflict(`单元「${unit.id}」已登记在其他空间，请使用新的单元 ID`);
-    const taken =
-      baseUnits.some((u) => u.id === unit.id && u.version === unit.version) ||
-      exists(
-        this.db
-          .prepare("SELECT 1 FROM kernel_unit WHERE id = ? AND version = ?")
-          .get(unit.id, unit.version),
-      );
-    if (taken)
-      throw kernelErrors.conflict(
-        `单元「${unit.id}」的版本 ${unit.version} 已存在，已登记版本不可变`,
-      );
-    this.db
-      .prepare(
-        "INSERT INTO kernel_unit(id, version, space, status, owner_id, title, description, parent_id, parent_version, unit_json, assertions_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      )
-      .run(
-        unit.id,
-        unit.version,
-        unit.space,
-        unit.status,
-        ownerId,
-        unit.title,
-        unit.description ?? null,
-        unit.lineage?.parent_id ?? null,
-        unit.lineage?.parent_version ?? null,
-        JSON.stringify(unit),
-        JSON.stringify(unit.assertions ?? []),
-        this.now().toISOString(),
-      );
-  }
-
   insertRun(
     run: Omit<KernelRunRecord, "created_at" | "viewer" | "governance"> & {
       viewer: ViewerContext;
@@ -299,6 +172,7 @@ export class KernelStore {
         Required<Pick<RunGovernanceSnapshot, "logic_digest" | "suppression">>;
     },
   ): void {
+    if (this.now().getTime() >= this.nextPurge) this.purgeExpiredRuns();
     this.db
       .prepare(
         "INSERT INTO kernel_run(id, user_id, mode, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, viewer_json, governance_json, view_spec_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -344,22 +218,11 @@ export class KernelStore {
       .get(runId, principal.userId, this.now().toISOString()) as Row | undefined | null;
     if (!row) return;
     return {
-      id: String(row.id),
-      ...(row.view_spec_json
-        ? { view_spec: ViewSpecSchema.parse(JSON.parse(String(row.view_spec_json))) }
-        : {}),
+      ...decodeCard(row),
       user_id: String(row.user_id),
       mode: row.mode === "fork" ? "compose" : (row.mode as RunMode),
       trust_badge: row.trust_badge as TrustBadge,
-      unit: parseUnit(JSON.parse(String(row.unit_json))),
-      clock: JSON.parse(String(row.clock_json)) as ClockSpec,
-      params: JSON.parse(String(row.params_json)) as Record<string, unknown>,
       publication_version: String(row.publication_version),
-      payload: JSON.parse(String(row.payload_json)) as CrystalBoxPayload,
-      ...(row.viewer_json ? { viewer: JSON.parse(String(row.viewer_json)) as ViewerContext } : {}),
-      ...(row.governance_json
-        ? { governance: JSON.parse(String(row.governance_json)) as RunGovernanceSnapshot }
-        : {}),
       created_at: String(row.created_at),
       expires_at: String(row.expires_at),
     };
@@ -431,6 +294,28 @@ export class KernelStore {
       );
   }
 
+  /** Board links contain no saved payloads. A following pin points to the latest version. */
+  metricBoards(principal: Principal, id: string, version: string, latest: boolean) {
+    return this.db
+      .prepare(`
+      SELECT DISTINCT b.id, b.title
+        FROM kernel_board b
+        JOIN kernel_board_tile t ON t.board_id=b.id
+        JOIN kernel_artifact a ON a.id=t.artifact_id
+        JOIN json_each(coalesce(json_extract(a.logic_pin_json,'$.metrics'),json_array(json(a.logic_pin_json)))) m
+       WHERE b.archived_at IS NULL AND a.archived_at IS NULL
+         AND (b.visibility='shared' OR b.owner_id=?)
+         AND (a.visibility='shared' OR a.owner_id=?)
+         AND json_extract(m.value,'$.unit_id')=?
+         AND CASE WHEN json_extract(a.logic_pin_json,'$.mode')='follow' THEN ?
+                  ELSE coalesce(json_extract(m.value,'$.version'),json_extract(m.value,'$.unit_version'))=? END
+       ORDER BY b.title,b.id`)
+      .all(principal.userId, principal.userId, id, Number(latest), version) as {
+      id: string;
+      title: string;
+    }[];
+  }
+
   listArtifacts(principal: Principal, search?: string): KernelArtifactRecord[] {
     const pattern = `%${(search ?? "").replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
     return (
@@ -457,17 +342,16 @@ export class KernelStore {
 
   /** Audit aggregates over `[since, now]`, newest entries first; rows carry identifiers only. */
   auditOverview(filter: AuditFilter): KernelAuditOverview {
-    const where =
-      "created_at >= ? AND (? IS NULL OR user_id = ?) AND (? IS NULL OR action = ?) AND (? IS NULL OR outcome = ?)";
-    const args = [
-      filter.since,
-      filter.user_id ?? null,
-      filter.user_id ?? null,
-      filter.action ?? null,
-      filter.action ?? null,
-      filter.outcome ?? null,
-      filter.outcome ?? null,
-    ];
+    const predicates = ["created_at >= ?"];
+    const args = [filter.since];
+    for (const key of ["user_id", "action", "outcome"] as const) {
+      const value = filter[key];
+      if (value !== undefined) {
+        predicates.push(`${key} = ?`);
+        args.push(value);
+      }
+    }
+    const where = predicates.join(" AND ");
     const counts =
       "count(*) AS count, count(*) FILTER (WHERE outcome = 'error') AS errors, coalesce(round(avg(duration_ms)), 0) AS avg_duration_ms";
     const grouped = <K extends "user_id" | "action">(key: K) =>

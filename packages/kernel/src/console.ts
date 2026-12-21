@@ -146,6 +146,8 @@ export interface AuditCounts {
 }
 
 export interface AuditLogEntry {
+  user_name?: string;
+  user_email?: string;
   id: number;
   user_id: string;
   action: string;
@@ -165,7 +167,7 @@ export interface AuditLogEntry {
 
 export interface KernelAuditOverview {
   overview: AuditCounts & { active_users: number };
-  by_user: (AuditCounts & { user_id: string })[];
+  by_user: (AuditCounts & { user_id: string; user_name?: string; user_email?: string })[];
   by_action: (AuditCounts & { action: string })[];
   error_groups: { action: string; error_code: string | null; count: number; last_seen: string }[];
   recent: AuditLogEntry[];
@@ -202,6 +204,7 @@ export interface TileLayout {
 }
 
 export interface BoardSummary {
+  revision: number;
   id: string;
   title: string;
   description?: string;
@@ -272,7 +275,7 @@ export type AgentEvent =
   | { type: "done"; session_id?: string; run_ids: string[] };
 
 export type AgentCard =
-  | { run_id: string; unavailable: false; payload: CrystalBoxPayload }
+  | { run_id: string; unavailable: false; stale_publication?: boolean; payload: CrystalBoxPayload }
   | { run_id: string; unavailable: true; reason: string };
 
 export interface AgentSessionRecord {
@@ -348,4 +351,84 @@ export function classifyPinIntent(
       return intent;
   }
   return "custom";
+}
+
+export interface CrystalDimensionOption {
+  key: string;
+  title: string;
+  ordered_values?: readonly string[];
+}
+function isGroupableColumn(source: WorkspaceSource, col: WorkspaceColumn): boolean {
+  if (col.identity) return false;
+  if (col.name === source.time_column) return false;
+  if (col.scalar !== "string" && col.scalar !== "boolean") return false;
+  if (col.hidden || col.groupable === false) return false;
+  if (source.privacy_tier === "strict_anonymous") {
+    return Boolean(source.safe_slice_dimensions?.includes(col.name));
+  }
+  return true;
+}
+
+/** Non-survival source IDs read by a card run. */
+export function cardSourceIds(
+  payload: Pick<CrystalBoxPayload, "effective_watermarks">,
+  sources: readonly WorkspaceSource[],
+): string[] {
+  const byId = new Map(sources.map((s) => [s.id, s]));
+  return Object.keys(payload.effective_watermarks).filter(
+    (id) => byId.get(id)?.role !== "entity_survival",
+  );
+}
+
+/**
+ * Common Chinese grouping/filtering dimensions supported by every non-survival source of a card.
+ * Respects `strict_anonymous` safe_slice_dimensions and viewer withheld columns.
+ */
+export function dimensionsForCard(
+  payload: Pick<CrystalBoxPayload, "effective_watermarks" | "columns">,
+  sources: readonly WorkspaceSource[],
+): CrystalDimensionOption[] {
+  const byId = new Map(sources.map((s) => [s.id, s]));
+  const ids = cardSourceIds(payload, sources);
+  if (sources.length && ids.some((id) => !byId.has(id))) return [];
+  const activeSources = ids
+    .map((id) => byId.get(id))
+    .filter((s): s is WorkspaceSource => s !== undefined);
+  if (activeSources.length === 0) {
+    return payload.columns
+      .filter((c) => c.role === "dimension")
+      .map((c) => ({
+        key: c.key,
+        title: c.title,
+        ...(c.ordered_values && { ordered_values: c.ordered_values }),
+      }));
+  }
+
+  let shared: Map<string, CrystalDimensionOption> | null = null;
+  for (const source of activeSources) {
+    const next = new Map<string, CrystalDimensionOption>();
+    for (const col of source.columns) {
+      if (!isGroupableColumn(source, col)) continue;
+      if (shared && !shared.has(col.name)) continue;
+      const existing = shared?.get(col.name);
+      next.set(col.name, {
+        key: col.name,
+        title: existing?.title ?? col.title,
+        ...(existing?.ordered_values
+          ? { ordered_values: existing.ordered_values }
+          : col.ordered_values
+            ? { ordered_values: col.ordered_values }
+            : {}),
+      });
+    }
+    shared = next;
+  }
+
+  const priority = new Map(activeSources[0]!.columns.map((c) => [c.name, c.display_order]));
+  return [...(shared?.values() ?? [])].toSorted((a, b) => {
+    const pa = priority.get(a.key) ?? 100;
+    const pb = priority.get(b.key) ?? 100;
+    if (pa !== pb) return pa - pb;
+    return a.title.localeCompare(b.title, "zh-CN");
+  });
 }

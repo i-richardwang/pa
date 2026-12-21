@@ -1,0 +1,211 @@
+import {
+  type AnalysisUnit,
+  type AssertionOutcome,
+  ClockSpecSchema,
+  type CrystalBoxPayload,
+  DomainSchema,
+  type KernelDiagnostic,
+  OrgScopeSchema,
+  ScalarSchema,
+  ViewSpecSchema,
+} from "@pa/kernel";
+import type { ResolvedPins } from "@pa/kernel/protocol";
+import { z } from "zod";
+import type { SqliteDatabase } from "../storage/sqlite.ts";
+import { clockShorthandSchema, queryInput } from "./query.ts";
+
+export const DAY_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_RUN_TTL_MS = DAY_MS;
+
+const ident = z.string().regex(/^[a-z][a-z0-9_]*$/, "必须为小写 ASCII snake_case 标识符");
+const jsonish = z.union([z.record(z.string(), z.unknown()), z.string()]);
+export const clockInput = z
+  .union([ClockSpecSchema, z.record(z.string(), z.unknown()), z.string()])
+  .describe(
+    '推荐传 JSON 对象：{"kind":"point","at":"2026-11"}、{"kind":"latest"}、{"kind":"series","points":[...]} 或 {"kind":"range","from":"2026-01","to":"2026-11","grain":"month"}（按周 range 使用 YYYY-MM-DD 与 grain:"week"）',
+  );
+const paramsInput = jsonish.describe("参数取值对象，键为参数名").optional();
+
+const viewFields = ViewSpecSchema.shape;
+export const viewSliceArgs = {
+  group_by: z
+    .union([viewFields.group_by.unwrap(), z.string()])
+    .optional()
+    .describe("统一分组维度，空数组表示整体"),
+  filters: z
+    .union([viewFields.filters.unwrap(), z.string()])
+    .optional()
+    .describe("视图切片，比较用 value，in/not_in 用 values，is_null/is_not_null 无需值"),
+};
+export const assertionInput = z.strictObject({
+  id: ident,
+  description: z.string().min(1),
+  clock: clockShorthandSchema,
+  params: z.record(z.string(), z.unknown()).optional(),
+  row_where: z.record(z.string(), ScalarSchema).optional(),
+  column: z.string().min(1),
+  expect: z.number(),
+  tolerance: z.number().min(0).optional(),
+});
+
+export const liftParamInput = z.strictObject({
+  name: ident,
+  type: z.enum([
+    "string",
+    "number",
+    "boolean",
+    "date",
+    "month",
+    "year",
+    "string_list",
+    "number_list",
+  ]),
+  title: z.string().min(1),
+  value: ScalarSchema,
+  node_ids: z.array(z.string()).optional(),
+});
+
+const crystallizeFields = z.strictObject({
+  run_id: z.string().min(1).optional(),
+  query: jsonish.optional(),
+  id: ident,
+  primary_measure: ident.optional(),
+  title: z.string().min(1).max(200),
+  domain: DomainSchema.optional(),
+  description: z.string().max(2000).optional(),
+  version: z.string().min(1).max(40),
+  lift_params: z.array(liftParamInput).default([]),
+  assertions: z.array(assertionInput).min(1, "认证须至少附带一条回归断言"),
+  validation_clock: clockShorthandSchema,
+  sample_params: z.record(z.string(), z.unknown()).optional(),
+});
+export const crystallizeInput = crystallizeFields.refine(
+  (v) => (v.run_id === undefined) !== (v.query === undefined),
+  "run_id 与 query 须且只能提供一个",
+);
+
+export const certifyInput = crystallizeFields.omit({ query: true, run_id: true }).extend({
+  metric_id: ident,
+  version_to_certify: z.string().optional(),
+  validation_clock: clockShorthandSchema.optional(),
+});
+
+export const relativeClock = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("latest") }),
+  z.strictObject({
+    kind: z.literal("trailing"),
+    count: z.number().int().min(1).max(60),
+    unit: z.enum(["month", "year"]),
+  }),
+]);
+export const relativeClockInput = z
+  .union([relativeClock, z.string()])
+  .describe(
+    'clock_mode="relative" 时必填，推荐传 JSON 对象：{"kind":"latest"} 或 {"kind":"trailing","count":12,"unit":"month"}',
+  );
+const artifactId = z.string().min(1).max(200);
+
+export const saveArtifactInput = z.strictObject({
+  run_id: z.string().min(1),
+  title: z.string().min(1).max(200).optional(),
+  description: z.string().max(2000).optional(),
+  visibility: z.enum(["private", "shared"]).default("private"),
+  logic_mode: z.enum(["pinned", "follow"]).default("pinned"),
+  vintage_mode: z.enum(["pinned", "latest"]).default("pinned"),
+  clock_mode: z.enum(["fixed", "relative"]).default("fixed"),
+  relative_clock: relativeClockInput.optional(),
+});
+
+export const saveViewInput = z.strictObject({
+  action: z.enum(["save", "archive"]).optional(),
+  view_id: artifactId.optional(),
+  intent: z.enum(["live", "snapshot"]).optional(),
+  run_id: artifactId.optional(),
+  title: saveArtifactInput.shape.title,
+  description: saveArtifactInput.shape.description,
+  visibility: saveArtifactInput.shape.visibility,
+  trailing_window: z.enum(["latest", "last_6_months", "last_12_months"]).optional(),
+  advanced_pins: z
+    .strictObject({
+      logic_mode: saveArtifactInput.shape.logic_mode.removeDefault().optional(),
+      vintage_mode: saveArtifactInput.shape.vintage_mode.removeDefault().optional(),
+      clock_mode: saveArtifactInput.shape.clock_mode.removeDefault().optional(),
+      relative_clock: relativeClockInput.optional(),
+    })
+    .optional(),
+});
+/** Artifact replay: pins resolve per saved mode unless overridden; `clock` is a one-off trial clock. */
+export const artifactRunInput = z.strictObject({
+  artifact_id: artifactId,
+  pin_mode: z.enum(["pinned", "latest"]).default("pinned"),
+  logic_override: z.enum(["pinned", "latest"]).optional(),
+  vintage_override: z.enum(["pinned", "latest"]).optional(),
+  clock_override: z.enum(["fixed", "relative"]).optional(),
+  clock: clockInput.optional(),
+});
+
+export const auditOverviewInput = z.strictObject({
+  days: z.coerce.number<number>().int().min(1).max(90).default(30),
+  user_id: z.string().min(1).max(300).optional(),
+  pii_only: z.boolean().optional(),
+  action: z.string().min(1).max(100).optional(),
+  outcome: z.enum(["ok", "error"]).optional(),
+  limit: z.coerce.number<number>().int().min(1).max(200).default(50),
+  offset: z.coerce.number<number>().int().min(0).default(0),
+});
+
+export const discoverInput = z.strictObject({
+  search: z.string().max(200).optional(),
+  include_instructions: z.boolean().default(true),
+});
+
+export const runIdInput = z.strictObject({ run_id: z.string().min(1) });
+export const rerunCardInput = z.strictObject({
+  ...viewSliceArgs,
+  metrics: queryInput.shape.metrics,
+  sort: queryInput.shape.sort,
+  limit: queryInput.shape.limit,
+  compare_to: queryInput.shape.compare_to,
+  org_override: OrgScopeSchema.optional(),
+  run_id: z.string().min(1),
+  clock: z.union([clockInput, z.array(z.string())]).optional(),
+  params: paramsInput,
+});
+export const dimensionValuesInput = z.strictObject({
+  source_ids: z.array(ident).min(1).max(20),
+  column: ident,
+  org_override: OrgScopeSchema.optional(),
+});
+
+/** Full gated card of a fresh run, for app-only fast paths that never reach a model. */
+export type CardResult =
+  | { ok: true; payload: CrystalBoxPayload }
+  | { ok: false; diagnostics: KernelDiagnostic[] };
+
+export type CrystallizeResult =
+  | {
+      ok: true;
+      unit_id: string;
+      version: string;
+      title: string;
+      params: AnalysisUnit["params"];
+      assertion_outcomes: AssertionOutcome[];
+    }
+  | { ok: false; diagnostics: KernelDiagnostic[]; assertion_outcomes?: AssertionOutcome[] };
+
+export interface KernelServiceOptions {
+  db: SqliteDatabase;
+  authDb?: SqliteDatabase;
+  packageDir: string;
+  dataDir: string;
+  /** Overrides the department path index the `current` publication's org directory derives. */
+  deptPathIndex?: ReadonlyMap<string, string[]>;
+  /** DuckDB `memory_limit`, such as `1GB`. */
+  memoryLimit?: string;
+  threads?: number;
+  runTtlMs?: number;
+  now?: () => Date;
+}
+
+/** A replayed artifact as a full gated card; pins are reported whether or not it ran. */
+export type ArtifactRunResult = CardResult & { resolved_pins: ResolvedPins };

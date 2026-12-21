@@ -28,8 +28,7 @@ import {
   studioContextQueryOptions,
   useRerunCardMutation,
   useRunArtifactMutation,
-  useRunUnitMutation,
-  useRunViewMutation,
+  useRunQueryMutation,
   workspaceQueryOptions,
 } from "#/queries";
 import {
@@ -137,8 +136,6 @@ export function StudioPage({
   const agentEnabled = context.data?.agent_enabled ?? false;
   const contextReady = context.data !== undefined;
 
-  const runUnit = useRunUnitMutation();
-  const runView = useRunViewMutation();
   const runArtifact = useRunArtifactMutation();
   const rerunCard = useRerunCardMutation();
 
@@ -170,8 +167,7 @@ export function StudioPage({
     [],
   );
 
-  const { mutate: mutateUnit } = runUnit;
-  const { mutate: mutateView } = runView;
+  const { mutate: mutateQuery } = useRunQueryMutation();
   const { mutate: mutateArtifact } = runArtifact;
   const { mutate: mutateRerun } = rerunCard;
 
@@ -184,9 +180,9 @@ export function StudioPage({
       setLaunching(unitId);
       setLaunchError(null);
       const override = orgOverrideRef.current;
-      mutateUnit(
+      mutateQuery(
         {
-          unit_id: unitId,
+          metrics: [unitId],
           ...(override?.kind === "scoped" && { org_override: override }),
         },
         {
@@ -199,7 +195,7 @@ export function StudioPage({
         },
       );
     },
-    [mutateUnit, onSearchChange, showCard],
+    [mutateQuery, onSearchChange, showCard],
   );
 
   const launchView = useCallback(
@@ -211,9 +207,9 @@ export function StudioPage({
       setLaunching(viewId);
       setLaunchError(null);
       const override = orgOverrideRef.current;
-      mutateView(
+      mutateQuery(
         {
-          view_id: viewId,
+          from: viewId,
           ...(override?.kind === "scoped" && { org_override: override }),
         },
         {
@@ -223,7 +219,7 @@ export function StudioPage({
         },
       );
     },
-    [mutateView, onSearchChange, showCard],
+    [mutateQuery, onSearchChange, showCard],
   );
 
   const composeMetrics = useCallback(
@@ -241,7 +237,7 @@ export function StudioPage({
       setLaunching("compose");
       setLaunchError(null);
       const override = orgOverrideRef.current;
-      mutateView(
+      mutateQuery(
         {
           metrics: unitIds.map((unit_id) => ({ unit_id })),
           ...(override?.kind === "scoped" && { org_override: override }),
@@ -253,7 +249,7 @@ export function StudioPage({
         },
       );
     },
-    [launchUnit, mutateView, onSearchChange, showCard],
+    [launchUnit, mutateQuery, onSearchChange, showCard],
   );
 
   const launchArtifact = useCallback(
@@ -490,6 +486,7 @@ export function StudioPage({
                 <AgentChatPanel
                   draft={draft}
                   handoff={handoff}
+                  orgOverride={orgOverride ?? undefined}
                   onCard={(payload) => showCard(payload)}
                   onDraftChange={setDraft}
                   onHandoffClear={() => setHandoff(null)}

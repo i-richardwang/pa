@@ -49,6 +49,11 @@ export type UnitSpace = AnalysisUnit["space"];
 export class UnitRegistry implements UnitResolver {
   private readonly units = new Map<string, AnalysisUnit[]>();
 
+  clone(): UnitRegistry {
+    const registry = new UnitRegistry();
+    for (const [id, versions] of this.units) registry.units.set(id, versions);
+    return registry;
+  }
   register(input: AnalysisUnit): AnalysisUnit {
     const unit = parseUnit(input);
     if ((unit.status === "certified") !== (unit.space === "certified"))
