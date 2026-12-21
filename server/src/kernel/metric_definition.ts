@@ -14,7 +14,7 @@ import {
 } from "@pa/kernel";
 import { z } from "zod";
 import { compactDiff } from "./agent_format.ts";
-import { checkMetric, requireMetric } from "./discovery.ts";
+import { checkMetric, readable, requireMetric } from "./discovery.ts";
 import type { RequestContext } from "./service.ts";
 const ident = z.string().regex(USER_IDENT_RE);
 const list = z.union([z.array(z.record(z.string(), z.unknown())), z.string()]);
@@ -24,7 +24,11 @@ export const defineInput = z.strictObject({
   domain: DomainSchema.optional(),
   primary_measure: ident.optional(),
   description: z.string().max(2000).optional(),
-  based_on: z.strictObject({ unit_id: ident, version: z.string().optional() }).optional(),
+  based_on: z
+    .strictObject({ unit_id: ident, version: z.string().optional() })
+    .nullable()
+    .optional()
+    .describe("省略时延续已有派生血缘，null 解除派生"),
   steps: list,
   output: ident.optional(),
   params: list.optional(),
@@ -39,7 +43,16 @@ export function compileMetric(
   const { metric_id, based_on, steps, params, sample_params, ...input } = defineInput.parse(
     unwrapJsonInput(raw, "input"),
   );
-  const parent = based_on ? requireMetric(ctx, based_on.unit_id, based_on.version) : undefined;
+  const target = identity(metric_id);
+  const existing = ctx.registry.resolve(target.id);
+  const prev = existing?.space === "personal" ? existing : undefined;
+  let parent: AnalysisUnit | undefined;
+  if (based_on) parent = requireMetric(ctx, based_on.unit_id, based_on.version);
+  else if (based_on === undefined && prev?.status === "derived" && prev.lineage) {
+    const { parent_id, parent_version } = prev.lineage;
+    const original = ctx.registry.resolve(parent_id, parent_version);
+    if (original?.status === "certified" && readable(ctx, original)) parent = original;
+  }
   if (parent && parent.status !== "certified")
     throw new KernelError([
       diagnostic("REFERENCE_UNKNOWN", "", "未找到可用的官方指标", "用 catalog 查看官方指标"),
@@ -47,13 +60,31 @@ export function compileMetric(
   const unit: AnalysisUnit = pinUnitCalls(
     compileHybridUnit({
       ...input,
-      domain: input.domain ?? parent?.domain,
-      ...identity(metric_id),
+      domain: input.domain ?? prev?.domain ?? parent?.domain,
+      description: input.description ?? prev?.description,
+      ...target,
       steps: unwrapJsonInput(steps, "steps"),
-      params: params === undefined ? (parent?.params ?? []) : unwrapJsonInput(params, "params"),
+      params:
+        params === undefined
+          ? (prev?.params ?? parent?.params ?? [])
+          : unwrapJsonInput(params, "params"),
     }),
     ctx.registry,
   );
+  let check = checkMetric(ctx, unit, sample_params);
+  if (!check.ok) throw new KernelError(check.diagnostics);
+  if (unit.primary_measure === undefined) {
+    const measures = check.checked.output_columns.filter((c) => c.role === "measure");
+    const primary =
+      measures.find((c) => c.key === prev?.primary_measure) ??
+      measures.find((c) => c.key === parent?.primary_measure) ??
+      (measures.length === 1 ? measures[0] : undefined);
+    if (primary) {
+      unit.primary_measure = primary.key;
+      check = checkMetric(ctx, unit, sample_params);
+      if (!check.ok) throw new KernelError(check.diagnostics);
+    }
+  }
   let diff: DiffSummary | undefined;
   if (parent) {
     diff = summarizeDiff(diffUnits(parent, unit, ctx.registry));
@@ -72,19 +103,6 @@ export function compileMetric(
       parent_version: parent.version,
       patch_summary: diff.changes.map((e) => e.description),
     };
-  }
-  let check = checkMetric(ctx, unit, sample_params);
-  if (!check.ok) throw new KernelError(check.diagnostics);
-  if (unit.primary_measure === undefined) {
-    const measures = check.checked.output_columns.filter((c) => c.role === "measure");
-    const primary =
-      measures.find((c) => c.key === parent?.primary_measure) ??
-      (measures.length === 1 ? measures[0] : undefined);
-    if (primary) {
-      unit.primary_measure = primary.key;
-      check = checkMetric(ctx, unit, sample_params);
-      if (!check.ok) throw new KernelError(check.diagnostics);
-    }
   }
   const { id, version, status, title, domain, primary_measure } = unit;
   return {

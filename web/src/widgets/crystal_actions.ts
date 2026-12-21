@@ -13,6 +13,7 @@ import {
   type CrystalBoxPayload,
   CrystalBoxPayloadSchema,
   type CsvExportResult,
+  type ViewFilter,
   CsvExportResultSchema,
 } from "@pa/kernel/protocol";
 import type { z } from "zod";
@@ -23,7 +24,11 @@ type ToolResult = Partial<
 
 export type Delivered<T> = { ok: true; value: T } | { ok: false; error: string };
 
-export type CardEdit = { clock: ClockSpec } | { params: Record<string, unknown> };
+export type CardEdit =
+  | { clock: ClockSpec }
+  | { params: Record<string, unknown> }
+  | { group_by: string[] }
+  | { filters: ViewFilter[] };
 
 export type CrystalActionHost = {
   getHostCapabilities: () => McpUiHostCapabilities | undefined;
@@ -92,6 +97,46 @@ export function widgetTokenFrom(result: ToolResult): string | null {
   return typeof token === "string" && token.length > 0 ? token : null;
 }
 
+export type DimensionOption = { key: string; title: string };
+
+export function mergeDimensions(
+  previous: readonly DimensionOption[],
+  payload: CrystalBoxPayload,
+): DimensionOption[] {
+  const options = new Map(previous.map((item) => [item.key, item]));
+  for (const col of payload.columns) {
+    if (col.role === "dimension") options.set(col.key, { key: col.key, title: col.title });
+  }
+  const dimensions = payload.param_defs.find((p) => p.type === "dimensions");
+  if (Array.isArray(dimensions?.default)) {
+    for (const key of dimensions.default)
+      if (typeof key === "string" && !options.has(key)) options.set(key, { key, title: key });
+  }
+  return [...options.values()];
+}
+
+export function sliceControls(
+  payload: CrystalBoxPayload,
+  rerun: (edit: CardEdit) => void,
+  knownDimensions: readonly DimensionOption[] = [],
+) {
+  const dimensions = payload.param_defs.find((p) => p.type === "dimensions");
+  const dimensionOptions = mergeDimensions(knownDimensions, payload);
+  const filters = payload.view_spec?.filters;
+  return {
+    dimensionOptions,
+    onEditGroupBy: (group_by: string[]) =>
+      rerun(
+        !payload.view_spec && dimensions
+          ? { params: { [dimensions.name]: group_by } }
+          : { group_by },
+      ),
+    onRemoveFilter: filters
+      ? (index: number) => rerun({ filters: filters.filter((_, i) => i !== index) })
+      : undefined,
+  };
+}
+
 export function rerunArguments(
   runId: string,
   edit: CardEdit,
@@ -100,7 +145,7 @@ export function rerunArguments(
   return {
     run_id: runId,
     ...(widgetToken ? { widget_token: widgetToken } : {}),
-    ...("clock" in edit ? { clock: edit.clock } : { params: edit.params }),
+    ...edit,
   };
 }
 

@@ -8,7 +8,8 @@ import {
   type KernelRow,
 } from "@pa/kernel";
 import type { Principal } from "../src/platform/principal.ts";
-import { baselineDeltas, crystalCsv, csvFilename } from "../src/kernel/card_actions.ts";
+import { crystalCsv, csvFilename } from "../src/kernel/card_actions.ts";
+import { alignBaselineDeltas } from "../src/kernel/comparison.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import type {
@@ -343,7 +344,7 @@ test("compareBaseline re-runs the certified parent and never derives a delta fro
     ]);
   }));
 
-test("baselineDeltas aligns identical key sets only and reports pct_change against |baseline|", () => {
+test("alignBaselineDeltas aligns identical key sets only and reports pct_change against |baseline|", () => {
   const column = (key: string, role: "clock" | "dimension" | "measure", quantity?: "rate") => ({
     key,
     title: key,
@@ -368,7 +369,7 @@ test("baselineDeltas aligns identical key sets only and reports pct_change again
     { org: { value: "C" }, rate: { value: 0.3 } },
     { org: { value: "D" }, rate: { value: 0.4 } },
   ]);
-  const { deltas, suppressed_delta_count } = baselineDeltas(derived, baseline);
+  const { deltas, suppressed_delta_count } = alignBaselineDeltas(derived, baseline);
   assert.equal(suppressed_delta_count, 1);
   assert.deepEqual(
     deltas.map((d) => [
@@ -387,7 +388,11 @@ test("baselineDeltas aligns identical key sets only and reports pct_change again
     column("dept", "dimension"),
     column("rate", "measure", "rate"),
   ]);
-  assert.deepEqual(baselineDeltas(regrouped, baseline), { deltas: [], suppressed_delta_count: 0 });
+  assert.deepEqual(alignBaselineDeltas(regrouped, baseline), {
+    comparable: false,
+    deltas: [],
+    suppressed_delta_count: 0,
+  });
 });
 
 test("exportCsv re-verifies the card, writes a BOM and never exports a suppressed value", () =>

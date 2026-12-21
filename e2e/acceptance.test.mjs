@@ -903,7 +903,7 @@ async function mcpClient(baseURL, apiKey) {
   return mcpCall;
 }
 
-async function verifyMcpAndWidget(page, baseURL, apiKey) {
+async function verifyMcpAndWidget(page, baseURL, apiKey, sliceCall) {
   const anonymous = await fetch(`${baseURL}/mcp`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
@@ -1042,6 +1042,12 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
     route.fulfill({ contentType: "text/html", body: crystalHtml }),
   );
   await page.goto("/test-widget-host");
+  const reruns = [];
+  await page.exposeFunction("rerunWidgetCard", async (args) => {
+    const { result } = await sliceCall("tools/call", { name: "rerun_card", arguments: args });
+    reruns.push({ args, meta: result._meta });
+    return result;
+  });
   await page.evaluate(
     ({ meta, exportedMeta }) => {
       window.__widgetToolCalls = [];
@@ -1049,7 +1055,7 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
       frame.title = "crystal";
       frame.style.width = "720px";
       frame.style.height = "560px";
-      addEventListener("message", (e) => {
+      addEventListener("message", async (e) => {
         if (e.source !== frame.contentWindow || e.origin !== location.origin) return;
         const send = (msg) => e.source.postMessage({ jsonrpc: "2.0", ...msg }, e.origin);
         if (e.data.method === "ui/initialize") {
@@ -1066,7 +1072,9 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
           send({ method: "ui/notifications/tool-result", params: { content: [], _meta: meta } });
         } else if (e.data.method === "tools/call") {
           window.__widgetToolCalls.push(e.data.params);
-          if (e.data.params?.name === "export_csv") {
+          if (e.data.params?.name === "rerun_card") {
+            send({ id: e.data.id, result: await window.rerunWidgetCard(e.data.params.arguments) });
+          } else if (e.data.params?.name === "export_csv") {
             send({
               id: e.data.id,
               result: { content: [], _meta: exportedMeta },
@@ -1096,18 +1104,89 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
   assert.equal(calls.length, 1);
   assert.equal(calls[0].name, "export_csv");
   assert.equal(calls[0].arguments.widget_token, widgetToken);
-  await page.evaluate(
-    (meta) =>
-      document.querySelector("iframe").contentWindow.postMessage(
-        {
-          jsonrpc: "2.0",
-          method: "ui/notifications/tool-result",
-          params: { content: [], _meta: meta },
-        },
-        location.origin,
-      ),
-    silent.result._meta,
+  const showCard = (meta) =>
+    page.evaluate(
+      (meta) =>
+        document.querySelector("iframe").contentWindow.postMessage(
+          {
+            jsonrpc: "2.0",
+            method: "ui/notifications/tool-result",
+            params: { content: [], _meta: meta },
+          },
+          location.origin,
+        ),
+      meta,
+    );
+  const queryCard = async (input) => {
+    const { result } = await sliceCall("tools/call", {
+      name: "query",
+      arguments: { metrics: ["active_headcount"], ...input },
+    });
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    await showCard(result._meta);
+    return result._meta;
+  };
+  const sliced = await queryCard({
+    group_by: ["job_level_band"],
+    filters: [{ column: "organization_name", value: "产品与技术事业部" }],
+  });
+  const remove = widget.getByRole("button", { name: /移除筛选/ });
+  await remove.click();
+  await remove.waitFor({ state: "detached" });
+  const group = widget.getByRole("button", { name: /分组维度/ });
+  await group.click();
+  const picker = widget.getByRole("dialog", { name: "选择分组维度" });
+  await picker.getByRole("button", { name: "organization_name", exact: true }).click();
+  await widget.getByRole("button", { name: /分组维度.*事业部/ }).click();
+  await picker.getByRole("button", { name: "整体（不分组）" }).click();
+  await widget.getByRole("button", { name: /分组维度.*整体/ }).waitFor();
+  assert.equal(reruns.length, 3);
+  for (const [i, edit] of [
+    { filters: [] },
+    { group_by: ["organization_name"] },
+    { group_by: [] },
+  ].entries()) {
+    const previous = i === 0 ? sliced : reruns[i - 1].meta;
+    assert.deepEqual(reruns[i].args, {
+      run_id: previous.payload.run_id,
+      widget_token: previous.widget_token,
+      ...edit,
+    });
+  }
+  assert.equal(reruns[2].meta.payload.rows.length, 1);
+  const ascending = await queryCard({ sort: "active_headcount" });
+  const labels = widget.locator("tbody tr td:first-child");
+  await labels.first().waitFor();
+  const orgs = ascending.payload.rows.map((r) => r.organization_name.value);
+  assert.deepEqual(await labels.allTextContents(), orgs);
+  await button(widget, "图表").click();
+  await widget.locator('[data-stage="chart"]').waitFor();
+  assert.deepEqual(await labels.allTextContents(), [...orgs, "合计"]);
+  await button(widget, "表格").click();
+  const secondary = await queryCard({
+    metrics: ["active_headcount", "ytd_voluntary_turnover_rate"],
+    sort: "-voluntary_turnover_rate",
+  });
+  await widget
+    .locator("thead")
+    .getByText(/主动离职率/)
+    .waitFor();
+  assert.deepEqual(
+    await labels.allTextContents(),
+    secondary.payload.rows.map((r) => r.organization_name.value),
   );
+  const top = await queryCard({ sort: "-active_headcount", limit: 1 });
+  await widget
+    .locator("thead")
+    .getByText(/主动离职率/)
+    .waitFor({ state: "detached" });
+  await widget
+    .locator("tfoot td")
+    .nth(1)
+    .getByText(top.payload.overall_row.active_headcount.value.toLocaleString("en-US"))
+    .waitFor();
+  assert.equal(await labels.count(), 1);
+  await showCard(silent.result._meta);
   await widget.getByText("中间查询已完成（静默模式，未展开卡片）").waitFor();
   assert.equal(await widget.getByRole("alert").count(), 0);
 }
@@ -1328,6 +1407,7 @@ async function main() {
     cli("create_user", adminEmail, "验收管理员", "admin");
     const [dashboardId, reportId] = cli("seed_demo", adminEmail).trim().split("\n").slice(-2);
     const apiKey = cli("issue_key", adminEmail, "acceptance-mcp").trim();
+    const sliceKey = cli("issue_key", adminEmail, "acceptance-widget-slices").trim();
     const driftKey = cli("issue_key", adminEmail, "acceptance-drift").trim();
     const dashboard = { id: dashboardId, title: "演示经营看板 · 人员分析" };
     const report = { id: reportId, title: "演示定稿汇报 · 组织健康" };
@@ -1423,7 +1503,7 @@ async function main() {
       "✓ 系统管理: self-protection, restricted_detail role gating, governance, terms, audit, scoped viewer & live ban",
     );
 
-    await verifyMcpAndWidget(admin, baseURL, apiKey);
+    await verifyMcpAndWidget(admin, baseURL, apiKey, await mcpClient(baseURL, sliceKey));
     console.log(
       "✓ Unified /mcp: no inspect_records, cryptographic widget_token, rerun token minting & widget token relay",
     );

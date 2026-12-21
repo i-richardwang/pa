@@ -29,7 +29,6 @@ export {
   dimensionValuesInput,
   discoverInput,
   KernelService,
-  manageArtifactsInput,
   rerunCardInput,
   saveArtifactInput,
   type AnalyzeResult,

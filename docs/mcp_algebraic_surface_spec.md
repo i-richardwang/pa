@@ -172,17 +172,59 @@
 
 ---
 
-## 六、验收门禁
+## 六、Milestone 4 · 艺术品级终极收口（四项全栈统一）
+
+> 第二轮对抗式 Review（源码全检 + Demo 实测探针）暴露出 8 处破坏“所算即所见”、对比代数完备性或 SSOT 纯度的真实裂缝。全部通过以下 **4 项第一性原理收敛** 一次性清零，不打补丁：
+
+### 6.1 视觉与内核排序单一真源 + MCP Widget 交互对称（`packages/result-view`、`web/src/widgets`）
+1. **图表与表格忠实遵守 `view_spec.sort`**：
+   - `packages/result-view/src/compiler/crystal_chart.ts`：当 `payload.view_spec?.sort?.length` 存在时，`compileCategorical` 与 `compileCrystalMatrix` 保留内核 `sort_limit` 产出的精确行序（不按 `ordered_values` 或主度量强行降序重排），确保升序、按次指标排序与 Top N 排行 100%「所算即所见」；无 `view_spec.sort` 时维持既有默认启发式排序。
+   - `packages/result-view/src/components/CrystalBoxCard.tsx`：`TableStage` 在用户未手动点击列头排序（`sort === null`）且 `payload.view_spec?.sort?.length` 存在时，直接沿用内核行序；同时将表格底部 `overall_row` 展示条件与服务端 `computeOverallRow` 对齐为 `payload.rows.length >= (payload.view_spec?.limit !== undefined ? 1 : 2)`，让 `limit: 1` 的榜首卡片也能展示全司基准行。
+2. **MCP Widget 卡片零 LLM 延迟切片闭环**：
+   - `web/src/widgets/crystal_actions.ts` 与 `web/src/widgets/crystal_widget.tsx`：将 `CardEdit` 与 `rerunArguments` 扩展支持 `group_by` 与 `filters`，在 `HostedCrystalWidget` 中为 `CrystalBoxCard` 接通 `onRemoveFilter`（删除单条视图筛选胶囊直调 `rerun_card`）与 `onEditGroupBy`（从当前载荷维度与 `dimensions` 参数构造候选维度，支持一键切「整体」或切换维度）。
+
+### 6.2 全栈唯一对比代数引擎（`server/src/kernel/comparison.ts` → `service.ts` / `boards.ts` / `card_actions.ts`）
+1. **量纲分析公理守卫**：
+   - `alignComparison` 校验配对度量列量纲兼容性（`quantitiesCompatible`）：相同 `quantity` 兼容；双侧均有明确 `quantity` 且不同（如 `stock` vs `rate`、`stock` vs `flow`）或单侧为严格量纲（`rate` / `duration` / `ordinal`）而另一侧无量纲时，禁止相减并判定 `comparable = false`，返回明确中文量纲冲突说明（如“两侧指标量纲不同（存量 vs 比率），不能直接相减对比”）。
+2. **等长不相交多时点自动按期序对齐**：
+   - 当两侧均带 `clock` 列（多时点趋势）且时点标签无交集时：若期数相等（如 `2026-01..2026-03` 对比 `2025-10..2025-12`，无论 `peer` 还是 `run_id` 对比），自动按期序位置 `(0..n-1)` 逐期对齐并标注双方 `clock_label` / `reference_clock_label`；若期数不等，判定 `comparable = false` 并诚实说明“两侧观察时点无交集且期数不同”；若单侧为多期、另一侧为单期，判定 `comparable = false` 并说明“两侧观察时点结构不同（单期 vs 多期）”。
+3. **双侧空结果对称诚实判定**：
+   - 无论双侧皆空、仅当前侧 0 行还是仅对照侧 0 行，均判定 `comparable = false` 并返回清晰自愈提示（引导 `lookup` 核对且禁止报为 0）；仅在 `keys.length > 0` 且键值无交集时才给出“将 `group_by` 设为 `[]`”提示，避免标量场景张冠李戴。
+4. **全栈收敛到单一对比引擎**：
+   - 在 `server/src/kernel/comparison.ts` 导出基于 `alignComparison` 的适配函数（如 `alignBaselineDeltas` / `payloadsComparable`），供 `service.ts:compareBaseline` 与 `boards.ts:compareTileDrift` 复用，彻底删除 `server/src/kernel/card_actions.ts` 中重复的 `rowIndex` / `baselineDeltas` / `payloadsComparable` 实现（`card_actions.ts` 收敛为纯 CSV 导出）。
+
+### 6.3 个人指标修订闭包、目录平权与契约自愈卫生
+1. **`define_metric` 修订自然继承 + 规范编译管线（`server/src/kernel/metric_definition.ts`）**：
+   - 当传入的 `metric_id` 命中当前用户已有的 `personal` 单元（`prev`）时：
+     - `based_on` 支持 `null` 显式解除派生；省略 `based_on` 时若 `prev` 为 `derived` 且父官方指标仍可读，自动延续其官方父血缘；
+     - 未显式传入的 `domain`、`description`、`params` 与 `primary_measure` 按 `显式入参 > prev > parent` 自动继承；
+   - 规范执行管线顺序：先静态编译与 `checkMetric`，完成 `primary_measure` 继承/推断并刷新输出列标题与 `caliber_preview`，最后在存在官方父指标时执行 `diffUnits` 与零差异拦截。
+2. **`catalog` 平权、血缘与纯净载荷（`server/src/kernel/discovery.ts` & `tools.ts`）**：
+   - `browse` 提取唯一 `metricIndexItem`：`metrics` 与 `personal_metrics` 平权输出 `supports_group_by` 及非维度参数名列表 `params`（仅当存在非维度参数时输出，如 `["hire_year"]`）；
+   - `official_views` 始终诚实输出 `default_group_by`（当视图声明了 `group_by` 时不再隐藏）；
+   - `inspect.metrics` 对 `derived` 指标输出 `lineage`（`parent_id`、`parent_version`、`patch_summary`）；
+   - `inspect.run_id` 的 `diff` 经 `compactDiff` 剥离原始 IR AST，且在运行带 `comparison` 时输出经 `compactComparisonForAgent` 精简的 `comparison`；
+   - `catalog` 参数严格校验：拒绝空的 `inspect: {}` 与 `inspect` 同传 `search`/`domain` 的矛盾调用；若未传 `inspect` 但同时传了 `search`/`domain` 与 `include_guide: true`，合并返回目录与指南（单传 `include_guide: true` 仍只返 `{ guide }`）。
+3. **防静默吞参、报错文案与死代码清理（`server/src/kernel/service.ts`、`discovery.ts`、`index.ts`）**：
+   - `service.ts` 清理过时的 `vintage_override` / `logic_override` 报错指引文案，统一指引 `pin_mode: "latest"`（并兼容提示看板升级）；
+   - `saveViewByIntent` 拒绝 `intent: "snapshot"` 同传 `trailing_window` 以及 `action: "archive"` 携带保存字段的矛盾调用；
+   - `lookup` 当维度列仅存在于可见 `entity_survival` 源时给出专属提示（全局存续流仅经 `attach_survival` 关联，不支持直接枚举）；
+   - 删除零生产调用者的旧 `manageArtifacts` / `manageArtifactsInput` 化石接口（同步迁移仅余测试调用到 `saveArtifact` / `runArtifactCard` / `getArtifact` / `listArtifacts` / `archiveArtifact`）。
+
+---
+
+## 七、验收门禁
 
 1. `bun run check` 全绿零警告（Biome、Ruff、tsc、前端架构护栏、全部 Bun / Node 24 / Python 单测、Workspace 构建含 `crystal` widget、开源边界检查）。
 2. `bun run validate-package demo --data-dir data/demo_semantic_data`（Bun 与 Node 24 双运行时一致通过）。
 3. `bun run test:e2e`（Playwright 真实 Chromium + `/mcp` 协议 + Web Agent + 多版本漂移全绿）。
 4. 新增与更新测试覆盖：
-   - `catalog({})` 载荷体积门禁（Demo < 8KB）、`inspect(metrics)` 业务口径卡 `caliber` 与去重、`inspect(unfold: true)` 展开 `steps`/`output`、`inspect(run_id)` 透出 `unit_id`/`metrics`、`include_guide: true`、术语检索；
-   - `lookup` 组织树与维度值 RLS / k-匿名 / 强匿名边界及无效列 fail-closed 提示；
-   - `define_metric` 草稿与 `based_on` 自动继承 `params`/`domain`/`primary_measure`、单度量自动推断、中文主度量标题、`sample_params`、零 Diff 拒绝、无 AST 泄露、跨用户无碰撞无存在性泄露、同用户修订递增；
-   - `query` 全部切片组合（含单指标快路径固定分组等价、`sort` / `limit` / `limit: null` 清除、跨 🟢/🔵/🟣 混排、派生视图保留 `payload.diff`、`from=<visible_metric_id>` 自愈报错、`overall_row` 及 `limit + k > 1` 互补披露守卫、全部 6 种 `compare_to` 自解释标签 / 诚实 `comparable` / `reference_row_count` / `reference_publication_version` / 卡片挂载与双侧实时权限重验、`present: false`）；
-   - `save_view` 与 Web Studio 共用唯一 `SaveIntent`（草稿/派生 `live` 一致性）及 `board` 单 `tiles` 原子校验、自动排版与定稿封存；
+   - `catalog({})` 载荷体积门禁（Demo < 8KB）、`metrics` / `personal_metrics` 平权（`supports_group_by` & 非维度 `params`）、透明 `official_views.default_group_by`、`inspect(metrics)` 业务口径卡 `caliber` 与派生 `lineage`、`inspect(unfold: true)` 展开 `steps`/`output`、`inspect(run_id)` 透出 `unit_id`/`metrics`/`compactDiff`/`comparison`、空 `inspect: {}` 与矛盾参拦截、`include_guide: true`、术语检索；
+   - `lookup` 组织树与维度值 RLS / k-匿名 / 强匿名边界、无效列及 `entity_survival` 专有列 fail-closed 提示；
+   - `define_metric` 草稿与 `based_on` 自动继承 `params`/`domain`/`primary_measure`、同用户修订自动继承 `prev` 参数与派生血缘（`based_on: null` 可解除）、单度量自动推断、中文主度量标题、`sample_params`、零 Diff 拒绝、无 AST 泄露、跨用户无碰撞无存在性泄露；
+   - `query` 全部切片组合（含单指标快路径固定分组等价、`sort` / `limit` / `limit: null` 清除、跨 🟢/🔵/🟣 混排、派生视图保留 `payload.diff`、`from=<visible_metric_id>` 自愈报错、`overall_row` 及 `limit + k > 1` 互补披露守卫、全部 6 种 `compare_to` 量纲分析守卫 / 等长不相交多期自动期序对齐 / 双侧空结果对称判定 / 自解释标签 / 卡片挂载与双侧实时权限重验、`present: false`）；
+   - `save_view` 与 Web Studio 共用唯一 `SaveIntent`（草稿/派生 `live` 一致性）、拒绝 `snapshot + trailing_window` 等矛盾入参，及 `board` 单 `tiles` 原子校验、自动排版与定稿封存；
    - `certify_metric` 紧凑 `ClockShorthand` Schema、仅对 `admin` 动态注册（P1 对称校验）及 Studio 单个人指标视图认证闭合；
-   - `CrystalBoxCard` 统一 `<ComparisonTable />` 单测与真实浏览器渲染校验；
-   - Web 控制台既有功能零回退。
+   - `CrystalBoxCard` & `compileCrystalChart` 忠实遵守 `view_spec.sort`（升序、按次指标排序）、`limit: 1` 显示 `overall_row`、统一 `<ComparisonTable />` 单测与真实浏览器渲染校验；
+   - `HostedCrystalWidget` 支持 `onRemoveFilter` 与 `onEditGroupBy` 零 LLM 延迟重算；
+   - Web 控制台与看板漂移对比（经统一 `alignComparison` 引擎）零回退。

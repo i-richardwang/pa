@@ -37,12 +37,11 @@ async function saveArtifact(
     clock: "2026-10",
   });
   assert.ok(run.ok, JSON.stringify(run));
-  const saved = (await service.manageArtifacts(principal, {
-    action: "save",
+  const saved = await service.saveArtifact(principal, {
     run_id: run.run_id,
     ...extra,
-  })) as { artifact: { id: string } };
-  return saved.artifact.id;
+  });
+  return saved.id;
 }
 
 const artifactRecord = (service: KernelService, principal: Principal, id: string) =>
@@ -226,7 +225,7 @@ test("shared boards hold only shared artifacts and never disclose tiles a viewer
     await rejectsWith(boards.update(analystA, board.id, { title: "x" }), 403);
     await rejectsWith(boards.freezeAsReport(analystA, board.id), 403);
 
-    await service.manageArtifacts(admin, { action: "archive", artifact_id: shared });
+    await service.archiveArtifact(admin, shared);
     const hidden = await boards.get(analystA, board.id);
     const tile = artifactTileOf(hidden.tiles);
     assert.equal(tile.available, false);
@@ -291,12 +290,11 @@ test("card actions preserve viewport org_filter and historical vintage on board 
     });
     assert.ok(forked.ok);
     const derivedArt = (
-      (await service.manageArtifacts(admin, {
-        action: "save",
+      await service.saveArtifact(admin, {
         run_id: forked.run_id,
         visibility: "shared",
-      })) as { artifact: { id: string } }
-    ).artifact.id;
+      })
+    ).id;
 
     const board = await boards.create(admin, {
       title: "组织过滤测试画布",
@@ -454,13 +452,12 @@ test("freezing a board as a report uses copy-on-write so live and shared artifac
     });
     assert.ok(forked.ok);
     const sharedDerivedLive = (
-      (await service.manageArtifacts(admin, {
-        action: "save",
+      await service.saveArtifact(admin, {
         run_id: forked.run_id,
         visibility: "shared",
         vintage_mode: "latest",
-      })) as { artifact: { id: string } }
-    ).artifact.id;
+      })
+    ).id;
     const locked = await saveArtifact(service, admin, { visibility: "shared" });
 
     // A colleague can freeze a board holding another user's shared live & derived cards via copy-on-write.

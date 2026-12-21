@@ -171,7 +171,8 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       outputSchema: z.looseObject({}),
       run: async (p, input) => {
         const result =
-          input.inspect || input.include_guide
+          input.inspect ||
+          (input.include_guide && input.search === undefined && input.domain === undefined)
             ? await service.inspectCatalog(p, input, deps)
             : await service.browseCatalog(p, input, deps);
         return {

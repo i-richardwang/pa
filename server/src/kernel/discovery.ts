@@ -13,9 +13,11 @@ import {
   type AnalysisUnit,
   type BusinessTerm,
   type WorkspaceSource,
+  type WorkspaceUnit,
 } from "@pa/kernel";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
+import { compactComparisonForAgent, compactDiff } from "./agent_format.ts";
 import type { KernelBoardService } from "./boards.ts";
 import type { KernelService, RequestContext } from "./service.ts";
 import { policyForViewer, unitVisibleToViewer } from "./viewer_adapter.ts";
@@ -93,22 +95,39 @@ export interface CatalogDeps {
 const name = z.string().min(1).max(200);
 const ids = z.array(name).max(100);
 const search = z.string().max(200).optional();
-export const catalogInput = z.strictObject({
-  search,
-  domain: name.optional(),
-  include_guide: z.boolean().optional(),
-  inspect: z
-    .strictObject({
-      sources: ids.optional(),
-      metrics: ids.optional(),
-      unfold: z.boolean().optional(),
-      views: ids.optional(),
-      boards: ids.optional(),
-      terms: search,
-      run_id: name.optional(),
-    })
-    .optional(),
-});
+export const catalogInput = z
+  .strictObject({
+    search,
+    domain: name.optional(),
+    include_guide: z.boolean().optional(),
+    inspect: z
+      .strictObject({
+        sources: ids.optional(),
+        metrics: ids.optional(),
+        unfold: z.boolean().optional(),
+        views: ids.optional(),
+        boards: ids.optional(),
+        terms: search,
+        run_id: name.optional(),
+      })
+      .refine(
+        ({ sources, metrics, views, boards, terms, run_id }) =>
+          !!(
+            sources?.length ||
+            metrics?.length ||
+            views?.length ||
+            boards?.length ||
+            terms !== undefined ||
+            run_id
+          ),
+        "inspect 须指定要查看的对象",
+      )
+      .optional(),
+  })
+  .refine(
+    ({ inspect, search, domain }) => !inspect || (search === undefined && domain === undefined),
+    "inspect 不能与 search 或 domain 同传",
+  );
 const limit = z.number().int().positive().optional();
 export const lookupInput = z.strictObject({
   orgs: z.strictObject({ parent: name.optional(), search, limit }).optional(),
@@ -172,6 +191,26 @@ function termsFor(deps: CatalogDeps, query?: string) {
     ...t.members,
   ]).map(({ name, aliases, definition, members }) => ({ name, aliases, definition, members }));
 }
+function metricIndexItem({
+  id,
+  version,
+  title,
+  domain,
+  primary_measure,
+  params,
+}: Pick<WorkspaceUnit, "id" | "version" | "title" | "domain" | "primary_measure" | "params">) {
+  const names = params.filter((p) => p.type !== "dimensions").map((p) => p.name);
+  return {
+    id,
+    version,
+    title,
+    domain,
+    primary_measure: primary_measure === id ? undefined : primary_measure,
+    supports_group_by: params.some((p) => p.type === "dimensions"),
+    ...(names.length && { params: names }),
+  };
+}
+
 export async function browse(
   principal: Principal,
   ctx: RequestContext,
@@ -179,7 +218,7 @@ export async function browse(
   raw: unknown,
   deps: CatalogDeps,
 ) {
-  const { search, domain } = catalogInput.parse(raw);
+  const { search, domain, include_guide } = catalogInput.parse(raw);
   const terms = termsFor(deps, search);
   const members = new Set(terms.flatMap((t) => t.members));
   function select<T extends { id: string; title: string; domain?: string; description?: string }>(
@@ -198,19 +237,15 @@ export async function browse(
     );
   }
   const { publication_version, published_at, viewer, watermarks } = workspace;
+  const metricKeys = (u: { primary_measure?: string }) =>
+    u.primary_measure ? [u.primary_measure] : [];
   const personal_metrics = select(
     ctx.registry.listSpace("personal").filter((u) => readable(ctx, u)),
-    undefined,
+    metricKeys,
     true,
-  ).map(({ id, version, status, title, domain, primary_measure }) => ({
-    id,
-    version,
-    status,
-    title,
-    domain,
-    primary_measure,
-  }));
+  ).map((u) => ({ ...metricIndexItem(u), status: u.status }));
   return {
+    ...(include_guide && { guide: buildExploreGuide() }),
     publication_version,
     published_at,
     watermarks,
@@ -227,36 +262,16 @@ export async function browse(
       title,
       domain,
       metrics: metrics.map((m) => m.unit_id),
-      default_group_by: metrics.every(
-        (m) =>
-          JSON.stringify(
-            ctx.registry.resolve(m.unit_id, m.version)?.params.find((p) => p.type === "dimensions")
-              ?.default,
-          ) === JSON.stringify(group_by),
-      )
-        ? undefined
-        : group_by,
+      default_group_by: group_by,
     })),
-    metrics: select(
-      workspace.certified_units,
-      (u) => (u.primary_measure ? [u.primary_measure] : []),
-      true,
-    ).map(({ id, version, title, domain, primary_measure, params }) => ({
-      id,
-      version,
-      title,
-      domain,
-      primary_measure: primary_measure === id ? undefined : primary_measure,
-      supports_group_by: params.some((p) => p.type === "dimensions"),
-    })),
+    metrics: select(workspace.certified_units, metricKeys, true).map(metricIndexItem),
     ...(personal_metrics.length && { personal_metrics }),
     sources: select(workspace.sources, (s) => s.columns.flatMap((c) => [c.name, c.title])).map(
-      ({ id, title, role, privacy_tier, watermark }) => ({
+      ({ id, title, role, privacy_tier }) => ({
         id,
         title,
         role,
         privacy_tier,
-        watermark,
       }),
     ),
     saved_views: select(workspace.artifacts).map(
@@ -326,6 +341,7 @@ export async function inspect(
         primary_measure,
         description,
         params,
+        ...(u.lineage && { lineage: u.lineage }),
         ...(check.ok && { caliber: narrateGraph(check.checked).caliber }),
         ...(formatted && { steps: formatted.steps, output: formatted.output }),
       };
@@ -359,6 +375,8 @@ export async function inspect(
       params,
       narrative: { caliber, steps },
       hybrid_unit,
+      columns,
+      comparison,
       diff,
     } = await service.getCrystalPayload(p, i.run_id);
     result.run = {
@@ -375,7 +393,8 @@ export async function inspect(
       caliber,
       steps,
       hybrid_unit,
-      ...(diff && { diff }),
+      ...(diff && { diff: compactDiff(diff) }),
+      ...(comparison && { comparison: compactComparisonForAgent(comparison, columns) }),
     };
   }
   if (include_guide) result.guide = buildExploreGuide();
@@ -429,18 +448,25 @@ export async function lookup(
   const results = [];
   for (const item of dimensions ?? []) {
     const { column, org_scope, search } = item;
-    const source_ids =
-      item.sources ??
-      sources
-        .filter(
-          (s) =>
-            s.role !== "entity_survival" &&
-            s.columns.some(
-              (c) => c.name === column && !c.identity && ["string", "boolean"].includes(c.scalar),
-            ) &&
-            (s.privacy_tier !== "strict_anonymous" || s.safe_slice_dimensions?.includes(column)),
-        )
-        .map((s) => s.id);
+    const containing = sources.filter(
+      (s) =>
+        (!item.sources || item.sources.includes(s.id)) && s.columns.some((c) => c.name === column),
+    );
+    const survivalOnly =
+      containing.length > 0 && containing.every((s) => s.role === "entity_survival");
+    const source_ids = survivalOnly
+      ? []
+      : (item.sources ??
+        containing
+          .filter(
+            (s) =>
+              s.role !== "entity_survival" &&
+              s.columns.some(
+                (c) => c.name === column && !c.identity && ["string", "boolean"].includes(c.scalar),
+              ) &&
+              (s.privacy_tier !== "strict_anonymous" || s.safe_slice_dimensions?.includes(column)),
+          )
+          .map((s) => s.id));
     const all = source_ids.length
       ? await service.listDimensionValues(
           p,
@@ -455,7 +481,9 @@ export async function lookup(
       values,
       total_matched: matched.length,
       ...(!source_ids.length && {
-        note: "该列在当前账号可见数据源中无可用维度取值，请用 catalog({ inspect: { sources } }) 核对字段名或权限",
+        note: survivalOnly
+          ? "该列仅存在于全局存续流（entity_survival），仅经 attach_survival 关联，不支持直接枚举"
+          : "该列在当前账号可见数据源中无可用维度取值，请用 catalog({ inspect: { sources } }) 核对字段名或权限",
       }),
       truncated: matched.length > values.length,
     });

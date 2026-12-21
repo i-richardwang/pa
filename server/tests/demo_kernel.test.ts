@@ -758,6 +758,14 @@ test(
         [map.sources.length, map.metrics.length, map.official_views.length],
         [7, 31, 6],
       );
+      assert.deepEqual(
+        map.official_views.find((v) => v.id === "org_health_snapshot")?.default_group_by,
+        ["organization_name"],
+      );
+      const cohort = map.metrics.find((m) => m.id === "new_hire_90d_attrition");
+      assert.equal(cohort?.supports_group_by, true);
+      assert.deepEqual(cohort?.params, ["hire_year"]);
+      assert.ok(!("params" in map.metrics.find((m) => m.id === "active_headcount")!));
       const bytes = Buffer.byteLength(JSON.stringify(map));
       assert.ok(bytes < 8000, String(bytes));
       const listResp = await mcpCall(ADMIN, "tools/list", {});
@@ -846,14 +854,13 @@ test(
           clock: "2026-11",
         }),
       );
-      const savedRel = await service.manageArtifacts(ADMIN, {
-        action: "save",
+      const savedRel = await service.saveArtifact(ADMIN, {
         run_id: hcRun.run_id,
         title: "相对时钟字符串容错制品",
         clock_mode: "relative",
         relative_clock: '{"kind":"latest"}',
       });
-      assert.ok("artifact" in savedRel && savedRel.artifact?.clock_pin.mode === "relative");
+      assert.ok(savedRel.clock_pin.mode === "relative");
     }),
 );
 
@@ -1722,6 +1729,29 @@ test(
         assert.equal(nov.diff, nov.current_value - nov.reference_value);
         if (compare_to === "mom") assert.equal(nov.diff, 2);
       }
+      const previous = { clock: "2025-10..2025-12" };
+      const previousRun = await run({ metrics, ...previous, group_by: [] });
+      for (const compare_to of [previous, previousRun.payload.run_id]) {
+        const { comparison } = await run({
+          metrics,
+          group_by: [],
+          clock: "2026-01..2026-03",
+          compare_to,
+        });
+        assert.equal(comparison?.comparable, true);
+        assert.deepEqual(
+          comparison.deltas.map((d) => [d.clock_label, d.reference_clock_label]),
+          [
+            ["2026-01", "2025-10"],
+            ["2026-02", "2025-11"],
+            ["2026-03", "2025-12"],
+          ],
+        );
+      }
+      const rate = await run({ metrics, compare_to: { metrics: ["ytd_voluntary_turnover_rate"] } });
+      assert.equal(rate.comparison?.comparable, false);
+      assert.match(rate.comparison.note!, /存量 vs 比率/);
+      assert.deepEqual(rate.comparison.deltas, []);
       const years = await run({ metrics, clock: "last_2_years" });
       assert.equal(years.payload.meta.clock_points.length, 2);
     }),

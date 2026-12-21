@@ -9,12 +9,15 @@ import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
   type CardEdit,
+  type DimensionOption,
   deliverBaseline,
   deliverCard,
   deliverCsv,
   handOffToAgent,
+  mergeDimensions,
   rerunArguments,
   saveCsv,
+  sliceControls,
   widgetTokenFrom,
 } from "./crystal_actions.ts";
 import {
@@ -45,6 +48,7 @@ type BaselineState = {
 
 type CrystalWidgetState = HostShellState & {
   payload: CrystalBoxPayload | null;
+  knownDimensions: DimensionOption[];
   widgetToken: string | null;
   status: string;
   error: string | null;
@@ -55,6 +59,7 @@ type CrystalWidgetState = HostShellState & {
 };
 
 const CARD_RESET = {
+  knownDimensions: [] as DimensionOption[],
   widgetToken: null,
   busy: false,
   actionError: null,
@@ -99,11 +104,12 @@ async function rerunCard(edit: CardEdit): Promise<void> {
     }
     baselineRequests.invalidate();
     exportRequests.invalidate();
-    store.set({
+    store.set((current) => ({
       ...CARD_RESET,
+      knownDimensions: mergeDimensions(current.knownDimensions, card.value),
       payload: card.value,
       widgetToken: widgetTokenFrom(result),
-    });
+    }));
   } catch (error) {
     if (isAbortError(error, handle.signal) || !rerunRequests.isCurrent(handle)) return;
     store.set({ busy: false, actionError: extractErrorMessage(error, "无法按新条件重算卡片。") });
@@ -228,6 +234,7 @@ function connectCrystalHost(): void {
       }
       store.set({
         ...CARD_RESET,
+        knownDimensions: mergeDimensions([], parsed.data),
         payload: parsed.data,
         widgetToken: widgetTokenFrom(params),
         error: null,
@@ -279,6 +286,7 @@ function HostedCrystalWidget() {
       {/* Real-name drilldown belongs strictly to the Web Console; omit onDrilldown in the MCP widget. */}
       <CrystalBoxCard
         payload={state.payload}
+        {...sliceControls(state.payload, rerunCard, state.knownDimensions)}
         fullscreen={fullscreen}
         onToggleFullscreen={
           state.canFullscreen

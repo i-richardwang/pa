@@ -19,7 +19,7 @@ import {
 import { z } from "zod";
 import { narrowPrincipal, type Principal } from "../platform/principal.ts";
 import { transaction, type SqliteDatabase } from "../storage/sqlite.ts";
-import { baselineDeltas, payloadsComparable } from "./card_actions.ts";
+import { alignBaselineDeltas } from "./comparison.ts";
 import { kernelErrors } from "./errors.ts";
 import { clockInput, frozenClock, type ArtifactRunResult, type KernelService } from "./service.ts";
 import type { KernelArtifactRecord } from "./store.ts";
@@ -486,8 +486,7 @@ export class KernelBoardService {
       ...(diff && { diff }),
       pinned,
       latest,
-      comparable: payloadsComparable(latest, pinned),
-      ...baselineDeltas(latest, pinned),
+      ...alignBaselineDeltas(latest, pinned),
     };
   }
 

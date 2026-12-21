@@ -100,7 +100,8 @@ import {
   requireMetric,
   readable,
 } from "./discovery.ts";
-import { baselineDeltas, crystalCsv, csvFilename } from "./card_actions.ts";
+import { crystalCsv, csvFilename } from "./card_actions.ts";
+import { alignBaselineDeltas } from "./comparison.ts";
 import { loadPublication, publicationCacheKey, type KernelPackage } from "./catalog_loader.ts";
 import {
   buildLogicPin,
@@ -304,22 +305,6 @@ export const saveViewInput = z.strictObject({
     })
     .optional(),
 });
-export const manageArtifactsInput = z.discriminatedUnion("action", [
-  saveArtifactInput.extend({ action: z.literal("save") }),
-  z.strictObject({ action: z.literal("list"), search: z.string().max(200).optional() }),
-  z.strictObject({ action: z.literal("get"), artifact_id: artifactId }),
-  z.strictObject({ action: z.literal("check_drift"), artifact_id: artifactId }),
-  z.strictObject({
-    action: z.literal("run"),
-    artifact_id: artifactId,
-    pin_mode: z.enum(["pinned", "latest"]).default("pinned"),
-    logic_override: z.enum(["pinned", "latest"]).optional(),
-    vintage_override: z.enum(["pinned", "latest"]).optional(),
-    clock_override: z.enum(["fixed", "relative"]).optional(),
-  }),
-  z.strictObject({ action: z.literal("archive"), artifact_id: artifactId }),
-]);
-
 /** Artifact replay: pins resolve per saved mode unless overridden; `clock` is a one-off trial clock. */
 export const artifactRunInput = z.strictObject({
   artifact_id: artifactId,
@@ -765,7 +750,7 @@ export class KernelService {
       this.vintages.delete(vintage);
       if ((error as NodeJS.ErrnoException).code === "ENOENT")
         throw kernelErrors.conflict(
-          `制品锁定的历史数据版本 ${vintage} 已清理，请将 vintage_override 设为 latest 以当前版本重跑`,
+          `制品锁定的历史数据版本 ${vintage} 已清理，请用 pin_mode: "latest" 重跑或在看板中升级`,
         );
       throw error;
     }
@@ -1834,13 +1819,15 @@ export class KernelService {
             executed.value.diagnostics,
           );
         const baseline = executed.value.payload;
+        const { deltas, suppressed_delta_count } = alignBaselineDeltas(derived, baseline);
         return {
           value: {
             derived_run_id: run_id,
             baseline_run_id: baseline.run_id,
             parent: { id: parent.id, version: parent.version, title: parent.title },
             baseline,
-            ...baselineDeltas(derived, baseline),
+            deltas,
+            suppressed_delta_count,
           },
           audit: { ...executed.audit, run_id },
         };
@@ -2076,41 +2063,20 @@ export class KernelService {
     };
   }
 
-  async manageArtifacts(principal: Principal, rawInput: unknown) {
-    const input = manageArtifactsInput.parse(unwrapJsonInput(rawInput, "input"));
-    switch (input.action) {
-      case "run": {
-        const { action: _, ...replay } = input;
-        const { resolved_pins, ...card } = await this.runArtifactCard(principal, replay);
-        return {
-          ...(card.ok ? analyzeSuccess(card.payload) : card),
-          pin_mode: input.pin_mode,
-          resolved_pins,
-        };
-      }
-      case "save": {
-        const { action: _, ...save } = input;
-        return { artifact: await this.saveArtifact(principal, save) };
-      }
-      case "list":
-        return { artifacts: await this.listArtifacts(principal, input.search) };
-      case "get":
-        return { artifact: await this.getArtifact(principal, input.artifact_id) };
-      case "check_drift":
-        return { drift: (await this.getArtifact(principal, input.artifact_id)).drift };
-      case "archive":
-        return { artifact: await this.archiveArtifact(principal, input.artifact_id) };
-    }
-  }
-
   /** Saves one of the caller's runs as an artifact under three independent pins. */
   async saveViewByIntent(principal: Principal, raw: unknown) {
     const { action, view_id, run_id, intent, trailing_window, advanced_pins, ...input } =
       saveViewInput.parse(raw);
     if (action === "archive") {
+      if (run_id || intent || trailing_window || advanced_pins)
+        throw kernelErrors.validation(
+          "归档不能同时指定 run_id、intent、trailing_window 或 advanced_pins",
+        );
       if (!view_id) throw kernelErrors.validation("归档须指定 view_id");
       return this.archiveArtifact(principal, view_id);
     }
+    if (intent === "snapshot" && trailing_window)
+      throw kernelErrors.validation("snapshot 使用固定时点，不能同时指定 trailing_window");
     if (!run_id) throw kernelErrors.validation("保存须指定 run_id");
     const payload = await this.getCrystalPayload(principal, run_id);
     const relative: RelativeClockSpec =
@@ -2366,7 +2332,7 @@ export class KernelService {
       const currentDigest = executionDigest(unit, registry, pkg.catalog, composed?.view_spec);
       if (currentDigest !== logic.logic_digest)
         throw kernelErrors.conflict(
-          "制品锁定的分析逻辑闭包已发生漂移，拒绝静默按新口径重放；请改用 logic_override: 'latest' 显式按最新口径运行",
+          '制品锁定的分析逻辑闭包已发生漂移，拒绝静默按新口径重放；请用 pin_mode: "latest" 重跑或在看板中升级',
         );
     }
     const clock =

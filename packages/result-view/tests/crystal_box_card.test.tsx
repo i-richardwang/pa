@@ -826,3 +826,67 @@ test("查询卡片展示六类对比、分期与整体差值、保护和不可�
     "请核对分组",
   );
 });
+
+const sortedCard: CrystalBoxPayload = {
+  ...base,
+  clock: { kind: "point", at: "2026-10" },
+  meta: { ...base.meta, clock_points: ["2026-10"] },
+  columns: [{ ...base.columns[1]!, ordered_values: ["B", "C", "A"] }, ...base.columns.slice(2)],
+  rows: ["C", "A", "B"].map((value, i) => ({
+    org_name: { value },
+    headcount: { value: [2, 1, 3][i]! },
+    leave_rate: { value: 0.5 - i / 10 },
+  })),
+  view_spec: {
+    id: "rank",
+    title: "排行",
+    space: "personal",
+    metrics: [{ unit_id: base.unit_id }],
+    sort: [{ column: "leave_rate", direction: "desc" }],
+  },
+  overall_row: { headcount: { value: 6 } },
+};
+
+test("按次指标排序的表格在取消列头排序后恢复内核行序", async () => {
+  const { container } = render(<CrystalBoxCard payload={sortedCard} />);
+  await act(() => {
+    fireEvent.click(button(container, "表格"));
+  });
+  const labels = () =>
+    Array.from(container.querySelectorAll("tbody tr td:first-child"), (c) => c.textContent);
+  const click = () =>
+    act(() => {
+      fireEvent.click(container.querySelectorAll("thead button")[1]!);
+    });
+  expect(labels()).toEqual(["C", "A", "B"]);
+  await click();
+  expect(labels()).toEqual(["B", "C", "A"]);
+  await click();
+  expect(labels()).toEqual(["A", "C", "B"]);
+  await click();
+  expect(labels()).toEqual(["C", "A", "B"]);
+});
+
+test("升序排名图和表格保持一致，限一行时仍显示整体基准", async () => {
+  const payload: CrystalBoxPayload = {
+    ...sortedCard,
+    columns: sortedCard.columns.slice(0, 2),
+    rows: [1, 0, 2].map((i) => sortedCard.rows[i]!),
+    view_spec: { ...sortedCard.view_spec!, sort: [{ column: "headcount", direction: "asc" }] },
+  };
+  const { container, rerender } = render(<CrystalBoxCard payload={payload} />);
+  const labels = () =>
+    Array.from(container.querySelectorAll("tbody tr"), (r) => r.textContent?.match(/[ABC]/)?.[0]);
+  expect(labels()).toEqual(["A", "C", "B"]);
+  await act(() => {
+    fireEvent.click(button(container, "表格"));
+  });
+  expect(labels()).toEqual(["A", "C", "B"]);
+  const single = { ...payload, rows: payload.rows.slice(0, 1) };
+  rerender(<CrystalBoxCard payload={single} />);
+  expect(container.querySelector("tfoot")).toBeNull();
+  rerender(
+    <CrystalBoxCard payload={{ ...single, view_spec: { ...payload.view_spec!, limit: 1 } }} />,
+  );
+  expect(container.querySelector("tfoot")?.textContent).toBe("整体6");
+});

@@ -9,7 +9,11 @@ import {
 import { z } from "zod";
 import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
 import { KernelBoardService } from "../src/kernel/boards.ts";
-import { alignComparison } from "../src/kernel/comparison.ts";
+import {
+  alignBaselineDeltas,
+  alignComparison,
+  quantitiesCompatible,
+} from "../src/kernel/comparison.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import { HEADCOUNT_UNIT, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
@@ -50,6 +54,25 @@ test("catalog search expands term references, inspect is selective and lookup re
         },
       ],
     };
+    const catalog = createKernelToolSurface({ kernel: service, terms })
+      .modelToolsFor(analystA)
+      .find((t) => t.name === "catalog")!;
+    const inspect = { metrics: [unit_id] };
+    for (const input of [
+      { inspect: {} },
+      { inspect: { unfold: true } },
+      { inspect, search: "人数" },
+      { inspect, domain: "规模" },
+    ])
+      assert.equal((await catalog.execute(analystA, input)).ok, false);
+    for (const input of [{ search: "规模" }, { domain: "规模" }]) {
+      const result = success(await catalog.execute(analystA, { ...input, include_guide: true }));
+      assert.ok("guide" in result.structured && "metrics" in result.structured);
+    }
+    assert.deepEqual(
+      Object.keys(success(await catalog.execute(analystA, { include_guide: true })).structured),
+      ["guide"],
+    );
     const map = await service.browseCatalog(analystA, { search: "人员统计 正式" }, { terms });
     assert.deepEqual(
       map.metrics.map((m) => m.id),
@@ -105,6 +128,13 @@ test("catalog search expands term references, inspect is selective and lookup re
       dimensions: [{ column: "department_id", sources: ["staff"] }],
     });
     assert.ok(!d.dimensions![0]!.values.includes("D21"));
+    const survival = await service.lookupEntities(admin, {
+      dimensions: [{ column: "is_active" }, { column: "is_active", sources: ["survival"] }],
+    });
+    for (const result of survival.dimensions!) {
+      assert.deepEqual(result.values, []);
+      assert.match(result.note!, /attach_survival.*不支持直接枚举/);
+    }
   }));
 
 test("personal metrics are static, immutable and owner-scoped, revisions drift from pinned views", () =>
@@ -171,6 +201,14 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
       -2,
     );
     assert.ok(mixed.comparison?.diff);
+    const inspected = await service.inspectCatalog(admin, {
+      inspect: { run_id: mixed.payload.run_id },
+    });
+    const run = inspected.run as Record<string, unknown>;
+    const compact = formatQueryForAgent(mixed.payload);
+    assert.deepEqual(run.diff, compact.diff);
+    assert.deepEqual(run.comparison, compact.comparison);
+    assert.doesNotMatch(JSON.stringify(run.diff), /"(before|after|rewired)":/);
     const original = success(
       await service.runAlgebraicQuery(admin, { ...query, metrics: [first.metric_id] }),
     ).payload;
@@ -339,6 +377,7 @@ test("comparison caps deltas and computes zero and negative reference changes wi
     });
     assert.equal(result.truncated, true);
     assert.equal(result.deltas.length, 200);
+    assert.equal(alignBaselineDeltas(make(1), make(-2)).deltas.length, 201);
     assert.equal(result.deltas[0]?.pct_change, null);
     assert.equal(result.deltas[1]?.pct_change, 1.5);
     assert.equal(result.suppressed_delta_count, 1);
@@ -356,6 +395,21 @@ test("board tiles follow visibility, wrap at twelve columns and freeze by copy o
     assert.equal(live.logic_pin.mode, "follow");
     assert.equal(live.vintage_pin.mode, "latest");
     assert.deepEqual(live.clock_pin.relative, { kind: "trailing", count: 6, unit: "month" });
+    await assert.rejects(
+      service.saveViewByIntent(admin, { run_id, intent: "snapshot", trailing_window: "latest" }),
+      /trailing_window/,
+    );
+    for (const extra of [
+      { run_id },
+      { intent: "live" },
+      { trailing_window: "last_6_months" },
+      { advanced_pins: {} },
+    ])
+      await assert.rejects(
+        service.saveViewByIntent(admin, { action: "archive", view_id: live.id, ...extra }),
+        /归档不能/,
+      );
+    assert.equal((await service.getArtifact(admin, live.id)).archived, false);
     const hybrid = await service.saveViewByIntent(admin, {
       run_id,
       advanced_pins: { logic_mode: "pinned" },
@@ -625,6 +679,7 @@ test("static metric previews, inherited parameters, certification and wrapped pr
     success(
       await service.certifyMetric(admin, {
         ...certification,
+        description: "官方全员人数说明",
         metric_id: original.metric_id,
         validation_clock: ["2026-10", "2026-11"],
       }),
@@ -646,11 +701,71 @@ test("static metric previews, inherited parameters, certification and wrapped pr
     assert.deepEqual(derived.params, params);
     assert.ok(derived.diff?.changed);
     assert.doesNotMatch(JSON.stringify(derived.diff), /"(before|after|rewired)":/);
+    const derivedInfo = await inspect(derived.metric_id);
+    assert.equal(derivedInfo.description, undefined);
+    const lineage = derivedInfo.lineage;
+    assert.deepEqual(lineage, {
+      parent_id: certification.id,
+      parent_version: "1",
+      patch_summary: derived.diff.changes.map((c) => c.description),
+    });
     const overridden = success(
       await service.defineMetric(admin, { ...filtered, based_on, domain: "其他", params: [] }),
     );
     assert.deepEqual(overridden.params, []);
     assert.equal(overridden.domain, "其他");
+    const revision = {
+      metric_id: overridden.metric_id,
+      title: "人数修订",
+      steps: [
+        draft.steps[0],
+        filtered.steps[1],
+        { ...aggregate, from: "keep", measures: { headcount: count, extra: count } },
+      ],
+    };
+    const customParams = [
+      ...params,
+      { type: "year", title: "入职年份", name: "hire_year", default: 2025 },
+    ];
+    success(
+      await service.defineMetric(admin, {
+        ...revision,
+        description: "自定义说明",
+        params: customParams,
+        primary_measure: "extra",
+      }),
+    );
+    const next = success(await service.defineMetric(admin, revision));
+    assert.equal(next.status, "derived");
+    assert.equal(next.domain, "其他");
+    assert.deepEqual(next.params, customParams);
+    assert.equal(next.primary_measure, "extra");
+    assert.equal(next.columns.find((c) => c.key === "extra")?.title, revision.title);
+    assert.ok(next.caliber_preview.metrics.some((m) => m.title === revision.title));
+    const nextInfo = await inspect(next.metric_id);
+    assert.equal(nextInfo.description, "自定义说明");
+    assert.equal((nextInfo.lineage as { parent_id: string }).parent_id, certification.id);
+    const item = (await service.browseCatalog(admin)).personal_metrics?.find(
+      (m) => m.id === next.metric_id,
+    );
+    assert.equal(item?.supports_group_by, true);
+    assert.deepEqual(item?.params, ["hire_year"]);
+    const fallback = success(
+      await service.defineMetric(admin, {
+        ...revision,
+        steps: [
+          draft.steps[0],
+          filtered.steps[1],
+          { ...aggregate, from: "keep", measures: { headcount: count, other: count } },
+        ],
+      }),
+    );
+    assert.equal(fallback.primary_measure, "headcount");
+    const detached = success(await service.defineMetric(admin, { ...revision, based_on: null }));
+    assert.equal(detached.status, "draft");
+    assert.ok(!("lineage" in (await inspect(detached.metric_id))));
+    assert.equal(detached.diff, undefined);
+    assert.equal(success(await service.defineMetric(admin, revision)).status, "draft");
     for (const metric of [derived, original]) {
       const { payload } = success(
         await service.runAlgebraicQuery(admin, {
@@ -811,4 +926,104 @@ test("stored comparisons revalidate both live grants and reject cyclic reference
       reference_run_id: payload.run_id,
     });
     await assert.rejects(service.getCrystalPayload(admin, payload.run_id), /循环引用/);
+  }));
+
+test("comparisons require compatible quantities and nonempty results on both sides", () =>
+  withKernel(async ({ service }) => {
+    const payload = success(await service.runAlgebraicQuery(admin, query)).payload;
+    const options = { kind: "peer", current_label: "本期", reference_label: "参考" } as const;
+    const make = (quantity?: "rate" | "stock" | "flow", key = "headcount"): CrystalBoxPayload => ({
+      ...payload,
+      columns: [
+        { key, title: key, role: "measure", scalar: "number", quantity, suppressible: false },
+      ],
+      rows: [{ [key]: { value: 5 } }],
+      overall_row: { [key]: { value: 8 } },
+    });
+    const stock = make("stock");
+    for (const other of [make("rate"), make("flow"), make("rate", "other")]) {
+      const result = alignComparison(stock, other, options);
+      assert.equal(result.comparable, false);
+      assert.match(result.note!, /量纲不同（存量 vs (流量|比率)）/);
+      assert.deepEqual(result.deltas, []);
+      assert.equal(result.overall_delta, undefined);
+      assert.equal(alignBaselineDeltas(stock, other).comparable, false);
+    }
+    for (const q of ["ordinal", "duration", "rate"] as const) {
+      assert.equal(quantitiesCompatible(q, q), true);
+      assert.equal(quantitiesCompatible(undefined, q), false);
+      assert.equal(quantitiesCompatible(q, undefined), false);
+    }
+    assert.equal(alignComparison(stock, make(undefined, "other"), options).deltas[0]?.diff, 0);
+    const empty = { ...stock, rows: [] };
+    for (const [a, b, side] of [
+      [empty, stock, "当前侧"],
+      [stock, empty, "对照侧"],
+      [empty, empty, "两侧"],
+    ] as const) {
+      const result = alignComparison(a, b, options);
+      assert.equal(result.comparable, false);
+      assert.ok(result.note?.startsWith(side));
+      assert.match(result.note!, /lookup.*禁止.*报为 0/);
+      assert.doesNotMatch(result.note!, /group_by/);
+      assert.equal(result.overall_delta, undefined);
+    }
+    const duplicate = { ...stock, rows: [...stock.rows, ...stock.rows] };
+    assert.doesNotMatch(alignComparison(duplicate, stock, options).note!, /group_by/);
+    const missingValue = {
+      ...payload,
+      rows: payload.rows.map((r) => ({ ...r, headcount: { value: null } })),
+    };
+    assert.equal(alignComparison(payload, missingValue, options).note, undefined);
+  }));
+
+test("clock structure and period alignment apply to peer, stored run and drift comparisons", () =>
+  withKernel(async ({ service }) => {
+    const current = success(
+      await service.runAlgebraicQuery(admin, { ...query, clock: ["2026-10", "2026-11"] }),
+    ).payload;
+    const series = (points: string[]): CrystalBoxPayload => ({
+      ...current,
+      meta: { ...current.meta, clock_points: points },
+      rows: points
+        .flatMap((label, index) =>
+          current.rows
+            .filter((r) => r.__clock_label?.value === current.meta.clock_points[index])
+            .map((r) => ({ ...r, __clock_label: { value: label } })),
+        )
+        .reverse(),
+    });
+    const single = success(await service.runAlgebraicQuery(admin, query)).payload;
+    const reference = series(["2026-08", "2026-09"]);
+    for (const kind of ["peer", "run"] as const) {
+      const options = { kind, current_label: "当前", reference_label: "对照" };
+      const result = alignComparison(current, reference, options);
+      assert.equal(result.comparable, true);
+      assert.deepEqual(
+        new Set(result.deltas.map((d) => [d.clock_label, d.reference_clock_label].join("/"))),
+        new Set(["2026-10/2026-08", "2026-11/2026-09"]),
+      );
+      assert.ok(result.deltas.every((d) => d.diff === 0));
+      const overlap = alignComparison(current, series(["2026-09", "2026-10"]), options);
+      assert.deepEqual(
+        new Set(overlap.deltas.map((d) => d.reference_clock_label)),
+        new Set(["2026-10"]),
+      );
+      for (const [a, b, reason] of [
+        [single, current, /单期 vs 多期/],
+        [current, single, /单期 vs 多期/],
+        [current, series(["2026-08"]), /无交集且期数不同/],
+      ] as const) {
+        const invalid = alignComparison(a, b, options);
+        assert.equal(invalid.comparable, false);
+        assert.match(invalid.note!, reason);
+        assert.deepEqual(invalid.deltas, []);
+      }
+    }
+    const drift = alignBaselineDeltas(current, reference);
+    assert.ok(drift.comparable);
+    assert.deepEqual(
+      new Set(drift.deltas.map((d) => d.key_values.__clock_label)),
+      new Set(current.meta.clock_points),
+    );
   }));
