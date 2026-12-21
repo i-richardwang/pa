@@ -154,6 +154,10 @@ export interface AuditLogEntry {
   id: number;
   user_id: string;
   action: string;
+  /** Surface the action arrived through; absent for entries recorded before channels existed. */
+  channel?: "mcp" | "agent" | "web";
+  /** The board or view the action changed. */
+  target_id?: string;
   run_id?: string;
   unit_id?: string;
   unit_version?: string;

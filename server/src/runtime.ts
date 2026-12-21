@@ -36,6 +36,8 @@ export async function openRuntime(config: Config = readConfig()) {
       dataDir: config.dataDir,
       memoryLimit: config.memoryLimit,
       threads: config.threads,
+      queryTimeoutMs: config.queryTimeoutMs,
+      maxConcurrentQueries: config.maxConcurrentQueries,
     });
     kernel = live;
 

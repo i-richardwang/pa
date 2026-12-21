@@ -527,6 +527,17 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
       assert.equal(forged.isError, true, toolName);
       assert.equal(JSON.parse(forged.content[0].text).code, "FORBIDDEN", toolName);
     }
+    // Each refused attempt is on record, and none of them reached the card.
+    assert.deepEqual(
+      service
+        .getAuditOverview(admin, { user_id: admin.userId })
+        .recent.filter((a) => a.outcome === "error")
+        .map((a) => [a.action, a.channel, a.error_code])
+        .sort(),
+      ["compare_baseline", "export_csv", "rerun_card"].flatMap((name) =>
+        Array.from({ length: 2 }, () => [`tool.${name}`, "mcp", "FORBIDDEN"]),
+      ),
+    );
 
     // query delivers _meta.widget_token strictly outside content and structuredContent.
     const shown = await call(admin, "query", { from: point.run_id });
@@ -570,6 +581,18 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
       trust_badge: "certified",
     });
     assert.equal(rerun.content[0].text, "已按新条件重算卡片。");
+    assert.deepEqual(
+      service
+        .getAuditOverview(admin, { action: "card_rerun" })
+        .recent.map((a) => [a.channel, a.outcome, a.run_id]),
+      [["mcp", "ok", payload.run_id]],
+    );
+    assert.deepEqual(
+      service
+        .getAuditOverview(admin, { action: "tool.rerun_card" })
+        .recent.filter((a) => a.outcome === "ok"),
+      [],
+    );
 
     // Old token cannot operate on the new run_id; the fresh rerun token succeeds.
     const staleToken = await call(admin, "export_csv", {

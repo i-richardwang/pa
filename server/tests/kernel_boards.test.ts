@@ -197,7 +197,10 @@ test("boards support owner-only CRUD with stable tile identity and grid-checked 
 test("shared boards hold only shared artifacts and never disclose tiles a viewer cannot read", () =>
   withKernel(async ({ service, db }) => {
     const boards = new KernelBoardService({ db, kernel: service });
-    const shared = await saveArtifact(service, admin, { visibility: "shared" });
+    const shared = await saveArtifact(service, admin, {
+      visibility: "shared",
+      vintage_mode: "latest",
+    });
     const personal = await saveArtifact(service, admin, { title: "私有卡片" });
     await rejectsWith(
       boards.create(admin, {
@@ -217,6 +220,7 @@ test("shared boards hold only shared artifacts and never disclose tiles a viewer
       409,
       /共享看板不能包含私有视图/,
     );
+    await rejectsWith(service.archiveArtifact(admin, personal), 409, /定格快照用于看板/);
 
     const board = await boards.create(admin, {
       title: "团队看板",
@@ -524,9 +528,12 @@ test("freezing a board as a report uses copy-on-write so live and shared artifac
       title: "引用已锁定卡片",
       tiles: [{ kind: "artifact", artifact_id: locked, layout: layout() }],
     });
-    const beforeAudit = auditCount(db, "artifact_freeze");
+    const artifacts = () => db.prepare("SELECT count(*) AS n FROM kernel_artifact").get();
+    const beforeFreeze = artifacts();
+    const freezes = auditCount(db, "board_freeze");
     assert.equal((await boards.freezeAsReport(analystA, lockedOnly.id)).preset, "report");
-    assert.equal(auditCount(db, "artifact_freeze"), beforeAudit);
+    assert.deepEqual(artifacts(), beforeFreeze);
+    assert.equal(auditCount(db, "board_freeze"), freezes + 1);
 
     // Cross-board isolation: freezing one of admin's boards leaves a live dashboard sharing `live` untouched.
     const liveDashboard = await boards.create(admin, {
@@ -664,7 +671,20 @@ test("tile drift compares pinned and latest runs and only the owner can upgrade 
     const upgraded = artifactRecord(service, admin, artifact);
     assert.equal(upgraded.vintage_pin.publication_version, VINTAGE_2);
     assert.equal(upgraded.clock_pin.mode, "fixed");
-    assert.equal(auditCount(db, "artifact_upgrade"), 2);
+    assert.deepEqual(
+      db
+        .prepare(
+          "SELECT user_id, outcome, target_id FROM kernel_audit_log WHERE action = 'board_tile_upgrade' ORDER BY id",
+        )
+        .all()
+        .map((row) => ({ ...(row as object) })),
+      [
+        { user_id: analystA.userId, outcome: "error", target_id: board.id },
+        { user_id: admin.userId, outcome: "ok", target_id: board.id },
+        { user_id: admin.userId, outcome: "ok", target_id: board.id },
+      ],
+    );
+    assert.equal(auditCount(db, "artifact_run"), 0);
     assert.equal((await boards.get(admin, board.id)).has_drift, false);
     const settled = await boards.compareTileDrift(admin, ref);
     assert.equal(settled.comparison.comparable, true);

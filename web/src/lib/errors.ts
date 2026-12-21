@@ -19,6 +19,7 @@ const CODE_TO_STATUS: Record<AppErrorCode, number> = {
   TOO_MANY_REQUESTS: 429,
   INTERNAL_ERROR: 500,
   SERVICE_UNAVAILABLE: 503,
+  QUERY_TIMEOUT: 504,
 };
 
 const STATUS_TO_CODE: Record<number, AppErrorCode> = {
@@ -32,6 +33,7 @@ const STATUS_TO_CODE: Record<number, AppErrorCode> = {
   422: "VALIDATION_ERROR",
   429: "TOO_MANY_REQUESTS",
   503: "SERVICE_UNAVAILABLE",
+  504: "QUERY_TIMEOUT",
 };
 
 export class AppClientError extends Error {

@@ -5,7 +5,6 @@ import { test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { describeKernelError } from "../src/kernel/errors.ts";
-import { toolSignal } from "../src/kernel/execution_signal.ts";
 import { signWidgetToken, verifyWidgetToken } from "../src/kernel/mcp.ts";
 import { PublicationManager } from "../src/kernel/publication_manager.ts";
 import { KernelService } from "../src/kernel/service.ts";
@@ -358,7 +357,7 @@ test("board clones have independent snapshots, revisions prevent lost edits and 
       service.views.upgradeArtifact(admin, copy.artifact.id, (id) =>
         service.runArtifactCard(admin, { artifact_id: id, pin_mode: "latest" }),
       ),
-      /已用于定稿汇报/,
+      /已作为定格快照用于看板/,
     );
     const upgraded = await boards.batchUpgradeDrift(admin, clone.id);
     assert.equal(upgraded.summary.upgraded, 1);
@@ -424,7 +423,7 @@ test("the shared tool surface audits each model tool and a cancelled query canno
     assert.ok(tools.length >= 6);
     for (const tool of tools) {
       const signal = AbortSignal.abort();
-      await assert.rejects(tool.execute(admin, tool.name === "query" ? query : {}, signal), {
+      await assert.rejects(tool.execute(admin, tool.name === "query" ? query : {}, { signal }), {
         name: "AbortError",
       });
       const rows = service.getAuditOverview(admin, {
@@ -444,15 +443,15 @@ test("a cancellation mid-query interrupts the run instead of reading as a servic
       .modelToolsFor(admin)
       .find((t) => t.name === "query")!;
     const controller = new AbortController();
-    const pending = tool.execute(admin, query, controller.signal);
+    const pending = tool.execute(admin, query, { signal: controller.signal });
     controller.abort();
     await assert.rejects(pending, { name: "AbortError" });
     assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 0);
-    const outcome = await tool.execute(admin, query, new AbortController().signal);
+    const outcome = await tool.execute(admin, query, { signal: new AbortController().signal });
     assert.equal(outcome.ok, true);
   }));
 
-test("a request signal bound outside the tool membrane cancels queries and drilldowns alike", () =>
+test("the signal of a call's envelope cancels queries and drilldowns alike", () =>
   withKernel(async ({ service, db }) => {
     const ran = await service.runAlgebraicQuery(admin, query);
     assert.ok(ran.ok);
@@ -462,15 +461,16 @@ test("a request signal bound outside the tool membrane cancels queries and drill
 
     const cancelled = AbortSignal.abort();
     await assert.rejects(
-      toolSignal.run(cancelled, () => service.runAlgebraicQuery(admin, query)),
+      service.runAlgebraicQuery(admin, { ...query, clock: "2026-11" }, undefined, {
+        signal: cancelled,
+      }),
       { name: "AbortError" },
     );
-    await assert.rejects(
-      toolSignal.run(cancelled, () => service.inspectRecords(admin, drill)),
-      { name: "AbortError" },
-    );
+    await assert.rejects(service.inspectRecords(admin, drill, { signal: cancelled }), {
+      name: "AbortError",
+    });
     const controller = new AbortController();
-    const pending = toolSignal.run(controller.signal, () => service.inspectRecords(admin, drill));
+    const pending = service.inspectRecords(admin, drill, { signal: controller.signal });
     controller.abort();
     await assert.rejects(pending, { name: "AbortError" });
     assert.equal(runs(), before);
@@ -481,9 +481,9 @@ test("a request signal bound outside the tool membrane cancels queries and drill
       ["ABORTED", "ABORTED"],
     );
 
-    const page = await toolSignal.run(new AbortController().signal, () =>
-      service.inspectRecords(admin, drill),
-    );
+    const page = await service.inspectRecords(admin, drill, {
+      signal: new AbortController().signal,
+    });
     assert.equal(page.total_matched, 6);
   }));
 
@@ -503,8 +503,11 @@ test("a result over the row cap comes back as a repairable diagnostic", () =>
       );
       assert.match(outcome.error.diagnostics![0]!.suggestion, /筛选条件/);
       assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 0);
-      const audit = service.getAuditOverview(admin, { action: "tool.query" }).recent[0];
-      assert.equal(audit?.error_code, "KERNEL_DIAGNOSTICS");
+      const audits = service.getAuditOverview(admin).recent;
+      assert.deepEqual(
+        audits.map((a) => [a.action, a.error_code]),
+        [["query", "RESULT_TOO_LARGE"]],
+      );
       const narrowed = await tool.execute(admin, { ...query, limit: 1 });
       assert.equal(narrowed.ok, true);
     },

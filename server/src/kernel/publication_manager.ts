@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import type { KernelOrgDirectoryView, LiveGovernanceInfo } from "@pa/kernel/protocol";
@@ -34,6 +35,20 @@ export class PublicationManager {
   private current?: KernelPackage;
   private resolving?: Promise<KernelPackage>;
   private readonly vintages = new Map<string, CachedPublication>();
+  private readonly identities = new WeakMap<KernelPackage, string>();
+
+  private async load(dir: string, fingerprint: PublicationFingerprint): Promise<KernelPackage> {
+    const pkg = await loadPublication(this.instance, this.options.packageDir, dir);
+    this.identities.set(pkg, createHash("sha256").update(fingerprint.key).digest("hex"));
+    return pkg;
+  }
+
+  /** Identity of a loaded publication; it changes whenever a file the package was read from does. */
+  identityOf(pkg: KernelPackage): string {
+    const identity = this.identities.get(pkg);
+    if (!identity) throw new Error("Kernel publication was not loaded by this manager");
+    return identity;
+  }
   /** Resolves `current` and loads its publication; rejects when analyses cannot be served. */
   async ready(): Promise<void> {
     await this.snapshot();
@@ -60,7 +75,7 @@ export class PublicationManager {
     );
     if (this.loaded?.fingerprint.key !== fingerprint.key) {
       this.vintages.clear();
-      const pkg = loadPublication(this.instance, this.options.packageDir, dir);
+      const pkg = this.load(dir, fingerprint);
       this.loaded = { fingerprint, pkg };
       pkg.catch(() => {
         if (this.loaded?.pkg === pkg) this.loaded = undefined;
@@ -100,7 +115,7 @@ export class PublicationManager {
     );
     let entry = this.vintages.get(vintage);
     if (entry?.fingerprint.key !== fingerprint.key) {
-      const pkg = loadPublication(this.instance, this.options.packageDir, dir).then((loaded) => {
+      const pkg = this.load(dir, fingerprint).then((loaded) => {
         if (loaded.manifest.vintage !== vintage)
           throw kernelErrors.conflict(
             `数据版本目录 ${vintage} 的发布清单声明为 ${loaded.manifest.vintage}，拒绝重放`,

@@ -16,6 +16,7 @@ import {
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
 import { describeKernelError, kernelErrors } from "./errors.ts";
+import type { ExecutionEnvelope } from "./execution.ts";
 
 import {
   CRYSTAL_CARD_URI,
@@ -174,24 +175,21 @@ export function serveKernelMcp(
         _meta: toolMeta(tool, securitySchemes),
       };
       const handler = async (input: Record<string, unknown>) => {
+        const envelope: ExecutionEnvelope = { signal: request.signal, channel: "mcp" };
         let args: Record<string, unknown> = input;
         if (tool.visibility === "app") {
           const { widget_token: token, ...rest } = input;
           const runId = typeof rest.run_id === "string" ? rest.run_id : "";
           if (!verifyWidgetToken(widgetSecret, principal.userId, runId, token, tool.name)) {
-            return toCallResult(
-              {
-                ok: false,
-                error: describeKernelError(kernelErrors.forbidden(WIDGET_TOKEN_FORBIDDEN)),
-              },
-              tool.name,
-              principal.userId,
-              widgetSecret,
-            );
+            const refused = await kernel.auditTool(principal, envelope, tool.name, async () => ({
+              ok: false,
+              error: describeKernelError(kernelErrors.forbidden(WIDGET_TOKEN_FORBIDDEN)),
+            }));
+            return toCallResult(refused, tool.name, principal.userId, widgetSecret);
           }
           args = rest;
         }
-        const outcome = await tool.execute(principal, args, request.signal);
+        const outcome = await tool.execute(principal, args, envelope);
         const dimensions =
           outcome.ok && outcome.payload && (tool.name === "query" || tool.name === "rerun_card")
             ? dimensionsForCard(

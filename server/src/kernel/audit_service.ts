@@ -5,7 +5,7 @@ import { getUserProfiles } from "../core/auth.ts";
 import type { Principal } from "../platform/principal.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { describeKernelError, kernelErrors } from "./errors.ts";
-import { isAbort } from "./execution_signal.ts";
+import { type ExecutionEnvelope, isAbort } from "./execution.ts";
 import { AUDIT_EXPORT_MAX_ROWS, auditExportInput, auditOverviewInput, DAY_MS } from "./inputs.ts";
 import type { AuditFilter, KernelAuditEntry, KernelStore } from "./store.ts";
 
@@ -20,6 +20,7 @@ export function runIdOf(raw: unknown): string | undefined {
 }
 
 export type Audited<T> = { value: T; audit?: Partial<Omit<KernelAuditEntry, "user_id">> };
+type AuditedAction = Omit<KernelAuditEntry, "user_id" | "outcome" | "channel">;
 
 /** A diagnostics-only rejection: returned to the caller for self-healing and audited as an error. */
 export function rejected(
@@ -41,29 +42,58 @@ export class AuditService {
     this.now = now;
     this.authDb = authDb;
   }
+  /**
+   * The audit boundary of one caller action: it claims `envelope` and writes the action's single
+   * entry. A boundary reached under an already claimed envelope only runs.
+   */
   async audited<T>(
     principal: Principal,
-    entry: Omit<KernelAuditEntry, "user_id" | "outcome">,
+    envelope: ExecutionEnvelope,
+    entry: AuditedAction,
     run: () => Promise<Audited<T>>,
   ): Promise<T> {
+    if (envelope.audited) return (await run()).value;
+    envelope.audited = true;
+    return this.recorded(principal, envelope, entry, run, () => true);
+  }
+
+  /** Records a call under `entry` only when it ended without crossing an audit boundary. */
+  async auditedUnlessClaimed<T>(
+    principal: Principal,
+    envelope: ExecutionEnvelope,
+    entry: AuditedAction,
+    run: () => Promise<Audited<T>>,
+  ): Promise<T> {
+    return this.recorded(principal, envelope, entry, run, () => !envelope.audited);
+  }
+
+  private async recorded<T>(
+    principal: Principal,
+    envelope: ExecutionEnvelope,
+    entry: AuditedAction,
+    run: () => Promise<Audited<T>>,
+    due: () => boolean,
+  ): Promise<T> {
     const start = performance.now();
-    try {
-      const { value, audit } = await run();
+    const write = (audit: Partial<KernelAuditEntry>) => {
+      if (!due()) return;
       this.store.audit({
-        user_id: principal.userId,
         outcome: "ok",
+        user_id: principal.userId,
+        channel: envelope.channel,
         ...entry,
         ...audit,
         duration_ms: performance.now() - start,
       });
+    };
+    try {
+      const { value, audit } = await run();
+      write(audit ?? {});
       return value;
     } catch (error) {
-      this.store.audit({
-        user_id: principal.userId,
-        ...entry,
+      write({
         outcome: "error",
         error_code: isAbort(error) ? "ABORTED" : describeKernelError(error).code,
-        duration_ms: performance.now() - start,
       });
       throw error;
     }

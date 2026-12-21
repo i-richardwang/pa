@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   parseUnit,
   ViewSpecSchema,
@@ -25,6 +25,7 @@ import type {
 import type { Principal } from "../platform/principal.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { kernelErrors } from "./errors.ts";
+import type { AuditChannel } from "./execution.ts";
 import { recordedViewer } from "./viewer_adapter.ts";
 import { metricView } from "./views.ts";
 
@@ -49,8 +50,13 @@ export interface QuarantinedUnit {
 }
 
 export interface KernelRunRecord {
-  view_spec: ViewSpec;
+  /** Card handle: the run itself, or the comparison record that shows it against a reference. */
   id: string;
+  /** The immutable aggregate run behind the card. */
+  run_id: string;
+  /** The run a comparison card is measured against. */
+  reference_run_id?: string;
+  view_spec: ViewSpec;
   user_id: string;
   trust_badge: TrustBadge;
   unit: AnalysisUnit;
@@ -65,6 +71,17 @@ export interface KernelRunRecord {
   created_at: string;
   expires_at: string;
 }
+
+/** A run as it executed, before it is stored under `content_key`. */
+export type NewRun = Omit<
+  KernelRunRecord,
+  "run_id" | "reference_run_id" | "created_at" | "viewer" | "governance"
+> & {
+  content_key: string;
+  viewer: ViewerContext;
+  governance: RunGovernanceSnapshot &
+    Required<Pick<RunGovernanceSnapshot, "logic_digest" | "suppression">>;
+};
 
 /** Logic pin; `params` travel with the logic because they parameterize the same unit. */
 export interface KernelArtifactRecord {
@@ -85,6 +102,9 @@ export interface KernelArtifactRecord {
 export interface KernelAuditEntry {
   user_id: string;
   action: string;
+  channel?: AuditChannel;
+  /** The board or view an action changed. */
+  target_id?: string;
   run_id?: string;
   unit_id?: string;
   unit_version?: string;
@@ -126,6 +146,8 @@ const auditEntry = (r: Row): AuditLogEntry => ({
   id: Number(r.id),
   user_id: String(r.user_id),
   action: String(r.action),
+  ...(text(r.channel) && { channel: text(r.channel) as AuditChannel }),
+  ...(text(r.target_id) && { target_id: text(r.target_id) }),
   ...(text(r.run_id) && { run_id: text(r.run_id) }),
   ...(text(r.unit_id) && { unit_id: text(r.unit_id), unit_version: text(r.unit_version) }),
   ...(text(r.publication_version) && { publication_version: text(r.publication_version) }),
@@ -182,34 +204,38 @@ function toArtifact(
   };
 }
 
-export type StoredCard = Pick<
-  KernelRunRecord,
-  "id" | "unit" | "view_spec" | "clock" | "params" | "payload" | "viewer" | "governance"
->;
-function viewerOf(row: Row): { viewer?: ViewerContext } {
-  const viewer = row.viewer_json ? recordedViewer(String(row.viewer_json)) : undefined;
-  return viewer ? { viewer } : {};
-}
-export function decodeCard(row: Row): StoredCard {
+function decodeRun(row: Row): KernelRunRecord {
   const id = String(row.id);
   const unit = parseUnit(JSON.parse(String(row.unit_json)));
   const clock = JSON.parse(String(row.clock_json)) as ClockSpec;
   const params = JSON.parse(String(row.params_json)) as Record<string, unknown>;
   const view_spec = storedView(row) ?? metricView(recordedViewId(id), unit, params, clock);
   const payload = JSON.parse(String(row.payload_json)) as CrystalBoxPayload;
+  const viewer = row.viewer_json ? recordedViewer(String(row.viewer_json)) : undefined;
   return {
     id,
+    run_id: id,
     view_spec,
+    user_id: String(row.user_id),
+    trust_badge: row.trust_badge as TrustBadge,
     unit,
     clock,
     params,
+    publication_version: String(row.publication_version),
     payload: { ...payload, view_spec: payload.view_spec ?? view_spec },
-    ...viewerOf(row),
+    ...(viewer && { viewer }),
     ...(row.governance_json
       ? { governance: JSON.parse(String(row.governance_json)) as RunGovernanceSnapshot }
       : {}),
+    created_at: String(row.created_at),
+    expires_at: String(row.expires_at),
   };
 }
+
+// Conversation turns keep the runs they reference past their TTL.
+const RETAINED =
+  "(expires_at > ? OR EXISTS (SELECT 1 FROM kernel_agent_turn_run t WHERE t.run_id = kernel_run.id))";
+
 /** Kernel persistence. Every statement is parameterized; employee-level records are never stored. */
 export class KernelStore {
   private readonly db: SqliteDatabase;
@@ -240,24 +266,25 @@ export class KernelStore {
   };
 
   private nextPurge = 0;
+  /** Deletes expired runs no conversation turn references; their comparisons go with them. */
   purgeExpiredRuns() {
     const now = this.now();
-    this.db.prepare("DELETE FROM kernel_run WHERE expires_at <= ?").run(now.toISOString());
-    this.nextPurge = now.getTime() + 60_000;
-  }
-  insertRun(
-    run: Omit<KernelRunRecord, "created_at" | "viewer" | "governance"> & {
-      viewer: ViewerContext;
-      governance: RunGovernanceSnapshot &
-        Required<Pick<RunGovernanceSnapshot, "logic_digest" | "suppression">>;
-    },
-  ): void {
-    if (this.now().getTime() >= this.nextPurge) this.purgeExpiredRuns();
     this.db
       .prepare(
-        "INSERT INTO kernel_run(id, user_id, mode, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, viewer_json, governance_json, view_spec_json, created_at, expires_at) VALUES (?, ?, 'view', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "DELETE FROM kernel_run WHERE expires_at <= ? AND NOT EXISTS (SELECT 1 FROM kernel_agent_turn_run t WHERE t.run_id = kernel_run.id)",
       )
-      .run(
+      .run(now.toISOString());
+    this.nextPurge = now.getTime() + 60_000;
+  }
+
+  /** Stores a run under its content key; false when an equal run of the same user already holds it. */
+  insertRun(run: NewRun): boolean {
+    if (this.now().getTime() >= this.nextPurge) this.purgeExpiredRuns();
+    const inserted = this.db
+      .prepare(
+        "INSERT INTO kernel_run(id, user_id, mode, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, viewer_json, governance_json, view_spec_json, content_key, created_at, expires_at) VALUES (?, ?, 'view', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, content_key) WHERE content_key IS NOT NULL DO NOTHING RETURNING id",
+      )
+      .get(
         run.id,
         run.user_id,
         run.trust_badge,
@@ -271,38 +298,70 @@ export class KernelStore {
         JSON.stringify(run.viewer),
         JSON.stringify(run.governance),
         JSON.stringify(run.view_spec),
+        run.content_key,
         this.now().toISOString(),
         run.expires_at,
       );
+    return inserted != null;
   }
 
-  attachComparison(userId: string, runId: string, comparison: QueryComparison): void {
-    const result = this.db
+  /** The user's run stored under `contentKey`, its lease extended to `expiresAt`. */
+  leaseRun(userId: string, contentKey: string, expiresAt: string): KernelRunRecord | undefined {
+    const row = this.db
       .prepare(
-        "UPDATE kernel_run SET payload_json=json_set(payload_json, '$.comparison',json(?)) WHERE id=? AND user_id=? AND expires_at>? RETURNING id",
+        "UPDATE kernel_run SET expires_at = max(expires_at, ?) WHERE user_id = ? AND content_key = ? RETURNING *",
       )
-      .get(JSON.stringify(comparison), runId, userId, this.now().toISOString());
-    if (!result) throw kernelErrors.notFound("分析结果不存在或已过期，请重新运行分析");
+      .get(expiresAt, userId, contentKey) as Row | undefined | null;
+    return row ? decodeRun(row) : undefined;
   }
 
-  /** Returns the caller's own unexpired run; anything else is indistinguishable from missing. */
-  getRun(principal: Principal, runId: string): KernelRunRecord {
-    const run = this.findRun(principal, runId);
+  /** Records the comparison of two of the user's runs and returns its card id; equal ones share it. */
+  recordComparison(baseRunId: string, comparison: QueryComparison): string {
+    const json = JSON.stringify(comparison);
+    const key = createHash("sha256").update(json).digest("hex");
+    const args = [baseRunId, comparison.reference_run_id, key] as const;
+    this.db
+      .prepare(
+        "INSERT INTO kernel_run_comparison(id, base_run_id, reference_run_id, content_key, comparison_json, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(base_run_id, reference_run_id, content_key) WHERE content_key IS NOT NULL DO NOTHING",
+      )
+      .run(randomUUID(), ...args, json, this.now().toISOString());
+    const row = this.db
+      .prepare(
+        "SELECT id FROM kernel_run_comparison WHERE base_run_id = ? AND reference_run_id = ? AND content_key = ?",
+      )
+      .get(...args) as Row;
+    return String(row.id);
+  }
+
+  /** Returns the caller's own retained card; anything else is indistinguishable from missing. */
+  getRun(principal: Principal, cardId: string): KernelRunRecord {
+    const run = this.findRun(principal, cardId);
     if (!run) throw kernelErrors.notFound("分析结果不存在或已过期，请重新运行分析");
     return run;
   }
-  findRun(principal: Principal, runId: string): KernelRunRecord | undefined {
-    const row = this.db
-      .prepare("SELECT * FROM kernel_run WHERE id = ? AND user_id = ? AND expires_at > ?")
-      .get(runId, principal.userId, this.now().toISOString()) as Row | undefined | null;
-    if (!row) return;
+  findRun(principal: Principal, cardId: string): KernelRunRecord | undefined {
+    const now = this.now().toISOString();
+    const own = this.db.prepare(
+      `SELECT * FROM kernel_run WHERE id = ? AND user_id = ? AND ${RETAINED}`,
+    );
+    const row = own.get(cardId, principal.userId, now) as Row | undefined | null;
+    if (row) return decodeRun(row);
+    const compared = this.db
+      .prepare("SELECT * FROM kernel_run_comparison WHERE id = ?")
+      .get(cardId) as Row | undefined | null;
+    if (!compared) return;
+    const base = own.get(String(compared.base_run_id), principal.userId, now) as Row | undefined;
+    if (!base || !own.get(String(compared.reference_run_id), principal.userId, now)) return;
+    const run = decodeRun(base);
     return {
-      ...decodeCard(row),
-      user_id: String(row.user_id),
-      trust_badge: row.trust_badge as TrustBadge,
-      publication_version: String(row.publication_version),
-      created_at: String(row.created_at),
-      expires_at: String(row.expires_at),
+      ...run,
+      id: cardId,
+      reference_run_id: String(compared.reference_run_id),
+      payload: {
+        ...run.payload,
+        run_id: cardId,
+        comparison: JSON.parse(String(compared.comparison_json)) as QueryComparison,
+      },
     };
   }
 
@@ -405,10 +464,10 @@ export class KernelStore {
     ).map((row) => toArtifact(row, this.unitParams));
   }
 
-  referencedByReport(id: string) {
+  shownOnLiveBoard(id: string) {
     return !!this.db
       .prepare(`SELECT 1 FROM kernel_board_tile t JOIN kernel_board b ON b.id=t.board_id
-        WHERE t.artifact_id=? AND b.preset='report' AND b.archived_at IS NULL LIMIT 1`)
+        WHERE t.artifact_id=? AND b.archived_at IS NULL LIMIT 1`)
       .get(id);
   }
 
@@ -524,11 +583,13 @@ export class KernelStore {
   audit(entry: KernelAuditEntry): void {
     this.db
       .prepare(
-        "INSERT INTO kernel_audit_log(user_id, action, run_id, unit_id, unit_version, publication_version, sensitivity_tags_json, suppressed_cell_count, censored_count, row_count, outcome, error_code, duration_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO kernel_audit_log(user_id, action, channel, target_id, run_id, unit_id, unit_version, publication_version, sensitivity_tags_json, suppressed_cell_count, censored_count, row_count, outcome, error_code, duration_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         entry.user_id,
         entry.action,
+        entry.channel ?? null,
+        entry.target_id ?? null,
         entry.run_id ?? null,
         entry.unit_id ?? null,
         entry.unit_version ?? null,

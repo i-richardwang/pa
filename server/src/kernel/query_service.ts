@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   alignComparison,
@@ -21,17 +21,20 @@ import {
   type OutputColumn,
   parseUnit,
   pinUnitCalls,
+  type QueryComparison,
   safeSliceDimensions,
+  typeCheck,
   unwrapJsonInput,
+  type ViewSpec,
 } from "@pa/kernel";
-import type { OrgScope, Scalar } from "@pa/kernel/protocol";
+import { canonical, type OrgScope, type Scalar } from "@pa/kernel/protocol";
 import { activeOrgFilters, narrowPrincipal, type Principal } from "../platform/principal.ts";
 import { type Audited, type AuditService, rejected, runIdOf } from "./audit_service.ts";
 import { crystalCsv, csvFilename } from "./card_actions.ts";
 import { readable, requireMetric } from "./discovery.ts";
 import { canDrilldown } from "./drilldown.ts";
 import { kernelErrors } from "./errors.ts";
-import { toolSignal } from "./execution_signal.ts";
+import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import {
   type ArtifactRunResult,
   type CardResult,
@@ -44,13 +47,16 @@ import {
 import type { PublicationManager } from "./publication_manager.ts";
 import {
   baselineView,
+  comparePeriod,
+  comparePinnedToLatest,
   evaluateQuery,
   type QueryOptions,
   type QueryResult,
+  type QueryRuntime,
   queryInput,
   viewDerivedDiff,
 } from "./query.ts";
-import type { KernelStore, RunGovernanceSnapshot } from "./store.ts";
+import type { KernelArtifactRecord, KernelStore } from "./store.ts";
 import type { RequestContext, UnitRepository } from "./unit_repository.ts";
 import { effectivePolicy, mergedUnits, savedOrgFilters, type ViewService } from "./view_service.ts";
 import { policyForViewer, principalToViewer, withoutDrilldown } from "./viewer_adapter.ts";
@@ -78,6 +84,8 @@ function outputSensitivity(checked: CheckedGraph): string[] {
   ].sort();
 }
 
+type CardAudit = Audited<CardResult>["audit"];
+
 export class QueryExecutionService {
   private readonly store: KernelStore;
   private readonly units: UnitRepository;
@@ -85,6 +93,7 @@ export class QueryExecutionService {
   private readonly audit: AuditService;
   private readonly views: ViewService;
   private readonly instance: DuckDBInstance;
+  private readonly gate: ExecutionGate;
   private readonly now: () => Date;
   private readonly runTtlMs: number;
   private readonly maxResultRows: number;
@@ -95,6 +104,7 @@ export class QueryExecutionService {
     audit: AuditService,
     views: ViewService,
     instance: DuckDBInstance,
+    gate: ExecutionGate,
     now: () => Date,
     runTtlMs = DEFAULT_RUN_TTL_MS,
     maxResultRows = DEFAULT_MAX_RESULT_ROWS,
@@ -105,12 +115,10 @@ export class QueryExecutionService {
     this.audit = audit;
     this.views = views;
     this.instance = instance;
+    this.gate = gate;
     this.now = now;
     this.runTtlMs = runTtlMs;
     this.maxResultRows = maxResultRows;
-  }
-  getCrystalPayload(...args: Parameters<typeof this.views.getCrystalPayload>) {
-    return this.views.getCrystalPayload(...args);
   }
   diffArtifactRuns(...args: Parameters<typeof this.views.diffArtifactRuns>) {
     return this.views.diffArtifactRuns(...args);
@@ -118,11 +126,25 @@ export class QueryExecutionService {
   getOrgDirectory(...args: Parameters<typeof this.publications.getOrgDirectory>) {
     return this.publications.getOrgDirectory(...args);
   }
+
   async runAlgebraicQuery(
     principal: Principal,
     raw: unknown,
     options?: QueryOptions,
+    envelope: ExecutionEnvelope = {},
   ): Promise<QueryResult> {
+    return this.audit.audited(principal, envelope, { action: "query" }, () =>
+      this.evaluate(principal, raw, options, envelope),
+    );
+  }
+
+  /** One query end to end; the caller's audit boundary records what it returns. */
+  private async evaluate(
+    principal: Principal,
+    raw: unknown,
+    options: QueryOptions | undefined,
+    envelope: ExecutionEnvelope,
+  ): Promise<Audited<QueryResult>> {
     const input = queryInput.parse(unwrapJsonInput(raw, "input"));
     const { from, present: _, ...overrides } = input;
     const ctx = await this.units.context(principal);
@@ -134,37 +156,35 @@ export class QueryExecutionService {
     if (from && !preset && !saved && !prior) {
       const metric = ctx.registry.resolve(from);
       if (metric && readable(ctx, metric))
-        return {
-          ok: false,
-          diagnostics: [
-            diagnostic(
-              "PARAM_INVALID",
-              "",
-              `「${from}」是指标标识而非视图，请改用 metrics: ["${from}"]`,
-              "请用 metrics 指定指标",
-            ),
-          ],
-        };
+        return rejected([
+          diagnostic(
+            "PARAM_INVALID",
+            "",
+            `「${from}」是指标标识而非视图，请改用 metrics: ["${from}"]`,
+            "请用 metrics 指定指标",
+          ),
+        ]);
       throw kernelErrors.notFound(
         `找不到视图或运行记录「${from}」，请用 catalog 核对可见视图与指标`,
       );
     }
     if (prior && !options?.rerun) {
-      const payload = await this.getCrystalPayload(principal, prior.id);
+      const payload = await this.views.getCrystalPayload(principal, prior.id);
       if (Object.values({ ...overrides, ...options }).every((v) => v === undefined))
-        return { ok: true, payload, comparison: payload.comparison };
+        return {
+          value: { ok: true, payload, comparison: payload.comparison },
+          audit: { run_id: payload.run_id },
+        };
     }
     const resolve = async (p: Principal, latest: boolean) => {
-      if (saved) {
-        const { runCtx, composed, diagnostics } = await this.views.resolveArtifact(p, {
-          artifact_id: saved.id,
-          pin_mode: latest ? "latest" : "pinned",
-        });
-        if (!composed) throw new KernelError(diagnostics);
-        return { ctx: runCtx, view: composed.view_spec };
-      }
+      if (saved) return this.resolveSaved(p, saved, latest);
       const current = p === principal ? { ...ctx } : await this.units.context(p);
-      if (options?.rerun && prior && prior.publication_version !== current.pkg.manifest.vintage) {
+      if (
+        options?.rerun &&
+        !latest &&
+        prior &&
+        prior.publication_version !== current.pkg.manifest.vintage
+      ) {
         const pkg = await this.publications.snapshotForVintage(prior.publication_version);
         const policy = effectivePolicy(pkg, current.pkg);
         const viewer = principalToViewer(p, policy);
@@ -188,50 +208,110 @@ export class QueryExecutionService {
       const official = preset ? { ...viewSummary(preset), space: "official" as const } : undefined;
       return { ctx: current, view: prior?.view_spec ?? official };
     };
-    let executed = false;
+    const { runtime, auditOf, refused } = this.runtime(
+      envelope,
+      resolve,
+      savedOrgFilters(prior?.governance),
+    );
     try {
-      const result = await evaluateQuery(
-        {
-          service: this,
-          inherited: savedOrgFilters(prior?.governance),
-          resolve,
-          execute: (p, c, v, diff) => {
-            executed = true;
-            return this.audit.audited(p, { action: "query" }, () =>
-              this.executeCard(p, c, v, diff),
-            );
-          },
-        },
-        principal,
-        input,
-        saved?.id,
-        options,
-      );
-      if (!result.ok || !result.comparison) return result;
-      const { payload, comparison } = result;
-      this.store.attachComparison(principal.userId, payload.run_id, comparison);
-      return { ...result, payload: { ...payload, comparison } };
+      const result = await evaluateQuery(runtime, principal, input, saved?.id, options);
+      if (!result.ok) return rejected(result.diagnostics, refused());
+      const payload = this.compared(result.payload, result.comparison);
+      return {
+        value: { ok: true, payload, comparison: result.comparison },
+        audit: { ...auditOf(result.payload.run_id), run_id: payload.run_id },
+      };
     } catch (error) {
-      if (error instanceof KernelError) {
-        if (!executed)
-          return this.audit.audited(principal, { action: "query" }, async () =>
-            rejected(error.diagnostics),
-          );
-        return { ok: false, diagnostics: error.diagnostics };
-      }
+      if (error instanceof KernelError) return rejected(error.diagnostics, refused());
       throw error;
     }
   }
 
+  private async resolveSaved(p: Principal, saved: KernelArtifactRecord, latest: boolean) {
+    const { runCtx, composed, diagnostics } = await this.views.resolveArtifact(p, {
+      artifact_id: saved.id,
+      pin_mode: latest ? "latest" : "pinned",
+    });
+    if (!composed) throw new KernelError(diagnostics);
+    return { ctx: runCtx, view: composed.view_spec };
+  }
+
+  /** A query runtime that keeps what each run it executes adds to the action's audit entry. */
+  private runtime(
+    envelope: ExecutionEnvelope,
+    resolve: QueryRuntime["resolve"],
+    inherited: QueryRuntime["inherited"] = [],
+    maxDeltas?: number,
+  ) {
+    const audits = new Map<string, CardAudit>();
+    let refused: CardAudit;
+    const runtime: QueryRuntime = {
+      service: this,
+      inherited,
+      resolve,
+      maxDeltas,
+      execute: async (p, ctx, composed, diff) => {
+        const { value, audit } = await this.executeCard(p, ctx, composed, diff, envelope);
+        if (value.ok) audits.set(value.payload.run_id, audit);
+        else refused = audit;
+        return value;
+      },
+      reference: async (p, cardId) =>
+        this.views.getCrystalPayload(p, this.store.getRun(p, cardId).run_id),
+    };
+    return { runtime, auditOf: (runId: string) => audits.get(runId), refused: () => refused };
+  }
+
+  /** The card of a run: the run itself, or the recorded comparison of it against its reference. */
+  private compared(payload: CrystalBoxPayload, comparison?: QueryComparison): CrystalBoxPayload {
+    if (!comparison) return payload;
+    return {
+      ...payload,
+      run_id: this.store.recordComparison(payload.run_id, comparison),
+      comparison,
+    };
+  }
+
   /**
-   * Executes a composed view and records the run. A view of one whole metric is described by that
+   * Identity of a run as a value: equal keys promise equal payloads, so the key covers everything a
+   * payload is computed from. A view's id only names the view and stays out.
+   */
+  private contentKey(
+    principal: Principal,
+    ctx: RequestContext,
+    { id: _, ...view }: ViewSpec,
+    checked: CheckedGraph,
+    logicDigest: string,
+  ): string {
+    return createHash("sha256")
+      .update(
+        canonical([
+          logicDigest,
+          this.publications.identityOf(ctx.pkg),
+          ctx.policy,
+          ctx.historical ?? false,
+          ctx.viewer,
+          activeOrgFilters(principal),
+          ctx.artifactId ?? null,
+          checked.params,
+          checked.suppression,
+          view,
+        ]),
+      )
+      .digest("hex");
+  }
+
+  /**
+   * Runs a composed view as an immutable run of the caller. An equal run the caller already holds
+   * is returned as is, without touching DuckDB. A view of one whole metric is described by that
    * metric: its identity, recipe and parameters under their own names.
    */
   private async executeCard(
     principal: Principal,
     ctx: RequestContext,
     composed: ComposedView,
-    diff?: DiffSummary,
+    diff: DiffSummary | undefined,
+    envelope: ExecutionEnvelope,
   ): Promise<Audited<CardResult>> {
     const { catalog, manifest } = ctx.pkg;
     const { unit, view_spec } = composed;
@@ -248,12 +328,7 @@ export class QueryExecutionService {
       unit_version: shown.version,
       publication_version: manifest.vintage,
     };
-    const run = await executeUnit({
-      signal: toolSignal.getStore(),
-      instance: this.instance,
-      metric_contexts: composed.metric_contexts,
-      metric_formulas: composed.metric_formulas,
-      diff_from_certified: composed.diff_from_certified,
+    const frame = {
       unit,
       catalog,
       policy: ctx.policy,
@@ -263,16 +338,52 @@ export class QueryExecutionService {
       manifest,
       params: composed.params,
       require_aggregated: true,
-      max_rows: this.maxResultRows,
+    };
+    const check = typeCheck(frame);
+    if (!check.ok) return rejected(check.diagnostics, unitAudit);
+    const { checked } = check;
+    const served = (payload: CrystalBoxPayload): Audited<CardResult> => ({
+      value: { ok: true, payload },
+      audit: {
+        ...unitAudit,
+        run_id: payload.run_id,
+        sensitivity_tags: outputSensitivity(checked),
+        suppressed_cell_count: payload.meta.suppressed_cell_count,
+        censored_count: payload.meta.censored_counts.reduce((n, c) => n + (c.count ?? 0), 0),
+        row_count: payload.rows.length,
+      },
+    });
+    const logic_digest = executionDigest(unit, ctx.registry, catalog, view_spec);
+    const content_key = this.contentKey(principal, ctx, view_spec, checked, logic_digest);
+    const expires_at = new Date(this.now().getTime() + this.runTtlMs).toISOString();
+    const max_rows = Math.min(envelope.maxRows ?? Infinity, this.maxResultRows);
+    const held = this.store.leaseRun(principal.userId, content_key, expires_at);
+    if (held && held.payload.rows.length <= max_rows) return served(held.payload);
+    const run = await this.gate.run(envelope, async (signal) => {
+      const executed = await executeUnit({
+        ...frame,
+        signal,
+        instance: this.instance,
+        metric_contexts: composed.metric_contexts,
+        metric_formulas: composed.metric_formulas,
+        diff_from_certified: composed.diff_from_certified,
+        max_rows,
+      });
+      if (!executed.ok) return executed;
+      const { result } = executed;
+      return {
+        ok: true as const,
+        result,
+        overall_row: await this.computeOverallRow(ctx, composed, clock, result, signal),
+      };
     });
     if (!run.ok) return rejected(run.diagnostics, unitAudit);
-    const { result } = run;
+    const { result, overall_row } = run;
     const runId = randomUUID();
     const canDrill =
       !ctx.historical && ctx.viewer.capabilities.pii_drilldown && canDrilldown(result.checked);
     const out = result.checked.output.type;
     const lineage = out.layer === "cohort" ? out.drill_source : undefined;
-    const overall_row = await this.computeOverallRow(ctx, composed, clock, result);
     const payload = CrystalBoxPayloadSchema.parse({
       run_id: runId,
       trust_badge: composed.trust_badge,
@@ -298,16 +409,9 @@ export class QueryExecutionService {
       ...(canDrill && lineage && { drilldown_dimensions: Object.keys(lineage.output_to_group) }),
     } satisfies CrystalBoxPayload);
     const filters = activeOrgFilters(principal);
-    const governance: RunGovernanceSnapshot &
-      Required<Pick<RunGovernanceSnapshot, "logic_digest" | "suppression">> = {
-      logic_digest: executionDigest(unit, ctx.registry, catalog, view_spec),
-      ...(ctx.artifactId && { artifact_id: ctx.artifactId }),
-      suppression: result.checked.suppression,
-      ...(filters[0] && { org_filter: filters[0] }),
-      ...(filters.length > 1 && { org_filters: filters.slice(1) }),
-    };
-    this.store.insertRun({
+    const stored = this.store.insertRun({
       id: runId,
+      content_key,
       user_id: principal.userId,
       view_spec,
       trust_badge: payload.trust_badge,
@@ -320,20 +424,20 @@ export class QueryExecutionService {
         ...ctx.viewer,
         capabilities: { ...ctx.viewer.capabilities, pii_drilldown: canDrill },
       },
-      governance,
-      expires_at: new Date(this.now().getTime() + this.runTtlMs).toISOString(),
-    });
-    return {
-      value: { ok: true, payload },
-      audit: {
-        ...unitAudit,
-        run_id: runId,
-        sensitivity_tags: outputSensitivity(result.checked),
-        suppressed_cell_count: result.meta.suppressed_cell_count,
-        censored_count: result.meta.censored_counts.reduce((n, c) => n + (c.count ?? 0), 0),
-        row_count: result.rows.length,
+      governance: {
+        logic_digest,
+        ...(ctx.artifactId && { artifact_id: ctx.artifactId }),
+        suppression: result.checked.suppression,
+        ...(filters[0] && { org_filter: filters[0] }),
+        ...(filters.length > 1 && { org_filters: filters.slice(1) }),
       },
-    };
+      expires_at,
+    });
+    // An equal run finished first while this one executed: both callers get that one value.
+    const first = stored
+      ? undefined
+      : this.store.leaseRun(principal.userId, content_key, expires_at);
+    return served(first?.payload ?? payload);
   }
 
   /**
@@ -353,6 +457,7 @@ export class QueryExecutionService {
       meta: ExecutionMeta;
       checked: CheckedGraph;
     },
+    signal: AbortSignal,
   ): Promise<KernelRow | undefined> {
     const limited = composed.view_spec.limit !== undefined;
     if (result.rows.length < (limited ? 1 : 2) || result.meta.suppressed_cell_count > 0)
@@ -374,7 +479,7 @@ export class QueryExecutionService {
         clock,
       );
       const rollup = await executeUnit({
-        signal: toolSignal.getStore(),
+        signal,
         instance: this.instance,
         unit: overall.unit,
         catalog: ctx.pkg.catalog,
@@ -394,7 +499,7 @@ export class QueryExecutionService {
         return undefined;
       return rollup.result.rows[0];
     } catch (error) {
-      if (toolSignal.getStore()?.aborted) throw error;
+      if (signal.aborted) throw error;
       return undefined;
     }
   }
@@ -403,9 +508,14 @@ export class QueryExecutionService {
    * Runs a derived run's certified parent under the same clock and the params the parent declares,
    * then aligns both cards. Both sides pass the live admissibility gates.
    */
-  async compareBaseline(principal: Principal, rawInput: unknown): Promise<BaselineComparison> {
+  async compareBaseline(
+    principal: Principal,
+    rawInput: unknown,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<BaselineComparison> {
     return this.audit.audited(
       principal,
+      envelope,
       { action: "compare_baseline", run_id: runIdOf(rawInput) },
       async () => {
         const { run_id } = runIdInput.parse(unwrapJsonInput(rawInput, "input"));
@@ -413,7 +523,7 @@ export class QueryExecutionService {
         if (run.trust_badge !== "derived")
           throw kernelErrors.validation("只有基于官方口径派生的结果可以对比官方基线");
         const scopedPrincipal = narrowPrincipal(principal, savedOrgFilters(run.governance));
-        const derived = await this.getCrystalPayload(principal, run_id);
+        const derived = await this.views.getCrystalPayload(principal, run_id);
         const ctx = await this.units.context(scopedPrincipal);
         if (run.publication_version !== ctx.pkg.manifest.vintage)
           throw kernelErrors.conflict("该派生结果基于历史数据版本，请重新运行后再对比官方基线");
@@ -430,7 +540,13 @@ export class QueryExecutionService {
         const ref = view.metrics[0]!;
         const parent =
           view.metrics.length === 1 ? requireMetric(ctx, ref.unit_id, ref.version) : composed.unit;
-        const executed = await this.executeCard(scopedPrincipal, ctx, composed);
+        const executed = await this.executeCard(
+          scopedPrincipal,
+          ctx,
+          composed,
+          undefined,
+          envelope,
+        );
         if (!executed.value.ok)
           throw kernelErrors.diagnostics(
             "官方基线无法在当前权限与治理策略下运行",
@@ -461,13 +577,18 @@ export class QueryExecutionService {
   }
 
   /** Aggregate CSV of a card the caller may still view; suppressed cells export as the mark. */
-  async exportCsv(principal: Principal, rawInput: unknown): Promise<CsvExportResult> {
+  async exportCsv(
+    principal: Principal,
+    rawInput: unknown,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<CsvExportResult> {
     return this.audit.audited(
       principal,
+      envelope,
       { action: "export_csv", run_id: runIdOf(rawInput) },
       async () => {
         const { run_id } = runIdInput.parse(unwrapJsonInput(rawInput, "input"));
-        const payload = await this.getCrystalPayload(principal, run_id);
+        const payload = await this.views.getCrystalPayload(principal, run_id);
         return {
           value: {
             run_id,
@@ -491,34 +612,94 @@ export class QueryExecutionService {
   /**
    * Replays an artifact with each pin resolved independently: by default every pin follows its own
    * saved mode, `pin_mode: "latest"` moves logic and vintage to latest, each override wins, and a
-   * trial `clock` replaces the clock pin for this run only.
+   * trial `clock` replaces the clock pin for this run only. `compare_to` shows the card against the
+   * same view one period earlier; a reference period that cannot run leaves the card uncompared.
    */
   async runArtifactCard(
     principal: Principal,
     rawInput: unknown,
-    options?: { org_override?: OrgScope },
+    options: { org_override?: OrgScope; compare_to?: "yoy" | "mom" } = {},
+    envelope: ExecutionEnvelope = {},
   ): Promise<ArtifactRunResult> {
     const override =
-      options?.org_override !== undefined ? OrgScopeSchema.parse(options.org_override) : undefined;
-    const effective =
-      override?.kind === "scoped" ? narrowPrincipal(principal, override) : principal;
-    return this.runArtifactCardScoped(effective, rawInput);
-  }
-
-  private async runArtifactCardScoped(
-    principal: Principal,
-    rawInput: unknown,
-  ): Promise<ArtifactRunResult> {
+      options.org_override !== undefined ? OrgScopeSchema.parse(options.org_override) : undefined;
+    const viewer = override?.kind === "scoped" ? narrowPrincipal(principal, override) : principal;
     const { runCtx, resolved_pins, composed, diagnostics } = await this.views.resolveArtifact(
-      principal,
+      viewer,
       rawInput,
     );
-    const card = await this.audit.audited(principal, { action: "artifact_run" }, async () =>
-      composed
-        ? this.executeCard(principal, runCtx, composed, viewDerivedDiff(runCtx, composed.view_spec))
-        : rejected(diagnostics),
+    const card = await this.audit.audited(
+      viewer,
+      envelope,
+      { action: "artifact_run" },
+      async (): Promise<Audited<CardResult>> => {
+        if (!composed) return rejected(diagnostics);
+        const execute: QueryRuntime["execute"] = async (p, ctx, view, diff) =>
+          (await this.executeCard(p, ctx, view, diff, envelope)).value;
+        const executed = await this.executeCard(
+          viewer,
+          runCtx,
+          composed,
+          viewDerivedDiff(runCtx, composed.view_spec),
+          envelope,
+        );
+        if (!executed.value.ok || !options.compare_to) return executed;
+        try {
+          const { comparison } = await comparePeriod(
+            { execute },
+            viewer,
+            runCtx,
+            executed.value.payload,
+            options.compare_to,
+          );
+          const payload = this.compared(executed.value.payload, comparison);
+          return {
+            value: { ok: true, payload },
+            audit: { ...executed.audit, run_id: payload.run_id },
+          };
+        } catch (error) {
+          if (error instanceof KernelError) return executed;
+          throw error;
+        }
+      },
     );
     return { ...card, resolved_pins };
+  }
+
+  /**
+   * A saved view under its own pins against latest logic and data at the clock the pinned run
+   * resolved to, with every delta kept.
+   */
+  async compareArtifactDrift(
+    principal: Principal,
+    artifactId: string,
+    envelope: ExecutionEnvelope = {},
+  ) {
+    const saved = this.views.requireArtifact(principal, artifactId);
+    return this.audit.audited(
+      principal,
+      envelope,
+      { action: "artifact_drift", target_id: artifactId },
+      async () => {
+        const { runtime, auditOf } = this.runtime(
+          envelope,
+          (p, latest) => this.resolveSaved(p, saved, latest),
+          [],
+          Infinity,
+        );
+        try {
+          const drift = await comparePinnedToLatest(runtime, principal, artifactId);
+          return { value: drift, audit: auditOf(drift.latest.run_id) };
+        } catch (error) {
+          if (error instanceof KernelError)
+            throw kernelErrors.diagnostics(
+              "卡片无法在当前权限与治理策略下完成锁定版本与最新版本的对比",
+              error.diagnostics,
+            );
+          throw error;
+        }
+      },
+    );
   }
 
   /**
@@ -530,6 +711,7 @@ export class QueryExecutionService {
     principal: Principal,
     rawInput: unknown,
     options?: { uncapped: boolean },
+    envelope: ExecutionEnvelope = {},
   ): Promise<Scalar[]> {
     const input = dimensionValuesInput.parse(unwrapJsonInput(rawInput, "input"));
     const viewerPrincipal =
@@ -612,18 +794,20 @@ export class QueryExecutionService {
               output: "agg",
             },
       );
-      const run = await executeUnit({
-        signal: toolSignal.getStore(),
-        instance: this.instance,
-        unit,
-        catalog,
-        policy: ctx.policy,
-        registry: ctx.registry,
-        viewer: ctx.analysis,
-        clock: { kind: "latest" },
-        manifest,
-        require_aggregated: true,
-      });
+      const run = await this.gate.run(envelope, (signal) =>
+        executeUnit({
+          signal,
+          instance: this.instance,
+          unit,
+          catalog,
+          policy: ctx.policy,
+          registry: ctx.registry,
+          viewer: ctx.analysis,
+          clock: { kind: "latest" },
+          manifest,
+          require_aggregated: true,
+        }),
+      );
       if (!run.ok) continue;
       for (const entry of run.result.rows.flatMap((row) => {
         const cell = row[input.column];
@@ -657,13 +841,14 @@ export class QueryExecutionService {
     principal: Principal,
     raw: unknown,
     options?: { org_override?: OrgScope },
+    envelope: ExecutionEnvelope = {},
   ): Promise<CardResult> {
     const { run_id, params, org_override, group_by, filters, ...edits } = rerunCardInput.parse(
       unwrapJsonInput(raw, "input"),
     );
-    return this.audit.audited<CardResult>(principal, { action: "card_rerun", run_id }, async () => {
+    return this.audit.audited(principal, envelope, { action: "card_rerun", run_id }, async () => {
       this.store.getRun(principal, run_id);
-      const result = await this.runAlgebraicQuery(
+      return this.evaluate(
         principal,
         {
           ...edits,
@@ -673,8 +858,8 @@ export class QueryExecutionService {
           filters: unwrapJsonInput(filters, "filters"),
         },
         { params: paramsFrom(params), rerun: true },
+        envelope,
       );
-      return result.ok ? { value: result } : rejected(result.diagnostics);
     });
   }
 }

@@ -24,7 +24,8 @@ import type { z } from "zod";
 import { narrowPrincipal, type Principal } from "../platform/principal.ts";
 import type { AuditService } from "./audit_service.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
-import { kernelErrors } from "./errors.ts";
+import { KernelRequestError, kernelErrors } from "./errors.ts";
+import type { ExecutionEnvelope } from "./execution.ts";
 import {
   type ArtifactRunResult,
   artifactRunInput,
@@ -34,12 +35,11 @@ import {
 } from "./inputs.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import { frozenClock, resolveFixedClock } from "./query.ts";
-import {
-  decodeCard,
-  type KernelArtifactRecord,
-  type KernelRunRecord,
-  type KernelStore,
-  type RunGovernanceSnapshot,
+import type {
+  KernelArtifactRecord,
+  KernelRunRecord,
+  KernelStore,
+  RunGovernanceSnapshot,
 } from "./store.ts";
 import type { RequestContext, UnitRepository } from "./unit_repository.ts";
 import { principalToViewer, viewerSubsumes, withoutDrilldown } from "./viewer_adapter.ts";
@@ -143,16 +143,6 @@ export class ViewService {
         resolved_points: card.meta.clock_points,
       },
     });
-    this.store.audit({
-      user_id: principal.userId,
-      action: "artifact_freeze",
-      run_id: card.run_id,
-      unit_id: logic_pin.unit_id,
-      unit_version: logic_pin.unit_version,
-      publication_version: card.publication_version,
-      outcome: "ok",
-    });
-
     return frozen;
   }
   upgrade(
@@ -214,16 +204,6 @@ export class ViewService {
         clock_pin: nextClockPin,
       });
     }
-    this.store.audit({
-      user_id: principal.userId,
-      action: "artifact_upgrade",
-      run_id: card.run_id,
-      unit_id: nextLogicPin.unit_id,
-      unit_version: nextLogicPin.unit_version,
-      publication_version: card.publication_version,
-      outcome: "ok",
-    });
-
     return targetArtifactId;
   }
   atomic<T>(write: () => T) {
@@ -294,60 +274,48 @@ export class ViewService {
     };
   }
 
-  /**
-   * Full gated payload of the caller's own unexpired run, for the Crystal-Box card. A cached
-   * payload is served only while the caller's current scope covers the one it was produced under,
-   * its logic closure is unchanged (an in-place edit of the vintage, such as a rewritten
-   * `default_predicate`, voids it), the unit still passes the single admissibility boundary
-   * (`typeCheck` under current governance) and that check enforces no suppression the recorded
-   * run did not.
-   */
-  async getCrystalPayload(principal: Principal, runId: string) {
-    return this.verifiedPayload(principal, runId, await this.units.context(principal));
+  /** The verified payload of one of the caller's cards; see `resolveCard`. */
+  async getCrystalPayload(principal: Principal, cardId: string): Promise<CrystalBoxPayload> {
+    return (await this.resolveCard(principal, cardId)).payload;
   }
 
-  async verifiedPayload(
+  /**
+   * Resolves one of the caller's retained cards on two independent questions. Authorization: every
+   * run behind the card must still be covered, or the card is refused. Freshness: a card whose run
+   * predates the current publication stays readable and is reported `stale`.
+   */
+  async resolveCard(
     principal: Principal,
-    runId: string,
-    ctx: RequestContext,
-    visited = new Set<string>(),
-  ): Promise<CrystalBoxPayload> {
-    if (visited.has(runId))
-      throw kernelErrors.forbidden("对照运行记录存在循环引用，请重新运行分析");
-    visited.add(runId);
-    const run = this.store.getRun(principal, runId);
-    const pkg =
-      run.publication_version === ctx.pkg.manifest.vintage
-        ? ctx.pkg
-        : await this.publications.snapshotForVintage(run.publication_version);
-    this.verifyCard(principal, ctx, pkg, run);
-    const reference = run.payload.comparison?.reference_run_id;
-    if (reference) await this.verifiedPayload(principal, reference, ctx, visited);
-    return run.payload;
+    cardId: string,
+    ctx?: RequestContext,
+  ): Promise<{ payload: CrystalBoxPayload; stale: boolean }> {
+    const live = ctx ?? (await this.units.context(principal));
+    const card = this.store.getRun(principal, cardId);
+    await this.authorize(principal, live, card);
+    if (card.reference_run_id)
+      await this.authorize(principal, live, this.store.getRun(principal, card.reference_run_id));
+    return {
+      payload: card.payload,
+      stale: card.publication_version !== live.pkg.manifest.vintage,
+    };
   }
-  verifyConversationCard(
-    principal: Principal,
-    ctx: RequestContext,
-    cards: ReadonlyMap<string, Record<string, unknown>>,
-    runId: string,
-    visited = new Set<string>(),
-  ): CrystalBoxPayload {
-    const row = cards.get(runId);
-    const run = row && decodeCard(row);
-    if (!run || visited.has(runId) || run.payload.run_id !== runId)
-      throw kernelErrors.notFound("会话卡片不可用");
-    visited.add(runId);
-    this.verifyCard(principal, ctx, ctx.pkg, run);
-    const ref = run.payload.comparison?.reference_run_id;
-    if (ref) this.verifyConversationCard(principal, ctx, cards, ref, visited);
-    return run.payload;
-  }
-  private verifyCard(
-    principal: Principal,
-    ctx: RequestContext,
-    pkg: KernelPackage,
-    run: import("./store.ts").StoredCard,
-  ) {
+
+  /**
+   * A stored payload is served only while the caller's current scope covers the one it was
+   * produced under, the unit still passes the single admissibility boundary (`typeCheck`) under
+   * the meet of its own publication's governance and the current one, and that check enforces no
+   * suppression the run did not apply. On the run's own publication the logic closure must also be
+   * unchanged: an in-place edit of a vintage, such as a rewritten `default_predicate`, voids its
+   * runs. Once that publication is cleaned up the run is checked against the current one alone.
+   */
+  private async authorize(principal: Principal, ctx: RequestContext, run: KernelRunRecord) {
+    let pkg = ctx.pkg;
+    if (run.publication_version !== pkg.manifest.vintage)
+      try {
+        pkg = await this.publications.snapshotForVintage(run.publication_version);
+      } catch (error) {
+        if (!(error instanceof KernelRequestError && error.code === "CONFLICT")) throw error;
+      }
     const filters = savedOrgFilters(run.governance);
     const scopedPrincipal = narrowPrincipal(principal, filters);
     const policy = effectivePolicy(pkg, ctx.pkg);
@@ -382,8 +350,10 @@ export class ViewService {
         "当前账号权限或治理政策已变更，请重新运行分析",
         check.diagnostics,
       );
+    const ownPublication = pkg.manifest.vintage === run.publication_version;
     if (
-      !digestCurrent(governance.logic_digest, run.unit, registry, pkg.catalog, run.view_spec) ||
+      (ownPublication &&
+        !digestCurrent(governance.logic_digest, run.unit, registry, pkg.catalog, run.view_spec)) ||
       !suppressionSubsumes(check.checked.suppression, governance.suppression)
     )
       throw kernelErrors.forbidden("当前账号权限或治理政策已变更，请重新运行分析");
@@ -433,7 +403,7 @@ export class ViewService {
   }
 
   /** Saves one of the caller's runs as an artifact under three independent pins. */
-  async saveViewByIntent(principal: Principal, raw: unknown) {
+  async saveViewByIntent(principal: Principal, raw: unknown, envelope: ExecutionEnvelope = {}) {
     const { action, view_id, run_id, intent, trailing_window, advanced_pins, ...input } =
       saveViewInput.parse(raw);
     if (action === "archive") {
@@ -442,7 +412,7 @@ export class ViewService {
           "归档不能同时指定 run_id、intent、trailing_window 或 advanced_pins",
         );
       if (!view_id) throw kernelErrors.validation("归档须指定 view_id");
-      return this.archiveArtifact(principal, view_id);
+      return this.archiveArtifact(principal, view_id, envelope);
     }
     if (intent === "snapshot" && trailing_window)
       throw kernelErrors.validation("snapshot 使用固定时点，不能同时指定 trailing_window");
@@ -452,24 +422,29 @@ export class ViewService {
       trailing_window && trailing_window !== "latest"
         ? { kind: "trailing", unit: "month", count: trailing_window === "last_6_months" ? 6 : 12 }
         : { kind: "latest" };
-    return this.saveArtifact(principal, {
-      ...input,
-      run_id,
-      ...pinsForIntent(intent ?? "live", payload.trust_badge, relative),
-      ...advanced_pins,
-    });
+    return this.saveArtifact(
+      principal,
+      {
+        ...input,
+        run_id,
+        ...pinsForIntent(intent ?? "live", payload.trust_badge, relative),
+        ...advanced_pins,
+      },
+      envelope,
+    );
   }
 
-  async saveArtifact(principal: Principal, rawInput: unknown): Promise<ArtifactView> {
+  async saveArtifact(
+    principal: Principal,
+    rawInput: unknown,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<ArtifactView> {
     const input = saveArtifactInput.parse(rawInput);
-    return this.audit.audited(
-      principal,
-      { action: "artifact_save", run_id: input.run_id },
-      async () => {
-        const save = await this.prepareSave(principal, input);
-        return this.units.atomic(save);
-      },
-    );
+    const entry = { action: "artifact_save", run_id: input.run_id };
+    return this.audit.audited(principal, envelope, entry, async () => {
+      const save = await this.prepareSave(principal, input);
+      return this.units.atomic(save);
+    });
   }
   async prepareSave(principal: Principal, input: z.output<typeof saveArtifactInput>) {
     const ctx = await this.units.context(principal);
@@ -535,7 +510,11 @@ export class ViewService {
       });
       return {
         value: this.artifactView(principal, artifact, saved),
-        audit: { unit_id: logic_pin.unit_id, unit_version: logic_pin.unit_version },
+        audit: {
+          target_id: artifact.id,
+          unit_id: logic_pin.unit_id,
+          unit_version: logic_pin.unit_version,
+        },
       };
     };
   }
@@ -554,17 +533,7 @@ export class ViewService {
         ...pinsForIntent(preset === "dashboard" ? "live" : "snapshot", payload.trust_badge),
       }),
     );
-    return () => {
-      const { value, audit } = save();
-      this.store.audit({
-        user_id: principal.userId,
-        action: "artifact_save",
-        outcome: "ok",
-        run_id,
-        ...audit,
-      });
-      return value.id;
-    };
+    return () => save().value.id;
   }
   async listArtifacts(principal: Principal, search?: string): Promise<ArtifactView[]> {
     const ctx = await this.units.context(principal);
@@ -591,45 +560,81 @@ export class ViewService {
     p: Principal,
     id: string,
     patch: Parameters<KernelStore["changeArtifact"]>[2],
+    envelope: ExecutionEnvelope = {},
   ) {
     const ctx = await this.units.context(p);
-    return this.audit.audited(
-      p,
-      { action: "restore" in patch ? "artifact_restore" : "artifact_update" },
-      async () => ({
-        value: this.atomic(() =>
-          this.artifactView(p, this.store.changeArtifact(p, id, patch), ctx),
-        ),
-      }),
-    );
+    const action = "restore" in patch ? "artifact_restore" : "artifact_update";
+    return this.audit.audited(p, envelope, { action, target_id: id }, async () => ({
+      value: this.atomic(() => this.artifactView(p, this.store.changeArtifact(p, id, patch), ctx)),
+    }));
   }
-  async upgradeArtifact(p: Principal, id: string, run: (id: string) => Promise<ArtifactRunResult>) {
-    const a = this.requireArtifact(p, id);
-    if (a.owner_id !== p.userId || a.archived_at)
-      throw kernelErrors.forbidden("仅所有者可升级有效视图");
-    const result = await run(id);
-    if (!result.ok) throw kernelErrors.diagnostics("无法升级", result.diagnostics);
-    return this.atomic(() => {
-      const live = this.requireArtifact(p, id);
-      if (live.updated_at !== a.updated_at || live.archived_at)
-        throw kernelErrors.conflict("视图已变化，请刷新");
-      if (this.store.referencedByReport(id))
-        throw kernelErrors.conflict("此视图已用于定稿汇报，请在对应看板中升级以保留其他汇报的版本");
-      return this.upgrade(
-        p,
-        a,
-        result.payload,
-        { visibility: a.visibility, preset: "dashboard" },
-        false,
-        true,
-        true,
-      );
+
+  /**
+   * A fully locked view shown on a live board is that board's frozen evidence: it changes only
+   * through the board, which copies it first.
+   */
+  private frozenOnBoard(artifact: KernelArtifactRecord) {
+    return isArtifactFullyLocked(artifact) && this.store.shownOnLiveBoard(artifact.id);
+  }
+
+  async upgradeArtifact(
+    p: Principal,
+    id: string,
+    run: (id: string) => Promise<ArtifactRunResult>,
+    envelope: ExecutionEnvelope = {},
+  ) {
+    const entry = { action: "artifact_upgrade", target_id: id };
+    return this.audit.audited(p, envelope, entry, async () => {
+      const a = this.requireArtifact(p, id);
+      if (a.owner_id !== p.userId || a.archived_at)
+        throw kernelErrors.forbidden("仅所有者可升级有效视图");
+      const result = await run(id);
+      if (!result.ok) throw kernelErrors.diagnostics("无法升级", result.diagnostics);
+      const { payload } = result;
+      const value = this.atomic(() => {
+        const live = this.requireArtifact(p, id);
+        if (live.updated_at !== a.updated_at || live.archived_at)
+          throw kernelErrors.conflict("视图已变化，请刷新");
+        if (this.frozenOnBoard(live))
+          throw kernelErrors.conflict(
+            "此视图已作为定格快照用于看板，请在对应看板中升级以保留其他看板的版本",
+          );
+        return this.upgrade(
+          p,
+          a,
+          payload,
+          { visibility: a.visibility, preset: "dashboard" },
+          false,
+          true,
+          true,
+        );
+      });
+      return {
+        value,
+        audit: {
+          run_id: payload.run_id,
+          unit_id: payload.unit_id,
+          unit_version: payload.unit_version,
+          publication_version: payload.publication_version,
+        },
+      };
     });
   }
-  async archiveArtifact(principal: Principal, artifactId: string): Promise<ArtifactView> {
+
+  async archiveArtifact(
+    principal: Principal,
+    artifactId: string,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<ArtifactView> {
     const ctx = await this.units.context(principal);
-    return this.audit.audited(principal, { action: "artifact_archive" }, async () => ({
-      value: this.artifactView(principal, this.store.archiveArtifact(principal, artifactId), ctx),
+    const entry = { action: "artifact_archive", target_id: artifactId };
+    return this.audit.audited(principal, envelope, entry, async () => ({
+      value: this.atomic(() => {
+        const live = this.requireArtifact(principal, artifactId);
+        if (live.owner_id === principal.userId && !live.archived_at && this.frozenOnBoard(live))
+          throw kernelErrors.conflict("此视图已作为定格快照用于看板，请先在对应看板中移除后再归档");
+        return this.artifactView(principal, this.store.archiveArtifact(principal, artifactId), ctx);
+      }),
     }));
   }
 

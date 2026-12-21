@@ -114,7 +114,10 @@ const byDepartment = {
 test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON constraints", async () => {
   const db = await openSqlite(":memory:");
   try {
-    assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+    assert.deepEqual(
+      await migrateDatabase(db),
+      Array.from({ length: 15 }, (_, i) => i + 1),
+    );
     const tables = (
       db
         .prepare(
@@ -123,14 +126,15 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
         .all() as { name: string }[]
     ).map((r) => r.name);
     assert.deepEqual(tables, [
-      "kernel_agent_card",
       "kernel_agent_session",
       "kernel_agent_turn",
+      "kernel_agent_turn_run",
       "kernel_artifact",
       "kernel_audit_log",
       "kernel_board",
       "kernel_board_tile",
       "kernel_run",
+      "kernel_run_comparison",
       "kernel_unit",
     ]);
     const insertUnit = (space: string, json: string) =>
@@ -164,8 +168,10 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
         .all() as { name: string }[]
     ).map((r) => r.name);
     assert.deepEqual(indexes, [
-      "kernel_agent_card_turn",
       "kernel_agent_session_user",
+      "kernel_agent_turn_run_card",
+      "kernel_agent_turn_run_comparison",
+      "kernel_agent_turn_run_run",
       "kernel_agent_turn_session",
       "kernel_artifact_owner",
       "kernel_artifact_visibility",
@@ -176,6 +182,10 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
       "kernel_board_tile_artifact",
       "kernel_board_tile_board",
       "kernel_board_visibility",
+      "kernel_run_comparison_base",
+      "kernel_run_comparison_content",
+      "kernel_run_comparison_reference",
+      "kernel_run_content",
       "kernel_run_expiry",
       "kernel_run_user",
       "kernel_unit_owner",
@@ -1681,7 +1691,7 @@ test("0008_kernel_v33 upgrades existing 0007 databases additively and fails clos
         )
         .run("legacy_run", admin.userId, VINTAGE_1);
       const upgraded = await migrateDatabase(legacyDb);
-      assert.deepEqual(upgraded, [8, 9, 10, 11, 12, 13, 14]);
+      assert.deepEqual(upgraded, [8, 9, 10, 11, 12, 13, 14, 15]);
       const cols = (
         legacyDb.prepare("PRAGMA table_info(kernel_run)").all() as { name: string }[]
       ).map((c) => c.name);
@@ -1692,9 +1702,12 @@ test("0008_kernel_v33 upgrades existing 0007 databases additively and fails clos
 
     // Legacy cached run without viewer_json fails closed on read; new runs carry viewer_json & governance_json.
     const run = ok(await certified(service, admin));
-    db.prepare("UPDATE kernel_run SET viewer_json = NULL WHERE id = ?").run(run.run_id);
+    db.prepare("UPDATE kernel_run SET viewer_json = NULL, content_key = NULL WHERE id = ?").run(
+      run.run_id,
+    );
     await rejectsWith(service.getCrystalPayload(admin, run.run_id), 403, "FORBIDDEN");
     const fresh = ok(await certified(service, admin));
+    assert.notEqual(fresh.run_id, run.run_id);
     assert.equal((await service.getCrystalPayload(admin, fresh.run_id)).run_id, fresh.run_id);
   }));
 
@@ -1777,7 +1790,7 @@ test("upgrading a 0007 database with legacy unpinned certified calls quarantines
           "INSERT INTO kernel_unit(id, version, space, status, owner_id, title, unit_json, assertions_json, created_at) VALUES (?, '1', 'certified', 'certified', 'admin', ?, ?, '[]', '2026-10-01T00:00:00Z')",
         )
         .run(legacyUnit.id, legacyUnit.title, JSON.stringify(legacyUnit));
-      assert.deepEqual(await migrateDatabase(upgradedDb), [8, 9, 10, 11, 12, 13, 14]);
+      assert.deepEqual(await migrateDatabase(upgradedDb), [8, 9, 10, 11, 12, 13, 14, 15]);
       upgradedService = await KernelService.open({
         db: upgradedDb,
         packageDir: join(dir, "package"),

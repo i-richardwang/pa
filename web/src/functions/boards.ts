@@ -40,62 +40,64 @@ export const getBoardFn = createServerFn({ method: "GET" })
 export const createBoardFn = createServerFn({ method: "POST" })
   .validator(validate(boardCreateInput))
   .handler(async ({ data }): Promise<Wire<BoardView>> => {
-    const { runtime, principal } = await access();
-    return wire(await runtime.boards.create(principal, data));
+    const { runtime, principal, envelope } = await access();
+    return wire(await runtime.boards.create(principal, data, envelope));
   });
 
 export const updateBoardFn = createServerFn({ method: "POST" })
   .validator(validate(updateBoardRequest))
   .handler(async ({ data }): Promise<Wire<BoardView>> => {
-    const { runtime, principal } = await access();
-    return wire(await runtime.boards.update(principal, data.id, data.patch));
+    const { runtime, principal, envelope } = await access();
+    return wire(await runtime.boards.update(principal, data.id, data.patch, envelope));
   });
 
 export const archiveBoardFn = createServerFn({ method: "POST" })
   .validator(validate(byId))
   .handler(async ({ data }): Promise<Wire<BoardView>> => {
-    const { runtime, principal } = await access();
-    return wire(await runtime.boards.archive(principal, data.id));
+    const { runtime, principal, envelope } = await access();
+    return wire(await runtime.boards.archive(principal, data.id, envelope));
   });
 
 /** Pins every live tile to its current logic, vintage and clock and turns the board into a report. */
 export const freezeBoardFn = createServerFn({ method: "POST" })
   .validator(validate(byId))
   .handler(async ({ data }): Promise<Wire<BoardView>> => {
-    const { runtime, principal } = await access();
-    return wire(await runtime.boards.freezeAsReport(principal, data.id));
+    const { runtime, principal, envelope } = await access();
+    return wire(await runtime.boards.freezeAsReport(principal, data.id, envelope));
   });
 
 export const runTileFn = createServerFn({ method: "POST" })
   .validator(validate(tileRunInput))
   .handler(async ({ data }): Promise<Wire<TileRun>> => {
-    const { runtime, principal } = await access();
-    return wire(await runtime.boards.runTile(principal, data));
+    const { runtime, principal, envelope } = await access();
+    return wire(await runtime.boards.runTile(principal, data, envelope));
   });
 
 export const compareTileDriftFn = createServerFn({ method: "POST" })
   .validator(validate(tileDriftInput))
   .handler(async ({ data }): Promise<Wire<TileDriftComparison>> => {
-    const { runtime, principal } = await access();
-    return wire(await runtime.boards.compareTileDrift(principal, data));
+    const { runtime, principal, envelope } = await access();
+    return wire(await runtime.boards.compareTileDrift(principal, data, envelope));
   });
 
 export const upgradeTilePinFn = createServerFn({ method: "POST" })
   .validator(validate(tileUpgradeInput))
   .handler(async ({ data }): Promise<Wire<TileUpgrade>> => {
-    const { runtime, principal } = await access();
-    return wire(await runtime.boards.upgradeTilePin(principal, data));
+    const { runtime, principal, envelope } = await access();
+    return wire(await runtime.boards.upgradeTilePin(principal, data, envelope));
   });
 
 export const cloneFreezeBoardFn = createServerFn({ method: "POST" })
   .validator(validate(byId.extend({ title: z.string().trim().min(1).max(200).optional() })))
   .handler(async ({ data }) => {
-    const { runtime, principal } = await access();
-    return wire(await runtime.boards.cloneFreeze(principal, data.id, { title: data.title }));
+    const { runtime, principal, envelope } = await access();
+    return wire(
+      await runtime.boards.cloneFreeze(principal, data.id, { title: data.title }, envelope),
+    );
   });
 export const batchUpgradeBoardFn = createServerFn({ method: "POST" })
   .validator(validate(byId))
   .handler(async ({ data }) => {
-    const { runtime, principal } = await access();
-    return wire(await runtime.boards.batchUpgradeDrift(principal, data.id));
+    const { runtime, principal, envelope } = await access();
+    return wire(await runtime.boards.batchUpgradeDrift(principal, data.id, envelope));
   });

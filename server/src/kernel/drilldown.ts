@@ -26,7 +26,7 @@ import { narrowPrincipal } from "../platform/principal.ts";
 import type { AuditService } from "./audit_service.ts";
 import { runIdOf } from "./audit_service.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
-import { toolSignal } from "./execution_signal.ts";
+import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import type { KernelRunRecord, KernelStore } from "./store.ts";
 import type { UnitRepository } from "./unit_repository.ts";
 import { savedOrgFilters, type ViewService } from "./view_service.ts";
@@ -107,6 +107,7 @@ async function inspectRunRecords(
   ctx: DrilldownContext,
   run: KernelRunRecord,
   input: z.output<typeof inspectRecordsInput>,
+  signal: AbortSignal,
 ): Promise<{ page: DrilldownPage; sensitivity: string[] }> {
   if (!ctx.viewer.capabilities.pii_drilldown) throw kernelErrors.pii();
   if (ctx.manifest.vintage !== run.publication_version)
@@ -204,14 +205,13 @@ async function inspectRunRecords(
     ...columns.map((c) => `d.${quoteIdent(c.key)} ASC NULLS LAST`),
   ].join(",");
   const guard = lineage.k_guard;
-  const signal = toolSignal.getStore();
   const conn = await ctx.instance.connect();
   const interrupt = () => conn.interrupt();
   let total: number;
   let rows: Record<string, Scalar>[];
   try {
-    signal?.throwIfAborted();
-    signal?.addEventListener("abort", interrupt, { once: true });
+    signal.throwIfAborted();
+    signal.addEventListener("abort", interrupt, { once: true });
     const mismatches =
       ctx.catalog.verified_vintage === ctx.manifest.vintage
         ? []
@@ -237,11 +237,11 @@ async function inspectRunRecords(
         Object.fromEntries(columns.map((c) => [c.key, coerceSafeScalar(row[c.key], c.scalar)])),
       );
   } catch (error) {
-    signal?.throwIfAborted();
+    signal.throwIfAborted();
     if (error instanceof UnsafeIntegerError) throw kernelErrors.validation(error.message);
     throw error;
   } finally {
-    signal?.removeEventListener("abort", interrupt);
+    signal.removeEventListener("abort", interrupt);
     conn.closeSync();
   }
   return {
@@ -272,22 +272,29 @@ export class DrilldownService {
   private readonly audit: AuditService;
   private readonly views: ViewService;
   private readonly instance: DuckDBInstance;
+  private readonly gate: ExecutionGate;
   constructor(
     store: KernelStore,
     units: UnitRepository,
     audit: AuditService,
     views: ViewService,
     instance: DuckDBInstance,
+    gate: ExecutionGate,
   ) {
     this.store = store;
     this.units = units;
     this.audit = audit;
     this.views = views;
     this.instance = instance;
+    this.gate = gate;
   }
-  async inspectRecords(principal: Principal, rawInput: unknown): Promise<DrilldownPage> {
-    const runId = runIdOf(rawInput);
-    return this.audit.audited(principal, { action: "inspect_records", run_id: runId }, async () => {
+  async inspectRecords(
+    principal: Principal,
+    rawInput: unknown,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<DrilldownPage> {
+    const entry = { action: "inspect_records", run_id: runIdOf(rawInput) };
+    return this.audit.audited(principal, envelope, entry, async () => {
       const parsed = inspectRecordsInput.safeParse(rawInput);
       if (!parsed.success)
         throw kernelErrors.validation(
@@ -296,23 +303,22 @@ export class DrilldownService {
       const run = this.store.getRun(principal, parsed.data.run_id);
       const scopedPrincipal = narrowPrincipal(principal, savedOrgFilters(run.governance));
       const ctx = await this.units.context(scopedPrincipal);
-      const { page, sensitivity } = await inspectRunRecords(
-        {
-          viewer: ctx.viewer,
-          catalog: ctx.pkg.catalog,
-          policy: ctx.policy,
-          manifest: ctx.pkg.manifest,
-          registry: run.governance?.artifact_id
-            ? this.units.resolverForArtifact(
-                scopedPrincipal,
-                this.views.requireArtifact(scopedPrincipal, run.governance.artifact_id),
-                ctx.pkg.units,
-              )
-            : ctx.registry,
-          instance: this.instance,
-        },
-        run,
-        parsed.data,
+      const drill: DrilldownContext = {
+        viewer: ctx.viewer,
+        catalog: ctx.pkg.catalog,
+        policy: ctx.policy,
+        manifest: ctx.pkg.manifest,
+        registry: run.governance?.artifact_id
+          ? this.units.resolverForArtifact(
+              scopedPrincipal,
+              this.views.requireArtifact(scopedPrincipal, run.governance.artifact_id),
+              ctx.pkg.units,
+            )
+          : ctx.registry,
+        instance: this.instance,
+      };
+      const { page, sensitivity } = await this.gate.run(envelope, (signal) =>
+        inspectRunRecords(drill, run, parsed.data, signal),
       );
       return {
         value: page,

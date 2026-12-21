@@ -38,10 +38,12 @@ export type AgentTurnInput = z.input<typeof agentTurnInput>;
 
 interface AgentContext {
   viewer: unknown;
-  vintage: string;
   covers: (recorded: unknown) => boolean;
-  verify: (cards: ReadonlyMap<string, Record<string, unknown>>, id: string) => CrystalBoxPayload;
-  resolveCard: (id: string, scope?: z.infer<typeof OrgScopeSchema>) => Promise<CrystalBoxPayload>;
+  /** Refuses a card the caller is no longer authorized for; `stale` marks an earlier publication. */
+  resolveCard: (
+    id: string,
+    scope?: z.infer<typeof OrgScopeSchema>,
+  ) => Promise<{ payload: CrystalBoxPayload; stale: boolean }>;
 }
 export interface KernelAgentServiceOptions {
   surface: KernelToolSurface;
@@ -218,7 +220,7 @@ export class KernelAgentService {
     let prompt = message;
     if (handoff) {
       try {
-        const payload = await live.resolveCard(handoff.run_id, handoff.org_override);
+        const { payload } = await live.resolveCard(handoff.run_id, handoff.org_override);
         prompt += `\n\n${agentHandoffPrompt(agentHandoff(payload))}`;
         if (handoff.org_override)
           prompt += `\n本次组织筛选 org_scope：${JSON.stringify(handoff.org_override)}`;
@@ -308,7 +310,10 @@ export class KernelAgentService {
             } as const;
             yield { ...progress, status: "running" };
             const outcome = tool
-              ? await tool.execute(principal, toolArguments(call.arguments), signal)
+              ? await tool.execute(principal, toolArguments(call.arguments), {
+                  signal,
+                  channel: "agent",
+                })
               : unavailableTool(call.name);
             yield { ...progress, status: outcome.ok ? "succeeded" : "failed" };
             if (outcome.ok)
@@ -399,7 +404,6 @@ export class KernelAgentService {
     live: AgentContext,
   ): Promise<{ ui: AgentTurnView[]; history: HistoryEntry[] }> {
     const rawTurns = this.store.turns(principal.userId, session.id);
-    const snapshots = this.store.cards(principal.userId, session.id);
     const clean = new Set<number>();
     let legacyTainted = false;
     const ui: AgentTurnView[] = [];
@@ -420,12 +424,12 @@ export class KernelAgentService {
         for (const id of turn.run_ids) {
           let card: AgentCard;
           try {
-            const payload = live.verify(snapshots.get(turn.id) ?? new Map(), id);
+            const { payload, stale } = await live.resolveCard(id);
             card = {
               run_id: id,
               payload,
               unavailable: false,
-              ...(payload.publication_version !== live.vintage && { stale_publication: true }),
+              ...(stale && { stale_publication: true }),
             };
           } catch {
             card = { run_id: id, unavailable: true, reason: CARD_UNAVAILABLE };

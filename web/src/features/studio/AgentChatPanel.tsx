@@ -21,6 +21,7 @@ import {
   agentSessionsQueryOptions,
   queryKeys,
   useDeleteAgentSessionMutation,
+  useRerunCardMutation,
 } from "#/queries";
 import {
   Badge,
@@ -416,6 +417,34 @@ export function AgentChatPanel({
   );
 }
 
+/** Runs a card of an earlier publication again on the current one and opens the fresh card. */
+function RerunLatest({
+  runId,
+  onCard,
+}: {
+  runId: string;
+  onCard: (payload: CrystalBoxPayload) => void;
+}): ReactElement {
+  const rerun = useRerunCardMutation();
+  return (
+    <>
+      <Button
+        disabled={rerun.isPending}
+        onClick={() => rerun.mutate({ run_id: runId, pin_mode: "latest" }, { onSuccess: onCard })}
+        size="xs"
+        variant="tertiary"
+      >
+        {rerun.isPending ? "正在重跑…" : "按最新重跑"}
+      </Button>
+      {rerun.error ? (
+        <p className="w-full text-negative text-2xs" role="alert">
+          {errorText(rerun.error)}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 function ChatTurnView({
   turn,
   onCard,
@@ -461,16 +490,18 @@ function ChatTurnView({
       ) : null}
       {turn.cards.map((card) =>
         card.payload ? (
-          <Button
-            className="justify-start"
-            key={card.run_id}
-            onClick={() => card.payload && onCard(card.payload)}
-            size="xs"
-            variant="secondary"
-          >
-            查看卡片：{card.payload.title}
-            {card.stale_publication && "（数据版本已更新）"}
-          </Button>
+          <div className="flex flex-wrap items-center gap-1.5" key={card.run_id}>
+            <Button
+              className="min-w-0 flex-1 justify-start"
+              onClick={() => card.payload && onCard(card.payload)}
+              size="xs"
+              variant="secondary"
+            >
+              查看卡片：{card.payload.title}
+              {card.stale_publication && "（数据版本已更新）"}
+            </Button>
+            {card.stale_publication ? <RerunLatest onCard={onCard} runId={card.run_id} /> : null}
+          </div>
         ) : (
           <p className="text-secondary text-2xs" key={card.run_id}>
             {card.reason}

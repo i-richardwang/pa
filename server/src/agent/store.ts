@@ -145,40 +145,19 @@ export class AgentSessionStore {
       this.db
         .prepare("UPDATE kernel_agent_session SET updated_at = ? WHERE id = ? AND user_id = ?")
         .run(at, sessionId, userId);
-      if (role === "assistant") {
-        const copy =
-          this.db.prepare(`INSERT INTO kernel_agent_card(turn_id,run_id,position,presented,unit_json,view_spec_json,clock_json,params_json,payload_json,viewer_json,governance_json,created_at)
- SELECT ?,id,?,?,unit_json,view_spec_json,clock_json,params_json,payload_json,viewer_json,governance_json,created_at FROM kernel_run WHERE id=? AND user_id=? RETURNING json_extract(payload_json,'$.comparison.reference_run_id') AS reference`);
-        const ids = new Set(runIds);
-        let position = 0;
-        for (const id of ids) {
-          const result = copy.get(
-            Number(row.id),
-            position++,
-            Number(presented?.has(id) ?? true),
-            id,
-            userId,
-          ) as Row | undefined;
-          if (typeof result?.reference === "string") ids.add(result.reference);
-        }
-      }
-      return Number(row.id);
+      // A comparison card keeps both of its runs: the run it shows and the one it is measured against.
+      const retain =
+        this.db.prepare(`INSERT OR IGNORE INTO kernel_agent_turn_run(turn_id, run_id, comparison_id)
+ SELECT ?, id, NULL FROM kernel_run WHERE id = ? AND user_id = ?
+ UNION ALL
+ SELECT ?, c.base_run_id, c.id FROM kernel_run_comparison c JOIN kernel_run b ON b.id = c.base_run_id WHERE c.id = ? AND b.user_id = ?
+ UNION ALL
+ SELECT ?, c.reference_run_id, NULL FROM kernel_run_comparison c JOIN kernel_run b ON b.id = c.base_run_id WHERE c.id = ? AND b.user_id = ?`);
+      const turn = Number(row.id);
+      for (const id of new Set(runIds))
+        retain.run(turn, id, userId, turn, id, userId, turn, id, userId);
+      return turn;
     });
-  }
-  cards(userId: string, sessionId: string) {
-    const rows = this.db
-      .prepare(
-        "SELECT c.* FROM kernel_agent_card c JOIN kernel_agent_turn t ON t.id=c.turn_id JOIN kernel_agent_session s ON s.id=t.session_id WHERE t.session_id=? AND s.user_id=? ORDER BY c.turn_id,c.position",
-      )
-      .all(sessionId, userId) as Row[];
-    const cards = new Map<number, Map<string, Row>>();
-    for (const row of rows) {
-      const turn = Number(row.turn_id);
-      const group = cards.get(turn) ?? new Map<string, Row>();
-      cards.set(turn, group);
-      group.set(String(row.run_id), { ...row, id: row.run_id });
-    }
-    return cards;
   }
 
   delete(userId: string, sessionId: string): boolean {

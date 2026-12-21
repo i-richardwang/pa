@@ -1,7 +1,7 @@
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { strict as assert } from "node:assert";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -20,7 +20,7 @@ import {
 import { conversation } from "../src/agent/runner.ts";
 import { readConfig } from "../src/config.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
-import type { KernelService } from "../src/kernel/service.ts";
+import { KernelService } from "../src/kernel/service.ts";
 import {
   createKernelToolSurface,
   type KernelTool,
@@ -28,9 +28,17 @@ import {
 } from "../src/kernel/tools.ts";
 import type { Principal } from "../src/platform/principal.ts";
 import { openRuntime } from "../src/runtime.ts";
-import type { SqliteDatabase } from "../src/storage/sqlite.ts";
+import { migrateDatabase } from "../src/storage/migrator.ts";
+import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
 import { KernelStore } from "../src/kernel/store.ts";
-import { CATALOG, personName, PRINCIPALS, withKernel, VINTAGE_2 } from "./kernel_fixture.ts";
+import {
+  CATALOG,
+  personName,
+  PRINCIPALS,
+  withKernel,
+  VINTAGE_1,
+  VINTAGE_2,
+} from "./kernel_fixture.ts";
 
 const { admin, analystA, detailD11, viewerB } = PRINCIPALS;
 const QUERY = { metrics: ["headcount_by_org"], clock: "2026-10" };
@@ -532,7 +540,7 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     const multi = scripted([
       () => [call("query", QUERY)],
       () => [say("第一轮安全回答。")],
-      () => [call("query", QUERY)],
+      () => [call("query", { ...QUERY, clock: "2026-11" })],
       () => [say("第二轮基于即将失效卡片的回答。")],
       () => [say("第三轮延续结论。")],
     ]);
@@ -545,7 +553,7 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     const [run2] = ofType(t2, "done")[0]!.run_ids;
     await collect(multiAgent.respond(analystA, { session_id: multiId, message: "第三轮" }));
     // Invalidate run2 (simulating governance tightening or run expiry).
-    db.prepare("UPDATE kernel_agent_card SET viewer_json=NULL WHERE run_id=?").run(run2);
+    db.prepare("UPDATE kernel_run SET viewer_json=NULL WHERE id=?").run(run2);
     const partial = await multiAgent.getSession(analystA, multiId);
     assert.equal(partial?.turns[1]?.redacted, undefined);
     assert.equal(partial?.turns[1]?.content, "第一轮安全回答。");
@@ -636,7 +644,7 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     assert.ok(rejoinReq3.includes("Org B 独立结果"));
 
     // Invalidate Org A's run while still holding All scope.
-    db.prepare("UPDATE kernel_agent_card SET viewer_json=NULL WHERE run_id=?").run(rejoinRunA);
+    db.prepare("UPDATE kernel_run SET viewer_json=NULL WHERE id=?").run(rejoinRunA);
     const afterExpire = await rejoinAgent.getSession(allOrgs, rejoinId);
     assert.equal(afterExpire?.turns[1]?.redacted, true);
     assert.equal(afterExpire?.turns[3]?.redacted, undefined);
@@ -684,7 +692,7 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     db.prepare(
       "UPDATE kernel_agent_turn SET context_turn_ids_json = NULL, context_turn_id = CASE WHEN id = ? THEN 0 ELSE NULL END WHERE session_id = ?",
     ).run(migratedTurnRows[2]!.id, migratedId);
-    db.prepare("UPDATE kernel_agent_card SET viewer_json=NULL WHERE run_id=?").run(migratedRunA);
+    db.prepare("UPDATE kernel_run SET viewer_json=NULL WHERE id=?").run(migratedRunA);
 
     const migratedView = await migratedAgent.getSession(allOrgs, migratedId);
     assert.equal(migratedView?.turns[1]?.redacted, true);
@@ -1194,13 +1202,22 @@ test("silent runs stay hidden on session reopen but still govern history redacti
     assert.equal(ids.length, 2);
     const session = sessionOf(events);
     assert.deepEqual((await agent.getSession(admin, session))?.turns.at(-1)?.cards, []);
-    db.prepare("DELETE FROM kernel_run WHERE id=?").run(ids[1]);
+    db.prepare("UPDATE kernel_run SET expires_at='2000-01-01T00:00:00.000Z'").run();
+    new KernelStore(db).purgeExpiredRuns();
+    assert.deepEqual(
+      db
+        .prepare("SELECT comparison_id FROM kernel_agent_turn_run ORDER BY comparison_id IS NULL")
+        .all()
+        .map((row) => (row as { comparison_id: string | null }).comparison_id),
+      [ids[0], null],
+    );
+    assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 2);
     assert.equal((await agent.getSession(admin, session))?.turns.at(-1)?.redacted, undefined);
-    db.prepare("DELETE FROM kernel_agent_card WHERE run_id=?").run(ids[1]);
+    db.prepare("UPDATE kernel_run SET viewer_json=NULL WHERE id=?").run(ids[1]);
     assert.equal((await agent.getSession(admin, session))?.turns.at(-1)?.redacted, true);
   }));
 
-test("durable assistant cards outlive run GC and vintage changes while session locks and live grants remain authoritative", () =>
+test("cards a turn references outlive run GC and vintage changes while session locks and live grants remain authoritative", () =>
   withKernel(async ({ service, db, publish }) => {
     const script = scripted([
       () => [say("先核对。"), call("query", QUERY)],
@@ -1227,8 +1244,17 @@ test("durable assistant cards outlive run GC and vintage changes while session l
       );
       assert.ok(ofType(failed, "error").length);
     }
-    new KernelStore(db, () => new Date(Date.now() + 7 * 86400000)).purgeExpiredRuns();
-    assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 0);
+    const stray = await service.runAlgebraicQuery(analystA, { ...QUERY, clock: "2026-11" });
+    assert.ok(stray.ok);
+    db.prepare("UPDATE kernel_run SET expires_at='2000-01-01T00:00:00.000Z'").run();
+    new KernelStore(db).purgeExpiredRuns();
+    assert.deepEqual(
+      db
+        .prepare("SELECT id FROM kernel_run")
+        .all()
+        .map((row) => (row as { id: string }).id),
+      [run_id],
+    );
     await publish(VINTAGE_2);
     const session = await agent.getSession(analystA, session_id);
     assert.equal(session?.turns.length, 2);
@@ -1237,8 +1263,164 @@ test("durable assistant cards outlive run GC and vintage changes while session l
     assert.ok(card && !card.unavailable);
     assert.equal(card.stale_publication, true);
     assert.equal(card.payload.run_id, run_id);
+
+    // Past its TTL and on an earlier publication, the referenced card still serves every action.
+    assert.equal((await service.exportCsv(analystA, { run_id })).row_count, 1);
+    assert.equal(
+      (await service.saveViewByIntent(analystA, { run_id, intent: "snapshot" })).vintage_pin
+        .publication_version,
+      VINTAGE_1,
+    );
+    const replayed = await service.rerunCard(analystA, { run_id });
+    assert.ok(replayed.ok);
+    assert.equal(replayed.payload.publication_version, VINTAGE_1);
+    const latest = await service.rerunCard(analystA, { run_id, pin_mode: "latest" });
+    assert.ok(latest.ok);
+    assert.equal(latest.payload.publication_version, VINTAGE_2);
+    const followUp = scripted([() => [say("已接手。")]]);
+    const handed = await collect(
+      agentFor(service, db, followUp.provider).respond(analystA, {
+        message: "继续分析",
+        session_id,
+        handoff: { run_id },
+      }),
+    );
+    assert.deepEqual(ofType(handed, "error"), []);
+    // A stale card taints nothing: the turn that produced it stays in the model's history.
+    const context = JSON.stringify(followUp.requests[0]!.messages);
+    assert.match(context, new RegExp(run_id));
+    assert.match(context, /已完成。/);
+    const continued = await agent.getSession(analystA, session_id);
+    assert.equal(continued?.turns.length, 4);
+    assert.ok(continued.turns.every((turn) => !turn.redacted));
     const revoked = await agent.getSession({ ...analystA, orgScope: viewerB.orgScope }, session_id);
     assert.ok(revoked?.turns[1]?.redacted);
+  }));
+
+test("0015 turns in-place comparisons and agent card snapshots into immutable runs a reopened session still serves", () =>
+  withKernel(async ({ service, db, dir }) => {
+    const { provider } = scripted([
+      () => [call("query", { ...QUERY, compare_to: "mom" })],
+      () => [say("完成")],
+    ]);
+    const events = await collect(
+      agentFor(service, db, provider).respond(admin, { message: "环比" }),
+    );
+    const session_id = sessionOf(events);
+    const [cardId, referenceId] = ofType(events, "done")[0]!.run_ids as [string, string];
+    const card = await service.getCrystalPayload(admin, cardId);
+    assert.equal(card.comparison?.reference_run_id, referenceId);
+    type Stored = Record<string, string | number | null>;
+    const read = (from: SqliteDatabase, sql: string, ...args: string[]) =>
+      (from.prepare(sql).all(...args) as Stored[]).map((row) => ({ ...row }));
+    const rows = (sql: string, ...args: string[]) => read(db, sql, ...args);
+    const [base] = rows(
+      "SELECT r.* FROM kernel_run r JOIN kernel_run_comparison c ON c.base_run_id = r.id WHERE c.id = ?",
+      cardId,
+    );
+    const [reference] = rows("SELECT * FROM kernel_run WHERE id = ?", referenceId);
+    assert.ok(base && reference);
+
+    const legacyMigrations = join(dir, "migrations_0014");
+    await cp(
+      fileURLToPath(new URL("../src/storage/migrations/", import.meta.url)),
+      legacyMigrations,
+      {
+        recursive: true,
+        filter: (path) => !path.includes("0015_content"),
+      },
+    );
+    const legacy = await openSqlite(":memory:");
+    let upgraded: KernelService | undefined;
+    try {
+      await migrateDatabase(legacy, legacyMigrations);
+      const insert = (table: string, row: Stored) =>
+        legacy
+          .prepare(
+            `INSERT INTO ${table}(${Object.keys(row).join(",")}) VALUES (${Object.keys(row)
+              .map(() => "?")
+              .join(",")})`,
+          )
+          .run(...Object.values(row));
+      for (const table of ["kernel_agent_session", "kernel_agent_turn"])
+        for (const row of rows(`SELECT * FROM ${table}`)) insert(table, row);
+      const turn = rows("SELECT id FROM kernel_agent_turn WHERE role = 'assistant'")[0]!.id;
+      // Before 0015 a comparison was written into the run it belonged to, under the run's own id.
+      const { content_key: _, ...run } = base;
+      const compared: typeof base = { ...run, id: cardId, payload_json: JSON.stringify(card) };
+      insert("kernel_run", compared);
+      const snapshot = (run: typeof compared, position: number) =>
+        insert("kernel_agent_card", {
+          turn_id: turn,
+          run_id: run.id,
+          position,
+          presented: 1 - position,
+          unit_json: run.unit_json,
+          view_spec_json: run.view_spec_json,
+          clock_json: run.clock_json,
+          params_json: run.params_json,
+          payload_json: run.payload_json,
+          viewer_json: run.viewer_json,
+          governance_json: run.governance_json,
+          created_at: run.created_at,
+        });
+      snapshot(compared, 0);
+      // The reference run was already reclaimed: only its card snapshot survives.
+      snapshot(reference, 1);
+
+      assert.deepEqual(await migrateDatabase(legacy), [15]);
+      const migrated = (sql: string) => read(legacy, sql);
+      const [comparison] = migrated("SELECT * FROM kernel_run_comparison");
+      assert.equal(comparison?.id, cardId);
+      assert.equal(comparison.reference_run_id, referenceId);
+      assert.deepEqual(
+        migrated(
+          "SELECT id, json_type(payload_json, '$.comparison') AS compared, json_extract(payload_json, '$.run_id') AS run_id FROM kernel_run",
+        ).toSorted((a, b) => Number(a.id === referenceId) - Number(b.id === referenceId)),
+        [
+          { id: comparison.base_run_id, compared: null, run_id: comparison.base_run_id },
+          { id: referenceId, compared: null, run_id: referenceId },
+        ],
+      );
+      assert.deepEqual(
+        migrated(
+          "SELECT run_id, comparison_id FROM kernel_agent_turn_run ORDER BY comparison_id IS NULL",
+        ),
+        [
+          { run_id: comparison.base_run_id, comparison_id: cardId },
+          { run_id: referenceId, comparison_id: null },
+        ],
+      );
+      assert.equal(
+        migrated("SELECT name FROM sqlite_master WHERE name = 'kernel_agent_card'").length,
+        0,
+      );
+
+      legacy.prepare("UPDATE kernel_run SET expires_at = '2000-01-01T00:00:00.000Z'").run();
+      new KernelStore(legacy).purgeExpiredRuns();
+      upgraded = await KernelService.open({
+        db: legacy,
+        packageDir: join(dir, "package"),
+        dataDir: join(dir, "data"),
+      });
+      const restored = await upgraded.getCrystalPayload(admin, cardId);
+      assert.deepEqual(restored, card);
+      const reopened = await agentFor(upgraded, legacy, provider).getSession(admin, session_id);
+      const shown = reopened?.turns.at(-1)?.cards;
+      assert.equal(shown?.length, 1);
+      assert.ok(shown[0] && !shown[0].unavailable);
+      assert.deepEqual(shown[0].payload, card);
+      assert.equal(
+        (await upgraded.exportCsv(admin, { run_id: cardId })).row_count,
+        card.rows.length,
+      );
+      const rerun = await upgraded.rerunCard(admin, { run_id: cardId, compare_to: "mom" });
+      assert.ok(rerun.ok);
+      assert.deepEqual(rerun.payload.comparison?.deltas, card.comparison?.deltas);
+    } finally {
+      upgraded?.close();
+      legacy.close();
+    }
   }));
 
 test("a budgeted conversation keeps the goal, previous tool identifiers and complete recent exchanges", () =>

@@ -301,7 +301,9 @@ test("query revalidates run references, inherits narrowing, removes reference li
       }),
     );
     assert.equal(narrowed.payload.rows.length, 1);
-    assert.equal(narrowed.comparison?.reference_run_id, top.payload.run_id);
+    const reference = await service.getCrystalPayload(admin, narrowed.comparison!.reference_run_id);
+    assert.equal(reference.comparison, undefined);
+    assert.deepEqual(reference.rows, top.payload.rows);
     await assert.rejects(
       service.runAlgebraicQuery(viewerB, { ...query, compare_to: top.payload.run_id }),
       KernelRequestError,
@@ -983,7 +985,7 @@ test("fixed grouping, self-healing from and peer labels describe the actual comp
     assert.match(noMeasures.note!, /数值指标列/);
   }));
 
-test("stored comparisons revalidate both live grants and reject cyclic references", () =>
+test("stored comparisons revalidate both live grants and leave their runs immutable", () =>
   withKernel(async ({ service, db }) => {
     const scope = { kind: "scoped" as const, organizations: ["Org A"] };
     const restricted = { ...admin, orgScope: scope };
@@ -1011,11 +1013,20 @@ test("stored comparisons revalidate both live grants and reject cyclic reference
       service.runAlgebraicQuery(restricted, { from: payload.run_id }),
       KernelRequestError,
     );
-    new KernelStore(db).attachComparison(admin.userId, stored.comparison!.reference_run_id, {
-      ...stored.comparison!,
-      reference_run_id: payload.run_id,
-    });
-    await assert.rejects(service.getCrystalPayload(admin, payload.run_id), /循环引用/);
+    const record = db
+      .prepare("SELECT base_run_id, reference_run_id FROM kernel_run_comparison WHERE id = ?")
+      .get(payload.run_id) as { base_run_id: string; reference_run_id: string };
+    assert.equal(record.reference_run_id, stored.comparison?.reference_run_id);
+    assert.equal(record.base_run_id, allowed.run_id);
+    assert.equal((await service.getCrystalPayload(admin, allowed.run_id)).comparison, undefined);
+    assert.deepEqual(
+      db
+        .prepare(
+          "SELECT id FROM kernel_run WHERE json_type(payload_json, '$.comparison') IS NOT NULL",
+        )
+        .all(),
+      [],
+    );
   }));
 
 test("comparisons require compatible quantities and nonempty results on both sides", () =>

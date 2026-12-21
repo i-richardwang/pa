@@ -106,6 +106,7 @@ describe("AgentChatPanel 隐藏历史回复与会话切换隔离", () => {
   let sessionsList: AgentSessionRecord[] = [];
   let sessionDetails: Record<string, AgentSessionView> = {};
   let fetchedSessionIds: string[] = [];
+  let reruns: unknown[] = [];
   let streamImpl: (
     request: { session_id?: string; message: string },
     opts: { signal?: AbortSignal; onEvent: (event: AgentEvent) => void },
@@ -135,6 +136,10 @@ describe("AgentChatPanel 隐藏历史回复与会话切换隔离", () => {
         return found;
       },
       deleteAgentSessionFn: async () => ({ ok: true }),
+      rerunCardFn: async ({ data }: { data: unknown }) => {
+        reruns.push(data);
+        return { run_id: "r_latest", title: "在职人数" };
+      },
     }));
     mock.module(streamPath, () => ({
       ...originalStreamExports,
@@ -153,6 +158,7 @@ describe("AgentChatPanel 隐藏历史回复与会话切换隔离", () => {
     rtl.cleanup();
     dom.resetBody();
     fetchedSessionIds = [];
+    reruns = [];
   });
 
   afterAll(async () => {
@@ -210,6 +216,53 @@ describe("AgentChatPanel 隐藏历史回复与会话切换隔离", () => {
     expect(redactedText.closest('[data-redacted="true"]')).toBeTruthy();
     expect(view.getByText("该卡片已过期或无权查看")).toBeTruthy();
     expect(fetchedSessionIds).toEqual(["s_redacted"]);
+  });
+
+  test("数据版本已更新的历史卡片仍可查看，并可按最新数据重跑后打开新卡片", async () => {
+    const stale = { run_id: "r_stale", title: "在职人数" } as unknown as CrystalBoxPayload;
+    sessionsList = [
+      { id: "s_stale", title: "历史分析", created_at: "2026-11-01", updated_at: "2026-11-01" },
+    ];
+    sessionDetails = {
+      s_stale: {
+        ...sessionsList[0]!,
+        turns: [
+          {
+            id: 1,
+            role: "assistant",
+            content: "上月在职人数如下",
+            created_at: "2026-11-01",
+            cards: [
+              { run_id: "r_stale", unavailable: false, payload: stale, stale_publication: true },
+            ],
+          },
+        ],
+      },
+    };
+    const opened: CrystalBoxPayload[] = [];
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = rtl.render(
+      <QueryClientProvider client={queryClient}>
+        <AgentChatPanel
+          draft=""
+          handoff={null}
+          onCard={(payload) => opened.push(payload)}
+          onDraftChange={() => undefined}
+          onHandoffClear={() => undefined}
+          onSessionChange={() => undefined}
+          sessionId="s_stale"
+        />
+      </QueryClientProvider>,
+    );
+
+    const card = await view.findByRole("button", { name: /查看卡片：在职人数（数据版本已更新）/ });
+    expect(card.closest('[data-redacted="true"]')).toBeNull();
+    rtl.fireEvent.click(card);
+    expect(opened).toEqual([stale]);
+    rtl.fireEvent.click(view.getByRole("button", { name: "按最新重跑" }));
+    await rtl.waitFor(() => expect(opened).toHaveLength(2));
+    expect(reruns).toEqual([{ run_id: "r_stale", pin_mode: "latest" }]);
+    expect(opened[1]?.run_id).toBe("r_latest");
   });
 
   test("流式输出期间切换会话会中止旧流、忽略迟到事件并重新拉取目标会话", async () => {

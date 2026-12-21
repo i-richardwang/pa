@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { AuditLogEntry } from "@pa/kernel/protocol";
-import { auditCsvRows, auditError } from "./audit_format";
+import { auditActionLabel, auditCsvRows, auditError } from "./audit_format";
 
 const entry = (extra: Partial<AuditLogEntry>): AuditLogEntry => ({
   id: 1,
@@ -67,4 +67,8 @@ test("审计导出每条记录一行，动作、敏感域与错误码使用控�
     null,
   ]);
   expect(auditError("RESULT_TOO_LARGE")).toBe("结果超过行数上限");
+  expect(auditError("TOO_MANY_REQUESTS")).toBe("请求过多");
+  expect(auditError("QUERY_TIMEOUT")).toBe("查询超时");
+  expect(auditActionLabel("board_clone_freeze")).toBe("另存定稿汇报");
+  expect(auditActionLabel("artifact_drift")).toBe("比对视图漂移");
 });

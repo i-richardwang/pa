@@ -4,6 +4,8 @@ import {
   shiftDate,
   pointToDate,
   type ClockPin,
+  type ClockSpec,
+  pointToStartDate,
   type ArtifactView,
   type BoardBatchUpgrade,
   type BoardPreset,
@@ -21,11 +23,11 @@ import {
 } from "@pa/kernel/protocol";
 import { z } from "zod";
 import { PlatformError } from "../platform/errors.ts";
-import { narrowPrincipal, type Principal } from "../platform/principal.ts";
+import type { Principal } from "../platform/principal.ts";
 import { type SqliteDatabase, transaction } from "../storage/sqlite.ts";
 import { kernelErrors } from "./errors.ts";
+import type { ExecutionEnvelope } from "./execution.ts";
 import { type ArtifactRunResult, clockInput } from "./inputs.ts";
-import { compareDrift, frozenClock } from "./query.ts";
 import type { KernelService } from "./service.ts";
 import type { KernelArtifactRecord } from "./store.ts";
 import { hasDrift } from "./views.ts";
@@ -261,8 +263,15 @@ export class KernelBoardService {
     };
   }
 
-  async create(principal: Principal, rawInput: unknown): Promise<BoardView> {
-    return this.get(principal, this.createRecord(principal, rawInput));
+  async create(
+    principal: Principal,
+    rawInput: unknown,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<BoardView> {
+    return this.kernel.audited(principal, envelope, { action: "board_create" }, async () => {
+      const id = this.createRecord(principal, rawInput);
+      return { value: await this.get(principal, id), audit: { target_id: id } };
+    });
   }
   createRecord(principal: Principal, rawInput: unknown) {
     const input = boardCreateInput.parse(rawInput);
@@ -289,8 +298,16 @@ export class KernelBoardService {
     return id;
   }
 
-  async update(principal: Principal, boardId: string, rawInput: unknown): Promise<BoardView> {
-    return this.get(principal, this.updateRecord(principal, boardId, rawInput));
+  async update(
+    principal: Principal,
+    boardId: string,
+    rawInput: unknown,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<BoardView> {
+    const entry = { action: "board_update", target_id: boardId };
+    return this.kernel.audited(principal, envelope, entry, async () => ({
+      value: await this.get(principal, this.updateRecord(principal, boardId, rawInput)),
+    }));
   }
   updateRecord(principal: Principal, boardId: string, rawInput: unknown) {
     const input = boardUpdateInput.parse(rawInput);
@@ -370,15 +387,22 @@ export class KernelBoardService {
       ({ position: _, created_at: __, ...tile }) => tile,
     );
   }
-  async archive(principal: Principal, boardId: string): Promise<BoardView> {
-    const board = this.owned(principal, boardId, { allowArchived: true });
-    const at = this.now().toISOString();
-    this.db
-      .prepare(
-        "UPDATE kernel_board SET revision=revision+1,archived_at = COALESCE(archived_at, ?), updated_at = ? WHERE id = ? AND owner_id = ?",
-      )
-      .run(at, at, board.id, principal.userId);
-    return this.get(principal, board.id);
+  async archive(
+    principal: Principal,
+    boardId: string,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<BoardView> {
+    const entry = { action: "board_archive", target_id: boardId };
+    return this.kernel.audited(principal, envelope, entry, async () => {
+      const board = this.owned(principal, boardId, { allowArchived: true });
+      const at = this.now().toISOString();
+      this.db
+        .prepare(
+          "UPDATE kernel_board SET revision=revision+1,archived_at = COALESCE(archived_at, ?), updated_at = ? WHERE id = ? AND owner_id = ?",
+        )
+        .run(at, at, board.id, principal.userId);
+      return { value: await this.get(principal, board.id) };
+    });
   }
 
   /**
@@ -386,19 +410,28 @@ export class KernelBoardService {
    * artifact owned by the board owner and repointed only on this board, so shared or cross-board
    * live artifacts stay untouched.
    */
-  freezeAsReport(principal: Principal, boardId: string) {
-    return this.freeze(principal, boardId);
+  freezeAsReport(principal: Principal, boardId: string, envelope: ExecutionEnvelope = {}) {
+    const entry = { action: "board_freeze", target_id: boardId };
+    return this.kernel.audited(principal, envelope, entry, async () => ({
+      value: await this.freeze(principal, boardId, envelope),
+    }));
   }
-  cloneFreeze(principal: Principal, boardId: string, input: { title?: string } = {}) {
-    return this.freeze(
-      principal,
-      boardId,
-      z.strictObject({ title: title.optional() }).parse(input),
-    );
+  cloneFreeze(
+    principal: Principal,
+    boardId: string,
+    input: { title?: string } = {},
+    envelope: ExecutionEnvelope = {},
+  ) {
+    const clone = z.strictObject({ title: title.optional() }).parse(input);
+    return this.kernel.audited(principal, envelope, { action: "board_clone_freeze" }, async () => {
+      const report = await this.freeze(principal, boardId, envelope, clone);
+      return { value: report, audit: { target_id: report.id } };
+    });
   }
   private async freeze(
     principal: Principal,
     boardId: string,
+    envelope: ExecutionEnvelope,
     clone?: { title?: string },
   ): Promise<BoardView> {
     const board = this.owned(principal, boardId);
@@ -414,7 +447,7 @@ export class KernelBoardService {
         throw kernelErrors.conflict("看板包含已归档或无权访问的视图，请移除后再定稿");
       if ((!clone && isArtifactFullyLocked(artifact)) || copies.has(artifact.id)) continue;
       const card = ranCard(
-        await this.kernel.runArtifactCard(principal, { artifact_id: artifact.id }),
+        await this.kernel.runArtifactCard(principal, { artifact_id: artifact.id }, {}, envelope),
         `卡片《${artifact.title}》无法在当前权限与治理策略下运行，无法定稿`,
       );
       copies.set(artifact.id, { artifact, card });
@@ -478,34 +511,32 @@ export class KernelBoardService {
     return this.get(principal, target);
   }
 
-  /** Runs an artifact tile for the viewport; the board and the artifact's pins stay unchanged. */
-  async runTile(principal: Principal, rawInput: unknown): Promise<TileRun> {
+  /**
+   * Runs an artifact tile for the viewport; the board and the artifact's pins stay unchanged.
+   * `compare_to` adds the reference period when it can run and leaves the card as is otherwise.
+   */
+  async runTile(
+    principal: Principal,
+    rawInput: unknown,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<TileRun> {
     const input = tileRunInput.parse(rawInput);
     const { tile, artifact } = this.artifactTile(principal, input.board_id, input.tile_id);
-    const viewer =
-      input.org_override?.kind === "scoped"
-        ? narrowPrincipal(principal, input.org_override)
-        : principal;
-    const result = await this.kernel.runArtifactCard(viewer, {
-      artifact_id: artifact.id,
-      pin_mode: input.pin_mode,
-      ...(input.clock_override && { clock_override: input.clock_override }),
-      clock: input.month ? boardMonthClock(artifact.clock_pin, input.month) : input.clock,
-    });
-    let payload = ranCard(result, "卡片无法在当前权限与治理策略下运行");
-    if (input.compare_to) {
-      const compared = await this.kernel.rerunCard(viewer, {
-        run_id: payload.run_id,
-        compare_to: input.compare_to,
-      });
-      if (compared.ok) payload = compared.payload;
-      else if (!compared.diagnostics.every((d) => d.code === "CLOCK_INVALID"))
-        throw kernelErrors.diagnostics("对照期不可用", compared.diagnostics);
-    }
+    const result = await this.kernel.runArtifactCard(
+      principal,
+      {
+        artifact_id: artifact.id,
+        pin_mode: input.pin_mode,
+        ...(input.clock_override && { clock_override: input.clock_override }),
+        clock: input.month ? boardMonthClock(artifact.clock_pin, input.month) : input.clock,
+      },
+      { org_override: input.org_override, compare_to: input.compare_to },
+      envelope,
+    );
     return {
       tile_id: tile.id,
       artifact_id: artifact.id,
-      payload,
+      payload: ranCard(result, "卡片无法在当前权限与治理策略下运行"),
       drift: await this.driftOf(principal, artifact.id),
       resolved_pins: result.resolved_pins,
     };
@@ -515,28 +546,19 @@ export class KernelBoardService {
    * Compares the tile under its saved pin modes against latest logic and vintage at the same
    * resolved clock, isolating logic and vintage drift cleanly.
    */
-  async compareTileDrift(principal: Principal, rawInput: unknown): Promise<TileDriftComparison> {
+  async compareTileDrift(
+    principal: Principal,
+    rawInput: unknown,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<TileDriftComparison> {
     const input = tileDriftInput.parse(rawInput);
     const { tile, artifact } = this.artifactTile(principal, input.board_id, input.tile_id);
-    const pinnedRun = await this.kernel.runArtifactCard(principal, {
-      artifact_id: artifact.id,
-      pin_mode: "pinned",
-    });
-    const pinned = ranCard(pinnedRun, "当前保存版本的卡片无法在当前权限与治理策略下重放");
-    const latestRun = await this.kernel.runArtifactCard(principal, {
-      artifact_id: artifact.id,
-      logic_override: "latest",
-      vintage_override: "latest",
-      clock: frozenClock(pinned.clock, pinned.meta.clock_points),
-    });
-    const latest = ranCard(latestRun, "最新口径与账本下的卡片无法在当前权限与治理策略下运行");
+    const compared = await this.kernel.compareArtifactDrift(principal, artifact.id, envelope);
     return {
       tile_id: tile.id,
       artifact_id: artifact.id,
       drift: await this.driftOf(principal, artifact.id),
-      pinned,
-      latest,
-      ...(await compareDrift(this.kernel, principal, artifact.id, pinned, latest, Infinity)),
+      ...compared,
     };
   }
   /**
@@ -544,17 +566,48 @@ export class KernelBoardService {
    * admissible under current governance. Copy-on-write isolates upgrades when the artifact is
    * referenced by any other live tile/board or is owned by another user.
    */
-  async upgradeTilePin(principal: Principal, rawInput: unknown): Promise<TileUpgrade> {
-    const prepared = await this.prepareUpgrade(principal, tileUpgradeInput.parse(rawInput));
-    this.applyUpgrades(principal, prepared.board, [prepared]);
-    return prepared.describe();
+  async upgradeTilePin(
+    principal: Principal,
+    rawInput: unknown,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<TileUpgrade> {
+    const input = tileUpgradeInput.parse(rawInput);
+    const entry = { action: "board_tile_upgrade", target_id: input.board_id };
+    return this.kernel.audited(principal, envelope, entry, async () => {
+      const prepared = await this.prepareUpgrade(principal, input, envelope);
+      this.applyUpgrades(principal, prepared.board, [prepared]);
+      const { payload } = prepared;
+      return {
+        value: await prepared.describe(),
+        audit: {
+          run_id: payload.run_id,
+          unit_id: payload.unit_id,
+          unit_version: payload.unit_version,
+          publication_version: payload.publication_version,
+        },
+      };
+    });
   }
   /**
    * Upgrades every drifted tile of the caller's board in one board revision. A view shared by
    * someone else is copied before it is upgraded, and a tile whose upgraded card cannot run stays
    * on its pins without holding back the others.
    */
-  async batchUpgradeDrift(principal: Principal, boardId: string): Promise<BoardBatchUpgrade> {
+  async batchUpgradeDrift(
+    principal: Principal,
+    boardId: string,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<BoardBatchUpgrade> {
+    const entry = { action: "board_upgrade_drift", target_id: boardId };
+    return this.kernel.audited(principal, envelope, entry, async () => ({
+      value: await this.upgradeDrifted(principal, boardId, envelope),
+    }));
+  }
+  private async upgradeDrifted(
+    principal: Principal,
+    boardId: string,
+    envelope: ExecutionEnvelope,
+  ): Promise<BoardBatchUpgrade> {
     const board = this.owned(principal, boardId);
     const drifted = (await this.get(principal, boardId)).tiles.flatMap((tile) =>
       tile.kind === "artifact" && tile.available && tile.has_drift ? [tile] : [],
@@ -565,11 +618,11 @@ export class KernelBoardService {
     for (const tile of drifted) {
       try {
         prepared.push(
-          await this.prepareUpgrade(principal, {
-            board_id: boardId,
-            tile_id: tile.id,
-            target: "both",
-          }),
+          await this.prepareUpgrade(
+            principal,
+            { board_id: boardId, tile_id: tile.id, target: "both" },
+            envelope,
+          ),
         );
         sources.push(tile.artifact.id);
       } catch (error) {
@@ -605,16 +658,25 @@ export class KernelBoardService {
       for (const change of changes) change.write();
     });
   }
-  private async prepareUpgrade(principal: Principal, input: z.output<typeof tileUpgradeInput>) {
+  private async prepareUpgrade(
+    principal: Principal,
+    input: z.output<typeof tileUpgradeInput>,
+    envelope: ExecutionEnvelope,
+  ) {
     const board = this.owned(principal, input.board_id);
     const { tile, artifact } = this.artifactTile(principal, input.board_id, input.tile_id);
     const logic = input.target !== "vintage";
     const vintage = input.target !== "logic";
-    const result = await this.kernel.runArtifactCard(principal, {
-      artifact_id: artifact.id,
-      ...(logic && { logic_override: "latest" }),
-      ...(vintage && { vintage_override: "latest" }),
-    });
+    const result = await this.kernel.runArtifactCard(
+      principal,
+      {
+        artifact_id: artifact.id,
+        ...(logic && { logic_override: "latest" }),
+        ...(vintage && { vintage_override: "latest" }),
+      },
+      {},
+      envelope,
+    );
     const card = ranCard(result, "升级后的卡片无法在当前权限与治理策略下运行，已保持原锁定");
 
     let targetArtifactId = artifact.id;
@@ -660,7 +722,7 @@ export class KernelBoardService {
         resolved_pins: result.resolved_pins,
       };
     };
-    return { board, write, describe };
+    return { board, write, describe, payload: card };
   }
   private summary(
     principal: Principal,
@@ -811,35 +873,39 @@ function artifactIds(tiles: readonly TileRecord[]): string[] {
   return tiles.flatMap((t) => (t.kind === "artifact" ? [t.artifact_id] : []));
 }
 
-export function boardMonthClock(pin: ClockPin, month: string) {
+const PERIOD_MONTHS = { week: 1, month: 1, quarter: 3, year: 12 };
+const periodMonths = (point: string) =>
+  /^\d{4}$/.test(point) ? 12 : /^\d{4}-Q[1-4]$/.test(point) ? 3 : 1;
+const monthOrdinal = (date: string) => Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7));
+
+/** Moves a point literal by whole months of its own granularity: a year stays a year. */
+function shiftPoint(point: string, months: number): string {
+  const moved = shiftDate(pointToStartDate(point), months, "month");
+  const period = periodMonths(point);
+  if (period === 12) return moved.slice(0, 4);
+  if (period === 3) return `${moved.slice(0, 4)}-Q${Math.ceil(Number(moved.slice(5, 7)) / 3)}`;
+  return moved.slice(0, point.length);
+}
+
+/**
+ * The clock a tile shows when its board is set to `month`. A trailing window ends at that month.
+ * Any other clock moves as a whole, by full periods of its own granularity, so that its last
+ * period is the latest one ending within that month.
+ */
+export function boardMonthClock(pin: ClockPin, month: string): ClockSpec {
   const spec = pin.clock_spec;
-  const ordinal = (point: string) => {
-    const date = pointToDate(point);
-    return Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7));
-  };
   const trailing =
     pin.mode === "relative" && pin.relative?.kind === "trailing" ? pin.relative : undefined;
-  if (trailing?.unit === "year") {
-    const points: string[] = [];
-    for (let i = trailing.count - 1; i >= 0; i--)
-      points.push(shiftDate(`${month}-01`, -i * 12, "month").slice(0, 7));
-    return { kind: "series", points } as const;
-  }
-  const trailingMonths = trailing?.unit === "month" ? trailing.count : undefined;
-  if (
-    !trailingMonths &&
-    spec.kind === "series" &&
-    spec.points.length > 1 &&
-    spec.points.every((point) => /^\d{4}-\d{2}$/.test(point))
-  ) {
-    const end = Math.max(...spec.points.map(ordinal));
+  if (trailing) {
+    const back = (months: number) => shiftDate(`${month}-01`, -months, "month").slice(0, 7);
+    if (trailing.unit === "month")
+      return { kind: "range", grain: "month", from: back(trailing.count - 1), to: month };
     return {
       kind: "series",
-      points: spec.points.map((point) =>
-        shiftDate(`${month}-01`, ordinal(point) - end, "month").slice(0, 7),
-      ),
-    } as const;
+      points: Array.from({ length: trailing.count }, (_, i) => back((trailing.count - 1 - i) * 12)),
+    };
   }
+  if (spec.kind === "latest") return { kind: "point", at: month };
   if (spec.kind === "range" && spec.grain === "week") {
     const end = pointToDate(month);
     return {
@@ -848,14 +914,16 @@ export function boardMonthClock(pin: ClockPin, month: string) {
       to: end,
     };
   }
-  const span =
-    trailingMonths ?? (spec.kind === "range" ? ordinal(spec.to) - ordinal(spec.from) + 1 : 0);
-  if (span > 0)
-    return {
-      kind: "range",
-      grain: spec.kind === "range" && !trailingMonths ? spec.grain : "month",
-      from: shiftDate(`${month}-01`, 1 - span, "month").slice(0, 7),
-      to: month,
-    } as const;
-  return { kind: "point", at: month } as const;
+  const points =
+    spec.kind === "point" ? [spec.at] : spec.kind === "series" ? spec.points : [spec.from, spec.to];
+  const period = Math.max(
+    ...points.map(periodMonths),
+    spec.kind === "range" ? PERIOD_MONTHS[spec.grain] : 1,
+  );
+  const last = Math.max(...points.map((point) => monthOrdinal(pointToDate(point))));
+  const months = Math.floor((monthOrdinal(month) - last) / period) * period;
+  const move = (point: string) => shiftPoint(point, months);
+  if (spec.kind === "point") return { kind: "point", at: move(spec.at) };
+  if (spec.kind === "series") return { kind: "series", points: spec.points.map(move) };
+  return { ...spec, from: move(spec.from), to: move(spec.to) };
 }

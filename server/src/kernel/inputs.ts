@@ -12,6 +12,7 @@ import {
 import type { ResolvedPins } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
+import type { ExecutionGateOptions } from "./execution.ts";
 import { clockShorthandSchema, queryInput } from "./query.ts";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -170,6 +171,7 @@ export const rerunCardInput = z.strictObject({
   sort: queryInput.shape.sort,
   limit: queryInput.shape.limit,
   compare_to: queryInput.shape.compare_to,
+  pin_mode: queryInput.shape.pin_mode,
   org_override: OrgScopeSchema.optional(),
   run_id: z.string().min(1),
   clock: z.union([clockInput, z.array(z.string())]).optional(),
@@ -197,7 +199,7 @@ export type CrystallizeResult =
     }
   | { ok: false; diagnostics: KernelDiagnostic[]; assertion_outcomes?: AssertionOutcome[] };
 
-export interface KernelServiceOptions {
+export interface KernelServiceOptions extends ExecutionGateOptions {
   db: SqliteDatabase;
   authDb?: SqliteDatabase;
   packageDir: string;

@@ -1,4 +1,3 @@
-import { toolSignal } from "./execution_signal.ts";
 import { TrustBadgeSchema as trustBadge, type KernelDiagnostic } from "@pa/kernel";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
@@ -7,6 +6,7 @@ import {
   describeKernelError,
   type DescribedKernelError,
 } from "./errors.ts";
+import type { ExecutionEnvelope } from "./execution.ts";
 import { rerunCardInput, saveViewInput, certifyInput, type KernelService } from "./service.ts";
 import { catalogInput, lookupInput, type CatalogDeps } from "./discovery.ts";
 import { defineInput } from "./metric_definition.ts";
@@ -15,7 +15,7 @@ import { formatQueryForAgent } from "./agent_format.ts";
 import { boardInput } from "./board_actions.ts";
 
 export const KERNEL_AGENT_INSTRUCTIONS =
-  "先调用 catalog 查看当前账号可见的目录。需要字段、配方、视图、看板或运行步骤时用 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。改变计算逻辑才用 define_metric，派生时基于展开配方保留未改动步骤 ID。统一用 query 求值、切片、趋势与展示卡片，中间查询用 present:false。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。<suppressed> 表示遮蔽，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
+  "先调用 catalog 查看当前账号可见的目录。需要字段、配方、视图、看板或运行步骤时用 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。改变计算逻辑才用 define_metric，派生时基于展开配方保留未改动步骤 ID。统一用 query 求值、切片、趋势与展示卡片，中间查询用 present:false。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。<suppressed> 表示遮蔽，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
 
 export const CRYSTAL_CARD_URI = "ui://pa/crystal.html";
 
@@ -55,10 +55,15 @@ export interface KernelTool<I extends z.ZodObject = z.ZodObject> {
   /** Renders the Crystal card resource with the tool's `payload`. */
   readonly card?: { resourceUri: string; invoking: string; invoked: string };
   /**
-   * Validates `input` against `inputSchema` and never throws: failures resolve to the steering
-   * `{ code, disposition, next_action }` error.
+   * Validates `input` against `inputSchema` and resolves failures to the steering
+   * `{ code, disposition, next_action }` error; only the caller's own cancellation throws. Each
+   * call takes its own `envelope`.
    */
-  execute(principal: Principal, input: unknown, signal?: AbortSignal): Promise<KernelToolOutcome>;
+  execute(
+    principal: Principal,
+    input: unknown,
+    envelope?: ExecutionEnvelope,
+  ): Promise<KernelToolOutcome>;
 }
 
 export interface KernelToolSurface {
@@ -124,20 +129,22 @@ const diagnosed = (diagnostics: KernelDiagnostic[]): KernelToolOutcome => ({
 
 function defineTool<I extends z.ZodObject>(
   tool: Omit<KernelTool<I>, "execute"> & {
-    run: (principal: Principal, input: z.infer<I>) => Promise<KernelToolOutcome>;
+    run: (
+      principal: Principal,
+      input: z.infer<I>,
+      envelope: ExecutionEnvelope,
+    ) => Promise<KernelToolOutcome>;
   },
 ): KernelTool {
   const { run, ...definition } = tool;
   return {
     ...definition,
-    async execute(principal, input, signal) {
+    async execute(principal, input, envelope = {}) {
       try {
-        signal?.throwIfAborted();
-        return await toolSignal.run(signal, () =>
-          run(principal, definition.inputSchema.parse(input) as z.infer<I>),
-        );
+        envelope.signal?.throwIfAborted();
+        return await run(principal, definition.inputSchema.parse(input) as z.infer<I>, envelope);
       } catch (error) {
-        if (signal?.aborted) throw error;
+        if (envelope.signal?.aborted) throw error;
         return { ok: false, error: describeKernelError(error) };
       }
     },
@@ -179,7 +186,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       annotations: annotations(true),
       inputSchema: lookupInput,
       outputSchema: z.looseObject({}),
-      run: async (p, input) => replied(await service.lookupEntities(p, input)),
+      run: async (p, input, envelope) => replied(await service.lookupEntities(p, input, envelope)),
     }),
     defineTool({
       name: "define_metric",
@@ -190,8 +197,8 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       annotations: annotations(false),
       inputSchema: defineInput,
       outputSchema: z.looseObject({ metric_id: z.string(), version: z.string() }),
-      run: async (p, input) => {
-        const result = await service.defineMetric(p, input);
+      run: async (p, input, envelope) => {
+        const result = await service.defineMetric(p, input, envelope);
         return result.ok ? replied(result) : diagnosed(result.diagnostics);
       },
     }),
@@ -205,8 +212,8 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       inputSchema: queryInput,
       outputSchema: queryOutput,
       card: { resourceUri: CRYSTAL_CARD_URI, invoking: "正在查询", invoked: "查询完成" },
-      run: async (p, input) => {
-        const result = await service.runAlgebraicQuery(p, input);
+      run: async (p, input, envelope) => {
+        const result = await service.runAlgebraicQuery(p, input, undefined, envelope);
         if (!result.ok) return diagnosed(result.diagnostics);
         const present = input.present !== false;
         const structured = formatQueryForAgent(result.payload, {
@@ -230,8 +237,8 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       annotations: annotations(false, true),
       inputSchema: saveViewInput,
       outputSchema: z.looseObject({ view_id: z.string() }),
-      run: async (p, input) => {
-        const view = await service.saveViewByIntent(p, input);
+      run: async (p, input, envelope) => {
+        const view = await service.saveViewByIntent(p, input, envelope);
         return replied({ view_id: view.id, view });
       },
     }),
@@ -246,8 +253,8 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
             annotations: annotations(false, true),
             inputSchema: boardInput,
             outputSchema: z.looseObject({ board_id: z.string() }),
-            run: async (p, input) => {
-              const board = await service.manageBoardForAgent(p, boards, input);
+            run: async (p, input, envelope) => {
+              const board = await service.manageBoardForAgent(p, boards, input, envelope);
               return replied({ board_id: board.id, board });
             },
           }),
@@ -263,8 +270,8 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       annotations: annotations(false),
       inputSchema: certifyInput,
       outputSchema: z.looseObject({ unit_id: z.string() }),
-      run: async (p, input) => {
-        const result = await service.certifyMetric(p, input);
+      run: async (p, input, envelope) => {
+        const result = await service.certifyMetric(p, input, envelope);
         return result.ok ? replied(result) : diagnosed(result.diagnostics);
       },
     }),
@@ -279,8 +286,8 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       annotations: annotations(false),
       inputSchema: rerunCardInput,
       outputSchema: cardOutput,
-      run: async (principal, input) => {
-        const result = await service.rerunCard(principal, input);
+      run: async (principal, input, envelope) => {
+        const result = await service.rerunCard(principal, input, undefined, envelope);
         if (!result.ok) return diagnosed(result.diagnostics);
         return {
           ok: true,
@@ -298,8 +305,8 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       annotations: annotations(false),
       inputSchema: runIdArgs,
       outputSchema: baselineSummary,
-      run: async (principal, input) => {
-        const comparison = await service.compareBaseline(principal, input);
+      run: async (principal, input, envelope) => {
+        const comparison = await service.compareBaseline(principal, input, envelope);
         return {
           ok: true,
           structured: baselineSummary.parse({
@@ -322,8 +329,8 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       annotations: annotations(true),
       inputSchema: runIdArgs,
       outputSchema: csvSummary,
-      run: async (principal, input) => {
-        const exported = await service.exportCsv(principal, input);
+      run: async (principal, input, envelope) => {
+        const exported = await service.exportCsv(principal, input, envelope);
         return {
           ok: true,
           structured: csvSummary.parse({
@@ -337,10 +344,10 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       },
     }),
   ];
-  for (const tool of modelTools) {
+  for (const tool of [...modelTools, ...appTools]) {
     const execute = tool.execute;
-    tool.execute = (p, args, signal) =>
-      service.auditTool(p, tool.name, () => execute(p, args, signal));
+    tool.execute = (p, args, envelope = {}) =>
+      service.auditTool(p, envelope, tool.name, () => execute(p, args, envelope));
   }
   return {
     instructions: KERNEL_AGENT_INSTRUCTIONS,

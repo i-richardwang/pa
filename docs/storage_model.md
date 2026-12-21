@@ -8,13 +8,16 @@
 | --- | --- |
 | `user_authorization`、`business_term` | 账号角色、组织、敏感域、实名下钻授权与业务术语 |
 | `kernel_unit` | 指标定义与版本。个人指标归档写入 `archived_at`，保留历史引用 |
-| `kernel_run` | 运行上下文、聚合结果与治理证据 |
+| `kernel_run` | 不可变的运行值：运行上下文、聚合结果与治理证据。同一用户的同一内容键只存一行，重复运行直接复用 |
+| `kernel_run_comparison` | 两次运行之间的不可变对比记录，其 ID 与运行 ID 同属卡片句柄 |
 | `kernel_artifact` | 已存视图、所有者、可见性、视图定义与三项版本策略 |
 | `kernel_board`、`kernel_board_tile` | 看板、修订号及视图或 Markdown 瓦片布局 |
-| `kernel_agent_session`、`kernel_agent_turn`、`kernel_agent_card` | 会话范围、轮次、工具摘要和可回放的聚合卡片 |
-| `kernel_audit_log` | 语义操作与合规查阅审计 |
+| `kernel_agent_session`、`kernel_agent_turn`、`kernel_agent_turn_run` | 会话范围、轮次、工具摘要，以及轮次对运行和对比记录的引用 |
+| `kernel_audit_log` | 语义操作与合规查阅审计。一次用户或模型操作只记一行，并标注来源通道与所改动的看板或视图 |
 
 视图引用和布局按所有者校验。看板按修订号检查并发写入。不可用瓦片只向客户端提供占位及布局，服务端根据同一看板的瓦片 ID 保留引用。另存定稿副本和涉及共享引用的升级采用写时复制。
+
+运行按有效期回收，被对话轮次引用的运行及其对比记录保留到会话删除为止。
 
 实名投影按页即时生成，禁止写入运行快照、对话卡片、审计明细或缓存。CSV 交付使用 UTF-8、CRLF、字段引号转义和公式前缀防护。导出审计记录不包含实名投影内容。
 

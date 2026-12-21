@@ -496,7 +496,10 @@ export interface PublishExtra {
  * Runs `fn` against a fresh package, publication, SQLite database and kernel service. */
 export async function withKernel(
   fn: (fx: KernelFixture) => Promise<void>,
-  options: Pick<KernelServiceOptions, "maxResultRows"> = {},
+  options: Pick<
+    KernelServiceOptions,
+    "maxResultRows" | "queryTimeoutMs" | "maxConcurrentQueries" | "maxQueuedQueries"
+  > = {},
 ): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "pa-kernel-runtime-"));
   const packageDir = join(dir, "package");

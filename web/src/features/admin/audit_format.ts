@@ -9,6 +9,9 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   "tool.certify_metric": "AI 助手 · 认证指标",
   "tool.save_view": "AI 助手 · 保存视图",
   "tool.board": "AI 助手 · 管理看板",
+  "tool.rerun_card": "卡片 · 重算视图",
+  "tool.compare_baseline": "卡片 · 基线对比",
+  "tool.export_csv": "卡片 · 导出 CSV",
   query: "查询分析",
   define_metric: "定义个人指标",
   metric_archive: "归档个人指标",
@@ -20,11 +23,19 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   crystallize: "沉淀官方指标",
   artifact_save: "存为视图",
   artifact_run: "运行视图",
+  artifact_drift: "比对视图漂移",
   artifact_update: "更新视图",
   artifact_restore: "恢复视图",
   artifact_archive: "归档视图",
   artifact_freeze: "冻结看板",
   artifact_upgrade: "升级视图版本",
+  board_create: "创建看板",
+  board_update: "更新看板",
+  board_archive: "归档看板",
+  board_freeze: "冻结看板",
+  board_clone_freeze: "另存定稿汇报",
+  board_tile_upgrade: "升级看板卡片",
+  board_upgrade_drift: "批量升级看板漂移",
 };
 
 export function auditActionLabel(action: string): string {
@@ -54,6 +65,9 @@ const messages: Record<string, string> = {
   INTERNAL_ERROR: "服务异常",
   ABORTED: "请求已取消",
   RESULT_TOO_LARGE: "结果超过行数上限",
+  TOO_MANY_REQUESTS: "请求过多",
+  QUERY_TIMEOUT: "查询超时",
+  SERVICE_UNAVAILABLE: "服务暂不可用",
 };
 export function auditError(code: string | null) {
   return code ? (messages[code] ?? code) : "报错";

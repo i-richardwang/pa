@@ -24,7 +24,10 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     const path = join(dir, "app.db");
     let db = await openSqlite(path);
     try {
-      assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+      assert.deepEqual(
+        await migrateDatabase(db),
+        Array.from({ length: 15 }, (_, i) => i + 1),
+      );
       db.exec(
         "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','analyst','[]')",
       );
@@ -42,10 +45,10 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
       await writeFile(
-        join(migrations, "0015_fixture.sql"),
+        join(migrations, "0016_fixture.sql"),
         "CREATE INDEX user_role ON user_authorization(role);",
       );
-      assert.deepEqual(await migrateDatabase(db, migrations), [15]);
+      assert.deepEqual(await migrateDatabase(db, migrations), [16]);
       assert.equal(
         (
           db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='analyst'").get() as {
@@ -55,7 +58,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         1,
       );
       await writeFile(
-        join(migrations, "0016_fixture.sql"),
+        join(migrations, "0017_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
       );
       await assert.rejects(migrateDatabase(db, migrations));
@@ -63,7 +66,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
         0,
       );
-      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 15);
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 16);
     } finally {
       db.close();
     }
@@ -154,6 +157,7 @@ test("0012 upgrades populated 0011 runs and artifacts and validates view JSON", 
         filter: (path) =>
           !path.endsWith("0012_view_specs.sql") &&
           !path.includes("0014_personal") &&
+          !path.includes("0015_content") &&
           !path.endsWith("0013_purify_storage_and_agent_cards.sql"),
       });
       assert.equal((await migrateDatabase(db, migrations)).at(-1), 11);
@@ -165,10 +169,13 @@ test("0012 upgrades populated 0011 runs and artifacts and validates view JSON", 
           (table) => db.prepare(`SELECT * FROM ${table}`).get() as Record<string, unknown>,
         );
       const before = snapshot();
-      assert.deepEqual(await migrateDatabase(db), [12, 13, 14]);
+      assert.deepEqual(await migrateDatabase(db), [12, 13, 14, 15]);
       assert.deepEqual(
         snapshot().map((row) => ({ ...row })),
-        before.map((row) => ({ ...row, view_spec_json: null })),
+        [
+          { ...before[0], view_spec_json: null, content_key: null },
+          { ...before[1], view_spec_json: null },
+        ],
       );
       db.exec(`INSERT INTO kernel_run(id,user_id,mode,trust_badge,unit_id,unit_version,publication_version,unit_json,clock_json,payload_json,expires_at,view_spec_json)
     VALUES('new','owner','view','certified','v','1','v1','{}','{}','{}','2099','{"id":"v"}');
@@ -188,6 +195,82 @@ test("0012 upgrades populated 0011 runs and artifacts and validates view JSON", 
     }
   }));
 
+test("0015 keeps every legacy run and drops only comparisons whose reference is not the same user's run", () =>
+  temporary(async (dir) => {
+    const db = await openSqlite(":memory:");
+    try {
+      const path = join(dir, "migrations");
+      await cp(resolve("server/src/storage/migrations"), path, {
+        recursive: true,
+        filter: (f) => !f.includes("0015_content"),
+      });
+      await migrateDatabase(db, path);
+      const run = (id: string, user: string, reference?: string) =>
+        db
+          .prepare(
+            "INSERT INTO kernel_run(id,user_id,mode,trust_badge,unit_id,unit_version,publication_version,unit_json,clock_json,payload_json,expires_at) VALUES(?,?,'view','certified','m','1','v1','{}','{}',?,'2099')",
+          )
+          .run(
+            id,
+            user,
+            JSON.stringify({
+              run_id: id,
+              ...(reference && { comparison: { kind: "run", reference_run_id: reference } }),
+            }),
+          );
+      run("plain", "a");
+      run("compared", "a", "plain");
+      run("chained", "a", "compared");
+      run("dangling", "a", "reclaimed");
+      run("foreign", "b", "plain");
+      run("self", "a", "self");
+      db.exec(
+        "INSERT INTO kernel_audit_log(user_id,action,run_id,outcome) VALUES('a','query','compared','ok')",
+      );
+      assert.deepEqual(await migrateDatabase(db), [15]);
+      const all = (sql: string) =>
+        (db.prepare(sql).all() as Record<string, unknown>[]).map((row) => ({ ...row }));
+      const comparisons = new Map(all("SELECT * FROM kernel_run_comparison").map((c) => [c.id, c]));
+      assert.deepEqual([...comparisons.keys()].sort(), ["chained", "compared"]);
+      const compared = comparisons.get("compared")!;
+      const chained = comparisons.get("chained")!;
+      assert.equal(compared.reference_run_id, "plain");
+      // A comparison against a comparison card is measured against that card's own run.
+      assert.equal(chained.reference_run_id, compared.base_run_id);
+      assert.equal(
+        JSON.parse(String(chained.comparison_json)).reference_run_id,
+        compared.base_run_id,
+      );
+      assert.deepEqual(
+        all(
+          "SELECT id, user_id, json_extract(payload_json, '$.run_id') = id AS own, json_type(payload_json, '$.comparison') AS compared, content_key FROM kernel_run ORDER BY id",
+        ),
+        [compared.base_run_id, chained.base_run_id, "dangling", "foreign", "plain", "self"]
+          .sort()
+          .map((id) => ({
+            id,
+            user_id: id === "foreign" ? "b" : "a",
+            own: 1,
+            compared: null,
+            content_key: null,
+          })),
+      );
+      assert.deepEqual(all("SELECT run_id, channel, target_id FROM kernel_audit_log"), [
+        { run_id: "compared", channel: null, target_id: null },
+      ]);
+      assert.throws(() => db.exec("UPDATE kernel_audit_log SET channel='cli'"));
+      assert.throws(() =>
+        db.exec(
+          "INSERT INTO kernel_run_comparison(id,base_run_id,reference_run_id,comparison_json,created_at) VALUES('x','missing','plain','{}','2026')",
+        ),
+      );
+      db.exec("DELETE FROM kernel_run WHERE id = 'plain'");
+      assert.equal(all("SELECT id FROM kernel_run_comparison").length, 1);
+    } finally {
+      db.close();
+    }
+  }));
+
 test("0013 migrates legacy grants without retaining dead storage", () =>
   temporary(async (dir) => {
     const db = await openSqlite(":memory:");
@@ -195,12 +278,13 @@ test("0013 migrates legacy grants without retaining dead storage", () =>
       const path = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), path, {
         recursive: true,
-        filter: (f) => !f.includes("0014_personal") && !f.includes("0013_purify"),
+        filter: (f) =>
+          !f.includes("0015_content") && !f.includes("0014_personal") && !f.includes("0013_purify"),
       });
       await migrateDatabase(db, path);
       db.exec(`INSERT INTO user_authorization(user_id,role,org_scope_json,sensitive_scopes_json) VALUES
  ('a','admin','{}','[]'),('b','analyst','{}','["restricted_detail","salary","restricted_metrics"]'),('c','viewer','{}','["restricted_metrics"]')`);
-      assert.deepEqual(await migrateDatabase(db), [13, 14]);
+      assert.deepEqual(await migrateDatabase(db), [13, 14, 15]);
       assert.deepEqual(
         db
           .prepare(
@@ -232,9 +316,14 @@ test("0013 migrates legacy grants without retaining dead storage", () =>
         "feedback",
       ])
         assert.ok(!names.has(name), name);
+      for (const name of ["kernel_agent_card", "kernel_agent_card_turn"])
+        assert.ok(!names.has(name), name);
       for (const name of [
-        "kernel_agent_card",
-        "kernel_agent_card_turn",
+        "kernel_run_content",
+        "kernel_run_comparison",
+        "kernel_run_comparison_content",
+        "kernel_agent_turn_run",
+        "kernel_agent_turn_run_card",
         "kernel_audit_log_created",
         "kernel_audit_log_user",
         "kernel_audit_log_action",

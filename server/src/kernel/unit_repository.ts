@@ -27,7 +27,7 @@ import { type AuditService, rejected } from "./audit_service.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
 import { checkMetric, readable, rejectArchivedMetric, requireMetric } from "./discovery.ts";
 import { kernelErrors } from "./errors.ts";
-import { toolSignal } from "./execution_signal.ts";
+import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { type CrystallizeResult, certifyInput, crystallizeInput } from "./inputs.ts";
 import { compileMetric, type DefinitionResult } from "./metric_definition.ts";
 import type { PublicationManager } from "./publication_manager.ts";
@@ -121,6 +121,7 @@ export class UnitRepository {
   private readonly instance: DuckDBInstance;
   private readonly publications: PublicationManager;
   private readonly audit: AuditService;
+  private readonly gate: ExecutionGate;
   constructor(
     db: SqliteDatabase,
     now: () => Date,
@@ -128,6 +129,7 @@ export class UnitRepository {
     instance: DuckDBInstance,
     publications: PublicationManager,
     audit: AuditService,
+    gate: ExecutionGate,
   ) {
     this.db = db;
     this.now = now;
@@ -135,6 +137,7 @@ export class UnitRepository {
     this.instance = instance;
     this.publications = publications;
     this.audit = audit;
+    this.gate = gate;
   }
   /**
    * Loads the principal's unit registry while isolating legacy/invalid database rows (such as
@@ -322,28 +325,48 @@ export class UnitRepository {
     );
   }
 
-  /** Certified units the caller can see, with their sources, callees and regression coverage. */
-  async listCertifiedUnits(principal: Principal): Promise<CertifiedUnitView[]> {
-    const ctx = await this.context(principal);
+  private readonly visible = new WeakMap<UnitRegistry, Map<string, AnalysisUnit[]>>();
+  /**
+   * Certified units the current publication admits for the caller of `context(principal)`. One
+   * registry is one publication, one state of the unit table and one account, so an answer holds
+   * for that registry and the viewer scope it was computed under.
+   */
+  visibleCertified(ctx: RequestContext): AnalysisUnit[] {
     const { catalog, manifest } = ctx.pkg;
-    return ctx.registry
-      .listCertified()
-      .filter((u) =>
-        unitVisibleToViewer(u, ctx.registry, catalog, ctx.policy, manifest, ctx.analysis),
-      )
-      .map((u) => ({
-        ...workspaceUnit(u),
-        sources: [...new Set(u.nodes.flatMap((n) => ("source" in n ? [n.source] : [])))],
-        calls: u.nodes.flatMap((n) =>
-          n.op === "call" ? [{ unit_id: n.unit_id, ...(n.version && { version: n.version }) }] : [],
-        ),
-        assertion_count: u.assertions?.length ?? 0,
-      }));
+    let byViewer = this.visible.get(ctx.registry);
+    if (!byViewer) {
+      byViewer = new Map();
+      this.visible.set(ctx.registry, byViewer);
+    }
+    const key = JSON.stringify(ctx.analysis);
+    let units = byViewer.get(key);
+    if (!units) {
+      units = ctx.registry
+        .listCertified()
+        .filter((u) =>
+          unitVisibleToViewer(u, ctx.registry, catalog, ctx.policy, manifest, ctx.analysis),
+        );
+      byViewer.set(key, units);
+    }
+    return units;
   }
 
-  async defineMetric(principal: Principal, raw: unknown) {
+  /** Certified units the caller can see, with their sources, callees and regression coverage. */
+  async listCertifiedUnits(principal: Principal): Promise<CertifiedUnitView[]> {
+    return this.visibleCertified(await this.context(principal)).map((u) => ({
+      ...workspaceUnit(u),
+      sources: [...new Set(u.nodes.flatMap((n) => ("source" in n ? [n.source] : [])))],
+      calls: u.nodes.flatMap((n) =>
+        n.op === "call" ? [{ unit_id: n.unit_id, ...(n.version && { version: n.version }) }] : [],
+      ),
+      assertion_count: u.assertions?.length ?? 0,
+    }));
+  }
+
+  async defineMetric(principal: Principal, raw: unknown, envelope: ExecutionEnvelope = {}) {
     return this.audit.audited<DefinitionResult | { ok: false; diagnostics: KernelDiagnostic[] }>(
       principal,
+      envelope,
       { action: "define_metric" },
       async () => {
         const ctx = await this.context(principal);
@@ -368,20 +391,25 @@ export class UnitRepository {
     );
   }
 
-  async certifyMetric(principal: Principal, raw: unknown) {
+  async certifyMetric(principal: Principal, raw: unknown, envelope: ExecutionEnvelope = {}) {
     if (principal.role !== "admin") throw kernelErrors.forbidden("只有管理员可以认证指标");
     const { metric_id, version_to_certify, validation_clock, ...input } = certifyInput.parse(raw);
     const unit = requireMetric(await this.context(principal), metric_id, version_to_certify);
     if (unit.space !== "personal") throw kernelErrors.validation("请指定个人草稿或派生指标");
-    return this.crystallize(principal, {
-      ...input,
-      query: unit,
-      validation_clock: validation_clock ?? "latest",
-    });
+    return this.crystallize(
+      principal,
+      { ...input, query: unit, validation_clock: validation_clock ?? "latest" },
+      envelope,
+    );
   }
 
-  async crystallize(principal: Principal, rawInput: unknown): Promise<CrystallizeResult> {
-    return this.audit.audited<CrystallizeResult>(principal, { action: "crystallize" }, async () => {
+  async crystallize(
+    principal: Principal,
+    rawInput: unknown,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<CrystallizeResult> {
+    const entry = { action: "crystallize" };
+    return this.audit.audited<CrystallizeResult>(principal, envelope, entry, async () => {
       if (principal.role !== "admin")
         throw kernelErrors.forbidden("只有管理员可以将分析认证为官方口径");
       const ctx = await this.context(principal);
@@ -452,17 +480,19 @@ export class UnitRepository {
         ...sealed.unit,
         ...(input.description !== undefined && { description: input.description }),
       };
-      const verified = await verifyAssertions({
-        signal: toolSignal.getStore(),
-        instance: this.instance,
-        unit,
-        catalog: ctx.pkg.catalog,
-        policy: ctx.policy,
-        registry: ctx.registry,
-        viewer: ctx.analysis,
-        manifest: ctx.pkg.manifest,
-        require_aggregated: true,
-      });
+      const verified = await this.gate.run(envelope, (signal) =>
+        verifyAssertions({
+          signal,
+          instance: this.instance,
+          unit,
+          catalog: ctx.pkg.catalog,
+          policy: ctx.policy,
+          registry: ctx.registry,
+          viewer: ctx.analysis,
+          manifest: ctx.pkg.manifest,
+          require_aggregated: true,
+        }),
+      );
       if (!verified.ok) return rejected(verified.diagnostics, audit);
       const failed = verified.outcomes.filter((o) => !o.passed);
       if (failed.length) {
@@ -530,8 +560,9 @@ export class UnitRepository {
     this.publicMembers = { pkg, certified, ids };
     return ids;
   }
-  archivePersonalMetric(p: Principal, id: string) {
-    return this.audit.audited(p, { action: "metric_archive", unit_id: id }, async () => {
+  archivePersonalMetric(p: Principal, id: string, envelope: ExecutionEnvelope = {}) {
+    const entry = { action: "metric_archive", unit_id: id };
+    return this.audit.audited(p, envelope, entry, async () => {
       const row = this.db
         .prepare(
           "UPDATE kernel_unit SET archived_at=? WHERE id=? AND owner_id=? AND space='personal' AND archived_at IS NULL RETURNING id",

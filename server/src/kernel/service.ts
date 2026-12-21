@@ -16,13 +16,15 @@ import {
   visibleSources,
 } from "./discovery.ts";
 import { DrilldownService } from "./drilldown.ts";
+import { type ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import { discoverInput, type KernelServiceOptions } from "./inputs.ts";
 import { PublicationManager } from "./publication_manager.ts";
 import { QueryExecutionService } from "./query_service.ts";
 import { KernelStore } from "./store.ts";
 import { type RequestContext, UnitRepository, workspaceUnit } from "./unit_repository.ts";
 import { ViewService } from "./view_service.ts";
-import { policyForViewer, unitVisibleToViewer } from "./viewer_adapter.ts";
+import type { KernelToolOutcome } from "./tools.ts";
+import { policyForViewer } from "./viewer_adapter.ts";
 import { viewSummary, visibleView } from "./views.ts";
 
 export * from "./inputs.ts";
@@ -38,6 +40,7 @@ export class KernelService {
   private constructor(options: KernelServiceOptions, instance: DuckDBInstance) {
     this.instance = instance;
     const now = options.now ?? (() => new Date());
+    const gate = new ExecutionGate(options);
     const store = new KernelStore(options.db, now, () => this.publications.livePackage().units);
     this.audit = new AuditService(store, now, options.authDb);
     this.publications = new PublicationManager(options, instance);
@@ -48,6 +51,7 @@ export class KernelService {
       instance,
       this.publications,
       this.audit,
+      gate,
     );
     this.views = new ViewService(store, this.units, this.publications, this.audit);
     this.queries = new QueryExecutionService(
@@ -57,11 +61,19 @@ export class KernelService {
       this.audit,
       this.views,
       instance,
+      gate,
       now,
       options.runTtlMs,
       options.maxResultRows,
     );
-    this.drilldown = new DrilldownService(store, this.units, this.audit, this.views, instance);
+    this.drilldown = new DrilldownService(
+      store,
+      this.units,
+      this.audit,
+      this.views,
+      instance,
+      gate,
+    );
   }
   static async open(options: KernelServiceOptions): Promise<KernelService> {
     const instance = await DuckDBInstance.create(":memory:", {
@@ -82,12 +94,19 @@ export class KernelService {
     this.instance.closeSync();
   }
 
+  audited<T>(...args: Parameters<typeof this.audit.audited<T>>) {
+    return this.audit.audited<T>(...args);
+  }
+
+  /** Records a tool call that crossed no audit boundary of its own, such as a refused one. */
   auditTool(
     principal: Principal,
-    action: string,
-    execute: () => Promise<import("./tools.ts").KernelToolOutcome>,
+    envelope: ExecutionEnvelope,
+    tool: string,
+    execute: () => Promise<KernelToolOutcome>,
   ) {
-    return this.audit.audited(principal, { action: `tool.${action}` }, async () => {
+    const entry = { action: `tool.${tool}` };
+    return this.audit.auditedUnlessClaimed(principal, envelope, entry, async () => {
       const value = await execute();
       return {
         value,
@@ -115,8 +134,8 @@ export class KernelService {
     return inspect(this, principal, await this.units.context(principal), input, deps);
   }
 
-  async lookupEntities(principal: Principal, input: unknown) {
-    return lookup(this, principal, await this.units.context(principal), input);
+  async lookupEntities(principal: Principal, input: unknown, envelope: ExecutionEnvelope = {}) {
+    return lookup(this, principal, await this.units.context(principal), input, envelope);
   }
 
   async discoverWorkspace(principal: Principal, rawOptions: unknown = {}) {
@@ -140,12 +159,7 @@ export class KernelService {
       s.title,
       ...s.columns.flatMap((c) => [c.name, c.title]),
     ]);
-    const visibleCertified = ctx.registry
-      .listCertified()
-      .filter((u) =>
-        unitVisibleToViewer(u, ctx.registry, catalog, ctx.policy, manifest, ctx.analysis),
-      );
-    const certified = filterBySearch(visibleCertified, options.search, (u) => [
+    const certified = filterBySearch(this.units.visibleCertified(ctx), options.search, (u) => [
       u.id,
       u.title,
       u.description,
@@ -201,8 +215,13 @@ export class KernelService {
     return this.officialViews(await this.units.context(principal));
   }
 
-  async manageBoardForAgent(principal: Principal, boards: KernelBoardService, raw: unknown) {
-    return manageBoard(this, principal, boards, raw);
+  async manageBoardForAgent(
+    principal: Principal,
+    boards: KernelBoardService,
+    raw: unknown,
+    envelope: ExecutionEnvelope = {},
+  ) {
+    return manageBoard(this, principal, boards, raw, envelope);
   }
 
   async listSources(principal: Principal) {
@@ -231,8 +250,8 @@ export class KernelService {
       },
     };
   }
-  archivePersonalMetric(p: Principal, id: string) {
-    return this.units.archivePersonalMetric(p, id);
+  archivePersonalMetric(...args: Parameters<typeof this.units.archivePersonalMetric>) {
+    return this.units.archivePersonalMetric(...args);
   }
   listCertifiedUnits(...args: Parameters<typeof this.units.listCertifiedUnits>) {
     return this.units.listCertifiedUnits(...args);
@@ -265,12 +284,9 @@ export class KernelService {
           );
           validateOrgSelection(scope, directory);
         }
-        return this.views.verifiedPayload(principal, id, ctx);
+        return this.views.resolveCard(principal, id, ctx);
       },
-      vintage: ctx.pkg.manifest.vintage,
       covers: (recorded: unknown) => this.units.viewerCovers(ctx, recorded),
-      verify: (cards: ReadonlyMap<string, Record<string, unknown>>, id: string) =>
-        this.views.verifyConversationCard(principal, ctx, cards, id),
     };
   }
   governance(...args: Parameters<typeof this.units.governance>) {
@@ -305,6 +321,9 @@ export class KernelService {
   }
   runArtifactCard(...args: Parameters<typeof this.queries.runArtifactCard>) {
     return this.queries.runArtifactCard(...args);
+  }
+  compareArtifactDrift(...args: Parameters<typeof this.queries.compareArtifactDrift>) {
+    return this.queries.compareArtifactDrift(...args);
   }
   rerunCard(...args: Parameters<typeof this.queries.rerunCard>) {
     return this.queries.rerunCard(...args);

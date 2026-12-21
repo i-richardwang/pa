@@ -19,6 +19,7 @@ import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
 import { compactComparisonForAgent, compactDiff } from "./agent_format.ts";
 import type { KernelBoardService } from "./boards.ts";
+import type { ExecutionEnvelope } from "./execution.ts";
 import type { KernelService, RequestContext } from "./service.ts";
 import { policyForViewer, unitVisibleToViewer } from "./viewer_adapter.ts";
 import { hasDrift, viewSummary, visibleView } from "./views.ts";
@@ -444,6 +445,7 @@ export async function lookup(
   p: Principal,
   ctx: RequestContext,
   raw: unknown,
+  envelope: ExecutionEnvelope,
 ) {
   const { orgs, dimensions } = lookupInput.parse(raw);
   if (!orgs && !dimensions?.length)
@@ -508,6 +510,7 @@ export async function lookup(
           p,
           { source_ids, column, org_override: org_scope },
           { uncapped: true },
+          envelope,
         )
       : [];
     const matched = all.filter((v) => matches(v, search));
