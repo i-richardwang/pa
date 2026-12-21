@@ -42,7 +42,13 @@ import {
 
 const { admin, analystA, detailD11, viewerB } = PRINCIPALS;
 const QUERY = { metrics: ["headcount_by_org"], clock: "2026-10" };
-const APP_ONLY = ["inspect_records", "export_csv", "rerun_card", "compare_baseline"];
+const APP_ONLY = [
+  "inspect_records",
+  "export_csv",
+  "rerun_card",
+  "compare_baseline",
+  "list_dimension_values",
+];
 
 // ---------------------------------------------------------------------------------------------
 // Static dependency boundary of server/src/agent/

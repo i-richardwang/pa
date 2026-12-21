@@ -14,8 +14,6 @@ import {
   useInteractions,
   useRole,
 } from "@floating-ui/react";
-export const pill =
-  "inline-flex items-center gap-1 rounded-full border border-trans-10 px-2 py-0.5 text-2xs text-secondary";
 
 export function CardPopup({
   children,

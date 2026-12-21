@@ -38,6 +38,7 @@ const DOM_GLOBALS = [
 let activeWin: Window | null = null;
 let savedDescriptors: Map<string, PropertyDescriptor | undefined> | null = null;
 let rtlMod: typeof import("@testing-library/react") | null = null;
+let mounts = 0;
 
 function installDom(): void {
   if (activeWin) return;
@@ -121,12 +122,21 @@ export function render(
   element: ReactElement,
 ): ReturnType<typeof import("@testing-library/react")["render"]> {
   installDom();
+  mounts += 1;
   return getRtl().render(element);
 }
 
-export function cleanup(): void {
+/**
+ * Unmounts everything and takes the DOM away. Unmounting can queue microtasks that still read the
+ * DOM (a popup handing focus back), so the DOM goes only after them, and stays if the test has
+ * rendered again by then.
+ */
+export function cleanup(): Promise<void> {
   if (rtlMod) rtlMod.cleanup();
-  uninstallDom();
+  const at = mounts;
+  return Promise.resolve().then(() => {
+    if (at === mounts) uninstallDom();
+  });
 }
 
 export function renderHtml(element: ReactElement): string {
@@ -135,3 +145,9 @@ export function renderHtml(element: ReactElement): string {
   cleanup();
   return html;
 }
+
+// Floating UI 在模块加载时判定一次有无 document，此后不再改变：须趁 DOM 就位时先加载它，
+// 浮层才会在测试里挂载。因此组件测试要先于被测组件导入本文件。
+installDom();
+await import("@floating-ui/react");
+uninstallDom();

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
+import { renderHtml } from "./_dom.ts";
 import type { OutputColumn } from "@pa/kernel/protocol";
 import { ValueCell } from "../src/components/ValueCell.tsx";
-import { renderHtml } from "./_dom.ts";
 
 const column: OutputColumn = {
   key: "headcount",

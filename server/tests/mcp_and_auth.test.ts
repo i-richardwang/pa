@@ -33,7 +33,7 @@ const MODEL_TOOLS = [
   "query",
   "save_view",
 ];
-const APP_TOOLS = ["compare_baseline", "export_csv", "rerun_card"];
+const APP_TOOLS = ["compare_baseline", "export_csv", "list_dimension_values", "rerun_card"];
 const HEADCOUNT = { metrics: ["headcount_by_org"], clock: "2026-10" };
 
 type Step = (request: ProviderRequest) => Iterable<ProviderEvent>;

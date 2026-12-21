@@ -1,93 +1,62 @@
 import { expect, test } from "bun:test";
+import { act, cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
 import {
-  buildCartesianChart,
-  buildHorizontalBarChart,
-  CHART_CHROME,
   chartMarkerClass,
   PLOT_FRAME,
   PLOT_PADDING,
   PLOT_RADIUS,
   themedColor,
-  SERIES_COLORS,
 } from "../src/chart_config.ts";
 import {
+  chartOption,
+  focusPatch,
+  pinPatch,
   plotRect,
-  renderFocusPatch,
-  renderOption,
   type RenderState,
 } from "../src/compiler/chart_render.ts";
+import { seriesColorAt } from "../src/compiler/crystal_chart.ts";
 import {
   applyPin,
   readoutPosition,
   subscribeReadout,
   ViewChartCanvas,
 } from "../src/components/EChart.tsx";
-import type { ViewChart } from "../src/components/ViewModels.ts";
-import { act, cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
+import type { ChartModel } from "../src/components/ViewModels.ts";
+import { CHART_CHROME } from "../src/design_tokens.ts";
+import { FLOW_CHART_HEIGHT } from "../src/scene.ts";
+import { cartesian, series } from "./_model.ts";
 
 const state = (over: Partial<RenderState> = {}): RenderState => ({
   dark: false,
   scene: "card",
   viewport: { width: 0, height: 0 },
-  pinned: null,
   ...over,
 });
 
-const seriesOf = (chart: ViewChart, over: Partial<RenderState> = {}) =>
-  renderOption(chart, state(over)).series as Record<string, unknown>[];
+const MULTI_BAR = cartesian(
+  [
+    series("在职人数", [120, 45], { mark: "bar", color: seriesColorAt(0) }),
+    series("入职人数", [12, 6], { mark: "bar", color: seriesColorAt(1) }),
+  ],
+  { categories: ["研发", "市场"] },
+);
 
-const MULTI_BAR = buildCartesianChart({
+const TREND_LINE = cartesian(
+  [
+    series("在职人数", [100, 140], { color: seriesColorAt(0) }),
+    series("入职人数", [9, 11], { color: seriesColorAt(1) }),
+  ],
+  { latest: { index: 1, label: "2026-02" } },
+);
+
+const RANK_BAR: ChartModel = {
   form: "bar",
+  layout: "rank",
   categories: ["研发", "市场"],
-  rows: [
-    { headcount: 120, hires: 12 },
-    { headcount: 45, hires: 6 },
-  ],
-  series: [
-    {
-      key: "headcount",
-      name: "在职人数",
-      column: "hr.active_employee_count",
-
-      axis: 0,
-    },
-    { key: "hires", name: "入职人数", column: "hr.new_hire_count", axis: 0 },
-  ],
-});
-
-const TREND_LINE = buildCartesianChart({
-  form: "line",
-  categories: ["2026-01", "2026-02"],
-  rows: [
-    { headcount: 100, hires: 9 },
-    { headcount: 140, hires: 11 },
-  ],
-  series: [
-    {
-      key: "headcount",
-      name: "在职人数",
-      column: "hr.active_employee_count",
-
-      axis: 0,
-    },
-    { key: "hires", name: "入职人数", column: "hr.new_hire_count", axis: 0 },
-  ],
-  markLatest: true,
-});
-
-const RANK_BAR = buildHorizontalBarChart({
-  categories: ["研发", "市场"],
-  rows: [{ headcount: 120 }, { headcount: 30 }],
-  series: [
-    {
-      key: "headcount",
-      name: "在职人数",
-      column: "hr.active_employee_count",
-
-      axis: 0,
-    },
-  ],
-});
+  categoryTitle: "部门",
+  series: [series("在职人数", [120, 30], { mark: "bar" })],
+  axes: [],
+};
 
 test("图例行与绘图区左边缘按场景对齐", () => {
   const padX = (className: string) =>
@@ -121,21 +90,20 @@ test("触屏设备上图例同时显示最后一个时间桶的名称和数值�
 
 test("聚焦只改变颜色与层级，不改变绘图区尺寸", () => {
   const patches = (focused: number | null, dark = false) =>
-    renderFocusPatch(MULTI_BAR, focused, dark).series as Record<string, unknown>[];
-  const levels = (focused: number | null) => patches(focused).map((series) => Number(series.z));
+    focusPatch(MULTI_BAR, focused, state({ dark })).series as Record<string, unknown>[];
+  const levels = (focused: number | null) => patches(focused).map((item) => Number(item.z));
   const [base, second] = levels(null);
   const [background, focused] = levels(1);
   expect(background).toBe(base);
-  expect(focused).toBeGreaterThan(second);
+  expect(focused).toBeGreaterThan(second!);
+  expect(patches(1).every((item) => !("data" in item) && !("grid" in item))).toBe(true);
 
   const colors = (over: { focused: number | null; dark?: boolean }) =>
-    patches(over.focused, over.dark)
-      .slice(0, 2)
-      .map((s) => (s.itemStyle as { color: string }).color);
-  expect(colors({ focused: 0 })).toEqual([SERIES_COLORS[0], CHART_CHROME.blurred.light]);
-  expect(colors({ focused: null })).toEqual([SERIES_COLORS[0], SERIES_COLORS[1]]);
+    patches(over.focused, over.dark).map((s) => (s.itemStyle as { color: string }).color);
+  expect(colors({ focused: 0 })).toEqual([seriesColorAt(0), CHART_CHROME.blurred.light]);
+  expect(colors({ focused: null })).toEqual([seriesColorAt(0), seriesColorAt(1)]);
   expect(colors({ focused: 0, dark: true })).toEqual([
-    themedColor(SERIES_COLORS[0], true),
+    themedColor(seriesColorAt(0), true),
     CHART_CHROME.blurred.dark,
   ]);
 });
@@ -150,13 +118,15 @@ test("读数卡显示在光标左侧 24px 处，左侧放不下时显示在右�
   expect(readoutPosition({ x: 60, y: 10 }, card, { width: 150, height: 400 }).left).toBe(10);
 });
 
-test("钉住期间指针停在钉住的数据点上，取消钉住后恢复跟随鼠标", () => {
+test("固定读数期间指针停在固定的数据点上，取消后恢复跟随鼠标；固定只发补丁不重建图表", () => {
   const calls: unknown[] = [];
   const stub = { dispatchAction: (action: unknown) => void calls.push(action) };
 
-  expect(
-    (renderOption(MULTI_BAR, state({ pinned: 3 })).tooltip as { triggerOn: string }).triggerOn,
-  ).toBe("none");
+  expect(pinPatch(true)).toEqual({ tooltip: { triggerOn: "none" } });
+  expect(Object.keys(pinPatch(true))).toEqual(["tooltip"]);
+  expect((chartOption(MULTI_BAR, state()).tooltip as { triggerOn: string }).triggerOn).toBe(
+    "mousemove|click",
+  );
   applyPin(stub, 3);
   expect(calls).toEqual([{ type: "showTip", seriesIndex: 0, dataIndex: 3 }]);
 
@@ -223,34 +193,115 @@ test("读数订阅的清理只使用订阅时拿到的引用，实例 dispose �
   expect(() => releaseAxis?.()).not.toThrow();
 });
 
-test("BoardTile 在自动高度容器内给笛卡尔图明确高度，排名表独立限高", () => {
+test("高度随容器：无界容器取流式高度并按视口限高，有界容器被图表与排行填满", () => {
   for (const chart of [TREND_LINE, MULTI_BAR]) {
-    const html = renderHtml(<ViewChartCanvas scene="tile" chart={chart} />);
-    expect(html).toMatch(/data-slot="chart-canvas"[^>]*height:\s*240px/);
+    for (const scene of ["card", "tile"] as const) {
+      const flow = renderHtml(<ViewChartCanvas scene={scene} chart={chart} />);
+      expect(flow).toMatch(
+        new RegExp(`data-slot="chart-canvas"[^>]*height:\\s*${FLOW_CHART_HEIGHT}px`),
+      );
+      const filled = renderHtml(<ViewChartCanvas scene={scene} chart={chart} fill />);
+      const canvas = filled.match(/<div[^>]*data-slot="chart-canvas"[^>]*>/)?.[0] ?? "";
+      expect(canvas).toContain("min-h-28");
+      expect(canvas).toContain("flex-1");
+      expect(canvas).not.toContain("height:");
+    }
   }
-  expect(renderHtml(<ViewChartCanvas scene="tile" chart={RANK_BAR} />)).toMatch(
-    /max-height:\s*280px/,
+  const rank = renderHtml(<ViewChartCanvas scene="tile" chart={RANK_BAR} />);
+  expect(rank).toContain("max-h-[min(70dvh,40rem)]");
+  expect(rank).not.toContain("max-height:");
+  const filledRank = renderHtml(<ViewChartCanvas scene="tile" chart={RANK_BAR} fill />);
+  expect(filledRank).toContain("min-h-0 flex-1 overflow-auto");
+  expect(filledRank).not.toContain("max-h-[");
+});
+
+const COMPARED = (mark: "line" | "bar") =>
+  cartesian(
+    [
+      series("在职人数", [100, 120], { mark, color: seriesColorAt(0) }),
+      series("2025-11", [90, 95], { mark, pair: 0, color: CHART_CHROME.reference.light }),
+    ],
+    { comparison: { current: "2026-11", reference: "2025-11" } },
   );
-  expect(renderHtml(<ViewChartCanvas scene="card" chart={RANK_BAR} />)).toMatch(
-    /max-height:\s*321px/,
+
+test("对比图例成对：当期以对比标签命名，对照只用一枚说明，不出现“指标 vs 时点”", () => {
+  for (const mark of ["line", "bar"] as const) {
+    const { container, getAllByRole } = render(
+      <ViewChartCanvas chart={COMPARED(mark)} scene="card" />,
+    );
+    const legend = container.querySelector('[data-slot="chart-legend"]');
+    expect(getAllByRole("button").map((button) => button.textContent)).toEqual(["2026-11"]);
+    const reference = legend?.querySelector('[data-legend="reference"]');
+    expect(reference?.textContent).toBe("对照 · 2025-11");
+    const marker = reference?.querySelector("span")?.className ?? "";
+    expect(marker.includes("mask-image")).toBe(mark === "line");
+    expect(legend?.textContent).not.toContain("vs");
+    cleanup();
+  }
+  const solo = render(
+    <ViewChartCanvas chart={cartesian([series("在职人数", [1, 2])])} scene="card" />,
   );
+  expect(solo.container.querySelector('[data-slot="chart-legend"]')).toBeNull();
+  cleanup();
+});
+
+test("治理图层说明：受保护与未满期各有一行脚注，没有则不占位", () => {
+  const governed = cartesian(
+    [series("留存率", [0.9, null, 0.7], { suppressed: [false, true, false] })],
+    { censored: ["2026-03"] },
+  );
+  const html = renderHtml(<ViewChartCanvas chart={governed} scene="card" />);
+  expect(html).toMatch(/data-censored="true"[^>]*>\* 2026-03 观察窗未满/);
+  expect(html).toContain('data-governance="protected"');
+  const plain = renderHtml(<ViewChartCanvas chart={TREND_LINE} scene="card" />);
+  expect(plain).not.toContain("data-censored");
+  expect(plain).not.toContain('data-governance="protected"');
+});
+
+test("排行的整体基准以虚线落在每一行，差值排行正值用正向语义色、负值用负向语义色", () => {
+  const benchmark: ChartModel = {
+    ...RANK_BAR,
+    series: [series("满意度", [4, 2], { mark: "bar" })],
+    total: { value: 3, label: "整体基准", kind: "benchmark" },
+  };
+  const withBenchmark = render(<ViewChartCanvas chart={benchmark} scene="card" />);
+  const marks = withBenchmark.container.querySelectorAll('[data-benchmark="true"]');
+  expect(marks.length).toBe(2);
+  expect((marks[0] as HTMLElement).style.left).toBe("75%");
+  expect(withBenchmark.container.textContent).toContain("整体基准");
+  cleanup();
+
+  const summed = render(
+    <ViewChartCanvas
+      chart={{ ...benchmark, total: { value: 6, label: "合计", kind: "sum" } }}
+      scene="card"
+    />,
+  );
+  expect(summed.container.querySelector('[data-benchmark="true"]')).toBeNull();
+  expect(summed.container.textContent).toContain("合计");
+  cleanup();
+
+  const delta: ChartModel = {
+    ...RANK_BAR,
+    series: [series("在职人数 · 差值", [5, -3], { mark: "bar", deltaOnly: true })],
+  };
+  const diverging = render(<ViewChartCanvas chart={delta} scene="card" />);
+  const barsOf = Array.from(diverging.container.querySelectorAll<HTMLElement>("[data-bar]"));
+  expect(barsOf.map((bar) => [bar.dataset.bar, bar.style.background])).toEqual([
+    ["positive", "var(--chart-positive)"],
+    ["negative", "var(--chart-negative)"],
+  ]);
+  expect(diverging.container.querySelectorAll('[data-axis="zero"]').length).toBe(2);
+  cleanup();
 });
 
 test("长图例按原序折叠、展开并保留全部系列颜色，焦点暂时突出单条系列", async () => {
-  const series = Array.from({ length: 10 }, (_, i) => ({
-    key: `s${i}`,
-    name: `部门${i + 1}`,
-
-    axis: 0 as const,
-  }));
-  const row = Object.fromEntries(series.map((item, i) => [item.key, (i + 1) * 10]));
-  const crowded = buildCartesianChart({
-    form: "line",
-    categories: ["2026-01", "2026-02"],
-    rows: [row, row],
-    series,
-    markLatest: true,
-  });
+  const crowded = cartesian(
+    Array.from({ length: 10 }, (_, i) =>
+      series(`部门${i + 1}`, [(i + 1) * 10, (i + 1) * 10], { color: seriesColorAt(i) }),
+    ),
+    { latest: { index: 1, label: "2026-02" } },
+  );
 
   const { getByRole, queryByRole, getAllByRole } = render(
     <ViewChartCanvas chart={crowded} scene="tile" />,
@@ -262,15 +313,18 @@ test("长图例按原序折叠、展开并保留全部系列颜色，焦点暂�
   expect(queryByRole("button", { name: /^部门9/ })).toBeNull();
   const colors = () =>
     legends().map((button) => button.querySelector("span")?.style.backgroundColor);
-  const palette = crowded.model.legend.map(({ color }) => {
+  const palette = crowded.series.map(({ color }) => {
     const marker = document.createElement("span");
     marker.style.backgroundColor = color;
     return marker.style.backgroundColor;
   });
   expect(colors()).toEqual(palette.slice(0, 8));
-  const lines = seriesOf(crowded).slice(0, series.length);
+  const lines = (chartOption(crowded, state()).series as Record<string, unknown>[]).slice(
+    0,
+    crowded.series.length,
+  );
   expect(lines.map((s) => (s.lineStyle as { color: string }).color)).toEqual(
-    crowded.model.legend.map((s) => s.color),
+    crowded.series.map((s) => s.color),
   );
   await act(() => {
     fireEvent.click(toggle);

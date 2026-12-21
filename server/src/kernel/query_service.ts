@@ -27,11 +27,18 @@ import {
   unwrapJsonInput,
   type ViewSpec,
 } from "@pa/kernel";
-import { canonical, type OrgScope, type Scalar } from "@pa/kernel/protocol";
+import {
+  type CardHostContext,
+  canonical,
+  cardContext,
+  cardSourceIds,
+  type OrgScope,
+  type Scalar,
+} from "@pa/kernel/protocol";
 import { activeOrgFilters, narrowPrincipal, type Principal } from "../platform/principal.ts";
 import { type Audited, type AuditService, rejected, runIdOf } from "./audit_service.ts";
 import { crystalCsv, csvFilename } from "./card_actions.ts";
-import { readable, requireMetric } from "./discovery.ts";
+import { readable, requireMetric, visibleSources } from "./discovery.ts";
 import { canDrilldown } from "./drilldown.ts";
 import { kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
@@ -40,6 +47,7 @@ import {
   type CardResult,
   DEFAULT_MAX_RESULT_ROWS,
   DEFAULT_RUN_TTL_MS,
+  cardDimensionValuesInput,
   dimensionValuesInput,
   rerunCardInput,
   runIdInput,
@@ -54,6 +62,7 @@ import {
   type QueryResult,
   type QueryRuntime,
   queryInput,
+  replayedComparison,
   viewDerivedDiff,
 } from "./query.ts";
 import type { KernelArtifactRecord, KernelStore } from "./store.ts";
@@ -147,7 +156,10 @@ export class QueryExecutionService {
   ): Promise<Audited<QueryResult>> {
     const input = queryInput.parse(unwrapJsonInput(raw, "input"));
     const { from, present: _, ...overrides } = input;
+    const { hostContext, ...queryOptions } = options ?? {};
     const ctx = await this.units.context(principal);
+    const described = (payload: CrystalBoxPayload) =>
+      hostContext ? { context: this.hostContext(principal, ctx, payload) } : {};
     const preset = from ? ctx.pkg.views.find((v) => v.id === from) : undefined;
     if (preset && !visibleView(ctx, preset)) throw kernelErrors.notFound("视图不存在或不可见");
     const saved = from && !preset ? this.views.findArtifact(principal, from) : undefined;
@@ -168,11 +180,11 @@ export class QueryExecutionService {
         `找不到视图或运行记录「${from}」，请用 catalog 核对可见视图与指标`,
       );
     }
-    if (prior && !options?.rerun) {
+    if (prior && !queryOptions.rerun) {
       const payload = await this.views.getCrystalPayload(principal, prior.id);
-      if (Object.values({ ...overrides, ...options }).every((v) => v === undefined))
+      if (Object.values({ ...overrides, ...queryOptions }).every((v) => v === undefined))
         return {
-          value: { ok: true, payload, comparison: payload.comparison },
+          value: { ok: true, payload, comparison: payload.comparison, ...described(payload) },
           audit: { run_id: payload.run_id },
         };
     }
@@ -180,7 +192,7 @@ export class QueryExecutionService {
       if (saved) return this.resolveSaved(p, saved, latest);
       const current = p === principal ? { ...ctx } : await this.units.context(p);
       if (
-        options?.rerun &&
+        queryOptions.rerun &&
         !latest &&
         prior &&
         prior.publication_version !== current.pkg.manifest.vintage
@@ -214,17 +226,38 @@ export class QueryExecutionService {
       savedOrgFilters(prior?.governance),
     );
     try {
-      const result = await evaluateQuery(runtime, principal, input, saved?.id, options);
+      const result = await evaluateQuery(runtime, principal, input, saved?.id, queryOptions);
       if (!result.ok) return rejected(result.diagnostics, refused());
       const payload = this.compared(result.payload, result.comparison);
       return {
-        value: { ok: true, payload, comparison: result.comparison },
+        value: { ok: true, payload, comparison: result.comparison, ...described(payload) },
         audit: { ...auditOf(result.payload.run_id), run_id: payload.run_id },
       };
     } catch (error) {
       if (error instanceof KernelError) return rejected(error.diagnostics, refused());
       throw error;
     }
+  }
+
+  private hostContext(
+    principal: Principal,
+    ctx: RequestContext,
+    payload: CrystalBoxPayload,
+  ): CardHostContext {
+    const sources = visibleSources(ctx);
+    const scope = savedOrgFilters(this.store.findRun(principal, payload.run_id)?.governance).at(-1);
+    return {
+      ...cardContext(payload, sources),
+      org_directory: ctx.pkg.orgDirectory.visibleDirectory(
+        principal,
+        new Set(sources.map((s) => s.id)),
+      ),
+      ...(scope && { org_scope: scope }),
+      available_metrics: [
+        ...this.units.visibleCertified(ctx),
+        ...this.units.visiblePersonal(ctx),
+      ].map(({ id, title }) => ({ id, title })),
+    };
   }
 
   private async resolveSaved(p: Principal, saved: KernelArtifactRecord, latest: boolean) {
@@ -718,11 +751,40 @@ export class QueryExecutionService {
       input.org_override?.kind === "scoped"
         ? narrowPrincipal(principal, input.org_override)
         : principal;
-    const ctx = await this.units.context(viewerPrincipal);
+    const all = await this.dimensionValues(
+      await this.units.context(viewerPrincipal),
+      input.source_ids,
+      input.column,
+      envelope,
+    );
+    return all.slice(0, options?.uncapped ? undefined : 100);
+  }
+
+  /** Candidate values of `column` for a card, under the organization scope the card ran in. */
+  async listCardDimensionValues(
+    principal: Principal,
+    rawInput: unknown,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<Scalar[]> {
+    const { run_id, column } = cardDimensionValuesInput.parse(unwrapJsonInput(rawInput, "input"));
+    const run = this.store.getRun(principal, run_id);
+    const ctx = await this.units.context(
+      narrowPrincipal(principal, savedOrgFilters(run.governance)),
+    );
+    const sourceIds = cardSourceIds(run.payload, visibleSources(ctx));
+    return (await this.dimensionValues(ctx, sourceIds, column, envelope)).slice(0, 100);
+  }
+
+  private async dimensionValues(
+    ctx: RequestContext,
+    sourceIds: readonly string[],
+    column: string,
+    envelope: ExecutionEnvelope,
+  ): Promise<Scalar[]> {
     const { catalog, manifest } = ctx.pkg;
     const visible = policyForViewer(catalog, ctx.policy, ctx.analysis);
     const granted = new Set(ctx.viewer.capabilities.sensitivities);
-    const sources = [...new Set(input.source_ids)]
+    const sources = [...new Set(sourceIds)]
       .map((id) => ({ id, spec: catalog.sources[id], vis: visible.sources[id] }))
       .filter((entry) => entry.spec?.role !== "entity_survival");
     if (!sources.length) return [];
@@ -730,8 +792,8 @@ export class QueryExecutionService {
     const ordered = new Set<string>();
     for (const { id, spec, vis } of sources) {
       if (!spec || !vis || !Object.hasOwn(catalog.sources, id)) continue;
-      const col = spec.columns[input.column];
-      const colPolicy = vis.columns[input.column];
+      const col = spec.columns[column];
+      const colPolicy = vis.columns[column];
       if (
         !col ||
         !colPolicy ||
@@ -741,7 +803,7 @@ export class QueryExecutionService {
         (col.scalar !== "string" && col.scalar !== "boolean") ||
         colPolicy.sensitivity.some((tag) => !granted.has(tag)) ||
         (vis.privacy_tier === "strict_anonymous" &&
-          !safeSliceDimensions(spec, vis).includes(input.column))
+          !safeSliceDimensions(spec, vis).includes(column))
       )
         continue;
       if (col.ordered_values?.length && vis.privacy_tier !== "strict_anonymous") {
@@ -768,7 +830,7 @@ export class QueryExecutionService {
                   op: "survey_summarize",
                   source: probe.id,
                   time,
-                  group_by: [input.column],
+                  group_by: [column],
                   measures: { n: { op: "count", title: "计数" } },
                 },
               ],
@@ -787,7 +849,7 @@ export class QueryExecutionService {
                   id: "agg",
                   op: "aggregate",
                   input: "base",
-                  group_by: [input.column],
+                  group_by: [column],
                   measures: { n: { op: "count", title: "计数" } },
                 },
               ],
@@ -810,7 +872,7 @@ export class QueryExecutionService {
       );
       if (!run.ok) continue;
       for (const entry of run.result.rows.flatMap((row) => {
-        const cell = row[input.column];
+        const cell = row[column];
         const count = row.n;
         if (
           !cell ||
@@ -824,7 +886,7 @@ export class QueryExecutionService {
       }))
         counts.set(entry.value, (counts.get(entry.value) ?? 0) + entry.count);
     }
-    const all = [
+    return [
       ...ordered,
       ...[...counts]
         .filter(([v]) => typeof v !== "string" || !ordered.has(v))
@@ -834,30 +896,36 @@ export class QueryExecutionService {
         )
         .map((entry) => entry.value),
     ];
-    return all.slice(0, options?.uncapped ? undefined : 100);
   }
 
+  /**
+   * Applies an edit to a card's view and runs the result. An edit that leaves `compare_to` out
+   * keeps the card compared the way it was; `null` drops the comparison.
+   */
   async rerunCard(
     principal: Principal,
     raw: unknown,
-    options?: { org_override?: OrgScope },
+    options?: { org_override?: OrgScope; hostContext?: boolean },
     envelope: ExecutionEnvelope = {},
-  ): Promise<CardResult> {
-    const { run_id, params, org_override, group_by, filters, ...edits } = rerunCardInput.parse(
-      unwrapJsonInput(raw, "input"),
-    );
+  ): Promise<QueryResult> {
+    const { run_id, params, org_override, group_by, filters, compare_to, ...edits } =
+      rerunCardInput.parse(unwrapJsonInput(raw, "input"));
     return this.audit.audited(principal, envelope, { action: "card_rerun", run_id }, async () => {
-      this.store.getRun(principal, run_id);
+      const source = this.store.getRun(principal, run_id);
       return this.evaluate(
         principal,
         {
           ...edits,
+          compare_to:
+            compare_to === undefined
+              ? replayedComparison(source.payload.comparison)
+              : (compare_to ?? undefined),
           from: run_id,
           org_scope: options?.org_override ?? org_override,
           group_by: unwrapJsonInput(group_by, "group_by"),
           filters: unwrapJsonInput(filters, "filters"),
         },
-        { params: paramsFrom(params), rerun: true },
+        { params: paramsFrom(params), rerun: true, hostContext: options?.hostContext },
         envelope,
       );
     });

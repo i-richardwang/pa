@@ -8,15 +8,16 @@ import {
 import {
   type BrowserDownload,
   type CrystalActionHost,
+  cardArguments,
   crystalToolError,
   deliverBaseline,
   deliverCard,
   deliverCsv,
+  deliverDimensionValues,
+  extractErrorMessage,
   handOffToAgent,
-  rerunArguments,
   saveCsv,
-  sliceControls,
-  widgetDimensions,
+  widgetContextFrom,
   widgetTokenFrom,
 } from "./crystal_actions.ts";
 
@@ -93,46 +94,6 @@ const textResult = (text: string) => ({
 });
 
 describe("crystal_actions", () => {
-  test("分组去重、切换整体和删除单个筛选均直接发起带凭证的卡片重算", () => {
-    const card: CrystalBoxPayload = {
-      ...payload,
-      param_defs: [{ name: "by", title: "分组", type: "dimensions", default: ["org", "level"] }],
-      view_spec: {
-        id: "headcount",
-        title: "人数",
-        space: "personal",
-        metrics: [{ unit_id: payload.unit_id }],
-        filters: [
-          { column: "org", op: "eq", value: "A" },
-          { column: "level", op: "neq", value: "P6" },
-        ],
-      },
-    };
-    const calls: Record<string, unknown>[] = [];
-    const send = (edit: Parameters<typeof rerunArguments>[1]) => {
-      calls.push(rerunArguments(card.run_id, edit, "token"));
-    };
-    const controls = sliceControls(card, send);
-    expect(controls.dimensionOptions).toEqual([{ key: "org", title: "组织" }]);
-    controls.onEditGroupBy([]);
-    controls.onEditGroupBy(["level"]);
-    controls.onRemoveFilter!(0);
-    const overallView: CrystalBoxPayload = {
-      ...card,
-      columns: card.columns.filter((c) => c.role !== "dimension"),
-      param_defs: [],
-      view_spec: { ...card.view_spec, group_by: [] },
-    };
-    expect(sliceControls(overallView, send, controls.dimensionOptions).dimensionOptions).toEqual(
-      controls.dimensionOptions,
-    );
-    const common = { run_id: card.run_id, widget_token: "token" };
-    expect(calls).toEqual([
-      { ...common, group_by: [] },
-      { ...common, group_by: ["level"] },
-      { ...common, filters: [{ column: "level", op: "neq", value: "P6" }] },
-    ]);
-  });
   test("工具失败优先展示诊断中的中文原因，其次是报错信息", () => {
     const steering = JSON.stringify({
       code: "KERNEL_DIAGNOSTICS",
@@ -203,20 +164,78 @@ describe("crystal_actions", () => {
     expect(widgetTokenFrom({})).toBeNull();
   });
 
-  test("胶囊编辑只携带被修改的时钟或参数，并透传卡片凭证", () => {
-    expect(rerunArguments("run-2", { clock: { kind: "latest" } })).toEqual({
-      run_id: "run-2",
-      clock: { kind: "latest" },
-    });
-    expect(rerunArguments("run-2", { params: { level: "P6" } }, "tok_abc")).toEqual({
+  test("卡片工具参数原样携带编辑补丁与卡片凭证，不替宿主补对比", () => {
+    expect(cardArguments("run-2", null)).toEqual({ run_id: "run-2" });
+    expect(cardArguments("run-2", "tok_abc", { column: "level" })).toEqual({
       run_id: "run-2",
       widget_token: "tok_abc",
-      params: { level: "P6" },
+      column: "level",
     });
-    expect(rerunArguments("run-2", { clock: { kind: "point", at: "2026-10" } }, null)).toEqual({
+    const clock = {
+      kind: "range" as const,
+      grain: "month" as const,
+      from: "2026-01",
+      to: "2026-03",
+    };
+    expect(cardArguments("run-2", "tok_abc", { clock, sort: ["-hc"], limit: null })).toEqual({
       run_id: "run-2",
-      clock: { kind: "point", at: "2026-10" },
+      widget_token: "tok_abc",
+      clock,
+      sort: ["-hc"],
+      limit: null,
     });
+    expect(cardArguments("run-2", "tok_abc", { compare_to: null })).toEqual({
+      run_id: "run-2",
+      widget_token: "tok_abc",
+      compare_to: null,
+    });
+  });
+
+  test("候选值只从私有 _meta.payload 读取并校验", () => {
+    const values = { column: "level", values: ["P5", "P6", null] };
+    expect(deliverDimensionValues({ _meta: { payload: values } })).toEqual({
+      ok: true,
+      value: values,
+    });
+    expect(deliverDimensionValues({ structuredContent: values as never }).ok).toBe(false);
+    expect(deliverDimensionValues(textResult(JSON.stringify({ message: "无权访问" })))).toEqual({
+      ok: false,
+      error: "无权访问",
+    });
+  });
+
+  test("宿主上下文整体校验：维度目录、组织层级与可加指标随卡片下发，残缺即视为没有", () => {
+    const context = {
+      dimensions: [
+        { key: "level", title: "职级", scalar: "string", groupable: true, ordered_values: ["A"] },
+      ],
+      org_hierarchy: ["dept_l1", "dept_l2"],
+      membership_only: false,
+      org_directory: {
+        organizations: ["Org A"],
+        departments: [
+          {
+            department_id: "D1",
+            department_name: "研发部",
+            department_id_path: "/D1",
+            organization: "Org A",
+            parent_id: null,
+          },
+        ],
+      },
+      org_scope: { kind: "scoped", department_ids: ["D1"] },
+      available_metrics: [{ id: "headcount", title: "在职人数" }],
+    };
+    expect(widgetContextFrom({ _meta: { widget_context: context } })).toEqual(context as never);
+    expect(widgetContextFrom({ _meta: { widget_context: { dimensions: [{}] } } })).toBeNull();
+    expect(widgetContextFrom({ structuredContent: { widget_context: context } })).toBeNull();
+    expect(widgetContextFrom({})).toBeNull();
+  });
+
+  test("异常消息优先，空消息回退", () => {
+    expect(extractErrorMessage(new Error(" 超时 "), "默认")).toBe("超时");
+    expect(extractErrorMessage("  ", "默认")).toBe("默认");
+    expect(extractErrorMessage(null, "默认")).toBe("默认");
   });
 
   test("让 AI 助手调整：宿主支持消息时直接发送，否则复制紧凑上下文", async () => {
@@ -319,52 +338,4 @@ describe("crystal_actions", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(revoked).toEqual(["blob:csv"]);
   });
-});
-
-test("每次使用当前运行的受治理中文维度目录，包括未分组卡片与空目录", () => {
-  const dimensions = [{ key: "level", title: "职级", ordered_values: ["A", "B"] }];
-  const fromMeta = widgetDimensions({ _meta: { widget_context: { dimensions } } });
-  expect(fromMeta).toEqual(dimensions);
-  expect(sliceControls({ ...payload, columns: [] }, () => {}, fromMeta).dimensionOptions).toEqual(
-    dimensions,
-  );
-  expect(sliceControls(payload, () => {}, []).dimensionOptions).toEqual([]);
-  expect(widgetDimensions({ _meta: { widget_context: { dimensions: [{}, null] } } })).toEqual([]);
-});
-test("时间、同比环比、排序和条数直接传给重算工具，切换条件保留对比", () => {
-  const comparison = { kind: "mom" } as NonNullable<CrystalBoxPayload["comparison"]>;
-  const common = { run_id: "r", widget_token: "t" };
-  for (const kind of ["yoy", "mom"] as const)
-    expect(rerunArguments("r", { compare_to: kind }, "t")).toEqual({ ...common, compare_to: kind });
-  const clock = { kind: "range" as const, grain: "month" as const, from: "2026-01", to: "2026-03" };
-  expect(rerunArguments("r", { clock }, "t", comparison)).toEqual({
-    ...common,
-    clock,
-    compare_to: "mom",
-  });
-  expect(rerunArguments("r", { sort: ["-hc"], limit: 10 }, "t", comparison)).toEqual({
-    ...common,
-    sort: ["-hc"],
-    limit: 10,
-    compare_to: "mom",
-  });
-  expect(rerunArguments("r", { sort: [], limit: null }, "t")).toEqual({
-    ...common,
-    sort: [],
-    limit: null,
-  });
-  expect(
-    JSON.parse(JSON.stringify(rerunArguments("r", { compare_to: undefined }, "t", comparison))),
-  ).toEqual(common);
-});
-
-test("宿主按结果 run_id 重建整张卡片，避免沿用同一指标上一次的本地状态", async () => {
-  const keyedByRun = (source: string) =>
-    /<CrystalBoxCard\b[^>]*\bkey=\{state\.payload\.run_id\}/.test(source);
-  expect(keyedByRun("<CrystalBoxCard key={state.payload.run_id} />")).toBe(true);
-  expect(keyedByRun("<CrystalBoxCard key={state.payload.unit_id} />")).toBe(false);
-  expect(keyedByRun("<CrystalBoxCard payload={state.payload} />")).toBe(false);
-  expect(keyedByRun(await Bun.file(new URL("./crystal_widget.tsx", import.meta.url)).text())).toBe(
-    true,
-  );
 });

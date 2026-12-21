@@ -1,22 +1,30 @@
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
-import type { CompiledCrystalMatrix } from "../compiler/crystal_chart.ts";
+import type { CrystalDrillCell } from "../card_host.ts";
+import {
+  type CompiledCrystalMatrix,
+  HIDDEN_LABEL,
+  UNGROUPED_LABEL,
+} from "../compiler/crystal_chart.ts";
+import { scrollPane } from "../scene.ts";
+import type { OrgDrill } from "../view_edit.ts";
 import { drillCell, ValueCell } from "./ValueCell.tsx";
-import type { CrystalDrillCell } from "./CrystalBoxCard.tsx";
 
 export function MatrixStage({
   payload,
   matrix,
+  fill,
   onDrill,
-  drillableDimension,
+  orgDrill,
   onDrillGroup,
 }: {
   payload: CrystalBoxPayload;
   matrix: CompiledCrystalMatrix;
+  fill: boolean;
   onDrill?: (cell: CrystalDrillCell) => void;
-  drillableDimension?: { columnKey: string; nextTitle: string };
-  onDrillGroup?: (columnKey: string, value: string) => void;
+  orgDrill?: OrgDrill;
+  onDrillGroup?: (value: string) => void;
 }) {
   const [hover, setHover] = useState<string | null>(null);
   const { extent, signed } = useMemo(() => {
@@ -31,12 +39,9 @@ export function MatrixStage({
       }
     return { extent, signed };
   }, [matrix]);
-  const canDrillRow = Boolean(onDrillGroup && drillableDimension?.columnKey === matrix.rowDim.key);
+  const canDrillRow = Boolean(onDrillGroup && orgDrill?.column === matrix.rowDim.key);
   return (
-    <div
-      data-stage="matrix"
-      className="max-h-[28rem] overflow-auto rounded-lg border border-trans-10"
-    >
+    <div data-stage="matrix" className={`rounded-lg border border-trans-10 ${scrollPane(fill)}`}>
       <table
         onMouseLeave={() => setHover(null)}
         className="w-full border-collapse text-xs tabular-nums"
@@ -58,16 +63,19 @@ export function MatrixStage({
         </thead>
         <tbody>
           {matrix.rows.map((r) => (
-            <tr key={r.label} className="border-trans-10 border-t group/row hover:bg-trans-5">
+            <tr
+              key={r.label}
+              className="group/row border-trans-10 border-t hover:bg-surface-secondary"
+            >
               <td className="sticky left-0 bg-surface-primary group-hover/row:bg-surface-secondary px-3 py-1.5 text-left font-book text-primary">
                 {canDrillRow &&
-                drillableDimension &&
-                r.label !== "未分类" &&
-                r.label !== "已隐藏" ? (
+                orgDrill &&
+                r.label !== UNGROUPED_LABEL &&
+                r.label !== HIDDEN_LABEL ? (
                   <button
                     type="button"
-                    title={`下钻查看「${r.label}」下级${drillableDimension.nextTitle}`}
-                    onClick={() => onDrillGroup?.(matrix.rowDim.key, r.label)}
+                    title={`下钻查看「${r.label}」下级${orgDrill.next.title}`}
+                    onClick={() => onDrillGroup?.(r.label)}
                     className="group inline-flex cursor-pointer items-center gap-0.5 rounded-xs text-primary hover:text-interactive-base pa-focus"
                   >
                     <span>{r.label}</span>

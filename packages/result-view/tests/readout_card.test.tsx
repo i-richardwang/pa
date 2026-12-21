@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
+import { cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
 import { chartMarkerClass } from "../src/chart_config.ts";
 import type { ReadoutModel } from "../src/compiler/readout.ts";
 import { READOUT_RECORDS_ACTION, ReadoutCard } from "../src/components/ReadoutCard.tsx";
-import { cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
 
 const rows = (count: number) =>
   Array.from({ length: count }, (_, i) => ({
@@ -61,15 +61,38 @@ test("当期、对照与差值并排显示", async () => {
         color: "#3b6fdb",
         name: "2025 年",
         value: "1,000",
-        prior: "1,200",
-        delta: "−200",
+        compared: { reference: "1,200", diff: "−200", change: "−16.7%", sign: -1 },
       },
     ],
   });
   expect(html).toContain("−200");
   expect(html).toContain("1,200");
-  expect(html).not.toContain("text-positive");
-  expect(html).not.toContain("text-negative");
+  expect(html).toContain("(−16.7%)");
+  expect(html).toContain(chartMarkerClass("row"));
+  expect(html).toContain("background-color: #3b6fdb");
+  expect(html).toContain('data-delta-sign="-1"');
+  expect(html).toContain("text-chart-negative");
+  expect(html).not.toContain("text-chart-positive");
+});
+
+test("差值按方向着色：上升、下降与持平各用语义色", async () => {
+  const toneOf = async (sign: number) =>
+    (
+      await card({
+        header: "2026-07",
+        rows: [
+          {
+            series: 0,
+            name: "人数",
+            value: "1",
+            compared: { reference: "1", diff: "0", change: null, sign },
+          },
+        ],
+      })
+    ).match(/whitespace-nowrap (text-[a-z-]+)" data-delta-sign/)?.[1];
+  expect(await toneOf(1)).toBe("text-chart-positive");
+  expect(await toneOf(0)).toBe("text-primary");
+  expect(await toneOf(-1)).toBe("text-chart-negative");
 });
 
 test("只有钉住后才显示关闭按钮和可点击的行", async () => {
@@ -81,7 +104,7 @@ test("只有钉住后才显示关闭按钮和可点击的行", async () => {
   };
   const open = () => {};
   const hovering = await card(model, { onRowClick: open });
-  expect(hovering).toContain("点击钉住查看明细");
+  expect(hovering).toContain("点击固定读数后可查看明细");
   expect(hovering).not.toContain("关闭读数卡");
   expect(hovering).not.toContain("cursor-pointer");
 
@@ -96,18 +119,6 @@ test("没有明细的行不显示为可点击", async () => {
     { pinned: true, onRowClick: () => {} },
   );
   expect(html).not.toContain("cursor-pointer");
-});
-
-test("宿主判定无法查看明细时，行不显示为可点击", async () => {
-  const model: ReadoutModel = {
-    header: "2026-07",
-    rows: [
-      { series: 0, name: "敬业度得分", value: "4.0", point: { row: 3, column: "survey.q12" } },
-    ],
-  };
-  const props = { pinned: true, onRowClick: () => {} };
-  expect(await card(model, { ...props, canOpenRow: () => true })).toContain("cursor-pointer");
-  expect(await card(model, { ...props, canOpenRow: () => false })).not.toContain("cursor-pointer");
 });
 
 test("钉住的单行读数在分隔线下提供查看构成记录操作", () => {
@@ -143,7 +154,7 @@ test("钉住的多系列卡片用箭头标示可下钻的行，底部提示按�
   const points = [0, 1, 2].map((row) => ({ row, column: "headcount" }));
   const model = {
     header: "2026-07",
-    rows: rows(3).map((row, i) => ({ ...row, point: points[i] })),
+    rows: rows(3).map((row, i) => ({ ...row, ...(i !== 1 && { point: points[i] }) })),
   };
   const opened: unknown[] = [];
   const hovered: (number | null)[] = [];
@@ -154,7 +165,7 @@ test("钉住的多系列卡片用箭头标示可下钻的行，底部提示按�
     onRowClick: (point: unknown) => opened.push(point),
   };
   const { container, getByRole, queryByRole, getByText, rerender } = render(
-    <ReadoutCard {...props} pinned canOpenRow={(point) => point.row !== 1} />,
+    <ReadoutCard {...props} pinned />,
   );
   const hint = container.querySelector('[data-slot="readout-hint"]');
   expect(hint?.textContent).toBe("点击系列查看构成记录");
@@ -190,8 +201,9 @@ test("钉住的多系列卡片用箭头标示可下钻的行，底部提示按�
   expect(opened).toEqual([points[0], points[2]]);
   expect(hovered).toEqual([1, null]);
 
+  const bare = { ...model, rows: rows(3) };
   for (const pinned of [true, false]) {
-    rerender(<ReadoutCard {...props} pinned={pinned} canOpenRow={() => !pinned} />);
+    rerender(<ReadoutCard {...props} model={pinned ? bare : model} pinned={pinned} />);
     expect(container.querySelector(".lucide-chevron-right")).toBeNull();
     expect(container.querySelector('[data-slot="readout-hint"]')).toBeNull();
     expect(container.querySelector('[data-slot="readout-actions"]')).toBeNull();

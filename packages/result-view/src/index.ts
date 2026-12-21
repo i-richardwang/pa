@@ -5,18 +5,12 @@ export {
   type ThemePreference,
 } from "./theme/theme_store.ts";
 export { useDarkTheme } from "./theme/use_dark_theme.ts";
+export type { CardHost, CrystalDrillCell, ViewEditPatch } from "./card_host.ts";
+export { orgScopeLabel } from "./view_edit.ts";
 export { LoadingMark } from "./components/LoadingMark.tsx";
-export {
-  clockValue,
-  lastClockPoint,
-  shiftMonth,
-  trailingMonths,
-} from "./compiler/crystal_live.ts";
+export { clockSummary } from "./compiler/crystal_live.ts";
 export { formatMeasureValue, formatMeasureDelta } from "./compiler/format.ts";
-export {
-  CrystalBoxCard,
-  type CrystalDrillCell,
-} from "./components/CrystalBoxCard.tsx";
-export { clockSummary, TileCaliber } from "./components/CardHeader.tsx";
-export { CardPopup } from "./components/CardPopup.tsx";
+export { CrystalBoxCard } from "./components/CrystalBoxCard.tsx";
+export { TileCaliber } from "./components/CardHeader.tsx";
 export { ReaderCaliber } from "./components/CaliberDrawer.tsx";
+export { TRUST } from "./components/trust.ts";

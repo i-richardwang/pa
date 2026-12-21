@@ -1,7 +1,7 @@
 import type { CrystalBoxPayload, KernelCell, OutputColumn, Scalar } from "@pa/kernel/protocol";
 import { LockKeyhole } from "lucide-react";
 import { formatMeasureValue } from "../compiler/format.ts";
-import type { CrystalDrillCell } from "./CrystalBoxCard.tsx";
+import type { CrystalDrillCell } from "../card_host.ts";
 
 export const SUPPRESSED_TITLE = "样本量低于匿名保护阈值，已隐藏";
 export function ValueCell({

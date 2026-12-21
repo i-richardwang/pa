@@ -337,6 +337,9 @@ export class KernelService {
   listDimensionValues(...args: Parameters<typeof this.queries.listDimensionValues>) {
     return this.queries.listDimensionValues(...args);
   }
+  listCardDimensionValues(...args: Parameters<typeof this.queries.listCardDimensionValues>) {
+    return this.queries.listCardDimensionValues(...args);
+  }
   inspectRecords(...args: Parameters<typeof this.drilldown.inspectRecords>) {
     return this.drilldown.inspectRecords(...args);
   }

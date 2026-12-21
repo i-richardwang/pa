@@ -508,4 +508,144 @@ describe("AgentChatPanel 隐藏历史回复与会话切换隔离", () => {
     expect(receivedCards).toEqual([]);
     expect(view.queryByText(/迟到的污染文本/)).toBeNull();
   });
+
+  function Panel({ initialDraft }: { initialDraft: string }) {
+    const [sessionId, setSessionId] = React.useState<string | undefined>(undefined);
+    const [draft, setDraft] = React.useState(initialDraft);
+    return (
+      <AgentChatPanel
+        draft={draft}
+        handoff={null}
+        onCard={() => undefined}
+        onDraftChange={setDraft}
+        onHandoffClear={() => undefined}
+        onSessionChange={setSessionId}
+        sessionId={sessionId}
+      />
+    );
+  }
+  const renderPanel = (initialDraft: string) =>
+    rtl.render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <Panel initialDraft={initialDraft} />
+      </QueryClientProvider>,
+    );
+  const draftOf = (view: ReturnType<typeof renderPanel>) =>
+    (view.getByLabelText("向 AI 助手提问") as HTMLTextAreaElement).value;
+
+  test("停止生成后已发出的问题留在对话里，不回填输入框；会话确认前停止或真正失败才交还问题", async () => {
+    sessionsList = [];
+    sessionDetails = {};
+    const untilAborted = (signal?: AbortSignal) =>
+      new Promise<void>((_resolve, reject) => {
+        signal?.addEventListener("abort", () =>
+          reject(new DOMException("The operation was aborted.", "AbortError")),
+        );
+      });
+    streamImpl = (_request, opts) => {
+      opts.onEvent({ type: "session", session_id: "s_stopped", title: "新对话" });
+      opts.onEvent({ type: "text_delta", delta: "已生成的半句" });
+      return untilAborted(opts.signal);
+    };
+    const stopped = renderPanel("本月离职率是多少");
+    rtl.fireEvent.click(stopped.getByRole("button", { name: "发送" }));
+    expect(await stopped.findByText("已生成的半句")).toBeTruthy();
+    expect(draftOf(stopped)).toBe("");
+    await rtl.act(async () => {
+      rtl.fireEvent.click(stopped.getByRole("button", { name: "停止生成" }));
+    });
+    expect(await stopped.findByRole("button", { name: "发送" })).toBeTruthy();
+    expect(draftOf(stopped)).toBe("");
+    expect(stopped.getByText("本月离职率是多少")).toBeTruthy();
+    expect(stopped.getByText("已生成的半句")).toBeTruthy();
+    expect(stopped.queryByRole("alert")).toBeNull();
+    stopped.unmount();
+
+    // Stopped before the server acknowledged the conversation, the question is recorded nowhere.
+    streamImpl = (_request, opts) => untilAborted(opts.signal);
+    const early = renderPanel("本月离职率是多少");
+    rtl.fireEvent.click(early.getByRole("button", { name: "发送" }));
+    const stop = await early.findByRole("button", { name: "停止生成" });
+    await rtl.act(async () => {
+      rtl.fireEvent.click(stop);
+    });
+    expect(await early.findByRole("button", { name: "发送" })).toBeTruthy();
+    expect(draftOf(early)).toBe("本月离职率是多少");
+    expect(early.queryByRole("alert")).toBeNull();
+    early.unmount();
+
+    streamImpl = () => Promise.reject(new Error("上游模型不可用"));
+    const failed = renderPanel("本月离职率是多少");
+    await rtl.act(async () => {
+      rtl.fireEvent.click(failed.getByRole("button", { name: "发送" }));
+    });
+    expect(await failed.findByText(/上游模型不可用/)).toBeTruthy();
+    expect(draftOf(failed)).toBe("本月离职率是多少");
+  });
+
+  test("流式输出只在读者停在底部时跟随滚动：上翻后不再抢滚动，回到底部或再次发送后恢复", async () => {
+    sessionsList = [];
+    sessionDetails = {};
+    let emit: ((event: AgentEvent) => void) | undefined;
+    let finish: (() => void) | undefined;
+    streamImpl = (_request, opts) => {
+      emit = opts.onEvent;
+      return new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    };
+    const scrolled: Element[] = [];
+    const prototype = (globalThis as unknown as { Element: typeof Element }).Element.prototype;
+    const original = prototype.scrollIntoView;
+    prototype.scrollIntoView = function scrollIntoView(this: Element) {
+      scrolled.push(this);
+    };
+    try {
+      const view = renderPanel("第一问");
+      const delta = (text: string) =>
+        rtl.act(async () => {
+          emit?.({ type: "text_delta", delta: text });
+        });
+      rtl.fireEvent.click(view.getByRole("button", { name: "发送" }));
+      await delta("第一段");
+      const following = scrolled.length;
+      expect(following).toBeGreaterThan(0);
+
+      const viewport = view.container.querySelector<HTMLElement>(
+        '[data-slot="scroll-area-viewport"]',
+      )!;
+      const place = (scrollTop: number) => {
+        for (const [key, value] of Object.entries({
+          scrollHeight: 1000,
+          clientHeight: 200,
+          scrollTop,
+        }))
+          Object.defineProperty(viewport, key, { configurable: true, value });
+        rtl.fireEvent.scroll(viewport);
+      };
+      place(300);
+      await delta("读者上翻时到达的内容");
+      await delta("继续到达");
+      expect(scrolled.length).toBe(following);
+
+      // Within a short slack of the bottom the reader is following again.
+      place(760);
+      await delta("回到底部后到达");
+      expect(scrolled.length).toBe(following + 1);
+
+      place(0);
+      await rtl.act(async () => {
+        finish?.();
+      });
+      const settled = scrolled.length;
+      rtl.fireEvent.change(view.getByLabelText("向 AI 助手提问"), { target: { value: "第二问" } });
+      rtl.fireEvent.click(await view.findByRole("button", { name: "发送" }));
+      await delta("第二问的回答");
+      expect(scrolled.length).toBeGreaterThan(settled);
+    } finally {
+      prototype.scrollIntoView = original;
+    }
+  });
 });

@@ -22,12 +22,13 @@ export const OrgSelectionSchema = z.strictObject({
 });
 export type OrgSelection = z.infer<typeof OrgSelectionSchema>;
 
+export const ScopedOrgScopeSchema = OrgSelectionSchema.extend({ kind: z.literal("scoped") });
+export type ScopedOrgScope = z.infer<typeof ScopedOrgScopeSchema>;
 export const OrgScopeSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("all") }),
-  OrgSelectionSchema.extend({ kind: z.literal("scoped") }),
+  ScopedOrgScopeSchema,
 ]);
 export type OrgScope = z.infer<typeof OrgScopeSchema>;
-export type ScopedOrgScope = Extract<OrgScope, { kind: "scoped" }>;
 
 export const AuthorizationGrantSchema = z.strictObject({
   role: RoleSchema,

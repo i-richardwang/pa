@@ -29,8 +29,6 @@ export const queryKeys = {
   personalMetrics: ["personal-metrics"] as const,
   metric: (id: string, version?: string) => ["units", id, version] as const,
   officialViews: ["official-views"] as const,
-  dimensionValues: (sourceIds: readonly string[], column: string, orgKey: string) =>
-    ["dimension-values", [...sourceIds].sort().join(","), column, orgKey] as const,
   workspace: ["workspace"] as const,
   orgDirectory: ["org-directory"] as const,
   card: (runId: string) => ["card", runId] as const,

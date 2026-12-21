@@ -262,6 +262,8 @@ export const QueryComparisonSchema = z.strictObject({
   overall_delta: z.array(QueryComparisonDeltaSchema).optional(),
   suppressed_delta_count: z.number().int().nonnegative(),
   truncated: z.boolean().optional(),
+  /** The `compare_to` slice of a `peer` comparison, kept so an edited card can be compared again. */
+  slice: z.record(z.string(), z.unknown()).optional(),
 });
 export type QueryComparison = z.infer<typeof QueryComparisonSchema>;
 export type QueryComparisonKind = QueryComparison["kind"];
@@ -300,6 +302,13 @@ export const BaselineComparisonSchema: z.ZodType<BaselineComparison> = z.strictO
   baseline: CrystalBoxPayloadSchema,
   comparison: QueryComparisonSchema,
 });
+
+/** Candidate filter values of one column of a card, as the card UI receives them. */
+export const DimensionValuesSchema = z.strictObject({
+  column: z.string(),
+  values: z.array(scalar),
+});
+export type DimensionValues = z.infer<typeof DimensionValuesSchema>;
 
 export const CsvExportResultSchema: z.ZodType<CsvExportResult> = z.strictObject({
   run_id: z.string().min(1),

@@ -1,6 +1,7 @@
 import { pinIntentBadge } from "../units/units_model";
 import {
   classifyPinIntent,
+  OrgScopeSchema,
   pinsForIntent,
   type RelativeClockSpec,
   type SaveIntent,
@@ -17,6 +18,7 @@ import type {
   ResolvedPins,
   Scalar,
 } from "@pa/kernel/protocol";
+import type { CardLaunch } from "#/queries";
 
 export type StudioSearch = {
   run?: string;
@@ -73,6 +75,72 @@ export function parseMetricsParam(raw: string | undefined): string[] {
   return ids;
 }
 
+/** What a Studio address asks to be shown; one address names one target. */
+export type StudioTarget =
+  | { kind: "run"; id: string; org: OrgScope | null }
+  | { kind: "view" | "unit" | "artifact" | "fork"; id: string }
+  | { kind: "metrics"; ids: string[] };
+
+export function studioTarget(
+  search: StudioSearch,
+): StudioTarget | { kind: "invalid"; message: string } | null {
+  if (search.run) {
+    if (!search.scope) return { kind: "run", id: search.run, org: null };
+    try {
+      const org = OrgScopeSchema.parse(JSON.parse(decodeURIComponent(search.scope)));
+      return { kind: "run", id: search.run, org };
+    } catch {
+      return { kind: "invalid", message: "组织范围无效" };
+    }
+  }
+  if (search.artifact) return { kind: "artifact", id: search.artifact };
+  if (search.view) return { kind: "view", id: search.view };
+  const ids = parseMetricsParam(search.metrics);
+  if (ids.length > 0) return { kind: "metrics", ids };
+  if (search.unit) return { kind: "unit", id: search.unit };
+  if (search.fork) return { kind: "fork", id: search.fork };
+  return null;
+}
+
+/** Identity of a target: Studio never launches the address it is already showing. */
+export function targetKey(target: StudioTarget): string {
+  return `${target.kind}:${target.kind === "metrics" ? target.ids.join(",") : target.id}`;
+}
+
+/** The address of a target; the open conversation stays in it. */
+export function targetSearch(target: StudioTarget, session: string | undefined): StudioSearch {
+  const kept = session ? { session } : {};
+  if (target.kind === "metrics") return { ...kept, metrics: target.ids.join(",") };
+  if (target.kind !== "run") return { ...kept, [target.kind]: target.id };
+  return {
+    ...kept,
+    run: target.id,
+    ...(target.org?.kind === "scoped" && {
+      scope: encodeURIComponent(JSON.stringify(target.org)),
+    }),
+  };
+}
+
+/** The request that opens a target's card under an organization narrowing. */
+export function cardLaunch(target: StudioTarget, org: OrgScope | null): CardLaunch {
+  const narrowed = org?.kind === "scoped" ? { org_override: org } : {};
+  switch (target.kind) {
+    case "run":
+      return { kind: "run", run_id: target.id };
+    case "artifact":
+      return { kind: "artifact", input: { artifact_id: target.id, ...narrowed } };
+    case "view":
+      return { kind: "query", input: { from: target.id, ...narrowed } };
+    case "metrics":
+      return {
+        kind: "query",
+        input: { metrics: target.ids.map((unit_id) => ({ unit_id })), ...narrowed },
+      };
+    default:
+      return { kind: "query", input: { metrics: [target.id], ...narrowed } };
+  }
+}
+
 export function groupUnitsByDomain<T extends WorkspaceUnit>(
   units: readonly T[],
 ): { domain: string; units: T[] }[] {
@@ -101,16 +169,6 @@ export function filterOfficialViews(
       .toLowerCase()
       .includes(needle),
   );
-}
-
-export function orgOverrideLabel(scope: OrgScope | null): string {
-  if (scope?.kind !== "scoped") return "全部可见组织";
-  const orgs = scope.organizations ?? [];
-  const depts = scope.department_ids ?? [];
-  const total = orgs.length + depts.length;
-  if (total === 0) return "全部可见组织";
-  if (orgs.length === 1 && depts.length === 0) return orgs[0]!;
-  return `已选 ${total} 个组织范围`;
 }
 
 export type ChatTool = { call_id: string; title: string; status: AgentToolStatus };

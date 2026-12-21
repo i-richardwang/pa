@@ -1,92 +1,106 @@
-import { WidgetControls } from "./WidgetControls.tsx";
 import "./widget.css";
 import {
+  type CardHostContext,
   type CrystalAgentHandoff,
-  type BaselineComparison,
   type CrystalBoxPayload,
   CrystalBoxPayloadSchema,
 } from "@pa/kernel/protocol";
-import { applyDocumentTheme, CrystalBoxCard } from "@pa/result-view";
+import {
+  applyDocumentTheme,
+  type CardHost,
+  CrystalBoxCard,
+  type ViewEditPatch,
+} from "@pa/result-view";
 import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  type CardEdit,
-  widgetDimensions,
+  cardArguments,
   crystalToolError,
+  type Delivered,
   deliverBaseline,
   deliverCard,
   deliverCsv,
+  deliverDimensionValues,
+  extractErrorMessage,
   handOffToAgent,
-  rerunArguments,
   saveCsv,
-  sliceControls,
+  widgetContextFrom,
   widgetTokenFrom,
 } from "./crystal_actions.ts";
 import {
   connectHostShell,
   createHostApp,
   createHostStore,
-  toggleFullscreen,
   HOST_SHELL_INITIAL,
   type HostShellState,
   safeAreaPaddingStyle,
+  toggleFullscreen,
 } from "./host_shell.ts";
 import { createRequestCoordinator, isAbortError } from "./request_coordinator.ts";
-import { extractErrorMessage } from "./result_delivery.ts";
 
 const SILENT_STATUS = "中间查询已完成（静默模式，未展开卡片）";
 const WAITING_STATUS = "等待分析结果…";
 const EXPORTING_NOTICE = "正在导出 CSV…";
 const NOTICE_MS = 4000;
 
-type BaselineState = {
-  runId: string;
-  open: boolean;
-  data: BaselineComparison | null;
-  loading: boolean;
-  error: string | null;
-};
-
 type CrystalWidgetState = HostShellState & {
   payload: CrystalBoxPayload | null;
-  knownDimensions: ReturnType<typeof widgetDimensions>;
+  context: CardHostContext | null;
   widgetToken: string | null;
+  /** Counts the results the conversation delivered; an edit of the card on screen keeps it. */
+  delivery: number;
   status: string;
   error: string | null;
   busy: boolean;
   actionError: string | null;
   actionNotice: string | null;
-  baseline: BaselineState | null;
 };
 
 const CARD_RESET = {
-  knownDimensions: undefined,
+  context: null,
   widgetToken: null,
   busy: false,
   actionError: null,
   actionNotice: null,
-  baseline: null,
 } satisfies Partial<CrystalWidgetState>;
 
 const store = createHostStore<CrystalWidgetState>({
   ...HOST_SHELL_INITIAL,
   payload: null,
+  delivery: 0,
   status: WAITING_STATUS,
   error: null,
   ...CARD_RESET,
 });
 const app = createHostApp("PA 分析结果");
 const rerunRequests = createRequestCoordinator();
-const baselineRequests = createRequestCoordinator();
 const exportRequests = createRequestCoordinator();
-const cardRequests = [rerunRequests, baselineRequests, exportRequests];
+const cardRequests = [rerunRequests, exportRequests];
 
 /** Drops every in-flight request bound to the card on screen, before it is replaced. */
 function invalidateCardRequests(): void {
   for (const requests of cardRequests) requests.invalidate();
 }
 
-async function rerunCard(edit: CardEdit): Promise<void> {
+/** Calls an app tool for the card on screen; a failed delivery rejects with its message. */
+async function callCardTool<T>(
+  name: string,
+  deliver: (result: Awaited<ReturnType<typeof app.callServerTool>>) => Delivered<T>,
+  signal: AbortSignal,
+  extra?: Record<string, unknown>,
+): Promise<T> {
+  const { payload, widgetToken } = store.get();
+  if (!payload) throw new Error("卡片已不在当前页面。");
+  const result = await app.callServerTool(
+    { name, arguments: cardArguments(payload.run_id, widgetToken, extra) },
+    { signal },
+  );
+  const delivered = deliver(result);
+  if (!delivered.ok) throw new Error(delivered.error);
+  return delivered.value;
+}
+
+async function rerunCard(patch: ViewEditPatch): Promise<void> {
   const { payload, widgetToken } = store.get();
   if (!payload) return;
   const handle = rerunRequests.begin();
@@ -94,10 +108,7 @@ async function rerunCard(edit: CardEdit): Promise<void> {
   store.set({ busy: true, actionError: null, actionNotice: null });
   try {
     const result = await app.callServerTool(
-      {
-        name: "rerun_card",
-        arguments: rerunArguments(payload.run_id, edit, widgetToken, payload.comparison),
-      },
+      { name: "rerun_card", arguments: cardArguments(payload.run_id, widgetToken, { ...patch }) },
       { signal: handle.signal },
     );
     if (!rerunRequests.isCurrent(handle)) return;
@@ -106,12 +117,11 @@ async function rerunCard(edit: CardEdit): Promise<void> {
       store.set({ busy: false, actionError: card.error });
       return;
     }
-    baselineRequests.invalidate();
     exportRequests.invalidate();
     store.set({
       ...CARD_RESET,
-      knownDimensions: widgetDimensions(result),
       payload: card.value,
+      context: widgetContextFrom(result),
       widgetToken: widgetTokenFrom(result),
     });
   } catch (error) {
@@ -120,74 +130,19 @@ async function rerunCard(edit: CardEdit): Promise<void> {
   }
 }
 
-async function fetchBaseline(runId: string): Promise<void> {
-  const { widgetToken } = store.get();
-  const handle = baselineRequests.begin();
-  if (!handle) return;
-  store.set({ baseline: { runId, open: true, data: null, loading: true, error: null } });
-  const settle = (patch: Pick<BaselineState, "data" | "error">) =>
-    store.set((current) =>
-      current.baseline?.runId === runId
-        ? { baseline: { ...current.baseline, ...patch, loading: false } }
-        : {},
-    );
-  try {
-    const result = await app.callServerTool(
-      {
-        name: "compare_baseline",
-        arguments: { run_id: runId, ...(widgetToken && { widget_token: widgetToken }) },
-      },
-      { signal: handle.signal },
-    );
-    if (!baselineRequests.isCurrent(handle)) return;
-    const delivered = deliverBaseline(result);
-    settle(
-      delivered.ok
-        ? { data: delivered.value, error: null }
-        : { data: null, error: delivered.error },
-    );
-  } catch (error) {
-    if (isAbortError(error, handle.signal) || !baselineRequests.isCurrent(handle)) return;
-    settle({ data: null, error: extractErrorMessage(error, "无法运行官方基线。") });
-  }
-}
-
-function toggleBaseline(): void {
-  const { payload, baseline } = store.get();
-  if (!payload) return;
-  if (baseline?.open) {
-    baselineRequests.invalidate();
-    store.set({ baseline: { ...baseline, open: false, loading: false } });
-  } else if (baseline?.runId === payload.run_id && baseline.data) {
-    store.set({ baseline: { ...baseline, open: true } });
-  } else {
-    void fetchBaseline(payload.run_id);
-  }
-}
-
 async function exportCsv(): Promise<void> {
-  const { payload, widgetToken } = store.get();
-  if (!payload) return;
   const handle = exportRequests.begin();
   if (!handle) return;
   store.set({ actionError: null, actionNotice: EXPORTING_NOTICE });
   try {
-    const result = await app.callServerTool(
-      {
-        name: "export_csv",
-        arguments: { run_id: payload.run_id, ...(widgetToken && { widget_token: widgetToken }) },
-      },
-      { signal: handle.signal },
-    );
+    const csv = await callCardTool("export_csv", deliverCsv, handle.signal);
     if (!exportRequests.isCurrent(handle)) return;
-    const csv = deliverCsv(result);
-    if (!csv.ok) throw new Error(csv.error);
-    const delivery = await saveCsv(app, csv.value, { document, url: URL });
+    const delivery = await saveCsv(app, csv, { document, url: URL });
     if (exportRequests.isCurrent(handle))
       store.set({
         actionNotice:
           delivery === "host"
-            ? `已导出 ${csv.value.filename}`
+            ? `已导出 ${csv.filename}`
             : "已请求浏览器下载，若沙盒拦截请在 PA Web 控制台导出。",
       });
   } catch (error) {
@@ -222,7 +177,6 @@ function connectCrystalHost(): void {
         busy: true,
         actionError: null,
         actionNotice: null,
-        baseline: null,
         error: null,
         status: "正在加载分析结果…",
       });
@@ -244,14 +198,15 @@ function connectCrystalHost(): void {
         store.set({ ...CARD_RESET, payload: null, error: message, status: message });
         return;
       }
-      store.set({
+      store.set((current) => ({
         ...CARD_RESET,
-        knownDimensions: widgetDimensions(params),
         payload: parsed.data,
+        context: widgetContextFrom(params),
         widgetToken: widgetTokenFrom(params),
+        delivery: current.delivery + 1,
         error: null,
         status: "",
-      });
+      }));
     },
     onToolCancelled: () => {
       store.set({ busy: false, error: null, status: "分析已取消。" });
@@ -260,6 +215,39 @@ function connectCrystalHost(): void {
       store.set({ ...CARD_RESET, payload: null, error: message, status: message });
     },
   });
+}
+
+/**
+ * The card's host inside an MCP client. Real-name drilldown belongs to the web console alone, so
+ * this host lends none of `drilldown`, `saveView`, `pinToBoard` or `crystallize`.
+ */
+function cardHost(state: CrystalWidgetState): CardHost {
+  const context = state.context;
+  return {
+    edit: (patch) => void rerunCard(patch),
+    busy: state.busy,
+    feedback: {
+      error: state.actionError,
+      notice: state.actionNotice,
+      dismiss: () => store.set({ actionError: null }),
+    },
+    dimensions: context?.dimensions,
+    orgHierarchy: context?.org_hierarchy,
+    membershipOnly: context?.membership_only,
+    orgDirectory: context?.org_directory,
+    orgScope: context?.org_scope,
+    availableMetrics: context?.available_metrics,
+    listDimensionValues: async (column, signal) =>
+      (await callCardTool("list_dimension_values", deliverDimensionValues, signal, { column }))
+        .values,
+    compareBaseline: (signal) => callCardTool("compare_baseline", deliverBaseline, signal),
+    exportCsv: () => void exportCsv(),
+    handoff: (handoff) => void askAgent(handoff),
+    fullscreen: {
+      active: state.displayMode === "fullscreen",
+      toggle: state.canFullscreen ? () => void toggleFullscreen(app, store) : undefined,
+    },
+  };
 }
 
 function HostedCrystalWidget() {
@@ -274,15 +262,16 @@ function HostedCrystalWidget() {
     );
     return () => clearTimeout(timer);
   }, [notice]);
-  const baseline = state.baseline?.open ? state.baseline : null;
 
-  const frame = fullscreen ? "mx-auto w-full max-w-5xl p-4" : "";
   const dims = state.containerDimensions;
+  const maxHeight = dims && ("height" in dims ? dims.height : dims.maxHeight);
+  const frame = fullscreen ? "mx-auto h-dvh w-full max-w-5xl overflow-auto p-4" : "";
   const style = {
     ...safeAreaPaddingStyle(state.safeAreaInsets),
     maxWidth: dims && ("width" in dims ? dims.width : dims.maxWidth),
-    maxHeight: dims && ("height" in dims ? dims.height : dims.maxHeight),
-    overflow: dims ? "auto" : undefined,
+    maxHeight,
+    // 只有宿主限定了高度才需要内部滚动；仅限定宽度时卡片按内容自然撑高。
+    overflow: maxHeight === undefined ? undefined : "auto",
   } as const;
   if (!state.payload)
     return (
@@ -301,30 +290,7 @@ function HostedCrystalWidget() {
     );
   return (
     <div className={frame} style={style}>
-      {/* Real-name drilldown belongs strictly to the Web Console; omit onDrilldown in the MCP widget. */}
-      <CrystalBoxCard
-        key={state.payload.run_id}
-        payload={state.payload}
-        {...sliceControls(state.payload, rerunCard, state.knownDimensions)}
-        fullscreen={fullscreen}
-        onToggleFullscreen={
-          state.canFullscreen ? () => void toggleFullscreen(app, store) : undefined
-        }
-        clockControl={
-          <WidgetControls payload={state.payload} busy={state.busy} rerun={rerunCard} />
-        }
-        onEditParam={(name, value) => void rerunCard({ params: { [name]: value } })}
-        busy={state.busy}
-        actionError={state.actionError}
-        onDismissActionError={() => store.set({ actionError: null })}
-        actionNotice={state.actionNotice}
-        baseline={baseline?.data}
-        baselineLoading={baseline?.loading}
-        baselineError={baseline?.error}
-        onCompareBaseline={toggleBaseline}
-        onExportCsv={() => void exportCsv()}
-        onAskAgent={(handoff) => void askAgent(handoff)}
-      />
+      <CrystalBoxCard key={state.delivery} payload={state.payload} host={cardHost(state)} />
     </div>
   );
 }

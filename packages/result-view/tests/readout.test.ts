@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildCartesianChart } from "../src/chart_config.ts";
 import { formatMeasureValue, formatMeasureDelta } from "../src/compiler/format.ts";
 import { readoutModel } from "../src/compiler/readout.ts";
+import type { ChartModel, ChartSeries } from "../src/components/ViewModels.ts";
 
 test("库存与流量保留小数，比率、百分点和相对变化采用统一符号", () => {
   for (const quantity of ["stock", "flow"] as const) {
@@ -49,24 +49,28 @@ test("四舍五入为零的数值与差值不带正负号", () => {
   );
 });
 
+const reading = (extra: Partial<ChartSeries> = {}): ChartSeries => ({
+  name: "人数",
+  color: "#3564cf",
+  quantity: "stock",
+  axis: 0,
+  mark: "line",
+  values: [1065.17, null, 900],
+  ...extra,
+});
+
 test("读数区分缺失、保护与未满期，并仅允许真实取值下钻", () => {
-  const chart = buildCartesianChart({
+  const chart: ChartModel = {
     form: "line",
+    layout: "cartesian",
     categories: ["A", "B", "C"],
     censored: ["C"],
-    rows: [{ n: 1065.17 }, { n: null }, { n: 900 }],
-    sourceRows: [{ row: 7 }, { row: 1 }, { row: 2 }],
-    series: [
-      {
-        name: "人数",
-        column: "count",
-        key: "n",
-        axis: 0,
-        quantity: "stock",
-        suppressed: [false, false, true],
-      },
-    ],
-  });
+    axes: [{ title: "人数" }],
+    series: [reading({ suppressed: [false, false, true] })],
+    records: {
+      points: [[{ row: 7, column: "count" }, null, { row: 2, column: "count" }]],
+    },
+  };
   const row = readoutModel(chart, 0).rows[0]!;
   assert.equal(row.value, "1,065.17");
   assert.deepEqual(row.point, { row: 7, column: "count" });
@@ -75,4 +79,37 @@ test("读数区分缺失、保护与未满期，并仅允许真实取值下钻",
   assert.match(readoutModel(chart, 2).header, /未满期/);
   assert.equal(readoutModel(chart, 2).rows[0]?.value, "已隐藏");
   assert.equal(readoutModel(chart, 2).rows[0]?.point, undefined);
+});
+
+test("对比读数只列当期系列，并携带对照值、差值、相对变化与方向", () => {
+  const delta = (diff: number, reference_value: number) =>
+    ({ quantity: "stock", diff, pct_change: diff / reference_value, reference_value }) as never;
+  const chart: ChartModel = {
+    form: "line",
+    layout: "cartesian",
+    categories: ["A", "B", "C"],
+    axes: [{ title: "人数" }],
+    comparison: { current: "2026-11", reference: "2025-11" },
+    series: [
+      reading({
+        values: [1100, 900, 500],
+        deltas: [delta(100, 1000), delta(-100, 1000), undefined],
+      }),
+      reading({ name: "2025-11", values: [1000, 1000, null], pair: 0 }),
+    ],
+  };
+  const rows = [0, 1, 2].map((i) => readoutModel(chart, i).rows);
+  assert.deepEqual(
+    rows.map((r) => r.length),
+    [1, 1, 1],
+  );
+  assert.deepEqual(rows[0]![0]!.compared, {
+    reference: "1,000",
+    diff: "+100",
+    change: "+10%",
+    sign: 1,
+  });
+  assert.equal(rows[1]![0]!.compared?.sign, -1);
+  assert.equal(rows[1]![0]!.compared?.diff, "−100");
+  assert.deepEqual(rows[2]![0]!.compared, { reference: "—", diff: "—", change: null, sign: 0 });
 });

@@ -38,17 +38,31 @@ function Marker({ color, sole }: { color?: string; sole: boolean }) {
   );
 }
 
+const SIGN_TONE = ["text-chart-negative", "text-primary", "text-chart-positive"] as const;
+
 function ComparisonReading({ row }: { row: ReadoutRow }) {
+  const compared = row.compared!;
   return (
-    <div className="py-1 text-xs">
-      <span className="text-secondary">{row.name}</span>
-      <div className="mt-1 grid grid-cols-3 gap-3 text-right text-2xs tabular-nums">
-        {["当期", "对照", "差值"].map((label, i) => (
-          <div key={label} className="whitespace-nowrap">
-            <span className="block text-secondary">{label}</span>
-            {[row.value, row.prior, row.delta][i]}
-          </div>
-        ))}
+    <div className="grid grid-cols-[12px_1fr] gap-x-1.5 py-1 text-xs">
+      <Marker color={row.color} sole={false} />
+      <span className="truncate text-secondary">{row.name}</span>
+      <div className="col-start-2 mt-1 grid grid-cols-3 gap-3 text-right text-2xs tabular-nums">
+        <div className="whitespace-nowrap">
+          <span className="block text-secondary">当期</span>
+          {row.value}
+        </div>
+        <div className="whitespace-nowrap">
+          <span className="block text-secondary">对照</span>
+          {compared.reference}
+        </div>
+        <div
+          className={`whitespace-nowrap ${SIGN_TONE[compared.sign + 1]}`}
+          data-delta-sign={compared.sign}
+        >
+          <span className="block text-secondary">差值</span>
+          {compared.diff}
+          {compared.change && <span className="ml-1">({compared.change})</span>}
+        </div>
       </div>
     </div>
   );
@@ -86,7 +100,6 @@ export function ReadoutCard({
   onClose,
   onRowHover,
   onRowClick,
-  canOpenRow,
 }: {
   model: ReadoutModel;
   dark: boolean;
@@ -94,7 +107,6 @@ export function ReadoutCard({
   onClose?: () => void;
   onRowHover?: (series: number | null) => void;
   onRowClick?: (point: ChartRecordPoint) => void;
-  canOpenRow?: (point: ChartRecordPoint) => boolean;
 }) {
   const columns = columnCount(model.rows.length);
   const sole = model.rows.length === 1;
@@ -104,7 +116,7 @@ export function ReadoutCard({
     const count = seenNames.get(baseKey) ?? 0;
     seenNames.set(baseKey, count + 1);
     const point = row.point;
-    const openable = pinned && point && onRowClick && (canOpenRow?.(point) ?? true);
+    const openable = pinned && point && onRowClick;
     return {
       key: count === 0 ? baseKey : `${baseKey}#${count}`,
       row: {
@@ -143,14 +155,13 @@ export function ReadoutCard({
       <div className="flex flex-col divide-y-0.5 divide-trans-15">
         <div className={`flex flex-col px-4 py-2 ${COLUMN_GRID[columns - 1]}`.trim()}>
           {rows.map(({ key, row, open }) => {
-            const body =
-              row.prior !== undefined ? (
-                <ComparisonReading row={row} />
-              ) : sole ? (
-                <SoleRow row={row} />
-              ) : (
-                <SeriesRow row={row} />
-              );
+            const body = row.compared ? (
+              <ComparisonReading row={row} />
+            ) : sole ? (
+              <SoleRow row={row} />
+            ) : (
+              <SeriesRow row={row} />
+            );
             if (!pinned) {
               return (
                 <div key={key} title={row.suppressed ? SUPPRESSED_TITLE : undefined}>
@@ -196,11 +207,9 @@ export function ReadoutCard({
             );
           })}
         </div>
-        {!pinned &&
-          onRowClick &&
-          model.rows.some((row) => row.point && (canOpenRow?.(row.point) ?? true)) && (
-            <p className="px-4 py-2 text-2xs text-secondary">点击钉住查看明细</p>
-          )}
+        {!pinned && onRowClick && model.rows.some((row) => row.point) && (
+          <p className="px-4 py-2 text-2xs text-secondary">点击固定读数后可查看明细</p>
+        )}
         {showHint && (
           <div
             id={hintId}

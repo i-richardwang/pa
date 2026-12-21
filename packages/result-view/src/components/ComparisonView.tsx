@@ -29,7 +29,7 @@ export function DiffBanner({
   const id = useId();
   const changes = diff?.changed ? diff.changes : [];
   return (
-    <section className="rounded-lg bg-blue-weaker px-3 py-2 text-blue-strong text-xs">
+    <section className="shrink-0 rounded-lg bg-blue-weaker px-3 py-2 text-blue-strong text-xs">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <p className="min-w-0">{diff?.changed ? diff.summary : "基于官方口径派生"}</p>
         <div className="flex shrink-0 items-center gap-3">
@@ -204,14 +204,21 @@ export function ComparisonPanel({
   comparison: QueryComparison;
 }) {
   const title = comparisonTitles[c.kind];
+  const [open, setOpen] = useState(!c.comparable);
+  const id = useId();
   return (
-    <details
-      open={!c.comparable}
+    <section
       aria-label={title}
       data-comparison={c.kind}
-      className="space-y-2 rounded-lg border border-trans-10 px-3 py-2 text-xs"
+      className="shrink-0 space-y-2 rounded-lg border border-trans-10 px-3 py-2 text-xs"
     >
-      <summary className="cursor-pointer space-x-2 text-secondary pa-focus">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen(!open)}
+        className="flex w-full cursor-pointer flex-wrap items-center gap-x-2 text-left text-secondary pa-focus"
+      >
         <strong className="font-book text-primary">{title}</strong>
         <span>
           {c.current_label} − {c.reference_label}
@@ -220,9 +227,16 @@ export function ComparisonPanel({
           对照 {c.reference_row_count} 行
           {c.reference_publication_version && ` · 版本 ${c.reference_publication_version}`}
         </span>
-      </summary>
-      <ComparisonTable payload={payload} comparison={c} />
-    </details>
+        <ChevronDown
+          className={`ml-auto size-3.5 transition-transform ${open ? "rotate-180" : ""}`}
+        />
+      </button>
+      {open && (
+        <div id={id} className="space-y-2">
+          <ComparisonTable payload={payload} comparison={c} />
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -244,7 +258,7 @@ export function BaselinePanel({
       id={id}
       aria-label="官方基线对比"
       data-baseline="panel"
-      className="space-y-2 rounded-lg border border-trans-10 px-3 py-2 text-xs"
+      className="shrink-0 space-y-2 rounded-lg border border-trans-10 px-3 py-2 text-xs"
     >
       {baseline && (
         <p className="flex flex-wrap items-center gap-x-1.5 text-secondary">

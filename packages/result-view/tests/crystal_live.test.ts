@@ -7,9 +7,10 @@ import {
   lastClockPoint,
   parseClockText,
   parseParamText,
+  anchorMonth,
   shiftMonth,
   trailingMonths,
-  trendAnchor,
+  yearToDate,
 } from "../src/compiler/crystal_live.ts";
 
 const view = (clock: CrystalBoxPayload["clock"], clock_points: string[]) =>
@@ -30,14 +31,20 @@ test("单点与最新时点按最后观察月展开为近 N 月区间，跨年�
     to: "2026-03",
     grain: "month",
   });
-  assert.equal(trendAnchor(view({ kind: "point", at: "2026-11" }, ["2026-11"])), "2026-11");
-  assert.equal(trendAnchor(view({ kind: "latest" }, ["2026-10-31"])), "2026-10");
-  assert.equal(trendAnchor(view({ kind: "point", at: "2026-11" }, [])), "2026-11");
-  assert.equal(trendAnchor(view({ kind: "latest" }, [])), undefined);
+  assert.equal(anchorMonth(view({ kind: "point", at: "2026-11" }, ["2026-11"])), "2026-11");
+  assert.equal(anchorMonth(view({ kind: "latest" }, ["2026-10-31"])), "2026-10");
+  assert.equal(anchorMonth(view({ kind: "point", at: "2026-11" }, [])), "2026-11");
+  assert.equal(anchorMonth(view({ kind: "latest" }, [])), undefined);
   assert.equal(
-    trendAnchor(view({ kind: "range", from: "2026-01", to: "2026-03", grain: "month" }, [])),
-    undefined,
+    anchorMonth(view({ kind: "range", from: "2026-01", to: "2026-03", grain: "month" }, [])),
+    "2026-03",
   );
+  assert.deepEqual(yearToDate("2026-11"), {
+    kind: "range",
+    from: "2026-01",
+    to: "2026-11",
+    grain: "month",
+  });
 });
 
 test("区间与序列折回最后一个已解析时点，胶囊文案不重复“观察时点”前缀", () => {
@@ -67,6 +74,8 @@ test("观察时点与参数输入先修剪再校验，非法输入返回中文�
   assert.deepEqual(parseClockText("最新"), { ok: true, value: { kind: "latest" } });
   for (const bad of ["", "   ", "2026-13", "2026-11..2026-06", "next week"])
     assert.equal(parseClockText(bad).ok, false, bad);
+  assert.deepEqual(parseClockText("2026-11 至 2026-06"), { ok: false, hint: "起点不能晚于终点" });
+  assert.deepEqual(parseClockText(" "), { ok: false, hint: "请输入观察时点" });
 
   const def = (type: "year" | "boolean" | "number_list" | "string" | "dimensions") => ({
     name: "p",

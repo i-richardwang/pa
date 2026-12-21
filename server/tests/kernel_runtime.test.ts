@@ -1324,6 +1324,7 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
       "compare_baseline",
       "define_metric",
       "export_csv",
+      "list_dimension_values",
       "lookup",
       "query",
       "rerun_card",
@@ -1332,7 +1333,7 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
     assert.equal(tools.has("inspect_records"), false);
     for (const tool of tools.values())
       assert.equal((tool.inputSchema as { type: string }).type, "object");
-    for (const name of ["rerun_card", "compare_baseline", "export_csv"]) {
+    for (const name of ["rerun_card", "compare_baseline", "export_csv", "list_dimension_values"]) {
       const meta = tools.get(name)?._meta as Record<string, unknown>;
       assert.equal(meta["openai/widgetAccessible"], true, name);
       assert.deepEqual(meta.ui, { visibility: ["app"] }, name);

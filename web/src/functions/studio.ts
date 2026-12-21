@@ -22,7 +22,7 @@ import {
   certifyInput,
   artifactRunInput,
   crystallizeInput,
-  dimensionValuesInput,
+  cardDimensionValuesInput,
   inspectRecordsInput,
   rerunCardInput,
   saveArtifactInput,
@@ -65,11 +65,12 @@ export const listOfficialViewsFn = createServerFn({ method: "GET" })
     return wire(await runtime.kernel.listOfficialViews(principal));
   });
 
-export const listDimensionValuesFn = createServerFn({ method: "POST" })
-  .validator(validate(dimensionValuesInput))
+/** Candidate values of one filter column, bound to a card and the organization scope it ran under. */
+export const listCardDimensionValuesFn = createServerFn({ method: "POST" })
+  .validator(validate(cardDimensionValuesInput))
   .handler(async ({ data }): Promise<Wire<Scalar[]>> => {
     const { runtime, principal, envelope } = await access();
-    return wire(await runtime.kernel.listDimensionValues(principal, data, undefined, envelope));
+    return wire(await runtime.kernel.listCardDimensionValues(principal, data, envelope));
   });
 
 export const listSourcesFn = createServerFn({ method: "GET" })

@@ -1,0 +1,350 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { CrystalBoxPayload, CrystalDimensionOption, ViewFilter } from "@pa/kernel/protocol";
+import {
+  activeGroupBy,
+  buildFilter,
+  columnTitle,
+  drillPatch,
+  filterLabel,
+  filterMode,
+  filterModes,
+  filterValues,
+  orgDrill,
+  orgDrillBack,
+  orgScopeLabel,
+  parseFilterValue,
+  parseFilterValues,
+  parseLimit,
+  regroupable,
+  sortable,
+  upsertViewFilter,
+} from "../src/view_edit.ts";
+
+const byParam = { name: "by", type: "dimensions", title: "分组维度", default: ["org"] } as const;
+
+function card(patch: Partial<CrystalBoxPayload> = {}): CrystalBoxPayload {
+  return {
+    view_spec: { id: "v", title: "在职人数", space: "personal", metrics: [{ unit_id: "hc" }] },
+    columns: [
+      { key: "org", title: "组织", scalar: "string", role: "dimension", suppressible: false },
+      { key: "hc", title: "在职人数", scalar: "number", role: "measure", suppressible: true },
+    ],
+    rows: [
+      { org: { value: "A" }, hc: { value: 1 } },
+      { org: { value: "B" }, hc: { value: 2 } },
+    ],
+    params: {},
+    param_defs: [byParam],
+    ...patch,
+  } as CrystalBoxPayload;
+}
+
+const view = (patch: Partial<CrystalBoxPayload["view_spec"]>) =>
+  card({ view_spec: { ...card().view_spec, ...patch } });
+
+const edit = () => undefined;
+const dim = (key: string, title: string, groupable = true): CrystalDimensionOption => ({
+  key,
+  title,
+  scalar: "string",
+  groupable,
+});
+const tiers = [dim("org", "组织"), dim("dept_1", "一级部门"), dim("dept_2", "二级部门")];
+const hierarchy = tiers.map((d) => d.key);
+
+test("当前分组依次取视图 group_by、认证指标的维度参数、结果的维度列", () => {
+  assert.deepEqual(activeGroupBy(view({ group_by: ["dept_1"] })), ["dept_1"]);
+  assert.deepEqual(activeGroupBy(view({ group_by: [] })), []);
+  assert.deepEqual(activeGroupBy(card({ param_defs: [{ ...byParam, default: [] }] })), []);
+  assert.deepEqual(activeGroupBy(card({ params: { by: ["dept_1", 3] } })), ["dept_1"]);
+  assert.deepEqual(activeGroupBy(card({ param_defs: [] })), ["org"]);
+});
+
+test("列标题优先取宿主维度，再取结果列，最后退回列名", () => {
+  const { columns } = card();
+  assert.equal(columnTitle("org", [dim("org", "事业部")], columns), "事业部");
+  assert.equal(columnTitle("org", undefined, columns), "组织");
+  assert.equal(columnTitle("unknown", [], columns), "unknown");
+});
+
+test("成员筛选的增改只替换同列的 eq/in，其余筛选原样保留", () => {
+  const kept = [
+    { column: "a", op: "neq", value: 3 },
+    { column: "a", op: "gte", value: 1 },
+  ] as const;
+  assert.deepEqual(upsertViewFilter(kept, "a", []), [...kept]);
+  const one = upsertViewFilter([], "city", ["上海"]);
+  assert.deepEqual(one, [{ column: "city", op: "eq", value: "上海" }]);
+  const two = upsertViewFilter(one, "level", ["高级", "专家"]);
+  assert.deepEqual(two, [
+    { column: "city", op: "eq", value: "上海" },
+    { column: "level", op: "in", values: ["高级", "专家"] },
+  ]);
+  assert.deepEqual(upsertViewFilter(two, "city", []), [
+    { column: "level", op: "in", values: ["高级", "专家"] },
+  ]);
+});
+
+test("组织下钻逐级向下：从最深的已分组层级进入下一可分组层级，到底或无编辑能力即无", () => {
+  const host = { edit, orgHierarchy: hierarchy, dimensions: tiers };
+  assert.deepEqual(orgDrill(card(), host), {
+    column: "org",
+    next: { key: "dept_1", title: "一级部门" },
+  });
+  assert.deepEqual(orgDrill(view({ group_by: ["dept_1"] }), host), {
+    column: "dept_1",
+    next: { key: "dept_2", title: "二级部门" },
+  });
+  assert.equal(orgDrill(view({ group_by: ["dept_2"] }), host), undefined);
+  assert.equal(orgDrill(view({ group_by: ["city"] }), host), undefined);
+  assert.equal(orgDrill(view({ group_by: [] }), host), undefined);
+  // A level the viewer cannot group by is stepped over.
+  assert.deepEqual(
+    orgDrill(card(), {
+      ...host,
+      dimensions: [tiers[0]!, dim("dept_1", "一级部门", false), tiers[2]!],
+    })?.next,
+    { key: "dept_2", title: "二级部门" },
+  );
+  assert.equal(orgDrill(card(), { ...host, edit: undefined }), undefined);
+  assert.equal(orgDrill(card(), { edit, dimensions: tiers }), undefined);
+  assert.equal(orgDrill(card(), { ...host, orgHierarchy: ["org"] }), undefined);
+  // A metric whose grouping is part of its definition cannot be regrouped, so it has no drill.
+  assert.equal(orgDrill(card({ param_defs: [] }), host), undefined);
+});
+
+test("分组可改当且仅当单指标声明了维度参数，或视图组合了多个指标", () => {
+  assert.equal(regroupable(card()), true);
+  assert.equal(regroupable(card({ param_defs: [] })), false);
+  const level = { name: "level", type: "string", title: "职级", default: "P5" } as const;
+  assert.equal(regroupable(card({ param_defs: [level] })), false);
+  assert.equal(
+    regroupable(
+      card({
+        param_defs: [],
+        view_spec: { ...card().view_spec, metrics: [{ unit_id: "hc" }, { unit_id: "rate" }] },
+      }),
+    ),
+    true,
+  );
+});
+
+test("下钻补丁换掉被下钻的分组层级并钉住所点的值，其余分组与筛选不动", () => {
+  const payload = view({
+    group_by: ["org", "city"],
+    filters: [
+      { column: "level", op: "eq", value: "高级" },
+      { column: "org", op: "in", values: ["A", "B"] },
+    ],
+  });
+  const drill = orgDrill(payload, { edit, orgHierarchy: hierarchy, dimensions: tiers })!;
+  assert.deepEqual(drillPatch(payload, drill, "A"), {
+    group_by: ["dept_1", "city"],
+    filters: [
+      { column: "level", op: "eq", value: "高级" },
+      { column: "org", op: "eq", value: "A" },
+    ],
+  });
+});
+
+test("返回上级从视图本身读出：按下级分组且钉住了一个上级取值", () => {
+  const host = { edit, orgHierarchy: hierarchy, dimensions: tiers };
+  const pinned = { column: "org", op: "eq", value: "A" } as const;
+  const other = { column: "level", op: "eq", value: "高级" } as const;
+  const drilled = view({ group_by: ["dept_1", "city"], filters: [other, pinned] });
+  assert.deepEqual(orgDrillBack(drilled, host), {
+    value: "A",
+    level: "一级部门",
+    parent: "组织",
+    patch: { group_by: ["org", "city"], filters: [other] },
+  });
+  // Two levels down, the way back leads to the nearest pinned level.
+  const deep = view({
+    group_by: ["dept_2"],
+    filters: [pinned, { column: "dept_1", op: "eq", value: "研发" }],
+  });
+  assert.deepEqual(orgDrillBack(deep, host)?.patch, {
+    group_by: ["dept_1"],
+    filters: [pinned],
+  });
+  // The exact round trip of a drill.
+  const top = card();
+  const down = drillPatch(top, orgDrill(top, host)!, "A");
+  assert.deepEqual(orgDrillBack(view(down), host)?.patch, { group_by: ["org"], filters: [] });
+
+  assert.equal(orgDrillBack(card(), host), undefined);
+  assert.equal(orgDrillBack(view({ group_by: ["dept_1"] }), host), undefined);
+  assert.equal(
+    orgDrillBack(
+      view({ group_by: ["dept_1"], filters: [{ column: "org", op: "in", values: ["A", "B"] }] }),
+      host,
+    ),
+    undefined,
+  );
+  assert.equal(
+    orgDrillBack(view({ group_by: ["org", "dept_1"], filters: [pinned] }), host),
+    undefined,
+  );
+  assert.equal(orgDrillBack(drilled, { ...host, edit: undefined }), undefined);
+});
+
+test("组织范围标签：未限定、单个组织、其余一律报数", () => {
+  assert.equal(orgScopeLabel(undefined), "全部可见组织");
+  assert.equal(orgScopeLabel({ kind: "scoped" }), "全部可见组织");
+  assert.equal(orgScopeLabel({ kind: "scoped", organizations: ["Org A"] }), "Org A");
+  assert.equal(
+    orgScopeLabel({ kind: "scoped", organizations: ["Org A", "Org B"] }),
+    "已选 2 个组织范围",
+  );
+  assert.equal(orgScopeLabel({ kind: "scoped", department_ids: ["d1"] }), "已选 1 个组织范围");
+  assert.equal(
+    orgScopeLabel({ kind: "scoped", organizations: ["Org A"], department_ids: ["d1"] }),
+    "已选 2 个组织范围",
+  );
+});
+
+test("筛选方式随列类型而定：有序列多出范围，严格匿名只留包含", () => {
+  const labels = (scalar: Parameters<typeof filterModes>[0], membershipOnly = false) =>
+    filterModes(scalar, membershipOnly).map((m) => `${m.mode}:${m.label}`);
+  assert.deepEqual(labels("string"), [
+    "include:包含",
+    "exclude:排除",
+    "is_null:为空",
+    "is_not_null:非空",
+  ]);
+  assert.deepEqual(labels("boolean"), labels("string"));
+  assert.deepEqual(labels("number"), [
+    "include:包含",
+    "exclude:排除",
+    "gt:大于",
+    "gte:大于等于",
+    "lt:小于",
+    "lte:小于等于",
+    "is_null:为空",
+    "is_not_null:非空",
+  ]);
+  assert.deepEqual(labels("date").slice(2, 6), ["gt:晚于", "gte:不早于", "lt:早于", "lte:不晚于"]);
+  assert.deepEqual(labels("timestamp"), labels("date"));
+  for (const scalar of ["string", "number", "date"] as const)
+    assert.deepEqual(labels(scalar, true), ["include:包含"]);
+});
+
+test("编辑结果折回筛选：成员按取值个数落在 eq/in 与 neq/not_in，范围只收一个非布尔边界", () => {
+  assert.deepEqual(buildFilter("c", "include", ["a"]), { column: "c", op: "eq", value: "a" });
+  assert.deepEqual(buildFilter("c", "include", ["a", "b"]), {
+    column: "c",
+    op: "in",
+    values: ["a", "b"],
+  });
+  assert.deepEqual(buildFilter("c", "exclude", [true]), { column: "c", op: "neq", value: true });
+  assert.deepEqual(buildFilter("c", "exclude", [1, 2]), {
+    column: "c",
+    op: "not_in",
+    values: [1, 2],
+  });
+  assert.equal(buildFilter("c", "include", []), undefined);
+  assert.deepEqual(buildFilter("c", "gte", [3]), { column: "c", op: "gte", value: 3 });
+  assert.deepEqual(buildFilter("c", "lt", ["2026-01-01"]), {
+    column: "c",
+    op: "lt",
+    value: "2026-01-01",
+  });
+  assert.equal(buildFilter("c", "gt", []), undefined);
+  assert.equal(buildFilter("c", "gt", [1, 2]), undefined);
+  assert.equal(buildFilter("c", "gt", [true]), undefined);
+  assert.deepEqual(buildFilter("c", "is_null", []), { column: "c", op: "is_null" });
+  assert.deepEqual(buildFilter("c", "is_not_null", ["ignored"]), {
+    column: "c",
+    op: "is_not_null",
+  });
+});
+
+test("已有筛选读回编辑状态，再折回时与原筛选一致", () => {
+  const filters: ViewFilter[] = [
+    { column: "c", op: "eq", value: "a" },
+    { column: "c", op: "in", values: ["a", "b"] },
+    { column: "c", op: "neq", value: 1 },
+    { column: "c", op: "not_in", values: [1, 2] },
+    { column: "c", op: "gte", value: 3 },
+    { column: "c", op: "is_null" },
+  ];
+  assert.deepEqual(filters.map(filterMode), [
+    "include",
+    "include",
+    "exclude",
+    "exclude",
+    "gte",
+    "is_null",
+  ]);
+  assert.deepEqual(filters.map(filterValues), [["a"], ["a", "b"], [1], [1, 2], [3], []]);
+  for (const filter of filters)
+    assert.deepEqual(buildFilter("c", filterMode(filter), filterValues(filter)), filter);
+});
+
+test("筛选胶囊文案：成员筛选直述取值，布尔与空值用中文", () => {
+  assert.equal(filterLabel({ column: "c", op: "eq", value: "上海" }, "城市"), "城市：上海");
+  assert.equal(
+    filterLabel({ column: "c", op: "in", values: ["上海", "北京"] }, "城市"),
+    "城市：上海、北京",
+  );
+  assert.equal(filterLabel({ column: "c", op: "eq", value: true }, "管理者"), "管理者：是");
+  assert.match(filterLabel({ column: "c", op: "gte", value: 3 }, "司龄"), /司龄.*3/);
+  assert.match(filterLabel({ column: "c", op: "is_null" }, "司龄"), /司龄/);
+});
+
+test("取值按列类型解析：日期保持字符串，非法输入不产生筛选值", () => {
+  assert.equal(parseFilterValue("string", " 上海 "), "上海");
+  assert.equal(parseFilterValue("string", "  "), undefined);
+  assert.equal(parseFilterValue("boolean", "是"), true);
+  assert.equal(parseFilterValue("boolean", "false"), false);
+  assert.equal(parseFilterValue("boolean", "也许"), undefined);
+
+  assert.equal(parseFilterValue("number", " 12.5 "), 12.5);
+  assert.equal(parseFilterValue("number", "abc"), undefined);
+  assert.equal(parseFilterValue("number", ""), undefined);
+
+  assert.equal(parseFilterValue("date", "2026-10-01"), "2026-10-01");
+  assert.equal(parseFilterValue("date", "2026-02-31"), undefined);
+  assert.equal(parseFilterValue("date", "2026-10"), undefined);
+  assert.equal(parseFilterValue("date", "20261001"), undefined);
+  assert.equal(parseFilterValue("date", "2026-10-01 08:00:00"), undefined);
+
+  assert.equal(parseFilterValue("timestamp", "2026-10-01"), "2026-10-01");
+  assert.equal(parseFilterValue("timestamp", "2026-10-01T08:30"), "2026-10-01 08:30:00");
+  assert.equal(parseFilterValue("timestamp", "2026-10-01 08:30:15"), "2026-10-01 08:30:15");
+  assert.equal(parseFilterValue("timestamp", "2026-10-01 25:00:00"), undefined);
+  assert.equal(parseFilterValue("timestamp", "昨天"), undefined);
+});
+
+test("列表输入接受中英文逗号与顿号并去重，任一项非法则整体无效", () => {
+  assert.deepEqual(parseFilterValues("date", "2026-10-01， 2026-10-02,2026-10-01"), [
+    "2026-10-01",
+    "2026-10-02",
+  ]);
+  assert.deepEqual(parseFilterValues("string", "上海、北京"), ["上海", "北京"]);
+  assert.equal(parseFilterValues("number", "1, 2,"), undefined);
+  assert.equal(parseFilterValues("date", "2026-10-01, 明天"), undefined);
+});
+
+test("排序与前 N 项只对分组行有意义；数量须为 1 到 200 的整数", () => {
+  assert.equal(sortable(card()), true);
+  const single = card({ rows: card().rows.slice(0, 1) });
+  assert.equal(sortable(single), false);
+  // A limit or a sort already on the view stays editable even when one row is left.
+  assert.equal(sortable({ ...single, view_spec: { ...single.view_spec, limit: 1 } }), true);
+  assert.equal(
+    sortable({
+      ...single,
+      view_spec: { ...single.view_spec, sort: [{ column: "hc", direction: "desc" }] },
+    }),
+    true,
+  );
+  assert.equal(sortable(card({ columns: card().columns.slice(1) })), false);
+
+  assert.equal(parseLimit(""), null);
+  assert.equal(parseLimit("  "), null);
+  assert.equal(parseLimit(" 10 "), 10);
+  assert.equal(parseLimit("200"), 200);
+  for (const text of ["0", "201", "1.5", "-3", "十"]) assert.equal(parseLimit(text), undefined);
+});

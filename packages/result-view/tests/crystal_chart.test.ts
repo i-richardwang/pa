@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { CrystalBoxPayload, KernelCell } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload, KernelCell, QuantityKind } from "@pa/kernel/protocol";
 import { compileCrystalChart, compileCrystalMatrix } from "../src/compiler/crystal_chart.ts";
 
 function basePayload(patch: Partial<CrystalBoxPayload>): CrystalBoxPayload {
@@ -97,10 +97,10 @@ test("categorical rank and grouped bars honor ascending and secondary sorts with
   });
   const rank = compileCrystalChart(payload)!.chart;
   assert.equal(rank.layout, "rank");
-  assert.deepEqual(rank.model.categories, ["A", "C", "B"]);
-  assert.deepEqual(rank.model.legend[0]?.values, [1, 2, 3]);
+  assert.deepEqual(rank.categories, ["A", "C", "B"]);
+  assert.deepEqual(rank.series[0]?.values, [1, 2, 3]);
   assert.deepEqual(
-    rank.model.records?.points[0]?.map((p) => p?.row),
+    rank.records?.points[0]?.map((p) => p?.row),
     [0, 1, 2],
   );
   const secondary = "voluntary_turnover_rate";
@@ -127,12 +127,11 @@ test("categorical rank and grouped bars honor ascending and secondary sorts with
       [secondary]: { value: 0.5 - i / 10 },
     })),
   })!.chart;
-  assert.deepEqual(grouped.model.categories, ["C", "A", "B"]);
-  assert.deepEqual((grouped.option.xAxis as { data: string[] }).data, grouped.model.categories);
-  assert.deepEqual(grouped.model.legend[0]?.values, [2, 1, 3]);
-  assert.deepEqual(grouped.model.legend[1]?.values, [0.5, 0.4, 0.3]);
+  assert.deepEqual(grouped.categories, ["C", "A", "B"]);
+  assert.deepEqual(grouped.series[0]?.values, [2, 1, 3]);
+  assert.deepEqual(grouped.series[1]?.values, [0.5, 0.4, 0.3]);
   assert.deepEqual(
-    grouped.model.records?.points[1]?.map((p) => p?.row),
+    grouped.records?.points[1]?.map((p) => p?.row),
     [0, 1, 2],
   );
 });
@@ -169,11 +168,11 @@ test("compileCrystalChart sorts categorical bars by ordered_values while preserv
 
   const compiled = compileCrystalChart(payload);
   assert.ok(compiled);
-  assert.deepEqual(compiled.chart.model.categories, ["初级", "中级", "高级", "专家", "其他"]);
-  assert.deepEqual(compiled.chart.model.legend[0]?.values, [420, 838, 580, 137, 12]);
+  assert.deepEqual(compiled.chart.categories, ["初级", "中级", "高级", "专家", "其他"]);
+  assert.deepEqual(compiled.chart.series[0]?.values, [420, 838, 580, 137, 12]);
   // Original payload.rows indices preserved for click-to-drilldown!
   assert.deepEqual(
-    compiled.chart.model.records?.points[0]?.map((p) => p?.row),
+    compiled.chart.records?.points[0]?.map((p) => p?.row),
     [2, 0, 4, 1, 3],
   );
 });
@@ -240,7 +239,7 @@ test("compileCrystalChart sorts multi-clock series legends by ordered_values", (
   const compiled = compileCrystalChart(payload);
   assert.ok(compiled);
   assert.deepEqual(
-    compiled.chart.model.legend.map((s) => s.name),
+    compiled.chart.series.map((s) => s.name),
     ["初级", "高级"],
   );
 });
@@ -306,7 +305,10 @@ test("compileCrystalChart defaults to primary_measure when multiple measures exi
   const compiled = compileCrystalChart(payload);
   assert.ok(compiled);
   assert.equal(compiled.activeMeasureKey, "attrition_90d_rate");
-  assert.equal(compileCrystalChart(payload, "mature_hires")?.activeMeasureKey, "mature_hires");
+  assert.equal(
+    compileCrystalChart(payload, { measureKey: "mature_hires" })?.activeMeasureKey,
+    "mature_hires",
+  );
 });
 
 test("compileCrystalChart renders 29-org categorical rankings with Top-15 default, descending sort, full total, and showAll expand", () => {
@@ -341,16 +343,16 @@ test("compileCrystalChart renders 29-org categorical rankings with Top-15 defaul
   assert.equal(top15.chart.layout, "rank");
   assert.equal(top15.totalCategories, 29);
   assert.equal(top15.shownCategories, 15);
-  assert.equal(top15.chart.model.categories.length, 15);
-  assert.equal(top15.chart.model.categories[0], "事业部_29");
-  assert.equal(top15.chart.model.legend[0]?.values[0], 2900);
+  assert.equal(top15.chart.categories.length, 15);
+  assert.equal(top15.chart.categories[0], "事业部_29");
+  assert.equal(top15.chart.series[0]?.values[0], 2900);
   // Safe additive stock total reflects all 29 rows: sum(1..29)*100 = 43500
-  assert.equal(top15.chart.model.total?.value, 43500);
+  assert.equal(top15.chart.total?.value, 43500);
 
   const all29 = compileCrystalChart(payload, { showAllCategories: true });
   assert.ok(all29);
   assert.equal(all29.shownCategories, 29);
-  assert.equal(all29.chart.model.categories.length, 29);
+  assert.equal(all29.chart.categories.length, 29);
 });
 
 test("compileCrystalChart renders 29-org multi-month trend with Top-6 default and custom series picker", () => {
@@ -412,7 +414,7 @@ test("compileCrystalChart renders 29-org multi-month trend with Top-6 default an
   assert.ok(custom);
   assert.deepEqual(custom.selectedSeriesNames, ["组织_01", "组织_02"]);
   assert.deepEqual(
-    custom.chart.model.legend.map((s) => s.name),
+    custom.chart.series.map((s) => s.name),
     ["组织_01", "组织_02"],
   );
 });
@@ -477,7 +479,7 @@ test("trend series are keyed by group identity, so hidden groups never merge or 
   assert.ok(compiled);
   assert.equal(compiled.chart.form, "line");
   assert.deepEqual(
-    compiled.chart.model.legend.map((s) => [s.name, s.values]),
+    compiled.chart.series.map((s) => [s.name, s.values]),
     [
       ["研发", [100, 110, 120]],
       ["已隐藏", [7, null, null]],
@@ -633,7 +635,7 @@ test("律 7 · 图表和矩阵按主指标、次指标或维度双向排序时�
       const chart = compileCrystalChart(payload)!.chart;
       const matrix = compileCrystalMatrix({ ...payload, columns: matrixColumns })!;
       const labels = sorted.map((r) => r.org.value);
-      assert.deepEqual(chart.model.categories, labels);
+      assert.deepEqual(chart.categories, labels);
       assert.deepEqual(
         matrix.rows.map((r) => r.label),
         labels,
@@ -643,7 +645,7 @@ test("律 7 · 图表和矩阵按主指标、次指标或维度双向排序时�
         [0, 1, 2],
       );
       assert.deepEqual(
-        chart.model.records?.points[0]?.map((p) => p?.row),
+        chart.records?.points[0]?.map((p) => p?.row),
         [0, 1, 2],
       );
       const top = {
@@ -687,8 +689,8 @@ test("多时点先呈现主指标，超出容量或两个量纲后每项均可�
     ["m4", "m0", "m1", "m2", "m3"],
   );
   for (const m of measures) {
-    const selected = compileCrystalChart(trend, m.key)!;
-    assert.equal(selected.chart.model.legend[0]?.name, m.title);
+    const selected = compileCrystalChart(trend, { measureKey: m.key })!;
+    assert.equal(selected.chart.series[0]?.name, m.title);
     assert.deepEqual(selected.measureOptions, first.measureOptions);
   }
   assert.equal(
@@ -702,19 +704,261 @@ test("存量与流量组合为双轴线柱，时长与存量各用独立刻度",
       ...trend,
       columns: [clockColumn, measures[0]!, other],
     })!.chart;
-    const series = chart.option.series as { type: string; yAxisIndex: number }[];
     assert.deepEqual(
-      series.slice(0, 2).map((s) => [s.type, s.yAxisIndex]),
+      chart.series.map((item) => [item.mark, item.axis]),
       [
         ["line", 0],
         [other.quantity === "flow" ? "bar" : "line", 1],
       ],
     );
-    const axes = chart.option.yAxis as { name: string; nameTextStyle: { color: string } }[];
     assert.deepEqual(
-      axes.map((a) => a.name),
+      chart.axes.map((axis) => axis.title),
       ["指标0", other.title],
     );
-    assert.notEqual(axes[0]?.nameTextStyle.color, axes[1]?.nameTextStyle.color);
+    assert.deepEqual(
+      chart.axes.map((axis) => axis.color),
+      chart.series.map((item) => item.color),
+    );
+    assert.notEqual(chart.axes[0]?.color, chart.axes[1]?.color);
   }
+});
+
+const orgColumn = {
+  key: "org",
+  title: "组织",
+  role: "dimension",
+  scalar: "string",
+  suppressible: false,
+} as const;
+const measureColumn = (key: string, title: string, quantity?: QuantityKind) =>
+  ({ key, title, quantity, role: "measure", scalar: "number", suppressible: true }) as const;
+
+function comparisonOf(
+  kind: NonNullable<CrystalBoxPayload["comparison"]>["kind"],
+  deltas: { key: Record<string, string>; clock?: string; current: number; reference: number }[],
+  measure = "hc",
+): NonNullable<CrystalBoxPayload["comparison"]> {
+  return {
+    kind,
+    current_label: "2026-11",
+    reference_label: kind === "peer" ? "华东大区" : "2025-11",
+    comparable: true,
+    formula: "current - reference",
+    reference_run_id: "run-ref",
+    reference_clock: { kind: "point", at: "2025-11" },
+    reference_row_count: deltas.length,
+    suppressed_delta_count: 0,
+    deltas: deltas.map((d) => ({
+      key_values: d.key,
+      measure_key: measure,
+      measure_title: "在职人数",
+      quantity: "stock",
+      diff: d.current - d.reference,
+      pct_change: (d.current - d.reference) / d.reference,
+      current_value: d.current,
+      reference_value: d.reference,
+      ...(d.clock && { clock_label: d.clock }),
+    })),
+  };
+}
+
+test("图元律 · 单个流量随时间成柱，存量与比率成线", () => {
+  const over = (quantity: (typeof measures)[number]["quantity"]) =>
+    compileCrystalChart(
+      basePayload({
+        columns: [clockColumn, measureColumn("m", "指标", quantity)],
+        rows: ["2026-09", "2026-10", "2026-11"].map((value, i) => ({
+          clock: { value },
+          m: { value: i + 1 },
+        })),
+        meta: { ...basePayload({}).meta, clock_points: ["2026-09", "2026-10", "2026-11"] },
+      }),
+    )!.chart;
+  assert.deepEqual([over("flow").form, over("flow").series[0]?.mark], ["bar", "bar"]);
+  assert.deepEqual([over("stock").form, over("stock").series[0]?.mark], ["line", "line"]);
+  assert.deepEqual([over("rate").form, over("rate").series[0]?.mark], ["line", "line"]);
+  assert.deepEqual(over("rate").axes, [{ title: "指标（%）", quantity: "rate" }]);
+  assert.deepEqual(over("flow").latest, { index: 2, label: "2026-11" });
+});
+
+test("图元律 · 双量纲分类图以柱为主、点为次，每条轴写明单位；共轴多系列用中性轴", () => {
+  const payload = basePayload({
+    columns: [
+      orgColumn,
+      measureColumn("hc", "在职人数", "stock"),
+      measureColumn("rate", "离职率", "rate"),
+    ],
+    rows: ["A", "B", "C"].map((value, i) => ({
+      org: { value },
+      hc: { value: 100 - i },
+      rate: { value: 0.1 + i / 100 },
+    })),
+  });
+  const dual = compileCrystalChart(payload)!.chart;
+  assert.equal(dual.layout, "cartesian");
+  assert.equal(dual.form, "bar");
+  assert.deepEqual(
+    dual.series.map((item) => [item.name, item.mark, item.axis]),
+    [
+      ["在职人数", "bar", 0],
+      ["离职率", "point", 1],
+    ],
+  );
+  assert.deepEqual(dual.axes, [
+    { title: "在职人数", quantity: "stock", color: dual.series[0]!.color },
+    { title: "离职率（%）", quantity: "rate", color: dual.series[1]!.color },
+  ]);
+
+  const shared = compileCrystalChart({
+    ...payload,
+    columns: [
+      orgColumn,
+      measureColumn("hc", "在职人数", "stock"),
+      measureColumn("fte", "全职当量", "stock"),
+    ],
+    rows: payload.rows.map((row) => ({ ...row, fte: { value: 90 } })),
+  })!.chart;
+  assert.deepEqual(shared.axes, [{ title: "存量", quantity: "stock" }]);
+  assert.ok(shared.series.every((item) => item.mark === "bar" && item.axis === 0));
+});
+
+test("对比编码律 · 趋势对比：当期在前、对照随后并指回当期，图例取对比双方的名称", () => {
+  const clocks = ["2026-09", "2026-10", "2026-11"];
+  for (const kind of ["yoy", "mom", "peer", "baseline", "latest", "run"] as const) {
+    const comparison = comparisonOf(
+      kind,
+      clocks.map((clock, i) => ({ key: {}, clock, current: 100 + i, reference: 90 + i })),
+    );
+    const chart = compileCrystalChart(
+      basePayload({
+        columns: [clockColumn, measureColumn("hc", "在职人数", "stock")],
+        rows: clocks.map((value, i) => ({ clock: { value }, hc: { value: 100 + i } })),
+        meta: { ...basePayload({}).meta, clock_points: clocks },
+        comparison,
+      }),
+    )!.chart;
+    assert.deepEqual(
+      chart.series.map((item) => [item.name, item.pair, item.mark, item.values]),
+      [
+        ["在职人数", undefined, "line", [100, 101, 102]],
+        [comparison.reference_label, 0, "line", [90, 91, 92]],
+      ],
+      kind,
+    );
+    assert.deepEqual(chart.comparison, {
+      current: "2026-11",
+      reference: comparison.reference_label,
+    });
+    assert.notEqual(chart.series[1]!.color, chart.series[0]!.color);
+    assert.equal(chart.series[0]!.deltas?.length, 3);
+    assert.deepEqual(chart.axes, [{ title: "在职人数", quantity: "stock" }]);
+    assert.deepEqual(chart.records?.points[1], [null, null, null]);
+  }
+});
+
+test("对比编码律 · 分类对比默认成对柱；超过 12 组自动改为差值排行，读者可切回", () => {
+  const groups = (count: number) => Array.from({ length: count }, (_, i) => `组织${i + 1}`);
+  const payload = (count: number) =>
+    basePayload({
+      columns: [orgColumn, measureColumn("hc", "在职人数", "stock")],
+      rows: groups(count).map((value, i) => ({ org: { value }, hc: { value: 100 - i } })),
+      comparison: comparisonOf(
+        "yoy",
+        groups(count).map((org, i) => ({ key: { org }, current: 100 - i, reference: 95 + i })),
+      ),
+    });
+
+  const paired = compileCrystalChart(payload(4))!;
+  assert.equal(paired.deltaOnly, false);
+  assert.equal(paired.chart.layout, "cartesian");
+  assert.deepEqual(
+    paired.chart.series.map((item) => [item.name, item.mark, item.pair]),
+    [
+      ["在职人数", "bar", undefined],
+      ["2025-11", "bar", 0],
+    ],
+  );
+  assert.deepEqual(paired.chart.series[1]!.values, [95, 96, 97, 98]);
+
+  const crowded = compileCrystalChart(payload(13))!;
+  assert.equal(crowded.deltaOnly, true);
+  assert.equal(crowded.chart.layout, "rank");
+  assert.equal(crowded.chart.series.length, 1);
+  assert.equal(crowded.chart.series[0]!.deltaOnly, true);
+  assert.equal(crowded.chart.series[0]!.name, "在职人数 · 差值");
+  assert.deepEqual(crowded.chart.series[0]!.values.slice(0, 3), [5, 3, 1]);
+  assert.equal(crowded.chart.total, undefined);
+  assert.deepEqual(crowded.chart.comparison, { current: "2026-11", reference: "2025-11" });
+
+  assert.equal(compileCrystalChart(payload(13), { deltaOnly: false })!.chart.layout, "cartesian");
+  assert.equal(compileCrystalChart(payload(4), { deltaOnly: true })!.chart.layout, "rank");
+  assert.equal(compileCrystalChart({ ...payload(4), comparison: undefined })!.deltaOnly, undefined);
+});
+
+test("治理图层 · 受保护单元格在模型中与缺失分开标记，且不可下钻", () => {
+  const chart = compileCrystalChart(
+    basePayload({
+      columns: [clockColumn, measureColumn("hc", "在职人数", "stock")],
+      rows: [
+        { clock: { value: "2026-09" }, hc: { value: 12 } },
+        { clock: { value: "2026-10" }, hc: { value: null, suppressed: true } },
+        { clock: { value: "2026-11" }, hc: { value: null } },
+        { clock: { value: "2026-12" }, hc: { value: 15 } },
+      ],
+      meta: {
+        ...basePayload({}).meta,
+        clock_points: ["2026-09", "2026-10", "2026-11", "2026-12"],
+      },
+    }),
+  )!.chart;
+  assert.deepEqual(chart.series[0]!.values, [12, null, null, 15]);
+  assert.deepEqual(chart.series[0]!.suppressed, [false, true, false, false]);
+  assert.deepEqual(
+    chart.records?.points[0]?.map((point) => point?.row ?? null),
+    [0, null, null, 3],
+  );
+});
+
+test("治理图层 · 未满观察窗的时点进入 censored，最新读数落在最后一个已满期时点", () => {
+  const clocks = ["2026-08", "2026-09", "2026-10", "2026-11"];
+  const chart = compileCrystalChart(
+    basePayload({
+      columns: [clockColumn, measureColumn("rate", "留存率", "rate")],
+      rows: clocks.map((value, i) => ({ clock: { value }, rate: { value: 0.9 - i / 10 } })),
+      meta: {
+        ...basePayload({}).meta,
+        clock_points: clocks,
+        censored_counts: [
+          { node_id: "n", clock_label: "2026-10", count: 3, amount: 90, unit: "day" },
+          {
+            node_id: "n",
+            clock_label: "2026-11",
+            count: null,
+            suppressed: true,
+            amount: 90,
+            unit: "day",
+          },
+          { node_id: "n", clock_label: "2026-09", count: 0, amount: 90, unit: "day" },
+          { node_id: "n", clock_label: "2025-01", count: 9, amount: 90, unit: "day" },
+        ],
+      },
+    }),
+  )!.chart;
+  assert.deepEqual(chart.censored, ["2026-10", "2026-11"]);
+  assert.deepEqual(chart.latest, { index: 1, label: "2026-09" });
+});
+
+test("治理图层 · 排行的整体参照：可加量给合计，其余量纲（含未标注）给整体基准", () => {
+  const ranked = (quantity: QuantityKind | undefined) =>
+    compileCrystalChart(
+      basePayload({
+        columns: [orgColumn, measureColumn("m", "指标", quantity)],
+        rows: ["A", "B", "C"].map((value, i) => ({ org: { value }, m: { value: 3 - i } })),
+        overall_row: { org: { value: null }, m: { value: 6 } },
+      }),
+    )!.chart.total;
+  assert.deepEqual(ranked("stock"), { value: 6, label: "合计", kind: "sum" });
+  assert.deepEqual(ranked("flow"), { value: 6, label: "合计", kind: "sum" });
+  for (const quantity of ["rate", "duration", "ordinal", undefined] as const)
+    assert.deepEqual(ranked(quantity), { value: 6, label: "整体基准", kind: "benchmark" });
 });

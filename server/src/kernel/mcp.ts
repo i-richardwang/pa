@@ -1,10 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createRequire } from "node:module";
-import {
-  dimensionsForCard,
-  type CrystalBoxPayload,
-  type CrystalDimensionOption,
-} from "@pa/kernel/protocol";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
@@ -29,7 +24,7 @@ import {
 const ui = { prefersBorder: false, csp: { connectDomains: [], resourceDomains: [] } };
 const { version } = createRequire(import.meta.url)("../../package.json") as { version: string };
 const FALLBACK_WIDGET_SECRET = deriveWidgetSecret(process.env.PA_AUTH_SECRET);
-const SCOPES = ["rerun_card", "compare_baseline", "export_csv"] as const;
+const SCOPES = ["rerun_card", "compare_baseline", "export_csv", "list_dimension_values"] as const;
 type WidgetScope = (typeof SCOPES)[number];
 const WIDGET_TOKEN_FORBIDDEN = "该操作仅限已打开的分析卡片发起，缺少有效卡片凭证";
 
@@ -91,13 +86,12 @@ async function widgetHtml(path: string): Promise<string> {
   return html;
 }
 
-// Card UIs read `_meta.payload` and `_meta.widget_token`; hosts keep `_meta` out of the model context.
+// Card UIs read `_meta.payload`, `_meta.widget_token` and `_meta.widget_context`; hosts keep `_meta` out of the model context.
 function toCallResult(
   outcome: KernelToolOutcome,
   toolName: string,
   userId: string,
   widgetSecret: string,
-  dimensions: CrystalDimensionOption[] = [],
 ) {
   if (!outcome.ok)
     return {
@@ -122,7 +116,7 @@ function toCallResult(
         payload: outcome.payload,
         ...(widgetToken !== undefined && {
           widget_token: widgetToken,
-          widget_context: { dimensions },
+          widget_context: outcome.context,
         }),
       },
     }),
@@ -189,15 +183,12 @@ export function serveKernelMcp(
           }
           args = rest;
         }
-        const outcome = await tool.execute(principal, args, envelope);
-        const dimensions =
-          outcome.ok && outcome.payload && (tool.name === "query" || tool.name === "rerun_card")
-            ? dimensionsForCard(
-                outcome.payload as CrystalBoxPayload,
-                (await kernel.listSources(principal)).sources,
-              )
-            : [];
-        return toCallResult(outcome, tool.name, principal.userId, widgetSecret, dimensions);
+        return toCallResult(
+          await tool.execute(principal, args, envelope),
+          tool.name,
+          principal.userId,
+          widgetSecret,
+        );
       };
       if (tool.card) registerAppTool(server, tool.name, config, handler);
       else server.registerTool(tool.name, config, handler);

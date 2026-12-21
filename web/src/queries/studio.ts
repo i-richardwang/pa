@@ -1,4 +1,10 @@
-import type { DrilldownPage } from "@pa/kernel/protocol";
+import type {
+  BaselineComparison,
+  CrystalBoxPayload,
+  DrilldownPage,
+  ResolvedPins,
+  Scalar,
+} from "@pa/kernel/protocol";
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   archiveArtifactFn,
@@ -20,7 +26,7 @@ import {
   listAgentSessionsFn,
   listArtifactsFn,
   listCertifiedUnitsFn,
-  listDimensionValuesFn,
+  listCardDimensionValuesFn,
   listOfficialViewsFn,
   rerunCardFn,
   runArtifactFn,
@@ -38,7 +44,6 @@ export type RunQueryInput = Parameters<typeof runQueryFn>[0]["data"];
 export type RerunCardInput = Parameters<typeof rerunCardFn>[0]["data"];
 export type InspectRecordsInput = Parameters<typeof inspectRecordsFn>[0]["data"];
 export type ArtifactRunInput = Parameters<typeof runArtifactFn>[0]["data"];
-export type DimensionValuesInput = Parameters<typeof listDimensionValuesFn>[0]["data"];
 
 export const studioContextQueryOptions = queryOptions({
   queryKey: queryKeys.studio,
@@ -59,15 +64,6 @@ export const officialViewsQueryOptions = queryOptions({
   queryKey: queryKeys.officialViews,
   queryFn: ({ signal }) => listOfficialViewsFn({ signal }),
 });
-
-export function dimensionValuesQueryOptions(input: DimensionValuesInput) {
-  const orgKey = input.org_override ? JSON.stringify(input.org_override) : "";
-  return queryOptions({
-    queryKey: queryKeys.dimensionValues(input.source_ids, input.column, orgKey),
-    queryFn: ({ signal }) => listDimensionValuesFn({ data: input, signal }),
-    staleTime: 5 * 60_000,
-  });
-}
 
 export const workspaceQueryOptions = queryOptions({
   queryKey: queryKeys.workspace,
@@ -180,18 +176,43 @@ export function useCertifyMetricMutation() {
       ),
   });
 }
-export function useRunArtifactMutation() {
-  return useMutation({ mutationFn: (input: ArtifactRunInput) => runArtifactFn({ data: input }) });
+export type CardLaunch =
+  | { kind: "run"; run_id: string }
+  | { kind: "query"; input: RunQueryInput }
+  | { kind: "artifact"; input: ArtifactRunInput };
+
+/** Opens one card however it is addressed: an earlier run, a fresh query or a saved view. */
+export function useOpenCardMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (
+      launch: CardLaunch,
+    ): Promise<{ payload: CrystalBoxPayload; pins: ResolvedPins | null }> => {
+      if (launch.kind === "run")
+        return { payload: await client.fetchQuery(cardQueryOptions(launch.run_id)), pins: null };
+      if (launch.kind === "query")
+        return { payload: await runQueryFn({ data: launch.input }), pins: null };
+      const result = await runArtifactFn({ data: launch.input });
+      return { payload: result.payload, pins: result.resolved_pins };
+    },
+  });
 }
 
 export function useRerunCardMutation() {
   return useMutation({ mutationFn: (input: RerunCardInput) => rerunCardFn({ data: input }) });
 }
 
-export function useCompareBaselineMutation() {
-  return useMutation({
-    mutationFn: (runId: string) => compareBaselineFn({ data: { run_id: runId } }),
-  });
+/** The certified baseline of a derived card, run under the caller's live grant. */
+export function fetchBaseline(runId: string, signal?: AbortSignal): Promise<BaselineComparison> {
+  return compareBaselineFn({ data: { run_id: runId }, signal });
+}
+
+/** Candidate values of one filter column, limited to what the card's viewer may see. */
+export function fetchCardDimensionValues(
+  input: { run_id: string; column: string },
+  signal?: AbortSignal,
+): Promise<Scalar[]> {
+  return listCardDimensionValuesFn({ data: input, signal });
 }
 
 /**

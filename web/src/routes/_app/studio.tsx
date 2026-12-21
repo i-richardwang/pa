@@ -19,7 +19,12 @@ function StudioRoute(): ReactElement {
     <StudioPage
       onOpenBoard={(boardId) => void navigate({ to: "/boards/$boardId", params: { boardId } })}
       onSearchChange={useCallback(
-        (next) => void navigate({ to: "/studio", search: next, replace: true }),
+        (update) =>
+          void navigate({
+            to: "/studio",
+            search: (current) => update(validateStudioSearch(current)),
+            replace: true,
+          }),
         [navigate],
       )}
       search={search}

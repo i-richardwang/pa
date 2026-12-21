@@ -1,4 +1,5 @@
 import { TrustBadgeSchema as trustBadge, type KernelDiagnostic } from "@pa/kernel";
+import { type CardHostContext, DimensionValuesSchema } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
 import {
@@ -7,7 +8,13 @@ import {
   type DescribedKernelError,
 } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
-import { rerunCardInput, saveViewInput, certifyInput, type KernelService } from "./service.ts";
+import {
+  cardDimensionValuesInput,
+  rerunCardInput,
+  saveViewInput,
+  certifyInput,
+  type KernelService,
+} from "./service.ts";
 import { catalogInput, lookupInput, type CatalogDeps } from "./discovery.ts";
 import { defineInput } from "./metric_definition.ts";
 import { queryInput } from "./query.ts";
@@ -30,8 +37,8 @@ export interface KernelToolAnnotations {
 }
 
 /**
- * A tool call result. `text` and `structured` may enter a model context; `payload` is private to
- * the card UI and is the only channel for full cards and aggregate CSV content.
+ * A tool call result. `text` and `structured` may enter a model context; `payload` and `context`
+ * are private to the card UI, the only channel for full cards, candidate values and CSV content.
  */
 export type KernelToolOutcome =
   | {
@@ -39,6 +46,7 @@ export type KernelToolOutcome =
       structured: Record<string, unknown>;
       text: string;
       payload?: unknown;
+      context?: CardHostContext;
       referencedRuns?: string[];
     }
   | { ok: false; error: DescribedKernelError };
@@ -98,6 +106,11 @@ const baselineSummary = z.strictObject({
   parent: z.strictObject({ id: z.string(), version: z.string(), title: z.string() }),
   delta_count: z.number(),
   suppressed_delta_count: z.number(),
+});
+const dimensionValuesSummary = z.strictObject({
+  run_id: z.string(),
+  column: z.string(),
+  value_count: z.number(),
 });
 const csvSummary = z.strictObject({
   run_id: z.string(),
@@ -213,9 +226,14 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       outputSchema: queryOutput,
       card: { resourceUri: CRYSTAL_CARD_URI, invoking: "正在查询", invoked: "查询完成" },
       run: async (p, input, envelope) => {
-        const result = await service.runAlgebraicQuery(p, input, undefined, envelope);
-        if (!result.ok) return diagnosed(result.diagnostics);
         const present = input.present !== false;
+        const result = await service.runAlgebraicQuery(
+          p,
+          input,
+          { hostContext: present },
+          envelope,
+        );
+        if (!result.ok) return diagnosed(result.diagnostics);
         const structured = formatQueryForAgent(result.payload, {
           card_presented: present,
         });
@@ -224,7 +242,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
           structured,
           text: JSON.stringify(structured),
           ...(result.comparison && { referencedRuns: [result.comparison.reference_run_id] }),
-          ...(present && { payload: result.payload }),
+          ...(present && { payload: result.payload, context: result.context }),
         };
       },
     }),
@@ -281,19 +299,43 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       name: "rerun_card",
       title: "调整卡片条件",
       description:
-        "按卡片原 run_id 覆盖观察时钟或参数后重算，认证与视图卡片支持 group_by、filters、sort、limit 和 compare_to（如 yoy、mom），在当前账号权限与治理策略下重新校验并返回新卡片。",
+        "按卡片原 run_id 覆盖观察时钟、参数、指标、分组、筛选、排序、条数、组织范围或对照后重算，在当前账号权限与治理策略下重新校验并返回新卡片。",
       visibility: "app",
       annotations: annotations(false),
       inputSchema: rerunCardInput,
       outputSchema: cardOutput,
       run: async (principal, input, envelope) => {
-        const result = await service.rerunCard(principal, input, undefined, envelope);
+        const result = await service.rerunCard(principal, input, { hostContext: true }, envelope);
         if (!result.ok) return diagnosed(result.diagnostics);
         return {
           ok: true,
           structured: cardSummary(result.payload),
           text: "已按新条件重算卡片。",
           payload: result.payload,
+          context: result.context,
+        };
+      },
+    }),
+    defineTool({
+      name: "list_dimension_values",
+      title: "列出筛选候选值",
+      description:
+        "按卡片 run_id 及其组织范围列出一个筛选维度的候选取值，受敏感域、强匿名安全切片与最小样本量保护。",
+      visibility: "app",
+      annotations: annotations(true),
+      inputSchema: cardDimensionValuesInput,
+      outputSchema: dimensionValuesSummary,
+      run: async (principal, input, envelope) => {
+        const values = await service.listCardDimensionValues(principal, input, envelope);
+        return {
+          ok: true,
+          structured: dimensionValuesSummary.parse({
+            run_id: input.run_id,
+            column: input.column,
+            value_count: values.length,
+          }),
+          text: "已列出筛选候选值。",
+          payload: DimensionValuesSchema.parse({ column: input.column, values }),
         };
       },
     }),

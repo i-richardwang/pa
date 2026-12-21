@@ -573,12 +573,17 @@ export class UnitRepository {
       return { value: { id } };
     });
   }
-  async listPersonalMetrics(principal: Principal) {
-    const ctx = await this.context(principal);
+  visiblePersonal(ctx: RequestContext): AnalysisUnit[] {
     return ctx.registry
       .listSpace("personal")
-      .filter((u) => !ctx.archivedPersonal?.has(u.id) && readable(ctx, u))
-      .map((u) => ({ ...workspaceUnit(u), status: u.status, lineage: u.lineage }));
+      .filter((u) => !ctx.archivedPersonal?.has(u.id) && readable(ctx, u));
+  }
+  async listPersonalMetrics(principal: Principal) {
+    return this.visiblePersonal(await this.context(principal)).map((u) => ({
+      ...workspaceUnit(u),
+      status: u.status,
+      lineage: u.lineage,
+    }));
   }
   async inspectMetric(principal: Principal, unitId: string, version?: string) {
     const ctx = await this.context(principal);

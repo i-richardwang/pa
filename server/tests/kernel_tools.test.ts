@@ -18,7 +18,7 @@ import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import { PRINCIPALS, withKernel, defineAndQuery, filteredHeadcount } from "./kernel_fixture.ts";
 
 const { admin, analystA } = PRINCIPALS;
-const APP_ONLY = ["compare_baseline", "export_csv", "rerun_card"];
+const APP_ONLY = ["compare_baseline", "export_csv", "list_dimension_values", "rerun_card"];
 
 function card(result: CardResult): CrystalBoxPayload {
   assert.ok(result.ok, JSON.stringify(!result.ok && result.diagnostics));
@@ -113,7 +113,7 @@ test("the tool surface keeps app-only card tools out of every model-visible list
       "save_view",
     ]);
     assert.deepEqual(names(surface.appTools), APP_ONLY);
-    assert.equal(allTools.length, 9);
+    assert.equal(allTools.length, 10);
     assert.equal(
       allTools.some((t) => t.name === "inspect_records"),
       false,
@@ -499,7 +499,7 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
     const meta = new Map<string, { ui?: { visibility?: string[] } }>(
       listed.tools.map((t: { name: string; _meta: never }) => [t.name, t._meta]),
     );
-    assert.equal(listed.tools.length, 9);
+    assert.equal(listed.tools.length, 10);
     assert.equal(meta.has("inspect_records"), false);
     for (const name of APP_ONLY) assert.deepEqual(meta.get(name)?.ui?.visibility, ["app"], name);
     for (const name of ["catalog", "define_metric", "lookup", "certify_metric", "save_view"])
@@ -519,6 +519,7 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
       ["rerun_card", { run_id: point.run_id }],
       ["compare_baseline", { run_id: point.run_id }],
       ["export_csv", { run_id: point.run_id }],
+      ["list_dimension_values", { run_id: point.run_id, column: "org_name" }],
     ] as const) {
       const missing = await call(admin, toolName, args);
       assert.equal(missing.isError, true, toolName);
@@ -534,7 +535,7 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
         .recent.filter((a) => a.outcome === "error")
         .map((a) => [a.action, a.channel, a.error_code])
         .sort(),
-      ["compare_baseline", "export_csv", "rerun_card"].flatMap((name) =>
+      APP_ONLY.flatMap((name) =>
         Array.from({ length: 2 }, () => [`tool.${name}`, "mcp", "FORBIDDEN"]),
       ),
     );

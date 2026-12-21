@@ -43,6 +43,7 @@ export default defineConfig(({ command, mode }) => {
                   },
                   { name: "zod", test: /node_modules[/\\]zod[/\\]/ },
                   { name: "kernel-protocol", test: /packages[/\\]kernel[/\\]/ },
+                  { name: "result-view", test: /packages[/\\]result-view[/\\]/ },
                 ],
               },
             },

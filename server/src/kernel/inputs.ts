@@ -170,7 +170,9 @@ export const rerunCardInput = z.strictObject({
   metrics: queryInput.shape.metrics,
   sort: queryInput.shape.sort,
   limit: queryInput.shape.limit,
-  compare_to: queryInput.shape.compare_to,
+  compare_to: queryInput.shape.compare_to
+    .nullable()
+    .describe("省略时沿用卡片已有的同比、环比、官方基线或切片对照，null 取消对比"),
   pin_mode: queryInput.shape.pin_mode,
   org_override: OrgScopeSchema.optional(),
   run_id: z.string().min(1),
@@ -182,6 +184,7 @@ export const dimensionValuesInput = z.strictObject({
   column: ident,
   org_override: OrgScopeSchema.optional(),
 });
+export const cardDimensionValuesInput = runIdInput.extend({ column: ident });
 
 /** Full gated card of a fresh run, for app-only fast paths that never reach a model. */
 export type CardResult =

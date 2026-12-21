@@ -1,9 +1,9 @@
 import { TRUST } from "./trust.ts";
-import type { CaliberFormulaRef, CaliberCard } from "@pa/kernel/protocol";
+import type { CaliberCard, CaliberFormulaRef } from "@pa/kernel/protocol";
 import { ChevronDown } from "lucide-react";
 import { useId, useMemo, useState } from "react";
-import { pill } from "./CardPopup.tsx";
-import type { CrystalBoxCardProps } from "./CrystalBoxCard.tsx";
+import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import { pill } from "./control_kit.tsx";
 
 function caliberMeta(item: { source?: string; time_window?: string; org_context?: string }) {
   return [item.source, item.time_window, item.org_context].filter(Boolean).join(" · ");
@@ -128,7 +128,10 @@ export function ReaderCaliber({ caliber }: { caliber: CaliberCard }) {
 export function CaliberDrawer({
   payload,
   expanded = false,
-}: Pick<CrystalBoxCardProps, "payload"> & { expanded?: boolean }) {
+}: {
+  payload: CrystalBoxPayload;
+  expanded?: boolean;
+}) {
   const [open, setOpen] = useState(expanded);
   const [expertOpen, setExpertOpen] = useState(false);
   const expertId = useId();
@@ -148,7 +151,7 @@ export function CaliberDrawer({
     [payload.hybrid_unit, open, expertOpen, recipeOpen],
   );
   return (
-    <section className={expanded ? "px-2" : "border-trans-10 border-t pt-2"}>
+    <section className={expanded ? "px-2" : "shrink-0 border-trans-10 border-t pt-2"}>
       {expanded ? (
         <h3 className="text-sm">口径说明</h3>
       ) : (
@@ -166,6 +169,7 @@ export function CaliberDrawer({
       {open && (
         <div id={id} className="space-y-3 pt-2 text-secondary text-xs leading-relaxed">
           <ReaderCaliber caliber={payload.narrative.caliber} />
+          <p className="text-2xs tabular-nums">数据版本 {payload.publication_version}</p>
           <button
             type="button"
             className="inline-flex cursor-pointer items-center gap-1 font-book text-primary pa-focus"

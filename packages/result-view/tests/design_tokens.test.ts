@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { CHART_DARK_COLORS, SERIES_COLORS } from "../src/chart_config.ts";
+import { CHART_DARK_COLORS } from "../src/chart_config.ts";
+import { seriesColorAt } from "../src/compiler/crystal_chart.ts";
 
 import {
   CHART_CHROME,
@@ -74,10 +75,11 @@ test("tokens.css and design_tokens.ts define the same values", async () => {
 test("the series palette feeds serialized options in order", () => {
   assert.equal(CHART_SERIES.length, 12);
   assert.deepEqual(
-    SERIES_COLORS,
+    CHART_SERIES.map((_, i) => seriesColorAt(i)),
     CHART_SERIES.map((pair) => pair.light),
   );
-  assert.equal(SERIES_COLORS[0], "#3564cf");
+  assert.equal(seriesColorAt(0), "#3564cf");
+  assert.equal(seriesColorAt(CHART_SERIES.length), "#3564cf");
 });
 
 test("dark color map covers exactly the pairs that differ", () => {

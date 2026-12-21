@@ -1,6 +1,6 @@
 import type { CrystalBoxPayload, QueryComparison } from "./card.ts";
 import type { KernelRow, QuantityKind, Scalar } from "./types.ts";
-const quantities: Record<QuantityKind, string> = {
+export const QUANTITY_LABEL: Record<QuantityKind, string> = {
   stock: "存量",
   flow: "流量",
   rate: "比率",
@@ -74,7 +74,7 @@ export function alignComparison(
   else if (!sameDimensions) note = "两侧分组维度不同，无法逐行对齐对比";
   else if (!pairs.length) note = "两侧没有可配对的数值指标列";
   else if (conflict) {
-    const label = (q?: QuantityKind) => (q ? quantities[q] : "未标注");
+    const label = (q?: QuantityKind) => (q ? QUANTITY_LABEL[q] : "未标注");
     note = `两侧指标量纲不同（${label(conflict.m.quantity)} vs ${label(conflict.other.quantity)}），不能直接相减对比`;
   } else if (hasClock(current)) {
     const points = new Set(reference.meta.clock_points);

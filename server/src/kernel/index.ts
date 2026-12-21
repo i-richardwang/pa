@@ -26,7 +26,7 @@ export {
   auditExportInput,
   auditOverviewInput,
   crystallizeInput,
-  dimensionValuesInput,
+  cardDimensionValuesInput,
   discoverInput,
   KernelService,
   rerunCardInput,

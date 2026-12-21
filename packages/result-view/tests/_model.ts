@@ -1,0 +1,24 @@
+import type { ChartModel, ChartSeries } from "../src/components/ViewModels.ts";
+
+export function series(
+  name: string,
+  values: (number | null)[],
+  extra: Partial<ChartSeries> = {},
+): ChartSeries {
+  return { name, color: "#3564cf", values, axis: 0, mark: "line", ...extra };
+}
+
+/** A cartesian chart model with one category per value and one axis per axis index in use. */
+export function cartesian(items: ChartSeries[], extra: Partial<ChartModel> = {}): ChartModel {
+  const dual = items.some((item) => item.axis === 1);
+  return {
+    form: items.every((item) => item.mark === "bar") ? "bar" : "line",
+    layout: "cartesian",
+    categories: (items[0]?.values ?? []).map((_, i) => `2026-${String(i + 1).padStart(2, "0")}`),
+    series: items,
+    axes: (dual ? [0, 1] : [0]).map((axis) => ({
+      title: items.find((item) => item.axis === axis)?.name ?? "数值",
+    })),
+    ...extra,
+  };
+}

@@ -6,17 +6,18 @@ import type {
 } from "@modelcontextprotocol/ext-apps";
 import {
   agentHandoffPrompt,
-  isRecord,
-  type CrystalDimensionOption,
   type BaselineComparison,
   BaselineComparisonSchema,
-  type ClockSpec,
+  type CardHostContext,
+  CardHostContextSchema,
   type CrystalAgentHandoff,
   type CrystalBoxPayload,
   CrystalBoxPayloadSchema,
   type CsvExportResult,
-  type ViewFilter,
   CsvExportResultSchema,
+  type DimensionValues,
+  DimensionValuesSchema,
+  isRecord,
 } from "@pa/kernel/protocol";
 import type { z } from "zod";
 
@@ -25,14 +26,6 @@ type ToolResult = Partial<
 >;
 
 export type Delivered<T> = { ok: true; value: T } | { ok: false; error: string };
-
-export type CardEdit =
-  | { compare_to: "yoy" | "mom" | undefined }
-  | { sort: string[]; limit: number | null }
-  | { clock: ClockSpec }
-  | { params: Record<string, unknown> }
-  | { group_by: string[] }
-  | { filters: ViewFilter[] };
 
 export type CrystalActionHost = {
   getHostCapabilities: () => McpUiHostCapabilities | undefined;
@@ -91,59 +84,34 @@ export const deliverBaseline = (result: ToolResult): Delivered<BaselineCompariso
 export const deliverCsv = (result: ToolResult): Delivered<CsvExportResult> =>
   deliver(result, CsvExportResultSchema, "导出 CSV 失败。", "导出内容的数据格式无效。");
 
+export const deliverDimensionValues = (result: ToolResult): Delivered<DimensionValues> =>
+  deliver(result, DimensionValuesSchema, "无法加载候选值。", "候选值的数据格式无效。");
+
 /** Reads the per-run widget capability token delivered exclusively through private `_meta`. */
 export function widgetTokenFrom(result: ToolResult): string | null {
   const token = result._meta?.widget_token;
   return typeof token === "string" && token.length > 0 ? token : null;
 }
 
-export function widgetDimensions(result: ToolResult): CrystalDimensionOption[] | undefined {
-  const context = result._meta?.widget_context;
-  if (!isRecord(context) || !Array.isArray(context.dimensions)) return undefined;
-  return context.dimensions.flatMap((d) => {
-    if (!isRecord(d) || typeof d.key !== "string" || typeof d.title !== "string") return [];
-    const ordered = d.ordered_values;
-    return [
-      {
-        key: d.key,
-        title: d.title,
-        ...(Array.isArray(ordered) &&
-          ordered.every((v) => typeof v === "string") && { ordered_values: ordered }),
-      },
-    ];
-  });
-}
-export function sliceControls(
-  payload: CrystalBoxPayload,
-  rerun: (edit: CardEdit) => void,
-  knownDimensions?: readonly CrystalDimensionOption[],
-) {
-  const dimensionOptions =
-    knownDimensions ??
-    payload.columns.filter((c) => c.role === "dimension").map(({ key, title }) => ({ key, title }));
-  const filters = payload.view_spec.filters ?? [];
-  return {
-    dimensionOptions,
-    onEditGroupBy: (group_by: string[]) => rerun({ group_by }),
-    onRemoveFilter: (index: number) => rerun({ filters: filters.filter((_, i) => i !== index) }),
-  };
+/** What the card may offer beyond its own payload, delivered beside it through private `_meta`. */
+export function widgetContextFrom(result: ToolResult): CardHostContext | null {
+  const parsed = CardHostContextSchema.safeParse(result._meta?.widget_context);
+  return parsed.success ? parsed.data : null;
 }
 
-export function rerunArguments(
+/** Arguments of an app tool bound to the card on screen. */
+export function cardArguments(
   runId: string,
-  edit: CardEdit,
-  widgetToken?: string | null,
-  comparison?: CrystalBoxPayload["comparison"],
+  widgetToken: string | null,
+  extra?: Record<string, unknown>,
 ): Record<string, unknown> {
-  return {
-    run_id: runId,
-    ...(widgetToken ? { widget_token: widgetToken } : {}),
-    ...(!("compare_to" in edit) &&
-      (comparison?.kind === "yoy" || comparison?.kind === "mom") && {
-        compare_to: comparison.kind,
-      }),
-    ...edit,
-  };
+  return { run_id: runId, ...(widgetToken && { widget_token: widgetToken }), ...extra };
+}
+
+export function extractErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message.trim()) return error.message.trim();
+  if (typeof error === "string" && error.trim()) return error.trim();
+  return fallback;
 }
 
 /** Sends the handoff into the host conversation, or copies it when the host cannot take messages. */

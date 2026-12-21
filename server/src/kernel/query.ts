@@ -22,6 +22,7 @@ import {
   ViewMetricRefSchema,
   ViewSpecSchema,
   type ClockSpec,
+  type CardHostContext,
   type ComposedView,
   type CrystalBoxPayload,
   type DiffSummary,
@@ -138,6 +139,8 @@ function metricTitle(ctx: RequestContext, metrics: ViewSpec["metrics"]) {
 }
 
 export interface QueryOptions {
+  /** Also describe what the card's query controls may offer its viewer. */
+  hostContext?: boolean;
   rerun?: boolean;
   title?: string;
   params?: Record<string, unknown>;
@@ -300,7 +303,16 @@ export function baselineView(ctx: RequestContext, view: ViewSpec) {
   };
 }
 
-export type QueryResult = CardResult & { comparison?: QueryComparison };
+export type QueryResult = CardResult & { comparison?: QueryComparison; context?: CardHostContext };
+
+/** The `compare_to` that compares an edited card the way `comparison` compared its source. */
+export function replayedComparison(comparison?: QueryComparison): Query["compare_to"] {
+  if (comparison?.kind === "yoy" || comparison?.kind === "mom" || comparison?.kind === "baseline")
+    return comparison.kind;
+  if (comparison?.kind !== "peer" || !comparison.slice) return undefined;
+  const slice = peer.safeParse(comparison.slice);
+  return slice.success ? slice.data : undefined;
+}
 /** A query's own run, plus what it was compared against when a comparison was asked for. */
 export type EvaluatedQuery =
   | {
@@ -512,16 +524,19 @@ export async function evaluateQuery(
     ok: true,
     payload,
     reference,
-    comparison: alignComparison(
-      payload,
-      reference,
-      {
-        kind: compareKind,
-        current_label: peerNames?.current_label ?? label(payload, reference, true),
-        reference_label: peerNames?.reference_label ?? label(reference, payload, false),
-        diff,
-      },
-      { maxDeltas: runtime.maxDeltas },
-    ),
+    comparison: {
+      ...alignComparison(
+        payload,
+        reference,
+        {
+          kind: compareKind,
+          current_label: peerNames?.current_label ?? label(payload, reference, true),
+          reference_label: peerNames?.reference_label ?? label(reference, payload, false),
+          diff,
+        },
+        { maxDeltas: runtime.maxDeltas },
+      ),
+      ...(typeof kind === "object" && { slice: kind }),
+    },
   };
 }

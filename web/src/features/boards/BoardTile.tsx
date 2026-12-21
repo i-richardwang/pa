@@ -1,10 +1,5 @@
-import {
-  type BoardTileView,
-  type CrystalBoxPayload,
-  TRUST_BADGE_LABEL,
-  type TrustBadge,
-} from "@pa/kernel/protocol";
-import { clockSummary, LoadingMark, TileCaliber } from "@pa/result-view";
+import type { BoardTileView, CrystalBoxPayload, TrustBadge } from "@pa/kernel/protocol";
+import { clockSummary, LoadingMark, TileCaliber, TRUST } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowDownIcon,
@@ -28,11 +23,6 @@ import {
   AlertTitle,
   Badge,
   Button,
-  Dialog,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
   MenuItem,
   PopupSection,
   RowMenu,
@@ -40,12 +30,6 @@ import {
   toastManager,
 } from "#/ui/index";
 import { type BoardViewport, TILE_WIDTHS, tileGridStyle, tileRunInput } from "./board_model";
-
-const TRUST_DOT: Record<TrustBadge, string> = {
-  certified: "bg-positive",
-  derived: "bg-blue-base",
-  draft: "bg-yellow-base",
-};
 
 export type TileActions = {
   onDrag: (
@@ -74,6 +58,7 @@ function TileFrame({
   canMovePrev,
   canMoveNext,
   actions,
+  fill = false,
   children,
 }: {
   tile: BoardTileView;
@@ -87,6 +72,8 @@ function TileFrame({
   canMovePrev: boolean;
   canMoveNext: boolean;
   actions: TileActions;
+  /** The content sizes itself to the tile, which then needs a height where the grid sets none. */
+  fill?: boolean;
   children: ReactNode;
 }): ReactElement {
   const placement = tileGridStyle(tile.layout);
@@ -97,7 +84,8 @@ function TileFrame({
       aria-label={title}
       className={
         "group/tile relative flex min-h-0 min-w-0 flex-col rounded-xl lg:[grid-column:var(--tile-col)] lg:[grid-row:var(--tile-row)] " +
-        (simple ? "" : "border border-trans-10 bg-surface-primary")
+        (simple ? "" : "border border-trans-10 bg-surface-primary") +
+        (fill ? " max-lg:h-88" : "")
       }
       style={
         { "--tile-col": placement.gridColumn, "--tile-row": placement.gridRow } as CSSProperties
@@ -127,10 +115,10 @@ function TileFrame({
         )}
         {trustBadge ? (
           <span
-            aria-label={TRUST_BADGE_LABEL[trustBadge]}
-            className={`size-2 shrink-0 rounded-full ${TRUST_DOT[trustBadge]}`}
+            aria-label={TRUST[trustBadge].label}
+            className={`size-2 shrink-0 rounded-full ${TRUST[trustBadge].dot}`}
             role="img"
-            title={TRUST_BADGE_LABEL[trustBadge]}
+            title={TRUST[trustBadge].label}
           />
         ) : null}
         <h3 hidden={simple} className="min-w-0 flex-1 truncate font-medium text-primary text-xs">
@@ -217,7 +205,11 @@ function TileFrame({
           </RowMenu>
         ) : null}
       </header>
-      <div className="min-h-0 min-w-0 flex-1 overflow-auto px-3 pb-2">{children}</div>
+      <div
+        className={`min-h-0 min-w-0 flex-1 overflow-auto px-3 pb-2 ${fill ? "flex flex-col" : ""}`}
+      >
+        {children}
+      </div>
     </section>
   );
 }
@@ -305,7 +297,7 @@ function ArtifactTile({
   // A re-run from the card's own controls replaces this tile's card until the viewport changes.
   const [edited, setEdited] = useState<{ base: string; payload: CrystalBoxPayload } | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
-  const [expandedOpen, setExpandedOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const error = errorText(run.error);
   const base = run.data?.payload.run_id ?? null;
   const payload = base ? (edited?.base === base ? edited.payload : run.data?.payload) : undefined;
@@ -323,110 +315,89 @@ function ArtifactTile({
   }
 
   return (
-    <>
-      <TileFrame
-        actions={actions}
-        badges={
-          tile.has_drift ? (
-            <Button onClick={() => actions.onCompare(tile)} size="xs" variant="tertiary">
-              <GitCompareArrowsIcon aria-hidden="true" />
-              <Badge variant="warning">可升级</Badge>
-            </Button>
-          ) : null
-        }
-        canMoveNext={canMoveNext}
-        canMovePrev={canMovePrev}
-        editable={editable}
-        menuExtras={
+    <TileFrame
+      actions={actions}
+      badges={
+        tile.has_drift ? (
+          <Button onClick={() => actions.onCompare(tile)} size="xs" variant="tertiary">
+            <GitCompareArrowsIcon aria-hidden="true" />
+            <Badge variant="warning">可升级</Badge>
+          </Button>
+        ) : null
+      }
+      canMoveNext={canMoveNext}
+      canMovePrev={canMovePrev}
+      editable={editable}
+      fill
+      menuExtras={
+        <>
+          {payload ? (
+            <MenuItem onClick={() => setExpanded(true)}>
+              <Maximize2Icon aria-hidden="true" />
+              放大查看
+            </MenuItem>
+          ) : null}
+          <MenuItem onClick={() => setControlsOpen((open) => !open)}>
+            <SlidersHorizontalIcon aria-hidden="true" />
+            {controlsOpen ? "收起筛选控件" : "调整时点与维度"}
+          </MenuItem>
+          {payload ? (
+            <MenuItem disabled={exportCsv.isPending} onClick={handleExportCsv}>
+              <DownloadIcon aria-hidden="true" />
+              导出 CSV
+            </MenuItem>
+          ) : null}
+          <MenuItem onClick={() => actions.onOpenInStudio(tile.artifact.id)}>
+            <ExternalLinkIcon aria-hidden="true" />
+            在探索中打开
+          </MenuItem>
+        </>
+      }
+      meta={
+        payload ? (
+          <span className="hidden max-w-1/3 truncate text-2xs text-secondary tabular-nums sm:inline">
+            {clockSummary(payload.clock, payload.meta.clock_points)}
+          </span>
+        ) : null
+      }
+      quickActions={
+        payload ? (
           <>
-            {payload ? (
-              <MenuItem onClick={() => setExpandedOpen(true)}>
-                <Maximize2Icon aria-hidden="true" />
-                放大查看
-              </MenuItem>
-            ) : null}
-            <MenuItem onClick={() => setControlsOpen((open) => !open)}>
-              <SlidersHorizontalIcon aria-hidden="true" />
-              {controlsOpen ? "收起筛选控件" : "调整时点与维度"}
-            </MenuItem>
-            {payload ? (
-              <MenuItem disabled={exportCsv.isPending} onClick={handleExportCsv}>
-                <DownloadIcon aria-hidden="true" />
-                导出 CSV
-              </MenuItem>
-            ) : null}
-            <MenuItem onClick={() => actions.onOpenInStudio(tile.artifact.id)}>
-              <ExternalLinkIcon aria-hidden="true" />
-              在探索中打开
-            </MenuItem>
+            <TileCaliber payload={payload} />
+            <Button
+              aria-label={`放大查看：${tile.artifact.title}`}
+              className="opacity-0 transition-opacity focus-visible:opacity-100 group-hover/tile:opacity-100"
+              onClick={() => setExpanded(true)}
+              size="icon-xs"
+              title="放大查看"
+              variant="tertiary"
+            >
+              <Maximize2Icon aria-hidden="true" className="size-3.5" />
+            </Button>
           </>
-        }
-        meta={
-          payload ? (
-            <span className="hidden max-w-1/3 truncate text-2xs text-secondary tabular-nums sm:inline">
-              {clockSummary(payload.clock, payload.meta.clock_points)}
-            </span>
-          ) : null
-        }
-        quickActions={
-          payload ? (
-            <>
-              <TileCaliber payload={payload} />
-              <Button
-                aria-label={`放大查看：${tile.artifact.title}`}
-                className="opacity-0 transition-opacity focus-visible:opacity-100 group-hover/tile:opacity-100"
-                onClick={() => setExpandedOpen(true)}
-                size="icon-xs"
-                title="放大查看"
-                variant="tertiary"
-              >
-                <Maximize2Icon aria-hidden="true" className="size-3.5" />
-              </Button>
-            </>
-          ) : null
-        }
-        tile={tile}
-        title={tile.artifact.title}
-        trustBadge={payload?.trust_badge}
-      >
-        {error ? (
-          <Alert variant="error">
-            <AlertTitle>{error}</AlertTitle>
-          </Alert>
-        ) : !payload || !base ? (
-          <LoadingMark className="py-10" />
-        ) : (
-          <LiveCard
-            key={payload.run_id}
-            compareTo={viewport.compare}
-            orgOverride={viewport.org ?? undefined}
-            onPayloadChange={(next) => setEdited({ base, payload: next })}
-            payload={payload}
-            showControls={controlsOpen}
-            variant="tile"
-          />
-        )}
-      </TileFrame>
-
-      {payload && base ? (
-        <Dialog onOpenChange={setExpandedOpen} open={expandedOpen}>
-          <DialogPopup className="sm:max-w-5xl">
-            <DialogHeader className="sr-only">
-              <DialogTitle>{tile.artifact.title}</DialogTitle>
-            </DialogHeader>
-            <DialogPanel>
-              <LiveCard
-                key={`expanded-${payload.run_id}`}
-                compareTo={viewport.compare}
-                orgOverride={viewport.org ?? undefined}
-                onPayloadChange={(next) => setEdited({ base, payload: next })}
-                payload={payload}
-                variant="default"
-              />
-            </DialogPanel>
-          </DialogPopup>
-        </Dialog>
-      ) : null}
-    </>
+        ) : null
+      }
+      tile={tile}
+      title={tile.artifact.title}
+      trustBadge={payload?.trust_badge}
+    >
+      {error ? (
+        <Alert variant="error">
+          <AlertTitle>{error}</AlertTitle>
+        </Alert>
+      ) : !payload || !base ? (
+        <LoadingMark className="py-10" />
+      ) : (
+        <LiveCard
+          controls={controlsOpen || undefined}
+          expanded={expanded}
+          onExpandedChange={setExpanded}
+          onPayloadChange={(next) => setEdited({ base, payload: next })}
+          org={viewport.org}
+          payload={payload}
+          variant="tile"
+        />
+      )}
+    </TileFrame>
   );
 }

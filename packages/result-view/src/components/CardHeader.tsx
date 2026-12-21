@@ -1,77 +1,86 @@
-import { TRUST } from "./trust.ts";
-import type { ClockSpec, CrystalBoxPayload } from "@pa/kernel/protocol";
-import { Download, Maximize2, Minimize2, Info, X } from "lucide-react";
-import { cellLabel } from "../compiler/format.ts";
+import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import {
+  BookmarkPlus,
+  Download,
+  Info,
+  LayoutDashboard,
+  LockKeyhole,
+  Maximize2,
+  Minimize2,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+import type { CardHost } from "../card_host.ts";
 import { ActionButton } from "./ActionButton.tsx";
+import { CaliberDrawer } from "./CaliberDrawer.tsx";
+import { CardPopup } from "./CardPopup.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { LoadingMark } from "./LoadingMark.tsx";
-
-import { CardPopup, pill } from "./CardPopup.tsx";
-import { CaliberDrawer } from "./CaliberDrawer.tsx";
-import type { CrystalBoxCardProps } from "./CrystalBoxCard.tsx";
-
-const GRAIN_LABEL = { week: "按周", month: "按月", quarter: "按季", year: "按年" } as const;
-export function clockSummary(clock: ClockSpec, points: string[]): string {
-  switch (clock.kind) {
-    case "point":
-      return `观察时点 ${clock.at}`;
-    case "latest":
-      return points[0] ? `最新观察时点 ${points[0]}` : "最新观察时点";
-    case "series":
-      return clock.points.length > 3
-        ? `观察时点 ${clock.points[0]} … ${clock.points.at(-1)}（${clock.points.length} 个）`
-        : `观察时点 ${clock.points.join("、")}`;
-    case "range":
-      return `${clock.from} 至 ${clock.to}（${GRAIN_LABEL[clock.grain]}）`;
-  }
-}
+import { TRUST } from "./trust.ts";
 
 export function CardHeader({
   payload,
-  clockControl,
+  host,
   fullscreen,
   onToggleFullscreen,
-  busy,
-  onExportCsv,
-}: Pick<
-  CrystalBoxCardProps,
-  "payload" | "clockControl" | "fullscreen" | "onToggleFullscreen" | "busy" | "onExportCsv"
->) {
+}: {
+  payload: CrystalBoxPayload;
+  host: CardHost;
+  fullscreen: boolean;
+  onToggleFullscreen?: () => void;
+}) {
   const trust = TRUST[payload.trust_badge];
   return (
     <header className="flex flex-wrap items-start justify-between gap-2">
-      <div className="min-w-0 flex-1 basis-44 space-y-1">
-        <span
-          data-trust={payload.trust_badge}
-          className={`inline-flex items-center gap-1.5 font-book text-2xs ${trust.tone}`}
-        >
-          <span aria-hidden="true" className={`size-2 rounded-full ${trust.dot}`} />
-          {trust.label}
-          {payload.trust_badge === "certified" && payload.view_spec.metrics.length === 1 && (
-            <span className="text-secondary tabular-nums">
-              v{payload.view_spec.metrics[0]?.version}
-            </span>
-          )}
-        </span>
-        <h2 className="truncate font-medium text-base text-primary">{payload.title}</h2>
-        {payload.description && <p className="text-secondary text-xs">{payload.description}</p>}
+      <div className="min-w-0 flex-1 basis-44">
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="truncate font-medium text-base text-primary">{payload.title}</h2>
+          <span
+            data-trust={payload.trust_badge}
+            className={`inline-flex shrink-0 items-center gap-1.5 font-book text-2xs ${trust.tone}`}
+          >
+            <span aria-hidden="true" className={`size-2 rounded-full ${trust.dot}`} />
+            {trust.label}
+            {payload.trust_badge === "certified" && payload.view_spec.metrics.length === 1 && (
+              <span className="text-secondary tabular-nums">
+                v{payload.view_spec.metrics[0]?.version}
+              </span>
+            )}
+          </span>
+        </div>
+        {payload.description && (
+          <p className="mt-0.5 line-clamp-2 text-secondary text-xs">{payload.description}</p>
+        )}
       </div>
       <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-        {busy && (
+        {host.busy && (
           <span role="status" className="inline-flex items-center gap-1 text-secondary text-2xs">
             <LoadingMark size="small" decorative className="w-auto" />
             正在重算…
           </span>
         )}
-        {!clockControl && (
-          <span className="text-secondary text-2xs tabular-nums">
-            {clockSummary(payload.clock, payload.meta.clock_points)}
-          </span>
-        )}
-        {onExportCsv && (
-          <ActionButton onClick={onExportCsv} disabled={busy}>
+        {host.exportCsv && (
+          <ActionButton onClick={host.exportCsv} disabled={host.busy}>
             <Download />
             导出 CSV
+          </ActionButton>
+        )}
+        {host.pinToBoard && (
+          <ActionButton onClick={host.pinToBoard}>
+            <LayoutDashboard />
+            添加到看板
+          </ActionButton>
+        )}
+        {host.saveView && (
+          <ActionButton onClick={host.saveView}>
+            <BookmarkPlus />
+            存为视图
+          </ActionButton>
+        )}
+        {host.crystallize && (
+          <ActionButton onClick={host.crystallize}>
+            <ShieldCheck />
+            沉淀为官方指标
           </ActionButton>
         )}
         {onToggleFullscreen && (
@@ -84,71 +93,48 @@ export function CardHeader({
   );
 }
 
-export function GovernanceStrip({
-  payload,
-  compact = false,
-}: {
-  payload: CrystalBoxPayload;
-  compact?: boolean;
-}) {
-  const marks = Object.entries(payload.narrative.effective_dates).flatMap(([key, value]) => {
-    const source = /^「(.+)」数据截至$/.exec(key)?.[1];
-    return source ? [`${source} ${value}`] : [];
-  });
-  const watermarks = marks.length
-    ? marks
-    : Object.entries(payload.effective_watermarks).map(([k, v]) => `${k} ${v}`);
+/** Marks of governance that changed what is shown; nothing when the result is whole. */
+export function GovernanceNotes({ payload }: { payload: CrystalBoxPayload }) {
   const suppressed = payload.meta.suppressed_cell_count;
   const censored = payload.meta.censored_counts.reduce((n, c) => n + (c.count ?? 0), 0);
   const censorHidden = payload.meta.censored_counts.some((c) => c.suppressed);
-  if (compact && suppressed === 0 && censored === 0 && !censorHidden) return null;
+  if (suppressed === 0 && censored === 0 && !censorHidden) return null;
+  const note = "inline-flex items-center gap-1";
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      {!compact && (
-        <span className={pill} title={`数据版本 ${payload.publication_version}`}>
-          数据水位：{cellLabel(watermarks.join("；"))}
-        </span>
-      )}
+    <p className="m-0 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-secondary">
       {suppressed > 0 && (
-        <span className={pill} data-governance="suppressed">
+        <span className={note} data-governance="suppressed">
+          <LockKeyhole className="size-3" />
           已按最小样本量隐藏 {suppressed} 个单元格
         </span>
       )}
       {censored > 0 && (
-        <span className={pill} data-governance="censored">
+        <span className={note} data-governance="censored">
           已排除 {censored} 条未满观察窗样本
         </span>
       )}
       {censorHidden && (
-        <span className={pill} data-governance="censored">
+        <span className={note} data-governance="censored">
           少于最小样本量的未满观察窗样本数已隐藏
         </span>
       )}
-    </div>
+    </p>
   );
 }
 
-export function ActionFeedback({
-  error,
-  notice,
-  onDismiss,
-}: {
-  error?: string | null;
-  notice?: string | null;
-  onDismiss?: () => void;
-}) {
-  if (error)
+export function ActionFeedback({ feedback }: { feedback: CardHost["feedback"] }) {
+  if (feedback?.error)
     return (
       <div
         role="alert"
-        className="flex items-start justify-between gap-2 rounded-lg bg-negative-surface px-3 py-2 text-negative text-xs"
+        className="flex shrink-0 items-start justify-between gap-2 rounded-lg bg-negative-surface px-3 py-2 text-negative text-xs"
       >
-        <p className="min-w-0">{error}</p>
-        {onDismiss && (
+        <p className="min-w-0">{feedback.error}</p>
+        {feedback.dismiss && (
           <button
             type="button"
             aria-label="关闭提示"
-            onClick={onDismiss}
+            onClick={feedback.dismiss}
             className="shrink-0 cursor-pointer rounded-xs pa-focus [&_svg]:size-3.5"
           >
             <X />
@@ -156,16 +142,16 @@ export function ActionFeedback({
         )}
       </div>
     );
-  if (notice)
+  if (feedback?.notice)
     return (
-      <p role="status" className="text-secondary text-xs">
-        {notice}
+      <p role="status" className="shrink-0 text-secondary text-xs">
+        {feedback.notice}
       </p>
     );
   return null;
 }
 
-export function TileCaliber({ payload }: Pick<CrystalBoxCardProps, "payload">) {
+export function TileCaliber({ payload }: { payload: CrystalBoxPayload }) {
   return (
     <CardPopup
       title="口径说明"

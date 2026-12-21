@@ -1,18 +1,23 @@
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import { comparisonLookup } from "../compiler/crystal_chart.ts";
 import { formatMeasureDelta, formatMeasureValue } from "../compiler/format.ts";
-import type { CrystalDrillCell } from "./CrystalBoxCard.tsx";
+import type { CrystalDrillCell } from "../card_host.ts";
+import { scrollPane } from "../scene.ts";
 import { ValueCell, drillCell } from "./ValueCell.tsx";
 
 export function KpiStage({
   payload,
   compact,
+  fill,
   onDrill,
 }: {
   payload: CrystalBoxPayload;
   compact: boolean;
+  fill: boolean;
   onDrill?: (cell: CrystalDrillCell) => void;
 }) {
+  // A shifted clock names its own reference point; any other reference is named by its label.
+  const shifted = payload.comparison?.kind === "yoy" || payload.comparison?.kind === "mom";
   const lookup = comparisonLookup(payload);
   const measures = payload.columns
     .filter((c) => c.role === "measure")
@@ -26,7 +31,7 @@ export function KpiStage({
   return (
     <div
       data-stage="kpi"
-      className="grid max-h-[65dvh] grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-3 overflow-auto"
+      className={`grid content-start grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-3 ${scrollPane(fill)}`}
     >
       {payload.rows.flatMap((row, rowIndex) =>
         measures.map((column) => {
@@ -70,7 +75,8 @@ export function KpiStage({
               </div>
               {entry && (
                 <div className="mt-1 text-secondary text-xs tabular-nums">
-                  对照 · {entry.reference_clock_label ?? payload.comparison?.reference_label}{" "}
+                  对照 ·{" "}
+                  {(shifted && entry.reference_clock_label) || payload.comparison?.reference_label}{" "}
                   {formatMeasureValue(entry.reference_value, column)}
                 </div>
               )}

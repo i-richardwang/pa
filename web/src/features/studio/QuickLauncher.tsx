@@ -318,7 +318,7 @@ export function QuickLauncher({
               {artifacts.isPending ? <LoadingMark className="py-10" /> : null}
               {artifacts.data && visibleArtifacts.length === 0 ? (
                 <EmptyPanel
-                  description="在舞台查看任意指标或组合视图后，点击「存为视图」即可沉淀。"
+                  description="打开任意指标或组合视图后，点击卡片上的「存为视图」即可保存。"
                   text={keyword ? "没有匹配的已存视图" : "还没有已存视图"}
                 />
               ) : null}

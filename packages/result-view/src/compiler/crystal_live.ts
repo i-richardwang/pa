@@ -1,22 +1,23 @@
 import {
-  IDENT_RE,
   type ClockSpec,
+  ClockSpecSchema,
   type CrystalBoxPayload,
+  IDENT_RE,
+  ISO_DATE_RE,
+  ISO_MONTH_RE,
   type ParamDef,
+  parseClockShorthand,
 } from "@pa/kernel/protocol";
 
 export type ParsedInput<T> = { ok: true; value: T } | { ok: false; hint: string };
 
 type ClockView = Pick<CrystalBoxPayload, "clock" | "meta">;
 
-const MONTH_PREFIX = /^(\d{4})-(0[1-9]|1[0-2])/;
-const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
-const DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const RANGE_SEPARATOR = /\s*(?:\.\.|~|至)\s*/;
 const GRAIN_LABEL = { week: "按周", month: "按月", quarter: "按季", year: "按年" } as const;
 
-export const TREND_MONTHS = [6, 12] as const;
-export const CLOCK_PLACEHOLDER = "2026-11 或 2026-06..2026-11";
+export const TREND_MONTHS = [3, 6, 12] as const;
+const CLOCK_PLACEHOLDER = "2026-11 或 2026-06..2026-11";
 
 /** Clock in capsule form, without the “观察时点” prefix that `clockSummary` carries. */
 export function clockValue({ clock, meta }: ClockView): string {
@@ -34,6 +35,15 @@ export function clockValue({ clock, meta }: ClockView): string {
   }
 }
 
+/** Clock as a standalone caption. */
+export function clockSummary(clock: ClockSpec, points: string[]): string {
+  const value = clockValue({ clock, meta: { clock_points: points } } as ClockView);
+  if (clock.kind === "range") return value;
+  return clock.kind === "latest"
+    ? `最新观察时点${points[0] ? ` ${points[0]}` : ""}`
+    : `观察时点 ${value}`;
+}
+
 /** The single point a card is anchored on, or collapses back to from a range or series. */
 export function lastClockPoint({ clock, meta }: ClockView): string | undefined {
   const declared =
@@ -47,11 +57,10 @@ export function lastClockPoint({ clock, meta }: ClockView): string | undefined {
   return meta.clock_points.at(-1) ?? declared;
 }
 
-/** `YYYY-MM` month a point or latest card can expand a monthly trend from. */
-export function trendAnchor(view: ClockView): string | undefined {
-  if (view.clock.kind !== "point" && view.clock.kind !== "latest") return undefined;
-  const match = MONTH_PREFIX.exec(lastClockPoint(view) ?? "");
-  return match ? `${match[1]}-${match[2]}` : undefined;
+/** `YYYY-MM` month of the card's last observed point: where relative month windows end. */
+export function anchorMonth(view: ClockView): string | undefined {
+  const month = lastClockPoint(view)?.slice(0, 7);
+  return month && ISO_MONTH_RE.test(month) ? month : undefined;
 }
 
 export function shiftMonth(month: string, delta: number): string {
@@ -64,20 +73,25 @@ export function trailingMonths(anchor: string, months: number): ClockSpec {
   return { kind: "range", from: shiftMonth(anchor, 1 - months), to: anchor, grain: "month" };
 }
 
-const isPoint = (text: string) => MONTH.test(text) || DATE.test(text);
+export function yearToDate(anchor: string): ClockSpec {
+  return { kind: "range", from: `${anchor.slice(0, 4)}-01`, to: anchor, grain: "month" };
+}
 
+/** A typed clock: one point, a month range, or a date range read week by week. */
 export function parseClockText(text: string): ParsedInput<ClockSpec> {
   const trimmed = text.trim();
   if (!trimmed) return { ok: false, hint: "请输入观察时点" };
-  if (trimmed === "latest" || trimmed === "最新") return { ok: true, value: { kind: "latest" } };
-  const parts = trimmed.split(RANGE_SEPARATOR);
-  if (parts.length === 2) {
-    const [from, to] = parts as [string, string];
-    if (MONTH.test(from) && MONTH.test(to) && from <= to)
-      return { ok: true, value: { kind: "range", from, to, grain: "month" } };
-    if (DATE.test(from) && DATE.test(to) && from <= to)
-      return { ok: true, value: { kind: "range", from, to, grain: "week" } };
-  } else if (isPoint(trimmed)) return { ok: true, value: { kind: "point", at: trimmed } };
+  const parts = trimmed === "最新" ? ["latest"] : trimmed.split(RANGE_SEPARATOR);
+  const [from, to] = parts;
+  if (parts.length === 2 && from && to && from > to) return { ok: false, hint: "起点不能晚于终点" };
+  try {
+    if (parts.length === 2 && ISO_DATE_RE.test(from ?? "") && ISO_DATE_RE.test(to ?? ""))
+      return { ok: true, value: ClockSpecSchema.parse({ kind: "range", from, to, grain: "week" }) };
+    const parsed = parts.length <= 2 ? parseClockShorthand(parts.join("..")) : undefined;
+    if (parsed?.kind === "clock") return { ok: true, value: parsed.clock };
+  } catch {
+    // An unreadable clock gets the same format hint as an unsupported one.
+  }
   return { ok: false, hint: `格式示例：${CLOCK_PLACEHOLDER}` };
 }
 
@@ -129,9 +143,9 @@ export function parseParamText(def: ParamDef, text: string): ParsedInput<unknown
     case "year":
       return /^\d{4}$/.test(trimmed) ? { ok: true, value: Number(trimmed) } : fail;
     case "month":
-      return MONTH.test(trimmed) ? { ok: true, value: trimmed } : fail;
+      return ISO_MONTH_RE.test(trimmed) ? { ok: true, value: trimmed } : fail;
     case "date":
-      return DATE.test(trimmed) ? { ok: true, value: trimmed } : fail;
+      return ISO_DATE_RE.test(trimmed) ? { ok: true, value: trimmed } : fail;
     case "boolean":
       if (trimmed === "是" || trimmed === "true") return { ok: true, value: true };
       if (trimmed === "否" || trimmed === "false") return { ok: true, value: false };

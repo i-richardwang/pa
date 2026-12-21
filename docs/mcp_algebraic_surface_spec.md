@@ -18,7 +18,7 @@
 4. **动态最小权限 + P1 零特权对称 + PII 空气隔离**：
    - 工具清单按当前 `Principal` 角色动态生成（`modelToolsFor(principal)`）：非管理员完全看不到 `certify_metric`；
    - 外部 `/mcp` 与内置 Web Agent 对同一 `Principal` 看到的工具列表、Schema、指令、执行结果与报错 `disposition` 100% 一致；
-   - `rerun_card` / `compare_baseline` / `export_csv` 保留为 `app-only`（须持 `_meta.widget_token`）服务卡片零 LLM 延迟交互；逐人实名 `inspect_records` 严格空气隔离在 Web 控制台 App RPC，永不注册到 `/mcp` 或模型上下文。
+   - `rerun_card` / `compare_baseline` / `list_dimension_values` / `export_csv` 保留为 `app-only`（须持 `_meta.widget_token`）服务卡片零 LLM 延迟交互；逐人实名 `inspect_records` 严格空气隔离在 Web 控制台 App RPC，永不注册到 `/mcp` 或模型上下文。
 
 ---
 
@@ -33,7 +33,7 @@
 | 5 | `save_view` | `model`（全员） | 按自然意图 `live`（动态追踪）/ `snapshot`（定格快照）保存或归档视图 |
 | 6 | `board` | `model`（全员） | 创建看板、添视图或 Markdown 洞察（自动网格排版）、一键定稿封存或归档 |
 | 7 | `certify_metric` | `model`（**仅 `admin` 动态可见**） | 将 `metric_id` 提参、补齐 `primary_measure`、过实测回归断言，发布为 🟢 官方指标 |
-| App | `rerun_card` / `compare_baseline` / `export_csv` | `app`（需 `widget_token`） | MCP Widget 零 LLM 延迟确定性直算 |
+| App | `rerun_card` / `compare_baseline` / `list_dimension_values` / `export_csv` | `app`（需 `widget_token`） | MCP Widget 零 LLM 延迟确定性直算；筛选候选值只返回当前运行有权读取的安全列 |
 
 ---
 

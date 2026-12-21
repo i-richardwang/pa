@@ -1,40 +1,42 @@
 import type { QuantityKind, QueryComparisonDelta } from "@pa/kernel/protocol";
 
-export type ChartLegendItem = {
+export type ChartMark = "line" | "bar" | "point";
+
+export type ChartSeries = {
   name: string;
   color: string;
   quantity?: QuantityKind;
   values: (number | null)[];
   axis: 0 | 1;
+  mark: ChartMark;
+  /** Cells hidden by the anonymity threshold: drawn as protected, never as missing. */
   suppressed?: boolean[];
-  baseline?: boolean;
+  /** Set on a comparison reference series: the index of the current series it mirrors. */
+  pair?: number;
   deltas?: (QueryComparisonDelta | undefined)[];
+  /** The values are differences against the reference, not readings. */
   deltaOnly?: boolean;
 };
 
+/** One value axis: its caption carries the unit, and a color only when one series owns it. */
+export type ChartAxis = { title: string; quantity?: QuantityKind; color?: string };
+
 export type ChartRecordPoint = { row: number; column: string };
+
+/** A chart as data: what is drawn, with no trace of the library that draws it. */
 export type ChartModel = {
+  form: "line" | "bar";
+  layout: "cartesian" | "rank";
   categories: string[];
   categoryTitle?: string;
-  legend: ChartLegendItem[];
-  total?: { value: number; label?: string };
+  /** Current series first, then the comparison reference of each that has one. */
+  series: ChartSeries[];
+  axes: ChartAxis[];
+  comparison?: { current: string; reference: string };
+  /** `sum` totals an additive measure; `benchmark` is the overall level groups are read against. */
+  total?: { value: number; label: string; kind: "sum" | "benchmark" };
   latest?: { index: number; label: string };
   records?: { points: (ChartRecordPoint | null)[][] };
+  /** Clock labels whose observation window is not complete yet. */
   censored?: string[];
 };
-
-export type ViewChart<Form extends "line" | "bar" = "line" | "bar"> = {
-  form: Form;
-  plot_inset?: { top?: number; right?: number; left?: number };
-  layout?: "rank";
-  option: Record<string, unknown>;
-  model: ChartModel;
-};
-export type SeriesDef = Omit<ChartLegendItem, "values" | "color"> & {
-  key: string;
-  column?: string;
-  mark?: "line" | "bar";
-  color?: string;
-};
-export type ChartRow = Record<string, number | null>;
-export type ChartSourceRow = { row?: number; series?: Record<string, number> };

@@ -145,6 +145,8 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
 };
 
 const STRICT_UI_LAYERS = new Set<WebLayer>(["features", "routes", "ui/kit", "ui/shell"]);
+/** Where a result card is drawn outside the console: its controls are the card's own popups. */
+const CARD_SURFACE = "card surface";
 
 export type Violation = {
   file: string;
@@ -422,6 +424,9 @@ export function analyzeFile(file: string, code: string): ParsedFile {
   const isWeb = file.startsWith("web/src/");
   const isBrowserPkg = file.startsWith("packages/result-view/src/");
   const webLayer = isWeb ? classifyWebPath(file) : null;
+  const strictUi = webLayer !== null && STRICT_UI_LAYERS.has(webLayer);
+  const cardSurface = isBrowserPkg || webLayer === "widgets";
+  const controlScope = strictUi ? webLayer : cardSurface ? CARD_SURFACE : null;
 
   if (isWeb && !webLayer) {
     violations.push({
@@ -584,9 +589,10 @@ export function analyzeFile(file: string, code: string): ParsedFile {
       }
     },
     JSXOpeningElement(path: NodePath<t.JSXOpeningElement>) {
-      if (!webLayer || !STRICT_UI_LAYERS.has(webLayer)) return;
+      if (!controlScope) return;
 
-      // Rule 3: Zero native <select>, <details>, or <input type="month">
+      // Rule 3: Zero native <select>, <details>, or <input type="month">, in the console and on
+      // every surface a result card is drawn on
       if (path.node.name.type === "JSXIdentifier") {
         const tag = path.node.name.name;
         const line = path.node.loc?.start.line ?? 1;
@@ -595,14 +601,14 @@ export function analyzeFile(file: string, code: string): ParsedFile {
             file,
             line,
             rule: "no-native-control",
-            message: `Native <select> is forbidden in "${webLayer}"; use Select primitive from "#/ui/primitives"`,
+            message: `Native <select> is forbidden in "${controlScope}"; use ${cardSurface ? "a CardPopup control" : 'Select primitive from "#/ui/primitives"'}`,
           });
         } else if (tag === "details") {
           violations.push({
             file,
             line,
             rule: "no-native-control",
-            message: `Native <details> is forbidden in "${webLayer}"; use Sheet, Dialog, or disclosure primitive`,
+            message: `Native <details> is forbidden in "${controlScope}"; use ${cardSurface ? "a disclosure button" : "Sheet, Dialog, or disclosure primitive"}`,
           });
         } else if (tag === "input") {
           for (const attr of path.node.attributes) {
@@ -622,7 +628,7 @@ export function analyzeFile(file: string, code: string): ParsedFile {
                   file,
                   line: attr.loc?.start.line ?? line,
                   rule: "no-native-control",
-                  message: `Native <input type="month"> is forbidden in "${webLayer}"; use MonthPicker primitive`,
+                  message: `Native <input type="month"> is forbidden in "${controlScope}"; use ${cardSurface ? "the card's clock control" : "MonthPicker primitive"}`,
                 });
               }
             }
@@ -631,6 +637,7 @@ export function analyzeFile(file: string, code: string): ParsedFile {
       }
 
       // Rule 5: Zero bare #hex color literals in JSX className or style props
+      if (!strictUi) return;
       for (const attr of path.node.attributes) {
         if (
           attr.type === "JSXAttribute" &&
@@ -994,6 +1001,27 @@ function runSelfTest(): void {
     ).violations.some((v) => v.rule === "no-native-control"),
     'native <input type="month"> rejected',
   );
+  for (const surface of [
+    "packages/result-view/src/components/Control.tsx",
+    "web/src/widgets/Control.tsx",
+  ]) {
+    for (const [control, source] of [
+      ["<select>", `<select><option /></select>`],
+      ['<input type="month">', `<input type="month" />`],
+      ["<details>", `<details><summary>x</summary></details>`],
+    ] as const)
+      assertSelfTest(
+        analyzeFile(surface, `export const A = () => ${source};`).violations.some(
+          (v) => v.rule === "no-native-control",
+        ),
+        `native ${control} rejected on a card surface (${surface})`,
+      );
+    assertSelfTest(
+      analyzeFile(surface, `export const A = () => <input type="search" />;`).violations.length ===
+        0,
+      `native <input type="search"> allowed on a card surface (${surface})`,
+    );
+  }
   assertSelfTest(
     analyzeFile("web/src/features/demo/Input.tsx", `export const A = () => <input type="text" />;`)
       .violations.length === 0,

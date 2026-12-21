@@ -1,0 +1,368 @@
+import type {
+  CrystalBoxPayload,
+  CrystalDimensionOption,
+  FilterValue,
+  ViewFilter,
+} from "@pa/kernel/protocol";
+import { ArrowLeft, ChevronRight, Filter, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import type { CardHost } from "../card_host.ts";
+import {
+  buildFilter,
+  columnTitle,
+  FILTER_BOUND_HINT,
+  FILTER_VALUE_HINT,
+  type FilterMode,
+  filterLabel,
+  filterMode,
+  filterModes,
+  filterValues,
+  isMembershipMode,
+  isRangeMode,
+  parseFilterValue,
+  parseFilterValues,
+  scalarLabel,
+} from "../view_edit.ts";
+import {
+  CheckRow,
+  ControlPopup,
+  field,
+  menuItem,
+  PopupFooter,
+  pill,
+  primaryButton,
+  quietButton,
+  Segmented,
+} from "./control_kit.tsx";
+import { LoadingMark } from "./LoadingMark.tsx";
+
+type Candidates = { column: string; values: FilterValue[] | null; error: string | null };
+
+/** Values a membership filter can pick from: declared, boolean, or asked of the host. */
+function useCandidates(
+  dimension: CrystalDimensionOption | undefined,
+  listValues: CardHost["listDimensionValues"],
+): { values: FilterValue[] | null; error: string | null } | undefined {
+  const fetcher = useRef(listValues);
+  fetcher.current = listValues;
+  const [fetched, setFetched] = useState<Candidates | null>(null);
+  const declared = dimension?.ordered_values?.length
+    ? dimension.ordered_values
+    : dimension?.scalar === "boolean"
+      ? [true, false]
+      : undefined;
+  const column =
+    dimension?.scalar === "string" && !declared && listValues ? dimension.key : undefined;
+  useEffect(() => {
+    const list = fetcher.current;
+    if (!column || !list) return;
+    const controller = new AbortController();
+    setFetched({ column, values: null, error: null });
+    list(column, controller.signal).then(
+      (values) => {
+        if (!controller.signal.aborted)
+          setFetched({ column, values: values.filter((v) => v !== null), error: null });
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted)
+          setFetched({
+            column,
+            values: [],
+            error: error instanceof Error && error.message ? error.message : "无法读取可选取值",
+          });
+      },
+    );
+    return () => controller.abort();
+  }, [column]);
+  if (declared) return { values: [...declared], error: null };
+  if (!column) return undefined;
+  return fetched?.column === column ? fetched : { values: null, error: null };
+}
+
+function dimensionOf(
+  column: string,
+  host: CardHost,
+  payload: CrystalBoxPayload,
+  sample?: FilterValue,
+): CrystalDimensionOption {
+  return (
+    host.dimensions?.find((d) => d.key === column) ?? {
+      key: column,
+      title: columnTitle(column, host.dimensions, payload.columns),
+      scalar: typeof sample === "number" ? "number" : "string",
+      groupable: false,
+    }
+  );
+}
+
+/** Two steps in one popup: pick a column, then say which of its values to keep. */
+export function FilterEditor({
+  payload,
+  host,
+  initial,
+  applyLabel,
+  onApply,
+  onCancel,
+}: {
+  payload: CrystalBoxPayload;
+  host: CardHost;
+  initial?: ViewFilter;
+  applyLabel: string;
+  onApply: (filter: ViewFilter) => void;
+  onCancel: () => void;
+}) {
+  const start = initial ? filterValues(initial) : [];
+  const [dimension, setDimension] = useState(
+    initial && dimensionOf(initial.column, host, payload, start[0]),
+  );
+  const [mode, setMode] = useState<FilterMode>(initial ? filterMode(initial) : "include");
+  const [picked, setPicked] = useState<FilterValue[]>(start);
+  const [text, setText] = useState(start.map(String).join(", "));
+  const [search, setSearch] = useState("");
+  const candidates = useCandidates(dimension, host.listDimensionValues);
+
+  if (!dimension) {
+    const options = host.dimensions ?? [];
+    const needle = search.trim().toLowerCase();
+    const shown = needle ? options.filter((d) => d.title.toLowerCase().includes(needle)) : options;
+    return (
+      <div className="flex flex-col gap-1">
+        <p className="px-2 pb-1 font-book text-2xs text-secondary">选择要筛选的列</p>
+        {options.length > 8 && (
+          <input
+            type="search"
+            aria-label="搜索列"
+            placeholder="搜索列…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className={field}
+          />
+        )}
+        <div className="max-h-64 space-y-0.5 overflow-y-auto">
+          {shown.map((option) => (
+            <button
+              key={option.key}
+              type="button"
+              className={menuItem}
+              onClick={() => {
+                setDimension(option);
+                setSearch("");
+              }}
+            >
+              <span className="truncate">{option.title}</span>
+              <ChevronRight className="size-3.5 shrink-0 text-tertiary" />
+            </button>
+          ))}
+          {shown.length === 0 && (
+            <p className="py-3 text-center text-2xs text-secondary">没有可筛选的列</p>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const modes = filterModes(dimension.scalar, !!host.membershipOnly);
+  const listed = isMembershipMode(mode) && candidates !== undefined;
+  const typed = isRangeMode(mode)
+    ? [parseFilterValue(dimension.scalar, text)].filter((v) => v !== undefined)
+    : (parseFilterValues(dimension.scalar, text) ?? []);
+  const values = listed ? picked : typed;
+  const filter = buildFilter(dimension.key, mode, values);
+  const needle = search.trim().toLowerCase();
+  const visible = (candidates?.values ?? []).filter(
+    (v) => !needle || scalarLabel(v).toLowerCase().includes(needle),
+  );
+  const valueLabel = isRangeMode(mode) ? `${dimension.title}边界` : `${dimension.title}取值`;
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          className={`${quietButton} inline-flex items-center gap-1 text-primary`}
+          onClick={() => {
+            setDimension(undefined);
+            setPicked([]);
+            setText("");
+            setMode("include");
+          }}
+        >
+          <ArrowLeft className="size-3" />
+          {dimension.title}
+        </button>
+        {listed && picked.length > 0 && (
+          <button type="button" className={quietButton} onClick={() => setPicked([])}>
+            清空
+          </button>
+        )}
+      </div>
+      {modes.length > 1 && (
+        <Segmented
+          label="筛选方式"
+          value={mode}
+          options={modes.map((m) => ({ value: m.mode, label: m.label }))}
+          onChange={setMode}
+        />
+      )}
+      {mode === "is_null" || mode === "is_not_null" ? null : listed ? (
+        <>
+          {(candidates.values?.length ?? 0) > 8 && (
+            <input
+              type="search"
+              aria-label={`搜索${dimension.title}取值`}
+              placeholder={`搜索${dimension.title}…`}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className={field}
+            />
+          )}
+          {candidates.values === null ? (
+            <LoadingMark className="py-6" />
+          ) : candidates.error ? (
+            <p role="alert" className="py-2 text-2xs text-negative">
+              {candidates.error}
+            </p>
+          ) : visible.length === 0 ? (
+            <p className="py-3 text-center text-2xs text-secondary">暂无可选取值</p>
+          ) : (
+            <div className="max-h-56 space-y-0.5 overflow-y-auto">
+              {visible.map((value) => (
+                <CheckRow
+                  key={`${typeof value}:${value}`}
+                  checked={picked.includes(value)}
+                  onToggle={() =>
+                    setPicked((prev) =>
+                      prev.includes(value) ? prev.filter((v) => v !== value) : [...prev, value],
+                    )
+                  }
+                >
+                  {scalarLabel(value)}
+                </CheckRow>
+              ))}
+            </div>
+          )}
+        </>
+      ) : (
+        <input
+          aria-label={valueLabel}
+          aria-invalid={text.trim() !== "" && values.length === 0}
+          placeholder={
+            isRangeMode(mode)
+              ? FILTER_BOUND_HINT[dimension.scalar]
+              : FILTER_VALUE_HINT[dimension.scalar]
+          }
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          className={field}
+        />
+      )}
+      <PopupFooter note={listed && picked.length > 0 ? `已选 ${picked.length} 项` : undefined}>
+        <button type="button" className={quietButton} onClick={onCancel}>
+          取消
+        </button>
+        <button
+          type="button"
+          className={primaryButton}
+          disabled={!filter}
+          onClick={() => filter && onApply(filter)}
+        >
+          {applyLabel}
+        </button>
+      </PopupFooter>
+    </div>
+  );
+}
+
+function FilterChip({
+  payload,
+  host,
+  index,
+}: {
+  payload: CrystalBoxPayload;
+  host: CardHost;
+  index: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const filters = payload.view_spec.filters ?? [];
+  const filter = filters[index]!;
+  const title = columnTitle(filter.column, host.dimensions, payload.columns);
+  const label = filterLabel(filter, title);
+  const edit = host.edit;
+  if (!edit)
+    return (
+      <span
+        data-filter-chip={filter.column}
+        className={`${pill} bg-surface-secondary text-primary`}
+      >
+        <span className="truncate">{label}</span>
+      </span>
+    );
+  return (
+    <span data-filter-chip={filter.column} className="inline-flex max-w-full items-center gap-0.5">
+      <ControlPopup
+        icon={<Filter />}
+        label={label}
+        popupLabel={`编辑筛选 ${title}`}
+        open={open}
+        onOpenChange={setOpen}
+        disabled={host.busy}
+      >
+        <FilterEditor
+          payload={payload}
+          host={host}
+          initial={filter}
+          applyLabel="应用筛选"
+          onCancel={() => setOpen(false)}
+          onApply={(next) => {
+            setOpen(false);
+            edit({ filters: filters.map((f, i) => (i === index ? next : f)) });
+          }}
+        />
+      </ControlPopup>
+      <button
+        type="button"
+        disabled={host.busy}
+        aria-label={`移除筛选 ${title}`}
+        onClick={() => edit({ filters: filters.filter((_, i) => i !== index) })}
+        className="grid size-5 cursor-pointer place-items-center rounded-full text-secondary hover:bg-trans-5 hover:text-primary disabled:cursor-default disabled:opacity-50 pa-focus"
+      >
+        <X className="size-3" />
+      </button>
+    </span>
+  );
+}
+
+/** The view's filters as editable chips, and a pill that adds one. */
+export function FilterControl({ payload, host }: { payload: CrystalBoxPayload; host: CardHost }) {
+  const [open, setOpen] = useState(false);
+  const filters = payload.view_spec.filters ?? [];
+  const edit = host.edit;
+  return (
+    <>
+      {filters.map((filter, index) => (
+        <FilterChip key={JSON.stringify(filter)} payload={payload} host={host} index={index} />
+      ))}
+      {edit && (host.dimensions?.length ?? 0) > 0 && (
+        <ControlPopup
+          icon={<Filter />}
+          label="添加筛选"
+          popupLabel="添加筛选"
+          open={open}
+          onOpenChange={setOpen}
+          disabled={host.busy}
+        >
+          <FilterEditor
+            payload={payload}
+            host={host}
+            applyLabel="应用筛选"
+            onCancel={() => setOpen(false)}
+            onApply={(next) => {
+              setOpen(false);
+              edit({ filters: [...filters, next] });
+            }}
+          />
+        </ControlPopup>
+      )}
+    </>
+  );
+}

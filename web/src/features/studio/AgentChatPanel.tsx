@@ -1,6 +1,5 @@
-import { orgOverrideLabel, handoffRequest } from "./studio_model";
 import type { AgentEvent, CrystalAgentHandoff, CrystalBoxPayload } from "@pa/kernel/protocol";
-import { LoadingMark } from "@pa/result-view";
+import { LoadingMark, orgScopeLabel } from "@pa/result-view";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckIcon,
@@ -44,9 +43,13 @@ import {
   applyAgentEvent,
   assistantTurn,
   type ChatTurn,
+  handoffRequest,
   turnsFromSession,
   userTurn,
 } from "./studio_model";
+
+/** How far from the end the transcript still counts as being read at its end. */
+const FOLLOW_SLACK_PX = 48;
 
 function starters(titles: string[]) {
   const [a, b, c] = [...new Set(titles)];
@@ -102,6 +105,8 @@ export function AgentChatPanel({
   const pendingSelectRef = useRef<string | undefined | null>(null);
   const turnSeq = useRef(0);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  // 只在读者停在末尾时跟随新内容；向上翻看时流式输出不把视口拉回底部。
+  const followRef = useRef(true);
 
   const sessions = useQuery(agentSessionsQueryOptions);
   const deleteSession = useDeleteAgentSessionMutation();
@@ -128,6 +133,7 @@ export function AgentChatPanel({
       setStreaming(false);
       streamedSessionRef.current = undefined;
       setStreamedSessionId(undefined);
+      followRef.current = true;
       setTurns([]);
       setFailure(null);
       if (sessionId) {
@@ -148,7 +154,7 @@ export function AgentChatPanel({
   }, [sessionId, streamedSessionId, streaming, loaded, loadedAt]);
 
   useEffect(() => {
-    if (turns.length > 0) bottomRef.current?.scrollIntoView({ block: "end" });
+    if (turns.length > 0 && followRef.current) bottomRef.current?.scrollIntoView({ block: "end" });
   }, [turns]);
 
   useEffect(
@@ -172,9 +178,11 @@ export function AgentChatPanel({
     abortRef.current = controller;
     setFailure(null);
     setStreaming(true);
+    followRef.current = true;
     onDraftChange("");
     setTurns((current) => [...current, userTurn(nextKey("u"), text), assistantTurn(nextKey("a"))]);
     const usedHandoff = handoff;
+    let recorded = false;
 
     try {
       await streamAgentTurn(
@@ -188,6 +196,7 @@ export function AgentChatPanel({
           onEvent: (event: AgentEvent) => {
             if (requestSeqRef.current !== reqId) return;
             if (event.type === "session") {
+              recorded = true;
               streamedSessionRef.current = event.session_id;
               setStreamedSessionId(event.session_id);
               if (event.session_id !== sessionId) onSessionChange(event.session_id);
@@ -200,6 +209,8 @@ export function AgentChatPanel({
       );
     } catch (error) {
       if (requestSeqRef.current !== reqId) return;
+      // 会话确认之后问题已记入对话，主动停止时留在原处；此前停止或真正失败，才把它交还输入框。
+      if (controller.signal.aborted && recorded) return;
       onDraftChange(message);
       if (!controller.signal.aborted) setFailure(errorText(error) ?? "AI 助手暂时不可用");
     } finally {
@@ -226,6 +237,7 @@ export function AgentChatPanel({
     streamedSessionRef.current = undefined;
     setStreamedSessionId(undefined);
     pendingSelectRef.current = nextId;
+    followRef.current = true;
     setTurns([]);
     setFailure(null);
     if (nextId) {
@@ -322,7 +334,15 @@ export function AgentChatPanel({
           </AlertDialogFooter>
         </AlertDialogPopup>
       </AlertDialog>
-      <ScrollArea className="min-h-0 flex-1" scrollFade>
+      <ScrollArea
+        className="min-h-0 flex-1"
+        onScrollCapture={(event) => {
+          const el = event.target;
+          if (el instanceof HTMLElement && el.dataset.slot === "scroll-area-viewport")
+            followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_SLACK_PX;
+        }}
+        scrollFade
+      >
         <div className="flex flex-col gap-4 px-3 py-4">
           {loadedSession.isFetching && turns.length === 0 ? (
             <LoadingMark className="py-10" />
@@ -362,7 +382,8 @@ export function AgentChatPanel({
           <div className="flex items-center gap-2 text-2xs">
             <Badge>当前视图上下文</Badge>
             <span className="min-w-0 flex-1 truncate text-secondary">
-              {handoff.title} · {orgOverrideLabel(orgOverride ?? null)}
+              {handoff.title} ·{" "}
+              {orgScopeLabel(orgOverride?.kind === "scoped" ? orgOverride : undefined)}
             </span>
             <Button
               aria-label="移除卡片上下文"
