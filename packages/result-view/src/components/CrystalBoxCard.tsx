@@ -99,7 +99,7 @@ export function CrystalBoxCard({
         clockControl ||
         onAskAgent ||
         payload.param_defs.length > 0 ||
-        (activeFilters ?? payload.view_spec?.filters ?? []).length > 0,
+        (activeFilters ?? payload.view_spec.filters ?? []).length > 0,
     );
   return (
     <article

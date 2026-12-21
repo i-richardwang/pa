@@ -110,11 +110,11 @@ function ClockMenu({ payload, busy, rerun }: Props) {
 
 function SortMenu({ payload, busy, rerun }: Props) {
   const [open, setOpen] = useState(false);
-  const sort = payload.view_spec?.sort?.[0];
+  const sort = payload.view_spec.sort?.[0];
   const measures = payload.columns.filter((c) => c.role === "measure" && c.scalar === "number");
   const [key, setKey] = useState(sort?.column ?? payload.primary_measure ?? measures[0]?.key);
   const [desc, setDesc] = useState(sort?.direction !== "asc");
-  const [limit, setLimit] = useState(payload.view_spec?.limit?.toString() ?? "");
+  const [limit, setLimit] = useState(payload.view_spec.limit?.toString() ?? "");
   if (!measures.length) return null;
   function apply(sort: string[], limit: number | null) {
     setOpen(false);
@@ -130,7 +130,7 @@ function SortMenu({ payload, busy, rerun }: Props) {
       trigger={
         <>
           <ArrowDownUp className="size-3" />
-          排序{payload.view_spec?.limit ? ` · 前 ${payload.view_spec.limit} 项` : ""}
+          排序{payload.view_spec.limit ? ` · 前 ${payload.view_spec.limit} 项` : ""}
         </>
       }
     >

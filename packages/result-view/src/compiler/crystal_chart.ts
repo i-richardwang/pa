@@ -373,7 +373,7 @@ function compileCategorical(
     payload.rows.length > MAX_GROUPED_BAR_CATEGORIES;
 
   const rawIndices = payload.rows.map((_, i) => i);
-  const indices = payload.view_spec?.sort?.length
+  const indices = payload.view_spec.sort?.length
     ? rawIndices
     : dim.ordered_values?.length
       ? rawIndices.toSorted(
@@ -591,7 +591,7 @@ export function compileCrystalMatrix(
       )
     : rawColLabels;
 
-  const rowLabels = payload.view_spec?.sort?.length
+  const rowLabels = payload.view_spec.sort?.length
     ? rawRowLabels
     : rowDim.ordered_values?.length
       ? rawRowLabels.toSorted(

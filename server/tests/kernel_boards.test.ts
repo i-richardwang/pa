@@ -989,76 +989,73 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
   }));
 
 test("P0-B: historical replay checks org ownership against the historical publication, not current", () =>
-  withKernel(
-    async ({ service, db, dir, publish }) => {
-      const boards = new KernelBoardService({ db, kernel: service });
-      // Snapshot VINTAGE_HIST where D20 (/1/20/ subtree) belongs to Org B.
-      const VINTAGE_HIST = "20261206T000000Z";
-      await publish(VINTAGE_HIST, { catalog: CATALOG });
-      const histArtifact = await saveArtifact(service, admin, {
-        visibility: "shared",
-        logic_mode: "pinned",
-        vintage_mode: "pinned",
-        clock_mode: "fixed",
-      });
-      const board = await boards.create(admin, {
-        title: "跨版本组织迁移校验画布",
-        visibility: "shared",
-        tiles: [{ kind: "artifact", artifact_id: histArtifact, layout: layout() }],
-      });
+  withKernel(async ({ service, db, dir, publish }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    // Snapshot VINTAGE_HIST where D20 (/1/D20/ subtree) belongs to Org B.
+    const VINTAGE_HIST = "20261206T000000Z";
+    await publish(VINTAGE_HIST, { catalog: CATALOG });
+    const histArtifact = await saveArtifact(service, admin, {
+      visibility: "shared",
+      logic_mode: "pinned",
+      vintage_mode: "pinned",
+      clock_mode: "fixed",
+    });
+    const board = await boards.create(admin, {
+      title: "跨版本组织迁移校验画布",
+      visibility: "shared",
+      tiles: [{ kind: "artifact", artifact_id: histArtifact, layout: layout() }],
+    });
 
-      // Publish VINTAGE_2 where D20 (/1/20/ subtree) was reorganized from Org B into Org A across
-      // every org-scoped source!
-      await publish(VINTAGE_2, { catalog: CATALOG });
-      const orgParquets = [
-        "staff.parquet",
-        "leavers.parquet",
-        "hc_plan.parquet",
-        "pulse.parquet",
-      ].map((name) => join(dir, "data", "versions", VINTAGE_2, name));
-      const duck = await DuckDBInstance.create(":memory:");
-      const conn = await duck.connect();
-      try {
-        for (const parquet of orgParquets) {
-          await conn.run(
-            `COPY (
+    // Publish VINTAGE_2 where D20 (/1/D20/ subtree) was reorganized from Org B into Org A across
+    // every org-scoped source!
+    await publish(VINTAGE_2, { catalog: CATALOG });
+    const orgParquets = [
+      "staff.parquet",
+      "leavers.parquet",
+      "hc_plan.parquet",
+      "pulse.parquet",
+    ].map((name) => join(dir, "data", "versions", VINTAGE_2, name));
+    const duck = await DuckDBInstance.create(":memory:");
+    const conn = await duck.connect();
+    try {
+      for (const parquet of orgParquets) {
+        await conn.run(
+          `COPY (
               SELECT * REPLACE (
-                CASE WHEN starts_with(dept_path, '/1/20/') THEN 'Org A' ELSE org_name END AS org_name
+                CASE WHEN starts_with(dept_path, '/1/D20/') THEN 'Org A' ELSE org_name END AS org_name
               )
               FROM read_parquet('${parquet}')
             ) TO '${parquet}.next' (FORMAT parquet)`,
-          );
-          await rename(`${parquet}.next`, parquet);
-        }
-      } finally {
-        conn.closeSync();
-        duck.closeSync();
+        );
+        await rename(`${parquet}.next`, parquet);
       }
+    } finally {
+      conn.closeSync();
+      duck.closeSync();
+    }
 
-      // Under current VINTAGE_2, D20 (/1/20/) belongs solely to Org A, so Org A user narrowing to
-      // D20 reads Org A's 4 employees cleanly.
-      const liveRun = await boards.runTile(analystA, {
-        board_id: board.id,
-        tile_id: board.tiles[0]!.id,
-        pin_mode: "latest",
-        org_override: { kind: "scoped", department_ids: ["D20"] },
-      });
-      assert.deepEqual(liveRun.payload.rows, [
-        { org_name: { value: "Org A" }, headcount: { value: 4 } },
-      ]);
+    // Under current VINTAGE_2, D20 (/1/D20/) belongs solely to Org A, so Org A user narrowing to
+    // D20 reads Org A's 4 employees cleanly.
+    const liveRun = await boards.runTile(analystA, {
+      board_id: board.id,
+      tile_id: board.tiles[0]!.id,
+      pin_mode: "latest",
+      org_override: { kind: "scoped", department_ids: ["D20"] },
+    });
+    assert.deepEqual(liveRun.payload.rows, [
+      { org_name: { value: "Org A" }, headcount: { value: 4 } },
+    ]);
 
-      // Replaying the historical VINTAGE_HIST tile where D20 belonged to Org B MUST fail closed
-      // (zero rows) and never disclose Org B's historical records to analystA!
-      const histRun = await boards.runTile(analystA, {
-        board_id: board.id,
-        tile_id: board.tiles[0]!.id,
-        pin_mode: "pinned",
-        org_override: { kind: "scoped", department_ids: ["D20"] },
-      });
-      assert.deepEqual(histRun.payload.rows, []);
-    },
-    { deptPathIndex: undefined },
-  ));
+    // Replaying the historical VINTAGE_HIST tile where D20 belonged to Org B MUST fail closed
+    // (zero rows) and never disclose Org B's historical records to analystA!
+    const histRun = await boards.runTile(analystA, {
+      board_id: board.id,
+      tile_id: board.tiles[0]!.id,
+      pin_mode: "pinned",
+      org_override: { kind: "scoped", department_ids: ["D20"] },
+    });
+    assert.deepEqual(histRun.payload.rows, []);
+  }));
 
 test("P1-B: concurrent board update during freezeAsReport rejects commit and preserves report lock invariant", () =>
   withKernel(async ({ service, db }) => {

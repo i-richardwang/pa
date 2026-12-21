@@ -24,6 +24,12 @@ import {
 
 const payload = {
   run_id: "run_1",
+  view_spec: {
+    id: "view_00000000",
+    title: "在职人数",
+    space: "personal",
+    metrics: [{ unit_id: "active_headcount", version: "1.0.0" }],
+  },
   trust_badge: "derived",
   unit_id: "active_headcount",
   unit_version: "1.0.0",

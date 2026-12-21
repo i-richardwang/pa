@@ -19,13 +19,13 @@ import {
   verifyAssertions,
 } from "@pa/kernel";
 import type { CertifiedUnitView, WorkspaceUnit } from "@pa/kernel/protocol";
-import { z } from "zod";
+import type { z } from "zod";
 import type { GovernanceDirectory } from "../platform/governance.ts";
 import type { Principal } from "../platform/principal.ts";
 import { type SqliteDatabase, transaction } from "../storage/sqlite.ts";
 import { type AuditService, rejected } from "./audit_service.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
-import { checkMetric, readable, requireMetric } from "./discovery.ts";
+import { checkMetric, readable, rejectArchivedMetric, requireMetric } from "./discovery.ts";
 import { kernelErrors } from "./errors.ts";
 import { toolSignal } from "./execution_signal.ts";
 import { type CrystallizeResult, certifyInput, crystallizeInput } from "./inputs.ts";
@@ -36,6 +36,7 @@ import type { KernelArtifactRecord, KernelStore, QuarantinedUnit } from "./store
 import {
   policyForViewer,
   sampleParams,
+  recordedViewer,
   unitVisibleToViewer,
   viewerSubsumes,
 } from "./viewer_adapter.ts";
@@ -52,7 +53,7 @@ function canReadSpace(principal: Principal, space: AnalysisUnit["space"], owner:
 /** A viewer holding no org restriction, sensitivity grant or real-name access. */
 const PUBLIC_VIEWER: ViewerContext = {
   viewer_id: "public",
-  authorized_orgs: ["*"],
+  org_clauses: [],
   capabilities: { pii_drilldown: false, sensitivities: [] },
 };
 /** Reads certified units only: a viewer role owns no personal units and reads no project ones. */
@@ -65,16 +66,6 @@ const PUBLIC_PRINCIPAL: Principal = {
   allowDrilldown: false,
   sensitiveScopes: [],
 };
-
-const viewerContextSchema: z.ZodType<ViewerContext> = z.strictObject({
-  viewer_id: z.string(),
-  authorized_orgs: z.array(z.string()),
-  authorized_dept_paths: z.array(z.string()).optional(),
-  capabilities: z.strictObject({
-    pii_drilldown: z.boolean(),
-    sensitivities: z.array(z.string()),
-  }),
-});
 
 export interface RequestContext {
   artifactId?: string;
@@ -220,7 +211,7 @@ export class UnitRepository {
    */
   resolverForArtifact(
     principal: Principal,
-    artifact: KernelArtifactRecord,
+    artifact: Pick<KernelArtifactRecord, "owner_id" | "visibility" | "view_spec">,
     baseUnits: readonly AnalysisUnit[],
   ): UnitRegistry {
     const base = this.resolverFor(principal, baseUnits);
@@ -229,9 +220,7 @@ export class UnitRepository {
     const versions = this.db.prepare(
       "SELECT unit_json FROM kernel_unit WHERE id = ? AND owner_id = ? AND space IN ('personal', 'project') ORDER BY created_at, rowid",
     );
-    const pending = artifact.view_spec?.metrics.map((m) => m.unit_id) ?? [
-      artifact.logic_pin.unit_id,
-    ];
+    const pending = artifact.view_spec.metrics.map((m) => m.unit_id);
     const loaded = new Set<string>();
     for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
       if (loaded.has(id)) continue;
@@ -325,20 +314,11 @@ export class UnitRepository {
   }
 
   viewerCovers(ctx: RequestContext, recorded: unknown): boolean {
-    if (recorded === null || recorded === undefined) return false;
-    let raw: unknown = recorded;
-    if (typeof recorded === "string") {
-      try {
-        raw = JSON.parse(recorded);
-      } catch {
-        return false;
-      }
-    }
-    const parsed = viewerContextSchema.safeParse(raw);
-    if (!parsed.success) return false;
+    const viewer = recordedViewer(recorded);
     return (
-      parsed.data.viewer_id === ctx.viewer.viewer_id &&
-      viewerSubsumes(ctx.viewer, parsed.data, ctx.pkg.orgDirectory.orgsByDeptPath)
+      viewer !== undefined &&
+      viewer.viewer_id === ctx.viewer.viewer_id &&
+      viewerSubsumes(ctx.viewer, viewer)
     );
   }
 
@@ -411,10 +391,10 @@ export class UnitRepository {
       let input: z.infer<typeof crystallizeInput>;
       try {
         input = crystallizeInput.parse(unwrapJsonInput(rawInput, "input"));
-        const source = input.run_id ? this.store.getRun(principal, input.run_id) : undefined;
-        const view = source?.view_spec;
+        const view = input.run_id && this.store.getRun(principal, input.run_id).view_spec;
         const ref =
-          view?.metrics.length === 1 && !view.filters?.length ? view.metrics[0] : undefined;
+          view && view.metrics.length === 1 && !view.filters?.length ? view.metrics[0] : undefined;
+        if (ref) rejectArchivedMetric(ctx, ref.unit_id);
         const underlying = ref ? ctx.registry.resolve(ref.unit_id, ref.version) : undefined;
         if (view && (underlying?.space !== "personal" || underlying.status === "certified"))
           return rejected([
@@ -425,7 +405,7 @@ export class UnitRepository {
               "请保存视图或提交独立指标定义",
             ),
           ]);
-        unit = underlying ?? source?.unit ?? compileHybridUnit(input.query);
+        unit = underlying ?? compileHybridUnit(input.query);
         validationClock = resolveFixedClock(input.validation_clock);
         assertions = input.assertions.map((a) => ({ ...a, clock: resolveFixedClock(a.clock) }));
       } catch (error) {

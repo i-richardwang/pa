@@ -16,10 +16,9 @@ export const ViewMetricRefSchema = z.strictObject({
   params: z.record(ident, z.unknown()).optional(),
 });
 export type ViewMetricRef = z.infer<typeof ViewMetricRefSchema>;
-export const ViewPresentationSchema = z.strictObject({
+/** Display hints are advisory: one this build does not know is dropped, never rejected. */
+export const ViewPresentationSchema = z.object({
   default_view: z.enum(["auto", "chart", "table", "kpi"]).optional(),
-  sort_by: ident.optional(),
-  sort_dir: z.enum(["asc", "desc"]).optional(),
 });
 export type ViewPresentation = z.infer<typeof ViewPresentationSchema>;
 export const ViewSpecSchema = z.strictObject({

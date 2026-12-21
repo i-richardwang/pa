@@ -6,6 +6,12 @@ import { compileCrystalChart, compileCrystalMatrix } from "../src/compiler/cryst
 function basePayload(patch: Partial<CrystalBoxPayload>): CrystalBoxPayload {
   return {
     run_id: "run-ordered",
+    view_spec: {
+      id: "view_00000000",
+      title: "职级结构",
+      space: "official",
+      metrics: [{ unit_id: "workforce_structure_by_level", version: "1" }],
+    },
     trust_badge: "certified",
     unit_id: "workforce_structure_by_level",
     unit_version: "1",

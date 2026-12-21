@@ -1,4 +1,3 @@
-import { KernelStore } from "../src/kernel/store.ts";
 import { strict as assert } from "node:assert";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -200,7 +199,7 @@ test("loadKernelPackage adapts v2 manifests and fails closed on malformed v2 met
           employee_id: {
             scalar: "string",
             title: "员工编号",
-            identity: { entity: "employee", class: "entity_key" },
+            identity: { entity: "employee", class: "entity_key", person_entity: true },
           },
           organization_name: { scalar: "string", title: "组织" },
         },
@@ -219,7 +218,7 @@ test("loadKernelPackage adapts v2 manifests and fails closed on malformed v2 met
           employee_id: {
             scalar: "string",
             title: "员工编号",
-            identity: { entity: "employee", class: "entity_key" },
+            identity: { entity: "employee", class: "entity_key", person_entity: true },
           },
         },
       },
@@ -367,7 +366,7 @@ test("demo loads with standalone policy.yml and passes every certified unit asse
     for (const u of pkg.units) registry.register(u);
     const checker: ViewerContext = {
       viewer_id: "assertion_runner",
-      authorized_orgs: ["*"],
+      org_clauses: [],
       capabilities: { pii_drilldown: true, sensitivities: policySensitivities(pkg.policy) },
     };
     for (const unit of pkg.units) {
@@ -1407,7 +1406,7 @@ test(
         tiles: [{ kind: "artifact", artifact_id: saved.id, layout: { x: 0, y: 0, w: 6, h: 4 } }],
       });
       const tile = { board_id: board.id, tile_id: board.tiles[0]!.id };
-      const original = new KernelStore(db).getRun(ADMIN, first.run_id).unit;
+      const original = compileHybridUnit(first.hybrid_unit);
       const next: typeof original = {
         ...original,
         version: "2",

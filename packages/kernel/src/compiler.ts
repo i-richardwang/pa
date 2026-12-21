@@ -1,4 +1,4 @@
-import { entityKey } from "./catalog.ts";
+import { entityKey, type SourceSpec } from "./catalog.ts";
 import {
   type AggregateNode,
   type AttachSurvivalNode,
@@ -55,6 +55,14 @@ export function truncatePeriodSql(grain: TimeGrain, sql: string): string {
   return grain === "day" || grain === "wave"
     ? `CAST(${sql} AS DATE)`
     : `CAST(date_trunc('${grain}', ${sql}) AS DATE)`;
+}
+
+/** Last day of the period a value falls in, so values of different grains order on one calendar. */
+export function periodEndSql(grain: TimeGrain, sql: string): string {
+  const start = truncatePeriodSql(grain, sql);
+  return grain === "day" || grain === "wave"
+    ? start
+    : `CAST(${start} + INTERVAL 1 ${grain} - INTERVAL 1 DAY AS DATE)`;
 }
 
 export const MATURITY_COLUMN = "__is_mature";
@@ -162,6 +170,14 @@ interface ExprScope {
 
 const UNIT_FN = { day: "to_days", month: "to_months", year: "to_years" } as const;
 
+type GraphInputs = Pick<CheckedGraph, "nodes" | "params" | "param_defs" | "clock">;
+const NO_GRAPH: GraphInputs = {
+  nodes: [],
+  params: {},
+  param_defs: [],
+  clock: { spec: { kind: "latest" }, points: [], vectorized: false },
+};
+
 class GraphCompiler {
   private readonly aliasMap = new Map<string, string>();
   private readonly helperCtes: string[] = [];
@@ -173,7 +189,7 @@ class GraphCompiler {
   private readonly defs: Map<string, ParamDef>;
   private readonly byId: Map<string, CheckedNode>;
   constructor(
-    private readonly g: CheckedGraph,
+    private readonly g: GraphInputs,
     private readonly outer: Builder,
   ) {
     this.b = outer;
@@ -416,17 +432,20 @@ class GraphCompiler {
     if (src.default_predicate) where.push(this.expr(src.default_predicate, s));
     if (plan.rls.kind === "scoped") {
       const scope = src.org_scope!;
-      const grants: string[] = [];
-      if (plan.rls.orgs.length)
-        grants.push(
-          `s.${quoteIdent(scope.org_column)} IN (${plan.rls.orgs.map((o) => this.b.bind(o)).join(", ")})`,
-        );
-      if (scope.dept_path_column)
-        for (const prefix of plan.rls.dept_paths)
-          grants.push(
-            `starts_with(s.${quoteIdent(scope.dept_path_column)}, ${this.b.bind(prefix)})`,
-          );
-      where.push(grants.length ? `(${grants.join(" OR ")})` : "FALSE");
+      const path = scope.dept_path_column && `s.${quoteIdent(scope.dept_path_column)}`;
+      // Keep in step with `orgClauseAdmits`: one parenthesized disjunction per clause, ANDed.
+      for (const clause of plan.rls.clauses) {
+        const grants = [
+          ...(clause.orgs.length
+            ? [
+                `s.${quoteIdent(scope.org_column)} IN (${clause.orgs.map((o) => this.b.bind(o)).join(", ")})`,
+              ]
+            : []),
+          ...clause.dept_ids.map((id) => `strpos(${path}, '/' || ${this.b.bind(id)} || '/') > 0`),
+          ...clause.dept_paths.map((prefix) => `starts_with(${path}, ${this.b.bind(prefix)})`),
+        ];
+        where.push(grants.length ? `(${grants.join(" OR ")})` : "FALSE");
+      }
     }
     const projection = plan.projected.map(({ name, pseudonym }) =>
       pseudonym
@@ -1003,6 +1022,22 @@ function statement(
   const b = new Builder(salt);
   const sql = build(new GraphCompiler(g, b));
   return { sql, params: b.params };
+}
+
+/**
+ * A source's own rows for reads outside a compiled graph: its table aliased `s`, narrowed by
+ * `default_predicate`. No clock, row-level security or projection applies.
+ */
+export function sourceRowsSql(source: SourceSpec): CompiledStatement {
+  const b = new Builder("");
+  const table = tableSql(source.table_ref, (path) => b.bind(path));
+  const where = source.default_predicate
+    ? ` WHERE ${new GraphCompiler(NO_GRAPH, b).expr(source.default_predicate, {
+        col: (name) => `s.${quoteIdent(name)}`,
+        scalars: (name) => own(source.columns, name)?.scalar,
+      })}`
+    : "";
+  return { sql: `${table} AS s${where}`, params: b.params };
 }
 
 function scalarsOf(rel: RelationType): Record<string, ScalarType> {

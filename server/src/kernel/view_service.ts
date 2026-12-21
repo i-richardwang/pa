@@ -3,12 +3,10 @@ import {
   type AnalysisUnit,
   type ClockSpec,
   type CrystalBoxPayload,
-  checkArtifactDrift,
   type DiffSummary,
   diffUnits,
   type GovernancePolicy,
   KernelError,
-  logicDigest,
   pinsForIntent,
   policyMeet,
   type RelativeClockSpec,
@@ -20,7 +18,7 @@ import {
   unwrapJsonInput,
   type ViewSpec,
 } from "@pa/kernel";
-import type { ArtifactView, ScopedOrgScope } from "@pa/kernel/protocol";
+import type { ArtifactView, LogicPin, ResolvedPins, ScopedOrgScope } from "@pa/kernel/protocol";
 import { type BoardSummary, isArtifactFullyLocked } from "@pa/kernel/protocol";
 import type { z } from "zod";
 import { narrowPrincipal, type Principal } from "../platform/principal.ts";
@@ -46,11 +44,11 @@ import {
 import type { RequestContext, UnitRepository } from "./unit_repository.ts";
 import { principalToViewer, viewerSubsumes, withoutDrilldown } from "./viewer_adapter.ts";
 import {
-  buildLogicPin,
+  digestCurrent,
   executionDigest,
-  findQuarantined,
   prepareView,
   viewDrift,
+  viewLogic,
   visibleView,
 } from "./views.ts";
 
@@ -87,30 +85,10 @@ function relativeClockFrom(raw: unknown): z.infer<typeof relativeClock> | undefi
   return parsed.data;
 }
 
-function driftSpec(a: KernelArtifactRecord): SavedArtifactSpec {
-  const logic = a.logic_pin;
-  return {
-    id: a.id,
-    title: a.title,
-    logic_pin:
-      logic.mode === "follow"
-        ? { mode: "follow", unit_id: logic.unit_id }
-        : {
-            mode: "pinned",
-            unit_id: logic.unit_id,
-            version: logic.unit_version,
-            logic_digest: logic.logic_digest,
-          },
-    vintage_pin:
-      a.vintage_pin.mode === "latest"
-        ? { mode: "latest" }
-        : { mode: "pinned", vintage: a.vintage_pin.publication_version },
-    clock_pin:
-      a.clock_pin.mode === "relative" && a.clock_pin.relative
-        ? { mode: "relative", spec: a.clock_pin.relative }
-        : { mode: "fixed", spec: frozenClock(a.clock_pin.clock_spec, a.clock_pin.resolved_points) },
-    params: logic.params,
-  };
+function savedClockPin({ clock_pin: pin }: KernelArtifactRecord): SavedArtifactSpec["clock_pin"] {
+  return pin.mode === "relative" && pin.relative
+    ? { mode: "relative", spec: pin.relative }
+    : { mode: "fixed", spec: frozenClock(pin.clock_spec, pin.resolved_points) };
 }
 
 export function personalId(base: string): string {
@@ -144,10 +122,8 @@ export class ViewService {
     board: Pick<BoardSummary, "visibility">,
   ) {
     const run = this.store.getRun(principal, card.run_id);
-    const { unit, view_spec } =
-      artifact.owner_id !== principal.userId || run.view_spec
-        ? this.copyRunLogic(principal, run, board.visibility)
-        : run;
+    const view_spec = this.copyRunView(principal, run, board.visibility);
+    const logic_pin = this.logicPinForRun(principal, "pinned", run, view_spec);
     const frozen = this.store.insertArtifact({
       id: randomUUID(),
       owner_id: principal.userId,
@@ -155,14 +131,7 @@ export class ViewService {
       ...(artifact.description && { description: artifact.description }),
       visibility: board.visibility,
       view_spec,
-      logic_pin: this.logicPinForRun(
-        principal,
-        "pinned",
-        unit,
-        run.params,
-        run.governance!.logic_digest,
-        view_spec,
-      ),
+      logic_pin,
       vintage_pin: {
         mode: "pinned",
         publication_version: card.publication_version,
@@ -178,8 +147,8 @@ export class ViewService {
       user_id: principal.userId,
       action: "artifact_freeze",
       run_id: card.run_id,
-      unit_id: unit.id,
-      unit_version: unit.version,
+      unit_id: logic_pin.unit_id,
+      unit_version: logic_pin.unit_version,
       publication_version: card.publication_version,
       outcome: "ok",
     });
@@ -197,23 +166,14 @@ export class ViewService {
   ) {
     const run = this.store.getRun(principal, card.run_id);
     let targetArtifactId = artifact.id;
-    const copiedLogic =
-      copyOnWrite && (artifact.owner_id !== principal.userId || run.view_spec)
-        ? this.copyRunLogic(principal, run, board.visibility)
-        : undefined;
-    const unit = copiedLogic?.unit ?? run.unit;
-    const nextView = copiedLogic?.view_spec ?? (logic ? run.view_spec : artifact.view_spec);
+    const copiedView = copyOnWrite ? this.copyRunView(principal, run, board.visibility) : undefined;
+    const nextView = copiedView ?? (logic ? run.view_spec : artifact.view_spec);
     const nextLogicPin =
-      logic || copiedLogic
-        ? this.logicPinForRun(
-            principal,
-            artifact.logic_pin.mode,
-            unit,
-            run.params,
-            run.governance!.logic_digest,
-            nextView,
-            { ...artifact, view_spec: nextView },
-          )
+      logic || copiedView
+        ? this.logicPinForRun(principal, artifact.logic_pin.mode, run, nextView, {
+            ...artifact,
+            view_spec: nextView,
+          })
         : { ...artifact.logic_pin, logic_digest: run.governance!.logic_digest };
     const nextVintagePin = vintage
       ? {
@@ -258,8 +218,8 @@ export class ViewService {
       user_id: principal.userId,
       action: "artifact_upgrade",
       run_id: card.run_id,
-      unit_id: unit.id,
-      unit_version: unit.version,
+      unit_id: nextLogicPin.unit_id,
+      unit_version: nextLogicPin.unit_version,
       publication_version: card.publication_version,
       outcome: "ok",
     });
@@ -284,25 +244,17 @@ export class ViewService {
   }
 
   /** A copied view must remain runnable without access to the original owner's personal space. */
-  copyRunLogic(
+  private copyRunView(
     principal: Principal,
     run: KernelRunRecord,
     visibility: KernelArtifactRecord["visibility"],
-  ) {
-    if (!run.view_spec)
-      return {
-        unit:
-          run.unit.status === "certified"
-            ? run.unit
-            : this.clonePersonalUnit(principal.userId, run.unit),
-        view_spec: undefined,
-      };
+  ): ViewSpec {
     const view: ViewSpec = {
       ...run.view_spec,
       space: visibility === "shared" ? "shared" : "personal",
     };
     const sourceId = run.governance?.artifact_id;
-    if (!sourceId) return { unit: run.unit, view_spec: view };
+    if (!sourceId) return view;
     const source = this.store.getArtifact(principal, sourceId);
     const registry = this.units.resolverForArtifact(
       principal,
@@ -310,7 +262,6 @@ export class ViewService {
       this.publications.livePackage().units,
     );
     const copies = new Map<AnalysisUnit, AnalysisUnit>();
-    let root = run.unit;
     view.metrics = view.metrics.map((ref) => {
       const metric = registry.resolve(ref.unit_id, ref.version);
       if (!metric) throw kernelErrors.notFound("无法复制视图所引用的指标");
@@ -318,30 +269,29 @@ export class ViewService {
       const copy =
         copies.get(metric) ?? this.clonePersonalUnit(principal.userId, metric, metric.version);
       copies.set(metric, copy);
-      if (view.metrics.length === 1 && !view.filters?.length && !ref.as) root = copy;
       return { ...ref, unit_id: copy.id, version: copy.version };
     });
-    return { unit: root, view_spec: view };
+    return view;
   }
 
-  /** Builds a canonical LogicPin with first-class per-metric pins for View runs. */
-  logicPinForRun(
+  /** The logic pin of `view` as `run` executed it: one pin per metric and the run's digest. */
+  private logicPinForRun(
     principal: Principal,
-    mode: "pinned" | "follow",
-    unit: AnalysisUnit,
-    params: Record<string, unknown>,
-    logicDigestValue: string,
-    view?: ViewSpec,
-    artifact?: Pick<
-      KernelArtifactRecord,
-      "id" | "owner_id" | "visibility" | "logic_pin" | "view_spec"
-    >,
-  ) {
+    mode: LogicPin["mode"],
+    run: KernelRunRecord,
+    view: ViewSpec,
+    artifact?: Pick<KernelArtifactRecord, "id" | "owner_id" | "visibility" | "view_spec">,
+  ): LogicPin {
     const units = this.publications.livePackage().units;
     const registry = artifact
-      ? this.units.resolverForArtifact(principal, artifact as KernelArtifactRecord, units)
+      ? this.units.resolverForArtifact(principal, artifact, units)
       : this.units.resolverFor(principal, units);
-    return buildLogicPin(mode, unit, params, logicDigestValue, registry, view);
+    return {
+      mode,
+      ...viewLogic(registry, view),
+      params: run.params,
+      logic_digest: run.governance!.logic_digest,
+    };
   }
 
   /**
@@ -402,14 +352,7 @@ export class ViewService {
     const scopedPrincipal = narrowPrincipal(principal, filters);
     const policy = effectivePolicy(pkg, ctx.pkg);
     const viewer =
-      !filters.length && pkg === ctx.pkg
-        ? ctx.viewer
-        : principalToViewer(
-            scopedPrincipal,
-            policy,
-            this.publications.deptPaths(ctx.pkg),
-            ctx.pkg.orgDirectory.orgsByDeptPath,
-          );
+      !filters.length && pkg === ctx.pkg ? ctx.viewer : principalToViewer(scopedPrincipal, policy);
     const units = pkg === ctx.pkg ? pkg.units : mergedUnits(pkg.units, ctx.pkg.units);
     const registry = run.governance?.artifact_id
       ? this.units.resolverForArtifact(
@@ -421,11 +364,7 @@ export class ViewService {
         ? ctx.registry
         : this.units.resolverFor(scopedPrincipal, units);
     const { viewer: recordedViewer, governance } = run;
-    if (
-      !recordedViewer ||
-      !governance?.suppression ||
-      !viewerSubsumes(viewer, recordedViewer, pkg.orgDirectory.orgsByDeptPath)
-    )
+    if (!recordedViewer || !governance?.suppression || !viewerSubsumes(viewer, recordedViewer))
       throw kernelErrors.forbidden("当前账号权限或治理政策已变更，请重新运行分析");
     const check = typeCheck({
       unit: run.unit,
@@ -444,7 +383,7 @@ export class ViewService {
         check.diagnostics,
       );
     if (
-      executionDigest(run.unit, registry, pkg.catalog, run.view_spec) !== governance.logic_digest ||
+      !digestCurrent(governance.logic_digest, run.unit, registry, pkg.catalog, run.view_spec) ||
       !suppressionSubsumes(check.checked.suppression, governance.suppression)
     )
       throw kernelErrors.forbidden("当前账号权限或治理政策已变更，请重新运行分析");
@@ -455,7 +394,7 @@ export class ViewService {
     ctx: RequestContext,
   ): ArtifactView | undefined {
     const registry = this.units.resolverForArtifact(principal, a, ctx.pkg.units);
-    if (a.view_spec && !visibleView({ ...ctx, registry }, a.view_spec)) return undefined;
+    if (!visibleView({ ...ctx, registry }, a.view_spec)) return undefined;
     return this.artifactView(principal, a, ctx, registry);
   }
 
@@ -467,11 +406,7 @@ export class ViewService {
   ): ArtifactView {
     let drift: ArtifactView["drift"];
     try {
-      drift = a.view_spec
-        ? viewDrift({ ...ctx, registry }, a, a.view_spec, driftSpec(a))
-        : checkArtifactDrift(driftSpec(a), registry, ctx.pkg.manifest, (unit) =>
-            logicDigest(unit, registry, ctx.pkg.catalog),
-          );
+      drift = viewDrift({ ...ctx, registry }, a, savedClockPin(a));
     } catch (error) {
       drift = {
         status: "unavailable",
@@ -487,7 +422,7 @@ export class ViewService {
       ...(a.description && { description: a.description }),
       owner: a.owner_id === principal.userId ? "self" : "shared",
       visibility: a.visibility,
-      ...(a.view_spec && !("status" in drift) && { view_spec: a.view_spec }),
+      view_spec: a.view_spec,
       logic_pin: a.logic_pin,
       vintage_pin: a.vintage_pin,
       clock_pin: a.clock_pin,
@@ -555,16 +490,24 @@ export class ViewService {
       : runPkg === ctx.pkg
         ? ctx.registry
         : this.units.resolverFor(principal, baseUnits);
+    const governance = run.governance;
     const currentDigest = executionDigest(run.unit, preRegistry, runPkg.catalog, run.view_spec);
-    if (input.logic_mode === "pinned" && currentDigest !== run.governance.logic_digest)
+    if (
+      input.logic_mode === "pinned" &&
+      !digestCurrent(governance.logic_digest, run.unit, preRegistry, runPkg.catalog, run.view_spec)
+    )
       throw kernelErrors.conflict(
         "分析运行后底层目录口径或依赖单元已发生变更，无法保存固定口径视图；请重新运行后再保存",
       );
-    const governance = run.governance;
     return () => {
-      const { unit, view_spec } = this.copyRunLogic(principal, run, input.visibility);
+      const view_spec = this.copyRunView(principal, run, input.visibility);
       const saved = { ...ctx, registry: this.units.resolverFor(principal, ctx.pkg.units) };
-      const digest = input.logic_mode === "pinned" ? governance.logic_digest : currentDigest;
+      const logic_pin: LogicPin = {
+        mode: input.logic_mode,
+        ...viewLogic(saved.registry, view_spec),
+        params: run.params,
+        logic_digest: input.logic_mode === "pinned" ? governance.logic_digest : currentDigest,
+      };
       const artifact = this.store.insertArtifact({
         id: randomUUID(),
         owner_id: principal.userId,
@@ -572,14 +515,7 @@ export class ViewService {
         ...(input.description && { description: input.description }),
         visibility: input.visibility,
         view_spec,
-        logic_pin: buildLogicPin(
-          input.logic_mode,
-          unit,
-          run.params,
-          digest,
-          saved.registry,
-          view_spec,
-        ),
+        logic_pin,
         vintage_pin: {
           mode: input.vintage_mode,
           publication_version: run.publication_version,
@@ -599,7 +535,7 @@ export class ViewService {
       });
       return {
         value: this.artifactView(principal, artifact, saved),
-        audit: { unit_id: unit.id, unit_version: unit.version },
+        audit: { unit_id: logic_pin.unit_id, unit_version: logic_pin.unit_version },
       };
     };
   }
@@ -697,6 +633,10 @@ export class ViewService {
     }));
   }
 
+  /**
+   * Resolves each pin of an artifact and composes its view under them. A view the caller's current
+   * governance no longer admits comes back as diagnostics beside the pins it resolved to.
+   */
   async resolveArtifact(principal: Principal, rawInput: unknown) {
     const input = artifactRunInput.parse(unwrapJsonInput(rawInput, "input"));
     let trialClock: ClockSpec | undefined;
@@ -733,14 +673,7 @@ export class ViewService {
     );
     const historical = pkg !== ctx.pkg;
     const policy = effectivePolicy(pkg, ctx.pkg);
-    const viewer = historical
-      ? principalToViewer(
-          principal,
-          policy,
-          this.publications.deptPaths(pkg),
-          pkg.orgDirectory.orgsByDeptPath,
-        )
-      : ctx.viewer;
+    const viewer = historical ? principalToViewer(principal, policy) : ctx.viewer;
     const runCtx: RequestContext = {
       pkg,
       policy,
@@ -753,58 +686,55 @@ export class ViewService {
     const trialOrFixed =
       trialClock ??
       (relativeClock ? undefined : frozenClock(clockPin.clock_spec, clockPin.resolved_points));
-    let composed = artifact.view_spec
-      ? prepareView(runCtx, artifact.view_spec, trialOrFixed ?? { kind: "latest" }, latestLogic)
-      : undefined;
-    const unit =
-      composed?.unit ??
-      (latestLogic
-        ? registry.resolve(logic.unit_id)
-        : registry.resolve(logic.unit_id, logic.unit_version));
-    if (!unit) {
-      const isolated = findQuarantined(
-        ctx.quarantined,
-        logic.unit_id,
-        latestLogic ? undefined : logic.unit_version,
+    const pins = (
+      resolved: Pick<LogicPin, "unit_id" | "unit_version">,
+      clock_spec: ClockSpec,
+    ): ResolvedPins => ({
+      logic: {
+        mode: latestLogic ? "follow" : "pinned",
+        unit_id: resolved.unit_id,
+        unit_version: resolved.unit_version,
+      },
+      vintage: {
+        mode: latestVintage ? "latest" : "pinned",
+        publication_version: pkg.manifest.vintage,
+      },
+      clock: { mode: trialClock ? "trial" : relativeClock ? "relative" : "fixed", clock_spec },
+    });
+    try {
+      let composed = prepareView(
+        runCtx,
+        artifact.view_spec,
+        trialOrFixed ?? { kind: "latest" },
+        latestLogic,
       );
-      if (isolated)
-        throw kernelErrors.conflict(isolated.diagnostics.map((d) => d.message).join("；"));
-      throw kernelErrors.notFound("视图引用的分析单元不存在或对当前账号不可见");
-    }
-    if (!latestLogic && logic.logic_digest) {
-      const currentDigest = executionDigest(unit, registry, pkg.catalog, composed?.view_spec);
-      if (currentDigest !== logic.logic_digest)
+      if (
+        !latestLogic &&
+        logic.logic_digest &&
+        !digestCurrent(logic.logic_digest, composed.unit, registry, pkg.catalog, composed.view_spec)
+      )
         throw kernelErrors.conflict(
           '视图锁定的分析逻辑闭包已发生漂移，拒绝静默按新口径重放；请用 pin_mode: "latest" 重跑或在看板中升级',
         );
-    }
-    const clock =
-      trialOrFixed ??
-      resolveArtifactClock(
-        { mode: "relative", spec: clockPin.relative ?? { kind: "latest" } },
-        unit,
-        registry,
-        pkg.manifest,
-      );
-    if (composed) {
+      const clock =
+        trialOrFixed ??
+        resolveArtifactClock(
+          { mode: "relative", spec: clockPin.relative ?? { kind: "latest" } },
+          composed.unit,
+          registry,
+          pkg.manifest,
+        );
       if (artifact.owner_id !== principal.userId && composed.trust_badge !== "certified")
         runCtx.artifactId = artifact.id;
       if (!trialOrFixed && clock.kind !== "latest")
         composed = prepareView(runCtx, composed.view_spec, clock);
+      const resolved_pins = pins(viewLogic(registry, composed.view_spec), clock);
+      return { runCtx, resolved_pins, composed };
+    } catch (error) {
+      if (!(error instanceof KernelError)) throw error;
+      const resolved_pins = pins(logic, trialOrFixed ?? clockPin.clock_spec);
+      return { runCtx, resolved_pins, diagnostics: error.diagnostics };
     }
-    return {
-      runCtx,
-      composed,
-      unit,
-      clock,
-      logic,
-      registry,
-      latestLogic,
-      latestVintage,
-      trialClock,
-      relativeClock,
-      pkg,
-    };
   }
 
   /** Views (pins and live drift) of the artifacts the caller may read; the rest are omitted. */

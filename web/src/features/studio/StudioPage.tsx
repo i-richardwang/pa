@@ -72,7 +72,7 @@ const FORK_PROMPT = "请基于这张官方指标派生一个新分析：";
 
 function PinsLine({ pins, stage }: { pins: ResolvedPins; stage: CrystalBoxPayload }): ReactElement {
   const badge = resolvedPinsBadge(pins, stage);
-  const metricCount = stage.view_spec?.metrics.length ?? 0;
+  const metricCount = stage.view_spec.metrics.length;
   const logicDetail =
     metricCount > 1 ? `${metricCount} 项指标` : `${stage.title} v${pins.logic.unit_version}`;
   return (
@@ -448,7 +448,7 @@ export function StudioPage({
   }): void {
     if (!stage) return;
     const prevGroupBy = activeGroupBy(stage);
-    const prevFilters = stage.view_spec?.filters ?? [];
+    const prevFilters = stage.view_spec.filters ?? [];
     const nextGroupBy = prevGroupBy.map((k) => (k === info.columnKey ? info.nextKey : k));
     const nextFilters = upsertViewFilter(prevFilters, info.columnKey, [info.value]);
     const fromTitle = resolveDimensionTitle(info.columnKey, workspace.data?.sources ?? []);
@@ -632,7 +632,7 @@ export function StudioPage({
                 payload,
                 compare,
                 drillTrail.filter((step) =>
-                  payload.view_spec?.filters?.some(
+                  payload.view_spec.filters?.some(
                     (f) => f.column === step.fromColumn && f.op === "eq" && f.value === step.value,
                   ),
                 ),
@@ -659,9 +659,9 @@ export function StudioPage({
                       metrics,
                       clock: stage.clock,
                       group_by: activeGroupBy(stage),
-                      filters: v?.filters,
-                      sort: v?.sort,
-                      limit: v?.limit,
+                      filters: v.filters,
+                      sort: v.sort,
+                      limit: v.limit,
                       compare_to: current?.compare,
                       org_override: orgOverride ?? undefined,
                     },

@@ -27,6 +27,7 @@ import {
   SINGLE_STOCK,
   UNSUMMABLE_STOCK,
   type ColumnType,
+  type OrgClause,
   type ViewerContext,
 } from "./types.ts";
 
@@ -82,11 +83,38 @@ export function columnFromSpec(
   };
 }
 
+/**
+ * Whether one org-authorization clause admits a row. `GraphCompiler.scan` emits this same rule as
+ * SQL, so directories and row-level security can never disagree.
+ */
+export function orgClauseAdmits(
+  clause: OrgClause,
+  organization: string | null,
+  deptPath: string | null,
+): boolean {
+  if (organization !== null && clause.orgs.includes(organization)) return true;
+  if (deptPath === null) return false;
+  return (
+    clause.dept_ids.some((id) => deptPath.includes(`/${id}/`)) ||
+    (clause.dept_paths ?? []).some((prefix) => deptPath.startsWith(prefix))
+  );
+}
+
+const deptScoped = (clause: Required<OrgClause>) =>
+  clause.dept_ids.length > 0 || clause.dept_paths.length > 0;
+
 export function rlsFor(viewer: ViewerContext, source: SourceSpec): RlsPlan {
   if (!source.org_scope) return { kind: "none" };
-  if (viewer.authorized_orgs.includes("*")) return { kind: "all" };
-  const paths = source.org_scope.dept_path_column ? (viewer.authorized_dept_paths ?? []) : [];
-  return { kind: "scoped", orgs: viewer.authorized_orgs, dept_paths: paths };
+  if (!viewer.org_clauses.length) return { kind: "all" };
+  const byDept = !!source.org_scope.dept_path_column;
+  return {
+    kind: "scoped",
+    clauses: viewer.org_clauses.map((c) => ({
+      orgs: c.orgs,
+      dept_ids: byDept ? c.dept_ids : [],
+      dept_paths: byDept ? (c.dept_paths ?? []) : [],
+    })),
+  };
 }
 
 /**
@@ -169,9 +197,8 @@ export function implicitScanColumns(
   if (binding.mode !== "all_history") cols.push(source.time_column);
   if (source.default_predicate) cols.push(...exprColumns(source.default_predicate));
   if (rls.kind === "scoped" && source.org_scope) {
-    if (rls.orgs.length && source.org_scope.org_column) cols.push(source.org_scope.org_column);
-    if (rls.dept_paths.length && source.org_scope.dept_path_column)
-      cols.push(source.org_scope.dept_path_column);
+    if (rls.clauses.some((c) => c.orgs.length)) cols.push(source.org_scope.org_column);
+    if (rls.clauses.some(deptScoped)) cols.push(source.org_scope.dept_path_column!);
   }
   if (policy.k_anonymity > 0 || source.role === "entity_survival") {
     const key = anonymousKey(source) ?? entityKey(source);
@@ -184,7 +211,7 @@ export function implicitScanColumns(
  * Scan-boundary governance: revoked columns vanish, PII is withheld and person keys become session
  * pseudonyms. Physical structural keys carry the scan instance's `grain_role`; stocks of a read
  * spanning several periods are `per_period` of that scan, so separate reads never satisfy each
- * other's period grouping without a proven period equi-join. Under a dept-path crop the coarser org
+ * other's period grouping without a proven period equi-join. Under a department grant the coarser org
  * column is `cropped_org`, and a `default_predicate` reading it taints the scan's rows
  * (`org_tainted`). `findSource` guarantees every implicit read is governed; implicit reads of
  * withheld PII are reported in `piiImplicit` for the caller to reject.
@@ -213,8 +240,8 @@ export function readSource(
     ...orgCols,
   ]);
   const croppedOrg =
-    rls.kind === "scoped" && rls.dept_paths.length > 0 && source.org_scope?.dept_path_column
-      ? source.org_scope.org_column
+    rls.kind === "scoped" && rls.clauses.some(deptScoped)
+      ? source.org_scope!.org_column
       : undefined;
   const hasUnitGrain = source.role === "entity_state" || source.role === "org_aggregate";
   for (const [name, spec] of Object.entries(source.columns)) {

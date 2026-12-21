@@ -9,7 +9,6 @@ import { narrowPrincipal } from "../src/platform/principal.ts";
 import { CATALOG, PRINCIPALS, VINTAGE_1, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
 
 const { admin, analystA, detailD11, viewerB } = PRINCIPALS;
-const derivedIndex = { deptPathIndex: undefined };
 const VINTAGE_3 = "20261220T000000Z";
 
 const dept = (id: string, path: string, organization: string, parent_id: string | null) => ({
@@ -19,10 +18,10 @@ const dept = (id: string, path: string, organization: string, parent_id: string 
   organization,
   parent_id,
 });
-const D10 = dept("D10", "/1/10/", "Org A", null);
-const D11 = dept("D11", "/1/10/11/", "Org A", "D10");
-const D20 = dept("D20", "/1/20/", "Org B", null);
-const D21 = dept("D21", "/1/20/21/", "Org B", "D20");
+const D10 = dept("D10", "/1/D10/", "Org A", null);
+const D11 = dept("D11", "/1/D10/D11/", "Org A", "D10");
+const D20 = dept("D20", "/1/D20/", "Org B", null);
+const D21 = dept("D21", "/1/D20/D21/", "Org B", "D20");
 
 function rowsOf(result: CardResult) {
   assert.equal(result.ok, true, JSON.stringify(result));
@@ -67,7 +66,7 @@ test("the publication's org directory supplies the department index row-level se
       }),
     );
     assert.deepEqual(rows, [{ org_name: { value: "Org A" }, headcount: { value: 3 } }]);
-  }, derivedIndex));
+  }));
 
 test("visible directories never reveal organizations or subtrees outside the grant", () =>
   withKernel(async ({ service }) => {
@@ -107,7 +106,7 @@ test("visible directories never reveal organizations or subtrees outside the gra
     );
     assert.deepEqual(inOrgRows, [{ org_name: { value: "Org A" }, headcount: { value: 3 } }]);
 
-    // A department outside the granted org or a shared ancestor prefix fails closed to 0 rows.
+    // A department outside the granted organization intersects to no row.
     const foreignDept = rowsOf(
       await service.runAlgebraicQuery(
         { ...analystA, orgFilter: { kind: "scoped", department_ids: ["D20"] } },
@@ -115,13 +114,14 @@ test("visible directories never reveal organizations or subtrees outside the gra
       ),
     );
     assert.deepEqual(foreignDept, []);
+    // A prefix shared with other organizations keeps exactly the granted organization's rows.
     const sharedRoot = rowsOf(
       await service.runAlgebraicQuery(
         { ...analystA, orgFilter: { kind: "scoped", department_ids: ["/1/"] } },
         { metrics: ["headcount_by_org"], clock: "2026-10" },
       ),
     );
-    assert.deepEqual(sharedRoot, []);
+    assert.deepEqual(sharedRoot, [{ org_name: { value: "Org A" }, headcount: { value: 6 } }]);
 
     // Symmetric intersection: department grant ∩ owning org filter preserves the department grant.
     const deptInOrg = rowsOf(
@@ -131,7 +131,7 @@ test("visible directories never reveal organizations or subtrees outside the gra
       ),
     );
     assert.deepEqual(deptInOrg, [{ org_name: { value: "Org A" }, headcount: { value: 3 } }]);
-  }, derivedIndex));
+  }));
 
 test("department labels come only from a declared, public department_name column", () =>
   withKernel(async ({ service, publish }) => {
@@ -151,7 +151,7 @@ test("department labels come only from a declared, public department_name column
     await publish(VINTAGE_3, { catalog: labelledCatalog({ pii: true }) });
     const withheld = await service.getOrgDirectory(admin);
     assert.ok(withheld.departments.every((d) => d.department_name === d.department_id));
-  }, derivedIndex));
+  }));
 
 test("live governance info reports the current publication, history and caller sensitivities", () =>
   withKernel(async ({ service, publish }) => {
@@ -204,11 +204,11 @@ test("the audit overview is admin-only and aggregates the kernel audit log", () 
     assert.throws(() => service.getAuditOverview(admin, { days: 0 }));
   }));
 
-test("P0-B: null organization/dept_id and malformed dept_path prefixes poison orgsByDeptPath fail-closed", () =>
+test("a row with no organization under a granted path never passes an organization clause", () =>
   withKernel(async ({ service, dir, publish }) => {
     const narrowed = narrowPrincipal(analystA, {
       kind: "scoped",
-      department_ids: ["/1/10/11/"],
+      department_ids: ["/1/D10/D11/"],
     });
     // Baseline: before injecting any unowned row, Org A narrowing to D11 returns 3 real rows.
     assert.deepEqual(
@@ -236,7 +236,7 @@ test("P0-B: null organization/dept_id and malformed dept_path prefixes poison or
               'Null Org' AS employee_name,
               CAST(NULL AS VARCHAR) AS org_name,
               CAST(NULL AS VARCHAR) AS department_id,
-              '/1/10/11/orphan' AS dept_path
+              '/1/D10/D11/orphan' AS dept_path
             )
             FROM read_parquet('${staff}') LIMIT 1
           )
@@ -245,8 +245,8 @@ test("P0-B: null organization/dept_id and malformed dept_path prefixes poison or
       await rename(`${staff}.next`, staff);
       const check = await conn.runAndReadAll(
         `SELECT count(*)::INT AS total,
-                count(*) FILTER (WHERE org_name IS NULL AND department_id IS NULL AND dept_path = '/1/10/11/orphan')::INT AS orphans,
-                count(*) FILTER (WHERE starts_with(dept_path, '/1/10/11/'))::INT AS subtree
+                count(*) FILTER (WHERE org_name IS NULL AND department_id IS NULL AND dept_path = '/1/D10/D11/orphan')::INT AS orphans,
+                count(*) FILTER (WHERE starts_with(dept_path, '/1/D10/D11/'))::INT AS subtree
          FROM read_parquet('${staff}')`,
       );
       const stats = check.getRowObjectsJson()[0] as {
@@ -260,13 +260,89 @@ test("P0-B: null organization/dept_id and malformed dept_path prefixes poison or
       duck.closeSync();
     }
 
-    // Org A user narrowing to D11 (/1/10/11/) must fail closed because an unowned NULL-org row
-    // matches starts_with(dept_path, '/1/10/11/').
+    // The intersection is decided per row: the null-organization row fails the Org A clause while
+    // the three Org A rows under the path still pass both clauses.
     const rows = rowsOf(
       await service.runAlgebraicQuery(narrowed, {
         metrics: ["headcount_by_org"],
         clock: "2026-10",
       }),
     );
-    assert.deepEqual(rows, []);
-  }, derivedIndex));
+    assert.deepEqual(rows, [{ org_name: { value: "Org A" }, headcount: { value: 3 } }]);
+  }));
+
+test("a department grant follows the department id across an organization transfer", () =>
+  withKernel(async ({ service, dir, publish }) => {
+    // From 2026-10 department D11 moves from Org A (/1/D10/D11/) to Org B (/1/D20/D11/). A
+    // mid-November leaver is still recorded under the old path, and Sandbox Org exists only in
+    // rows the staff default predicate excludes.
+    await publish(VINTAGE_2);
+    const file = (name: string) => join(dir, "data", "versions", VINTAGE_2, `${name}.parquet`);
+    const duck = await DuckDBInstance.create(":memory:");
+    const conn = await duck.connect();
+    try {
+      const moved = "department_id = 'D11' AND snapshot_month >= DATE '2026-10-01'";
+      await conn.run(
+        `COPY (
+          SELECT * REPLACE (
+            CASE WHEN ${moved} THEN 'Org B' ELSE org_name END AS org_name,
+            CASE WHEN ${moved} THEN '/1/D20/D11/' ELSE dept_path END AS dept_path
+          ) FROM read_parquet('${file("staff")}')
+          UNION ALL
+          SELECT * REPLACE (
+            'S' || employee_id AS employee_id,
+            'intern' AS employee_type,
+            'Sandbox Org' AS org_name,
+            'D90' AS department_id,
+            '/9/D90/' AS dept_path
+          ) FROM read_parquet('${file("staff")}') WHERE department_id = 'D10'
+        ) TO '${file("staff")}.next' (FORMAT parquet)`,
+      );
+      await rename(`${file("staff")}.next`, file("staff"));
+      await conn.run(
+        `COPY (
+          SELECT * FROM read_parquet('${file("leavers")}')
+          UNION ALL
+          SELECT * REPLACE (
+            DATE '2026-11-15' AS leave_date,
+            'E06' AS employee_id,
+            'Org A' AS org_name,
+            'D11' AS department_id,
+            '/1/D10/D11/' AS dept_path
+          ) FROM read_parquet('${file("leavers")}') LIMIT 3
+        ) TO '${file("leavers")}.next' (FORMAT parquet)`,
+      );
+      await rename(`${file("leavers")}.next`, file("leavers"));
+    } finally {
+      conn.closeSync();
+      duck.closeSync();
+    }
+    const headcount = async (principal: typeof admin, clock: string) =>
+      rowsOf(await service.runAlgebraicQuery(principal, { metrics: ["headcount_by_org"], clock }));
+    const inD11 = (principal: typeof admin) =>
+      narrowPrincipal(principal, { kind: "scoped", department_ids: ["D11"] });
+    const underA = [{ org_name: { value: "Org A" }, headcount: { value: 3 } }];
+    const underB = [{ org_name: { value: "Org B" }, headcount: { value: 3 } }];
+
+    // The department's own leader reads its whole history on both sides of the transfer.
+    assert.deepEqual(await headcount(detailD11, "2026-09"), underA);
+    assert.deepEqual(await headcount(detailD11, "2026-11"), underB);
+    // A whole-organization leader drilling into D11 reads exactly its records under that
+    // organization, never the department's history under the other one.
+    assert.deepEqual(await headcount(inD11(viewerB), "2026-11"), underB);
+    assert.deepEqual(await headcount(inD11(viewerB), "2026-09"), []);
+    assert.deepEqual(await headcount(inD11(analystA), "2026-09"), underA);
+    assert.deepEqual(await headcount(inD11(analystA), "2026-11"), []);
+
+    // The directory places D11 by period end, so the November snapshot outranks the mid-November
+    // event under the old path; a caller whose grant misses that current home is not shown it.
+    const D11B = dept("D11", "/1/D20/D11/", "Org B", "D20");
+    const all = await service.getOrgDirectory(admin);
+    assert.deepEqual(all.organizations, ["Org A", "Org B"]);
+    assert.deepEqual(all.departments, [D10, D20, D11B, D21]);
+    assert.deepEqual((await service.getOrgDirectory(viewerB)).departments, [D20, D11B, D21]);
+    assert.deepEqual((await service.getOrgDirectory(analystA)).departments, [D10]);
+    assert.deepEqual((await service.getOrgDirectory(detailD11)).departments, [
+      { ...D11B, parent_id: null },
+    ]);
+  }));

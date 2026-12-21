@@ -57,7 +57,7 @@ import {
   type SuppressionCondition,
 } from "./suppression.ts";
 import { classifyTimeExpr } from "./temporal.ts";
-import type { CheckedNode } from "./check_context.ts";
+import type { CheckedNode, NodeCheck } from "./check_context.ts";
 import {
   defaultPhysicalType,
   own,
@@ -104,7 +104,7 @@ function nonEmpty(fail: Fail, groupBy: string[], measures: object) {
     fail("GRAPH_INVALID", "汇总节点至少需要一个分组字段或一个指标", "补充 group_by 或 measures");
 }
 
-export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): CheckedNode | undefined {
+export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeCheck | undefined {
   const fail = at(ctx, node.id);
   const governed = findSource(ctx, fail, node.source);
   if (!governed) return undefined;
@@ -210,7 +210,7 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): Check
   const out: Record<string, ColumnType> = {};
   const groups = groupBy.filter((g) => !isClock(g));
   for (const g of groups) {
-    const col = lookup(ctx, fail, rows, g, false);
+    const col = lookup(fail, rows, g, false);
     if (col && !slices.has(g) && !isTime(g))
       fail("STRICT_ANONYMOUS_GROUP_FORBIDDEN", `强匿名问卷不能按非安全维度「${g}」分组`);
     if (col) out[g] = dimension(col);
@@ -278,11 +278,11 @@ function checkMeasure(
   if (whereType && whereType !== "boolean" && whereType !== "null")
     fail("TYPE_MISMATCH", `指标「${name}」的 where 必须是布尔条件`);
   const counting = m.op === "count" || m.op === "count_distinct";
-  const col = m.column ? lookup(ctx, fail, input, m.column, counting, local) : undefined;
+  const col = m.column ? lookup(fail, input, m.column, counting, local) : undefined;
   const cols = leafColumns(m);
   for (const c of cols) local.refs.add(c);
   rejectCrossEntity(fail, input, local.refs, `指标「${name}」`);
-  const other = m.op === "corr" ? lookup(ctx, fail, input, m.column_b, false, local) : undefined;
+  const other = m.op === "corr" ? lookup(fail, input, m.column_b, false, local) : undefined;
   absorb(use, local);
   if (other && other.scalar !== "number")
     fail(
@@ -376,7 +376,7 @@ function readableColumns(ctx: Ctx, rel: RelationType): string[] {
     .map(([name]) => name);
 }
 
-export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationType): CheckedNode {
+export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationType): NodeCheck {
   const fail = at(ctx, node.id);
   const dynamic = resolveDimensionParam(ctx, fail, node.group_by_param);
   const groupBy = [...new Set([...dynamic, ...node.group_by])];
@@ -390,7 +390,7 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
   const groupCols: [string, ColumnType][] = [];
   let entityGroup: string | undefined;
   for (const g of groups) {
-    const col = lookup(ctx, fail, input, g, true, use);
+    const col = lookup(fail, input, g, true, use);
     const id = col?.identity;
     const individual =
       col?.row_identifying || (id && (id.person || entity?.row_entities.includes(id.entity)));

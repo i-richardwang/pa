@@ -15,6 +15,12 @@ afterEach(cleanup);
 
 const base: CrystalBoxPayload = {
   run_id: "run-1",
+  view_spec: {
+    id: "view_00000000",
+    title: "在职人数（按组织）",
+    space: "official",
+    metrics: [{ unit_id: "headcount_by_org", version: "3" }],
+  },
   trust_badge: "certified",
   unit_id: "headcount_by_org",
   unit_version: "3",

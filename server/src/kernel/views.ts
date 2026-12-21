@@ -126,14 +126,31 @@ export function prepareView(
   });
 }
 
+/** The view that shows one metric whole under `params`, grouping by its dimensions parameter. */
+export function metricView(
+  id: string,
+  unit: Pick<AnalysisUnit, "id" | "version" | "title" | "params">,
+  params: Record<string, unknown>,
+  clock?: ClockSpec,
+): ViewSpec {
+  const dim = unit.params.find((p) => p.type === "dimensions")?.name;
+  const { [dim ?? ""]: group_by, ...rest } = params;
+  return {
+    id,
+    title: unit.title,
+    space: "personal",
+    ...(clock && { clock }),
+    metrics: [{ unit_id: unit.id, version: unit.version, params: rest }],
+    ...(Array.isArray(group_by) && { group_by: group_by.map(String) }),
+  };
+}
+
 export function executionDigest(
   unit: AnalysisUnit,
   registry: UnitRegistry,
   catalog: Catalog,
-  view?: ViewSpec,
+  view: ViewSpec,
 ) {
-  const digest = logicDigest(unit, registry, catalog);
-  if (!view) return digest;
   const dependencies = view.metrics.map((ref) => {
     const metric = resolveMetric(registry, ref.unit_id, ref.version);
     // Private dependencies get new IDs on copy-on-write. Their version and logic stay fixed.
@@ -144,28 +161,46 @@ export function executionDigest(
     ];
   });
   return createHash("sha256")
-    .update(JSON.stringify([digest, dependencies]))
+    .update(JSON.stringify([logicDigest(unit, registry, catalog), dependencies]))
     .digest("hex");
 }
 
-export function buildLogicPin(
-  mode: LogicPin["mode"],
+/**
+ * Whether `recorded` still pins the logic `unit` executes for `view`. A digest recorded for a view
+ * of one metric under its own name may cover other graphs of the same logic, which stay valid: the
+ * metric itself, with or without the dependency list, when the view adds no filter, order or
+ * limit, and otherwise the view composed over the metric's primary measure alone.
+ */
+export function digestCurrent(
+  recorded: string,
   unit: AnalysisUnit,
-  params: Record<string, unknown>,
-  logic_digest: string,
   registry: UnitRegistry,
-  view?: ViewSpec,
-): LogicPin {
-  if (!view) {
-    return {
-      mode,
-      unit_id: unit.id,
-      unit_version: unit.version,
-      unit_status: unit.status,
-      params,
-      logic_digest,
-    };
+  catalog: Catalog,
+  view: ViewSpec,
+): boolean {
+  const accepted = (u: AnalysisUnit) =>
+    recorded === logicDigest(u, registry, catalog) ||
+    recorded === executionDigest(u, registry, catalog, view);
+  if (accepted(unit)) return true;
+  const [ref] = view.metrics;
+  if (view.metrics.length !== 1 || ref!.as) return false;
+  const plain = !view.filters?.length && !view.sort?.length && view.limit === undefined;
+  try {
+    const recordedAs = plain
+      ? registry.resolve(ref!.unit_id, ref!.version)
+      : composeView({ view, registry, catalog, primary_only: true }).unit;
+    return !!recordedAs && accepted(recordedAs);
+  } catch (error) {
+    if (error instanceof KernelError) return false;
+    throw error;
   }
+}
+
+/** How pins and audits name the logic of a view: its one metric, its own id, or its metrics joined. */
+export function viewLogic(
+  registry: UnitRegistry,
+  view: ViewSpec,
+): Pick<LogicPin, "unit_id" | "unit_version" | "unit_status" | "metrics"> {
   const metrics: MetricPin[] = view.metrics.map((ref) => {
     const resolved = registry.resolve(ref.unit_id, ref.version);
     return {
@@ -187,28 +222,20 @@ export function buildLogicPin(
     : metrics.some((m) => m.status === "derived")
       ? "derived"
       : "certified";
-  return {
-    mode,
-    unit_id,
-    unit_version,
-    unit_status,
-    metrics,
-    params,
-    logic_digest,
-  };
+  return { unit_id, unit_version, unit_status, metrics };
 }
 
 export function viewDrift(
   ctx: ViewContext,
   artifact: KernelArtifactRecord,
-  view: ViewSpec,
-  spec: SavedArtifactSpec,
+  clockPin: SavedArtifactSpec["clock_pin"],
 ): ArtifactDriftReport {
   const {
     registry,
     pkg: { manifest, catalog },
   } = ctx;
-  const clock = spec.clock_pin.mode === "fixed" ? spec.clock_pin.spec : { kind: "latest" as const };
+  const view = artifact.view_spec;
+  const clock = clockPin.mode === "fixed" ? clockPin.spec : { kind: "latest" as const };
   const latest = prepareView(ctx, view, clock, true);
   const following = artifact.logic_pin.mode === "follow";
   const sameVersions = view.metrics.every(
@@ -222,9 +249,8 @@ export function viewDrift(
   const recorded_digest = artifact.logic_pin.logic_digest;
   const current_digest = executionDigest(pinned.unit, registry, catalog, pinned.view_spec);
   const current_vintage = manifest.vintage;
-  const live = spec.vintage_pin.mode === "latest";
-  const resolved_vintage =
-    spec.vintage_pin.mode === "latest" ? current_vintage : spec.vintage_pin.vintage;
+  const live = artifact.vintage_pin.mode === "latest";
+  const resolved_vintage = live ? current_vintage : artifact.vintage_pin.publication_version;
   return {
     artifact_id: artifact.id,
     logic:
@@ -235,7 +261,9 @@ export function viewDrift(
       closure: {
         recorded_digest,
         current_digest,
-        status: recorded_digest === current_digest ? ("current" as const) : ("drifted" as const),
+        status: digestCurrent(recorded_digest, pinned.unit, registry, catalog, pinned.view_spec)
+          ? ("current" as const)
+          : ("drifted" as const),
       },
     }),
     vintage: {
@@ -244,8 +272,8 @@ export function viewDrift(
       status: live ? "following" : resolved_vintage === current_vintage ? "current" : "drifted",
     },
     clock: {
-      mode: spec.clock_pin.mode,
-      resolved: resolveArtifactClock(spec.clock_pin, latest.unit, registry, manifest),
+      mode: clockPin.mode,
+      resolved: resolveArtifactClock(clockPin, latest.unit, registry, manifest),
     },
   };
 }

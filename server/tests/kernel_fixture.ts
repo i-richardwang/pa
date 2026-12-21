@@ -25,7 +25,7 @@ const PEOPLE: Person[] = [
     id: "E01",
     org: "Org A",
     dept: "D10",
-    path: "/1/10/",
+    path: "/1/D10/",
     level: "P5",
     perf: "A",
     type: "regular",
@@ -35,7 +35,7 @@ const PEOPLE: Person[] = [
     id: "E02",
     org: "Org A",
     dept: "D10",
-    path: "/1/10/",
+    path: "/1/D10/",
     level: "P5",
     perf: "B",
     type: "regular",
@@ -45,7 +45,7 @@ const PEOPLE: Person[] = [
     id: "E03",
     org: "Org A",
     dept: "D10",
-    path: "/1/10/",
+    path: "/1/D10/",
     level: "P6",
     perf: "B",
     type: "regular",
@@ -55,7 +55,7 @@ const PEOPLE: Person[] = [
     id: "E04",
     org: "Org A",
     dept: "D10",
-    path: "/1/10/",
+    path: "/1/D10/",
     level: "P6",
     perf: "C",
     type: "regular",
@@ -65,7 +65,7 @@ const PEOPLE: Person[] = [
     id: "E05",
     org: "Org A",
     dept: "D10",
-    path: "/1/10/",
+    path: "/1/D10/",
     level: "P4",
     perf: "B",
     type: "intern",
@@ -75,7 +75,7 @@ const PEOPLE: Person[] = [
     id: "E06",
     org: "Org A",
     dept: "D11",
-    path: "/1/10/11/",
+    path: "/1/D10/D11/",
     level: "P5",
     perf: "A",
     type: "regular",
@@ -85,7 +85,7 @@ const PEOPLE: Person[] = [
     id: "E07",
     org: "Org A",
     dept: "D11",
-    path: "/1/10/11/",
+    path: "/1/D10/D11/",
     level: "P5",
     perf: "B",
     type: "regular",
@@ -95,7 +95,7 @@ const PEOPLE: Person[] = [
     id: "E08",
     org: "Org A",
     dept: "D11",
-    path: "/1/10/11/",
+    path: "/1/D10/D11/",
     level: "P6",
     perf: "B",
     type: "regular",
@@ -105,7 +105,7 @@ const PEOPLE: Person[] = [
     id: "E09",
     org: "Org B",
     dept: "D20",
-    path: "/1/20/",
+    path: "/1/D20/",
     level: "P5",
     perf: "B",
     type: "regular",
@@ -115,7 +115,7 @@ const PEOPLE: Person[] = [
     id: "E10",
     org: "Org B",
     dept: "D20",
-    path: "/1/20/",
+    path: "/1/D20/",
     level: "P6",
     perf: "A",
     type: "regular",
@@ -125,7 +125,7 @@ const PEOPLE: Person[] = [
     id: "E11",
     org: "Org B",
     dept: "D20",
-    path: "/1/20/",
+    path: "/1/D20/",
     level: "P5",
     perf: "C",
     type: "regular",
@@ -135,7 +135,7 @@ const PEOPLE: Person[] = [
     id: "E12",
     org: "Org B",
     dept: "D21",
-    path: "/1/20/21/",
+    path: "/1/D20/D21/",
     level: "P5",
     perf: "B",
     type: "regular",
@@ -171,8 +171,8 @@ const TABLES: Record<string, { columns: string; rows: (string | number | boolean
     columns:
       "leave_date, employee_id, employee_name, org_name, department_id, dept_path, leave_type",
     rows: [
-      ["2026-10-15", "E04", personName("E04"), "Org A", "D10", "/1/10/", "voluntary"],
-      ["2026-09-20", "E13", personName("E13"), "Org B", "D20", "/1/20/", "involuntary"],
+      ["2026-10-15", "E04", personName("E04"), "Org A", "D10", "/1/D10/", "voluntary"],
+      ["2026-09-20", "E13", personName("E13"), "Org B", "D20", "/1/D20/", "involuntary"],
     ],
   },
   survival: {
@@ -184,8 +184,8 @@ const TABLES: Record<string, { columns: string; rows: (string | number | boolean
   hc_plan: {
     columns: "plan_month, org_name, department_id, dept_path, planned_headcount, department_name",
     rows: [
-      ["2026-12-01", "Org A", "D10", "/1/10/", 8, "Platform"],
-      ["2026-12-01", "Org B", "D20", "/1/20/", 5, "Field Sales"],
+      ["2026-12-01", "Org A", "D10", "/1/D10/", 8, "Platform"],
+      ["2026-12-01", "Org B", "D20", "/1/D20/", 5, "Field Sales"],
     ],
   },
   pulse: {
@@ -195,7 +195,7 @@ const TABLES: Record<string, { columns: string; rows: (string | number | boolean
       `R${i}`,
       i <= 5 ? "Org A" : "Org B",
       i <= 5 ? "D10" : "D20",
-      i <= 5 ? "/1/10/" : "/1/20/",
+      i <= 5 ? "/1/D10/" : "/1/D20/",
       6 + (i % 4),
     ]),
   },
@@ -213,7 +213,7 @@ const date = (title: string) => ({ scalar: "date", title });
 const employeeKey = {
   scalar: "string",
   title: "员工",
-  identity: { entity: "employee", class: "entity_key" },
+  identity: { entity: "employee", class: "entity_key", person_entity: true },
 };
 const orgScope = (context_label: string) => ({
   org_column: "org_name",
@@ -443,13 +443,6 @@ export const PRINCIPALS = {
     sensitiveScopes: [],
   }),
 };
-export const DEPT_PATHS: ReadonlyMap<string, string[]> = new Map([
-  ["D10", ["/1/10/"]],
-  ["D11", ["/1/10/11/"]],
-  ["D20", ["/1/20/"]],
-  ["D21", ["/1/20/21/"]],
-]);
-
 async function writeParquet(dir: string, marks?: Record<string, string>): Promise<void> {
   const instance = await DuckDBInstance.create(":memory:");
   const conn = await instance.connect();
@@ -500,14 +493,10 @@ export interface PublishExtra {
 }
 
 /**
- * Runs `fn` against a fresh package, publication, SQLite database and kernel service. The service
- * resolves departments through `DEPT_PATHS` unless `options` overrides the index.
- */
+ * Runs `fn` against a fresh package, publication, SQLite database and kernel service. */
 export async function withKernel(
   fn: (fx: KernelFixture) => Promise<void>,
-  options: Pick<KernelServiceOptions, "deptPathIndex" | "maxResultRows"> = {
-    deptPathIndex: DEPT_PATHS,
-  },
+  options: Pick<KernelServiceOptions, "maxResultRows"> = {},
 ): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "pa-kernel-runtime-"));
   const packageDir = join(dir, "package");

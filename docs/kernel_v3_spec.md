@@ -36,7 +36,10 @@ packages/kernel/
     ir.ts                 # AnalysisUnit, GraphNode (11 operators), Expr AST, Zod schemas
     type_checker.ts       # Static type & governance verifier (all 6 axioms) -> CheckedGraph
     lifecycle.ts          # Registry, unfold, fork (graph patches), crystallize, diffUnits
-    narrator.ts           # Deterministic plain-Chinese narrative & diff renderer
+    wording.ts            # Shared text core: precedence-aware phrases and the expert/reader `Voice`
+    caliber.ts            # Structured caliber of a CheckedGraph: formula terms, time windows, filters, tracking, gates
+    caliber_text.ts       # Reader voice; renders the structured caliber into `CaliberCard`
+    narrator.ts           # Expert step narrative (`narrateGraph`) & diff summary
     compiler.ts           # CheckedGraph -> safe parameterized DuckDB SQL + output gate metadata
     executor.ts           # DuckDB execution via @duckdb/node-api, session salt, k-anonymity gate, audit record
   tests/
@@ -217,8 +220,13 @@ Output: `{ ok: true, checked: CheckedGraph }` or `{ ok: false, diagnostics: Kern
 ```ts
 interface ViewerContext {
   viewer_id: string;
-  authorized_orgs: string[];        // organization names, or ["*"] for all
-  authorized_dept_paths?: string[]; // normalized "/id1/id2/" subtree prefixes
+  // CNF org authorization: a row must pass every clause, a clause admits a row through any of its
+  // grants. [] is unrestricted; a clause with no grant admits no row.
+  org_clauses: {
+    orgs: string[];         // organization names
+    dept_ids: string[];     // department ids, matched as whole "/id/" segments of the row's path
+    dept_paths?: string[];  // canonical "/id1/id2/" subtree prefixes
+  }[];
   capabilities: {
     pii_drilldown: boolean;
     sensitivities: string[];        // granted sensitivity domains
@@ -231,7 +239,7 @@ interface ViewerContext {
 1. **Identity & Pseudonym Soundness (`IDENTITY_LEAK_FORBIDDEN`, `PII_UNAUTHORIZED`)**:
    - When `viewer.capabilities.pii_drilldown` is `false`:
      - All `pii: true` columns are physically absent from `scan` output; referencing them raises `PII_UNAUTHORIZED`.
-     - All `entity_key` columns belonging to a person entity (`entity === "employee"` or marked `person_entity: true`) are automatically typed as `join_only_pseudonym`.
+     - All `entity_key` columns belonging to a person entity (declared `person_entity: true`; a catalog that omits the field reads `employee`, and only `employee`, as a person) are automatically typed as `join_only_pseudonym`.
      - `join_only_pseudonym` is allowed in `join.on`, `dedupe.partition_by`, `window.partition_by`, `count_distinct(...)`, and `is_null` / `is_not_null` checks — **never** in final output columns, final `group_by`, or `sort_limit` on output! Attempting to expose it fails compile with `IDENTITY_LEAK_FORBIDDEN`.
 2. **Anonymous Domain Physical Isolation (`ANONYMOUS_ENTITY_JOIN_FORBIDDEN`)**:
    - Any `join.on` pairing an `anonymous_key` with an `entity_key` or `join_only_pseudonym` (or mismatched entity kinds) fails compile with `ANONYMOUS_ENTITY_JOIN_FORBIDDEN`.
@@ -241,7 +249,7 @@ interface ViewerContext {
      - `filter` may ONLY use `eq` or `in_set` (combined with `and`) on columns listed in `safe_slice_dimensions` (plus time filters). `not`, `neq`, `or` over unsafe predicates, or arbitrary columns fail with `STRICT_ANONYMOUS_FILTER_FORBIDDEN`.
      - `aggregate.group_by` may only reference `safe_slice_dimensions` (and `__clock_label` / wave columns); otherwise `STRICT_ANONYMOUS_GROUP_FORBIDDEN`.
 4. **Dual-Layer Transfer-Safe Organization RLS (`SURVIVAL_REQUIRES_SCOPED_ANCHOR`)**:
-   - `entity_state`, `entity_event`, `org_aggregate`, `anonymous_survey`, and `process_event` scans receive mandatory viewer org-scope filtering at the Scan boundary (`authorized_orgs` / `authorized_dept_paths`), unless viewer has `authorized_orgs: ["*"]`.
+   - `entity_state`, `entity_event`, `org_aggregate`, `anonymous_survey`, and `process_event` scans receive mandatory viewer org-scope filtering at the Scan boundary (one parenthesized disjunction per `org_clauses` entry, joined by `AND`), unless `org_clauses` is empty.
    - `entity_survival` scans receive **NO** org filter (so transferred employees' company-wide survival status remains accurate), MUST contain zero other-org/sensitive columns, and **MUST** only appear as the `right` side of a `left` or `semi` join whose `left` input is already `org_scoped === true`! Attempting to scan `entity_survival` standalone or as an unscoped root fails compile with `SURVIVAL_REQUIRES_SCOPED_ANCHOR`.
 5. **Multi-Temporal Org Attribution Conflict (`ORG_ATTRIBUTION_AMBIGUOUS`)**:
    - When a `join` combines two branches that BOTH carry distinct non-null `org_context` labels (e.g., `promotion_2025` vs `snapshot_current`), the `join` node **MUST** specify `org_attribution` (`left`, `right`, or `explicit`). Omitting it fails compile with `ORG_ATTRIBUTION_AMBIGUOUS`, explicitly guiding the user/agent to declare which point-in-time organization governs attribution.
@@ -282,6 +290,8 @@ interface ViewerContext {
     - `diff_from_certified?: string` (if `derived`)
     - `effective_dates: Record<string, string>`
     - `steps: string[]` (ordered plain-Chinese caliber steps: data sources + default inclusion rules, cohort/filters, temporal projections, joins + org attribution, right-censoring exclusions, aggregations, privacy/k-anonymity protections).
+    - `caliber: CaliberCard`: `caliber.ts` derives the structured caliber (formula `Term` trees with lineage through calls, joins, survival attachments and windows; time windows; `population` / `result` filter stages; tracking; gates) and `caliber_text.ts` words it in the reader voice. Arithmetic keeps its grouping when an upstream formula is substituted into a product or quotient.
+    - Entity nouns come from the catalog's optional top-level `entity_labels` (`employee: 员工`): a distinct count of a subject key reads 「员工人数」 for a person entity and 「<称谓>数」 otherwise; without a label it reads 「<列名>去重数」. `entity_labels` sits outside `SourceSpec`, so logic digests do not depend on it.
 
 ## 9. Acceptance Verification Matrix
 

@@ -93,7 +93,8 @@ test("律 1 · 固定与可变分组的单指标在直接执行与排序包装�
         );
         try {
           const composed = composeView({ ...env, view });
-          assert.equal(composed.unit.id, wrapped ? view.id : unit.id);
+          assert.equal(composed.unit.id, view.id);
+          assert.equal(composed.metric?.unit, unit);
           const result = await executeUnit({ ...env, ...composed, instance: fx.instance, clock });
           if (!result.ok) return result.diagnostics[0]!.code;
           const {
@@ -190,6 +191,13 @@ test("律 2 · 查询变换保持坐标闭包，只继承仍有效的排序", ()
     assert.ok(!edited.sort?.some((s) => s.column === "org_name"));
     assert.deepEqual(base, before);
   }
+  // A base grouped by its metric's own defaults names no dimension: regrouping it keeps a sort
+  // column only when it survives, and a measure only once the defaults are supplied.
+  const defaults = { ...frame, group_by: undefined, sort: [measure, dimension] };
+  assert.deepEqual(transformFrame(defaults, { limit: 3 }).sort, [measure, dimension]);
+  assert.equal(transformFrame(defaults, { group_by: ["level"] }).sort, undefined);
+  assert.deepEqual(transformFrame(defaults, { group_by: ["level"] }, ["org_name"]).sort, [measure]);
+  assert.deepEqual(transformFrame(defaults, { group_by: ["org_name", "level"] }).sort, [dimension]);
   const multi = transformFrame(undefined, {
     metrics: [ref, other],
     group_by: [],
@@ -270,6 +278,12 @@ test("律 4 · 空集、量纲、时点拓扑与遮蔽约束逐对成立", async
   const { columns, rows, meta, narrative } = executed.result;
   const base: CrystalBoxPayload = {
     run_id: "r",
+    view_spec: {
+      id: "view_00000000",
+      title: unit.title,
+      space: "official",
+      metrics: [{ unit_id: unit.id, version: unit.version }],
+    },
     unit_id: unit.id,
     unit_version: unit.version,
     title: unit.title,
@@ -296,7 +310,7 @@ test("律 4 · 空集、量纲、时点拓扑与遮蔽约束逐对成立", async
   ] as const) {
     const result = compare(a, b);
     assert.equal(result.comparable, false);
-    assert.ok(result.note?.startsWith(side) && result.note.includes("lookup"));
+    assert.ok(result.note?.startsWith(`${side}结果为空`));
     assert.deepEqual(result.deltas, []);
   }
 

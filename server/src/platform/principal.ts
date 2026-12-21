@@ -1,13 +1,11 @@
-import type { OrgScope, PrincipalView, ScopedOrgScope } from "@pa/kernel/protocol";
+import { type OrgClause, orgClauseAdmits } from "@pa/kernel";
+import type { PrincipalView, ScopedOrgScope } from "@pa/kernel/protocol";
 
 /** An authenticated caller; `orgFilter`/`orgFilters` narrow `orgScope` and never widen it. */
 export interface Principal extends PrincipalView {
   orgFilter?: ScopedOrgScope;
   orgFilters?: readonly ScopedOrgScope[];
 }
-
-/** Organizations and canonical `/id1/id2/` department path prefixes a principal may read. */
-export type OrgGrant = { all: true } | { all: false; orgs: string[]; paths: string[] };
 
 const CANONICAL_PATH = /^\/(?:[^/]+\/)+$/;
 
@@ -31,79 +29,34 @@ export function narrowPrincipal(
     : { ...base, orgFilter: combined[0], orgFilters: combined.slice(1) };
 }
 
-function grantOf(scope: ScopedOrgScope, deptPathIndex?: ReadonlyMap<string, string[]>): OrgGrant {
-  const paths = (scope.department_ids ?? []).flatMap((id) => {
-    if (CANONICAL_PATH.test(id)) return [id];
-    if (!id || id.includes("/")) return [];
-    return (deptPathIndex?.get(id) ?? []).filter((p) => CANONICAL_PATH.test(p));
-  });
-  // The kernel reads "*" as a full grant, so a scoped grant never passes an org of that name.
-  const orgs = (scope.organizations ?? []).filter((o) => o && o !== "*");
-  return { all: false, orgs: [...new Set(orgs)], paths: [...new Set(paths)] };
-}
-
-const within = (path: string, prefixes: readonly string[]) =>
-  prefixes.some((p) => path.startsWith(p));
-
-/** True iff every organization observed under `path` is present in `orgs` (fail closed otherwise). */
-export function pathCoveredByOrgs(
-  path: string,
-  orgs: readonly string[],
-  orgsByDeptPath?: ReadonlyMap<string, ReadonlySet<string>>,
-): boolean {
-  if (!orgs.length || !orgsByDeptPath) return false;
-  const owners = orgsByDeptPath.get(path);
-  if (!owners || owners.size === 0) return false;
-  for (const org of owners) if (!org || !orgs.includes(org)) return false;
-  return true;
-}
-
-function intersect(
-  a: OrgGrant,
-  b: OrgGrant,
-  orgsByDeptPath?: ReadonlyMap<string, ReadonlySet<string>>,
-): OrgGrant {
-  if (a.all) return b;
-  if (b.all) return a;
+/** A grant follows the department id; an entry stored as a canonical `/id1/id2/` path stays a prefix. */
+function clauseOf(scope: ScopedOrgScope): OrgClause {
+  const entries = (scope.department_ids ?? []).filter(Boolean);
+  const paths = entries.filter((id) => CANONICAL_PATH.test(id));
   return {
-    all: false,
-    orgs: a.orgs.filter((o) => b.orgs.includes(o)),
-    paths: [
-      ...new Set([
-        ...a.paths.filter(
-          (p) => within(p, b.paths) || pathCoveredByOrgs(p, b.orgs, orgsByDeptPath),
-        ),
-        ...b.paths.filter(
-          (p) => within(p, a.paths) || pathCoveredByOrgs(p, a.orgs, orgsByDeptPath),
-        ),
-      ]),
-    ],
+    orgs: [...new Set((scope.organizations ?? []).filter(Boolean))],
+    dept_ids: [...new Set(entries.filter((id) => !id.includes("/")))],
+    ...(paths.length && { dept_paths: [...new Set(paths)] }),
   };
 }
 
 /**
- * The org grant of a principal: `orgScope` intersected with every active request filter. Department
- * ids map through `deptPathIndex` to canonical subtree prefixes, and `orgsByDeptPath` enables
- * org-grant ∩ department-filter intersection without widening across unauthorized organizations.
+ * Org authorization of a principal in conjunctive normal form: `orgScope` and every active request
+ * filter each contribute one clause, so narrowing is an exact intersection decided per row.
  */
-export function orgGrant(
+export function orgClauses(
   principal: Pick<Principal, "orgScope" | "orgFilter" | "orgFilters">,
-  deptPathIndex?: ReadonlyMap<string, string[]>,
-  orgsByDeptPath?: ReadonlyMap<string, ReadonlySet<string>>,
-): OrgGrant {
-  const toGrant = (scope: OrgScope | undefined): OrgGrant =>
-    !scope || scope.kind === "all" ? { all: true } : grantOf(scope, deptPathIndex);
-  let grant = toGrant(principal.orgScope);
-  for (const filter of activeOrgFilters(principal))
-    grant = intersect(grant, toGrant(filter), orgsByDeptPath);
-  return grant;
+): OrgClause[] {
+  return [principal.orgScope, ...activeOrgFilters(principal)].flatMap((scope) =>
+    scope.kind === "all" ? [] : [clauseOf(scope)],
+  );
 }
 
-/** Whether a row attributed to `organization` and department `path` falls inside the grant. */
-export function grantCovers(grant: OrgGrant, organization: string | null, path: string | null) {
-  if (grant.all) return true;
-  return (
-    (organization !== null && grant.orgs.includes(organization)) ||
-    (path !== null && within(path, grant.paths))
-  );
+/** Whether a row attributed to `organization` and department `path` passes every clause. */
+export function orgAdmits(
+  clauses: readonly OrgClause[],
+  organization: string | null,
+  path: string | null,
+): boolean {
+  return clauses.every((clause) => orgClauseAdmits(clause, organization, path));
 }

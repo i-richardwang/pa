@@ -13,7 +13,7 @@ import {
   type CrystalBoxPayload,
 } from "@pa/kernel";
 import { z } from "zod";
-import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
+import { compactComparisonForAgent, formatQueryForAgent } from "../src/kernel/agent_format.ts";
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
@@ -498,30 +498,48 @@ test("board tiles follow visibility, wrap at twelve columns and freeze by copy o
     );
   }));
 
-test("historical standalone console drafts replay without registering implicit personal metrics", () =>
+test("a run recorded before views reads as the view of its metric and refuses replay once the metric is gone", () =>
   withKernel(async ({ service, db }) => {
     const metric = success(await service.defineMetric(admin, draft));
     const original = success(
       await service.runAlgebraicQuery(admin, { ...query, metrics: [metric.metric_id] }),
     ).payload;
-    // 模拟仅在 kernel_run 保存图、没有 view_spec 或独立指标的历史草稿。
-    const { unit } = new KernelStore(db).getRun(admin, original.run_id);
-    const digest = logicDigest(unit, new UnitRegistry(), defineCatalog(CATALOG));
+    // 历史行直接保存指标图及其参数，没有 view_spec，摘要只覆盖指标自身。
+    const { unit_json } = db
+      .prepare("SELECT unit_json FROM kernel_unit WHERE id=?")
+      .get(metric.metric_id) as { unit_json: string };
+    const store = new KernelStore(db);
+    const governance = store.getRun(admin, original.run_id).governance!;
+    for (const gate of governance.suppression!.gates)
+      gate.node_id = gate.node_id.replace("m_0_call__", "");
     db.prepare(
-      "UPDATE kernel_run SET mode='compose', view_spec_json=NULL, payload_json=json_remove(payload_json,'$.view_spec'), governance_json=json_set(governance_json,'$.logic_digest',?) WHERE id=?",
-    ).run(digest, original.run_id);
-    db.prepare("DELETE FROM kernel_unit WHERE id=?").run(metric.metric_id);
-    assert.equal((await service.getCrystalPayload(admin, original.run_id)).view_spec, undefined);
-    const replay = success(
-      await service.runAlgebraicQuery(admin, {
-        from: original.run_id,
-        clock: "2026-11",
-        limit: 1,
-        sort: "-headcount",
-      }),
+      "UPDATE kernel_run SET mode='compose', view_spec_json=NULL, unit_json=?, params_json=?, payload_json=json_remove(payload_json,'$.view_spec') WHERE id=?",
+    ).run(unit_json, JSON.stringify(original.params), original.run_id);
+    governance.logic_digest = logicDigest(
+      store.getRun(admin, original.run_id).unit,
+      new UnitRegistry(),
+      defineCatalog(CATALOG),
     );
-    assert.equal(replay.payload.rows.length, 1);
-    await service.getCrystalPayload(admin, replay.payload.run_id);
+    db.prepare("UPDATE kernel_run SET governance_json=? WHERE id=?").run(
+      JSON.stringify(governance),
+      original.run_id,
+    );
+    const recorded = await service.getCrystalPayload(admin, original.run_id);
+    assert.deepEqual(recorded.view_spec.metrics, [
+      { unit_id: metric.metric_id, version: metric.version, params: {} },
+    ]);
+    assert.deepEqual(recorded.rows, original.rows);
+    const replay = { from: original.run_id, clock: "2026-11", limit: 1, sort: "-headcount" };
+    const rerun = success(await service.runAlgebraicQuery(admin, replay));
+    assert.equal(rerun.payload.rows.length, 1);
+    await service.getCrystalPayload(admin, rerun.payload.run_id);
+
+    db.prepare("DELETE FROM kernel_unit WHERE id=?").run(metric.metric_id);
+    assert.deepEqual((await service.getCrystalPayload(admin, original.run_id)).rows, original.rows);
+    const orphaned = await service.runAlgebraicQuery(admin, replay);
+    assert.deepEqual(!orphaned.ok && orphaned.diagnostics.map((d) => d.code), [
+      "REFERENCE_UNKNOWN",
+    ]);
     assert.equal((await service.browseCatalog(admin)).personal_metrics, undefined);
   }));
 
@@ -930,7 +948,7 @@ test("fixed grouping, self-healing from and peer labels describe the actual comp
     assert.match(disjoint.current_label, /Org A/);
     assert.match(disjoint.reference_label, /Org B/);
     assert.equal(disjoint.comparable, false);
-    assert.match(disjoint.note!, /group_by/);
+    assert.match(disjoint.note!, /不分组/);
     const empty = success(
       await service.runAlgebraicQuery(admin, {
         ...query,
@@ -940,7 +958,9 @@ test("fixed grouping, self-healing from and peer labels describe the actual comp
     assert.equal(empty.reference_row_count, 0);
     assert.equal(empty.comparable, false);
     assert.match(empty.reference_label, /职级=invalid.*2026-11/);
-    assert.match(empty.note!, /lookup/);
+    assert.match(empty.note!, /对照侧结果为空/);
+    assert.doesNotMatch(empty.note!, /lookup|group_by/);
+    assert.match(compactComparisonForAgent(empty, []).empty_reference_note!, /lookup.*禁止报为 0/);
     const time = success(
       await service.runAlgebraicQuery(admin, {
         ...query,
@@ -1038,12 +1058,12 @@ test("comparisons require compatible quantities and nonempty results on both sid
       const result = alignComparison(a, b, options);
       assert.equal(result.comparable, false);
       assert.ok(result.note?.startsWith(side));
-      assert.match(result.note!, /lookup.*禁止.*报为 0/);
-      assert.doesNotMatch(result.note!, /group_by/);
+      assert.match(result.note!, /结果为空（0 行）/);
+      assert.doesNotMatch(result.note!, /lookup|不分组/);
       assert.equal(result.overall_delta, undefined);
     }
     const duplicate = { ...stock, rows: [...stock.rows, ...stock.rows] };
-    assert.doesNotMatch(alignComparison(duplicate, stock, options).note!, /group_by/);
+    assert.doesNotMatch(alignComparison(duplicate, stock, options).note!, /不分组/);
     const missingValue = {
       ...payload,
       rows: payload.rows.map((r) => ({ ...r, headcount: { value: null } })),

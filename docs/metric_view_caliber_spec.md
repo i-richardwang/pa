@@ -89,8 +89,6 @@ export type ViewFilter =
 
 export interface ViewPresentation {
   default_view?: "auto" | "chart" | "table" | "kpi";
-  sort_by?: string;
-  sort_dir?: "asc" | "desc";
 }
 
 export interface ViewSpec {
@@ -133,7 +131,9 @@ export interface ViewSpec {
 
 ---
 
-### 2.5 三层读者口径编译器（`packages/kernel/src/narrator.ts` & `types.ts`）
+### 2.5 三层读者口径编译器（`packages/kernel/src/caliber.ts`、`caliber_text.ts` & `types.ts`）
+
+`caliber.ts` 从 `CheckedGraph` 产出结构化口径（公式项树、时间窗、筛选阶段、追踪与门控），`caliber_text.ts` 以读者语态渲染为下述 `CaliberCard`；实体称谓来自目录顶层可选的 `entity_labels`。
 
 在 `NarrativeReport` 中新增结构化字段 `caliber: CaliberCard`（继续保留 `steps: string[]` 作为深层折叠的专家审计轨迹）：
 

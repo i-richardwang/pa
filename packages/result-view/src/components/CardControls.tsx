@@ -429,17 +429,17 @@ export function CardControls({
   const lastPoint = lastClockPoint(payload);
   const dimParam = payload.param_defs.find((def) => def.type === "dimensions");
   const currentGroupBy = useMemo(() => {
-    if (payload.view_spec?.group_by !== undefined) return payload.view_spec.group_by;
+    if (payload.view_spec.group_by !== undefined) return payload.view_spec.group_by;
     if (dimParam) return asStringArray(payload.params[dimParam.name] ?? dimParam.default);
     return payload.columns.filter((c) => c.role === "dimension").map((c) => c.key);
-  }, [payload.view_spec?.group_by, dimParam, payload.params, payload.columns]);
+  }, [payload.view_spec.group_by, dimParam, payload.params, payload.columns]);
   const commitGroupBy =
     onEditGroupBy ??
     (dimParam && onEditParam ? (next: string[]) => onEditParam(dimParam.name, next) : undefined);
   const showRichDimensionPicker = Boolean(
     commitGroupBy && dimensionOptions && dimensionOptions.length > 0,
   );
-  const filters = activeFilters ?? payload.view_spec?.filters ?? [];
+  const filters = activeFilters ?? payload.view_spec.filters ?? [];
   const otherParams = showRichDimensionPicker
     ? payload.param_defs.filter((def) => def.name !== dimParam?.name)
     : payload.param_defs;

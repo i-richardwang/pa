@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
-  type AnalysisUnit,
   alignComparison,
   type BaselineComparison,
   type CheckedGraph,
@@ -13,7 +12,6 @@ import {
   type CsvExportResult,
   type DiffSummary,
   diagnostic,
-  diffUnits,
   type ExecutionMeta,
   executeUnit,
   formatHybridUnit,
@@ -24,8 +22,6 @@ import {
   parseUnit,
   pinUnitCalls,
   safeSliceDimensions,
-  summarizeDiff,
-  unfold,
   unwrapJsonInput,
 } from "@pa/kernel";
 import type { OrgScope, Scalar } from "@pa/kernel/protocol";
@@ -52,26 +48,14 @@ import {
   type QueryOptions,
   type QueryResult,
   queryInput,
-  standalone,
   viewDerivedDiff,
 } from "./query.ts";
-import type { KernelStore, RunGovernanceSnapshot, RunMode } from "./store.ts";
+import type { KernelStore, RunGovernanceSnapshot } from "./store.ts";
 import type { RequestContext, UnitRepository } from "./unit_repository.ts";
-import {
-  effectivePolicy,
-  mergedUnits,
-  personalId,
-  savedOrgFilters,
-  type ViewService,
-} from "./view_service.ts";
+import { effectivePolicy, mergedUnits, savedOrgFilters, type ViewService } from "./view_service.ts";
 import { policyForViewer, principalToViewer, withoutDrilldown } from "./viewer_adapter.ts";
 import { executionDigest, prepareView, viewSummary, visibleView } from "./views.ts";
 
-const MODE_BY_STATUS: Record<AnalysisUnit["status"], RunMode> = {
-  certified: "certified",
-  derived: "compose",
-  draft: "compose",
-};
 function paramsFrom(raw: unknown): Record<string, unknown> {
   if (raw === undefined) return {};
   const value = unwrapJsonInput(raw, "params");
@@ -170,30 +154,20 @@ export class QueryExecutionService {
       if (Object.values({ ...overrides, ...options }).every((v) => v === undefined))
         return { ok: true, payload, comparison: payload.comparison };
     }
-    // A console draft may exist only in kernel_run. Inline its graph on replay rather than
-    // creating a new personal metric or persisting a reference to a request-local registry.
-    const inline =
-      prior && !prior.view_spec && prior.unit.status !== "certified"
-        ? { ...prior.unit, id: personalId("inline") }
-        : undefined;
     const resolve = async (p: Principal, latest: boolean) => {
       if (saved) {
-        const { runCtx, composed, unit, logic, clock } = await this.views.resolveArtifact(p, {
+        const { runCtx, composed, diagnostics } = await this.views.resolveArtifact(p, {
           artifact_id: saved.id,
           pin_mode: latest ? "latest" : "pinned",
         });
-        return { ctx: runCtx, view: composed?.view_spec ?? standalone(unit, logic.params, clock) };
+        if (!composed) throw new KernelError(diagnostics);
+        return { ctx: runCtx, view: composed.view_spec };
       }
       const current = p === principal ? { ...ctx } : await this.units.context(p);
       if (options?.rerun && prior && prior.publication_version !== current.pkg.manifest.vintage) {
         const pkg = await this.publications.snapshotForVintage(prior.publication_version);
         const policy = effectivePolicy(pkg, current.pkg);
-        const viewer = principalToViewer(
-          p,
-          policy,
-          this.publications.deptPaths(current.pkg),
-          current.pkg.orgDirectory.orgsByDeptPath,
-        );
+        const viewer = principalToViewer(p, policy);
         Object.assign(current, {
           pkg,
           policy,
@@ -211,13 +185,6 @@ export class QueryExecutionService {
           current.pkg.units,
         );
       }
-      if (prior && !prior.view_spec) {
-        if (inline) {
-          current.registry = current.registry.clone();
-          current.registry.register(inline);
-        }
-        return { ctx: current, view: standalone(inline ?? prior.unit, prior.params, prior.clock) };
-      }
       const official = preset ? { ...viewSummary(preset), space: "official" as const } : undefined;
       return { ctx: current, view: prior?.view_spec ?? official };
     };
@@ -231,16 +198,7 @@ export class QueryExecutionService {
           execute: (p, c, v, diff) => {
             executed = true;
             return this.audit.audited(p, { action: "query" }, () =>
-              inline && v.view_spec.metrics.some((m) => m.unit_id === inline.id)
-                ? this.executeCard(
-                    p,
-                    c,
-                    unfold(v.unit, c.registry),
-                    v.view_spec.clock!,
-                    v.params,
-                    diff,
-                  )
-                : this.executeCard(p, c, v.unit, v.view_spec.clock!, v.params, diff, v),
+              this.executeCard(p, c, v, diff),
             );
           },
         },
@@ -265,37 +223,45 @@ export class QueryExecutionService {
     }
   }
 
+  /**
+   * Executes a composed view and records the run. A view of one whole metric is described by that
+   * metric: its identity, recipe and parameters under their own names.
+   */
   private async executeCard(
     principal: Principal,
     ctx: RequestContext,
-    unit: AnalysisUnit,
-    clock: ClockSpec,
-    params: Record<string, unknown>,
+    composed: ComposedView,
     diff?: DiffSummary,
-    composed?: ComposedView,
   ): Promise<Audited<CardResult>> {
     const { catalog, manifest } = ctx.pkg;
+    const { unit, view_spec } = composed;
+    const clock = view_spec.clock ?? { kind: "latest" };
+    const metric = composed.metric?.unit;
+    // The recipe shows the versions a floating `call` resolved to when this run executed.
+    const shown = !metric
+      ? unit
+      : metric.status === "certified"
+        ? metric
+        : pinUnitCalls(metric, ctx.registry);
     const unitAudit = {
-      unit_id: unit.id,
-      unit_version: unit.version,
+      unit_id: shown.id,
+      unit_version: shown.version,
       publication_version: manifest.vintage,
     };
-    // Freeze floating `call` versions at execution time so saved runs and artifacts never drift.
-    const executedUnit = unit.status === "certified" ? unit : pinUnitCalls(unit, ctx.registry);
     const run = await executeUnit({
       signal: toolSignal.getStore(),
       instance: this.instance,
-      metric_contexts: composed?.metric_contexts,
-      metric_formulas: composed?.metric_formulas,
-      diff_from_certified: composed?.diff_from_certified,
-      unit: executedUnit,
+      metric_contexts: composed.metric_contexts,
+      metric_formulas: composed.metric_formulas,
+      diff_from_certified: composed.diff_from_certified,
+      unit,
       catalog,
       policy: ctx.policy,
       registry: ctx.registry,
       viewer: ctx.analysis,
       clock,
       manifest,
-      params,
+      params: composed.params,
       require_aggregated: true,
       max_rows: this.maxResultRows,
     });
@@ -306,23 +272,16 @@ export class QueryExecutionService {
       !ctx.historical && ctx.viewer.capabilities.pii_drilldown && canDrilldown(result.checked);
     const out = result.checked.output.type;
     const lineage = out.layer === "cohort" ? out.drill_source : undefined;
-    const overall_row = await this.computeOverallRow(
-      ctx,
-      executedUnit,
-      clock,
-      params,
-      result,
-      composed,
-    );
+    const overall_row = await this.computeOverallRow(ctx, composed, clock, result);
     const payload = CrystalBoxPayloadSchema.parse({
       run_id: runId,
-      trust_badge: composed?.trust_badge ?? executedUnit.status,
-      ...(composed && { view_spec: composed.view_spec }),
-      ...(executedUnit.primary_measure && { primary_measure: executedUnit.primary_measure }),
-      unit_id: executedUnit.id,
-      unit_version: executedUnit.version,
-      title: composed?.view_spec.title ?? executedUnit.title,
-      description: composed?.view_spec.description ?? executedUnit.description,
+      trust_badge: composed.trust_badge,
+      view_spec,
+      ...(shown.primary_measure && { primary_measure: shown.primary_measure }),
+      unit_id: shown.id,
+      unit_version: shown.version,
+      title: view_spec.title,
+      description: view_spec.description ?? shown.description,
       clock,
       publication_version: manifest.vintage,
       effective_watermarks: result.meta.effective_watermarks,
@@ -332,16 +291,16 @@ export class QueryExecutionService {
       meta: result.meta,
       narrative: result.narrative,
       ...(diff && { diff }),
-      hybrid_unit: formatHybridUnit(executedUnit, { include_assertions: false }),
-      params: result.checked.params,
-      param_defs: executedUnit.params,
+      hybrid_unit: formatHybridUnit(shown, { include_assertions: false }),
+      params: composed.metric?.params ?? result.checked.params,
+      param_defs: shown.params,
       can_drilldown: canDrill,
       ...(canDrill && lineage && { drilldown_dimensions: Object.keys(lineage.output_to_group) }),
     } satisfies CrystalBoxPayload);
     const filters = activeOrgFilters(principal);
     const governance: RunGovernanceSnapshot &
       Required<Pick<RunGovernanceSnapshot, "logic_digest" | "suppression">> = {
-      logic_digest: executionDigest(executedUnit, ctx.registry, catalog, composed?.view_spec),
+      logic_digest: executionDigest(unit, ctx.registry, catalog, view_spec),
       ...(ctx.artifactId && { artifact_id: ctx.artifactId }),
       suppression: result.checked.suppression,
       ...(filters[0] && { org_filter: filters[0] }),
@@ -350,10 +309,9 @@ export class QueryExecutionService {
     this.store.insertRun({
       id: runId,
       user_id: principal.userId,
-      mode: composed ? "view" : MODE_BY_STATUS[executedUnit.status],
-      view_spec: composed?.view_spec,
+      view_spec,
       trust_badge: payload.trust_badge,
-      unit: executedUnit,
+      unit,
       clock,
       params: result.checked.params,
       publication_version: manifest.vintage,
@@ -387,18 +345,16 @@ export class QueryExecutionService {
    */
   private async computeOverallRow(
     ctx: RequestContext,
-    executedUnit: AnalysisUnit,
+    composed: ComposedView,
     clock: ClockSpec,
-    params: Record<string, unknown>,
     result: {
       columns: OutputColumn[];
       rows: KernelRow[];
       meta: ExecutionMeta;
       checked: CheckedGraph;
     },
-    composed?: ComposedView,
   ): Promise<KernelRow | undefined> {
-    const limited = composed?.view_spec.limit !== undefined;
+    const limited = composed.view_spec.limit !== undefined;
     if (result.rows.length < (limited ? 1 : 2) || result.meta.suppressed_cell_count > 0)
       return undefined;
     const out = result.checked.output.type;
@@ -411,34 +367,23 @@ export class QueryExecutionService {
     if (dims.length === 0) return undefined;
     if (out.k_anonymity > 1 && !dims.every((d) => out.columns[d.key]?.public_group_key))
       return undefined;
-    let rollupUnit: AnalysisUnit;
-    let rollupParams: Record<string, unknown>;
     try {
-      if (composed) {
-        const overall = prepareView(
-          ctx,
-          { ...composed.view_spec, group_by: [], sort: undefined, limit: undefined },
-          clock,
-        );
-        rollupUnit = overall.unit;
-        rollupParams = overall.params;
-      } else {
-        const dimParam = executedUnit.params.find((p) => p.type === "dimensions");
-        if (!dimParam) return undefined;
-        rollupUnit = executedUnit;
-        rollupParams = { ...params, [dimParam.name]: [] };
-      }
+      const overall = prepareView(
+        ctx,
+        { ...composed.view_spec, group_by: [], sort: undefined, limit: undefined },
+        clock,
+      );
       const rollup = await executeUnit({
         signal: toolSignal.getStore(),
         instance: this.instance,
-        unit: rollupUnit,
+        unit: overall.unit,
         catalog: ctx.pkg.catalog,
         policy: ctx.policy,
         registry: ctx.registry,
         viewer: ctx.analysis,
         clock,
         manifest: ctx.pkg.manifest,
-        params: rollupParams,
+        params: overall.params,
         require_aggregated: true,
       });
       if (
@@ -472,44 +417,20 @@ export class QueryExecutionService {
         const ctx = await this.units.context(scopedPrincipal);
         if (run.publication_version !== ctx.pkg.manifest.vintage)
           throw kernelErrors.conflict("该派生结果基于历史数据版本，请重新运行后再对比官方基线");
-        let parent: AnalysisUnit;
-        let executed: Audited<CardResult>;
-        if (run.view_spec) {
-          if (run.governance?.artifact_id) {
-            ctx.artifactId = run.governance.artifact_id;
-            ctx.registry = this.units.resolverForArtifact(
-              principal,
-              this.views.requireArtifact(principal, ctx.artifactId),
-              ctx.pkg.units,
-            );
-          }
-          const { view } = baselineView(ctx, run.view_spec);
-          const baseline = prepareView(ctx, view, run.clock);
-          const ref = view.metrics[0]!;
-          parent =
-            view.metrics.length === 1
-              ? requireMetric(ctx, ref.unit_id, ref.version)
-              : baseline.unit;
-          executed = await this.executeCard(
-            scopedPrincipal,
-            ctx,
-            baseline.unit,
-            run.clock,
-            baseline.params,
-            undefined,
-            baseline,
+        if (run.governance?.artifact_id) {
+          ctx.artifactId = run.governance.artifact_id;
+          ctx.registry = this.units.resolverForArtifact(
+            principal,
+            this.views.requireArtifact(principal, ctx.artifactId),
+            ctx.pkg.units,
           );
-        } else {
-          const lineage = run.unit.lineage;
-          if (!lineage) throw kernelErrors.validation("派生卡片缺少官方基线");
-          parent = requireMetric(ctx, lineage.parent_id, lineage.parent_version);
-          if (parent.status !== "certified") throw kernelErrors.notFound("官方基线不可用");
-          const declared = new Set(parent.params.map((p) => p.name));
-          const params = Object.fromEntries(
-            Object.entries(run.params).filter(([name]) => declared.has(name)),
-          );
-          executed = await this.executeCard(scopedPrincipal, ctx, parent, run.clock, params);
         }
+        const { view } = baselineView(ctx, run.view_spec);
+        const composed = prepareView(ctx, view, run.clock);
+        const ref = view.metrics[0]!;
+        const parent =
+          view.metrics.length === 1 ? requireMetric(ctx, ref.unit_id, ref.version) : composed.unit;
+        const executed = await this.executeCard(scopedPrincipal, ctx, composed);
         if (!executed.value.ok)
           throw kernelErrors.diagnostics(
             "官方基线无法在当前权限与治理策略下运行",
@@ -588,53 +509,16 @@ export class QueryExecutionService {
     principal: Principal,
     rawInput: unknown,
   ): Promise<ArtifactRunResult> {
-    const {
-      runCtx,
-      composed,
-      unit,
-      clock,
-      logic,
-      registry,
-      latestLogic,
-      latestVintage,
-      trialClock,
-      relativeClock,
-      pkg,
-    } = await this.views.resolveArtifact(principal, rawInput);
-    let diff = composed ? viewDerivedDiff(runCtx, composed.view_spec) : undefined;
-    if (!composed && unit.status === "derived" && unit.lineage) {
-      const parent = registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version);
-      if (parent) diff = summarizeDiff(diffUnits(parent, unit, registry));
-    }
-    const card = await this.audit.audited(principal, { action: "artifact_run" }, () =>
-      this.executeCard(
-        principal,
-        runCtx,
-        composed?.unit ?? unit,
-        clock,
-        composed?.params ?? logic.params,
-        diff,
-        composed,
-      ),
+    const { runCtx, resolved_pins, composed, diagnostics } = await this.views.resolveArtifact(
+      principal,
+      rawInput,
     );
-    return {
-      ...card,
-      resolved_pins: {
-        logic: {
-          mode: latestLogic ? "follow" : "pinned",
-          unit_id: unit.id,
-          unit_version: unit.version,
-        },
-        vintage: {
-          mode: latestVintage ? "latest" : "pinned",
-          publication_version: pkg.manifest.vintage,
-        },
-        clock: {
-          mode: trialClock ? "trial" : relativeClock ? "relative" : "fixed",
-          clock_spec: clock,
-        },
-      },
-    };
+    const card = await this.audit.audited(principal, { action: "artifact_run" }, async () =>
+      composed
+        ? this.executeCard(principal, runCtx, composed, viewDerivedDiff(runCtx, composed.view_spec))
+        : rejected(diagnostics),
+    );
+    return { ...card, resolved_pins };
   }
 
   /**

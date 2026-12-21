@@ -336,7 +336,7 @@ export function assertionOptions(payload: CrystalBoxPayload) {
 
 export function suggestUnitId(payload: CrystalBoxPayload): string {
   const raw = /^view_[0-9a-f]{8}$/.test(payload.unit_id)
-    ? `${payload.view_spec?.metrics.map((m) => m.unit_id).join("_") || "metric"}_custom`
+    ? `${payload.view_spec.metrics.map((m) => m.unit_id).join("_")}_custom`
     : payload.unit_id;
   const base = raw
     .toLowerCase()

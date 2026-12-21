@@ -21,7 +21,6 @@ import {
   ViewFilterSchema,
   ViewMetricRefSchema,
   ViewSpecSchema,
-  type AnalysisUnit,
   type ClockSpec,
   type ComposedView,
   type CrystalBoxPayload,
@@ -101,23 +100,6 @@ function invalid(message: string): never {
     diagnostic("PARAM_INVALID", "", message, "请用 catalog 核对视图、指标及其版本"),
   ]);
 }
-export function standalone(
-  unit: AnalysisUnit,
-  params: Record<string, unknown>,
-  clock: ClockSpec,
-): ViewSpec {
-  const dim = unit.params.find((p) => p.type === "dimensions");
-  const values = Object.fromEntries(Object.entries(params).filter(([k]) => k !== dim?.name));
-  return {
-    id: newViewId(),
-    title: unit.title,
-    space: "personal",
-    clock,
-    metrics: [{ unit_id: unit.id, version: unit.version, params: values }],
-    group_by: dim ? z.array(ident).parse(params[dim.name]) : undefined,
-  };
-}
-
 function parseMetricRef(m: z.infer<typeof metric>) {
   if (typeof m === "string") return ViewMetricRefSchema.parse({ unit_id: m });
   if (m.id && m.unit_id && m.id !== m.unit_id) invalid("指标引用不能同时指定不同的 id 与 unit_id");
@@ -219,21 +201,27 @@ export function prepareQueryView(
     edits.group_by = edits[dimension.name];
     delete edits[dimension.name];
   }
-  if (previous && !previous.group_by && (input.group_by || edits.group_by !== undefined))
-    previous.group_by = implicitGroupBy(ctx, previous.metrics[0]!);
-  const frame = transformFrame(previous, {
-    metrics,
-    param_edits: edits,
-    group_by: input.group_by,
-    filters: input.filters?.map(parseFilter),
-    sort: sort?.map((s) =>
-      typeof s === "string"
-        ? { column: s.replace(/^[+-]/, ""), direction: s.startsWith("-") ? "desc" : "asc" }
-        : s,
-    ),
-    limit: input.limit,
-    clock: parsed.kind === "clock" ? parsed.clock : { kind: "latest" },
-  });
+  const implicit =
+    previous && !previous.group_by && (input.group_by || edits.group_by !== undefined)
+      ? implicitGroupBy(ctx, previous.metrics[0]!)
+      : undefined;
+  const frame = transformFrame(
+    previous,
+    {
+      metrics,
+      param_edits: edits,
+      group_by: input.group_by,
+      filters: input.filters?.map(parseFilter),
+      sort: sort?.map((s) =>
+        typeof s === "string"
+          ? { column: s.replace(/^[+-]/, ""), direction: s.startsWith("-") ? "desc" : "asc" }
+          : s,
+      ),
+      limit: input.limit,
+      clock: parsed.kind === "clock" ? parsed.clock : { kind: "latest" },
+    },
+    implicit,
+  );
   const modified = [
     options.title,
     options.params,
@@ -469,7 +457,7 @@ export async function compareDrift(
   const changed =
     pinned.unit_id !== current.unit_id ||
     pinned.unit_version !== current.unit_version ||
-    JSON.stringify(pinned.view_spec?.metrics) !== JSON.stringify(current.view_spec?.metrics);
+    JSON.stringify(pinned.view_spec.metrics) !== JSON.stringify(current.view_spec.metrics);
   const diff = changed
     ? await service.diffArtifactRuns(principal, id, pinned.run_id, current.run_id)
     : undefined;

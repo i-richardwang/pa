@@ -72,11 +72,6 @@ export class PublicationManager {
     return pkg;
   }
 
-  /** Department id to path index that org grants resolve through. */
-  deptPaths(current: KernelPackage): ReadonlyMap<string, string[]> {
-    return this.options.deptPathIndex ?? current.orgDirectory.deptPathIndex;
-  }
-
   /**
    * Package bound to the immutable `versions/<vintage>` publication, for pinned replays. The
    * directory is re-resolved on every call so a pruned vintage fails even when it is cached.
@@ -131,12 +126,7 @@ export class PublicationManager {
 
   async viewerContext(principal: Principal) {
     const pkg = await this.snapshot();
-    const viewer = principalToViewer(
-      principal,
-      pkg.policy,
-      this.deptPaths(pkg),
-      pkg.orgDirectory.orgsByDeptPath,
-    );
+    const viewer = principalToViewer(principal, pkg.policy);
     return { pkg, policy: pkg.policy, viewer, analysis: withoutDrilldown(viewer) };
   }
 

@@ -202,8 +202,6 @@ export interface KernelServiceOptions {
   authDb?: SqliteDatabase;
   packageDir: string;
   dataDir: string;
-  /** Overrides the department path index the `current` publication's org directory derives. */
-  deptPathIndex?: ReadonlyMap<string, string[]>;
   /** DuckDB `memory_limit`, such as `1GB`. */
   memoryLimit?: string;
   threads?: number;

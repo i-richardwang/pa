@@ -9,6 +9,8 @@ import type {
 } from "@pa/kernel";
 
 const QUERY_ROW_CAP = 200;
+const EMPTY_RESULT_GUIDANCE =
+  "请用 lookup 核对筛选值和组织全名。空结果可能由组织权限裁剪造成，禁止报为 0。";
 export const SUPPRESSED_SENTINEL = "<suppressed>";
 
 export function compactRow(row: KernelRow, columns: OutputColumn[]): Record<string, Scalar> {
@@ -49,6 +51,9 @@ export function compactComparisonForAgent(comparison: QueryComparison, columns: 
   const { diff, deltas, overall_delta, ...meta } = comparison;
   return {
     ...meta,
+    ...(!meta.reference_row_count && {
+      empty_reference_note: `对照侧返回 0 行，${EMPTY_RESULT_GUIDANCE}`,
+    }),
     ...(diff && { diff: compactDiff(diff) }),
     deltas: deltas.map(compact),
     ...(overall_delta && { overall_delta: overall_delta.map(compact) }),
@@ -97,8 +102,7 @@ export function formatQueryForAgent(
     can_drilldown,
     card_presented: extras?.card_presented ?? true,
     ...(!rows.length && {
-      empty_result_note:
-        "本次查询返回 0 行，请用 lookup 核对筛选值和组织全名。空结果可能由组织权限裁剪造成，禁止报为 0。",
+      empty_result_note: `本次查询返回 0 行，${EMPTY_RESULT_GUIDANCE}`,
     }),
   };
 }

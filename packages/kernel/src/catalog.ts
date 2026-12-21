@@ -30,6 +30,10 @@ import {
 export interface OrgScopeSpec {
   org_column: string;
   dept_id_column?: string;
+  /**
+   * `/id1/id2/` path from the root department down to the row's own. Department grants match its
+   * segments, so each segment must be a department id as `dept_id_column` holds them.
+   */
   dept_path_column?: string;
   dept_label_column?: string;
   hierarchy?: string[];
@@ -59,6 +63,8 @@ export interface SourceSpec {
 export interface Catalog {
   verified_vintage?: string;
   sources: Record<string, SourceSpec>;
+  /** What one member of an entity is called, as `employee: 员工`; counts of its keys read as 「员工数」. */
+  entity_labels?: Record<string, string>;
 }
 
 export type PublicationManifest = z.infer<typeof PublicationManifestSchema>;
@@ -98,7 +104,10 @@ const SourceSpecSchema: z.ZodType<SourceSpec> = z.strictObject({
   columns: z.record(ident, ColumnSpecSchema),
 });
 
-const CatalogSchema = z.strictObject({ sources: z.record(ident, SourceSpecSchema) });
+const CatalogSchema = z.strictObject({
+  sources: z.record(ident, SourceSpecSchema),
+  entity_labels: z.record(ident, z.string().min(1)).optional(),
+});
 
 const watermark = z
   .string()
@@ -139,6 +148,11 @@ export const PublicationManifestSchema = z
         });
   });
 
+/**
+ * Whether an identity names a natural person, as its `person_entity` declares. A catalog that
+ * omits the declaration reads `employee` — and no other entity — as a person, which is what
+ * externally published semantic packages without the field rely on.
+ */
 export function isPersonIdentity(identity: ColumnSpec["identity"]): boolean {
   return !!identity && (identity.person_entity ?? identity.entity === "employee");
 }
@@ -399,6 +413,19 @@ export function defineCatalog(input: unknown): Catalog {
     );
     return validateSource(key, s, others);
   });
+  const entities = new Set(
+    sources.flatMap(([, s]) => Object.values(s.columns).flatMap((c) => c.identity?.entity ?? [])),
+  );
+  for (const entity of Object.keys(catalog.entity_labels ?? {}))
+    if (!entities.has(entity))
+      diagnostics.push(
+        diagnostic(
+          "CATALOG_INVALID",
+          "",
+          `entity_labels 的实体「${entity}」未被任何列的 identity 引用`,
+          "核对实体名，或移除多余的称谓",
+        ),
+      );
   if (diagnostics.length) throw new KernelError(diagnostics);
   return catalog;
 }

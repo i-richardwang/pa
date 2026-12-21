@@ -419,7 +419,7 @@ export async function inspect(
       run_id,
       unit_id,
       unit_version,
-      metrics: view_spec?.metrics,
+      metrics: view_spec.metrics,
       title,
       trust_badge,
       clock,

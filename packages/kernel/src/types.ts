@@ -50,12 +50,23 @@ export type SourceRole = (typeof SOURCE_ROLES)[number];
 export type TimeGrain = z.infer<typeof TimeGrainSchema>;
 export type Scalar = z.infer<typeof ScalarSchema>;
 
+/** One org-authorization layer: a row passes when any of its grants admits it. */
+export interface OrgClause {
+  orgs: string[];
+  /** Department ids: a row is granted when its `/id1/id2/` path holds the id as a whole segment. */
+  dept_ids: string[];
+  /** Canonical `/id1/id2/` subtree prefixes, for grants recorded as paths. */
+  dept_paths?: string[];
+}
+
 export interface ViewerContext {
   viewer_id: string;
-  /** Organization names, or `["*"]` for every organization. */
-  authorized_orgs: string[];
-  /** Normalized `/id1/id2/` subtree prefixes. */
-  authorized_dept_paths?: string[];
+  /**
+   * Org authorization in conjunctive normal form: the base grant and each request-level narrowing
+   * are separate clauses, and a row is readable only when every clause admits it. `[]` is
+   * unrestricted.
+   */
+  org_clauses: OrgClause[];
   capabilities: {
     pii_drilldown: boolean;
     sensitivities: string[];

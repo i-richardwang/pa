@@ -74,7 +74,7 @@ export function TableStage({
           : factor * compareCells(left, right, orderedValues);
       });
     }
-    if (payload.view_spec?.sort?.length) return entries;
+    if (payload.view_spec.sort?.length) return entries;
     if (singleClock && dims.length === 1) {
       const dim = dims[0]!;
       if (dim.ordered_values?.length) {
@@ -110,7 +110,7 @@ export function TableStage({
     search,
     payload.columns,
     payload.rows,
-    payload.view_spec?.sort?.length,
+    payload.view_spec.sort?.length,
     sort,
     singleClock,
     dims,
@@ -120,7 +120,7 @@ export function TableStage({
   const overallRow =
     singleClock &&
     dims.length >= 1 &&
-    payload.rows.length >= (payload.view_spec?.limit !== undefined ? 1 : 2)
+    payload.rows.length >= (payload.view_spec.limit !== undefined ? 1 : 2)
       ? payload.overall_row
       : undefined;
   async function copy(text: string) {

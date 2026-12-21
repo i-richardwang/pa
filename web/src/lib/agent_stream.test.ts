@@ -5,6 +5,12 @@ import { AppClientError } from "./errors";
 
 const validPayload: CrystalBoxPayload = {
   run_id: "run_1",
+  view_spec: {
+    id: "view_00000000",
+    title: "在职人数",
+    space: "official",
+    metrics: [{ unit_id: "active_headcount", version: "1" }],
+  },
   trust_badge: "certified",
   unit_id: "active_headcount",
   unit_version: "1",

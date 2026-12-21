@@ -5,16 +5,42 @@ import type { GovernancePolicy } from "./policy.ts";
 import type { AggregateSuppression, UnionFlag } from "./suppression.ts";
 import type { ClockPoint, ClockSpec } from "./temporal.ts";
 import type {
+  OrgClause,
   RelationType,
   ViewerContext,
   OutputColumn,
   SuppressionContract,
   KernelDiagnostic,
 } from "./types.ts";
+/** A membership read and the source column a relation column is copied from unchanged. */
+export interface ColumnOrigin {
+  read: string;
+  column: string;
+}
+
+/**
+ * One independently counted population. An entity relation is exactly one; a cohort result
+ * combines one per aggregated branch, and a population-wide condition must hold in each.
+ */
+export interface PopulationCohort {
+  /** Scans and survey summaries whose rows decide who is counted, as a union needs all of them. */
+  reads: string[];
+  /**
+   * Columns of the entity relation as it stood when it was aggregated into cohort cells. One
+   * without `lineage` is a derived or looked-up value, never a source column of that name.
+   */
+  columns: string[];
+  /** Column to every origin a condition on it must reach. */
+  lineage: Record<string, ColumnOrigin[]>;
+  /** Some aggregation on the way produced a grand total rather than groups. */
+  total: boolean;
+}
+
+/** `scoped.clauses` keep only the grants the source can evaluate; a row must pass every clause. */
 export type RlsPlan =
   | { kind: "all" }
   | { kind: "none" }
-  | { kind: "scoped"; orgs: string[]; dept_paths: string[] };
+  | { kind: "scoped"; clauses: Required<OrgClause>[] };
 
 export interface ScanPlan {
   source: SourceSpec;
@@ -36,7 +62,8 @@ export interface JoinPlan {
   horizon?: { watermark?: string; flag?: string };
 }
 
-export interface CheckedNode {
+/** What one operator checker proves about its node. */
+export interface NodeCheck {
   node: GraphNode;
   type: RelationType;
   /** Compiler must cross join the (unclocked) input with `__clock_points`. */
@@ -48,11 +75,16 @@ export interface CheckedNode {
   join?: JoinPlan;
   suppression?: AggregateSuppression;
   union_flags?: UnionFlag[];
+  input_types: RelationType[];
+}
+
+export interface CheckedNode extends NodeCheck {
+  /** Who the node's rows stand for and where their columns were read. */
+  population: PopulationCohort[];
   /** Set on callee nodes inlined for a `call`; the call node itself aliases `alias_of`. */
   origin?: CallOrigin;
   alias_of?: string;
   callee?: CallOrigin;
-  input_types: RelationType[];
 }
 
 export interface CheckedGraph {

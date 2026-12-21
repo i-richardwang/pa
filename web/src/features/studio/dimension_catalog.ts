@@ -39,7 +39,7 @@ export function nextDrillDimension(
 
 /** Active grouping dimension keys of a card payload (ViewSpec or certified dimensions param). */
 export function activeGroupBy(payload: CrystalBoxPayload): string[] {
-  if (payload.view_spec?.group_by !== undefined) return [...payload.view_spec.group_by];
+  if (payload.view_spec.group_by !== undefined) return [...payload.view_spec.group_by];
   const dimParam = payload.param_defs.find((p) => p.type === "dimensions");
   if (dimParam) {
     const raw = payload.params[dimParam.name] ?? dimParam.default;

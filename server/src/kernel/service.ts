@@ -38,7 +38,7 @@ export class KernelService {
   private constructor(options: KernelServiceOptions, instance: DuckDBInstance) {
     this.instance = instance;
     const now = options.now ?? (() => new Date());
-    const store = new KernelStore(options.db, now);
+    const store = new KernelStore(options.db, now, () => this.publications.livePackage().units);
     this.audit = new AuditService(store, now, options.authDb);
     this.publications = new PublicationManager(options, instance);
     this.units = new UnitRepository(
@@ -162,12 +162,7 @@ export class KernelService {
       published_at: manifest.published_at,
       watermarks: visibleWatermarks,
       viewer: {
-        org_scope: ctx.viewer.authorized_orgs.includes("*")
-          ? ("all" as const)
-          : {
-              organizations: ctx.viewer.authorized_orgs,
-              dept_paths: ctx.viewer.authorized_dept_paths ?? [],
-            },
+        org_scope: ctx.viewer.org_clauses.length ? ctx.viewer.org_clauses : ("all" as const),
         sensitivities: ctx.viewer.capabilities.sensitivities,
         pii_drilldown: ctx.viewer.capabilities.pii_drilldown,
         visibility_note:

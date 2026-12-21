@@ -41,7 +41,6 @@ export {
   type KernelArtifactRecord,
   type KernelAuditEntry,
   type KernelRunRecord,
-  type RunMode,
 } from "./store.ts";
 export {
   createKernelToolSurface,

@@ -256,6 +256,7 @@ export async function stampPhysicalTypes(
     if (diagnostics.length) throw new KernelError(diagnostics);
     return {
       sources: Object.fromEntries(sources),
+      ...(catalog.entity_labels && { entity_labels: catalog.entity_labels }),
       ...(immutableVintage && { verified_vintage: immutableVintage }),
     };
   } finally {

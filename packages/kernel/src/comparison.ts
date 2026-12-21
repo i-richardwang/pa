@@ -68,7 +68,7 @@ export function alignComparison(
   let note: string | undefined;
   if (!current.rows.length || !reference.rows.length) {
     const side = current.rows.length ? "对照侧" : reference.rows.length ? "当前侧" : "两侧";
-    note = `${side}结果为空（0 行），请用 lookup 核对筛选值或组织全名（也可能受组织权限裁剪），禁止将空结果报为 0`;
+    note = `${side}结果为空（0 行），无法对比；可能是筛选值未命中，或受组织权限裁剪`;
   } else if (hasClock(current) !== hasClock(reference))
     note = "两侧观察时点结构不同（单期 vs 多期），无法逐行对齐对比";
   else if (!sameDimensions) note = "两侧分组维度不同，无法逐行对齐对比";
@@ -139,7 +139,7 @@ export function alignComparison(
     if (!matched)
       note =
         keys.length && !sharedKey
-          ? "两侧分组键值无交集，无法逐行对齐；跨组织或跨单值对比请将 group_by 设为 [] 或改按共有维度分组"
+          ? "两侧分组键值无交集，无法逐行对齐；可改为不分组，或按两侧共有的维度分组后再对比"
           : "两侧没有可唯一对齐的行，无法逐行对比";
   }
   const overall =

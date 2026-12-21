@@ -113,6 +113,7 @@ const fixtureIdent = z.string().regex(IDENT_RE, "必须为小写 ASCII snake_cas
 
 const FixtureViewerSchema = z.strictObject({
   authorized_orgs: z.array(z.string()).default(["*"]),
+  authorized_dept_ids: z.array(z.string()).default([]),
   authorized_dept_paths: z.array(z.string()).optional(),
   pii_drilldown: z.boolean().default(false),
   sensitivities: z.array(z.string()).default([]),
@@ -318,7 +319,10 @@ async function verifyFixtures(
               logical_table_ref: undefined,
             };
           }
-          fixtureCatalog = await stampPhysicalTypes(duck, { sources: fixtureSources });
+          fixtureCatalog = await stampPhysicalTypes(duck, {
+            ...catalog,
+            sources: fixtureSources,
+          });
           await verifyOrderedDomains(conn, fixtureCatalog, report.issues, `${scope} · `);
         } catch (error) {
           report.issues.push({
@@ -345,10 +349,17 @@ async function verifyFixtures(
           const viewer: ViewerContext = c.viewer
             ? {
                 viewer_id: `fixture_${c.id}`,
-                authorized_orgs: c.viewer.authorized_orgs,
-                ...(c.viewer.authorized_dept_paths && {
-                  authorized_dept_paths: c.viewer.authorized_dept_paths,
-                }),
+                org_clauses: c.viewer.authorized_orgs.includes("*")
+                  ? []
+                  : [
+                      {
+                        orgs: c.viewer.authorized_orgs,
+                        dept_ids: c.viewer.authorized_dept_ids,
+                        ...(c.viewer.authorized_dept_paths && {
+                          dept_paths: c.viewer.authorized_dept_paths,
+                        }),
+                      },
+                    ],
                 capabilities: {
                   pii_drilldown: c.viewer.pii_drilldown,
                   sensitivities: c.viewer.sensitivities,

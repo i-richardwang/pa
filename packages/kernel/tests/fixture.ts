@@ -381,7 +381,7 @@ const date = (title: string) => ({ scalar: "date" as const, title });
 const employeeKey = (title = "员工") => ({
   scalar: "string" as const,
   title,
-  identity: { entity: "employee", class: "entity_key" as const },
+  identity: { entity: "employee", class: "entity_key" as const, person_entity: true },
 });
 const orgCols = {
   org_name: str("组织"),
@@ -416,7 +416,7 @@ export function catalogFor(paths: Record<keyof FixtureData, string>): Catalog {
           ...orgCols,
           manager_id: {
             ...str("直属上级"),
-            identity: { entity: "employee", class: "reference_key" as const },
+            identity: { entity: "employee", class: "reference_key" as const, person_entity: true },
           },
           management_level: { scalar: "number", title: "汇报层级", quantity: "attribute" },
           job_level: str("职级"),
@@ -558,23 +558,22 @@ const MANIFEST: PublicationManifest = parseManifest({
 export const VIEWERS = {
   all: {
     viewer_id: "hrbp_all",
-    authorized_orgs: ["*"],
+    org_clauses: [],
     capabilities: { pii_drilldown: false, sensitivities: [] },
   },
   deptA: {
     viewer_id: "dept_a_manager",
-    authorized_orgs: [],
-    authorized_dept_paths: ["/1/10/"],
+    org_clauses: [{ orgs: [], dept_ids: [], dept_paths: ["/1/10/"] }],
     capabilities: { pii_drilldown: false, sensitivities: [] },
   },
   orgB: {
     viewer_id: "org_b_partner",
-    authorized_orgs: ["Org B"],
+    org_clauses: [{ orgs: ["Org B"], dept_ids: [] }],
     capabilities: { pii_drilldown: false, sensitivities: [] },
   },
   admin: {
     viewer_id: "admin",
-    authorized_orgs: ["*"],
+    org_clauses: [],
     capabilities: { pii_drilldown: true, sensitivities: ["restricted_perf"] },
   },
 } satisfies Record<string, ViewerContext>;

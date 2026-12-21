@@ -1,4 +1,5 @@
 import type { GrantableSensitivity } from "@pa/kernel/protocol";
+import { z } from "zod";
 import {
   own,
   governs,
@@ -9,12 +10,13 @@ import {
   type AnalysisUnit,
   type Catalog,
   type GovernancePolicy,
+  type OrgClause,
   type ParamType,
   type PublicationManifest,
   type UnitResolver,
   type ViewerContext,
 } from "@pa/kernel";
-import { orgGrant, pathCoveredByOrgs, type Principal } from "../platform/principal.ts";
+import { orgClauses, type Principal } from "../platform/principal.ts";
 
 export const withoutDrilldown = (viewer: ViewerContext): ViewerContext => ({
   ...viewer,
@@ -37,21 +39,11 @@ export function grantableSensitivities(policy: GovernancePolicy): GrantableSensi
   }));
 }
 
-/**
- * Maps an authenticated principal onto the kernel viewer. The query-level `orgFilter` only narrows
- * `orgScope`; `deptPathIndex` maps a department id to its canonical `/id1/id2/` subtree prefixes.
- */
-export function principalToViewer(
-  principal: Principal,
-  policy: GovernancePolicy,
-  deptPathIndex?: ReadonlyMap<string, string[]>,
-  orgsByDeptPath?: ReadonlyMap<string, ReadonlySet<string>>,
-): ViewerContext {
-  const grant = orgGrant(principal, deptPathIndex, orgsByDeptPath);
+/** Maps an authenticated principal onto the kernel viewer; request org filters only add clauses. */
+export function principalToViewer(principal: Principal, policy: GovernancePolicy): ViewerContext {
   return {
     viewer_id: principal.userId,
-    authorized_orgs: grant.all ? ["*"] : grant.orgs,
-    authorized_dept_paths: grant.all ? [] : grant.paths,
+    org_clauses: orgClauses(principal),
     capabilities: {
       pii_drilldown:
         principal.role === "admin" || (principal.role === "analyst" && principal.allowDrilldown),
@@ -159,25 +151,62 @@ export function unitVisibleToViewer(
   }).ok;
 }
 
-const covers = (paths: string[], path: string) => paths.some((p) => path.startsWith(p));
+const ViewerContextSchema: z.ZodType<ViewerContext> = z.strictObject({
+  viewer_id: z.string(),
+  org_clauses: z.array(
+    z.strictObject({
+      orgs: z.array(z.string()),
+      dept_ids: z.array(z.string()),
+      dept_paths: z.array(z.string()).optional(),
+    }),
+  ),
+  capabilities: z.strictObject({
+    pii_drilldown: z.boolean(),
+    sensitivities: z.array(z.string()),
+  }),
+});
 
-/** `current` can see everything `recorded` could: org scope, sensitivities and real-name drilldown. */
-export function viewerSubsumes(
-  current: ViewerContext,
-  recorded: ViewerContext,
-  orgsByDeptPath?: ReadonlyMap<string, ReadonlySet<string>>,
-): boolean {
+/**
+ * A persisted viewer snapshot, as JSON text or a decoded value. Anything but the current shape,
+ * including snapshots recorded under an earlier org-grant model, is absent and so fails closed.
+ */
+export function recordedViewer(recorded: unknown): ViewerContext | undefined {
+  let raw = recorded;
+  if (typeof recorded === "string") {
+    try {
+      raw = JSON.parse(recorded);
+    } catch {
+      return undefined;
+    }
+  }
+  const parsed = ViewerContextSchema.safeParse(raw);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** Every row `inner` admits is admitted by `outer`, decided on the grants alone. */
+function clauseWithin(inner: OrgClause, outer: OrgClause): boolean {
+  const prefixes = outer.dept_paths ?? [];
+  return (
+    inner.orgs.every((o) => outer.orgs.includes(o)) &&
+    inner.dept_ids.every((d) => outer.dept_ids.includes(d)) &&
+    (inner.dept_paths ?? []).every(
+      (p) =>
+        prefixes.some((q) => p.startsWith(q)) || outer.dept_ids.some((d) => p.includes(`/${d}/`)),
+    )
+  );
+}
+
+/**
+ * `current` can see everything `recorded` could: sensitivities, real-name drilldown and org scope.
+ * Org scope holds when each current clause contains some recorded clause, so the recorded
+ * conjunction is at least as narrow; a grant that cannot be proven contained fails closed.
+ */
+export function viewerSubsumes(current: ViewerContext, recorded: ViewerContext): boolean {
   const caps = current.capabilities;
   if (!recorded.capabilities.sensitivities.every((t) => caps.sensitivities.includes(t)))
     return false;
   if (recorded.capabilities.pii_drilldown && !caps.pii_drilldown) return false;
-  if (current.authorized_orgs.includes("*")) return true;
-  if (recorded.authorized_orgs.includes("*")) return false;
-  const paths = current.authorized_dept_paths ?? [];
-  return (
-    recorded.authorized_orgs.every((o) => current.authorized_orgs.includes(o)) &&
-    (recorded.authorized_dept_paths ?? []).every(
-      (p) => covers(paths, p) || pathCoveredByOrgs(p, current.authorized_orgs, orgsByDeptPath),
-    )
+  return current.org_clauses.every((outer) =>
+    recorded.org_clauses.some((inner) => clauseWithin(inner, outer)),
   );
 }

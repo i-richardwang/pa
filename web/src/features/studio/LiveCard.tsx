@@ -250,19 +250,16 @@ export function LiveCard({
     [payload, workspace.data?.sources],
   );
   const currentGroupBy = useMemo(() => activeGroupBy(payload), [payload]);
-  const canSliceView = Boolean(payload.view_spec || payload.trust_badge === "certified");
   const drillTarget = useMemo(
     () =>
-      canSliceView
-        ? nextDrillDimension(
-            currentGroupBy,
-            dimensionOptions,
-            workspace.data?.sources.filter((s) =>
-              cardSourceIds(payload, workspace.data?.sources ?? []).includes(s.id),
-            ),
-          )
-        : undefined,
-    [canSliceView, currentGroupBy, dimensionOptions, payload, workspace.data?.sources],
+      nextDrillDimension(
+        currentGroupBy,
+        dimensionOptions,
+        workspace.data?.sources.filter((s) =>
+          cardSourceIds(payload, workspace.data?.sources ?? []).includes(s.id),
+        ),
+      ),
+    [currentGroupBy, dimensionOptions, payload, workspace.data?.sources],
   );
 
   function flash(message: string): void {
@@ -295,17 +292,8 @@ export function LiveCard({
     );
   }
 
-  function handleEditGroupBy(groupBy: string[]): void {
-    const dimParam = payload.param_defs.find((p) => p.type === "dimensions");
-    if (!payload.view_spec && dimParam) {
-      runEdit({ params: { ...payload.params, [dimParam.name]: groupBy } });
-      return;
-    }
-    runEdit({ group_by: groupBy });
-  }
-
   function handleRemoveFilter(index: number): void {
-    const existing = payload.view_spec?.filters ?? [];
+    const existing = payload.view_spec.filters ?? [];
     const next = existing.filter((_, i) => i !== index);
     runEdit({ filters: next });
   }
@@ -322,7 +310,7 @@ export function LiveCard({
       return;
     }
     const nextGroupBy = currentGroupBy.map((k) => (k === columnKey ? drillTarget.nextKey : k));
-    const nextFilters = upsertViewFilter(payload.view_spec?.filters ?? [], columnKey, [value]);
+    const nextFilters = upsertViewFilter(payload.view_spec.filters ?? [], columnKey, [value]);
     runEdit({ group_by: nextGroupBy, filters: nextFilters });
   }
 
@@ -385,14 +373,10 @@ export function LiveCard({
       onDrilldown={payload.can_drilldown ? (cell) => setDrill({ payload, cell }) : undefined}
       onDrillGroup={drillTarget ? handleDrillGroup : undefined}
       onEditClock={(clock) => runEdit({ clock })}
-      onEditGroupBy={
-        canSliceView || payload.param_defs.some((p) => p.type === "dimensions")
-          ? handleEditGroupBy
-          : undefined
-      }
+      onEditGroupBy={(group_by) => runEdit({ group_by })}
       onEditParam={(name, value) => runEdit({ params: { ...payload.params, [name]: value } })}
       onExportCsv={handleExport}
-      onRemoveFilter={canSliceView ? handleRemoveFilter : undefined}
+      onRemoveFilter={handleRemoveFilter}
       onToggleFullscreen={variant === "tile" ? undefined : () => setFullscreen((value) => !value)}
       payload={payload}
       showControls={showControls}

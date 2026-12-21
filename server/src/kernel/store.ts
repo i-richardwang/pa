@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   parseUnit,
   ViewSpecSchema,
@@ -7,6 +8,7 @@ import {
   type CrystalBoxPayload,
   type QueryComparison,
   type KernelDiagnostic,
+  type ParamDef,
   type SuppressionContract,
   type TrustBadge,
   type ViewerContext,
@@ -23,8 +25,8 @@ import type {
 import type { Principal } from "../platform/principal.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { kernelErrors } from "./errors.ts";
-
-export type RunMode = "certified" | "compose" | "view";
+import { recordedViewer } from "./viewer_adapter.ts";
+import { metricView } from "./views.ts";
 
 /** Logic digest, suppression contract and viewport org filters a run executed under. */
 export interface RunGovernanceSnapshot {
@@ -47,10 +49,9 @@ export interface QuarantinedUnit {
 }
 
 export interface KernelRunRecord {
-  view_spec?: ViewSpec;
+  view_spec: ViewSpec;
   id: string;
   user_id: string;
-  mode: RunMode;
   trust_badge: TrustBadge;
   unit: AnalysisUnit;
   clock: ClockSpec;
@@ -67,7 +68,7 @@ export interface KernelRunRecord {
 
 /** Logic pin; `params` travel with the logic because they parameterize the same unit. */
 export interface KernelArtifactRecord {
-  view_spec?: ViewSpec;
+  view_spec: ViewSpec;
   id: string;
   owner_id: string;
   title: string;
@@ -138,17 +139,41 @@ const auditEntry = (r: Row): AuditLogEntry => ({
   created_at: String(r.created_at),
 });
 
-function toArtifact(row: Row): KernelArtifactRecord {
+/**
+ * Rows written before every run executed a view carry no `view_spec_json`: their view is the one
+ * metric they ran, shown whole. Its id derives from the row so repeated reads agree.
+ */
+const recordedViewId = (rowId: string) =>
+  `view_${createHash("sha256").update(rowId).digest("hex").slice(0, 8)}`;
+const storedView = (row: Row) =>
+  row.view_spec_json ? ViewSpecSchema.parse(JSON.parse(String(row.view_spec_json))) : undefined;
+
+function toArtifact(
+  row: Row,
+  unitParams: (id: string, version: string) => ParamDef[],
+): KernelArtifactRecord {
+  const id = String(row.id);
+  const title = String(row.title);
+  const logic_pin = JSON.parse(String(row.logic_pin_json)) as LogicPin;
   return {
-    id: String(row.id),
-    ...(row.view_spec_json
-      ? { view_spec: ViewSpecSchema.parse(JSON.parse(String(row.view_spec_json))) }
-      : {}),
+    id,
+    view_spec:
+      storedView(row) ??
+      metricView(
+        recordedViewId(id),
+        {
+          id: logic_pin.unit_id,
+          version: logic_pin.unit_version,
+          title,
+          params: unitParams(logic_pin.unit_id, logic_pin.unit_version),
+        },
+        logic_pin.params,
+      ),
     owner_id: String(row.owner_id),
-    title: String(row.title),
+    title,
     ...(text(row.description) && { description: text(row.description) }),
     visibility: row.visibility === "shared" ? "shared" : "private",
-    logic_pin: JSON.parse(String(row.logic_pin_json)) as LogicPin,
+    logic_pin,
     vintage_pin: JSON.parse(String(row.vintage_pin_json)) as VintagePin,
     clock_pin: JSON.parse(String(row.clock_pin_json)) as ClockPin,
     archived_at: text(row.archived_at) ?? null,
@@ -161,17 +186,25 @@ export type StoredCard = Pick<
   KernelRunRecord,
   "id" | "unit" | "view_spec" | "clock" | "params" | "payload" | "viewer" | "governance"
 >;
+function viewerOf(row: Row): { viewer?: ViewerContext } {
+  const viewer = row.viewer_json ? recordedViewer(String(row.viewer_json)) : undefined;
+  return viewer ? { viewer } : {};
+}
 export function decodeCard(row: Row): StoredCard {
+  const id = String(row.id);
+  const unit = parseUnit(JSON.parse(String(row.unit_json)));
+  const clock = JSON.parse(String(row.clock_json)) as ClockSpec;
+  const params = JSON.parse(String(row.params_json)) as Record<string, unknown>;
+  const view_spec = storedView(row) ?? metricView(recordedViewId(id), unit, params, clock);
+  const payload = JSON.parse(String(row.payload_json)) as CrystalBoxPayload;
   return {
-    id: String(row.id),
-    ...(row.view_spec_json
-      ? { view_spec: ViewSpecSchema.parse(JSON.parse(String(row.view_spec_json))) }
-      : {}),
-    unit: parseUnit(JSON.parse(String(row.unit_json))),
-    clock: JSON.parse(String(row.clock_json)) as ClockSpec,
-    params: JSON.parse(String(row.params_json)) as Record<string, unknown>,
-    payload: JSON.parse(String(row.payload_json)) as CrystalBoxPayload,
-    ...(row.viewer_json ? { viewer: JSON.parse(String(row.viewer_json)) as ViewerContext } : {}),
+    id,
+    view_spec,
+    unit,
+    clock,
+    params,
+    payload: { ...payload, view_spec: payload.view_spec ?? view_spec },
+    ...viewerOf(row),
     ...(row.governance_json
       ? { governance: JSON.parse(String(row.governance_json)) as RunGovernanceSnapshot }
       : {}),
@@ -181,11 +214,30 @@ export function decodeCard(row: Row): StoredCard {
 export class KernelStore {
   private readonly db: SqliteDatabase;
   private readonly now: () => Date;
+  private readonly packageUnits: () => readonly AnalysisUnit[];
 
-  constructor(db: SqliteDatabase, now: () => Date = () => new Date()) {
+  /** `packageUnits` are the units published outside `kernel_unit`, the semantic package's own. */
+  constructor(
+    db: SqliteDatabase,
+    now: () => Date = () => new Date(),
+    packageUnits: () => readonly AnalysisUnit[] = () => [],
+  ) {
     this.db = db;
     this.now = now;
+    this.packageUnits = packageUnits;
   }
+
+  /** Parameters of a metric as registered, the pinned version first, for reading recorded pins. */
+  private unitParams = (id: string, version: string): ParamDef[] => {
+    const row = this.db
+      .prepare(
+        "SELECT unit_json FROM kernel_unit WHERE id = ? ORDER BY version = ? DESC, rowid DESC",
+      )
+      .get(id, version) as Row | undefined | null;
+    if (row) return (JSON.parse(String(row.unit_json)) as Pick<AnalysisUnit, "params">).params;
+    const units = this.packageUnits().filter((u) => u.id === id);
+    return (units.find((u) => u.version === version) ?? units.at(-1))?.params ?? [];
+  };
 
   private nextPurge = 0;
   purgeExpiredRuns() {
@@ -203,12 +255,11 @@ export class KernelStore {
     if (this.now().getTime() >= this.nextPurge) this.purgeExpiredRuns();
     this.db
       .prepare(
-        "INSERT INTO kernel_run(id, user_id, mode, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, viewer_json, governance_json, view_spec_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO kernel_run(id, user_id, mode, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, viewer_json, governance_json, view_spec_json, created_at, expires_at) VALUES (?, ?, 'view', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         run.id,
         run.user_id,
-        run.mode,
         run.trust_badge,
         run.unit.id,
         run.unit.version,
@@ -219,7 +270,7 @@ export class KernelStore {
         JSON.stringify(run.payload),
         JSON.stringify(run.viewer),
         JSON.stringify(run.governance),
-        JSON.stringify(run.view_spec) ?? null,
+        JSON.stringify(run.view_spec),
         this.now().toISOString(),
         run.expires_at,
       );
@@ -248,7 +299,6 @@ export class KernelStore {
     return {
       ...decodeCard(row),
       user_id: String(row.user_id),
-      mode: row.mode === "fork" ? "compose" : (row.mode as RunMode),
       trust_badge: row.trust_badge as TrustBadge,
       publication_version: String(row.publication_version),
       created_at: String(row.created_at),
@@ -273,7 +323,7 @@ export class KernelStore {
         JSON.stringify(artifact.logic_pin),
         JSON.stringify(artifact.vintage_pin),
         JSON.stringify(artifact.clock_pin),
-        JSON.stringify(artifact.view_spec) ?? null,
+        JSON.stringify(artifact.view_spec),
         at,
         at,
       );
@@ -287,7 +337,7 @@ export class KernelStore {
         "SELECT * FROM kernel_artifact WHERE id = ? AND (owner_id = ? OR (visibility = 'shared' AND archived_at IS NULL))",
       )
       .get(id, principal.userId) as Row | undefined | null;
-    return row ? toArtifact(row) : undefined;
+    return row ? toArtifact(row, this.unitParams) : undefined;
   }
 
   getArtifact(principal: Principal, id: string): KernelArtifactRecord {
@@ -315,7 +365,7 @@ export class KernelStore {
         JSON.stringify(update.logic_pin),
         JSON.stringify(update.vintage_pin),
         JSON.stringify(update.clock_pin),
-        JSON.stringify(update.view_spec) ?? null,
+        JSON.stringify(update.view_spec),
         this.now().toISOString(),
         update.id,
         ownerId,
@@ -352,7 +402,7 @@ export class KernelStore {
           "SELECT * FROM kernel_artifact WHERE archived_at IS NULL AND (owner_id = ? OR visibility = 'shared') AND title LIKE ? ESCAPE '\\' ORDER BY updated_at DESC, id LIMIT 200",
         )
         .all(principal.userId, pattern) as Row[]
-    ).map(toArtifact);
+    ).map((row) => toArtifact(row, this.unitParams));
   }
 
   referencedByReport(id: string) {
@@ -378,18 +428,16 @@ export class KernelStore {
         )
         .run(at, id, principal.userId);
     else {
-      const nextViewSpec = a.view_spec
-        ? JSON.stringify({
-            ...a.view_spec,
-            title: patch.title,
-            space: patch.visibility === "shared" ? "shared" : "personal",
-          })
-        : null;
+      const view = JSON.stringify({
+        ...a.view_spec,
+        title: patch.title,
+        space: patch.visibility === "shared" ? "shared" : "personal",
+      });
       this.db
         .prepare(
-          "UPDATE kernel_artifact SET title=?,visibility=?,view_spec_json=COALESCE(?,view_spec_json),updated_at=? WHERE id=? AND owner_id=? AND archived_at IS NULL",
+          "UPDATE kernel_artifact SET title=?,visibility=?,view_spec_json=?,updated_at=? WHERE id=? AND owner_id=? AND archived_at IS NULL",
         )
-        .run(patch.title, patch.visibility, nextViewSpec, at, id, principal.userId);
+        .run(patch.title, patch.visibility, view, at, id, principal.userId);
     }
     return this.getArtifact(principal, id);
   }

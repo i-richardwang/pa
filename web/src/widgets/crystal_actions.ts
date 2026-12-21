@@ -118,22 +118,14 @@ export function sliceControls(
   rerun: (edit: CardEdit) => void,
   knownDimensions?: readonly CrystalDimensionOption[],
 ) {
-  const dimensions = payload.param_defs.find((p) => p.type === "dimensions");
   const dimensionOptions =
     knownDimensions ??
     payload.columns.filter((c) => c.role === "dimension").map(({ key, title }) => ({ key, title }));
-  const filters = payload.view_spec?.filters;
+  const filters = payload.view_spec.filters ?? [];
   return {
     dimensionOptions,
-    onEditGroupBy: (group_by: string[]) =>
-      rerun(
-        !payload.view_spec && dimensions
-          ? { params: { [dimensions.name]: group_by } }
-          : { group_by },
-      ),
-    onRemoveFilter: filters
-      ? (index: number) => rerun({ filters: filters.filter((_, i) => i !== index) })
-      : undefined,
+    onEditGroupBy: (group_by: string[]) => rerun({ group_by }),
+    onRemoveFilter: (index: number) => rerun({ filters: filters.filter((_, i) => i !== index) }),
   };
 }
 

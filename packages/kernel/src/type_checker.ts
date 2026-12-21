@@ -1,4 +1,10 @@
-import type { CheckedNode, CheckInput, CheckResult } from "./check_context.ts";
+import type {
+  CheckedNode,
+  CheckInput,
+  CheckResult,
+  NodeCheck,
+  PopulationCohort,
+} from "./check_context.ts";
 export type * from "./check_context.ts";
 // Static type and governance verification: the checked-graph contract, source scans, the output
 // gate and the `typeCheck` entry point. Operator checkers live in `check_rows`, `check_relations`
@@ -32,6 +38,7 @@ import {
   resolveParams,
 } from "./linker.ts";
 import { extractPolicy } from "./policy.ts";
+import { populationOf } from "./population.ts";
 import { bindingSpansPeriods, checkPublished, findSource, readSource } from "./source_read.ts";
 import { resolveClock } from "./temporal.ts";
 import {
@@ -45,9 +52,10 @@ import {
 
 export { suppressionSubsumes } from "./check_aggregate.ts";
 export { CLOCK_LABEL, CLOCK_POINT } from "./expr_check.ts";
-export { governs, implicitScanColumns, rlsFor } from "./source_read.ts";
+export { governs, implicitScanColumns, orgClauseAdmits, rlsFor } from "./source_read.ts";
+export { outcomeInput } from "./population.ts";
 
-function checkScan(ctx: Ctx, node: ScanNode): CheckedNode | undefined {
+function checkScan(ctx: Ctx, node: ScanNode): NodeCheck | undefined {
   const fail = at(ctx, node.id);
   const governed = findSource(ctx, fail, node.source);
   if (!governed) return undefined;
@@ -156,14 +164,10 @@ function checkOutput(ctx: Ctx, out: CheckedNode) {
     fail("K_ANONYMITY_ROW_OUTPUT_FORBIDDEN", "分析结果仍是逐行或逐个体粒度，不能直接输出或保存");
 }
 
-type Checker<N extends GraphNode> = (
-  ctx: Ctx,
-  n: N,
-  rels: RelationType[],
-) => CheckedNode | undefined;
+type Checker<N extends GraphNode> = (ctx: Ctx, n: N, rels: RelationType[]) => NodeCheck | undefined;
 
 function unary<N extends GraphNode>(
-  check: (ctx: Ctx, node: N, input: RelationType) => CheckedNode | undefined,
+  check: (ctx: Ctx, node: N, input: RelationType) => NodeCheck | undefined,
 ): Checker<N> {
   return (ctx, node, inputs) => check(ctx, node, inputs[0]!);
 }
@@ -219,6 +223,7 @@ export function typeCheck(input: CheckInput): CheckResult {
   if (diags.length) return failed();
   const types = new Map<string, RelationType | undefined>();
   const checked: CheckedNode[] = [];
+  const populations = new Map<string, PopulationCohort[]>();
   for (const { node, origin, alias_of, callee } of linked) {
     if (types.has(node.id)) {
       at(ctx, node.id)(
@@ -228,10 +233,11 @@ export function typeCheck(input: CheckInput): CheckResult {
       );
       return failed();
     }
-    const inputs = nodeInputs(node).map((id) => types.get(id));
+    const inputIds = nodeInputs(node);
+    const inputs = inputIds.map((id) => types.get(id));
     const aliased = alias_of ? types.get(alias_of) : undefined;
-    const result: CheckedNode | undefined = alias_of
-      ? aliased && { node, type: aliased, input_types: [aliased], alias_of }
+    const result: NodeCheck | undefined = alias_of
+      ? aliased && { node, type: aliased, input_types: [aliased] }
       : node.op !== "call" && inputs.every((t) => t)
         ? (CHECKERS[node.op] as Checker<GraphNode>)(ctx, node, inputs as RelationType[])
         : undefined;
@@ -244,7 +250,20 @@ export function typeCheck(input: CheckInput): CheckResult {
           `被调用指标《${callee.title}》的主指标「${primary}」不是输出中的度量列`,
           "请修正被调用指标的 primary_measure",
         );
-      checked.push({ ...result, origin, ...(callee && { callee }) });
+      const population = alias_of
+        ? populations.get(alias_of)!
+        : populationOf(
+            result,
+            inputIds.map((id) => populations.get(id)!),
+          );
+      populations.set(node.id, population);
+      checked.push({
+        ...result,
+        population,
+        origin,
+        ...(alias_of && { alias_of }),
+        ...(callee && { callee }),
+      });
     }
   }
   const reachable = reachableNodes(linked, unit.output);

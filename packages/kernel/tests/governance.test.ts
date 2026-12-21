@@ -7,6 +7,7 @@ import {
   compileHybridUnit,
   executeUnit,
   KernelError,
+  orgClauseAdmits,
   parseExpr,
   typeCheck,
   UnitRegistry,
@@ -16,6 +17,7 @@ import {
   type Expr,
   type GraphNode,
   type KernelDiagnostic,
+  type OrgClause,
   type ViewerContext,
 } from "../src/index.ts";
 import {
@@ -644,9 +646,59 @@ describe("axiom 4: dual-layer transfer-safe organization RLS", () => {
     assert.deepEqual(deptA.ok && plain(deptA.result.rows).map((r) => r.org_name), ["Org A"]);
     assert.match(deptA.ok ? deptA.result.sql : "", /starts_with\(s\."dept_path", \$\d+\)/);
     assert.doesNotMatch(deptA.ok ? deptA.result.sql : "", /\/1\/10\//);
-    const none = await run({ ...VIEWERS.deptA, viewer_id: "nobody", authorized_dept_paths: [] });
+    const none = await run({
+      ...VIEWERS.deptA,
+      viewer_id: "nobody",
+      org_clauses: [{ orgs: [], dept_ids: [] }],
+    });
     assert.ok(none.ok);
     assert.deepEqual(none.ok && none.result.rows, []);
+  });
+
+  test("a department id matches whole path segments and clauses intersect per row", async () => {
+    const u = unit(
+      "orgs_by_id",
+      [
+        scan("a", "staff_snapshot"),
+        agg("b", "a", ["org_name"], { n: { op: "count_distinct", column: "employee_id" } }),
+      ],
+      "b",
+    );
+    const orgs = async (...org_clauses: OrgClause[]) => {
+      const r = await executeUnit({
+        instance: fx.instance,
+        unit: u,
+        catalog: fx.catalog,
+        registry: new UnitRegistry(),
+        viewer: { ...VIEWERS.all, viewer_id: "by_id", org_clauses },
+        clock: NOV,
+        manifest: fx.manifest,
+      });
+      assert.ok(r.ok, JSON.stringify(r));
+      return { sql: r.result.sql, names: plain(r.result.rows).map((row) => row.org_name) };
+    };
+    const dept = (...dept_ids: string[]) => ({ orgs: [], dept_ids });
+    const org = (...names: string[]) => ({ orgs: names, dept_ids: [] });
+    const d10 = await orgs(dept("10"));
+    assert.deepEqual(d10.names, ["Org A"]);
+    assert.match(d10.sql, /strpos\(s\."dept_path", '\/' \|\| \$\d+ \|\| '\/'\) > 0/);
+    assert.doesNotMatch(d10.sql, /'\/10\/'/);
+    // `2` and `0` occur inside `20`, `21` and `10` but are no segment of any path.
+    assert.deepEqual((await orgs(dept("2", "0"))).names, []);
+    assert.deepEqual((await orgs(dept("21"))).names, ["Org B"]);
+    assert.deepEqual((await orgs(org("Org A", "Org B"), dept("20"))).names, ["Org B"]);
+    assert.deepEqual((await orgs(org("Org B"), dept("10"))).names, []);
+    assert.deepEqual((await orgs(org("Org A"), org("Org B"))).names, []);
+    for (const [path, admitted] of [
+      ["/1/10/", true],
+      ["/1/10/11/", true],
+      ["/1/102/", false],
+      ["/1/210/", false],
+      ["10", false],
+    ] as const)
+      assert.equal(orgClauseAdmits(dept("10"), "Org A", path), admitted, path);
+    assert.equal(orgClauseAdmits(dept("10"), "Org A", null), false);
+    assert.equal(orgClauseAdmits(org("Org A"), "Org A", null), true);
   });
 });
 

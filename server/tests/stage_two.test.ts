@@ -213,6 +213,19 @@ test("archived personal metrics are audited, closed to new use and still replay 
       }),
       /已归档/,
     );
+    assert.ok(
+      archived(
+        await service.crystallize(admin, {
+          run_id: run.payload.run_id,
+          id: "certified_regular_staff",
+          title: "正式员工",
+          version: "1",
+          primary_measure: "headcount",
+          assertions: HEADCOUNT_UNIT.assertions,
+          validation_clock: "2026-10",
+        }),
+      ),
+    );
     assert.deepEqual(await service.listPersonalMetrics(admin), []);
 
     const replay = await service.runArtifactCard(admin, { artifact_id: view.id });
@@ -387,7 +400,7 @@ test("latest department path wins across transfers and the configured department
     try {
       const file = join(dir, "data", "current", "hc_plan.parquet").replaceAll("'", "''");
       await conn.run(
-        `COPY (SELECT DATE '2026-12-01' AS plan_month,'Org B' AS org_name,'D10' AS department_id,'/2/10/' AS dept_path,8 AS planned_headcount,'New Team' AS team_label) TO '${file}' (FORMAT PARQUET)`,
+        `COPY (SELECT DATE '2026-12-01' AS plan_month,'Org B' AS org_name,'D10' AS department_id,'/2/D10/' AS dept_path,8 AS planned_headcount,'New Team' AS team_label) TO '${file}' (FORMAT PARQUET)`,
       );
     } finally {
       conn.closeSync();
@@ -396,7 +409,7 @@ test("latest department path wins across transfers and the configured department
     const current = (await service.getOrgDirectory(admin)).departments.find(
       (d) => d.department_id === "D10",
     );
-    assert.equal(current?.department_id_path, "/2/10/");
+    assert.equal(current?.department_id_path, "/2/D10/");
     assert.equal(current.department_name, "New Team");
     assert.ok(
       !(await service.getOrgDirectory(analystA)).departments.some((d) => d.department_id === "D10"),

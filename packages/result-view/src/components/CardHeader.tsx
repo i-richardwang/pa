@@ -47,8 +47,10 @@ export function CardHeader({
         >
           <span aria-hidden="true" className={`size-2 rounded-full ${trust.dot}`} />
           {trust.label}
-          {payload.trust_badge === "certified" && !payload.view_spec && (
-            <span className="text-secondary tabular-nums">v{payload.unit_version}</span>
+          {payload.trust_badge === "certified" && payload.view_spec.metrics.length === 1 && (
+            <span className="text-secondary tabular-nums">
+              v{payload.view_spec.metrics[0]?.version}
+            </span>
           )}
         </span>
         <h2 className="truncate font-medium text-base text-primary">{payload.title}</h2>

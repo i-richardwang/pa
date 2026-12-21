@@ -43,7 +43,16 @@ function invalid(message: string): never {
   throw new KernelError([diagnostic("PARAM_INVALID", "", message, "请核对指标、参数与分组维度")]);
 }
 
-export function transformFrame(base: QueryFrame | undefined, patch: QueryFramePatch): QueryFrame {
+/**
+ * Applies `patch` to `base`. A base without `group_by` groups by its metric's own default
+ * dimensions, which a frame cannot name: `implicit` supplies them. Regrouping drops every sort
+ * column it removes, and without `implicit` every sort column not proven to survive.
+ */
+export function transformFrame(
+  base: QueryFrame | undefined,
+  patch: QueryFramePatch,
+  implicit?: readonly string[],
+): QueryFrame {
   const metrics = (patch.metrics ?? base?.metrics)?.map((ref) => ({ ...ref }));
   if (!metrics?.length) invalid("请指定 from 或 metrics");
   const { group_by, ...edits } = patch.param_edits ?? {};
@@ -62,11 +71,13 @@ export function transformFrame(base: QueryFrame | undefined, patch: QueryFramePa
     if (!ref) invalid(`无法确定参数所属指标：${key}`);
     ref.params = { ...ref.params, [qualified?.[2] ?? key]: value };
   }
+  const baseGroup = base?.group_by ?? implicit;
   const sort =
     patch.sort ??
     base?.sort?.filter(({ column }) => {
       if (patch.metrics) return nextGroup?.includes(column);
-      return !base.group_by?.includes(column) || nextGroup?.includes(column);
+      if (parsed.data === undefined || nextGroup?.includes(column)) return true;
+      return baseGroup !== undefined && !baseGroup.includes(column);
     });
   const filters = patch.filters ?? base?.filters;
   const result = QueryFrameSchema.safeParse({

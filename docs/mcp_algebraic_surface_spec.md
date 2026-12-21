@@ -189,7 +189,7 @@
 2. **等长不相交多时点自动按期序对齐**：
    - 当两侧均带 `clock` 列（多时点趋势）且时点标签无交集时：若期数相等（如 `2026-01..2026-03` 对比 `2025-10..2025-12`，无论 `peer` 还是 `run_id` 对比），自动按期序位置 `(0..n-1)` 逐期对齐并标注双方 `clock_label` / `reference_clock_label`；若期数不等，判定 `comparable = false` 并诚实说明“两侧观察时点无交集且期数不同”；若单侧为多期、另一侧为单期，判定 `comparable = false` 并说明“两侧观察时点结构不同（单期 vs 多期）”。
 3. **双侧空结果对称诚实判定**：
-   - 无论双侧皆空、仅当前侧 0 行还是仅对照侧 0 行，均判定 `comparable = false` 并返回清晰自愈提示（引导 `lookup` 核对且禁止报为 0）；仅在 `keys.length > 0` 且键值无交集时才给出“将 `group_by` 设为 `[]`”提示，避免标量场景张冠李戴。
+   - 无论双侧皆空、仅当前侧 0 行还是仅对照侧 0 行，均判定 `comparable = false`，`note` 以面向人的措辞说明原因；面向 AI 的自愈提示（引导 `lookup` 核对且禁止报为 0）由 `agent_format.ts` 的 `empty_result_note` / `empty_reference_note` 给出。仅在 `keys.length > 0` 且键值无交集时 `note` 才建议改为不分组或按共有维度分组，避免标量场景张冠李戴。
 4. **全栈收敛到单一对比引擎**：
    - 在 `server/src/kernel/comparison.ts` 导出基于 `alignComparison` 的适配函数（如 `alignBaselineDeltas` / `payloadsComparable`），供 `service.ts:compareBaseline` 与 `boards.ts:compareTileDrift` 复用，彻底删除 `server/src/kernel/card_actions.ts` 中重复的 `rowIndex` / `baselineDeltas` / `payloadsComparable` 实现（`card_actions.ts` 收敛为纯 CSV 导出）。
 

@@ -14,9 +14,16 @@ import {
 } from "./ir.ts";
 import { derivedSummary, unfold } from "./lifecycle.ts";
 import { reachableNodes, resolveParams } from "./linker.ts";
-import { caliberMetrics } from "./narrator.ts";
+import { caliberMetrics } from "./caliber_text.ts";
 import { extractPolicy, policyMeet, type GovernancePolicy } from "./policy.ts";
-import { typeCheck, type CheckInput } from "./type_checker.ts";
+import {
+  outcomeInput,
+  typeCheck,
+  type CheckedGraph,
+  type CheckInput,
+  type ColumnOrigin,
+  type PopulationCohort,
+} from "./type_checker.ts";
 import {
   diagnostic,
   KernelError,
@@ -31,6 +38,8 @@ interface ComposeInput extends Partial<Pick<CheckInput, "viewer" | "policy" | "m
   view: ViewSpec;
   registry: UnitResolver;
   catalog: Catalog;
+  /** Shows a lone metric by its primary measure alone, the way composed metrics are shown. */
+  primary_only?: boolean;
 }
 export interface ComposedView {
   unit: AnalysisUnit;
@@ -40,6 +49,8 @@ export interface ComposedView {
   metric_contexts: Record<string, string>;
   metric_formulas?: CaliberMetricItem[];
   diff_from_certified?: string;
+  /** The one metric a view shows whole, with the arguments the view calls it with. */
+  metric?: { unit: AnalysisUnit; params: Record<string, unknown> };
 }
 
 function reject(code: DiagnosticCode, message: string, hint: string): never {
@@ -70,95 +81,100 @@ function and(expressions: Expr[]): Expr {
   return expressions.reduce((left, right) => ({ kind: "binary", op: "and", left, right }));
 }
 
+/**
+ * Restricts a metric to the view's filters. `checked` is the check of `unit` itself, fully
+ * unfolded: its population anchor says which reads decide who is counted and where each column
+ * was read. A filter reaches every counted population before aggregation, or slices the published
+ * rows of an output dimension, or is refused: it never narrows one fact source and not another.
+ */
 function injectFilters(
   unit: AnalysisUnit,
-  catalog: Catalog,
+  checked: CheckedGraph,
   policy: GovernancePolicy,
   filters: ViewFilter[],
-  dimensions: string[],
 ): AnalysisUnit {
-  if (!filters.length) return unit;
-  const byId = new Map(unit.nodes.map((n) => [n.id, n]));
-  const ids = new Set(byId.keys());
+  const byId = new Map(checked.nodes.map((c) => [c.node.id, c]));
+  const ids = new Set(unit.nodes.map((n) => n.id));
   function fresh(base: string) {
     let id = base;
     while (ids.has(id)) id += "_";
     ids.add(id);
     return id;
   }
-  const cohort = new Map<string, boolean>();
-  function aggregated(id: string): boolean {
-    const node = byId.get(id)!;
-    if (!cohort.has(id))
-      cohort.set(
-        id,
-        node.op === "aggregate" ||
-          node.op === "survey_summarize" ||
-          (node.op === "scan" && own(catalog.sources, node.source)?.role === "org_aggregate") ||
-          nodeInputs(node).some(aggregated),
-      );
-    return cohort.get(id)!;
-  }
-  // An entity lookup observes outcomes. Only the attributed branch defines membership.
-  function anchor(n: GraphNode) {
-    if (n.op === "join" && ["left", "semi", "anti"].includes(n.join_type) && !aggregated(n.id))
-      return n.org_attribution?.mode === "right" ? "right" : "left";
-  }
-  const anchors = new Set<string>();
-  const lookups = new Set<string>();
-  const graph = unit.nodes.map((node) => ({ node }));
-  function visit(id: string) {
-    if (anchors.has(id)) return;
-    anchors.add(id);
-    const n = byId.get(id)!;
-    const side = anchor(n);
-    if (n.op === "join" && side) {
-      for (const key of reachableNodes(graph, side === "left" ? n.right : n.left)) lookups.add(key);
-      visit(n[side]);
-    } else for (const input of nodeInputs(n)) visit(input);
-  }
-  visit(unit.output);
-  const reads = unit.nodes.filter(
-    (n) => anchors.has(n.id) && (n.op === "scan" || n.op === "survey_summarize"),
-  );
-  const totals = unit.nodes.some(
-    (n) =>
-      anchors.has(n.id) &&
-      (n.op === "aggregate" || n.op === "survey_summarize") &&
-      !n.group_by.length &&
-      !n.group_by_param,
-  );
+  const cohorts = checked.output.population;
+  const dimensions = checked.output_columns.filter((c) => c.role === "dimension").map((c) => c.key);
+  const sourceOf = (read: string) => byId.get(read)!.scan!.source;
+  const origins = (cohort: PopulationCohort, column: string): ColumnOrigin[] | undefined => {
+    const traced = own(cohort.lineage, column);
+    if (traced || cohort.columns.includes(column)) return traced;
+    return cohort.reads.every((read) => own(sourceOf(read).columns, column))
+      ? cohort.reads.map((read) => ({ read, column }))
+      : undefined;
+  };
   const late: Expr[] = [];
   const early = new Map<string, Expr[]>();
   for (const f of filters) {
-    const targets = reads.filter((n) => {
-      if (n.op !== "scan" && n.op !== "survey_summarize") return false;
-      const src = own(catalog.sources, n.source);
+    const slices = dimensions.includes(f.column);
+    for (const read of cohorts.flatMap((c) => c.reads)) {
+      const source = sourceOf(read);
       if (
-        n.op === "survey_summarize" &&
-        (dimensions.includes(f.column) || (src && own(src.columns, f.column))) &&
+        byId.get(read)!.node.op === "survey_summarize" &&
+        (slices || own(source.columns, f.column)) &&
         ((f.op !== "eq" && f.op !== "in") ||
-          !own(policy.sources, n.source)?.strict_slice_keys.includes(f.column))
+          !own(policy.sources, source.id)?.strict_slice_keys.includes(f.column))
       )
         reject(
           "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
           `强匿名问卷不支持按「${f.column}」进行该筛选`,
           "请使用安全切片维度的等值或枚举筛选",
         );
-      return src && src.role !== "entity_survival" && own(src.columns, f.column);
-    });
-    const predicate = filterExpression(f);
-    if (dimensions.includes(f.column) && aggregated(unit.output) && (totals || !targets.length)) {
-      late.push(predicate);
-    } else if (!targets.length) {
+    }
+    const targets = cohorts.map((cohort) => origins(cohort, f.column));
+    const reached = targets.filter((t) => t).length;
+    if (slices && (reached < cohorts.length || cohorts.some((c) => c.total)))
+      late.push(filterExpression(f));
+    else if (reached === cohorts.length)
+      for (const { read, column } of targets.flatMap((t) => t!))
+        early.set(read, [...(early.get(read) ?? []), filterExpression({ ...f, column })]);
+    else if (!reached && cohorts.some((c) => c.columns.includes(f.column)))
+      reject(
+        "REFERENCE_UNKNOWN",
+        `「${f.column}」在指标《${unit.title}》中是关联补充或派生出的结果列，不能用于筛选人群`,
+        "请把它设为分组维度后按输出切片，或改用主队列的来源字段",
+      );
+    else if (!reached)
       reject(
         "REFERENCE_UNKNOWN",
         `指标《${unit.title}》不支持按「${f.column}」筛选`,
         "请选用主队列字段或汇总输出维度",
       );
-    } else for (const n of targets) early.set(n.id, [...(early.get(n.id) ?? []), predicate]);
+    else {
+      const missing = cohorts
+        .filter((_, i) => !targets[i])
+        .flatMap((c) => c.reads.map((read) => `「${sourceOf(read).title}」`));
+      reject(
+        "REFERENCE_UNKNOWN",
+        `指标《${unit.title}》由多个事实来源合成，其中${[...new Set(missing)].join("、")}无法按「${f.column}」筛选，只筛选其余来源会得到口径不一致的结果`,
+        "请改用所有来源共有的字段，或把该字段设为分组维度后按输出切片",
+      );
+    }
   }
-  // A self-join can share a scan or an entire prefix. Preserve the original lookup path.
+  // A lookup branch can share a read or a whole prefix with the population it describes; the
+  // population path is then copied so the lookup keeps reading the unfiltered rows.
+  const anchors = new Set<string>();
+  const lookups = new Set<string>();
+  const graph = unit.nodes.map((node) => ({ node }));
+  function visit(id: string) {
+    if (anchors.has(id)) return;
+    anchors.add(id);
+    const c = byId.get(id)!;
+    const outcome = outcomeInput(c);
+    if (c.node.op === "join" && outcome !== undefined) {
+      for (const key of reachableNodes(graph, outcome)) lookups.add(key);
+      visit(c.node.left);
+    } else for (const input of nodeInputs(c.node)) visit(input);
+  }
+  visit(unit.output);
   const mapped = new Map<string, string>();
   for (const n of unit.nodes)
     if (anchors.has(n.id) && lookups.has(n.id)) mapped.set(n.id, fresh(`${n.id}__anchor`));
@@ -168,17 +184,16 @@ function injectFilters(
     if (lookups.has(n.id)) nodes.push(n);
     if (!anchors.has(n.id)) continue;
     const shared = lookups.has(n.id);
-    const id = mapped.get(n.id) ?? n.id;
+    const id = remap(n.id);
     const where = early.get(n.id);
-    const side = anchor(n);
     if (n.op === "scan" && where) {
       const input = shared ? n.id : fresh(`${n.id}__source`);
       if (!shared) nodes.push({ ...n, id: input });
       nodes.push({ id, op: "filter", input, predicate: and(where) });
     } else if (n.op === "survey_summarize" && where) {
       nodes.push({ ...n, id, where: and(n.where ? [n.where, ...where] : where) });
-    } else if (n.op === "join" && side) {
-      nodes.push({ ...n, id, [side]: remap(n[side]) });
+    } else if (n.op === "join" && outcomeInput(byId.get(n.id)!) !== undefined) {
+      nodes.push({ ...n, id, left: remap(n.left) });
     } else {
       nodes.push({ ...renameNodeRefs(n, remap, false), id });
     }
@@ -202,7 +217,7 @@ function projectionContext(input: ComposeInput, view: ViewSpec) {
     require_aggregated: true,
     viewer: viewer ?? {
       viewer_id: "view_schema",
-      authorized_orgs: [],
+      org_clauses: [{ orgs: [], dept_ids: [] }],
       capabilities: {
         pii_drilldown: false,
         sensitivities: sources.flatMap((s) => [
@@ -240,35 +255,11 @@ export function composeView(input: ComposeInput): ComposedView {
     if (!unit) reject("REFERENCE_UNKNOWN", `找不到指标「${ref.unit_id}」`, "请核对指标标识和版本");
     return { ref, unit };
   });
-  const meta = {
-    view_spec: view,
-
-    metric_contexts: {} as Record<string, string>,
-  };
-  const first = refs[0]!;
+  const meta = { view_spec: view, metric_contexts: {} as Record<string, string> };
   const sorted = !!view.sort?.length || view.limit !== undefined;
-  if (refs.length === 1 && !filters.length && !first.ref.as && !sorted) {
-    const { params, values, dimension } = metricParams(first.unit, first.ref, view.group_by);
-    if (!dimension && view.group_by !== undefined) {
-      const check = typeCheck({
-        ...projectionContext(input, view),
-        unit: first.unit,
-        params: values,
-      });
-      if (!check.ok) throw new KernelError(check.diagnostics);
-      const fixed = check.checked.output_columns
-        .filter((c) => c.role === "dimension")
-        .map((c) => c.key);
-      const requested = new Set(view.group_by);
-      if (requested.size !== fixed.length || fixed.some((key) => !requested.has(key)))
-        reject(
-          "PARAM_INVALID",
-          `《${first.unit.title}》固定分组维度为 ${JSON.stringify(fixed)}`,
-          "请移除 group_by 或使用指标的固定分组维度",
-        );
-    }
-    return { ...meta, unit: first.unit, params, trust_badge: first.unit.status };
-  }
+  // A lone metric under its own name is shown whole, with every dimension and measure it produces;
+  // composed or renamed metrics contribute their primary measure, aligned on the view's grouping.
+  const whole = refs.length === 1 && !refs[0]!.ref.as && !input.primary_only;
   const status = refs.some((r) => r.unit.status === "draft")
     ? "draft"
     : refs.some((r) => r.unit.status === "derived")
@@ -284,6 +275,7 @@ export function composeView(input: ComposeInput): ComposedView {
   const metric_formulas: CaliberMetricItem[] = [];
   let groups = view.group_by;
   let output = "";
+  let metric: ComposedView["metric"];
   for (const [i, { unit, ref }] of refs.entries()) {
     const { values, dimension } = metricParams(unit, ref, groups);
     const check = typeCheck({ ...context, unit, params: values });
@@ -294,21 +286,27 @@ export function composeView(input: ComposeInput): ComposedView {
       .filter((c) => c.role === "dimension")
       .map((c) => c.key);
     groups ??= dimension ? (own(values, dimension.name) as string[]) : dimensions;
-    const keys = groups;
+    const requested = groups;
+    if (whole) metric = { unit, params: values };
+    const keys = whole && dimension ? dimensions : requested;
     const extraDimensions = dimensions.some((k) => !keys.includes(k));
     if (
       keys.some((k) => own(type.columns, k)?.role !== "dimension") ||
-      (extraDimensions && !type.unique_keys.some((key) => key.every((k) => keys.includes(k))))
+      (extraDimensions &&
+        (whole || !type.unique_keys.some((key) => key.every((k) => keys.includes(k)))))
     )
       reject(
         "PARAM_INVALID",
-        `《${unit.title}》的输出分组与视图不一致`,
-        "请为全部指标选择相同的分组维度",
+        dimension
+          ? `《${unit.title}》的输出分组与视图不一致`
+          : `《${unit.title}》固定分组维度为 ${JSON.stringify(dimensions)}`,
+        dimension ? "请为全部指标选择相同的分组维度" : "请移除 group_by 或使用指标的固定分组维度",
       );
     const projected = checked.output_columns.filter(
-      (c) => c.role === "measure" && (!unit.primary_measure || unit.primary_measure === c.key),
+      (c) =>
+        c.role === "measure" && (whole || !unit.primary_measure || unit.primary_measure === c.key),
     );
-    if (!projected.length && !(sorted && refs.length === 1 && keys.length))
+    if (!projected.length && !whole)
       reject("GRAPH_INVALID", `《${unit.title}》没有可展示的度量列`, "请保留至少一个汇总指标");
     if (ref.as && projected.length !== 1)
       reject(
@@ -332,13 +330,13 @@ export function composeView(input: ComposeInput): ComposedView {
     }
     if (filters.length || refs.length === 1) {
       for (const m of caliberMetrics(checked))
-        if (!unit.primary_measure || unit.primary_measure === m.key)
+        if (projected.some((c) => c.key === m.key))
           metric_formulas.push({ ...m, key: ref.as ?? m.key });
     }
     const args = Object.fromEntries(
       unit.params.map((p) => {
         if (p.type === "dimensions")
-          return [p.name, { kind: "dimensions", columns: keys } as const];
+          return [p.name, { kind: "dimensions", columns: requested } as const];
         const name = `${id}_${p.name}`;
         params[name] = own(values, p.name);
         defs.push({ ...p, name });
@@ -352,13 +350,10 @@ export function composeView(input: ComposeInput): ComposedView {
         { id, op: "select", input: callId, columns },
       );
     } else {
-      const branch = injectFilters(
-        unfold(unit, registry),
-        catalog,
-        effectivePolicy,
-        filters,
-        dimensions,
-      );
+      const flat = unfold(unit, registry);
+      const anchored = typeCheck({ ...context, unit: flat, params: values });
+      if (!anchored.ok) throw new KernelError(anchored.diagnostics);
+      const branch = injectFilters(flat, anchored.checked, effectivePolicy, filters);
       const expanded = instantiateCall(
         { id, op: "call", unit_id: unit.id, args },
         branch,
@@ -372,8 +367,10 @@ export function composeView(input: ComposeInput): ComposedView {
         columns,
       });
     }
-    if (!i) output = id;
-    else {
+    if (!i) {
+      output = id;
+      groups = keys;
+    } else {
       const joined = `aligned_${i}`;
       nodes.push({
         id: joined,
@@ -395,6 +392,7 @@ export function composeView(input: ComposeInput): ComposedView {
     columns: columns.map((column) => ({ column })),
   });
   if (sorted) {
+    const lead = measures.find((m) => m === metric?.unit.primary_measure) ?? measures[0];
     for (const { column } of view.sort ?? [])
       if (!columns.includes(column))
         reject(
@@ -408,7 +406,7 @@ export function composeView(input: ComposeInput): ComposedView {
       input: "result",
       order_by: view.sort?.length
         ? view.sort
-        : [{ column: measures[0] ?? columns[0]!, direction: measures.length ? "desc" : "asc" }],
+        : [{ column: lead ?? columns[0]!, direction: lead ? "desc" : "asc" }],
       ...(view.limit !== undefined && { limit: view.limit }),
     });
   }
@@ -439,5 +437,6 @@ export function composeView(input: ComposeInput): ComposedView {
     trust_badge: status,
     ...(metric_formulas.length && { metric_formulas }),
     ...(diff && { diff_from_certified: diff }),
+    ...(metric && { metric }),
   };
 }

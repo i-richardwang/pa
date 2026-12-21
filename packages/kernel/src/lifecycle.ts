@@ -16,13 +16,7 @@ import {
 } from "./ir.ts";
 import { expandCalls, latestWatermark, linkCalls } from "./linker.ts";
 import type { GovernancePolicy } from "./policy.ts";
-import {
-  rawNames,
-  renderBinding,
-  renderDiffSummary,
-  renderExpr,
-  renderMeasure,
-} from "./narrator.ts";
+import { renderDiffSummary } from "./narrator.ts";
 import {
   resolveClockPin,
   type ClockSpec,
@@ -38,6 +32,7 @@ import {
   type Scalar,
   type ViewerContext,
 } from "./types.ts";
+import { renderBinding, renderExpr, renderMeasure } from "./wording.ts";
 
 function lifecycleError(message: string, suggestion: string, node_id = ""): KernelError {
   return new KernelError([diagnostic("LIFECYCLE_INVALID", node_id, message, suggestion)]);
@@ -223,9 +218,9 @@ export interface CrystallizeOptions {
 
 function liftLiterals(node: GraphNode, spec: LiftParamSpec): { node: GraphNode; count: number } {
   let count = 0;
-  const walk = (value: unknown, key?: string): unknown => {
-    if (Array.isArray(value)) return value.map((v) => walk(v));
-    if (typeof value !== "object" || value === null || key === "config") return value;
+  const walk = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(walk);
+    if (typeof value !== "object" || value === null) return value;
     const v = value as Record<string, unknown>;
     if (v.kind === "lit" && v.value === spec.value) {
       count++;
@@ -239,7 +234,7 @@ function liftLiterals(node: GraphNode, spec: LiftParamSpec): { node: GraphNode; 
       count++;
       return { kind: "param_ref", param: spec.name } satisfies TimeExpr;
     }
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, k)]));
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
   };
   return { node: walk(node) as GraphNode, count };
 }
@@ -471,7 +466,7 @@ function modifiedEntries(a: GraphNode, b: GraphNode, rawAfter: GraphNode = b): U
       const old = own(ca.measures, k);
       if (!old)
         out.push({
-          ...entry("measure", `+ 新增指标「${m.title ?? k}」= ${renderMeasure(m, rawNames)}`),
+          ...entry("measure", `+ 新增指标「${m.title ?? k}」= ${renderMeasure(m)}`),
           change: "added",
         });
       else if (canonical(old) !== canonical(m))
@@ -739,7 +734,7 @@ export function checkArtifactDrift(
 ): ArtifactDriftReport {
   const pin = artifact.logic_pin;
   const latest = registry.resolve(pin.unit_id);
-  if (!latest) throw lifecycleError(`制品引用的单元「${pin.unit_id}」不存在`, "请检查 logic_pin");
+  if (!latest) throw lifecycleError(`视图引用的单元「${pin.unit_id}」不存在`, "请检查 logic_pin");
   let logic: ArtifactDriftReport["logic"];
   let closure: ArtifactDriftReport["closure"];
   if (pin.mode === "follow")
@@ -752,7 +747,7 @@ export function checkArtifactDrift(
   else {
     const pinned = registry.resolve(pin.unit_id, pin.version);
     if (!pinned)
-      throw lifecycleError(`制品锁定的版本 ${pin.version} 不存在`, "请检查 logic_pin.version");
+      throw lifecycleError(`视图锁定的版本 ${pin.version} 不存在`, "请检查 logic_pin.version");
     if (pin.logic_digest && digest) {
       const current = digest(pinned);
       const status = current === pin.logic_digest ? "current" : "drifted";

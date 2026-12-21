@@ -46,7 +46,7 @@ import {
   type WindowNode,
 } from "./ir.ts";
 import { flagsOf } from "./suppression.ts";
-import type { CheckedNode } from "./check_context.ts";
+import type { NodeCheck } from "./check_context.ts";
 import {
   defaultPhysicalType,
   own,
@@ -55,7 +55,7 @@ import {
   type RelationType,
 } from "./types.ts";
 
-export function checkFilter(ctx: Ctx, node: FilterNode, input: RelationType): CheckedNode {
+export function checkFilter(ctx: Ctx, node: FilterNode, input: RelationType): NodeCheck {
   const fail = at(ctx, node.id);
   const use = newUse();
   checkPredicate(ctx, fail, input, node.predicate, use);
@@ -66,7 +66,7 @@ export function checkFilter(ctx: Ctx, node: FilterNode, input: RelationType): Ch
 }
 
 /** Pure projection / rename: it cannot branch on, deduplicate by or copy a value, so taint is kept. */
-export function checkSelect(ctx: Ctx, node: SelectNode, input: RelationType): CheckedNode {
+export function checkSelect(ctx: Ctx, node: SelectNode, input: RelationType): NodeCheck {
   const fail = at(ctx, node.id);
   const dynamic = resolveDimensionParam(ctx, fail, node.columns_param);
   const staticPassthrough = new Set(
@@ -100,7 +100,7 @@ export function checkSelect(ctx: Ctx, node: SelectNode, input: RelationType): Ch
       );
       continue;
     }
-    const src = lookup(ctx, fail, input, item.column, true);
+    const src = lookup(fail, input, item.column, true);
     if (src && own(columns, target)) fail("COLUMN_CONFLICT", `输出字段「${target}」重复`);
     if (!src || own(columns, target)) continue;
     projectedAs.set(item.column, [...(projectedAs.get(item.column) ?? []), target]);
@@ -146,7 +146,7 @@ export function checkSelect(ctx: Ctx, node: SelectNode, input: RelationType): Ch
   };
 }
 
-export function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): CheckedNode {
+export function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): NodeCheck {
   const fail = at(ctx, node.id);
   const columns = { ...input.columns };
   const use = newUse();
@@ -215,11 +215,11 @@ export function checkDerive(ctx: Ctx, node: DeriveNode, input: RelationType): Ch
   };
 }
 
-export function checkDedupe(ctx: Ctx, node: DedupeNode, input: RelationType): CheckedNode {
+export function checkDedupe(ctx: Ctx, node: DedupeNode, input: RelationType): NodeCheck {
   const fail = at(ctx, node.id);
   const use = newUse();
-  for (const c of node.partition_by) lookup(ctx, fail, input, c, true, use);
-  for (const o of node.order_by) lookup(ctx, fail, input, o.column, false, use);
+  for (const c of node.partition_by) lookup(fail, input, c, true, use);
+  for (const o of node.order_by) lookup(fail, input, o.column, false, use);
   const refs = [...node.partition_by, ...node.order_by.map((o) => o.column)];
   rejectCrossEntity(fail, input, refs, "去重分区或排序");
   const columns: Record<string, ColumnType> = {};
@@ -264,11 +264,11 @@ function windowAdditivity(
   return { quantity: "stock", stock: UNSUMMABLE_STOCK };
 }
 
-export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): CheckedNode {
+export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): NodeCheck {
   const fail = at(ctx, node.id);
   const use = newUse();
-  for (const c of node.partition_by) lookup(ctx, fail, input, c, true, use);
-  for (const o of node.order_by) lookup(ctx, fail, input, o.column, false, use);
+  for (const c of node.partition_by) lookup(fail, input, c, true, use);
+  for (const o of node.order_by) lookup(fail, input, o.column, false, use);
   // Outside a per-entity partition a window copies other individuals' values onto each row.
   const guard = input.layer === "entity" ? input.k_guard : undefined;
   const subjectPartition =
@@ -299,7 +299,7 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): Ch
     else if (!w.column && !RANKING_WINDOW.has(w.fn) && w.fn !== "count")
       fail("GRAPH_INVALID", `窗口函数「${w.fn}」需要 column`, "补充 column");
     if (w.column) refs.add(w.column);
-    const src = w.column ? lookup(ctx, fail, input, w.column, w.fn === "count", use) : undefined;
+    const src = w.column ? lookup(fail, input, w.column, w.fn === "count", use) : undefined;
     const summed = w.fn === "sum" || w.fn === "avg";
     if (summed && src && src.scalar !== "number")
       fail("TYPE_MISMATCH", `窗口函数「${w.fn}」需要数值字段，「${w.column}」不是数值`);
@@ -350,11 +350,11 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): Ch
   return { node, input_types: [input], type };
 }
 
-export function checkSortLimit(ctx: Ctx, node: SortLimitNode, input: RelationType): CheckedNode {
+export function checkSortLimit(ctx: Ctx, node: SortLimitNode, input: RelationType): NodeCheck {
   const fail = at(ctx, node.id);
   const use = newUse();
   const refs = node.order_by.map((o) => o.column);
-  for (const c of refs) lookup(ctx, fail, input, c, false, use);
+  for (const c of refs) lookup(fail, input, c, false, use);
   rejectCrossEntity(fail, input, refs, "排序限制");
   const type = refine(input, { sensitivity: taint(input, refs) }, use, true);
   return { node, input_types: [input], type };

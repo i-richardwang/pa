@@ -25,7 +25,7 @@ import type {
 } from "./types.ts";
 
 export interface CrystalBoxPayload {
-  view_spec?: ViewSpec;
+  view_spec: ViewSpec;
   primary_measure?: string;
   run_id: string;
   trust_badge: TrustBadge;
@@ -81,7 +81,7 @@ export interface CrystalAgentHandoff {
 }
 
 export function agentHandoff(payload: CrystalBoxPayload): CrystalAgentHandoff {
-  const metric = payload.view_spec?.metrics.length === 1 ? payload.view_spec.metrics[0] : undefined;
+  const metric = payload.view_spec.metrics.length === 1 ? payload.view_spec.metrics[0] : undefined;
   return {
     run_id: payload.run_id,
     title: payload.title,
@@ -268,7 +268,7 @@ export type QueryComparisonKind = QueryComparison["kind"];
 
 /** Contract for the Crystal-Box card payload crossing the MCP App / widget boundary. */
 export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObject({
-  view_spec: ViewSpecSchema.optional(),
+  view_spec: ViewSpecSchema,
   primary_measure: z.string().min(1).optional(),
   run_id: z.string().min(1),
   trust_badge: trustBadge,

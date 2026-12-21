@@ -22,6 +22,12 @@ import {
 
 const payload: CrystalBoxPayload = {
   run_id: "run-2",
+  view_spec: {
+    id: "view_00000000",
+    title: "派生在职人数",
+    space: "personal",
+    metrics: [{ unit_id: "headcount_derived", version: "1" }],
+  },
   trust_badge: "derived",
   unit_id: "headcount_derived",
   unit_version: "1",
@@ -111,14 +117,11 @@ describe("crystal_actions", () => {
     controls.onEditGroupBy([]);
     controls.onEditGroupBy(["level"]);
     controls.onRemoveFilter!(0);
-    const paramOnly = sliceControls({ ...card, view_spec: undefined }, send);
-    expect(paramOnly.onRemoveFilter).toBeUndefined();
-    paramOnly.onEditGroupBy(["org"]);
     const overallView: CrystalBoxPayload = {
       ...card,
       columns: card.columns.filter((c) => c.role !== "dimension"),
       param_defs: [],
-      view_spec: { ...card.view_spec!, group_by: [] },
+      view_spec: { ...card.view_spec, group_by: [] },
     };
     expect(sliceControls(overallView, send, controls.dimensionOptions).dimensionOptions).toEqual(
       controls.dimensionOptions,
@@ -128,7 +131,6 @@ describe("crystal_actions", () => {
       { ...common, group_by: [] },
       { ...common, group_by: ["level"] },
       { ...common, filters: [{ column: "level", op: "neq", value: "P6" }] },
-      { ...common, params: { by: ["org"] } },
     ]);
   });
   test("工具失败优先展示诊断中的中文原因，其次是报错信息", () => {

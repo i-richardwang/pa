@@ -28,7 +28,8 @@ try {
  ) t(person,org,band,score) CROSS JOIN (SELECT DATE '2025-09-01' AS dt);
  CREATE TABLE history AS SELECT * FROM (VALUES ('p1','A','专家',4),('p3','B','高级',3)) t(person,org,band,score) CROSS JOIN (SELECT DATE '2026-09-01' AS dt);
  CREATE TABLE survival AS SELECT person, dt, band FROM history;
- CREATE TABLE survey AS SELECT 'A' org, i::VARCHAR AS response, DATE '2026-09-01' dt FROM range(6) r(i);`);
+ CREATE TABLE survey AS SELECT 'A' org, i::VARCHAR AS response, DATE '2026-09-01' dt FROM range(6) r(i);
+ CREATE TABLE quota AS SELECT * FROM (VALUES ('A',5),('B',4)) t(org,planned) CROSS JOIN (SELECT DATE '2026-09-01' AS dt);`);
 } finally {
   conn.closeSync();
 }
@@ -75,6 +76,16 @@ const catalog = defineCatalog({
         band: { scalar: "string", title: "期末等级" },
       },
     },
+    quota: {
+      ...base,
+      id: "quota",
+      title: "编制计划",
+      role: "org_aggregate",
+      privacy_tier: "governed_business",
+      time_grain: "month",
+      table_ref: "quota",
+      columns: { ...common, planned: { scalar: "number", title: "编制数" } },
+    },
     survey: {
       ...base,
       id: "survey",
@@ -101,7 +112,13 @@ const clock = { kind: "point", at: "2026-09" } as const;
 const manifest = {
   vintage: "v1",
   published_at: "2026-09-30",
-  watermarks: { survival: "2026-09", hires: "2025-09", history: "2026-09", survey: "2026-09" },
+  watermarks: {
+    survival: "2026-09",
+    hires: "2025-09",
+    history: "2026-09",
+    survey: "2026-09",
+    quota: "2026-09",
+  },
 };
 const ctx = { instance, registry, viewer: VIEWERS.all, catalog, clock, manifest };
 const scan = { id: "base", op: "scan", source: "hires", time: "all_history" };
@@ -185,28 +202,164 @@ test("cohort filters follow attribution, keeping promotions visible to the outco
   }
 });
 
-test("right attribution selects the right cohort and shared lookup prefixes stay intact", async () => {
-  const right = unit("right_anchor", [
+const snap = { id: "snap", op: "scan", source: "history", time: "at(clock)" };
+const band = (value: string): ViewFilter => ({ column: "band", op: "eq", value });
+
+test("right attribution with a prefix resolves every filter column by lineage", async () => {
+  const paired = {
+    id: "paired",
+    op: "left_join",
+    left: "base",
+    right: "snap",
+    on: ["person"],
+    org_attribution: "right",
+    right_prefix: "after_",
+  };
+  const matched = { op: "count", where: "after_band IS NOT NULL" };
+  const total = unit("right_anchor", [
     scan,
-    { id: "snap", op: "scan", source: "history", time: "at(clock)" },
+    snap,
+    paired,
+    { ...count, from: "paired", measures: { n: { op: "count" }, matched } },
+  ]);
+  // `band` is the hire-time column of the counted hires, never the renamed snapshot column.
+  const row = (await filtered(total, band("高级"))).rows[0]!;
+  assert.equal(row.n?.value, 2);
+  assert.equal(row.matched?.value, 1);
+  await assert.rejects(
+    filtered(total, { column: "after_band", op: "eq", value: "高级" }),
+    /REFERENCE_UNKNOWN.*after_band.*关联补充或派生/,
+  );
+  const byOrg = unit("right_anchor_by_org", [
+    scan,
+    snap,
+    paired,
+    { ...count, from: "paired", by: ["after_org"], measures: { n: { op: "count" } } },
+  ]);
+  const cells = (r: Awaited<ReturnType<typeof filtered>>) =>
+    r.rows.map((x) => [x.after_org?.value, x.n?.value]).toSorted();
+  // The attributed organization is an output dimension: slicing it keeps exactly that cell.
+  const sliced = await filtered(byOrg, { column: "after_org", op: "eq", value: "B" });
+  assert.deepEqual(cells(sliced), [["B", 1]]);
+  assert.match(sliced.narrative.caliber.filters.join(), /结果后置切片/);
+  // The hire-time organization narrows the hires, leaving the snapshot lookup whole.
+  const hired = await filtered(byOrg, { column: "org", op: "eq", value: "B" });
+  assert.deepEqual(cells(hired), [
+    [null, 1],
+    ["B", 1],
+  ]);
+});
+
+test("an entity-layer aggregate on the lookup side is never filtered as a cohort", async () => {
+  const metric = unit("best_after", [
+    scan,
+    snap,
+    {
+      id: "best",
+      op: "aggregate",
+      from: "snap",
+      by: ["person"],
+      measures: { top: { op: "max", column: "score" } },
+    },
     {
       id: "paired",
       op: "left_join",
       left: "base",
-      right: "snap",
+      right: "best",
       on: ["person"],
-      org_attribution: "right",
+      org_attribution: "left",
       right_prefix: "after_",
     },
     {
       ...count,
       from: "paired",
-      measures: { n: { op: "count" }, matched: { op: "count", where: "after_band IS NOT NULL" } },
+      measures: { n: { op: "count" }, kept: { op: "count", where: "after_top IS NOT NULL" } },
     },
   ]);
-  const row = (await filtered(right, { column: "band", op: "eq", value: "高级" })).rows[0]!;
-  assert.equal(row.n?.value, 4);
-  assert.equal(row.matched?.value, 1);
+  // p1 is 高级 at hire and 专家 in the snapshot: its outcome row must survive the filter.
+  const row = (await filtered(metric, band("高级"))).rows[0]!;
+  assert.equal(row.n?.value, 2);
+  assert.equal(row.kept?.value, 1);
+});
+
+test("semi, anti and inner joins anchor the population as the type checker does", async () => {
+  for (const [op, expected] of [
+    ["semi_join", 1],
+    ["anti_join", 0],
+  ] as const) {
+    const m = unit(`${op}_attributed`, [
+      scan,
+      snap,
+      { id: "paired", op, left: "base", right: "snap", on: ["person"], org_attribution: "right" },
+      { ...count, from: "paired" },
+    ]);
+    // Only p3 is 初级 at hire, and p3 is in the snapshot, where nobody is 初级.
+    assert.equal((await filtered(m, band("初级"))).rows[0]?.n?.value ?? 0, expected, op);
+  }
+  const inner = unit("inner_pair", [
+    scan,
+    snap,
+    {
+      id: "paired",
+      op: "inner_join",
+      left: "base",
+      right: "snap",
+      on: ["person"],
+      org_attribution: "left",
+      right_prefix: "after_",
+    },
+    { ...count, from: "paired" },
+  ]);
+  // Each name reaches the one read it was copied from: p1 by hire band, p3 by snapshot band.
+  assert.equal((await filtered(inner, band("高级"))).rows[0]?.n?.value, 1);
+  assert.equal(
+    (await filtered(inner, { column: "after_band", op: "eq", value: "高级" })).rows[0]?.n?.value,
+    1,
+  );
+  assert.equal(
+    (await filtered(inner, band("高级"), { column: "after_band", op: "eq", value: "专家" })).rows[0]
+      ?.n?.value,
+    1,
+  );
+});
+
+test("a filter reaches every fact source of a composite metric or is refused", async () => {
+  const fulfillment = (id: string, by: string[]) =>
+    unit(id, [
+      scan,
+      { ...count, by },
+      { id: "plan", op: "scan", source: "quota", time: "at(clock)" },
+      { id: "target", op: "select", from: "plan", cols: ["org", "planned"] },
+      {
+        id: "paired",
+        op: "left_join",
+        left: "counts",
+        right: "target",
+        on: ["org"],
+        org_attribution: "left",
+      },
+      { id: "rate", op: "derive", from: "paired", cols: { filled: { expr: "n / planned" } } },
+    ]);
+  const byOrg = fulfillment("fulfillment", ["org"]);
+  const cells = (r: Awaited<ReturnType<typeof filtered>>) =>
+    r.rows.map((x) => [x.org?.value, x.n?.value, x.planned?.value]);
+  // Both sources hold `org`, so both are narrowed before aggregation.
+  const shared = await filtered(byOrg, { column: "org", op: "eq", value: "A" });
+  assert.deepEqual(cells(shared), [["A", 2, 5]]);
+  assert.match(shared.narrative.caliber.filters.join(), /人群前置筛选/);
+  // The plan has no `band`: filtering the hires alone would compare 高级 hires with every seat.
+  await assert.rejects(
+    filtered(byOrg, band("高级")),
+    /REFERENCE_UNKNOWN.*多个事实来源合成.*「编制计划」.*band/,
+  );
+  // Once `band` is an output dimension the same filter is an exact slice of published rows.
+  const byBand = fulfillment("fulfillment_by_band", ["org", "band"]);
+  const sliced = await filtered(byBand, band("高级"));
+  assert.deepEqual(cells(sliced), [["A", 2, 5]]);
+  assert.match(sliced.narrative.caliber.filters.join(), /结果后置切片/);
+});
+
+test("a lookup sharing its prefix with the population keeps reading unfiltered rows", async () => {
   const shared = unit("shared_prefix", [
     scan,
     { id: "shared", op: "filter", from: "base", where: "score IS NOT NULL" },

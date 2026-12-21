@@ -62,7 +62,7 @@ const catalog = defineCatalog({
           scalar: "string",
           title: "员工",
           quantity: "attribute",
-          identity: { entity: "employee", class: "entity_key" },
+          identity: { entity: "employee", class: "entity_key", person_entity: true },
         },
       },
     },
@@ -97,7 +97,7 @@ const manifest = parseManifest({
 });
 const viewer: ViewerContext = {
   viewer_id: "analyst",
-  authorized_orgs: ["*"],
+  org_clauses: [],
   capabilities: { pii_drilldown: false, sensitivities: [] },
 };
 const env = { instance, catalog, manifest, viewer, registry: new UnitRegistry() };

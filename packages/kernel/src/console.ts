@@ -45,7 +45,7 @@ export interface ClockPin {
 export type ArtifactDrift = ArtifactDriftReport | { status: "unavailable"; message: string };
 
 export interface ArtifactView {
-  view_spec?: ViewSpec;
+  view_spec: ViewSpec;
   id: string;
   title: string;
   description?: string;

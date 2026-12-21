@@ -134,7 +134,7 @@ function DimensionFilterPopover({
   const [search, setSearch] = useState("");
   const [picked, setPicked] = useState<FilterValue[]>([]);
 
-  const activeFilters = payload.view_spec?.filters ?? [];
+  const activeFilters = payload.view_spec.filters ?? [];
   const filter = index === undefined ? undefined : activeFilters[index];
   const selectedColumn = activeDim?.key ?? "";
 
@@ -420,7 +420,7 @@ export function StudioScopeBar({
   const active = workspace.data?.sources.filter((s) => sourceIds.includes(s.id)) ?? [];
   const anonymous = active.some((s) => s.privacy_tier === "strict_anonymous");
   const ordered = sourceIds.length === active.length ? orderedColumns(active) : [];
-  const filters = payload.view_spec?.filters ?? [];
+  const filters = payload.view_spec.filters ?? [];
   const props = {
     anonymous,
     orderedScalars: new Map(ordered.map((c) => [c.key, c.scalar])),
@@ -532,22 +532,20 @@ function QueryOptions({
   onRerun,
 }: Pick<Parameters<typeof StudioScopeBar>[0], "payload" | "busy" | "onMetrics" | "onRerun">) {
   const v = payload.view_spec;
-  const sort = v?.sort?.[0];
+  const sort = v.sort?.[0];
   const [column, setColumn] = useState(sort?.column ?? "");
   const [direction, setDirection] = useState(sort?.direction ?? "desc");
-  const [limit, setLimit] = useState(String(v?.limit ?? ""));
+  const [limit, setLimit] = useState(String(v.limit ?? ""));
   const units = useQuery(certifiedUnitsQueryOptions);
   const personal = useQuery(personalMetricsQueryOptions);
   const choices = [...(units.data ?? []), ...(personal.data ?? [])];
-  const [refs, setRefs] = useState<ViewMetricRef[]>(
-    v?.metrics ?? [{ unit_id: payload.unit_id, params: payload.params }],
-  );
+  const [refs, setRefs] = useState<ViewMetricRef[]>(v.metrics);
   const [needle, setNeedle] = useState("");
   return (
     <>
       <Popover>
         <PopoverTrigger render={<Button size="xs" variant="secondary" disabled={busy} />}>
-          排序与 Top N{v?.limit ? ` · 前 ${v.limit}` : ""}
+          排序与 Top N{v.limit ? ` · 前 ${v.limit}` : ""}
         </PopoverTrigger>
         <PopoverPopup className="grid w-60 gap-3 p-3 text-xs">
           <ListControlCategory

@@ -36,7 +36,7 @@ import {
 import { bindingSpansPeriods, checkPublished, findSource, readSource } from "./source_read.ts";
 import { SUPPRESSION_PREFIX, type UnionFlag } from "./suppression.ts";
 import { watermarkDate, type HorizonGuard } from "./temporal.ts";
-import type { CheckedNode, JoinPlan } from "./check_context.ts";
+import type { JoinPlan, NodeCheck } from "./check_context.ts";
 import {
   own,
   UNSUMMABLE_STOCK,
@@ -49,7 +49,6 @@ import {
 
 /** Pairwise key checks shared by `join.on` and `attach_survival.extra_on`. */
 function checkKeys(
-  ctx: Ctx,
   fail: Fail,
   L: Scope,
   R: Scope,
@@ -58,7 +57,7 @@ function checkKeys(
   rightPrefix?: string,
 ) {
   for (const { left, right } of on) {
-    const l = lookup(ctx, fail, L, left, true, use);
+    const l = lookup(fail, L, left, true, use);
     if (rightPrefix && right.startsWith(rightPrefix) && !own(R.columns, right)) {
       const raw = right.slice(rightPrefix.length);
       if (own(R.columns, raw)) {
@@ -70,7 +69,7 @@ function checkKeys(
         continue;
       }
     }
-    const r = lookup(ctx, fail, R, right, true, use);
+    const r = lookup(fail, R, right, true, use);
     if (l && r && !sameFamily(l.scalar, r.scalar))
       fail("TYPE_MISMATCH", `关联键「${left}」与「${right}」类型不一致`);
     else if (l?.identity && r?.identity && l.identity.entity !== r.identity.entity)
@@ -125,7 +124,7 @@ function checkHorizon(
   use: ExprUse,
 ): (NonNullable<JoinPlan["horizon"]> & { sensitivity: string[] }) | undefined {
   if (!g) return undefined;
-  const anchor = lookup(ctx, fail, L, g.anchor_col, false, use);
+  const anchor = lookup(fail, L, g.anchor_col, false, use);
   if (anchor && !isDate(anchor.scalar))
     fail("TIME_BINDING_INVALID", `观测期锚点「${g.anchor_col}」不是日期列`, "请选择事件日期列");
   if (g.policy === "exclude_immature") rejectCrossEntity(fail, L, [g.anchor_col], "观测期排除");
@@ -158,7 +157,7 @@ export function checkAttachSurvival(
   ctx: Ctx,
   node: AttachSurvivalNode,
   L: RelationType,
-): CheckedNode | undefined {
+): NodeCheck | undefined {
   const fail = at(ctx, node.id);
   const governed = findSource(ctx, fail, node.source);
   const source = governed?.source;
@@ -171,7 +170,7 @@ export function checkAttachSurvival(
     fail("SURVIVAL_REQUIRES_SCOPED_ANCHOR", `数据源「${source.title}」不是全局存续流`);
   if (L.layer === "cohort" || !governed || source?.role !== "entity_survival") return undefined;
   const use = newUse();
-  const anchor = lookup(ctx, fail, L, node.entity_col, true, use);
+  const anchor = lookup(fail, L, node.entity_col, true, use);
   if (anchor && anchor.identity?.entity !== source.entity)
     fail(
       "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
@@ -220,7 +219,7 @@ export function checkAttachSurvival(
       `存续流「${source.title}」在 extra_on 中按时间列「${source.time_column}」对齐多期检查点，但 time 为单期模式（${node.time.mode}），会导致非当期历史检查点全部静默失配`,
       `将 attach_survival.time 改为 "all_history"（或覆盖全部检查点的 "during(...)"）；若只需观测单期 clock 状态，请移除 extra_on 中的「${source.time_column}」`,
     );
-  checkKeys(ctx, fail, L, R, extra, use, node.right_prefix);
+  checkKeys(fail, L, R, extra, use, node.right_prefix);
   const leftKeys = [node.entity_col, ...extra.map((p) => p.left)];
   rejectCrossEntity(fail, L, leftKeys, "存续关联键");
   const extraSens = extra.flatMap((p) => [
@@ -301,7 +300,7 @@ export function checkJoin(
   node: JoinNode,
   L: RelationType,
   R: RelationType,
-): CheckedNode | undefined {
+): NodeCheck | undefined {
   const fail = at(ctx, node.id);
   const full = node.join_type === "full";
   if (full && (L.layer !== "cohort" || R.layer !== "cohort")) {
@@ -329,7 +328,7 @@ export function checkJoin(
   const semiLike = node.join_type === "semi" || node.join_type === "anti";
   const keys = (side: "left" | "right") => resolvedOn.map((p) => p[side]);
   const use = newUse();
-  checkKeys(ctx, fail, L, R, resolvedOn, use, node.right_prefix);
+  checkKeys(fail, L, R, resolvedOn, use, node.right_prefix);
   rejectCrossEntity(fail, L, keys("left"), "关联键");
   rejectCrossEntity(fail, R, keys("right"), "关联键");
   const entityJoin = L.layer === "entity" && R.layer === "entity";
@@ -527,7 +526,7 @@ export function checkUnion(
   ctx: Ctx,
   node: UnionNode,
   inputs: RelationType[],
-): CheckedNode | undefined {
+): NodeCheck | undefined {
   const fail = at(ctx, node.id);
   if (!sameLayer(fail, inputs, "合并")) return undefined;
   const first = inputs[0]!;

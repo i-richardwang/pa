@@ -871,20 +871,17 @@ describe("6 · permission monotonicity", () => {
   };
   const d11Viewer: ViewerContext = {
     viewer_id: "d11_manager",
-    authorized_orgs: [],
-    authorized_dept_paths: ["/1/10/11/"],
+    org_clauses: [{ orgs: [], dept_ids: ["11"] }],
     capabilities: { pii_drilldown: false, sensitivities: [] },
   };
   const orgAViewer: ViewerContext = {
     viewer_id: "org_a_hrbp",
-    authorized_orgs: ["Org A"],
-    authorized_dept_paths: [],
+    org_clauses: [{ orgs: ["Org A"], dept_ids: [] }],
     capabilities: { pii_drilldown: false, sensitivities: [] },
   };
   const mixedViewer: ViewerContext = {
     viewer_id: "mixed_hrbp",
-    authorized_orgs: ["Org B"],
-    authorized_dept_paths: ["/1/10/11/"],
+    org_clauses: [{ orgs: ["Org B"], dept_ids: ["11"] }],
     capabilities: { pii_drilldown: false, sensitivities: [] },
   };
 
@@ -2268,6 +2265,7 @@ describe("9 · closed-world axioms", () => {
       s.staff_snapshot!.columns.job_level!.identity = {
         entity: "employee",
         class: "reference_key",
+        person_entity: true,
       };
       s.enps_survey!.safe_slice_dimensions!.push("score");
     }),
@@ -2662,7 +2660,12 @@ describe("9 · closed-world axioms", () => {
   });
 
   test("axiom 2: every org-cropped observation taints entity membership across left, semi and anti joins", () => {
-    const env = { viewer: { ...VIEWERS.deptA, authorized_orgs: ["Org B"] } };
+    const env = {
+      viewer: {
+        ...VIEWERS.deptA,
+        org_clauses: [{ orgs: ["Org B"], dept_ids: [], dept_paths: ["/1/10/"] }],
+      },
+    };
     const l = { ...staffAt, id: "l" };
     const count = (from: string) => ({
       id: "m",
@@ -2934,7 +2937,7 @@ describe("9 · closed-world axioms", () => {
       );
     const identities = [
       levelIdentity(),
-      levelIdentity({ entity: "employee", class: "reference_key" }),
+      levelIdentity({ entity: "employee", class: "reference_key", person_entity: true }),
       levelIdentity({ entity: "contractor", class: "reference_key", person_entity: true }),
       levelIdentity({ entity: "job_grade", class: "reference_key" }),
     ];

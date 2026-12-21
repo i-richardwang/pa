@@ -126,6 +126,14 @@ export function leafColumns(m: LeafMeasure): string[] {
   return m.column ? [m.column] : [];
 }
 
+/** Every column a measure reads, its `where` conditions included. */
+export function measureColumns(m: MeasureSpec): string[] {
+  return measureLeaves(m).flatMap((l) => [
+    ...leafColumns(l),
+    ...(l.where ? exprColumns(l.where) : []),
+  ]);
+}
+
 export interface OrgAttribution {
   mode: "left" | "right" | "explicit";
   org_column?: string;

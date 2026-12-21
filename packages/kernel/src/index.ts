@@ -6,6 +6,7 @@ export * from "./view.ts";
 export * from "./type_checker.ts";
 export * from "./lifecycle.ts";
 export * from "./narrator.ts";
+export * from "./wording.ts";
 export * from "./expr_parser.ts";
 export * from "./hybrid.ts";
 export * from "./instructions.ts";

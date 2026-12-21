@@ -68,7 +68,7 @@ const orgCols = {
 const employeeKey = {
   scalar: "string",
   title: "员工",
-  identity: { entity: "employee", class: "entity_key" },
+  identity: { entity: "employee", class: "entity_key", person_entity: true },
 };
 const catalog = defineCatalog({
   sources: {

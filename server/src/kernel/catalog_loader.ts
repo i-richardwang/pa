@@ -195,7 +195,7 @@ async function listDocumentFiles(packageDir: string, subdir: string): Promise<st
 export function packageChecker(policy: GovernancePolicy): ViewerContext {
   return {
     viewer_id: "kernel_package_loader",
-    authorized_orgs: ["*"],
+    org_clauses: [],
     capabilities: { pii_drilldown: true, sensitivities: policySensitivities(policy) },
   };
 }

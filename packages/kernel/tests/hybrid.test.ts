@@ -962,6 +962,12 @@ describe("browser-safe protocol subpath", () => {
       ["promoted", "promoted_population"],
     );
     const payload: CrystalBoxPayload = {
+      view_spec: {
+        id: "view_1",
+        title: derived.title,
+        space: "personal",
+        metrics: [{ unit_id: derived.id, version: derived.version }],
+      },
       run_id: "run_1",
       trust_badge: "derived",
       unit_id: derived.id,

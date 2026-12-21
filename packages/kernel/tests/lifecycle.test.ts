@@ -413,9 +413,7 @@ describe("narrateGraph", () => {
       ),
     );
     assert.ok(
-      report.steps.includes(
-        "计算字段：「eNPS」= （（「推荐者」 - 「贬损者」） × 100） ÷ 「答卷数」",
-      ),
+      report.steps.includes("计算字段：「eNPS」= （「推荐者」 - 「贬损者」） × 100 ÷ 「答卷数」"),
     );
     assert.ok(report.steps.includes("隐私保护：支持样本数少于 5 的单元格自动隐藏"));
     assert.deepEqual(report.effective_dates, {

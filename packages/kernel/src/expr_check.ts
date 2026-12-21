@@ -212,7 +212,6 @@ export function internalColumn(rel: Scope, name: string): ColumnType | undefined
  * reading operator's PC-taint (`use.cropped_org`) on any `cropped_org` read.
  */
 export function lookup(
-  _ctx: Ctx,
   fail: Fail,
   rel: Scope,
   name: string,
@@ -257,7 +256,7 @@ export function checkTime(
     );
   else if (cls === "event_rel")
     for (const c of eventColumns(t)) {
-      const col = lookup(ctx, fail, rel!, c, false, use);
+      const col = lookup(fail, rel!, c, false, use);
       if (col && !isDate(col.scalar)) fail("TYPE_MISMATCH", `事件时间列「${c}」不是日期类型`);
     }
   for (const p of timeExprParams(t)) {
@@ -352,7 +351,7 @@ export function checkExpr(
       fail("TYPE_MISMATCH", `日期字面量「${String(e.value)}」不是有效的日历日期`);
   } else if (e.kind === "col") {
     use.refs.add(e.name);
-    lookup(ctx, fail, rel, e.name, allowPseudonym, use);
+    lookup(fail, rel, e.name, allowPseudonym, use);
   } else if (e.kind === "param" && !ctx.defs.has(e.name))
     fail("REFERENCE_UNKNOWN", `参数「${e.name}」未声明`, "在 params 中声明该参数");
   else if (e.kind === "param" && ctx.defs.get(e.name)?.type === "dimensions")

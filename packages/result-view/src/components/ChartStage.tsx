@@ -25,7 +25,7 @@ export function ChartStage({
 }: CrystalBoxCardProps) {
   const isTile = variant === "tile";
   const [viewMode, setViewMode] = useState<"chart" | "table">(
-    payload.view_spec?.presentation?.default_view === "table" ? "table" : "chart",
+    payload.view_spec.presentation?.default_view === "table" ? "table" : "chart",
   );
   const [measureKey, setMeasureKey] = useState<string | undefined>(undefined);
   const [showAllCategories, setShowAllCategories] = useState(false);
@@ -43,14 +43,14 @@ export function ChartStage({
   );
   const onDrill = payload.can_drilldown && !busy ? onDrilldown : undefined;
   const dimensions = payload.columns.filter((c) => c.role === "dimension");
-  const preferred = payload.view_spec?.presentation?.default_view;
+  const preferred = payload.view_spec.presentation?.default_view;
   const scalar =
     (payload.rows.length === 1 || preferred === "kpi") &&
     viewMode !== "table" &&
     payload.columns.some((c) => c.role === "measure") &&
     (preferred === "kpi" ||
       dimensions.length === 0 ||
-      (dimensions.length === 1 && payload.view_spec?.limit === undefined));
+      (dimensions.length === 1 && payload.view_spec.limit === undefined));
   const showChart = !scalar && compiled !== null && viewMode === "chart";
   const noReadings =
     showChart &&
