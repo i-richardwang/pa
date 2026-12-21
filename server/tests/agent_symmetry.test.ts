@@ -17,6 +17,7 @@ import {
   type ProviderEvent,
   type ProviderRequest,
 } from "../src/agent/index.ts";
+import { conversation } from "../src/agent/runner.ts";
 import { readConfig } from "../src/config.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import type { KernelService } from "../src/kernel/service.ts";
@@ -1253,14 +1254,175 @@ test("a budgeted conversation keeps the goal, previous tool identifiers and comp
     const session_id = sessionOf(first);
     for (const message of ["最近问题", "继续"])
       await collect(agent.respond(analystA, { message, session_id }));
-    const history = script.requests
-      .at(-1)!
-      .messages.slice(1)
-      .map((m) => m.content);
-    assert.equal(history[0], "原始目标");
-    assert.ok(history[1]?.includes(ofType(first, "done")[0]!.run_ids[0]!));
-    assert.deepEqual(history.slice(-3), ["最近问题", "最近回答", "继续"]);
-    assert.ok(history.join("").length < 48000);
+    const history = script.requests.at(-1)!.messages.slice(1);
+    assert.deepEqual(
+      history.map((m) => m.role),
+      ["user", "assistant", "user"],
+    );
+    const [background, question] = history[0]!.content.split("\n</earlier_conversation>\n\n");
+    assert.ok(background?.startsWith("<earlier_conversation>\n"));
+    assert.ok(background.includes("最初的问题：原始目标"));
+    assert.ok(
+      background.includes(`- （相关分析 run_id：${ofType(first, "done")[0]!.run_ids[0]}）`),
+    );
+    assert.equal(question, "最近问题");
+    assert.deepEqual(
+      history.slice(1).map((m) => m.content),
+      ["最近回答", "继续"],
+    );
+    assert.ok(!history.some((m) => m.content.includes("长长")));
+  }));
+
+const entry = (id: number, role: "user" | "assistant", content: string, summary = "") => ({
+  id,
+  message: { role, content },
+  summary,
+});
+const alternates = (messages: readonly { role: string }[]) =>
+  messages.every((m, i) => m.role === (i % 2 === 0 ? "user" : "assistant")) &&
+  messages.at(-1)?.role === "user";
+
+test("the model conversation alternates strictly, trims whole exchanges and folds the rest once", () => {
+  assert.deepEqual(conversation([], "问题"), {
+    messages: [{ role: "user", content: "问题" }],
+    ids: [],
+  });
+
+  const whole = conversation(
+    [entry(1, "user", "目标"), entry(2, "assistant", "回答一"), entry(3, "user", "没有回复的提问")],
+    "重试",
+  );
+  assert.deepEqual(whole.messages, [
+    { role: "user", content: "目标" },
+    { role: "assistant", content: "回答一" },
+    { role: "user", content: "没有回复的提问\n\n重试" },
+  ]);
+  assert.deepEqual(whole.ids, [1, 2, 3]);
+
+  const stacked = conversation(
+    [
+      entry(1, "user", "第一次失败"),
+      entry(2, "user", "第二次失败"),
+      entry(3, "assistant", "回答"),
+      entry(4, "assistant", "补充"),
+    ],
+    "继续",
+  );
+  assert.deepEqual(stacked.messages, [
+    { role: "user", content: "第一次失败\n\n第二次失败" },
+    { role: "assistant", content: "回答\n\n补充" },
+    { role: "user", content: "继续" },
+  ]);
+
+  const entries = [
+    entry(1, "user", "目标"),
+    entry(2, "assistant", "甲".repeat(60), "define_metric metric_id=m1"),
+    entry(3, "user", "乙".repeat(30)),
+    entry(4, "assistant", "丙".repeat(30), "query\n\n（相关分析 run_id：r1）"),
+    entry(5, "user", "近问"),
+    entry(6, "assistant", "近答"),
+    entry(7, "user", "悬空"),
+  ];
+  const folded = conversation(entries, "新问题", 60);
+  assert.ok(alternates(folded.messages));
+  assert.deepEqual(folded.messages, [
+    {
+      role: "user",
+      content: [
+        "<earlier_conversation>",
+        "本会话较早的轮次已折叠，仅保留最初的问题与已验证的工具结果标识。",
+        "最初的问题：目标",
+        "已验证的工具结果：",
+        "- define_metric metric_id=m1",
+        "- query （相关分析 run_id：r1）",
+        "</earlier_conversation>",
+        "",
+        "近问",
+      ].join("\n"),
+    },
+    { role: "assistant", content: "近答" },
+    { role: "user", content: "悬空\n\n新问题" },
+  ]);
+  assert.deepEqual(folded.ids, [1, 2, 4, 5, 6, 7]);
+
+  for (let budget = 0; budget <= 200; budget += 5) {
+    const result = conversation(entries, "新问题", budget);
+    assert.ok(alternates(result.messages), `budget ${budget}`);
+    assert.ok(result.messages.at(-1)!.content.endsWith("新问题"));
+    assert.ok(result.messages[0]!.content.includes("目标"));
+    assert.equal(result.messages.filter((m) => m.content.includes("earlier")).length <= 1, true);
+  }
+});
+
+test("a turn that failed before any answer rejoins the next question instead of orphaning it", () =>
+  withKernel(async ({ service, db }) => {
+    const script = scripted([
+      () => {
+        throw new AgentProviderError("PROVIDER_HTTP_ERROR", "模型服务暂时不可用（HTTP 503）");
+      },
+      () => [say("第一次回答")],
+      () => [say("第二次回答")],
+    ]);
+    const agent = agentFor(service, db, script.provider);
+    const failed = await collect(agent.respond(admin, { message: "离职率怎么样" }));
+    assert.deepEqual(
+      failed.map((e) => (e.type === "error" ? e.code : e.type)),
+      ["session", "PROVIDER_HTTP_ERROR", "done"],
+    );
+    const session_id = sessionOf(failed);
+    await collect(agent.respond(admin, { message: "重试", session_id }));
+    await collect(agent.respond(admin, { message: "继续", session_id }));
+    assert.deepEqual(
+      script.requests.map((r) => r.messages.slice(1)),
+      [
+        [{ role: "user", content: "离职率怎么样" }],
+        [{ role: "user", content: "离职率怎么样\n\n重试" }],
+        [
+          { role: "user", content: "离职率怎么样\n\n重试" },
+          { role: "assistant", content: "第一次回答" },
+          { role: "user", content: "继续" },
+        ],
+      ],
+    );
+    const view = await agent.getSession(admin, session_id);
+    assert.deepEqual(
+      view!.turns.map((t) => t.role),
+      ["user", "user", "assistant", "user", "assistant"],
+    );
+  }));
+
+test("a turn cancelled between tool calls runs no further tool", () =>
+  withKernel(async ({ service, db }) => {
+    const controller = new AbortController();
+    const surface = createKernelToolSurface(service);
+    const executed: string[] = [];
+    const cancelling: KernelToolSurface = {
+      ...surface,
+      modelToolsFor: (p) =>
+        surface.modelToolsFor(p).map((tool) => ({
+          ...tool,
+          async execute(principal, input, signal) {
+            executed.push(tool.name);
+            const outcome = await tool.execute(principal, input, signal);
+            controller.abort();
+            return outcome;
+          },
+        })),
+    };
+    const script = scripted([() => [call("catalog", {}, "c1"), call("query", QUERY, "c2")]]);
+    const events = await collect(
+      agentFor(service, db, script.provider, { surface: cancelling }).respond(
+        admin,
+        { message: "两步" },
+        controller.signal,
+      ),
+    );
+    assert.deepEqual(executed, ["catalog"]);
+    assert.deepEqual(
+      events.map((e) => (e.type === "error" ? e.code : e.type)),
+      ["session", "tool_status", "tool_status", "ABORTED", "done"],
+    );
+    assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 0);
   }));
 
 test("published governance can redact durable comparisons even after cache GC", () =>

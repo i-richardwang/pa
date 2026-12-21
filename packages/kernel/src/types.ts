@@ -84,6 +84,7 @@ export const DIAGNOSTIC_CODES = [
   "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
   "LIFECYCLE_INVALID",
   "SYNTAX_ERROR",
+  "RESULT_TOO_LARGE",
 ] as const;
 export type DiagnosticCode = (typeof DIAGNOSTIC_CODES)[number];
 

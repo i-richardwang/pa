@@ -100,6 +100,27 @@ export function resolveOrgScopeForMode(mode: unknown): OrgScope | null {
   return null;
 }
 
+export interface CreateUserForm {
+  name: string;
+  email: string;
+  password: string;
+  role: UserRole;
+  orgScope: OrgScope;
+  allowDrilldown: boolean;
+  sensitiveScopes: string[];
+}
+
+/** 新建用户对话框每次打开的初始表单：最小权限，不继承上一次填写的任何授权。 */
+export const NEW_USER_FORM: CreateUserForm = {
+  name: "",
+  email: "",
+  password: "",
+  role: "viewer",
+  orgScope: { kind: "scoped" },
+  allowDrilldown: false,
+  sensitiveScopes: [],
+};
+
 export function canSubmitCreateUser(input: {
   name: string;
   email: string;

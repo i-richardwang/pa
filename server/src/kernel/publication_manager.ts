@@ -32,6 +32,7 @@ export class PublicationManager {
   private loaded?: CachedPublication;
   /** Last `current` package that finished loading; serves synchronous governance reads. */
   private current?: KernelPackage;
+  private resolving?: Promise<KernelPackage>;
   private readonly vintages = new Map<string, CachedPublication>();
   /** Resolves `current` and loads its publication; rejects when analyses cannot be served. */
   async ready(): Promise<void> {
@@ -40,9 +41,17 @@ export class PublicationManager {
 
   /**
    * Package bound to the publication `current` resolves to now; reloads after an atomic switch.
-   * The link is resolved once and the package loads from that exact directory.
+   * The link is resolved once and the package loads from that exact directory. Concurrent callers
+   * share one resolution, so a switch loads the new publication once.
    */
-  async snapshot(): Promise<KernelPackage> {
+  snapshot(): Promise<KernelPackage> {
+    this.resolving ??= this.resolveCurrent().finally(() => {
+      this.resolving = undefined;
+    });
+    return this.resolving;
+  }
+
+  private async resolveCurrent(): Promise<KernelPackage> {
     const dir = await resolveInside(this.options.dataDir, "current");
     const fingerprint = await publicationCacheKey(
       this.options.packageDir,
@@ -96,21 +105,27 @@ export class PublicationManager {
     );
     let entry = this.vintages.get(vintage);
     if (entry?.fingerprint.key !== fingerprint.key) {
-      const pkg = loadPublication(this.instance, this.options.packageDir, dir);
+      const pkg = loadPublication(this.instance, this.options.packageDir, dir).then((loaded) => {
+        if (loaded.manifest.vintage !== vintage)
+          throw kernelErrors.conflict(
+            `数据版本目录 ${vintage} 的发布清单声明为 ${loaded.manifest.vintage}，拒绝重放`,
+          );
+        return loaded;
+      });
       entry = { fingerprint, pkg };
       pkg.catch(() => {
         if (this.vintages.get(vintage)?.pkg === pkg) this.vintages.delete(vintage);
       });
+      this.vintages.set(vintage, entry);
     }
-    this.vintages.delete(vintage);
-    this.vintages.set(vintage, entry);
+    const pkg = await entry.pkg;
+    // Only a verified package refreshes recency and may evict older ones.
+    if (this.vintages.get(vintage) === entry) {
+      this.vintages.delete(vintage);
+      this.vintages.set(vintage, entry);
+    }
     while (this.vintages.size > VINTAGE_CACHE_SIZE)
       this.vintages.delete(this.vintages.keys().next().value!);
-    const pkg = await entry.pkg;
-    if (pkg.manifest.vintage !== vintage)
-      throw kernelErrors.conflict(
-        `数据版本目录 ${vintage} 的发布清单声明为 ${pkg.manifest.vintage}，拒绝重放`,
-      );
     return pkg;
   }
 

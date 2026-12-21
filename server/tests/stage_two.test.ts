@@ -1,16 +1,25 @@
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { cp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { KernelBoardService } from "../src/kernel/boards.ts";
 import { describeKernelError } from "../src/kernel/errors.ts";
+import { toolSignal } from "../src/kernel/execution_signal.ts";
 import { signWidgetToken, verifyWidgetToken } from "../src/kernel/mcp.ts";
 import { PublicationManager } from "../src/kernel/publication_manager.ts";
 import { KernelService } from "../src/kernel/service.ts";
 import { sharedToolSurface } from "../src/kernel/tools.ts";
 import { ForbiddenError, UnauthorizedError } from "../src/platform/errors.ts";
-import { CATALOG, filteredHeadcount, PRINCIPALS, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
+import {
+  CATALOG,
+  filteredHeadcount,
+  HEADCOUNT_UNIT,
+  PRINCIPALS,
+  VINTAGE_1,
+  VINTAGE_2,
+  withKernel,
+} from "./kernel_fixture.ts";
 
 const { admin, analystA } = PRINCIPALS;
 const query = { metrics: ["headcount_by_org"], clock: "2026-10" };
@@ -39,9 +48,27 @@ test("publication identity is stable until metadata changes, then integrity is c
       const first = await publications.snapshot();
       assert.equal(await publications.snapshot(), first);
       await publish(VINTAGE_2);
-      const second = await publications.snapshot();
+      const switched = await Promise.all(Array.from({ length: 8 }, () => publications.snapshot()));
+      const second = switched[0]!;
+      assert.equal(new Set(switched).size, 1, "concurrent callers share one load of the switch");
       assert.notEqual(first, second);
       assert.equal(second.manifest.vintage, VINTAGE_2);
+
+      const replay = await publications.snapshotForVintage(VINTAGE_1);
+      assert.equal(replay.manifest.vintage, VINTAGE_1);
+      const mislabeled = join(dataDir, "versions", "20261220T000000Z");
+      await cp(join(dataDir, "versions", VINTAGE_1), mislabeled, { recursive: true });
+      for (let attempt = 0; attempt < 2; attempt++)
+        await assert.rejects(publications.snapshotForVintage("20261220T000000Z"), /拒绝重放/);
+      assert.equal(await publications.snapshotForVintage(VINTAGE_1), replay);
+      await writeFile(
+        join(mislabeled, "manifest.json"),
+        JSON.stringify({ ...replay.manifest, vintage: "20261220T000000Z" }),
+      );
+      assert.equal(
+        (await publications.snapshotForVintage("20261220T000000Z")).manifest.vintage,
+        "20261220T000000Z",
+      );
       await writeFile(
         join(dataDir, "current", "manifest.json"),
         JSON.stringify({
@@ -120,13 +147,127 @@ test("card replay supports ranking, limit and comparison, and dimension probes u
       "D10",
       "D11",
     ]);
+    const values = (source_ids: string[], column: string) =>
+      service.listDimensionValues(admin, { source_ids, column });
+    assert.deepEqual(await values(["pulse"], "dept_path"), []);
+    const staffPaths = await values(["staff"], "dept_path");
+    assert.ok(staffPaths.length > 0);
+    assert.deepEqual(await values(["pulse", "staff"], "dept_path"), staffPaths);
+    const staffLevels = await values(["staff"], "job_level");
+    assert.ok(staffLevels.length > 0);
+    assert.deepEqual(await values(["pulse", "staff"], "job_level"), staffLevels);
+  }));
+
+test("dimension probes read the whole history of process events", () =>
+  withKernel(async ({ service, publish }) => {
+    const catalog = structuredClone(CATALOG);
+    Object.assign(catalog.sources.leavers, { role: "process_event" });
+    await publish(VINTAGE_2, { catalog });
     assert.deepEqual(
-      await service.listDimensionValues(admin, {
-        source_ids: ["pulse", "staff"],
-        column: "dept_path",
-      }),
-      [],
+      (
+        await service.listDimensionValues(admin, { source_ids: ["leavers"], column: "leave_type" })
+      ).sort(),
+      ["involuntary", "voluntary"],
     );
+  }));
+
+test("archived personal metrics are audited, closed to new use and still replay saved views", () =>
+  withKernel(async ({ service }) => {
+    const definition = filteredHeadcount("all_staff", "employee_type = 'regular'", "正式员工");
+    const metric = await service.defineMetric(admin, definition);
+    assert.ok(metric.ok);
+    const run = await service.runAlgebraicQuery(admin, { ...query, metrics: [metric.metric_id] });
+    assert.ok(run.ok);
+    const view = await service.saveArtifact(admin, { run_id: run.payload.run_id });
+    await service.archivePersonalMetric(admin, metric.metric_id);
+    const archives = service
+      .getAuditOverview(admin, { action: "metric_archive" })
+      .recent.map((entry) => [entry.outcome, entry.unit_id]);
+    assert.deepEqual(archives, [["ok", metric.metric_id]]);
+
+    const archived = (result: { ok: boolean; diagnostics?: { message: string }[] }) =>
+      !result.ok && /已归档/.test(result.diagnostics?.[0]?.message ?? "");
+    assert.ok(
+      archived(await service.runAlgebraicQuery(admin, { ...query, metrics: [metric.metric_id] })),
+    );
+    assert.ok(
+      archived(await service.defineMetric(admin, { ...definition, metric_id: metric.metric_id })),
+    );
+    assert.ok(
+      archived(
+        await service.defineMetric(admin, {
+          title: "调用已归档指标",
+          steps: [{ id: "ref", op: "call", unit_id: metric.metric_id }],
+        }),
+      ),
+    );
+    await assert.rejects(service.inspectMetric(admin, metric.metric_id), /已归档/);
+    await assert.rejects(
+      service.certifyMetric(admin, {
+        metric_id: metric.metric_id,
+        id: "certified_regular_staff",
+        title: "正式员工",
+        version: "1",
+        primary_measure: "headcount",
+        assertions: HEADCOUNT_UNIT.assertions,
+      }),
+      /已归档/,
+    );
+    assert.deepEqual(await service.listPersonalMetrics(admin), []);
+
+    const replay = await service.runArtifactCard(admin, { artifact_id: view.id });
+    assert.ok(replay.ok);
+    assert.deepEqual(replay.payload.rows, run.payload.rows);
+  }));
+
+test("a shared view resolves the full call closure of its owner's personal metrics", () =>
+  withKernel(async ({ service }) => {
+    const base = await service.defineMetric(
+      admin,
+      filteredHeadcount("all_staff", "employee_type = 'regular'", "正式员工"),
+    );
+    assert.ok(base.ok);
+    const calling = async (title: string, unit_id: string) => {
+      const metric = await service.defineMetric(admin, {
+        title,
+        steps: [{ id: "ref", op: "call", unit_id }],
+      });
+      assert.ok(metric.ok);
+      return metric.metric_id;
+    };
+    const top = await calling("二级封装", await calling("一级封装", base.metric_id));
+    const run = await service.runAlgebraicQuery(admin, { ...query, metrics: [top] });
+    assert.ok(run.ok);
+    const view = await service.saveArtifact(admin, {
+      run_id: run.payload.run_id,
+      visibility: "shared",
+    });
+    const shared = await service.runArtifactCard(analystA, { artifact_id: view.id });
+    assert.ok(shared.ok, JSON.stringify(shared));
+    assert.deepEqual(
+      shared.payload.rows.map((row) => row.org_name?.value),
+      ["Org A"],
+    );
+    assert.deepEqual(await service.listPersonalMetrics(analystA), []);
+  }));
+
+test("the unit resolver cache follows archives written outside the repository", () =>
+  withKernel(async ({ db, service }) => {
+    const metric = await service.defineMetric(
+      admin,
+      filteredHeadcount("all_staff", "employee_type = 'regular'", "正式员工"),
+    );
+    assert.ok(metric.ok);
+    assert.equal((await service.listPersonalMetrics(admin)).length, 1);
+    db.prepare("UPDATE kernel_unit SET archived_at = ? WHERE id = ?").run(
+      "2026-12-01T00:00:00Z",
+      metric.metric_id,
+    );
+    assert.deepEqual(await service.listPersonalMetrics(admin), []);
+    const rerun = await service.runAlgebraicQuery(admin, { ...query, metrics: [metric.metric_id] });
+    assert.ok(!rerun.ok);
+    db.prepare("UPDATE kernel_unit SET archived_at = NULL WHERE id = ?").run(metric.metric_id);
+    assert.equal((await service.listPersonalMetrics(admin)).length, 1);
   }));
 
 test("shared personal metrics resolve in governed drilldown with safe search, ordering and empty pages", () =>
@@ -142,11 +283,11 @@ test("shared personal metrics resolve in governed drilldown with safe search, or
       run_id: run.payload.run_id,
       visibility: "shared",
     });
-    assert.throws(() => service.archivePersonalMetric(analystA, metric.metric_id));
+    await assert.rejects(service.archivePersonalMetric(analystA, metric.metric_id));
     assert.equal((await service.listPersonalMetrics(admin)).length, 1);
-    service.archivePersonalMetric(admin, metric.metric_id);
+    await service.archivePersonalMetric(admin, metric.metric_id);
     assert.deepEqual(await service.listPersonalMetrics(admin), []);
-    assert.throws(() => service.archivePersonalMetric(admin, metric.metric_id));
+    await assert.rejects(service.archivePersonalMetric(admin, metric.metric_id));
     const user = { ...analystA, allowDrilldown: true };
     const shared = await service.runArtifactCard(user, { artifact_id: view.id });
     assert.ok(shared.ok);
@@ -270,14 +411,129 @@ test("the shared tool surface audits each model tool and a cancelled query canno
     assert.ok(tools.length >= 6);
     for (const tool of tools) {
       const signal = AbortSignal.abort();
-      const outcome = await tool.execute(admin, tool.name === "query" ? query : {}, signal);
-      assert.equal(outcome.ok, false);
+      await assert.rejects(tool.execute(admin, tool.name === "query" ? query : {}, signal), {
+        name: "AbortError",
+      });
       const rows = service.getAuditOverview(admin, {
         action: `tool.${tool.name}`,
         user_id: admin.userId,
       });
       assert.equal(rows.recent.length, 1);
       assert.equal(rows.recent[0]?.outcome, "error");
+      assert.equal(rows.recent[0]?.error_code, "ABORTED");
     }
     assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 0);
+  }));
+
+test("a cancellation mid-query interrupts the run instead of reading as a service failure", () =>
+  withKernel(async ({ service, db }) => {
+    const tool = sharedToolSurface(service)
+      .modelToolsFor(admin)
+      .find((t) => t.name === "query")!;
+    const controller = new AbortController();
+    const pending = tool.execute(admin, query, controller.signal);
+    controller.abort();
+    await assert.rejects(pending, { name: "AbortError" });
+    assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 0);
+    const outcome = await tool.execute(admin, query, new AbortController().signal);
+    assert.equal(outcome.ok, true);
+  }));
+
+test("a request signal bound outside the tool membrane cancels queries and drilldowns alike", () =>
+  withKernel(async ({ service, db }) => {
+    const ran = await service.runAlgebraicQuery(admin, query);
+    assert.ok(ran.ok);
+    const drill = { run_id: ran.payload.run_id, cell_coordinates: { org_name: "Org A" } };
+    const runs = () => db.prepare("SELECT id FROM kernel_run").all().length;
+    const before = runs();
+
+    const cancelled = AbortSignal.abort();
+    await assert.rejects(
+      toolSignal.run(cancelled, () => service.runAlgebraicQuery(admin, query)),
+      { name: "AbortError" },
+    );
+    await assert.rejects(
+      toolSignal.run(cancelled, () => service.inspectRecords(admin, drill)),
+      { name: "AbortError" },
+    );
+    const controller = new AbortController();
+    const pending = toolSignal.run(controller.signal, () => service.inspectRecords(admin, drill));
+    controller.abort();
+    await assert.rejects(pending, { name: "AbortError" });
+    assert.equal(runs(), before);
+    assert.deepEqual(
+      service
+        .getAuditOverview(admin, { action: "inspect_records" })
+        .recent.map((a) => a.error_code),
+      ["ABORTED", "ABORTED"],
+    );
+
+    const page = await toolSignal.run(new AbortController().signal, () =>
+      service.inspectRecords(admin, drill),
+    );
+    assert.equal(page.total_matched, 6);
+  }));
+
+test("a result over the row cap comes back as a repairable diagnostic", () =>
+  withKernel(
+    async ({ service, db }) => {
+      const tool = sharedToolSurface(service)
+        .modelToolsFor(admin)
+        .find((t) => t.name === "query")!;
+      const outcome = await tool.execute(admin, query);
+      assert.ok(!outcome.ok);
+      assert.equal(outcome.error.code, "KERNEL_DIAGNOSTICS");
+      assert.equal(outcome.error.disposition, "retry_with_fix");
+      assert.deepEqual(
+        outcome.error.diagnostics?.map((d) => [d.code, d.message]),
+        [["RESULT_TOO_LARGE", "结果超过 1 行上限"]],
+      );
+      assert.match(outcome.error.diagnostics![0]!.suggestion, /筛选条件/);
+      assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 0);
+      const audit = service.getAuditOverview(admin, { action: "tool.query" }).recent[0];
+      assert.equal(audit?.error_code, "KERNEL_DIAGNOSTICS");
+      const narrowed = await tool.execute(admin, { ...query, limit: 1 });
+      assert.equal(narrowed.ok, true);
+    },
+    { maxResultRows: 1 },
+  ));
+
+test("audit export reads a whole scope in one bounded call instead of paging the overview", () =>
+  withKernel(async ({ service, db }) => {
+    const fill = (action: string, total: number, userId: string, outcome = "ok") =>
+      db
+        .prepare(
+          `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < ?2)
+           INSERT INTO kernel_audit_log(user_id, action, sensitivity_tags_json, suppressed_cell_count, censored_count, outcome, created_at)
+           SELECT ?3, ?1, '[]', 0, 0, ?4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || i || ' seconds') FROM seq`,
+        )
+        .run(action, total, userId, outcome);
+    fill("query", 450, admin.userId);
+    fill("inspect_records", 30, analystA.userId, "error");
+
+    const all = service.exportAuditEntries(admin, { days: 30 });
+    assert.deepEqual([all.entries.length, all.total, all.truncated], [480, 480, false]);
+    assert.deepEqual(
+      all.entries.map((e) => e.created_at),
+      all.entries.map((e) => e.created_at).toSorted((a, b) => b.localeCompare(a)),
+    );
+    assert.equal(new Set(all.entries.map((e) => e.id)).size, 480);
+    assert.ok(all.entries.every((e) => e.user_name === "已注销用户" && e.user_email === ""));
+
+    const pii = service.exportAuditEntries(admin, { pii_only: true });
+    assert.deepEqual([pii.entries.length, pii.total], [30, 30]);
+    assert.ok(pii.entries.every((e) => e.action === "inspect_records" && e.outcome === "error"));
+    assert.equal(service.exportAuditEntries(admin, { outcome: "ok" }).total, 450);
+    assert.equal(service.exportAuditEntries(admin, { user_id: "nobody" }).total, 0);
+
+    fill("query", 10_000, admin.userId);
+    const capped = service.exportAuditEntries(admin);
+    assert.deepEqual(
+      [capped.entries.length, capped.total, capped.truncated],
+      [10_000, 10_480, true],
+    );
+    assert.equal(service.getAuditOverview(admin, { limit: 200 }).recent_total, 10_480);
+
+    assert.throws(() => service.exportAuditEntries(analystA), /只有管理员/);
+    assert.throws(() => service.exportAuditEntries(admin, { limit: 5 }), /limit|Unrecognized/i);
   }));

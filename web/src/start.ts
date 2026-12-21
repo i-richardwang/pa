@@ -2,6 +2,7 @@ import { UnauthorizedError } from "@pa/server/errors";
 import { getSharedRuntime } from "@pa/server/runtime";
 import { createCsrfMiddleware, createMiddleware, createStart } from "@tanstack/react-start";
 import { mapBusinessErrors } from "./functions/errors";
+import { bindRequestSignal } from "./functions/request_signal";
 
 const requireSameOriginServerFunction = createCsrfMiddleware({
   filter: ({ handlerType }) => handlerType === "serverFn",
@@ -42,5 +43,5 @@ const requireSession = createMiddleware().server(
 
 export const startInstance = createStart(() => ({
   requestMiddleware: [requireSameOriginServerFunction, requireSession],
-  functionMiddleware: [mapBusinessErrors],
+  functionMiddleware: [mapBusinessErrors, bindRequestSignal],
 }));

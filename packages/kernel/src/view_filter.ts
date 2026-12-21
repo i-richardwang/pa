@@ -1,17 +1,21 @@
 import { z } from "zod";
 import { USER_IDENT_RE, type Expr } from "./ir.ts";
-import { ScalarSchema } from "./schema_primitives.ts";
 import type { Scalar } from "./types.ts";
 
 const column = z.string().regex(USER_IDENT_RE);
+/** `= NULL` and `IN (NULL)` match no row under SQL three-valued logic. */
+export const NULL_FILTER_HINT =
+  "空值不能用等于、不等于或集合条件比较，请改用 is_null / is_not_null";
+const comparable = z.union([z.string(), z.number(), z.boolean()], NULL_FILTER_HINT);
+export type FilterValue = z.infer<typeof comparable>;
 export const ViewFilterSchema = z.discriminatedUnion("op", [
-  z.strictObject({ column, op: z.enum(["eq", "neq"]), value: ScalarSchema }),
+  z.strictObject({ column, op: z.enum(["eq", "neq"]), value: comparable }),
   z.strictObject({
     column,
     op: z.enum(["gt", "gte", "lt", "lte"]),
     value: z.union([z.number(), z.string()]),
   }),
-  z.strictObject({ column, op: z.enum(["in", "not_in"]), values: z.array(ScalarSchema).min(1) }),
+  z.strictObject({ column, op: z.enum(["in", "not_in"]), values: z.array(comparable).min(1) }),
   z.strictObject({ column, op: z.enum(["is_null", "is_not_null"]) }),
 ]);
 export type ViewFilter = z.infer<typeof ViewFilterSchema>;

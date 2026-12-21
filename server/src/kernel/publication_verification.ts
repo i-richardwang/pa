@@ -4,6 +4,8 @@ import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   type Catalog,
   defineCatalog,
+  type GovernancePolicy,
+  governs,
   ISO_MONTH_RE,
   isRecord,
   KernelError,
@@ -11,7 +13,9 @@ import {
   parseManifest,
   periodStart,
   quoteIdent,
+  sameStructure,
   type SourceSpec,
+  sourcePolicy,
   stampPhysicalTypes,
   truncatePeriodSql,
   watermarkDate,
@@ -72,6 +76,42 @@ export async function attempt<T>(
   }
 }
 
+/** Every catalog source must be governed by the effective policy, and the policy only by sources. */
+export function verifyGovernance(
+  catalog: Catalog,
+  standalone: GovernancePolicy | undefined,
+  policy: GovernancePolicy,
+  policyName: string,
+  issues: PackageIssue[],
+) {
+  const fail = (scope: string, message: string, suggestion: string) =>
+    issues.push({ scope, code: "GOVERNANCE_INVALID", message, suggestion });
+  for (const source of Object.values(catalog.sources)) {
+    const scope = `数据源 ${source.id}`;
+    const declared = standalone?.sources[source.id];
+    if (standalone && !declared)
+      fail(scope, `${policyName} 未声明该数据源，读取将一律被拒绝`, "在治理策略中补齐该数据源");
+    else if (declared && !sameStructure(sourcePolicy(source), declared))
+      fail(
+        scope,
+        `${policyName} 的结构字段（role、time_column、entity_key、anonymous_key、org_column、dept_path_column）与目录不一致`,
+        "使治理策略与目录的物理结构字段保持一致",
+      );
+    else {
+      const effective = policy.sources[source.id];
+      if (!effective || !governs(source, effective))
+        fail(
+          scope,
+          "目录内联策略与独立治理策略的下确界无法治理该数据源（缺少时间、主体、匿名或组织键列的治理声明，或身份分类冲突）",
+          "为该源的时间列、主体键、匿名键与组织列补齐治理声明并保持身份分类一致",
+        );
+    }
+  }
+  for (const id of Object.keys(standalone?.sources ?? {}))
+    if (!Object.hasOwn(catalog.sources, id))
+      fail(`治理策略 ${id}`, `${policyName} 声明了目录中不存在的数据源`, "移除多余声明或补齐目录");
+}
+
 /**
  * Every source's file is registered and has a watermark, and a snapshot-like source's watermark
  * period is actually present in its data.
@@ -108,8 +148,9 @@ async function verifyWatermarks(
       if (!PERIOD_COMPLETE_ROLES.has(source.role) || !source.table_ref.endsWith(".parquet"))
         continue;
       const latest = await latestPeriod(conn, source);
-      // A month-only watermark certifies a month of daily observations, not a specific day.
-      const grain = source.time_grain === "day" && mark.length === 7 ? "month" : source.time_grain;
+      // A month-only watermark certifies a month of dated observations, not a specific day.
+      const dated = source.time_grain === "day" || source.time_grain === "wave";
+      const grain = dated && mark.length === 7 ? "month" : source.time_grain;
       const target = periodStart(watermarkDate(mark), grain);
       if (latest === null || periodStart(latest, grain) < target)
         fail(

@@ -92,38 +92,86 @@ const withRunReference = (content: string, runIds: readonly string[]) =>
     .filter(Boolean)
     .join("\n\n");
 
-interface HistoryEntry {
+export interface HistoryEntry {
   id: number;
-  message: ProviderMessage;
+  message: { role: "user" | "assistant"; content: string };
   summary: string;
 }
 
-/** Preserve the original goal and complete recent exchanges. Only verified tool identifiers
- * may survive a trimmed answer, and remain dependencies of the new answer. */
-function historyWindow(entries: HistoryEntry[], budget = 48000) {
-  const goal = entries[0];
-  if (!goal) return [];
-  let remaining = budget - goal.message.content.length;
-  let start = entries.length;
+interface Exchange {
+  asked: HistoryEntry[];
+  answered: HistoryEntry[];
+}
+
+const HISTORY_BUDGET = 48000;
+const contentOf = (entries: HistoryEntry[]) => entries.map((e) => e.message.content).join("\n\n");
+const sizeOf = (entries: HistoryEntry[]) =>
+  entries.reduce((total, e) => total + e.message.content.length, 0);
+
+/**
+ * The model's view of a session: strictly alternating user and assistant messages that end with
+ * the new `prompt`. A question that never got an answer joins the question after it. Within the
+ * budget the most recent whole exchanges survive verbatim; everything older folds into one
+ * background block heading the first user message. It carries the original goal and the verified
+ * tool identifiers of the folded answers, which stay dependencies of the new answer.
+ */
+export function conversation(entries: HistoryEntry[], prompt: string, budget = HISTORY_BUDGET) {
+  const exchanges: Exchange[] = [];
+  for (const entry of entries) {
+    const open = exchanges.at(-1);
+    if (entry.message.role !== "user") open?.answered.push(entry);
+    else if (open && open.answered.length === 0) open.asked.push(entry);
+    else exchanges.push({ asked: [entry], answered: [] });
+  }
+  const goal = exchanges[0];
+  let remaining = budget - (goal ? sizeOf(goal.asked) : 0);
+  let start = exchanges.length;
   while (start > 1) {
-    const last = entries[start - 1]!;
-    const paired =
-      last.message.role === "assistant" && start > 2 && entries[start - 2]?.message.role === "user";
-    const index = start - (paired ? 2 : 1);
-    const size =
-      last.message.content.length + (paired ? entries[index]!.message.content.length : 0);
+    const { asked, answered } = exchanges[start - 1]!;
+    const size = sizeOf(asked) + sizeOf(answered);
     if (size > remaining) break;
     remaining -= size;
-    start = index;
+    start--;
   }
-  const summaries: HistoryEntry[] = [];
-  for (let i = start - 1; i > 0 && remaining > 0; i--) {
-    const entry = entries[i]!;
+  if (goal && start === 1 && sizeOf(goal.answered) <= remaining) start = 0;
+
+  const folded: HistoryEntry[] = [];
+  for (const entry of exchanges
+    .slice(0, start)
+    .flatMap((e) => e.answered)
+    .reverse()) {
     if (!entry.summary || entry.summary.length > remaining) continue;
-    summaries.push({ ...entry, message: { role: "assistant", content: entry.summary } });
+    folded.unshift(entry);
     remaining -= entry.summary.length;
   }
-  return [goal, ...summaries.reverse(), ...entries.slice(start)];
+  const background =
+    goal && start > 0
+      ? [
+          "<earlier_conversation>",
+          "本会话较早的轮次已折叠，仅保留最初的问题与已验证的工具结果标识。",
+          `最初的问题：${contentOf(goal.asked)}`,
+          ...(folded.length ? ["已验证的工具结果："] : []),
+          ...folded.map((e) => `- ${e.summary.replace(/\s+/g, " ")}`),
+          "</earlier_conversation>",
+        ].join("\n")
+      : undefined;
+
+  const kept = exchanges.slice(start);
+  const messages: ProviderMessage[] = kept.flatMap((e) => [
+    { role: "user" as const, content: contentOf(e.asked) },
+    ...(e.answered.length ? [{ role: "assistant" as const, content: contentOf(e.answered) }] : []),
+  ]);
+  const unanswered = messages.at(-1)?.role === "user" ? messages.pop()!.content : undefined;
+  messages.push({ role: "user", content: [unanswered, prompt].filter(Boolean).join("\n\n") });
+  if (background)
+    messages[0] = { role: "user", content: `${background}\n\n${messages[0]!.content}` };
+
+  const used = new Set([
+    ...(start > 0 && goal ? goal.asked : []),
+    ...folded,
+    ...kept.flatMap((e) => [...e.asked, ...e.answered]),
+  ]);
+  return { messages, ids: entries.filter((e) => used.has(e)).map((e) => e.id) };
 }
 
 const sessionTitle = (message: string) => {
@@ -198,16 +246,16 @@ export class KernelAgentService {
     try {
       yield { type: "session", session_id: session.id, title: session.title };
 
-      const prior = session_id
-        ? await this.validatedTurns(principal, session, live)
-        : { ui: [], history: [], includedTurnIds: [] };
+      const prior = conversation(
+        session_id ? (await this.validatedTurns(principal, session, live)).history : [],
+        prompt,
+      );
       const visible = this.surface.modelToolsFor(principal);
       const tools = new Map(visible.map((t) => [t.name, t]));
       const providerTools = visible.map(providerTool);
       const messages: ProviderMessage[] = [
         { role: "system", content: this.surface.instructions },
-        ...prior.history,
-        { role: "user", content: prompt },
+        ...prior.messages,
       ];
       const userTurnId = this.store.appendTurn(
         principal.userId,
@@ -216,7 +264,7 @@ export class KernelAgentService {
         message,
         [],
         currentViewerJson,
-        prior.includedTurnIds,
+        prior.ids,
       );
 
       const summaries: string[] = [];
@@ -250,6 +298,7 @@ export class KernelAgentService {
           });
           finished = calls.length === 0;
           for (const call of calls) {
+            signal?.throwIfAborted();
             const tool = tools.get(call.name);
             const progress = {
               type: "tool_status",
@@ -305,7 +354,7 @@ export class KernelAgentService {
             text,
             handoff ? [...new Set([...runIds, handoff.run_id])] : runIds,
             currentViewerJson,
-            [...prior.includedTurnIds, userTurnId],
+            [...prior.ids, userTurnId],
             presented,
             summaries.join(", ").slice(0, 1000),
           );
@@ -348,7 +397,7 @@ export class KernelAgentService {
     principal: Principal,
     session: StoredAgentSession,
     live: AgentContext,
-  ): Promise<{ ui: AgentTurnView[]; history: ProviderMessage[]; includedTurnIds: number[] }> {
+  ): Promise<{ ui: AgentTurnView[]; history: HistoryEntry[] }> {
     const rawTurns = this.store.turns(principal.userId, session.id);
     const snapshots = this.store.cards(principal.userId, session.id);
     const clean = new Set<number>();
@@ -431,7 +480,6 @@ export class KernelAgentService {
           },
         });
     }
-    const chosen = historyWindow(historyEntries);
-    return { ui, history: chosen.map((e) => e.message), includedTurnIds: chosen.map((e) => e.id) };
+    return { ui, history: historyEntries };
   }
 }

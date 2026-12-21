@@ -91,6 +91,9 @@ export function compileMetricRevision(input: MetricRevisionInput, env: RevisionE
       parent_version: parent.version,
       patch_summary: diff.changes.map((e) => e.description),
     };
+    // The checked graph snapshots the unit, and the caliber narrates its status and lineage.
+    check = checkMetric();
+    if (!check.ok) throw new KernelError(check.diagnostics);
   }
   return {
     unit,

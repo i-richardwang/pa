@@ -726,6 +726,79 @@ test("upgradeTilePin uses copy-on-write when shared across boards or owned by an
     );
   }));
 
+test("batch upgrade copies others' shared views, isolates a failing tile and counts only drifted tiles", () =>
+  withKernel(async ({ service, db, publish }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const own = await saveArtifact(service, analystA);
+    const broken = await saveArtifact(service, analystA);
+    const shared = await saveArtifact(service, admin, { visibility: "shared" });
+    const board = await boards.create(analystA, {
+      title: "批量升级",
+      tiles: [
+        { kind: "artifact", artifact_id: own, layout: layout(0, 0) },
+        { kind: "artifact", artifact_id: shared, layout: layout(6, 0) },
+        { kind: "artifact", artifact_id: broken, layout: layout(0, 4) },
+        { kind: "markdown", markdown_text: "说明", layout: layout(6, 4) },
+      ],
+    });
+    const tileOf = (artifactId: string) =>
+      board.tiles.find((t) => t.kind === "artifact" && t.available && t.artifact_id === artifactId)!
+        .id;
+    assert.deepEqual(await boards.batchUpgradeDrift(analystA, board.id), {
+      tiles: [],
+      failures: [],
+      summary: { drifted: 0, upgraded: 0, copied: 0, skipped: 0 },
+    });
+
+    await publish(VINTAGE_2);
+    const run = service.runArtifactCard.bind(service);
+    service.runArtifactCard = async (principal, input, ...rest) => {
+      const result = await run(principal, input, ...rest);
+      const { artifact_id, vintage_override } = input as Record<string, unknown>;
+      return artifact_id === broken && vintage_override
+        ? {
+            ok: false,
+            resolved_pins: result.resolved_pins,
+            diagnostics: [
+              { code: "REFERENCE_UNKNOWN", node_id: "", message: "来源已下线", suggestion: "" },
+            ],
+          }
+        : result;
+    };
+    const result = await boards.batchUpgradeDrift(analystA, board.id);
+    assert.deepEqual(result.summary, { drifted: 3, upgraded: 2, copied: 1, skipped: 1 });
+    assert.deepEqual(
+      result.failures.map((f) => [f.tile_id, f.message]),
+      [[tileOf(broken), "升级后的卡片无法在当前权限与治理策略下运行，已保持原锁定"]],
+    );
+    assert.deepEqual(
+      result.tiles.map((t) => t.tile_id),
+      [tileOf(own), tileOf(shared)],
+    );
+    assert.equal(artifactRecord(service, admin, shared).vintage_pin.publication_version, VINTAGE_1);
+    assert.equal(artifactRecord(service, analystA, own).vintage_pin.publication_version, VINTAGE_2);
+    const after = new Map(
+      (await boards.get(analystA, board.id)).tiles.flatMap((t) =>
+        t.kind === "artifact" && t.available ? [[t.id, t] as const] : [],
+      ),
+    );
+    assert.equal(after.get(tileOf(own))!.has_drift, false);
+    const copy = after.get(tileOf(shared))!;
+    assert.notEqual(copy.artifact.id, shared);
+    assert.equal(copy.artifact.owner, "self");
+    assert.equal(copy.has_drift, false);
+    assert.equal(after.get(tileOf(broken))!.has_drift, true);
+
+    service.runArtifactCard = run;
+    assert.deepEqual((await boards.batchUpgradeDrift(analystA, board.id)).summary, {
+      drifted: 1,
+      upgraded: 1,
+      copied: 0,
+      skipped: 0,
+    });
+    await rejectsWith(boards.batchUpgradeDrift(admin, board.id), 404);
+  }));
+
 test("compareTileDrift respects independent saved pins, aligns resolved clock and flags incompatible schemas", () =>
   withKernel(async ({ service, db, dir, publish }) => {
     const boards = new KernelBoardService({ db, kernel: service });

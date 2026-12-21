@@ -17,6 +17,7 @@ import {
   unwrapJsonInput,
   USER_IDENT_RE,
   ScalarSchema,
+  NULL_FILTER_HINT,
   ViewFilterSchema,
   ViewMetricRefSchema,
   ViewSpecSchema,
@@ -31,7 +32,7 @@ import {
 } from "@pa/kernel";
 import { z } from "zod";
 import { activeOrgFilters, narrowPrincipal, type Principal } from "../platform/principal.ts";
-import { readable, requireMetric, visibleSources } from "./discovery.ts";
+import { readable, rejectArchivedMetric, requireMetric, visibleSources } from "./discovery.ts";
 import type { CardResult, KernelService, RequestContext } from "./service.ts";
 import { prepareView } from "./views.ts";
 
@@ -54,7 +55,10 @@ const metric = z.union([
 ]);
 const filter = z.strictObject({
   column: ident,
-  op: z.enum(ViewFilterSchema.options.flatMap((s) => s.shape.op.options)).optional(),
+  op: z
+    .enum(ViewFilterSchema.options.flatMap((s) => s.shape.op.options))
+    .describe("判空用 is_null / is_not_null；eq、neq、in、not_in 不接受 null")
+    .optional(),
   value: ScalarSchema.optional(),
   values: z.array(ScalarSchema).min(1).optional(),
 });
@@ -131,7 +135,13 @@ function parseFilter(f: z.infer<typeof filter>) {
   const op = f.op ?? ("values" in f ? "in" : "eq");
   const parsed = ViewFilterSchema.safeParse({ ...f, op });
   if (!parsed.success)
-    invalid(`筛选条件「${f.column}」不合法：比较传 value，集合传 values，判空无需值`);
+    invalid(
+      `筛选条件「${f.column}」不合法：${
+        parsed.error.issues.some((issue) => issue.message === NULL_FILTER_HINT)
+          ? NULL_FILTER_HINT
+          : "比较传 value，集合传 values，判空无需值"
+      }`,
+    );
   return parsed.data;
 }
 
@@ -190,6 +200,7 @@ export function prepareQueryView(
   const parsed = parseQueryClock(input.clock ?? base?.clock ?? "latest");
   const previous = base && frameOfView(base);
   const metrics = input.metrics?.map(parseMetricRef);
+  for (const ref of metrics ?? []) rejectArchivedMetric(ctx, ref.unit_id);
   const refs = metrics ?? previous?.metrics;
   const first = refs?.[0];
   const unit = first && ctx.registry.resolve(first.unit_id, first.version);

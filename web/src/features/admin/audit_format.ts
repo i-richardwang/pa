@@ -1,4 +1,4 @@
-import type { AuditCounts } from "@pa/kernel/protocol";
+import type { AuditCounts, AuditLogEntry } from "@pa/kernel/protocol";
 
 /** Kernel audit actions as the console names them; unknown actions fall back to their id. */
 const AUDIT_ACTION_LABELS: Record<string, string> = {
@@ -11,6 +11,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   "tool.board": "AI 助手 · 管理看板",
   query: "查询分析",
   define_metric: "定义个人指标",
+  metric_archive: "归档个人指标",
   analyze: "分析",
   card_rerun: "重算视图",
   compare_baseline: "基线对比",
@@ -51,7 +52,54 @@ const messages: Record<string, string> = {
   STALE_PUBLICATION: "发布版本已变化",
   KERNEL_DIAGNOSTICS: "口径校验失败",
   INTERNAL_ERROR: "服务异常",
+  ABORTED: "请求已取消",
+  RESULT_TOO_LARGE: "结果超过行数上限",
 };
 export function auditError(code: string | null) {
   return code ? (messages[code] ?? code) : "报错";
+}
+
+const AUDIT_CSV_HEADER = [
+  "时间",
+  "成员",
+  "邮箱",
+  "动作",
+  "运行标识",
+  "指标",
+  "版本",
+  "数据发布",
+  "敏感域",
+  "遮蔽数",
+  "未满期数",
+  "行数",
+  "结果",
+  "错误码",
+  "耗时（毫秒）",
+];
+
+/** Header and one row per audit entry for the CSV export; identifiers only, never row contents. */
+export function auditCsvRows(
+  entries: readonly AuditLogEntry[],
+  sensitivityTitle: (tag: string) => string,
+): (string | number | null)[][] {
+  return [
+    AUDIT_CSV_HEADER,
+    ...entries.map((r) => [
+      r.created_at,
+      r.user_name ?? "",
+      r.user_email ?? "",
+      auditActionLabel(r.action),
+      r.run_id ?? "",
+      r.unit_id ?? "",
+      r.unit_version ?? "",
+      r.publication_version ?? "",
+      r.sensitivity_tags.map(sensitivityTitle).join("、"),
+      r.suppressed_cell_count,
+      r.censored_count,
+      r.row_count,
+      r.outcome === "ok" ? "成功" : auditError(r.error_code),
+      r.error_code,
+      r.duration_ms,
+    ]),
+  ];
 }

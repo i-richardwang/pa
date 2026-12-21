@@ -9,6 +9,7 @@ import {
   defineCatalog,
   executeUnit,
   isPersonIdentity,
+  NULL_FILTER_HINT,
   stampPhysicalTypes,
   UnitRegistry,
   verifyInvariants,
@@ -282,6 +283,23 @@ test("comparison, membership and null filters execute with SQL null semantics", 
   }
 });
 
+test("equality and membership filters reject null and point to the null operators", () => {
+  for (const bad of [
+    { op: "eq", value: null },
+    { op: "neq", value: null },
+    { op: "in", values: [1, null] },
+    { op: "not_in", values: [null] },
+  ]) {
+    const parsed = ViewFilterSchema.safeParse({ column: "score", ...bad });
+    assert.equal(parsed.success, false, bad.op);
+    assert.ok(
+      parsed.error?.issues.some((issue) => issue.message === NULL_FILTER_HINT),
+      bad.op,
+    );
+  }
+  assert.match(NULL_FILTER_HINT, /is_null \/ is_not_null/);
+});
+
 test("wave clocks match the published month and strict surveys only accept safe equality and sets", async () => {
   for (const f of [
     { column: "org", op: "eq", value: "A" },
@@ -379,7 +397,14 @@ test("executor enforces row bounds, interruption and publication-scoped verifica
   const verified = await stampPhysicalTypes(instance, catalog, manifest.vintage);
   const input = { ...ctx, unit: size, catalog: verified };
   assert.equal((await executeUnit({ ...input, max_rows: 1 })).ok, true);
-  await assert.rejects(executeUnit({ ...input, max_rows: 0 }), /max_rows/);
+  const oversized = await executeUnit({ ...input, max_rows: 0 });
+  assert.ok(!oversized.ok);
+  assert.deepEqual(
+    oversized.diagnostics.map((d) => [d.code, d.node_id, d.disposition]),
+    [["RESULT_TOO_LARGE", size.output, "retry_with_fix"]],
+  );
+  assert.match(oversized.diagnostics[0]!.message, /超过 0 行上限/);
+  assert.match(oversized.diagnostics[0]!.suggestion, /筛选条件/);
   await assert.rejects(executeUnit({ ...input, max_rows: -1 }), /max_rows/);
   await assert.rejects(executeUnit({ ...input, signal: AbortSignal.abort() }), {
     name: "AbortError",

@@ -137,6 +137,7 @@ function defineTool<I extends z.ZodObject>(
           run(principal, definition.inputSchema.parse(input) as z.infer<I>),
         );
       } catch (error) {
+        if (signal?.aborted) throw error;
         return { ok: false, error: describeKernelError(error) };
       }
     },

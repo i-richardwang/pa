@@ -26,6 +26,7 @@ import { narrowPrincipal } from "../platform/principal.ts";
 import type { AuditService } from "./audit_service.ts";
 import { runIdOf } from "./audit_service.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
+import { toolSignal } from "./execution_signal.ts";
 import type { KernelRunRecord, KernelStore } from "./store.ts";
 import type { UnitRepository } from "./unit_repository.ts";
 import { savedOrgFilters, type ViewService } from "./view_service.ts";
@@ -203,10 +204,14 @@ async function inspectRunRecords(
     ...columns.map((c) => `d.${quoteIdent(c.key)} ASC NULLS LAST`),
   ].join(",");
   const guard = lineage.k_guard;
+  const signal = toolSignal.getStore();
   const conn = await ctx.instance.connect();
+  const interrupt = () => conn.interrupt();
   let total: number;
   let rows: Record<string, Scalar>[];
   try {
+    signal?.throwIfAborted();
+    signal?.addEventListener("abort", interrupt, { once: true });
     const mismatches =
       ctx.catalog.verified_vintage === ctx.manifest.vintage
         ? []
@@ -232,9 +237,11 @@ async function inspectRunRecords(
         Object.fromEntries(columns.map((c) => [c.key, coerceSafeScalar(row[c.key], c.scalar)])),
       );
   } catch (error) {
+    signal?.throwIfAborted();
     if (error instanceof UnsafeIntegerError) throw kernelErrors.validation(error.message);
     throw error;
   } finally {
+    signal?.removeEventListener("abort", interrupt);
     conn.closeSync();
   }
   return {

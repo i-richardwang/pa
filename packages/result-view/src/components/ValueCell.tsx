@@ -25,9 +25,9 @@ export function ValueCell({
         <LockKeyhole className="size-3" />—
       </span>
     );
+  const empty = cell?.value === null || cell?.value === undefined;
   const text = formatMeasureValue(cell?.value ?? null, column);
-  if (!onDrill || cell?.value === null || cell?.value === undefined)
-    return <span className={cell?.value === null ? "text-tertiary" : undefined}>{text}</span>;
+  if (!onDrill || empty) return <span className={empty ? "text-tertiary" : undefined}>{text}</span>;
   return (
     <button
       type="button"

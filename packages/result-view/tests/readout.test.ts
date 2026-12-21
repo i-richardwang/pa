@@ -20,6 +20,35 @@ test("库存与流量保留小数，比率、百分点和相对变化采用统�
   );
 });
 
+test("四舍五入为零的数值与差值不带正负号", () => {
+  for (const quantity of ["stock", "flow"] as const) {
+    assert.equal(formatMeasureValue(-0.001, { quantity }), "0");
+    assert.equal(formatMeasureValue(-0, { quantity }), "0");
+    assert.equal(formatMeasureValue(-0.006, { quantity }), "−0.01");
+    for (const diff of [0.001, -0.001, 0, -0])
+      assert.equal(formatMeasureDelta({ quantity, diff, pct_change: null }).diff, "0");
+    assert.equal(formatMeasureDelta({ quantity, diff: 0.006, pct_change: null }).diff, "+0.01");
+    assert.equal(formatMeasureDelta({ quantity, diff: -3, pct_change: null }).diff, "−3");
+  }
+  assert.equal(formatMeasureValue(-0.0004, { quantity: "rate" }), "0%");
+  assert.equal(formatMeasureValue(-0.0006, { quantity: "rate" }), "−0.1%");
+  for (const tiny of [0.0004, -0.0004, 0, -0])
+    assert.deepEqual(formatMeasureDelta({ quantity: "rate", diff: tiny, pct_change: tiny }), {
+      diff: "0 pp",
+      change: "0%",
+    });
+  assert.deepEqual(formatMeasureDelta({ quantity: "rate", diff: -0.0006, pct_change: 0.0006 }), {
+    diff: "−0.1 pp",
+    change: "+0.1%",
+  });
+  assert.equal(formatMeasureValue(Number.NaN, { quantity: "stock" }), "—");
+  assert.equal(
+    formatMeasureDelta({ quantity: "stock", diff: Number.POSITIVE_INFINITY, pct_change: null })
+      .diff,
+    "—",
+  );
+});
+
 test("读数区分缺失、保护与未满期，并仅允许真实取值下钻", () => {
   const chart = buildCartesianChart({
     form: "line",

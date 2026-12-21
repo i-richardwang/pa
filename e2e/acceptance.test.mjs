@@ -584,6 +584,22 @@ async function verifyStudioQueryControls(page, mockLlm) {
   await button(page, "恢复当前视图上下文").click();
   await button(page, "移除卡片上下文").waitFor();
 
+  // A date column takes a range filter through a date input, never a numeric one.
+  await page.goto("/studio?unit=monthly_leavers");
+  await readyCard(stage).waitFor();
+  await button(scopeBar, "添加筛选").click();
+  await filterPopup.getByRole("button", { name: "离职月份", exact: true }).click();
+  await page.getByLabel("筛选方式").click();
+  await page.getByRole("option", { name: "不早于", exact: true }).click();
+  const dateBound = page.getByLabel("日期边界");
+  assert.equal(await dateBound.getAttribute("type"), "date");
+  assert.equal(await button(page, "应用筛选").isDisabled(), true);
+  await dateBound.fill("2026-09-01");
+  await button(page, "应用筛选").click();
+  await stage.locator('[data-filter-chip="period_month"]').waitFor();
+  assert.match(await stage.locator('[data-filter-chip="period_month"]').innerText(), /2026-09-01/);
+  await readyCard(stage).waitFor();
+
   assert.equal(
     mockLlm.getRequestCount(),
     callsBefore,
@@ -758,6 +774,17 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await button(settingsDialog, "保存设置").click();
   await settingsDialog.waitFor({ state: "hidden" });
   await page.getByText("管理层月度组织效能经营总览").waitFor();
+
+  // The tile menu reveals with its own tile's hover and hides again once the pointer leaves.
+  const tileMenuOpacity = () =>
+    tile.locator('[data-slot="row-menu"]').evaluate((el) => getComputedStyle(el).opacity);
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => document.activeElement?.blur());
+  assert.equal(await tileMenuOpacity(), "0");
+  await tile.hover();
+  assert.equal(await tileMenuOpacity(), "1");
+  await page.mouse.move(0, 0);
+  assert.equal(await tileMenuOpacity(), "0");
 
   // Board tile supports on-demand controls, fullscreen modal inspection, and direct CSV export.
   await tile.getByRole("button", { name: "卡片操作：各组织在职人数" }).click();
@@ -935,6 +962,12 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   // Archive the temporary frozen board cleanly.
   await page.goto(freezeBoardUrl);
   await button(page, "归档").click();
+  const archiveDialog = page.getByRole("alertdialog", { name: /^归档看板「.+」？$/ });
+  await button(archiveDialog, "取消").click();
+  await archiveDialog.waitFor({ state: "hidden" });
+  assert.equal(new URL(page.url()).pathname, freezeBoardUrl);
+  await button(page, "归档").click();
+  await button(archiveDialog, "确认归档").click();
   await page.waitForURL("/boards");
   await page.getByRole("link", { name: dashboard.title }).first().waitFor();
   assert.equal(await page.getByRole("link", { name: "验收冻结画布", exact: true }).count(), 0);

@@ -420,7 +420,7 @@ test("protocol handlers enforce origin, CORS, methods, body limits and security 
     assert.match(preflight.headers.get("access-control-expose-headers") ?? "", /MCP-Session-Id/);
 
     const listed = await rpc(base, "tools/list", {});
-    assert.equal(listed.headers.get("cache-control"), "no-cache, no-transform");
+    assert.equal(listed.headers.get("cache-control"), "no-cache, no-store, no-transform");
     assert.equal(listed.headers.get("x-content-type-options"), "nosniff");
     assert.equal(listed.headers.get("referrer-policy"), "no-referrer");
 
@@ -461,7 +461,7 @@ test("/api/agent/stream answers 503 without a configured model and streams SSE w
     assert.equal((await wrongType.json()).error.code, "VALIDATION_ERROR");
 
     const stream = await agentTurn(base, { message: "Org A 现在有多少人？" });
-    assert.equal(stream.headers.get("cache-control"), "no-cache, no-transform");
+    assert.equal(stream.headers.get("cache-control"), "no-cache, no-store, no-transform");
     const events = await sseEvents(stream);
     const types = events.map((e) => e.type);
     assert.equal(types[0], "session");
@@ -751,4 +751,64 @@ test("dynamic registration limits a peer even with changing client-supplied peer
     const blocked = await register(11);
     assert.equal(blocked.status, 429);
     assert.equal(blocked.headers.get("retry-after"), "60");
+  }));
+
+test("a full client table frees abandoned registrations instead of locking registration out", () =>
+  fixture({ secure: true }, async ({ base, accounts, services }) => {
+    assert.ok(accounts);
+    const { db } = accounts;
+    const register = () =>
+      post(base, "/api/auth/oauth2/register", {
+        redirect_uris: ["http://localhost:8080/callback"],
+        client_name: "Local",
+        token_endpoint_auth_method: "none",
+      });
+    const count = (where = "1") =>
+      (db.prepare(`SELECT count(*) AS n FROM oauthClient WHERE ${where}`).get() as { n: number }).n;
+    const fill = (prefix: string, total: number, createdAt: string, userId: string | null) =>
+      db
+        .prepare(
+          `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < ?2)
+           INSERT INTO oauthClient(id, clientId, redirectUris, createdAt, userId)
+           SELECT ?1 || i, ?1 || i, '[]', ?3, ?4 FROM seq`,
+        )
+        .run(prefix, total, createdAt, userId);
+    const now = Date.now();
+    const iso = (offsetMs: number) => new Date(now + offsetMs).toISOString();
+    const DAY = 86_400_000;
+    const owner = (
+      await services.users.create(localAdmin, {
+        name: "Owner",
+        email: "owner@example.com",
+        password: randomBytes(18).toString("base64url"),
+        role: "viewer",
+        orgScope: { kind: "scoped" },
+      })
+    ).id;
+
+    // Fresh registrations are inside the grace window: a full table of them still refuses.
+    fill("fresh_", 10_000, iso(-60_000), null);
+    assert.equal((await register()).status, 429);
+    assert.equal(count(), 10_000);
+
+    db.prepare("DELETE FROM oauthClient").run();
+    fill("stale_", 9_996, iso(-2 * DAY), null);
+    fill("owned_", 1, iso(-2 * DAY), owner);
+    fill("live_", 2, iso(-2 * DAY), null);
+    fill("expired_", 1, iso(-2 * DAY), null);
+    const token = db.prepare(
+      "INSERT INTO oauthRefreshToken(id, token, clientId, userId, expiresAt, createdAt, revoked, scopes) VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, 'mcp')",
+    );
+    token.run("t_live", "live_1", owner, iso(DAY), iso(-DAY), null);
+    token.run("t_expired", "expired_1", owner, iso(-1000), iso(-DAY), null);
+    token.run("t_revoked", "stale_1", owner, iso(DAY), iso(-DAY), iso(-1000));
+    db.prepare(
+      "INSERT INTO oauthAccessToken(id, token, clientId, userId, expiresAt, createdAt, scopes) VALUES ('a_live', 'a_live', 'live_2', ?, ?, ?, 'mcp')",
+    ).run(owner, iso(DAY), iso(-DAY));
+    assert.equal(count(), 10_000);
+
+    assert.equal((await register()).status, 201);
+    assert.equal(count("clientId LIKE 'stale_%' OR clientId LIKE 'expired_%'"), 0);
+    assert.equal(count("clientId LIKE 'live_%' OR clientId LIKE 'owned_%'"), 3);
+    assert.equal(count(), 4);
   }));

@@ -19,9 +19,11 @@ export {
   type InspectRecordsInput,
 } from "./drilldown.ts";
 export { describeKernelError, KernelRequestError, type KernelErrorCode } from "./errors.ts";
+export { toolSignal } from "./execution_signal.ts";
 export { serveKernelMcp } from "./mcp.ts";
 export {
   artifactRunInput,
+  auditExportInput,
   auditOverviewInput,
   crystallizeInput,
   dimensionValuesInput,

@@ -252,6 +252,12 @@ describe("scenario 3: org structure and department-level eNPS", () => {
     }
     assert.ok(small > 0, "fixture must contain a department below k");
     assert.equal(result.meta.suppressed_cell_count, small * protectedKeys.length);
+    const notice = result.narrative.caliber.notices.find((n) => n.startsWith("小样本保护"));
+    assert.equal(
+      notice,
+      `小样本保护：已隐藏 ${small * protectedKeys.length} 个单元格（k = 5）`,
+      "ungated aggregates of the same graph contribute no k = 0 threshold",
+    );
   });
 
   test("a person-level survey join and differencing filters are rejected before execution", async () => {

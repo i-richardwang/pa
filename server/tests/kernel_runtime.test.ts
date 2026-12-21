@@ -2452,12 +2452,14 @@ test("v3.6: a standalone policy.json governs discovery, execution, cards, replay
     assert.ok(run.rows.length > 0);
     const artifact = await savePinned(service, admin, run.run_id);
 
-    // The standalone policy drops `pulse`, revokes `staff.job_level` and raises the staff k.
+    // The standalone policy revokes `staff.job_level` and raises the staff k.
     const inline = extractPolicy(defineCatalog(CATALOG));
-    const { pulse: _pulse, ...kept } = inline.sources;
-    const { job_level: _level, ...staffColumns } = kept.staff!.columns;
+    const { job_level: _level, ...staffColumns } = inline.sources.staff!.columns;
     const tightened = {
-      sources: { ...kept, staff: { ...kept.staff!, k_anonymity: 4, columns: staffColumns } },
+      sources: {
+        ...inline.sources,
+        staff: { ...inline.sources.staff!, k_anonymity: 4, columns: staffColumns },
+      },
     };
     await publish("2026-10-pol-v2", { catalog: CATALOG, policy: tightened });
     const discover = async () =>
@@ -2466,12 +2468,11 @@ test("v3.6: a standalone policy.json governs discovery, execution, cards, replay
         instructions: string;
       };
     const ws = await discover();
-    assert.ok(!ws.sources.some((s) => s.id === "pulse"));
     const staff = ws.sources.find((s) => s.id === "staff")!;
     assert.equal(staff.k_anonymity, 4);
     const listed = [...staff.columns.map((c) => c.name), ...staff.withheld_columns];
     assert.ok(listed.includes("department_id") && !listed.includes("job_level"));
-    assert.ok(!ws.instructions.includes("`pulse`") && !ws.instructions.includes("`job_level`"));
+    assert.ok(!ws.instructions.includes("`job_level`"));
 
     assert.ok(
       codes(await defineAndQuery(service, admin, byLevel, "2026-10")).includes("REFERENCE_UNKNOWN"),
@@ -2499,6 +2500,19 @@ test("v3.6: a standalone policy.json governs discovery, execution, cards, replay
       (e: unknown) =>
         e instanceof KernelError && e.diagnostics.every((d) => d.code === "CATALOG_INVALID"),
     );
+
+    // The runtime loader shares the package validator's governance check: a policy that omits a
+    // catalog source or names an unknown one refuses to load instead of silently hiding data.
+    const { pulse, ...withoutPulse } = inline.sources;
+    await writeFile(policyPath, JSON.stringify({ sources: withoutPulse }));
+    await assert.rejects(service.discoverWorkspace(admin), /pulse.*未声明该数据源/);
+    await writeFile(policyPath, JSON.stringify({ sources: { ...withoutPulse, pulze: pulse } }));
+    await assert.rejects(
+      service.discoverWorkspace(admin),
+      /pulse.*未声明该数据源.*pulze.*目录中不存在的数据源/,
+    );
+    await writeFile(policyPath, JSON.stringify(inline));
+    assert.ok((await discover()).sources.some((s) => s.id === "pulse"));
   }));
 
 test("v3.6: revoking an org_aggregate dept_id_column keeps its physical grain across replays", () =>

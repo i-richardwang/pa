@@ -3,7 +3,12 @@ import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { APIError } from "better-auth";
 import { readConfig } from "../src/config.ts";
-import { localAdmin, openAuth, resolvePrincipalFromUser } from "../src/core/auth.ts";
+import {
+  effectiveGrant,
+  localAdmin,
+  openAuth,
+  resolvePrincipalFromUser,
+} from "../src/core/auth.ts";
 import { describeError } from "../src/core/contracts.ts";
 import { createPlatformServices } from "../src/core/services.ts";
 import { AuditService } from "../src/kernel/audit_service.ts";
@@ -20,6 +25,31 @@ import { CATALOG, PRINCIPALS, VINTAGE_2, withKernel } from "./kernel_fixture.ts"
 
 const { admin, analystA, viewerB } = PRINCIPALS;
 const HEADCOUNT = { metrics: ["headcount_by_org"], clock: "2026-10" };
+
+test("stored sensitivity grants are clipped to the roles the live policy allows", () => {
+  const governance = (allowed_roles?: ("viewer" | "analyst" | "admin")[]) => ({
+    orgDirectory: () => Promise.reject(new Error("unused")),
+    hasPublicMember: () => false,
+    sensitiveDomains: () => [
+      { id: "restricted_perf", title: "绩效", ...(allowed_roles && { allowed_roles }) },
+      { id: "restricted_pay", title: "薪酬" },
+    ],
+  });
+  const stored = (role: string) => ({
+    user_id: "u1",
+    role,
+    org_scope_json: JSON.stringify({ kind: "all" }),
+    sensitive_scopes_json: JSON.stringify(["restricted_perf", "restricted_pay", "retired_domain"]),
+    allow_drilldown: 0,
+  });
+  const scopes = (role: string, allowed_roles?: ("viewer" | "analyst" | "admin")[]) =>
+    effectiveGrant({ id: "u1" }, governance(allowed_roles), stored(role)).sensitiveScopes;
+  assert.deepEqual(scopes("viewer"), ["restricted_perf", "restricted_pay"]);
+  assert.deepEqual(scopes("viewer", ["analyst", "admin"]), ["restricted_pay"]);
+  assert.deepEqual(scopes("analyst", ["analyst", "admin"]), ["restricted_perf", "restricted_pay"]);
+  assert.deepEqual(scopes("analyst", ["admin"]), ["restricted_pay"]);
+  assert.deepEqual(scopes("admin", ["analyst"]), ["restricted_perf", "restricted_pay"]);
+});
 
 test("user administration validates grants against live kernel governance", () =>
   withKernel(async ({ db, service, dir }) => {

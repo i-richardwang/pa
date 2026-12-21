@@ -7,7 +7,7 @@ import {
 } from "@pa/kernel";
 import { z } from "zod";
 import { compactDiff } from "./agent_format.ts";
-import { readable, requireMetric } from "./discovery.ts";
+import { readable, rejectArchivedMetric, requireMetric } from "./discovery.ts";
 import type { RequestContext } from "./service.ts";
 const ident = z.string().regex(USER_IDENT_RE);
 const list = z.union([z.array(z.record(z.string(), z.unknown())), z.string()]);
@@ -34,6 +34,7 @@ export function compileMetric(
   identity: (hint?: string) => { id: string; version: string },
 ) {
   const { metric_id, based_on, ...input } = defineInput.parse(unwrapJsonInput(raw, "input"));
+  if (metric_id) rejectArchivedMetric(ctx, metric_id);
   const target = identity(metric_id);
   const existing = ctx.registry.resolve(target.id);
   const prev = existing?.space === "personal" ? existing : undefined;
@@ -56,6 +57,7 @@ export function compileMetric(
       manifest: ctx.pkg.manifest,
     },
   );
+  for (const node of unit.nodes) if (node.op === "call") rejectArchivedMetric(ctx, node.unit_id);
   const { id, version, status, title, domain, primary_measure } = unit;
   return {
     unit,

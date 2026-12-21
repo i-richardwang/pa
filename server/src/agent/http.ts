@@ -25,7 +25,7 @@ export function streamAgentResponse(events: AsyncIterable<AgentEvent>): Response
   return new Response(body, {
     headers: {
       "content-type": "text/event-stream; charset=utf-8",
-      "cache-control": "no-cache, no-transform",
+      "cache-control": "no-cache, no-store, no-transform",
       "x-accel-buffering": "no",
     },
   });

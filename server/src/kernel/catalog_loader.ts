@@ -1,5 +1,5 @@
 import { lstat, readdir, stat } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
   type AnalysisUnit,
@@ -26,7 +26,12 @@ import {
 import { KernelOrgDirectory } from "../platform/org_directory.ts";
 import { resolveInside } from "../platform/resolve_inside.ts";
 import { readDocument } from "./package_documents.ts";
-import { manifestFiles, type PackageIssue, verifyPublication } from "./publication_verification.ts";
+import {
+  manifestFiles,
+  type PackageIssue,
+  verifyGovernance,
+  verifyPublication,
+} from "./publication_verification.ts";
 import { policySensitivities } from "./viewer_adapter.ts";
 
 export interface KernelPackage {
@@ -417,10 +422,16 @@ export async function loadPublication(
   if (!result || issues.length)
     throw new Error(issues.map((i) => `${i.scope}：${i.message}`).join("；"));
   const { catalog, manifest } = result;
-  const policy = governingPolicy(
+  const standalone = files.policy ? parsePolicy(await readDocument(files.policy)) : undefined;
+  const policy = governingPolicy(catalog, standalone);
+  verifyGovernance(
     catalog,
-    files.policy ? parsePolicy(await readDocument(files.policy)) : undefined,
+    standalone,
+    policy,
+    files.policy ? basename(files.policy) : "目录内联策略",
+    issues,
   );
+  if (issues.length) throw new Error(issues.map((i) => `${i.scope}：${i.message}`).join("；"));
   const units: AnalysisUnit[] = [];
   for (const file of files.units) units.push(compilePackageUnit(await readDocument(file)));
   const { registry, registered, rejected } = checkUnitsInOrder(units, catalog, policy, manifest);

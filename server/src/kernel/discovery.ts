@@ -198,7 +198,21 @@ export function checkMetric(
     require_aggregated: true,
   });
 }
+/** Archived personal metrics only replay through the saved views that already reference them. */
+export function rejectArchivedMetric(ctx: RequestContext, id: string) {
+  if (ctx.archivedPersonal?.has(id))
+    throw new KernelError([
+      diagnostic(
+        "REFERENCE_UNKNOWN",
+        "",
+        `个人指标「${id}」已归档，不能用于新的查询、定义、认证或查看`,
+        "请改用 catalog 中的在用指标，或以新的标识重新定义；已保存的视图仍可回放",
+      ),
+    ]);
+}
+/** A metric the caller may actively use: resolvable, readable and not archived. */
 export function requireMetric(ctx: RequestContext, id: string, version?: string) {
+  rejectArchivedMetric(ctx, id);
   const unit = ctx.registry.resolve(id, version);
   if (!unit || !readable(ctx, unit)) unknownReference();
   return unit;
@@ -262,7 +276,7 @@ export async function browse(
   const personal_metrics = select(
     ctx.registry
       .listSpace("personal")
-      .filter((u) => !ctx.isArchivedPersonal?.(u.id) && readable(ctx, u)),
+      .filter((u) => !ctx.archivedPersonal?.has(u.id) && readable(ctx, u)),
     metricKeys,
     true,
   ).map((u) => ({ ...metricIndexItem(u), status: u.status }));

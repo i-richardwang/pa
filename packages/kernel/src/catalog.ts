@@ -106,25 +106,38 @@ const watermark = z
     (v) => ISO_MONTH_RE.test(v) || (ISO_DATE_RE.test(v) && isValidIsoDate(v)),
     "水位线不是有效的日历日期",
   );
-export const PublicationManifestSchema = z.strictObject({
-  schema_version: z.literal(3).optional(),
-  vintage: z.string().min(1),
-  published_at: z.string().min(1),
-  watermarks: z.record(z.string(), watermark),
-  files: z
-    .record(
-      z.string().min(1),
-      z.strictObject({
-        sha256: z
-          .string()
-          .regex(/^[0-9a-f]{64}$/i)
-          .optional(),
-        rows: z.number().int().nonnegative().optional(),
-        available_through: watermark.optional(),
-      }),
-    )
-    .optional(),
-});
+export const PublicationManifestSchema = z
+  .strictObject({
+    schema_version: z.literal(3).optional(),
+    vintage: z.string().min(1),
+    published_at: z.string().min(1),
+    watermarks: z.record(z.string(), watermark),
+    files: z
+      .record(
+        z.string().min(1),
+        z.strictObject({
+          sha256: z
+            .string()
+            .regex(/^[0-9a-f]{64}$/i)
+            .optional(),
+          rows: z.number().int().nonnegative().optional(),
+          available_through: watermark.optional(),
+        }),
+      )
+      .optional(),
+  })
+  .superRefine((manifest, ctx) => {
+    if (manifest.schema_version !== 3) return;
+    if (!manifest.files)
+      ctx.addIssue({ code: "custom", path: ["files"], message: "Manifest v3 必须登记 files" });
+    for (const [name, file] of Object.entries(manifest.files ?? {}))
+      if (!file.sha256)
+        ctx.addIssue({
+          code: "custom",
+          path: ["files", name, "sha256"],
+          message: "Manifest v3 的文件条目必须声明 sha256",
+        });
+  });
 
 export function isPersonIdentity(identity: ColumnSpec["identity"]): boolean {
   return !!identity && (identity.person_entity ?? identity.entity === "employee");
@@ -392,14 +405,16 @@ export function defineCatalog(input: unknown): Catalog {
 
 export function parseManifest(input: unknown): PublicationManifest {
   const parsed = PublicationManifestSchema.safeParse(input);
-  if (!parsed.success)
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]!;
     throw new KernelError([
       diagnostic(
         "CATALOG_INVALID",
         "",
-        "发布清单不合法",
-        "提供 vintage、published_at 与 watermarks",
+        `发布清单不合法：${issue.path.join(".") || "(root)"} ${issue.message}`,
+        "提供 vintage、published_at 与 watermarks；Manifest v3 须为每个文件登记 sha256",
       ),
     ]);
+  }
   return parsed.data;
 }

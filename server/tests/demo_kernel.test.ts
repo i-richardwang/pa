@@ -262,6 +262,19 @@ test("loadKernelPackage adapts v2 manifests and fails closed on malformed v2 met
     };
     await writeManifest(native);
     await assert.rejects(loadKernelPackage(instance, pkgDir, dataDir), /staff.parquet.*SHA-256/);
+    const { files: _files, ...withoutFiles } = native;
+    for (const [incomplete, missing] of [
+      [withoutFiles, /files/],
+      [{ ...native, files: { "staff.parquet": { rows: 1 } } }, /staff\.parquet\.sha256/],
+    ] as const) {
+      await writeManifest(incomplete);
+      await assert.rejects(
+        loadKernelPackage(instance, pkgDir, dataDir),
+        (err: unknown) =>
+          err instanceof KernelError &&
+          err.diagnostics.some((d) => d.code === "CATALOG_INVALID" && missing.test(d.message)),
+      );
+    }
     const invalidCases = [
       {
         schema_version: 2,
@@ -1592,11 +1605,20 @@ test(
       );
 
       // Strict anonymous enforces safe_slice_dimensions.
-      const q12Unsafe = await service.listDimensionValues(ADMIN, {
-        source_ids: ["employee_snapshot", "q12_survey"],
-        column: "work_location",
-      });
-      assert.deepEqual(q12Unsafe, []);
+      assert.deepEqual(
+        await service.listDimensionValues(ADMIN, {
+          source_ids: ["q12_survey"],
+          column: "work_location",
+        }),
+        [],
+      );
+      assert.deepEqual(
+        await service.listDimensionValues(ADMIN, {
+          source_ids: ["employee_snapshot", "q12_survey"],
+          column: "work_location",
+        }),
+        cities,
+      );
       const q12Safe = await service.listDimensionValues(ADMIN, {
         source_ids: ["employee_snapshot", "q12_survey"],
         column: "job_family_name",
@@ -1730,5 +1752,45 @@ test(
       assert.deepEqual(rate.comparison.deltas, []);
       const years = await run({ metrics, clock: "last_2_years" });
       assert.equal(years.payload.meta.clock_points.length, 2);
+    }),
+);
+
+test(
+  "date columns take string range and membership filters that partition the unfiltered total",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service }) => {
+      const leavers = async (...filters: Record<string, unknown>[]) =>
+        Object.fromEntries(
+          plain(
+            ok(
+              await service.runAlgebraicQuery(ADMIN, {
+                metrics: ["ytd_leavers"],
+                clock: "2026-11",
+                ...(filters.length && { filters }),
+              }),
+            ).rows,
+          ).map((row) => [row.organization_name, Number(row.total_leavers)]),
+        );
+      const month = (op: string, value: string) => ({ column: "period_month", op, value });
+      const total = await leavers();
+      const from = await leavers(month("gte", "2026-09-01"));
+      const before = await leavers(month("lt", "2026-09-01"));
+      const september = await leavers(month("eq", "2026-09-01"));
+      for (const org of Object.keys(total)) assert.equal(from[org]! + before[org]!, total[org]);
+      assert.deepEqual(total, {
+        产品与技术事业部: 107,
+        企业职能中心: 29,
+        客户解决方案事业部: 143,
+      });
+      assert.deepEqual(from, { 产品与技术事业部: 32, 企业职能中心: 9, 客户解决方案事业部: 41 });
+      assert.deepEqual(
+        await leavers(month("gte", "2026-09-01"), month("lte", "2026-09-30")),
+        september,
+      );
+      assert.deepEqual(
+        await leavers({ column: "period_month", op: "in", values: ["2026-09-01"] }),
+        september,
+      );
     }),
 );

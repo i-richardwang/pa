@@ -16,6 +16,7 @@ import { clockShorthandSchema, queryInput } from "./query.ts";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_RUN_TTL_MS = DAY_MS;
+export const DEFAULT_MAX_RESULT_ROWS = 10_000;
 
 const ident = z.string().regex(/^[a-z][a-z0-9_]*$/, "必须为小写 ASCII snake_case 标识符");
 const jsonish = z.union([z.record(z.string(), z.unknown()), z.string()]);
@@ -154,6 +155,9 @@ export const auditOverviewInput = z.strictObject({
   offset: z.coerce.number<number>().int().min(0).default(0),
 });
 
+export const auditExportInput = auditOverviewInput.omit({ limit: true, offset: true });
+export const AUDIT_EXPORT_MAX_ROWS = 10_000;
+
 export const discoverInput = z.strictObject({
   search: z.string().max(200).optional(),
   include_instructions: z.boolean().default(true),
@@ -204,6 +208,8 @@ export interface KernelServiceOptions {
   memoryLimit?: string;
   threads?: number;
   runTtlMs?: number;
+  /** Rows one card may materialize; a larger result is refused before it reaches the JS heap. */
+  maxResultRows?: number;
   now?: () => Date;
 }
 

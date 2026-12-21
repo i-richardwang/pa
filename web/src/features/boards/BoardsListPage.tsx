@@ -20,7 +20,7 @@ import {
   useState,
 } from "react";
 import { errorText } from "#/lib/errors";
-import { boardsQueryOptions, useArchiveBoardMutation, useCreateBoardMutation } from "#/queries";
+import { boardsQueryOptions, useCreateBoardMutation } from "#/queries";
 import {
   Alert,
   AlertTitle,
@@ -63,6 +63,7 @@ import {
   PRESET_LABELS,
   SCOPE_OPTIONS,
 } from "./board_model";
+import { ArchiveBoardDialog } from "./ArchiveBoardDialog";
 
 const SEARCH_DEBOUNCE_MS = 250;
 const PRESET_FILTER_OPTIONS: ReadonlyArray<{ value: BoardPresetFilter; label: string }> = [
@@ -141,7 +142,7 @@ export function BoardsListPage({
   }, [searchInput]);
 
   const boardsQuery = useQuery(boardsQueryOptions({ scope, ...(search ? { search } : {}) }));
-  const archive = useArchiveBoardMutation();
+  const [archiving, setArchiving] = useState<BoardSummary | null>(null);
   const loadError = errorText(boardsQuery.error);
   const rows = useMemo(
     () => sortBoards(filterBoards(boardsQuery.data ?? [], preset, driftOnly), sortBy),
@@ -276,29 +277,13 @@ export function BoardsListPage({
                           {row.has_drift ? <Badge variant="warning">可升级</Badge> : null}
                           {row.owner === "shared" ? <Badge>他人共享</Badge> : null}
                         </div>
-                        <RowMenu label={`看板操作：${row.title}`}>
+                        <RowMenu label={`看板操作：${row.title}`} reveal="group">
                           <MenuItem onClick={() => onNavigateBoard(row.id)}>
                             <ExternalLinkIcon aria-hidden="true" />
                             打开看板
                           </MenuItem>
                           {row.owner === "self" ? (
-                            <MenuItem
-                              disabled={archive.isPending}
-                              onClick={() =>
-                                archive.mutate(row.id, {
-                                  onSuccess: () =>
-                                    toastManager.add({
-                                      type: "success",
-                                      title: `已归档看板「${row.title}」`,
-                                    }),
-                                  onError: (error) =>
-                                    toastManager.add({
-                                      type: "error",
-                                      title: errorText(error) ?? "归档看板失败",
-                                    }),
-                                })
-                              }
-                            >
+                            <MenuItem onClick={() => setArchiving(row)}>
                               <ArchiveIcon aria-hidden="true" />
                               归档看板
                             </MenuItem>
@@ -368,6 +353,7 @@ export function BoardsListPage({
         )}
       </ListScrollBody>
 
+      <ArchiveBoardDialog board={archiving} onClose={() => setArchiving(null)} />
       <CreateBoardDialog
         onCreated={(board) => {
           setCreateOpen(false);

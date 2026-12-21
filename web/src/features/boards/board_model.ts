@@ -3,6 +3,7 @@ import type {
   ArtifactDrift,
   ArtifactPinModes,
   ArtifactView,
+  BoardBatchUpgrade,
   BoardSummary,
   BoardTileView,
   OrgScope,
@@ -272,4 +273,25 @@ export function positionTile(tiles: TileInput[], id: string, x: number, y: numbe
     placed.push({ ...t, layout: l });
   }
   return placed.sort((a, b) => a.layout.y - b.layout.y || a.layout.x - b.layout.x);
+}
+
+/** One toast for a batch upgrade: what moved, what was copied first, and what stayed and why. */
+export function batchUpgradeToast({ summary, failures }: BoardBatchUpgrade): {
+  type: "success" | "warning" | "error";
+  title: string;
+  description?: string;
+} {
+  const upgraded =
+    summary.copied > 0
+      ? `已升级 ${summary.upgraded} 张视图（其中 ${summary.copied} 张为他人共享视图的副本）`
+      : `已升级 ${summary.upgraded} 张视图`;
+  if (summary.skipped === 0) return { type: "success", title: upgraded };
+  return {
+    type: summary.upgraded > 0 ? "warning" : "error",
+    title:
+      summary.upgraded > 0
+        ? `${upgraded}，${summary.skipped} 张未能升级`
+        : `${summary.skipped} 张视图未能升级`,
+    description: failures.map((f) => `${f.title}：${f.message}`).join("；"),
+  };
 }

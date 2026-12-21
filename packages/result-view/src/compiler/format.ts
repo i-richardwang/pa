@@ -4,9 +4,22 @@ export function cellLabel(value: Scalar | undefined): string {
   return value == null || String(value).trim() === "" ? "—" : String(value);
 }
 
-const decimal = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
-const percent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 });
-const points = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
+// Signs follow the rounded text, so a value that rounds to zero reads "0", never "−0" or "+0".
+const number = (signDisplay: "negative" | "exceptZero", options: Intl.NumberFormatOptions) =>
+  new Intl.NumberFormat("zh-CN", { ...options, signDisplay });
+const FORMATS = {
+  negative: {
+    decimal: number("negative", { maximumFractionDigits: 2 }),
+    percent: number("negative", { style: "percent", maximumFractionDigits: 1 }),
+  },
+  exceptZero: {
+    decimal: number("exceptZero", { maximumFractionDigits: 2 }),
+    percent: number("exceptZero", { style: "percent", maximumFractionDigits: 1 }),
+    points: number("exceptZero", { maximumFractionDigits: 1 }),
+  },
+};
+const numberText = (format: Intl.NumberFormat, value: number) =>
+  Number.isFinite(value) ? format.format(value).replace(/^-/, "−") : "—";
 
 export function formatMeasureValue(
   value: Scalar | undefined,
@@ -14,12 +27,7 @@ export function formatMeasureValue(
 ): string {
   if (typeof value === "boolean") return value ? "是" : "否";
   if (typeof value !== "number") return cellLabel(value);
-  if (!Number.isFinite(value)) return "—";
-  return (column.quantity === "rate" ? percent : decimal).format(value || 0).replace(/^-/, "−");
-}
-
-function signed(value: number, text: string) {
-  return value > 0 ? `+${text}` : text;
+  return numberText(FORMATS.negative[column.quantity === "rate" ? "percent" : "decimal"], value);
 }
 
 export function formatMeasureDelta({
@@ -27,16 +35,12 @@ export function formatMeasureDelta({
   diff,
   pct_change,
 }: Pick<QueryComparisonDelta, "diff" | "quantity" | "pct_change">) {
+  const signed = FORMATS.exceptZero;
   return {
-    diff: signed(
-      diff,
+    diff:
       quantity === "rate"
-        ? `${points.format((diff || 0) * 100).replace(/^-/, "−")} pp`
-        : formatMeasureValue(diff, { quantity }),
-    ),
-    change:
-      pct_change === null
-        ? null
-        : signed(pct_change, formatMeasureValue(pct_change, { quantity: "rate" })),
+        ? `${numberText(signed.points, diff * 100)} pp`
+        : numberText(signed.decimal, diff),
+    change: pct_change === null ? null : numberText(signed.percent, pct_change),
   };
 }

@@ -8,18 +8,20 @@ import {
   CreateApiKeyInputSchema,
   CreateUserInputSchema,
   EntityIdSchema,
+  type KernelAuditExport,
   type KernelAuditOverview,
   type LiveGovernanceInfo,
   TermInputSchema,
   TermUpdateInputSchema,
 } from "@pa/kernel/protocol";
-import { auditOverviewInput } from "@pa/server/kernel";
+import { auditExportInput, auditOverviewInput } from "@pa/server/kernel";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { access } from "./access";
 import { byId, validate } from "./inputs";
 
 export type AuditOverviewQuery = z.input<typeof auditOverviewInput>;
+export type AuditExportQuery = z.input<typeof auditExportInput>;
 export type { GrantableSensitivity } from "@pa/kernel/protocol";
 
 // Users ------------------------------------------------------------------------------------------
@@ -74,6 +76,14 @@ export const getAuditOverviewFn = createServerFn({ method: "GET" })
   .handler(async ({ data }): Promise<KernelAuditOverview> => {
     const { runtime, principal } = await access("admin");
     return runtime.kernel.getAuditOverview(principal, data);
+  });
+
+/** Audit entries of the current filter for CSV export: one bounded read, never paged. */
+export const exportAuditEntriesFn = createServerFn({ method: "GET" })
+  .validator(validate(auditExportInput.optional()))
+  .handler(async ({ data }): Promise<KernelAuditExport> => {
+    const { runtime, principal } = await access("admin");
+    return runtime.kernel.exportAuditEntries(principal, data);
   });
 
 // Business terms ---------------------------------------------------------------------------------

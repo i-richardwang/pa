@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload, KernelCell } from "@pa/kernel/protocol";
 import { compileCrystalChart, compileCrystalMatrix } from "../src/compiler/crystal_chart.ts";
 
 function basePayload(patch: Partial<CrystalBoxPayload>): CrystalBoxPayload {
@@ -409,6 +409,106 @@ test("compileCrystalChart renders 29-org multi-month trend with Top-6 default an
     custom.chart.model.legend.map((s) => s.name),
     ["组织_01", "组织_02"],
   );
+});
+
+const trendPayload = (rows: CrystalBoxPayload["rows"], clocks: string[]) =>
+  basePayload({
+    clock: { kind: "range", from: clocks[0]!, to: clocks.at(-1)!, grain: "month" },
+    meta: {
+      vintage: "v1",
+      clock_points: clocks,
+      effective_watermarks: { employee_snapshot: clocks.at(-1)! },
+      censored_counts: [],
+      suppressed_cell_count: 0,
+    },
+    columns: [
+      {
+        key: "__clock_label",
+        title: "观察时点",
+        scalar: "string",
+        role: "clock",
+        suppressible: false,
+      },
+      {
+        key: "organization_name",
+        title: "组织",
+        scalar: "string",
+        role: "dimension",
+        suppressible: true,
+      },
+      {
+        key: "active_headcount",
+        title: "在职人数",
+        scalar: "number",
+        role: "measure",
+        quantity: "stock",
+        suppressible: false,
+      },
+    ],
+    rows,
+  });
+
+test("trend series are keyed by group identity, so hidden groups never merge or shadow a real one", () => {
+  const clocks = ["2026-09", "2026-10", "2026-11"];
+  const hidden = { value: null, suppressed: true as const };
+  const point = (clock: string, org: KernelCell, headcount: number) => ({
+    __clock_label: { value: clock },
+    organization_name: org,
+    active_headcount: { value: headcount },
+  });
+  const rows = [
+    point("2026-09", { value: "研发" }, 100),
+    point("2026-09", hidden, 7),
+    point("2026-09", hidden, 9),
+    point("2026-09", { value: "已隐藏" }, 40),
+    point("2026-10", { value: "研发" }, 110),
+    point("2026-10", hidden, 8),
+    point("2026-10", { value: "已隐藏" }, 41),
+    point("2026-11", { value: "研发" }, 120),
+    point("2026-11", { value: "已隐藏" }, 42),
+  ];
+  const compiled = compileCrystalChart(trendPayload(rows, clocks));
+  assert.ok(compiled);
+  assert.equal(compiled.chart.form, "line");
+  assert.deepEqual(
+    compiled.chart.model.legend.map((s) => [s.name, s.values]),
+    [
+      ["研发", [100, 110, 120]],
+      ["已隐藏", [7, null, null]],
+      ["已隐藏", [9, null, null]],
+      ["已隐藏", [40, 41, 42]],
+      ["已隐藏", [null, 8, null]],
+    ],
+  );
+});
+
+test("a crowded trend offers only named groups to the series picker", () => {
+  const clocks = ["2026-10", "2026-11"];
+  const rows = clocks.flatMap((clock, c) => [
+    ...Array.from({ length: 10 }, (_, i) => ({
+      __clock_label: { value: clock },
+      organization_name: { value: `组织_${i}` },
+      active_headcount: { value: (i + 1) * 10 + c },
+    })),
+    {
+      __clock_label: { value: clock },
+      organization_name: { value: null, suppressed: true as const },
+      active_headcount: { value: 999 },
+    },
+  ]);
+  const payload = trendPayload(rows, clocks);
+  const top = compileCrystalChart(payload);
+  assert.ok(top);
+  assert.equal(top.allSeriesNames?.length, 10);
+  assert.equal(new Set(top.allSeriesNames).size, 10);
+  assert.ok(!top.allSeriesNames?.includes("已隐藏"));
+  assert.deepEqual(top.selectedSeriesNames?.slice(0, 2), ["组织_9", "组织_8"]);
+
+  const picked = compileCrystalChart(payload, {
+    selectedSeries: ["已隐藏", "组织_0", "组织_0", "不存在"],
+  });
+  assert.ok(picked);
+  assert.deepEqual(picked.selectedSeriesNames, ["组织_0"]);
 });
 
 test("compileCrystalMatrix pivots 2D cross-tab respecting ordered_values and preserving drilldown indices", () => {

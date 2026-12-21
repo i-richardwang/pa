@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import type { CrystalBoxPayload, WorkspaceSource } from "@pa/kernel/protocol";
-import { dimensionsForCard, nextDrillDimension, upsertViewFilter } from "./dimension_catalog";
+import {
+  dimensionsForCard,
+  nextDrillDimension,
+  orderedColumns,
+  parseFilterBound,
+  parseFilterBounds,
+  upsertViewFilter,
+} from "./dimension_catalog";
 
 const SOURCES: WorkspaceSource[] = [
   {
@@ -165,5 +172,76 @@ describe("dimension_catalog", () => {
     ]);
     const f3 = upsertViewFilter(f2, "work_location", []);
     expect(f3).toEqual([{ column: "job_level_band", op: "in", values: ["高级", "专家"] }]);
+  });
+});
+
+describe("有序列的范围筛选", () => {
+  const source = (extra: Partial<WorkspaceSource> = {}): WorkspaceSource => ({
+    id: "movement",
+    title: "异动事件",
+    role: "entity_event",
+    privacy_tier: "governed_business",
+    time_column: "event_date",
+    time_grain: "day",
+    watermark: "2026-11-30",
+    columns: [
+      { name: "employee_id", title: "员工编号", scalar: "string", identity: "entity_key" },
+      { name: "event_date", title: "异动日期", scalar: "date" },
+      { name: "hire_date", title: "入职日期", scalar: "date" },
+      { name: "approved_at", title: "审批时间", scalar: "timestamp" },
+      { name: "tenure_months", title: "司龄（月）", scalar: "number" },
+      { hidden: true, name: "internal_seq", title: "内部序号", scalar: "number" },
+      { name: "work_location", title: "工作地点", scalar: "string" },
+    ],
+    withheld_columns: [],
+    ...extra,
+  });
+
+  test("数值、日期、时间戳列可做范围筛选，时间列、隐藏列与身份列除外", () => {
+    expect(orderedColumns([source()])).toEqual([
+      { key: "hire_date", title: "入职日期", scalar: "date" },
+      { key: "approved_at", title: "审批时间", scalar: "timestamp" },
+      { key: "tenure_months", title: "司龄（月）", scalar: "number" },
+    ]);
+  });
+
+  test("多个来源只保留标量类型一致的公共列，严格匿名来源不提供", () => {
+    const other = source({
+      id: "other",
+      columns: [
+        { name: "hire_date", title: "入职日期", scalar: "date" },
+        { name: "approved_at", title: "审批时间", scalar: "string" },
+      ],
+    });
+    expect(orderedColumns([source(), other]).map((c) => c.key)).toEqual(["hire_date"]);
+    expect(orderedColumns([source({ privacy_tier: "strict_anonymous" })])).toEqual([]);
+    expect(orderedColumns([])).toEqual([]);
+  });
+
+  test("边界值按列类型解析：日期保持字符串，非法输入不产生筛选值", () => {
+    expect(parseFilterBound("number", " 12.5 ")).toBe(12.5);
+    expect(parseFilterBound("number", "abc")).toBeUndefined();
+    expect(parseFilterBound("number", "")).toBeUndefined();
+
+    expect(parseFilterBound("date", "2026-10-01")).toBe("2026-10-01");
+    expect(parseFilterBound("date", "2026-02-31")).toBeUndefined();
+    expect(parseFilterBound("date", "2026-10")).toBeUndefined();
+    expect(parseFilterBound("date", "20261001")).toBeUndefined();
+    expect(parseFilterBound("date", "2026-10-01 08:00:00")).toBeUndefined();
+
+    expect(parseFilterBound("timestamp", "2026-10-01")).toBe("2026-10-01");
+    expect(parseFilterBound("timestamp", "2026-10-01T08:30")).toBe("2026-10-01 08:30:00");
+    expect(parseFilterBound("timestamp", "2026-10-01 08:30:15")).toBe("2026-10-01 08:30:15");
+    expect(parseFilterBound("timestamp", "2026-10-01 25:00:00")).toBeUndefined();
+    expect(parseFilterBound("timestamp", "昨天")).toBeUndefined();
+  });
+
+  test("列表输入去重，任一项非法则整体无效", () => {
+    expect(parseFilterBounds("date", "2026-10-01， 2026-10-02,2026-10-01")).toEqual([
+      "2026-10-01",
+      "2026-10-02",
+    ]);
+    expect(parseFilterBounds("number", "1, 2,")).toBeUndefined();
+    expect(parseFilterBounds("date", "2026-10-01, 明天")).toBeUndefined();
   });
 });

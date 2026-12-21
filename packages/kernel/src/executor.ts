@@ -295,6 +295,13 @@ export function coerceSafeScalar(value: unknown, scalar?: ScalarType): Scalar {
   return String(value);
 }
 
+class ResultTooLargeError extends Error {
+  constructor(readonly maxRows: number) {
+    super(`结果超过 ${maxRows} 行上限`);
+    this.name = "ResultTooLargeError";
+  }
+}
+
 async function readRows(
   conn: DuckDBConnection,
   stmt: CompiledStatement,
@@ -309,7 +316,7 @@ async function readRows(
       : await conn.runAndReadUntil(stmt.sql, maxRows + 1, stmt.params);
   signal?.throwIfAborted();
   if (maxRows !== undefined && reader.currentRowCount > maxRows)
-    throw new RangeError(`结果行数超过 max_rows 上限 ${maxRows}`);
+    throw new ResultTooLargeError(maxRows);
   return reader
     .getRowObjectsJson()
     .map((row) =>
@@ -412,6 +419,18 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
             checked.output.node.id,
             error.message,
             "请将该 64 位整数标识转为字符串列（VARCHAR）存储或输出",
+          ),
+        ],
+      };
+    if (error instanceof ResultTooLargeError)
+      return {
+        ok: false,
+        diagnostics: [
+          diagnostic(
+            "RESULT_TOO_LARGE",
+            checked.output.node.id,
+            error.message,
+            "请增加筛选条件、减少分组维度，或用 limit 收窄结果后重试",
           ),
         ],
       };

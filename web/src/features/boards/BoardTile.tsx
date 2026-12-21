@@ -107,7 +107,7 @@ function TileFrame({
         className={
           simple
             ? editable
-              ? "absolute right-1 top-0 flex opacity-0 hover:opacity-100 focus-within:opacity-100"
+              ? "absolute right-1 top-0 flex opacity-0 focus-within:opacity-100 group-hover/tile:opacity-100 has-data-popup-open:opacity-100 pointer-coarse:opacity-100"
               : "hidden"
             : "flex items-center gap-2 px-3.5 py-2"
         }
@@ -140,7 +140,7 @@ function TileFrame({
         {badges}
         {quickActions}
         {showMenu ? (
-          <RowMenu label={`卡片操作：${title}`}>
+          <RowMenu label={`卡片操作：${title}`} reveal="tile">
             {menuExtras}
             {editable && tile.kind === "markdown" ? (
               <MenuItem onClick={() => actions.onEditText(tile)}>

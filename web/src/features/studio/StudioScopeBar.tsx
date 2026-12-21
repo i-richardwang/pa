@@ -4,6 +4,7 @@ import { certifiedUnitsQueryOptions, personalMetricsQueryOptions } from "#/queri
 import type {
   CrystalBoxPayload,
   CrystalDimensionOption,
+  FilterValue,
   OrgScope,
   OrgSelection,
   Scalar,
@@ -31,7 +32,14 @@ import {
   PopoverTrigger,
   ScrollArea,
 } from "#/ui/index";
-import { cardSourceIds, dimensionsForCard } from "./dimension_catalog";
+import {
+  cardSourceIds,
+  dimensionsForCard,
+  type OrderedScalar,
+  orderedColumns,
+  parseFilterBound,
+  parseFilterBounds,
+} from "./dimension_catalog";
 import { orgOverrideLabel } from "./studio_model";
 
 export type DrillStep = {
@@ -43,12 +51,48 @@ export type DrillStep = {
   prevFilters: ViewFilter[];
 };
 
-function existingValuesFor(filters: readonly ViewFilter[], column: string): Scalar[] {
+function existingValuesFor(filters: readonly ViewFilter[], column: string): FilterValue[] {
   const found = filters.find((f) => f.column === column && (f.op === "eq" || f.op === "in"));
   if (!found) return [];
   if (found.op === "eq") return [found.value];
   if (found.op === "in") return [...found.values];
   return [];
+}
+
+const RANGE_LABELS = {
+  number: { gt: "大于", gte: "大于等于", lt: "小于", lte: "小于等于" },
+  temporal: { gt: "晚于", gte: "不早于", lt: "早于", lte: "不晚于" },
+} as const;
+
+const BOUND_INPUTS: Record<
+  OrderedScalar,
+  { type: string; label: string; placeholder?: string; listLabel: string; listPlaceholder: string }
+> = {
+  number: {
+    type: "number",
+    label: "数值边界",
+    listLabel: "数值列表",
+    listPlaceholder: "输入数值，多项用逗号分隔",
+  },
+  date: {
+    type: "date",
+    label: "日期边界",
+    listLabel: "日期列表",
+    listPlaceholder: "输入日期 YYYY-MM-DD，多项用逗号分隔",
+  },
+  timestamp: {
+    type: "text",
+    label: "时间边界",
+    placeholder: "YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS",
+    listLabel: "时间列表",
+    listPlaceholder: "输入 YYYY-MM-DD HH:MM:SS，多项用逗号分隔",
+  },
+};
+
+/** A saved range filter stays editable even when its column is not offered for new filters. */
+function rangeScalarOf(filter: ViewFilter): OrderedScalar | undefined {
+  if (!(filter.op in RANGE_LABELS.number) || !("value" in filter)) return undefined;
+  return typeof filter.value === "number" ? "number" : "timestamp";
 }
 
 function formatScalarLabel(value: Scalar): string {
@@ -60,7 +104,7 @@ function formatScalarLabel(value: Scalar): string {
 function DimensionFilterPopover({
   index,
   anonymous,
-  numericKeys,
+  orderedScalars,
   slice,
   payload,
   dimensions,
@@ -71,7 +115,7 @@ function DimensionFilterPopover({
 }: {
   index?: number;
   anonymous: boolean;
-  numericKeys: ReadonlySet<string>;
+  orderedScalars: ReadonlyMap<string, OrderedScalar>;
   slice?: boolean;
   payload: CrystalBoxPayload;
   dimensions: readonly CrystalDimensionOption[];
@@ -88,18 +132,18 @@ function DimensionFilterPopover({
   const [open, setOpen] = useState(false);
   const [activeDim, setActiveDim] = useState<CrystalDimensionOption | null>(null);
   const [search, setSearch] = useState("");
-  const [picked, setPicked] = useState<Scalar[]>([]);
+  const [picked, setPicked] = useState<FilterValue[]>([]);
 
   const activeFilters = payload.view_spec?.filters ?? [];
   const filter = index === undefined ? undefined : activeFilters[index];
   const selectedColumn = activeDim?.key ?? "";
 
-  const numericField = numericKeys.has(selectedColumn);
-  const numericValues = bound
-    .split(/[,，]/)
-    .map((s) => s.trim())
-    .map((s) => (s ? Number(s) : NaN));
-  const selectedValues = numericField ? [...new Set(numericValues)] : picked;
+  const ordered =
+    orderedScalars.get(selectedColumn) ??
+    (filter?.column === selectedColumn ? rangeScalarOf(filter) : undefined);
+  const typedValues = ordered ? parseFilterBounds(ordered, bound) : undefined;
+  const typedBound = ordered ? parseFilterBound(ordered, bound) : undefined;
+  const selectedValues = ordered ? (typedValues ?? []) : picked;
   const valuesQuery = useQuery({
     ...dimensionValuesQueryOptions({
       source_ids: sourceIds.length > 0 ? [...sourceIds] : ["_none"],
@@ -109,16 +153,16 @@ function DimensionFilterPopover({
     enabled:
       open &&
       membership &&
-      !numericField &&
+      !ordered &&
       Boolean(selectedColumn) &&
       sourceIds.length > 0 &&
       !activeDim?.ordered_values,
   });
 
-  const candidateValues = useMemo<Scalar[]>(() => {
+  const candidateValues = useMemo<FilterValue[]>(() => {
     if (!activeDim) return [];
     if (activeDim.ordered_values?.length) return [...activeDim.ordered_values];
-    return valuesQuery.data ?? [];
+    return (valuesQuery.data ?? []).filter((v) => v !== null);
   }, [activeDim, valuesQuery.data]);
 
   const needle = search.trim().toLowerCase();
@@ -138,7 +182,7 @@ function DimensionFilterPopover({
     setOp("eq");
   }
 
-  function toggleValue(val: Scalar): void {
+  function toggleValue(val: FilterValue): void {
     setPicked((prev) =>
       prev.includes(val) ? prev.filter((item) => item !== val) : [...prev, val],
     );
@@ -149,9 +193,10 @@ function DimensionFilterPopover({
     const column = activeDim.key;
     let next: ViewFilter;
     if (op === "is_null" || op === "is_not_null") next = { column, op };
-    else if (op === "gt" || op === "gte" || op === "lt" || op === "lte")
-      next = { column, op, value: Number(bound) };
-    else if (selectedValues.length === 1)
+    else if (op === "gt" || op === "gte" || op === "lt" || op === "lte") {
+      if (typedBound === undefined) return;
+      next = { column, op, value: typedBound };
+    } else if (selectedValues.length === 1)
       next = { column, op: op === "eq" ? "eq" : "neq", value: selectedValues[0]! };
     else next = { column, op: op === "eq" ? "in" : "not_in", values: selectedValues };
     onApply(
@@ -250,23 +295,26 @@ function DimensionFilterPopover({
                 eq: "包含",
                 ...(!anonymous && {
                   neq: "排除",
-                  ...(numericField && { gt: "大于", gte: "大于等于", lt: "小于", lte: "小于等于" }),
+                  ...(ordered && RANGE_LABELS[ordered === "number" ? "number" : "temporal"]),
                   is_null: "为空",
                   is_not_null: "非空",
                 }),
               }).map(([value, label]) => ({ value, label }))}
             />
-            {unary ? null : numericField && membership ? (
+            {unary ? null : ordered && membership ? (
               <Input
-                aria-label="数值列表"
-                placeholder="输入数值，多项用逗号分隔"
+                aria-invalid={bound.trim() !== "" && !typedValues}
+                aria-label={BOUND_INPUTS[ordered].listLabel}
+                placeholder={BOUND_INPUTS[ordered].listPlaceholder}
                 value={bound}
                 onChange={(e) => setBound(e.target.value)}
               />
-            ) : !membership ? (
+            ) : ordered ? (
               <Input
-                type="number"
-                aria-label="数值边界"
+                aria-invalid={bound.trim() !== "" && typedBound === undefined}
+                aria-label={BOUND_INPUTS[ordered].label}
+                placeholder={BOUND_INPUTS[ordered].placeholder}
+                type={BOUND_INPUTS[ordered].type}
                 value={bound}
                 onChange={(e) => setBound(e.target.value)}
               />
@@ -316,12 +364,7 @@ function DimensionFilterPopover({
                 取消
               </Button>
               <Button
-                disabled={
-                  membership
-                    ? !selectedValues.length ||
-                      (numericField && !numericValues.every(Number.isFinite))
-                    : !unary && (!bound.trim() || !Number.isFinite(Number(bound)))
-                }
+                disabled={membership ? !selectedValues.length : !unary && typedBound === undefined}
                 onClick={commit}
                 size="xs"
                 variant="primary"
@@ -376,30 +419,12 @@ export function StudioScopeBar({
   const canFilter = dimensions.length > 0;
   const active = workspace.data?.sources.filter((s) => sourceIds.includes(s.id)) ?? [];
   const anonymous = active.some((s) => s.privacy_tier === "strict_anonymous");
-  const numeric =
-    anonymous || sourceIds.length !== active.length
-      ? []
-      : (active[0]?.columns
-          .filter(
-            (c) =>
-              c.scalar === "number" &&
-              active.every((s) =>
-                s.columns.some(
-                  (d) =>
-                    d.name === c.name &&
-                    d.scalar === "number" &&
-                    !d.hidden &&
-                    !d.identity &&
-                    d.name !== s.time_column,
-                ),
-              ),
-          )
-          .map((c) => ({ key: c.name, title: c.title })) ?? []);
+  const ordered = sourceIds.length === active.length ? orderedColumns(active) : [];
   const filters = payload.view_spec?.filters ?? [];
   const props = {
     anonymous,
-    numericKeys: new Set(numeric.map((c) => c.key)),
-    dimensions: [...dimensions, ...numeric],
+    orderedScalars: new Map(ordered.map((c) => [c.key, c.scalar])),
+    dimensions: [...dimensions, ...ordered],
     disabled: busy,
     orgOverride,
     payload,
@@ -457,7 +482,7 @@ export function StudioScopeBar({
           ...(payload.comparison?.kind === "peer" ? [{ value: "peer", label: "切片对照" }] : []),
         ]}
       />
-      {(canFilter || numeric.length > 0) && (
+      {(canFilter || ordered.length > 0) && (
         <>
           <DimensionFilterPopover
             {...props}

@@ -22,7 +22,15 @@ import type {
   WindowExpr,
   WindowNode,
 } from "./ir.ts";
-import type { HorizonGuard, TimeBinding, TimeExpr, TimeUnit } from "./temporal.ts";
+import {
+  isPeriodEdge,
+  periodEdge,
+  type HorizonGuard,
+  type PeriodGrain,
+  type TimeBinding,
+  type TimeExpr,
+  type TimeUnit,
+} from "./temporal.ts";
 import { CLOCK_LABEL, type CheckedGraph, type CheckedNode } from "./type_checker.ts";
 import {
   own,
@@ -78,18 +86,34 @@ function shiftText(base: string, amount: number, unit: TimeUnit): string {
   return `${base}${amount < 0 ? "前" : "后"} ${Math.abs(amount)} ${UNIT_TEXT[unit]}`;
 }
 
+const PERIOD_EDGE_TEXT: Record<PeriodGrain, { start: string; end: string }> = {
+  week: { start: "周周一", end: "周周日" },
+  month: { start: "月初", end: "月末" },
+  quarter: { start: "季初", end: "季末" },
+  year: { start: "年初", end: "年末" },
+};
+const PERIOD_TO_DATE_TEXT: Record<PeriodGrain, string> = {
+  week: "观察当周",
+  month: "观察当月",
+  quarter: "季初至今",
+  year: "年初至今",
+};
+const WHOLE_PERIOD_TEXT: Record<PeriodGrain, string> = {
+  week: "当周",
+  month: "当月",
+  quarter: "当季",
+  year: "全年",
+};
+
 export function renderTime(t: TimeExpr, n: NarrationNames = rawNames): string {
+  if (isPeriodEdge(t)) {
+    const { edge, grain } = periodEdge(t.kind);
+    const lead = n.reader ? (grain === "week" ? "当" : "") : "所在";
+    return `${renderTime(t.of, n)}${lead}${PERIOD_EDGE_TEXT[grain][edge]}`;
+  }
   switch (t.kind) {
     case "clock":
       return "观察时点";
-    case "start_of_year":
-      return `${renderTime(t.of, n)}${n.reader ? "" : "所在"}年初`;
-    case "end_of_year":
-      return `${renderTime(t.of, n)}${n.reader ? "" : "所在"}年末`;
-    case "start_of_month":
-      return `${renderTime(t.of, n)}${n.reader ? "" : "所在"}月初`;
-    case "end_of_month":
-      return `${renderTime(t.of, n)}${n.reader ? "" : "所在"}月末`;
     case "shift":
     case "shift_event":
       return shiftText(renderTime(t.of, n), t.amount, t.unit);
@@ -120,10 +144,11 @@ export function renderBinding(
     case "during": {
       const { from, to } = b;
       if (!n.reader) return `取${time(from)}至${time(to)}期间`;
-      if (from.kind === "start_of_month" && from.of.kind === "clock" && to.kind === "clock")
-        return "观察当月";
-      if (from.kind === "start_of_year" && from.of.kind === "clock" && to.kind === "clock")
-        return "年初至今";
+      const opening =
+        isPeriodEdge(from) && periodEdge(from.kind).edge === "start" ? from : undefined;
+      const grain = opening && periodEdge(opening.kind).grain;
+      if (opening && grain && opening.of.kind === "clock" && to.kind === "clock")
+        return PERIOD_TO_DATE_TEXT[grain];
       if (
         from.kind === "shift" &&
         from.amount === -1 &&
@@ -134,19 +159,15 @@ export function renderBinding(
       )
         return "上年年末至观察月末（含期初）";
       if (
-        from.kind === "start_of_year" &&
-        to.kind === "end_of_year" &&
-        sameTimeExpr(from.of, to.of)
+        opening &&
+        grain &&
+        isPeriodEdge(to) &&
+        to.kind === `end_of_${grain}` &&
+        sameTimeExpr(opening.of, to.of)
       ) {
-        if (from.of.kind === "clock") return "观察当年全年";
-        return `${time(from.of)}全年`;
+        if (grain === "year" && opening.of.kind === "clock") return "观察当年全年";
+        return `${time(opening.of)}${WHOLE_PERIOD_TEXT[grain]}`;
       }
-      if (
-        from.kind === "start_of_month" &&
-        to.kind === "end_of_month" &&
-        sameTimeExpr(from.of, to.of)
-      )
-        return `${time(from.of)}当月`;
       return `${time(from)}至${time(to)}`;
     }
     case "latest_on_or_before":
@@ -1068,7 +1089,7 @@ function caliberCard(
   }
   const out = g.output.type;
   if (meta?.suppressed_cell_count && out.layer === "cohort") {
-    const thresholds = new Set(g.suppression.gates.map((gate) => gate.k));
+    const thresholds = new Set(g.suppression.gates.flatMap((gate) => (gate.k > 0 ? [gate.k] : [])));
     notices.add(
       `小样本保护：已隐藏 ${meta.suppressed_cell_count} 个单元格（k = ${[...thresholds].join("、") || out.k_anonymity}）`,
     );

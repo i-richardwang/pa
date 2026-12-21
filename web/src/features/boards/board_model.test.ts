@@ -7,6 +7,7 @@ import type {
 } from "@pa/kernel/protocol";
 import {
   artifactBlockReason,
+  batchUpgradeToast,
   describeDrift,
   driftEmptyMessage,
   EMPTY_VIEWPORT,
@@ -245,4 +246,37 @@ test("拖动边界夹紧，碰撞时下推保留占位，未知瓦片不改布�
     layout(6, 4, 6, 6),
   ]);
   expect(tiles[0]?.layout.y).toBe(0);
+});
+
+test("批量升级提示区分全部成功、部分失败与全部失败，并说明副本与失败原因", () => {
+  const failures = [{ tile_id: "t3", title: "离职率", message: "升级后的卡片无法运行" }];
+  expect(
+    batchUpgradeToast({
+      tiles: [],
+      failures: [],
+      summary: { drifted: 2, upgraded: 2, copied: 0, skipped: 0 },
+    }),
+  ).toEqual({ type: "success", title: "已升级 2 张视图" });
+  expect(
+    batchUpgradeToast({
+      tiles: [],
+      failures,
+      summary: { drifted: 3, upgraded: 2, copied: 1, skipped: 1 },
+    }),
+  ).toEqual({
+    type: "warning",
+    title: "已升级 2 张视图（其中 1 张为他人共享视图的副本），1 张未能升级",
+    description: "离职率：升级后的卡片无法运行",
+  });
+  expect(
+    batchUpgradeToast({
+      tiles: [],
+      failures,
+      summary: { drifted: 1, upgraded: 0, copied: 0, skipped: 1 },
+    }),
+  ).toEqual({
+    type: "error",
+    title: "1 张视图未能升级",
+    description: "离职率：升级后的卡片无法运行",
+  });
 });

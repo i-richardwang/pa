@@ -25,7 +25,7 @@ const SYNTAX = `${INSTRUCTION_LAYER_HEADINGS[0]}
 - 叶子槽位里没有聚合函数和窗口函数：聚合用 \`aggregate\`，开窗用 \`window\`。
 
 ### 时间（scan / survey_summarize / attach_survival 的 time 统一写法）
-- \`clock\` 是观察时点 τ；时间函数：\`start_of_year\`、\`end_of_year\`、\`start_of_month\`、\`end_of_month\`、\`shift(t, n, 'unit')\`；绝对时间写 \`2025\`、\`'2025-03'\`、\`'2025-03-31'\`。
+- \`clock\` 是观察时点 τ；时间函数：\`start_of_<粒度>(t)\`、\`end_of_<粒度>(t)\`（粒度为 week / month / quarter / year，如 \`start_of_quarter(clock)\`）、\`shift(t, n, 'unit')\`；绝对时间写 \`2025\`、\`'2025-03'\`、\`'2025-03-31'\`。
 - \`"at(clock)"\`：取 τ 当期快照；\`"at(end_of_year(clock))"\`：取 τ 所在年末。
 - \`"during(start_of_year(clock), clock)"\`：闭区间；去年整年 \`"during(start_of_year(clock - 1 year), end_of_year(clock - 1 year))"\`；固定年份 \`"during(2025, 2025)"\`。
 - \`"latest_on_or_before(clock)"\`：不晚于 τ 的最近一期（不定期波次）。

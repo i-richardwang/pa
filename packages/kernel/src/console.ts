@@ -177,6 +177,13 @@ export interface KernelAuditOverview {
   recent_total: number;
 }
 
+/** The newest audit entries of a scope for export; `truncated` when the scope holds more. */
+export interface KernelAuditExport {
+  entries: AuditLogEntry[];
+  total: number;
+  truncated: boolean;
+}
+
 export interface DrilldownColumn {
   key: string;
   title: string;
@@ -265,6 +272,13 @@ export interface TileUpgrade {
   artifact: ArtifactView;
   payload: CrystalBoxPayload;
   resolved_pins: ResolvedPins;
+}
+
+/** Upgrading every drifted tile of a board; `skipped` counts drifted tiles left on their pins. */
+export interface BoardBatchUpgrade {
+  tiles: TileUpgrade[];
+  failures: { tile_id: string; title: string; message: string }[];
+  summary: { drifted: number; upgraded: number; copied: number; skipped: number };
 }
 
 export type AgentToolStatus = "running" | "succeeded" | "failed";

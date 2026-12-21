@@ -505,7 +505,9 @@ export interface PublishExtra {
  */
 export async function withKernel(
   fn: (fx: KernelFixture) => Promise<void>,
-  options: Pick<KernelServiceOptions, "deptPathIndex"> = { deptPathIndex: DEPT_PATHS },
+  options: Pick<KernelServiceOptions, "deptPathIndex" | "maxResultRows"> = {
+    deptPathIndex: DEPT_PATHS,
+  },
 ): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "pa-kernel-runtime-"));
   const packageDir = join(dir, "package");

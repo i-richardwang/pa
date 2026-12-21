@@ -10,9 +10,12 @@ import {
 import type { ZodType } from "zod";
 import { ExprSchema, type BinaryOp, type Expr } from "./ir.ts";
 import {
+  PERIOD_EDGE_KINDS,
   TimeBindingSchema,
   TimeExprSchema,
+  isPeriodEdge,
   type EventTimeExpr,
+  type PeriodEdgeKind,
   type TimeBinding,
   type TimeExpr,
   type TimeUnit,
@@ -74,15 +77,8 @@ const WINDOW_FNS = new Set([
   "last_value",
   "ntile",
 ]);
-const TIME_FNS = new Set([
-  "start_of_year",
-  "end_of_year",
-  "start_of_month",
-  "end_of_month",
-  "shift",
-  "shift_event",
-  "event_col",
-]);
+const PERIOD_EDGE_FNS = new Set<string>(PERIOD_EDGE_KINDS);
+const TIME_FNS = new Set([...PERIOD_EDGE_KINDS, "shift", "shift_event", "event_col"]);
 const EXPR_FNS = [
   "safe_div",
   "unsafe_div",
@@ -446,11 +442,10 @@ class Parser {
   timeOf(e: Expr, at: Token): TimeExpr {
     if (e.kind === "col") return { kind: "event_col", column: e.name };
     if (e.kind === "time_eval") return e.time;
-    if (e.kind === "date_trunc")
-      return {
-        kind: e.unit === "month" ? "start_of_month" : "start_of_year",
-        of: this.timeOf(e.arg, at),
-      };
+    if (e.kind === "date_trunc") {
+      const of = this.timeOf(e.arg, at);
+      return e.unit === "day" ? of : { kind: `start_of_${e.unit}`, of };
+    }
     if (e.kind === "param") return { kind: "param_ref", param: e.name };
     if (e.kind === "lit" && typeof e.value === "string" && isDateString(e.value))
       return { kind: "literal_date", value: e.value };
@@ -742,16 +737,13 @@ class Parser {
   }
 
   parseTimeCall(t: Token, name: string): TimeExpr {
+    if (PERIOD_EDGE_FNS.has(name)) {
+      this.expectOp("(");
+      const of = this.parseTime();
+      this.expectOp(")");
+      return { kind: name as PeriodEdgeKind, of };
+    }
     switch (name) {
-      case "start_of_year":
-      case "end_of_year":
-      case "start_of_month":
-      case "end_of_month": {
-        this.expectOp("(");
-        const of = this.parseTime();
-        this.expectOp(")");
-        return { kind: name, of };
-      }
       case "shift":
       case "shift_event": {
         this.expectOp("(");
@@ -784,7 +776,7 @@ class Parser {
     return this.fail(
       t,
       `的时间函数 ${name} 不受支持`,
-      "可用时间函数：clock、start_of_year、end_of_year、start_of_month、end_of_month、shift、shift_event、param",
+      `可用时间函数：clock、${PERIOD_EDGE_KINDS.join("、")}、shift、shift_event、param`,
     );
   }
 
@@ -1030,14 +1022,10 @@ function sugar(base: string, amount: number, unit: TimeUnit): string {
 }
 
 export function formatTimeExpr(t: TimeExpr): string {
+  if (isPeriodEdge(t)) return `${t.kind}(${formatTimeExpr(t.of)})`;
   switch (t.kind) {
     case "clock":
       return "clock";
-    case "start_of_year":
-    case "end_of_year":
-    case "start_of_month":
-    case "end_of_month":
-      return `${t.kind}(${formatTimeExpr(t.of)})`;
     case "shift":
     case "shift_event":
       return isSugarShift(t)

@@ -6,6 +6,7 @@ import {
   DEFAULT_USER_SORT,
   isDomainGrantableForRole,
   isUserRole,
+  NEW_USER_FORM,
   nextUserSort,
   pruneSensitiveScopesForRole,
   resolveOrgScopeForMode,
@@ -87,6 +88,18 @@ describe("users_helpers", () => {
     expect(resolveOrgScopeForMode("all")).toEqual({ kind: "all" });
     expect(resolveOrgScopeForMode("scoped")).toEqual({ kind: "scoped" });
     expect(resolveOrgScopeForMode("other")).toBeNull();
+  });
+
+  test("新建用户表单的初始值是最小权限，重开对话框不残留实名下钻或敏感域授权", () => {
+    expect(NEW_USER_FORM).toEqual({
+      name: "",
+      email: "",
+      password: "",
+      role: "viewer",
+      orgScope: { kind: "scoped" },
+      allowDrilldown: false,
+      sensitiveScopes: [],
+    });
   });
 
   test("canSubmitCreateUser 与目录名称映射辅助函数工作正确", () => {

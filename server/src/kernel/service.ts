@@ -59,6 +59,7 @@ export class KernelService {
       instance,
       now,
       options.runTtlMs,
+      options.maxResultRows,
     );
     this.drilldown = new DrilldownService(store, this.units, this.audit, this.views, instance);
   }
@@ -327,5 +328,8 @@ export class KernelService {
   }
   getAuditOverview(...args: Parameters<typeof this.audit.getAuditOverview>) {
     return this.audit.getAuditOverview(...args);
+  }
+  exportAuditEntries(...args: Parameters<typeof this.audit.exportAuditEntries>) {
+    return this.audit.exportAuditEntries(...args);
   }
 }

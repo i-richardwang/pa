@@ -1,10 +1,12 @@
 import type { AdminUsersListQuery } from "@pa/kernel/protocol";
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
+  type AuditExportQuery,
   type AuditOverviewQuery,
   createApiKeyFn,
   createTermFn,
   createUserFn,
+  exportAuditEntriesFn,
   type GrantableSensitivity,
   getAuditOverviewFn,
   getGovernanceInfoFn,
@@ -139,12 +141,7 @@ export function useRevokeApiKeyMutation() {
   });
 }
 
-export async function auditEntries(params: AuditOverviewQuery) {
-  const first = await getAuditOverviewFn({ data: { ...params, limit: 200, offset: 0 } });
-  const result = first.recent.slice();
-  for (let offset = 200; offset < first.recent_total; offset += 200) {
-    const page = await getAuditOverviewFn({ data: { ...params, limit: 200, offset } });
-    result.push(...page.recent);
-  }
-  return [...new Map(result.map((r) => [r.id, r])).values()];
+/** Every audit entry of a filter in one bounded request, for CSV export. */
+export function auditEntries(scope: AuditExportQuery) {
+  return exportAuditEntriesFn({ data: scope });
 }

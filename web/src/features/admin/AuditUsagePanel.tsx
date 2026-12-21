@@ -30,7 +30,13 @@ import {
   TablePager,
   TableRow,
 } from "#/ui/index";
-import { auditError, auditActionLabel, formatDuration, formatSuccessRate } from "./audit_format";
+import {
+  auditActionLabel,
+  auditCsvRows,
+  auditError,
+  formatDuration,
+  formatSuccessRate,
+} from "./audit_format";
 import { formatAdminDateTime } from "./users_guard";
 
 type AuditFilters = {
@@ -62,47 +68,19 @@ export function AuditUsagePanel(): ReactElement {
   async function exportAudit() {
     setExporting(true);
     try {
-      const rows = await auditEntries(params);
+      const { limit: _, offset: __, ...scope } = params;
+      const exported = await auditEntries(scope);
       downloadText(
         "审计明细.csv",
-        encodeCsv([
-          [
-            "时间",
-            "成员",
-            "邮箱",
-            "动作",
-            "运行标识",
-            "指标",
-            "版本",
-            "数据发布",
-            "敏感域",
-            "遮蔽数",
-            "未满期数",
-            "行数",
-            "结果",
-            "错误码",
-            "耗时（毫秒）",
-          ],
-          ...rows.map((r) => [
-            r.created_at,
-            r.user_name ?? "",
-            r.user_email ?? "",
-            auditActionLabel(r.action),
-            r.run_id ?? "",
-            r.unit_id ?? "",
-            r.unit_version ?? "",
-            r.publication_version ?? "",
-            r.sensitivity_tags.map((t) => meta?.[t]?.title ?? t).join("、"),
-            r.suppressed_cell_count,
-            r.censored_count,
-            r.row_count,
-            r.outcome === "ok" ? "成功" : auditError(r.error_code),
-            r.error_code,
-            r.duration_ms,
-          ]),
-        ]),
+        encodeCsv(auditCsvRows(exported.entries, (tag) => meta?.[tag]?.title ?? tag)),
         "text/csv;charset=utf-8",
       );
+      if (exported.truncated)
+        toastManager.add({
+          type: "warning",
+          title: `仅导出最近 ${exported.entries.length} 条，共 ${exported.total} 条`,
+          description: "请缩小时间范围或筛选条件后分批导出。",
+        });
     } catch (e) {
       toastManager.add({ type: "error", title: errorText(e) ?? "导出失败" });
     } finally {

@@ -52,8 +52,10 @@ import {
 } from "./users_guard";
 import {
   canSubmitCreateUser,
+  type CreateUserForm,
   isUserRole,
   MIN_PASSWORD_LENGTH,
+  NEW_USER_FORM,
   pruneSensitiveScopesForRole,
 } from "./users_helpers";
 
@@ -72,23 +74,15 @@ export function CreateUserDialog({
   const createMutation = useCreateUserMutation();
   const { reset } = createMutation;
 
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [role, setRole] = useState<UserRole>("viewer");
-  const [orgScope, setOrgScope] = useState<OrgScope>({ kind: "scoped" });
-  const [allowDrilldown, setAllowDrilldown] = useState(false);
-  const [sensitiveScopes, setSensitiveScopes] = useState<string[]>([]);
+  const [form, setForm] = useState(NEW_USER_FORM);
+  const { name, email, password, role, orgScope, allowDrilldown, sensitiveScopes } = form;
+  const change = (patch: Partial<CreateUserForm>) =>
+    setForm((current) => ({ ...current, ...patch }));
 
   useEffect(() => {
     if (!open) return;
     reset();
-    setName("");
-    setEmail("");
-    setPassword("");
-    setRole("viewer");
-    setOrgScope({ kind: "scoped" });
-    setSensitiveScopes([]);
+    setForm(NEW_USER_FORM);
   }, [open, reset]);
 
   async function handleSubmit(event: FormEvent): Promise<void> {
@@ -138,7 +132,7 @@ export function CreateUserDialog({
                 <Input
                   id={`${idPrefix}-name`}
                   maxLength={300}
-                  onChange={(event) => setName(event.target.value)}
+                  onChange={(event) => change({ name: event.target.value })}
                   placeholder="显示名称"
                   required
                   value={name}
@@ -148,7 +142,7 @@ export function CreateUserDialog({
                 <FieldLabel htmlFor={`${idPrefix}-email`}>邮箱</FieldLabel>
                 <Input
                   id={`${idPrefix}-email`}
-                  onChange={(event) => setEmail(event.target.value)}
+                  onChange={(event) => change({ email: event.target.value })}
                   placeholder="name@example.com"
                   required
                   type="email"
@@ -165,7 +159,7 @@ export function CreateUserDialog({
                   id={`${idPrefix}-password`}
                   maxLength={128}
                   minLength={MIN_PASSWORD_LENGTH}
-                  onChange={(event) => setPassword(event.target.value)}
+                  onChange={(event) => change({ password: event.target.value })}
                   required
                   type="password"
                   value={password}
@@ -176,12 +170,16 @@ export function CreateUserDialog({
                 <Select
                   items={USER_ROLE_OPTIONS}
                   onValueChange={(next) => {
-                    if (isUserRole(next)) {
-                      setRole(next);
-                      setSensitiveScopes((current) =>
-                        pruneSensitiveScopesForRole(current, sensitivities, next),
-                      );
-                    }
+                    if (isUserRole(next))
+                      setForm((current) => ({
+                        ...current,
+                        role: next,
+                        sensitiveScopes: pruneSensitiveScopesForRole(
+                          current.sensitiveScopes,
+                          sensitivities,
+                          next,
+                        ),
+                      }));
                   }}
                   value={role}
                 >
@@ -203,7 +201,7 @@ export function CreateUserDialog({
               directory={directory}
               label="组织范围"
               maxHeightClassName="max-h-56"
-              onChange={setOrgScope}
+              onChange={(next) => change({ orgScope: next })}
               orgScope={orgScope}
             />
 
@@ -211,10 +209,10 @@ export function CreateUserDialog({
               <SensitiveScopesEditor
                 domains={sensitivities}
                 idPrefix={idPrefix}
-                onChange={setSensitiveScopes}
+                onChange={(next) => change({ sensitiveScopes: next })}
                 role={role}
                 allowDrilldown={allowDrilldown}
-                onDrilldownChange={setAllowDrilldown}
+                onDrilldownChange={(next) => change({ allowDrilldown: next })}
                 selectedScopes={sensitiveScopes}
               />
             </SheetSection>

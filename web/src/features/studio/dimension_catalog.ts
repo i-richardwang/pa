@@ -1,9 +1,10 @@
-import type {
-  CrystalDimensionOption,
-  CrystalBoxPayload,
-  Scalar,
-  ViewFilter,
-  WorkspaceSource,
+import {
+  type CrystalBoxPayload,
+  type CrystalDimensionOption,
+  type FilterValue,
+  isValidIsoDate,
+  type ViewFilter,
+  type WorkspaceSource,
 } from "@pa/kernel/protocol";
 
 export { cardSourceIds, dimensionsForCard } from "@pa/kernel/protocol";
@@ -68,10 +69,62 @@ export function resolveDimensionTitle(
 export function upsertViewFilter(
   existing: readonly ViewFilter[],
   column: string,
-  values: readonly Scalar[],
+  values: readonly FilterValue[],
 ): ViewFilter[] {
   const rest = existing.filter((f) => f.column !== column || (f.op !== "eq" && f.op !== "in"));
   if (values.length === 0) return rest;
   if (values.length === 1) return [...rest, { column, op: "eq", value: values[0]! }];
   return [...rest, { column, op: "in", values: [...values] }];
+}
+
+/** Scalars with a natural order: their columns take range filters as well as value lists. */
+export type OrderedScalar = "number" | "date" | "timestamp";
+const ORDERED_SCALARS: ReadonlySet<string> = new Set(["number", "date", "timestamp"]);
+
+/**
+ * Columns every source of a card declares with the same ordered scalar. A source's own time
+ * column is left out because the observation clock already governs it, and nothing is offered
+ * over strict-anonymous sources.
+ */
+export function orderedColumns(
+  sources: readonly WorkspaceSource[],
+): { key: string; title: string; scalar: OrderedScalar }[] {
+  if (sources.some((s) => s.privacy_tier === "strict_anonymous")) return [];
+  return (sources[0]?.columns ?? []).flatMap((c) =>
+    ORDERED_SCALARS.has(c.scalar) &&
+    sources.every((s) =>
+      s.columns.some(
+        (d) =>
+          d.name === c.name &&
+          d.scalar === c.scalar &&
+          !d.hidden &&
+          !d.identity &&
+          d.name !== s.time_column,
+      ),
+    )
+      ? [{ key: c.name, title: c.title, scalar: c.scalar as OrderedScalar }]
+      : [],
+  );
+}
+
+const MINUTE_PRECISION_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/;
+
+/** One typed bound of an ordered column as a filter value; `undefined` when it is not one. */
+export function parseFilterBound(scalar: OrderedScalar, raw: string): number | string | undefined {
+  const text = raw.trim();
+  if (!text) return undefined;
+  if (scalar === "number") return Number.isFinite(Number(text)) ? Number(text) : undefined;
+  const spaced = text.replace("T", " ");
+  const value = MINUTE_PRECISION_RE.test(spaced) ? `${spaced}:00` : spaced;
+  if (!isValidIsoDate(value) || (scalar === "date" && value.length > 10)) return undefined;
+  return value;
+}
+
+/** A comma-separated list of bounds; `undefined` unless every item is a value of the scalar. */
+export function parseFilterBounds(
+  scalar: OrderedScalar,
+  raw: string,
+): (number | string)[] | undefined {
+  const values = raw.split(/[,，]/).map((item) => parseFilterBound(scalar, item));
+  return values.every((v) => v !== undefined) ? [...new Set(values)] : undefined;
 }

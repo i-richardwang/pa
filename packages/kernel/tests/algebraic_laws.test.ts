@@ -449,6 +449,11 @@ test("律 5 · 修订字段遵守 3 × 3 × 16 继承真值表并拒绝零差异
         }
         assert.equal(unit.status, resolved ? "derived" : "draft");
         assert.equal(!!diff?.changed, !!resolved);
+        assert.equal(
+          caliber.diff_highlight,
+          resolved ? diff!.changes.map((c) => c.description).join("，") : undefined,
+        );
+        assert.equal(caliber.exploration_stages === undefined, !!resolved);
         assert.deepEqual(
           unit.lineage,
           resolved

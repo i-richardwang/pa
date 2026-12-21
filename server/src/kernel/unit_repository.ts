@@ -78,7 +78,8 @@ const viewerContextSchema: z.ZodType<ViewerContext> = z.strictObject({
 
 export interface RequestContext {
   artifactId?: string;
-  isArchivedPersonal?: (id: string) => boolean;
+  /** The caller's personal metric ids whose every version is archived: replay-only, never new use. */
+  archivedPersonal?: ReadonlySet<string>;
   pkg: KernelPackage;
   /** Governance `pkg.catalog` is read under: see `effectivePolicy`. */
   policy: GovernancePolicy;
@@ -103,11 +104,14 @@ export const workspaceUnit = (u: AnalysisUnit): WorkspaceUnit => ({
   node_ids: u.nodes.map((n) => ({ id: n.id, op: n.op, ...(n.label && { label: n.label }) })),
 });
 
+interface ResolverSnapshot {
+  registry: UnitRegistry;
+  quarantined: QuarantinedUnit[];
+  archivedPersonal: ReadonlySet<string>;
+}
+
 export class UnitRepository {
-  private cache = new WeakMap<
-    readonly AnalysisUnit[],
-    Map<string, { registry: UnitRegistry; quarantined: QuarantinedUnit[] }>
-  >();
+  private cache = new WeakMap<readonly AnalysisUnit[], Map<string, ResolverSnapshot>>();
   atomic<T>(write: () => T) {
     try {
       return transaction(this.db, write);
@@ -116,7 +120,7 @@ export class UnitRepository {
       throw error;
     }
   }
-  private lastRow = 0;
+  private stamp = "";
   invalidate() {
     this.cache = new WeakMap();
   }
@@ -145,17 +149,20 @@ export class UnitRepository {
    * Loads the principal's unit registry while isolating legacy/invalid database rows (such as
    * pre-v3.3 certified units with unpinned calls) so database upgrades never break discovery.
    */
-  loadResolver(
-    principal: Principal,
-    baseUnits: readonly AnalysisUnit[],
-  ): { registry: UnitRegistry; quarantined: QuarantinedUnit[] } {
-    // Immutable versions can also be appended by a second server on the same database.
-    const { latest } = this.db
-      .prepare("SELECT coalesce(max(rowid),0) AS latest FROM kernel_unit")
-      .get() as { latest: number };
-    if (this.lastRow !== latest) {
+  loadResolver(principal: Principal, baseUnits: readonly AnalysisUnit[]): ResolverSnapshot {
+    // `data_version` moves when another connection commits; the row fingerprint covers appends
+    // and archives made through this one.
+    const stamp = JSON.stringify([
+      this.db.prepare("PRAGMA data_version").get(),
+      this.db
+        .prepare(
+          "SELECT coalesce(max(rowid),0) AS latest, count(*) AS total, count(archived_at) AS archived FROM kernel_unit",
+        )
+        .get(),
+    ]);
+    if (this.stamp !== stamp) {
       this.invalidate();
-      this.lastRow = latest;
+      this.stamp = stamp;
     }
     const key = JSON.stringify([principal.userId, principal.role]);
     let entries = this.cache.get(baseUnits);
@@ -170,12 +177,15 @@ export class UnitRepository {
     for (const unit of baseUnits) registry.register(unit);
     const rows = this.db
       .prepare(
-        "SELECT id, version, title, space, owner_id, unit_json FROM kernel_unit WHERE space = 'certified' OR space = 'project' OR owner_id = ? ORDER BY created_at, rowid",
+        "SELECT id, version, title, space, owner_id, unit_json, archived_at FROM kernel_unit WHERE space = 'certified' OR space = 'project' OR owner_id = ? ORDER BY created_at, rowid",
       )
       .all(principal.userId) as Row[];
+    const live = new Set<string>();
+    const archivedPersonal = new Set<string>();
     for (const row of rows) {
       const space = row.space as AnalysisUnit["space"];
       if (!canReadSpace(principal, space, String(row.owner_id))) continue;
+      if (space === "personal") (row.archived_at ? archivedPersonal : live).add(String(row.id));
       try {
         registry.register(JSON.parse(String(row.unit_json)));
       } catch (error) {
@@ -188,7 +198,8 @@ export class UnitRepository {
         });
       }
     }
-    const result = { registry, quarantined };
+    for (const id of live) archivedPersonal.delete(id);
+    const result = { registry, quarantined, archivedPersonal };
     if (entries.size >= 128) entries.delete(entries.keys().next().value!);
     entries.set(key, result);
     return result;
@@ -203,8 +214,9 @@ export class UnitRepository {
   }
 
   /**
-   * Resolver scoped to a single authorized artifact: includes the shared artifact's own pinned
-   * personal/project unit without leaking other users' personal units into general discovery.
+   * Resolver scoped to a single authorized artifact: includes the shared artifact's own
+   * personal/project units and every unit they transitively `call`, without leaking other users'
+   * personal units into general discovery.
    */
   resolverForArtifact(
     principal: Principal,
@@ -214,16 +226,20 @@ export class UnitRepository {
     const base = this.resolverFor(principal, baseUnits);
     if (artifact.visibility !== "shared" || artifact.owner_id === principal.userId) return base;
     const registry = base.clone();
-    const ids = artifact.view_spec?.metrics.map((m) => m.unit_id) ?? [artifact.logic_pin.unit_id];
-    for (const id of new Set(ids)) {
-      const rows = this.db
-        .prepare(
-          "SELECT unit_json FROM kernel_unit WHERE id = ? AND owner_id = ? AND space IN ('personal', 'project') ORDER BY created_at, rowid",
-        )
-        .all(id, artifact.owner_id) as Row[];
-      for (const row of rows) {
+    const versions = this.db.prepare(
+      "SELECT unit_json FROM kernel_unit WHERE id = ? AND owner_id = ? AND space IN ('personal', 'project') ORDER BY created_at, rowid",
+    );
+    const pending = artifact.view_spec?.metrics.map((m) => m.unit_id) ?? [
+      artifact.logic_pin.unit_id,
+    ];
+    const loaded = new Set<string>();
+    for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
+      if (loaded.has(id)) continue;
+      loaded.add(id);
+      for (const row of versions.all(id, artifact.owner_id) as Row[]) {
         try {
-          registry.register(JSON.parse(String(row.unit_json)));
+          const unit = registry.register(JSON.parse(String(row.unit_json)));
+          for (const node of unit.nodes) if (node.op === "call") pending.push(node.unit_id);
         } catch (error) {
           if (!(error instanceof KernelError)) throw error;
         }
@@ -305,20 +321,7 @@ export class UnitRepository {
 
   async context(principal: Principal): Promise<RequestContext> {
     const context = await this.publications.viewerContext(principal);
-    let archived: Set<string> | undefined;
-    const isArchivedPersonal = (id: string) => {
-      archived ??= new Set(
-        (
-          this.db
-            .prepare(
-              "SELECT id FROM kernel_unit WHERE owner_id=? AND space='personal' GROUP BY id HAVING COUNT(*)=COUNT(archived_at)",
-            )
-            .all(principal.userId) as { id: string }[]
-        ).map((r) => r.id),
-      );
-      return archived.has(id);
-    };
-    return { isArchivedPersonal, ...context, ...this.loadResolver(principal, context.pkg.units) };
+    return { ...context, ...this.loadResolver(principal, context.pkg.units) };
   }
 
   viewerCovers(ctx: RequestContext, recorded: unknown): boolean {
@@ -548,19 +551,22 @@ export class UnitRepository {
     return ids;
   }
   archivePersonalMetric(p: Principal, id: string) {
-    const row = this.db
-      .prepare(
-        "UPDATE kernel_unit SET archived_at=? WHERE id=? AND owner_id=? AND space='personal' AND archived_at IS NULL RETURNING id",
-      )
-      .get(this.now().toISOString(), id, p.userId);
-    if (!row) throw kernelErrors.notFound("个人指标不存在或已归档");
-    return { id };
+    return this.audit.audited(p, { action: "metric_archive", unit_id: id }, async () => {
+      const row = this.db
+        .prepare(
+          "UPDATE kernel_unit SET archived_at=? WHERE id=? AND owner_id=? AND space='personal' AND archived_at IS NULL RETURNING id",
+        )
+        .get(this.now().toISOString(), id, p.userId);
+      if (!row) throw kernelErrors.notFound("个人指标不存在或已归档");
+      this.invalidate();
+      return { value: { id } };
+    });
   }
   async listPersonalMetrics(principal: Principal) {
     const ctx = await this.context(principal);
     return ctx.registry
       .listSpace("personal")
-      .filter((u) => !ctx.isArchivedPersonal?.(u.id) && readable(ctx, u))
+      .filter((u) => !ctx.archivedPersonal?.has(u.id) && readable(ctx, u))
       .map((u) => ({ ...workspaceUnit(u), status: u.status, lineage: u.lineage }));
   }
   async inspectMetric(principal: Principal, unitId: string, version?: string) {
@@ -583,7 +589,7 @@ export class UnitRepository {
     const affected = [
       ...ctx.registry.listCertified(),
       ...ctx.registry.listSpace("personal"),
-    ].filter((u) => !ctx.isArchivedPersonal?.(u.id) && refs(u).some(refers) && readable(ctx, u));
+    ].filter((u) => !ctx.archivedPersonal?.has(u.id) && refs(u).some(refers) && readable(ctx, u));
     const views = ctx.pkg.views
       .filter((v) => v.metrics.some(refers) && visibleView(ctx, v))
       .map(viewSummary);

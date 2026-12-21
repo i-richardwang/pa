@@ -4,18 +4,20 @@ import {
   ISO_YEAR_RE as year,
   ISO_MONTH_RE as MONTH_RE,
   TimeUnitSchema as unit,
+  type CalendarGrain,
   type TimeUnit,
 } from "./schema_primitives.ts";
 export type { TimeUnit } from "./schema_primitives.ts";
 import { z } from "zod";
 import { type TimeGrain, diagnostic, KernelError, own } from "./types.ts";
 
+/** A date is its own day period, so only coarser grains have distinct edges. */
+export type PeriodGrain = Exclude<CalendarGrain, "day">;
+export type PeriodEdgeKind = `${"start" | "end"}_of_${PeriodGrain}`;
+export type PeriodEdgeExpr = { kind: PeriodEdgeKind; of: TimeExpr };
 export type ClockTimeExpr =
   | { kind: "clock" }
-  | { kind: "start_of_year"; of: TimeExpr }
-  | { kind: "end_of_year"; of: TimeExpr }
-  | { kind: "start_of_month"; of: TimeExpr }
-  | { kind: "end_of_month"; of: TimeExpr }
+  | PeriodEdgeExpr
   | { kind: "shift"; of: TimeExpr; amount: number; unit: TimeUnit };
 export type EventTimeExpr =
   | { kind: "event_col"; column: string }
@@ -74,6 +76,16 @@ export interface SavedArtifactSpec {
   params: Record<string, unknown>;
 }
 
+const PERIOD_EDGES = Object.fromEntries(
+  (["week", "month", "quarter", "year"] as const).flatMap((grain) =>
+    (["start", "end"] as const).map((edge) => [`${edge}_of_${grain}`, { edge, grain }]),
+  ),
+) as Record<PeriodEdgeKind, { edge: "start" | "end"; grain: PeriodGrain }>;
+export const PERIOD_EDGE_KINDS = Object.keys(PERIOD_EDGES) as PeriodEdgeKind[];
+export const periodEdge = (kind: PeriodEdgeKind) => PERIOD_EDGES[kind];
+export const isPeriodEdge = (expr: TimeExpr): expr is PeriodEdgeExpr =>
+  Object.hasOwn(PERIOD_EDGES, expr.kind);
+
 const amount = z.number().int().min(-1200).max(1200);
 const dateString = z.string().regex(DATE_RE).refine(isValidIsoDate, "不是有效的日历日期");
 const monthString = z.string().regex(MONTH_RE);
@@ -101,10 +113,7 @@ export const EventTimeExprSchema: z.ZodType<EventTimeExpr> = z.lazy(() =>
 export const TimeExprSchema: z.ZodType<TimeExpr> = z.lazy(() =>
   z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("clock") }),
-    z.strictObject({ kind: z.literal("start_of_year"), of: TimeExprSchema }),
-    z.strictObject({ kind: z.literal("end_of_year"), of: TimeExprSchema }),
-    z.strictObject({ kind: z.literal("start_of_month"), of: TimeExprSchema }),
-    z.strictObject({ kind: z.literal("end_of_month"), of: TimeExprSchema }),
+    z.strictObject({ kind: z.enum(PERIOD_EDGE_KINDS), of: TimeExprSchema }),
     z.strictObject({ kind: z.literal("shift"), of: TimeExprSchema, amount, unit }),
     z.strictObject({ kind: z.literal("event_col"), column: z.string().min(1) }),
     z.strictObject({ kind: z.literal("shift_event"), of: EventTimeExprSchema, amount, unit }),
@@ -149,13 +158,10 @@ export type TimeExprClass = "clock_rel" | "event_rel" | "absolute" | "param";
 
 /** Classifies by the innermost anchor; a projection of `τ` stays clock-relative. */
 export function classifyTimeExpr(expr: TimeExpr): TimeExprClass {
+  if (isPeriodEdge(expr)) return classifyTimeExpr(expr.of);
   switch (expr.kind) {
     case "clock":
       return "clock_rel";
-    case "start_of_year":
-    case "end_of_year":
-    case "start_of_month":
-    case "end_of_month":
     case "shift":
       return classifyTimeExpr(expr.of);
     case "event_col":
@@ -214,8 +220,7 @@ export const endOfMonth = (value: string) => {
   return formatDate({ y, m, d: daysInMonth(y, m) });
 };
 export const startOfMonth = (value: string) => `${value.slice(0, 7)}-01`;
-export const startOfYear = (value: string) => `${value.slice(0, 4)}-01-01`;
-export const endOfYear = (value: string) => `${value.slice(0, 4)}-12-31`;
+const startOfYear = (value: string) => `${value.slice(0, 4)}-01-01`;
 
 /** Month points denote the month end; year points denote December 31. */
 export function pointToDate(value: string | number): string {
@@ -261,17 +266,14 @@ export function evalTimeExpr(
   ctx: TimeEvalContext,
   bound: "start" | "end" = "end",
 ): string {
+  if (isPeriodEdge(expr)) {
+    const { edge, grain } = periodEdge(expr.kind);
+    const of = evalTimeExpr(expr.of, ctx, "end");
+    return edge === "start" ? periodStart(of, grain) : periodEnd(of, grain);
+  }
   switch (expr.kind) {
     case "clock":
       return ctx.clock;
-    case "start_of_year":
-      return startOfYear(evalTimeExpr(expr.of, ctx, "end"));
-    case "end_of_year":
-      return endOfYear(evalTimeExpr(expr.of, ctx, "end"));
-    case "start_of_month":
-      return startOfMonth(evalTimeExpr(expr.of, ctx, "end"));
-    case "end_of_month":
-      return endOfMonth(evalTimeExpr(expr.of, ctx, "end"));
     case "shift":
       return shiftDate(evalTimeExpr(expr.of, ctx, bound), expr.amount, expr.unit);
     case "literal_date":
@@ -440,18 +442,26 @@ export function resolveClockPin(
 
 export function periodStart(value: string, grain: TimeGrain): string {
   switch (grain) {
+    // A wave is an irregular observation dated by its own day.
     case "day":
+    case "wave":
       return value;
     case "week":
       return shiftDate(value, -((new Date(value).getUTCDay() + 6) % 7), "day");
     case "month":
-    case "wave":
       return startOfMonth(value);
     case "quarter":
       return pointToStartDate(labelFor(value, "quarter"));
     case "year":
       return startOfYear(value);
   }
+}
+
+export function periodEnd(value: string, grain: PeriodGrain): string {
+  const start = periodStart(value, grain);
+  if (grain === "week") return shiftDate(start, 6, "day");
+  const months = { month: 1, quarter: 3, year: 12 }[grain];
+  return shiftDate(shiftDate(start, months, "month"), -1, "day");
 }
 
 /** DuckDB date_sub counts complete months, clipping anniversaries to the shorter month's last day. */

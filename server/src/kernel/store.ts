@@ -103,12 +103,40 @@ export interface AuditFilter {
   user_id?: string;
   action?: string;
   outcome?: "ok" | "error";
-  limit: number;
-  offset: number;
 }
 
 type Row = Record<string, unknown>;
 const text = (v: unknown) => (typeof v === "string" ? v : undefined);
+
+function auditScope(filter: AuditFilter): { where: string; args: string[] } {
+  const predicates = ["created_at >= ?"];
+  const args = [filter.since];
+  for (const key of ["user_id", "action", "outcome"] as const) {
+    const value = filter[key];
+    if (value !== undefined) {
+      predicates.push(`${key} = ?`);
+      args.push(value);
+    }
+  }
+  return { where: predicates.join(" AND "), args };
+}
+
+const auditEntry = (r: Row): AuditLogEntry => ({
+  id: Number(r.id),
+  user_id: String(r.user_id),
+  action: String(r.action),
+  ...(text(r.run_id) && { run_id: text(r.run_id) }),
+  ...(text(r.unit_id) && { unit_id: text(r.unit_id), unit_version: text(r.unit_version) }),
+  ...(text(r.publication_version) && { publication_version: text(r.publication_version) }),
+  sensitivity_tags: JSON.parse(String(r.sensitivity_tags_json)) as string[],
+  suppressed_cell_count: Number(r.suppressed_cell_count),
+  censored_count: Number(r.censored_count),
+  row_count: r.row_count === null || r.row_count === undefined ? null : Number(r.row_count),
+  outcome: r.outcome === "error" ? "error" : "ok",
+  error_code: text(r.error_code) ?? null,
+  duration_ms: r.duration_ms === null || r.duration_ms === undefined ? null : Number(r.duration_ms),
+  created_at: String(r.created_at),
+});
 
 function toArtifact(row: Row): KernelArtifactRecord {
   return {
@@ -379,17 +407,8 @@ export class KernelStore {
   }
 
   /** Audit aggregates over `[since, now]`, newest entries first; rows carry identifiers only. */
-  auditOverview(filter: AuditFilter): KernelAuditOverview {
-    const predicates = ["created_at >= ?"];
-    const args = [filter.since];
-    for (const key of ["user_id", "action", "outcome"] as const) {
-      const value = filter[key];
-      if (value !== undefined) {
-        predicates.push(`${key} = ?`);
-        args.push(value);
-      }
-    }
-    const where = predicates.join(" AND ");
+  auditOverview(filter: AuditFilter & { limit: number; offset: number }): KernelAuditOverview {
+    const { where, args } = auditScope(filter);
     const counts =
       "count(*) AS count, count(*) FILTER (WHERE outcome = 'error') AS errors, coalesce(round(avg(duration_ms)), 0) AS avg_duration_ms";
     const grouped = <K extends "user_id" | "action">(key: K) =>
@@ -416,27 +435,7 @@ export class KernelStore {
           `SELECT * FROM kernel_audit_log WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
         )
         .all(...args, filter.limit, filter.offset) as Row[]
-    ).map(
-      (r): AuditLogEntry => ({
-        id: Number(r.id),
-        user_id: String(r.user_id),
-        action: String(r.action),
-        ...(text(r.run_id) && { run_id: text(r.run_id) }),
-        ...(text(r.unit_id) && { unit_id: text(r.unit_id), unit_version: text(r.unit_version) }),
-        ...(text(r.publication_version) && {
-          publication_version: text(r.publication_version),
-        }),
-        sensitivity_tags: JSON.parse(String(r.sensitivity_tags_json)) as string[],
-        suppressed_cell_count: Number(r.suppressed_cell_count),
-        censored_count: Number(r.censored_count),
-        row_count: r.row_count === null || r.row_count === undefined ? null : Number(r.row_count),
-        outcome: r.outcome === "error" ? "error" : "ok",
-        error_code: text(r.error_code) ?? null,
-        duration_ms:
-          r.duration_ms === null || r.duration_ms === undefined ? null : Number(r.duration_ms),
-        created_at: String(r.created_at),
-      }),
-    );
+    ).map(auditEntry);
     return {
       overview: {
         count: Number(overview.count),
@@ -461,6 +460,17 @@ export class KernelStore {
       recent,
       recent_total: Number(overview.count),
     };
+  }
+
+  /** The newest `limit` entries of an audit scope and how many entries it holds in all. */
+  auditEntries(filter: AuditFilter, limit: number): { entries: AuditLogEntry[]; total: number } {
+    const { where, args } = auditScope(filter);
+    const rows = this.db
+      .prepare(
+        `SELECT *, count(*) OVER () AS scope_total FROM kernel_audit_log WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ?`,
+      )
+      .all(...args, limit) as Row[];
+    return { entries: rows.map(auditEntry), total: Number(rows[0]?.scope_total ?? 0) };
   }
 
   audit(entry: KernelAuditEntry): void {

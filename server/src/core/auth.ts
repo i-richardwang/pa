@@ -10,7 +10,7 @@ import { admin, jwt } from "better-auth/plugins";
 import { z } from "zod";
 import type { Config } from "../config.ts";
 import { PlatformError, UnauthorizedError } from "../platform/errors.ts";
-import type { GovernanceDirectory } from "../platform/governance.ts";
+import { type GovernanceDirectory, grantableBy } from "../platform/governance.ts";
 import type { Principal } from "../platform/principal.ts";
 import { migrateDatabase } from "../storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../storage/sqlite.ts";
@@ -63,6 +63,22 @@ function authOptions(config: Config, db: SqliteDatabase): Options {
     ],
   };
 }
+const CLIENT_LIMIT = 10_000;
+/** An authorization flow finishes within minutes; a client still tokenless after this is abandoned. */
+const CLIENT_GRACE_MS = 60 * 60 * 1000;
+
+/**
+ * Deletes self-registered clients past the grace window that hold no unexpired, unrevoked token,
+ * so a registration flood cannot keep the client table full forever.
+ */
+export function pruneAbandonedClients(db: SqliteDatabase, now: number): void {
+  const live = (table: string) =>
+    `SELECT 1 FROM ${table} t WHERE t.clientId = oauthClient.clientId AND t.revoked IS NULL AND t.expiresAt > ?2`;
+  db.prepare(
+    `DELETE FROM oauthClient WHERE userId IS NULL AND clientDiscoveryId IS NULL AND createdAt < ?1 AND NOT EXISTS (${live("oauthRefreshToken")}) AND NOT EXISTS (${live("oauthAccessToken")})`,
+  ).run(new Date(now - CLIENT_GRACE_MS).toISOString(), new Date(now).toISOString());
+}
+
 export type Auth = ReturnType<typeof betterAuth<ReturnType<typeof authOptions>>>;
 export type Accounts = { auth: Auth; db: SqliteDatabase };
 export async function openAuth(
@@ -93,11 +109,14 @@ export async function openAuth(
       const ip = request.headers.get("x-pa-peer-ip") ?? "unknown";
       const rate = registrations.get(ip) ?? { until: now + 60000, count: 0 };
       registrations.set(ip, rate);
-      if (
-        ++rate.count > 10 ||
-        pending + (db.prepare("SELECT count(*) AS n FROM oauthClient").get() as { n: number }).n >=
-          10000
-      )
+      const clients = () =>
+        pending + (db.prepare("SELECT count(*) AS n FROM oauthClient").get() as { n: number }).n;
+      const full = () => {
+        if (clients() < CLIENT_LIMIT) return false;
+        pruneAbandonedClients(db, now);
+        return clients() >= CLIENT_LIMIT;
+      };
+      if (++rate.count > 10 || full())
         return Response.json(
           { error: "temporarily_unavailable" },
           { status: 429, headers: { "Retry-After": "60" } },
@@ -144,17 +163,23 @@ export function effectiveGrant(
   row?: GrantRow,
 ) {
   const role = row?.role ?? (user.role === "admin" ? "admin" : "viewer");
-  const domains = governance.sensitiveDomains().map((d) => d.id);
+  const domains = governance.sensitiveDomains();
   const grant = AuthorizationGrantSchema.parse({
     role,
     orgScope: row ? JSON.parse(row.org_scope_json) : { kind: role === "admin" ? "all" : "scoped" },
     allowDrilldown: role === "admin" || (role === "analyst" && row?.allow_drilldown === 1),
-    sensitiveScopes: role === "admin" ? domains : row ? JSON.parse(row.sensitive_scopes_json) : [],
+    sensitiveScopes: row && role !== "admin" ? JSON.parse(row.sensitive_scopes_json) : [],
   });
+  const admin = grant.role === "admin";
   return {
     ...grant,
-    sensitiveScopes: grant.sensitiveScopes.filter((id) => domains.includes(id)),
-    implicit_all_sensitivities: role === "admin",
+    // Stored scopes are re-checked against the live policy, so a tightened `allowed_roles` revokes them.
+    sensitiveScopes: admin
+      ? domains.map((d) => d.id)
+      : grant.sensitiveScopes.filter((id) =>
+          domains.some((d) => d.id === id && grantableBy(d, grant.role)),
+        ),
+    implicit_all_sensitivities: admin,
   };
 }
 export function userAuthorization(

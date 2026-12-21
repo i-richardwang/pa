@@ -23,7 +23,7 @@ export function applySecurityHeaders(headers: Headers) {
   headers.set(
     "Cache-Control",
     headers.get("content-type")?.startsWith("text/event-stream")
-      ? "no-cache, no-transform"
+      ? "no-cache, no-store, no-transform"
       : "no-store",
   );
   headers.set("Referrer-Policy", "no-referrer");

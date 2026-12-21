@@ -53,6 +53,22 @@ function numericOf(cell: KernelCell | undefined): number | null {
   return cell.value;
 }
 
+interface TrendGroup {
+  id: string;
+  name: string;
+  hidden: boolean;
+}
+
+/**
+ * Identity of the group a dimension cell names: its typed value, or the row itself when the cell
+ * is hidden. Hidden cells all read alike, yet no two of them are known to be the same group.
+ */
+function groupIdOf(cell: KernelCell | undefined, rowIndex: number): string {
+  if (cell?.suppressed) return `row:${rowIndex}`;
+  const value = cell?.value ?? null;
+  return `${typeof value}:${value}`;
+}
+
 function labelOf(cell: KernelCell | undefined): string {
   if (cell?.suppressed) return "已隐藏";
   if (!cell || cell.value === null || cell.value === undefined) return "未分类";
@@ -248,51 +264,55 @@ function compileMultiClock(
   if (dims.length !== 1) return null;
   const dim = dims[0]!;
   const active = measures.find((m) => m.key === measureKey) ?? measures[0]!;
-  const seenGroups = new Set<string>();
-  const rawGroups: string[] = [];
+  const rawGroups = new Map<string, TrendGroup>();
   const latestByGroup = new Map<string, { clockPos: number; value: number }>();
-  for (const row of payload.rows) {
-    const name = labelOf(row[dim.key]);
-    if (!seenGroups.has(name)) {
-      seenGroups.add(name);
-      rawGroups.push(name);
-    }
+  for (let r = 0; r < payload.rows.length; r++) {
+    const row = payload.rows[r]!;
+    const id = groupIdOf(row[dim.key], r);
+    if (!rawGroups.has(id))
+      rawGroups.set(id, {
+        id,
+        name: labelOf(row[dim.key]),
+        hidden: !!row[dim.key]?.suppressed,
+      });
     const clk = row[clockKey]?.value;
     const cPos = typeof clk === "string" ? clockIndex.get(clk) : undefined;
     const val = numericOf(row[active.key]);
     if (cPos !== undefined && val !== null) {
-      const prev = latestByGroup.get(name);
-      if (!prev || cPos >= prev.clockPos) latestByGroup.set(name, { clockPos: cPos, value: val });
+      const prev = latestByGroup.get(id);
+      if (!prev || cPos >= prev.clockPos) latestByGroup.set(id, { clockPos: cPos, value: val });
     }
   }
-  if (rawGroups.length === 0) return null;
+  if (rawGroups.size === 0) return null;
 
+  const unordered = [...rawGroups.values()];
   const allGroups = dim.ordered_values?.length
-    ? rawGroups.toSorted(
-        (a, b) => orderRank(dim.ordered_values, a) - orderRank(dim.ordered_values, b),
+    ? unordered.toSorted(
+        (a, b) => orderRank(dim.ordered_values, a.name) - orderRank(dim.ordered_values, b.name),
       )
-    : rawGroups.length > MAX_TREND_SERIES
-      ? rawGroups.toSorted((a, b) => {
-          const va = latestByGroup.get(a)?.value ?? Number.NEGATIVE_INFINITY;
-          const vb = latestByGroup.get(b)?.value ?? Number.NEGATIVE_INFINITY;
+    : unordered.length > MAX_TREND_SERIES
+      ? unordered.toSorted((a, b) => {
+          const va = latestByGroup.get(a.id)?.value ?? Number.NEGATIVE_INFINITY;
+          const vb = latestByGroup.get(b.id)?.value ?? Number.NEGATIVE_INFINITY;
           if (va !== vb) return vb - va;
-          return a.localeCompare(b, "zh-CN");
+          return a.name.localeCompare(b.name, "zh-CN");
         })
-      : rawGroups;
+      : unordered;
 
+  // A crowded trend is picked by name, so only groups that have one of their own are offered.
   const crowded = allGroups.length > MAX_TREND_SERIES;
-  let groups: string[];
+  const named = allGroups.filter((g) => !g.hidden);
+  let groups: TrendGroup[];
   if (crowded) {
-    const picked = selectedSeries?.length
-      ? selectedSeries
-          .filter((name, i, arr) => seenGroups.has(name) && arr.indexOf(name) === i)
-          .slice(0, MAX_TREND_SERIES)
-      : [];
-    groups = picked.length > 0 ? picked : allGroups.slice(0, DEFAULT_TREND_SERIES);
+    const byName = new Map(named.map((g) => [g.name, g]));
+    const picked = [...new Set(selectedSeries)]
+      .flatMap((name) => byName.get(name) ?? [])
+      .slice(0, MAX_TREND_SERIES);
+    groups = picked.length > 0 ? picked : named.slice(0, DEFAULT_TREND_SERIES);
   } else {
     groups = allGroups;
   }
-  const groupIndex = new Map(groups.map((name, i) => [name, i]));
+  const groupIndex = new Map(groups.map((g, i) => [g.id, i]));
 
   const rows: ChartRow[] = clocks.map(() => ({}));
   const sourceRows: ChartSourceRow[] = clocks.map(() => ({ series: {} }));
@@ -302,7 +322,7 @@ function compileMultiClock(
     const row = payload.rows[r]!;
     const clk = row[clockKey]?.value;
     const cPos = typeof clk === "string" ? clockIndex.get(clk) : undefined;
-    const gPos = groupIndex.get(labelOf(row[dim.key]));
+    const gPos = groupIndex.get(groupIdOf(row[dim.key], r));
     if (cPos === undefined || gPos === undefined) continue;
     const key = `s${gPos}`;
     const val = numericOf(row[active.key]);
@@ -315,7 +335,7 @@ function compileMultiClock(
   }
   if (nonNull < 2 || populatedClocks.size < 2) return null;
 
-  const series: SeriesDef[] = groups.map((name, i) => ({
+  const series: SeriesDef[] = groups.map(({ name }, i) => ({
     key: `s${i}`,
     name,
     column: active.key,
@@ -328,7 +348,10 @@ function compileMultiClock(
     chart: cartesian(payload, "line", clocks, rows, sourceRows, series),
     measureOptions: measures.length > 1 ? measures : [],
     activeMeasureKey: active.key,
-    ...(crowded && { allSeriesNames: allGroups, selectedSeriesNames: groups }),
+    ...(crowded && {
+      allSeriesNames: named.map((g) => g.name),
+      selectedSeriesNames: groups.map((g) => g.name),
+    }),
   };
 }
 

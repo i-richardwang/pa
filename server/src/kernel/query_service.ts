@@ -39,6 +39,7 @@ import { toolSignal } from "./execution_signal.ts";
 import {
   type ArtifactRunResult,
   type CardResult,
+  DEFAULT_MAX_RESULT_ROWS,
   DEFAULT_RUN_TTL_MS,
   dimensionValuesInput,
   rerunCardInput,
@@ -102,6 +103,7 @@ export class QueryExecutionService {
   private readonly instance: DuckDBInstance;
   private readonly now: () => Date;
   private readonly runTtlMs: number;
+  private readonly maxResultRows: number;
   constructor(
     store: KernelStore,
     units: UnitRepository,
@@ -111,6 +113,7 @@ export class QueryExecutionService {
     instance: DuckDBInstance,
     now: () => Date,
     runTtlMs = DEFAULT_RUN_TTL_MS,
+    maxResultRows = DEFAULT_MAX_RESULT_ROWS,
   ) {
     this.store = store;
     this.units = units;
@@ -120,6 +123,7 @@ export class QueryExecutionService {
     this.instance = instance;
     this.now = now;
     this.runTtlMs = runTtlMs;
+    this.maxResultRows = maxResultRows;
   }
   getCrystalPayload(...args: Parameters<typeof this.views.getCrystalPayload>) {
     return this.views.getCrystalPayload(...args);
@@ -293,6 +297,7 @@ export class QueryExecutionService {
       manifest,
       params,
       require_aggregated: true,
+      max_rows: this.maxResultRows,
     });
     if (!run.ok) return rejected(run.diagnostics, unitAudit);
     const { result } = run;
@@ -375,8 +380,10 @@ export class QueryExecutionService {
 
   /**
    * Computes an exact DuckDB `group_by: []` benchmark row (true weighted rates, averages and
-   * deduplicated totals) ONLY when zero rows/cells could be dropped or suppressed by k-anonymity
-   * or strict-anonymous rules (provably immune to complementary disclosure).
+   * deduplicated totals). Under k-anonymity it is returned only when the grouped result showed
+   * every cell (nothing suppressed, no `limit`) over public group keys, so the total cannot be
+   * differenced against this result's own rows to recover a hidden cell. That is a heuristic gate,
+   * not a proof: overlap between groups and differencing across separate queries are not checked.
    */
   private async computeOverallRow(
     ctx: RequestContext,
@@ -441,7 +448,8 @@ export class QueryExecutionService {
       )
         return undefined;
       return rollup.result.rows[0];
-    } catch {
+    } catch (error) {
+      if (toolSignal.getStore()?.aborted) throw error;
       return undefined;
     }
   }
@@ -656,11 +664,6 @@ export class QueryExecutionService {
     const ordered = new Set<string>();
     for (const { id, spec, vis } of sources) {
       if (!spec || !vis || !Object.hasOwn(catalog.sources, id)) continue;
-      if (
-        vis.privacy_tier === "strict_anonymous" &&
-        !safeSliceDimensions(spec, vis).includes(input.column)
-      )
-        return [];
       const col = spec.columns[input.column];
       const colPolicy = vis.columns[input.column];
       if (
@@ -670,7 +673,9 @@ export class QueryExecutionService {
         colPolicy.pii ||
         col.identity ||
         (col.scalar !== "string" && col.scalar !== "boolean") ||
-        colPolicy.sensitivity.some((tag) => !granted.has(tag))
+        colPolicy.sensitivity.some((tag) => !granted.has(tag)) ||
+        (vis.privacy_tier === "strict_anonymous" &&
+          !safeSliceDimensions(spec, vis).includes(input.column))
       )
         continue;
       if (col.ordered_values?.length && vis.privacy_tier !== "strict_anonymous") {
@@ -679,7 +684,7 @@ export class QueryExecutionService {
       }
       const probe = spec;
       const time =
-        probe.role === "entity_event"
+        probe.role === "entity_event" || probe.role === "process_event"
           ? ({ mode: "all_history" } as const)
           : ({ mode: "latest_on_or_before", point: { kind: "clock" } } as const);
       const unit = parseUnit(

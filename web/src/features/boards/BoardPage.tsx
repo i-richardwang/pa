@@ -18,11 +18,11 @@ import {
   XIcon,
 } from "lucide-react";
 import { type FormEvent, type ReactElement, useEffect, useId, useMemo, useState } from "react";
+import { copyText } from "#/lib/clipboard";
 import { errorText } from "#/lib/errors";
 import {
   boardQueryOptions,
   orgDirectoryQueryOptions,
-  useArchiveBoardMutation,
   useCreateBoardMutation,
   useCloneFreezeBoardMutation,
   useBatchUpgradeBoardMutation,
@@ -64,6 +64,7 @@ import {
 } from "#/ui/index";
 import {
   type BoardViewport,
+  batchUpgradeToast,
   EMPTY_VIEWPORT,
   latestWatermarkOf,
   positionTile,
@@ -76,6 +77,7 @@ import {
   type TileInput,
   toTileInputs,
 } from "./board_model";
+import { ArchiveBoardDialog } from "./ArchiveBoardDialog";
 import { BoardTile, type TileActions } from "./BoardTile";
 import { DriftCompareSheet } from "./DriftCompareSheet";
 import { AddArtifactDialog, MarkdownTileDialog } from "./TileDialogs";
@@ -158,7 +160,7 @@ function BoardCanvas({
   const workspace = useQuery(workspaceQueryOptions);
   const update = useUpdateBoardMutation();
   const freeze = useFreezeBoardMutation();
-  const { mutate: archiveBoard, isPending: archiving } = useArchiveBoardMutation();
+  const [archiveOpen, setArchiveOpen] = useState(false);
   const clone = useCloneFreezeBoardMutation();
   const batch = useBatchUpgradeBoardMutation();
   const create = useCreateBoardMutation();
@@ -283,23 +285,13 @@ function BoardCanvas({
                 冻结为汇报
               </HeaderTextAction>
             ) : null}
-            <HeaderTextAction
-              disabled={archiving}
-              onClick={() =>
-                archiveBoard(board.id, {
-                  onSuccess: () => {
-                    toastManager.add({ type: "success", title: `已归档看板「${board.title}」` });
-                    onArchived();
-                  },
-                })
-              }
-            >
+            <HeaderTextAction onClick={() => setArchiveOpen(true)}>
               <ArchiveIcon aria-hidden="true" />
               归档
             </HeaderTextAction>
           </>
         ) : null,
-      [editable, board.preset, board.id, board.title, archiveBoard, archiving, onArchived],
+      [editable, board.preset],
     ),
   );
 
@@ -327,12 +319,13 @@ function BoardCanvas({
               size="xs"
               variant="tertiary"
               onClick={() =>
-                void navigator.clipboard
-                  .writeText(window.location.href)
-                  .then(
-                    () => toastManager.add({ type: "success", title: "分享链接已复制" }),
-                    failed,
-                  )
+                void copyText(window.location.href).then((copied) =>
+                  toastManager.add(
+                    copied
+                      ? { type: "success", title: "分享链接已复制" }
+                      : { type: "error", title: "无法写入剪贴板，请手动复制地址栏链接" },
+                  ),
+                )
               }
             >
               复制分享链接
@@ -394,14 +387,16 @@ function BoardCanvas({
         <DialogPopup>
           <DialogHeader>
             <DialogTitle>升级漂移视图</DialogTitle>
-            <DialogDescription>升级以下自有视图，共享来源由所有者处理。</DialogDescription>
+            <DialogDescription>
+              以下视图将升级到最新口径与数据版本；他人共享的视图会先复制为你的副本，原视图不受影响。
+            </DialogDescription>
           </DialogHeader>
           <DialogPanel>
             {board.tiles.map((t) =>
               t.kind === "artifact" && t.available && t.has_drift ? (
                 <p key={t.id}>
                   {t.artifact.title}
-                  {t.artifact.owner === "shared" ? " · 跳过" : ""}
+                  {t.artifact.owner === "shared" ? " · 复制后升级" : ""}
                 </p>
               ) : null,
             )}
@@ -414,10 +409,7 @@ function BoardCanvas({
                 batch.mutate(board.id, {
                   onSuccess: (r) => {
                     setUpgrading(false);
-                    toastManager.add({
-                      type: "success",
-                      title: `已升级 ${r.summary.upgraded} 张视图`,
-                    });
+                    toastManager.add(batchUpgradeToast(r));
                   },
                   onError: failed,
                 })
@@ -540,6 +532,11 @@ function BoardCanvas({
         }}
         open={markdown != null}
         pending={update.isPending}
+      />
+      <ArchiveBoardDialog
+        board={archiveOpen ? board : null}
+        onArchived={onArchived}
+        onClose={() => setArchiveOpen(false)}
       />
       <DriftCompareSheet
         boardId={board.id}

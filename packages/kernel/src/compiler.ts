@@ -21,9 +21,12 @@ import {
   primaryInput,
   renameNodeRefs,
 } from "./ir.ts";
+import { ISO_DATE_RE } from "./schema_primitives.ts";
 import type { SuppressionCondition } from "./suppression.ts";
 import {
+  isPeriodEdge,
   paramValueToDate,
+  periodEdge,
   pointToDate,
   pointToStartDate,
   type HorizonGuard,
@@ -47,14 +50,16 @@ import {
   type ScalarType,
 } from "./types.ts";
 
+/** A wave is an irregular observation identified by its own day, like a `day` period. */
 export function truncatePeriodSql(grain: TimeGrain, sql: string): string {
-  return grain === "day"
+  return grain === "day" || grain === "wave"
     ? `CAST(${sql} AS DATE)`
-    : `CAST(date_trunc('${grain === "wave" ? "month" : grain}', ${sql}) AS DATE)`;
+    : `CAST(date_trunc('${grain}', ${sql}) AS DATE)`;
 }
 
 export const MATURITY_COLUMN = "__is_mature";
 const CLOCK_CTE = "__clock_points";
+const CLOCK_EXACT = "__clock_exact";
 
 export interface CompiledStatement {
   sql: string;
@@ -150,6 +155,8 @@ class LocalBuilder {
 interface ExprScope {
   col: (name: string) => string;
   clock?: string;
+  /** SQL boolean: the clock point was given as an exact day rather than a month or coarser. */
+  clockExact?: string;
   scalars: (name: string) => ScalarType | undefined;
 }
 
@@ -189,18 +196,17 @@ class GraphCompiler {
   }
 
   time(t: TimeExpr, s: ExprScope, bound: "start" | "end" = "end"): string {
+    if (isPeriodEdge(t)) {
+      const { edge, grain } = periodEdge(t.kind);
+      const start = `date_trunc('${grain}', ${this.time(t.of, s, "end")})`;
+      return edge === "start"
+        ? `CAST(${start} AS DATE)`
+        : `CAST(${start} + INTERVAL 1 ${grain} - INTERVAL 1 DAY AS DATE)`;
+    }
     switch (t.kind) {
       case "clock":
         if (!s.clock) throw new Error("Clock-relative time compiled without a clock");
         return s.clock;
-      case "start_of_year":
-        return `CAST(date_trunc('year', ${this.time(t.of, s, "end")}) AS DATE)`;
-      case "end_of_year":
-        return `make_date(year(${this.time(t.of, s, "end")}), 12, 31)`;
-      case "start_of_month":
-        return `CAST(date_trunc('month', ${this.time(t.of, s, "end")}) AS DATE)`;
-      case "end_of_month":
-        return `last_day(${this.time(t.of, s, "end")})`;
       case "shift":
       case "shift_event":
         return `CAST(${this.time(t.of, s, bound)} + ${UNIT_FN[t.unit]}(${t.amount}) AS DATE)`;
@@ -216,12 +222,39 @@ class GraphCompiler {
     }
   }
 
+  /**
+   * Edge of the days a point denotes on a wave source: a day-precise point is that day, while a
+   * month or coarser point (a `2026-03` clock, month literal or month parameter) is its calendar
+   * month. Precision follows the innermost anchor, so a shifted month clock stays a month.
+   */
+  private waveEdge(
+    t: TimeExpr,
+    s: ExprScope,
+    edge: "start" | "end",
+    resolve: "start" | "end",
+  ): string {
+    let anchor = t;
+    while ("of" in anchor) anchor = anchor.of;
+    const point = this.time(t, s, resolve);
+    const exact =
+      anchor.kind === "clock"
+        ? s.clockExact
+        : anchor.kind === "param_ref"
+          ? String(this.defs.get(anchor.param)?.type === "date")
+          : String(anchor.kind === "literal_date");
+    if (exact === "true") return point;
+    const month =
+      edge === "start" ? `CAST(date_trunc('month', ${point}) AS DATE)` : `last_day(${point})`;
+    return exact === "false" ? month : `CASE WHEN ${exact} THEN ${point} ELSE ${month} END`;
+  }
+
   expr(e: Expr, s: ExprScope): string {
     const sub = (x: Expr) => this.expr(x, s);
     switch (e.kind) {
       case "lit":
         if (e.value === null) return "NULL";
-        if (e.scalar === "date") return `CAST(${this.b.bind(e.value)} AS DATE)`;
+        if (e.scalar === "date" || e.scalar === "timestamp")
+          return `CAST(${this.b.bind(e.value)} AS ${sqlType(e.scalar)})`;
         return this.b.bind(e.value);
       case "col":
         return s.col(e.name);
@@ -235,8 +268,14 @@ class GraphCompiler {
         if (e.op in ops) return `(${sub(e.left)} ${ops[e.op as keyof typeof ops]} ${sub(e.right)})`;
         const lt = exprScalar(e.left, s.scalars, this.defs);
         const rt = exprScalar(e.right, s.scalars, this.defs);
-        const hasDate = lt === "date" || rt === "date";
-        const side = (x: Expr) => (hasDate ? `CAST(${sub(x)} AS DATE)` : sub(x));
+        // Casting a timestamp operand to DATE would drop its time of day.
+        const cast =
+          lt === "timestamp" || rt === "timestamp"
+            ? "TIMESTAMP"
+            : lt === "date" || rt === "date"
+              ? "DATE"
+              : undefined;
+        const side = (x: Expr) => (cast ? `CAST(${sub(x)} AS ${cast})` : sub(x));
         return `(${side(e.left)} ${cmp[e.op as keyof typeof cmp]} ${side(e.right)})`;
       }
       case "unary":
@@ -262,9 +301,9 @@ class GraphCompiler {
       case "date_diff":
         return `date_sub('${e.unit}', CAST(${sub(e.from)} AS DATE), CAST(${sub(e.to)} AS DATE))`;
       case "date_trunc":
-        return truncatePeriodSql(e.unit, sub(e.arg));
+        return truncatePeriodSql(e.unit, `CAST(${sub(e.arg)} AS DATE)`);
       case "extract":
-        return `${e.part}(${sub(e.arg)})`;
+        return `${e.part}(CAST(${sub(e.arg)} AS DATE))`;
       case "time_eval":
         return this.time(e.time, s);
     }
@@ -314,20 +353,34 @@ class GraphCompiler {
     const src = plan.source;
     const table = tableSql(src.table_ref, (path) => this.b.bind(path));
     const clocked = plan.clock_relative;
+    const clock = clocked
+      ? { clock: `cp.${quoteIdent(CLOCK_POINT)}`, clockExact: `cp.${quoteIdent(CLOCK_EXACT)}` }
+      : {};
     const s: ExprScope = {
       col: (name) => `s.${quoteIdent(name)}`,
-      clock: clocked ? `cp.${quoteIdent(CLOCK_POINT)}` : undefined,
+      ...clock,
       scalars: (name) => own(src.columns, name)?.scalar,
     };
+    const wave = src.time_grain === "wave";
+    const lower = (t: TimeExpr, resolve: "start" | "end") =>
+      wave
+        ? this.waveEdge(t, s, "start", resolve)
+        : truncatePeriodSql(src.time_grain, this.time(t, s, resolve));
+    const upper = (t: TimeExpr, scope: ExprScope) =>
+      wave
+        ? this.waveEdge(t, scope, "end", "end")
+        : truncatePeriodSql(src.time_grain, this.time(t, scope, "end"));
     const tcol = truncatePeriodSql(src.time_grain, `s.${quoteIdent(src.time_column)}`);
     const where: string[] = [];
     let latestJoin = "";
     if (binding.mode === "at")
-      where.push(`${tcol} = ${truncatePeriodSql(src.time_grain, this.time(binding.point, s))}`);
-    else if (binding.mode === "during")
       where.push(
-        `${tcol} BETWEEN ${truncatePeriodSql(src.time_grain, this.time(binding.from, s, "start"))} AND ${truncatePeriodSql(src.time_grain, this.time(binding.to, s, "end"))}`,
+        wave
+          ? `${tcol} BETWEEN ${lower(binding.point, "end")} AND ${upper(binding.point, s)}`
+          : `${tcol} = ${upper(binding.point, s)}`,
       );
+    else if (binding.mode === "during")
+      where.push(`${tcol} BETWEEN ${lower(binding.from, "start")} AND ${upper(binding.to, s)}`);
     else if (binding.mode === "latest_on_or_before") {
       const prev = this.b;
       const anchorLocal = new LocalBuilder();
@@ -336,10 +389,10 @@ class GraphCompiler {
       const inner = truncatePeriodSql(src.time_grain, `s2.${quoteIdent(src.time_column)}`);
       const s2Scope: ExprScope = {
         col: (name) => `s2.${quoteIdent(name)}`,
-        clock: clocked ? `cp.${quoteIdent(CLOCK_POINT)}` : undefined,
+        ...clock,
         scalars: (name) => own(src.columns, name)?.scalar,
       };
-      const point = truncatePeriodSql(src.time_grain, this.time(binding.point, s2Scope));
+      const point = upper(binding.point, s2Scope);
       const defaultPred = src.default_predicate
         ? ` AND ${this.expr(src.default_predicate, s2Scope)}`
         : "";
@@ -885,7 +938,10 @@ class GraphCompiler {
 
   withClause(needed: Set<string>, extra?: () => string): string {
     const points = this.g.clock.points
-      .map((p) => `(CAST(${this.b.bind(p.date)} AS DATE), ${this.b.bind(p.label)})`)
+      .map(
+        (p) =>
+          `(CAST(${this.b.bind(p.date)} AS DATE), ${this.b.bind(p.label)}, ${ISO_DATE_RE.test(p.label)})`,
+      )
       .join(", ");
     const ctes: string[] = [];
     const emitted = new Map<string, string>();
@@ -927,7 +983,7 @@ class GraphCompiler {
     }
     if (extra) ctes.push(extra());
     const header = [
-      `${CLOCK_CTE}(${quoteIdent(CLOCK_POINT)}, ${quoteIdent(CLOCK_LABEL)}) AS (VALUES ${points})`,
+      `${CLOCK_CTE}(${quoteIdent(CLOCK_POINT)}, ${quoteIdent(CLOCK_LABEL)}, ${quoteIdent(CLOCK_EXACT)}) AS (VALUES ${points})`,
       ...this.helperCtes,
     ];
     return `WITH ${[...header, ...ctes].join(",\n")}\n`;

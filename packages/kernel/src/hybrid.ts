@@ -30,7 +30,12 @@ import {
   type UnitInvariant,
   type WindowExpr,
 } from "./ir.ts";
-import type { HorizonGuard, TimeBinding, TimeExpr } from "./temporal.ts";
+import {
+  PERIOD_EDGE_KINDS,
+  type HorizonGuard,
+  type TimeBinding,
+  type TimeExpr,
+} from "./temporal.ts";
 import { KernelError, own, type KernelDiagnostic, type QuantityKind } from "./types.ts";
 
 export type HybridExpr = string | Expr;
@@ -844,10 +849,7 @@ const formatLeaf = (e: Expr): HybridExpr =>
 
 const TIME_KINDS = new Set<string>([
   "clock",
-  "start_of_year",
-  "end_of_year",
-  "start_of_month",
-  "end_of_month",
+  ...PERIOD_EDGE_KINDS,
   "shift",
   "event_col",
   "shift_event",

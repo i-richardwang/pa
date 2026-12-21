@@ -5,6 +5,7 @@ import {
   pointToDate,
   type ClockPin,
   type ArtifactView,
+  type BoardBatchUpgrade,
   type BoardPreset,
   type BoardSummary,
   type BoardTileView,
@@ -19,6 +20,7 @@ import {
   type TileUpgrade,
 } from "@pa/kernel/protocol";
 import { z } from "zod";
+import { PlatformError } from "../platform/errors.ts";
 import { narrowPrincipal, type Principal } from "../platform/principal.ts";
 import { type SqliteDatabase, transaction } from "../storage/sqlite.ts";
 import { kernelErrors } from "./errors.ts";
@@ -547,17 +549,21 @@ export class KernelBoardService {
     this.applyUpgrades(principal, prepared.board, [prepared]);
     return prepared.describe();
   }
-  async batchUpgradeDrift(principal: Principal, boardId: string) {
+  /**
+   * Upgrades every drifted tile of the caller's board in one board revision. A view shared by
+   * someone else is copied before it is upgraded, and a tile whose upgraded card cannot run stays
+   * on its pins without holding back the others.
+   */
+  async batchUpgradeDrift(principal: Principal, boardId: string): Promise<BoardBatchUpgrade> {
     const board = this.owned(principal, boardId);
-    const current = await this.get(principal, boardId);
+    const drifted = (await this.get(principal, boardId)).tiles.flatMap((tile) =>
+      tile.kind === "artifact" && tile.available && tile.has_drift ? [tile] : [],
+    );
     const prepared = [];
-    for (const tile of current.tiles) {
-      if (
-        tile.kind === "artifact" &&
-        tile.available &&
-        tile.has_drift &&
-        tile.artifact.owner === "self"
-      )
+    const sources: string[] = [];
+    const failures: BoardBatchUpgrade["failures"] = [];
+    for (const tile of drifted) {
+      try {
         prepared.push(
           await this.prepareUpgrade(principal, {
             board_id: boardId,
@@ -565,11 +571,23 @@ export class KernelBoardService {
             target: "both",
           }),
         );
+        sources.push(tile.artifact.id);
+      } catch (error) {
+        if (!(error instanceof PlatformError)) throw error;
+        failures.push({ tile_id: tile.id, title: tile.artifact.title, message: error.message });
+      }
     }
     if (prepared.length) this.applyUpgrades(principal, board, prepared);
+    const tiles = await Promise.all(prepared.map((p) => p.describe()));
     return {
-      tiles: await Promise.all(prepared.map((p) => p.describe())),
-      summary: { upgraded: prepared.length, skipped: current.tiles.length - prepared.length },
+      tiles,
+      failures,
+      summary: {
+        drifted: drifted.length,
+        upgraded: tiles.length,
+        copied: tiles.filter((t, i) => t.artifact.id !== sources[i]).length,
+        skipped: failures.length,
+      },
     };
   }
   private applyUpgrades(

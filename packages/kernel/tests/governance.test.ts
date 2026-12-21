@@ -970,6 +970,18 @@ describe("select operator governance and execution", () => {
     const vals = res.result.rows.map((r) => Number(r.headcount?.value));
     assert.equal(vals.length, 3);
     assert.ok(vals[0]! >= vals[1]! && vals[1]! >= vals[2]!);
+
+    const capped = {
+      instance: fx.instance,
+      unit: u,
+      catalog: fx.catalog,
+      registry: new UnitRegistry(),
+      viewer: VIEWERS.all,
+      clock: { kind: "point", at: "2026-11" },
+      manifest: fx.manifest,
+    } as const;
+    expectCode(await executeUnit({ ...capped, max_rows: 2 }), "RESULT_TOO_LARGE", "out");
+    expectOk(await executeUnit({ ...capped, max_rows: 3 }));
   });
 });
 
