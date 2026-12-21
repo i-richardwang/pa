@@ -28,11 +28,13 @@ const crystallizedUnitTitle = "上海在职人数（验收积木）";
 const agentAnswerText = "已完成上海地区在职人数派生分析，并展示与官方全量口径的基线对比。";
 
 const MODEL_TOOLS = [
-  "analyze",
-  "crystallize",
-  "discover_workspace",
-  "manage_artifacts",
-  "show_crystal_card",
+  "board",
+  "catalog",
+  "certify_metric",
+  "define_metric",
+  "lookup",
+  "query",
+  "save_view",
 ];
 const APP_TOOLS = ["compare_baseline", "export_csv", "rerun_card"];
 
@@ -43,7 +45,7 @@ const readyCard = (scope) => scope.locator('article[aria-busy="false"]').first()
 
 /**
  * In-process OpenAI-compatible `/chat/completions` SSE server driving a deterministic
- * `discover_workspace` → `analyze(fork)` → `show_crystal_card` → final Chinese answer loop.
+ * `catalog` → `define_metric` → `query` → final Chinese answer loop.
  */
 async function startMockOpenAiServer() {
   let requestCount = 0;
@@ -82,7 +84,7 @@ async function startMockOpenAiServer() {
                   {
                     index: 0,
                     id: "call_discover",
-                    function: { name: "discover_workspace", arguments: "{}" },
+                    function: { name: "catalog", arguments: "{}" },
                   },
                 ],
               },
@@ -95,20 +97,33 @@ async function startMockOpenAiServer() {
     }
 
     if (toolMessages.length === 1) {
-      const forkArgs = {
-        mode: "fork",
-        parent_id: "active_headcount",
+      const definition = {
+        based_on: { unit_id: "active_headcount" },
         title: derivedCardTitle,
-        patches: [
+        steps: [
+          { id: "base", op: "scan", source: "employee_snapshot", time: "at(clock)" },
           {
-            kind: "insert_filter",
-            after: "base",
             id: "shanghai_only",
+            op: "filter",
+            from: "base",
             where: "work_location = '上海'",
             label: "仅保留工作地点为上海的员工",
           },
+          {
+            id: "by_org",
+            op: "aggregate",
+            from: "shanghai_only",
+            by: ["param(group_by)"],
+            measures: {
+              active_headcount: {
+                op: "count_distinct",
+                column: "employee_id",
+                title: "在职人数",
+                quantity: "stock",
+              },
+            },
+          },
         ],
-        clock: { kind: "latest" },
       };
       writeSse(res, [
         {
@@ -118,8 +133,8 @@ async function startMockOpenAiServer() {
                 tool_calls: [
                   {
                     index: 0,
-                    id: "call_fork",
-                    function: { name: "analyze", arguments: JSON.stringify(forkArgs) },
+                    id: "call_define",
+                    function: { name: "define_metric", arguments: JSON.stringify(definition) },
                   },
                 ],
               },
@@ -132,10 +147,10 @@ async function startMockOpenAiServer() {
     }
 
     if (toolMessages.length === 2) {
-      const analyzeResult = JSON.parse(String(toolMessages[1].content ?? "{}"));
+      const definitionResult = JSON.parse(String(toolMessages[1].content ?? "{}"));
       assert.ok(
-        typeof analyzeResult.run_id === "string" && analyzeResult.run_id.length > 0,
-        `Mock LLM expected analyze tool to return run_id, got: ${String(toolMessages[1].content).slice(0, 400)}`,
+        typeof definitionResult.metric_id === "string" && definitionResult.metric_id.length > 0,
+        `Mock LLM expected define_metric to return metric_id, got: ${String(toolMessages[1].content).slice(0, 400)}`,
       );
       writeSse(res, [
         {
@@ -147,8 +162,12 @@ async function startMockOpenAiServer() {
                     index: 0,
                     id: "call_show",
                     function: {
-                      name: "show_crystal_card",
-                      arguments: JSON.stringify({ run_id: analyzeResult.run_id }),
+                      name: "query",
+                      arguments: JSON.stringify({
+                        metrics: [definitionResult.metric_id],
+                        limit: 5,
+                        compare_to: "mom",
+                      }),
                     },
                   },
                 ],
@@ -268,7 +287,7 @@ async function verifyUnitsStudioAndDrilldown(page) {
   await page.getByText("员工月末快照").first().waitFor();
 }
 
-async function verifyAgentForkBaselineAndCrystallize(page, baseURL) {
+async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   const anonymous = await fetch(`${baseURL}/api/agent/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -289,6 +308,7 @@ async function verifyAgentForkBaselineAndCrystallize(page, baseURL) {
   await derivedCard.getByRole("heading", { name: derivedCardTitle }).waitFor();
   await derivedCard.locator('[data-trust="derived"]').waitFor();
 
+  await derivedCard.getByRole("region", { name: "环比" }).locator("[data-delta]").first().waitFor();
   // Compare derived card against its certified baseline and verify real delta rows render.
   await button(derivedCard, "对比官方基线").click();
   const baselinePanel = derivedCard.locator('[data-baseline="panel"]');
@@ -856,15 +876,7 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
   await viewer.waitForURL(/\/login\?redirect=/);
 }
 
-async function verifyMcpAndWidget(page, baseURL, apiKey) {
-  const anonymous = await fetch(`${baseURL}/mcp`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-  });
-  assert.equal(anonymous.status, 401);
-  assert.match(anonymous.headers.get("www-authenticate") ?? "", /resource_metadata/);
-
+async function mcpClient(baseURL, apiKey) {
   let id = 0;
   const mcpCall = async (method, params = {}) => {
     const res = await fetch(`${baseURL}/mcp`, {
@@ -888,6 +900,19 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
     clientInfo: { name: "acceptance", version: "1.0.0" },
   });
 
+  return mcpCall;
+}
+
+async function verifyMcpAndWidget(page, baseURL, apiKey, sliceCall) {
+  const anonymous = await fetch(`${baseURL}/mcp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  });
+  assert.equal(anonymous.status, 401);
+  assert.match(anonymous.headers.get("www-authenticate") ?? "", /resource_metadata/);
+
+  const mcpCall = await mcpClient(baseURL, apiKey);
   const { tools } = (await mcpCall("tools/list")).result;
   const visibility = (tool) => tool._meta?.ui?.visibility ?? ["model"];
   assert.equal(
@@ -911,16 +936,16 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
   );
 
   const analyzed = await mcpCall("tools/call", {
-    name: "analyze",
+    name: "query",
     arguments: {
-      mode: "view",
       metrics: [{ unit_id: "active_headcount" }],
       clock: { kind: "latest" },
+      compare_to: "mom",
     },
   });
   assert.equal(analyzed.result.structuredContent.trust_badge, "certified");
   const runId = analyzed.result.structuredContent?.run_id;
-  assert.ok(runId, `MCP analyze should return run_id: ${JSON.stringify(analyzed).slice(0, 600)}`);
+  assert.ok(runId, `MCP query should return run_id: ${JSON.stringify(analyzed).slice(0, 600)}`);
 
   // Calling removed inspect_records must be rejected.
   const inspectAttempt = await mcpCall("tools/call", {
@@ -932,19 +957,29 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
     "inspect_records call on /mcp must be rejected",
   );
 
-  const shown = await mcpCall("tools/call", {
-    name: "show_crystal_card",
-    arguments: { run_id: runId },
+  const shown = analyzed;
+  const silent = await mcpCall("tools/call", {
+    name: "query",
+    arguments: { from: runId, present: false },
   });
+  assert.deepEqual(silent.result._meta, { suppressed_card: true });
+  const comparison = shown.result._meta.payload.comparison;
+  assert.equal(comparison.kind, "mom");
+  assert.ok(comparison.deltas.length);
+  assert.equal(
+    silent.result.structuredContent.comparison.reference_run_id,
+    comparison.reference_run_id,
+  );
+  assert.equal("measure_title" in silent.result.structuredContent.comparison.deltas[0], false);
   const widgetToken = shown.result._meta?.widget_token;
   assert.equal(shown.result._meta.payload.run_id, runId);
   assert.ok(
     typeof widgetToken === "string" && widgetToken.length > 0,
-    "show_crystal_card must deliver _meta.widget_token",
+    "query must deliver _meta.widget_token",
   );
   assert.ok(
-    !JSON.stringify(shown.result.content).includes('"rows"'),
-    "Card rows stay in private _meta, out of model-visible content",
+    !JSON.stringify(shown.result.content).includes("hybrid_unit"),
+    "Expert steps stay in private _meta, out of model-visible content",
   );
   assert.ok(
     !JSON.stringify(shown.result.structuredContent).includes(widgetToken) &&
@@ -1007,6 +1042,12 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
     route.fulfill({ contentType: "text/html", body: crystalHtml }),
   );
   await page.goto("/test-widget-host");
+  const reruns = [];
+  await page.exposeFunction("rerunWidgetCard", async (args) => {
+    const { result } = await sliceCall("tools/call", { name: "rerun_card", arguments: args });
+    reruns.push({ args, meta: result._meta });
+    return result;
+  });
   await page.evaluate(
     ({ meta, exportedMeta }) => {
       window.__widgetToolCalls = [];
@@ -1014,7 +1055,7 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
       frame.title = "crystal";
       frame.style.width = "720px";
       frame.style.height = "560px";
-      addEventListener("message", (e) => {
+      addEventListener("message", async (e) => {
         if (e.source !== frame.contentWindow || e.origin !== location.origin) return;
         const send = (msg) => e.source.postMessage({ jsonrpc: "2.0", ...msg }, e.origin);
         if (e.data.method === "ui/initialize") {
@@ -1031,7 +1072,9 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
           send({ method: "ui/notifications/tool-result", params: { content: [], _meta: meta } });
         } else if (e.data.method === "tools/call") {
           window.__widgetToolCalls.push(e.data.params);
-          if (e.data.params?.name === "export_csv") {
+          if (e.data.params?.name === "rerun_card") {
+            send({ id: e.data.id, result: await window.rerunWidgetCard(e.data.params.arguments) });
+          } else if (e.data.params?.name === "export_csv") {
             send({
               id: e.data.id,
               result: { content: [], _meta: exportedMeta },
@@ -1046,6 +1089,7 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
   );
   const widget = page.frameLocator('iframe[title="crystal"]');
   await widget.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
+  await widget.getByRole("region", { name: "环比" }).locator("[data-delta]").first().waitFor();
   await button(widget, "表格").click();
   await widget.locator("tbody tr").first().waitFor();
   assert.equal(
@@ -1060,6 +1104,91 @@ async function verifyMcpAndWidget(page, baseURL, apiKey) {
   assert.equal(calls.length, 1);
   assert.equal(calls[0].name, "export_csv");
   assert.equal(calls[0].arguments.widget_token, widgetToken);
+  const showCard = (meta) =>
+    page.evaluate(
+      (meta) =>
+        document.querySelector("iframe").contentWindow.postMessage(
+          {
+            jsonrpc: "2.0",
+            method: "ui/notifications/tool-result",
+            params: { content: [], _meta: meta },
+          },
+          location.origin,
+        ),
+      meta,
+    );
+  const queryCard = async (input) => {
+    const { result } = await sliceCall("tools/call", {
+      name: "query",
+      arguments: { metrics: ["active_headcount"], ...input },
+    });
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    await showCard(result._meta);
+    return result._meta;
+  };
+  const sliced = await queryCard({
+    group_by: ["job_level_band"],
+    filters: [{ column: "organization_name", value: "产品与技术事业部" }],
+  });
+  const remove = widget.getByRole("button", { name: /移除筛选/ });
+  await remove.click();
+  await remove.waitFor({ state: "detached" });
+  const group = widget.getByRole("button", { name: /分组维度/ });
+  await group.click();
+  const picker = widget.getByRole("dialog", { name: "选择分组维度" });
+  await picker.getByRole("button", { name: "organization_name", exact: true }).click();
+  await widget.getByRole("button", { name: /分组维度.*事业部/ }).click();
+  await picker.getByRole("button", { name: "整体（不分组）" }).click();
+  await widget.getByRole("button", { name: /分组维度.*整体/ }).waitFor();
+  assert.equal(reruns.length, 3);
+  for (const [i, edit] of [
+    { filters: [] },
+    { group_by: ["organization_name"] },
+    { group_by: [] },
+  ].entries()) {
+    const previous = i === 0 ? sliced : reruns[i - 1].meta;
+    assert.deepEqual(reruns[i].args, {
+      run_id: previous.payload.run_id,
+      widget_token: previous.widget_token,
+      ...edit,
+    });
+  }
+  assert.equal(reruns[2].meta.payload.rows.length, 1);
+  const ascending = await queryCard({ sort: "active_headcount" });
+  const labels = widget.locator("tbody tr td:first-child");
+  await labels.first().waitFor();
+  const orgs = ascending.payload.rows.map((r) => r.organization_name.value);
+  assert.deepEqual(await labels.allTextContents(), orgs);
+  await button(widget, "图表").click();
+  await widget.locator('[data-stage="chart"]').waitFor();
+  assert.deepEqual(await labels.allTextContents(), [...orgs, "合计"]);
+  await button(widget, "表格").click();
+  const secondary = await queryCard({
+    metrics: ["active_headcount", "ytd_voluntary_turnover_rate"],
+    sort: "-voluntary_turnover_rate",
+  });
+  await widget
+    .locator("thead")
+    .getByText(/主动离职率/)
+    .waitFor();
+  assert.deepEqual(
+    await labels.allTextContents(),
+    secondary.payload.rows.map((r) => r.organization_name.value),
+  );
+  const top = await queryCard({ sort: "-active_headcount", limit: 1 });
+  await widget
+    .locator("thead")
+    .getByText(/主动离职率/)
+    .waitFor({ state: "detached" });
+  await widget
+    .locator("tfoot td")
+    .nth(1)
+    .getByText(top.payload.overall_row.active_headcount.value.toLocaleString("en-US"))
+    .waitFor();
+  assert.equal(await labels.count(), 1);
+  await showCard(silent.result._meta);
+  await widget.getByText("中间查询已完成（静默模式，未展开卡片）").waitFor();
+  assert.equal(await widget.getByRole("alert").count(), 0);
 }
 
 /** Copies the source demo publication into an isolated versioned directory so E2E can atomically publish v2. */
@@ -1134,8 +1263,31 @@ async function publishRevisedVintage({ semanticDir, versionsDir, v1, manifest })
   return v2;
 }
 
-async function verifyMultiVintageDriftAndUpgrade(page, report, publication) {
+async function verifyMultiVintageDriftAndUpgrade(page, report, publication, mcpCall) {
+  const call = async (name, args) => {
+    const response = await mcpCall("tools/call", { name, arguments: args });
+    assert.ok(response.result?.structuredContent, JSON.stringify(response).slice(0, 500));
+    return response.result.structuredContent;
+  };
+  const plan = await call("query", {
+    from: "headcount_plan_overview",
+    clock: "2026-11",
+    present: false,
+  });
+  const snapshot = await call("save_view", {
+    run_id: plan.run_id,
+    intent: "snapshot",
+    title: "编制计划版本核验",
+  });
   const v2 = await publishRevisedVintage(publication);
+  const current = await call("query", { from: snapshot.view_id, compare_to: "latest" });
+  assert.equal(current.publication_version, v2);
+  assert.equal(current.comparison.reference_publication_version, plan.publication_version);
+  const delta = current.comparison.deltas.find(
+    (d) => d.measure_key === "planned_headcount" && d.key_values.department_id === "engineering",
+  );
+  assert.deepEqual([delta.current_value, delta.reference_value, delta.diff], [647, 637, 10]);
+  await call("save_view", { action: "archive", view_id: snapshot.view_id });
 
   await page.goto(`/boards/${report.id}`);
   const gapTile = page.getByRole("region", { name: "编制缺口（定稿）" });
@@ -1255,6 +1407,8 @@ async function main() {
     cli("create_user", adminEmail, "验收管理员", "admin");
     const [dashboardId, reportId] = cli("seed_demo", adminEmail).trim().split("\n").slice(-2);
     const apiKey = cli("issue_key", adminEmail, "acceptance-mcp").trim();
+    const sliceKey = cli("issue_key", adminEmail, "acceptance-widget-slices").trim();
+    const driftKey = cli("issue_key", adminEmail, "acceptance-drift").trim();
     const dashboard = { id: dashboardId, title: "演示经营看板 · 人员分析" };
     const report = { id: reportId, title: "演示定稿汇报 · 组织健康" };
 
@@ -1317,8 +1471,10 @@ async function main() {
       "✓ 积木库 → 工作台: certified run, CSV export, mandatory real-name drilldown & 3-pin save",
     );
 
-    await verifyAgentForkBaselineAndCrystallize(admin, baseURL);
-    console.log("✓ Web Agent SSE → fork → baseline delta comparison → crystallize → /units");
+    await verifyAgentDefinitionBaselineAndCrystallize(admin, baseURL);
+    console.log(
+      "✓ Web Agent SSE → define_metric → query → baseline delta comparison → crystallize → /units",
+    );
 
     await verifyDeterministicCapsulesAndTrend(admin, mockLlm);
     console.log(
@@ -1347,12 +1503,17 @@ async function main() {
       "✓ 系统管理: self-protection, restricted_detail role gating, governance, terms, audit, scoped viewer & live ban",
     );
 
-    await verifyMcpAndWidget(admin, baseURL, apiKey);
+    await verifyMcpAndWidget(admin, baseURL, apiKey, await mcpClient(baseURL, sliceKey));
     console.log(
       "✓ Unified /mcp: no inspect_records, cryptographic widget_token, rerun token minting & widget token relay",
     );
 
-    await verifyMultiVintageDriftAndUpgrade(admin, report, publication);
+    await verifyMultiVintageDriftAndUpgrade(
+      admin,
+      report,
+      publication,
+      await mcpClient(baseURL, driftKey),
+    );
     console.log(
       "✓ Multi-vintage publication switch: drift detection, numeric delta sheet, single-tile upgrade & reload isolation",
     );

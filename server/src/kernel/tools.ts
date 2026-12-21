@@ -7,18 +7,20 @@ import {
   type DescribedKernelError,
 } from "./errors.ts";
 import {
-  assertionInput,
-  viewArgs,
   viewSliceArgs,
   clockInput,
-  liftParamInput,
-  relativeClockInput,
+  saveViewInput,
+  certifyInput,
   type KernelService,
 } from "./service.ts";
+import { catalogInput, lookupInput, type CatalogDeps } from "./discovery.ts";
+import { defineInput } from "./metric_definition.ts";
+import { queryInput } from "./query.ts";
+import { formatQueryForAgent } from "./agent_format.ts";
+import { boardInput } from "./board_actions.ts";
 
-/** System instructions shared verbatim by every agent consumer of the kernel tools. */
 export const KERNEL_AGENT_INSTRUCTIONS =
-  "先调用 discover_workspace 获取当前账号可见的数据源、认证口径、official_views 与协议说明，再用 analyze 按 view_id 或 metrics 运行视图（view）、运行认证口径（certified）、基于认证口径派生（fork）或自由组合（compose）。只依据工具返回的结果与叙述作答，绝不编数，也绝不对多行原始结果做人工心算（同比、环比、差值与增长率须在分析图内算完）。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。用 show_crystal_card 展示结果；逐人记录只在授权卡片内下钻查看。";
+  "先调用 catalog 查看当前账号可见的目录。需要字段、配方、视图、看板或运行步骤时用 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。改变计算逻辑才用 define_metric，派生时基于展开配方保留未改动步骤 ID。统一用 query 求值、切片、趋势与展示卡片，中间查询用 present:false。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。<suppressed> 表示遮蔽，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
 
 export const CRYSTAL_CARD_URI = "ui://pa/crystal.html";
 
@@ -37,13 +39,20 @@ export interface KernelToolAnnotations {
  * the card UI and is the only channel for full cards and aggregate CSV content.
  */
 export type KernelToolOutcome =
-  | { ok: true; structured: Record<string, unknown>; text: string; payload?: unknown }
+  | {
+      ok: true;
+      structured: Record<string, unknown>;
+      text: string;
+      payload?: unknown;
+      referencedRuns?: string[];
+    }
   | { ok: false; error: DescribedKernelError };
 
 export interface KernelTool<I extends z.ZodObject = z.ZodObject> {
   readonly name: string;
   readonly title: string;
   readonly description: string;
+  readonly adminOnly?: boolean;
   readonly visibility: KernelToolVisibility;
   readonly annotations: KernelToolAnnotations;
   readonly inputSchema: I;
@@ -59,99 +68,15 @@ export interface KernelTool<I extends z.ZodObject = z.ZodObject> {
 
 export interface KernelToolSurface {
   readonly instructions: string;
-  readonly allTools: readonly KernelTool[];
-  readonly modelTools: readonly KernelTool[];
+  modelToolsFor(principal: Principal): readonly KernelTool[];
   readonly appTools: readonly KernelTool[];
 }
 
-const ident = z.string().regex(/^[a-z][a-z0-9_]*$/);
 const jsonObject = z.record(z.string(), z.unknown());
 const jsonText = z.union([jsonObject, z.string()]);
 const runIdArgs = z.strictObject({ run_id: z.string().min(1) });
 const trustBadge = z.enum(["certified", "derived", "draft"]);
 
-const discoverArgs = z.strictObject({
-  search: z
-    .string()
-    .max(200)
-    .optional()
-    .describe("按标题或 ID 过滤数据源、认证口径、官方视图和制品"),
-  include_instructions: z.boolean().optional().describe("是否返回协议与治理说明，默认返回"),
-});
-const analyzeArgs = z
-  .strictObject({
-    mode: z.enum(["certified", "fork", "compose", "view"]),
-    ...viewArgs,
-    unit_id: ident.optional().describe("certified：认证单元 ID"),
-    version: z.string().optional().describe("certified：版本，缺省为最新"),
-    parent_id: ident.optional().describe("fork：父认证单元 ID"),
-    parent_version: z.string().optional(),
-    patches: z
-      .union([z.array(jsonObject), z.string()])
-      .optional()
-      .describe("fork：Strict-Op Hybrid 补丁数组（推荐直接传 JSON 数组）"),
-    title: z
-      .string()
-      .max(200)
-      .optional()
-      .describe("可选：分析标题（fork 用于派生标题；compose 也可写在 query.title 内）"),
-    query: jsonText
-      .optional()
-      .describe(
-        "compose：Strict-Op Hybrid 分析单元对象 { title, steps, output? }（推荐直接传 JSON 对象）",
-      ),
-    clock: clockInput.optional().describe("view 可省略并沿用视图时钟或最新时点，其他模式必填"),
-    params: jsonText.optional().describe("参数取值对象，键为参数名（推荐直接传 JSON 对象）"),
-  })
-  .refine((input) => input.mode === "view" || input.clock !== undefined, {
-    path: ["clock"],
-    message: "该模式须指定观察时钟",
-  });
-const crystallizeArgs = z.strictObject({
-  run_id: z.string().optional().describe("已运行结果的 run_id，与 query 二选一"),
-  query: jsonText.optional().describe("Strict-Op Hybrid 草稿单元对象，与 run_id 二选一"),
-  id: ident.describe("认证单元标识符（小写 snake_case）"),
-  title: z.string().min(1).max(200).describe("认证单元中文标题"),
-  domain: z.string().trim().min(1).max(60).optional().describe("可选：所属业务域中文名"),
-  description: z.string().max(2000).optional(),
-  version: z.string().min(1).max(40).describe("版本号，如 1"),
-  lift_params: z.array(liftParamInput).optional().describe("可选：提升为参数的字面量列表"),
-  assertions: z
-    .array(assertionInput)
-    .min(1)
-    .describe("回归断言列表（至少 1 条）；多行结果须用 row_where 定位目标行"),
-  validation_clock: clockInput,
-  sample_params: jsonObject.optional(),
-});
-const manageArgs = z.strictObject({
-  action: z.enum(["save", "list", "get", "check_drift", "run", "archive"]),
-  run_id: z.string().optional().describe("save：要保存的 run_id"),
-  artifact_id: z.string().optional().describe("get / check_drift / run / archive：制品 ID"),
-  title: z.string().max(200).optional(),
-  description: z.string().max(2000).optional(),
-  visibility: z.enum(["private", "shared"]).optional(),
-  logic_mode: z.enum(["pinned", "follow"]).optional().describe("口径锁定：固定版本或跟随最新"),
-  vintage_mode: z.enum(["pinned", "latest"]).optional().describe("数据版本锁定"),
-  clock_mode: z.enum(["fixed", "relative"]).optional().describe("观察时钟锁定"),
-  relative_clock: relativeClockInput.optional(),
-  pin_mode: z
-    .enum(["pinned", "latest"])
-    .optional()
-    .describe("run：pinned 按各项锁定重跑；latest 将口径与数据版本都切到最新"),
-  logic_override: z
-    .enum(["pinned", "latest"])
-    .optional()
-    .describe("run：单独覆盖口径锁定，优先于 pin_mode"),
-  vintage_override: z
-    .enum(["pinned", "latest"])
-    .optional()
-    .describe("run：单独覆盖数据版本锁定；pinned 在锁定的历史版本上重放"),
-  clock_override: z
-    .enum(["fixed", "relative"])
-    .optional()
-    .describe("run：单独覆盖观察时钟；relative 按所选数据版本的水位解析"),
-  search: z.string().max(200).optional(),
-});
 const rerunArgs = z.strictObject({
   ...viewSliceArgs,
   run_id: z.string().min(1),
@@ -159,7 +84,7 @@ const rerunArgs = z.strictObject({
   params: jsonText.optional().describe("要覆盖的参数取值，未提及的参数沿用原结果"),
 });
 
-const analyzeOutput = z.looseObject({
+const queryOutput = z.looseObject({
   ok: z.literal(true),
   run_id: z.string(),
   trust_badge: trustBadge,
@@ -230,91 +155,131 @@ function defineTool<I extends z.ZodObject>(
 }
 
 /** The single tool membrane over `KernelService`; transports and agents only map it. */
-export function createKernelToolSurface(service: KernelService): KernelToolSurface {
-  const allTools: KernelTool[] = [
+export type SurfaceDeps = KernelService | ({ kernel: KernelService } & CatalogDeps);
+export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurface {
+  const deps = "kernel" in inputDeps ? inputDeps : { kernel: inputDeps };
+  const { kernel: service, boards } = deps;
+  const modelTools: KernelTool[] = [
     defineTool({
-      name: "discover_workspace",
-      title: "查看分析工作区",
+      name: "catalog",
+      title: "浏览目录",
       description:
-        "返回当前账号可见的数据源与字段、发布版本与水位、认证口径（含 domain、primary_measure、参数与节点 ID）、官方视图 official_views、已保存制品及其漂移状态，以及 Strict-Op Hybrid 协议与治理说明。分析前先调用。",
+        "无参返回可见指标、视图、数据源和术语。inspect 按需查看详情，metrics 配 unfold 展开配方，run_id 查看专家步骤，include_guide 获取语法。",
       visibility: "model",
       annotations: annotations(true),
-      inputSchema: discoverArgs,
-      outputSchema: z.looseObject({
-        publication_version: z.string(),
-        official_views: z.array(jsonObject),
-      }),
-      run: async (principal, input) => replied(await service.discoverWorkspace(principal, input)),
-    }),
-    defineTool({
-      name: "analyze",
-      title: "运行分析",
-      description:
-        "mode=view 传官方或保存的 view_id 或 metrics 数组，可用 group_by 与 filters 切片，全部认证指标组合仍为认证。mode=certified 运行认证口径；mode=fork 以补丁派生认证口径并返回与官方口径的差异；mode=compose 运行 Strict-Op Hybrid 草稿。结果均为聚合数据，最多内联 200 行，完整结果用 show_crystal_card 展示。",
-      visibility: "model",
-      annotations: annotations(false),
-      inputSchema: analyzeArgs,
-      outputSchema: analyzeOutput,
-      run: async (principal, input) => {
-        const result = await service.analyze(principal, input);
-        return result.ok ? replied(result) : diagnosed(result.diagnostics);
-      },
-    }),
-    defineTool({
-      name: "crystallize",
-      title: "认证为官方口径",
-      description:
-        "管理员将草稿或派生结果提升为不可变的认证单元：把字面量提升为参数，静态校验后逐条运行回归断言，任一断言失败即拒绝认证。",
-      visibility: "model",
-      annotations: annotations(false),
-      inputSchema: crystallizeArgs,
-      outputSchema: z.looseObject({
-        ok: z.literal(true),
-        unit_id: z.string(),
-        version: z.string(),
-      }),
-      run: async (principal, input) => {
-        const result = await service.crystallize(principal, input);
-        return result.ok ? replied(result) : diagnosed(result.diagnostics);
-      },
-    }),
-    defineTool({
-      name: "manage_artifacts",
-      title: "管理分析制品",
-      description:
-        "save 以口径、数据版本、观察时钟三项独立锁定保存结果；list / get 查看可见制品；check_drift 分别报告口径漂移与数据版本漂移；run 默认按每项锁定各自的模式重跑（历史数据版本原样重放），可用 pin_mode 或逐项 override 切换；archive 由所有者归档。",
-      visibility: "model",
-      annotations: annotations(false, true),
-      inputSchema: manageArgs,
+      inputSchema: catalogInput,
       outputSchema: z.looseObject({}),
-      run: async (principal, input) => {
-        const { action, ...rest } = input;
-        const args = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined));
-        const result = await service.manageArtifacts(principal, { action, ...args });
-        if ("ok" in result && result.ok === false) return diagnosed(result.diagnostics);
-        return replied(result);
-      },
-    }),
-    defineTool({
-      name: "show_crystal_card",
-      title: "展示分析卡片",
-      description:
-        "在卡片中展示一次 analyze 结果，包含可信等级、差异说明、数据水位、视图指标公式、筛选条件与口径说明。",
-      visibility: "model",
-      annotations: annotations(true),
-      inputSchema: runIdArgs,
-      outputSchema: cardOutput,
-      card: { resourceUri: CRYSTAL_CARD_URI, invoking: "正在打开卡片", invoked: "卡片已就绪" },
-      run: async (principal, { run_id }) => {
-        const payload = await service.getCrystalPayload(principal, run_id);
+      run: async (p, input) => {
+        const result =
+          input.inspect ||
+          (input.include_guide && input.search === undefined && input.domain === undefined)
+            ? await service.inspectCatalog(p, input, deps)
+            : await service.browseCatalog(p, input, deps);
         return {
-          ok: true,
-          structured: cardSummary(payload),
-          text: "卡片已就绪。",
-          payload,
+          ...replied(result),
+          ...(input.inspect?.run_id && { referencedRuns: [input.inspect.run_id] }),
         };
       },
     }),
+    defineTool({
+      name: "lookup",
+      title: "查找组织与维度取值",
+      description: "在账号授权范围内查找组织、部门和合法筛选值，可用 search 过滤。",
+      visibility: "model",
+      annotations: annotations(true),
+      inputSchema: lookupInput,
+      outputSchema: z.looseObject({}),
+      run: async (p, input) => replied(await service.lookupEntities(p, input)),
+    }),
+    defineTool({
+      name: "define_metric",
+      title: "定义个人指标",
+      description:
+        "静态编译 Strict-Op Hybrid steps 并发布个人草稿。based_on 指定官方父指标以生成派生及差异。传已有个人 metric_id 可新增版本。",
+      visibility: "model",
+      annotations: annotations(false),
+      inputSchema: defineInput,
+      outputSchema: z.looseObject({ metric_id: z.string(), version: z.string() }),
+      run: async (p, input) => {
+        const result = await service.defineMetric(p, input);
+        return result.ok ? replied(result) : diagnosed(result.diagnostics);
+      },
+    }),
+    defineTool({
+      name: "query",
+      title: "查询并展示分析卡片",
+      description:
+        "用 metrics 或 from 求值。支持分组、筛选、排序、Top N、对照，filters 默认 eq。差值为当前减参照。模型内联最多 200 行。",
+      visibility: "model",
+      annotations: annotations(true),
+      inputSchema: queryInput,
+      outputSchema: queryOutput,
+      card: { resourceUri: CRYSTAL_CARD_URI, invoking: "正在查询", invoked: "查询完成" },
+      run: async (p, input) => {
+        const result = await service.runAlgebraicQuery(p, input);
+        if (!result.ok) return diagnosed(result.diagnostics);
+        const present = input.present !== false;
+        const structured = formatQueryForAgent(result.payload, {
+          card_presented: present,
+        });
+        return {
+          ok: true,
+          structured,
+          text: JSON.stringify(structured),
+          ...(result.comparison && { referencedRuns: [result.comparison.reference_run_id] }),
+          ...(present && { payload: result.payload }),
+        };
+      },
+    }),
+    defineTool({
+      name: "save_view",
+      title: "保存或归档视图",
+      description:
+        "按 run_id 保存。live 跟随最新数据与时钟，仅官方指标跟随口径升级，snapshot 固定三项。归档传 view_id。",
+      visibility: "model",
+      annotations: annotations(false, true),
+      inputSchema: saveViewInput,
+      outputSchema: z.looseObject({ view_id: z.string() }),
+      run: async (p, input) => {
+        const view = await service.saveViewByIntent(p, input);
+        return replied({ view_id: view.id, view });
+      },
+    }),
+    ...(boards
+      ? [
+          defineTool({
+            name: "board",
+            title: "编排看板",
+            description:
+              "创建看板、追加瓦片、定稿为报告或归档。add_tile 必传非空 tiles 数组，每项填 run_id 自动保存，也可填 view_id 或 markdown，按 width 自动排版。",
+            visibility: "model",
+            annotations: annotations(false, true),
+            inputSchema: boardInput,
+            outputSchema: z.looseObject({ board_id: z.string() }),
+            run: async (p, input) => {
+              const board = await service.manageBoardForAgent(p, boards, input);
+              return replied({ board_id: board.id, board });
+            },
+          }),
+        ]
+      : []),
+    defineTool({
+      name: "certify_metric",
+      title: "认证官方指标",
+      description:
+        "将个人 metric_id 提升为不可变官方版本。指定 primary_measure 并通过实测回归断言，多行断言须用 row_where。时钟支持 latest、年月、日期、月份区间、时点数组或 ClockSpec，不接受 last_N_*。",
+      visibility: "model",
+      adminOnly: true,
+      annotations: annotations(false),
+      inputSchema: certifyInput,
+      outputSchema: z.looseObject({ unit_id: z.string() }),
+      run: async (p, input) => {
+        const result = await service.certifyMetric(p, input);
+        return result.ok ? replied(result) : diagnosed(result.diagnostics);
+      },
+    }),
+  ];
+  const appTools: KernelTool[] = [
     defineTool({
       name: "rerun_card",
       title: "调整卡片条件",
@@ -351,8 +316,8 @@ export function createKernelToolSurface(service: KernelService): KernelToolSurfa
             derived_run_id: comparison.derived_run_id,
             baseline_run_id: comparison.baseline_run_id,
             parent: comparison.parent,
-            delta_count: comparison.deltas.length,
-            suppressed_delta_count: comparison.suppressed_delta_count,
+            delta_count: comparison.comparison.deltas.length,
+            suppressed_delta_count: comparison.comparison.suppressed_delta_count,
           }),
           text: "已生成官方基线对比。",
           payload: comparison,
@@ -384,8 +349,8 @@ export function createKernelToolSurface(service: KernelService): KernelToolSurfa
   ];
   return {
     instructions: KERNEL_AGENT_INSTRUCTIONS,
-    allTools,
-    modelTools: allTools.filter((t) => t.visibility === "model"),
-    appTools: allTools.filter((t) => t.visibility === "app"),
+    modelToolsFor: (principal) =>
+      modelTools.filter((t) => !t.adminOnly || principal.role === "admin"),
+    appTools,
   };
 }

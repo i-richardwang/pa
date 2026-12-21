@@ -287,28 +287,30 @@ function compileCategorical(
     payload.rows.length > MAX_GROUPED_BAR_CATEGORIES;
 
   const rawIndices = payload.rows.map((_, i) => i);
-  const indices = dim.ordered_values?.length
-    ? rawIndices.toSorted(
-        (a, b) =>
-          orderRank(dim.ordered_values, labelOf(payload.rows[a]![dim.key])) -
-          orderRank(dim.ordered_values, labelOf(payload.rows[b]![dim.key])),
-      )
-    : rawIndices.toSorted((a, b) => {
-        const va = numericOf(payload.rows[a]![active.key]);
-        const vb = numericOf(payload.rows[b]![active.key]);
-        if (va === null && vb === null)
+  const indices = payload.view_spec?.sort?.length
+    ? rawIndices
+    : dim.ordered_values?.length
+      ? rawIndices.toSorted(
+          (a, b) =>
+            orderRank(dim.ordered_values, labelOf(payload.rows[a]![dim.key])) -
+            orderRank(dim.ordered_values, labelOf(payload.rows[b]![dim.key])),
+        )
+      : rawIndices.toSorted((a, b) => {
+          const va = numericOf(payload.rows[a]![active.key]);
+          const vb = numericOf(payload.rows[b]![active.key]);
+          if (va === null && vb === null)
+            return labelOf(payload.rows[a]![dim.key]).localeCompare(
+              labelOf(payload.rows[b]![dim.key]),
+              "zh-CN",
+            );
+          if (va === null) return 1;
+          if (vb === null) return -1;
+          if (va !== vb) return vb - va;
           return labelOf(payload.rows[a]![dim.key]).localeCompare(
             labelOf(payload.rows[b]![dim.key]),
             "zh-CN",
           );
-        if (va === null) return 1;
-        if (vb === null) return -1;
-        if (va !== vb) return vb - va;
-        return labelOf(payload.rows[a]![dim.key]).localeCompare(
-          labelOf(payload.rows[b]![dim.key]),
-          "zh-CN",
-        );
-      });
+        });
 
   const seen = new Set<string>();
   for (const r of indices) {
@@ -492,16 +494,18 @@ export function compileCrystalMatrix(
       )
     : rawColLabels;
 
-  const rowLabels = rowDim.ordered_values?.length
-    ? rawRowLabels.toSorted(
-        (a, b) => orderRank(rowDim.ordered_values, a) - orderRank(rowDim.ordered_values, b),
-      )
-    : rawRowLabels.toSorted((a, b) => {
-        const sa = rowSums.get(a) ?? Number.NEGATIVE_INFINITY;
-        const sb = rowSums.get(b) ?? Number.NEGATIVE_INFINITY;
-        if (sa !== sb) return sb - sa;
-        return a.localeCompare(b, "zh-CN");
-      });
+  const rowLabels = payload.view_spec?.sort?.length
+    ? rawRowLabels
+    : rowDim.ordered_values?.length
+      ? rawRowLabels.toSorted(
+          (a, b) => orderRank(rowDim.ordered_values, a) - orderRank(rowDim.ordered_values, b),
+        )
+      : rawRowLabels.toSorted((a, b) => {
+          const sa = rowSums.get(a) ?? Number.NEGATIVE_INFINITY;
+          const sb = rowSums.get(b) ?? Number.NEGATIVE_INFINITY;
+          if (sa !== sb) return sb - sa;
+          return a.localeCompare(b, "zh-CN");
+        });
 
   return {
     rowDim,

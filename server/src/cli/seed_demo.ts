@@ -120,17 +120,18 @@ async function seedArtifact(
 ): Promise<ArtifactView> {
   const found = existing.find((a) => a.owner === "self" && a.title === seed.title);
   if (found) return found;
-  const run = await kernel.analyze(owner, {
-    mode: "view",
-    ...("unit_id" in seed
-      ? { metrics: [{ unit_id: seed.unit_id }], title: seed.title }
-      : { view_id: seed.view_id }),
-    clock: seed.clock,
-  });
+  const run = await kernel.runAlgebraicQuery(
+    owner,
+    {
+      ...("unit_id" in seed ? { metrics: [seed.unit_id] } : { from: seed.view_id }),
+      clock: seed.clock,
+    },
+    "unit_id" in seed ? { title: seed.title } : undefined,
+  );
   if (!run.ok)
     throw new Error(`${seed.title}: ${run.diagnostics.map((d) => d.message).join("；")}`);
   return kernel.saveArtifact(owner, {
-    run_id: run.run_id,
+    run_id: run.payload.run_id,
     title: seed.title,
     visibility: "shared",
     ...seed.pins,

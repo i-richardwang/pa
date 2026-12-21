@@ -19,7 +19,12 @@ const artifact = {
   visibility: "private",
   archived: false,
   updated_at: "2026-12-01T00:00:00Z",
-  logic_pin: { mode: "pinned", unit_id: "active_headcount", unit_version: "1.0.0" },
+  logic_pin: {
+    mode: "pinned",
+    unit_status: "certified",
+    unit_id: "active_headcount",
+    unit_version: "1.0.0",
+  },
   vintage_pin: { mode: "latest", publication_version: "v2", effective_watermarks: {} },
   clock_pin: { mode: "fixed", clock_spec: { kind: "latest" }, resolved_points: ["2026-11"] },
   drift: {
@@ -67,6 +72,15 @@ describe("units_model", () => {
     expect(artifactLogicLabel(multiView)).toBe("跟随 在职人数 等 3 项指标");
     expect(pinSummary(multiView)).toBe("跟随 在职人数 等 3 项指标 · 最新数据 · 2026-11");
     expect(artifactMetricSummary(multiView)).toBe("在职人数 等 3 项指标");
+    const rolling = {
+      ...artifact,
+      clock_pin: { ...artifact.clock_pin, mode: "relative" as const },
+    };
+    expect(artifactModeBadge(rolling).label).toBe("自定义规则");
+    expect(
+      artifactModeBadge({ ...rolling, logic_pin: { ...rolling.logic_pin, unit_status: "derived" } })
+        .label,
+    ).toBe("动态追踪");
     expect(artifactModeBadge(artifact)).toEqual({ label: "自定义规则", tone: "neutral" });
     expect(
       artifactModeBadge({

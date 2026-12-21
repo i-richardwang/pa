@@ -3,6 +3,7 @@ import type { Catalog } from "./catalog.ts";
 import {
   DomainSchema,
   instantiateCall,
+  OrderSpecSchema,
   parseUnit,
   RegressionAssertionSchema,
   UnitInvariantSchema,
@@ -11,6 +12,7 @@ import {
   type Expr,
   type GraphNode,
   type ParamDef,
+  type SelectItem,
   type UnitResolver,
 } from "./ir.ts";
 import { derivedSummary, unfold } from "./lifecycle.ts";
@@ -57,6 +59,8 @@ export const ViewSpecSchema = z.strictObject({
     .optional(),
   filters: z.array(ViewFilterSchema).optional(),
   clock: ClockSpecSchema.optional(),
+  sort: z.array(OrderSpecSchema).optional(),
+  limit: z.number().int().min(1).max(200).optional(),
   presentation: ViewPresentationSchema.optional(),
   assertions: z.array(RegressionAssertionSchema).optional(),
   invariants: z.array(UnitInvariantSchema).optional(),
@@ -243,14 +247,27 @@ export function composeView(input: ComposeInput): ComposedView {
     metric_contexts: {} as Record<string, string>,
   };
   const first = refs[0]!;
-  if (refs.length === 1 && !filters.length && !first.ref.as) {
-    const { params, dimension } = metricParams(first.unit, first.ref, view.group_by);
-    if (view.group_by?.length && !dimension)
-      reject(
-        "PARAM_INVALID",
-        `《${first.unit.title}》未声明可变分组`,
-        "请移除 group_by 或选用支持分组的指标",
-      );
+  const sorted = !!view.sort?.length || view.limit !== undefined;
+  if (refs.length === 1 && !filters.length && !first.ref.as && !sorted) {
+    const { params, values, dimension } = metricParams(first.unit, first.ref, view.group_by);
+    if (!dimension && view.group_by !== undefined) {
+      const check = typeCheck({
+        ...projectionContext(input, view),
+        unit: first.unit,
+        params: values,
+      });
+      if (!check.ok) throw new KernelError(check.diagnostics);
+      const fixed = check.checked.output_columns
+        .filter((c) => c.role === "dimension")
+        .map((c) => c.key);
+      const requested = new Set(view.group_by);
+      if (requested.size !== fixed.length || fixed.some((key) => !requested.has(key)))
+        reject(
+          "PARAM_INVALID",
+          `《${first.unit.title}》固定分组维度为 ${JSON.stringify(fixed)}`,
+          "请移除 group_by 或使用指标的固定分组维度",
+        );
+    }
     return { ...meta, unit: first.unit, params, trust_badge: first.unit.status };
   }
   const status = refs.some((r) => r.unit.status === "draft")
@@ -292,7 +309,7 @@ export function composeView(input: ComposeInput): ComposedView {
     const projected = checked.output_columns.filter(
       (c) => c.role === "measure" && (!unit.primary_measure || unit.primary_measure === c.key),
     );
-    if (!projected.length)
+    if (!projected.length && !(sorted && refs.length === 1 && keys.length))
       reject("GRAPH_INVALID", `《${unit.title}》没有可展示的度量列`, "请保留至少一个汇总指标");
     if (ref.as && projected.length !== 1)
       reject(
@@ -301,7 +318,7 @@ export function composeView(input: ComposeInput): ComposedView {
         "请指定 primary_measure 或移除 as",
       );
     const id = `m_${i}`;
-    const columns = keys.map((column) => ({ column }));
+    const columns: SelectItem[] = keys.map((column) => ({ column }));
     for (const m of projected) {
       const key = ref.as ?? m.key;
       if (keys.includes(key) || measures.includes(key))
@@ -311,10 +328,10 @@ export function composeView(input: ComposeInput): ComposedView {
       columns.push({
         column: m.key,
         ...(ref.as && { as: ref.as }),
-        ...(m.title === m.key && m.key === unit.primary_measure && { title: unit.title }),
+        ...(m.title !== own(type.columns, m.key)?.title && { title: m.title }),
       });
     }
-    if (filters.length) {
+    if (filters.length || refs.length === 1) {
       for (const m of caliberMetrics(checked))
         if (!unit.primary_measure || unit.primary_measure === m.key)
           metric_formulas.push({ ...m, key: ref.as ?? m.key });
@@ -371,12 +388,31 @@ export function composeView(input: ComposeInput): ComposedView {
       output = joined;
     }
   }
+  const columns = [...(groups ?? []), ...measures];
   nodes.push({
     id: "result",
     op: "select",
     input: output,
-    columns: [...(groups ?? []), ...measures].map((column) => ({ column })),
+    columns: columns.map((column) => ({ column })),
   });
+  if (sorted) {
+    for (const { column } of view.sort ?? [])
+      if (!columns.includes(column))
+        reject(
+          "REFERENCE_UNKNOWN",
+          `排序列「${column}」不在视图输出中`,
+          "请使用输出的分组列或指标列名（含别名）",
+        );
+    nodes.push({
+      id: "sorted",
+      op: "sort_limit",
+      input: "result",
+      order_by: view.sort?.length
+        ? view.sort
+        : [{ column: measures[0] ?? columns[0]!, direction: measures.length ? "desc" : "asc" }],
+      ...(view.limit !== undefined && { limit: view.limit }),
+    });
+  }
   const unit = parseUnit({
     id: view.id,
     title: view.title,
@@ -387,7 +423,7 @@ export function composeView(input: ComposeInput): ComposedView {
     space: status === "certified" ? "certified" : view.space === "shared" ? "project" : "personal",
     nodes,
     params: defs,
-    output: "result",
+    output: sorted ? "sorted" : "result",
     ...(view.assertions && { assertions: view.assertions }),
     ...(view.invariants && { invariants: view.invariants }),
   });

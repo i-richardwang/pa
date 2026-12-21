@@ -8,7 +8,17 @@ export interface StoredAgentSession extends AgentSessionRecord {
   viewer_json: string | null;
 }
 
+// Silent and reference runs must pass live revalidation without reopening a card.
+type RunReference = string | { hidden: string };
+function decodeReferences(json: string) {
+  const refs = JSON.parse(json) as RunReference[];
+  return {
+    run_ids: refs.map((r) => (typeof r === "string" ? r : r.hidden)),
+    card_ids: refs.filter((r) => typeof r === "string"),
+  };
+}
 export interface StoredAgentTurn extends AgentTurnRecord {
+  card_ids: string[];
   viewer_json: string | null;
   /** Legacy 0010 clean-prefix marker (`0` = empty history) for rows written before 0011. */
   context_turn_id: number | null;
@@ -93,7 +103,7 @@ export class AgentSessionStore {
       id: Number(row.id),
       role: row.role === "assistant" ? "assistant" : "user",
       content: String(row.content),
-      run_ids: JSON.parse(String(row.run_ids_json)) as string[],
+      ...decodeReferences(String(row.run_ids_json)),
       created_at: String(row.created_at),
       viewer_json: typeof row.viewer_json === "string" ? row.viewer_json : null,
       context_turn_id:
@@ -116,6 +126,7 @@ export class AgentSessionStore {
     runIds: readonly string[],
     viewerJson: string | null = null,
     contextTurnIds: readonly number[] | null = null,
+    presented?: ReadonlySet<string>,
   ): number {
     const at = this.now().toISOString();
     const row = this.db
@@ -125,7 +136,7 @@ export class AgentSessionStore {
       .get(
         role,
         content,
-        JSON.stringify(runIds),
+        JSON.stringify(runIds.map((id) => (presented && !presented.has(id) ? { hidden: id } : id))),
         viewerJson,
         contextTurnIds ? (contextTurnIds.at(-1) ?? 0) : null,
         contextTurnIds ? JSON.stringify(contextTurnIds) : null,

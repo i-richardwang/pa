@@ -1,4 +1,4 @@
-import type { BaselineDeltaEntry, BoardTileView } from "@pa/kernel/protocol";
+import type { QueryComparisonDelta, BoardTileView } from "@pa/kernel/protocol";
 import { formatKernelValue, LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactElement } from "react";
@@ -29,11 +29,11 @@ import { describeDrift, driftEmptyMessage } from "./board_model";
 
 type ArtifactTile = Extract<BoardTileView, { kind: "artifact"; available: true }>;
 
-function deltaKey(entry: BaselineDeltaEntry): string {
-  return `${JSON.stringify(entry.key_values)}:${entry.measure_key}`;
+function deltaKey(entry: QueryComparisonDelta, overall: boolean): string {
+  return JSON.stringify([overall, entry.key_values, entry.measure_key, entry.clock_label]);
 }
 
-function signed(value: number, entry: BaselineDeltaEntry): string {
+function signed(value: number, entry: QueryComparisonDelta): string {
   const text = formatKernelValue(value, { scalar: "number", quantity: entry.quantity });
   return value > 0 ? `+${String(text)}` : String(text);
 }
@@ -112,8 +112,10 @@ function DriftBody({
   const lines = describeDrift(data.drift);
   const logicDrift = lines.some((line) => line.label !== "数据" && line.drifted);
   const vintageDrift = lines.some((line) => line.label === "数据" && line.drifted);
-  const emptyMessage = driftEmptyMessage(data);
-  const allIdentical = emptyMessage === null && data.deltas.every((entry) => entry.diff === 0);
+  const { deltas, overall_delta = [], suppressed_delta_count } = data.comparison;
+  const emptyMessage = driftEmptyMessage(data.comparison);
+  const rows = [...overall_delta, ...deltas];
+  const allIdentical = emptyMessage === null && rows.every((entry) => entry.diff === 0);
 
   return (
     <>
@@ -150,22 +152,30 @@ function DriftBody({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {data.deltas.map((entry) => (
-                  <TableRow key={deltaKey(entry)}>
+                {rows.map((entry, index) => (
+                  <TableRow key={deltaKey(entry, index < overall_delta.length)}>
                     <TableCell className="max-w-48 truncate text-secondary">
-                      {Object.values(entry.key_values)
-                        .map((value) => (value === null ? "未分类" : String(value)))
-                        .join(" · ") || "—"}
+                      {index < overall_delta.length
+                        ? "整体"
+                        : Object.values(entry.key_values)
+                            .map((value) => (value === null ? "未分类" : String(value)))
+                            .join(" · ") || "—"}
                     </TableCell>
                     <TableCell>{entry.measure_title}</TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {formatKernelValue(entry.baseline_value, {
+                      {entry.reference_clock_label && (
+                        <span className="block text-secondary">{entry.reference_clock_label}</span>
+                      )}
+                      {formatKernelValue(entry.reference_value, {
                         scalar: "number",
                         quantity: entry.quantity,
                       })}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {formatKernelValue(entry.derived_value, {
+                      {entry.clock_label && (
+                        <span className="block text-secondary">{entry.clock_label}</span>
+                      )}
+                      {formatKernelValue(entry.current_value, {
                         scalar: "number",
                         quantity: entry.quantity,
                       })}
@@ -179,9 +189,9 @@ function DriftBody({
             </Table>
           </>
         )}
-        {data.suppressed_delta_count > 0 ? (
+        {suppressed_delta_count > 0 ? (
           <p className="text-secondary text-2xs">
-            {data.suppressed_delta_count} 个单元格因匿名保护未参与对比。
+            {suppressed_delta_count} 个单元格因匿名保护未参与对比。
           </p>
         ) : null}
       </SheetSection>

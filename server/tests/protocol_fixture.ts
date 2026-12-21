@@ -1,3 +1,4 @@
+import { KernelBoardService } from "../src/kernel/boards.ts";
 import type { KernelAgentService } from "../src/agent/index.ts";
 import type { Config } from "../src/config.ts";
 import { type Accounts, createAuthentication } from "../src/core/auth.ts";
@@ -26,6 +27,8 @@ export function protocolFixture(
     config,
     db,
     kernel,
+    boards: new KernelBoardService({ db, kernel }),
+    terms: services.terms,
     widgetSecret,
     agent,
     identity,

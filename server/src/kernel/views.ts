@@ -18,12 +18,22 @@ import {
   type ViewerContext,
   type ViewSpec,
 } from "@pa/kernel";
-import type { LogicPin, MetricPin, OfficialViewSummary } from "@pa/kernel/protocol";
+import type { ArtifactDrift, LogicPin, MetricPin, OfficialViewSummary } from "@pa/kernel/protocol";
 import type { KernelPackage } from "./catalog_loader.ts";
-import type { KernelArtifactRecord } from "./store.ts";
+import type { KernelArtifactRecord, QuarantinedUnit } from "./store.ts";
 import { unitVisibleToViewer } from "./viewer_adapter.ts";
 
+export function findQuarantined(
+  list: readonly QuarantinedUnit[],
+  id: string,
+  version?: string,
+): QuarantinedUnit | undefined {
+  const hits = list.filter((q) => q.id === id && (!version || q.version === version));
+  return hits.at(-1);
+}
+
 interface ViewContext {
+  quarantined?: readonly QuarantinedUnit[];
   pkg: KernelPackage;
   policy: GovernancePolicy;
   analysis: ViewerContext;
@@ -71,8 +81,17 @@ export function visibleView(ctx: ViewContext, view: ViewSpec): boolean {
   }
 }
 
-function resolveMetric(registry: UnitRegistry, id: string, version?: string) {
+function resolveMetric(
+  registry: UnitRegistry,
+  id: string,
+  version?: string,
+  quarantined?: readonly QuarantinedUnit[],
+) {
   const metric = registry.resolve(id, version);
+  if (!metric && quarantined) {
+    const isolated = findQuarantined(quarantined, id, version);
+    if (isolated) throw new KernelError(isolated.diagnostics);
+  }
   if (!metric)
     throw new KernelError([
       diagnostic("REFERENCE_UNKNOWN", "", `找不到指标 ${id}`, "请核对指标标识和版本"),
@@ -95,7 +114,8 @@ export function prepareView(
   } = ctx;
   const metrics = view.metrics.map((ref) => ({
     ...ref,
-    version: resolveMetric(registry, ref.unit_id, latest ? undefined : ref.version).version,
+    version: resolveMetric(registry, ref.unit_id, latest ? undefined : ref.version, ctx.quarantined)
+      .version,
   }));
   return composeView({
     view: { ...view, clock, metrics },
@@ -229,4 +249,13 @@ export function viewDrift(
       resolved: resolveArtifactClock(spec.clock_pin, latest.unit, registry, manifest),
     },
   };
+}
+
+export function hasDrift(drift: ArtifactDrift): boolean {
+  if ("status" in drift) return false;
+  return (
+    drift.logic.status === "drifted" ||
+    drift.vintage.status === "drifted" ||
+    drift.closure?.status === "drifted"
+  );
 }

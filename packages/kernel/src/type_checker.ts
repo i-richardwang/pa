@@ -225,7 +225,12 @@ function checkPluginsTerminal(ctx: Ctx, linked: LinkedNode[]) {
   }
 }
 
-function outputColumns(rel: RelationType, vectorized: boolean): OutputColumn[] {
+function outputColumns(
+  rel: RelationType,
+  vectorized: boolean,
+  primaryMeasure?: string,
+  unitTitle?: string,
+): OutputColumn[] {
   const clock: OutputColumn = {
     key: CLOCK_LABEL,
     title: "观察时点",
@@ -235,7 +240,10 @@ function outputColumns(rel: RelationType, vectorized: boolean): OutputColumn[] {
   };
   const cols = Object.entries(rel.columns).map(([key, c]) => ({
     key,
-    title: c.title,
+    title:
+      c.role === "measure" && c.title === key && key === primaryMeasure && unitTitle
+        ? unitTitle
+        : c.title,
     scalar: c.scalar,
     role: c.role,
     quantity: c.quantity,
@@ -402,7 +410,7 @@ export function typeCheck(input: CheckInput): CheckResult {
       clock: { spec: input.clock, points: ctx.points, vectorized, anchor_source: anchor },
       params: params.values,
       param_defs: unit.params,
-      output_columns: outputColumns(output.type, vectorized),
+      output_columns: outputColumns(output.type, vectorized, unit.primary_measure, unit.title),
       effective_watermarks: Object.fromEntries(watermarks),
       suppression: suppressionContract(active),
     },

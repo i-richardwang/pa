@@ -1,7 +1,7 @@
 import type { ViewSpec } from "./view.ts";
 import type { AnalysisUnit, ParamDef } from "./ir.ts";
 import type { ArtifactDriftReport } from "./lifecycle.ts";
-import type { BaselineDeltaEntry, CrystalBoxPayload, DiffSummary } from "./protocol.ts";
+import type { QueryComparison, CrystalBoxPayload, DiffSummary } from "./protocol.ts";
 import type { ClockSpec, SavedArtifactSpec } from "./temporal.ts";
 import type { Scalar, ScalarType } from "./types.ts";
 
@@ -231,10 +231,7 @@ export interface TileDriftComparison {
   diff?: DiffSummary;
   pinned: CrystalBoxPayload;
   latest: CrystalBoxPayload;
-  /** False when key columns differ or no numeric measure is shared between the two runs. */
-  comparable: boolean;
-  deltas: BaselineDeltaEntry[];
-  suppressed_delta_count: number;
+  comparison: QueryComparison;
 }
 
 export interface TileUpgrade {

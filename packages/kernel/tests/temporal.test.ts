@@ -6,8 +6,10 @@ import {
   evalTimeExpr,
   executeUnit,
   KernelError,
+  parseClockShorthand,
   resolveClock,
   resolveClockPin,
+  shiftComparisonClock,
   UnitRegistry,
   type AnalysisUnit,
   type ClockSpec,
@@ -533,5 +535,88 @@ describe("parameterized time", () => {
         ),
       (err: unknown) => err instanceof KernelError && err.diagnostics[0]?.code === "CLOCK_INVALID",
     );
+  });
+});
+
+describe("clock shorthand and comparisons", () => {
+  const invalid = (err: unknown) =>
+    err instanceof KernelError && err.diagnostics[0]?.code === "CLOCK_INVALID";
+
+  test("normalizes points, series, month ranges and full clocks without resolving watermarks", () => {
+    const points = ["2024-02-29", "2025-01"];
+    for (const [raw, clock] of [
+      ["latest", { kind: "latest" }],
+      ...points.map((at) => [at, { kind: "point", at }]),
+      [points, { kind: "series", points }],
+      ["2024-12..2025-02", { kind: "range", from: "2024-12", to: "2025-02", grain: "month" }],
+    ]) {
+      assert.deepEqual(parseClockShorthand(raw), { kind: "clock", clock });
+      assert.deepEqual(parseClockShorthand(clock), { kind: "clock", clock });
+    }
+    for (const grain of ["week", "quarter", "year"]) {
+      const clock = { kind: "range", from: "2024-01-01", to: "2025-12-31", grain };
+      assert.deepEqual(parseClockShorthand(clock), { kind: "clock", clock });
+    }
+    for (const [unit, max] of [
+      ["month", 60],
+      ["year", 10],
+    ] as const) {
+      assert.deepEqual(parseClockShorthand(`last_1_${unit}`), {
+        kind: "trailing",
+        count: 1,
+        unit,
+      });
+      for (const count of [1, max])
+        assert.deepEqual(parseClockShorthand(`last_${count}_${unit}s`), {
+          kind: "trailing",
+          count,
+          unit,
+        });
+    }
+  });
+
+  test("invalid calendar values, ranges, counts and object shapes fail with CLOCK_INVALID", () => {
+    for (const raw of [
+      null,
+      2025,
+      "",
+      "2025",
+      "2024-00",
+      "2024-13",
+      "2025-02-29",
+      "2024-04-31",
+      "2025-01..2024-12",
+      "2025-01..2025-13",
+      "2025-01-01..2025-02-01",
+      "last_0_months",
+      "last_61_months",
+      "last_0_years",
+      "last_11_years",
+      "last_1.5_years",
+      [],
+      ["2025-01", "latest"],
+      ["2025-02-29"],
+      { kind: "latest", at: "2025-01" },
+      { kind: "point", at: "2025-02-29" },
+    ])
+      assert.throws(() => parseClockShorthand(raw), invalid, JSON.stringify(raw));
+  });
+
+  test("shifts month and day labels in order, clamping leap years and short months", () => {
+    assert.deepEqual(shiftComparisonClock(["2025-01"], "mom"), { kind: "point", at: "2024-12" });
+    assert.deepEqual(shiftComparisonClock(["2024-02-29"], "yoy"), {
+      kind: "point",
+      at: "2023-02-28",
+    });
+    assert.deepEqual(shiftComparisonClock(["2025-01-31", "2024-03-31", "2025-03"], "mom"), {
+      kind: "series",
+      points: ["2024-12-31", "2024-02-29", "2025-02"],
+    });
+    assert.deepEqual(shiftComparisonClock(["2025-01", "2025-04"], "yoy"), {
+      kind: "series",
+      points: ["2024-01", "2024-04"],
+    });
+    for (const points of [[], ["2024-Q1"], ["2025-01", "2025-02-29"], ["2024-13"]])
+      assert.throws(() => shiftComparisonClock(points, "mom"), invalid);
   });
 });

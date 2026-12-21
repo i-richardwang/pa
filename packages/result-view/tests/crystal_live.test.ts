@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { BaselineDeltaEntry, CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { QueryComparisonDelta, CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
   clockValue,
   formatDelta,
@@ -93,12 +93,12 @@ test("观察时点与参数输入先修剪再校验，非法输入返回中文�
 });
 
 test("基线差值对比率使用百分点，其余指标沿用原单位并附带相对变化", () => {
-  const entry = (patch: Partial<BaselineDeltaEntry>): BaselineDeltaEntry => ({
+  const entry = (patch: Partial<QueryComparisonDelta>): QueryComparisonDelta => ({
     key_values: {},
     measure_key: "m",
     measure_title: "m",
-    baseline_value: 0,
-    derived_value: 0,
+    reference_value: 0,
+    current_value: 0,
     diff: 0,
     pct_change: null,
     ...patch,

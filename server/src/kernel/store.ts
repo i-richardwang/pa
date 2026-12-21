@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   KernelError,
   parseUnit,
@@ -7,6 +8,7 @@ import {
   type AnalysisUnit,
   type ClockSpec,
   type CrystalBoxPayload,
+  type QueryComparison,
   type KernelDiagnostic,
   type SuppressionContract,
   type TrustBadge,
@@ -226,6 +228,29 @@ export class KernelStore {
     return Number(row.n);
   }
 
+  personalIdentity(owner: string, baseUnits: readonly AnalysisUnit[], hint?: string) {
+    if (hint) {
+      const own = this.db
+        .prepare("SELECT version FROM kernel_unit WHERE owner_id=? AND id=? AND space='personal'")
+        .all(owner, hint) as Row[];
+      if (own.length) {
+        const highest = own.reduce((max, row) => {
+          const value = String(row.version);
+          return /^\d+$/.test(value) && BigInt(value) > max ? BigInt(value) : max;
+        }, 0n);
+        return { id: hint, version: String(highest + 1n) };
+      }
+    }
+    const used = this.db.prepare("SELECT 1 FROM kernel_unit WHERE id=? LIMIT 1");
+    let id: string;
+    do {
+      id = hint
+        ? `${hint}_${randomBytes(3).toString("hex")}`
+        : `m_${randomBytes(4).toString("hex")}`;
+    } while (baseUnits.some((u) => u.id === id) || exists(used.get(id)));
+    return { id, version: "1" };
+  }
+
   /** Registers an immutable unit version; a unit id keeps the space of its first version. */
   registerUnit(ownerId: string, unit: AnalysisUnit, baseUnits: readonly AnalysisUnit[]): void {
     const spaces = new Set([
@@ -298,12 +323,26 @@ export class KernelStore {
       );
   }
 
+  attachComparison(userId: string, runId: string, comparison: QueryComparison): void {
+    const result = this.db
+      .prepare(
+        "UPDATE kernel_run SET payload_json=json_set(payload_json, '$.comparison',json(?)) WHERE id=? AND user_id=? AND expires_at>? RETURNING id",
+      )
+      .get(JSON.stringify(comparison), runId, userId, this.now().toISOString());
+    if (!result) throw kernelErrors.notFound("分析结果不存在或已过期，请重新运行分析");
+  }
+
   /** Returns the caller's own unexpired run; anything else is indistinguishable from missing. */
   getRun(principal: Principal, runId: string): KernelRunRecord {
+    const run = this.findRun(principal, runId);
+    if (!run) throw kernelErrors.notFound("分析结果不存在或已过期，请重新运行分析");
+    return run;
+  }
+  findRun(principal: Principal, runId: string): KernelRunRecord | undefined {
     const row = this.db
       .prepare("SELECT * FROM kernel_run WHERE id = ? AND user_id = ? AND expires_at > ?")
       .get(runId, principal.userId, this.now().toISOString()) as Row | undefined | null;
-    if (!row) throw kernelErrors.notFound("分析结果不存在或已过期，请重新运行分析");
+    if (!row) return;
     return {
       id: String(row.id),
       ...(row.view_spec_json

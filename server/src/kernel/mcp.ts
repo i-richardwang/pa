@@ -10,10 +10,11 @@ import {
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
 import { describeKernelError, kernelErrors } from "./errors.ts";
-import type { KernelService } from "./service.ts";
+
 import {
   CRYSTAL_CARD_URI,
   createKernelToolSurface,
+  type SurfaceDeps,
   type KernelTool,
   type KernelToolOutcome,
 } from "./tools.ts";
@@ -74,7 +75,7 @@ function toCallResult(
       content: [{ type: "text" as const, text: JSON.stringify(outcome.error) }],
     };
   const widgetToken =
-    (toolName === "show_crystal_card" || toolName === "rerun_card") &&
+    (toolName === "query" || toolName === "rerun_card") &&
     outcome.payload !== null &&
     typeof outcome.payload === "object" &&
     "run_id" in outcome.payload &&
@@ -84,6 +85,8 @@ function toCallResult(
   return {
     structuredContent: outcome.structured,
     content: [{ type: "text" as const, text: outcome.text }],
+    ...(toolName === "query" &&
+      outcome.payload === undefined && { _meta: { suppressed_card: true } }),
     ...(outcome.payload !== undefined && {
       _meta: {
         payload: outcome.payload,
@@ -111,12 +114,12 @@ function toolMeta(tool: KernelTool, securitySchemes: unknown[]): Record<string, 
 export function serveKernelMcp(
   request: Request,
   principal: Principal,
-  service: KernelService,
+  deps: SurfaceDeps,
   authenticated: boolean,
   webDir: string,
   widgetSecret: string = FALLBACK_WIDGET_SECRET,
 ): Promise<Response> {
-  const surface = createKernelToolSurface(service);
+  const surface = createKernelToolSurface(deps);
   return createMcpHandler(() => {
     const server = new McpServer(
       { name: "pa-next", version: "0.1.0" },
@@ -125,7 +128,7 @@ export function serveKernelMcp(
     const securitySchemes = authenticated
       ? [{ type: "oauth2", scopes: ["mcp"] }]
       : [{ type: "noauth" }];
-    for (const tool of surface.allTools) {
+    for (const tool of [...surface.modelToolsFor(principal), ...surface.appTools]) {
       const inputSchema =
         tool.visibility === "app"
           ? tool.inputSchema.extend({

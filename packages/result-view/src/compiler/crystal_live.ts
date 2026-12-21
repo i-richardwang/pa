@@ -1,6 +1,6 @@
 import {
   IDENT_RE,
-  type BaselineDeltaEntry,
+  type QueryComparisonDelta,
   type ClockSpec,
   type CrystalBoxPayload,
   type ParamDef,
@@ -157,7 +157,12 @@ const decimals = (value: number, max: number) =>
   value.toLocaleString("zh-CN", { maximumFractionDigits: max });
 
 /** Delta in percentage points for rates, otherwise in the measure's own unit. */
-export function formatDelta(entry: BaselineDeltaEntry): { diff: string; change: string | null } {
+export function formatDelta(
+  entry: Pick<QueryComparisonDelta, "quantity" | "diff" | "pct_change">,
+): {
+  diff: string;
+  change: string | null;
+} {
   const abs = Math.abs(entry.diff);
   const diff =
     entry.quantity === "rate"

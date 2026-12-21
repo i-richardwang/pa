@@ -435,7 +435,10 @@ export const ExprSchema: z.ZodType<Expr> = z.lazy(() =>
   ]),
 );
 
-const orderSpec = z.strictObject({ column: columnRef, direction: z.enum(["asc", "desc"]) });
+export const OrderSpecSchema = z.strictObject({
+  column: columnRef,
+  direction: z.enum(["asc", "desc"]),
+});
 
 const measureLabel = { title: z.string().optional(), quantity: quantity.optional() };
 const leafMeasure = <Op extends string, Shape extends z.ZodRawShape>(op: Op, shape: Shape) =>
@@ -567,7 +570,7 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z
       op: z.literal("dedupe"),
       input: nodeId,
       partition_by: z.array(columnRef).min(1),
-      order_by: z.array(orderSpec),
+      order_by: z.array(OrderSpecSchema),
       keep: z.enum(["first", "last"]),
     }),
     z.strictObject({
@@ -593,7 +596,7 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z
       op: z.literal("window"),
       input: nodeId,
       partition_by: z.array(columnRef),
-      order_by: z.array(orderSpec),
+      order_by: z.array(OrderSpecSchema),
       functions: z.record(
         userIdent,
         z.strictObject({
@@ -637,7 +640,7 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z
       ...base,
       op: z.literal("sort_limit"),
       input: nodeId,
-      order_by: z.array(orderSpec).min(1),
+      order_by: z.array(OrderSpecSchema).min(1),
       limit: z.number().int().min(1).max(1_000_000).optional(),
     }),
     z.strictObject({

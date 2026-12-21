@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import {
   buildWorkspaceInstructions,
+  classifyPinIntent,
+  pinsForIntent,
+  buildExploreGuide,
   compileHybridUnit,
   composeView,
   crystallize,
@@ -597,4 +600,169 @@ test("reader caliber uses human nouns for pseudonymized/anonymous keys, availabi
   assert.equal(rm.formula, "答卷人数");
   assert.equal(rm.source, catalog.sources.enps_survey!.title);
   assert.equal(rm.time_window, "截至观察时点最新一期");
+});
+
+test("single-metric Top N preserves certification, drill lineage and the original reader formula", async () => {
+  const direct = await run(total);
+  const sort = [{ column: "people", direction: "asc" }] as const;
+  const view = compose([population], { sort: [...sort], limit: 1 });
+  assert.equal(view.trust_badge, "certified");
+  assert.equal(view.unit.status, "certified");
+  assert.equal(view.unit.output, "sorted");
+  assert.deepEqual(view.unit.nodes.at(-1), {
+    id: "sorted",
+    op: "sort_limit",
+    input: "result",
+    order_by: sort,
+    limit: 1,
+  });
+  const result = await run(view.unit, view);
+  const output = result.checked.output.type;
+  assert.ok(output.layer === "cohort" && output.drill_source);
+  assert.deepEqual(output.drill_source.output_to_group, { org_name: "org_name" });
+  assert.equal(result.rows.length, 1);
+  assert.equal(
+    result.rows[0]!.people!.value,
+    Math.min(...plain(direct.rows).map((r) => Number(r.people))),
+  );
+  assert.deepEqual(
+    result.narrative.caliber.metrics,
+    direct.narrative.caliber.metrics.filter((m) => m.key === "people"),
+  );
+
+  const nested = compose([{ unit_id: outer.id }], { limit: 1 });
+  const metric = (await run(nested.unit, nested)).narrative.caliber.metrics[0]!;
+  assert.equal(metric.formula, "「人数占比」 × 100");
+  assert.equal(metric.refs[0]?.unit_id, share.id);
+});
+
+test("multi-metric sorting uses projected aliases and ranks masked survey counts last", async () => {
+  const metrics = [population, { ...answers, as: "votes" }];
+  const options = {
+    group_by: ["department_id"],
+    sort: [
+      { column: "votes", direction: "asc" },
+      { column: "department_id", direction: "desc" },
+    ],
+  } satisfies Partial<ViewSpec>;
+  const view = compose(metrics, options);
+  assert.equal(view.trust_badge, "certified");
+  assert.equal(view.unit.status, "certified");
+  const result = await run(view.unit, view);
+  assert.match(result.sql, /"votes" ASC NULLS LAST/);
+  assert.equal(result.rows.at(-1)?.department_id?.value, "D12");
+  assert.deepEqual(result.rows.at(-1)?.votes, { value: null, suppressed: true });
+  const visible = result.rows.slice(0, -1);
+  assert.ok(visible.length > 1 && visible.every((r) => Number(r.votes?.value) >= 5));
+  const top = compose(metrics, { ...options, limit: 2 });
+  assert.deepEqual((await run(top.unit, top)).rows, visible.slice(0, 2));
+  assert.deepEqual(
+    result.narrative.caliber.metrics.map((m) => m.key),
+    ["people", "votes"],
+  );
+});
+
+test("limit alone takes the largest primary measure independently at each clock point", async () => {
+  const points = ["2026-09", "2026-10", "2026-11"];
+  const clock = { kind: "series", points } as const;
+  const view = compose([{ ...population, as: "size" }], { clock, sort: [], limit: 1 });
+  const result = await run(view.unit, { ...view, clock });
+  const all = plain((await run(total, { clock })).rows);
+  assert.deepEqual(
+    plain(result.rows).map((r) => [r.__clock_label, r.size]),
+    points.map((p) => [
+      p,
+      Math.max(...all.filter((r) => r.__clock_label === p).map((r) => Number(r.people))),
+    ]),
+  );
+});
+
+test("dimension-only results default to ascending order on the first group", async () => {
+  const groups = registry.register(
+    compileHybridUnit({
+      id: "group_names",
+      steps: [
+        scan,
+        {
+          id: "a",
+          op: "aggregate",
+          from: "raw",
+          by: ["org_name"],
+          measures: { n: { op: "count" } },
+        },
+        { id: "names", op: "select", from: "a", cols: ["org_name"] },
+      ],
+    }),
+  );
+  const view = compose([{ unit_id: groups.id }], { limit: 1 });
+  assert.deepEqual(plain((await run(view.unit, view)).rows), [{ org_name: "Org A" }]);
+});
+
+test("view ordering rejects unknown, unprojected and pre-alias columns and invalid limits", () => {
+  const single = compose([population], { sort: [] });
+  assert.equal(single.unit, total);
+  for (const column of ["missing", "extra", "people", "__clock_label"])
+    assert.throws(
+      () => compose([{ ...population, as: "size" }], { sort: [{ column, direction: "asc" }] }),
+      /REFERENCE_UNKNOWN/,
+    );
+  for (const limit of [0, 201, 1.5])
+    assert.throws(() => compose([population], { limit }), /PARAM_INVALID/);
+  assert.equal(compose([population], { limit: 200 }).view_spec.limit, 200);
+  assert.ok(
+    !ViewSpecSchema.safeParse({
+      ...single.view_spec,
+      sort: [{ column: "people", direction: "up" }],
+    }).success,
+  );
+});
+
+test("primary titles and fixed dimensions agree across direct and wrapped views", async () => {
+  const fixed = registry.register(
+    compileHybridUnit({
+      id: "fixed_people",
+      title: "固定分组人数",
+      primary_measure: "people",
+      steps: [
+        scan,
+        {
+          id: "counted",
+          op: "aggregate",
+          from: "raw",
+          by: ["org_name"],
+          measures: { people: { op: "count_distinct", column: "employee_id" } },
+        },
+      ],
+    }),
+  );
+  const projection = compose([population], { limit: 1 }).unit.nodes.find((n) => n.id === "m_0");
+  assert.ok(projection?.op === "select");
+  assert.deepEqual(projection.columns.at(-1), { column: "people" });
+  const refs = [{ unit_id: fixed.id }];
+  const fast = compose(refs, { group_by: ["org_name"] });
+  assert.equal(fast.unit.id, fixed.id);
+  for (const view of [fast, compose(refs, { limit: 1 }), compose(refs, { filters: [slice] })]) {
+    const result = await run(view.unit, { params: view.params });
+    assert.equal(result.columns.find((c) => c.key === "people")?.title, fixed.title);
+    assert.equal(result.narrative.caliber.metrics[0]?.title, fixed.title);
+  }
+  for (const group_by of [[], ["job_level"], ["org_name", "job_level"]])
+    assert.throws(() => compose(refs, { group_by }), /org_name/);
+});
+
+test("shared pin presets round-trip resolved and stored modes for every trust badge", () => {
+  for (const badge of ["draft", "derived", "certified"] as const) {
+    const live = pinsForIntent("live", badge);
+    assert.equal(live.logic_mode, badge === "certified" ? "follow" : "pinned");
+    assert.equal(classifyPinIntent(live, badge), "live");
+    assert.equal(
+      classifyPinIntent({ ...live, logic_mode: "latest" }, badge),
+      badge === "certified" ? "live" : "custom",
+    );
+    assert.equal(classifyPinIntent({ ...live, clock_mode: "trial" }, badge), "custom");
+    assert.equal(classifyPinIntent(pinsForIntent("snapshot", badge), badge), "snapshot");
+  }
+  const guide = buildExploreGuide();
+  assert.match(guide, /sample_params/);
+  assert.equal(guide.match(/"default": \["organization_name"\]/g)?.length, 3);
 });

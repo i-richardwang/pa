@@ -15,6 +15,7 @@ import {
   handOffToAgent,
   rerunArguments,
   saveCsv,
+  sliceControls,
   widgetTokenFrom,
 } from "./crystal_actions.ts";
 
@@ -85,6 +86,53 @@ const textResult = (text: string) => ({
 });
 
 describe("crystal_actions", () => {
+  test("分组去重、切换整体和删除单个筛选均直接发起带凭证的卡片重算", () => {
+    const card: CrystalBoxPayload = {
+      ...payload,
+      param_defs: [{ name: "by", title: "分组", type: "dimensions", default: ["org", "level"] }],
+      view_spec: {
+        id: "headcount",
+        title: "人数",
+        space: "personal",
+        metrics: [{ unit_id: payload.unit_id }],
+        filters: [
+          { column: "org", op: "eq", value: "A" },
+          { column: "level", op: "neq", value: "P6" },
+        ],
+      },
+    };
+    const calls: Record<string, unknown>[] = [];
+    const send = (edit: Parameters<typeof rerunArguments>[1]) => {
+      calls.push(rerunArguments(card.run_id, edit, "token"));
+    };
+    const controls = sliceControls(card, send);
+    expect(controls.dimensionOptions).toEqual([
+      { key: "org", title: "组织" },
+      { key: "level", title: "level" },
+    ]);
+    controls.onEditGroupBy([]);
+    controls.onEditGroupBy(["level"]);
+    controls.onRemoveFilter!(0);
+    const paramOnly = sliceControls({ ...card, view_spec: undefined }, send);
+    expect(paramOnly.onRemoveFilter).toBeUndefined();
+    paramOnly.onEditGroupBy(["org"]);
+    const overallView: CrystalBoxPayload = {
+      ...card,
+      columns: card.columns.filter((c) => c.role !== "dimension"),
+      param_defs: [],
+      view_spec: { ...card.view_spec!, group_by: [] },
+    };
+    expect(sliceControls(overallView, send, controls.dimensionOptions).dimensionOptions).toEqual(
+      controls.dimensionOptions,
+    );
+    const common = { run_id: card.run_id, widget_token: "token" };
+    expect(calls).toEqual([
+      { ...common, group_by: [] },
+      { ...common, group_by: ["level"] },
+      { ...common, filters: [{ column: "level", op: "neq", value: "P6" }] },
+      { ...common, params: { by: ["org"] } },
+    ]);
+  });
   test("工具失败优先展示诊断中的中文原因，其次是报错信息", () => {
     const steering = JSON.stringify({
       code: "KERNEL_DIAGNOSTICS",
@@ -122,11 +170,27 @@ describe("crystal_actions", () => {
       baseline_run_id: "run-base",
       parent: { id: "headcount_by_org", version: "1", title: "在职人数" },
       baseline: { ...payload, run_id: "run-base", trust_badge: "certified" },
-      deltas: [],
-      suppressed_delta_count: 1,
+      comparison: {
+        kind: "baseline",
+        comparable: true,
+        current_label: "当前派生",
+        reference_label: "官方 v1《在职人数》",
+        formula: "current - reference",
+        reference_run_id: "run-base",
+        reference_clock: payload.clock,
+        reference_row_count: 2,
+        deltas: [],
+        suppressed_delta_count: 1,
+      },
     };
     expect(deliverBaseline({ _meta: { payload: comparison } }).ok).toBe(true);
-    expect(deliverBaseline({ _meta: { payload: { ...comparison, deltas: "x" } } }).ok).toBe(false);
+    expect(
+      deliverBaseline({
+        _meta: {
+          payload: { ...comparison, comparison: { ...comparison.comparison, deltas: "x" } },
+        },
+      }).ok,
+    ).toBe(false);
     expect(deliverCsv({ _meta: { payload: csv } })).toEqual({ ok: true, value: csv });
     expect(deliverCsv({ _meta: { payload: { ...csv, mime_type: "text/html" } } }).ok).toBe(false);
   });

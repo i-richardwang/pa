@@ -1,5 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import type { BaselineComparison, ClockSpec, CrystalBoxPayload } from "@pa/kernel/protocol";
+import type {
+  QueryComparison,
+  BaselineComparison,
+  ClockSpec,
+  CrystalBoxPayload,
+} from "@pa/kernel/protocol";
 import { compileCrystalChart } from "../src/compiler/crystal_chart.ts";
 import {
   type CrystalAgentHandoff,
@@ -475,29 +480,39 @@ const comparison: BaselineComparison = {
   baseline_run_id: "run-base",
   parent: { id: "headcount_by_org", version: "3", title: "在职人数（按组织）" },
   baseline: { ...pointCard, run_id: "run-base", trust_badge: "certified" },
-  deltas: [
-    {
-      key_values: { org_name: "Org A" },
-      measure_key: "headcount",
-      measure_title: "在职人数",
-      quantity: "stock",
-      baseline_value: 1500,
-      derived_value: 1200,
-      diff: -300,
-      pct_change: -0.2,
-    },
-    {
-      key_values: { org_name: "Org A" },
-      measure_key: "leave_rate",
-      measure_title: "离职率",
-      quantity: "rate",
-      baseline_value: 0.06,
-      derived_value: 0.042,
-      diff: -0.018,
-      pct_change: -0.3,
-    },
-  ],
-  suppressed_delta_count: 2,
+  comparison: {
+    kind: "baseline",
+    comparable: true,
+    current_label: "当前派生",
+    reference_label: "官方 v3《在职人数（按组织）》",
+    formula: "current - reference",
+    reference_run_id: "run-base",
+    reference_clock: pointCard.clock,
+    reference_row_count: 2,
+    deltas: [
+      {
+        key_values: { org_name: "Org A" },
+        measure_key: "headcount",
+        measure_title: "在职人数",
+        quantity: "stock",
+        reference_value: 1500,
+        current_value: 1200,
+        diff: -300,
+        pct_change: -0.2,
+      },
+      {
+        key_values: { org_name: "Org A" },
+        measure_key: "leave_rate",
+        measure_title: "离职率",
+        quantity: "rate",
+        reference_value: 0.06,
+        current_value: 0.042,
+        diff: -0.018,
+        pct_change: -0.3,
+      },
+    ],
+    suppressed_delta_count: 2,
+  },
 };
 
 test("胶囊栏无需展开口径抽屉即可编辑，Esc 取消、空值与非法时点给出提示且不提交", async () => {
@@ -648,6 +663,23 @@ test("派生卡片可对比官方基线：加载、差值面板（比率用百�
   expect(panel?.querySelector('[data-baseline="suppressed"]')?.textContent).toContain(
     "另有 2 个单元格因最小样本量保护未计算差值",
   );
+  const unavailable = renderHtml(
+    <CrystalBoxCard
+      payload={derivedPoint}
+      baseline={{
+        ...comparison,
+        comparison: {
+          ...comparison.comparison,
+          comparable: false,
+          deltas: [],
+          note: "两侧指标量纲不同",
+        },
+      }}
+      onCompareBaseline={() => undefined}
+    />,
+  );
+  expect(unavailable).toContain("两侧指标量纲不同");
+  expect(unavailable).not.toContain("分组维度不同");
   // The certified card itself never offers a baseline comparison.
   expect(
     renderHtml(<CrystalBoxCard payload={pointCard} onCompareBaseline={() => undefined} />),
@@ -751,4 +783,163 @@ test("tile 变体去除重复标题框与常规数据版本噪音，仅按需展
     />,
   );
   expect(suppressedHtml).toContain("已按最小样本量隐藏 3 个单元格");
+});
+
+test("查询卡片展示六类对比、分期与整体差值、保护和不可比说明", () => {
+  const delta = {
+    measure_key: "leave_rate",
+    measure_title: "离职率",
+    quantity: "rate" as const,
+    reference_value: 0.06,
+    current_value: 0.042,
+    diff: -0.018,
+    pct_change: -0.3,
+    key_values: {},
+  };
+  const comparison: QueryComparison = {
+    kind: "baseline",
+    current_label: "本期",
+    reference_label: "上期",
+    formula: "current - reference",
+    reference_clock: { kind: "latest" },
+    reference_run_id: "ref",
+    reference_row_count: 2,
+    comparable: true,
+    suppressed_delta_count: 1,
+    overall_delta: [delta],
+    deltas: [
+      {
+        ...delta,
+        key_values: { org_name: "Org A" },
+        clock_label: "2026-10",
+        reference_clock_label: "2025-10",
+        reference_measure_title: "主动离职率",
+        reference_measure_key: "active_rate",
+      },
+    ],
+  };
+  for (const kind of ["baseline", "latest", "yoy", "mom", "run", "peer"] as const) {
+    const { container } = render(
+      <CrystalBoxCard
+        payload={{ ...derived, comparison: { ...comparison, kind } }}
+        onCompareBaseline={() => undefined}
+      />,
+    );
+    const panel = container.querySelector(`[data-comparison="${kind}"]`);
+    for (const label of [
+      "本期",
+      "上期",
+      "整体",
+      "2026-10",
+      "2025-10",
+      "主动离职率",
+      "−1.8 pp",
+      "−30%",
+      "4.2%",
+      "最小样本量",
+    ])
+      expect(panel?.textContent).toContain(label);
+    expect(container.textContent?.includes("对比官方基线")).toBe(kind !== "baseline");
+    cleanup();
+  }
+  const unavailable = {
+    ...comparison,
+    comparable: false,
+    note: "请核对分组",
+    deltas: [],
+    overall_delta: undefined,
+  };
+  expect(renderHtml(<CrystalBoxCard payload={{ ...base, comparison: unavailable }} />)).toContain(
+    "请核对分组",
+  );
+});
+
+const sortedCard: CrystalBoxPayload = {
+  ...base,
+  clock: { kind: "point", at: "2026-10" },
+  meta: { ...base.meta, clock_points: ["2026-10"] },
+  columns: [{ ...base.columns[1]!, ordered_values: ["B", "C", "A"] }, ...base.columns.slice(2)],
+  rows: ["C", "A", "B"].map((value, i) => ({
+    org_name: { value },
+    headcount: { value: [2, 1, 3][i]! },
+    leave_rate: { value: 0.5 - i / 10 },
+  })),
+  view_spec: {
+    id: "rank",
+    title: "排行",
+    space: "personal",
+    metrics: [{ unit_id: base.unit_id }],
+    sort: [{ column: "leave_rate", direction: "desc" }],
+  },
+  overall_row: { headcount: { value: 6 } },
+};
+
+test("按次指标排序的表格在取消列头排序后恢复内核行序", async () => {
+  const { container } = render(<CrystalBoxCard payload={sortedCard} />);
+  await act(() => {
+    fireEvent.click(button(container, "表格"));
+  });
+  const labels = () =>
+    Array.from(container.querySelectorAll("tbody tr td:first-child"), (c) => c.textContent);
+  const click = () =>
+    act(() => {
+      fireEvent.click(container.querySelectorAll("thead button")[1]!);
+    });
+  expect(labels()).toEqual(["C", "A", "B"]);
+  await click();
+  expect(labels()).toEqual(["B", "C", "A"]);
+  await click();
+  expect(labels()).toEqual(["A", "C", "B"]);
+  await click();
+  expect(labels()).toEqual(["C", "A", "B"]);
+});
+
+test("升序排名图和表格保持一致，限一行时仍显示整体基准", async () => {
+  const payload: CrystalBoxPayload = {
+    ...sortedCard,
+    columns: sortedCard.columns.slice(0, 2),
+    rows: [1, 0, 2].map((i) => sortedCard.rows[i]!),
+    view_spec: { ...sortedCard.view_spec!, sort: [{ column: "headcount", direction: "asc" }] },
+  };
+  const { container, rerender } = render(<CrystalBoxCard payload={payload} />);
+  const labels = () =>
+    Array.from(container.querySelectorAll("tbody tr"), (r) => r.textContent?.match(/[ABC]/)?.[0]);
+  expect(labels()).toEqual(["A", "C", "B"]);
+  await act(() => {
+    fireEvent.click(button(container, "表格"));
+  });
+  expect(labels()).toEqual(["A", "C", "B"]);
+  const single = { ...payload, rows: payload.rows.slice(0, 1) };
+  rerender(<CrystalBoxCard payload={single} />);
+  expect(container.querySelector("tfoot")).toBeNull();
+  rerender(
+    <CrystalBoxCard payload={{ ...single, view_spec: { ...payload.view_spec!, limit: 1 } }} />,
+  );
+  expect(container.querySelector("tfoot")?.textContent).toBe("整体6");
+});
+
+test("律 7 · 表格按维度和主度量降序展示内核行序，单行仍保留榜首与整体", async () => {
+  for (const [column, indices] of [
+    ["org_name", [0, 2, 1]],
+    ["headcount", [2, 0, 1]],
+  ] as const) {
+    const rows = indices.map((i) => sortedCard.rows[i]!);
+    const view_spec = { ...sortedCard.view_spec!, sort: [{ column, direction: "desc" as const }] };
+    const payload = { ...sortedCard, rows, view_spec };
+    const { container, rerender, unmount } = render(<CrystalBoxCard payload={payload} />);
+    await act(() => {
+      fireEvent.click(button(container, "表格"));
+    });
+    const labels = () =>
+      Array.from(container.querySelectorAll("tbody tr td:first-child"), (c) => c.textContent);
+    expect(labels()).toEqual(rows.map((r) => String(r.org_name!.value)));
+    rerender(
+      <CrystalBoxCard
+        payload={{ ...payload, rows: rows.slice(0, 1), view_spec: { ...view_spec, limit: 1 } }}
+      />,
+    );
+    expect(labels()).toEqual([String(rows[0]!.org_name!.value)]);
+    expect(container.querySelector("tfoot")?.textContent).toContain("整体");
+    unmount();
+  }
 });

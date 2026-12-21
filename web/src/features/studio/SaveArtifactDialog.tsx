@@ -1,3 +1,4 @@
+import { classifyPinIntent } from "@pa/kernel/protocol";
 import type { ArtifactView, CrystalBoxPayload } from "@pa/kernel/protocol";
 import { ChevronDownIcon, LockIcon, RefreshCwIcon } from "lucide-react";
 import { type FormEvent, type ReactElement, useId, useState } from "react";
@@ -29,7 +30,6 @@ import {
 import {
   applySaveIntent,
   defaultPinForm,
-  inferSaveIntent,
   PIN_LABELS,
   type PinForm,
   saveArtifactInput,
@@ -125,7 +125,7 @@ function SaveArtifactForm({
   const [form, setForm] = useState<PinForm>(() => defaultPinForm(payload));
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const error = errorText(save.error);
-  const intent = inferSaveIntent(form, payload.trust_badge);
+  const intent = classifyPinIntent(form, payload.trust_badge);
   const relativeKind = relativeKindOf(form.relative);
   const canFollowLogic = payload.trust_badge === "certified";
 
@@ -187,13 +187,13 @@ function SaveArtifactForm({
             </div>
             <div className="grid gap-2.5 sm:grid-cols-2">
               <button
-                aria-pressed={intent === "dynamic"}
+                aria-pressed={intent === "live"}
                 className={`flex cursor-pointer flex-col gap-1 rounded-lg border p-3 text-left transition-colors pa-focus ${
-                  intent === "dynamic"
+                  intent === "live"
                     ? "border-interactive-base bg-surface-secondary"
                     : "border-trans-10 hover:bg-trans-5"
                 }`}
-                onClick={() => setForm((cur) => applySaveIntent(cur, "dynamic", payload))}
+                onClick={() => setForm((cur) => applySaveIntent(cur, "live", payload))}
                 type="button"
               >
                 <span className="flex items-center gap-1.5 font-book text-primary text-xs">

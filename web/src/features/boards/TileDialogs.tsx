@@ -117,7 +117,7 @@ export function AddArtifactDialog({
           title: view.title,
           visibility: sharedBoard ? "shared" : "private",
         },
-        reportBoard ? "snapshot" : "dynamic",
+        reportBoard ? "snapshot" : "live",
         payload,
       );
       const artifact = await saveArtifact.mutateAsync(saveArtifactInput(payload.run_id, pinForm));
@@ -141,7 +141,7 @@ export function AddArtifactDialog({
           title: unit.title,
           visibility: sharedBoard ? "shared" : "private",
         },
-        reportBoard ? "snapshot" : "dynamic",
+        reportBoard ? "snapshot" : "live",
         payload,
       );
       const artifact = await saveArtifact.mutateAsync(saveArtifactInput(payload.run_id, pinForm));

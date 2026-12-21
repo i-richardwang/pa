@@ -77,7 +77,7 @@ async function readJsonObject(request: Request) {
 }
 type Dependencies = Pick<
   Runtime,
-  "config" | "db" | "kernel" | "widgetSecret" | "agent" | "identity" | "auth"
+  "config" | "db" | "kernel" | "boards" | "terms" | "widgetSecret" | "agent" | "identity" | "auth"
 >;
 type Action = (r: Request, rt: Dependencies) => Response | Promise<Response>;
 function handler(
@@ -155,7 +155,14 @@ export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
     handleMcp: handler(
       (req, rt) =>
         rt.identity.mcp(req, (p) =>
-          serveKernelMcp(req, p, rt.kernel, !!rt.auth, rt.config.webDir, rt.widgetSecret),
+          serveKernelMcp(
+            req,
+            p,
+            { kernel: rt.kernel, boards: rt.boards, terms: rt.terms },
+            !!rt.auth,
+            rt.config.webDir,
+            rt.widgetSecret,
+          ),
         ),
       ["GET", "POST", "DELETE"],
       runtime,

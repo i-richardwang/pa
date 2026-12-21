@@ -1,10 +1,12 @@
+import { isArtifactFullyLocked } from "@pa/kernel/protocol";
 import type {
   ArtifactDrift,
+  ArtifactPinModes,
   ArtifactView,
   BoardSummary,
   BoardTileView,
   OrgScope,
-  TileDriftComparison,
+  QueryComparison,
   TileLayout,
   WorkspaceSource,
 } from "@pa/kernel/protocol";
@@ -190,19 +192,7 @@ export type BoardViewport = { org: OrgScope | null; month: string | null; latest
 
 export const EMPTY_VIEWPORT: BoardViewport = { org: null, month: null, latest: false };
 
-type ArtifactPinModes = {
-  logic_pin: Pick<ArtifactView["logic_pin"], "mode">;
-  vintage_pin: Pick<ArtifactView["vintage_pin"], "mode">;
-  clock_pin: Pick<ArtifactView["clock_pin"], "mode">;
-};
-
-export function isArtifactFullyLocked(artifact: ArtifactPinModes): boolean {
-  return (
-    artifact.logic_pin.mode === "pinned" &&
-    artifact.vintage_pin.mode === "pinned" &&
-    artifact.clock_pin.mode === "fixed"
-  );
-}
+export { isArtifactFullyLocked };
 
 export function artifactBlockReason(
   artifact: ArtifactPinModes & Pick<ArtifactView, "visibility">,
@@ -219,11 +209,18 @@ export function artifactBlockReason(
 
 /** Empty-state explanation for tile drift comparison; returns null when per-cell deltas exist. */
 export function driftEmptyMessage(
-  data: Pick<TileDriftComparison, "comparable" | "deltas" | "suppressed_delta_count">,
+  data: Pick<
+    QueryComparison,
+    "comparable" | "note" | "overall_delta" | "deltas" | "suppressed_delta_count"
+  >,
 ): string | null {
   if (!data.comparable) {
-    return "锁定版本与最新版本的输出列或维度结构已变化，无法逐格比对（请查看上方结构变化后按需升级）";
+    return (
+      data.note ??
+      "锁定版本与最新版本的输出列或维度结构已变化，无法逐格比对（请查看上方结构变化后按需升级）"
+    );
   }
+  if (data.overall_delta?.length) return null;
   if (data.deltas.length === 0 && data.suppressed_delta_count > 0) {
     return "可比单元格均受隐私保护阈值（k-匿名）隐藏，暂不展示差值";
   }

@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  buildExploreGuide,
   buildWorkspaceInstructions,
   compileHybridPatches,
   compileHybridSteps,
@@ -37,6 +38,7 @@ import {
   type TimeExpr,
   type ViewerContext,
 } from "../src/index.ts";
+import * as protocol from "../src/protocol.ts";
 import {
   buildFixture,
   cohortSplitUnit,
@@ -1300,4 +1302,50 @@ describe("v3_universal workspace instructions", () => {
     assert.match(admin!, /敏感域 restricted_perf(?!（未授权)/);
     assert.ok(!admin!.includes("仅可关联"));
   });
+});
+
+test("browser protocol exposes the data-independent exploration guide and clock helpers", () => {
+  assert.equal(protocol.buildExploreGuide, buildExploreGuide);
+  assert.deepEqual(protocol.parseClockShorthand("latest"), {
+    kind: "clock",
+    clock: { kind: "latest" },
+  });
+  assert.deepEqual(protocol.shiftComparisonClock(["2026-01"], "mom"), {
+    kind: "point",
+    at: "2025-12",
+  });
+  const guide = buildExploreGuide();
+  const [syntax, axioms] = guide.split(INSTRUCTION_LAYER_HEADINGS[1]);
+  assert.ok(syntax?.startsWith(INSTRUCTION_LAYER_HEADINGS[0]));
+  assert.match(syntax!, /catalog.*unfold.*保留未改动步骤的 `id`.*define_metric.*based_on.*Diff/);
+  for (const name of [
+    "13 个可编写算子",
+    "at(clock)",
+    "during(",
+    "all_history",
+    "latest_on_or_before",
+    "结构模式 A",
+    "结构模式 B",
+    "结构模式 C",
+  ])
+    assert.ok(syntax!.includes(name), name);
+  assert.equal(axioms?.match(/^\d+\. \*\*/gm)?.length, 14);
+  assert.match(axioms!, /retry_with_fix/);
+  assert.match(axioms!, /stop_and_explain/);
+  assert.doesNotMatch(guide, /Layer 3|fork|patches|insert_filter|insert_derive|analyze/);
+});
+
+test("handoff routes slicing and comparisons to query and structural changes through define_metric", () => {
+  const prompt = protocol.agentHandoffPrompt({
+    run_id: "run_42",
+    title: "分析",
+    trust_badge: "certified",
+    unit_id: "population",
+    unit_version: "1",
+    clock: { kind: "latest" },
+    params: {},
+  });
+  assert.match(prompt, /run_42/);
+  assert.match(prompt, /切片.*趋势.*对比.*query.*define_metric.*query/);
+  assert.doesNotMatch(prompt, /analyze|fork|compose/);
 });

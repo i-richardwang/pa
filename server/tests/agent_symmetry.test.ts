@@ -1,3 +1,4 @@
+import { KernelBoardService } from "../src/kernel/boards.ts";
 import { strict as assert } from "node:assert";
 import { existsSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
@@ -30,7 +31,7 @@ import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import { personName, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
 
 const { admin, analystA, detailD11, viewerB } = PRINCIPALS;
-const ANALYZE = { mode: "certified", unit_id: "headcount_by_org", clock: "2026-10" };
+const QUERY = { metrics: ["headcount_by_org"], clock: "2026-10" };
 const APP_ONLY = ["inspect_records", "export_csv", "rerun_card", "compare_baseline"];
 
 // ---------------------------------------------------------------------------------------------
@@ -172,14 +173,13 @@ function instrumented(service: KernelService, payload?: (payload: unknown) => un
         : outcome;
     },
   });
-  const allTools = surface.allTools.map(wrap);
+
   return {
     calls,
     surface: {
       instructions: surface.instructions,
-      allTools,
-      modelTools: allTools.filter((t) => t.visibility === "model"),
-      appTools: allTools.filter((t) => t.visibility === "app"),
+      modelToolsFor: (p: Principal) => surface.modelToolsFor(p).map(wrap),
+      appTools: surface.appTools.map(wrap),
     },
   };
 }
@@ -199,56 +199,60 @@ const PERSON_NAMES = Array.from({ length: 13 }, (_, i) =>
 
 test("the built-in agent sees exactly the MCP model tools, schemas and instructions", () =>
   withKernel(async ({ service, db, webDir }) => {
-    const response = await serveKernelMcp(
-      new Request("http://127.0.0.1/mcp", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json, text/event-stream",
-        },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-      }),
-      admin,
-      service,
-      false,
-      webDir,
-    );
-    const body = await response.text();
-    const listed = JSON.parse(
-      body.startsWith("{")
-        ? body
-        : (body
-            .split("\n")
-            .find((l) => l.startsWith("data:"))
-            ?.slice(5) ?? "{}"),
-    ) as {
-      result: {
-        tools: {
-          name: string;
-          description: string;
-          inputSchema: Record<string, unknown>;
-          _meta?: { ui?: { visibility?: string[] } };
-        }[];
+    const deps = { kernel: service, boards: new KernelBoardService({ db, kernel: service }) };
+    const surface = createKernelToolSurface(deps);
+    const { provider, requests } = scripted([() => [say("你好")], () => [say("你好")]]);
+    const agent = agentFor(service, db, provider, { surface });
+    for (const p of [admin, analystA]) {
+      const response = await serveKernelMcp(
+        new Request("http://127.0.0.1/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+        }),
+        p,
+        deps,
+        false,
+        webDir,
+      );
+      const body = await response.text();
+      const listed = JSON.parse(
+        body.startsWith("{")
+          ? body
+          : (body
+              .split("\n")
+              .find((l) => l.startsWith("data:"))
+              ?.slice(5) ?? "{}"),
+      ) as {
+        result: {
+          tools: {
+            name: string;
+            description: string;
+            inputSchema: Record<string, unknown>;
+            _meta?: { ui?: { visibility?: string[] } };
+          }[];
+        };
       };
-    };
-    const mcpModelTools = listed.result.tools.filter(
-      (t) => !t._meta?.ui?.visibility?.every((v) => v === "app"),
-    );
+      const mcpModelTools = listed.result.tools.filter(
+        (t) => !t._meta?.ui?.visibility?.every((v) => v === "app"),
+      );
 
-    const { provider, requests } = scripted([() => [say("你好")]]);
-    const surface = createKernelToolSurface(service);
-    await collect(
-      agentFor(service, db, provider, { surface }).respond(analystA, { message: "你好" }),
-    );
-    const [request] = requests;
-    assert.deepEqual(request!.messages[0], { role: "system", content: surface.instructions });
-    const agentTools = new Map(request!.tools.map((t) => [t.name, t]));
-    assert.deepEqual([...agentTools.keys()].sort(), mcpModelTools.map((t) => t.name).sort());
-    for (const name of APP_ONLY) assert.equal(agentTools.has(name), false, name);
-    for (const tool of mcpModelTools) {
-      const { $schema: _, ...schema } = tool.inputSchema;
-      assert.deepEqual(agentTools.get(tool.name)?.parameters, schema, tool.name);
-      assert.equal(agentTools.get(tool.name)?.description, tool.description, tool.name);
+      await collect(agent.respond(p, { message: "你好" }));
+      const request = requests.at(-1);
+      assert.deepEqual(request!.messages[0], { role: "system", content: surface.instructions });
+      const agentTools = new Map(request!.tools.map((t) => [t.name, t]));
+      assert.deepEqual([...agentTools.keys()].sort(), mcpModelTools.map((t) => t.name).sort());
+      for (const name of APP_ONLY) assert.equal(agentTools.has(name), false, name);
+      assert.equal(agentTools.has("certify_metric"), p.role === "admin");
+      assert.ok(agentTools.has("board"));
+      for (const tool of mcpModelTools) {
+        const { $schema: _, ...schema } = tool.inputSchema;
+        assert.deepEqual(agentTools.get(tool.name)?.parameters, schema, tool.name);
+        assert.equal(agentTools.get(tool.name)?.description, tool.description, tool.name);
+      }
     }
   }));
 
@@ -256,8 +260,8 @@ test("a multi-step turn runs real kernel tools under the caller's principal and 
   withKernel(async ({ service, db }) => {
     let runId = "";
     const { provider, requests } = scripted([
-      () => [say("先查看工作区。"), call("discover_workspace", {})],
-      () => [call("analyze", ANALYZE)],
+      () => [say("先查看工作区。"), call("catalog", {})],
+      () => [call("query", QUERY)],
       (request) => {
         runId = runIdFrom(request);
         return [say("Org A 10 月在职 6 人。")];
@@ -272,12 +276,12 @@ test("a multi-step turn runs real kernel tools under the caller's principal and 
       [
         "session",
         "text_delta",
-        "discover_workspace:running",
-        "discover_workspace:succeeded",
-        "analyze:running",
-        "analyze:succeeded",
-        "text_delta",
+        "catalog:running",
+        "catalog:succeeded",
+        "query:running",
+        "query:succeeded",
         "card",
+        "text_delta",
         "done",
       ],
     );
@@ -334,7 +338,7 @@ test("app-only and unknown tools are rejected by name and never executed", () =>
     const { calls, surface } = instrumented(service);
     const refused = [...APP_ONLY, "drop_tables"];
     const { provider, requests } = scripted([
-      () => [call("analyze", ANALYZE)],
+      () => [call("query", QUERY)],
       (request) => {
         const run_id = runIdFrom(request);
         return refused.map((name) => call(name, { run_id, limit: 50 }));
@@ -360,10 +364,10 @@ test("app-only and unknown tools are rejected by name and never executed", () =>
       ofType(events, "tool_status")
         .filter((e) => e.status !== "running")
         .map((e) => [e.tool, e.status]),
-      [["analyze", "succeeded"], ...refused.map((name) => [name, "failed"])],
+      [["query", "succeeded"], ...refused.map((name) => [name, "failed"])],
     );
     for (const name of APP_ONLY) assert.equal(calls.get(name) ?? 0, 0, name);
-    assert.equal(calls.get("analyze"), 1);
+    assert.equal(calls.get("query"), 1);
     const transcript = JSON.stringify(requests) + persisted(db);
     for (const name of PERSON_NAMES) assert.equal(transcript.includes(name), false, name);
   }));
@@ -376,16 +380,16 @@ test("card payloads reach the browser but never the model context or the convers
       private_marker: MARKER,
     }));
     const { provider, requests } = scripted([
-      () => [call("analyze", ANALYZE)],
-      (request) => [call("show_crystal_card", { run_id: runIdFrom(request) })],
+      () => [call("query", QUERY)],
+
       () => [say("卡片已展示。")],
     ]);
     const events = await collect(
       agentFor(service, db, provider, { surface }).respond(admin, { message: "展示在职人数" }),
     );
     assert.equal(ofType(events, "error").length, 0, JSON.stringify(events));
-    assert.equal(requests.length, 3);
-    assert.equal(lastToolResult(requests[2]!), "卡片已就绪。");
+    assert.equal(requests.length, 2);
+    assert.ok(JSON.parse(lastToolResult(requests[1]!)).card_presented);
     const cards = ofType(events, "card");
     assert.equal(cards.length, 1, "a shown card is not resolved a second time");
     assert.match(JSON.stringify(cards[0]!.payload), new RegExp(MARKER));
@@ -396,7 +400,7 @@ test("card payloads reach the browser but never the model context or the convers
 
 test("reopened sessions re-render cards only under the caller's live permissions", () =>
   withKernel(async ({ service, db }) => {
-    const { provider } = scripted([() => [call("analyze", ANALYZE)], () => [say("完成。")]]);
+    const { provider } = scripted([() => [call("query", QUERY)], () => [say("完成。")]]);
     const agent = agentFor(service, db, provider);
     const events = await collect(agent.respond(analystA, { message: "Org A 在职人数" }));
     const sessionId = sessionOf(events);
@@ -440,10 +444,7 @@ test("reopened sessions re-render cards only under the caller's live permissions
 
 test("moving a user across orgs redacts prior answers and omits them from LLM history", () =>
   withKernel(async ({ service, db }) => {
-    const first = scripted([
-      () => [call("analyze", ANALYZE)],
-      () => [say("Org A 10 月在职 6 人。")],
-    ]);
+    const first = scripted([() => [call("query", QUERY)], () => [say("Org A 10 月在职 6 人。")]]);
     const events = await collect(
       agentFor(service, db, first.provider).respond(analystA, {
         message: "Org A 10 月在职人数是多少？",
@@ -516,9 +517,9 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
 
     // When a mid-session card becomes unavailable under live governance, that exchange and later turns taint.
     const multi = scripted([
-      () => [call("analyze", ANALYZE)],
+      () => [call("query", QUERY)],
       () => [say("第一轮安全回答。")],
-      () => [call("analyze", ANALYZE)],
+      () => [call("query", QUERY)],
       () => [say("第二轮基于即将失效卡片的回答。")],
       () => [say("第三轮延续结论。")],
     ]);
@@ -599,7 +600,7 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     // quoting A) -> invalidate runA. Both A and the rejoined summary must be redacted in UI and
     // excluded from LLM history, while B's independent turn remains visible.
     const rejoin = scripted([
-      () => [call("analyze", ANALYZE)],
+      () => [call("query", QUERY)],
       () => [say("Org A 结果：copied_A_result")],
       () => [say("Org B 独立结果")],
       () => [say("汇总：已引用 copied_A_result 与 Org B 独立结果")],
@@ -648,7 +649,7 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     // with context_turn_id = 0 on the Org B turn and NULL on the All rejoin turn) MUST fail closed
     // conservatively once Org A's run fails so unproven rejoin summaries never reach UI or LLM.
     const migrated = scripted([
-      () => [call("analyze", ANALYZE)],
+      () => [call("query", QUERY)],
       () => [say("旧版 Org A：legacy_copied_A")],
       () => [say("旧版 Org B 独立结果")],
       () => [say("旧版汇总：引用 legacy_copied_A")],
@@ -728,9 +729,12 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
 
 test("a card handoff reaches the model as its identifiers only", () =>
   withKernel(async ({ service, db }) => {
-    const run = await service.analyze(admin, ANALYZE);
+    const run = await service.runAlgebraicQuery(admin, {
+      metrics: ["headcount_by_org"],
+      clock: "2026-10",
+    });
     assert.ok(run.ok);
-    const handoff = agentHandoff(await service.getCrystalPayload(admin, run.run_id));
+    const handoff = agentHandoff(await service.getCrystalPayload(admin, run.payload.run_id));
     assert.deepEqual(Object.keys(handoff).sort(), [
       "clock",
       "params",
@@ -752,7 +756,7 @@ test("a card handoff reaches the model as its identifiers only", () =>
     assert.deepEqual(
       reopened!.turns.map((t) => [t.role, t.content, t.cards.map((c) => c.run_id)]),
       [
-        ["user", message, [run.run_id]],
+        ["user", message, [run.payload.run_id]],
         ["assistant", "请确认按哪个维度拆分。", []],
       ],
     );
@@ -769,10 +773,7 @@ test("a card handoff reaches the model as its identifiers only", () =>
 
 test("turns stop at the step limit, surface model failures and steer malformed tool input", () =>
   withKernel(async ({ service, db }) => {
-    const looping = scripted([
-      () => [call("discover_workspace", {})],
-      () => [call("discover_workspace", {})],
-    ]);
+    const looping = scripted([() => [call("catalog", {})], () => [call("catalog", {})]]);
     const limited = await collect(
       agentFor(service, db, looping.provider, { maxSteps: 2 }).respond(admin, { message: "循环" }),
     );
@@ -783,7 +784,7 @@ test("turns stop at the step limit, surface model failures and steer malformed t
     assert.equal(looping.requests.length, 2);
     assert.equal(limited.at(-1)?.type, "done");
 
-    const malformed = scripted([() => [call("analyze", "{not json")], () => [say("参数有误。")]]);
+    const malformed = scripted([() => [call("query", "{not json")], () => [say("参数有误。")]]);
     const steered = await collect(
       agentFor(service, db, malformed.provider).respond(admin, { message: "分析" }),
     );
@@ -904,15 +905,11 @@ test("the OpenAI-compatible provider streams text, assembles tool calls and maps
     "",
     `${chunk({ content: "好" })}\r\n\r`,
     chunk({
-      tool_calls: [
-        { index: 0, id: "call_a", function: { name: "analyze", arguments: '{"mode":' } },
-      ],
+      tool_calls: [{ index: 0, id: "call_a", function: { name: "query", arguments: '{"mode":' } }],
     }),
     "",
     chunk({
-      tool_calls: [
-        { index: 1, id: "call_b", function: { name: "discover_workspace", arguments: "" } },
-      ],
+      tool_calls: [{ index: 1, id: "call_b", function: { name: "catalog", arguments: "" } }],
     }),
     "",
     chunk({ tool_calls: [{ index: 0, function: { arguments: '"certified"}' } }] }),
@@ -939,20 +936,20 @@ test("the OpenAI-compatible provider streams text, assembles tool calls and maps
       {
         role: "assistant",
         content: "",
-        tool_calls: [{ id: "c0", name: "discover_workspace", arguments: "{}" }],
+        tool_calls: [{ id: "c0", name: "catalog", arguments: "{}" }],
       },
       { role: "tool", tool_call_id: "c0", content: "{}" },
     ],
-    tools: [{ name: "analyze", description: "运行分析", parameters: { type: "object" } }],
+    tools: [{ name: "query", description: "运行分析", parameters: { type: "object" } }],
   };
   assert.deepEqual(await drain(provider.streamTurn(request)), [
     { type: "text_delta", delta: "你" },
     { type: "text_delta", delta: "好" },
     {
       type: "tool_call",
-      call: { id: "call_a", name: "analyze", arguments: '{"mode":"certified"}' },
+      call: { id: "call_a", name: "query", arguments: '{"mode":"certified"}' },
     },
-    { type: "tool_call", call: { id: "call_b", name: "discover_workspace", arguments: "" } },
+    { type: "tool_call", call: { id: "call_b", name: "catalog", arguments: "" } },
   ]);
   const [{ url, init }] = sent as [{ url: string; init: RequestInit }];
   assert.equal(url, "https://llm.example.test/v1/chat/completions");
@@ -970,7 +967,7 @@ test("the OpenAI-compatible provider streams text, assembles tool calls and maps
           {
             id: "c0",
             type: "function",
-            function: { name: "discover_workspace", arguments: "{}" },
+            function: { name: "catalog", arguments: "{}" },
           },
         ],
       },
@@ -979,7 +976,7 @@ test("the OpenAI-compatible provider streams text, assembles tool calls and maps
     tools: [
       {
         type: "function",
-        function: { name: "analyze", description: "运行分析", parameters: { type: "object" } },
+        function: { name: "query", description: "运行分析", parameters: { type: "object" } },
       },
     ],
     reasoning_effort: "low",
@@ -1144,3 +1141,20 @@ test("the runtime starts boards without a model and adds the agent only when one
     await rm(state, { recursive: true, force: true });
   }
 });
+
+test("silent runs stay hidden on session reopen but still govern history redaction", () =>
+  withKernel(async ({ service, db }) => {
+    const { provider } = scripted([
+      () => [call("query", { ...QUERY, present: false, compare_to: "mom" })],
+      () => [say("完成")],
+    ]);
+    const agent = agentFor(service, db, provider);
+    const events = await collect(agent.respond(admin, { message: "静默对比" }));
+    assert.deepEqual(ofType(events, "card"), []);
+    const ids = ofType(events, "done")[0]!.run_ids;
+    assert.equal(ids.length, 2);
+    const session = sessionOf(events);
+    assert.deepEqual((await agent.getSession(admin, session))?.turns.at(-1)?.cards, []);
+    db.prepare("DELETE FROM kernel_run WHERE id=?").run(ids[1]);
+    assert.equal((await agent.getSession(admin, session))?.turns.at(-1)?.redacted, true);
+  }));

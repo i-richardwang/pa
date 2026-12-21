@@ -1,3 +1,4 @@
+import { classifyPinIntent, type SaveIntent } from "@pa/kernel/protocol";
 import type {
   ArtifactView,
   CertifiedUnitView,
@@ -82,15 +83,25 @@ export function artifactMetricSummary(
 export function artifactModeBadge(
   artifact: Pick<ArtifactView, "logic_pin" | "vintage_pin" | "clock_pin">,
 ): { label: string; tone: "neutral" | "success" } {
-  if (
-    artifact.logic_pin.mode === "pinned" &&
-    artifact.vintage_pin.mode === "pinned" &&
-    artifact.clock_pin.mode === "fixed"
-  ) {
-    const point = artifact.clock_pin.resolved_points.at(-1);
+  const { logic_pin: logic, vintage_pin: vintage, clock_pin: clock } = artifact;
+  return pinIntentBadge(
+    classifyPinIntent(
+      { logic_mode: logic.mode, vintage_mode: vintage.mode, clock_mode: clock.mode },
+      logic.unit_status,
+    ),
+    clock.resolved_points,
+  );
+}
+
+export function pinIntentBadge(
+  intent: SaveIntent,
+  points: string[],
+): { label: string; tone: "neutral" | "success" } {
+  if (intent === "snapshot") {
+    const point = points.at(-1);
     return { label: point ? `定格快照 · ${point}` : "定格快照", tone: "success" };
   }
-  if (artifact.vintage_pin.mode === "latest" && artifact.clock_pin.mode === "relative") {
+  if (intent === "live") {
     return { label: "动态追踪", tone: "neutral" };
   }
   return { label: "自定义规则", tone: "neutral" };
