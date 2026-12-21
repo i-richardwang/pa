@@ -726,6 +726,24 @@ function modifiedEntries(a: GraphNode, b: GraphNode, rawAfter: GraphNode = b): U
   return out;
 }
 
+export interface DiffSummary {
+  base: UnitDiff["base"];
+  changed: boolean;
+  summary: string;
+  changes: UnitDiffEntry[];
+  unchanged_steps: number;
+}
+
+export function summarizeDiff(diff: UnitDiff): DiffSummary {
+  return {
+    base: diff.base,
+    changed: diff.entries.length > 0,
+    summary: diff.summary,
+    changes: diff.entries,
+    unchanged_steps: diff.unchanged_steps,
+  };
+}
+
 export function derivedSummary(unit: AnalysisUnit, registry: UnitResolver): string | undefined {
   if (unit.status !== "derived" || !unit.lineage) return undefined;
   const parent = registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version);

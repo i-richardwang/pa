@@ -213,7 +213,86 @@
 
 ---
 
-## 七、验收门禁
+## 七、Milestone 5 · 纯代数上提 `@pa/kernel`、`QueryFrame` 解耦与 8 条可执行代数公理
+
+> **第一性原理目标**：将所有零 I/O 的纯分析代数从 `server/src/kernel/` 收束到浏览器安全的 `@pa/kernel`（经 `@pa/kernel/protocol` 导出），把「纯查询坐标 `QueryFrame`」与「视图身份/发布元数据 `ViewSpec`」在类型上彻底分离，并用 **8 条可执行代数公理性质测试** 锁死全系统边界，彻底终结“浅拷贝漏字段 / 边角打地鼠”。
+
+### 7.1 `packages/kernel/src/frame.ts`（零 I/O、零 `node:crypto`、浏览器安全）
+1. **纯查询坐标 `QueryFrame`**：
+   - `QueryFrameSchema = z.strictObject({ metrics, group_by?, filters?, clock?, sort?, limit? })`——严格仅含查询坐标，**绝不混入 `id / space / title / description / domain / presentation / assertions / invariants`**。
+   - `frameOfView(view: ViewSpec): QueryFrame`：从 `ViewSpec` 剥离全部身份与发布元数据，提取纯查询坐标。
+   - `frameToViewSpec(frame: QueryFrame, meta: { id, title, space?, description?, domain?, presentation? }): ViewSpec`：显式绑定元数据，`space` 默认 `"personal"`，编译期杜绝 `...base` 将旧官方视图的 `space: "official"` / `id` / `domain` / `description` / `presentation` 泄露到新查询。
+2. **带字段依赖失效律的唯一变换 `transformFrame(base: QueryFrame | undefined, patch: QueryFramePatch): QueryFrame`**：
+   - 支持 `metrics?`、`group_by?`、`filters?`、`clock?`、`sort?`、`limit?: number | null`、`param_edits?: Record<string, unknown>`（支持单指标直接改参以及 `^m_([0-9]+)_(.+)$` 多指标参数覆写，与 `group_by` 协同；歧义参数静态抛 `PARAM_INVALID`）。
+   - **律 F1（替换 `metrics` 失效律）**：当 `patch.metrics` 传入且 `patch.sort === undefined` 时，仅保留 `base.sort` 中属于新 `group_by` 维度列的排序项，自动清除引用旧指标输出列的失效排序（不再需要调用点局部特判）。
+   - **律 F2（变更 `group_by` 失效律）**：当 `patch.group_by` 传入且 `patch.sort === undefined` 时，自动裁剪 `base.sort` 中引用已被移出 `base.group_by` 的旧维度列（若全部裁剪则 `sort` 为 `undefined`）。
+   - **律 F3（显式清零律）**：`patch.sort: []` 归一化为 `sort: undefined`；`patch.limit: null` 归一化为 `limit: undefined`；`patch.filters: []` 归一化为 `filters: undefined`（彻底清空继承筛选）。
+   - **律 F4（视图身份边界）**：调用方基于 `from` 派生视图时，只有未替换 `metrics` 才沿用原视图的 `title` / `description` / `domain` / `presentation`；替换 `metrics` 一律新开 `personal` 视图并按新指标重算 `title`。
+3. **全 5 轴坐标差异命名 `diffFrames(left, right, resolvers)`**：
+   - 机械遍历查询坐标的全部 5 个正交轴：
+     1. `org_scope`（`org_label`）
+     2. `filters`（使用列中文标题规范格式化）
+     3. `clock`（`clock_points` 范围标签）
+     4. `group_by`（使用列中文标题格式化，维度集合或顺序不同即显式展示）
+     5. `metrics`：
+        - 指标身份（`unit_id` 序列不同 → 展示指标中文标题）；
+        - 指标版本（同 `unit_id` 序列但显式版本不同 → 展示 `标题 vX`）；
+        - 非维度标量参数（结合参数定义默认值解析两侧生效参数，任意非维度参数不同 → 格式化为 `参数中文标题=值`，例如 `入职年份=2024` vs `入职年份=2023`）。
+   - 返回 `{ current_label, reference_label, changed_axes } | undefined`。
+
+### 7.2 `packages/kernel/src/comparison.ts`（零 I/O、浏览器安全）
+- 将 `quantitiesCompatible`、`alignComparison`（默认 `maxDeltas = 200`，零服务端常量依赖）与过渡适配 `alignBaselineDeltas` 从 `server/src/kernel/comparison.ts` 完整上提至 `packages/kernel/src/comparison.ts` 并从 `@pa/kernel/protocol` 与 `@pa/kernel` 导出。
+- 删除 `server/src/kernel/comparison.ts`，服务端全部直接从 `@pa/kernel` 导入。
+
+### 7.3 `packages/kernel/src/metric_revision.ts`（零 I/O、浏览器安全）
+- 将个人指标定义与修订的纯代数管线 `compileMetricRevision(input, env)` 上提至 `@pa/kernel`：
+  - 严格执行字段继承格律：`domain` 按 `input > prev > parent`；`description` 按 `input > prev`（绝不误抄官方父指标文案）；`params` 按 `input > prev > parent > []`；`primary_measure` 在静态 `typeCheck` 后按 `input > prev（若仍为输出度量） > parent（若仍为输出度量） > 唯一输出度量自动推断`，落定后刷新输出列标题与 `caliber`；
+  - 若带 `parent`（且为 `certified`），执行 `diffUnits` 与零差异拦截，产出 `derived` 与完整 `lineage`。
+- `server/src/kernel/metric_definition.ts` 瘦身为薄权限与入参外壳（Zod 校验 + `requireMetric` / `readable` / `based_on: null` 血缘解析 + `compactDiff`）。
+
+### 7.4 `server/src/kernel/query.ts` 瘦身
+- 全面改用 `@pa/kernel` 的 `frameOfView`、`transformFrame`、`frameToViewSpec`、`diffFrames`、`alignComparison`；
+- 彻底删除 `edit()` 中的盲目 `...base`、删除 `compare_to` 第 346 行的局部 `sort: undefined` 补丁、删除手写 4 轴的 `peerLabels`。
+
+### 7.5 8 条可执行代数公理测试套件（`packages/kernel/tests/algebraic_laws.test.ts` + 跨包覆盖）
+1. **律 1 · 快慢路径观察等价律**：单指标（含可变维度与固定维度）走 `composeView` 快路径与包装路径，输出列、中文标题、错误码、`diff_from_certified`、`caliber` 100% 一致。
+2. **律 2 · `QueryFrame` 变换闭包律**：笛卡尔积遍历基础帧（按度量排序、按维度排序、含 `limit`/`filters`）× 变换补丁（换 `metrics`、换 `group_by`、清 `sort: []`/`limit: null`/`filters: []`、`param_edits`），验证零悬空排序、零 `space: "official"` / 旧元数据泄露。
+3. **律 3 · `diffFrames` 全 5 轴完备律**：分别及组合扰动 `org_scope`、`filters`、`clock`、`group_by`、`metrics(id / version / 显式 params / 默认值对比显式 params)`，断言恒产出非空且彼此不同的自解释标签与精确 `changed_axes`。
+4. **律 4 · `alignComparison` 对比四公理**：遍历 3 种空结果对称态、完整 `7 × 7` 量纲兼容矩阵（6 种 `QuantityKind` + `undefined`）、`6 × 6` 时钟拓扑矩阵（无时钟 / 单期 / 同 3 期 / 不相交 3 期 / 不相交 2 期对 3 期 / 单期对多期）、以及单侧/双侧/整体行遮蔽单调性。
+5. **律 5 · 指标修订继承格律**：完整真值表遍历 `(prev: 无 | draft | derived) × (based_on: 省略 | null | parent) × (显式/省略 domain/description/params/primary_measure)`，断言严格遵守 `input > prev > parent`、不误抄 `parent.description`、零差异拒绝。
+6. **律 6 · `SaveIntent` 双射律**：遍历 `(live | snapshot) × (certified | derived | draft)`，断言 `classifyPinIntent(pinsForIntent(intent, badge), badge) === intent`。
+7. **律 7 · 视觉排序保真律**（`packages/result-view/tests/`）：全方向/次指标/维度排序与 `limit: 1` 下图表、矩阵、表格 100% 保持内核行序。
+8. **律 8 · 安全单调收缩律**（`server/tests/algebraic_surface.test.ts`）：收窄 `org_scope` 或撤销敏感域对目录、维度取值、查询与双侧对比恒满足单调非增与 fail-closed。
+
+---
+
+## 八、Milestone 6 · 三端绝对单轨（Triple Symmetry）与 `service.ts` 瘦身
+
+> **第一性原理目标**：彻底消灭 `server/src/kernel/` 与前端中残存的上一代双轨化石，实现 **MCP === Web Agent === Web Studio === MCP Widget** 四处入口驱动唯一一套 `QueryFrame` 求值管线与唯一一套 `QueryComparison` 对比契约。
+
+### 8.1 全栈唯一对比契约（消灭 `BaselineDeltaEntry` 与 `alignBaselineDeltas`）
+- **统一协议（`packages/kernel/src/protocol.ts`、`console.ts`、`comparison.ts`）**：
+  - `BaselineComparison` 改为 `{ derived_run_id, baseline_run_id, parent, baseline, comparison: QueryComparison }`；
+  - `TileDriftComparison` 改为 `{ tile_id, artifact_id, drift, diff?, pinned, latest, comparison: QueryComparison }`；
+  - 彻底删除 `BaselineDeltaEntry`、`BaselineDeltaEntrySchema` 与 `alignBaselineDeltas`——全仓只保留唯一对比行类型 `QueryComparisonDelta` 与唯一对比结果类型 `QueryComparison`。
+- **统一服务端与前端消费（`server/src/kernel/{service.ts,boards.ts,tools.ts}`、`packages/result-view`、`web/`）**：
+  - `service.compareBaseline` 与 `boards.compareTileDrift` 直接产出 `alignComparison(...)`（保留完整 `comparable`、`note`、`overall_delta`、`suppressed_delta_count`）；
+  - `CrystalBoxCard.tsx` 的 `BaselinePanel` 直接透传 `baseline.comparison` 给 `<ComparisonTable />` 并展示诚实的 `comparison.note`（删除过时硬编码猜测文案与字段映射胶水）；
+  - `DriftCompareSheet.tsx`、`board_model.ts`、`crystal_live.ts`、`crystal_actions.ts` 全面改用 `QueryComparison` / `QueryComparisonDelta`。
+
+### 8.2 彻底消除旧执行双轨（`service.ts` 瘦身与三端单轨）
+1. **`rerunCard` 全面收束到 `@pa/kernel` 的 `transformFrame`**：
+   - 删除 `service.ts` 内重复的私有 `editView` 函数；`rerunCard` 直接用 `frameOfView` + `transformFrame(..., { group_by, filters, param_edits })` + `frameToViewSpec`，自动享受律 F2（切维自动清悬空排序）与完整血缘保留。
+2. **Web Studio & Demo Seeder 切换至唯一查询入口 `runAlgebraicQuery`**：
+   - `web/src/functions/studio.ts`：`runUnitFn` 与 `runViewFn` 直接走 `runtime.kernel.runAlgebraicQuery`（支持可选 `title` 覆写与 `dimensions` 参数自动映射至 `group_by`），彻底不再调用旧 `analyze`；
+   - `server/src/cli/seed_demo.ts` 改走 `kernel.runAlgebraicQuery`。
+3. **彻底删除历史双轨化石**：
+   - 删除 `service.ts` 中已无任何生产调用者的 `analyze`、`analyzeView`、`analyzeInput`、`editView` 与重复的 `clockFrom`（用统一纯函数 `resolveFixedClock` 复用 `parseClockShorthand` 替代），同步清理 `server/src/kernel/index.ts` 导出；
+   - 将仅余的旧测试调用（`server/tests/{demo_kernel,kernel_runtime,kernel_org_directory,kernel_boards,kernel_tools,services_and_api,agent_symmetry,algebraic_surface}.test.ts`）平滑迁移到 `runAlgebraicQuery` / `defineMetric`，完整保留 100% 测试语义与安全断言覆盖（数据库历史 `kernel_run` 行的向后兼容读取逻辑完整保留）。
+
+---
+
+## 九、验收门禁
 
 1. `bun run check` 全绿零警告（Biome、Ruff、tsc、前端架构护栏、全部 Bun / Node 24 / Python 单测、Workspace 构建含 `crystal` widget、开源边界检查）。
 2. `bun run validate-package demo --data-dir data/demo_semantic_data`（Bun 与 Node 24 双运行时一致通过）。

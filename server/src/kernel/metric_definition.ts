@@ -1,20 +1,13 @@
 import {
-  compileHybridUnit,
-  diagnostic,
-  diffUnits,
+  compileMetricRevision,
   DomainSchema,
-  KernelError,
-  narrateGraph,
-  pinUnitCalls,
-  summarizeDiff,
   unwrapJsonInput,
   USER_IDENT_RE,
   type AnalysisUnit,
-  type DiffSummary,
 } from "@pa/kernel";
 import { z } from "zod";
 import { compactDiff } from "./agent_format.ts";
-import { checkMetric, readable, requireMetric } from "./discovery.ts";
+import { readable, requireMetric } from "./discovery.ts";
 import type { RequestContext } from "./service.ts";
 const ident = z.string().regex(USER_IDENT_RE);
 const list = z.union([z.array(z.record(z.string(), z.unknown())), z.string()]);
@@ -40,9 +33,7 @@ export function compileMetric(
   raw: unknown,
   identity: (hint?: string) => { id: string; version: string },
 ) {
-  const { metric_id, based_on, steps, params, sample_params, ...input } = defineInput.parse(
-    unwrapJsonInput(raw, "input"),
-  );
+  const { metric_id, based_on, ...input } = defineInput.parse(unwrapJsonInput(raw, "input"));
   const target = identity(metric_id);
   const existing = ctx.registry.resolve(target.id);
   const prev = existing?.space === "personal" ? existing : undefined;
@@ -53,57 +44,18 @@ export function compileMetric(
     const original = ctx.registry.resolve(parent_id, parent_version);
     if (original?.status === "certified" && readable(ctx, original)) parent = original;
   }
-  if (parent && parent.status !== "certified")
-    throw new KernelError([
-      diagnostic("REFERENCE_UNKNOWN", "", "未找到可用的官方指标", "用 catalog 查看官方指标"),
-    ]);
-  const unit: AnalysisUnit = pinUnitCalls(
-    compileHybridUnit({
-      ...input,
-      domain: input.domain ?? prev?.domain ?? parent?.domain,
-      description: input.description ?? prev?.description,
-      ...target,
-      steps: unwrapJsonInput(steps, "steps"),
-      params:
-        params === undefined
-          ? (prev?.params ?? parent?.params ?? [])
-          : unwrapJsonInput(params, "params"),
-    }),
-    ctx.registry,
+  const { unit, columns, caliber, diff } = compileMetricRevision(
+    { ...input, ...target },
+    {
+      prev,
+      parent,
+      registry: ctx.registry,
+      catalog: ctx.pkg.catalog,
+      policy: ctx.policy,
+      viewer: ctx.analysis,
+      manifest: ctx.pkg.manifest,
+    },
   );
-  let check = checkMetric(ctx, unit, sample_params);
-  if (!check.ok) throw new KernelError(check.diagnostics);
-  if (unit.primary_measure === undefined) {
-    const measures = check.checked.output_columns.filter((c) => c.role === "measure");
-    const primary =
-      measures.find((c) => c.key === prev?.primary_measure) ??
-      measures.find((c) => c.key === parent?.primary_measure) ??
-      (measures.length === 1 ? measures[0] : undefined);
-    if (primary) {
-      unit.primary_measure = primary.key;
-      check = checkMetric(ctx, unit, sample_params);
-      if (!check.ok) throw new KernelError(check.diagnostics);
-    }
-  }
-  let diff: DiffSummary | undefined;
-  if (parent) {
-    diff = summarizeDiff(diffUnits(parent, unit, ctx.registry));
-    if (!diff.changed)
-      throw new KernelError([
-        diagnostic(
-          "LIFECYCLE_INVALID",
-          "",
-          "提交的计算逻辑与官方指标完全一致，无需派生",
-          "请直接用 query 引用该官方指标",
-        ),
-      ]);
-    unit.status = "derived";
-    unit.lineage = {
-      parent_id: parent.id,
-      parent_version: parent.version,
-      patch_summary: diff.changes.map((e) => e.description),
-    };
-  }
   const { id, version, status, title, domain, primary_measure } = unit;
   return {
     unit,
@@ -116,8 +68,8 @@ export function compileMetric(
       domain,
       primary_measure,
       params: unit.params,
-      columns: check.checked.output_columns,
-      caliber_preview: narrateGraph(check.checked).caliber,
+      columns,
+      caliber_preview: caliber,
       ...(diff && { diff: compactDiff(diff) }),
     },
   };

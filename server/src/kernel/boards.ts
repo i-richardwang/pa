@@ -19,7 +19,7 @@ import {
 import { z } from "zod";
 import { narrowPrincipal, type Principal } from "../platform/principal.ts";
 import { transaction, type SqliteDatabase } from "../storage/sqlite.ts";
-import { alignBaselineDeltas } from "./comparison.ts";
+import { alignBaselineDeltas } from "@pa/kernel";
 import { kernelErrors } from "./errors.ts";
 import { clockInput, frozenClock, type ArtifactRunResult, type KernelService } from "./service.ts";
 import type { KernelArtifactRecord } from "./store.ts";

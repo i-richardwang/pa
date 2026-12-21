@@ -5,8 +5,7 @@ import type {
   KernelRow,
   QuantityKind,
   Scalar,
-} from "@pa/kernel";
-import { ANALYZE_ROW_CAP } from "./agent_format.ts";
+} from "./protocol.ts";
 
 const quantities: Record<QuantityKind, string> = {
   stock: "存量",
@@ -54,7 +53,7 @@ export function alignComparison(
   current: CrystalBoxPayload,
   reference: CrystalBoxPayload,
   options: ComparisonOptions,
-  { maxDeltas = ANALYZE_ROW_CAP, includeOverall = true } = {},
+  { maxDeltas = 200, includeOverall = true } = {},
 ): QueryComparison {
   let alignClockByIndex = options.kind === "yoy" || options.kind === "mom";
   const currentDims = dimensions(current);

@@ -490,3 +490,62 @@ test("compileCrystalMatrix pivots 2D cross-tab respecting ordered_values and pre
   );
   assert.equal(sorted?.rows[0]?.cells[2]?.rowIndex, 0);
 });
+
+test("律 7 · 图表和矩阵按主指标、次指标或维度双向排序时保留行序和下钻索引", () => {
+  const rows = ["B", "C", "A"].map((value, i) => ({
+    org: { value },
+    band: { value: ["低", "高", "低"][i]! },
+    people: { value: i + 1 },
+    hires: { value: [3, 1, 2][i]! },
+  }));
+  const org = {
+    key: "org",
+    title: "组织",
+    role: "dimension" as const,
+    scalar: "string" as const,
+    suppressible: false,
+    ordered_values: ["A", "C", "B"],
+  };
+  const people = {
+    key: "people",
+    title: "人数",
+    role: "measure" as const,
+    scalar: "number" as const,
+    suppressible: false,
+  };
+  const columns = [org, people, { ...people, key: "hires", title: "入职人数" }];
+  const matrixColumns = [org, { ...org, key: "band", title: "档位" }, ...columns.slice(1)];
+  for (const column of ["org", "people", "hires"] as const)
+    for (const direction of ["asc", "desc"] as const) {
+      const sorted = rows.toSorted((a, b) => (a[column].value < b[column].value ? -1 : 1));
+      if (direction === "desc") sorted.reverse();
+      const payload = basePayload({
+        columns,
+        rows: sorted,
+        view_spec: sortedView(column, direction),
+      });
+      const chart = compileCrystalChart(payload)!.chart;
+      const matrix = compileCrystalMatrix({ ...payload, columns: matrixColumns })!;
+      const labels = sorted.map((r) => r.org.value);
+      assert.deepEqual(chart.model.categories, labels);
+      assert.deepEqual(
+        matrix.rows.map((r) => r.label),
+        labels,
+      );
+      assert.deepEqual(
+        matrix.rows.map((r) => r.cells.find((c) => c.cell)?.rowIndex),
+        [0, 1, 2],
+      );
+      assert.deepEqual(
+        chart.model.records?.points[0]?.map((p) => p?.row),
+        [0, 1, 2],
+      );
+      const top = {
+        ...payload,
+        rows: sorted.slice(0, 1),
+        view_spec: { ...payload.view_spec!, limit: 1 },
+      };
+      assert.equal(compileCrystalChart(top), null);
+      assert.equal(compileCrystalMatrix({ ...top, columns: matrixColumns }), null);
+    }
+});

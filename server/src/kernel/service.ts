@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
+  alignBaselineDeltas,
   buildWorkspaceInstructions,
   checkArtifactDrift,
   ClockSpecSchema,
@@ -101,7 +102,6 @@ import {
   readable,
 } from "./discovery.ts";
 import { crystalCsv, csvFilename } from "./card_actions.ts";
-import { alignBaselineDeltas } from "./comparison.ts";
 import { loadPublication, publicationCacheKey, type KernelPackage } from "./catalog_loader.ts";
 import {
   buildLogicPin,

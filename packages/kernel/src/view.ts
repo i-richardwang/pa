@@ -331,7 +331,7 @@ export function composeView(input: ComposeInput): ComposedView {
         ...(m.title !== own(type.columns, m.key)?.title && { title: m.title }),
       });
     }
-    if (filters.length) {
+    if (filters.length || refs.length === 1) {
       for (const m of caliberMetrics(checked))
         if (!unit.primary_measure || unit.primary_measure === m.key)
           metric_formulas.push({ ...m, key: ref.as ?? m.key });

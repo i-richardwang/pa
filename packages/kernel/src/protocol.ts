@@ -3,7 +3,7 @@ import { z } from "zod";
 import { compileHybridUnit, type HybridUnit } from "./hybrid.ts";
 import { ParamDefSchema, type ParamDef } from "./ir.ts";
 import type { ClockPin, LogicPin, VintagePin } from "./console.ts";
-import type { UnitDiff, UnitDiffEntry } from "./lifecycle.ts";
+import type { DiffSummary } from "./lifecycle.ts";
 import { ClockSpecSchema, type ClockSpec } from "./temporal.ts";
 import type {
   CaliberCard,
@@ -23,6 +23,9 @@ z.config(z.locales.zhCN());
 
 export * from "./types.ts";
 export * from "./view.ts";
+export * from "./frame.ts";
+export * from "./comparison.ts";
+export * from "./metric_revision.ts";
 export * from "./catalog.ts";
 export * from "./temporal.ts";
 export * from "./ir.ts";
@@ -88,24 +91,6 @@ export function classifyPinIntent(
       return intent;
   }
   return "custom";
-}
-
-export interface DiffSummary {
-  base: UnitDiff["base"];
-  changed: boolean;
-  summary: string;
-  changes: UnitDiffEntry[];
-  unchanged_steps: number;
-}
-
-export function summarizeDiff(diff: UnitDiff): DiffSummary {
-  return {
-    base: diff.base,
-    changed: diff.entries.length > 0,
-    summary: diff.summary,
-    changes: diff.entries,
-    unchanged_steps: diff.unchanged_steps,
-  };
 }
 
 export interface CrystalBoxPayload {

@@ -1,10 +1,8 @@
 import { strict as assert } from "node:assert";
-import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
   compileHybridUnit,
@@ -17,18 +15,13 @@ import {
 } from "@pa/kernel";
 import { parse as parseYaml } from "yaml";
 import type { Principal } from "../src/platform/principal.ts";
-import { KernelBoardService } from "../src/kernel/boards.ts";
 import { loadKernelPackage } from "../src/kernel/catalog_loader.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
-import { KernelService, type AnalyzeResult, type AnalyzeSuccess } from "../src/kernel/service.ts";
+import type { KernelService, AnalyzeResult, AnalyzeSuccess } from "../src/kernel/service.ts";
 import { policySensitivities } from "../src/kernel/viewer_adapter.ts";
-import { migrateDatabase } from "../src/storage/migrator.ts";
-import { openSqlite } from "../src/storage/sqlite.ts";
 
-const DEMO_KERNEL_DIR = fileURLToPath(new URL("../../demo", import.meta.url));
-const DEMO_DATA_DIR = fileURLToPath(new URL("../../data/demo_semantic_data", import.meta.url));
-const HAS_DEMO_DATA = existsSync(join(DEMO_DATA_DIR, "current", "manifest.json"));
+import { DEMO_KERNEL_DIR, DEMO_DATA_DIR, HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
 
 const DEMO_UNIT_IDS = [
   "active_fte",
@@ -115,34 +108,6 @@ const softwareFilters = ["base__population", "events__population"].map((after) =
 }));
 
 const codes = (result: AnalyzeResult) => (result.ok ? [] : result.diagnostics.map((d) => d.code));
-
-async function withDemoService(
-  fn: (ctx: {
-    service: KernelService;
-    webDir: string;
-    boards: KernelBoardService;
-  }) => Promise<void>,
-) {
-  const tmp = await mkdtemp(join(tmpdir(), "pa-demo-kernel-"));
-  const webDir = join(tmp, "web");
-  await mkdir(join(webDir, "widget"), { recursive: true });
-  await writeFile(join(webDir, "widget", "crystal.html"), "<title>crystal</title>");
-  const db = await openSqlite(":memory:");
-  let service: KernelService | undefined;
-  try {
-    await migrateDatabase(db);
-    service = await KernelService.open({
-      db,
-      packageDir: DEMO_KERNEL_DIR,
-      dataDir: DEMO_DATA_DIR,
-    });
-    await fn({ service, webDir, boards: new KernelBoardService({ db, kernel: service }) });
-  } finally {
-    service?.close();
-    db.close();
-    await rm(tmp, { recursive: true, force: true });
-  }
-}
 
 test("loadKernelPackage adapts v2 manifests and fails closed on malformed v2 metadata", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pa-v2-manifest-"));

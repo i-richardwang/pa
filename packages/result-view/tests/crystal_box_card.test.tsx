@@ -890,3 +890,29 @@ test("升序排名图和表格保持一致，限一行时仍显示整体基准",
   );
   expect(container.querySelector("tfoot")?.textContent).toBe("整体6");
 });
+
+test("律 7 · 表格按维度和主度量降序展示内核行序，单行仍保留榜首与整体", async () => {
+  for (const [column, indices] of [
+    ["org_name", [0, 2, 1]],
+    ["headcount", [2, 0, 1]],
+  ] as const) {
+    const rows = indices.map((i) => sortedCard.rows[i]!);
+    const view_spec = { ...sortedCard.view_spec!, sort: [{ column, direction: "desc" as const }] };
+    const payload = { ...sortedCard, rows, view_spec };
+    const { container, rerender, unmount } = render(<CrystalBoxCard payload={payload} />);
+    await act(() => {
+      fireEvent.click(button(container, "表格"));
+    });
+    const labels = () =>
+      Array.from(container.querySelectorAll("tbody tr td:first-child"), (c) => c.textContent);
+    expect(labels()).toEqual(rows.map((r) => String(r.org_name!.value)));
+    rerender(
+      <CrystalBoxCard
+        payload={{ ...payload, rows: rows.slice(0, 1), view_spec: { ...view_spec, limit: 1 } }}
+      />,
+    );
+    expect(labels()).toEqual([String(rows[0]!.org_name!.value)]);
+    expect(container.querySelector("tfoot")?.textContent).toContain("整体");
+    unmount();
+  }
+});

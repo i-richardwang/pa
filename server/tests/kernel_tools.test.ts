@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
+  alignBaselineDeltas,
   BaselineComparisonSchema,
   CrystalBoxPayloadSchema,
   CsvExportResultSchema,
@@ -9,7 +10,6 @@ import {
 } from "@pa/kernel";
 import type { Principal } from "../src/platform/principal.ts";
 import { crystalCsv, csvFilename } from "../src/kernel/card_actions.ts";
-import { alignBaselineDeltas } from "../src/kernel/comparison.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import type {

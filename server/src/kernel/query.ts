@@ -1,13 +1,19 @@
 import { randomBytes } from "node:crypto";
 import {
+  alignComparison,
+  clockRangeLabel,
   diagnostic,
+  diffFrames,
   diffUnits,
+  frameOfView,
+  frameToViewSpec,
   KernelError,
   OrgScopeSchema,
   parseClockShorthand,
   resolveArtifactClock,
   shiftComparisonClock,
   summarizeDiff,
+  transformFrame,
   USER_IDENT_RE,
   ViewFilterSchema,
   ViewMetricRefSchema,
@@ -23,7 +29,6 @@ import {
 } from "@pa/kernel";
 import { z } from "zod";
 import { activeOrgFilters, narrowPrincipal, type Principal } from "../platform/principal.ts";
-import { alignComparison } from "./comparison.ts";
 import { readable, requireMetric, visibleSources } from "./discovery.ts";
 import type { CardResult, KernelService, RequestContext } from "./service.ts";
 import { prepareView } from "./views.ts";
@@ -98,7 +103,7 @@ export function standalone(
   const dim = unit.params.find((p) => p.type === "dimensions");
   const values = Object.fromEntries(Object.entries(params).filter(([k]) => k !== dim?.name));
   return {
-    id: `view_${randomBytes(4).toString("hex")}`,
+    id: newViewId(),
     title: unit.title,
     space: "personal",
     clock,
@@ -131,9 +136,8 @@ function parseFilter(f: z.infer<typeof filter>) {
   return parsed.data;
 }
 
-function clockRangeLabel(points: readonly string[]): string {
-  if (!points.length) return "";
-  return points.length === 1 ? points[0]! : `${points[0]}..${points.at(-1)}`;
+function newViewId() {
+  return `view_${randomBytes(4).toString("hex")}`;
 }
 
 function metricTitle(ctx: RequestContext, metrics: ViewSpec["metrics"]) {
@@ -143,30 +147,49 @@ function metricTitle(ctx: RequestContext, metrics: ViewSpec["metrics"]) {
 }
 
 function edit(ctx: RequestContext, input: Query, base?: ViewSpec): ComposedView {
-  const metrics = input.metrics?.map(parseMetricRef) ?? base?.metrics;
-  if (!metrics) invalid("请指定 from 或 metrics");
-  const title = input.metrics ? metricTitle(ctx, metrics) : base?.title;
   const sort = typeof input.sort === "string" ? [input.sort] : input.sort;
-  const view: ViewSpec = {
-    id: base?.id ?? `view_${randomBytes(4).toString("hex")}`,
-    space: "personal",
-    ...base,
-    title: title ?? "分析",
-    metrics,
-    group_by: input.group_by ?? base?.group_by,
-    filters: input.filters?.map(parseFilter) ?? base?.filters,
-    sort:
-      sort?.map((s) =>
-        typeof s === "string"
-          ? {
-              column: s.replace(/^[+-]/, ""),
-              direction: s.startsWith("-") ? ("desc" as const) : ("asc" as const),
-            }
-          : s,
-      ) ?? base?.sort,
-    limit: input.limit === undefined ? base?.limit : (input.limit ?? undefined),
-  };
-  const parsed = parseClockShorthand(input.clock ?? view.clock ?? "latest");
+  const parsed = parseClockShorthand(input.clock ?? base?.clock ?? "latest");
+  const previous = base && frameOfView(base);
+  if (previous && !previous.group_by && input.group_by) {
+    // composeView 以首个指标的默认分组确定隐式维度，切换分组时也要识别这些旧列。
+    const first = previous.metrics[0]!;
+    const unit = ctx.registry.resolve(first.unit_id, first.version);
+    const defaults = unit?.params.find((p) => p.type === "dimensions")?.default;
+    previous.group_by = ViewSpecSchema.shape.group_by.parse(defaults);
+  }
+  const frame = transformFrame(previous, {
+    metrics: input.metrics?.map(parseMetricRef),
+    group_by: input.group_by,
+    filters: input.filters?.map(parseFilter),
+    sort: sort?.map((s) =>
+      typeof s === "string"
+        ? { column: s.replace(/^[+-]/, ""), direction: s.startsWith("-") ? "desc" : "asc" }
+        : s,
+    ),
+    limit: input.limit,
+    clock: parsed.kind === "clock" ? parsed.clock : { kind: "latest" },
+  });
+  const modified = [
+    input.group_by,
+    input.filters,
+    input.sort,
+    input.limit,
+    input.clock,
+    input.org_scope,
+  ].some((value) => value !== undefined);
+  const view = frameToViewSpec(
+    frame,
+    base && !input.metrics
+      ? {
+          id: base.id,
+          title: base.title,
+          domain: base.domain,
+          description: base.description,
+          presentation: base.presentation,
+          space: modified ? "personal" : base.space,
+        }
+      : { id: newViewId(), title: metricTitle(ctx, frame.metrics) },
+  );
   if (parsed.kind === "clock") return prepareView(ctx, view, parsed.clock);
   const probe = prepareView(ctx, view, { kind: "latest" });
   return prepareView(
@@ -214,22 +237,18 @@ export function baselineView(ctx: RequestContext, view: ViewSpec) {
   });
   if (!diffs.length) invalid("baseline 需要至少一个派生指标");
   return {
-    view: { ...view, metrics, title: metricTitle(ctx, metrics), limit: undefined },
+    view: frameToViewSpec(transformFrame(frameOfView(view), { metrics, limit: null }), {
+      id: newViewId(),
+      title: metricTitle(ctx, metrics),
+    }),
     diff: diffs.length === 1 ? diffs[0] : diffs,
   };
 }
 
 export type QueryResult = CardResult & { comparison?: QueryComparison };
 
-function peerLabels(
-  ctx: RequestContext,
-  left: CrystalBoxPayload,
-  right: CrystalBoxPayload,
-  current: Principal,
-  peer: Principal,
-  departments: Map<string, string>,
-) {
-  const org = (p: Principal) =>
+function orgLabel(p: Principal, departments: Map<string, string>) {
+  return (
     activeOrgFilters(p)
       .map(
         (s) =>
@@ -238,32 +257,8 @@ function peerLabels(
             ...(s.department_ids ?? []).map((id) => departments.get(id) ?? id),
           ].join("、") || "空范围",
       )
-      .join(" ∩ ") || "全部授权组织";
-  const titles = new Map(
-    visibleSources(ctx).flatMap((s) => s.columns.map((c) => [c.name, c.title] as const)),
+      .join(" ∩ ") || "全部授权组织"
   );
-  const filters = (p: CrystalBoxPayload) =>
-    p.view_spec?.filters
-      ?.map((f) => {
-        const title = titles.get(f.column) ?? f.column;
-        return f.op === "in"
-          ? `${title} ∈ ${f.values.map(String).join("、")}`
-          : `${title}${f.op === "neq" ? "≠" : "="}${f.value}`;
-      })
-      .join("、") || "无筛选";
-  const metrics = (p: CrystalBoxPayload) =>
-    p.view_spec ? metricTitle(ctx, p.view_spec.metrics) : p.title;
-  const axes = [
-    [org(current), org(peer)],
-    [filters(left), filters(right)],
-    [clockRangeLabel(left.meta.clock_points), clockRangeLabel(right.meta.clock_points)],
-    [metrics(left), metrics(right)],
-  ].filter(([a, b]) => a !== b);
-  if (!axes.length) return;
-  return {
-    current_label: axes.map((a) => a[0]).join(" · "),
-    reference_label: axes.map((a) => a[1]).join(" · "),
-  };
 }
 interface QueryRuntime {
   service: KernelService;
@@ -298,11 +293,7 @@ export async function evaluateQuery(
     return result.payload;
   }
   if (kind === "latest" && savedId) {
-    const pinned = await run(
-      principal,
-      ctx,
-      edit(ctx, {}, { ...target.view_spec, limit: undefined }),
-    );
+    const pinned = await run(principal, ctx, edit(ctx, { limit: null }, target.view_spec));
     const latest = await resolve(principal, true);
     const clock = frozenClock(pinned.clock, pinned.meta.clock_points);
     const current = await run(
@@ -331,14 +322,18 @@ export async function evaluateQuery(
   const payload = await run(principal, ctx, target);
   if (!kind) return { ok: true, payload };
   let reference: CrystalBoxPayload;
-  let peerNames: ReturnType<typeof peerLabels>;
+  let peerNames: ReturnType<typeof diffFrames>;
   let diff: DiffSummary | DiffSummary[] | undefined;
-  const base = { ...target.view_spec, limit: undefined };
+  const base = target.view_spec;
   if (kind === "yoy" || kind === "mom") {
     reference = await run(
       principal,
       ctx,
-      edit(ctx, { clock: shiftComparisonClock(payload.meta.clock_points, kind) }, base),
+      edit(
+        ctx,
+        { limit: null, clock: shiftComparisonClock(payload.meta.clock_points, kind) },
+        base,
+      ),
     );
   } else if (kind === "baseline") {
     const result = baselineView(ctx, base);
@@ -352,22 +347,31 @@ export async function evaluateQuery(
       peerPrincipal === principal
         ? ctx
         : (await resolve(peerPrincipal, input.pin_mode === "latest")).ctx;
-    reference = await run(
-      peerPrincipal,
-      peerCtx,
-      edit(peerCtx, kind, { ...base, ...(kind.metrics && { sort: undefined }) }),
-    );
+    const peerView = edit(peerCtx, { ...kind, limit: null }, base);
+    reference = await run(peerPrincipal, peerCtx, peerView);
     const hasDepartments = [principal, peerPrincipal].some((s) =>
       activeOrgFilters(s).some((f) => f.department_ids?.length),
     );
     const departments = hasDepartments ? (await service.getOrgDirectory(p)).departments : [];
-    peerNames = peerLabels(
-      ctx,
-      payload,
-      reference,
-      principal,
-      peerPrincipal,
-      new Map(departments.map((d) => [d.department_id, d.department_name])),
+    const names = new Map(departments.map((d) => [d.department_id, d.department_name]));
+    const titles = new Map(
+      visibleSources(ctx).flatMap((s) => s.columns.map((c) => [c.name, c.title] as const)),
+    );
+    peerNames = diffFrames(
+      {
+        ...frameOfView(base),
+        org_label: orgLabel(principal, names),
+        clock_points: payload.meta.clock_points,
+      },
+      {
+        ...frameOfView(peerView.view_spec),
+        org_label: orgLabel(peerPrincipal, names),
+        clock_points: reference.meta.clock_points,
+      },
+      {
+        columnTitle: (key) => titles.get(key) ?? key,
+        metric: (ref) => ctx.registry.resolve(ref.unit_id, ref.version),
+      },
     );
   }
   const compareKind =
