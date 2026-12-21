@@ -183,7 +183,7 @@ function SaveArtifactForm({
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">
               <span className="font-book text-primary text-xs">更新方式</span>
-              {intent === "custom" ? <Badge>自定义锁钉</Badge> : null}
+              {intent === "custom" ? <Badge>自定义更新规则</Badge> : null}
             </div>
             <div className="grid gap-2.5 sm:grid-cols-2">
               <button

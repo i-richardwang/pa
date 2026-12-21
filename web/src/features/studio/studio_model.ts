@@ -9,7 +9,7 @@ import type {
   AgentEvent,
   AgentSessionView,
   AgentToolStatus,
-  CertifiedUnitView,
+  WorkspaceUnit,
   CrystalBoxPayload,
   KernelCell,
   OfficialViewSummary,
@@ -19,6 +19,8 @@ import type {
 } from "@pa/kernel/protocol";
 
 export type StudioSearch = {
+  run?: string;
+  scope?: string;
   /** Run an official preset view by view_id. */
   view?: string;
   /** Compose comma-separated certified metric unit IDs into a certified multi-metric view. */
@@ -33,7 +35,16 @@ export type StudioSearch = {
   session?: string;
 };
 
-const SEARCH_KEYS = ["view", "metrics", "unit", "artifact", "fork", "session"] as const;
+const SEARCH_KEYS = [
+  "run",
+  "scope",
+  "view",
+  "metrics",
+  "unit",
+  "artifact",
+  "fork",
+  "session",
+] as const;
 
 export function validateStudioSearch(search: Record<string, unknown>): StudioSearch {
   const pick = (value: unknown) =>
@@ -62,11 +73,11 @@ export function parseMetricsParam(raw: string | undefined): string[] {
   return ids;
 }
 
-export function groupUnitsByDomain(
-  units: readonly CertifiedUnitView[],
-): { domain: string; units: CertifiedUnitView[] }[] {
+export function groupUnitsByDomain<T extends WorkspaceUnit>(
+  units: readonly T[],
+): { domain: string; units: T[] }[] {
   const order: string[] = [];
-  const grouped = new Map<string, CertifiedUnitView[]>();
+  const grouped = new Map<string, T[]>();
   for (const unit of units) {
     const domain = unit.domain?.trim() || "其他";
     const list = grouped.get(domain);
@@ -298,11 +309,9 @@ function cellScalar(cell: KernelCell | undefined): Scalar {
   return cell?.value ?? null;
 }
 
-/**
- * A regression assertion pinned to the first non-suppressed numeric measure the card shows, so an
- * admin starts from a value the live data reproduces today.
- */
-export function suggestAssertion(payload: CrystalBoxPayload): AssertionDraft | null {
+/** Only concrete, unsuppressed numeric cells can serve as regression targets. */
+export function assertionOptions(payload: CrystalBoxPayload) {
+  const options: AssertionDraft[] = [];
   // Clock and dimension cells together locate one row of a multi-row result.
   const keys = payload.columns.filter((c) => c.role !== "measure");
   const measures = payload.columns.filter((c) => c.role === "measure");
@@ -312,21 +321,28 @@ export function suggestAssertion(payload: CrystalBoxPayload): AssertionDraft | n
       if (typeof value !== "number" || row[measure.key]?.suppressed) continue;
       const row_where: AssertionDraft["row_where"] = {};
       for (const key of keys) row_where[key.key] = cellScalar(row[key.key]);
-      return {
+      options.push({
         id: `${measure.key}_baseline`.replace(/[^a-z0-9_]/g, "_").replace(/^[^a-z]+/, "m_"),
         description: `${measure.title}与认证时的取值一致`,
         column: measure.key,
         row_where,
         expect: value,
-      };
+      });
+      if (options.length === 12) return options;
     }
   }
-  return null;
+  return options;
 }
 
 export function suggestUnitId(payload: CrystalBoxPayload): string {
-  const base = payload.unit_id.replace(/[^a-z0-9_]/g, "_").replace(/^[^a-z]+/, "u_");
-  const normalized = base || "custom_metric";
+  const raw = /^view_[0-9a-f]{8}$/.test(payload.unit_id)
+    ? `${payload.view_spec?.metrics.map((m) => m.unit_id).join("_") || "metric"}_custom`
+    : payload.unit_id;
+  const base = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, "_")
+    .replace(/^[^a-z]+/, "u_");
+  const normalized = /^view_[0-9a-f]{8}$/.test(base) ? "custom_metric" : base || "custom_metric";
   return payload.trust_badge === "certified" ? `${normalized}_v2` : normalized;
 }
 
@@ -418,4 +434,83 @@ export function parseLiftParamDrafts(
 
 export function handoffRequest(run_id: string, org_override?: OrgScope) {
   return { run_id, ...(org_override && { org_override }) };
+}
+
+export function liftOptions(payload: CrystalBoxPayload) {
+  const result = new Map<string, LiftParamDraft>();
+  for (const step of payload.hybrid_unit.steps) {
+    function add(value: unknown, type?: LiftParamScalarType) {
+      if (typeof value !== "string" && typeof value !== "boolean" && typeof value !== "number")
+        return;
+      const key = JSON.stringify([step.id, value]);
+      if (result.has(key)) return;
+      result.set(key, {
+        key,
+        name: `param_${result.size + 1}`,
+        type:
+          type ??
+          (typeof value === "number"
+            ? "number"
+            : typeof value === "boolean"
+              ? "boolean"
+              : "string"),
+        title: step.label ?? step.id,
+        valueText: String(value),
+        nodeIdsText: step.id,
+      });
+    }
+    function visit(v: unknown, time = false) {
+      if (typeof v === "string") {
+        for (const [match] of v.matchAll(
+          /'(?:''|[^'])*'|(?<![\w.])-?\d+(?:\.\d+)?\b|\b(?:true|false)\b/gi,
+        ))
+          if (time && /^'\d{4}-\d{2}'$/.test(match)) add(match.slice(1, -1), "month");
+          else if (time && /^'\d{4}-\d{2}-\d{2}'$/.test(match)) add(match.slice(1, -1), "date");
+          else if (time && /^\d{4}$/.test(match)) add(Number(match), "year");
+          else if (!time)
+            add(
+              match.startsWith("'")
+                ? match.slice(1, -1).replaceAll("''", "'")
+                : /true|false/i.test(match)
+                  ? match.toLowerCase() === "true"
+                  : Number(match),
+            );
+      } else if (v && typeof v === "object") {
+        if ("kind" in v && "value" in v) {
+          if (v.kind === "lit") add(v.value);
+          else if (
+            v.kind === "literal_year" ||
+            v.kind === "literal_date" ||
+            v.kind === "literal_month"
+          )
+            add(v.value, v.kind.slice(8) as LiftParamScalarType);
+          return;
+        }
+        for (const x of Object.values(v)) visit(x, time);
+      }
+    }
+    for (const key of [
+      "where",
+      "predicate",
+      "cols",
+      "columns",
+      "measures",
+      "answer_derive",
+      "time",
+      "at",
+      "during",
+      "latest_on_or_before",
+    ])
+      visit(step[key], ["time", "at", "during", "latest_on_or_before"].includes(key));
+    if (step.op === "call" && typeof step.args === "object" && step.args) {
+      for (const arg of Object.values(step.args)) {
+        if (Array.isArray(arg)) continue;
+        if (typeof arg === "string" && /^(?:param|clock|shift|start_of_|end_of_)/.test(arg))
+          continue;
+        if (typeof arg === "object") visit(arg);
+        else add(arg);
+      }
+    }
+  }
+  return [...result.values()];
 }

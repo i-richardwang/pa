@@ -237,7 +237,7 @@ function NavMain({
                       <span className="mr-0.5 flex size-8 shrink-0 items-center justify-center [&_svg]:size-4">
                         {item.icon}
                       </span>
-                      <span>{item.title}</span>
+                      <span className="truncate">{item.title}</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 );
@@ -251,6 +251,8 @@ function NavMain({
 }
 
 export type AppSidebarProps = React.ComponentProps<typeof Sidebar> & {
+  recent?: readonly { id: string; title: string }[];
+  watermark?: string;
   groups?: readonly NavMainGroup[];
   pathname: string;
   user: ShellUser;
@@ -266,6 +268,8 @@ export type AppSidebarProps = React.ComponentProps<typeof Sidebar> & {
 };
 
 export function AppSidebar({
+  recent,
+  watermark,
   groups,
   pathname,
   user,
@@ -316,7 +320,29 @@ export function AppSidebar({
       </SidebarHeader>
       <SidebarContent>
         <NavMain groups={resolvedGroups} onNavigate={onNavigate} pathname={pathname} />
+        {recent?.length ? (
+          <NavMain
+            groups={[
+              {
+                label: "最近看板",
+                items: recent.map((b) => ({
+                  key: b.id,
+                  path: `/boards/${encodeURIComponent(b.id)}`,
+                  title: b.title,
+                  icon: <LayoutDashboardIcon />,
+                })),
+              },
+            ]}
+            onNavigate={onNavigate}
+            pathname={pathname}
+          />
+        ) : null}
       </SidebarContent>
+      {watermark ? (
+        <div className="mx-3 mb-4 rounded-full bg-trans-5 px-3 py-2 text-2xs text-secondary tabular-nums">
+          最新截止期 · {watermark}
+        </div>
+      ) : null}
     </Sidebar>
   );
 }

@@ -2,13 +2,13 @@ import type { AuditCounts } from "@pa/kernel/protocol";
 
 /** Kernel audit actions as the console names them; unknown actions fall back to their id. */
 const AUDIT_ACTION_LABELS: Record<string, string> = {
-  "tool.catalog": "智能体 · 浏览目录",
-  "tool.lookup": "智能体 · 查找成员",
-  "tool.query": "智能体 · 查询分析",
-  "tool.define_metric": "智能体 · 定义指标",
-  "tool.certify_metric": "智能体 · 认证指标",
-  "tool.save_view": "智能体 · 保存视图",
-  "tool.board": "智能体 · 管理看板",
+  "tool.catalog": "AI 助手 · 浏览目录",
+  "tool.lookup": "AI 助手 · 查找成员",
+  "tool.query": "AI 助手 · 查询分析",
+  "tool.define_metric": "AI 助手 · 定义指标",
+  "tool.certify_metric": "AI 助手 · 认证指标",
+  "tool.save_view": "AI 助手 · 保存视图",
+  "tool.board": "AI 助手 · 管理看板",
   query: "查询分析",
   define_metric: "定义个人指标",
   analyze: "分析",
@@ -19,6 +19,8 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   crystallize: "沉淀官方指标",
   artifact_save: "存为视图",
   artifact_run: "运行视图",
+  artifact_update: "更新视图",
+  artifact_restore: "恢复视图",
   artifact_archive: "归档视图",
   artifact_freeze: "冻结看板",
   artifact_upgrade: "升级视图版本",
@@ -37,4 +39,19 @@ export function formatSuccessRate({
 
 export function formatDuration(durationMs: number | null): string {
   return durationMs === null ? "—" : `${Math.round(durationMs)} ms`;
+}
+
+const messages: Record<string, string> = {
+  FORBIDDEN: "权限不足",
+  PII_UNAUTHORIZED: "未授权实名下钻",
+  VALIDATION_ERROR: "输入校验失败",
+  PARAM_INVALID: "参数无效",
+  NOT_FOUND: "对象不可见或不存在",
+  CONFLICT: "版本冲突",
+  STALE_PUBLICATION: "发布版本已变化",
+  KERNEL_DIAGNOSTICS: "口径校验失败",
+  INTERNAL_ERROR: "服务异常",
+};
+export function auditError(code: string | null) {
+  return code ? (messages[code] ?? code) : "报错";
 }

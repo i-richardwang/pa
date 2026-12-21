@@ -6,11 +6,13 @@ import { errorText } from "#/lib/errors";
 import {
   certifiedUnitsQueryOptions,
   useCrystallizeMutation,
+  useCertifyMetricMutation,
   workspaceQueryOptions,
 } from "#/queries";
 import {
   Alert,
   AlertTitle,
+  ListControlCategory,
   Button,
   Dialog,
   DialogClose,
@@ -38,7 +40,8 @@ import {
   type LiftParamDraft,
   type LiftParamScalarType,
   parseLiftParamDrafts,
-  suggestAssertion,
+  assertionOptions,
+  liftOptions,
   suggestUnitId,
 } from "./studio_model";
 
@@ -53,11 +56,13 @@ const TYPE_LABELS = Object.fromEntries(
  * metric with domain placement, live regression assertion verification, and optional AI assist.
  */
 export function CrystallizeDialog({
+  personal,
   payload,
   open,
   onOpenChange,
   onAskAiAssist,
 }: {
+  personal?: { id: string; version: string };
   payload: CrystalBoxPayload;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -68,6 +73,7 @@ export function CrystallizeDialog({
       <DialogPopup className="sm:max-w-xl">
         {open ? (
           <CrystallizeForm
+            personal={personal}
             key={payload.run_id}
             onAskAiAssist={
               onAskAiAssist
@@ -87,10 +93,12 @@ export function CrystallizeDialog({
 }
 
 function CrystallizeForm({
+  personal,
   payload,
   onDone,
   onAskAiAssist,
 }: {
+  personal?: { id: string; version: string };
   payload: CrystalBoxPayload;
   onDone: () => void;
   onAskAiAssist?: () => void;
@@ -98,10 +106,19 @@ function CrystallizeForm({
   const fieldId = useId();
   const advancedId = useId();
   const rowSeq = useRef(0);
-  const crystallize = useCrystallizeMutation();
+  const fromCard = useCrystallizeMutation();
+  const certify = useCertifyMetricMutation();
+  const crystallize = personal ? certify : fromCard;
   const units = useQuery(certifiedUnitsQueryOptions);
   const workspace = useQuery(workspaceQueryOptions);
-  const suggested = useMemo(() => suggestAssertion(payload), [payload]);
+  const cells = useMemo(() => assertionOptions(payload), [payload]);
+  const suggested = cells[0];
+  const measures = payload.columns.filter((c) => c.role === "measure");
+  const [primary, setPrimary] = useState(payload.primary_measure ?? measures[0]?.key);
+  const [selected, setSelected] = useState<Record<number, string>>(
+    (): Record<number, string> => (suggested ? { 0: String(suggested.expect) } : {}),
+  );
+  const candidates = useMemo(() => liftOptions(payload), [payload]);
   const existingDomains = useMemo(() => {
     const set = new Set<string>();
     for (const u of units.data ?? []) {
@@ -110,7 +127,9 @@ function CrystallizeForm({
     return [...set];
   }, [units.data]);
 
-  const [unitId, setUnitId] = useState(() => suggestUnitId(payload));
+  const [unitId, setUnitId] = useState(() =>
+    personal ? `${personal.id}_official` : suggestUnitId(payload),
+  );
   const [title, setTitle] = useState(payload.title);
   const [domain, setDomain] = useState(() => {
     const parentId = payload.diff?.base.id;
@@ -118,12 +137,10 @@ function CrystallizeForm({
     return parentDomain ?? "";
   });
   const [description, setDescription] = useState(payload.description ?? "");
-  const [version, setVersion] = useState("1.0.0");
-  const [expectText, setExpectText] = useState(suggested ? String(suggested.expect) : "");
+  const [version, setVersion] = useState("1");
+
   const [liftDrafts, setLiftDrafts] = useState<LiftParamDraft[]>([]);
-  const [advancedOpen, setAdvancedOpen] = useState(
-    () => !UNIT_ID_PATTERN.test(suggestUnitId(payload)),
-  );
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [diagnostics, setDiagnostics] = useState<string[]>([]);
 
   const parsedLifts = useMemo(() => parseLiftParamDrafts(liftDrafts), [liftDrafts]);
@@ -133,14 +150,15 @@ function CrystallizeForm({
   );
   const sources = workspace.data?.sources ?? [];
 
-  const expectValue = Number(expectText);
+  const temporary = /^view_[0-9a-f]{8}$/.test(unitId);
   const canSubmit = Boolean(
     suggested &&
       UNIT_ID_PATTERN.test(unitId) &&
       title.trim() &&
       version.trim() &&
-      expectText.trim() &&
-      Number.isFinite(expectValue) &&
+      !temporary &&
+      Object.keys(selected).length > 0 &&
+      Object.values(selected).every((s) => s.trim() && Number.isFinite(Number(s))) &&
       parsedLifts.ok,
   );
   const error = errorText(crystallize.error);
@@ -175,27 +193,36 @@ function CrystallizeForm({
     if (!suggested || !canSubmit || !parsedLifts.ok || crystallize.isPending) return;
     setDiagnostics([]);
     try {
-      const result = await crystallize.mutateAsync({
-        run_id: payload.run_id,
+      const fields = {
         id: unitId,
         title: title.trim(),
         ...(domain.trim() && { domain: domain.trim() }),
         ...(description.trim() && { description: description.trim() }),
         version: version.trim(),
         ...(parsedLifts.value.length > 0 && { lift_params: parsedLifts.value }),
-        assertions: [
-          {
-            id: suggested.id,
-            description: suggested.description,
-            clock: payload.clock,
-            ...(Object.keys(payload.params).length > 0 && { params: payload.params }),
-            row_where: suggested.row_where,
-            column: suggested.column,
-            expect: expectValue,
-          },
-        ],
+        primary_measure: primary,
+        assertions: cells.flatMap((cell, i) =>
+          selected[i] === undefined
+            ? []
+            : [
+                {
+                  ...cell,
+                  id: `${cell.id}_${i}`,
+                  clock: payload.clock,
+                  params: payload.params,
+                  expect: Number(selected[i]),
+                },
+              ],
+        ),
         validation_clock: payload.clock,
-      });
+      };
+      const result = personal
+        ? await certify.mutateAsync({
+            ...fields,
+            metric_id: personal.id,
+            version_to_certify: personal.version,
+          })
+        : await fromCard.mutateAsync({ ...fields, run_id: payload.run_id });
       if (!result.ok) {
         setDiagnostics(result.diagnostics.map((d) => d.message));
         return;
@@ -210,12 +237,6 @@ function CrystallizeForm({
       // The inline alert renders the failure.
     }
   }
-
-  const assertionLocation = suggested
-    ? Object.entries(suggested.row_where)
-        .map(([key, value]) => `${resolveDimensionTitle(key, sources)} = ${String(value)}`)
-        .join("，") || "单行整体结果"
-    : "";
 
   return (
     <>
@@ -247,7 +268,7 @@ function CrystallizeForm({
             <div className="flex items-center justify-between gap-2 rounded-lg bg-surface-secondary px-3 py-2 text-2xs text-secondary">
               <span>不确定如何抽取参数或编写回归断言？</span>
               <Button onClick={onAskAiAssist} size="xs" type="button" variant="secondary">
-                <SparklesIcon aria-hidden="true" />让 AI 辅助起草
+                <SparklesIcon aria-hidden="true" />让 AI 助手辅助起草
               </Button>
             </div>
           ) : null}
@@ -303,16 +324,49 @@ function CrystallizeForm({
             />
           </Field>
 
-          {suggested ? (
-            <div className="rounded-lg border border-trans-10 bg-surface-secondary px-3 py-2 text-2xs text-secondary leading-5">
-              <div className="font-book text-primary">自动生成的回归基线校验</div>
-              <div>
-                {suggested.description}（{assertionLocation}，期望值{" "}
-                <span className="font-mono text-primary">{expectText}</span>）
-              </div>
+          {measures.length > 1 && (
+            <div>
+              主要度量{" "}
+              <ListControlCategory
+                aria-label="主要度量"
+                value={primary ?? ""}
+                onValueChange={setPrimary}
+                options={measures.map((m) => ({ value: m.key, label: m.title }))}
+              />
             </div>
-          ) : null}
-
+          )}
+          <fieldset className="grid max-h-52 gap-2 overflow-auto rounded-xl bg-surface-secondary p-3 text-xs">
+            <legend>回归断言 · 勾选单元格并核对期望值</legend>
+            {cells.map((c, i) => (
+              <div key={c.id + JSON.stringify(c.row_where)} className="flex items-center gap-2">
+                <label className="flex-1">
+                  <input
+                    type="checkbox"
+                    checked={selected[i] !== undefined}
+                    onChange={(e) => {
+                      const next = { ...selected };
+                      if (e.target.checked) next[i] = String(c.expect);
+                      else delete next[i];
+                      setSelected(next);
+                    }}
+                  />{" "}
+                  {measures.find((m) => m.key === c.column)?.title} ·{" "}
+                  {Object.entries(c.row_where)
+                    .map(([k, v]) => `${resolveDimensionTitle(k, sources)} ${v}`)
+                    .join("，") || "整体"}{" "}
+                  = {c.expect}
+                </label>
+                {selected[i] !== undefined && (
+                  <input
+                    className="w-24 rounded border border-trans-10 p-1"
+                    aria-label={`回归基线期望值 ${i + 1}`}
+                    value={selected[i]}
+                    onChange={(e) => setSelected({ ...selected, [i]: e.target.value })}
+                  />
+                )}
+              </div>
+            ))}
+          </fieldset>
           <div className="border-trans-10 border-t pt-3">
             <button
               aria-controls={advancedId}
@@ -323,7 +377,7 @@ function CrystallizeForm({
             >
               <span>发布标识与高级设置</span>
               <span className="font-mono text-2xs text-tertiary">
-                （{unitId || "待填"} · v{version || "1.0.0"}）
+                （{unitId || "待填"} · v{version || "1"}）
               </span>
               <ChevronDownIcon
                 aria-hidden="true"
@@ -351,17 +405,18 @@ function CrystallizeForm({
                     />
                   </Field>
                 </div>
-                {suggested ? (
-                  <Field>
-                    <FieldLabel htmlFor={`${fieldId}-expect`}>回归基线期望值</FieldLabel>
-                    <Input
-                      id={`${fieldId}-expect`}
-                      inputMode="decimal"
-                      onChange={(event) => setExpectText(event.target.value)}
-                      value={expectText}
-                    />
-                  </Field>
-                ) : null}
+                {(temporary || !UNIT_ID_PATTERN.test(unitId)) && (
+                  <p role="alert" className="text-negative text-xs">
+                    临时视图标识或格式无效，请使用小写业务标识。
+                    <Button
+                      type="button"
+                      size="xs"
+                      onClick={() => setUnitId(suggestUnitId(payload))}
+                    >
+                      采用建议 {suggestUnitId(payload)}
+                    </Button>
+                  </p>
+                )}
                 <div className="flex flex-col gap-2 rounded-lg border border-trans-10 p-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-book text-primary text-xs">提升字面量为参数（可选）</span>
@@ -374,6 +429,20 @@ function CrystallizeForm({
                     将分析步骤中的固定字面量提升为可调参数（原值自动作为默认值）。可用节点：
                     <span className="font-mono">{availableNodes || "—"}</span>
                   </p>
+                  {candidates.map((c) => (
+                    <label key={c.key} className="text-xs">
+                      <input
+                        type="checkbox"
+                        checked={liftDrafts.some((d) => d.key === c.key)}
+                        onChange={(e) =>
+                          e.target.checked
+                            ? setLiftDrafts([...liftDrafts, c])
+                            : removeLiftParam(c.key)
+                        }
+                      />{" "}
+                      {c.title}（{c.nodeIdsText}） · {c.valueText}
+                    </label>
+                  ))}
                   {liftDrafts.map((item) => (
                     <div
                       className="grid gap-2 rounded-md border border-trans-10 bg-trans-5 p-2.5"

@@ -142,6 +142,11 @@ test("shared personal metrics resolve in governed drilldown with safe search, or
       run_id: run.payload.run_id,
       visibility: "shared",
     });
+    assert.throws(() => service.archivePersonalMetric(analystA, metric.metric_id));
+    assert.equal((await service.listPersonalMetrics(admin)).length, 1);
+    service.archivePersonalMetric(admin, metric.metric_id);
+    assert.deepEqual(await service.listPersonalMetrics(admin), []);
+    assert.throws(() => service.archivePersonalMetric(admin, metric.metric_id));
     const user = { ...analystA, allowDrilldown: true };
     const shared = await service.runArtifactCard(user, { artifact_id: view.id });
     assert.ok(shared.ok);
@@ -195,6 +200,12 @@ test("board clones have independent snapshots, revisions prevent lost edits and 
       ),
     );
     await publish(VINTAGE_2);
+    await assert.rejects(
+      service.views.upgradeArtifact(admin, copy.artifact.id, (id) =>
+        service.runArtifactCard(admin, { artifact_id: id, pin_mode: "latest" }),
+      ),
+      /已用于定稿汇报/,
+    );
     const upgraded = await boards.batchUpgradeDrift(admin, clone.id);
     assert.equal(upgraded.summary.upgraded, 1);
     assert.equal((await boards.get(admin, clone.id)).revision, 2);

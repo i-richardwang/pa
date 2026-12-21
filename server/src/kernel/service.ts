@@ -219,8 +219,24 @@ export class KernelService {
   getOrgDirectory(...args: Parameters<typeof this.publications.getOrgDirectory>) {
     return this.publications.getOrgDirectory(...args);
   }
-  getLiveGovernanceInfo(...args: Parameters<typeof this.publications.getLiveGovernanceInfo>) {
-    return this.publications.getLiveGovernanceInfo(...args);
+  async getLiveGovernanceInfo(p: Principal) {
+    const info = await this.publications.getLiveGovernanceInfo(p);
+    if (p.role !== "admin") return info;
+    const ctx = await this.units.context(p);
+    const metrics = ctx.registry.listCertified();
+    const views = ctx.pkg.views;
+    return {
+      ...info,
+      health: {
+        metrics: metrics.length,
+        views: views.length,
+        assertions: [...metrics, ...views].reduce((n, u) => n + (u.assertions?.length ?? 0), 0),
+        quarantined: ctx.quarantined.length,
+      },
+    };
+  }
+  archivePersonalMetric(p: Principal, id: string) {
+    return this.units.archivePersonalMetric(p, id);
   }
   listCertifiedUnits(...args: Parameters<typeof this.units.listCertifiedUnits>) {
     return this.units.listCertifiedUnits(...args);

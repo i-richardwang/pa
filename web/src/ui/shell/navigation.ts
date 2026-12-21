@@ -69,7 +69,7 @@ export const SHELL_SHORTCUTS = [
   },
   {
     id: "toggle_sidebar_mod",
-    key: ".",
+    key: "b",
     primaryModifier: true,
     withinEditable: false,
     description: "收起 / 展开侧栏（备选）",

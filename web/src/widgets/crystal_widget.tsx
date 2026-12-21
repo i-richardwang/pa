@@ -206,7 +206,7 @@ async function askAgent(handoff: CrystalAgentHandoff): Promise<void> {
         outcome === "sent" ? "已将卡片上下文发送到对话" : "已复制调整上下文，可粘贴到对话中继续",
     });
   } catch (error) {
-    store.set({ actionError: extractErrorMessage(error, "无法交给 Agent 调整。") });
+    store.set({ actionError: extractErrorMessage(error, "无法交给 AI 助手调整。") });
   }
 }
 

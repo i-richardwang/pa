@@ -88,6 +88,15 @@ export function createTermsService(db: SqliteDatabase, governance: GovernanceDir
   }
   return {
     listActive: () => terms(false),
+    listVisible: () =>
+      terms(false).map(({ id, name, definition, context, aliases, members }) => ({
+        id,
+        name,
+        definition,
+        context,
+        aliases,
+        members: members.filter(activeMember),
+      })),
     listAdmin: (p: Principal) => {
       adminOnly(p);
       return terms(true);

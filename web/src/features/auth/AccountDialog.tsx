@@ -27,10 +27,13 @@ function capabilitiesForRole(role: Role): string[] {
   const viewerCapabilities = [
     "在授权组织与敏感域范围内查看官方指标、看板与指标字典",
     "在探索页或 AI 客户端（MCP / 个人 API 密钥）按本人权限发起分析",
-    "保存本人的分析视图并管理个人 API 密钥",
+    "定义个人指标、保存视图，创建、冻结和归档本人看板，管理个人 API 密钥",
   ];
   if (role === "viewer") return viewerCapabilities;
-  const analystCapabilities = [...viewerCapabilities, "派生与组合分析，创建、冻结与归档看板"];
+  const analystCapabilities = [
+    ...viewerCapabilities,
+    "读取获准的项目指标，经授权后可在控制台查看受控实名明细",
+  ];
   if (role === "analyst") return analystCapabilities;
   return [
     ...analystCapabilities,
@@ -100,7 +103,10 @@ export function AccountDialog({
               )}
             </InspectorRow>
             <InspectorRow label="实名明细">
-              {principal.role === "admin" || principal.allowDrilldown ? "已授权" : "未授权"}
+              {principal.role === "admin" ||
+              (principal.role === "analyst" && principal.allowDrilldown)
+                ? "已授权"
+                : "未授权"}
             </InspectorRow>
             <InspectorRow label="敏感域权限">
               {principal.role === "admin" ? (

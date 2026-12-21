@@ -85,7 +85,7 @@ export class PublicationManager {
       this.vintages.delete(vintage);
       if ((error as NodeJS.ErrnoException).code === "ENOENT")
         throw kernelErrors.conflict(
-          `制品锁定的历史数据版本 ${vintage} 已清理，请用 pin_mode: "latest" 重跑或在看板中升级`,
+          `视图锁定的历史数据版本 ${vintage} 已清理，请用 pin_mode: "latest" 重跑或在看板中升级`,
         );
       throw error;
     }

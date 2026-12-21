@@ -217,7 +217,7 @@ describe("crystal_actions", () => {
     });
   });
 
-  test("让 Agent 调整：宿主支持消息时直接发送，否则复制紧凑上下文", async () => {
+  test("让 AI 助手调整：宿主支持消息时直接发送，否则复制紧凑上下文", async () => {
     const prompt = agentHandoffPrompt(handoff);
     expect(prompt).toContain("run_id：run-2");
     expect(prompt).toContain("《派生在职人数》（基于官方派生 · headcount_derived v1）");

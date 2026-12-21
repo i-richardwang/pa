@@ -23,6 +23,9 @@ import {
   boardQueryOptions,
   orgDirectoryQueryOptions,
   useArchiveBoardMutation,
+  useCreateBoardMutation,
+  useCloneFreezeBoardMutation,
+  useBatchUpgradeBoardMutation,
   useFreezeBoardMutation,
   useUpdateBoardMutation,
   workspaceQueryOptions,
@@ -63,11 +66,12 @@ import {
   type BoardViewport,
   EMPTY_VIEWPORT,
   latestWatermarkOf,
+  positionTile,
+  tileGridStyle,
   moveTile,
   nextTileLayout,
   orgScopeFilterLabel,
   PRESET_LABELS,
-  reflowTiles,
   resizeTile,
   type TileInput,
   toTileInputs,
@@ -79,15 +83,20 @@ import { AddArtifactDialog, MarkdownTileDialog } from "./TileDialogs";
 type ArtifactTile = Extract<BoardTileView, { kind: "artifact"; available: true }>;
 type MarkdownTile = Extract<BoardTileView, { kind: "markdown" }>;
 
+type BoardNavigation = {
+  viewport: BoardViewport;
+  onViewportChange: (v: BoardViewport) => void;
+  onOpenBoard: (id: string) => void;
+};
 export function BoardPage({
-  boardId,
-  onNavigateList,
-  onOpenArtifactInStudio,
-}: {
+  ...props
+}: BoardNavigation & {
   boardId: string;
   onNavigateList: () => void;
   onOpenArtifactInStudio: (artifactId: string) => void;
 }): ReactElement {
+  const { boardId, onNavigateList, onOpenArtifactInStudio, ...navigation } = props;
+
   const board = useQuery(boardQueryOptions(boardId));
   const error = errorText(board.error);
 
@@ -116,6 +125,7 @@ export function BoardPage({
   if (!board.data) return <LoadingMark className="py-24" />;
   return (
     <BoardCanvas
+      {...navigation}
       board={board.data}
       onArchived={onNavigateList}
       onOpenArtifactInStudio={onOpenArtifactInStudio}
@@ -124,20 +134,40 @@ export function BoardPage({
 }
 
 function BoardCanvas({
+  viewport,
+  onViewportChange: setViewport,
+  onOpenBoard,
   board,
   onArchived,
   onOpenArtifactInStudio,
-}: {
+}: BoardNavigation & {
   board: BoardView;
   onArchived: () => void;
   onOpenArtifactInStudio: (artifactId: string) => void;
 }): ReactElement {
-  const editable = board.owner === "self" && !board.archived;
+  const [present, setPresent] = useState(false);
+  useEffect(() => {
+    if (!present) return;
+    const exit = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPresent(false);
+    };
+    window.addEventListener("keydown", exit);
+    return () => window.removeEventListener("keydown", exit);
+  }, [present]);
+  const editable = !present && board.owner === "self" && !board.archived;
   const workspace = useQuery(workspaceQueryOptions);
   const update = useUpdateBoardMutation();
   const freeze = useFreezeBoardMutation();
   const { mutate: archiveBoard, isPending: archiving } = useArchiveBoardMutation();
-  const [viewport, setViewport] = useState<BoardViewport>(EMPTY_VIEWPORT);
+  const clone = useCloneFreezeBoardMutation();
+  const batch = useBatchUpgradeBoardMutation();
+  const create = useCreateBoardMutation();
+  const [inPlace, setInPlace] = useState(false);
+  const [copyTitle, setCopyTitle] = useState<string>();
+  const [upgrading, setUpgrading] = useState(false);
+  const [preview, setPreview] = useState<BoardTileView["layout"]>();
+  const failed = (reason: unknown) =>
+    toastManager.add({ type: "error", title: errorText(reason) ?? "操作失败" });
   const [addOpen, setAddOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [markdown, setMarkdown] = useState<{ tile: MarkdownTile | null } | null>(null);
@@ -151,11 +181,33 @@ function BoardCanvas({
   );
   const showLatestPreviewToggle = board.preset === "report" || board.has_drift || viewport.latest;
 
-  function saveTiles(tiles: TileInput[], onSaved?: () => void): void {
+  const title =
+    copyTitle ?? `${board.title.slice(0, 180)} · ${latestWatermark?.slice(0, 7) ?? "最新"} 定稿`;
+  function saveTiles(tiles: TileInput[], onSaved?: () => void, clear = false): void {
     update.mutate(
-      { id: board.id, patch: { revision: board.revision, tiles } },
+      { id: board.id, patch: { revision: board.revision, tiles, clear_unavailable: clear } },
       {
-        onSuccess: () => onSaved?.(),
+        onSuccess: (savedBoard) => {
+          onSaved?.();
+          if (!clear) {
+            const ids = new Set(tiles.map((t) => t.id));
+            const before = current.map((t) =>
+              t.kind !== "retain" && !ids.has(t.id) ? { ...t, id: undefined } : t,
+            );
+            toastManager.add({
+              title: "已更新布局",
+              type: "success",
+              actionProps: {
+                children: "撤销",
+                onClick: () =>
+                  update.mutate(
+                    { id: board.id, patch: { revision: savedBoard.revision, tiles: before } },
+                    { onError: failed },
+                  ),
+              },
+            });
+          }
+        },
         onError: (reason) =>
           toastManager.add({ type: "error", title: errorText(reason) ?? "保存看板失败" }),
       },
@@ -163,22 +215,50 @@ function BoardCanvas({
   }
 
   const current = toTileInputs(board.tiles);
+  function resize(id: string, layout: BoardTileView["layout"]) {
+    const resized = current.map((t) => (t.id === id ? { ...t, layout } : t));
+    saveTiles(positionTile(resized, id, layout.x, layout.y));
+  }
   const actions: TileActions = {
-    onResize: (tile, w) =>
-      saveTiles(
-        reflowTiles(
-          current.map((input) =>
-            input.id === tile.id ? { ...input, layout: resizeTile(input.layout, w) } : input,
-          ),
-        ),
-      ),
+    onHeight: (tile, h) => resize(tile.id, { ...tile.layout, h }),
+    onDrag: (tile, e, phase) => {
+      const handle = e.currentTarget;
+      if (phase === "start") {
+        if (e.button !== 0 || update.isPending) return;
+        handle.setPointerCapture(e.pointerId);
+        return;
+      }
+      if (!handle.hasPointerCapture(e.pointerId)) return;
+      if (phase === "cancel") {
+        setPreview(undefined);
+        return;
+      }
+      const grid = handle.closest("[data-board-grid]");
+      if (!grid) return;
+      const rect = grid.getBoundingClientRect();
+      const css = getComputedStyle(grid);
+      const gap = parseFloat(css.columnGap);
+      const x = Math.floor(((e.clientX - rect.left) * 12) / (rect.width + gap));
+      const y = Math.floor((e.clientY - rect.top) / (parseFloat(css.gridAutoRows) + gap));
+      const next = positionTile(current, tile.id, x, y);
+      const target = next.find((t) => t.id === tile.id)?.layout;
+      if (phase === "move") {
+        setPreview(target);
+        return;
+      }
+      handle.releasePointerCapture(e.pointerId);
+      setPreview(undefined);
+      if (preview && target && (target.x !== tile.layout.x || target.y !== tile.layout.y))
+        saveTiles(next);
+    },
+    onResize: (tile, w) => resize(tile.id, resizeTile(tile.layout, w)),
     onMove: (tile, direction) => saveTiles(moveTile(current, tile.id, direction)),
-    onRemove: (tile) => saveTiles(reflowTiles(current.filter((input) => input.id !== tile.id))),
+    onRemove: (tile) => saveTiles(current.filter((input) => input.id !== tile.id)),
     onEditText: (tile) => setMarkdown({ tile }),
     onCompare: setComparing,
     onOpenInStudio: onOpenArtifactInStudio,
   };
-  const dropped = board.tiles.length - current.length;
+  const dropped = current.filter((t) => t.kind === "retain").length;
 
   useSetTitlebarActions(
     useMemo(
@@ -224,31 +304,147 @@ function BoardCanvas({
   );
 
   return (
-    <div className="flex flex-col gap-4 pb-6">
-      <div className="flex flex-wrap items-center gap-2">
-        <Badge variant={board.preset === "report" ? "success" : "neutral"}>
-          {PRESET_LABELS[board.preset]}
-        </Badge>
-        <Badge>{board.visibility === "shared" ? "团队共享" : "仅自己"}</Badge>
-        {board.preset === "report" ? (
-          <Badge variant="neutral">口径与数据已锁定</Badge>
-        ) : latestWatermark ? (
-          <Badge variant="neutral">数据截止 {latestWatermark}</Badge>
-        ) : null}
-        {board.has_drift ? <Badge variant="warning">有视图可升级</Badge> : null}
-        {board.archived ? <Badge variant="warning">已归档</Badge> : null}
-        <span className="flex-1" />
-        <ViewportBar
-          onMonthOpen={() => setMonthOpen(true)}
-          onViewportChange={setViewport}
-          showLatestPreview={showLatestPreviewToggle}
-          viewport={viewport}
-        />
-      </div>
+    <div
+      className={
+        "flex flex-col gap-4 bg-app-background p-3 lg:p-5 " +
+        (present ? "fixed inset-0 z-40 overflow-y-auto" : "")
+      }
+    >
+      {present ? (
+        <div className="flex items-center justify-between">
+          <h1 className="text-xl font-medium">{board.title}</h1>
+          <Button className="fixed top-3 right-4 z-10" onClick={() => setPresent(false)}>
+            退出演示 · Esc
+          </Button>
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="tertiary" size="xs" onClick={() => setPresent(true)}>
+              演示模式
+            </Button>
+            <Button
+              size="xs"
+              variant="tertiary"
+              onClick={() =>
+                void navigator.clipboard
+                  .writeText(window.location.href)
+                  .then(
+                    () => toastManager.add({ type: "success", title: "分享链接已复制" }),
+                    failed,
+                  )
+              }
+            >
+              复制分享链接
+            </Button>
+            <Button
+              size="xs"
+              variant="tertiary"
+              disabled={!!dropped || create.isPending}
+              title={dropped ? "请先处理不可用视图" : undefined}
+              onClick={() =>
+                create.mutate(
+                  {
+                    title: `${board.title.slice(0, 190)} · 副本`,
+                    description: board.description,
+                    preset: board.preset,
+                    visibility: "private",
+                    tiles: current
+                      .flatMap((t) => (t.kind === "retain" ? [] : [t]))
+                      .map(({ id: _, ...t }) => t),
+                  },
+                  { onSuccess: (b) => onOpenBoard(b.id), onError: failed },
+                )
+              }
+            >
+              复制看板
+            </Button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={board.preset === "report" ? "success" : "neutral"}>
+              {PRESET_LABELS[board.preset]}
+            </Badge>
+            <Badge>{board.visibility === "shared" ? "团队共享" : "仅自己"}</Badge>
+            {board.preset === "report" ? (
+              <Badge variant="neutral">口径与数据已锁定</Badge>
+            ) : latestWatermark ? (
+              <Badge variant="neutral">数据截止 {latestWatermark}</Badge>
+            ) : null}
+            {board.has_drift ? <Badge variant="warning">有视图可升级</Badge> : null}
+            {board.archived ? <Badge variant="warning">已归档</Badge> : null}
+            <span className="flex-1" />
+            <ViewportBar
+              onMonthOpen={() => setMonthOpen(true)}
+              onViewportChange={setViewport}
+              showLatestPreview={showLatestPreviewToggle}
+              viewport={viewport}
+            />
+          </div>
+          {board.has_drift && editable && (
+            <div className="flex flex-wrap items-center justify-between rounded-xl border border-trans-10 bg-surface-primary p-3 text-xs">
+              <span>部分视图的口径或数据版本已更新</span>
+              <Button size="xs" onClick={() => setUpgrading(true)}>
+                一键升级全部漂移
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+      <Dialog open={upgrading} onOpenChange={setUpgrading}>
+        <DialogPopup>
+          <DialogHeader>
+            <DialogTitle>升级漂移视图</DialogTitle>
+            <DialogDescription>升级以下自有视图，共享来源由所有者处理。</DialogDescription>
+          </DialogHeader>
+          <DialogPanel>
+            {board.tiles.map((t) =>
+              t.kind === "artifact" && t.available && t.has_drift ? (
+                <p key={t.id}>
+                  {t.artifact.title}
+                  {t.artifact.owner === "shared" ? " · 跳过" : ""}
+                </p>
+              ) : null,
+            )}
+          </DialogPanel>
+          <DialogFooter>
+            <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
+            <Button
+              loading={batch.isPending}
+              onClick={() =>
+                batch.mutate(board.id, {
+                  onSuccess: (r) => {
+                    setUpgrading(false);
+                    toastManager.add({
+                      type: "success",
+                      title: `已升级 ${r.summary.upgraded} 张视图`,
+                    });
+                  },
+                  onError: failed,
+                })
+              }
+              variant="primary"
+            >
+              确认升级
+            </Button>
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
       {board.description ? <p className="text-secondary text-xs">{board.description}</p> : null}
       {editable && dropped > 0 ? (
         <Alert variant="warning">
-          <AlertTitle>有 {dropped} 张视图已不可用，下次调整布局时会从看板移除。</AlertTitle>
+          <AlertTitle>有 {dropped} 张视图不可用，已保留位置。</AlertTitle>
+          <Button
+            size="xs"
+            onClick={() =>
+              saveTiles(
+                current.filter((t) => t.kind !== "retain"),
+                undefined,
+                true,
+              )
+            }
+          >
+            清理不可用视图
+          </Button>
         </Alert>
       ) : null}
       {updateError ? (
@@ -271,7 +467,16 @@ function BoardCanvas({
           text="看板还是空的"
         />
       ) : (
-        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
+        <div
+          data-board-grid
+          className="grid shrink-0 grid-cols-1 gap-4 lg:auto-rows-[36px] lg:grid-cols-12"
+        >
+          {preview && (
+            <div
+              className="pointer-events-none z-10 rounded-xl border-2 border-dashed border-interactive-base bg-blue-weaker opacity-70"
+              style={tileGridStyle(preview)}
+            />
+          )}
           {board.tiles.map((tile, index) => (
             <BoardTile
               actions={actions}
@@ -291,14 +496,14 @@ function BoardCanvas({
         error={updateError}
         onAdd={({ artifactId, size }) =>
           saveTiles(
-            reflowTiles([
+            [
               ...current,
               {
                 kind: "artifact",
                 artifact_id: artifactId,
                 layout: nextTileLayout(board.tiles, size),
               },
-            ]),
+            ],
             () => setAddOpen(false),
           )
         }
@@ -322,14 +527,14 @@ function BoardCanvas({
                     ? { ...input, markdown_text: text }
                     : input,
                 )
-              : reflowTiles([
+              : [
                   ...current,
                   {
                     kind: "markdown",
                     markdown_text: text,
                     layout: nextTileLayout(board.tiles, { w: 12, h: 3 }),
                   },
-                ]),
+                ],
             () => setMarkdown(null),
           );
         }}
@@ -345,7 +550,7 @@ function BoardCanvas({
       <MonthPickerDialog
         label="观察月份"
         onOpenChange={setMonthOpen}
-        onValueChange={(month) => setViewport((v) => ({ ...v, month }))}
+        onValueChange={(month) => setViewport({ ...viewport, month })}
         open={monthOpen}
         value={viewport.month ?? ""}
       />
@@ -357,19 +562,43 @@ function BoardCanvas({
               每张视图将锁定当前的口径版本、数据发布与观察时点，确保后续随时复现同一份汇报口径。
             </DialogDescription>
           </DialogHeader>
+          <DialogPanel className="grid gap-3 text-xs">
+            <RadioGroup<"clone" | "in_place">
+              onValueChange={(next) => setInPlace(next === "in_place")}
+              value={inPlace ? "in_place" : "clone"}
+            >
+              <RadioField label="另存为定稿汇报副本（推荐）" value="clone" />
+              {!inPlace && (
+                <Input
+                  aria-label="副本标题"
+                  value={title}
+                  maxLength={200}
+                  onChange={(e) => setCopyTitle(e.target.value)}
+                />
+              )}
+              <RadioField label="原地冻结当前看板 · 当前看板将停止自动更新" value="in_place" />
+            </RadioGroup>
+            <p className="text-secondary">按已保存的视图定稿，临时视口设置仅供预览。</p>
+          </DialogPanel>
           <DialogFooter>
             <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
             <Button
-              loading={freeze.isPending}
+              loading={freeze.isPending || clone.isPending}
+              disabled={!inPlace && !title.trim()}
               onClick={() =>
-                freeze.mutate(board.id, {
-                  onSuccess: () => {
-                    setFreezeOpen(false);
-                    toastManager.add({ type: "success", title: "已冻结为定稿汇报" });
-                  },
-                  onError: (reason) =>
-                    toastManager.add({ type: "error", title: errorText(reason) ?? "冻结失败" }),
-                })
+                !inPlace
+                  ? clone.mutate(
+                      { id: board.id, title },
+                      { onSuccess: (b) => onOpenBoard(b.id), onError: failed },
+                    )
+                  : freeze.mutate(board.id, {
+                      onSuccess: () => {
+                        setFreezeOpen(false);
+                        toastManager.add({ type: "success", title: "已冻结为定稿汇报" });
+                      },
+                      onError: (reason) =>
+                        toastManager.add({ type: "error", title: errorText(reason) ?? "冻结失败" }),
+                    })
               }
               variant="primary"
             >
@@ -532,6 +761,13 @@ function ViewportBar({
         <CalendarIcon aria-hidden="true" />
         {viewport.month ? `观察月：${viewport.month}` : "默认时点"}
       </Button>
+      <SwitchField
+        label="同比"
+        checked={viewport.compare === "yoy"}
+        onCheckedChange={(checked) =>
+          onViewportChange({ ...viewport, compare: checked ? "yoy" : undefined })
+        }
+      />{" "}
       {showLatestPreview ? (
         <SwitchField
           checked={viewport.latest}
@@ -539,7 +775,7 @@ function ViewportBar({
           onCheckedChange={(latest) => onViewportChange({ ...viewport, latest })}
         />
       ) : null}
-      {viewport.org || viewport.month || viewport.latest ? (
+      {viewport.org || viewport.month || viewport.latest || viewport.compare ? (
         <Button onClick={() => onViewportChange(EMPTY_VIEWPORT)} size="xs" variant="tertiary">
           <XIcon aria-hidden="true" />
           重置

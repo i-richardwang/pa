@@ -27,7 +27,13 @@ import { narrowPrincipal, type Principal } from "../platform/principal.ts";
 import type { AuditService } from "./audit_service.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
 import { kernelErrors } from "./errors.ts";
-import { artifactRunInput, relativeClock, saveArtifactInput, saveViewInput } from "./inputs.ts";
+import {
+  type ArtifactRunResult,
+  artifactRunInput,
+  relativeClock,
+  saveArtifactInput,
+  saveViewInput,
+} from "./inputs.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import { frozenClock, resolveFixedClock } from "./query.ts";
 import {
@@ -307,7 +313,7 @@ export class ViewService {
     let root = run.unit;
     view.metrics = view.metrics.map((ref) => {
       const metric = registry.resolve(ref.unit_id, ref.version);
-      if (!metric) throw kernelErrors.notFound("无法复制制品所引用的指标");
+      if (!metric) throw kernelErrors.notFound("无法复制视图所引用的指标");
       if (metric.status === "certified") return ref;
       const copy =
         copies.get(metric) ?? this.clonePersonalUnit(principal.userId, metric, metric.version);
@@ -472,7 +478,7 @@ export class ViewService {
         message:
           error instanceof KernelError
             ? error.diagnostics.map((d) => d.message).join("；")
-            : "无法解析制品引用的单元",
+            : "无法解析视图引用的单元",
       };
     }
     return {
@@ -534,7 +540,7 @@ export class ViewService {
     const ctx = await this.units.context(principal);
     const run = this.store.getRun(principal, input.run_id);
     if (!run.governance)
-      throw kernelErrors.conflict("历史运行记录缺少逻辑摘要快照，请重新运行后再保存制品");
+      throw kernelErrors.conflict("历史运行记录缺少逻辑摘要快照，请重新运行后再保存视图");
     const runPkg =
       run.publication_version === ctx.pkg.manifest.vintage
         ? ctx.pkg
@@ -552,7 +558,7 @@ export class ViewService {
     const currentDigest = executionDigest(run.unit, preRegistry, runPkg.catalog, run.view_spec);
     if (input.logic_mode === "pinned" && currentDigest !== run.governance.logic_digest)
       throw kernelErrors.conflict(
-        "分析运行后底层目录口径或依赖单元已发生变更，无法保存固定口径制品；请重新运行后再保存",
+        "分析运行后底层目录口径或依赖单元已发生变更，无法保存固定口径视图；请重新运行后再保存",
       );
     const governance = run.governance;
     return () => {
@@ -641,10 +647,49 @@ export class ViewService {
       this.store.getArtifact(principal, artifactId),
       ctx,
     );
-    if (!result) throw kernelErrors.notFound("分析制品不存在或无权访问");
+    if (!result) throw kernelErrors.notFound("已存视图不存在或无权访问");
     return result;
   }
 
+  async changeArtifact(
+    p: Principal,
+    id: string,
+    patch: Parameters<KernelStore["changeArtifact"]>[2],
+  ) {
+    const ctx = await this.units.context(p);
+    return this.audit.audited(
+      p,
+      { action: "restore" in patch ? "artifact_restore" : "artifact_update" },
+      async () => ({
+        value: this.atomic(() =>
+          this.artifactView(p, this.store.changeArtifact(p, id, patch), ctx),
+        ),
+      }),
+    );
+  }
+  async upgradeArtifact(p: Principal, id: string, run: (id: string) => Promise<ArtifactRunResult>) {
+    const a = this.requireArtifact(p, id);
+    if (a.owner_id !== p.userId || a.archived_at)
+      throw kernelErrors.forbidden("仅所有者可升级有效视图");
+    const result = await run(id);
+    if (!result.ok) throw kernelErrors.diagnostics("无法升级", result.diagnostics);
+    return this.atomic(() => {
+      const live = this.requireArtifact(p, id);
+      if (live.updated_at !== a.updated_at || live.archived_at)
+        throw kernelErrors.conflict("视图已变化，请刷新");
+      if (this.store.referencedByReport(id))
+        throw kernelErrors.conflict("此视图已用于定稿汇报，请在对应看板中升级以保留其他汇报的版本");
+      return this.upgrade(
+        p,
+        a,
+        result.payload,
+        { visibility: a.visibility, preset: "dashboard" },
+        false,
+        true,
+        true,
+      );
+    });
+  }
   async archiveArtifact(principal: Principal, artifactId: string): Promise<ArtifactView> {
     const ctx = await this.units.context(principal);
     return this.audit.audited(principal, { action: "artifact_archive" }, async () => ({
@@ -724,13 +769,13 @@ export class ViewService {
       );
       if (isolated)
         throw kernelErrors.conflict(isolated.diagnostics.map((d) => d.message).join("；"));
-      throw kernelErrors.notFound("制品引用的分析单元不存在或对当前账号不可见");
+      throw kernelErrors.notFound("视图引用的分析单元不存在或对当前账号不可见");
     }
     if (!latestLogic && logic.logic_digest) {
       const currentDigest = executionDigest(unit, registry, pkg.catalog, composed?.view_spec);
       if (currentDigest !== logic.logic_digest)
         throw kernelErrors.conflict(
-          '制品锁定的分析逻辑闭包已发生漂移，拒绝静默按新口径重放；请用 pin_mode: "latest" 重跑或在看板中升级',
+          '视图锁定的分析逻辑闭包已发生漂移，拒绝静默按新口径重放；请用 pin_mode: "latest" 重跑或在看板中升级',
         );
     }
     const clock =
@@ -771,7 +816,7 @@ export class ViewService {
     const views = new Map<string, ArtifactView>();
     for (const id of new Set(ids)) {
       const record = this.store.findArtifact(principal, id);
-      const view = record && this.readableArtifact(principal, record, ctx);
+      const view = record && !record.archived_at && this.readableArtifact(principal, record, ctx);
       if (view) views.set(id, view);
     }
     return views;

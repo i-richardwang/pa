@@ -80,7 +80,10 @@ export function nextTileLayout(
   const lastRow = tiles.filter((t) => t.layout.y === lastRowY);
   const right = Math.max(...lastRow.map((t) => t.layout.x + t.layout.w));
   const rowBottom = Math.max(...lastRow.map((t) => t.layout.y + t.layout.h));
-  if (right + size.w <= GRID_COLUMNS && rowBottom === bottom) {
+  const blocked = tiles.some(
+    ({ layout: t }) => t.y + t.h > lastRowY && t.x < right + size.w && t.x + t.w > right,
+  );
+  if (!blocked && right + size.w <= GRID_COLUMNS && rowBottom === bottom) {
     return { x: right, y: lastRowY, ...size };
   }
   return { x: 0, y: bottom, ...size };
@@ -130,13 +133,10 @@ export function moveTile(
 }
 
 export type TileInput =
+  | { id: string; kind: "retain"; layout: TileLayout }
   | { id?: string; kind: "artifact"; artifact_id: string; layout: TileLayout }
   | { id?: string; kind: "markdown"; markdown_text: string; layout: TileLayout };
 
-/**
- * The whole-layout payload a board update takes. Tiles the caller cannot read carry no artifact
- * id and the kernel would reject them, so saving a layout drops them.
- */
 export function toTileInputs(tiles: readonly BoardTileView[]): TileInput[] {
   return tiles.flatMap((tile): TileInput[] => {
     if (tile.kind === "markdown") {
@@ -146,7 +146,7 @@ export function toTileInputs(tiles: readonly BoardTileView[]): TileInput[] {
     }
     return tile.available
       ? [{ id: tile.id, kind: "artifact", artifact_id: tile.artifact_id, layout: tile.layout }]
-      : [];
+      : [{ id: tile.id, kind: "retain", layout: tile.layout }];
   });
 }
 
@@ -188,7 +188,12 @@ export function describeDrift(drift: ArtifactDrift): DriftLine[] {
 }
 
 /** What every tile of an open board is run under; empty fields fall back to the tile's pins. */
-export type BoardViewport = { org: OrgScope | null; month: string | null; latest: boolean };
+export type BoardViewport = {
+  org: OrgScope | null;
+  month: string | null;
+  compare?: "yoy" | "mom";
+  latest: boolean;
+};
 
 export const EMPTY_VIEWPORT: BoardViewport = { org: null, month: null, latest: false };
 
@@ -236,6 +241,35 @@ export function tileRunInput(boardId: string, tileId: string, viewport: BoardVie
     tile_id: tileId,
     pin_mode: viewport.latest ? ("latest" as const) : ("pinned" as const),
     ...(viewport.org && { org_override: viewport.org }),
-    ...(viewport.month && { clock: { kind: "point", at: viewport.month } }),
+    ...(viewport.month && { month: viewport.month }),
+    ...(viewport.compare && { compare_to: viewport.compare }),
   };
+}
+
+export function positionTile(tiles: TileInput[], id: string, x: number, y: number) {
+  const tile = tiles.find((t) => t.id === id);
+  if (!tile) return tiles;
+  const placed = [
+    {
+      ...tile,
+      layout: {
+        ...tile.layout,
+        x: Math.max(0, Math.min(x, 12 - tile.layout.w)),
+        y: Math.max(0, y),
+      },
+    },
+  ];
+  for (const t of tiles) {
+    if (t.id === id) continue;
+    const l = { ...t.layout };
+    for (;;) {
+      const collision = placed.find(
+        ({ layout: b }) => l.x < b.x + b.w && b.x < l.x + l.w && l.y < b.y + b.h && b.y < l.y + l.h,
+      );
+      if (!collision) break;
+      l.y = collision.layout.y + collision.layout.h;
+    }
+    placed.push({ ...t, layout: l });
+  }
+  return placed.sort((a, b) => a.layout.y - b.layout.y || a.layout.x - b.layout.x);
 }

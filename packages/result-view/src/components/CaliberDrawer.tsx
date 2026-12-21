@@ -42,7 +42,7 @@ function FormulaRef({ item }: { item: CaliberFormulaRef }) {
   );
 }
 
-function ReaderCaliber({ caliber }: { caliber: CaliberCard }) {
+export function ReaderCaliber({ caliber }: { caliber: CaliberCard }) {
   return (
     <>
       {caliber.diff_highlight && (

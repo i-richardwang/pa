@@ -48,6 +48,12 @@ const TRUST_DOT: Record<TrustBadge, string> = {
 };
 
 export type TileActions = {
+  onDrag: (
+    tile: BoardTileView,
+    e: React.PointerEvent<HTMLButtonElement>,
+    phase: "start" | "move" | "end" | "cancel",
+  ) => void;
+  onHeight: (tile: BoardTileView, h: number) => void;
   onResize: (tile: BoardTileView, w: number) => void;
   onMove: (tile: BoardTileView, direction: "prev" | "next") => void;
   onRemove: (tile: BoardTileView) => void;
@@ -84,14 +90,41 @@ function TileFrame({
   children: ReactNode;
 }): ReactElement {
   const placement = tileGridStyle(tile.layout);
+  const simple = tile.kind === "markdown" && /^(?:#{1,3}|>) /.test(tile.markdown_text);
   const showMenu = editable || Boolean(menuExtras);
   return (
     <section
       aria-label={title}
-      className="group/tile flex min-w-0 flex-col rounded-xl border border-trans-10 bg-surface-primary lg:[grid-column:var(--tile-col)]"
-      style={{ "--tile-col": placement.gridColumn } as CSSProperties}
+      className={
+        "group/tile relative flex min-h-0 min-w-0 flex-col rounded-xl lg:[grid-column:var(--tile-col)] lg:[grid-row:var(--tile-row)] " +
+        (simple ? "" : "border border-trans-10 bg-surface-primary")
+      }
+      style={
+        { "--tile-col": placement.gridColumn, "--tile-row": placement.gridRow } as CSSProperties
+      }
     >
-      <header className="flex items-center gap-2 border-trans-10 border-b px-3.5 py-2">
+      <header
+        className={
+          simple
+            ? editable
+              ? "absolute right-1 top-0 flex opacity-0 hover:opacity-100 focus-within:opacity-100"
+              : "hidden"
+            : "flex items-center gap-2 px-3.5 py-2"
+        }
+      >
+        {editable && (
+          <button
+            type="button"
+            aria-label={`拖动 ${title}`}
+            className="hidden touch-none cursor-grab text-tertiary lg:inline"
+            onPointerDown={(e) => actions.onDrag(tile, e, "start")}
+            onPointerMove={(e) => actions.onDrag(tile, e, "move")}
+            onPointerUp={(e) => actions.onDrag(tile, e, "end")}
+            onPointerCancel={(e) => actions.onDrag(tile, e, "cancel")}
+          >
+            ⠿
+          </button>
+        )}
         {trustBadge ? (
           <span
             aria-label={TRUST_BADGE_LABEL[trustBadge]}
@@ -100,7 +133,9 @@ function TileFrame({
             title={TRUST_BADGE_LABEL[trustBadge]}
           />
         ) : null}
-        <h3 className="min-w-0 flex-1 truncate font-medium text-primary text-xs">{title}</h3>
+        <h3 hidden={simple} className="min-w-0 flex-1 truncate font-medium text-primary text-xs">
+          {title}
+        </h3>
         {meta}
         {badges}
         {quickActions}
@@ -128,6 +163,20 @@ function TileFrame({
             {editable ? (
               <PopupSection>
                 <div className="flex flex-col gap-1 px-2 py-1">
+                  <span className="text-2xs text-tertiary">卡片高度</span>
+                  <div className="flex gap-1">
+                    {[5, 8, 12].map((h, i) => (
+                      <button
+                        key={h}
+                        aria-pressed={tile.layout.h === h}
+                        className="rounded px-2 py-1 text-xs hover:bg-trans-5 aria-pressed:bg-trans-10"
+                        type="button"
+                        onClick={() => actions.onHeight(tile, h)}
+                      >
+                        {["紧凑", "标准", "宽大"][i]}
+                      </button>
+                    ))}
+                  </div>
                   <span className="text-2xs text-tertiary">卡片宽度</span>
                   <div className="grid grid-cols-5 gap-1">
                     {TILE_WIDTHS.map((option) => {
@@ -156,7 +205,10 @@ function TileFrame({
             ) : null}
             {editable ? (
               <PopupSection>
-                <MenuItem onClick={() => actions.onRemove(tile)}>
+                <MenuItem
+                  disabled={tile.kind === "artifact" && !tile.available}
+                  onClick={() => actions.onRemove(tile)}
+                >
                   <Trash2Icon aria-hidden="true" />
                   移出看板
                 </MenuItem>
@@ -165,7 +217,7 @@ function TileFrame({
           </RowMenu>
         ) : null}
       </header>
-      <div className="min-w-0 px-3.5 pt-2.5 pb-3">{children}</div>
+      <div className="min-h-0 min-w-0 flex-1 overflow-auto px-3 pb-2">{children}</div>
     </section>
   );
 }
@@ -311,7 +363,7 @@ function ArtifactTile({
         }
         meta={
           payload ? (
-            <span className="hidden shrink-0 text-2xs text-secondary tabular-nums sm:inline">
+            <span className="hidden max-w-1/3 truncate text-2xs text-secondary tabular-nums sm:inline">
               {clockSummary(payload.clock, payload.meta.clock_points)}
             </span>
           ) : null
@@ -346,6 +398,8 @@ function ArtifactTile({
         ) : (
           <LiveCard
             key={payload.run_id}
+            compareTo={viewport.compare}
+            orgOverride={viewport.org ?? undefined}
             onPayloadChange={(next) => setEdited({ base, payload: next })}
             payload={payload}
             showControls={controlsOpen}
@@ -357,12 +411,14 @@ function ArtifactTile({
       {payload && base ? (
         <Dialog onOpenChange={setExpandedOpen} open={expandedOpen}>
           <DialogPopup className="sm:max-w-5xl">
-            <DialogHeader>
+            <DialogHeader className="sr-only">
               <DialogTitle>{tile.artifact.title}</DialogTitle>
             </DialogHeader>
             <DialogPanel>
               <LiveCard
                 key={`expanded-${payload.run_id}`}
+                compareTo={viewport.compare}
+                orgOverride={viewport.org ?? undefined}
                 onPayloadChange={(next) => setEdited({ base, payload: next })}
                 payload={payload}
                 variant="default"

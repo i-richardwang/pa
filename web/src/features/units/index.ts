@@ -1,2 +1,2 @@
-export { UnitsPage, type UnitsNavigation } from "./UnitsPage";
-export { isUnitsTab, type UnitsTab } from "./units_model";
+export { UnitsPage } from "./UnitsPage";
+export { isUnitsTab, type UnitsTab, type UnitsNavigation } from "./units_model";

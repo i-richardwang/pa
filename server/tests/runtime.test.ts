@@ -24,7 +24,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     const path = join(dir, "app.db");
     let db = await openSqlite(path);
     try {
-      assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+      assert.deepEqual(await migrateDatabase(db), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
       db.exec(
         "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','analyst','[]')",
       );
@@ -42,10 +42,10 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
       await writeFile(
-        join(migrations, "0014_fixture.sql"),
+        join(migrations, "0015_fixture.sql"),
         "CREATE INDEX user_role ON user_authorization(role);",
       );
-      assert.deepEqual(await migrateDatabase(db, migrations), [14]);
+      assert.deepEqual(await migrateDatabase(db, migrations), [15]);
       assert.equal(
         (
           db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='analyst'").get() as {
@@ -55,7 +55,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         1,
       );
       await writeFile(
-        join(migrations, "0015_fixture.sql"),
+        join(migrations, "0016_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
       );
       await assert.rejects(migrateDatabase(db, migrations));
@@ -63,7 +63,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
         0,
       );
-      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 14);
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 15);
     } finally {
       db.close();
     }
@@ -153,6 +153,7 @@ test("0012 upgrades populated 0011 runs and artifacts and validates view JSON", 
         recursive: true,
         filter: (path) =>
           !path.endsWith("0012_view_specs.sql") &&
+          !path.includes("0014_personal") &&
           !path.endsWith("0013_purify_storage_and_agent_cards.sql"),
       });
       assert.equal((await migrateDatabase(db, migrations)).at(-1), 11);
@@ -164,7 +165,7 @@ test("0012 upgrades populated 0011 runs and artifacts and validates view JSON", 
           (table) => db.prepare(`SELECT * FROM ${table}`).get() as Record<string, unknown>,
         );
       const before = snapshot();
-      assert.deepEqual(await migrateDatabase(db), [12, 13]);
+      assert.deepEqual(await migrateDatabase(db), [12, 13, 14]);
       assert.deepEqual(
         snapshot().map((row) => ({ ...row })),
         before.map((row) => ({ ...row, view_spec_json: null })),
@@ -194,12 +195,12 @@ test("0013 migrates legacy grants without retaining dead storage", () =>
       const path = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), path, {
         recursive: true,
-        filter: (f) => !f.includes("0013_purify"),
+        filter: (f) => !f.includes("0014_personal") && !f.includes("0013_purify"),
       });
       await migrateDatabase(db, path);
       db.exec(`INSERT INTO user_authorization(user_id,role,org_scope_json,sensitive_scopes_json) VALUES
  ('a','admin','{}','[]'),('b','analyst','{}','["restricted_detail","salary","restricted_metrics"]'),('c','viewer','{}','["restricted_metrics"]')`);
-      assert.deepEqual(await migrateDatabase(db), [13]);
+      assert.deepEqual(await migrateDatabase(db), [13, 14]);
       assert.deepEqual(
         db
           .prepare(

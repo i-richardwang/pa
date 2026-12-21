@@ -14,6 +14,7 @@ import {
   isArtifactFullyLocked,
   latestWatermarkOf,
   moveTile,
+  positionTile,
   nextTileLayout,
   reflowTiles,
   resizeTile,
@@ -33,6 +34,9 @@ describe("board_model", () => {
     expect(
       nextTileLayout([{ layout: layout(0, 0, 6, 8) }, { layout: layout(6, 0, 6, 8) }]),
     ).toEqual(layout(0, 8, 6, 8));
+    expect(
+      nextTileLayout([{ layout: layout(6, 0, 6, 12) }, { layout: layout(0, 4, 6, 8) }]),
+    ).toEqual(layout(0, 12, 6, 8));
     const tall = [{ layout: layout(0, 0, 4, 12) }, { layout: layout(4, 0, 4, 6) }];
     expect(nextTileLayout(tall, { w: 4, h: 8 })).toEqual(layout(8, 0, 4, 8));
     expect(nextTileLayout(tall)).toEqual(layout(0, 12, 6, 8));
@@ -81,7 +85,7 @@ describe("board_model", () => {
     ).toBe("2026-11");
   });
 
-  test("toTileInputs 保留瓦片 id 并丢弃无权读取的卡片瓦片", () => {
+  test("toTileInputs 保留瓦片 id 且仅以已有 ID 引用不可读瓦片", () => {
     const tiles = [
       {
         id: "t1",
@@ -111,6 +115,7 @@ describe("board_model", () => {
     expect(toTileInputs(tiles)).toEqual([
       { id: "t1", kind: "markdown", markdown_text: "# 说明", layout: layout(0, 0, 6, 8) },
       { id: "t2", kind: "artifact", artifact_id: "a1", layout: layout(6, 0, 6, 8) },
+      { id: "t3", kind: "retain", layout: layout(0, 8, 6, 8) },
     ]);
   });
 
@@ -160,7 +165,7 @@ describe("board_model", () => {
       tile_id: "t1",
       pin_mode: "latest",
       org_override: { kind: "scoped", organizations: ["Org A"] },
-      clock: { kind: "point", at: "2026-10" },
+      month: "2026-10",
     });
   });
 
@@ -227,4 +232,17 @@ describe("board_model", () => {
       }),
     ).toBeNull();
   });
+});
+
+test("拖动边界夹紧，碰撞时下推保留占位，未知瓦片不改布局", () => {
+  const tiles: TileInput[] = [
+    { kind: "retain", id: "hidden", layout: layout(6, 0, 6, 6) },
+    { kind: "markdown", id: "move", markdown_text: "text", layout: layout(0, 0, 6, 4) },
+  ];
+  expect(positionTile(tiles, "unknown", 0, 0)).toBe(tiles);
+  expect(positionTile(tiles, "move", 17, -2).map((t) => t.layout)).toEqual([
+    layout(6, 0, 6, 4),
+    layout(6, 4, 6, 6),
+  ]);
+  expect(tiles[0]?.layout.y).toBe(0);
 });

@@ -1,13 +1,12 @@
 import {
+  OrgScopeSchema,
   agentHandoff,
-  type CrystalAgentHandoff,
   type CrystalBoxPayload,
   type OrgScope,
   type ResolvedPins,
-  type ViewFilter,
 } from "@pa/kernel/protocol";
 import { LoadingMark } from "@pa/result-view";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BookmarkPlusIcon,
   ChevronDownIcon,
@@ -23,6 +22,9 @@ import {
 import { type ReactElement, useCallback, useEffect, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
 import {
+  type RerunCardInput,
+  cardQueryOptions,
+  certifiedUnitsQueryOptions,
   officialViewsQueryOptions,
   sessionQueryOptions,
   studioContextQueryOptions,
@@ -35,6 +37,7 @@ import {
   Alert,
   AlertTitle,
   Badge,
+  ListControlCategory,
   Button,
   Popover,
   PopoverPopup,
@@ -115,10 +118,6 @@ function PinsLine({ pins, stage }: { pins: ResolvedPins; stage: CrystalBoxPayloa
   );
 }
 
-/**
- * 探索页: seamless combination of self-service exploration (official preset views, atomic metrics,
- * multi-metric composition, OrgTree & dimension filters) and built-in Agent chat.
- */
 export function StudioPage({
   search,
   onSearchChange,
@@ -130,6 +129,7 @@ export function StudioPage({
 }): ReactElement {
   const context = useQuery(studioContextQueryOptions);
   const session = useQuery(sessionQueryOptions);
+  const units = useQuery(certifiedUnitsQueryOptions);
   const officialViews = useQuery(officialViewsQueryOptions);
   const workspace = useQuery(workspaceQueryOptions);
   const isAdmin = session.data?.principal?.role === "admin";
@@ -147,10 +147,24 @@ export function StudioPage({
   orgOverrideRef.current = orgOverride;
   const activeUrlKeyRef = useRef<string | null>(null);
 
-  const [stage, setStage] = useState<CrystalBoxPayload | null>(null);
-  const [pins, setPins] = useState<ResolvedPins | null>(null);
-  const [drillTrail, setDrillTrail] = useState<DrillStep[]>([]);
-  const [handoff, setHandoff] = useState<CrystalAgentHandoff | null>(null);
+  type Entry = {
+    stage: CrystalBoxPayload;
+    pins: ResolvedPins | null;
+    org: OrgScope | null;
+    drill: DrillStep[];
+    compare?: RerunCardInput["compare_to"];
+  };
+  const [history, setHistory] = useState<{ entries: Entry[]; index: number }>({
+    entries: [],
+    index: -1,
+  });
+  const current = history.entries[history.index];
+  const stage = current?.stage;
+  const pins = current?.pins;
+  const drillTrail = current?.drill ?? [];
+  const [detached, setDetached] = useState(false);
+  const [focusKey, setFocusKey] = useState(0);
+  const handoff = stage && !detached ? agentHandoff(stage) : null;
   const [draft, setDraft] = useState("");
   const [saveOpen, setSaveOpen] = useState(false);
   const [pinBoardOpen, setPinBoardOpen] = useState(false);
@@ -159,14 +173,82 @@ export function StudioPage({
   const [launchError, setLaunchError] = useState<string | null>(null);
 
   const showCard = useCallback(
-    (payload: CrystalBoxPayload, resolved: ResolvedPins | null = null, preserveDrill = false) => {
-      setStage(payload);
-      setPins(resolved);
-      if (!preserveDrill) setDrillTrail([]);
+    (
+      stage: CrystalBoxPayload,
+      pins: ResolvedPins | null = null,
+      drill: DrillStep[] = [],
+      org = orgOverrideRef.current,
+      compare?: RerunCardInput["compare_to"],
+    ) => {
+      setOrgOverride(org);
+      orgOverrideRef.current = org;
+      setDetached(false);
+      setHistory((h) => {
+        const entries = [
+          ...h.entries.slice(0, h.index + 1),
+          {
+            stage,
+            pins,
+            drill,
+            org,
+            compare:
+              compare ??
+              (["mom", "yoy"].includes(stage.comparison?.kind ?? "")
+                ? stage.comparison?.kind
+                : undefined),
+          },
+        ].slice(-30);
+        return { entries, index: entries.length - 1 };
+      });
     },
     [],
   );
-
+  function syncRun(entry: Entry) {
+    activeUrlKeyRef.current = `run:${entry.stage.run_id}`;
+    onSearchChange({
+      run: entry.stage.run_id,
+      ...(search.session && { session: search.session }),
+      ...(entry.org && { scope: encodeURIComponent(JSON.stringify(entry.org)) }),
+    });
+  }
+  function go(index: number) {
+    const entry = history.entries[index];
+    if (!entry) return;
+    setHistory({ ...history, index });
+    setOrgOverride(entry.org);
+    setDetached(false);
+    setLaunchError(null);
+    syncRun(entry);
+  }
+  const client = useQueryClient();
+  useEffect(() => {
+    if (!search.run || activeUrlKeyRef.current === `run:${search.run}`) return;
+    let live = true;
+    let scope: OrgScope | null = null;
+    try {
+      if (search.scope) scope = OrgScopeSchema.parse(JSON.parse(decodeURIComponent(search.scope)));
+    } catch {
+      setLaunchError("组织范围无效");
+      return;
+    }
+    setLaunching(search.run);
+    void client
+      .fetchQuery(cardQueryOptions(search.run))
+      .then(
+        (card) => {
+          if (live) showCard(card, null, [], scope);
+        },
+        (e) => {
+          if (live) setLaunchError(errorText(e) ?? "探索记录已过期");
+        },
+      )
+      .finally(() => {
+        if (live) setLaunching(null);
+      });
+    return () => {
+      live = false;
+    };
+  }, [search.run, search.scope, client, showCard]);
   const { mutate: mutateQuery } = useRunQueryMutation();
   const { mutate: mutateArtifact } = runArtifact;
   const { mutate: mutateRerun } = rerunCard;
@@ -190,7 +272,7 @@ export function StudioPage({
             showCard(payload);
             onRun?.(payload);
           },
-          onError: (error) => setLaunchError(errorText(error) ?? "运行官方指标失败"),
+          onError: (error) => setLaunchError(errorText(error) ?? "运行指标失败"),
           onSettled: () => setLaunching(null),
         },
       );
@@ -309,10 +391,10 @@ export function StudioPage({
 
   useEffect(() => {
     if (!search.fork || !contextReady) return;
-    launchUnit(search.fork, (payload) => {
+    launchUnit(search.fork, () => {
       if (!agentEnabled) return;
       setSidebarTab("chat");
-      setHandoff(agentHandoff(payload));
+      setDetached(false);
       setDraft(FORK_PROMPT);
     });
   }, [search.fork, contextReady, agentEnabled, launchUnit]);
@@ -331,39 +413,33 @@ export function StudioPage({
     if (search.session) setSidebarTab("chat");
   }, [search.session]);
 
-  function handleOrgOverrideChange(next: OrgScope | null): void {
-    setOrgOverride(next);
-    orgOverrideRef.current = next;
+  function record(
+    payload: CrystalBoxPayload,
+    compare?: RerunCardInput["compare_to"],
+    drill = drillTrail,
+    org = orgOverride,
+  ) {
+    const entry = { stage: payload, pins: pins ?? null, drill, org, compare };
+    showCard(payload, entry.pins, drill, org, compare);
+    syncRun(entry);
+  }
+  function rerun(edit: Omit<RerunCardInput, "run_id">, drill = drillTrail, org = orgOverride) {
     if (!stage) return;
     setLaunchError(null);
     mutateRerun(
       {
         run_id: stage.run_id,
-        org_override: next ?? { kind: "all" },
+        compare_to: current?.compare,
+        ...edit,
+        org_override: org ?? (orgOverride ? { kind: "all" } : undefined),
       },
       {
-        onSuccess: (payload) => showCard(payload, pins, true),
-        onError: (error) => setLaunchError(errorText(error) ?? "按组织范围重算失败"),
+        onSuccess: (payload) =>
+          record(payload, "compare_to" in edit ? edit.compare_to : current?.compare, drill, org),
+        onError: (e) => setLaunchError(errorText(e) ?? "重算失败"),
       },
     );
   }
-
-  function handleFiltersChange(filters: ViewFilter[]): void {
-    if (!stage) return;
-    setLaunchError(null);
-    mutateRerun(
-      {
-        run_id: stage.run_id,
-        filters,
-        ...(orgOverride?.kind === "scoped" && { org_override: orgOverride }),
-      },
-      {
-        onSuccess: (payload) => showCard(payload, pins, true),
-        onError: (error) => setLaunchError(errorText(error) ?? "应用维度筛选失败"),
-      },
-    );
-  }
-
   function handleDrillGroup(info: {
     columnKey: string;
     value: string;
@@ -376,61 +452,30 @@ export function StudioPage({
     const nextGroupBy = prevGroupBy.map((k) => (k === info.columnKey ? info.nextKey : k));
     const nextFilters = upsertViewFilter(prevFilters, info.columnKey, [info.value]);
     const fromTitle = resolveDimensionTitle(info.columnKey, workspace.data?.sources ?? []);
-    setLaunchError(null);
-    mutateRerun(
+    rerun({ group_by: nextGroupBy, filters: nextFilters }, [
+      ...drillTrail,
       {
-        run_id: stage.run_id,
-        group_by: nextGroupBy,
-        filters: nextFilters,
-        ...(orgOverride?.kind === "scoped" && { org_override: orgOverride }),
+        fromColumn: info.columnKey,
+        fromTitle,
+        value: info.value,
+        toTitle: info.nextTitle,
+        prevGroupBy,
+        prevFilters,
       },
-      {
-        onSuccess: (payload) => {
-          setDrillTrail((prev) => [
-            ...prev,
-            {
-              fromColumn: info.columnKey,
-              fromTitle,
-              value: info.value,
-              toTitle: info.nextTitle,
-              prevGroupBy,
-              prevFilters,
-            },
-          ]);
-          showCard(payload, pins, true);
-        },
-        onError: (error) => setLaunchError(errorText(error) ?? "下钻查看下级部门失败"),
-      },
-    );
+    ]);
   }
-
-  function handleDrillBack(): void {
+  function handleDrillBack() {
     const last = drillTrail.at(-1);
-    if (!stage || !last) return;
-    setLaunchError(null);
-    mutateRerun(
-      {
-        run_id: stage.run_id,
-        group_by: last.prevGroupBy,
-        filters: last.prevFilters,
-        ...(orgOverride?.kind === "scoped" && { org_override: orgOverride }),
-      },
-      {
-        onSuccess: (payload) => {
-          setDrillTrail((prev) => prev.slice(0, -1));
-          showCard(payload, pins, true);
-        },
-        onError: (error) => setLaunchError(errorText(error) ?? "返回上级维度失败"),
-      },
-    );
+    if (last)
+      rerun({ group_by: last.prevGroupBy, filters: last.prevFilters }, drillTrail.slice(0, -1));
   }
-
-  function askAgent(next: CrystalAgentHandoff): void {
+  function askAgent(): void {
     if (!agentEnabled) {
-      toastManager.add({ type: "info", title: "未配置内置智能体，无法在探索页内追问" });
+      toastManager.add({ type: "info", title: "未配置内置 AI 助手，无法在探索页内追问" });
       return;
     }
-    setHandoff(next);
+    setDetached(false);
+    setFocusKey((k) => k + 1);
     setSidebarTab("chat");
   }
 
@@ -438,8 +483,8 @@ export function StudioPage({
   const stageBusy = launching !== null || rerunCard.isPending;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row">
-      <aside className="flex min-h-80 flex-col overflow-hidden rounded-xl border border-trans-10 bg-surface-primary lg:h-full lg:w-96 lg:shrink-0">
+    <div className="flex min-h-0 flex-1 flex-col gap-4 bg-app-background p-3 lg:flex-row lg:p-5">
+      <aside className="flex min-h-80 flex-col overflow-hidden rounded-xl border border-trans-10 bg-surface-primary lg:h-full lg:w-80 lg:shrink-0">
         {context.isPending ? (
           <LoadingMark className="py-16" />
         ) : (
@@ -484,13 +529,18 @@ export function StudioPage({
             {agentEnabled ? (
               <div className={showChat ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
                 <AgentChatPanel
+                  focusKey={focusKey}
+                  titles={[...(officialViews.data ?? []), ...(units.data ?? [])].map(
+                    (v) => v.title,
+                  )}
+                  onRestore={stage ? () => setDetached(false) : undefined}
                   draft={draft}
                   handoff={handoff}
                   orgOverride={orgOverride ?? undefined}
                   onCard={(payload) => showCard(payload)}
                   onDraftChange={setDraft}
-                  onHandoffClear={() => setHandoff(null)}
-                  onSessionChange={(id) => onSearchChange(id ? { session: id } : {})}
+                  onHandoffClear={() => setDetached(true)}
+                  onSessionChange={(id) => onSearchChange({ ...search, session: id })}
                   sessionId={search.session}
                 />
               </div>
@@ -509,22 +559,41 @@ export function StudioPage({
         )}
       </aside>
 
-      <main
-        aria-label="卡片舞台"
+      <section
+        aria-label="探索结果"
         className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto"
       >
-        {stage || orgOverride ? (
-          <StudioScopeBar
-            busy={stageBusy}
-            drillTrail={drillTrail}
-            onDrillBack={handleDrillBack}
-            onFiltersChange={handleFiltersChange}
-            onOrgOverrideChange={handleOrgOverrideChange}
-            orgOverride={orgOverride}
-            payload={stage}
-          />
+        {stage ? (
+          <div className="flex items-center gap-1 text-xs text-secondary">
+            <Button
+              size="xs"
+              variant="tertiary"
+              disabled={stageBusy || history.index <= 0}
+              onClick={() => go(history.index - 1)}
+            >
+              后退
+            </Button>
+            <Button
+              size="xs"
+              variant="tertiary"
+              disabled={stageBusy || history.index + 1 >= history.entries.length}
+              onClick={() => go(history.index + 1)}
+            >
+              前进
+            </Button>
+            <ListControlCategory
+              aria-label="探索历史"
+              value={String(history.index)}
+              onValueChange={(v) => {
+                if (!stageBusy) go(+v);
+              }}
+              options={history.entries.map((entry, i) => ({
+                value: String(i),
+                label: [i + 1, entry.stage.title, entry.stage.meta.clock_points.at(-1)].join(" · "),
+              }))}
+            />
+          </div>
         ) : null}
-
         {launchError ? (
           <Alert variant="error">
             <AlertTitle>{launchError}</AlertTitle>
@@ -558,16 +627,61 @@ export function StudioPage({
             key={stage.run_id}
             onAskAgent={agentEnabled ? askAgent : undefined}
             onDrillGroup={handleDrillGroup}
-            onPayloadChange={(payload) => {
-              setStage(payload);
-              setDrillTrail((prev) =>
-                prev.filter((step) =>
-                  (payload.view_spec?.filters ?? []).some(
+            onPayloadChange={(payload, compare) =>
+              record(
+                payload,
+                compare,
+                drillTrail.filter((step) =>
+                  payload.view_spec?.filters?.some(
                     (f) => f.column === step.fromColumn && f.op === "eq" && f.value === step.value,
                   ),
                 ),
-              );
-            }}
+              )
+            }
+            compareTo={current?.compare}
+            ribbon={
+              <StudioScopeBar
+                busy={stageBusy}
+                drillTrail={drillTrail}
+                onDrillBack={handleDrillBack}
+                onFiltersChange={(filters) => rerun({ filters })}
+                onOrgOverrideChange={(next) => rerun({}, drillTrail, next)}
+                orgOverride={orgOverride}
+                payload={stage}
+                onRerun={(edit) => rerun(edit)}
+                onMetrics={(metrics) => {
+                  const v = stage.view_spec;
+                  setLaunching("compose");
+                  setLaunchError(null);
+                  mutateQuery(
+                    {
+                      from: stage.run_id,
+                      metrics,
+                      clock: stage.clock,
+                      group_by: activeGroupBy(stage),
+                      filters: v?.filters,
+                      sort: v?.sort,
+                      limit: v?.limit,
+                      compare_to: current?.compare,
+                      org_override: orgOverride ?? undefined,
+                    },
+                    {
+                      onSuccess: (payload) => {
+                        showCard(payload, null, drillTrail, orgOverride, current?.compare);
+                        syncRun({
+                          stage: payload,
+                          pins: null,
+                          org: orgOverride,
+                          drill: drillTrail,
+                        });
+                      },
+                      onError: (e) => setLaunchError(errorText(e) ?? "指标组合失败"),
+                      onSettled: () => setLaunching(null),
+                    },
+                  );
+                }}
+              />
+            }
             orgOverride={orgOverride ?? undefined}
             payload={stage}
           />
@@ -579,8 +693,8 @@ export function StudioPage({
                 <h2 className="font-medium text-base text-primary">从官方预设视图快速开始</h2>
                 <p className="text-secondary text-xs leading-5">
                   {agentEnabled
-                    ? "点击下方官方视图一键看数，或在左侧勾选多个原子指标自由组合、直接向 AI 对话提问。"
-                    : "点击下方官方视图一键看数，或在左侧勾选多个原子指标自由拼装认证视图。"}
+                    ? "选择官方视图，组合多个指标，或向 AI 助手提问。"
+                    : "选择官方视图，或在目录中勾选多个指标组合分析。"}
                 </p>
               </div>
             </div>
@@ -630,7 +744,8 @@ export function StudioPage({
                   agentEnabled
                     ? () => {
                         setCrystallizeOpen(false);
-                        setHandoff(agentHandoff(stage));
+                        setDetached(false);
+                        setFocusKey((k) => k + 1);
                         setDraft(crystallizeAssistPrompt(stage));
                         setSidebarTab("chat");
                         toastManager.add({
@@ -647,7 +762,7 @@ export function StudioPage({
             ) : null}
           </>
         ) : null}
-      </main>
+      </section>
     </div>
   );
 }

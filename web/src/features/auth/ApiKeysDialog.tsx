@@ -118,13 +118,12 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
                 新建密钥
               </Button>
             </div>
-
             {error ? (
               <Alert variant="error">
                 <AlertTitle>{error}</AlertTitle>
               </Alert>
             ) : null}
-
+            <McpConfig />{" "}
             {keysQuery.isPending && !keys ? (
               <div className="py-10">
                 <ViewPageLoading />
@@ -396,6 +395,7 @@ function IssuedKeyStep({
             {issued.key}
           </code>
           <CopyButton className="self-start" label="复制密钥" value={issued.key} />
+          <McpConfig apiKey={issued.key} />
         </div>
       </DialogPanel>
       <DialogFooter className="flex-col items-center gap-4 sm:justify-between sm:gap-2">
@@ -415,5 +415,51 @@ function IssuedKeyStep({
         </Button>
       </DialogFooter>
     </>
+  );
+}
+
+function McpConfig({ apiKey = "<YOUR_API_KEY>" }: { apiKey?: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const url = `${typeof window === "undefined" ? "" : window.location.origin}/mcp`;
+  const headers = { Authorization: `Bearer ${apiKey}` };
+  const json = JSON.stringify({ mcpServers: { pa: { type: "http", url, headers } } }, null, 2);
+  const codex = JSON.stringify({ mcp_servers: { pa: { url, http_headers: headers } } }, null, 2);
+  return (
+    <div className="rounded-xl border border-trans-10 p-3 text-xs">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        className="cursor-pointer font-medium"
+        onClick={() => setExpanded(!expanded)}
+      >
+        MCP 客户端接入配置
+      </button>
+      {expanded && (
+        <>
+          <p className="my-2 text-secondary">
+            Streamable HTTP ·{" "}
+            {apiKey.startsWith("<") ? "替换密钥占位符" : "配置包含本次签发的密钥，请妥善保管"}
+            。Claude Desktop 可在连接器中填写地址并通过 OAuth 授权。
+          </p>
+          <pre className="max-h-48 overflow-auto rounded-lg bg-surface-secondary p-2">{json}</pre>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <CopyButton label="复制 Cursor / HTTP JSON" value={json} />
+            <CopyButton label="复制 Claude Desktop HTTP JSON" value={json} />
+            <CopyButton label="复制 Claude Desktop 地址" value={url} />
+            <CopyButton label="复制 Codex JSON" value={codex} />
+            <CopyButton
+              label="复制 Codex TOML"
+              value={
+                "[mcp_servers.pa]\nurl = " +
+                JSON.stringify(url) +
+                "\nhttp_headers = { Authorization = " +
+                JSON.stringify(headers.Authorization) +
+                " }"
+              }
+            />
+          </div>
+        </>
+      )}
+    </div>
   );
 }

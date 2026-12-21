@@ -48,6 +48,9 @@ export const getStudioContextFn = createServerFn({ method: "GET" })
     return { agent_enabled: !!runtime.agent };
   });
 
+export const listVisibleTermsFn = createServerFn({ method: "GET" })
+  .validator(validate(z.undefined()))
+  .handler(async () => (await access()).runtime.terms.listVisible());
 export const listCertifiedUnitsFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
   .handler(async (): Promise<Wire<CertifiedUnitView[]>> => {
@@ -232,4 +235,47 @@ export const deleteAgentSessionFn = createServerFn({ method: "POST" })
     if (!runtime.agent?.deleteSession(principal, data.id))
       throw new NotFoundError("会话不存在或已删除");
     return { ok: true };
+  });
+
+export const archivePersonalMetricFn = createServerFn({ method: "POST" })
+  .validator(validate(byId))
+  .handler(async ({ data }) => {
+    const { runtime, principal } = await access();
+    return runtime.kernel.archivePersonalMetric(principal, data.id);
+  });
+export const changeArtifactFn = createServerFn({ method: "POST" })
+  .validator(
+    validate(
+      byId.extend({
+        patch: z.union([
+          z.strictObject({ restore: z.literal(true) }),
+          z.strictObject({
+            title: z.string().trim().min(1).max(200),
+            visibility: z.enum(["shared", "private"]),
+          }),
+        ]),
+      }),
+    ),
+  )
+  .handler(async ({ data }) => {
+    const { runtime, principal } = await access();
+    return wire(await runtime.kernel.views.changeArtifact(principal, data.id, data.patch));
+  });
+export const compareArtifactDriftFn = createServerFn({ method: "POST" })
+  .validator(validate(byId))
+  .handler(async ({ data }) => {
+    const { runtime, principal } = await access();
+    return wire(
+      settled(
+        await runtime.kernel.runAlgebraicQuery(principal, { from: data.id, compare_to: "latest" }),
+      ).payload.comparison,
+    );
+  });
+export const upgradeArtifactFn = createServerFn({ method: "POST" })
+  .validator(validate(byId))
+  .handler(async ({ data }) => {
+    const { runtime, principal } = await access();
+    return runtime.kernel.views.upgradeArtifact(principal, data.id, (id) =>
+      runtime.kernel.runArtifactCard(principal, { artifact_id: id, pin_mode: "latest" }),
+    );
   });

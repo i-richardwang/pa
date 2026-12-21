@@ -39,6 +39,7 @@ import {
   Input,
   ScrollArea,
   Textarea,
+  TextMarkdown,
 } from "#/ui/index";
 import { artifactBlockReason, isArtifactFullyLocked } from "./board_model";
 
@@ -363,7 +364,7 @@ export function MarkdownTileDialog({
 }): ReactElement {
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup className="sm:max-w-lg">
+      <DialogPopup className="sm:max-w-3xl">
         {open ? (
           <MarkdownForm
             error={error}
@@ -408,16 +409,22 @@ function MarkdownForm({
               <AlertTitle>{error}</AlertTitle>
             </Alert>
           ) : null}
-          <Field>
-            <FieldLabel htmlFor={`${fieldId}-text`}>内容（支持 Markdown）</FieldLabel>
-            <Textarea
-              id={`${fieldId}-text`}
-              maxLength={30000}
-              onChange={(event) => setText(event.target.value)}
-              rows={8}
-              value={text}
-            />
-          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field>
+              <FieldLabel htmlFor={`${fieldId}-text`}>内容（支持 Markdown）</FieldLabel>
+              <Textarea
+                id={`${fieldId}-text`}
+                maxLength={30000}
+                onChange={(event) => setText(event.target.value)}
+                rows={8}
+                value={text}
+              />
+            </Field>
+            <div className="min-w-0 rounded-xl bg-surface-secondary p-3 text-xs">
+              <p className="mb-2 text-tertiary">实时预览 · 以 # 或 &gt; 加空格开头可无框显示</p>
+              <TextMarkdown md={text} />
+            </div>
+          </div>
         </DialogPanel>
         <DialogFooter>
           <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>

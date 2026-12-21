@@ -1,13 +1,15 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import type { ReactElement } from "react";
+import { useCallback, type ReactElement } from "react";
 import { type BoardScope, BoardsListPage, isBoardScope } from "#/features/boards";
 import { boardsQueryOptions } from "#/queries";
 
-type BoardsIndexSearch = { scope?: BoardScope };
+type BoardsIndexSearch = { create?: boolean; scope?: BoardScope };
 
 export const Route = createFileRoute("/_app/boards/")({
-  validateSearch: (search: Record<string, unknown>): BoardsIndexSearch =>
-    isBoardScope(search.scope) && search.scope !== "all" ? { scope: search.scope } : {},
+  validateSearch: (search: Record<string, unknown>): BoardsIndexSearch => ({
+    ...(isBoardScope(search.scope) && search.scope !== "all" ? { scope: search.scope } : {}),
+    ...(search.create === true && { create: true }),
+  }),
   loaderDeps: ({ search }) => ({ scope: search.scope ?? ("all" as const) }),
   loader: async ({ context, deps }) => {
     await context.queryClient.prefetchQuery(boardsQueryOptions({ scope: deps.scope }));
@@ -17,18 +19,21 @@ export const Route = createFileRoute("/_app/boards/")({
 });
 
 function BoardsIndexRoute(): ReactElement {
-  const { scope } = Route.useSearch();
+  const { scope, create } = Route.useSearch();
   const navigate = useNavigate();
   return (
     <BoardsListPage
+      create={create}
       onNavigateBoard={(boardId) => void navigate({ to: "/boards/$boardId", params: { boardId } })}
-      onScopeChange={(next) =>
-        void navigate({
-          to: "/boards",
-          search: next === "all" ? {} : { scope: next },
-          replace: true,
-        })
-      }
+      onScopeChange={useCallback(
+        (next: BoardScope) =>
+          void navigate({
+            to: "/boards",
+            search: next === "all" ? {} : { scope: next },
+            replace: true,
+          }),
+        [navigate],
+      )}
       scope={scope ?? "all"}
     />
   );

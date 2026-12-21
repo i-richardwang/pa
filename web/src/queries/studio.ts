@@ -2,6 +2,10 @@ import type { DrilldownPage } from "@pa/kernel/protocol";
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   archiveArtifactFn,
+  archivePersonalMetricFn,
+  changeArtifactFn,
+  compareArtifactDriftFn,
+  upgradeArtifactFn,
   compareBaselineFn,
   crystallizeFn,
   deleteAgentSessionFn,
@@ -11,6 +15,7 @@ import {
   getOrgDirectoryFn,
   getStudioContextFn,
   listSourcesFn,
+  listVisibleTermsFn,
   inspectRecordsFn,
   listAgentSessionsFn,
   listArtifactsFn,
@@ -41,6 +46,10 @@ export const studioContextQueryOptions = queryOptions({
   staleTime: 5 * 60_000,
 });
 
+export const visibleTermsQueryOptions = queryOptions({
+  queryKey: ["terms", "visible"],
+  queryFn: ({ signal }) => listVisibleTermsFn({ signal }),
+});
 export const certifiedUnitsQueryOptions = queryOptions({
   queryKey: queryKeys.units,
   queryFn: ({ signal }) => listCertifiedUnitsFn({ signal }),
@@ -80,7 +89,8 @@ export function cardQueryOptions(runId: string) {
   return queryOptions({
     queryKey: queryKeys.card(runId),
     queryFn: ({ signal }) => getCardFn({ data: { run_id: runId }, signal }),
-    staleTime: Number.POSITIVE_INFINITY,
+    staleTime: 0,
+    gcTime: 0,
   });
 }
 
@@ -200,3 +210,34 @@ export function useExportCsvMutation() {
     mutationFn: (runId: string) => exportCsvFn({ data: { run_id: runId } }),
   });
 }
+
+export function useAssetMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (
+      input:
+        | { id: string; action: "upgrade" | "archivePersonal" }
+        | Parameters<typeof changeArtifactFn>[0]["data"],
+    ) => {
+      if ("patch" in input) await changeArtifactFn({ data: input });
+      else if (input.action === "archivePersonal")
+        await archivePersonalMetricFn({ data: { id: input.id } });
+      else await upgradeArtifactFn({ data: { id: input.id } });
+    },
+    onSuccess: () =>
+      Promise.all(
+        [
+          queryKeys.personalMetrics,
+          queryKeys.units,
+          queryKeys.artifacts.all,
+          queryKeys.boards.all,
+        ].map((queryKey) => client.invalidateQueries({ queryKey })),
+      ),
+  });
+}
+export const artifactDriftOptions = (id: string) =>
+  queryOptions({
+    queryKey: [...queryKeys.artifacts.all, "drift", id],
+    gcTime: 0,
+    queryFn: ({ signal }) => compareArtifactDriftFn({ data: { id }, signal }),
+  });

@@ -78,7 +78,7 @@ test("命令面板按快捷操作、官方指标、看板、已存视图分组�
     hasKeys: true,
   });
   expect(groups.map((g) => g.value)).toEqual(["快捷操作", "官方指标"]);
-  expect(groups[0]?.items.some((i) => i.kind === "action" && i.label === "新建分析")).toBe(true);
+  expect(groups[0]?.items.some((i) => i.kind === "action" && i.label === "打开探索")).toBe(true);
   expect(groups[1]?.items[0]).toEqual({
     kind: "unit",
     id: "active_headcount",
@@ -105,4 +105,22 @@ test("导航为看板、探索、指标字典，系统管理仅管理员可见",
   expect(resolveNavPath("/admin", true)).toBe("/admin");
   expect(routeTitle("/units", visibleNavItems(false))).toBe("指标字典");
   expect(routeTitle("/missing", visibleNavItems(false))).toBe("探索");
+});
+
+test("个人指标与业务术语可检索且跳转到对应对象", () => {
+  const groups = buildPaletteGroups(
+    {
+      personal: [{ id: "metric_id", title: "人员结构" }],
+      terms: [{ id: "term 1", name: "人员", definition: "定义", aliases: ["员工"] }],
+    },
+    visibleNavItems(false),
+    { hasAccount: false, hasKeys: false },
+  );
+  const terms = groups.find((g) => g.value === "业务术语")!.items;
+  const personal = groups.find((g) => g.value === "我的指标")!.items;
+  expect(terms).toHaveLength(1);
+  expect(personal).toHaveLength(1);
+  expect(itemText(terms[0]!)).toContain("员工");
+  expect(paletteItemPath(terms[0]!)).toBe("/units?tab=terms&term=term%201");
+  expect(paletteItemPath(personal[0]!)).toBe("/studio?unit=metric_id");
 });

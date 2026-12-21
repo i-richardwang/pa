@@ -111,7 +111,7 @@ function installHappyDom(): {
   };
 }
 
-describe("StageAside 与 ShellChromeProvider 交互", () => {
+describe("ShellChromeProvider 交互", () => {
   let dom: ReturnType<typeof installHappyDom>;
   let rtl: typeof import("@testing-library/react/pure");
   let chrome: typeof import("./layout_chrome.tsx");
@@ -149,72 +149,6 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
     await dom.teardown();
   });
 
-  test("配置右栏紧凑且忽略 Esc", () => {
-    const { StageAside } = chrome;
-    let dismissed = 0;
-
-    const { container } = rtl.render(
-      <StageAside
-        aside={{
-          face: "settings",
-          dismiss: () => dismissed++,
-          node: (
-            <>
-              <div>配置内容</div>
-            </>
-          ),
-        }}
-      />,
-    );
-
-    const asideEl = container.querySelector('[data-slot="chart-stage-aside"]');
-    expect(asideEl?.getAttribute("data-face")).toBe("settings");
-    expect((asideEl as HTMLElement | null)?.style.getPropertyValue("--stage-aside")).toBe("320px");
-
-    rtl.fireEvent.keyDown(document.body, { key: "Escape" });
-    expect(dismissed).toBe(0);
-  });
-
-  test("详情右栏宽松：无浮层时 Esc 收起，浮层或输入框内不收起", () => {
-    const { StageAside } = chrome;
-    let dismissed = 0;
-
-    const { container } = rtl.render(
-      <div>
-        <div role="dialog">
-          <button type="button">弹窗按钮</button>
-        </div>
-        <StageAside
-          aside={{
-            face: "profile",
-            dismiss: () => dismissed++,
-            node: (
-              <>
-                <input aria-label="备注" />
-                <div>详情内容</div>
-              </>
-            ),
-          }}
-        />
-      </div>,
-    );
-
-    const asideEl = container.querySelector('[data-slot="chart-stage-aside"]');
-    expect(asideEl?.getAttribute("data-face")).toBe("profile");
-    expect((asideEl as HTMLElement | null)?.style.getPropertyValue("--stage-aside")).toBe("380px");
-
-    const dialogBtn = rtl.within(container).getByRole("button", { name: "弹窗按钮" });
-    rtl.fireEvent.keyDown(dialogBtn, { key: "Escape" });
-    expect(dismissed).toBe(0);
-
-    const input = rtl.within(container).getByLabelText("备注");
-    rtl.fireEvent.keyDown(input, { key: "Escape" });
-    expect(dismissed).toBe(0);
-
-    rtl.fireEvent.keyDown(document.body, { key: "Escape" });
-    expect(dismissed).toBe(1);
-  });
-
   test("卸载页面后外壳清空该页的面包屑", () => {
     const { ShellChromeProvider, useSetDetailCrumb, useDetailCrumb } = chrome;
     const crumb = { parentHref: "/boards", parentLabel: "看板", current: "留存" };
@@ -235,76 +169,6 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
     expect(view.container.textContent).toBe("留存");
     view.rerender(tree(false));
     expect(view.container.textContent).toBe("");
-  });
-
-  test("Esc 使用当前详情的关闭操作", () => {
-    const closed: string[] = [];
-    const detail = (name: string) => (
-      <chrome.StageAside
-        aside={{ face: "profile", node: name, dismiss: () => closed.push(name) }}
-      />
-    );
-    const view = rtl.render(detail("指标"));
-    view.rerender(detail("维度"));
-    rtl.fireEvent.keyDown(document.body, { key: "Escape" });
-    expect(closed).toEqual(["维度"]);
-  });
-
-  test("页面的同步更新与标题栏、右栏在同一次提交内呈现，页面不因自己发布的值重新渲染", async () => {
-    const { ShellChromeProvider, useTitlebarActions, useSetStageAside, useSetTitlebarActions } =
-      chrome;
-    const { flushSync } = await import("react-dom");
-    let setDirection: (next: string) => void = () => {};
-    let pageRenders = 0;
-
-    function Page(): React.ReactElement {
-      const [direction, set] = React.useState("纵向");
-      setDirection = set;
-      pageRenders += 1;
-      useSetTitlebarActions(
-        React.useMemo(() => <span data-testid="titlebar">{direction}</span>, [direction]),
-      );
-      useSetStageAside(
-        React.useMemo(() => <span data-testid="aside">{direction}</span>, [direction]),
-        React.useCallback(() => {}, []),
-      );
-      return <span data-testid="stage">{direction}</span>;
-    }
-
-    function Actions(): React.ReactNode {
-      return useTitlebarActions();
-    }
-
-    function Rail(): React.ReactNode {
-      return chrome.useStageAside()?.node ?? null;
-    }
-
-    const view = rtl.render(
-      <ShellChromeProvider>
-        <Actions />
-        <Page />
-        <Rail />
-      </ShellChromeProvider>,
-    );
-    const texts = () =>
-      ["stage", "titlebar", "aside"].map((id) => view.getByTestId(id).textContent);
-    expect(texts()).toEqual(["纵向", "纵向", "纵向"]);
-    expect(pageRenders).toBe(1);
-
-    const actEnvironment = Object.getOwnPropertyDescriptor(globalThis, "IS_REACT_ACT_ENVIRONMENT");
-    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
-      configurable: true,
-      writable: true,
-      value: false,
-    });
-    try {
-      flushSync(() => setDirection("横向"));
-      expect(texts()).toEqual(["横向", "横向", "横向"]);
-      expect(pageRenders).toBe(2);
-    } finally {
-      if (actEnvironment)
-        Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", actEnvironment);
-    }
   });
 
   test("AppShell 支持 Cmd/Ctrl+K 命令面板、[ 切换侧栏与 ? 快捷键说明", async () => {
@@ -338,16 +202,18 @@ describe("StageAside 与 ShellChromeProvider 交互", () => {
     rtl.fireEvent.keyDown(window, { key: "[" });
     expect(view.getByTitle("打开侧栏")).toBeTruthy();
 
+    rtl.fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    expect(view.queryByTitle("打开侧栏")).toBeNull();
     rtl.fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     expect(paletteEvents).toEqual([true]);
     const search = view.getByLabelText("全局搜索");
-    expect(view.queryByText("人力总览")).toBeNull();
-    expect(view.getByText("搜索官方视图、指标、看板、已存视图和页面")).toBeTruthy();
+    expect(view.getByRole("option", { name: /人力总览/ })).toBeTruthy();
+    expect(view.getByText("搜索视图、指标、看板与业务术语")).toBeTruthy();
 
     rtl.fireEvent.change(search, { target: { value: "人力" } });
-    expect(view.getByText("人力总览")).toBeTruthy();
+    expect(view.getByRole("option", { name: /人力总览/ })).toBeTruthy();
 
-    rtl.fireEvent.click(view.getByText("人力总览"));
+    rtl.fireEvent.click(view.getByRole("option", { name: /人力总览/ }));
     expect(navigated).toEqual(["/boards/b1"]);
     expect(paletteEvents).toEqual([true, false]);
 

@@ -1,4 +1,11 @@
-import type { ParamDef, WorkspaceSource } from "@pa/kernel/protocol";
+import {
+  MetricDetails,
+  PersonalTab,
+  SourceDetails,
+  TermList,
+  ArtifactEditor,
+} from "./AssetDetails";
+import { TIME_GRAIN_LABELS } from "#/lib/governance";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -18,6 +25,7 @@ import {
   certifiedUnitsQueryOptions,
   officialViewsQueryOptions,
   studioContextQueryOptions,
+  useAssetMutation,
   useArchiveArtifactMutation,
   workspaceQueryOptions,
 } from "#/queries";
@@ -51,6 +59,7 @@ import {
   artifactHasDrift,
   artifactMetricSummary,
   artifactModeBadge,
+  formatParamSummary,
   filterArtifacts,
   filterCertified,
   filterOfficialViews,
@@ -61,28 +70,14 @@ import {
   type UnitsTab,
 } from "./units_model";
 
-export type UnitsNavigation = {
-  runUnit: (unitId: string) => void;
-  runView: (viewId: string) => void;
-  composeMetrics: (unitIds: string[]) => void;
-  forkUnit: (unitId: string) => void;
-  openArtifact: (artifactId: string) => void;
-};
-
-const TIME_GRAIN_LABELS: Record<string, string> = {
-  day: "按日",
-  week: "按周",
-  month: "按月",
-  quarter: "按季",
-  year: "按年",
-};
-
-/** 指标字典: certified atomic metrics, official preset views, saved views and governed data sources. */
+import type { UnitsNavigation } from "./units_model";
 export function UnitsPage({
+  term,
   tab,
   onTabChange,
   navigation,
 }: {
+  term?: string;
   tab: UnitsTab;
   onTabChange: (tab: UnitsTab) => void;
   navigation: UnitsNavigation;
@@ -135,7 +130,11 @@ export function UnitsPage({
       />
       <ListScrollBody>
         <div className="outline-none" {...panelProps}>
-          {tab === "certified" ? (
+          {tab === "terms" ? (
+            <TermList term={term} keyword={keyword} />
+          ) : tab === "personal" ? (
+            <PersonalTab keyword={keyword} navigation={navigation} />
+          ) : tab === "certified" ? (
             <CertifiedTab keyword={keyword} navigation={navigation} />
           ) : tab === "views" ? (
             <OfficialViewsTab keyword={keyword} navigation={navigation} />
@@ -160,27 +159,6 @@ function QueryState({ error, pending }: { error: unknown; pending: boolean }): R
     );
   }
   return pending ? <LoadingMark className="py-16" /> : null;
-}
-
-function formatParamDefault(param: ParamDef, sources: readonly WorkspaceSource[]): string {
-  const value = param.default;
-  if (value === undefined) return "必填";
-  if (value === null) return "空";
-  if (typeof value === "boolean") return value ? "是" : "否";
-  if (Array.isArray(value)) {
-    if (value.length === 0) return "整体";
-    if (param.type === "dimensions") {
-      return value.map((v) => resolveDimensionTitle(String(v), sources)).join(" × ");
-    }
-    return value.join("、");
-  }
-  return String(value);
-}
-
-function formatParamSummary(param: ParamDef, sources: readonly WorkspaceSource[]): string {
-  return param.default !== undefined
-    ? `${param.title}：${formatParamDefault(param, sources)}`
-    : param.title;
 }
 
 function DomainPills({
@@ -221,6 +199,7 @@ function OfficialViewsTab({
   keyword: string;
   navigation: UnitsNavigation;
 }): ReactElement {
+  const [detail, setDetail] = useState<string>();
   const views = useQuery(officialViewsQueryOptions);
   const units = useQuery(certifiedUnitsQueryOptions);
   const workspace = useQuery(workspaceQueryOptions);
@@ -277,7 +256,13 @@ function OfficialViewsTab({
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-1.5">
                     <LayoutGridIcon aria-hidden="true" className="size-4 shrink-0 text-secondary" />
-                    <h3 className="truncate font-medium text-primary text-sm">{view.title}</h3>
+                    <button
+                      type="button"
+                      className="truncate font-medium text-primary text-sm hover:underline"
+                      onClick={() => setDetail(view.id)}
+                    >
+                      {view.title}
+                    </button>
                   </div>
                   {view.domain ? <Badge className="shrink-0">{view.domain}</Badge> : null}
                 </div>
@@ -307,6 +292,17 @@ function OfficialViewsTab({
           );
         })}
       </div>
+      {(() => {
+        const activeView = detail ? rows.find((v) => v.id === detail) : undefined;
+        return activeView?.metrics[0] ? (
+          <MetricDetails
+            view={activeView}
+            id={activeView.metrics[0].unit_id}
+            close={() => setDetail(undefined)}
+            navigation={navigation}
+          />
+        ) : null;
+      })()}
     </div>
   );
 }
@@ -319,34 +315,14 @@ function CertifiedTab({
   navigation: UnitsNavigation;
 }): ReactElement {
   const units = useQuery(certifiedUnitsQueryOptions);
-  const views = useQuery(officialViewsQueryOptions);
   const workspace = useQuery(workspaceQueryOptions);
   const context = useQuery(studioContextQueryOptions);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [techExpandedId, setTechExpandedId] = useState<string | null>(null);
+
   const [domainFilter, setDomainFilter] = useState("全部");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const sources = workspace.data?.sources ?? [];
-  const unitTitleById = useMemo(
-    () => new Map((units.data ?? []).map((u) => [u.id, u.title])),
-    [units.data],
-  );
-  const viewsByUnitId = useMemo(() => {
-    const map = new Map<string, Array<{ id: string; title: string }>>();
-    for (const view of views.data ?? []) {
-      for (const ref of view.metrics) {
-        const list = map.get(ref.unit_id);
-        const item = { id: view.id, title: view.title };
-        if (list) {
-          if (!list.some((existing) => existing.id === view.id)) list.push(item);
-        } else {
-          map.set(ref.unit_id, [item]);
-        }
-      }
-    }
-    return map;
-  }, [views.data]);
   const domains = useMemo(
     () => ["全部", ...groupByDomain(units.data ?? []).map((g) => g.domain)],
     [units.data],
@@ -442,7 +418,13 @@ function CertifiedTab({
                       </TableCell>
                       <TableCell className="max-w-96 whitespace-normal">
                         <div className="flex flex-col gap-0.5">
-                          <span className="font-book text-primary">{unit.title}</span>
+                          <button
+                            type="button"
+                            className="text-left font-book text-primary hover:underline"
+                            onClick={() => setExpandedId(unit.id)}
+                          >
+                            {unit.title}
+                          </button>
                           <span className="font-mono text-2xs text-tertiary">
                             {unit.id}@{unit.version}
                           </span>
@@ -516,103 +498,6 @@ function CertifiedTab({
                         </div>
                       </TableCell>
                     </TableRow>
-                    {expanded ? (
-                      <TableRow>
-                        <TableCell className="bg-trans-5 whitespace-normal" colSpan={6}>
-                          <div className="flex flex-col gap-3 py-1 text-2xs">
-                            <div className="grid gap-3 sm:grid-cols-3">
-                              <div className="flex flex-col gap-1.5">
-                                <span className="font-book text-primary">口径依赖与关联视图</span>
-                                {unit.sources.length > 0 ? (
-                                  <p className="text-secondary">
-                                    数据来源：
-                                    {unit.sources
-                                      .map((source) => resolveSourceTitle(source, sources))
-                                      .join("、")}
-                                  </p>
-                                ) : null}
-                                {unit.calls.length > 0 ? (
-                                  <p className="text-secondary">
-                                    引用官方指标：
-                                    {unit.calls
-                                      .map(
-                                        (call) => unitTitleById.get(call.unit_id) ?? call.unit_id,
-                                      )
-                                      .join("、")}
-                                  </p>
-                                ) : null}
-                                {(viewsByUnitId.get(unit.id)?.length ?? 0) > 0 ? (
-                                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                    <span className="text-secondary">已收录于官方视图：</span>
-                                    {viewsByUnitId.get(unit.id)?.map((view) => (
-                                      <button
-                                        className="cursor-pointer rounded-full border border-trans-10 bg-surface-primary px-2 py-0.5 text-2xs text-primary hover:bg-trans-5 pa-focus"
-                                        key={view.id}
-                                        onClick={() => navigation.runView(view.id)}
-                                        type="button"
-                                      >
-                                        {view.title}
-                                      </button>
-                                    ))}
-                                  </div>
-                                ) : null}
-                              </div>
-                              <div className="flex flex-col gap-1">
-                                <span className="font-book text-primary">可调维度与参数</span>
-                                {unit.params.length === 0 ? (
-                                  <span className="text-secondary">无需参数</span>
-                                ) : (
-                                  <ul className="flex flex-col gap-1 text-secondary">
-                                    {unit.params.map((param) => (
-                                      <li key={param.name}>
-                                        <span className="text-primary">{param.title}</span>（默认{" "}
-                                        {formatParamDefault(param, sources)}）
-                                      </li>
-                                    ))}
-                                  </ul>
-                                )}
-                              </div>
-                              <div className="flex flex-col gap-1">
-                                <span className="font-book text-primary">质量校验保障</span>
-                                <p className="text-secondary leading-5">
-                                  {unit.assertion_count > 0
-                                    ? `已绑定 ${unit.assertion_count} 条回归断言，数据发布与口径升级时自动核验。`
-                                    : "暂无回归断言。"}
-                                </p>
-                              </div>
-                            </div>
-                            <div className="border-trans-10 border-t pt-2">
-                              <button
-                                aria-expanded={techExpandedId === unit.id}
-                                className="inline-flex cursor-pointer items-center gap-1 text-2xs text-tertiary hover:text-primary pa-focus"
-                                onClick={() =>
-                                  setTechExpandedId(techExpandedId === unit.id ? null : unit.id)
-                                }
-                                type="button"
-                              >
-                                <span>技术计算步骤（专家）</span>
-                                <ChevronDownIcon
-                                  aria-hidden="true"
-                                  className={`size-3 transition-transform ${
-                                    techExpandedId === unit.id ? "rotate-180" : ""
-                                  }`}
-                                />
-                              </button>
-                              {techExpandedId === unit.id ? (
-                                <ol className="mt-1.5 list-decimal space-y-0.5 pl-4 text-secondary">
-                                  {unit.node_ids.map((node) => (
-                                    <li key={node.id}>
-                                      <span className="font-mono">{node.id}</span>（
-                                      {node.label ?? node.op}）
-                                    </li>
-                                  ))}
-                                </ol>
-                              ) : null}
-                            </div>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ) : null}
                   </Fragment>
                 );
               })}
@@ -620,6 +505,9 @@ function CertifiedTab({
           ))}
         </TableBody>
       </Table>
+      {expandedId ? (
+        <MetricDetails id={expandedId} close={() => setExpandedId(null)} navigation={navigation} />
+      ) : null}
     </div>
   );
 }
@@ -632,6 +520,8 @@ function ArtifactsTab({
   navigation: UnitsNavigation;
 }): ReactElement {
   const artifacts = useQuery(artifactsQueryOptions);
+  const edit = useAssetMutation();
+  const [selected, setSelected] = useState<{ id: string; drift: boolean }>();
   const archive = useArchiveArtifactMutation();
   const rows = useMemo(
     () => filterArtifacts(artifacts.data ?? [], keyword),
@@ -646,82 +536,118 @@ function ArtifactsTab({
       />
     );
   }
+  const activeArtifact = selected ? rows.find((a) => a.id === selected.id) : undefined;
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>视图</TableHead>
-          <TableHead>包含指标</TableHead>
-          <TableHead>更新方式</TableHead>
-          <TableHead>可见性</TableHead>
-          <TableHead className="w-12" />
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map((artifact) => {
-          const mode = artifactModeBadge(artifact);
-          return (
-            <TableRow key={artifact.id}>
-              <TableCell className="max-w-80 whitespace-normal">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    className="h-auto px-0 py-0 text-left"
-                    onClick={() => navigation.openArtifact(artifact.id)}
-                    size="xs"
-                    variant="tertiary"
-                  >
-                    {artifact.title}
-                  </Button>
-                  {artifactHasDrift(artifact) ? <Badge variant="warning">可升级</Badge> : null}
-                  {artifact.owner === "shared" ? <Badge>他人共享</Badge> : null}
-                </div>
-              </TableCell>
-              <TableCell className="max-w-72 truncate text-secondary text-xs">
-                {artifactMetricSummary(artifact)}
-              </TableCell>
-              <TableCell>
-                <span title={pinSummary(artifact)}>
-                  <Badge variant={mode.tone}>{mode.label}</Badge>
-                </span>
-              </TableCell>
-              <TableCell className="text-secondary">
-                {artifact.visibility === "shared" ? "团队共享" : "仅自己"}
-              </TableCell>
-              <TableCell className="p-2 text-right">
-                <RowMenu label={`视图操作：${artifact.title}`}>
-                  <MenuItem onClick={() => navigation.openArtifact(artifact.id)}>
-                    <PlayIcon aria-hidden="true" />
-                    在探索中打开
-                  </MenuItem>
-                  {artifact.owner === "self" ? (
-                    <MenuItem
-                      disabled={archive.isPending}
-                      onClick={() =>
-                        archive.mutate(artifact.id, {
-                          onSuccess: () =>
-                            toastManager.add({
-                              type: "success",
-                              title: `已归档视图「${artifact.title}」`,
-                            }),
-                          onError: (error) =>
-                            toastManager.add({
-                              type: "error",
-                              title: errorText(error) ?? "归档视图失败",
-                            }),
-                        })
-                      }
+    <>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>视图</TableHead>
+            <TableHead>包含指标</TableHead>
+            <TableHead>更新方式</TableHead>
+            <TableHead>可见性</TableHead>
+            <TableHead className="w-12" />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((artifact) => {
+            const mode = artifactModeBadge(artifact);
+            return (
+              <TableRow key={artifact.id}>
+                <TableCell className="max-w-80 whitespace-normal">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      className="h-auto px-0 py-0 text-left"
+                      onClick={() => navigation.openArtifact(artifact.id)}
+                      size="xs"
+                      variant="tertiary"
                     >
-                      <ArchiveIcon aria-hidden="true" />
-                      归档视图
+                      {artifact.title}
+                    </Button>
+                    {artifactHasDrift(artifact) ? (
+                      <button
+                        type="button"
+                        onClick={() => setSelected({ id: artifact.id, drift: true })}
+                      >
+                        <Badge variant="warning">可升级</Badge>
+                      </button>
+                    ) : null}
+                    {artifact.owner === "shared" ? <Badge>他人共享</Badge> : null}
+                  </div>
+                </TableCell>
+                <TableCell className="max-w-72 truncate text-secondary text-xs">
+                  {artifactMetricSummary(artifact)}
+                </TableCell>
+                <TableCell>
+                  <span title={pinSummary(artifact)}>
+                    <Badge variant={mode.tone}>{mode.label}</Badge>
+                  </span>
+                </TableCell>
+                <TableCell className="text-secondary">
+                  {artifact.visibility === "shared" ? "团队共享" : "仅自己"}
+                </TableCell>
+                <TableCell className="p-2 text-right">
+                  <RowMenu label={`视图操作：${artifact.title}`}>
+                    <MenuItem onClick={() => navigation.openArtifact(artifact.id)}>
+                      <PlayIcon aria-hidden="true" />
+                      在探索中打开
                     </MenuItem>
-                  ) : null}
-                </RowMenu>
-              </TableCell>
-            </TableRow>
-          );
-        })}
-      </TableBody>
-    </Table>
+                    {artifact.owner === "self" && (
+                      <MenuItem onClick={() => setSelected({ id: artifact.id, drift: false })}>
+                        编辑视图
+                      </MenuItem>
+                    )}
+                    {artifact.owner === "self" ? (
+                      <MenuItem
+                        disabled={archive.isPending}
+                        onClick={() =>
+                          archive.mutate(artifact.id, {
+                            onSuccess: () =>
+                              toastManager.add({
+                                type: "success",
+                                title: `已归档视图「${artifact.title}」`,
+                                actionProps: {
+                                  children: "撤销",
+                                  onClick: () =>
+                                    edit.mutate(
+                                      { id: artifact.id, patch: { restore: true } },
+                                      {
+                                        onError: (e) =>
+                                          toastManager.add({
+                                            type: "error",
+                                            title: errorText(e) ?? "恢复失败",
+                                          }),
+                                      },
+                                    ),
+                                },
+                              }),
+                            onError: (error) =>
+                              toastManager.add({
+                                type: "error",
+                                title: errorText(error) ?? "归档视图失败",
+                              }),
+                          })
+                        }
+                      >
+                        <ArchiveIcon aria-hidden="true" />
+                        归档视图
+                      </MenuItem>
+                    ) : null}
+                  </RowMenu>
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+      {selected && activeArtifact ? (
+        <ArtifactEditor
+          artifact={activeArtifact}
+          drift={selected.drift}
+          close={() => setSelected(undefined)}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -764,7 +690,7 @@ function SourcesTab({ keyword }: { keyword: string }): ReactElement {
             <TableRow key={source.id}>
               <TableCell className="max-w-72 whitespace-normal">
                 <div className="flex flex-col gap-0.5">
-                  <span className="font-book text-primary">{source.title}</span>
+                  <SourceDetails source={source} />
                   <span className="font-mono text-2xs text-tertiary">{source.id}</span>
                 </div>
               </TableCell>
@@ -774,7 +700,7 @@ function SourcesTab({ keyword }: { keyword: string }): ReactElement {
                 </Badge>
               </TableCell>
               <TableCell className="text-secondary">
-                {TIME_GRAIN_LABELS[source.time_grain] ?? source.time_grain}
+                {TIME_GRAIN_LABELS[source.time_grain] ?? "未声明"}
               </TableCell>
               <TableCell className="font-mono text-secondary tabular-nums">
                 {source.watermark ?? "—"}

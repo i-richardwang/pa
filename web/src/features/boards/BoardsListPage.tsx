@@ -108,10 +108,12 @@ function sortBoards(boards: readonly BoardSummary[], sortBy: BoardSortKey): Boar
 
 /** 看板画廊: executive gallery of live operating dashboards and frozen reports. */
 export function BoardsListPage({
+  create,
   scope,
   onScopeChange,
   onNavigateBoard,
 }: {
+  create?: boolean;
   scope: BoardScope;
   onScopeChange: (scope: BoardScope) => void;
   onNavigateBoard: (boardId: string) => void;
@@ -123,6 +125,12 @@ export function BoardsListPage({
   const [sortBy, setSortBy] = useState<BoardSortKey>("updated");
   const [offset, setOffset] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
+  useEffect(() => {
+    if (create) {
+      setCreateOpen(true);
+      onScopeChange(scope);
+    }
+  }, [create, onScopeChange, scope]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -313,10 +321,29 @@ export function BoardsListPage({
                       </p>
                     </div>
 
+                    <div aria-hidden="true" className="grid grid-cols-12 gap-0.5">
+                      {row.composition?.slice(0, 6).map((t) => (
+                        <span
+                          key={t.id}
+                          style={{ gridColumn: `${t.layout.x + 1}/ span ${t.layout.w}` }}
+                          className={
+                            "h-1 rounded-full " +
+                            (t.kind === "artifact" ? "bg-blue-weaker" : "bg-trans-10")
+                          }
+                        />
+                      ))}
+                    </div>
                     <footer className="flex items-center justify-between gap-2 border-trans-10 border-t pt-2.5 text-2xs text-tertiary tabular-nums">
                       <span className="inline-flex items-center gap-1">
                         <LayoutGridIcon aria-hidden="true" className="size-3" />
-                        {row.tile_count} 张视图
+                        {row.composition ? (
+                          <>
+                            {row.composition.filter((t) => t.kind === "artifact").length} 张视图 ·{" "}
+                            {row.composition.filter((t) => t.kind === "markdown").length} 段文本
+                          </>
+                        ) : (
+                          `${row.tile_count} 张视图`
+                        )}
                       </span>
                       <span className="inline-flex items-center gap-1">
                         <ClockIcon aria-hidden="true" className="size-3" />
@@ -368,6 +395,7 @@ function CreateBoardDialog({
   const { reset } = createBoard;
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [kind, setKind] = useState<"dashboard" | "report">("dashboard");
   const [visibility, setVisibility] = useState<"private" | "shared">("private");
   const formError = errorText(createBoard.error);
 
@@ -376,6 +404,7 @@ function CreateBoardDialog({
     reset();
     setTitle("");
     setDescription("");
+    setKind("dashboard");
     setVisibility("private");
   }, [open, reset]);
 
@@ -387,6 +416,7 @@ function CreateBoardDialog({
       onCreated(
         await createBoard.mutateAsync({
           title: trimmed,
+          preset: kind,
           ...(description.trim() && { description: description.trim() }),
           visibility,
         }),
@@ -432,6 +462,10 @@ function CreateBoardDialog({
                 value={description}
               />
             </Field>
+            <RadioGroup<"dashboard" | "report"> layout="wrap" onValueChange={setKind} value={kind}>
+              <RadioField label="日常经营看板" value="dashboard" />
+              <RadioField label="定稿汇报" value="report" />
+            </RadioGroup>
             <RadioGroup<"private" | "shared">
               layout="wrap"
               onValueChange={setVisibility}

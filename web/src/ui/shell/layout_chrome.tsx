@@ -1,22 +1,8 @@
 import { SearchIcon } from "lucide-react";
 import type * as React from "react";
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useEffectEvent,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useState } from "react";
 import { cn } from "#/lib/cn";
-import { escapeClaimsAside } from "#/lib/keyboard";
-import { useIsMobile } from "#/lib/use-mobile";
 import { Button } from "#/ui/primitives/button";
-import { useOpenerFocus } from "#/ui/primitives/command";
-import type { InspectorFace } from "#/ui/primitives/inspector";
 import {
   Select,
   SelectItem,
@@ -24,7 +10,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "#/ui/primitives/select";
-import { Sheet, SheetPopup } from "#/ui/primitives/sheet";
 
 type ShellSlot<T> = {
   Provider: (props: { children: React.ReactNode }) => React.ReactElement;
@@ -82,29 +67,6 @@ const detailCrumbSlot = createShellSlot<DetailCrumb>();
 export const useDetailCrumb = detailCrumbSlot.useValue;
 export const useSetDetailCrumb = detailCrumbSlot.usePublish;
 
-export type StageAsideState = {
-  node: React.ReactNode;
-  face: InspectorFace;
-  dismiss: () => void;
-  label?: string;
-};
-
-const STAGE_ASIDE_WIDTH = { settings: 320, profile: 380 } as const;
-
-const stageAsideSlot = createShellSlot<StageAsideState>();
-export const useStageAside = stageAsideSlot.useValue;
-
-export function useSetStageAside(
-  node: React.ReactNode,
-  dismiss: () => void,
-  face: InspectorFace = "settings",
-  label?: string,
-): void {
-  stageAsideSlot.usePublish(
-    useMemo(() => (node ? { node, face, dismiss, label } : null), [node, face, dismiss, label]),
-  );
-}
-
 export function ShellChromeProvider({
   children,
 }: {
@@ -113,104 +75,9 @@ export function ShellChromeProvider({
   return (
     <titlebarActionsSlot.Provider>
       <titlebarTabsSlot.Provider>
-        <detailCrumbSlot.Provider>
-          <stageAsideSlot.Provider>{children}</stageAsideSlot.Provider>
-        </detailCrumbSlot.Provider>
+        <detailCrumbSlot.Provider>{children}</detailCrumbSlot.Provider>
       </titlebarTabsSlot.Provider>
     </titlebarActionsSlot.Provider>
-  );
-}
-
-// 捕获阶段监听 document：无 Trigger 的 Sheet 不处理 Esc 且不保证冒泡。
-function useStageAsideEscape(
-  aside: StageAsideState | null,
-  rootRef: React.RefObject<HTMLElement | null>,
-): void {
-  const face = aside?.face;
-  const dismiss = useEffectEvent(() => aside?.dismiss());
-
-  useEffect(() => {
-    if (face !== "profile" || typeof document === "undefined") return;
-    const onKey = (event: KeyboardEvent) => {
-      if (escapeClaimsAside(event, rootRef.current)) {
-        dismiss();
-      }
-    };
-    document.addEventListener("keydown", onKey, true);
-    return () => document.removeEventListener("keydown", onKey, true);
-  }, [face, rootRef]);
-}
-
-function StageAsideSheet({
-  aside,
-  popupRef,
-}: {
-  aside: StageAsideState;
-  popupRef: React.Ref<HTMLDivElement>;
-}): React.ReactElement {
-  const { capture, finalFocus } = useOpenerFocus();
-  const captured = useRef(false);
-  if (!captured.current) {
-    captured.current = true;
-    capture();
-  }
-  return (
-    <Sheet
-      onOpenChange={(next, eventDetails) => {
-        if (next) return;
-        // 配置栏（inspector/settings）按规格不响应 Esc 关闭。
-        if (aside.face === "settings" && eventDetails?.reason === "escape-key") {
-          eventDetails.cancel();
-          return;
-        }
-        aside.dismiss();
-      }}
-      open
-    >
-      <SheetPopup
-        aria-label={aside.label ?? (aside.face === "profile" ? "详情" : "配置")}
-        className="h-[85svh] overflow-hidden rounded-t-xl"
-        data-face={aside.face}
-        finalFocus={finalFocus}
-        ref={popupRef}
-        showCloseButton={false}
-        side="bottom"
-      >
-        {aside.node}
-      </SheetPopup>
-    </Sheet>
-  );
-}
-
-export function StageAside({
-  aside,
-}: {
-  aside: StageAsideState | null;
-}): React.ReactElement | null {
-  const isMobile = useIsMobile();
-  const asideRootRef = useRef<HTMLDivElement | null>(null);
-  useStageAsideEscape(aside, asideRootRef);
-
-  if (!aside) return null;
-
-  if (isMobile) {
-    return <StageAsideSheet aside={aside} popupRef={asideRootRef} />;
-  }
-
-  return (
-    <div
-      className="flex h-full min-h-0 w-(--stage-aside) shrink-0 flex-col border-trans-10 border-l-0.5"
-      data-face={aside.face}
-      data-slot="chart-stage-aside"
-      ref={asideRootRef}
-      style={
-        {
-          "--stage-aside": `${STAGE_ASIDE_WIDTH[aside.face]}px`,
-        } as React.CSSProperties
-      }
-    >
-      {aside.node}
-    </div>
   );
 }
 

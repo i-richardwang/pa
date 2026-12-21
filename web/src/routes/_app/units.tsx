@@ -8,11 +8,16 @@ import {
   workspaceQueryOptions,
 } from "#/queries";
 
-type UnitsSearch = { tab?: UnitsTab };
+type UnitsSearch = { term?: string; tab?: UnitsTab };
 
 export const Route = createFileRoute("/_app/units")({
   validateSearch: (search: Record<string, unknown>): UnitsSearch =>
-    isUnitsTab(search.tab) && search.tab !== "certified" ? { tab: search.tab } : {},
+    isUnitsTab(search.tab) && search.tab !== "certified"
+      ? {
+          tab: search.tab,
+          ...(search.tab === "terms" && typeof search.term === "string" && { term: search.term }),
+        }
+      : {},
   loaderDeps: ({ search }) => ({ tab: search.tab ?? ("certified" as const) }),
   loader: async ({ context: { queryClient }, deps }) => {
     if (deps.tab === "artifacts") await queryClient.prefetchQuery(artifactsQueryOptions);
@@ -35,7 +40,7 @@ export const Route = createFileRoute("/_app/units")({
 });
 
 function UnitsRoute(): ReactElement {
-  const { tab } = Route.useSearch();
+  const { tab, term } = Route.useSearch();
   const navigate = useNavigate();
   const navigation = useMemo<UnitsNavigation>(
     () => ({
@@ -45,11 +50,15 @@ function UnitsRoute(): ReactElement {
         void navigate({ to: "/studio", search: { metrics: unitIds.join(",") } }),
       forkUnit: (fork) => void navigate({ to: "/studio", search: { fork } }),
       openArtifact: (artifact) => void navigate({ to: "/studio", search: { artifact } }),
+      openBoard: (boardId) =>
+        void navigate({ to: "/boards/$boardId", params: { boardId }, search: {} }),
     }),
     [navigate],
   );
   return (
     <UnitsPage
+      term={term}
+      key={term ?? tab}
       navigation={navigation}
       onTabChange={(next) =>
         void navigate({ to: "/units", search: next === "certified" ? {} : { tab: next } })

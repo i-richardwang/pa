@@ -538,7 +538,7 @@ export function CardControls({
       {onAskAgent && (
         <span className="ml-auto">
           <ActionButton onClick={() => onAskAgent(agentHandoff(payload))} disabled={busy}>
-            <Sparkles />让 Agent 调整
+            <Sparkles />让 AI 助手调整
           </ActionButton>
         </span>
       )}

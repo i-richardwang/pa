@@ -97,7 +97,7 @@ export async function streamAgentTurn(
     const body: unknown = await response.json().catch(() => null);
     const payload = parseAppErrorPayload(body) ?? {
       code: "INTERNAL_ERROR" as const,
-      message: "智能体暂时不可用，请稍后重试",
+      message: "AI 助手暂时不可用，请稍后重试",
     };
     throw new AppClientError(payload, response.status);
   }
@@ -121,7 +121,7 @@ export async function streamAgentTurn(
   }
   if (!sawDone && !signal?.aborted) {
     throw new AppClientError(
-      { code: "INTERNAL_ERROR", message: "智能体流式连接异常中断，请重试" },
+      { code: "INTERNAL_ERROR", message: "AI 助手流式连接异常中断，请重试" },
       502,
     );
   }

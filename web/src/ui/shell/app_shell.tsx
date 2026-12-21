@@ -23,9 +23,7 @@ import {
 import { CommandPalette } from "./command_palette.tsx";
 import {
   ShellChromeProvider,
-  StageAside,
   useDetailCrumb,
-  useStageAside,
   useTitlebarActions,
   useTitlebarTabs,
 } from "./layout_chrome.tsx";
@@ -43,6 +41,7 @@ export type AppShellProps = {
   onOpenAccount?: () => void;
   onOpenKeys?: () => void;
   onOpenSettings?: () => void;
+  watermark?: string;
   paletteSources?: PaletteSources;
   onPaletteOpenChange?: (open: boolean) => void;
   onPaletteSelect?: (item: PaletteItem) => void;
@@ -63,6 +62,7 @@ export function AppShell({
   onOpenAccount,
   onOpenKeys,
   onOpenSettings,
+  watermark,
   paletteSources,
   onPaletteOpenChange,
   onPaletteSelect,
@@ -162,6 +162,8 @@ export function AppShell({
       >
         <AppSidebar
           groups={resolvedGroups}
+          recent={paletteSources?.boards?.slice(0, 4)}
+          watermark={watermark}
           onNavigate={onNavigate}
           onOpenAccount={onOpenAccount}
           onOpenKeys={onOpenKeys}
@@ -174,7 +176,7 @@ export function AppShell({
           theme={theme}
           user={user}
         />
-        <SidebarInset className="min-h-0">
+        <SidebarInset className="min-h-0 bg-app-background">
           <MainColumn
             listChrome={listChrome}
             onNavigate={onNavigate}
@@ -204,7 +206,6 @@ export function AppShell({
   );
 }
 
-// 保持外层结构稳定，避免右栏显隐时左列重挂并重置工作台状态。
 function MainColumn({
   sidebarOpen,
   listChrome,
@@ -222,8 +223,6 @@ function MainColumn({
   onOpenSearch: () => void;
   children: React.ReactNode;
 }): React.ReactElement {
-  const stageAside = useStageAside();
-
   return (
     <div className="flex min-h-0 flex-1 flex-row">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -243,7 +242,6 @@ function MainColumn({
           <ErrorBoundary resetKey={pathname}>{children}</ErrorBoundary>
         </div>
       </div>
-      <StageAside aside={stageAside} />
     </div>
   );
 }

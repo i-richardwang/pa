@@ -87,6 +87,17 @@ function RecordsBody({
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<unknown>(null);
   const [offset, setOffset] = useState(0);
+  const [search, setSearch] = useState("");
+  const [term, setTerm] = useState("");
+  const [sort, setSort] = useState<{ sort_by: string; sort_dir: "asc" | "desc" }>();
+  useEffect(() => {
+    if (search.trim() === term) return;
+    const timer = setTimeout(() => {
+      setOffset(0);
+      setTerm(search.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search, term]);
   const seqRef = useRef(0);
 
   const runId = target.payload.run_id;
@@ -104,6 +115,8 @@ function RecordsBody({
         cell_coordinates: JSON.parse(coordinatesKey) as Record<string, Scalar>,
         ...(clockLabel && { clock_label: clockLabel }),
         offset,
+        ...sort,
+        ...(term && { search: term }),
         limit: PAGE_SIZE,
       },
       controller.signal,
@@ -123,7 +136,7 @@ function RecordsBody({
       seqRef.current += 1;
       controller.abort();
     };
-  }, [runId, coordinatesKey, clockLabel, offset, fetchRecords]);
+  }, [runId, coordinatesKey, clockLabel, offset, fetchRecords, sort, term]);
 
   // Clear local PII state immediately when the inspected cell changes or the sheet unmounts.
   useEffect(() => {
@@ -137,32 +150,83 @@ function RecordsBody({
   const from = page?.rows.length ? page.offset + 1 : 0;
   const to = page ? page.offset + page.rows.length : 0;
 
+  const controls = (
+    <>
+      <div
+        className="rounded-lg bg-surface-secondary p-2 text-2xs text-secondary"
+        title={page?.publication_version}
+      >
+        受控实名明细 · 本次查阅已记入合规审计日志
+      </div>
+      <input
+        className="rounded-lg border border-trans-10 px-3 py-2 text-xs"
+        type="search"
+        aria-label="搜索明细"
+        placeholder="搜索明细…"
+        maxLength={100}
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+      />
+    </>
+  );
   if (error) {
     return (
-      <Alert variant="error">
-        <AlertTitle>{error}</AlertTitle>
-      </Alert>
+      <>
+        {controls}
+        <Alert variant="error">
+          <AlertTitle>{error}</AlertTitle>
+        </Alert>
+      </>
     );
   }
   if (!page) return <LoadingMark className="py-16" />;
-  if (page.rows.length === 0) return <EmptyPanel text="该单元格没有可查看的记录" />;
+  if (page.rows.length === 0)
+    return (
+      <>
+        {controls}
+        <EmptyPanel text="该单元格没有可查看的记录" />
+      </>
+    );
   const entries = page.rows.map((row, index) => ({ row, position: page.offset + index }));
 
   return (
     <>
+      {controls}
       <div className="flex items-center justify-between text-secondary text-2xs tabular-nums">
         <span>
           共 {page.total_matched} 条 · 第 {from}–{to} 条
         </span>
-        <span className="font-mono">{page.publication_version}</span>
       </div>
       <div className={loading ? "opacity-60" : undefined}>
         <Table>
           <TableHeader>
             <TableRow>
               {page.columns.map((c) => (
-                <TableHead className={c.scalar === "number" ? "text-right" : undefined} key={c.key}>
-                  {c.title}
+                <TableHead
+                  className="first:sticky first:left-0 first:z-10 first:bg-surface-primary"
+                  aria-sort={
+                    sort?.sort_by === c.key
+                      ? sort.sort_dir === "asc"
+                        ? "ascending"
+                        : "descending"
+                      : "none"
+                  }
+                  key={c.key}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOffset(0);
+                      setSort({
+                        sort_by: c.key,
+                        sort_dir:
+                          sort?.sort_by === c.key && sort.sort_dir === "asc" ? "desc" : "asc",
+                      });
+                    }}
+                  >
+                    {c.title}{" "}
+                    {sort?.sort_by === c.key ? (sort.sort_dir === "asc" ? "↑" : "↓") : "↕"}
+                  </button>
                 </TableHead>
               ))}
             </TableRow>
@@ -172,7 +236,10 @@ function RecordsBody({
               <TableRow key={position}>
                 {page.columns.map((c) => (
                   <TableCell
-                    className={c.scalar === "number" ? "text-right tabular-nums" : undefined}
+                    className={
+                      "first:sticky first:left-0 first:bg-surface-primary " +
+                      (c.scalar === "number" ? "text-right tabular-nums" : "")
+                    }
                     key={c.key}
                   >
                     {display(row[c.key])}
@@ -184,7 +251,30 @@ function RecordsBody({
         </Table>
       </div>
       {page.offset > 0 || page.has_more ? (
-        <div className="flex justify-end gap-2">
+        <div className="flex items-center justify-end gap-2 text-xs">
+          <form
+            className="inline-flex items-center gap-1.5 text-secondary tabular-nums"
+            key={page.offset}
+            onSubmit={(e) => {
+              e.preventDefault();
+              setOffset((Number(new FormData(e.currentTarget).get("page")) - 1) * page.limit);
+            }}
+          >
+            <input
+              className="h-7 w-14 rounded-md border border-trans-10 bg-surface-primary px-2 text-primary text-xs tabular-nums pa-focus"
+              type="number"
+              aria-label="跳至页码"
+              name="page"
+              required
+              min={1}
+              max={Math.ceil(page.total_matched / page.limit)}
+              defaultValue={1 + page.offset / page.limit}
+            />
+            <span>/ {Math.ceil(page.total_matched / page.limit)} 页</span>
+            <Button disabled={loading} size="xs" type="submit" variant="secondary">
+              跳转
+            </Button>
+          </form>
           <Button
             disabled={loading || page.offset === 0}
             onClick={() => setOffset(Math.max(0, page.offset - page.limit))}

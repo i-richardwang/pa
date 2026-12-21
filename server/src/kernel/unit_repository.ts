@@ -5,6 +5,8 @@ import {
   type ClockSpec,
   compileHybridUnit,
   crystallize as crystallizeUnit,
+  diffUnits,
+  summarizeDiff,
   diagnostic,
   type GovernancePolicy,
   type KernelDiagnostic,
@@ -76,6 +78,7 @@ const viewerContextSchema: z.ZodType<ViewerContext> = z.strictObject({
 
 export interface RequestContext {
   artifactId?: string;
+  isArchivedPersonal?: (id: string) => boolean;
   pkg: KernelPackage;
   /** Governance `pkg.catalog` is read under: see `effectivePolicy`. */
   policy: GovernancePolicy;
@@ -302,7 +305,20 @@ export class UnitRepository {
 
   async context(principal: Principal): Promise<RequestContext> {
     const context = await this.publications.viewerContext(principal);
-    return { ...context, ...this.loadResolver(principal, context.pkg.units) };
+    let archived: Set<string> | undefined;
+    const isArchivedPersonal = (id: string) => {
+      archived ??= new Set(
+        (
+          this.db
+            .prepare(
+              "SELECT id FROM kernel_unit WHERE owner_id=? AND space='personal' GROUP BY id HAVING COUNT(*)=COUNT(archived_at)",
+            )
+            .all(principal.userId) as { id: string }[]
+        ).map((r) => r.id),
+      );
+      return archived.has(id);
+    };
+    return { isArchivedPersonal, ...context, ...this.loadResolver(principal, context.pkg.units) };
   }
 
   viewerCovers(ctx: RequestContext, recorded: unknown): boolean {
@@ -403,7 +419,7 @@ export class UnitRepository {
               "LIFECYCLE_INVALID",
               "",
               "视图不能登记为认证指标",
-              "请保存视图制品或提交独立指标定义",
+              "请保存视图或提交独立指标定义",
             ),
           ]);
         unit = underlying ?? source?.unit ?? compileHybridUnit(input.query);
@@ -531,11 +547,20 @@ export class UnitRepository {
     this.publicMembers = { pkg, certified, ids };
     return ids;
   }
+  archivePersonalMetric(p: Principal, id: string) {
+    const row = this.db
+      .prepare(
+        "UPDATE kernel_unit SET archived_at=? WHERE id=? AND owner_id=? AND space='personal' AND archived_at IS NULL RETURNING id",
+      )
+      .get(this.now().toISOString(), id, p.userId);
+    if (!row) throw kernelErrors.notFound("个人指标不存在或已归档");
+    return { id };
+  }
   async listPersonalMetrics(principal: Principal) {
     const ctx = await this.context(principal);
     return ctx.registry
       .listSpace("personal")
-      .filter((u) => readable(ctx, u))
+      .filter((u) => !ctx.isArchivedPersonal?.(u.id) && readable(ctx, u))
       .map((u) => ({ ...workspaceUnit(u), status: u.status, lineage: u.lineage }));
   }
   async inspectMetric(principal: Principal, unitId: string, version?: string) {
@@ -558,7 +583,7 @@ export class UnitRepository {
     const affected = [
       ...ctx.registry.listCertified(),
       ...ctx.registry.listSpace("personal"),
-    ].filter((u) => refs(u).some(refers) && readable(ctx, u));
+    ].filter((u) => !ctx.isArchivedPersonal?.(u.id) && refs(u).some(refers) && readable(ctx, u));
     const views = ctx.pkg.views
       .filter((v) => v.metrics.some(refers) && visibleView(ctx, v))
       .map(viewSummary);
@@ -568,11 +593,29 @@ export class UnitRepository {
       unit.version,
       ctx.registry.resolve(unit.id)?.version === unit.version,
     );
+    const parent = unit.lineage
+      ? ctx.registry.resolve(unit.lineage.parent_id, unit.lineage.parent_version)
+      : undefined;
     return {
+      assertions: unit.assertions?.map((a) => a.description) ?? [],
+      changes:
+        parent && readable(ctx, parent)
+          ? summarizeDiff(diffUnits(parent, unit, ctx.registry)).changes.map((c) => c.description)
+          : [],
       metric: workspaceUnit(unit),
       caliber: narrateGraph(check.checked).caliber,
       sources: [...new Set(check.checked.nodes.flatMap((n) => (n.scan ? [n.scan.source.id] : [])))],
-      upstream: refs(unit),
+      upstream: refs(unit).flatMap((ref) => {
+        const target = ctx.registry.resolve(ref.unit_id, ref.version);
+        if (!target || !readable(ctx, target)) return [];
+        return [
+          {
+            ...ref,
+            title: target.title,
+            sources: [...new Set(target.nodes.flatMap((n) => ("source" in n ? [n.source] : [])))],
+          },
+        ];
+      }),
       downstream: affected.map(workspaceUnit),
       official_views: views,
       boards,

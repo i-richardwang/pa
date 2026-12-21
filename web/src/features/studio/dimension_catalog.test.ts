@@ -111,6 +111,7 @@ describe("dimension_catalog", () => {
         { key: "organization_name", title: "事业部（一级组织）" },
         { key: "department_name", title: "二级部门" },
       ],
+      [{ org_hierarchy: ["organization_name", "department_name"] }],
     );
     expect(demoDrill).toEqual({
       columnKey: "organization_name",
@@ -123,20 +124,38 @@ describe("dimension_catalog", () => {
       { key: "department_t1_name", title: "一级部门" },
       { key: "department_t2_name", title: "二级部门" },
     ];
-    expect(nextDrillDimension(["organization_name"], enterpriseDims)).toEqual({
+    expect(
+      nextDrillDimension(["organization_name"], enterpriseDims, [
+        { org_hierarchy: enterpriseDims.map((d) => d.key) },
+      ]),
+    ).toEqual({
       columnKey: "organization_name",
       nextKey: "department_t1_name",
       nextTitle: "一级部门",
     });
-    expect(nextDrillDimension(["department_t1_name"], enterpriseDims)).toEqual({
+    expect(
+      nextDrillDimension(["department_t1_name"], enterpriseDims, [
+        { org_hierarchy: enterpriseDims.map((d) => d.key) },
+      ]),
+    ).toEqual({
       columnKey: "department_t1_name",
       nextKey: "department_t2_name",
       nextTitle: "二级部门",
     });
-    expect(nextDrillDimension(["department_t2_name"], enterpriseDims)).toBeUndefined();
+    expect(
+      nextDrillDimension(["department_t2_name"], enterpriseDims, [
+        { org_hierarchy: enterpriseDims.map((d) => d.key) },
+      ]),
+    ).toBeUndefined();
   });
 
   test("upsertViewFilter creates eq for 1 value, in for multiple, and removes when empty", () => {
+    expect(nextDrillDimension(["x"], [{ key: "y", title: "下级" }])).toBeUndefined();
+    const kept = [
+      { column: "a", op: "neq", value: 3 },
+      { column: "a", op: "gte", value: 1 },
+    ] as const;
+    expect(upsertViewFilter(kept, "a", [])).toEqual([...kept]);
     const f1 = upsertViewFilter([], "work_location", ["上海"]);
     expect(f1).toEqual([{ column: "work_location", op: "eq", value: "上海" }]);
     const f2 = upsertViewFilter(f1, "job_level_band", ["高级", "专家"]);

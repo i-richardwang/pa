@@ -1,27 +1,26 @@
-# 应用存储
+# 应用存储与数据发布
 
-SQLite 使用 WAL 与外键约束。迁移器在取得写锁后核对已应用的编号与文件名，按序执行待处理的 SQL 并登记版本。迁移失败时整批回滚。
+## 服务状态
 
-应用库和认证库各自记录迁移版本，共用加锁迁移器。见 [应用库定义](../server/src/storage/migrations/) 与 [认证库定义](../server/src/storage/auth_migrations/)。
+认证状态和应用状态分别保存在 `auth.db` 与 `app.db`。应用 SQLite 的演进以 [顺序迁移](../server/src/storage/migrations) 为准。
 
-## 查询运行、报告与诊断
+| 存储 | 职责 |
+| --- | --- |
+| `user_authorization`、`business_term` | 账号角色、组织、敏感域、实名下钻授权与业务术语 |
+| `kernel_unit` | 指标定义与版本。个人指标归档写入 `archived_at`，保留历史引用 |
+| `kernel_run` | 运行上下文、聚合结果与治理证据 |
+| `kernel_artifact` | 已存视图、所有者、可见性、视图定义与三项版本策略 |
+| `kernel_board`、`kernel_board_tile` | 看板、修订号及视图或 Markdown 瓦片布局 |
+| `kernel_agent_session`、`kernel_agent_turn`、`kernel_agent_card` | 会话范围、轮次、工具摘要和可回放的聚合卡片 |
+| `kernel_audit_log` | 语义操作与合规查阅审计 |
 
-- `query_run` 保存查询定义、呈现与运行元数据。按 `source` 保留运行记录，`explore` 与 `mcp` 为 90 天，`report` 与 `board` 为 7 天。探索历史默认列出前两类。工作台每次打开为一个会话，其运行带同一会话 ID；历史只列出每个会话最新的一次运行，以及签发过 CSV 导出票据的运行。被取代的运行照常保留到过期，已打开的下钻与导出继续可用。客户端已取消的请求不保存运行，也不记入调用诊断。按运行 ID 取结果卡、下钻或下载 CSV 时，服务端按当前查看者权限重放定义，并要求运行指纹与当前快照一致。版本冲突时要求重新执行查询。
-- 报告与看板默认私有。私有报告仅所有者可读写，管理员也受此约束。写入校验预期修订号，并在同一事务内递增。报告历史保留最近 20 个定义版本。
-- 保存共享看板、添加卡片或恢复共享看板需要发布私有报告时，操作者须拥有待发布报告，并用 `publish_private_reports` 提交与待发布列表精确匹配的 `(id, if_revision)`。看板与这些报告在同一事务内更新，每份报告只递增一次修订号。
-- `usage_log` 保留 90 天的结构化调用诊断。主体标题由目录解析为公开标题，错误摘要使用按代码预设的静态文案，`catalog_diagnostics` 汇总搜索与未命中计数。诊断与审计不保存调用方自由文本或结果行。定性目录缺口统一通过 `submit_gap_feedback` 收集。
+视图引用和布局按所有者校验。看板按修订号检查并发写入。不可用瓦片只向客户端提供占位及布局，服务端根据同一看板的瓦片 ID 保留引用。另存定稿副本和涉及共享引用的升级采用写时复制。
 
-## CSV 交付
+实名投影按页即时生成，禁止写入运行快照、对话卡片、审计明细或缓存。CSV 交付使用 UTF-8、CRLF、字段引号转义和公式前缀防护。导出审计记录不包含实名投影内容。
 
-CSV 以标准聚合长表交付，每行对应一个期间与分组坐标或总计，列保留查询定义中的维度和结果列。交叉表生成的差值列仅用于呈现。`export_csv` 签发绑定查看者且有效期为 15 分钟的票据。MCP `resources/read` 读取 `pa://export/{ticket}`，资源体积上限为 10 MiB。超限时用同一票据的 `download_url` 访问 HTTP `/export/:ticket` 流式下载。
+## 发布清单
 
-## 数据发布清单
-
-发布者在不可变版本目录写完 Parquet 和 `manifest.json` 后原子替换 `current` 链接。`manifest.json` 声明 `schema_version: 2`、`version`、唯一指纹 `content_fingerprint` 与以文件名为键的 `files` 索引，并可选声明 `semantic_package`、截至月 `as_of_month`（`YYYY-MM`）、文件 SHA-256 与行数。
-
-`files[name].available_through`（`YYYY-MM`）声明文件的发布水位，含该月。水位内无记录的事件月视为已发布，水位外的记录不纳入期间查询。省略此字段时，水位取文件中最大 `period_month` 所在月，空文件无可推导的水位。
-
-省略 `as_of_month` 时，快照截至月取主日历锚点的发布水位。服务校验路径、声明的摘要、必需列及物理类型。行数供发布者描述数据规模。[服务端校验](../server/src/engine/publication.ts)
+在新版本目录写入 Parquet 与 `manifest.json`，校验完成后原子切换 `current`。Manifest v3 记录 `schema_version`、`vintage`、`published_at`、各源 `watermarks` 与按文件名索引的 `files`。文件条目包含 `rows`、`available_through` 和 `sha256`。一次读取绑定解析得到的不可变目录。保留固定版本视图所需的历史快照，恢复时同步核对语义包和发布目录。
 
 ## 协调备份与恢复
 

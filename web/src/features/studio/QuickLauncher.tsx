@@ -1,4 +1,4 @@
-import type { ArtifactView, CertifiedUnitView } from "@pa/kernel/protocol";
+import type { ArtifactView, WorkspaceUnit } from "@pa/kernel/protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -14,6 +14,7 @@ import { errorText } from "#/lib/errors";
 import {
   artifactsQueryOptions,
   certifiedUnitsQueryOptions,
+  personalMetricsQueryOptions,
   officialViewsQueryOptions,
 } from "#/queries";
 import {
@@ -29,7 +30,7 @@ import {
 import { artifactHasDrift, artifactMetricSummary, artifactModeBadge } from "../units/units_model";
 import { filterOfficialViews, groupUnitsByDomain } from "./studio_model";
 
-export function filterUnits(units: readonly CertifiedUnitView[], keyword: string) {
+export function filterUnits(units: readonly WorkspaceUnit[], keyword: string) {
   const needle = keyword.trim().toLowerCase();
   if (!needle) return [...units];
   return units.filter((unit) =>
@@ -71,7 +72,20 @@ export function QuickLauncher({
   runningId: string | null;
 }): ReactElement {
   const officialViews = useQuery(officialViewsQueryOptions);
-  const units = useQuery(certifiedUnitsQueryOptions);
+  const certified = useQuery(certifiedUnitsQueryOptions);
+  const personal = useQuery(personalMetricsQueryOptions);
+  const all = useMemo(
+    () => [
+      ...(personal.data ?? []).map((m) => ({ ...m, domain: "我的指标" })),
+      ...(certified.data ?? []),
+    ],
+    [personal.data, certified.data],
+  );
+  const units = {
+    data: all,
+    isPending: certified.isPending || personal.isPending,
+    error: personal.error ?? certified.error,
+  };
   const artifacts = useQuery(artifactsQueryOptions);
   const [tab, setTab] = useState<CatalogTab>("views");
   const [keyword, setKeyword] = useState("");
@@ -133,7 +147,7 @@ export function QuickLauncher({
         <Input
           aria-label="搜索视图或指标"
           onChange={(event) => setKeyword(event.target.value)}
-          placeholder="搜索官方视图、原子指标或已存视图"
+          placeholder="搜索官方视图、指标或已存视图"
           size="sm"
           type="search"
           value={keyword}
@@ -146,7 +160,7 @@ export function QuickLauncher({
           {(
             [
               { id: "views", label: "官方视图", count: officialViews.data?.length },
-              { id: "metrics", label: "原子指标", count: units.data?.length },
+              { id: "metrics", label: "指标", count: units.data?.length },
               { id: "saved", label: "已存视图", count: activeArtifacts.length },
             ] as const
           ).map((item) => {
@@ -246,7 +260,7 @@ export function QuickLauncher({
                 </div>
               ) : null}
               {units.data && groupedUnits.length === 0 ? (
-                <EmptyPanel text="没有匹配的原子指标" />
+                <EmptyPanel text="没有匹配的指标" />
               ) : null}
               {groupedUnits.map((group) => (
                 <div className="flex flex-col gap-0.5" key={group.domain}>

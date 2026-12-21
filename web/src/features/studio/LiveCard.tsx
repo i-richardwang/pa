@@ -36,6 +36,7 @@ import {
   PopoverTrigger,
 } from "#/ui/index";
 import {
+  cardSourceIds,
   activeGroupBy,
   dimensionsForCard,
   nextDrillDimension,
@@ -208,9 +209,14 @@ export function LiveCard({
   showControls,
   busyExternal = false,
   footer,
+  ribbon,
+  compareTo,
 }: {
   payload: CrystalBoxPayload;
-  onPayloadChange: (payload: CrystalBoxPayload) => void;
+  onPayloadChange: (
+    payload: CrystalBoxPayload,
+    compare?: import("#/queries").RerunCardInput["compare_to"],
+  ) => void;
   onAskAgent?: (handoff: CrystalAgentHandoff) => void;
   orgOverride?: OrgScope;
   onDrillGroup?: (info: {
@@ -223,6 +229,8 @@ export function LiveCard({
   showControls?: boolean;
   busyExternal?: boolean;
   footer?: ReactNode;
+  ribbon?: ReactNode;
+  compareTo?: import("#/queries").RerunCardInput["compare_to"];
 }): ReactElement {
   const workspace = useQuery(workspaceQueryOptions);
   const rerun = useRerunCardMutation();
@@ -244,8 +252,17 @@ export function LiveCard({
   const currentGroupBy = useMemo(() => activeGroupBy(payload), [payload]);
   const canSliceView = Boolean(payload.view_spec || payload.trust_badge === "certified");
   const drillTarget = useMemo(
-    () => (canSliceView ? nextDrillDimension(currentGroupBy, dimensionOptions) : undefined),
-    [canSliceView, currentGroupBy, dimensionOptions],
+    () =>
+      canSliceView
+        ? nextDrillDimension(
+            currentGroupBy,
+            dimensionOptions,
+            workspace.data?.sources.filter((s) =>
+              cardSourceIds(payload, workspace.data?.sources ?? []).includes(s.id),
+            ),
+          )
+        : undefined,
+    [canSliceView, currentGroupBy, dimensionOptions, payload, workspace.data?.sources],
   );
 
   function flash(message: string): void {
@@ -264,13 +281,14 @@ export function LiveCard({
     rerun.mutate(
       {
         run_id: payload.run_id,
+        compare_to: compareTo,
         ...edit,
         ...(orgOverride !== undefined && { org_override: orgOverride }),
       },
       {
         onSuccess: (next) => {
           setBaselineOpen(false);
-          onPayloadChange(next);
+          onPayloadChange(next, compareTo);
         },
         onError: (error) => setActionError(errorText(error) ?? "重算失败，请稍后重试"),
       },
@@ -342,12 +360,17 @@ export function LiveCard({
       baselineError={baselineOpen ? errorText(compare.error) : null}
       baselineLoading={baselineOpen && compare.isPending}
       busy={busy}
+      activeFilters={ribbon ? [] : undefined}
       clockControl={
-        <ClockPickerControl
-          disabled={busy}
-          onSelect={(clock) => runEdit({ clock })}
-          payload={payload}
-        />
+        <>
+          {" "}
+          {ribbon}
+          <ClockPickerControl
+            disabled={busy}
+            onSelect={(clock) => runEdit({ clock })}
+            payload={payload}
+          />
+        </>
       }
       dimensionOptions={dimensionOptions}
       drillableDimension={

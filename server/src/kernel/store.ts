@@ -264,7 +264,7 @@ export class KernelStore {
 
   getArtifact(principal: Principal, id: string): KernelArtifactRecord {
     const artifact = this.findArtifact(principal, id);
-    if (!artifact) throw kernelErrors.notFound("分析制品不存在或无权访问");
+    if (!artifact) throw kernelErrors.notFound("已存视图不存在或无权访问");
     return artifact;
   }
 
@@ -327,10 +327,48 @@ export class KernelStore {
     ).map(toArtifact);
   }
 
+  referencedByReport(id: string) {
+    return !!this.db
+      .prepare(`SELECT 1 FROM kernel_board_tile t JOIN kernel_board b ON b.id=t.board_id
+        WHERE t.artifact_id=? AND b.preset='report' AND b.archived_at IS NULL LIMIT 1`)
+      .get(id);
+  }
+
+  changeArtifact(
+    principal: Principal,
+    id: string,
+    patch: { title: string; visibility: "shared" | "private" } | { restore: true },
+  ) {
+    const a = this.getArtifact(principal, id);
+    if (a.owner_id !== principal.userId) throw kernelErrors.forbidden("仅视图所有者可修改");
+    const at = this.now().toISOString();
+    if (!("restore" in patch) && a.archived_at) throw kernelErrors.conflict("请先恢复已归档的视图");
+    if ("restore" in patch)
+      this.db
+        .prepare(
+          "UPDATE kernel_artifact SET archived_at=NULL,updated_at=? WHERE id=? AND owner_id=?",
+        )
+        .run(at, id, principal.userId);
+    else {
+      const nextViewSpec = a.view_spec
+        ? JSON.stringify({
+            ...a.view_spec,
+            title: patch.title,
+            space: patch.visibility === "shared" ? "shared" : "personal",
+          })
+        : null;
+      this.db
+        .prepare(
+          "UPDATE kernel_artifact SET title=?,visibility=?,view_spec_json=COALESCE(?,view_spec_json),updated_at=? WHERE id=? AND owner_id=? AND archived_at IS NULL",
+        )
+        .run(patch.title, patch.visibility, nextViewSpec, at, id, principal.userId);
+    }
+    return this.getArtifact(principal, id);
+  }
   archiveArtifact(principal: Principal, id: string): KernelArtifactRecord {
     const artifact = this.getArtifact(principal, id);
     if (artifact.owner_id !== principal.userId)
-      throw kernelErrors.forbidden("只有制品所有者可以归档该制品");
+      throw kernelErrors.forbidden("只有视图所有者可以归档该视图");
     const at = this.now().toISOString();
     this.db
       .prepare(

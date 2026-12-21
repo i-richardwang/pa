@@ -6,14 +6,6 @@ import type {
   WorkspaceSource,
 } from "@pa/kernel/protocol";
 
-const ORG_HIERARCHY = [
-  "organization_name",
-  "department_t1_name",
-  "department_t2_name",
-  "department_t3_name",
-  "department_name",
-] as const;
-
 export { cardSourceIds, dimensionsForCard } from "@pa/kernel/protocol";
 export type DrillTargetDimension = {
   columnKey: string;
@@ -21,23 +13,22 @@ export type DrillTargetDimension = {
   nextTitle: string;
 };
 
-/**
- * Resolves the next finer org-hierarchy dimension available for one-click org drill-down
- * (e.g. `organization_name` -> `department_t1_name` or `department_name`).
- */
 export function nextDrillDimension(
   currentGroupBy: readonly string[],
   available: readonly CrystalDimensionOption[],
+  sources: readonly Pick<WorkspaceSource, "org_hierarchy">[] = [],
 ): DrillTargetDimension | undefined {
+  const hierarchy =
+    sources.map((s) => s.org_hierarchy ?? []).sort((a, b) => b.length - a.length)[0] ?? [];
   const availableMap = new Map(available.map((d) => [d.key, d]));
   const hierarchyIndices = currentGroupBy
-    .map((key) => ORG_HIERARCHY.indexOf(key as (typeof ORG_HIERARCHY)[number]))
+    .map((key) => hierarchy.indexOf(key))
     .filter((idx) => idx >= 0);
   if (hierarchyIndices.length === 0) return undefined;
   const deepest = Math.max(...hierarchyIndices);
-  const columnKey = ORG_HIERARCHY[deepest]!;
-  for (let i = deepest + 1; i < ORG_HIERARCHY.length; i++) {
-    const candidateKey = ORG_HIERARCHY[i]!;
+  const columnKey = hierarchy[deepest]!;
+  for (let i = deepest + 1; i < hierarchy.length; i++) {
+    const candidateKey = hierarchy[i]!;
     if (currentGroupBy.includes(candidateKey)) continue;
     const found = availableMap.get(candidateKey);
     if (found) return { columnKey, nextKey: found.key, nextTitle: found.title };
@@ -79,7 +70,7 @@ export function upsertViewFilter(
   column: string,
   values: readonly Scalar[],
 ): ViewFilter[] {
-  const rest = existing.filter((f) => f.column !== column);
+  const rest = existing.filter((f) => f.column !== column || (f.op !== "eq" && f.op !== "in"));
   if (values.length === 0) return rest;
   if (values.length === 1) return [...rest, { column, op: "eq", value: values[0]! }];
   return [...rest, { column, op: "in", values: [...values] }];

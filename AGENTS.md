@@ -5,15 +5,21 @@ PA 是人员分析语义服务。公开仓库只维护通用产品核心与 `dem
 ## 架构边界
 
 - 内嵌 DuckDB 直读单张宽事实表。跨事实指标先按正式指标依赖图分别聚合，再对齐维度键并重算。
-- 唯一语义内核在 `packages/kernel`，浏览器共享类型只从 `@pa/kernel/protocol` 导出，须能在浏览器运行。数据源、官方积木、组织映射与敏感域来自 `demo/` 形态的纯声明语义包，加载时严格校验依赖和引用。包内路径必须留在包目录。
-- 数据发布按版本写入，原子切换 `current`。读者绑定到一次解析得到的不可变目录。
+- 唯一语义内核在 `packages/kernel`，浏览器共享类型只从 `@pa/kernel/protocol` 导出，须能在浏览器运行。数据源、官方指标、视图、组织映射与敏感域来自 `demo/` 形态的纯声明语义包，加载时严格校验依赖和引用。包内路径必须留在包目录。
+- 数据发布按 Manifest v3 写入不可变版本目录，校验文件 SHA-256 后原子切换 `current`。读者绑定到一次解析得到的不可变目录。
 - 组织范围与敏感域按查看者权限裁剪。实名明细只供受控单元格投影，禁止用于普通分组、缓存或持久化。
 - MCP（`/mcp`）与 Web 智能体（`/api/agent/stream`）共用同一组内核模型工具与指令，没有额外特权。实名明细下钻只走控制台 App RPC，禁止进入智能体会话或模型上下文。语义查询不开放 SQL。
+
+## 产品与持久化
+
+- 指标负责计算，视图负责指标组合与查询条件，看板只编排已存视图和 Markdown。动态追踪和定格快照由口径、数据版本、观察时钟三项策略共同确定。
+- `server/src/kernel` 负责服务编排。Web Server Functions 统一解析主体、校验输入并返回可传输结构。工具名称、权限和参数以 `server/src/kernel/tools.ts` 为准。
+- 已发布 SQLite 迁移保持不可变。新增持久化需求使用顺序迁移。看板更新须保留不可用引用，定稿与升级不得悄然改变其他看板的锁定版本。
 
 ## 开发与校验
 
 - TypeScript 使用 Bun 开发和构建，生产运行时为 Node 24。Python 脚本声明 PEP 723 依赖，通过 `uv run` 执行。
 - 语义成员、数据字段与领域源码路径使用 ASCII snake_case。React 组件使用 PascalCase。
-- 共享色值维护在 `packages/result-view/src/tokens.css` 与 `design_tokens.ts`。React effect 依赖使用稳定引用或原始值。改动交互后通过真实浏览器验证。
-- 在仓库根目录运行 `bun run check`。变更语义包或数据生成器后，再用真实生成的 Demo Parquet 运行 `bun run validate-package demo --data-dir data/demo_semantic_data`。
+- 共享色值维护在 `packages/result-view/src/tokens.css` 与 `design_tokens.ts`。React effect 依赖使用稳定引用或原始值。改动交互后在构建完成时运行 `bun run test:e2e` 通过真实浏览器验证。
+- 在仓库根目录运行 `bun run check`。变更语义包或数据生成器后，再用真实生成的 Demo Parquet 运行 `bun run validate-package demo --data-dir data/demo_semantic_data`，并用 `node server/dist/cli/validate_package.js demo --data-dir data/demo_semantic_data` 对照结果。
 - 不修改或复制用户数据，不提交本机配置、密钥、数据库、Parquet、真实查询结果或未经审核的截图。注释与变更清理遵循[代码质量标准](docs/code_quality_standard.md)。

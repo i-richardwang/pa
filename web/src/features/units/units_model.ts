@@ -1,5 +1,7 @@
+import { resolveDimensionTitle } from "#/features/studio/dimension_catalog";
 import { classifyPinIntent, type SaveIntent } from "@pa/kernel/protocol";
 import type {
+  ParamDef,
   ArtifactView,
   CertifiedUnitView,
   OfficialViewSummary,
@@ -7,9 +9,11 @@ import type {
 } from "@pa/kernel/protocol";
 
 export const UNITS_TABS = [
-  { value: "certified", label: "官方指标" },
   { value: "views", label: "官方视图" },
+  { value: "certified", label: "官方指标" },
+  { value: "personal", label: "我的指标" },
   { value: "artifacts", label: "已存视图" },
+  { value: "terms", label: "业务术语" },
   { value: "sources", label: "数据源" },
 ] as const;
 
@@ -146,4 +150,37 @@ export function artifactHasDrift(artifact: ArtifactView): boolean {
     drift.vintage.status === "drifted" ||
     drift.closure?.status === "drifted"
   );
+}
+
+export type UnitsNavigation = {
+  runUnit: (unitId: string) => void;
+  runView: (viewId: string) => void;
+  composeMetrics: (unitIds: string[]) => void;
+  forkUnit: (unitId: string) => void;
+  openArtifact: (artifactId: string) => void;
+  openBoard?: (boardId: string) => void;
+};
+
+export function formatParamDefault(
+  param: ParamDef,
+  sources: readonly WorkspaceSource[],
+  value: unknown = param.default,
+): string {
+  if (value === undefined) return "必填";
+  if (value === null) return "空";
+  if (typeof value === "boolean") return value ? "是" : "否";
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "整体";
+    if (param.type === "dimensions") {
+      return value.map((v) => resolveDimensionTitle(String(v), sources)).join(" × ");
+    }
+    return value.join("、");
+  }
+  return String(value);
+}
+
+export function formatParamSummary(param: ParamDef, sources: readonly WorkspaceSource[]): string {
+  return param.default !== undefined
+    ? `${param.title}：${formatParamDefault(param, sources)}`
+    : param.title;
 }

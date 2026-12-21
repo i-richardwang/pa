@@ -93,6 +93,17 @@ export function visibleSources(
             ...(c.ordered_values && { ordered_values: c.ordered_values }),
             ...(c.identity && { identity: c.identity.class }),
           })),
+        sensitivity_titles: [
+          ...new Set([...p.sensitivity, ...Object.values(p.columns).flatMap((c) => c.sensitivity)]),
+        ]
+          .filter((id) => granted.has(id))
+          .map((id) => ctx.policy.sensitivity_domains?.[id]?.title ?? id),
+        withheld_reasons: Object.fromEntries(
+          withheld.map(([name]) => [
+            name,
+            p.columns[name]?.pii ? "实名字段，仅限受控明细" : "未获敏感域授权",
+          ]),
+        ),
         withheld_columns: withheld.map(([name]) => name),
       };
     },
@@ -249,7 +260,9 @@ export async function browse(
   const metricKeys = (u: { primary_measure?: string }) =>
     u.primary_measure ? [u.primary_measure] : [];
   const personal_metrics = select(
-    ctx.registry.listSpace("personal").filter((u) => readable(ctx, u)),
+    ctx.registry
+      .listSpace("personal")
+      .filter((u) => !ctx.isArchivedPersonal?.(u.id) && readable(ctx, u)),
     metricKeys,
     true,
   ).map((u) => ({ ...metricIndexItem(u), status: u.status }));

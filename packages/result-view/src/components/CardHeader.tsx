@@ -103,8 +103,8 @@ export function GovernanceStrip({
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {!compact && (
-        <span className={pill}>
-          数据水位：{cellLabel(watermarks.join("；"))} · 版本 {payload.publication_version}
+        <span className={pill} title={`数据版本 ${payload.publication_version}`}>
+          数据水位：{cellLabel(watermarks.join("；"))}
         </span>
       )}
       {suppressed > 0 && (

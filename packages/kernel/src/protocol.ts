@@ -25,3 +25,4 @@ export type * from "./hybrid.ts";
 export type * from "./instructions.ts";
 export * from "./platform.ts";
 export * from "./console.ts";
+export { encodeCsv } from "./csv.ts";

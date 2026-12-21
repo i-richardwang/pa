@@ -1,3 +1,4 @@
+import { TIME_GRAIN_LABELS } from "#/lib/governance";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactElement } from "react";
@@ -43,6 +44,23 @@ export function GovernancePanel(): ReactElement {
 
   return (
     <div className="flex flex-col gap-5">
+      {info.health && (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {Object.entries({
+            官方指标: info.health.metrics,
+            官方视图: info.health.views,
+            回归断言: info.health.assertions,
+            隔离异常单元: info.health.quarantined,
+          }).map(([label, n]) => (
+            <Card key={label}>
+              <CardHeader className="p-4">
+                <CardDescription>{label}</CardDescription>
+                <CardTitle className="font-medium text-2xl tabular-nums">{n}</CardTitle>
+              </CardHeader>
+            </Card>
+          ))}
+        </div>
+      )}
       <div className="grid gap-3 sm:grid-cols-3">
         <Card>
           <CardHeader className="p-4">
@@ -86,6 +104,9 @@ export function GovernancePanel(): ReactElement {
                 <TableHead>数据源</TableHead>
                 <TableHead>隐私层级</TableHead>
                 <TableHead>时间粒度</TableHead>
+                <TableHead>匿名阈值</TableHead>
+                <TableHead>安全切片</TableHead>
+                <TableHead>敏感域</TableHead>
                 <TableHead className="text-right">水位</TableHead>
               </TableRow>
             </TableHeader>
@@ -100,8 +121,25 @@ export function GovernancePanel(): ReactElement {
                         <span className="font-mono text-secondary text-2xs">{id}</span>
                       </div>
                     </TableCell>
-                    <TableCell>{source ? <Badge>{source.privacy_tier}</Badge> : "—"}</TableCell>
-                    <TableCell className="text-secondary">{source?.time_grain ?? "—"}</TableCell>
+                    <TableCell>
+                      {source ? (
+                        <Badge>
+                          {source.privacy_tier === "strict_anonymous" ? "强匿名" : "标准"}
+                        </Badge>
+                      ) : (
+                        "—"
+                      )}
+                    </TableCell>
+                    <TableCell className="text-secondary">
+                      {TIME_GRAIN_LABELS[source?.time_grain ?? ""] ?? "—"}
+                    </TableCell>
+                    <TableCell>{source?.k_anonymity ?? "—"}</TableCell>
+                    <TableCell className="max-w-60 whitespace-normal">
+                      {source?.safe_slice_dimensions
+                        ?.map((k) => source.columns.find((c) => c.name === k)?.title ?? k)
+                        .join("、") || "—"}
+                    </TableCell>
+                    <TableCell>{source?.sensitivity_titles?.join("、") || "—"}</TableCell>
                     <TableCell className="text-right font-mono tabular-nums">{watermark}</TableCell>
                   </TableRow>
                 );

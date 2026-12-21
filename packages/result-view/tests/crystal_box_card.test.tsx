@@ -684,7 +684,7 @@ test("派生卡片可对比官方基线：加载、差值面板（比率用百�
   ).not.toContain("对比官方基线");
 });
 
-test("让 Agent 调整回传紧凑结构句柄，导出 CSV 触发回调", async () => {
+test("让 AI 助手调整回传紧凑结构句柄，导出 CSV 触发回调", async () => {
   const handoffs: CrystalAgentHandoff[] = [];
   let exports = 0;
   const { container } = render(
@@ -695,7 +695,7 @@ test("让 Agent 调整回传紧凑结构句柄，导出 CSV 触发回调", async
     />,
   );
   await act(() => {
-    fireEvent.click(button(container, "让 Agent 调整"));
+    fireEvent.click(button(container, "让 AI 助手调整"));
   });
   await act(() => {
     fireEvent.click(button(container, "导出 CSV"));
@@ -731,7 +731,7 @@ test("重算中保留原图表并禁用操作，操作失败以可关闭提示�
   expect(container.querySelector("article")?.getAttribute("aria-busy")).toBe("true");
   expect(container.querySelector('[data-stage="chart"]')).not.toBeNull();
   expect(container.textContent).toContain("正在重算…");
-  for (const text of ["近 6 月趋势", "职级", "导出 CSV", "让 Agent 调整"])
+  for (const text of ["近 6 月趋势", "职级", "导出 CSV", "让 AI 助手调整"])
     expect(button(container, text).hasAttribute("disabled")).toBe(true);
   expect(container.querySelector('[role="alert"]')?.textContent).toContain(
     "当前账号无权查看该组织",

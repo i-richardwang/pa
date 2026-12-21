@@ -50,8 +50,8 @@ const tileRuns = (id: string) => [...queryKeys.boards.tiles(id), "run"] as const
  * Settles only once every board list and this board are fresh, so callers that navigate on
  * success land on current data. Tile results re-run only when the mutation changed their pins.
  */
-function useBoardMutation<T>(
-  run: (input: T) => Promise<{ id: string }>,
+function useBoardMutation<T, R extends { id: string }>(
+  run: (input: T) => Promise<R>,
   {
     repinsTiles,
     invalidatesArtifacts = false,

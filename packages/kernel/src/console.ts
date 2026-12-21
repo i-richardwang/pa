@@ -94,6 +94,8 @@ export interface WorkspaceSource {
   columns: WorkspaceColumn[];
   /** Columns the caller may not read: real-name or sensitive without a grant. */
   withheld_columns: string[];
+  withheld_reasons?: Record<string, string>;
+  sensitivity_titles?: string[];
 }
 
 export type OfficialViewSummary = Omit<ViewSpec, "space" | "assertions" | "invariants">;
@@ -126,6 +128,7 @@ export interface GrantableSensitivity {
 }
 
 export interface LiveGovernanceInfo {
+  health?: { metrics: number; views: number; assertions: number; quarantined: number };
   /** Only administrators receive the grant vocabulary. */
   grantable_sensitivities: GrantableSensitivity[];
   sensitivity_domain_meta?: GovernancePolicy["sensitivity_domains"];
@@ -213,6 +216,7 @@ export interface BoardSummary {
   owner: "self" | "shared";
   archived: boolean;
   tile_count: number;
+  composition?: { id: string; kind: "markdown" | "artifact"; layout: TileLayout }[];
   /** Some artifact tile's logic, closure or vintage pin lags its upstream. */
   has_drift: boolean;
   created_at: string;

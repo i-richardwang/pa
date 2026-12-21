@@ -13,7 +13,9 @@ import {
   parseMetricsParam,
   resolvedPinsBadge,
   saveArtifactInput,
-  suggestAssertion,
+  assertionOptions,
+  liftOptions,
+  suggestUnitId,
   suggestTileSize,
   turnsFromSession,
   userTurn,
@@ -247,8 +249,15 @@ describe("studio_model", () => {
     expect(crystallizeAssistPrompt(payload)).toContain("certify_metric");
   });
 
-  test("suggestAssertion 跳过被抑制单元格并以时点与维度定位行", () => {
-    expect(suggestAssertion(payload)).toEqual({
+  test("合成视图与外部非法标识都生成可用的业务标识", () => {
+    for (const unit_id of ["view_deadbeef", "VIEW_DEADBEEF", "42/样例-ID"]) {
+      const suggestion = suggestUnitId({ ...payload, unit_id });
+      expect(suggestion).toMatch(/^[a-z][a-z0-9_]*$/);
+      expect(suggestion).not.toMatch(/^view_[0-9a-f]{8}$/);
+    }
+  });
+  test("assertionOptions 跳过被抑制单元格并以时点与维度定位行", () => {
+    expect(assertionOptions(payload)[0]).toEqual({
       id: "headcount_baseline",
       description: "人数与认证时的取值一致",
       column: "headcount",
@@ -381,4 +390,32 @@ describe("studio_model", () => {
       ]).ok,
     ).toBe(false);
   });
+});
+
+test("提参候选按节点去重并跳过列名、标题和参数引用", () => {
+  const fields = liftOptions({
+    ...payload,
+    hybrid_unit: {
+      ...payload.hybrid_unit,
+      steps: [
+        {
+          id: "filter_1",
+          label: "筛选 2026",
+          op: "filter",
+          from: "base",
+          where: "city = '上海' or city = '上海'",
+        },
+        {
+          id: "filter_2",
+          op: "filter",
+          from: "filter_1",
+          where: "age >= 30 and p2 = param(level)",
+        },
+      ],
+    },
+  });
+  expect(fields.map((f) => [f.nodeIdsText, f.valueText, f.type])).toEqual([
+    ["filter_1", "上海", "string"],
+    ["filter_2", "30", "number"],
+  ]);
 });

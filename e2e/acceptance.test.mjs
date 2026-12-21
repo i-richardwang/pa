@@ -214,7 +214,7 @@ async function verifyUnitsStudioAndDrilldown(page) {
   await page.waitForURL(
     (url) => url.pathname === "/studio" && url.searchParams.get("unit") === "active_headcount",
   );
-  const stage = page.getByRole("main", { name: "卡片舞台" });
+  const stage = page.getByRole("region", { name: "探索结果" });
   const card = readyCard(stage);
   await card.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
   await card.locator('[data-trust="certified"]').waitFor();
@@ -249,6 +249,16 @@ async function verifyUnitsStudioAndDrilldown(page) {
     "Drilldown sheet must render employee rows",
   );
   await sheet.getByText(/共 \d+ 条/).waitFor();
+  await sheet.getByText(/本次查阅已记入/).waitFor();
+  await sheet.locator("thead button").first().click();
+  await sheet.locator('th[aria-sort="ascending"]').waitFor();
+  await sheet.getByLabel("跳至页码").fill("2");
+  await button(sheet, "跳转").click();
+  await button(sheet, "上一页").waitFor();
+  await sheet.getByLabel("搜索明细").fill("no-such-record-00000");
+  await sheet.getByText("该单元格没有可查看的记录").waitFor();
+  await sheet.getByLabel("搜索明细").clear();
+  await sheet.locator("tbody tr").first().waitFor();
   await page.keyboard.press("Escape");
   await sheet.waitFor({ state: "hidden" });
 
@@ -296,11 +306,11 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   assert.equal(anonymous.status, 401);
 
   await page.goto("/studio");
-  const chat = page.getByRole("region", { name: "智能体对话" });
-  const stage = page.getByRole("main", { name: "卡片舞台" });
+  const chat = page.getByRole("region", { name: "AI 对话" });
+  const stage = page.getByRole("region", { name: "探索结果" });
   await chat.waitFor();
 
-  await chat.getByLabel("向智能体提问").fill("请帮我查看上海在职人数并与官方口径对比");
+  await chat.getByLabel("向 AI 助手提问").fill("请帮我查看上海在职人数并与官方口径对比");
   await button(chat, "发送").click();
 
   await chat.getByText(agentAnswerText).waitFor();
@@ -324,10 +334,10 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   // then expand technical publishing settings to customize snake_case ID and publish under a domain.
   await button(stage, "沉淀为官方指标").click();
   const assistDialog = page.getByRole("dialog", { name: "沉淀为官方指标" });
-  await button(assistDialog, "让 AI 辅助起草").click();
+  await button(assistDialog, "让 AI 助手辅助起草").click();
   await assistDialog.waitFor({ state: "hidden" });
   assert.ok(
-    (await chat.getByLabel("向智能体提问").inputValue()).includes("沉淀为官方指标"),
+    (await chat.getByLabel("向 AI 助手提问").inputValue()).includes("沉淀为官方指标"),
     "AI assist must close modal and prefill the Studio chat composer",
   );
 
@@ -337,7 +347,12 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   await crystDialog.getByLabel("所属业务域").fill("区域专题");
   await crystDialog.getByLabel("口径说明（可选）").fill("基于官方在职人数派生的上海地区在职人数");
   await crystDialog.getByRole("button", { name: /发布标识与高级设置/ }).click();
-  await crystDialog.getByLabel("指标标识（小写 snake_case）").fill(crystallizedUnitId);
+  const idField = crystDialog.getByLabel("指标标识（小写 snake_case）");
+  await idField.fill("view_1234abcd");
+  assert.ok(await button(crystDialog, "认证并发布").isDisabled());
+  await crystDialog.getByRole("button", { name: /采用建议/ }).click();
+  assert.doesNotMatch(await idField.inputValue(), /^view_[0-9a-f]{8}$/);
+  await idField.fill(crystallizedUnitId);
   await button(crystDialog, "认证并发布").click();
   await crystDialog.waitFor({ state: "hidden" });
 
@@ -353,15 +368,17 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   await techToggle.click();
   assert.equal(await techToggle.getAttribute("aria-expanded"), "true");
 
+  await page.locator('svg[aria-label="指标血缘图"]').waitFor();
+  await page.keyboard.press("Escape");
   await button(page, "区域专题").click();
   const newUnitRow = page.getByRole("row").filter({ hasText: crystallizedUnitTitle });
   await newUnitRow.waitFor();
-  await newUnitRow.getByText(`${crystallizedUnitId}@1.0.0`).waitFor();
+  await newUnitRow.getByText(`${crystallizedUnitId}@1`).waitFor();
 }
 
 async function verifyDeterministicCapsulesAndTrend(page, mockLlm) {
   const callsBefore = mockLlm.getRequestCount();
-  const stage = page.getByRole("main", { name: "卡片舞台" });
+  const stage = page.getByRole("region", { name: "探索结果" });
 
   // 1. Parameter capsule edit on new_hire_90d_attrition: 2025 -> 2026 triggers right-censoring pill.
   await page.goto("/studio?unit=new_hire_90d_attrition");
@@ -417,9 +434,9 @@ async function verifyDeterministicCapsulesAndTrend(page, mockLlm) {
   );
 }
 
-async function verifyStep2ViewExplorerAndInteractiveControls(page, mockLlm) {
+async function verifyStudioQueryControls(page, mockLlm) {
   const callsBefore = mockLlm.getRequestCount();
-  const stage = page.getByRole("main", { name: "卡片舞台" });
+  const stage = page.getByRole("region", { name: "探索结果" });
 
   // 1. Official Views tab on /units -> launch official preset view into /studio?view=...
   await page.goto("/units?tab=views");
@@ -468,6 +485,7 @@ async function verifyStep2ViewExplorerAndInteractiveControls(page, mockLlm) {
     .getByRole("button", { name: /分组维度.*事业部（一级组织）/ })
     .waitFor();
 
+  await stage.locator('[data-stage="matrix"]').waitFor({ state: "detached" });
   const scopeBar = stage.getByRole("region", { name: "探索筛选栏" });
   await button(scopeBar, "添加筛选").click();
   const filterPopup = page.getByText("选择要筛选的维度").locator("..");
@@ -510,26 +528,72 @@ async function verifyStep2ViewExplorerAndInteractiveControls(page, mockLlm) {
     .first()
     .waitFor();
 
+  assert.equal(await page.getByRole("main").count(), 1);
+  await stage.getByLabel("对比模式").click();
+  await page.getByRole("option", { name: "同比", exact: true }).click();
+  await stage.getByLabel("对比模式").filter({ hasText: "同比" }).waitFor();
+  await button(stage, "排序与 Top N").click();
+  await page.getByLabel("排序列").click();
+  await page
+    .getByRole("option", { name: /在职人数/ })
+    .first()
+    .click();
+  await page.getByLabel("前 N 项").fill("2");
+  await button(page, "应用排序").click();
+  await button(stage, "排序与 Top N · 前 2").waitFor();
+  await page.waitForURL((url) => url.searchParams.has("run"));
+  await button(page, "后退").click();
+  await button(stage, "排序与 Top N").waitFor();
+  await button(page, "前进").click();
+  await button(stage, "排序与 Top N · 前 2").waitFor();
+
   // 7. Multi-metric composition in Studio catalog (available alongside Agent chat!).
   const catalog = page.getByRole("region", { name: "指标与视图目录" });
-  await catalog.getByRole("tab", { name: /原子指标/ }).click();
+  await catalog.getByRole("tab", { name: /^指标/ }).click();
+  await catalog.getByRole("heading", { name: "我的指标" }).waitFor();
   await catalog.getByRole("checkbox", { name: "勾选组合指标 在职人数", exact: true }).click();
   await catalog.getByRole("checkbox", { name: "勾选组合指标 在职 FTE", exact: true }).click();
   await button(catalog, "组合查看（2 项）").click();
   const composedCard = readyCard(stage);
   await composedCard.getByRole("heading", { name: /在职人数、在职 FTE/ }).waitFor();
   await composedCard.locator('[data-trust="certified"]').waitFor();
+  await button(stage, "增减指标").click();
+  await page.getByLabel("移除指标").last().click();
+  await button(page, "更新指标").click();
+  await composedCard.getByRole("heading", { name: "在职人数", exact: true }).waitFor();
+  await button(scopeBar, "添加筛选").click();
+  await filterPopup.getByRole("button", { name: "年龄", exact: true }).click();
+  await page.getByLabel("筛选方式").click();
+  await page.getByRole("option", { name: "大于等于", exact: true }).click();
+  await page.getByLabel("数值边界").fill("30");
+  await button(page, "应用筛选").click();
+  await stage.locator('[data-filter-chip="age"]').waitFor();
+  await button(scopeBar, "添加筛选").click();
+  await filterPopup.getByRole("button", { name: "年龄", exact: true }).click();
+  await page.getByLabel("筛选方式").click();
+  await page.getByRole("option", { name: "排除", exact: true }).click();
+  await page.getByLabel("数值列表").fill("33,34");
+  await button(page, "应用筛选").click();
+  await stage.locator('[data-filter-chip="age"]').nth(1).waitFor();
+  await button(scopeBar, "移除筛选 年龄").last().click();
+  await stage.locator('[data-filter-chip="age"]').nth(1).waitFor({ state: "detached" });
+  assert.match(await stage.locator('[data-filter-chip="age"]').innerText(), /30/);
+  await button(stage, "让 AI 助手调整").click();
+  await page.getByText("当前视图上下文", { exact: true }).waitFor();
+  await button(page, "移除卡片上下文").click();
+  await button(page, "恢复当前视图上下文").click();
+  await button(page, "移除卡片上下文").waitFor();
 
   assert.equal(
     mockLlm.getRequestCount(),
     callsBefore,
-    "Step 2 view launch, Chinese dimension switch, 2D matrix, filters, org drilldown and multi-metric compose must execute with zero LLM calls",
+    "探索重算、对比、历史切换与指标组合不应调用模型",
   );
 }
 
 async function verifyPalette(page, dashboardTitle, dashboardId) {
   await page.goto("/studio");
-  await page.getByRole("main", { name: "卡片舞台" }).waitFor();
+  await page.getByRole("region", { name: "探索结果" }).waitFor();
   await page.keyboard.press("ControlOrMeta+k");
   const search = page.getByRole("combobox", { name: "全局搜索" });
   await search.fill(dashboardTitle.slice(0, 6));
@@ -605,7 +669,7 @@ async function verifyConsent(page, base) {
 
 async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await page.goto("/boards");
-  await page.getByRole("link", { name: dashboard.title }).waitFor();
+  await page.getByRole("link", { name: dashboard.title }).first().waitFor();
   await page.getByRole("link", { name: report.title }).waitFor();
 
   await page.getByRole("link", { name: dashboard.title }).click();
@@ -636,6 +700,55 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
     await page.getByRole("switch", { name: "预览最新数据" }).count(),
     0,
     "Live operating board without drift must not show a redundant latest-preview switch",
+  );
+
+  assert.equal(
+    await page
+      .locator("[data-board-grid]")
+      .evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(" ").length),
+    12,
+  );
+  await page.getByRole("switch", { name: "同比" }).click();
+  await page.waitForURL((url) => url.searchParams.get("compare") === "yoy");
+  await readyCard(tile).waitFor();
+  await button(page, "演示模式").click();
+  await button(page, "退出演示 · Esc").waitFor();
+  await page.keyboard.press("Escape");
+  await button(page, "演示模式").waitFor();
+  await page.getByRole("switch", { name: "同比" }).click();
+  await page.waitForURL((url) => !url.searchParams.has("compare"));
+
+  await button(page, "默认时点").click();
+  const month = page.getByRole("dialog", { name: "观察月份" });
+  await month.getByRole("textbox").fill("2026-10");
+  await page.waitForURL((url) => url.searchParams.get("month") === "2026-10");
+  await page.keyboard.press("Escape");
+  await tile.getByText("观察时点 2026-10", { exact: true }).waitFor();
+  await page
+    .getByRole("region", { name: "近 12 个月人员流动" })
+    .getByText(/2025-11.*2026-10/)
+    .first()
+    .waitFor();
+  await button(page, "重置").click();
+  await page.waitForURL((url) => !url.searchParams.has("month"));
+
+  const drag = tile.getByRole("button", { name: "拖动 各组织在职人数" });
+  const before = await tile.evaluate((el) => getComputedStyle(el).gridColumn);
+  const handle = await drag.boundingBox();
+  assert.ok(handle);
+  await page.mouse.move(handle.x + 3, handle.y + 3);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + 120, handle.y + 3, { steps: 5 });
+  await page.locator("[data-board-grid] > .border-dashed").waitFor();
+  await page.mouse.up();
+  await button(page, "撤销").waitFor();
+  assert.notEqual(await tile.evaluate((el) => getComputedStyle(el).gridColumn), before);
+  await button(page, "撤销").click();
+  await page.waitForFunction(
+    ({ before }) =>
+      getComputedStyle(document.querySelector('section[aria-label="各组织在职人数"]'))
+        .gridColumn === before,
+    { before },
   );
 
   // Board settings dialog updates board description cleanly.
@@ -677,7 +790,7 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   // Exercise 1-click Pin to Board from Studio directly onto the dashboard, then reorder the tile.
   const pinnedTitle = "验收直钉视图 · 在职人数";
   await page.goto("/studio?unit=active_headcount");
-  const studioStage = page.getByRole("main", { name: "卡片舞台" });
+  const studioStage = page.getByRole("region", { name: "探索结果" });
   await readyCard(studioStage).waitFor();
   await button(studioStage, "添加到看板").click();
   const pinDialog = page.getByRole("dialog", { name: "添加到看板" });
@@ -793,7 +906,11 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
 
   await button(page, "冻结为汇报").click();
   const freezeDialog = page.getByRole("dialog", { name: "冻结为定稿汇报", exact: true });
+  assert.ok(
+    await freezeDialog.getByRole("radio", { name: "另存为定稿汇报副本（推荐）" }).isChecked(),
+  );
   await button(freezeDialog, "冻结").click();
+  await page.waitForURL((url) => url.pathname !== freezeBoardUrl);
   await freezeDialog.waitFor({ state: "hidden" });
   await page.getByText("定稿汇报").first().waitFor();
   assert.equal(await button(page, "冻结为汇报").count(), 0);
@@ -819,11 +936,15 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
   await page.goto(freezeBoardUrl);
   await button(page, "归档").click();
   await page.waitForURL("/boards");
-  await page.getByRole("link", { name: dashboard.title }).waitFor();
-  assert.equal(await page.getByRole("link", { name: "验收冻结画布" }).count(), 0);
+  await page.getByRole("link", { name: dashboard.title }).first().waitFor();
+  assert.equal(await page.getByRole("link", { name: "验收冻结画布", exact: true }).count(), 0);
 }
 
 async function verifyAdminAndViewer(admin, viewer, boardPath) {
+  await admin.goto("/units?tab=views");
+  for (const name of ["官方视图", "官方指标", "我的指标", "已存视图", "业务术语", "数据源"]) {
+    await admin.getByRole("tab", { name: new RegExp(name) }).click();
+  }
   await admin.goto("/admin?tab=users");
   await admin.getByText(adminEmail).waitFor();
 
@@ -871,12 +992,10 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
   await admin.goto("/admin?tab=governance");
   await admin.getByRole("heading", { name: "数据源水位" }).waitFor();
   await admin.getByText("员工月末快照").first().waitFor();
+  await admin.getByText("隔离异常单元").waitFor();
 
   await admin.goto("/admin?tab=terms");
   await admin.getByText("月末在职人数").first().waitFor();
-
-  await admin.goto("/admin?tab=feedback");
-  await admin.getByRole("tablist", { name: "系统管理模块" }).waitFor();
 
   await admin.goto("/admin?tab=audit");
   await admin.getByRole("heading", { name: "调用明细" }).waitFor();
@@ -885,6 +1004,13 @@ async function verifyAdminAndViewer(admin, viewer, boardPath) {
     .first()
     .waitFor();
 
+  const auditCsv = admin.waitForEvent("download");
+  await button(admin, "导出当前审计明细 CSV").click();
+  assert.match((await auditCsv).suggestedFilename(), /csv$/);
+  await admin.goto("/units?tab=views");
+  for (const name of ["官方视图", "官方指标", "我的指标", "已存视图", "业务术语", "数据源"]) {
+    await admin.getByRole("tab", { name: new RegExp(name) }).click();
+  }
   await admin.goto("/admin?tab=users");
   const viewerRow = admin.getByRole("row").filter({ hasText: viewerEmail });
   await viewerRow.getByRole("button", { name: /成员操作/ }).click();
@@ -1526,23 +1652,19 @@ async function main() {
 
     await login(admin, "/units", adminEmail);
     await verifyUnitsStudioAndDrilldown(admin);
-    console.log(
-      "✓ 积木库 → 工作台: certified run, CSV export, mandatory real-name drilldown & 3-pin save",
-    );
+    console.log("✓ 指标字典与探索 · 官方指标、CSV 导出、实名明细搜索排序与定格快照");
 
     await verifyAgentDefinitionBaselineAndCrystallize(admin, baseURL);
-    console.log(
-      "✓ Web Agent SSE → define_metric → query → baseline delta comparison → crystallize → /units",
-    );
+    console.log("✓ AI 对话 · 派生分析、基线对比、认证和指标血缘");
 
     await verifyDeterministicCapsulesAndTrend(admin, mockLlm);
     console.log(
       "✓ Deterministic parameter capsule (right-censoring) + 6-month trend ECharts (0 LLM)",
     );
 
-    await verifyStep2ViewExplorerAndInteractiveControls(admin, mockLlm);
+    await verifyStudioQueryControls(admin, mockLlm);
     console.log(
-      "✓ Step 2 UX: official views, Chinese dimension picker, 2D matrix, governed filter, org drilldown & multi-metric compose (0 LLM)",
+      "✓ 探索 · 二维交叉、同列多条件、组织下钻、同比、排序、历史切换、增减指标和上下文恢复",
     );
 
     await verifyPalette(admin, dashboard.title, dashboard.id);
@@ -1552,15 +1674,11 @@ async function main() {
     console.log("✓ Server-verified OAuth consent with client_id & redirect_uri");
 
     await verifyBoardsAndFreezeCow(admin, dashboard, report);
-    console.log(
-      "✓ 画布: viewport, safe Markdown, report locked-card guard & copy-on-write freezeAsReport isolation",
-    );
+    console.log("✓ 看板 · 12 列拖放与撤销、趋势平移、同比、演示、Markdown、定稿副本与版本隔离");
 
     const boardPath = `/boards/${dashboard.id}`;
     await verifyAdminAndViewer(admin, viewer, boardPath);
-    console.log(
-      "✓ 系统管理: self-protection, allowDrilldown role gating, governance, terms, audit, scoped viewer & live ban",
-    );
+    console.log("✓ 系统管理 · 角色权限、治理与发布、业务术语、审计 CSV 和访问控制");
 
     await verifyMcpAndWidget(
       admin,

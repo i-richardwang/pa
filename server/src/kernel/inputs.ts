@@ -68,7 +68,7 @@ export const liftParamInput = z.strictObject({
 const crystallizeFields = z.strictObject({
   run_id: z.string().min(1).optional(),
   query: jsonish.optional(),
-  id: ident,
+  id: ident.refine((id) => !/^view_[0-9a-f]{8}$/.test(id), "请使用业务指标标识"),
   primary_measure: ident.optional(),
   title: z.string().min(1).max(200),
   domain: DomainSchema.optional(),

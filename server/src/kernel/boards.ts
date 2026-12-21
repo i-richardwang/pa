@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
   type ArtifactDrift,
+  shiftDate,
+  pointToDate,
+  type ClockPin,
   type ArtifactView,
   type BoardPreset,
   type BoardSummary,
@@ -67,6 +70,7 @@ export const boardCreateInput = z.strictObject({
 /** `tiles` replaces the whole layout; a tile keeps its identity by passing its existing `id`. */
 export const boardUpdateInput = z.strictObject({
   revision: z.int().positive().optional(),
+  clear_unavailable: z.boolean().optional(),
   title: title.optional(),
   description: z.string().max(2000).nullable().optional(),
   preset: preset.optional(),
@@ -75,6 +79,7 @@ export const boardUpdateInput = z.strictObject({
     .array(
       z.discriminatedUnion("kind", [
         z.strictObject({ id: entityId.optional(), ...artifactTile }),
+        z.strictObject({ kind: z.literal("retain"), id: entityId, layout: tileLayout }),
         z.strictObject({ id: entityId.optional(), ...markdownTile }),
       ]),
     )
@@ -101,6 +106,11 @@ export const tileRunInput = z.strictObject({
   pin_mode: z.enum(["pinned", "latest"]).default("pinned"),
   clock_override: z.enum(["fixed", "relative"]).optional(),
   clock: clockInput.optional(),
+  month: z
+    .string()
+    .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
+    .optional(),
+  compare_to: z.enum(["yoy", "mom"]).optional(),
 });
 export const tileDriftInput = z.strictObject(tileRef);
 export const tileUpgradeInput = z.strictObject({
@@ -293,10 +303,29 @@ export class KernelBoardService {
         throw kernelErrors.validation("瓦片 id 只能引用本看板已有的瓦片，新瓦片请省略 id");
       if (new Set(ids).size !== ids.length) throw kernelErrors.validation("瓦片 id 不能重复");
     }
-    if (input.tiles || nextVisibility !== board.visibility || nextPreset !== board.preset)
+    const tiles = input.tiles?.map((t): TileInput => {
+      if (t.kind !== "retain") return t;
+      const old = existing.find((o) => o.id === t.id);
+      if (old?.kind !== "artifact") throw kernelErrors.validation("保留的视图必须属于当前看板");
+      return { id: old.id, kind: "artifact", artifact_id: old.artifact_id, layout: t.layout };
+    });
+    if (tiles && !input.clear_unavailable) {
+      for (const old of existing) {
+        if (
+          old.kind !== "artifact" ||
+          tiles.some(
+            (t) => t.id === old.id && t.kind === "artifact" && t.artifact_id === old.artifact_id,
+          )
+        )
+          continue;
+        const a = this.kernel.views.findArtifact(principal, old.artifact_id);
+        if (!a || a.archived_at) throw kernelErrors.conflict("请先刷新看板，或明确清理不可用视图");
+      }
+    }
+    if (tiles || nextVisibility !== board.visibility || nextPreset !== board.preset)
       this.checkTiles(
         principal,
-        (input.tiles ?? existing).filter(
+        (tiles ?? existing).filter(
           (t) =>
             nextVisibility !== board.visibility ||
             nextPreset !== board.preset ||
@@ -326,9 +355,9 @@ export class KernelBoardService {
           input.revision ?? board.revision,
         );
       if (!updated) throw kernelErrors.conflict("看板已发生并发修改，请刷新后重试");
-      if (input.tiles) {
+      if (tiles) {
         this.db.prepare("DELETE FROM kernel_board_tile WHERE board_id = ?").run(board.id);
-        this.writeTiles(board.id, input.tiles, known, at);
+        this.writeTiles(board.id, tiles, known, at);
       }
     });
     return board.id;
@@ -459,9 +488,18 @@ export class KernelBoardService {
       artifact_id: artifact.id,
       pin_mode: input.pin_mode,
       ...(input.clock_override && { clock_override: input.clock_override }),
-      ...(input.clock !== undefined && { clock: input.clock }),
+      clock: input.month ? boardMonthClock(artifact.clock_pin, input.month) : input.clock,
     });
-    const payload = ranCard(result, "卡片无法在当前权限与治理策略下运行");
+    let payload = ranCard(result, "卡片无法在当前权限与治理策略下运行");
+    if (input.compare_to) {
+      const compared = await this.kernel.rerunCard(viewer, {
+        run_id: payload.run_id,
+        compare_to: input.compare_to,
+      });
+      if (compared.ok) payload = compared.payload;
+      else if (!compared.diagnostics.every((d) => d.code === "CLOCK_INVALID"))
+        throw kernelErrors.diagnostics("对照期不可用", compared.diagnostics);
+    }
     return {
       tile_id: tile.id,
       artifact_id: artifact.id,
@@ -622,6 +660,7 @@ export class KernelBoardService {
       owner: board.owner_id === principal.userId ? "self" : "shared",
       archived: board.archived_at !== null,
       tile_count: tiles.length,
+      composition: tiles.map((t) => ({ id: t.id, kind: t.kind, layout: t.layout })),
       has_drift: tiles.some((t) => {
         const view = t.kind === "artifact" ? artifacts.get(t.artifact_id) : undefined;
         return !!view && hasDrift(view.drift);
@@ -666,7 +705,7 @@ export class KernelBoardService {
     if (!tile) throw kernelErrors.notFound("看板视图不存在");
     if (tile.kind !== "artifact") throw kernelErrors.validation("只有视图瓦片可以运行");
     const artifact = this.kernel.views.findArtifact(principal, tile.artifact_id);
-    if (!artifact) throw kernelErrors.notFound(UNAVAILABLE_TILE);
+    if (!artifact || artifact.archived_at) throw kernelErrors.notFound(UNAVAILABLE_TILE);
     return { tile, artifact };
   }
 
@@ -752,4 +791,53 @@ export class KernelBoardService {
 
 function artifactIds(tiles: readonly TileRecord[]): string[] {
   return tiles.flatMap((t) => (t.kind === "artifact" ? [t.artifact_id] : []));
+}
+
+export function boardMonthClock(pin: ClockPin, month: string) {
+  const spec = pin.clock_spec;
+  const ordinal = (point: string) => {
+    const date = pointToDate(point);
+    return Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7));
+  };
+  const trailing =
+    pin.mode === "relative" && pin.relative?.kind === "trailing" ? pin.relative : undefined;
+  if (trailing?.unit === "year") {
+    const points: string[] = [];
+    for (let i = trailing.count - 1; i >= 0; i--)
+      points.push(shiftDate(`${month}-01`, -i * 12, "month").slice(0, 7));
+    return { kind: "series", points } as const;
+  }
+  const trailingMonths = trailing?.unit === "month" ? trailing.count : undefined;
+  if (
+    !trailingMonths &&
+    spec.kind === "series" &&
+    spec.points.length > 1 &&
+    spec.points.every((point) => /^\d{4}-\d{2}$/.test(point))
+  ) {
+    const end = Math.max(...spec.points.map(ordinal));
+    return {
+      kind: "series",
+      points: spec.points.map((point) =>
+        shiftDate(`${month}-01`, ordinal(point) - end, "month").slice(0, 7),
+      ),
+    } as const;
+  }
+  if (spec.kind === "range" && spec.grain === "week") {
+    const end = pointToDate(month);
+    return {
+      ...spec,
+      from: shiftDate(end, -7 * Math.max(0, pin.resolved_points.length - 1), "day"),
+      to: end,
+    };
+  }
+  const span =
+    trailingMonths ?? (spec.kind === "range" ? ordinal(spec.to) - ordinal(spec.from) + 1 : 0);
+  if (span > 0)
+    return {
+      kind: "range",
+      grain: spec.kind === "range" && !trailingMonths ? spec.grain : "month",
+      from: shiftDate(`${month}-01`, 1 - span, "month").slice(0, 7),
+      to: month,
+    } as const;
+  return { kind: "point", at: month } as const;
 }

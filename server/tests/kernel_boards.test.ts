@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import type { KernelRow } from "@pa/kernel";
 import type { BoardTileView } from "@pa/kernel/protocol";
-import { KernelBoardService } from "../src/kernel/boards.ts";
+import { boardMonthClock, KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import type { Principal } from "../src/platform/principal.ts";
@@ -237,6 +237,28 @@ test("shared boards hold only shared artifacts and never disclose tiles a viewer
     const tile = artifactTileOf(hidden.tiles);
     assert.equal(tile.available, false);
     assert.doesNotMatch(JSON.stringify(hidden), new RegExp(shared));
+    await rejectsWith(boards.update(admin, board.id, { tiles: [] }), 409);
+    const moved = await boards.update(admin, board.id, {
+      tiles: [{ id: tile.id, kind: "retain", layout: layout(6) }],
+    });
+    assert.equal(artifactTileOf(moved.tiles).available, false);
+    assert.deepEqual(moved.tiles[0].layout, layout(6));
+    await rejectsWith(
+      service.views.changeArtifact(admin, shared, { title: "archived", visibility: "private" }),
+      409,
+    );
+    await service.views.changeArtifact(admin, shared, { restore: true });
+    await rejectsWith(
+      service.views.changeArtifact(analystA, shared, { title: "changed", visibility: "private" }),
+      403,
+    );
+    await service.views.changeArtifact(admin, shared, { title: "updated", visibility: "private" });
+    assert.equal(artifactTileOf((await boards.get(analystA, board.id)).tiles).available, false);
+    await service.archiveArtifact(admin, shared);
+    assert.deepEqual(
+      (await boards.update(admin, board.id, { tiles: [], clear_unavailable: true })).tiles,
+      [],
+    );
   }));
 
 test("tile runs only narrow the caller's grant and leave the artifact pins unchanged", () =>
@@ -1066,3 +1088,46 @@ test("P1-1: concurrent upgradeTilePin on the same exclusive artifact rejects los
     assert.equal(merged.artifact.logic_pin.unit_version, "2");
     assert.equal(merged.artifact.vintage_pin.publication_version, VINTAGE_2);
   }));
+
+test("board viewport preserves month span across years and relative trailing counts", () => {
+  const fixed = {
+    mode: "fixed",
+    resolved_points: [],
+    clock_spec: { kind: "point", at: "2026-02" },
+  } as const;
+  const pin = { ...fixed, resolved_points: [] };
+  assert.deepEqual(boardMonthClock(pin, "2027-01"), { kind: "point", at: "2027-01" });
+  assert.deepEqual(
+    boardMonthClock(
+      { ...pin, clock_spec: { kind: "series", points: ["2025-09", "2025-11", "2025-12"] } },
+      "2027-01",
+    ),
+    { kind: "series", points: ["2026-10", "2026-12", "2027-01"] },
+  );
+  assert.deepEqual(
+    boardMonthClock(
+      {
+        ...pin,
+        clock_spec: { kind: "range", grain: "week", from: "2025-09-01", to: "2025-09-08" },
+        resolved_points: ["2025-09-01", "2025-09-08"],
+      },
+      "2027-01",
+    ),
+    { kind: "range", grain: "week", from: "2027-01-24", to: "2027-01-31" },
+  );
+  const range = { kind: "range", grain: "month", from: "2026-11", to: "2027-01" } as const;
+  assert.deepEqual(
+    boardMonthClock(
+      { ...pin, clock_spec: { ...range, from: "2026-01", to: "2026-03" } },
+      "2027-01",
+    ),
+    range,
+  );
+  assert.deepEqual(
+    boardMonthClock(
+      { ...pin, mode: "relative", relative: { kind: "trailing", unit: "month", count: 3 } },
+      "2027-01",
+    ),
+    range,
+  );
+});

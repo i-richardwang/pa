@@ -105,29 +105,3 @@
     display: none;
   }
 }
-
-/* 看板编辑态的缩放手柄与拖拽手柄（TileShell）同样在悬停时出现，粗指针设备常显。 */
-.react-grid-item > .react-resizable-handle {
-  opacity: 0;
-  transition: opacity 150ms;
-}
-
-.react-grid-item:is(:hover, :focus-within, .resizing) > .react-resizable-handle {
-  opacity: 1;
-}
-
-@media (pointer: coarse) {
-  .react-grid-item > .react-resizable-handle {
-    opacity: 1;
-  }
-}
-
-.react-grid-item > .react-resizable-handle::after {
-  border-color: var(--tertiary) !important;
-}
-
-.react-grid-item.react-grid-placeholder {
-  background: var(--blue-base);
-  opacity: 0.1;
-  border-radius: var(--radius-xl);
-}
