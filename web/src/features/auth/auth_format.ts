@@ -21,12 +21,6 @@ const OAUTH_SCOPE_TITLES: Record<string, string> = {
   email: "读取邮箱地址",
 };
 
-const SENSITIVE_SCOPE_LABELS: Record<string, string> = {
-  restricted_metrics: "受限指标",
-  restricted_detail: "实名明细",
-  restricted_perf: "绩效数据",
-};
-
 const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric",
   month: "2-digit",
@@ -92,7 +86,7 @@ export function formatDateTime(iso: string | null | undefined, emptyLabel = "—
 }
 
 export function formatSensitiveScope(scope: string): string {
-  return SENSITIVE_SCOPE_LABELS[scope] ?? scope;
+  return scope === "restricted_detail" ? "实名明细" : scope;
 }
 
 type OrgScopeSummary =

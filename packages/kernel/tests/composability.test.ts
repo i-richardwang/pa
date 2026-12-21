@@ -1,13 +1,10 @@
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
 import {
-  buildWorkspaceInstructions,
   compileHybridUnit,
   defineCatalog,
-  diffUnits,
   executeUnit,
   extractPolicy,
-  fork,
   formatHybridUnit,
   KernelError,
   logicDigest,
@@ -164,7 +161,7 @@ describe("column_sets schema composition (catalog & policy)", () => {
 });
 
 describe("ordered_values controlled vocabularies", () => {
-  test("propagates to OutputColumn, sorts SQL output in declared business order, and surfaces in instructions", async () => {
+  test("propagates to OutputColumn, sorts SQL output in declared business order, and preserves column metadata", async () => {
     const baseStaff = fx.catalog.sources.staff_snapshot!;
     // Intentionally non-alphabetical order (P7 before P5 before P6) to prove SQL follows ordered_values.
     const customOrder = ["P7", "P5", "P6", "P8", "P4"];
@@ -222,14 +219,6 @@ describe("ordered_values controlled vocabularies", () => {
     const observed = plain(res.result.rows).map((r) => r.job_level as string);
     const expected = customOrder.filter((v) => observed.includes(v));
     assert.deepEqual(observed.slice(0, expected.length), expected);
-
-    const instructions = buildWorkspaceInstructions({
-      catalog: orderedCatalog,
-      certified_units: [],
-      viewer: VIEWERS.all,
-      watermarks: fx.manifest.watermarks,
-    });
-    assert.ok(instructions.includes("可选值：P7 / P5 / P6 / P8 / P4"));
   });
 
   test("rejects ordered_values on non-string columns and duplicate entries", () => {
@@ -266,7 +255,7 @@ describe("ordered_values controlled vocabularies", () => {
       ),
       ["CATALOG_INVALID"],
     );
-    // `ColumnSpecSchema` itself rejects ordered_values on non-string columns in unused column_sets and plugins.
+    // `ColumnSpecSchema` itself rejects ordered_values on non-string columns in unused column_sets.
     assert.deepEqual(
       errorCodes(() =>
         defineCatalog({
@@ -277,30 +266,6 @@ describe("ordered_values controlled vocabularies", () => {
         }),
       ),
       ["CATALOG_INVALID"],
-    );
-    assert.deepEqual(
-      errorCodes(() =>
-        compileHybridUnit({
-          id: "plugin_ordered_num",
-          title: "插件非法有序值",
-          version: "1",
-          status: "draft",
-          space: "personal",
-          params: [],
-          steps: [
-            { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
-            { id: "a", op: "aggregate", from: "s", by: [], measures: { n: { op: "count" } } },
-            {
-              id: "p",
-              op: "transform_plugin",
-              from: "a",
-              plugin_id: "x",
-              output_schema: { n: { scalar: "number", title: "数值", ordered_values: ["a"] } },
-            },
-          ],
-        }),
-      ),
-      ["GRAPH_INVALID"],
     );
   });
 });
@@ -417,7 +382,7 @@ describe("dimensions parameter polymorphism & call composition", () => {
     return { registry, headcount, leaves, ratio, companySummary };
   }
 
-  test("serves company-wide ([]), by-org, multi-level call forwarding, static call binding, hybrid round-trip and fork", async () => {
+  test("serves company-wide ([]), by-org, multi-level call forwarding, static call binding, hybrid round-trip", async () => {
     const { registry, ratio, companySummary } = buildComposableUnits();
 
     // Hybrid round-trip stays exact.
@@ -469,16 +434,6 @@ describe("dimensions parameter polymorphism & call composition", () => {
     });
     assert.ok(staticOverall.ok, JSON.stringify(!staticOverall.ok && staticOverall.diagnostics));
     assert.deepEqual(plain(staticOverall.result.rows), plain(overall.result.rows));
-
-    // Fork with set_group_by clears group_by_param and diffUnits records the group_by change.
-    const forked = fork(
-      "hc_poly",
-      [{ kind: "set_group_by", node: "a", group_by: ["job_level"] }],
-      registry,
-      { id: "hc_by_level_fork", title: "按职级派生" },
-    );
-    const diff = diffUnits(registry.resolve("hc_poly")!, forked, registry);
-    assert.ok(diff.entries.some((e) => e.category === "group_by"));
   });
 
   test("enforces every governance axiom on columns injected via dimensions parameter", async () => {

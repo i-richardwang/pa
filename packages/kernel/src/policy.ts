@@ -107,5 +107,9 @@ export function policyMeet(a: GovernancePolicy, b: GovernancePolicy): Governance
     const met = sourceMeet(x, y);
     return sourcePolicyIssues(id, met).length === 0 ? [[id, met] as const] : [];
   });
-  return { sources: Object.fromEntries(sources) };
+  const domains = { ...a.sensitivity_domains, ...b.sensitivity_domains };
+  return {
+    ...(Object.keys(domains).length && { sensitivity_domains: domains }),
+    sources: Object.fromEntries(sources),
+  };
 }

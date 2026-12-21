@@ -717,7 +717,7 @@ test("crystallize is admin-only, lifts params and gates promotion on live assert
   }));
 
 test("artifact storage pins logic, vintage and clock independently and re-runs pinned vs latest", () =>
-  withKernel(async ({ service, publish }) => {
+  withKernel(async ({ service, publish, db }) => {
     const run = ok(await certified(service, admin));
     const saved = await service.saveArtifact(admin, {
       run_id: run.run_id,
@@ -839,7 +839,7 @@ test("artifact storage pins logic, vintage and clock independently and re-runs p
     const after = await service.listArtifacts(analystA);
     assert.deepEqual(after, []);
 
-    const forked = ok(
+    const derivedRun = ok(
       await defineAndQuery(
         service,
         admin,
@@ -851,7 +851,7 @@ test("artifact storage pins logic, vintage and clock independently and re-runs p
       ),
     );
     const sharedDerived = await service.saveArtifact(admin, {
-      run_id: forked.run_id,
+      run_id: derivedRun.run_id,
       title: "共享派生口径",
       visibility: "shared",
     });
@@ -864,6 +864,13 @@ test("artifact storage pins logic, vintage and clock independently and re-runs p
     );
     assert.equal(peerRun.trust_badge, "derived");
     assert.ok(peerRun.diff?.changed);
+    // Legacy derived runs predate both the view envelope and the unified compose mode.
+    db.prepare("UPDATE kernel_run SET mode = 'fork', view_spec_json = NULL WHERE id = ?").run(
+      derivedRun.run_id,
+    );
+    const legacy = service.store.getRun(admin, derivedRun.run_id);
+    assert.equal(legacy.mode, "compose");
+    assert.equal(legacy.trust_badge, "derived");
     assert.deepEqual(plain(peerRun.rows), [{ org_name: "Org A", headcount: 4 }]);
   }));
 
@@ -1293,14 +1300,12 @@ test("a cached Crystal payload is withheld once the caller's scope no longer cov
     await rejectsWith(service.getCrystalPayload(narrowed, scoped.run_id), 403, "FORBIDDEN");
   }));
 
-test("workspace instructions omit sources and columns outside the viewer's sensitivities", () =>
+test("workspace guide contains no catalog data", () =>
   withKernel(async ({ service }) => {
-    const instructions = async (p: Principal) =>
-      ((await service.discoverWorkspace(p)) as { instructions?: string }).instructions ?? "";
-    assert.match(await instructions(admin), /`perf_rating`/);
-    const scoped = await instructions(analystA);
-    assert.doesNotMatch(scoped, /perf_rating|restricted_perf/);
-    assert.match(scoped, /`job_level`/);
+    const full = await service.discoverWorkspace(admin, {});
+    const scoped = await service.discoverWorkspace(analystA, {});
+    assert.equal(full.instructions, scoped.instructions);
+    assert.doesNotMatch(full.instructions ?? "", /perf_rating|restricted_perf/);
   }));
 
 test("Crystal cards strip regression assertions and key drilldown by lineage dimensions", () =>
@@ -2408,17 +2413,6 @@ test("P2: discovery lists only certified units that pass the aggregated admissib
         leavers,
         { id: "out", op: "select", from: "s", cols: ["leave_type"] },
       ]),
-      leaver_plugin: unit("leaver_plugin", [
-        leavers,
-        countBy("s", ["leave_type"]),
-        {
-          id: "out",
-          op: "transform_plugin",
-          from: "m",
-          plugin_id: "unregistered_stats",
-          output_schema: { leave_type: { scalar: "string", title: "离职类型" } },
-        },
-      ]),
     };
     for (const [id, u] of Object.entries(units))
       await writeFile(join(dir, "package", "units", `${id}.json`), JSON.stringify(u));
@@ -2426,17 +2420,12 @@ test("P2: discovery lists only certified units that pass the aggregated admissib
     const listed = new Set(workspace.certified_units.map((u) => u.id));
     assert.ok(listed.has("leaver_types") && listed.has("headcount_by_org"), [...listed].join(","));
     assert.ok(!listed.has("leaver_rows"));
-    assert.ok(!listed.has("leaver_plugin"));
+
     const rows = await service.runAlgebraicQuery(analystA, {
       metrics: ["leaver_rows"],
       clock: "2026-10",
     });
     assert.ok(!rows.ok);
-    const plug = await service.runAlgebraicQuery(analystA, {
-      metrics: ["leaver_plugin"],
-      clock: "2026-10",
-    });
-    assert.ok(codes(plug).includes("PLUGIN_NOT_REGISTERED"));
   }));
 
 // v3.6: the physical catalog and the live governance policy are orthogonal inputs.

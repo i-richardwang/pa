@@ -69,6 +69,11 @@ export function visibleSources(ctx: RequestContext) {
         time_column: s.time_column,
         time_grain: s.time_grain,
         watermark: manifest.watermarks[s.id] ?? null,
+        ...(s.org_scope?.hierarchy && {
+          org_hierarchy: s.org_scope.hierarchy.filter((key) =>
+            Object.hasOwn(visible.sources[s.id]!.columns, key),
+          ),
+        }),
         ...(s.org_scope && { org_context: s.org_scope.context_label }),
         ...(p.k_anonymity > 0 && { k_anonymity: p.k_anonymity }),
         ...(slices.length > 0 && { safe_slice_dimensions: slices }),
@@ -78,6 +83,9 @@ export function visibleSources(ctx: RequestContext) {
             name,
             title: c.title,
             scalar: c.scalar,
+            ...(c.hidden !== undefined && { hidden: c.hidden }),
+            ...(c.groupable !== undefined && { groupable: c.groupable }),
+            ...(c.display_order !== undefined && { display_order: c.display_order }),
             ...(c.description && { description: c.description }),
             ...(c.quantity && { quantity: c.quantity }),
             ...(c.ordered_values && { ordered_values: c.ordered_values }),
@@ -174,7 +182,6 @@ export function checkMetric(
     clock: { kind: "latest" },
     manifest: ctx.pkg.manifest,
     params,
-    plugin_ids: [],
     require_aggregated: true,
   });
 }

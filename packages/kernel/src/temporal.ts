@@ -1,7 +1,14 @@
+import {
+  ISO_DATE_RE as DATE_RE,
+  isValidIsoDate,
+  ISO_YEAR_RE as year,
+  ISO_MONTH_RE as MONTH_RE,
+  TimeUnitSchema as unit,
+  type TimeUnit,
+} from "./schema_primitives.ts";
+export type { TimeUnit } from "./schema_primitives.ts";
 import { z } from "zod";
-import { diagnostic, KernelError, own } from "./types.ts";
-
-export type TimeUnit = "day" | "month" | "year";
+import { type TimeGrain, diagnostic, KernelError, own } from "./types.ts";
 
 export type ClockTimeExpr =
   | { kind: "clock" }
@@ -67,18 +74,17 @@ export interface SavedArtifactSpec {
   params: Record<string, unknown>;
 }
 
-const DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
-const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
-const isRealDate = (s: string) => {
-  const [y, m, d] = s.split("-").map(Number);
-  const dt = new Date(Date.UTC(y!, m! - 1, d!));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
-};
-const unit = z.enum(["day", "month", "year"]);
 const amount = z.number().int().min(-1200).max(1200);
-const dateString = z.string().regex(DATE_RE).refine(isRealDate, "不是有效的日历日期");
+const dateString = z.string().regex(DATE_RE).refine(isValidIsoDate, "不是有效的日历日期");
 const monthString = z.string().regex(MONTH_RE);
-const pointString = z.union([dateString, monthString]);
+const quarter = /^(\d{4})-Q([1-4])$/;
+
+const pointString = z.union([
+  dateString,
+  monthString,
+  z.string().regex(quarter),
+  z.string().regex(year),
+]);
 
 export const EventTimeExprSchema: z.ZodType<EventTimeExpr> = z.lazy(() =>
   z.discriminatedUnion("kind", [
@@ -213,14 +219,18 @@ export const endOfYear = (value: string) => `${value.slice(0, 4)}-12-31`;
 
 /** Month points denote the month end; year points denote December 31. */
 export function pointToDate(value: string | number): string {
-  if (typeof value === "number") return `${pad(value, 4)}-12-31`;
+  if (typeof value === "number" || year.test(value)) return `${pad(Number(value), 4)}-12-31`;
+  const q = quarter.exec(value);
+  if (q) return endOfMonth(`${q[1]}-${pad(Number(q[2]) * 3)}-01`);
   if (MONTH_RE.test(value)) return endOfMonth(`${value}-01`);
   return value;
 }
 
 /** Lower bound for coarse period literals: month points denote day 1, years denote January 1. */
 export function pointToStartDate(value: string | number): string {
-  if (typeof value === "number") return `${pad(value, 4)}-01-01`;
+  if (typeof value === "number" || year.test(value)) return `${pad(Number(value), 4)}-01-01`;
+  const q = quarter.exec(value);
+  if (q) return `${q[1]}-${pad(Number(q[2]) * 3 - 2)}-01`;
   if (MONTH_RE.test(value)) return `${value}-01`;
   return value;
 }
@@ -234,7 +244,7 @@ export function paramValueToDate(
   const toDate = bound === "start" ? pointToStartDate : pointToDate;
   if (type === "year" && typeof value === "number") return toDate(value);
   if (type === "month" && typeof value === "string" && MONTH_RE.test(value)) return toDate(value);
-  if (type === "date" && typeof value === "string" && DATE_RE.test(value) && isRealDate(value))
+  if (type === "date" && typeof value === "string" && DATE_RE.test(value) && isValidIsoDate(value))
     return value;
   throw new TypeError(`Invalid ${type} parameter value`);
 }
@@ -301,7 +311,7 @@ function clockError(message: string): KernelError {
       "CLOCK_INVALID",
       "",
       message,
-      "请使用 YYYY-MM 或 YYYY-MM-DD 时点，且范围起点不晚于终点",
+      "请使用 YYYY、YYYY-Q1 至 YYYY-Q4、YYYY-MM 或 YYYY-MM-DD 时点，且范围起点不晚于终点",
     ),
   ]);
 }
@@ -334,7 +344,15 @@ export function parseClockShorthand(raw: unknown): ParsedClockShorthand {
 export function shiftComparisonClock(points: readonly string[], kind: "yoy" | "mom"): ClockSpec {
   if (!points.length) throw clockError("对比时钟至少需要一个观察时点");
   const shifted = points.map((point) => {
-    if (!pointString.safeParse(point).success) throw clockError("对比时钟只支持有效的月份或日期");
+    if (!pointString.safeParse(point).success)
+      throw clockError("对比时钟需要有效的年份、季度、月份或日期");
+    if (year.test(point) && kind === "mom")
+      throw clockError("年份粒度仅支持同比（yoy），不支持环比（mom）");
+    if (quarter.test(point))
+      return labelFor(
+        shiftDate(pointToStartDate(point), kind === "yoy" ? -12 : -3, "month"),
+        "quarter",
+      );
     const date = shiftDate(pointToStartDate(point), -1, kind === "yoy" ? "year" : "month");
     return date.slice(0, point.length);
   });
@@ -418,4 +436,31 @@ export function resolveClockPin(
   for (let i = pin.spec.count - 1; i >= 0; i--)
     points.push(shiftDate(`${last}-01`, -i * months, "month").slice(0, 7));
   return { kind: "series", points };
+}
+
+export function periodStart(value: string, grain: TimeGrain): string {
+  switch (grain) {
+    case "day":
+      return value;
+    case "week":
+      return shiftDate(value, -((new Date(value).getUTCDay() + 6) % 7), "day");
+    case "month":
+    case "wave":
+      return startOfMonth(value);
+    case "quarter":
+      return pointToStartDate(labelFor(value, "quarter"));
+    case "year":
+      return startOfYear(value);
+  }
+}
+
+/** DuckDB date_sub counts complete months, clipping anniversaries to the shorter month's last day. */
+export function elapsedUnits(from: string, to: string, unit: TimeUnit): number {
+  if (from > to) return -elapsedUnits(to, from, unit) || 0;
+  if (unit === "day") return (Date.parse(to) - Date.parse(from)) / 86400000;
+  const a = parseDate(from),
+    b = parseDate(to);
+  let months = (b.y - a.y) * 12 + b.m - a.m;
+  if (shiftDate(from, months, "month") > to) months--;
+  return unit === "year" ? Math.floor(months / 12) : months;
 }

@@ -142,7 +142,7 @@ describe("studio_model", () => {
     expect(
       resolvedPinsBadge(
         {
-          logic: { mode: "latest", unit_id: "u", unit_version: "1" },
+          logic: { mode: "follow", unit_id: "u", unit_version: "1" },
           vintage: { mode: "latest", publication_version: "v2" },
           clock: { mode: "relative" },
         } as Parameters<typeof resolvedPinsBadge>[0],

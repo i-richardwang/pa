@@ -154,6 +154,7 @@ export type Violation = {
 };
 
 type SpecifierRef = {
+  typeOnly: boolean;
   specifier: string;
   line: number;
 };
@@ -380,7 +381,11 @@ function collectHexLiteralsInAttr(
   }
 }
 
-function resolveWebLocalPath(fromFile: string, rawSpecifier: string): string | null {
+function resolveLocalPath(fromFile: string, rawSpecifier: string): string | null {
+  if (fromFile.startsWith(KERNEL)) {
+    if (rawSpecifier === "@pa/kernel") return `${KERNEL}index.ts`;
+    if (rawSpecifier === "@pa/kernel/protocol") return `${KERNEL}protocol.ts`;
+  }
   if (rawSpecifier.startsWith("#/")) {
     const clean = stripSpecifierQuery(rawSpecifier.slice(2));
     return posix.normalize(`web/src/${clean}`);
@@ -398,6 +403,7 @@ function resolveToExistingSourceFile(
 ): string | null {
   if (knownFiles.has(candidateRepoPath)) return candidateRepoPath;
   const candidates = [
+    candidateRepoPath.replace(/\.js$/, ".ts"),
     `${candidateRepoPath}.ts`,
     `${candidateRepoPath}.tsx`,
     `${candidateRepoPath}/index.ts`,
@@ -450,8 +456,8 @@ export function analyzeFile(file: string, code: string): ParsedFile {
     return { file, specifiers, violations };
   }
 
-  const recordSpecifier = (specifier: string, line: number): void => {
-    specifiers.push({ specifier, line });
+  const recordSpecifier = (specifier: string, line: number, typeOnly = false): void => {
+    specifiers.push({ specifier, line, typeOnly });
 
     // Rule 2: Zero direct @base-ui/react imports outside web/src/ui/primitives/
     if (isBaseUiSpecifier(specifier) && webLayer !== "ui/primitives") {
@@ -476,7 +482,7 @@ export function analyzeFile(file: string, code: string): ParsedFile {
     if (!isWeb) return;
 
     // Rule 6: Zero relative cross-package imports into server/ (or escaping web/src/)
-    const localPath = resolveWebLocalPath(file, specifier);
+    const localPath = resolveLocalPath(file, specifier);
     if (localPath !== null) {
       if (!localPath.startsWith("web/src/")) {
         const isServerRel =
@@ -536,16 +542,36 @@ export function analyzeFile(file: string, code: string): ParsedFile {
   };
 
   traverse(ast, {
-    ImportDeclaration(path: NodePath<t.ImportDeclaration>) {
-      recordSpecifier(path.node.source.value, path.node.source.loc?.start.line ?? 1);
+    ImportDeclaration({ node }: NodePath<t.ImportDeclaration>) {
+      recordSpecifier(
+        node.source.value,
+        node.source.loc?.start.line ?? 1,
+        node.importKind === "type" ||
+          (node.specifiers.length > 0 &&
+            node.specifiers.every((s) => s.type === "ImportSpecifier" && s.importKind === "type")),
+      );
     },
-    ExportNamedDeclaration(path: NodePath<t.ExportNamedDeclaration>) {
-      if (path.node.source) {
-        recordSpecifier(path.node.source.value, path.node.source.loc?.start.line ?? 1);
-      }
+    ExportNamedDeclaration({ node }: NodePath<t.ExportNamedDeclaration>) {
+      if (node.source)
+        recordSpecifier(
+          node.source.value,
+          node.source.loc?.start.line ?? 1,
+          node.exportKind === "type" ||
+            (node.specifiers.length > 0 &&
+              node.specifiers.every(
+                (s) => s.type === "ExportSpecifier" && s.exportKind === "type",
+              )),
+        );
     },
-    ExportAllDeclaration(path: NodePath<t.ExportAllDeclaration>) {
-      recordSpecifier(path.node.source.value, path.node.source.loc?.start.line ?? 1);
+    ExportAllDeclaration({ node }: NodePath<t.ExportAllDeclaration>) {
+      recordSpecifier(
+        node.source.value,
+        node.source.loc?.start.line ?? 1,
+        node.exportKind === "type",
+      );
+    },
+    TSImportType({ node }: NodePath<t.TSImportType>) {
+      recordSpecifier(node.argument.value, node.loc?.start.line ?? 1, true);
     },
     CallExpression(path: NodePath<t.CallExpression>) {
       const { callee, arguments: args } = path.node;
@@ -643,16 +669,16 @@ export function analyzeFile(file: string, code: string): ParsedFile {
   return { file, specifiers, violations };
 }
 
-export function detectCycles(parsedWebFiles: readonly ParsedFile[]): Violation[] {
-  const knownFiles = new Set(parsedWebFiles.map((entry) => entry.file));
+export function detectCycles(parsedSources: readonly ParsedFile[]): Violation[] {
+  const knownFiles = new Set(parsedSources.map((entry) => entry.file));
   const adjacency = new Map<string, { target: string; line: number }[]>();
 
-  for (const entry of parsedWebFiles) {
+  for (const entry of parsedSources) {
     const edges: { target: string; line: number }[] = [];
     const seenTargets = new Set<string>();
     for (const ref of entry.specifiers) {
-      const localPath = resolveWebLocalPath(entry.file, ref.specifier);
-      if (!localPath?.startsWith("web/src/")) continue;
+      const localPath = resolveLocalPath(entry.file, ref.specifier);
+      if (!localPath) continue;
       const target = resolveToExistingSourceFile(localPath, knownFiles);
       if (!target || seenTargets.has(target)) continue;
       seenTargets.add(target);
@@ -799,23 +825,73 @@ function walkSourceFiles(rootDir: string): string[] {
   return results;
 }
 
+const KERNEL = "packages/kernel/src/";
+const SERVER_MODULES = new Set(
+  [
+    "compiler",
+    "executor",
+    "type_checker",
+    "narrator",
+    "expr_parser",
+    "hybrid",
+    "instructions",
+    "digest",
+    "lifecycle",
+    "metric_revision",
+    "view",
+  ].map((name) => `${KERNEL + name}.ts`),
+);
+export function protocolViolations(files: readonly ParsedFile[]): Violation[] {
+  const modules = new Map(files.map((m) => [m.file, m]));
+  const known = new Set(modules.keys());
+  const visited = new Set<string>();
+  const violations: Violation[] = [];
+  function visit(file: string, path: string[]) {
+    if (visited.has(file)) return;
+    visited.add(file);
+    for (const { specifier, line, typeOnly } of modules.get(file)?.specifiers ?? []) {
+      if (typeOnly) continue;
+      const local = resolveLocalPath(file, specifier);
+      const target = local && resolveToExistingSourceFile(local, known);
+      if (
+        isRuntimeBuiltinSpecifier(specifier) ||
+        specifier.startsWith("@duckdb/") ||
+        (target && SERVER_MODULES.has(target)) ||
+        (local && !target)
+      ) {
+        violations.push({
+          file,
+          line,
+          rule: "kernel-protocol-boundary",
+          message: `Browser protocol reaches forbidden or unresolved runtime dependency: ${[...path, file, target ?? specifier].join(" -> ")}`,
+        });
+      } else if (target) visit(target, [...path, file]);
+    }
+  }
+  visit(`${KERNEL}protocol.ts`, []);
+  return violations;
+}
 function checkRepository(): { fileCount: number; violations: Violation[] } {
-  const scanRoots = [resolve(REPO_ROOT, "web/src"), resolve(REPO_ROOT, "packages/result-view/src")];
+  const scanRoots = [
+    resolve(REPO_ROOT, "web/src"),
+    resolve(REPO_ROOT, "packages/result-view/src"),
+    resolve(REPO_ROOT, KERNEL),
+  ];
 
   const files = scanRoots.flatMap((dir) => walkSourceFiles(dir));
-  const parsedWebFiles: ParsedFile[] = [];
+  const parsedSources: ParsedFile[] = [];
   const violations: Violation[] = [];
 
   for (const file of files) {
     const code = readFileSync(resolve(REPO_ROOT, file), "utf8");
     const parsed = analyzeFile(file, code);
     violations.push(...parsed.violations);
-    if (file.startsWith("web/src/")) {
-      parsedWebFiles.push(parsed);
+    if (file.startsWith("web/src/") || file.startsWith(KERNEL)) {
+      parsedSources.push(parsed);
     }
   }
 
-  violations.push(...detectCycles(parsedWebFiles));
+  violations.push(...detectCycles(parsedSources), ...protocolViolations(parsedSources));
   violations.sort(
     (a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule),
   );
@@ -1000,6 +1076,38 @@ function runSelfTest(): void {
     "bun:* in packages/result-view rejected",
   );
 
+  const kernelFile = (name: string, code: string) => analyzeFile(`${KERNEL + name}.ts`, code);
+  const protocol = kernelFile(
+    "protocol",
+    'export * from "./card.ts"; export type * from "./compiler.ts";',
+  );
+  const compiler = kernelFile("compiler", 'import "node:fs"');
+  const leaf = kernelFile(
+    "card",
+    'import {type A} from "./compiler.ts";export {type B} from "./compiler.ts";',
+  );
+  assertSelfTest(
+    !protocolViolations([protocol, leaf, compiler]).length,
+    "type-only imports have no runtime edges",
+  );
+  for (const code of [
+    'export * from "./compiler.ts"',
+    'import {type A,b} from "./compiler.ts"',
+    'import "fs/promises"',
+    'import("node:crypto")',
+    'require("node:path")',
+  ]) {
+    assertSelfTest(
+      protocolViolations([protocol, kernelFile("card", code), compiler]).length === 1,
+      code,
+    );
+  }
+  assertSelfTest(
+    detectCycles([protocol, kernelFile("card", 'import type {A} from "./protocol.ts"')]).length ===
+      1,
+    "kernel type cycles are forbidden",
+  );
+  assertSelfTest(!detectCycles([protocol, leaf, compiler]).length, "acyclic kernel");
   // Rule 8: Circular imports
   const cyclic = [
     analyzeFile("web/src/lib/a.ts", `import { b } from "./b"; export const a = b;`),

@@ -1,4 +1,5 @@
 import {
+  describeFilter,
   agentHandoff,
   type BaselineComparison,
   type QueryComparison,
@@ -1118,7 +1119,7 @@ function formatFilterChip(
   if (filter.op === "eq") return `${title}：${fmtVal(filter.value)}`;
   if (filter.op === "neq") return `${title} ≠ ${fmtVal(filter.value)}`;
   if (filter.op === "in") return `${title}：${filter.values.map(fmtVal).join("、")}`;
-  return title;
+  return describeFilter(filter, title, fmtVal);
 }
 
 function DimensionCapsule({

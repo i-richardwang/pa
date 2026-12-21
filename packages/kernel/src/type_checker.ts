@@ -1,21 +1,16 @@
+import type { CheckedNode, CheckInput, CheckResult } from "./check_context.ts";
+export type * from "./check_context.ts";
 // Static type and governance verification: the checked-graph contract, source scans, the output
 // gate and the `typeCheck` entry point. Operator checkers live in `check_rows`, `check_relations`
 // and `check_aggregate`; `typeCheck` is the single admissibility boundary of every server surface.
 
-import {
-  entityKey,
-  orgColumns,
-  type Catalog,
-  type PublicationManifest,
-  type SourceSpec,
-} from "./catalog.ts";
+import { entityKey, orgColumns } from "./catalog.ts";
 import { checkAggregate, checkSurveySummarize, suppressionContract } from "./check_aggregate.ts";
 import { checkAttachSurvival, checkJoin, checkUnion } from "./check_relations.ts";
 import {
   checkDedupe,
   checkDerive,
   checkFilter,
-  checkPlugin,
   checkSelect,
   checkSortLimit,
   checkWindow,
@@ -25,12 +20,9 @@ import {
   dedupeDiagnostics,
   nodeInputs,
   validateUnit,
-  type AnalysisUnit,
   type GraphNode,
   type GraphOp,
-  type ParamDef,
   type ScanNode,
-  type UnitResolver,
 } from "./ir.ts";
 import {
   anchorSource,
@@ -38,13 +30,10 @@ import {
   linkCalls,
   reachableNodes,
   resolveParams,
-  type CallOrigin,
-  type LinkedNode,
 } from "./linker.ts";
-import { extractPolicy, type GovernancePolicy } from "./policy.ts";
+import { extractPolicy } from "./policy.ts";
 import { bindingSpansPeriods, checkPublished, findSource, readSource } from "./source_read.ts";
-import type { AggregateSuppression, UnionFlag } from "./suppression.ts";
-import { resolveClock, type ClockPoint, type ClockSpec } from "./temporal.ts";
+import { resolveClock } from "./temporal.ts";
 import {
   KernelError,
   own,
@@ -52,94 +41,11 @@ import {
   type OutputColumn,
   type RelationBase,
   type RelationType,
-  type SuppressionContract,
-  type ViewerContext,
 } from "./types.ts";
 
 export { suppressionSubsumes } from "./check_aggregate.ts";
 export { CLOCK_LABEL, CLOCK_POINT } from "./expr_check.ts";
 export { governs, implicitScanColumns, rlsFor } from "./source_read.ts";
-
-export type RlsPlan =
-  | { kind: "all" }
-  | { kind: "none" }
-  | { kind: "scoped"; orgs: string[]; dept_paths: string[] };
-
-export interface ScanPlan {
-  source: SourceSpec;
-  projected: { name: string; pseudonym: boolean }[];
-  rls: RlsPlan;
-  /** The read is evaluated once per clock point. */
-  clock_relative: boolean;
-  /** Live `k_anonymity` of the source under the policy it was read with. */
-  k_anonymity: number;
-}
-
-export interface JoinPlan {
-  cross_left: boolean;
-  cross_right?: boolean;
-  align_clock: boolean;
-  right_columns: { from: string; to: string }[];
-  /** Right-side suppression flags, renamed when a self-join would collide with the left side. */
-  right_flags: { from: string; to: string }[];
-  horizon?: { watermark?: string; flag?: string };
-}
-
-export interface CheckedNode {
-  node: GraphNode;
-  type: RelationType;
-  /** Compiler must cross join the (unclocked) input with `__clock_points`. */
-  cross_clock?: boolean;
-  /** Per-input cross flags for unions. */
-  union_cross?: boolean[];
-  /** Source read of `scan`, `survey_summarize` and `attach_survival`. */
-  scan?: ScanPlan;
-  join?: JoinPlan;
-  suppression?: AggregateSuppression;
-  union_flags?: UnionFlag[];
-  /** Set on callee nodes inlined for a `call`; the call node itself aliases `alias_of`. */
-  origin?: CallOrigin;
-  alias_of?: string;
-  callee?: CallOrigin;
-  input_types: RelationType[];
-}
-
-export interface CheckedGraph {
-  unit: AnalysisUnit;
-  catalog: Catalog;
-  viewer: ViewerContext;
-  manifest: PublicationManifest;
-  nodes: CheckedNode[];
-  output: CheckedNode;
-  clock: { spec: ClockSpec; points: ClockPoint[]; vectorized: boolean; anchor_source?: string };
-  params: Record<string, unknown>;
-  param_defs: ParamDef[];
-  output_columns: OutputColumn[];
-  effective_watermarks: Record<string, string>;
-  /** Every k-anonymity threshold the graph enforces; a cached result is valid only under it. */
-  suppression: SuppressionContract;
-}
-
-export type CheckResult =
-  | { ok: true; checked: CheckedGraph }
-  | { ok: false; diagnostics: KernelDiagnostic[] };
-
-export interface CheckInput {
-  unit: AnalysisUnit;
-  /** Immutable physical schema: tables, grain, keys, types and frozen default predicates. */
-  catalog: Catalog;
-  /** Live governance the catalog is read under (defaults to the catalog's inline policy). */
-  policy?: GovernancePolicy;
-  registry: UnitResolver;
-  viewer: ViewerContext;
-  clock: ClockSpec;
-  manifest: PublicationManifest;
-  params?: Record<string, unknown>;
-  /** When provided, `transform_plugin` nodes are also checked against registered plugin ids. */
-  plugin_ids?: readonly string[];
-  /** Reject entity-layer outputs even without k-anonymity. */
-  require_aggregated?: boolean;
-}
 
 function checkScan(ctx: Ctx, node: ScanNode): CheckedNode | undefined {
   const fail = at(ctx, node.id);
@@ -198,31 +104,6 @@ function checkScan(ctx: Ctx, node: ScanNode): CheckedNode | undefined {
           ...(read.org_tainted && { org_tainted: true }),
         };
   return { node, type, input_types: [], scan: read.plan };
-}
-
-/** A plugin is a terminal extension: only `select` / `sort_limit` may consume its result. */
-function checkPluginsTerminal(ctx: Ctx, linked: LinkedNode[]) {
-  const consumers = new Map<string, LinkedNode[]>();
-  for (const f of linked)
-    for (const id of f.alias_of ? [f.alias_of] : nodeInputs(f.node))
-      consumers.set(id, [...(consumers.get(id) ?? []), f]);
-  const blocked = (id: string): string | undefined => {
-    for (const f of consumers.get(id) ?? []) {
-      const passes = f.alias_of || f.node.op === "select" || f.node.op === "sort_limit";
-      const hit = passes ? blocked(f.node.id) : f.node.id;
-      if (hit) return hit;
-    }
-    return undefined;
-  };
-  for (const { node } of linked) {
-    const hit = node.op === "transform_plugin" ? blocked(node.id) : undefined;
-    if (hit)
-      at(ctx, node.id)(
-        "GRAPH_INVALID",
-        `插件是末端受控扩展节点，其结果不能再交给「${hit}」继续加工`,
-        "插件之后只允许 select / sort_limit；请把其余加工移到插件之前",
-      );
-  }
 }
 
 function outputColumns(
@@ -300,7 +181,6 @@ const CHECKERS: { [K in Exclude<GraphOp, "call">]: Checker<Extract<GraphNode, { 
   aggregate: unary(checkAggregate),
   union: checkUnion,
   sort_limit: unary(checkSortLimit),
-  transform_plugin: unary(checkPlugin),
 };
 
 /** Static type and governance verification. Every diagnostic is reported before execution. */
@@ -367,7 +247,6 @@ export function typeCheck(input: CheckInput): CheckResult {
       checked.push({ ...result, origin, ...(callee && { callee }) });
     }
   }
-  checkPluginsTerminal(ctx, linked);
   const reachable = reachableNodes(linked, unit.output);
   for (const c of checked) {
     if (reachable.has(c.node.id)) continue;

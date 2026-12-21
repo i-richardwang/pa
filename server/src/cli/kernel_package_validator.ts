@@ -2,13 +2,15 @@
 // the standalone policy and every certified unit statically; against a publication it also verifies
 // the manifest, file digests and physical types and executes every regression assertion.
 
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { relative } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
+  ScalarSchema,
   ClockSpecSchema,
+  periodStart,
+  truncatePeriodSql,
+  watermarkDate,
   composeView,
   type ViewSpec,
   defineCatalog,
@@ -48,6 +50,8 @@ import {
   compilePackageUnit,
   governingPolicy,
   normalizeManifest,
+  manifestFiles,
+  verifyPublicationFiles,
   packageChecker,
   packageFiles,
   readDocument,
@@ -121,45 +125,6 @@ async function attempt<T>(
   }
 }
 
-async function sha256(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  return hash.digest("hex");
-}
-
-type ManifestFiles = Record<string, { sha256?: unknown } | null>;
-
-function manifestFiles(raw: unknown): ManifestFiles | undefined {
-  if (typeof raw !== "object" || raw === null || !("files" in raw)) return undefined;
-  const files = (raw as { files: unknown }).files;
-  return typeof files === "object" && files !== null ? (files as ManifestFiles) : undefined;
-}
-
-/** Verifies every SHA-256 the manifest registers; returns how many files matched. */
-async function verifyDigests(
-  files: ManifestFiles | undefined,
-  publicationDir: string,
-  issues: PackageIssue[],
-): Promise<number> {
-  let verified = 0;
-  for (const [name, meta] of Object.entries(files ?? {})) {
-    if (typeof meta?.sha256 !== "string") continue;
-    const scope = `发布文件 ${name}`;
-    const path = await attempt(issues, scope, () => resolveInside(publicationDir, name));
-    const actual = path && (await attempt(issues, scope, () => sha256(path)));
-    if (!actual) continue;
-    if (actual === meta.sha256.toLowerCase()) verified++;
-    else
-      issues.push({
-        scope,
-        code: "PUBLICATION_INVALID",
-        message: "文件 SHA-256 与发布清单不一致，数据可能被篡改或未完整发布",
-        suggestion: "重新生成并发布该数据版本",
-      });
-  }
-  return verified;
-}
-
 /**
  * Every source's file is registered and has a watermark, and a snapshot-like source's watermark
  * period is actually present in its data.
@@ -168,7 +133,7 @@ async function verifyWatermarks(
   instance: DuckDBInstance,
   catalog: Catalog,
   manifest: PublicationManifest,
-  files: ManifestFiles | undefined,
+  files: Record<string, unknown> | undefined,
   issues: PackageIssue[],
 ) {
   const fail = (scope: string, message: string, suggestion: string) =>
@@ -196,15 +161,16 @@ async function verifyWatermarks(
       if (!PERIOD_COMPLETE_ROLES.has(source.role) || !source.table_ref.endsWith(".parquet"))
         continue;
       const latest = await latestPeriod(conn, source);
-      const len = Math.min(mark.length, periodLength(source));
-      const target = mark.slice(0, len);
-      if (latest === null || latest.slice(0, len) < target)
+      // A month-only watermark certifies a month of daily observations, not a specific day.
+      const grain = source.time_grain === "day" && mark.length === 7 ? "month" : source.time_grain;
+      const target = periodStart(watermarkDate(mark), grain);
+      if (latest === null || periodStart(latest, grain) < target)
         fail(
           scope,
           `发布水位线 ${mark} 晚于实际数据的最新时点 ${latest ?? "（无数据）"}，会在无数据的时点虚构状态`,
           "修正发布清单的水位线，或补齐该时点的数据",
         );
-      else if (!(await hasPeriod(conn, source, target)))
+      else if (!(await hasPeriod(conn, source, grain, target)))
         fail(
           scope,
           `发布水位线声明的时点 ${mark} 在实际数据中不存在（实际最新时点 ${latest}），会在该时点虚构空状态`,
@@ -214,14 +180,6 @@ async function verifyWatermarks(
   } finally {
     conn.closeSync();
   }
-}
-
-function periodLength(source: SourceSpec): number {
-  return source.time_grain === "year" ? 4 : source.time_grain === "month" ? 7 : 10;
-}
-
-function periodFormat(length: number): string {
-  return length <= 4 ? "%Y" : length <= 7 ? "%Y-%m" : "%Y-%m-%d";
 }
 
 async function latestPeriod(
@@ -240,12 +198,12 @@ async function latestPeriod(
 async function hasPeriod(
   conn: Awaited<ReturnType<DuckDBInstance["connect"]>>,
   source: SourceSpec,
+  grain: SourceSpec["time_grain"],
   target: string,
 ): Promise<boolean> {
   const column = `"${source.time_column.replaceAll('"', '""')}"`;
-  const format = periodFormat(target.length);
   const reader = await conn.runAndReadAll(
-    `SELECT count(*) AS n FROM read_parquet($1) WHERE strftime(${column}, '${format}') = $2`,
+    `SELECT count(*) AS n FROM read_parquet($1) WHERE ${truncatePeriodSql(grain, column)} = CAST($2 AS DATE)`,
     [source.table_ref, target],
   );
   return Number(reader.getRowObjectsJson()[0]?.n ?? 0) > 0;
@@ -353,7 +311,14 @@ async function bindPublication(
   if (raw === undefined) return undefined;
   // Digests first: a tampered file reports its integrity breach even when its schema drifted too.
   const files = manifestFiles(raw);
-  const verified = await verifyDigests(files, publicationDir, issues);
+  const verified = await verifyPublicationFiles(files, publicationDir, (name, error) =>
+    issues.push({
+      scope: `发布文件 ${name}`,
+      code: "PUBLICATION_INVALID",
+      message: error instanceof Error ? error.message : String(error),
+      suggestion: "重新生成并发布该数据版本",
+    }),
+  );
   const catalog = await attempt(issues, catalogName, async () =>
     stampPhysicalTypes(instance, defineCatalog(await bindTables(rawCatalog, publicationDir))),
   );
@@ -368,7 +333,7 @@ async function bindPublication(
     conn.closeSync();
   }
   report.publication = { vintage: manifest.vintage, verified_files: verified };
-  return { catalog, manifest };
+  return { catalog: { ...catalog, verified_vintage: manifest.vintage }, manifest };
 }
 
 /** Catalog checked against its declared schema under a manifest publishing every source. */
@@ -389,7 +354,7 @@ async function bindStatic(
 }
 
 const fixtureIdent = z.string().regex(IDENT_RE, "必须为小写 ASCII snake_case 标识符");
-const fixtureScalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+
 const FixtureViewerSchema = z.strictObject({
   authorized_orgs: z.array(z.string()).default(["*"]),
   authorized_dept_paths: z.array(z.string()).optional(),
@@ -405,9 +370,9 @@ const FixtureCaseSchema = z
     clock: ClockSpecSchema,
     params: z.record(z.string(), z.unknown()).optional(),
     viewer: FixtureViewerSchema.optional(),
-    row_where: z.record(z.string(), fixtureScalar).optional(),
+    row_where: z.record(z.string(), ScalarSchema).optional(),
     column: z.string().min(1).optional(),
-    expect: fixtureScalar.optional(),
+    expect: ScalarSchema.optional(),
     tolerance: z.number().min(0).optional(),
     expect_suppressed: z.literal(true).optional(),
     expect_row_count: z.number().int().min(0).optional(),
@@ -464,7 +429,7 @@ const FixtureDocumentSchema = z.strictObject({
       watermarks: z.record(z.string(), z.string()).optional(),
     })
     .optional(),
-  tables: z.record(fixtureIdent, z.array(z.record(z.string(), fixtureScalar))),
+  tables: z.record(fixtureIdent, z.array(z.record(z.string(), ScalarSchema))),
   cases: z.array(FixtureCaseSchema).min(1),
 });
 type FixtureDocument = z.output<typeof FixtureDocumentSchema>;

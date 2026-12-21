@@ -27,7 +27,7 @@ import type { Principal } from "../platform/principal.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { kernelErrors } from "./errors.ts";
 
-export type RunMode = "certified" | "fork" | "compose" | "view";
+export type RunMode = "certified" | "compose" | "view";
 
 /** Logic digest, suppression contract and viewport org filters a run executed under. */
 export interface RunGovernanceSnapshot {
@@ -349,7 +349,7 @@ export class KernelStore {
         ? { view_spec: ViewSpecSchema.parse(JSON.parse(String(row.view_spec_json))) }
         : {}),
       user_id: String(row.user_id),
-      mode: row.mode as RunMode,
+      mode: row.mode === "fork" ? "compose" : (row.mode as RunMode),
       trust_badge: row.trust_badge as TrustBadge,
       unit: parseUnit(JSON.parse(String(row.unit_json))),
       clock: JSON.parse(String(row.clock_json)) as ClockSpec,

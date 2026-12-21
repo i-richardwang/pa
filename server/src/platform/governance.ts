@@ -1,10 +1,6 @@
-import type { Role } from "@pa/kernel/protocol";
+import type { GrantableSensitivity, Role } from "@pa/kernel/protocol";
 
-/** A grantable sensitivity domain; `allowed_roles` absent means every role may hold it. */
-export interface SensitiveDomain {
-  id: string;
-  allowed_roles?: readonly Role[];
-}
+export type SensitiveDomain = GrantableSensitivity;
 
 /**
  * Live governance vocabulary that account, grant and glossary services validate against,

@@ -1,5 +1,14 @@
+import {
+  isValidIsoDate,
+  ISO_DATE_RE as DATE_RE,
+  ISO_MONTH_RE as MONTH_RE,
+  ISO_YEAR_RE as YEAR_RE,
+  CalendarGrainSchema,
+  TimeUnitSchema,
+  isRecord,
+} from "./schema_primitives.ts";
 import type { ZodType } from "zod";
-import { ExprSchema, isValidIsoDate, type BinaryOp, type Expr } from "./ir.ts";
+import { ExprSchema, type BinaryOp, type Expr } from "./ir.ts";
 import {
   TimeBindingSchema,
   TimeExprSchema,
@@ -10,10 +19,7 @@ import {
 } from "./temporal.ts";
 import { diagnostic, KernelError, type ScalarType } from "./types.ts";
 
-const DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const isDateString = (s: string) => DATE_RE.test(s) && isValidIsoDate(s);
-const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
-const YEAR_RE = /^\d{4}$/;
 const COLUMN_RE = /^[a-z_][a-z0-9_]*$/;
 
 /** Words that a bare identifier can never mean; columns with these names are written `"name"`. */
@@ -238,7 +244,7 @@ const COMPARISONS: Record<string, BinaryOp> = {
 
 function normalizeUnit(word: string): TimeUnit | undefined {
   const w = word.toLowerCase().replace(/s$/, "");
-  return w === "day" || w === "month" || w === "year" ? w : undefined;
+  return TimeUnitSchema.options.find((unit) => unit === w);
 }
 
 function shiftTime(of: TimeExpr, amount: number, unit: TimeUnit): TimeExpr {
@@ -660,7 +666,7 @@ class Parser {
       }
       case "date_diff": {
         this.expectOp("(");
-        const unit = this.unitArg(["day", "month", "year"] as const, "时间单位");
+        const unit = this.unitArg(TimeUnitSchema.options, "时间单位");
         this.expectOp(",");
         const from = this.parseOr();
         this.expectOp(",");
@@ -670,7 +676,7 @@ class Parser {
       }
       case "date_trunc": {
         this.expectOp("(");
-        const unit = this.unitArg(["month", "year"] as const, "截断粒度");
+        const unit = this.unitArg(CalendarGrainSchema.options, "截断粒度");
         this.expectOp(",");
         const arg = this.parseOr();
         this.expectOp(")");
@@ -753,7 +759,7 @@ class Parser {
         this.expectOp(",");
         const amount = this.signedInt();
         this.expectOp(",");
-        const unit = this.unitArg(["day", "month", "year"] as const, "时间单位");
+        const unit = this.unitArg(TimeUnitSchema.options, "时间单位");
         this.expectOp(")");
         if (name === "shift") return { kind: "shift", of, amount, unit };
         if (of.kind !== "event_col" && of.kind !== "shift_event")
@@ -926,9 +932,6 @@ export function parseTimeExpr(src: string | number, nodeId = ""): TimeExpr {
   p.expectEnd();
   return checked(TimeExprSchema, time, nodeId, text);
 }
-
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
 
 function coerceTime(value: unknown, nodeId: string, field: string): TimeExpr {
   if (typeof value === "string" || typeof value === "number") return parseTimeExpr(value, nodeId);

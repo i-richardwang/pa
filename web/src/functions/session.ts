@@ -8,12 +8,27 @@ import { validate } from "./inputs";
 
 export const getSessionFn = createServerFn({ method: "GET" }).handler(
   async (): Promise<SessionInfo> => {
-    const { auth, identity } = await getSharedRuntime();
+    const { auth, identity, kernel } = await getSharedRuntime();
     const principal = await identity.session(getRequestHeaders()).catch((error: unknown) => {
       if (error instanceof UnauthorizedError) return null;
       throw error;
     });
-    return { principal, authenticated: !!auth && !!principal, authEnabled: !!auth };
+    const domains = principal
+      ? kernel
+          .governance()
+          .sensitiveDomains()
+          .filter((d) => principal.sensitiveScopes.includes(d.id))
+      : [];
+    const sensitivity_domain_meta = Object.fromEntries(
+      domains.flatMap(({ id, title, description }) =>
+        title ? [[id, { title, description }]] : [],
+      ),
+    );
+    return {
+      principal: principal ? { ...principal, sensitivity_domain_meta } : null,
+      authenticated: !!auth && !!principal,
+      authEnabled: !!auth,
+    };
   },
 );
 

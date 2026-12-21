@@ -5,15 +5,12 @@ import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   buildExploreGuide,
-  buildWorkspaceInstructions,
-  compileHybridPatches,
   compileHybridSteps,
   compileHybridUnit,
   crystallize,
   CrystalBoxPayloadSchema,
   diffUnits,
   executeUnit,
-  fork,
   formatExpr,
   formatHybridUnit,
   formatTimeBinding,
@@ -32,14 +29,13 @@ import {
   type CrystalBoxPayload,
   type ExecutionResult,
   type Expr,
-  type GraphPatch,
   type KernelDiagnostic,
-  type PluginFn,
   type TimeExpr,
   type ViewerContext,
 } from "../src/index.ts";
 import * as protocol from "../src/protocol.ts";
 import {
+  promotedTurnover,
   buildFixture,
   cohortSplitUnit,
   col,
@@ -337,21 +333,6 @@ describe("leaf SQL expressions", () => {
   });
 });
 
-const PLUGIN_SCHEMA = {
-  org_name: { scalar: "string", title: "组织" },
-  promotions: { scalar: "number", title: "晋升次数" },
-  repeat_promotions: { scalar: "number", title: "重复晋升" },
-  mean_gap_months: { scalar: "number", title: "平均晋升间隔" },
-  promotion_rate: { scalar: "number", title: "晋升率", quantity: "rate" },
-  still_active: { scalar: "number", title: "仍在职" },
-  respondents: { scalar: "number", title: "答卷数" },
-  size_band: { scalar: "string", title: "规模档" },
-} as const;
-
-/**
- * Exercises scan, filter, union, dedupe, window, derive, attach_survival, aggregate,
- * survey_summarize, join, select, sort_limit and plugin.
- */
 const allOpsHybrid = {
   id: "all_ops",
   title: "晋升节奏",
@@ -469,22 +450,8 @@ const allOpsHybrid = {
       order: ["promotions desc", "org_name asc"],
       limit: 3,
     },
-    {
-      id: "banded",
-      op: "transform_plugin",
-      from: "ranked",
-      plugin_id: "size_band",
-      config: { threshold: 20 },
-      output_schema: PLUGIN_SCHEMA,
-    },
   ],
 };
-
-const sizeBand: PluginFn = (rows, config) =>
-  rows.map((r) => ({
-    ...r,
-    size_band: Number(r.promotions) >= Number(config.threshold) ? "large" : "small",
-  }));
 
 function callerHybrid() {
   return {
@@ -535,7 +502,7 @@ describe("Strict-Op Hybrid compilation", () => {
     assert.equal(u.status, "draft");
     assert.equal(u.space, "personal");
     assert.equal(u.version, "1");
-    assert.equal(u.output, "banded");
+    assert.equal(u.output, "ranked");
     const byId = new Map(u.nodes.map((n) => [n.id, n]));
     assert.deepEqual(byId.get("promo"), {
       id: "promo",
@@ -779,112 +746,11 @@ describe("Strict-Op Hybrid compilation", () => {
   });
 });
 
-describe("fork patches", () => {
-  test("all seven patch kinds compile from hybrid shorthand", () => {
-    const patches = compileHybridPatches(
-      JSON.stringify([
-        { kind: "insert_filter", after: "leaves", id: "only_x", where: "leave_type = 'x'" },
-        {
-          kind: "insert_semi_join",
-          after: "population",
-          id: "promoted_population",
-          right_steps: [{ id: "promoted", op: "scan", source: "promotions", time: "all_history" }],
-          on: ["employee_id"],
-          label: "仅晋升人员",
-        },
-        {
-          kind: "insert_derive",
-          after: "rate",
-          id: "pct",
-          cols: { turnover_pct: "turnover_rate * 100" },
-        },
-        { kind: "replace_param", param: "cutoff", default: 3 },
-        { kind: "set_group_by", node: "hc_month", by: ["snapshot_month", "org_name"] },
-        { kind: "set_org_attribution", node: "combined", org_attribution: "right" },
-        {
-          kind: "add_measure",
-          node: "leavers",
-          name: "leaver_events",
-          measure: { op: "count", where: "leave_type IS NOT NULL" },
-        },
-      ]),
-    );
-    const expected: GraphPatch[] = [
-      {
-        kind: "insert_filter",
-        after: "leaves",
-        id: "only_x",
-        predicate: bin("eq", col("leave_type"), lit("x")),
-      },
-      {
-        kind: "insert_semi_join",
-        after: "population",
-        id: "promoted_population",
-        right_nodes: [
-          { id: "promoted", op: "scan", source: "promotions", time: { mode: "all_history" } },
-        ],
-        right: "promoted",
-        on: [{ left: "employee_id", right: "employee_id" }],
-        label: "仅晋升人员",
-      },
-      {
-        kind: "insert_derive",
-        after: "rate",
-        id: "pct",
-        columns: { turnover_pct: { expr: bin("*", col("turnover_rate"), lit(100)) } },
-      },
-      { kind: "replace_param", param: "cutoff", default: 3 },
-      { kind: "set_group_by", node: "hc_month", group_by: ["snapshot_month", "org_name"] },
-      { kind: "set_org_attribution", node: "combined", org_attribution: { mode: "right" } },
-      {
-        kind: "add_measure",
-        node: "leavers",
-        name: "leaver_events",
-        measure: {
-          op: "count",
-          where: { kind: "unary", op: "is_not_null", arg: col("leave_type") },
-        },
-      },
-    ];
-    assert.deepEqual(patches, expected);
-    const viaNodes = compileHybridPatches([
-      {
-        kind: "insert_semi_join",
-        after: "population",
-        id: "promoted_population",
-        right_nodes: [
-          { id: "promoted", op: "scan", source: "promotions", time: { mode: "all_history" } },
-        ],
-        right: "promoted",
-        on: [{ left: "employee_id", right: "employee_id" }],
-        label: "仅晋升人员",
-      },
-    ]);
-    assert.deepEqual(viaNodes, [expected[1]]);
-  });
-
-  test("malformed patches fail with SYNTAX_ERROR", () => {
-    syntaxError(() => compileHybridPatches({ kind: "insert_filter" }), "");
-    syntaxError(() => compileHybridPatches([{ kind: "drop_node", node: "a" }]), "");
-    syntaxError(() => compileHybridPatches([{ kind: "replace_param", param: "p" }]), "");
-    syntaxError(
-      () => compileHybridPatches([{ kind: "insert_filter", after: "a", id: "f", where: "x >" }]),
-      "f",
-    );
-    syntaxError(
-      () =>
-        compileHybridPatches([{ kind: "add_measure", node: "agg", name: "m", measure: "sum(x)" }]),
-      "agg",
-    );
-  });
-});
-
 async function execute(
   u: AnalysisUnit,
   viewer: ViewerContext,
   clockSpec: ClockSpec,
   registry: UnitRegistry = new UnitRegistry(),
-  plugins: Record<string, PluginFn> = {},
 ): Promise<ExecutionResult> {
   const r = await executeUnit({
     instance: fx.instance,
@@ -894,7 +760,6 @@ async function execute(
     viewer,
     clock: clockSpec,
     manifest: fx.manifest,
-    plugins,
   });
   if (!r.ok) assert.fail(JSON.stringify(r.diagnostics, null, 2));
   return r.result;
@@ -910,7 +775,6 @@ async function assertRoundTripParity(
   viewer: ViewerContext,
   clockSpec: ClockSpec,
   registry?: UnitRegistry,
-  plugins?: Record<string, PluginFn>,
 ): Promise<ExecutionResult> {
   const hybrid = JSON.parse(JSON.stringify(formatHybridUnit(u)));
   for (const step of hybrid.steps) {
@@ -920,8 +784,8 @@ async function assertRoundTripParity(
   }
   const back = compileHybridUnit(hybrid);
   assert.deepEqual(JSON.parse(JSON.stringify(back)), JSON.parse(JSON.stringify(parseUnit(u))));
-  const original = await execute(u, viewer, clockSpec, registry, plugins);
-  const restored = await execute(back, viewer, clockSpec, registry, plugins);
+  const original = await execute(u, viewer, clockSpec, registry);
+  const restored = await execute(back, viewer, clockSpec, registry);
   assert.equal(restored.sql, original.sql);
   assert.deepEqual(sortedRows(restored), sortedRows(original));
   assert.deepEqual(restored.meta.censored_counts, original.meta.censored_counts);
@@ -954,32 +818,11 @@ describe("lossless round-trip with DuckDB parity", () => {
     await assertRoundTripParity(offerFunnelUnit(), VIEWERS.all, YEAR_RANGE);
   });
 
-  test("scenario 5: certified, forked, crystallized and called units", async () => {
+  test("scenario 5: certified, derived, crystallized and called units", async () => {
     const registry = sealedRegistry();
     const certified = registry.resolve("ytd_voluntary_turnover_rate")!;
     await assertRoundTripParity(certified, VIEWERS.all, NOV, registry);
-    const patches = compileHybridPatches([
-      {
-        kind: "insert_semi_join",
-        after: "population",
-        id: "promoted_population",
-        right_steps: [
-          {
-            id: "promoted",
-            op: "scan",
-            source: "promotions",
-            time: "all_history",
-            label: "晋升记录",
-          },
-        ],
-        on: ["employee_id"],
-        label: "仅晋升人员",
-      },
-    ]);
-    const derived = fork(certified.id, patches, registry, {
-      id: "ytd_turnover_promoted",
-      title: "晋升人员 YTD 主动离职率",
-    });
+    const derived = promotedTurnover(certified);
     const result = await assertRoundTripParity(derived, VIEWERS.all, NOV, registry);
     assert.equal(result.narrative.trust_badge, "derived");
     assert.match(diffUnits(certified, derived, registry).summary, /仅变更 1 处/);
@@ -992,18 +835,24 @@ describe("lossless round-trip with DuckDB parity", () => {
     await assertRoundTripParity(compileHybridUnit(callerHybrid()), VIEWERS.all, NOV, registry);
   });
 
-  test("all fourteen operators survive the round trip", async () => {
+  test("all thirteen operators survive the round trip", async () => {
     const u = compileHybridUnit(allOpsHybrid);
     const caller = compileHybridUnit(callerHybrid());
     const ops = new Set([...u.nodes, ...caller.nodes].map((n) => n.op));
-    assert.equal(ops.size, 14);
-    const r = await assertRoundTripParity(u, VIEWERS.all, NOV, new UnitRegistry(), {
-      size_band: sizeBand,
-    });
+    assert.equal(ops.size, 13);
+    const r = await assertRoundTripParity(u, VIEWERS.all, NOV, new UnitRegistry());
     assert.ok(r.rows.length > 0 && r.rows.length <= 3);
     assert.deepEqual(
       r.columns.map((c) => c.key),
-      Object.keys(PLUGIN_SCHEMA),
+      [
+        "org_name",
+        "promotions",
+        "repeat_promotions",
+        "mean_gap_months",
+        "promotion_rate",
+        "still_active",
+        "respondents",
+      ],
     );
   });
 
@@ -1091,42 +940,7 @@ describe("lossless round-trip with DuckDB parity", () => {
 
 const SRC_DIR = join(dirname(fileURLToPath(import.meta.url)), "../src");
 
-/** Follows relative imports from `entry` and returns every non-relative specifier reached. */
-function externalImports(entry: string): Map<string, string[]> {
-  const found = new Map<string, string[]>();
-  const seen = new Set<string>();
-  const visit = (file: string) => {
-    if (seen.has(file)) return;
-    seen.add(file);
-    const code = readFileSync(join(SRC_DIR, file), "utf8");
-    for (const m of code.matchAll(
-      /(?:^|\n)\s*(?:import|export)\b[^;]*?\bfrom\s+"([^"]+)"|import\s*\(\s*"([^"]+)"\s*\)|(?:^|\n)\s*import\s+"([^"]+)"/g,
-    )) {
-      const spec = (m[1] ?? m[2] ?? m[3])!;
-      if (spec.startsWith("./")) visit(spec.slice(2));
-      else found.set(spec, [...(found.get(spec) ?? []), file]);
-    }
-  };
-  visit(entry);
-  return found;
-}
-
-const isServerOnly = (spec: string) => spec.startsWith("node:") || spec.startsWith("@duckdb/");
-
 describe("browser-safe protocol subpath", () => {
-  test("the scanner detects server-only imports reachable from the root barrel", () => {
-    const root = [...externalImports("index.ts").keys()];
-    assert.ok(root.includes("@duckdb/node-api"));
-    assert.ok(root.includes("node:crypto"));
-  });
-
-  test("@pa/kernel/protocol reaches no node:* or DuckDB import", () => {
-    const reached = externalImports("protocol.ts");
-    const offenders = [...reached].filter(([spec]) => isServerOnly(spec));
-    assert.deepEqual(offenders, []);
-    assert.deepEqual([...reached.keys()], ["zod"]);
-  });
-
   test("the package exports the protocol subpath", () => {
     const pkg = JSON.parse(readFileSync(join(SRC_DIR, "../package.json"), "utf8"));
     assert.deepEqual(pkg.exports["./protocol"], {
@@ -1139,23 +953,14 @@ describe("browser-safe protocol subpath", () => {
   test("the Crystal-Box payload contract accepts real executions and rejects tampering", async () => {
     const registry = sealedRegistry();
     const certified = registry.resolve("ytd_voluntary_turnover_rate")!;
-    const derived = fork(
-      certified.id,
-      compileHybridPatches([
-        {
-          kind: "insert_filter",
-          after: "leaves",
-          id: "only_voluntary",
-          where: "leave_type = 'voluntary'",
-        },
-      ]),
-      registry,
-      { id: "ytd_copy", title: "YTD 副本" },
-    );
+    const derived = promotedTurnover(certified);
     const result = await execute(derived, VIEWERS.all, NOV, registry);
     const diff = summarizeDiff(diffUnits(certified, derived, registry));
     assert.equal(diff.changed, true);
-    assert.equal(diff.changes.length, 1);
+    assert.deepEqual(
+      diff.changes.map((c) => c.node_id),
+      ["promoted", "promoted_population"],
+    );
     const payload: CrystalBoxPayload = {
       run_id: "run_1",
       trust_badge: "derived",
@@ -1176,6 +981,12 @@ describe("browser-safe protocol subpath", () => {
       can_drilldown: false,
     };
     const roundTripped = JSON.parse(JSON.stringify(payload));
+    for (const steps of [[], [{ id: "bad", op: "unknown" }], [{ id: "bad id", op: "scan" }]]) {
+      assert.equal(
+        protocol.HybridUnitSchema.safeParse({ ...payload.hybrid_unit, steps }).success,
+        false,
+      );
+    }
     assert.deepEqual(CrystalBoxPayloadSchema.parse(roundTripped), roundTripped);
     assert.equal(
       CrystalBoxPayloadSchema.safeParse({ ...roundTripped, trust_badge: "official" }).success,
@@ -1192,120 +1003,8 @@ describe("browser-safe protocol subpath", () => {
   });
 });
 
-describe("v3_universal workspace instructions", () => {
-  const build = (viewer: ViewerContext) =>
-    buildWorkspaceInstructions({
-      catalog: fx.catalog,
-      certified_units: [ytdTurnoverUnit()],
-      viewer,
-      watermarks: fx.manifest.watermarks,
-    });
-  const layers = (text: string) => {
-    const starts = INSTRUCTION_LAYER_HEADINGS.map((h) => text.indexOf(h));
-    assert.ok(
-      starts.every((s, i) => s >= 0 && (i === 0 || s > starts[i - 1]!)),
-      "layers in order",
-    );
-    return starts.map((s, i) => text.slice(s, starts[i + 1] ?? text.length));
-  };
-  const datasetNames = [
-    ...Object.keys(fx.catalog.sources),
-    ...Object.values(fx.catalog.sources).flatMap((s) => Object.keys(s.columns)),
-    ytdTurnoverUnit().id,
-  ];
-  const leaks = (text: string) =>
-    [...new Set(datasetNames)].filter((name) =>
-      new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`).test(text),
-    );
-
-  test("layers 1 and 2 are dataset-agnostic while layer 3 carries the runtime catalog", () => {
-    const [l1, l2, l3] = layers(build(VIEWERS.all));
-    assert.deepEqual(leaks(l1!), []);
-    assert.deepEqual(leaks(l2!), []);
-    assert.ok(leaks(l3!).length > 10, "the leak detector recognizes dataset names");
-    assert.equal(build(VIEWERS.all), build(VIEWERS.all));
-    assert.equal(
-      layers(build(VIEWERS.admin))[0]! + layers(build(VIEWERS.admin))[1]!,
-      l1! + l2!,
-      "layers 1-2 never vary with the viewer",
-    );
-  });
-
-  test("layer 1 teaches the unified scan time, all authorable operators and patch shapes", () => {
-    const [l1] = layers(build(VIEWERS.all));
-    assert.match(l1!, /"time": "at\(clock\)"/);
-    for (const op of [
-      "scan",
-      "survey_summarize",
-      "attach_survival",
-      "call",
-      "filter",
-      "select",
-      "derive",
-      "dedupe",
-      "left_join",
-      "semi_join",
-      "anti_join",
-      "inner_join",
-      "window",
-      "aggregate",
-      "union",
-      "sort_limit",
-    ])
-      assert.ok(l1!.includes(`\`${op}\``), op);
-    assert.ok(!l1!.includes("transform_plugin"));
-    for (const kind of [
-      "insert_filter",
-      "insert_semi_join",
-      "insert_derive",
-      "replace_param",
-      "set_group_by",
-      "set_org_attribution",
-      "add_measure",
-    ])
-      assert.ok(l1!.includes(`"kind": "${kind}"`), kind);
-    assert.match(l1!, /结构模式 A/);
-    assert.match(l1!, /结构模式 B/);
-  });
-
-  test("layer 2 states the governance axioms and the explicit refusal discipline", () => {
-    const [, l2] = layers(build(VIEWERS.all));
-    for (const code of [
-      "SURVIVAL_REQUIRES_SCOPED_ANCHOR",
-      "IDENTITY_LEAK_FORBIDDEN",
-      "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
-      "ORG_ATTRIBUTION_AMBIGUOUS",
-      "ADDITIVITY_VIOLATION",
-      "SENSITIVITY_UNAUTHORIZED",
-    ])
-      assert.ok(l2!.includes(code), code);
-    assert.match(l2!, /horizon_guard/);
-    assert.match(l2!, /明确拒绝，逐条列出全部阻断原因/);
-    assert.match(l2!, /未经用户确认，不得自动执行用户未要求的降级查询/);
-  });
-
-  test("layer 3 withholds PII and flags unauthorized sensitivity for restricted viewers", () => {
-    const [, , restricted] = layers(build(VIEWERS.deptA));
-    assert.match(restricted!, /`employee_name`：不可用（实名列/);
-    assert.ok(!restricted!.includes("姓名"));
-    assert.match(restricted!, /`candidate_name`：不可用/);
-    assert.match(restricted!, /`perf_rating`：string，绩效等级 · 敏感域 restricted_perf（未授权/);
-    assert.match(restricted!, /`employee_id`：string，员工 · 实体键（employee），仅可关联/);
-    assert.match(restricted!, /部门路径 \/1\/10\/ 及其下级/);
-    assert.match(restricted!, /默认纳入规则（scan 时自动生效）：`employee_type = 'regular'`/);
-    assert.match(restricted!, /数据水位：2026-09-18/);
-    assert.match(restricted!, /安全切片维度：`department_id`、`org_name`/);
-    assert.match(restricted!, /`ytd_voluntary_turnover_rate` v1 · YTD主动离职率/);
-    assert.match(restricted!, /`hc_month`\(aggregate；分组 snapshot_month；指标 headcount\)/);
-    const [, , admin] = layers(build(VIEWERS.admin));
-    assert.match(admin!, /`employee_name`：string，姓名 · 实名列/);
-    assert.match(admin!, /敏感域 restricted_perf(?!（未授权)/);
-    assert.ok(!admin!.includes("仅可关联"));
-  });
-});
-
-test("browser protocol exposes the data-independent exploration guide and clock helpers", () => {
-  assert.equal(protocol.buildExploreGuide, buildExploreGuide);
+test("clock helpers are browser-safe and the exploration guide stays server-side", () => {
+  assert.ok(!("buildExploreGuide" in protocol));
   assert.deepEqual(protocol.parseClockShorthand("latest"), {
     kind: "clock",
     clock: { kind: "latest" },

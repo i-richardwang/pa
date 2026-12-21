@@ -288,7 +288,7 @@ test("identical horizon branches retain distinct probes even with a shared upstr
   assert.equal(result.result.sql.match(/"__guard_[lr]__joined" AS \(/g)?.length, 2);
 });
 
-test("an unmatched row cannot fabricate a value through a plugin or an ordinary expression", async () => {
+test("an unmatched row cannot fabricate a value through coalesce", async () => {
   const u = graph();
   u.nodes.push({
     id: "fill",
@@ -302,34 +302,6 @@ test("an unmatched row cannot fabricate a value through a plugin or an ordinary 
   assert.deepEqual(plainResult.result.rows.find((r) => r.org!.value === "C")!.filled, {
     value: null,
   });
-  u.nodes.push({
-    id: "adjust",
-    op: "transform_plugin",
-    plugin_id: "fill",
-    input: "fill",
-    output_schema: {
-      org: { scalar: "string", title: "组织" },
-      a: { scalar: "number", title: "数量" },
-    },
-  });
-  u.output = "adjust";
-  const r = await executeUnit({
-    ...ctx,
-    unit: u,
-    plugins: { fill: (rows) => rows.map((row) => ({ ...row, a: row.a ?? 99 })) },
-  });
-  if (!r.ok) assert.fail(JSON.stringify(r.diagnostics));
-  assert.deepEqual(r.result.rows.find((row) => row.org!.value === "C")!.a, {
-    value: null,
-    suppressed: true,
-  });
-  assert.deepEqual(r.result.rows.find((row) => row.org!.value === "A")!.a, { value: 2 });
-  const plan = compileGraph(r.result.checked, "test");
-  assert.deepEqual(
-    plan.plugin_stages.map((stage) => stage.node_id),
-    ["adjust"],
-  );
-  assert.match(plan.main.sql, /"__plugin_adjust"/);
 });
 
 test("a non-exact numeric key loses uniqueness and a private key retains its whole-row gate", async () => {

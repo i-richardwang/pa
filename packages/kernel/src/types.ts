@@ -1,4 +1,13 @@
-export type ScalarType = "string" | "number" | "boolean" | "date" | "timestamp";
+import type { z } from "zod";
+import type {
+  ScalarTypeSchema,
+  ScalarSchema,
+  QuantityKindSchema,
+  TimeGrainSchema,
+  TrustBadge,
+  TimeUnit,
+} from "./schema_primitives.ts";
+export type ScalarType = z.infer<typeof ScalarTypeSchema>;
 /** Exact storage type of a column, verified against the live relation's schema. */
 export type PhysicalScalarType =
   | "utf8"
@@ -26,7 +35,7 @@ export const PHYSICAL_SCALAR: Readonly<Record<PhysicalScalarType, ScalarType>> =
 /** Storage type a scalar uniquely determines; multi-representation scalars (`number`, `timestamp`) stay `undefined` (fail-closed). */
 export const defaultPhysicalType = (scalar: ScalarType): PhysicalScalarType | undefined =>
   scalar === "string" ? "utf8" : scalar === "boolean" || scalar === "date" ? scalar : undefined;
-export type QuantityKind = "stock" | "flow" | "rate" | "duration" | "ordinal" | "attribute";
+export type QuantityKind = z.infer<typeof QuantityKindSchema>;
 export const PRIVACY_TIERS = ["governed_business", "strict_anonymous"] as const;
 export type PrivacyTier = (typeof PRIVACY_TIERS)[number];
 export const SOURCE_ROLES = [
@@ -38,8 +47,8 @@ export const SOURCE_ROLES = [
   "process_event",
 ] as const;
 export type SourceRole = (typeof SOURCE_ROLES)[number];
-export type TimeGrain = "day" | "month" | "wave" | "year";
-export type Scalar = string | number | boolean | null;
+export type TimeGrain = z.infer<typeof TimeGrainSchema>;
+export type Scalar = z.infer<typeof ScalarSchema>;
 
 export interface ViewerContext {
   viewer_id: string;
@@ -73,8 +82,6 @@ export const DIAGNOSTIC_CODES = [
   "SENSITIVITY_UNAUTHORIZED",
   "ADDITIVITY_VIOLATION",
   "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
-  "PLUGIN_NOT_REGISTERED",
-  "PLUGIN_OUTPUT_INVALID",
   "LIFECYCLE_INVALID",
   "SYNTAX_ERROR",
 ] as const;
@@ -96,7 +103,6 @@ const TERMINAL_DIAGNOSTIC_CODES: ReadonlySet<DiagnosticCode> = new Set([
   "PII_UNAUTHORIZED",
   "SENSITIVITY_UNAUTHORIZED",
   "CATALOG_INVALID",
-  "PLUGIN_NOT_REGISTERED",
 ]);
 
 export function defaultDisposition(code: DiagnosticCode): DiagnosticDisposition {
@@ -298,7 +304,7 @@ export interface CensoredCount {
   count: number | null;
   suppressed?: true;
   amount: number;
-  unit: "day" | "month" | "year";
+  unit: TimeUnit;
 }
 
 export interface ExecutionMeta {
@@ -365,7 +371,7 @@ export interface CaliberCard {
 export interface NarrativeReport {
   caliber: CaliberCard;
   title: string;
-  trust_badge: "certified" | "derived" | "draft";
+  trust_badge: TrustBadge;
   diff_from_certified?: string;
   effective_dates: Record<string, string>;
   steps: string[];

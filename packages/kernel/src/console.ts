@@ -1,7 +1,10 @@
-import type { ViewSpec } from "./view.ts";
+import type { Role } from "./platform.ts";
+import type { GovernancePolicy } from "./policy.ts";
+import type { TrustBadge } from "./schema_primitives.ts";
+import type { ViewSpec } from "./view_spec.ts";
 import type { AnalysisUnit, ParamDef } from "./ir.ts";
-import type { ArtifactDriftReport } from "./lifecycle.ts";
-import type { QueryComparison, CrystalBoxPayload, DiffSummary } from "./protocol.ts";
+import type { QueryComparison, CrystalBoxPayload } from "./card.ts";
+import type { ArtifactDriftReport, DiffSummary } from "./lifecycle.ts";
 import type { ClockSpec, SavedArtifactSpec } from "./temporal.ts";
 import type { Scalar, ScalarType } from "./types.ts";
 
@@ -15,7 +18,7 @@ export interface MetricPin {
 }
 
 export interface LogicPin {
-  mode: "pinned" | "follow";
+  mode: SavedArtifactSpec["logic_pin"]["mode"];
   unit_id: string;
   unit_version: string;
   unit_status: AnalysisUnit["status"];
@@ -27,13 +30,13 @@ export interface LogicPin {
 }
 
 export interface VintagePin {
-  mode: "pinned" | "latest";
+  mode: SavedArtifactSpec["vintage_pin"]["mode"];
   publication_version: string;
   effective_watermarks: Record<string, string>;
 }
 
 export interface ClockPin {
-  mode: "fixed" | "relative";
+  mode: SavedArtifactSpec["clock_pin"]["mode"];
   clock_spec: ClockSpec;
   relative?: Extract<SavedArtifactSpec["clock_pin"], { mode: "relative" }>["spec"];
   resolved_points: string[];
@@ -57,13 +60,17 @@ export interface ArtifactView {
 }
 
 export interface ResolvedPins {
-  logic: { mode: "pinned" | "latest"; unit_id: string; unit_version: string };
-  vintage: { mode: "pinned" | "latest"; publication_version: string };
+  logic: { mode: LogicPin["mode"]; unit_id: string; unit_version: string };
+  vintage: { mode: VintagePin["mode"]; publication_version: string };
   /** `trial`: an explicit one-off clock replaced the clock pin. */
-  clock: { mode: "fixed" | "relative" | "trial"; clock_spec: ClockSpec };
+  clock: { mode: ClockPin["mode"] | "trial"; clock_spec: ClockSpec };
 }
 
 export interface WorkspaceColumn {
+  hidden?: boolean;
+  groupable?: boolean;
+  display_order?: number;
+  description?: string;
   name: string;
   title: string;
   scalar: ScalarType;
@@ -73,6 +80,7 @@ export interface WorkspaceColumn {
 }
 
 export interface WorkspaceSource {
+  org_hierarchy?: string[];
   id: string;
   title: string;
   role: string;
@@ -109,7 +117,18 @@ export interface CertifiedUnitView extends WorkspaceUnit {
   assertion_count: number;
 }
 
+/** Without an allowed_roles restriction, every role may hold the domain. */
+export interface GrantableSensitivity {
+  id: string;
+  title?: string;
+  description?: string;
+  allowed_roles?: readonly Role[];
+}
+
 export interface LiveGovernanceInfo {
+  /** Only administrators receive the grant vocabulary. */
+  grantable_sensitivities: GrantableSensitivity[];
+  sensitivity_domain_meta?: GovernancePolicy["sensitivity_domains"];
   publication_version: string;
   published_at: string;
   /** Watermarks of the sources the caller may read. */
@@ -278,4 +297,55 @@ export interface AgentTurnView extends Omit<AgentTurnRecord, "run_ids"> {
 
 export interface AgentSessionView extends AgentSessionRecord {
   turns: AgentTurnView[];
+}
+
+export type SaveIntent = "live" | "snapshot" | "custom";
+export type RelativeClockSpec = NonNullable<ClockPin["relative"]>;
+const snapshotPins = { logic_mode: "pinned", vintage_mode: "pinned", clock_mode: "fixed" } as const;
+export type ArtifactPinModes = {
+  logic_pin: Pick<LogicPin, "mode">;
+  vintage_pin: Pick<VintagePin, "mode">;
+  clock_pin: Pick<ClockPin, "mode">;
+};
+export function isArtifactFullyLocked(artifact: ArtifactPinModes) {
+  return (
+    artifact.logic_pin.mode === snapshotPins.logic_mode &&
+    artifact.vintage_pin.mode === snapshotPins.vintage_mode &&
+    artifact.clock_pin.mode === snapshotPins.clock_mode
+  );
+}
+
+export function pinsForIntent(
+  intent: Exclude<SaveIntent, "custom">,
+  trustBadge: TrustBadge,
+  relative: RelativeClockSpec = { kind: "latest" },
+) {
+  return intent === "snapshot"
+    ? snapshotPins
+    : ({
+        logic_mode: trustBadge === "certified" ? "follow" : "pinned",
+        vintage_mode: "latest",
+        clock_mode: "relative",
+        relative_clock: relative,
+      } as const);
+}
+
+export function classifyPinIntent(
+  pins: {
+    logic_mode: LogicPin["mode"];
+    vintage_mode: VintagePin["mode"];
+    clock_mode: ResolvedPins["clock"]["mode"];
+  },
+  trustBadge: TrustBadge,
+): SaveIntent {
+  for (const intent of ["live", "snapshot"] as const) {
+    const preset = pinsForIntent(intent, trustBadge);
+    if (
+      pins.logic_mode === preset.logic_mode &&
+      pins.vintage_mode === preset.vintage_mode &&
+      pins.clock_mode === preset.clock_mode
+    )
+      return intent;
+  }
+  return "custom";
 }

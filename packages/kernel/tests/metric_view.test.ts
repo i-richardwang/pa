@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import {
-  buildWorkspaceInstructions,
   classifyPinIntent,
   pinsForIntent,
   buildExploreGuide,
@@ -11,7 +10,6 @@ import {
   defineCatalog,
   executeUnit,
   extractPolicy,
-  fork,
   formatHybridUnit,
   logicDigest,
   NarrativeReportSchema,
@@ -143,9 +141,13 @@ test("metric metadata survives lifecycle operations and only the output contract
     const r = typeCheck({ ...ctx, unit: { ...total, primary_measure } });
     assert.ok(!r.ok && r.diagnostics.some((d) => d.code === "GRAPH_INVALID"));
   }
-  const copy = fork(total.id, [], registry, { id: "copy", title: "副本" });
-  assert.equal(copy.domain, total.domain);
-  assert.equal(copy.primary_measure, total.primary_measure);
+  const copy = parseUnit({
+    ...total,
+    id: "copy",
+    title: "副本",
+    status: "draft",
+    space: "personal",
+  });
   const sealed = crystallize(copy, {
     version: "2",
     lift_params: [],
@@ -167,24 +169,19 @@ test("zero-wrap maps dimensions, preserves drill lineage, derived diff and trust
   assert.ok(out.layer === "cohort" && out.drill_source);
   assert.equal(direct.rows.length, 1);
   const derived = registry.register(
-    fork(
-      total.id,
-      [
-        {
-          kind: "insert_filter",
-          after: "raw",
-          id: "scope",
-          predicate: {
-            kind: "binary",
-            op: "eq",
-            left: { kind: "col", name: "org_name" },
-            right: { kind: "lit", value: "Org A" },
-          },
-        },
+    compileHybridUnit({
+      ...formatHybridUnit(total),
+      id: "subset",
+      title: "局部人数",
+      status: "derived",
+      space: "personal",
+      lineage: { parent_id: total.id, parent_version: total.version },
+      steps: [
+        formatHybridUnit(total).steps[0],
+        { op: "filter", id: "scope", from: "raw", where: "org_name = 'Org A'" },
+        { ...formatHybridUnit(total).steps[1], from: "scope" },
       ],
-      registry,
-      { id: "subset", title: "局部人数" },
-    ),
+    }),
   );
   const d = compose([{ unit_id: derived.id }]);
   assert.equal(d.unit, derived);
@@ -507,14 +504,10 @@ test("reader caliber uses human nouns for pseudonymized/anonymous keys, availabi
       },
     },
   });
-  const doc = buildWorkspaceInstructions({
-    catalog,
-    policy: extractPolicy(catalog),
-    viewer: VIEWERS.all,
-    watermarks: fx.manifest.watermarks,
-    certified_units: [],
-  });
-  assert.match(doc, /`org_name`：string，组织归属 · 默认按组织口径归属，不等同于部门树节点/);
+  assert.match(
+    catalog.sources.staff_snapshot!.columns.org_name!.description!,
+    /默认按组织口径归属/,
+  );
 
   const noPiiViewer = {
     ...VIEWERS.all,
@@ -551,7 +544,7 @@ test("reader caliber uses human nouns for pseudonymized/anonymous keys, availabi
   assert.equal(dedupeRes.narrative.caliber.metrics[0]?.formula, "人数（无盘点覆盖时为空）");
   assert.ok(
     dedupeRes.narrative.caliber.exploration_stages?.some(
-      (s) => s.stage === "追踪观测" && s.detail === "按员工去重锁定分析队列",
+      (s) => s.stage === "追踪观测" && s.detail === "按「工号」去重锁定分析队列",
     ),
   );
   assert.ok(
@@ -756,7 +749,7 @@ test("shared pin presets round-trip resolved and stored modes for every trust ba
     assert.equal(live.logic_mode, badge === "certified" ? "follow" : "pinned");
     assert.equal(classifyPinIntent(live, badge), "live");
     assert.equal(
-      classifyPinIntent({ ...live, logic_mode: "latest" }, badge),
+      classifyPinIntent({ ...live, logic_mode: "follow" }, badge),
       badge === "certified" ? "live" : "custom",
     );
     assert.equal(classifyPinIntent({ ...live, clock_mode: "trial" }, badge), "custom");
@@ -764,5 +757,5 @@ test("shared pin presets round-trip resolved and stored modes for every trust ba
   }
   const guide = buildExploreGuide();
   assert.match(guide, /sample_params/);
-  assert.equal(guide.match(/"default": \["organization_name"\]/g)?.length, 3);
+  assert.doesNotMatch(guide, /organization_name/);
 });

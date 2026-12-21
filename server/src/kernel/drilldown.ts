@@ -1,10 +1,10 @@
 import { randomBytes } from "node:crypto";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
+  ScalarSchema,
   CLOCK_LABEL,
   coerceSafeScalar,
   compileGraph,
-  nodeInputs,
   quoteIdent,
   typeCheck,
   UnsafeIntegerError,
@@ -28,7 +28,7 @@ import type { KernelRunRecord, KernelStore } from "./store.ts";
 export const DRILLDOWN_DEFAULT_LIMIT = 25;
 export const DRILLDOWN_MAX_LIMIT = 100;
 
-const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+const scalar = ScalarSchema;
 export const inspectRecordsInput = z.strictObject({
   run_id: z.string().min(1).max(200),
   cell_coordinates: z.record(z.string().regex(/^[a-z][a-z0-9_]*$/), scalar),
@@ -53,31 +53,15 @@ function unavailable(message: string): KernelRequestError {
   return kernelErrors.forbidden(`该单元格不支持明细下钻：${message}`);
 }
 
-function ancestors(checked: CheckedGraph, id: string): CheckedNode[] {
-  const byId = new Map(checked.nodes.map((c) => [c.node.id, c]));
-  const seen = new Map<string, CheckedNode>();
-  const visit = (nodeId: string) => {
-    const c = byId.get(nodeId);
-    if (!c || seen.has(nodeId)) return;
-    seen.set(nodeId, c);
-    if (c.alias_of) visit(c.alias_of);
-    for (const input of nodeInputs(c.node)) visit(input);
-  };
-  visit(id);
-  return [...seen.values()];
-}
-
 function assertDrillable(checked: CheckedGraph): { lineage: DrillLineage; pre: CheckedNode } {
   const out = checked.output.type;
   const lineage = out.layer === "cohort" ? out.drill_source : undefined;
   if (!lineage)
     throw unavailable(
-      "结果不是单一聚合在实体粒度明细上的汇总，或汇总后经过了筛选、关联、窗口、合并或插件变换",
+      "结果不是单一聚合在实体粒度明细上的汇总，或汇总后经过了筛选、关联、窗口或合并",
     );
   const pre = checked.nodes.find((c) => c.node.id === lineage.pre_node_id);
   if (!pre) throw unavailable("找不到汇总前的明细关系");
-  if (ancestors(checked, pre.node.id).some((c) => c.node.op === "transform_plugin"))
-    throw unavailable("汇总前的关系经过插件变换");
   return { lineage, pre };
 }
 

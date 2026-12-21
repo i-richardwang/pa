@@ -250,6 +250,13 @@ test("loadKernelPackage adapts v2 manifests and fails closed on malformed v2 met
       watermarks: { staff: "2026-11", survival: "2026-11" },
     });
 
+    const native = {
+      ...loaded.manifest,
+      schema_version: 3,
+      files: { "staff.parquet": { rows: 1, sha256: "0".repeat(64) } },
+    };
+    await writeManifest(native);
+    await assert.rejects(loadKernelPackage(instance, pkgDir, dataDir), /staff.parquet.*SHA-256/);
     const invalidCases = [
       {
         schema_version: 2,
@@ -295,11 +302,10 @@ test("demo loads with standalone policy.yml and passes every certified unit asse
   const instance = await DuckDBInstance.create(":memory:");
   try {
     const pkg = await loadKernelPackage(instance, DEMO_KERNEL_DIR, DEMO_DATA_DIR);
-    const rawV2 = JSON.parse(
-      await readFile(join(DEMO_DATA_DIR, "current", "manifest.json"), "utf8"),
-    ) as { version: string; as_of_month: string };
-    assert.equal(pkg.manifest.vintage, rawV2.version);
-    assert.equal(pkg.manifest.published_at, `${rawV2.as_of_month}-01T00:00:00Z`);
+    const raw = JSON.parse(await readFile(join(DEMO_DATA_DIR, "current", "manifest.json"), "utf8"));
+    assert.equal(raw.schema_version, 3);
+    assert.deepEqual(pkg.manifest, raw);
+    assert.equal(pkg.catalog.verified_vintage, raw.vintage);
     assert.deepEqual(pkg.manifest.watermarks, {
       employee_snapshot: "2026-11",
       employment_survival: "2026-11",
@@ -400,7 +406,27 @@ test(
       assert.ok(!analystWs.certified_units.some((u) => u.id === "headcount_plan_gap"));
       assert.ok(analystWs.official_views.some((u) => u.id === "org_health_snapshot"));
       const snapSource = analystWs.sources.find((s) => s.id === "employee_snapshot");
-      assert.ok(snapSource?.withheld_columns.includes("employee_name"));
+      assert.ok(snapSource);
+      assert.ok(snapSource.withheld_columns.includes("employee_name"));
+      assert.deepEqual(snapSource.org_hierarchy, ["organization_name", "department_name"]);
+      assert.equal(snapSource.columns.find((c) => c.name === "department_id")?.hidden, true);
+      assert.equal(snapSource.columns.find((c) => c.name === "department_id")?.groupable, false);
+      assert.equal(snapSource.columns.find((c) => c.name === "department_name")?.display_order, 20);
+      const info = await service.getLiveGovernanceInfo(ADMIN);
+      assert.equal(info.sensitivity_domain_meta?.restricted_plan?.title, "编制计划敏感域");
+      const grants = info.grantable_sensitivities.find((d) => d.id === "restricted_plan");
+      assert.equal(grants?.title, "编制计划敏感域");
+      assert.ok(grants.description);
+      const analystInfo = await service.getLiveGovernanceInfo(ANALYST_ALL);
+      assert.equal(analystInfo.sensitivity_domain_meta?.restricted_plan, undefined);
+      assert.deepEqual(analystInfo.grantable_sensitivities, []);
+      assert.equal(
+        service
+          .governance()
+          .sensitiveDomains()
+          .find((d) => d.id === "restricted_plan")?.title,
+        "编制计划敏感域",
+      );
 
       // 2. Certified unit 1: active_headcount (point + 6-month vectorized trend)
       const hc = ok(

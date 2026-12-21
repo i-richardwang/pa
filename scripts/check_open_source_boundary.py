@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import re
 import subprocess
 import sys
@@ -54,6 +56,10 @@ TEXT_SUFFIXES = {
 
 
 FORBIDDEN_REGEXES = {
+    "API key": re.compile(
+        r"\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|AIza[\w-]{35}|sk_(?:live|test)_[a-zA-Z0-9]{20,})\b"
+    ),
+    "JWT": re.compile(r"\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{10,}"),
     "private key": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
     "GitHub token": re.compile(r"\b(?:ghp|github_pat)_[A-Za-z0-9_]{20,}\b"),
     "AWS access key": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
@@ -80,6 +86,40 @@ def visible_text(text: str) -> str:
     )
 
 
+REVIEWED_IMAGES: dict[str, str] = {}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".heic", ".tiff"}
+
+
+def reviewed_image(name: str, content: bytes) -> bool:
+    return REVIEWED_IMAGES.get(name) == hashlib.sha256(content).hexdigest()
+
+
+PUBLIC_PLUGIN = {"mcpServers": {"pa": {"type": "http", "url": "http://127.0.0.1:8788/mcp"}}}
+
+
+def plugin_config(name: str, content: str) -> bool:
+    if name != "plugins/pa/.mcp.json":
+        return False
+    try:
+        return json.loads(content) == PUBLIC_PLUGIN
+    except ValueError:
+        return False
+
+
+def self_test() -> None:
+    public = json.dumps(PUBLIC_PLUGIN)
+    assert plugin_config("plugins/pa/.mcp.json", public)
+    assert not plugin_config("child/.mcp.json", public)
+    assert not plugin_config("plugins/pa/.mcp.json", public.replace("127.0.0.1", "example.com"))
+    assert not reviewed_image("unreviewed.png", b"example")
+    for label, example in (
+        ("API key", "sk-" + "a" * 32),
+        ("JWT", ".".join(["eyJabc", "eyJdef", "s" * 20])),
+    ):
+        assert FORBIDDEN_REGEXES[label].search(example)
+        assert not FORBIDDEN_REGEXES[label].search("REPLACE_ME")
+
+
 def scan() -> list[str]:
     violations: list[str] = []
     for relative_path in repository_files():
@@ -88,11 +128,21 @@ def scan() -> list[str]:
             continue
         if path.is_dir():
             continue
+        if path.suffix.lower() in IMAGE_EXTENSIONS:
+            if not reviewed_image(relative_path, path.read_bytes()):
+                violations.append(f"{relative_path}: unreviewed screenshot or image")
+            continue
         if path.suffix.lower() in FORBIDDEN_DATA_SUFFIXES:
             violations.append(f"{relative_path}: data-like artifact must not be Git-tracked")
             continue
         if (
-            relative_path == ".mcp.json"
+            (
+                path.name == ".mcp.json"
+                and (
+                    path.is_symlink()
+                    or not plugin_config(relative_path, path.read_text(encoding="utf-8"))
+                )
+            )
             or path.name in LOCAL_CONFIG_NAMES
             or (path.name.startswith(".env.") and path.name != ".env.example")
         ):
@@ -114,6 +164,7 @@ def scan() -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.parse_args()
+    self_test()
     violations = scan()
     if violations:
         print("open-source boundary check failed:", file=sys.stderr)

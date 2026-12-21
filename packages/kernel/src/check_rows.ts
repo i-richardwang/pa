@@ -43,13 +43,10 @@ import {
   type FilterNode,
   type SelectNode,
   type SortLimitNode,
-  type TransformPluginNode,
   type WindowNode,
 } from "./ir.ts";
-import { columnPolicy } from "./policy.ts";
-import { columnFromSpec } from "./source_read.ts";
 import { flagsOf } from "./suppression.ts";
-import type { CheckedNode } from "./type_checker.ts";
+import type { CheckedNode } from "./check_context.ts";
 import {
   defaultPhysicalType,
   own,
@@ -361,47 +358,4 @@ export function checkSortLimit(ctx: Ctx, node: SortLimitNode, input: RelationTyp
   rejectCrossEntity(fail, input, refs, "排序限制");
   const type = refine(input, { sensitivity: taint(input, refs) }, use, true);
   return { node, input_types: [input], type };
-}
-
-/**
- * Host code is opaque: it runs only on cohort results, every output column carries all upstream
- * sensitivity, and its rows have no proven grain.
- */
-export function checkPlugin(ctx: Ctx, node: TransformPluginNode, input: RelationType) {
-  const fail = at(ctx, node.id);
-  if (ctx.plugin_ids && !ctx.plugin_ids.includes(node.plugin_id))
-    fail("PLUGIN_NOT_REGISTERED", `插件「${node.plugin_id}」未在宿主注册`);
-  if (input.layer === "entity") {
-    fail(
-      "K_ANONYMITY_ROW_OUTPUT_FORBIDDEN",
-      "插件只能处理已聚合的群体结果，不能接收逐行明细",
-      "请先 aggregate 到共享维度，再交给插件",
-    );
-    return undefined;
-  }
-  const upstream = union(
-    input.sensitivity,
-    ...Object.values(input.columns).map((c) => c.sensitivity),
-  );
-  const columns: Record<string, ColumnType> = {};
-  for (const [name, spec] of Object.entries(node.output_schema)) {
-    if (spec.pii && !ctx.viewer.capabilities.pii_drilldown)
-      fail("PII_UNAUTHORIZED", `插件输出字段「${name}」声明为实名信息，当前查看者无实名下钻权限`);
-    const inherited = own(input.columns, name);
-    // The kernel re-materializes plugin rows by scalar, so a declared storage type is not trusted.
-    const { physical_type: _declared, ...materialized } = spec;
-    const col = columnFromSpec(ctx, materialized, columnPolicy(spec), false);
-    col.sensitivity = union(col.sensitivity, upstream);
-    const measure = spec.quantity && spec.quantity !== "attribute";
-    col.role = inherited?.role ?? (measure ? "measure" : "dimension");
-    const flags = inherited ? (inherited.suppression_flags ?? []) : input.suppression_flags;
-    columns[name] = { ...col, ...protection(flags) };
-  }
-  const patch = {
-    columns,
-    sensitivity: upstream,
-    org_columns: input.org_columns.filter((c) => own(columns, c)),
-    unique_keys: [],
-  };
-  return { node, input_types: [input], type: refine(input, patch, undefined, false) };
 }

@@ -1,8 +1,11 @@
+import { createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
+  isRecord,
+  ISO_MONTH_RE,
   compileHybridUnit,
   compileInvariants,
   composeView,
@@ -163,12 +166,11 @@ async function listDocumentFiles(packageDir: string, subdir: string): Promise<st
 
 /** Binds relative Parquet `table_ref`s of a raw catalog document to one publication directory. */
 export async function bindTables(raw: unknown, publicationDir: string): Promise<unknown> {
-  if (typeof raw !== "object" || raw === null || !("sources" in raw)) return raw;
-  const sources = (raw as { sources: unknown }).sources;
-  if (typeof sources !== "object" || sources === null) return raw;
+  if (!isRecord(raw) || !isRecord(raw.sources)) return raw;
+  const sources = raw.sources;
   const bound: Record<string, unknown> = {};
   for (const [key, source] of Object.entries(sources)) {
-    const ref = (source as { table_ref?: unknown } | null)?.table_ref;
+    const ref = isRecord(source) ? source.table_ref : undefined;
     bound[key] =
       typeof ref === "string" && ref.endsWith(".parquet")
         ? {
@@ -218,7 +220,7 @@ const LATEST: ClockSpec = { kind: "latest" };
 
 export function compilePackageView(document: unknown): ViewSpec {
   const raw =
-    document && typeof document === "object" && "invariants" in document
+    isRecord(document) && "invariants" in document
       ? { ...document, invariants: compileInvariants(document.invariants) }
       : document;
   const parsed = ViewSpecSchema.safeParse(raw);
@@ -387,45 +389,51 @@ export async function loadKernelPackageAt(
   return loadPublication(instance, packageDir, await resolveInside(dataDir, publicationSubpath));
 }
 
-const V2_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
-
-/**
- * Adapts a v2 publication manifest (`schema_version: 2`, `files.<ref>.available_through`) into the
- * v3 `PublicationManifest` shape via each source's `logical_table_ref`; native v3 manifests and
- * malformed inputs pass straight to `parseManifest` so missing or invalid fields fail closed.
- */
 export function normalizeManifest(raw: unknown, catalog: Catalog): PublicationManifest {
-  if (
-    typeof raw === "object" &&
-    raw !== null &&
-    !Array.isArray(raw) &&
-    (raw as Record<string, unknown>).schema_version === 2 &&
-    !("watermarks" in raw) &&
-    typeof (raw as Record<string, unknown>).files === "object" &&
-    (raw as Record<string, unknown>).files !== null &&
-    !Array.isArray((raw as Record<string, unknown>).files)
-  ) {
-    const v2 = raw as Record<string, unknown>;
-    const files = v2.files as Record<string, unknown>;
-    const watermarks: Record<string, unknown> = {};
-    for (const [sourceId, source] of Object.entries(catalog.sources)) {
+  if (!isRecord(raw) || raw.schema_version !== 2 || "watermarks" in raw || !isRecord(raw.files))
+    return parseManifest(raw);
+  const files = raw.files;
+  const watermarks = Object.fromEntries(
+    Object.entries(catalog.sources).flatMap(([key, source]) => {
       const ref = source.logical_table_ref;
-      if (!ref || !Object.hasOwn(files, ref)) continue;
+      if (!ref || !Object.hasOwn(files, ref)) return [];
       const entry = files[ref];
-      watermarks[sourceId] =
-        typeof entry === "object" && entry !== null && !Array.isArray(entry)
-          ? (entry as Record<string, unknown>).available_through
-          : undefined;
+      return [[key, isRecord(entry) ? entry.available_through : undefined]];
+    }),
+  );
+  const published_at =
+    raw.published_at === undefined &&
+    typeof raw.as_of_month === "string" &&
+    ISO_MONTH_RE.test(raw.as_of_month)
+      ? `${raw.as_of_month}-01T00:00:00Z`
+      : raw.published_at;
+  return parseManifest({ vintage: raw.version, published_at, watermarks });
+}
+
+export function manifestFiles(raw: unknown) {
+  return isRecord(raw) && isRecord(raw.files) ? raw.files : undefined;
+}
+
+export async function verifyPublicationFiles(
+  files: Record<string, unknown> | undefined,
+  dir: string,
+  onError: (name: string, error: unknown) => void,
+): Promise<number> {
+  let verified = 0;
+  for (const [name, meta] of Object.entries(files ?? {})) {
+    if (!isRecord(meta) || meta.sha256 === undefined) continue;
+    try {
+      const hash = createHash("sha256");
+      for await (const chunk of createReadStream(await resolveInside(dir, name)))
+        hash.update(chunk);
+      if (typeof meta.sha256 !== "string" || hash.digest("hex") !== meta.sha256.toLowerCase())
+        throw new Error("文件 SHA-256 与发布清单不一致，数据可能被篡改或未完整发布");
+      verified++;
+    } catch (error) {
+      onError(name, error);
     }
-    const published_at =
-      v2.published_at !== undefined
-        ? v2.published_at
-        : typeof v2.as_of_month === "string" && V2_MONTH_RE.test(v2.as_of_month)
-          ? `${v2.as_of_month}-01T00:00:00Z`
-          : undefined;
-    return parseManifest({ vintage: v2.version, published_at, watermarks });
   }
-  return parseManifest(raw);
+  return verified;
 }
 
 /**
@@ -444,11 +452,12 @@ export async function loadPublication(
   const declared = defineCatalog(
     await bindTables(await readDocument(files.catalog), publicationDir),
   );
-  const catalog = await stampPhysicalTypes(instance, declared);
-  const manifest = normalizeManifest(
-    await readDocument(await resolveInside(publicationDir, "manifest.json")),
-    catalog,
-  );
+  const raw = await readDocument(await resolveInside(publicationDir, "manifest.json"));
+  const manifest = normalizeManifest(raw, declared);
+  await verifyPublicationFiles(manifestFiles(raw), publicationDir, (name, error) => {
+    throw new Error(`发布文件 ${name}：${error}`, { cause: error });
+  });
+  const catalog = await stampPhysicalTypes(instance, declared, manifest.vintage);
   const policy = governingPolicy(
     catalog,
     files.policy ? parsePolicy(await readDocument(files.policy)) : undefined,

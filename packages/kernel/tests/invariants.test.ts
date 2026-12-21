@@ -2,14 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { after, describe, test } from "node:test";
 import {
-  compileHybridPatches,
   compileHybridUnit,
   crystallize,
   defineCatalog,
   diffUnits,
   executeUnit,
   extractPolicy,
-  fork,
   formatHybridUnit,
   governs,
   KernelError,
@@ -1257,36 +1255,37 @@ describe("7 · diff completeness", () => {
   test("distinct derived units always produce distinct structured diffs", () => {
     const registry = new UnitRegistry();
     const parent = sealRetention(registry);
-    const semi = (org: string) =>
-      fork(
-        parent.id,
-        [
-          {
-            kind: "insert_semi_join",
-            after: "cohort",
-            id: "in_target",
-            right_nodes: [
-              {
-                id: "target",
-                op: "scan",
-                source: "staff_snapshot",
-                time: { mode: "at", point: { kind: "clock" } },
-              },
-              {
-                id: "target_org",
-                op: "filter",
-                input: "target",
-                predicate: parseExpr(`org_name = '${org}'`),
-              },
-            ],
-            right: "target_org",
-            on: [{ left: "employee_id", right: "employee_id" }],
-            label: "目标组",
-          },
-        ],
-        registry,
-        { id: `semi_${org.slice(-1).toLowerCase()}`, title: "派生" },
-      );
+    const semi = (org: string): AnalysisUnit => {
+      const nodes: GraphNode[] = [];
+      for (const n of parent.nodes) {
+        nodes.push("input" in n && n.input === "cohort" ? { ...n, input: "in_target" } : n);
+        if (n.id === "cohort")
+          nodes.push(
+            {
+              id: "target",
+              op: "scan",
+              source: "staff_snapshot",
+              time: { mode: "at", point: { kind: "clock" } },
+            },
+            {
+              id: "target_org",
+              op: "filter",
+              input: "target",
+              predicate: parseExpr(`org_name = '${org}'`),
+            },
+            {
+              id: "in_target",
+              op: "join",
+              join_type: "semi",
+              left: "cohort",
+              right: "target_org",
+              on: [{ left: "employee_id", right: "employee_id" }],
+              label: "目标组",
+            },
+          );
+      }
+      return { ...parent, nodes };
+    };
     const [a, b] = [
       diffUnits(parent, semi("Org A"), registry),
       diffUnits(parent, semi("Org B"), registry),
@@ -2897,8 +2896,6 @@ describe("9 · closed-world axioms", () => {
     ]);
     rejectsOnly(numericJoinStock, "ADDITIVITY_VIOLATION");
 
-    // P1: equivalent `person_entity` encodings on `employee` (omitted, false, true) normalize to
-    // one personal identity, commute in `policyMeet` and keep the source readable.
     const empVariant = (flag: boolean | undefined) =>
       variant((s) => {
         const base = s.staff_snapshot!.columns.employee_id!.identity!;
@@ -2907,7 +2904,12 @@ describe("9 · closed-world axioms", () => {
             ? { entity: base.entity, class: base.class }
             : { entity: base.entity, class: base.class, person_entity: flag };
       });
-    const empCatalogs = [empVariant(undefined), empVariant(false), empVariant(true)];
+    assert.equal(
+      extractPolicy(empVariant(false)).sources.staff_snapshot!.columns.employee_id!
+        .personal_identity,
+      undefined,
+    );
+    const empCatalogs = [empVariant(undefined), empVariant(true)];
     for (const a of empCatalogs)
       for (const b of empCatalogs) {
         const [pa, pb] = [extractPolicy(a), extractPolicy(b)];
@@ -3697,19 +3699,15 @@ describe("10 · physical storage types", () => {
     assert.deepEqual(plain(ctorViaCall.result.rows), plain(ctorDirect.result.rows));
     assert.deepEqual(plain(ctorViaUnfold.result.rows), plain(ctorDirect.result.rows));
 
-    // R4 P2-2: `fork(add_measure)` and bidirectional `diffUnits` treat `constructor` as a normal
-    // measure name (and `suppressionSubsumes` uses own-property lookup on `source_k`).
-    const ctorForked = fork(
-      "ctor_param_callee",
-      [{ kind: "add_measure", node: "m", name: "constructor", measure: { op: "count" } }],
-      ctorReg,
-      { id: "ctor_param_fork", title: "派生构造指标" },
-    );
-    const diffAdded = diffUnits(ctorCallee, ctorForked, ctorReg);
+    const extended = structuredClone(ctorCallee);
+    const aggregate = extended.nodes.find((n) => n.id === "m");
+    assert.ok(aggregate?.op === "aggregate");
+    aggregate.measures = { ...aggregate.measures, constructor: { op: "count" as const } };
+    const diffAdded = diffUnits(ctorCallee, extended, ctorReg);
     assert.equal(diffAdded.entries.length, 1);
     assert.equal(diffAdded.entries[0]!.change, "added");
     assert.equal(diffAdded.entries[0]!.category, "measure");
-    const diffRemoved = diffUnits(ctorForked, ctorCallee, ctorReg);
+    const diffRemoved = diffUnits(extended, ctorCallee, ctorReg);
     assert.equal(diffRemoved.entries.length, 1);
     assert.equal(diffRemoved.entries[0]!.change, "removed");
     assert.equal(diffRemoved.entries[0]!.category, "measure");
@@ -3717,56 +3715,6 @@ describe("10 · physical storage types", () => {
       suppressionSubsumes({ source_k: { constructor: 5 }, gates: [] }, { source_k: {}, gates: [] }),
       false,
     );
-
-    // R5 P2-1: plugin output validation and DuckDB writes share own-property semantics; inherited
-    // prototype fields and class getters reject as `PLUGIN_OUTPUT_INVALID` instead of silently nulling.
-    const bandUnit = draft([
-      { id: "s", op: "scan", source: "headcount_plan", time: "at(clock)" },
-      { id: "m", op: "aggregate", from: "s", by: ["org_name"], measures: { n: { op: "count" } } },
-      {
-        id: "p",
-        op: "transform_plugin",
-        from: "m",
-        plugin_id: "bander",
-        output_schema: {
-          org_name: { scalar: "string", title: "组织" },
-          band: { scalar: "string", title: "档位" },
-        },
-      },
-    ]);
-    class GetterBandRow {
-      get band() {
-        return "large";
-      }
-    }
-    const runBand = (fn: (rows: Record<string, unknown>[]) => unknown[]) =>
-      executeUnit({
-        instance: fx.instance,
-        unit: bandUnit,
-        catalog: fx.catalog,
-        registry: new UnitRegistry(),
-        viewer: VIEWERS.all,
-        clock: NOV,
-        manifest: fx.manifest,
-        require_aggregated: true,
-        plugins: { bander: (rows) => fn(rows) as never },
-      });
-    const ownBand = await runBand((rows) => rows.map((r) => ({ ...r, band: "large" })));
-    assert.ok(ownBand.ok, JSON.stringify(!ownBand.ok && ownBand.diagnostics));
-    assert.ok(ownBand.result.rows.every((r) => r.band?.value === "large"));
-    for (const badFn of [
-      (rows: Record<string, unknown>[]) =>
-        rows.map((r) => Object.assign(Object.create({ band: "large" }), r)),
-      (rows: Record<string, unknown>[]) => rows.map((r) => Object.assign(new GetterBandRow(), r)),
-    ]) {
-      const badBand = await runBand(badFn);
-      assert.ok(!badBand.ok);
-      assert.deepEqual(
-        badBand.diagnostics.map((d) => d.code),
-        ["PLUGIN_OUTPUT_INVALID"],
-      );
-      assert.match(badBand.diagnostics[0]!.message, /band/);
-    }
   });
 
   test("ordinal quantity blocks avg/sum and downgrade relabeling while permitting Top-2 Box ratios", async () => {
@@ -4060,7 +4008,7 @@ describe("10 · physical storage types", () => {
     assert.equal(sensDiag?.disposition, "stop_and_explain");
   });
 
-  test("fork add_survey_filter slices survey_summarize safely and produces exact filter diff", async () => {
+  test("survey_summarize enforces safe slicing and produces exact filter diff", async () => {
     const reg = new UnitRegistry();
     const certifiedSurvey = compileHybridUnit({
       id: "enps_certified",
@@ -4080,14 +4028,13 @@ describe("10 · physical storage types", () => {
       ],
     });
     reg.register(certifiedSurvey);
-    const patches = compileHybridPatches([
-      { kind: "add_survey_filter", node: "s", where: "org_name = 'Org A'" },
-      { kind: "set_group_by", node: "s", by: [] },
-    ]);
-    const derived = fork("enps_certified", patches, reg, {
-      id: "enps_org_a",
-      title: "Org A 调研",
-    });
+    const sliced = (where: string) =>
+      compileHybridUnit({
+        ...certifiedSurvey,
+        id: "enps_org_a",
+        nodes: certifiedSurvey.nodes.map((n) => ({ ...n, group_by: [], where: parseExpr(where) })),
+      });
+    const derived = sliced("org_name = 'Org A'");
     const diff = diffUnits(certifiedSurvey, derived, reg);
     assert.ok(diff.entries.some((e) => e.category === "filter" && e.change === "added"));
     assert.ok(diff.entries.some((e) => e.category === "group_by"));
@@ -4106,13 +4053,7 @@ describe("10 · physical storage types", () => {
     assert.equal(rows.length, 1);
     assert.ok(Number(rows[0]!.respondents) >= 5);
 
-    // Unsafe filter inside add_survey_filter is still blocked by strict_anonymous rules.
-    const unsafe = fork(
-      "enps_certified",
-      compileHybridPatches([{ kind: "add_survey_filter", node: "s", where: "score >= 9" }]),
-      reg,
-      { id: "enps_bad", title: "非法切片" },
-    );
+    const unsafe = sliced("score >= 9");
     const badCheck = typeCheck({
       unit: unsafe,
       catalog: fx.catalog,

@@ -203,7 +203,9 @@ export function UsersPanel({
                 const isSelf = isSelfAccount(user.id, currentPrincipal.userId);
                 const banGuard = guardSelfBan(user.id, currentPrincipal.userId);
                 const orgSummary = summarizeUserOrgScope(user.orgScope, departmentNameById);
-                const sensitiveLabels = user.sensitiveScopes.map(formatSensitiveScope);
+                const sensitiveLabels = user.sensitiveScopes.map(
+                  (id) => sensitivities.find((d) => d.id === id)?.title ?? formatSensitiveScope(id),
+                );
 
                 return (
                   <TableRow key={user.id}>

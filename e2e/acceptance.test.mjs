@@ -605,7 +605,7 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
     .first()
     .waitFor();
   assert.equal(
-    await page.getByText(/demo_v2_/).count(),
+    await page.getByText(/demo_v3_/).count(),
     0,
     "Executive board must never expose raw publication SHA hashes",
   );
@@ -1199,7 +1199,7 @@ async function prepareIsolatedSemanticData(dir) {
   );
   const srcCurrent = join(sourceBase, "current");
   const manifest = JSON.parse(await readFile(join(srcCurrent, "manifest.json"), "utf8"));
-  const v1 = String(manifest.version);
+  const v1 = String(manifest.vintage);
   assert.ok(v1.length > 0, "Demo manifest must declare a non-empty version");
   const semanticDir = join(dir, "semantic_data");
   const versionsDir = join(semanticDir, "versions");
@@ -1245,16 +1245,9 @@ async function publishRevisedVintage({ semanticDir, versionsDir, v1, manifest })
     ...manifest.files,
     [planFile]: { ...manifest.files[planFile], sha256: planSha },
   };
-  const nextFingerprint = createHash("sha256")
-    .update(JSON.stringify({ v2, files: nextFiles }))
-    .digest("hex");
   await writeFile(
     join(v2Dir, "manifest.json"),
-    `${JSON.stringify(
-      { ...manifest, version: v2, content_fingerprint: nextFingerprint, files: nextFiles },
-      null,
-      2,
-    )}\n`,
+    `${JSON.stringify({ ...manifest, vintage: v2, files: nextFiles }, null, 2)}\n`,
   );
 
   const nextLink = join(semanticDir, "current.next");

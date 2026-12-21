@@ -1,23 +1,26 @@
 import { entityKey } from "./catalog.ts";
-import type {
-  AggregateNode,
-  AttachSurvivalNode,
-  DedupeNode,
-  DeriveNode,
-  Expr,
-  FilterNode,
-  JoinKeyPair,
-  JoinNode,
-  MeasureSpec,
-  OrderSpec,
-  ParamDef,
-  SelectNode,
-  SortLimitNode,
-  SurveySummarizeNode,
-  UnionNode,
-  WindowNode,
+import {
+  type AggregateNode,
+  type AttachSurvivalNode,
+  type DedupeNode,
+  type DeriveNode,
+  type Expr,
+  type FilterNode,
+  type JoinKeyPair,
+  type JoinNode,
+  type MeasureSpec,
+  type OrderSpec,
+  type ParamDef,
+  type SelectNode,
+  type SortLimitNode,
+  type SurveySummarizeNode,
+  type UnionNode,
+  type WindowNode,
+  exprScalar,
+  nodeInputs,
+  primaryInput,
+  renameNodeRefs,
 } from "./ir.ts";
-import { exprScalar, nodeInputs, primaryInput, renameNodeRefs } from "./ir.ts";
 import type { SuppressionCondition } from "./suppression.ts";
 import {
   paramValueToDate,
@@ -26,6 +29,7 @@ import {
   type HorizonGuard,
   type TimeBinding,
   type TimeExpr,
+  type TimeUnit,
 } from "./temporal.ts";
 import {
   CLOCK_LABEL,
@@ -35,12 +39,19 @@ import {
   type ScanPlan,
 } from "./type_checker.ts";
 import {
+  type TimeGrain,
   own,
   type OutputColumn,
   type RelationType,
   type Scalar,
   type ScalarType,
 } from "./types.ts";
+
+export function truncatePeriodSql(grain: TimeGrain, sql: string): string {
+  return grain === "day"
+    ? `CAST(${sql} AS DATE)`
+    : `CAST(date_trunc('${grain === "wave" ? "month" : grain}', ${sql}) AS DATE)`;
+}
 
 export const MATURITY_COLUMN = "__is_mature";
 const CLOCK_CTE = "__clock_points";
@@ -53,32 +64,14 @@ export interface CompiledStatement {
 export interface CensorProbe extends CompiledStatement {
   node_id: string;
   amount: number;
-  unit: "day" | "month" | "year";
+  unit: TimeUnit;
   /** Set when the guarded stream is k-protected: counts below it are a small-n side channel. */
   k_anonymity?: number;
-}
-
-export interface PluginStage {
-  node_id: string;
-  plugin_id: string;
-  config: Record<string, unknown>;
-  input: CompiledStatement;
-  input_scalars: Record<string, ScalarType>;
-  table: string;
-  columns: { name: string; scalar: ScalarType }[];
-  internal: {
-    clock: boolean;
-    /** `__k_sup_*` flags the plugin must return per row; it may never clear a TRUE flag. */
-    suppression_flags: string[];
-    /** Unprotected input dimensions kept in the output; they key the flag tamper check. */
-    key_columns: string[];
-  };
 }
 
 export interface CompiledPlan {
   main: CompiledStatement;
   censor_probes: CensorProbe[];
-  plugin_stages: PluginStage[];
   output_columns: OutputColumn[];
   /** Output columns returned by `main`, including kernel-internal ones stripped by the gate. */
   select_columns: string[];
@@ -93,7 +86,6 @@ export const tableSql = (ref: string, bind: (path: string) => string): string =>
   ref.endsWith(".parquet")
     ? `read_parquet(${bind(ref)})`
     : ref.split(".").map(quoteIdent).join(".");
-export const pluginTable = (nodeId: string) => `__plugin_${nodeId}`;
 const guardCte = (nodeId: string) => `__guard_${nodeId}`;
 const CLOCK_POINT_SAFE = quoteIdent(CLOCK_POINT);
 
@@ -270,7 +262,7 @@ class GraphCompiler {
       case "date_diff":
         return `date_sub('${e.unit}', CAST(${sub(e.from)} AS DATE), CAST(${sub(e.to)} AS DATE))`;
       case "date_trunc":
-        return `CAST(date_trunc('${e.unit}', ${sub(e.arg)}) AS DATE)`;
+        return truncatePeriodSql(e.unit, sub(e.arg));
       case "extract":
         return `${e.part}(${sub(e.arg)})`;
       case "time_eval":
@@ -317,12 +309,6 @@ class GraphCompiler {
       : "";
   }
 
-  private truncate(grain: string, sql: string): string {
-    if (grain === "month" || grain === "year")
-      return `CAST(date_trunc('${grain}', ${sql}) AS DATE)`;
-    return `CAST(${sql} AS DATE)`;
-  }
-
   /** Governed source read: time binding, RLS, default predicate and pseudonymized projection. */
   scan(plan: ScanPlan, binding: TimeBinding): string {
     const src = plan.source;
@@ -333,27 +319,27 @@ class GraphCompiler {
       clock: clocked ? `cp.${quoteIdent(CLOCK_POINT)}` : undefined,
       scalars: (name) => own(src.columns, name)?.scalar,
     };
-    const tcol = this.truncate(src.time_grain, `s.${quoteIdent(src.time_column)}`);
+    const tcol = truncatePeriodSql(src.time_grain, `s.${quoteIdent(src.time_column)}`);
     const where: string[] = [];
     let latestJoin = "";
     if (binding.mode === "at")
-      where.push(`${tcol} = ${this.truncate(src.time_grain, this.time(binding.point, s))}`);
+      where.push(`${tcol} = ${truncatePeriodSql(src.time_grain, this.time(binding.point, s))}`);
     else if (binding.mode === "during")
       where.push(
-        `${tcol} BETWEEN ${this.truncate(src.time_grain, this.time(binding.from, s, "start"))} AND ${this.truncate(src.time_grain, this.time(binding.to, s, "end"))}`,
+        `${tcol} BETWEEN ${truncatePeriodSql(src.time_grain, this.time(binding.from, s, "start"))} AND ${truncatePeriodSql(src.time_grain, this.time(binding.to, s, "end"))}`,
       );
     else if (binding.mode === "latest_on_or_before") {
       const prev = this.b;
       const anchorLocal = new LocalBuilder();
       this.b = anchorLocal;
       const anchorTable = tableSql(src.table_ref, (path) => this.b.bind(path));
-      const inner = this.truncate(src.time_grain, `s2.${quoteIdent(src.time_column)}`);
+      const inner = truncatePeriodSql(src.time_grain, `s2.${quoteIdent(src.time_column)}`);
       const s2Scope: ExprScope = {
         col: (name) => `s2.${quoteIdent(name)}`,
         clock: clocked ? `cp.${quoteIdent(CLOCK_POINT)}` : undefined,
         scalars: (name) => own(src.columns, name)?.scalar,
       };
-      const point = this.truncate(src.time_grain, this.time(binding.point, s2Scope));
+      const point = truncatePeriodSql(src.time_grain, this.time(binding.point, s2Scope));
       const defaultPred = src.default_predicate
         ? ` AND ${this.expr(src.default_predicate, s2Scope)}`
         : "";
@@ -734,8 +720,6 @@ class GraphCompiler {
         return this.union(c, n);
       case "sort_limit":
         return this.sortLimit(c, n);
-      case "transform_plugin":
-        return `SELECT * FROM ${quoteIdent(pluginTable(n.id))}`;
       case "call":
         throw new Error("call nodes compile as aliases");
     }
@@ -749,8 +733,6 @@ class GraphCompiler {
       const c = this.byId.get(id);
       if (!c) return;
       if (c.alias_of) visit(c.alias_of);
-      // Plugin outputs are materialized tables; their upstream belongs to the plugin stage.
-      if (c.node.op === "transform_plugin") return;
       for (const input of nodeInputs(c.node)) visit(input);
     };
     ids.forEach(visit);
@@ -917,7 +899,7 @@ class GraphCompiler {
         alias_of: original.alias_of && this.resolve(original.alias_of),
       };
       const horizon = horizonOf(c);
-      if (horizon || c.node.op === "transform_plugin") {
+      if (horizon) {
         if (horizon) ctes.push(`${quoteIdent(guardCte(id))} AS (${this.guard(c, horizon)})`);
         ctes.push(`${quoteIdent(id)} AS (${this.node(c)})`);
         continue;
@@ -1068,7 +1050,6 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
   };
   markReachable(outputId);
   const censor_probes: CensorProbe[] = [];
-  const plugin_stages: PluginStage[] = [];
   for (const c of g.nodes) {
     if (!reachable.has(c.node.id)) continue;
     const n = c.node;
@@ -1092,38 +1073,10 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
         ...(kGuard && { k_anonymity: kGuard.k }),
       });
     }
-    if (n.op === "transform_plugin") {
-      const input = c.input_types[0]!;
-      const stmt = statement(g, salt, (gc) => {
-        const needed = gc.ancestors([n.input]);
-        return `${gc.withClause(needed)}SELECT * FROM ${quoteIdent(gc.resolve(n.input))}`;
-      });
-      plugin_stages.push({
-        node_id: n.id,
-        plugin_id: n.plugin_id,
-        config: n.config ?? {},
-        input: stmt,
-        input_scalars: scalarsOf(input),
-        table: pluginTable(n.id),
-        columns: Object.entries(c.type.columns).map(([name, col]) => ({
-          name,
-          scalar: col.scalar,
-        })),
-        internal: {
-          clock: c.type.clocked,
-          suppression_flags: flagsOf(input),
-          key_columns: Object.keys(c.type.columns).filter((name) => {
-            const source = own(input.columns, name);
-            return !!source && !source.suppression_flags?.length && source.role === "dimension";
-          }),
-        },
-      });
-    }
   }
   return {
     main,
     censor_probes,
-    plugin_stages,
     output_columns: g.output_columns,
     select_columns: select,
     output_scalars: scalarsOf(rel),

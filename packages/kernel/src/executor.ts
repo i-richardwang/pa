@@ -1,15 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
 import type { Catalog, PublicationManifest, SourceSpec } from "./catalog.ts";
-import {
-  compileGraph,
-  quoteIdent,
-  sqlType,
-  tableSql,
-  type CompiledPlan,
-  type CompiledStatement,
-  type PluginStage,
-} from "./compiler.ts";
+import { compileGraph, tableSql, type CompiledPlan, type CompiledStatement } from "./compiler.ts";
 import {
   exprColumns,
   type AnalysisUnit,
@@ -21,8 +13,8 @@ import {
 import { derivedSummary } from "./lifecycle.ts";
 import { narrateGraph, type NarrateOptions } from "./narrator.ts";
 import type { GovernancePolicy } from "./policy.ts";
-import type { ClockSpec } from "./temporal.ts";
-import { CLOCK_LABEL, CLOCK_POINT, typeCheck, type CheckedGraph } from "./type_checker.ts";
+import { periodStart, elapsedUnits, type ClockSpec } from "./temporal.ts";
+import { typeCheck, type CheckedGraph } from "./type_checker.ts";
 import {
   diagnostic,
   KernelError,
@@ -41,14 +33,11 @@ import {
   type ViewerContext,
 } from "./types.ts";
 
-export type PluginRow = Record<string, Scalar>;
-/** Host pure function; it must return every `__`-prefixed kernel column of each row unchanged. */
-export type PluginFn = (
-  rows: PluginRow[],
-  config: Record<string, unknown>,
-) => PluginRow[] | Promise<PluginRow[]>;
+type ResultRow = Record<string, Scalar>;
 
 export interface ExecuteInput extends NarrateOptions {
+  signal?: AbortSignal;
+  max_rows?: number;
   instance: DuckDBInstance;
   unit: AnalysisUnit;
   catalog: Catalog;
@@ -59,7 +48,6 @@ export interface ExecuteInput extends NarrateOptions {
   clock: ClockSpec;
   manifest: PublicationManifest;
   params?: Record<string, unknown>;
-  plugins?: Record<string, PluginFn>;
   /** Forwarded to the type checker; services that persist or return results set it. */
   require_aggregated?: boolean;
 }
@@ -249,6 +237,7 @@ export async function verifyScannedSources(
 export async function stampPhysicalTypes(
   instance: DuckDBInstance,
   catalog: Catalog,
+  immutableVintage?: string,
 ): Promise<Catalog> {
   const conn = await instance.connect();
   try {
@@ -265,7 +254,10 @@ export async function stampPhysicalTypes(
       sources.push([id, { ...source, columns: Object.fromEntries(columns) }]);
     }
     if (diagnostics.length) throw new KernelError(diagnostics);
-    return { sources: Object.fromEntries(sources) };
+    return {
+      sources: Object.fromEntries(sources),
+      ...(immutableVintage && { verified_vintage: immutableVintage }),
+    };
   } finally {
     conn.closeSync();
   }
@@ -307,8 +299,17 @@ async function readRows(
   conn: DuckDBConnection,
   stmt: CompiledStatement,
   scalars: Record<string, ScalarType>,
-): Promise<PluginRow[]> {
-  const reader = await conn.runAndReadAll(stmt.sql, stmt.params);
+  signal?: AbortSignal,
+  maxRows?: number,
+): Promise<ResultRow[]> {
+  signal?.throwIfAborted();
+  const reader =
+    maxRows === undefined
+      ? await conn.runAndReadAll(stmt.sql, stmt.params)
+      : await conn.runAndReadUntil(stmt.sql, maxRows + 1, stmt.params);
+  signal?.throwIfAborted();
+  if (maxRows !== undefined && reader.currentRowCount > maxRows)
+    throw new RangeError(`结果行数超过 max_rows 上限 ${maxRows}`);
   return reader
     .getRowObjectsJson()
     .map((row) =>
@@ -318,87 +319,7 @@ async function readRows(
     );
 }
 
-function scalarMatches(value: Scalar, scalar: ScalarType): boolean {
-  if (value === null) return true;
-  if (scalar === "number") return typeof value === "number" && Number.isFinite(value);
-  if (scalar === "boolean") return typeof value === "boolean";
-  return typeof value === "string";
-}
-
-class PluginOutputError extends Error {}
-
-/**
- * A plugin may drop or regroup rows but never clear a suppression flag: a TRUE flag on any input
- * row stays TRUE on every output row with the same clock point and unprotected dimension key, and
- * on every output row of a clock point where all input rows were suppressed.
- */
-function assertFlagsKept(input: PluginRow[], output: PluginRow[], stage: PluginStage): void {
-  const clockOf = (row: PluginRow) =>
-    stage.internal.clock ? String(own(row, CLOCK_POINT) ?? "") : "";
-  const keyOf = (row: PluginRow) =>
-    JSON.stringify([clockOf(row), ...stage.internal.key_columns.map((k) => own(row, k) ?? null)]);
-  for (const flag of stage.internal.suppression_flags) {
-    const flaggedKeys = new Set<string>();
-    const clockRows = new Map<string, { all: number; flagged: number }>();
-    for (const row of input) {
-      const on = own(row, flag) === true;
-      if (on) flaggedKeys.add(keyOf(row));
-      const tally = clockRows.get(clockOf(row)) ?? { all: 0, flagged: 0 };
-      tally.all++;
-      if (on) tally.flagged++;
-      clockRows.set(clockOf(row), tally);
-    }
-    for (const row of output) {
-      if (own(row, flag) === true) continue;
-      const tally = clockRows.get(clockOf(row));
-      if (flaggedKeys.has(keyOf(row)) || (tally && tally.all === tally.flagged))
-        throw new PluginOutputError(`插件不得清除匿名保护标记「${flag}」`);
-    }
-  }
-}
-
-async function runPluginStage(
-  conn: DuckDBConnection,
-  stage: PluginStage,
-  fn: PluginFn,
-): Promise<void> {
-  const rows = await readRows(conn, stage.input, stage.input_scalars);
-  const output = await fn(
-    rows.map((r) => ({ ...r })),
-    structuredClone(stage.config),
-  );
-  const flags = stage.internal.suppression_flags;
-  const columns = [
-    ...(stage.internal.clock
-      ? [
-          { name: CLOCK_POINT, scalar: "date" as const },
-          { name: CLOCK_LABEL, scalar: "string" as const },
-        ]
-      : []),
-    ...stage.columns,
-    ...flags.map((name) => ({ name, scalar: "boolean" as const })),
-  ];
-  if (!Array.isArray(output)) throw new PluginOutputError("插件必须返回行数组");
-  for (const row of output) {
-    if (typeof row !== "object" || row === null) throw new PluginOutputError("插件返回了非对象行");
-    for (const c of columns)
-      if (!Object.hasOwn(row, c.name) || !scalarMatches(own(row, c.name) ?? null, c.scalar))
-        throw new PluginOutputError(`插件输出缺少字段「${c.name}」或类型不符`);
-  }
-  assertFlagsKept(rows, output, stage);
-  const table = quoteIdent(stage.table);
-  await conn.run(
-    `CREATE TEMP TABLE ${table} (${columns.map((c) => `${quoteIdent(c.name)} ${sqlType(c.scalar)}`).join(", ")})`,
-  );
-  const insert = `INSERT INTO ${table} VALUES (${columns.map((c, i) => (c.scalar === "date" || c.scalar === "timestamp" ? `CAST($${i + 1} AS ${sqlType(c.scalar)})` : `$${i + 1}`)).join(", ")})`;
-  for (const row of output)
-    await conn.run(
-      insert,
-      columns.map((c) => own(row, c.name) ?? null),
-    );
-}
-
-function gate(rows: PluginRow[], plan: CompiledPlan): { rows: KernelRow[]; suppressed: number } {
+function gate(rows: ResultRow[], plan: CompiledPlan): { rows: KernelRow[]; suppressed: number } {
   const visible = plan.output_columns.map((c) => c.key);
   let suppressed = 0;
   const out = rows.map((row) => {
@@ -425,7 +346,10 @@ function gate(rows: PluginRow[], plan: CompiledPlan): { rows: KernelRow[]; suppr
  * fresh 256-bit pseudonymization salt, so pseudonyms match across scans of one run only.
  */
 export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
-  const plugins = input.plugins ?? {};
+  const { signal, max_rows } = input;
+  signal?.throwIfAborted();
+  if (max_rows !== undefined && (!Number.isSafeInteger(max_rows) || max_rows < 0))
+    throw new RangeError("max_rows 必须为非负安全整数");
   const check = typeCheck({
     unit: input.unit,
     catalog: input.catalog,
@@ -435,7 +359,6 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
     clock: input.clock,
     manifest: input.manifest,
     params: input.params,
-    plugin_ids: Object.keys(plugins),
     require_aggregated: input.require_aggregated,
   });
   if (!check.ok) return { ok: false, diagnostics: check.diagnostics };
@@ -446,44 +369,19 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
   const salt = randomBytes(32).toString("hex");
   const plan = compileGraph(checked, salt);
   const conn = await input.instance.connect();
-  let rows: PluginRow[];
+  let rows: ResultRow[];
+  const interrupt = () => conn.interrupt();
   const censored: CensoredCount[] = [];
   try {
-    // Every scanned table must still hold the storage types its checked plan relied on.
-    const mismatches = await verifyScannedSources(conn, checked);
+    signal?.throwIfAborted();
+    signal?.addEventListener("abort", interrupt, { once: true });
+    const mismatches =
+      input.catalog.verified_vintage === input.manifest.vintage
+        ? []
+        : await verifyScannedSources(conn, checked);
     if (mismatches.length) return { ok: false, diagnostics: mismatches };
-    for (const stage of plan.plugin_stages) {
-      try {
-        await runPluginStage(conn, stage, own(plugins, stage.plugin_id)!);
-      } catch (error) {
-        if (error instanceof UnsafeIntegerError)
-          return {
-            ok: false,
-            diagnostics: [
-              diagnostic(
-                "TYPE_MISMATCH",
-                stage.node_id,
-                error.message,
-                "请将该 64 位整数标识转为字符串列（VARCHAR）存储或输出",
-              ),
-            ],
-          };
-        if (!(error instanceof PluginOutputError)) throw error;
-        return {
-          ok: false,
-          diagnostics: [
-            diagnostic(
-              "PLUGIN_OUTPUT_INVALID",
-              stage.node_id,
-              `插件「${stage.plugin_id}」的输出不符合声明：${error.message}`,
-              "插件须按 output_schema 返回字段，并原样保留内核内部字段",
-            ),
-          ],
-        };
-      }
-    }
     for (const probe of plan.censor_probes) {
-      const counts = await readRows(conn, probe, { n: "number", distinct_n: "number" });
+      const counts = await readRows(conn, probe, { n: "number", distinct_n: "number" }, signal);
       for (const point of checked.clock.points) {
         const match = counts.find((row) => row.label === point.label);
         const count = Number(match?.n ?? 0);
@@ -502,8 +400,9 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
         });
       }
     }
-    rows = await readRows(conn, plan.main, plan.output_scalars);
+    rows = await readRows(conn, plan.main, plan.output_scalars, signal, max_rows);
   } catch (error) {
+    signal?.throwIfAborted();
     if (error instanceof UnsafeIntegerError)
       return {
         ok: false,
@@ -518,6 +417,7 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
       };
     throw error;
   } finally {
+    signal?.removeEventListener("abort", interrupt);
     conn.closeSync();
   }
   const { rows: gated, suppressed } = gate(rows, plan);
@@ -556,7 +456,7 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
       narrative: narrateGraph(checked, meta, {
         diff_from_certified: diff,
         metric_contexts: input.metric_contexts,
-        active_filters: input.active_filters,
+
         metric_formulas: input.metric_formulas,
       }),
       checked,
@@ -731,19 +631,14 @@ function evalRowExpr(e: Expr, row: KernelRow): Scalar {
     case "date_trunc": {
       const d = parseIsoDay(evalRowExpr(e.arg, row));
       if (!d) return null;
-      const y = String(d.getUTCFullYear()).padStart(4, "0");
-      const m = e.unit === "year" ? "01" : String(d.getUTCMonth() + 1).padStart(2, "0");
-      return `${y}-${m}-01`;
+      return periodStart(d.toISOString().slice(0, 10), e.unit);
     }
     case "date_diff": {
       const from = parseIsoDay(evalRowExpr(e.from, row));
       const to = parseIsoDay(evalRowExpr(e.to, row));
-      if (!from || !to) return null;
-      if (e.unit === "day") return Math.round((to.getTime() - from.getTime()) / 86_400_000);
-      if (e.unit === "year") return to.getUTCFullYear() - from.getUTCFullYear();
-      return (
-        (to.getUTCFullYear() - from.getUTCFullYear()) * 12 + (to.getUTCMonth() - from.getUTCMonth())
-      );
+      return from && to
+        ? elapsedUnits(from.toISOString().slice(0, 10), to.toISOString().slice(0, 10), e.unit)
+        : null;
     }
     default:
       throw new InvariantTypeError(`行级不变量不支持表达式类型「${e.kind}」`);

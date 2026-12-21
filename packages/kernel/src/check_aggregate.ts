@@ -57,7 +57,7 @@ import {
   type SuppressionCondition,
 } from "./suppression.ts";
 import { classifyTimeExpr } from "./temporal.ts";
-import type { CheckedNode } from "./type_checker.ts";
+import type { CheckedNode } from "./check_context.ts";
 import {
   defaultPhysicalType,
   own,

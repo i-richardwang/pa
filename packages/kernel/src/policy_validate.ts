@@ -45,7 +45,18 @@ const SourcePolicySchema = StructureSchema.extend({
   strict_answer_keys: names,
   columns: z.record(ident, ColumnPolicySchema),
 });
-const GovernancePolicySchema = z.strictObject({ sources: z.record(ident, SourcePolicySchema) });
+const GovernancePolicySchema = z.strictObject({
+  sensitivity_domains: z
+    .record(
+      z.string().min(1),
+      z.strictObject({
+        title: z.string().trim().min(1),
+        description: z.string().trim().min(1).optional(),
+      }),
+    )
+    .optional(),
+  sources: z.record(ident, SourcePolicySchema),
+});
 
 export type PersonalIdentityPolicy = z.output<typeof PersonalIdentitySchema>;
 export type ColumnPolicy = z.output<typeof ColumnPolicySchema>;

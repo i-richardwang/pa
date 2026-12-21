@@ -74,7 +74,7 @@ steps:
     from: with_survival
     cols:
       retention_status:
-        expr: "CASE WHEN at12_employee_id IS NOT NULL AND at12_organization_name = organization_name THEN '仍在原组织' WHEN surv_employee_id IS NOT NULL THEN '跨组织仍在职' ELSE '已离职' END"
+        expr: "CASE WHEN at12_employee_id IS NOT NULL AND at12_department_id = department_id THEN '仍在原组织' WHEN surv_employee_id IS NOT NULL THEN '跨组织仍在职' ELSE '已离职' END"
         title: 12个月留存去向
   - id: summary
     label: 按分组维度汇总 12 个月原组织留存率

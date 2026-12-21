@@ -1,3 +1,4 @@
+import type { GovernancePolicy } from "./policy.ts";
 import { z } from "zod";
 
 /** Accounts, grants, glossary, feedback and API keys shared by the server and the web console. */
@@ -38,6 +39,7 @@ export type AuthorizationGrant = z.infer<typeof AuthorizationGrantSchema>;
 
 /** The signed-in account as the console sees it. */
 export interface PrincipalView extends AuthorizationGrant {
+  sensitivity_domain_meta?: GovernancePolicy["sensitivity_domains"];
   userId: string;
   email: string;
   name: string;

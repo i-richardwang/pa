@@ -2,8 +2,10 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
+  own,
+  ScalarSchema,
   alignComparison,
-  buildWorkspaceInstructions,
+  buildExploreGuide,
   checkArtifactDrift,
   ClockSpecSchema,
   compileHybridUnit,
@@ -59,6 +61,7 @@ import type {
   DrilldownPage,
   KernelAuditOverview,
   KernelOrgDirectoryView,
+  GrantableSensitivity,
   LiveGovernanceInfo,
   OrgScope,
   ResolvedPins,
@@ -151,16 +154,14 @@ export const viewSliceArgs = {
   filters: z
     .union([viewFields.filters.unwrap(), z.string()])
     .optional()
-    .describe("视图切片，eq/neq 用 value，in 用 values"),
+    .describe("视图切片，比较用 value，in/not_in 用 values，is_null/is_not_null 无需值"),
 };
 export const assertionInput = z.strictObject({
   id: ident,
   description: z.string().min(1),
   clock: clockShorthandSchema,
   params: z.record(z.string(), z.unknown()).optional(),
-  row_where: z
-    .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
-    .optional(),
+  row_where: z.record(z.string(), ScalarSchema).optional(),
   column: z.string().min(1),
   expect: z.number(),
   tolerance: z.number().min(0).optional(),
@@ -179,7 +180,7 @@ export const liftParamInput = z.strictObject({
     "number_list",
   ]),
   title: z.string().min(1),
-  value: z.union([z.string(), z.number(), z.boolean(), z.null()]),
+  value: ScalarSchema,
   node_ids: z.array(z.string()).optional(),
 });
 
@@ -394,9 +395,19 @@ export interface RequestContext {
 const effectivePolicy = (pkg: KernelPackage, current: KernelPackage): GovernancePolicy =>
   pkg === current ? pkg.policy : policyMeet(pkg.policy, current.policy);
 
+function grantableSensitivities(policy: GovernancePolicy): GrantableSensitivity[] {
+  const ids = new Set(policySensitivities(policy));
+  ids.add("restricted_detail");
+  return [...ids].map((id) => ({
+    id,
+    ...own(policy.sensitivity_domains ?? {}, id),
+    ...(id === "restricted_detail" && { allowed_roles: ["analyst", "admin"] as const }),
+  }));
+}
+
 const MODE_BY_STATUS: Record<AnalysisUnit["status"], RunMode> = {
   certified: "certified",
-  derived: "fork",
+  derived: "compose",
   draft: "compose",
 };
 function relativeClockFrom(raw: unknown): z.infer<typeof relativeClock> | undefined {
@@ -843,13 +854,7 @@ export class KernelService {
           })),
         }),
       ...(options.include_instructions && {
-        instructions: buildWorkspaceInstructions({
-          catalog,
-          policy: visible,
-          certified_units: certified,
-          viewer: ctx.analysis,
-          watermarks: visibleWatermarks,
-        }),
+        instructions: buildExploreGuide(),
       }),
     };
   }
@@ -1012,7 +1017,6 @@ export class KernelService {
       instance: this.instance,
       metric_contexts: composed?.metric_contexts,
       metric_formulas: composed?.metric_formulas,
-      active_filters: composed?.active_filters,
       diff_from_certified: composed?.diff_from_certified,
       unit: executedUnit,
       catalog,
@@ -1231,7 +1235,6 @@ export class KernelService {
       clock: run.clock,
       manifest: pkg.manifest,
       params: run.params,
-      plugin_ids: [],
       require_aggregated: true,
     });
     if (!check.ok)
@@ -1930,7 +1933,7 @@ export class KernelService {
       ...card,
       resolved_pins: {
         logic: {
-          mode: latestLogic ? "latest" : "pinned",
+          mode: latestLogic ? "follow" : "pinned",
           unit_id: unit.id,
           unit_version: unit.version,
         },
@@ -2235,6 +2238,7 @@ export class KernelService {
       pkg.orgDirectory.orgsByDeptPath,
     );
     const visible = policyForViewer(pkg.catalog, pkg.policy, withoutDrilldown(viewer));
+    const sensitivities = policySensitivities(visible);
     return {
       publication_version: pkg.manifest.vintage,
       published_at: pkg.manifest.published_at,
@@ -2243,7 +2247,15 @@ export class KernelService {
           Object.hasOwn(visible.sources, id),
         ),
       ),
-      sensitivities: policySensitivities(visible),
+      sensitivities,
+      grantable_sensitivities: principal.role === "admin" ? grantableSensitivities(pkg.policy) : [],
+      ...(pkg.policy.sensitivity_domains && {
+        sensitivity_domain_meta: Object.fromEntries(
+          Object.entries(pkg.policy.sensitivity_domains).filter(([id]) =>
+            sensitivities.includes(id),
+          ),
+        ),
+      }),
       history_vintages: await this.historyVintages(),
     };
   }
@@ -2280,16 +2292,7 @@ export class KernelService {
    */
   governance(): GovernanceDirectory {
     return {
-      sensitiveDomains: () => {
-        const domains = policySensitivities(this.livePackage().policy).map((id) => ({ id }));
-        const detail = {
-          id: "restricted_detail",
-          allowed_roles: ["analyst", "admin"] as const,
-        };
-        return domains.some((d) => d.id === detail.id)
-          ? domains.map((d) => (d.id === detail.id ? detail : d))
-          : [...domains, detail];
-      },
+      sensitiveDomains: () => grantableSensitivities(this.livePackage().policy),
       hasPublicMember: (id) => this.publicMemberIds().has(id),
     };
   }

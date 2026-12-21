@@ -3,12 +3,6 @@ import { quoteIdent, tableSql, type Catalog, type GovernancePolicy } from "@pa/k
 import type { KernelOrgDepartment, KernelOrgDirectoryView } from "@pa/kernel/protocol";
 import { grantCovers, orgGrant, type Principal } from "./principal.ts";
 
-/**
- * Column a source may declare to label its departments. `org_scope` names only the scope keys, so
- * the label is read when the source declares this column and its policy leaves it public.
- */
-export const DEPARTMENT_LABEL_COLUMN = "department_name";
-
 interface Observation {
   source: string;
   organization: string | null;
@@ -25,10 +19,12 @@ function publicLabel(
   source: Catalog["sources"][string],
   policy: GovernancePolicy,
 ): string | undefined {
-  const column = source.columns[DEPARTMENT_LABEL_COLUMN];
-  const governed = policy.sources[source.id]?.columns[DEPARTMENT_LABEL_COLUMN];
+  const label = source.org_scope?.dept_label_column;
+  if (!label) return undefined;
+  const column = source.columns[label];
+  const governed = policy.sources[source.id]?.columns[label];
   return column?.scalar === "string" && governed && !governed.pii && !governed.sensitivity.length
-    ? DEPARTMENT_LABEL_COLUMN
+    ? label
     : undefined;
 }
 

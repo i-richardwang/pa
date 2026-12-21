@@ -126,7 +126,7 @@ export function SensitiveScopesEditor({
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-book text-primary text-xs">
-                  {formatSensitiveScope(domain.id)}
+                  {domain.title ?? formatSensitiveScope(domain.id)}
                 </span>
                 {roleHint ? <span className="text-secondary text-2xs">{roleHint}</span> : null}
               </div>

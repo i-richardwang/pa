@@ -124,7 +124,7 @@ export function GovernancePanel(): ReactElement {
               {info.grantable_sensitivities.map((domain) => (
                 <li className="flex items-center justify-between gap-2 text-xs" key={domain.id}>
                   <span className="flex items-center gap-1.5 text-primary">
-                    {formatSensitiveScope(domain.id)}
+                    {domain.title ?? formatSensitiveScope(domain.id)}
                     {domain.allowed_roles ? (
                       <Badge>
                         仅限{domain.allowed_roles.map((r) => ROLE_LABELS[r]).join("、")}

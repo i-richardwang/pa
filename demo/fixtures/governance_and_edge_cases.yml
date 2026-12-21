@@ -16,6 +16,9 @@ tables:
     - { wave_month: "2026-09-01", record_key: "N3", organization_name: "NormalOrg", department_id: "d_norm", department_id_path: "/norm/d_norm/", q01_score: 4, q12_score: 4 }
     - { wave_month: "2026-09-01", record_key: "N4", organization_name: "NormalOrg", department_id: "d_norm", department_id_path: "/norm/d_norm/", q01_score: 4, q12_score: 3 }
     - { wave_month: "2026-09-01", record_key: "N5", organization_name: "NormalOrg", department_id: "d_norm", department_id_path: "/norm/d_norm/", q01_score: 2, q12_score: 2 }
+  hire_events:
+    - { record_date: "2025-11-01", employee_id: "E2", organization_name: "AlphaOrg", department_id: "d_a", department_id_path: "/alpha/d_a/", job_level_band: "初级" }
+    - { record_date: "2025-11-01", employee_id: "E4", organization_name: "BetaOrg", department_id: "d_b", department_id_path: "/beta/d_b/", job_level_band: "高级" }
   employee_snapshot:
     - { period_month: "2026-11-01", employee_id: "E1", employee_name: "甲", organization_name: "AlphaOrg", department_id: "d_a", department_id_path: "/alpha/d_a/", job_level_band: "初级", fte: 1 }
     - { period_month: "2026-11-01", employee_id: "E2", employee_name: "乙", organization_name: "AlphaOrg", department_id: "d_a", department_id_path: "/alpha/d_a/", job_level_band: "高级", fte: 1 }
@@ -23,6 +26,14 @@ tables:
   headcount_plan:
     - { period_month: "2026-11-01", organization_name: "BetaOrg", department_id: "d_b", department_id_path: "/beta/d_b/", planned_headcount: 2 }
 cases:
+  - id: retention_department_subtree
+    description: 授权部门子树内唯一入职者晋升后仍留在本部门
+    unit_id: hire_cohort_retention
+    clock: { kind: point, at: "2026-11" }
+    viewer: { authorized_orgs: [], authorized_dept_paths: ["/alpha/"] }
+    params: { hire_year: 2025, group_by: [] }
+    column: origin_org_retention_rate
+    expect: 1
   - id: q12_small_org_suppressed
     description: 有效答卷 4 份低于 k = 5 阈值时必须隐藏认同度
     unit_id: q12_q01_favorability

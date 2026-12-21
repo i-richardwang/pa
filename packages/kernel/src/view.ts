@@ -1,13 +1,10 @@
-import { z } from "zod";
+import { ViewSpecSchema, type ViewMetricRef, type ViewSpec } from "./view_spec.ts";
 import type { Catalog } from "./catalog.ts";
 import {
-  DomainSchema,
   instantiateCall,
-  OrderSpecSchema,
+  nodeInputs,
+  renameNodeRefs,
   parseUnit,
-  RegressionAssertionSchema,
-  UnitInvariantSchema,
-  USER_IDENT_RE,
   type AnalysisUnit,
   type Expr,
   type GraphNode,
@@ -19,7 +16,6 @@ import { derivedSummary, unfold } from "./lifecycle.ts";
 import { reachableNodes, resolveParams } from "./linker.ts";
 import { caliberMetrics } from "./narrator.ts";
 import { extractPolicy, policyMeet, type GovernancePolicy } from "./policy.ts";
-import { ClockSpecSchema } from "./temporal.ts";
 import { typeCheck, type CheckInput } from "./type_checker.ts";
 import {
   diagnostic,
@@ -29,43 +25,7 @@ import {
   type DiagnosticCode,
   type KernelDiagnostic,
 } from "./types.ts";
-import { filterExpression, ViewFilterSchema, type ViewFilter } from "./view_filter.ts";
-
-export { ViewFilterSchema, type ViewFilter };
-const ident = z.string().regex(USER_IDENT_RE);
-export const ViewMetricRefSchema = z.strictObject({
-  unit_id: ident,
-  version: z.string().min(1).optional(),
-  as: ident.optional(),
-  params: z.record(ident, z.unknown()).optional(),
-});
-export type ViewMetricRef = z.infer<typeof ViewMetricRefSchema>;
-export const ViewPresentationSchema = z.strictObject({
-  default_view: z.enum(["auto", "chart", "table", "kpi"]).optional(),
-  sort_by: ident.optional(),
-  sort_dir: z.enum(["asc", "desc"]).optional(),
-});
-export type ViewPresentation = z.infer<typeof ViewPresentationSchema>;
-export const ViewSpecSchema = z.strictObject({
-  id: ident,
-  title: z.string().trim().min(1),
-  description: z.string().optional(),
-  domain: DomainSchema.optional(),
-  space: z.enum(["personal", "shared", "official"]),
-  metrics: z.array(ViewMetricRefSchema).min(1),
-  group_by: z
-    .array(ident)
-    .refine((v) => new Set(v).size === v.length, "分组维度不能重复")
-    .optional(),
-  filters: z.array(ViewFilterSchema).optional(),
-  clock: ClockSpecSchema.optional(),
-  sort: z.array(OrderSpecSchema).optional(),
-  limit: z.number().int().min(1).max(200).optional(),
-  presentation: ViewPresentationSchema.optional(),
-  assertions: z.array(RegressionAssertionSchema).optional(),
-  invariants: z.array(UnitInvariantSchema).optional(),
-});
-export type ViewSpec = z.infer<typeof ViewSpecSchema>;
+import { filterExpression, type ViewFilter } from "./view_filter.ts";
 
 interface ComposeInput extends Partial<Pick<CheckInput, "viewer" | "policy" | "manifest">> {
   view: ViewSpec;
@@ -78,7 +38,6 @@ export interface ComposedView {
   trust_badge: AnalysisUnit["status"];
   view_spec: ViewSpec;
   metric_contexts: Record<string, string>;
-  active_filters: ViewFilter[];
   metric_formulas?: CaliberMetricItem[];
   diff_from_certified?: string;
 }
@@ -116,78 +75,118 @@ function injectFilters(
   catalog: Catalog,
   policy: GovernancePolicy,
   filters: ViewFilter[],
-  groups: string[],
+  dimensions: string[],
 ): AnalysisUnit {
   if (!filters.length) return unit;
-  const graph = unit.nodes.map((node) => ({ node }));
-  const reachable = reachableNodes(graph, unit.output);
-  // Shared reads can feed both numerator and denominator. Filter those dimensions after aggregation.
-  const totals = new Set<string>();
-  for (const n of unit.nodes) {
-    if (
-      reachable.has(n.id) &&
-      (n.op === "aggregate" || n.op === "survey_summarize") &&
-      !n.group_by.length &&
-      !n.group_by_param
-    )
-      for (const id of reachableNodes(graph, n.id)) totals.add(id);
-  }
-  const supported = new Set<string>();
-  const late = new Set<ViewFilter>();
-  const ids = new Set(unit.nodes.map((n) => n.id));
-  const fresh = (base: string) => {
+  const byId = new Map(unit.nodes.map((n) => [n.id, n]));
+  const ids = new Set(byId.keys());
+  function fresh(base: string) {
     let id = base;
     while (ids.has(id)) id += "_";
     ids.add(id);
     return id;
-  };
-  const nodes: GraphNode[] = [];
-  for (const n of unit.nodes) {
-    if ((n.op !== "scan" && n.op !== "survey_summarize") || !reachable.has(n.id)) {
-      nodes.push(n);
-      continue;
-    }
-    const src = own(catalog.sources, n.source);
-    const add: Expr[] = [];
-    for (const f of filters) {
-      if (!src || src.role === "entity_survival" || !own(src.columns, f.column)) continue;
-      supported.add(f.column);
-      if (totals.has(n.id) && groups.includes(f.column)) {
-        if (n.op === "survey_summarize") {
-          const sp = own(policy.sources, src.id);
-          if (f.op === "neq" || !sp || !sp.strict_slice_keys.includes(f.column))
-            reject(
-              "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
-              `强匿名问卷不支持按「${f.column}」进行该筛选`,
-              "请使用安全切片维度的等值或枚举筛选",
-            );
-        }
-        late.add(f);
-      } else add.push(filterExpression(f));
-    }
-    if (!add.length) nodes.push(n);
-    else if (n.op === "survey_summarize")
-      nodes.push({ ...n, where: and(n.where ? [n.where, ...add] : add) });
-    else {
-      const input = fresh(`${n.id}__source`);
-      nodes.push({ ...n, id: input }, { id: n.id, op: "filter", input, predicate: and(add) });
-    }
   }
-  for (const f of filters)
-    if (!supported.has(f.column))
+  const cohort = new Map<string, boolean>();
+  function aggregated(id: string): boolean {
+    const node = byId.get(id)!;
+    if (!cohort.has(id))
+      cohort.set(
+        id,
+        node.op === "aggregate" ||
+          node.op === "survey_summarize" ||
+          (node.op === "scan" && own(catalog.sources, node.source)?.role === "org_aggregate") ||
+          nodeInputs(node).some(aggregated),
+      );
+    return cohort.get(id)!;
+  }
+  // An entity lookup observes outcomes. Only the attributed branch defines membership.
+  function anchor(n: GraphNode) {
+    if (n.op === "join" && ["left", "semi", "anti"].includes(n.join_type) && !aggregated(n.id))
+      return n.org_attribution?.mode === "right" ? "right" : "left";
+  }
+  const anchors = new Set<string>();
+  const lookups = new Set<string>();
+  const graph = unit.nodes.map((node) => ({ node }));
+  function visit(id: string) {
+    if (anchors.has(id)) return;
+    anchors.add(id);
+    const n = byId.get(id)!;
+    const side = anchor(n);
+    if (n.op === "join" && side) {
+      for (const key of reachableNodes(graph, side === "left" ? n.right : n.left)) lookups.add(key);
+      visit(n[side]);
+    } else for (const input of nodeInputs(n)) visit(input);
+  }
+  visit(unit.output);
+  const reads = unit.nodes.filter(
+    (n) => anchors.has(n.id) && (n.op === "scan" || n.op === "survey_summarize"),
+  );
+  const totals = unit.nodes.some(
+    (n) =>
+      anchors.has(n.id) &&
+      (n.op === "aggregate" || n.op === "survey_summarize") &&
+      !n.group_by.length &&
+      !n.group_by_param,
+  );
+  const late: Expr[] = [];
+  const early = new Map<string, Expr[]>();
+  for (const f of filters) {
+    const targets = reads.filter((n) => {
+      if (n.op !== "scan" && n.op !== "survey_summarize") return false;
+      const src = own(catalog.sources, n.source);
+      if (
+        n.op === "survey_summarize" &&
+        (dimensions.includes(f.column) || (src && own(src.columns, f.column))) &&
+        ((f.op !== "eq" && f.op !== "in") ||
+          !own(policy.sources, n.source)?.strict_slice_keys.includes(f.column))
+      )
+        reject(
+          "STRICT_ANONYMOUS_FILTER_FORBIDDEN",
+          `强匿名问卷不支持按「${f.column}」进行该筛选`,
+          "请使用安全切片维度的等值或枚举筛选",
+        );
+      return src && src.role !== "entity_survival" && own(src.columns, f.column);
+    });
+    const predicate = filterExpression(f);
+    if (dimensions.includes(f.column) && aggregated(unit.output) && (totals || !targets.length)) {
+      late.push(predicate);
+    } else if (!targets.length) {
       reject(
         "REFERENCE_UNKNOWN",
         `指标《${unit.title}》不支持按「${f.column}」筛选`,
-        "请选用该指标数据源包含的字段",
+        "请选用主队列字段或汇总输出维度",
       );
-  const output = late.size ? fresh("view_slice") : unit.output;
-  if (late.size)
-    nodes.push({
-      id: output,
-      op: "filter",
-      input: unit.output,
-      predicate: and([...late].map(filterExpression)),
-    });
+    } else for (const n of targets) early.set(n.id, [...(early.get(n.id) ?? []), predicate]);
+  }
+  // A self-join can share a scan or an entire prefix. Preserve the original lookup path.
+  const mapped = new Map<string, string>();
+  for (const n of unit.nodes)
+    if (anchors.has(n.id) && lookups.has(n.id)) mapped.set(n.id, fresh(`${n.id}__anchor`));
+  const nodes: GraphNode[] = [];
+  const remap = (id: string) => mapped.get(id) ?? id;
+  for (const n of unit.nodes) {
+    if (lookups.has(n.id)) nodes.push(n);
+    if (!anchors.has(n.id)) continue;
+    const shared = lookups.has(n.id);
+    const id = mapped.get(n.id) ?? n.id;
+    const where = early.get(n.id);
+    const side = anchor(n);
+    if (n.op === "scan" && where) {
+      const input = shared ? n.id : fresh(`${n.id}__source`);
+      if (!shared) nodes.push({ ...n, id: input });
+      nodes.push({ id, op: "filter", input, predicate: and(where) });
+    } else if (n.op === "survey_summarize" && where) {
+      nodes.push({ ...n, id, where: and(n.where ? [n.where, ...where] : where) });
+    } else if (n.op === "join" && side) {
+      nodes.push({ ...n, id, [side]: remap(n[side]) });
+    } else {
+      nodes.push({ ...renameNodeRefs(n, remap, false), id });
+    }
+  }
+  const baseOutput = remap(unit.output);
+  const output = late.length ? fresh("view_slice") : baseOutput;
+  if (late.length)
+    nodes.push({ id: output, op: "filter", input: baseOutput, predicate: and(late) });
   return { ...unit, nodes, output };
 }
 
@@ -243,7 +242,7 @@ export function composeView(input: ComposeInput): ComposedView {
   });
   const meta = {
     view_spec: view,
-    active_filters: filters,
+
     metric_contexts: {} as Record<string, string>,
   };
   const first = refs[0]!;
@@ -358,7 +357,7 @@ export function composeView(input: ComposeInput): ComposedView {
         catalog,
         effectivePolicy,
         filters,
-        groups,
+        dimensions,
       );
       const expanded = instantiateCall(
         { id, op: "call", unit_id: unit.id, args },

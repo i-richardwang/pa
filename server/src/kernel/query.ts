@@ -16,6 +16,7 @@ import {
   transformFrame,
   unwrapJsonInput,
   USER_IDENT_RE,
+  ScalarSchema,
   ViewFilterSchema,
   ViewMetricRefSchema,
   ViewSpecSchema,
@@ -35,7 +36,7 @@ import type { CardResult, KernelService, RequestContext } from "./service.ts";
 import { prepareView } from "./views.ts";
 
 const ident = z.string().regex(USER_IDENT_RE);
-const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+
 export const clockShorthandSchema = z.union([
   z.string(),
   z.array(z.string()),
@@ -53,9 +54,9 @@ const metric = z.union([
 ]);
 const filter = z.strictObject({
   column: ident,
-  op: z.enum(["eq", "neq", "in"]).optional(),
-  value: scalar.optional(),
-  values: z.array(scalar).min(1).optional(),
+  op: z.enum(ViewFilterSchema.options.flatMap((s) => s.shape.op.options)).optional(),
+  value: ScalarSchema.optional(),
+  values: z.array(ScalarSchema).min(1).optional(),
 });
 const filters = z.array(filter);
 const peer = z.strictObject({
@@ -127,13 +128,10 @@ function parseMetricRef(m: z.infer<typeof metric>) {
 }
 
 function parseFilter(f: z.infer<typeof filter>) {
-  const op = f.op ?? (f.values !== undefined && f.value === undefined ? "in" : "eq");
-  const parsed = ViewFilterSchema.safeParse(
-    op === "in"
-      ? { column: f.column, op, values: f.values }
-      : { column: f.column, op, value: f.value },
-  );
-  if (!parsed.success) invalid(`筛选条件「${f.column}」不合法：eq/neq 传 value，in 传 values`);
+  const op = f.op ?? ("values" in f ? "in" : "eq");
+  const parsed = ViewFilterSchema.safeParse({ ...f, op });
+  if (!parsed.success)
+    invalid(`筛选条件「${f.column}」不合法：比较传 value，集合传 values，判空无需值`);
   return parsed.data;
 }
 

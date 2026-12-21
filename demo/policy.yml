@@ -1,3 +1,7 @@
+sensitivity_domains:
+  restricted_plan:
+    title: 编制计划敏感域
+    description: 允许查看部门编制计划及依赖计划人数的指标。
 # 独立治理策略（PA Kernel v3.6 正交治理层）：
 # 物理目录声明表与列结构，本文件显式声明 PII、敏感域、k 匿名与强匿名安全切片，
 # 运行时与目录内联策略取严格下确界（policyMeet）。

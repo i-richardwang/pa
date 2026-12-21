@@ -1,3 +1,15 @@
+import {
+  isRecord,
+  isValidIsoDate,
+  TrustBadgeSchema,
+  type TrustBadge,
+  QuantityKindSchema as quantity,
+  ScalarSchema as scalar,
+  ScalarTypeSchema as scalarType,
+  TimeUnitSchema,
+  CalendarGrainSchema,
+  type CalendarGrain,
+} from "./schema_primitives.ts";
 import { z } from "zod";
 import {
   ClockSpecSchema,
@@ -48,7 +60,7 @@ export type Expr =
   | { kind: "case_when"; branches: { when: Expr; result: Expr }[]; else?: Expr }
   | { kind: "coalesce"; args: Expr[] }
   | { kind: "date_diff"; unit: TimeUnit; from: Expr; to: Expr }
-  | { kind: "date_trunc"; unit: "month" | "year"; arg: Expr }
+  | { kind: "date_trunc"; unit: CalendarGrain; arg: Expr }
   | { kind: "extract"; part: "year" | "month"; arg: Expr }
   | { kind: "time_eval"; time: TimeExpr };
 
@@ -120,6 +132,9 @@ export interface OrgAttribution {
   context_label?: string;
 }
 export interface ColumnSpec {
+  hidden?: boolean;
+  groupable?: boolean;
+  display_order?: number;
   scalar: ScalarType;
   /** Declared storage type; verified against the live relation, which also stamps it when absent. */
   physical_type?: PhysicalScalarType;
@@ -259,13 +274,6 @@ export interface SortLimitNode extends NodeBase {
   order_by: OrderSpec[];
   limit?: number;
 }
-export interface TransformPluginNode extends NodeBase {
-  op: "transform_plugin";
-  input: string;
-  plugin_id: string;
-  config?: Record<string, unknown>;
-  output_schema: Record<string, ColumnSpec>;
-}
 export type GraphNode =
   | ScanNode
   | CallNode
@@ -278,7 +286,6 @@ export type GraphNode =
   | AggregateNode
   | UnionNode
   | SortLimitNode
-  | TransformPluginNode
   | SurveySummarizeNode
   | AttachSurvivalNode;
 export type GraphOp = GraphNode["op"];
@@ -340,7 +347,7 @@ export interface AnalysisUnit {
   domain?: string;
   primary_measure?: string;
   version: string;
-  status: "draft" | "derived" | "certified";
+  status: TrustBadge;
   space: "personal" | "project" | "certified";
   params: ParamDef[];
   nodes: GraphNode[];
@@ -356,8 +363,6 @@ const ident = z.string().regex(IDENT_RE, "必须为小写 ASCII snake_case 标�
 export const USER_IDENT_RE = IDENT_RE;
 const userIdent = ident;
 const nodeId = z.string().regex(IDENT_RE);
-const quantity = z.enum(["stock", "flow", "rate", "duration", "ordinal", "attribute"]);
-const scalarType = z.enum(["string", "number", "boolean", "date", "timestamp"]);
 const physicalType = z.enum([
   "utf8",
   "boolean",
@@ -370,7 +375,6 @@ const physicalType = z.enum([
   "float64",
   "decimal",
 ]);
-const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 const columnRef = z.string().regex(/^[a-z_][a-z0-9_]*$/);
 
 export const ExprSchema: z.ZodType<Expr> = z.lazy(() =>
@@ -417,13 +421,13 @@ export const ExprSchema: z.ZodType<Expr> = z.lazy(() =>
     z.strictObject({ kind: z.literal("coalesce"), args: z.array(ExprSchema).min(1) }),
     z.strictObject({
       kind: z.literal("date_diff"),
-      unit: z.enum(["day", "month", "year"]),
+      unit: TimeUnitSchema,
       from: ExprSchema,
       to: ExprSchema,
     }),
     z.strictObject({
       kind: z.literal("date_trunc"),
-      unit: z.enum(["month", "year"]),
+      unit: CalendarGrainSchema,
       arg: ExprSchema,
     }),
     z.strictObject({
@@ -466,6 +470,9 @@ export const MeasureSpecSchema: z.ZodType<MeasureSpec> = z.lazy(() =>
 
 export const ColumnSpecSchema: z.ZodType<ColumnSpec> = z
   .strictObject({
+    hidden: z.boolean().optional(),
+    groupable: z.boolean().optional(),
+    display_order: z.number().optional(),
     scalar: scalarType,
     physical_type: physicalType.optional(),
     title: z.string().min(1),
@@ -643,14 +650,6 @@ const GraphNodeSchema: z.ZodType<GraphNode> = z
       order_by: z.array(OrderSpecSchema).min(1),
       limit: z.number().int().min(1).max(1_000_000).optional(),
     }),
-    z.strictObject({
-      ...base,
-      op: z.literal("transform_plugin"),
-      input: nodeId,
-      plugin_id: z.string().regex(/^[a-z][a-z0-9_.-]*$/),
-      config: z.record(z.string(), z.unknown()).optional(),
-      output_schema: z.record(userIdent, ColumnSpecSchema),
-    }),
   ])
   .superRefine((node, ctx) => {
     if (node.op === "select" && node.columns.length === 0 && node.columns_param === undefined)
@@ -694,7 +693,7 @@ function exprUsesParamOrTime(e: Expr): boolean {
   return exprChildren(e).some(exprUsesParamOrTime);
 }
 
-const RowInvariantSchema = z.strictObject({
+export const RowInvariantSchema = z.strictObject({
   id: ident,
   description: z.string().min(1),
   clock: ClockSpecSchema,
@@ -707,24 +706,21 @@ const RowInvariantSchema = z.strictObject({
   min_rows: z.number().int().min(0).optional(),
 });
 
-const TableInvariantSchema = z.strictObject({
-  id: ident,
-  description: z.string().min(1),
-  clock: ClockSpecSchema,
-  params: z.record(z.string(), z.unknown()).optional(),
-  scope: z.literal("table"),
-  op: z.enum(["row_count", "sum", "min", "max"]),
-  column: columnRef.optional(),
-  expect: z.number().optional(),
-  min: z.number().optional(),
-  max: z.number().optional(),
-  tolerance: z.number().min(0).optional(),
-});
-
-export const UnitInvariantSchema: z.ZodType<UnitInvariant> = z
-  .discriminatedUnion("scope", [RowInvariantSchema, TableInvariantSchema])
+export const TableInvariantSchema = z
+  .strictObject({
+    id: ident,
+    description: z.string().min(1),
+    clock: ClockSpecSchema,
+    params: z.record(z.string(), z.unknown()).optional(),
+    scope: z.literal("table"),
+    op: z.enum(["row_count", "sum", "min", "max"]),
+    column: columnRef.optional(),
+    expect: z.number().optional(),
+    min: z.number().optional(),
+    max: z.number().optional(),
+    tolerance: z.number().min(0).optional(),
+  })
   .superRefine((v, ctx) => {
-    if (v.scope !== "table") return;
     if (v.op === "row_count" && v.column !== undefined)
       ctx.addIssue({ code: "custom", path: ["column"], message: "row_count 不接受 column" });
     if (v.op !== "row_count" && v.column === undefined)
@@ -737,16 +733,21 @@ export const UnitInvariantSchema: z.ZodType<UnitInvariant> = z
       ctx.addIssue({ code: "custom", path: ["min"], message: "min 不能大于 max" });
   });
 
+export const UnitInvariantSchema: z.ZodType<UnitInvariant> = z.discriminatedUnion("scope", [
+  RowInvariantSchema,
+  TableInvariantSchema,
+]);
+
 export const DomainSchema = z.string().trim().min(1).max(60);
 
-export const AnalysisUnitSchema: z.ZodType<AnalysisUnit> = z.strictObject({
+export const AnalysisUnitSchema = z.strictObject({
   id: ident,
   title: z.string().min(1),
   description: z.string().optional(),
   domain: DomainSchema.optional(),
   primary_measure: userIdent.optional(),
   version: z.string().regex(/^[0-9A-Za-z][0-9A-Za-z.\-+]*$/),
-  status: z.enum(["draft", "derived", "certified"]),
+  status: TrustBadgeSchema,
   space: z.enum(["personal", "project", "certified"]),
   params: z.array(ParamDefSchema),
   nodes: z.array(GraphNodeSchema).min(1),
@@ -891,24 +892,6 @@ export function sameFamily(a: ExprType, b: ExprType): boolean {
   return isDate(a) && isDate(b);
 }
 
-const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?)?$/;
-
-/** True when `s` is a valid calendar ISO date or timestamp (rejects e.g. `2026-02-31`). */
-export function isValidIsoDate(s: string): boolean {
-  const m = ISO_DATE_RE.exec(s);
-  if (!m) return false;
-  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
-  const dt = new Date(Date.UTC(y, mo - 1, d));
-  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== mo || dt.getUTCDate() !== d)
-    return false;
-  if (m[4] !== undefined) {
-    const [hh, mm, ss] = [Number(m[4]), Number(m[5]), Number(m[6])];
-    if (hh > 23 || mm > 59 || ss > 59) return false;
-  }
-  return true;
-}
-
 /** String literal formatted as a valid calendar ISO date/timestamp; string columns never qualify. */
 export function isDateLiteral(e: Expr): boolean {
   return e.kind === "lit" && typeof e.value === "string" && isValidIsoDate(e.value);
@@ -986,28 +969,21 @@ export function valueRefs(e: Expr): string[] {
 
 export const isDate = (t: ExprType) => t === "date" || t === "timestamp";
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-
-/**
- * Deep-maps every `param` expression and `param_ref` time expression inside a node. Plugin
- * `config` is opaque host data and is never rewritten.
- */
 export function mapParamRefs(
   node: GraphNode,
   onExpr: (name: string) => Expr,
   onTime: (name: string) => TimeExpr,
   onList?: (name: string) => Expr[] | undefined,
 ): GraphNode {
-  const walk = (value: unknown, key?: string): unknown => {
+  const walk = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map((v) => walk(v));
-    if (!isRecord(value) || key === "config") return value;
+    if (!isRecord(value)) return value;
     if (value.kind === "param" && typeof value.name === "string") return onExpr(value.name);
     if (value.kind === "param_ref" && typeof value.param === "string") return onTime(value.param);
     if (value.kind === "in_set" && Array.isArray(value.values)) {
       return {
         ...value,
-        arg: walk(value.arg, "arg"),
+        arg: walk(value.arg),
         values: value.values.flatMap((v) => {
           if (isRecord(v) && v.kind === "param" && typeof v.name === "string") {
             const expanded = onList?.(v.name);
@@ -1017,7 +993,7 @@ export function mapParamRefs(
         }),
       };
     }
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, k)]));
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v)]));
   };
   return walk(node) as GraphNode;
 }
@@ -1140,7 +1116,7 @@ export function instantiateCall(
               "PARAM_INVALID",
               call.id,
               `维度列表参数「${def.name}」只能传入列名数组或转发调用方的 dimensions 参数`,
-              '例如传入 ["organization_name"]、[] 或 "param(group_by)"',
+              '例如传入 ["dimension_key"]、[] 或 "param(group_by)"',
             ),
           );
       } else if (validDimensions(def.default)) {

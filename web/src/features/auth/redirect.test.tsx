@@ -89,7 +89,7 @@ describe("账户权限与日期格式化", () => {
   });
 
   test("格式化敏感域名称与空日期兜底", () => {
-    expect(formatSensitiveScope("restricted_metrics")).toBe("受限指标");
+    expect(formatSensitiveScope("restricted_metrics")).toBe("restricted_metrics");
     expect(formatSensitiveScope("restricted_detail")).toBe("实名明细");
     expect(formatSensitiveScope("custom_domain")).toBe("custom_domain");
     expect(formatDateTime(null, "未使用")).toBe("未使用");

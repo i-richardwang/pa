@@ -1,4 +1,5 @@
-import { compileHybridUnit, unwrapJsonInput } from "./hybrid.ts";
+import { unwrapJsonInput } from "./json_input.ts";
+import { compileHybridUnit } from "./hybrid.ts";
 import type { AnalysisUnit } from "./ir.ts";
 import { diffUnits, pinUnitCalls, summarizeDiff, type DiffSummary } from "./lifecycle.ts";
 import { narrateGraph } from "./narrator.ts";
@@ -55,7 +56,6 @@ export function compileMetricRevision(input: MetricRevisionInput, env: RevisionE
       unit,
       params: input.sample_params,
       clock: { kind: "latest" },
-      plugin_ids: [],
       require_aggregated: true,
     });
   }

@@ -580,7 +580,7 @@ describe("clock shorthand and comparisons", () => {
       null,
       2025,
       "",
-      "2025",
+      "2025-Q5",
       "2024-00",
       "2024-13",
       "2025-02-29",
@@ -616,7 +616,20 @@ describe("clock shorthand and comparisons", () => {
       kind: "series",
       points: ["2024-01", "2024-04"],
     });
-    for (const points of [[], ["2024-Q1"], ["2025-01", "2025-02-29"], ["2024-13"]])
+    assert.deepEqual(shiftComparisonClock(["2024-Q1", "2024-Q2"], "mom"), {
+      kind: "series",
+      points: ["2023-Q4", "2024-Q1"],
+    });
+    assert.deepEqual(shiftComparisonClock(["2025-Q3", "2025"], "yoy"), {
+      kind: "series",
+      points: ["2024-Q3", "2024"],
+    });
+    assert.deepEqual(resolveClock(shiftComparisonClock(["2025-Q1", "2025"], "yoy"), undefined), [
+      { label: "2024-Q1", date: "2024-03-31" },
+      { label: "2024", date: "2024-12-31" },
+    ]);
+    assert.throws(() => shiftComparisonClock(["2024"], "mom"), /CLOCK_INVALID.*yoy/);
+    for (const points of [[], ["2024-Q0"], ["2025-01", "2025-02-29"], ["2024-13"]])
       assert.throws(() => shiftComparisonClock(points, "mom"), invalid);
   });
 });

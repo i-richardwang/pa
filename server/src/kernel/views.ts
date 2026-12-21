@@ -73,7 +73,6 @@ export function visibleView(ctx: ViewContext, view: ViewSpec): boolean {
       viewer,
       clock: view.clock ?? { kind: "latest" },
       require_aggregated: true,
-      plugin_ids: [],
     }).ok;
   } catch (error) {
     if (error instanceof KernelError) return false;

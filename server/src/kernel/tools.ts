@@ -1,4 +1,4 @@
-import type { KernelDiagnostic } from "@pa/kernel";
+import { TrustBadgeSchema as trustBadge, type KernelDiagnostic } from "@pa/kernel";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
 import {
@@ -75,7 +75,6 @@ export interface KernelToolSurface {
 const jsonObject = z.record(z.string(), z.unknown());
 const jsonText = z.union([jsonObject, z.string()]);
 const runIdArgs = z.strictObject({ run_id: z.string().min(1) });
-const trustBadge = z.enum(["certified", "derived", "draft"]);
 
 const rerunArgs = z.strictObject({
   ...viewSliceArgs,

@@ -36,7 +36,7 @@ import {
 import { bindingSpansPeriods, checkPublished, findSource, readSource } from "./source_read.ts";
 import { SUPPRESSION_PREFIX, type UnionFlag } from "./suppression.ts";
 import { watermarkDate, type HorizonGuard } from "./temporal.ts";
-import type { CheckedNode, JoinPlan } from "./type_checker.ts";
+import type { CheckedNode, JoinPlan } from "./check_context.ts";
 import {
   own,
   UNSUMMABLE_STOCK,

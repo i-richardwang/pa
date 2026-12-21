@@ -1,3 +1,4 @@
+import { canonical } from "./schema_primitives.ts";
 import type { Catalog, PublicationManifest } from "./catalog.ts";
 import {
   nodeInputs,
@@ -5,14 +6,9 @@ import {
   primaryInput,
   renameNodeRefs,
   rootSource,
-  topoSort,
   type AnalysisUnit,
-  type DerivedColumn,
   type Expr,
   type GraphNode,
-  type JoinKeyPair,
-  type MeasureSpec,
-  type OrgAttribution,
   type ParamDef,
   type ParamType,
   type RegressionAssertion,
@@ -310,202 +306,6 @@ export function crystallize(draft: AnalysisUnit, options: CrystallizeOptions): L
   return { ok: true, unit: checked.checked.unit };
 }
 
-export type GraphPatch =
-  | { kind: "insert_filter"; after: string; id: string; predicate: Expr; label?: string }
-  | {
-      kind: "insert_semi_join";
-      after: string;
-      id: string;
-      right_nodes: GraphNode[];
-      right: string;
-      on: JoinKeyPair[];
-      anti?: boolean;
-      label?: string;
-    }
-  | {
-      kind: "insert_derive";
-      after: string;
-      id: string;
-      columns: Record<string, DerivedColumn>;
-      label?: string;
-    }
-  | { kind: "replace_param"; param: string; default: unknown }
-  | { kind: "set_group_by"; node: string; group_by: string[] }
-  | { kind: "set_org_attribution"; node: string; org_attribution: OrgAttribution }
-  | { kind: "add_measure"; node: string; name: string; measure: MeasureSpec }
-  | { kind: "add_survey_filter"; node: string; predicate: Expr };
-
-export interface ForkOptions {
-  id: string;
-  title: string;
-  version?: string;
-  space?: "personal" | "project";
-  parent_version?: string;
-}
-
-function insertAfter(
-  unit: AnalysisUnit,
-  after: string,
-  inserted: GraphNode,
-  extra: GraphNode[] = [],
-): AnalysisUnit {
-  const ids = new Set(unit.nodes.map((n) => n.id));
-  if (!ids.has(after)) throw lifecycleError(`补丁目标节点「${after}」不存在`, "请检查 after");
-  for (const n of [inserted, ...extra])
-    if (ids.has(n.id))
-      throw lifecycleError(`补丁新节点「${n.id}」与已有节点重名`, "请换一个节点 ID");
-  const nodes = unit.nodes.map((n) =>
-    renameNodeRefs(n, (id) => (id === after ? inserted.id : id), false),
-  );
-  return {
-    ...unit,
-    nodes: [...nodes, ...extra, inserted],
-    output: unit.output === after ? inserted.id : unit.output,
-  };
-}
-
-function patchNode(unit: AnalysisUnit, id: string, fn: (n: GraphNode) => GraphNode): AnalysisUnit {
-  if (!unit.nodes.some((n) => n.id === id))
-    throw lifecycleError(`补丁目标节点「${id}」不存在`, "请检查 node");
-  return { ...unit, nodes: unit.nodes.map((n) => (n.id === id ? fn(n) : n)) };
-}
-
-function patchSummary(p: GraphPatch): string {
-  switch (p.kind) {
-    case "insert_filter":
-      return `在「${p.after}」后新增筛选：${renderExpr(p.predicate)}`;
-    case "insert_semi_join":
-      return `在「${p.after}」后${p.anti ? "剔除" : "仅保留"}在「${p.label ?? p.right}」中存在的记录`;
-    case "insert_derive":
-      return `在「${p.after}」后新增计算字段：${Object.keys(p.columns).join("、")}`;
-    case "replace_param":
-      return `参数「${p.param}」默认值改为 ${JSON.stringify(p.default)}`;
-    case "set_group_by":
-      return `「${p.node}」分组改为 ${p.group_by.join("、") || "整体"}`;
-    case "set_org_attribution":
-      return `「${p.node}」组织归属改为 ${p.org_attribution.mode}`;
-    case "add_measure":
-      return `「${p.node}」新增指标「${p.name}」`;
-    case "add_survey_filter":
-      return `「${p.node}」新增问卷切片条件：${renderExpr(p.predicate)}`;
-  }
-}
-
-function applyPatch(unit: AnalysisUnit, p: GraphPatch): AnalysisUnit {
-  switch (p.kind) {
-    case "insert_filter":
-      return insertAfter(unit, p.after, {
-        id: p.id,
-        op: "filter",
-        input: p.after,
-        predicate: p.predicate,
-        ...(p.label ? { label: p.label } : {}),
-      });
-    case "insert_semi_join":
-      return insertAfter(
-        unit,
-        p.after,
-        {
-          id: p.id,
-          op: "join",
-          left: p.after,
-          right: p.right,
-          join_type: p.anti ? "anti" : "semi",
-          on: p.on,
-          ...(p.label ? { label: p.label } : {}),
-        },
-        p.right_nodes,
-      );
-    case "insert_derive":
-      return insertAfter(unit, p.after, {
-        id: p.id,
-        op: "derive",
-        input: p.after,
-        columns: p.columns,
-        ...(p.label ? { label: p.label } : {}),
-      });
-    case "replace_param":
-      if (!unit.params.some((d) => d.name === p.param))
-        throw lifecycleError(`参数「${p.param}」不存在`, "请检查 param");
-      return {
-        ...unit,
-        params: unit.params.map((d) => (d.name === p.param ? { ...d, default: p.default } : d)),
-      };
-    case "set_group_by":
-      return patchNode(unit, p.node, (n) => {
-        if (n.op !== "aggregate" && n.op !== "survey_summarize")
-          throw lifecycleError(
-            `「${p.node}」不是汇总节点`,
-            "set_group_by 只能作用于 aggregate 或 survey_summarize",
-          );
-        const { group_by_param: _, ...rest } = n;
-        return { ...rest, group_by: p.group_by };
-      });
-    case "set_org_attribution":
-      return patchNode(unit, p.node, (n) => {
-        if (n.op !== "join")
-          throw lifecycleError(`「${p.node}」不是关联节点`, "set_org_attribution 只能作用于 join");
-        return { ...n, org_attribution: p.org_attribution };
-      });
-    case "add_measure":
-      return patchNode(unit, p.node, (n) => {
-        if (n.op !== "aggregate" && n.op !== "survey_summarize")
-          throw lifecycleError(
-            `「${p.node}」不是汇总节点`,
-            "add_measure 只能作用于 aggregate 或 survey_summarize",
-          );
-        if (own(n.measures, p.name))
-          throw lifecycleError(`指标「${p.name}」已存在`, "请换一个指标名");
-        return { ...n, measures: { ...n.measures, [p.name]: p.measure } };
-      });
-    case "add_survey_filter":
-      return patchNode(unit, p.node, (n) => {
-        if (n.op !== "survey_summarize")
-          throw lifecycleError(
-            `「${p.node}」不是强匿名问卷汇总节点`,
-            "add_survey_filter 只能作用于 survey_summarize；普通节点请用 insert_filter",
-          );
-        const where: Expr = n.where
-          ? { kind: "binary", op: "and", left: n.where, right: p.predicate }
-          : p.predicate;
-        return { ...n, where };
-      });
-  }
-}
-
-/** Forks a certified unit into a derived white-box copy with structured patches applied. */
-export function fork(
-  parentId: string,
-  patches: GraphPatch[],
-  registry: UnitRegistry,
-  options: ForkOptions,
-): AnalysisUnit {
-  const parent = registry.resolve(parentId, options.parent_version);
-  if (!parent) throw lifecycleError(`父单元「${parentId}」不存在`, "请检查 parentId 与版本");
-  if (parent.status !== "certified")
-    throw lifecycleError(`父单元《${parent.title}》不是认证口径`, "只能从认证单元派生");
-  let unit = unfold(parent, registry);
-  for (const p of patches) unit = applyPatch(unit, p);
-  const { order, diagnostics } = topoSort(unit);
-  if (diagnostics.length) throw new KernelError(diagnostics);
-  return parseUnit({
-    ...unit,
-    nodes: order,
-    id: options.id,
-    title: options.title,
-    version: options.version ?? "1",
-    status: "derived",
-    space: options.space ?? "personal",
-    assertions: undefined,
-    invariants: undefined,
-    lineage: {
-      parent_id: parent.id,
-      parent_version: parent.version,
-      patch_summary: patches.map(patchSummary),
-    },
-  });
-}
-
 export type DiffCategory =
   | "filter"
   | "join"
@@ -538,13 +338,6 @@ export interface UnitDiff {
   unchanged_steps: number;
   summary: string;
 }
-
-const canonical = (v: unknown): string =>
-  JSON.stringify(v, (_, x) =>
-    x && typeof x === "object" && !Array.isArray(x)
-      ? Object.fromEntries(Object.entries(x).toSorted(([a], [b]) => a.localeCompare(b)))
-      : x,
-  );
 
 const REFINING = new Set(["filter", "select", "derive", "dedupe", "attach_survival"]);
 

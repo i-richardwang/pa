@@ -1,7 +1,7 @@
+import { isValidIsoDate, ISO_DATE_RE, ISO_MONTH_RE } from "./schema_primitives.ts";
 import {
   IDENT_RE,
   instantiateCall,
-  isValidIsoDate,
   nodeInputs,
   primaryInput,
   renameNodeRefs,
@@ -140,7 +140,7 @@ function clockExact(time: TimeBinding): boolean {
   return time.mode === "during" && classifyTimeExpr(time.to) === "clock_rel";
 }
 
-/** Every node id reachable upstream from `output` (including through aliases and plugins). */
+/** Every node id reachable upstream from `output` (including through aliases). */
 export function reachableNodes(linked: LinkedNode[], output: string): Set<string> {
   const byId = new Map(linked.map((f) => [f.node.id, f]));
   const seen = new Set<string>();
@@ -255,11 +255,9 @@ function paramValueValid(def: ParamDef, value: unknown): boolean {
     case "year":
       return Number.isInteger(value) && (value as number) >= 1900 && (value as number) <= 2200;
     case "month":
-      return typeof value === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+      return typeof value === "string" && ISO_MONTH_RE.test(value);
     case "date":
-      return (
-        typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && isValidIsoDate(value)
-      );
+      return typeof value === "string" && ISO_DATE_RE.test(value) && isValidIsoDate(value);
     case "string_list":
       return list("string");
     case "number_list":

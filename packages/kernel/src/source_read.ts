@@ -19,8 +19,8 @@ import {
   type ColumnPolicy,
   type SourcePolicy,
 } from "./policy.ts";
-import { evalTimeExpr, watermarkDate, type TimeBinding } from "./temporal.ts";
-import type { RlsPlan, ScanPlan } from "./type_checker.ts";
+import { periodStart, evalTimeExpr, watermarkDate, type TimeBinding } from "./temporal.ts";
+import type { RlsPlan, ScanPlan } from "./check_context.ts";
 import {
   defaultPhysicalType,
   own,
@@ -38,12 +38,12 @@ export interface GovernedSource {
 
 export function bindingSpansPeriods(ctx: Ctx, source: SourceSpec, binding: TimeBinding): boolean {
   if (binding.mode !== "during") return binding.mode === "all_history";
-  const len = source.time_grain === "month" ? 7 : source.time_grain === "year" ? 4 : 10;
+  const period = (v: string) => periodStart(v, source.time_grain);
   try {
     return ctx.points.some((p) => {
       const at = { clock: p.date, params: ctx.timeEnds, paramStarts: ctx.timeStarts };
       const from = evalTimeExpr(binding.from, at, "start");
-      return from.slice(0, len) !== evalTimeExpr(binding.to, at, "end").slice(0, len);
+      return period(from) !== period(evalTimeExpr(binding.to, at, "end"));
     });
   } catch {
     return true;
@@ -274,14 +274,14 @@ export function checkPublished(ctx: Ctx, fail: Fail, source: SourceSpec, time: T
       `「${source.title}」缺少数据水位线，无法判定观察时点的状态`,
       "请先发布该数据源的水位线",
     );
-  const len = source.time_grain === "month" ? 7 : source.time_grain === "year" ? 4 : 10;
-  const through = watermarkDate(mark).slice(0, len);
+  const period = (v: string) => periodStart(v, source.time_grain);
+  const through = period(watermarkDate(mark));
   const bounds = time.mode === "at" ? [time.point] : [time.from, time.to];
   const at = (clock: string) => ({ clock, params: ctx.timeEnds, paramStarts: ctx.timeStarts });
   let late: (typeof ctx.points)[number] | undefined;
   try {
     late = ctx.points.find((p) =>
-      bounds.some((b) => evalTimeExpr(b, at(p.date), "end").slice(0, len) > through),
+      bounds.some((b) => period(evalTimeExpr(b, at(p.date), "end")) > through),
     );
   } catch {
     return;

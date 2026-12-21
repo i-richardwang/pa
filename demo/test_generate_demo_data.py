@@ -46,30 +46,52 @@ class DemoDataTest(unittest.TestCase):
             self.assertTrue((root / "current").is_symlink())
             self.assertEqual(first, second)
             self.assertEqual(len(list((root / "versions").iterdir())), 1)
-            self.assertEqual(first["schema_version"], 2)
-            self.assertEqual(first["semantic_package"], "pa_demo")
-            self.assertEqual(first["generator_version"], "demo_v2")
-            self.assertRegex(first["version"], r"^demo_v2_2026_07_[0-9a-f]{12}$")
+            self.assertEqual(first["schema_version"], 3)
+            self.assertEqual(first["published_at"], "2026-07-01T00:00:00Z")
+            self.assertEqual(first["watermarks"]["employee_snapshot"], "2026-07")
+            self.assertEqual(first["watermarks"]["q12_survey"], "2026-03")
+            for name, meta in first["files"].items():
+                file = root / "current" / name
+                self.assertEqual(meta["sha256"], hashlib.sha256(file.read_bytes()).hexdigest())
+                self.assertEqual(
+                    meta["rows"],
+                    duckdb.sql(
+                        "SELECT count(*) FROM read_parquet(?)", params=[str(file)]
+                    ).fetchone()[0],
+                )
+            generation = json.loads((root / "current" / "generation.json").read_text())
+            self.assertEqual(first["vintage"], generation["vintage"])
+            self.assertEqual(first["watermarks"], generation["watermarks"])
+            self.assertEqual(generation["semantic_package"], "pa_demo")
+            self.assertEqual(generation["generator_version"], "demo_v3")
+            self.assertRegex(generation["vintage"], r"^demo_v3_2026_07_[0-9a-f]{12}$")
             fingerprint_input = {
-                key: first[key]
-                for key in ("schema_version", "generator_version", "seed", "as_of_month", "files")
+                key: generation[key]
+                for key in (
+                    "schema_version",
+                    "generator_version",
+                    "seed",
+                    "as_of_month",
+                    "files",
+                    "watermarks",
+                )
             }
             self.assertEqual(
-                first["content_fingerprint"],
+                generation["content_fingerprint"],
                 hashlib.sha256(json.dumps(fingerprint_input, sort_keys=True).encode()).hexdigest(),
             )
-            self.assertIs(first["synthetic"], True)
-            self.assertEqual(first["as_of_month"], "2026-07")
-            self.assertEqual(first["history_from"], "2021-08")
-            self.assertEqual(first["validation"]["month_coverage"], 60)
-            self.assertEqual(first["validation"]["department_balance"], "passed")
-            self.assertGreaterEqual(first["validation"]["current_headcount"], 1800)
-            self.assertGreaterEqual(first["validation"]["q12_wave_count"], 9)
-            self.assertLessEqual(first["validation"]["q12_wave_count"], 11)
-            self.assertGreater(first["validation"]["q12_current_response_rate"], 0.58)
-            self.assertEqual(first["validation"]["q12_consistency"], "passed")
+            self.assertIs(generation["synthetic"], True)
+            self.assertEqual(generation["as_of_month"], "2026-07")
+            self.assertEqual(generation["history_from"], "2021-08")
+            self.assertEqual(generation["validation"]["month_coverage"], 60)
+            self.assertEqual(generation["validation"]["department_balance"], "passed")
+            self.assertGreaterEqual(generation["validation"]["current_headcount"], 1800)
+            self.assertGreaterEqual(generation["validation"]["q12_wave_count"], 9)
+            self.assertLessEqual(generation["validation"]["q12_wave_count"], 11)
+            self.assertGreater(generation["validation"]["q12_current_response_rate"], 0.58)
+            self.assertEqual(generation["validation"]["q12_consistency"], "passed")
             self.assertEqual(
-                set(first["files"]),
+                set(generation["files"]),
                 {
                     "department_headcount_plan_fact.parquet",
                     "employee_hire_event_fact.parquet",
@@ -81,7 +103,7 @@ class DemoDataTest(unittest.TestCase):
                 },
             )
             with duckdb.connect() as connection:
-                for file_name, metadata in first["files"].items():
+                for file_name, metadata in generation["files"].items():
                     with self.subTest(file=file_name):
                         invalid, last_month = connection.execute(
                             """SELECT count(*) FILTER (
@@ -441,12 +463,8 @@ class DemoDataTest(unittest.TestCase):
 
     def test_published_facts_cover_demo_scenarios(self) -> None:
         demo_dir = Path(__file__).resolve().parent
-        table_refs = {
-            source["table_ref"]
-            for source in yaml.safe_load((demo_dir / "catalog.yml").read_text(encoding="utf-8"))[
-                "sources"
-            ].values()
-        }
+        catalog = yaml.safe_load((demo_dir / "catalog.yml").read_text(encoding="utf-8"))
+        table_refs = {source["table_ref"] for source in catalog["sources"].values()}
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "semantic_data"
             manifest = self.generate(root, "2026-07")
@@ -456,8 +474,8 @@ class DemoDataTest(unittest.TestCase):
             exposure = str(current / "workforce_month_exposure_fact.parquet")
             plans = str(current / "department_headcount_plan_fact.parquet")
 
-            self.assertEqual(manifest["schema_version"], 2)
-            self.assertEqual(manifest["semantic_package"], "pa_demo")
+            self.assertEqual(manifest["schema_version"], 3)
+            self.assertEqual(set(manifest["watermarks"]), set(catalog["sources"]))
             self.assertLessEqual(table_refs, set(manifest["files"]))
 
             with duckdb.connect() as connection:
@@ -584,7 +602,7 @@ class DemoDataTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "current").mkdir()
-            version = root / "versions" / "demo_v2_2026_07"
+            version = root / "versions" / "demo_v3_2026_07"
             version.mkdir(parents=True)
             with self.assertRaisesRegex(RuntimeError, "必须是软链接"):
                 publish_current(root, version)

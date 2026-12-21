@@ -105,7 +105,10 @@ export function AccountDialog({
               ) : (
                 <div className="flex flex-wrap justify-end gap-1">
                   {principal.sensitiveScopes.map((scope) => (
-                    <Badge key={scope}>{formatSensitiveScope(scope)}</Badge>
+                    <Badge key={scope}>
+                      {principal.sensitivity_domain_meta?.[scope]?.title ??
+                        formatSensitiveScope(scope)}
+                    </Badge>
                   ))}
                 </div>
               )}

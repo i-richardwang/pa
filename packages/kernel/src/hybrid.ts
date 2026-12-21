@@ -1,3 +1,6 @@
+import { TIME_KEYS, STEP_KEYS, JOIN_OPS, STEP_OPS, type JoinKind } from "./hybrid_shape.ts";
+import { syntax, unwrapJsonInput } from "./json_input.ts";
+import { canonical, isRecord } from "./schema_primitives.ts";
 import {
   formatExpr,
   formatTimeBinding,
@@ -12,7 +15,6 @@ import {
   validateUnit,
   type AnalysisUnit,
   type CallArg,
-  type ColumnSpec,
   type DerivedColumn,
   type Expr,
   type GraphNode,
@@ -28,9 +30,8 @@ import {
   type UnitInvariant,
   type WindowExpr,
 } from "./ir.ts";
-import type { GraphPatch } from "./lifecycle.ts";
 import type { HorizonGuard, TimeBinding, TimeExpr } from "./temporal.ts";
-import { diagnostic, KernelError, own, type KernelDiagnostic, type QuantityKind } from "./types.ts";
+import { KernelError, own, type KernelDiagnostic, type QuantityKind } from "./types.ts";
 
 export type HybridExpr = string | Expr;
 export type HybridArg = string | number | boolean | null | string[] | CallArg;
@@ -64,17 +65,17 @@ export interface HybridHorizonGuard {
   flag_column?: string;
 }
 
-interface HybridStepBase {
+type HybridStepBase = {
   id: string;
   label?: string;
-}
-export interface HybridScanStep extends HybridStepBase {
+};
+export type HybridScanStep = HybridStepBase & {
   op: "scan";
   source: string;
   time: string | TimeBinding;
   alias_org_context?: string;
-}
-export interface HybridSurveySummarizeStep extends HybridStepBase {
+};
+export type HybridSurveySummarizeStep = HybridStepBase & {
   op: "survey_summarize";
   source: string;
   time: string | TimeBinding;
@@ -83,8 +84,8 @@ export interface HybridSurveySummarizeStep extends HybridStepBase {
   by: string[];
   measures: Record<string, HybridMeasure>;
   alias_org_context?: string;
-}
-export interface HybridAttachSurvivalStep extends HybridStepBase {
+};
+export type HybridAttachSurvivalStep = HybridStepBase & {
   op: "attach_survival";
   from: string;
   source: string;
@@ -93,36 +94,36 @@ export interface HybridAttachSurvivalStep extends HybridStepBase {
   extra_on?: HybridJoinKey[];
   right_prefix?: string;
   horizon_guard?: HybridHorizonGuard;
-}
-export interface HybridCallStep extends HybridStepBase {
+};
+export type HybridCallStep = HybridStepBase & {
   op: "call";
   unit_id: string;
   version?: string;
   args: Record<string, HybridArg>;
-}
-export interface HybridFilterStep extends HybridStepBase {
+};
+export type HybridFilterStep = HybridStepBase & {
   op: "filter";
   from: string;
   where: HybridExpr;
-}
-export interface HybridSelectStep extends HybridStepBase {
+};
+export type HybridSelectStep = HybridStepBase & {
   op: "select";
   from: string;
   cols: (string | SelectItem)[];
-}
-export interface HybridDeriveStep extends HybridStepBase {
+};
+export type HybridDeriveStep = HybridStepBase & {
   op: "derive";
   from: string;
   cols: Record<string, HybridExpr | HybridDerivedColumn>;
-}
-export interface HybridDedupeStep extends HybridStepBase {
+};
+export type HybridDedupeStep = HybridStepBase & {
   op: "dedupe";
   from: string;
   by: string[];
   order: HybridOrder[];
   keep: "first" | "last";
-}
-export interface HybridJoinStep extends HybridStepBase {
+};
+export type HybridJoinStep = HybridStepBase & {
   op: "left_join" | "full_join" | "inner_join" | "semi_join" | "anti_join";
   left: string;
   right: string;
@@ -130,38 +131,31 @@ export interface HybridJoinStep extends HybridStepBase {
   right_prefix?: string;
   org_attribution?: "left" | "right" | OrgAttribution;
   horizon_guard?: HybridHorizonGuard;
-}
-export interface HybridWindowStep extends HybridStepBase {
+};
+export type HybridWindowStep = HybridStepBase & {
   op: "window";
   from: string;
   by: string[];
   order: HybridOrder[];
   functions: Record<string, WindowExpr>;
-}
-export interface HybridAggregateStep extends HybridStepBase {
+};
+export type HybridAggregateStep = HybridStepBase & {
   op: "aggregate";
   from: string;
   by: string[];
   measures: Record<string, HybridMeasure>;
-}
-export interface HybridUnionStep extends HybridStepBase {
+};
+export type HybridUnionStep = HybridStepBase & {
   op: "union";
   inputs: string[];
   mode: "all" | "distinct";
-}
-export interface HybridSortLimitStep extends HybridStepBase {
+};
+export type HybridSortLimitStep = HybridStepBase & {
   op: "sort_limit";
   from: string;
   order: HybridOrder[];
   limit?: number;
-}
-export interface HybridPluginStep extends HybridStepBase {
-  op: "transform_plugin";
-  from: string;
-  plugin_id: string;
-  config?: Record<string, unknown>;
-  output_schema: Record<string, ColumnSpec>;
-}
+};
 export type HybridStep =
   | HybridScanStep
   | HybridSurveySummarizeStep
@@ -175,8 +169,7 @@ export type HybridStep =
   | HybridWindowStep
   | HybridAggregateStep
   | HybridUnionStep
-  | HybridSortLimitStep
-  | HybridPluginStep;
+  | HybridSortLimitStep;
 
 export interface HybridUnit {
   id: string;
@@ -195,118 +188,9 @@ export interface HybridUnit {
   invariants?: HybridInvariant[];
 }
 
-export type HybridPatch =
-  | { kind: "insert_filter"; after: string; id: string; where: HybridExpr; label?: string }
-  | {
-      kind: "insert_semi_join";
-      after: string;
-      id: string;
-      right_steps: HybridStep[];
-      /** Defaults to the last right step. */
-      right?: string;
-      on: HybridJoinKey[];
-      anti?: boolean;
-      label?: string;
-    }
-  | {
-      kind: "insert_derive";
-      after: string;
-      id: string;
-      cols: Record<string, HybridExpr | HybridDerivedColumn>;
-      label?: string;
-    }
-  | { kind: "replace_param"; param: string; default: unknown }
-  | { kind: "set_group_by"; node: string; by: string[] }
-  | {
-      kind: "set_org_attribution";
-      node: string;
-      org_attribution: "left" | "right" | OrgAttribution;
-    }
-  | { kind: "add_measure"; node: string; name: string; measure: HybridMeasure }
-  | { kind: "add_survey_filter"; node: string; where: HybridExpr };
-
 type Rec = Record<string, unknown>;
-const isRecord = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
-
-function syntax(nodeId: string, message: string, suggestion: string): KernelError {
-  return new KernelError([diagnostic("SYNTAX_ERROR", nodeId, message, suggestion)]);
-}
-
-/** Agents sometimes send JSON as a string; one nested level of string encoding is also undone. */
-export function unwrapJsonInput(raw: unknown, fieldName: string): unknown {
-  if (typeof raw !== "string") return raw;
-  const parse = (text: string): unknown => {
-    try {
-      return JSON.parse(text);
-    } catch (error) {
-      throw syntax(
-        "",
-        `字段「${fieldName}」是字符串但不是合法 JSON：${error instanceof Error ? error.message : String(error)}`,
-        "请直接传入 JSON 对象或数组；若只能传字符串，请确保双引号与转义完整",
-      );
-    }
-  };
-  const value = parse(raw);
-  return typeof value === "string" && /^\s*[[{]/.test(value) ? parse(value) : value;
-}
 
 const COMMON_KEYS = ["id", "op", "label"];
-const TIME_KEYS = ["time", "at", "during", "latest_on_or_before"];
-const STEP_KEYS: Record<string, string[]> = {
-  scan: ["source", ...TIME_KEYS, "alias_org_context"],
-  survey_summarize: [
-    "source",
-    ...TIME_KEYS,
-    "where",
-    "answer_derive",
-    "by",
-    "group_by",
-    "measures",
-    "alias_org_context",
-  ],
-  attach_survival: [
-    "from",
-    "input",
-    "source",
-    ...TIME_KEYS,
-    "entity_col",
-    "extra_on",
-    "right_prefix",
-    "prefix",
-    "horizon_guard",
-  ],
-  call: ["unit_id", "version", "args"],
-  filter: ["from", "input", "where", "predicate"],
-  select: ["from", "input", "cols", "columns"],
-  derive: ["from", "input", "cols", "columns"],
-  dedupe: ["from", "input", "by", "partition_by", "order", "order_by", "keep"],
-  join: [
-    "left",
-    "right",
-    "on",
-    "right_prefix",
-    "prefix",
-    "org_attribution",
-    "horizon_guard",
-    "join_type",
-    "type",
-  ],
-  window: ["from", "input", "by", "partition_by", "order", "order_by", "functions"],
-  aggregate: ["from", "input", "by", "group_by", "measures"],
-  union: ["inputs", "mode"],
-  sort_limit: ["from", "input", "order", "order_by", "limit"],
-  transform_plugin: ["from", "input", "plugin_id", "config", "output_schema"],
-};
-const JOIN_OPS: Record<string, JoinKind> = {
-  left_join: "left",
-  full_join: "full",
-  inner_join: "inner",
-  semi_join: "semi",
-  anti_join: "anti",
-};
-type JoinKind = Extract<GraphNode, { op: "join" }>["join_type"];
-const STEP_OPS = [...Object.keys(STEP_KEYS).filter((k) => k !== "join"), ...Object.keys(JOIN_OPS)];
-
 function rejectUnknown(raw: Rec, allowed: string[], nodeId: string, where: string): void {
   const unknown = Object.keys(raw).filter((k) => !allowed.includes(k));
   if (unknown.length)
@@ -503,7 +387,7 @@ function compileGroupBy(
     throw syntax(
       nodeId,
       `步骤「${nodeId}」的 by 必须是列名数组或 param(name)`,
-      '写作 ["organization_name"]、[] 或 ["param(group_by)"]',
+      '写作 ["dimension_key"]、[] 或 ["param(group_by)"]',
     );
   let groupByParam: string | undefined;
   const cols: string[] = [];
@@ -557,7 +441,7 @@ function compileCallArg(value: unknown, nodeId: string): CallArg {
       throw syntax(
         nodeId,
         `步骤「${nodeId}」的维度参数数组包含非法列名`,
-        '维度列表参数必须为小写 snake_case 列名数组，例如 ["organization_name"] 或 []',
+        '维度列表参数必须为小写 snake_case 列名数组，例如 ["dimension_key"] 或 []',
       );
     return { kind: "dimensions", columns: value };
   }
@@ -841,19 +725,7 @@ function compileStep(raw: unknown, index: number): GraphNode {
         ...(raw.limit !== undefined ? { limit: raw.limit as number } : {}),
       };
     default:
-      return {
-        ...base,
-        op: "transform_plugin",
-        input: from() as string,
-        plugin_id: need(raw.plugin_id, id, "plugin_id", "填写宿主插件 id") as string,
-        ...(raw.config !== undefined ? { config: raw.config as Record<string, unknown> } : {}),
-        output_schema: need(
-          raw.output_schema,
-          id,
-          "output_schema",
-          "声明插件输出的全部列",
-        ) as Record<string, ColumnSpec>,
-      };
+      throw syntax(id, "不支持的步骤", STEP_OPS.join("、"));
   }
 }
 
@@ -949,155 +821,6 @@ export function compileHybridUnit(input: unknown): AnalysisUnit {
   return result.unit;
 }
 
-const PATCH_KEYS: Record<GraphPatch["kind"], string[]> = {
-  insert_filter: ["after", "id", "where", "predicate", "label"],
-  insert_semi_join: ["after", "id", "right_steps", "right_nodes", "right", "on", "anti", "label"],
-  insert_derive: ["after", "id", "cols", "columns", "label"],
-  replace_param: ["param", "default"],
-  set_group_by: ["node", "by", "group_by"],
-  set_org_attribution: ["node", "org_attribution"],
-  add_measure: ["node", "name", "measure"],
-  add_survey_filter: ["node", "where", "predicate"],
-};
-
-function compilePatch(raw: unknown, index: number): GraphPatch {
-  const kind = isRecord(raw) ? raw.kind : undefined;
-  const keys = typeof kind === "string" ? PATCH_KEYS[kind as GraphPatch["kind"]] : undefined;
-  if (!isRecord(raw) || !keys)
-    throw syntax(
-      "",
-      `第 ${index + 1} 个补丁的 kind「${String(kind)}」不受支持`,
-      `可用 kind：${Object.keys(PATCH_KEYS).join("、")}`,
-    );
-  const nodeId = String(raw.id ?? raw.node ?? "");
-  rejectUnknown(raw, ["kind", ...keys], nodeId, `补丁 ${kind} `);
-  const label = raw.label !== undefined ? { label: raw.label as string } : {};
-  const ref = (field: string) => need(raw[field], nodeId, field, `填写补丁的 ${field}`) as string;
-  switch (kind as GraphPatch["kind"]) {
-    case "insert_filter":
-      return {
-        kind: "insert_filter",
-        after: ref("after"),
-        id: ref("id"),
-        predicate: leafExpr(
-          need(alias(raw, nodeId, ["where", "predicate"]), nodeId, "where", "填写布尔条件"),
-          nodeId,
-        ),
-        ...label,
-      };
-    case "insert_semi_join": {
-      const right_nodes = compileHybridSteps(
-        need(
-          alias(raw, nodeId, ["right_steps", "right_nodes"]),
-          nodeId,
-          "right_steps",
-          "填写右侧子图步骤",
-        ),
-      );
-      return {
-        kind: "insert_semi_join",
-        after: ref("after"),
-        id: ref("id"),
-        right_nodes,
-        right: (raw.right ?? right_nodes.at(-1)!.id) as string,
-        on: compileJoinKeys(need(raw.on, nodeId, "on", "填写关联键"), nodeId),
-        ...(raw.anti !== undefined ? { anti: raw.anti as boolean } : {}),
-        ...label,
-      };
-    }
-    case "insert_derive":
-      return {
-        kind: "insert_derive",
-        after: ref("after"),
-        id: ref("id"),
-        columns: compileDeriveColumns(
-          need(
-            alias(raw, nodeId, ["cols", "columns"]),
-            nodeId,
-            "cols",
-            '写作 { "new_col": "a / b" }',
-          ),
-          nodeId,
-        ),
-        ...label,
-      };
-    case "replace_param":
-      if (!("default" in raw))
-        throw syntax(nodeId, "补丁 replace_param 缺少字段「default」", "填写新的参数默认值");
-      return { kind: "replace_param", param: ref("param"), default: raw.default };
-    case "set_group_by":
-      return {
-        kind: "set_group_by",
-        node: ref("node"),
-        group_by: need(
-          alias(raw, nodeId, ["by", "group_by"]),
-          nodeId,
-          "by",
-          "填写分组列（整体写 []）",
-        ) as string[],
-      };
-    case "set_org_attribution":
-      return {
-        kind: "set_org_attribution",
-        node: ref("node"),
-        org_attribution: compileOrgAttribution(
-          need(raw.org_attribution, nodeId, "org_attribution", '填写 "left" / "right" 或对象'),
-        ),
-      };
-    case "add_measure":
-      return {
-        kind: "add_measure",
-        node: ref("node"),
-        name: ref("name"),
-        measure: compileMeasure(
-          need(raw.measure, nodeId, "measure", '写作 { "op": "count" }'),
-          nodeId,
-          String(raw.name),
-        ),
-      };
-    case "add_survey_filter":
-      return {
-        kind: "add_survey_filter",
-        node: ref("node"),
-        predicate: leafExpr(
-          need(
-            alias(raw, nodeId, ["where", "predicate"]),
-            nodeId,
-            "where",
-            "填写安全切片布尔条件，例如 <slice_dim> = 'x'",
-          ),
-          nodeId,
-        ),
-      };
-  }
-}
-
-export function compileHybridPatches(rawPatches: unknown): GraphPatch[] {
-  const patches = unwrapJsonInput(rawPatches, "patches");
-  if (!Array.isArray(patches))
-    throw syntax("", "patches 必须是数组", '写作 [{ "kind": "insert_filter", ... }]');
-  const out: GraphPatch[] = [];
-  const diagnostics: KernelDiagnostic[] = [];
-  patches.forEach((p, i) => {
-    try {
-      out.push(compilePatch(p, i));
-    } catch (error) {
-      if (!(error instanceof KernelError)) throw error;
-      diagnostics.push(...error.diagnostics);
-    }
-  });
-  if (diagnostics.length) throw new KernelError(diagnostics);
-  return out;
-}
-
-const canonical = (v: unknown): string =>
-  JSON.stringify(v, (_, x) =>
-    x && typeof x === "object" && !Array.isArray(x)
-      ? Object.fromEntries(Object.entries(x).toSorted(([a], [b]) => a.localeCompare(b)))
-      : x,
-  );
-
-/** Uses the concise text form only when it re-parses to the identical AST; otherwise keeps the AST. */
 function textOr<T>(
   original: T,
   render: () => string,
@@ -1311,15 +1034,6 @@ function formatStep(node: GraphNode): HybridStep {
         from: node.input,
         order: formatOrder(node.order_by),
         ...(node.limit !== undefined ? { limit: node.limit } : {}),
-      };
-    case "transform_plugin":
-      return {
-        ...base,
-        op: "transform_plugin",
-        from: node.input,
-        plugin_id: node.plugin_id,
-        ...(node.config !== undefined ? { config: node.config } : {}),
-        output_schema: node.output_schema,
       };
   }
 }

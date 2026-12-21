@@ -38,7 +38,11 @@ function labelledCatalog(label: Record<string, unknown>) {
       ...CATALOG.sources,
       hc_plan: {
         ...plan,
-        org_scope: { ...plan.org_scope, dept_id_column: "department_id" },
+        org_scope: {
+          ...plan.org_scope,
+          dept_id_column: "department_id",
+          dept_label_column: "department_name",
+        },
         columns: {
           ...plan.columns,
           department_id: { scalar: "string", title: "部门" },

@@ -16,7 +16,6 @@ import {
   type Expr,
   type GraphNode,
   type KernelDiagnostic,
-  type PluginFn,
   type ViewerContext,
 } from "../src/index.ts";
 import {
@@ -43,7 +42,7 @@ const seen = new Set<DiagnosticCode>();
 function check(
   u: AnalysisUnit,
   viewer: ViewerContext = VIEWERS.all,
-  extra: { clock?: ClockSpec; params?: Record<string, unknown>; plugin_ids?: string[] } = {},
+  extra: { clock?: ClockSpec; params?: Record<string, unknown> } = {},
 ) {
   return typeCheck({
     unit: u,
@@ -53,7 +52,6 @@ function check(
     clock: extra.clock ?? NOV,
     manifest: fx.manifest,
     params: extra.params,
-    plugin_ids: extra.plugin_ids,
   });
 }
 
@@ -768,134 +766,7 @@ describe("axiom 6: sensitivity, k-anonymity and additivity", () => {
   });
 });
 
-describe("transform_plugin", () => {
-  const pluginUnit = (
-    schemaExtra: Record<string, object> = {},
-    groupBy = ["department_id"],
-  ): AnalysisUnit =>
-    unit(
-      "plug",
-      [
-        scan("a", "staff_snapshot"),
-        agg("b", "a", groupBy, {
-          headcount: { op: "count_distinct", column: "employee_id", quantity: "stock" },
-        }),
-        {
-          id: "p",
-          op: "transform_plugin",
-          input: "b",
-          plugin_id: "size_band",
-          config: { threshold: 20 },
-          output_schema: {
-            [groupBy[0]!]: { scalar: "string", title: "维度" },
-            headcount: { scalar: "number", title: "在册人数", quantity: "stock" },
-            size_band: { scalar: "string", title: "规模档" },
-            ...schemaExtra,
-          },
-        } as GraphNode,
-      ],
-      "p",
-    );
-  const sizeBand: PluginFn = (rows, config) =>
-    rows.map((r) => ({
-      ...r,
-      size_band: Number(r.headcount) >= Number(config.threshold) ? "large" : "small",
-    }));
-  const exec = (
-    u: AnalysisUnit,
-    plugins: Record<string, PluginFn>,
-    viewer: ViewerContext = VIEWERS.all,
-  ) =>
-    executeUnit({
-      instance: fx.instance,
-      unit: u,
-      catalog: fx.catalog,
-      registry: new UnitRegistry(),
-      viewer,
-      clock: NOV,
-      manifest: fx.manifest,
-      plugins,
-    });
-
-  test("registered host functions run between DuckDB stages", async () => {
-    const r = await exec(pluginUnit(), { size_band: sizeBand });
-    assert.ok(r.ok, JSON.stringify(!r.ok && r.diagnostics));
-    const rows = r.ok ? plain(r.result.rows) : [];
-    assert.ok(rows.length >= 4);
-    for (const row of rows)
-      assert.equal(row.size_band, Number(row.headcount) >= 20 ? "large" : "small");
-    assert.ok(r.ok && r.result.narrative.steps.some((s) => s.includes("宿主插件「size_band」")));
-  });
-
-  test("missing registrations and malformed outputs fail cleanly", async () => {
-    expectCode(await exec(pluginUnit(), {}), "PLUGIN_NOT_REGISTERED", "p");
-    expectCode(check(pluginUnit(), VIEWERS.all, { plugin_ids: [] }), "PLUGIN_NOT_REGISTERED", "p");
-    expectCode(
-      await exec(pluginUnit(), { size_band: (rows) => rows.map(({ size_band: _, ...r }) => r) }),
-      "PLUGIN_OUTPUT_INVALID",
-      "p",
-    );
-    expectCode(
-      await exec(pluginUnit(), {
-        size_band: (rows) => rows.map(({ __clock_point: _, ...r }) => ({ ...r, size_band: "x" })),
-      }),
-      "PLUGIN_OUTPUT_INVALID",
-      "p",
-    );
-  });
-
-  test("plugins keep upstream taint, cannot mint PII, and cannot bypass k-anonymity", async () => {
-    expectCode(check(pluginUnit({}, ["perf_rating"])), "SENSITIVITY_UNAUTHORIZED", "p");
-    expectOk(check(pluginUnit({}, ["perf_rating"]), VIEWERS.admin));
-    expectCode(
-      check(pluginUnit({ full_name: { scalar: "string", title: "姓名", pii: true } })),
-      "PII_UNAUTHORIZED",
-      "p",
-    );
-    const surveyPlugin = unit(
-      "survey_plug",
-      [
-        pulse("a", ["department_id"], { avg_score: { op: "avg", column: "score" } }),
-        {
-          id: "p",
-          op: "transform_plugin",
-          input: "a",
-          plugin_id: "score_copy",
-          output_schema: {
-            department_id: { scalar: "string", title: "部门" },
-            copied_score: { scalar: "number", title: "复制分" },
-          },
-        },
-      ],
-      "p",
-    );
-    const checked = check(surveyPlugin);
-    assert.ok(checked.ok);
-    assert.equal(
-      checked.ok &&
-        checked.checked.output_columns.find((c) => c.key === "copied_score")?.suppressible,
-      true,
-    );
-    const masked = await exec(surveyPlugin, {
-      score_copy: (rows) => rows.map((r) => ({ ...r, copied_score: r.avg_score ?? 0 })),
-    });
-    assert.ok(masked.ok);
-    const d12 = masked.ok
-      ? masked.result.rows.find((r) => r.department_id?.value === "D12")
-      : undefined;
-    assert.deepEqual(d12?.copied_score, { value: null, suppressed: true });
-    const cleared = await exec(surveyPlugin, {
-      score_copy: (rows) =>
-        rows.map((r) => ({
-          ...Object.fromEntries(
-            Object.entries(r).map(([k, v]) => [k, k.startsWith("__k_sup_") ? false : v]),
-          ),
-          copied_score: r.avg_score ?? 0,
-        })),
-    });
-    expectCode(cleared, "PLUGIN_OUTPUT_INVALID", "p");
-  });
-
+describe("session pseudonyms", () => {
   test("session pseudonyms are salted per execution and consistent within one", async () => {
     const u = unit(
       "salted",

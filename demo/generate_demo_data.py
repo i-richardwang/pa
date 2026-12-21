@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["duckdb"]
+# dependencies = ["duckdb","pyyaml"]
 # ///
 """生成 PA 公开演示数据：截止月相同时结果完全相同；截止月默认随当前日期推进；
 各部门每月满足「上月人数 + 入职 − 离职 = 本月人数」。"""
@@ -22,10 +22,11 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import duckdb
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ID = "pa_demo"
-GENERATOR_VERSION = "demo_v2"
+GENERATOR_VERSION = "demo_v3"
 SEED = 314159
 HISTORY_MONTHS = 60
 SIMULATION_START = date(2018, 1, 1)
@@ -1186,24 +1187,31 @@ def main() -> None:
             for name, spec in FACTS.items()
         }
         validation = validate(staging, history_start, anchor)
+        sources = yaml.safe_load(
+            Path(__file__).with_name("catalog.yml").read_text(encoding="utf-8")
+        )["sources"]
+        watermarks = {
+            key: files[source["table_ref"]]["available_through"] for key, source in sources.items()
+        }
         content_fingerprint = hashlib.sha256(
             json.dumps(
                 {
-                    "schema_version": 2,
+                    "schema_version": 3,
                     "generator_version": GENERATOR_VERSION,
                     "seed": SEED,
                     "as_of_month": anchor.strftime("%Y-%m"),
                     "files": files,
+                    "watermarks": watermarks,
                 },
                 sort_keys=True,
             ).encode()
         ).hexdigest()
         version = f"{GENERATOR_VERSION}_{anchor:%Y_%m}_{content_fingerprint[:12]}"
         target = versions / version
-        manifest: dict[str, object] = {
-            "schema_version": 2,
+        provenance = {
+            "schema_version": 3,
             "semantic_package": PACKAGE_ID,
-            "version": version,
+            "vintage": version,
             "generator_version": GENERATOR_VERSION,
             "seed": SEED,
             "synthetic": True,
@@ -1213,11 +1221,27 @@ def main() -> None:
             "content_fingerprint": content_fingerprint,
             "files": files,
             "validation": validation,
+            "watermarks": watermarks,
+        }
+        generation_text = json.dumps(provenance, ensure_ascii=False, indent=2) + "\n"
+        (staging / "generation.json").write_text(generation_text, encoding="utf-8")
+        manifest = {
+            "schema_version": 3,
+            "vintage": version,
+            "published_at": f"{anchor:%Y-%m}-01T00:00:00Z",
+            "watermarks": watermarks,
+            "files": {
+                name: {
+                    k: v for k, v in meta.items() if k in {"rows", "available_through", "sha256"}
+                }
+                for name, meta in files.items()
+            },
         }
         manifest_text = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
         (staging / "manifest.json").write_text(manifest_text, encoding="utf-8")
         if target.exists():
             existing_manifest = target / "manifest.json"
+            existing_generation = target / "generation.json"
             intact_files = all(
                 (target / filename).is_file()
                 and file_sha256(target / filename) == metadata["sha256"]
@@ -1226,6 +1250,8 @@ def main() -> None:
             if (
                 not existing_manifest.is_file()
                 or existing_manifest.read_text(encoding="utf-8") != manifest_text
+                or not existing_generation.is_file()
+                or existing_generation.read_text(encoding="utf-8") != generation_text
                 or not intact_files
             ):
                 raise RuntimeError(

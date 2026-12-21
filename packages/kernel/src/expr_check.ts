@@ -1,3 +1,4 @@
+import { isValidIsoDate } from "./schema_primitives.ts";
 // Scopes, column lookup and expression typing shared by every graph-node checker.
 
 import {
@@ -7,7 +8,6 @@ import {
   exprScalar,
   isDate,
   isDateLiteral,
-  isValidIsoDate,
   sameFamily,
   valueBranches,
   type Expr,
@@ -24,7 +24,7 @@ import {
   type TimeExpr,
 } from "./temporal.ts";
 import type { GovernancePolicy } from "./policy.ts";
-import type { CheckInput } from "./type_checker.ts";
+import type { CheckInput } from "./check_context.ts";
 import type { Additivity } from "./grain.ts";
 import {
   diagnostic,
@@ -63,7 +63,6 @@ const HINT: Partial<Record<DiagnosticCode, string>> = {
   ADDITIVITY_VIOLATION:
     "存量请先按期去重或按期分组后再汇总；比率请用 safe_ratio 由分子分母重算；序数评分请说明量纲原因并直接改用高分认同度/分位数或已认证调研口径继续完成查询",
   K_ANONYMITY_ROW_OUTPUT_FORBIDDEN: "请先 aggregate 到非个体维度；逐人记录只能通过受控下钻查看",
-  PLUGIN_NOT_REGISTERED: "请先在执行器中注册该插件的纯函数实现",
 };
 export const CONDITIONAL_HINT =
   "请改用 filter、group_by 或 aggregate 的 measure.where 表达条件汇总，以便内核精确校验子群基数";

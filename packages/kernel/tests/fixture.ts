@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
+  renameNodeRefs,
   defineCatalog,
   parseManifest,
   type AnalysisUnit,
@@ -1269,4 +1270,41 @@ export function promotedRetentionDraft(): AnalysisUnit {
     "agg",
     { title: "晋升人员保留率" },
   );
+}
+
+export function promotedTurnover(parent: AnalysisUnit): AnalysisUnit {
+  const nodes: GraphNode[] = [];
+  for (const node of parent.nodes) {
+    nodes.push(
+      renameNodeRefs(node, (id) => (id === "population" ? "promoted_population" : id), false),
+    );
+    if (node.id === "population")
+      nodes.push(
+        {
+          id: "promoted",
+          op: "scan",
+          source: "promotions",
+          time: { mode: "all_history" },
+          label: "晋升记录",
+        },
+        {
+          id: "promoted_population",
+          op: "join",
+          join_type: "semi",
+          left: "population",
+          right: "promoted",
+          on: [{ left: "employee_id", right: "employee_id" }],
+          label: "仅晋升人员",
+        },
+      );
+  }
+  return {
+    ...parent,
+    id: "ytd_turnover_promoted",
+    title: "晋升人员 YTD 主动离职率",
+    space: "personal",
+    status: "derived",
+    nodes,
+    lineage: { parent_id: parent.id, parent_version: parent.version },
+  };
 }

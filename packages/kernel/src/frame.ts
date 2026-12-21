@@ -1,8 +1,9 @@
+import { describeFilter } from "./view_filter.ts";
 import { z } from "zod";
-import { unwrapJsonInput } from "./hybrid.ts";
+import { unwrapJsonInput } from "./json_input.ts";
 import type { AnalysisUnit } from "./ir.ts";
 import { diagnostic, KernelError, own } from "./types.ts";
-import { ViewSpecSchema, type ViewMetricRef, type ViewSpec } from "./view.ts";
+import { ViewSpecSchema, type ViewMetricRef, type ViewSpec } from "./view_spec.ts";
 
 export const QueryFrameSchema = ViewSpecSchema.pick({
   metrics: true,
@@ -127,10 +128,7 @@ export function diffFrames(left: ObservedFrame, right: ObservedFrame, resolvers:
     (f) =>
       f.filters
         ?.map((filter) => {
-          const title = columnTitle(filter.column);
-          return filter.op === "in"
-            ? `${title} ∈ ${filter.values.map(String).join("、")}`
-            : `${title}${filter.op === "neq" ? "≠" : "="}${filter.value}`;
+          return describeFilter(filter, columnTitle(filter.column));
         })
         .join("、") || "无筛选",
   );

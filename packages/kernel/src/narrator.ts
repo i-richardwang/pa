@@ -26,22 +26,22 @@ import type { HorizonGuard, TimeBinding, TimeExpr, TimeUnit } from "./temporal.t
 import { CLOCK_LABEL, type CheckedGraph, type CheckedNode } from "./type_checker.ts";
 import {
   own,
+  type CaliberStage,
   type CaliberCard,
   type CaliberFormulaRef,
   type CaliberMetricItem,
-  type CaliberStage,
   type ExecutionMeta,
   type NarrativeReport,
   type RelationType,
   type Scalar,
 } from "./types.ts";
-import { filterExpression, type ViewFilter } from "./view_filter.ts";
 
 const UNIT_TEXT: Record<TimeUnit, string> = { day: "天", month: "个月", year: "年" };
 
 export interface NarrationNames {
   reader?: boolean;
   column: (name: string) => string;
+  columnTitle?: (name: string) => string;
   param: (name: string) => string;
   entityNoun?: (name: string) => string | undefined;
   recordNoun?: string;
@@ -83,13 +83,13 @@ export function renderTime(t: TimeExpr, n: NarrationNames = rawNames): string {
     case "clock":
       return "观察时点";
     case "start_of_year":
-      return `${renderTime(t.of, n)}所在年初`;
+      return `${renderTime(t.of, n)}${n.reader ? "" : "所在"}年初`;
     case "end_of_year":
-      return `${renderTime(t.of, n)}所在年末`;
+      return `${renderTime(t.of, n)}${n.reader ? "" : "所在"}年末`;
     case "start_of_month":
-      return `${renderTime(t.of, n)}所在月初`;
+      return `${renderTime(t.of, n)}${n.reader ? "" : "所在"}月初`;
     case "end_of_month":
-      return `${renderTime(t.of, n)}所在月末`;
+      return `${renderTime(t.of, n)}${n.reader ? "" : "所在"}月末`;
     case "shift":
     case "shift_event":
       return shiftText(renderTime(t.of, n), t.amount, t.unit);
@@ -105,19 +105,59 @@ export function renderTime(t: TimeExpr, n: NarrationNames = rawNames): string {
   }
 }
 
-export function renderBinding(b: TimeBinding, n: NarrationNames = rawNames): string {
+export function renderBinding(
+  b: TimeBinding,
+  n: NarrationNames = rawNames,
+  grain?: string,
+): string {
+  const time = (t: TimeExpr) => renderTime(t, n);
+  const prefix = n.reader ? "" : "取";
   switch (b.mode) {
     case "at":
-      return `取${renderTime(b.point, n)}当期`;
-    case "during":
-      return `取${renderTime(b.from, n)}至${renderTime(b.to, n)}期间`;
+      if (n.reader && b.point.kind === "clock")
+        return grain === "month" ? "观察月末" : grain === "year" ? "观察年度" : "观察时点";
+      return `${prefix}${time(b.point)}当期`;
+    case "during": {
+      const { from, to } = b;
+      if (!n.reader) return `取${time(from)}至${time(to)}期间`;
+      if (from.kind === "start_of_month" && from.of.kind === "clock" && to.kind === "clock")
+        return "观察当月";
+      if (from.kind === "start_of_year" && from.of.kind === "clock" && to.kind === "clock")
+        return "年初至今";
+      if (
+        from.kind === "shift" &&
+        from.amount === -1 &&
+        from.unit === "month" &&
+        from.of.kind === "start_of_year" &&
+        from.of.of.kind === "clock" &&
+        to.kind === "clock"
+      )
+        return "上年年末至观察月末（含期初）";
+      if (
+        from.kind === "start_of_year" &&
+        to.kind === "end_of_year" &&
+        sameTimeExpr(from.of, to.of)
+      ) {
+        if (from.of.kind === "clock") return "观察当年全年";
+        return `${time(from.of)}全年`;
+      }
+      if (
+        from.kind === "start_of_month" &&
+        to.kind === "end_of_month" &&
+        sameTimeExpr(from.of, to.of)
+      )
+        return `${time(from.of)}当月`;
+      return `${time(from)}至${time(to)}`;
+    }
     case "latest_on_or_before":
-      return `取不晚于${renderTime(b.point, n)}的最近一期`;
+      if (n.reader && b.point.kind === "clock") return "截至观察时点最新一期";
+      if (n.reader && b.point.kind === "end_of_year" && b.point.of.kind === "clock")
+        return "当年年末（或当年最新一期）";
+      return `${prefix}不晚于${time(b.point)}的最近一期`;
     case "all_history":
-      return "取全部历史";
+      return n.reader ? "全历史" : "取全部历史";
   }
 }
-
 const literal = (v: Scalar, reader = false) =>
   typeof v === "string" ? (reader ? v : `“${v}”`) : String(v);
 
@@ -246,7 +286,9 @@ export function renderExpr(e: Expr, n: NarrationNames = rawNames): string {
           when.right.value === 0
         ) {
           const guard =
-            when.left.kind === "col" ? n.column(when.left.name).replace(/^「|」$/g, "") : "";
+            when.left.kind === "col"
+              ? (n.columnTitle ?? n.column)(when.left.name).replace(/^「|」$/g, "")
+              : "";
           const label = guard && !/^[a-zA-Z0-9_]+$/.test(guard) ? guard : "有效数据";
           return `${r(result)}（无${label}时为空）`;
         }
@@ -259,7 +301,7 @@ export function renderExpr(e: Expr, n: NarrationNames = rawNames): string {
     case "date_diff":
       return `${r(e.from)}至${r(e.to)}的${UNIT_TEXT[e.unit]}数`;
     case "date_trunc":
-      return `${r(e.arg)}所在${e.unit === "month" ? "月" : "年"}`;
+      return `${r(e.arg)}所在${{ day: "日", week: "周", month: "月", quarter: "季度", year: "年" }[e.unit]}`;
     case "extract":
       return `${r(e.arg)}的${e.part === "year" ? "年份" : "月份"}`;
     case "time_eval":
@@ -319,6 +361,13 @@ export function renderMeasure(m: MeasureSpec, n: NarrationNames = rawNames): str
     case "corr":
       return `${where}${col(m.column)}与${col(m.column_b)}的相关系数`;
   }
+}
+
+function windowSpec(node: WindowNode, n: NarrationNames) {
+  const partition = node.partition_by.length
+    ? `按${node.partition_by.map(n.column).join("、")}分组`
+    : "全体记录";
+  return node.order_by.length ? `${partition}，按${orderText(node.order_by, n)}排序` : partition;
 }
 
 /** Plain-language window function; ordered aggregates default to a running frame in SQL. */
@@ -542,14 +591,10 @@ function nodeSteps(
       return steps;
     }
     case "window": {
-      const part = node.partition_by.length
-        ? `按${node.partition_by.map(n.column).join("、")}分组`
-        : "全体记录";
-      const order = node.order_by.length ? `，按${orderText(node.order_by, n)}排序` : "";
       const fns = Object.entries(node.functions).map(
         ([k, w]) => `「${w.title ?? k}」= ${windowText(node, w, n)}`,
       );
-      return [`${label}组内计算（${part}${order}）：${fns.join("；")}`];
+      return [`${label}组内计算（${windowSpec(node, n)}）：${fns.join("；")}`];
     }
     case "aggregate":
       return [`${label}${cubeText(node.group_by, node.measures, n)}`];
@@ -560,12 +605,6 @@ function nodeSteps(
     case "sort_limit":
       return [
         `${label}按${orderText(node.order_by, n)}排序${node.limit ? `，取前 ${node.limit} 条` : ""}`,
-      ];
-    case "transform_plugin":
-      return [
-        `${label}交由宿主插件「${node.plugin_id}」处理，输出 ${Object.values(node.output_schema)
-          .map((s) => `「${s.title}」`)
-          .join("、")}（沿用上游的隐私、敏感与匿名约束）`,
       ];
     case "call":
       return [];
@@ -619,7 +658,7 @@ function argText(args: CallNode["args"]): string {
 export interface NarrateOptions {
   diff_from_certified?: string;
   metric_contexts?: Record<string, string>;
-  active_filters?: ViewFilter[];
+
   /** Formulas captured before view filters are pushed through call boundaries. */
   metric_formulas?: CaliberMetricItem[];
 }
@@ -671,119 +710,51 @@ function sameTimeExpr(a: TimeExpr, b: TimeExpr): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-function renderReaderTime(
-  t: TimeExpr,
-  params: Record<string, unknown>,
-  defs: Map<string, ParamDef>,
-): string {
-  switch (t.kind) {
-    case "clock":
-      return "观察时点";
-    case "param_ref": {
-      const def = defs.get(t.param);
-      const val = own(params, t.param);
-      if (val !== undefined && val !== null && !Array.isArray(val))
-        return def?.type === "year" ? `${val} 年` : String(val);
-      return `「${def?.title ?? t.param}」`;
-    }
-    case "literal_year":
-      return `${t.value} 年`;
-    case "literal_month":
-    case "literal_date":
-      return t.value;
-    case "start_of_year":
-      return `${renderReaderTime(t.of, params, defs)}年初`;
-    case "end_of_year":
-      return `${renderReaderTime(t.of, params, defs)}年末`;
-    case "start_of_month":
-      return `${renderReaderTime(t.of, params, defs)}月初`;
-    case "end_of_month":
-      return `${renderReaderTime(t.of, params, defs)}月末`;
-    case "shift":
-    case "shift_event":
-      return shiftText(renderReaderTime(t.of, params, defs), t.amount, t.unit);
-    case "event_col":
-      return `「${t.column}」`;
-  }
+function readerNames(g: CheckedGraph): NarrationNames {
+  const defs = new Map(g.param_defs.map((d) => [d.name, d]));
+  return {
+    ...rawNames,
+    reader: true,
+    param(name) {
+      const def = defs.get(name);
+      const value = own(g.params, name);
+      if (value == null || Array.isArray(value)) return `「${def?.title ?? name}」`;
+      return def?.type === "year" ? `${value} 年` : String(value);
+    },
+  };
 }
 
-function renderReaderBinding(
-  b: TimeBinding,
-  grain: string | undefined,
-  params: Record<string, unknown>,
-  defs: Map<string, ParamDef>,
-): string {
-  switch (b.mode) {
-    case "at":
-      if (b.point.kind === "clock")
-        return grain === "month" ? "观察月末" : grain === "year" ? "观察年度" : "观察时点";
-      return `${renderReaderTime(b.point, params, defs)}当期`;
-    case "during": {
-      const { from, to } = b;
-      if (from.kind === "start_of_month" && from.of.kind === "clock" && to.kind === "clock")
-        return "观察当月";
-      if (from.kind === "start_of_year" && from.of.kind === "clock" && to.kind === "clock")
-        return "年初至今";
-      if (
-        from.kind === "shift" &&
-        from.amount === -1 &&
-        from.unit === "month" &&
-        from.of.kind === "start_of_year" &&
-        from.of.of.kind === "clock" &&
-        to.kind === "clock"
-      )
-        return "上年年末至观察月末（含期初）";
-      if (
-        from.kind === "start_of_year" &&
-        to.kind === "end_of_year" &&
-        sameTimeExpr(from.of, to.of)
-      ) {
-        if (from.of.kind === "clock") return "观察当年全年";
-        return `${renderReaderTime(from.of, params, defs)}全年`;
-      }
-      if (
-        from.kind === "start_of_month" &&
-        to.kind === "end_of_month" &&
-        sameTimeExpr(from.of, to.of)
-      )
-        return `${renderReaderTime(from.of, params, defs)}当月`;
-      return `${renderReaderTime(from, params, defs)}至${renderReaderTime(to, params, defs)}`;
-    }
-    case "latest_on_or_before":
-      if (b.point.kind === "clock") return "截至观察时点最新一期";
-      if (b.point.kind === "end_of_year" && b.point.of.kind === "clock")
-        return "当年年末（或当年最新一期）";
-      return `不晚于${renderReaderTime(b.point, params, defs)}的最近一期`;
-    case "all_history":
-      return "全历史";
-  }
-}
-
-/** Follow column lineage, stopping at each call alias. Only its capsule descends into the callee. */
 export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
   const byId = new Map(g.nodes.map((c) => [c.node.id, c]));
-  const defs = new Map(g.param_defs.map((d) => [d.name, d]));
+  const timeNames = readerNames(g);
   const cache = new Map<string, Formula>();
 
   function spineContext(
     start: CheckedNode,
   ): Pick<Formula, "source" | "time_window" | "org_context"> {
     const seen = new Set<string>();
-    let cur: CheckedNode | undefined = start;
-    while (cur && !seen.has(cur.node.id)) {
-      seen.add(cur.node.id);
-      if (cur.scan && "time" in cur.node && cur.node.op !== "attach_survival") {
-        const src = cur.scan.source;
-        return {
-          source: src.title,
-          time_window: renderReaderBinding(cur.node.time, src.time_grain, g.params, defs),
-          ...(start.type.org_context ? { org_context: start.type.org_context } : {}),
-        };
+    const windows = new Map<string, Set<string>>();
+    function visit(c: CheckedNode) {
+      if (seen.has(c.node.id)) return;
+      seen.add(c.node.id);
+      for (const id of c.alias_of ? [c.alias_of] : nodeInputs(c.node)) visit(byId.get(id)!);
+      if (c.scan && "time" in c.node) {
+        const src = c.scan.source;
+        const spans = windows.get(src.title) ?? new Set<string>();
+        spans.add(renderBinding(c.node.time, timeNames, src.time_grain));
+        windows.set(src.title, spans);
       }
-      const nextId: string | undefined = cur.alias_of ?? primaryInput(cur.node);
-      cur = nextId ? byId.get(nextId) : undefined;
     }
-    return start.type.org_context ? { org_context: start.type.org_context } : {};
+    visit(start);
+    return {
+      ...(windows.size && {
+        source: [...windows.keys()].join("、"),
+        time_window: [...windows]
+          .map(([title, spans]) => (windows.size > 1 ? `${title}：` : "") + [...spans].join("、"))
+          .join("；"),
+      }),
+      ...(start.type.org_context ? { org_context: start.type.org_context } : {}),
+    };
   }
 
   function indicatorsOf(c: CheckedNode): Map<string, { expr: Expr; title?: string }> {
@@ -875,11 +846,22 @@ export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
       const right = c.join?.right_columns.find((x) => x.to === key);
       return right ? trace(node.right, right.from) : trace(node.left, key);
     }
+    if (node.op === "attach_survival") {
+      const right = c.join?.right_columns.find((x) => x.to === key);
+      if (right)
+        return {
+          ...plain(
+            `「${c.scan!.source.title}」的「${own(c.scan!.source.columns, right.from)?.title ?? right.from}」`,
+          ),
+          ...spineContext(c),
+        };
+    }
     if (node.op === "union") {
       const inputs = node.inputs.map((id) => trace(id, key));
       return {
         formula: [...new Set(inputs.map((i) => i.formula))].join(" 或 "),
         refs: inputs.flatMap((i) => i.refs),
+        ...spineContext(c),
       };
     }
     const scopes: Titled[] = c.input_types.map((t) => t.columns);
@@ -897,6 +879,7 @@ export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
     };
     const reader: NarrationNames = {
       ...names,
+      columnTitle: names.column,
       reader: true,
       entityNoun(name) {
         const col = inputCols ? own(inputCols, name) : undefined;
@@ -920,8 +903,7 @@ export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
             ...(upstream.time_window ? { time_window: upstream.time_window } : {}),
             ...(upstream.org_context ? { org_context: upstream.org_context } : {}),
           });
-        if (upstream.refs.length || names.column(name) === `「${name}」`) return upstream.formula;
-        return names.column(name);
+        return upstream.formula;
       },
     };
     const resolvedContext = (): Pick<Formula, "source" | "time_window" | "org_context"> => {
@@ -959,9 +941,9 @@ export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
     }
     if (node.op === "window") {
       const w = own(node.functions, key);
-      if (w) return computed(windowText(node, w, reader));
+      if (w) return computed(`${windowSpec(node, reader)}，${windowText(node, w, reader)}`);
     }
-    if ("input" in node && node.op !== "transform_plugin") return trace(node.input, key);
+    if ("input" in node) return trace(node.input, key);
     return plain(`「${title}」`);
   }
   return g.output_columns
@@ -1005,18 +987,18 @@ function caliberCard(
   meta: ExecutionMeta | undefined,
   options: NarrateOptions,
 ): CaliberCard {
-  const defs = new Map(g.param_defs.map((d) => [d.name, d]));
+  const timeNames = readerNames(g);
   const scope = new Set<string>();
   const filters = new Set<string>();
   const notices = new Set<string>();
   const anchorSources = new Set<string>();
   const allSources = new Set<string>();
   const tracking = new Set<string>();
-  const addFilters = (expr: Expr, names: NarrationNames) => {
+  const addFilters = (expr: Expr, names: NarrationNames, stage: string) => {
     if (expr.kind === "binary" && expr.op === "and") {
-      addFilters(expr.left, names);
-      addFilters(expr.right, names);
-    } else filters.add(renderExpr(expr, names));
+      addFilters(expr.left, names, stage);
+      addFilters(expr.right, names, stage);
+    } else filters.add(`${stage}：${renderExpr(expr, names)}`);
   };
   for (const c of g.nodes) {
     const node = c.node;
@@ -1026,9 +1008,9 @@ function caliberCard(
       reader: true,
     };
     if (src && "time" in node) {
-      allSources.add(src.title);
+      if (src.role !== "entity_survival") allSources.add(src.title);
       if (src.role !== "entity_survival" && node.time.mode !== "all_history") {
-        const span = renderReaderBinding(node.time, src.time_grain, g.params, defs);
+        const span = renderBinding(node.time, timeNames, src.time_grain);
         anchorSources.add(`「${src.title}」（${span}）`);
       }
       if (src.default_predicate) {
@@ -1042,9 +1024,10 @@ function caliberCard(
       }
       if (c.scan?.rls.kind === "scoped") notices.add(governanceText(c)[0]!);
     }
-    if (node.op === "filter") addFilters(node.predicate, n);
+    if (node.op === "filter")
+      addFilters(node.predicate, n, c.type.layer === "cohort" ? "结果后置切片" : "人群前置筛选");
     if (node.op === "survey_summarize") {
-      if (node.where) addFilters(node.where, n);
+      if (node.where) addFilters(node.where, n, "人群前置筛选");
       const k = c.scan!.k_anonymity;
       notices.add(
         k > 0
@@ -1059,11 +1042,11 @@ function caliberCard(
       });
       tracking.add(
         entity
-          ? "按员工去重锁定分析队列"
+          ? `按${node.partition_by.map(n.column).join("、")}去重锁定分析队列`
           : `按${node.partition_by.map(n.column).join("、")}去重锁定对象`,
       );
     }
-    if (node.op === "attach_survival") tracking.add(`关联「${src!.title}」核验全司在职去向`);
+    if (node.op === "attach_survival") tracking.add(`关联「${src!.title}」核验对象存续状态`);
     if (
       (node.op === "join" || node.op === "attach_survival") &&
       node.horizon_guard?.policy === "exclude_immature"
@@ -1073,21 +1056,15 @@ function caliberCard(
     }
     if (node.op === "window")
       tracking.add(
-        node.label ??
-          `分组计算${Object.values(node.functions)
-            .map((w) => windowText(node, w, n))
-            .join("、")}`,
+        windowSpec(node, n) +
+          "，" +
+          (node.label ??
+            `分组计算${Object.values(node.functions)
+              .map((w) => windowText(node, w, n))
+              .join("、")}`),
       );
     if (c.suppression?.min_support)
       notices.add(`非公开维度下，少于 ${c.suppression.min_support.k} 个样本的分组整行不展示`);
-  }
-  const active = options.active_filters ?? [];
-  for (const f of active) {
-    const src = g.nodes.find((c) => c.scan && own(c.scan.source.columns, f.column))?.scan?.source;
-    addFilters(filterExpression(f), {
-      ...namesFor(src ? [src.columns] : [], g.param_defs),
-      reader: true,
-    });
   }
   const out = g.output.type;
   if (meta?.suppressed_cell_count && out.layer === "cohort") {

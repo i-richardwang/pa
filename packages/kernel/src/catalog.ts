@@ -1,10 +1,16 @@
+import {
+  isValidIsoDate,
+  ISO_DATE_RE,
+  ISO_MONTH_RE,
+  isRecord,
+  TimeGrainSchema,
+} from "./schema_primitives.ts";
 import { z } from "zod";
 import {
   ColumnSpecSchema,
   ExprSchema,
   exprColumns,
   IDENT_RE,
-  isValidIsoDate,
   type ColumnSpec,
   type Expr,
 } from "./ir.ts";
@@ -25,6 +31,8 @@ export interface OrgScopeSpec {
   org_column: string;
   dept_id_column?: string;
   dept_path_column?: string;
+  dept_label_column?: string;
+  hierarchy?: string[];
   context_label: string;
 }
 
@@ -49,15 +57,11 @@ export interface SourceSpec {
 }
 
 export interface Catalog {
+  verified_vintage?: string;
   sources: Record<string, SourceSpec>;
 }
 
-export interface PublicationManifest {
-  vintage: string;
-  published_at: string;
-  watermarks: Record<string, string>;
-}
-
+export type PublicationManifest = z.infer<typeof PublicationManifestSchema>;
 const ident = z.string().regex(IDENT_RE);
 const TABLE_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/;
 
@@ -73,12 +77,17 @@ const SourceSpecSchema: z.ZodType<SourceSpec> = z.strictObject({
   privacy_tier: z.enum(PRIVACY_TIERS),
   entity: ident.optional(),
   time_column: ident,
-  time_grain: z.enum(["day", "month", "wave", "year"]),
+  time_grain: TimeGrainSchema,
   org_scope: z
     .strictObject({
       org_column: ident,
       dept_id_column: ident.optional(),
       dept_path_column: ident.optional(),
+      dept_label_column: ident.optional(),
+      hierarchy: z
+        .array(ident)
+        .refine((xs) => new Set(xs).size === xs.length, "组织层级不能重复")
+        .optional(),
       context_label: z.string().min(1),
     })
     .optional(),
@@ -91,20 +100,34 @@ const SourceSpecSchema: z.ZodType<SourceSpec> = z.strictObject({
 
 const CatalogSchema = z.strictObject({ sources: z.record(ident, SourceSpecSchema) });
 
-export const PublicationManifestSchema: z.ZodType<PublicationManifest> = z.strictObject({
+const watermark = z
+  .string()
+  .refine(
+    (v) => ISO_MONTH_RE.test(v) || (ISO_DATE_RE.test(v) && isValidIsoDate(v)),
+    "水位线不是有效的日历日期",
+  );
+export const PublicationManifestSchema = z.strictObject({
+  schema_version: z.literal(3).optional(),
   vintage: z.string().min(1),
   published_at: z.string().min(1),
-  watermarks: z.record(
-    z.string(),
-    z
-      .string()
-      .regex(/^\d{4}-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?$/)
-      .refine((v) => v.length === 7 || isValidIsoDate(v), "水位线不是有效的日历日期"),
-  ),
+  watermarks: z.record(z.string(), watermark),
+  files: z
+    .record(
+      z.string().min(1),
+      z.strictObject({
+        sha256: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/i)
+          .optional(),
+        rows: z.number().int().nonnegative().optional(),
+        available_through: watermark.optional(),
+      }),
+    )
+    .optional(),
 });
 
 export function isPersonIdentity(identity: ColumnSpec["identity"]): boolean {
-  return !!identity && (identity.entity === "employee" || identity.person_entity === true);
+  return !!identity && (identity.person_entity ?? identity.entity === "employee");
 }
 
 export function orgColumns(scope: OrgScopeSpec | undefined): string[] {
@@ -144,8 +167,12 @@ function validateSource(
   const time = has(s.time_column) ? s.columns[s.time_column] : undefined;
   if (!time || (time.scalar !== "date" && time.scalar !== "timestamp"))
     fail(`的时间列「${s.time_column}」不存在或不是日期类型`, "声明 date/timestamp 类型的时间列");
-  for (const c of orgColumns(s.org_scope))
-    if (!has(c)) fail(`的组织列「${c}」未在 columns 中声明`, "补充组织范围列的列定义");
+  for (const c of [
+    ...orgColumns(s.org_scope),
+    s.org_scope?.dept_label_column,
+    ...(s.org_scope?.hierarchy ?? []),
+  ])
+    if (c && !has(c)) fail(`的组织列「${c}」未在 columns 中声明`, "补充组织范围列的列定义");
   if (s.default_predicate)
     for (const c of exprColumns(s.default_predicate))
       if (!has(c)) fail(`的默认纳入规则引用了未知列「${c}」`, "默认纳入规则只能引用本源列");
@@ -222,20 +249,17 @@ function validateSource(
   return out;
 }
 
-const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-
 /**
  * Expands top-level `column_sets` and per-source `use` arrays before strict schema parsing so
  * shared column groups have one source of truth while the resolved document stays identical.
  */
 export function expandColumnSets(input: unknown, label: string, entrySchema: z.ZodType): unknown {
-  if (!isPlainRecord(input)) return input;
+  if (!isRecord(input)) return input;
   const rawSets = input.column_sets;
   const rawSources = input.sources;
   const hasUse =
-    isPlainRecord(rawSources) &&
-    Object.values(rawSources).some((s) => isPlainRecord(s) && s.use !== undefined);
+    isRecord(rawSources) &&
+    Object.values(rawSources).some((s) => isRecord(s) && s.use !== undefined);
   if (rawSets === undefined && !hasUse) return input;
 
   const diagnostics: KernelDiagnostic[] = [];
@@ -244,7 +268,7 @@ export function expandColumnSets(input: unknown, label: string, entrySchema: z.Z
 
   const sets: Record<string, Record<string, unknown>> = Object.create(null);
   if (rawSets !== undefined) {
-    if (!isPlainRecord(rawSets)) {
+    if (!isRecord(rawSets)) {
       fail(`${label}的 column_sets 必须是对象`, "按 column_sets: { set_name: { col: ... } } 声明");
     } else {
       for (const [setName, rawCols] of Object.entries(rawSets)) {
@@ -252,7 +276,7 @@ export function expandColumnSets(input: unknown, label: string, entrySchema: z.Z
           fail(`${label}的 column_sets 键名「${setName}」不合法`, "使用小写 ASCII snake_case");
           continue;
         }
-        if (!isPlainRecord(rawCols)) {
+        if (!isRecord(rawCols)) {
           fail(`${label}的 column_sets「${setName}」必须是列定义对象`, "在集合下按列名声明列定义");
           continue;
         }
@@ -280,14 +304,14 @@ export function expandColumnSets(input: unknown, label: string, entrySchema: z.Z
   }
 
   let expandedSources = rawSources;
-  if (isPlainRecord(rawSources)) {
+  if (isRecord(rawSources)) {
     const out: Record<string, unknown> = Object.create(null);
     for (const [srcKey, rawSrc] of Object.entries(rawSources)) {
       if (!IDENT_RE.test(srcKey)) {
         fail(`${label}的数据源键名「${srcKey}」不合法`, "使用小写 ASCII snake_case");
         continue;
       }
-      if (!isPlainRecord(rawSrc) || rawSrc.use === undefined) {
+      if (!isRecord(rawSrc) || rawSrc.use === undefined) {
         out[srcKey] = rawSrc;
         continue;
       }
@@ -311,7 +335,7 @@ export function expandColumnSets(input: unknown, label: string, entrySchema: z.Z
         for (const [colName, colDef] of Object.entries(set)) merged[colName] = colDef;
       }
       if (columns !== undefined) {
-        if (!isPlainRecord(columns)) {
+        if (!isRecord(columns)) {
           fail(
             `${label}的数据源「${srcKey}」的 columns 必须是对象`,
             "在 columns 下声明列覆盖或附加列",

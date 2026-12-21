@@ -15,7 +15,6 @@ import {
   type KernelDiagnostic,
   type KernelRow,
   type MeasureSpec,
-  type PluginFn,
   type ViewerContext,
 } from "../src/index.ts";
 import { buildFixture, clock, pq, unit, VIEWERS } from "./fixture.ts";
@@ -136,7 +135,6 @@ const check = (u: AnalysisUnit, extra: { require_aggregated?: boolean; clock?: C
 async function run(
   u: AnalysisUnit,
   clockSpec: ClockSpec = NOV,
-  plugins: Record<string, PluginFn> = {},
   viewer: ViewerContext = VIEWERS.all,
 ) {
   const r = await executeUnit({
@@ -147,7 +145,6 @@ async function run(
     viewer,
     clock: clockSpec,
     manifest,
-    plugins,
   });
   assert.ok(r.ok, JSON.stringify(!r.ok && r.diagnostics));
   return r.result;
@@ -707,52 +704,6 @@ describe("3 · materialized masking blinds every downstream operator", () => {
     const d11 = byDept(result.rows, "D11")!;
     assert.deepEqual([d11.depts, d11.people], [HIDDEN, HIDDEN]);
     assert.deepEqual(byDept(result.rows, "D10")?.people, { value: 5 });
-  });
-
-  test("plugins only ever see NULL for suppressed cells and cannot clear flags", async () => {
-    const seen: Record<string, unknown>[][] = [];
-    const steps: GraphNode[] = [
-      enpsByDept(),
-      {
-        id: "p",
-        op: "transform_plugin",
-        input: "e",
-        plugin_id: "band",
-        output_schema: {
-          department_id: { scalar: "string", title: "部门" },
-          band: { scalar: "string", title: "档位" },
-        },
-      },
-    ];
-    const spy: PluginFn = (rows) => {
-      seen.push(rows);
-      return rows.map((r) => ({ ...r, band: r.avg_score === null ? "unknown" : "known" }));
-    };
-    const result = await run(unit("plug", steps, "p"), SEP, { band: spy });
-    const d12 = seen[0]!.find((r) => r.department_id === "D12")!;
-    assert.equal(d12.avg_score, null);
-    assert.equal(d12.respondents, null);
-    assert.equal(d12.__k_sup_e_row, true);
-    assert.deepEqual(byDept(result.rows, "D12")?.band, HIDDEN);
-
-    const flip: PluginFn = (rows) =>
-      rows.map((r) => ({
-        ...Object.fromEntries(
-          Object.entries(r).map(([k, v]) => [k, k.startsWith("__k_sup_") ? false : v]),
-        ),
-        band: "x",
-      }));
-    const tampered = await executeUnit({
-      instance: fx.instance,
-      unit: unit("plug", steps, "p"),
-      catalog,
-      registry: new UnitRegistry(),
-      viewer: VIEWERS.all,
-      clock: SEP,
-      manifest,
-      plugins: { band: flip },
-    });
-    expectCode(tampered, "PLUGIN_OUTPUT_INVALID", "p");
   });
 
   test("internal flag columns are never addressable", () => {

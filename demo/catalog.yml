@@ -1,15 +1,23 @@
 column_sets:
   org_dimensions:
     organization_name:
+      display_order: 10
+      groupable: true
       scalar: string
       title: 事业部（一级组织）
     department_id:
+      hidden: true
+      groupable: false
       scalar: string
       title: 部门编码
     department_id_path:
+      hidden: true
+      groupable: false
       scalar: string
       title: 部门路径
     department_name:
+      display_order: 20
+      groupable: true
       scalar: string
       title: 二级部门
   legal_entity:
@@ -23,6 +31,7 @@ column_sets:
       identity:
         entity: employee
         class: entity_key
+        person_entity: true
     employee_name:
       scalar: string
       title: 员工姓名
@@ -115,6 +124,8 @@ sources:
       org_column: organization_name
       dept_id_column: department_id
       dept_path_column: department_id_path
+      dept_label_column: department_name
+      hierarchy: [organization_name, department_name]
       context_label: 在职时点组织
     use:
       - employee_identity
@@ -151,6 +162,7 @@ sources:
         identity:
           entity: employee
           class: entity_key
+          person_entity: true
       employment_type:
         scalar: string
         title: 雇佣类型
@@ -168,6 +180,8 @@ sources:
       org_column: organization_name
       dept_id_column: department_id
       dept_path_column: department_id_path
+      dept_label_column: department_name
+      hierarchy: [organization_name, department_name]
       context_label: 入职时点组织
     use:
       - employee_identity
@@ -196,6 +210,8 @@ sources:
       org_column: organization_name
       dept_id_column: department_id
       dept_path_column: department_id_path
+      dept_label_column: department_name
+      hierarchy: [organization_name, department_name]
       context_label: 离职时点组织
     use:
       - employee_identity
@@ -227,6 +243,8 @@ sources:
       org_column: organization_name
       dept_id_column: department_id
       dept_path_column: department_id_path
+      dept_label_column: department_name
+      hierarchy: [organization_name, department_name]
       context_label: 编制归属组织
     sensitivity:
       - restricted_plan
@@ -254,6 +272,8 @@ sources:
       org_column: organization_name
       dept_id_column: department_id
       dept_path_column: department_id_path
+      dept_label_column: department_name
+      hierarchy: [organization_name, department_name]
       context_label: 调研时点组织
     safe_slice_dimensions:
       - organization_name
@@ -336,6 +356,8 @@ sources:
       org_column: organization_name
       dept_id_column: department_id
       dept_path_column: department_id_path
+      dept_label_column: department_name
+      hierarchy: [organization_name, department_name]
       context_label: 调研投放时点组织
     safe_slice_dimensions:
       - organization_name

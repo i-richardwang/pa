@@ -1,11 +1,5 @@
-import type {
-  CrystalBoxPayload,
-  QueryComparison,
-  KernelRow,
-  QuantityKind,
-  Scalar,
-} from "./protocol.ts";
-
+import type { CrystalBoxPayload, QueryComparison } from "./card.ts";
+import type { KernelRow, QuantityKind, Scalar } from "./types.ts";
 const quantities: Record<QuantityKind, string> = {
   stock: "存量",
   flow: "流量",

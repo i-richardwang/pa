@@ -120,7 +120,7 @@ function sampleParams(
 
 /**
  * A certified unit is listed exactly when the single admissibility boundary admits it for the
- * viewer: `typeCheck` with `require_aggregated` and host `plugin_ids`, the same gate as execution,
+ * viewer: `typeCheck` with `require_aggregated`, the same gate as execution,
  * cards and replays.
  */
 export function unitVisibleToViewer(
@@ -130,7 +130,6 @@ export function unitVisibleToViewer(
   policy: GovernancePolicy,
   manifest: PublicationManifest,
   viewer: ViewerContext,
-  pluginIds: readonly string[] = [],
 ): boolean {
   const sample = unit.assertions?.[0] ?? unit.invariants?.[0];
   return typeCheck({
@@ -142,7 +141,6 @@ export function unitVisibleToViewer(
     manifest,
     clock: sample?.clock ?? { kind: "latest" },
     params: sampleParams(unit, sample?.params ?? {}, manifest),
-    plugin_ids: pluginIds,
     require_aggregated: true,
   }).ok;
 }

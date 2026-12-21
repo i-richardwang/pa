@@ -4,7 +4,6 @@ import {
   crystallize,
   diffUnits,
   executeUnit,
-  fork,
   UnitRegistry,
   type AnalysisUnit,
   type ClockSpec,
@@ -12,6 +11,7 @@ import {
   type ViewerContext,
 } from "../src/index.ts";
 import {
+  promotedTurnover,
   buildFixture,
   cohortSplitUnit,
   col,
@@ -339,7 +339,7 @@ describe("scenario 5: bi-directional conversion", () => {
       (SELECT n FROM lv) / (SELECT avg(n) FROM hc) AS turnover_rate`;
   const keys = ["avg_headcount", "leavers", "turnover_rate"];
 
-  test("certified turnover and its promoted-only fork both match independent SQL", async () => {
+  test("certified turnover and its promoted-only variant both match independent SQL", async () => {
     const registry = new UnitRegistry();
     const certified = registry.register(ytdTurnoverUnit());
     const official = await run(certified, VIEWERS.all, clock, registry);
@@ -349,30 +349,7 @@ describe("scenario 5: bi-directional conversion", () => {
     );
     assert.equal(official.narrative.trust_badge, "certified");
 
-    const derived = fork(
-      certified.id,
-      [
-        {
-          kind: "insert_semi_join",
-          after: "population",
-          id: "promoted_population",
-          right_nodes: [
-            {
-              id: "promoted",
-              op: "scan",
-              source: "promotions",
-              time: { mode: "all_history" },
-              label: "晋升记录",
-            },
-          ],
-          right: "promoted",
-          on: [{ left: "employee_id", right: "employee_id" }],
-          label: "仅晋升人员",
-        },
-      ],
-      registry,
-      { id: "ytd_turnover_promoted", title: "晋升人员 YTD 主动离职率" },
-    );
+    const derived = promotedTurnover(certified);
     assert.equal(derived.status, "derived");
     assert.deepEqual(derived.lineage?.parent_id, certified.id);
     const result = await run(derived, VIEWERS.all, clock, registry);
