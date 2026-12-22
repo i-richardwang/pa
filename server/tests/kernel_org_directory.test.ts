@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { KernelRequestError } from "../src/kernel/errors.ts";
-import type { CardResult } from "../src/kernel/service.ts";
+import type { CardResult } from "../src/kernel/inputs.ts";
 import { narrowPrincipal } from "../src/platform/principal.ts";
 import { CATALOG, PRINCIPALS, seal, VINTAGE_1, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
 
@@ -167,14 +167,14 @@ test("department labels come only from the public column org_scope declares", ()
 
 test("live governance info reports the current publication, history and caller sensitivities", () =>
   withKernel(async ({ service, publish }) => {
-    const before = await service.getLiveGovernanceInfo(analystA);
+    const before = await service.catalog.getLiveGovernanceInfo(analystA);
     assert.equal(before.publication_version, VINTAGE_1);
     assert.deepEqual(before.history_vintages, [VINTAGE_1]);
     assert.deepEqual(before.sensitivities, []);
     assert.equal(before.watermarks.staff, "2026-11");
 
     await publish(VINTAGE_2, { watermarks: { staff: "2026-12" } });
-    const after = await service.getLiveGovernanceInfo(admin);
+    const after = await service.catalog.getLiveGovernanceInfo(admin);
     assert.equal(after.publication_version, VINTAGE_2);
     assert.deepEqual(after.history_vintages, [VINTAGE_2, VINTAGE_1]);
     assert.deepEqual(after.sensitivities, ["restricted_perf"]);
@@ -184,7 +184,7 @@ test("live governance info reports the current publication, history and caller s
 test("the kernel governance directory serves account services without the semantic catalog", () =>
   withKernel(async ({ service }) => {
     await service.publications.getOrgDirectory(admin);
-    const governance = service.units.governance();
+    const governance = service.catalog.governance();
     assert.deepEqual(governance.sensitiveDomains(), [{ id: "restricted_perf" }]);
     for (const id of ["staff", "pulse", "score", "headcount_by_org"])
       assert.equal(governance.hasPublicMember(id), true, id);

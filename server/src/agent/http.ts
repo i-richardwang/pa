@@ -6,19 +6,27 @@ export function formatSseEvent(event: AgentEvent): string {
 }
 
 /**
- * Streams agent events as SSE. Cancelling the response body (client disconnect) closes the event
- * iterator, which aborts the model request and persists whatever the turn produced so far.
+ * Streams agent events as SSE. `events` runs under a signal that aborts with `upstream` or when the
+ * client drops the response body. A generator cannot be closed while a step of it is pending, so
+ * the abort must come first: it ends that step, and the turn then persists what it produced.
  */
-export function streamAgentResponse(events: AsyncIterable<AgentEvent>): Response {
-  const iterator = events[Symbol.asyncIterator]();
+export function streamAgentResponse(
+  events: (signal: AbortSignal) => AsyncIterable<AgentEvent>,
+  upstream?: AbortSignal,
+): Response {
+  const dropped = new AbortController();
+  const signal = upstream ? AbortSignal.any([upstream, dropped.signal]) : dropped.signal;
+  const iterator = events(signal)[Symbol.asyncIterator]();
   const encoder = new TextEncoder();
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
       const next = await iterator.next();
+      if (dropped.signal.aborted) return;
       if (next.done) controller.close();
       else controller.enqueue(encoder.encode(formatSseEvent(next.value)));
     },
     async cancel() {
+      dropped.abort();
       await iterator.return?.();
     },
   });

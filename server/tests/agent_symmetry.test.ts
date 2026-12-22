@@ -174,7 +174,7 @@ function agentFor(
     surface: options.surface ?? createKernelToolSurface(service),
     provider,
     db,
-    agentContext: (p) => service.agentContext(p),
+    agentContext: (p) => service.cards.agentContext(p),
     ...(options.maxSteps !== undefined && { maxSteps: options.maxSteps }),
   });
 }
@@ -761,7 +761,7 @@ test("a card handoff reaches the model as its identifiers only", () =>
       clock: "2026-10",
     });
     assert.ok(run.ok);
-    const handoff = agentHandoff(await service.views.getCrystalPayload(admin, run.payload.run_id));
+    const handoff = agentHandoff(await service.cards.getCrystalPayload(admin, run.payload.run_id));
     assert.deepEqual(Object.keys(handoff).sort(), [
       "clock",
       "params",
@@ -892,28 +892,106 @@ test("agent events stream as single-line SSE frames and cancellation closes the 
     { type: "session", session_id: "s1", title: "问题" },
     { type: "done", session_id: "s1", run_ids: [] },
   ];
-  const response = streamAgentResponse(
-    (async function* () {
-      yield* events;
-    })(),
-  );
+  const response = streamAgentResponse(async function* () {
+    yield* events;
+  });
   assert.equal(response.headers.get("content-type"), "text/event-stream; charset=utf-8");
   assert.equal(await response.text(), events.map(formatSseEvent).join(""));
 
   let closed = false;
-  const endless = streamAgentResponse(
-    (async function* () {
-      try {
-        for (;;) yield { type: "text_delta", delta: "…" } as const;
-      } finally {
-        closed = true;
-      }
-    })(),
-  );
+  const endless = streamAgentResponse(async function* () {
+    try {
+      for (;;) yield { type: "text_delta", delta: "…" } as const;
+    } finally {
+      closed = true;
+    }
+  });
   const reader = endless.body!.getReader();
   await reader.read();
   await reader.cancel();
   assert.equal(closed, true);
+});
+
+const untilAborted = (signal: AbortSignal | undefined) =>
+  new Promise<never>((_, reject) => {
+    const abort = () => reject(signal!.reason);
+    if (signal!.aborted) abort();
+    else signal!.addEventListener("abort", abort, { once: true });
+  });
+
+test("dropping the response stops a blocked turn, keeps its partial reply and frees the session", () =>
+  withKernel(
+    async ({ service, db }) => {
+      let held = () => {};
+      const holdGate = () =>
+        service.gate.run({}, () => new Promise<void>((resolve) => (held = resolve)));
+      const stalls: Record<string, AgentModelProvider["streamTurn"]> = {
+        模型停在生成中: async function* (_request, signal) {
+          yield say("部分回复");
+          await untilAborted(signal);
+        },
+        "查询排在 DuckDB 队列中": async function* () {
+          yield say("部分回复");
+          yield call("query", QUERY);
+        },
+      };
+      for (const [stall, streamTurn] of Object.entries(stalls)) {
+        const blocking = holdGate();
+        const agent = agentFor(service, db, { streamTurn });
+        const respond = (message: string, session_id?: string) =>
+          streamAgentResponse((signal) =>
+            agent.respond(analystA, { message, ...(session_id && { session_id }) }, signal),
+          );
+        const reader = respond("在职人数").body!.getReader();
+        const decoder = new TextDecoder();
+        const last = stall.startsWith("模型") ? "部分回复" : '"status":"running"';
+        let seen = "";
+        while (!seen.includes(last)) seen += decoder.decode((await reader.read()).value);
+        const session_id = /"session_id":"([^"]+)"/.exec(seen)![1]!;
+        // Let the turn reach the step it blocks on before the client goes away.
+        await new Promise((resolve) => setImmediate(resolve));
+        await reader.cancel();
+
+        const turns = (await agent.getSession(analystA, session_id))!.turns;
+        assert.deepEqual(
+          turns.map((turn) => [turn.role, turn.content]),
+          [
+            ["user", "在职人数"],
+            ["assistant", "部分回复"],
+          ],
+          stall,
+        );
+        const again = respond("继续", session_id).body!.getReader();
+        let next = "";
+        while (!next.includes("部分回复")) next += decoder.decode((await again.read()).value);
+        assert.ok(!next.includes("SESSION_BUSY"), stall);
+        await again.cancel();
+        held();
+        await blocking;
+      }
+      assert.deepEqual(
+        db
+          .prepare("SELECT DISTINCT action, error_code FROM kernel_audit_log")
+          .all()
+          .map((row) => Object.values(row as Record<string, unknown>)),
+        [["query", "ABORTED"]],
+      );
+      assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 0);
+    },
+    { maxConcurrentQueries: 1 },
+  ));
+
+test("a stream also ends with the request it answers", async () => {
+  const upstream = new AbortController();
+  let reason: unknown;
+  const response = streamAgentResponse(async function* (signal) {
+    yield { type: "text_delta", delta: "…" } as const;
+    await untilAborted(signal).catch((error) => (reason = error));
+  }, upstream.signal);
+  const text = response.text();
+  upstream.abort(new Error("连接已关闭"));
+  assert.match(await text, /text_delta/);
+  assert.equal((reason as Error).message, "连接已关闭");
 });
 
 function sseResponse(text: string, chunkBytes = 7): Response {
@@ -1041,7 +1119,6 @@ test("the OpenAI-compatible provider streams text, assembles tool calls and maps
     ).streamTurn(request),
   );
   assert.equal(attempts, 2);
-  assert.ok(retried.some((e) => e.type === "usage" && e.usage.total_tokens === 12));
   assert.ok(retried.some((e) => e.type === "text_delta" && e.delta.includes("截断")));
   const providerError = (code: string) => (error: unknown) => {
     assert.ok(error instanceof AgentProviderError, String(error));
@@ -1205,7 +1282,7 @@ test("silent runs stay hidden on session reopen but still govern history redacti
     const events = await collect(agent.respond(admin, { message: "静默对比" }));
     assert.deepEqual(ofType(events, "card"), []);
     const ids = ofType(events, "done")[0]!.run_ids;
-    assert.equal(ids.length, 2);
+    assert.equal(ids.length, 1);
     const session = sessionOf(events);
     assert.deepEqual((await agent.getSession(admin, session))?.turns.at(-1)?.cards, []);
     db.prepare("UPDATE kernel_run SET expires_at='2000-01-01T00:00:00.000Z'").run();
@@ -1219,7 +1296,9 @@ test("silent runs stay hidden on session reopen but still govern history redacti
     );
     assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 2);
     assert.equal((await agent.getSession(admin, session))?.turns.at(-1)?.redacted, undefined);
-    db.prepare("UPDATE kernel_run SET viewer_json=NULL WHERE id=?").run(ids[1]);
+    db.prepare(
+      "UPDATE kernel_run SET viewer_json=NULL WHERE id=(SELECT reference_run_id FROM kernel_run_comparison WHERE id=?)",
+    ).run(ids[0]);
     assert.equal((await agent.getSession(admin, session))?.turns.at(-1)?.redacted, true);
   }));
 
@@ -1313,9 +1392,9 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
       agentFor(service, db, provider).respond(admin, { message: "环比" }),
     );
     const session_id = sessionOf(events);
-    const [cardId, referenceId] = ofType(events, "done")[0]!.run_ids as [string, string];
-    const card = await service.views.getCrystalPayload(admin, cardId);
-    assert.equal(card.comparison?.reference_run_id, referenceId);
+    const [cardId] = ofType(events, "done")[0]!.run_ids as [string];
+    const card = await service.cards.getCrystalPayload(admin, cardId);
+    const referenceId = card.comparison!.reference_run_id;
     type Stored = Record<string, string | number | null>;
     const read = (from: SqliteDatabase, sql: string, ...args: string[]) =>
       (from.prepare(sql).all(...args) as Stored[]).map((row) => ({ ...row }));
@@ -1409,7 +1488,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
         packageDir: join(dir, "package"),
         dataDir: join(dir, "data"),
       });
-      const restored = await upgraded.views.getCrystalPayload(admin, cardId);
+      const restored = await upgraded.cards.getCrystalPayload(admin, cardId);
       assert.deepEqual(restored, card);
       const reopened = await agentFor(upgraded, legacy, provider).getSession(admin, session_id);
       const shown = reopened?.turns.at(-1)?.cards;

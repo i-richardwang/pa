@@ -21,6 +21,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   compare_baseline: "基线对比",
   export_csv: "导出 CSV",
   inspect_records: "查看明细",
+  list_dimension_values: "加载筛选项",
   crystallize: "沉淀官方指标",
   artifact_save: "存为视图",
   artifact_run: "运行视图",
@@ -35,8 +36,18 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   board_archive: "归档看板",
   board_freeze: "冻结看板",
   board_clone_freeze: "另存定稿汇报",
+  board_tile_run: "运行看板卡片",
+  board_tile_drift: "比对看板卡片漂移",
   board_tile_upgrade: "升级看板卡片",
   board_upgrade_drift: "批量升级看板漂移",
+  user_create: "创建用户",
+  user_auth_update: "调整用户授权",
+  user_password_reset: "重置用户密码",
+  user_ban: "停用用户",
+  user_unban: "恢复用户",
+  api_key_create: "创建 API 密钥",
+  api_key_revoke: "撤销 API 密钥",
+  audit_export: "导出审计记录",
 };
 
 export function auditActionLabel(action: string): string {

@@ -11,8 +11,9 @@ import {
 import type { Principal } from "../src/platform/principal.ts";
 import { crystalCsv, csvFilename } from "../src/kernel/card_actions.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
-import { serveKernelMcp } from "../src/kernel/mcp.ts";
-import type { CardResult, KernelService } from "../src/kernel/service.ts";
+import { serveKernelMcp, signWidgetToken } from "../src/kernel/mcp.ts";
+import type { KernelService } from "../src/kernel/service.ts";
+import type { CardResult } from "../src/kernel/inputs.ts";
 import { createKernelToolSurface, KERNEL_AGENT_INSTRUCTIONS } from "../src/kernel/tools.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import { PRINCIPALS, withKernel, defineAndQuery, filteredHeadcount } from "./kernel_fixture.ts";
@@ -171,7 +172,7 @@ test("rerunCard edits params and expands a point into a range under live governa
     );
     assert.equal(CrystalBoxPayloadSchema.parse(p6).run_id, p6.run_id);
     assert.deepEqual(
-      await service.views.getCrystalPayload(admin, p6.run_id),
+      await service.cards.getCrystalPayload(admin, p6.run_id),
       JSON.parse(JSON.stringify(p6)),
     );
 
@@ -313,7 +314,7 @@ test("compareBaseline re-runs the certified parent and never derives a delta fro
     assert.equal(comparison.comparison.suppressed_delta_count, 1);
     assert.ok(!JSON.stringify(comparison.comparison.deltas).includes("Org B"));
     assert.deepEqual(
-      (await service.views.getCrystalPayload(admin, comparison.baseline_run_id)).rows,
+      (await service.cards.getCrystalPayload(admin, comparison.baseline_run_id)).rows,
       comparison.baseline.rows,
     );
 
@@ -466,12 +467,15 @@ test("crystalCsv quotes RFC 4180 fields and neutralizes spreadsheet formulas", (
   assert.equal(csvFilename("...", "r1"), "pa_export_r1.csv");
 });
 
+const SECRET = "test-widget-secret";
+
 async function rpcEnvelope(
   service: KernelService,
   p: Principal,
   webDir: string,
   method: string,
   params: unknown,
+  widgetSecret?: string,
 ) {
   const response = await serveKernelMcp(
     new Request("http://127.0.0.1/mcp", {
@@ -486,6 +490,7 @@ async function rpcEnvelope(
     service,
     false,
     webDir,
+    widgetSecret,
   );
   const body = await response.text();
   assert.equal(response.status, 200, body);
@@ -505,8 +510,9 @@ async function rpc(
   webDir: string,
   method: string,
   params: unknown,
+  widgetSecret?: string,
 ) {
-  const data = await rpcEnvelope(service, p, webDir, method, params);
+  const data = await rpcEnvelope(service, p, webDir, method, params, widgetSecret);
   assert.ok(!data.error, JSON.stringify(data.error));
   return data.result;
 }
@@ -683,3 +689,128 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
     });
     assert.equal(JSON.parse(denied.content[0].text).code, "FORBIDDEN");
   }));
+
+test("/mcp steers and audits arguments a tool rejects, beside the schema it advertises", () =>
+  withKernel(async ({ service, webDir }) => {
+    const surface = createKernelToolSurface(service);
+    const { tools } = await rpc(service, admin, webDir, "tools/list", {});
+    for (const { name, inputSchema } of tools as {
+      name: string;
+      inputSchema: { type: string; properties: Record<string, unknown> };
+    }[]) {
+      const tool = [...surface.modelToolsFor(admin), ...surface.appTools].find(
+        (t) => t.name === name,
+      )!;
+      assert.equal(inputSchema.type, "object", name);
+      const token = tool.visibility === "app" ? ["widget_token"] : [];
+      assert.deepEqual(
+        Object.keys(inputSchema.properties).sort(),
+        [...Object.keys(tool.inputSchema.shape), ...token].sort(),
+        name,
+      );
+    }
+
+    const point = card(await certified(service, admin));
+    const widget_token = signWidgetToken(SECRET, admin.userId, point.run_id);
+    for (const [name, args] of [
+      ["query", { mode: "certified" }],
+      ["query", undefined],
+      ["save_view", { run_id: 7 }],
+      ["rerun_card", { run_id: point.run_id, widget_token, clock: 7 }],
+    ] as const) {
+      const invalid = await rpc(
+        service,
+        admin,
+        webDir,
+        "tools/call",
+        { name, ...(args && { arguments: args }) },
+        SECRET,
+      );
+      assert.equal(invalid.isError, true, name);
+      const error = JSON.parse(invalid.content[0].text);
+      assert.equal(error.disposition, "retry_with_fix", name);
+      assert.ok(error.code && error.next_action, invalid.content[0].text);
+    }
+    assert.deepEqual(
+      service.audit
+        .getAuditOverview(admin, { outcome: "error" })
+        .recent.map((a) => [a.action, a.channel])
+        .reverse(),
+      [
+        ["tool.query", "mcp"],
+        ["query", "mcp"],
+        ["tool.save_view", "mcp"],
+        ["tool.rerun_card", "mcp"],
+      ],
+    );
+  }));
+
+test("/mcp interrupts a call when its client drops the response or the request ends", () =>
+  withKernel(
+    async ({ service, webDir }) => {
+      const upstream = new AbortController();
+      const send = (signal?: AbortSignal) =>
+        serveKernelMcp(
+          new Request("http://127.0.0.1/mcp", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json, text/event-stream",
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/call",
+              params: { name: "query", arguments: { metrics: ["headcount_by_org"] } },
+            }),
+            signal,
+          }),
+          admin,
+          service,
+          false,
+          webDir,
+        );
+      let release = () => {};
+      const blocking = service.gate.run(
+        {},
+        () => new Promise<void>((resolve) => (release = resolve)),
+      );
+      const aborted = () =>
+        service.audit
+          .getAuditOverview(admin, { outcome: "error" })
+          .recent.filter((a) => a.error_code === "ABORTED").length;
+      const recorded = async (total: number) => {
+        for (let i = 0; i < 200 && aborted() < total; i++)
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        assert.equal(aborted(), total);
+      };
+      const dropped = await send();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await dropped.body!.cancel();
+      await recorded(1);
+
+      const ended = send(upstream.signal).then((response) => response.text());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      upstream.abort();
+      await recorded(2);
+      await ended.catch(() => {});
+      release();
+      await blocking;
+    },
+    { maxConcurrentQueries: 1 },
+  ));
+
+test("a widget token lives as long as the run it opens", () =>
+  withKernel(
+    async ({ service, webDir }) => {
+      const before = Date.now();
+      const result = await rpc(service, admin, webDir, "tools/call", {
+        name: "query",
+        arguments: { metrics: ["headcount_by_org"], clock: "2026-10" },
+      });
+      const [claims] = String(result._meta.widget_token).split(".");
+      const { expires_at } = JSON.parse(Buffer.from(claims!, "base64url").toString());
+      assert.ok(expires_at >= before + 60_000 && expires_at <= Date.now() + 60_000);
+    },
+    { runTtlMs: 60_000 },
+  ));

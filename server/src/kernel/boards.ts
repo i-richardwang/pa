@@ -13,6 +13,7 @@ import {
   type CrystalBoxPayload,
   isArtifactFullyLocked,
   OrgScopeSchema,
+  type ResolvedPins,
   type TileDriftComparison,
   type TileLayout,
   type TileRun,
@@ -22,12 +23,14 @@ import { pointToDate, pointToStartDate, shiftDate } from "@pa/kernel";
 import { z } from "zod";
 import { PlatformError } from "../platform/errors.ts";
 import type { Principal } from "../platform/principal.ts";
-import { type SqliteDatabase, transaction } from "../storage/sqlite.ts";
+import type { SqliteDatabase } from "../storage/sqlite.ts";
+import { requestedId } from "./audit_service.ts";
+import type { OpenCard } from "./card_access.ts";
 import { kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
 import { type ArtifactRunResult, clockInput } from "./inputs.ts";
+import type { KernelArtifactRecord } from "./records.ts";
 import type { KernelService } from "./service.ts";
-import type { KernelArtifactRecord } from "./store.ts";
 import { hasDrift } from "./views.ts";
 
 const GRID_COLUMNS = 12;
@@ -148,6 +151,20 @@ export interface KernelBoardServiceOptions {
   db: SqliteDatabase;
   kernel: KernelService;
   now?: () => Date;
+}
+
+/** One artifact's upgrade on one board, run and authorized before any pin moves. */
+interface PreparedUpgrade {
+  artifact: KernelArtifactRecord;
+  /** The tiles of the board that move to the upgraded artifact. */
+  tileIds: readonly string[];
+  logic: boolean;
+  vintage: boolean;
+  card: OpenCard;
+  payload: CrystalBoxPayload;
+  resolved_pins: ResolvedPins;
+  /** The artifact those tiles show once the upgrade is applied. */
+  upgradedId?: string;
 }
 
 const UNAVAILABLE_TILE = "该卡片已归档或当前账号无权访问";
@@ -276,7 +293,7 @@ export class KernelBoardService {
     this.checkTiles(principal, input.tiles, input.visibility, input.preset);
     const id = randomUUID();
     const at = this.now().toISOString();
-    transaction(this.db, () => {
+    this.kernel.work.atomic(() => {
       this.db
         .prepare(
           "INSERT INTO kernel_board(id, owner_id, title, description, preset, visibility, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -356,7 +373,7 @@ export class KernelBoardService {
         nextPreset,
       );
     const at = this.now().toISOString();
-    transaction(this.db, () => {
+    this.kernel.work.atomic(() => {
       const updated = this.db
         .prepare(
           "UPDATE kernel_board SET revision=revision+1,title = ?, description = ?, preset = ?, visibility = ?, updated_at = ? WHERE id = ? AND owner_id = ? AND revision=? RETURNING id",
@@ -420,16 +437,12 @@ export class KernelBoardService {
     input: { title?: string } = {},
     envelope: ExecutionEnvelope = {},
   ) {
-    const clone = z.strictObject({ title: title.optional() }).parse(input);
-    return this.kernel.audit.audited(
-      principal,
-      envelope,
-      { action: "board_clone_freeze" },
-      async () => {
-        const report = await this.freeze(principal, boardId, envelope, clone);
-        return { value: report, audit: { target_id: report.id } };
-      },
-    );
+    const entry = { action: "board_clone_freeze", target_id: boardId };
+    return this.kernel.audit.audited(principal, envelope, entry, async () => {
+      const clone = z.strictObject({ title: title.optional() }).parse(input);
+      const report = await this.freeze(principal, boardId, envelope, clone);
+      return { value: report, audit: { target_id: report.id } };
+    });
   }
   private async freeze(
     principal: Principal,
@@ -442,26 +455,27 @@ export class KernelBoardService {
     if (clone && board.preset !== "dashboard")
       throw kernelErrors.validation("只能从经营看板另存定稿汇报");
     const target = clone ? randomUUID() : board.id;
-    const copies = new Map<string, { artifact: KernelArtifactRecord; card: CrystalBoxPayload }>();
+    const budgeted = this.kernel.gate.budgeted(envelope);
+    const copies = new Map<string, { artifact: KernelArtifactRecord; card: OpenCard }>();
     for (const tile of tiles) {
       if (tile.kind !== "artifact") continue;
       const artifact = this.kernel.views.findArtifact(principal, tile.artifact_id);
       if (!artifact || artifact.archived_at)
         throw kernelErrors.conflict("看板包含已归档或无权访问的视图，请移除后再定稿");
       if ((!clone && isArtifactFullyLocked(artifact)) || copies.has(artifact.id)) continue;
-      const card = ranCard(
+      const { run_id } = ranCard(
         await this.kernel.queries.runArtifactCard(
           principal,
           { artifact_id: artifact.id },
           {},
-          envelope,
+          budgeted,
         ),
         `卡片《${artifact.title}》无法在当前权限与治理策略下运行，无法定稿`,
       );
-      copies.set(artifact.id, { artifact, card });
+      copies.set(artifact.id, { artifact, card: await this.kernel.cards.open(principal, run_id) });
     }
     const at = this.now().toISOString();
-    this.kernel.views.atomic(() => {
+    this.kernel.work.atomic(() => {
       const liveBoard = this.owned(principal, boardId);
       if (liveBoard.revision !== board.revision)
         throw kernelErrors.conflict("看板在定稿期间发生并发修改，请刷新后重试");
@@ -528,26 +542,29 @@ export class KernelBoardService {
     rawInput: unknown,
     envelope: ExecutionEnvelope = {},
   ): Promise<TileRun> {
-    const input = tileRunInput.parse(rawInput);
-    const { tile, artifact } = this.artifactTile(principal, input.board_id, input.tile_id);
-    const result = await this.kernel.queries.runArtifactCard(
-      principal,
-      {
-        artifact_id: artifact.id,
-        pin_mode: input.pin_mode,
-        ...(input.clock_override && { clock_override: input.clock_override }),
-        clock: input.month ? boardMonthClock(artifact.clock_pin, input.month) : input.clock,
-      },
-      { org_override: input.org_override, compare_to: input.compare_to },
-      envelope,
-    );
-    return {
-      tile_id: tile.id,
-      artifact_id: artifact.id,
-      payload: ranCard(result, "卡片无法在当前权限与治理策略下运行"),
-      drift: await this.driftOf(principal, artifact.id),
-      resolved_pins: result.resolved_pins,
-    };
+    const entry = { action: "board_tile_run", target_id: requestedId(rawInput, "board_id") };
+    return this.kernel.audit.audited(principal, envelope, entry, async () => {
+      const input = tileRunInput.parse(rawInput);
+      const { tile, artifact } = this.artifactTile(principal, input.board_id, input.tile_id);
+      const { value: result, audit } = await this.kernel.queries.replayArtifact(
+        principal,
+        {
+          artifact_id: artifact.id,
+          pin_mode: input.pin_mode,
+          ...(input.clock_override && { clock_override: input.clock_override }),
+          clock: input.month ? boardMonthClock(artifact.clock_pin, input.month) : input.clock,
+        },
+        { org_override: input.org_override, compare_to: input.compare_to },
+        envelope,
+      );
+      const payload = ranCard(result, "卡片无法在当前权限与治理策略下运行");
+      const drift = await this.driftOf(principal, artifact.id);
+      const { resolved_pins } = result;
+      return {
+        value: { tile_id: tile.id, artifact_id: artifact.id, payload, drift, resolved_pins },
+        audit,
+      };
+    });
   }
 
   /**
@@ -559,38 +576,44 @@ export class KernelBoardService {
     rawInput: unknown,
     envelope: ExecutionEnvelope = {},
   ): Promise<TileDriftComparison> {
-    const input = tileDriftInput.parse(rawInput);
-    const { tile, artifact } = this.artifactTile(principal, input.board_id, input.tile_id);
-    const compared = await this.kernel.queries.compareArtifactDrift(
-      principal,
-      artifact.id,
-      envelope,
-    );
-    return {
-      tile_id: tile.id,
-      artifact_id: artifact.id,
-      drift: await this.driftOf(principal, artifact.id),
-      ...compared,
-    };
+    const entry = { action: "board_tile_drift", target_id: requestedId(rawInput, "board_id") };
+    return this.kernel.audit.audited(principal, envelope, entry, async () => {
+      const input = tileDriftInput.parse(rawInput);
+      const { tile, artifact } = this.artifactTile(principal, input.board_id, input.tile_id);
+      const { value: compared, audit } = await this.kernel.queries.driftArtifact(
+        principal,
+        artifact.id,
+        envelope,
+      );
+      const drift = await this.driftOf(principal, artifact.id);
+      return {
+        value: { tile_id: tile.id, artifact_id: artifact.id, drift, ...compared },
+        audit,
+      };
+    });
   }
+
   /**
    * Moves the tile artifact's logic and/or vintage pin to latest after a run proves the target is
-   * admissible under current governance. Copy-on-write isolates upgrades when the artifact is
-   * referenced by any other live tile/board or is owned by another user.
+   * admissible under current governance. Every other live tile keeps the pins it shows: an artifact
+   * one of them shares, on this board or another, is copied for this tile first.
    */
   async upgradeTilePin(
     principal: Principal,
     rawInput: unknown,
     envelope: ExecutionEnvelope = {},
   ): Promise<TileUpgrade> {
-    const input = tileUpgradeInput.parse(rawInput);
-    const entry = { action: "board_tile_upgrade", target_id: input.board_id };
+    const entry = { action: "board_tile_upgrade", target_id: requestedId(rawInput, "board_id") };
     return this.kernel.audit.audited(principal, envelope, entry, async () => {
-      const prepared = await this.prepareUpgrade(principal, input, envelope);
-      this.applyUpgrades(principal, prepared.board, [prepared]);
-      const { payload } = prepared;
+      const { board_id, tile_id, target } = tileUpgradeInput.parse(rawInput);
+      const board = this.owned(principal, board_id);
+      const { artifact } = this.artifactTile(principal, board_id, tile_id);
+      const change = await this.prepareUpgrade(principal, artifact, [tile_id], target, envelope);
+      this.applyUpgrades(principal, board, [change]);
+      const { payload } = change;
+      const [tile] = await this.describeUpgrade(principal, change);
       return {
-        value: await prepared.describe(),
+        value: tile!,
         audit: {
           run_id: payload.run_id,
           unit_id: payload.unit_id,
@@ -600,10 +623,11 @@ export class KernelBoardService {
       };
     });
   }
+
   /**
-   * Upgrades every drifted tile of the caller's board in one board revision. A view shared by
-   * someone else is copied before it is upgraded, and a tile whose upgraded card cannot run stays
-   * on its pins without holding back the others.
+   * Upgrades every drifted tile of the caller's board in one board revision. Tiles showing one
+   * artifact upgrade together, so only another owner or another board makes it a copy. An artifact
+   * whose upgraded card cannot run stays on its pins without holding back the others.
    */
   async batchUpgradeDrift(
     principal: Principal,
@@ -615,6 +639,7 @@ export class KernelBoardService {
       value: await this.upgradeDrifted(principal, boardId, envelope),
     }));
   }
+
   private async upgradeDrifted(
     principal: Principal,
     boardId: string,
@@ -624,61 +649,67 @@ export class KernelBoardService {
     const drifted = (await this.get(principal, boardId)).tiles.flatMap((tile) =>
       tile.kind === "artifact" && tile.available && tile.has_drift ? [tile] : [],
     );
-    const prepared = [];
-    const sources: string[] = [];
+    const budgeted = this.kernel.gate.budgeted(envelope);
+    const changes: PreparedUpgrade[] = [];
     const failures: BoardBatchUpgrade["failures"] = [];
-    for (const tile of drifted) {
+    for (const [artifactId, tiles] of Map.groupBy(drifted, (tile) => tile.artifact_id)) {
       try {
-        prepared.push(
-          await this.prepareUpgrade(
-            principal,
-            { board_id: boardId, tile_id: tile.id, target: "both" },
-            envelope,
-          ),
-        );
-        sources.push(tile.artifact.id);
+        const [{ id }] = tiles as [(typeof tiles)[number]];
+        const { artifact } = this.artifactTile(principal, boardId, id);
+        if (artifact.id !== artifactId)
+          throw kernelErrors.conflict("看板视图在升级期间发生并发修改，请刷新后重试");
+        const tileIds = tiles.map((tile) => tile.id);
+        changes.push(await this.prepareUpgrade(principal, artifact, tileIds, "both", budgeted));
       } catch (error) {
         if (!(error instanceof PlatformError)) throw error;
-        failures.push({ tile_id: tile.id, title: tile.artifact.title, message: error.message });
+        for (const tile of tiles)
+          failures.push({ tile_id: tile.id, title: tile.artifact.title, message: error.message });
       }
     }
-    if (prepared.length) this.applyUpgrades(principal, board, prepared);
-    const tiles = await Promise.all(prepared.map((p) => p.describe()));
+    if (changes.length) this.applyUpgrades(principal, board, changes);
+    const upgraded = await Promise.all(changes.map((c) => this.describeUpgrade(principal, c)));
+    const position = new Map(drifted.map((tile, i) => [tile.id, i]));
+    const tiles = upgraded
+      .flat()
+      .toSorted((a, b) => position.get(a.tile_id)! - position.get(b.tile_id)!);
     return {
       tiles,
       failures,
       summary: {
         drifted: drifted.length,
         upgraded: tiles.length,
-        copied: tiles.filter((t, i) => t.artifact.id !== sources[i]).length,
+        copied: changes.flatMap((c) => (c.upgradedId === c.artifact.id ? [] : c.tileIds)).length,
         skipped: failures.length,
       },
     };
   }
+
   private applyUpgrades(
     principal: Principal,
     board: BoardRecord,
-    changes: { write: () => void }[],
+    changes: readonly PreparedUpgrade[],
   ) {
-    this.kernel.views.atomic(() => {
+    this.kernel.work.atomic(() => {
       const row = this.db
         .prepare(
           "UPDATE kernel_board SET revision=revision+1,updated_at=? WHERE id=? AND owner_id=? AND revision=? RETURNING id",
         )
         .get(this.now().toISOString(), board.id, principal.userId, board.revision);
       if (!row) throw kernelErrors.conflict("看板在升级期间发生并发修改，请刷新后重试");
-      for (const change of changes) change.write();
+      for (const change of changes) this.applyUpgrade(principal, board.id, change);
     });
   }
+
+  /** Runs `artifact` on the pins `target` moves it to, for every tile in `tileIds` that shows it. */
   private async prepareUpgrade(
     principal: Principal,
-    input: z.output<typeof tileUpgradeInput>,
+    artifact: KernelArtifactRecord,
+    tileIds: readonly string[],
+    target: z.output<typeof tileUpgradeInput>["target"],
     envelope: ExecutionEnvelope,
-  ) {
-    const board = this.owned(principal, input.board_id);
-    const { tile, artifact } = this.artifactTile(principal, input.board_id, input.tile_id);
-    const logic = input.target !== "vintage";
-    const vintage = input.target !== "logic";
+  ): Promise<PreparedUpgrade> {
+    const logic = target !== "vintage";
+    const vintage = target !== "logic";
     const result = await this.kernel.queries.runArtifactCard(
       principal,
       {
@@ -689,53 +720,54 @@ export class KernelBoardService {
       {},
       envelope,
     );
-    const card = ranCard(result, "升级后的卡片无法在当前权限与治理策略下运行，已保持原锁定");
-
-    let targetArtifactId = artifact.id;
-    const write = () => {
-      const liveBoard = this.owned(principal, input.board_id);
-      const liveTile = (this.tilesOf([liveBoard.id]).get(liveBoard.id) ?? []).find(
-        (t) => t.id === tile.id,
-      );
-      if (liveTile?.kind !== "artifact" || liveTile.artifact_id !== artifact.id)
-        throw kernelErrors.conflict("看板视图在升级期间发生并发修改，请刷新后重试");
-      const liveArtifact = this.kernel.views.findArtifact(principal, artifact.id);
-      if (!liveArtifact || liveArtifact.archived_at || !sameArtifactPins(liveArtifact, artifact))
-        throw kernelErrors.conflict("卡片锁定状态在升级期间发生并发修改，请刷新后重试");
-      const sharedElsewhere =
-        this.db
-          .prepare(
-            "SELECT 1 FROM kernel_board_tile t JOIN kernel_board b ON b.id = t.board_id WHERE t.artifact_id = ? AND t.id <> ? AND b.archived_at IS NULL LIMIT 1",
-          )
-          .get(artifact.id, tile.id) != null;
-      const copyOnWrite = artifact.owner_id !== principal.userId || sharedElsewhere;
-      targetArtifactId = this.kernel.views.upgrade(
-        principal,
-        artifact,
-        card,
-        liveBoard,
-        copyOnWrite,
-        logic,
-        vintage,
-      );
-      if (copyOnWrite)
-        this.db
-          .prepare("UPDATE kernel_board_tile SET artifact_id=? WHERE id=? AND board_id=?")
-          .run(targetArtifactId, tile.id, board.id);
-    };
-    const describe = async () => {
-      const upgraded = (
-        await this.kernel.views.describeArtifacts(principal, [targetArtifactId])
-      ).get(targetArtifactId)!;
-      return {
-        tile_id: tile.id,
-        artifact: upgraded,
-        payload: card,
-        resolved_pins: result.resolved_pins,
-      };
-    };
-    return { board, write, describe, payload: card };
+    const payload = ranCard(result, "升级后的卡片无法在当前权限与治理策略下运行，已保持原锁定");
+    const card = await this.kernel.cards.open(principal, payload.run_id);
+    const { resolved_pins } = result;
+    return { artifact, tileIds, logic, vintage, card, payload, resolved_pins };
   }
+
+  private applyUpgrade(principal: Principal, boardId: string, change: PreparedUpgrade): void {
+    const { artifact, tileIds, card, logic, vintage } = change;
+    const board = this.owned(principal, boardId);
+    const tiles = new Map((this.tilesOf([boardId]).get(boardId) ?? []).map((t) => [t.id, t]));
+    for (const id of tileIds) {
+      const tile = tiles.get(id);
+      if (tile?.kind !== "artifact" || tile.artifact_id !== artifact.id)
+        throw kernelErrors.conflict("看板视图在升级期间发生并发修改，请刷新后重试");
+    }
+    const live = this.kernel.views.findArtifact(principal, artifact.id);
+    if (!live || live.archived_at || !sameArtifactPins(live, artifact))
+      throw kernelErrors.conflict("卡片锁定状态在升级期间发生并发修改，请刷新后重试");
+    const upgrading = JSON.stringify(tileIds);
+    const shownElsewhere =
+      this.db
+        .prepare(
+          "SELECT 1 FROM kernel_board_tile t JOIN kernel_board b ON b.id = t.board_id WHERE t.artifact_id = ? AND t.id NOT IN (SELECT value FROM json_each(?)) AND b.archived_at IS NULL LIMIT 1",
+        )
+        .get(artifact.id, upgrading) != null;
+    const copyOnWrite = artifact.owner_id !== principal.userId || shownElsewhere;
+    change.upgradedId = this.kernel.views.upgrade(principal, artifact, card, board, {
+      copyOnWrite,
+      logic,
+      vintage,
+    });
+    if (copyOnWrite)
+      this.db
+        .prepare(
+          "UPDATE kernel_board_tile SET artifact_id=? WHERE board_id=? AND id IN (SELECT value FROM json_each(?))",
+        )
+        .run(change.upgradedId, boardId, upgrading);
+  }
+
+  private async describeUpgrade(
+    principal: Principal,
+    { tileIds, upgradedId, payload, resolved_pins }: PreparedUpgrade,
+  ): Promise<TileUpgrade[]> {
+    const views = await this.kernel.views.describeArtifacts(principal, [upgradedId!]);
+    const artifact = views.get(upgradedId!)!;
+    return tileIds.map((tile_id) => ({ tile_id, artifact, payload, resolved_pins }));
+  }
+
   private summary(
     principal: Principal,
     board: BoardRecord,

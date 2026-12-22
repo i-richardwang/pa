@@ -181,9 +181,9 @@ export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
           throw new PlatformError(503, "未配置内置智能体模型，探索页以指标与视图速选模式运行");
         if (!req.headers.get("Content-Type")?.startsWith("application/json"))
           throw new PlatformError(415, "对话请求须使用 application/json");
-        return streamAgentResponse(
-          rt.agent.respond(principal, await readJsonObject(req), req.signal),
-        );
+        const { agent } = rt;
+        const input = await readJsonObject(req);
+        return streamAgentResponse((signal) => agent.respond(principal, input, signal), req.signal);
       },
       ["POST"],
       runtime,

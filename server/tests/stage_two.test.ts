@@ -101,27 +101,27 @@ test("unit registries reuse parsed versions and refresh on a personal write with
       dataDir: join(dir, "data"),
     });
     try {
-      await service.listSources(admin);
+      await service.catalog.listSources(admin);
       assert.equal(scans, 0);
-      await service.units.listPersonalMetrics(admin);
-      await service.units.listPersonalMetrics(admin);
+      await service.metrics.listPersonalMetrics(admin);
+      await service.metrics.listPersonalMetrics(admin);
       assert.equal(scans, 1);
-      const created = await service.units.defineMetric(
+      const created = await service.metrics.defineMetric(
         admin,
         filteredHeadcount("p5", "job_level = 'P5'", "P5 人数"),
       );
       assert.ok(created.ok);
-      assert.equal((await service.units.listPersonalMetrics(admin))[0]?.id, created.metric_id);
+      assert.equal((await service.metrics.listPersonalMetrics(admin))[0]?.id, created.metric_id);
       assert.equal(scans, 2);
-      const inspected = await service.units.inspectMetric(admin, created.metric_id);
+      const inspected = await service.metrics.inspectMetric(admin, created.metric_id);
       assert.ok(inspected.caliber);
       assert.ok(inspected.upstream.some((ref) => ref.unit_id === "headcount_by_org"));
       assert.ok(
-        (await service.units.inspectMetric(admin, "headcount_by_org")).downstream.some(
+        (await service.metrics.inspectMetric(admin, "headcount_by_org")).downstream.some(
           (ref) => ref.id === created.metric_id,
         ),
       );
-      assert.deepEqual(await service.units.listPersonalMetrics(analystA), []);
+      assert.deepEqual(await service.metrics.listPersonalMetrics(analystA), []);
     } finally {
       service.close();
     }
@@ -180,7 +180,7 @@ test("dimension probes read the whole history of process events", () =>
 test("archived personal metrics are audited, closed to new use and still replay saved views", () =>
   withKernel(async ({ service }) => {
     const definition = filteredHeadcount("all_staff", "employee_type = 'regular'", "正式员工");
-    const metric = await service.units.defineMetric(admin, definition);
+    const metric = await service.metrics.defineMetric(admin, definition);
     assert.ok(metric.ok);
     const run = await service.queries.runAlgebraicQuery(admin, {
       ...query,
@@ -188,7 +188,7 @@ test("archived personal metrics are audited, closed to new use and still replay 
     });
     assert.ok(run.ok);
     const view = await service.views.saveArtifact(admin, { run_id: run.payload.run_id });
-    await service.units.archivePersonalMetric(admin, metric.metric_id);
+    await service.metrics.archivePersonalMetric(admin, metric.metric_id);
     const archives = service.audit
       .getAuditOverview(admin, { action: "metric_archive" })
       .recent.map((entry) => [entry.outcome, entry.unit_id]);
@@ -203,20 +203,20 @@ test("archived personal metrics are audited, closed to new use and still replay 
     );
     assert.ok(
       archived(
-        await service.units.defineMetric(admin, { ...definition, metric_id: metric.metric_id }),
+        await service.metrics.defineMetric(admin, { ...definition, metric_id: metric.metric_id }),
       ),
     );
     assert.ok(
       archived(
-        await service.units.defineMetric(admin, {
+        await service.metrics.defineMetric(admin, {
           title: "调用已归档指标",
           steps: [{ id: "ref", op: "call", unit_id: metric.metric_id }],
         }),
       ),
     );
-    await assert.rejects(service.units.inspectMetric(admin, metric.metric_id), /已归档/);
+    await assert.rejects(service.metrics.inspectMetric(admin, metric.metric_id), /已归档/);
     await assert.rejects(
-      service.units.certifyMetric(admin, {
+      service.metrics.certifyMetric(admin, {
         metric_id: metric.metric_id,
         id: "certified_regular_staff",
         title: "正式员工",
@@ -228,7 +228,7 @@ test("archived personal metrics are audited, closed to new use and still replay 
     );
     assert.ok(
       archived(
-        await service.units.crystallize(admin, {
+        await service.metrics.crystallize(admin, {
           run_id: run.payload.run_id,
           id: "certified_regular_staff",
           title: "正式员工",
@@ -239,7 +239,7 @@ test("archived personal metrics are audited, closed to new use and still replay 
         }),
       ),
     );
-    assert.deepEqual(await service.units.listPersonalMetrics(admin), []);
+    assert.deepEqual(await service.metrics.listPersonalMetrics(admin), []);
 
     const replay = await service.queries.runArtifactCard(admin, { artifact_id: view.id });
     assert.ok(replay.ok);
@@ -248,13 +248,13 @@ test("archived personal metrics are audited, closed to new use and still replay 
 
 test("a shared view resolves the full call closure of its owner's personal metrics", () =>
   withKernel(async ({ service }) => {
-    const base = await service.units.defineMetric(
+    const base = await service.metrics.defineMetric(
       admin,
       filteredHeadcount("all_staff", "employee_type = 'regular'", "正式员工"),
     );
     assert.ok(base.ok);
     const calling = async (title: string, unit_id: string) => {
-      const metric = await service.units.defineMetric(admin, {
+      const metric = await service.metrics.defineMetric(admin, {
         title,
         steps: [{ id: "ref", op: "call", unit_id }],
       });
@@ -274,34 +274,34 @@ test("a shared view resolves the full call closure of its owner's personal metri
       shared.payload.rows.map((row) => row.org_name?.value),
       ["Org A"],
     );
-    assert.deepEqual(await service.units.listPersonalMetrics(analystA), []);
+    assert.deepEqual(await service.metrics.listPersonalMetrics(analystA), []);
   }));
 
 test("the unit resolver cache follows archives written outside the repository", () =>
   withKernel(async ({ db, service }) => {
-    const metric = await service.units.defineMetric(
+    const metric = await service.metrics.defineMetric(
       admin,
       filteredHeadcount("all_staff", "employee_type = 'regular'", "正式员工"),
     );
     assert.ok(metric.ok);
-    assert.equal((await service.units.listPersonalMetrics(admin)).length, 1);
+    assert.equal((await service.metrics.listPersonalMetrics(admin)).length, 1);
     db.prepare("UPDATE kernel_unit SET archived_at = ? WHERE id = ?").run(
       "2026-12-01T00:00:00Z",
       metric.metric_id,
     );
-    assert.deepEqual(await service.units.listPersonalMetrics(admin), []);
+    assert.deepEqual(await service.metrics.listPersonalMetrics(admin), []);
     const rerun = await service.queries.runAlgebraicQuery(admin, {
       ...query,
       metrics: [metric.metric_id],
     });
     assert.ok(!rerun.ok);
     db.prepare("UPDATE kernel_unit SET archived_at = NULL WHERE id = ?").run(metric.metric_id);
-    assert.equal((await service.units.listPersonalMetrics(admin)).length, 1);
+    assert.equal((await service.metrics.listPersonalMetrics(admin)).length, 1);
   }));
 
 test("shared personal metrics resolve in governed drilldown with safe search, ordering and empty pages", () =>
   withKernel(async ({ service }) => {
-    const metric = await service.units.defineMetric(
+    const metric = await service.metrics.defineMetric(
       admin,
       filteredHeadcount("all_staff", "employee_type = 'regular'", "正式员工"),
     );
@@ -315,11 +315,11 @@ test("shared personal metrics resolve in governed drilldown with safe search, or
       run_id: run.payload.run_id,
       visibility: "shared",
     });
-    await assert.rejects(service.units.archivePersonalMetric(analystA, metric.metric_id));
-    assert.equal((await service.units.listPersonalMetrics(admin)).length, 1);
-    await service.units.archivePersonalMetric(admin, metric.metric_id);
-    assert.deepEqual(await service.units.listPersonalMetrics(admin), []);
-    await assert.rejects(service.units.archivePersonalMetric(admin, metric.metric_id));
+    await assert.rejects(service.metrics.archivePersonalMetric(analystA, metric.metric_id));
+    assert.equal((await service.metrics.listPersonalMetrics(admin)).length, 1);
+    await service.metrics.archivePersonalMetric(admin, metric.metric_id);
+    assert.deepEqual(await service.metrics.listPersonalMetrics(admin), []);
+    await assert.rejects(service.metrics.archivePersonalMetric(admin, metric.metric_id));
     const user = { ...analystA, allowDrilldown: true };
     const shared = await service.queries.runArtifactCard(user, { artifact_id: view.id });
     assert.ok(shared.ok);
@@ -368,7 +368,7 @@ test("board clones have independent snapshots, revisions prevent lost edits and 
     );
     assert.notEqual(tile.artifact.id, copy.artifact.id);
     assert.ok(
-      (await service.units.inspectMetric(admin, "headcount_by_org")).boards.some(
+      (await service.metrics.inspectMetric(admin, "headcount_by_org")).boards.some(
         (b) => b.id === board.id,
       ),
     );
@@ -559,7 +559,7 @@ test("audit export reads a whole scope in one bounded call instead of paging the
     fill("query", 450, admin.userId);
     fill("inspect_records", 30, analystA.userId, "error");
 
-    const all = service.audit.exportAuditEntries(admin, { days: 30 });
+    const all = await service.audit.exportAuditEntries(admin, { days: 30 });
     assert.deepEqual([all.entries.length, all.total, all.truncated], [480, 480, false]);
     assert.deepEqual(
       all.entries.map((e) => e.created_at),
@@ -568,23 +568,45 @@ test("audit export reads a whole scope in one bounded call instead of paging the
     assert.equal(new Set(all.entries.map((e) => e.id)).size, 480);
     assert.ok(all.entries.every((e) => e.user_name === "已注销用户" && e.user_email === ""));
 
-    const pii = service.audit.exportAuditEntries(admin, { pii_only: true });
+    const pii = await service.audit.exportAuditEntries(admin, { pii_only: true });
     assert.deepEqual([pii.entries.length, pii.total], [30, 30]);
     assert.ok(pii.entries.every((e) => e.action === "inspect_records" && e.outcome === "error"));
-    assert.equal(service.audit.exportAuditEntries(admin, { outcome: "ok" }).total, 450);
-    assert.equal(service.audit.exportAuditEntries(admin, { user_id: "nobody" }).total, 0);
+    const queried = await service.audit.exportAuditEntries(admin, {
+      outcome: "ok",
+      action: "query",
+    });
+    assert.equal(queried.total, 450);
+    const nobody = await service.audit.exportAuditEntries(admin, { user_id: "nobody" });
+    assert.equal(nobody.total, 0);
 
     fill("query", 10_000, admin.userId);
-    const capped = service.audit.exportAuditEntries(admin);
+    const capped = await service.audit.exportAuditEntries(admin);
     assert.deepEqual(
       [capped.entries.length, capped.total, capped.truncated],
-      [10_000, 10_480, true],
+      [10_000, 10_484, true],
     );
-    assert.equal(service.audit.getAuditOverview(admin, { limit: 200 }).recent_total, 10_480);
+    assert.equal(service.audit.getAuditOverview(admin, { limit: 200 }).recent_total, 10_485);
 
-    assert.throws(() => service.audit.exportAuditEntries(analystA), /只有管理员/);
-    assert.throws(
-      () => service.audit.exportAuditEntries(admin, { limit: 5 }),
+    await assert.rejects(service.audit.exportAuditEntries(analystA), /只有管理员/);
+    await assert.rejects(
+      service.audit.exportAuditEntries(admin, { limit: 5 }),
       /limit|Unrecognized/i,
+    );
+    assert.deepEqual(
+      db
+        .prepare(
+          "SELECT user_id, outcome, error_code, row_count FROM kernel_audit_log WHERE action='audit_export' ORDER BY id",
+        )
+        .all()
+        .map((r) => Object.values(r as Record<string, unknown>)),
+      [
+        [admin.userId, "ok", null, 480],
+        [admin.userId, "ok", null, 30],
+        [admin.userId, "ok", null, 450],
+        [admin.userId, "ok", null, 0],
+        [admin.userId, "ok", null, 10_000],
+        [analystA.userId, "error", "FORBIDDEN", null],
+        [admin.userId, "error", "VALIDATION_ERROR", null],
+      ],
     );
   }));

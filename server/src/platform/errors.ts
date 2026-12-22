@@ -1,3 +1,21 @@
+import type { AppErrorCode } from "@pa/kernel/protocol";
+
+const STATUS_CODES: Readonly<Record<number, AppErrorCode>> = {
+  400: "VALIDATION_ERROR",
+  401: "UNAUTHORIZED",
+  403: "FORBIDDEN",
+  404: "NOT_FOUND",
+  409: "CONFLICT",
+  413: "LIMIT_EXCEEDED",
+  415: "VALIDATION_ERROR",
+  422: "VALIDATION_ERROR",
+  429: "TOO_MANY_REQUESTS",
+  503: "SERVICE_UNAVAILABLE",
+};
+/** The public code of a failure that carries only an HTTP status. */
+export const codeOfStatus = (status: number): AppErrorCode =>
+  STATUS_CODES[status] ?? "INTERNAL_ERROR";
+
 /** Request failure carrying the HTTP status that transports map it to. */
 export class PlatformError extends Error {
   readonly status: number;

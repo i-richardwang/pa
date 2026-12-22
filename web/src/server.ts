@@ -2,21 +2,25 @@ import { randomUUID } from "node:crypto";
 import { PlatformError } from "@pa/server/errors";
 import { limitRequestBody } from "srvx/body-limit";
 import { applySecurityHeaders, REQUEST_BODY_LIMIT } from "@pa/server/protocol";
-import { peerAddress, clientIp, parseTrustedProxies } from "@pa/server/trusted-proxies";
+import { readConfig } from "@pa/server/config";
+import { clientIp, peerAddress } from "@pa/server/trusted-proxies";
 import handler from "@tanstack/react-start/server-entry";
 import type { ServerRequest } from "srvx";
 
-const trustedProxies = parseTrustedProxies(process.env.PA_TRUSTED_PROXIES);
+let config: ReturnType<typeof readConfig> | undefined;
+/** The client behind the configured proxies, when no front server resolved it already. */
+function clientAddressOf(request: ServerRequest) {
+  config ??= readConfig();
+  return clientIp(
+    request.runtime?.node?.req.socket.remoteAddress,
+    request.headers.get("x-forwarded-for") ?? undefined,
+    config.trustedProxies,
+  );
+}
 
 export default {
   async fetch(request: ServerRequest, options?: { clientAddress?: string }) {
-    const address =
-      options?.clientAddress ??
-      clientIp(
-        request.runtime?.node?.req.socket.remoteAddress,
-        request.headers.get("x-forwarded-for") ?? undefined,
-        trustedProxies,
-      );
+    const address = options?.clientAddress ?? clientAddressOf(request);
     request.headers.delete("x-pa-peer-ip");
 
     const requestId = randomUUID();

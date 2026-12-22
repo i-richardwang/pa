@@ -36,29 +36,29 @@ export const listUsersFn = createServerFn({ method: "GET" })
 export const createUserFn = createServerFn({ method: "POST" })
   .validator(validate(CreateUserInputSchema))
   .handler(async ({ data }): Promise<AdminUser> => {
-    const { runtime, principal } = await access("admin");
-    return runtime.users.create(principal, data);
+    const { runtime, principal, envelope } = await access("admin");
+    return runtime.users.create(principal, data, envelope);
   });
 
 export const updateUserAuthFn = createServerFn({ method: "POST" })
   .validator(validate(AuthorizationGrantSchema.extend({ id: EntityIdSchema })))
   .handler(async ({ data: { id, ...grant } }) => {
-    const { runtime, principal } = await access("admin");
-    return runtime.users.updateAuthorization(principal, id, grant);
+    const { runtime, principal, envelope } = await access("admin");
+    return runtime.users.updateAuthorization(principal, id, grant, envelope);
   });
 
 export const resetUserPasswordFn = createServerFn({ method: "POST" })
   .validator(validate(byId.extend({ password: CreateUserInputSchema.shape.password })))
   .handler(async ({ data }) => {
-    const { runtime, principal } = await access("admin");
-    return runtime.users.resetPassword(principal, data.id, data.password);
+    const { runtime, principal, envelope } = await access("admin");
+    return runtime.users.resetPassword(principal, data.id, data.password, envelope);
   });
 
 export const setUserBannedFn = createServerFn({ method: "POST" })
   .validator(validate(byId.extend({ banned: z.boolean(), reason: z.string().max(500).optional() })))
   .handler(async ({ data }) => {
-    const { runtime, principal } = await access("admin");
-    return runtime.users.setBanned(principal, data.id, data.banned, data.reason);
+    const { runtime, principal, envelope } = await access("admin");
+    return runtime.users.setBanned(principal, data.id, data.banned, data.reason, envelope);
   });
 
 // Governance and audit ---------------------------------------------------------------------------
@@ -68,7 +68,7 @@ export const getGovernanceInfoFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
   .handler(async (): Promise<LiveGovernanceInfo> => {
     const { runtime, principal } = await access("admin");
-    return runtime.kernel.getLiveGovernanceInfo(principal);
+    return runtime.kernel.catalog.getLiveGovernanceInfo(principal);
   });
 
 export const getAuditOverviewFn = createServerFn({ method: "GET" })
@@ -82,8 +82,8 @@ export const getAuditOverviewFn = createServerFn({ method: "GET" })
 export const exportAuditEntriesFn = createServerFn({ method: "GET" })
   .validator(validate(auditExportInput.optional()))
   .handler(async ({ data }): Promise<KernelAuditExport> => {
-    const { runtime, principal } = await access("admin");
-    return runtime.kernel.audit.exportAuditEntries(principal, data);
+    const { runtime, principal, envelope } = await access("admin");
+    return runtime.kernel.audit.exportAuditEntries(principal, data, envelope);
   });
 
 // Business terms ---------------------------------------------------------------------------------
@@ -130,13 +130,13 @@ export const listApiKeysFn = createServerFn({ method: "GET" })
 export const createApiKeyFn = createServerFn({ method: "POST" })
   .validator(validate(CreateApiKeyInputSchema))
   .handler(async ({ data }): Promise<CreatedApiKey> => {
-    const { runtime, principal } = await access();
-    return runtime.keys.create(principal, data);
+    const { runtime, principal, envelope } = await access();
+    return runtime.keys.create(principal, data, envelope);
   });
 
 export const revokeApiKeyFn = createServerFn({ method: "POST" })
   .validator(validate(byId))
   .handler(async ({ data }) => {
-    const { runtime, principal } = await access();
-    return runtime.keys.revoke(principal, data.id);
+    const { runtime, principal, envelope } = await access();
+    return runtime.keys.revoke(principal, data.id, envelope);
   });

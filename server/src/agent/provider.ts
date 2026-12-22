@@ -27,7 +27,6 @@ export interface ProviderRequest {
 
 /** Text streams as it arrives; each tool call is emitted once, complete, after the text. */
 export type ProviderEvent =
-  | { type: "usage"; usage: Record<string, number> }
   | { type: "text_delta"; delta: string }
   | { type: "tool_call"; call: ProviderToolCall };
 
@@ -109,7 +108,6 @@ const toolCallDeltaSchema = z.object({
 });
 
 const chatChunkSchema = z.object({
-  usage: z.record(z.string(), z.unknown()).nullish(),
   error: z.object({ message: z.string().nullable().optional() }).nullable().optional(),
   choices: z
     .array(
@@ -226,12 +224,6 @@ export function createOpenAiCompatibleProvider(config: OpenAiProviderConfig): Ag
               "模型服务在生成过程中返回错误",
               chunk.error.message?.slice(0, 500),
             );
-          if (chunk.usage) {
-            const usage: Record<string, number> = {};
-            for (const [key, v] of Object.entries(chunk.usage))
-              if (typeof v === "number") usage[key] = v;
-            yield { type: "usage", usage };
-          }
           const choice = chunk.choices?.[0];
           if (choice?.finish_reason === "length") truncated = true;
           if (choice?.finish_reason !== undefined && choice.finish_reason !== null)

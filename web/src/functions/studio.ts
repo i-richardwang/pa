@@ -54,14 +54,14 @@ export const listCertifiedUnitsFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
   .handler(async (): Promise<Wire<CertifiedUnitView[]>> => {
     const { runtime, principal } = await access();
-    return wire(await runtime.kernel.units.listCertifiedUnits(principal));
+    return wire(await runtime.kernel.metrics.listCertifiedUnits(principal));
   });
 
 export const listOfficialViewsFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
   .handler(async (): Promise<Wire<OfficialViewSummary[]>> => {
     const { runtime, principal } = await access();
-    return wire(await runtime.kernel.listOfficialViews(principal));
+    return wire(await runtime.kernel.catalog.listOfficialViews(principal));
   });
 
 /** Candidate values of one filter column, bound to a card and the organization scope it ran under. */
@@ -76,13 +76,13 @@ export const listSourcesFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
   .handler(async () => {
     const { runtime, principal } = await access();
-    return runtime.kernel.listSources(principal);
+    return runtime.kernel.catalog.listSources(principal);
   });
 export const listPersonalMetricsFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
   .handler(async () => {
     const { runtime, principal } = await access();
-    return wire(await runtime.kernel.units.listPersonalMetrics(principal));
+    return wire(await runtime.kernel.metrics.listPersonalMetrics(principal));
   });
 export const inspectMetricFn = createServerFn({ method: "GET" })
   .validator(
@@ -90,13 +90,13 @@ export const inspectMetricFn = createServerFn({ method: "GET" })
   )
   .handler(async ({ data }) => {
     const { runtime, principal } = await access();
-    return wire(await runtime.kernel.units.inspectMetric(principal, data.unit_id, data.version));
+    return wire(await runtime.kernel.metrics.inspectMetric(principal, data.unit_id, data.version));
   });
 export const certifyMetricFn = createServerFn({ method: "POST" })
   .validator(validate(certifyInput))
   .handler(async ({ data }) => {
     const { runtime, principal, envelope } = await access("admin");
-    return wire(await runtime.kernel.units.certifyMetric(principal, data, envelope));
+    return wire(await runtime.kernel.metrics.certifyMetric(principal, data, envelope));
   });
 export const getOrgDirectoryFn = createServerFn({ method: "GET" })
   .validator(validate(z.undefined()))
@@ -131,7 +131,7 @@ export const getCardFn = createServerFn({ method: "GET" })
   .validator(validate(byRunId))
   .handler(async ({ data }): Promise<Wire<CrystalBoxPayload>> => {
     const { runtime, principal } = await access();
-    return wire(await runtime.kernel.views.getCrystalPayload(principal, data.run_id));
+    return wire(await runtime.kernel.cards.getCrystalPayload(principal, data.run_id));
   });
 
 export const rerunCardFn = createServerFn({ method: "POST" })
@@ -210,7 +210,7 @@ export const crystallizeFn = createServerFn({ method: "POST" })
   .validator(validate(crystallizeInput))
   .handler(async ({ data }) => {
     const { runtime, principal, envelope } = await access("admin");
-    return wire(await runtime.kernel.units.crystallize(principal, data, envelope));
+    return wire(await runtime.kernel.metrics.crystallize(principal, data, envelope));
   });
 
 export const listAgentSessionsFn = createServerFn({ method: "GET" })
@@ -242,7 +242,7 @@ export const archivePersonalMetricFn = createServerFn({ method: "POST" })
   .validator(validate(byId))
   .handler(async ({ data }) => {
     const { runtime, principal, envelope } = await access();
-    return runtime.kernel.units.archivePersonalMetric(principal, data.id, envelope);
+    return runtime.kernel.metrics.archivePersonalMetric(principal, data.id, envelope);
   });
 export const changeArtifactFn = createServerFn({ method: "POST" })
   .validator(

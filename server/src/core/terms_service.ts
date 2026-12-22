@@ -102,21 +102,14 @@ export function createTermsService(db: SqliteDatabase, governance: GovernanceDir
     create(p: Principal, rawInput: z.input<typeof TermInputSchema>) {
       adminOnly(p);
       const input = TermInputSchema.parse(rawInput);
-      return transaction(db, () => {
-        const term = saveTerm(randomUUID(), input);
-        return term;
-      });
+      return transaction(db, () => saveTerm(randomUUID(), input));
     },
     update: (p: Principal, id: string, input: z.input<typeof TermUpdateInputSchema>) => {
       adminOnly(p);
-      const { name, definition, context, aliases, members } = getTerm(id);
-      return saveTerm(id, {
-        name,
-        definition,
-        context,
-        aliases,
-        members,
-        ...TermUpdateInputSchema.parse(input),
+      const patch = TermUpdateInputSchema.parse(input);
+      return transaction(db, () => {
+        const { name, definition, context, aliases, members } = getTerm(id);
+        return saveTerm(id, { name, definition, context, aliases, members, ...patch });
       });
     },
     archive: (p: Principal, id: string) => termArchive(p, id, true),

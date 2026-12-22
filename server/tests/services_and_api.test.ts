@@ -59,7 +59,7 @@ test("user administration validates grants against live kernel governance", () =
     });
     const accounts = await openAuth(config);
     try {
-      const { users } = createPlatformServices(db, service.units.governance(), accounts);
+      const { users } = createPlatformServices(db, service.catalog.governance(), accounts);
       const password = randomBytes(18).toString("base64url");
       const created = await users.create(localAdmin, {
         name: "Analyst",
@@ -216,7 +216,7 @@ test("user administration validates grants against live kernel governance", () =
       const analystPrincipal = resolvePrincipalFromUser(
         db,
         { id: detailAnalyst.id, name: detailAnalyst.name, email: detailAnalyst.email },
-        service.units.governance(),
+        service.catalog.governance(),
       );
       const analystRun = await service.queries.runAlgebraicQuery(analystPrincipal, HEADCOUNT);
       assert.equal(analystRun.ok, true);
@@ -229,7 +229,7 @@ test("user administration validates grants against live kernel governance", () =
       }
 
       // Without accounts the console reports that user management is unavailable.
-      const open = createPlatformServices(db, service.units.governance());
+      const open = createPlatformServices(db, service.catalog.governance());
       await assert.rejects(open.users.list(localAdmin), /当前未启用账号认证模式/);
       await assert.rejects(open.keys.list(localAdmin), /当前未启用账号认证模式/);
     } finally {
@@ -237,9 +237,75 @@ test("user administration validates grants against live kernel governance", () =
     }
   }));
 
+test("account and key changes leave audit rows, refused ones included, and never a secret", () =>
+  withKernel(async ({ db, service, dir }) => {
+    const accounts = await openAuth(
+      readConfig({
+        PA_AUTH_SECRET: randomBytes(32).toString("hex"),
+        PA_SERVER_DATA_DIR: dir,
+      }),
+    );
+    try {
+      const governance = service.catalog.governance();
+      const { users, keys } = createPlatformServices(db, governance, accounts, service.audit);
+      const [password, replacement] = [0, 1].map(() => randomBytes(18).toString("base64url")) as [
+        string,
+        string,
+      ];
+      const web = () => ({ channel: "web" }) as const;
+      const input = { name: "Member", email: "member@example.com", password };
+      const { id } = await users.create(localAdmin, input, web());
+      const grant = { role: "analyst", orgScope: { kind: "all" }, sensitiveScopes: [] };
+      await users.updateAuthorization(localAdmin, id, grant, web());
+      await users.resetPassword(localAdmin, id, replacement, web());
+      await users.setBanned(localAdmin, id, true, "Left", web());
+      await users.setBanned(localAdmin, id, false, undefined, web());
+      const member: Principal = { ...analystA, userId: id };
+      const key = await keys.create(member, { name: "CLI" }, web());
+      await keys.revoke(member, key.id, web());
+
+      await assert.rejects(users.create(localAdmin, input, web()), ConflictError);
+      await assert.rejects(users.create(analystA, input, web()), ForbiddenError);
+      await assert.rejects(users.updateAuthorization(analystA, id, grant, web()), ForbiddenError);
+      await assert.rejects(users.resetPassword(localAdmin, id, "short", web()));
+      await assert.rejects(users.setBanned(localAdmin, "missing", true, "", web()), NotFoundError);
+      await assert.rejects(keys.revoke(member, key.id, web()), NotFoundError);
+
+      const rows = db
+        .prepare(
+          "SELECT user_id, action, channel, target_id, outcome, error_code FROM kernel_audit_log ORDER BY id",
+        )
+        .all() as Record<string, string | null>[];
+      assert.deepEqual(
+        rows.map((r) => [r.user_id, r.action, r.target_id, r.error_code]),
+        [
+          [localAdmin.userId, "user_create", id, null],
+          [localAdmin.userId, "user_auth_update", id, null],
+          [localAdmin.userId, "user_password_reset", id, null],
+          [localAdmin.userId, "user_ban", id, null],
+          [localAdmin.userId, "user_unban", id, null],
+          [id, "api_key_create", key.id, null],
+          [id, "api_key_revoke", key.id, null],
+          [localAdmin.userId, "user_create", null, "CONFLICT"],
+          [analystA.userId, "user_create", null, "FORBIDDEN"],
+          [analystA.userId, "user_auth_update", id, "FORBIDDEN"],
+          [localAdmin.userId, "user_password_reset", id, "VALIDATION_ERROR"],
+          [localAdmin.userId, "user_ban", "missing", "NOT_FOUND"],
+          [id, "api_key_revoke", key.id, "NOT_FOUND"],
+        ],
+      );
+      assert.ok(rows.every((r) => r.channel === "web"));
+      assert.ok(rows.every((r) => (r.outcome === "ok") === (r.error_code === null)));
+      const trail = JSON.stringify(db.prepare("SELECT * FROM kernel_audit_log").all());
+      for (const secret of [password, replacement, key.key]) assert.ok(!trail.includes(secret));
+    } finally {
+      accounts.db.close();
+    }
+  }));
+
 test("glossary terms link only public kernel members and follow live governance", () =>
   withKernel(async ({ db, service, publish }) => {
-    const { terms } = createPlatformServices(db, service.units.governance());
+    const { terms } = createPlatformServices(db, service.catalog.governance());
     const term = terms.create(admin, {
       name: "在职人数",
       definition: "月末在职正式员工人数",
@@ -386,6 +452,14 @@ test("describeError maps validation, auth, kernel and platform failures to conso
     error: { code: "SERVICE_UNAVAILABLE", message: "未配置模型" },
   });
   assert.deepEqual(describeError(new PlatformError(413, "过大")).error.code, "LIMIT_EXCEEDED");
+  assert.deepEqual(describeError(AbortSignal.abort().reason), {
+    status: 499,
+    error: { code: "ABORTED", message: "请求已取消" },
+  });
+  assert.deepEqual(describeError(new DOMException("timed out", "TimeoutError")), {
+    status: 504,
+    error: { code: "QUERY_TIMEOUT", message: "请求超时，请稍后重试" },
+  });
   assert.deepEqual(describeError(new Error("secret detail")), {
     status: 500,
     error: { code: "INTERNAL_ERROR", message: "服务暂时不可用" },

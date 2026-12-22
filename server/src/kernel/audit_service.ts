@@ -1,22 +1,21 @@
-import type { KernelDiagnostic } from "@pa/kernel";
+import { type KernelDiagnostic, KernelError } from "@pa/kernel";
 import type { KernelAuditExport, KernelAuditOverview } from "@pa/kernel/protocol";
 import type { z } from "zod";
 import { getUserProfiles } from "../core/auth.ts";
 import type { Principal } from "../platform/principal.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
-import { describeKernelError, kernelErrors } from "./errors.ts";
-import { type ExecutionEnvelope, isAbort } from "./execution.ts";
+import { describeKernelError, KernelRequestError, kernelErrors } from "./errors.ts";
+import { actionOf, type ExecutionEnvelope, isAbort } from "./execution.ts";
 import { AUDIT_EXPORT_MAX_ROWS, auditExportInput, auditOverviewInput, DAY_MS } from "./inputs.ts";
 import type { AuditFilter, KernelAuditEntry, KernelStore } from "./store.ts";
 
-/** Best-effort id for the audit trail, including validation failures. */
-export function runIdOf(raw: unknown): string | undefined {
-  return typeof raw === "object" &&
-    raw !== null &&
-    "run_id" in raw &&
-    typeof raw.run_id === "string"
-    ? raw.run_id
-    : undefined;
+/** The id a request names under `key`, as far as it can be read before the request is validated. */
+export function requestedId(raw: unknown, key: string): string | undefined {
+  const value =
+    typeof raw === "object" && raw !== null && Object.hasOwn(raw, key)
+      ? (raw as Record<string, unknown>)[key]
+      : undefined;
+  return typeof value === "string" && value.length <= 200 ? value : undefined;
 }
 
 export type Audited<T> = { value: T; audit?: Partial<Omit<KernelAuditEntry, "user_id">> };
@@ -33,18 +32,28 @@ export function rejected(
   };
 }
 
+/** Diagnostics thrown to the caller are audited under the same code as returned ones. */
+function diagnosticsOf(error: unknown): KernelDiagnostic[] | undefined {
+  if (error instanceof KernelError) return error.diagnostics;
+  return error instanceof KernelRequestError && error.code === "KERNEL_DIAGNOSTICS"
+    ? error.diagnostics
+    : undefined;
+}
+
 export class AuditService {
   private readonly store: KernelStore;
   private readonly now: () => Date;
   private readonly authDb?: SqliteDatabase;
+  /** Actions whose outermost boundary has been crossed; boundaries inside it record nothing. */
+  private readonly claimed = new WeakSet<ExecutionEnvelope>();
   constructor(store: KernelStore, now: () => Date, authDb?: SqliteDatabase) {
     this.store = store;
     this.now = now;
     this.authDb = authDb;
   }
   /**
-   * The audit boundary of one caller action: it claims `envelope` and writes the action's single
-   * entry. A boundary reached under an already claimed envelope only runs.
+   * The audit boundary of one caller action: it claims the action behind `envelope` and writes its
+   * single entry. A boundary reached under an already claimed action only runs.
    */
   async audited<T>(
     principal: Principal,
@@ -52,8 +61,9 @@ export class AuditService {
     entry: AuditedAction,
     run: () => Promise<Audited<T>>,
   ): Promise<T> {
-    if (envelope.audited) return (await run()).value;
-    envelope.audited = true;
+    const action = actionOf(envelope);
+    if (this.claimed.has(action)) return (await run()).value;
+    this.claimed.add(action);
     return this.recorded(principal, envelope, entry, run, () => true);
   }
 
@@ -64,7 +74,13 @@ export class AuditService {
     entry: AuditedAction,
     run: () => Promise<Audited<T>>,
   ): Promise<T> {
-    return this.recorded(principal, envelope, entry, run, () => !envelope.audited);
+    return this.recorded(
+      principal,
+      envelope,
+      entry,
+      run,
+      () => !this.claimed.has(actionOf(envelope)),
+    );
   }
 
   private async recorded<T>(
@@ -93,7 +109,10 @@ export class AuditService {
     } catch (error) {
       write({
         outcome: "error",
-        error_code: isAbort(error) ? "ABORTED" : describeKernelError(error).code,
+        error_code:
+          envelope.signal?.aborted || isAbort(error)
+            ? "ABORTED"
+            : (diagnosticsOf(error)?.[0]?.code ?? describeKernelError(error).code),
       });
       throw error;
     }
@@ -108,15 +127,24 @@ export class AuditService {
     return overview;
   }
 
-  /** Admin-only audit entries for export: one bounded read, newest first. */
-  exportAuditEntries(principal: Principal, rawQuery: unknown = {}): KernelAuditExport {
-    this.adminOnly(principal);
-    const { entries, total } = this.store.auditEntries(
-      this.scopeOf(auditExportInput.parse(rawQuery ?? {})),
-      AUDIT_EXPORT_MAX_ROWS,
-    );
-    this.nameUsers(entries);
-    return { entries, total, truncated: total > entries.length };
+  /** Admin-only audit entries for export: one bounded read, newest first, itself audited. */
+  async exportAuditEntries(
+    principal: Principal,
+    rawQuery: unknown = {},
+    envelope: ExecutionEnvelope = {},
+  ): Promise<KernelAuditExport> {
+    return this.audited(principal, envelope, { action: "audit_export" }, async () => {
+      this.adminOnly(principal);
+      const { entries, total } = this.store.auditEntries(
+        this.scopeOf(auditExportInput.parse(rawQuery ?? {})),
+        AUDIT_EXPORT_MAX_ROWS,
+      );
+      this.nameUsers(entries);
+      return {
+        value: { entries, total, truncated: total > entries.length },
+        audit: { row_count: entries.length },
+      };
+    });
   }
 
   private adminOnly(principal: Principal): void {

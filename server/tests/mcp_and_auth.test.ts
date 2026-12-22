@@ -142,7 +142,7 @@ async function fixture(
           }),
           provider: options.provider,
           db,
-          agentContext: (p) => service.agentContext(p),
+          agentContext: (p) => service.cards.agentContext(p),
         });
       const { identity, services, handlers } = protocolFixture(
         config,
@@ -699,7 +699,7 @@ test("session, API key and OAuth authorize every entrance; revocation and bans a
 
 test("unprovisioned accounts default to an empty scope; bootstrap admins hold live sensitivities", () =>
   withKernel(async ({ db, service }) => {
-    const governance = service.units.governance();
+    const governance = service.catalog.governance();
     const u = { id: "example", email: "u@example.com", name: "U" };
     assert.deepEqual(resolvePrincipalFromUser(db, u, governance), {
       userId: "example",
@@ -751,6 +751,32 @@ test("dynamic registration limits a peer even with changing client-supplied peer
     const blocked = await register(11);
     assert.equal(blocked.status, 429);
     assert.equal(blocked.headers.get("retry-after"), "60");
+  }));
+
+test("registration limits track a bounded number of addresses, forgetting the oldest first", () =>
+  fixture({ secure: true }, async ({ accounts }) => {
+    const register = async (peer: string) =>
+      (
+        await accounts!.auth.handler(
+          new Request("http://127.0.0.1:8788/api/auth/oauth2/register", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-pa-peer-ip": peer },
+            body: "{}",
+          }),
+        )
+      ).status;
+    const exhaust = async (peer: string) => {
+      for (let n = 0; n < 10; n++) assert.notEqual(await register(peer), 429);
+      assert.equal(await register(peer), 429);
+    };
+    await exhaust("oldest");
+    await exhaust("newer");
+    // With these two, the 2048th address still fits and the next one takes the oldest's place.
+    for (let n = 0; n < 2046; n++) await register(`flood-${n}`);
+    assert.equal(await register("oldest"), 429);
+    await register("one-too-many");
+    assert.equal(await register("newer"), 429);
+    assert.notEqual(await register("oldest"), 429);
   }));
 
 test("a full client table frees abandoned registrations instead of locking registration out", () =>

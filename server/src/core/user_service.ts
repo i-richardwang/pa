@@ -7,6 +7,7 @@ import {
   CreateUserInputSchema,
 } from "@pa/kernel/protocol";
 import { z } from "zod";
+import { type ActionAudit, type ActionEnvelope, unaudited } from "../platform/audit.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../platform/errors.ts";
 import {
   type GovernanceDirectory,
@@ -22,6 +23,7 @@ export function createUserService(
   db: SqliteDatabase,
   governance: GovernanceDirectory,
   accountStore?: Accounts,
+  audit: ActionAudit = unaudited,
 ) {
   function accounts() {
     if (!accountStore) throw new ValidationError("当前未启用账号认证模式，无法管理用户账号");
@@ -126,66 +128,91 @@ export function createUserService(
         total: users.length,
       };
     },
-    async create(p: Principal, input: unknown): Promise<AdminUser> {
-      adminOnly(p);
-      const u = CreateUserInputSchema.parse(input);
-      const a = await checkedGrant({
-        role: u.role ?? "viewer",
-        orgScope: u.orgScope ?? { kind: "scoped" },
-        allowDrilldown: u.allowDrilldown,
-        sensitiveScopes: u.sensitiveScopes ?? [],
+    async create(p: Principal, input: unknown, envelope: ActionEnvelope = {}): Promise<AdminUser> {
+      return audit.audited(p, envelope, { action: "user_create" }, async () => {
+        adminOnly(p);
+        const u = CreateUserInputSchema.parse(input);
+        const a = await checkedGrant({
+          role: u.role ?? "viewer",
+          orgScope: u.orgScope ?? { kind: "scoped" },
+          allowDrilldown: u.allowDrilldown,
+          sensitiveScopes: u.sensitiveScopes ?? [],
+        });
+        const api = accounts(),
+          ctx = await api.$context;
+        if (await ctx.internalAdapter.findUserByEmail(u.email))
+          throw new ConflictError("该邮箱已被注册，请改用其他邮箱");
+        const { user } = await api.api.createUser({
+          body: { name: u.name, email: u.email, password: u.password, role: "user" },
+        });
+        try {
+          const { id, email, name } = user;
+          return {
+            value: { id, email, name, banned: false, ...grant(id, a) },
+            audit: { target_id: id },
+          };
+        } catch (e) {
+          await ctx.internalAdapter.deleteUser(user.id);
+          throw e;
+        }
       });
-      const api = accounts(),
-        ctx = await api.$context;
-      if (await ctx.internalAdapter.findUserByEmail(u.email))
-        throw new ConflictError("该邮箱已被注册，请改用其他邮箱");
-      const { user } = await api.api.createUser({
-        body: { name: u.name, email: u.email, password: u.password, role: "user" },
+    },
+    async updateAuthorization(
+      p: Principal,
+      id: string,
+      input: unknown,
+      envelope: ActionEnvelope = {},
+    ) {
+      const entry = { action: "user_auth_update", target_id: id };
+      return audit.audited(p, envelope, entry, async () => {
+        adminOnly(p);
+        await findUser(id);
+        const grantData = await checkedGrant(input);
+        if (id === p.userId && grantData.role !== "admin")
+          throw new ValidationError("不能降低自己的管理员权限");
+        return { value: grant(id, grantData) };
       });
-      try {
-        return {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-          banned: false,
-          ...grant(user.id, a),
-        };
-      } catch (e) {
-        await ctx.internalAdapter.deleteUser(user.id);
-        throw e;
-      }
     },
-    async updateAuthorization(p: Principal, id: string, input: unknown) {
-      adminOnly(p);
-      await findUser(id);
-      const grantData = await checkedGrant(input);
-      if (id === p.userId && grantData.role !== "admin")
-        throw new ValidationError("不能降低自己的管理员权限");
-      return grant(id, grantData);
-    },
-    async resetPassword(p: Principal, id: string, password: unknown) {
-      adminOnly(p);
-      await findUser(id);
-      const ctx = await accounts().$context;
-      await ctx.internalAdapter.updatePassword(
-        id,
-        await ctx.password.hash(CreateUserInputSchema.shape.password.parse(password)),
-      );
-      await revoke(id);
-      return { ok: true };
-    },
-    async setBanned(p: Principal, id: string, banned: boolean, reason?: string) {
-      adminOnly(p);
-      if (banned && id === p.userId) throw new ValidationError("不能停用当前登录账号");
-      await findUser(id);
-      const ctx = await accounts().$context;
-      await ctx.internalAdapter.updateUser(id, {
-        banned: z.boolean().parse(banned),
-        banReason: banned ? (reason ?? null) : null,
-        banExpires: null,
+    async resetPassword(
+      p: Principal,
+      id: string,
+      password: unknown,
+      envelope: ActionEnvelope = {},
+    ) {
+      const entry = { action: "user_password_reset", target_id: id };
+      return audit.audited(p, envelope, entry, async () => {
+        adminOnly(p);
+        await findUser(id);
+        const ctx = await accounts().$context;
+        await ctx.internalAdapter.updatePassword(
+          id,
+          await ctx.password.hash(CreateUserInputSchema.shape.password.parse(password)),
+        );
+        await revoke(id);
+        return { value: { ok: true } };
       });
-      if (banned) await revoke(id);
-      return { banned };
+    },
+    async setBanned(
+      p: Principal,
+      id: string,
+      banned: boolean,
+      reason?: string,
+      envelope: ActionEnvelope = {},
+    ) {
+      const entry = { action: banned ? "user_ban" : "user_unban", target_id: id };
+      return audit.audited(p, envelope, entry, async () => {
+        adminOnly(p);
+        if (banned && id === p.userId) throw new ValidationError("不能停用当前登录账号");
+        await findUser(id);
+        const ctx = await accounts().$context;
+        await ctx.internalAdapter.updateUser(id, {
+          banned: z.boolean().parse(banned),
+          banReason: banned ? (reason ?? null) : null,
+          banExpires: null,
+        });
+        if (banned) await revoke(id);
+        return { value: { banned } };
+      });
     },
   };
 }

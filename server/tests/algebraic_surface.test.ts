@@ -76,7 +76,11 @@ test("catalog search expands term references, inspect is selective and lookup re
       Object.keys(success(await catalog.execute(analystA, { include_guide: true })).structured),
       ["guide"],
     );
-    const map = await service.browseCatalog(analystA, { search: "人员统计 正式" }, { terms });
+    const map = await service.catalog.browseCatalog(
+      analystA,
+      { search: "人员统计 正式" },
+      { terms },
+    );
     assert.deepEqual(
       map.metrics.map((m) => m.id),
       [unit_id],
@@ -86,7 +90,7 @@ test("catalog search expands term references, inspect is selective and lookup re
       ["staff"],
     );
     assert.equal(map.terms?.[0]?.name, "规模");
-    const details = await service.inspectCatalog(
+    const details = await service.catalog.inspectCatalog(
       analystA,
       { inspect: { sources: ["staff"], terms: "规模口径" }, include_guide: true },
       { terms },
@@ -105,8 +109,8 @@ test("catalog search expands term references, inspect is selective and lookup re
       { sources: ["staff", "missing"] },
       { views: ["missing"] },
     ])
-      await assert.rejects(service.inspectCatalog(analystA, { inspect }), unknown);
-    const lookup = await service.lookupEntities(analystA, {
+      await assert.rejects(service.catalog.inspectCatalog(analystA, { inspect }), unknown);
+    const lookup = await service.catalog.lookupEntities(analystA, {
       orgs: { search: "org a" },
       dimensions: [
         { column: "job_level", search: "p", limit: 1 },
@@ -127,11 +131,11 @@ test("catalog search expands term references, inspect is selective and lookup re
     assert.deepEqual(values[1]?.values, ["Org A"]);
     assert.match(values[2]?.note ?? "", /catalog/);
     assert.ok(values.slice(2).every((d) => !d.values.length));
-    const d = await service.lookupEntities(admin, {
+    const d = await service.catalog.lookupEntities(admin, {
       dimensions: [{ column: "department_id", sources: ["staff"] }],
     });
     assert.ok(!d.dimensions![0]!.values.includes("D21"));
-    const survival = await service.lookupEntities(admin, {
+    const survival = await service.catalog.lookupEntities(admin, {
       dimensions: [{ column: "is_active" }, { column: "is_active", sources: ["survival"] }],
     });
     for (const result of survival.dimensions!) {
@@ -144,16 +148,16 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
   withKernel(async ({ service, db }) => {
     const count = () => db.prepare("SELECT count(*) AS n FROM kernel_run").get();
     const before = count();
-    const same = await service.units.defineMetric(admin, { ...draft, based_on: { unit_id } });
+    const same = await service.metrics.defineMetric(admin, { ...draft, based_on: { unit_id } });
     assert.ok(!same.ok && same.diagnostics[0]?.code === "LIFECYCLE_INVALID");
-    const invalid = await service.units.defineMetric(admin, {
+    const invalid = await service.metrics.defineMetric(admin, {
       title: "明细",
       steps: [draft.steps[0]],
     });
     assert.ok(!invalid.ok);
-    assert.equal((await service.browseCatalog(admin)).personal_metrics, undefined);
+    assert.equal((await service.catalog.browseCatalog(admin)).personal_metrics, undefined);
     const first = success(
-      await service.units.defineMetric(admin, {
+      await service.metrics.defineMetric(admin, {
         ...draft,
         metric_id: "trial",
         params: "[]",
@@ -164,16 +168,16 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
     assert.equal(first.version, "1");
     assert.equal(first.status, "draft");
     const other = success(
-      await service.units.defineMetric(analystA, { ...draft, metric_id: first.metric_id }),
+      await service.metrics.defineMetric(analystA, { ...draft, metric_id: first.metric_id }),
     );
     assert.match(other.metric_id, new RegExp(`^${first.metric_id}_[0-9a-f]{6}$`));
     assert.equal(other.version, "1");
     await assert.rejects(
-      service.inspectCatalog(analystA, { inspect: { metrics: [first.metric_id] } }),
+      service.catalog.inspectCatalog(analystA, { inspect: { metrics: [first.metric_id] } }),
       unknown,
     );
     const derived = success(
-      await service.units.defineMetric(admin, { ...filtered, based_on: { unit_id } }),
+      await service.metrics.defineMetric(admin, { ...filtered, based_on: { unit_id } }),
     );
     assert.match(derived.metric_id, /^m_[0-9a-f]{8}$/);
     assert.ok(derived.diff?.changed);
@@ -207,7 +211,7 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
       -2,
     );
     assert.ok(mixed.comparison?.diff);
-    const inspected = await service.inspectCatalog(admin, {
+    const inspected = await service.catalog.inspectCatalog(admin, {
       inspect: { run_id: mixed.payload.run_id },
     });
     const run = inspected.run as Record<string, unknown>;
@@ -223,11 +227,11 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
       intent: "snapshot",
     });
     const revision = success(
-      await service.units.defineMetric(admin, { ...filtered, metric_id: first.metric_id }),
+      await service.metrics.defineMetric(admin, { ...filtered, metric_id: first.metric_id }),
     );
     assert.equal(revision.metric_id, first.metric_id);
     assert.equal(revision.version, "2");
-    assert.equal((await service.views.getCrystalPayload(admin, original.run_id)).unit_version, "1");
+    assert.equal((await service.cards.getCrystalPayload(admin, original.run_id)).unit_version, "1");
     const latest = success(
       await service.queries.runAlgebraicQuery(admin, {
         from: saved.id,
@@ -252,7 +256,7 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
       "2",
     );
     await assert.rejects(
-      service.units.certifyMetric(analystA, {}),
+      service.metrics.certifyMetric(analystA, {}),
       (e) => e instanceof KernelRequestError && e.status === 403,
     );
     assert.ok(
@@ -289,7 +293,7 @@ test("query revalidates run references, inherits narrowing, removes reference li
     assert.equal(top.payload.overall_row, undefined);
     assert.equal(top.comparison?.deltas[0]?.diff, -1);
     assert.equal(
-      (await service.views.getCrystalPayload(admin, top.comparison!.reference_run_id)).rows.length,
+      (await service.cards.getCrystalPayload(admin, top.comparison!.reference_run_id)).rows.length,
       2,
     );
     const before = db.prepare("SELECT count(*) AS n FROM kernel_run").get();
@@ -313,7 +317,7 @@ test("query revalidates run references, inherits narrowing, removes reference li
       }),
     );
     assert.equal(narrowed.payload.rows.length, 1);
-    const reference = await service.views.getCrystalPayload(
+    const reference = await service.cards.getCrystalPayload(
       admin,
       narrowed.comparison!.reference_run_id,
     );
@@ -355,7 +359,7 @@ test("query revalidates run references, inherits narrowing, removes reference li
     assert.equal(compact.reference_measure_key, "peer_count");
     assert.equal(compact.reference_measure_title, "在职人数");
     assert.ok(!("measure_title" in compact) && !("quantity" in compact));
-    const details = await service.inspectCatalog(admin, {
+    const details = await service.catalog.inspectCatalog(admin, {
       inspect: { run_id: peer.payload.run_id },
     });
     assert.deepEqual(Object.keys(details), ["run"]);
@@ -446,7 +450,7 @@ test("board tiles follow visibility, wrap at twelve columns and freeze by copy o
       advanced_pins: { logic_mode: "pinned" },
     });
     assert.equal(hybrid.vintage_pin.mode, "latest");
-    const before = (await service.browseCatalog(admin)).saved_views.length;
+    const before = (await service.catalog.browseCatalog(admin)).saved_views.length;
     for (const extra of [
       { tiles: [{ run_id }, { run_id: "missing" }] },
       { tiles: [{ run_id }, { view_id: "missing" }] },
@@ -461,7 +465,7 @@ test("board tiles follow visibility, wrap at twelve columns and freeze by copy o
           ...extra,
         }),
       );
-      assert.equal((await service.browseCatalog(admin)).saved_views.length, before);
+      assert.equal((await service.catalog.browseCatalog(admin)).saved_views.length, before);
     }
     const result = success(
       await surface
@@ -510,7 +514,10 @@ test("board tiles follow visibility, wrap at twelve columns and freeze by copy o
         );
       }
     assert.equal(updated.tiles.at(-1)?.layout.w, 6);
-    assert.equal((await service.browseCatalog(admin, {}, { boards })).boards?.[0]?.tile_count, 4);
+    assert.equal(
+      (await service.catalog.browseCatalog(admin, {}, { boards })).boards?.[0]?.tile_count,
+      4,
+    );
     assert.ok(
       (await manageBoard(service, admin, boards, { action: "archive", board_id })).archived,
     );
@@ -522,7 +529,7 @@ test("board tiles follow visibility, wrap at twelve columns and freeze by copy o
 
 test("a run recorded before views reads as the view of its metric and refuses replay once the metric is gone", () =>
   withKernel(async ({ service, db }) => {
-    const metric = success(await service.units.defineMetric(admin, draft));
+    const metric = success(await service.metrics.defineMetric(admin, draft));
     const original = success(
       await service.queries.runAlgebraicQuery(admin, { ...query, metrics: [metric.metric_id] }),
     ).payload;
@@ -546,7 +553,7 @@ test("a run recorded before views reads as the view of its metric and refuses re
       JSON.stringify(governance),
       original.run_id,
     );
-    const recorded = await service.views.getCrystalPayload(admin, original.run_id);
+    const recorded = await service.cards.getCrystalPayload(admin, original.run_id);
     assert.deepEqual(recorded.view_spec.metrics, [
       { unit_id: metric.metric_id, version: metric.version, params: {} },
     ]);
@@ -554,24 +561,24 @@ test("a run recorded before views reads as the view of its metric and refuses re
     const replay = { from: original.run_id, clock: "2026-11", limit: 1, sort: "-headcount" };
     const rerun = success(await service.queries.runAlgebraicQuery(admin, replay));
     assert.equal(rerun.payload.rows.length, 1);
-    await service.views.getCrystalPayload(admin, rerun.payload.run_id);
+    await service.cards.getCrystalPayload(admin, rerun.payload.run_id);
 
     db.prepare("DELETE FROM kernel_unit WHERE id=?").run(metric.metric_id);
     assert.deepEqual(
-      (await service.views.getCrystalPayload(admin, original.run_id)).rows,
+      (await service.cards.getCrystalPayload(admin, original.run_id)).rows,
       original.rows,
     );
     const orphaned = await service.queries.runAlgebraicQuery(admin, replay);
     assert.deepEqual(!orphaned.ok && orphaned.diagnostics.map((d) => d.code), [
       "REFERENCE_UNKNOWN",
     ]);
-    assert.equal((await service.browseCatalog(admin)).personal_metrics, undefined);
+    assert.equal((await service.catalog.browseCatalog(admin)).personal_metrics, undefined);
   }));
 
 test("Studio 参数与卡片切维共用 F2，显式分组和默认分组都清理失效排序", () =>
   withKernel(async ({ service }) => {
     const metric = success(
-      await service.units.defineMetric(admin, {
+      await service.metrics.defineMetric(admin, {
         title: "人数",
         params: [{ name: "dimensions", type: "dimensions", title: "维度", default: ["org_name"] }],
         steps: [draft.steps[0], { ...draft.steps[1], by: ["param(dimensions)"] }],
@@ -622,7 +629,7 @@ test("Studio 参数与卡片切维共用 F2，显式分组和默认分组都清�
 test("definition pins calls, certification rejects incorrect assertions, and baseline card actions retain slices", () =>
   withKernel(async ({ service }) => {
     const wrapper = success(
-      await service.units.defineMetric(admin, {
+      await service.metrics.defineMetric(admin, {
         title: "调用人数",
         steps: [{ id: "ref", op: "call", unit_id }],
       }),
@@ -632,7 +639,7 @@ test("definition pins calls, certification rejects incorrect assertions, and bas
     );
     const ref = result.payload.hybrid_unit.steps[0];
     assert.ok(ref?.op === "call" && ref.version === "1");
-    const failed = await service.units.certifyMetric(admin, {
+    const failed = await service.metrics.certifyMetric(admin, {
       metric_id: wrapper.metric_id,
       id: "published",
       title: "人数",
@@ -642,11 +649,11 @@ test("definition pins calls, certification rejects incorrect assertions, and bas
     });
     assert.ok(!failed.ok && failed.assertion_outcomes?.[0]?.passed === false);
     assert.equal(
-      (await service.units.listCertifiedUnits(admin)).some((m) => m.id === "published"),
+      (await service.metrics.listCertifiedUnits(admin)).some((m) => m.id === "published"),
       false,
     );
     const derived = success(
-      await service.units.defineMetric(admin, { ...filtered, based_on: { unit_id } }),
+      await service.metrics.defineMetric(admin, { ...filtered, based_on: { unit_id } }),
     );
     const sliced = success(
       await service.queries.runAlgebraicQuery(admin, {
@@ -689,12 +696,12 @@ test("query schema stays compact, disjoint-dimension comparisons fail safe, labe
     assert.ok(schemaLen < 4500, `expected compact query schema < 4500 chars, got ${schemaLen}`);
 
     await assert.rejects(
-      service.lookupEntities(admin, {}),
+      service.catalog.lookupEntities(admin, {}),
       (e: unknown) => e instanceof KernelError && e.diagnostics[0]?.code === "PARAM_INVALID",
     );
 
     const byLevelMetric = success(
-      await service.units.defineMetric(admin, {
+      await service.metrics.defineMetric(admin, {
         title: "按职级人数",
         primary_measure: "headcount",
         steps: [draft.steps[0], { ...draft.steps[1], by: ["job_level"] }],
@@ -749,7 +756,7 @@ test("static metric previews, inherited parameters, certification and wrapped pr
       steps: [draft.steps[0], aggregate],
       params,
     };
-    const original = success(await service.units.defineMetric(admin, definition));
+    const original = success(await service.metrics.defineMetric(admin, definition));
     assert.equal(original.primary_measure, "headcount");
     assert.equal(original.columns.at(-1)?.title, definition.title);
     assert.equal(original.caliber_preview.metrics[0]?.title, definition.title);
@@ -757,15 +764,17 @@ test("static metric previews, inherited parameters, certification and wrapped pr
       ...definition,
       params: [{ name: "group_by", title: "分组", type: "dimensions" }],
     };
-    assert.equal((await service.units.defineMetric(admin, sample)).ok, false);
+    assert.equal((await service.metrics.defineMetric(admin, sample)).ok, false);
     const required = success(
-      await service.units.defineMetric(admin, {
+      await service.metrics.defineMetric(admin, {
         ...sample,
         sample_params: { group_by: ["org_name"] },
       }),
     );
     const inspect = async (id: string, unfold = false) => {
-      const details = await service.inspectCatalog(admin, { inspect: { metrics: [id], unfold } });
+      const details = await service.catalog.inspectCatalog(admin, {
+        inspect: { metrics: [id], unfold },
+      });
       return (details.metrics as Record<string, unknown>[])[0]!;
     };
     assert.ok(!("caliber" in (await inspect(required.metric_id))));
@@ -789,7 +798,7 @@ test("static metric previews, inherited parameters, certification and wrapped pr
       { validation_clock: "last_3_months" },
       { assertions: [{ ...assertion, clock: "last_1_years" }] },
     ]) {
-      const bad = await service.units.certifyMetric(admin, {
+      const bad = await service.metrics.certifyMetric(admin, {
         ...certification,
         metric_id: original.metric_id,
         ...clocks,
@@ -797,7 +806,7 @@ test("static metric previews, inherited parameters, certification and wrapped pr
       assert.ok(!bad.ok && bad.diagnostics[0]?.code === "CLOCK_INVALID");
     }
     success(
-      await service.units.certifyMetric(admin, {
+      await service.metrics.certifyMetric(admin, {
         ...certification,
         description: "官方全员人数说明",
         metric_id: original.metric_id,
@@ -806,7 +815,7 @@ test("static metric previews, inherited parameters, certification and wrapped pr
     );
     const based_on = { unit_id: certification.id };
     const derived = success(
-      await service.units.defineMetric(admin, {
+      await service.metrics.defineMetric(admin, {
         title: "五级人数",
         based_on,
         steps: [
@@ -830,7 +839,7 @@ test("static metric previews, inherited parameters, certification and wrapped pr
       patch_summary: derived.diff.changes.map((c) => c.description),
     });
     const overridden = success(
-      await service.units.defineMetric(admin, {
+      await service.metrics.defineMetric(admin, {
         ...filtered,
         based_on,
         domain: "其他",
@@ -853,14 +862,14 @@ test("static metric previews, inherited parameters, certification and wrapped pr
       { type: "year", title: "入职年份", name: "hire_year", default: 2025 },
     ];
     success(
-      await service.units.defineMetric(admin, {
+      await service.metrics.defineMetric(admin, {
         ...revision,
         description: "自定义说明",
         params: customParams,
         primary_measure: "extra",
       }),
     );
-    const next = success(await service.units.defineMetric(admin, revision));
+    const next = success(await service.metrics.defineMetric(admin, revision));
     assert.equal(next.status, "derived");
     assert.equal(next.domain, "其他");
     assert.deepEqual(next.params, customParams);
@@ -879,13 +888,13 @@ test("static metric previews, inherited parameters, certification and wrapped pr
     const nextInfo = await inspect(next.metric_id);
     assert.equal(nextInfo.description, "自定义说明");
     assert.equal((nextInfo.lineage as { parent_id: string }).parent_id, certification.id);
-    const item = (await service.browseCatalog(admin)).personal_metrics?.find(
+    const item = (await service.catalog.browseCatalog(admin)).personal_metrics?.find(
       (m) => m.id === next.metric_id,
     );
     assert.equal(item?.supports_group_by, true);
     assert.deepEqual(item?.params, ["hire_year"]);
     const fallback = success(
-      await service.units.defineMetric(admin, {
+      await service.metrics.defineMetric(admin, {
         ...revision,
         steps: [
           draft.steps[0],
@@ -896,12 +905,12 @@ test("static metric previews, inherited parameters, certification and wrapped pr
     );
     assert.equal(fallback.primary_measure, "headcount");
     const detached = success(
-      await service.units.defineMetric(admin, { ...revision, based_on: null }),
+      await service.metrics.defineMetric(admin, { ...revision, based_on: null }),
     );
     assert.equal(detached.status, "draft");
     assert.ok(!("lineage" in (await inspect(detached.metric_id))));
     assert.equal(detached.diff, undefined);
-    assert.equal(success(await service.units.defineMetric(admin, revision)).status, "draft");
+    assert.equal(success(await service.metrics.defineMetric(admin, revision)).status, "draft");
     for (const metric of [derived, original]) {
       const { payload } = success(
         await service.queries.runAlgebraicQuery(admin, {
@@ -919,12 +928,13 @@ test("static metric previews, inherited parameters, certification and wrapped pr
       });
       assert.equal(live.logic_pin.mode, "pinned");
       assert.equal(
-        (await service.browseCatalog(admin)).saved_views.find((v) => v.id === live.id)?.intent,
+        (await service.catalog.browseCatalog(admin)).saved_views.find((v) => v.id === live.id)
+          ?.intent,
         "live",
       );
       if (metric === original)
         success(
-          await service.units.crystallize(admin, {
+          await service.metrics.crystallize(admin, {
             ...certification,
             id: "studio_people",
             run_id: payload.run_id,
@@ -952,7 +962,7 @@ test("static metric previews, inherited parameters, certification and wrapped pr
       }),
     );
     for (const { payload } of [multi, result]) {
-      const rejected = await service.units.crystallize(admin, {
+      const rejected = await service.metrics.crystallize(admin, {
         ...certification,
         id: "invalid_view",
         run_id: payload.run_id,
@@ -979,7 +989,7 @@ test("fixed grouping, self-healing from and peer labels describe the actual comp
         "from" in input ? /metrics: .*headcount_by_org/ : /org_name/,
       );
     }
-    const personal = success(await service.units.defineMetric(admin, draft));
+    const personal = success(await service.metrics.defineMetric(admin, draft));
     await assert.rejects(
       service.queries.runAlgebraicQuery(analystA, { from: personal.metric_id }),
       (e) =>
@@ -1040,7 +1050,7 @@ test("stored comparisons revalidate both live grants and leave their runs immuta
     const allowed = success(
       await service.queries.runAlgebraicQuery(admin, { ...query, org_scope: scope }),
     ).payload;
-    await service.views.getCrystalPayload(restricted, allowed.run_id);
+    await service.cards.getCrystalPayload(restricted, allowed.run_id);
     const { payload } = success(
       await service.queries.runAlgebraicQuery(admin, {
         ...query,
@@ -1049,12 +1059,12 @@ test("stored comparisons revalidate both live grants and leave their runs immuta
       }),
     );
     const stored = CrystalBoxPayloadSchema.parse(
-      await service.views.getCrystalPayload(admin, payload.run_id),
+      await service.cards.getCrystalPayload(admin, payload.run_id),
     );
     assert.equal(stored.comparison?.reference_row_count, 2);
     assert.equal(stored.comparison?.reference_run_id, payload.comparison?.reference_run_id);
     await assert.rejects(
-      service.views.getCrystalPayload(restricted, payload.run_id),
+      service.cards.getCrystalPayload(restricted, payload.run_id),
       (e) => e instanceof KernelRequestError && e.code === "FORBIDDEN",
     );
     await assert.rejects(
@@ -1067,7 +1077,7 @@ test("stored comparisons revalidate both live grants and leave their runs immuta
     assert.equal(record.reference_run_id, stored.comparison?.reference_run_id);
     assert.equal(record.base_run_id, allowed.run_id);
     assert.equal(
-      (await service.views.getCrystalPayload(admin, allowed.run_id)).comparison,
+      (await service.cards.getCrystalPayload(admin, allowed.run_id)).comparison,
       undefined,
     );
     assert.deepEqual(
@@ -1199,7 +1209,7 @@ test("律 8 · 组织收窄与撤销敏感域只缩小可见集，任一侧失�
     const scoped = { ...wide, orgScope: analystA.orgScope };
     const revoked = { ...wide, sensitiveScopes: [] };
     const perf = success(
-      await service.units.defineMetric(wide, {
+      await service.metrics.defineMetric(wide, {
         ...draft,
         title: "绩效分组人数",
         steps: [draft.steps[0], { ...draft.steps[1], by: ["perf_rating"] }],
@@ -1207,8 +1217,8 @@ test("律 8 · 组织收窄与撤销敏感域只缩小可见集，任一侧失�
     );
     const sensitive = { ...query, metrics: [perf.metric_id] };
     async function visible(p: typeof analystA) {
-      const map = await service.browseCatalog(p, {});
-      const lookup = await service.lookupEntities(p, {
+      const map = await service.catalog.browseCatalog(p, {});
+      const lookup = await service.catalog.lookupEntities(p, {
         dimensions: ["org_name", "perf_rating"].map((column) => ({ column, sources: ["staff"] })),
       });
       const result = success(
@@ -1240,7 +1250,7 @@ test("律 8 · 组织收窄与撤销敏感域只缩小可见集，任一侧失�
         assert.ok(!subset.ids.includes(perf.metric_id));
         assert.equal((await service.queries.runAlgebraicQuery(p, sensitive)).ok, false);
         await assert.rejects(
-          service.inspectCatalog(p, { inspect: { metrics: [perf.metric_id] } }),
+          service.catalog.inspectCatalog(p, { inspect: { metrics: [perf.metric_id] } }),
           unknown,
         );
       }
@@ -1257,9 +1267,9 @@ test("律 8 · 组织收窄与撤销敏感域只缩小可见集，任一侧失�
         await service.queries.runAlgebraicQuery(wide, { ...current, compare_to: ref.run_id }),
       );
       assert.equal(payload.comparison?.reference_run_id, ref.run_id);
-      await service.views.getCrystalPayload(wide, payload.run_id);
+      await service.cards.getCrystalPayload(wide, payload.run_id);
       await assert.rejects(
-        service.views.getCrystalPayload(viewer, payload.run_id),
+        service.cards.getCrystalPayload(viewer, payload.run_id),
         (e) => e instanceof KernelRequestError && e.code === "FORBIDDEN",
       );
     }

@@ -55,7 +55,7 @@ test("编辑卡片时省略 compare_to 沿用同比、环比与官方基线，nu
     assert.equal(plain.comparison, undefined);
     assert.equal((await rerun(plain.run_id, { clock: november })).comparison, undefined);
 
-    const metric = await service.units.defineMetric(
+    const metric = await service.metrics.defineMetric(
       admin,
       filteredHeadcount("p5_only", "job_level = 'P5'", "P5 在职人数", "仅 P5"),
     );
@@ -143,7 +143,7 @@ test("卡片候选值按卡片自己的组织范围与来源读取，敏感列�
       /column/,
     );
 
-    const survey = await service.units.defineMetric(admin, {
+    const survey = await service.metrics.defineMetric(admin, {
       title: "组织问卷人数",
       steps: [
         {

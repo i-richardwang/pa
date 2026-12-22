@@ -64,6 +64,8 @@ function authOptions(config: Config, db: SqliteDatabase): Options {
   };
 }
 const CLIENT_LIMIT = 10_000;
+/** Addresses whose registration rate is tracked at once; the longest tracked makes room. */
+const REGISTRANT_LIMIT = 2048;
 /** An authorization flow finishes within minutes; a client still tokenless after this is abandoned. */
 const CLIENT_GRACE_MS = 60 * 60 * 1000;
 
@@ -107,8 +109,13 @@ export async function openAuth(
       const now = Date.now();
       for (const [key, v] of registrations) if (v.until <= now) registrations.delete(key);
       const ip = request.headers.get("x-pa-peer-ip") ?? "unknown";
-      const rate = registrations.get(ip) ?? { until: now + 60000, count: 0 };
-      registrations.set(ip, rate);
+      let rate = registrations.get(ip);
+      if (!rate) {
+        if (registrations.size >= REGISTRANT_LIMIT)
+          registrations.delete(registrations.keys().next().value!);
+        rate = { until: now + 60000, count: 0 };
+        registrations.set(ip, rate);
+      }
       const clients = () =>
         pending + (db.prepare("SELECT count(*) AS n FROM oauthClient").get() as { n: number }).n;
       const full = () => {

@@ -1,3 +1,4 @@
+import { type ActionAudit, unaudited } from "../platform/audit.ts";
 import type { GovernanceDirectory } from "../platform/governance.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import type { Accounts } from "./auth.ts";
@@ -10,10 +11,11 @@ export function createPlatformServices(
   db: SqliteDatabase,
   governance: GovernanceDirectory,
   accounts?: Accounts,
+  audit: ActionAudit = unaudited,
 ) {
   return {
-    users: createUserService(db, governance, accounts),
-    keys: createKeyService(accounts?.auth),
+    users: createUserService(db, governance, accounts, audit),
+    keys: createKeyService(accounts?.auth, audit),
     terms: createTermsService(db, governance),
   };
 }

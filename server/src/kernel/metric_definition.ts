@@ -8,7 +8,7 @@ import {
 import { z } from "zod";
 import { compactDiff } from "./agent_format.ts";
 import { readable, rejectArchivedMetric, requireMetric } from "./discovery.ts";
-import type { RequestContext } from "./service.ts";
+import type { RequestContext } from "./request_context.ts";
 const ident = z.string().regex(IDENT_RE);
 const list = z.union([z.array(z.record(z.string(), z.unknown())), z.string()]);
 export const defineInput = z.strictObject({

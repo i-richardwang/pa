@@ -20,7 +20,8 @@ import { loadKernelPackage } from "../src/kernel/catalog_loader.ts";
 import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
-import type { KernelService, CardResult } from "../src/kernel/service.ts";
+import type { KernelService } from "../src/kernel/service.ts";
+import type { CardResult } from "../src/kernel/inputs.ts";
 import { policySensitivities } from "../src/kernel/viewer_adapter.ts";
 
 import { DEMO_KERNEL_DIR, DEMO_DATA_DIR, HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
@@ -108,7 +109,7 @@ const plain = (rows: KernelRow[]) =>
   rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, c]) => [k, c.value])));
 
 async function recipe(service: KernelService, principal: Principal, unit_id: string) {
-  const { metrics } = await service.inspectCatalog(principal, {
+  const { metrics } = await service.catalog.inspectCatalog(principal, {
     inspect: { metrics: [unit_id], unfold: true },
   });
   const [metric] = metrics as { steps: { id: string; from?: string; right?: string }[] }[];
@@ -371,7 +372,7 @@ test(
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service, webDir, boards }) => {
-      const map = await service.browseCatalog(ADMIN, {}, { boards });
+      const map = await service.catalog.browseCatalog(ADMIN, {}, { boards });
       assert.deepEqual(
         [map.sources.length, map.metrics.length, map.official_views.length],
         [7, 31, 6],
@@ -388,11 +389,13 @@ test(
       assert.ok(bytes < 8000, String(bytes));
 
       // 1. Workspace discovery scopes sensitivity and PII
-      const adminWs = await service.discoverWorkspace(ADMIN, { include_instructions: false });
+      const adminWs = await service.catalog.discoverWorkspace(ADMIN, {
+        include_instructions: false,
+      });
       assert.equal(adminWs.sources.length, 7);
       assert.equal(adminWs.certified_units.length, 31);
 
-      const analystWs = await service.discoverWorkspace(ANALYST_ALL, {
+      const analystWs = await service.catalog.discoverWorkspace(ANALYST_ALL, {
         include_instructions: false,
       });
       assert.ok(!analystWs.sources.some((s) => s.id === "headcount_plan"));
@@ -406,16 +409,16 @@ test(
       assert.equal(snapSource.columns.find((c) => c.name === "department_id")?.hidden, true);
       assert.equal(snapSource.columns.find((c) => c.name === "department_id")?.groupable, false);
       assert.equal(snapSource.columns.find((c) => c.name === "department_name")?.display_order, 20);
-      const info = await service.getLiveGovernanceInfo(ADMIN);
+      const info = await service.catalog.getLiveGovernanceInfo(ADMIN);
       assert.equal(info.sensitivity_domain_meta?.restricted_plan?.title, "编制计划敏感域");
       const grants = info.grantable_sensitivities.find((d) => d.id === "restricted_plan");
       assert.equal(grants?.title, "编制计划敏感域");
       assert.ok(grants.description);
-      const analystInfo = await service.getLiveGovernanceInfo(ANALYST_ALL);
+      const analystInfo = await service.catalog.getLiveGovernanceInfo(ANALYST_ALL);
       assert.equal(analystInfo.sensitivity_domain_meta?.restricted_plan, undefined);
       assert.deepEqual(analystInfo.grantable_sensitivities, []);
       assert.equal(
-        service.units
+        service.catalog
           .governance()
           .sensitiveDomains()
           .find((d) => d.id === "restricted_plan")?.title,
@@ -499,7 +502,7 @@ test(
       );
       const [turnoverRow] = plain(turnover.rows);
       assert.ok(Math.abs(Number(turnoverRow?.voluntary_turnover_rate) - 210 / 2224.25) < 1e-9);
-      const turnoverCard = await service.views.getCrystalPayload(ADMIN, turnover.run_id);
+      const turnoverCard = await service.cards.getCrystalPayload(ADMIN, turnover.run_id);
       assert.equal(turnoverCard.narrative.caliber.metrics.length, 1);
       assert.equal(turnoverCard.narrative.caliber.metrics[0]?.refs.length, 2);
 
@@ -808,7 +811,7 @@ test(
         );
 
       assert.ok(
-        (await service.browseCatalog(ADMIN)).personal_metrics?.some(
+        (await service.catalog.browseCatalog(ADMIN)).personal_metrics?.some(
           (m) => m.id === sweFork.unit_id,
         ),
       );
@@ -863,12 +866,12 @@ test(
       assert.ok(sensBody.includes("stop_and_explain"));
 
       // 13. Tokenized catalog search, empty_result_note, and JSON-string relative_clock
-      const multiToken = await service.discoverWorkspace(ANALYST_ALL, {
+      const multiToken = await service.catalog.discoverWorkspace(ANALYST_ALL, {
         search: "在职人数 全职当量 FTE 事业部",
         include_instructions: false,
       });
       assert.ok(multiToken.certified_units.some((u) => u.id === "active_headcount"));
-      const fallbackOr = await service.discoverWorkspace(ANALYST_ALL, {
+      const fallbackOr = await service.catalog.discoverWorkspace(ANALYST_ALL, {
         search: "在职人数 组织 FTE",
         include_instructions: false,
       });
@@ -1317,17 +1320,17 @@ test(
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service, boards, db }) => {
-      const admin = await service.discoverWorkspace(ADMIN);
+      const admin = await service.catalog.discoverWorkspace(ADMIN);
       assert.equal(admin.official_views.length, 6);
       assert.ok(admin.certified_units.every((u) => u.domain && u.primary_measure));
       assert.deepEqual(
-        (await service.discoverWorkspace(ADMIN, { search: "组织健康" })).official_views.map(
+        (await service.catalog.discoverWorkspace(ADMIN, { search: "组织健康" })).official_views.map(
           (v) => v.id,
         ),
         ["org_health_snapshot"],
       );
       for (const principal of [ANALYST_ALL, { ...ANALYST_ALL, role: "viewer" as const }]) {
-        const views = await service.listOfficialViews(principal);
+        const views = await service.catalog.listOfficialViews(principal);
         assert.equal(views.length, 5);
         assert.ok(!views.some((v) => v.id === "headcount_plan_overview"));
         await assert.rejects(
@@ -1487,7 +1490,7 @@ test(
         run_id: plan.run_id,
         visibility: "shared",
       });
-      const ws = await service.discoverWorkspace(ANALYST_ALL);
+      const ws = await service.catalog.discoverWorkspace(ANALYST_ALL);
       assert.doesNotMatch(JSON.stringify(ws), /headcount_plan_overview/);
       assert.ok(!ws.artifacts.some((a) => a.id === restricted.id));
       const derived = ok(
@@ -1510,7 +1513,7 @@ test(
       assert.ok(replay.ok);
       assert.equal(replay.payload.rows.length, 1);
       assert.ok(
-        (await service.views.getCrystalPayload(ANALYST_PRODUCT_TECH, replay.payload.run_id))
+        (await service.cards.getCrystalPayload(ANALYST_PRODUCT_TECH, replay.payload.run_id))
           .narrative.caliber.diff_highlight,
       );
       const copied = await service.views.saveArtifact(ANALYST_PRODUCT_TECH, {
@@ -1660,7 +1663,7 @@ test(
           clock: "2026-11",
         }),
       );
-      const turnoverCard = await service.views.getCrystalPayload(ADMIN, turnoverView.run_id);
+      const turnoverCard = await service.cards.getCrystalPayload(ADMIN, turnoverView.run_id);
       assert.ok(turnoverCard.overall_row, "business grouped view must carry exact overall_row");
       const overallVolRate = Number(turnoverCard.overall_row?.voluntary_turnover_rate?.value);
       assert.ok(
@@ -1673,7 +1676,7 @@ test(
           clock: "2026-11",
         }),
       );
-      const healthCard = await service.views.getCrystalPayload(ADMIN, overallHealth.run_id);
+      const healthCard = await service.cards.getCrystalPayload(ADMIN, overallHealth.run_id);
       assert.equal(
         healthCard.overall_row,
         undefined,
@@ -1687,10 +1690,14 @@ test(
   { skip: !HAS_DEMO_DATA },
   () =>
     withDemoService(async ({ service, boards }) => {
-      const catalog = await service.browseCatalog(ADMIN, { domain: "人员规模" }, { boards });
+      const catalog = await service.catalog.browseCatalog(
+        ADMIN,
+        { domain: "人员规模" },
+        { boards },
+      );
       assert.ok(catalog.metrics.every((m) => m.domain === "人员规模"));
       assert.ok(catalog.official_views.every((v) => v.domain === "人员规模"));
-      const inspected = await service.inspectCatalog(ADMIN, {
+      const inspected = await service.catalog.inspectCatalog(ADMIN, {
         inspect: {
           metrics: ["monthly_net_change"],
           unfold: true,
@@ -1708,11 +1715,11 @@ test(
         { views: ["headcount_plan_overview"] },
       ]) {
         await assert.rejects(
-          service.inspectCatalog(ANALYST_ALL, { inspect }),
+          service.catalog.inspectCatalog(ANALYST_ALL, { inspect }),
           (e) => e instanceof KernelError && e.diagnostics[0]?.code === "REFERENCE_UNKNOWN",
         );
       }
-      const scoped = await service.lookupEntities(ANALYST_PRODUCT_TECH, {
+      const scoped = await service.catalog.lookupEntities(ANALYST_PRODUCT_TECH, {
         orgs: { parent: "产品与技术事业部" },
         dimensions: [
           { column: "organization_name", sources: ["employee_snapshot"] },

@@ -30,7 +30,7 @@ async function demoOwner({ db, auth, kernel }: Runtime, email?: string): Promise
   if (!auth) return localAdmin;
   if (!email) throw new Error("Usage: seed_demo <admin-email>");
   const account = await (await auth.$context).internalAdapter.findUserByEmail(email.toLowerCase());
-  const owner = resolvePrincipalFromUser(db, account?.user, kernel.units.governance());
+  const owner = resolvePrincipalFromUser(db, account?.user, kernel.catalog.governance());
   if (owner.role !== "admin") throw new Error("Demo owner must be an admin");
   return owner;
 }

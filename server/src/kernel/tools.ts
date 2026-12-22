@@ -10,14 +10,15 @@ import {
 import type { ExecutionEnvelope } from "./execution.ts";
 import {
   cardDimensionValuesInput,
+  certifyInput,
+  queryInput,
   rerunCardInput,
   saveViewInput,
-  certifyInput,
-  type KernelService,
-} from "./service.ts";
-import { catalogInput, lookupInput, type CatalogDeps } from "./discovery.ts";
+} from "./inputs.ts";
+import { type CatalogDeps, catalogInput, lookupInput } from "./catalog_service.ts";
 import { defineInput } from "./metric_definition.ts";
-import { queryInput } from "./query.ts";
+import type { KernelBoardService } from "./boards.ts";
+import type { KernelService } from "./service.ts";
 import { formatQueryForAgent } from "./agent_format.ts";
 import { boardInput, manageBoard } from "./board_actions.ts";
 
@@ -164,8 +165,32 @@ function defineTool<I extends z.ZodObject>(
   };
 }
 
+/** Records a tool call that crossed no audit boundary of its own, such as a refused one. */
+export function auditTool(
+  kernel: KernelService,
+  principal: Principal,
+  envelope: ExecutionEnvelope,
+  tool: string,
+  execute: () => Promise<KernelToolOutcome>,
+): Promise<KernelToolOutcome> {
+  const entry = { action: `tool.${tool}` };
+  return kernel.audit.auditedUnlessClaimed<KernelToolOutcome>(
+    principal,
+    envelope,
+    entry,
+    async () => {
+      const value = await execute();
+      if (!value.ok) return { value, audit: { outcome: "error", error_code: value.error.code } };
+      const { run_id } = value.structured;
+      return { value, audit: { run_id: typeof run_id === "string" ? run_id : undefined } };
+    },
+  );
+}
+
 /** The single tool membrane over `KernelService`; transports and agents only map it. */
-export type SurfaceDeps = KernelService | ({ kernel: KernelService } & CatalogDeps);
+export type SurfaceDeps =
+  | KernelService
+  | { kernel: KernelService; boards?: KernelBoardService; terms?: CatalogDeps["terms"] };
 export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurface {
   const deps = "kernel" in inputDeps ? inputDeps : { kernel: inputDeps };
   const { kernel: service, boards } = deps;
@@ -183,8 +208,8 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
         const result =
           input.inspect ||
           (input.include_guide && input.search === undefined && input.domain === undefined)
-            ? await service.inspectCatalog(p, input, deps)
-            : await service.browseCatalog(p, input, deps);
+            ? await service.catalog.inspectCatalog(p, input, deps)
+            : await service.catalog.browseCatalog(p, input, deps);
         return {
           ...replied(result),
           ...(input.inspect?.run_id && { referencedRuns: [input.inspect.run_id] }),
@@ -199,7 +224,8 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       annotations: annotations(true),
       inputSchema: lookupInput,
       outputSchema: z.looseObject({}),
-      run: async (p, input, envelope) => replied(await service.lookupEntities(p, input, envelope)),
+      run: async (p, input, envelope) =>
+        replied(await service.catalog.lookupEntities(p, input, envelope)),
     }),
     defineTool({
       name: "define_metric",
@@ -211,7 +237,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       inputSchema: defineInput,
       outputSchema: z.looseObject({ metric_id: z.string(), version: z.string() }),
       run: async (p, input, envelope) => {
-        const result = await service.units.defineMetric(p, input, envelope);
+        const result = await service.metrics.defineMetric(p, input, envelope);
         return result.ok ? replied(result) : diagnosed(result.diagnostics);
       },
     }),
@@ -241,7 +267,6 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
           ok: true,
           structured,
           text: JSON.stringify(structured),
-          ...(result.comparison && { referencedRuns: [result.comparison.reference_run_id] }),
           ...(present && { payload: result.payload, context: result.context }),
         };
       },
@@ -289,7 +314,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
       inputSchema: certifyInput,
       outputSchema: z.looseObject({ unit_id: z.string() }),
       run: async (p, input, envelope) => {
-        const result = await service.units.certifyMetric(p, input, envelope);
+        const result = await service.metrics.certifyMetric(p, input, envelope);
         return result.ok ? replied(result) : diagnosed(result.diagnostics);
       },
     }),
@@ -394,7 +419,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
   for (const tool of [...modelTools, ...appTools]) {
     const execute = tool.execute;
     tool.execute = (p, args, envelope = {}) =>
-      service.auditTool(p, envelope, tool.name, () => execute(p, args, envelope));
+      auditTool(service, p, envelope, tool.name, () => execute(p, args, envelope));
   }
   return {
     instructions: KERNEL_AGENT_INSTRUCTIONS,

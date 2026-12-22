@@ -19,9 +19,9 @@ export function protocolFixture(
   accounts?: Accounts,
   agent?: KernelAgentService,
 ) {
-  const governance = kernel.units.governance();
+  const governance = kernel.catalog.governance();
   const identity = createAuthentication(config, db, governance, accounts?.auth);
-  const services = createPlatformServices(db, governance, accounts);
+  const services = createPlatformServices(db, governance, accounts, kernel.audit);
   const widgetSecret = deriveWidgetSecret(config.authSecret);
   const handlers = createProtocolHandlers(async () => ({
     config,

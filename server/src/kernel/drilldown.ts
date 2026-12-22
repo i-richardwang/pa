@@ -1,35 +1,28 @@
 import { randomBytes } from "node:crypto";
 import type { DuckDBInstance } from "@duckdb/node-api";
 import {
-  type Catalog,
   type CheckedGraph,
   type CheckedNode,
   CLOCK_LABEL,
   coerceSafeScalar,
   compileDrilldown,
   type DrillLineage,
-  type GovernancePolicy,
-  type Publication,
   quoteIdent,
   type Scalar,
   ScalarSchema,
   typeCheck,
-  type UnitResolver,
   UnsafeIntegerError,
-  type ViewerContext,
   verifyScannedSources,
 } from "@pa/kernel";
 import type { DrilldownColumn, DrilldownPage } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
-import { narrowPrincipal } from "../platform/principal.ts";
-import type { AuditService } from "./audit_service.ts";
-import { runIdOf } from "./audit_service.ts";
+import { type AuditService, requestedId } from "./audit_service.ts";
+import type { CardAccess } from "./card_access.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
-import type { KernelRunRecord, KernelStore } from "./store.ts";
-import type { UnitRepository } from "./unit_repository.ts";
-import { savedOrgFilters, type ViewService } from "./view_service.ts";
+import type { KernelRunRecord } from "./records.ts";
+import type { RequestContext } from "./request_context.ts";
 
 export const DRILLDOWN_DEFAULT_LIMIT = 25;
 export const DRILLDOWN_MAX_LIMIT = 100;
@@ -46,15 +39,6 @@ export const inspectRecordsInput = z.strictObject({
   limit: z.number().int().min(1).max(DRILLDOWN_MAX_LIMIT).default(DRILLDOWN_DEFAULT_LIMIT),
 });
 export type InspectRecordsInput = z.input<typeof inspectRecordsInput>;
-
-interface DrilldownContext {
-  viewer: ViewerContext;
-  catalog: Catalog;
-  policy: GovernancePolicy;
-  manifest: Publication;
-  registry: UnitResolver;
-  instance: DuckDBInstance;
-}
 
 function unavailable(message: string): KernelRequestError {
   return kernelErrors.forbidden(`该单元格不支持明细下钻：${message}`);
@@ -100,26 +84,25 @@ function cellMatches(
 }
 
 /**
- * Controlled cell drilldown. Re-checks the run under the current viewer and publication, then
- * re-executes the pre-aggregation relation filtered to one cell; rows are never persisted.
+ * Re-executes the pre-aggregation relation of an authorized run filtered to one cell, as a viewer
+ * who may read real names; rows are never persisted.
  */
 async function inspectRunRecords(
-  ctx: DrilldownContext,
+  instance: DuckDBInstance,
+  ctx: RequestContext,
   run: KernelRunRecord,
   input: z.output<typeof inspectRecordsInput>,
   signal: AbortSignal,
 ): Promise<{ page: DrilldownPage; sensitivity: string[] }> {
-  if (!ctx.viewer.capabilities.pii_drilldown) throw kernelErrors.pii();
-  if (ctx.manifest.vintage !== run.publication_version)
-    throw kernelErrors.stale(run.publication_version, ctx.manifest.vintage);
+  const { catalog, manifest } = ctx.pkg;
   const check = typeCheck({
     unit: run.unit,
-    catalog: ctx.catalog,
+    catalog,
     policy: ctx.policy,
     registry: ctx.registry,
     viewer: ctx.viewer,
     clock: run.clock,
-    manifest: ctx.manifest,
+    manifest,
     params: run.params,
     require_aggregated: true,
   });
@@ -197,7 +180,7 @@ async function inspectRunRecords(
       : []),
     ...columns.map((c) => `d.${quoteIdent(c.key)} ASC NULLS LAST`),
   ].join(",");
-  const conn = await ctx.instance.connect();
+  const conn = await instance.connect();
   const interrupt = () => conn.interrupt();
   let total: number;
   let rows: Record<string, Scalar>[];
@@ -205,7 +188,7 @@ async function inspectRunRecords(
     signal.throwIfAborted();
     signal.addEventListener("abort", interrupt, { once: true });
     const mismatches =
-      ctx.catalog.verified_vintage === ctx.manifest.vintage
+      catalog.verified_vintage === manifest.vintage
         ? []
         : await verifyScannedSources(conn, checked);
     if (mismatches.length)
@@ -256,58 +239,40 @@ async function inspectRunRecords(
 }
 
 export class DrilldownService {
-  private readonly store: KernelStore;
-  private readonly units: UnitRepository;
+  private readonly cards: CardAccess;
   private readonly audit: AuditService;
-  private readonly views: ViewService;
   private readonly instance: DuckDBInstance;
   private readonly gate: ExecutionGate;
   constructor(
-    store: KernelStore,
-    units: UnitRepository,
+    cards: CardAccess,
     audit: AuditService,
-    views: ViewService,
     instance: DuckDBInstance,
     gate: ExecutionGate,
   ) {
-    this.store = store;
-    this.units = units;
+    this.cards = cards;
     this.audit = audit;
-    this.views = views;
     this.instance = instance;
     this.gate = gate;
   }
+
+  /** Entity records behind one visible cell of the caller's card, on the live publication only. */
   async inspectRecords(
     principal: Principal,
     rawInput: unknown,
     envelope: ExecutionEnvelope = {},
   ): Promise<DrilldownPage> {
-    const entry = { action: "inspect_records", run_id: runIdOf(rawInput) };
+    const entry = { action: "inspect_records", run_id: requestedId(rawInput, "run_id") };
     return this.audit.audited(principal, envelope, entry, async () => {
       const parsed = inspectRecordsInput.safeParse(rawInput);
       if (!parsed.success)
         throw kernelErrors.validation(
           parsed.error.issues.map((i) => `${i.path.join(".") || "输入"}：${i.message}`).join("；"),
         );
-      const run = this.store.getRun(principal, parsed.data.run_id);
-      const scopedPrincipal = narrowPrincipal(principal, savedOrgFilters(run.governance));
-      const ctx = await this.units.context(scopedPrincipal);
-      const drill: DrilldownContext = {
-        viewer: ctx.viewer,
-        catalog: ctx.pkg.catalog,
-        policy: ctx.policy,
-        manifest: ctx.pkg.manifest,
-        registry: run.governance?.artifact_id
-          ? this.units.resolverForArtifact(
-              scopedPrincipal,
-              this.views.requireArtifact(scopedPrincipal, run.governance.artifact_id),
-              ctx.pkg.units,
-            )
-          : ctx.registry,
-        instance: this.instance,
-      };
+      const { run, ctx, live, stale } = await this.cards.open(principal, parsed.data.run_id);
+      if (!live.viewer.capabilities.pii_drilldown) throw kernelErrors.pii();
+      if (stale) throw kernelErrors.stale(run.publication_version, live.pkg.manifest.vintage);
       const { page, sensitivity } = await this.gate.run(envelope, (signal) =>
-        inspectRunRecords(drill, run, parsed.data, signal),
+        inspectRunRecords(this.instance, ctx, run, parsed.data, signal),
       );
       return {
         value: page,

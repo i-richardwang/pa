@@ -210,3 +210,13 @@ export function viewerSubsumes(current: ViewerContext, recorded: ViewerContext):
     recorded.org_clauses.some((inner) => clauseWithin(inner, outer)),
   );
 }
+
+/** `current` is the account `recorded` was taken from and still sees everything it could. */
+export function viewerCovers(current: ViewerContext, recorded: unknown): boolean {
+  const viewer = recordedViewer(recorded);
+  return (
+    viewer !== undefined &&
+    viewer.viewer_id === current.viewer_id &&
+    viewerSubsumes(current, viewer)
+  );
+}

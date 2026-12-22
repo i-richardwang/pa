@@ -44,7 +44,7 @@ test("seed_demo seeds shared cards, a live dashboard, a frozen report and public
 
       assert.ok(artifacts.every((a) => a.view_spec?.metrics.every((m) => m.version === "1")));
       assert.ok(artifacts.some((a) => a.view_spec?.id === "org_health_snapshot"));
-      const lineage = await runtime.kernel.units.inspectMetric(localAdmin, "ytd_avg_headcount");
+      const lineage = await runtime.kernel.metrics.inspectMetric(localAdmin, "ytd_avg_headcount");
       assert.ok(lineage.official_views.some((v) => v.id === "org_health_snapshot"));
       assert.ok(
         lineage.boards.some((b) => b.official_views.includes("org_health_snapshot")),

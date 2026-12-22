@@ -9,19 +9,71 @@ import {
   OrgScopeSchema,
   ParamTypeSchema,
   ScalarSchema,
+  ViewFilterSchema,
   ViewSpecSchema,
 } from "@pa/kernel";
 import type { ResolvedPins } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import type { ExecutionGateOptions } from "./execution.ts";
-import { clockShorthandSchema, queryInput } from "./query.ts";
+import { isSyntheticViewId } from "./views.ts";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_RUN_TTL_MS = DAY_MS;
 export const DEFAULT_MAX_RESULT_ROWS = 10_000;
 
 const ident = IdentSchema;
+const clockShorthandSchema = z.union([
+  z.string(),
+  z.array(z.string()),
+  z.record(z.string(), z.unknown()),
+]);
+export const metricRefInput = z.union([
+  ident,
+  z.strictObject({
+    id: ident.optional(),
+    unit_id: ident.optional(),
+    version: z.string().min(1).optional(),
+    as: ident.optional(),
+    params: z.record(ident, z.unknown()).optional(),
+  }),
+]);
+export const queryFilterInput = z.strictObject({
+  column: ident,
+  op: z
+    .enum(ViewFilterSchema.options.flatMap((s) => s.shape.op.options))
+    .describe("判空用 is_null / is_not_null；eq、neq、in、not_in 不接受 null")
+    .optional(),
+  value: ScalarSchema.optional(),
+  values: z.array(ScalarSchema).min(1).optional(),
+});
+/** One side of a comparison: the slice a query and its peer may each choose. */
+export const querySliceInput = z.strictObject({
+  clock: clockShorthandSchema
+    .optional()
+    .describe(
+      "latest、YYYY-MM、YYYY-MM-DD、YYYY-MM..YYYY-MM、last_N_months / last_N_years、时点数组或 ClockSpec",
+    ),
+  metrics: z.array(metricRefInput).min(1).optional(),
+  filters: z.array(queryFilterInput).optional(),
+  org_scope: OrgScopeSchema.optional(),
+});
+export const queryInput = querySliceInput.extend({
+  from: z.string().min(1).optional().describe("官方视图、已存视图或本人的 run_id"),
+  pin_mode: z.enum(["pinned", "latest"]).optional(),
+  group_by: ViewSpecSchema.shape.group_by,
+  sort: z
+    .union([z.string(), z.array(z.string()), ViewSpecSchema.shape.sort.unwrap()])
+    .optional()
+    .describe("-列名 降序，+列名 或 列名 升序"),
+  limit: ViewSpecSchema.shape.limit.nullable().describe("null 清除继承的条数限制").optional(),
+  compare_to: z
+    .union([z.string().min(1), querySliceInput])
+    .optional()
+    .describe("yoy、mom、baseline、latest（已存视图）、run_id 或对照切片"),
+  present: z.boolean().optional().describe("默认展示卡片，中间查询可设为 false"),
+});
+
 const jsonish = z.union([z.record(z.string(), z.unknown()), z.string()]);
 export const clockInput = z
   .union([ClockSpecSchema, z.record(z.string(), z.unknown()), z.string()])
@@ -63,7 +115,7 @@ const liftParamInput = z.strictObject({
 const crystallizeFields = z.strictObject({
   run_id: z.string().min(1).optional(),
   query: jsonish.optional(),
-  id: ident.refine((id) => !/^view_[0-9a-f]{8}$/.test(id), "请使用业务指标标识"),
+  id: ident.refine((id) => !isSyntheticViewId(id), "请使用业务指标标识"),
   primary_measure: ident.optional(),
   title: z.string().min(1).max(200),
   domain: DomainSchema.optional(),

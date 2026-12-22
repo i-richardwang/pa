@@ -7,70 +7,26 @@ import {
   type ClockSpec,
   type CrystalBoxPayload,
   type QueryComparison,
-  type KernelDiagnostic,
   type ParamDef,
-  type SuppressionContract,
   type TrustBadge,
   type ViewerContext,
 } from "@pa/kernel";
-import type {
-  AuditCounts,
-  AuditLogEntry,
-  ClockPin,
-  KernelAuditOverview,
-  LogicPin,
-  ScopedOrgScope,
-  VintagePin,
+import {
+  type AuditCounts,
+  type AuditLogEntry,
+  canonical,
+  type ClockPin,
+  type KernelAuditOverview,
+  type LogicPin,
+  type VintagePin,
 } from "@pa/kernel/protocol";
+import type { AuditChannel } from "../platform/audit.ts";
 import type { Principal } from "../platform/principal.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { kernelErrors } from "./errors.ts";
-import type { AuditChannel } from "./execution.ts";
+import type { KernelArtifactRecord, KernelRunRecord, RunGovernanceSnapshot } from "./records.ts";
 import { recordedViewer } from "./viewer_adapter.ts";
 import { metricView } from "./views.ts";
-
-/** Logic digest, suppression contract and viewport org filters a run executed under. */
-export interface RunGovernanceSnapshot {
-  artifact_id?: string;
-  logic_digest: string;
-  /** `CheckedGraph.suppression` at execution; absent on older rows, so their cards fail closed. */
-  suppression?: SuppressionContract;
-  /** Request-level viewport org filter active during execution; re-applied on card actions. */
-  org_filter?: ScopedOrgScope;
-  /** Additional chained viewport org filters when more than one filter was active. */
-  org_filters?: ScopedOrgScope[];
-}
-
-/** Legacy or invalid persisted unit isolated instead of breaking workspace discovery. */
-export interface QuarantinedUnit {
-  id: string;
-  version: string;
-  title: string;
-  diagnostics: KernelDiagnostic[];
-}
-
-export interface KernelRunRecord {
-  /** Card handle: the run itself, or the comparison record that shows it against a reference. */
-  id: string;
-  /** The immutable aggregate run behind the card. */
-  run_id: string;
-  /** The run a comparison card is measured against. */
-  reference_run_id?: string;
-  view_spec: ViewSpec;
-  user_id: string;
-  trust_badge: TrustBadge;
-  unit: AnalysisUnit;
-  clock: ClockSpec;
-  params: Record<string, unknown>;
-  publication_version: string;
-  payload: CrystalBoxPayload;
-  /** Viewer scope the payload was produced under; a run recorded without one fails closed. */
-  viewer?: ViewerContext;
-  /** Effective governance and logic digest at execution time; absent on legacy runs (fail closed). */
-  governance?: RunGovernanceSnapshot;
-  created_at: string;
-  expires_at: string;
-}
 
 /** A run as it executed, before it is stored under `content_key`. */
 type NewRun = Omit<
@@ -82,22 +38,6 @@ type NewRun = Omit<
   governance: RunGovernanceSnapshot &
     Required<Pick<RunGovernanceSnapshot, "logic_digest" | "suppression">>;
 };
-
-/** Logic pin; `params` travel with the logic because they parameterize the same unit. */
-export interface KernelArtifactRecord {
-  view_spec: ViewSpec;
-  id: string;
-  owner_id: string;
-  title: string;
-  description?: string;
-  visibility: "private" | "shared";
-  logic_pin: LogicPin;
-  vintage_pin: VintagePin;
-  clock_pin: ClockPin;
-  archived_at: string | null;
-  created_at: string;
-  updated_at: string;
-}
 
 export interface KernelAuditEntry {
   user_id: string;
@@ -313,6 +253,16 @@ export class KernelStore {
     return inserted != null;
   }
 
+  /** Rows of the user's run stored under `contentKey`; its lease is left alone. */
+  storedRowCount(userId: string, contentKey: string): number | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT json_array_length(payload_json, '$.rows') AS n FROM kernel_run WHERE user_id = ? AND content_key = ?",
+      )
+      .get(userId, contentKey) as Row | undefined | null;
+    return row ? Number(row.n) : undefined;
+  }
+
   /** The user's run stored under `contentKey`, its lease extended to `expiresAt`. */
   leaseRun(userId: string, contentKey: string, expiresAt: string): KernelRunRecord | undefined {
     const row = this.db
@@ -323,21 +273,28 @@ export class KernelStore {
     return row ? decodeRun(row) : undefined;
   }
 
+  /** Extends the lease of a run a new card is measured against: purging it would take the card along. */
+  leaseRunById(userId: string, runId: string, expiresAt: string): void {
+    this.db
+      .prepare("UPDATE kernel_run SET expires_at = max(expires_at, ?) WHERE user_id = ? AND id = ?")
+      .run(expiresAt, userId, runId);
+  }
+
   /** Records the comparison of two of the user's runs and returns its card id; equal ones share it. */
   recordComparison(baseRunId: string, comparison: QueryComparison): string {
-    const json = JSON.stringify(comparison);
-    const key = createHash("sha256").update(json).digest("hex");
-    const args = [baseRunId, comparison.reference_run_id, key] as const;
-    this.db
-      .prepare(
-        "INSERT INTO kernel_run_comparison(id, base_run_id, reference_run_id, content_key, comparison_json, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(base_run_id, reference_run_id, content_key) WHERE content_key IS NOT NULL DO NOTHING",
-      )
-      .run(randomUUID(), ...args, json, this.now().toISOString());
+    const json = canonical(comparison);
     const row = this.db
       .prepare(
-        "SELECT id FROM kernel_run_comparison WHERE base_run_id = ? AND reference_run_id = ? AND content_key = ?",
+        "INSERT INTO kernel_run_comparison(id, base_run_id, reference_run_id, content_key, comparison_json, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(base_run_id, reference_run_id, content_key) WHERE content_key IS NOT NULL DO UPDATE SET id = id RETURNING id",
       )
-      .get(...args) as Row;
+      .get(
+        randomUUID(),
+        baseRunId,
+        comparison.reference_run_id,
+        createHash("sha256").update(json).digest("hex"),
+        json,
+        this.now().toISOString(),
+      ) as Row;
     return String(row.id);
   }
 
@@ -439,8 +396,10 @@ export class KernelStore {
       );
   }
 
-  /** Board links contain no saved payloads. A following pin points to the latest version. */
-  /** Boards showing the metric, one row per saved view that carries it there. */
+  /**
+   * Boards showing the metric, one row per saved view that carries it there. A following pin points
+   * to the latest version.
+   */
   metricBoards(principal: Principal, id: string, version: string, latest: boolean) {
     return this.db
       .prepare(`
@@ -474,22 +433,21 @@ export class KernelStore {
     ).map((row) => toArtifact(row, this.unitParams));
   }
 
-  shownOnLiveBoard(id: string) {
+  /** Whether a live board shows the view; `sharedOnly` looks at team-shared boards alone. */
+  shownOnLiveBoard(id: string, { sharedOnly = false } = {}): boolean {
     return !!this.db
       .prepare(`SELECT 1 FROM kernel_board_tile t JOIN kernel_board b ON b.id=t.board_id
-        WHERE t.artifact_id=? AND b.archived_at IS NULL LIMIT 1`)
-      .get(id);
+        WHERE t.artifact_id=? AND b.archived_at IS NULL AND (? OR b.visibility='shared') LIMIT 1`)
+      .get(id, Number(!sharedOnly));
   }
 
+  /** Writes only; `ViewService` decides whether the owner may change the view. */
   changeArtifact(
     principal: Principal,
     id: string,
     patch: { title: string; visibility: "shared" | "private" } | { restore: true },
-  ) {
-    const a = this.getArtifact(principal, id);
-    if (a.owner_id !== principal.userId) throw kernelErrors.forbidden("仅视图所有者可修改");
+  ): KernelArtifactRecord {
     const at = this.now().toISOString();
-    if (!("restore" in patch) && a.archived_at) throw kernelErrors.conflict("请先恢复已归档的视图");
     if ("restore" in patch)
       this.db
         .prepare(
@@ -498,22 +456,20 @@ export class KernelStore {
         .run(at, id, principal.userId);
     else {
       const view = JSON.stringify({
-        ...a.view_spec,
+        ...this.getArtifact(principal, id).view_spec,
         title: patch.title,
         space: patch.visibility === "shared" ? "shared" : "personal",
       });
       this.db
         .prepare(
-          "UPDATE kernel_artifact SET title=?,visibility=?,view_spec_json=?,updated_at=? WHERE id=? AND owner_id=? AND archived_at IS NULL",
+          "UPDATE kernel_artifact SET title=?,visibility=?,view_spec_json=?,updated_at=? WHERE id=? AND owner_id=?",
         )
         .run(patch.title, patch.visibility, view, at, id, principal.userId);
     }
     return this.getArtifact(principal, id);
   }
+
   archiveArtifact(principal: Principal, id: string): KernelArtifactRecord {
-    const artifact = this.getArtifact(principal, id);
-    if (artifact.owner_id !== principal.userId)
-      throw kernelErrors.forbidden("只有视图所有者可以归档该视图");
     const at = this.now().toISOString();
     this.db
       .prepare(

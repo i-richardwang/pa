@@ -20,6 +20,7 @@ const CODE_TO_STATUS: Record<AppErrorCode, number> = {
   INTERNAL_ERROR: 500,
   SERVICE_UNAVAILABLE: 503,
   QUERY_TIMEOUT: 504,
+  ABORTED: 499,
 };
 
 const STATUS_TO_CODE: Record<number, AppErrorCode> = {
@@ -32,6 +33,7 @@ const STATUS_TO_CODE: Record<number, AppErrorCode> = {
   415: "VALIDATION_ERROR",
   422: "VALIDATION_ERROR",
   429: "TOO_MANY_REQUESTS",
+  499: "ABORTED",
   503: "SERVICE_UNAVAILABLE",
   504: "QUERY_TIMEOUT",
 };

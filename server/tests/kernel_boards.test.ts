@@ -257,8 +257,13 @@ test("shared boards hold only shared artifacts and never disclose tiles a viewer
       service.views.changeArtifact(analystA, shared, { title: "changed", visibility: "private" }),
       403,
     );
-    await service.views.changeArtifact(admin, shared, { title: "updated", visibility: "private" });
-    assert.equal(artifactTileOf((await boards.get(analystA, board.id)).tiles).available, false);
+    await rejectsWith(
+      service.views.changeArtifact(admin, shared, { title: "updated", visibility: "private" }),
+      409,
+      /正用于共享看板/,
+    );
+    await service.views.changeArtifact(admin, shared, { title: "updated", visibility: "shared" });
+    assert.equal(artifactTileOf((await boards.get(analystA, board.id)).tiles).available, true);
     await service.views.archiveArtifact(admin, shared);
     assert.deepEqual(
       (await boards.update(admin, board.id, { tiles: [], clear_unavailable: true })).tiles,
@@ -604,7 +609,7 @@ test("tile drift compares pinned and latest runs and only the owner can upgrade 
     const ref = { board_id: board.id, tile_id: board.tiles[0]!.id };
     assert.equal((await boards.get(admin, board.id)).has_drift, false);
 
-    const v2 = await service.units.crystallize(admin, {
+    const v2 = await service.metrics.crystallize(admin, {
       query: { ...HEADCOUNT_V2 },
       id: "headcount_by_org",
       title: "在职人数（按组织）",
@@ -917,7 +922,7 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
     );
 
     // 3. When v3 changes output grouping dimensions, compareTileDrift sets comparable: false.
-    const v3 = await service.units.crystallize(admin, {
+    const v3 = await service.metrics.crystallize(admin, {
       query: {
         title: "在职人数（按部门）",
         steps: [
@@ -1228,3 +1233,227 @@ test("board viewport preserves month span across years and relative trailing cou
     range,
   );
 });
+
+test("a copy of a shared view owns every personal metric behind it and outlives the owner's", () =>
+  withKernel(async ({ service, db, publish }) => {
+    const [alice, bob] = ["alice", "bob"].map((userId) => ({ ...admin, userId })) as [
+      Principal,
+      Principal,
+    ];
+    const boards = new KernelBoardService({ db, kernel: service });
+    const define = async (definition: unknown) => {
+      const metric = await service.metrics.defineMetric(alice, definition);
+      assert.ok(metric.ok, JSON.stringify(metric));
+      return metric.metric_id;
+    };
+    const base = await define(
+      filteredHeadcount("regulars", "employee_type = 'regular'", "正式员工"),
+    );
+    const calling = (title: string, measure: string) =>
+      define({
+        title,
+        steps: [
+          { id: "ref", op: "call", unit_id: base },
+          { id: "out", op: "select", from: "ref", cols: ["org_name", `headcount as ${measure}`] },
+        ],
+      });
+    const metrics = [await calling("甲封装", "first"), await calling("乙封装", "second")];
+    const run = await service.queries.runAlgebraicQuery(alice, { metrics, clock: "2026-10" });
+    assert.ok(run.ok, JSON.stringify(run));
+    const shared = await service.views.saveArtifact(alice, {
+      run_id: run.payload.run_id,
+      visibility: "shared",
+      vintage_mode: "latest",
+    });
+    const tiles = [{ kind: "artifact", artifact_id: shared.id, layout: layout() }];
+    const owned = (owner: Principal) =>
+      (
+        db
+          .prepare("SELECT id, version, unit_json FROM kernel_unit WHERE owner_id=? ORDER BY rowid")
+          .all(owner.userId) as { id: string; version: string; unit_json: string }[]
+      ).map(({ id, version, unit_json }) => ({
+        id,
+        version,
+        calls: (JSON.parse(unit_json) as { nodes: { op: string; unit_id?: string }[] }).nodes
+          .filter((node) => node.op === "call")
+          .map((node) => node.unit_id),
+      }));
+    const originals = owned(alice);
+    assert.equal(originals.length, 3);
+
+    const replayed = await service.queries.runArtifactCard(bob, { artifact_id: shared.id });
+    assert.ok(replayed.ok);
+    const copy = await service.views.saveArtifact(bob, { run_id: replayed.payload.run_id });
+    // The base both wrappers call is copied once, and only the copies call it.
+    const copies = owned(bob);
+    assert.equal(copies.length, 3);
+    const [copiedBase] = copies.filter((unit) => !unit.calls.length);
+    assert.deepEqual(
+      copies.flatMap((unit) => unit.calls),
+      [copiedBase!.id, copiedBase!.id],
+    );
+    assert.deepEqual(
+      copies.map((unit) => unit.version),
+      originals.map((unit) => unit.version),
+    );
+
+    const frozen = await boards.create(bob, { title: "定稿", tiles });
+    await boards.freezeAsReport(bob, frozen.id);
+    const upgraded = await boards.create(bob, { title: "升级", tiles });
+    await publish(VINTAGE_2);
+    const upgrade = await boards.upgradeTilePin(bob, {
+      board_id: upgraded.id,
+      tile_id: upgraded.tiles[0]!.id,
+      target: "both",
+    });
+    assert.equal(upgrade.artifact.owner, "self");
+
+    db.prepare("DELETE FROM kernel_unit WHERE owner_id=?").run(alice.userId);
+    const gone = await service.queries.runArtifactCard(bob, { artifact_id: shared.id });
+    assert.equal(gone.ok, false);
+    const kept = await service.queries.runArtifactCard(bob, { artifact_id: copy.id });
+    assert.ok(kept.ok, JSON.stringify(kept));
+    assert.deepEqual(plain(kept.payload.rows), plain(run.payload.rows));
+    for (const board of [frozen, upgraded]) {
+      const tile = await boards.runTile(bob, { board_id: board.id, tile_id: board.tiles[0]!.id });
+      assert.deepEqual(plain(tile.payload.rows), plain(run.payload.rows));
+      assert.ok(!("status" in tile.drift), JSON.stringify(tile.drift));
+      assert.equal(tile.drift.logic.status, "current");
+    }
+  }));
+
+test("a view shown on a live board keeps what that board relies on", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const change = (id: string, title: string, visibility: "shared" | "private") =>
+      service.views.changeArtifact(admin, id, { title, visibility });
+    const place = (artifact_id: string, boardVisibility: "shared" | "private") =>
+      boards.create(admin, {
+        title: "看板",
+        visibility: boardVisibility,
+        tiles: [{ kind: "artifact", artifact_id, layout: layout() }],
+      });
+
+    // A fully locked view is evidence on any live board: neither field moves until it is off it.
+    const locked = await saveArtifact(service, admin, { visibility: "shared" });
+    const evidence = await place(locked, "private");
+    for (const [title, visibility] of [
+      ["改名", "shared"],
+      [artifactRecord(service, admin, locked).title, "private"],
+    ] as const)
+      await rejectsWith(change(locked, title, visibility), 409, /定格快照用于看板/);
+    await boards.archive(admin, evidence.id);
+    assert.equal((await change(locked, "改名", "private")).title, "改名");
+
+    // A live view may be renamed anywhere, but stays shared while a shared board shows it.
+    const live = await saveArtifact(service, admin, {
+      visibility: "shared",
+      vintage_mode: "latest",
+    });
+    const team = await place(live, "shared");
+    assert.equal((await change(live, "滚动视图", "shared")).title, "滚动视图");
+    await rejectsWith(change(live, "滚动视图", "private"), 409, /正用于共享看板/);
+    await boards.update(admin, team.id, { visibility: "private" });
+    assert.equal((await change(live, "滚动视图", "private")).visibility, "private");
+    assert.ok(artifactTileOf((await boards.get(admin, team.id)).tiles).available);
+  }));
+
+test("tiles showing one view upgrade together in a batch and part ways when only one moves", () =>
+  withKernel(async ({ service, db, publish }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const own = await saveArtifact(service, admin);
+    const elsewhere = await saveArtifact(service, admin);
+    const tile = (artifact_id: string, x: number, y: number) => ({
+      kind: "artifact",
+      artifact_id,
+      layout: layout(x, y),
+    });
+    const board = await boards.create(admin, {
+      title: "同图两处",
+      tiles: [tile(own, 0, 0), tile(elsewhere, 6, 0), tile(own, 0, 4), tile(elsewhere, 6, 4)],
+    });
+    const other = await boards.create(admin, { title: "另一看板", tiles: [tile(elsewhere, 0, 0)] });
+    const single = await boards.create(admin, {
+      title: "单卡升级",
+      tiles: [tile(await saveArtifact(service, admin), 0, 0)],
+    });
+    const lone = artifactTileOf(single.tiles);
+    assert.ok(lone.available);
+    await boards.update(admin, single.id, {
+      tiles: [{ id: lone.id, ...tile(lone.artifact_id, 0, 0) }, tile(lone.artifact_id, 6, 0)],
+    });
+    const shown = async (id: string) =>
+      (await boards.get(admin, id)).tiles.map((t) =>
+        t.kind === "artifact" && t.available
+          ? [t.artifact_id, t.artifact.vintage_pin.publication_version]
+          : [],
+      );
+    await publish(VINTAGE_2);
+
+    const artifacts = rowCount(db, "kernel_artifact");
+    const result = await boards.batchUpgradeDrift(admin, board.id);
+    assert.deepEqual(result.summary, { drifted: 4, upgraded: 4, copied: 2, skipped: 0 });
+    assert.deepEqual(
+      result.tiles.map((t) => t.tile_id),
+      board.tiles.map((t) => t.id),
+    );
+    // Only the view another board shows is copied, once for both of its tiles.
+    assert.equal(rowCount(db, "kernel_artifact"), artifacts + 1);
+    const copy = result.tiles[1]!.artifact.id;
+    assert.deepEqual(await shown(board.id), [
+      [own, VINTAGE_2],
+      [copy, VINTAGE_2],
+      [own, VINTAGE_2],
+      [copy, VINTAGE_2],
+    ]);
+    assert.deepEqual(await shown(other.id), [[elsewhere, VINTAGE_1]]);
+
+    const moved = await boards.upgradeTilePin(admin, {
+      board_id: single.id,
+      tile_id: lone.id,
+      target: "both",
+    });
+    assert.notEqual(moved.artifact.id, lone.artifact_id);
+    assert.deepEqual(await shown(single.id), [
+      [moved.artifact.id, VINTAGE_2],
+      [lone.artifact_id, VINTAGE_1],
+    ]);
+  }));
+
+test("the queries of one board action share one time budget", () =>
+  withKernel(async ({ service, db, publish }) => {
+    const boards = new KernelBoardService({ db, kernel: service });
+    const budgets = new Set<unknown>();
+    const run = service.gate.run.bind(service.gate);
+    service.gate.run = (envelope, work) => {
+      budgets.add(envelope.budget);
+      return run(envelope, work);
+    };
+    const shared = async (act: () => Promise<unknown>) => {
+      budgets.clear();
+      await act();
+      assert.equal(budgets.size, 1);
+      assert.ok(![...budgets].includes(undefined));
+    };
+    const ids = [
+      await saveArtifact(service, admin, { vintage_mode: "latest" }),
+      await saveArtifact(service, admin, { title: "本月", vintage_mode: "latest" }),
+    ];
+    const board = await boards.create(admin, {
+      title: "预算",
+      tiles: ids.map((artifact_id, i) => ({
+        kind: "artifact",
+        artifact_id,
+        layout: layout(i * 6),
+      })),
+    });
+    await publish(VINTAGE_2);
+    await shared(() => boards.freezeAsReport(admin, board.id));
+    await publish("20261220T000000Z");
+    await shared(() => boards.batchUpgradeDrift(admin, board.id));
+    await shared(() =>
+      service.catalog.lookupEntities(admin, {
+        dimensions: [{ column: "org_name" }, { column: "job_level" }],
+      }),
+    );
+  }));

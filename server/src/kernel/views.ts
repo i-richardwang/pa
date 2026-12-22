@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   composeView,
   diagnostic,
@@ -21,8 +21,12 @@ import {
 } from "@pa/kernel";
 import type { ArtifactDrift, LogicPin, MetricPin, OfficialViewSummary } from "@pa/kernel/protocol";
 import type { KernelPackage } from "./catalog_loader.ts";
-import type { KernelArtifactRecord, QuarantinedUnit } from "./store.ts";
+import type { KernelArtifactRecord, QuarantinedUnit } from "./records.ts";
 import { unitVisibleToViewer } from "./viewer_adapter.ts";
+
+/** The id of a view nobody named, such as an ad-hoc query's. */
+export const newViewId = () => `view_${randomBytes(4).toString("hex")}`;
+export const isSyntheticViewId = (id: string) => /^view_[0-9a-f]{8}$/.test(id);
 
 function findQuarantined(
   list: readonly QuarantinedUnit[],
@@ -214,9 +218,9 @@ export function viewLogic(
   const unit_id =
     metrics.length === 1
       ? metrics[0]!.unit_id
-      : !/^view_[0-9a-f]{8}$/.test(view.id)
-        ? view.id
-        : metrics.map((m) => m.unit_id).join("+");
+      : isSyntheticViewId(view.id)
+        ? metrics.map((m) => m.unit_id).join("+")
+        : view.id;
   const unit_version = metrics.map((m) => m.version).join("+");
   const unit_status = metrics.some((m) => m.status === "draft")
     ? "draft"

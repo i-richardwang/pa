@@ -2,7 +2,12 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import {
+  createMcpHandler,
+  McpServer,
+  type ServerContext,
+  type StandardSchemaWithJSON,
+} from "@modelcontextprotocol/server";
 import {
   RESOURCE_MIME_TYPE,
   registerAppResource,
@@ -12,8 +17,9 @@ import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
 import { describeKernelError, kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
-
+import { DEFAULT_RUN_TTL_MS } from "./inputs.ts";
 import {
+  auditTool,
   CRYSTAL_CARD_URI,
   sharedToolSurface,
   type SurfaceDeps,
@@ -46,8 +52,9 @@ export function signWidgetToken(
   runId: string,
   scopes: readonly WidgetScope[] = SCOPES,
   now = Date.now(),
+  ttlMs = DEFAULT_RUN_TTL_MS,
 ) {
-  const claims = Buffer.from(JSON.stringify({ expires_at: now + 86400000, scopes })).toString(
+  const claims = Buffer.from(JSON.stringify({ expires_at: now + ttlMs, scopes })).toString(
     "base64url",
   );
   return `${claims}.${signature(secret, userId, runId, claims)}`;
@@ -90,8 +97,7 @@ async function widgetHtml(path: string): Promise<string> {
 function toCallResult(
   outcome: KernelToolOutcome,
   toolName: string,
-  userId: string,
-  widgetSecret: string,
+  widgetTokenFor: (runId: string) => string,
 ) {
   if (!outcome.ok)
     return {
@@ -104,7 +110,7 @@ function toCallResult(
     typeof outcome.payload === "object" &&
     "run_id" in outcome.payload &&
     typeof (outcome.payload as { run_id: unknown }).run_id === "string"
-      ? signWidgetToken(widgetSecret, userId, (outcome.payload as { run_id: string }).run_id)
+      ? widgetTokenFor((outcome.payload as { run_id: string }).run_id)
       : undefined;
   return {
     structuredContent: outcome.structured,
@@ -137,6 +143,15 @@ function toolMeta(tool: KernelTool, securitySchemes: unknown[]): Record<string, 
   return { securitySchemes };
 }
 
+/**
+ * `schema` as `tools/list` advertises it, admitting every value: the SDK answers an argument its
+ * schema rejects with plain text and never calls the tool, which steers and audits such a call.
+ */
+function advertised(schema: z.ZodObject): StandardSchemaWithJSON<unknown, unknown> {
+  const { version, vendor, jsonSchema } = schema["~standard"];
+  return { "~standard": { version, vendor, jsonSchema, validate: (value) => ({ value }) } };
+}
+
 /** The MCP endpoint: registers the kernel tool surface and the Crystal card resource. */
 export function serveKernelMcp(
   request: Request,
@@ -164,31 +179,44 @@ export function serveKernelMcp(
         title: tool.title,
         description: tool.description,
         annotations: tool.annotations,
-        inputSchema,
+        inputSchema: advertised(inputSchema),
         outputSchema: tool.outputSchema,
         _meta: toolMeta(tool, securitySchemes),
       };
-      const handler = async (input: Record<string, unknown>) => {
-        const envelope: ExecutionEnvelope = { signal: request.signal, channel: "mcp" };
-        let args: Record<string, unknown> = input;
+      const reply = (outcome: KernelToolOutcome) =>
+        toCallResult(outcome, tool.name, (runId) =>
+          signWidgetToken(
+            widgetSecret,
+            principal.userId,
+            runId,
+            SCOPES,
+            Date.now(),
+            kernel.runTtlMs,
+          ),
+        );
+      const handler = async (input: unknown, { mcpReq }: ServerContext) => {
+        // The transport closes `request.signal`; the client cancels one call through `mcpReq`.
+        const signal = AbortSignal.any([request.signal, mcpReq.signal]);
+        const envelope: ExecutionEnvelope = { signal, channel: "mcp" };
+        let args = input;
         if (tool.visibility === "app") {
-          const { widget_token: token, ...rest } = input;
+          const { widget_token: token, ...rest } =
+            typeof input === "object" && input !== null && !Array.isArray(input)
+              ? (input as Record<string, unknown>)
+              : {};
           const runId = typeof rest.run_id === "string" ? rest.run_id : "";
           if (!verifyWidgetToken(widgetSecret, principal.userId, runId, token, tool.name)) {
-            const refused = await kernel.auditTool(principal, envelope, tool.name, async () => ({
-              ok: false,
-              error: describeKernelError(kernelErrors.forbidden(WIDGET_TOKEN_FORBIDDEN)),
-            }));
-            return toCallResult(refused, tool.name, principal.userId, widgetSecret);
+            const error = describeKernelError(kernelErrors.forbidden(WIDGET_TOKEN_FORBIDDEN));
+            return reply(
+              await auditTool(kernel, principal, envelope, tool.name, async () => ({
+                ok: false,
+                error,
+              })),
+            );
           }
           args = rest;
         }
-        return toCallResult(
-          await tool.execute(principal, args, envelope),
-          tool.name,
-          principal.userId,
-          widgetSecret,
-        );
+        return reply(await tool.execute(principal, args, envelope));
       };
       if (tool.card) registerAppTool(server, tool.name, config, handler);
       else server.registerTool(tool.name, config, handler);

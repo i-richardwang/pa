@@ -79,7 +79,7 @@ export async function manageBoard(
       if (t.view_id)
         boards.checkArtifact(await kernel.views.getArtifact(p, t.view_id), visibility, preset);
     }
-    const target = kernel.views.atomic(() => {
+    const target = kernel.work.atomic(() => {
       for (const t of additions) {
         const layout = layoutFor(tiles, t);
         if (t.markdown) tiles.push({ kind: "markdown", layout, markdown_text: t.markdown });

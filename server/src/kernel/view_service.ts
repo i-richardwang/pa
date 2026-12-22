@@ -2,71 +2,35 @@ import { randomBytes, randomUUID } from "node:crypto";
 import {
   type AnalysisUnit,
   type ClockSpec,
-  type CrystalBoxPayload,
   type DiffSummary,
   diffUnits,
-  type GovernancePolicy,
   KernelError,
   pinsForIntent,
-  policyMeet,
   type RelativeClockSpec,
   resolveArtifactClock,
   type SavedArtifactSpec,
   summarizeDiff,
-  suppressionSubsumes,
-  typeCheck,
+  type UnitRegistry,
   unwrapJsonInput,
   type ViewSpec,
 } from "@pa/kernel";
-import type { ArtifactView, LogicPin, ResolvedPins, ScopedOrgScope } from "@pa/kernel/protocol";
+import type { ArtifactView, LogicPin, ResolvedPins } from "@pa/kernel/protocol";
 import { type BoardSummary, isArtifactFullyLocked } from "@pa/kernel/protocol";
 import type { z } from "zod";
-import { narrowPrincipal, type Principal } from "../platform/principal.ts";
-import type { AuditService } from "./audit_service.ts";
-import type { KernelPackage } from "./catalog_loader.ts";
-import { KernelRequestError, kernelErrors } from "./errors.ts";
+import type { Principal } from "../platform/principal.ts";
+import type { UnitOfWork } from "../storage/unit_of_work.ts";
+import { type AuditService, requestedId } from "./audit_service.ts";
+import type { CardAccess, OpenCard } from "./card_access.ts";
+import { kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
 import { artifactRunInput, relativeClock, saveArtifactInput, saveViewInput } from "./inputs.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import { frozenClock, resolveFixedClock } from "./query.ts";
-import type {
-  KernelArtifactRecord,
-  KernelRunRecord,
-  KernelStore,
-  RunGovernanceSnapshot,
-} from "./store.ts";
-import type { RequestContext, UnitRepository } from "./unit_repository.ts";
-import { principalToViewer, viewerSubsumes, withoutDrilldown } from "./viewer_adapter.ts";
-import {
-  digestCurrent,
-  executionDigest,
-  prepareView,
-  viewDrift,
-  viewLogic,
-  visibleView,
-} from "./views.ts";
-
-export function savedOrgFilters(governance?: RunGovernanceSnapshot): ScopedOrgScope[] {
-  return [
-    ...(governance?.org_filter ? [governance.org_filter] : []),
-    ...(governance?.org_filters ?? []),
-  ];
-}
-
-/** Historical package units supplemented with non-conflicting newer versions from `current`. */
-export function mergedUnits(
-  historical: readonly AnalysisUnit[],
-  current: readonly AnalysisUnit[],
-): AnalysisUnit[] {
-  const seen = new Set(historical.map((u) => `${u.id}@${u.version}`));
-  return [...historical, ...current.filter((u) => !seen.has(`${u.id}@${u.version}`))];
-}
-/**
- * Governance a publication is read under: its own, or for a historical publication the meet with
- * `current`'s, so a replay obeys both and never resurrects revoked access.
- */
-export const effectivePolicy = (pkg: KernelPackage, current: KernelPackage): GovernancePolicy =>
-  pkg === current ? pkg.policy : policyMeet(pkg.policy, current.policy);
+import type { KernelArtifactRecord } from "./records.ts";
+import type { RequestContext, RequestContexts } from "./request_context.ts";
+import type { KernelStore } from "./store.ts";
+import type { UnitRepository } from "./unit_repository.ts";
+import { digestCurrent, prepareView, viewDrift, viewLogic, visibleView } from "./views.ts";
 
 function relativeClockFrom(raw: unknown): z.infer<typeof relativeClock> | undefined {
   if (raw === undefined) return undefined;
@@ -85,292 +49,198 @@ function savedClockPin({ clock_pin: pin }: KernelArtifactRecord): SavedArtifactS
     : { mode: "fixed", spec: frozenClock(pin.clock_spec, pin.resolved_points) };
 }
 
-function personalId(base: string): string {
-  return `${base.slice(0, 40)}_${randomBytes(4).toString("hex")}`;
+function resolveForCopy(registry: UnitRegistry, ref: { unit_id: string; version?: string }) {
+  const unit = registry.resolve(ref.unit_id, ref.version);
+  if (!unit) throw kernelErrors.notFound("无法复制视图所引用的指标");
+  return unit;
 }
 
+/** Saved views: three independent pins over a run's view, their copies and their replays. */
 export class ViewService {
   private readonly store: KernelStore;
   private readonly units: UnitRepository;
+  private readonly contexts: RequestContexts;
+  private readonly cards: CardAccess;
   private readonly publications: PublicationManager;
   private readonly audit: AuditService;
+  private readonly work: UnitOfWork;
   constructor(
     store: KernelStore,
     units: UnitRepository,
+    contexts: RequestContexts,
+    cards: CardAccess,
     publications: PublicationManager,
     audit: AuditService,
+    work: UnitOfWork,
   ) {
     this.store = store;
     this.units = units;
+    this.contexts = contexts;
+    this.cards = cards;
     this.publications = publications;
     this.audit = audit;
+    this.work = work;
   }
 
-  requireArtifact(p: Principal, id: string) {
-    return this.store.getArtifact(p, id);
+  findArtifact(p: Principal, id: string) {
+    return this.store.findArtifact(p, id);
   }
+
+  /** Stores the caller's own fully locked copy of `artifact` as `card` shows it. */
   freezeCopy(
     principal: Principal,
     artifact: KernelArtifactRecord,
-    card: CrystalBoxPayload,
+    card: OpenCard,
     board: Pick<BoardSummary, "visibility">,
   ) {
-    const run = this.store.getRun(principal, card.run_id);
-    const view_spec = this.copyRunView(principal, run, board.visibility);
-    const logic_pin = this.logicPinForRun(principal, "pinned", run, view_spec);
-    const frozen = this.store.insertArtifact({
+    const { payload } = card.run;
+    const view_spec = this.copyView(principal, card, board.visibility);
+    return this.store.insertArtifact({
       id: randomUUID(),
       owner_id: principal.userId,
       title: artifact.title,
       ...(artifact.description && { description: artifact.description }),
       visibility: board.visibility,
       view_spec,
-      logic_pin,
+      logic_pin: this.logicPin(principal, "pinned", card, view_spec),
       vintage_pin: {
         mode: "pinned",
-        publication_version: card.publication_version,
-        effective_watermarks: card.effective_watermarks,
+        publication_version: payload.publication_version,
+        effective_watermarks: payload.effective_watermarks,
       },
       clock_pin: {
         mode: "fixed",
-        clock_spec: frozenClock(card.clock, card.meta.clock_points),
-        resolved_points: card.meta.clock_points,
+        clock_spec: frozenClock(payload.clock, payload.meta.clock_points),
+        resolved_points: payload.meta.clock_points,
       },
     });
-    return frozen;
   }
+
+  /** Moves pins of `artifact`, or of the caller's copy of it, to what `card` ran; returns its id. */
   upgrade(
     principal: Principal,
     artifact: KernelArtifactRecord,
-    card: CrystalBoxPayload,
+    card: OpenCard,
     board: Pick<BoardSummary, "visibility" | "preset">,
-    copyOnWrite: boolean,
-    logic: boolean,
-    vintage: boolean,
-  ) {
-    const run = this.store.getRun(principal, card.run_id);
-    let targetArtifactId = artifact.id;
-    const copiedView = copyOnWrite ? this.copyRunView(principal, run, board.visibility) : undefined;
-    const nextView = copiedView ?? (logic ? run.view_spec : artifact.view_spec);
-    const nextLogicPin =
-      logic || copiedView
-        ? this.logicPinForRun(principal, artifact.logic_pin.mode, run, nextView, {
-            ...artifact,
-            view_spec: nextView,
-          })
-        : { ...artifact.logic_pin, logic_digest: run.governance!.logic_digest };
-    const nextVintagePin = vintage
-      ? {
-          ...artifact.vintage_pin,
-          publication_version: card.publication_version,
-          effective_watermarks: card.effective_watermarks,
-        }
-      : artifact.vintage_pin;
-    const nextClockPin = artifact.clock_pin;
-    if (
-      board.preset === "report" &&
-      !isArtifactFullyLocked({
-        logic_pin: nextLogicPin,
-        vintage_pin: nextVintagePin,
-        clock_pin: nextClockPin,
-      })
-    )
-      throw kernelErrors.conflict("定稿汇报中的卡片必须保持逻辑、数据版本与观察时钟全部锁定");
-    if (copyOnWrite) {
-      const copied = this.store.insertArtifact({
-        id: randomUUID(),
-        owner_id: principal.userId,
-        title: artifact.title,
-        ...(artifact.description && { description: artifact.description }),
-        visibility: board.visibility,
-        view_spec: nextView,
-        logic_pin: nextLogicPin,
-        vintage_pin: nextVintagePin,
-        clock_pin: nextClockPin,
-      });
-      targetArtifactId = copied.id;
-    } else {
-      this.store.updateArtifactPins(principal.userId, {
-        id: artifact.id,
-        view_spec: nextView,
-        logic_pin: nextLogicPin,
-        vintage_pin: nextVintagePin,
-        clock_pin: nextClockPin,
-      });
-    }
-    return targetArtifactId;
-  }
-  atomic<T>(write: () => T) {
-    return this.units.atomic(write);
-  }
-  findArtifact(p: Principal, id: string) {
-    return this.store.findArtifact(p, id);
-  }
-  private clonePersonalUnit(ownerId: string, unit: AnalysisUnit, version = "1"): AnalysisUnit {
-    const copy: AnalysisUnit = {
-      ...unit,
-      id: personalId(unit.id),
-      version,
-      space: "personal",
+    { copyOnWrite, logic, vintage }: { copyOnWrite: boolean; logic: boolean; vintage: boolean },
+  ): string {
+    const { run } = card;
+    const copied = copyOnWrite ? this.copyView(principal, card, board.visibility) : undefined;
+    const view_spec = copied ?? (logic ? run.view_spec : artifact.view_spec);
+    const pins = {
+      logic_pin:
+        logic || copied
+          ? this.logicPin(principal, artifact.logic_pin.mode, card, view_spec)
+          : { ...artifact.logic_pin, logic_digest: run.governance.logic_digest },
+      vintage_pin: vintage
+        ? {
+            ...artifact.vintage_pin,
+            publication_version: run.publication_version,
+            effective_watermarks: run.payload.effective_watermarks,
+          }
+        : artifact.vintage_pin,
+      clock_pin: artifact.clock_pin,
     };
-    this.units.registerUnit(ownerId, copy, this.publications.livePackage().units);
-    return copy;
+    if (board.preset === "report" && !isArtifactFullyLocked(pins))
+      throw kernelErrors.conflict("定稿汇报中的卡片必须保持逻辑、数据版本与观察时钟全部锁定");
+    if (!copyOnWrite) {
+      this.store.updateArtifactPins(principal.userId, { id: artifact.id, view_spec, ...pins });
+      return artifact.id;
+    }
+    return this.store.insertArtifact({
+      id: randomUUID(),
+      owner_id: principal.userId,
+      title: artifact.title,
+      ...(artifact.description && { description: artifact.description }),
+      visibility: board.visibility,
+      view_spec,
+      ...pins,
+    }).id;
   }
 
-  /** A copied view must remain runnable without access to the original owner's personal space. */
-  private copyRunView(
+  /**
+   * The view `card` ran, as the caller may keep it. A card of another owner's shared view reads
+   * that owner's private metrics; the copy takes its own of each, so it never depends on them.
+   */
+  private copyView(
     principal: Principal,
-    run: KernelRunRecord,
+    { run, ctx }: OpenCard,
     visibility: KernelArtifactRecord["visibility"],
   ): ViewSpec {
     const view: ViewSpec = {
       ...run.view_spec,
       space: visibility === "shared" ? "shared" : "personal",
     };
-    const sourceId = run.governance?.artifact_id;
-    if (!sourceId) return view;
-    const source = this.store.getArtifact(principal, sourceId);
-    const registry = this.units.resolverForArtifact(
-      principal,
-      source,
-      this.publications.livePackage().units,
-    );
-    const copies = new Map<AnalysisUnit, AnalysisUnit>();
-    view.metrics = view.metrics.map((ref) => {
-      const metric = registry.resolve(ref.unit_id, ref.version);
-      if (!metric) throw kernelErrors.notFound("无法复制视图所引用的指标");
-      if (metric.status === "certified") return ref;
-      const copy =
-        copies.get(metric) ?? this.clonePersonalUnit(principal.userId, metric, metric.version);
-      copies.set(metric, copy);
-      return { ...ref, unit_id: copy.id, version: copy.version };
-    });
-    return view;
+    if (!run.governance.artifact_id) return view;
+    const own = this.unitCopier(principal, ctx);
+    return { ...view, metrics: view.metrics.map((ref) => ({ ...ref, ...own(ref) })) };
   }
 
-  /** The logic pin of `view` as `run` executed it: one pin per metric and the run's digest. */
-  private logicPinForRun(
+  /**
+   * Copies uncertified units into the caller's personal space together with every uncertified unit
+   * they call, each once however many callers share it. A copy keeps its version, which pinned
+   * logic digests cover.
+   */
+  private unitCopier(principal: Principal, ctx: RequestContext) {
+    type UnitRef = { unit_id: string; version?: string };
+    const copies = new Map<AnalysisUnit, UnitRef>();
+    const own = (ref: UnitRef): UnitRef => {
+      const unit = resolveForCopy(ctx.registry, ref);
+      if (unit.status === "certified") return ref;
+      let copy = copies.get(unit);
+      if (!copy) {
+        const nodes = unit.nodes.map((node) => {
+          if (node.op !== "call") return node;
+          const { unit_id, version } = own(node);
+          return { ...node, unit_id, ...(version !== undefined && { version }) };
+        });
+        const id = `${unit.id.slice(0, 40)}_${randomBytes(4).toString("hex")}`;
+        this.units.registerUnit(
+          principal.userId,
+          { ...unit, id, space: "personal", nodes },
+          ctx.units,
+        );
+        copy = { unit_id: id, version: unit.version };
+        copies.set(unit, copy);
+      }
+      return copy;
+    };
+    return own;
+  }
+
+  /** The logic pin of `view` as `card` ran it: one pin per metric and the run's digest. */
+  private logicPin(
     principal: Principal,
     mode: LogicPin["mode"],
-    run: KernelRunRecord,
+    { run, ctx }: OpenCard,
     view: ViewSpec,
-    artifact?: Pick<KernelArtifactRecord, "id" | "owner_id" | "visibility" | "view_spec">,
   ): LogicPin {
-    const units = this.publications.livePackage().units;
-    const registry = artifact
-      ? this.units.resolverForArtifact(principal, artifact, units)
-      : this.units.resolverFor(principal, units);
     return {
       mode,
-      ...viewLogic(registry, view),
+      ...viewLogic(this.units.resolverFor(principal, ctx.units), view),
       params: run.params,
-      logic_digest: run.governance!.logic_digest,
+      logic_digest: run.governance.logic_digest,
     };
   }
 
-  /** The verified payload of one of the caller's cards; see `resolveCard`. */
-  async getCrystalPayload(principal: Principal, cardId: string): Promise<CrystalBoxPayload> {
-    return (await this.resolveCard(principal, cardId)).payload;
-  }
-
-  /**
-   * Resolves one of the caller's retained cards on two independent questions. Authorization: every
-   * run behind the card must still be covered, or the card is refused. Freshness: a card whose run
-   * predates the current publication stays readable and is reported `stale`.
-   */
-  async resolveCard(
-    principal: Principal,
-    cardId: string,
-    ctx?: RequestContext,
-  ): Promise<{ payload: CrystalBoxPayload; stale: boolean }> {
-    const live = ctx ?? (await this.units.context(principal));
-    const card = this.store.getRun(principal, cardId);
-    await this.authorize(principal, live, card);
-    if (card.reference_run_id)
-      await this.authorize(principal, live, this.store.getRun(principal, card.reference_run_id));
-    return {
-      payload: card.payload,
-      stale: card.publication_version !== live.pkg.manifest.vintage,
-    };
-  }
-
-  /**
-   * A stored payload is served only while the caller's current scope covers the one it was
-   * produced under, the unit still passes the single admissibility boundary (`typeCheck`) under
-   * the meet of its own publication's governance and the current one, and that check enforces no
-   * suppression the run did not apply. On the run's own publication the logic closure must also be
-   * unchanged: an in-place edit of a vintage, such as a rewritten `default_predicate`, voids its
-   * runs. Once that publication is cleaned up the run is checked against the current one alone.
-   */
-  private async authorize(principal: Principal, ctx: RequestContext, run: KernelRunRecord) {
-    let pkg = ctx.pkg;
-    if (run.publication_version !== pkg.manifest.vintage)
-      try {
-        pkg = await this.publications.snapshotForVintage(run.publication_version);
-      } catch (error) {
-        if (!(error instanceof KernelRequestError && error.code === "CONFLICT")) throw error;
-      }
-    const filters = savedOrgFilters(run.governance);
-    const scopedPrincipal = narrowPrincipal(principal, filters);
-    const policy = effectivePolicy(pkg, ctx.pkg);
-    const viewer =
-      !filters.length && pkg === ctx.pkg ? ctx.viewer : principalToViewer(scopedPrincipal, policy);
-    const units = pkg === ctx.pkg ? pkg.units : mergedUnits(pkg.units, ctx.pkg.units);
-    const registry = run.governance?.artifact_id
-      ? this.units.resolverForArtifact(
-          scopedPrincipal,
-          this.store.getArtifact(scopedPrincipal, run.governance.artifact_id),
-          units,
-        )
-      : pkg === ctx.pkg
-        ? ctx.registry
-        : this.units.resolverFor(scopedPrincipal, units);
-    const { viewer: recordedViewer, governance } = run;
-    if (!recordedViewer || !governance?.suppression || !viewerSubsumes(viewer, recordedViewer))
-      throw kernelErrors.forbidden("当前账号权限或治理政策已变更，请重新运行分析");
-    const check = typeCheck({
-      unit: run.unit,
-      catalog: pkg.catalog,
-      policy,
-      registry,
-      viewer: withoutDrilldown(viewer),
-      clock: run.clock,
-      manifest: pkg.manifest,
-      params: run.params,
-      require_aggregated: true,
-    });
-    if (!check.ok)
-      throw kernelErrors.forbidden(
-        "当前账号权限或治理政策已变更，请重新运行分析",
-        check.diagnostics,
-      );
-    const ownPublication = pkg.manifest.vintage === run.publication_version;
-    if (
-      (ownPublication &&
-        !digestCurrent(governance.logic_digest, run.unit, registry, pkg.catalog, run.view_spec)) ||
-      !suppressionSubsumes(check.checked.suppression, governance.suppression)
-    )
-      throw kernelErrors.forbidden("当前账号权限或治理政策已变更，请重新运行分析");
-  }
-  readableArtifact(
+  private readableArtifact(
     principal: Principal,
     a: KernelArtifactRecord,
     ctx: RequestContext,
   ): ArtifactView | undefined {
-    const registry = this.units.resolverForArtifact(principal, a, ctx.pkg.units);
-    if (!visibleView({ ...ctx, registry }, a.view_spec)) return undefined;
-    return this.artifactView(principal, a, ctx, registry);
+    const own = { ...ctx, registry: this.units.resolverForArtifact(principal, a, ctx.units) };
+    return visibleView(own, a.view_spec) ? this.artifactView(principal, a, own) : undefined;
   }
 
+  /** `ctx` resolves the units of `a`. */
   private artifactView(
     principal: Principal,
     a: KernelArtifactRecord,
     ctx: RequestContext,
-    registry = this.units.resolverForArtifact(principal, a, ctx.pkg.units),
   ): ArtifactView {
     let drift: ArtifactView["drift"];
     try {
-      drift = viewDrift({ ...ctx, registry }, a, savedClockPin(a));
+      drift = viewDrift(ctx, a, savedClockPin(a));
     } catch (error) {
       drift = {
         status: "unavailable",
@@ -411,7 +281,7 @@ export class ViewService {
     if (intent === "snapshot" && trailing_window)
       throw kernelErrors.validation("snapshot 使用固定时点，不能同时指定 trailing_window");
     if (!run_id) throw kernelErrors.validation("保存须指定 run_id");
-    const payload = await this.getCrystalPayload(principal, run_id);
+    const { trust_badge } = this.store.getRun(principal, run_id);
     const relative: RelativeClockSpec =
       trailing_window && trailing_window !== "latest"
         ? { kind: "trailing", unit: "month", count: trailing_window === "last_6_months" ? 6 : 12 }
@@ -421,7 +291,7 @@ export class ViewService {
       {
         ...input,
         run_id,
-        ...pinsForIntent(intent ?? "live", payload.trust_badge, relative),
+        ...pinsForIntent(intent ?? "live", trust_badge, relative),
         ...advanced_pins,
       },
       envelope,
@@ -433,50 +303,20 @@ export class ViewService {
     rawInput: unknown,
     envelope: ExecutionEnvelope = {},
   ): Promise<ArtifactView> {
-    const input = saveArtifactInput.parse(rawInput);
-    const entry = { action: "artifact_save", run_id: input.run_id };
+    const entry = { action: "artifact_save", run_id: requestedId(rawInput, "run_id") };
     return this.audit.audited(principal, envelope, entry, async () => {
-      const save = await this.prepareSave(principal, input);
-      return this.units.atomic(save);
+      const save = await this.prepareSave(principal, saveArtifactInput.parse(rawInput));
+      return this.work.atomic(save);
     });
   }
-  async prepareSave(principal: Principal, input: z.output<typeof saveArtifactInput>) {
-    const ctx = await this.units.context(principal);
-    const run = this.store.getRun(principal, input.run_id);
-    if (!run.governance)
-      throw kernelErrors.conflict("历史运行记录缺少逻辑摘要快照，请重新运行后再保存视图");
-    const runPkg =
-      run.publication_version === ctx.pkg.manifest.vintage
-        ? ctx.pkg
-        : await this.publications.snapshotForVintage(run.publication_version);
-    const baseUnits = runPkg === ctx.pkg ? ctx.pkg.units : mergedUnits(runPkg.units, ctx.pkg.units);
-    const preRegistry = run.governance.artifact_id
-      ? this.units.resolverForArtifact(
-          principal,
-          this.store.getArtifact(principal, run.governance.artifact_id),
-          baseUnits,
-        )
-      : runPkg === ctx.pkg
-        ? ctx.registry
-        : this.units.resolverFor(principal, baseUnits);
-    const governance = run.governance;
-    const currentDigest = executionDigest(run.unit, preRegistry, runPkg.catalog, run.view_spec);
-    if (
-      input.logic_mode === "pinned" &&
-      !digestCurrent(governance.logic_digest, run.unit, preRegistry, runPkg.catalog, run.view_spec)
-    )
-      throw kernelErrors.conflict(
-        "分析运行后底层目录口径或依赖单元已发生变更，无法保存固定口径视图；请重新运行后再保存",
-      );
+
+  /** Authorizes the save of one of the caller's cards; the returned write belongs in a transaction. */
+  private async prepareSave(principal: Principal, input: z.output<typeof saveArtifactInput>) {
+    const card = await this.cards.open(principal, input.run_id, { fallbackToCurrent: false });
+    const { run, live } = card;
     return () => {
-      const view_spec = this.copyRunView(principal, run, input.visibility);
-      const saved = { ...ctx, registry: this.units.resolverFor(principal, ctx.pkg.units) };
-      const logic_pin: LogicPin = {
-        mode: input.logic_mode,
-        ...viewLogic(saved.registry, view_spec),
-        params: run.params,
-        logic_digest: input.logic_mode === "pinned" ? governance.logic_digest : currentDigest,
-      };
+      const view_spec = this.copyView(principal, card, input.visibility);
+      const logic_pin = this.logicPin(principal, input.logic_mode, card, view_spec);
       const artifact = this.store.insertArtifact({
         id: randomUUID(),
         owner_id: principal.userId,
@@ -502,8 +342,9 @@ export class ViewService {
           resolved_points: run.payload.meta.clock_points,
         },
       });
+      const registry = this.units.resolverFor(principal, live.units);
       return {
-        value: this.artifactView(principal, artifact, saved),
+        value: this.artifactView(principal, artifact, { ...live, registry }),
         audit: {
           target_id: artifact.id,
           unit_id: logic_pin.unit_id,
@@ -512,25 +353,28 @@ export class ViewService {
       };
     };
   }
+
+  /** The save behind a board tile: pins follow the board's preset; the write returns the view id. */
   async prepareTile(
     principal: Principal,
     run_id: string,
     visibility: KernelArtifactRecord["visibility"],
     preset: BoardSummary["preset"],
   ) {
-    const payload = await this.getCrystalPayload(principal, run_id);
+    const { trust_badge } = this.store.getRun(principal, run_id);
     const save = await this.prepareSave(
       principal,
       saveArtifactInput.parse({
         run_id,
         visibility,
-        ...pinsForIntent(preset === "dashboard" ? "live" : "snapshot", payload.trust_badge),
+        ...pinsForIntent(preset === "dashboard" ? "live" : "snapshot", trust_badge),
       }),
     );
     return () => save().value.id;
   }
+
   async listArtifacts(principal: Principal, search?: string): Promise<ArtifactView[]> {
-    const ctx = await this.units.context(principal);
+    const ctx = await this.contexts.live(principal);
     return this.visibleArtifacts(principal, ctx, search);
   }
   visibleArtifacts(principal: Principal, ctx: RequestContext, search?: string) {
@@ -540,7 +384,7 @@ export class ViewService {
   }
 
   async getArtifact(principal: Principal, artifactId: string): Promise<ArtifactView> {
-    const ctx = await this.units.context(principal);
+    const ctx = await this.contexts.live(principal);
     const result = this.readableArtifact(
       principal,
       this.store.getArtifact(principal, artifactId),
@@ -550,17 +394,44 @@ export class ViewService {
     return result;
   }
 
+  /** Renames, re-shares or restores the caller's own view. */
   async changeArtifact(
     p: Principal,
     id: string,
     patch: Parameters<KernelStore["changeArtifact"]>[2],
     envelope: ExecutionEnvelope = {},
-  ) {
-    const ctx = await this.units.context(p);
+  ): Promise<ArtifactView> {
     const action = "restore" in patch ? "artifact_restore" : "artifact_update";
-    return this.audit.audited(p, envelope, { action, target_id: id }, async () => ({
-      value: this.atomic(() => this.artifactView(p, this.store.changeArtifact(p, id, patch), ctx)),
-    }));
+    return this.audit.audited(p, envelope, { action, target_id: id }, async () => {
+      const ctx = await this.contexts.live(p);
+      return {
+        value: this.work.atomic(() => {
+          const live = this.ownedArtifact(p, id, "仅视图所有者可修改");
+          if (!("restore" in patch)) {
+            if (live.archived_at) throw kernelErrors.conflict("请先恢复已归档的视图");
+            if (this.frozenOnBoard(live))
+              throw kernelErrors.conflict(
+                "此视图已作为定格快照用于看板，请先在对应看板中移除后再修改",
+              );
+            if (
+              live.visibility === "shared" &&
+              patch.visibility === "private" &&
+              this.store.shownOnLiveBoard(id, { sharedOnly: true })
+            )
+              throw kernelErrors.conflict(
+                "此视图正用于共享看板，不能改为仅自己可见；请先在对应看板中移除",
+              );
+          }
+          return this.artifactView(p, this.store.changeArtifact(p, id, patch), ctx);
+        }),
+      };
+    });
+  }
+
+  private ownedArtifact(p: Principal, id: string, refusal: string): KernelArtifactRecord {
+    const artifact = this.store.getArtifact(p, id);
+    if (artifact.owner_id !== p.userId) throw kernelErrors.forbidden(refusal);
+    return artifact;
   }
 
   /**
@@ -573,16 +444,15 @@ export class ViewService {
 
   /** The caller's own live view, as an in-place upgrade starts from it. */
   requireOwnedArtifact(p: Principal, id: string) {
-    const artifact = this.requireArtifact(p, id);
-    if (artifact.owner_id !== p.userId || artifact.archived_at)
-      throw kernelErrors.forbidden("仅所有者可升级有效视图");
+    const artifact = this.ownedArtifact(p, id, "仅所有者可升级有效视图");
+    if (artifact.archived_at) throw kernelErrors.forbidden("仅所有者可升级有效视图");
     return artifact;
   }
 
-  /** Moves `artifact`'s pins to the run in `payload`, unless it changed since `artifact` was read. */
-  upgradeArtifact(p: Principal, artifact: KernelArtifactRecord, payload: CrystalBoxPayload) {
-    return this.atomic(() => {
-      const live = this.requireArtifact(p, artifact.id);
+  /** Moves `artifact`'s pins to what `card` ran, unless it changed since `artifact` was read. */
+  upgradeArtifact(p: Principal, artifact: KernelArtifactRecord, card: OpenCard) {
+    return this.work.atomic(() => {
+      const live = this.store.getArtifact(p, artifact.id);
       if (live.updated_at !== artifact.updated_at || live.archived_at)
         throw kernelErrors.conflict("视图已变化，请刷新");
       if (this.frozenOnBoard(live))
@@ -592,11 +462,9 @@ export class ViewService {
       return this.upgrade(
         p,
         artifact,
-        payload,
+        card,
         { visibility: artifact.visibility, preset: "dashboard" },
-        false,
-        true,
-        true,
+        { copyOnWrite: false, logic: true, vintage: true },
       );
     });
   }
@@ -606,16 +474,21 @@ export class ViewService {
     artifactId: string,
     envelope: ExecutionEnvelope = {},
   ): Promise<ArtifactView> {
-    const ctx = await this.units.context(principal);
     const entry = { action: "artifact_archive", target_id: artifactId };
-    return this.audit.audited(principal, envelope, entry, async () => ({
-      value: this.atomic(() => {
-        const live = this.requireArtifact(principal, artifactId);
-        if (live.owner_id === principal.userId && !live.archived_at && this.frozenOnBoard(live))
-          throw kernelErrors.conflict("此视图已作为定格快照用于看板，请先在对应看板中移除后再归档");
-        return this.artifactView(principal, this.store.archiveArtifact(principal, artifactId), ctx);
-      }),
-    }));
+    return this.audit.audited(principal, envelope, entry, async () => {
+      const ctx = await this.contexts.live(principal);
+      return {
+        value: this.work.atomic(() => {
+          const live = this.ownedArtifact(principal, artifactId, "只有视图所有者可以归档该视图");
+          if (!live.archived_at && this.frozenOnBoard(live))
+            throw kernelErrors.conflict(
+              "此视图已作为定格快照用于看板，请先在对应看板中移除后再归档",
+            );
+          const archived = this.store.archiveArtifact(principal, artifactId);
+          return this.artifactView(principal, archived, ctx);
+        }),
+      };
+    });
   }
 
   /**
@@ -632,7 +505,7 @@ export class ViewService {
         throw kernelErrors.diagnostics("观察时钟 clock 不合法", error.diagnostics);
       throw error;
     }
-    const ctx = await this.units.context(principal);
+    const ctx = await this.contexts.live(principal);
     const artifact = this.store.getArtifact(principal, input.artifact_id);
     const { logic_pin: logic, vintage_pin: vintage, clock_pin: clockPin } = artifact;
     const latestLogic = input.logic_override
@@ -647,27 +520,8 @@ export class ViewService {
     const pkg = latestVintage
       ? ctx.pkg
       : await this.publications.snapshotForVintage(vintage.publication_version);
-    const registry = this.units.resolverForArtifact(
-      principal,
-      artifact,
-      latestLogic
-        ? ctx.pkg.units
-        : pkg === ctx.pkg
-          ? pkg.units
-          : mergedUnits(pkg.units, ctx.pkg.units),
-    );
-    const historical = pkg !== ctx.pkg;
-    const policy = effectivePolicy(pkg, ctx.pkg);
-    const viewer = historical ? principalToViewer(principal, policy) : ctx.viewer;
-    const runCtx: RequestContext = {
-      pkg,
-      policy,
-      viewer,
-      analysis: historical ? withoutDrilldown(viewer) : ctx.analysis,
-      registry,
-      quarantined: ctx.quarantined,
-      historical,
-    };
+    const runCtx = this.contexts.on(principal, pkg, ctx.pkg, { artifact, latestLogic });
+    const { registry } = runCtx;
     const trialOrFixed =
       trialClock ??
       (relativeClock ? undefined : frozenClock(clockPin.clock_spec, clockPin.resolved_points));
@@ -727,7 +581,7 @@ export class ViewService {
     principal: Principal,
     ids: readonly string[],
   ): Promise<Map<string, ArtifactView>> {
-    const ctx = await this.units.context(principal);
+    const ctx = await this.contexts.live(principal);
     const views = new Map<string, ArtifactView>();
     for (const id of new Set(ids)) {
       const record = this.store.findArtifact(principal, id);
@@ -737,22 +591,11 @@ export class ViewService {
     return views;
   }
 
-  /** Structural diff from the unit one of the caller's runs of an artifact executed to another's. */
-  async diffArtifactRuns(
-    principal: Principal,
-    artifactId: string,
-    baseRunId: string,
-    runId: string,
-  ): Promise<DiffSummary> {
-    const artifact = this.store.getArtifact(principal, artifactId);
+  /** Structural diff from the unit one of the caller's runs executed to another's. */
+  async diffRuns(principal: Principal, baseRunId: string, runId: string): Promise<DiffSummary> {
+    const base = this.store.getRun(principal, baseRunId);
     const pkg = await this.publications.snapshot();
-    const registry = this.units.resolverForArtifact(principal, artifact, pkg.units);
-    return summarizeDiff(
-      diffUnits(
-        this.store.getRun(principal, baseRunId).unit,
-        this.store.getRun(principal, runId).unit,
-        registry,
-      ),
-    );
+    const { registry } = await this.cards.contextOf(principal, base, pkg);
+    return summarizeDiff(diffUnits(base.unit, this.store.getRun(principal, runId).unit, registry));
   }
 }

@@ -13,7 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import type { Principal } from "../src/platform/principal.ts";
-import { KernelService, type KernelServiceOptions } from "../src/kernel/service.ts";
+import { KernelService } from "../src/kernel/service.ts";
+import type { KernelServiceOptions } from "../src/kernel/inputs.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
 
@@ -392,7 +393,7 @@ export async function defineAndQuery(
   clock: string,
   group_by?: string[],
 ) {
-  const metric = await service.units.defineMetric(principal, definition);
+  const metric = await service.metrics.defineMetric(principal, definition);
   if (!metric.ok) return metric;
   return service.queries.runAlgebraicQuery(principal, {
     metrics: [{ id: metric.metric_id, version: metric.version }],
@@ -526,7 +527,7 @@ export async function withKernel(
   fn: (fx: KernelFixture) => Promise<void>,
   options: Pick<
     KernelServiceOptions,
-    "maxResultRows" | "queryTimeoutMs" | "maxConcurrentQueries" | "maxQueuedQueries"
+    "maxResultRows" | "runTtlMs" | "queryTimeoutMs" | "maxConcurrentQueries" | "maxQueuedQueries"
   > = {},
 ): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "pa-kernel-runtime-"));

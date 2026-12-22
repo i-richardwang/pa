@@ -300,10 +300,19 @@ export function coerceSafeScalar(value: unknown, scalar?: ScalarType): Scalar {
 
 class ResultTooLargeError extends Error {
   constructor(readonly maxRows: number) {
-    super(`结果超过 ${maxRows} 行上限`);
+    super("Result exceeds the row limit");
     this.name = "ResultTooLargeError";
   }
 }
+
+/** How a result of more than `maxRows` rows is refused, whether it is executing or already stored. */
+export const resultTooLarge = (nodeId: string, maxRows: number): KernelDiagnostic =>
+  diagnostic(
+    "RESULT_TOO_LARGE",
+    nodeId,
+    `结果超过 ${maxRows} 行上限`,
+    "请增加筛选条件、减少分组维度，或用 limit 收窄结果后重试",
+  );
 
 async function readRows(
   conn: DuckDBConnection,
@@ -426,17 +435,7 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
         ],
       };
     if (error instanceof ResultTooLargeError)
-      return {
-        ok: false,
-        diagnostics: [
-          diagnostic(
-            "RESULT_TOO_LARGE",
-            checked.output.node.id,
-            error.message,
-            "请增加筛选条件、减少分组维度，或用 limit 收窄结果后重试",
-          ),
-        ],
-      };
+      return { ok: false, diagnostics: [resultTooLarge(checked.output.node.id, error.maxRows)] };
     throw error;
   } finally {
     signal?.removeEventListener("abort", interrupt);

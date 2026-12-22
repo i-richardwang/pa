@@ -41,8 +41,8 @@ export async function openRuntime(config: Config = readConfig()) {
     });
     kernel = live;
 
-    const governance = live.units.governance();
-    const platforms = createPlatformServices(db, governance, accounts);
+    const governance = live.catalog.governance();
+    const platforms = createPlatformServices(db, governance, accounts, live.audit);
     const boards = new KernelBoardService({ db, kernel: live });
     return {
       db,
@@ -55,7 +55,7 @@ export async function openRuntime(config: Config = readConfig()) {
             surface: sharedToolSurface({ kernel: live, boards, terms: platforms.terms }),
             provider: createOpenAiCompatibleProvider(config.agent),
             db,
-            agentContext: (p) => live.agentContext(p),
+            agentContext: (p) => live.cards.agentContext(p),
             maxSteps: config.agent.maxSteps,
           })
         : undefined,

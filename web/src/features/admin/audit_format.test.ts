@@ -72,3 +72,24 @@ test("审计导出每条记录一行，动作、敏感域与错误码使用控�
   expect(auditActionLabel("board_clone_freeze")).toBe("另存定稿汇报");
   expect(auditActionLabel("artifact_drift")).toBe("比对视图漂移");
 });
+
+test("账号、密钥、看板卡片与审计导出动作都有各不相同的中文名称", () => {
+  const actions = [
+    "list_dimension_values",
+    "board_tile_run",
+    "board_tile_drift",
+    "board_tile_upgrade",
+    "user_create",
+    "user_auth_update",
+    "user_password_reset",
+    "user_ban",
+    "user_unban",
+    "api_key_create",
+    "api_key_revoke",
+    "audit_export",
+  ];
+  const labels = actions.map(auditActionLabel);
+  for (const label of labels) expect(label).toMatch(/\p{Script=Han}/u);
+  expect(new Set(labels).size).toBe(actions.length);
+  expect(auditActionLabel("unlisted_action")).toBe("unlisted_action");
+});

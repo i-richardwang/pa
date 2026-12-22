@@ -5,7 +5,7 @@ import {
   type KernelDiagnostic,
 } from "@pa/kernel";
 import { z } from "zod";
-import { PlatformError } from "../platform/errors.ts";
+import { codeOfStatus, PlatformError } from "../platform/errors.ts";
 
 export type KernelErrorCode =
   | "VALIDATION_ERROR"
@@ -165,21 +165,21 @@ export function describeKernelError(error: unknown): DescribedKernelError {
     };
   if (error instanceof PlatformError && [401, 403].includes(error.status))
     return {
-      code: error.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+      code: codeOfStatus(error.status),
       disposition: "stop_and_explain",
       next_action: STOP_ACTION,
       message: error.message,
     };
   if (error instanceof PlatformError && [429, 503].includes(error.status))
     return {
-      code: error.status === 429 ? "TOO_MANY_REQUESTS" : "SERVICE_UNAVAILABLE",
+      code: codeOfStatus(error.status),
       disposition: "retry_later",
       next_action: RETRY_LATER_ACTION,
       message: error.message,
     };
   if (error instanceof PlatformError)
     return {
-      code: error.status === 404 ? "NOT_FOUND" : "REQUEST_FAILED",
+      code: codeOfStatus(error.status),
       disposition: "retry_with_fix",
       next_action:
         error.status === 404

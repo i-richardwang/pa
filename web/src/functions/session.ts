@@ -15,7 +15,7 @@ export const getSessionFn = createServerFn({ method: "GET" })
       throw error;
     });
     const domains = principal
-      ? kernel.units
+      ? kernel.catalog
           .governance()
           .sensitiveDomains()
           .filter((d) => principal.sensitiveScopes.includes(d.id))

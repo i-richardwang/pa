@@ -20,7 +20,9 @@
 
 ## 执行边界
 
-[KernelService](../server/src/kernel/service.ts) 只做装配，调用方直接使用它公开的域服务：`publications`、`units`、`queries`、`views`、`drilldown` 与 `audit`。看板服务处理布局、视口、定稿与漂移升级。
+[KernelService](../server/src/kernel/service.ts) 只做装配，调用方直接使用它公开的域服务：`publications`、`catalog`、`metrics`、`cards`、`queries`、`views`、`drilldown` 与 `audit`。看板服务处理布局、视口、定稿与漂移升级。
+
+一张结果卡的展示、另存、重跑、下钻、取值、对比与导出都先经 [CardAccess](../server/src/kernel/card_access.ts) 打开。它按当前账号权限与治理政策重新判定这次运行，不通过即统一拒绝。
 
 内核源码分为两个目录。[protocol](../packages/kernel/src/protocol) 是线上合同，只依赖自身与 zod，浏览器经 `@pa/kernel/protocol` 使用。[engine](../packages/kernel/src/engine) 承载类型检查、编译、执行与治理，DuckDB、文件系统和 SQLite 留在服务端。线上的 `ViewSpec` 描述一次视图请求，引擎内的 `ViewDefinition` 是语义包声明并经校验的视图。
 
