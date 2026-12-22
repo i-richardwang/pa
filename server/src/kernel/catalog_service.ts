@@ -122,23 +122,41 @@ function termsFor(deps: CatalogDeps, query?: string) {
     t.name,
     ...t.aliases,
     t.definition,
+    t.context ?? undefined,
     ...t.members,
-  ]).map(({ name, aliases, definition, members }) => ({ name, aliases, definition, members }));
+  ]).map(({ name, aliases, definition, context, members }) => ({
+    name,
+    aliases,
+    definition,
+    ...(context && { context }),
+    members,
+  }));
 }
+
+const DESCRIPTION_CAP = 160;
+/** A description as a listing shows it; `inspect` returns it whole. */
+const brief = (description: string) =>
+  description.length > DESCRIPTION_CAP ? `${description.slice(0, DESCRIPTION_CAP)}…` : description;
+
 function metricIndexItem({
   id,
   version,
   title,
   domain,
+  description,
   primary_measure,
   params,
-}: Pick<WorkspaceUnit, "id" | "version" | "title" | "domain" | "primary_measure" | "params">) {
+}: Pick<
+  WorkspaceUnit,
+  "id" | "version" | "title" | "domain" | "description" | "primary_measure" | "params"
+>) {
   const names = params.filter((p) => p.type !== "dimensions").map((p) => p.name);
   return {
     id,
     version,
     title,
     domain,
+    ...(description && { description: brief(description) }),
     primary_measure: primary_measure === id ? undefined : primary_measure,
     supports_group_by: params.some((p) => p.type === "dimensions"),
     ...(names.length && { params: names }),
@@ -235,15 +253,12 @@ export class CatalogService {
       ...metricIndexItem(u),
       status: u.status,
     }));
+    // Published content leads and the caller's own follows, so equal grants share a prompt prefix.
     return {
       ...(include_guide && { guide: buildExploreGuide() }),
       publication_version,
       published_at,
       watermarks,
-      viewer: {
-        ...viewer,
-        visibility_note: "仅列可见项。缺项请核对权限或接入情况，勿推断未上传或要求上传。",
-      },
       official_views: select(
         workspace.official_views,
         (v) => v.metrics.map((m) => m.unit_id),
@@ -256,7 +271,6 @@ export class CatalogService {
         default_group_by: group_by,
       })),
       metrics: select(workspace.certified_units, metricKeys, true).map(metricIndexItem),
-      ...(personal_metrics.length && { personal_metrics }),
       sources: select(workspace.sources, (s) => s.columns.flatMap((c) => [c.name, c.title])).map(
         ({ id, title, role, privacy_tier }) => ({
           id,
@@ -265,6 +279,12 @@ export class CatalogService {
           privacy_tier,
         }),
       ),
+      ...(terms.length && { terms }),
+      viewer: {
+        ...viewer,
+        visibility_note: "仅列可见项。缺项请核对权限或接入情况，勿推断未上传或要求上传。",
+      },
+      ...(personal_metrics.length && { personal_metrics }),
       saved_views: select(workspace.artifacts).map(
         ({ id, title, visibility, logic_pin: l, vintage_pin: v, clock_pin: c, drift }) => ({
           id,
@@ -289,7 +309,6 @@ export class CatalogService {
           }),
         ),
       }),
-      ...(terms.length && { terms }),
     };
   }
 

@@ -8,7 +8,7 @@ import {
   ParamDefSchema,
   type ParamDef,
 } from "./schema_primitives.ts";
-import { ViewSpecSchema, type ViewSpec } from "./view_spec.ts";
+import { versionLabel, ViewSpecSchema, type ViewSpec } from "./view_spec.ts";
 import { z } from "zod";
 import { HybridUnitSchema } from "./hybrid_shape.ts";
 import { DiffSummarySchema, type DiffSummary } from "./diff.ts";
@@ -109,12 +109,12 @@ export function agentHandoffPrompt(handoff: CrystalAgentHandoff): string {
   const params = Object.keys(handoff.params).length ? JSON.stringify(handoff.params) : "无";
   return [
     "请基于这张 PA 分析卡片继续调整分析结构：",
-    `- 卡片：《${handoff.title}》（${TRUST_BADGE_LABEL[handoff.trust_badge]} · ${handoff.unit_id} v${handoff.unit_version}）`,
+    `- 卡片：《${handoff.title}》（${TRUST_BADGE_LABEL[handoff.trust_badge]} · ${handoff.unit_id} ${versionLabel({ unit_id: handoff.unit_id, version: handoff.unit_version })}）`,
     `- run_id：${handoff.run_id}`,
     `- 观察时钟：${JSON.stringify(handoff.clock)}`,
     ...(handoff.org_scope ? [`- 组织范围 org_scope：${JSON.stringify(handoff.org_scope)}`] : []),
     `- 参数：${params}`,
-    "切片、分组、趋势或对比请用 query，从上述 run_id 继续。若需改变指标计算结构，请先用 define_metric 定义指标，再用 query 运行。若我尚未说明具体调整，请先向我确认。",
+    "切片、分组、趋势或对比请用 query，从上述 run_id 继续。若需改变指标计算结构，请用 query 的 recipe 提交配方；需要命名留存时，先用 define_metric 定义指标，再用 query 运行。若我尚未说明具体调整，请先向我确认。",
   ].join("\n");
 }
 

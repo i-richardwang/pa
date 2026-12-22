@@ -6,6 +6,7 @@ import {
   assistantTurn,
   crystallizeAssistPrompt,
   cardLaunch,
+  certifiable,
   inheritableOrgScope,
   studioTarget,
   targetKey,
@@ -214,6 +215,18 @@ describe("studio_model", () => {
         { trust_badge: "draft", meta: { clock_points: [] } },
       ).label,
     ).toBe("动态追踪");
+  });
+
+  test("certifiable 只放行具名的非官方指标，临时配方须先保存命名", () => {
+    const shown = (trust_badge: typeof payload.trust_badge, unit_id: string) =>
+      certifiable({
+        ...payload,
+        trust_badge,
+        view_spec: { ...payload.view_spec, metrics: [{ unit_id }] },
+      });
+    expect(shown("draft", "m_0a1b2c3d")).toBe(true);
+    expect(shown("derived", "metric_0a1b2c3d")).toBe(false);
+    expect(shown("certified", "active_headcount")).toBe(false);
   });
 
   test("crystallizeAssistPrompt 交代目标指标与需要补齐的认证字段", () => {

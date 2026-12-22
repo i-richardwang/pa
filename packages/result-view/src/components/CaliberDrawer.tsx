@@ -1,8 +1,12 @@
 import { TRUST } from "./trust.ts";
-import type { CaliberCard, CaliberFormulaRef } from "@pa/kernel/protocol";
+import {
+  type CaliberCard,
+  type CaliberFormulaRef,
+  type CrystalBoxPayload,
+  versionLabel,
+} from "@pa/kernel/protocol";
 import { ChevronDown } from "lucide-react";
 import { useId, useMemo, useState } from "react";
-import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import { pill } from "./control_kit.tsx";
 
 function caliberMeta(item: { source?: string; time_window?: string; org_context?: string }) {
@@ -29,7 +33,7 @@ function FormulaRef({ item }: { item: CaliberFormulaRef }) {
       {open && (
         <div id={id} className="mt-1 space-y-1 border-trans-10 border-l pl-3">
           <p className="text-primary">
-            <span className="mr-1.5 font-mono text-2xs text-secondary">v{item.version}</span>
+            <span className="mr-1.5 font-mono text-2xs text-secondary">{versionLabel(item)}</span>
             {item.summary}
           </p>
           {meta && <p className="text-2xs text-secondary">{meta}</p>}

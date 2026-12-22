@@ -9,6 +9,7 @@ import {
   type KernelRow,
 } from "@pa/kernel";
 import type { Principal } from "../src/platform/principal.ts";
+import { KernelBoardService } from "../src/kernel/boards.ts";
 import { crystalCsv, csvFilename } from "../src/kernel/card_actions.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { serveKernelMcp, signWidgetToken } from "../src/kernel/mcp.ts";
@@ -147,6 +148,50 @@ test("the tool surface keeps app-only card tools out of every model-visible list
       steps: [byDepartment.steps[0], { ...byDepartment.steps[1], by: ["perf_rating"] }],
     });
     assert.ok(!blocked.ok && blocked.error.disposition === "stop_and_explain");
+  }));
+
+test("a tool's effects classify each of its calls and give MCP its annotations", () =>
+  withKernel(async ({ service, db }) => {
+    const boards = new KernelBoardService({ kernel: service, db });
+    const surface = createKernelToolSurface({ kernel: service, boards });
+    const tools = [...surface.modelToolsFor(admin), ...surface.appTools];
+    const read = ["read"];
+    assert.deepEqual(Object.fromEntries(tools.map((t) => [t.name, t.effects])), {
+      catalog: read,
+      lookup: read,
+      query: read,
+      define_metric: ["mutate"],
+      certify_metric: ["mutate"],
+      save_view: ["mutate", "destructive"],
+      board: ["mutate", "destructive"],
+      rerun_card: read,
+      compare_baseline: read,
+      list_dimension_values: read,
+      export_csv: read,
+    });
+    for (const { name, effects, annotations, classifyEffect } of tools) {
+      const readOnly = !effects.includes("mutate");
+      assert.deepEqual(
+        annotations,
+        {
+          readOnlyHint: readOnly,
+          idempotentHint: readOnly,
+          destructiveHint: effects.includes("destructive"),
+          openWorldHint: false,
+        },
+        name,
+      );
+      // An input no schema admits counts as the gravest thing the tool can do.
+      assert.equal(classifyEffect(null), effects.at(-1), name);
+    }
+    const classify = (name: string, input: unknown) =>
+      tools.find((t) => t.name === name)!.classifyEffect(input);
+    assert.equal(classify("save_view", { run_id: "r" }), "mutate");
+    assert.equal(classify("save_view", { action: "archive", view_id: "v" }), "destructive");
+    assert.equal(classify("board", { action: "create", title: "看板" }), "mutate");
+    assert.equal(classify("board", { action: "freeze_report", board_id: "b" }), "mutate");
+    assert.equal(classify("board", { action: "archive", board_id: "b" }), "destructive");
+    assert.equal(classify("board", { action: "add_tile", board_id: "b" }), "destructive");
   }));
 
 test("rerunCard edits params and expands a point into a range under live governance", () =>

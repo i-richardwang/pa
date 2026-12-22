@@ -1017,7 +1017,10 @@ test("clock helpers are browser-safe and the exploration guide stays server-side
   const guide = buildExploreGuide();
   const [syntax, axioms] = guide.split(INSTRUCTION_LAYER_HEADINGS[1]);
   assert.ok(syntax?.startsWith(INSTRUCTION_LAYER_HEADINGS[0]));
-  assert.match(syntax!, /catalog.*unfold.*保留未改动步骤的 `id`.*define_metric.*based_on.*Diff/);
+  assert.match(
+    syntax!,
+    /catalog.*unfold.*保留未改动步骤的 `id`.*query\({ recipe }\).*define_metric.*based_on.*Diff/,
+  );
   for (const name of [
     "13 个可编写算子",
     "at(clock)",
@@ -1036,7 +1039,7 @@ test("clock helpers are browser-safe and the exploration guide stays server-side
   assert.doesNotMatch(guide, /Layer 3|fork|patches|insert_filter|insert_derive|analyze/);
 });
 
-test("handoff routes slicing and comparisons to query and structural changes through define_metric", () => {
+test("handoff routes slicing, comparisons and trial calculations to query and named ones through define_metric", () => {
   const prompt = protocol.agentHandoffPrompt({
     run_id: "run_42",
     title: "分析",
@@ -1047,6 +1050,6 @@ test("handoff routes slicing and comparisons to query and structural changes thr
     params: {},
   });
   assert.match(prompt, /run_42/);
-  assert.match(prompt, /切片.*趋势.*对比.*query.*define_metric.*query/);
+  assert.match(prompt, /切片.*趋势.*对比.*query.*recipe.*define_metric.*query/);
   assert.doesNotMatch(prompt, /analyze|fork|compose/);
 });

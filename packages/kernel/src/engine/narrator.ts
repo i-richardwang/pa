@@ -16,6 +16,7 @@ import type { HorizonGuard, TimeBinding, TimeExpr } from "./temporal.ts";
 import { CLOCK_LABEL } from "./expr_check.ts";
 import type { CheckedGraph, CheckedNode } from "./check_context.ts";
 import { own, type ExecutionMeta, type NarrativeReport } from "../protocol/types.ts";
+import { versionLabel } from "../protocol/view_spec.ts";
 import type { RelationType } from "./types.ts";
 import {
   expertVoice,
@@ -288,7 +289,7 @@ export function narrateGraph(
     const origin = c.origin;
     if (origin && origin.call_id !== currentCall) {
       steps.push(
-        `调用${origin.status === "certified" ? "官方认证" : ""}口径《${origin.title} v${origin.version}》${argText(origin.args)}：`,
+        `调用${origin.status === "certified" ? "官方认证" : ""}口径《${origin.title} ${versionLabel(origin)}》${argText(origin.args)}：`,
       );
     }
     currentCall = origin?.call_id;

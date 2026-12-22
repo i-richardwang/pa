@@ -1,33 +1,84 @@
+import { createHash } from "node:crypto";
 import {
+  type AnalysisUnit,
   compileMetricRevision,
   DomainSchema,
+  IdentSchema,
+  isSyntheticMetricId,
   unwrapJsonInput,
-  IDENT_RE,
-  type AnalysisUnit,
 } from "@pa/kernel";
+import { canonical } from "@pa/kernel/protocol";
 import { z } from "zod";
 import { compactDiff } from "./agent_format.ts";
 import { readable, rejectArchivedMetric, requireMetric } from "./discovery.ts";
+import { recipeInput } from "./inputs.ts";
 import type { RequestContext } from "./request_context.ts";
 import { WHOLE_GRANT } from "./viewer_adapter.ts";
-const ident = z.string().regex(IDENT_RE);
-const list = z.union([z.array(z.record(z.string(), z.unknown())), z.string()]);
+
+const { title, steps, output, params, based_on, primary_measure } = recipeInput.shape;
 export const defineInput = z.strictObject({
-  metric_id: ident.optional().describe("已有个人指标 ID 表示修订，否则作为新 ID 前缀"),
-  title: z.string().trim().min(1).max(200),
+  metric_id: IdentSchema.refine(
+    (id) => !isSyntheticMetricId(id),
+    "metric_ 加 8 位十六进制是临时配方的标识，请使用业务指标标识",
+  )
+    .optional()
+    .describe("已有个人指标 ID 表示修订，否则作为新 ID 前缀"),
+  title,
   domain: DomainSchema.optional(),
-  primary_measure: ident.optional(),
+  primary_measure,
   description: z.string().max(2000).optional(),
-  based_on: z
-    .strictObject({ unit_id: ident, version: z.string().optional() })
+  based_on: based_on
+    .unwrap()
     .nullable()
     .optional()
     .describe("省略时延续已有派生血缘，null 解除派生"),
-  steps: list,
-  output: ident.optional(),
-  params: list.optional(),
-  sample_params: z.record(ident, z.unknown()).optional(),
+  steps,
+  output,
+  params: params.unwrap().optional(),
+  sample_params: z.record(IdentSchema, z.unknown()).optional(),
 });
+
+type Revision = Parameters<typeof compileMetricRevision>;
+
+/** Compiles a submitted definition against everything its author may use in one. */
+function compileFor(
+  ctx: RequestContext,
+  input: Revision[0],
+  lineage: Pick<Revision[1], "prev" | "parent">,
+) {
+  const compiled = compileMetricRevision(input, {
+    ...lineage,
+    registry: ctx.registry,
+    catalog: ctx.pkg.catalog,
+    policy: ctx.policy,
+    viewer: ctx.analysisFor(WHOLE_GRANT),
+    manifest: ctx.pkg.manifest,
+  });
+  for (const node of compiled.unit.nodes)
+    if (node.op === "call") rejectArchivedMetric(ctx, node.unit_id);
+  return compiled;
+}
+
+/**
+ * Compiles a recipe nobody named. Its id is derived from everything else the unit holds, so equal
+ * recipes share one; `args` are the values this query gives its parameters.
+ */
+export function compileRecipe(
+  ctx: RequestContext,
+  { based_on, ...recipe }: z.output<typeof recipeInput>,
+  args?: Record<string, unknown>,
+): AnalysisUnit {
+  const parent = based_on && requireMetric(ctx, based_on.unit_id, based_on.version);
+  const { unit } = compileFor(
+    ctx,
+    // A reserved id: whatever the recipe calls, it cannot be calling itself.
+    { ...recipe, id: "metric_00000000", version: "draft", sample_params: args },
+    { parent },
+  );
+  const { id: _, ...content } = unit;
+  const hash = createHash("sha256").update(canonical(content)).digest("hex");
+  return { ...unit, id: `metric_${hash.slice(0, 8)}` };
+}
 
 export function compileMetric(
   ctx: RequestContext,
@@ -46,19 +97,11 @@ export function compileMetric(
     const original = ctx.registry.resolve(parent_id, parent_version);
     if (original?.status === "certified" && readable(ctx, original)) parent = original;
   }
-  const { unit, columns, caliber, diff } = compileMetricRevision(
+  const { unit, columns, caliber, diff } = compileFor(
+    ctx,
     { ...input, ...target },
-    {
-      prev,
-      parent,
-      registry: ctx.registry,
-      catalog: ctx.pkg.catalog,
-      policy: ctx.policy,
-      viewer: ctx.analysisFor(WHOLE_GRANT),
-      manifest: ctx.pkg.manifest,
-    },
+    { prev, parent },
   );
-  for (const node of unit.nodes) if (node.op === "call") rejectArchivedMetric(ctx, node.unit_id);
   const { id, version, status, title, domain, primary_measure } = unit;
   return {
     unit,

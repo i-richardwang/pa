@@ -36,7 +36,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     try {
       assert.deepEqual(
         await migrateDatabase(db),
-        Array.from({ length: 16 }, (_, i) => i + 1),
+        Array.from({ length: 17 }, (_, i) => i + 1),
       );
       db.exec(
         "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','analyst','[]')",
@@ -55,10 +55,10 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
       await writeFile(
-        join(migrations, "0017_fixture.sql"),
+        join(migrations, "0018_fixture.sql"),
         "CREATE INDEX user_role ON user_authorization(role);",
       );
-      assert.deepEqual(await migrateDatabase(db, migrations), [17]);
+      assert.deepEqual(await migrateDatabase(db, migrations), [18]);
       assert.equal(
         (
           db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='analyst'").get() as {
@@ -68,7 +68,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         1,
       );
       await writeFile(
-        join(migrations, "0018_fixture.sql"),
+        join(migrations, "0019_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
       );
       await assert.rejects(migrateDatabase(db, migrations));
@@ -76,7 +76,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
         0,
       );
-      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 17);
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 18);
     } finally {
       db.close();
     }
@@ -430,7 +430,7 @@ test("0016 leaves only self-proving rows: leaf department grants, views that car
         INSERT INTO kernel_audit_log(user_id,action,run_id,outcome) VALUES('u','query','no_view','ok');
       `);
 
-      assert.deepEqual(await migrateDatabase(db), [16]);
+      assert.deepEqual(await migrateDatabase(db, await migrationsThrough(dir, 16)), [16]);
       const all = (sql: string) =>
         (db.prepare(sql).all() as Record<string, string | number | null>[]).map((row) => ({
           ...row,
@@ -563,7 +563,7 @@ test("0016 writes no audit row when no grant needed rewriting", () =>
       db.exec(
         `INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('leaves','viewer','{"kind":"scoped","department_ids":["z","a"]}')`,
       );
-      assert.deepEqual(await migrateDatabase(db), [16]);
+      assert.deepEqual(await migrateDatabase(db, await migrationsThrough(dir, 16)), [16]);
       assert.deepEqual(db.prepare("SELECT id FROM kernel_audit_log").all(), []);
       assert.deepEqual(
         JSON.parse(

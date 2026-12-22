@@ -321,6 +321,7 @@ test("open mode serves the kernel tools and Crystal widget over Streamable HTTP 
       assert.match(tool.title, /\p{Script=Han}/u, tool.name);
       assert.deepEqual(tool._meta.securitySchemes, [{ type: "noauth" }], tool.name);
       assert.equal(tool.annotations.openWorldHint, false, tool.name);
+      if (APP_TOOLS.includes(tool.name)) assert.equal(tool.annotations.readOnlyHint, true);
       if (APP_TOOLS.includes(tool.name)) assert.deepEqual(tool._meta.ui.visibility, ["app"]);
     }
 

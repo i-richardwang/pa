@@ -388,7 +388,7 @@ test(
       assert.deepEqual(cohort?.params, ["hire_year"]);
       assert.ok(!("params" in map.metrics.find((m) => m.id === "active_headcount")!));
       const bytes = Buffer.byteLength(JSON.stringify(map));
-      assert.ok(bytes < 8000, String(bytes));
+      assert.ok(bytes < 10_000, String(bytes));
 
       // 1. Workspace discovery scopes sensitivity and PII
       const adminWs = await service.catalog.discoverWorkspace(ADMIN, {

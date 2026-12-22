@@ -71,6 +71,7 @@ import {
   runIdInput,
   type UpgradeTarget,
 } from "./inputs.ts";
+import { compileRecipe } from "./metric_definition.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import {
   baselineView,
@@ -84,11 +85,11 @@ import {
   viewDerivedDiff,
 } from "./query.ts";
 import type { KernelArtifactRecord } from "./records.ts";
-import type { RequestContext, RequestContexts } from "./request_context.ts";
+import { type RequestContext, type RequestContexts, recipeOf } from "./request_context.ts";
 import { type KernelStore, PAYLOAD_FORMAT_VERSION } from "./store.ts";
 import type { ViewService } from "./view_service.ts";
 import { policyForViewer, type ViewScope } from "./viewer_adapter.ts";
-import { executionDigest, prepareView, viewSummary, visibleView } from "./views.ts";
+import { executionDigest, newViewId, prepareView, viewSummary, visibleView } from "./views.ts";
 
 function paramsFrom(raw: unknown): Record<string, unknown> | undefined {
   if (raw === undefined) return undefined;
@@ -183,7 +184,7 @@ export class QueryExecutionService {
     envelope: ExecutionEnvelope,
   ): Promise<Audited<QueryResult>> {
     const input = queryInput.parse(unwrapJsonInput(raw, "input"));
-    const { from, present: _, ...overrides } = input;
+    const { from, recipe: submitted, present: _, ...overrides } = input;
     const { hostContext, ...queryOptions } = options ?? {};
     const ctx = await this.contexts.live(principal);
     const described = (payload: CrystalBoxPayload) =>
@@ -221,6 +222,17 @@ export class QueryExecutionService {
     const official = preset ? { ...viewSummary(preset), space: "official" as const } : undefined;
     const resolve = async (latest: boolean) => {
       if (saved) return this.resolveSaved(principal, saved, latest);
+      if (submitted) {
+        const recipe = compileRecipe(ctx, submitted, queryOptions.params);
+        const { id: unit_id, title } = recipe;
+        const view: ViewSpec = {
+          id: newViewId(),
+          title,
+          space: "personal",
+          metrics: [{ unit_id }],
+        };
+        return { ctx: this.contexts.on(principal, ctx.pkg, ctx.pkg, { recipe }), view };
+      }
       if (prior) {
         const allowHistorical = !!queryOptions.rerun && !latest;
         return {
@@ -361,8 +373,8 @@ export class QueryExecutionService {
 
   /**
    * Identity of a run as a value: equal keys promise equal payloads, so the key covers everything a
-   * payload is computed from, the view's `org_scope` included. The id of a view nobody named is
-   * random and stays out.
+   * payload is computed from, the view's `org_scope` and an unnamed recipe in full included. The
+   * id of a view nobody named is random and stays out.
    */
   private contentKey(
     ctx: RequestContext,
@@ -382,6 +394,7 @@ export class QueryExecutionService {
           ctx.artifactId ?? null,
           checked.params,
           checked.suppression,
+          recipeOf(ctx, view) ?? null,
           { ...view, id: isSyntheticViewId(view.id) ? null : view.id },
         ]),
       )
@@ -512,6 +525,7 @@ export class QueryExecutionService {
       view_spec,
       trust_badge: payload.trust_badge,
       unit,
+      recipe: recipeOf(ctx, view_spec),
       clock,
       params: result.checked.params,
       publication_version: manifest.vintage,

@@ -57,7 +57,7 @@ export function transformFrame(
   implicit?: readonly string[],
 ): QueryFrame {
   const metrics = (patch.metrics ?? base?.metrics)?.map((ref) => ({ ...ref }));
-  if (!metrics?.length) invalid("请指定 from 或 metrics");
+  if (!metrics?.length) invalid("请指定 from、metrics 或 recipe");
   const { group_by, ...edits } = patch.param_edits ?? {};
   const group =
     patch.group_by ?? (group_by === undefined ? undefined : unwrapJsonInput(group_by, "group_by"));

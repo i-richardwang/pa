@@ -56,11 +56,12 @@ export class CardAccess {
 
   /**
    * The context `principal` reads `run`'s view in: the run's own publication when
-   * `allowHistorical`, else the live one, with the units of the shared view the run came from.
+   * `allowHistorical`, else the live one, with the units of the shared view the run came from or
+   * the recipe it computed.
    */
   async contextOf(
     principal: Principal,
-    run: Pick<KernelRunRecord, "publication_version" | "governance">,
+    run: Pick<KernelRunRecord, "publication_version" | "governance" | "recipe">,
     current: KernelPackage,
     { allowHistorical = true, fallbackToCurrent = false } = {},
   ): Promise<RequestContext> {
@@ -70,7 +71,7 @@ export class CardAccess {
       ? await this.publicationOf(run.publication_version, current, fallbackToCurrent)
       : current;
     return {
-      ...this.contexts.on(principal, pkg, current, { artifact }),
+      ...this.contexts.on(principal, pkg, current, { artifact, recipe: run.recipe }),
       ...(artifactId && { artifactId }),
     };
   }

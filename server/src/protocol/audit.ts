@@ -1,9 +1,10 @@
-import type { Scalar, ViewSpec } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload, Scalar, ViewSpec } from "@pa/kernel/protocol";
 
 /**
  * A view as an audit entry keeps it: what was asked, resolved far enough to be read without the run
- * it produced. Never result rows, narrative, titles or a viewer. A view refused before it composed
- * keeps what had resolved: a metric may lack its version, and the view its `logic_digest`.
+ * it produced. Never result rows, narrative or a viewer, and no title but those a `recipe` spells
+ * out. A view refused before it composed keeps what had resolved: a metric may lack its version,
+ * and the view its `logic_digest`.
  */
 export interface AuditedView {
   /** Each metric at the version it resolved to. */
@@ -21,6 +22,8 @@ export interface AuditedView {
   /** The observation points the clock resolved to, `latest` included. */
   clock_points: string[];
   params: Record<string, unknown>;
+  /** The whole definition of a metric nobody named, which no unit table can look up later. */
+  recipe?: CrystalBoxPayload["hybrid_unit"];
   logic_digest?: string;
 }
 

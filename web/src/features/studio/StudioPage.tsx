@@ -41,6 +41,7 @@ import { QuickLauncher } from "./QuickLauncher";
 import { SaveArtifactDialog } from "./SaveArtifactDialog";
 import {
   cardLaunch,
+  certifiable,
   crystallizeAssistPrompt,
   inheritableOrgScope,
   resolvedPinsBadge,
@@ -400,9 +401,7 @@ export function StudioPage({
                     })
             }
             onCrystallize={
-              isAdmin && current.card.trust_badge !== "certified"
-                ? () => setDialog("crystallize")
-                : undefined
+              isAdmin && certifiable(current.card) ? () => setDialog("crystallize") : undefined
             }
             onPayloadChange={(next) => record({ card: next, pins: current.pins }, current.lineage)}
             onPinToBoard={() => setDialog("board")}

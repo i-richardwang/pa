@@ -96,6 +96,8 @@ export function useSaveArtifactMutation() {
     mutationFn: (input: SaveArtifactInput) => saveArtifactFn({ data: input }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.artifacts.all });
+      // Saving the card of an unnamed recipe registers it as a personal metric.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.personalMetrics });
     },
   });
 }

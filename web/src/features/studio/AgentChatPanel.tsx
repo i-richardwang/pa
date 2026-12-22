@@ -522,7 +522,7 @@ function ChatTurnView({
           <span>{turn.text}</span>
         </div>
       ) : turn.text ? (
-        <TextMarkdown className="text-xs leading-6" md={turn.text} />
+        <TextMarkdown allowExternalLinks={false} className="text-xs leading-6" md={turn.text} />
       ) : null}
       {turn.cards.map((card) =>
         card.payload ? (

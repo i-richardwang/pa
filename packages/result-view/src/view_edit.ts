@@ -3,6 +3,7 @@ import {
   type CrystalDimensionOption,
   describeFilter,
   type FilterValue,
+  isSyntheticMetricId,
   isValidIsoDate,
   type KernelOrgDirectoryView,
   type OutputColumn,
@@ -49,7 +50,8 @@ export function columnTitle(
 
 /**
  * Name of a metric of the view: the catalog's, else what the card itself calls it. Its caliber keys
- * a metric by output column, and a card of one metric carries that metric's title.
+ * a metric by output column, and a card of one metric carries that metric's title. A recipe nobody
+ * named has no name to show beside other metrics.
  */
 export function metricTitle(
   ref: ViewMetricRef,
@@ -61,7 +63,11 @@ export function metricTitle(
   return (
     available.find((m) => m.id === ref.unit_id)?.title ??
     payload.narrative.caliber.metrics.find((m) => m.key === column)?.title ??
-    (metrics.length === 1 && metrics[0]?.unit_id === ref.unit_id ? payload.title : ref.unit_id)
+    (metrics.length === 1 && metrics[0]?.unit_id === ref.unit_id
+      ? payload.title
+      : isSyntheticMetricId(ref.unit_id)
+        ? "临时配方"
+        : ref.unit_id)
   );
 }
 

@@ -1,4 +1,9 @@
-import type { CrystalBoxPayload, KernelOrgDirectoryView, ViewSpec } from "@pa/kernel/protocol";
+import {
+  type CrystalBoxPayload,
+  isSyntheticMetricId,
+  type KernelOrgDirectoryView,
+  type ViewSpec,
+} from "@pa/kernel/protocol";
 import {
   type AgentEvent,
   type AgentSessionView,
@@ -206,6 +211,10 @@ export function turnsFromSession(session: AgentSessionView): ChatTurn[] {
     redacted: Boolean(turn.redacted),
   }));
 }
+
+/** Whether a card may be offered for certification: an unnamed recipe is saved, and so named, first. */
+export const certifiable = ({ trust_badge, view_spec }: CrystalBoxPayload): boolean =>
+  trust_badge !== "certified" && !view_spec.metrics.some((m) => isSyntheticMetricId(m.unit_id));
 
 export function crystallizeAssistPrompt(payload: CrystalBoxPayload): string {
   return [

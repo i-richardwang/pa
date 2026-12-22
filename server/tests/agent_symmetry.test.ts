@@ -1355,7 +1355,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
       legacyMigrations,
       {
         recursive: true,
-        filter: (path) => !/\/00(15|16)_/.test(path),
+        filter: (path) => !/\/00(15|16|17)_/.test(path),
       },
     );
     const legacy = await openSqlite(":memory:");
@@ -1374,7 +1374,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
         for (const row of rows(`SELECT * FROM ${table}`)) insert(table, row);
       const turn = rows("SELECT id FROM kernel_agent_turn WHERE role = 'assistant'")[0]!.id;
       // Before 0015 a comparison was written into the run it belonged to, under the run's own id.
-      const { content_key: _, format_version: __, ...run } = base;
+      const { content_key: _, format_version: __, recipe_json: ___, ...run } = base;
       const compared: typeof base = {
         ...run,
         mode: "compose",
@@ -1401,7 +1401,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
       // The reference run was already reclaimed: only its card snapshot survives.
       snapshot(reference, 1);
 
-      assert.deepEqual(await migrateDatabase(legacy), [15, 16]);
+      assert.deepEqual(await migrateDatabase(legacy), [15, 16, 17]);
       const migrated = (sql: string) => read(legacy, sql);
       const [comparison] = migrated("SELECT * FROM kernel_run_comparison");
       assert.equal(comparison?.id, cardId);

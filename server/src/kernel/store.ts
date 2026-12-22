@@ -179,6 +179,7 @@ function decodeRun(row: Row): KernelRunRecord | undefined {
     user_id: String(row.user_id),
     trust_badge: row.trust_badge as TrustBadge,
     unit: parseUnit(JSON.parse(String(row.unit_json))),
+    ...(text(row.recipe_json) && { recipe: parseUnit(JSON.parse(String(row.recipe_json))) }),
     clock: JSON.parse(String(row.clock_json)) as ClockSpec,
     params: JSON.parse(String(row.params_json)) as Record<string, unknown>,
     publication_version: String(row.publication_version),
@@ -221,7 +222,7 @@ export class KernelStore {
     if (this.now().getTime() >= this.nextPurge) this.purgeExpiredRuns();
     const inserted = this.db
       .prepare(
-        "INSERT INTO kernel_run(id, user_id, format_version, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, viewer_json, governance_json, view_spec_json, content_key, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, content_key) WHERE content_key IS NOT NULL DO NOTHING RETURNING id",
+        "INSERT INTO kernel_run(id, user_id, format_version, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, viewer_json, governance_json, view_spec_json, recipe_json, content_key, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, content_key) WHERE content_key IS NOT NULL DO NOTHING RETURNING id",
       )
       .get(
         run.id,
@@ -238,6 +239,7 @@ export class KernelStore {
         JSON.stringify(run.viewer),
         JSON.stringify(run.governance),
         JSON.stringify(run.view_spec),
+        run.recipe ? JSON.stringify(run.recipe) : null,
         run.content_key,
         this.now().toISOString(),
         run.expires_at,

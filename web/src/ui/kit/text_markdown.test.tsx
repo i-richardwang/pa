@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { sanitizeMarkdownUrl, TextMarkdown } from "./text_markdown.tsx";
 
-const html = (md: string) => renderToStaticMarkup(<TextMarkdown md={md} />);
+const html = (md: string, allowExternalLinks?: boolean) =>
+  renderToStaticMarkup(<TextMarkdown allowExternalLinks={allowExternalLinks} md={md} />);
 
 test("XSS：<script> 转义为文本，不生成脚本元素", () => {
   const out = html("正文\n\n<script>alert(1)</script>");
@@ -72,11 +73,39 @@ test("相对链接保持可用，不强制新窗口", () => {
   expect(out).not.toContain('target="_blank"');
 });
 
-test("gfm：表格渲染为 table 结构", () => {
+test("Markdown 图片只显示占位文字，不请求图片地址", () => {
+  for (const [md, text] of [
+    ["![x](https://evil.test/leak)", "[图片：x]"],
+    ["![](https://evil.test/leak?d=secret)", "[图片]"],
+    ["![y][ref]\n\n[ref]: https://evil.test/leak", "[图片：y]"],
+    ["![站内](/logo.png)", "[图片：站内]"],
+  ] as const) {
+    const out = html(md);
+    expect(out).not.toContain("<img");
+    expect(out).not.toContain("evil.test");
+    expect(out).toContain(text);
+  }
+});
+
+test("关闭外部链接后外部网址与 mailto 只剩文字，站内链接照常可点", () => {
+  const out = html(
+    "[报告](https://evil.test/?d=secret) 与 https://auto.test/x 与 [发信](mailto:leak@evil.test?subject=secret) 与 [看板](/boards/b1)",
+    false,
+  );
+  expect(out).not.toContain('href="http');
+  expect(out).not.toContain('href="mailto:');
+  expect(out).not.toContain("evil.test");
+  expect(out).toContain('<span class="text-secondary">报告</span>');
+  expect(out).toContain('<span class="text-secondary">https://auto.test/x</span>');
+  expect(out).toContain('<span class="text-secondary">发信</span>');
+  expect(out).toContain('href="/boards/b1"');
+});
+
+test("gfm：表格放在可横向滚动的容器里，单元格不会被挤成一字一行", () => {
   const out = html("| 组织 | 人数 |\n| --- | --- |\n| A | 10 |");
-  expect(out).toContain("<table");
-  expect(out).toContain("<th");
-  expect(out).toContain("<td");
+  expect(out).toMatch(/<div class="[^"]*overflow-x-auto[^"]*"><table/);
+  expect(out).toMatch(/<th class="[^"]*whitespace-nowrap/);
+  expect(out).toMatch(/<td class="[^"]*min-w-24/);
 });
 
 test("空文本显示占位提示，不抛错", () => {

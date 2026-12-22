@@ -3,6 +3,7 @@ import {
   composeView,
   diagnostic,
   diffUnits,
+  isSyntheticMetricId,
   KernelError,
   logicDigest,
   resolveArtifactClock,
@@ -26,6 +27,7 @@ import {
 import type { OfficialViewSummary } from "../protocol/workspace.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
 import type { KernelArtifactRecord, QuarantinedUnit } from "./records.ts";
+import { FIRST_VERSION } from "./unit_repository.ts";
 import { unitVisibleToViewer, type Viewers } from "./viewer_adapter.ts";
 
 /** The id of a view nobody named, such as an ad-hoc query's; `isSyntheticViewId` recognizes it. */
@@ -100,7 +102,14 @@ function resolveMetric(
   }
   if (!metric)
     throw new KernelError([
-      diagnostic("REFERENCE_UNKNOWN", "", `找不到指标 ${id}`, "请核对指标标识和版本"),
+      diagnostic(
+        "REFERENCE_UNKNOWN",
+        "",
+        `找不到指标 ${id}`,
+        isSyntheticMetricId(id)
+          ? "临时配方没有登记，请用 from 引用它的 run_id，或重新提交 recipe"
+          : "请核对指标标识和版本",
+      ),
     ]);
   return metric;
 }
@@ -141,10 +150,11 @@ export function executionDigest(
 ) {
   const dependencies = view.metrics.map((ref) => {
     const metric = resolveMetric(registry, ref.unit_id, ref.version);
-    // Private dependencies get new IDs on copy-on-write. Their version and logic stay fixed.
+    // Private dependencies get new IDs on copy-on-write. Their version and logic stay fixed, and
+    // an unnamed recipe already counts as the first version that saving it registers.
     return [
       metric.status === "certified" ? metric.id : null,
-      metric.version,
+      isSyntheticMetricId(metric.id) ? FIRST_VERSION : metric.version,
       logicDigest(metric, registry, catalog),
     ];
   });

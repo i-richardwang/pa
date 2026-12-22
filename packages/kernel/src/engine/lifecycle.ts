@@ -39,10 +39,18 @@ type UnitSpace = AnalysisUnit["space"];
 /** Versioned unit store. Certified discovery never surfaces personal or project units. */
 export class UnitRegistry implements UnitResolver {
   private readonly units = new Map<string, AnalysisUnit[]>();
+  private unlisted?: AnalysisUnit;
 
   clone(): UnitRegistry {
     const registry = new UnitRegistry();
     for (const [id, versions] of this.units) registry.units.set(id, versions);
+    registry.unlisted = this.unlisted;
+    return registry;
+  }
+  /** A copy that also resolves `unit`, which stays unregistered: discovery never lists it. */
+  overlay(unit: AnalysisUnit): UnitRegistry {
+    const registry = this.clone();
+    registry.unlisted = unit;
     return registry;
   }
   register(input: AnalysisUnit): AnalysisUnit {
@@ -75,7 +83,7 @@ export class UnitRegistry implements UnitResolver {
   }
 
   resolve(unitId: string, version?: string): AnalysisUnit | undefined {
-    const versions = this.units.get(unitId);
+    const versions = this.unlisted?.id === unitId ? [this.unlisted] : this.units.get(unitId);
     if (!versions) return undefined;
     return version ? versions.find((v) => v.version === version) : versions.at(-1);
   }

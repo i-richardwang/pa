@@ -32,23 +32,14 @@ export function sanitizeMarkdownUrl(rawUrl: string): string {
   return SAFE_PROTOCOL.test(clean) ? clean : "";
 }
 
-const components: Components = {
-  h1: ({ node: _n, ...p }) => <h3 className="mt-3 mb-1 font-book text-base first:mt-0" {...p} />,
-  h2: ({ node: _n, ...p }) => <h4 className="mt-3 mb-1 font-book text-xs first:mt-0" {...p} />,
-  h3: ({ node: _n, ...p }) => <h5 className="mt-2 mb-1 font-book text-xs first:mt-0" {...p} />,
-  h4: ({ node: _n, ...p }) => <h6 className="mt-2 mb-1 font-book text-xs first:mt-0" {...p} />,
-  p: ({ node: _n, ...p }) => (
-    <p className="my-1 text-xs leading-relaxed first:mt-0 last:mb-0" {...p} />
-  ),
-  ul: ({ node: _n, ...p }) => <ul className="my-1 list-disc pl-5 text-xs" {...p} />,
-  ol: ({ node: _n, ...p }) => <ol className="my-1 list-decimal pl-5 text-xs" {...p} />,
-  li: ({ node: _n, ...p }) => <li className="my-0.5" {...p} />,
-  a: ({ node: _n, href, target: _target, rel: _rel, children, ...p }) => {
+const link = (allowExternal: boolean): Components["a"] =>
+  function MarkdownLink({ node: _n, href, target: _target, rel: _rel, children, ...p }) {
     const safeHref = href ? sanitizeMarkdownUrl(href) : "";
-    if (!safeHref) {
+    const external = EXTERNAL_HTTP.test(safeHref);
+    const outbound = SAFE_PROTOCOL.test(safeHref);
+    if (!safeHref || (outbound && !allowExternal)) {
       return <span className="text-secondary">{children}</span>;
     }
-    const external = EXTERNAL_HTTP.test(safeHref);
     return (
       <a
         className="text-primary underline underline-offset-2"
@@ -60,7 +51,24 @@ const components: Components = {
         {children}
       </a>
     );
-  },
+  };
+
+const components: Components = {
+  h1: ({ node: _n, ...p }) => <h3 className="mt-3 mb-1 font-book text-base first:mt-0" {...p} />,
+  h2: ({ node: _n, ...p }) => <h4 className="mt-3 mb-1 font-book text-xs first:mt-0" {...p} />,
+  h3: ({ node: _n, ...p }) => <h5 className="mt-2 mb-1 font-book text-xs first:mt-0" {...p} />,
+  h4: ({ node: _n, ...p }) => <h6 className="mt-2 mb-1 font-book text-xs first:mt-0" {...p} />,
+  p: ({ node: _n, ...p }) => (
+    <p className="my-1 text-xs leading-relaxed first:mt-0 last:mb-0" {...p} />
+  ),
+  ul: ({ node: _n, ...p }) => <ul className="my-1 list-disc pl-5 text-xs" {...p} />,
+  ol: ({ node: _n, ...p }) => <ol className="my-1 list-decimal pl-5 text-xs" {...p} />,
+  li: ({ node: _n, ...p }) => <li className="my-0.5" {...p} />,
+  a: link(true),
+  // 图片一经渲染就会请求其地址，文本作者可借地址带出内容，因此只显示占位文字。
+  img: ({ alt }) => (
+    <span className="text-2xs text-secondary">{alt ? `[图片：${alt}]` : "[图片]"}</span>
+  ),
   strong: ({ node: _n, ...p }) => <strong className="font-medium" {...p} />,
   em: ({ node: _n, ...p }) => <em className="italic" {...p} />,
   code: ({ node: _n, ...p }) => (
@@ -75,20 +83,29 @@ const components: Components = {
   blockquote: ({ node: _n, ...p }) => (
     <blockquote className="my-2 border-secondary/30 border-l-2 pl-3 text-secondary" {...p} />
   ),
-  table: ({ node: _n, ...p }) => <table className="my-2 w-full border-collapse text-xs" {...p} />,
-  th: ({ node: _n, ...p }) => (
-    <th className="border border-trans-10 px-2 py-1 text-left font-book" {...p} />
+  table: ({ node: _n, ...p }) => (
+    <div className="my-2 w-full overflow-x-auto">
+      <table className="w-full border-collapse text-xs" {...p} />
+    </div>
   ),
-  td: ({ node: _n, ...p }) => <td className="border border-trans-10 px-2 py-1" {...p} />,
+  th: ({ node: _n, ...p }) => (
+    <th className="whitespace-nowrap border border-trans-10 px-2 py-1 text-left font-book" {...p} />
+  ),
+  td: ({ node: _n, ...p }) => <td className="min-w-24 border border-trans-10 px-2 py-1" {...p} />,
   hr: ({ node: _n, ...p }) => <hr className="my-3 border-trans-10" {...p} />,
 };
+
+const internalLinksOnly: Components = { ...components, a: link(false) };
 
 export function TextMarkdown({
   md,
   className,
+  allowExternalLinks = true,
 }: {
   md: string;
   className?: string;
+  /** 关闭后外部网址只显示文字，用于作者不可信的文本，如模型输出。 */
+  allowExternalLinks?: boolean;
 }): React.ReactElement {
   if (!md.trim()) {
     return <p className={cn("text-secondary text-xs italic", className)}>（空文本）</p>;
@@ -96,7 +113,7 @@ export function TextMarkdown({
   return (
     <div className={cn("text-primary", className)}>
       <Markdown
-        components={components}
+        components={allowExternalLinks ? components : internalLinksOnly}
         remarkPlugins={[remarkGfm]}
         urlTransform={sanitizeMarkdownUrl}
       >

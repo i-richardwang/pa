@@ -38,6 +38,8 @@ export interface KernelRunRecord {
   user_id: string;
   trust_badge: TrustBadge;
   unit: AnalysisUnit;
+  /** The metric behind the view when nobody named it; no unit table holds it. */
+  recipe?: AnalysisUnit;
   clock: ClockSpec;
   params: Record<string, unknown>;
   publication_version: string;

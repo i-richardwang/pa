@@ -12,6 +12,7 @@ import {
   summarizeDiff,
   type UnitRegistry,
   unwrapJsonInput,
+  type ViewMetricRef,
   type ViewSpec,
 } from "@pa/kernel";
 import type { z } from "zod";
@@ -56,7 +57,9 @@ function savedClockPin({ clock_pin: pin }: KernelArtifactRecord): ClockBinding {
     : { mode: "fixed", spec: frozenClock(pin.clock_spec, pin.resolved_points) };
 }
 
-function resolveForCopy(registry: UnitRegistry, ref: { unit_id: string; version?: string }) {
+type UnitRef = Pick<ViewMetricRef, "unit_id" | "version">;
+
+function resolveForCopy(registry: UnitRegistry, ref: UnitRef) {
   const unit = registry.resolve(ref.unit_id, ref.version);
   if (!unit) throw kernelErrors.notFound("无法复制视图所引用的指标");
   return unit;
@@ -166,8 +169,9 @@ export class ViewService {
   }
 
   /**
-   * The view `card` ran, as the caller may keep it. A card of another owner's shared view reads
-   * that owner's private metrics; the copy takes its own of each, so it never depends on them.
+   * The view `card` ran, as the caller may keep it: over metrics of their own. A recipe nobody
+   * named becomes a new personal metric. A card of another owner's shared view reads that owner's
+   * private metrics; the copy takes its own of each, so it never depends on them.
    */
   private copyView(
     principal: Principal,
@@ -178,9 +182,18 @@ export class ViewService {
       ...run.view_spec,
       space: visibility === "shared" ? "shared" : "personal",
     };
-    if (!run.governance.artifact_id) return view;
-    const own = this.unitCopier(principal, ctx);
+    if (!run.recipe && !run.governance.artifact_id) return view;
+    const own = run.recipe
+      ? this.recipeNamer(principal, ctx, run.recipe)
+      : this.unitCopier(principal, ctx);
     return { ...view, metrics: view.metrics.map((ref) => ({ ...ref, ...own(ref) })) };
+  }
+
+  /** Registers `recipe` as the first version of a new personal metric, which its references take. */
+  private recipeNamer(principal: Principal, ctx: RequestContext, recipe: AnalysisUnit) {
+    const { id, version } = this.units.personalIdentity(principal.userId, ctx.units);
+    this.units.registerUnit(principal.userId, { ...recipe, id, version }, ctx.units);
+    return (ref: UnitRef): UnitRef => (ref.unit_id === recipe.id ? { unit_id: id, version } : ref);
   }
 
   /**
@@ -189,7 +202,6 @@ export class ViewService {
    * logic digests cover.
    */
   private unitCopier(principal: Principal, ctx: RequestContext) {
-    type UnitRef = { unit_id: string; version?: string };
     const copies = new Map<AnalysisUnit, UnitRef>();
     const own = (ref: UnitRef): UnitRef => {
       const unit = resolveForCopy(ctx.registry, ref);

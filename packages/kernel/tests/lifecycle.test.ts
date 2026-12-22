@@ -55,6 +55,21 @@ const errorCodes = (fn: () => unknown) => {
 };
 
 describe("UnitRegistry", () => {
+  test("an overlay resolves one more unit without listing it or touching its base", () => {
+    const base = new UnitRegistry();
+    base.register(ytdTurnoverUnit());
+    const unit = { ...promotedRetentionDraft(), id: "metric_0a1b2c3d", version: "draft" };
+    const overlaid = base.overlay(unit);
+    for (const registry of [overlaid, overlaid.clone()]) {
+      assert.equal(registry.resolve(unit.id), unit);
+      assert.equal(registry.resolve(unit.id, "draft"), unit);
+      assert.equal(registry.resolve(unit.id, "1"), undefined);
+      assert.ok(registry.resolve("ytd_voluntary_turnover_rate"));
+      assert.deepEqual(registry.listSpace("personal"), []);
+    }
+    assert.equal(base.resolve(unit.id), undefined);
+  });
+
   test("separates certified discovery from personal and project spaces", () => {
     const registry = new UnitRegistry();
     registry.register(ytdTurnoverUnit());

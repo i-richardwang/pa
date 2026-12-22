@@ -22,6 +22,11 @@ const ViewPresentationSchema = z.object({
 });
 /** Whether `id` is the generated id of a view nobody named, such as an ad-hoc query's. */
 export const isSyntheticViewId = (id: string) => /^view_[0-9a-f]{8}$/.test(id);
+/** Whether `id` is the content-derived id of a recipe nobody named, such as an ad-hoc query's. */
+export const isSyntheticMetricId = (id: string) => /^metric_[0-9a-f]{8}$/.test(id);
+/** A metric's version as readers see it; a recipe nobody named has none to show. */
+export const versionLabel = ({ unit_id, version }: { unit_id: string; version: string }) =>
+  isSyntheticMetricId(unit_id) ? "临时版" : `v${version}`;
 
 /** A saved or running view as it crosses the wire. */
 export const ViewSpecSchema = z.strictObject({
