@@ -128,7 +128,7 @@ function Block({
       const card = cards.find((c) => c.run_id === run);
       if (card && !card.unavailable)
         return <ExhibitCard card={card} evidenceId={evidence_id} host={host} />;
-      // While the turn streams, its brief arrives just ahead of the cards it presents.
+      // A card the reader may not see never arrives; the snapshot that ends the turn says why.
       return !card && status === "running" ? (
         <LoadingMark className="py-6" />
       ) : (

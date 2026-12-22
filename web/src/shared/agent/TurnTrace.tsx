@@ -17,6 +17,16 @@ const TOOL_STATE = {
   failed: { icon: <CircleAlertIcon className="text-negative" />, label: "未成功" },
 } as const;
 
+const took = (ms: number): string => (ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`);
+
+/** How long the tools of a trace took together; none for a trace recorded without durations. */
+function totalDuration(trace: readonly TraceStep[]): number | undefined {
+  const timed = trace.flatMap((s) =>
+    s.kind === "tool" && s.duration_ms !== undefined ? [s.duration_ms] : [],
+  );
+  return timed.length ? timed.reduce((total, ms) => total + ms, 0) : undefined;
+}
+
 function StepRow({ icon, children }: { icon: ReactNode; children: ReactNode }): ReactElement {
   return (
     <li className="flex items-start gap-2 text-2xs text-secondary leading-5">
@@ -49,6 +59,9 @@ function Step({ step }: { step: TraceStep }): ReactElement {
         <span className="sr-only">{label}</span>
         {step.evidence_id ? <EvidenceBadge evidenceId={step.evidence_id} /> : null}
         {step.proposal_id ? <Badge>提案</Badge> : null}
+        {step.duration_ms === undefined ? null : (
+          <span className="text-tertiary tabular-nums">{took(step.duration_ms)}</span>
+        )}
       </span>
     </StepRow>
   );
@@ -69,6 +82,7 @@ export function TurnTrace({
   const open = chosen ?? running;
   const current = trace.findLast((s) => s.kind === "tool" && s.status === "running");
   const steps = [...trace.entries()];
+  const total = totalDuration(trace);
   return (
     <div className="rounded-lg border border-trans-10" data-trace>
       <button
@@ -85,7 +99,11 @@ export function TurnTrace({
         <span aria-live="polite" className="min-w-0 flex-1 truncate">
           {running
             ? `正在分析${current?.kind === "tool" ? ` · ${current.title}` : "…"}`
-            : `分析过程 · ${trace.length} 步`}
+            : [
+                "分析过程",
+                `${trace.length} 步`,
+                ...(total === undefined ? [] : [took(total)]),
+              ].join(" · ")}
         </span>
       </button>
       {open && trace.length > 0 ? (

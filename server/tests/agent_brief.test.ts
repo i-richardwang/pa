@@ -1,5 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
+import type { AttributionDimension, AttributionPayload } from "@pa/kernel/protocol";
+import { attributionTitle } from "@pa/kernel/protocol";
 import {
   citedText,
   composeBrief,
@@ -7,7 +9,7 @@ import {
   shownBlocks,
   type StoredBlock,
 } from "../src/agent/brief.ts";
-import { legalFollowups } from "../src/agent/followups.ts";
+import { attributionFollowups, legalFollowups } from "../src/agent/followups.ts";
 import { type EvidenceTable, verifyNumbers } from "../src/agent/grounding.ts";
 import type { BriefBlock, VerifiedNumberSpan } from "../src/protocol/index.ts";
 import { PRINCIPALS, withKernel } from "./kernel_fixture.ts";
@@ -253,8 +255,91 @@ test("the nearest citation decides which of two matching cards a number belongs 
   ]);
 });
 
+const explained = (
+  key: string,
+  title: string,
+  signal: Extract<AttributionDimension, { status: "explained" }>["signal"],
+): AttributionDimension => ({
+  key,
+  title,
+  status: "explained",
+  conservation: signal?.kind === "concentration" ? "additive" : "ratio_bennet",
+  signal,
+  slices: [],
+  total_slices: 0,
+  truncated: false,
+});
+const attribution = (dimensions: AttributionDimension[]): AttributionPayload => ({
+  run_id: "attr_1",
+  base_run_id: "run_1",
+  mode: "structure",
+  title: attributionTitle("离职率"),
+  trust_badge: "certified",
+  publication_version: "v1",
+  measure: { key: "rate", title: "离职率", quantity: "rate" },
+  measures: [{ key: "rate", title: "离职率" }],
+  current_label: "2026-10",
+  current_total: 0.5,
+  dimensions,
+  unexplored: [],
+});
+
+test("a divergence is stated in the unit of the measure, a concentration as a percentage", () => {
+  const spread = attribution([
+    explained("tenure", "司龄", { kind: "divergence", value: 0.0768 }),
+    explained("org", "组织", null),
+  ]);
+  const text = "司龄的分异为 7.68 个百分点，而不是 7.68%";
+  const [checked] = verifyNumbers([prose(text, [["E1", text.length]])], new Map([["E1", spread]]));
+  assert.ok(checked?.kind === "prose");
+  assert.deepEqual(
+    checked.numbers.map((n) => [text.slice(n.start, n.end), n.status]),
+    [
+      ["7.68 个百分点", "verified"],
+      ["7.68%", "unverified"],
+    ],
+  );
+  const held = {
+    ...attribution([explained("org", "组织", { kind: "concentration", value: 0.42 })]),
+    measure: { key: "headcount", title: "在职人数", quantity: "stock" as const },
+  };
+  const [share] = verifyNumbers([prose("集中度 42%", [["E1", 7]])], new Map([["E1", held]]));
+  assert.ok(share?.kind === "prose");
+  assert.deepEqual(
+    share.numbers.map((n) => n.status),
+    ["verified"],
+  );
+});
+
 // ---------------------------------------------------------------------------------------------
 // Next steps
+
+test("an attribution leads on to its card, split by the three dimensions that tell most", () => {
+  const signal = { kind: "divergence" as const, value: 0.1 };
+  const followups = attributionFollowups(
+    attribution([
+      ...["司龄", "职级", "部门", "组织"].map((title, i) => explained(`d${i}`, title, signal)),
+      { key: "gender", title: "性别", status: "protected", reason: "受保护" },
+    ]),
+  );
+  assert.deepEqual(followups[0], {
+    kind: "group_by",
+    run_id: "run_1",
+    label: "按司龄拆分",
+    prompt: "把「离职率」按司龄拆分查看",
+    group_by: ["d0"],
+  });
+  assert.deepEqual(
+    followups.map((f) => f.label),
+    ["按司龄拆分", "按职级拆分", "按部门拆分"],
+  );
+  assert.deepEqual(
+    attributionFollowups(
+      attribution([{ key: "org", title: "组织", status: "skipped", reason: "取值过多" }]),
+    ),
+    [],
+  );
+});
 
 test("next steps are read off the card: unused groupings and comparisons it does not show", () =>
   withKernel(async ({ service }) => {

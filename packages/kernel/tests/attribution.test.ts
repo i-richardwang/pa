@@ -359,7 +359,10 @@ test("an additive change is exactly the sum of its slices, whichever side they a
       ["d", "vanished", -6, -1.2],
     ],
   );
-  close(split.concentration_top3!, 25 / 31);
+  // Of the five gained, a slice of size 28 out of 55 would gain 28/11, and so on.
+  const excess = [8 - 28 / 11, -7 - 1, 10 - 10 / 11, -6 - 6 / 11];
+  assert.equal(split.signal?.kind, "divergence");
+  close(split.signal.value, excess.reduce((t, v) => t + Math.abs(v), 0) / 2);
 });
 
 test("shares are withheld where the total vanishes or parts of it have both signs", () => {
@@ -406,7 +409,7 @@ test("shares are withheld where the total vanishes or parts of it have both sign
     ],
   );
   const nothing = decompose(side(4, [["a", 4]]), side(4, [["a", 4]]), 10);
-  assert.equal(nothing.concentration_top3, 0);
+  assert.deepEqual(nothing.signal, { kind: "divergence", value: 0 });
 });
 
 test("a ratio's change splits into rate and mix, exactly, with new and vanished slices", () => {
@@ -502,7 +505,7 @@ test("slices that sum to nothing are described, never apportioned", () => {
     10,
   );
   assert.equal(split.conservation, "non_partitioning");
-  assert.equal(split.concentration_top3, null);
+  assert.equal(split.signal, null);
   assert.ok(split.slices.every((s) => s.contribution === null && s.share === null));
   assert.deepEqual(
     split.slices.map((s) => s.delta),
@@ -520,21 +523,167 @@ test("slices that sum to nothing are described, never apportioned", () => {
   assert.equal(decompose(stray, undefined, 10).conservation, "non_partitioning");
 });
 
-test("the list is cut while the law and the concentration cover every slice", () => {
+test("the list is cut while the law and the signal cover every slice", () => {
   const rows = Array.from({ length: 12 }, (_, i): [string, number] => [`s${i}`, i + 1]);
   const split = decompose(side(78, rows), undefined, 3);
   assert.equal(split.conservation, "additive");
   assert.deepEqual([split.slices.length, split.total_slices, split.truncated], [3, 12, true]);
-  close(split.concentration_top3!, (12 + 11 + 10) / 78);
+  const herfindahl = rows.reduce((t, [, n]) => t + (n / 78) ** 2, 0);
+  assert.equal(split.signal?.kind, "concentration");
+  close(split.signal.value, (herfindahl - 1 / 12) / (1 - 1 / 12));
 });
 
-test("dimensions rank by concentration, then key; what conserves nothing comes after", () => {
-  const dim = (key: string, concentration_top3: number | null): AttributionDimension => ({
+const strength = (current: AttributionSide, reference?: AttributionSide) => {
+  const { signal } = decompose(current, reference, 1);
+  assert.ok(signal);
+  return signal;
+};
+
+test("splitting a slice into parts that behave alike leaves the divergence as it was", () => {
+  // The slice `a` as one group, or as `a1` and `a2` that hold three and one quarters of it.
+  const parted = (rows: [string, number, number][]) =>
+    rated(
+      rows.flatMap(([key, n, d]): [string, number, number][] =>
+        key === "a"
+          ? [
+              ["a1", (n * 3) / 4, (d * 3) / 4],
+              ["a2", n / 4, d / 4],
+            ]
+          : [[key, n, d]],
+      ),
+    );
+  const now: [string, number, number][] = [
+    ["a", 40, 200],
+    ["b", 6, 120],
+    ["c", 9, 80],
+  ];
+  const before: [string, number, number][] = [
+    ["a", 12, 160],
+    ["b", 10, 140],
+    ["c", 8, 100],
+  ];
+  const whole = strength(rated(now));
+  assert.equal(whole.kind, "divergence");
+  assert.ok(whole.value > 0);
+  close(strength(parted(now)).value, whole.value);
+  const moved = strength(rated(now), rated(before));
+  assert.ok(moved.kind === "divergence" && moved.value > 0);
+  close(strength(parted(now), parted(before)).value, moved.value);
+
+  const counts = strength(
+    side(60, [
+      ["a", 40],
+      ["b", 20],
+    ]),
+    side(50, [
+      ["a", 24],
+      ["b", 26],
+    ]),
+  );
+  assert.ok(counts.value > 0);
+  const partedCounts = strength(
+    side(60, [
+      ["a1", 30],
+      ["a2", 10],
+      ["b", 20],
+    ]),
+    side(50, [
+      ["a1", 18],
+      ["a2", 6],
+      ["b", 26],
+    ]),
+  );
+  close(partedCounts.value, counts.value);
+});
+
+test("a dimension whose slices all follow the total tells nothing, however few they are", () => {
+  const even: [string, number, number][] = [
+    ["x", 30, 300],
+    ["y", 10, 100],
+  ];
+  const doubled = even.map(([key, n, d]): [string, number, number] => [key, 2 * n, d]);
+  close(strength(rated(even)).value, 0);
+  close(strength(rated(doubled), rated(even)).value, 0, 1e-9);
+  const people = (scale: number) =>
+    side(4 * scale, [
+      ["x", 3 * scale],
+      ["y", scale],
+    ]);
+  close(strength(people(11), people(10)).value, 0);
+  for (const count of [1, 2, 3, 40]) {
+    const rows = Array.from({ length: count }, (_, i): [string, number] => [`s${i}`, 5]);
+    const signal = strength(side(5 * count, rows));
+    assert.equal(signal.kind, "concentration");
+    close(signal.value, 0);
+  }
+  close(
+    strength(
+      side(7, [
+        ["x", 7],
+        ["y", 0],
+      ]),
+    ).value,
+    1,
+  );
+});
+
+test("few slices do not outrank many that differ, in a ratio or in its change", () => {
+  const few = rated([
+    ["full", 49, 490],
+    ["part", 1, 10],
+  ]);
+  const many = rated([
+    ["0-1", 28, 100],
+    ["1-3", 14, 120],
+    ["3-5", 6, 130],
+    ["5-10", 2, 100],
+    ["10+", 0, 50],
+  ]);
+  const settled = rated([
+    ["0-1", 9, 100],
+    ["1-3", 11, 120],
+    ["3-5", 10, 130],
+    ["5-10", 7, 100],
+    ["10+", 3, 50],
+  ]);
+  const settledFew = rated([
+    ["full", 39, 490],
+    ["part", 1, 10],
+  ]);
+  for (const [one, other] of [
+    [decompose(few, undefined, 10), decompose(many, undefined, 10)],
+    [decompose(few, settledFew, 10), decompose(many, settled, 10)],
+  ] as const) {
+    const ranked = rankDimensions([
+      { key: "employment", title: "employment", status: "explained", ...one },
+      { key: "tenure", title: "tenure", status: "explained", ...other },
+    ]);
+    assert.deepEqual(
+      ranked.map((d) => d.key),
+      ["tenure", "employment"],
+    );
+  }
+});
+
+test("a ratio held whole by one slice is still a ratio, and tells nothing", () => {
+  const { conservation, signal } = decompose(
+    rated([
+      ["all", 5, 50],
+      ["nobody", 0, 0],
+    ]),
+    undefined,
+    10,
+  );
+  assert.deepEqual([conservation, signal], ["ratio_bennet", { kind: "divergence", value: 0 }]);
+});
+
+test("dimensions rank by signal, then key; what conserves nothing comes after", () => {
+  const dim = (key: string, value: number | null): AttributionDimension => ({
     key,
     title: key,
     status: "explained",
-    conservation: concentration_top3 === null ? "non_partitioning" : "additive",
-    concentration_top3,
+    conservation: value === null ? "non_partitioning" : "additive",
+    signal: value === null ? null : { kind: "divergence", value },
     slices: [],
     total_slices: 0,
     truncated: false,

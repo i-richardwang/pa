@@ -7,8 +7,9 @@ import {
   SIGN_TONE,
   signOf,
 } from "../compiler/format.ts";
-import type { CrystalDrillCell } from "../card_host.ts";
+import type { CardHighlightCell, CrystalDrillCell } from "../card_host.ts";
 import { scrollPane } from "../scene.ts";
+import { REVEALED, useRevealedCell } from "./revealed_cell.ts";
 import { ValueCell, drillCell } from "./ValueCell.tsx";
 
 export function KpiStage({
@@ -16,12 +17,15 @@ export function KpiStage({
   compact,
   fill,
   onDrill,
+  highlightedCell,
 }: {
   payload: CrystalBoxPayload;
   compact: boolean;
   fill: boolean;
   onDrill?: (cell: CrystalDrillCell) => void;
+  highlightedCell?: CardHighlightCell;
 }) {
+  const revealed = useRevealedCell<HTMLDivElement>(highlightedCell);
   // A shifted clock names its own reference point; any other reference is named by its label.
   const shifted = payload.comparison?.kind === "yoy" || payload.comparison?.kind === "mom";
   const lookup = comparisonLookup(payload);
@@ -50,10 +54,15 @@ export function KpiStage({
           const label = group.map((c) =>
             row[c.key]?.suppressed ? HIDDEN_LABEL : formatMeasureValue(row[c.key]?.value, c),
           );
+          const lit =
+            highlightedCell?.col_key === column.key &&
+            (highlightedCell.row_index ?? 0) === rowIndex;
           return (
             <div
               key={JSON.stringify([rowIndex, ...label, column.key])}
-              className="group relative min-w-0 py-2"
+              ref={lit ? revealed : undefined}
+              data-highlighted-cell={lit || undefined}
+              className={`group relative min-w-0 py-2 ${lit ? `${REVEALED} rounded-lg bg-blue-weaker/60 px-2 ring-1 ring-interactive-base/60 ring-inset` : ""}`}
             >
               <div className="flex flex-wrap justify-between gap-1 text-secondary text-xs">
                 <span>{[...label, column.title].join(" · ")}</span>

@@ -65,7 +65,7 @@ function attributedFigures(payload: AttributionPayload): Figure[] {
   read(moved, payload.delta);
   for (const dimension of payload.dimensions) {
     if (dimension.status !== "explained") continue;
-    read("ratio", dimension.concentration_top3);
+    read(dimension.signal?.kind === "concentration" ? "ratio" : moved, dimension.signal?.value);
     read("plain", dimension.total_slices);
     for (const slice of dimension.slices) {
       read(own, slice.current, slice.reference);

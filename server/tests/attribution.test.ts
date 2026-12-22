@@ -362,7 +362,14 @@ test("an attribution is evidence of its turn: cited, checked, replayed and redac
         ["unverified", false],
       ],
     );
-    assert.equal(turn.followups, undefined);
+    assert.deepEqual(
+      turn.followups!.map((f) => [f.kind, f.run_id, f.kind === "group_by" && f.group_by]),
+      [
+        ["group_by", card.run_id, ["perf_rating"]],
+        ["group_by", card.run_id, ["org_name"]],
+      ],
+      "an attribution leads on to the card it explains",
+    );
 
     // The turn outlives every lease, and holds all runs of its attribution with it.
     db.prepare("UPDATE kernel_run SET expires_at='2000-01-01T00:00:00.000Z'").run();
@@ -421,13 +428,18 @@ test(
             for (const s of dimension.slices)
               close(s.rate_effect! + s.mix_effect!, s.contribution!);
         }
-      const concentrations = change.dimensions.map((d) =>
-        d.status === "explained" ? d.concentration_top3! : -1,
-      );
-      assert.deepEqual(
-        concentrations,
-        concentrations.toSorted((a, b) => b - a),
-      );
+      for (const { dimensions } of [whole, change]) {
+        const signals = dimensions.map((d) => (d.status === "explained" ? d.signal! : undefined));
+        assert.ok(signals.every((s) => s?.kind === "divergence"));
+        const values = signals.map((s) => s!.value);
+        assert.deepEqual(
+          values,
+          values.toSorted((a, b) => b - a),
+        );
+      }
+      const ranked = whole.dimensions.map((d) => d.key);
+      assert.equal(ranked[0], "tenure_band", JSON.stringify(ranked));
+      assert.ok(ranked.includes("employment_type"));
       assert.ok(Object.keys(byKey(split(change, "gender"))).length >= 2);
     }),
 );

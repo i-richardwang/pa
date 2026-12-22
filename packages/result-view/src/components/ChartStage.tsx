@@ -1,7 +1,7 @@
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import { BarChart3, Check, Grid3X3, Hash, SlidersHorizontal, Table2 } from "lucide-react";
 import { useMemo, useState } from "react";
-import type { CardHost } from "../card_host.ts";
+import type { CardHighlightCell, CardHost } from "../card_host.ts";
 import {
   DEFAULT_TOP_CATEGORIES,
   DEFAULT_TREND_SERIES,
@@ -151,12 +151,14 @@ export function ChartStage({
   compact,
   fill,
   stage,
+  highlightedCell,
 }: {
   payload: CrystalBoxPayload;
   host: CardHost;
   compact: boolean;
   fill: boolean;
   stage: Stage;
+  highlightedCell?: CardHighlightCell;
 }) {
   const { presentation, choices, choose } = stage;
   const { modes, mode, shown, compiled, matrix } = presentation;
@@ -274,7 +276,13 @@ export function ChartStage({
         </p>
       )}
       {shown === "kpi" ? (
-        <KpiStage payload={payload} compact={compact} fill={fill} onDrill={onDrill} />
+        <KpiStage
+          payload={payload}
+          compact={compact}
+          fill={fill}
+          onDrill={onDrill}
+          highlightedCell={highlightedCell}
+        />
       ) : shown === "chart" && compiled ? (
         <div
           data-stage="chart"
@@ -285,6 +293,7 @@ export function ChartStage({
             chart={compiled.chart}
             fill={fill}
             scene={compact ? "tile" : "card"}
+            highlightedCell={highlightedCell}
             onLabelClick={compiled.categoryColumn === drill?.column ? onDrillGroup : undefined}
             labelClickTitle={drill ? `下钻查看下级${drill.next.title}` : undefined}
             onPointClick={
@@ -302,6 +311,7 @@ export function ChartStage({
           payload={payload}
           matrix={matrix}
           fill={fill}
+          highlightedCell={highlightedCell}
           onDrill={onDrill}
           orgDrill={drill}
           onDrillGroup={onDrillGroup}
@@ -314,6 +324,7 @@ export function ChartStage({
           orgDrill={drill}
           onDrillGroup={onDrillGroup}
           copyText={host.copyText}
+          highlightedCell={highlightedCell}
         />
       )}
     </div>

@@ -145,14 +145,12 @@ export function formatAttributionForAgent(
     ...(delta !== undefined && { delta: compactNumber(delta) }),
     dimensions: dimensions.flatMap((d) => {
       if (d.status !== "explained") return [];
-      const { status: _, conservation, concentration_top3, slices, ...dimension } = d;
+      const { status: _, conservation, signal, slices, ...dimension } = d;
       return [
         {
           ...dimension,
           conservation: `${conservation}（${CONSERVATION_LABEL[conservation]}）`,
-          ...(concentration_top3 !== null && {
-            concentration_top3: compactNumber(concentration_top3),
-          }),
+          ...(signal && { signal: { ...signal, value: compactNumber(signal.value) } }),
           slices: slices.map(compactSlice),
         },
       ];

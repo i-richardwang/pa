@@ -1,6 +1,7 @@
 import type {
   AttributionConservation,
   AttributionDimension,
+  AttributionSignal,
   AttributionSlice,
   ExplainedDimension,
 } from "../protocol/attribution.ts";
@@ -287,23 +288,51 @@ function structure(
 const sizeOf = ({ deviation, contribution, reference, delta, current }: AttributionSlice) =>
   Math.abs(deviation ?? contribution ?? (reference === undefined ? current : delta) ?? 0);
 
+/** What each slice of a change adds beyond its part of a shift that moves all of them alike. */
+function excess(slices: readonly AttributionSlice[], ratio: boolean): number[] {
+  const sizes = slices.map((s) =>
+    ratio ? s.weight! + s.reference_weight! : Math.abs(s.current ?? 0) + Math.abs(s.reference ?? 0),
+  );
+  const [whole, delta] = [sum(sizes), sum(slices.map((s) => s.contribution!))];
+  return slices.map((s, i) => s.contribution! - (whole ? sizes[i]! / whole : 0) * delta);
+}
+
+/** What a dimension tells about the total, or about its change, read off every slice of it. */
+function signalOf(
+  slices: readonly AttributionSlice[],
+  conservation: AttributionConservation,
+  change: boolean,
+): AttributionSignal | null {
+  if (conservation === "non_partitioning") return null;
+  const ratio = conservation === "ratio_bennet";
+  if (change || ratio) {
+    const gaps = change ? excess(slices, ratio) : slices.map((s) => s.deviation!);
+    // The gaps cancel out, so half their sizes is all that is pulled one way.
+    return { kind: "divergence", value: sum(gaps.map(Math.abs)) / 2 };
+  }
+  const held = slices.map((s) => Math.abs(s.contribution!));
+  const [count, whole] = [held.length, sum(held)];
+  if (count <= 1 || whole === 0) return { kind: "concentration", value: 0 };
+  const even = 1 / count;
+  const herfindahl = sum(held.map((part) => (part / whole) ** 2));
+  return { kind: "concentration", value: Math.max(0, (herfindahl - even) / (1 - even)) };
+}
+
 /**
  * Splits a total, or its change from `reference`, by one dimension under the strongest law the
- * numbers obey on every side.
+ * numbers obey on every side. A ratio whose rates also happen to sum, as when one slice holds all of
+ * it, is still a ratio: its dimensions are then all measured in the same unit.
  */
 export function decompose(
   current: AttributionSide,
   reference: AttributionSide | undefined,
   topN: number,
-): Pick<
-  ExplainedDimension,
-  "conservation" | "concentration_top3" | "slices" | "total_slices" | "truncated"
-> {
+): Pick<ExplainedDimension, "conservation" | "signal" | "slices" | "total_slices" | "truncated"> {
   const sides = reference ? [current, reference] : [current];
-  const conservation: AttributionConservation = sides.every(additive)
-    ? "additive"
-    : sides.every(ratioHolds)
-      ? "ratio_bennet"
+  const conservation: AttributionConservation = sides.every(ratioHolds)
+    ? "ratio_bennet"
+    : sides.every(additive)
+      ? "additive"
       : "non_partitioning";
   const all = !reference
     ? structure(current, conservation)
@@ -311,16 +340,9 @@ export function decompose(
       ? ratioChange(current, reference)
       : change(current, reference, conservation === "additive");
   const ranked = all.toSorted((a, b) => sizeOf(b) - sizeOf(a) || byKey(keyOf(a.key), keyOf(b.key)));
-  const moved = ranked.map(sizeOf);
-  const total = sum(moved);
   return {
     conservation,
-    concentration_top3:
-      conservation === "non_partitioning"
-        ? null
-        : total === 0
-          ? 0
-          : Math.min(1, sum(moved.slice(0, 3)) / total),
+    signal: signalOf(all, conservation, reference !== undefined),
     slices: ranked.slice(0, topN),
     total_slices: ranked.length,
     truncated: ranked.length > topN,
@@ -407,15 +429,15 @@ export function attributeDimension(input: {
 const RANK = { explained: 0, protected: 2, skipped: 3 } as const;
 
 /**
- * Explained dimensions first, by how few slices carry them; ones that conserve nothing after those
+ * Explained dimensions first, the strongest signal leading; ones that conserve nothing after those
  * that do, and equals by key.
  */
 export function rankDimensions(dimensions: readonly AttributionDimension[]) {
   const rank = (d: AttributionDimension) =>
-    d.status === "explained" && d.concentration_top3 === null ? 1 : RANK[d.status];
-  const concentration = (d: AttributionDimension) =>
-    d.status === "explained" ? (d.concentration_top3 ?? 0) : 0;
+    d.status === "explained" && !d.signal ? 1 : RANK[d.status];
+  const strength = (d: AttributionDimension) =>
+    d.status === "explained" ? (d.signal?.value ?? 0) : 0;
   return dimensions.toSorted(
-    (a, b) => rank(a) - rank(b) || concentration(b) - concentration(a) || byKey(a.key, b.key),
+    (a, b) => rank(a) - rank(b) || strength(b) - strength(a) || byKey(a.key, b.key),
   );
 }

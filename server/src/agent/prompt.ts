@@ -160,6 +160,7 @@ const proposalLine = ({ title, tool, status, result, error_message }: AgentPropo
 
 const HOST_RULES = [
   "每次 query 与 explain 的结果附带 evidence_id（如 E1）。正文中 [E1] 单独占一行即展示该卡片，写在句内即标注出处，每轮最多展示 4 张；只引用工具实际返回过的编号。",
+  "已用独占一行的 [En] 展示卡片时，直接写关键结论、异常点与因果分析，不要把卡片数据整张手抄成 Markdown 表格；仅在需要跨卡片小规模并排对照时使用紧凑简表。",
   "定义指标、保存视图、编排看板与认证只会生成提案，由用户确认后才执行；提案生成后说明等待确认即可，不要宣称已完成。",
 ];
 
@@ -178,11 +179,15 @@ export function workspaceBlock(directory: Directory | undefined): string {
   ].join("\n");
 }
 
-/** What may change between two turns: the caller, their own objects, their page and proposals. */
+/**
+ * What may change between two turns: the caller, their own objects, their page, their proposals and
+ * the figures of the cards shown last.
+ */
 export function callerBlock(
   directory: Directory | undefined,
   page: PageContext,
   proposals: readonly AgentProposal[],
+  recalled: readonly string[] = [],
 ): string {
   return [
     "<caller>",
@@ -193,6 +198,9 @@ export function callerBlock(
           "本会话已有的写操作提案（待确认或已驳回的不要重复提交，除非用户再次要求）：",
           ...proposals.map(proposalLine),
         ]
+      : []),
+    ...(recalled.length
+      ? ["最近展示过的证据数据（已按当前权限重新核验，无需重复查询或手抄）：", ...recalled]
       : []),
     "</caller>",
   ].join("\n");

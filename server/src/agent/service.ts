@@ -23,6 +23,7 @@ import {
   historyOf,
   type JudgedTurn,
   judgeTurns,
+  recalledEvidence,
   turnView,
 } from "./transcript.ts";
 
@@ -133,7 +134,7 @@ export class KernelAgentService {
       }),
     };
     const turns = session ? await judgeTurns(this.store, userId, session, live) : [];
-    const { messages, ids } = conversation(historyOf(turns, live), prompt);
+    const { messages, ids } = conversation(historyOf(turns), prompt);
     const recalled = turns.filter((t) => ids.includes(t.turn.id));
 
     const viewerJson = JSON.stringify(live.viewer);
@@ -163,6 +164,7 @@ export class KernelAgentService {
       ),
       page,
       proposals: recalled.flatMap((t) => t.proposals),
+      recalled: recalledEvidence(recalled, live),
     });
     this.running.set(receipt.turn_id, run);
     void run.finished.then(() => this.running.delete(receipt.turn_id));

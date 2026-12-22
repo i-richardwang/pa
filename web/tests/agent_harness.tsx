@@ -146,7 +146,7 @@ export const attributionOf = (run_id: string, base_run_id: string): AttributionP
       title: "组织",
       status: "explained",
       conservation: "additive",
-      concentration_top3: 1,
+      signal: { kind: "divergence", value: 8.1 },
       slices: [
         {
           key: "Org A",

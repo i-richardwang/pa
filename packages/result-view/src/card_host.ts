@@ -32,6 +32,12 @@ export interface ViewEditPatch {
 
 export type CrystalDrillCell = { coordinates: Record<string, Scalar>; clockLabel?: string };
 
+/** One figure of a card singled out from outside it; without `row_index`, of its overall row. */
+export interface CardHighlightCell {
+  row_index?: number;
+  col_key: string;
+}
+
 /** What the surface a card is shown on lends it. A capability the surface lacks is left out. */
 export interface CardHost {
   /** Re-runs the card with the patch applied; the host then shows the new card. */

@@ -13,6 +13,8 @@ export type TraceStep =
       tool: string;
       title: string;
       status: AgentToolStatus;
+      /** How long the call took; absent while it runs. */
+      duration_ms?: number;
       /** The evidence a query produced. */
       evidence_id?: string;
       /** The proposal a write became instead of running. */
@@ -169,7 +171,15 @@ export type AgentEvent =
   | { type: "text_delta"; delta: string }
   | { type: "step_classified"; kind: "trace" }
   | { type: "step_classified"; kind: "brief"; blocks: BriefBlock[] }
-  | { type: "tool_status"; call_id: string; tool: string; title: string; status: AgentToolStatus }
+  | {
+      type: "tool_status";
+      call_id: string;
+      tool: string;
+      title: string;
+      status: AgentToolStatus;
+      /** Set once the call has ended. */
+      duration_ms?: number;
+    }
   | { type: "evidence"; evidence_id: string; run_id: string }
   | { type: "card"; run_id: string; payload: CardPayload }
   | { type: "exhibit"; evidence_id: string; card: AgentCard }

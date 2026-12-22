@@ -73,6 +73,23 @@ test("地址只有会话时读简报，指明卡片时进入精调，两者之�
   expect(harness.called("getCardFn")).toEqual([]);
 });
 
+test("返回简报后卡片不再是当前页面，此后的提问不带上它；再次精调时恢复", async () => {
+  harness.server.sessions = [conversation()];
+  harness.server.receipt = { session_id: "s1", title: "", turn_id: 4, status: "running" };
+  const { press, type, view } = await openStudio({ session: "s1", run: "run_b" });
+  expect(copilot.page).toMatchObject({ label: "卡片「卡片 run_b」", run_id: "run_b" });
+  await press("返回简报");
+  expect(copilot.page).toBeUndefined();
+  expect(document.body.textContent).not.toContain("当前页面");
+  await press("查看卡片");
+  expect(copilot.page?.run_id).toBe("run_b");
+  await press("返回简报");
+  await type(view.getByRole("textbox", { name: "向 AI 助手提问" }), "另一个问题");
+  await press("发送");
+  expect(harness.server.started).toHaveLength(1);
+  expect(harness.server.started[0]).not.toHaveProperty("context");
+});
+
 test("精调产生的新运行并入账本，简报中的证据保持不变", async () => {
   harness.server.sessions = [conversation()];
   harness.server.answers.rerunCardFn = () => cardOf("run_tuned");

@@ -36,7 +36,7 @@ const explained = (
   title,
   status: "explained",
   conservation: "additive",
-  concentration_top3: 1,
+  signal: { kind: "divergence", value: 175 },
   slices,
   total_slices: slices.length,
   truncated: false,
@@ -120,7 +120,7 @@ const headcount: AttributionPayload = {
           share: 0.5,
         },
       ],
-      { concentration_top3: 0.62, total_slices: 14, truncated: true },
+      { signal: { kind: "concentration", value: 0.62 }, total_slices: 14, truncated: true },
     ),
     withheld,
     { key: "city", title: "城市", status: "skipped", reason: "该维度的查询没有成功" },
@@ -168,7 +168,7 @@ const leaveRate: AttributionPayload = {
           reference_weight: 0,
         },
       ],
-      { conservation: "ratio_bennet" },
+      { conservation: "ratio_bennet", signal: { kind: "divergence", value: 0.0768 } },
     ),
   ],
   unexplored: [],
@@ -222,6 +222,7 @@ describe("归因面板", () => {
     expect(container.textContent).toContain("4% → 5%");
     expect(container.textContent).toContain("+1 pp");
     expect(conservation(container)).toBe("比率水平+结构守恒");
+    expect(button(container, "组织").textContent).toBe("组织 · 分异 7.68 pp");
     expect(headers(container)).toEqual([
       "组织",
       "贡献",
@@ -302,7 +303,7 @@ describe("归因面板", () => {
                   share: null,
                 },
               ],
-              { conservation: "non_partitioning", concentration_top3: null },
+              { conservation: "non_partitioning", signal: null },
             ),
           ],
         }}
@@ -317,11 +318,12 @@ describe("归因面板", () => {
     expect(exact(container, "组织")).toBeDefined();
   });
 
-  test("一次只看一个维度，按集中度标注；受保护、跳过与未拆解的维度如实列出", async () => {
+  test("一次只看一个维度，标出分异或集中度；受保护、跳过与未拆解的维度如实列出", async () => {
     const { container } = render(<AttributionPanel attribution={headcount} />);
-    expect(button(container, "组织").textContent).toBe("组织 · 前三项 100%");
+    expect(labelled(container, "分解维度，按分异或集中程度排序")).toBeDefined();
+    expect(button(container, "组织").textContent).toBe("组织 · 分异 175");
     expect(button(container, "组织").getAttribute("aria-pressed")).toBe("true");
-    await click(button(container, "岗位序列 · 前三项 62%"));
+    await click(button(container, "岗位序列 · 集中度 62%"));
     expect(container.querySelector('[data-slice="Org A"]')).toBeNull();
     expect(slice(container, "技术").cells).toContain("+50");
     expect(container.textContent).toContain("按大小列出前 1 项，共 14 项；加总按全部分组核对。");

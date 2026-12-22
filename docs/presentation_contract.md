@@ -26,7 +26,7 @@
 
 `CrystalBoxCard` 组合 CardHeader、CardControls、ChartStage、KpiStage、MatrixStage 和 TableStage。图形编译是从结果到场景的纯函数。重算、基线对比、归因、导出、复制与明细下钻由宿主通过 [CardHost](../packages/result-view/src/card_host.ts) 提供，卡片不直接访问网络或剪贴板，宿主未提供的能力不显示入口。ComparisonView 展示参照结果，AttributionPanel 展示归因，供卡片内展开、简报证据与 MCP App 共用，CaliberDrawer 展开口径，CardPopup 承载查询控件与瓦片口径的浮层。看板瓦片只保留一处标题和外框。
 
-卡片显示什么由 [stage_presentation.ts](../packages/result-view/src/compiler/stage_presentation.ts) 统一判定。读者在卡片内的选择随结果结构保留，分组、指标、单点或多时点、对比方式改变后重新开始。表内搜索、官方基线面板与归因面板只属于一次运行。
+卡片显示什么由 [stage_presentation.ts](../packages/result-view/src/compiler/stage_presentation.ts) 统一判定。宿主可用 `highlightedCell` 指明一个单元格，卡片在当前显示的形式中突出它，不为此切换视图或指标，读者自己的悬停与固定读数优先。读者在卡片内的选择随结果结构保留，分组、指标、单点或多时点、对比方式改变后重新开始。表内搜索、官方基线面板与归因面板只属于一次运行。
 
 全屏只切换同一节点的布局，视图与表格状态不丢失。焦点留在全屏卡片内，退出后回到打开它的控件。一次 Esc 只关闭最里面的一层，依次为就地编辑、浮层、固定的读数、全屏。
 

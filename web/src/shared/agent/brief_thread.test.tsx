@@ -85,9 +85,20 @@ describe("简报正文与证据", () => {
     asked(1, "人数"),
     answered(2, [cardOf("run_a")], { brief: [grounded, exhibitOf("E1")] }),
   ];
+  /** Every cell lit in the page, with the exhibit that holds it. */
+  const litCells = () =>
+    Array.from(document.querySelectorAll('[data-highlighted-cell="true"]')).map((cell) => [
+      cell.closest<HTMLElement>("[data-exhibit]")!.dataset.exhibit,
+      cell.textContent,
+    ]);
 
   test("悬停或点击已核对的数字，突出对应证据并指出单元格；移开后复原", async () => {
-    const { view, exhibit, click } = await openThread(turns);
+    const { view, exhibit, click } = await openThread([
+      turns[0]!,
+      answered(2, [cardOf("run_a"), cardOf("run_b")], {
+        brief: [grounded, exhibitOf("E1"), exhibitOf("E2")],
+      }),
+    ]);
     const number = view.getByRole("button", { name: "1,200" });
     expect(number.dataset.number).toBe("verified");
     expect(exhibit("E1").dataset.highlighted).toBeUndefined();
@@ -97,14 +108,18 @@ describe("简报正文与证据", () => {
     expect(exhibit("E1").querySelector("[data-bound-cell]")?.textContent).toBe(
       "Org A · 在职人数 = 1,200",
     );
+    expect(litCells()).toEqual([["E1", "1,200"]]);
     await harness.rtl.act(async () => void harness.rtl.fireEvent.mouseLeave(number));
     expect(exhibit("E1").dataset.highlighted).toBeUndefined();
+    expect(litCells()).toEqual([]);
 
     await click(number);
     expect(document.activeElement).toBe(exhibit("E1"));
     expect(exhibit("E1").dataset.highlighted).toBe("true");
+    expect(litCells()).toEqual([["E1", "1,200"]]);
     await harness.rtl.act(async () => exhibit("E1").blur());
     expect(exhibit("E1").dataset.highlighted).toBeUndefined();
+    expect(litCells()).toEqual([]);
   });
 
   test("未核对的数字只作弱提示，不指向任何证据", async () => {
@@ -162,6 +177,23 @@ describe("证据卡片", () => {
     await press("在探索中精调");
     expect(opened.map(([id]) => id)).toEqual(["run_a"]);
     expect(exhibit("E1").textContent).toContain("卡片 run_a");
+  });
+
+  test("同一指标的多张卡片以分组、对比方式与时点相区分", async () => {
+    const byLevel = comparedCardOf("run_b");
+    byLevel.columns = byLevel.columns.map((c) => (c.key === "org" ? { ...c, title: "职级" } : c));
+    const whole = cardOf("run_c", { rows: [{ headcount: { value: 2000 } }] });
+    whole.columns = whole.columns.filter((c) => c.role === "measure");
+    const cards = [cardOf("run_a"), byLevel, whole];
+    const { exhibit } = await openThread([asked(1, "人数"), answered(2, cards)]);
+    const slices = ["E1", "E2", "E3"].map(
+      (id) => exhibit(id).querySelector("[data-exhibit-slice]")?.textContent,
+    );
+    expect(slices).toEqual([
+      "按组织 · 观察时点 2026-11",
+      "按职级 · 环比 · 观察时点 2026-11",
+      "观察时点 2026-11",
+    ]);
   });
 
   test("数据版本已更新时可按最新重跑，新结果在别处打开而不替换证据", async () => {
@@ -238,6 +270,7 @@ describe("一轮的其余部分", () => {
           tool: "query",
           title: "查询人数",
           status: "succeeded",
+          duration_ms: 340,
           evidence_id: "E1",
         },
         {
@@ -246,6 +279,7 @@ describe("一轮的其余部分", () => {
           tool: "save_view",
           title: "保存视图",
           status: "succeeded",
+          duration_ms: 1260,
           proposal_id: "p1",
         },
         { kind: "tool", call_id: "c3", tool: "query", title: "再查一次", status: "failed" },
@@ -254,11 +288,11 @@ describe("一轮的其余部分", () => {
     });
     const { view, press } = await openThread([asked(1, "人数"), turn]);
     expect(view.queryByText("先看目录")).toBeNull();
-    await press("分析过程 · 4 步");
+    await press("分析过程 · 4 步 · 1.6s");
     expect(view.getByText("先看目录")).toBeTruthy();
     const steps = view.getAllByRole("listitem").map((li) => li.textContent);
-    expect(steps[1]).toBe("查询人数已完成[E1]");
-    expect(steps[2]).toBe("保存视图已完成提案");
+    expect(steps[1]).toBe("查询人数已完成[E1]340ms");
+    expect(steps[2]).toBe("保存视图已完成提案1.3s");
     expect(steps[3]).toBe("再查一次未成功");
     expect(document.querySelector("details")).toBeNull();
   });

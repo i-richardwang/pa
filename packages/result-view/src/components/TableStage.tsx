@@ -1,12 +1,13 @@
 import type { CrystalBoxPayload, KernelCell, OutputColumn, Scalar } from "@pa/kernel/protocol";
 import { ArrowDown, ArrowUp, Copy } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import type { CardHost, CrystalDrillCell } from "../card_host.ts";
+import type { CardHighlightCell, CardHost, CrystalDrillCell } from "../card_host.ts";
 import { formatMeasureValue, HIDDEN_LABEL } from "../compiler/format.ts";
 import { scrollPane } from "../scene.ts";
 import { drillUnit, type OrgDrill } from "../view_edit.ts";
 import { SearchField } from "./control_kit.tsx";
 import { DrillLabel } from "./DrillLabel.tsx";
+import { REVEALED, useRevealedCell } from "./revealed_cell.ts";
 import { drillCell, ValueCell } from "./ValueCell.tsx";
 
 function cellText(cell: KernelCell | undefined, c: OutputColumn) {
@@ -53,6 +54,8 @@ function defaultSort(payload: CrystalBoxPayload): { sort: Sort; applied: boolean
   return primary && { sort: { key: primary.key, direction: "desc" }, applied: false };
 }
 
+const LIT = `${REVEALED} bg-blue-weaker font-medium ring-1 ring-interactive-base/60 ring-inset`;
+
 const COPIED_MS = 2000;
 /** Rows a reader takes in at a glance; a longer table can be searched. */
 const SEARCHABLE_ROWS = 15;
@@ -69,6 +72,7 @@ export function TableStage({
   orgDrill,
   onDrillGroup,
   copyText,
+  highlightedCell,
 }: {
   payload: CrystalBoxPayload;
   fill: boolean;
@@ -76,7 +80,9 @@ export function TableStage({
   orgDrill?: OrgDrill;
   onDrillGroup?: (value: string) => void;
   copyText?: CardHost["copyText"];
+  highlightedCell?: CardHighlightCell;
 }) {
+  const revealed = useRevealedCell<HTMLTableCellElement>(highlightedCell);
   const [notice, setNotice] = useState("");
   const [reader, setReader] = useState<{ run: string; search: string; chosen: Sort | null }>({
     run: payload.run_id,
@@ -229,14 +235,18 @@ export function TableStage({
             {rows.map(({ row, position }) => (
               <tr
                 key={position}
-                className="group/row border-trans-10 border-t hover:bg-surface-secondary"
+                className={`group/row border-trans-10 border-t ${highlightedCell?.row_index === position ? "bg-blue-weaker/30" : "hover:bg-surface-secondary"}`}
               >
                 {payload.columns.map((c) => {
                   const raw = cellValue(row[c.key]);
+                  const lit =
+                    highlightedCell?.row_index === position && highlightedCell.col_key === c.key;
                   return (
                     <td
                       key={c.key}
-                      className={`px-3 py-1.5 text-primary first:sticky first:left-0 first:bg-surface-primary group-hover/row:first:bg-surface-secondary ${c.role === "measure" ? "text-right" : "text-left"}`}
+                      ref={lit ? revealed : undefined}
+                      data-highlighted-cell={lit || undefined}
+                      className={`px-3 py-1.5 text-primary first:sticky first:left-0 ${lit ? LIT : "first:bg-surface-primary group-hover/row:first:bg-surface-secondary"} ${c.role === "measure" ? "text-right" : "text-left"}`}
                     >
                       {orgDrill?.column === c.key && drillUnit({ raw }) ? (
                         <DrillLabel
@@ -265,20 +275,26 @@ export function TableStage({
           {overallRow && (
             <tfoot className="sticky bottom-0 z-10 bg-surface-secondary font-book">
               <tr className="border-trans-15 border-t">
-                {payload.columns.map((c) => (
-                  <td
-                    key={c.key}
-                    className={`px-3 py-1.5 text-primary first:sticky first:left-0 first:bg-surface-secondary ${c.role === "measure" ? "text-right" : "text-left"}`}
-                  >
-                    {c === dims[0] ? (
-                      "整体"
-                    ) : c.role === "measure" ? (
-                      <ValueCell cell={overallRow[c.key]} column={c} />
-                    ) : (
-                      <span className="text-tertiary">—</span>
-                    )}
-                  </td>
-                ))}
+                {payload.columns.map((c) => {
+                  const lit =
+                    highlightedCell?.col_key === c.key && highlightedCell.row_index === undefined;
+                  return (
+                    <td
+                      key={c.key}
+                      ref={lit ? revealed : undefined}
+                      data-highlighted-cell={lit || undefined}
+                      className={`px-3 py-1.5 text-primary first:sticky first:left-0 ${lit ? LIT : "first:bg-surface-secondary"} ${c.role === "measure" ? "text-right" : "text-left"}`}
+                    >
+                      {c === dims[0] ? (
+                        "整体"
+                      ) : c.role === "measure" ? (
+                        <ValueCell cell={overallRow[c.key]} column={c} />
+                      ) : (
+                        <span className="text-tertiary">—</span>
+                      )}
+                    </td>
+                  );
+                })}
               </tr>
             </tfoot>
           )}

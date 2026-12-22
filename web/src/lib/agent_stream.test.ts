@@ -129,6 +129,7 @@ const turn = (status: AgentTurnView["status"]): AgentTurnView => ({
       tool: "query",
       title: "查询",
       status: "succeeded",
+      duration_ms: 120,
       evidence_id: "E1",
     },
   ],
@@ -217,6 +218,7 @@ describe("parseSseFrames", () => {
         tool: "query",
         title: "查询",
         status: "failed",
+        duration_ms: 0,
         seq: 5,
       },
       { type: "evidence", evidence_id: "E1", run_id: "run_1", seq: 6 },
@@ -260,6 +262,7 @@ describe("parseSseFrames", () => {
         "event: card\ndata: not-json\r\n\r\n" +
         'event: session\ndata: {"title":"缺少 session_id"}\r\n\r\n' +
         'event: tool_status\ndata: {"call_id":"c1","tool":"analyze","title":"运行","status":"unknown"}\r\n\r\n' +
+        'event: tool_status\ndata: {"call_id":"c1","tool":"analyze","title":"运行","status":"failed","duration_ms":-1}\r\n\r\n' +
         'event: card\ndata: {"run_id":"r1","payload":{"bad":true}}\r\n\r\n' +
         'event: text_delta\ndata: {"type":"error","delta":"mismatch"}\r\n\r\n' +
         'event: done\ndata: {"run_ids":"not-an-array"}\r\n\r\n' +

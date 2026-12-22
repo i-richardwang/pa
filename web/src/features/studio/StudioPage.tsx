@@ -101,7 +101,10 @@ export function StudioPage({
     target && target.kind !== "run" && target.kind !== "fork" ? "catalog" : "work",
   );
   const [dialog, setDialog] = useState<"save" | "board" | "crystallize" | null>(null);
-  useRegisterPageContext(card && { label: `卡片「${card.title}」`, run_id: card.run_id });
+  // While the brief has the canvas, the card stays in the history but is no longer the page.
+  useRegisterPageContext(
+    inspecting && card ? { label: `卡片「${card.title}」`, run_id: card.run_id } : undefined,
+  );
 
   function address(next: StudioTarget): void {
     shown.current = targetKey(next);

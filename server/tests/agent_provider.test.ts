@@ -7,6 +7,7 @@ import {
   type ProviderEvent,
   type ProviderRequest,
 } from "../src/agent/index.ts";
+import { callArguments } from "../src/agent/provider.ts";
 import { sse, sseResponse } from "./agent_fixture.ts";
 
 const ENDPOINT = "https://llm.example.test/v1";
@@ -172,6 +173,14 @@ test("malformed tool arguments reach the caller as the model wrote them", async 
   const [, said] = JSON.parse(String(sent[0]!.init.body)).messages;
   assert.equal(said.content, "先查");
   assert.match(said.tool_calls[0].function.arguments, /not json/);
+});
+
+test("arguments that never streamed are taken from the call itself, never over streamed ones", () => {
+  assert.equal(callArguments(undefined, { clock: "latest" }), '{"clock":"latest"}');
+  assert.equal(callArguments(undefined, "{not json"), "{not json");
+  for (const nothing of [undefined, null, {}]) assert.equal(callArguments(undefined, nothing), "");
+  assert.equal(callArguments('{"clock": 1', { clock: 1 }), '{"clock": 1');
+  assert.equal(callArguments("", { clock: 1 }), "");
 });
 
 test("a step without tools offers none", async () => {

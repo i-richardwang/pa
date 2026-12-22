@@ -1,9 +1,11 @@
 import {
   activeGroupBy,
+  type AttributionPayload,
   type CardSourceMeta,
   cardContext,
   type CrystalBoxPayload,
   explainable,
+  explainedTitle,
   pinnedDimensions,
   regroupable,
 } from "@pa/kernel/protocol";
@@ -11,6 +13,7 @@ import type { LegalFollowup } from "../protocol/agent.ts";
 
 const MAX_FOLLOWUPS = 4;
 const MAX_GROUPINGS = 2;
+const MAX_EXPLAINED = 3;
 
 /**
  * Next steps `payload` admits, read off its own shape and the sources its viewer can read: groupings
@@ -63,4 +66,18 @@ export function legalFollowups(
     if (kind !== compare_to)
       comparisons.push({ kind: "compare_to", run_id, label, prompt, compare_to });
   return [...groupings, ...attribution, ...comparisons].slice(0, MAX_FOLLOWUPS);
+}
+
+/** Next steps of an attribution: the card it explains, split by the dimensions that tell most. */
+export function attributionFollowups(payload: AttributionPayload): LegalFollowup[] {
+  return payload.dimensions
+    .filter((d) => d.status === "explained")
+    .slice(0, MAX_EXPLAINED)
+    .map((d) => ({
+      kind: "group_by",
+      run_id: payload.base_run_id,
+      label: `按${d.title}拆分`,
+      prompt: `把「${explainedTitle(payload)}」按${d.title}拆分查看`,
+      group_by: [d.key],
+    }));
 }

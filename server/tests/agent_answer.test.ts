@@ -55,6 +55,17 @@ const shape = ({ brief }: AgentTurnView) =>
   brief!.map((b) => (b.kind === "exhibit" ? b.evidence_id : b.kind));
 const evidenceIds = ({ evidence }: AgentTurnView) =>
   evidence!.map((e) => [e.evidence_id, e.presented]);
+/** The cards the host reads back to the model, all of them beside the newest question. */
+function recalled({ messages }: ProviderRequest) {
+  const blocks = (content: string) => [
+    ...content.matchAll(/<evidence id="(E\d+)">(.*)<\/evidence>/g),
+  ];
+  for (const { content } of messages.slice(1, -1)) assert.deepEqual(blocks(content), []);
+  return blocks(messages.at(-1)!.content).map(([, id, body]) => ({
+    id: id!,
+    ...(JSON.parse(body!) as { rows: Record<string, unknown>[]; total_rows: number }),
+  }));
+}
 const json = (request: ProviderRequest) =>
   JSON.parse(lastToolResult(request)) as Record<string, unknown>;
 const count = (db: SqliteDatabase, table: string) =>
@@ -147,23 +158,73 @@ test("the model reads back the exhibits of the last two answers, while its user 
     await ask(agent, analystA, "十月", session_id);
     const november = await ask(agent, analystA, "十一月", session_id);
     await ask(agent, analystA, "对比", session_id);
-    const history = requests.at(-1)!.messages.filter((m) => m.role === "assistant");
-    const projected = history.map(({ content }) => {
-      const block = /<evidence id="(E\d+)">(.*)<\/evidence>/.exec(content);
-      return block && [block[1], JSON.parse(block[2]!).rows];
-    });
-    assert.deepEqual(projected, [
-      null,
-      ["E2", [{ org_name: "Org A", headcount: 6 }]],
-      ["E3", [{ org_name: "Org A", headcount: 6 }]],
-    ]);
-    assert.ok(history[0]!.content.includes("E1="), "older answers keep their identifiers");
+    assert.deepEqual(
+      recalled(requests.at(-1)!).map(({ id, rows }) => [id, rows]),
+      [
+        ["E2", [{ org_name: "Org A", headcount: 6 }]],
+        ["E3", [{ org_name: "Org A", headcount: 6 }]],
+      ],
+    );
+    const oldest = requests.at(-1)!.messages.find((m) => m.role === "assistant")!;
+    assert.ok(oldest.content.includes("E1="), "older answers keep their identifiers");
 
     db.prepare(REVOKE_RUN).run(november.evidence![0]!.run_id);
     await ask(agent, analystA, "再对比", session_id);
-    const after = JSON.stringify(requests.at(-1)!.messages);
-    assert.doesNotMatch(after, /十一月|id=\\"E3/);
-    assert.match(after, /id=\\"E2/);
+    assert.doesNotMatch(JSON.stringify(requests.at(-1)!.messages), /十一月|E3/);
+    assert.deepEqual(
+      recalled(requests.at(-1)!).map((e) => e.id),
+      ["E1", "E2"],
+      "the last two answers still readable",
+    );
+  }));
+
+test("a card two answers show is read back once", () =>
+  withKernel(async ({ service, db }) => {
+    const { provider, requests } = scripted([
+      () => [at("2026-10")],
+      () => [say("十月。")],
+      () => [say("再看十月。\n[E1]")],
+      () => [say("好")],
+    ]);
+    const agent = agentFor(service, db, provider);
+    const { session_id } = await ask(agent, analystA, "十月");
+    await ask(agent, analystA, "再看", session_id);
+    await ask(agent, analystA, "继续", session_id);
+    assert.deepEqual(
+      recalled(requests.at(-1)!).map((e) => e.id),
+      ["E1"],
+    );
+  }));
+
+test("each turn repeats the prompt of the one before it, byte for byte, up to its question", () =>
+  withKernel(async ({ service, db }) => {
+    const { provider, requests } = scripted([
+      () => [at("2026-09")],
+      () => [say("九月。\n[E1]")],
+      () => [at("2026-10")],
+      () => [say("十月。\n[E2]")],
+      () => [at("2026-11")],
+      () => [say("十一月。\n[E3]")],
+      () => [say("好")],
+      () => [say("好")],
+    ]);
+    const agent = agentFor(service, db, provider);
+    const { session_id } = await ask(agent, analystA, "九月");
+    for (const question of ["十月", "十一月", "对比", "再对比"])
+      await ask(agent, analystA, question, session_id);
+    const openings = requests.filter((r) => r.messages.at(-1)!.role === "user").slice(1);
+    assert.deepEqual(
+      openings.map((r) => r.messages.length),
+      [4, 6, 8, 10],
+    );
+    for (const [i, next] of openings.slice(1).entries()) {
+      const settled = openings[i]!.messages.slice(0, -1);
+      assert.equal(JSON.stringify(next.messages.slice(0, settled.length)), JSON.stringify(settled));
+    }
+    assert.deepEqual(
+      openings.map((r) => recalled(r).map((e) => e.id)),
+      [["E1"], ["E1", "E2"], ["E2", "E3"], ["E3"]],
+    );
   }));
 
 test("a projected card carries fifteen rows at most and keeps suppressed cells marked", () =>
@@ -185,12 +246,7 @@ test("a projected card carries fifteen rows at most and keeps suppressed cells m
     const agent = agentFor(service, db, provider);
     const { session_id, evidence } = await ask(agent, admin, "部门人数");
     await ask(agent, admin, "继续", session_id);
-    const projection = () => {
-      const [, block] = /<evidence id="E1">(.*)<\/evidence>/.exec(
-        requests.at(-1)!.messages[2]!.content,
-      )!;
-      return JSON.parse(block!) as { rows: Record<string, unknown>[]; total_rows: number };
-    };
+    const projection = () => recalled(requests.at(-1)!)[0]!;
     assert.deepEqual(
       projection().rows.find((r) => r.department_id === "D21"),
       { department_id: "D21", headcount: "<suppressed>" },

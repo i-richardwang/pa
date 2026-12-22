@@ -1,7 +1,9 @@
 import { ChevronRight, LockKeyhole } from "lucide-react";
+import type { CardHighlightCell } from "../card_host.ts";
 import { RANK_ROW, themedColor } from "../chart_config.ts";
 import { formatMeasureDelta, formatMeasureValue, HIDDEN_LABEL } from "../compiler/format.ts";
 import { drillUnit } from "../view_edit.ts";
+import { REVEALED, useRevealedCell } from "./revealed_cell.ts";
 import { SUPPRESSED_TITLE } from "./ValueCell.tsx";
 import type { ChartModel, ChartRecordPoint } from "./ViewModels.ts";
 
@@ -11,15 +13,22 @@ export function RankRows({
   onPointClick,
   onLabelClick,
   labelClickTitle,
+  highlightedCell,
 }: {
   chart: ChartModel;
   dark: boolean;
   onPointClick?: (point: ChartRecordPoint) => void;
   onLabelClick?: (value: string) => void;
   labelClickTitle?: string;
+  highlightedCell?: CardHighlightCell;
 }) {
+  const revealed = useRevealedCell<HTMLTableRowElement>(highlightedCell);
   const { categories, series, total, categoryTitle, records } = chart;
   const lead = series[0]!;
+  // The rows show one measure, and a figure of another one is not among them.
+  const measure = records?.points[0]?.find((point) => point !== null)?.column;
+  const cited = highlightedCell?.col_key === measure ? highlightedCell : undefined;
+  const totalLit = cited !== undefined && cited.row_index === undefined;
   const benchmark = total?.kind === "benchmark" ? total.value : undefined;
   const diverging =
     lead.deltaOnly || lead.values.some((v) => v !== null && v < 0) || (benchmark ?? 0) < 0;
@@ -54,10 +63,13 @@ export function RankRows({
           const change = delta && formatMeasureDelta(delta);
           const value = change ? change.diff : formatMeasureValue(lead.values[i], lead);
           const sign = lead.deltaOnly && change ? change.sign : Math.sign(v);
+          const lit = !!point && point.row === cited?.row_index;
           return (
             <tr
               key={category.key}
-              className={`border-trans-10 border-t hover:bg-trans-2 ${open ? "cursor-pointer" : ""}`}
+              ref={lit ? revealed : undefined}
+              data-highlighted-cell={lit || undefined}
+              className={`border-trans-10 border-t ${lit ? `${REVEALED} bg-blue-weaker` : "hover:bg-trans-2"} ${open ? "cursor-pointer" : ""}`}
               onClick={open}
             >
               <td className="w-1 py-2.5 pr-3">
@@ -143,7 +155,11 @@ export function RankRows({
           );
         })}
         {total && (
-          <tr className="border-trans-15 border-t font-book">
+          <tr
+            ref={totalLit ? revealed : undefined}
+            data-highlighted-cell={totalLit || undefined}
+            className={`border-trans-15 border-t font-book ${totalLit ? `${REVEALED} bg-blue-weaker` : ""}`}
+          >
             <td colSpan={2} className="py-2">
               {benchmark !== undefined && (
                 <span className="mr-2 inline-block w-4 border-chart-benchmark border-t border-dashed align-middle" />

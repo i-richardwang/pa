@@ -355,7 +355,7 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   // The answer is read as a brief: how it was reached, folded, then prose tied to its evidence.
   await chat.getByText(agentAnswerText).waitFor();
   const brief = chat.getByRole("article", { name: "AI 简报" });
-  const trace = brief.getByRole("button", { name: /^分析过程 · \d+ 步$/ });
+  const trace = brief.getByRole("button", { name: /^分析过程 · \d+ 步 · [\d.]+m?s$/ });
   assert.equal(await trace.getAttribute("aria-expanded"), "false");
   await trace.click();
   await brief.getByText("先核对目录中的官方口径。").waitFor();
@@ -374,6 +374,12 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
     (await exhibit.locator("[data-bound-cell]").innerText()).replaceAll(",", "").includes(figure),
     "A verified figure must point at the cell that holds it",
   );
+  // The chart marks the figure without a readout nobody asked for; the table lights its cell.
+  assert.equal(await exhibit.locator("[data-readout]").count(), 0);
+  await button(exhibit, "表格").click();
+  const lit = exhibit.locator('[data-highlighted-cell="true"]');
+  await lit.waitFor();
+  assert.equal((await lit.innerText()).replaceAll(",", "").trim(), figure);
   assert.equal(await brief.locator('[data-number="unverified"]').count(), 0);
   await brief.getByRole("button", { name: "查看证据 E1" }).first().click();
   assert.ok(await exhibit.evaluate((el) => el.contains(document.activeElement)));
@@ -382,7 +388,16 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   await page.waitForURL((url) => url.pathname === "/studio" && url.searchParams.has("session"));
   const answeredSession = new URL(page.url()).searchParams.get("session");
   assert.equal(new URL(page.url()).searchParams.has("run"), false);
-  await button(exhibit, "在探索中精调").click();
+
+  // A narrow exhibit keeps its title readable by shortening the action, never by dropping it.
+  const desktop = page.viewportSize();
+  const tune = button(exhibit, "在探索中精调");
+  await tune.getByText("在探索中精调").waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await tune.getByText("在探索中精调").waitFor({ state: "hidden" });
+  await tune.waitFor();
+  await page.setViewportSize(desktop);
+  await tune.click();
   await page.waitForURL((url) => url.searchParams.has("run"));
   assert.equal(new URL(page.url()).searchParams.get("session"), answeredSession);
   const presentedRun = new URL(page.url()).searchParams.get("run");
@@ -963,8 +978,9 @@ async function verifyStudioQueryControls(page, mockLlm) {
   const chat = page.getByRole("region", { name: "AI 对话" });
   await chat.locator("[data-context-chip]").filter({ hasText: "调整卡片" }).waitFor();
   await button(chat, "移除卡片上下文").click();
-  await chat.getByRole("button", { name: /^恢复页面上下文：卡片「在职人数」/ }).click();
-  await button(chat, "移除页面上下文").waitFor();
+  // The brief has the canvas, so the card is not the page a question would speak of.
+  await chat.locator("[data-context-chip]").waitFor({ state: "detached" });
+  assert.equal(await chat.getByRole("button", { name: /页面上下文/ }).count(), 0);
   await button(chat, "查看卡片").click();
   await stage.locator('[data-filter-chip="age"]').waitFor();
 

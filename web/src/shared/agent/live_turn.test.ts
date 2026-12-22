@@ -41,7 +41,7 @@ describe("跟随中的一轮", () => {
   test("工具步骤原地更新状态，证据与提案记在产生它们的那一步", () => {
     const { turn } = after(
       tool("c1", "running"),
-      tool("c1", "succeeded"),
+      { ...tool("c1", "succeeded"), duration_ms: 340 },
       { type: "evidence", evidence_id: "E1", run_id: "run_a" },
       tool("c2", "running"),
       tool("c2", "failed"),
@@ -50,11 +50,12 @@ describe("跟随中的一轮", () => {
       { type: "proposal", proposal },
     );
     expect(turn.trace).toMatchObject([
-      { call_id: "c1", status: "succeeded", evidence_id: "E1" },
+      { call_id: "c1", status: "succeeded", duration_ms: 340, evidence_id: "E1" },
       { call_id: "c2", status: "failed" },
       { call_id: "c3", status: "succeeded", proposal_id: "p1" },
     ]);
     expect(turn.trace?.[1]).not.toHaveProperty("evidence_id");
+    expect(turn.trace?.[1]).not.toHaveProperty("duration_ms");
     expect(turn.proposals).toEqual([proposal]);
   });
 

@@ -1,10 +1,11 @@
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import { useMemo, useState } from "react";
-import type { CrystalDrillCell } from "../card_host.ts";
+import type { CardHighlightCell, CrystalDrillCell } from "../card_host.ts";
 import type { CompiledCrystalMatrix } from "../compiler/crystal_chart.ts";
 import { scrollPane } from "../scene.ts";
 import type { OrgDrill } from "../view_edit.ts";
 import { DrillLabel } from "./DrillLabel.tsx";
+import { REVEALED, useRevealedCell } from "./revealed_cell.ts";
 import { drillCell, ValueCell } from "./ValueCell.tsx";
 
 export function MatrixStage({
@@ -14,6 +15,7 @@ export function MatrixStage({
   onDrill,
   orgDrill,
   onDrillGroup,
+  highlightedCell,
 }: {
   payload: CrystalBoxPayload;
   matrix: CompiledCrystalMatrix;
@@ -21,7 +23,9 @@ export function MatrixStage({
   onDrill?: (cell: CrystalDrillCell) => void;
   orgDrill?: OrgDrill;
   onDrillGroup?: (value: string) => void;
+  highlightedCell?: CardHighlightCell;
 }) {
+  const revealed = useRevealedCell<HTMLTableCellElement>(highlightedCell);
   const [hover, setHover] = useState<string | null>(null);
   const { extent, signed } = useMemo(() => {
     let extent = 0,
@@ -92,19 +96,27 @@ export function MatrixStage({
                     ? `color-mix(in oklab,var(--${hue}) ${5 + 26 * Math.sqrt(Math.abs(v) / extent)}%, transparent)`
                     : undefined;
                 const col = matrix.columns[colIdx]!.key;
+                const lit =
+                  sourceRow !== undefined &&
+                  highlightedCell?.row_index === entry.rowIndex &&
+                  highlightedCell.col_key === matrix.activeMeasure.key;
                 return (
                   <td
+                    ref={lit ? revealed : undefined}
+                    data-highlighted-cell={lit || undefined}
                     onMouseEnter={() => setHover(col)}
                     onFocus={() => setHover(col)}
                     style={
                       {
                         "--heat": heat,
                         backgroundColor: "var(--heat)",
-                        boxShadow: hover === col ? "inset 0 0 0 100vmax var(--trans-5)" : undefined,
+                        // A ring is a shadow too, so a lit cell goes without the tint of its column.
+                        boxShadow:
+                          hover === col && !lit ? "inset 0 0 0 100vmax var(--trans-5)" : undefined,
                       } as React.CSSProperties
                     }
                     key={col}
-                    className="whitespace-nowrap px-3 py-1.5 text-right text-primary"
+                    className={`whitespace-nowrap px-3 py-1.5 text-right text-primary ${lit ? `${REVEALED} ring-2 ring-interactive-base/70 ring-inset` : ""}`}
                   >
                     <ValueCell
                       cell={entry.cell}

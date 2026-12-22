@@ -5,7 +5,7 @@ export {
   type ThemePreference,
 } from "./theme/theme_store.ts";
 export { useDarkTheme } from "./theme/use_dark_theme.ts";
-export type { CardHost, CrystalDrillCell, ViewEditPatch } from "./card_host.ts";
+export type { CardHighlightCell, CardHost, CrystalDrillCell, ViewEditPatch } from "./card_host.ts";
 export { orgScopeLabel } from "./view_edit.ts";
 export { LoadingMark } from "./components/LoadingMark.tsx";
 export { clockSummary } from "./compiler/crystal_live.ts";

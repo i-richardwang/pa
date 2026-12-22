@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, LockKeyhole } from "lucide-react";
 import * as echarts from "echarts/core";
 import { BarChart, LineChart } from "echarts/charts";
 import { GridComponent, MarkPointComponent, TooltipComponent } from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
+import type { CardHighlightCell } from "../card_host.ts";
 import { chartMarkerClass, focusedColor, legendRowClass, themedColor } from "../chart_config.ts";
 import {
   chartOption,
@@ -44,10 +45,26 @@ const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffec
 export function applyPin(
   instance: Pick<echarts.ECharts, "dispatchAction"> | null,
   pinned: number | null,
+  seriesIndex = 0,
 ): void {
   if (!instance) return;
   if (pinned === null) instance.dispatchAction({ type: "hideTip" });
-  else instance.dispatchAction({ type: "showTip", seriesIndex: 0, dataIndex: pinned });
+  else instance.dispatchAction({ type: "showTip", seriesIndex, dataIndex: pinned });
+}
+
+/** A drawn point, by its series and its category. */
+type Mark = { series: number; index: number };
+
+/** Where a chart draws a figure of its card; charts draw no overall row. */
+function markOf({ records }: ChartModel, cell: CardHighlightCell | undefined): Mark | undefined {
+  if (cell?.row_index === undefined) return undefined;
+  for (const [series, points] of (records?.points ?? []).entries()) {
+    const index = points.findIndex(
+      (point) => point?.row === cell.row_index && point?.column === cell.col_key,
+    );
+    if (index >= 0) return { series, index };
+  }
+  return undefined;
 }
 
 const READOUT_OFFSET = 24;
@@ -104,10 +121,13 @@ type ReadoutSource = {
 export function subscribeReadout(
   instance: ReadoutSource | null,
   onIndex: (index: number | null) => void,
+  /** Whether the pointer is being moved by the card rather than by its reader. */
+  ignored: () => boolean = () => false,
 ): (() => void) | undefined {
   if (!instance) return;
   let lastIndex: number | null = null;
   const report = (...args: unknown[]) => {
+    if (ignored()) return;
     const params = args[0] as
       | { dataIndex?: number; axesInfo?: { axisDim: string; value: number }[] }
       | undefined;
@@ -374,6 +394,7 @@ type ViewChartCanvasProps = {
   /** Answers a category label that names an organization unit. */
   onLabelClick?: (value: string) => void;
   labelClickTitle?: string;
+  highlightedCell?: CardHighlightCell;
 };
 
 export function ViewChartCanvas(props: ViewChartCanvasProps) {
@@ -388,6 +409,7 @@ export function ViewChartCanvas(props: ViewChartCanvasProps) {
             onPointClick={props.onPointClick}
             onLabelClick={props.onLabelClick}
             labelClickTitle={props.labelClickTitle}
+            highlightedCell={props.highlightedCell}
           />
         </PlotSlab>
       </div>
@@ -402,6 +424,7 @@ function EChartSurface({
   onLabelClick,
   dark,
   fill = false,
+  highlightedCell,
 }: ViewChartCanvasProps & { dark: boolean }) {
   const block = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLDivElement>(null);
@@ -438,9 +461,13 @@ function EChartSurface({
     setCardFocus(null);
     setPinnedState(next);
   };
-  const focused = legendFocus ?? (pinned ? cardFocus : null);
   const hover: Readout | null = index === null ? null : { index };
   const readout = pinned ?? hover;
+  const mark = useMemo(() => markOf(chart, highlightedCell), [chart, highlightedCell]);
+  // What the reader does in the chart goes before what the text around it points at.
+  const guide = readout ? undefined : mark;
+  const guided = guide && chart.series.length > 1 ? guide.series : null;
+  const focused = legendFocus ?? (pinned ? cardFocus : guided);
   useOutsidePress(pinned !== null, block, () => setPinned(null));
   useEscapeLayer("readout", pinned !== null, block, () => setPinned(null));
 
@@ -465,10 +492,19 @@ function EChartSurface({
 
   const pinnedIndex = pinned?.index ?? null;
   // 整图重建只跟随图形、主题与尺寸；焦点与固定读数各自以补丁叠加，重建后按当前值补上。
-  const overlay = useRef({ focused, pinnedIndex });
-  overlay.current = { focused, pinnedIndex };
+  const overlay = useRef({ focused, pinnedIndex, guide, reading: readout !== null });
+  overlay.current = { focused, pinnedIndex, guide, reading: readout !== null };
   const appliedFocus = useRef<number | null>(null);
   const appliedPin = useRef<number | null>(null);
+  const appliedGuide = useRef<Mark | undefined>(undefined);
+  const guiding = useRef(false);
+  const pointAt = useCallback((current: echarts.ECharts, at: Mark | undefined) => {
+    guiding.current = true;
+    if (at) applyPin(current, at.index, at.series);
+    // `hideTip` would leave the axis pointer drawn.
+    else current.dispatchAction({ type: "updateAxisPointer", currTrigger: "leave" });
+    guiding.current = false;
+  }, []);
   const labelAction = onLabelClick !== undefined;
   type EChartOption = Parameters<echarts.ECharts["setOption"]>[0];
   useEffect(() => {
@@ -491,7 +527,8 @@ function EChartSurface({
       current.setOption(pinPatch(true) as EChartOption);
       applyPin(current, active.pinnedIndex);
     }
-  }, [chart, dark, scene, viewport, labelAction]);
+    if (active.guide) pointAt(current, active.guide);
+  }, [chart, dark, scene, viewport, labelAction, pointAt]);
   useEffect(() => {
     if (!viewport || appliedFocus.current === focused) return;
     instance.current?.setOption(
@@ -506,8 +543,15 @@ function EChartSurface({
     applyPin(current, pinnedIndex);
     appliedPin.current = pinnedIndex;
   }, [pinnedIndex]);
+  useEffect(() => {
+    const current = instance.current;
+    if (!current || appliedGuide.current === guide) return;
+    // Once the reader points at the chart, the pointer is theirs and is not taken away.
+    if (guide || !overlay.current.reading) pointAt(current, guide);
+    appliedGuide.current = guide;
+  }, [guide, pointAt]);
 
-  useEffect(() => subscribeReadout(instance.current, setIndex), []);
+  useEffect(() => subscribeReadout(instance.current, setIndex, () => guiding.current), []);
 
   useEffect(() => {
     const el = container.current;

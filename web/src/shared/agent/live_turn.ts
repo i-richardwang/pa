@@ -96,12 +96,13 @@ function folded(live: LiveTurn, event: AgentStreamEvent): LiveTurn {
       );
     }
     case "tool_status": {
-      const { call_id, tool, title, status } = event;
+      const { call_id, tool, title, status, duration_ms } = event;
+      const state = { status, ...(duration_ms !== undefined && { duration_ms }) };
       const known = trace.some((s) => s.kind === "tool" && s.call_id === call_id);
       return update({
         trace: known
-          ? trace.map((s) => (s.kind === "tool" && s.call_id === call_id ? { ...s, status } : s))
-          : [...trace, { kind: "tool", call_id, tool, title, status }],
+          ? trace.map((s) => (s.kind === "tool" && s.call_id === call_id ? { ...s, ...state } : s))
+          : [...trace, { kind: "tool", call_id, tool, title, ...state }],
       });
     }
     case "evidence":

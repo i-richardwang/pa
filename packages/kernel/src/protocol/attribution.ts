@@ -18,6 +18,12 @@ import type { ViewSpec } from "./view_spec.ts";
 export const ATTRIBUTION_ID_PREFIX = "attr_";
 export const isAttributionId = (id: string): boolean => id.startsWith(ATTRIBUTION_ID_PREFIX);
 
+const TITLE_SUFFIX = " · 归因拆解";
+export const attributionTitle = (cardTitle: string): string => cardTitle + TITLE_SUFFIX;
+/** Title of the card an attribution explains. */
+export const explainedTitle = ({ title }: Pick<AttributionPayload, "title">): string =>
+  title.endsWith(TITLE_SUFFIX) ? title.slice(0, -TITLE_SUFFIX.length) : title;
+
 /** Slices a dimension lists by default and at most; conservation is always checked over all. */
 export const DEFAULT_ATTRIBUTION_SLICES = 10;
 export const MAX_ATTRIBUTION_SLICES = 50;
@@ -68,6 +74,18 @@ export interface AttributionSlice {
   reference_weight?: number;
 }
 
+/**
+ * How much a dimension tells about the total, measured over all of its slices. Splitting a slice
+ * into parts that behave alike leaves a divergence as it was:
+ * - `divergence`: how far the slices pull apart, in the unit of the measure; 0 when all of them
+ *   follow the total;
+ * - `concentration`: how unevenly an additive total is held, from 0 (evenly) to 1 (by one slice).
+ */
+export interface AttributionSignal {
+  kind: "divergence" | "concentration";
+  value: number;
+}
+
 export interface DimensionName {
   key: string;
   title: string;
@@ -78,8 +96,8 @@ export type AttributionDimension = DimensionName &
     | {
         status: "explained";
         conservation: AttributionConservation;
-        /** Three largest absolute contributions over all of them; `null` where nothing sums. */
-        concentration_top3: number | null;
+        /** What the dimension ranks by; `null` where nothing sums. */
+        signal: AttributionSignal | null;
         slices: AttributionSlice[];
         total_slices: number;
         truncated: boolean;
@@ -106,7 +124,7 @@ export interface AttributionPayload {
   current_total: number;
   reference_total?: number;
   delta?: number;
-  /** Explained dimensions by concentration, then protected and skipped ones. */
+  /** Explained dimensions by signal, then protected and skipped ones. */
   dimensions: AttributionDimension[];
   /** Dimensions left out by the default cap; naming them explains them. */
   unexplored: DimensionName[];
@@ -169,7 +187,12 @@ const AttributionDimensionSchema: z.ZodType<AttributionDimension> = z.discrimina
     ...name,
     status: z.literal("explained"),
     conservation: z.enum(["additive", "ratio_bennet", "non_partitioning"]),
-    concentration_top3: z.number().nullable(),
+    signal: z
+      .strictObject({
+        kind: z.enum(["divergence", "concentration"]),
+        value: z.number().min(0),
+      })
+      .nullable(),
     slices: z.array(AttributionSliceSchema),
     total_slices: z.number().int().min(0),
     truncated: z.boolean(),

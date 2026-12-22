@@ -26,7 +26,12 @@ import {
   type ViewSpec,
   withRatioParts,
 } from "@pa/kernel";
-import { activeGroupBy, cardContext, pinnedDimensions } from "@pa/kernel/protocol";
+import {
+  activeGroupBy,
+  attributionTitle,
+  cardContext,
+  pinnedDimensions,
+} from "@pa/kernel/protocol";
 import type { Principal } from "../platform/principal.ts";
 import type { AuditRequest } from "../protocol/audit.ts";
 import { type Audited, type AuditService, requestedId } from "./audit_service.ts";
@@ -242,7 +247,7 @@ export class AttributionService {
     const body = {
       base_run_id: base.run.id,
       mode: before ? ("change" as const) : ("structure" as const),
-      title: `${payload.title} · 归因拆解`,
+      title: attributionTitle(payload.title),
       trust_badge: payload.trust_badge,
       publication_version,
       measure: {

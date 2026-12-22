@@ -2,6 +2,7 @@ import type {
   AttributionPayload,
   AttributionSlice,
   ExplainedDimension,
+  QuantityKind,
   Scalar,
 } from "@pa/kernel/protocol";
 import { formatContribution, formatMeasureValue, type Sign } from "./format.ts";
@@ -45,6 +46,17 @@ export function attributionHeadline({
         change: formatContribution(delta, quantity),
       }
     : { total: current };
+}
+
+/** A dimension with the figure it ranks by, whose size alone matters. */
+export function dimensionLabel(
+  { title, signal }: Pick<ExplainedDimension, "title" | "signal">,
+  quantity: QuantityKind | undefined,
+): string {
+  if (!signal) return title;
+  return signal.kind === "concentration"
+    ? `${title} · 集中度 ${percent(signal.value)}`
+    : `${title} · 分异 ${formatContribution(signal.value, quantity).text.replace(/^\+/, "")}`;
 }
 
 export function attributionTable(

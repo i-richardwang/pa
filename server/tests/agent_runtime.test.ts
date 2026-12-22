@@ -120,7 +120,7 @@ test("a turn outlives its reader, who resumes it after any event", () =>
     assert.equal(textOf(before) + textOf(rest), "先查。先说一半，再说完。");
     assert.deepEqual(
       live.map((e) => (e.type === "turn_state" ? e.status : e.type)),
-      ["text_delta", "step_classified", "exhibit", "completed"],
+      ["text_delta", "exhibit", "step_classified", "completed"],
     );
     assert.deepEqual(
       rest.slice(-2).map((e) => e.type),
@@ -175,8 +175,8 @@ test("each step of a followed turn is filed as trace or as brief", () =>
         "evidence",
         "card",
         "text_delta",
-        "brief",
         "exhibit",
+        "brief",
         "completed",
         "snapshot",
         "done",
@@ -197,6 +197,13 @@ test("each step of a followed turn is filed as trace or as brief", () =>
     assert.deepEqual(
       turn.trace!.map((s) => (s.kind === "tool" ? s.evidence_id : s.text)),
       ["要先取数", "先查。", "E1"],
+    );
+    const query = turn.trace!.find((s) => s.kind === "tool")!;
+    assert.ok(Number.isInteger(query.duration_ms) && query.duration_ms! >= 0);
+    assert.deepEqual(
+      ofType(events, "tool_status").map((e) => e.duration_ms),
+      [undefined, query.duration_ms],
+      "only a call that has ended took any time",
     );
     const [prose] = turn.brief!;
     assert.ok(prose?.kind === "prose");

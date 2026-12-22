@@ -7,7 +7,7 @@ import {
 } from "@pa/kernel/protocol";
 import type { AgentCard, AgentProposal, AgentTurnView, EvidenceItem } from "../protocol/agent.ts";
 import { type Brief, citedText, composeBrief, shownBlocks } from "./brief.ts";
-import { legalFollowups } from "./followups.ts";
+import { attributionFollowups, legalFollowups } from "./followups.ts";
 import { type EvidenceTable, verifyNumbers } from "./grounding.ts";
 import type { HistoryEntry } from "./prompt.ts";
 import type { AgentSessionStore, StoredSession, StoredTurn } from "./store.ts";
@@ -163,9 +163,10 @@ export function turnView(judged: JudgedTurn, live: AgentContext, last: boolean):
     proposals: judged.proposals,
     ...(last &&
       status === "completed" &&
-      main &&
-      !isAttribution(main.payload) && {
-        followups: legalFollowups(main.payload, live.sources()),
+      main && {
+        followups: isAttribution(main.payload)
+          ? attributionFollowups(main.payload)
+          : legalFollowups(main.payload, live.sources()),
       }),
   };
 }
@@ -176,7 +177,7 @@ const RECALLED_ROWS = 15;
 const RECALLED_SLICES = 5;
 
 /** The figures of an exhibit, so the model need not have copied them into its prose. */
-function recalled(evidence_id: string, payload: CardPayload, live: AgentContext): string {
+function projected(evidence_id: string, payload: CardPayload, live: AgentContext): string {
   if (isAttribution(payload)) {
     const { dimensions, ...view } = live.attributionView(payload);
     return `<evidence id="${evidence_id}">${JSON.stringify({
@@ -199,29 +200,39 @@ function recalled(evidence_id: string, payload: CardPayload, live: AgentContext)
   })}</evidence>`;
 }
 
-/** An answer as the model reads it back; with `live`, the figures of its exhibits follow. */
-function answered(judged: JudgedTurn, live?: AgentContext): string[] {
-  const brief = briefOf(judged.turn);
-  const text = citedText(brief);
-  const exhibits = brief.blocks.flatMap((b) => (b.kind === "exhibit" ? [b.evidence_id] : []));
-  return [
-    text,
-    ...(text && judged.turn.status !== "completed" ? ["（该回复未完成。）"] : []),
-    ...(live
-      ? evidenceOf(judged)
-          .filter((e) => exhibits.includes(e.evidence_id))
-          .map((e) => recalled(e.evidence_id, e.payload, live))
-      : []),
-  ];
+const readable = ({ recallable, turn }: JudgedTurn) => recallable && turn.status !== "running";
+
+/**
+ * The figures of the cards the latest of `turns` exhibited, each card once. They stand apart from
+ * the answers, which would otherwise change from turn to turn as newer ones push theirs out.
+ */
+export function recalledEvidence(turns: readonly JudgedTurn[], live: AgentContext): string[] {
+  const recent = turns
+    .filter((t) => readable(t) && t.turn.role === "assistant")
+    .slice(-RECALLED_ANSWERS);
+  const shown = new Map(
+    recent.flatMap((judged) => {
+      const { blocks } = briefOf(judged.turn);
+      return evidenceOf(judged)
+        .filter((e) => blocks.some((b) => b.kind === "exhibit" && b.evidence_id === e.evidence_id))
+        .map((e) => [e.evidence_id, e.payload] as const);
+    }),
+  );
+  return [...shown].map(([id, payload]) => projected(id, payload, live));
 }
 
-/** The turns a model may read back, each with the identifiers of the cards it used. */
-export function historyOf(turns: readonly JudgedTurn[], live: AgentContext): HistoryEntry[] {
-  const entries = turns.filter((t) => t.recallable && t.turn.status !== "running");
-  const recent = new Set(
-    entries.filter((t) => t.turn.role === "assistant").slice(-RECALLED_ANSWERS),
-  );
-  return entries.flatMap((judged): HistoryEntry[] => {
+/** An answer as the model reads it back. */
+function answered({ turn }: JudgedTurn): string[] {
+  const text = citedText(briefOf(turn));
+  return [text, ...(text && turn.status !== "completed" ? ["（该回复未完成。）"] : [])];
+}
+
+/**
+ * The turns a model may read back, each with the identifiers of the cards it used. An entry depends
+ * on its own turn alone, so the prompt of the next turn repeats it byte for byte.
+ */
+export function historyOf(turns: readonly JudgedTurn[]): HistoryEntry[] {
+  return turns.filter(readable).flatMap((judged): HistoryEntry[] => {
     const { turn } = judged;
     const cards = turn.references
       .map((r) => (r.evidence_id ? `${r.evidence_id}=${r.card_id}` : r.card_id))
@@ -229,10 +240,7 @@ export function historyOf(turns: readonly JudgedTurn[], live: AgentContext): His
     const summary = [turn.tool_summary, cards && `（相关分析 run_id：${cards}）`]
       .filter(Boolean)
       .join("\n\n");
-    const said =
-      turn.role === "user"
-        ? [turn.content]
-        : answered(judged, recent.has(judged) ? live : undefined);
+    const said = turn.role === "user" ? [turn.content] : answered(judged);
     const content = [...said, summary].filter(Boolean).join("\n\n");
     return content ? [{ id: turn.id, summary, message: { role: turn.role, content } }] : [];
   });

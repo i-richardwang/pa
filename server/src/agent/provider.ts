@@ -127,6 +127,18 @@ const toolSet = (tools: readonly ProviderTool[]): ToolSet =>
     ]),
   );
 
+/**
+ * Arguments of a call as the model wrote them. A gateway that streams none of their text delivers
+ * them only as the SDK's parsed input, where an empty object may also stand for nothing written.
+ */
+export function callArguments(written: string | undefined, input: unknown): string {
+  if (written !== undefined) return written;
+  if (typeof input === "string") return input;
+  return input && typeof input === "object" && Object.keys(input).length > 0
+    ? JSON.stringify(input)
+    : "";
+}
+
 const excerpt = (text: string | undefined) => text?.slice(0, 500);
 
 function providerError(error: unknown): AgentProviderError {
@@ -206,7 +218,7 @@ export function createOpenAiCompatibleProvider(config: OpenAiProviderConfig): Ag
           calls.push({
             id: part.toolCallId,
             name: part.toolName,
-            arguments: written.get(part.toolCallId) ?? "",
+            arguments: callArguments(written.get(part.toolCallId), part.input),
           });
         else if (part.type === "abort" || part.type === "error") {
           signal?.throwIfAborted();

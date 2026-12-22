@@ -50,6 +50,8 @@ interface TurnTask {
   evidence: ReadonlyMap<string, string>;
   page: PageContext;
   proposals: readonly AgentProposal[];
+  /** Figures of the cards shown last, as the user may see them now. */
+  recalled: readonly string[];
 }
 
 /** Tool schema exactly as the MCP transport advertises it, so both agents see the same contract. */
@@ -220,7 +222,7 @@ export class TurnRun {
 
   /** The conversation, headed by what the host looked up in the model's place. */
   private async opening(principal: Principal, catalog?: KernelTool): Promise<ProviderMessage[]> {
-    const { history, page, proposals } = this.task;
+    const { history, page, proposals, recalled } = this.task;
     const outcome = await catalog?.execute(
       principal,
       {},
@@ -229,7 +231,11 @@ export class TurnRun {
     const directory: Directory | undefined = outcome?.ok ? outcome.structured : undefined;
     return [
       { role: "system", content: this.runtime.surface.instructions },
-      ...grounded(history, workspaceBlock(directory), callerBlock(directory, page, proposals)),
+      ...grounded(
+        history,
+        workspaceBlock(directory),
+        callerBlock(directory, page, proposals, recalled),
+      ),
     ];
   }
 
@@ -282,13 +288,15 @@ export class TurnRun {
     if (name === ASK_USER.name) return this.ask(input, alone);
     const step = { call_id, tool: name, title: tool?.title ?? name };
     this.live.publish({ type: "tool_status", ...step, status: "running" });
+    const started = performance.now();
     const { status, content, filed } = !tool
       ? { status: "failed" as const, content: JSON.stringify(unavailableTool(name)) }
       : tool.classifyEffect(input) === "read"
         ? await this.read(principal, tool, input)
         : await this.propose(principal, tool, input);
-    this.trace.push({ kind: "tool", ...step, status, ...filed?.ids });
-    this.live.publish({ type: "tool_status", ...step, status });
+    const duration_ms = Math.max(0, Math.round(performance.now() - started));
+    this.trace.push({ kind: "tool", ...step, status, duration_ms, ...filed?.ids });
+    this.live.publish({ type: "tool_status", ...step, status, duration_ms });
     filed?.announce();
     return content;
   }
@@ -414,9 +422,10 @@ export class TurnRun {
     const status = end?.status ?? "completed";
     const settled = store.settle(turnId, status, error);
 
-    this.live.publish({ type: "step_classified", kind: "brief", blocks: shownBlocks(brief) });
+    // The cards go ahead of the brief that places them, which then never waits for one.
     for (const evidence_id of exhibits)
       this.live.publish({ type: "exhibit", evidence_id, run_id: this.evidence.get(evidence_id)! });
+    this.live.publish({ type: "step_classified", kind: "brief", blocks: shownBlocks(brief) });
     if (this.clarification) this.live.publish({ type: "clarification", ...this.clarification });
     if (error && settled) this.live.publish({ type: "error", ...error });
     this.live.publish({

@@ -38,6 +38,7 @@ const turnId = z.number().int().positive();
 const status = z.enum(["running", "completed", "failed", "cancelled"]);
 const toolStatus = z.enum(["running", "succeeded", "failed"]);
 const options = z.array(z.strictObject({ label: z.string(), prompt: z.string() }));
+const duration = z.number().int().min(0).optional();
 const span = { start: z.number().int().min(0), end: z.number().int().min(0) };
 const cell = z.strictObject({
   row_index: z.number().int().min(0).optional(),
@@ -76,6 +77,7 @@ const traceStep = z.discriminatedUnion("kind", [
     tool: id,
     title: z.string(),
     status: toolStatus,
+    duration_ms: duration,
     evidence_id: id.optional(),
     proposal_id: id.optional(),
   }),
@@ -160,6 +162,7 @@ const AgentEventSchema: z.ZodType<AgentEvent> = z.discriminatedUnion("type", [
     tool: id,
     title: z.string(),
     status: toolStatus,
+    duration_ms: duration,
   }),
   z.strictObject({ type: z.literal("evidence"), evidence_id: id, run_id: id }),
   z.strictObject({ type: z.literal("card"), run_id: id, payload: CardPayloadSchema }),

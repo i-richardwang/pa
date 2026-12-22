@@ -14,8 +14,9 @@ import {
   type AttributionTable,
   attributionHeadline,
   attributionTable,
+  dimensionLabel,
 } from "../compiler/attribution_table.ts";
-import { formatMeasureValue, SIGN_TONE } from "../compiler/format.ts";
+import { SIGN_TONE } from "../compiler/format.ts";
 import { pill, Segmented } from "./control_kit.tsx";
 
 /** How the figures of a dimension are to be read. */
@@ -221,14 +222,11 @@ export function AttributionPanel({
       {dimension ? (
         <>
           <Segmented
-            label="分解维度，按前三项贡献的集中度排序"
+            label="分解维度，按分异或集中程度排序"
             value={dimension.key}
-            options={explained.map(({ key, title, concentration_top3: top3 }) => ({
-              value: key,
-              label:
-                top3 === null
-                  ? title
-                  : `${title} · 前三项 ${formatMeasureValue(top3, { quantity: "rate" })}`,
+            options={explained.map((d) => ({
+              value: d.key,
+              label: dimensionLabel(d, measure.quantity),
             }))}
             onChange={setChosen}
           />

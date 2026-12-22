@@ -384,7 +384,7 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       name: "explain",
       title: "归因拆解",
       description:
-        "把单时点卡片的总量按维度拆成构成，对比卡片则拆解两侧差值，返回各维度的贡献、集中度与守恒方式。每个维度各自拆解同一总量，不可相加。",
+        "把单时点卡片的总量按维度拆成构成，对比卡片则拆解两侧差值，返回各维度的贡献、分异或集中度与守恒方式。每个维度各自拆解同一总量，不可相加。",
       visibility: "model",
       effects: ["read"],
       inputSchema: explainInput,
