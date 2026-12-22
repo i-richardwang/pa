@@ -1,7 +1,7 @@
 import { ChevronRight, LockKeyhole } from "lucide-react";
 import { RANK_ROW, themedColor } from "../chart_config.ts";
-import { formatMeasureValue, formatMeasureDelta } from "../compiler/format.ts";
-import { HIDDEN_LABEL } from "../compiler/crystal_chart.ts";
+import { formatMeasureDelta, formatMeasureValue, HIDDEN_LABEL } from "../compiler/format.ts";
+import { drillUnit } from "../view_edit.ts";
 import { SUPPRESSED_TITLE } from "./ValueCell.tsx";
 import type { ChartModel, ChartRecordPoint } from "./ViewModels.ts";
 
@@ -15,7 +15,7 @@ export function RankRows({
   chart: ChartModel;
   dark: boolean;
   onPointClick?: (point: ChartRecordPoint) => void;
-  onLabelClick?: (label: string) => void;
+  onLabelClick?: (value: string) => void;
   labelClickTitle?: string;
 }) {
   const { categories, series, total, categoryTitle, records } = chart;
@@ -44,36 +44,41 @@ export function RankRows({
         </tr>
       </thead>
       <tbody>
-        {categories.map((label, i) => {
+        {categories.map((category, i) => {
+          const { label } = category;
+          const unit = onLabelClick && drillUnit(category);
           const point = records?.points[0]?.[i];
           const open = point && onPointClick ? () => onPointClick(point) : undefined;
           const v = lead.values[i] ?? 0;
           const delta = lead.deltas?.[i];
-          const value = delta
-            ? formatMeasureDelta(delta).diff
-            : formatMeasureValue(lead.values[i], lead);
+          const change = delta && formatMeasureDelta(delta);
+          const value = change ? change.diff : formatMeasureValue(lead.values[i], lead);
+          const sign = lead.deltaOnly && change ? change.sign : Math.sign(v);
           return (
             <tr
-              key={label}
+              key={category.key}
               className={`border-trans-10 border-t hover:bg-trans-2 ${open ? "cursor-pointer" : ""}`}
               onClick={open}
             >
               <td className="w-1 py-2.5 pr-3">
-                {onLabelClick && label !== HIDDEN_LABEL ? (
+                {unit ? (
                   <button
                     type="button"
                     className="group flex cursor-pointer items-center text-left hover:text-interactive-strong pa-focus"
                     title={labelClickTitle ? `${labelClickTitle}：${label}` : label}
                     onClick={(e) => {
                       e.stopPropagation();
-                      onLabelClick(label);
+                      onLabelClick?.(unit);
                     }}
                   >
                     <span className="max-w-[min(25vw,9rem)] truncate">{label}</span>
                     <ChevronRight className="size-3 opacity-0 group-hover:opacity-100" />
                   </button>
                 ) : (
-                  <div className="max-w-[min(25vw,10rem)] truncate" title={label}>
+                  <div
+                    className="max-w-[min(25vw,10rem)] truncate"
+                    title={category.suppressed ? SUPPRESSED_TITLE : label}
+                  >
                     {label}
                   </div>
                 )}
@@ -85,13 +90,13 @@ export function RankRows({
                     className="absolute inset-y-0 left-1/2 z-1 border-gray-weak border-l"
                   />
                 )}
-                {v !== 0 && (
+                {sign !== 0 && (
                   <div
                     aria-hidden="true"
-                    data-bar={v < 0 ? "negative" : "positive"}
+                    data-bar={sign < 0 ? "negative" : "positive"}
                     className="absolute top-1/2 -translate-y-1/2"
                     style={{
-                      background: v < 0 ? "var(--chart-negative)" : color,
+                      background: sign < 0 ? "var(--chart-negative)" : color,
                       borderRadius: RANK_ROW.radius,
                       height: RANK_ROW.bar,
                       left: `${origin + Math.min(0, scale(v))}%`,
@@ -116,7 +121,7 @@ export function RankRows({
                     className="inline-flex items-center gap-1 text-secondary"
                   >
                     <LockKeyhole className="size-3" />
-                    已隐藏
+                    {HIDDEN_LABEL}
                   </span>
                 ) : open ? (
                   <button

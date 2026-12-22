@@ -68,7 +68,7 @@ const delivery = (run_id: string, widget_token?: string, extra: object = {}) => 
   _meta: { payload: { ...payload, run_id, ...extra }, ...(widget_token && { widget_token }) },
 });
 
-function widget() {
+function widget(app: Partial<Parameters<typeof createCrystalCard>[0]> = {}) {
   const calls: Call[] = [];
   const card = createCrystalCard(
     {
@@ -89,6 +89,7 @@ function widget() {
             },
           });
         }),
+      ...app,
     },
     {
       copyText: async () => true,
@@ -198,6 +199,40 @@ describe("crystal_card", () => {
     host().exportCsv!();
     expect(await outcome(host().compareBaseline!(signal))).toBe("Error");
     expect(calls).toHaveLength(4);
+  });
+
+  test("交给 AI 助手：发送途中的重复点击不再发送，换卡后可重新发送且旧结果不落到新卡片", async () => {
+    const sends: ((result: { isError?: boolean }) => void)[] = [];
+    const { lifecycle, host, state } = widget({
+      getHostCapabilities: () => ({ message: {} }),
+      sendMessage: () => new Promise((resolve) => void sends.push(resolve)),
+    });
+    const handoff = {
+      run_id: "run_a",
+      title: payload.title,
+      trust_badge: payload.trust_badge,
+      unit_id: payload.unit_id,
+      unit_version: payload.unit_version,
+      clock: payload.clock,
+      params: {},
+    };
+    const sent = "已将卡片上下文发送到对话";
+    lifecycle.onToolResult(delivery("run_a", "tok_a"));
+    host().handoff!(handoff);
+    host().handoff!(handoff);
+    expect(sends).toHaveLength(1);
+    sends[0]!({});
+    await settle();
+    expect(state().actionNotice).toBe(sent);
+
+    host().handoff!(handoff);
+    expect(sends).toHaveLength(2);
+    lifecycle.onToolResult(delivery("run_b", "tok_b"));
+    sends[1]!({});
+    await settle();
+    expect(state().actionNotice).toBeNull();
+    host().handoff!(handoff);
+    expect(sends).toHaveLength(3);
   });
 
   test("取消分析：已有卡片时留住它并给出可见提示，没有卡片时以状态说明", async () => {

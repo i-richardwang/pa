@@ -10,7 +10,7 @@ import {
   SILENT_STATUS,
   WAITING_STATUS,
 } from "./crystal_card.ts";
-import { connectHostShell, createHostApp, safeAreaPaddingStyle } from "./host_shell.ts";
+import { connectHostShell, createHostApp, widgetFrame } from "./host_shell.ts";
 
 const NOTICE_MS = 4000;
 
@@ -20,7 +20,6 @@ const card = createCrystalCard(app, { copyText, download: { document, url: URL }
 
 function HostedCrystalWidget() {
   const state = card.store.use();
-  const fullscreen = state.displayMode === "fullscreen";
   const notice = state.actionNotice;
   useEffect(() => {
     if (!notice || notice === EXPORTING_NOTICE) return;
@@ -34,24 +33,15 @@ function HostedCrystalWidget() {
     return () => clearTimeout(timer);
   }, [notice]);
 
-  const dims = state.containerDimensions;
-  const maxHeight = dims && ("height" in dims ? dims.height : dims.maxHeight);
-  const frame = fullscreen ? "mx-auto h-dvh w-full max-w-5xl overflow-auto p-4" : "";
-  const style = {
-    ...safeAreaPaddingStyle(state.safeAreaInsets),
-    maxWidth: dims && ("width" in dims ? dims.width : dims.maxWidth),
-    maxHeight,
-    // 只有宿主限定了高度才需要内部滚动；仅限定宽度时卡片按内容自然撑高。
-    overflow: maxHeight === undefined ? undefined : "auto",
-  } as const;
+  const frame = widgetFrame(state);
   if (!state.payload)
     return (
-      <div className={frame} style={style}>
+      <div {...frame}>
         <p
           role={state.error ? "alert" : "status"}
           className={
             state.status === SILENT_STATUS
-              ? "inline-flex rounded-full bg-surface-primary px-3 py-1 text-xs text-secondary"
+              ? "inline-flex self-start rounded-full bg-surface-primary px-3 py-1 text-xs text-secondary"
               : `rounded-xl border border-trans-10 bg-surface-primary px-4 py-8 text-center text-xs ${state.error ? "text-negative" : "text-secondary"}`
           }
         >
@@ -60,7 +50,7 @@ function HostedCrystalWidget() {
       </div>
     );
   return (
-    <div className={frame} style={style}>
+    <div {...frame}>
       <CrystalBoxCard key={state.delivery} payload={state.payload} host={card.host(state)} />
     </div>
   );

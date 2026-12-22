@@ -296,6 +296,9 @@ export const CsvExportResultSchema: z.ZodType<CsvExportResult> = z.strictObject(
   row_count: z.number().int().min(0),
 });
 
+/** Most candidate values a column lists; a list this long may leave some out. */
+export const MAX_DIMENSION_CANDIDATES = 100;
+
 /** A column of a card's sources that the card may filter on and, when `groupable`, group by. */
 export interface CrystalDimensionOption {
   key: string;

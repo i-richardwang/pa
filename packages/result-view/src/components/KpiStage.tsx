@@ -1,6 +1,12 @@
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import { comparisonLookup } from "../compiler/crystal_chart.ts";
-import { formatMeasureDelta, formatMeasureValue } from "../compiler/format.ts";
+import {
+  formatMeasureDelta,
+  formatMeasureValue,
+  HIDDEN_LABEL,
+  SIGN_TONE,
+  signOf,
+} from "../compiler/format.ts";
 import type { CrystalDrillCell } from "../card_host.ts";
 import { scrollPane } from "../scene.ts";
 import { ValueCell, drillCell } from "./ValueCell.tsx";
@@ -38,8 +44,11 @@ export function KpiStage({
           const cell = row[column.key];
           const entry = lookup(row, column.key);
           const delta = entry && formatMeasureDelta(entry);
+          // The badge shows the relative change only where it reads in the difference's direction.
+          const relative =
+            entry?.quantity !== "rate" && delta?.change && signOf(delta.change) === delta.sign;
           const label = group.map((c) =>
-            row[c.key]?.suppressed ? "已隐藏" : formatMeasureValue(row[c.key]?.value, c),
+            row[c.key]?.suppressed ? HIDDEN_LABEL : formatMeasureValue(row[c.key]?.value, c),
           );
           return (
             <div
@@ -67,9 +76,9 @@ export function KpiStage({
                 {entry && delta && (
                   <span
                     title={delta.diff}
-                    className={`rounded-md bg-trans-5 px-1.5 py-0.5 font-medium text-xs tabular-nums ${entry.diff > 0 ? "text-chart-positive" : entry.diff < 0 ? "text-chart-negative" : "text-secondary"}`}
+                    className={`rounded-md bg-trans-5 px-1.5 py-0.5 font-medium text-xs tabular-nums ${delta.sign === 0 ? "text-secondary" : SIGN_TONE[delta.sign]}`}
                   >
-                    {entry.quantity === "rate" ? delta.diff : (delta.change ?? delta.diff)}
+                    {relative ? delta.change : delta.diff}
                   </span>
                 )}
               </div>

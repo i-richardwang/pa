@@ -4,11 +4,13 @@ import {
   describeFilter,
   type FilterValue,
   isValidIsoDate,
+  type KernelOrgDirectoryView,
   type OutputColumn,
   type Scalar,
   type ScalarType,
   type ScopedOrgScope,
   type ViewFilter,
+  type ViewMetricRef,
 } from "@pa/kernel/protocol";
 import type { CardHost, ViewEditPatch } from "./card_host.ts";
 
@@ -42,6 +44,24 @@ export function columnTitle(
     dimensions?.find((d) => d.key === key)?.title ??
     columns.find((c) => c.key === key)?.title ??
     key
+  );
+}
+
+/**
+ * Name of a metric of the view: the catalog's, else what the card itself calls it. Its caliber keys
+ * a metric by output column, and a card of one metric carries that metric's title.
+ */
+export function metricTitle(
+  ref: ViewMetricRef,
+  payload: CrystalBoxPayload,
+  available: NonNullable<CardHost["availableMetrics"]> = [],
+): string {
+  const column = ref.as ?? ref.unit_id;
+  const { metrics } = payload.view_spec;
+  return (
+    available.find((m) => m.id === ref.unit_id)?.title ??
+    payload.narrative.caliber.metrics.find((m) => m.key === column)?.title ??
+    (metrics.length === 1 && metrics[0]?.unit_id === ref.unit_id ? payload.title : ref.unit_id)
   );
 }
 
@@ -89,6 +109,11 @@ export function orgDrill(
   return undefined;
 }
 
+/** The unit an organization cell names; an unclassified or hidden group leads nowhere. */
+export function drillUnit(cell: { raw: Scalar; suppressed?: boolean }): string | undefined {
+  return typeof cell.raw === "string" && cell.raw && !cell.suppressed ? cell.raw : undefined;
+}
+
 export function drillPatch(payload: CrystalBoxPayload, drill: OrgDrill, value: string) {
   return {
     group_by: activeGroupBy(payload).map((key) => (key === drill.column ? drill.next.key : key)),
@@ -105,7 +130,7 @@ export function orgDrillBack(
   host: Pick<CardHost, "edit" | "orgHierarchy" | "dimensions">,
 ): { value: string; level: string; parent: string; patch: ViewEditPatch } | undefined {
   const hierarchy = host.orgHierarchy ?? [];
-  if (!host.edit) return undefined;
+  if (!host.edit || !regroupable(payload)) return undefined;
   const groupBy = activeGroupBy(payload);
   const filters = payload.view_spec.filters ?? [];
   const level = groupBy.findLast((key) => hierarchy.indexOf(key) > 0);
@@ -126,12 +151,17 @@ export function orgDrillBack(
   return undefined;
 }
 
-export function orgScopeLabel(scope: ScopedOrgScope | undefined): string {
+/** Names a scope of one unit; `departments` lends the names a scope carries only as ids. */
+export function orgScopeLabel(
+  scope: ScopedOrgScope | undefined,
+  departments: KernelOrgDirectoryView["departments"] = [],
+): string {
   const orgs = scope?.organizations ?? [];
-  const total = orgs.length + (scope?.department_ids?.length ?? 0);
+  const ids = scope?.department_ids ?? [];
+  const total = orgs.length + ids.length;
   if (total === 0) return "全部可见组织";
-  if (orgs.length === 1 && total === 1) return orgs[0]!;
-  return `已选 ${total} 个组织范围`;
+  const only = orgs[0] ?? departments.find((d) => d.department_id === ids[0])?.department_name;
+  return total === 1 && only ? only : `已选 ${total} 个组织范围`;
 }
 
 /** How a filter is edited: membership collapses `eq`/`in` and `neq`/`not_in` by value count. */

@@ -1,16 +1,16 @@
 import type { CrystalBoxPayload, KernelCell, OutputColumn, Scalar } from "@pa/kernel/protocol";
-import { ArrowDown, ArrowUp, ChevronRight, Copy } from "lucide-react";
+import { ArrowDown, ArrowUp, Copy } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { CardHost, CrystalDrillCell } from "../card_host.ts";
-import { formatMeasureValue } from "../compiler/format.ts";
-import { HIDDEN_VALUE } from "../compiler/readout.ts";
+import { formatMeasureValue, HIDDEN_LABEL } from "../compiler/format.ts";
 import { scrollPane } from "../scene.ts";
-import type { OrgDrill } from "../view_edit.ts";
+import { drillUnit, type OrgDrill } from "../view_edit.ts";
 import { SearchField } from "./control_kit.tsx";
+import { DrillLabel } from "./DrillLabel.tsx";
 import { drillCell, ValueCell } from "./ValueCell.tsx";
 
 function cellText(cell: KernelCell | undefined, c: OutputColumn) {
-  return cell?.suppressed ? HIDDEN_VALUE : formatMeasureValue(cell?.value, c);
+  return cell?.suppressed ? HIDDEN_LABEL : formatMeasureValue(cell?.value, c);
 }
 type Sort = { key: string; direction: "asc" | "desc" };
 
@@ -54,6 +54,13 @@ function defaultSort(payload: CrystalBoxPayload): { sort: Sort; applied: boolean
 }
 
 const COPIED_MS = 2000;
+/** Rows a reader takes in at a glance; a longer table can be searched. */
+const SEARCHABLE_ROWS = 15;
+
+const flip = (direction: Sort["direction"]) => (direction === "desc" ? "asc" : "desc");
+
+/** A cell of tab-separated text, where a tab or a line break would start another cell. */
+const tsvCell = (text: string) => text.replace(/[\t\r\n]+/g, " ");
 
 export function TableStage({
   payload,
@@ -70,16 +77,28 @@ export function TableStage({
   onDrillGroup?: (value: string) => void;
   copyText?: CardHost["copyText"];
 }) {
-  const [search, setSearch] = useState("");
   const [notice, setNotice] = useState("");
-  const [chosen, setChosen] = useState<Sort | null>(null);
+  const [reader, setReader] = useState<{ run: string; search: string; chosen: Sort | null }>({
+    run: payload.run_id,
+    search: "",
+    chosen: null,
+  });
+  const picked =
+    reader.chosen && payload.columns.some((c) => c.key === reader.chosen?.key)
+      ? reader.chosen
+      : null;
+  // A search looks for rows of one run; a sort goes on with the columns that carry it.
+  if (reader.run !== payload.run_id) setReader({ run: payload.run_id, search: "", chosen: picked });
+  const setSearch = (search: string) => setReader((now) => ({ ...now, search }));
+  const setChosen = (chosen: Sort | null) => setReader((now) => ({ ...now, chosen }));
+  const searchable = payload.rows.length > SEARCHABLE_ROWS;
+  const search = searchable ? reader.search : "";
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(""), COPIED_MS);
     return () => clearTimeout(timer);
   }, [notice]);
   const preset = useMemo(() => defaultSort(payload), [payload]);
-  const picked = chosen && payload.columns.some((c) => c.key === chosen.key) ? chosen : null;
   const sort = picked ?? preset?.sort;
   const dims = payload.columns.filter((c) => c.role === "dimension");
   const tie = dims[0]?.key;
@@ -123,22 +142,29 @@ export function TableStage({
       payload.columns.map((c) => c.title),
       ...rows.map(({ row }) => payload.columns.map((c) => cellText(row[c.key], c))),
     ]
-      .map((row) => row.join("\t"))
+      .map((row) => row.map(tsvCell).join("\t"))
       .join("\n");
-    setNotice((await write(text)) ? "已复制" : "复制失败，请检查剪贴板权限");
+    let copied = false;
+    try {
+      copied = await write(text);
+    } catch {
+      // 拒绝写入与写入失败对读者是同一件事，由下面的提示说明。
+    }
+    setNotice(copied ? "已复制" : "复制失败，请检查剪贴板权限");
   }
-  const toggle = (key: string) =>
-    setChosen((s) =>
-      s?.key !== key
-        ? { key, direction: "desc" }
-        : s.direction === "desc"
-          ? { key, direction: "asc" }
-          : null,
-    );
+  // Every click changes the order on screen: the column the table opens sorted by goes back and
+  // forth between its two directions, any other column goes down, up, then back to the opening order.
+  function toggle(key: string) {
+    const active = sort?.key === key ? sort.direction : undefined;
+    if (preset?.sort.key === key) {
+      const next = active ? flip(active) : preset.sort.direction;
+      setChosen(next === preset.sort.direction ? null : { key, direction: next });
+    } else setChosen(active === "asc" ? null : { key, direction: active ? "asc" : "desc" });
+  }
   return (
     <div data-stage="table" className={fill ? "flex min-h-0 flex-1 flex-col gap-2" : "space-y-2"}>
       <div className="flex shrink-0 flex-wrap items-center gap-2 text-secondary text-xs">
-        {payload.rows.length > 15 && (
+        {searchable && (
           <SearchField
             label="筛选表内数据"
             placeholder="筛选表内数据"
@@ -207,26 +233,18 @@ export function TableStage({
               >
                 {payload.columns.map((c) => {
                   const raw = cellValue(row[c.key]);
-                  const drillable =
-                    onDrillGroup && orgDrill?.column === c.key && typeof raw === "string" && raw;
                   return (
                     <td
                       key={c.key}
                       className={`px-3 py-1.5 text-primary first:sticky first:left-0 first:bg-surface-primary group-hover/row:first:bg-surface-secondary ${c.role === "measure" ? "text-right" : "text-left"}`}
                     >
-                      {drillable ? (
-                        <button
-                          type="button"
-                          title={`下钻查看「${raw}」下级${orgDrill.next.title}`}
-                          onClick={() => onDrillGroup(raw)}
-                          className="group inline-flex cursor-pointer items-center gap-0.5 rounded-xs text-primary hover:text-interactive-base pa-focus"
-                        >
-                          <span>{raw}</span>
-                          <ChevronRight
-                            aria-hidden="true"
-                            className="size-3 text-tertiary opacity-0 transition-opacity group-hover:opacity-100"
-                          />
-                        </button>
+                      {orgDrill?.column === c.key && drillUnit({ raw }) ? (
+                        <DrillLabel
+                          cell={{ raw }}
+                          label={String(raw)}
+                          drill={orgDrill}
+                          onDrill={onDrillGroup}
+                        />
                       ) : (
                         <ValueCell
                           cell={row[c.key]}

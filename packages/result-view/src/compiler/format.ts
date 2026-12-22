@@ -1,5 +1,8 @@
 import type { OutputColumn, QueryComparisonDelta, Scalar } from "@pa/kernel/protocol";
 
+/** What a cell below the anonymity threshold reads as. */
+export const HIDDEN_LABEL = "已隐藏";
+
 export function cellLabel(value: Scalar | undefined): string {
   return value == null || String(value).trim() === "" ? "—" : String(value);
 }
@@ -30,17 +33,33 @@ export function formatMeasureValue(
   return numberText(FORMATS.negative[column.quantity === "rate" ? "percent" : "decimal"], value);
 }
 
+export type Sign = -1 | 0 | 1;
+
+/** Text color of a difference by its direction. */
+export const SIGN_TONE: Record<Sign, string> = {
+  [-1]: "text-chart-negative",
+  0: "text-primary",
+  1: "text-chart-positive",
+};
+
+/** Direction of a signed figure as it reads, so one that rounds to zero has none. */
+export function signOf(text: string): Sign {
+  return text.startsWith("+") ? 1 : text.startsWith("−") ? -1 : 0;
+}
+
 export function formatMeasureDelta({
   quantity,
   diff,
   pct_change,
 }: Pick<QueryComparisonDelta, "diff" | "quantity" | "pct_change">) {
   const signed = FORMATS.exceptZero;
+  const text =
+    quantity === "rate"
+      ? `${numberText(signed.points, diff * 100)} pp`
+      : numberText(signed.decimal, diff);
   return {
-    diff:
-      quantity === "rate"
-        ? `${numberText(signed.points, diff * 100)} pp`
-        : numberText(signed.decimal, diff),
+    diff: text,
+    sign: signOf(text),
     change: pct_change === null ? null : numberText(signed.percent, pct_change),
   };
 }

@@ -11,20 +11,23 @@ import {
   inFocus,
   pinPatch,
   plotRect,
+  referenceFill,
   type RenderState,
   type Viewport,
 } from "../compiler/chart_render.ts";
 import { formatMeasureValue } from "../compiler/format.ts";
 import { readoutModel, type ReadoutModel } from "../compiler/readout.ts";
+import { CHART_CHROME } from "../design_tokens.ts";
 import { FLOW_CHART_HEIGHT, scrollPane, type ViewScene } from "../scene.ts";
-import { useDismiss } from "../theme/dismiss.ts";
+import { useEscapeLayer, useOutsidePress } from "../theme/dismiss.ts";
 import { observeElementSize } from "../theme/element_size.ts";
 import { useDarkTheme } from "../theme/use_dark_theme.ts";
+import { drillUnit } from "../view_edit.ts";
 import { PlotSlab } from "./PlotSlab.tsx";
 import { RankRows } from "./RankRows.tsx";
 import { ReadoutCard } from "./ReadoutCard.tsx";
 import { SUPPRESSED_TITLE } from "./ValueCell.tsx";
-import type { ChartModel, ChartRecordPoint } from "./ViewModels.ts";
+import type { ChartCategory, ChartModel, ChartRecordPoint } from "./ViewModels.ts";
 
 echarts.use([
   BarChart,
@@ -68,6 +71,16 @@ export function readoutPosition(
 
 type Readout = { index: number };
 type Pointer = { x: number; y: number };
+
+/** The same place in a chart that has been resized. */
+export function movedPointer(pointer: Pointer, from: Viewport, to: Viewport): Pointer {
+  if (from.width <= 0 || from.height <= 0) return pointer;
+  return {
+    x: (pointer.x * to.width) / from.width,
+    y: (pointer.y * to.height) / from.height,
+  };
+}
+
 function positionReadout(node: HTMLDivElement | null, pointer: Pointer, bounds: Viewport) {
   if (!node) return;
   const { left, top } = readoutPosition(
@@ -120,11 +133,39 @@ export function subscribeReadout(
   };
 }
 
+type LabelSource = {
+  on: (event: "click", query: string, handler: (params: unknown) => void) => void;
+};
+
+/**
+ * Reports a click on a category label that names an organization unit. Such a click ends at the
+ * label: it does not also reach the chart, where a click pins the readout.
+ */
+export function watchLabelClicks(
+  instance: LabelSource,
+  categories: () => readonly ChartCategory[],
+  onUnit: (unit: string) => void,
+): void {
+  instance.on("click", "xAxis", (params) => {
+    const { targetType, dataIndex, event } = params as {
+      targetType?: string;
+      dataIndex?: number;
+      event?: { event?: Pick<Event, "stopPropagation"> };
+    };
+    const category = targetType === "axisLabel" ? categories()[dataIndex ?? -1] : undefined;
+    const unit = category && drillUnit(category);
+    if (!unit) return;
+    event?.event?.stopPropagation();
+    onUnit(unit);
+  });
+}
+
 const COLLAPSED_LEGEND_ITEMS = 8;
 
 /**
- * One entry per current series. Comparison references are not listed one by one: a single key
- * names what the dashed lines or neutral bars stand for, and a series lights up with its reference.
+ * One entry per current series. Comparison references are not listed one by one: a single neutral
+ * key names what the dashed lines or outlined bars stand for, whichever series they belong to, and
+ * a series lights up with its reference.
  */
 function LegendRow({
   chart,
@@ -148,6 +189,7 @@ function LegendRow({
     item.pair === undefined ? [{ item, index }] : [],
   );
   const reference = chart.series.find((item) => item.pair !== undefined);
+  const neutral = themedColor(CHART_CHROME.reference.light, dark);
   if (items.length < 2 && !reference) return null;
   const latestOf = (index: number) =>
     latest ? chart.series[index]?.values[latest.index] : undefined;
@@ -175,8 +217,12 @@ function LegendRow({
         >
           <span
             aria-hidden="true"
-            className={`${chartMarkerClass()} ${reference.mark === "line" ? "rounded-none [mask-image:repeating-linear-gradient(90deg,black_0_3px,transparent_3px_5px)]" : "rounded-xs"}`}
-            style={{ backgroundColor: themedColor(reference.color, dark) }}
+            className={`${chartMarkerClass()} ${reference.mark === "bar" ? "rounded-xs border" : "rounded-none [mask-image:repeating-linear-gradient(90deg,black_0_3px,transparent_3px_5px)] [mask-position:center] [mask-repeat:no-repeat] [mask-size:100%_2px]"}`}
+            style={
+              reference.mark === "bar"
+                ? { backgroundColor: referenceFill(neutral), borderColor: neutral }
+                : { backgroundColor: neutral }
+            }
           />
           <span className="truncate">对照 · {comparison.reference}</span>
         </span>
@@ -325,7 +371,8 @@ type ViewChartCanvasProps = {
   /** The container sets the height: the chart takes all of it instead of its own. */
   fill?: boolean;
   onPointClick?: (point: ChartRecordPoint) => void;
-  onLabelClick?: (label: string) => void;
+  /** Answers a category label that names an organization unit. */
+  onLabelClick?: (value: string) => void;
   labelClickTitle?: string;
 };
 
@@ -352,13 +399,14 @@ function EChartSurface({
   chart,
   scene,
   onPointClick,
+  onLabelClick,
   dark,
   fill = false,
 }: ViewChartCanvasProps & { dark: boolean }) {
   const block = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLDivElement>(null);
   const instance = useRef<echarts.ECharts | null>(null);
-  const [viewport, setViewport] = useState<Viewport>({ width: 0, height: 0 });
+  const [viewport, setViewport] = useState<Viewport | null>(null);
   const [bounds, setBounds] = useState({ width: 0, height: 0 });
   const [legendFocus, setLegendFocus] = useState<number | null>(null);
   const [cardFocus, setCardFocus] = useState<number | null>(null);
@@ -393,14 +441,22 @@ function EChartSurface({
   const focused = legendFocus ?? (pinned ? cardFocus : null);
   const hover: Readout | null = index === null ? null : { index };
   const readout = pinned ?? hover;
-  useDismiss(pinned !== null, block, () => setPinned(null));
+  useOutsidePress(pinned !== null, block, () => setPinned(null));
+  useEscapeLayer("readout", pinned !== null, block, () => setPinned(null));
 
+  const labels = useRef({ categories: chart.categories, onLabelClick });
+  labels.current = { categories: chart.categories, onLabelClick };
   useEffect(() => {
     const el = container.current;
     if (!el) return;
     // 须显式指定 renderer: "svg"，echarts.init 默认仍使用 canvas
     const created = echarts.init(el, null, { renderer: "svg" });
     instance.current = created;
+    watchLabelClicks(
+      created as LabelSource,
+      () => labels.current.categories,
+      (unit) => labels.current.onLabelClick?.(unit),
+    );
     return () => {
       instance.current = null;
       created.dispose();
@@ -412,11 +468,20 @@ function EChartSurface({
   const overlay = useRef({ focused, pinnedIndex });
   overlay.current = { focused, pinnedIndex };
   const appliedFocus = useRef<number | null>(null);
+  const appliedPin = useRef<number | null>(null);
+  const labelAction = onLabelClick !== undefined;
   type EChartOption = Parameters<echarts.ECharts["setOption"]>[0];
   useEffect(() => {
     const current = instance.current;
-    if (!current) return;
-    const state: RenderState = { dark, scene, viewport };
+    if (!current || !viewport) return;
+    const state: RenderState = {
+      dark,
+      scene,
+      viewport,
+      labelAction,
+      reducedMotion:
+        typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches,
+    };
     current.setOption(chartOption(chart, state) as EChartOption, { notMerge: true });
     const active = overlay.current;
     if (active.focused !== null)
@@ -426,9 +491,9 @@ function EChartSurface({
       current.setOption(pinPatch(true) as EChartOption);
       applyPin(current, active.pinnedIndex);
     }
-  }, [chart, dark, scene, viewport]);
+  }, [chart, dark, scene, viewport, labelAction]);
   useEffect(() => {
-    if (appliedFocus.current === focused) return;
+    if (!viewport || appliedFocus.current === focused) return;
     instance.current?.setOption(
       focusPatch(chart, focused, { dark, scene, viewport }) as EChartOption,
     );
@@ -436,9 +501,10 @@ function EChartSurface({
   }, [chart, dark, scene, viewport, focused]);
   useEffect(() => {
     const current = instance.current;
-    if (!current) return;
+    if (!current || appliedPin.current === pinnedIndex) return;
     current.setOption(pinPatch(pinnedIndex !== null) as EChartOption);
     applyPin(current, pinnedIndex);
+    appliedPin.current = pinnedIndex;
   }, [pinnedIndex]);
 
   useEffect(() => subscribeReadout(instance.current, setIndex), []);
@@ -455,7 +521,13 @@ function EChartSurface({
   useEffect(() => {
     const el = block.current;
     if (!el) return;
-    return observeElementSize(el, (next) => setBounds({ width: next.width, height: next.height }));
+    let previous: Viewport | null = null;
+    return observeElementSize(el, (next) => {
+      // 固定的读数随图表缩放，仍停在它所读的那一列旁。
+      if (previous) pointer.current = movedPointer(pointer.current, previous, next);
+      previous = next;
+      setBounds({ width: next.width, height: next.height });
+    });
   }, []);
 
   const trackPointer = (event: { clientX: number; clientY: number }) => {
@@ -487,7 +559,11 @@ function EChartSurface({
       />
       <div
         data-slot="chart-canvas"
-        className={fill ? "relative min-h-28 w-full flex-1" : "relative w-full"}
+        className={
+          fill
+            ? `relative w-full flex-1 ${scene === "tile" ? "min-h-28" : "min-h-64"}`
+            : "relative w-full"
+        }
         style={fill ? undefined : { height: FLOW_CHART_HEIGHT }}
       >
         <PlotSlab scene={scene} rect={plotRect(scene)} frame="plot" />

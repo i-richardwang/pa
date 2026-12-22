@@ -4,254 +4,36 @@ import type {
   BaselineComparison,
   CrystalAgentHandoff,
   CrystalBoxPayload,
-  CrystalDimensionOption,
-  KernelOrgDirectoryView,
   QueryComparison,
 } from "@pa/kernel/protocol";
-import type { CardHost, CrystalDrillCell, ViewEditPatch } from "../src/card_host.ts";
+import type { CrystalDrillCell } from "../src/card_host.ts";
 import { compileCrystalChart } from "../src/compiler/crystal_chart.ts";
 import { CrystalBoxCard } from "../src/components/CrystalBoxCard.tsx";
+import {
+  base,
+  derived,
+  pointCard,
+  regroupable,
+  trend,
+  wide,
+  asTable,
+  dimensions,
+  orgDirectory,
+  button,
+  pill,
+  popup,
+  popupOpen,
+  labelled,
+  exact,
+  click,
+  type,
+  pressEscape,
+  openPill,
+  recorder,
+  deferred,
+} from "./_card.ts";
 
 afterEach(cleanup);
-
-const base: CrystalBoxPayload = {
-  run_id: "run-1",
-  view_spec: {
-    id: "view_00000000",
-    title: "在职人数（按组织）",
-    space: "official",
-    metrics: [{ unit_id: "headcount_by_org", version: "3" }],
-  },
-  trust_badge: "certified",
-  unit_id: "headcount_by_org",
-  unit_version: "3",
-  title: "在职人数（按组织）",
-  clock: { kind: "range", from: "2026-09", to: "2026-10", grain: "month" },
-  publication_version: "20261201T000000Z",
-  effective_watermarks: { staff: "2026-11" },
-  columns: [
-    {
-      key: "__clock_label",
-      title: "观察时点",
-      scalar: "string",
-      role: "clock",
-      suppressible: false,
-    },
-    { key: "org_name", title: "组织", scalar: "string", role: "dimension", suppressible: false },
-    {
-      key: "headcount",
-      title: "在职人数",
-      scalar: "number",
-      role: "measure",
-      quantity: "stock",
-      suppressible: true,
-    },
-    {
-      key: "leave_rate",
-      title: "离职率",
-      scalar: "number",
-      role: "measure",
-      quantity: "rate",
-      suppressible: true,
-    },
-  ],
-  rows: [
-    {
-      __clock_label: { value: "2026-09" },
-      org_name: { value: "Org A" },
-      headcount: { value: 1200 },
-      leave_rate: { value: 0.042 },
-    },
-    {
-      __clock_label: { value: "2026-10" },
-      org_name: { value: "Org B" },
-      headcount: { value: null, suppressed: true },
-      leave_rate: { value: null, suppressed: true },
-    },
-  ],
-  meta: {
-    vintage: "20261201T000000Z",
-    clock_points: ["2026-09", "2026-10"],
-    effective_watermarks: { staff: "2026-11" },
-    censored_counts: [
-      { node_id: "guard", clock_label: "2026-09", count: 2, amount: 18, unit: "month" },
-      { node_id: "guard", clock_label: "2026-10", count: 3, amount: 18, unit: "month" },
-    ],
-    suppressed_cell_count: 2,
-  },
-  narrative: {
-    title: "在职人数（按组织）",
-    trust_badge: "certified",
-    caliber: { metrics: [], scope: [], filters: [], time_and_org: "", notices: [], watermarks: [] },
-    effective_dates: { 观察时点: "2026-09 至 2026-10", "「员工月末快照」数据截至": "2026-11" },
-    steps: ["读取「员工月末快照」", "按「组织」分组汇总：「在职人数」= 「员工」去重计数"],
-  },
-  hybrid_unit: {
-    id: "headcount_by_org",
-    title: "在职人数（按组织）",
-    version: "3",
-    status: "certified",
-    space: "certified",
-    params: [{ name: "level", type: "string", title: "职级", default: "P5" }],
-    steps: [{ id: "base", op: "scan", source: "staff", time: "at(clock)" }],
-    output: "base",
-  },
-  params: { level: "P5" },
-  param_defs: [{ name: "level", type: "string", title: "职级", default: "P5" }],
-  can_drilldown: true,
-};
-
-const derived: CrystalBoxPayload = {
-  ...base,
-  trust_badge: "derived",
-  diff: {
-    base: { id: "headcount_by_org", version: "3", title: "在职人数（按组织）" },
-    changed: true,
-    summary: "基于《在职人数（按组织） v3》派生 · 仅变更 1 处",
-    changes: [
-      {
-        change: "added",
-        category: "filter",
-        node_id: "p5_only",
-        description: "+ 新增限定条件：「职级」 等于 “P5”",
-      },
-    ],
-    unchanged_steps: 2,
-  },
-};
-
-const pointCard: CrystalBoxPayload = {
-  ...base,
-  clock: { kind: "point", at: "2026-11" },
-  columns: [base.columns[1]!, base.columns[2]!, base.columns[3]!],
-  rows: [
-    { org_name: { value: "Org A" }, headcount: { value: 1200 }, leave_rate: { value: 0.042 } },
-    { org_name: { value: "Org B" }, headcount: { value: 800 }, leave_rate: { value: 0.05 } },
-  ],
-  meta: { ...base.meta, clock_points: ["2026-11"], suppressed_cell_count: 0, censored_counts: [] },
-};
-
-/** The same card over a metric that declares a dimensions parameter, so its grouping can change. */
-const regroupable: CrystalBoxPayload = {
-  ...pointCard,
-  param_defs: [
-    ...pointCard.param_defs,
-    { name: "by", type: "dimensions", title: "分组维度", default: ["org_name"] },
-  ],
-};
-
-const asTable = (payload: CrystalBoxPayload): CrystalBoxPayload => ({
-  ...payload,
-  view_spec: { ...payload.view_spec, presentation: { default_view: "table" } },
-});
-
-const dimensions: CrystalDimensionOption[] = [
-  { key: "org_name", title: "组织", scalar: "string", groupable: true },
-  { key: "dept_name", title: "部门", scalar: "string", groupable: true },
-  {
-    key: "job_family",
-    title: "岗位序列",
-    scalar: "string",
-    groupable: true,
-    ordered_values: ["技术", "产品", "运营"],
-  },
-  { key: "is_manager", title: "是否管理者", scalar: "boolean", groupable: true },
-  { key: "tenure_years", title: "司龄", scalar: "number", groupable: false },
-  { key: "hire_date", title: "入职日期", scalar: "date", groupable: false },
-];
-
-const orgDirectory: KernelOrgDirectoryView = {
-  organizations: ["Org A", "Org B"],
-  departments: [
-    {
-      department_id: "d1",
-      department_name: "研发部",
-      department_id_path: "d1",
-      organization: "Org A",
-      parent_id: null,
-    },
-    {
-      department_id: "d2",
-      department_name: "平台组",
-      department_id_path: "d1/d2",
-      organization: "Org A",
-      parent_id: "d1",
-    },
-  ],
-};
-
-const button = (scope: ParentNode, text: string) => {
-  const found = Array.from(scope.querySelectorAll("button")).find((b) =>
-    b.textContent?.includes(text),
-  );
-  if (!found) throw new Error(`button ${text} not found`);
-  return found;
-};
-
-/** A control pill, found by the name it shows before its value. */
-const pill = (scope: ParentNode, label: string) => {
-  const found = Array.from(scope.querySelectorAll('[aria-label="查询控件"] button')).find(
-    (b) => b.querySelector("span")?.textContent === label,
-  );
-  if (!found) throw new Error(`pill ${label} not found`);
-  return found as HTMLButtonElement;
-};
-
-const popup = (label: string) => {
-  const found = document.querySelector<HTMLElement>(`[role="dialog"][aria-label="${label}"]`);
-  if (!found) throw new Error(`popup ${label} not open`);
-  return found;
-};
-const popupOpen = (label: string) =>
-  document.querySelector(`[role="dialog"][aria-label="${label}"]`) !== null;
-
-const labelled = (scope: ParentNode, label: string) => {
-  const found = scope.querySelector<HTMLElement>(`[aria-label="${label}"]`);
-  if (!found) throw new Error(`${label} not found`);
-  return found;
-};
-
-/** One button whose whole text is `text`. */
-const exact = (scope: ParentNode, text: string) => {
-  const found = Array.from(scope.querySelectorAll("button")).find((b) => b.textContent === text);
-  if (!found) throw new Error(`button ${text} not found`);
-  return found;
-};
-
-// 点击后让出一拍，宿主的异步应答（候选值、官方基线）在同一个 act 里落定。
-const click = (target: Element) =>
-  act(async () => {
-    fireEvent.click(target);
-    await new Promise<void>((done) => setTimeout(done, 0));
-  });
-const type = (target: Element, value: string) =>
-  act(() => {
-    fireEvent.change(target, { target: { value } });
-  });
-const pressEscape = () =>
-  act(() => {
-    fireEvent.keyDown(document.body, { key: "Escape" });
-  });
-
-async function openPill(scope: ParentNode, label: string, popupLabel: string) {
-  await click(pill(scope, label));
-  return popup(popupLabel);
-}
-
-function recorder(host: CardHost = {}) {
-  const patches: ViewEditPatch[] = [];
-  return { patches, host: { ...host, edit: (patch: ViewEditPatch) => void patches.push(patch) } };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((onResolve, onReject) => {
-    resolve = onResolve;
-    reject = onReject;
-  });
-  return { promise, resolve, reject };
-}
 
 test("信任徽标区分官方认证、派生与探索草稿", () => {
   const certified = renderHtml(<CrystalBoxCard payload={base} />);
@@ -1012,7 +794,7 @@ test("组织层级下钻：点分组名进入下一级并钉住上级，返回�
   cleanup();
 
   const drilled: CrystalBoxPayload = {
-    ...pointCard,
+    ...regroupable,
     columns: [{ ...pointCard.columns[0]!, key: "dept_name", title: "部门" }, pointCard.columns[1]!],
     rows: [
       { dept_name: { value: "研发部" }, headcount: { value: 700 } },
@@ -1034,31 +816,19 @@ test("组织层级下钻：点分组名进入下一级并钉住上级，返回�
     group_by: ["org_name"],
     filters: [{ column: "job_family", op: "eq", value: "技术" }],
   });
-});
+  cleanup();
 
-const trend: CrystalBoxPayload = {
-  ...base,
-  clock: { kind: "range", from: "2026-09", to: "2026-11", grain: "month" },
-  meta: { ...base.meta, clock_points: ["2026-09", "2026-10", "2026-11"] },
-  rows: [
-    ["2026-09", "Org A", 1200, 0.04],
-    ["2026-10", "Org A", 1230, 0.042],
-    ["2026-11", "Org A", 1260, 0.039],
-    ["2026-09", "Org B", 500, 0.05],
-    ["2026-10", "Org B", null, null],
-    ["2026-11", "Org B", 520, 0.048],
-  ].map(([clock, org, headcount, rate]) => ({
-    __clock_label: { value: clock! },
-    org_name: { value: org! },
-    headcount: headcount === null ? { value: null, suppressed: true } : { value: headcount! },
-    leave_rate: rate === null ? { value: null, suppressed: true } : { value: rate! },
-  })),
-};
+  // A metric whose grouping is part of its definition cannot be taken back up either.
+  const fixed = renderHtml(
+    <CrystalBoxCard payload={{ ...drilled, param_defs: pointCard.param_defs }} host={host} />,
+  );
+  expect(fixed).not.toContain("返回组织");
+});
 
 test("多观察时点结果自动编译为折线图，支持指标切换与图表/表格切换", async () => {
   const compiled = compileCrystalChart(trend);
   expect(compiled?.chart.form).toBe("line");
-  expect(compiled?.chart.categories).toEqual(["2026-09", "2026-10", "2026-11"]);
+  expect(compiled?.chart.categories.map((c) => c.label)).toEqual(["2026-09", "2026-10", "2026-11"]);
   expect(compiled?.chart.series.map((s) => s.name)).toEqual(["Org A", "Org B"]);
   // A suppressed cell is a gap in the series, never a number.
   expect(compiled?.chart.series[1]?.values).toEqual([500, null, 520]);
@@ -1618,8 +1388,8 @@ test("时点在首列时整体标记放在维度列，升降序均将空值与�
   const labels = () =>
     Array.from(container.querySelectorAll("tbody tr td:nth-child(2)"), (td) => td.textContent);
   for (const expected of [
-    ["1", "3", "0", "2"],
     ["3", "1", "0", "2"],
+    ["1", "3", "0", "2"],
   ]) {
     await click(button(container.querySelector("thead")!, "在职人数"));
     expect(labels()).toEqual(expected);
@@ -1651,15 +1421,6 @@ test("矩阵热力颜色编码正负值，零、缺失和受保护单元格各�
   expect(html).toContain(">0</span>");
 });
 
-const wide: CrystalBoxPayload = {
-  ...pointCard,
-  rows: Array.from({ length: 16 }, (_, i) => ({
-    org_name: { value: `分组 ${i}` },
-    headcount: i ? { value: i } : { value: 987654, suppressed: true },
-    leave_rate: { value: i / 100 },
-  })),
-};
-
 test("大表按可见文本筛选且隐藏值无法命中", async () => {
   const { container } = render(<CrystalBoxCard payload={asTable(wide)} />);
   const search = labelled(container, "筛选表内数据");
@@ -1689,13 +1450,13 @@ test("全屏只切换同一节点的布局：视图、表内筛选与列头排�
   const before = state();
   expect(before.mode).toBe("true");
   expect(before.rows).toEqual([
-    "分组 15",
-    "分组 14",
-    "分组 13",
-    "分组 12",
-    "分组 11",
-    "分组 10",
     "分组 1",
+    "分组 10",
+    "分组 11",
+    "分组 12",
+    "分组 13",
+    "分组 14",
+    "分组 15",
   ]);
   expect(article.getAttribute("role")).toBeNull();
 

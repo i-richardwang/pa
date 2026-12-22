@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { formatMeasureValue, formatMeasureDelta } from "../src/compiler/format.ts";
 import { readoutModel } from "../src/compiler/readout.ts";
 import type { ChartModel, ChartSeries } from "../src/components/ViewModels.ts";
+import { labelled } from "./_model.ts";
 
 test("库存与流量保留小数，比率、百分点和相对变化采用统一符号", () => {
   for (const quantity of ["stock", "flow"] as const) {
@@ -12,6 +13,7 @@ test("库存与流量保留小数，比率、百分点和相对变化采用统�
   assert.equal(formatMeasureValue(0.123, { quantity: "rate" }), "12.3%");
   assert.deepEqual(formatMeasureDelta({ quantity: "rate", diff: -0.008, pct_change: null }), {
     diff: "−0.8 pp",
+    sign: -1,
     change: null,
   });
   assert.equal(
@@ -35,10 +37,12 @@ test("四舍五入为零的数值与差值不带正负号", () => {
   for (const tiny of [0.0004, -0.0004, 0, -0])
     assert.deepEqual(formatMeasureDelta({ quantity: "rate", diff: tiny, pct_change: tiny }), {
       diff: "0 pp",
+      sign: 0,
       change: "0%",
     });
   assert.deepEqual(formatMeasureDelta({ quantity: "rate", diff: -0.0006, pct_change: 0.0006 }), {
     diff: "−0.1 pp",
+    sign: -1,
     change: "+0.1%",
   });
   assert.equal(formatMeasureValue(Number.NaN, { quantity: "stock" }), "—");
@@ -63,7 +67,7 @@ test("读数区分缺失、保护与未满期，并仅允许真实取值下钻",
   const chart: ChartModel = {
     form: "line",
     layout: "cartesian",
-    categories: ["A", "B", "C"],
+    categories: labelled("A", "B", "C"),
     censored: ["C"],
     axes: [{ title: "人数" }],
     series: [reading({ suppressed: [false, false, true] })],
@@ -87,7 +91,7 @@ test("对比读数只列当期系列，并携带对照值、差值、相对变�
   const chart: ChartModel = {
     form: "line",
     layout: "cartesian",
-    categories: ["A", "B", "C"],
+    categories: labelled("A", "B", "C"),
     axes: [{ title: "人数" }],
     comparison: { current: "2026-11", reference: "2025-11" },
     series: [

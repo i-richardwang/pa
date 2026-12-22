@@ -2,6 +2,7 @@ import { SUPPRESSED_TITLE } from "./ValueCell.tsx";
 import { ChevronRightIcon, ListIcon, XIcon } from "lucide-react";
 import { useId } from "react";
 import { chartMarkerClass, themedColor } from "../chart_config.ts";
+import { SIGN_TONE } from "../compiler/format.ts";
 import type { ReadoutModel, ReadoutRow } from "../compiler/readout.ts";
 import { IconButton } from "./IconButton.tsx";
 import type { ChartRecordPoint } from "./ViewModels.ts";
@@ -38,8 +39,6 @@ function Marker({ color, sole }: { color?: string; sole: boolean }) {
   );
 }
 
-const SIGN_TONE = ["text-chart-negative", "text-primary", "text-chart-positive"] as const;
-
 function ComparisonReading({ row }: { row: ReadoutRow }) {
   const compared = row.compared!;
   return (
@@ -56,7 +55,7 @@ function ComparisonReading({ row }: { row: ReadoutRow }) {
           {compared.reference}
         </div>
         <div
-          className={`whitespace-nowrap ${SIGN_TONE[compared.sign + 1]}`}
+          className={`whitespace-nowrap ${SIGN_TONE[compared.sign]}`}
           data-delta-sign={compared.sign}
         >
           <span className="block text-secondary">差值</span>

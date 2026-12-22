@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { QuantityKind } from "@pa/kernel/protocol";
+import { BarChart, LineChart } from "echarts/charts";
+import { GridComponent, MarkPointComponent, TooltipComponent } from "echarts/components";
+import * as echarts from "echarts/core";
+import { SVGRenderer } from "echarts/renderers";
 import { PLOT_FRAME, PLOT_PADDING } from "../src/chart_config.ts";
 import {
   chartOption,
@@ -10,13 +15,23 @@ import {
   pinPatch,
   plotInset,
   plotSize,
+  referenceFill,
   type RenderState,
   seriesId,
   tailId,
 } from "../src/compiler/chart_render.ts";
 import type { ChartModel } from "../src/components/ViewModels.ts";
 import { CHART_CHROME } from "../src/design_tokens.ts";
-import { cartesian, series } from "./_model.ts";
+import { cartesian, labelled, series } from "./_model.ts";
+
+echarts.use([
+  BarChart,
+  LineChart,
+  GridComponent,
+  MarkPointComponent,
+  TooltipComponent,
+  SVGRenderer,
+]);
 
 const state = (over: Partial<RenderState> = {}): RenderState => ({
   dark: false,
@@ -307,10 +322,11 @@ test("治理图层 · 未满期样本：折线末段改为淡色虚线尾，柱�
   const items = drawn(line);
   assert.deepEqual(byId(items, seriesId(0))!.data, [0.9, 0.8, null, null]);
   const tail = byId(items, tailId(0))!;
-  assert.deepEqual(tail.data, [null, 0.8, 0.7, 0.6]);
+  assert.deepEqual(tail.data, [null, { value: 0.8, symbol: "none" }, 0.7, 0.6]);
   assert.deepEqual(tail.lineStyle.type, [4, 4]);
   assert.ok(tail.lineStyle.opacity < 1);
-  assert.equal(tail.symbol, "emptyCircle");
+  assert.equal(tail.symbol, "circle");
+  assert.equal(tail.itemStyle.color, CHART_CHROME.surface.light);
   assert.equal(tail.silent, true);
   const axis = chartOption(line, state()).xAxis as Drawn;
   assert.equal(axis.axisLabel.formatter("2026-03"), "2026-03 *");
@@ -341,4 +357,251 @@ test("分类上的第二量纲以菱形点落在柱上，不连线", () => {
   assert.equal(byId(drawn(model), haloId(1)), undefined);
   const tooltip = chartOption(model, state()).tooltip as Drawn;
   assert.equal(tooltip.axisPointer.type, "shadow");
+});
+
+const LATE = ["2026-03", "2026-04"];
+const immatureTrend = (censored: string[]) =>
+  cartesian(
+    [
+      series("留存率", [0.9, 0.8, 0.7, 0.6], { quantity: "rate" }),
+      series("2025", [0.85, 0.8, 0.75, 0.7], { quantity: "rate", pair: 0 }),
+    ],
+    { censored, comparison: { current: "2026", reference: "2025" } },
+  );
+
+test("未满期只影响当期：对照早已满期，折线不截断，柱不变淡", () => {
+  const items = drawn(immatureTrend(LATE));
+  assert.deepEqual(byId(items, seriesId(0))!.data, [0.9, 0.8, null, null]);
+  assert.deepEqual(byId(items, seriesId(1))!.data, [0.85, 0.8, 0.75, 0.7]);
+  assert.equal(byId(items, tailId(1)), undefined);
+
+  const paired = cartesian(
+    [
+      series("入职人数", [5, 6], { mark: "bar", quantity: "flow" }),
+      series("2025", [4, 7], { mark: "bar", quantity: "flow", pair: 0 }),
+    ],
+    { censored: ["2026-02"] },
+  );
+  const bars = drawn(paired);
+  assert.deepEqual(byId(bars, seriesId(0))!.data, [5, { value: 6, itemStyle: { opacity: 0.45 } }]);
+  assert.deepEqual(byId(bars, seriesId(1))!.data, [4, 7]);
+});
+
+test("所有时点都未满期时，整条当期线画成虚线，没有任何一段冒充已满期", () => {
+  const model = immatureTrend(["2026-01", "2026-02", ...LATE]);
+  const items = drawn(model);
+  assert.deepEqual(byId(items, seriesId(0))!.data, [null, null, null, null]);
+  assert.deepEqual(byId(items, tailId(0))!.data, [0.9, 0.8, 0.7, 0.6]);
+  assert.deepEqual(byId(items, seriesId(1))!.data, [0.85, 0.8, 0.75, 0.7]);
+});
+
+test("衬底只垫在已满期的一段下面，不垫半透明的虚线尾", () => {
+  for (const censored of [LATE, ["2026-01", "2026-02", ...LATE], []]) {
+    const items = drawn(immatureTrend(censored));
+    assert.deepEqual(byId(items, haloId(0))!.data, byId(items, seriesId(0))!.data);
+  }
+});
+
+test("对照柱是带描边的浅色柱，与任何当期柱都不同形；明暗主题与失焦时同样如此", () => {
+  const color = "#3564cf";
+  const model = cartesian([
+    series("A", [1, 2], { mark: "bar", color }),
+    series("B", [2, 3], { mark: "bar", color: "#c2410c" }),
+    series("A · 对照", [1, 1], { mark: "bar", pair: 0, color }),
+    series("B · 对照", [2, 2], { mark: "bar", pair: 1, color: "#c2410c" }),
+  ]);
+  for (const dark of [false, true]) {
+    const items = drawn(model, { dark });
+    for (const [current, reference] of [
+      [0, 2],
+      [1, 3],
+    ] as const) {
+      const solid = byId(items, seriesId(current))!.itemStyle;
+      const outlined = byId(items, seriesId(reference))!;
+      assert.equal(outlined.itemStyle.borderColor, solid.color);
+      assert.equal(outlined.itemStyle.borderWidth, 1);
+      assert.equal(outlined.itemStyle.color, referenceFill(solid.color));
+      assert.match(outlined.itemStyle.color, /^rgba\(.+, 0\.2\)$/);
+      assert.deepEqual(outlined.emphasis.itemStyle, outlined.itemStyle);
+      assert.equal(solid.borderWidth, undefined);
+    }
+    const patch = focusPatch(model, 0, state({ dark })).series as Drawn[];
+    const lit = byId(patch, seriesId(2))!.itemStyle;
+    const blurred = byId(patch, seriesId(3))!.itemStyle;
+    assert.deepEqual(lit, byId(items, seriesId(2))!.itemStyle);
+    assert.equal(blurred.borderColor, byId(patch, seriesId(1))!.itemStyle.color);
+    assert.notEqual(blurred.borderColor, lit.borderColor);
+  }
+  // Without a parsable color the outline alone tells the reference apart.
+  assert.equal(referenceFill("var(--brand)"), "transparent");
+});
+
+/** Tick labels ECharts itself puts on each value axis. */
+function tickLabels(model: ChartModel, viewport: { width: number; height: number }): string[][] {
+  const instance = echarts.init(null, null, { renderer: "svg", ssr: true, ...viewport });
+  const option = chartOption(model, state({ viewport }));
+  instance.setOption(option as Parameters<typeof instance.setOption>[0]);
+  const labels = (option.yAxis as Drawn[]).map((axis, i) => {
+    const { scale } = (
+      instance as unknown as {
+        getModel: () => { getComponent: (type: string, index: number) => { axis: Drawn } };
+      }
+    )
+      .getModel()
+      .getComponent("yAxis", i).axis;
+    return scale.getTicks().map(({ value }: { value: number }) => axis.axisLabel.formatter(value));
+  });
+  instance.dispose();
+  return labels;
+}
+
+test("数值轴留白容得下 ECharts 实际画出的每个刻度：小数、比率、负数与双轴对齐都不裁切", () => {
+  const samples: [number[], QuantityKind][] = [
+    [[0.025, 0.012], "rate"],
+    [[-0.0125, 0.025], "rate"],
+    [[0.125], "rate"],
+    [[-0.125, 0.125], "rate"],
+    [[0.7, 1.1], "duration"],
+    [[-2.4, 1.7], "stock"],
+    [[1_234_567], "stock"],
+    [[-1200, 300], "flow"],
+    [[0], "stock"],
+    [[], "stock"],
+  ];
+  const width = (label: string) => [...label].length * 6.5;
+  for (const [values, quantity] of samples)
+    for (const height of [120, 200, 320, 480, 900]) {
+      const lead = series("值", values, { mark: "bar", quantity });
+      const other = series("另一值", [0.031, 0.047], { quantity: "rate", axis: 1 });
+      for (const model of [cartesian([lead]), cartesian([lead, other])]) {
+        const { left, right } = plotInset(model);
+        tickLabels(model, { width: 640, height }).forEach((labels, i) => {
+          for (const label of labels)
+            assert.ok(width(label) <= (i === 0 ? left : right), `${label} @${height}`);
+        });
+      }
+    }
+});
+
+const dualAxis = (lead: number[]) =>
+  cartesian([
+    series("净增人数", lead, { mark: "bar", quantity: "flow" }),
+    series("离职率", [0.1, 0.2], { quantity: "rate", axis: 1 }),
+  ]);
+
+test("双数值轴对齐刻度，轴名各占一半绘图宽度；单轴不对齐也不减半", () => {
+  const viewport = { width: 360, height: 300 };
+  const model = dualAxis([3, 5]);
+  const plot = plotSize(model, "card", viewport);
+  const axes = chartOption(model, state({ viewport })).yAxis as Drawn[];
+  assert.ok(axes.every((axis) => axis.alignTicks === true));
+  const captions = axes.map((axis) => axis.nameTextStyle.width as number);
+  assert.ok(captions[0]! + captions[1]! < plot.width);
+  assert.ok(axes.every((axis) => axis.nameTextStyle.overflow === "truncate"));
+
+  const [only] = chartOption(bars(), state({ viewport })).yAxis as Drawn[];
+  assert.equal(only!.alignTicks, undefined);
+  assert.ok(only!.nameTextStyle.width > captions[0]!);
+});
+
+test("取值跨越零时画出零线，落在跨零的那条数值轴上；不跨零不画", () => {
+  const line = (model: ChartModel) => (chartOption(model, state()).xAxis as Drawn).axisLine;
+  assert.deepEqual(line(bars()), { show: false });
+  assert.deepEqual(line(dualAxis([-3, -5])), { show: false });
+  const crossed = line(dualAxis([-3, 5]));
+  assert.deepEqual([crossed.show, crossed.onZero, crossed.onZeroAxisIndex], [true, true, 0]);
+  assert.equal(crossed.lineStyle.color, CHART_CHROME.zeroLine.light);
+  const second = cartesian([
+    series("在职人数", [3, 5], { mark: "bar", quantity: "stock" }),
+    series("净增率", [-0.1, 0.2], { quantity: "rate", axis: 1 }),
+  ]);
+  assert.equal(line(second).onZeroAxisIndex, 1);
+});
+
+/** Category labels ECharts itself draws; one cut short ends in an ellipsis. */
+function drawnLabels(names: string[], width: number, censored?: string[]): string[] {
+  const model = cartesian(
+    [series("在职人数", Array(names.length).fill(5), { mark: "bar", quantity: "stock" })],
+    { categories: labelled(...names), censored },
+  );
+  const viewport = { width, height: 260 };
+  const instance = echarts.init(null, null, { renderer: "svg", ssr: true, ...viewport });
+  instance.setOption(
+    chartOption(model, state({ viewport })) as Parameters<typeof instance.setOption>[0],
+  );
+  const svg = instance.renderToSVGString();
+  instance.dispose();
+  const texts = [...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((match) => match[1]!);
+  return texts.filter((text) =>
+    names.some((name) => name.startsWith(text.slice(0, 4)) && text.length > 3),
+  );
+}
+
+test("横轴长标签截断后各列都有名称；列太窄时等距省略，时点标签从不截断", () => {
+  const orgs = [
+    "客户解决方案与交付事业部华东大区",
+    "产品与技术事业部",
+    "企业职能中心",
+    "战略发展与投资管理办公室",
+  ];
+  const narrow = drawnLabels(orgs, 480);
+  assert.equal(narrow.length, 4);
+  assert.ok(narrow[0]!.endsWith("..."), narrow[0]);
+  assert.ok(narrow.includes("企业职能中心"));
+  assert.deepEqual(drawnLabels(orgs, 1200), orgs);
+
+  const days = Array.from({ length: 30 }, (_, i) => `2026-11-${String(i + 1).padStart(2, "0")}`);
+  const shown = drawnLabels(days, 640, days);
+  assert.ok(shown.length >= 5 && shown.length < days.length);
+  for (const label of shown) assert.match(label, /^2026-11-\d\d \*$/);
+  const steps = shown.map((label) => Number(label.slice(8, 10)));
+  assert.equal(new Set(steps.slice(1).map((day, i) => day - steps[i]!)).size, 1);
+
+  const months = Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padStart(2, "0")}`);
+  assert.deepEqual(drawnLabels(months, 900), months);
+  const unsized = chartOption(bars(), state()).xAxis as Drawn;
+  assert.equal(unsized.axisLabel.interval, undefined);
+});
+
+test("同一类目有多条系列受保护时，锁标自下而上错开，各自可见", () => {
+  const model = cartesian([
+    series("A", [null, 1], { suppressed: [true, false] }),
+    series("B", [2, null], { suppressed: [false, true] }),
+    series("C", [null, 3], { suppressed: [true, false] }),
+    series("D", [null, null], { suppressed: [true, true] }),
+  ]);
+  const items = drawn(model, { viewport: { width: 400, height: 300 } });
+  const locks = [0, 1, 2, 3].flatMap((i) =>
+    (byId(items, seriesId(i))!.markPoint.data as Drawn[])
+      .filter((mark) => mark.name === "protected")
+      .map((mark) => [mark.coord[0], mark.y] as const),
+  );
+  for (const at of [0, 1]) {
+    const heights = locks.filter(([j]) => j === at).map(([, y]) => y);
+    assert.equal(heights.length, at === 0 ? 3 : 2);
+    for (const [i, y] of heights.slice(1).entries()) assert.ok(heights[i]! - y >= 11);
+  }
+});
+
+test("图表选项只由模型与渲染状态决定，不读取全局环境", () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "matchMedia");
+  Object.defineProperty(globalThis, "matchMedia", {
+    configurable: true,
+    value: () => {
+      throw new Error("chartOption must not read the environment");
+    },
+  });
+  try {
+    assert.equal(chartOption(trend(), state()).animation, true);
+    assert.equal(chartOption(trend(), state({ reducedMotion: true })).animation, false);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "matchMedia", previous);
+    else Reflect.deleteProperty(globalThis, "matchMedia");
+  }
+});
+
+test("类目标签只在有去处时才响应点击", () => {
+  assert.equal((chartOption(bars(), state()).xAxis as Drawn).triggerEvent, undefined);
+  const clickable = chartOption(bars(), state({ labelAction: true })).xAxis as Drawn;
+  assert.equal(clickable.triggerEvent, true);
 });

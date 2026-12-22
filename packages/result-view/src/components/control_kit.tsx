@@ -1,5 +1,5 @@
 import { Check, ChevronDown } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { CardPopup } from "./CardPopup.tsx";
 
 /** The one pill every card control and governance mark is drawn as. */
@@ -63,6 +63,12 @@ export function ControlPopup({
   wide?: boolean;
   children: ReactNode;
 }) {
+  // A pill disabled with its popup open closes it for good, not just until it is enabled again.
+  const close = useRef(onOpenChange);
+  close.current = onOpenChange;
+  useEffect(() => {
+    if (open && disabled) close.current(false);
+  }, [open, disabled]);
   return (
     <CardPopup
       open={open && !disabled}

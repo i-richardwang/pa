@@ -77,14 +77,15 @@ export function createCrystalCard(
   });
   const reruns = createRequestCoordinator();
   const exports = createRequestCoordinator();
+  const handoffs = createRequestCoordinator();
+  let handingOff: ReturnType<typeof handoffs.begin> = null;
   /** Its current handle lives as long as the card on screen, and carries the card's own reads. */
   const cards = createRequestCoordinator();
   let onScreen = cards.begin();
 
   /** Puts a card, or none, on screen: whatever was asked for the previous one ends with it. */
   function show(next: Partial<CrystalWidgetState> & Pick<CrystalWidgetState, "payload">): void {
-    reruns.invalidate();
-    exports.invalidate();
+    for (const requests of [reruns, exports, handoffs]) requests.invalidate();
     onScreen = cards.begin();
     store.set({ ...CARD_RESET, ...next });
   }
@@ -161,22 +162,31 @@ export function createCrystalCard(
     }
   }
 
+  /** A handoff posts into the conversation, so one under way answers for every further click. */
   async function askAgent(handoff: CrystalAgentHandoff): Promise<void> {
+    if (handingOff && handoffs.isCurrent(handingOff)) return;
+    const handle = handoffs.begin();
+    if (!handle) return;
+    handingOff = handle;
     store.set({ actionError: null, actionNotice: null });
     try {
       const outcome = await handOffToAgent(app, handoff, copyText);
+      if (!handoffs.isCurrent(handle)) return;
       store.set({
         actionNotice:
           outcome === "sent" ? "已将卡片上下文发送到对话" : "已复制调整上下文，可粘贴到对话中继续",
       });
     } catch (error) {
+      if (!handoffs.isCurrent(handle)) return;
       store.set({ actionError: extractErrorMessage(error, "无法交给 AI 助手调整。") });
+    } finally {
+      if (handingOff === handle) handingOff = null;
     }
   }
 
   const lifecycle = {
     onTeardown: () => {
-      for (const requests of [reruns, exports, cards]) requests.close();
+      for (const requests of [reruns, exports, handoffs, cards]) requests.close();
       onScreen = null;
     },
     // The card on screen stays readable while the conversation computes the one to replace it.

@@ -7,11 +7,15 @@ import {
   DEFAULT_TREND_SERIES,
   MAX_GROUPED_BAR_CATEGORIES,
   MAX_TREND_SERIES,
-  resultShape,
-  stageModes,
-  type ViewMode,
 } from "../compiler/chart_decision.ts";
-import { compileCrystalChart, compileCrystalMatrix } from "../compiler/crystal_chart.ts";
+import type { CompiledCrystalChart } from "../compiler/crystal_chart.ts";
+import {
+  resolveStagePresentation,
+  type ScopedChoices,
+  type StageChoices,
+  type StagePresentation,
+  scopeChoices,
+} from "../compiler/stage_presentation.ts";
 import { drillPatch, orgDrill } from "../view_edit.ts";
 import { CardPopup } from "./CardPopup.tsx";
 import { CheckRow, field, pillButton, quietButton, SearchField } from "./control_kit.tsx";
@@ -93,6 +97,50 @@ const MODE = {
   table: { label: "表格", icon: Table2 },
 } as const;
 
+const UNDRAWABLE: Record<NonNullable<CompiledCrystalChart["undrawable"]>, string> = {
+  no_readings: "所选指标没有可绘制的数值，已展示表格。",
+  one_clock: "所选指标或对比项只有一个时点有数值，画不成趋势，已展示表格。",
+};
+
+/** 磁贴随框架压缩；全屏时舞台保住可读高度，放不下的部分由卡片滚动。图表的下限含图例、开关与脚注。 */
+const FULLSCREEN_FLOOR: Record<StagePresentation["shown"], string> = {
+  empty: "",
+  kpi: "",
+  chart: "min-h-96",
+  matrix: "min-h-64",
+  table: "min-h-64",
+};
+
+export interface Stage {
+  presentation: StagePresentation;
+  choices: StageChoices;
+  choose: (patch: StageChoices) => void;
+}
+
+/** The stage of one card: what it shows, and the reader's choices behind it. */
+export function useStage(payload: CrystalBoxPayload): Stage {
+  const [held, setHeld] = useState<ScopedChoices | null>(null);
+  const choices = scopeChoices(payload, held);
+  if (held && choices !== held) setHeld(choices);
+  const { mode, measureKey, showAllCategories, selectedSeries, deltaOnly } = choices;
+  const presentation = useMemo(
+    () =>
+      resolveStagePresentation(payload, {
+        mode,
+        measureKey,
+        showAllCategories,
+        selectedSeries,
+        deltaOnly,
+      }),
+    [payload, mode, measureKey, showAllCategories, selectedSeries, deltaOnly],
+  );
+  return {
+    presentation,
+    choices,
+    choose: (patch) => setHeld((now) => ({ ...scopeChoices(payload, now), ...patch })),
+  };
+}
+
 /**
  * The result itself: a KPI, a chart or a table, with the switches that only change how the same
  * rows are read. Nothing here asks the host for a new result except an organization drill.
@@ -102,37 +150,16 @@ export function ChartStage({
   host,
   compact,
   fill,
-  mode: chosen,
-  onModeChange,
+  stage,
 }: {
   payload: CrystalBoxPayload;
   host: CardHost;
   compact: boolean;
   fill: boolean;
-  mode: ViewMode | undefined;
-  onModeChange: (mode: ViewMode) => void;
+  stage: Stage;
 }) {
-  const [measureKey, setMeasureKey] = useState<string | undefined>(undefined);
-  const [showAllCategories, setShowAllCategories] = useState(false);
-  const [selectedSeries, setSelectedSeries] = useState<string[] | undefined>(undefined);
-  const [deltaOnly, setDeltaOnly] = useState<boolean | undefined>(undefined);
-  const compiled = useMemo(
-    () =>
-      compileCrystalChart(payload, { measureKey, showAllCategories, selectedSeries, deltaOnly }),
-    [payload, measureKey, showAllCategories, selectedSeries, deltaOnly],
-  );
-  const matrix = useMemo(
-    () => (compiled === null ? compileCrystalMatrix(payload, measureKey) : null),
-    [compiled, payload, measureKey],
-  );
-  const { modes, initial } = useMemo(
-    () => stageModes(resultShape(payload), payload.view_spec.presentation?.default_view),
-    [payload],
-  );
-  const drawable = compiled !== null || matrix !== null;
-  const offered = drawable ? modes : modes.filter((m) => m !== "chart");
-  const wanted = chosen ?? initial;
-  const mode = offered.includes(wanted) ? wanted : (offered.find((m) => m !== "kpi") ?? "kpi");
+  const { presentation, choices, choose } = stage;
+  const { modes, mode, shown, compiled, matrix } = presentation;
 
   const busy = !!host.busy;
   const onDrill = payload.can_drilldown && !busy ? host.drilldown : undefined;
@@ -141,16 +168,12 @@ export function ChartStage({
     drill && host.edit
       ? (value: string) => host.edit?.(drillPatch(payload, drill, value))
       : undefined;
-  const dimensions = payload.columns.filter((c) => c.role === "dimension");
-  const noReadings =
-    mode === "chart" &&
-    compiled?.chart.layout === "cartesian" &&
-    compiled.chart.series.every((item) => item.values.every((v) => v === null));
   const measureOptions = compiled?.measureOptions ?? matrix?.measureOptions ?? [];
   const activeMeasureKey = compiled?.activeMeasureKey ?? matrix?.activeMeasure.key;
-  const frame = `transition-opacity ${busy ? "opacity-60" : ""} ${fill ? "flex min-h-0 flex-1 flex-col" : ""}`;
+  const floor = compact ? "min-h-0" : FULLSCREEN_FLOOR[shown];
+  const frame = `transition-opacity ${busy ? "opacity-60" : ""} ${fill ? `flex flex-1 flex-col ${floor}` : ""}`;
 
-  if (payload.rows.length === 0)
+  if (shown === "empty")
     return (
       <div className={frame}>
         <p className="py-6 text-center text-secondary text-xs">当前条件下没有结果</p>
@@ -159,7 +182,7 @@ export function ChartStage({
   const ChartIcon = compiled ? BarChart3 : Grid3X3;
   return (
     <div className={`${frame} ${fill ? "gap-2" : "space-y-2"}`}>
-      {(offered.length > 1 || measureOptions.length > 0) && (
+      {(modes.length > 1 || measureOptions.length > 0) && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 basis-52 flex-wrap items-center gap-1">
             {mode === "chart" &&
@@ -168,10 +191,7 @@ export function ChartStage({
                   key={m.key}
                   type="button"
                   aria-pressed={m.key === activeMeasureKey}
-                  onClick={() => {
-                    setMeasureKey(m.key);
-                    setDeltaOnly(undefined);
-                  }}
+                  onClick={() => choose({ measureKey: m.key, deltaOnly: undefined })}
                   className={`${pillButton} aria-pressed:border-trans-20 aria-pressed:bg-surface-secondary aria-pressed:font-book aria-pressed:text-primary`}
                 >
                   {m.key === activeMeasureKey && <Check />}
@@ -184,7 +204,7 @@ export function ChartStage({
               <button
                 type="button"
                 aria-pressed={compiled.deltaOnly}
-                onClick={() => setDeltaOnly(!compiled.deltaOnly)}
+                onClick={() => choose({ deltaOnly: !compiled.deltaOnly })}
                 className={pillButton}
               >
                 {compiled.deltaOnly ? "分组对比" : "显示差值"}
@@ -194,26 +214,26 @@ export function ChartStage({
               <SeriesPicker
                 allSeries={compiled.allSeriesNames}
                 selectedSeries={compiled.selectedSeriesNames}
-                onChange={setSelectedSeries}
+                onChange={(selectedSeries) => choose({ selectedSeries })}
               />
             )}
             {mode === "chart" && compiled?.totalCategories && (
               <button
                 type="button"
-                onClick={() => setShowAllCategories((v) => !v)}
+                onClick={() => choose({ showAllCategories: !choices.showAllCategories })}
                 className={pillButton}
               >
-                {showAllCategories
+                {choices.showAllCategories
                   ? `收起为前 ${DEFAULT_TOP_CATEGORIES} 项`
                   : `展示全部 ${compiled.totalCategories} 项（当前前 ${compiled.shownCategories} 项）`}
               </button>
             )}
-            {offered.length > 1 && (
+            {modes.length > 1 && (
               <fieldset
                 aria-label="视图切换"
                 className="m-0 inline-flex rounded-lg border border-trans-10 bg-surface-secondary p-0.5 text-2xs"
               >
-                {offered.map((option) => {
+                {modes.map((option) => {
                   const Icon = option === "chart" ? ChartIcon : MODE[option].icon;
                   const label = option === "chart" && !compiled ? "透视表" : MODE[option].label;
                   return (
@@ -221,7 +241,7 @@ export function ChartStage({
                       key={option}
                       type="button"
                       aria-pressed={mode === option}
-                      onClick={() => onModeChange(option)}
+                      onClick={() => choose({ mode: option })}
                       className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-secondary hover:text-primary aria-pressed:bg-surface-primary aria-pressed:font-book aria-pressed:text-primary pa-focus"
                     >
                       <Icon className="size-3.5" />
@@ -236,21 +256,26 @@ export function ChartStage({
       )}
       {mode === "chart" &&
         compiled?.deltaOnly &&
-        deltaOnly === undefined &&
+        choices.deltaOnly === undefined &&
         (compiled.totalCategories ?? compiled.chart.categories.length) >
           MAX_GROUPED_BAR_CATEGORIES && (
           <p className="shrink-0 text-2xs text-secondary" data-chart-hint="delta">
-            分组超过 {MAX_GROUPED_BAR_CATEGORIES} 项，已改为按差值排列；可切回“分组对比”。
+            分组超过 {MAX_GROUPED_BAR_CATEGORIES} 项，
+            {compiled.rankedByDelta ? "已改为按差值大小排列" : "已改为显示差值，仍按视图的排序排列"}
+            ；可切回“分组对比”。
           </p>
         )}
-      {noReadings && (
-        <p className="shrink-0 py-2 text-center text-xs text-secondary">
-          所选指标没有可绘制的数值，已展示表格。
+      {mode === "chart" && compiled?.undrawable && (
+        <p
+          className="shrink-0 py-2 text-center text-xs text-secondary"
+          data-chart-hint="undrawable"
+        >
+          {UNDRAWABLE[compiled.undrawable]}
         </p>
       )}
-      {mode === "kpi" ? (
+      {shown === "kpi" ? (
         <KpiStage payload={payload} compact={compact} fill={fill} onDrill={onDrill} />
-      ) : mode === "chart" && compiled && !noReadings ? (
+      ) : shown === "chart" && compiled ? (
         <div
           data-stage="chart"
           data-chart-form={compiled.chart.form}
@@ -260,7 +285,7 @@ export function ChartStage({
             chart={compiled.chart}
             fill={fill}
             scene={compact ? "tile" : "card"}
-            onLabelClick={drill && dimensions[0]?.key === drill.column ? onDrillGroup : undefined}
+            onLabelClick={compiled.categoryColumn === drill?.column ? onDrillGroup : undefined}
             labelClickTitle={drill ? `下钻查看下级${drill.next.title}` : undefined}
             onPointClick={
               onDrill
@@ -272,7 +297,7 @@ export function ChartStage({
             }
           />
         </div>
-      ) : mode === "chart" && matrix ? (
+      ) : shown === "matrix" && matrix ? (
         <MatrixStage
           payload={payload}
           matrix={matrix}

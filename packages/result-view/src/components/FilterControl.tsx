@@ -1,8 +1,9 @@
-import type {
-  CrystalBoxPayload,
-  CrystalDimensionOption,
-  FilterValue,
-  ViewFilter,
+import {
+  type CrystalBoxPayload,
+  type CrystalDimensionOption,
+  type FilterValue,
+  MAX_DIMENSION_CANDIDATES,
+  type ViewFilter,
 } from "@pa/kernel/protocol";
 import { ArrowLeft, ChevronRight, Filter, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -37,16 +38,22 @@ import {
 } from "./control_kit.tsx";
 import { LoadingMark } from "./LoadingMark.tsx";
 
-type Candidates = { column: string; values: FilterValue[] | null; error: string | null };
+type Candidates = {
+  /** `null` while they are being read. */
+  values: FilterValue[] | null;
+  error: string | null;
+  /** The list may leave values out, so one can also be typed. */
+  partial: boolean;
+};
 
 /** Values a membership filter can pick from: declared, boolean, or asked of the host. */
 function useCandidates(
   dimension: CrystalDimensionOption | undefined,
   listValues: CardHost["listDimensionValues"],
-): { values: FilterValue[] | null; error: string | null } | undefined {
+): Candidates | undefined {
   const fetcher = useRef(listValues);
   fetcher.current = listValues;
-  const [fetched, setFetched] = useState<Candidates | null>(null);
+  const [fetched, setFetched] = useState<(Candidates & { column: string }) | null>(null);
   const declared = dimension?.ordered_values?.length
     ? dimension.ordered_values
     : dimension?.scalar === "boolean"
@@ -58,11 +65,16 @@ function useCandidates(
     const list = fetcher.current;
     if (!column || !list) return;
     const controller = new AbortController();
-    setFetched({ column, values: null, error: null });
+    setFetched({ column, values: null, error: null, partial: false });
     list(column, controller.signal).then(
       (values) => {
         if (!controller.signal.aborted)
-          setFetched({ column, values: values.filter((v) => v !== null), error: null });
+          setFetched({
+            column,
+            values: values.filter((v) => v !== null),
+            error: null,
+            partial: values.length >= MAX_DIMENSION_CANDIDATES,
+          });
       },
       (error: unknown) => {
         if (!controller.signal.aborted)
@@ -70,14 +82,15 @@ function useCandidates(
             column,
             values: [],
             error: error instanceof Error && error.message ? error.message : "无法读取可选取值",
+            partial: true,
           });
       },
     );
     return () => controller.abort();
   }, [column]);
-  if (declared) return { values: [...declared], error: null };
+  if (declared) return { values: [...declared], error: null, partial: false };
   if (!column) return undefined;
-  return fetched?.column === column ? fetched : { values: null, error: null };
+  return fetched?.column === column ? fetched : { values: null, error: null, partial: false };
 }
 
 function dimensionOf(
@@ -90,7 +103,8 @@ function dimensionOf(
     host.dimensions?.find((d) => d.key === column) ?? {
       key: column,
       title: columnTitle(column, host.dimensions, payload.columns),
-      scalar: typeof sample === "number" ? "number" : "string",
+      scalar:
+        typeof sample === "number" ? "number" : typeof sample === "boolean" ? "boolean" : "string",
       groupable: false,
     }
   );
@@ -119,13 +133,14 @@ export function FilterEditor({
   const [mode, setMode] = useState<FilterMode>(initial ? filterMode(initial) : "include");
   const [picked, setPicked] = useState<FilterValue[]>(start);
   const [text, setText] = useState(start.map(String).join(", "));
+  const [unlisted, setUnlisted] = useState("");
   const [search, setSearch] = useState("");
   const candidates = useCandidates(dimension, host.listDimensionValues);
 
   if (!dimension) {
     const options = host.dimensions ?? [];
     const needle = search.trim().toLowerCase();
-    const shown = needle ? options.filter((d) => d.title.toLowerCase().includes(needle)) : options;
+    const shown = options.filter((d) => `${d.title} ${d.key}`.toLowerCase().includes(needle));
     return (
       <div className="flex flex-col gap-1">
         <p className="px-2 pb-1 font-book text-2xs text-secondary">选择要筛选的列</p>
@@ -154,16 +169,20 @@ export function FilterEditor({
   }
 
   const modes = filterModes(dimension.scalar, !!host.membershipOnly);
-  const listed = isMembershipMode(mode) && candidates !== undefined;
+  const list = isMembershipMode(mode) ? candidates : undefined;
+  const parse = (raw: string) => parseFilterValues(dimension.scalar, raw) ?? [];
   const typed = isRangeMode(mode)
     ? [parseFilterValue(dimension.scalar, text)].filter((v) => v !== undefined)
-    : (parseFilterValues(dimension.scalar, text) ?? []);
-  const values = listed ? picked : typed;
+    : parse(text);
+  const values = list ? [...new Set([...picked, ...(list.partial ? parse(unlisted) : [])])] : typed;
   const filter = buildFilter(dimension.key, mode, values);
+  // A picked value stays in sight even when the list leaves it out.
+  const rows = [
+    ...picked.filter((v) => list?.values && !list.values.includes(v)),
+    ...(list?.values ?? []),
+  ];
   const needle = search.trim().toLowerCase();
-  const visible = (candidates?.values ?? []).filter(
-    (v) => !needle || scalarLabel(v).toLowerCase().includes(needle),
-  );
+  const visible = rows.filter((v) => scalarLabel(v).toLowerCase().includes(needle));
   const valueLabel = isRangeMode(mode) ? `${dimension.title}边界` : `${dimension.title}取值`;
 
   return (
@@ -176,13 +195,15 @@ export function FilterEditor({
             setDimension(undefined);
             setPicked([]);
             setText("");
+            setUnlisted("");
+            setSearch("");
             setMode("include");
           }}
         >
           <ArrowLeft className="size-3" />
           {dimension.title}
         </button>
-        {listed && picked.length > 0 && (
+        {list && picked.length > 0 && (
           <button type="button" className={quietButton} onClick={() => setPicked([])}>
             清空
           </button>
@@ -196,69 +217,92 @@ export function FilterEditor({
           onChange={setMode}
         />
       )}
-      {mode === "is_null" || mode === "is_not_null" ? null : listed ? (
-        <>
-          {(candidates.values?.length ?? 0) > 8 && (
-            <SearchField
-              label={`搜索${dimension.title}取值`}
-              placeholder={`搜索${dimension.title}…`}
-              value={search}
-              onChange={setSearch}
-            />
-          )}
-          {candidates.values === null ? (
-            <LoadingMark className="py-6" />
-          ) : candidates.error ? (
-            <p role="alert" className="py-2 text-2xs text-negative">
-              {candidates.error}
-            </p>
-          ) : visible.length === 0 ? (
-            <p className="py-3 text-center text-2xs text-secondary">暂无可选取值</p>
-          ) : (
-            <div className="max-h-56 space-y-0.5 overflow-y-auto">
-              {visible.map((value) => (
-                <CheckRow
-                  key={`${typeof value}:${value}`}
-                  checked={picked.includes(value)}
-                  onToggle={() =>
-                    setPicked((prev) =>
-                      prev.includes(value) ? prev.filter((v) => v !== value) : [...prev, value],
-                    )
-                  }
-                >
-                  {scalarLabel(value)}
-                </CheckRow>
-              ))}
-            </div>
-          )}
-        </>
-      ) : (
-        <input
-          aria-label={valueLabel}
-          aria-invalid={text.trim() !== "" && values.length === 0}
-          placeholder={
-            isRangeMode(mode)
-              ? FILTER_BOUND_HINT[dimension.scalar]
-              : FILTER_VALUE_HINT[dimension.scalar]
-          }
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          className={field}
+      {rows.length > 8 && (
+        <SearchField
+          label={`搜索${dimension.title}取值`}
+          placeholder={`搜索${dimension.title}…`}
+          value={search}
+          onChange={setSearch}
         />
       )}
-      <PopupFooter note={listed && picked.length > 0 ? `已选 ${picked.length} 项` : undefined}>
-        <button type="button" className={quietButton} onClick={onCancel}>
-          取消
-        </button>
-        <button
-          type="button"
-          className={primaryButton}
-          disabled={!filter}
-          onClick={() => filter && onApply(filter)}
-        >
-          {applyLabel}
-        </button>
-      </PopupFooter>
+      <form
+        className="flex flex-col gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (filter) onApply(filter);
+        }}
+      >
+        {list ? (
+          <>
+            {list.error && (
+              <p role="alert" className="py-1 text-2xs text-negative">
+                {list.error}
+              </p>
+            )}
+            {list.values === null ? (
+              <LoadingMark className="py-6" />
+            ) : visible.length > 0 ? (
+              <div className="max-h-56 space-y-0.5 overflow-y-auto">
+                {visible.map((value) => (
+                  <CheckRow
+                    key={`${typeof value}:${value}`}
+                    checked={picked.includes(value)}
+                    onToggle={() =>
+                      setPicked((prev) =>
+                        prev.includes(value) ? prev.filter((v) => v !== value) : [...prev, value],
+                      )
+                    }
+                  >
+                    {scalarLabel(value)}
+                  </CheckRow>
+                ))}
+              </div>
+            ) : (
+              !list.error && (
+                <p className="py-3 text-center text-2xs text-secondary">暂无可选取值</p>
+              )
+            )}
+            {list.partial && (
+              <label className="grid gap-1 text-2xs text-secondary">
+                {list.error
+                  ? "直接输入取值"
+                  : `仅列出前 ${MAX_DIMENSION_CANDIDATES} 项，其余可直接输入`}
+                <input
+                  aria-label={`输入${valueLabel}`}
+                  placeholder={FILTER_VALUE_HINT[dimension.scalar]}
+                  value={unlisted}
+                  onChange={(e) => setUnlisted(e.target.value)}
+                  className={field}
+                />
+              </label>
+            )}
+          </>
+        ) : (
+          mode !== "is_null" &&
+          mode !== "is_not_null" && (
+            <input
+              aria-label={valueLabel}
+              aria-invalid={text.trim() !== "" && values.length === 0}
+              placeholder={
+                isRangeMode(mode)
+                  ? FILTER_BOUND_HINT[dimension.scalar]
+                  : FILTER_VALUE_HINT[dimension.scalar]
+              }
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              className={field}
+            />
+          )
+        )}
+        <PopupFooter note={list && values.length > 0 ? `已选 ${values.length} 项` : undefined}>
+          <button type="button" className={quietButton} onClick={onCancel}>
+            取消
+          </button>
+          <button type="submit" className={primaryButton} disabled={!filter}>
+            {applyLabel}
+          </button>
+        </PopupFooter>
+      </form>
     </div>
   );
 }
@@ -327,10 +371,17 @@ export function FilterControl({ payload, host }: { payload: CrystalBoxPayload; h
   const [open, setOpen] = useState(false);
   const filters = payload.view_spec.filters ?? [];
   const edit = host.edit;
+  const texts = filters.map((filter) => JSON.stringify(filter));
   return (
     <>
-      {filters.map((filter, index) => (
-        <FilterChip key={JSON.stringify(filter)} payload={payload} host={host} index={index} />
+      {texts.map((text, index) => (
+        <FilterChip
+          // Two filters may read alike; the later one is told apart by how many came before it.
+          key={JSON.stringify([text, texts.slice(0, index).filter((t) => t === text).length])}
+          payload={payload}
+          host={host}
+          index={index}
+        />
       ))}
       {edit && (host.dimensions?.length ?? 0) > 0 && (
         <ControlPopup

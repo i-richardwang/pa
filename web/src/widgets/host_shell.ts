@@ -58,6 +58,7 @@ export type ConnectHostShellHandlers = {
   onToolInput?: (params: McpUiToolInputNotification["params"]) => void;
   onToolResult?: (params: McpUiToolResultNotification["params"]) => void;
   onToolCancelled?: (params: McpUiToolCancelledNotification["params"]) => void;
+  /** Writes the host's theme to the document; left out, the MCP Apps default does. */
   onTheme?: (theme: McpUiTheme) => void;
   onTeardown?: () => Promise<void> | void;
   onConnected?: () => Promise<void> | void;
@@ -89,40 +90,55 @@ export function createHostApp(name: string, version = "0.2.0"): App {
   return new App({ name, version }, { availableDisplayModes: ["inline", "fullscreen"] });
 }
 
-export function safeAreaPaddingStyle(insets: SafeAreaInsets): CSSProperties | undefined {
-  if (insets.top <= 0 && insets.right <= 0 && insets.bottom <= 0 && insets.left <= 0) {
-    return undefined;
-  }
+const FULLSCREEN_GUTTER = 16;
+
+function insetPadding(insets: SafeAreaInsets, gutter: number): CSSProperties {
   return {
-    paddingTop: insets.top,
-    paddingRight: insets.right,
-    paddingBottom: insets.bottom,
-    paddingLeft: insets.left,
+    paddingTop: gutter + insets.top,
+    paddingRight: gutter + insets.right,
+    paddingBottom: gutter + insets.bottom,
+    paddingLeft: gutter + insets.left,
   };
 }
 
-function syncDocumentTheme(theme: McpUiTheme, onTheme?: (theme: McpUiTheme) => void): void {
-  if (typeof document !== "undefined" && document.documentElement) {
-    if (typeof document.documentElement.setAttribute === "function") {
-      applyHostDocumentTheme(theme);
-    } else {
-      if (document.documentElement.dataset) document.documentElement.dataset.theme = theme;
-      if (document.documentElement.style) document.documentElement.style.colorScheme = theme;
-    }
-  }
-  onTheme?.(theme);
+/**
+ * The box the widget draws in. Full screen is the whole viewport, and what it holds scrolls inside
+ * itself; inline is no larger than the host allows. `containerDimensions` describes the inline box
+ * alone: hosts may leave it unchanged while full screen.
+ */
+export function widgetFrame({
+  displayMode,
+  safeAreaInsets,
+  containerDimensions: dims,
+}: Pick<HostShellState, "displayMode" | "safeAreaInsets" | "containerDimensions">): {
+  className?: string;
+  style: CSSProperties;
+} {
+  if (displayMode === "fullscreen")
+    return {
+      className: "mx-auto flex h-dvh w-full max-w-5xl flex-col",
+      style: insetPadding(safeAreaInsets, FULLSCREEN_GUTTER),
+    };
+  const maxHeight = dims && ("height" in dims ? dims.height : dims.maxHeight);
+  return {
+    style: {
+      ...insetPadding(safeAreaInsets, 0),
+      maxWidth: dims && ("width" in dims ? dims.width : dims.maxWidth),
+      maxHeight,
+      // 只有宿主限定了高度才需要内部滚动；仅限定宽度时卡片按内容自然撑高。
+      overflow: maxHeight === undefined ? undefined : "auto",
+    },
+  };
 }
 
 // 仅同步深浅色主题，不调用 applyHostStyleVariables 以免覆盖 PA 自身设计令牌
 export function applyHostContext<S extends HostShellState>(
   store: HostStore<S>,
   ctx: McpUiHostContext | undefined,
-  onTheme?: (theme: McpUiTheme) => void,
+  onTheme: (theme: McpUiTheme) => void = applyHostDocumentTheme,
 ): void {
   if (!ctx) return;
-  if (ctx.theme === "light" || ctx.theme === "dark") {
-    syncDocumentTheme(ctx.theme, onTheme);
-  }
+  if (ctx.theme === "light" || ctx.theme === "dark") onTheme(ctx.theme);
   const current = store.get();
   store.set({
     containerDimensions: ctx.containerDimensions ?? current.containerDimensions,

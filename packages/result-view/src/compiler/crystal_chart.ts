@@ -7,6 +7,7 @@ import {
 import { CHART_CHROME, CHART_SERIES } from "../design_tokens.ts";
 import type {
   ChartAxis,
+  ChartCategory,
   ChartMark,
   ChartModel,
   ChartRecordPoint,
@@ -24,8 +25,9 @@ import {
   resultShape,
   seriesMark,
 } from "./chart_decision.ts";
+import { HIDDEN_LABEL } from "./format.ts";
 
-interface CompileCrystalChartOptions {
+export interface CompileCrystalChartOptions {
   /** Override active measure column key. */
   measureKey?: string;
   /** Compared categories as differences instead of paired bars; unset lets the result decide. */
@@ -36,12 +38,21 @@ interface CompileCrystalChartOptions {
   selectedSeries?: readonly string[];
 }
 
-interface CompiledCrystalChart {
+export interface CompiledCrystalChart {
   chart: ChartModel;
+  /** The column the categories are values of. */
+  categoryColumn: string;
+  /**
+   * Why the readings do not make a drawing. The pickers stay, so the reader can choose others; the
+   * table stands in meanwhile.
+   */
+  undrawable?: "no_readings" | "one_clock";
   measureOptions: OutputColumn[];
   activeMeasureKey?: string;
   /** Set when one dimension is compared: whether differences are shown instead of paired bars. */
   deltaOnly?: boolean;
+  /** Differences are ranked by size because the view sets no order of its own. */
+  rankedByDelta?: boolean;
   /** Total category count when categorical ranking exceeds the default top window. */
   totalCategories?: number;
   /** Number of categories currently plotted. */
@@ -57,9 +68,9 @@ export interface CompiledCrystalMatrix {
   colDim: OutputColumn;
   measureOptions: OutputColumn[];
   activeMeasure: OutputColumn;
-  colLabels: string[];
+  columns: ChartCategory[];
   rows: {
-    label: string;
+    category: ChartCategory;
     cells: { cell: KernelCell | undefined; rowIndex: number }[];
   }[];
 }
@@ -74,12 +85,6 @@ function numericOf(cell: KernelCell | undefined): number | null {
   return cell.value;
 }
 
-interface TrendGroup {
-  id: string;
-  name: string;
-  hidden: boolean;
-}
-
 /**
  * Identity of the group a dimension cell names: its typed value, or the row itself when the cell
  * is hidden. Hidden cells all read alike, yet no two of them are known to be the same group.
@@ -90,8 +95,7 @@ function groupIdOf(cell: KernelCell | undefined, rowIndex: number): string {
   return `${typeof value}:${value}`;
 }
 
-export const HIDDEN_LABEL = "已隐藏";
-export const UNGROUPED_LABEL = "未分类";
+const UNGROUPED_LABEL = "未分类";
 
 function labelOf(cell: KernelCell | undefined): string {
   if (cell?.suppressed) return HIDDEN_LABEL;
@@ -100,10 +104,30 @@ function labelOf(cell: KernelCell | undefined): string {
   return String(cell.value);
 }
 
-function orderRank(orderedValues: readonly string[] | undefined, value: string): number {
-  if (!orderedValues?.length) return -1;
-  const idx = orderedValues.indexOf(value);
-  return idx >= 0 ? idx : orderedValues.length;
+function categoryOf(cell: KernelCell | undefined, rowIndex: number): ChartCategory {
+  return {
+    key: groupIdOf(cell, rowIndex),
+    label: labelOf(cell),
+    raw: cell?.suppressed ? null : (cell?.value ?? null),
+    ...(cell?.suppressed && { suppressed: true }),
+  };
+}
+
+const clockCategory = (label: string): ChartCategory => ({ key: label, label, raw: label });
+
+/** High to low, with absent figures last. */
+const descending = (a: number | null | undefined, b: number | null | undefined) =>
+  a == null || b == null ? Number(a == null) - Number(b == null) : b - a;
+
+const byLabel = (a: ChartCategory, b: ChartCategory) => a.label.localeCompare(b.label, "zh-CN");
+
+/** Declared order of an ordinal column; a value outside it, like a hidden one, comes last. */
+function byDeclared({ ordered_values: declared = [] }: OutputColumn) {
+  const rank = ({ label }: ChartCategory) => {
+    const at = declared.indexOf(label);
+    return at >= 0 ? at : declared.length;
+  };
+  return (a: ChartCategory, b: ChartCategory) => rank(a) - rank(b);
 }
 
 export function comparisonLookup(payload: CrystalBoxPayload) {
@@ -136,27 +160,28 @@ type Draft = {
   rows: (number | undefined)[];
 };
 
-/** Caption of each value axis: the unit every series on it shares. */
-function axesOf(series: readonly ChartSeries[]): ChartAxis[] {
-  const current = series.filter((s) => s.pair === undefined);
-  const dual = current.some((s) => s.axis === 1);
+/** Caption of each value axis: the one measure read along it, else the unit its measures share. */
+function axesOf(drafts: readonly Draft[]): ChartAxis[] {
+  const dual = drafts.some((d) => d.axis === 1);
   return (dual ? [0, 1] : [0]).map((axis) => {
-    const on = current.filter((s) => s.axis === axis);
-    const quantity = on.find((s) => s.quantity)?.quantity;
-    const percent = quantity === "rate" ? "（%）" : "";
-    if (on.length === 1)
-      return {
-        title: `${on[0]!.name}${percent}`,
-        quantity,
-        ...(dual && { color: on[0]!.color }),
-      };
-    return { title: `${quantity ? QUANTITY_LABEL[quantity] : "数值"}${percent}`, quantity };
+    const on = drafts.flatMap((draft, i) => (draft.axis === axis ? [{ draft, i }] : []));
+    const quantity = on.find(({ draft }) => draft.column.quantity)?.draft.column.quantity;
+    const [column, ...others] = new Map(
+      on.map(({ draft }) => [draft.column.key, draft.column]),
+    ).values();
+    const title =
+      column && others.length === 0 ? column.title : quantity ? QUANTITY_LABEL[quantity] : "数值";
+    return {
+      title: `${title}${quantity === "rate" ? "（%）" : ""}`,
+      quantity,
+      ...(dual && on.length === 1 && { color: seriesColorAt(on[0]!.i) }),
+    };
   });
 }
 
 function plot(
   payload: CrystalBoxPayload,
-  categories: string[],
+  categories: ChartCategory[],
   drafts: Draft[],
   temporal: boolean,
 ): ChartModel {
@@ -198,18 +223,16 @@ function plot(
         pair: i,
       });
   });
+  const immature = new Set(
+    payload.meta.censored_counts.filter((c) => c.count || c.suppressed).map((c) => c.clock_label),
+  );
   const censored = temporal
-    ? [
-        ...new Set(
-          payload.meta.censored_counts
-            .filter((c) => (c.count || c.suppressed) && categories.includes(c.clock_label))
-            .map((c) => c.clock_label),
-        ),
-      ]
+    ? categories.flatMap(({ label }) => (immature.has(label) ? [label] : []))
     : [];
+  // One series without a value there still leaves the latest point of the others to mark.
   const latestIndex = temporal
     ? categories.findLastIndex(
-        (label, i) => !censored.includes(label) && series.every((s) => s.values[i] != null),
+        ({ label }, i) => !immature.has(label) && series.some((s) => s.values[i] != null),
       )
     : -1;
   const all = [...series, ...references];
@@ -218,12 +241,14 @@ function plot(
     layout: "cartesian",
     categories,
     series: all,
-    axes: axesOf(all),
+    axes: axesOf(drafts),
     ...(references.length > 0 &&
       comparison && {
         comparison: { current: comparison.current_label, reference: comparison.reference_label },
       }),
-    ...(latestIndex >= 0 && { latest: { index: latestIndex, label: categories[latestIndex]! } }),
+    ...(latestIndex >= 0 && {
+      latest: { index: latestIndex, label: categories[latestIndex]!.label },
+    }),
     records: { points: [...points, ...references.map(() => categories.map(() => null))] },
     ...(censored.length > 0 && { censored }),
   };
@@ -252,6 +277,11 @@ function overallOf(payload: CrystalBoxPayload, measure: OutputColumn): ChartMode
     : { value, label: "整体基准", kind: "benchmark" };
 }
 
+/** A trend needs readings at two clocks. */
+function trendGap(clocks: number): Pick<CompiledCrystalChart, "undrawable"> {
+  return clocks >= 2 ? {} : { undrawable: clocks === 0 ? "no_readings" : "one_clock" };
+}
+
 function compileTrend(
   payload: CrystalBoxPayload,
   clockKey: string,
@@ -269,15 +299,16 @@ function compileTrend(
     const pos = typeof clk === "string" ? clockIndex.get(clk) : undefined;
     if (pos !== undefined) rows[pos] = r;
   });
-  const readings = picked.flatMap((m) =>
-    rows.filter((r) => r !== undefined && numericOf(payload.rows[r]![m.key]) !== null),
-  );
-  // A measure picked out of several stays reachable even when it has nothing to draw.
-  if (picked.length === measures.length && new Set(readings).size < 2) return null;
+  const populated = rows.filter(
+    (r) => r !== undefined && picked.some((m) => numericOf(payload.rows[r]![m.key]) !== null),
+  ).length;
+  if (populated < 2 && picked.length === measures.length) return null;
   return {
+    categoryColumn: clockKey,
+    ...trendGap(populated),
     chart: plot(
       payload,
-      clocks,
+      clocks.map(clockCategory),
       picked.map((m, i) => ({
         name: m.title,
         column: m,
@@ -303,12 +334,12 @@ function compileGroupedTrend(
   const clocks = orderedClocks(payload, clockKey);
   const clockIndex = new Map(clocks.map((c, i) => [c, i]));
   const active = measures.find((m) => m.key === measureKey) ?? measures[0]!;
-  const rawGroups = new Map<string, TrendGroup>();
+  const rawGroups = new Map<string, ChartCategory>();
   const latestByGroup = new Map<string, { clockPos: number; value: number }>();
   const positions = payload.rows.map((row, r) => {
-    const id = groupIdOf(row[dim.key], r);
-    if (!rawGroups.has(id))
-      rawGroups.set(id, { id, name: labelOf(row[dim.key]), hidden: !!row[dim.key]?.suppressed });
+    const group = categoryOf(row[dim.key], r);
+    const id = group.key;
+    if (!rawGroups.has(id)) rawGroups.set(id, group);
     const clk = row[clockKey]?.value;
     const clockPos = typeof clk === "string" ? clockIndex.get(clk) : undefined;
     const value = numericOf(row[active.key]);
@@ -321,30 +352,27 @@ function compileGroupedTrend(
 
   const unordered = [...rawGroups.values()];
   const allGroups = dim.ordered_values?.length
-    ? unordered.toSorted(
-        (a, b) => orderRank(dim.ordered_values, a.name) - orderRank(dim.ordered_values, b.name),
-      )
+    ? unordered.toSorted(byDeclared(dim))
     : unordered.length > MAX_TREND_SERIES
-      ? unordered.toSorted((a, b) => {
-          const va = latestByGroup.get(a.id)?.value ?? Number.NEGATIVE_INFINITY;
-          const vb = latestByGroup.get(b.id)?.value ?? Number.NEGATIVE_INFINITY;
-          if (va !== vb) return vb - va;
-          return a.name.localeCompare(b.name, "zh-CN");
-        })
+      ? unordered.toSorted(
+          (a, b) =>
+            descending(latestByGroup.get(a.key)?.value, latestByGroup.get(b.key)?.value) ||
+            byLabel(a, b),
+        )
       : unordered;
 
   // A crowded trend is picked by name, so only groups that have one of their own are offered.
   const crowded = allGroups.length > MAX_TREND_SERIES;
-  const named = allGroups.filter((g) => !g.hidden);
+  const named = allGroups.filter((g) => !g.suppressed);
   let groups = allGroups;
   if (crowded) {
-    const byName = new Map(named.map((g) => [g.name, g]));
+    const byName = new Map(named.map((g) => [g.label, g]));
     const picked = [...new Set(selectedSeries)]
       .flatMap((name) => byName.get(name) ?? [])
       .slice(0, MAX_TREND_SERIES);
     groups = picked.length > 0 ? picked : named.slice(0, DEFAULT_TREND_SERIES);
   }
-  const groupIndex = new Map(groups.map((g, i) => [g.id, i]));
+  const groupIndex = new Map(groups.map((g, i) => [g.key, i]));
   const rows = groups.map(() => clocks.map((): number | undefined => undefined));
   const populated = new Set<number>();
   positions.forEach(({ id, clockPos, value }, r) => {
@@ -353,14 +381,16 @@ function compileGroupedTrend(
     rows[g]![clockPos] = r;
     if (value !== null) populated.add(clockPos);
   });
-  if (populated.size < 2) return null;
+  if (populated.size < 2 && measures.length === 1 && !crowded) return null;
 
   return {
+    categoryColumn: clockKey,
+    ...trendGap(populated.size),
     chart: plot(
       payload,
-      clocks,
-      groups.map(({ name }, i) => ({
-        name,
+      clocks.map(clockCategory),
+      groups.map(({ label }, i) => ({
+        name: label,
         column: active,
         axis: 0,
         mark: seriesMark("trend", active.quantity, 0),
@@ -371,27 +401,10 @@ function compileGroupedTrend(
     measureOptions: measures.length > 1 ? measures : [],
     activeMeasureKey: active.key,
     ...(crowded && {
-      allSeriesNames: named.map((g) => g.name),
-      selectedSeriesNames: groups.map((g) => g.name),
+      allSeriesNames: named.map((g) => g.label),
+      selectedSeriesNames: groups.map((g) => g.label),
     }),
   };
-}
-
-function categoryOrder(payload: CrystalBoxPayload, dim: OutputColumn, active: OutputColumn) {
-  const label = (r: number) => labelOf(payload.rows[r]![dim.key]);
-  const indices = payload.rows.map((_, i) => i);
-  if (payload.view_spec.sort?.length) return indices;
-  if (dim.ordered_values?.length)
-    return indices.toSorted(
-      (a, b) => orderRank(dim.ordered_values, label(a)) - orderRank(dim.ordered_values, label(b)),
-    );
-  return indices.toSorted((a, b) => {
-    const va = numericOf(payload.rows[a]![active.key]);
-    const vb = numericOf(payload.rows[b]![active.key]);
-    if (va !== null && vb !== null && va !== vb) return vb - va;
-    if ((va === null) !== (vb === null)) return va === null ? 1 : -1;
-    return label(a).localeCompare(label(b), "zh-CN");
-  });
 }
 
 function compileCategorical(
@@ -401,37 +414,51 @@ function compileCategorical(
   options: CompileCrystalChartOptions,
 ): CompiledCrystalChart | null {
   const active = measures.find((m) => m.key === options.measureKey) ?? measures[0]!;
-  const indices = categoryOrder(payload, dim, active);
-  const labels = indices.map((r) => labelOf(payload.rows[r]![dim.key]));
-  if (new Set(labels).size < labels.length) return null;
+  const arrived = payload.rows.map((row, r) => ({ row: r, category: categoryOf(row[dim.key], r) }));
+  if (new Set(arrived.map((e) => e.category.key)).size < arrived.length) return null;
 
   const lookup = comparisonLookup(payload);
-  const compared =
-    !!payload.comparison?.comparable &&
-    indices.some((r) => lookup(payload.rows[r]!, active.key) !== undefined);
+  const reading = (r: number, m = active) => numericOf(payload.rows[r]![m.key]);
+  const diffs = payload.rows.map((row) =>
+    payload.comparison?.comparable ? (lookup(row, active.key)?.diff ?? null) : null,
+  );
+  const compared = diffs.some((diff) => diff !== null);
   const form = categoricalForm({
-    categories: indices.length,
+    categories: arrived.length,
     measures,
     compared,
     deltaOnly: options.deltaOnly,
   });
 
+  const rankedByDelta = form === "delta_rank" && !payload.view_spec.sort?.length;
+  const size = (r: number) => (diffs[r] == null ? null : Math.abs(diffs[r]));
+  const entries = payload.view_spec.sort?.length
+    ? arrived
+    : arrived.toSorted((a, b) =>
+        rankedByDelta
+          ? descending(size(a.row), size(b.row)) ||
+            descending(diffs[a.row], diffs[b.row]) ||
+            byLabel(a.category, b.category)
+          : dim.ordered_values?.length
+            ? byDeclared(dim)(a.category, b.category)
+            : descending(reading(a.row), reading(b.row)) || byLabel(a.category, b.category),
+      );
+
   if (form === "grouped_bars") {
     const axes = assignAxes(measures);
-    const readings = measures.flatMap((m) =>
-      indices.filter((r) => numericOf(payload.rows[r]![m.key]) !== null),
-    );
+    const readings = measures.flatMap((m) => entries.filter((e) => reading(e.row, m) !== null));
     if (readings.length < 2) return null;
     return {
+      categoryColumn: dim.key,
       chart: plot(
         payload,
-        labels,
+        entries.map((e) => e.category),
         measures.map((m, i) => ({
           name: m.title,
           column: m,
           axis: axes[i]!,
           mark: seriesMark("categorical", m.quantity, axes[i]!),
-          rows: indices,
+          rows: entries.map((e) => e.row),
         })),
         false,
       ),
@@ -439,23 +466,34 @@ function compileCategorical(
     };
   }
 
-  const truncated = !options.showAllCategories && indices.length > DEFAULT_TOP_CATEGORIES;
-  const shown = truncated ? indices.slice(0, DEFAULT_TOP_CATEGORIES) : indices;
-  const categories = shown.map((r) => labelOf(payload.rows[r]![dim.key]));
-  if (measures.length === 1 && shown.every((r) => numericOf(payload.rows[r]![active.key]) === null))
-    return null;
+  const truncated = !options.showAllCategories && entries.length > DEFAULT_TOP_CATEGORIES;
+  const shown = truncated ? entries.slice(0, DEFAULT_TOP_CATEGORIES) : entries;
+  const categories = shown.map((e) => e.category);
+  const blank = shown.every((e) => reading(e.row) === null);
+  if (blank && measures.length === 1) return null;
   const chart = plot(
     payload,
     categories,
-    [{ name: active.title, column: active, axis: 0, mark: "bar", rows: shown }],
+    [
+      {
+        name: active.title,
+        column: active,
+        axis: 0,
+        mark: "bar",
+        rows: shown.map((e) => e.row),
+      },
+    ],
     false,
   );
   const picker = {
+    categoryColumn: dim.key,
+    ...(blank && { undrawable: "no_readings" as const }),
     measureOptions: measures.length > 1 ? measures : [],
     activeMeasureKey: active.key,
     ...(compared && { deltaOnly: form === "delta_rank" }),
-    ...(indices.length > DEFAULT_TOP_CATEGORIES && {
-      totalCategories: indices.length,
+    ...(rankedByDelta && { rankedByDelta }),
+    ...(entries.length > DEFAULT_TOP_CATEGORIES && {
+      totalCategories: entries.length,
       shownCategories: shown.length,
     }),
   };
@@ -529,56 +567,48 @@ export function compileCrystalMatrix(
   const preferred = measureKey ?? payload.primary_measure;
   const activeMeasure = measures.find((m) => m.key === preferred) ?? measures[0]!;
 
-  const rawRowLabels = new Set<string>();
-  const rawColLabels = new Set<string>();
-  const lookup = new Map<string, { cell: KernelCell | undefined; rowIndex: number }>();
+  const rowGroups = new Map<string, ChartCategory>();
+  const colGroups = new Map<string, ChartCategory>();
+  const cells = new Map<string, { cell: KernelCell | undefined; rowIndex: number }>();
   const rowSums = new Map<string, number>();
+  const address = (row: ChartCategory, col: ChartCategory) => JSON.stringify([row.key, col.key]);
 
-  for (let i = 0; i < payload.rows.length; i++) {
-    const row = payload.rows[i]!;
-    const rLabel = labelOf(row[rowDim.key]);
-    const cLabel = labelOf(row[colDim.key]);
-    const key = `${rLabel}\u0000${cLabel}`;
-    if (lookup.has(key)) return null;
-    rawRowLabels.add(rLabel);
-    rawColLabels.add(cLabel);
+  for (const [i, row] of payload.rows.entries()) {
+    const rowGroup = categoryOf(row[rowDim.key], i);
+    const colGroup = categoryOf(row[colDim.key], i);
+    const at = address(rowGroup, colGroup);
+    if (cells.has(at)) return null;
+    rowGroups.set(rowGroup.key, rowGroup);
+    colGroups.set(colGroup.key, colGroup);
     const cell = row[activeMeasure.key];
-    lookup.set(key, { cell, rowIndex: i });
-    const val = numericOf(cell);
-    if (val !== null) rowSums.set(rLabel, (rowSums.get(rLabel) ?? 0) + val);
+    cells.set(at, { cell, rowIndex: i });
+    const value = numericOf(cell);
+    if (value !== null) rowSums.set(rowGroup.key, (rowSums.get(rowGroup.key) ?? 0) + value);
   }
 
-  if (rawColLabels.size < 2 || rawColLabels.size > MAX_MATRIX_COLUMNS) return null;
+  if (colGroups.size < 2 || colGroups.size > MAX_MATRIX_COLUMNS) return null;
 
-  const colLabels = colDim.ordered_values?.length
-    ? [...rawColLabels].toSorted(
-        (a, b) => orderRank(colDim.ordered_values, a) - orderRank(colDim.ordered_values, b),
-      )
-    : [...rawColLabels];
-
-  const rowLabels = payload.view_spec.sort?.length
-    ? [...rawRowLabels]
+  const columns = colDim.ordered_values?.length
+    ? [...colGroups.values()].toSorted(byDeclared(colDim))
+    : [...colGroups.values()];
+  const rows = payload.view_spec.sort?.length
+    ? [...rowGroups.values()]
     : rowDim.ordered_values?.length
-      ? [...rawRowLabels].toSorted(
-          (a, b) => orderRank(rowDim.ordered_values, a) - orderRank(rowDim.ordered_values, b),
-        )
-      : [...rawRowLabels].toSorted((a, b) => {
-          const sa = rowSums.get(a) ?? Number.NEGATIVE_INFINITY;
-          const sb = rowSums.get(b) ?? Number.NEGATIVE_INFINITY;
-          if (sa !== sb) return sb - sa;
-          return a.localeCompare(b, "zh-CN");
-        });
+      ? [...rowGroups.values()].toSorted(byDeclared(rowDim))
+      : [...rowGroups.values()].toSorted(
+          (a, b) => descending(rowSums.get(a.key), rowSums.get(b.key)) || byLabel(a, b),
+        );
 
   return {
     rowDim,
     colDim,
     measureOptions: measures.length > 1 ? measures : [],
     activeMeasure,
-    colLabels,
-    rows: rowLabels.map((label) => ({
-      label,
-      cells: colLabels.map(
-        (col) => lookup.get(`${label}\u0000${col}`) ?? { cell: undefined, rowIndex: -1 },
+    columns,
+    rows: rows.map((category) => ({
+      category,
+      cells: columns.map(
+        (col) => cells.get(address(category, col)) ?? { cell: undefined, rowIndex: -1 },
       ),
     })),
   };

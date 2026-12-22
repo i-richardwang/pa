@@ -130,6 +130,37 @@ test("分轴复用内核的量纲兼容律：同量纲共轴，未标注只与�
   assert.equal(unitCount(measures("stock", "rate", "duration")), 3);
 });
 
+test("分轴与量纲计数不随度量的先后而变：互不兼容的已标注量纲从不共轴", () => {
+  const orders = <T>(items: T[]): T[][] =>
+    items.length < 2
+      ? [items]
+      : items.flatMap((item, i) =>
+          orders(items.filter((_, j) => j !== i)).map((rest) => [item, ...rest]),
+        );
+  for (const kinds of [
+    [undefined, "stock", "flow"],
+    [undefined, undefined, "stock", "rate"],
+    [undefined, "rate", "duration"],
+    [undefined, "stock", "flow", "rate"],
+  ] as (QuantityKind | undefined)[][]) {
+    const counts = new Set(orders(kinds).map((order) => unitCount(measures(...order))));
+    assert.equal(counts.size, 1, `${kinds}`);
+    for (const order of orders(kinds)) {
+      if (unitCount(measures(...order)) > 2) continue;
+      const axes = assignAxes(measures(...order));
+      for (const axis of [0, 1]) {
+        const concrete = order.filter((kind, i) => kind !== undefined && axes[i] === axis);
+        assert.ok(new Set(concrete).size <= 1, `${order} → ${axes}`);
+      }
+    }
+  }
+  assert.deepEqual(assignAxes(measures(undefined, "stock", "flow")), [0, 0, 1]);
+  assert.deepEqual(assignAxes(measures("flow", undefined, "stock")), [0, 0, 1]);
+  assert.equal(unitCount(measures(undefined, "stock", "flow")), 2);
+  assert.equal(unitCount(measures(undefined, undefined)), 1);
+  assert.equal(unitCount([]), 0);
+});
+
 test("同图条件：至多四个度量、至多两种量纲，且没有对比", () => {
   assert.equal(plotsTogether(measures("stock"), false), false);
   assert.equal(plotsTogether(measures("stock", "rate"), false), true);

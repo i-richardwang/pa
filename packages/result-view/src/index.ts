@@ -9,7 +9,7 @@ export type { CardHost, CrystalDrillCell, ViewEditPatch } from "./card_host.ts";
 export { orgScopeLabel } from "./view_edit.ts";
 export { LoadingMark } from "./components/LoadingMark.tsx";
 export { clockSummary } from "./compiler/crystal_live.ts";
-export { formatMeasureValue, formatMeasureDelta } from "./compiler/format.ts";
+export { formatMeasureDelta, formatMeasureValue, SIGN_TONE } from "./compiler/format.ts";
 export { CrystalBoxCard } from "./components/CrystalBoxCard.tsx";
 export { TileCaliber } from "./components/CardHeader.tsx";
 export { ReaderCaliber } from "./components/CaliberDrawer.tsx";

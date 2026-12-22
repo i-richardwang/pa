@@ -7,7 +7,12 @@ import type {
 } from "@pa/kernel/protocol";
 import { ChevronDown, GitCompareArrows } from "lucide-react";
 import { useId, useState } from "react";
-import { cellLabel, formatMeasureValue, formatMeasureDelta } from "../compiler/format.ts";
+import {
+  cellLabel,
+  formatMeasureDelta,
+  formatMeasureValue,
+  SIGN_TONE,
+} from "../compiler/format.ts";
 
 const textButton =
   "inline-flex shrink-0 cursor-pointer items-center gap-1 font-book pa-focus disabled:cursor-default disabled:opacity-50";
@@ -166,9 +171,7 @@ function ComparisonTable({
                       )}
                       {formatMeasureValue(d.current_value, column)}
                     </td>
-                    <td
-                      className={`py-1 pr-3 text-right font-book ${d.diff > 0 ? "text-chart-positive" : d.diff < 0 ? "text-chart-negative" : ""}`}
-                    >
+                    <td className={`py-1 pr-3 text-right font-book ${SIGN_TONE[delta.sign]}`}>
                       {delta.diff}
                     </td>
                     <td className="py-1 text-right text-secondary">{cellLabel(delta.change)}</td>
@@ -204,7 +207,15 @@ export function ComparisonPanel({
   comparison: QueryComparison;
 }) {
   const title = comparisonTitles[c.kind];
-  const [open, setOpen] = useState(!c.comparable);
+  // The reader's own choice holds for one reference; a note that nothing aligns opens by itself.
+  const reference = JSON.stringify([
+    c.kind,
+    c.reference_label,
+    c.reference_publication_version,
+    c.comparable,
+  ]);
+  const [choice, setChoice] = useState({ reference, open: !c.comparable });
+  const open = choice.reference === reference ? choice.open : !c.comparable;
   const id = useId();
   return (
     <section
@@ -216,7 +227,7 @@ export function ComparisonPanel({
         type="button"
         aria-expanded={open}
         aria-controls={id}
-        onClick={() => setOpen(!open)}
+        onClick={() => setChoice({ reference, open: !open })}
         className="flex w-full cursor-pointer flex-wrap items-center gap-x-2 text-left text-secondary pa-focus"
       >
         <strong className="font-book text-primary">{title}</strong>

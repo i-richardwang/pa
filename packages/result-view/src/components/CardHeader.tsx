@@ -66,19 +66,19 @@ export function CardHeader({
           </ActionButton>
         )}
         {host.pinToBoard && (
-          <ActionButton onClick={host.pinToBoard}>
+          <ActionButton onClick={host.pinToBoard} disabled={host.busy}>
             <LayoutDashboard />
             添加到看板
           </ActionButton>
         )}
         {host.saveView && (
-          <ActionButton onClick={host.saveView}>
+          <ActionButton onClick={host.saveView} disabled={host.busy}>
             <BookmarkPlus />
             存为视图
           </ActionButton>
         )}
         {host.crystallize && (
-          <ActionButton onClick={host.crystallize}>
+          <ActionButton onClick={host.crystallize} disabled={host.busy}>
             <ShieldCheck />
             沉淀为官方指标
           </ActionButton>

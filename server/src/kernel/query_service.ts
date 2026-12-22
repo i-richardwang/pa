@@ -33,6 +33,7 @@ import {
   canonical,
   cardContext,
   cardSourceIds,
+  MAX_DIMENSION_CANDIDATES,
   type OrgScope,
   type Scalar,
 } from "@pa/kernel/protocol";
@@ -109,9 +110,8 @@ function outputSensitivity(checked: CheckedGraph): string[] {
   ].sort();
 }
 
-const MAX_CANDIDATES = 100;
 const candidates = (values: readonly Scalar[]): Audited<Scalar[]> => {
-  const value = values.slice(0, MAX_CANDIDATES);
+  const value = values.slice(0, MAX_DIMENSION_CANDIDATES);
   return { value, audit: { row_count: value.length } };
 };
 

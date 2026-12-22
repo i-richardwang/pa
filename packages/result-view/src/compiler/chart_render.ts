@@ -8,7 +8,14 @@ import { formatMeasureValue } from "./format.ts";
 type Option = Record<string, unknown>;
 
 export type Viewport = { width: number; height: number };
-export type RenderState = { dark: boolean; scene: ViewScene; viewport: Viewport };
+export type RenderState = {
+  dark: boolean;
+  scene: ViewScene;
+  viewport: Viewport;
+  reducedMotion?: boolean;
+  /** Category labels answer a click. */
+  labelAction?: boolean;
+};
 type Rect = { left: number; right: number; top: number; bottom: number };
 
 export const seriesId = (index: number) => `s:${index}`;
@@ -30,35 +37,54 @@ const POINT = { size: 6, stroke: 1.5 } as const;
 const POINT_HALO_SIZE = POINT.size + 3 * POINT.stroke;
 const SYMBOL_SPACING = 12;
 const TICK_SPACING = 80;
+const MAX_TICKS = 10;
 const AXIS_CAPTION = 22;
+const CAPTION_WIDTH = 160;
+const CAPTION_PAD = 6;
 const TICK_FONT = 11;
 const TICK_CHAR = 6.5;
 const TICK_PAD = 10;
 const MIN_GUTTER = 24;
-const LOCK = { width: 9, height: 11, lift: 9 } as const;
+// legible 容得下带未满期星号的完整日期（2026-01-01 *），时点从不截断；gap 须大于 ECharts 判定标签重叠时两侧各留的 3px。
+const LABEL = { legible: 84, gap: 8, wide: 12, narrow: 7 } as const;
+const LOCK = { width: 9, height: 11, lift: 9, gap: 2 } as const;
 const LOCK_PATH =
   "path://M6 7V5a4 4 0 1 1 8 0v2h1a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h1zm2 0h4V5a2 2 0 1 0-4 0v2z";
 
 const isReference = (s: ChartSeries) => s.pair !== undefined;
 const hasBars = (model: ChartModel) => model.series.some((s) => s.mark === "bar");
 
-function niceCeil(value: number): number {
-  if (value <= 0) return 0;
+// 取整规则与 ECharts 的刻度间隔一致：首位按 1、2、3、5、10 就近取值。
+function niceStep(value: number): number {
   const unit = 10 ** Math.floor(Math.log10(value));
   const lead = value / unit;
-  return (lead <= 1 ? 1 : lead <= 2 ? 2 : lead <= 5 ? 5 : 10) * unit;
+  return (lead < 1.5 ? 1 : lead < 2.5 ? 2 : lead < 4 ? 3 : lead < 7 ? 5 : 10) * unit;
 }
 
-/** Width the tick labels of one value axis need, from the widest label its range can produce. */
+function axisRange(model: ChartModel, axis: number): { low: number; high: number } {
+  const values = model.series
+    .filter((s) => s.axis === axis)
+    .flatMap((s) => s.values.filter((v) => v !== null));
+  return { low: Math.min(0, ...values), high: Math.max(0, ...values) };
+}
+
+/**
+ * Width the tick labels of one value axis need: the widest label over every tick count the axis can
+ * take, so the plot keeps its place while its height changes.
+ */
 function axisGutter(model: ChartModel, axis: number): number {
-  const on = model.series.filter((s) => s.axis === axis);
-  const values = on.flatMap((s) => s.values).filter((v) => v !== null);
-  const bounds = [Math.max(0, ...values), Math.min(0, ...values)];
-  const widest = Math.max(
-    ...bounds.map(
-      (v) => [...formatMeasureValue(Math.sign(v) * niceCeil(Math.abs(v)), on[0] ?? {})].length,
-    ),
-  );
+  const { low, high } = axisRange(model, axis);
+  const span = high - low || 1;
+  const sample = model.series.find((s) => s.axis === axis) ?? {};
+  // 双轴对齐刻度时，次轴可能多出一格。
+  const spare = model.axes.length > 1 ? 1 : 0;
+  let widest = 0;
+  for (let count = 1; count <= MAX_TICKS; count++) {
+    const step = niceStep(span / count);
+    const last = Math.ceil((low + span) / step) + spare;
+    for (let i = Math.floor(low / step); i <= last; i++)
+      widest = Math.max(widest, [...formatMeasureValue(i * step, sample)].length);
+  }
   return Math.max(MIN_GUTTER, Math.ceil(widest * TICK_CHAR) + TICK_PAD);
 }
 
@@ -124,12 +150,44 @@ function areaGradient(color: string): Option {
   };
 }
 
-/** Index of the last settled category when every immature one comes after it, else `-1`. */
-function settledEnd({ categories, censored }: ChartModel): number {
-  if (!censored?.length) return -1;
-  const last = categories.findLastIndex((label) => !censored.includes(label));
-  const tail = categories.length - 1 - last;
-  return last >= 0 && tail === censored.length ? last : -1;
+const labelWidth = (label: string) =>
+  [...label].reduce((sum, char) => sum + (char > "\u2e80" ? LABEL.wide : LABEL.narrow), 0);
+
+/**
+ * Which category labels are drawn, and how wide: every one when each stays legible in its own
+ * column, else every n-th across n columns. Left to itself ECharts skips labels by their full
+ * length, so cutting a long name short would not bring its neighbours back.
+ */
+function labelLayout(labels: readonly string[], width: number): Option {
+  if (width <= 0 || labels.length === 0) return {};
+  const column = width / labels.length;
+  const needed = Math.min(LABEL.legible, Math.max(...labels.map(labelWidth))) + LABEL.gap;
+  const every = Math.max(1, Math.ceil(needed / column));
+  return {
+    interval: every - 1,
+    width: Math.floor(every * column) - LABEL.gap,
+    overflow: "truncate",
+  };
+}
+
+/** Where the immature end of a trend starts; none unless the immature clocks are its last ones. */
+function tailStart({ categories, censored }: ChartModel): number | undefined {
+  if (!censored?.length) return undefined;
+  const start = categories.length - censored.length;
+  const trailing = categories.slice(start).every(({ label }) => censored.includes(label));
+  return trailing ? start : undefined;
+}
+
+/** The part of a series drawn as settled. A reference lies in the past and is settled throughout. */
+function settledValues(s: ChartSeries, tail: number | undefined): (number | null)[] {
+  return tail === undefined || isReference(s)
+    ? s.values
+    : s.values.map((value, j) => (j < tail ? value : null));
+}
+
+/** A comparison bar is an outlined tint, so it never reads as one more current bar. */
+export function referenceFill(color: string): string {
+  return withAlpha(color, 0.2) ?? "transparent";
 }
 
 type Paint = { state: RenderState; grid: Rect; tone: (color: string) => string };
@@ -144,20 +202,21 @@ function seriesStyle(model: ChartModel, index: number, color: string, paint: Pai
   const surface = paint.tone(SURFACE);
   const { viewport } = paint.state;
   const floor = viewport.height > 0 ? viewport.height - paint.grid.bottom - LOCK.lift : undefined;
-  const marks: Option[] = (s.suppressed ?? []).flatMap((hidden, j) =>
-    hidden
-      ? [
-          {
-            name: "protected",
-            coord: [j, 0],
-            ...(floor !== undefined && { y: floor }),
-            symbol: LOCK_PATH,
-            symbolSize: [LOCK.width, LOCK.height],
-            itemStyle: { color: paint.tone(AXIS_TEXT), borderWidth: 0 },
-          },
-        ]
-      : [],
-  );
+  const marks: Option[] = (s.suppressed ?? []).flatMap((hidden, j) => {
+    if (!hidden) return [];
+    // 同一位置有多条系列受保护时，锁标自下而上逐个叠放。
+    const below = model.series.slice(0, index).filter((other) => other.suppressed?.[j]).length;
+    return [
+      {
+        name: "protected",
+        coord: [j, 0],
+        ...(floor !== undefined && { y: floor - below * (LOCK.height + LOCK.gap) }),
+        symbol: LOCK_PATH,
+        symbolSize: [LOCK.width, LOCK.height],
+        itemStyle: { color: paint.tone(AXIS_TEXT), borderWidth: 0 },
+      },
+    ];
+  });
   const latest = model.latest?.index;
   if (s.mark === "line" && !isReference(s) && latest !== undefined && s.values[latest] != null)
     marks.push({
@@ -177,8 +236,12 @@ function seriesStyle(model: ChartModel, index: number, color: string, paint: Pai
         },
       }
     : {};
-  if (s.mark === "bar")
-    return { itemStyle: { color: shown }, emphasis: { itemStyle: { color: shown } }, ...markPoint };
+  if (s.mark === "bar") {
+    const itemStyle = isReference(s)
+      ? { color: referenceFill(shown), borderColor: shown, borderWidth: 1 }
+      : { color: shown };
+    return { itemStyle, emphasis: { itemStyle }, ...markPoint };
+  }
   if (s.mark === "point")
     return {
       lineStyle: { width: 0, color: shown },
@@ -231,10 +294,14 @@ function valueAxis(model: ChartModel, index: number, paint: Paint, plot: Viewpor
   const offset = index === 0 ? inset.left : inset.right;
   const sample = model.series.find((s) => s.axis === index) ?? {};
   const text = paint.tone(axis.color ?? AXIS_TEXT);
+  const dual = model.axes.length > 1;
   return {
     type: "value",
+    ...(dual && { alignTicks: true }),
     splitNumber:
-      plot.height > 0 ? Math.min(10, Math.max(2, Math.round(plot.height / TICK_SPACING))) : 4,
+      plot.height > 0
+        ? Math.min(MAX_TICKS, Math.max(2, Math.round(plot.height / TICK_SPACING)))
+        : 4,
     ...(offset ? { offset } : {}),
     name: axis.title,
     nameLocation: "end",
@@ -243,9 +310,10 @@ function valueAxis(model: ChartModel, index: number, paint: Paint, plot: Viewpor
       align: side,
       color: text,
       fontSize: TICK_FONT,
-      width: 160,
+      width:
+        plot.width > 0 ? Math.floor(plot.width / (dual ? 2 : 1)) - 2 * CAPTION_PAD : CAPTION_WIDTH,
       overflow: "truncate",
-      padding: side === "left" ? [0, 0, 0, 6] : [0, 6, 0, 0],
+      padding: side === "left" ? [0, 0, 0, CAPTION_PAD] : [0, CAPTION_PAD, 0, 0],
     },
     axisLabel: {
       hideOverlap: true,
@@ -279,8 +347,13 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
   const paint = paintOf(model, state);
   const plot = plotSize(model, state.scene, state.viewport);
   const bars = hasBars(model);
-  const settled = settledEnd(model);
-  const censored = new Set(model.censored?.map((label) => model.categories.indexOf(label)));
+  const tail = tailStart(model);
+  const immature = model.categories.map(({ label }) => model.censored?.includes(label));
+  const crossed = model.axes.findIndex((_, i) => {
+    const { low, high } = axisRange(model, i);
+    return low < 0 && high > 0;
+  });
+  const shownLabel = (label: string) => (model.censored?.includes(label) ? `${label} *` : label);
   const dense = (count: number) => plot.width <= 0 || count <= plot.width / SYMBOL_SPACING;
 
   const series: Option[] = drawingOrder(model).map((i) => {
@@ -297,7 +370,9 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
         ...base,
         type: "bar",
         data: s.values.map((value, j) =>
-          censored.has(j) && value !== null ? { value, itemStyle: { opacity: 0.45 } } : value,
+          immature[j] && !isReference(s) && value !== null
+            ? { value, itemStyle: { opacity: 0.45 } }
+            : value,
         ),
         barGap: "12%",
         barMaxWidth: 42,
@@ -315,7 +390,7 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
     return {
       ...base,
       type: "line",
-      data: settled < 0 ? s.values : s.values.map((v, j) => (j > settled ? null : v)),
+      data: settledValues(s, tail),
       smooth: LINE_SMOOTHING,
       showSymbol: dense(s.values.length),
       symbol: "circle",
@@ -328,7 +403,7 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
     series.push({
       id: haloId(i),
       type: "line",
-      data: s.values,
+      data: settledValues(s, tail),
       z: seriesZ(i, false) - 1,
       yAxisIndex: s.axis,
       silent: true,
@@ -340,17 +415,20 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
       itemStyle: { color: paint.tone(SURFACE) },
       emphasis: { disabled: true },
     });
-    if (settled >= 0)
+    if (tail !== undefined)
       series.push({
         id: tailId(i),
         type: "line",
-        data: s.values.map((v, j) => (j >= settled ? v : null)),
+        // 从最后一个已满期的点接起，虚线与实线首尾相连；那个点由实线画。
+        data: s.values.map((v, j) =>
+          j >= tail ? v : j === tail - 1 && v !== null ? { value: v, symbol: "none" } : null,
+        ),
         z: seriesZ(i, false),
         yAxisIndex: s.axis,
         silent: true,
         smooth: LINE_SMOOTHING,
         showSymbol: true,
-        symbol: "emptyCircle",
+        symbol: "circle",
         symbolSize: POINT.size,
         emphasis: { disabled: true },
         ...tailStyle(s.color, paint),
@@ -359,9 +437,7 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
 
   return {
     textStyle: { fontFamily: FONT_FAMILY },
-    animation:
-      !(typeof matchMedia === "function") ||
-      !matchMedia("(prefers-reduced-motion: reduce)").matches,
+    animation: !state.reducedMotion,
     animationDuration: 0,
     animationDurationUpdate: 1,
     stateAnimation: { duration: 0 },
@@ -386,16 +462,29 @@ export function chartOption(model: ChartModel, state: RenderState): Option {
     },
     xAxis: {
       type: "category",
-      data: model.categories,
+      data: model.categories.map(({ label }) => label),
+      ...(state.labelAction && { triggerEvent: true }),
       axisLabel: {
         hideOverlap: true,
         color: paint.tone(AXIS_TEXT),
         fontWeight: 400,
         fontSize: 12,
         margin: 6,
-        formatter: (label: string) => (model.censored?.includes(label) ? `${label} *` : label),
+        ...labelLayout(
+          model.categories.map(({ label }) => shownLabel(label)),
+          plot.width,
+        ),
+        formatter: shownLabel,
       },
-      axisLine: { show: false },
+      axisLine:
+        crossed >= 0
+          ? {
+              show: true,
+              onZero: true,
+              onZeroAxisIndex: crossed,
+              lineStyle: { color: paint.tone(CHART_CHROME.zeroLine.light), width: 1 },
+            }
+          : { show: false },
       axisTick: { show: false },
       splitLine: bars
         ? { show: false }
@@ -424,7 +513,7 @@ export function focusPatch(
   state: RenderState,
 ): { series: Option[] } {
   const paint = paintOf(model, state);
-  const settled = settledEnd(model);
+  const tail = tailStart(model);
   return {
     series: model.series.flatMap((s, i) => {
       const active = inFocus(model, i, focused);
@@ -439,7 +528,7 @@ export function focusPatch(
         lineStyle: { width: 4, color: paint.tone(SURFACE), opacity },
         itemStyle: { color: paint.tone(SURFACE), opacity },
       });
-      if (settled >= 0) patches.push({ id: tailId(i), z, ...tailStyle(color, paint) });
+      if (tail !== undefined) patches.push({ id: tailId(i), z, ...tailStyle(color, paint) });
       return patches;
     }),
   };

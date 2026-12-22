@@ -6,10 +6,12 @@ import {
   buildFilter,
   columnTitle,
   drillPatch,
+  drillUnit,
   filterLabel,
   filterMode,
   filterModes,
   filterValues,
+  metricTitle,
   orgDrill,
   orgDrillBack,
   orgScopeLabel,
@@ -187,9 +189,43 @@ test("返回上级从视图本身读出：按下级分组且钉住了一个上�
     undefined,
   );
   assert.equal(orgDrillBack(drilled, { ...host, edit: undefined }), undefined);
+  // A grouping the metric fixes cannot be changed in either direction.
+  assert.equal(orgDrillBack({ ...drilled, param_defs: [] }, host), undefined);
 });
 
-test("组织范围标签：未限定、单个组织、其余一律报数", () => {
+test("下钻只认真实的组织取值：空组织、受保护、空串与非文本取值都不可下钻", () => {
+  assert.equal(drillUnit({ raw: "研发" }), "研发");
+  // A unit may carry the very name the card gives to groups without one.
+  assert.equal(drillUnit({ raw: "未分类" }), "未分类");
+  for (const cell of [
+    { raw: null },
+    { raw: "" },
+    { raw: null, suppressed: true },
+    { raw: "研发", suppressed: true },
+    { raw: 7 },
+    { raw: true },
+  ])
+    assert.equal(drillUnit(cell), undefined, JSON.stringify(cell));
+});
+
+test("指标名依次取目录、卡片口径、单指标卡片的标题，最后才是编号", () => {
+  const caliber = { metrics: [{ key: "headcount", title: "在职人数口径" }] };
+  const payload = card({
+    title: "在职人数总览",
+    narrative: { caliber } as CrystalBoxPayload["narrative"],
+  });
+  const ref = { unit_id: "hc" };
+  assert.equal(metricTitle(ref, payload, [{ id: "hc", title: "在职人数" }]), "在职人数");
+  assert.equal(metricTitle({ unit_id: "hc", as: "headcount" }, payload), "在职人数口径");
+  assert.equal(metricTitle(ref, payload), "在职人数总览");
+  const pair = {
+    ...payload,
+    view_spec: { ...payload.view_spec, metrics: [ref, { unit_id: "rate" }] },
+  };
+  assert.equal(metricTitle({ unit_id: "rate" }, pair), "rate");
+});
+
+test("组织范围标签：未限定、单个组织或部门写名称，其余一律报数", () => {
   assert.equal(orgScopeLabel(undefined), "全部可见组织");
   assert.equal(orgScopeLabel({ kind: "scoped" }), "全部可见组织");
   assert.equal(orgScopeLabel({ kind: "scoped", organizations: ["Org A"] }), "Org A");
@@ -198,6 +234,21 @@ test("组织范围标签：未限定、单个组织、其余一律报数", () =>
     "已选 2 个组织范围",
   );
   assert.equal(orgScopeLabel({ kind: "scoped", department_ids: ["d1"] }), "已选 1 个组织范围");
+  const departments = [
+    {
+      department_id: "d1",
+      department_name: "研发部",
+      department_id_path: "d1",
+      organization: "Org A",
+      parent_id: null,
+    },
+  ];
+  const label = (department_ids: string[], organizations?: string[]) =>
+    orgScopeLabel({ kind: "scoped", organizations, department_ids }, departments);
+  assert.equal(label(["d1"]), "研发部");
+  assert.equal(label(["d9"]), "已选 1 个组织范围");
+  assert.equal(label(["d1", "d9"]), "已选 2 个组织范围");
+  assert.equal(label(["d1"], ["Org A"]), "已选 2 个组织范围");
   assert.equal(
     orgScopeLabel({ kind: "scoped", organizations: ["Org A"], department_ids: ["d1"] }),
     "已选 2 个组织范围",

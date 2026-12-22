@@ -1,6 +1,6 @@
 import type { DiffSummary, QueryComparison, QueryComparisonDelta } from "@pa/kernel/protocol";
 import type { ArtifactDrift } from "@pa/server/console-protocol";
-import { formatMeasureDelta, formatMeasureValue } from "@pa/result-view";
+import { formatMeasureDelta, formatMeasureValue, SIGN_TONE } from "@pa/result-view";
 import type { ReactElement } from "react";
 import {
   Badge,
@@ -100,15 +100,7 @@ export function DriftInspector({
                         {formatMeasureValue(entry.current_value, entry)}
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
-                        <span
-                          className={
-                            entry.diff > 0
-                              ? "text-chart-positive"
-                              : entry.diff < 0
-                                ? "text-chart-negative"
-                                : ""
-                          }
-                        >
+                        <span className={SIGN_TONE[delta.sign]}>
                           {delta.diff}
                           {delta.change && (
                             <span className="ml-1 text-2xs">（{delta.change}）</span>

@@ -5,6 +5,9 @@ import {
   IDENT_RE,
   ISO_DATE_RE,
   ISO_MONTH_RE,
+  ISO_QUARTER_RE,
+  ISO_YEAR_RE,
+  isValidIsoDate,
   type ParamDef,
   parseClockShorthand,
 } from "@pa/kernel/protocol";
@@ -17,7 +20,7 @@ const RANGE_SEPARATOR = /\s*(?:\.\.|~|至)\s*/;
 const GRAIN_LABEL = { week: "按周", month: "按月", quarter: "按季", year: "按年" } as const;
 
 export const TREND_MONTHS = [3, 6, 12] as const;
-const CLOCK_PLACEHOLDER = "2026-11 或 2026-06..2026-11";
+const CLOCK_EXAMPLES = "2026-11、2026-Q4、2026，或区间 2026-06..2026-11";
 
 /** Clock in capsule form, without the “观察时点” prefix that `clockSummary` carries. */
 export function clockValue({ clock, meta }: ClockView): string {
@@ -77,22 +80,46 @@ export function yearToDate(anchor: string): ClockSpec {
   return { kind: "range", from: `${anchor.slice(0, 4)}-01`, to: anchor, grain: "month" };
 }
 
-/** A typed clock: one point, a month range, or a date range read week by week. */
-export function parseClockText(text: string): ParsedInput<ClockSpec> {
+const CLOCK_FORMAT = { ok: false as const, hint: `格式示例：${CLOCK_EXAMPLES}` };
+
+type RangeClock = Extract<ClockSpec, { kind: "range" }>;
+
+/** The grain a range between two points written this way is read at. */
+function grainOf(point: string): RangeClock["grain"] | undefined {
+  if (ISO_DATE_RE.test(point)) return "week";
+  if (ISO_MONTH_RE.test(point)) return "month";
+  if (ISO_QUARTER_RE.test(point)) return "quarter";
+  return ISO_YEAR_RE.test(point) ? "year" : undefined;
+}
+
+function rangeBetween(from: string, to: string, current?: ClockSpec): ParsedInput<RangeClock> {
+  const held = current?.kind === "range" ? current : undefined;
+  if (held?.from === from && held.to === to) return { ok: true, value: held };
+  const written = grainOf(from);
+  if (!written || written !== grainOf(to)) return CLOCK_FORMAT;
+  if (from > to) return { ok: false, hint: "起点不能晚于终点" };
+  const grain = held && grainOf(held.from) === written ? held.grain : written;
+  const value: RangeClock = { kind: "range", from, to, grain };
+  return ClockSpecSchema.safeParse(value).success ? { ok: true, value } : CLOCK_FORMAT;
+}
+
+/**
+ * A typed clock: one point, or a range between two points written alike. A range is read at the
+ * grain its points are written in; over a card already showing such a range, at that range's grain.
+ */
+export function parseClockText(text: string, current?: ClockSpec): ParsedInput<ClockSpec> {
   const trimmed = text.trim();
   if (!trimmed) return { ok: false, hint: "请输入观察时点" };
-  const parts = trimmed === "最新" ? ["latest"] : trimmed.split(RANGE_SEPARATOR);
-  const [from, to] = parts;
-  if (parts.length === 2 && from && to && from > to) return { ok: false, hint: "起点不能晚于终点" };
+  const [from = "", to, ...extra] = trimmed.split(RANGE_SEPARATOR);
+  if (extra.length > 0) return CLOCK_FORMAT;
+  if (to !== undefined) return rangeBetween(from, to, current);
   try {
-    if (parts.length === 2 && ISO_DATE_RE.test(from ?? "") && ISO_DATE_RE.test(to ?? ""))
-      return { ok: true, value: ClockSpecSchema.parse({ kind: "range", from, to, grain: "week" }) };
-    const parsed = parts.length <= 2 ? parseClockShorthand(parts.join("..")) : undefined;
-    if (parsed?.kind === "clock") return { ok: true, value: parsed.clock };
+    const parsed = parseClockShorthand(from === "最新" ? "latest" : from);
+    if (parsed.kind === "clock") return { ok: true, value: parsed.clock };
   } catch {
     // An unreadable clock gets the same format hint as an unsupported one.
   }
-  return { ok: false, hint: `格式示例：${CLOCK_PLACEHOLDER}` };
+  return CLOCK_FORMAT;
 }
 
 const listOf = (text: string) =>
@@ -145,7 +172,9 @@ export function parseParamText(def: ParamDef, text: string): ParsedInput<unknown
     case "month":
       return ISO_MONTH_RE.test(trimmed) ? { ok: true, value: trimmed } : fail;
     case "date":
-      return ISO_DATE_RE.test(trimmed) ? { ok: true, value: trimmed } : fail;
+      return ISO_DATE_RE.test(trimmed) && isValidIsoDate(trimmed)
+        ? { ok: true, value: trimmed }
+        : fail;
     case "boolean":
       if (trimmed === "是" || trimmed === "true") return { ok: true, value: true };
       if (trimmed === "否" || trimmed === "false") return { ok: true, value: false };

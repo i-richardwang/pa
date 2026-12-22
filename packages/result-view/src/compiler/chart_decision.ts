@@ -93,17 +93,29 @@ export const MAX_GROUPED_BAR_CATEGORIES = 12;
 export const MAX_MULTI_MEASURES = 4;
 export const MAX_MATRIX_COLUMNS = 24;
 
-/** Axis of each measure: the first measure's unit takes the primary axis, any other the secondary. */
+/**
+ * The unit each measure is read in. Labelled units are settled first; every unlabelled measure then
+ * reads along the first of them it is compatible with, and in a unit of its own when there is none.
+ * Compatibility is not transitive, so two labelled units never meet through an unlabelled one.
+ */
+function measureUnits(
+  measures: readonly Pick<OutputColumn, "quantity">[],
+): (QuantityKind | undefined)[] {
+  const shared = measures.find(
+    (m) => m.quantity !== undefined && quantitiesCompatible(undefined, m.quantity),
+  )?.quantity;
+  return measures.map((m) => m.quantity ?? shared);
+}
+
+/** Axis of each measure, for at most two units: the first unit takes the primary axis. */
 export function assignAxes(measures: readonly Pick<OutputColumn, "quantity">[]): (0 | 1)[] {
-  return measures.map((m) => (quantitiesCompatible(m.quantity, measures[0]?.quantity) ? 0 : 1));
+  const units = measureUnits(measures);
+  return units.map((unit) => (unit === units[0] ? 0 : 1));
 }
 
 /** Number of units that cannot share an axis; more than two cannot be drawn together. */
 export function unitCount(measures: readonly Pick<OutputColumn, "quantity">[]): number {
-  const units: (QuantityKind | undefined)[] = [];
-  for (const m of measures)
-    if (!units.some((unit) => quantitiesCompatible(unit, m.quantity))) units.push(m.quantity);
-  return units.length;
+  return new Set(measureUnits(measures)).size;
 }
 
 /** Whether several measures are drawn together, or one at a time behind a measure picker. */

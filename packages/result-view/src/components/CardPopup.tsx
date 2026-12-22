@@ -14,6 +14,7 @@ import {
   useInteractions,
   useRole,
 } from "@floating-ui/react";
+import { useEscapeLayer } from "../theme/dismiss.ts";
 
 export function CardPopup({
   children,
@@ -61,9 +62,12 @@ export function CardPopup({
   });
   const { getReferenceProps, getFloatingProps } = useInteractions([
     useClick(context),
-    useDismiss(context),
+    useDismiss(context, { escapeKey: false }),
     useRole(context),
   ]);
+  useEscapeLayer("popup", open, refs.floating, (event) =>
+    context.onOpenChange(false, event, "escape-key"),
+  );
   return (
     <>
       <button
@@ -84,6 +88,7 @@ export function CardPopup({
           <FloatingFocusManager context={context} modal={false}>
             <div
               ref={refs.setFloating}
+              data-card-layer="popup"
               style={floatingStyles}
               role="dialog"
               aria-label={label}

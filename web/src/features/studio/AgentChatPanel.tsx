@@ -19,6 +19,7 @@ import { errorText } from "#/lib/errors";
 import {
   agentSessionQueryOptions,
   agentSessionsQueryOptions,
+  orgDirectoryQueryOptions,
   queryKeys,
   useDeleteAgentSessionMutation,
   useRerunCardMutation,
@@ -115,6 +116,10 @@ export function AgentChatPanel({
   const loadedSession = useQuery({
     ...agentSessionQueryOptions(sessionId ?? ""),
     enabled: Boolean(sessionId) && !streaming && sessionId !== streamedSessionId,
+  });
+  const directory = useQuery({
+    ...orgDirectoryQueryOptions,
+    enabled: Boolean(handoff && orgOverride?.department_ids?.length),
   });
   const loaded = loadedSession.data;
   const loadedAt = loadedSession.dataUpdatedAt;
@@ -395,7 +400,7 @@ export function AgentChatPanel({
           <div className="flex items-center gap-2 text-2xs">
             <Badge>当前视图上下文</Badge>
             <span className="min-w-0 flex-1 truncate text-secondary">
-              {handoff.title} · {orgScopeLabel(orgOverride)}
+              {handoff.title} · {orgScopeLabel(orgOverride, directory.data?.departments)}
             </span>
             <Button
               aria-label="移除卡片上下文"

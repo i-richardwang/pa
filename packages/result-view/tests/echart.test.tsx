@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
+import * as echarts from "echarts/core";
 import {
   chartMarkerClass,
   PLOT_FRAME,
@@ -12,19 +13,22 @@ import {
   focusPatch,
   pinPatch,
   plotRect,
+  referenceFill,
   type RenderState,
 } from "../src/compiler/chart_render.ts";
 import { seriesColorAt } from "../src/compiler/crystal_chart.ts";
 import {
   applyPin,
+  movedPointer,
   readoutPosition,
   subscribeReadout,
   ViewChartCanvas,
+  watchLabelClicks,
 } from "../src/components/EChart.tsx";
 import type { ChartModel } from "../src/components/ViewModels.ts";
 import { CHART_CHROME } from "../src/design_tokens.ts";
 import { FLOW_CHART_HEIGHT } from "../src/scene.ts";
-import { cartesian, series } from "./_model.ts";
+import { cartesian, labelled, series } from "./_model.ts";
 
 const state = (over: Partial<RenderState> = {}): RenderState => ({
   dark: false,
@@ -38,7 +42,7 @@ const MULTI_BAR = cartesian(
     series("在职人数", [120, 45], { mark: "bar", color: seriesColorAt(0) }),
     series("入职人数", [12, 6], { mark: "bar", color: seriesColorAt(1) }),
   ],
-  { categories: ["研发", "市场"] },
+  { categories: labelled("研发", "市场") },
 );
 
 const TREND_LINE = cartesian(
@@ -52,7 +56,7 @@ const TREND_LINE = cartesian(
 const RANK_BAR: ChartModel = {
   form: "bar",
   layout: "rank",
-  categories: ["研发", "市场"],
+  categories: labelled("研发", "市场"),
   categoryTitle: "部门",
   series: [series("在职人数", [120, 30], { mark: "bar" })],
   axes: [],
@@ -202,7 +206,7 @@ test("高度随容器：无界容器取流式高度并按视口限高，有界�
       );
       const filled = renderHtml(<ViewChartCanvas scene={scene} chart={chart} fill />);
       const canvas = filled.match(/<div[^>]*data-slot="chart-canvas"[^>]*>/)?.[0] ?? "";
-      expect(canvas).toContain("min-h-28");
+      expect(canvas).toContain(scene === "tile" ? "min-h-28" : "min-h-64");
       expect(canvas).toContain("flex-1");
       expect(canvas).not.toContain("height:");
     }
@@ -365,4 +369,100 @@ test("只上报变化的轴索引，整列受保护时仍可按横轴取读数",
   report({});
   expect(updates).toEqual([1, 2, null]);
   release?.();
+});
+
+test("多系列对比的图例只有一枚中性对照标记，不借用任何系列的颜色", () => {
+  const probe = (color: string) => {
+    const node = document.createElement("span");
+    node.style.backgroundColor = color;
+    return node.style.backgroundColor;
+  };
+  for (const mark of ["line", "bar"] as const) {
+    const chart = cartesian(
+      [0, 1].flatMap((pair) => [
+        series(`系列${pair}`, [1, 2], { mark, color: seriesColorAt(pair) }),
+        series(`系列${pair} · 对照`, [2, 1], { mark, pair: pair * 2, color: seriesColorAt(pair) }),
+      ]),
+      { comparison: { current: "2026-11", reference: "2025-11" } },
+    );
+    const { container } = render(<ViewChartCanvas chart={chart} scene="card" />);
+    const keys = container.querySelectorAll('[data-legend="reference"]');
+    expect(keys.length).toBe(1);
+    const swatch = keys[0]!.querySelector("span")!;
+    const neutral = CHART_CHROME.reference.light;
+    if (mark === "line") {
+      expect(swatch.className).toContain("mask-image");
+      expect(swatch.style.backgroundColor).toBe(probe(neutral));
+    } else {
+      expect(swatch.className).toContain("border");
+      expect(swatch.style.borderColor).toBe(neutral);
+      expect(swatch.style.backgroundColor).toBe(probe(referenceFill(neutral)));
+    }
+    cleanup();
+  }
+});
+
+test("类目标签的点击只认真实的组织取值，且止于标签不再固定读数", () => {
+  let click: (params: unknown) => void = () => {};
+  const units: string[] = [];
+  let stopped = 0;
+  watchLabelClicks(
+    {
+      on: (event, query, handler) => {
+        expect([event, query]).toEqual(["click", "xAxis"]);
+        click = handler;
+      },
+    },
+    () => [
+      { key: "a", label: "研发", raw: "研发" },
+      { key: "b", label: "未分类", raw: null },
+      { key: "c", label: "已隐藏", raw: null, suppressed: true },
+    ],
+    (unit) => units.push(unit),
+  );
+  const event = { event: { stopPropagation: () => void stopped++ } };
+  for (const dataIndex of [0, 1, 2, 9, undefined])
+    click({ targetType: "axisLabel", dataIndex, event });
+  click({ targetType: "axisName", dataIndex: 0, event });
+  expect(units).toEqual(["研发"]);
+  expect(stopped).toBe(1);
+});
+
+test("固定的读数随图表缩放，仍停在它所读的位置旁；尺寸未知时不动", () => {
+  const from = { width: 600, height: 300 };
+  expect(movedPointer({ x: 300, y: 150 }, from, { width: 300, height: 600 })).toEqual({
+    x: 150,
+    y: 300,
+  });
+  expect(movedPointer({ x: 300, y: 150 }, { width: 0, height: 0 }, from)).toEqual({
+    x: 300,
+    y: 150,
+  });
+});
+
+test("首次绘制只提交一次整图；聚焦与失焦各补一次补丁，不重建", async () => {
+  const drawn: { full: boolean }[] = [];
+  render(<span />);
+  const probe = echarts.init(null, null, { renderer: "svg", ssr: true, width: 10, height: 10 });
+  const surface = Object.getPrototypeOf(probe) as { setOption: (...args: unknown[]) => void };
+  probe.dispose();
+  const original = surface.setOption;
+  surface.setOption = function (this: unknown, ...args: unknown[]) {
+    drawn.push({ full: (args[1] as { notMerge?: boolean } | undefined)?.notMerge === true });
+    return original.apply(this, args);
+  };
+  try {
+    const { getByRole } = render(<ViewChartCanvas chart={MULTI_BAR} scene="card" />);
+    await act(async () => {
+      await new Promise<void>((done) => setTimeout(done, 20));
+    });
+    expect(drawn).toEqual([{ full: true }]);
+    const legend = getByRole("button", { name: "入职人数" });
+    await act(() => legend.focus());
+    await act(() => legend.blur());
+    expect(drawn).toEqual([{ full: true }, { full: false }, { full: false }]);
+  } finally {
+    surface.setOption = original;
+    await cleanup();
+  }
 });

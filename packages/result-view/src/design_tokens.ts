@@ -71,6 +71,7 @@ export const CHART_CHROME = {
   reference: UI_TOKENS["chart-reference"],
   gridLine: UI_TOKENS["trans-10"],
   gridEdge: UI_TOKENS["trans-15"],
+  zeroLine: UI_TOKENS["gray-weak"],
   surface: UI_TOKENS["surface-primary"],
 
   pointerBand: { light: "rgba(0, 0, 0, 0.04)", dark: "rgba(255, 255, 255, 0.06)" },

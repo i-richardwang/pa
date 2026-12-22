@@ -1,11 +1,13 @@
 import type { BaselineComparison, CrystalBoxPayload } from "@pa/kernel/protocol";
 import { useEffect, useId, useRef, useState } from "react";
 import type { CardHost } from "../card_host.ts";
-import { decideStage, resultShape, stageModes, type ViewMode } from "../compiler/chart_decision.ts";
+import { decideStage, resultShape } from "../compiler/chart_decision.ts";
+import { useEscapeLayer } from "../theme/dismiss.ts";
+import { useModalSurface } from "../theme/modal_surface.ts";
 import { CaliberDrawer } from "./CaliberDrawer.tsx";
 import { CardControls, showsControls } from "./CardControls.tsx";
 import { ActionFeedback, CardHeader, GovernanceNotes } from "./CardHeader.tsx";
-import { ChartStage } from "./ChartStage.tsx";
+import { ChartStage, useStage } from "./ChartStage.tsx";
 import { BaselinePanel, ComparisonPanel, DiffBanner } from "./ComparisonView.tsx";
 
 interface CrystalBoxCardProps {
@@ -23,38 +25,39 @@ interface CrystalBoxCardProps {
 
 const BARE_HOST: CardHost = {};
 
-type Baseline = { runId: string; data?: BaselineComparison; error?: string };
+type Baseline = { runId: string; open: boolean; data?: BaselineComparison; error?: string };
 
 /** The certified baseline of a derived card: fetched on first opening, then kept for the run. */
 function useBaseline(payload: CrystalBoxPayload, fetch: CardHost["compareBaseline"]) {
-  const [open, setOpen] = useState(false);
   const [state, setState] = useState<Baseline | null>(null);
   const request = useRef<AbortController | null>(null);
-  useEffect(() => () => request.current?.abort(), []);
   const runId = payload.run_id;
+  if (state && state.runId !== runId) setState(null);
   const current = state?.runId === runId ? state : null;
-  const shown = open && current !== null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 在途请求只属于发起它的那次运行，换了运行即中止
+  useEffect(() => () => request.current?.abort(), [runId]);
+  const shown = current?.open ?? false;
   const available =
     fetch && payload.trust_badge === "derived" && payload.comparison?.kind !== "baseline";
   function toggle() {
     request.current?.abort();
-    if (shown) {
-      setOpen(false);
+    if (shown || current?.data) {
+      setState({ runId, data: current?.data, open: !shown });
       return;
     }
-    setOpen(true);
-    if (current?.data || !fetch) return;
+    if (!fetch) return;
     const controller = new AbortController();
     request.current = controller;
-    setState({ runId });
+    setState({ runId, open: true });
     fetch(controller.signal).then(
       (data) => {
-        if (!controller.signal.aborted) setState({ runId, data });
+        if (!controller.signal.aborted) setState({ runId, open: true, data });
       },
       (error: unknown) => {
         if (!controller.signal.aborted)
           setState({
             runId,
+            open: true,
             error: error instanceof Error && error.message ? error.message : "无法运行官方基线。",
           });
       },
@@ -77,7 +80,7 @@ export function CrystalBoxCard({
 }: CrystalBoxCardProps) {
   const root = useRef<HTMLElement>(null);
   const baselinePanelId = useId();
-  const [mode, setMode] = useState<ViewMode>();
+  const stage = useStage(payload);
   const [selfExpanded, setSelfExpanded] = useState(false);
   const hosted = host.fullscreen;
   // 全屏只切换同一节点的布局，卡片内的视图、度量、排序、搜索与读数都留在原处。
@@ -89,45 +92,23 @@ export function CrystalBoxCard({
   const fill = isTile || fullscreen;
   const baseline = useBaseline(payload, host.compareBaseline);
 
-  const exit = useRef(setOverlay);
-  exit.current = setOverlay;
-  useEffect(() => {
-    if (!overlay) return;
-    root.current?.focus({ preventScroll: true });
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      const card = root.current;
-      const focused =
-        event.target instanceof Element
-          ? event.target.closest('[role="dialog"], [role="alertdialog"]')
-          : null;
-      // 捕获阶段先于各浮层自己的 Escape 处理：卡片里还有读数固定着或浮层开着，或焦点落在别的对话框里，
-      // 这一下就归它们。只看焦点而不数页面上的对话框，是因为通知条也自称对话框却从不接键盘。
-      const layered =
-        card?.querySelector('[data-readout="pinned"], [role="dialog"]') ||
-        (focused && !focused.contains(card));
-      if (!layered) exit.current(false);
-    };
-    document.addEventListener("keydown", onKey, true);
-    return () => document.removeEventListener("keydown", onKey, true);
-  }, [overlay]);
+  useModalSurface(overlay, root);
+  useEscapeLayer("fullscreen", overlay, root, () => setOverlay(false));
 
-  const shape = resultShape(payload);
+  // A tile's KPI already carries its difference, so the panel below would only repeat it.
   const inlineDelta =
-    isTile &&
-    payload.comparison?.comparable &&
-    (mode ?? stageModes(shape, payload.view_spec.presentation?.default_view).initial) === "kpi";
+    isTile && payload.comparison?.comparable && stage.presentation.shown === "kpi";
   const layout = overlay
-    ? "fixed inset-0 z-40 flex flex-col gap-3 overflow-auto bg-surface-primary p-4 outline-none sm:p-6"
+    ? "fixed inset-0 z-40 flex flex-col gap-3 overflow-auto overscroll-contain bg-surface-primary p-4 outline-none sm:p-6"
     : isTile
       ? "flex h-full min-h-0 flex-col gap-2"
-      : `flex flex-col gap-3 rounded-xl border border-trans-10 bg-surface-primary p-4 ${fullscreen ? "min-h-full" : ""}`;
+      : `flex flex-col gap-3 rounded-xl border border-trans-10 bg-surface-primary p-4 ${fullscreen ? "h-full min-h-0 overflow-auto" : ""}`;
   return (
     <article
       ref={root}
       aria-busy={!!host.busy}
       data-trust={isTile ? payload.trust_badge : undefined}
-      data-stage-kind={decideStage(shape)}
+      data-stage-kind={decideStage(resultShape(payload))}
       className={`${layout} text-primary`}
       {...(overlay && {
         role: "dialog",
@@ -157,14 +138,7 @@ export function CrystalBoxCard({
       {(controls ?? !isTile) && showsControls(payload, host) && (
         <CardControls payload={payload} host={host} />
       )}
-      <ChartStage
-        payload={payload}
-        host={host}
-        compact={isTile}
-        fill={fill}
-        mode={mode}
-        onModeChange={setMode}
-      />
+      <ChartStage payload={payload} host={host} compact={isTile} fill={fill} stage={stage} />
       <GovernanceNotes payload={payload} />
       {payload.comparison && !inlineDelta && (
         <ComparisonPanel payload={payload} comparison={payload.comparison} />

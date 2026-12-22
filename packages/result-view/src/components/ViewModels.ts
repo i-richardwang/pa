@@ -1,4 +1,4 @@
-import type { QuantityKind, QueryComparisonDelta } from "@pa/kernel/protocol";
+import type { QuantityKind, QueryComparisonDelta, Scalar } from "@pa/kernel/protocol";
 
 export type ChartMark = "line" | "bar" | "point";
 
@@ -18,6 +18,18 @@ export type ChartSeries = {
   deltaOnly?: boolean;
 };
 
+/**
+ * One position on a category axis. Hidden groups all read alike, so a position is told apart by
+ * `key`, never by its label.
+ */
+export type ChartCategory = {
+  key: string;
+  label: string;
+  /** The value behind the label; `null` for a group without one and for a hidden group. */
+  raw: Scalar;
+  suppressed?: boolean;
+};
+
 /** One value axis: its caption carries the unit, and a color only when one series owns it. */
 export type ChartAxis = { title: string; quantity?: QuantityKind; color?: string };
 
@@ -27,7 +39,7 @@ export type ChartRecordPoint = { row: number; column: string };
 export type ChartModel = {
   form: "line" | "bar";
   layout: "cartesian" | "rank";
-  categories: string[];
+  categories: ChartCategory[];
   categoryTitle?: string;
   /** Current series first, then the comparison reference of each that has one. */
   series: ChartSeries[];

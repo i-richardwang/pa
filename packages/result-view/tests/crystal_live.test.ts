@@ -1,7 +1,7 @@
 import { formatMeasureDelta } from "../src/compiler/format.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { QueryComparisonDelta, CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { ClockSpec, CrystalBoxPayload, QueryComparisonDelta } from "@pa/kernel/protocol";
 import {
   clockValue,
   lastClockPoint,
@@ -101,6 +101,43 @@ test("观察时点与参数输入先修剪再校验，非法输入返回中文�
   assert.equal(parseParamText(def("dimensions"), "Bad-Col").ok, false);
 });
 
+test("区间按端点的写法定粒度；季度与年度区间原样往返，端点写法不一时不提交", () => {
+  const ranges = [
+    { from: "2025-Q3", to: "2026-Q4", grain: "quarter" },
+    { from: "2024", to: "2026", grain: "year" },
+    { from: "2026-06", to: "2026-11", grain: "month" },
+    { from: "2026-10-04", to: "2026-10-25", grain: "week" },
+    { from: "2026-01", to: "2026-12", grain: "quarter" },
+  ] as const;
+  for (const range of ranges) {
+    const clock: ClockSpec = { kind: "range", ...range };
+    assert.deepEqual(parseClockText(`${range.from}..${range.to}`, clock), {
+      ok: true,
+      value: clock,
+    });
+  }
+  for (const range of ranges.slice(0, 4))
+    assert.deepEqual(parseClockText(`${range.from} 至 ${range.to}`), {
+      ok: true,
+      value: { kind: "range", ...range },
+    });
+  // Moving an end of a range keeps the grain it is read at.
+  assert.deepEqual(parseClockText("2026-04..2026-12", { kind: "range", ...ranges[4] }), {
+    ok: true,
+    value: { kind: "range", from: "2026-04", to: "2026-12", grain: "quarter" },
+  });
+  assert.deepEqual(parseClockText("2026-Q4..2025-Q3"), { ok: false, hint: "起点不能晚于终点" });
+  for (const mixed of ["2025..2026-06", "2026-Q1..2026-06", "2026-Q5..2026-Q6", "2024..2025..2026"])
+    assert.equal(parseClockText(mixed).ok, false, mixed);
+});
+
+test("日期参数须是真实存在的日期", () => {
+  const def = { name: "d", type: "date", title: "截止日" } as const;
+  assert.deepEqual(parseParamText(def, " 2026-02-28 "), { ok: true, value: "2026-02-28" });
+  for (const bad of ["2026-02-30", "2026-13-01", "2026-2-8", "2026-11"])
+    assert.equal(parseParamText(def, bad).ok, false, bad);
+});
+
 test("基线差值对比率使用百分点，其余指标沿用原单位并附带相对变化", () => {
   const entry = (patch: Partial<QueryComparisonDelta>): QueryComparisonDelta => ({
     key_values: {},
@@ -116,15 +153,18 @@ test("基线差值对比率使用百分点，其余指标沿用原单位并附�
     formatMeasureDelta(entry({ quantity: "rate", diff: -0.0188, pct_change: -0.199 })),
     {
       diff: "−1.9 pp",
+      sign: -1,
       change: "−19.9%",
     },
   );
   assert.deepEqual(formatMeasureDelta(entry({ diff: 1642.25, pct_change: 0.5 })), {
     diff: "+1,642.25",
+    sign: 1,
     change: "+50%",
   });
   assert.deepEqual(formatMeasureDelta(entry({ diff: -166, pct_change: null })), {
     diff: "−166",
+    sign: -1,
     change: null,
   });
 });

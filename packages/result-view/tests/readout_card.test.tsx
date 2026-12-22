@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { cleanup, fireEvent, render, renderHtml } from "./_dom.ts";
 import { chartMarkerClass } from "../src/chart_config.ts";
+import type { Sign } from "../src/compiler/format.ts";
 import type { ReadoutModel } from "../src/compiler/readout.ts";
 import { READOUT_RECORDS_ACTION, ReadoutCard } from "../src/components/ReadoutCard.tsx";
 
@@ -76,7 +77,7 @@ test("当期、对照与差值并排显示", async () => {
 });
 
 test("差值按方向着色：上升、下降与持平各用语义色", async () => {
-  const toneOf = async (sign: number) =>
+  const toneOf = async (sign: Sign) =>
     (
       await card({
         header: "2026-07",

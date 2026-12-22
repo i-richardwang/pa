@@ -585,6 +585,20 @@ async function verifyStudioQueryControls(page, mockLlm) {
   await button(await pick("产品与技术事业部", "选择组织范围"), "清除组织范围").click();
   await controlPill(stage, "全部可见组织").waitFor();
 
+  // An organization named on a chart's axis is a way down, just as its name in a table row is.
+  await button(await pick(/^对比/, "选择对比方式"), "同比").click();
+  await controlPill(stage, /^对比\s*同比$/).waitFor();
+  await button(readyCard(stage).getByRole("group", { name: "视图切换" }), "图表").click();
+  await readyCard(stage)
+    .locator('[data-stage="chart"] svg text')
+    .filter({ hasText: /^客户解决/ })
+    .click();
+  await readyCard(stage).getByText("客户解决方案事业部 · 按部门").waitFor();
+  await controlPill(stage, /返回事业部/).click();
+  await controlPill(stage, /^分组\s*事业部（一级组织）$/).waitFor();
+  await button(await pick(/^对比/, "选择对比方式"), "无对比").click();
+  await controlPill(stage, /^对比\s*无$/).waitFor();
+
   // 6. Visual clock picker popover works cleanly (no raw string typing).
   await button(await pick(/^观察时点/, "选择观察时点"), "近 3 月").click();
   await readyCard(stage)
@@ -596,15 +610,16 @@ async function verifyStudioQueryControls(page, mockLlm) {
   await button(await pick(/^对比/, "选择对比方式"), "同比").click();
   await controlPill(stage, /^对比\s*同比$/).waitFor();
   await readyCard(stage).locator('[data-comparison="yoy"]').waitFor();
-  const sorting = await pick(/^排序/, "排序与前 N 项");
+  // Over several clocks a row limit would cut through the groups, so only an order is offered.
+  const sorting = await pick(/^排序/, "排序");
+  assert.equal(await sorting.getByLabel("前 N 项（留空看全部）").count(), 0);
   await sorting
     .getByRole("group", { name: "排序列" })
     .getByRole("button", { name: /在职人数/ })
     .first()
     .click();
-  await sorting.getByLabel("前 N 项（留空看全部）").fill("2");
   await button(sorting, "应用排序").click();
-  await controlPill(stage, /^排序.*前 2 项$/).waitFor();
+  await controlPill(stage, /^排序.*在职人数降序$/).waitFor();
   // Sorting was another edit of the same view: the year-over-year comparison is still on the card.
   await controlPill(stage, /^对比\s*同比$/).waitFor();
   await readyCard(stage).locator('[data-comparison="yoy"]').waitFor();
@@ -612,7 +627,7 @@ async function verifyStudioQueryControls(page, mockLlm) {
   await button(page, "后退").click();
   await controlPill(stage, /^排序$/).waitFor();
   await button(page, "前进").click();
-  await controlPill(stage, /^排序.*前 2 项$/).waitFor();
+  await controlPill(stage, /^排序.*在职人数降序$/).waitFor();
   await button(await pick(/^对比/, "选择对比方式"), "无对比").click();
   await controlPill(stage, /^对比\s*无$/).waitFor();
   await readyCard(stage).locator("[data-comparison]").waitFor({ state: "detached" });
@@ -1513,6 +1528,27 @@ async function verifyMcpAndWidget(page, baseURL, apiKey, slicesCall, controlsCal
   assert.equal(await widget.locator('article[data-e2e-node="widget"]').count(), 1);
   assert.equal(await button(views, "表格").getAttribute("aria-pressed"), "true");
   await controlPill(widget, /^对比\s*同比$/).waitFor();
+  // The card fills the screen inside an even margin; a table scrolls in it and a chart stays legible.
+  const layout = () =>
+    widget.locator("article").evaluate((card) => {
+      const { top, bottom } = card.getBoundingClientRect();
+      const height = (selector) => card.querySelector(selector)?.getBoundingClientRect().height;
+      return {
+        margins: [top, innerHeight - bottom],
+        pageScrolls: document.documentElement.scrollHeight > innerHeight,
+        table: height('[data-stage="table"]'),
+        chart: height('[data-slot="chart-canvas"]'),
+      };
+    });
+  const tabled = await layout();
+  assert.deepEqual([tabled.margins, tabled.pageScrolls], [[16, 16], false]);
+  assert.ok(tabled.table >= 200, `full-screen table is ${tabled.table}px high`);
+  await button(views, "图表").click();
+  await button(widget, "分组对比").click();
+  await widget.locator('[data-slot="chart-canvas"] svg').waitFor();
+  const charted = await layout();
+  assert.deepEqual([charted.margins, charted.pageScrolls], [[16, 16], false]);
+  assert.ok(charted.chart >= 256, `full-screen chart is ${charted.chart}px high`);
   await button(widget, "退出全屏").click();
   await button(widget, "全屏").waitFor();
   assert.equal(await widget.locator('article[data-e2e-node="widget"]').count(), 1);

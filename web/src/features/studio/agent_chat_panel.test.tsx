@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { dirname, resolve } from "node:path";
-import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { CrystalAgentHandoff, CrystalBoxPayload, ScopedOrgScope } from "@pa/kernel/protocol";
 import type { AgentEvent, AgentSessionRecord, AgentSessionView } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
@@ -132,6 +132,18 @@ describe("AgentChatPanel 隐藏历史回复与会话切换隔离", () => {
         return found;
       },
       deleteAgentSessionFn: async () => ({ ok: true }),
+      getOrgDirectoryFn: async () => ({
+        organizations: [],
+        departments: [
+          {
+            department_id: "D1",
+            department_name: "客户成功部",
+            department_id_path: "D1",
+            organization: null,
+            parent_id: null,
+          },
+        ],
+      }),
       rerunCardFn: async ({ data }: { data: unknown }) => {
         reruns.push(data);
         return { run_id: "r_latest", title: "在职人数" };
@@ -505,31 +517,63 @@ describe("AgentChatPanel 隐藏历史回复与会话切换隔离", () => {
     expect(view.queryByText(/迟到的污染文本/)).toBeNull();
   });
 
-  function Panel({ initialDraft }: { initialDraft: string }) {
+  const HANDOFF: CrystalAgentHandoff = {
+    run_id: "r_1",
+    title: "在职人数",
+    trust_badge: "certified",
+    unit_id: "active_headcount",
+    unit_version: "1",
+    clock: { kind: "point", at: "2026-11" },
+    params: {},
+  };
+
+  function Panel({
+    initialDraft,
+    handoff = null,
+    orgOverride,
+  }: {
+    initialDraft: string;
+    handoff?: CrystalAgentHandoff | null;
+    orgOverride?: ScopedOrgScope;
+  }) {
     const [sessionId, setSessionId] = React.useState<string | undefined>(undefined);
     const [draft, setDraft] = React.useState(initialDraft);
     return (
       <AgentChatPanel
         draft={draft}
-        handoff={null}
+        handoff={handoff}
         onCard={() => undefined}
         onDraftChange={setDraft}
         onHandoffClear={() => undefined}
         onSessionChange={setSessionId}
+        orgOverride={orgOverride}
         sessionId={sessionId}
       />
     );
   }
-  const renderPanel = (initialDraft: string) =>
+  const renderPanel = (
+    initialDraft: string,
+    context: Omit<React.ComponentProps<typeof Panel>, "initialDraft"> = {},
+  ) =>
     rtl.render(
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
-        <Panel initialDraft={initialDraft} />
+        <Panel initialDraft={initialDraft} {...context} />
       </QueryClientProvider>,
     );
   const draftOf = (view: ReturnType<typeof renderPanel>) =>
     (view.getByLabelText("向 AI 助手提问") as HTMLTextAreaElement).value;
+
+  test("带入的卡片只看一个部门时，上下文写出部门名称", async () => {
+    sessionsList = [];
+    sessionDetails = {};
+    const view = renderPanel("", {
+      handoff: HANDOFF,
+      orgOverride: { kind: "scoped", department_ids: ["D1"] },
+    });
+    expect(await view.findByText("在职人数 · 客户成功部")).toBeTruthy();
+  });
 
   test("停止生成后已发出的问题留在对话里，不回填输入框；会话确认前停止或真正失败才交还问题", async () => {
     sessionsList = [];

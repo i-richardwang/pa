@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import {
   agentHandoffPrompt,
   type CrystalAgentHandoff,
@@ -262,12 +262,19 @@ describe("crystal_actions", () => {
       sendMessage: async () => ({ isError: true }),
     };
     expect(await handOffToAgent(rejecting, handoff, clipboard)).toBe("copied");
+    const unreachable: CrystalActionHost = {
+      ...messaging,
+      sendMessage: async () => {
+        throw new Error("Request timed out");
+      },
+    };
+    expect(await handOffToAgent(unreachable, handoff, clipboard)).toBe("copied");
     const silent: CrystalActionHost = {
       getHostCapabilities: () => ({}),
       sendMessage: messaging.sendMessage,
     };
     expect(await handOffToAgent(silent, handoff, clipboard)).toBe("copied");
-    expect(copied).toEqual([prompt, prompt]);
+    expect(copied).toEqual([prompt, prompt, prompt]);
     expect(sent.length).toBe(1);
     await expect(handOffToAgent(silent, handoff, async () => false)).rejects.toThrow(
       "无法写入剪贴板",
@@ -329,13 +336,20 @@ describe("crystal_actions", () => {
       saveCsv({ ...bridge, downloadFile: async () => ({ isError: true }) }, csv, browser),
     ).rejects.toThrow("下载被拒绝或已取消。");
 
-    expect(await saveCsv({ getHostCapabilities: () => ({}) }, csv, browser)).toBe("browser");
+    jest.useFakeTimers();
+    try {
+      expect(await saveCsv({ getHostCapabilities: () => ({}) }, csv, browser)).toBe("browser");
+      jest.advanceTimersByTime(999);
+      expect(revoked).toEqual([]);
+      jest.advanceTimersByTime(1);
+      expect(revoked).toEqual(["blob:csv"]);
+    } finally {
+      jest.useRealTimers();
+    }
     expect(clicks).toEqual([{ href: "blob:csv", download: csv.filename }]);
     expect(blob?.type.replace(/\s/g, "")).toBe("text/csv;charset=utf-8");
     expect(new Uint8Array(await blob!.arrayBuffer()).slice(0, 3)).toEqual(
       new Uint8Array([0xef, 0xbb, 0xbf]),
     );
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(revoked).toEqual(["blob:csv"]);
   });
 });
