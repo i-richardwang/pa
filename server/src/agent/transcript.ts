@@ -1,0 +1,212 @@
+import type { CardSourceMeta, CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { AgentCard, AgentProposal, AgentTurnView, EvidenceItem } from "../protocol/agent.ts";
+import { type Brief, citedText, composeBrief, shownBlocks } from "./brief.ts";
+import { legalFollowups } from "./followups.ts";
+import { type EvidenceTable, verifyNumbers } from "./grounding.ts";
+import type { HistoryEntry } from "./prompt.ts";
+import type { AgentSessionStore, StoredSession, StoredTurn } from "./store.ts";
+
+const CARD_UNAVAILABLE = "无法在当前权限与治理策略下验证该卡片，请重新运行分析";
+const TURN_REDACTED = "无法在当前权限与治理策略下验证该历史回复，内容已隐藏";
+
+/** The caller's current permissions over what a conversation recorded, for one request. */
+export interface AgentContext {
+  viewer: unknown;
+  covers: (recorded: unknown) => boolean;
+  /** Refuses a card the caller is no longer authorized for; `stale` marks an earlier publication. */
+  resolveCard: (id: string) => Promise<{ payload: CrystalBoxPayload; stale: boolean }>;
+  modelView: (payload: CrystalBoxPayload) => EvidenceTable & { clock_points: readonly string[] };
+  sources: () => readonly CardSourceMeta[];
+}
+
+export async function agentCard(live: AgentContext, run_id: string): Promise<AgentCard> {
+  try {
+    const { payload, stale } = await live.resolveCard(run_id);
+    return { run_id, payload, unavailable: false, ...(stale && { stale_publication: true }) };
+  } catch {
+    return { run_id, unavailable: true, reason: CARD_UNAVAILABLE };
+  }
+}
+
+type AvailableCard = Extract<AgentCard, { unavailable: false }>;
+
+/** A stored turn judged under the caller's current permissions. */
+export interface JudgedTurn {
+  turn: StoredTurn;
+  /** Every card and every turn it depends on may still be shown; otherwise nothing of it may. */
+  clean: boolean;
+  /** Whether a model may still read it. */
+  recallable: boolean;
+  cards: ReadonlyMap<string, AvailableCard>;
+  proposals: AgentProposal[];
+}
+
+/**
+ * The single boundary between what a session stored and what anyone may read of it, a person or a
+ * model. A turn is clean only when the caller covers the viewer it recorded, every turn in its
+ * `context_turn_ids` is clean, and every card it depends on, shown or not, still resolves.
+ */
+export async function judgeTurns(
+  store: AgentSessionStore,
+  userId: string,
+  session: StoredSession,
+  live: AgentContext,
+): Promise<JudgedTurn[]> {
+  const proposals = Map.groupBy(store.proposals(userId, session.id), (p) => p.turn_id);
+  const judged = new Map<number, JudgedTurn>();
+  for (const turn of store.turns(userId, session.id)) {
+    const cards = new Map<string, AvailableCard>();
+    let clean =
+      turn.context_turn_ids.every((id) => judged.get(id)?.recallable) &&
+      live.covers(turn.viewer_json ?? session.viewer_json);
+    if (clean)
+      for (const { card_id } of turn.references) {
+        const card = await agentCard(live, card_id);
+        if (card.unavailable) clean = false;
+        else cards.set(card_id, card);
+      }
+    judged.set(turn.id, {
+      turn,
+      clean,
+      recallable: clean,
+      cards,
+      proposals: proposals.get(turn.id) ?? [],
+    });
+    // A question whose answer is hidden would read as unanswered, so the model sees neither.
+    const asked = judged.get(turn.context_turn_ids.at(-1) ?? -1);
+    if (!clean && turn.role === "assistant" && asked?.turn.role === "user")
+      asked.recallable = false;
+  }
+  return [...judged.values()];
+}
+
+/** The brief of a turn. One recorded before briefs had blocks reads as prose with its last card. */
+function briefOf({ content, blocks, references }: StoredTurn): Brief {
+  if (blocks) return { content, blocks };
+  const shown = references.findLast((r) => r.presented && r.evidence_id);
+  return composeBrief(content, () => false, shown?.evidence_id);
+}
+
+const evidenceOf = ({ turn, cards }: JudgedTurn) =>
+  turn.references.flatMap(({ card_id, evidence_id, presented }) => {
+    const card = cards.get(card_id);
+    return card && evidence_id ? [{ evidence_id, presented, payload: card.payload }] : [];
+  });
+
+/** A judged turn as its session shows it. `last` marks the session's newest turn. */
+export function turnView(judged: JudgedTurn, live: AgentContext, last: boolean): AgentTurnView {
+  const { turn, clean, cards } = judged;
+  const { id, role, created_at, status } = turn;
+  const shown = turn.references.filter((r) => r.presented).map((r) => r.card_id);
+  const view = {
+    id,
+    role,
+    content: turn.content,
+    created_at,
+    cards: shown.map(
+      (run_id): AgentCard =>
+        (clean && cards.get(run_id)) || { run_id, unavailable: true, reason: CARD_UNAVAILABLE },
+    ),
+  };
+  if (role === "user") return view;
+  if (!clean)
+    return {
+      ...view,
+      content: TURN_REDACTED,
+      redacted: true,
+      status,
+      trace: [],
+      brief: [],
+      evidence: [],
+      proposals: [],
+    };
+  const evidence = evidenceOf(judged);
+  const brief = briefOf(turn);
+  const blocks = verifyNumbers(
+    shownBlocks(brief),
+    new Map(evidence.map((e) => [e.evidence_id, live.modelView(e.payload)])),
+  );
+  const exhibit = brief.blocks.find((b) => b.kind === "exhibit");
+  const main = exhibit && evidence.find((e) => e.evidence_id === exhibit.evidence_id);
+  return {
+    ...view,
+    status,
+    ...(turn.error && { error: turn.error }),
+    trace: turn.trace,
+    brief: blocks,
+    evidence: evidence.map(
+      ({ evidence_id, presented, payload }): EvidenceItem => ({
+        evidence_id,
+        run_id: payload.run_id,
+        title: payload.title,
+        trust_badge: payload.trust_badge,
+        row_count: payload.rows.length,
+        presented,
+      }),
+    ),
+    proposals: judged.proposals,
+    ...(last &&
+      status === "completed" &&
+      main && { followups: legalFollowups(main.payload, live.sources()) }),
+  };
+}
+
+/** Answers whose exhibits the model gets back as figures, and how many rows of each. */
+const RECALLED_ANSWERS = 2;
+const RECALLED_ROWS = 15;
+
+/** The figures of an exhibit, so the model need not have copied them into its prose. */
+function recalled(evidence_id: string, payload: CrystalBoxPayload, live: AgentContext): string {
+  const { columns, rows, overall_row, total_rows, clock_points, comparison } =
+    live.modelView(payload);
+  return `<evidence id="${evidence_id}">${JSON.stringify({
+    title: payload.title,
+    clock_points,
+    columns: columns.map(({ key, title, quantity }) => ({ key, title, quantity })),
+    rows: rows.slice(0, RECALLED_ROWS),
+    ...(overall_row && { overall_row }),
+    total_rows,
+    ...(comparison && {
+      comparison: { ...comparison, deltas: comparison.deltas.slice(0, RECALLED_ROWS) },
+    }),
+  })}</evidence>`;
+}
+
+/** An answer as the model reads it back; with `live`, the figures of its exhibits follow. */
+function answered(judged: JudgedTurn, live?: AgentContext): string[] {
+  const brief = briefOf(judged.turn);
+  const text = citedText(brief);
+  const exhibits = brief.blocks.flatMap((b) => (b.kind === "exhibit" ? [b.evidence_id] : []));
+  return [
+    text,
+    ...(text && judged.turn.status !== "completed" ? ["（该回复未完成。）"] : []),
+    ...(live
+      ? evidenceOf(judged)
+          .filter((e) => exhibits.includes(e.evidence_id))
+          .map((e) => recalled(e.evidence_id, e.payload, live))
+      : []),
+  ];
+}
+
+/** The turns a model may read back, each with the identifiers of the cards it used. */
+export function historyOf(turns: readonly JudgedTurn[], live: AgentContext): HistoryEntry[] {
+  const entries = turns.filter((t) => t.recallable && t.turn.status !== "running");
+  const recent = new Set(
+    entries.filter((t) => t.turn.role === "assistant").slice(-RECALLED_ANSWERS),
+  );
+  return entries.flatMap((judged): HistoryEntry[] => {
+    const { turn } = judged;
+    const cards = turn.references
+      .map((r) => (r.evidence_id ? `${r.evidence_id}=${r.card_id}` : r.card_id))
+      .join("、");
+    const summary = [turn.tool_summary, cards && `（相关分析 run_id：${cards}）`]
+      .filter(Boolean)
+      .join("\n\n");
+    const said =
+      turn.role === "user"
+        ? [turn.content]
+        : answered(judged, recent.has(judged) ? live : undefined);
+    const content = [...said, summary].filter(Boolean).join("\n\n");
+    return content ? [{ id: turn.id, summary, message: { role: turn.role, content } }] : [];
+  });
+}

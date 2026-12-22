@@ -7,11 +7,13 @@
     "build": "rm -rf dist && tsc -p tsconfig.json && cp -R src/storage/migrations src/storage/auth_migrations dist/storage/"
   },
   "dependencies": {
+    "@ai-sdk/openai-compatible": "^3.0.111",
     "@better-auth/api-key": "1.7.27",
     "@better-auth/cimd": "1.7.27",
     "@better-auth/mcp": "1.7.27",
     "@modelcontextprotocol/ext-apps": "2.0.4",
     "@modelcontextprotocol/server": "2.4.0",
+    "ai": "^7.1.17",
     "better-auth": "1.7.27",
     "yaml": "2.9.0",
     "zod": "4.6.7",

@@ -1,0 +1,56 @@
+import {
+  activeGroupBy,
+  type CardSourceMeta,
+  cardContext,
+  type CrystalBoxPayload,
+  regroupable,
+} from "@pa/kernel/protocol";
+import type { LegalFollowup } from "../protocol/agent.ts";
+
+const MAX_FOLLOWUPS = 4;
+const MAX_GROUPINGS = 2;
+
+/**
+ * Next steps `payload` admits, read off its own shape and the sources its viewer can read: groupings
+ * it does not use yet, in catalog order, and comparisons it does not show. A card that admits fewer
+ * offers fewer.
+ */
+export function legalFollowups(
+  payload: CrystalBoxPayload,
+  sources: readonly CardSourceMeta[],
+): LegalFollowup[] {
+  const { run_id, title } = payload;
+  const kind = payload.comparison?.kind;
+  const grouped = new Set(activeGroupBy(payload));
+  // Grouping by a column pinned to one value would show a single group.
+  const pinned = new Set(
+    (payload.view_spec.filters ?? []).flatMap((f) => (f.op === "eq" ? [f.column] : [])),
+  );
+  const groupings: LegalFollowup[] = regroupable(payload)
+    ? cardContext(payload, sources)
+        .dimensions.filter((d) => d.groupable && !grouped.has(d.key) && !pinned.has(d.key))
+        .slice(0, MAX_GROUPINGS)
+        .map((d) => ({
+          kind: "group_by",
+          run_id,
+          label: `按${d.title}拆分`,
+          prompt: `把「${title}」改为按${d.title}拆分`,
+          group_by: [d.key],
+        }))
+    : [];
+  const comparisons: LegalFollowup[] = [];
+  if (payload.trust_badge === "derived" && kind !== "baseline")
+    comparisons.push({
+      kind: "baseline",
+      run_id,
+      label: "对比官方基线",
+      prompt: `把「${title}」与官方口径对比`,
+    });
+  for (const [compare_to, label, prompt] of [
+    ["yoy", "看同比", `「${title}」与去年同期相比变化如何`],
+    ["mom", "看环比", `「${title}」与上一期相比变化如何`],
+  ] as const)
+    if (kind !== compare_to)
+      comparisons.push({ kind: "compare_to", run_id, label, prompt, compare_to });
+  return [...groupings, ...comparisons].slice(0, MAX_FOLLOWUPS);
+}

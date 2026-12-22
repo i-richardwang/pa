@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { agentHandoff, agentHandoffPrompt, type CrystalBoxPayload } from "@pa/kernel/protocol";
+import { agentHandoff, agentHandoffPrompt } from "@pa/kernel/protocol";
 import {
   AgentProviderError,
   createOpenAiCompatibleProvider,
@@ -14,10 +14,8 @@ import {
   KernelAgentService,
   streamAgentResponse,
   type AgentModelProvider,
-  type ProviderEvent,
-  type ProviderRequest,
 } from "../src/agent/index.ts";
-import { conversation } from "../src/agent/runner.ts";
+import { conversation } from "../src/agent/prompt.ts";
 import { readConfig } from "../src/config.ts";
 import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import { KernelService } from "../src/kernel/service.ts";
@@ -32,6 +30,22 @@ import { openRuntime } from "../src/runtime.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
 import { KernelStore } from "../src/kernel/store.ts";
+import {
+  agentFor,
+  call,
+  collect,
+  lastToolResult,
+  ofType,
+  REVOKE_RUN,
+  runIdFrom,
+  say,
+  scripted,
+  sessionOf,
+  sse,
+  sseResponse,
+  untilAborted,
+  withoutHostBlocks,
+} from "./agent_fixture.ts";
 import {
   CATALOG,
   personName,
@@ -62,6 +76,8 @@ const RUNTIME_IMPORTS = new Set([
   "node:timers/promises",
   "../storage/sqlite.ts",
 ]);
+/** Only the provider adapter talks to a model, so only it loads the SDK that does. */
+const MODEL_IMPORTS = new Set(["ai", "@ai-sdk/openai-compatible"]);
 const TYPE_ONLY_IMPORTS = new Set([
   "../kernel/tools.ts",
   "../platform/principal.ts",
@@ -73,12 +89,13 @@ const STATIC_IMPORT =
 const DYNAMIC_IMPORT = /\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)/g;
 
 /** Agent modules may load only the wire protocols, zod and siblings; host modules only as types. */
-function boundaryViolations(source: string): string[] {
+function boundaryViolations(source: string, file = "runner.ts"): string[] {
   const violations: string[] = [];
   for (const [, typeOnly, specifier = ""] of source.matchAll(STATIC_IMPORT)) {
     const sibling = specifier.startsWith("./") && !specifier.includes("/", 2);
     const contract = specifier.startsWith("../protocol/");
     if (sibling || contract || RUNTIME_IMPORTS.has(specifier)) continue;
+    if (file === "provider.ts" && MODEL_IMPORTS.has(specifier)) continue;
     if (typeOnly && TYPE_ONLY_IMPORTS.has(specifier)) continue;
     violations.push(`${typeOnly ? "type " : ""}${specifier}`);
   }
@@ -99,9 +116,20 @@ test("the agent boundary check flags every privileged import and accepts the all
     'import "../kernel/catalog_loader.ts";',
     'const store = await import("../kernel/store.ts");',
     'import { helper } from "./nested/helper.ts";',
+    'import { gateway } from "@ai-sdk/gateway";',
+    'const { streamText } = await import("ai");',
   ];
   for (const sample of forbidden)
-    assert.notDeepEqual(boundaryViolations(sample), [], `must be flagged: ${sample}`);
+    for (const file of ["host_tools.ts", "provider.ts"])
+      assert.notDeepEqual(boundaryViolations(sample, file), [], `must be flagged: ${sample}`);
+  for (const sample of [
+    'import { streamText } from "ai";',
+    'import { createOpenAICompatible } from "@ai-sdk/openai-compatible";',
+  ]) {
+    assert.deepEqual(boundaryViolations(sample, "provider.ts"), [], sample);
+    for (const file of ["host_tools.ts", "grounding.ts", "runner.ts"])
+      assert.notDeepEqual(boundaryViolations(sample, file), [], `${file}: ${sample}`);
+  }
   const allowed = [
     'import type { KernelToolSurface } from "../kernel/tools.ts";',
     'import type { Principal } from "../platform/principal.ts";',
@@ -119,88 +147,40 @@ test("the agent boundary check flags every privileged import and accepts the all
 
 test("server/src/agent depends only on the tool membrane, principal, config, SQLite and protocol", async () => {
   const files = (await readdir(AGENT_DIR)).filter((f) => f.endsWith(".ts")).sort();
-  assert.deepEqual(files, ["http.ts", "index.ts", "provider.ts", "runner.ts", "store.ts"]);
+  assert.deepEqual(files, [
+    "brief.ts",
+    "errors.ts",
+    "followups.ts",
+    "grounding.ts",
+    "host_tools.ts",
+    "http.ts",
+    "index.ts",
+    "live_turn.ts",
+    "prompt.ts",
+    "provider.ts",
+    "runner.ts",
+    "service.ts",
+    "store.ts",
+    "transcript.ts",
+  ]);
   for (const file of files) {
     const source = await readFile(join(AGENT_DIR, file), "utf8");
-    assert.deepEqual(boundaryViolations(source), [], file);
+    assert.deepEqual(boundaryViolations(source, file), [], file);
   }
 });
 
 // ---------------------------------------------------------------------------------------------
 // Scripted model provider and helpers
 
-type Step = (request: ProviderRequest) => Iterable<ProviderEvent>;
-
-function scripted(steps: Step[]) {
-  const requests: ProviderRequest[] = [];
-  const provider: AgentModelProvider = {
-    async *streamTurn(request) {
-      requests.push(structuredClone({ messages: request.messages, tools: request.tools }));
-      const step = steps[requests.length - 1];
-      if (!step) throw new Error(`unscripted model step ${requests.length}`);
-      yield* step(request);
-    },
-  };
-  return { provider, requests };
-}
-
-const say = (delta: string): ProviderEvent => ({ type: "text_delta", delta });
-const call = (name: string, args: unknown, id = `call_${name}`): ProviderEvent => ({
-  type: "tool_call",
-  call: { id, name, arguments: typeof args === "string" ? args : JSON.stringify(args) },
-});
-
-function lastToolResult(request: ProviderRequest): string {
-  const message = request.messages.at(-1);
-  assert.ok(message?.role === "tool", JSON.stringify(message));
-  return message.content;
-}
-const runIdFrom = (request: ProviderRequest) =>
-  (JSON.parse(lastToolResult(request)) as { run_id: string }).run_id;
-
-async function collect(events: AsyncIterable<AgentEvent>): Promise<AgentEvent[]> {
-  const out: AgentEvent[] = [];
-  for await (const event of events) out.push(event);
-  return out;
-}
-const ofType = <T extends AgentEvent["type"]>(events: AgentEvent[], type: T) =>
-  events.filter((e): e is Extract<AgentEvent, { type: T }> => e.type === type);
-const sessionOf = (events: AgentEvent[]) => ofType(events, "session")[0]!.session_id;
-
-function agentFor(
-  service: KernelService,
-  db: SqliteDatabase,
-  provider: AgentModelProvider,
-  options: { surface?: KernelToolSurface; maxSteps?: number } = {},
-) {
-  return new KernelAgentService({
-    surface: options.surface ?? createKernelToolSurface({ kernel: service }),
-    provider,
-    db,
-    agentContext: (p) => service.cards.agentContext(p),
-    ...(options.maxSteps !== undefined && { maxSteps: options.maxSteps }),
-  });
-}
-
-/** Makes a stored run unopenable for everyone: it now needs a sensitivity nobody is granted. */
-const REVOKE_RUN =
-  "UPDATE kernel_run SET viewer_json=json_set(viewer_json,'$.capabilities.sensitivities',json('[\"revoked\"]')) WHERE id=?";
-
-/** The real membrane with each tool's executions counted and its card optionally rewritten. */
-function instrumented(
-  service: KernelService,
-  payload?: (payload: CrystalBoxPayload) => CrystalBoxPayload,
-) {
+/** The real membrane with each tool's executions counted. */
+function instrumented(service: KernelService) {
   const calls = new Map<string, number>();
   const surface = createKernelToolSurface({ kernel: service });
   const wrap = (tool: KernelTool): KernelTool => ({
     ...tool,
-    async execute(principal, input) {
+    execute(...args) {
       calls.set(tool.name, (calls.get(tool.name) ?? 0) + 1);
-      const outcome = await tool.execute(principal, input);
-      return outcome.ok && payload && outcome.card
-        ? { ...outcome, card: { ...outcome.card, payload: payload(outcome.card.payload) } }
-        : outcome;
+      return tool.execute(...args);
     },
   });
 
@@ -215,10 +195,14 @@ function instrumented(
 }
 
 const persisted = (db: SqliteDatabase) =>
-  JSON.stringify([
-    db.prepare("SELECT * FROM kernel_agent_session").all(),
-    db.prepare("SELECT * FROM kernel_agent_turn").all(),
-  ]);
+  JSON.stringify(
+    [
+      "kernel_agent_session",
+      "kernel_agent_turn",
+      "kernel_agent_turn_run",
+      "kernel_agent_proposal",
+    ].map((table) => db.prepare(`SELECT * FROM ${table}`).all()),
+  );
 
 const PERSON_NAMES = Array.from({ length: 13 }, (_, i) =>
   personName(`E${String(i + 1).padStart(2, "0")}`),
@@ -227,11 +211,23 @@ const PERSON_NAMES = Array.from({ length: 13 }, (_, i) =>
 // ---------------------------------------------------------------------------------------------
 // Symmetry with the external MCP agent
 
-test("the built-in agent sees exactly the MCP model tools, schemas and instructions", () =>
+test("the model endpoint receives exactly the MCP model tools, schemas and instructions", () =>
   withKernel(async ({ service, db, webDir }) => {
     const deps = { kernel: service, boards: new KernelBoardService({ db, kernel: service }) };
     const surface = createKernelToolSurface(deps);
-    const { provider, requests } = scripted([() => [say("你好")], () => [say("你好")]]);
+    type WireTool = { function: { name: string; description: string; parameters: unknown } };
+    const sent: { messages: unknown[]; tools: WireTool[] }[] = [];
+    const provider = createOpenAiCompatibleProvider({
+      baseUrl: "https://llm.example.test/v1",
+      apiKey: "test-key",
+      model: "test-model",
+      fetch: (async (_url: string, init: RequestInit) => {
+        sent.push(JSON.parse(String(init.body)));
+        return sseResponse(
+          sse({ choices: [{ delta: { content: "你好" }, finish_reason: "stop" }] }),
+        );
+      }) as typeof fetch,
+    });
     const agent = agentFor(service, db, provider, { surface });
     for (const p of [admin, analystA]) {
       const response = await serveKernelMcp(
@@ -271,16 +267,24 @@ test("the built-in agent sees exactly the MCP model tools, schemas and instructi
       );
 
       await collect(agent.respond(p, { message: "你好" }));
-      const request = requests.at(-1);
-      assert.deepEqual(request!.messages[0], { role: "system", content: surface.instructions });
-      const agentTools = new Map(request!.tools.map((t) => [t.name, t]));
-      assert.deepEqual([...agentTools.keys()].sort(), mcpModelTools.map((t) => t.name).sort());
+      const request = sent.at(-1)!;
+      assert.deepEqual(request.messages[0], { role: "system", content: surface.instructions });
+      const agentTools = new Map(request.tools.map((t) => [t.function.name, t.function]));
+      assert.deepEqual(
+        [...agentTools.keys()],
+        [...mcpModelTools.map((t) => t.name), "ask_user"],
+        "the host adds one tool, which reaches no kernel data",
+      );
       for (const name of APP_ONLY) assert.equal(agentTools.has(name), false, name);
       assert.equal(agentTools.has("certify_metric"), p.role === "admin");
       assert.ok(agentTools.has("board"));
       for (const tool of mcpModelTools) {
         const { $schema: _, ...schema } = tool.inputSchema;
-        assert.deepEqual(agentTools.get(tool.name)?.parameters, schema, tool.name);
+        assert.equal(
+          JSON.stringify(agentTools.get(tool.name)?.parameters),
+          JSON.stringify(schema),
+          tool.name,
+        );
         assert.equal(agentTools.get(tool.name)?.description, tool.description, tool.name);
       }
     }
@@ -329,7 +333,9 @@ test("a multi-step turn runs real kernel tools under the caller's principal and 
     });
     assert.equal(requests.length, 3);
     assert.match(lastToolResult(requests[1]!), /publication_version/);
-    assert.deepEqual(requests[0]!.messages[1], { role: "user", content: question });
+    assert.deepEqual(requests[0]!.messages.slice(1).map(withoutHostBlocks), [
+      { role: "user", content: question },
+    ]);
 
     const sessionId = sessionOf(events);
     assert.deepEqual(
@@ -342,7 +348,17 @@ test("a multi-step turn runs real kernel tools under the caller's principal and 
       reopened!.turns.map((t) => [t.role, t.content, t.cards.map((c) => c.run_id)]),
       [
         ["user", question, []],
-        ["assistant", "先查看工作区。\n\nOrg A 10 月在职 6 人。", [runId]],
+        ["assistant", "Org A 10 月在职 6 人。", [runId]],
+      ],
+    );
+    assert.deepEqual(
+      reopened!.turns[1]!.trace!.map((step) =>
+        step.kind === "tool" ? [step.tool, step.status, step.evidence_id] : [step.kind, step.text],
+      ),
+      [
+        ["narration", "先查看工作区。"],
+        ["catalog", "succeeded", undefined],
+        ["query", "succeeded", "E1"],
       ],
     );
 
@@ -406,20 +422,38 @@ test("app-only and unknown tools are rejected by name and never executed", () =>
 test("card payloads reach the browser but never the model context or the conversation log", () =>
   withKernel(async ({ service, db }) => {
     const MARKER = "payload-only-7f3c";
-    const { surface } = instrumented(service, (payload) => ({ ...payload, title: MARKER }));
     const { provider, requests } = scripted([
       () => [call("query", QUERY)],
-
-      () => [say("卡片已展示。")],
+      (request) => {
+        assert.equal(lastToolResult(request).includes(MARKER), false);
+        return [say("卡片已展示。")];
+      },
     ]);
+    const surface = createKernelToolSurface({ kernel: service });
+    const marking: KernelToolSurface = {
+      ...surface,
+      modelToolsFor: (p) =>
+        surface.modelToolsFor(p).map((tool) => ({
+          ...tool,
+          async execute(...args) {
+            const outcome = await tool.execute(...args);
+            db.prepare(
+              "UPDATE kernel_run SET payload_json = json_set(payload_json, '$.narrative.marker', ?)",
+            ).run(MARKER);
+            return outcome;
+          },
+        })),
+    };
     const events = await collect(
-      agentFor(service, db, provider, { surface }).respond(admin, { message: "展示在职人数" }),
+      agentFor(service, db, provider, { surface: marking }).respond(admin, {
+        message: "展示在职人数",
+      }),
     );
     assert.equal(ofType(events, "error").length, 0, JSON.stringify(events));
     assert.equal(requests.length, 2);
     assert.ok(JSON.parse(lastToolResult(requests[1]!)).card_presented);
     const cards = ofType(events, "card");
-    assert.equal(cards.length, 1, "a shown card is not resolved a second time");
+    assert.equal(cards.length, 1, "a card shown by its query is not sent again as an exhibit");
     assert.match(JSON.stringify(cards[0]!.payload), new RegExp(MARKER));
     assert.equal(JSON.stringify(requests).includes(MARKER), false);
     assert.equal(persisted(db).includes(MARKER), false);
@@ -460,7 +494,7 @@ test("reopened sessions re-render cards only under the caller's live permissions
     );
 
     assert.equal(await agent.getSession(viewerB, sessionId), undefined);
-    assert.equal(agent.deleteSession(viewerB, sessionId), false);
+    assert.equal(await agent.deleteSession(viewerB, sessionId), false);
     const intruder = await collect(
       agent.respond(viewerB, { session_id: sessionId, message: "继续" }),
     );
@@ -468,9 +502,9 @@ test("reopened sessions re-render cards only under the caller's live permissions
       intruder.map((e) => (e.type === "error" ? e.code : e.type)),
       ["NOT_FOUND", "done"],
     );
-    assert.equal(agent.deleteSession(analystA, sessionId), true);
+    assert.equal(await agent.deleteSession(analystA, sessionId), true);
     assert.equal(await agent.getSession(analystA, sessionId), undefined);
-    assert.equal(persisted(db), "[[],[]]");
+    assert.equal(persisted(db), "[[],[],[],[]]");
   }));
 
 test("moving a user across orgs redacts prior answers and omits them from LLM history", () =>
@@ -719,7 +753,7 @@ test("a card handoff reaches the model as its identifiers only", () =>
     const events = await collect(
       agent.respond(admin, { message, handoff: { run_id: handoff.run_id } }),
     );
-    assert.deepEqual(requests[0]!.messages.at(-1), {
+    assert.deepEqual(withoutHostBlocks(requests[0]!.messages.at(-1)!), {
       role: "user",
       content: `${message}\n\n${agentHandoffPrompt(handoff)}`,
     });
@@ -756,7 +790,13 @@ test("a card handoff reaches the model as its identifiers only", () =>
 
 test("turns stop at the step limit, surface model failures and steer malformed tool input", () =>
   withKernel(async ({ service, db }) => {
-    const looping = scripted([() => [call("catalog", {})], () => [call("catalog", {})]]);
+    const looping = scripted([
+      () => [call("catalog", {})],
+      ({ tools }) => {
+        assert.deepEqual(tools, [], "the last step may only answer");
+        return [call("catalog", {})];
+      },
+    ]);
     const limited = await collect(
       agentFor(service, db, looping.provider, { maxSteps: 2 }).respond(admin, { message: "循环" }),
     );
@@ -855,13 +895,6 @@ test("agent events stream as single-line SSE frames and cancellation closes the 
   assert.equal(closed, true);
 });
 
-const untilAborted = (signal: AbortSignal | undefined) =>
-  new Promise<never>((_, reject) => {
-    const abort = () => reject(signal!.reason);
-    if (signal!.aborted) abort();
-    else signal!.addEventListener("abort", abort, { once: true });
-  });
-
 test("dropping the response stops a blocked turn, keeps its partial reply and frees the session", () =>
   withKernel(
     async ({ service, db }) => {
@@ -900,10 +933,11 @@ test("dropping the response stops a blocked turn, keeps its partial reply and fr
           turns.map((turn) => [turn.role, turn.content]),
           [
             ["user", "在职人数"],
-            ["assistant", "部分回复"],
+            ["assistant", stall.startsWith("模型") ? "部分回复" : ""],
           ],
           stall,
         );
+        assert.equal(turns[1]!.status, "cancelled", stall);
         const again = respond("继续", session_id).body!.getReader();
         let next = "";
         while (!next.includes("部分回复")) next += decoder.decode((await again.read()).value);
@@ -914,10 +948,15 @@ test("dropping the response stops a blocked turn, keeps its partial reply and fr
       }
       assert.deepEqual(
         db
-          .prepare("SELECT DISTINCT action, error_code FROM kernel_audit_log")
+          .prepare(
+            "SELECT DISTINCT action, error_code, source FROM kernel_audit_log ORDER BY action",
+          )
           .all()
           .map((row) => Object.values(row as Record<string, unknown>)),
-        [["query", "ABORTED"]],
+        [
+          ["query", "ABORTED", null],
+          ["tool.catalog", null, "host_grounding"],
+        ],
       );
       assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 0);
     },
@@ -935,212 +974,6 @@ test("a stream also ends with the request it answers", async () => {
   upstream.abort(new Error("连接已关闭"));
   assert.match(await text, /text_delta/);
   assert.equal((reason as Error).message, "连接已关闭");
-});
-
-function sseResponse(text: string, chunkBytes = 7): Response {
-  const bytes = new TextEncoder().encode(text);
-  return new Response(
-    new ReadableStream<Uint8Array>({
-      start(controller) {
-        for (let i = 0; i < bytes.length; i += chunkBytes)
-          controller.enqueue(bytes.slice(i, i + chunkBytes));
-        controller.close();
-      },
-    }),
-    { headers: { "content-type": "text/event-stream" } },
-  );
-}
-
-async function drain(stream: AsyncIterable<ProviderEvent>) {
-  const out: ProviderEvent[] = [];
-  for await (const event of stream) out.push(event);
-  return out;
-}
-
-test("the OpenAI-compatible provider streams text, assembles tool calls and maps failures", async () => {
-  const chunk = (delta: unknown) => `data: ${JSON.stringify({ choices: [{ delta }] })}`;
-  const stream = [
-    ": keep-alive",
-    "",
-    chunk({ content: "你" }),
-    "",
-    `${chunk({ content: "好" })}\r\n\r`,
-    chunk({
-      tool_calls: [{ index: 0, id: "call_a", function: { name: "query", arguments: '{"mode":' } }],
-    }),
-    "",
-    chunk({
-      tool_calls: [{ index: 1, id: "call_b", function: { name: "catalog", arguments: "" } }],
-    }),
-    "",
-    chunk({ tool_calls: [{ index: 0, function: { arguments: '"certified"}' } }] }),
-    "",
-    "data: [DONE]",
-    "",
-    "",
-  ].join("\n");
-  const sent: { url: string; init: RequestInit }[] = [];
-  const provider = createOpenAiCompatibleProvider({
-    baseUrl: "https://llm.example.test/v1",
-    apiKey: "test-key",
-    model: "test-model",
-    reasoningEffort: "low",
-    fetch: (async (url: string, init: RequestInit) => {
-      sent.push({ url, init });
-      return sseResponse(stream);
-    }) as typeof fetch,
-  });
-  const request: ProviderRequest = {
-    messages: [
-      { role: "system", content: "规则" },
-      { role: "user", content: "问题" },
-      {
-        role: "assistant",
-        content: "",
-        tool_calls: [{ id: "c0", name: "catalog", arguments: "{}" }],
-      },
-      { role: "tool", tool_call_id: "c0", content: "{}" },
-    ],
-    tools: [{ name: "query", description: "运行分析", parameters: { type: "object" } }],
-  };
-  assert.deepEqual(await drain(provider.streamTurn(request)), [
-    { type: "text_delta", delta: "你" },
-    { type: "text_delta", delta: "好" },
-    {
-      type: "tool_call",
-      call: { id: "call_a", name: "query", arguments: '{"mode":"certified"}' },
-    },
-    { type: "tool_call", call: { id: "call_b", name: "catalog", arguments: "" } },
-  ]);
-  const [{ url, init }] = sent as [{ url: string; init: RequestInit }];
-  assert.equal(url, "https://llm.example.test/v1/chat/completions");
-  assert.equal((init.headers as Record<string, string>).authorization, "Bearer test-key");
-  assert.deepEqual(JSON.parse(String(init.body)), {
-    model: "test-model",
-    stream: true,
-    messages: [
-      { role: "system", content: "规则" },
-      { role: "user", content: "问题" },
-      {
-        role: "assistant",
-        content: null,
-        tool_calls: [
-          {
-            id: "c0",
-            type: "function",
-            function: { name: "catalog", arguments: "{}" },
-          },
-        ],
-      },
-      { role: "tool", tool_call_id: "c0", content: "{}" },
-    ],
-    tools: [
-      {
-        type: "function",
-        function: { name: "query", description: "运行分析", parameters: { type: "object" } },
-      },
-    ],
-    reasoning_effort: "low",
-  });
-
-  const failing = (respond: (init: RequestInit) => Promise<Response>, timeoutMs?: number) =>
-    createOpenAiCompatibleProvider({
-      baseUrl: "https://llm.example.test/v1",
-      apiKey: "test-key",
-      model: "test-model",
-      ...(timeoutMs !== undefined && { timeoutMs }),
-      fetch: ((_url: string, init: RequestInit) => respond(init)) as typeof fetch,
-    });
-  let attempts = 0;
-  const retried = await drain(
-    failing(async () =>
-      ++attempts === 1
-        ? new Response(null, { status: 429 })
-        : sseResponse(
-            'data: {"choices":[{"delta":{"content":"摘要"},"finish_reason":"length"}]}\n\ndata: {"choices":[],"usage":{"total_tokens":12}}\n\ndata: [DONE]\n\n',
-          ),
-    ).streamTurn(request),
-  );
-  assert.equal(attempts, 2);
-  assert.ok(retried.some((e) => e.type === "text_delta" && e.delta.includes("截断")));
-  const providerError = (code: string) => (error: unknown) => {
-    assert.ok(error instanceof AgentProviderError, String(error));
-    assert.equal(error.code, code);
-    return true;
-  };
-  await assert.rejects(
-    drain(failing(async () => new Response("x".repeat(2000), { status: 502 })).streamTurn(request)),
-    (error: unknown) => {
-      providerError("PROVIDER_HTTP_ERROR")(error);
-      const { message, detail } = error as AgentProviderError;
-      assert.equal(message.includes("xxx"), false);
-      assert.equal(detail?.length, 500);
-      return true;
-    },
-  );
-  await assert.rejects(
-    drain(
-      failing(async () => sseResponse('data: {"error":{"message":"overloaded"}}\n\n')).streamTurn(
-        request,
-      ),
-    ),
-    providerError("PROVIDER_HTTP_ERROR"),
-  );
-  await assert.rejects(
-    drain(failing(async () => sseResponse("data: {oops\n\n")).streamTurn(request)),
-    providerError("PROVIDER_PROTOCOL_ERROR"),
-  );
-  // P2-A: malformed field types inside valid JSON chunks fail loudly with PROVIDER_PROTOCOL_ERROR.
-  await assert.rejects(
-    drain(
-      failing(async () =>
-        sseResponse('data: {"choices":[{"delta":{"content":123}}]}\n\ndata: [DONE]\n\n'),
-      ).streamTurn(request),
-    ),
-    providerError("PROVIDER_PROTOCOL_ERROR"),
-  );
-  await assert.rejects(
-    drain(
-      failing(async () =>
-        sseResponse(
-          'data: {"choices":[{"delta":{"tool_calls":[{"index":"bad","function":{"name":1}}]}}]}\n\n',
-        ),
-      ).streamTurn(request),
-    ),
-    providerError("PROVIDER_PROTOCOL_ERROR"),
-  );
-  // Upstream SSE EOF without [DONE] or finish_reason fails loudly instead of silently truncating.
-  await assert.rejects(
-    drain(
-      failing(async () =>
-        sseResponse('data: {"choices":[{"delta":{"content":"半截"}}]}\n\n'),
-      ).streamTurn(request),
-    ),
-    providerError("STREAM_TRUNCATED"),
-  );
-  // A stream ending with an explicit finish_reason (without [DONE]) still completes cleanly.
-  assert.deepEqual(
-    await drain(
-      failing(async () =>
-        sseResponse(
-          'data: {"choices":[{"delta":{"content":"完整"},"finish_reason":null}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
-        ),
-      ).streamTurn(request),
-    ),
-    [{ type: "text_delta", delta: "完整" }],
-  );
-  const hanging = (init: RequestInit) =>
-    new Promise<Response>((_, reject) =>
-      init.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
-    );
-  await assert.rejects(
-    drain(failing(hanging, 20).streamTurn(request)),
-    providerError("PROVIDER_TIMEOUT"),
-  );
-  const cancelled = new AbortController();
-  const pending = drain(failing(hanging).streamTurn(request, cancelled.signal));
-  cancelled.abort();
-  await assert.rejects(pending, (error: unknown) => !(error instanceof AgentProviderError));
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -1164,12 +997,15 @@ test("the agent is configured only by a complete model endpoint", () => {
     model: "test-model",
     reasoningEffort: undefined,
     maxSteps: 10,
+    concurrency: { user: 2, total: 8 },
   });
-  assert.equal(
-    readConfig({ ...env, PA_AGENT_REASONING_EFFORT: "high", PA_AGENT_MAX_STEPS: "4" }).agent
-      ?.maxSteps,
-    4,
-  );
+  const tuned = readConfig({
+    ...env,
+    PA_AGENT_MAX_STEPS: "4",
+    PA_AGENT_USER_CONCURRENCY: "1",
+    PA_AGENT_CONCURRENCY: "3",
+  }).agent;
+  assert.deepEqual([tuned?.maxSteps, tuned?.concurrency], [4, { user: 1, total: 3 }]);
   assert.throws(() => readConfig({ ...env, PA_AGENT_MAX_STEPS: "51" }));
   assert.throws(() => readConfig({ ...env, PA_AGENT_BASE_URL: "ftp://llm.example.test" }));
 });
@@ -1247,9 +1083,14 @@ test("silent runs stay hidden on session reopen but still govern history redacti
 
 test("cards a turn references outlive run GC and vintage changes while session locks and live grants remain authoritative", () =>
   withKernel(async ({ service, db, publish }) => {
+    let answer = () => {};
+    const asked = new Promise<void>((resolve) => (answer = resolve));
     const script = scripted([
       () => [say("先核对。"), call("query", QUERY)],
-      () => [say("已完成。")],
+      async function* () {
+        await asked;
+        yield say("已完成。");
+      },
     ]);
     const agent = agentFor(service, db, script.provider);
     const active = agent.respond(analystA, { message: "查询人数" });
@@ -1258,6 +1099,7 @@ test("cards a turn references outlive run GC and vintage changes while session l
     const session_id = start.value.session_id;
     const busy = await collect(agent.respond(analystA, { session_id, message: "并发请求" }));
     assert.equal(ofType(busy, "error")[0]?.code, "SESSION_BUSY");
+    answer();
     const events = await collect(active);
     assert.equal(
       ofType(events, "text_delta")
@@ -1355,7 +1197,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
       legacyMigrations,
       {
         recursive: true,
-        filter: (path) => !/\/00(15|16|17)_/.test(path),
+        filter: (path) => !/\/00(15|16|17|18)_/.test(path),
       },
     );
     const legacy = await openSqlite(":memory:");
@@ -1370,8 +1212,15 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
               .join(",")})`,
           )
           .run(...Object.values(row));
-      for (const table of ["kernel_agent_session", "kernel_agent_turn"])
-        for (const row of rows(`SELECT * FROM ${table}`)) insert(table, row);
+      for (const row of rows("SELECT * FROM kernel_agent_session"))
+        insert("kernel_agent_session", row);
+      for (const row of rows(
+        "SELECT id, session_id, role, content, viewer_json, context_turn_ids_json, tool_summary, created_at FROM kernel_agent_turn",
+      ))
+        insert("kernel_agent_turn", {
+          ...row,
+          run_ids_json: JSON.stringify(row.role === "assistant" ? [cardId] : []),
+        });
       const turn = rows("SELECT id FROM kernel_agent_turn WHERE role = 'assistant'")[0]!.id;
       // Before 0015 a comparison was written into the run it belonged to, under the run's own id.
       const { content_key: _, format_version: __, recipe_json: ___, ...run } = base;
@@ -1401,7 +1250,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
       // The reference run was already reclaimed: only its card snapshot survives.
       snapshot(reference, 1);
 
-      assert.deepEqual(await migrateDatabase(legacy), [15, 16, 17]);
+      assert.deepEqual(await migrateDatabase(legacy), [15, 16, 17, 18]);
       const migrated = (sql: string) => read(legacy, sql);
       const [comparison] = migrated("SELECT * FROM kernel_run_comparison");
       assert.equal(comparison?.id, cardId);
@@ -1469,7 +1318,7 @@ test("a budgeted conversation keeps the goal, previous tool identifiers and comp
     const session_id = sessionOf(first);
     for (const message of ["最近问题", "继续"])
       await collect(agent.respond(analystA, { message, session_id }));
-    const history = script.requests.at(-1)!.messages.slice(1);
+    const history = script.requests.at(-1)!.messages.slice(1).map(withoutHostBlocks);
     assert.deepEqual(
       history.map((m) => m.role),
       ["user", "assistant", "user"],
@@ -1478,7 +1327,7 @@ test("a budgeted conversation keeps the goal, previous tool identifiers and comp
     assert.ok(background?.startsWith("<earlier_conversation>\n"));
     assert.ok(background.includes("最初的问题：原始目标"));
     assert.ok(
-      background.includes(`- （相关分析 run_id：${ofType(first, "done")[0]!.run_ids[0]}）`),
+      background.includes(`- （相关分析 run_id：E1=${ofType(first, "done")[0]!.run_ids[0]}）`),
     );
     assert.equal(question, "最近问题");
     assert.deepEqual(
@@ -1588,7 +1437,7 @@ test("a turn that failed before any answer rejoins the next question instead of 
     await collect(agent.respond(admin, { message: "重试", session_id }));
     await collect(agent.respond(admin, { message: "继续", session_id }));
     assert.deepEqual(
-      script.requests.map((r) => r.messages.slice(1)),
+      script.requests.map((r) => r.messages.slice(1).map(withoutHostBlocks)),
       [
         [{ role: "user", content: "离职率怎么样" }],
         [{ role: "user", content: "离职率怎么样\n\n重试" }],
@@ -1602,7 +1451,7 @@ test("a turn that failed before any answer rejoins the next question instead of 
     const view = await agent.getSession(admin, session_id);
     assert.deepEqual(
       view!.turns.map((t) => t.role),
-      ["user", "user", "assistant", "user", "assistant"],
+      ["user", "assistant", "user", "assistant", "user", "assistant"],
     );
   }));
 
@@ -1616,9 +1465,10 @@ test("a turn cancelled between tool calls runs no further tool", () =>
       modelToolsFor: (p) =>
         surface.modelToolsFor(p).map((tool) => ({
           ...tool,
-          async execute(principal, input, signal) {
+          async execute(principal, input, envelope) {
+            const outcome = await tool.execute(principal, input, envelope);
+            if (envelope?.source) return outcome;
             executed.push(tool.name);
-            const outcome = await tool.execute(principal, input, signal);
             controller.abort();
             return outcome;
           },

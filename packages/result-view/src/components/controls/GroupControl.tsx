@@ -1,6 +1,7 @@
+import { activeGroupBy } from "@pa/kernel/protocol";
 import { Check, Layers, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
-import { activeGroupBy, columnTitle } from "../../view_edit.ts";
+import { columnTitle } from "../../view_edit.ts";
 import {
   ControlPopup,
   menuItem,

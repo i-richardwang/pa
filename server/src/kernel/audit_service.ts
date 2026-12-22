@@ -19,7 +19,10 @@ export function requestedId(raw: unknown, key: string): string | undefined {
 }
 
 export type Audited<T> = { value: T; audit?: Partial<Omit<KernelAuditEntry, "user_id">> };
-type AuditedAction = Omit<KernelAuditEntry, "user_id" | "outcome" | "channel">;
+type AuditedAction = Omit<
+  KernelAuditEntry,
+  "user_id" | "outcome" | "channel" | "source" | "proposal_id"
+>;
 
 /** A diagnostics-only rejection: returned to the caller for self-healing and audited as an error. */
 export function rejected(
@@ -109,6 +112,8 @@ export class AuditService {
         outcome: "ok",
         user_id: principal.userId,
         channel: envelope.channel,
+        source: envelope.source,
+        proposal_id: envelope.proposalId,
         ...entry,
         ...(probe && { request: probe }),
         ...audit,

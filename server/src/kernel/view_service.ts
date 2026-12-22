@@ -287,6 +287,14 @@ export class ViewService {
 
   /** Saves one of the caller's runs as an artifact under three independent pins. */
   async saveViewByIntent(principal: Principal, raw: unknown, envelope: ExecutionEnvelope = {}) {
+    const change = this.viewChange(principal, raw);
+    return change.action === "archive"
+      ? this.archiveArtifact(principal, change.view_id, envelope)
+      : this.saveArtifact(principal, change.input, envelope);
+  }
+
+  /** What a request by intent changes: a view to archive, or a run to save under its pins. */
+  viewChange(principal: Principal, raw: unknown) {
     const { action, view_id, run_id, intent, trailing_window, advanced_pins, ...input } =
       saveViewInput.parse(raw);
     if (action === "archive") {
@@ -295,7 +303,7 @@ export class ViewService {
           "归档不能同时指定 run_id、intent、trailing_window 或 advanced_pins",
         );
       if (!view_id) throw kernelErrors.validation("归档须指定 view_id");
-      return this.archiveArtifact(principal, view_id, envelope);
+      return { action, view_id } as const;
     }
     if (intent === "snapshot" && trailing_window)
       throw kernelErrors.validation("snapshot 使用固定时点，不能同时指定 trailing_window");
@@ -305,16 +313,15 @@ export class ViewService {
       trailing_window && trailing_window !== "latest"
         ? { kind: "trailing", unit: "month", count: trailing_window === "last_6_months" ? 6 : 12 }
         : { kind: "latest" };
-    return this.saveArtifact(
-      principal,
-      {
+    return {
+      action: "save",
+      input: saveArtifactInput.parse({
         ...input,
         run_id,
         ...pinsForIntent(intent ?? "live", trust_badge, relative),
         ...advanced_pins,
-      },
-      envelope,
-    );
+      }),
+    } as const;
   }
 
   async saveArtifact(

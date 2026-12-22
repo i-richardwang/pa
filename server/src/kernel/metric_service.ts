@@ -131,22 +131,38 @@ export class MetricService {
     );
   }
 
+  /** What `defineMetric` would register for the same definition; registers nothing. */
+  async previewMetric(principal: Principal, raw: unknown) {
+    const ctx = await this.contexts.live(principal);
+    const compiled = compileMetric(ctx, raw, (hint) =>
+      this.units.personalIdentity(principal.userId, ctx.units, hint),
+    );
+    return { ...compiled, revised: ctx.registry.resolve(compiled.unit.id) !== undefined };
+  }
+
   /** Promotes one of the admin's personal metrics to an official version. */
   async certifyMetric(principal: Principal, raw: unknown, envelope: ExecutionEnvelope = {}) {
     const entry = { action: "crystallize" };
     return this.audit.audited<CrystallizeResult>(principal, envelope, entry, async () => {
-      certifiersOnly(principal);
-      const { metric_id, version_to_certify, validation_clock, ...input } = certifyInput.parse(raw);
-      const ctx = await this.contexts.live(principal);
-      const unit = requireMetric(ctx, metric_id, version_to_certify);
-      if (unit.space !== "personal") throw kernelErrors.validation("请指定个人草稿或派生指标");
+      const { ctx, unit, input } = await this.certifiable(principal, raw);
+      const { metric_id: _, version_to_certify: __, validation_clock, ...certification } = input;
       return this.seal(
         principal,
         ctx,
-        { ...input, query: unit, validation_clock: validation_clock ?? "latest" },
+        { ...certification, query: unit, validation_clock: validation_clock ?? "latest" },
         envelope,
       );
     });
+  }
+
+  /** The personal metric a certification request names, for an admin who may certify it. */
+  async certifiable(principal: Principal, raw: unknown) {
+    certifiersOnly(principal);
+    const input = certifyInput.parse(raw);
+    const ctx = await this.contexts.live(principal);
+    const unit = requireMetric(ctx, input.metric_id, input.version_to_certify);
+    if (unit.space !== "personal") throw kernelErrors.validation("请指定个人草稿或派生指标");
+    return { ctx, unit, input };
   }
 
   /** Promotes the metric of one of the admin's runs, or a submitted definition, the same way. */

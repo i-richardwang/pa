@@ -5,8 +5,10 @@ import {
   typeCheck,
 } from "@pa/kernel";
 import type { Principal } from "../platform/principal.ts";
+import { formatQueryForAgent } from "./agent_format.ts";
 import { comparedRequest, runRequest } from "./audit_request.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
+import { visibleSources } from "./discovery.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import type { KernelRunRecord } from "./records.ts";
@@ -179,14 +181,26 @@ export class CardAccess {
     return (await this.resolveCard(principal, cardId)).payload;
   }
 
-  /** What a conversation may still show: every card and recorded scope judged in one context. */
+  /**
+   * What a conversation may still show: every card and recorded scope judged in one context. It
+   * serves one request and is then dropped, since it resolves each card only once.
+   */
   async agentContext(principal: Principal) {
     const live = await this.contexts.live(principal);
     const viewer = live.viewerFor(WHOLE_GRANT);
+    const cards = new Map<string, ReturnType<CardAccess["resolveCard"]>>();
     return {
       viewer,
       covers: (recorded: unknown) => viewerCovers(viewer, recorded),
-      resolveCard: (cardId: string) => this.resolveCard(principal, cardId, live),
+      resolveCard: (cardId: string) => {
+        const card = cards.get(cardId) ?? this.resolveCard(principal, cardId, live);
+        cards.set(cardId, card);
+        return card;
+      },
+      /** A card as the model saw it. */
+      modelView: (payload: CrystalBoxPayload) => formatQueryForAgent(payload),
+      /** The sources the caller reads, which decide what a card admits next. */
+      sources: () => visibleSources(live),
     };
   }
 }

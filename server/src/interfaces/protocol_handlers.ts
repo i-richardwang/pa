@@ -86,6 +86,18 @@ type Dependencies = Pick<
   "config" | "db" | "kernel" | "boards" | "terms" | "widgetSecret" | "agent" | "identity" | "auth"
 >;
 type Action = (r: Request, rt: Dependencies) => Response | Promise<Response>;
+
+async function agentAccess(req: Request, { agent, identity }: Dependencies) {
+  const principal = await identity.session(req.headers);
+  if (!agent) throw new PlatformError(503, "未配置内置智能体模型，探索页以指标与视图速选模式运行");
+  return { principal, agent };
+}
+async function readTurnRequest(req: Request) {
+  if (!req.headers.get("Content-Type")?.startsWith("application/json"))
+    throw new PlatformError(415, "对话请求须使用 application/json");
+  return readJsonObject(req);
+}
+const TURN_PATH = /^\/api\/agent\/turns(?:\/(\d{1,15})\/(stream|cancel))?$/;
 function handler(
   action: Action,
   methods: readonly string[],
@@ -176,16 +188,37 @@ export function createProtocolHandlers(runtime: () => Promise<Dependencies>) {
     ),
     handleAgentStream: handler(
       async (req, rt) => {
-        const principal = await rt.identity.session(req.headers);
-        if (!rt.agent)
-          throw new PlatformError(503, "未配置内置智能体模型，探索页以指标与视图速选模式运行");
-        if (!req.headers.get("Content-Type")?.startsWith("application/json"))
-          throw new PlatformError(415, "对话请求须使用 application/json");
-        const { agent } = rt;
-        const input = await readJsonObject(req);
+        const { agent, principal } = await agentAccess(req, rt);
+        const input = await readTurnRequest(req);
         return streamAgentResponse((signal) => agent.respond(principal, input, signal), req.signal);
       },
       ["POST"],
+      runtime,
+    ),
+    /** Turns that outlive their request: start one, follow its events, stop it. */
+    handleAgentTurns: handler(
+      async (req, rt) => {
+        const { agent, principal } = await agentAccess(req, rt);
+        const { pathname, searchParams } = new URL(req.url);
+        const route = TURN_PATH.exec(pathname);
+        if (!route) throw new NotFoundError("对话接口不存在");
+        const turnId = Number(route[1]);
+        const method = route[2] === "stream" ? "GET" : "POST";
+        if (req.method !== method)
+          return new Response(null, { status: 405, headers: { Allow: method } });
+        if (route[2] === "cancel") return Response.json(await agent.cancel(principal, turnId));
+        if (route[2] !== "stream")
+          return Response.json(await agent.start(principal, await readTurnRequest(req)));
+        // A reconnecting `EventSource` repeats its first URL, so what it saw last takes precedence.
+        const seen = req.headers.get("Last-Event-ID") || searchParams.get("after_seq") || 0;
+        const afterSeq = z.coerce.number().int().min(0).safeParse(seen);
+        if (!afterSeq.success) throw new ValidationError("after_seq 须为非负整数");
+        return streamAgentResponse(
+          (signal) => agent.follow(principal, turnId, afterSeq.data, signal),
+          req.signal,
+        );
+      },
+      ["GET", "POST"],
       runtime,
     ),
     handleWellKnown: handler(
@@ -221,6 +254,7 @@ export const {
   handleReadyz,
   handleMcp,
   handleAgentStream,
+  handleAgentTurns,
   handleWellKnown,
   handleAuth,
 } = createProtocolHandlers(getSharedRuntime);

@@ -113,7 +113,7 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
   try {
     assert.deepEqual(
       await migrateDatabase(db),
-      Array.from({ length: 17 }, (_, i) => i + 1),
+      Array.from({ length: 18 }, (_, i) => i + 1),
     );
     const tables = (
       db
@@ -123,6 +123,7 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
         .all() as { name: string }[]
     ).map((r) => r.name);
     assert.deepEqual(tables, [
+      "kernel_agent_proposal",
       "kernel_agent_session",
       "kernel_agent_turn",
       "kernel_agent_turn_run",
@@ -165,9 +166,14 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
         .all() as { name: string }[]
     ).map((r) => r.name);
     assert.deepEqual(indexes, [
+      "kernel_agent_proposal_turn",
+      "kernel_agent_proposal_user",
       "kernel_agent_session_user",
+      "kernel_agent_turn_idempotency",
+      "kernel_agent_turn_one_running",
       "kernel_agent_turn_run_card",
       "kernel_agent_turn_run_comparison",
+      "kernel_agent_turn_run_handle",
       "kernel_agent_turn_run_run",
       "kernel_agent_turn_session",
       "kernel_artifact_owner",
@@ -1837,7 +1843,7 @@ test("0008_kernel_v33 upgrades existing 0007 databases additively and fails clos
         )
         .run("legacy_run", admin.userId, VINTAGE_1);
       const upgraded = await migrateDatabase(legacyDb);
-      assert.deepEqual(upgraded, [8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+      assert.deepEqual(upgraded, [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
       // A cached run recorded without its viewer cannot be proven safe to reopen: 0016 drops it.
       assert.deepEqual(legacyDb.prepare("SELECT id FROM kernel_run").all(), []);
     } finally {
@@ -1934,7 +1940,10 @@ test("upgrading a 0007 database with legacy unpinned certified calls quarantines
           "INSERT INTO kernel_unit(id, version, space, status, owner_id, title, unit_json, assertions_json, created_at) VALUES (?, '1', 'certified', 'certified', 'admin', ?, ?, '[]', '2026-10-01T00:00:00Z')",
         )
         .run(legacyUnit.id, legacyUnit.title, JSON.stringify(legacyUnit));
-      assert.deepEqual(await migrateDatabase(upgradedDb), [8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+      assert.deepEqual(
+        await migrateDatabase(upgradedDb),
+        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+      );
       upgradedService = await KernelService.open({
         db: upgradedDb,
         packageDir: join(dir, "package"),

@@ -7,12 +7,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
 import { z } from "zod";
-import {
-  type AgentModelProvider,
-  KernelAgentService,
-  type ProviderEvent,
-  type ProviderRequest,
-} from "../src/agent/index.ts";
+import { type AgentModelProvider, KernelAgentService } from "../src/agent/index.ts";
 import { readConfig } from "../src/config.ts";
 import { type Accounts, localAdmin, openAuth, resolvePrincipalFromUser } from "../src/core/auth.ts";
 import { REQUEST_BODY_LIMIT } from "../src/interfaces/protocol_handlers.ts";
@@ -21,6 +16,7 @@ import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import { UnauthorizedError } from "../src/platform/errors.ts";
 import type { AgentEvent } from "../src/protocol/index.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
+import { call as callTool, say, scripted, untilAborted } from "./agent_fixture.ts";
 import { VINTAGE_1, withKernel } from "./kernel_fixture.ts";
 import { protocolFixture } from "./protocol_fixture.ts";
 
@@ -35,26 +31,6 @@ const MODEL_TOOLS = [
 ];
 const APP_TOOLS = ["compare_baseline", "export_csv", "list_dimension_values", "rerun_card"];
 const HEADCOUNT = { metrics: ["headcount_by_org"], clock: "2026-10" };
-
-type Step = (request: ProviderRequest) => Iterable<ProviderEvent>;
-/** A model endpoint that replays `steps` in order and records every request it receives. */
-function scripted(steps: Step[]) {
-  const requests: ProviderRequest[] = [];
-  const provider: AgentModelProvider = {
-    async *streamTurn(request) {
-      requests.push(structuredClone({ messages: request.messages, tools: request.tools }));
-      const step = steps[requests.length - 1];
-      if (!step) throw new Error(`unscripted model step ${requests.length}`);
-      yield* step(request);
-    },
-  };
-  return { provider, requests };
-}
-const say = (delta: string): ProviderEvent => ({ type: "text_delta", delta });
-const callTool = (name: string, args: unknown): ProviderEvent => ({
-  type: "tool_call",
-  call: { id: `call_${name}`, name, arguments: JSON.stringify(args) },
-});
 
 interface Harness {
   base: string;
@@ -143,6 +119,7 @@ async function fixture(
           provider: options.provider,
           db,
           agentContext: (p) => service.cards.agentContext(p),
+          resolvePrincipal: (userId) => identity.resolvePrincipal(userId),
         });
       const { identity, services, handlers } = protocolFixture(
         config,
@@ -155,6 +132,7 @@ async function fixture(
         const { pathname } = new URL(request.url);
         if (pathname === "/mcp") return handlers.handleMcp(request, peer);
         if (pathname === "/api/agent/stream") return handlers.handleAgentStream(request, peer);
+        if (pathname.startsWith("/api/agent/")) return handlers.handleAgentTurns(request, peer);
         if (pathname.startsWith("/.well-known/")) return handlers.handleWellKnown(request, peer);
         if (pathname.startsWith("/api/auth/")) return handlers.handleAuth(request, peer);
         if (pathname === "/readyz") return handlers.handleReadyz(request, peer);
@@ -488,7 +466,10 @@ test("/api/agent/stream answers 503 without a configured model and streams SSE w
     );
 
     // The model saw exactly the MCP model tools and never an app-only drilldown surface.
-    assert.deepEqual(requests[0]!.tools.map((t) => t.name).sort(), MODEL_TOOLS);
+    assert.deepEqual(
+      requests[0]!.tools.map((t) => t.name).sort(),
+      [...MODEL_TOOLS, "ask_user"].sort(),
+    );
     const persisted = JSON.stringify([
       db.prepare("SELECT * FROM kernel_agent_turn").all(),
       requests.map((r) => r.messages),
@@ -502,6 +483,130 @@ test("/api/agent/stream answers 503 without a configured model and streams SSE w
       malformed.map((e) => e.type),
       ["error", "done"],
     );
+  });
+});
+
+test("a turn started over HTTP outlives its connection, resumes by event id and stops on request", () => {
+  const { promise, resolve: release } = Promise.withResolvers<void>();
+  const { provider } = scripted([
+    async function* () {
+      yield say("先说一半，");
+      await promise;
+      yield say("再说完。");
+    },
+    async function* (_request, signal) {
+      yield say("部分回复");
+      await untilAborted(signal);
+    },
+  ]);
+  const frames = (text: string) =>
+    text
+      .split("\n\n")
+      .filter(Boolean)
+      .map((frame) => {
+        const fields = Object.fromEntries(
+          frame
+            .split("\n")
+            .map((line) => [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 2)]),
+        );
+        const event = JSON.parse(fields.data!) as AgentEvent;
+        assert.equal(fields.event, event.type);
+        return { id: fields.id === undefined ? undefined : Number(fields.id), event };
+      });
+  return fixture({ secure: false, provider }, async ({ base }) => {
+    const turns = `${base}/api/agent/turns`;
+    const start = (input: object) => post(base, "/api/agent/turns", input);
+    const started = await json(await start({ message: "在职人数", idempotency_key: "k1" }));
+    assert.deepEqual(Object.keys(started).sort(), ["session_id", "status", "title", "turn_id"]);
+    assert.equal(started.status, "running");
+    assert.deepEqual(
+      await json(await start({ message: "在职人数", idempotency_key: "k1" })),
+      started,
+    );
+    const busy = await start({ message: "再问", session_id: started.session_id });
+    assert.equal((await json(busy, 409)).error.code, "SESSION_BUSY");
+
+    const url = `${turns}/${started.turn_id}/stream`;
+    const leaving = new AbortController();
+    const reader = (await fetch(url, { signal: leaving.signal })).body!.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    while (!text.includes("先说一半") || !text.endsWith("\n\n"))
+      text += decoder.decode((await reader.read()).value, { stream: true });
+    leaving.abort();
+    await reader.read().catch(() => {});
+    const seen = frames(text).at(-1)!.id!;
+    release();
+
+    // The browser repeats the URL it first asked for, so the id it reports wins.
+    const resumed = await fetch(`${url}?after_seq=0`, { headers: { "Last-Event-ID": `${seen}` } });
+    assert.equal(resumed.headers.get("cache-control"), "no-cache, no-store, no-transform");
+    const rest = frames(await resumed.text());
+    const ids = rest.flatMap(({ id }) => id ?? []);
+    assert.deepEqual(
+      ids,
+      ids.map((_, i) => seen + 1 + i),
+    );
+    const last = rest.slice(-2).map(({ event }) => event);
+    assert.ok(last[0]?.type === "snapshot" && last[1]?.type === "done");
+    assert.equal(last[0].turn.content, "先说一半，再说完。");
+
+    const next = await json(await start({ message: "继续", session_id: started.session_id }));
+    const cancel = (id: unknown) => post(base, `/api/agent/turns/${id}/cancel`, {});
+    assert.equal((await json(await cancel(next.turn_id))).status, "cancelled");
+
+    for (const [response, status] of [
+      [await cancel(999), 404],
+      [await fetch(`${turns}/999/stream`), 404],
+      [await fetch(`${turns}/x/stream`), 404],
+      [await fetch(`${turns}/${next.turn_id}/rows`), 404],
+      [await fetch(`${url}?after_seq=-1`), 400],
+      [await start({ message: "" }), 400],
+      [await start({ message: "继续", handoff: { run_id: "missing" } }), 409],
+      [await post(base, "/api/agent/turns", "x", { "Content-Type": "text/plain" }), 415],
+    ] as const)
+      assert.ok((await json(response, status)).error.message, String(status));
+    const wrong = await fetch(turns);
+    assert.deepEqual([wrong.status, wrong.headers.get("allow")], [405, "POST"]);
+  });
+});
+
+test("suspending an account ends the turn it left running", () => {
+  const { promise, resolve: release } = Promise.withResolvers<void>();
+  const { provider, requests } = scripted([
+    async function* () {
+      await promise;
+      yield callTool("query", HEADCOUNT);
+    },
+  ]);
+  return fixture({ secure: true, provider }, async ({ base, db, services }) => {
+    const password = randomBytes(18).toString("base64url"),
+      email = "leaver@example.com";
+    const user = await services.users.create(localAdmin, {
+      name: "Leaver",
+      email,
+      password,
+      role: "admin",
+      orgScope: { kind: "all" },
+    });
+    assert.equal((await post(base, "/api/agent/turns", { message: "你好" })).status, 401);
+    const login = await post(base, "/api/auth/sign-in/email", { email, password });
+    const cookie = login.headers
+      .getSetCookie()
+      .map((c) => c.split(";")[0])
+      .join("; ");
+    await json(await post(base, "/api/agent/turns", { message: "在职人数" }, { cookie }));
+    await services.users.setBanned(localAdmin, user.id, true);
+    release();
+    const outcome = () =>
+      Object.values(
+        db
+          .prepare("SELECT status, error_code FROM kernel_agent_turn WHERE role = 'assistant'")
+          .get() as Record<string, unknown>,
+      );
+    while (outcome()[0] === "running") await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(outcome(), ["failed", "PERMISSION_CHANGED"]);
+    assert.equal(requests.length, 1);
   });
 });
 

@@ -1,49 +1,55 @@
-import { agentHandoffPrompt, agentHandoff, type CrystalBoxPayload } from "@pa/kernel/protocol";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { KernelTool, KernelToolOutcome, KernelToolSurface } from "../kernel/tools.ts";
+import type { KernelTool, KernelToolSurface } from "../kernel/tools.ts";
 import type { Principal } from "../platform/principal.ts";
-import type {
-  AgentCard,
-  AgentEvent,
-  AgentSessionRecord,
-  AgentSessionView,
-  AgentTurnView,
-} from "../protocol/agent.ts";
-import type { SqliteDatabase } from "../storage/sqlite.ts";
+import type { AgentProposal, TraceStep } from "../protocol/agent.ts";
+import { type Brief, composeBrief, MarkerFilter, shownBlocks } from "./brief.ts";
+import { isAccessRevoked, TurnEnd, turnEnds } from "./errors.ts";
+import { ASK_USER, type Clarification, parseClarification } from "./host_tools.ts";
+import { LiveTurn } from "./live_turn.ts";
+import {
+  callerBlock,
+  type Directory,
+  grounded,
+  type PageContext,
+  workspaceBlock,
+} from "./prompt.ts";
 import {
   AgentProviderError,
   type AgentModelProvider,
   type ProviderMessage,
+  type ProviderRequest,
   type ProviderTool,
   type ProviderToolCall,
 } from "./provider.ts";
-import { AgentSessionStore, type StoredAgentSession } from "./store.ts";
+import type { AgentSessionStore } from "./store.ts";
+import type { AgentContext } from "./transcript.ts";
 
-export const DEFAULT_AGENT_MAX_STEPS = 10;
-const TITLE_LENGTH = 40;
-const CARD_UNAVAILABLE = "无法在当前权限与治理策略下验证该卡片，请重新运行分析";
-const TURN_REDACTED = "无法在当前权限与治理策略下验证该历史回复，内容已隐藏";
-
-export const agentTurnInput = z.strictObject({
-  session_id: z.uuid().optional(),
-  message: z.string().trim().min(1).max(4000),
-  handoff: z.strictObject({ run_id: z.string().min(1).max(200) }).optional(),
-});
-export type AgentTurnInput = z.input<typeof agentTurnInput>;
-
-interface AgentContext {
-  viewer: unknown;
-  covers: (recorded: unknown) => boolean;
-  /** Refuses a card the caller is no longer authorized for; `stale` marks an earlier publication. */
-  resolveCard: (id: string) => Promise<{ payload: CrystalBoxPayload; stale: boolean }>;
-}
-export interface KernelAgentServiceOptions {
+/** What every turn of the service runs with. */
+export interface TurnRuntime {
   surface: KernelToolSurface;
   provider: AgentModelProvider;
-  db: SqliteDatabase;
+  store: AgentSessionStore;
   agentContext: (p: Principal) => Promise<AgentContext>;
-  maxSteps?: number;
-  now?: () => Date;
+  maxSteps: number;
+  /** How long a turn outlives its last heartbeat, and how often it beats. */
+  leaseMs: number;
+  heartbeatMs: number;
+}
+
+interface TurnTask {
+  turnId: number;
+  userId: string;
+  /** The user as currently authorized; rejects once the account may not act at all. */
+  principal: () => Promise<Principal>;
+  /** The viewer the turn was recorded under. */
+  viewerJson: string;
+  /** The session so far, ending with the question. */
+  history: readonly ProviderMessage[];
+  /** The cards of that history by evidence id, which the answer may cite again. */
+  evidence: ReadonlyMap<string, string>;
+  page: PageContext;
+  proposals: readonly AgentProposal[];
 }
 
 /** Tool schema exactly as the MCP transport advertises it, so both agents see the same contract. */
@@ -66,405 +72,364 @@ function toolArguments(raw: string): unknown {
   }
 }
 
-const unavailableTool = (name: string): KernelToolOutcome => ({
-  ok: false,
-  error: {
-    code: "TOOL_UNAVAILABLE",
-    disposition: "stop_and_explain",
-    message: `工具 ${name} 不对智能体开放`,
-    next_action: "只调用工具清单中的工具；逐人记录只能由用户在授权卡片内下钻查看。",
-  },
+const unavailableTool = (name: string) => ({
+  code: "TOOL_UNAVAILABLE",
+  disposition: "stop_and_explain",
+  message: `工具 ${name} 不对智能体开放`,
+  next_action: "只调用工具清单中的工具；逐人记录只能由用户在授权卡片内下钻查看。",
 });
 
-const runIdOf = (outcome: KernelToolOutcome) =>
-  outcome.ok && typeof outcome.structured.run_id === "string"
-    ? outcome.structured.run_id
-    : undefined;
-
-const withRunReference = (content: string, runIds: readonly string[]) =>
-  [content, runIds.length ? `（相关分析 run_id：${runIds.join("、")}）` : ""]
-    .filter(Boolean)
-    .join("\n\n");
-
-interface HistoryEntry {
-  id: number;
-  message: { role: "user" | "assistant"; content: string };
-  summary: string;
-}
-
-interface Exchange {
-  asked: HistoryEntry[];
-  answered: HistoryEntry[];
-}
-
-const HISTORY_BUDGET = 48000;
-const contentOf = (entries: HistoryEntry[]) => entries.map((e) => e.message.content).join("\n\n");
-const sizeOf = (entries: HistoryEntry[]) =>
-  entries.reduce((total, e) => total + e.message.content.length, 0);
-
 /**
- * The model's view of a session: strictly alternating user and assistant messages that end with
- * the new `prompt`. A question that never got an answer joins the question after it. Within the
- * budget the most recent whole exchanges survive verbatim; everything older folds into one
- * background block heading the first user message. It carries the original goal and the verified
- * tool identifiers of the folded answers, which stay dependencies of the new answer.
+ * One assistant turn, from its question to its brief. It starts on construction and belongs to no
+ * request: whoever wants to see it follows `live`. It drives the same model-visible tools, with the
+ * same instructions, as any external MCP agent; a call that would write becomes a proposal, and
+ * app-only tools and card payloads never reach the model.
  */
-export function conversation(entries: HistoryEntry[], prompt: string, budget = HISTORY_BUDGET) {
-  const exchanges: Exchange[] = [];
-  for (const entry of entries) {
-    const open = exchanges.at(-1);
-    if (entry.message.role !== "user") open?.answered.push(entry);
-    else if (open && open.answered.length === 0) open.asked.push(entry);
-    else exchanges.push({ asked: [entry], answered: [] });
-  }
-  const goal = exchanges[0];
-  let remaining = budget - (goal ? sizeOf(goal.asked) : 0);
-  let start = exchanges.length;
-  while (start > 1) {
-    const { asked, answered } = exchanges[start - 1]!;
-    const size = sizeOf(asked) + sizeOf(answered);
-    if (size > remaining) break;
-    remaining -= size;
-    start--;
-  }
-  if (goal && start === 1 && sizeOf(goal.answered) <= remaining) start = 0;
+export class TurnRun {
+  readonly live = new LiveTurn();
+  /** Settles, and never rejects, once the turn's outcome is stored and `live` has ended. */
+  readonly finished: Promise<void>;
+  /** Everything the turn holds was visible to this viewer. */
+  viewerJson: string;
 
-  const folded: HistoryEntry[] = [];
-  for (const entry of exchanges
-    .slice(0, start)
-    .flatMap((e) => e.answered)
-    .reverse()) {
-    if (!entry.summary || entry.summary.length > remaining) continue;
-    folded.unshift(entry);
-    remaining -= entry.summary.length;
-  }
-  const background =
-    goal && start > 0
-      ? [
-          "<earlier_conversation>",
-          "本会话较早的轮次已折叠，仅保留最初的问题与已验证的工具结果标识。",
-          `最初的问题：${contentOf(goal.asked)}`,
-          ...(folded.length ? ["已验证的工具结果："] : []),
-          ...folded.map((e) => `- ${e.summary.replace(/\s+/g, " ")}`),
-          "</earlier_conversation>",
-        ].join("\n")
-      : undefined;
+  private readonly runtime: TurnRuntime;
+  private readonly task: TurnTask;
+  private readonly controller = new AbortController();
+  private readonly trace: TraceStep[] = [];
+  private readonly evidence: Map<string, string>;
+  private readonly proposals: string[] = [];
+  private clarification: Clarification | undefined;
+  /** The last card a query showed, which stands in when the brief cites none. */
+  private lastShown: string | undefined;
+  /** The current step's text, evidence markers included. */
+  private text = "";
 
-  const kept = exchanges.slice(start);
-  const messages: ProviderMessage[] = kept.flatMap((e) => [
-    { role: "user" as const, content: contentOf(e.asked) },
-    ...(e.answered.length ? [{ role: "assistant" as const, content: contentOf(e.answered) }] : []),
-  ]);
-  const unanswered = messages.at(-1)?.role === "user" ? messages.pop()!.content : undefined;
-  messages.push({ role: "user", content: [unanswered, prompt].filter(Boolean).join("\n\n") });
-  if (background)
-    messages[0] = { role: "user", content: `${background}\n\n${messages[0]!.content}` };
-
-  const used = new Set([
-    ...(start > 0 && goal ? goal.asked : []),
-    ...folded,
-    ...kept.flatMap((e) => [...e.asked, ...e.answered]),
-  ]);
-  return { messages, ids: entries.filter((e) => used.has(e)).map((e) => e.id) };
-}
-
-const sessionTitle = (message: string) => {
-  const line = message.split("\n")[0]?.trim() ?? "";
-  return [...line].length > TITLE_LENGTH ? `${[...line].slice(0, TITLE_LENGTH).join("")}…` : line;
-};
-
-/**
- * The built-in web agent. It drives the same model-visible tools, with the same instructions and
- * the caller's own principal, as any external MCP agent; app-only tools and card payloads never
- * reach the model.
- */
-export class KernelAgentService {
-  private readonly surface: KernelToolSurface;
-  private readonly provider: AgentModelProvider;
-  private readonly store: AgentSessionStore;
-  private readonly agentContext: KernelAgentServiceOptions["agentContext"];
-  private readonly active = new Set<string>();
-  private readonly maxSteps: number;
-
-  constructor(options: KernelAgentServiceOptions) {
-    this.surface = options.surface;
-    this.provider = options.provider;
-    this.store = new AgentSessionStore(options.db, options.now);
-    this.agentContext = options.agentContext;
-    this.maxSteps = options.maxSteps ?? DEFAULT_AGENT_MAX_STEPS;
+  constructor(runtime: TurnRuntime, task: TurnTask) {
+    this.runtime = runtime;
+    this.task = task;
+    this.viewerJson = task.viewerJson;
+    this.evidence = new Map(task.evidence);
+    this.finished = this.run().catch(() => {});
   }
 
-  /** Runs one user turn; every outcome, failures included, arrives as events ending in `done`. */
-  async *respond(
-    principal: Principal,
-    rawInput: unknown,
-    signal?: AbortSignal,
-  ): AsyncGenerator<AgentEvent> {
-    const parsed = agentTurnInput.safeParse(rawInput);
-    if (!parsed.success) {
-      yield { type: "error", code: "VALIDATION_ERROR", message: "对话请求格式不正确" };
-      yield { type: "done", run_ids: [] };
-      return;
-    }
-    const { session_id, message, handoff } = parsed.data;
-    const live = await this.agentContext(principal);
-    const currentViewerJson = JSON.stringify(live.viewer);
-    let prompt = message;
-    if (handoff) {
+  /** Stops the turn, which keeps what it has produced; does nothing once it has ended. */
+  stop(reason: TurnEnd): void {
+    this.controller.abort(reason);
+  }
+
+  private get signal(): AbortSignal {
+    return this.controller.signal;
+  }
+
+  private async run(): Promise<void> {
+    const { heartbeatMs } = this.runtime;
+    const heartbeat = setInterval(() => this.beat(), heartbeatMs);
+    heartbeat.unref();
+    try {
+      this.live.publish({ type: "turn_state", turn_id: this.task.turnId, status: "running" });
+      let end: TurnEnd | undefined;
       try {
-        const { payload } = await live.resolveCard(handoff.run_id);
-        prompt += `\n\n${agentHandoffPrompt(agentHandoff(payload))}`;
-      } catch {
-        yield { type: "error", code: "HANDOFF_UNAVAILABLE", message: "卡片不可用，请重新运行分析" };
-        yield { type: "done", run_ids: [] };
+        await this.answer();
+      } catch (error) {
+        end = this.endOf(error);
+      }
+      this.conclude(end);
+    } finally {
+      clearInterval(heartbeat);
+      this.live.end();
+    }
+  }
+
+  /** A missed beat is made up by the next one: the lease outlasts several. */
+  private beat(): void {
+    try {
+      this.renew();
+    } catch (error) {
+      if (error instanceof TurnEnd) this.stop(error);
+    }
+  }
+
+  private renew(): void {
+    // The turn was ended elsewhere: stopped, reclaimed or deleted. Its stored outcome stands.
+    if (!this.runtime.store.renew(this.task.turnId, this.runtime.leaseMs))
+      throw turnEnds.cancelled();
+  }
+
+  private endOf(error: unknown): TurnEnd {
+    const cause = this.signal.aborted ? this.signal.reason : error;
+    if (cause instanceof TurnEnd) return cause;
+    return cause instanceof AgentProviderError
+      ? new TurnEnd("failed", cause.code, cause.message)
+      : new TurnEnd("failed", "AGENT_ERROR", "智能体运行失败，请稍后重试");
+  }
+
+  private async answer(): Promise<void> {
+    const { surface, maxSteps } = this.runtime;
+    const messages: ProviderMessage[] = [];
+    for (let step = 1; step <= maxSteps; step++) {
+      const principal = await this.authorize();
+      const tools = new Map(surface.modelToolsFor(principal).map((t) => [t.name, t]));
+      if (step === 1) messages.push(...(await this.opening(principal, tools.get("catalog"))));
+      // Without tools the last step can only answer from the evidence already gathered.
+      const closing = step === maxSteps;
+      const calls = await this.stream({
+        messages,
+        tools: closing ? [] : [...[...tools.values()].map(providerTool), ASK_USER],
+      });
+      if (calls.length === 0) {
+        if (!this.text.trim() && this.proposals.length === 0) throw turnEnds.emptyReply();
         return;
       }
-    }
-    const session = session_id
-      ? this.store.findWithScope(principal.userId, session_id)
-      : this.store.create(principal.userId, sessionTitle(message), currentViewerJson);
-    if (!session) {
-      yield { type: "error", code: "NOT_FOUND", message: "会话不存在或已删除" };
-      yield { type: "done", run_ids: [] };
-      return;
-    }
-    if (this.active.has(session.id)) {
-      yield { type: "error", code: "SESSION_BUSY", message: "该会话正在生成回复，请稍后重试" };
-      yield { type: "done", run_ids: [] };
-      return;
-    }
-    const runIds: string[] = [];
-    this.active.add(session.id);
-    try {
-      yield { type: "session", session_id: session.id, title: session.title };
-
-      const prior = conversation(
-        session_id ? (await this.validatedTurns(principal, session, live)).history : [],
-        prompt,
-      );
-      const visible = this.surface.modelToolsFor(principal);
-      const tools = new Map(visible.map((t) => [t.name, t]));
-      const providerTools = visible.map(providerTool);
-      const messages: ProviderMessage[] = [
-        { role: "system", content: this.surface.instructions },
-        ...prior.messages,
-      ];
-      const userTurnId = this.store.appendTurn(
-        principal.userId,
-        session.id,
-        "user",
-        message,
-        [],
-        currentViewerJson,
-        prior.ids,
-      );
-
-      const summaries: string[] = [];
-      const presented = new Set<string>();
-      let text = "";
-
-      try {
-        let finished = false;
-        for (let step = 0; step < this.maxSteps && !finished; step++) {
-          signal?.throwIfAborted();
-          let stepText = "";
-          const calls: ProviderToolCall[] = [];
-          for await (const event of this.provider.streamTurn(
-            { messages, tools: providerTools },
-            signal,
-          )) {
-            if (event.type === "text_delta") {
-              if (!stepText && text && event.delta) {
-                text += "\n\n";
-                yield { type: "text_delta", delta: "\n\n" };
-              }
-              stepText += event.delta;
-              text += event.delta;
-              yield event;
-            } else if (event.type === "tool_call") calls.push(event.call);
-          }
-          messages.push({
-            role: "assistant",
-            content: stepText,
-            ...(calls.length > 0 && { tool_calls: calls }),
-          });
-          finished = calls.length === 0;
-          for (const call of calls) {
-            signal?.throwIfAborted();
-            const tool = tools.get(call.name);
-            const progress = {
-              type: "tool_status",
-              call_id: call.id,
-              tool: call.name,
-              title: tool?.title ?? call.name,
-            } as const;
-            yield { ...progress, status: "running" };
-            const outcome = tool
-              ? await tool.execute(principal, toolArguments(call.arguments), {
-                  signal,
-                  channel: "agent",
-                })
-              : unavailableTool(call.name);
-            yield { ...progress, status: outcome.ok ? "succeeded" : "failed" };
-            if (outcome.ok)
-              for (const key of ["metric_id", "view_id", "board_id"]) {
-                const id = outcome.structured[key];
-                if (typeof id === "string") summaries.push(`${call.name} ${key}=${id}`);
-              }
-            const runId = runIdOf(outcome);
-            if (runId && !runIds.includes(runId)) runIds.push(runId);
-            if (outcome.ok)
-              for (const ref of outcome.referencedRuns ?? [])
-                if (!runIds.includes(ref)) runIds.push(ref);
-            if (runId && outcome.ok && outcome.card) {
-              presented.add(runId);
-              yield { type: "card", run_id: runId, payload: outcome.card.payload };
-            }
-            messages.push({
-              role: "tool",
-              tool_call_id: call.id,
-              content: outcome.ok ? outcome.text : JSON.stringify(outcome.error),
-            });
-          }
-        }
-        if (!finished)
-          yield {
-            type: "error",
-            code: "STEP_LIMIT",
-            message: `本轮已达到 ${this.maxSteps} 步上限，请缩小问题范围后继续`,
-          };
-      } catch (error) {
-        yield signal?.aborted
-          ? { type: "error", code: "ABORTED", message: "已停止生成" }
-          : error instanceof AgentProviderError
-            ? { type: "error", code: error.code, message: error.message }
-            : { type: "error", code: "AGENT_ERROR", message: "智能体运行失败，请稍后重试" };
-      } finally {
-        if (text || runIds.length || summaries.length)
-          this.store.appendTurn(
-            principal.userId,
-            session.id,
-            "assistant",
-            text,
-            handoff ? [...new Set([...runIds, handoff.run_id])] : runIds,
-            currentViewerJson,
-            [...prior.ids, userTurnId],
-            presented,
-            summaries.join(", ").slice(0, 1000),
-          );
+      if (closing) throw turnEnds.stepLimit(maxSteps);
+      messages.push({ role: "assistant", content: this.text, tool_calls: calls });
+      this.fileNarration();
+      for (const call of calls) {
+        this.signal.throwIfAborted();
+        const content = await this.call(principal, tools.get(call.name), call, calls.length === 1);
+        if (this.clarification) return;
+        messages.push({ role: "tool", tool_call_id: call.id, content });
+        this.save();
       }
-    } finally {
-      this.active.delete(session.id);
     }
-    yield { type: "done", session_id: session.id, run_ids: runIds };
-  }
-
-  listSessions(principal: Principal): AgentSessionRecord[] {
-    return this.store.list(principal.userId);
-  }
-
-  /** Reopens a session, re-rendering every referenced card and redacting tainted history. */
-  async getSession(principal: Principal, sessionId: string): Promise<AgentSessionView | undefined> {
-    const session = this.store.findWithScope(principal.userId, sessionId);
-    if (!session) return undefined;
-    const { viewer_json: _, ...publicSession } = session;
-    const { ui } = await this.validatedTurns(
-      principal,
-      session,
-      await this.agentContext(principal),
-    );
-    return { ...publicSession, turns: ui };
-  }
-
-  deleteSession(principal: Principal, sessionId: string): boolean {
-    return this.store.delete(principal.userId, sessionId);
   }
 
   /**
-   * Single validation boundary for both UI rendering (`getSession`) and LLM context (`history`).
-   * Every turn (user and assistant) must pass its recorded viewer scope, every turn id recorded in
-   * `context_turn_ids` must still be clean (exact DAG provenance across branch rejoins), and every
-   * referenced card must still be available. Any turn failing those checks is excluded from LLM
-   * history, and failed assistant turns are redacted in UI.
+   * Re-reads the user before each step. A user who no longer covers what the turn already holds
+   * ends it, so nothing gathered under wider permissions reaches a prompt under narrower ones.
    */
-  private async validatedTurns(
-    principal: Principal,
-    session: StoredAgentSession,
-    live: AgentContext,
-  ): Promise<{ ui: AgentTurnView[]; history: HistoryEntry[] }> {
-    const rawTurns = this.store.turns(principal.userId, session.id);
-    const clean = new Set<number>();
-    const ui: AgentTurnView[] = [];
-    const historyEntries: HistoryEntry[] = [];
-    for (const turn of rawTurns) {
-      // A turn carries its exact DAG dependencies, so provenance holds across branch rejoins.
-      const depsOk = turn.context_turn_ids.every((id) => clean.has(id));
-      const scopeOk = depsOk && live.covers(turn.viewer_json ?? session.viewer_json);
-      const cards: AgentCard[] = [];
-      let cardsOk = scopeOk;
-      if (cardsOk && turn.run_ids.length > 0) {
-        for (const id of turn.run_ids) {
-          let card: AgentCard;
-          try {
-            const { payload, stale } = await live.resolveCard(id);
-            card = {
-              run_id: id,
-              payload,
-              unavailable: false,
-              ...(stale && { stale_publication: true }),
-            };
-          } catch {
-            card = { run_id: id, unavailable: true, reason: CARD_UNAVAILABLE };
-          }
-          if (turn.card_ids.includes(id)) cards.push(card);
-          if (card.unavailable) cardsOk = false;
-        }
-      }
-      const {
-        run_ids,
-        card_ids,
-        viewer_json: _,
-        tool_summary,
-        context_turn_ids: ___,
-        ...base
-      } = turn;
-      if (!cardsOk) {
-        const prev = historyEntries.at(-1);
-        if (
-          turn.role === "assistant" &&
-          prev?.message.role === "user" &&
-          turn.context_turn_ids.at(-1) === prev.id
-        ) {
-          historyEntries.pop();
-          clean.delete(prev.id);
-        }
-        const unavailableCards: AgentCard[] = card_ids.map((run_id) => ({
-          run_id,
-          unavailable: true,
-          reason: CARD_UNAVAILABLE,
-        }));
-        ui.push(
-          turn.role === "assistant"
-            ? { ...base, content: TURN_REDACTED, redacted: true, cards: unavailableCards }
-            : { ...base, cards: unavailableCards },
-        );
-        continue;
-      }
-      clean.add(turn.id);
-      ui.push({ ...base, cards });
-      if (turn.content || run_ids.length || tool_summary)
-        historyEntries.push({
-          id: turn.id,
-          summary: withRunReference(tool_summary, run_ids),
-          message: {
-            role: turn.role,
-            content: withRunReference(
-              [turn.content, tool_summary].filter(Boolean).join("\n"),
-              run_ids,
-            ),
-          },
-        });
+  private async authorize(): Promise<Principal> {
+    this.signal.throwIfAborted();
+    this.renew();
+    let principal: Principal;
+    try {
+      principal = await this.task.principal();
+    } catch (error) {
+      if (isAccessRevoked(error)) throw turnEnds.permissionChanged();
+      throw error;
     }
-    return { ui, history: historyEntries };
+    const { covers, viewer } = await this.runtime.agentContext(principal);
+    if (!covers(this.viewerJson)) throw turnEnds.permissionChanged();
+    const viewerJson = JSON.stringify(viewer);
+    if (viewerJson !== this.viewerJson) {
+      this.runtime.store.widen(this.task.turnId, viewerJson);
+      this.viewerJson = viewerJson;
+    }
+    this.signal.throwIfAborted();
+    return principal;
   }
+
+  /** The conversation, headed by what the host looked up in the model's place. */
+  private async opening(principal: Principal, catalog?: KernelTool): Promise<ProviderMessage[]> {
+    const { history, page, proposals } = this.task;
+    const outcome = await catalog?.execute(
+      principal,
+      {},
+      { signal: this.signal, channel: "agent", source: "host_grounding" },
+    );
+    const directory: Directory | undefined = outcome?.ok ? outcome.structured : undefined;
+    return [
+      { role: "system", content: this.runtime.surface.instructions },
+      ...grounded(history, workspaceBlock(directory), callerBlock(directory, page, proposals)),
+    ];
+  }
+
+  /** Streams one step of the model into `text` and the trace, and returns the calls it asks for. */
+  private async stream(request: ProviderRequest): Promise<ProviderToolCall[]> {
+    this.text = "";
+    const markers = new MarkerFilter();
+    const calls: ProviderToolCall[] = [];
+    let reasoning = "";
+    let truncated = false;
+    const show = (delta: string) => delta && this.live.publish({ type: "text_delta", delta });
+    try {
+      for await (const event of this.runtime.provider.streamTurn(request, this.signal)) {
+        if (event.type === "text_delta") {
+          this.text += event.delta;
+          show(markers.push(event.delta));
+        } else if (event.type === "reasoning_delta") {
+          reasoning += event.delta;
+          this.live.publish(event);
+        } else if (event.type === "tool_call") calls.push(event.call);
+        else truncated = true;
+      }
+    } finally {
+      if (reasoning.trim()) this.trace.push({ kind: "reasoning", text: reasoning });
+    }
+    show(markers.flush());
+    this.signal.throwIfAborted();
+    if (truncated) throw turnEnds.truncatedReply();
+    return calls;
+  }
+
+  /** Text beside tool calls says what the model is doing, not what it concludes. */
+  private fileNarration(): void {
+    const markers = new MarkerFilter();
+    const text = (markers.push(this.text) + markers.flush()).trim();
+    if (text) this.trace.push({ kind: "narration", text });
+    this.text = "";
+    this.live.publish({ type: "step_classified", kind: "trace" });
+    this.save();
+  }
+
+  /** Runs one tool call and returns what the model reads of it. */
+  private async call(
+    principal: Principal,
+    tool: KernelTool | undefined,
+    { id: call_id, name, arguments: raw }: ProviderToolCall,
+    alone: boolean,
+  ): Promise<string> {
+    const input = toolArguments(raw);
+    if (name === ASK_USER.name) return this.ask(input, alone);
+    const step = { call_id, tool: name, title: tool?.title ?? name };
+    this.live.publish({ type: "tool_status", ...step, status: "running" });
+    const { status, content, filed } = !tool
+      ? { status: "failed" as const, content: JSON.stringify(unavailableTool(name)) }
+      : tool.classifyEffect(input) === "read"
+        ? await this.read(principal, tool, input)
+        : await this.propose(principal, tool, input);
+    this.trace.push({ kind: "tool", ...step, status, ...filed?.ids });
+    this.live.publish({ type: "tool_status", ...step, status });
+    filed?.announce();
+    return content;
+  }
+
+  private async read(principal: Principal, tool: KernelTool, input: unknown): Promise<CallResult> {
+    const { store } = this.runtime;
+    const { turnId, userId } = this.task;
+    const outcome = await tool.execute(principal, input, {
+      signal: this.signal,
+      channel: "agent",
+    });
+    if (!outcome.ok) return { status: "failed", content: JSON.stringify(outcome.error) };
+    for (const cardId of outcome.referencedRuns ?? []) store.retain(userId, turnId, cardId);
+    const { run_id } = outcome.structured;
+    if (!tool.card || typeof run_id !== "string")
+      return { status: "succeeded", content: outcome.text };
+    const shown = outcome.card !== undefined;
+    const evidence_id = store.addEvidence(userId, turnId, run_id, shown);
+    this.evidence.set(evidence_id, run_id);
+    if (shown) this.lastShown = evidence_id;
+    return {
+      status: "succeeded",
+      content: JSON.stringify({ evidence_id, ...outcome.structured }),
+      filed: {
+        ids: { evidence_id },
+        announce: () => {
+          this.live.publish({ type: "evidence", evidence_id, run_id });
+          if (shown) this.live.publish({ type: "card", run_id });
+        },
+      },
+    };
+  }
+
+  /** Files a write for the user to confirm; one that could not run fails as it would have. */
+  private async propose(
+    principal: Principal,
+    tool: KernelTool,
+    input: unknown,
+  ): Promise<CallResult> {
+    const effect = tool.classifyEffect(input);
+    const described = await tool.propose(principal, input, {
+      signal: this.signal,
+      channel: "agent",
+    });
+    if (!described.ok) return { status: "failed", content: JSON.stringify(described.error) };
+    const proposal = this.runtime.store.addProposal(this.task.userId, this.task.turnId, {
+      id: randomUUID(),
+      tool: tool.name,
+      effect: effect === "destructive" ? "destructive" : "mutate",
+      title: described.title,
+      preview: described.details,
+      input: input as Record<string, unknown>,
+    });
+    const proposal_id = proposal.id;
+    this.proposals.push(proposal_id);
+    return {
+      status: "succeeded",
+      content: JSON.stringify({
+        ok: true,
+        proposal_created: true,
+        proposal_id,
+        status: "pending_user_confirmation",
+        message: "尚未执行，已生成提案等待用户确认，请勿宣称已完成保存或重复提交。",
+      }),
+      filed: {
+        ids: { proposal_id },
+        announce: () => this.live.publish({ type: "proposal", proposal }),
+      },
+    };
+  }
+
+  /** Accepts a question for the user, which ends the turn, or tells the model why it cannot. */
+  private ask(input: unknown, alone: boolean): string {
+    if (!alone)
+      return JSON.stringify({
+        ok: false,
+        message: "`ask_user` 须单独调用，请先读取工具结果后再决定是否追问",
+      });
+    const parsed = parseClarification(input);
+    if (!parsed.ok) return JSON.stringify(parsed);
+    this.clarification = parsed.clarification;
+    return "";
+  }
+
+  /** The brief as it stands, which `text` belongs to unless tool calls follow it. */
+  private brief(): Brief {
+    const { content, blocks } = composeBrief(
+      this.text,
+      (id) => this.evidence.has(id),
+      this.clarification ? undefined : this.lastShown,
+    );
+    return {
+      content,
+      blocks: [
+        ...blocks,
+        ...this.proposals.map((proposal_id) => ({ kind: "proposal" as const, proposal_id })),
+        ...(this.clarification ? [{ kind: "clarification" as const, ...this.clarification }] : []),
+      ],
+    };
+  }
+
+  private save(): Brief {
+    const brief = this.brief();
+    this.runtime.store.saveProgress(this.task.turnId, { trace: this.trace, ...brief });
+    return brief;
+  }
+
+  /** Stores how the turn ended before anyone is told. */
+  private conclude(end: TurnEnd | undefined): void {
+    const { store } = this.runtime;
+    const { turnId, userId } = this.task;
+    const brief = this.save();
+    const exhibits = new Set(
+      brief.blocks.flatMap((b) => (b.kind === "exhibit" ? [b.evidence_id] : [])),
+    );
+    const cited = brief.blocks.flatMap((b) =>
+      b.kind === "prose" ? b.citations.map((c) => c.evidence_id) : [],
+    );
+    // Evidence of an earlier turn that this one cites becomes its own dependency too.
+    for (const id of new Set([...exhibits, ...cited]))
+      store.addEvidence(userId, turnId, this.evidence.get(id)!, exhibits.has(id));
+    const error = end && { code: end.code, message: end.message };
+    const status = end?.status ?? "completed";
+    const settled = store.settle(turnId, status, error);
+
+    this.live.publish({ type: "step_classified", kind: "brief", blocks: shownBlocks(brief) });
+    for (const evidence_id of exhibits)
+      this.live.publish({ type: "exhibit", evidence_id, run_id: this.evidence.get(evidence_id)! });
+    if (this.clarification) this.live.publish({ type: "clarification", ...this.clarification });
+    if (error && settled) this.live.publish({ type: "error", ...error });
+    this.live.publish({
+      type: "turn_state",
+      turn_id: turnId,
+      status: (!settled && store.receipt(userId, turnId)?.status) || status,
+    });
+  }
+}
+
+interface CallResult {
+  status: "succeeded" | "failed";
+  content: string;
+  /** What the call added to the turn, announced after its status. */
+  filed?: { ids: { evidence_id: string } | { proposal_id: string }; announce: () => void };
 }

@@ -66,7 +66,7 @@ async function assertNoNativeControls(scope, surface) {
 
 /**
  * In-process OpenAI-compatible `/chat/completions` SSE server driving a deterministic
- * `catalog` → `define_metric` → `query` → final Chinese answer loop.
+ * `catalog` → `query` of an ad-hoc recipe → final Chinese answer loop.
  */
 async function startMockOpenAiServer() {
   let requestCount = 0;
@@ -118,7 +118,7 @@ async function startMockOpenAiServer() {
     }
 
     if (toolMessages.length === 1) {
-      const definition = {
+      const recipe = {
         based_on: { unit_id: "active_headcount" },
         title: derivedCardTitle,
         steps: [
@@ -154,41 +154,10 @@ async function startMockOpenAiServer() {
                 tool_calls: [
                   {
                     index: 0,
-                    id: "call_define",
-                    function: { name: "define_metric", arguments: JSON.stringify(definition) },
-                  },
-                ],
-              },
-              finish_reason: "tool_calls",
-            },
-          ],
-        },
-      ]);
-      return;
-    }
-
-    if (toolMessages.length === 2) {
-      const definitionResult = JSON.parse(String(toolMessages[1].content ?? "{}"));
-      assert.ok(
-        typeof definitionResult.metric_id === "string" && definitionResult.metric_id.length > 0,
-        `Mock LLM expected define_metric to return metric_id, got: ${String(toolMessages[1].content).slice(0, 400)}`,
-      );
-      writeSse(res, [
-        {
-          choices: [
-            {
-              delta: {
-                tool_calls: [
-                  {
-                    index: 0,
                     id: "call_show",
                     function: {
                       name: "query",
-                      arguments: JSON.stringify({
-                        metrics: [definitionResult.metric_id],
-                        limit: 5,
-                        compare_to: "mom",
-                      }),
+                      arguments: JSON.stringify({ recipe, limit: 5, compare_to: "mom" }),
                     },
                   },
                 ],
@@ -201,6 +170,8 @@ async function startMockOpenAiServer() {
       return;
     }
 
+    const analyzed = JSON.parse(String(toolMessages[1].content ?? "{}"));
+    assert.equal(analyzed.evidence_id, "E1", JSON.stringify(analyzed).slice(0, 400));
     writeSse(res, [
       { choices: [{ delta: { content: agentAnswerText.slice(0, 14) }, finish_reason: null }] },
       { choices: [{ delta: { content: agentAnswerText.slice(14) }, finish_reason: "stop" }] },
@@ -366,6 +337,21 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
   await readyCard(stage).locator('section[data-comparison="mom"]').waitFor();
   assert.equal(new URL(page.url()).searchParams.get("session"), answeredSession);
   await chat.getByText(agentAnswerText).waitFor();
+
+  // Nobody has named the assistant's recipe yet: its user does so by saving the card as a view.
+  assert.equal(await button(stage, "沉淀为官方指标").count(), 0);
+  await button(stage, "存为视图").click();
+  const saveDialog = page.getByRole("dialog", { name: "存为视图" });
+  await saveDialog.getByLabel("视图名称").fill(derivedCardTitle);
+  await button(saveDialog, "保存视图").click();
+  await saveDialog.waitFor({ state: "hidden" });
+  await page.goto("/units?tab=artifacts");
+  await button(
+    page.getByRole("row").filter({ hasText: derivedCardTitle }),
+    derivedCardTitle,
+  ).click();
+  await page.waitForURL((url) => url.pathname === "/studio" && url.searchParams.has("artifact"));
+  await readyCard(stage).getByRole("heading", { name: derivedCardTitle }).waitFor();
 
   // Admin crystallizes the derived card into an official certified metric: AI assist closes the modal cleanly,
   // and publishing waits for an explicit business identifier.

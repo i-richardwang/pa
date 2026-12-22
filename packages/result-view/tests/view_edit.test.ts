@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type {
-  CrystalBoxPayload,
-  CrystalDimensionOption,
-  ScalarType,
-  ViewFilter,
-} from "@pa/kernel/protocol";
 import {
   activeGroupBy,
+  type CrystalBoxPayload,
+  type CrystalDimensionOption,
+  regroupable,
+  type ScalarType,
+  type ViewFilter,
+} from "@pa/kernel/protocol";
+import {
   buildFilter,
   columnTitle,
   drillPatch,
@@ -23,7 +24,6 @@ import {
   parseFilterValue,
   parseFilterValues,
   parseLimit,
-  regroupable,
   sortable,
   upsertViewFilter,
 } from "../src/view_edit.ts";

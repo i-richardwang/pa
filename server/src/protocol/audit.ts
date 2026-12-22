@@ -69,6 +69,10 @@ export interface AuditLogEntry {
   action: string;
   /** Surface the action arrived through; absent for entries recorded before channels existed. */
   channel?: "mcp" | "agent" | "web";
+  /** Set when the host made the call itself rather than a model or a user. */
+  source?: "host_grounding";
+  /** The agent proposal the action carried out once the user confirmed it. */
+  proposal_id?: string;
   /** The board or view the action changed. */
   target_id?: string;
   run_id?: string;

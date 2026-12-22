@@ -208,6 +208,7 @@ export function turnsFromSession(session: AgentSessionView): ChatTurn[] {
             ...(card.stale_publication && { stale_publication: true }),
           },
     ),
+    ...(turn.error && { error: turn.error.message }),
     redacted: Boolean(turn.redacted),
   }));
 }

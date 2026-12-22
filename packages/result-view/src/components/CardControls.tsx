@@ -1,8 +1,8 @@
-import { agentHandoff, type CrystalBoxPayload } from "@pa/kernel/protocol";
+import { agentHandoff, type CrystalBoxPayload, regroupable } from "@pa/kernel/protocol";
 import { ArrowLeft, Calendar, Info, Sparkles } from "lucide-react";
 import type { CardHost } from "../card_host.ts";
 import { clockValue } from "../compiler/crystal_live.ts";
-import { orgDrillBack, regroupable, sortable } from "../view_edit.ts";
+import { orgDrillBack, sortable } from "../view_edit.ts";
 import { ActionButton } from "./ActionButton.tsx";
 import { pill, pillButton } from "./control_kit.tsx";
 import { ClockControl } from "./controls/ClockControl.tsx";

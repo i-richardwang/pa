@@ -34,6 +34,15 @@ export const boardInput = z
     message: "add_tile 须指定至少一个瓦片",
   });
 
+/** A board request that names everything its action needs. */
+export function boardChange(raw: unknown) {
+  const input = boardInput.parse(raw);
+  if (input.action !== "create" && !input.board_id)
+    throw kernelErrors.validation("须指定 board_id");
+  if (input.action === "create" && !input.title) throw kernelErrors.validation("须指定看板标题");
+  return input;
+}
+
 export async function manageBoard(
   kernel: KernelService,
   p: Principal,
@@ -41,12 +50,10 @@ export async function manageBoard(
   raw: unknown,
   envelope: ExecutionEnvelope = {},
 ) {
-  const input = boardInput.parse(raw);
+  const input = boardChange(raw);
   const { action, board_id: id, title, description } = input;
-  if (action !== "create" && !id) throw kernelErrors.validation("须指定 board_id");
   if (action === "archive") return boards.archive(p, id!, envelope);
   if (action === "freeze_report") return boards.freezeAsReport(p, id!, envelope);
-  if (action === "create" && !title) throw kernelErrors.validation("须指定看板标题");
   const entry = action === "create" ? { action: "board_create" } : { action: "board_update" };
   return kernel.audit.audited(p, envelope, { ...entry, target_id: id }, async () => {
     const board = action === "add_tile" ? await boards.get(p, id!) : undefined;

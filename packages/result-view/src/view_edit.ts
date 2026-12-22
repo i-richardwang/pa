@@ -1,4 +1,5 @@
 import {
+  activeGroupBy,
   type CrystalBoxPayload,
   type CrystalDimensionOption,
   describeFilter,
@@ -7,6 +8,7 @@ import {
   isValidIsoDate,
   type KernelOrgDirectoryView,
   type OutputColumn,
+  regroupable,
   type Scalar,
   type ScalarType,
   type ScopedOrgScope,
@@ -16,25 +18,6 @@ import {
 import type { CardHost, ViewEditPatch } from "./card_host.ts";
 
 type Dimensions = readonly CrystalDimensionOption[] | undefined;
-
-/** Grouping columns a card ran with: its view's, or a certified metric's dimensions parameter. */
-export function activeGroupBy(payload: CrystalBoxPayload): string[] {
-  if (payload.view_spec.group_by !== undefined) return [...payload.view_spec.group_by];
-  const param = payload.param_defs.find((p) => p.type === "dimensions");
-  const raw = param && (payload.params[param.name] ?? param.default);
-  if (Array.isArray(raw)) return raw.filter((v): v is string => typeof v === "string");
-  return payload.columns.filter((c) => c.role === "dimension").map((c) => c.key);
-}
-
-/**
- * Whether the card's grouping can be edited. A single metric takes another grouping only through
- * its dimensions parameter; without one its grouping is part of its definition.
- */
-export function regroupable(payload: CrystalBoxPayload): boolean {
-  return (
-    payload.view_spec.metrics.length > 1 || payload.param_defs.some((p) => p.type === "dimensions")
-  );
-}
 
 export function columnTitle(
   key: string,

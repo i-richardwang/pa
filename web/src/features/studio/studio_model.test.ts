@@ -279,4 +279,35 @@ describe("studio_model", () => {
       },
     ]);
   });
+
+  test("turnsFromSession 带上失败轮次的原因", () => {
+    const session: AgentSessionView = {
+      id: "s1",
+      title: "历史对话",
+      created_at: "2026-12-22T00:00:00Z",
+      updated_at: "2026-12-22T00:00:00Z",
+      turns: [
+        {
+          id: 2,
+          role: "assistant",
+          content: "",
+          status: "failed",
+          error: { code: "INTERRUPTED", message: "服务重启或连接异常导致任务中断" },
+          created_at: "2026-12-22T00:00:01Z",
+          cards: [],
+        },
+      ],
+    };
+    expect(turnsFromSession(session)).toEqual([
+      {
+        key: "turn-2",
+        role: "assistant",
+        text: "",
+        tools: [],
+        cards: [],
+        error: "服务重启或连接异常导致任务中断",
+        redacted: false,
+      },
+    ]);
+  });
 });

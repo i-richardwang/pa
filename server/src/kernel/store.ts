@@ -10,7 +10,7 @@ import {
 } from "@pa/kernel";
 import { canonical } from "@pa/kernel/protocol";
 import { z } from "zod";
-import type { AuditChannel } from "../platform/audit.ts";
+import type { AuditChannel, AuditSource } from "../platform/audit.ts";
 import type { Principal } from "../platform/principal.ts";
 import type { ClockPin, LogicPin, VintagePin } from "../protocol/artifacts.ts";
 import type {
@@ -39,6 +39,8 @@ export interface KernelAuditEntry {
   user_id: string;
   action: string;
   channel?: AuditChannel;
+  source?: AuditSource;
+  proposal_id?: string;
   /** The board or view an action changed. */
   target_id?: string;
   run_id?: string;
@@ -85,6 +87,8 @@ const auditEntry = (r: Row): AuditLogEntry => ({
   user_id: String(r.user_id),
   action: String(r.action),
   ...(text(r.channel) && { channel: text(r.channel) as AuditChannel }),
+  ...(text(r.source) && { source: text(r.source) as AuditSource }),
+  ...(text(r.proposal_id) && { proposal_id: text(r.proposal_id) }),
   ...(text(r.target_id) && { target_id: text(r.target_id) }),
   ...(text(r.run_id) && { run_id: text(r.run_id) }),
   ...(text(r.unit_id) && { unit_id: text(r.unit_id), unit_version: text(r.unit_version) }),
@@ -548,12 +552,14 @@ export class KernelStore {
   audit(entry: KernelAuditEntry): void {
     this.db
       .prepare(
-        "INSERT INTO kernel_audit_log(user_id, action, channel, target_id, run_id, unit_id, unit_version, publication_version, sensitivity_tags_json, suppressed_cell_count, censored_count, row_count, outcome, error_code, duration_ms, request_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO kernel_audit_log(user_id, action, channel, source, proposal_id, target_id, run_id, unit_id, unit_version, publication_version, sensitivity_tags_json, suppressed_cell_count, censored_count, row_count, outcome, error_code, duration_ms, request_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         entry.user_id,
         entry.action,
         entry.channel ?? null,
+        entry.source ?? null,
+        entry.proposal_id ?? null,
         entry.target_id ?? null,
         entry.run_id ?? null,
         entry.unit_id ?? null,

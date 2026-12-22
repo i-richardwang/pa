@@ -13,8 +13,8 @@ const requireSession = createMiddleware().server(
     if (
       handlerType === "serverFn" ||
       // Protocol routes authenticate themselves and answer with JSON or JSON-RPC envelopes.
-      ["/healthz", "/readyz", "/login", "/mcp", "/api/agent/stream"].includes(pathname) ||
-      ["/.well-known/", "/api/auth/"].some((prefix) => pathname.startsWith(prefix))
+      ["/healthz", "/readyz", "/login", "/mcp"].includes(pathname) ||
+      ["/.well-known/", "/api/auth/", "/api/agent/"].some((prefix) => pathname.startsWith(prefix))
     )
       return next();
     const runtime = await getSharedRuntime();
