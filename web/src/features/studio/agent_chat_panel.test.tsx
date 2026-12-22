@@ -1,11 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { dirname, resolve } from "node:path";
-import type {
-  AgentEvent,
-  AgentSessionRecord,
-  AgentSessionView,
-  CrystalBoxPayload,
-} from "@pa/kernel/protocol";
+import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { AgentEvent, AgentSessionRecord, AgentSessionView } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
 import * as React from "react";
@@ -583,6 +579,93 @@ describe("AgentChatPanel 隐藏历史回复与会话切换隔离", () => {
     });
     expect(await failed.findByText(/上游模型不可用/)).toBeTruthy();
     expect(draftOf(failed)).toBe("本月离职率是多少");
+  });
+
+  /** A conversation with one recorded exchange, ready to send `question` as its second. */
+  async function secondQuestion(question: string) {
+    sessionsList = [];
+    sessionDetails = {};
+    streamImpl = async (_request, opts) => {
+      opts.onEvent({ type: "session", session_id: "s_kept", title: "新对话" });
+      opts.onEvent({ type: "text_delta", delta: "第一问的回答" });
+      opts.onEvent({ type: "done", session_id: "s_kept", run_ids: [] });
+    };
+    const view = renderPanel("第一问");
+    rtl.fireEvent.click(view.getByRole("button", { name: "发送" }));
+    expect(await view.findByText("第一问的回答")).toBeTruthy();
+    await view.findByRole("button", { name: "发送" });
+    rtl.fireEvent.change(view.getByLabelText("向 AI 助手提问"), { target: { value: question } });
+    return {
+      view,
+      send: () =>
+        rtl.act(async () => {
+          rtl.fireEvent.click(view.getByRole("button", { name: "发送" }));
+        }),
+      /** The question as a transcript bubble; the input holding it as a draft is not one. */
+      bubble: () => view.queryByText(question, { ignore: "textarea" }),
+    };
+  }
+
+  test("服务端记下问题之前请求失败或返回错误：撤回未记录的一问一答，问题交还输入框", async () => {
+    for (const fail of [
+      () => Promise.reject(new Error("上游模型不可用")),
+      async (onEvent: (event: AgentEvent) => void) =>
+        onEvent({ type: "error", code: "MODEL_ERROR", message: "上游模型不可用" }),
+    ]) {
+      const { view, send, bubble } = await secondQuestion("第二问");
+      streamImpl = (_request, opts) => fail(opts.onEvent);
+      await send();
+      expect((await view.findByRole("alert")).textContent).toBe("上游模型不可用");
+      expect(bubble()).toBeNull();
+      expect(draftOf(view)).toBe("第二问");
+      expect(view.getByText("第一问", { ignore: "textarea" })).toBeTruthy();
+      expect(view.getByText("第一问的回答")).toBeTruthy();
+      view.unmount();
+    }
+  });
+
+  test("服务端记下问题之前停止生成：撤回未记录的一问一答，问题交还输入框且不报错", async () => {
+    const { view, send, bubble } = await secondQuestion("第二问");
+    streamImpl = (_request, opts) =>
+      new Promise<void>((_resolve, reject) => {
+        opts.signal?.addEventListener("abort", () =>
+          reject(new DOMException("The operation was aborted.", "AbortError")),
+        );
+      });
+    await send();
+    expect(bubble()).toBeTruthy();
+    await rtl.act(async () => {
+      rtl.fireEvent.click(view.getByRole("button", { name: "停止生成" }));
+    });
+    expect(await view.findByRole("button", { name: "发送" })).toBeTruthy();
+    expect(bubble()).toBeNull();
+    expect(draftOf(view)).toBe("第二问");
+    expect(view.getByText("第一问的回答")).toBeTruthy();
+    expect(view.queryByRole("alert")).toBeNull();
+  });
+
+  test("服务端记下问题之后出错：对话原样保留并附上错误，问题不再回到输入框", async () => {
+    for (const [fail, message] of [
+      [
+        async (onEvent: (event: AgentEvent) => void) =>
+          onEvent({ type: "error", code: "MODEL_ERROR", message: "模型超时" }),
+        "模型超时",
+      ],
+      [() => Promise.reject(new Error("连接已中断")), "连接已中断"],
+    ] as const) {
+      const { view, send, bubble } = await secondQuestion("第二问");
+      streamImpl = async (_request, opts) => {
+        opts.onEvent({ type: "session", session_id: "s_kept", title: "新对话" });
+        opts.onEvent({ type: "text_delta", delta: "已生成的半句" });
+        await fail(opts.onEvent);
+      };
+      await send();
+      expect((await view.findByRole("alert")).textContent).toBe(message);
+      expect(bubble()).toBeTruthy();
+      expect(view.getByText("已生成的半句")).toBeTruthy();
+      expect(draftOf(view)).toBe("");
+      view.unmount();
+    }
   });
 
   test("流式输出只在读者停在底部时跟随滚动：上翻后不再抢滚动，回到底部或再次发送后恢复", async () => {

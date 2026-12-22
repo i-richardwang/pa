@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import type { DuckDBInstance } from "@duckdb/node-api";
-import type { KernelOrgDirectoryView, LiveGovernanceInfo } from "@pa/kernel/protocol";
+import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
 import type { Principal } from "../platform/principal.ts";
 import { resolveInside } from "../platform/resolve_inside.ts";
+import type { LiveGovernanceInfo } from "../protocol/workspace.ts";
 import {
   type KernelPackage,
   loadPublication,

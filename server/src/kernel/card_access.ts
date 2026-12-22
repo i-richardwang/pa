@@ -4,25 +4,17 @@ import {
   suppressionSubsumes,
   typeCheck,
 } from "@pa/kernel";
-import type { OrgScope, ScopedOrgScope } from "@pa/kernel/protocol";
+import type { OrgScope } from "@pa/kernel/protocol";
 import { validateOrgSelection } from "../platform/governance.ts";
 import { narrowPrincipal, type Principal } from "../platform/principal.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
 import type { PublicationManager } from "./publication_manager.ts";
-import type { KernelRunRecord, RunGovernanceSnapshot } from "./records.ts";
+import { type KernelRunRecord, savedOrgFilters } from "./records.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
 import { policyForViewer, viewerCovers, viewerSubsumes } from "./viewer_adapter.ts";
 import { digestCurrent } from "./views.ts";
-
-/** The viewport org filters a run executed under, in the order they were applied. */
-export function savedOrgFilters(governance?: RunGovernanceSnapshot): ScopedOrgScope[] {
-  return [
-    ...(governance?.org_filter ? [governance.org_filter] : []),
-    ...(governance?.org_filters ?? []),
-  ];
-}
 
 const REVOKED = "当前账号权限或治理政策已变更，请重新运行分析";
 

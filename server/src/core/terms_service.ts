@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { EntityIdSchema } from "@pa/kernel/protocol";
+import type { z } from "zod";
 import {
-  EntityIdSchema,
-  TermInputSchema,
-  TermUpdateInputSchema,
   type BusinessTerm,
   type TermInput,
-} from "@pa/kernel/protocol";
-import type { z } from "zod";
+  TermInputSchema,
+  TermUpdateInputSchema,
+} from "../protocol/terms.ts";
 import { adminOnly } from "./contracts.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../platform/errors.ts";
 import type { GovernanceDirectory } from "../platform/governance.ts";

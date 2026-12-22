@@ -1,6 +1,6 @@
-import type { TileLayout } from "@pa/kernel";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
+import type { TileLayout } from "../protocol/boards.ts";
 import type { boardUpdateInput, KernelBoardService } from "./boards.ts";
 import { kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";

@@ -17,22 +17,12 @@ export type ClockSpec =
 type TrailingClock = { kind: "trailing"; count: number; unit: "month" | "year" };
 type ParsedClockShorthand = { kind: "clock"; clock: ClockSpec } | TrailingClock;
 
-export interface SavedArtifactSpec {
-  id: string;
-  title: string;
-  /** `logic_digest`: `logicDigest` of the pinned unit's closure when the artifact was saved. */
-  logic_pin:
-    | { mode: "follow"; unit_id: string }
-    | { mode: "pinned"; unit_id: string; version: string; logic_digest?: string };
-  vintage_pin: { mode: "latest" } | { mode: "pinned"; vintage: string };
-  clock_pin:
-    | {
-        mode: "relative";
-        spec: { kind: "latest" } | TrailingClock;
-      }
-    | { mode: "fixed"; spec: ClockSpec };
-  params: Record<string, unknown>;
-}
+/** A clock that moves with the data. */
+export type RelativeClockSpec = { kind: "latest" } | TrailingClock;
+/** How a saved view keeps its clock: moving with the data, or fixed. */
+export type ClockBinding =
+  | { mode: "relative"; spec: RelativeClockSpec }
+  | { mode: "fixed"; spec: ClockSpec };
 
 export const IsoDateSchema = z
   .string()

@@ -1,5 +1,5 @@
 import { LoadingMark } from "@pa/result-view";
-import type { BusinessTerm } from "@pa/kernel/protocol";
+import type { BusinessTerm } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { ArchiveIcon, PencilIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
 import { type ReactElement, useMemo, useState } from "react";

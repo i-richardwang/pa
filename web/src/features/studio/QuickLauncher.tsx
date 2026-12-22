@@ -1,4 +1,4 @@
-import type { ArtifactView, WorkspaceUnit } from "@pa/kernel/protocol";
+import type { ArtifactView, WorkspaceUnit } from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -69,6 +69,7 @@ export function QuickLauncher({
   onRunView: (viewId: string) => void;
   onComposeMetrics: (unitIds: string[]) => void;
   onRunArtifact: (artifactId: string) => void;
+  /** The entry being opened; choosing any other one takes its place. */
   runningId: string | null;
 }): ReactElement {
   const officialViews = useQuery(officialViewsQueryOptions);
@@ -120,7 +121,6 @@ export function QuickLauncher({
 
   const error =
     errorText(officialViews.error) ?? errorText(units.error) ?? errorText(artifacts.error);
-  const busy = runningId !== null;
 
   function toggleMetric(id: string): void {
     setSelectedMetrics((prev) =>
@@ -133,7 +133,7 @@ export function QuickLauncher({
   }
 
   function handleCompose(): void {
-    if (selectedMetrics.length === 0 || busy) return;
+    if (selectedMetrics.length === 0) return;
     if (selectedMetrics.length === 1) {
       onRun(selectedMetrics[0]!);
     } else {
@@ -205,7 +205,7 @@ export function QuickLauncher({
               {visibleViews.map((view) => (
                 <button
                   className="group flex w-full cursor-pointer flex-col gap-1 rounded-lg border border-trans-10 px-2.5 py-2 text-left transition-colors hover:bg-trans-5 disabled:opacity-60 pa-focus"
-                  disabled={busy}
+                  disabled={runningId === view.id}
                   key={view.id}
                   onClick={() => onRunView(view.id)}
                   type="button"
@@ -280,13 +280,12 @@ export function QuickLauncher({
                           <Checkbox
                             aria-label={`勾选组合指标 ${unit.title}`}
                             checked={checked}
-                            disabled={busy}
                             onCheckedChange={() => toggleMetric(unit.id)}
                           />
                         </div>
                         <button
                           className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-left disabled:opacity-60 pa-focus"
-                          disabled={busy}
+                          disabled={runningId === unit.id}
                           onClick={() => onRun(unit.id)}
                           type="button"
                         >
@@ -327,7 +326,7 @@ export function QuickLauncher({
                 return (
                   <button
                     className="group flex w-full cursor-pointer flex-col gap-1 rounded-md px-2.5 py-2 text-left hover:bg-trans-5 disabled:opacity-60 pa-focus"
-                    disabled={busy}
+                    disabled={runningId === artifact.id}
                     key={artifact.id}
                     onClick={() => onRunArtifact(artifact.id)}
                     type="button"
@@ -382,7 +381,12 @@ export function QuickLauncher({
             <Button onClick={() => setSelectedMetrics([])} size="xs" variant="tertiary">
               清空
             </Button>
-            <Button disabled={busy} onClick={handleCompose} size="xs" variant="primary">
+            <Button
+              disabled={runningId === "compose"}
+              onClick={handleCompose}
+              size="xs"
+              variant="primary"
+            >
               <LayersIcon aria-hidden="true" />
               {selectedMetrics.length === 1
                 ? "查看指标"

@@ -1,28 +1,28 @@
 import { randomUUID } from "node:crypto";
-import {
-  type ArtifactDrift,
-  type ClockPin,
-  type ClockSpec,
-  type ArtifactView,
-  type BoardBatchUpgrade,
-  type BoardPreset,
-  type BoardSummary,
-  type BoardTileView,
-  type BoardView,
-  type BoardVisibility,
-  type CrystalBoxPayload,
-  isArtifactFullyLocked,
-  OrgScopeSchema,
-  type ResolvedPins,
-  type TileDriftComparison,
-  type TileLayout,
-  type TileRun,
-  type TileUpgrade,
-} from "@pa/kernel/protocol";
+import { type ClockSpec, type CrystalBoxPayload, OrgScopeSchema } from "@pa/kernel/protocol";
 import { pointToDate, pointToStartDate, shiftDate } from "@pa/kernel";
 import { z } from "zod";
 import { PlatformError } from "../platform/errors.ts";
 import type { Principal } from "../platform/principal.ts";
+import {
+  type ArtifactDrift,
+  type ArtifactView,
+  type ClockPin,
+  isArtifactFullyLocked,
+  type ResolvedPins,
+} from "../protocol/artifacts.ts";
+import type {
+  BoardBatchUpgrade,
+  BoardPreset,
+  BoardSummary,
+  BoardTileView,
+  BoardView,
+  BoardVisibility,
+  TileDriftComparison,
+  TileLayout,
+  TileRun,
+  TileUpgrade,
+} from "../protocol/boards.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { requestedId } from "./audit_service.ts";
 import type { OpenCard } from "./card_access.ts";

@@ -1,4 +1,4 @@
-import type { WorkspaceSource } from "@pa/kernel/protocol";
+import type { WorkspaceSource } from "@pa/server/console-protocol";
 
 /** Human-readable Chinese title of a source ID from workspace metadata. */
 export function resolveSourceTitle(sourceId: string, sources: readonly WorkspaceSource[]): string {

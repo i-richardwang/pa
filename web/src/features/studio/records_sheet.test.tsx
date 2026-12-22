@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { dirname } from "node:path";
-import type { CrystalBoxPayload, DrilldownPage } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { DrilldownPage } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
 import * as React from "react";

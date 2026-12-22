@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { ArtifactView } from "@pa/kernel/protocol";
+import type { ArtifactView } from "@pa/server/console-protocol";
 import {
   artifactHasDrift,
   artifactLogicLabel,

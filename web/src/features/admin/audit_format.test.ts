@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { AuditLogEntry } from "@pa/kernel/protocol";
+import type { AuditLogEntry } from "@pa/server/console-protocol";
 import { auditActionLabel, auditCsvRows, auditError } from "./audit_format";
 
 const entry = (extra: Partial<AuditLogEntry>): AuditLogEntry => ({

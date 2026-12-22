@@ -24,6 +24,10 @@
 
 一张结果卡的展示、另存、重跑、下钻、取值、对比与导出都先经 [CardAccess](../server/src/kernel/card_access.ts) 打开。它按当前账号权限与治理政策重新判定这次运行，不通过即统一拒绝。
 
-内核源码分为两个目录。[protocol](../packages/kernel/src/protocol) 是线上合同，只依赖自身与 zod，浏览器经 `@pa/kernel/protocol` 使用。[engine](../packages/kernel/src/engine) 承载类型检查、编译、执行与治理，DuckDB、文件系统和 SQLite 留在服务端。线上的 `ViewSpec` 描述一次视图请求，引擎内的 `ViewDefinition` 是语义包声明并经校验的视图。
+内核源码分为两个目录。[protocol](../packages/kernel/src/protocol) 是语义与结果卡的线上合同，只依赖自身与 zod，浏览器经 `@pa/kernel/protocol` 使用。[engine](../packages/kernel/src/engine) 承载类型检查、编译、执行与治理，DuckDB、文件系统和 SQLite 留在服务端。线上的 `ViewSpec` 描述一次视图请求，引擎内的 `ViewDefinition` 是语义包声明并经校验的视图。
+
+控制台自己的合同（账号、术语、审计、看板、已存视图、工作区与对话）在 [server/src/protocol](../server/src/protocol)，经 `@pa/server/console-protocol` 使用，只依赖自身、zod 与内核协议。结果卡包和 MCP App 不引用它，因此单文件卡片不携带控制台代码。
+
+一张结果卡以 `payload.org_scope` 说明自己在哪个组织范围内计算，由服务端按实际执行的范围写入。控制台、看板与 MCP App 都只读取这一处。
 
 [MCP 工具注册表](../server/src/kernel/tools.ts) 也是 AI 对话的模型工具来源。模型可用声明式查询与个人指标定义。仅已打开的 MCP App 能凭令牌发起卡片动作。实名投影限定于控制台单元格下钻，所列记录与单元格计入的记录一致，并按当前隐私保护阈值重新判定，禁止进入对话、模型、已存视图及导出。

@@ -1,4 +1,3 @@
-import { authErrorMessage, authStatusMessage, type AppErrorPayload } from "@pa/kernel/protocol";
 import { KernelError } from "@pa/kernel";
 import { APIError } from "better-auth";
 import { z } from "zod";
@@ -6,6 +5,8 @@ import { KernelRequestError } from "../kernel/errors.ts";
 import { isAbort } from "../kernel/execution.ts";
 import { codeOfStatus, ForbiddenError, PlatformError } from "../platform/errors.ts";
 import type { Principal } from "../platform/principal.ts";
+import { authErrorMessage, authStatusMessage } from "../protocol/auth_errors.ts";
+import type { AppErrorPayload } from "../protocol/errors.ts";
 
 export function adminOnly(p: Principal) {
   if (p.role !== "admin") throw new ForbiddenError();

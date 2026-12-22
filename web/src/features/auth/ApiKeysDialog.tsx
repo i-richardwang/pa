@@ -1,4 +1,4 @@
-import type { ApiKey } from "@pa/kernel/protocol";
+import type { ApiKey } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRightIcon, KeyRoundIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { type FormEvent, type ReactElement, useId, useState } from "react";

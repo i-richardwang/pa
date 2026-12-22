@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { configureProtocolLocale } from "@pa/kernel/protocol";
 import { createOpenAiCompatibleProvider, KernelAgentService } from "./agent/index.ts";
 import { readConfig, type Config } from "./config.ts";
 import { type Accounts, createAuthentication, openAuth } from "./core/auth.ts";
@@ -16,6 +17,7 @@ import { openSqlite } from "./storage/sqlite.ts";
  * validated by the kernel's live governance.
  */
 export async function openRuntime(config: Config = readConfig()) {
+  configureProtocolLocale();
   const db = await openSqlite(join(config.serverDataDir, "app.db"));
   let kernel: KernelService | undefined, accounts: Accounts | undefined;
   async function close() {

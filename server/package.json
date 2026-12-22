@@ -34,6 +34,11 @@
       "bun": "./src/interfaces/protocol_handlers.ts",
       "default": "./dist/interfaces/protocol_handlers.js"
     },
+    "./console-protocol": {
+      "types": "./src/protocol/index.ts",
+      "bun": "./src/protocol/index.ts",
+      "default": "./dist/protocol/index.js"
+    },
     "./services": {
       "types": "./src/core/services.ts",
       "bun": "./src/core/services.ts",

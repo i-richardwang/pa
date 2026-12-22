@@ -8,18 +8,23 @@ import {
   resolveArtifactClock,
   typeCheck,
   type AnalysisUnit,
-  type ArtifactDriftReport,
   type Catalog,
+  type ClockBinding,
   type ClockSpec,
   type ComposedView,
   type GovernancePolicy,
-  type SavedArtifactSpec,
   type UnitRegistry,
   type ViewerContext,
   type ViewDefinition,
   type ViewSpec,
 } from "@pa/kernel";
-import type { ArtifactDrift, LogicPin, MetricPin, OfficialViewSummary } from "@pa/kernel/protocol";
+import type {
+  ArtifactDrift,
+  ArtifactDriftReport,
+  LogicPin,
+  MetricPin,
+} from "../protocol/artifacts.ts";
+import type { OfficialViewSummary } from "../protocol/workspace.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
 import type { KernelArtifactRecord, QuarantinedUnit } from "./records.ts";
 import { unitVisibleToViewer } from "./viewer_adapter.ts";
@@ -188,12 +193,16 @@ export function digestCurrent(
     recorded === executionDigest(u, registry, catalog, view);
   if (accepted(unit)) return true;
   const [ref] = view.metrics;
-  if (view.metrics.length !== 1 || ref!.as) return false;
+  if (view.metrics.length !== 1 || ref!.as || ref!.measures) return false;
   const plain = !view.filters?.length && !view.sort?.length && view.limit === undefined;
   try {
     const recordedAs = plain
       ? registry.resolve(ref!.unit_id, ref!.version)
-      : composeView({ view, registry, catalog, primary_only: true }).unit;
+      : composeView({
+          view: { ...view, metrics: [{ ...ref!, measures: "primary" }] },
+          registry,
+          catalog,
+        }).unit;
     return !!recordedAs && accepted(recordedAs);
   } catch (error) {
     if (error instanceof KernelError) return false;
@@ -233,7 +242,7 @@ export function viewLogic(
 export function viewDrift(
   ctx: ViewContext,
   artifact: KernelArtifactRecord,
-  clockPin: SavedArtifactSpec["clock_pin"],
+  clockPin: ClockBinding,
 ): ArtifactDriftReport {
   const {
     registry,

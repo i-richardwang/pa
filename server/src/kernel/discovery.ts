@@ -6,9 +6,8 @@ import {
   safeSliceDimensions,
   typeCheck,
   type UnitRegistry,
-  type WorkspaceSource,
-  type WorkspaceUnit,
 } from "@pa/kernel";
+import type { WorkspaceSource, WorkspaceUnit } from "../protocol/workspace.ts";
 import type { RequestContext } from "./request_context.ts";
 import { policyForViewer, unitVisibleToViewer } from "./viewer_adapter.ts";
 

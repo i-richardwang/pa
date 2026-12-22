@@ -11,20 +11,19 @@ import {
   type TrustBadge,
   type ViewerContext,
 } from "@pa/kernel";
-import {
-  type AuditCounts,
-  type AuditLogEntry,
-  canonical,
-  type ClockPin,
-  type KernelAuditOverview,
-  type LogicPin,
-  type VintagePin,
-} from "@pa/kernel/protocol";
+import { canonical } from "@pa/kernel/protocol";
 import type { AuditChannel } from "../platform/audit.ts";
 import type { Principal } from "../platform/principal.ts";
+import type { ClockPin, LogicPin, MetricPin, VintagePin } from "../protocol/artifacts.ts";
+import type { AuditCounts, AuditLogEntry, KernelAuditOverview } from "../protocol/audit.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { kernelErrors } from "./errors.ts";
-import type { KernelArtifactRecord, KernelRunRecord, RunGovernanceSnapshot } from "./records.ts";
+import {
+  type KernelArtifactRecord,
+  type KernelRunRecord,
+  type RunGovernanceSnapshot,
+  savedOrgFilters,
+} from "./records.ts";
 import { recordedViewer } from "./viewer_adapter.ts";
 import { metricView } from "./views.ts";
 
@@ -118,32 +117,42 @@ function storedView(row: Row): ViewSpec | undefined {
   return view;
 }
 
+/** Pins written before views pinned each of their metrics name the logic as a whole. */
+type StoredLogicPin = Omit<LogicPin, "metrics"> & Partial<Pick<LogicPin, "metrics">>;
+const recordedMetrics = (pin: StoredLogicPin, view: ViewSpec): MetricPin[] =>
+  view.metrics.map(({ unit_id, version = pin.unit_version }) => ({
+    unit_id,
+    version,
+    status: pin.unit_status,
+  }));
+
 function toArtifact(
   row: Row,
   unitParams: (id: string, version: string) => ParamDef[],
 ): KernelArtifactRecord {
   const id = String(row.id);
   const title = String(row.title);
-  const logic_pin = JSON.parse(String(row.logic_pin_json)) as LogicPin;
+  const pin = JSON.parse(String(row.logic_pin_json)) as StoredLogicPin;
+  const view_spec =
+    storedView(row) ??
+    metricView(
+      recordedViewId(id),
+      {
+        id: pin.unit_id,
+        version: pin.unit_version,
+        title,
+        params: unitParams(pin.unit_id, pin.unit_version),
+      },
+      pin.params,
+    );
   return {
     id,
-    view_spec:
-      storedView(row) ??
-      metricView(
-        recordedViewId(id),
-        {
-          id: logic_pin.unit_id,
-          version: logic_pin.unit_version,
-          title,
-          params: unitParams(logic_pin.unit_id, logic_pin.unit_version),
-        },
-        logic_pin.params,
-      ),
+    view_spec,
     owner_id: String(row.owner_id),
     title,
     ...(text(row.description) && { description: text(row.description) }),
     visibility: row.visibility === "shared" ? "shared" : "private",
-    logic_pin,
+    logic_pin: { ...pin, metrics: pin.metrics ?? recordedMetrics(pin, view_spec) },
     vintage_pin: JSON.parse(String(row.vintage_pin_json)) as VintagePin,
     clock_pin: JSON.parse(String(row.clock_pin_json)) as ClockPin,
     archived_at: text(row.archived_at) ?? null,
@@ -160,6 +169,11 @@ function decodeRun(row: Row): KernelRunRecord {
   const view_spec = storedView(row) ?? metricView(recordedViewId(id), unit, params, clock);
   const payload = JSON.parse(String(row.payload_json)) as CrystalBoxPayload;
   const viewer = row.viewer_json ? recordedViewer(String(row.viewer_json)) : undefined;
+  const governance = row.governance_json
+    ? (JSON.parse(String(row.governance_json)) as RunGovernanceSnapshot)
+    : undefined;
+  // Payloads stored before they named their organization scope recorded it in their governance.
+  const org_scope = payload.org_scope ?? savedOrgFilters(governance).at(-1);
   return {
     id,
     run_id: id,
@@ -170,11 +184,13 @@ function decodeRun(row: Row): KernelRunRecord {
     clock,
     params,
     publication_version: String(row.publication_version),
-    payload: { ...payload, view_spec: payload.view_spec ?? view_spec },
+    payload: {
+      ...payload,
+      view_spec: payload.view_spec ?? view_spec,
+      ...(org_scope && { org_scope }),
+    },
     ...(viewer && { viewer }),
-    ...(row.governance_json
-      ? { governance: JSON.parse(String(row.governance_json)) as RunGovernanceSnapshot }
-      : {}),
+    ...(governance && { governance }),
     created_at: String(row.created_at),
     expires_at: String(row.expires_at),
   };

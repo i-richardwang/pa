@@ -38,7 +38,7 @@ import {
 } from "@pa/kernel/protocol";
 import { activeOrgFilters, narrowPrincipal, type Principal } from "../platform/principal.ts";
 import { type Audited, type AuditService, rejected, requestedId } from "./audit_service.ts";
-import { type CardAccess, savedOrgFilters } from "./card_access.ts";
+import type { CardAccess } from "./card_access.ts";
 import { crystalCsv, csvFilename } from "./card_actions.ts";
 import {
   readable,
@@ -71,7 +71,7 @@ import {
   replayedComparison,
   viewDerivedDiff,
 } from "./query.ts";
-import type { KernelArtifactRecord } from "./records.ts";
+import { type KernelArtifactRecord, savedOrgFilters } from "./records.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
 import type { ViewService } from "./view_service.ts";
@@ -85,7 +85,7 @@ import {
 } from "./views.ts";
 
 /** Part of every run's identity: raise it when `CrystalBoxPayload` changes what a run stores. */
-const PAYLOAD_FORMAT_VERSION = 1;
+const PAYLOAD_FORMAT_VERSION = 2;
 
 function paramsFrom(raw: unknown): Record<string, unknown> | undefined {
   if (raw === undefined) return undefined;
@@ -252,14 +252,12 @@ export class QueryExecutionService {
     payload: CrystalBoxPayload,
   ): CardHostContext {
     const sources = visibleSources(ctx);
-    const scope = savedOrgFilters(this.store.findRun(principal, payload.run_id)?.governance).at(-1);
     return {
       ...cardContext(payload, sources),
       org_directory: ctx.pkg.orgDirectory.visibleDirectory(
         principal,
         new Set(sources.map((s) => s.id)),
       ),
-      ...(scope && { org_scope: scope }),
       available_metrics: [...visibleCertified(ctx), ...visiblePersonal(ctx)].map(
         ({ id, title }) => ({ id, title }),
       ),
@@ -435,6 +433,8 @@ export class QueryExecutionService {
       !ctx.historical && ctx.viewer.capabilities.pii_drilldown && canDrilldown(result.checked);
     const out = result.checked.output.type;
     const lineage = out.layer === "cohort" ? out.drill_source : undefined;
+    const filters = activeOrgFilters(principal);
+    const org_scope = filters.at(-1);
     const payload = CrystalBoxPayloadSchema.parse({
       run_id: runId,
       trust_badge: composed.trust_badge,
@@ -445,6 +445,7 @@ export class QueryExecutionService {
       title: view_spec.title,
       description: view_spec.description ?? shown.description,
       clock,
+      ...(org_scope && { org_scope }),
       publication_version: manifest.vintage,
       effective_watermarks: result.meta.effective_watermarks,
       columns: result.columns,
@@ -459,7 +460,6 @@ export class QueryExecutionService {
       can_drilldown: canDrill,
       ...(canDrill && lineage && { drilldown_dimensions: Object.keys(lineage.output_to_group) }),
     } satisfies CrystalBoxPayload);
-    const filters = activeOrgFilters(principal);
     const stored = this.store.insertRun({
       id: runId,
       content_key,

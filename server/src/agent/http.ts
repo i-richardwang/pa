@@ -1,4 +1,4 @@
-import type { AgentEvent } from "@pa/kernel/protocol";
+import type { AgentEvent } from "../protocol/agent.ts";
 
 /** One `text/event-stream` frame; the event name mirrors `type` for `EventSource` listeners. */
 export function formatSseEvent(event: AgentEvent): string {

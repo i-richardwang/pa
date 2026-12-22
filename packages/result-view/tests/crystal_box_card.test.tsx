@@ -972,8 +972,8 @@ test("组织范围：勾选组织与逐级展开的部门后显式应用，清�
 
   const scoped = render(
     <CrystalBoxCard
-      payload={pointCard}
-      host={{ ...host, orgScope: { kind: "scoped", organizations: ["Org A"] } }}
+      payload={{ ...pointCard, org_scope: { kind: "scoped", organizations: ["Org A"] } }}
+      host={host}
     />,
   );
   const narrowed = await openPill(scoped.container, "Org A", "选择组织范围");

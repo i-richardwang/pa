@@ -10,10 +10,11 @@ import {
   ParamTypeSchema,
   ScalarSchema,
   ViewFilterSchema,
+  ViewMetricRefSchema,
   ViewSpecSchema,
 } from "@pa/kernel";
-import type { ResolvedPins } from "@pa/kernel/protocol";
 import { z } from "zod";
+import type { ResolvedPins } from "../protocol/artifacts.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import type { ExecutionGateOptions } from "./execution.ts";
 import { isSyntheticViewId } from "./views.ts";
@@ -36,6 +37,7 @@ export const metricRefInput = z.union([
     version: z.string().min(1).optional(),
     as: ident.optional(),
     params: z.record(ident, z.unknown()).optional(),
+    measures: ViewMetricRefSchema.shape.measures,
   }),
 ]);
 export const queryFilterInput = z.strictObject({
@@ -49,16 +51,15 @@ export const queryFilterInput = z.strictObject({
 });
 /** One side of a comparison: the slice a query and its peer may each choose. */
 export const querySliceInput = z.strictObject({
-  clock: clockShorthandSchema
-    .optional()
-    .describe(
-      "latest、YYYY-MM、YYYY-MM-DD、YYYY-MM..YYYY-MM、last_N_months / last_N_years、时点数组或 ClockSpec",
-    ),
+  clock: clockShorthandSchema.optional(),
   metrics: z.array(metricRefInput).min(1).optional(),
   filters: z.array(queryFilterInput).optional(),
   org_scope: OrgScopeSchema.optional(),
 });
 export const queryInput = querySliceInput.extend({
+  clock: querySliceInput.shape.clock.describe(
+    "latest、YYYY-MM、YYYY-MM-DD、YYYY-MM..YYYY-MM、last_N_months / last_N_years、时点数组或 ClockSpec",
+  ),
   from: z.string().min(1).optional().describe("官方视图、已存视图或本人的 run_id"),
   pin_mode: z.enum(["pinned", "latest"]).optional(),
   group_by: ViewSpecSchema.shape.group_by,

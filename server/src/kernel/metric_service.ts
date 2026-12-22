@@ -14,9 +14,9 @@ import {
   unwrapJsonInput,
   verifyAssertions,
 } from "@pa/kernel";
-import type { CertifiedUnitView } from "@pa/kernel/protocol";
 import type { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
+import type { CertifiedUnitView } from "../protocol/workspace.ts";
 import { type Audited, type AuditService, rejected } from "./audit_service.ts";
 import {
   checkMetric,

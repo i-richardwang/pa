@@ -1,4 +1,5 @@
-import type { KernelOrgDirectoryView, PrincipalView, Role } from "@pa/kernel/protocol";
+import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
+import type { PrincipalView, Role } from "@pa/server/console-protocol";
 import { CheckIcon } from "lucide-react";
 import type { ReactElement } from "react";
 import {

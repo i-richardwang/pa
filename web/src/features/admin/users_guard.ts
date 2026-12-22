@@ -1,4 +1,5 @@
-import type { OrgScope, Role } from "@pa/kernel/protocol";
+import type { OrgScope } from "@pa/kernel/protocol";
+import type { Role } from "@pa/server/console-protocol";
 
 export type UserRole = Role;
 export type RoleFilterValue = "all" | UserRole;

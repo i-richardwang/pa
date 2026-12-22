@@ -4,9 +4,11 @@ import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "#/lib/cn";
 
-const SAFE_PROTOCOL = /^(?:https?:|mailto:)/i;
+const SAFE_PROTOCOL = /^(?:https?:\/\/|mailto:)/i;
 const EXTERNAL_HTTP = /^https?:\/\//i;
-const RELATIVE_URL = /^(?:\/(?!\/)|\.\/|\.\.\/|#|\?)/;
+const RELATIVE_URL = /^(?:\/|\.\/|\.\.\/|#|\?)/;
+// 浏览器把开头的 `//` 当作外部主机，反斜杠与正斜杠等价，并忽略其间的控制字符。
+const PROTOCOL_RELATIVE = /^[\\/]{2}/;
 
 function stripControlChars(input: string): string {
   let out = "";
@@ -18,15 +20,16 @@ function stripControlChars(input: string): string {
 }
 
 export function sanitizeMarkdownUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return "";
-  const normalized = stripControlChars(trimmed).replace(/\s+/g, "");
-  if (RELATIVE_URL.test(trimmed)) return trimmed;
+  const clean = stripControlChars(rawUrl).trim();
+  if (!clean) return "";
+  const normalized = clean.replace(/\s+/g, "");
+  if (PROTOCOL_RELATIVE.test(normalized)) return "";
+  if (RELATIVE_URL.test(clean)) return clean;
   const colon = normalized.indexOf(":");
-  if (colon === -1) return trimmed;
+  if (colon === -1) return clean;
   const firstSlash = normalized.search(/[/?#]/);
-  if (firstSlash !== -1 && firstSlash < colon) return trimmed;
-  return SAFE_PROTOCOL.test(normalized) ? trimmed : "";
+  if (firstSlash !== -1 && firstSlash < colon) return clean;
+  return SAFE_PROTOCOL.test(clean) ? clean : "";
 }
 
 const components: Components = {

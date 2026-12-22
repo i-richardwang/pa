@@ -6,7 +6,6 @@ import type {
   KernelOrgDirectoryView,
   OrgScope,
   Scalar,
-  ScopedOrgScope,
   ViewFilter,
   ViewMetricRef,
   ViewSpec,
@@ -49,8 +48,6 @@ export interface CardHost {
   listDimensionValues?: (column: string, signal: AbortSignal) => Promise<Scalar[]>;
   /** Organizations the viewer may narrow the card to. */
   orgDirectory?: KernelOrgDirectoryView;
-  /** The narrowing the card ran under. */
-  orgScope?: ScopedOrgScope;
   /** Metrics that can be added to the card. */
   availableMetrics?: readonly { id: string; title: string }[];
 

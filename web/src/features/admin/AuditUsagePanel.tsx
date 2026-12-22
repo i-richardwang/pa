@@ -2,7 +2,7 @@ import { encodeCsv } from "@pa/kernel/protocol";
 import { downloadText } from "#/lib/download";
 import { auditEntries, governanceQueryOptions } from "#/queries";
 import { toastManager } from "#/ui/index";
-import type { AuditCounts, KernelAuditOverview } from "@pa/kernel/protocol";
+import type { AuditCounts, KernelAuditOverview } from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { XIcon } from "lucide-react";

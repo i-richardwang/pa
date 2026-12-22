@@ -1,19 +1,19 @@
+import { EntityIdSchema } from "@pa/kernel/protocol";
 import {
   type AdminUser,
   AdminUsersListQuerySchema,
   type ApiKey,
   AuthorizationGrantSchema,
   type BusinessTerm,
-  type CreatedApiKey,
   CreateApiKeyInputSchema,
+  type CreatedApiKey,
   CreateUserInputSchema,
-  EntityIdSchema,
   type KernelAuditExport,
   type KernelAuditOverview,
   type LiveGovernanceInfo,
   TermInputSchema,
   TermUpdateInputSchema,
-} from "@pa/kernel/protocol";
+} from "@pa/server/console-protocol";
 import { auditExportInput, auditOverviewInput } from "@pa/server/kernel";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
@@ -22,7 +22,6 @@ import { byId, validate } from "./inputs";
 
 export type AuditOverviewQuery = z.input<typeof auditOverviewInput>;
 export type AuditExportQuery = z.input<typeof auditExportInput>;
-export type { GrantableSensitivity } from "@pa/kernel/protocol";
 
 // Users ------------------------------------------------------------------------------------------
 

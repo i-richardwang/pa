@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { AgentSessionRecord, AgentTurnRecord } from "@pa/kernel/protocol";
 
+import type { AgentSessionRecord, AgentTurnRecord } from "../protocol/agent.ts";
 import { transaction, type SqliteDatabase } from "../storage/sqlite.ts";
 
 type Row = Record<string, unknown>;

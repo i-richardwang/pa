@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { alignComparison, quantitiesCompatible } from "../src/protocol/comparison.ts";
-import { classifyPinIntent, pinsForIntent } from "../src/protocol/console.ts";
 import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
 import { compileMetricRevision } from "../src/engine/metric_revision.ts";
 import { composeView } from "../src/engine/view.ts";
@@ -508,18 +507,4 @@ test("律 5 · 修订字段遵守 3 × 3 × 16 继承真值表并拒绝零差异
     () => compileMetricRevision({ ...input, steps: [scan, aggregate] }, { ...env, parent }),
     failure("LIFECYCLE_INVALID"),
   );
-});
-
-test("律 6 · 每种信任标记的两种保存意图可逆", () => {
-  for (const badge of ["certified", "derived", "draft"] as const)
-    for (const intent of ["live", "snapshot"] as const) {
-      const pins = pinsForIntent(intent, badge);
-      assert.equal(classifyPinIntent(pins, badge), intent);
-      assert.deepEqual(
-        [pins.logic_mode, pins.vintage_mode, pins.clock_mode],
-        intent === "snapshot"
-          ? ["pinned", "pinned", "fixed"]
-          : [badge === "certified" ? "follow" : "pinned", "latest", "relative"],
-      );
-    }
 });

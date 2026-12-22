@@ -1,4 +1,4 @@
-import type { BoardSummary } from "@pa/kernel/protocol";
+import type { BoardSummary } from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {

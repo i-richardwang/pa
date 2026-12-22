@@ -1,9 +1,5 @@
-import type {
-  ArtifactDrift,
-  DiffSummary,
-  QueryComparison,
-  QueryComparisonDelta,
-} from "@pa/kernel/protocol";
+import type { DiffSummary, QueryComparison, QueryComparisonDelta } from "@pa/kernel/protocol";
+import type { ArtifactDrift } from "@pa/server/console-protocol";
 import { formatMeasureDelta, formatMeasureValue } from "@pa/result-view";
 import type { ReactElement } from "react";
 import {

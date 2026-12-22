@@ -2,16 +2,18 @@ import {
   agentHandoffPrompt,
   agentHandoff,
   OrgScopeSchema,
-  type AgentCard,
-  type AgentEvent,
-  type AgentSessionRecord,
-  type AgentSessionView,
-  type AgentTurnView,
   type CrystalBoxPayload,
 } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { KernelTool, KernelToolOutcome, KernelToolSurface } from "../kernel/tools.ts";
 import type { Principal } from "../platform/principal.ts";
+import type {
+  AgentCard,
+  AgentEvent,
+  AgentSessionRecord,
+  AgentSessionView,
+  AgentTurnView,
+} from "../protocol/agent.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import {
   AgentProviderError,

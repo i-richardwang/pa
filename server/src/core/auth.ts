@@ -4,7 +4,6 @@ import { apiKey } from "@better-auth/api-key";
 import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { mcp, requireMcpAuth } from "@better-auth/mcp";
-import { AuthorizationGrantSchema } from "@pa/kernel/protocol";
 import { type BetterAuthOptions, betterAuth } from "better-auth";
 import { admin, jwt } from "better-auth/plugins";
 import { z } from "zod";
@@ -12,6 +11,7 @@ import type { Config } from "../config.ts";
 import { PlatformError, UnauthorizedError } from "../platform/errors.ts";
 import { type GovernanceDirectory, grantableBy } from "../platform/governance.ts";
 import type { Principal } from "../platform/principal.ts";
+import { AuthorizationGrantSchema } from "../protocol/accounts.ts";
 import { migrateDatabase } from "../storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../storage/sqlite.ts";
 

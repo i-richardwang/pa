@@ -1,4 +1,5 @@
-import { EntityIdSchema, type SessionInfo } from "@pa/kernel/protocol";
+import { EntityIdSchema } from "@pa/kernel/protocol";
+import type { SessionInfo } from "@pa/server/console-protocol";
 import { NotFoundError, UnauthorizedError } from "@pa/server/errors";
 import { getSharedRuntime } from "@pa/server/runtime";
 import { createServerFn } from "@tanstack/react-start";

@@ -1,4 +1,4 @@
-import type { BoardTileView } from "@pa/kernel/protocol";
+import type { BoardTileView } from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactElement } from "react";

@@ -1,4 +1,8 @@
-import type { ArtifactView, OfficialViewSummary, WorkspaceSource } from "@pa/kernel/protocol";
+import type {
+  ArtifactView,
+  OfficialViewSummary,
+  WorkspaceSource,
+} from "@pa/server/console-protocol";
 import { ReaderCaliber } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDownIcon, PlayIcon } from "lucide-react";

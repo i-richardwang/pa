@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { defineCatalog, parsePolicy } from "@pa/kernel";
+import { configureProtocolLocale } from "@pa/kernel/protocol";
 import { readConfig } from "../config.ts";
 import { type Auth, localAdmin, openAuth } from "../core/auth.ts";
 import { createKeyService } from "../core/key_service.ts";
@@ -28,6 +29,7 @@ export async function withAccounts<T>(
     keys: ReturnType<typeof createKeyService>;
   }) => Promise<T>,
 ) {
+  configureProtocolLocale();
   const config = readConfig();
   const db = await openSqlite(join(config.serverDataDir, "app.db"));
   try {

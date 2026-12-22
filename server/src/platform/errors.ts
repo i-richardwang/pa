@@ -1,4 +1,4 @@
-import type { AppErrorCode } from "@pa/kernel/protocol";
+import type { AppErrorCode } from "../protocol/errors.ts";
 
 const STATUS_CODES: Readonly<Record<number, AppErrorCode>> = {
   400: "VALIDATION_ERROR",

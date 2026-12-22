@@ -1,4 +1,5 @@
-import { type AgentEvent, type OrgScope, CrystalBoxPayloadSchema } from "@pa/kernel/protocol";
+import { type OrgScope, CrystalBoxPayloadSchema } from "@pa/kernel/protocol";
+import type { AgentEvent } from "@pa/server/console-protocol";
 import { z } from "zod";
 import { AppClientError, parseAppErrorPayload } from "./errors";
 

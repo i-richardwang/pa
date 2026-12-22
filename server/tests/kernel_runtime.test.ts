@@ -15,7 +15,6 @@ import {
   KernelError,
   logicDigest,
   UnitRegistry,
-  type ArtifactDrift,
   type CrystalBoxPayload,
   type KernelRow,
   type OrgClause,
@@ -30,6 +29,7 @@ import { KernelService } from "../src/kernel/service.ts";
 import type { CardResult, ArtifactRunResult } from "../src/kernel/inputs.ts";
 import { principalToViewer, recordedViewer, viewerSubsumes } from "../src/kernel/viewer_adapter.ts";
 import { digestCurrent, executionDigest } from "../src/kernel/views.ts";
+import type { ArtifactDrift } from "../src/protocol/index.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
 import {
@@ -264,8 +264,7 @@ test("digestCurrent keeps digests recorded for a lone metric's own graph and its
     metrics: [{ unit_id: metric.id, version: metric.version }],
     ...extra,
   });
-  const unit = (v: ReturnType<typeof view>, primary_only = false) =>
-    composeView({ view: v, registry, catalog, primary_only }).unit;
+  const unit = (v: ReturnType<typeof view>) => composeView({ view: v, registry, catalog }).unit;
   const current = (recorded: string, v: ReturnType<typeof view>) =>
     digestCurrent(recorded, unit(v), registry, catalog, v);
   const own = logicDigest(metric, registry, catalog);
@@ -274,13 +273,72 @@ test("digestCurrent keeps digests recorded for a lone metric's own graph and its
   for (const recorded of [own, executionDigest(metric, registry, catalog, whole)])
     assert.equal(current(recorded, whole), true);
   assert.equal(current(executionDigest(unit(whole), registry, catalog, whole), whole), true);
-  const narrow = executionDigest(unit(limited, true), registry, catalog, limited);
+  const primary = view({
+    limit: 1,
+    metrics: [{ unit_id: metric.id, version: metric.version, measures: "primary" }],
+  });
+  const narrow = executionDigest(unit(primary), registry, catalog, limited);
   assert.notEqual(narrow, executionDigest(unit(limited), registry, catalog, limited));
   assert.equal(current(narrow, limited), true);
   assert.equal(current(own, limited), false);
   assert.equal(current(narrow, view({ limit: 2 })), false);
   assert.equal(current(own, view({ metrics: [{ unit_id: metric.id, as: "people" }] })), false);
+  // A reference that names its measures was recorded after them, so only its own digest stands.
+  assert.equal(current(narrow, primary), true);
+  assert.equal(current(executionDigest(unit(limited), registry, catalog, limited), primary), false);
+  const all = view({ metrics: [{ unit_id: metric.id, version: "1", measures: "all" }] });
+  assert.deepEqual(
+    unit(all).nodes.map((node) => node.id),
+    unit(whole).nodes.map((node) => node.id),
+  );
 });
+
+test("a card names the organization scope it ran under, whichever way it was narrowed and stored", () =>
+  withKernel(async ({ service, db }) => {
+    const orgA = { kind: "scoped" as const, organizations: ["Org A"] };
+    const orgB = { kind: "scoped" as const, organizations: ["Org B"] };
+    const wide = ok(await certified(service, admin));
+    assert.equal(wide.org_scope, undefined);
+    const rerun = async (run_id: string, extra: object) =>
+      ok(await service.queries.rerunCard(admin, { run_id, ...extra }));
+
+    const narrowed = await rerun(wide.run_id, { org_override: orgA });
+    assert.deepEqual(narrowed.org_scope, orgA);
+    // An edit that says nothing about the organization keeps the scope, and "all" clears it.
+    const kept = await rerun(narrowed.run_id, { limit: 1 });
+    assert.deepEqual(kept.org_scope, orgA);
+    assert.equal(
+      (await rerun(kept.run_id, { org_override: { kind: "all" } })).org_scope,
+      undefined,
+    );
+    const compared = await rerun(narrowed.run_id, { compare_to: "mom" });
+    assert.ok(compared.comparison);
+    assert.deepEqual(compared.org_scope, orgA);
+
+    // Two narrowings with equal rows are two runs, each reporting its own scope.
+    const own = ok(await certified(service, analystA));
+    const same = ok(
+      await service.queries.rerunCard(analystA, { run_id: own.run_id, org_override: orgA }),
+    );
+    assert.deepEqual(plain(same.rows), plain(own.rows));
+    assert.notEqual(same.run_id, own.run_id);
+    assert.deepEqual([own.org_scope, same.org_scope], [undefined, orgA]);
+
+    // Of several narrowings the card names the innermost; rows stored without it take it from
+    // the governance snapshot recorded beside them.
+    const nested = ok(await certified(service, { ...admin, orgFilter: orgB, orgFilters: [orgA] }));
+    assert.deepEqual(nested.org_scope, orgA);
+    db.prepare(
+      "UPDATE kernel_run SET payload_json = json_remove(payload_json, '$.org_scope')",
+    ).run();
+    for (const [run_id, scope] of [
+      [wide.run_id, undefined],
+      [narrowed.run_id, orgA],
+      [compared.run_id, orgA],
+      [nested.run_id, orgA],
+    ] as const)
+      assert.deepEqual((await service.cards.getCrystalPayload(admin, run_id)).org_scope, scope);
+  }));
 
 test("an artifact recorded before views reads and replays as the view of its metric", () =>
   withKernel(async ({ service, db }) => {
@@ -301,6 +359,9 @@ test("an artifact recorded before views reads and replays as the view of its met
     const artifact = await service.views.getArtifact(admin, id);
     assert.deepEqual(artifact.view_spec.metrics, [
       { unit_id: metric.id, version: metric.version, params: {} },
+    ]);
+    assert.deepEqual(artifact.logic_pin.metrics, [
+      { unit_id: metric.id, version: metric.version, status: metric.status },
     ]);
     assert.equal(availableDrift(artifact.drift).closure?.status, "current");
     const replayed = ok(await service.queries.runArtifactCard(admin, { artifact_id: id }));

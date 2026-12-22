@@ -1,20 +1,22 @@
 import { KernelError } from "@pa/kernel";
 import {
-  type AgentSessionRecord,
-  type AgentSessionView,
-  type ArtifactView,
   type BaselineComparison,
-  type CertifiedUnitView,
   type CrystalBoxPayload,
   type CsvExportResult,
-  type DrilldownPage,
   EntityIdSchema,
   type KernelOrgDirectoryView,
-  type OfficialViewSummary,
   OrgScopeSchema,
-  type ResolvedPins,
   type Scalar,
 } from "@pa/kernel/protocol";
+import type {
+  AgentSessionRecord,
+  AgentSessionView,
+  ArtifactView,
+  CertifiedUnitView,
+  DrilldownPage,
+  OfficialViewSummary,
+  ResolvedPins,
+} from "@pa/server/console-protocol";
 import { NotFoundError } from "@pa/server/errors";
 import {
   queryInput,

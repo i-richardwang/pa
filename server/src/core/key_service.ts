@@ -1,12 +1,12 @@
-import {
-  CreateApiKeyInputSchema,
-  type ApiKey,
-  type CreateApiKeyInput,
-  type CreatedApiKey,
-} from "@pa/kernel/protocol";
 import { type ActionAudit, type ActionEnvelope, unaudited } from "../platform/audit.ts";
 import { NotFoundError, ValidationError } from "../platform/errors.ts";
 import type { Principal } from "../platform/principal.ts";
+import {
+  type ApiKey,
+  type CreateApiKeyInput,
+  CreateApiKeyInputSchema,
+  type CreatedApiKey,
+} from "../protocol/accounts.ts";
 import type { Auth } from "./auth.ts";
 type KeyRow = {
   id: string;

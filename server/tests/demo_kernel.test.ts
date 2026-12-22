@@ -1399,7 +1399,7 @@ test(
       assert.equal(saved.logic_pin.unit_id, "active_fte+active_headcount");
       assert.equal(saved.logic_pin.unit_version, "1+1");
       assert.deepEqual(
-        saved.logic_pin.metrics?.map((m) => [m.unit_id, m.version, m.title]),
+        saved.logic_pin.metrics.map((m) => [m.unit_id, m.version, m.title]),
         [
           ["active_fte", "1", "在职 FTE"],
           ["active_headcount", "1", "在职人数"],
@@ -1459,7 +1459,7 @@ test(
       assert.equal(upgrade.artifact.logic_pin.unit_id, "active_fte+active_headcount");
       assert.equal(upgrade.artifact.logic_pin.unit_version, "1+2");
       assert.deepEqual(
-        upgrade.artifact.logic_pin.metrics?.map((m) => m.version),
+        upgrade.artifact.logic_pin.metrics.map((m) => m.version),
         ["1", "2"],
       );
       assert.deepEqual(

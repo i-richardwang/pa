@@ -52,18 +52,20 @@ type GuardedTarget =
   | "@pa/result-view"
   | "@pa/kernel/protocol"
   | "@pa/kernel"
+  | "@pa/server/console-protocol"
   | "@pa/server/protocol"
   | "@pa/server/runtime"
   | "@pa/server/*"
   | "@base-ui/react";
 
 const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
-  lib: new Set<GuardedTarget>(["lib", "@pa/kernel/protocol"]),
+  lib: new Set<GuardedTarget>(["lib", "@pa/kernel/protocol", "@pa/server/console-protocol"]),
   "ui/primitives": new Set<GuardedTarget>([
     "ui/primitives",
     "lib",
     "@pa/result-view",
     "@pa/kernel/protocol",
+    "@pa/server/console-protocol",
     "@base-ui/react",
   ]),
   "ui/kit": new Set<GuardedTarget>([
@@ -72,6 +74,7 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "lib",
     "@pa/result-view",
     "@pa/kernel/protocol",
+    "@pa/server/console-protocol",
   ]),
   "ui/shell": new Set<GuardedTarget>([
     "ui/shell",
@@ -80,6 +83,7 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "lib",
     "@pa/result-view",
     "@pa/kernel/protocol",
+    "@pa/server/console-protocol",
   ]),
   "ui/barrel": new Set<GuardedTarget>([
     "ui/shell",
@@ -88,17 +92,25 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "lib",
     "@pa/result-view",
     "@pa/kernel/protocol",
+    "@pa/server/console-protocol",
   ]),
   functions: new Set<GuardedTarget>([
     "functions",
     "lib",
     "@pa/kernel/protocol",
+    "@pa/server/console-protocol",
     "@pa/kernel",
     "@pa/server/protocol",
     "@pa/server/runtime",
     "@pa/server/*",
   ]),
-  queries: new Set<GuardedTarget>(["queries", "functions", "lib", "@pa/kernel/protocol"]),
+  queries: new Set<GuardedTarget>([
+    "queries",
+    "functions",
+    "lib",
+    "@pa/kernel/protocol",
+    "@pa/server/console-protocol",
+  ]),
   features: new Set<GuardedTarget>([
     "features",
     "ui/barrel",
@@ -109,6 +121,7 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "lib",
     "@pa/result-view",
     "@pa/kernel/protocol",
+    "@pa/server/console-protocol",
   ]),
   routes: new Set<GuardedTarget>([
     "routes",
@@ -122,6 +135,7 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "styles",
     "@pa/result-view",
     "@pa/kernel/protocol",
+    "@pa/server/console-protocol",
   ]),
   "routes/protocol": new Set<GuardedTarget>([
     "routes/protocol",
@@ -134,12 +148,20 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "functions",
     "lib",
     "@pa/kernel/protocol",
+    "@pa/server/console-protocol",
     "@pa/kernel",
     "@pa/server/protocol",
     "@pa/server/runtime",
     "@pa/server/*",
   ]),
-  router: new Set<GuardedTarget>(["queries", "lib", "routes", "route-tree", "@pa/kernel/protocol"]),
+  router: new Set<GuardedTarget>([
+    "queries",
+    "lib",
+    "routes",
+    "route-tree",
+    "@pa/kernel/protocol",
+    "@pa/server/console-protocol",
+  ]),
   styles: new Set<GuardedTarget>(["styles"]),
   "route-tree": new Set<GuardedTarget>(["routes", "routes/protocol"]),
 };
@@ -252,6 +274,7 @@ function classifyPackageTarget(specifier: string): GuardedTarget | null {
   }
   if (specifier === "@pa/kernel/protocol") return "@pa/kernel/protocol";
   if (specifier === "@pa/kernel" || specifier.startsWith("@pa/kernel/")) return "@pa/kernel";
+  if (specifier === "@pa/server/console-protocol") return "@pa/server/console-protocol";
   if (specifier === "@pa/server/protocol") return "@pa/server/protocol";
   if (specifier === "@pa/server/runtime") return "@pa/server/runtime";
   if (specifier === "@pa/server" || specifier.startsWith("@pa/server/")) {
@@ -884,35 +907,79 @@ function walkSourceFiles(rootDir: string): string[] {
 const KERNEL = "packages/kernel/src/";
 const PROTOCOL_DIR = `${KERNEL}protocol/`;
 const PROTOCOL_ENTRY = `${KERNEL}protocol.ts`;
+const CONSOLE_PROTOCOL_DIR = "server/src/protocol/";
 /**
- * The wire protocol is a closed directory: its files, and the entry that re-exports them, import
- * each other and zod, nothing else, not even a type.
+ * Contracts the browser loads are closed directories: their files, and an entry that re-exports
+ * them, import each other and the packages named here, nothing else, not even a type.
  */
+const CLOSED_PROTOCOLS = [
+  { rule: "kernel-protocol-boundary", dir: PROTOCOL_DIR, entry: PROTOCOL_ENTRY, packages: ["zod"] },
+  {
+    rule: "console-protocol-boundary",
+    dir: CONSOLE_PROTOCOL_DIR,
+    entry: null,
+    packages: ["zod", "@pa/kernel/protocol"],
+  },
+] as const;
 function protocolViolations(files: readonly ParsedFile[]): Violation[] {
   const known = new Set(files.map((m) => m.file));
-  return files
-    .filter((m) => m.file.startsWith(PROTOCOL_DIR) || m.file === PROTOCOL_ENTRY)
-    .flatMap(({ file, specifiers }) =>
-      specifiers.flatMap(({ specifier, line }) => {
-        const local = resolveLocalPath(file, specifier);
-        const target = local && resolveToExistingSourceFile(local, known);
-        if (specifier === "zod" || target?.startsWith(PROTOCOL_DIR)) return [];
-        return [
-          {
-            file,
-            line,
-            rule: "kernel-protocol-boundary",
-            message: `Wire protocol may import only its own directory and zod, not "${specifier}"`,
-          },
-        ];
-      }),
-    );
+  return CLOSED_PROTOCOLS.flatMap(({ rule, dir, entry, packages }) =>
+    files
+      .filter((m) => m.file.startsWith(dir) || m.file === entry)
+      .flatMap(({ file, specifiers }) =>
+        specifiers.flatMap(({ specifier, line }) => {
+          const local = resolveLocalPath(file, specifier);
+          const target = local && resolveToExistingSourceFile(local, known);
+          if (packages.some((name) => name === specifier) || target?.startsWith(dir)) return [];
+          return [
+            {
+              file,
+              line,
+              rule,
+              message: `Files under ${dir} may import only each other and ${packages.join(", ")}, not "${specifier}"`,
+            },
+          ];
+        }),
+      ),
+  );
 }
+/**
+ * The MCP App ships as one file holding everything its imports reach, so a widget may not reach the
+ * console protocol through a layer that is itself allowed to import it.
+ */
+function widgetReachViolations(files: readonly ParsedFile[]): Violation[] {
+  const byFile = new Map(files.map((entry) => [entry.file, entry]));
+  const known = new Set(byFile.keys());
+  return files
+    .filter(({ file }) => classifyWebPath(file) === "widgets")
+    .flatMap(({ file }) => {
+      const violations: Violation[] = [];
+      // Iterating a Set also visits what is added on the way.
+      const reached = new Set([file]);
+      for (const at of reached)
+        for (const { specifier, line, typeOnly } of byFile.get(at)!.specifiers) {
+          if (typeOnly) continue;
+          const local = resolveLocalPath(at, specifier);
+          const target = local && resolveToExistingSourceFile(local, known);
+          if (target) reached.add(target);
+          else if (at !== file && specifier === "@pa/server/console-protocol")
+            violations.push({
+              file: at,
+              line,
+              rule: "widget-reach",
+              message: `Widget "${file}" reaches "${specifier}" through this file`,
+            });
+        }
+      return violations;
+    });
+}
+
 function checkRepository(): { fileCount: number; violations: Violation[] } {
   const scanRoots = [
     resolve(REPO_ROOT, "web/src"),
     resolve(REPO_ROOT, "packages/result-view/src"),
     resolve(REPO_ROOT, KERNEL),
+    resolve(REPO_ROOT, CONSOLE_PROTOCOL_DIR),
   ];
 
   const files = scanRoots.flatMap((dir) => walkSourceFiles(dir));
@@ -926,7 +993,11 @@ function checkRepository(): { fileCount: number; violations: Violation[] } {
     parsedSources.push(parsed);
   }
 
-  violations.push(...detectCycles(parsedSources), ...protocolViolations(parsedSources));
+  violations.push(
+    ...detectCycles(parsedSources),
+    ...protocolViolations(parsedSources),
+    ...widgetReachViolations(parsedSources),
+  );
   violations.sort(
     (a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule),
   );
@@ -955,9 +1026,57 @@ function runSelfTest(): void {
     "widgets -> styles/app.css rejected",
   );
   assertSelfTest(
-    analyzeFile("web/src/lib/helper.ts", `import type { AgentEvent } from "@pa/kernel/protocol";`)
+    analyzeFile("web/src/lib/helper.ts", `import type { ClockSpec } from "@pa/kernel/protocol";`)
       .violations.length === 0,
     "lib -> @pa/kernel/protocol allowed",
+  );
+  const consoleContract = `import type { AgentEvent } from "@pa/server/console-protocol";`;
+  for (const file of [
+    "web/src/lib/helper.ts",
+    "web/src/ui/primitives/field.tsx",
+    "web/src/ui/kit/org_tree.tsx",
+    "web/src/ui/shell/Header.tsx",
+    "web/src/ui/index.ts",
+    "web/src/functions/admin.ts",
+    "web/src/queries/admin.ts",
+    "web/src/features/demo/Page.tsx",
+    "web/src/routes/login.tsx",
+    "web/src/router.tsx",
+    "web/src/start.ts",
+  ])
+    assertSelfTest(
+      analyzeFile(file, consoleContract).violations.length === 0,
+      `console layer -> @pa/server/console-protocol allowed (${file})`,
+    );
+  for (const file of ["web/src/widgets/card.tsx", "packages/result-view/src/card.tsx"])
+    assertSelfTest(
+      analyzeFile(file, consoleContract).violations.some((v) => v.rule === "layer-dag"),
+      `card surface -> @pa/server/console-protocol rejected (${file})`,
+    );
+  const reach = (importKind: string) =>
+    widgetReachViolations([
+      analyzeFile("web/src/widgets/card.tsx", `import { a } from "#/lib/a";`),
+      analyzeFile("web/src/lib/a.ts", `import { b } from "./b"; export const a = b;`),
+      analyzeFile(
+        "web/src/lib/b.ts",
+        `${importKind} { AgentEvent } from "@pa/server/console-protocol"; export const b = 1;`,
+      ),
+      analyzeFile("web/src/lib/unused.ts", `import { x } from "@pa/server/console-protocol";`),
+    ]);
+  assertSelfTest(
+    reach("import").length === 1 && reach("import")[0]!.file === "web/src/lib/b.ts",
+    "widget reaching the console protocol through lib rejected",
+  );
+  assertSelfTest(
+    reach("import type").length === 0,
+    "types a widget's helpers name are not shipped with it",
+  );
+  assertSelfTest(
+    analyzeFile(
+      "web/src/features/demo/Page.tsx",
+      `import { x } from "@pa/server/console-protocol/accounts";`,
+    ).violations.some((v) => v.rule === "layer-dag"),
+    "console protocol subpath rejected",
   );
   assertSelfTest(
     analyzeFile("web/src/routes/healthz.ts", `import { handleHealthz } from "@pa/server/protocol";`)
@@ -1263,6 +1382,46 @@ function runSelfTest(): void {
     "kernel type cycles are forbidden",
   );
   assertSelfTest(!detectCycles([entry, card, clock, engine]).length, "acyclic kernel");
+
+  // Console protocol: closed over itself, zod and the kernel protocol
+  const serverFile = (name: string, code: string) => analyzeFile(`server/src/${name}.ts`, code);
+  const consoleEntry = serverFile("protocol/index", 'export * from "./agent.ts";');
+  const agent = serverFile(
+    "protocol/agent",
+    'import { z } from "zod"; import type { ClockSpec } from "@pa/kernel/protocol"; import { b } from "./boards.ts";',
+  );
+  const boards = serverFile("protocol/boards", "export const b = 1;");
+  const service = serverFile(
+    "kernel/boards",
+    'import "node:fs"; import { b } from "../protocol/boards.ts";',
+  );
+  assertSelfTest(
+    !protocolViolations([consoleEntry, agent, boards, service]).length,
+    "console protocol files import each other, zod and @pa/kernel/protocol",
+  );
+  for (const code of [
+    'import "node:fs"',
+    'import("crypto")',
+    'import { Database } from "bun:sqlite"',
+    'import { typeCheck } from "@pa/kernel"',
+    'import type { AnalysisUnit } from "@pa/kernel"',
+    'import { betterAuth } from "better-auth"',
+    'import { s } from "../kernel/boards.ts"',
+    'export type * from "../kernel/boards.ts"',
+    'import { r } from "@pa/server/runtime"',
+    'import { m } from "./missing.ts"',
+  ])
+    assertSelfTest(
+      protocolViolations([consoleEntry, serverFile("protocol/agent", code), boards, service])
+        .length === 1,
+      `console protocol file rejected: ${code}`,
+    );
+  assertSelfTest(
+    detectCycles([consoleEntry, serverFile("protocol/agent", 'import type {A} from "./index.ts"')])
+      .length === 1,
+    "console protocol type cycles are forbidden",
+  );
+
   // Rule 8: Circular imports
   const cyclic = [
     analyzeFile("web/src/lib/a.ts", `import { b } from "./b"; export const a = b;`),

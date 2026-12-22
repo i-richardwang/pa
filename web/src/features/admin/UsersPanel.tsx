@@ -1,10 +1,11 @@
 import { LoadingMark } from "@pa/result-view";
-import type { AdminUser, KernelOrgDirectoryView, PrincipalView } from "@pa/kernel/protocol";
+import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
+import type { AdminUser, GrantableSensitivity, PrincipalView } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { KeyRoundIcon, PlusIcon, ShieldIcon, UserCheckIcon, UserXIcon } from "lucide-react";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";
-import { type GrantableSensitivity, usersQueryOptions } from "#/queries";
+import { usersQueryOptions } from "#/queries";
 import {
   Alert,
   AlertTitle,

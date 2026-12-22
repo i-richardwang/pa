@@ -4,7 +4,7 @@ import type {
   TileDriftComparison,
   TileRun,
   TileUpgrade,
-} from "@pa/kernel/protocol";
+} from "@pa/server/console-protocol";
 import {
   boardCreateInput,
   boardListInput,

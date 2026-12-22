@@ -13,6 +13,12 @@ import { z } from "zod";
 import { HybridUnitSchema } from "./hybrid_shape.ts";
 import { DiffSummarySchema, type DiffSummary } from "./diff.ts";
 import { ClockSpecSchema, type ClockSpec } from "./clock.ts";
+import {
+  type KernelOrgDirectoryView,
+  KernelOrgDirectoryViewSchema,
+  type ScopedOrgScope,
+  RecordedOrgScopeSchema,
+} from "./org.ts";
 import type {
   CaliberCard,
   CaliberFormulaRef,
@@ -22,6 +28,9 @@ import type {
   KernelRow,
   NarrativeReport,
   OutputColumn,
+  PrivacyTier,
+  ScalarType,
+  SourceRole,
 } from "./types.ts";
 
 export interface CrystalBoxPayload {
@@ -34,6 +43,8 @@ export interface CrystalBoxPayload {
   title: string;
   description?: string;
   clock: ClockSpec;
+  /** The organization narrowing the card ran under; absent when it covers the whole grant. */
+  org_scope?: ScopedOrgScope;
   publication_version: string;
   effective_watermarks: Record<string, string>;
   columns: OutputColumn[];
@@ -245,6 +256,7 @@ export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObj
   title: z.string(),
   description: z.string().optional(),
   clock: ClockSpecSchema,
+  org_scope: RecordedOrgScopeSchema.optional(),
   publication_version: z.string().min(1),
   effective_watermarks: stringRecord,
   columns: z.array(OutputColumnSchema),
@@ -282,4 +294,151 @@ export const CsvExportResultSchema: z.ZodType<CsvExportResult> = z.strictObject(
   mime_type: z.literal(CSV_MIME_TYPE),
   content: z.string(),
   row_count: z.number().int().min(0),
+});
+
+/** A column of a card's sources that the card may filter on and, when `groupable`, group by. */
+export interface CrystalDimensionOption {
+  key: string;
+  title: string;
+  scalar: ScalarType;
+  groupable: boolean;
+  ordered_values?: readonly string[];
+}
+
+/** A column of a source, as far as a card's query controls depend on it. */
+export interface CardSourceColumn {
+  name: string;
+  title: string;
+  scalar: ScalarType;
+  hidden?: boolean;
+  groupable?: boolean;
+  display_order?: number;
+  ordered_values?: readonly string[];
+  identity?: string;
+}
+
+/** A source a card reads, as far as its query controls depend on it. */
+export interface CardSourceMeta {
+  id: string;
+  role: SourceRole;
+  privacy_tier: PrivacyTier;
+  time_column: string;
+  org_hierarchy?: readonly string[];
+  safe_slice_dimensions?: readonly string[];
+  columns: readonly CardSourceColumn[];
+}
+
+/** What a card's query controls may offer, derived from the sources its viewer can read. */
+interface CardContext {
+  dimensions: CrystalDimensionOption[];
+  /** Organization levels from coarse to fine; grouping by one can drill into the next. */
+  org_hierarchy: readonly string[];
+  /** Strict-anonymous sources take only membership filters on their safe slice dimensions. */
+  membership_only: boolean;
+}
+
+const RANGE_SCALARS: ReadonlySet<ScalarType> = new Set(["number", "date", "timestamp"]);
+
+function dimensionOf(source: CardSourceMeta, col: CardSourceColumn): CrystalDimensionOption | null {
+  if (col.identity || col.hidden || col.name === source.time_column) return null;
+  const anonymous = source.privacy_tier === "strict_anonymous";
+  const groupable =
+    (col.scalar === "string" || col.scalar === "boolean") &&
+    col.groupable !== false &&
+    (!anonymous || Boolean(source.safe_slice_dimensions?.includes(col.name)));
+  if (!groupable && (anonymous || !RANGE_SCALARS.has(col.scalar))) return null;
+  return {
+    key: col.name,
+    title: col.title,
+    scalar: col.scalar,
+    groupable,
+    ...(col.ordered_values && { ordered_values: col.ordered_values }),
+  };
+}
+
+/** Non-survival source IDs read by a card run. */
+export function cardSourceIds(
+  payload: Pick<CrystalBoxPayload, "effective_watermarks">,
+  sources: readonly CardSourceMeta[],
+): string[] {
+  const byId = new Map(sources.map((s) => [s.id, s]));
+  return Object.keys(payload.effective_watermarks).filter(
+    (id) => byId.get(id)?.role !== "entity_survival",
+  );
+}
+
+/**
+ * Columns every non-survival source of a card offers alike, so a slice applies to each of its
+ * metrics. A source the viewer cannot read leaves nothing to offer; without any workspace source
+ * the card's own dimension columns stand in.
+ */
+export function cardContext(
+  payload: Pick<CrystalBoxPayload, "effective_watermarks" | "columns">,
+  sources: readonly CardSourceMeta[],
+): CardContext {
+  const byId = new Map(sources.map((s) => [s.id, s]));
+  const active = cardSourceIds(payload, sources).map((id) => byId.get(id));
+  const readable = active.filter((s): s is CardSourceMeta => s !== undefined);
+  if (sources.length > 0 && readable.length < active.length)
+    return { dimensions: [], org_hierarchy: [], membership_only: false };
+  if (readable.length === 0)
+    return {
+      dimensions: payload.columns
+        .filter((c) => c.role === "dimension")
+        .map((c) => ({
+          key: c.key,
+          title: c.title,
+          scalar: c.scalar,
+          groupable: true,
+          ...(c.ordered_values && { ordered_values: c.ordered_values }),
+        })),
+      org_hierarchy: [],
+      membership_only: false,
+    };
+  const [first, ...rest] = readable as [CardSourceMeta, ...CardSourceMeta[]];
+  const order = new Map(first.columns.map((c) => [c.name, c.display_order ?? 100]));
+  const dimensions = first.columns
+    .flatMap((col) => dimensionOf(first, col) ?? [])
+    .flatMap((dim) => {
+      const others = rest.map((source) => {
+        const col = source.columns.find((c) => c.name === dim.key);
+        return col && dimensionOf(source, col);
+      });
+      if (others.some((other) => !other || other.scalar !== dim.scalar)) return [];
+      return [{ ...dim, groupable: dim.groupable && others.every((other) => other?.groupable) }];
+    })
+    .toSorted(
+      (a, b) =>
+        Number(b.groupable) - Number(a.groupable) ||
+        (order.get(a.key) ?? 100) - (order.get(b.key) ?? 100) ||
+        a.title.localeCompare(b.title, "zh-CN"),
+    );
+  return {
+    dimensions,
+    org_hierarchy:
+      readable.map((s) => s.org_hierarchy ?? []).toSorted((a, b) => b.length - a.length)[0] ?? [],
+    membership_only: readable.some((s) => s.privacy_tier === "strict_anonymous"),
+  };
+}
+
+/** The control context an MCP card host receives beside the card it shows. */
+export interface CardHostContext extends CardContext {
+  org_directory: KernelOrgDirectoryView;
+  available_metrics: { id: string; title: string }[];
+}
+
+export const CardHostContextSchema: z.ZodType<CardHostContext> = z.strictObject({
+  dimensions: z.array(
+    z.strictObject({
+      key: z.string(),
+      title: z.string(),
+      scalar: ScalarTypeSchema,
+      groupable: z.boolean(),
+      ordered_values: z.array(z.string()).optional(),
+    }),
+  ),
+  org_hierarchy: z.array(z.string()),
+  membership_only: z.boolean(),
+  org_directory: KernelOrgDirectoryViewSchema,
+  available_metrics: z.array(z.strictObject({ id: z.string(), title: z.string() })),
 });

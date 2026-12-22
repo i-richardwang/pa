@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { dirname, resolve } from "node:path";
-import type { ApiKey, CreatedApiKey, PrincipalView } from "@pa/kernel/protocol";
+import type { ApiKey, CreatedApiKey, PrincipalView } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
 import * as React from "react";

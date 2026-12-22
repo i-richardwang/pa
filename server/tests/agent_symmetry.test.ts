@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { type AgentEvent, agentHandoff, agentHandoffPrompt } from "@pa/kernel/protocol";
+import { agentHandoff, agentHandoffPrompt } from "@pa/kernel/protocol";
 import {
   AgentProviderError,
   createOpenAiCompatibleProvider,
@@ -27,6 +27,7 @@ import {
   type KernelToolSurface,
 } from "../src/kernel/tools.ts";
 import type { Principal } from "../src/platform/principal.ts";
+import type { AgentEvent } from "../src/protocol/index.ts";
 import { openRuntime } from "../src/runtime.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
@@ -71,12 +72,13 @@ const STATIC_IMPORT =
   /\b(?:import|export)\s+(type\s+)?(?:[\w*${}\s,]+?\s+from\s+)?["']([^"']+)["']/g;
 const DYNAMIC_IMPORT = /\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)/g;
 
-/** Agent modules may load only protocol types, zod and siblings; host modules only as types. */
+/** Agent modules may load only the wire protocols, zod and siblings; host modules only as types. */
 function boundaryViolations(source: string): string[] {
   const violations: string[] = [];
   for (const [, typeOnly, specifier = ""] of source.matchAll(STATIC_IMPORT)) {
     const sibling = specifier.startsWith("./") && !specifier.includes("/", 2);
-    if (sibling || RUNTIME_IMPORTS.has(specifier)) continue;
+    const contract = specifier.startsWith("../protocol/");
+    if (sibling || contract || RUNTIME_IMPORTS.has(specifier)) continue;
     if (typeOnly && TYPE_ONLY_IMPORTS.has(specifier)) continue;
     violations.push(`${typeOnly ? "type " : ""}${specifier}`);
   }
@@ -106,6 +108,7 @@ test("the agent boundary check flags every privileged import and accepts the all
     'import type { SqliteDatabase } from "../storage/sqlite.ts";',
     'import type { Config } from "../config.ts";',
     'import { agentHandoffPrompt, type CrystalBoxPayload } from "@pa/kernel/protocol";',
+    'import type { AgentEvent } from "../protocol/agent.ts";',
     'import { z } from "zod";',
     'import { randomUUID } from "node:crypto";',
     'export {\n  KernelAgentService,\n  type AgentEvent,\n} from "./runner.ts";',

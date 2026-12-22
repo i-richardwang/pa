@@ -1,4 +1,5 @@
-import type { BoardTileView, CrystalBoxPayload, TrustBadge } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload, TrustBadge } from "@pa/kernel/protocol";
+import type { BoardTileView } from "@pa/server/console-protocol";
 import { clockSummary, LoadingMark, TileCaliber, TRUST } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -15,10 +16,9 @@ import {
   TriangleAlertIcon,
 } from "lucide-react";
 import { type CSSProperties, type ReactElement, type ReactNode, useState } from "react";
-import { LiveCard } from "#/features/studio";
-import { downloadText } from "#/lib/download";
+import { LiveCard, useCardExportCsv } from "#/features/studio";
 import { errorText } from "#/lib/errors";
-import { tileRunQueryOptions, useExportCsvMutation } from "#/queries";
+import { tileRunQueryOptions } from "#/queries";
 import {
   Alert,
   AlertTitle,
@@ -298,7 +298,10 @@ function ArtifactTile({
   actions: TileActions;
 }): ReactElement {
   const run = useQuery(tileRunQueryOptions(tileRunInput(boardId, tile.id, viewport)));
-  const exportCsv = useExportCsvMutation();
+  const { exporting, exportCsv } = useCardExportCsv({
+    onExported: (title) => toastManager.add({ type: "success", title }),
+    onFailed: (title) => toastManager.add({ type: "error", title }),
+  });
   // A re-run from the card's own controls replaces this tile's card until the viewport changes.
   const [edited, setEdited] = useState<{ base: string; payload: CrystalBoxPayload } | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
@@ -306,18 +309,6 @@ function ArtifactTile({
   const error = errorText(run.error);
   const base = run.data?.payload.run_id ?? null;
   const payload = base ? (edited?.base === base ? edited.payload : run.data?.payload) : undefined;
-
-  function handleExportCsv(): void {
-    if (!payload || exportCsv.isPending) return;
-    exportCsv.mutate(payload.run_id, {
-      onSuccess: (csv) => {
-        downloadText(csv.filename, csv.content, csv.mime_type);
-        toastManager.add({ type: "success", title: `已导出 ${csv.filename}` });
-      },
-      onError: (reason) =>
-        toastManager.add({ type: "error", title: errorText(reason) ?? "导出 CSV 失败" }),
-    });
-  }
 
   return (
     <TileFrame
@@ -347,7 +338,7 @@ function ArtifactTile({
             {controlsOpen ? "收起筛选控件" : "调整时点与维度"}
           </MenuItem>
           {payload ? (
-            <MenuItem disabled={exportCsv.isPending} onClick={handleExportCsv}>
+            <MenuItem disabled={exporting} onClick={() => exportCsv(payload.run_id)}>
               <DownloadIcon aria-hidden="true" />
               导出 CSV
             </MenuItem>
@@ -398,7 +389,6 @@ function ArtifactTile({
           expanded={expanded}
           onExpandedChange={setExpanded}
           onPayloadChange={(next) => setEdited({ base, payload: next })}
-          org={viewport.org}
           payload={payload}
           variant="tile"
         />

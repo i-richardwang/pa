@@ -1,12 +1,13 @@
 import { resolveDimensionTitle } from "#/features/studio/dimension_catalog";
-import { classifyPinIntent, type SaveIntent } from "@pa/kernel/protocol";
-import type {
-  ParamDef,
-  ArtifactView,
-  CertifiedUnitView,
-  OfficialViewSummary,
-  WorkspaceSource,
-} from "@pa/kernel/protocol";
+import {
+  type ArtifactView,
+  type CertifiedUnitView,
+  classifyPinIntent,
+  type OfficialViewSummary,
+  type SaveIntent,
+  type WorkspaceSource,
+} from "@pa/server/console-protocol";
+import type { ParamDef } from "@pa/kernel/protocol";
 
 export const UNITS_TABS = [
   { value: "views", label: "官方视图" },

@@ -8,7 +8,8 @@ import type {
   ViewerContext,
   ViewSpec,
 } from "@pa/kernel";
-import type { ClockPin, LogicPin, ScopedOrgScope, VintagePin } from "@pa/kernel/protocol";
+import type { ScopedOrgScope } from "@pa/kernel/protocol";
+import type { ClockPin, LogicPin, VintagePin } from "../protocol/artifacts.ts";
 
 /** Logic digest, suppression contract and viewport org filters a run executed under. */
 export interface RunGovernanceSnapshot {
@@ -20,6 +21,14 @@ export interface RunGovernanceSnapshot {
   org_filter?: ScopedOrgScope;
   /** Additional chained viewport org filters when more than one filter was active. */
   org_filters?: ScopedOrgScope[];
+}
+
+/** The viewport org filters a run executed under, in the order they were applied. */
+export function savedOrgFilters(governance?: RunGovernanceSnapshot): ScopedOrgScope[] {
+  return [
+    ...(governance?.org_filter ? [governance.org_filter] : []),
+    ...(governance?.org_filters ?? []),
+  ];
 }
 
 /** Legacy or invalid persisted unit isolated instead of breaking workspace discovery. */

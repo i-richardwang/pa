@@ -14,9 +14,9 @@ import {
   UnsafeIntegerError,
   verifyScannedSources,
 } from "@pa/kernel";
-import type { DrilldownColumn, DrilldownPage } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
+import type { DrilldownColumn, DrilldownPage } from "../protocol/drilldown.ts";
 import { type AuditService, requestedId } from "./audit_service.ts";
 import type { CardAccess } from "./card_access.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";

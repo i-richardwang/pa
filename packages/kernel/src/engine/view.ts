@@ -46,8 +46,6 @@ interface ComposeInput extends Partial<Pick<CheckInput, "viewer" | "policy" | "m
   view: ViewDefinition;
   registry: UnitResolver;
   catalog: Catalog;
-  /** Shows a lone metric by its primary measure alone, the way composed metrics are shown. */
-  primary_only?: boolean;
 }
 export interface ComposedView {
   unit: AnalysisUnit;
@@ -318,8 +316,9 @@ export function composeView(input: ComposeInput): ComposedView {
   const meta = { view_spec: view, metric_contexts: {} as Record<string, string> };
   const sorted = !!view.sort?.length || view.limit !== undefined;
   // A lone metric under its own name is shown whole, with every dimension and measure it produces;
-  // composed or renamed metrics contribute their primary measure, aligned on the view's grouping.
-  const whole = refs.length === 1 && !refs[0]!.ref.as && !input.primary_only;
+  // any other contributes the measures its reference asks for, aligned on the view's grouping.
+  const [lone] = view.metrics;
+  const whole = refs.length === 1 && !lone!.as && lone!.measures !== "primary";
   const status = refs.some((r) => r.unit.status === "draft")
     ? "draft"
     : refs.some((r) => r.unit.status === "derived")
@@ -364,7 +363,11 @@ export function composeView(input: ComposeInput): ComposedView {
       );
     const projected = checked.output_columns.filter(
       (c) =>
-        c.role === "measure" && (whole || !unit.primary_measure || unit.primary_measure === c.key),
+        c.role === "measure" &&
+        (whole ||
+          ref.measures === "all" ||
+          !unit.primary_measure ||
+          unit.primary_measure === c.key),
     );
     if (!projected.length && !whole)
       reject("GRAPH_INVALID", `《${unit.title}》没有可展示的度量列`, "请保留至少一个汇总指标");

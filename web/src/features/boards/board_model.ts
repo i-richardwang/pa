@@ -1,16 +1,15 @@
-import { isArtifactFullyLocked } from "@pa/kernel/protocol";
-import type {
-  ArtifactDrift,
-  ArtifactPinModes,
-  ArtifactView,
-  BoardBatchUpgrade,
-  BoardSummary,
-  BoardTileView,
-  OrgScope,
-  QueryComparison,
-  TileLayout,
-  WorkspaceSource,
-} from "@pa/kernel/protocol";
+import {
+  type ArtifactDrift,
+  type ArtifactPinModes,
+  type ArtifactView,
+  type BoardBatchUpgrade,
+  type BoardSummary,
+  type BoardTileView,
+  isArtifactFullyLocked,
+  type TileLayout,
+  type WorkspaceSource,
+} from "@pa/server/console-protocol";
+import type { OrgScope, QueryComparison } from "@pa/kernel/protocol";
 
 export const GRID_COLUMNS = 12;
 const DEFAULT_TILE = { w: 6, h: 8 } as const;

@@ -1,4 +1,4 @@
-import type { AuditCounts, AuditLogEntry } from "@pa/kernel/protocol";
+import type { AuditCounts, AuditLogEntry } from "@pa/server/console-protocol";
 
 /** Kernel audit actions as the console names them; unknown actions fall back to their id. */
 const AUDIT_ACTION_LABELS: Record<string, string> = {

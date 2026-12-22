@@ -1,4 +1,4 @@
-import type { AdminUsersListQuery } from "@pa/kernel/protocol";
+import type { AdminUsersListQuery } from "@pa/server/console-protocol";
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   type AuditExportQuery,
@@ -7,7 +7,6 @@ import {
   createTermFn,
   createUserFn,
   exportAuditEntriesFn,
-  type GrantableSensitivity,
   getAuditOverviewFn,
   getGovernanceInfoFn,
   listApiKeysFn,
@@ -21,8 +20,6 @@ import {
   updateUserAuthFn,
 } from "#/functions";
 import { queryKeys } from "./keys_factory";
-
-export type { GrantableSensitivity };
 
 type Input<F extends (...args: never[]) => unknown> = NonNullable<Parameters<F>[0]>["data"];
 

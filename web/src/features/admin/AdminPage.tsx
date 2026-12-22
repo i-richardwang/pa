@@ -1,14 +1,10 @@
 import { LoadingMark } from "@pa/result-view";
+import type { GrantableSensitivity } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { ShieldAlertIcon } from "lucide-react";
 import { useMemo, type ReactElement, useCallback } from "react";
 import { errorText } from "#/lib/errors";
-import {
-  type GrantableSensitivity,
-  governanceQueryOptions,
-  orgDirectoryQueryOptions,
-  sessionQueryOptions,
-} from "#/queries";
+import { governanceQueryOptions, orgDirectoryQueryOptions, sessionQueryOptions } from "#/queries";
 import {
   Alert,
   AlertTitle,

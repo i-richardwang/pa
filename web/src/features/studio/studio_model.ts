@@ -1,28 +1,27 @@
 import { pinIntentBadge } from "../units/units_model";
-import {
-  classifyPinIntent,
-  OrgScopeSchema,
-  pinsForIntent,
-  type RelativeClockSpec,
-  type SaveIntent,
-} from "@pa/kernel/protocol";
 import type {
-  AgentEvent,
-  AgentSessionView,
-  AgentToolStatus,
-  WorkspaceUnit,
   CrystalBoxPayload,
   KernelCell,
-  OfficialViewSummary,
-  OrgScope,
-  ResolvedPins,
+  RelativeClockSpec,
   Scalar,
+  ScopedOrgScope,
 } from "@pa/kernel/protocol";
+import {
+  type AgentEvent,
+  type AgentSessionView,
+  type AgentToolStatus,
+  classifyPinIntent,
+  type OfficialViewSummary,
+  pinsForIntent,
+  type ResolvedPins,
+  type SaveIntent,
+  type WorkspaceUnit,
+} from "@pa/server/console-protocol";
 import type { CardLaunch } from "#/queries";
 
 export type StudioSearch = {
+  /** Reopen a card by the run that produced it. */
   run?: string;
-  scope?: string;
   /** Run an official preset view by view_id. */
   view?: string;
   /** Compose comma-separated certified metric unit IDs into a certified multi-metric view. */
@@ -37,16 +36,7 @@ export type StudioSearch = {
   session?: string;
 };
 
-const SEARCH_KEYS = [
-  "run",
-  "scope",
-  "view",
-  "metrics",
-  "unit",
-  "artifact",
-  "fork",
-  "session",
-] as const;
+const SEARCH_KEYS = ["run", "view", "metrics", "unit", "artifact", "fork", "session"] as const;
 
 export function validateStudioSearch(search: Record<string, unknown>): StudioSearch {
   const pick = (value: unknown) =>
@@ -77,22 +67,11 @@ export function parseMetricsParam(raw: string | undefined): string[] {
 
 /** What a Studio address asks to be shown; one address names one target. */
 export type StudioTarget =
-  | { kind: "run"; id: string; org: OrgScope | null }
-  | { kind: "view" | "unit" | "artifact" | "fork"; id: string }
+  | { kind: "run" | "view" | "unit" | "artifact" | "fork"; id: string }
   | { kind: "metrics"; ids: string[] };
 
-export function studioTarget(
-  search: StudioSearch,
-): StudioTarget | { kind: "invalid"; message: string } | null {
-  if (search.run) {
-    if (!search.scope) return { kind: "run", id: search.run, org: null };
-    try {
-      const org = OrgScopeSchema.parse(JSON.parse(decodeURIComponent(search.scope)));
-      return { kind: "run", id: search.run, org };
-    } catch {
-      return { kind: "invalid", message: "组织范围无效" };
-    }
-  }
+export function studioTarget(search: StudioSearch): StudioTarget | null {
+  if (search.run) return { kind: "run", id: search.run };
   if (search.artifact) return { kind: "artifact", id: search.artifact };
   if (search.view) return { kind: "view", id: search.view };
   const ids = parseMetricsParam(search.metrics);
@@ -110,20 +89,14 @@ export function targetKey(target: StudioTarget): string {
 /** The address of a target; the open conversation stays in it. */
 export function targetSearch(target: StudioTarget, session: string | undefined): StudioSearch {
   const kept = session ? { session } : {};
-  if (target.kind === "metrics") return { ...kept, metrics: target.ids.join(",") };
-  if (target.kind !== "run") return { ...kept, [target.kind]: target.id };
-  return {
-    ...kept,
-    run: target.id,
-    ...(target.org?.kind === "scoped" && {
-      scope: encodeURIComponent(JSON.stringify(target.org)),
-    }),
-  };
+  return target.kind === "metrics"
+    ? { ...kept, metrics: target.ids.join(",") }
+    : { ...kept, [target.kind]: target.id };
 }
 
-/** The request that opens a target's card under an organization narrowing. */
-export function cardLaunch(target: StudioTarget, org: OrgScope | null): CardLaunch {
-  const narrowed = org?.kind === "scoped" ? { org_override: org } : {};
+/** The request that opens a target's card, narrowed as the card it is opened from. */
+export function cardLaunch(target: StudioTarget, org: ScopedOrgScope | null): CardLaunch {
+  const narrowed = org ? { org_override: org } : {};
   switch (target.kind) {
     case "run":
       return { kind: "run", run_id: target.id };
@@ -490,7 +463,7 @@ export function parseLiftParamDrafts(
   return { ok: true, value: parsed };
 }
 
-export function handoffRequest(run_id: string, org_override?: OrgScope) {
+export function handoffRequest(run_id: string, org_override?: ScopedOrgScope) {
   return { run_id, ...(org_override && { org_override }) };
 }
 

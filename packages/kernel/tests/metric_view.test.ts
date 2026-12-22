@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { classifyPinIntent, pinsForIntent } from "../src/protocol/console.ts";
 import { buildExploreGuide } from "../src/engine/instructions.ts";
 import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
 import { composeView } from "../src/engine/view.ts";
@@ -808,18 +807,7 @@ test("primary titles and fixed dimensions agree across direct and wrapped views"
     assert.throws(() => compose(refs, { group_by }), /org_name/);
 });
 
-test("shared pin presets round-trip resolved and stored modes for every trust badge", () => {
-  for (const badge of ["draft", "derived", "certified"] as const) {
-    const live = pinsForIntent("live", badge);
-    assert.equal(live.logic_mode, badge === "certified" ? "follow" : "pinned");
-    assert.equal(classifyPinIntent(live, badge), "live");
-    assert.equal(
-      classifyPinIntent({ ...live, logic_mode: "follow" }, badge),
-      badge === "certified" ? "live" : "custom",
-    );
-    assert.equal(classifyPinIntent({ ...live, clock_mode: "trial" }, badge), "custom");
-    assert.equal(classifyPinIntent(pinsForIntent("snapshot", badge), badge), "snapshot");
-  }
+test("the explore guide names sample parameters and no package column", () => {
   const guide = buildExploreGuide();
   assert.match(guide, /sample_params/);
   assert.doesNotMatch(guide, /organization_name/);

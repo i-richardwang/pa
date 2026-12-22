@@ -230,7 +230,7 @@ test("/mcp 把卡片控件上下文放在 _meta.widget_context：维度、组织
       "D20",
       "D21",
     ]);
-    assert.equal(context.org_scope, undefined);
+    assert.equal(shown._meta.payload.org_scope, undefined);
     assert.deepEqual(context.available_metrics, [
       { id: "headcount_by_org", title: "在职人数（按组织）" },
     ]);
@@ -245,7 +245,7 @@ test("/mcp 把卡片控件上下文放在 _meta.widget_context：维度、组织
     const silent = await call(service, admin, webDir, "query", { ...query, present: false });
     assert.equal(silent._meta.widget_context, undefined);
 
-    // An edit answers with the context of the card it produced, org scope included.
+    // An edit answers with the card it produced, which names its own organization scope.
     const scope = { kind: "scoped", organizations: ["Org A"] };
     const narrowed = await call(service, admin, webDir, "rerun_card", {
       run_id: shown.structuredContent.run_id,
@@ -254,14 +254,14 @@ test("/mcp 把卡片控件上下文放在 _meta.widget_context：维度、组织
     });
     assert.equal(narrowed.isError, undefined, JSON.stringify(narrowed));
     const narrowedContext = CardHostContextSchema.parse(narrowed._meta.widget_context);
-    assert.deepEqual(narrowedContext.org_scope, scope);
+    assert.deepEqual(narrowed._meta.payload.org_scope, scope);
     assert.deepEqual(narrowedContext.org_directory.organizations, ["Org A", "Org B"]);
     const widened = await call(service, admin, webDir, "rerun_card", {
       run_id: narrowed.structuredContent.run_id,
       widget_token: narrowed._meta.widget_token,
       org_override: { kind: "all" },
     });
-    assert.equal(CardHostContextSchema.parse(widened._meta.widget_context).org_scope, undefined);
+    assert.equal(widened._meta.payload.org_scope, undefined);
 
     // The directory is the viewer's own: a scoped analyst is offered only their organization.
     const scoped = await call(service, analystA, webDir, "query", query);

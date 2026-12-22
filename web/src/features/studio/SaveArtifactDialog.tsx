@@ -1,5 +1,5 @@
-import { classifyPinIntent } from "@pa/kernel/protocol";
-import type { ArtifactView, CrystalBoxPayload } from "@pa/kernel/protocol";
+import { type ArtifactView, classifyPinIntent } from "@pa/server/console-protocol";
+import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import { ChevronDownIcon, LockIcon, RefreshCwIcon } from "lucide-react";
 import { type FormEvent, type ReactElement, useId, useState } from "react";
 import { errorText } from "#/lib/errors";

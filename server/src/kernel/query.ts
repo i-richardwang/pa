@@ -63,6 +63,7 @@ function parseMetricRef(m: z.infer<typeof metricRefInput>) {
     ...(m.version !== undefined && { version: m.version }),
     ...(m.as !== undefined && { as: m.as }),
     ...(m.params !== undefined && { params: m.params }),
+    ...(m.measures !== undefined && { measures: m.measures }),
   });
 }
 

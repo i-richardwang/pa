@@ -1,9 +1,6 @@
-import type {
-  GrantableSensitivity,
-  KernelOrgDirectoryView,
-  Role,
-  ScopedOrgScope,
-} from "@pa/kernel/protocol";
+import type { KernelOrgDirectoryView, ScopedOrgScope } from "@pa/kernel/protocol";
+import type { Role } from "../protocol/accounts.ts";
+import type { GrantableSensitivity } from "../protocol/workspace.ts";
 import { ValidationError } from "./errors.ts";
 
 type SensitiveDomain = GrantableSensitivity;

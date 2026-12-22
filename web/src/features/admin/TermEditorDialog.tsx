@@ -1,4 +1,4 @@
-import type { BusinessTerm } from "@pa/kernel/protocol";
+import type { BusinessTerm } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactElement, useId, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";

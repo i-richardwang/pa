@@ -1,4 +1,5 @@
-import type { BoardPreset, BoardVisibility, CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { BoardPreset, BoardVisibility } from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LayoutDashboardIcon, LockIcon, PlusIcon, RefreshCwIcon } from "lucide-react";

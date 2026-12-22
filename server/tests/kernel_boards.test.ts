@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import type { KernelRow } from "@pa/kernel";
-import type { BoardTileView } from "@pa/kernel/protocol";
 import { boardMonthClock, KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import type { Principal } from "../src/platform/principal.ts";
+import type { BoardTileView } from "../src/protocol/index.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import {
   CATALOG,

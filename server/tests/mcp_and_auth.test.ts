@@ -6,7 +6,6 @@ import { unlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { AgentEvent } from "@pa/kernel/protocol";
 import { z } from "zod";
 import {
   type AgentModelProvider,
@@ -20,6 +19,7 @@ import { REQUEST_BODY_LIMIT } from "../src/interfaces/protocol_handlers.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import { UnauthorizedError } from "../src/platform/errors.ts";
+import type { AgentEvent } from "../src/protocol/index.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import { VINTAGE_1, withKernel } from "./kernel_fixture.ts";
 import { protocolFixture } from "./protocol_fixture.ts";

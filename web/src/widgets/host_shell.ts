@@ -54,7 +54,7 @@ export type HostShellLifecycleApp = Pick<
   "connect" | "getHostContext" | "getHostCapabilities" | "onteardown" | "addEventListener"
 >;
 
-type ConnectHostShellHandlers = {
+export type ConnectHostShellHandlers = {
   onToolInput?: (params: McpUiToolInputNotification["params"]) => void;
   onToolResult?: (params: McpUiToolResultNotification["params"]) => void;
   onToolCancelled?: (params: McpUiToolCancelledNotification["params"]) => void;

@@ -1,10 +1,12 @@
-import type { ArtifactView, BoardView } from "@pa/kernel/protocol";
-import { EntityIdSchema, pinsForIntent, TermInputSchema } from "@pa/kernel/protocol";
+import { EntityIdSchema } from "@pa/kernel/protocol";
 import { z } from "zod";
 import { localAdmin, resolvePrincipalFromUser } from "../core/auth.ts";
 import { readDocument } from "../kernel/package_documents.ts";
 import type { Principal } from "../platform/principal.ts";
 import { resolveInside } from "../platform/resolve_inside.ts";
+import { type ArtifactView, pinsForIntent } from "../protocol/artifacts.ts";
+import type { BoardView } from "../protocol/boards.ts";
+import { TermInputSchema } from "../protocol/terms.ts";
 import { openRuntime, type Runtime } from "../runtime.ts";
 
 const seedItem = z

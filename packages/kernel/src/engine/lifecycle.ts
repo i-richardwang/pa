@@ -18,7 +18,7 @@ import { expandCalls, latestWatermark, linkCalls } from "./linker.ts";
 import type { GovernancePolicy } from "./policy_validate.ts";
 import { renderDiffSummary } from "./narrator.ts";
 import { resolveClockPin, type TimeExpr } from "./temporal.ts";
-import type { ClockSpec, SavedArtifactSpec } from "../protocol/clock.ts";
+import type { ClockBinding, ClockSpec } from "../protocol/clock.ts";
 import { typeCheck } from "./type_checker.ts";
 import {
   diagnostic,
@@ -655,7 +655,7 @@ export function diffUnits(
 
 /** Resolves a trailing clock pin against the watermark `latest` would resolve to for `unit`. */
 export function resolveArtifactClock(
-  pin: SavedArtifactSpec["clock_pin"],
+  pin: ClockBinding,
   unit: AnalysisUnit,
   registry: UnitResolver,
   manifest: Publication,

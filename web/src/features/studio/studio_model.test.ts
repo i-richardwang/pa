@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { classifyPinIntent } from "@pa/kernel/protocol";
-import type { AgentSessionView, CrystalBoxPayload } from "@pa/kernel/protocol";
+import { type AgentSessionView, classifyPinIntent } from "@pa/server/console-protocol";
+import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
   applyAgentEvent,
   applySaveIntent,
@@ -79,16 +79,9 @@ describe("studio_model", () => {
   });
 
   test("地址只指向一个目标：运行优先，其后依次为已存视图、官方视图、指标组合、单指标与派生", () => {
-    const org = { kind: "scoped" as const, organizations: ["产品与技术事业部"] };
-    const scope = encodeURIComponent(JSON.stringify(org));
     expect(studioTarget({})).toBeNull();
     expect(studioTarget({ session: "s1" })).toBeNull();
-    expect(studioTarget({ run: "r1", view: "v1" })).toEqual({ kind: "run", id: "r1", org: null });
-    expect(studioTarget({ run: "r1", scope })).toEqual({ kind: "run", id: "r1", org });
-    expect(studioTarget({ run: "r1", scope: "%7Bbad" })).toEqual({
-      kind: "invalid",
-      message: "组织范围无效",
-    });
+    expect(studioTarget({ run: "r1", view: "v1" })).toEqual({ kind: "run", id: "r1" });
     expect(studioTarget({ artifact: "a1", view: "v1" })).toEqual({ kind: "artifact", id: "a1" });
     expect(studioTarget({ view: "v1", unit: "u1" })).toEqual({ kind: "view", id: "v1" });
     expect(studioTarget({ metrics: "a_b,c_d", unit: "u1" })).toEqual({
@@ -99,26 +92,21 @@ describe("studio_model", () => {
     expect(studioTarget({ fork: "u1" })).toEqual({ kind: "fork", id: "u1" });
   });
 
-  test("目标地址保留当前会话，运行地址带上组织范围，并可往返解析为同一目标", () => {
-    const org = { kind: "scoped" as const, organizations: ["产品与技术事业部"] };
-    const run = { kind: "run" as const, id: "r1", org };
+  test("目标地址保留当前会话，并可往返解析为同一目标", () => {
+    const run = { kind: "run" as const, id: "r1" };
     expect(targetSearch({ kind: "view", id: "v1" }, "s1")).toEqual({ session: "s1", view: "v1" });
     expect(targetSearch({ kind: "metrics", ids: ["a", "b"] }, undefined)).toEqual({
       metrics: "a,b",
     });
-    expect(targetSearch({ kind: "run", id: "r1", org: null }, "s1")).toEqual({
-      session: "s1",
-      run: "r1",
-    });
+    expect(targetSearch(run, "s1")).toEqual({ session: "s1", run: "r1" });
     expect(studioTarget(targetSearch(run, "s1"))).toEqual(run);
     expect(targetKey(run)).toBe("run:r1");
-    expect(targetKey({ kind: "run", id: "r1", org: null })).toBe("run:r1");
     expect(targetKey({ kind: "metrics", ids: ["a", "b"] })).toBe("metrics:a,b");
   });
 
   test("目标按当前组织范围发起：运行直接读取，其余重新查询或回放已存视图", () => {
     const org = { kind: "scoped" as const, organizations: ["产品与技术事业部"] };
-    expect(cardLaunch({ kind: "run", id: "r1", org }, org)).toEqual({ kind: "run", run_id: "r1" });
+    expect(cardLaunch({ kind: "run", id: "r1" }, org)).toEqual({ kind: "run", run_id: "r1" });
     expect(cardLaunch({ kind: "artifact", id: "a1" }, org)).toEqual({
       kind: "artifact",
       input: { artifact_id: "a1", org_override: org },
@@ -127,7 +115,7 @@ describe("studio_model", () => {
       kind: "query",
       input: { from: "v1" },
     });
-    expect(cardLaunch({ kind: "metrics", ids: ["a", "b"] }, { kind: "all" })).toEqual({
+    expect(cardLaunch({ kind: "metrics", ids: ["a", "b"] }, null)).toEqual({
       kind: "query",
       input: { metrics: [{ unit_id: "a" }, { unit_id: "b" }] },
     });

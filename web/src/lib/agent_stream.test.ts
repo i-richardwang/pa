@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import type { AgentEvent, CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { AgentEvent } from "@pa/server/console-protocol";
 import { parseSseFrames, streamAgentTurn } from "./agent_stream";
 import { AppClientError } from "./errors";
 

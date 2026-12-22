@@ -102,10 +102,10 @@ export function widgetContextFrom(result: ToolResult): CardHostContext | null {
 /** Arguments of an app tool bound to the card on screen. */
 export function cardArguments(
   runId: string,
-  widgetToken: string | null,
+  widgetToken: string,
   extra?: Record<string, unknown>,
 ): Record<string, unknown> {
-  return { run_id: runId, ...(widgetToken && { widget_token: widgetToken }), ...extra };
+  return { run_id: runId, widget_token: widgetToken, ...extra };
 }
 
 export function extractErrorMessage(error: unknown, fallback: string): string {

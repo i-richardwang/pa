@@ -1,4 +1,5 @@
-import type { CrystalBoxPayload, DrilldownPage, Scalar } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload, Scalar } from "@pa/kernel/protocol";
+import type { DrilldownPage } from "@pa/server/console-protocol";
 import { type CrystalDrillCell, LoadingMark } from "@pa/result-view";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { type ReactElement, useEffect, useRef, useState } from "react";

@@ -1,4 +1,4 @@
-import type { AdminUsersListQuery } from "@pa/kernel/protocol";
+import type { AdminUsersListQuery } from "@pa/server/console-protocol";
 import type { DefaultOptions } from "@tanstack/react-query";
 import type { AuditOverviewQuery, BoardListInput } from "#/functions";
 import { normalizeAppError } from "#/lib/errors";
@@ -31,7 +31,6 @@ export const queryKeys = {
   officialViews: ["official-views"] as const,
   workspace: ["workspace"] as const,
   orgDirectory: ["org-directory"] as const,
-  card: (runId: string) => ["card", runId] as const,
   artifacts: {
     all: ["artifacts"] as const,
     list: ["artifacts", "list"] as const,

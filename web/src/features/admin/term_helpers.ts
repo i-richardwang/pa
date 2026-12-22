@@ -1,4 +1,4 @@
-import type { BusinessTerm, CertifiedUnitView, WorkspaceSource } from "@pa/kernel/protocol";
+import type { BusinessTerm, CertifiedUnitView, WorkspaceSource } from "@pa/server/console-protocol";
 
 const ALIAS_SEPARATOR = /[,，、;；\n]+/;
 

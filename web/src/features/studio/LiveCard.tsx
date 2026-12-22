@@ -1,26 +1,21 @@
-import {
-  type CrystalAgentHandoff,
-  type CrystalBoxPayload,
-  cardContext,
-  type OrgScope,
-} from "@pa/kernel/protocol";
-import { type CardHost, CrystalBoxCard, type ViewEditPatch } from "@pa/result-view";
+import { type CrystalAgentHandoff, type CrystalBoxPayload, cardContext } from "@pa/kernel/protocol";
+import { type CardHost, CrystalBoxCard } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactElement, useEffect, useMemo, useState } from "react";
+import { type ReactElement, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { copyText } from "#/lib/clipboard";
-import { downloadText } from "#/lib/download";
 import { errorText } from "#/lib/errors";
+import { createRequestCoordinator } from "#/lib/request_coordinator";
 import {
   certifiedUnitsQueryOptions,
   fetchBaseline,
   fetchCardDimensionValues,
   orgDirectoryQueryOptions,
   personalMetricsQueryOptions,
-  useExportCsvMutation,
   useRerunCardMutation,
   workspaceQueryOptions,
 } from "#/queries";
 import { type DrillTarget, RecordsSheet } from "./RecordsSheet";
+import { useCardExportCsv } from "./use_card_export_csv";
 
 const NOTICE_MS = 4000;
 
@@ -32,7 +27,6 @@ const NOTICE_MS = 4000;
 export function LiveCard({
   payload,
   onPayloadChange,
-  org = null,
   busy: busyExternal = false,
   onAskAgent,
   onSaveView,
@@ -44,10 +38,9 @@ export function LiveCard({
   onExpandedChange,
 }: {
   payload: CrystalBoxPayload;
-  /** The card an edit produced, with the patch that asked for it. */
-  onPayloadChange: (payload: CrystalBoxPayload, patch: ViewEditPatch) => void;
-  /** The organization narrowing the card ran under. */
-  org?: OrgScope | null;
+  /** Shows the card an edit produced. */
+  onPayloadChange: (payload: CrystalBoxPayload) => void;
+  /** The surface is opening another card in place of this one. */
   busy?: boolean;
   onAskAgent?: (handoff: CrystalAgentHandoff) => void;
   onSaveView?: () => void;
@@ -64,11 +57,31 @@ export function LiveCard({
   const directory = useQuery({ ...orgDirectoryQueryOptions, enabled: editable });
   const certified = useQuery({ ...certifiedUnitsQueryOptions, enabled: editable });
   const personal = useQuery({ ...personalMetricsQueryOptions, enabled: editable });
-  const rerun = useRerunCardMutation();
-  const exportCsv = useExportCsvMutation();
+  const { mutate: rerun, reset: resetRerun, isPending: rerunning } = useRerunCardMutation();
+  const [edits] = useState(createRequestCoordinator);
   const [drill, setDrill] = useState<DrillTarget | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const { exportCsv } = useCardExportCsv({ onExported: setNotice, onFailed: setActionError });
+
+  // An edit in flight, its messages and the open real-name records all belong to the run on
+  // screen: they end with it, before the next one is painted.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: run_id 不在回调里读取，它的变化本身就是收尾的时机
+  useLayoutEffect(
+    () => () => {
+      edits.invalidate();
+      resetRerun();
+      setActionError(null);
+      setNotice(null);
+      setDrill(null);
+    },
+    [payload.run_id, edits, resetRerun],
+  );
+  useLayoutEffect(() => {
+    if (!busyExternal) return;
+    edits.invalidate();
+    resetRerun();
+  }, [busyExternal, edits, resetRerun]);
 
   useEffect(() => {
     if (!notice) return;
@@ -88,16 +101,22 @@ export function LiveCard({
 
   const host: CardHost = {
     edit: (patch) => {
+      const handle = edits.begin();
+      if (!handle) return;
       setActionError(null);
-      rerun.mutate(
-        { run_id: payload.run_id, ...patch },
+      rerun(
+        { input: { run_id: payload.run_id, ...patch }, signal: handle.signal },
         {
-          onSuccess: (next) => onPayloadChange(next, patch),
-          onError: (error) => setActionError(errorText(error) ?? "重算失败，请稍后重试"),
+          onSuccess: (next) => {
+            if (edits.isCurrent(handle)) onPayloadChange(next);
+          },
+          onError: (error) => {
+            if (edits.isCurrent(handle)) setActionError(errorText(error) ?? "重算失败，请稍后重试");
+          },
         },
       );
     },
-    busy: busyExternal || rerun.isPending,
+    busy: busyExternal || rerunning,
     feedback: { error: actionError, notice, dismiss: () => setActionError(null) },
     dimensions: context.dimensions,
     orgHierarchy: context.org_hierarchy,
@@ -105,18 +124,10 @@ export function LiveCard({
     listDimensionValues: (column, signal) =>
       fetchCardDimensionValues({ run_id: payload.run_id, column }, signal),
     orgDirectory: directory.data,
-    orgScope: org?.kind === "scoped" ? org : undefined,
     availableMetrics,
     exportCsv: () => {
-      if (exportCsv.isPending) return;
       setActionError(null);
-      exportCsv.mutate(payload.run_id, {
-        onSuccess: (csv) => {
-          downloadText(csv.filename, csv.content, csv.mime_type);
-          setNotice(`已导出 ${csv.filename}`);
-        },
-        onError: (error) => setActionError(errorText(error) ?? "导出 CSV 失败"),
-      });
+      exportCsv(payload.run_id);
     },
     copyText,
     compareBaseline: (signal) => fetchBaseline(payload.run_id, signal),

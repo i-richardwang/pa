@@ -47,10 +47,11 @@ node --env-file=.env web/serve.js
 
 | 工作区 / 模块 | 职责 |
 | --- | --- |
-| `packages/kernel` | 语义内核。`src/engine` 负责语义包加载与校验、逻辑图类型检查、DuckDB 执行、隐私保护与叙述，`src/protocol` 是经 `@pa/kernel/protocol` 导出的浏览器可用线上合同 |
+| `packages/kernel` | 语义内核。`src/engine` 负责语义包加载与校验、逻辑图类型检查、DuckDB 执行、隐私保护与叙述，`src/protocol` 是经 `@pa/kernel/protocol` 导出的语义与结果卡线上合同 |
 | `packages/result-view` | CrystalBox 结果卡的图形编译、渲染与设计令牌，通过 `CardHost` 接入控制台和 MCP App |
 | `web/src` | TanStack Start SSR 控制台（探索、看板、指标字典、系统管理）、Server Functions、协议路由与单文件 MCP App 卡片 |
 | `server/src/kernel` | 发布、指标、查询、视图、审计与受控明细下钻等域服务，模型工具注册表、卡片动作与看板 |
+| `server/src/protocol` | 经 `@pa/server/console-protocol` 导出的控制台线上合同，供 `web/src` 使用 |
 | `server/src/agent` | 内置 AI 助手：仅使用内核模型工具与指令，经 `/api/agent/stream` 以 SSE 推送 |
 | `server/src/platform` | 主体、组织目录、治理发布与平台错误 |
 | `server/src/core` | 账户、OAuth、API Key、术语与审计 |

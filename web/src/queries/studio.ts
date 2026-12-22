@@ -1,10 +1,5 @@
-import type {
-  BaselineComparison,
-  CrystalBoxPayload,
-  DrilldownPage,
-  ResolvedPins,
-  Scalar,
-} from "@pa/kernel/protocol";
+import type { BaselineComparison, CrystalBoxPayload, Scalar } from "@pa/kernel/protocol";
+import type { DrilldownPage, ResolvedPins } from "@pa/server/console-protocol";
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   archiveArtifactFn,
@@ -80,15 +75,6 @@ export const artifactsQueryOptions = queryOptions({
   queryKey: queryKeys.artifacts.list,
   queryFn: ({ signal }) => listArtifactsFn({ signal }),
 });
-
-function cardQueryOptions(runId: string) {
-  return queryOptions({
-    queryKey: queryKeys.card(runId),
-    queryFn: ({ signal }) => getCardFn({ data: { run_id: runId }, signal }),
-    staleTime: 0,
-    gcTime: 0,
-  });
-}
 
 export const agentSessionsQueryOptions = queryOptions({
   queryKey: queryKeys.agentSessions.list,
@@ -183,23 +169,32 @@ export type CardLaunch =
 
 /** Opens one card however it is addressed: an earlier run, a fresh query or a saved view. */
 export function useOpenCardMutation() {
-  const client = useQueryClient();
   return useMutation({
-    mutationFn: async (
-      launch: CardLaunch,
-    ): Promise<{ payload: CrystalBoxPayload; pins: ResolvedPins | null }> => {
+    mutationFn: async ({
+      launch,
+      signal,
+    }: {
+      launch: CardLaunch;
+      signal: AbortSignal;
+    }): Promise<{ payload: CrystalBoxPayload; pins: ResolvedPins | null }> => {
       if (launch.kind === "run")
-        return { payload: await client.fetchQuery(cardQueryOptions(launch.run_id)), pins: null };
+        return {
+          payload: await getCardFn({ data: { run_id: launch.run_id }, signal }),
+          pins: null,
+        };
       if (launch.kind === "query")
-        return { payload: await runQueryFn({ data: launch.input }), pins: null };
-      const result = await runArtifactFn({ data: launch.input });
+        return { payload: await runQueryFn({ data: launch.input, signal }), pins: null };
+      const result = await runArtifactFn({ data: launch.input, signal });
       return { payload: result.payload, pins: result.resolved_pins };
     },
   });
 }
 
 export function useRerunCardMutation() {
-  return useMutation({ mutationFn: (input: RerunCardInput) => rerunCardFn({ data: input }) });
+  return useMutation({
+    mutationFn: ({ input, signal }: { input: RerunCardInput; signal?: AbortSignal }) =>
+      rerunCardFn({ data: input, signal }),
+  });
 }
 
 /** The certified baseline of a derived card, run under the caller's live grant. */

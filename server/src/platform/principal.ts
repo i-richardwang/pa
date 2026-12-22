@@ -1,5 +1,6 @@
 import { isDeptId, isDeptPath, type OrgClause, orgClauseAdmits } from "@pa/kernel";
-import type { PrincipalView, ScopedOrgScope } from "@pa/kernel/protocol";
+import type { ScopedOrgScope } from "@pa/kernel/protocol";
+import type { PrincipalView } from "../protocol/accounts.ts";
 
 /** An authenticated caller; `orgFilter`/`orgFilters` narrow `orgScope` and never widen it. */
 export interface Principal extends PrincipalView {

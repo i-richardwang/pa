@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cardContext, cardSourceIds } from "../src/protocol/console.ts";
-import type { CrystalBoxPayload } from "../src/protocol/card.ts";
-import type { WorkspaceSource } from "../src/protocol/console.ts";
+import {
+  type CardSourceMeta,
+  cardContext,
+  cardSourceIds,
+  type CrystalBoxPayload,
+} from "../src/protocol/card.ts";
 
-const SOURCES: WorkspaceSource[] = [
+const SOURCES: CardSourceMeta[] = [
   {
     id: "employee_snapshot",
-    title: "员工月末快照",
     role: "entity_state",
     privacy_tier: "governed_business",
     time_column: "period_month",
-    time_grain: "month",
-    watermark: "2026-11",
     columns: [
       { name: "employee_id", title: "员工编号", scalar: "string", identity: "entity_key" },
       {
@@ -32,29 +32,21 @@ const SOURCES: WorkspaceSource[] = [
         ordered_values: ["初级", "中级", "高级"],
       },
       { name: "work_location", title: "工作地点", scalar: "string" },
-      { name: "fte", title: "全职当量", scalar: "number", quantity: "stock" },
+      { name: "fte", title: "全职当量", scalar: "number" },
     ],
-    withheld_columns: ["employee_name"],
   },
   {
     id: "employment_survival",
-    title: "全局在职存续流",
     role: "entity_survival",
     privacy_tier: "governed_business",
     time_column: "period_month",
-    time_grain: "month",
-    watermark: "2026-11",
     columns: [{ name: "employee_id", title: "员工编号", scalar: "string", identity: "entity_key" }],
-    withheld_columns: [],
   },
   {
     id: "q12_survey",
-    title: "Q12 员工敬业度调研",
     role: "anonymous_survey",
     privacy_tier: "strict_anonymous",
     time_column: "survey_wave",
-    time_grain: "quarter",
-    watermark: "2026-09",
     safe_slice_dimensions: ["organization_name", "job_level_band"],
     columns: [
       {
@@ -71,9 +63,8 @@ const SOURCES: WorkspaceSource[] = [
         scalar: "string",
         ordered_values: ["初级", "中级", "高级"],
       },
-      { name: "q01_score", title: "Q01", scalar: "number", quantity: "ordinal" },
+      { name: "q01_score", title: "Q01", scalar: "number" },
     ],
-    withheld_columns: [],
   },
 ];
 
@@ -117,14 +108,11 @@ test("多来源取公共列，严格匿名来源只留安全切片维度且只�
   );
 });
 
-const movement = (extra: Partial<WorkspaceSource> = {}): WorkspaceSource => ({
+const movement = (extra: Partial<CardSourceMeta> = {}): CardSourceMeta => ({
   id: "movement",
-  title: "异动事件",
   role: "entity_event",
   privacy_tier: "governed_business",
   time_column: "event_date",
-  time_grain: "day",
-  watermark: "2026-11-30",
   columns: [
     { name: "employee_id", title: "员工编号", scalar: "string", identity: "entity_key" },
     { name: "event_date", title: "异动日期", scalar: "date" },
@@ -134,7 +122,6 @@ const movement = (extra: Partial<WorkspaceSource> = {}): WorkspaceSource => ({
     { hidden: true, name: "internal_seq", title: "内部序号", scalar: "number" },
     { name: "work_location", title: "工作地点", scalar: "string" },
   ],
-  withheld_columns: [],
   ...extra,
 });
 

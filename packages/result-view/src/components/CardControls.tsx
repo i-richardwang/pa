@@ -558,7 +558,8 @@ function MetricsControl({ payload, host, edit }: ControlProps & { edit: Edit }) 
 
 const ORG_PAGE = 200;
 
-function OrgControl({ host, edit }: { host: CardHost; edit: Edit }) {
+function OrgControl({ payload, host, edit }: ControlProps & { edit: Edit }) {
+  const scope = payload.org_scope;
   const directory = host.orgDirectory ?? { organizations: [], departments: [] };
   const [open, setOpen] = useState(false);
   const [orgs, setOrgs] = useState<string[]>([]);
@@ -598,13 +599,13 @@ function OrgControl({ host, edit }: { host: CardHost; edit: Edit }) {
   return (
     <ControlPopup
       icon={<Building2 />}
-      label={orgScopeLabel(host.orgScope)}
+      label={orgScopeLabel(scope)}
       popupLabel="选择组织范围"
       open={open}
       onOpenChange={(next) => {
         if (next) {
-          setOrgs(host.orgScope?.organizations ?? []);
-          setDepts(host.orgScope?.department_ids ?? []);
+          setOrgs(scope?.organizations ?? []);
+          setDepts(scope?.department_ids ?? []);
           setNeedle("");
         }
         setOpen(next);
@@ -670,7 +671,7 @@ function OrgControl({ host, edit }: { host: CardHost; edit: Edit }) {
       <PopupFooter
         note={orgs.length + depts.length ? `已选 ${orgs.length + depts.length} 项` : "全部可见组织"}
       >
-        {host.orgScope && (
+        {scope && (
           <button type="button" className={quietButton} onClick={() => apply([], [])}>
             清除组织范围
           </button>
@@ -795,7 +796,7 @@ export function CardControls({ payload, host }: ControlProps) {
       className="flex flex-wrap items-center gap-1.5"
     >
       {edit && directory && directory.organizations.length + directory.departments.length > 0 && (
-        <OrgControl host={host} edit={edit} />
+        <OrgControl payload={payload} host={host} edit={edit} />
       )}
       {edit ? (
         <ClockControl payload={payload} host={host} edit={edit} />

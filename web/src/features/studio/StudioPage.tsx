@@ -1,10 +1,6 @@
-import {
-  agentHandoff,
-  type CrystalBoxPayload,
-  type OrgScope,
-  type ResolvedPins,
-} from "@pa/kernel/protocol";
-import { LoadingMark, type ViewEditPatch } from "@pa/result-view";
+import { agentHandoff, type CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { ResolvedPins } from "@pa/server/console-protocol";
+import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
   ChevronDownIcon,
@@ -17,6 +13,7 @@ import {
 } from "lucide-react";
 import { type ReactElement, useEffect, useRef, useState } from "react";
 import { errorText } from "#/lib/errors";
+import { createRequestCoordinator } from "#/lib/request_coordinator";
 import {
   certifiedUnitsQueryOptions,
   officialViewsQueryOptions,
@@ -115,7 +112,6 @@ function PinsLine({ pins, card }: { pins: ResolvedPins; card: CrystalBoxPayload 
 type Entry = {
   card: CrystalBoxPayload;
   pins: ResolvedPins | null;
-  org: OrgScope | null;
   lineage: number;
 };
 
@@ -138,6 +134,7 @@ export function StudioPage({
   const agentEnabled = context.data?.agent_enabled ?? false;
   const contextReady = context.data !== undefined;
   const open = useOpenCardMutation();
+  const [launches] = useState(createRequestCoordinator);
 
   // The page is its history: the card on screen is the entry at `index`.
   const [history, setHistory] = useState<{ entries: Entry[]; index: number }>({
@@ -146,7 +143,6 @@ export function StudioPage({
   });
   const current = history.entries[history.index];
   const card = current?.card;
-  const org = current?.org ?? null;
   const lineages = useRef(0);
   /** Key of the target on screen, so that the page's own address changes launch nothing. */
   const shown = useRef<string | null>(null);
@@ -172,19 +168,30 @@ export function StudioPage({
       return { entries, index: entries.length - 1 };
     });
   }
+  /** Whatever else comes on screen abandons the launch in flight, whose answer is then dropped. */
+  function abandonLaunch(): void {
+    launches.invalidate();
+    open.reset();
+  }
   /** Shows a card as the newest entry and points the address at its run. */
   function record(entry: Omit<Entry, "lineage">, lineage = ++lineages.current): void {
+    abandonLaunch();
     show({ ...entry, lineage });
-    address({ kind: "run", id: entry.card.run_id, org: entry.org });
+    address({ kind: "run", id: entry.card.run_id });
   }
   function launch(next: StudioTarget, then?: () => void): void {
-    const under = next.kind === "run" ? next.org : org;
-    open.mutate(cardLaunch(next, under), {
-      onSuccess: ({ payload, pins }) => {
-        show({ card: payload, pins, org: under, lineage: ++lineages.current });
-        then?.();
+    const handle = launches.begin();
+    if (!handle) return;
+    open.mutate(
+      { launch: cardLaunch(next, card?.org_scope ?? null), signal: handle.signal },
+      {
+        onSuccess: ({ payload, pins }) => {
+          if (!launches.isCurrent(handle)) return;
+          show({ card: payload, pins, lineage: ++lineages.current });
+          then?.();
+        },
       },
-    });
+    );
   }
   function start(next: StudioTarget): void {
     address(next);
@@ -193,23 +200,10 @@ export function StudioPage({
   function go(index: number): void {
     const entry = history.entries[index];
     if (!entry) return;
-    open.reset();
+    abandonLaunch();
     setDetached(false);
     setHistory({ ...history, index });
-    address({ kind: "run", id: entry.card.run_id, org: entry.org });
-  }
-  function edited(payload: CrystalBoxPayload, patch: ViewEditPatch): void {
-    if (!current) return;
-    open.reset();
-    const scope = patch.org_override;
-    record(
-      {
-        card: payload,
-        pins: current.pins,
-        org: scope === undefined ? current.org : scope.kind === "scoped" ? scope : null,
-      },
-      current.lineage,
-    );
+    address({ kind: "run", id: entry.card.run_id });
   }
   function focusChat(): void {
     setDetached(false);
@@ -221,7 +215,7 @@ export function StudioPage({
   // history) names a target to open.
   const followAddress = useRef<(key: string | null, ready: boolean) => void>(() => {});
   followAddress.current = (key, ready) => {
-    if (!target || target.kind === "invalid" || key === shown.current) return;
+    if (!target || key === shown.current) return;
     if (target.kind === "fork" && !ready) return;
     shown.current = key;
     if (target.kind === "fork") {
@@ -235,15 +229,23 @@ export function StudioPage({
     if (target.kind !== "run") setSidebarTab("catalog");
     launch(target);
   };
-  const addressKey = target && target.kind !== "invalid" ? targetKey(target) : null;
+  const addressKey = target ? targetKey(target) : null;
   useEffect(() => followAddress.current(addressKey, contextReady), [addressKey, contextReady]);
+  // Leaving the page abandons its launch and forgets the target, so that a remount opens it again.
+  useEffect(
+    () => () => {
+      launches.invalidate();
+      shown.current = null;
+    },
+    [launches],
+  );
 
   useEffect(() => {
     if (search.session) setSidebarTab("chat");
   }, [search.session]);
 
   const showChat = agentEnabled && sidebarTab === "chat";
-  const launching = open.isPending ? open.variables : undefined;
+  const launching = open.isPending ? open.variables.launch : undefined;
   const launchingId = !launching
     ? null
     : launching.kind === "run"
@@ -254,12 +256,7 @@ export function StudioPage({
           (launching.input.metrics?.length === 1 && typeof launching.input.metrics[0] === "string"
             ? launching.input.metrics[0]
             : "compose"));
-  const launchError =
-    target?.kind === "invalid"
-      ? target.message
-      : open.error
-        ? (errorText(open.error) ?? "无法打开视图")
-        : null;
+  const launchError = open.error ? (errorText(open.error) ?? "无法打开视图") : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 bg-app-background p-3 lg:flex-row lg:p-5">
@@ -311,12 +308,12 @@ export function StudioPage({
                   draft={draft}
                   focusKey={focusKey}
                   handoff={handoff}
-                  onCard={(payload) => record({ card: payload, pins: null, org })}
+                  onCard={(payload) => record({ card: payload, pins: null })}
                   onDraftChange={setDraft}
                   onHandoffClear={() => setDetached(true)}
                   onRestore={card ? () => setDetached(false) : undefined}
                   onSessionChange={(id) => onSearchChange((prev) => ({ ...prev, session: id }))}
-                  orgOverride={org ?? undefined}
+                  orgOverride={card?.org_scope}
                   sessionId={search.session}
                   titles={[...(officialViews.data ?? []), ...(units.data ?? [])].map(
                     (v) => v.title,
@@ -347,7 +344,7 @@ export function StudioPage({
         {current ? (
           <div className="flex flex-wrap items-center gap-1 text-xs text-secondary">
             <Button
-              disabled={open.isPending || history.index <= 0}
+              disabled={history.index <= 0}
               onClick={() => go(history.index - 1)}
               size="xs"
               variant="tertiary"
@@ -355,7 +352,7 @@ export function StudioPage({
               后退
             </Button>
             <Button
-              disabled={open.isPending || history.index + 1 >= history.entries.length}
+              disabled={history.index + 1 >= history.entries.length}
               onClick={() => go(history.index + 1)}
               size="xs"
               variant="tertiary"
@@ -364,9 +361,7 @@ export function StudioPage({
             </Button>
             <ListControlCategory
               aria-label="探索历史"
-              onValueChange={(v) => {
-                if (!open.isPending) go(+v);
-              }}
+              onValueChange={(v) => go(+v)}
               options={history.entries.map((entry, i) => ({
                 value: String(i),
                 label: [i + 1, entry.card.title, entry.card.meta.clock_points.at(-1)].join(" · "),
@@ -404,10 +399,9 @@ export function StudioPage({
                 ? () => setDialog("crystallize")
                 : undefined
             }
-            onPayloadChange={edited}
+            onPayloadChange={(next) => record({ card: next, pins: current.pins }, current.lineage)}
             onPinToBoard={() => setDialog("board")}
             onSaveView={() => setDialog("save")}
-            org={org}
             payload={current.card}
           />
         ) : !open.isPending ? (

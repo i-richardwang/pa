@@ -4,7 +4,7 @@ import type {
   BoardSummary,
   BoardTileView,
   WorkspaceSource,
-} from "@pa/kernel/protocol";
+} from "@pa/server/console-protocol";
 import {
   artifactBlockReason,
   batchUpgradeToast,

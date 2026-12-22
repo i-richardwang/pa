@@ -8,6 +8,11 @@ export const ViewMetricRefSchema = z.strictObject({
   version: z.string().min(1).optional(),
   as: ident.optional(),
   params: z.record(ident, z.unknown()).optional(),
+  /**
+   * Which of the metric's measures the view shows. Left out, a lone metric under its own name shows
+   * all of them, and a composed or renamed one its primary measure.
+   */
+  measures: z.enum(["primary", "all"]).optional(),
 });
 export type ViewMetricRef = z.infer<typeof ViewMetricRefSchema>;
 /** Display hints are advisory: one this build does not know is dropped, never rejected. */

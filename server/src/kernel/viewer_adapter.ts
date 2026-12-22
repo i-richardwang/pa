@@ -1,4 +1,3 @@
-import type { GrantableSensitivity } from "@pa/kernel/protocol";
 import { z } from "zod";
 import {
   own,
@@ -17,6 +16,7 @@ import {
   type ViewerContext,
 } from "@pa/kernel";
 import { orgClauses, type Principal } from "../platform/principal.ts";
+import type { GrantableSensitivity } from "../protocol/workspace.ts";
 
 export const withoutDrilldown = (viewer: ViewerContext): ViewerContext => ({
   ...viewer,

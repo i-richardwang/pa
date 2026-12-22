@@ -1,3 +1,4 @@
+import { configureProtocolLocale } from "@pa/kernel/protocol";
 import { UnauthorizedError } from "@pa/server/errors";
 import { getSharedRuntime } from "@pa/server/runtime";
 import { createCsrfMiddleware, createMiddleware, createStart } from "@tanstack/react-start";
@@ -40,7 +41,10 @@ const requireSession = createMiddleware().server(
   },
 );
 
-export const startInstance = createStart(() => ({
-  requestMiddleware: [requireSameOriginServerFunction, requireSession],
-  functionMiddleware: [mapBusinessErrors],
-}));
+export const startInstance = createStart(() => {
+  configureProtocolLocale();
+  return {
+    requestMiddleware: [requireSameOriginServerFunction, requireSession],
+    functionMiddleware: [mapBusinessErrors],
+  };
+});

@@ -1,4 +1,5 @@
-import type { AgentEvent, CrystalAgentHandoff, CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { CrystalAgentHandoff, CrystalBoxPayload, ScopedOrgScope } from "@pa/kernel/protocol";
+import type { AgentEvent } from "@pa/server/console-protocol";
 import { LoadingMark, orgScopeLabel } from "@pa/result-view";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -79,7 +80,8 @@ export function AgentChatPanel({
   sessionId: string | undefined;
   onSessionChange: (id: string | undefined) => void;
   onCard: (payload: CrystalBoxPayload) => void;
-  orgOverride?: import("@pa/kernel/protocol").OrgScope;
+  /** The organization narrowing of the card handed off, kept when the agent builds on it. */
+  orgOverride?: ScopedOrgScope;
   handoff: CrystalAgentHandoff | null;
   onRestore?: () => void;
   titles?: string[];
@@ -180,9 +182,18 @@ export function AgentChatPanel({
     setStreaming(true);
     followRef.current = true;
     onDraftChange("");
-    setTurns((current) => [...current, userTurn(nextKey("u"), text), assistantTurn(nextKey("a"))]);
+    const question = userTurn(nextKey("u"), text);
+    const answer = assistantTurn(nextKey("a"));
+    setTurns((current) => [...current, question, answer]);
     const usedHandoff = handoff;
+    // 收到 session 事件即表示服务端已记下问题；在此之前失败或停止，问题要退出对话并交还输入框。
     let recorded = false;
+    const takeBack = () => {
+      setTurns((current) =>
+        current.filter(({ key }) => key !== question.key && key !== answer.key),
+      );
+      onDraftChange(message);
+    };
 
     try {
       await streamAgentTurn(
@@ -201,7 +212,11 @@ export function AgentChatPanel({
               setStreamedSessionId(event.session_id);
               if (event.session_id !== sessionId) onSessionChange(event.session_id);
             }
-            if (event.type === "error") onDraftChange(message);
+            if (event.type === "error" && !recorded) {
+              takeBack();
+              setFailure(event.message);
+              return;
+            }
             if (event.type === "card") onCard(event.payload);
             setTurns((current) => applyAgentEvent(current, event));
           },
@@ -209,9 +224,7 @@ export function AgentChatPanel({
       );
     } catch (error) {
       if (requestSeqRef.current !== reqId) return;
-      // 会话确认之后问题已记入对话，主动停止时留在原处；此前停止或真正失败，才把它交还输入框。
-      if (controller.signal.aborted && recorded) return;
-      onDraftChange(message);
+      if (!recorded) takeBack();
       if (!controller.signal.aborted) setFailure(errorText(error) ?? "AI 助手暂时不可用");
     } finally {
       if (requestSeqRef.current === reqId) {
@@ -382,8 +395,7 @@ export function AgentChatPanel({
           <div className="flex items-center gap-2 text-2xs">
             <Badge>当前视图上下文</Badge>
             <span className="min-w-0 flex-1 truncate text-secondary">
-              {handoff.title} ·{" "}
-              {orgScopeLabel(orgOverride?.kind === "scoped" ? orgOverride : undefined)}
+              {handoff.title} · {orgScopeLabel(orgOverride)}
             </span>
             <Button
               aria-label="移除卡片上下文"
@@ -451,7 +463,9 @@ function RerunLatest({
     <>
       <Button
         disabled={rerun.isPending}
-        onClick={() => rerun.mutate({ run_id: runId, pin_mode: "latest" }, { onSuccess: onCard })}
+        onClick={() =>
+          rerun.mutate({ input: { run_id: runId, pin_mode: "latest" } }, { onSuccess: onCard })
+        }
         size="xs"
         variant="tertiary"
       >

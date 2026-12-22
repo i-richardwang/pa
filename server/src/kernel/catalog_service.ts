@@ -1,7 +1,5 @@
 import {
-  type BusinessTerm,
   buildExploreGuide,
-  classifyPinIntent,
   diagnostic,
   formatHybridUnit,
   KernelError,
@@ -9,17 +7,15 @@ import {
   OrgScopeSchema,
   unfold,
   type ViewerContext,
-  type WorkspaceUnit,
 } from "@pa/kernel";
-import type {
-  BoardSummary,
-  BoardView,
-  KernelOrgDirectoryView,
-  OfficialViewSummary,
-} from "@pa/kernel/protocol";
+import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { GovernanceDirectory } from "../platform/governance.ts";
 import { narrowPrincipal, type Principal } from "../platform/principal.ts";
+import { classifyPinIntent } from "../protocol/artifacts.ts";
+import type { BoardSummary, BoardView } from "../protocol/boards.ts";
+import type { BusinessTerm } from "../protocol/terms.ts";
+import type { OfficialViewSummary, WorkspaceUnit } from "../protocol/workspace.ts";
 import { compactComparisonForAgent, compactDiff } from "./agent_format.ts";
 import type { CardAccess } from "./card_access.ts";
 import type { KernelPackage } from "./catalog_loader.ts";

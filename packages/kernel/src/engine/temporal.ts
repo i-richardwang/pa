@@ -16,8 +16,8 @@ import {
   parseClockSpec,
   pointToDate,
   pointToStartDate,
+  type ClockBinding,
   type ClockSpec,
-  type SavedArtifactSpec,
 } from "../protocol/clock.ts";
 import { ISO_QUARTER_RE } from "../protocol/schema_primitives.ts";
 import { type TimeGrain, own } from "../protocol/types.ts";
@@ -362,10 +362,7 @@ export function resolveClock(raw: ClockSpec, anchorWatermark: string | undefined
 }
 
 /** Resolves an artifact's clock pin; relative pins move with the publication, fixed pins never do. */
-export function resolveClockPin(
-  pin: SavedArtifactSpec["clock_pin"],
-  anchorWatermark: string | undefined,
-): ClockSpec {
+export function resolveClockPin(pin: ClockBinding, anchorWatermark: string | undefined): ClockSpec {
   if (pin.mode === "fixed" && pin.spec.kind === "latest")
     throw clockError("固定观察时钟必须是具体时点，不能是 latest");
   if (pin.mode === "fixed") return pin.spec;

@@ -1,8 +1,8 @@
 import { type KernelDiagnostic, KernelError } from "@pa/kernel";
-import type { KernelAuditExport, KernelAuditOverview } from "@pa/kernel/protocol";
 import type { z } from "zod";
 import { getUserProfiles } from "../core/auth.ts";
 import type { Principal } from "../platform/principal.ts";
+import type { KernelAuditExport, KernelAuditOverview } from "../protocol/audit.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { describeKernelError, KernelRequestError, kernelErrors } from "./errors.ts";
 import { actionOf, type ExecutionEnvelope, isAbort } from "./execution.ts";

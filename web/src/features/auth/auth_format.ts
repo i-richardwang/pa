@@ -1,10 +1,5 @@
-import {
-  authErrorMessage,
-  authStatusMessage,
-  type KernelOrgDirectoryView,
-  type OrgScope,
-  type Role,
-} from "@pa/kernel/protocol";
+import type { KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
+import { authErrorMessage, authStatusMessage, type Role } from "@pa/server/console-protocol";
 import { parseAppErrorPayload } from "#/lib/errors";
 
 export const ROLE_LABELS: Record<Role, string> = {

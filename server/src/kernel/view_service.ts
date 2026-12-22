@@ -1,23 +1,28 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   type AnalysisUnit,
+  type ClockBinding,
   type ClockSpec,
   type DiffSummary,
   diffUnits,
   KernelError,
-  pinsForIntent,
   type RelativeClockSpec,
   resolveArtifactClock,
-  type SavedArtifactSpec,
   summarizeDiff,
   type UnitRegistry,
   unwrapJsonInput,
   type ViewSpec,
 } from "@pa/kernel";
-import type { ArtifactView, LogicPin, ResolvedPins } from "@pa/kernel/protocol";
-import { type BoardSummary, isArtifactFullyLocked } from "@pa/kernel/protocol";
 import type { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
+import {
+  type ArtifactView,
+  isArtifactFullyLocked,
+  type LogicPin,
+  pinsForIntent,
+  type ResolvedPins,
+} from "../protocol/artifacts.ts";
+import type { BoardSummary } from "../protocol/boards.ts";
 import type { UnitOfWork } from "../storage/unit_of_work.ts";
 import { type AuditService, requestedId } from "./audit_service.ts";
 import type { CardAccess, OpenCard } from "./card_access.ts";
@@ -43,7 +48,7 @@ function relativeClockFrom(raw: unknown): z.infer<typeof relativeClock> | undefi
   return parsed.data;
 }
 
-function savedClockPin({ clock_pin: pin }: KernelArtifactRecord): SavedArtifactSpec["clock_pin"] {
+function savedClockPin({ clock_pin: pin }: KernelArtifactRecord): ClockBinding {
   return pin.mode === "relative" && pin.relative
     ? { mode: "relative", spec: pin.relative }
     : { mode: "fixed", spec: frozenClock(pin.clock_spec, pin.resolved_points) };

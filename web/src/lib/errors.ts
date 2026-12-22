@@ -2,7 +2,7 @@ import {
   type AppErrorCode,
   type AppErrorPayload,
   AppErrorPayloadSchema,
-} from "@pa/kernel/protocol";
+} from "@pa/server/console-protocol";
 
 export type { AppErrorCode, AppErrorPayload };
 

@@ -1,4 +1,4 @@
-import type { AdminUser, PrincipalView } from "@pa/kernel/protocol";
+import type { AdminUser, PrincipalView } from "@pa/server/console-protocol";
 import { type FormEvent, type ReactElement, useEffect, useId, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useResetUserPasswordMutation, useSetUserBannedMutation } from "#/queries";

@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { ClockSpec } from "./clock.ts";
 
 export type DiffCategory =
   | "filter"
@@ -79,27 +78,3 @@ export const DiffSummarySchema: z.ZodType<DiffSummary> = z.strictObject({
   ),
   unchanged_steps: z.number().int().min(0),
 });
-
-export interface ArtifactDriftReport {
-  artifact_id: string;
-  logic:
-    | { status: "following"; unit_id: string; resolved_version: string; latest_version: string }
-    | { status: "current"; unit_id: string; resolved_version: string; latest_version: string }
-    | {
-        status: "drifted";
-        unit_id: string;
-        resolved_version: string;
-        latest_version: string;
-        diff: UnitDiff;
-      };
-  vintage:
-    | { status: "following" | "current"; resolved_vintage: string; current_vintage: string }
-    | { status: "drifted"; resolved_vintage: string; current_vintage: string };
-  /**
-   * Pinned logic only: the recorded digest of the full closure (callees and source specs) against
-   * today's, catching drift the root version alone cannot show.
-   */
-  closure?: { status: "current" | "drifted"; recorded_digest: string; current_digest: string };
-  /** Clock resolution is reported for transparency and never counted as drift. */
-  clock: { mode: "relative" | "fixed"; resolved: ClockSpec };
-}

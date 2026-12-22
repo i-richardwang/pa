@@ -5,7 +5,8 @@ PA 是人员分析语义服务。公开仓库只维护通用产品核心与 `dem
 ## 架构边界
 
 - 内嵌 DuckDB 直读单张宽事实表。跨事实指标先按正式指标依赖图分别聚合，再对齐维度键并重算。
-- 唯一语义内核在 `packages/kernel`。`src/protocol/` 是封闭的线上合同目录，只依赖自身与 zod，经 `@pa/kernel/protocol` 供浏览器使用。`src/engine/` 只在服务端运行，可以依赖 `protocol/`，反向连类型导入也禁止。浏览器包与 `@pa/result-view` 只能引用 `@pa/kernel/protocol`。
+- 唯一语义内核在 `packages/kernel`。`src/protocol/` 是封闭的线上合同目录，只依赖自身与 zod，经 `@pa/kernel/protocol` 供浏览器使用。`src/engine/` 只在服务端运行，可以依赖 `protocol/`，反向连类型导入也禁止。`@pa/result-view` 与 `web/src/widgets/` 的合同只能来自 `@pa/kernel/protocol`。
+- 账号、看板、审计、对话等控制台合同在 `server/src/protocol/`，经 `@pa/server/console-protocol` 供 `web/src` 其余各层使用。该目录同样封闭，只依赖自身、zod 与 `@pa/kernel/protocol`。进入结果卡或 MCP App 的字段才属于内核协议。
 - 数据源、官方指标、视图、组织映射与敏感域来自 `demo/` 形态的纯声明语义包，加载时严格校验依赖和引用。包内路径必须留在包目录。
 - 数据发布按 Manifest v3 写入不可变版本目录，校验文件 SHA-256 后原子切换 `current`。读者绑定到一次解析得到的不可变目录。
 - 组织范围与敏感域按查看者权限裁剪。实名明细只供受控单元格投影，禁止用于普通分组、缓存或持久化。

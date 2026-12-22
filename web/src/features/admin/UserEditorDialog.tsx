@@ -1,16 +1,8 @@
-import type {
-  AdminUser,
-  KernelOrgDirectoryView,
-  OrgScope,
-  PrincipalView,
-} from "@pa/kernel/protocol";
+import type { KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
+import type { AdminUser, GrantableSensitivity, PrincipalView } from "@pa/server/console-protocol";
 import { type FormEvent, type ReactElement, useEffect, useId, useState } from "react";
 import { errorText } from "#/lib/errors";
-import {
-  type GrantableSensitivity,
-  useCreateUserMutation,
-  useUpdateUserAuthMutation,
-} from "#/queries";
+import { useCreateUserMutation, useUpdateUserAuthMutation } from "#/queries";
 import {
   Alert,
   AlertTitle,

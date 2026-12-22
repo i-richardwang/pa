@@ -1,11 +1,3 @@
-import {
-  type AdminUser,
-  AdminUsersListQuerySchema,
-  type AdminUsersPage,
-  type AuthorizationGrant,
-  AuthorizationGrantSchema,
-  CreateUserInputSchema,
-} from "@pa/kernel/protocol";
 import { z } from "zod";
 import { type ActionAudit, type ActionEnvelope, unaudited } from "../platform/audit.ts";
 import { ConflictError, NotFoundError, ValidationError } from "../platform/errors.ts";
@@ -15,6 +7,14 @@ import {
   validateOrgSelection,
 } from "../platform/governance.ts";
 import type { Principal } from "../platform/principal.ts";
+import {
+  type AdminUser,
+  AdminUsersListQuerySchema,
+  type AdminUsersPage,
+  type AuthorizationGrant,
+  AuthorizationGrantSchema,
+  CreateUserInputSchema,
+} from "../protocol/accounts.ts";
 import { type SqliteDatabase, transaction } from "../storage/sqlite.ts";
 import { type Accounts, effectiveGrant, grantsFor } from "./auth.ts";
 import { adminOnly } from "./contracts.ts";

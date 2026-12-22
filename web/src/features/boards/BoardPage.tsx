@@ -1,10 +1,5 @@
-import type {
-  BoardTileView,
-  BoardView,
-  BoardVisibility,
-  OrgScope,
-  OrgSelection,
-} from "@pa/kernel/protocol";
+import type { OrgScope, OrgSelection } from "@pa/kernel/protocol";
+import type { BoardTileView, BoardView, BoardVisibility } from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {

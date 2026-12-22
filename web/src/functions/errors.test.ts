@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { KernelError } from "@pa/kernel";
+import { configureProtocolLocale } from "@pa/kernel/protocol";
 import { PlatformError, UnauthorizedError, ValidationError } from "@pa/server/errors";
 import { z } from "zod";
 import { getErrorMessage, normalizeAppError, parseAppErrorPayload } from "../lib/errors.ts";
@@ -51,6 +52,7 @@ test("serialized server errors keep their business code, status and kernel diagn
 });
 
 test("input validation reaches the client with Chinese field errors and hides internal failures", () => {
+  configureProtocolLocale();
   try {
     validate(z.object({ count: z.int().positive() }))({ count: 0 });
     assert.fail("expected invalid input");

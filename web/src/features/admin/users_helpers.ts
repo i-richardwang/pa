@@ -1,10 +1,9 @@
+import type { KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
 import type {
   AdminUser,
   AdminUsersListQuery,
-  KernelOrgDirectoryView,
-  OrgScope,
-} from "@pa/kernel/protocol";
-import type { GrantableSensitivity } from "#/queries";
+  GrantableSensitivity,
+} from "@pa/server/console-protocol";
 import type { SortState } from "#/ui/index";
 import type { RoleFilterValue, UserRole } from "./users_guard";
 

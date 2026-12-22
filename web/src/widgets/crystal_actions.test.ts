@@ -165,7 +165,6 @@ describe("crystal_actions", () => {
   });
 
   test("卡片工具参数原样携带编辑补丁与卡片凭证，不替宿主补对比", () => {
-    expect(cardArguments("run-2", null)).toEqual({ run_id: "run-2" });
     expect(cardArguments("run-2", "tok_abc", { column: "level" })).toEqual({
       run_id: "run-2",
       widget_token: "tok_abc",
@@ -223,7 +222,6 @@ describe("crystal_actions", () => {
           },
         ],
       },
-      org_scope: { kind: "scoped", department_ids: ["D1"] },
       available_metrics: [{ id: "headcount", title: "在职人数" }],
     };
     expect(widgetContextFrom({ _meta: { widget_context: context } })).toEqual(context as never);
