@@ -1,5 +1,6 @@
 import type {
   AnalysisUnit,
+  AttributionPayload,
   ClockSpec,
   CrystalBoxPayload,
   KernelDiagnostic,
@@ -44,11 +45,21 @@ export interface KernelRunRecord {
   params: Record<string, unknown>;
   publication_version: string;
   payload: CrystalBoxPayload;
-  /** Viewer scope the payload was produced under: the caller's grant narrowed by the view. */
+  /** The caller's grant the payload took: narrowed by the view, and to the capabilities it used. */
   viewer: ViewerContext;
   governance: RunGovernanceSnapshot;
   created_at: string;
   expires_at: string;
+}
+
+/** A run an attribution read: for one dimension, or for all of it when `dimension` is null. */
+export interface AttributionMember {
+  dimension: string | null;
+  run_id: string;
+}
+export interface AttributionRecord {
+  payload: AttributionPayload;
+  members: AttributionMember[];
 }
 
 /** Logic pin; `params` travel with the logic because they parameterize the same unit. */

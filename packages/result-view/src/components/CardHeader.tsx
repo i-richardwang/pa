@@ -1,4 +1,4 @@
-import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload, TrustBadge } from "@pa/kernel/protocol";
 import {
   BookmarkPlus,
   Download,
@@ -8,46 +8,69 @@ import {
   Maximize2,
   Minimize2,
   ShieldCheck,
+  Split,
   X,
 } from "lucide-react";
 import type { CardHost } from "../card_host.ts";
-import { ActionButton } from "./ActionButton.tsx";
+import { ActionButton, type Disclosure } from "./ActionButton.tsx";
 import { CaliberDrawer } from "./CaliberDrawer.tsx";
 import { CardPopup } from "./CardPopup.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { LoadingMark } from "./LoadingMark.tsx";
 import { TRUST } from "./trust.ts";
 
+export function CardTitle({
+  title,
+  badge,
+  version,
+}: {
+  title: string;
+  badge: TrustBadge;
+  version?: string;
+}) {
+  const trust = TRUST[badge];
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <h2 className="truncate font-medium text-base text-primary">{title}</h2>
+      <span
+        data-trust={badge}
+        className={`inline-flex shrink-0 items-center gap-1.5 font-book text-2xs ${trust.tone}`}
+      >
+        <span aria-hidden="true" className={`size-2 rounded-full ${trust.dot}`} />
+        {trust.label}
+        {version && <span className="text-secondary tabular-nums">v{version}</span>}
+      </span>
+    </div>
+  );
+}
+
 export function CardHeader({
   payload,
   host,
   fullscreen,
   onToggleFullscreen,
+  attribution,
 }: {
   payload: CrystalBoxPayload;
   host: CardHost;
   fullscreen: boolean;
   onToggleFullscreen?: () => void;
+  /** The attribution panel of a card that can be explained. */
+  attribution?: Disclosure & { toggle: () => void };
 }) {
-  const trust = TRUST[payload.trust_badge];
+  const { trust_badge, view_spec } = payload;
   return (
     <header className="flex flex-wrap items-start justify-between gap-2">
       <div className="min-w-0 flex-1 basis-44">
-        <div className="flex min-w-0 items-center gap-2">
-          <h2 className="truncate font-medium text-base text-primary">{payload.title}</h2>
-          <span
-            data-trust={payload.trust_badge}
-            className={`inline-flex shrink-0 items-center gap-1.5 font-book text-2xs ${trust.tone}`}
-          >
-            <span aria-hidden="true" className={`size-2 rounded-full ${trust.dot}`} />
-            {trust.label}
-            {payload.trust_badge === "certified" && payload.view_spec.metrics.length === 1 && (
-              <span className="text-secondary tabular-nums">
-                v{payload.view_spec.metrics[0]?.version}
-              </span>
-            )}
-          </span>
-        </div>
+        <CardTitle
+          title={payload.title}
+          badge={trust_badge}
+          version={
+            trust_badge === "certified" && view_spec.metrics.length === 1
+              ? view_spec.metrics[0]?.version
+              : undefined
+          }
+        />
         {payload.description && (
           <p className="mt-0.5 line-clamp-2 text-secondary text-xs">{payload.description}</p>
         )}
@@ -58,6 +81,16 @@ export function CardHeader({
             <LoadingMark size="small" decorative className="w-auto" />
             正在重算…
           </span>
+        )}
+        {attribution && (
+          <ActionButton
+            onClick={attribution.toggle}
+            disabled={host.busy}
+            disclosure={{ open: attribution.open, panelId: attribution.panelId }}
+          >
+            <Split />
+            {attribution.open ? "收起归因" : "归因拆解"}
+          </ActionButton>
         )}
         {host.exportCsv && (
           <ActionButton onClick={host.exportCsv} disabled={host.busy}>

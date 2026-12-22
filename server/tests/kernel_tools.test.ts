@@ -20,7 +20,13 @@ import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import { PRINCIPALS, withKernel, defineAndQuery, filteredHeadcount } from "./kernel_fixture.ts";
 
 const { admin, analystA } = PRINCIPALS;
-const APP_ONLY = ["compare_baseline", "export_csv", "list_dimension_values", "rerun_card"];
+const APP_ONLY = [
+  "compare_baseline",
+  "explain_card",
+  "export_csv",
+  "list_dimension_values",
+  "rerun_card",
+];
 
 function card(result: CardResult): CrystalBoxPayload {
   assert.ok(result.ok, JSON.stringify(!result.ok && result.diagnostics));
@@ -102,6 +108,7 @@ test("the tool surface keeps app-only card tools out of every model-visible list
     assert.deepEqual(names(surface.modelToolsFor(analystA)), [
       "catalog",
       "define_metric",
+      "explain",
       "lookup",
       "query",
       "save_view",
@@ -110,12 +117,13 @@ test("the tool surface keeps app-only card tools out of every model-visible list
       "catalog",
       "certify_metric",
       "define_metric",
+      "explain",
       "lookup",
       "query",
       "save_view",
     ]);
     assert.deepEqual(names(surface.appTools), APP_ONLY);
-    assert.equal(allTools.length, 10);
+    assert.equal(allTools.length, 12);
     assert.equal(
       allTools.some((t) => t.name === "inspect_records"),
       false,
@@ -166,6 +174,8 @@ test("a tool's effects classify each of its calls and give MCP its annotations",
       board: ["mutate", "destructive"],
       rerun_card: read,
       compare_baseline: read,
+      explain: read,
+      explain_card: read,
       list_dimension_values: read,
       export_csv: read,
     });
@@ -588,7 +598,7 @@ test("a tool's outcome says what it carries, and every channel reads that instea
     const derived = await forkD11D21(service, admin);
     assert.ok(derived.ok);
     const rerun = await run("rerun_card", { run_id: payload.run_id, clock: "2026-11" });
-    assert.deepEqual(rerun.card?.payload.meta.clock_points, ["2026-11"]);
+    assert.deepEqual((rerun.card!.payload as CrystalBoxPayload).meta.clock_points, ["2026-11"]);
     assert.equal(rerun.data, undefined);
     const carried = {
       list_dimension_values: await run("list_dimension_values", {
@@ -646,12 +656,13 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
     const meta = new Map<string, { ui?: { visibility?: string[] } }>(
       listed.tools.map((t: { name: string; _meta: never }) => [t.name, t._meta]),
     );
-    assert.equal(listed.tools.length, 10);
+    assert.equal(listed.tools.length, 12);
     assert.equal(meta.has("inspect_records"), false);
     for (const name of APP_ONLY) assert.deepEqual(meta.get(name)?.ui?.visibility, ["app"], name);
     for (const name of ["catalog", "define_metric", "lookup", "certify_metric", "save_view"])
       assert.equal(meta.get(name)?.ui, undefined, name);
-    assert.deepEqual(meta.get("query")?.ui?.visibility, ["model"]);
+    for (const name of ["query", "explain"])
+      assert.deepEqual(meta.get(name)?.ui?.visibility, ["model"], name);
 
     const point = card(await certified(service, admin));
     // Calling inspect_records on /mcp is rejected because the tool is physically absent.
@@ -665,6 +676,7 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
     for (const [toolName, args] of [
       ["rerun_card", { run_id: point.run_id }],
       ["compare_baseline", { run_id: point.run_id }],
+      ["explain_card", { run_id: point.run_id }],
       ["export_csv", { run_id: point.run_id }],
       ["list_dimension_values", { run_id: point.run_id, column: "org_name" }],
     ] as const) {

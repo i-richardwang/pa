@@ -1,0 +1,433 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import {
+  type AttributionDimension,
+  type AttributionPayload,
+  AttributionPayloadSchema,
+  type CrystalBoxPayload,
+  PROTECTED_REASON,
+} from "@pa/kernel/protocol";
+import { KernelRequestError } from "../src/kernel/errors.ts";
+import type { KernelService } from "../src/kernel/service.ts";
+import { KernelStore } from "../src/kernel/store.ts";
+import type { Principal } from "../src/platform/principal.ts";
+import type { SqliteDatabase } from "../src/storage/sqlite.ts";
+import {
+  agentFor,
+  call,
+  collect,
+  lastToolResult,
+  ofType,
+  REVOKE_RUN,
+  say,
+  scripted,
+  sessionOf,
+} from "./agent_fixture.ts";
+import { DEMO_DATA_DIR, HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
+import { CATALOG, PRINCIPALS, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
+
+const { admin } = PRINCIPALS;
+const ANALYST: Principal = {
+  ...admin,
+  userId: "analyst_all",
+  role: "analyst",
+  allowDrilldown: false,
+  sensitiveScopes: ["restricted_perf"],
+};
+
+/** The fixture package without an anonymity threshold, so every group of its few people shows. */
+const OPEN = structuredClone(CATALOG);
+OPEN.sources.staff.k_anonymity = 0;
+
+const HEADCOUNT = {
+  title: "在职人数",
+  primary_measure: "headcount",
+  params: [{ name: "group_by", type: "dimensions", title: "分组", default: [] }],
+  steps: [
+    { id: "base", op: "scan", source: "staff", time: "at(clock)" },
+    {
+      id: "by_group",
+      op: "aggregate",
+      from: "base",
+      by: ["param(group_by)"],
+      measures: {
+        headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" },
+        levels: { op: "count_distinct", column: "job_level", title: "职级数" },
+      },
+    },
+  ],
+};
+const single = {
+  ...HEADCOUNT,
+  title: "人数",
+  steps: [
+    HEADCOUNT.steps[0],
+    {
+      ...HEADCOUNT.steps[1],
+      measures: { headcount: { op: "count_distinct", column: "employee_id", title: "在职人数" } },
+    },
+  ],
+};
+
+async function query(service: KernelService, p: Principal, input: object) {
+  const result = await service.queries.runAlgebraicQuery(p, input);
+  assert.ok(result.ok, JSON.stringify(result));
+  return result.payload;
+}
+const explain = (service: KernelService, p: Principal, input: object) =>
+  service.attributions.explain(p, input);
+const count = (db: SqliteDatabase, table: string) =>
+  (db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
+
+type Explained = Extract<AttributionDimension, { status: "explained" }>;
+function split({ dimensions }: AttributionPayload, key: string): Explained {
+  const found = dimensions.find((d) => d.key === key);
+  assert.ok(found?.status === "explained", JSON.stringify(found));
+  return found;
+}
+const byKey = ({ slices }: Explained) =>
+  Object.fromEntries(slices.map((s) => [String(s.key), s.contribution]));
+const sum = (d: Explained) => d.slices.reduce((total, s) => total + s.contribution!, 0);
+const close = (actual: number, expected: number) =>
+  assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} ≉ ${expected}`);
+
+const refusal = (pattern: RegExp) => (error: unknown) => {
+  assert.match(String((error as Error).message), pattern);
+  const { diagnostics } = error as { diagnostics?: { suggestion?: string }[] };
+  assert.ok(diagnostics?.[0]?.suggestion);
+  return true;
+};
+const forbidden = (error: unknown) =>
+  error instanceof KernelRequestError && error.status === 403 && error.code === "FORBIDDEN";
+
+/** `fn` on the fixture's people without an anonymity threshold. */
+const withPeople = (fn: Parameters<typeof withKernel>[0]) =>
+  withKernel(async (fx) => {
+    await fx.publish(VINTAGE_2, { catalog: OPEN });
+    await fn(fx);
+  });
+
+test("a card's total splits by each dimension on its own and its comparison by the change", () =>
+  withPeople(async ({ service }) => {
+    const card = await query(service, ANALYST, { recipe: single, clock: "2026-11" });
+    const whole = await explain(service, ANALYST, { run_id: card.run_id });
+    AttributionPayloadSchema.parse(whole);
+    assert.match(whole.run_id, /^attr_/);
+    assert.equal(whole.base_run_id, card.run_id);
+    assert.equal(whole.mode, "structure");
+    assert.equal(whole.current_total, card.rows[0]!.headcount!.value);
+    assert.deepEqual(whole.measures, [{ key: "headcount", title: "在职人数" }]);
+    for (const { key } of whole.dimensions) {
+      const dimension = split(whole, key);
+      assert.equal(dimension.conservation, "additive");
+      close(sum(dimension), whole.current_total);
+    }
+
+    const compared = await query(service, ANALYST, { from: card.run_id, compare_to: "mom" });
+    const change = await explain(service, ANALYST, {
+      run_id: compared.run_id,
+      dimensions: ["job_level", "org_name"],
+      top_n: 1,
+    });
+    assert.equal(change.mode, "change");
+    assert.equal(change.delta, change.current_total - change.reference_total!);
+    assert.equal(change.delta, compared.comparison!.deltas[0]!.diff);
+    assert.deepEqual(change.dimensions.map((d) => d.key).toSorted(), ["job_level", "org_name"]);
+    assert.ok(change.dimensions.every((d) => d.status === "explained" && d.slices.length === 1));
+    assert.deepEqual(change.unexplored, []);
+  }));
+
+test("a card that cannot be explained is refused with what to do instead", () =>
+  withPeople(async ({ service, db }) => {
+    const on = (input: object) => query(service, ANALYST, { recipe: single, ...input });
+    const refused = async (card: CrystalBoxPayload, pattern: RegExp, input: object = {}) =>
+      assert.rejects(
+        explain(service, ANALYST, { run_id: card.run_id, ...input }),
+        refusal(pattern),
+      );
+    await refused(await on({ clock: ["2026-10", "2026-11"] }), /单个时点.*包含 2 个时点/);
+
+    const several = await query(service, ANALYST, { recipe: HEADCOUNT, clock: "2026-11" });
+    await refused(several, /用 measure 指定一个：headcount（在职人数）、levels（职级数）/);
+    await refused(several, /没有可归因的指标列「missing」/, { measure: "missing" });
+    const chosen = await explain(service, ANALYST, {
+      run_id: several.run_id,
+      measure: "levels",
+      dimensions: ["org_name"],
+    });
+    assert.equal(chosen.measure.key, "levels");
+    assert.equal(split(chosen, "org_name").conservation, "non_partitioning");
+    assert.equal(split(chosen, "org_name").slices[0]!.contribution, null);
+
+    const apart = await on({
+      clock: "2026-11",
+      group_by: ["org_name"],
+      compare_to: { metrics: undefined, filters: [{ column: "org_name", value: "没有的组织" }] },
+    });
+    assert.equal(apart.comparison?.comparable, false);
+    await refused(apart, /两侧不可比/);
+
+    await refused(
+      await query(service, ANALYST, { metrics: ["headcount_by_org"], clock: "2026-11" }),
+      /分组固定在指标定义里/,
+    );
+    const pinned = await on({
+      clock: "2026-11",
+      filters: [{ column: "org_name", value: "Org A" }],
+    });
+    await refused(pinned, /不能按「org_name」拆解/, { dimensions: ["org_name"] });
+    const left = await explain(service, ANALYST, { run_id: pinned.run_id });
+    assert.ok(!left.dimensions.some((d) => d.key === "org_name"));
+
+    const failures = db
+      .prepare(
+        "SELECT error_code, json_extract(request_json,'$.kind') AS kind FROM kernel_audit_log WHERE action='explain' AND outcome='error'",
+      )
+      .all() as { error_code: string; kind: string }[];
+    assert.equal(failures.length, 6);
+    assert.ok(failures.every((f) => f.error_code === "PARAM_INVALID" && f.kind === "attribution"));
+  }));
+
+test("one metric of a composed card is explained on its own, under the name the card gives it", () =>
+  withPeople(async ({ service }) => {
+    const define = async (definition: object) => {
+      const metric = await service.metrics.defineMetric(ANALYST, definition);
+      assert.ok(metric.ok, JSON.stringify(metric));
+      return metric.metric_id;
+    };
+    const people = await define(single);
+    const seniors = await define({
+      ...single,
+      title: "高职级人数",
+      steps: [
+        single.steps[0],
+        { id: "senior", op: "filter", from: "base", where: "job_level = 'P6'" },
+        { ...single.steps[1], from: "senior" },
+      ],
+    });
+    const card = await query(service, ANALYST, {
+      metrics: [people, { id: seniors, as: "seniors" }],
+      clock: "2026-11",
+      group_by: ["org_name"],
+      sort: "-seniors",
+      limit: 1,
+    });
+    const alone = await query(service, ANALYST, { metrics: [seniors], clock: "2026-11" });
+    const attribution = await explain(service, ANALYST, {
+      run_id: card.run_id,
+      measure: "seniors",
+    });
+    assert.equal(attribution.current_total, alone.rows[0]!.headcount!.value);
+    assert.deepEqual(
+      attribution.measures.map((m) => m.key),
+      ["headcount", "seniors"],
+    );
+    close(sum(split(attribution, "org_name")), attribution.current_total);
+  }));
+
+test("a group below the anonymity threshold withholds its dimension and names no remainder", () =>
+  withKernel(async ({ service }) => {
+    const card = await query(service, ANALYST, { recipe: single, clock: "2026-11" });
+    const attribution = await explain(service, ANALYST, {
+      run_id: card.run_id,
+      dimensions: ["org_name", "department_id"],
+    });
+    const guarded = attribution.dimensions.find((d) => d.key === "department_id");
+    assert.deepEqual(guarded, {
+      key: "department_id",
+      title: "部门",
+      status: "protected",
+      reason: PROTECTED_REASON,
+    });
+  }));
+
+test("equal attributions share one record, which keeps its runs exactly as long as its card", () =>
+  withPeople(async ({ service, db }) => {
+    const card = await query(service, ANALYST, { recipe: single, clock: "2026-11" });
+    const input = { run_id: card.run_id, dimensions: ["org_name", "job_level"] };
+    const first = await explain(service, ANALYST, input);
+    const runs = count(db, "kernel_run");
+    assert.deepEqual(await explain(service, ANALYST, input), first);
+    assert.deepEqual([count(db, "kernel_attribution"), count(db, "kernel_run")], [1, runs]);
+    const other = await explain(service, { ...ANALYST, userId: "someone_else" }, input).catch(
+      (error) => error,
+    );
+    assert.equal((other as KernelRequestError).status, 404);
+    assert.deepEqual(
+      await explain(service, ANALYST, { run_id: first.run_id }),
+      first,
+      "its handle alone reopens it",
+    );
+    const again = await explain(service, ANALYST, { run_id: first.run_id, top_n: 1 });
+    assert.equal(again.base_run_id, card.run_id);
+    assert.notEqual(again.run_id, first.run_id);
+
+    const members = db
+      .prepare("SELECT dimension, run_id FROM kernel_attribution_run WHERE attribution_id = ?")
+      .all(first.run_id) as { dimension: string | null; run_id: string }[];
+    assert.deepEqual(members.map((m) => m.dimension ?? "").toSorted(), [
+      "",
+      "",
+      "job_level",
+      "org_name",
+    ]);
+    // The runs of its dimensions expired first; the card's lease still holds them.
+    const grouped = members.filter((m) => m.dimension).map((m) => m.run_id);
+    db.prepare(
+      "UPDATE kernel_run SET expires_at='2000-01-01T00:00:00.000Z' WHERE id IN (SELECT value FROM json_each(?))",
+    ).run(JSON.stringify(grouped));
+    new KernelStore(db).purgeExpiredRuns();
+    assert.deepEqual(await explain(service, ANALYST, { run_id: first.run_id }), first);
+
+    db.prepare("UPDATE kernel_run SET expires_at='2000-01-01T00:00:00.000Z'").run();
+    await assert.rejects(
+      explain(service, ANALYST, { run_id: first.run_id }),
+      (error: unknown) => error instanceof KernelRequestError && error.status === 404,
+    );
+    new KernelStore(db).purgeExpiredRuns();
+    assert.deepEqual(
+      ["kernel_attribution", "kernel_attribution_run", "kernel_run"].map((t) => count(db, t)),
+      [0, 0, 0],
+    );
+  }));
+
+test("a dimension whose domain is revoked leaves alone; the card's own revocation refuses it all", () =>
+  withPeople(async ({ service, db }) => {
+    const card = await query(service, ANALYST, { recipe: single, clock: "2026-11" });
+    const attribution = await explain(service, ANALYST, {
+      run_id: card.run_id,
+      dimensions: ["perf_rating", "org_name"],
+    });
+    const demoted: Principal = { ...ANALYST, sensitiveScopes: [] };
+    const left = await service.cards.openAttribution(demoted, attribution.run_id);
+    assert.deepEqual(
+      left.dimensions,
+      attribution.dimensions.filter((d) => d.key === "org_name"),
+    );
+    assert.equal(left.redacted_dimensions, 1);
+    assert.doesNotMatch(JSON.stringify(left), /perf_rating|绩效/);
+    // A conversation may have written about what is gone, so there it is refused as a whole.
+    const { resolveCard } = await service.cards.agentContext(demoted);
+    await assert.rejects(resolveCard(attribution.run_id), forbidden);
+
+    db.prepare(REVOKE_RUN).run(card.run_id);
+    await assert.rejects(service.cards.openAttribution(ANALYST, attribution.run_id), forbidden);
+  }));
+
+test("an attribution is evidence of its turn: cited, checked, replayed and redacted with it", () =>
+  withPeople(async ({ service, db }) => {
+    const card = await query(service, ANALYST, { recipe: single, clock: "2026-11" });
+    let handle = "";
+    const script = scripted([
+      () => [call("query", { from: card.run_id })],
+      () => [call("explain", { run_id: card.run_id, dimensions: ["perf_rating", "org_name"] })],
+      (request) => {
+        const seen = JSON.parse(lastToolResult(request)) as Record<string, unknown>;
+        handle = String(seen.run_id);
+        assert.equal(seen.evidence_id, "E2");
+        const { slices } = (
+          seen.dimensions as { key: string; slices: { current: number }[] }[]
+        ).find((d) => d.key === "org_name")!;
+        return [
+          say(`主要来自第一大组织，共 ${slices[0]!.current} 人 [E2]，而不是 987 人。\n\n[E2]`),
+        ];
+      },
+      (request) => {
+        assert.match(JSON.stringify(request.messages), /evidence id=\\"E2\\"/);
+        return [say("好的。")];
+      },
+    ]);
+    const agent = agentFor(service, db, script.provider);
+    const events = await collect(agent.respond(ANALYST, { message: "人数由什么构成" }));
+    assert.deepEqual(
+      ofType(events, "card").map((e) => e.run_id),
+      [card.run_id, handle],
+    );
+    const session_id = sessionOf(events);
+    const turn = (await agent.getSession(ANALYST, session_id))!.turns[1]!;
+    assert.deepEqual(
+      turn.evidence!.map((e) => [e.evidence_id, e.run_id, e.presented]),
+      [
+        ["E1", card.run_id, true],
+        ["E2", handle, true],
+      ],
+    );
+    assert.ok(turn.brief!.some((b) => b.kind === "exhibit" && b.evidence_id === "E2"));
+    const prose = turn.brief!.find((b) => b.kind === "prose")!;
+    assert.deepEqual(
+      prose.kind === "prose" &&
+        prose.numbers.map((n) => [n.status, "evidence_id" in n && n.evidence_id]),
+      [
+        ["verified", "E2"],
+        ["unverified", false],
+      ],
+    );
+    assert.equal(turn.followups, undefined);
+
+    // The turn outlives every lease, and holds all runs of its attribution with it.
+    db.prepare("UPDATE kernel_run SET expires_at='2000-01-01T00:00:00.000Z'").run();
+    new KernelStore(db).purgeExpiredRuns();
+    const kept = (await agent.getSession(ANALYST, session_id))!.turns[1]!;
+    assert.equal(kept.redacted, undefined);
+    assert.ok(kept.cards.every((c) => !c.unavailable));
+    await collect(agent.respond(ANALYST, { session_id, message: "继续" }));
+
+    // Losing one dimension's run takes the whole turn, prose included.
+    const { run_id } = db
+      .prepare(
+        "SELECT run_id FROM kernel_attribution_run WHERE attribution_id = ? AND dimension = 'perf_rating'",
+      )
+      .get(handle) as { run_id: string };
+    db.prepare(REVOKE_RUN).run(run_id);
+    const hidden = (await agent.getSession(ANALYST, session_id))!.turns[1]!;
+    assert.equal(hidden.redacted, true);
+    assert.deepEqual([hidden.evidence, hidden.brief], [[], []]);
+    assert.ok(hidden.cards.every((c) => c.unavailable));
+
+    await agent.deleteSession(ANALYST, session_id);
+    new KernelStore(db).purgeExpiredRuns();
+    assert.equal(count(db, "kernel_attribution"), 0);
+  }));
+
+test(
+  "the demo turnover rate splits into rates and mix that sum to its value and its change",
+  { skip: !HAS_DEMO_DATA && `missing ${DEMO_DATA_DIR}` },
+  () =>
+    withDemoService(async ({ service }) => {
+      const overall = { metrics: ["ytd_voluntary_turnover_rate"], group_by: [] };
+      const card = await query(service, admin, overall);
+      const whole = await explain(service, admin, { run_id: card.run_id });
+      assert.equal(whole.current_total, card.rows[0]!.voluntary_turnover_rate!.value);
+      assert.equal(whole.trust_badge, "certified");
+      assert.equal(whole.dimensions.length, 8);
+      assert.ok(whole.unexplored.length > 0);
+      const compared = await query(service, admin, { ...overall, compare_to: "yoy" });
+      const change = await explain(service, admin, { run_id: compared.run_id });
+      close(change.delta!, compared.comparison!.deltas[0]!.diff);
+      for (const [attribution, total] of [
+        [whole, whole.current_total],
+        [change, change.delta!],
+      ] as const)
+        for (const { key } of attribution.dimensions) {
+          const all = await explain(service, admin, {
+            run_id: attribution.base_run_id,
+            dimensions: [key],
+            top_n: 50,
+          });
+          const dimension = split(all, key);
+          assert.equal(dimension.conservation, "ratio_bennet", key);
+          close(sum(dimension), total);
+          if (attribution.mode === "change")
+            for (const s of dimension.slices)
+              close(s.rate_effect! + s.mix_effect!, s.contribution!);
+        }
+      const concentrations = change.dimensions.map((d) =>
+        d.status === "explained" ? d.concentration_top3! : -1,
+      );
+      assert.deepEqual(
+        concentrations,
+        concentrations.toSorted((a, b) => b - a),
+      );
+      assert.ok(Object.keys(byKey(split(change, "gender"))).length >= 2);
+    }),
+);

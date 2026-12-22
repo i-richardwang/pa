@@ -27,17 +27,20 @@ export interface AuditedView {
   logic_digest?: string;
 }
 
+export interface AuditedCard {
+  view: AuditedView;
+  /**
+   * The side a comparison was measured against, as the fields in which it differs from `view`;
+   * `null` where it has nothing in a field `view` fills.
+   */
+  reference?: { [K in keyof AuditedView]?: AuditedView[K] | null };
+}
+
 /** What one audited action asked the kernel for. */
 export type AuditRequest =
-  | {
-      kind: "view";
-      view: AuditedView;
-      /**
-       * The side a comparison was measured against, as the fields in which it differs from `view`;
-       * `null` where it has nothing in a field `view` fills.
-       */
-      reference?: { [K in keyof AuditedView]?: AuditedView[K] | null };
-    }
+  | ({ kind: "view" } & AuditedCard)
+  /** A card's total broken down; `dimensions` were named by the caller or are those it tried. */
+  | ({ kind: "attribution"; measure?: string; dimensions?: string[] } & AuditedCard)
   | {
       kind: "records";
       view: AuditedView;

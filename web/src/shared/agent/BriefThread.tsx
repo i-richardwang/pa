@@ -1,4 +1,5 @@
-import type { AgentTurnView } from "@pa/server/console-protocol";
+import { isAttribution } from "@pa/kernel/protocol";
+import type { AgentTurnView, EvidenceItem } from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -33,17 +34,17 @@ function starters(titles: string[]) {
   ];
 }
 
-/** The run behind each piece of evidence, and its card wherever the conversation shows it. */
+/** Every piece of evidence, and its card wherever the conversation shows it. */
 function evidenceIndex(turns: readonly AgentTurnView[]) {
-  const runs = new Map<string, string>();
+  const items = new Map<string, EvidenceItem>();
   const cards = new Map<string, Extract<AgentTurnView["cards"][number], { unavailable: false }>>();
   for (const turn of turns) {
     if (turn.redacted) continue;
-    for (const { evidence_id, run_id } of turn.evidence ?? []) runs.set(evidence_id, run_id);
+    for (const item of turn.evidence ?? []) items.set(item.evidence_id, item);
     for (const card of turn.cards) if (!card.unavailable) cards.set(card.run_id, card);
   }
-  const cardOf = (evidenceId: string) => cards.get(runs.get(evidenceId) ?? "")?.payload;
-  return { runs, cardOf };
+  const cardOf = (evidenceId: string) => cards.get(items.get(evidenceId)?.run_id ?? "")?.payload;
+  return { items, cardOf };
 }
 
 /**
@@ -69,7 +70,7 @@ export function BriefThread({
   const following = useRef(true);
   const [pinned, setPinned] = useState<EvidenceRef>();
   const [hovered, setHovered] = useState<EvidenceRef>();
-  const { runs, cardOf } = useMemo(() => evidenceIndex(turns), [turns]);
+  const { items, cardOf } = useMemo(() => evidenceIndex(turns), [turns]);
 
   const ask = useRef(startTurn);
   useLayoutEffect(() => {
@@ -102,8 +103,13 @@ export function BriefThread({
           from.closest("[data-turn]")?.querySelector<HTMLElement>(selector) ??
           [...(root.current?.querySelectorAll<HTMLElement>(selector) ?? [])].at(-1);
         if (!exhibit) {
-          const run = runs.get(ref.evidence_id);
-          if (run) host.inspect(run, cardOf(ref.evidence_id));
+          const item = items.get(ref.evidence_id);
+          const card = cardOf(ref.evidence_id);
+          if (item)
+            host.inspect(
+              item.base_run_id ?? item.run_id,
+              card && !isAttribution(card) ? card : undefined,
+            );
           return;
         }
         exhibit.focus({ preventScroll: true });
@@ -111,7 +117,7 @@ export function BriefThread({
         setPinned(ref);
       },
     }),
-    [hovered, pinned, runs, cardOf, host],
+    [hovered, pinned, items, cardOf, host],
   );
 
   const empty = turns.length === 0 && asking === undefined && !loading;

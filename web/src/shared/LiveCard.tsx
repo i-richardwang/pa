@@ -7,6 +7,7 @@ import { errorText } from "#/lib/errors";
 import { createRequestCoordinator } from "#/lib/request_coordinator";
 import {
   certifiedUnitsQueryOptions,
+  fetchAttribution,
   fetchBaseline,
   fetchCardDimensionValues,
   orgDirectoryQueryOptions,
@@ -131,6 +132,7 @@ export function LiveCard({
     },
     copyText,
     compareBaseline: (signal) => fetchBaseline(payload.run_id, signal),
+    explain: (input, signal) => fetchAttribution({ run_id: payload.run_id, ...input }, signal),
     handoff: onAskAgent,
     drilldown: payload.can_drilldown ? (cell) => setDrill({ payload, cell }) : undefined,
     saveView: onSaveView,

@@ -10,6 +10,7 @@ export * from "./engine/compiler.ts";
 export * from "./engine/digest.ts";
 export * from "./engine/executor.ts";
 export * from "./engine/view.ts";
+export * from "./engine/attribution.ts";
 export * from "./engine/type_checker.ts";
 export * from "./engine/lifecycle.ts";
 export * from "./engine/narrator.ts";

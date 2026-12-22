@@ -1,3 +1,4 @@
+import { isAttribution } from "@pa/kernel/protocol";
 import type {
   AgentCard,
   AgentStreamEvent,
@@ -59,8 +60,11 @@ function evidenceItem(
   evidence_id: string,
   { payload }: Extract<AgentCard, { unavailable: false }>,
 ): EvidenceItem {
-  const { run_id, title, trust_badge, rows } = payload;
-  return { evidence_id, run_id, title, trust_badge, row_count: rows.length, presented: true };
+  const { run_id, title, trust_badge } = payload;
+  const item = { evidence_id, run_id, title, trust_badge, presented: true };
+  return isAttribution(payload)
+    ? { ...item, base_run_id: payload.base_run_id, row_count: payload.dimensions.length }
+    : { ...item, row_count: payload.rows.length };
 }
 
 function folded(live: LiveTurn, event: AgentStreamEvent): LiveTurn {

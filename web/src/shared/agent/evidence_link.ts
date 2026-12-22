@@ -1,5 +1,18 @@
-import type { CrystalBoxPayload } from "@pa/kernel/protocol";
-import { cellLabel, formatMeasureDelta, formatMeasureValue } from "@pa/result-view";
+import {
+  type AttributionPayload,
+  type CardPayload,
+  CONSERVATION_LABEL,
+  type CrystalBoxPayload,
+  isAttribution,
+  ORTHOGONAL_DIMENSIONS_NOTE,
+} from "@pa/kernel/protocol";
+import {
+  attributionHeadline,
+  attributionTable,
+  cellLabel,
+  formatMeasureDelta,
+  formatMeasureValue,
+} from "@pa/result-view";
 import type { EvidenceCell } from "@pa/server/console-protocol";
 import { createContext, use } from "react";
 
@@ -17,7 +30,7 @@ export interface EvidenceLink {
   /** Ends what `reveal` singled out, once its exhibit has lost the focus. */
   release: () => void;
   /** The card of a piece of evidence, when the conversation shows it. */
-  cardOf: (evidenceId: string) => CrystalBoxPayload | undefined;
+  cardOf: (evidenceId: string) => CardPayload | undefined;
 }
 
 export const EvidenceLinkContext = createContext<EvidenceLink>({
@@ -32,7 +45,8 @@ export const useEvidenceLink = (): EvidenceLink => use(EvidenceLinkContext);
 const FIGURE = { reference_value: "对照值", diff: "差值", pct_change: "变化率" } as const;
 
 /** Where a figure stands in its card, in the words of the card: group, column and value. */
-export function describeCell(payload: CrystalBoxPayload, cell: EvidenceCell): string | undefined {
+export function describeCell(payload: CardPayload, cell: EvidenceCell): string | undefined {
+  if (isAttribution(payload)) return undefined;
   const row = cell.row_index === undefined ? payload.overall_row : payload.rows[cell.row_index];
   const column = payload.columns.find((c) => c.key === cell.col_key);
   if (!column || (!row && cell.row_index !== undefined)) return undefined;
@@ -79,5 +93,31 @@ export function comparisonSummary(payload: CrystalBoxPayload): string {
     ...(lines.length ? [lines.join("\n")] : []),
     ...(rest > 0 ? [`另有 ${rest} 项变化未列出。`] : []),
     ...(suppressed_delta_count > 0 ? [`${suppressed_delta_count} 项因保护规则隐藏。`] : []),
+  ].join("\n\n");
+}
+
+/** Groups a static summary names per dimension. */
+const SUMMARY_SLICES = 3;
+
+/** An attribution as text: a board replays queries, and an attribution is not one. */
+export function attributionSummary(payload: AttributionPayload): string {
+  const { title, measure, current_label, reference_label, dimensions } = payload;
+  const { total, change } = attributionHeadline(payload);
+  const lines = dimensions.map((dimension) => {
+    if (dimension.status !== "explained") return `- ${dimension.title}：${dimension.reason}`;
+    const { figure, rows } = attributionTable(payload, dimension);
+    const named = rows
+      .slice(0, SUMMARY_SLICES)
+      .map((row) => `${row.label} ${row.figure}`)
+      .join("；");
+    const rest = dimension.total_slices - Math.min(rows.length, SUMMARY_SLICES);
+    const more = rest > 0 ? `；另有 ${rest} 个分组` : "";
+    return `- ${dimension.title}（${CONSERVATION_LABEL[dimension.conservation]}，${figure}）：${named}${more}`;
+  });
+  return [
+    `**${title}**`,
+    `${measure.title} ${total}${change ? `（${change.text}）` : ""} · ${reference_label ? `${current_label} 对比 ${reference_label}` : current_label}`,
+    ...(lines.length ? [lines.join("\n")] : []),
+    ORTHOGONAL_DIMENSIONS_NOTE,
   ].join("\n\n");
 }

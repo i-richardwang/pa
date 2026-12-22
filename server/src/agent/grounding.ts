@@ -1,4 +1,4 @@
-import type { QuantityKind, Scalar } from "@pa/kernel/protocol";
+import type { AttributionPayload, QuantityKind, Scalar } from "@pa/kernel/protocol";
 import type {
   BriefBlock,
   CitationSpan,
@@ -24,6 +24,8 @@ export interface EvidenceTable {
   };
 }
 
+type Evidence = EvidenceTable | AttributionPayload;
+
 interface EvidenceDelta {
   key_values: Readonly<Record<string, Scalar>>;
   clock_label?: string;
@@ -45,13 +47,41 @@ interface Figure {
   cell?: EvidenceCell;
 }
 
-function figuresOf(table: EvidenceTable): Figure[] {
+const kindOf = (quantity?: QuantityKind): Figure["kind"] =>
+  quantity === undefined ? "undeclared" : quantity === "rate" ? "ratio" : "plain";
+const differenceOf = (kind: Figure["kind"]): Figure["kind"] => (kind === "ratio" ? "points" : kind);
+
+/** Every total, slice and effect of an attribution. */
+function attributedFigures(payload: AttributionPayload): Figure[] {
+  const own = kindOf(payload.measure.quantity);
+  const moved = differenceOf(own);
+  // What a slice adds to a ratio is itself written either as a percentage or as points.
+  const part = payload.mode === "structure" && own === "ratio" ? "undeclared" : moved;
+  const figures: Figure[] = [];
+  const read = (kind: Figure["kind"], ...values: (number | null | undefined)[]) => {
+    for (const value of values) if (value != null) figures.push({ value, kind });
+  };
+  read(own, payload.current_total, payload.reference_total);
+  read(moved, payload.delta);
+  for (const dimension of payload.dimensions) {
+    if (dimension.status !== "explained") continue;
+    read("ratio", dimension.concentration_top3);
+    read("plain", dimension.total_slices);
+    for (const slice of dimension.slices) {
+      read(own, slice.current, slice.reference);
+      read(moved, slice.delta, slice.rate_effect, slice.mix_effect, slice.deviation);
+      read(part, slice.contribution);
+      read("ratio", slice.share, slice.weight, slice.reference_weight);
+    }
+  }
+  return figures;
+}
+
+function figuresOf(evidence: Evidence): Figure[] {
+  if ("measure" in evidence) return attributedFigures(evidence);
+  const table = evidence;
   const measures = table.columns.filter((c) => c.role === "measure" && c.scalar === "number");
   const quantities = new Map(measures.map((c) => [c.key, c.quantity]));
-  const kindOf = (key: string, own?: QuantityKind): Figure["kind"] => {
-    const quantity = own ?? quantities.get(key);
-    return quantity === undefined ? "undeclared" : quantity === "rate" ? "ratio" : "plain";
-  };
   const figures: Figure[] = [{ value: table.total_rows, kind: "plain" }];
   const read = (row: Readonly<Record<string, Scalar>>, row_index?: number) => {
     for (const { key } of measures) {
@@ -59,7 +89,7 @@ function figuresOf(table: EvidenceTable): Figure[] {
       if (typeof value === "number")
         figures.push({
           value,
-          kind: kindOf(key),
+          kind: kindOf(quantities.get(key)),
           cell: { ...(row_index !== undefined && { row_index }), col_key: key },
         });
     }
@@ -71,7 +101,7 @@ function figuresOf(table: EvidenceTable): Figure[] {
       ...(row_index !== undefined && { row_index }),
       col_key: delta.measure_key,
     };
-    const kind = kindOf(delta.measure_key, delta.quantity);
+    const kind = kindOf(delta.quantity ?? quantities.get(delta.measure_key));
     figures.push(
       {
         value: delta.reference_value,
@@ -80,7 +110,7 @@ function figuresOf(table: EvidenceTable): Figure[] {
       },
       {
         value: delta.diff,
-        kind: kind === "ratio" ? "points" : kind,
+        kind: differenceOf(kind),
         cell: { ...at, comparison: "diff" },
       },
     );
@@ -233,9 +263,9 @@ function nearest(
  */
 export function verifyNumbers(
   blocks: readonly BriefBlock[],
-  evidence: ReadonlyMap<string, EvidenceTable>,
+  evidence: ReadonlyMap<string, Evidence>,
 ): BriefBlock[] {
-  const figures = new Map([...evidence].map(([id, table]) => [id, figuresOf(table)]));
+  const figures = new Map([...evidence].map(([id, card]) => [id, figuresOf(card)]));
   const exhibits = (from: readonly BriefBlock[]) =>
     from.flatMap((b) => (b.kind === "exhibit" ? [b.evidence_id] : []));
   return blocks.map((block, index) => {

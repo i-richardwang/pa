@@ -162,6 +162,7 @@
   --color-inverse: var(--inverse);
   --color-gray-strong: var(--gray-strong);
   --color-gray-stronger: var(--gray-stronger);
+  --color-gray-weak: var(--gray-weak);
   --color-gray-weaker: var(--gray-weaker);
   --color-disabled: var(--gray-weak);
   --color-input-placeholder: var(--input-placeholder);

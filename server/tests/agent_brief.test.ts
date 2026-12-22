@@ -289,16 +289,16 @@ test("next steps are read off the card: unused groupings and comparisons it does
         f.kind === "group_by" ? f.group_by[0] : f.kind === "compare_to" ? f.compare_to : f.kind,
       );
     };
-    assert.deepEqual(await next({}), ["department_id", "dept_path", "yoy", "mom"]);
+    assert.deepEqual(await next({}), ["department_id", "dept_path", "explain", "yoy"]);
     assert.deepEqual(await next({ group_by: ["department_id"] }), [
       "dept_path",
       "employee_type",
+      "explain",
       "yoy",
-      "mom",
     ]);
     assert.deepEqual(
       await next({ filters: [{ column: "department_id", value: "D10" }], compare_to: "mom" }),
-      ["dept_path", "employee_type", "yoy"],
+      ["dept_path", "employee_type", "explain", "yoy"],
       "a column pinned to one value would show a single group",
     );
     assert.deepEqual(

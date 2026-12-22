@@ -76,7 +76,7 @@ function Followups({
             >
               {label}
             </Button>
-            {rerun ? (
+            {rerun && followup.kind !== "explain" ? (
               <Button
                 aria-label={`直接重算：${label}`}
                 className="rounded-full"

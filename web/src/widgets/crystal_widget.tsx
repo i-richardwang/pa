@@ -1,6 +1,6 @@
 import "./widget.css";
-import { configureProtocolLocale } from "@pa/kernel/protocol";
-import { applyDocumentTheme, CrystalBoxCard } from "@pa/result-view";
+import { configureProtocolLocale, isAttribution } from "@pa/kernel/protocol";
+import { applyDocumentTheme, AttributionCard, CrystalBoxCard } from "@pa/result-view";
 import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { copyText } from "#/lib/clipboard";
@@ -51,7 +51,16 @@ function HostedCrystalWidget() {
     );
   return (
     <div {...frame}>
-      <CrystalBoxCard key={state.delivery} payload={state.payload} host={card.host(state)} />
+      {isAttribution(state.payload) ? (
+        <AttributionCard
+          attribution={state.payload}
+          host={card.host(state)}
+          key={state.delivery}
+          onMeasure={state.widgetToken === null ? undefined : card.explainMeasure}
+        />
+      ) : (
+        <CrystalBoxCard host={card.host(state)} key={state.delivery} payload={state.payload} />
+      )}
     </div>
   );
 }

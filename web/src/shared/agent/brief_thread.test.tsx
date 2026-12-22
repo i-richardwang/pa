@@ -6,6 +6,7 @@ import {
   agentHarness,
   answered,
   asked,
+  attributionOf,
   cardOf,
   comparedCardOf,
   sessionOf,
@@ -174,6 +175,34 @@ describe("证据卡片", () => {
     expect(exhibit("E1").textContent).toContain("卡片 run_a");
   });
 
+  test("归因作为证据直接展示拆解，可切换维度，并能打开它解释的卡片", async () => {
+    const attribution = attributionOf("attr_a", "run_a");
+    const turn = answered(2, [attribution]);
+    turn.cards = turn.cards.map((card) => ({ ...card, stale_publication: true }) as typeof card);
+    const { opened, press, exhibit } = await openThread([asked(1, "为什么涨"), turn]);
+    const shown = exhibit("E1");
+    expect(shown.getAttribute("aria-label")).toBe("证据 E1 · 卡片 run_a · 归因拆解");
+    expect(shown.textContent).toContain("1,980 → 2,000");
+    expect(shown.querySelector('[data-slice="Org A"]')?.textContent).toContain("+20");
+    expect(shown.textContent).toContain("职级：受隐私保护，不可分解");
+    expect(shown.textContent).toContain("数据版本已更新");
+    // Shown as it was cited: neither its measure nor its data can be changed here.
+    expect(shown.querySelector('[aria-label="归因指标"]')).toBeNull();
+    expect(shown.textContent).not.toContain("按最新重跑");
+    await press("打开原卡片");
+    expect(opened).toEqual([["run_a", undefined]]);
+  });
+
+  test("没有展示的归因从引用处打开它解释的卡片", async () => {
+    const turn = answered(2, [attributionOf("attr_a", "run_a")], {
+      cards: [],
+      brief: [prose("见此。", { citations: [{ evidence_id: "E1", offset: 2 }] })],
+    });
+    const { opened, press } = await openThread([asked(1, "为什么涨"), turn]);
+    await press("查看证据 E1");
+    expect(opened).toEqual([["run_a", undefined]]);
+  });
+
   test("不可用的卡片说明原因", async () => {
     const turn = answered(2, [cardOf("run_a")], {
       cards: [{ run_id: "run_a", unavailable: true, reason: "该卡片已过期" }],
@@ -270,12 +299,16 @@ describe("一轮的其余部分", () => {
         label: "看同比",
         prompt: "同比如何",
       },
+      { kind: "explain", run_id: "run_a", label: "归因拆解", prompt: "由什么构成" },
     ] as const;
     const reruns: string[] = [];
-    const { press } = await openThread(
+    const { view, press } = await openThread(
       [asked(1, "人数"), answered(2, [cardOf("run_a")], { followups: [...followups] })],
       async (followup) => void reruns.push(followup.label),
     );
+    // An attribution yields no card to tune, so it is only asked of the agent.
+    expect(view.getByRole("button", { name: "归因拆解" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "直接重算：归因拆解" })).toBeNull();
     await press("直接重算：看同比");
     expect(reruns).toEqual(["看同比"]);
     expect(harness.server.started).toEqual([]);
@@ -366,7 +399,7 @@ describe("结晶为看板", () => {
       brief: [prose("结论在此。"), exhibitOf("E1"), exhibitOf("E2"), exhibitOf("E3")],
     }),
   ];
-  async function openDialog() {
+  async function openDialog(shown = turns) {
     const boards: string[] = [];
     let saves = 0;
     harness.server.answers.saveArtifactFn = () => ({ id: `view_${++saves}` });
@@ -376,7 +409,7 @@ describe("结晶为看板", () => {
         onOpenChange={() => {}}
         open
         title="人数简报"
-        turns={turns}
+        turns={shown}
       />,
     );
     const piece = (kind: string) => [...document.querySelectorAll(`[data-piece="${kind}"]`)];
@@ -432,6 +465,25 @@ describe("结晶为看板", () => {
     await press("生成看板（2 项）");
     expect(harness.called("saveArtifactFn")).toHaveLength(2);
     expect(boards).toEqual(["board_new"]);
+  });
+
+  test("归因同样说明不能存为视图，默认转为静态摘要，也可以跳过", async () => {
+    harness.server.answers.createBoardFn = () => ({ id: "board_new", title: "人数简报" });
+    const { view, piece, press, click } = await openDialog([
+      asked(1, "为什么涨"),
+      answered(2, [cardOf("run_plain"), attributionOf("attr_a", "run_plain")]),
+    ]);
+    expect(piece("attribution")[0]!.textContent).toContain("归因拆解（不可存为动态视图）");
+    await click(view.getByRole("radio", { name: "跳过" }));
+    expect(view.getByRole("button", { name: "生成看板（1 项）" })).toBeTruthy();
+    await click(view.getByRole("radio", { name: "转为静态摘要瓦片" }));
+    await press("生成看板（2 项）");
+    expect(harness.called("saveArtifactFn")).toHaveLength(1);
+    expect(harness.called("createBoardFn")).toMatchObject([
+      {
+        tiles: [{ artifact_id: "view_1" }, { markdown_text: expect.stringContaining("Org A +20") }],
+      },
+    ]);
   });
 
   test("某张视图保存失败时指明是哪一张", async () => {

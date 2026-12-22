@@ -1,6 +1,12 @@
 import { mock } from "bun:test";
 import { resolve } from "node:path";
-import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import {
+  type AttributionPayload,
+  type CardPayload,
+  type CrystalBoxPayload,
+  isAttribution,
+  PROTECTED_REASON,
+} from "@pa/kernel/protocol";
 import type {
   AgentSessionView,
   AgentStreamEvent,
@@ -116,6 +122,50 @@ export function comparedCardOf(run_id: string): CrystalBoxPayload {
   });
 }
 
+/** What moved the headcount of card `base_run_id`: one group grew, a dimension is protected. */
+export const attributionOf = (run_id: string, base_run_id: string): AttributionPayload => ({
+  run_id,
+  base_run_id,
+  mode: "change",
+  title: `卡片 ${base_run_id} · 归因拆解`,
+  trust_badge: "certified",
+  publication_version: "v1",
+  measure: { key: "headcount", title: "在职人数", quantity: "stock" },
+  measures: [
+    { key: "headcount", title: "在职人数" },
+    { key: "leave_rate", title: "离职率" },
+  ],
+  current_label: "2026-11",
+  reference_label: "2026-10",
+  current_total: 2000,
+  reference_total: 1980,
+  delta: 20,
+  dimensions: [
+    {
+      key: "org",
+      title: "组织",
+      status: "explained",
+      conservation: "additive",
+      concentration_top3: 1,
+      slices: [
+        {
+          key: "Org A",
+          status: "active",
+          current: 1200,
+          reference: 1180,
+          delta: 20,
+          contribution: 20,
+          share: 1,
+        },
+      ],
+      total_slices: 4,
+      truncated: true,
+    },
+    { key: "job_level", title: "职级", status: "protected", reason: PROTECTED_REASON },
+  ],
+  unexplored: [],
+});
+
 export const asked = (id: number, content: string): AgentTurnView => ({
   id,
   role: "user",
@@ -127,16 +177,18 @@ export const asked = (id: number, content: string): AgentTurnView => ({
 /** An answer that presents each of `cards` as evidence `E1`, `E2`, … and says so in its brief. */
 export function answered(
   id: number,
-  cards: readonly CrystalBoxPayload[],
+  cards: readonly CardPayload[],
   patch: Partial<AgentTurnView> = {},
 ): AgentTurnView {
-  const evidence = cards.map(({ run_id, title, trust_badge, rows }, index) => ({
+  const evidence = cards.map((card, index) => ({
     evidence_id: `E${index + 1}`,
-    run_id,
-    title,
-    trust_badge,
-    row_count: rows.length,
+    run_id: card.run_id,
+    title: card.title,
+    trust_badge: card.trust_badge,
     presented: true,
+    ...(isAttribution(card)
+      ? { base_run_id: card.base_run_id, row_count: card.dimensions.length }
+      : { row_count: card.rows.length }),
   }));
   return {
     id,

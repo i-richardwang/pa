@@ -60,9 +60,15 @@ function compileFor(
 }
 
 /**
- * Compiles a recipe nobody named. Its id is derived from everything else the unit holds, so equal
- * recipes share one; `args` are the values this query gives its parameters.
+ * `unit` as a recipe nobody named. Its id is derived from everything else the unit holds, so equal
+ * recipes share one.
  */
+export function unnamedRecipe({ id: _, ...content }: AnalysisUnit): AnalysisUnit {
+  const hash = createHash("sha256").update(canonical(content)).digest("hex");
+  return { ...content, id: `metric_${hash.slice(0, 8)}` };
+}
+
+/** Compiles a recipe nobody named; `args` are the values this query gives its parameters. */
 export function compileRecipe(
   ctx: RequestContext,
   { based_on, ...recipe }: z.output<typeof recipeInput>,
@@ -75,9 +81,7 @@ export function compileRecipe(
     { ...recipe, id: "metric_00000000", version: "draft", sample_params: args },
     { parent },
   );
-  const { id: _, ...content } = unit;
-  const hash = createHash("sha256").update(canonical(content)).digest("hex");
-  return { ...unit, id: `metric_${hash.slice(0, 8)}` };
+  return unnamedRecipe(unit);
 }
 
 export function compileMetric(

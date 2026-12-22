@@ -328,7 +328,7 @@ export interface CardSourceMeta {
 }
 
 /** What a card's query controls may offer, derived from the sources its viewer can read. */
-interface CardContext {
+export interface CardContext {
   dimensions: CrystalDimensionOption[];
   /** Organization levels from coarse to fine; grouping by one can drill into the next. */
   org_hierarchy: readonly string[];

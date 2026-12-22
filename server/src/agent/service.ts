@@ -1,4 +1,4 @@
-import { agentHandoff, agentHandoffPrompt } from "@pa/kernel/protocol";
+import { agentHandoff, agentHandoffPrompt, isAttribution } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { KernelToolSurface } from "../kernel/tools.ts";
 import type { Principal } from "../platform/principal.ts";
@@ -121,7 +121,7 @@ export class KernelAgentService {
     let prompt = message;
     if (handoff) {
       const card = await agentCard(live, handoff.run_id);
-      if (card.unavailable)
+      if (card.unavailable || isAttribution(card.payload))
         throw new AgentRequestError(409, "HANDOFF_UNAVAILABLE", "卡片不可用，请重新运行分析");
       prompt += `\n\n${agentHandoffPrompt(agentHandoff(card.payload))}`;
     }

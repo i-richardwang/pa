@@ -1,4 +1,4 @@
-import type { CrystalBoxPayload, TrustBadge } from "@pa/kernel/protocol";
+import type { CardPayload, TrustBadge } from "@pa/kernel/protocol";
 
 type AgentToolStatus = "running" | "succeeded" | "failed";
 export type TurnStatus = "running" | "completed" | "failed" | "cancelled";
@@ -36,7 +36,7 @@ export interface EvidenceCell {
 
 /**
  * A number in prose, checked against what the model was shown when the turn is read. A verified one
- * without a `cell` matches the evidence in more than one place.
+ * without a `cell` matches the evidence in more than one place, or an attribution, which has none.
  */
 export type VerifiedNumberSpan = { start: number; end: number } & (
   | { status: "verified"; evidence_id: string; cell?: EvidenceCell }
@@ -66,8 +66,11 @@ export type BriefBlock =
 export interface EvidenceItem {
   evidence_id: string;
   run_id: string;
+  /** The card an attribution explains, for a surface that opens cards only. */
+  base_run_id?: string;
   title: string;
   trust_badge: TrustBadge;
+  /** Rows of a query's card, dimensions of an attribution. */
   row_count: number;
   /** Whether the user was shown the card, not only the model. */
   presented: boolean;
@@ -99,15 +102,16 @@ export interface AgentProposal {
   resolved_at?: string;
 }
 
-/** A next step the card of `run_id` admits, which reruns it without asking the model. */
+/** A next step the card of `run_id` admits, which acts on it without asking the model. */
 export type LegalFollowup = { run_id: string; label: string; prompt: string } & (
   | { kind: "group_by"; group_by: string[] }
   | { kind: "compare_to"; compare_to: "yoy" | "mom" }
   | { kind: "baseline" }
+  | { kind: "explain" }
 );
 
 export type AgentCard =
-  | { run_id: string; unavailable: false; stale_publication?: boolean; payload: CrystalBoxPayload }
+  | { run_id: string; unavailable: false; stale_publication?: boolean; payload: CardPayload }
   | { run_id: string; unavailable: true; reason: string };
 
 export interface TurnError {
@@ -167,7 +171,7 @@ export type AgentEvent =
   | { type: "step_classified"; kind: "brief"; blocks: BriefBlock[] }
   | { type: "tool_status"; call_id: string; tool: string; title: string; status: AgentToolStatus }
   | { type: "evidence"; evidence_id: string; run_id: string }
-  | { type: "card"; run_id: string; payload: CrystalBoxPayload }
+  | { type: "card"; run_id: string; payload: CardPayload }
   | { type: "exhibit"; evidence_id: string; card: AgentCard }
   | { type: "proposal"; proposal: AgentProposal }
   | { type: "clarification"; question: string; options: ClarificationOption[] }

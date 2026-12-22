@@ -4,12 +4,9 @@ import {
   type KernelOrgDirectoryView,
   type ViewSpec,
 } from "@pa/kernel/protocol";
-import {
-  classifyPinIntent,
-  type LegalFollowup,
-  type ResolvedPins,
-} from "@pa/server/console-protocol";
+import { classifyPinIntent, type ResolvedPins } from "@pa/server/console-protocol";
 import type { CardLaunch } from "#/queries";
+import type { CardFollowup } from "#/shared/agent/brief_host";
 import type { LedgerEvidence } from "#/shared/agent/live_turn";
 import { pinIntentBadge } from "#/shared/saved_view";
 
@@ -130,6 +127,8 @@ export function cardLaunch(target: StudioTarget, org: ViewSpec["org_scope"] | nu
 
 export interface LedgerItem {
   run_id: string;
+  /** The card an attribution explains, which is what opening it shows. */
+  base_run_id?: string;
   title: string;
   trust_badge: CrystalBoxPayload["trust_badge"];
   at: number;
@@ -148,9 +147,16 @@ export function studioLedger(
   evidence: readonly LedgerEvidence[],
 ): LedgerItem[] {
   const items = new Map<string, LedgerItem>();
-  for (const { run_id, title, trust_badge, evidence_id, at } of evidence)
+  for (const { run_id, base_run_id, title, trust_badge, evidence_id, at } of evidence)
     if (!items.has(run_id))
-      items.set(run_id, { run_id, title, trust_badge, evidence_id, at: Date.parse(at) });
+      items.set(run_id, {
+        run_id,
+        ...(base_run_id && { base_run_id }),
+        title,
+        trust_badge,
+        evidence_id,
+        at: Date.parse(at),
+      });
   for (const { card, at } of opened) {
     const { run_id, title, trust_badge, meta } = card;
     const point = meta.clock_points.at(-1);
@@ -160,7 +166,7 @@ export function studioLedger(
 }
 
 /** The edit of its card that a next step stands for. */
-export function followupEdit(followup: LegalFollowup) {
+export function followupEdit(followup: CardFollowup) {
   const { run_id } = followup;
   switch (followup.kind) {
     case "group_by":

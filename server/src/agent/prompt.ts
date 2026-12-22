@@ -159,7 +159,7 @@ const proposalLine = ({ title, tool, status, result, error_message }: AgentPropo
   ].join(" ");
 
 const HOST_RULES = [
-  "每次 query 的结果附带 evidence_id（如 E1）。正文中 [E1] 单独占一行即展示该卡片，写在句内即标注出处，每轮最多展示 4 张；只引用工具实际返回过的编号。",
+  "每次 query 与 explain 的结果附带 evidence_id（如 E1）。正文中 [E1] 单独占一行即展示该卡片，写在句内即标注出处，每轮最多展示 4 张；只引用工具实际返回过的编号。",
   "定义指标、保存视图、编排看板与认证只会生成提案，由用户确认后才执行；提案生成后说明等待确认即可，不要宣称已完成。",
 ];
 

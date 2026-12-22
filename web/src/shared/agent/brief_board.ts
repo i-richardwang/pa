@@ -1,4 +1,8 @@
-import type { CrystalBoxPayload } from "@pa/kernel/protocol";
+import {
+  type AttributionPayload,
+  type CrystalBoxPayload,
+  isAttribution,
+} from "@pa/kernel/protocol";
 import {
   type AgentTurnView,
   type BoardPreset,
@@ -7,7 +11,7 @@ import {
   type TileLayout,
 } from "@pa/server/console-protocol";
 import { boardPin, suggestTileSize } from "#/shared/saved_view";
-import { comparisonSummary } from "./evidence_link";
+import { attributionSummary, comparisonSummary } from "./evidence_link";
 
 /** A block of a conversation's briefs as a board could hold it. */
 export type BriefPiece = { key: string } & (
@@ -15,6 +19,8 @@ export type BriefPiece = { key: string } & (
   | { kind: "card"; evidence_id: string; payload: CrystalBoxPayload }
   /** Saved views replay one side only, so a comparison can be told on a board but not kept live. */
   | { kind: "comparison"; evidence_id: string; payload: CrystalBoxPayload }
+  /** An attribution is no view either, so it too can only be told. */
+  | { kind: "attribution"; evidence_id: string; payload: AttributionPayload }
   | { kind: "unavailable"; evidence_id: string; reason: string }
 );
 
@@ -70,6 +76,7 @@ export function briefSections(turns: readonly AgentTurnView[]): BriefSection[] {
           { key, kind: "unavailable", evidence_id, reason: card?.reason ?? "卡片当前不可查看" },
         ];
       const { payload } = card;
+      if (isAttribution(payload)) return [{ key, kind: "attribution", evidence_id, payload }];
       return [{ key, kind: payload.comparison ? "comparison" : "card", evidence_id, payload }];
     });
     if (pieces.length > 0) sections.push({ turnId: id, question, pieces });
@@ -123,6 +130,8 @@ export function briefTiles(
     if (piece.kind === "prose") text(piece.markdown, piece.publication ?? publication);
     else if (piece.kind === "comparison")
       text(comparisonSummary(piece.payload), piece.payload.publication_version);
+    else if (piece.kind === "attribution")
+      text(attributionSummary(piece.payload), piece.payload.publication_version);
     else if (piece.kind === "card")
       tiles.push({
         kind: "artifact",

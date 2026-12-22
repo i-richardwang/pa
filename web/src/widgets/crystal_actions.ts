@@ -6,6 +6,8 @@ import type {
 } from "@modelcontextprotocol/ext-apps";
 import {
   agentHandoffPrompt,
+  type AttributionPayload,
+  AttributionPayloadSchema,
   type BaselineComparison,
   BaselineComparisonSchema,
   type CardHostContext,
@@ -80,6 +82,9 @@ export const deliverCard = (result: ToolResult): Delivered<CrystalBoxPayload> =>
 
 export const deliverBaseline = (result: ToolResult): Delivered<BaselineComparison> =>
   deliver(result, BaselineComparisonSchema, "无法运行官方基线。", "官方基线对比的数据格式无效。");
+
+export const deliverAttribution = (result: ToolResult): Delivered<AttributionPayload> =>
+  deliver(result, AttributionPayloadSchema, "无法完成归因拆解。", "归因结果的数据格式无效。");
 
 export const deliverCsv = (result: ToolResult): Delivered<CsvExportResult> =>
   deliver(result, CsvExportResultSchema, "导出 CSV 失败。", "导出内容的数据格式无效。");

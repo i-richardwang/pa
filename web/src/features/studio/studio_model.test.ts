@@ -239,6 +239,25 @@ describe("studio_model", () => {
     ]);
   });
 
+  test("归因在账本中自成一条，并记下打开时应显示的卡片", () => {
+    const [item] = studioLedger(
+      [],
+      [
+        {
+          evidence_id: "E2",
+          run_id: "attr_a",
+          base_run_id: "run_a",
+          title: "在职人数 · 归因拆解",
+          trust_badge: "certified",
+          row_count: 2,
+          presented: true,
+          at: new Date(1_000).toISOString(),
+        },
+      ],
+    );
+    expect(item).toMatchObject({ run_id: "attr_a", base_run_id: "run_a", evidence_id: "E2" });
+  });
+
   test("下一步分析对应一次重算：拆分、同环比与官方基线各改一项", () => {
     const step = { run_id: "r1", label: "", prompt: "" };
     expect(followupEdit({ ...step, kind: "group_by", group_by: ["level"] })).toEqual({

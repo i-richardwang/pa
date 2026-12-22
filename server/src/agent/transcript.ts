@@ -1,4 +1,10 @@
-import type { CardSourceMeta, CrystalBoxPayload } from "@pa/kernel/protocol";
+import {
+  type AttributionPayload,
+  type CardPayload,
+  type CardSourceMeta,
+  type CrystalBoxPayload,
+  isAttribution,
+} from "@pa/kernel/protocol";
 import type { AgentCard, AgentProposal, AgentTurnView, EvidenceItem } from "../protocol/agent.ts";
 import { type Brief, citedText, composeBrief, shownBlocks } from "./brief.ts";
 import { legalFollowups } from "./followups.ts";
@@ -14,8 +20,11 @@ export interface AgentContext {
   viewer: unknown;
   covers: (recorded: unknown) => boolean;
   /** Refuses a card the caller is no longer authorized for; `stale` marks an earlier publication. */
-  resolveCard: (id: string) => Promise<{ payload: CrystalBoxPayload; stale: boolean }>;
+  resolveCard: (id: string) => Promise<{ payload: CardPayload; stale: boolean }>;
   modelView: (payload: CrystalBoxPayload) => EvidenceTable & { clock_points: readonly string[] };
+  attributionView: (payload: AttributionPayload) => {
+    dimensions: readonly { slices: readonly unknown[] }[];
+  };
   sources: () => readonly CardSourceMeta[];
 }
 
@@ -124,7 +133,12 @@ export function turnView(judged: JudgedTurn, live: AgentContext, last: boolean):
   const brief = briefOf(turn);
   const blocks = verifyNumbers(
     shownBlocks(brief),
-    new Map(evidence.map((e) => [e.evidence_id, live.modelView(e.payload)])),
+    new Map(
+      evidence.map(({ evidence_id, payload }) => [
+        evidence_id,
+        isAttribution(payload) ? payload : live.modelView(payload),
+      ]),
+    ),
   );
   const exhibit = brief.blocks.find((b) => b.kind === "exhibit");
   const main = exhibit && evidence.find((e) => e.evidence_id === exhibit.evidence_id);
@@ -140,23 +154,36 @@ export function turnView(judged: JudgedTurn, live: AgentContext, last: boolean):
         run_id: payload.run_id,
         title: payload.title,
         trust_badge: payload.trust_badge,
-        row_count: payload.rows.length,
         presented,
+        ...(isAttribution(payload)
+          ? { base_run_id: payload.base_run_id, row_count: payload.dimensions.length }
+          : { row_count: payload.rows.length }),
       }),
     ),
     proposals: judged.proposals,
     ...(last &&
       status === "completed" &&
-      main && { followups: legalFollowups(main.payload, live.sources()) }),
+      main &&
+      !isAttribution(main.payload) && {
+        followups: legalFollowups(main.payload, live.sources()),
+      }),
   };
 }
 
-/** Answers whose exhibits the model gets back as figures, and how many rows of each. */
+/** Answers whose exhibits the model gets back as figures, and how much of each. */
 const RECALLED_ANSWERS = 2;
 const RECALLED_ROWS = 15;
+const RECALLED_SLICES = 5;
 
 /** The figures of an exhibit, so the model need not have copied them into its prose. */
-function recalled(evidence_id: string, payload: CrystalBoxPayload, live: AgentContext): string {
+function recalled(evidence_id: string, payload: CardPayload, live: AgentContext): string {
+  if (isAttribution(payload)) {
+    const { dimensions, ...view } = live.attributionView(payload);
+    return `<evidence id="${evidence_id}">${JSON.stringify({
+      ...view,
+      dimensions: dimensions.map((d) => ({ ...d, slices: d.slices.slice(0, RECALLED_SLICES) })),
+    })}</evidence>`;
+  }
   const { columns, rows, overall_row, total_rows, clock_points, comparison } =
     live.modelView(payload);
   return `<evidence id="${evidence_id}">${JSON.stringify({

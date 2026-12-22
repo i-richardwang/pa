@@ -1,4 +1,4 @@
-import { CrystalBoxPayloadSchema, TrustBadgeSchema } from "@pa/kernel/protocol";
+import { CardPayloadSchema, TrustBadgeSchema } from "@pa/kernel/protocol";
 import type {
   AgentEvent,
   AgentStreamEvent,
@@ -86,7 +86,7 @@ const card = z.discriminatedUnion("unavailable", [
     run_id: id,
     unavailable: z.literal(false),
     stale_publication: z.boolean().optional(),
-    payload: CrystalBoxPayloadSchema,
+    payload: CardPayloadSchema,
   }),
   z.strictObject({ run_id: id, unavailable: z.literal(true), reason: z.string() }),
 ]);
@@ -111,6 +111,7 @@ const followup = z.discriminatedUnion("kind", [
   z.strictObject({ ...step, kind: z.literal("group_by"), group_by: z.array(id) }),
   z.strictObject({ ...step, kind: z.literal("compare_to"), compare_to: z.enum(["yoy", "mom"]) }),
   z.strictObject({ ...step, kind: z.literal("baseline") }),
+  z.strictObject({ ...step, kind: z.literal("explain") }),
 ]);
 
 const turn: z.ZodType<AgentTurnView> = z.strictObject({
@@ -129,6 +130,7 @@ const turn: z.ZodType<AgentTurnView> = z.strictObject({
       z.strictObject({
         evidence_id: id,
         run_id: id,
+        base_run_id: id.optional(),
         title: z.string(),
         trust_badge: TrustBadgeSchema,
         row_count: z.number().int().min(0),
@@ -160,7 +162,7 @@ const AgentEventSchema: z.ZodType<AgentEvent> = z.discriminatedUnion("type", [
     status: toolStatus,
   }),
   z.strictObject({ type: z.literal("evidence"), evidence_id: id, run_id: id }),
-  z.strictObject({ type: z.literal("card"), run_id: id, payload: CrystalBoxPayloadSchema }),
+  z.strictObject({ type: z.literal("card"), run_id: id, payload: CardPayloadSchema }),
   z.strictObject({ type: z.literal("exhibit"), evidence_id: id, card }),
   z.strictObject({ type: z.literal("proposal"), proposal }),
   z.strictObject({ type: z.literal("clarification"), question: z.string(), options }),

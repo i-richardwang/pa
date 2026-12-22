@@ -337,7 +337,7 @@ export class QueryExecutionService {
         const run = this.store.getRun(principal, cardId);
         requests.set(run.run_id, runRequest(run));
         const payload = await this.cards.getCrystalPayload(principal, run.run_id);
-        this.store.leaseRunById(principal.userId, run.run_id, this.leaseEnd());
+        this.lease(principal, run.run_id);
         return payload;
       },
     };
@@ -359,6 +359,11 @@ export class QueryExecutionService {
 
   private leaseEnd(): string {
     return new Date(this.now().getTime() + this.limits.runTtlMs).toISOString();
+  }
+
+  /** Extends the lease of a run that something new is made from. */
+  lease(principal: Principal, runId: string): void {
+    this.store.leaseRunById(principal.userId, runId, this.leaseEnd());
   }
 
   /** The card of a run: the run itself, or the recorded comparison of it against its reference. */
@@ -404,9 +409,10 @@ export class QueryExecutionService {
   /**
    * Runs a composed view as an immutable run of the caller. An equal run the caller already holds
    * is returned as is, without touching DuckDB. A view of one whole metric is described by that
-   * metric: its identity, recipe and parameters under their own names.
+   * metric: its identity, recipe and parameters under their own names. The action that runs it
+   * records it.
    */
-  private async executeCard(
+  async executeCard(
     principal: Principal,
     ctx: RequestContext,
     composed: ComposedView,
@@ -530,7 +536,14 @@ export class QueryExecutionService {
       params: result.checked.params,
       publication_version: manifest.vintage,
       payload,
-      viewer: { ...viewer, capabilities: { ...viewer.capabilities, pii_drilldown: canDrill } },
+      // Only what the run read has to stay granted for it to stay readable.
+      viewer: {
+        ...viewer,
+        capabilities: {
+          pii_drilldown: canDrill,
+          sensitivities: outputSensitivity(result.checked),
+        },
+      },
       governance: {
         logic_digest,
         ...(ctx.artifactId && { artifact_id: ctx.artifactId }),

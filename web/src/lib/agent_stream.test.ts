@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import type { AgentProposal, AgentStreamEvent, AgentTurnView } from "@pa/server/console-protocol";
+import { attributionOf } from "../../tests/agent_harness";
 import { cancelAgentTurn, followAgentTurn, parseSseFrames, startAgentTurn } from "./agent_stream";
 import { AppClientError } from "./errors";
 
@@ -159,6 +160,15 @@ const turn = (status: AgentTurnView["status"]): AgentTurnView => ({
       row_count: 1,
       presented: true,
     },
+    {
+      evidence_id: "E2",
+      run_id: "attr_1",
+      base_run_id: "run_1",
+      title: "在职人数 · 归因拆解",
+      trust_badge: "certified",
+      row_count: 2,
+      presented: false,
+    },
   ],
   proposals: [proposal],
   followups: [
@@ -171,8 +181,10 @@ const turn = (status: AgentTurnView["status"]): AgentTurnView => ({
       group_by: ["job_level"],
     },
     { run_id: "run_1", label: "对比官方", prompt: "对比官方", kind: "baseline" },
+    { run_id: "run_1", label: "归因拆解", prompt: "由什么构成", kind: "explain" },
   ],
 });
+const attribution = attributionOf("attr_1", "run_1");
 const done: AgentStreamEvent = { type: "done", session_id: "s1", run_ids: ["run_1"] };
 
 describe("parseSseFrames", () => {
@@ -227,7 +239,14 @@ describe("parseSseFrames", () => {
         ],
         seq: 12,
       },
-      { type: "error", code: "AGENT_ERROR", message: "失败", seq: 13 },
+      { type: "card", run_id: "attr_1", payload: attribution, seq: 13 },
+      {
+        type: "exhibit",
+        evidence_id: "E3",
+        card: { run_id: "attr_1", unavailable: false, payload: attribution },
+        seq: 14,
+      },
+      { type: "error", code: "AGENT_ERROR", message: "失败", seq: 15 },
       { type: "session", session_id: "s1", title: "提问" },
       { type: "snapshot", turn: turn("completed") },
       done,

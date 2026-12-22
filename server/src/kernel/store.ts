@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  ATTRIBUTION_ID_PREFIX,
+  type AttributionPayload,
+  AttributionPayloadSchema,
+  isAttributionId,
   parseUnit,
   TrustBadgeSchema,
   ViewSpecSchema,
@@ -20,9 +24,15 @@ import type {
   AuditRequest,
   KernelAuditOverview,
 } from "../protocol/audit.ts";
-import type { SqliteDatabase } from "../storage/sqlite.ts";
+import { type SqliteDatabase, transaction } from "../storage/sqlite.ts";
 import { kernelErrors } from "./errors.ts";
-import type { KernelArtifactRecord, KernelRunRecord, RunGovernanceSnapshot } from "./records.ts";
+import type {
+  AttributionMember,
+  AttributionRecord,
+  KernelArtifactRecord,
+  KernelRunRecord,
+  RunGovernanceSnapshot,
+} from "./records.ts";
 import { recordedViewer } from "./viewer_adapter.ts";
 
 /**
@@ -204,9 +214,13 @@ function decodeRun(row: Row): KernelRunRecord | undefined {
   };
 }
 
-// Conversation turns keep the runs they reference past their TTL.
-const RETAINED =
-  "(expires_at > ? OR EXISTS (SELECT 1 FROM kernel_agent_turn_run t WHERE t.run_id = kernel_run.id))";
+// An attribution lives as long as the card it explains is leased, or a conversation turn cites it.
+const LIVE_ATTRIBUTION = `(EXISTS (SELECT 1 FROM kernel_agent_turn_run t WHERE t.attribution_id = a.id)
+  OR EXISTS (SELECT 1 FROM kernel_run b WHERE b.id = a.base_run_id AND b.expires_at > ?))`;
+// Conversation turns keep the runs they reference past their TTL, and attributions the runs they read.
+const RETAINED = `(expires_at > ? OR EXISTS (SELECT 1 FROM kernel_agent_turn_run t WHERE t.run_id = kernel_run.id)
+  OR EXISTS (SELECT 1 FROM kernel_attribution_run m JOIN kernel_attribution a ON a.id = m.attribution_id
+    WHERE m.run_id = kernel_run.id AND ${LIVE_ATTRIBUTION}))`;
 
 /** Kernel persistence. Every statement is parameterized; employee-level records are never stored. */
 export class KernelStore {
@@ -219,14 +233,12 @@ export class KernelStore {
   }
 
   private nextPurge = 0;
-  /** Deletes expired runs no conversation turn references; their comparisons go with them. */
+  /** Deletes expired runs nothing retains, with their comparisons and the attributions of them. */
   purgeExpiredRuns() {
     const now = this.now();
-    this.db
-      .prepare(
-        "DELETE FROM kernel_run WHERE expires_at <= ? AND NOT EXISTS (SELECT 1 FROM kernel_agent_turn_run t WHERE t.run_id = kernel_run.id)",
-      )
-      .run(now.toISOString());
+    const at = now.toISOString();
+    this.db.prepare(`DELETE FROM kernel_attribution AS a WHERE NOT ${LIVE_ATTRIBUTION}`).run(at);
+    this.db.prepare(`DELETE FROM kernel_run WHERE NOT ${RETAINED}`).run(at, at);
     this.nextPurge = now.getTime() + 60_000;
   }
 
@@ -280,7 +292,7 @@ export class KernelStore {
     return row ? decodeRun(row) : undefined;
   }
 
-  /** Extends the lease of a run a new card is measured against: purging it would take the card along. */
+  /** Extends the lease of a run something new is made from: purging it would take that along. */
   leaseRunById(userId: string, runId: string, expiresAt: string): void {
     this.db
       .prepare("UPDATE kernel_run SET expires_at = max(expires_at, ?) WHERE user_id = ? AND id = ?")
@@ -312,18 +324,21 @@ export class KernelStore {
     return run;
   }
   findRun(principal: Principal, cardId: string): KernelRunRecord | undefined {
+    if (isAttributionId(cardId))
+      throw kernelErrors.validation("该句柄是归因结果而非卡片，请改用它的 base_run_id");
     const now = this.now().toISOString();
     const own = this.db.prepare(
       `SELECT * FROM kernel_run WHERE id = ? AND user_id = ? AND ${RETAINED}`,
     );
-    const row = own.get(cardId, principal.userId, now) as Row | undefined | null;
+    const held = (id: string) => own.get(id, principal.userId, now, now) as Row | undefined | null;
+    const row = held(cardId);
     if (row) return decodeRun(row);
     const compared = this.db
       .prepare("SELECT * FROM kernel_run_comparison WHERE id = ?")
       .get(cardId) as Row | undefined | null;
     if (!compared) return;
-    const base = own.get(String(compared.base_run_id), principal.userId, now) as Row | undefined;
-    if (!base || !own.get(String(compared.reference_run_id), principal.userId, now)) return;
+    const base = held(String(compared.base_run_id));
+    if (!base || !held(String(compared.reference_run_id))) return;
     const run = decodeRun(base);
     if (!run) return;
     return {
@@ -335,6 +350,65 @@ export class KernelStore {
         run_id: cardId,
         comparison: JSON.parse(String(compared.comparison_json)) as QueryComparison,
       },
+    };
+  }
+
+  /**
+   * Stores the attribution of `card` with every run it read and returns its handle; an equal one
+   * of the same user is shared.
+   */
+  recordAttribution(
+    card: KernelRunRecord,
+    payload: Omit<AttributionPayload, "run_id">,
+    members: readonly AttributionMember[],
+  ): string {
+    const json = canonical(payload);
+    return transaction(this.db, () => {
+      const row = this.db
+        .prepare(
+          "INSERT INTO kernel_attribution(id, user_id, base_run_id, comparison_id, measure_key, attribution_json, content_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, content_key) DO UPDATE SET id = id RETURNING id",
+        )
+        .get(
+          `${ATTRIBUTION_ID_PREFIX}${randomUUID()}`,
+          card.user_id,
+          card.run_id,
+          card.reference_run_id ? card.id : null,
+          payload.measure.key,
+          json,
+          createHash("sha256")
+            .update(canonical([payload, members]))
+            .digest("hex"),
+          this.now().toISOString(),
+        ) as Row;
+      const id = String(row.id);
+      const member = this.db.prepare(
+        "INSERT OR IGNORE INTO kernel_attribution_run(attribution_id, dimension, run_id) VALUES (?, ?, ?)",
+      );
+      for (const { dimension, run_id } of members) member.run(id, dimension, run_id);
+      return id;
+    });
+  }
+
+  /** The caller's own retained attribution; anything else is indistinguishable from missing. */
+  getAttribution(principal: Principal, id: string): AttributionRecord {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM kernel_attribution AS a WHERE a.id = ? AND a.user_id = ? AND ${LIVE_ATTRIBUTION}`,
+      )
+      .get(id, principal.userId, this.now().toISOString()) as Row | undefined | null;
+    if (!row) throw kernelErrors.notFound("归因结果不存在或已过期，请重新拆解");
+    const body = JSON.parse(String(row.attribution_json)) as object;
+    const payload = AttributionPayloadSchema.safeParse({ ...body, run_id: id });
+    if (!payload.success) throw new Error(`Stored attribution ${id} is malformed`);
+    const members = this.db
+      .prepare("SELECT dimension, run_id FROM kernel_attribution_run WHERE attribution_id = ?")
+      .all(id) as Row[];
+    return {
+      payload: payload.data,
+      members: members.map((m) => ({
+        dimension: text(m.dimension) ?? null,
+        run_id: String(m.run_id),
+      })),
     };
   }
 

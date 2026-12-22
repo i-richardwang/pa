@@ -70,6 +70,8 @@ interface TurnProgress extends Brief {
   trace: readonly TraceStep[];
 }
 
+/** The card a reference `r` stands for; the runs beside it only say what it was made from. */
+const CARD_ID = "coalesce(r.attribution_id, r.comparison_id, r.run_id)";
 const PROPOSAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** Far longer than any write takes; an execution still open then lost its process. */
 const EXECUTION_TTL_MS = 10 * 60 * 1000;
@@ -310,7 +312,7 @@ export class AgentSessionStore {
   addEvidence(userId: string, turnId: number, cardId: string, presented: boolean): string {
     return transaction(this.db, () => {
       const ledger = this.row(
-        `SELECT max(CASE WHEN coalesce(r.comparison_id, r.run_id) = ? THEN r.handle END) AS known,
+        `SELECT max(CASE WHEN ${CARD_ID} = ? THEN r.handle END) AS known,
                 max(CAST(substr(r.handle, 2) AS INTEGER)) AS last
          FROM kernel_agent_turn_run r JOIN kernel_agent_turn t ON t.id = r.turn_id
          WHERE t.session_id = (SELECT session_id FROM kernel_agent_turn WHERE id = ?)`,
@@ -325,7 +327,7 @@ export class AgentSessionStore {
 
   /**
    * Makes a turn depend on one of the user's cards, which keeps the card's runs from being purged.
-   * A comparison also keeps the run it is measured against.
+   * A comparison also keeps the run it is measured against, an attribution every run it read.
    */
   retain(
     userId: string,
@@ -336,13 +338,16 @@ export class AgentSessionStore {
   ): void {
     const values = [turnId, evidenceId, Number(presented), cardId, userId];
     const card = this.row(
-      `INSERT INTO kernel_agent_turn_run(turn_id, run_id, comparison_id, handle, presented)
-       SELECT ?, id, NULL, ?, ? FROM kernel_run WHERE id = ? AND user_id = ?
+      `INSERT INTO kernel_agent_turn_run(turn_id, run_id, comparison_id, attribution_id, handle, presented)
+       SELECT ?, id, NULL, NULL, ?, ? FROM kernel_run WHERE id = ? AND user_id = ?
        UNION ALL
-       SELECT ?, c.base_run_id, c.id, ?, ? FROM kernel_run_comparison c JOIN kernel_run b ON b.id = c.base_run_id WHERE c.id = ? AND b.user_id = ?
-       ON CONFLICT(turn_id, coalesce(comparison_id, run_id)) DO UPDATE
+       SELECT ?, c.base_run_id, c.id, NULL, ?, ? FROM kernel_run_comparison c JOIN kernel_run b ON b.id = c.base_run_id WHERE c.id = ? AND b.user_id = ?
+       UNION ALL
+       SELECT ?, base_run_id, comparison_id, id, ?, ? FROM kernel_attribution WHERE id = ? AND user_id = ?
+       ON CONFLICT(turn_id, coalesce(attribution_id, comparison_id, run_id)) DO UPDATE
        SET handle = coalesce(handle, excluded.handle), presented = max(presented, excluded.presented)
        RETURNING turn_id`,
+      ...values,
       ...values,
       ...values,
     );
@@ -359,11 +364,11 @@ export class AgentSessionStore {
     // A run that is only the reference side of a comparison is judged with the comparison itself.
     const rows = this.db
       .prepare(
-        `SELECT r.turn_id, coalesce(r.comparison_id, r.run_id) AS card_id, r.handle, r.presented
+        `SELECT r.turn_id, ${CARD_ID} AS card_id, r.handle, r.presented
          FROM kernel_agent_turn_run r JOIN kernel_agent_turn t ON t.id = r.turn_id
          WHERE t.session_id = ? AND (r.handle IS NOT NULL OR NOT EXISTS (
            SELECT 1 FROM kernel_agent_turn_run x JOIN kernel_run_comparison c ON c.id = x.comparison_id
-           WHERE x.turn_id = r.turn_id AND c.reference_run_id = r.run_id AND r.comparison_id IS NULL
+           WHERE x.turn_id = r.turn_id AND c.reference_run_id = r.run_id AND ${CARD_ID} = r.run_id
          ))
          ORDER BY r.rowid`,
       )

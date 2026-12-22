@@ -13,6 +13,7 @@ import {
   registerAppResource,
   registerAppTool,
 } from "@modelcontextprotocol/ext-apps/server";
+import { isAttribution } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
 import { describeKernelError, kernelErrors } from "./errors.ts";
@@ -30,7 +31,13 @@ import {
 const ui = { prefersBorder: false, csp: { connectDomains: [], resourceDomains: [] } };
 const { version } = createRequire(import.meta.url)("../../package.json") as { version: string };
 const FALLBACK_WIDGET_SECRET = deriveWidgetSecret(process.env.PA_AUTH_SECRET);
-const SCOPES = ["rerun_card", "compare_baseline", "export_csv", "list_dimension_values"] as const;
+const SCOPES = [
+  "rerun_card",
+  "compare_baseline",
+  "explain_card",
+  "export_csv",
+  "list_dimension_values",
+] as const;
 type WidgetScope = (typeof SCOPES)[number];
 const WIDGET_TOKEN_FORBIDDEN = "该操作仅限已打开的分析卡片发起，缺少有效卡片凭证";
 
@@ -105,11 +112,14 @@ function toCallResult(
       content: [{ type: "text" as const, text: JSON.stringify(outcome.error) }],
     };
   const { card, data } = outcome;
-  // A card arrives with the capability its own controls act under.
+  // A card arrives with the capability its own controls act under; an attribution's act on the
+  // card it explains.
   const meta = card
     ? {
         payload: card.payload,
-        widget_token: widgetTokenFor(card.payload.run_id),
+        widget_token: widgetTokenFor(
+          isAttribution(card.payload) ? card.payload.base_run_id : card.payload.run_id,
+        ),
         widget_context: card.context,
       }
     : data

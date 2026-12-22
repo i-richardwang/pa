@@ -764,6 +764,16 @@ test("query schema stays compact, disjoint-dimension comparisons fail safe, labe
       }),
     ).length;
     assert.ok(length < 2200, `certify_metric schema size ${length}`);
+    const explain = surface.modelToolsFor(admin).find((t) => t.name === "explain")!;
+    assert.deepEqual(Object.keys(explain.inputSchema.shape), [
+      "run_id",
+      "measure",
+      "dimensions",
+      "top_n",
+      "present",
+    ]);
+    const explainLen = JSON.stringify(z.toJSONSchema(explain.inputSchema, { io: "input" })).length;
+    assert.ok(explainLen < 700, `explain schema size ${explainLen}`);
     assert.ok(schemaLen < 5300, `expected compact query schema < 5300 chars, got ${schemaLen}`);
 
     await assert.rejects(

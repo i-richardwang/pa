@@ -2,6 +2,8 @@
 
 `CrystalBoxPayload` 承载一次运行的视图、列、单元格、观察点、口径、治理信息及可选对比。组织范围只在 `view_spec.org_scope` 中，载荷不另记一份。控制台与 MCP App 共用 [result-view](../packages/result-view/src)。界面只呈现服务端授权的数据，不能从隐藏值、空值或差值反推人数。
 
+`AttributionPayload` 承载一张卡片的归因拆解，`base_run_id` 指向所解释的卡片。两种载荷共用卡片句柄，以 `run_id` 的 `attr_` 前缀区分。
+
 ## 选择图形
 
 | 结果语义 | 呈现 |
@@ -16,16 +18,18 @@
 
 分组以结构化身份区分，包含键、显示名、原始取值与是否受保护。多个受保护的分组各成一类，同一分组出现两次时退回结果表。组织下钻只接受原始取值，空组织与受保护分组不可下钻。未满观察窗只影响当期：折线末段改为浅色虚线，柱降低不透明度，参照期始终按已满期绘制。
 
+归因用以零为中心的发散条，长度取该维度中最大的一项为满格，颜色只表示正负。比率的变化同时列出水平效应与结构效应，只在一侧出现的分组标「新增」或「消失」。不能加总的维度不显示占比，也不称为贡献。没有变化值的分组不画条。
+
 所选指标或分组不足以成图时，以结果表代替并说明原因，指标与分组选择器保留。
 
 ## 组件与交互
 
-`CrystalBoxCard` 组合 CardHeader、CardControls、ChartStage、KpiStage、MatrixStage 和 TableStage。图形编译是从结果到场景的纯函数。重算、基线对比、导出、复制与明细下钻由宿主通过 [CardHost](../packages/result-view/src/card_host.ts) 提供，卡片不直接访问网络或剪贴板，宿主未提供的能力不显示入口。ComparisonView 展示参照结果，CaliberDrawer 展开口径，CardPopup 承载查询控件与瓦片口径的浮层。看板瓦片只保留一处标题和外框。
+`CrystalBoxCard` 组合 CardHeader、CardControls、ChartStage、KpiStage、MatrixStage 和 TableStage。图形编译是从结果到场景的纯函数。重算、基线对比、归因、导出、复制与明细下钻由宿主通过 [CardHost](../packages/result-view/src/card_host.ts) 提供，卡片不直接访问网络或剪贴板，宿主未提供的能力不显示入口。ComparisonView 展示参照结果，AttributionPanel 展示归因，供卡片内展开、简报证据与 MCP App 共用，CaliberDrawer 展开口径，CardPopup 承载查询控件与瓦片口径的浮层。看板瓦片只保留一处标题和外框。
 
-卡片显示什么由 [stage_presentation.ts](../packages/result-view/src/compiler/stage_presentation.ts) 统一判定。读者在卡片内的选择随结果结构保留，分组、指标、单点或多时点、对比方式改变后重新开始。表内搜索与官方基线面板只属于一次运行。
+卡片显示什么由 [stage_presentation.ts](../packages/result-view/src/compiler/stage_presentation.ts) 统一判定。读者在卡片内的选择随结果结构保留，分组、指标、单点或多时点、对比方式改变后重新开始。表内搜索、官方基线面板与归因面板只属于一次运行。
 
 全屏只切换同一节点的布局，视图与表格状态不丢失。焦点留在全屏卡片内，退出后回到打开它的控件。一次 Esc 只关闭最里面的一层，依次为就地编辑、浮层、固定的读数、全屏。
 
-调整时间、分组、筛选、组织范围、排序或对比通过服务端重算。组织控件显示视图的 `org_scope`：一条子句直接显示，多条显示为交集，手动选择以所选范围整体替换，不选任何组织即清除。控制台可向 AI 助手交接运行引用，由服务端验证，交接只含运行标识，范围取自该运行的视图。MCP App 的卡片凭证仅随宿主元数据下发，重算、基线对比和 CSV 导出都检查凭证。实名下钻仅在控制台启用，不能通过分享或导出传递。
+调整时间、分组、筛选、组织范围、排序或对比通过服务端重算。组织控件显示视图的 `org_scope`：一条子句直接显示，多条显示为交集，手动选择以所选范围整体替换，不选任何组织即清除。控制台可向 AI 助手交接运行引用，由服务端验证，交接只含运行标识，范围取自该运行的视图。MCP App 的卡片凭证仅随宿主元数据下发，重算、基线对比、归因和 CSV 导出都检查凭证。归因单独送达时，凭证属于它解释的卡片。实名下钻仅在控制台启用，不能通过分享或导出传递。
 
 共享色值维护在 `tokens.css` 与 `design_tokens.ts`。深色模式沿用同一语义角色，弹层使用 `.pa-popup-surface`。

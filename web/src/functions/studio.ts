@@ -1,5 +1,6 @@
 import { KernelError } from "@pa/kernel";
 import {
+  type AttributionPayload,
   type BaselineComparison,
   type CrystalBoxPayload,
   type CsvExportResult,
@@ -25,6 +26,7 @@ import {
   artifactRunInput,
   crystallizeInput,
   cardDimensionValuesInput,
+  explainInput,
   inspectRecordsInput,
   rerunCardInput,
   saveArtifactInput,
@@ -138,6 +140,12 @@ export const compareBaselineFn = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<Wire<BaselineComparison>> => {
     const { runtime, principal, envelope } = await access();
     return wire(await runtime.kernel.queries.compareBaseline(principal, data, envelope));
+  });
+export const explainCardFn = createServerFn({ method: "POST" })
+  .validator(validate(explainInput.pick({ run_id: true, measure: true })))
+  .handler(async ({ data }): Promise<Wire<AttributionPayload>> => {
+    const { runtime, principal, envelope } = await access();
+    return wire(await runtime.kernel.attributions.explain(principal, data, envelope));
   });
 
 /** Real-name records behind one cell: served to the authorized console only, never to an agent. */

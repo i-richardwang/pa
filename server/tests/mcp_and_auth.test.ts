@@ -25,11 +25,18 @@ const MODEL_TOOLS = [
   "catalog",
   "certify_metric",
   "define_metric",
+  "explain",
   "lookup",
   "query",
   "save_view",
 ];
-const APP_TOOLS = ["compare_baseline", "export_csv", "list_dimension_values", "rerun_card"];
+const APP_TOOLS = [
+  "compare_baseline",
+  "explain_card",
+  "export_csv",
+  "list_dimension_values",
+  "rerun_card",
+];
 const HEADCOUNT = { metrics: ["headcount_by_org"], clock: "2026-10" };
 
 interface Harness {

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { agentHandoff, agentHandoffPrompt } from "@pa/kernel/protocol";
+import { agentHandoff, agentHandoffPrompt, type CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
   AgentProviderError,
   createOpenAiCompatibleProvider,
@@ -62,6 +62,7 @@ const APP_ONLY = [
   "export_csv",
   "rerun_card",
   "compare_baseline",
+  "explain_card",
   "list_dimension_values",
 ];
 
@@ -323,7 +324,7 @@ test("a multi-step turn runs real kernel tools under the caller's principal and 
     const [card] = ofType(events, "card");
     assert.equal(card!.run_id, runId);
     assert.deepEqual(
-      card!.payload.rows.map((r) => [r.org_name?.value, r.headcount?.value]),
+      (card!.payload as CrystalBoxPayload).rows.map((r) => [r.org_name?.value, r.headcount?.value]),
       [["Org A", 6]],
     );
     assert.deepEqual(ofType(events, "done")[0], {
@@ -1197,7 +1198,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
       legacyMigrations,
       {
         recursive: true,
-        filter: (path) => !/\/00(15|16|17|18|19)_/.test(path),
+        filter: (path) => !/\/00(1[5-9]|[2-9]\d)_/.test(path),
       },
     );
     const legacy = await openSqlite(":memory:");
@@ -1250,7 +1251,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
       // The reference run was already reclaimed: only its card snapshot survives.
       snapshot(reference, 1);
 
-      assert.deepEqual(await migrateDatabase(legacy), [15, 16, 17, 18, 19]);
+      assert.deepEqual(await migrateDatabase(legacy), [15, 16, 17, 18, 19, 20]);
       const migrated = (sql: string) => read(legacy, sql);
       const [comparison] = migrated("SELECT * FROM kernel_run_comparison");
       assert.equal(comparison?.id, cardId);
@@ -1502,7 +1503,7 @@ test("published governance can redact durable comparisons even after cache GC", 
     const session_id = sessionOf(events);
     new KernelStore(db, () => new Date(Date.now() + 7 * 86400000)).purgeExpiredRuns();
     const card = (await agent.getSession(admin, session_id))?.turns[1]?.cards[0];
-    assert.ok(card && !card.unavailable && card.payload.comparison);
+    assert.ok(card && !card.unavailable && "comparison" in card.payload);
     const catalog = structuredClone(CATALOG);
     catalog.sources.staff.k_anonymity = 10;
     await publish(VINTAGE_2, { catalog });

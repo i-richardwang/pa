@@ -1,4 +1,4 @@
-import type { OutputColumn, QueryComparisonDelta, Scalar } from "@pa/kernel/protocol";
+import type { OutputColumn, QuantityKind, QueryComparisonDelta, Scalar } from "@pa/kernel/protocol";
 
 /** What a cell below the anonymity threshold reads as. */
 export const HIDDEN_LABEL = "已隐藏";
@@ -19,6 +19,7 @@ const FORMATS = {
     decimal: number("exceptZero", { maximumFractionDigits: 2 }),
     percent: number("exceptZero", { style: "percent", maximumFractionDigits: 1 }),
     points: number("exceptZero", { maximumFractionDigits: 1 }),
+    finePoints: number("exceptZero", { maximumFractionDigits: 2 }),
   },
 };
 const numberText = (format: Intl.NumberFormat, value: number) =>
@@ -62,4 +63,12 @@ export function formatMeasureDelta({
     sign: signOf(text),
     change: pct_change === null ? null : numberText(signed.percent, pct_change),
   };
+}
+
+/** A signed part of a total; the parts of a rate are often hundredths of a point. */
+export function formatContribution(value: number, quantity: QuantityKind | undefined) {
+  const { decimal, finePoints } = FORMATS.exceptZero;
+  const text =
+    quantity === "rate" ? `${numberText(finePoints, value * 100)} pp` : numberText(decimal, value);
+  return { text, sign: signOf(text) };
 }

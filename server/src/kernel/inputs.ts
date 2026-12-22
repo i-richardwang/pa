@@ -8,6 +8,8 @@ import {
   isSyntheticMetricId,
   isSyntheticViewId,
   type KernelDiagnostic,
+  MAX_ATTRIBUTION_DIMENSIONS,
+  MAX_ATTRIBUTION_SLICES,
   ParamTypeSchema,
   ScalarSchema,
   ViewFilterSchema,
@@ -236,6 +238,17 @@ export const discoverInput = z.strictObject({
 });
 
 export const runIdInput = z.strictObject({ run_id: z.string().min(1) });
+export const explainInput = runIdInput.extend({
+  measure: ident.optional().describe("指标列名，卡片只有一个指标列时可省略"),
+  dimensions: z
+    .array(ident)
+    .min(1)
+    .max(MAX_ATTRIBUTION_DIMENSIONS)
+    .optional()
+    .describe("省略时自动选取可用维度"),
+  top_n: z.number().int().min(1).max(MAX_ATTRIBUTION_SLICES).optional(),
+  present: z.boolean().optional(),
+});
 export const rerunCardInput = z.strictObject({
   ...viewSliceArgs,
   metrics: queryFields.shape.metrics,

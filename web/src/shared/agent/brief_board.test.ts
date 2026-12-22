@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentTurnView, BriefBlock } from "@pa/server/console-protocol";
-import { answered, asked, cardOf, comparedCardOf } from "../../../tests/agent_harness";
+import {
+  answered,
+  asked,
+  attributionOf,
+  cardOf,
+  comparedCardOf,
+} from "../../../tests/agent_harness";
 import { briefSections, briefTiles, pieceView } from "./brief_board";
 
 const prose = (markdown: string, ...cites: string[]): BriefBlock => ({
@@ -89,6 +95,19 @@ describe("简报中可放上看板的内容", () => {
     );
     expect(new Set(cells).size).toBe(cells.length);
     expect(tiles.every(({ layout: { x, w } }) => x + w <= 12)).toBe(true);
+  });
+
+  test("归因不是视图：在看板上成为静态摘要，记下它的数据版本", () => {
+    const pieces = briefSections([
+      asked(1, "为什么涨"),
+      answered(2, [plain, attributionOf("attr_a", "run_plain")]),
+    ]).flatMap((s) => s.pieces);
+    expect(pieces.map((p) => p.kind)).toEqual(["card", "attribution"]);
+    expect(briefTiles(pieces, () => "view", "v9")[1]).toMatchObject({
+      kind: "markdown",
+      markdown_text: expect.stringContaining("Org A +20"),
+      authored_publication_version: "v1",
+    });
   });
 
   test("没有卡片可依据的叙述记为建板时的数据版本", () => {

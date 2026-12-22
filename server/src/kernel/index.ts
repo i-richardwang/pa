@@ -31,6 +31,7 @@ export {
   certifyInput,
   crystallizeInput,
   discoverInput,
+  explainInput,
   queryInput,
   rerunCardInput,
   saveArtifactInput,

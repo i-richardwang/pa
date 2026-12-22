@@ -31,8 +31,11 @@ const proposedViewTitle = "验收提案视图";
 const ASK_DERIVED = "请帮我查看上海在职人数并与官方口径对比";
 const ASK_PROPOSAL = "给出最新一期并帮我存成视图";
 const ASK_UNKNOWN = "有没有现成的离职风险评分口径";
+const ASK_DRIVERS = "年初至今主动离职率同比变化由什么驱动";
+const turnoverRate = "ytd_voluntary_turnover_rate";
 const unknownMetric = "attrition_risk_score";
 const unmatchedSearch = "不存在的组织甲";
+const attributionLead = "主动离职率同比变化 ";
 const heldLead = "目录中没有离职风险评分这一口径。";
 const heldRest = "建议先与业务方确认定义，再登记为个人指标。";
 
@@ -41,11 +44,18 @@ const MODEL_TOOLS = [
   "catalog",
   "certify_metric",
   "define_metric",
+  "explain",
   "lookup",
   "query",
   "save_view",
 ];
-const APP_TOOLS = ["compare_baseline", "export_csv", "list_dimension_values", "rerun_card"];
+const APP_TOOLS = [
+  "compare_baseline",
+  "explain_card",
+  "export_csv",
+  "list_dimension_values",
+  "rerun_card",
+];
 
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
 
@@ -126,6 +136,18 @@ const MODEL_TURNS = {
     ([{ evidence_id }, proposed]) => {
       assert.equal(proposed.status, "pending_user_confirmation", JSON.stringify(proposed));
       return { text: `最新一期如下，保存视图等待你确认。\n\n[${evidence_id}]` };
+    },
+  ],
+  [ASK_DRIVERS]: [
+    () => ({ calls: [["query", { metrics: [turnoverRate], group_by: [], compare_to: "yoy" }]] }),
+    ([{ run_id }]) => ({ calls: [["explain", { run_id }]] }),
+    ([, explained]) => {
+      const [dimension] = explained.dimensions ?? [];
+      assert.ok(dimension?.slices.length, JSON.stringify(explained).slice(0, 400));
+      const points = (explained.delta * 100).toFixed(2);
+      return {
+        text: `${attributionLead}${points} 个百分点，按${dimension.title}拆解如下 [${explained.evidence_id}]。\n\n[${explained.evidence_id}]`,
+      };
     },
   ],
   [ASK_UNKNOWN]: [
@@ -529,6 +551,72 @@ async function verifyProposalAndCrystallize(page, session) {
   await page.goto("/units?tab=artifacts");
   await page.getByRole("row").filter({ hasText: proposedViewTitle }).waitFor();
   return boardPath;
+}
+
+/** What moved a figure: asked of the card itself, then of the agent, over the same computation. */
+async function verifyAttribution(page, mockLlm) {
+  const callsBefore = mockLlm.getRequestCount();
+  const stage = page.getByRole("region", { name: "探索结果" });
+  await page.goto(`/studio?metrics=active_headcount,${turnoverRate}`);
+  await readyCard(stage).getByRole("heading").first().waitFor();
+  await button(await openControl(page, stage, /^对比/, "选择对比方式"), "同比").click();
+  await readyCard(stage).locator('section[data-comparison="yoy"]').waitFor();
+  await button(readyCard(stage), "归因拆解").click();
+
+  // Headcount sums up; its groups' changes are therefore the change itself.
+  const panel = stage.getByRole("region", { name: "归因拆解" });
+  const law = panel.locator("[data-conservation]");
+  await law.getByText("严格加总守恒").waitFor();
+  await panel.getByText(/各为 100%/).waitFor();
+  assert.ok((await panel.locator("[data-slice] [data-bar]").count()) > 0);
+  const dimensions = panel.getByRole("group", { name: /^分解维度/ }).getByRole("button");
+  assert.ok((await dimensions.count()) > 1, "An attribution must offer more than one dimension");
+  const slices = panel.locator("[data-slice]");
+  const before = await slices.evaluateAll((rows) => rows.map((r) => r.dataset.slice));
+  await dimensions.nth(1).click();
+  assert.equal(await dimensions.nth(1).getAttribute("aria-pressed"), "true");
+  assert.notDeepEqual(await slices.evaluateAll((rows) => rows.map((r) => r.dataset.slice)), before);
+  // A rate moves through its groups' own rates and through their weights.
+  await panel
+    .getByRole("group", { name: "归因指标" })
+    .getByRole("button", { name: /离职率/ })
+    .click();
+  await law.getByText("比率水平+结构守恒").waitFor();
+  await panel.getByRole("columnheader", { name: "水平效应" }).waitFor();
+  await panel.getByRole("columnheader", { name: "结构效应" }).waitFor();
+  await assertNoNativeControls(panel, "Attribution panel");
+  await button(readyCard(stage), "收起归因").click();
+  await panel.waitFor({ state: "detached" });
+  assert.equal(
+    mockLlm.getRequestCount(),
+    callsBefore,
+    "Explaining a card from its own button must take no LLM call",
+  );
+
+  await page.goto("/studio");
+  const chat = page.getByRole("region", { name: "AI 对话" });
+  await chat.getByLabel("向 AI 助手提问").fill(ASK_DRIVERS);
+  await button(chat, "发送").click();
+  const exhibit = chat.getByRole("region", { name: /^证据 E2 · .*归因拆解$/ });
+  await exhibit.locator("[data-conservation]").getByText("比率水平+结构守恒").waitFor();
+  assert.ok((await exhibit.locator("[data-slice]").count()) > 0);
+  const brief = chat.getByRole("article", { name: "AI 简报" });
+  await brief.getByText(attributionLead).waitFor();
+  // The stated change is checked against the attribution, and leads back to it.
+  await brief.locator('[data-number="verified"]').first().click();
+  assert.equal(await exhibit.getAttribute("data-highlighted"), "true");
+  assert.equal(await brief.locator('[data-number="unverified"]').count(), 0);
+  await assertNoNativeControls(exhibit, "Attribution exhibit");
+
+  await button(chat, "结晶为看板").click();
+  const dialog = page.getByRole("dialog", { name: "结晶为看板" });
+  await dialog.getByText("归因拆解（不可存为动态视图）").waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+
+  await button(exhibit, "打开原卡片").click();
+  await page.waitForURL((url) => url.searchParams.get("run")?.startsWith("attr_") === false);
+  await readyCard(stage).locator('section[data-comparison="yoy"]').waitFor();
 }
 
 async function verifyGlobalCopilot(page, mockLlm, dashboard) {
@@ -1393,7 +1481,14 @@ async function mcpClient(baseURL, apiKey) {
   return mcpCall;
 }
 
-async function verifyMcpAndWidget(page, baseURL, apiKey, slicesCall, controlsCall) {
+async function verifyMcpAndWidget(
+  page,
+  baseURL,
+  apiKey,
+  slicesCall,
+  controlsCall,
+  attributionCall,
+) {
   let sliceCall = slicesCall;
   const anonymous = await fetch(`${baseURL}/mcp`, {
     method: "POST",
@@ -1788,6 +1883,44 @@ async function verifyMcpAndWidget(page, baseURL, apiKey, slicesCall, controlsCal
   await showCard(silent.result._meta);
   await widget.getByText("中间查询已完成（静默模式，未展开卡片）").waitFor();
   assert.equal(await widget.getByRole("alert").count(), 0);
+
+  // A card is explained in place under its own token; an attribution the model asked for stands
+  // alone, and still acts on the card it explains.
+  sliceCall = attributionCall;
+  const explained = await queryCard({
+    metrics: ["active_headcount", turnoverRate],
+    group_by: [],
+    compare_to: "yoy",
+  });
+  await button(widget, "归因拆解").click();
+  const law = widget.locator("[data-conservation]");
+  await law.getByText("严格加总守恒").waitFor();
+  const lastCall = () => page.evaluate(() => window.__widgetToolCalls.at(-1));
+  const token = { run_id: explained.payload.run_id, widget_token: explained.widget_token };
+  const inline = await lastCall();
+  assert.equal(inline.name, "explain_card");
+  assert.deepEqual(inline.arguments, { ...token, measure: "active_headcount" });
+  const { result: attribution } = await attributionCall("tools/call", {
+    name: "explain",
+    arguments: { run_id: explained.payload.run_id, measure: "active_headcount" },
+  });
+  assert.ok(!attribution.isError, JSON.stringify(attribution.content));
+  assert.match(attribution.structuredContent.run_id, /^attr_/);
+  await showCard(attribution._meta);
+  await widget
+    .getByRole("heading", { name: attribution._meta.payload.title, exact: true })
+    .waitFor();
+  await widget
+    .getByRole("group", { name: "归因指标" })
+    .getByRole("button", { name: /离职率/ })
+    .click();
+  await law.getByText("比率水平+结构守恒").waitFor();
+  const switched = await lastCall();
+  assert.equal(switched.name, "explain_card");
+  assert.equal(switched.arguments.run_id, explained.payload.run_id);
+  assert.ok(switched.arguments.measure);
+  assert.equal(await widget.getByRole("alert").count(), 0);
+  await assertNoNativeControls(widget, "MCP attribution widget");
 }
 
 /** Copies the source demo publication into an isolated versioned directory so E2E can atomically publish v2. */
@@ -2016,6 +2149,7 @@ async function main() {
     const apiKey = cli("issue_key", adminEmail, "acceptance-mcp").trim();
     const sliceKey = cli("issue_key", adminEmail, "acceptance-widget-slices").trim();
     const controlsKey = cli("issue_key", adminEmail, "acceptance-widget-controls").trim();
+    const attributionKey = cli("issue_key", adminEmail, "acceptance-widget-attribution").trim();
     const driftKey = cli("issue_key", adminEmail, "acceptance-drift").trim();
     const dashboard = { id: dashboardId, title: "演示经营看板 · 人员分析" };
     const report = { id: reportId, title: "演示定稿汇报 · 组织健康" };
@@ -2083,6 +2217,9 @@ async function main() {
     const briefBoard = await verifyProposalAndCrystallize(admin, session);
     console.log("✓ AI 提案确认执行，简报结晶为看板");
 
+    await verifyAttribution(admin, mockLlm);
+    console.log("✓ 归因拆解 · 卡片内加总与比率两种守恒、维度与指标切换，AI 归因证据与数字核对");
+
     await verifyGlobalCopilot(admin, mockLlm, dashboard);
     console.log("✓ AI 副驾 · 页面上下文、@ 引用、跨页面续答、指标交接与探索页展开");
 
@@ -2118,9 +2255,10 @@ async function main() {
       apiKey,
       await mcpClient(baseURL, sliceKey),
       await mcpClient(baseURL, controlsKey),
+      await mcpClient(baseURL, attributionKey),
     );
     console.log(
-      "✓ Unified /mcp: no inspect_records, cryptographic widget_token, rerun token minting & widget token relay",
+      "✓ Unified /mcp: no inspect_records, cryptographic widget_token, rerun token minting, widget token relay & attribution",
     );
 
     await verifyMultiVintageDriftAndUpgrade(

@@ -39,6 +39,9 @@ const excerpt = (markdown: string) => {
   return line.length > EXCERPT_CHARS ? `${line.slice(0, EXCERPT_CHARS)}…` : line;
 };
 
+/** What a piece that can only be told as text is called. */
+const STATIC_PIECE = { comparison: "对比卡片", attribution: "归因拆解" } as const;
+
 function PieceRow({
   piece,
   chosen,
@@ -58,7 +61,8 @@ function PieceRow({
         <Badge>不会放入看板</Badge>
       </li>
     );
-  if (piece.kind === "comparison")
+  if (piece.kind === "comparison" || piece.kind === "attribution") {
+    const name = STATIC_PIECE[piece.kind];
     return (
       <li className={`${row} flex-col`} data-piece={piece.kind}>
         <span className="flex w-full flex-wrap items-center gap-2">
@@ -66,11 +70,11 @@ function PieceRow({
             [{piece.evidence_id}] {piece.payload.title}
           </span>
           <Badge className="max-w-none" variant="warning">
-            对比卡片（不可存为动态视图）
+            {name}（不可存为动态视图）
           </Badge>
         </span>
         <RadioGroup<"summary" | "skip">
-          aria-label={`对比卡片的处理方式：${piece.payload.title}`}
+          aria-label={`${name}的处理方式：${piece.payload.title}`}
           layout="wrap"
           onValueChange={(value) => onChoose(value === "summary")}
           value={chosen ? "summary" : "skip"}
@@ -80,6 +84,7 @@ function PieceRow({
         </RadioGroup>
       </li>
     );
+  }
   const name =
     piece.kind === "card"
       ? `[${piece.evidence_id}] ${piece.payload.title}`

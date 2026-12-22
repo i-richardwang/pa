@@ -1,4 +1,9 @@
-import type { BaselineComparison, CrystalBoxPayload, Scalar } from "@pa/kernel/protocol";
+import type {
+  AttributionPayload,
+  BaselineComparison,
+  CrystalBoxPayload,
+  Scalar,
+} from "@pa/kernel/protocol";
 import type { DrilldownPage, ResolvedPins } from "@pa/server/console-protocol";
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -12,6 +17,7 @@ import {
   deleteAgentSessionFn,
   dismissAgentProposalFn,
   executeAgentProposalFn,
+  explainCardFn,
   exportCsvFn,
   getAgentSessionFn,
   getCardFn,
@@ -241,6 +247,14 @@ export function useRerunCardMutation() {
 /** The certified baseline of a derived card, run under the caller's live grant. */
 export function fetchBaseline(runId: string, signal?: AbortSignal): Promise<BaselineComparison> {
   return compareBaselineFn({ data: { run_id: runId }, signal });
+}
+
+/** The attribution of a card's total or of the change it shows, by the caller's own dimensions. */
+export function fetchAttribution(
+  input: { run_id: string; measure?: string },
+  signal?: AbortSignal,
+): Promise<AttributionPayload> {
+  return explainCardFn({ data: input, signal });
 }
 
 /** Candidate values of one filter column, limited to what the card's viewer may see. */

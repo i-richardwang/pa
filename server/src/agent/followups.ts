@@ -3,6 +3,8 @@ import {
   type CardSourceMeta,
   cardContext,
   type CrystalBoxPayload,
+  explainable,
+  pinnedDimensions,
   regroupable,
 } from "@pa/kernel/protocol";
 import type { LegalFollowup } from "../protocol/agent.ts";
@@ -12,8 +14,8 @@ const MAX_GROUPINGS = 2;
 
 /**
  * Next steps `payload` admits, read off its own shape and the sources its viewer can read: groupings
- * it does not use yet, in catalog order, and comparisons it does not show. A card that admits fewer
- * offers fewer.
+ * it does not use yet, in catalog order, an attribution, and comparisons it does not show. A card
+ * that admits fewer offers fewer.
  */
 export function legalFollowups(
   payload: CrystalBoxPayload,
@@ -22,13 +24,11 @@ export function legalFollowups(
   const { run_id, title } = payload;
   const kind = payload.comparison?.kind;
   const grouped = new Set(activeGroupBy(payload));
-  // Grouping by a column pinned to one value would show a single group.
-  const pinned = new Set(
-    (payload.view_spec.filters ?? []).flatMap((f) => (f.op === "eq" ? [f.column] : [])),
-  );
+  const pinned = pinnedDimensions(payload.view_spec);
+  const context = cardContext(payload, sources);
   const groupings: LegalFollowup[] = regroupable(payload)
-    ? cardContext(payload, sources)
-        .dimensions.filter((d) => d.groupable && !grouped.has(d.key) && !pinned.has(d.key))
+    ? context.dimensions
+        .filter((d) => d.groupable && !grouped.has(d.key) && !pinned.has(d.key))
         .slice(0, MAX_GROUPINGS)
         .map((d) => ({
           kind: "group_by",
@@ -37,6 +37,16 @@ export function legalFollowups(
           prompt: `把「${title}」改为按${d.title}拆分`,
           group_by: [d.key],
         }))
+    : [];
+  const attribution: LegalFollowup[] = explainable(payload, context)
+    ? [
+        {
+          kind: "explain",
+          run_id,
+          label: "归因拆解",
+          prompt: `拆解「${title}」${kind ? "的变化由哪些维度驱动" : "由哪些维度构成"}`,
+        },
+      ]
     : [];
   const comparisons: LegalFollowup[] = [];
   if (payload.trust_badge === "derived" && kind !== "baseline")
@@ -52,5 +62,5 @@ export function legalFollowups(
   ] as const)
     if (kind !== compare_to)
       comparisons.push({ kind: "compare_to", run_id, label, prompt, compare_to });
-  return [...groupings, ...comparisons].slice(0, MAX_FOLLOWUPS);
+  return [...groupings, ...attribution, ...comparisons].slice(0, MAX_FOLLOWUPS);
 }

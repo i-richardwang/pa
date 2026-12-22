@@ -1,8 +1,9 @@
 import { TrustBadgeSchema as trustBadge, type KernelDiagnostic } from "@pa/kernel";
 import {
+  type AttributionPayload,
   type BaselineComparison,
   type CardHostContext,
-  type CrystalBoxPayload,
+  type CardPayload,
   type CsvExportResult,
   type DimensionValues,
   DimensionValuesSchema,
@@ -18,6 +19,7 @@ import type { ExecutionEnvelope } from "./execution.ts";
 import {
   cardDimensionValuesInput,
   certifyInput,
+  explainInput,
   queryInput,
   rerunCardInput,
   saveViewInput,
@@ -26,7 +28,7 @@ import { type CatalogDeps, catalogInput, catalogSize, lookupInput } from "./cata
 import { defineInput } from "./metric_definition.ts";
 import type { KernelBoardService } from "./boards.ts";
 import type { KernelService } from "./service.ts";
-import { formatQueryForAgent } from "./agent_format.ts";
+import { formatAttributionForAgent, formatQueryForAgent } from "./agent_format.ts";
 import { boardInput, manageBoard } from "./board_actions.ts";
 import {
   previewBoard,
@@ -37,7 +39,7 @@ import {
 } from "./write_previews.ts";
 
 export const KERNEL_AGENT_INSTRUCTIONS =
-  "先调用 catalog 查看当前账号可见的目录。需要字段、配方、视图、看板或运行步骤时用 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。临时探索或派生计算直接用 query 的 recipe，需要命名并留存个人指标才用 define_metric，派生时基于展开配方保留未改动步骤 ID。统一用 query 求值、切片、趋势与展示卡片，中间查询用 present:false。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
+  "先调用 catalog 查看当前账号可见的目录。需要字段、配方、视图、看板或运行步骤时用 inspect，写配方前用 include_guide。用 lookup 核对组织及筛选值。临时探索或派生计算直接用 query 的 recipe，需要命名并留存个人指标才用 define_metric，派生时基于展开配方保留未改动步骤 ID。统一用 query 求值、切片、趋势与展示卡片，中间查询用 present:false。只依据工具结果与口径作答，绝不编数，绝不对多行结果做人工心算。同比、环比、差值与增长率用 compare_to，其他统计交给内核。追问由什么驱动、贡献或构成时，对单时点卡片或其对比卡片用 explain，各维度独立拆解同一总量，禁止跨维度相加或称某维度解释了总变化的百分之几。<suppressed> 表示受保护而隐藏，禁止反推或将空结果当成 0。按用户意图用 save_view 保存视图，用 board 编排看板。遇到报错严格按 disposition 与 next_action 行动：disposition=retry_with_fix（语法/时态/归属修正或序数评分等统计量纲纠偏）时说明原因并按 suggestion 修正或改用合法统计口径继续推进；disposition=retry_later（服务繁忙或查询排队已满）时不要修改入参，稍后原样重试一次，仍失败则如实说明；disposition=stop_and_explain（权限、敏感域、实名或强匿名红线）时停止该受限部分查询并中性提示核对权限——当用户仅询问未授权组织或指标、未询问已授权范围时直接拒答，禁止调用工具或主动展示已授权组织数据“作为参考”（仅当用户同句还明确问了其他已授权子项时，才返回已授权子项并对无权部分明确拒答）。逐人记录只在授权卡片内下钻查看。";
 
 export const CRYSTAL_CARD_URI = "ui://pa/crystal.html";
 
@@ -70,9 +72,9 @@ export type KernelToolOutcome =
       structured: Record<string, unknown>;
       text: string;
       /** The card the call shows, with what its controls may offer its viewer. */
-      card?: { payload: CrystalBoxPayload; context?: CardHostContext };
+      card?: { payload: CardPayload; context?: CardHostContext };
       /** What an open card asked for besides a card. */
-      data?: DimensionValues | BaselineComparison | CsvExportResult;
+      data?: DimensionValues | BaselineComparison | CsvExportResult | AttributionPayload;
       referencedRuns?: string[];
       /** How many entries a search matched, kept with the call's audit entry only. */
       matched?: number;
@@ -136,6 +138,15 @@ const queryOutput = z.looseObject({
   truncated: z.boolean(),
   can_drilldown: z.boolean(),
 });
+const explainOutput = z.looseObject({
+  ok: z.literal(true),
+  run_id: z.string(),
+  base_run_id: z.string(),
+  mode: z.enum(["change", "structure"]),
+  measure: jsonObject,
+  current_total: z.number(),
+  dimensions: z.array(jsonObject),
+});
 const cardOutput = z.strictObject({
   run_id: z.string(),
   title: z.string(),
@@ -152,6 +163,11 @@ const dimensionValuesSummary = z.strictObject({
   run_id: z.string(),
   column: z.string(),
   value_count: z.number(),
+});
+const attributionSummary = z.strictObject({
+  run_id: z.string(),
+  base_run_id: z.string(),
+  dimension_count: z.number(),
 });
 const csvSummary = z.strictObject({
   run_id: z.string(),
@@ -365,6 +381,28 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
       },
     }),
     defineTool({
+      name: "explain",
+      title: "归因拆解",
+      description:
+        "把单时点卡片的总量按维度拆成构成，对比卡片则拆解两侧差值，返回各维度的贡献、集中度与守恒方式。每个维度各自拆解同一总量，不可相加。",
+      visibility: "model",
+      effects: ["read"],
+      inputSchema: explainInput,
+      outputSchema: explainOutput,
+      card: { resourceUri: CRYSTAL_CARD_URI, invoking: "正在拆解", invoked: "拆解完成" },
+      run: async (p, input, envelope) => {
+        const payload = await service.attributions.explain(p, input, envelope);
+        const present = input.present !== false;
+        const structured = formatAttributionForAgent(payload, { card_presented: present });
+        return {
+          ok: true,
+          structured,
+          text: JSON.stringify(structured),
+          ...(present && { card: { payload } }),
+        };
+      },
+    }),
+    defineTool({
       name: "save_view",
       title: "保存或归档视图",
       description:
@@ -487,6 +525,28 @@ export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
           }),
           text: "已生成官方基线对比。",
           data: comparison,
+        };
+      },
+    }),
+    defineTool({
+      name: "explain_card",
+      title: "拆解卡片总量",
+      description: "按可用维度拆解卡片某个指标列的总量，或对比卡片的差值，返回完整归因结果。",
+      visibility: "app",
+      effects: ["read"],
+      inputSchema: explainInput.pick({ run_id: true, measure: true }),
+      outputSchema: attributionSummary,
+      run: async (principal, input, envelope) => {
+        const attribution = await service.attributions.explain(principal, input, envelope);
+        return {
+          ok: true,
+          structured: attributionSummary.parse({
+            run_id: attribution.run_id,
+            base_run_id: attribution.base_run_id,
+            dimension_count: attribution.dimensions.length,
+          }),
+          text: "已生成归因拆解。",
+          data: attribution,
         };
       },
     }),

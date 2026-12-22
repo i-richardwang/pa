@@ -109,12 +109,12 @@ function Ledger({
           </p>
         ) : null}
         <ul>
-          {items.map(({ run_id, title, trust_badge, evidence_id, point }) => (
+          {items.map(({ run_id, base_run_id, title, trust_badge, evidence_id, point }) => (
             <li key={run_id}>
               <button
                 aria-current={run_id === current || undefined}
                 className={cn(ROW, "w-full hover:bg-trans-5", run_id === current && "bg-trans-5")}
-                onClick={() => onOpen(run_id)}
+                onClick={() => onOpen(base_run_id ?? run_id)}
                 type="button"
               >
                 <span

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentProposal, AgentStreamEvent } from "@pa/server/console-protocol";
-import { answered, asked, cardOf } from "../../../tests/agent_harness";
+import { answered, asked, attributionOf, cardOf } from "../../../tests/agent_harness";
 import { applyTurnEvent, beginLiveTurn, evidenceLedger, threadTurns } from "./live_turn";
 
 const begun = () => beginLiveTurn({ session_id: "s1", turn_id: 2 }, "上海有多少人");
@@ -67,6 +67,21 @@ describe("跟随中的一轮", () => {
     });
     expect(shown.turn.cards).toHaveLength(1);
     expect(shown.turn.evidence).toMatchObject([{ evidence_id: "E1", run_id: "run_a" }]);
+    const attributed = applyTurnEvent(shown, {
+      type: "exhibit",
+      evidence_id: "E2",
+      card: {
+        run_id: "attr_a",
+        unavailable: false,
+        payload: attributionOf("attr_a", "run_a"),
+      },
+    });
+    expect(attributed.turn.evidence?.[1]).toMatchObject({
+      evidence_id: "E2",
+      run_id: "attr_a",
+      base_run_id: "run_a",
+      row_count: 2,
+    });
     const final = answered(2, [payload]);
     expect(applyTurnEvent(shown, { type: "snapshot", turn: final }).turn).toBe(final);
   });

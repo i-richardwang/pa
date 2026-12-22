@@ -1,9 +1,15 @@
-import type { BaselineComparison, CrystalBoxPayload } from "@pa/kernel/protocol";
+import {
+  type AttributionPayload,
+  type BaselineComparison,
+  type CrystalBoxPayload,
+  explainable,
+} from "@pa/kernel/protocol";
 import { useEffect, useId, useRef, useState } from "react";
 import type { CardHost } from "../card_host.ts";
 import { decideStage, resultShape } from "../compiler/chart_decision.ts";
 import { useEscapeLayer } from "../theme/dismiss.ts";
 import { useModalSurface } from "../theme/modal_surface.ts";
+import { AttributionSection } from "./AttributionPanel.tsx";
 import { CaliberDrawer } from "./CaliberDrawer.tsx";
 import { CardControls, showsControls } from "./CardControls.tsx";
 import { ActionFeedback, CardHeader, GovernanceNotes } from "./CardHeader.tsx";
@@ -25,45 +31,41 @@ interface CrystalBoxCardProps {
 
 const BARE_HOST: CardHost = {};
 
-type Baseline = { runId: string; open: boolean; data?: BaselineComparison; error?: string };
+type Panel<T> = { runId: string; open: boolean; loading: boolean; data?: T; error?: string };
 
-/** The certified baseline of a derived card: fetched on first opening, then kept for the run. */
-function useBaseline(payload: CrystalBoxPayload, fetch: CardHost["compareBaseline"]) {
-  const [state, setState] = useState<Baseline | null>(null);
+/** A panel opened on request: fetched on first opening, then kept for the run it is about. */
+function useRunPanel<T>(runId: string, failure: string) {
+  const [state, setState] = useState<Panel<T> | null>(null);
   const request = useRef<AbortController | null>(null);
-  const runId = payload.run_id;
   if (state && state.runId !== runId) setState(null);
   const current = state?.runId === runId ? state : null;
+  const { open = false, loading = false, data, error } = current ?? {};
   // biome-ignore lint/correctness/useExhaustiveDependencies: 在途请求只属于发起它的那次运行，换了运行即中止
   useEffect(() => () => request.current?.abort(), [runId]);
-  const shown = current?.open ?? false;
-  const available =
-    fetch && payload.trust_badge === "derived" && payload.comparison?.kind !== "baseline";
-  function toggle() {
+  /** What is on screen stays until the answer replaces it. */
+  function load(fetch: (signal: AbortSignal) => Promise<T>) {
     request.current?.abort();
-    if (shown || current?.data) {
-      setState({ runId, data: current?.data, open: !shown });
-      return;
-    }
-    if (!fetch) return;
     const controller = new AbortController();
     request.current = controller;
-    setState({ runId, open: true });
-    fetch(controller.signal).then(
-      (data) => {
-        if (!controller.signal.aborted) setState({ runId, open: true, data });
+    const { signal } = controller;
+    setState({ runId, open: true, loading: true, data });
+    fetch(signal).then(
+      (next) => {
+        if (!signal.aborted) setState({ runId, open: true, loading: false, data: next });
       },
-      (error: unknown) => {
-        if (!controller.signal.aborted)
-          setState({
-            runId,
-            open: true,
-            error: error instanceof Error && error.message ? error.message : "无法运行官方基线。",
-          });
+      (reason: unknown) => {
+        if (signal.aborted) return;
+        const error = reason instanceof Error && reason.message ? reason.message : failure;
+        setState({ runId, open: true, loading: false, data, error });
       },
     );
   }
-  return { available, shown, current, toggle };
+  function toggle(fetch: (signal: AbortSignal) => Promise<T>) {
+    if (!open && !data) return load(fetch);
+    request.current?.abort();
+    setState({ runId, open: !open, loading: false, data });
+  }
+  return { open, loading, data, error, load, toggle };
 }
 
 /**
@@ -80,6 +82,7 @@ export function CrystalBoxCard({
 }: CrystalBoxCardProps) {
   const root = useRef<HTMLElement>(null);
   const baselinePanelId = useId();
+  const attributionPanelId = useId();
   const stage = useStage(payload);
   const [selfExpanded, setSelfExpanded] = useState(false);
   const hosted = host.fullscreen;
@@ -90,7 +93,15 @@ export function CrystalBoxCard({
   const toggleFullscreen = hosted ? hosted.toggle : () => setOverlay(!overlay);
   const isTile = variant === "tile" && !fullscreen;
   const fill = isTile || fullscreen;
-  const baseline = useBaseline(payload, host.compareBaseline);
+  const { compareBaseline, explain, dimensions = [] } = host;
+  const baseline = useRunPanel<BaselineComparison>(payload.run_id, "无法运行官方基线。");
+  const comparesBaseline =
+    compareBaseline && payload.trust_badge === "derived" && payload.comparison?.kind !== "baseline";
+  const attribution = useRunPanel<AttributionPayload>(payload.run_id, "无法完成归因拆解。");
+  const explains = explain && explainable(payload, { dimensions });
+  const numbers = payload.columns.filter((c) => c.role === "measure" && c.scalar === "number");
+  /** The measure being read, or the first one: an attribution breaks down one at a time. */
+  const measure = (numbers.find((c) => c.key === stage.choices.measureKey) ?? numbers[0])?.key;
 
   useModalSurface(overlay, root);
   useEscapeLayer("fullscreen", overlay, root, () => setOverlay(false));
@@ -123,16 +134,25 @@ export function CrystalBoxCard({
           host={host}
           fullscreen={fullscreen}
           onToggleFullscreen={toggleFullscreen}
+          attribution={
+            explains
+              ? {
+                  open: attribution.open,
+                  panelId: attributionPanelId,
+                  toggle: () => attribution.toggle((signal) => explain({ measure }, signal)),
+                }
+              : undefined
+          }
         />
       )}
       <ActionFeedback feedback={host.feedback} />
-      {(payload.diff?.changed || baseline.available) && (
+      {(payload.diff?.changed || comparesBaseline) && (
         <DiffBanner
           diff={payload.diff}
-          baselineOpen={baseline.shown}
+          baselineOpen={baseline.open}
           baselinePanelId={baselinePanelId}
           busy={host.busy}
-          onCompareBaseline={baseline.available ? baseline.toggle : undefined}
+          onCompareBaseline={comparesBaseline ? () => baseline.toggle(compareBaseline) : undefined}
         />
       )}
       {(controls ?? !isTile) && showsControls(payload, host) && (
@@ -143,13 +163,22 @@ export function CrystalBoxCard({
       {payload.comparison && !inlineDelta && (
         <ComparisonPanel payload={payload} comparison={payload.comparison} />
       )}
-      {baseline.shown && (
+      {baseline.open && (
         <BaselinePanel
           id={baselinePanelId}
           payload={payload}
-          baseline={baseline.current?.data}
-          loading={!baseline.current?.data && !baseline.current?.error}
-          error={baseline.current?.error}
+          baseline={baseline.data}
+          loading={baseline.loading}
+          error={baseline.error}
+        />
+      )}
+      {!isTile && explains && attribution.open && (
+        <AttributionSection
+          id={attributionPanelId}
+          attribution={attribution.data}
+          loading={attribution.loading}
+          error={attribution.error}
+          onMeasure={(measure) => attribution.load((signal) => explain({ measure }, signal))}
         />
       )}
       {!isTile && <CaliberDrawer payload={payload} />}

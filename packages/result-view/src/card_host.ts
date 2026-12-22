@@ -1,4 +1,5 @@
 import type {
+  AttributionPayload,
   BaselineComparison,
   ClockSpec,
   CrystalAgentHandoff,
@@ -57,6 +58,8 @@ export interface CardHost {
   copyText?: (text: string) => Promise<boolean>;
   /** Runs the certified baseline of a derived card. */
   compareBaseline?: (signal: AbortSignal) => Promise<BaselineComparison>;
+  /** Breaks down one measure of the card, or the change it shows, by the available dimensions. */
+  explain?: (input: { measure?: string }, signal: AbortSignal) => Promise<AttributionPayload>;
   handoff?: (context: CrystalAgentHandoff) => void;
   /**
    * Full screen owned by the surface, which then sizes the card; without `toggle` there is none.
