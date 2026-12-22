@@ -14,7 +14,9 @@ import {
   isRecord,
   type KernelDiagnostic,
   KernelError,
+  type Publication,
   type PublicationManifest,
+  parseManifestFiles,
   parsePolicy,
   policyMeet,
   typeCheck,
@@ -27,7 +29,6 @@ import { KernelOrgDirectory } from "../platform/org_directory.ts";
 import { resolveInside } from "../platform/resolve_inside.ts";
 import { readDocument } from "./package_documents.ts";
 import {
-  manifestFiles,
   type PackageIssue,
   verifyGovernance,
   verifyPublication,
@@ -160,10 +161,7 @@ export async function publicationCacheKey(
   const dir = await semanticDir(packageDir, publicationDir);
   const files = await packageFiles(dir);
   const manifest = await resolveInside(publicationDir, "manifest.json");
-  const entries = manifestFiles(await readDocument(manifest));
-  const dataFiles = entries
-    ? Object.keys(entries)
-    : (await readdir(publicationDir, { recursive: true })).filter((f) => f.endsWith(".parquet"));
+  const dataFiles = Object.keys(parseManifestFiles(await readDocument(manifest)));
   const paths = [
     ...new Set(
       [
@@ -250,7 +248,7 @@ export function checkViews(
   registry: UnitRegistry,
   catalog: Catalog,
   policy: GovernancePolicy,
-  manifest: PublicationManifest,
+  manifest: Publication,
   everyAssertion = false,
 ) {
   const viewer = packageChecker(policy);
@@ -312,7 +310,7 @@ export function checkUnitsInOrder(
   units: AnalysisUnit[],
   catalog: Catalog,
   policy: GovernancePolicy,
-  manifest: PublicationManifest,
+  manifest: Publication,
   everyAssertion = false,
 ): { registry: UnitRegistry; registered: AnalysisUnit[]; rejected: UnitRejection[] } {
   const registry = new UnitRegistry();

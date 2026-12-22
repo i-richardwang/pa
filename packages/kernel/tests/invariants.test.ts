@@ -3,12 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { after, describe, test } from "node:test";
 import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
 import { crystallize, diffUnits, unfold, UnitRegistry } from "../src/engine/lifecycle.ts";
-import {
-  defineCatalog,
-  parseManifest,
-  type Catalog,
-  type PublicationManifest,
-} from "../src/engine/catalog.ts";
+import { defineCatalog, type Catalog, type PublicationManifest } from "../src/engine/catalog.ts";
 import {
   executeUnit,
   mapDuckDbType,
@@ -30,6 +25,7 @@ import type { SuppressionContract, ViewerContext } from "../src/engine/types.ts"
 import {
   buildFixture,
   cohortSplitUnit,
+  manifestOf,
   plain,
   promotedRetentionDraft,
   retention18mUnit,
@@ -2140,7 +2136,13 @@ describe("8 · full-surface publication safety", () => {
     for (const c of counts)
       assert.ok(c.count === 0 || c.count === null || c.count >= 50, JSON.stringify(c));
     assert.ok(counts.some((c) => c.suppressed && c.count === null));
-    assert.match(result.narrative.steps.join("\n"), /少于 50 条未成熟样本已隐藏/);
+    const { steps, caliber } = result.narrative;
+    const notice = caliber.notices.find((n) => n.startsWith("右删失保护"));
+    assert.equal(
+      notice,
+      "右删失保护：自动排除观测期未满 18 个月的未成熟样本（支持样本数少于 50，数量已隐藏）",
+    );
+    assert.ok(steps.some((s) => s.startsWith(notice)));
   });
 
   test("unreachable branches never emit censor probes or bypass sensitivity authorization", async () => {
@@ -2920,8 +2922,8 @@ describe("9 · closed-world axioms", () => {
         assert.ok(check(draft([staffAt, countBy([])]), { catalog: a, policy: ab }).ok);
       }
 
-    // Personal identity meets are associative across absent, personal, conflicting and
-    // non-personal encodings; a conflict drops the column instead of picking a side.
+    // Personal identity meets are associative across absent, personal, conflicting, non-personal
+    // and real-name encodings; a conflict drops the column instead of picking a side.
     const levelIdentity = (identity?: object) =>
       extractPolicy(
         variant((s) => {
@@ -2933,6 +2935,11 @@ describe("9 · closed-world axioms", () => {
       levelIdentity({ entity: "employee", class: "reference_key", person_entity: true }),
       levelIdentity({ entity: "contractor", class: "reference_key", person_entity: true }),
       levelIdentity({ entity: "job_grade", class: "reference_key" }),
+      extractPolicy(
+        variant((s) => {
+          s.staff_snapshot!.columns.job_level!.pii = true;
+        }),
+      ),
     ];
     for (const pa of identities)
       for (const pb of identities)
@@ -2940,17 +2947,19 @@ describe("9 · closed-world axioms", () => {
           assert.deepEqual(policyMeet(policyMeet(pa, pb), pc), policyMeet(pa, policyMeet(pb, pc)));
     const conflict = policyMeet(identities[1]!, identities[2]!);
     assert.equal(conflict.sources.staff_snapshot?.columns.job_level, undefined);
+    // No column is both a real name and a personal key, by declaration or by meet.
+    const named = policyMeet(identities[1]!, identities[4]!);
+    assert.equal(named.sources.staff_snapshot?.columns.job_level, undefined);
+    const both = structuredClone(identities[1]!);
+    both.sources.staff_snapshot!.columns.job_level!.pii = true;
+    assert.throws(() => parsePolicy(JSON.parse(JSON.stringify(both))), /实名列与个人身份键/);
     assert.deepEqual(policyMeet(identities[0]!, identities[3]!), identities[0]);
     assert.deepEqual(policyMeet(identities[0]!, identities[1]!), identities[1]);
   });
 });
 
 describe("10 · physical storage types", () => {
-  const manifest = parseManifest({
-    vintage: "physical",
-    published_at: "2026-12-01T00:00:00Z",
-    watermarks: { ledger: "2026-11", codes: "2026-11" },
-  });
+  const manifest = manifestOf("physical", { ledger: "2026-11", codes: "2026-11" });
   /** One-month Parquet table keyed by `k` stored as `type`; `ledger` rows carry a summable stock. */
   async function table(name: string, type: string, keys: string[]): Promise<string> {
     const path = `${fx.dir}/${name}.parquet`;
@@ -3187,11 +3196,7 @@ describe("10 · physical storage types", () => {
         },
       }),
     );
-    const guardManifest = parseManifest({
-      vintage: "guard",
-      published_at: "2026-12-01T00:00:00Z",
-      watermarks: { lsrc: "2026-11", rsrc: "2026-11" },
-    });
+    const guardManifest = manifestOf("guard", { lsrc: "2026-11", rsrc: "2026-11" });
     const guardJoin = draft([
       { id: "l", op: "scan", source: "lsrc", time: "at(clock)" },
       { id: "r", op: "scan", source: "rsrc", time: "at(clock)" },
@@ -3464,11 +3469,7 @@ describe("10 · physical storage types", () => {
       registry: new UnitRegistry(),
       viewer: VIEWERS.all,
       clock: NOV,
-      manifest: parseManifest({
-        vintage: "dup",
-        published_at: "2026-12-01T00:00:00Z",
-        watermarks: { ledger: "2026-11" },
-      }),
+      manifest: manifestOf("dup", { ledger: "2026-11" }),
       require_aggregated: true,
     });
     assert.ok(!dupExec.ok);
@@ -3562,16 +3563,8 @@ describe("10 · physical storage types", () => {
         },
       }),
     );
-    const ctorManifest = parseManifest({
-      vintage: "ctor",
-      published_at: "2026-12-01T00:00:00Z",
-      watermarks: { constructor: "2026-11" },
-    });
-    const ctorMissingManifest = parseManifest({
-      vintage: "ctor-missing",
-      published_at: "2026-12-01T00:00:00Z",
-      watermarks: {},
-    });
+    const ctorManifest = manifestOf("ctor", { constructor: "2026-11" });
+    const ctorMissingManifest = manifestOf("ctor-missing", {});
     const ctorSelectAgg = draft([
       { id: "s", op: "scan", source: "constructor", time: "at(clock)" },
       { id: "p", op: "select", from: "s", columns: ["constructor"] },

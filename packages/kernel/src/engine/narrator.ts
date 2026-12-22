@@ -1,4 +1,5 @@
-import { caliberCard, type NarrateOptions } from "./caliber_text.ts";
+import { caliberOf, type Gate } from "./caliber.ts";
+import { caliberCard, gateText, type NarrateOptions } from "./caliber_text.ts";
 import { ExprSchema, exprColumns, measureColumns, nodeInputs, primaryInput } from "./ir.ts";
 import type {
   AnalysisUnit,
@@ -84,7 +85,7 @@ function governanceText(c: CheckedNode): string[] {
 function scanStep(g: CheckedGraph, c: CheckedNode, time: TimeBinding): string {
   const src = c.scan!.source;
   const n = voiceFor([c.type.columns], g.param_defs);
-  const parts = [`读取「${src.title}」：${renderBinding(time, n)}的记录`];
+  const parts = [`读取「${src.title}」：取${renderBinding(time, n, src.time_grain)}的记录`];
   if (src.default_predicate) parts.push(`默认纳入规则：${renderExpr(src.default_predicate, n)}`);
   return [...parts, ...governanceText(c)].join("；");
 }
@@ -109,7 +110,7 @@ function surveyStep(g: CheckedGraph, c: CheckedNode, node: SurveySummarizeNode):
   const derived = node.answer_derive ?? {};
   const n = voiceFor([derived, src.columns, c.type.columns], g.param_defs);
   const parts = [
-    `汇总强匿名问卷「${src.title}」：${renderBinding(node.time, n)}的答卷`,
+    `汇总强匿名问卷「${src.title}」：取${renderBinding(node.time, n, src.time_grain)}的答卷`,
     ...governanceText(c),
   ];
   if (node.where) parts.push(`仅统计 ${renderExpr(node.where, n)} 的答卷`);
@@ -121,35 +122,26 @@ function surveyStep(g: CheckedGraph, c: CheckedNode, node: SurveySummarizeNode):
   return parts.join("；");
 }
 
-function horizonStep(
-  c: CheckedNode,
-  g: HorizonGuard,
-  meta: ExecutionMeta | undefined,
-  rightTitle: string,
-): string {
-  const span = `${g.amount} ${UNIT_TEXT[g.unit]}`;
-  const base = `观测截止取观察时点与「${rightTitle}」数据水位线${c.join?.horizon?.watermark ? `（${c.join.horizon.watermark}）` : ""}中较早者`;
-  if (g.policy === "flag_immature")
-    return `右删失标记：观测期未满 ${span}的样本标记在「${c.join?.horizon?.flag}」（${base}）`;
-  if (!meta) return `右删失保护：自动排除观测期未满 ${span}的未成熟样本（${base}）`;
-  const counts = meta.censored_counts.filter((x) => x.node_id === c.node.id);
-  const total = counts.reduce((sum, x) => sum + (x.count ?? 0), 0);
-  const k = c.type.layer === "entity" ? c.type.k_guard?.k : undefined;
-  const hidden = counts.some((x) => x.suppressed) ? `；少于 ${k} 条未成熟样本已隐藏` : "";
-  return `右删失保护：已自动排除观测期未满 ${span}的 ${total} 条未成熟样本${hidden}（${base}）`;
+function horizonStep(c: CheckedNode, g: HorizonGuard, gates: Gate[], rightTitle: string): string {
+  const censor = gates.find((gate) => gate.kind === "censored" && gate.node_id === c.node.id);
+  const text = censor
+    ? gateText(censor)
+    : `右删失标记：观测期未满 ${g.amount} ${UNIT_TEXT[g.unit]}的样本标记在「${c.join?.horizon?.flag}」`;
+  const watermark = c.join?.horizon?.watermark ? `（${c.join.horizon.watermark}）` : "";
+  return `${text}；观测截止取观察时点与「${rightTitle}」数据水位线${watermark}中较早者`;
 }
 
 function attachStep(
   g: CheckedGraph,
   c: CheckedNode,
   node: AttachSurvivalNode,
-  meta: ExecutionMeta | undefined,
+  gates: Gate[],
 ): string[] {
   const src = c.scan!.source;
   const n = voiceFor([c.type.columns, src.columns], g.param_defs);
   const extra = node.extra_on?.length ? `，并按${keysText(node.extra_on, n)}对齐` : "";
-  const head = `按${n.column(node.entity_col).text}逐人补充全局存续流「${src.title}」（${renderBinding(node.time, n)}的状态${extra}）：存续流不做组织裁剪、不带入任何其他组织属性，仅补充已授权队列的去向`;
-  return node.horizon_guard ? [head, horizonStep(c, node.horizon_guard, meta, src.title)] : [head];
+  const head = `按${n.column(node.entity_col).text}逐人补充全局存续流「${src.title}」（取${renderBinding(node.time, n, src.time_grain)}的状态${extra}）：存续流不做组织裁剪、不带入任何其他组织属性，仅补充已授权队列的去向`;
+  return node.horizon_guard ? [head, horizonStep(c, node.horizon_guard, gates, src.title)] : [head];
 }
 
 function selectText(c: CheckedNode, node: SelectNode, n: Voice, final: boolean): string {
@@ -169,7 +161,7 @@ function nodeSteps(
   g: CheckedGraph,
   c: CheckedNode,
   byId: Map<string, CheckedNode>,
-  meta: ExecutionMeta | undefined,
+  gates: Gate[],
   folded: Map<string, string>,
 ): string[] {
   const node = c.node;
@@ -185,7 +177,7 @@ function nodeSteps(
     case "survey_summarize":
       return [`${label}${surveyStep(g, c, node)}`];
     case "attach_survival": {
-      const [head, ...rest] = attachStep(g, c, node, meta);
+      const [head, ...rest] = attachStep(g, c, node, gates);
       return [`${label}${head}`, ...rest];
     }
     case "filter":
@@ -205,7 +197,7 @@ function nodeSteps(
       const steps = [
         `${label}${renderJoinHead(node, rightTitle, n)}${attributionText(node, L, R)}`,
       ];
-      if (node.horizon_guard) steps.push(horizonStep(c, node.horizon_guard, meta, rightTitle));
+      if (node.horizon_guard) steps.push(horizonStep(c, node.horizon_guard, gates, rightTitle));
       return steps;
     }
     case "window": {
@@ -273,6 +265,7 @@ export function narrateGraph(
   options: NarrateOptions = {},
 ): NarrativeReport {
   const byId = new Map(g.nodes.map((c) => [c.node.id, c]));
+  const caliber = caliberOf(g, meta);
   const steps: string[] = [];
   const labels = g.clock.points.map((p) => p.label);
   steps.push(
@@ -300,19 +293,12 @@ export function narrateGraph(
     }
     currentCall = origin?.call_id;
     const prefix = origin ? "  · " : "";
-    for (const s of nodeSteps(g, c, byId, meta, folded)) steps.push(`${prefix}${s}`);
+    for (const s of nodeSteps(g, c, byId, caliber.gates, folded)) steps.push(`${prefix}${s}`);
     folded = new Map();
   }
+  for (const gate of caliber.gates)
+    if (gate.kind === "suppressed" || gate.kind === "min_support") steps.push(gateText(gate));
   const out = g.output.type;
-  if (out.layer === "cohort" && out.suppression_flags.length) {
-    const hidden = meta ? `（本次隐藏 ${meta.suppressed_cell_count} 个单元格）` : "";
-    steps.push(`隐私保护：支持样本数少于 ${out.k_anonymity} 的单元格自动隐藏${hidden}`);
-  }
-  const dropped = g.nodes.flatMap((c) => c.suppression?.min_support ?? []);
-  if (dropped.length)
-    steps.push(
-      `隐私保护：按非公开维度分组时，支持样本数少于 ${Math.max(...dropped.map((d) => d.k))} 的分组整行不予展示`,
-    );
   if (out.layer === "cohort" && out.from_anonymous)
     steps.push(
       "匿名隔离：问卷数据仅限安全维度切片与单次查询等值/枚举筛选，禁止与个人身份关联（多查询组合发布仍需由外部发布策略控制）",
@@ -328,7 +314,7 @@ export function narrateGraph(
     trust_badge: g.unit.status,
     ...(options.diff_from_certified ? { diff_from_certified: options.diff_from_certified } : {}),
     effective_dates: effective,
-    caliber: caliberCard(g, meta, options),
+    caliber: caliberCard(g, caliber, meta, options),
     steps,
   };
 }

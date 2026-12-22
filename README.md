@@ -85,7 +85,7 @@ docker compose ps
 
 ## 语义包
 
-`demo/` 是公开的语义包示例：`catalog.yml` 声明数据源、列、组织口径与实体称谓（`entity_labels`），`policy.yml` 声明 PII、敏感域、k 匿名与安全切片等治理策略，`units/` 下维护官方指标与断言，`views/` 组合指标为官方视图。私有适配仓库按同一结构维护语义包，校验后将 `PA_SEMANTIC_PACKAGE_DIR` 指向该包，`PA_SEMANTIC_DATA_DIR` 指向含 `current` 的发布目录：
+`demo/` 是公开的语义包示例：`catalog.yml` 声明数据源、列、组织口径与实体称谓（`entity_labels`），`policy.yml` 声明 PII、敏感域、k 匿名与安全切片等治理策略，`units/` 下维护官方指标与断言，`views/` 组合指标为官方视图，`fixtures/` 用内存微样本校验边界与权限，其中查看者的组织授权写作 `org_clauses`，各层求交。私有适配仓库按同一结构维护语义包，校验后将 `PA_SEMANTIC_PACKAGE_DIR` 指向该包，`PA_SEMANTIC_DATA_DIR` 指向含 `current` 的发布目录：
 
 ```sh
 bun run validate-package <package-dir> --data-dir <publication-dir>

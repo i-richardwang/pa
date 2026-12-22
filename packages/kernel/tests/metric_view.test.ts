@@ -305,11 +305,71 @@ test("filtered nested shares preserve the global denominator and recursive reade
   }
 });
 
+test("a metric called without its dimensions reads as one overall figure", async () => {
+  const headcount = { op: "count_distinct", column: "employee_id" };
+  const rate = registry.register(
+    compileHybridUnit({
+      id: "senior_rate",
+      title: "高职级占比",
+      version: "1",
+      status: "certified",
+      space: "certified",
+      params: [{ name: "group_by", type: "dimensions", title: "分组", default: ["org_name"] }],
+      steps: [
+        { id: "s", op: "scan", source: "staff_snapshot", time: "at(clock)" },
+        {
+          id: "a",
+          op: "aggregate",
+          from: "s",
+          by: ["param(group_by)"],
+          measures: {
+            rate: {
+              op: "safe_ratio",
+              numerator: { ...headcount, where: "job_level = 'P8'" },
+              denominator: headcount,
+            },
+          },
+        },
+      ],
+    }),
+  );
+  const call = (id: string, group_by: string[]) => ({
+    id,
+    op: "call",
+    unit_id: rate.id,
+    version: "1",
+    args: { group_by },
+  });
+  const gap = compileHybridUnit({
+    id: "rate_gap",
+    title: "占比差",
+    steps: [
+      call("each", ["org_name"]),
+      call("all", []),
+      { id: "both", op: "left_join", left: "each", right: "all", on: [], right_prefix: "all_" },
+      { id: "out", op: "derive", from: "both", cols: { gap: "rate - all_rate" } },
+    ],
+  });
+  const metric = (await run(gap)).narrative.caliber.metrics.find((m) => m.key === "gap")!;
+  assert.equal(metric.formula, "「高职级占比」 − 「高职级占比」（整体）");
+  const [each, all] = metric.refs.map((r) => r.summary);
+  assert.equal(all, `（${each}）（整体）`);
+});
+
 test("reader stages, material notices and generic admission rules", async () => {
   const result = await run(retention18mUnit());
   assert.ok(result.narrative.caliber.exploration_stages!.length >= 2);
   assert.ok(result.meta.censored_counts.some((c) => c.count));
   assert.match(result.narrative.caliber.notices.join(), /右删失/);
+  // Several observation points are each accounted for, in the same words as the step.
+  const series = await run(retention18mUnit(), {
+    clock: { kind: "series", points: ["2026-10", "2026-11"] },
+  });
+  const [october, november] = series.meta.censored_counts.map((c) => c.count);
+  const text = `未成熟样本（2026-10：${october} 条；2026-11：${november} 条）`;
+  const { caliber, steps } = series.narrative;
+  assert.ok(caliber.notices.some((n) => n.endsWith(text)));
+  assert.ok(steps.some((s) => s.includes(text)));
   const catalog = structuredClone(fx.catalog);
   const source = catalog.sources.staff_snapshot!;
   source.columns.employee_type!.title = "是否属于常规范围";

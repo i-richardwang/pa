@@ -194,7 +194,7 @@ describe("scenario 2: promoted cohort retention with transfer-safe RLS", () => {
     assert.deepEqual(result.audit.censored_counts, result.meta.censored_counts);
     assert.ok(
       result.narrative.steps.some((s) =>
-        s.includes(`已自动排除观测期未满 18 个月的 ${expected.censored} 条未成熟样本`),
+        s.includes(`自动排除观测期未满 18 个月的未成熟样本（${expected.censored} 条）`),
       ),
     );
   });
@@ -250,7 +250,7 @@ describe("scenario 3: org structure and department-level eNPS", () => {
     const notice = result.narrative.caliber.notices.find((n) => n.startsWith("小样本保护"));
     assert.equal(
       notice,
-      `小样本保护：已隐藏 ${small * protectedKeys.length} 个单元格（k = 5）`,
+      `小样本保护：支持样本数少于 5 的单元格自动隐藏（本次隐藏 ${small * protectedKeys.length} 个单元格）`,
       "ungated aggregates of the same graph contribute no k = 0 threshold",
     );
   });

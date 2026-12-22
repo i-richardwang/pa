@@ -10,14 +10,19 @@ export type GuardPredicate = { kind: "where"; expr: Expr } | { kind: "not_null";
 export type SuppressionCondition =
   /** Entity or survey rows: distinct `support_key` count (filtered by `predicates`) is below `k`. */
   | { kind: "below_k"; k: number; support_key: string; predicates: GuardPredicate[] }
-  /** Cohort rows: suppressed rows were present and no unsuppressed value remained. */
-  | { kind: "residual"; flags: string[]; column?: string }
+  /**
+   * Cohort rows: a row the measure reads is itself suppressed, so its rollup would be partial.
+   * `where` narrows the rows read; a predicate over suppressed columns narrows nothing.
+   */
+  | { kind: "inherited"; flags: string[]; where?: Expr }
+  /** Cohort rows: the group holds only rows that are suppressed as a whole. */
+  | { kind: "all_hidden"; flags: string[] }
   | { kind: "any"; parts: SuppressionCondition[] };
 
 export interface AggregateSuppression {
   flags: { name: string; condition: SuppressionCondition }[];
-  /** Measure -> its masking flag and the input flags whose rows it never reads. */
-  measures: Record<string, { flag?: string; exclude: string[] }>;
+  /** Measure -> the flag masking it. */
+  measures: Record<string, string>;
   /** Groups keyed by non-public values are dropped (HAVING) below this support, never masked. */
   min_support?: KGuard;
 }
@@ -45,7 +50,7 @@ function anyCondition(parts: SuppressionCondition[]): SuppressionCondition {
   return unique.length === 1 ? unique[0]! : { kind: "any", parts: unique };
 }
 
-function belowK(guard: KGuard, predicates: GuardPredicate[]): SuppressionCondition {
+export function belowK(guard: KGuard, predicates: GuardPredicate[]): SuppressionCondition {
   return { kind: "below_k", k: guard.k, support_key: guard.key, predicates };
 }
 
@@ -97,51 +102,41 @@ export function missingGuardColumns(
   );
 }
 
-/** Masking of one measure over already-flagged cohort rows: flags it skips and its residual. */
-export function cohortMasking(
+/** What one measure over already-suppressed cohort rows inherits from the rows it reads. */
+export function inheritedSuppression(
   input: CohortRelation,
   m: MeasureSpec | undefined,
-): { exclude: string[]; condition?: SuppressionCondition; wholeRow: boolean } {
-  if (!m) return { exclude: [], wholeRow: false };
-  if (m.op === "safe_ratio") {
-    const parts = [cohortMasking(input, m.numerator), cohortMasking(input, m.denominator)];
-    const conds = parts.flatMap((p) => (p.condition ? [p.condition] : []));
-    return {
-      exclude: union(...parts.map((p) => p.exclude)),
-      ...(conds.length && { condition: anyCondition(conds) }),
-      wholeRow: parts.every((p) => p.wholeRow),
-    };
-  }
-  const whereRefs = m.where ? exprColumns(m.where) : [];
-  const refs = [...leafColumns(m), ...whereRefs];
-  const read = flagsOf(input.columns, refs);
-  const rowCount = m.op === "count" && !m.column;
-  const exclude = read.length ? read : rowCount ? input.row_suppression_flags : [];
-  if (!exclude.length) return { exclude, wholeRow: false };
-  return {
-    exclude,
-    condition: { kind: "residual", flags: exclude, ...(m.column && { column: m.column }) },
-    wholeRow: rowCount && !flagsOf(input.columns, whereRefs).length,
-  };
+): SuppressionCondition[] {
+  if (!m) return [];
+  if (m.op === "safe_ratio")
+    return [m.numerator, m.denominator].flatMap((part) => inheritedSuppression(input, part));
+  const read =
+    m.op === "count" && !m.column
+      ? input.row_suppression_flags
+      : flagsOf(input.columns, leafColumns(m));
+  const selecting = m.where ? flagsOf(input.columns, exprColumns(m.where)) : [];
+  return [
+    ...(selecting.length ? [{ kind: "inherited" as const, flags: selecting }] : []),
+    ...(read.length
+      ? [{ kind: "inherited" as const, flags: read, ...(m.where && { where: m.where }) }]
+      : []),
+  ];
 }
 
-/** Allocates deduplicated `__k_sup_<node>_*` flags; a guarded grouping always gets its row flag. */
-export function suppressionPlanner(nodeId: string, guard: KGuard | undefined) {
+/** Allocates deduplicated `__k_sup_<node>_*` flags; `row` is the whole-group condition, if any. */
+export function suppressionPlanner(nodeId: string, row: SuppressionCondition | undefined) {
   const prefix = `${SUPPRESSION_PREFIX}${nodeId}_`;
   const rowFlag = `${prefix}row`;
-  const flags: AggregateSuppression["flags"] = guard
-    ? [{ name: rowFlag, condition: belowK(guard, []) }]
-    : [];
-  const measures: AggregateSuppression["measures"] = {};
-  const allocate = (parts: SuppressionCondition[], wholeRow: boolean): string | undefined => {
+  const flags: AggregateSuppression["flags"] = row ? [{ name: rowFlag, condition: row }] : [];
+  const allocate = (parts: SuppressionCondition[]): string | undefined => {
     if (!parts.length) return undefined;
     const condition = anyCondition(parts);
     const key = JSON.stringify(condition);
     const found = flags.find((f) => JSON.stringify(f.condition) === key);
     if (found) return found.name;
-    const name = wholeRow ? rowFlag : `${prefix}${flags.length}`;
+    const name = `${prefix}${flags.length}`;
     flags.push({ name, condition });
     return name;
   };
-  return { rowFlag, flags, measures, allocate };
+  return { rowFlags: row ? [rowFlag] : [], flags, allocate };
 }

@@ -39,15 +39,27 @@ import {
 } from "./linker.ts";
 import { extractPolicy } from "./policy.ts";
 import { populationOf } from "./population.ts";
-import { bindingSpansPeriods, checkPublished, findSource, readSource } from "./source_read.ts";
+import {
+  bindingSpansPeriods,
+  checkPublished,
+  findSource,
+  orgClauseIssues,
+  readSource,
+} from "./source_read.ts";
 import { resolveClock } from "./temporal.ts";
 import { KernelError, own, type KernelDiagnostic, type OutputColumn } from "../protocol/types.ts";
 import type { RelationBase, RelationType } from "./types.ts";
 
 export { suppressionSubsumes } from "./check_aggregate.ts";
 export { CLOCK_LABEL, CLOCK_POINT } from "./expr_check.ts";
-export { governs, implicitScanColumns, orgClauseAdmits, rlsFor } from "./source_read.ts";
-export { outcomeInput } from "./population.ts";
+export {
+  governs,
+  implicitScanColumns,
+  isDeptId,
+  isDeptPath,
+  orgClauseAdmits,
+  rlsFor,
+} from "./source_read.ts";
 
 function checkScan(ctx: Ctx, node: ScanNode): NodeCheck | undefined {
   const fail = at(ctx, node.id);
@@ -143,7 +155,7 @@ function checkOutput(ctx: Ctx, out: CheckedNode) {
     if (c.scope_tag === "unreadable")
       fail(
         "ORG_ATTRIBUTION_AMBIGUOUS",
-        `当前账号仅按部门子树授权，左关联右侧快照不包含同组织下的兄弟部门，不能输出「${name}」`,
+        `当前账号的组织授权有限，左关联右侧快照缺少授权范围外的行，不能输出「${name}」`,
         "请改用更细粒度的部门列（如 now_department_id = department_id）判定留存，或使用全组织权限查看",
       );
     else if (c.identity?.class === "join_only_pseudonym")
@@ -183,6 +195,8 @@ const CHECKERS: { [K in Exclude<GraphOp, "call">]: Checker<Extract<GraphNode, { 
 
 /** Static type and governance verification. Every diagnostic is reported before execution. */
 export function typeCheck(input: CheckInput): CheckResult {
+  const grants = orgClauseIssues(input.viewer);
+  if (grants.length) return { ok: false, diagnostics: grants };
   const valid = validateUnit(input.unit);
   if (!valid.ok) return { ok: false, diagnostics: valid.diagnostics };
   const unit = valid.unit;

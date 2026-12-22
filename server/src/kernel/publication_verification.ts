@@ -11,6 +11,7 @@ import {
   KernelError,
   type PublicationManifest,
   parseManifest,
+  parseManifestFiles,
   periodStart,
   quoteIdent,
   sameStructure,
@@ -120,7 +121,6 @@ async function verifyWatermarks(
   instance: DuckDBInstance,
   catalog: Catalog,
   manifest: PublicationManifest,
-  files: Record<string, unknown> | undefined,
   issues: PackageIssue[],
 ) {
   const fail = (scope: string, message: string, suggestion: string) =>
@@ -130,7 +130,7 @@ async function verifyWatermarks(
     for (const source of Object.values(catalog.sources)) {
       const scope = `数据源 ${source.id}`;
       const ref = source.logical_table_ref;
-      if (files && ref && !Object.hasOwn(files, ref))
+      if (ref && !Object.hasOwn(manifest.files, ref))
         fail(
           scope,
           `发布清单未登记数据源文件「${ref}」`,
@@ -256,7 +256,8 @@ export async function verifyPublication(
   );
   if (raw === undefined) return undefined;
   // Digests first: a tampered file reports its integrity breach even when its schema drifted too.
-  const files = manifestFiles(raw);
+  const files = await check(scope, () => parseManifestFiles(raw));
+  if (!files) return undefined;
   const verified = await verifyPublicationFiles(files, publicationDir, (name, error) =>
     issues.push({
       scope: `发布文件 ${name}`,
@@ -272,7 +273,7 @@ export async function verifyPublication(
   if (!catalog) return undefined;
   const manifest = await check(scope, () => normalizeManifest(raw, catalog));
   if (!manifest) return undefined;
-  await verifyWatermarks(instance, catalog, manifest, files, issues);
+  await verifyWatermarks(instance, catalog, manifest, issues);
   const conn = await instance.connect();
   try {
     await verifyOrderedDomains(conn, catalog, issues);
@@ -300,17 +301,17 @@ export async function bindTables(raw: unknown, publicationDir: string): Promise<
   return { ...raw, sources: bound };
 }
 
+/**
+ * The manifest in its current form. A v2 manifest names its identity differently and dates each
+ * file instead of each source; its digests carry over unchanged.
+ */
 export function normalizeManifest(raw: unknown, catalog: Catalog): PublicationManifest {
-  if (!isRecord(raw) || raw.schema_version !== 2 || "watermarks" in raw || !isRecord(raw.files))
-    return parseManifest(raw);
-  const files = raw.files;
+  if (!isRecord(raw) || raw.schema_version !== 2 || "watermarks" in raw) return parseManifest(raw);
+  const files = parseManifestFiles(raw);
   const watermarks = Object.fromEntries(
-    Object.entries(catalog.sources).flatMap(([key, source]) => {
-      const ref = source.logical_table_ref;
-      if (!ref || !Object.hasOwn(files, ref)) return [];
-      const entry = files[ref];
-      return [[key, isRecord(entry) ? entry.available_through : undefined]];
-    }),
+    Object.entries(catalog.sources).flatMap(([key, { logical_table_ref: ref }]) =>
+      ref && Object.hasOwn(files, ref) ? [[key, files[ref]!.available_through]] : [],
+    ),
   );
   const published_at =
     raw.published_at === undefined &&
@@ -318,26 +319,27 @@ export function normalizeManifest(raw: unknown, catalog: Catalog): PublicationMa
     ISO_MONTH_RE.test(raw.as_of_month)
       ? `${raw.as_of_month}-01T00:00:00Z`
       : raw.published_at;
-  return parseManifest({ vintage: raw.version, published_at, watermarks });
+  return parseManifest({
+    schema_version: 3,
+    vintage: raw.version,
+    published_at,
+    watermarks,
+    files,
+  });
 }
 
-export function manifestFiles(raw: unknown) {
-  return isRecord(raw) && isRecord(raw.files) ? raw.files : undefined;
-}
-
-export async function verifyPublicationFiles(
-  files: Record<string, unknown> | undefined,
+async function verifyPublicationFiles(
+  files: PublicationManifest["files"],
   dir: string,
   onError: (name: string, error: unknown) => void,
 ): Promise<number> {
   let verified = 0;
-  for (const [name, meta] of Object.entries(files ?? {})) {
-    if (!isRecord(meta) || meta.sha256 === undefined) continue;
+  for (const [name, { sha256 }] of Object.entries(files)) {
     try {
       const hash = createHash("sha256");
       for await (const chunk of createReadStream(await resolveInside(dir, name)))
         hash.update(chunk);
-      if (typeof meta.sha256 !== "string" || hash.digest("hex") !== meta.sha256.toLowerCase())
+      if (hash.digest("hex") !== sha256.toLowerCase())
         throw new Error("文件 SHA-256 与发布清单不一致，数据可能被篡改或未完整发布");
       verified++;
     } catch (error) {

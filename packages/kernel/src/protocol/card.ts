@@ -38,7 +38,11 @@ export interface CrystalBoxPayload {
   effective_watermarks: Record<string, string>;
   columns: OutputColumn[];
   rows: KernelRow[];
-  /** Kernel-computed `group_by: []` benchmark row when provably safe against complementary disclosure. */
+  /**
+   * Benchmark row of the same query at `group_by: []`. Under k-anonymity it accompanies only a
+   * result that shows every cell, which rules out differencing it against these rows but not
+   * against other queries.
+   */
   overall_row?: KernelRow;
   meta: ExecutionMeta;
   narrative: NarrativeReport;

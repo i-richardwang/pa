@@ -6,7 +6,14 @@ import {
   TimeGrainSchema,
 } from "../protocol/schema_primitives.ts";
 import { z } from "zod";
-import { ColumnSpecSchema, ExprSchema, exprColumns, type ColumnSpec, type Expr } from "./ir.ts";
+import {
+  PHYSICAL_SCALAR,
+  ColumnSpecSchema,
+  ExprSchema,
+  exprColumns,
+  type ColumnSpec,
+  type Expr,
+} from "./ir.ts";
 import { IDENT_RE } from "../protocol/schema_primitives.ts";
 import {
   diagnostic,
@@ -19,7 +26,6 @@ import {
   type SourceRole,
   type TimeGrain,
 } from "../protocol/types.ts";
-import { PHYSICAL_SCALAR } from "./types.ts";
 
 interface OrgScopeSpec {
   org_column: string;
@@ -30,7 +36,10 @@ interface OrgScopeSpec {
    */
   dept_path_column?: string;
   dept_label_column?: string;
+  /** Organization levels from the broadest down, ending at the department where one is listed. */
   hierarchy?: string[];
+  /** Columns outside `hierarchy` whose values span several organizations, as a legal entity may. */
+  coarser_columns?: string[];
   context_label: string;
 }
 
@@ -61,7 +70,10 @@ export interface Catalog {
   entity_labels?: Record<string, string>;
 }
 
+/** The `manifest.json` of a publication: its identity, watermarks and the digest of every file. */
 export type PublicationManifest = z.infer<typeof PublicationManifestSchema>;
+/** What an analysis reads of a publication; the files behind it are the host's to verify. */
+export type Publication = Pick<PublicationManifest, "vintage" | "published_at" | "watermarks">;
 const ident = z.string().regex(IDENT_RE);
 const TABLE_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/;
 
@@ -88,6 +100,7 @@ const SourceSpecSchema: z.ZodType<SourceSpec> = z.strictObject({
         .array(ident)
         .refine((xs) => new Set(xs).size === xs.length, "组织层级不能重复")
         .optional(),
+      coarser_columns: z.array(ident).optional(),
       context_label: z.string().min(1),
     })
     .optional(),
@@ -103,44 +116,29 @@ const CatalogSchema = z.strictObject({
   entity_labels: z.record(ident, z.string().min(1)).optional(),
 });
 
-const watermark = z
+export const WatermarkSchema = z
   .string()
   .refine(
     (v) => ISO_MONTH_RE.test(v) || (ISO_DATE_RE.test(v) && isValidIsoDate(v)),
     "水位线不是有效的日历日期",
   );
-const PublicationManifestSchema = z
-  .strictObject({
-    schema_version: z.literal(3).optional(),
-    vintage: z.string().min(1),
-    published_at: z.string().min(1),
-    watermarks: z.record(z.string(), watermark),
-    files: z
-      .record(
-        z.string().min(1),
-        z.strictObject({
-          sha256: z
-            .string()
-            .regex(/^[0-9a-f]{64}$/i)
-            .optional(),
-          rows: z.number().int().nonnegative().optional(),
-          available_through: watermark.optional(),
-        }),
-      )
-      .optional(),
-  })
-  .superRefine((manifest, ctx) => {
-    if (manifest.schema_version !== 3) return;
-    if (!manifest.files)
-      ctx.addIssue({ code: "custom", path: ["files"], message: "Manifest v3 必须登记 files" });
-    for (const [name, file] of Object.entries(manifest.files ?? {}))
-      if (!file.sha256)
-        ctx.addIssue({
-          code: "custom",
-          path: ["files", name, "sha256"],
-          message: "Manifest v3 的文件条目必须声明 sha256",
-        });
-  });
+const PublishedFileSchema = z.strictObject({
+  sha256: z.string().regex(/^[0-9a-f]{64}$/i, "须为 64 位十六进制 SHA-256"),
+  rows: z.number().int().nonnegative().optional(),
+  available_through: WatermarkSchema.optional(),
+});
+const PublicationManifestSchema = z.strictObject({
+  schema_version: z.literal(3),
+  vintage: z.string().min(1),
+  published_at: z.string().min(1),
+  watermarks: z.record(z.string(), WatermarkSchema),
+  files: z.record(z.string().min(1), PublishedFileSchema),
+});
+/** The digest table every supported manifest version carries. */
+const DigestTableSchema = z.object({
+  schema_version: z.union([z.literal(2), z.literal(3)], "须为 2 或 3"),
+  files: z.record(z.string().min(1), PublishedFileSchema.strip()),
+});
 
 /**
  * Whether an identity names a natural person, as its `person_entity` declares. A catalog that
@@ -156,6 +154,13 @@ export function orgColumns(scope: OrgScopeSpec | undefined): string[] {
   return [scope.org_column, scope.dept_id_column, scope.dept_path_column].filter(
     (c): c is string => !!c,
   );
+}
+
+/** Every column an organization scope names; each must exist on the source. */
+export function scopeColumns(scope: OrgScopeSpec | undefined): string[] {
+  const label = scope?.dept_label_column ? [scope.dept_label_column] : [];
+  const levels = [...(scope?.hierarchy ?? []), ...(scope?.coarser_columns ?? [])];
+  return [...new Set([...orgColumns(scope), ...label, ...levels])];
 }
 
 /** Subject key of an entity source: the single `entity_key` column of `source.entity`. */
@@ -188,12 +193,8 @@ function validateSource(
   const time = has(s.time_column) ? s.columns[s.time_column] : undefined;
   if (!time || (time.scalar !== "date" && time.scalar !== "timestamp"))
     fail(`的时间列「${s.time_column}」不存在或不是日期类型`, "声明 date/timestamp 类型的时间列");
-  for (const c of [
-    ...orgColumns(s.org_scope),
-    s.org_scope?.dept_label_column,
-    ...(s.org_scope?.hierarchy ?? []),
-  ])
-    if (c && !has(c)) fail(`的组织列「${c}」未在 columns 中声明`, "补充组织范围列的列定义");
+  for (const c of scopeColumns(s.org_scope))
+    if (!has(c)) fail(`的组织列「${c}」未在 columns 中声明`, "补充组织范围列的列定义");
   if (s.default_predicate)
     for (const c of exprColumns(s.default_predicate))
       if (!has(c)) fail(`的默认纳入规则引用了未知列「${c}」`, "默认纳入规则只能引用本源列");
@@ -424,18 +425,23 @@ export function defineCatalog(input: unknown): Catalog {
   return catalog;
 }
 
-export function parseManifest(input: unknown): PublicationManifest {
-  const parsed = PublicationManifestSchema.safeParse(input);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0]!;
-    throw new KernelError([
-      diagnostic(
-        "CATALOG_INVALID",
-        "",
-        `发布清单不合法：${issue.path.join(".") || "(root)"} ${issue.message}`,
-        "提供 vintage、published_at 与 watermarks；Manifest v3 须为每个文件登记 sha256",
-      ),
-    ]);
-  }
-  return parsed.data;
+function parsePublished<T>(schema: z.ZodType<T>, input: unknown): T {
+  const parsed = schema.safeParse(input);
+  if (parsed.success) return parsed.data;
+  const issue = parsed.error.issues[0]!;
+  throw new KernelError([
+    diagnostic(
+      "CATALOG_INVALID",
+      "",
+      `发布清单不合法：${issue.path.join(".") || "(root)"} ${issue.message}`,
+      "声明 schema_version、vintage、published_at 与 watermarks，并在 files 中为每个文件登记 sha256",
+    ),
+  ]);
 }
+
+export const parseManifest = (input: unknown): PublicationManifest =>
+  parsePublished(PublicationManifestSchema, input);
+
+/** Digests of the files a v2 or v3 manifest publishes; one without them cannot be verified. */
+export const parseManifestFiles = (input: unknown): PublicationManifest["files"] =>
+  parsePublished(DigestTableSchema, input).files;

@@ -23,7 +23,7 @@
 
 ## 发布清单
 
-在新版本目录写入 Parquet 与 `manifest.json`，校验完成后原子切换 `current`。Manifest v3 记录 `schema_version`、`vintage`、`published_at`、各源 `watermarks` 与按文件名索引的 `files`。文件条目包含 `rows`、`available_through` 和 `sha256`。一次读取绑定解析得到的不可变目录。保留固定版本视图所需的历史快照，恢复时同步核对语义包和发布目录。
+在新版本目录写入 Parquet 与 `manifest.json`，校验完成后原子切换 `current`。Manifest v3 记录 `schema_version`、`vintage`、`published_at`、各源 `watermarks` 与按文件名索引的 `files`。文件条目包含 `rows`、`available_through` 和 `sha256`，目录引用的每个 Parquet 都须有有效摘要，缺失或不符时拒绝加载。一次读取绑定解析得到的不可变目录。保留固定版本视图所需的历史快照，恢复时同步核对语义包和发布目录。
 
 ## 协调备份与恢复
 

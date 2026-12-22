@@ -302,11 +302,7 @@ describe("unfold", () => {
     const steps = narrateGraph(ok.checked).steps;
     assert.ok(steps.some((s) => s.startsWith("调用官方认证口径《晋升人员保留率 v1》")));
     assert.ok(
-      steps.some((s) =>
-        s.startsWith(
-          "  · 【晋升队列】读取「晋升记录」：取2025 年所在年初至2025 年所在年末期间的记录",
-        ),
-      ),
+      steps.some((s) => s.startsWith("  · 【晋升队列】读取「晋升记录」：取2025 年全年的记录")),
     );
   });
 });
@@ -404,7 +400,7 @@ describe("narrateGraph", () => {
     assert.equal(report.steps[0], "观察时点：2026-09");
     assert.equal(
       report.steps[1],
-      "读取「员工月末快照」：取观察时点当期的记录；默认纳入规则：「员工类型」 等于 “regular”；按查看者权限限定为部门子树 /1/10/；个人标识已在读取边界做会话级不可逆假名化，仅用于关联、去重与计数；实名字段已按权限移除",
+      "读取「员工月末快照」：取观察月末的记录；默认纳入规则：「员工类型」 等于 “regular”；按查看者权限限定为部门子树 /1/10/；个人标识已在读取边界做会话级不可逆假名化，仅用于关联、去重与计数；实名字段已按权限移除",
     );
     assert.ok(
       report.steps.includes(
@@ -414,7 +410,7 @@ describe("narrateGraph", () => {
     assert.ok(
       report.steps.includes("计算字段：「eNPS」= （「推荐者」 - 「贬损者」） × 100 ÷ 「答卷数」"),
     );
-    assert.ok(report.steps.includes("隐私保护：支持样本数少于 5 的单元格自动隐藏"));
+    assert.ok(report.steps.includes("小样本保护：支持样本数少于 5 的单元格自动隐藏"));
     assert.deepEqual(report.effective_dates, {
       观察时点: "2026-09",
       数据版本: "20261215T080000Z",

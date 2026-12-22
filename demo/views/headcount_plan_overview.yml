@@ -1,6 +1,6 @@
 id: headcount_plan_overview
 title: 部门编制达成总览
-description: 观察月份按一级组织与二级部门对齐当月计划编制与月末实际在职人数，计算编制缺口（计划编制 − 实际在职）与编制使用率（实际在职 ÷ 计划编制）；依赖受限编制敏感域（restricted_plan），支持多月趋势向量化。
+description: 观察月份按一级组织与部门对齐当月计划编制与月末实际在职人数，计算编制缺口（计划编制 − 实际在职）与编制使用率（实际在职 ÷ 计划编制）；依赖受限编制敏感域（restricted_plan），支持多月趋势向量化。
 domain: 编制计划
 space: official
 metrics:

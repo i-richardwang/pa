@@ -60,10 +60,10 @@ test("static validation checks the demo catalog, policy and all 31 metrics and s
   assert.equal(report.views.length, 6);
   assert.deepEqual(report.assertions, { declared: DECLARED_ASSERTIONS, passed: 0 });
   assert.deepEqual(report.invariants, { declared: 6, passed: 0 });
-  assert.deepEqual(report.fixtures, { declared: 8, passed: 8 });
+  assert.deepEqual(report.fixtures, { declared: 11, passed: 11 });
   assert.match(
     formatKernelReport(report),
-    /静态校验通过[\s\S]*认证单元 31 个[\s\S]*官方视图 6 个[\s\S]*回归断言 65 条已声明[\s\S]*代数不变量 6 条已声明[\s\S]*微样本夹具 8\/8 条/,
+    /静态校验通过[\s\S]*认证单元 31 个[\s\S]*官方视图 6 个[\s\S]*回归断言 65 条已声明[\s\S]*代数不变量 6 条已声明[\s\S]*微样本夹具 11\/11 条/,
   );
 });
 
@@ -120,7 +120,7 @@ test("data validation verifies the publication, physical types and every demo as
     passed: DECLARED_ASSERTIONS,
   });
   assert.deepEqual(report.invariants, { declared: 6, passed: 6 });
-  assert.deepEqual(report.fixtures, { declared: 8, passed: 8 });
+  assert.deepEqual(report.fixtures, { declared: 11, passed: 11 });
   const manifest = JSON.parse(
     await readFile(join(DEMO_DATA_DIR, "current", "manifest.json"), "utf8"),
   ) as { vintage: string; files: Record<string, unknown> };
@@ -130,7 +130,7 @@ test("data validation verifies the publication, physical types and every demo as
   });
   assert.match(
     formatKernelReport(report),
-    /校验通过（发布版本 .*回归断言 65\/65 条[\s\S]*代数不变量 6\/6 条[\s\S]*微样本夹具 8\/8 条/s,
+    /校验通过（发布版本 .*回归断言 65\/65 条[\s\S]*代数不变量 6\/6 条[\s\S]*微样本夹具 11\/11 条/s,
   );
 });
 
@@ -325,6 +325,19 @@ test("validateKernelPackage runs fixtures in static mode, allows invariant/fixtu
         "    unit_id: active_headcount",
         '    clock: { kind: point, at: "2026-11" }',
         "    expect_row_count: 1",
+        "  - id: flat_department_grant",
+        "    description: 扁平写法的部门授权只放行该部门子树",
+        "    unit_id: active_headcount",
+        '    clock: { kind: point, at: "2026-11" }',
+        '    viewer: { authorized_orgs: [], authorized_dept_ids: ["d1"] }',
+        "    column: active_headcount",
+        "    expect: 2",
+        "  - id: flat_path_grant",
+        "    description: 扁平写法的部门路径授权不放行其他子树",
+        "    unit_id: active_headcount",
+        '    clock: { kind: point, at: "2026-11" }',
+        '    viewer: { authorized_orgs: [], authorized_dept_paths: ["/b/"] }',
+        "    expect_row_count: 0",
       ].join("\n"),
     );
 

@@ -3,6 +3,7 @@ import { ViewSpecSchema, type ViewMetricRef, type ViewSpec } from "../protocol/v
 import type { Catalog } from "./catalog.ts";
 import {
   instantiateCall,
+  literal,
   nodeInputs,
   renameNodeRefs,
   parseUnit,
@@ -20,9 +21,9 @@ import { reachableNodes, resolveParams } from "./linker.ts";
 import { caliberMetrics } from "./caliber_text.ts";
 import { extractPolicy, policyMeet } from "./policy.ts";
 import type { GovernancePolicy } from "./policy_validate.ts";
-import { outcomeInput } from "./population.ts";
+import { observesOutcome, originsOf } from "./population.ts";
 import { typeCheck } from "./type_checker.ts";
-import type { CheckedGraph, CheckInput, ColumnOrigin, PopulationCohort } from "./check_context.ts";
+import type { CheckedGraph, CheckedNode, CheckInput } from "./check_context.ts";
 import {
   diagnostic,
   KernelError,
@@ -32,7 +33,7 @@ import {
   type KernelDiagnostic,
 } from "../protocol/types.ts";
 import type { ViewFilter } from "../protocol/view_filter.ts";
-import type { Scalar } from "../protocol/types.ts";
+import type { Scalar, ScalarType } from "../protocol/types.ts";
 
 /** A view as a semantic package declares it, with the checks its certification runs. */
 export const ViewDefinitionSchema = ViewSpecSchema.extend({
@@ -88,11 +89,87 @@ function and(expressions: Expr[]): Expr {
   return expressions.reduce((left, right) => ({ kind: "binary", op: "and", left, right }));
 }
 
+/** A condition that must hold on the rows leaving `node`. */
+interface Condition {
+  node: string;
+  where: Expr;
+}
+/** A unit node as one of its consumers needs it: with the conditions that hold at or above it. */
+interface NodeVersion {
+  node: GraphNode;
+  inputs: NodeVersion[];
+  where: Expr[];
+  id: string;
+}
+
+/**
+ * Rewrites `unit` so that each output population meets its own conditions. A node reached under
+ * different conditions, such as a lookup sharing its prefix with the population it describes, is
+ * copied once per set, and the unconditioned version keeps its name.
+ */
+function conditioned(
+  unit: AnalysisUnit,
+  checked: CheckedGraph,
+  conditions: Condition[][],
+  fresh: (base: string) => string,
+): AnalysisUnit {
+  const byId = new Map(checked.nodes.map((c) => [c.node.id, c]));
+  const source = new Map(unit.nodes.map((n) => [n.id, n]));
+  const graph = unit.nodes.map((node) => ({ node }));
+  const versions = new Map(unit.nodes.map((n) => [n.id, new Map<string, NodeVersion>()]));
+  /** `required` lists the conditions of each population of node `id`, in its own order. */
+  function version(id: string, required: Condition[][]): NodeVersion {
+    const upstream = reachableNodes(graph, id);
+    const relevant = required.map((list) => list.filter((r) => upstream.has(r.node)));
+    const key = relevant.some((list) => list.length) ? JSON.stringify(relevant) : "";
+    const known = versions.get(id)!.get(key);
+    if (known) return known;
+    const c = byId.get(id)!;
+    const node = source.get(id)!;
+    // Cohort joins and unions list their inputs' populations side by side; others share one.
+    const sideBySide = c.type.layer === "cohort" && (node.op === "join" || node.op === "union");
+    let offset = 0;
+    const inputs = nodeInputs(node).map((input, i) => {
+      const populations = byId.get(input)!.population.length;
+      if (observesOutcome(c) && i === 1) return version(input, []);
+      if (!sideBySide) return version(input, relevant);
+      offset += populations;
+      return version(input, relevant.slice(offset - populations, offset));
+    });
+    const here = relevant.flat().filter((r) => r.node === id);
+    const where = [...new Map(here.map((r) => [JSON.stringify(r.where), r.where])).values()];
+    const built: NodeVersion = { node, inputs, where, id };
+    versions.get(id)!.set(key, built);
+    return built;
+  }
+  const output = version(unit.output, conditions);
+  for (const [id, copies] of versions) {
+    const named = copies.get("") ?? copies.values().next().value;
+    for (const copy of copies.values()) if (copy !== named) copy.id = fresh(`${id}__population`);
+  }
+  const nodes = [...versions.values()].flatMap((copies) =>
+    [...copies.values()].flatMap(({ node, inputs, where, id }): GraphNode[] => {
+      const next = inputs.map((v) => v.id);
+      // `renameNodeRefs` visits references in `nodeInputs` order.
+      const body = { ...renameNodeRefs(node, () => next.shift()!, false), id };
+      if (!where.length) return [body];
+      if (body.op === "survey_summarize")
+        return [{ ...body, where: and(body.where ? [body.where, ...where] : where) }];
+      const input = fresh(`${id}__unfiltered`);
+      return [
+        { ...body, id: input },
+        { id, op: "filter", input, predicate: and(where) },
+      ];
+    }),
+  );
+  return { ...unit, nodes, output: output.id };
+}
+
 /**
  * Restricts a metric to the view's filters. `checked` is the check of `unit` itself, fully
- * unfolded: its population anchor says which reads decide who is counted and where each column
- * was read. A filter reaches every counted population before aggregation, or slices the published
- * rows of an output dimension, or is refused: it never narrows one fact source and not another.
+ * unfolded: its population anchor says who is counted and where a condition on each column must
+ * hold. A filter reaches every counted population, or slices the published rows of an output
+ * dimension, or is refused: it never narrows one fact source and not another.
  */
 function injectFilters(
   unit: AnalysisUnit,
@@ -111,15 +188,13 @@ function injectFilters(
   const cohorts = checked.output.population;
   const dimensions = checked.output_columns.filter((c) => c.role === "dimension").map((c) => c.key);
   const sourceOf = (read: string) => byId.get(read)!.scan!.source;
-  const origins = (cohort: PopulationCohort, column: string): ColumnOrigin[] | undefined => {
-    const traced = own(cohort.lineage, column);
-    if (traced || cohort.columns.includes(column)) return traced;
-    return cohort.reads.every((read) => own(sourceOf(read).columns, column))
-      ? cohort.reads.map((read) => ({ read, column }))
-      : undefined;
-  };
+  // A survey is filtered inside its summary, on the source's own columns.
+  const scalarAt = (c: CheckedNode, column: string) =>
+    c.node.op === "survey_summarize"
+      ? own(c.scan!.source.columns, column)?.scalar
+      : own(c.type.columns, column)?.scalar;
   const late: Expr[] = [];
-  const early = new Map<string, Expr[]>();
+  const conditions = cohorts.map((): Condition[] => []);
   for (const f of filters) {
     const slices = dimensions.includes(f.column);
     for (const read of cohorts.flatMap((c) => c.reads)) {
@@ -136,80 +211,47 @@ function injectFilters(
           "请使用安全切片维度的等值或枚举筛选",
         );
     }
-    const targets = cohorts.map((cohort) => origins(cohort, f.column));
-    const reached = targets.filter((t) => t).length;
-    if (slices && (reached < cohorts.length || cohorts.some((c) => c.total)))
-      late.push(filterExpression(f));
-    else if (reached === cohorts.length)
-      for (const { read, column } of targets.flatMap((t) => t!))
-        early.set(read, [...(early.get(read) ?? []), filterExpression({ ...f, column })]);
-    else if (!reached && cohorts.some((c) => c.columns.includes(f.column)))
-      reject(
-        "REFERENCE_UNKNOWN",
-        `「${f.column}」在指标《${unit.title}》中是关联补充或派生出的结果列，不能用于筛选人群`,
-        "请把它设为分组维度后按输出切片，或改用主队列的来源字段",
-      );
-    else if (!reached)
-      reject(
-        "REFERENCE_UNKNOWN",
-        `指标《${unit.title}》不支持按「${f.column}」筛选`,
-        "请选用主队列字段或汇总输出维度",
-      );
-    else {
-      const missing = cohorts
-        .filter((_, i) => !targets[i])
-        .flatMap((c) => c.reads.map((read) => `「${sourceOf(read).title}」`));
+    const targets = cohorts.map((cohort) => originsOf(cohort, f.column));
+    const unreached = cohorts.filter((_, i) => !targets[i]?.length);
+    if (!unreached.length)
+      for (const [i, origins] of targets.entries())
+        for (const { node, column } of origins!)
+          conditions[i]!.push({
+            node,
+            where: filterExpression(f, column, scalarAt(byId.get(node)!, column)),
+          });
+    else if (slices) late.push(filterExpression(f, f.column, scalarAt(checked.output, f.column)));
+    else if (unreached.length < cohorts.length) {
+      const missing = unreached.flatMap((c) => c.reads.map((r) => `「${sourceOf(r).title}」`));
       reject(
         "REFERENCE_UNKNOWN",
         `指标《${unit.title}》由多个事实来源合成，其中${[...new Set(missing)].join("、")}无法按「${f.column}」筛选，只筛选其余来源会得到口径不一致的结果`,
         "请改用所有来源共有的字段，或把该字段设为分组维度后按输出切片",
       );
-    }
+    } else if (targets.some((t) => t))
+      reject(
+        "REFERENCE_UNKNOWN",
+        `「${f.column}」在指标《${unit.title}》中是关联补充或派生出的结果列，或在去重、窗口计算前已被舍弃，不能用于筛选人群`,
+        "请把它设为分组维度后按输出切片，或改用主队列的来源字段",
+      );
+    else
+      reject(
+        "REFERENCE_UNKNOWN",
+        `指标《${unit.title}》不支持按「${f.column}」筛选`,
+        "请选用主队列字段或汇总输出维度",
+      );
   }
-  // A lookup branch can share a read or a whole prefix with the population it describes; the
-  // population path is then copied so the lookup keeps reading the unfiltered rows.
-  const anchors = new Set<string>();
-  const lookups = new Set<string>();
-  const graph = unit.nodes.map((node) => ({ node }));
-  function visit(id: string) {
-    if (anchors.has(id)) return;
-    anchors.add(id);
-    const c = byId.get(id)!;
-    const outcome = outcomeInput(c);
-    if (c.node.op === "join" && outcome !== undefined) {
-      for (const key of reachableNodes(graph, outcome)) lookups.add(key);
-      visit(c.node.left);
-    } else for (const input of nodeInputs(c.node)) visit(input);
-  }
-  visit(unit.output);
-  const mapped = new Map<string, string>();
-  for (const n of unit.nodes)
-    if (anchors.has(n.id) && lookups.has(n.id)) mapped.set(n.id, fresh(`${n.id}__anchor`));
-  const nodes: GraphNode[] = [];
-  const remap = (id: string) => mapped.get(id) ?? id;
-  for (const n of unit.nodes) {
-    if (lookups.has(n.id)) nodes.push(n);
-    if (!anchors.has(n.id)) continue;
-    const shared = lookups.has(n.id);
-    const id = remap(n.id);
-    const where = early.get(n.id);
-    if (n.op === "scan" && where) {
-      const input = shared ? n.id : fresh(`${n.id}__source`);
-      if (!shared) nodes.push({ ...n, id: input });
-      nodes.push({ id, op: "filter", input, predicate: and(where) });
-    } else if (n.op === "survey_summarize" && where) {
-      nodes.push({ ...n, id, where: and(n.where ? [n.where, ...where] : where) });
-    } else if (n.op === "join" && outcomeInput(byId.get(n.id)!) !== undefined) {
-      nodes.push({ ...n, id, left: remap(n.left) });
-    } else {
-      nodes.push({ ...renameNodeRefs(n, remap, false), id });
-    }
-  }
-  const baseOutput = remap(unit.output);
-  const output = late.length ? fresh("view_slice") : baseOutput;
-  if (late.length)
-    nodes.push({ id: output, op: "filter", input: baseOutput, predicate: and(late) });
-  return { ...unit, nodes, output };
+  const narrowed = conditioned(unit, checked, conditions, fresh);
+  if (!late.length) return narrowed;
+  const output = fresh("view_slice");
+  return {
+    ...narrowed,
+    nodes: [
+      ...narrowed.nodes,
+      { id: output, op: "filter", input: narrowed.output, predicate: and(late) },
+    ],
+    output,
+  };
 }
 
 // A schema probe only supplies projection metadata. Execution always checks the resulting unit
@@ -246,9 +288,10 @@ function projectionContext(input: ComposeInput, view: ViewSpec) {
   };
 }
 
-function filterExpression(filter: ViewFilter): Expr {
-  const arg: Expr = { kind: "col", name: filter.column };
-  const lit = (value: Scalar): Expr => ({ kind: "lit", value });
+/** The filter as a condition on `column`, whose values are of type `scalar`. */
+function filterExpression(filter: ViewFilter, column: string, scalar?: ScalarType): Expr {
+  const arg: Expr = { kind: "col", name: column };
+  const lit = (value: Scalar) => literal(value, scalar);
   if ("value" in filter)
     return { kind: "binary", op: filter.op, left: arg, right: lit(filter.value) };
   if (!("values" in filter)) return { kind: "unary", op: filter.op, arg };

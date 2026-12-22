@@ -19,7 +19,7 @@ column_sets:
       display_order: 20
       groupable: true
       scalar: string
-      title: 二级部门
+      title: 部门
   legal_entity:
     legal_entity_name:
       scalar: string
@@ -131,6 +131,7 @@ sources:
       dept_path_column: department_id_path
       dept_label_column: department_name
       hierarchy: [organization_name, department_name]
+      coarser_columns: [legal_entity_name]
       context_label: 在职时点组织
     use:
       - employee_identity
@@ -187,6 +188,7 @@ sources:
       dept_path_column: department_id_path
       dept_label_column: department_name
       hierarchy: [organization_name, department_name]
+      coarser_columns: [legal_entity_name]
       context_label: 入职时点组织
     use:
       - employee_identity
@@ -217,6 +219,7 @@ sources:
       dept_path_column: department_id_path
       dept_label_column: department_name
       hierarchy: [organization_name, department_name]
+      coarser_columns: [legal_entity_name]
       context_label: 离职时点组织
     use:
       - employee_identity
@@ -250,6 +253,7 @@ sources:
       dept_path_column: department_id_path
       dept_label_column: department_name
       hierarchy: [organization_name, department_name]
+      coarser_columns: [legal_entity_name]
       context_label: 编制归属组织
     sensitivity:
       - restricted_plan

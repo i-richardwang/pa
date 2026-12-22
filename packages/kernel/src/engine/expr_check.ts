@@ -232,7 +232,7 @@ export function lookup(
   else if (col.scope_tag === "unreadable")
     fail(
       "ORG_ATTRIBUTION_AMBIGUOUS",
-      `当前账号仅按部门子树授权，左关联右侧快照不包含同组织下的兄弟部门，不能读取「${name}」`,
+      `当前账号的组织授权有限，左关联右侧快照缺少授权范围外的行，不能读取「${name}」`,
       "请改用更细粒度的部门列（如 now_department_id = department_id）判定留存，或使用全组织权限查看",
     );
   else if (!allowPseudonym && col.identity?.class === "join_only_pseudonym")

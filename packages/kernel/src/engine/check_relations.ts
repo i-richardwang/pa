@@ -24,7 +24,7 @@ import {
   type Fail,
   type Scope,
 } from "./expr_check.ts";
-import { exactPair, fullJoinGrain, joinGrain } from "./grain.ts";
+import { exactPair, fullJoinGrain, joinGrain, uniqueSides } from "./grain.ts";
 import {
   isDate,
   sameFamily,
@@ -251,9 +251,19 @@ export function checkAttachSurvival(
     ),
     unique_keys: keys,
     sources: union(L.sources, [source.id]),
+    ...repeats(L, R, on),
     ...orgTaint(use, L),
   };
   return { node, input_types: [L], scan: read.plan, join, type };
+}
+
+/** A right side with several rows per key repeats the left records it matches. */
+function repeats(
+  L: EntityRelation,
+  R: Pick<RelationBase, "columns" | "unique_keys">,
+  on: JoinKeyPair[],
+): Pick<EntityRelation, "repeats_records"> {
+  return L.repeats_records || !uniqueSides(L, R, on).right ? { repeats_records: true } : {};
 }
 
 /** Joins and unions never mix the entity layer with the cohort layer. */
@@ -338,8 +348,8 @@ export function checkJoin(
       fail(
         "ORG_ATTRIBUTION_AMBIGUOUS",
         croppedKey
-          ? `当前账号仅按部门子树授权，右侧快照不包含同组织下的兄弟部门，不能在关联键中按「${croppedKey.right}」匹配`
-          : "当前账号仅按部门子树授权，右侧结果的行集依赖更粗粒度的组织列，左关联/半关联无法区分同组织下的跨部门调动",
+          ? `当前账号的组织授权有限，右侧快照缺少授权范围外的行，不能在关联键中按「${croppedKey.right}」匹配`
+          : "当前账号的组织授权有限，右侧结果的行集依赖更粗粒度的组织列，左关联/半关联无法区分缺失的行是离开还是调往授权范围外",
         "请改用更细粒度的部门列（如 department_id）判定或匹配，或使用全组织权限查看",
       );
   }
@@ -430,6 +440,7 @@ export function checkJoin(
       ...(guard && { k_guard: guard }),
       withheld_pii: union(L.withheld_pii, semiLike ? [] : R.withheld_pii),
       drillable_base: L.drillable_base,
+      ...(semiLike ? L.repeats_records && { repeats_records: true } : repeats(L, R, resolvedOn)),
       ...orgTaint(use, L, R),
     };
   } else {
@@ -570,7 +581,7 @@ export function checkUnion(
   if (unreadable.length)
     fail(
       "ORG_ATTRIBUTION_AMBIGUOUS",
-      `当前账号仅按部门子树授权，去重合并不能比较左关联右侧快照的「${unreadable.join("、")}」`,
+      `当前账号的组织授权有限，去重合并不能比较左关联右侧快照的「${unreadable.join("、")}」`,
       "请先用 select 移除这些列再去重合并，或使用全组织权限查看",
     );
   const common: RelationBase = {

@@ -16,6 +16,7 @@ import {
   filteredHeadcount,
   HEADCOUNT_UNIT,
   PRINCIPALS,
+  seal,
   VINTAGE_1,
   VINTAGE_2,
   withKernel,
@@ -54,7 +55,9 @@ test("publication identity is stable until metadata changes, then integrity is c
       assert.notEqual(first, second);
       assert.equal(second.manifest.vintage, VINTAGE_2);
 
-      const replay = await publications.snapshotForVintage(VINTAGE_1);
+      const pinned = [1, 2, 3].map(() => publications.snapshotForVintage(VINTAGE_1));
+      assert.equal(new Set(pinned).size, 1, "concurrent callers of a vintage share one resolution");
+      const replay = await pinned[0]!;
       assert.equal(replay.manifest.vintage, VINTAGE_1);
       const mislabeled = join(dataDir, "versions", "20261220T000000Z");
       await cp(join(dataDir, "versions", VINTAGE_1), mislabeled, { recursive: true });
@@ -387,7 +390,7 @@ test("board clones have independent snapshots, revisions prevent lost edits and 
     assert.equal((await boards.get(admin, board.id)).tiles.length, 2);
   }));
 
-test("latest department path wins across transfers and the configured department label is used", () =>
+test("a department sits at the latest path its reader can see, under the configured label", () =>
   withKernel(async ({ service, dir, publish }) => {
     const plan = CATALOG.sources.hc_plan;
     const catalog = {
@@ -416,6 +419,7 @@ test("latest department path wins across transfers and the configured department
       await conn.run(
         `COPY (SELECT DATE '2026-12-01' AS plan_month,'Org B' AS org_name,'D10' AS department_id,'/2/D10/' AS dept_path,8 AS planned_headcount,'New Team' AS team_label) TO '${file}' (FORMAT PARQUET)`,
       );
+      await seal(join(dir, "data", "current"));
     } finally {
       conn.closeSync();
       instance.closeSync();
@@ -425,11 +429,22 @@ test("latest department path wins across transfers and the configured department
     );
     assert.equal(current?.department_id_path, "/2/D10/");
     assert.equal(current.department_name, "New Team");
-    assert.ok(
-      !(await service.publications.getOrgDirectory(analystA)).departments.some(
-        (d) => d.department_id === "D10",
-      ),
+    // The move and the new label sit in rows analyst A cannot read, so neither may show.
+    const outside = (await service.publications.getOrgDirectory(analystA)).departments.find(
+      (d) => d.department_id === "D10",
     );
+    assert.deepEqual(outside, {
+      department_id: "D10",
+      department_name: "D10",
+      department_id_path: "/1/D10/",
+      organization: "Org A",
+      parent_id: null,
+    });
+    const pkg = await service.publications.snapshot();
+    const planless = pkg.orgDirectory
+      .visibleDirectory(admin, new Set(["staff", "leavers"]))
+      .departments.find((d) => d.department_id === "D10");
+    assert.equal(planless?.department_id_path, "/1/D10/", "an unreadable source moves nothing");
   }, {}));
 
 test("the shared tool surface audits each model tool and a cancelled query cannot persist a run", () =>

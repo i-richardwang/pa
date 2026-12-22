@@ -16,7 +16,6 @@ import {
   IDENT_RE,
   KernelError,
   own,
-  parseManifest,
   parsePolicy,
   quoteIdent,
   sqlType,
@@ -28,10 +27,12 @@ import {
   type ClockSpec,
   type ColumnSpec,
   type GovernancePolicy,
-  type PublicationManifest,
+  type OrgClause,
+  type Publication,
   type Scalar,
   type SourceSpec,
   type ViewerContext,
+  WatermarkSchema,
 } from "@pa/kernel";
 import { z } from "zod";
 import { resolveInside } from "../platform/resolve_inside.ts";
@@ -73,7 +74,7 @@ const STATIC_WATERMARK = "9999-12";
 
 interface Bound {
   catalog: Catalog;
-  manifest: PublicationManifest;
+  manifest: Publication;
 }
 
 /** Catalog bound to `dataDir/current`, stamped with verified physical types, and its manifest. */
@@ -111,13 +112,34 @@ async function bindStatic(
 
 const fixtureIdent = z.string().regex(IDENT_RE, "必须为小写 ASCII snake_case 标识符");
 
-const FixtureViewerSchema = z.strictObject({
-  authorized_orgs: z.array(z.string()).default(["*"]),
-  authorized_dept_ids: z.array(z.string()).default([]),
-  authorized_dept_paths: z.array(z.string()).optional(),
-  pii_drilldown: z.boolean().default(false),
-  sensitivities: z.array(z.string()).default([]),
-});
+const names = z.array(z.string()).default([]);
+const fixtureCapabilities = { pii_drilldown: z.boolean().default(false), sensitivities: names };
+/** Org scope as the kernel's own clauses, or as one flat grant where `*` means every organization. */
+const FixtureViewerSchema = z.union([
+  z.strictObject({
+    org_clauses: z.array(z.strictObject({ orgs: names, dept_ids: names, dept_paths: names })),
+    ...fixtureCapabilities,
+  }),
+  z
+    .strictObject({
+      authorized_orgs: z.array(z.string()).default(["*"]),
+      authorized_dept_ids: names,
+      authorized_dept_paths: names,
+      ...fixtureCapabilities,
+    })
+    .transform(({ authorized_orgs, authorized_dept_ids, authorized_dept_paths, ...rest }) => ({
+      ...rest,
+      org_clauses: authorized_orgs.includes("*")
+        ? []
+        : ([
+            {
+              orgs: authorized_orgs,
+              dept_ids: authorized_dept_ids,
+              dept_paths: authorized_dept_paths,
+            },
+          ] satisfies OrgClause[]),
+    })),
+]);
 const FixtureCaseSchema = z
   .strictObject({
     id: fixtureIdent,
@@ -183,7 +205,7 @@ const FixtureDocumentSchema = z.strictObject({
     .strictObject({
       vintage: z.string().min(1).optional(),
       published_at: z.string().min(1).optional(),
-      watermarks: z.record(z.string(), z.string()).optional(),
+      watermarks: z.record(z.string(), WatermarkSchema).optional(),
     })
     .optional(),
   tables: z.record(fixtureIdent, z.array(z.record(z.string(), ScalarSchema))),
@@ -274,14 +296,11 @@ async function verifyFixtures(
         own(doc.manifest?.watermarks ?? {}, id) ?? STATIC_WATERMARK,
       ]),
     );
-    const manifest = await attempt(report.issues, scope, () =>
-      parseManifest({
-        vintage: doc.manifest?.vintage ?? `fixture_${doc.id}`,
-        published_at: doc.manifest?.published_at ?? new Date(0).toISOString(),
-        watermarks,
-      }),
-    );
-    if (!manifest) continue;
+    const manifest: Publication = {
+      vintage: doc.manifest?.vintage ?? `fixture_${doc.id}`,
+      published_at: doc.manifest?.published_at ?? new Date(0).toISOString(),
+      watermarks,
+    };
 
     const duck = await DuckDBInstance.create(":memory:");
     try {
@@ -349,17 +368,7 @@ async function verifyFixtures(
           const viewer: ViewerContext = c.viewer
             ? {
                 viewer_id: `fixture_${c.id}`,
-                org_clauses: c.viewer.authorized_orgs.includes("*")
-                  ? []
-                  : [
-                      {
-                        orgs: c.viewer.authorized_orgs,
-                        dept_ids: c.viewer.authorized_dept_ids,
-                        ...(c.viewer.authorized_dept_paths && {
-                          dept_paths: c.viewer.authorized_dept_paths,
-                        }),
-                      },
-                    ],
+                org_clauses: c.viewer.org_clauses,
                 capabilities: {
                   pii_drilldown: c.viewer.pii_drilldown,
                   sensitivities: c.viewer.sensitivities,

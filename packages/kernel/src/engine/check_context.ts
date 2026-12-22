@@ -1,4 +1,4 @@
-import type { Catalog, PublicationManifest, SourceSpec } from "./catalog.ts";
+import type { Catalog, Publication, SourceSpec } from "./catalog.ts";
 import type { GraphNode, AnalysisUnit, UnitResolver } from "./ir.ts";
 import type { ParamDef } from "../protocol/schema_primitives.ts";
 import type { CallOrigin } from "./linker.ts";
@@ -8,9 +8,9 @@ import type { ClockPoint } from "./temporal.ts";
 import type { ClockSpec } from "../protocol/clock.ts";
 import type { OrgClause, RelationType, ViewerContext, SuppressionContract } from "./types.ts";
 import type { OutputColumn, KernelDiagnostic } from "../protocol/types.ts";
-/** A membership read and the source column a relation column is copied from unchanged. */
+/** The node right after which a condition on a column must hold, and the column's name there. */
 export interface ColumnOrigin {
-  read: string;
+  node: string;
   column: string;
 }
 
@@ -22,14 +22,13 @@ export interface PopulationCohort {
   /** Scans and survey summaries whose rows decide who is counted, as a union needs all of them. */
   reads: string[];
   /**
-   * Columns of the entity relation as it stood when it was aggregated into cohort cells. One
-   * without `lineage` is a derived or looked-up value, never a source column of that name.
+   * Every column of the current rows, including ones projected away, to each origin a condition on
+   * it must reach. An empty list is a derived, looked-up or discarded value: no condition can
+   * reach it, and it is never the source column of that name.
    */
-  columns: string[];
-  /** Column to every origin a condition on it must reach. */
   lineage: Record<string, ColumnOrigin[]>;
-  /** Some aggregation on the way produced a grand total rather than groups. */
-  total: boolean;
+  /** The same for the rows aggregated into the current cells, reachable unless a cell column hides it. */
+  folded: Record<string, ColumnOrigin[]>;
 }
 
 /** `scoped.clauses` keep only the grants the source can evaluate; a row must pass every clause. */
@@ -87,7 +86,7 @@ export interface CheckedGraph {
   unit: AnalysisUnit;
   catalog: Catalog;
   viewer: ViewerContext;
-  manifest: PublicationManifest;
+  manifest: Publication;
   nodes: CheckedNode[];
   output: CheckedNode;
   clock: { spec: ClockSpec; points: ClockPoint[]; vectorized: boolean; anchor_source?: string };
@@ -112,7 +111,7 @@ export interface CheckInput {
   registry: UnitResolver;
   viewer: ViewerContext;
   clock: ClockSpec;
-  manifest: PublicationManifest;
+  manifest: Publication;
   params?: Record<string, unknown>;
   /** Reject entity-layer outputs even without k-anonymity. */
   require_aggregated?: boolean;

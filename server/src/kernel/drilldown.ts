@@ -6,10 +6,10 @@ import {
   type CheckedNode,
   CLOCK_LABEL,
   coerceSafeScalar,
-  compileGraph,
+  compileDrilldown,
   type DrillLineage,
   type GovernancePolicy,
-  type PublicationManifest,
+  type Publication,
   quoteIdent,
   type Scalar,
   ScalarSchema,
@@ -51,7 +51,7 @@ interface DrilldownContext {
   viewer: ViewerContext;
   catalog: Catalog;
   policy: GovernancePolicy;
-  manifest: PublicationManifest;
+  manifest: Publication;
   registry: UnitResolver;
   instance: DuckDBInstance;
 }
@@ -158,32 +158,26 @@ async function inspectRunRecords(
     .map(([key, c]) => ({ key, title: c.title, scalar: c.scalar }));
   if (!columns.length) throw unavailable("没有当前账号可查看的明细字段");
 
-  const plan = compileGraph({ ...checked, output: pre }, randomBytes(32).toString("hex"));
-  const params: Scalar[] = [...plan.main.params];
+  const coordinates = Object.fromEntries(
+    [...outputToGroup].map(([k, preCol]) => {
+      const value = input.cell_coordinates[k] ?? null;
+      const wide = pre.type.columns[preCol]?.physical_type === "int64";
+      if (wide && typeof value === "number" && !Number.isSafeInteger(value))
+        throw kernelErrors.validation(`维度「${k}」的整数坐标超出 JavaScript 安全精度，拒绝下钻`);
+      return [preCol, value];
+    }),
+  );
+  const cellSql = compileDrilldown(
+    checked,
+    lineage,
+    { coordinates, ...(checked.clock.vectorized && { clock_label: input.clock_label }) },
+    randomBytes(32).toString("hex"),
+  );
+  const params: Scalar[] = [...cellSql.params];
   const bind = (value: Scalar) => {
     params.push(value);
     return `$${params.length}`;
   };
-  const scalars = new Map(Object.entries(pre.type.columns).map(([k, c]) => [k, c.scalar]));
-  const where = keys.map((k) => {
-    const preCol = outputToGroup.get(k)!;
-    const value = Object.hasOwn(input.cell_coordinates, k)
-      ? (input.cell_coordinates[k] ?? null)
-      : null;
-    if (
-      Object.hasOwn(pre.type.columns, preCol) &&
-      pre.type.columns[preCol]!.physical_type === "int64" &&
-      typeof value === "number" &&
-      !Number.isSafeInteger(value)
-    )
-      throw kernelErrors.validation(`维度「${k}」的整数坐标超出 JavaScript 安全精度，拒绝下钻`);
-    const column = `d.${quoteIdent(preCol)}`;
-    if (value === null) return `${column} IS NULL`;
-    const temporal = scalars.get(preCol) === "date" || scalars.get(preCol) === "timestamp";
-    return `${temporal ? `CAST(${column} AS VARCHAR)` : column} = ${bind(value)}`;
-  });
-  if (lineage.pre_clocked && checked.clock.vectorized && input.clock_label !== undefined)
-    where.push(`d.${quoteIdent(CLOCK_LABEL)} = ${bind(input.clock_label)}`);
   if (input.sort_by && !readable.has(input.sort_by)) throw kernelErrors.validation("排序列不可读");
   if (input.sort_dir && !input.sort_by) throw kernelErrors.validation("请指定排序列");
   let searchClause = "";
@@ -196,7 +190,6 @@ async function inspectRunRecords(
         .join(" OR ") +
       ")";
   }
-  const cellFrom = `FROM (${plan.main.sql}) AS d${where.length ? ` WHERE ${where.join(" AND ")}` : ""}`;
   const projection = columns.map((c) => `d.${quoteIdent(c.key)}`).join(", ");
   const order = [
     ...(input.sort_by
@@ -204,7 +197,6 @@ async function inspectRunRecords(
       : []),
     ...columns.map((c) => `d.${quoteIdent(c.key)} ASC NULLS LAST`),
   ].join(",");
-  const guard = lineage.k_guard;
   const conn = await ctx.instance.connect();
   const interrupt = () => conn.interrupt();
   let total: number;
@@ -219,18 +211,15 @@ async function inspectRunRecords(
     if (mismatches.length)
       throw kernelErrors.forbidden("数据表物理存储类型与目录声明不一致，拒绝下钻", mismatches);
     const page = await conn.runAndReadAll(
-      `WITH cell_rows AS MATERIALIZED (SELECT d.* ${cellFrom}),
- cell_stats AS (${guard ? `SELECT count(DISTINCT ${quoteIdent(guard.key)}) AS support FROM cell_rows` : "SELECT 0 AS support"}),
- matched AS (SELECT d.* FROM cell_rows d${searchClause}),
- stats AS (SELECT (SELECT support FROM cell_stats) AS support, count(*) AS total FROM matched),
+      `${cellSql.sql}, matched AS (SELECT d.* FROM cell_rows d${searchClause}),
+ stats AS (SELECT (SELECT suppressed FROM cell_gate) AS suppressed, count(*) AS total FROM matched),
  page AS (SELECT ${projection},row_number() OVER(ORDER BY ${order}) AS __pa_position FROM matched d ORDER BY __pa_position LIMIT ${input.limit} OFFSET ${input.offset})
- SELECT stats.total AS __pa_total,stats.support AS __pa_support,page.* FROM stats LEFT JOIN page ON true ORDER BY page.__pa_position`,
+ SELECT stats.total AS __pa_total,stats.suppressed AS __pa_suppressed,page.* FROM stats LEFT JOIN page ON true ORDER BY page.__pa_position`,
       params,
     );
     const result = page.getRowObjectsJson();
     total = Number(coerceSafeScalar(result[0]?.__pa_total, "number") ?? 0);
-    if (guard && Number(result[0]?.__pa_support) < guard.k)
-      throw unavailable("该单元格低于隐私保护阈值，已隐藏");
+    if (result[0]?.__pa_suppressed !== false) throw unavailable("该单元格低于隐私保护阈值，已隐藏");
     rows = result
       .filter((row) => row.__pa_position != null)
       .map((row) =>

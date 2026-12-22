@@ -13,6 +13,7 @@ import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import {
   CATALOG,
   PRINCIPALS,
+  seal,
   VINTAGE_1,
   VINTAGE_2,
   withKernel,
@@ -404,6 +405,7 @@ test("card actions preserve viewport org_filter and historical vintage on board 
       duck.closeSync();
     }
     await rename(`${staffV2}.next`, staffV2);
+    await seal(join(dir, "data", "versions", VINTAGE_2));
 
     const historicalRun = await boards.runTile(admin, {
       board_id: board.id,
@@ -634,6 +636,7 @@ test("tile drift compares pinned and latest runs and only the owner can upgrade 
       duck.closeSync();
     }
     await rename(`${staff}.next`, staff);
+    await seal(join(dir, "data", "versions", VINTAGE_2));
 
     const viewed = await boards.get(admin, board.id);
     assert.equal(viewed.has_drift, true);
@@ -873,6 +876,7 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
       duck.closeSync();
     }
     await rename(`${staffV2}.next`, staffV2);
+    await seal(join(dir, "data", "versions", VINTAGE_2));
 
     // 1. Live logic (package v2, absent from VINTAGE_SNAP/package) executes against historical VINTAGE_SNAP!
     const hybrid = await service.queries.runArtifactCard(admin, {
@@ -1051,6 +1055,7 @@ test("P0-B: historical replay checks org ownership against the historical public
         );
         await rename(`${parquet}.next`, parquet);
       }
+      await seal(join(dir, "data", "versions", VINTAGE_2));
     } finally {
       conn.closeSync();
       duck.closeSync();

@@ -18,6 +18,7 @@ import {
   type TimeExpr,
 } from "./temporal.ts";
 import type { TimeUnit } from "../protocol/schema_primitives.ts";
+import { own, type TimeGrain } from "../protocol/types.ts";
 
 export const UNIT_TEXT: Record<TimeUnit, string> = { day: "天", month: "个月", year: "年" };
 
@@ -121,11 +122,39 @@ export function expertVoice(names: Names = RAW_NAMES): Voice {
 }
 const EXPERT = expertVoice();
 
-const PERIOD_EDGE_TEXT: Record<PeriodGrain, { start: string; end: string }> = {
-  week: { start: "周周一", end: "周周日" },
-  month: { start: "月初", end: "月末" },
-  quarter: { start: "季初", end: "季末" },
-  year: { start: "年初", end: "年末" },
+/** Names of a period's edges, of its record at the clock, of its days up to the clock, and of it all. */
+const PERIOD_TEXT: Record<
+  PeriodGrain,
+  { start: string; end: string; observed: string; to_date: string; whole: string }
+> = {
+  week: {
+    start: "周周一",
+    end: "周周日",
+    observed: "观察当周",
+    to_date: "观察当周",
+    whole: "当周",
+  },
+  month: {
+    start: "月初",
+    end: "月末",
+    observed: "观察月末",
+    to_date: "观察当月",
+    whole: "当月",
+  },
+  quarter: {
+    start: "季初",
+    end: "季末",
+    observed: "观察季度",
+    to_date: "季初至今",
+    whole: "当季",
+  },
+  year: {
+    start: "年初",
+    end: "年末",
+    observed: "观察年度",
+    to_date: "年初至今",
+    whole: "全年",
+  },
 };
 
 function shiftText(base: string, amount: number, unit: TimeUnit): string {
@@ -136,7 +165,7 @@ function shiftText(base: string, amount: number, unit: TimeUnit): string {
 export function renderTime(t: TimeExpr, v: Voice = EXPERT): string {
   if (isPeriodEdge(t)) {
     const { edge, grain } = periodEdge(t.kind);
-    return `${renderTime(t.of, v)}${v.edgeLead(grain)}${PERIOD_EDGE_TEXT[grain][edge]}`;
+    return `${renderTime(t.of, v)}${v.edgeLead(grain)}${PERIOD_TEXT[grain][edge]}`;
   }
   switch (t.kind) {
     case "clock":
@@ -156,18 +185,29 @@ export function renderTime(t: TimeExpr, v: Voice = EXPERT): string {
   }
 }
 
-/** The expert reading of a time binding: which period of the source a step takes. */
-export function renderBinding(b: TimeBinding, v: Voice = EXPERT): string {
+/** The span a binding reads of a source whose own period is `grain`. */
+export function renderBinding(b: TimeBinding, v: Voice = EXPERT, grain?: TimeGrain): string {
   const time = (t: TimeExpr) => renderTime(t, v);
   switch (b.mode) {
-    case "at":
-      return `取${time(b.point)}当期`;
-    case "during":
-      return `取${time(b.from)}至${time(b.to)}期间`;
+    case "at": {
+      const period = b.point.kind === "clock" && grain && own(PERIOD_TEXT, grain);
+      return period ? period.observed : `${time(b.point)}当期`;
+    }
+    case "during": {
+      const { from, to } = b;
+      if (isPeriodEdge(from) && periodEdge(from.kind).edge === "start") {
+        const period = periodEdge(from.kind).grain;
+        if (from.of.kind === "clock" && to.kind === "clock") return PERIOD_TEXT[period].to_date;
+        const closes = isPeriodEdge(to) && to.kind === `end_of_${period}`;
+        if (closes && JSON.stringify(from.of) === JSON.stringify(to.of))
+          return `${time(from.of)}${PERIOD_TEXT[period].whole}`;
+      }
+      return `${time(from)}至${time(to)}`;
+    }
     case "latest_on_or_before":
-      return `取不晚于${time(b.point)}的最近一期`;
+      return `截至${time(b.point)}最新一期`;
     case "all_history":
-      return "取全部历史";
+      return "全历史";
   }
 }
 

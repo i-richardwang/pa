@@ -1,5 +1,6 @@
 import {
   isRecord,
+  ISO_DATE_RE,
   isValidIsoDate,
   TrustBadgeSchema,
   type TrustBadge,
@@ -41,7 +42,6 @@ import {
   type Scalar,
   type ScalarType,
 } from "../protocol/types.ts";
-import type { PhysicalScalarType } from "./types.ts";
 
 export type BinaryOp =
   | "+"
@@ -143,6 +143,34 @@ export interface OrgAttribution {
   org_column?: string;
   context_label?: string;
 }
+/** Exact storage type of a column, verified against the live relation's schema. */
+export type PhysicalScalarType =
+  | "utf8"
+  | "boolean"
+  | "date"
+  | "timestamp"
+  | "timestamptz"
+  | "int32"
+  | "int64"
+  | "float32"
+  | "float64"
+  | "decimal";
+export const PHYSICAL_SCALAR: Readonly<Record<PhysicalScalarType, ScalarType>> = {
+  utf8: "string",
+  boolean: "boolean",
+  date: "date",
+  timestamp: "timestamp",
+  timestamptz: "timestamp",
+  int32: "number",
+  int64: "number",
+  float32: "number",
+  float64: "number",
+  decimal: "number",
+};
+/** Storage type a scalar uniquely determines; multi-representation scalars (`number`, `timestamp`) stay `undefined` (fail-closed). */
+export const defaultPhysicalType = (scalar: ScalarType): PhysicalScalarType | undefined =>
+  scalar === "string" ? "utf8" : scalar === "boolean" || scalar === "date" ? scalar : undefined;
+
 export interface ColumnSpec {
   hidden?: boolean;
   groupable?: boolean;
@@ -858,6 +886,16 @@ export type ExprType = ScalarType | "null";
 export function sameFamily(a: ExprType, b: ExprType): boolean {
   if (a === "null" || b === "null" || a === b) return true;
   return isDate(a) && isDate(b);
+}
+
+/**
+ * A literal as its text reads: a calendar day is a date and a day with a time a timestamp, unless
+ * it is compared with a `string` value.
+ */
+export function literal(value: Scalar, against?: ScalarType): Extract<Expr, { kind: "lit" }> {
+  if (typeof value !== "string" || !isValidIsoDate(value)) return { kind: "lit", value };
+  const scalar = ISO_DATE_RE.test(value) ? "date" : "timestamp";
+  return { kind: "lit", value, scalar: against === "string" ? against : scalar };
 }
 
 /** String literal formatted as a valid calendar ISO date/timestamp; string columns never qualify. */

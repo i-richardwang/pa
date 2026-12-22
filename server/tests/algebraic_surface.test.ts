@@ -1168,7 +1168,7 @@ test("clock structure and period alignment apply to peer, stored run and drift c
       for (const [a, b, reason] of [
         [single, current, /单期 vs 多期/],
         [current, single, /单期 vs 多期/],
-        [current, series(["2026-08"]), /无交集且期数不同/],
+        [current, series(["2026-08"]), /2 期 vs 1 期/],
       ] as const) {
         const invalid = alignComparison(a, b, options);
         assert.equal(invalid.comparable, false);

@@ -47,27 +47,62 @@ export const ClockPointSchema = z.union([
   z.string().regex(ISO_YEAR_RE),
 ]);
 
-export const ClockSpecSchema: z.ZodType<ClockSpec> = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("point"), at: ClockPointSchema }),
-  z.strictObject({ kind: z.literal("latest") }),
-  z.strictObject({ kind: z.literal("series"), points: z.array(ClockPointSchema).min(1) }),
-  z.strictObject({
+const monthEnd = (year: string, month: number) =>
+  new Date(Date.UTC(Number(year), month, 0)).toISOString().slice(0, 10);
+
+/** Last day a clock point covers; the point observes its whole period from there. */
+export function pointToDate(value: string | number): string {
+  const point = String(value);
+  if (ISO_YEAR_RE.test(point)) return `${point}-12-31`;
+  const quarter = ISO_QUARTER_RE.exec(point);
+  if (quarter) return monthEnd(quarter[1]!, Number(quarter[2]) * 3);
+  if (ISO_MONTH_RE.test(point)) return monthEnd(point.slice(0, 4), Number(point.slice(5)));
+  return point;
+}
+
+/** First day a clock point covers. */
+export function pointToStartDate(value: string | number): string {
+  const point = String(value);
+  if (ISO_YEAR_RE.test(point)) return `${point}-01-01`;
+  const quarter = ISO_QUARTER_RE.exec(point);
+  if (quarter) return `${quarter[1]}-${String(Number(quarter[2]) * 3 - 2).padStart(2, "0")}-01`;
+  return ISO_MONTH_RE.test(point) ? `${point}-01` : point;
+}
+
+const ClockRangeSchema = z
+  .strictObject({
     kind: z.literal("range"),
     from: ClockPointSchema,
     to: ClockPointSchema,
     grain: z.enum(["week", "month", "quarter", "year"]),
-  }),
+  })
+  .superRefine(({ from, to, grain }, ctx) => {
+    const issue = (message: string) => ctx.addIssue({ code: "custom", message });
+    if (pointToStartDate(from) > pointToDate(to)) issue("观察时钟范围起点晚于终点");
+    if (grain === "week" && !(ISO_DATE_RE.test(from) && ISO_DATE_RE.test(to)))
+      issue("按周观察时钟范围须使用精确日期 YYYY-MM-DD");
+  });
+
+export const ClockSpecSchema: z.ZodType<ClockSpec> = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("point"), at: ClockPointSchema }),
+  z.strictObject({ kind: z.literal("latest") }),
+  z.strictObject({ kind: z.literal("series"), points: z.array(ClockPointSchema).min(1) }),
+  ClockRangeSchema,
 ]);
 
-export function clockError(message: string): KernelError {
-  return new KernelError([
-    diagnostic(
-      "CLOCK_INVALID",
-      "",
-      message,
-      "请使用 YYYY、YYYY-Q1 至 YYYY-Q4、YYYY-MM 或 YYYY-MM-DD 时点，且范围起点不晚于终点",
-    ),
-  ]);
+export function clockError(
+  message: string,
+  suggestion = "请使用 YYYY、YYYY-Q1 至 YYYY-Q4、YYYY-MM 或 YYYY-MM-DD 时点，且范围起点不晚于终点",
+): KernelError {
+  return new KernelError([diagnostic("CLOCK_INVALID", "", message, suggestion)]);
+}
+
+/** Parses a clock, reporting any violation as one `CLOCK_INVALID`. */
+export function parseClockSpec(raw: unknown): ClockSpec {
+  const parsed = ClockSpecSchema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  const rule = parsed.error.issues.find((issue) => issue.code === "custom");
+  throw clockError(rule?.message ?? "观察时钟定义不合法");
 }
 
 export function parseClockShorthand(raw: unknown): ParsedClockShorthand {
@@ -86,11 +121,8 @@ export function parseClockShorthand(raw: unknown): ParsedClockShorthand {
       const [from, to, extra] = text.split("..");
       if (!from || !to || extra !== undefined || !ISO_MONTH_RE.test(from) || !ISO_MONTH_RE.test(to))
         throw clockError("观察月份范围须使用 YYYY-MM..YYYY-MM");
-      if (from > to) throw clockError("观察时钟范围起点晚于终点");
       spec = { kind: "range", from, to, grain: "month" };
     } else spec = text === "latest" ? { kind: "latest" } : { kind: "point", at: text };
   } else if (Array.isArray(raw)) spec = { kind: "series", points: raw };
-  const parsed = ClockSpecSchema.safeParse(spec);
-  if (!parsed.success) throw clockError("观察时钟定义不合法");
-  return { kind: "clock", clock: parsed.data };
+  return { kind: "clock", clock: parseClockSpec(spec) };
 }

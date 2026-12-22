@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { CalendarGrainSchema, TimeUnitSchema } from "../src/protocol/schema_primitives.ts";
-import { compileHybridUnit } from "../src/engine/hybrid.ts";
+import { compileHybridUnit, formatHybridUnit } from "../src/engine/hybrid.ts";
+import type { ClockSpec } from "../src/protocol/clock.ts";
 import { composeView } from "../src/engine/view.ts";
 import { defineCatalog, isPersonIdentity } from "../src/engine/catalog.ts";
 import { executeUnit, stampPhysicalTypes, verifyInvariants } from "../src/engine/executor.ts";
@@ -12,6 +13,8 @@ import {
   type ViewFilter,
 } from "../src/protocol/view_filter.ts";
 import { UnitRegistry } from "../src/engine/lifecycle.ts";
+import { originsOf } from "../src/engine/population.ts";
+import { typeCheck } from "../src/engine/type_checker.ts";
 import type { AnalysisUnit } from "../src/engine/ir.ts";
 import { VIEWERS } from "./fixture.ts";
 
@@ -25,6 +28,12 @@ try {
  CREATE TABLE history AS SELECT * FROM (VALUES ('p1','A','专家',4),('p3','B','高级',3)) t(person,org,band,score) CROSS JOIN (SELECT DATE '2026-09-01' AS dt);
  CREATE TABLE survival AS SELECT person, dt, band FROM history;
  CREATE TABLE survey AS SELECT 'A' org, i::VARCHAR AS response, DATE '2026-09-01' dt FROM range(6) r(i);
+ CREATE TABLE rehires AS SELECT * FROM (VALUES
+  ('r1','A','初级',1,DATE '2025-01-01'),('r1','B','高级',2,DATE '2025-10-01'),('r2','A','初级',3,DATE '2025-03-01')
+ ) t(person,org,band,score,dt);
+ CREATE TABLE ladder AS SELECT * FROM (VALUES
+  ('l1','A','专家'),('l2','A','中级'),('l3','A','初级'),('l4','B','管理'),('l5','B','顾问'),('l6','B',NULL),('l7','C','高级')
+ ) t(person,org,band) CROSS JOIN (SELECT DATE '2026-08-01' AS dt, NULL::INTEGER AS score, '2026-08-01' AS batch);
  CREATE TABLE quota AS SELECT * FROM (VALUES ('A',5),('B',4)) t(org,planned) CROSS JOIN (SELECT DATE '2026-09-01' AS dt);`);
 } finally {
   conn.closeSync();
@@ -50,6 +59,25 @@ const entity = {
 const catalog = defineCatalog({
   sources: {
     hires: { ...entity, id: "hires", title: "入职记录", role: "entity_event", table_ref: "hires" },
+    rehires: {
+      ...entity,
+      id: "rehires",
+      title: "再入职记录",
+      role: "entity_event",
+      table_ref: "rehires",
+    },
+    ladder: {
+      ...entity,
+      id: "ladder",
+      title: "职级花名册",
+      role: "entity_event",
+      table_ref: "ladder",
+      columns: {
+        ...entity.columns,
+        band: { ...entity.columns.band, ordered_values: ["初级", "中级", "高级", "专家", "管理"] },
+        batch: { scalar: "string", title: "批次" },
+      },
+    },
     history: {
       ...entity,
       id: "history",
@@ -111,6 +139,8 @@ const manifest = {
   watermarks: {
     survival: "2026-09",
     hires: "2025-09",
+    rehires: "2025-10",
+    ladder: "2026-08",
     history: "2026-09",
     survey: "2026-09",
     quota: "2026-09",
@@ -376,6 +406,177 @@ test("a lookup sharing its prefix with the population keeps reading unfiltered r
   );
 });
 
+const rehires = { id: "base", op: "scan", source: "rehires", time: "all_history" };
+const latest = {
+  id: "latest",
+  op: "dedupe",
+  from: "base",
+  by: ["person"],
+  order: ["dt desc"],
+  keep: "first",
+};
+const people = (r: Awaited<ReturnType<typeof filtered>>) => r.rows[0]?.n?.value ?? 0;
+
+test("a filter never reaches below the dedupe or window that decided the filtered value", async () => {
+  // r1 was 初级 in January and rehired as 高级 in October, so the January row must stay replaced.
+  const current = unit("current_band", [rehires, latest, { ...count, from: "latest" }]);
+  assert.equal(people(await filtered(current, band("初级"))), 1);
+  assert.equal(people(await filtered(current, band("高级"))), 1);
+  assert.equal(
+    people(await filtered(current, band("初级"), { column: "score", op: "eq", value: 1 })),
+    0,
+  );
+  // A partition column selects whole partitions, on either side of the dedupe.
+  const perOrg = unit("per_org", [
+    rehires,
+    { ...latest, by: ["person", "org"] },
+    { ...count, from: "latest" },
+  ]);
+  const org = (value: string): ViewFilter => ({ column: "org", op: "eq", value });
+  assert.equal(people(await filtered(perOrg, org("A"))), 2);
+  assert.equal(people(await filtered(current, org("A"))), 1);
+  // The rank of a row is settled among all rows of its partition before any is filtered out.
+  const ranked = unit("ranked", [
+    rehires,
+    {
+      id: "nth",
+      op: "window",
+      from: "base",
+      by: ["person"],
+      order: ["dt asc"],
+      functions: { stint: { fn: "row_number" } },
+    },
+    { id: "second", op: "filter", from: "nth", where: "stint = 2" },
+    { ...count, from: "second" },
+  ]);
+  assert.equal(people(await filtered(ranked, band("高级"))), 1);
+  assert.equal(people(await filtered(ranked, band("初级"))), 0);
+  // Projected away after the dedupe the column still anchors there; before it, nothing can filter.
+  const slim = { id: "slim", op: "select", cols: ["person", "dt"] };
+  const after = unit("slim_after", [
+    rehires,
+    latest,
+    { ...slim, from: "latest" },
+    { ...count, from: "slim" },
+  ]);
+  assert.equal(people(await filtered(after, band("初级"))), 1);
+  const before = unit("slim_before", [
+    rehires,
+    { ...slim, from: "base" },
+    { ...latest, from: "slim" },
+    { ...count, from: "latest" },
+  ]);
+  await assert.rejects(filtered(before, band("初级")), /REFERENCE_UNKNOWN.*band.*已被舍弃/);
+});
+
+test("populations sharing a read are each narrowed at their own anchor", async () => {
+  // Both counts read `base`; only one of them deduplicates it first.
+  const metric = unit("stints_per_person", [
+    rehires,
+    latest,
+    { ...count, id: "stints", measures: { stints: { op: "count" } } },
+    { ...count, id: "heads", from: "latest", measures: { heads: { op: "count" } } },
+    { id: "both", op: "left_join", left: "stints", right: "heads", on: [] },
+  ]);
+  const row = (await filtered(metric, band("初级"))).rows[0]!;
+  assert.deepEqual([row.stints?.value, row.heads?.value], [2, 1]);
+});
+
+test("a cohort column derived under a source column's name slices the output", async () => {
+  const tier = "CASE WHEN band = '高级' THEN '资深' ELSE '其他' END";
+  const relabelled = unit("relabelled", [
+    scan,
+    { ...count, by: ["org", "band"] },
+    { id: "tiers", op: "derive", from: "counts", cols: { tier: { expr: tier } } },
+    { id: "out", op: "select", from: "tiers", cols: ["org", "tier as band", "n"] },
+  ]);
+  const kept = await filtered(relabelled, band("资深"));
+  assert.deepEqual(
+    kept.rows.map((r) => [r.org?.value, r.band?.value, r.n?.value]),
+    [["A", "资深", 2]],
+  );
+  assert.match(kept.narrative.caliber.filters.join(), /结果后置切片/);
+  // The same holds for facts that are already aggregated when they are read.
+  const planned = unit("planned_by_size", [
+    { id: "plan", op: "scan", source: "quota", time: "at(clock)" },
+    {
+      id: "sized",
+      op: "derive",
+      from: "plan",
+      cols: { size: { expr: "CASE WHEN planned > 4 THEN '大' ELSE '小' END" } },
+    },
+    { id: "named", op: "select", from: "sized", cols: ["size as org", "planned"] },
+    {
+      id: "seats",
+      op: "aggregate",
+      from: "named",
+      by: ["org"],
+      measures: { seats: { op: "sum", column: "planned" } },
+    },
+  ]);
+  const large = await filtered(planned, { column: "org", op: "eq", value: "大" });
+  assert.deepEqual(
+    large.rows.map((r) => r.seats?.value),
+    [5],
+  );
+});
+
+test("a share keeps its denominator when the output is sliced", async () => {
+  const byBand = { ...count, by: ["org", "band"] };
+  const windowed = unit("share_of_all", [
+    scan,
+    byBand,
+    {
+      id: "totals",
+      op: "window",
+      from: "counts",
+      by: [],
+      order: [],
+      functions: { total: { fn: "sum", column: "n" } },
+    },
+    { id: "out", op: "derive", from: "totals", cols: { share: { expr: "n / total" } } },
+  ]);
+  const joined = unit("share_of_org", [
+    scan,
+    byBand,
+    { ...count, id: "orgs", by: ["org"], measures: { total: { op: "count" } } },
+    { id: "pair", op: "left_join", left: "counts", right: "orgs", on: ["org"] },
+    { id: "out", op: "derive", from: "pair", cols: { share: { expr: "n / total" } } },
+  ]);
+  const share = async (m: AnalysisUnit, f: ViewFilter) =>
+    (await filtered(m, f)).rows.map((r) => r.share?.value);
+  assert.deepEqual(await share(windowed, band("初级")), [0.25]);
+  assert.deepEqual(await share(joined, band("初级")), [0.5]);
+  // Narrowing the people behind both sides is still a population filter.
+  assert.deepEqual(await share(joined, { column: "score", op: "eq", value: 1 }), [1]);
+});
+
+test("an inner join counts through the reads of both sides", () => {
+  const checked = typeCheck({
+    ...ctx,
+    unit: unit("inner_reads", [
+      scan,
+      snap,
+      {
+        id: "paired",
+        op: "inner_join",
+        left: "base",
+        right: "snap",
+        on: ["person"],
+        org_attribution: "left",
+        right_prefix: "after_",
+      },
+      { ...count, from: "paired" },
+    ]),
+  });
+  if (!checked.ok) assert.fail(JSON.stringify(checked.diagnostics));
+  const [population, ...others] = checked.checked.output.population;
+  assert.deepEqual(others, []);
+  assert.deepEqual(population?.reads, ["base", "snap"]);
+  assert.deepEqual(originsOf(population!, "band"), [{ node: "base", column: "band" }]);
+  assert.deepEqual(originsOf(population!, "after_band"), [{ node: "snap", column: "band" }]);
+});
+
 test("survival lookup and window descriptions retain lineage, partition and order", async () => {
   const metric = unit("follow_up", [
     scan,
@@ -432,6 +633,121 @@ test("comparison, membership and null filters execute with SQL null semantics", 
   }
 });
 
+test("a filter value is read as a day beside a date and as text beside text", async () => {
+  const metric = unit("roster", [
+    { ...scan, source: "ladder" },
+    { ...count, by: ["org"] },
+  ]);
+  const day = "2026-08-01";
+  const cases: [ViewFilter, number][] = [
+    [{ column: "dt", op: "eq", value: day }, 3],
+    [{ column: "dt", op: "in", values: [day, "2026-07-01"] }, 3],
+    [{ column: "dt", op: "not_in", values: [day] }, 0],
+    [{ column: "dt", op: "gte", value: `${day} 08:00:00` }, 0],
+    [{ column: "batch", op: "eq", value: day }, 3],
+    [{ column: "batch", op: "in", values: [day] }, 3],
+  ];
+  for (const [f, n] of cases) {
+    const view = composeView({
+      ...ctx,
+      view: {
+        id: "report",
+        title: "报告",
+        space: "personal",
+        metrics: [{ unit_id: metric.id }],
+        filters: [f],
+      },
+    });
+    // The published text of the composed unit means the same as the unit that ran.
+    for (const u of [view.unit, compileHybridUnit(formatHybridUnit(view.unit))]) {
+      const res = await executeUnit({ ...ctx, ...view, unit: u });
+      if (!res.ok) assert.fail(JSON.stringify(res.diagnostics));
+      assert.equal(res.result.rows.length, n, JSON.stringify(f));
+    }
+  }
+});
+
+test("declared values order every sort, ranking and dedupe; others follow and NULL is last", async () => {
+  const roster = { ...scan, source: "ladder" };
+  const byBand = { ...count, by: ["band"] };
+  const run = async (steps: unknown[], at: ClockSpec = clock) => {
+    const metric = compileHybridUnit({ id: "ordering", steps });
+    const res = await executeUnit({ ...ctx, clock: at, unit: metric });
+    if (!res.ok) assert.fail(JSON.stringify(res.diagnostics));
+    return res.result.rows;
+  };
+  const bands = async (steps: unknown[]) => (await run(steps)).map((r) => r.band?.value);
+  const sorted = (order: string, limit?: number) => ({
+    id: "sorted",
+    op: "sort_limit",
+    from: "counts",
+    order: [order],
+    ...(limit && { limit }),
+  });
+  const rising = ["初级", "中级", "高级", "专家", "管理"];
+  assert.deepEqual(await bands([roster, byBand]), [...rising, "顾问", null]);
+  assert.deepEqual(await bands([roster, byBand, sorted("band desc")]), [
+    ...rising.toReversed(),
+    "顾问",
+    null,
+  ]);
+  assert.deepEqual(await bands([roster, byBand, sorted("band desc", 2)]), ["管理", "专家"]);
+  const top = (keep: string, order: string) => [
+    roster,
+    { id: "top", op: "dedupe", from: "base", by: ["org"], order: [order], keep },
+    { ...byBand, from: "top" },
+  ];
+  for (const steps of [top("first", "band desc"), top("last", "band asc")])
+    assert.deepEqual(await bands(steps), ["高级", "专家", "管理"]);
+  const ranked = await run([
+    roster,
+    byBand,
+    {
+      id: "ranked",
+      op: "window",
+      from: "counts",
+      by: [],
+      order: ["band asc"],
+      functions: { nth: { fn: "row_number" }, first: { fn: "first_value", column: "band" } },
+    },
+  ]);
+  assert.deepEqual(
+    ranked.map((r) => [r.nth?.value, r.first?.value]),
+    [1, 2, 3, 4, 5, 6, 7].map((nth) => [nth, "初级"]),
+  );
+});
+
+test("a sort on the observation point is the published order", async () => {
+  const metric = (order: string[]) =>
+    compileHybridUnit({
+      id: "clock_order",
+      steps: [
+        { ...scan, source: "ladder", time: "during(start_of_year(clock), clock)" },
+        { ...count, by: ["org"] },
+        { id: "sorted", op: "sort_limit", from: "counts", order },
+        { id: "out", op: "select", from: "sorted", cols: ["org as unit", "n"] },
+      ],
+    });
+  const rows = async (order: string[]) => {
+    const series: ClockSpec = { kind: "series", points: ["2026-08", "2026-09"] };
+    const res = await executeUnit({ ...ctx, clock: series, unit: metric(order) });
+    if (!res.ok) assert.fail(JSON.stringify(res.diagnostics));
+    return res.result.rows.map(
+      (r) => `${String(r.__clock_label?.value).slice(-1)}${r.unit?.value}`,
+    );
+  };
+  assert.deepEqual(await rows(["org desc"]), ["8C", "8B", "8A", "9C", "9B", "9A"]);
+  assert.deepEqual(await rows(["__clock_label desc", "org asc"]), [
+    ...["9A", "9B", "9C"],
+    ...["8A", "8B", "8C"],
+  ]);
+  assert.deepEqual(await rows(["org asc", "__clock_label desc"]), [
+    ...["9A", "8A"],
+    ...["9B", "8B"],
+    ...["9C", "8C"],
+  ]);
+});
+
 test("equality and membership filters reject null and point to the null operators", () => {
   for (const bad of [
     { op: "eq", value: null },
@@ -469,7 +785,7 @@ test("wave clocks match the published month and strict surveys only accept safe 
   );
 });
 
-test("renamed output dimensions are sliced after aggregation and titled local measures expand", async () => {
+test("a renamed output dimension still filters its source column and titled local measures expand", async () => {
   const metric = unit("sliced", [
     scan,
     {
@@ -491,7 +807,7 @@ test("renamed output dimensions are sliced after aggregation and titled local me
   const r = await filtered(metric, { column: "category", op: "eq", value: "B" });
   assert.equal(r.rows.length, 1);
   assert.equal(r.rows[0]?.coverage?.value, 0.5);
-  assert.match(r.narrative.caliber.filters.join(), /结果后置切片/);
+  assert.match(r.narrative.caliber.filters.join(), /人群前置筛选/);
   assert.match(r.narrative.caliber.metrics[0]!.formula, /得分.*非空计数.*÷.*记录数/);
 });
 

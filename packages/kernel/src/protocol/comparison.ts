@@ -77,12 +77,10 @@ export function alignComparison(
     const label = (q?: QuantityKind) => (q ? QUANTITY_LABEL[q] : "未标注");
     note = `两侧指标量纲不同（${label(conflict.m.quantity)} vs ${label(conflict.other.quantity)}），不能直接相减对比`;
   } else if (hasClock(current)) {
-    const points = new Set(reference.meta.clock_points);
-    if (!current.meta.clock_points.some((label) => points.has(label))) {
-      if (current.meta.clock_points.length !== reference.meta.clock_points.length)
-        note = "两侧观察时点无交集且期数不同，无法逐期对齐对比";
-      else alignClockByIndex = true;
-    }
+    const [points, base] = [current.meta.clock_points, reference.meta.clock_points];
+    alignClockByIndex ||= !points.some((label) => base.includes(label));
+    if (alignClockByIndex && points.length !== base.length)
+      note = `两侧观察期数不同（${points.length} 期 vs ${base.length} 期），无法按次序逐期对齐对比`;
   }
   let suppressed_delta_count = 0;
   function compare(row: KernelRow, base: KernelRow, key_values: Record<string, Scalar>) {

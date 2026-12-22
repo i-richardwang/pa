@@ -20,20 +20,19 @@ import {
   renameNodeRefs,
 } from "./ir.ts";
 import type { OrderSpec, ParamDef } from "../protocol/schema_primitives.ts";
-import { ISO_DATE_RE } from "../protocol/schema_primitives.ts";
+import { pointToDate, pointToStartDate } from "../protocol/clock.ts";
 import type { SuppressionCondition } from "./suppression.ts";
 import {
   isPeriodEdge,
+  namesDay,
   paramValueToDate,
   periodEdge,
-  pointToDate,
-  pointToStartDate,
   type HorizonGuard,
   type TimeBinding,
   type TimeExpr,
 } from "./temporal.ts";
 import type { TimeUnit } from "../protocol/schema_primitives.ts";
-import { CLOCK_LABEL, CLOCK_POINT } from "./expr_check.ts";
+import { CLOCK_LABEL, CLOCK_POINT, isClock } from "./expr_check.ts";
 import type { CheckedGraph, CheckedNode, ScanPlan } from "./check_context.ts";
 import {
   type TimeGrain,
@@ -42,7 +41,7 @@ import {
   type Scalar,
   type ScalarType,
 } from "../protocol/types.ts";
-import type { RelationType } from "./types.ts";
+import type { ColumnType, DrillLineage, RelationType } from "./types.ts";
 
 /** A wave is an irregular observation identified by its own day, like a `day` period. */
 export function truncatePeriodSql(grain: TimeGrain, sql: string): string {
@@ -59,9 +58,27 @@ export function periodEndSql(grain: TimeGrain, sql: string): string {
     : `CAST(${start} + INTERVAL 1 ${grain} - INTERVAL 1 DAY AS DATE)`;
 }
 
+const OPPOSITE = { asc: "desc", desc: "asc" } as const;
+
+/**
+ * One sort key. A column with declared values follows their order, with any other value after them;
+ * NULL is last in both directions.
+ */
+function orderColumnSql(
+  col: string,
+  type: ColumnType | undefined,
+  direction: OrderSpec["direction"],
+  bind: (value: string) => string,
+): string {
+  const by = `${direction === "asc" ? "ASC" : "DESC"} NULLS LAST`;
+  if (!type?.ordered_values?.length) return `${col} ${by}`;
+  const ranks = type.ordered_values.map((v, i) => `WHEN ${bind(v)} THEN ${i}`).join(" ");
+  return `CASE ${col} ${ranks} END ${by}, ${col} ${by}`;
+}
+
 const MATURITY_COLUMN = "__is_mature";
 const CLOCK_CTE = "__clock_points";
-const CLOCK_EXACT = "__clock_exact";
+const CLOCK_START = "__clock_start";
 
 export interface CompiledStatement {
   sql: string;
@@ -157,8 +174,8 @@ class LocalBuilder {
 interface ExprScope {
   col: (name: string) => string;
   clock?: string;
-  /** SQL boolean: the clock point was given as an exact day rather than a month or coarser. */
-  clockExact?: string;
+  /** First day of the period the clock point names; equals `clock` for a day-precise point. */
+  clockStart?: string;
   scalars: (name: string) => ScalarType | undefined;
 }
 
@@ -189,10 +206,6 @@ class GraphCompiler {
     this.b = outer;
     this.defs = new Map(g.param_defs.map((d) => [d.name, d]));
     this.byId = new Map(g.nodes.map((n) => [n.node.id, n]));
-  }
-
-  bindValue(value: Scalar): string {
-    return this.b.bind(value);
   }
 
   private paramSql(name: string, asTime: boolean, bound: "start" | "end" = "end"): string {
@@ -233,29 +246,22 @@ class GraphCompiler {
   }
 
   /**
-   * Edge of the days a point denotes on a wave source: a day-precise point is that day, while a
-   * month or coarser point (a `2026-03` clock, month literal or month parameter) is its calendar
-   * month. Precision follows the innermost anchor, so a shifted month clock stays a month.
+   * First or last day `t` names, against which irregular waves are matched: a month, quarter or
+   * year is all of its days. A shifted period stays a whole period, so its end is the day before
+   * the shifted next period rather than its own last day clamped to a shorter month.
    */
-  private waveEdge(
-    t: TimeExpr,
-    s: ExprScope,
-    edge: "start" | "end",
-    resolve: "start" | "end",
-  ): string {
-    let anchor = t;
-    while ("of" in anchor) anchor = anchor.of;
-    const point = this.time(t, s, resolve);
-    const exact =
-      anchor.kind === "clock"
-        ? s.clockExact
-        : anchor.kind === "param_ref"
-          ? String(this.defs.get(anchor.param)?.type === "date")
-          : String(anchor.kind === "literal_date");
-    if (exact === "true") return point;
-    const month =
-      edge === "start" ? `CAST(date_trunc('month', ${point}) AS DATE)` : `last_day(${point})`;
-    return exact === "false" ? month : `CASE WHEN ${exact} THEN ${point} ELSE ${month} END`;
+  private dayEdge(t: TimeExpr, s: ExprScope, edge: "start" | "end"): string {
+    if (t.kind === "clock" && edge === "start") return s.clockStart!;
+    if (t.kind !== "shift") return this.time(t, s, edge);
+    const moved = (sql: string) => `CAST(${sql} + ${UNIT_FN[t.unit]}(${t.amount}) AS DATE)`;
+    const day =
+      edge === "start" || namesDay(t.of, (param) => this.defs.get(param)?.type === "date");
+    if (day === true) return moved(this.dayEdge(t.of, s, edge));
+    const next = moved(`CAST(${this.dayEdge(t.of, s, "end")} + INTERVAL 1 DAY AS DATE)`);
+    const period = `CAST(${next} - INTERVAL 1 DAY AS DATE)`;
+    if (day === false) return period;
+    const clamped = moved(this.dayEdge(t.of, s, "end"));
+    return `CASE WHEN ${s.clockStart} = ${s.clock} THEN ${clamped} ELSE ${period} END`;
   }
 
   expr(e: Expr, s: ExprScope): string {
@@ -342,12 +348,12 @@ class GraphCompiler {
     return `(SELECT cp.${quoteIdent(CLOCK_POINT)}, cp.${quoteIdent(CLOCK_LABEL)}, x.* FROM ${quoteIdent(inputId)} AS x CROSS JOIN ${CLOCK_CTE} AS cp) AS i`;
   }
 
-  private order(order: OrderSpec[], alias: string, reverse = false): string {
+  order(order: OrderSpec[], rel: RelationType, alias: string): string {
+    const bind = (value: string) => this.b.bind(value);
     return order
-      .map((o) => {
-        const asc = o.direction === "asc" ? !reverse : reverse;
-        return `${alias}.${quoteIdent(o.column)} ${asc ? "ASC" : "DESC"} NULLS LAST`;
-      })
+      .map(({ column, direction }) =>
+        orderColumnSql(`${alias}.${quoteIdent(column)}`, own(rel.columns, column), direction, bind),
+      )
       .join(", ");
   }
 
@@ -358,13 +364,39 @@ class GraphCompiler {
       : "";
   }
 
+  /**
+   * Conditions on the rows of `alias` that exist for this viewer: the source's frozen predicate and
+   * every org clause. Whatever a read derives from the table, its newest period included, ranges
+   * over these rows only. Keep the clauses in step with `orgClauseAdmits`.
+   */
+  private admitted({ source, rls }: ScanPlan, alias: string): string[] {
+    const col = (name: string) => `${alias}.${quoteIdent(name)}`;
+    const scalars = (name: string) => own(source.columns, name)?.scalar;
+    const conds = source.default_predicate
+      ? [this.expr(source.default_predicate, { col, scalars })]
+      : [];
+    if (rls.kind !== "scoped") return conds;
+    const scope = source.org_scope!;
+    const path = scope.dept_path_column && col(scope.dept_path_column);
+    for (const { orgs, dept_ids, dept_paths } of rls.clauses) {
+      const names = orgs.map((name) => this.b.bind(name)).join(", ");
+      const grants = [
+        ...(names ? [`${col(scope.org_column)} IN (${names})`] : []),
+        ...dept_ids.map((id) => `strpos(${path}, '/' || ${this.b.bind(id)} || '/') > 0`),
+        ...dept_paths.map((prefix) => `starts_with(${path}, ${this.b.bind(prefix)})`),
+      ];
+      conds.push(grants.length ? `(${grants.join(" OR ")})` : "FALSE");
+    }
+    return conds;
+  }
+
   /** Governed source read: time binding, RLS, default predicate and pseudonymized projection. */
   scan(plan: ScanPlan, binding: TimeBinding): string {
     const src = plan.source;
     const table = tableSql(src.table_ref, (path) => this.b.bind(path));
     const clocked = plan.clock_relative;
     const clock = clocked
-      ? { clock: `cp.${quoteIdent(CLOCK_POINT)}`, clockExact: `cp.${quoteIdent(CLOCK_EXACT)}` }
+      ? { clock: `cp.${quoteIdent(CLOCK_POINT)}`, clockStart: `cp.${quoteIdent(CLOCK_START)}` }
       : {};
     const s: ExprScope = {
       col: (name) => `s.${quoteIdent(name)}`,
@@ -372,43 +404,35 @@ class GraphCompiler {
       scalars: (name) => own(src.columns, name)?.scalar,
     };
     const wave = src.time_grain === "wave";
-    const lower = (t: TimeExpr, resolve: "start" | "end") =>
+    const lower = (t: TimeExpr) =>
       wave
-        ? this.waveEdge(t, s, "start", resolve)
-        : truncatePeriodSql(src.time_grain, this.time(t, s, resolve));
-    const upper = (t: TimeExpr, scope: ExprScope) =>
-      wave
-        ? this.waveEdge(t, scope, "end", "end")
-        : truncatePeriodSql(src.time_grain, this.time(t, scope, "end"));
-    const tcol = truncatePeriodSql(src.time_grain, `s.${quoteIdent(src.time_column)}`);
+        ? this.dayEdge(t, s, "start")
+        : truncatePeriodSql(src.time_grain, this.time(t, s, "start"));
+    const upper = (t: TimeExpr) =>
+      wave ? this.dayEdge(t, s, "end") : truncatePeriodSql(src.time_grain, this.time(t, s, "end"));
+    const observed = (alias: string) =>
+      truncatePeriodSql(src.time_grain, `${alias}.${quoteIdent(src.time_column)}`);
+    const tcol = observed("s");
     const where: string[] = [];
     let latestJoin = "";
     if (binding.mode === "at")
       where.push(
         wave
-          ? `${tcol} BETWEEN ${lower(binding.point, "end")} AND ${upper(binding.point, s)}`
-          : `${tcol} = ${upper(binding.point, s)}`,
+          ? `${tcol} BETWEEN ${lower(binding.point)} AND ${upper(binding.point)}`
+          : `${tcol} = ${upper(binding.point)}`,
       );
     else if (binding.mode === "during")
-      where.push(`${tcol} BETWEEN ${lower(binding.from, "start")} AND ${upper(binding.to, s)}`);
+      where.push(`${tcol} BETWEEN ${lower(binding.from)} AND ${upper(binding.to)}`);
     else if (binding.mode === "latest_on_or_before") {
       const prev = this.b;
       const anchorLocal = new LocalBuilder();
       this.b = anchorLocal;
       const anchorTable = tableSql(src.table_ref, (path) => this.b.bind(path));
-      const inner = truncatePeriodSql(src.time_grain, `s2.${quoteIdent(src.time_column)}`);
-      const s2Scope: ExprScope = {
-        col: (name) => `s2.${quoteIdent(name)}`,
-        ...clock,
-        scalars: (name) => own(src.columns, name)?.scalar,
-      };
-      const point = upper(binding.point, s2Scope);
-      const defaultPred = src.default_predicate
-        ? ` AND ${this.expr(src.default_predicate, s2Scope)}`
-        : "";
+      const inner = observed("s2");
+      const conds = [`${inner} <= ${upper(binding.point)}`, ...this.admitted(plan, "s2")];
       const anchorSql = clocked
-        ? `SELECT cp.${quoteIdent(CLOCK_POINT)} AS cpk, max(${inner}) AS latest FROM ${anchorTable} AS s2 CROSS JOIN ${CLOCK_CTE} AS cp WHERE ${inner} <= ${point}${defaultPred} GROUP BY 1`
-        : `SELECT max(${inner}) AS latest FROM ${anchorTable} AS s2 WHERE ${inner} <= ${point}${defaultPred}`;
+        ? `SELECT cp.${quoteIdent(CLOCK_POINT)} AS cpk, max(${inner}) AS latest FROM ${anchorTable} AS s2 CROSS JOIN ${CLOCK_CTE} AS cp WHERE ${conds.join(" AND ")} GROUP BY 1`
+        : `SELECT max(${inner}) AS latest FROM ${anchorTable} AS s2 WHERE ${conds.join(" AND ")}`;
       this.b = prev;
       const anchorKey = JSON.stringify([anchorSql, anchorLocal.params]);
       let anchorName = this.latestAnchors.get(anchorKey);
@@ -423,24 +447,7 @@ class GraphCompiler {
         ? ` JOIN ${quoteIdent(anchorName)} AS lt ON lt.cpk = cp.${quoteIdent(CLOCK_POINT)} AND ${tcol} = lt.latest`
         : ` JOIN ${quoteIdent(anchorName)} AS lt ON ${tcol} = lt.latest`;
     }
-    if (src.default_predicate) where.push(this.expr(src.default_predicate, s));
-    if (plan.rls.kind === "scoped") {
-      const scope = src.org_scope!;
-      const path = scope.dept_path_column && `s.${quoteIdent(scope.dept_path_column)}`;
-      // Keep in step with `orgClauseAdmits`: one parenthesized disjunction per clause, ANDed.
-      for (const clause of plan.rls.clauses) {
-        const grants = [
-          ...(clause.orgs.length
-            ? [
-                `s.${quoteIdent(scope.org_column)} IN (${clause.orgs.map((o) => this.b.bind(o)).join(", ")})`,
-              ]
-            : []),
-          ...clause.dept_ids.map((id) => `strpos(${path}, '/' || ${this.b.bind(id)} || '/') > 0`),
-          ...clause.dept_paths.map((prefix) => `starts_with(${path}, ${this.b.bind(prefix)})`),
-        ];
-        where.push(grants.length ? `(${grants.join(" OR ")})` : "FALSE");
-      }
-    }
+    where.push(...this.admitted(plan, "s"));
     const projection = plan.projected.map(({ name, pseudonym }) =>
       pseudonym
         ? `sha256(${this.b.saltRef()} || ':' || CAST(s.${quoteIdent(name)} AS VARCHAR)) AS ${quoteIdent(name)}`
@@ -481,16 +488,20 @@ class GraphCompiler {
   }
 
   dedupe(c: CheckedNode, node: DedupeNode): string {
-    const order = node.order_by.length
-      ? ` ORDER BY ${this.order(node.order_by, "i", node.keep === "last")}`
-      : "";
+    const last = node.keep === "last";
+    const ranked = node.order_by.map((o) =>
+      last ? { ...o, direction: OPPOSITE[o.direction] } : o,
+    );
+    const order = ranked.length ? ` ORDER BY ${this.order(ranked, c.input_types[0]!, "i")}` : "";
     return `SELECT i.* FROM ${this.from(node.input, false)} QUALIFY row_number() OVER (${this.partition(node.partition_by, "i", c.type.clocked)}${order}) = 1`;
   }
 
   window(c: CheckedNode, node: WindowNode): string {
     const part = this.partition(node.partition_by, "i", c.type.clocked);
-    const order = node.order_by.length ? ` ORDER BY ${this.order(node.order_by, "i")}` : "";
     const cols = Object.entries(node.functions).map(([name, w]) => {
+      const order = node.order_by.length
+        ? ` ORDER BY ${this.order(node.order_by, c.input_types[0]!, "i")}`
+        : "";
       const col = w.column ? `i.${quoteIdent(w.column)}` : "";
       const call =
         w.fn === "lag" || w.fn === "lead"
@@ -512,13 +523,11 @@ class GraphCompiler {
     return `SELECT i.*, ${cols.join(", ")} FROM ${this.from(node.input, false)}`;
   }
 
-  /** `keep` restricts every aggregated row, e.g. to rows whose inherited flags are all FALSE. */
-  private measure(m: MeasureSpec, s: ExprScope, keep?: string): string {
+  private measure(m: MeasureSpec, s: ExprScope): string {
     if (m.op === "safe_ratio")
-      return `(CAST(${this.measure(m.numerator, s, keep)} AS DOUBLE) / NULLIF(${this.measure(m.denominator, s, keep)}, 0))`;
+      return `(CAST(${this.measure(m.numerator, s)} AS DOUBLE) / NULLIF(${this.measure(m.denominator, s)}, 0))`;
     const col = (name: string) => s.col(name);
-    const conds = [...(m.where ? [this.expr(m.where, s)] : []), ...(keep ? [keep] : [])];
-    const filter = conds.length ? ` FILTER (WHERE ${conds.join(" AND ")})` : "";
+    const filter = m.where ? ` FILTER (WHERE ${this.expr(m.where, s)})` : "";
     switch (m.op) {
       case "count":
         return `count(${m.column ? col(m.column) : "*"})${filter}`;
@@ -546,11 +555,12 @@ class GraphCompiler {
         const filter = preds.length ? ` FILTER (WHERE ${preds.join(" AND ")})` : "";
         return `(NOT (${count}${filter} >= ${cond.k}))`;
       }
-      case "residual": {
-        const any = anySuppressed(cond.flags, "i");
-        const ref = cond.column ? s.col(cond.column) : "*";
-        return `(bool_or(${any}) AND (count(${ref}) FILTER (WHERE NOT (${any})) = 0))`;
+      case "inherited": {
+        const read = cond.where ? ` AND (${this.expr(cond.where, s)}) IS NOT FALSE` : "";
+        return `bool_or((${anySuppressed(cond.flags, "i")})${read})`;
       }
+      case "all_hidden":
+        return `bool_and(${anySuppressed(cond.flags, "i")})`;
       case "any":
         return `(${cond.parts.map((p) => this.suppressed(p, s)).join(" OR ")})`;
     }
@@ -575,11 +585,9 @@ class GraphCompiler {
     const keys = groups.map((g) => `i.${quoteIdent(g)}`);
     const inner = [
       ...groups.map((g) => `i.${quoteIdent(g)} AS ${quoteIdent(g)}`),
-      ...Object.entries(measures).map(([name, m]) => {
-        const exclude = (plan && own(plan.measures, name)?.exclude) ?? [];
-        const keep = exclude.length ? `NOT (${anySuppressed(exclude, "i")})` : undefined;
-        return `${this.measure(m, s, keep)} AS ${quoteIdent(name)}`;
-      }),
+      ...Object.entries(measures).map(
+        ([name, m]) => `${this.measure(m, s)} AS ${quoteIdent(name)}`,
+      ),
       ...(plan?.flags ?? []).map(
         (f) => `${this.suppressed(f.condition, s)} AS ${quoteIdent(f.name)}`,
       ),
@@ -594,7 +602,7 @@ class GraphCompiler {
     const outer = [
       ...groups.map((g) => `a.${quoteIdent(g)} AS ${quoteIdent(g)}`),
       ...Object.keys(measures).map((name) => {
-        const flag = own(plan.measures, name)?.flag;
+        const flag = own(plan.measures, name);
         const value = `a.${quoteIdent(name)}`;
         return `${flag ? `CASE WHEN a.${quoteIdent(flag)} THEN NULL ELSE ${value} END` : value} AS ${quoteIdent(name)}`;
       }),
@@ -633,6 +641,34 @@ class GraphCompiler {
     const where = node.where ? ` WHERE ${this.expr(node.where, scope("w"))}` : "";
     const from = `(SELECT w.* FROM (${rows}) AS w${where}) AS i`;
     return this.summarize(c, from, scope("i"), node.group_by, node.measures);
+  }
+
+  /**
+   * CTEs behind one cell: `cell_rows`, the pre-aggregation rows it counts, and `cell_gate`, whether
+   * any threshold of the aggregate would suppress a cell made of exactly those rows.
+   */
+  cellRecords(lineage: DrillLineage, cell: DrillCell): string {
+    const agg = this.byId.get(lineage.agg_node_id)!;
+    const pre = agg.input_types[0]!;
+    const s = this.scope("i", pre, pre.clocked);
+    const conds = Object.entries(cell.coordinates).map(([name, value]) => {
+      if (value === null) return `${s.col(name)} IS NULL`;
+      const temporal = ["date", "timestamp"].includes(own(pre.columns, name)!.scalar);
+      const column = temporal ? `CAST(${s.col(name)} AS VARCHAR)` : s.col(name);
+      return `${column} = ${this.b.bind(value)}`;
+    });
+    if (lineage.pre_clocked && cell.clock_label !== undefined)
+      conds.push(`${s.col(CLOCK_LABEL)} = ${this.b.bind(cell.clock_label)}`);
+    if (lineage.row_filter) conds.push(`(${this.expr(lineage.row_filter, s)})`);
+    const where = conds.length ? ` WHERE ${conds.join(" AND ")}` : "";
+    const gates = (agg.suppression?.flags ?? []).map((f) => this.suppressed(f.condition, s));
+    const gate = gates.length
+      ? `${gates.join(" OR ")} AS suppressed FROM cell_rows AS i`
+      : "FALSE AS suppressed";
+    return [
+      `cell_rows AS MATERIALIZED (SELECT i.* FROM ${this.from(this.resolve(lineage.pre_node_id), false)}${where})`,
+      `cell_gate AS (SELECT ${gate})`,
+    ].join(",\n");
   }
 
   private clockedSide(leftId: string, cross?: boolean): string {
@@ -751,8 +787,8 @@ class GraphCompiler {
   }
 
   sortLimit(c: CheckedNode, node: SortLimitNode): string {
-    const order = this.order(node.order_by, "i");
     if (!node.limit) return `SELECT i.* FROM ${this.from(node.input, false)}`;
+    const order = this.order(node.order_by, c.input_types[0]!, "i");
     if (c.type.clocked)
       return `SELECT i.* FROM ${this.from(node.input, false)} QUALIFY row_number() OVER (PARTITION BY i.${quoteIdent(CLOCK_POINT)} ORDER BY ${order}) <= ${node.limit}`;
     return `SELECT i.* FROM ${this.from(node.input, false)} ORDER BY ${order} LIMIT ${node.limit}`;
@@ -887,10 +923,8 @@ class GraphCompiler {
         const projCols: string[] = groupCols.map((g) => `s.${quoteIdent(g)} AS ${quoteIdent(g)}`);
         for (const [name, m] of Object.entries(node.measures)) {
           const alias = `__m_${mIdx}_${name}`;
-          const exclude = (sPlan && own(sPlan.measures, name)?.exclude) ?? [];
-          const keep = exclude.length ? `NOT (${anySuppressed(exclude, "i")})` : undefined;
-          innerCols.push(`${this.measure(m, memberScope, keep)} AS ${quoteIdent(alias)}`);
-          const flag = sPlan && own(sPlan.measures, name)?.flag;
+          innerCols.push(`${this.measure(m, memberScope)} AS ${quoteIdent(alias)}`);
+          const flag = sPlan && own(sPlan.measures, name);
           const flagAlias = flag ? `__f_${mIdx}_${flag}` : undefined;
           outerCols.push(
             `${flagAlias ? `CASE WHEN a.${quoteIdent(flagAlias)} THEN NULL ELSE a.${quoteIdent(alias)} END` : `a.${quoteIdent(alias)}`} AS ${quoteIdent(alias)}`,
@@ -953,7 +987,7 @@ class GraphCompiler {
     const points = this.g.clock.points
       .map(
         (p) =>
-          `(CAST(${this.b.bind(p.date)} AS DATE), ${this.b.bind(p.label)}, ${ISO_DATE_RE.test(p.label)})`,
+          `(CAST(${this.b.bind(p.date)} AS DATE), ${this.b.bind(p.label)}, CAST(${this.b.bind(pointToStartDate(p.label))} AS DATE))`,
       )
       .join(", ");
     const ctes: string[] = [];
@@ -969,7 +1003,7 @@ class GraphCompiler {
       };
       const horizon = horizonOf(c);
       if (horizon) {
-        if (horizon) ctes.push(`${quoteIdent(guardCte(id))} AS (${this.guard(c, horizon)})`);
+        ctes.push(`${quoteIdent(guardCte(id))} AS (${this.guard(c, horizon)})`);
         ctes.push(`${quoteIdent(id)} AS (${this.node(c)})`);
         continue;
       }
@@ -996,7 +1030,7 @@ class GraphCompiler {
     }
     if (extra) ctes.push(extra());
     const header = [
-      `${CLOCK_CTE}(${quoteIdent(CLOCK_POINT)}, ${quoteIdent(CLOCK_LABEL)}, ${quoteIdent(CLOCK_EXACT)}) AS (VALUES ${points})`,
+      `${CLOCK_CTE}(${quoteIdent(CLOCK_POINT)}, ${quoteIdent(CLOCK_LABEL)}, ${quoteIdent(CLOCK_START)}) AS (VALUES ${points})`,
       ...this.helperCtes,
     ];
     return `WITH ${[...header, ...ctes].join(",\n")}\n`;
@@ -1046,6 +1080,27 @@ function scalarsOf(rel: RelationType): Record<string, ScalarType> {
   return out;
 }
 
+/** One cell of a drillable result, addressed by pre-aggregation group column. */
+export interface DrillCell {
+  coordinates: Record<string, Scalar>;
+  clock_label?: string;
+}
+
+/**
+ * A `WITH` clause ending in `cell_rows` and `cell_gate(suppressed)` for the caller to select from;
+ * further parameters continue after its own.
+ */
+export function compileDrilldown(
+  g: CheckedGraph,
+  lineage: DrillLineage,
+  cell: DrillCell,
+  salt: string,
+): CompiledStatement {
+  return statement(g, salt, (gc) =>
+    gc.withClause(gc.ancestors([lineage.pre_node_id]), () => gc.cellRecords(lineage, cell)),
+  );
+}
+
 /** Compiles a checked graph; `salt` is bound as a parameter and never inlined into SQL text. */
 export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
   const out = g.output;
@@ -1057,74 +1112,52 @@ export function compileGraph(g: CheckedGraph, salt: string): CompiledPlan {
     ...Object.keys(rel.columns),
     ...flagsOf(rel),
   ];
-  const defaultOrder = (gc: GraphCompiler): string => {
-    const entries = Object.entries(rel.columns);
-    if (!entries.some(([, c]) => c.ordered_values?.length)) return "ALL";
-    return [
-      ...(rel.clocked ? [`o.${CLOCK_POINT_SAFE} ASC`] : []),
-      ...entries.map(([name, c]) => {
-        const col = `o.${quoteIdent(name)}`;
-        if (!c.ordered_values?.length) return `${col} ASC NULLS LAST`;
-        const cases = c.ordered_values
-          .map((v, idx) => `WHEN ${gc.bindValue(v)} THEN ${idx}`)
-          .join(" ");
-        return `CASE ${col} ${cases} ELSE ${c.ordered_values.length} END ASC, ${col} ASC NULLS LAST`;
-      }),
-    ].join(", ");
-  };
-  const resolveOutputOrder = (gc: GraphCompiler): string => {
-    // Preserve upstream sort_limit ordering through row-preserving operators and select renames.
-    const byId = new Map(g.nodes.map((n) => [n.node.id, n]));
-    let cur = byId.get(gc.resolve(outputId));
-    const renameStack: Map<string, string>[] = [];
-    for (let guard = 0; cur && guard < 16; guard++) {
-      if (cur.alias_of) {
-        cur = byId.get(gc.resolve(cur.alias_of));
-        continue;
-      }
-      if (cur.node.op === "select") {
-        const map = new Map<string, string>();
-        for (const item of cur.node.columns) {
-          if (!map.has(item.column)) map.set(item.column, item.as ?? item.column);
-        }
-        renameStack.push(map);
-        cur = byId.get(gc.resolve(cur.node.input));
-        continue;
-      }
-      const op = cur.node.op;
-      if (op === "derive" || op === "filter" || op === "window") {
-        cur = byId.get(gc.resolve(cur.node.input));
-        continue;
-      }
-      if (cur.node.op === "sort_limit") {
-        const mapped: { col: string; direction: "asc" | "desc" }[] = [];
-        for (const o of cur.node.order_by) {
-          let name: string | undefined = o.column;
-          for (let i = renameStack.length - 1; i >= 0 && name; i--) {
-            name = renameStack[i]!.get(name);
-          }
-          if (!name || !own(rel.columns, name)) return defaultOrder(gc);
-          mapped.push({ col: name, direction: o.direction });
-        }
-        return [
-          ...(rel.clocked ? [`o.${CLOCK_POINT_SAFE} ASC`] : []),
-          ...mapped.map(
-            ({ col, direction }) =>
-              `o.${quoteIdent(col)} ${direction === "asc" ? "ASC" : "DESC"} NULLS LAST`,
-          ),
-        ].join(", ");
-      }
-      break;
+  const byId = new Map(g.nodes.map((c) => [c.node.id, c]));
+  /** The nearest `sort_limit` order that reaches the output unbroken, in output column names. */
+  const publishedOrder = (gc: GraphCompiler): OrderSpec[] | undefined => {
+    let rename = (column: string): string | undefined => column;
+    for (let c = byId.get(gc.resolve(outputId)); c; ) {
+      const node = c.node;
+      let upstream: string;
+      if (c.alias_of) upstream = c.alias_of;
+      else if (node.op === "sort_limit") {
+        const order = node.order_by.map((o) => ({ ...o, column: rename(o.column) }));
+        const kept = (o: { column?: string }): o is OrderSpec =>
+          !!o.column && (isClock(o.column) || !!own(rel.columns, o.column));
+        return order.every(kept) ? order : undefined;
+      } else if (node.op === "select") {
+        const outer = rename;
+        rename = (column) => {
+          const item = node.columns.find((x) => x.column === column);
+          const name = item ? (item.as ?? item.column) : isClock(column) ? column : undefined;
+          return name && outer(name);
+        };
+        upstream = node.input;
+      } else if (node.op === "derive" || node.op === "filter" || node.op === "window")
+        upstream = node.input;
+      else return undefined;
+      c = byId.get(gc.resolve(upstream));
     }
-    return defaultOrder(gc);
+    return undefined;
+  };
+  const outputOrder = (gc: GraphCompiler): string => {
+    const published = publishedOrder(gc);
+    const columns = Object.entries(rel.columns);
+    if (!published && !columns.some(([, c]) => c.ordered_values?.length)) return "ALL";
+    const order = published ?? columns.map(([column]): OrderSpec => ({ column, direction: "asc" }));
+    // Rows read by observation point first unless the author placed the clock themselves.
+    const clock: OrderSpec[] =
+      rel.clocked && !order.some((o) => isClock(o.column))
+        ? [{ column: CLOCK_POINT, direction: "asc" }]
+        : [];
+    return gc.order([...clock, ...order], rel, "o");
   };
   const main = statement(g, salt, (gc) => {
     const needed = gc.ancestors([outputId]);
     const withSql = gc.withClause(needed);
-    const order = resolveOutputOrder(gc);
+    const order = outputOrder(gc);
     return `${withSql}SELECT ${select.map((c) => `o.${quoteIdent(c)}`).join(", ")} FROM ${quoteIdent(gc.resolve(outputId))} AS o ORDER BY ${order}`;
   });
-  const byId = new Map(g.nodes.map((c) => [c.node.id, c]));
   const reachable = new Set<string>();
   const markReachable = (id: string) => {
     if (reachable.has(id)) return;

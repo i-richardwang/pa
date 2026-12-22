@@ -35,6 +35,7 @@ export class PublicationManager {
   private current?: KernelPackage;
   private resolving?: Promise<KernelPackage>;
   private readonly vintages = new Map<string, CachedPublication>();
+  private readonly resolvingVintages = new Map<string, Promise<KernelPackage>>();
   private readonly identities = new WeakMap<KernelPackage, string>();
 
   private async load(dir: string, fingerprint: PublicationFingerprint): Promise<KernelPackage> {
@@ -89,9 +90,21 @@ export class PublicationManager {
 
   /**
    * Package bound to the immutable `versions/<vintage>` publication, for pinned replays. The
-   * directory is re-resolved on every call so a pruned vintage fails even when it is cached.
+   * directory is re-resolved on every call so a pruned vintage fails even when it is cached;
+   * concurrent callers of one vintage share one resolution.
    */
-  async snapshotForVintage(vintage: string): Promise<KernelPackage> {
+  snapshotForVintage(vintage: string): Promise<KernelPackage> {
+    let resolving = this.resolvingVintages.get(vintage);
+    if (!resolving) {
+      resolving = this.resolveVintage(vintage).finally(() => {
+        this.resolvingVintages.delete(vintage);
+      });
+      this.resolvingVintages.set(vintage, resolving);
+    }
+    return resolving;
+  }
+
+  private async resolveVintage(vintage: string): Promise<KernelPackage> {
     const current = await this.snapshot();
     if (vintage === current.manifest.vintage) return current;
     if (!VINTAGE_RE.test(vintage) || /^\.+$/.test(vintage))

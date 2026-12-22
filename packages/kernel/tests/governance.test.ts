@@ -652,6 +652,152 @@ describe("axiom 4: dual-layer transfer-safe organization RLS", () => {
     assert.deepEqual(none.ok && none.result.rows, []);
   });
 
+  test("the latest-period anchor sees only the rows the viewer may read", async () => {
+    // Org B publishes a newer month and wave than Org A, under a source predicate that would
+    // otherwise be the only filter on the anchor.
+    await fx.query(
+      `CREATE TABLE late_staff AS SELECT * FROM (VALUES
+        (DATE '2026-09-01', 'A1', 'Org A', 'D10', '/1/10/'),
+        (DATE '2026-10-01', 'A1', 'Org A', 'D10', '/1/10/'),
+        (DATE '2026-10-01', 'A2', 'Org A', 'D10', '/1/10/'),
+        (DATE '2026-11-01', 'B1', 'Org B', 'D20', '/1/20/')
+      ) AS t(snapshot_month, employee_id, org_name, department_id, dept_path)`,
+    );
+    const { staff_snapshot: staff, ...others } = fx.catalog.sources;
+    const { default_predicate: _predicate, ...rest } = staff!;
+    const pick = (...names: string[]) =>
+      Object.fromEntries(names.map((n) => [n, staff!.columns[n]!]));
+    const catalog = defineCatalog({
+      sources: {
+        ...others,
+        staff_snapshot: {
+          ...rest,
+          table_ref: "late_staff",
+          columns: pick("snapshot_month", "employee_id", "org_name", "department_id", "dept_path"),
+        },
+      },
+    });
+    const u = unit(
+      "latest_by_org",
+      [
+        scan("a", "staff_snapshot", { mode: "latest_on_or_before", point: clock }),
+        agg("b", "a", ["snapshot_month", "org_name"], {
+          n: { op: "count_distinct", column: "employee_id" },
+        }),
+      ],
+      "b",
+    );
+    const latest = async (...org_clauses: OrgClause[]) => {
+      const r = await executeUnit({
+        instance: fx.instance,
+        unit: u,
+        catalog,
+        registry: new UnitRegistry(),
+        viewer: { ...VIEWERS.all, org_clauses },
+        clock: NOV,
+        manifest: fx.manifest,
+      });
+      if (!r.ok) assert.fail(JSON.stringify(r.diagnostics));
+      return plain(r.result.rows);
+    };
+    const orgA = [{ snapshot_month: "2026-10-01", org_name: "Org A", n: 2 }];
+    const orgB = [{ snapshot_month: "2026-11-01", org_name: "Org B", n: 1 }];
+    assert.deepEqual(await latest({ orgs: ["Org A"], dept_ids: [] }), orgA);
+    assert.deepEqual(await latest({ orgs: [], dept_ids: ["10"] }), orgA);
+    assert.deepEqual(await latest({ orgs: [], dept_ids: [], dept_paths: ["/1/20/"] }), orgB);
+    assert.deepEqual(await latest(), orgB);
+    assert.deepEqual(
+      await latest({ orgs: ["Org A"], dept_ids: [] }, { orgs: [], dept_ids: ["20"] }),
+      [],
+    );
+  });
+
+  test("malformed department grants are refused before anything is read", () => {
+    const u = unit("probe", [scan("a", "staff_snapshot"), agg("b", "a", ["org_name"], count)], "b");
+    const under = (clause: Partial<OrgClause>) =>
+      check(u, { ...VIEWERS.all, org_clauses: [{ orgs: [], dept_ids: [], ...clause }] });
+    for (const dept_id of ["", "/", "1/10", "/1/10/"])
+      expectCode(under({ dept_ids: [dept_id] }), "PARAM_INVALID");
+    for (const path of ["", "/", "//", "/1", "1/10/", "/1//10/", "/1/10"])
+      expectCode(under({ dept_paths: [path] }), "PARAM_INVALID");
+    // One bad grant refuses the viewer even beside valid ones.
+    expectCode(under({ dept_ids: ["10"], dept_paths: ["/1/10/", "/"] }), "PARAM_INVALID");
+    assert.ok(under({ dept_ids: ["10"], dept_paths: ["/1/10/"] }).ok);
+  });
+
+  test("every column above the granted organization level is unreadable across an entity left join", () => {
+    const { staff_snapshot: staff, ...others } = fx.catalog.sources;
+    const catalogWith = (org_scope: object) =>
+      defineCatalog({
+        sources: {
+          ...others,
+          staff_snapshot: {
+            ...staff!,
+            org_scope: { ...staff!.org_scope!, ...org_scope },
+            columns: {
+              ...staff!.columns,
+              group_name: { scalar: "string", title: "集团" },
+              legal_entity: { scalar: "string", title: "法人主体" },
+            },
+          },
+        },
+      });
+    const reads = (catalog: ReturnType<typeof catalogWith>, column: string, clause: OrgClause) => {
+      const r = typeCheck({
+        unit: unit(
+          "moved",
+          [
+            scan("a", "staff_snapshot"),
+            scan("now", "staff_snapshot"),
+            {
+              id: "j",
+              op: "join",
+              left: "a",
+              right: "now",
+              join_type: "left",
+              on: [{ left: "employee_id", right: "employee_id" }],
+              right_prefix: "now_",
+              org_attribution: { mode: "left" },
+            },
+            agg("b", "j", [`now_${column}`], count),
+          ],
+          "b",
+        ),
+        catalog,
+        registry: new UnitRegistry(),
+        viewer: { ...VIEWERS.all, org_clauses: [clause] },
+        clock: NOV,
+        manifest: fx.manifest,
+      });
+      if (!r.ok)
+        assert.deepEqual(
+          [...new Set(r.diagnostics.map((d) => d.code))],
+          ["ORG_ATTRIBUTION_AMBIGUOUS"],
+        );
+      return r.ok;
+    };
+    const byOrg: OrgClause = { orgs: ["Org A"], dept_ids: [] };
+    const byDept: OrgClause = { orgs: [], dept_ids: ["10"] };
+    const levels = catalogWith({
+      hierarchy: ["group_name", "org_name", "department_id"],
+      coarser_columns: ["legal_entity"],
+    });
+    for (const [column, orgReads, deptReads] of [
+      ["group_name", false, false],
+      ["legal_entity", false, false],
+      ["org_name", true, false],
+      ["department_id", true, true],
+      ["job_level", true, true],
+    ] as const) {
+      assert.equal(reads(levels, column, byOrg), orgReads, `${column} under an org grant`);
+      assert.equal(reads(levels, column, byDept), deptReads, `${column} under a dept grant`);
+    }
+    // Without a department level the whole hierarchy lies above a department grant.
+    const coarse = catalogWith({ hierarchy: ["group_name", "org_name"] });
+    assert.equal(reads(coarse, "group_name", byDept), false);
+    assert.throws(() => catalogWith({ coarser_columns: ["missing"] }), KernelError);
+  });
+
   test("a department id matches whole path segments and clauses intersect per row", async () => {
     const u = unit(
       "orgs_by_id",

@@ -11,20 +11,26 @@ import {
   type SourceSpec,
 } from "./catalog.ts";
 import { union, type Ctx, type Fail } from "./expr_check.ts";
-import { exprColumns, type ColumnSpec } from "./ir.ts";
+import { defaultPhysicalType, exprColumns, type ColumnSpec } from "./ir.ts";
 import { sameStructure, sourcePolicy } from "./policy.ts";
 import { sourcePolicyIssues, type ColumnPolicy, type SourcePolicy } from "./policy_validate.ts";
-import { periodStart, evalTimeExpr, watermarkDate, type TimeBinding } from "./temporal.ts";
+import {
+  evalTimeExpr,
+  namesDay,
+  periodStart,
+  watermarkDate,
+  type TimeBinding,
+} from "./temporal.ts";
+import { pointToStartDate } from "../protocol/clock.ts";
 import type { RlsPlan, ScanPlan } from "./check_context.ts";
 import {
-  defaultPhysicalType,
   SINGLE_STOCK,
   UNSUMMABLE_STOCK,
   type ColumnType,
   type OrgClause,
   type ViewerContext,
 } from "./types.ts";
-import { own } from "../protocol/types.ts";
+import { diagnostic, own, type KernelDiagnostic } from "../protocol/types.ts";
 
 /** A catalog source paired with the live policy it is read under. */
 interface GovernedSource {
@@ -32,7 +38,12 @@ interface GovernedSource {
   policy: SourcePolicy;
 }
 
+/** Whether one clock point may read several periods of the source; `at` a month holds many waves. */
 export function bindingSpansPeriods(ctx: Ctx, source: SourceSpec, binding: TimeBinding): boolean {
+  if (binding.mode === "at" && source.time_grain === "wave") {
+    const day = namesDay(binding.point, (param) => ctx.defs.get(param)?.type === "date");
+    return day === "clock" ? ctx.points.some((p) => pointToStartDate(p.label) !== p.date) : !day;
+  }
   if (binding.mode !== "during") return binding.mode === "all_history";
   const period = (v: string) => periodStart(v, source.time_grain);
   try {
@@ -78,6 +89,29 @@ function columnFromSpec(
   };
 }
 
+const DEPT_PATH_RE = /^\/(?:[^/]+\/)+$/;
+/** A department id is one path segment; an empty or slashed one would match foreign subtrees. */
+export const isDeptId = (id: string): boolean => id !== "" && !id.includes("/");
+/** A canonical `/id1/id2/` subtree; `/` would match every row and `/id1` its namesakes. */
+export const isDeptPath = (path: string): boolean => DEPT_PATH_RE.test(path);
+
+/** Malformed department grants: row matching would let each admit departments it does not name. */
+export function orgClauseIssues(viewer: ViewerContext): KernelDiagnostic[] {
+  const malformed = viewer.org_clauses.flatMap((c) => [
+    ...c.dept_ids.filter((id) => !isDeptId(id)),
+    ...(c.dept_paths ?? []).filter((path) => !isDeptPath(path)),
+  ]);
+  return malformed.map((grant) =>
+    diagnostic(
+      "PARAM_INVALID",
+      "",
+      `查看者的部门授权「${grant}」不是有效的部门编号或部门路径`,
+      "部门编号不含 /，部门路径写作 /上级编号/部门编号/；请联系管理员修正授权",
+      "stop_and_explain",
+    ),
+  );
+}
+
 /**
  * Whether one org-authorization clause admits a row. `GraphCompiler.scan` emits this same rule as
  * SQL, so directories and row-level security can never disagree.
@@ -110,6 +144,27 @@ export function rlsFor(viewer: ViewerContext, source: SourceSpec): RlsPlan {
       dept_paths: byDept ? (c.dept_paths ?? []) : [],
     })),
   };
+}
+
+/**
+ * Columns whose values reach beyond the rows a scoped grant admits, so an absent row says nothing
+ * about them: everything above the granted level of the organization hierarchy. Without a
+ * department among its levels, a department grant treats the whole hierarchy as above it.
+ */
+function croppedColumns(source: SourceSpec, rls: RlsPlan): Set<string> {
+  const scope = source.org_scope;
+  if (rls.kind !== "scoped" || !scope) return new Set();
+  const byDept = rls.clauses.some(deptScoped);
+  const granted = byDept
+    ? [scope.dept_id_column, scope.dept_label_column, scope.dept_path_column]
+    : [scope.org_column];
+  const levels = scope.hierarchy ?? [];
+  const level = levels.findIndex((c) => granted.includes(c));
+  return new Set([
+    ...(scope.coarser_columns ?? []),
+    ...(byDept ? [scope.org_column] : []),
+    ...(level >= 0 ? levels.slice(0, level) : byDept ? levels : []),
+  ]);
 }
 
 /**
@@ -206,8 +261,8 @@ export function implicitScanColumns(
  * Scan-boundary governance: revoked columns vanish, PII is withheld and person keys become session
  * pseudonyms. Physical structural keys carry the scan instance's `grain_role`; stocks of a read
  * spanning several periods are `per_period` of that scan, so separate reads never satisfy each
- * other's period grouping without a proven period equi-join. Under a department grant the coarser org
- * column is `cropped_org`, and a `default_predicate` reading it taints the scan's rows
+ * other's period grouping without a proven period equi-join. Columns above the granted organization
+ * level are `cropped_org`, and a `default_predicate` reading one taints the scan's rows
  * (`org_tainted`). `findSource` guarantees every implicit read is governed; implicit reads of
  * withheld PII are reported in `piiImplicit` for the caller to reject.
  */
@@ -234,10 +289,7 @@ export function readSource(
     anonymousKey(source),
     ...orgCols,
   ]);
-  const croppedOrg =
-    rls.kind === "scoped" && rls.clauses.some(deptScoped)
-      ? source.org_scope!.org_column
-      : undefined;
+  const cropped = croppedColumns(source, rls);
   const hasUnitGrain = source.role === "entity_state" || source.role === "org_aggregate";
   for (const [name, spec] of Object.entries(source.columns)) {
     const governance = own(policy.columns, name);
@@ -249,7 +301,8 @@ export function readSource(
     const col = columnFromSpec(ctx, spec, governance, true);
     col.nullable = !structural.has(name);
     if (published.has(name)) col.public_group_key = true;
-    if (name === source.time_column) col.grain_role = { id: scan, kind: "period" };
+    if (name === source.time_column)
+      col.grain_role = { id: scan, kind: "period", grain: source.time_grain };
     else if (units.includes(name)) col.grain_role = { id: scan, kind: "unit" };
     if (col.quantity === "stock")
       col.stock = !hasUnitGrain
@@ -257,12 +310,12 @@ export function readSource(
         : spans
           ? { kind: "per_period", period: scan, unit: scan }
           : SINGLE_STOCK;
-    if (name === croppedOrg) col.scope_tag = "cropped_org";
+    if (cropped.has(name)) col.scope_tag = "cropped_org";
     columns[name] = col;
   }
   const implicitCols = implicitScanColumns(governed, binding, rls);
   const predicate = source.default_predicate ? exprColumns(source.default_predicate) : [];
-  const org_tainted = !!croppedOrg && predicate.includes(croppedOrg);
+  const org_tainted = predicate.some((name) => cropped.has(name));
   const piiImplicit = implicitCols.filter((c) => own(policy.columns, c)?.pii && !allowPii);
   const sensitivity = union(
     policy.sensitivity,

@@ -142,7 +142,7 @@ test("full join matches NULL groups, preserves both sides independently and broa
       left === fixed && right === fixed ? [undefined] : ["2026-10", "2026-11"];
     assert.equal(rows.length, clocks.length * 4);
     assert.equal(meta.suppressed_cell_count, clocks.length * 2);
-    assert.match(narrative.caliber.notices.join(), /已隐藏.*k = 2、3/);
+    assert.match(narrative.caliber.notices.join(), /少于 2、3 的单元格.*本次隐藏/);
     for (const label of clocks) {
       const rs = rows.filter((row) => row.__clock_label?.value === label);
       assert.equal(rs.length, 4);

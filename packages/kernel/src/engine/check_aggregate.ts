@@ -38,6 +38,7 @@ import {
   type Additivity,
 } from "./grain.ts";
 import {
+  defaultPhysicalType,
   exprColumns,
   leafColumns,
   measureLeaves,
@@ -48,21 +49,21 @@ import {
 } from "./ir.ts";
 import { bindingSpansPeriods, findSource, readSource } from "./source_read.ts";
 import {
-  cohortMasking,
+  belowK,
   countsKey,
+  inheritedSuppression,
   measureGuard,
   missingGuardColumns,
   suppressionPlanner,
   type AggregateSuppression,
-  type SuppressionCondition,
 } from "./suppression.ts";
 import { classifyTimeExpr } from "./temporal.ts";
 import type { CheckedNode, NodeCheck } from "./check_context.ts";
 import {
-  defaultPhysicalType,
   UNSUMMABLE_STOCK,
   type ColumnType,
   type DrillLineage,
+  type EntityRelation,
   type KGuard,
   type RelationBase,
   type RelationType,
@@ -215,7 +216,8 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
     if (col) out[g] = dimension(col);
   }
   const guard: KGuard | undefined = k > 0 ? { key, k } : undefined;
-  const planner = suppressionPlanner(node.id, guard);
+  const planner = suppressionPlanner(node.id, guard && belowK(guard, []));
+  const masks: AggregateSuppression["measures"] = {};
   for (const [name, m] of Object.entries(node.measures)) {
     if (own(out, name)) fail("COLUMN_CONFLICT", `指标「${name}」与分组字段重名`);
     const local = newUse();
@@ -225,8 +227,8 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
       answersOnly(`指标「${name}」的条件`, part.where ? exprColumns(part.where) : []);
       answersOnly(`指标「${name}」`, countsKey(part, key) ? [] : leafColumns(part));
     }
-    const flag = guard && planner.allocate([measureGuard(m, guard, () => [], true)], false);
-    planner.measures[name] = { ...(flag && { flag }), exclude: [] };
+    const flag = guard && planner.allocate([measureGuard(m, guard, () => [], true)]);
+    if (flag) masks[name] = flag;
     out[name] = measureColumn(fail, m, name, scalar, rows, groupBy, local, flag);
   }
   const clocked = bindingClock || use.clock;
@@ -237,7 +239,7 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
     node: resolvedNode,
     input_types: [],
     scan: { ...read.plan, clock_relative: clocked },
-    ...(guard && { suppression: { flags: planner.flags, measures: planner.measures } }),
+    ...(guard && { suppression: { flags: planner.flags, measures: masks } }),
     type: {
       columns: out,
       clocked,
@@ -246,12 +248,7 @@ export function checkSurveySummarize(ctx: Ctx, node: SurveySummarizeNode): NodeC
       sensitivity: taint(rows, use.refs),
       unique_keys: uniqueKeys([groups]),
       sources: [source.id],
-      ...cohortLayer(
-        flags,
-        flags.filter((f) => f === planner.rowFlag),
-        k,
-        true,
-      ),
+      ...cohortLayer(flags, planner.rowFlags, k, true),
     },
   };
 }
@@ -375,6 +372,33 @@ function readableColumns(ctx: Ctx, rel: RelationType): string[] {
     .map(([name]) => name);
 }
 
+/**
+ * The rows of a group its cells count, provided every measure counts the same ones: a cell then
+ * stands for one set of records. `undefined` when measures select differently, or count distinct
+ * entities over rows a join repeated. A ratio is a share of its denominator's rows.
+ */
+function countedRows(
+  measures: MeasureSpec[],
+  input: EntityRelation,
+): Pick<DrillLineage, "row_filter"> | undefined {
+  const base = (m: MeasureSpec): Exclude<MeasureSpec, { op: "safe_ratio" }> =>
+    m.op === "safe_ratio" ? base(m.denominator) : m;
+  const counted = measures.map(base);
+  if (input.repeats_records && counted.some((m) => m.op === "count_distinct")) return undefined;
+  const filters = counted.map((m): Expr | undefined => {
+    const counts = m.op === "count" || m.op === "count_distinct";
+    if (!counts || !m.column || !own(input.columns, m.column)?.nullable) return m.where;
+    const present: Expr = {
+      kind: "unary",
+      op: "is_not_null",
+      arg: { kind: "col", name: m.column },
+    };
+    return m.where ? { kind: "binary", op: "and", left: m.where, right: present } : present;
+  });
+  if (new Set(filters.map((f) => JSON.stringify(f))).size > 1) return undefined;
+  return filters[0] ? { row_filter: filters[0] } : {};
+}
+
 export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationType): NodeCheck {
   const fail = at(ctx, node.id);
   const dynamic = resolveDimensionParam(ctx, fail, node.group_by_param);
@@ -404,9 +428,17 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
   if (guard) rejectCrossEntity(fail, input, groups, "分组字段");
   // Masking a group's measures still publishes its key; non-public keys must not appear below k.
   const exposed = !!guard && groups.some((g) => !own(input.columns, g)?.public_group_key);
-  const masked = !!cohort?.suppression_flags.length;
   const deps = (c: string) => own(input.columns, c)?.guard_taint?.non_null_deps ?? [];
-  const planner = suppressionPlanner(node.id, guard);
+  const hiddenRows = cohort?.row_suppression_flags ?? [];
+  const planner = suppressionPlanner(
+    node.id,
+    guard
+      ? belowK(guard, [])
+      : hiddenRows.length
+        ? { kind: "all_hidden", flags: hiddenRows }
+        : undefined,
+  );
+  const masks: AggregateSuppression["measures"] = {};
   for (const [name, m] of Object.entries(node.measures)) {
     if (own(columns, name)) fail("COLUMN_CONFLICT", `指标「${name}」与分组字段重名`);
     const local = newUse();
@@ -419,10 +451,11 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
         `指标「${name}」的匿名支持度依赖字段「${c}」已不在上游结果中`,
         CONDITIONAL_HINT,
       );
-    const residual = cohort && masked ? cohortMasking(cohort, m) : undefined;
-    const conds = [support, residual?.condition].filter((c): c is SuppressionCondition => !!c);
-    const flag = planner.allocate(conds, !!residual?.wholeRow);
-    planner.measures[name] = { ...(flag && { flag }), exclude: residual?.exclude ?? [] };
+    const flag = planner.allocate([
+      ...(support ? [support] : []),
+      ...(cohort ? inheritedSuppression(cohort, m) : []),
+    ]);
+    if (flag) masks[name] = flag;
     columns[name] = measureColumn(fail, m, name, scalar, input, groupBy, local, flag);
   }
   const crossClock = use.clock && !input.clocked;
@@ -437,19 +470,19 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
     unique_keys: uniqueKeys([groups]),
     sources: input.sources,
   };
-  const drill: DrillLineage | undefined =
+  const counted =
     entity?.drillable_base && !crossClock
-      ? {
-          pre_node_id: node.input,
-          agg_node_id: node.id,
-          output_to_group: Object.fromEntries(groups.map((g) => [g, g])),
-          pre_clocked: input.clocked,
-          ...(guard && { k_guard: guard }),
-          readable_columns: readableColumns(ctx, input),
-        }
+      ? countedRows(Object.values(node.measures), entity)
       : undefined;
+  const drill: DrillLineage | undefined = counted && {
+    pre_node_id: node.input,
+    agg_node_id: node.id,
+    output_to_group: Object.fromEntries(groups.map((g) => [g, g])),
+    pre_clocked: input.clocked,
+    ...counted,
+    readable_columns: readableColumns(ctx, input),
+  };
   const k = cohort ? cohort.k_anonymity : (guard?.k ?? 0);
-  const rowFlags = flags.filter((f) => f === planner.rowFlag);
   const type: RelationType =
     entity && entityGroup
       ? {
@@ -461,12 +494,12 @@ export function checkAggregate(ctx: Ctx, node: AggregateNode, input: RelationTyp
           drillable_base: false,
           ...orgTaint(use, entity),
         }
-      : { ...common, ...cohortLayer(flags, rowFlags, k, !!cohort?.from_anonymous, drill) };
+      : { ...common, ...cohortLayer(flags, planner.rowFlags, k, !!cohort?.from_anonymous, drill) };
   const suppression: AggregateSuppression | undefined =
-    flags.length || masked || exposed
+    flags.length || exposed
       ? {
           flags: planner.flags,
-          measures: planner.measures,
+          measures: masks,
           ...(exposed && guard && { min_support: guard }),
         }
       : undefined;
@@ -488,12 +521,11 @@ export function suppressionContract(nodes: CheckedNode[]): SuppressionContract {
       (node.op === "join" || node.op === "attach_survival") &&
       node.horizon_guard?.policy === "exclude_immature";
     if (node.op !== "aggregate" && node.op !== "survey_summarize" && !censor) continue;
-    const masked = Object.entries(suppression?.measures ?? {}).filter(([, m]) => m.flag);
     gates.push({
       node_id: node.id,
       k: type.layer === "cohort" ? type.k_anonymity : (type.k_guard?.k ?? 0),
       having_min_support: !!suppression?.min_support,
-      masked_columns: masked.map(([name]) => name).sort(),
+      masked_columns: Object.keys(suppression?.measures ?? {}).sort(),
     });
   }
   const sorted = Object.entries(source_k).sort(([a], [b]) => a.localeCompare(b));

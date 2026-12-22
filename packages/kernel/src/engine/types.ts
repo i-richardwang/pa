@@ -1,32 +1,5 @@
-import type { CensoredCount, QuantityKind, ScalarType } from "../protocol/types.ts";
-
-/** Exact storage type of a column, verified against the live relation's schema. */
-export type PhysicalScalarType =
-  | "utf8"
-  | "boolean"
-  | "date"
-  | "timestamp"
-  | "timestamptz"
-  | "int32"
-  | "int64"
-  | "float32"
-  | "float64"
-  | "decimal";
-export const PHYSICAL_SCALAR: Readonly<Record<PhysicalScalarType, ScalarType>> = {
-  utf8: "string",
-  boolean: "boolean",
-  date: "date",
-  timestamp: "timestamp",
-  timestamptz: "timestamp",
-  int32: "number",
-  int64: "number",
-  float32: "number",
-  float64: "number",
-  decimal: "number",
-};
-/** Storage type a scalar uniquely determines; multi-representation scalars (`number`, `timestamp`) stay `undefined` (fail-closed). */
-export const defaultPhysicalType = (scalar: ScalarType): PhysicalScalarType | undefined =>
-  scalar === "string" ? "utf8" : scalar === "boolean" || scalar === "date" ? scalar : undefined;
+import type { CensoredCount, QuantityKind, ScalarType, TimeGrain } from "../protocol/types.ts";
+import type { Expr, PhysicalScalarType } from "./ir.ts";
 
 /** One org-authorization layer: a row passes when any of its grants admits it. */
 export interface OrgClause {
@@ -54,12 +27,13 @@ export interface ViewerContext {
 /** Visibility of an identity column after scan-boundary governance. */
 type IdentityClass = "entity_key" | "join_only_pseudonym";
 
-/** Structural grain key of one scan instance, carried by the source column and its plain copies. */
-export interface GrainRole {
-  /** Originating grain namespace (`<node_id>:<source_id>`, refreshed on inner joins unless period-equated). */
-  id: string;
-  kind: "unit" | "period";
-}
+/**
+ * Structural grain key of one scan instance, carried by the source column and its plain copies.
+ * `id` is the originating namespace, refreshed on inner joins unless period-equated.
+ */
+export type GrainRole =
+  | { id: string; kind: "unit" }
+  | { id: string; kind: "period"; grain: TimeGrain };
 
 /**
  * Fail-closed additivity proof of a `quantity === "stock"` column, a 4-state lattice whose absence
@@ -78,7 +52,8 @@ export const SINGLE_STOCK: StockProof = { kind: "single" };
 export const UNSUMMABLE_STOCK: StockProof = { kind: "unsummable" };
 
 /**
- * `cropped_org`: coarser org column of a dept-path-cropped read (or a value derived from it);
+ * `cropped_org`: column above the organization level the viewer was granted (or a value derived
+ * from it);
  * `unreadable`: such a column from the right side of an entity left join, whose unmatched siblings
  * were cropped away.
  */
@@ -136,8 +111,8 @@ export interface DrillLineage {
   output_to_group: Record<string, string>;
   /** True when the aggregate's input relation itself carries `__clock_label`. */
   pre_clocked: boolean;
-  /** Entity-side k-anonymity guard re-verified live on the cell's own rows before drilldown. */
-  k_guard?: KGuard;
+  /** Pre-aggregation rows of its group a cell counts; absent when it counts all of them. */
+  row_filter?: Expr;
   /** Pre-aggregation columns the checking viewer may read as drilldown records. */
   readable_columns: string[];
 }
@@ -164,6 +139,8 @@ export interface EntityRelation extends RelationBase {
   withheld_pii: string[];
   /** Rows are still individual records of a drillable entity source. */
   drillable_base: boolean;
+  /** A join may have repeated a record, so rows outnumber the distinct entities they hold. */
+  repeats_records?: boolean;
   /**
    * PC-taint: some non-passthrough operator in this relation's history read a `cropped_org`
    * column, so its row set, cardinality or match status may encode the dept-path crop.
@@ -176,7 +153,7 @@ export interface CohortRelation extends RelationBase {
   layer: "cohort";
   /** Every `__k_sup_*` boolean column carried by this relation's SQL. */
   suppression_flags: string[];
-  /** Flags marking a whole upstream group below k; excluded by later `count(*)`. */
+  /** Flags marking a whole upstream group below k; no later rollup or `semi` join counts it. */
   row_suppression_flags: string[];
   k_anonymity: number;
   /** Some upstream source is strict-anonymous. */

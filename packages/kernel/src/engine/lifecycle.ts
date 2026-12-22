@@ -1,6 +1,6 @@
 import type { DiffCategory, DiffSummary, UnitDiff, UnitDiffEntry } from "../protocol/diff.ts";
 import { canonical } from "../protocol/schema_primitives.ts";
-import type { Catalog, PublicationManifest } from "./catalog.ts";
+import type { Catalog, Publication } from "./catalog.ts";
 import {
   nodeInputs,
   parseUnit,
@@ -197,7 +197,7 @@ export interface ValidationContext {
   registry: UnitResolver;
   viewer: ViewerContext;
   clock: ClockSpec;
-  manifest: PublicationManifest;
+  manifest: Publication;
   sample_params?: Record<string, unknown>;
 }
 
@@ -658,7 +658,7 @@ export function resolveArtifactClock(
   pin: SavedArtifactSpec["clock_pin"],
   unit: AnalysisUnit,
   registry: UnitResolver,
-  manifest: PublicationManifest,
+  manifest: Publication,
 ): ClockSpec {
   if (pin.mode === "fixed" || pin.spec.kind === "latest") return resolveClockPin(pin, undefined);
   const diagnostics: KernelDiagnostic[] = [];

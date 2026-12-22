@@ -35,6 +35,7 @@ import {
   CATALOG,
   HEADCOUNT_UNIT,
   PRINCIPALS,
+  seal,
   VINTAGE_1,
   VINTAGE_2,
   withKernel,
@@ -1146,6 +1147,97 @@ test("output grain and drill lineage are enforced statically and by a live suppo
     );
   }));
 
+test("a cell opens exactly the records it counts, or none when its measures count different ones", () =>
+  withKernel(async ({ service }) => {
+    const define = async (measures: Record<string, unknown>) =>
+      ok(
+        await defineAndQuery(
+          service,
+          admin,
+          {
+            title: "测试指标",
+            steps: [
+              HEADCOUNT_UNIT.steps[0],
+              { id: "agg", op: "aggregate", from: "base", by: ["org_name"], measures },
+            ],
+          },
+          "2026-10",
+        ),
+      );
+    const ids = async (run_id: string) =>
+      (
+        await service.drilldown.inspectRecords(admin, {
+          run_id,
+          cell_coordinates: { org_name: "Org A" },
+        })
+      ).rows.map((r) => r.employee_id);
+    const count = (where?: string) => ({
+      op: "count_distinct",
+      column: "employee_id",
+      ...(where && { where }),
+    });
+    const p5 = "job_level = 'P5'";
+    const everyone = ["E01", "E02", "E03", "E06", "E07", "E08"];
+    const seniors = ["E01", "E02", "E06", "E07"];
+
+    const filtered = await define({ people: count(p5), rows: { op: "count", where: p5 } });
+    assert.deepEqual(plain(filtered.rows)[0]?.people, seniors.length);
+    assert.deepEqual(await ids(filtered.run_id), seniors);
+    // A ratio is a share of its denominator, whatever its numerator selects.
+    const share = await define({
+      p5_share: { op: "safe_ratio", numerator: count(p5), denominator: count() },
+    });
+    assert.deepEqual(await ids(share.run_id), everyone);
+    const mixed = await define({ people: count(), p5_people: count(p5) });
+    assert.equal(mixed.can_drilldown, false);
+    await rejectsWith(ids(mixed.run_id), 403, "FORBIDDEN");
+  }));
+
+test("a tightened threshold is enforced on the records of a filtered measure, not on its group", () =>
+  withKernel(async ({ service, dir }) => {
+    const run = ok(
+      await defineAndQuery(
+        service,
+        admin,
+        {
+          title: "P5 人数",
+          steps: [
+            HEADCOUNT_UNIT.steps[0],
+            {
+              id: "agg",
+              op: "aggregate",
+              from: "base",
+              by: ["org_name"],
+              measures: {
+                people: { op: "count_distinct", column: "employee_id", where: "job_level = 'P5'" },
+              },
+            },
+          ],
+        },
+        "2026-10",
+      ),
+    );
+    const cell = { run_id: run.run_id, cell_coordinates: { org_name: "Org A" } };
+    const { total_matched } = await service.drilldown.inspectRecords(admin, cell);
+    assert.equal(plain(run.rows)[0]?.people, total_matched);
+    const enforce = (k_anonymity: number) =>
+      writeFile(
+        join(dir, "package", "catalog.json"),
+        JSON.stringify({
+          sources: { ...CATALOG.sources, staff: { ...CATALOG.sources.staff, k_anonymity } },
+        }),
+      );
+    // Org A still has six people; only the counted P5 records fall below the new threshold.
+    await enforce(total_matched + 1);
+    assert.ok(total_matched + 1 <= 6);
+    await rejectsWith(service.drilldown.inspectRecords(admin, cell), 403, "FORBIDDEN");
+    await enforce(total_matched);
+    assert.equal(
+      (await service.drilldown.inspectRecords(admin, cell)).total_matched,
+      total_matched,
+    );
+  }));
+
 test("artifact pins resolve independently and replay historical vintages", () =>
   withKernel(async ({ service, dir, publish }) => {
     const runArtifact = async (artifact_id: string, extra: Record<string, unknown> = {}) =>
@@ -1202,6 +1294,7 @@ test("artifact pins resolve independently and replay historical vintages", () =>
       duck.closeSync();
     }
     await rename(rewritten, staffV2);
+    await seal(join(dir, "data", "versions", VINTAGE_2));
 
     const replay = await runArtifact(pinned);
     assert.deepEqual(
@@ -1905,6 +1998,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
       join(dir, "data", "versions", "2026-10-v3", "staff.parquet"),
       join(dir, "data", "versions", "2026-10-v3", "staff_alt.parquet"),
     );
+    await seal(join(dir, "data", "versions", "2026-10-v3"));
     const remapped = structuredClone(CATALOG);
     remapped.sources.staff.table_ref = "staff_alt.parquet";
     await writeFile(catPath, JSON.stringify(remapped));
@@ -2094,6 +2188,7 @@ test("revoking anonymous slice dimensions, same-mtime catalog edits, table remap
     } finally {
       v9dDuck.closeSync();
     }
+    await seal(join(dir, "data", "versions", "2026-10-v9d"));
     await rejectsWith(
       service.views.getCrystalPayload(analystA, leaverRun.run_id),
       403,

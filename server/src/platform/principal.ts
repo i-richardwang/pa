@@ -1,4 +1,4 @@
-import { type OrgClause, orgClauseAdmits } from "@pa/kernel";
+import { isDeptId, isDeptPath, type OrgClause, orgClauseAdmits } from "@pa/kernel";
 import type { PrincipalView, ScopedOrgScope } from "@pa/kernel/protocol";
 
 /** An authenticated caller; `orgFilter`/`orgFilters` narrow `orgScope` and never widen it. */
@@ -6,8 +6,6 @@ export interface Principal extends PrincipalView {
   orgFilter?: ScopedOrgScope;
   orgFilters?: readonly ScopedOrgScope[];
 }
-
-const CANONICAL_PATH = /^\/(?:[^/]+\/)+$/;
 
 export function activeOrgFilters(
   principal: Pick<Principal, "orgFilter" | "orgFilters">,
@@ -29,13 +27,16 @@ export function narrowPrincipal(
     : { ...base, orgFilter: combined[0], orgFilters: combined.slice(1) };
 }
 
-/** A grant follows the department id; an entry stored as a canonical `/id1/id2/` path stays a prefix. */
+/**
+ * A grant follows the department id; an entry stored as a canonical `/id1/id2/` path stays a prefix.
+ * An entry that is neither grants nothing.
+ */
 function clauseOf(scope: ScopedOrgScope): OrgClause {
-  const entries = (scope.department_ids ?? []).filter(Boolean);
-  const paths = entries.filter((id) => CANONICAL_PATH.test(id));
+  const entries = scope.department_ids ?? [];
+  const paths = entries.filter(isDeptPath);
   return {
     orgs: [...new Set((scope.organizations ?? []).filter(Boolean))],
-    dept_ids: [...new Set(entries.filter((id) => !id.includes("/")))],
+    dept_ids: [...new Set(entries.filter(isDeptId))],
     ...(paths.length && { dept_paths: [...new Set(paths)] }),
   };
 }

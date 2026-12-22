@@ -374,6 +374,25 @@ test("律 4 · 空集、量纲、时点拓扑与隐藏约束逐对成立", async
         );
     }
 
+  // A period-over-period reference pairs by position, so sharing a label excuses no missing period.
+  const months = ["2026-01", "2026-02", "2026-03"];
+  for (const kind of ["mom", "yoy"] as const) {
+    const against = (points: string[]) =>
+      alignComparison(series(months), series(points), {
+        kind,
+        current_label: "本期",
+        reference_label: "对照",
+      });
+    const short = against(["2026-01", "2026-02"]);
+    assert.equal(short.comparable, false);
+    assert.match(short.note!, /3 期 vs 2 期/);
+    assert.deepEqual(short.deltas, []);
+    assert.deepEqual(
+      against(["2025-12", "2026-01", "2026-02"]).deltas.map((d) => d.reference_clock_label),
+      ["2025-12", "2026-01", "2026-02"],
+    );
+  }
+
   const hidden = { people: { value: null, suppressed: true as const } };
   const masked = (mask: number) => ({
     ...base,

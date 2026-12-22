@@ -2,6 +2,7 @@
 // operator that cannot carry the proof forward degrades it monotonically to `unsummable`.
 
 import {
+  type PhysicalScalarType,
   ARITHMETIC,
   exprChildren,
   exprColumns,
@@ -16,7 +17,6 @@ import {
   UNSUMMABLE_STOCK,
   type ColumnType,
   type GrainRole,
-  type PhysicalScalarType,
   type StockProof,
 } from "./types.ts";
 
@@ -181,6 +181,14 @@ export function exactPair(l: ColumnType | undefined, r: ColumnType | undefined):
   return lp === rp || (EXACT_INT.has(lp) && EXACT_INT.has(rp));
 }
 
+/** Whether a side has at most one row per join key; only exact key pairs prove it. */
+export function uniqueSides(L: Grained, R: Grained, on: JoinKeyPair[]) {
+  const exact = on.filter((p) => exactPair(own(L.columns, p.left), own(R.columns, p.right)));
+  const covers = (rel: Grained, side: "left" | "right") =>
+    rel.unique_keys.some((key) => key.every((c) => exact.some((p) => p[side] === c)));
+  return { left: covers(L, "left"), right: covers(R, "right") };
+}
+
 /**
  * Grain of an equi-join. A side keeps its stocks only when the other side is unique on the join
  * keys. Right grain roles take a fresh `@r:<joinId>` namespace (a period may instead be equated in
@@ -196,28 +204,23 @@ export function joinGrain(
   renamed: (name: string) => string | undefined,
   joinId: string,
 ): string[][] {
-  // Uniqueness proofs, subject keys and period equivalence only trust exact join key pairs.
-  const exact = (p: JoinKeyPair) => exactPair(own(L.columns, p.left), own(R.columns, p.right));
-  const covered = (keys: string[][], side: "left" | "right") =>
-    keys.some((k) => k.every((c) => on.some((p) => p[side] === c && exact(p))));
-  const leftUnique = covered(L.unique_keys, "left");
-  const rightUnique = covered(R.unique_keys, "right");
+  const { left: leftUnique, right: rightUnique } = uniqueSides(L, R, on);
   const fresh = (id: string) => `${id}@r:${joinId}`;
   const periodEquiv = new Map<string, string>();
-  const equatedPeriod = new Map<string, string>();
+  const equatedPeriod = new Map<string, GrainRole>();
   for (const p of on) {
     const [l, r] = [own(L.columns, p.left), own(R.columns, p.right)];
     if (l?.grain_role?.kind !== "period" || r?.grain_role?.kind !== "period") continue;
     if (l.nullable || r.nullable || !exactPair(l, r)) continue;
     periodEquiv.set(r.grain_role.id, l.grain_role.id);
-    equatedPeriod.set(p.right, l.grain_role.id);
+    equatedPeriod.set(p.right, l.grain_role);
   }
   const subjectOn = (from: string, entity: string) =>
     on.some((p) => {
       const l = own(L.columns, p.left);
       return (
         p.right === from &&
-        exact(p) &&
+        exactPair(l, own(R.columns, p.right)) &&
         !l?.nullable &&
         !!l?.identity?.subject &&
         l.identity.entity === entity
@@ -235,9 +238,7 @@ export function joinGrain(
     if (!inner) {
       col.nullable = true;
       delete col.grain_role;
-    } else if (role?.kind === "period")
-      col.grain_role = { kind: "period", id: equatedPeriod.get(from) ?? fresh(role.id) };
-    else if (role) col.grain_role = { kind: "unit", id: fresh(role.id) };
+    } else if (role) col.grain_role = equatedPeriod.get(from) ?? { ...role, id: fresh(role.id) };
   }
   for (const { from, to } of right) {
     const col = columns[to]!;

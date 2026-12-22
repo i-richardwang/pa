@@ -25,7 +25,7 @@ function publicLabel(
   source: Catalog["sources"][string],
   policy: GovernancePolicy,
 ): string | undefined {
-  const label = source.org_scope?.dept_label_column ?? "department_name";
+  const label = source.org_scope?.dept_label_column;
   if (!label) return undefined;
   const column = source.columns[label];
   const governed = policy.sources[source.id]?.columns[label];
@@ -42,11 +42,6 @@ function publicLabel(
 export class KernelOrgDirectory {
   /** Latest first. */
   private readonly observations: readonly Observation[];
-  /**
-   * Department id to its current path. Only a path ending in the department's own id qualifies:
-   * selecting the department then grants exactly the subtree row-level security matches by segment.
-   */
-  private readonly currentPath: ReadonlyMap<string, string>;
 
   private constructor(observations: readonly Observation[]) {
     this.observations = [...observations].sort(
@@ -54,15 +49,6 @@ export class KernelOrgDirectory {
         compare(b.last_seen, a.last_seen) ||
         compare(a.department_id_path ?? "", b.department_id_path ?? ""),
     );
-    const current = new Map<string, string>();
-    for (const o of this.observations)
-      if (
-        o.department_id &&
-        o.department_id_path?.endsWith(`/${o.department_id}/`) &&
-        !current.has(o.department_id)
-      )
-        current.set(o.department_id, o.department_id_path);
-    this.currentPath = current;
   }
 
   static readonly empty = new KernelOrgDirectory([]);
@@ -122,7 +108,9 @@ export class KernelOrgDirectory {
   /**
    * The directory inside the principal's org grant, optionally limited to `sources` the caller may
    * read. `organizations` lists only whole organizations the caller holds; a department is listed
-   * at its current path, and only while that current home is inside the grant.
+   * at the latest path those observations give it, so nothing the caller cannot see, not even that
+   * a newer path exists, shows in the result. Only a path ending in the department's own id
+   * qualifies: selecting the department then grants exactly the subtree row-level security matches.
    */
   visibleDirectory(principal: Principal, sources?: ReadonlySet<string>): KernelOrgDirectoryView {
     const clauses = orgClauses(principal);
@@ -147,7 +135,7 @@ export class KernelOrgDirectory {
           known.department_name = o.department_name;
         continue;
       }
-      if (this.currentPath.get(o.department_id) !== o.department_id_path) continue;
+      if (!o.department_id_path.endsWith(`/${o.department_id}/`)) continue;
       departments.set(o.department_id, {
         department_id: o.department_id,
         department_name: o.department_name ?? o.department_id,

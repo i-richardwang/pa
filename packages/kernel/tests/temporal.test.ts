@@ -11,7 +11,7 @@ import {
 } from "../src/engine/temporal.ts";
 import { executeUnit, type ExecutionResult } from "../src/engine/executor.ts";
 import { KernelError } from "../src/protocol/types.ts";
-import { parseClockShorthand, type ClockSpec } from "../src/protocol/clock.ts";
+import { ClockSpecSchema, parseClockShorthand, type ClockSpec } from "../src/protocol/clock.ts";
 import type { AnalysisUnit } from "../src/engine/ir.ts";
 import type { ViewerContext } from "../src/engine/types.ts";
 import {
@@ -144,6 +144,24 @@ describe("ClockSpec resolution", () => {
       ),
       ["2024-12-31", "2025-12-31", "2026-12-31"],
     );
+    const labels = (from: string, to: string, grain: "month" | "quarter" | "year") =>
+      resolveClock({ kind: "range", from, to, grain }, undefined).map((p) => p.label);
+    const monthsOf = (n: number) =>
+      Array.from({ length: n }, (_, i) => `2025-${String(i + 1).padStart(2, "0")}`);
+    // A coarse endpoint stands for its whole period, so `from` opens on its first day.
+    assert.deepEqual(labels("2025", "2025", "month"), monthsOf(12));
+    assert.deepEqual(labels("2025-Q1", "2025-Q2", "month"), monthsOf(6));
+    assert.deepEqual(labels("2025", "2025", "quarter"), [
+      "2025-Q1",
+      "2025-Q2",
+      "2025-Q3",
+      "2025-Q4",
+    ]);
+    // A period is observed on its last day; one still open at `to` is not in the range.
+    assert.deepEqual(labels("2025-04", "2025-06-15", "month"), ["2025-04", "2025-05"]);
+    assert.deepEqual(labels("2025-04", "2025-06-30", "month"), ["2025-04", "2025-05", "2025-06"]);
+    assert.deepEqual(labels("2025", "2025-08", "quarter"), ["2025-Q1", "2025-Q2"]);
+    assert.throws(() => labels("2025-06-01", "2025-06-15", "month"), /没有完整的时点/);
     assert.deepEqual(resolveClock({ kind: "latest" }, "2026-11"), [
       { date: "2026-11-30", label: "2026-11" },
     ]);
@@ -447,6 +465,25 @@ describe("parameterized time", () => {
     assert.equal(plain(res2.rows)[0]!.n, ref2!.n);
   });
 
+  test("a range that ends before it starts is rejected at every grain, by schema and resolver", () => {
+    for (const grain of ["week", "month", "quarter", "year"] as const)
+      for (const [from, to] of [
+        ["2026-10-25", "2026-10-04"],
+        ["2026-10", "2026-09"],
+        ["2026-Q3", "2026-06-30"],
+        ["2026", "2025"],
+      ] as const) {
+        const spec = { kind: "range", from, to, grain } as const;
+        assert.equal(ClockSpecSchema.safeParse(spec).success, false, `${from}..${to} by ${grain}`);
+        assert.throws(() => resolveClock(spec, undefined), /CLOCK_INVALID.*起点晚于终点/);
+      }
+    // Overlapping coarse endpoints are not inverted: June lies inside Q2.
+    assert.ok(
+      ClockSpecSchema.safeParse({ kind: "range", from: "2026-06", to: "2026-Q2", grain: "month" })
+        .success,
+    );
+  });
+
   test("weekly clock ranges step by 7 calendar days and reject coarse month bounds", () => {
     const pts = resolveClock(
       { kind: "range", from: "2026-10-04", to: "2026-10-25", grain: "week" },
@@ -569,5 +606,36 @@ describe("clock shorthand and comparisons", () => {
     assert.throws(() => shiftComparisonClock(["2024"], "mom"), /CLOCK_INVALID.*yoy/);
     for (const points of [[], ["2024-Q0"], ["2025-01", "2025-02-29"], ["2024-13"]])
       assert.throws(() => shiftComparisonClock(points, "mom"), invalid);
+  });
+
+  test("two points that shift onto one day have no one-to-one reference", () => {
+    for (const [points, kind, target] of [
+      [["2026-03-30", "2026-03-31"], "mom", "2026-02-28"],
+      [["2024-02-28", "2024-02-29"], "yoy", "2023-02-28"],
+      [["2026-03", "2026-03-30"], "mom", "2026-02-28"],
+    ] as const)
+      assert.throws(
+        () => shiftComparisonClock(points, kind),
+        new RegExp(`CLOCK_INVALID.*「${points[0]}」与「${points[1]}」都落到 ${target}`),
+      );
+  });
+
+  test("a weekly series keeps its weekday under both comparisons", () => {
+    const spec: ClockSpec = { kind: "range", from: "2026-03-02", to: "2026-03-30", grain: "week" };
+    const points = resolveClock(spec, undefined).map((p) => p.label);
+    assert.deepEqual(shiftComparisonClock(points, "mom", spec), {
+      kind: "series",
+      points: ["2026-02-23", "2026-03-02", "2026-03-09", "2026-03-16", "2026-03-23"],
+    });
+    const yoy = shiftComparisonClock(points, "yoy", spec);
+    assert.deepEqual(yoy, {
+      kind: "series",
+      points: ["2025-03-03", "2025-03-10", "2025-03-17", "2025-03-24", "2025-03-31"],
+    });
+    // The same days without a weekly clock move by calendar month.
+    assert.deepEqual(shiftComparisonClock(["2026-03-02", "2026-03-09"], "mom"), {
+      kind: "series",
+      points: ["2026-02-02", "2026-02-09"],
+    });
   });
 });

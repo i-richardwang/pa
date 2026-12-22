@@ -1,8 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
-import type { Catalog, PublicationManifest, SourceSpec } from "./catalog.ts";
+import type { Catalog, Publication, SourceSpec } from "./catalog.ts";
 import { compileGraph, tableSql, type CompiledPlan, type CompiledStatement } from "./compiler.ts";
 import {
+  PHYSICAL_SCALAR,
+  type PhysicalScalarType,
   exprColumns,
   type AnalysisUnit,
   type Expr,
@@ -31,12 +33,7 @@ import {
   type Scalar,
   type ScalarType,
 } from "../protocol/types.ts";
-import {
-  PHYSICAL_SCALAR,
-  type AuditRecord,
-  type PhysicalScalarType,
-  type ViewerContext,
-} from "./types.ts";
+import type { AuditRecord, ViewerContext } from "./types.ts";
 
 type ResultRow = Record<string, Scalar>;
 
@@ -51,7 +48,7 @@ export interface ExecuteInput extends NarrateOptions {
   registry: UnitResolver;
   viewer: ViewerContext;
   clock: ClockSpec;
-  manifest: PublicationManifest;
+  manifest: Publication;
   params?: Record<string, unknown>;
   /** Forwarded to the type checker; services that persist or return results set it. */
   require_aggregated?: boolean;
@@ -481,7 +478,6 @@ export async function executeUnit(input: ExecuteInput): Promise<ExecuteResult> {
       narrative: narrateGraph(checked, meta, {
         diff_from_certified: diff,
         metric_contexts: input.metric_contexts,
-
         metric_formulas: input.metric_formulas,
       }),
       checked,

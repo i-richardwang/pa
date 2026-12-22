@@ -1,6 +1,5 @@
 import {
   boundParams,
-  caliberOf,
   metricCalibers,
   type Caliber,
   type FormulaRef,
@@ -14,13 +13,6 @@ import {
   type Tracking,
 } from "./caliber.ts";
 import type { Expr } from "./ir.ts";
-import {
-  isPeriodEdge,
-  periodEdge,
-  type PeriodGrain,
-  type TimeBinding,
-  type TimeExpr,
-} from "./temporal.ts";
 import type { CheckedGraph } from "./check_context.ts";
 import {
   own,
@@ -29,6 +21,7 @@ import {
   type CaliberMetricItem,
   type CaliberStage,
   type ExecutionMeta,
+  type TimeGrain,
 } from "../protocol/types.ts";
 import {
   annotated,
@@ -38,8 +31,8 @@ import {
   measurePhrase,
   operand,
   phraseOf,
+  renderBinding,
   renderExpr,
-  renderTime,
   UNIT_TEXT,
   viewerScopeText,
   windowSpec,
@@ -51,69 +44,18 @@ import {
 export interface NarrateOptions {
   diff_from_certified?: string;
   metric_contexts?: Record<string, string>;
-
   /** Formulas captured before view filters are pushed through call boundaries. */
   metric_formulas?: CaliberMetricItem[];
 }
 
-const PERIOD_TO_DATE_TEXT: Record<PeriodGrain, string> = {
-  week: "观察当周",
-  month: "观察当月",
-  quarter: "季初至今",
-  year: "年初至今",
+const EACH_PERIOD_TEXT: Record<TimeGrain, string> = {
+  day: "每日",
+  week: "各周",
+  month: "各月",
+  quarter: "各季",
+  year: "各年",
+  wave: "各期",
 };
-const WHOLE_PERIOD_TEXT: Record<PeriodGrain, string> = {
-  week: "当周",
-  month: "当月",
-  quarter: "当季",
-  year: "全年",
-};
-const PERIOD_HINT = { day: "每日", month: "各月", year: "各年" } as const;
-
-/** The period a source is read over, in the reader's calendar terms. */
-function bindingText(b: TimeBinding, v: Voice, grain?: string): string {
-  const time = (t: TimeExpr) => renderTime(t, v);
-  switch (b.mode) {
-    case "at":
-      if (b.point.kind !== "clock") return `${time(b.point)}当期`;
-      return grain === "month" ? "观察月末" : grain === "year" ? "观察年度" : "观察时点";
-    case "during": {
-      const { from, to } = b;
-      const opening =
-        isPeriodEdge(from) && periodEdge(from.kind).edge === "start" ? from : undefined;
-      const period = opening && periodEdge(opening.kind).grain;
-      if (opening && period && opening.of.kind === "clock" && to.kind === "clock")
-        return PERIOD_TO_DATE_TEXT[period];
-      if (
-        from.kind === "shift" &&
-        from.amount === -1 &&
-        from.unit === "month" &&
-        from.of.kind === "start_of_year" &&
-        from.of.of.kind === "clock" &&
-        to.kind === "clock"
-      )
-        return "上年年末至观察月末（含期初）";
-      if (
-        opening &&
-        period &&
-        isPeriodEdge(to) &&
-        to.kind === `end_of_${period}` &&
-        JSON.stringify(opening.of) === JSON.stringify(to.of)
-      ) {
-        if (period === "year" && opening.of.kind === "clock") return "观察当年全年";
-        return `${time(opening.of)}${WHOLE_PERIOD_TEXT[period]}`;
-      }
-      return `${time(from)}至${time(to)}`;
-    }
-    case "latest_on_or_before":
-      if (b.point.kind === "clock") return "截至观察时点最新一期";
-      if (b.point.kind === "end_of_year" && b.point.of.kind === "clock")
-        return "当年年末（或当年最新一期）";
-      return `不晚于${time(b.point)}的最近一期`;
-    case "all_history":
-      return "全历史";
-  }
-}
 
 /** A column title without its trailing value legend, as 「是否在职（1=是）」 → 「是否在职」. */
 function stripHint(title: string): string {
@@ -250,7 +192,7 @@ function reader(params: Params) {
       },
       average(name, where) {
         const period = own(scope.periods, name);
-        return `${where}${period ? PERIOD_HINT[period] : ""}${operand(column(name))}均值`;
+        return `${where}${period ? EACH_PERIOD_TEXT[period] : ""}${operand(column(name))}均值`;
       },
       ratio: (numerator, denominator) => arithmetic("safe_div", numerator, denominator, "÷"),
     };
@@ -270,10 +212,8 @@ function reader(params: Params) {
         const v = voiceOf(term.scope);
         return clause(`${windowSpec(term.node, v)}，${windowText(term.node, term.fn, v)}`);
       }
-      case "overall": {
-        const inner = phrase(term.term);
-        return inner.text.includes("（整体）") ? inner : annotated(inner, "（整体）");
-      }
+      case "overall":
+        return atom(`${operand(phrase(term.term))}（整体）`);
       case "source_column":
         return atom(`「${term.source}」的「${term.column}」`);
       case "either":
@@ -282,7 +222,7 @@ function reader(params: Params) {
   }
 
   const plain = voiceOf(NO_SCOPE);
-  const span = (w: TimeWindow) => bindingText(w.binding, plain, w.grain);
+  const span = (w: TimeWindow) => renderBinding(w.binding, plain, w.grain);
 
   function reads({ windows, org_context }: Pick<MetricCaliber, "windows" | "org_context">) {
     const spans = new Map<string, Set<string>>();
@@ -346,7 +286,20 @@ function reader(params: Params) {
   return { voiceOf, span, metric, tracking };
 }
 
-function gateText(gate: Gate): string {
+type CensoredGate = Extract<Gate, { kind: "censored" }>;
+
+function excludedText({ excluded, k }: CensoredGate): string {
+  if (!excluded) return "";
+  const amount = (count: number | null) =>
+    count === null ? `支持样本数少于 ${k}，数量已隐藏` : `${count} 条`;
+  const [only, ...rest] = excluded.filter((x) => x.count !== 0);
+  if (!only) return "（0 条）";
+  if (excluded.length === 1) return `（${amount(only.count)}）`;
+  return `（${[only, ...rest].map((x) => `${x.clock_label}：${amount(x.count)}`).join("；")}）`;
+}
+
+/** The one wording of a protection, for the card's notices and the narrated steps alike. */
+export function gateText(gate: Gate): string {
   switch (gate.kind) {
     case "viewer_scope":
       return viewerScopeText(gate.rls);
@@ -355,14 +308,21 @@ function gateText(gate: Gate): string {
         ? `强匿名保护：仅按安全维度汇总，少于 ${gate.k} 份答卷的结果隐藏，不关联个人身份`
         : "强匿名保护：仅按安全维度汇总，不关联个人身份";
     case "min_support":
-      return `非公开维度下，少于 ${gate.k} 个样本的分组整行不展示`;
-    case "suppressed":
-      return `小样本保护：已隐藏 ${gate.cells} 个单元格（k = ${gate.thresholds.join("、")}）`;
-    case "censored": {
-      const tail = gate.suppressed ? "（数量因小样本保护隐藏）" : ` ${gate.count} 条`;
-      return `${gate.clock_label} 右删失保护：已排除观测未满 ${gate.amount} ${UNIT_TEXT[gate.unit]} 的样本${tail}`;
+      return `小样本保护：按非公开维度分组时，支持样本数少于 ${gate.thresholds.join("、")} 的分组整行不展示`;
+    case "suppressed": {
+      const hidden = gate.cells === undefined ? "" : `（本次隐藏 ${gate.cells} 个单元格）`;
+      return `小样本保护：支持样本数少于 ${gate.thresholds.join("、")} 的单元格自动隐藏${hidden}`;
     }
+    case "censored":
+      return `右删失保护：自动排除观测期未满 ${gate.amount} ${UNIT_TEXT[gate.unit]}的未成熟样本${excludedText(gate)}`;
   }
+}
+
+/** Standing protections always concern the reader; hiding and exclusion only once they happened. */
+function noticed(gate: Gate): boolean {
+  if (gate.kind === "suppressed") return !!gate.cells;
+  if (gate.kind === "censored") return !!gate.excluded?.some((x) => x.count !== 0);
+  return true;
 }
 
 const FILTER_STAGE = { population: "人群前置筛选", result: "结果后置切片" } as const;
@@ -373,10 +333,10 @@ export function caliberMetrics(g: CheckedGraph): CaliberMetricItem[] {
 
 export function caliberCard(
   g: CheckedGraph,
+  caliber: Caliber,
   meta: ExecutionMeta | undefined,
   options: NarrateOptions,
 ): CaliberCard {
-  const caliber: Caliber = caliberOf(g, meta);
   const read = reader(boundParams(g));
   const unique = (texts: string[]) => [...new Set(texts)];
   const tracking = unique(caliber.tracking.map(read.tracking));
@@ -421,7 +381,7 @@ export function caliberCard(
       `观察时点 ${time}`,
       ...(orgs.size ? [`组织归属按${[...orgs].join("、")}`] : []),
     ].join(" · "),
-    notices: unique(caliber.gates.map(gateText)),
+    notices: unique(caliber.gates.filter(noticed).map(gateText)),
     watermarks: Object.entries(meta?.effective_watermarks ?? g.effective_watermarks).map(
       ([id, through]) => ({ source: own(g.catalog.sources, id)?.title ?? id, through }),
     ),

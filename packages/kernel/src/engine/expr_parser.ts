@@ -8,7 +8,7 @@ import {
   isRecord,
 } from "../protocol/schema_primitives.ts";
 import type { ZodType } from "zod";
-import { ExprSchema, type BinaryOp, type Expr } from "./ir.ts";
+import { ExprSchema, literal, type BinaryOp, type Expr } from "./ir.ts";
 import {
   PERIOD_EDGE_KINDS,
   TimeBindingSchema,
@@ -500,8 +500,7 @@ class Parser {
     }
     if (t.kind === "str") {
       this.next();
-      const value = t.value as string;
-      return isDateString(value) ? { kind: "lit", value, scalar: "date" } : { kind: "lit", value };
+      return literal(t.value as string);
     }
     if (t.kind === "qident") {
       this.next();
@@ -527,9 +526,13 @@ class Parser {
     if ((word === "date" || word === "timestamp") && following.kind === "str") {
       this.next();
       this.next();
-      const value = following.value as string;
-      if (word === "date" && !isDateString(value))
-        this.fail(following, "的日期字面量格式不合法", "写作 DATE 'YYYY-MM-DD'");
+      const { value, scalar } = literal(following.value as string);
+      if (word === "date" ? scalar !== "date" : !scalar)
+        this.fail(
+          following,
+          "的日期字面量格式不合法",
+          word === "date" ? "写作 DATE 'YYYY-MM-DD'" : "写作 TIMESTAMP 'YYYY-MM-DD HH:MM:SS'",
+        );
       return { kind: "lit", value, scalar: word };
     }
     if (word === "case") return this.parseCase();
@@ -1113,10 +1116,6 @@ function precOf(e: Expr): number {
   }
 }
 
-function inferredScalar(value: Expr & { kind: "lit" }): ScalarType | undefined {
-  return typeof value.value === "string" && isDateString(value.value) ? "date" : undefined;
-}
-
 function formatLit(e: Expr & { kind: "lit" }): string {
   const v = e.value;
   const base =
@@ -1129,8 +1128,8 @@ function formatLit(e: Expr & { kind: "lit" }): string {
         : typeof v === "number"
           ? formatNumber(v)
           : formatString(v);
-  if (e.scalar === undefined || e.scalar === inferredScalar(e))
-    return e.scalar === "date" ? `DATE ${base}` : base;
+  if (e.scalar === undefined || e.scalar === literal(v).scalar)
+    return e.scalar ? `${e.scalar.toUpperCase()} ${base}` : base;
   return `CAST(${base} AS ${e.scalar})`;
 }
 

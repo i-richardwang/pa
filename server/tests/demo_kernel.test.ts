@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +15,7 @@ import {
   type ViewerContext,
 } from "@pa/kernel";
 import { parse as parseYaml } from "yaml";
-import type { Principal } from "../src/platform/principal.ts";
+import { narrowPrincipal, type Principal } from "../src/platform/principal.ts";
 import { loadKernelPackage } from "../src/kernel/catalog_loader.ts";
 import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
@@ -226,13 +227,13 @@ test("loadKernelPackage adapts v2 manifests and fails closed on malformed v2 met
   };
   await writeFile(join(pkgDir, "catalog.json"), JSON.stringify(catalog));
 
+  const parquetPath = join(versionDir, "staff.parquet");
   const instance = await DuckDBInstance.create(":memory:");
   try {
     const conn = await instance.connect();
     try {
-      const parquetPath = join(versionDir, "staff.parquet").replaceAll("'", "''");
       await conn.run(
-        `COPY (SELECT DATE '2026-11-01' AS period_month, 'E001' AS employee_id, '示例事业部' AS organization_name) TO '${parquetPath}' (FORMAT parquet)`,
+        `COPY (SELECT DATE '2026-11-01' AS period_month, 'E001' AS employee_id, '示例事业部' AS organization_name) TO '${parquetPath.replaceAll("'", "''")}' (FORMAT parquet)`,
       );
     } finally {
       conn.closeSync();
@@ -240,72 +241,48 @@ test("loadKernelPackage adapts v2 manifests and fails closed on malformed v2 met
 
     const writeManifest = (doc: unknown) =>
       writeFile(join(versionDir, "manifest.json"), JSON.stringify(doc));
-
-    await writeManifest({
+    const sha256 = createHash("sha256")
+      .update(await readFile(parquetPath))
+      .digest("hex");
+    const v2 = {
       schema_version: 2,
       version: "v2_test_2026_11",
       as_of_month: "2026-11",
-      files: { "staff.parquet": { available_through: "2026-11", rows: 1 } },
-    });
-    const loaded = await loadKernelPackage(instance, pkgDir, dataDir);
-    assert.deepEqual(loaded.manifest, {
+      files: { "staff.parquet": { available_through: "2026-11", rows: 1, sha256 } },
+    };
+
+    await writeManifest(v2);
+    const { manifest } = await loadKernelPackage(instance, pkgDir, dataDir);
+    assert.deepEqual(manifest, {
+      schema_version: 3,
       vintage: "v2_test_2026_11",
       published_at: "2026-11-01T00:00:00Z",
       watermarks: { staff: "2026-11", survival: "2026-11" },
+      files: v2.files,
     });
 
-    const native = {
-      ...loaded.manifest,
-      schema_version: 3,
-      files: { "staff.parquet": { rows: 1, sha256: "0".repeat(64) } },
-    };
-    await writeManifest(native);
-    await assert.rejects(loadKernelPackage(instance, pkgDir, dataDir), /staff.parquet.*SHA-256/);
-    const { files: _files, ...withoutFiles } = native;
-    for (const [incomplete, missing] of [
+    const staff = v2.files["staff.parquet"];
+    const { files: _files, ...withoutFiles } = manifest;
+    const { schema_version: _version, ...unversioned } = manifest;
+    const { sha256: _digest, ...undigested } = staff;
+    for (const [bad, reason] of [
+      [{ ...manifest, files: { "staff.parquet": { sha256: "0".repeat(64) } } }, /SHA-256/],
+      [{ ...manifest, files: {} }, /staff\.parquet/],
+      [{ ...manifest, files: { "staff.parquet": { rows: 1 } } }, /staff\.parquet\.sha256/],
+      [{ ...manifest, files: { "staff.parquet": { sha256: "abc" } } }, /staff\.parquet\.sha256/],
       [withoutFiles, /files/],
-      [{ ...native, files: { "staff.parquet": { rows: 1 } } }, /staff\.parquet\.sha256/],
+      [unversioned, /schema_version/],
+      [{ ...v2, files: { "staff.parquet": undigested } }, /staff\.parquet\.sha256/],
+      [{ ...v2, version: undefined }, /vintage/],
+      [{ ...v2, as_of_month: "bad-month" }, /published_at/],
+      [{ ...v2, files: { "staff.parquet": { ...staff, available_through: "2026-13" } } }, /staff/],
+      [
+        { ...v2, files: { "staff.parquet": { ...staff, available_through: undefined } } },
+        /watermarks\.staff/,
+      ],
     ] as const) {
-      await writeManifest(incomplete);
-      await assert.rejects(
-        loadKernelPackage(instance, pkgDir, dataDir),
-        (err: unknown) =>
-          err instanceof KernelError &&
-          err.diagnostics.some((d) => d.code === "CATALOG_INVALID" && missing.test(d.message)),
-      );
-    }
-    const invalidCases = [
-      {
-        schema_version: 2,
-        as_of_month: "2026-11",
-        files: { "staff.parquet": { available_through: "2026-11" } },
-      },
-      {
-        schema_version: 2,
-        version: "v2_test_2026_11",
-        as_of_month: "bad-month",
-        files: { "staff.parquet": { available_through: "2026-11" } },
-      },
-      {
-        schema_version: 2,
-        version: "v2_test_2026_11",
-        as_of_month: "2026-11",
-        files: { "staff.parquet": { available_through: "2026-13" } },
-      },
-      {
-        schema_version: 2,
-        version: "v2_test_2026_11",
-        as_of_month: "2026-11",
-        files: { "staff.parquet": {} },
-      },
-    ];
-    for (const bad of invalidCases) {
       await writeManifest(bad);
-      await assert.rejects(
-        loadKernelPackage(instance, pkgDir, dataDir),
-        (err: unknown) =>
-          err instanceof KernelError && err.diagnostics.some((d) => d.code === "CATALOG_INVALID"),
-      );
+      await assert.rejects(loadKernelPackage(instance, pkgDir, dataDir), reason);
     }
   } finally {
     instance.closeSync();
@@ -718,6 +695,29 @@ test(
       assert.equal(drillPage.has_more, true);
       assert.ok(drillPage.columns.some((c) => c.key === "employee_name"));
       assert.ok(drillPage.rows.every((r) => typeof r.employee_name === "string"));
+
+      // A cell opens the very records it counts: 9 voluntary leavers, not all 14 leavers.
+      const recordsOf = async (metric: string, organization_name: string) => {
+        const run = ok(
+          await service.queries.runAlgebraicQuery(ADMIN, {
+            metrics: [metric],
+            clock: "2026-11",
+          }),
+        );
+        return service.drilldown.inspectRecords(ADMIN, {
+          run_id: run.run_id,
+          cell_coordinates: { organization_name },
+        });
+      };
+      const leavers = await recordsOf("monthly_leavers", "客户解决方案事业部");
+      const voluntary = await recordsOf("monthly_voluntary_leavers", "客户解决方案事业部");
+      assert.equal(leavers.total_matched, 14);
+      assert.equal(voluntary.total_matched, 9);
+      assert.equal(voluntary.rows.length, 9);
+      assert.ok(voluntary.rows.every((r) => r.leave_type === "主动离职"));
+      // The attrition cohort lists each new hire once, however often they later left.
+      const newHires = await recordsOf("new_hire_90d_attrition", "客户解决方案事业部");
+      assert.equal(newHires.total_matched, 226);
 
       const noPiiRun = ok(
         await service.queries.runAlgebraicQuery(ANALYST_PRODUCT_TECH, {
@@ -1785,6 +1785,100 @@ test(
       assert.deepEqual(rate.comparison.deltas, []);
       const years = await run({ metrics, clock: "last_2_years" });
       assert.equal(years.payload.meta.clock_points.length, 2);
+    }),
+);
+
+test(
+  "nested demo departments drive the directory, subtree grants and intersected narrowing",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service }) => {
+      const scoped = (organizations: string[], department_ids: string[]) =>
+        principal("demo_scoped", {
+          role: "analyst",
+          orgScope: { kind: "scoped", organizations, department_ids },
+          allowDrilldown: false,
+          sensitiveScopes: [],
+        });
+      const directory = async (p: Principal) =>
+        Object.fromEntries(
+          (await service.publications.getOrgDirectory(p)).departments.map((d) => [
+            d.department_id,
+            [d.department_name, d.parent_id],
+          ]),
+        );
+      const whole = await directory(ADMIN);
+      assert.equal(Object.keys(whole).length, 12);
+      assert.deepEqual(
+        Object.entries(whole).filter(([, [, parent]]) => parent),
+        [
+          ["professional_services", ["专业服务", "customer_success"]],
+          ["data", ["数据分析", "engineering"]],
+          ["design", ["用户体验", "product"]],
+        ],
+      );
+      const engineering = scoped([], ["engineering"]);
+      assert.deepEqual(await directory(engineering), {
+        engineering: ["工程研发", null],
+        data: ["数据分析", "engineering"],
+      });
+      const headcount = async (p: Principal) =>
+        plain(
+          ok(
+            await service.queries.runAlgebraicQuery(p, {
+              metrics: ["active_headcount"],
+              clock: "2026-11",
+              group_by: ["department_name"],
+            }),
+          ).rows,
+        ).map((r) => [r.department_name, r.active_headcount]);
+      const own = [
+        ["工程研发", 590],
+        ["数据分析", 164],
+      ];
+      assert.deepEqual((await headcount(engineering)).toSorted(), own.toSorted());
+      const narrow = (p: Principal, ...department_ids: string[]) =>
+        narrowPrincipal(p, { kind: "scoped", organizations: [], department_ids });
+      assert.deepEqual(await headcount(narrow(engineering, "data", "sales")), [["数据分析", 164]]);
+      assert.deepEqual(
+        await headcount(narrow(narrow(ANALYST_PRODUCT_TECH, "engineering", "design"), "product")),
+        [["用户体验", 102]],
+      );
+      assert.deepEqual(await headcount(narrow(engineering, "sales")), []);
+    }),
+);
+
+test(
+  "a yearly or quarterly observation takes every survey wave inside it",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service }) => {
+      const answered = async (clock: string) => {
+        const result = await defineAndQuery(
+          service,
+          ADMIN,
+          {
+            title: "期内答卷数",
+            steps: [
+              {
+                id: "answers",
+                op: "survey_summarize",
+                source: "q12_survey",
+                time: "at(clock)",
+                by: [],
+                measures: { answers: { op: "count", title: "答卷数" } },
+              },
+            ],
+          },
+          clock,
+        );
+        return plain(ok(result as CardResult).rows).map((r) => r.answers);
+      };
+      const [march, september] = [await answered("2026-03"), await answered("2026-09")];
+      assert.deepEqual([march, september], [[1653], [1687]]);
+      assert.deepEqual(await answered("2026"), [1653 + 1687]);
+      assert.deepEqual(await answered("2026-Q3"), september);
+      assert.deepEqual(await answered("2026-Q2"), []);
     }),
 );
 

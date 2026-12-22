@@ -16,7 +16,14 @@ import type { TimeBinding } from "./temporal.ts";
 import type { TimeUnit } from "../protocol/schema_primitives.ts";
 import { CLOCK_LABEL } from "./expr_check.ts";
 import type { CheckedGraph, CheckedNode } from "./check_context.ts";
-import { own, type ExecutionMeta, type NarrativeReport } from "../protocol/types.ts";
+import type { SuppressionGate } from "./types.ts";
+import {
+  own,
+  type CensoredCount,
+  type ExecutionMeta,
+  type NarrativeReport,
+  type TimeGrain,
+} from "../protocol/types.ts";
 
 /** What the names inside a term's IR mean to a reader. */
 export interface Scope {
@@ -30,7 +37,7 @@ export interface Scope {
   /** What one row of the source is called. */
   record_noun?: Noun;
   /** Columns holding one value per period, with that period. */
-  periods: Record<string, "day" | "month" | "year">;
+  periods: Record<string, TimeGrain>;
 }
 
 export interface Noun {
@@ -52,7 +59,7 @@ export type Term =
 export interface TimeWindow {
   source: string;
   binding: TimeBinding;
-  grain?: string;
+  grain: TimeGrain;
 }
 interface Reads {
   windows?: TimeWindow[];
@@ -84,18 +91,19 @@ export type Tracking =
   | { kind: "survival"; source: string }
   | { kind: "horizon"; amount: number; unit: TimeUnit }
   | { kind: "window"; node: WindowNode; scope: Scope };
+/** A protection the graph enforces; what it hid (`cells`, `excluded`) is known only after a run. */
 export type Gate =
   | { kind: "viewer_scope"; rls: Extract<RlsPlan, { kind: "scoped" }> }
   | { kind: "anonymous"; k: number }
-  | { kind: "min_support"; k: number }
-  | { kind: "suppressed"; cells: number; thresholds: number[] }
+  | { kind: "min_support"; thresholds: number[] }
+  | { kind: "suppressed"; thresholds: number[]; cells?: number }
   | {
       kind: "censored";
-      clock_label: string;
+      node_id: string;
+      k: number;
       amount: number;
       unit: TimeUnit;
-      count?: number;
-      suppressed: boolean;
+      excluded?: Pick<CensoredCount, "clock_label" | "count">[];
     };
 
 export type Params = Record<string, { def?: ParamDef; value: unknown }>;
@@ -196,22 +204,13 @@ export function metricCalibers(g: CheckedGraph): MetricCaliber[] {
     return found;
   }
 
-  /** A measure of the aggregate below `c`, grouped by time: one value per period. */
-  function periodOf(c: CheckedNode, col: string): Scope["periods"][string] | undefined {
+  /** The period of a measure the aggregate below `c` grouped by its source's own period. */
+  function periodOf(c: CheckedNode, col: string): TimeGrain | undefined {
     if (c.node.op !== "aggregate") return undefined;
     const up = byId.get(c.node.input);
     if (up?.node.op !== "aggregate" || !own(up.node.measures, col)) return undefined;
-    const timeDim = up.node.group_by.find((k) => {
-      const t = own(up.type.columns, k);
-      return (
-        t?.scalar === "date" ||
-        t?.scalar === "timestamp" ||
-        /month|月份/i.test(k + (t?.title ?? ""))
-      );
-    });
-    if (!timeDim) return undefined;
-    const title = own(up.type.columns, timeDim)?.title ?? timeDim;
-    return /年/.test(title) && !/月/.test(title) ? "year" : /日|天/.test(title) ? "day" : "month";
+    const roles = up.node.group_by.map((k) => own(up.type.columns, k)?.grain_role);
+    return roles.find((role) => role?.kind === "period")?.grain;
   }
 
   function trace(id: string, key: string): Formula {
@@ -281,7 +280,8 @@ export function metricCalibers(g: CheckedGraph): MetricCaliber[] {
       const overall = Object.values(args).some(
         (arg) => arg.kind === "dimensions" && !arg.columns.length,
       );
-      const wrap = (term: Term): Term => (overall ? { kind: "overall", term } : term);
+      const wrap = (term: Term): Term =>
+        overall && term.kind !== "overall" ? { kind: "overall", term } : term;
       return {
         term: wrap({ kind: "metric", title }),
         refs: [
@@ -447,27 +447,31 @@ export function caliberOf(g: CheckedGraph, meta?: ExecutionMeta): Caliber {
       caliber.tracking.push({ kind: "horizon", amount, unit });
     }
     if (node.op === "window") caliber.tracking.push({ kind: "window", node, scope });
-    if (c.suppression?.min_support)
-      caliber.gates.push({ kind: "min_support", k: c.suppression.min_support.k });
   }
+  const { gates } = g.suppression;
+  const thresholds = (enforced: SuppressionGate[]) =>
+    [...new Set(enforced.map((gate) => gate.k))].sort((a, b) => a - b);
+  const dropping = thresholds(gates.filter((gate) => gate.having_min_support));
+  if (dropping.length) caliber.gates.push({ kind: "min_support", thresholds: dropping });
   const out = g.output.type;
-  if (meta?.suppressed_cell_count && out.layer === "cohort") {
-    const thresholds = new Set(g.suppression.gates.flatMap((gate) => (gate.k > 0 ? [gate.k] : [])));
+  if (out.layer === "cohort" && out.suppression_flags.length)
     caliber.gates.push({
       kind: "suppressed",
-      cells: meta.suppressed_cell_count,
-      thresholds: thresholds.size ? [...thresholds] : [out.k_anonymity],
+      thresholds: thresholds(gates.filter((gate) => gate.masked_columns.length)),
+      ...(meta && { cells: meta.suppressed_cell_count }),
+    });
+  for (const { node } of g.nodes) {
+    if (node.op !== "join" && node.op !== "attach_survival") continue;
+    if (node.horizon_guard?.policy !== "exclude_immature") continue;
+    const { amount, unit } = node.horizon_guard;
+    caliber.gates.push({
+      kind: "censored",
+      node_id: node.id,
+      k: gates.find((gate) => gate.node_id === node.id)?.k ?? 0,
+      amount,
+      unit,
+      ...(meta && { excluded: meta.censored_counts.filter((x) => x.node_id === node.id) }),
     });
   }
-  for (const { clock_label, amount, unit, count, suppressed } of meta?.censored_counts ?? [])
-    if (count || suppressed)
-      caliber.gates.push({
-        kind: "censored",
-        clock_label,
-        amount,
-        unit,
-        ...(count != null && { count }),
-        suppressed: !!suppressed,
-      });
   return caliber;
 }

@@ -57,10 +57,20 @@ steps:
       left_within_90d:
         expr: "CASE WHEN leave_record_date IS NOT NULL AND leave_record_date >= record_date AND date_diff('day', record_date, leave_record_date) <= 90 THEN 1 ELSE 0 END"
         title: 入职 90 天内离职
+  - id: outcomes
+    label: 每位新员工保留一条结果，优先保留 90 天内的离职
+    op: dedupe
+    from: classified
+    by:
+      - employee_id
+    order:
+      - left_within_90d desc
+      - leave_record_date asc
+    keep: first
   - id: summary
     label: 按分组维度汇总入职 90 天流失率
     op: aggregate
-    from: classified
+    from: outcomes
     by:
       - param(group_by)
     measures:

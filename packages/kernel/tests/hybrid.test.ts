@@ -96,6 +96,13 @@ describe("leaf SQL expressions", () => {
     const date: Expr = { kind: "lit", value: "2025-01-01", scalar: "date" };
     assert.deepEqual(parseExpr("d >= DATE '2025-01-01'"), bin("gte", col("d"), date));
     assert.deepEqual(parseExpr("d >= '2025-01-01'"), bin("gte", col("d"), date));
+    const moment: Expr = { kind: "lit", value: "2025-01-01 08:30:00", scalar: "timestamp" };
+    assert.deepEqual(
+      parseExpr("d >= TIMESTAMP '2025-01-01 08:30:00'"),
+      bin("gte", col("d"), moment),
+    );
+    assert.deepEqual(parseExpr("d >= '2025-01-01 08:30:00'"), bin("gte", col("d"), moment));
+    assert.deepEqual(parseExpr("x = '2025-13-01'"), bin("eq", col("x"), lit("2025-13-01")));
     assert.deepEqual(parseExpr("TRUE"), lit(true));
     assert.deepEqual(parseExpr("false"), lit(false));
     assert.deepEqual(parseExpr("x IS NULL"), { kind: "unary", op: "is_null", arg: col("x") });
@@ -234,6 +241,9 @@ describe("leaf SQL expressions", () => {
       "CASE WHEN a IS NULL THEN NULL WHEN a > 1 THEN 'x' END",
       'coalesce(param(p), "case", 0)',
       "CAST(5 AS string)",
+      "CAST('2025-01-01' AS string)",
+      "CAST('2025-01-01' AS timestamp)",
+      "TIMESTAMP '2025-01-01 08:30:00'",
       "year(a) = 2025 AND month(a) <= 6",
       "date_diff('year', a, clock) >= 1",
     ];

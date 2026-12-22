@@ -1,7 +1,7 @@
 import {
   ISO_DATE_RE as DATE_RE,
   isValidIsoDate,
-  ISO_YEAR_RE as year,
+  ISO_YEAR_RE,
   ISO_MONTH_RE as MONTH_RE,
   TimeUnitSchema as unit,
   type CalendarGrain,
@@ -10,10 +10,12 @@ import {
 import { z } from "zod";
 import {
   ClockPointSchema,
-  ClockSpecSchema,
   clockError,
   IsoDateSchema,
   IsoMonthSchema,
+  parseClockSpec,
+  pointToDate,
+  pointToStartDate,
   type ClockSpec,
   type SavedArtifactSpec,
 } from "../protocol/clock.ts";
@@ -133,6 +135,26 @@ export function classifyTimeExpr(expr: TimeExpr): TimeExprClass {
   }
 }
 
+/**
+ * Whether a time expression names one day rather than a whole month, quarter or year; `"clock"`
+ * when it is as precise as the clock point. A shift keeps the precision of what it moves.
+ */
+export function namesDay(
+  expr: TimeExpr,
+  isDateParam: (param: string) => boolean,
+): boolean | "clock" {
+  switch (expr.kind) {
+    case "shift":
+      return namesDay(expr.of, isDateParam);
+    case "clock":
+      return "clock";
+    case "param_ref":
+      return isDateParam(expr.param);
+    default:
+      return expr.kind !== "literal_month" && expr.kind !== "literal_year";
+  }
+}
+
 export function timeExprParams(expr: TimeExpr): string[] {
   if (expr.kind === "param_ref") return [expr.param];
   if ("of" in expr && expr.kind !== "shift_event") return timeExprParams(expr.of);
@@ -174,30 +196,8 @@ export function shiftDate(value: string, n: number, u: TimeUnit): string {
   if (u === "day") return formatDate(addDays(v, n));
   return formatDate(addMonths(v, u === "year" ? n * 12 : n));
 }
-const endOfMonth = (value: string) => {
-  const { y, m } = parseDate(value);
-  return formatDate({ y, m, d: daysInMonth(y, m) });
-};
 const startOfMonth = (value: string) => `${value.slice(0, 7)}-01`;
 const startOfYear = (value: string) => `${value.slice(0, 4)}-01-01`;
-
-/** Month points denote the month end; year points denote December 31. */
-export function pointToDate(value: string | number): string {
-  if (typeof value === "number" || year.test(value)) return `${pad(Number(value), 4)}-12-31`;
-  const q = ISO_QUARTER_RE.exec(value);
-  if (q) return endOfMonth(`${q[1]}-${pad(Number(q[2]) * 3)}-01`);
-  if (MONTH_RE.test(value)) return endOfMonth(`${value}-01`);
-  return value;
-}
-
-/** Lower bound for coarse period literals: month points denote day 1, years denote January 1. */
-export function pointToStartDate(value: string | number): string {
-  if (typeof value === "number" || year.test(value)) return `${pad(Number(value), 4)}-01-01`;
-  const q = ISO_QUARTER_RE.exec(value);
-  if (q) return `${q[1]}-${pad(Number(q[2]) * 3 - 2)}-01`;
-  if (MONTH_RE.test(value)) return `${value}-01`;
-  return value;
-}
 
 type ParamTimeType = "date" | "month" | "year";
 export function paramValueToDate(
@@ -259,40 +259,82 @@ export function watermarkDate(watermark: string): string {
 
 const MAX_CLOCK_POINTS = 240;
 
-function labelFor(value: string, grain: "month" | "quarter" | "year" | "point"): string {
-  if (grain === "year") return value.slice(0, 4);
-  if (grain === "quarter")
-    return `${value.slice(0, 4)}-Q${Math.ceil(Number(value.slice(5, 7)) / 3)}`;
-  return value;
+const RANGE_STEP = {
+  week: { amount: 7, unit: "day" },
+  month: { amount: 1, unit: "month" },
+  quarter: { amount: 3, unit: "month" },
+  year: { amount: 1, unit: "year" },
+} as const;
+
+/** Name of the period a date falls in; a week goes by the date itself. */
+function labelFor(date: string, grain: PeriodGrain): string {
+  if (grain === "year") return date.slice(0, 4);
+  if (grain === "quarter") return `${date.slice(0, 4)}-Q${Math.ceil(Number(date.slice(5, 7)) / 3)}`;
+  return grain === "month" ? date.slice(0, 7) : date;
 }
 
-export function shiftComparisonClock(points: readonly string[], kind: "yoy" | "mom"): ClockSpec {
+/**
+ * The clock of a period-over-period reference: each point moves back one year, or one of its own
+ * periods. `spec` is the clock the points came from; a weekly one moves by whole weeks, so every
+ * reference point keeps its weekday.
+ */
+export function shiftComparisonClock(
+  points: readonly string[],
+  kind: "yoy" | "mom",
+  spec?: ClockSpec,
+): ClockSpec {
   if (!points.length) throw clockError("对比时钟至少需要一个观察时点");
-  const shifted = points.map((point) => {
+  const weekly = spec?.kind === "range" && spec.grain === "week";
+  const shift = (point: string): string => {
     if (!ClockPointSchema.safeParse(point).success)
       throw clockError("对比时钟需要有效的年份、季度、月份或日期");
-    if (year.test(point) && kind === "mom")
+    if (weekly) return shiftDate(point, kind === "yoy" ? -52 * 7 : -7, "day");
+    if (ISO_YEAR_RE.test(point) && kind === "mom")
       throw clockError("年份粒度仅支持同比（yoy），不支持环比（mom）");
+    const start = pointToStartDate(point);
     if (ISO_QUARTER_RE.test(point))
-      return labelFor(
-        shiftDate(pointToStartDate(point), kind === "yoy" ? -12 : -3, "month"),
-        "quarter",
+      return labelFor(shiftDate(start, kind === "yoy" ? -12 : -3, "month"), "quarter");
+    return shiftDate(start, -1, kind === "yoy" ? "year" : "month").slice(0, point.length);
+  };
+  const shifted = points.map(shift);
+  const source = new Map<string, string>();
+  for (const [i, target] of shifted.entries()) {
+    const date = pointToDate(target);
+    const earlier = source.get(date);
+    if (earlier)
+      throw clockError(
+        `${kind === "yoy" ? "同比" : "环比"}平移后，观察时点「${earlier}」与「${points[i]}」都落到 ${date}，无法逐期一一对应`,
+        "目标月份天数较少；请改用月份时点，或去掉其中一个月末日期",
       );
-    const date = shiftDate(pointToStartDate(point), -1, kind === "yoy" ? "year" : "month");
-    return date.slice(0, point.length);
-  });
+    source.set(date, points[i]!);
+  }
   return shifted.length === 1
     ? { kind: "point", at: shifted[0]! }
     : { kind: "series", points: shifted };
+}
+
+/** Observation points of a range: every period of `grain` whose end the range covers. */
+function rangePoints({ from, to, grain }: ClockSpec & { kind: "range" }): ClockPoint[] {
+  const lower = pointToStartDate(from);
+  const upper = pointToDate(to);
+  const points: ClockPoint[] = [];
+  const step = RANGE_STEP[grain];
+  let start = grain === "week" ? lower : periodStart(lower, grain);
+  while (points.length <= MAX_CLOCK_POINTS) {
+    const date = grain === "week" ? start : periodEnd(start, grain);
+    if (date > upper) break;
+    points.push({ date, label: labelFor(date, grain) });
+    start = shiftDate(start, step.amount, step.unit);
+  }
+  return points;
 }
 
 /**
  * Resolves a clock specification into ordered observation points. `anchorWatermark` is the
  * watermark `latest` resolves to (see `latestWatermark`).
  */
-export function resolveClock(spec: ClockSpec, anchorWatermark: string | undefined): ClockPoint[] {
-  const parsed = ClockSpecSchema.safeParse(spec);
-  if (!parsed.success) throw clockError("观察时钟定义不合法");
+export function resolveClock(raw: ClockSpec, anchorWatermark: string | undefined): ClockPoint[] {
+  const spec = parseClockSpec(raw);
   const point = (value: string): ClockPoint => ({ date: pointToDate(value), label: value });
   let points: ClockPoint[];
   switch (spec.kind) {
@@ -306,36 +348,10 @@ export function resolveClock(spec: ClockSpec, anchorWatermark: string | undefine
     case "series":
       points = spec.points.map(point);
       break;
-    case "range": {
-      if (spec.grain === "week") {
-        if (!DATE_RE.test(spec.from) || !DATE_RE.test(spec.to))
-          throw clockError("按周观察时钟范围须使用精确日期 YYYY-MM-DD");
-        if (spec.from > spec.to) throw clockError("观察时钟范围起点晚于终点");
-        points = [];
-        for (let cursor = spec.from; cursor <= spec.to; cursor = shiftDate(cursor, 7, "day")) {
-          points.push({ date: cursor, label: cursor });
-          if (points.length > MAX_CLOCK_POINTS) break;
-        }
-        break;
-      }
-      const step = spec.grain === "month" ? 1 : spec.grain === "quarter" ? 3 : 12;
-      const end = startOfMonth(pointToDate(spec.to));
-      let cursor = startOfMonth(pointToDate(spec.from));
-      if (spec.grain === "quarter") {
-        const { y, m } = parseDate(cursor);
-        cursor = formatDate({ y, m: Math.ceil(m / 3) * 3, d: 1 });
-      } else if (spec.grain === "year") cursor = `${cursor.slice(0, 4)}-12-01`;
-      if (cursor > end && spec.grain === "month") throw clockError("观察时钟范围起点晚于终点");
-      points = [];
-      while (cursor <= end) {
-        const date = endOfMonth(cursor);
-        points.push({ date, label: labelFor(cursor.slice(0, 7), spec.grain) });
-        if (points.length > MAX_CLOCK_POINTS) break;
-        cursor = shiftDate(cursor, step, "month");
-      }
-      if (points.length === 0) throw clockError("观察时钟范围内没有完整的时点");
+    case "range":
+      points = rangePoints(spec);
+      if (!points.length) throw clockError("观察时钟范围内没有完整的时点");
       break;
-    }
   }
   const labels = new Set(points.map((p) => p.label));
   const dates = new Set(points.map((p) => p.date));

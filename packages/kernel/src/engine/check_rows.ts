@@ -37,6 +37,7 @@ import {
   type Additivity,
 } from "./grain.ts";
 import {
+  defaultPhysicalType,
   valueRefs,
   type DedupeNode,
   type DeriveNode,
@@ -47,12 +48,7 @@ import {
 } from "./ir.ts";
 import { flagsOf } from "./suppression.ts";
 import type { NodeCheck } from "./check_context.ts";
-import {
-  defaultPhysicalType,
-  UNSUMMABLE_STOCK,
-  type ColumnType,
-  type RelationType,
-} from "./types.ts";
+import { UNSUMMABLE_STOCK, type ColumnType, type RelationType } from "./types.ts";
 import { own } from "../protocol/types.ts";
 
 export function checkFilter(ctx: Ctx, node: FilterNode, input: RelationType): NodeCheck {
@@ -232,7 +228,10 @@ export function checkDedupe(ctx: Ctx, node: DedupeNode, input: RelationType): No
     sensitivity: taint(input, refs),
     unique_keys: uniqueKeys([...input.unique_keys, node.partition_by]),
   };
-  return { node, input_types: [input], type: refine(input, patch, use, false) };
+  const type = refine(input, patch, use, false);
+  if (type.layer === "entity" && node.partition_by.every((c) => c === type.primary_key))
+    delete type.repeats_records;
+  return { node, input_types: [input], type };
 }
 
 const RANKING_WINDOW = new Set(["row_number", "rank", "dense_rank"]);

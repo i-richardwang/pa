@@ -6,10 +6,11 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import type { CardResult } from "../src/kernel/service.ts";
 import { narrowPrincipal } from "../src/platform/principal.ts";
-import { CATALOG, PRINCIPALS, VINTAGE_1, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
+import { CATALOG, PRINCIPALS, seal, VINTAGE_1, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
 
 const { admin, analystA, detailD11, viewerB } = PRINCIPALS;
 const VINTAGE_3 = "20261220T000000Z";
+const VINTAGE_4 = "20261221T000000Z";
 
 const dept = (id: string, path: string, organization: string, parent_id: string | null) => ({
   department_id: id,
@@ -133,7 +134,7 @@ test("visible directories never reveal organizations or subtrees outside the gra
     assert.deepEqual(deptInOrg, [{ org_name: { value: "Org A" }, headcount: { value: 3 } }]);
   }));
 
-test("department labels come only from a declared, public department_name column", () =>
+test("department labels come only from the public column org_scope declares", () =>
   withKernel(async ({ service, publish }) => {
     await publish(VINTAGE_2, { catalog: labelledCatalog({}) });
     const labelled = await service.publications.getOrgDirectory(admin);
@@ -151,9 +152,17 @@ test("department labels come only from a declared, public department_name column
       /Field Sales/,
     );
 
-    await publish(VINTAGE_3, { catalog: labelledCatalog({ pii: true }) });
-    const withheld = await service.publications.getOrgDirectory(admin);
-    assert.ok(withheld.departments.every((d) => d.department_name === d.department_id));
+    const undeclared = labelledCatalog({});
+    const { dept_label_column: _label, ...org_scope } = undeclared.sources.hc_plan.org_scope;
+    const hc_plan = { ...undeclared.sources.hc_plan, org_scope };
+    for (const [vintage, catalog] of [
+      [VINTAGE_3, labelledCatalog({ pii: true })],
+      [VINTAGE_4, { ...undeclared, sources: { ...undeclared.sources, hc_plan } }],
+    ] as const) {
+      await publish(vintage, { catalog });
+      const withheld = await service.publications.getOrgDirectory(admin);
+      assert.ok(withheld.departments.every((d) => d.department_name === d.department_id));
+    }
   }));
 
 test("live governance info reports the current publication, history and caller sensitivities", () =>
@@ -249,6 +258,7 @@ test("a row with no organization under a granted path never passes an organizati
         ) TO '${staff}.next' (FORMAT parquet)`,
       );
       await rename(`${staff}.next`, staff);
+      await seal(join(dir, "data", "versions", VINTAGE_2));
       const check = await conn.runAndReadAll(
         `SELECT count(*)::INT AS total,
                 count(*) FILTER (WHERE org_name IS NULL AND department_id IS NULL AND dept_path = '/1/D10/D11/orphan')::INT AS orphans,
@@ -319,6 +329,7 @@ test("a department grant follows the department id across an organization transf
         ) TO '${file("leavers")}.next' (FORMAT parquet)`,
       );
       await rename(`${file("leavers")}.next`, file("leavers"));
+      await seal(join(dir, "data", "versions", VINTAGE_2));
     } finally {
       conn.closeSync();
       duck.closeSync();
@@ -346,7 +357,8 @@ test("a department grant follows the department id across an organization transf
     assert.deepEqual(await headcount(inD11(analystA), "2026-11"), []);
 
     // The directory places D11 by period end, so the November snapshot outranks the mid-November
-    // event under the old path; a caller whose grant misses that current home is not shown it.
+    // event under the old path; a caller who sees only the old home is shown that one, with no
+    // sign of the transfer.
     const D11B = dept("D11", "/1/D20/D11/", "Org B", "D20");
     const all = await service.publications.getOrgDirectory(admin);
     assert.deepEqual(all.organizations, ["Org A", "Org B"]);
@@ -356,7 +368,10 @@ test("a department grant follows the department id across an organization transf
       D11B,
       D21,
     ]);
-    assert.deepEqual((await service.publications.getOrgDirectory(analystA)).departments, [D10]);
+    assert.deepEqual((await service.publications.getOrgDirectory(analystA)).departments, [
+      D10,
+      D11,
+    ]);
     assert.deepEqual((await service.publications.getOrgDirectory(detailD11)).departments, [
       { ...D11B, parent_id: null },
     ]);

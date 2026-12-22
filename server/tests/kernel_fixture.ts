@@ -1,4 +1,14 @@
-import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
@@ -392,6 +402,7 @@ export async function defineAndQuery(
 }
 
 const MANIFEST = (vintage: string, watermarks: Record<string, string> = {}) => ({
+  schema_version: 3,
   vintage,
   published_at: "2026-12-01T00:00:00Z",
   watermarks: {
@@ -472,6 +483,23 @@ async function writeParquet(dir: string, marks?: Record<string, string>): Promis
   }
 }
 
+/**
+ * Writes `manifest.json` with the digest of every Parquet file now in the publication; a test that
+ * rewrites a published file seals it again under the manifest it has.
+ */
+export async function seal(publicationDir: string, manifest?: object): Promise<void> {
+  const path = join(publicationDir, "manifest.json");
+  const base = manifest ?? JSON.parse(await readFile(path, "utf8"));
+  const files: Record<string, { sha256: string }> = {};
+  for (const name of (await readdir(publicationDir)).filter((f) => f.endsWith(".parquet")))
+    files[name] = {
+      sha256: createHash("sha256")
+        .update(await readFile(join(publicationDir, name)))
+        .digest("hex"),
+    };
+  await writeFile(path, JSON.stringify({ ...base, files }));
+}
+
 export interface KernelFixture {
   db: SqliteDatabase;
   service: KernelService;
@@ -517,10 +545,7 @@ export async function withKernel(
     const versionDir = join(dataDir, "versions", vintage);
     await mkdir(versionDir, { recursive: true });
     await writeParquet(versionDir, extra.watermarks);
-    await writeFile(
-      join(versionDir, "manifest.json"),
-      JSON.stringify(MANIFEST(vintage, extra.watermarks)),
-    );
+    await seal(versionDir, MANIFEST(vintage, extra.watermarks));
     if (extra.catalog) {
       const snapshot = join(versionDir, "package");
       await mkdir(join(snapshot, "units"), { recursive: true });

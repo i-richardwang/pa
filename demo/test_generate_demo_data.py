@@ -17,6 +17,8 @@ import duckdb
 import yaml
 from generate_demo_data import (
     AGE_BANDS,
+    DEPARTMENT_PATHS,
+    DEPARTMENTS,
     LEVELS,
     Q12_ITEMS,
     TENURE_BANDS,
@@ -63,8 +65,8 @@ class DemoDataTest(unittest.TestCase):
             self.assertEqual(first["vintage"], generation["vintage"])
             self.assertEqual(first["watermarks"], generation["watermarks"])
             self.assertEqual(generation["semantic_package"], "pa_demo")
-            self.assertEqual(generation["generator_version"], "demo_v3")
-            self.assertRegex(generation["vintage"], r"^demo_v3_2026_07_[0-9a-f]{12}$")
+            self.assertEqual(generation["generator_version"], "demo_v4")
+            self.assertRegex(generation["vintage"], r"^demo_v4_2026_07_[0-9a-f]{12}$")
             fingerprint_input = {
                 key: generation[key]
                 for key in (
@@ -104,14 +106,16 @@ class DemoDataTest(unittest.TestCase):
             with duckdb.connect() as connection:
                 for file_name, metadata in generation["files"].items():
                     with self.subTest(file=file_name):
-                        invalid, last_month = connection.execute(
-                            """SELECT count(*) FILTER (
-                                   WHERE department_id_path IS DISTINCT FROM '/' || department_id || '/'
-                               ), max(period_month)
+                        file = str(root / "current" / file_name)
+                        paths = connection.execute(
+                            """SELECT DISTINCT department_id, department_id_path
                                FROM read_parquet(?)""",
-                            [str(root / "current" / file_name)],
-                        ).fetchone()
-                        self.assertEqual(invalid, 0)
+                            [file],
+                        ).fetchall()
+                        self.assertEqual(sorted(paths), sorted(DEPARTMENT_PATHS.items()))
+                        last_month = connection.execute(
+                            "SELECT max(period_month) FROM read_parquet(?)", [file]
+                        ).fetchone()[0]
                         self.assertGreater(metadata["rows"], 0)
                         expected_end = (
                             date(2026, 3, 1)
@@ -122,6 +126,58 @@ class DemoDataTest(unittest.TestCase):
                         self.assertEqual(metadata["period_to"], expected_end.isoformat())
                         self.assertEqual(metadata["available_through"], f"{expected_end:%Y-%m}")
                         self.assertRegex(metadata["sha256"], r"^[0-9a-f]{64}$")
+
+    def test_departments_nest_inside_their_own_organization(self) -> None:
+        specs = {spec.code: spec for spec in DEPARTMENTS}
+        roots: dict[str, set[str]] = {}
+        for code, path in DEPARTMENT_PATHS.items():
+            organization, *ancestors, own = path.strip("/").split("/")
+            self.assertEqual(own, code)
+            roots.setdefault(specs[code].organization_name, set()).add(organization)
+            for ancestor in ancestors:
+                self.assertEqual(
+                    specs[ancestor].organization_name, specs[code].organization_name, path
+                )
+        self.assertEqual(len(set.union(*roots.values())), len(roots))
+        self.assertEqual(DEPARTMENT_PATHS["data"], "/technology/engineering/data/")
+        self.assertEqual({path.count("/") - 1 for path in DEPARTMENT_PATHS.values()}, {2, 3})
+
+    def test_survey_facts_are_physically_anonymous(self) -> None:
+        demo_dir = Path(__file__).resolve().parent
+        catalog = yaml.safe_load((demo_dir / "catalog.yml").read_text(encoding="utf-8"))
+        survey_facts = {
+            "q12_survey_participation_fact.parquet": ("responded_flag",),
+            "q12_survey_response_fact.parquet": tuple(f"{item.code}_score" for item in Q12_ITEMS),
+        }
+        self.assertEqual(
+            set(survey_facts),
+            {
+                source["table_ref"]
+                for source in catalog["sources"].values()
+                if source["privacy_tier"] == "strict_anonymous"
+            },
+        )
+        dimensions = (
+            *("record_key", "year", "month", "period_month"),
+            *("organization_name", "department_id", "department_id_path", "department_name"),
+            *("tenure_band", "job_family_name", "job_level_band"),
+            *("wave_id", "wave_name", "wave_month"),
+        )
+        with tempfile.TemporaryDirectory() as temporary, duckdb.connect() as connection:
+            root = Path(temporary) / "semantic_data"
+            self.generate(root, "2026-07")
+            keys: list[set[str]] = []
+            for file_name, answers in survey_facts.items():
+                with self.subTest(file=file_name):
+                    relation = connection.from_parquet(str(root / "current" / file_name))
+                    self.assertEqual(tuple(relation.columns), dimensions + answers)
+                    published = [row[0] for row in relation.project("record_key").fetchall()]
+                    for key in published:
+                        self.assertRegex(key, r"^[0-9a-f]{32}$")
+                    waves = relation.project("wave_month, record_key").fetchall()
+                    self.assertEqual(waves, sorted(waves))
+                    keys.append(set(published))
+            self.assertFalse(set.intersection(*keys))
 
     def test_empty_fact_keeps_its_declared_watermark(self) -> None:
         with tempfile.TemporaryDirectory() as temporary, duckdb.connect() as connection:
@@ -292,48 +348,26 @@ class DemoDataTest(unittest.TestCase):
                              sum(responded_flag) AS responded
                       FROM read_parquet(?) GROUP BY ALL
                     ), responses AS (
-                      SELECT period_month, wave_id, count(*) AS responded,
-                             min(q12_average_score) AS min_score,
-                             max(q12_average_score) AS max_score
+                      SELECT period_month, wave_id, count(*) AS responded
                       FROM read_parquet(?) GROUP BY ALL
                     )
-                    SELECT count(*) FILTER (
-                             WHERE participation.responded <> responses.responded
-                                OR participation.responded > participation.invited
-                           ),
-                           min(responses.min_score), max(responses.max_score)
-                    FROM participation JOIN responses USING (period_month, wave_id)
+                    SELECT count(*)
+                    FROM participation FULL JOIN responses USING (period_month, wave_id)
+                    WHERE participation.responded IS DISTINCT FROM responses.responded
+                       OR participation.responded > participation.invited
                     """,
                     [survey_participation, survey_response],
-                ).fetchone()
-                self.assertEqual(survey_balance[0], 0)
-                self.assertGreaterEqual(survey_balance[1], 1)
-                self.assertLessEqual(survey_balance[2], 5)
+                ).fetchone()[0]
+                self.assertEqual(survey_balance, 0)
 
-                q12_item_columns = [f"{item.code}_score" for item in Q12_ITEMS]
+                invalid_item = " OR ".join(
+                    f"coalesce({item.code}_score, 0) NOT BETWEEN 1 AND 5" for item in Q12_ITEMS
+                )
                 invalid_q12_scores = connection.execute(
-                    f"""
-                    SELECT count(*) FROM read_parquet(?)
-                    WHERE {" OR ".join(f"{column} NOT BETWEEN 1 AND 5" for column in q12_item_columns)}
-                       OR q12_answered_item_count <> 12
-                       OR q12_strongly_agree_item_count > q12_favorable_item_count
-                    """,
+                    f"SELECT count(*) FROM read_parquet(?) WHERE {invalid_item}",
                     [survey_response],
                 ).fetchone()[0]
                 self.assertEqual(invalid_q12_scores, 0)
-                survey_logic_errors = connection.execute(
-                    """
-                    SELECT count(*) FROM read_parquet(?)
-                    WHERE abs(q12_average_score
-                              - (q01_score + q02_score + q03_score + q04_score
-                                 + q05_score + q06_score + q07_score + q08_score
-                                 + q09_score + q10_score + q11_score + q12_score) / 12.0) > 0.0001
-                       OR abs(q12_basic_needs_score - (q01_score + q02_score) / 2.0) > 0.0001
-                       OR abs(q12_growth_score - (q11_score + q12_score) / 2.0) > 0.0001
-                    """,
-                    [survey_response],
-                ).fetchone()[0]
-                self.assertEqual(survey_logic_errors, 0)
 
                 wave_cohort_errors = connection.execute(
                     """
@@ -364,32 +398,32 @@ class DemoDataTest(unittest.TestCase):
             self.generate(first_root, "2026-07")
             self.generate(second_root, "2026-08")
             with duckdb.connect() as connection:
-                for filename in (
-                    "employee_month_snapshot_fact.parquet",
-                    "q12_survey_participation_fact.parquet",
-                    "q12_survey_response_fact.parquet",
+                for filename, month in (
+                    ("employee_month_snapshot_fact.parquet", "2026-07-01"),
+                    ("q12_survey_participation_fact.parquet", "2026-03-01"),
+                    ("q12_survey_response_fact.parquet", "2026-03-01"),
                 ):
                     first_fact = str(first_root / "current" / filename)
                     second_fact = str(second_root / "current" / filename)
                     differences = connection.execute(
                         """
                         SELECT count(*) FROM (
-                          (SELECT * FROM read_parquet(?) WHERE period_month = DATE '2026-07-01')
+                          (SELECT * FROM read_parquet($1) WHERE period_month = CAST($3 AS DATE))
                           EXCEPT ALL
-                          (SELECT * FROM read_parquet(?) WHERE period_month = DATE '2026-07-01')
+                          (SELECT * FROM read_parquet($2) WHERE period_month = CAST($3 AS DATE))
                         )
                         """,
-                        [first_fact, second_fact],
+                        [first_fact, second_fact, month],
                     ).fetchone()[0]
                     reverse_differences = connection.execute(
                         """
                         SELECT count(*) FROM (
-                          (SELECT * FROM read_parquet(?) WHERE period_month = DATE '2026-07-01')
+                          (SELECT * FROM read_parquet($1) WHERE period_month = CAST($3 AS DATE))
                           EXCEPT ALL
-                          (SELECT * FROM read_parquet(?) WHERE period_month = DATE '2026-07-01')
+                          (SELECT * FROM read_parquet($2) WHERE period_month = CAST($3 AS DATE))
                         )
                         """,
-                        [second_fact, first_fact],
+                        [second_fact, first_fact, month],
                     ).fetchone()[0]
                     self.assertEqual((differences, reverse_differences), (0, 0), filename)
 
@@ -479,7 +513,7 @@ class DemoDataTest(unittest.TestCase):
                         [str(current / file_name)],
                     ).fetchone()[0]
                     self.assertEqual(org_violations, 0, file_name)
-                    if file_name != "department_headcount_plan_fact.parquet":
+                    if file_name.startswith("employee_"):
                         job_violations = connection.execute(
                             """
                             SELECT count(*) FROM (
@@ -580,7 +614,7 @@ class DemoDataTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "current").mkdir()
-            version = root / "versions" / "demo_v3_2026_07"
+            version = root / "versions" / "demo_v4_2026_07"
             version.mkdir(parents=True)
             with self.assertRaisesRegex(RuntimeError, "必须是软链接"):
                 publish_current(root, version)

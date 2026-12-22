@@ -12,7 +12,7 @@ import {
   type GovernancePolicy,
   type OrgClause,
   type ParamType,
-  type PublicationManifest,
+  type Publication,
   type UnitResolver,
   type ViewerContext,
 } from "@pa/kernel";
@@ -105,7 +105,7 @@ export function policyForViewer(
 export function sampleParams(
   unit: AnalysisUnit,
   given: Record<string, unknown>,
-  manifest: PublicationManifest,
+  manifest: Publication,
 ): Record<string, unknown> {
   const day = Object.values(manifest.watermarks).map(watermarkDate).sort()[0] ?? "2000-01-01";
   const placeholder: Record<ParamType, unknown> = {
@@ -134,7 +134,7 @@ export function unitVisibleToViewer(
   registry: UnitResolver,
   catalog: Catalog,
   policy: GovernancePolicy,
-  manifest: PublicationManifest,
+  manifest: Publication,
   viewer: ViewerContext,
 ): boolean {
   const sample = unit.assertions?.[0] ?? unit.invariants?.[0];

@@ -560,7 +560,7 @@ async function verifyStudioQueryControls(page, mockLlm) {
   await button(location, "应用筛选").click();
   await readyCard(stage).locator('[data-filter-chip="work_location"]').waitFor();
 
-  // Click org name in table to drill down to 二级部门, then return cleanly.
+  // Click org name in table to drill down to 部门, then return cleanly.
   await button(readyCard(stage).getByRole("group", { name: "视图切换" }), "表格").click();
   await readyCard(stage)
     .locator("tbody button")
@@ -568,8 +568,8 @@ async function verifyStudioQueryControls(page, mockLlm) {
     .first()
     .click();
   await controlPill(stage, /返回事业部/).waitFor();
-  await controlPill(stage, /^分组\s*二级部门$/).waitFor();
-  await readyCard(stage).getByText("客户解决方案事业部 · 按二级部门").waitFor();
+  await controlPill(stage, /^分组\s*部门$/).waitFor();
+  await readyCard(stage).getByText("客户解决方案事业部 · 按部门").waitFor();
   await controlPill(stage, /返回事业部/).click();
   await controlPill(stage, /^分组\s*事业部（一级组织）$/).waitFor();
   await readyCard(stage).locator('[data-filter-chip="organization_name"]').waitFor({
@@ -775,7 +775,7 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
     .first()
     .waitFor();
   assert.equal(
-    await page.getByText(/demo_v3_/).count(),
+    await page.getByText(/demo_v\d+_/).count(),
     0,
     "Executive board must never expose raw publication SHA hashes",
   );

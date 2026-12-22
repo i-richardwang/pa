@@ -93,6 +93,7 @@ export function sourcePolicyIssues(id: string, p: SourcePolicy): KernelDiagnosti
     // Only the source's physical subject key may carry `entity_key`; policies may only classify other columns as `reference_key`.
     if (col.personal_identity?.class === "entity_key" && name !== p.entity_key)
       fail(`的列「${name}」不是主体键，不得声明为 entity_key`);
+    if (col.pii && col.personal_identity) fail(`的列「${name}」不得同时声明为实名列与个人身份键`);
     if (name === p.entity_key && col.personal_identity?.class === "reference_key")
       fail(`的主体键「${name}」不得声明为 reference_key`);
   }

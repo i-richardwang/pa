@@ -506,9 +506,9 @@ describe("2 · per-measure and conditional-derive k-anonymity on governed source
     );
     assert.ok(checked.ok);
     const plan = checked.checked.nodes.find((n) => n.node.id === "a")!.suppression!;
-    assert.equal(plan.measures.rows?.flag, "__k_sup_a_row");
-    assert.equal(plan.measures.people?.flag, "__k_sup_a_row");
-    assert.equal(plan.measures.bonus?.flag, "__k_sup_a_1");
+    assert.equal(plan.measures.rows, "__k_sup_a_row");
+    assert.equal(plan.measures.people, "__k_sup_a_row");
+    assert.equal(plan.measures.bonus, "__k_sup_a_1");
     const out = checked.checked.output.type;
     assert.deepEqual(out.layer === "cohort" && out.row_suppression_flags, ["__k_sup_a_row"]);
   });
@@ -697,6 +697,88 @@ describe("3 · materialized masking blinds every downstream operator", () => {
     const d11 = byDept(result.rows, "D11")!;
     assert.deepEqual([d11.depts, d11.people], [HIDDEN, HIDDEN]);
     assert.deepEqual(byDept(result.rows, "D10")?.people, { value: 5 });
+  });
+
+  test("a rollup over any suppressed row it reads is suppressed, never a partial total", async () => {
+    // Org A holds D10 (5 people) and the suppressed D11 (2); Org B holds only D20 (4).
+    const rollup = (by: string[], measures: Measures) =>
+      run(
+        unit(
+          "rollup",
+          [
+            scan("b", "staff_k"),
+            agg("a", "b", ["org_name", "department_id"], { n: { op: "count" } }),
+            agg("o", "a", by, measures),
+          ],
+          "o",
+        ),
+      );
+    const byOrg = async (measures: Measures) => {
+      const { rows } = await rollup(["org_name"], measures);
+      return [byDept(rows, "Org A", "org_name"), byDept(rows, "Org B", "org_name")].map(
+        (r) => r?.m,
+      );
+    };
+    for (const [m, orgB] of [
+      [{ op: "sum", column: "n" }, 4],
+      [{ op: "avg", column: "n" }, 4],
+      [{ op: "max", column: "n" }, 4],
+      [{ op: "count", column: "n" }, 1],
+      [{ op: "count" }, 1],
+      // A suppressed count cannot prove it fails the condition.
+      [{ op: "count", where: "n is not null" }, 1],
+      [{ op: "sum", column: "n", where: "n > 1" }, 4],
+    ] as const)
+      assert.deepEqual(await byOrg({ m }), [HIDDEN, { value: orgB }], JSON.stringify(m));
+    // Rows the measure provably leaves out do not taint it.
+    assert.deepEqual(
+      await byOrg({ m: { op: "sum", column: "n", where: "department_id = 'D10'" } }),
+      [{ value: 5 }, { value: null }],
+    );
+    const total = await rollup([], {
+      m: { op: "sum", column: "n" },
+      b_share: {
+        op: "safe_ratio",
+        numerator: { op: "sum", column: "n", where: parseExpr("org_name = 'Org B'", "o") },
+        denominator: { op: "sum", column: "n" },
+      },
+    });
+    assert.deepEqual(total.rows, [{ m: HIDDEN, b_share: HIDDEN }]);
+    assert.equal(total.meta.suppressed_cell_count, 2);
+  });
+
+  test("a semi join drops an organization only when all of its groups are hidden", async () => {
+    const result = await run(
+      unit(
+        "semi_rollup",
+        [
+          scan("b", "staff_k"),
+          agg("small", "b", ["org_name", "department_id"], { n: { op: "count" } }),
+          filter("a_only", "small", "department_id = 'D11'"),
+          agg("all_orgs", "small", ["org_name"], { m: { op: "sum", column: "n" } }),
+          agg("hidden_orgs", "a_only", ["org_name"], { m: { op: "sum", column: "n" } }),
+          agg("orgs", "b", ["org_name"], { people: { op: "count" } }),
+          {
+            id: "kept",
+            op: "join",
+            left: "orgs",
+            right: "all_orgs",
+            join_type: "semi",
+            on: [{ left: "org_name", right: "org_name" }],
+          },
+          {
+            id: "gone",
+            op: "join",
+            left: "kept",
+            right: "hidden_orgs",
+            join_type: "anti",
+            on: [{ left: "org_name", right: "org_name" }],
+          },
+        ],
+        "gone",
+      ),
+    );
+    assert.deepEqual(result.rows.map((r) => r.org_name?.value).toSorted(), ["Org A", "Org B"]);
   });
 
   test("internal flag columns are never addressable", () => {

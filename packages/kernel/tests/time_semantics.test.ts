@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import { compileHybridUnit } from "../src/engine/hybrid.ts";
-import { defineCatalog, parseManifest } from "../src/engine/catalog.ts";
+import { defineCatalog } from "../src/engine/catalog.ts";
 import { evalTimeExpr } from "../src/engine/temporal.ts";
 import { executeUnit } from "../src/engine/executor.ts";
 import { formatExpr, formatTimeExpr, parseExpr, parseTimeExpr } from "../src/engine/expr_parser.ts";
@@ -12,7 +12,7 @@ import { UnitRegistry } from "../src/engine/lifecycle.ts";
 import type { ClockSpec } from "../src/protocol/clock.ts";
 import type { Expr } from "../src/engine/ir.ts";
 import type { ViewerContext } from "../src/engine/types.ts";
-import { plain } from "./fixture.ts";
+import { manifestOf, plain } from "./fixture.ts";
 
 const instance = await DuckDBInstance.create(":memory:", { threads: "1" });
 after(() => instance.closeSync());
@@ -84,10 +84,9 @@ const catalog = defineCatalog({
     },
   },
 });
-const manifest = parseManifest({
-  vintage: "20261215T080000Z",
-  published_at: "2026-12-15T08:00:00Z",
-  watermarks: { work_events: "2026-12-31", pulse_survey: "2026-03-20" },
+const manifest = manifestOf("20261215T080000Z", {
+  work_events: "2026-12-31",
+  pulse_survey: "2026-03-20",
 });
 const viewer: ViewerContext = {
   viewer_id: "analyst",
@@ -255,6 +254,52 @@ describe("date_trunc 区间偏移代数", () => {
     assert.match(text, /季初/);
     assert.doesNotMatch(text, /年初/);
   });
+
+  test("每期取值与观察期的措辞来自数据源粒度，而非列名", () => {
+    const wording = {
+      day: ["每日", "观察时点当期"],
+      week: ["各周", "观察当周"],
+      month: ["各月", "观察月末"],
+      quarter: ["各季", "观察季度"],
+      year: ["各年", "观察年度"],
+      wave: ["各期", "观察时点当期"],
+    };
+    const read = (time: string) => ({ id: "events", op: "scan", source: "work_events", time });
+    const people = { op: "count_distinct", column: "employee_id", title: "人数" };
+    for (const [grain, [each, observed]] of Object.entries(wording)) {
+      const graph = (steps: unknown[]) => {
+        const checked = typeCheck({
+          ...env,
+          catalog: defineCatalog({
+            sources: { work_events: { ...catalog.sources.work_events!, time_grain: grain } },
+          }),
+          unit: compileHybridUnit({ id: "worded", title: "口径", steps }),
+          clock: point("2026-05"),
+        });
+        if (!checked.ok) assert.fail(JSON.stringify(checked.diagnostics, null, 2));
+        return narrateGraph(checked.checked);
+      };
+      const averaged = graph([
+        read("during(start_of_year(clock), clock)"),
+        { id: "each", op: "aggregate", from: "events", by: ["event_date"], measures: { people } },
+        {
+          id: "mean",
+          op: "aggregate",
+          from: "each",
+          by: [],
+          measures: { mean: { op: "avg", column: "people" } },
+        },
+      ]).caliber.metrics[0]!;
+      assert.ok(averaged.formula.startsWith(each!), `${grain}：${averaged.formula}`);
+      assert.equal(averaged.time_window, "年初至今");
+      const current = graph([
+        read("at(clock)"),
+        { id: "now", op: "aggregate", from: "events", by: [], measures: { people } },
+      ]);
+      assert.equal(current.caliber.metrics[0]!.time_window, observed);
+      assert.ok(current.steps[1]!.includes(`取${observed}的记录`), current.steps[1]);
+    }
+  });
 });
 
 const respondents = (time: string) => [
@@ -287,6 +332,30 @@ describe("wave 粒度按观测日比较", () => {
     assert.deepEqual(await answered("at(clock)", point("2026-02")), [6]);
     assert.deepEqual(await answered("at('2026-03-05')", point("2026-03")), [12]);
     assert.deepEqual(await answered("at('2026-03')", point("2026-03")), [20]);
+  });
+
+  test("at 在季度与年份时点下取整段区间内的全部波次，平移后精度不变", async () => {
+    assert.deepEqual(await answered("at(clock)", point("2026-Q1")), [26]);
+    assert.deepEqual(await answered("at(clock)", point("2026")), [26]);
+    assert.deepEqual(await answered("at('2026')", point("2026-12-31")), [26]);
+    assert.deepEqual(await answered("at(clock)", point("2026-Q2")), []);
+    assert.deepEqual(await answered("at(clock - 3 month)", point("2026-Q2")), [26]);
+    assert.deepEqual(await answered("at(clock - 1 year)", point("2027")), [26]);
+    assert.deepEqual(await answered("at(clock - 1 month)", point("2026-04")), [20]);
+    assert.deepEqual(await answered("at(clock - 1 month)", point("2026-04-05")), [12]);
+    const mixed = await rows(respondents("at(clock)"), {
+      kind: "series",
+      points: ["2026-02", "2026-03-05", "2026-Q1", "2026"],
+    });
+    assert.deepEqual(
+      mixed.map((r) => r.respondents),
+      [6, 12, 26, 26],
+    );
+  });
+
+  test("期初与期末是单日，不扩成所在月份", async () => {
+    assert.deepEqual(await answered("at(end_of_month(clock))", point("2026-03")), []);
+    assert.deepEqual(await answered("at(start_of_month(clock) + 4 day)", point("2026-03")), [12]);
   });
 
   test("during 以精确日期为界，月中观察不纳入同月更晚波次", async () => {

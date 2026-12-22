@@ -79,10 +79,12 @@ function sourceMeet(a: SourcePolicy, b: SourcePolicy): SourcePolicy {
   const columns = Object.entries(a.columns).flatMap(([name, c]) => {
     const d = own(b.columns, name);
     const [x, y] = [c.personal_identity, d?.personal_identity];
-    // Incompatible personal identity classifications fail closed by dropping the column.
-    if (!d || (x && y && (x.entity !== y.entity || x.class !== y.class))) return [];
+    if (!d) return [];
     const meet = { pii: c.pii || d.pii, sensitivity: sorted([...c.sensitivity, ...d.sensitivity]) };
     const personal = x ?? y;
+    // Two classifications no single column can hold fail closed by dropping the column.
+    if (x && y && (x.entity !== y.entity || x.class !== y.class)) return [];
+    if (meet.pii && personal) return [];
     return [[name, personal ? { ...meet, personal_identity: personal } : meet] as const];
   });
   const kept = new Set(columns.map(([name]) => name));

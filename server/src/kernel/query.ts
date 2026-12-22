@@ -380,7 +380,10 @@ export async function comparePeriod(
     ctx,
     prepareQueryView(
       ctx,
-      { limit: null, clock: shiftComparisonClock(payload.meta.clock_points, kind) },
+      {
+        limit: null,
+        clock: shiftComparisonClock(payload.meta.clock_points, kind, payload.clock),
+      },
       payload.view_spec,
     ),
   );

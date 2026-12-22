@@ -538,18 +538,27 @@ export function catalogFor(paths: Record<keyof FixtureData, string>): Catalog {
   });
 }
 
-const MANIFEST: PublicationManifest = parseManifest({
-  vintage: "20261215T080000Z",
-  published_at: "2026-12-15T08:00:00Z",
-  watermarks: {
-    staff_snapshot: "2026-12",
-    terminations: "2026-12-31",
-    promotions: "2026-12-31",
-    employment_survival: "2026-11",
-    headcount_plan: "2026-12",
-    enps_survey: "2026-09-18",
-    offers: "2026-12-31",
-  },
+/** A valid manifest for sources whose files no test verifies. */
+export const manifestOf = (
+  vintage: string,
+  watermarks: Record<string, string>,
+): PublicationManifest =>
+  parseManifest({
+    schema_version: 3,
+    vintage,
+    published_at: "2026-12-15T08:00:00Z",
+    watermarks,
+    files: {},
+  });
+
+const MANIFEST = manifestOf("20261215T080000Z", {
+  staff_snapshot: "2026-12",
+  terminations: "2026-12-31",
+  promotions: "2026-12-31",
+  employment_survival: "2026-11",
+  headcount_plan: "2026-12",
+  enps_survey: "2026-09-18",
+  offers: "2026-12-31",
 });
 
 export const VIEWERS = {
