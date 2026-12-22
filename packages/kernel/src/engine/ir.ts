@@ -947,6 +947,22 @@ export function exprScalar(
   }
 }
 
+const ORDER_OPS = new Set<BinaryOp>(["gt", "gte", "lt", "lte"]);
+
+/**
+ * The declared order a `<` / `<=` / `>` / `>=` comparison follows: that of a side which is itself a
+ * column with `ordered_values`. The checker admits only a column of the same order, or one of its
+ * values, on the other side.
+ */
+export function orderDomain(
+  e: Extract<Expr, { kind: "binary" }>,
+  ordered: (name: string) => string[] | undefined,
+): string[] | undefined {
+  if (!ORDER_OPS.has(e.op)) return undefined;
+  const of = (x: Expr) => (x.kind === "col" ? ordered(x.name) : undefined);
+  return of(e.left) ?? of(e.right);
+}
+
 /** Result branches of a `case_when` (including `else`) or the arguments of a `coalesce`. */
 export function valueBranches(e: Extract<Expr, { kind: "case_when" | "coalesce" }>): Expr[] {
   if (e.kind === "coalesce") return e.args;

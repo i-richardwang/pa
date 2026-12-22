@@ -3,7 +3,7 @@ import type { GraphNode, AnalysisUnit, UnitResolver } from "./ir.ts";
 import type { ParamDef } from "../protocol/schema_primitives.ts";
 import type { CallOrigin } from "./linker.ts";
 import type { GovernancePolicy } from "./policy_validate.ts";
-import type { AggregateSuppression, UnionFlag } from "./suppression.ts";
+import type { AggregateSuppression, UnionFlag, WindowFlag } from "./suppression.ts";
 import type { ClockPoint } from "./temporal.ts";
 import type { ClockSpec } from "../protocol/clock.ts";
 import type { OrgClause, RelationType, ViewerContext, SuppressionContract } from "./types.ts";
@@ -70,6 +70,8 @@ export interface NodeCheck {
   join?: JoinPlan;
   suppression?: AggregateSuppression;
   union_flags?: UnionFlag[];
+  /** Window output column -> the flag computed beside it. */
+  window_flags?: Record<string, WindowFlag>;
   input_types: RelationType[];
 }
 

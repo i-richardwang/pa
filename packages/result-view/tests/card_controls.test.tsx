@@ -145,6 +145,50 @@ test("宿主不认识的列按已有取值识别类型：布尔筛选以是与�
   expect(patches).toEqual([{ filters: [{ column: "is_remote", op: "eq", value: false }] }]);
 });
 
+test("声明了取值顺序的列可按范围筛选：边界只能从声明取值里单选，不能输入", async () => {
+  const { patches, host } = recorder({ dimensions });
+  const editor = await filterEditor(host, "岗位序列");
+  const modes = labelled(editor, "筛选方式");
+  expect(modes.textContent).toContain("不低于");
+  await click(button(editor, "技术"));
+  await click(button(editor, "运营"));
+  await click(button(modes, "不低于"));
+  // Two picked members are no bound; the declared values are the only choices.
+  const bounds = labelled(editor, "岗位序列边界");
+  expect(editor.querySelector("input")).toBeNull();
+  expect(Array.from(bounds.querySelectorAll("button"), (b) => b.textContent)).toEqual([
+    "技术",
+    "产品",
+    "运营",
+  ]);
+  expect(bounds.querySelector('[aria-pressed="true"]')).toBeNull();
+  expect((exact(editor, "应用筛选") as HTMLButtonElement).disabled).toBe(true);
+  await click(button(bounds, "运营"));
+  await click(button(bounds, "产品"));
+  expect(bounds.querySelector('[aria-pressed="true"]')?.textContent).toBe("产品");
+  await submit(editor);
+  expect(patches).toEqual([{ filters: [{ column: "job_family", op: "gte", value: "产品" }] }]);
+  cleanup();
+
+  const filters: ViewFilter[] = [{ column: "job_family", op: "lt", value: "运营" }];
+  const edited = recorder({ dimensions });
+  const { container } = render(
+    <CrystalBoxCard payload={withView(pointCard, { filters })} host={edited.host} />,
+  );
+  const chip = container.querySelector('[data-filter-chip="job_family"]')!;
+  expect(chip.textContent).toContain("岗位序列<运营");
+  await click(chip.querySelector("button")!);
+  const reopened = popup("编辑筛选 岗位序列");
+  expect(
+    labelled(reopened, "岗位序列边界").querySelector('[aria-pressed="true"]')?.textContent,
+  ).toBe("运营");
+  await click(button(reopened, "技术"));
+  await submit(reopened);
+  expect(edited.patches).toEqual([
+    { filters: [{ column: "job_family", op: "lt", value: "技术" }] },
+  ]);
+});
+
 test("内容相同的两条筛选各有自己的胶囊，移除其一不影响另一条", async () => {
   const twin: ViewFilter = { column: "org_name", op: "eq", value: "Org A" };
   const other: ViewFilter = { column: "dept_name", op: "eq", value: "研发部" };

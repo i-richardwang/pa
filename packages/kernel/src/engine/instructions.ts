@@ -108,7 +108,7 @@ const LAYER_2 = `${INSTRUCTION_LAYER_HEADINGS[1]}
 
 1. **观察时钟与向量化**：每次执行都显式给出时钟（单点、最新、序列或区间）；时钟解析出多个时点时，同一张图按每个时点各算一次，并自动携带 \`__clock_label\`。时间只写成 \`clock\` 的投影、事件列偏移或绝对 / 参数时间；数据源读取的时间绑定不能引用记录自身的事件时间。跨多个月份求月均、最高或最低时，须用单点 \`clock\` 配 \`scan(..., during(...))\` 先按月聚合再跨月汇总，不要在 \`range\` / \`series\` 多时点时钟后直接 \`aggregate\`；跨期对比交给内核计算。自定义跨期衍生指标须在分析图内通过双分支 \`left_join\` + \`derive\`（或 \`window\`）算完，绝不要把多行结果拉回后做人工心算。
 2. **两层单向膜**：\`scan\` 读取实体快照、事件与流程源以及 \`attach_survival\` 产出逐个体的明细层，\`scan\` 读取组织级事实（org_aggregate）直接产出群体层；\`aggregate\`（以及 \`survey_summarize\`）把明细汇总到非个体维度，进入群体层，单向不可逆。join / union 两侧必须同层：涉及匿名问卷群体结果时拒绝（ANONYMOUS_ENTITY_JOIN_FORBIDDEN），其余跨层混合同样拒绝（K_ANONYMITY_ROW_OUTPUT_FORBIDDEN）；请先把明细 aggregate 到共享维度再与群体结果关联。
-3. **k 匿名在膜上执行**：带 k 匿名阈值的明细只能以群体层输出（K_ANONYMITY_ROW_OUTPUT_FORBIDDEN）。明细层上只允许按同一实体主键 1:1 关联（semi / anti 须按右侧的匿名主键匹配），不能按个体键或行序号（row_number 等排名）逐个体汇总，select 不能丢弃匿名主键。按组织、时间、安全切片之外的维度（如职级、奖金）分组时，支持样本数不足的分组整行不输出，而非仅置空。每个指标按自身的 measure.where 与非空样本单独校验支持度，不足的单元格在汇总出口即被置空，后续排序、筛选、关联、合并都看不到原值，对它们再汇总的合计同样隐藏。条件汇总写在 measure.where 或 group_by 中；derive 里用 CASE WHEN 挑选取值、跨个体开窗产出的派生列不能直接汇总。
+3. **k 匿名在膜上执行**：带 k 匿名阈值的明细只能以群体层输出（K_ANONYMITY_ROW_OUTPUT_FORBIDDEN）。明细层上只允许按同一实体主键 1:1 关联（semi / anti 须按右侧的匿名主键匹配），不能按个体键或行序号（row_number 等排名）逐个体汇总，select 不能丢弃匿名主键。按组织、时间、安全切片之外的维度（如职级、奖金）分组时，支持样本数不足的分组整行不输出，而非仅置空。每个指标按自身的 measure.where 与非空样本单独校验支持度，不足的单元格在汇总出口即被置空，后续排序、筛选、关联、合并都看不到原值，对它们再汇总的合计同样隐藏；群体层 window 读到被隐藏的行时结果同样隐藏（累计与帧聚合按所读的帧，lag / lead 按所读的邻行，排名按整个分区）。条件汇总写在 measure.where 或 group_by 中；derive 里用 CASE WHEN 挑选取值、跨个体开窗产出的派生列不能直接汇总。
 4. **强匿名问卷只经 survey_summarize**：用 scan 读取强匿名源会被拒绝（STRICT_ANONYMOUS_FILTER_FORBIDDEN）。survey_summarize.where 只能对 safe_slice_dimensions 用等值或 IN（以 AND 连接，同一维度内可 OR）以及问卷时间范围；answer_derive 与 measure.where 只能引用作答数值字段（STRICT_ANONYMOUS_FILTER_FORBIDDEN）；by 只能是 safe_slice_dimensions 与问卷时间（STRICT_ANONYMOUS_GROUP_FORBIDDEN）。答卷明细从不离开这一步。
 5. **全局存续流只经 attach_survival**：全局存续流不做组织过滤，用 scan 单独读取会被拒绝（SURVIVAL_REQUIRES_SCOPED_ANCHOR）。判断员工“是否仍在公司 / 跨组织转岗”必须经 \`attach_survival\` 关联全局存续流（不要只用会受 RLS 裁剪的在职快照替代）。\`attach_survival\` 按 \`right_prefix\`（如 \`s_\`）拼出存续流各列（\`<right_prefix><time_column> IS NOT NULL\` 表示在目标时点仍在司）；entity_col 必须是队列自身个体的主体键（不能用上级工号等引用键），不能补充到群体结果上；读取时点不能晚于存续流水位线（CLOCK_INVALID）；用 \`extra_on\` 按时间列对齐队列检查点时 \`time\` 须为 \`"all_history"\` 或覆盖全部检查点的 \`"during(...)"\`（不可用单期 \`at\`/\`latest_on_or_before\`），且 \`extra_on\` 右侧写源表原始列名（不加 \`right_prefix\`）。
 6. **右删失（horizon_guard）**：在事件后固定窗口观察结局时，在 attach_survival 或 join 上声明 \`horizon_guard\`；\`exclude_immature\` 会剔除观察期未满的样本并在口径中报告数量，\`flag_immature\` 只打标记。
@@ -118,8 +118,9 @@ const LAYER_2 = `${INSTRUCTION_LAYER_HEADINGS[1]}
 10. **多时点组织归属**：两侧都带组织上下文（例如事件发生时组织与当前组织）的 join 必须声明 \`org_attribution\`（left / right / explicit），明确按哪个时点的组织归属（ORG_ATTRIBUTION_AMBIGUOUS）。
 11. **区分「业务归属」与「查看者权限」**：判断员工是否仍在原部门/原组织，必须显式比较事件时与当前的原子归属列（按部门子树授权时须比较部门键 \`now_<dept_col> = <dept_col>\`，不可用粗粒度组织列跨左关联判定），禁止用左关联非空代替原归属——查看者看不到的范围在左关联中同样为空。
 12. **可加性**：存量（stock）不能跨多个时期求和，先按单一快照去重或按时期分组；一对多关联扩行或合并后的存量不能求和，须在扩行前汇总。比率（rate）与序数评分（ordinal，如 Likert 1–5 分）不能求和或平均——比率用 safe_ratio 或分子分母重算，序数评分用条件计数（如高分认同度 Top-2 Box / 净推荐值）统计；derive / window 推断出的存量、比率与序数评分不能用 quantity 改标为其他类型（ADDITIVITY_VIOLATION）。
-13. **敏感域**：结果携带的敏感域必须全部在查看者授权内（SENSITIVITY_UNAUTHORIZED），敏感性沿整张图单调传播。
-14. **行动导向的治理与拒绝纪律**：严格按报错中的 \`disposition\` 与 \`next_action\` 行动：
+13. **声明顺序**：声明了 ordered_values 的列（如职级段）只有声明顺序：排序、\`<\` / \`<=\` / \`>\` / \`>=\`、min / max 都按它计算，不按文本。比较的另一侧只能是该列的合法取值（域外取值报 DOMAIN_VIOLATION）或声明顺序完全相同的列；full_join 与 union 也不能把声明顺序不同的列、或有序列与普通文本合并成一列（TYPE_MISMATCH）。
+14. **敏感域**：结果携带的敏感域必须全部在查看者授权内（SENSITIVITY_UNAUTHORIZED），敏感性沿整张图单调传播。
+15. **行动导向的治理与拒绝纪律**：严格按报错中的 \`disposition\` 与 \`next_action\` 行动：
    - **推进型（\`retry_with_fix\`，含语法/时态/归属修正与统计量纲纠偏）**：遇到序数评分不可求均值、存量不可跨期求和等统计量纲限制时，向用户说明量纲原因，并直接按诊断建议改用合法统计量（如高分认同度 / 分位数 / 认证口径）继续完成查询。
    - **终止型（\`stop_and_explain\`，含权限不足、敏感域未授权、无实名明细权限、强匿名逐人拆解、跨组织越权）**：必须停止该受限部分的查询，明确拒绝，逐条列出全部阻断原因并提示核对权限；绝不编数，未经用户确认，不得自动执行用户未要求的降级查询或用其他组织替代。当用户仅询问未授权组织或受限指标、并未询问已授权范围时，直接停止并拒答，禁止调用工具探查或主动展示已授权组织数据“作为参考”。
    - **等待型（\`retry_later\`，服务繁忙或查询排队已满）**：与入参无关，不要修改入参，稍后原样重试一次；仍失败则停止并向用户如实说明。

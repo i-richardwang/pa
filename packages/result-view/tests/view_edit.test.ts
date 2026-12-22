@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { CrystalBoxPayload, CrystalDimensionOption, ViewFilter } from "@pa/kernel/protocol";
+import type {
+  CrystalBoxPayload,
+  CrystalDimensionOption,
+  ScalarType,
+  ViewFilter,
+} from "@pa/kernel/protocol";
 import {
   activeGroupBy,
   buildFilter,
@@ -256,8 +261,8 @@ test("组织范围标签：未限定、单个组织或部门写名称，其余�
 });
 
 test("筛选方式随列类型而定：有序列多出范围，严格匿名只留包含", () => {
-  const labels = (scalar: Parameters<typeof filterModes>[0], membershipOnly = false) =>
-    filterModes(scalar, membershipOnly).map((m) => `${m.mode}:${m.label}`);
+  const labels = (scalar: ScalarType, membershipOnly = false, ordered_values?: readonly string[]) =>
+    filterModes({ scalar, ordered_values }, membershipOnly).map((m) => `${m.mode}:${m.label}`);
   assert.deepEqual(labels("string"), [
     "include:包含",
     "exclude:排除",
@@ -277,6 +282,20 @@ test("筛选方式随列类型而定：有序列多出范围，严格匿名只�
   ]);
   assert.deepEqual(labels("date").slice(2, 6), ["gt:晚于", "gte:不早于", "lt:早于", "lte:不晚于"]);
   assert.deepEqual(labels("timestamp"), labels("date"));
+  // Declared values are an order too: a text column that has them takes a range, as MCP does.
+  const declared = ["初级", "中级", "高级"];
+  assert.deepEqual(labels("string", false, declared), [
+    "include:包含",
+    "exclude:排除",
+    "gt:高于",
+    "gte:不低于",
+    "lt:低于",
+    "lte:不高于",
+    "is_null:为空",
+    "is_not_null:非空",
+  ]);
+  assert.deepEqual(labels("string", false, []), labels("string"));
+  assert.deepEqual(labels("string", true, declared), ["include:包含"]);
   for (const scalar of ["string", "number", "date"] as const)
     assert.deepEqual(labels(scalar, true), ["include:包含"]);
 });

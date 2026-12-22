@@ -176,29 +176,39 @@ export type FilterMode =
   | "is_not_null";
 
 const RANGE_MODES = ["gt", "gte", "lt", "lte"] as const;
-const MODE_LABELS: Record<"number" | "temporal" | "common", Partial<Record<FilterMode, string>>> = {
+type Order = "number" | "temporal" | "declared";
+const MODE_LABELS: Record<Order | "common", Partial<Record<FilterMode, string>>> = {
   common: { include: "包含", exclude: "排除", is_null: "为空", is_not_null: "非空" },
   number: { gt: "大于", gte: "大于等于", lt: "小于", lte: "小于等于" },
   temporal: { gt: "晚于", gte: "不早于", lt: "早于", lte: "不晚于" },
+  declared: { gt: "高于", gte: "不低于", lt: "低于", lte: "不高于" },
 };
 
 export const isRangeMode = (mode: FilterMode): mode is (typeof RANGE_MODES)[number] =>
   (RANGE_MODES as readonly string[]).includes(mode);
 export const isMembershipMode = (mode: FilterMode) => mode === "include" || mode === "exclude";
 
-/** Filter modes a column of `scalar` takes, in menu order. */
+/**
+ * Filter modes a column takes, in menu order. A range needs an order: a number's, a date's, or the
+ * one its values are declared in.
+ */
 export function filterModes(
-  scalar: ScalarType,
+  { scalar, ordered_values }: Pick<CrystalDimensionOption, "scalar" | "ordered_values">,
   membershipOnly: boolean,
 ): { mode: FilterMode; label: string }[] {
+  const order: Order | undefined =
+    scalar === "number"
+      ? "number"
+      : scalar === "date" || scalar === "timestamp"
+        ? "temporal"
+        : ordered_values?.length
+          ? "declared"
+          : undefined;
   const label = (mode: FilterMode) =>
-    MODE_LABELS.common[mode] ??
-    MODE_LABELS[scalar === "number" ? "number" : "temporal"][mode] ??
-    mode;
-  const ordered = scalar === "number" || scalar === "date" || scalar === "timestamp";
+    MODE_LABELS.common[mode] ?? (order && MODE_LABELS[order][mode]) ?? mode;
   const modes: FilterMode[] = membershipOnly
     ? ["include"]
-    : ["include", "exclude", ...(ordered ? RANGE_MODES : []), "is_null", "is_not_null"];
+    : ["include", "exclude", ...(order ? RANGE_MODES : []), "is_null", "is_not_null"];
   return modes.map((mode) => ({ mode, label: label(mode) }));
 }
 

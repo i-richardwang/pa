@@ -1029,7 +1029,8 @@ test("clock helpers are browser-safe and the exploration guide stays server-side
     "结构模式 C",
   ])
     assert.ok(syntax!.includes(name), name);
-  assert.equal(axioms?.match(/^\d+\. \*\*/gm)?.length, 14);
+  assert.equal(axioms?.match(/^\d+\. \*\*/gm)?.length, 15);
+  assert.match(axioms!, /声明顺序.*DOMAIN_VIOLATION/);
   assert.match(axioms!, /retry_with_fix/);
   assert.match(axioms!, /stop_and_explain/);
   assert.doesNotMatch(guide, /Layer 3|fork|patches|insert_filter|insert_derive|analyze/);

@@ -16,6 +16,7 @@ import {
   rejectCrossEntity,
   remapDeps,
   resolveDimensionParam,
+  sameOrder,
   scopeOf,
   taint,
   union,
@@ -387,10 +388,6 @@ export function checkJoin(
       const key = mergeUnionColumn(fail, left, [l, r], false);
       columns[left] = {
         ...key,
-        ordered_values:
-          l.ordered_values && r.ordered_values
-            ? key.ordered_values
-            : (l.ordered_values ?? r.ordered_values),
         ...protection(union(l.suppression_flags ?? [], (r.suppression_flags ?? []).map(flagTo))),
       };
     }
@@ -500,22 +497,20 @@ function mergeUnionColumn(fail: Fail, name: string, cols: ColumnType[], guarded:
   const conditional = taints.some((t) => t?.conditional) || (guarded && !identity);
   const crossEntity = taints.some((t) => t?.cross_entity);
   const deps = union(...taints.map((t) => t?.non_null_deps ?? []));
-  const ordered =
-    first.ordered_values &&
-    cols.every(
-      (c) =>
-        c.ordered_values &&
-        JSON.stringify(c.ordered_values) === JSON.stringify(first.ordered_values),
-    )
-      ? first.ordered_values
-      : undefined;
+  // Merged values must share one declared order, or sorting and comparing them has no meaning.
+  if (!cols.every((c) => sameOrder(c.ordered_values, first.ordered_values)))
+    fail(
+      "TYPE_MISMATCH",
+      `合并字段「${name}」的各来源声明的有序取值域不一致，或有序字段与普通文本混合`,
+      "各来源须引用声明了完全相同 ordered_values 的字段，或在目录中统一该列的 ordered_values 声明",
+    );
   // A union can repeat one unit's stock across branches, so no stock proof survives it.
   return {
     scalar: first.scalar,
     ...(physical && { physical_type: physical }),
     title: first.title,
     ...(quantity && { quantity }),
-    ...(ordered && { ordered_values: ordered }),
+    ...(first.ordered_values && { ordered_values: first.ordered_values }),
     ...(quantity === "stock" && { stock: UNSUMMABLE_STOCK }),
     ...(identity && { identity }),
     nullable,

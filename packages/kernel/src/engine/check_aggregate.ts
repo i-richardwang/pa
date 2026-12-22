@@ -345,11 +345,14 @@ function measureColumn(
   const refCols = [...use.refs].flatMap((r) => own(input.columns, r) ?? []);
   const counted = m.op === "count" || m.op === "count_distinct";
   const physical = counted ? "int64" : defaultPhysicalType(scalar);
+  // An extreme of an ordered column is one of its values, so it keeps their order downstream.
+  const ordered = (m.op === "min" || m.op === "max") && valueCol?.ordered_values;
   return {
     scalar,
     ...(physical && { physical_type: physical }),
     title: m.title ?? name,
     ...additivity({ quantity: kind, stock }),
+    ...(ordered && { ordered_values: ordered }),
     nullable: !counted,
     ...scopeOf(refCols),
     sensitivity: refCols.flatMap((c) => c.sensitivity),

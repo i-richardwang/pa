@@ -32,7 +32,7 @@ try {
   ('r1','A','初级',1,DATE '2025-01-01'),('r1','B','高级',2,DATE '2025-10-01'),('r2','A','初级',3,DATE '2025-03-01')
  ) t(person,org,band,score,dt);
  CREATE TABLE ladder AS SELECT * FROM (VALUES
-  ('l1','A','专家'),('l2','A','中级'),('l3','A','初级'),('l4','B','管理'),('l5','B','顾问'),('l6','B',NULL),('l7','C','高级')
+  ('l1','A','专家'),('l2','A','中级'),('l3','A','初级'),('l4','B','管理'),('l5','B','初级'),('l6','B',NULL),('l7','C','高级')
  ) t(person,org,band) CROSS JOIN (SELECT DATE '2026-08-01' AS dt, NULL::INTEGER AS score, '2026-08-01' AS batch);
  CREATE TABLE quota AS SELECT * FROM (VALUES ('A',5),('B',4)) t(org,planned) CROSS JOIN (SELECT DATE '2026-09-01' AS dt);`);
 } finally {
@@ -667,8 +667,7 @@ test("a filter value is read as a day beside a date and as text beside text", as
   }
 });
 
-test("declared values order every sort, ranking and dedupe; others follow and NULL is last", async () => {
-  const roster = { ...scan, source: "ladder" };
+test("declared values order every sort, ranking and dedupe; NULL is last", async () => {
   const byBand = { ...count, by: ["band"] };
   const run = async (steps: unknown[], at: ClockSpec = clock) => {
     const metric = compileHybridUnit({ id: "ordering", steps });
@@ -685,10 +684,9 @@ test("declared values order every sort, ranking and dedupe; others follow and NU
     ...(limit && { limit }),
   });
   const rising = ["初级", "中级", "高级", "专家", "管理"];
-  assert.deepEqual(await bands([roster, byBand]), [...rising, "顾问", null]);
+  assert.deepEqual(await bands([roster, byBand]), [...rising, null]);
   assert.deepEqual(await bands([roster, byBand, sorted("band desc")]), [
     ...rising.toReversed(),
-    "顾问",
     null,
   ]);
   assert.deepEqual(await bands([roster, byBand, sorted("band desc", 2)]), ["管理", "专家"]);
@@ -713,7 +711,168 @@ test("declared values order every sort, ranking and dedupe; others follow and NU
   ]);
   assert.deepEqual(
     ranked.map((r) => [r.nth?.value, r.first?.value]),
-    [1, 2, 3, 4, 5, 6, 7].map((nth) => [nth, "初级"]),
+    [1, 2, 3, 4, 5, 6].map((nth) => [nth, "初级"]),
+  );
+});
+
+const roster = { ...scan, source: "ladder" };
+const ladder = (id: string, steps: unknown[], extra: object = {}) =>
+  compileHybridUnit({ id, steps: [roster, ...steps], ...extra });
+async function ladderRows(steps: unknown[], extra: object = {}, params?: Record<string, unknown>) {
+  const res = await executeUnit({ ...ctx, unit: ladder("ladder_case", steps, extra), params });
+  if (!res.ok) assert.fail(JSON.stringify(res.diagnostics));
+  return res.result.rows.map((r) =>
+    Object.fromEntries(Object.entries(r).map(([k, c]) => [k, c.value])),
+  );
+}
+function ladderCodes(steps: unknown[], extra: object = {}, params?: Record<string, unknown>) {
+  const res = typeCheck({ ...ctx, unit: ladder("ladder_case", steps, extra), params });
+  return res.ok ? [] : res.diagnostics.map((d) => `${d.code}@${d.node_id}`);
+}
+
+test("an ordered column compares by declared position against its values, in either direction", async () => {
+  const floor = { params: [{ name: "floor", type: "string", title: "起始职级", default: "专家" }] };
+  const kept = async (where: string, extra?: object, params?: Record<string, unknown>) => {
+    const steps = [
+      { id: "kept", op: "filter", from: "base", where },
+      { ...count, from: "kept", by: ["band"] },
+    ];
+    return (await ladderRows(steps, extra, params)).map((r) => r.band);
+  };
+  // As text 专家 sorts before 中级 and 管理 after 高级; the declared order is the only one.
+  assert.deepEqual(await kept("band >= '中级'"), ["中级", "高级", "专家", "管理"]);
+  assert.deepEqual(await kept("band > '初级'"), ["中级", "高级", "专家", "管理"]);
+  assert.deepEqual(await kept("band < '高级'"), ["初级", "中级"]);
+  assert.deepEqual(await kept("band <= '高级'"), ["初级", "中级", "高级"]);
+  assert.deepEqual(await kept("'中级' <= band"), ["中级", "高级", "专家", "管理"]);
+  assert.deepEqual(await kept("'高级' > band"), ["初级", "中级"]);
+  assert.deepEqual(await kept("band >= param(floor)", floor), ["专家", "管理"]);
+  assert.deepEqual(await kept("band >= param(floor)", floor, { floor: "高级" }), [
+    "高级",
+    "专家",
+    "管理",
+  ]);
+  assert.deepEqual(await kept("param(floor) > band", floor), ["初级", "中级", "高级"]);
+
+  const where = (text: string) => [
+    { id: "kept", op: "filter", from: "base", where: text },
+    { ...count, from: "kept" },
+  ];
+  for (const text of ["band >= '顾问'", "'顾问' < band"])
+    assert.deepEqual(ladderCodes(where(text)), ["DOMAIN_VIOLATION@kept"], text);
+  assert.deepEqual(ladderCodes(where("band >= param(floor)"), floor, { floor: "顾问" }), [
+    "DOMAIN_VIOLATION@kept",
+  ]);
+  // No other text has a place in the order, and a value worked out of the column has lost its own.
+  for (const text of [
+    "band > org",
+    "band > coalesce(band, '初级')",
+    "coalesce(band, '初级') > '中级'",
+  ])
+    assert.deepEqual(ladderCodes(where(text)), ["TYPE_MISMATCH@kept"], text);
+
+  const metric = unit("ladder_bands", [roster, { ...count, by: ["band"] }]);
+  const view = (value: string) =>
+    composeView({
+      ...ctx,
+      view: {
+        id: "report",
+        title: "报告",
+        space: "personal",
+        metrics: [{ unit_id: metric.id }],
+        filters: [{ column: "band", op: "gte", value }],
+      },
+    });
+  const seen = await executeUnit({ ...ctx, ...view("高级") });
+  if (!seen.ok) assert.fail(JSON.stringify(seen.diagnostics));
+  assert.deepEqual(
+    seen.result.rows.map((r) => r.band?.value),
+    ["高级", "专家", "管理"],
+  );
+  assert.throws(() => view("顾问"), /DOMAIN_VIOLATION/);
+});
+
+test("min and max of an ordered column are its declared extremes and stay ordered downstream", async () => {
+  const extremes = {
+    ...count,
+    by: ["org"],
+    measures: {
+      top: { op: "max", column: "band" },
+      low: { op: "min", column: "band" },
+      junior: { op: "max", column: "band", where: "band < '专家'" },
+    },
+  };
+  assert.deepEqual(await ladderRows([extremes]), [
+    { org: "A", top: "专家", low: "初级", junior: "中级" },
+    { org: "B", top: "管理", low: "初级", junior: "初级" },
+    { org: "C", top: "高级", low: "高级", junior: "高级" },
+  ]);
+  const orgs = async (...steps: unknown[]) =>
+    (await ladderRows([extremes, ...steps])).map((r) => r.org);
+  const sorted = { id: "sorted", op: "sort_limit", from: "counts", order: ["top desc"], limit: 3 };
+  assert.deepEqual(await orgs(sorted), ["B", "A", "C"]);
+  assert.deepEqual(
+    await orgs({ id: "senior", op: "filter", from: "counts", where: "top >= '专家'" }),
+    ["A", "B"],
+  );
+  // Two columns of one declared order compare by it.
+  assert.deepEqual(await orgs({ id: "spread", op: "filter", from: "counts", where: "low < top" }), [
+    "A",
+    "B",
+  ]);
+
+  const byBand = { ...count, by: ["org", "band"] };
+  const window = {
+    id: "ranged",
+    op: "window",
+    from: "counts",
+    by: ["org"],
+    order: [],
+    functions: { top: { fn: "max", column: "band" }, low: { fn: "min", column: "band" } },
+  };
+  const ranged = await ladderRows([byBand, window]);
+  assert.deepEqual(
+    ranged.map((r) => [r.org, r.band, r.low, r.top]),
+    [
+      ["A", "初级", "初级", "专家"],
+      ["A", "中级", "初级", "专家"],
+      ["A", "专家", "初级", "专家"],
+      ["B", "初级", "初级", "管理"],
+      ["B", "管理", "初级", "管理"],
+      ["B", null, "初级", "管理"],
+      ["C", "高级", "高级", "高级"],
+    ],
+  );
+  const below = { id: "below", op: "filter", from: "ranged", where: "band < top" };
+  assert.deepEqual(
+    (await ladderRows([byBand, window, below])).map((r) => `${r.org}${r.band}`),
+    ["A初级", "A中级", "B初级"],
+  );
+});
+
+test("values of differing declared orders never merge into one column", () => {
+  const other = { id: "other", op: "scan", source: "hires", time: "all_history" };
+  const bands = (id: string, from: string) => ({ id, op: "select", from, cols: ["org", "band"] });
+  const merged = { id: "merged", op: "union", inputs: ["ours", "theirs"], mode: "all" };
+  assert.deepEqual(ladderCodes([other, bands("ours", "base"), bands("theirs", "other"), merged]), [
+    "TYPE_MISMATCH@merged",
+  ]);
+  assert.deepEqual(ladderCodes([bands("ours", "base"), bands("theirs", "base"), merged]), []);
+  const counted = (id: string, from: string, n: string) => ({
+    ...count,
+    id,
+    from,
+    by: ["band"],
+    measures: { [n]: { op: "count" } },
+  });
+  const both = { id: "both", op: "full_join", left: "ours", right: "theirs", on: ["band"] };
+  assert.deepEqual(
+    ladderCodes([other, counted("ours", "base", "a"), counted("theirs", "other", "b"), both]),
+    ["TYPE_MISMATCH@both"],
+  );
+  assert.deepEqual(
+    ladderCodes([counted("ours", "base", "a"), counted("theirs", "base", "b"), both]),
+    [],
   );
 });
 

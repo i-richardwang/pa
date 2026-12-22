@@ -515,45 +515,99 @@ describe("2 · per-measure and conditional-derive k-anonymity on governed source
 });
 
 describe("3 · materialized masking blinds every downstream operator", () => {
-  test("windows order suppressed cells last and mask their own results", async () => {
+  // Org A holds the hidden D12 between D11 and D20; Org B holds no hidden row.
+  const windowed = async (partition_by: string[], order: string, functions: object) => {
     const result = await run(
       unit(
-        "ranked",
+        "windowed",
         [
-          enpsByDept(),
+          summarize("e", ["org_name", "department_id"], {
+            respondents: { op: "count" },
+            avg_score: { op: "avg", column: "score" },
+          }),
           {
             id: "w",
             op: "window",
             input: "e",
-            partition_by: [],
-            order_by: [{ column: "avg_score", direction: "desc" }],
-            functions: {
-              rn: { fn: "row_number" },
-              rk: { fn: "rank" },
-              prev: { fn: "lag", column: "avg_score" },
-              running: { fn: "sum", column: "avg_score", frame: "running" },
-            },
-          },
+            partition_by,
+            order_by: [{ column: order, direction: "asc" }],
+            functions,
+          } as GraphNode,
         ],
         "w",
       ),
       SEP,
     );
-    const d12 = byDept(result.rows, "D12")!;
-    for (const key of ["avg_score", "rn", "rk", "prev", "running"])
-      assert.deepEqual(d12[key], HIDDEN);
-    const visible = result.rows
-      .filter((r) => r.department_id?.value !== "D12")
-      .toSorted((a, b) => Number(b.avg_score?.value) - Number(a.avg_score?.value));
-    assert.deepEqual(
-      visible.map((r) => r.rk?.value),
-      [1, 2, 3, 4],
-    );
-    let sum = 0;
-    for (const r of visible) {
-      sum += Number(r.avg_score?.value);
-      assert.ok(Math.abs(Number(r.running?.value) - sum) < 1e-9);
-    }
+    const depts = ["D10", "D11", "D12", "D20", "D21"];
+    const column = (key: string) => depts.map((d) => byDept(result.rows, d)![key]);
+    assert.deepEqual(column("respondents")[2], HIDDEN);
+    const seen = column("respondents").map((cell) => Number(cell?.value));
+    return { column, seen, meta: result.meta };
+  };
+  const shown = (...values: (number | null)[]) => values.map((value) => ({ value }));
+  const AGGREGATES = {
+    running: { fn: "sum", column: "respondents" },
+    total: { fn: "sum", column: "respondents", frame: "partition" },
+    rows: { fn: "count", frame: "running" },
+    mean: { fn: "avg", column: "avg_score", frame: "running" },
+    low: { fn: "min", column: "respondents" },
+  };
+  const RANKS = { rk: { fn: "rank" }, dr: { fn: "dense_rank" }, rn: { fn: "row_number" } };
+
+  test("a window aggregate over a frame holding a hidden row is hidden, never a partial total", async () => {
+    const { column, seen, meta } = await windowed([], "department_id", AGGREGATES);
+    const [d10, d11] = seen as [number, number];
+    assert.deepEqual(column("running"), [...shown(d10, d10 + d11), HIDDEN, HIDDEN, HIDDEN]);
+    assert.deepEqual(column("rows"), [...shown(1, 2), HIDDEN, HIDDEN, HIDDEN]);
+    assert.deepEqual(column("low"), [...shown(d10, Math.min(d10, d11)), HIDDEN, HIDDEN, HIDDEN]);
+    assert.deepEqual(column("mean").slice(2), [HIDDEN, HIDDEN, HIDDEN]);
+    assert.ok(column("mean")[1]!.value !== null);
+    assert.deepEqual(column("total"), Array(5).fill(HIDDEN));
+    // D12's two own cells, three rows of each running value and the whole-partition total.
+    assert.equal(meta.suppressed_cell_count, 2 + 4 * 3 + 5);
+  });
+
+  test("lag and lead onto a hidden neighbour are hidden, not an absent period", async () => {
+    const { column, seen } = await windowed([], "department_id", {
+      prev: { fn: "lag", column: "respondents" },
+      next: { fn: "lead", column: "respondents" },
+      first: { fn: "first_value", column: "respondents" },
+      last: { fn: "last_value", column: "respondents" },
+    });
+    const [d10, d11, , d20, d21] = seen as number[];
+    assert.deepEqual(column("prev"), [...shown(null, d10!), HIDDEN, HIDDEN, ...shown(d20!)]);
+    assert.deepEqual(column("next"), [...shown(d11!), HIDDEN, HIDDEN, ...shown(d21!, null)]);
+    assert.deepEqual(column("first"), [...shown(d10!, d10!), HIDDEN, ...shown(d10!, d10!)]);
+    assert.deepEqual(column("last"), [...shown(d21!, d21!), HIDDEN, ...shown(d21!, d21!)]);
+  });
+
+  test("a ranking is hidden across a partition holding a hidden row", async () => {
+    const whole = await windowed([], "department_id", RANKS);
+    for (const key of Object.keys(RANKS))
+      assert.deepEqual(whole.column(key), Array(5).fill(HIDDEN));
+    // A hidden order key leaves no row's place known, whatever the function.
+    const byHidden = await windowed([], "avg_score", { ...RANKS, ...AGGREGATES });
+    for (const key of Object.keys({ ...RANKS, ...AGGREGATES }))
+      assert.deepEqual(byHidden.column(key), Array(5).fill(HIDDEN), key);
+  });
+
+  test("a partition without a hidden row is computed in full", async () => {
+    const { column, seen } = await windowed(["org_name"], "department_id", {
+      ...RANKS,
+      ...AGGREGATES,
+      prev: { fn: "lag", column: "respondents" },
+    });
+    const [d10, d11, , d20, d21] = seen as number[];
+    for (const key of Object.keys(RANKS))
+      assert.deepEqual(column(key), [HIDDEN, HIDDEN, HIDDEN, ...shown(1, 2)], key);
+    assert.deepEqual(column("running"), [
+      ...shown(d10!, d10! + d11!),
+      HIDDEN,
+      ...shown(d20!, d20! + d21!),
+    ]);
+    assert.deepEqual(column("total"), [HIDDEN, HIDDEN, HIDDEN, ...shown(d20! + d21!, d20! + d21!)]);
+    assert.deepEqual(column("rows"), [...shown(1, 2), HIDDEN, ...shown(1, 2)]);
+    assert.deepEqual(column("prev"), [...shown(null, d10!), HIDDEN, ...shown(null, d20!)]);
   });
 
   test("post-aggregate filters cannot observe a hidden value", async () => {

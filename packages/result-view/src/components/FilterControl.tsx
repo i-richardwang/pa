@@ -5,7 +5,7 @@ import {
   MAX_DIMENSION_CANDIDATES,
   type ViewFilter,
 } from "@pa/kernel/protocol";
-import { ArrowLeft, ChevronRight, Filter, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Filter, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { CardHost } from "../card_host.ts";
 import {
@@ -168,13 +168,22 @@ export function FilterEditor({
     );
   }
 
-  const modes = filterModes(dimension.scalar, !!host.membershipOnly);
+  const modes = filterModes(dimension, !!host.membershipOnly);
   const list = isMembershipMode(mode) ? candidates : undefined;
+  // A bound on declared values is one of them: nothing else has a place in their order.
+  const bounds = isRangeMode(mode) ? dimension.ordered_values : undefined;
+  const bound = picked.length === 1 && bounds?.find((value) => value === picked[0]);
   const parse = (raw: string) => parseFilterValues(dimension.scalar, raw) ?? [];
   const typed = isRangeMode(mode)
     ? [parseFilterValue(dimension.scalar, text)].filter((v) => v !== undefined)
     : parse(text);
-  const values = list ? [...new Set([...picked, ...(list.partial ? parse(unlisted) : [])])] : typed;
+  const values = list
+    ? [...new Set([...picked, ...(list.partial ? parse(unlisted) : [])])]
+    : bounds
+      ? bound
+        ? [bound]
+        : []
+      : typed;
   const filter = buildFilter(dimension.key, mode, values);
   // A picked value stays in sight even when the list leaves it out.
   const rows = [
@@ -277,6 +286,24 @@ export function FilterEditor({
               </label>
             )}
           </>
+        ) : bounds ? (
+          <fieldset
+            aria-label={valueLabel}
+            className="m-0 max-h-56 space-y-0.5 overflow-y-auto border-0 p-0"
+          >
+            {bounds.map((value) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={value === bound}
+                className={menuItem}
+                onClick={() => setPicked([value])}
+              >
+                <span className="truncate">{value}</span>
+                {value === bound && <Check className="size-3.5 shrink-0 text-positive" />}
+              </button>
+            ))}
+          </fieldset>
         ) : (
           mode !== "is_null" &&
           mode !== "is_not_null" && (

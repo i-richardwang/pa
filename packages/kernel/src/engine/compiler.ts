@@ -15,6 +15,7 @@ import {
   type UnionNode,
   type WindowNode,
   exprScalar,
+  orderDomain,
   nodeInputs,
   primaryInput,
   renameNodeRefs,
@@ -60,22 +61,40 @@ export function periodEndSql(grain: TimeGrain, sql: string): string {
 
 const OPPOSITE = { asc: "desc", desc: "asc" } as const;
 
+type Bind = (value: string) => string;
+
 /**
- * One sort key. A column with declared values follows their order, with any other value after them;
- * NULL is last in both directions.
+ * Position of a value in its column's declared order, the only order such a column has. Published
+ * data is verified against the declared values, so every non-NULL value has a position.
  */
-function orderColumnSql(
-  col: string,
-  type: ColumnType | undefined,
-  direction: OrderSpec["direction"],
-  bind: (value: string) => string,
-): string {
-  const by = `${direction === "asc" ? "ASC" : "DESC"} NULLS LAST`;
-  if (!type?.ordered_values?.length) return `${col} ${by}`;
-  const ranks = type.ordered_values.map((v, i) => `WHEN ${bind(v)} THEN ${i}`).join(" ");
-  return `CASE ${col} ${ranks} END ${by}, ${col} ${by}`;
+function rank(sql: string, values: string[], bind: Bind): string {
+  return `CASE ${sql} ${values.map((v, i) => `WHEN ${bind(v)} THEN ${i}`).join(" ")} END`;
 }
 
+/** The declared value at a position: the inverse of `rank`. */
+function unrank(sql: string, values: string[], bind: Bind): string {
+  return `CASE ${sql} ${values.map((v, i) => `WHEN ${i} THEN ${bind(v)}`).join(" ")} END`;
+}
+
+type Declared = (name: string) => string[] | undefined;
+const declaredOrder =
+  (columns: Record<string, { ordered_values?: string[] }>): Declared =>
+  (name) =>
+    own(columns, name)?.ordered_values;
+
+/** One sort key: a column with declared values follows their order; NULL is last in both directions. */
+export function orderColumnSql(
+  col: string,
+  type: Pick<ColumnType, "ordered_values"> | undefined,
+  direction: OrderSpec["direction"],
+  bind: Bind,
+): string {
+  const values = type?.ordered_values;
+  return `${values ? rank(col, values, bind) : col} ${direction === "asc" ? "ASC" : "DESC"} NULLS LAST`;
+}
+
+/** Window functions whose value is one other row's. */
+const COPIES_ONE_ROW = new Set(["lag", "lead", "first_value", "last_value"]);
 const MATURITY_COLUMN = "__is_mature";
 const CLOCK_CTE = "__clock_points";
 const CLOCK_START = "__clock_start";
@@ -177,6 +196,8 @@ interface ExprScope {
   /** First day of the period the clock point names; equals `clock` for a day-precise point. */
   clockStart?: string;
   scalars: (name: string) => ScalarType | undefined;
+  /** Declared order of a column, which its comparisons and extremes follow. */
+  ordered: Declared;
 }
 
 const UNIT_FN = { day: "to_days", month: "to_months", year: "to_years" } as const;
@@ -282,6 +303,9 @@ class GraphCompiler {
         if (e.op === "safe_div")
           return `(CAST(${sub(e.left)} AS DOUBLE) / NULLIF(${sub(e.right)}, 0))`;
         if (e.op in ops) return `(${sub(e.left)} ${ops[e.op as keyof typeof ops]} ${sub(e.right)})`;
+        const domain = orderDomain(e, s.ordered);
+        if (domain)
+          return `(${this.rankOf(e.left, domain, s)} ${cmp[e.op as keyof typeof cmp]} ${this.rankOf(e.right, domain, s)})`;
         const lt = exprScalar(e.left, s.scalars, this.defs);
         const rt = exprScalar(e.right, s.scalars, this.defs);
         // Casting a timestamp operand to DATE would drop its time of day.
@@ -325,6 +349,22 @@ class GraphCompiler {
     }
   }
 
+  /** One side of a comparison in declared order: a column's rank, or the position of a value. */
+  private rankOf(x: Expr, domain: string[], s: ExprScope): string {
+    if (x.kind === "col") return rank(s.col(x.name), domain, (v) => this.b.bind(v));
+    const value = x.kind === "param" ? own(this.g.params, x.name) : x.kind === "lit" && x.value;
+    // A value outside the order has no position, as a NULL has none.
+    const position = domain.indexOf(value as string);
+    return position < 0 ? "NULL" : String(position);
+  }
+
+  /** `min` / `max` of a column: by declared order when it has one, read back as the value. */
+  private extreme(fn: "min" | "max", col: string, domain: string[] | undefined, over: string) {
+    if (!domain) return `${fn}(${col})${over}`;
+    const bind = (v: string) => this.b.bind(v);
+    return unrank(`${fn}(${rank(col, domain, bind)})${over}`, domain, bind);
+  }
+
   /** Branches typed as dates may be bound strings; cast them so every branch shares one type. */
   private branchValue(e: Expr, s: ExprScope): (x: Expr) => string {
     const t = exprScalar(e, s.scalars, this.defs);
@@ -339,6 +379,7 @@ class GraphCompiler {
       scalars: (name) =>
         own(rel.columns, name)?.scalar ??
         (name === CLOCK_POINT ? "date" : name === CLOCK_LABEL ? "string" : undefined),
+      ordered: declaredOrder(rel.columns),
     };
   }
 
@@ -373,7 +414,13 @@ class GraphCompiler {
     const col = (name: string) => `${alias}.${quoteIdent(name)}`;
     const scalars = (name: string) => own(source.columns, name)?.scalar;
     const conds = source.default_predicate
-      ? [this.expr(source.default_predicate, { col, scalars })]
+      ? [
+          this.expr(source.default_predicate, {
+            col,
+            scalars,
+            ordered: declaredOrder(source.columns),
+          }),
+        ]
       : [];
     if (rls.kind !== "scoped") return conds;
     const scope = source.org_scope!;
@@ -402,6 +449,7 @@ class GraphCompiler {
       col: (name) => `s.${quoteIdent(name)}`,
       ...clock,
       scalars: (name) => own(src.columns, name)?.scalar,
+      ordered: declaredOrder(src.columns),
     };
     const wave = src.time_grain === "wave";
     const lower = (t: TimeExpr) =>
@@ -497,18 +545,13 @@ class GraphCompiler {
   }
 
   window(c: CheckedNode, node: WindowNode): string {
+    const input = c.input_types[0]!;
     const part = this.partition(node.partition_by, "i", c.type.clocked);
-    const cols = Object.entries(node.functions).map(([name, w]) => {
-      const order = node.order_by.length
-        ? ` ORDER BY ${this.order(node.order_by, c.input_types[0]!, "i")}`
-        : "";
+    const order = node.order_by.length ? ` ORDER BY ${this.order(node.order_by, input, "i")}` : "";
+    const cols = Object.entries(node.functions).flatMap(([name, w]) => {
       const col = w.column ? `i.${quoteIdent(w.column)}` : "";
-      const call =
-        w.fn === "lag" || w.fn === "lead"
-          ? `${w.fn}(${col}, ${w.offset ?? 1})`
-          : w.fn === "count"
-            ? `count(${col || "*"})`
-            : `${w.fn}(${col})`;
+      const copy = (arg: string) =>
+        w.fn === "lag" || w.fn === "lead" ? `${w.fn}(${arg}, ${w.offset ?? 1})` : `${w.fn}(${arg})`;
       const frameKind =
         w.frame ?? (w.fn === "first_value" || w.fn === "last_value" ? "partition" : undefined);
       const frame =
@@ -517,8 +560,32 @@ class GraphCompiler {
           : frameKind === "partition"
             ? " ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"
             : "";
-      const sql = `${call} OVER (${part}${order}${frame})`;
-      return `${masked(own(c.type.columns, name)?.suppression_flags, "i", sql)} AS ${quoteIdent(name)}`;
+      const over = ` OVER (${part}${order}${frame})`;
+      const value =
+        w.fn === "min" || w.fn === "max"
+          ? this.extreme(w.fn, col, own(input.columns, w.column!)?.ordered_values, over)
+          : `${w.fn === "count" ? `count(${col || "*"})` : copy(col)}${over}`;
+      const flag = own(c.window_flags ?? {}, name);
+      const rowFlags = own(c.type.columns, name)?.suppression_flags?.filter(
+        (f) => f !== flag?.name,
+      );
+      if (!flag) return [`${masked(rowFlags, "i", value)} AS ${quoteIdent(name)}`];
+      // The flag reads exactly the rows the value does: one copied row, or every row of its frame.
+      const read = (flags: string[]) => anySuppressed(flags, "i");
+      const hidden = [
+        ...(flag.partition.length ? [`bool_or(${read(flag.partition)}) OVER (${part})`] : []),
+        ...(flag.frame.length
+          ? [
+              `${COPIES_ONE_ROW.has(w.fn) ? copy(read(flag.frame)) : `bool_or(${read(flag.frame)})`}${over}`,
+            ]
+          : []),
+      ]
+        .map((sql) => `coalesce(${sql}, FALSE)`)
+        .join(" OR ");
+      return [
+        `${masked(rowFlags, "i", `CASE WHEN ${hidden} THEN NULL ELSE ${value} END`)} AS ${quoteIdent(name)}`,
+        `(${hidden}) AS ${quoteIdent(flag.name)}`,
+      ];
     });
     return `SELECT i.*, ${cols.join(", ")} FROM ${this.from(node.input, false)}`;
   }
@@ -535,9 +602,10 @@ class GraphCompiler {
         return `count(DISTINCT ${col(m.column)})${filter}`;
       case "sum":
       case "avg":
+        return `${m.op}(${col(m.column)})${filter}`;
       case "min":
       case "max":
-        return `${m.op}(${col(m.column)})${filter}`;
+        return this.extreme(m.op, col(m.column), s.ordered(m.column), filter);
       case "quantile":
         return `quantile_cont(${col(m.column)}, ${Number(m.quantile)})${filter}`;
       case "corr":
@@ -633,6 +701,7 @@ class GraphCompiler {
       col: (name) => `${alias}.${quoteIdent(name)}`,
       clock: plan.clock_relative ? `${alias}.${CLOCK_POINT_SAFE}` : undefined,
       scalars,
+      ordered: declaredOrder(plan.source.columns),
     });
     const answers = Object.entries(derived).map(
       ([name, d]) => `${this.expr(d.expr, scope("r"))} AS ${quoteIdent(name)}`,
@@ -858,6 +927,7 @@ class GraphCompiler {
         scalars: (name) =>
           own(plan.source.columns, name)?.scalar ??
           (name === CLOCK_POINT ? "date" : name === CLOCK_LABEL ? "string" : undefined),
+        ordered: declaredOrder(plan.source.columns),
       };
       const whereSql = node.where ? this.expr(node.where, baseScope) : "";
       this.b = prev;
@@ -887,6 +957,7 @@ class GraphCompiler {
       const baseScalars = (name: string): ScalarType | undefined =>
         own(plan.source.columns, name)?.scalar ??
         (name === CLOCK_POINT ? "date" : name === CLOCK_LABEL ? "string" : undefined);
+      const ordered = declaredOrder(plan.source.columns);
       const answers: string[] = [];
       const groupCols = [
         ...(first.type.clocked ? [CLOCK_POINT, CLOCK_LABEL] : []),
@@ -908,6 +979,7 @@ class GraphCompiler {
           col: (name) => `r.${quoteIdent(name)}`,
           clock: plan.clock_relative ? `r.${CLOCK_POINT_SAFE}` : undefined,
           scalars,
+          ordered,
         };
         for (const [name, d] of Object.entries(derived)) {
           const alias = `__ad_${mIdx}_${name}`;
@@ -918,6 +990,7 @@ class GraphCompiler {
           col: (name) => `i.${quoteIdent(derivedAlias.get(name) ?? name)}`,
           clock: plan.clock_relative ? `i.${CLOCK_POINT_SAFE}` : undefined,
           scalars,
+          ordered,
         };
         const sPlan = member.suppression;
         const projCols: string[] = groupCols.map((g) => `s.${quoteIdent(g)} AS ${quoteIdent(g)}`);
@@ -949,6 +1022,7 @@ class GraphCompiler {
         col: (name) => `w.${quoteIdent(name)}`,
         clock: plan.clock_relative ? `w.${CLOCK_POINT_SAFE}` : undefined,
         scalars: baseScalars,
+        ordered,
       };
       const where = firstNode.where ? ` WHERE ${this.expr(firstNode.where, whereScope)}` : "";
       const from = `(SELECT w.* FROM (${rows}) AS w${where}) AS i`;
@@ -1063,6 +1137,7 @@ export function sourceRowsSql(source: SourceSpec): CompiledStatement {
     ? ` WHERE ${new GraphCompiler(NO_GRAPH, b).expr(source.default_predicate, {
         col: (name) => `s.${quoteIdent(name)}`,
         scalars: (name) => own(source.columns, name)?.scalar,
+        ordered: declaredOrder(source.columns),
       })}`
     : "";
   return { sql: `${table} AS s${where}`, params: b.params };

@@ -46,7 +46,7 @@ import {
   type SortLimitNode,
   type WindowNode,
 } from "./ir.ts";
-import { flagsOf } from "./suppression.ts";
+import { flagsOf, SUPPRESSION_PREFIX, type WindowFlag } from "./suppression.ts";
 import type { NodeCheck } from "./check_context.ts";
 import { UNSUMMABLE_STOCK, type ColumnType, type RelationType } from "./types.ts";
 import { own } from "../protocol/types.ts";
@@ -285,6 +285,13 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): No
   const columns = { ...input.columns };
   const refs = new Set(axis);
   const axisFlags = flagsOf(input.columns, refs);
+  // A hidden cohort row is read like any other: whatever a window computes over one is hidden too.
+  const hiddenRows = input.layer === "cohort" ? input.row_suppression_flags : [];
+  const orderFlags = flagsOf(
+    input.columns,
+    node.order_by.map((o) => o.column),
+  );
+  const windowFlags: Record<string, WindowFlag> = {};
   for (const [name, w] of Object.entries(node.functions)) {
     if (own(columns, name)) fail("COLUMN_CONFLICT", `窗口字段「${name}」与已有字段重名`);
     if (ORDERED_WINDOW.has(w.fn) && !node.order_by.length)
@@ -325,6 +332,15 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): No
     const identity = copies && src?.identity ? { ...src.identity, subject: false } : undefined;
     const taintOf = src?.guard_taint;
     const physical = COUNTING_WINDOW.has(w.fn) ? "int64" : copies ? src?.physical_type : undefined;
+    // A rank counts every row of its partition; any other value reads the rows of its own frame.
+    const ranking = RANKING_WINDOW.has(w.fn);
+    const read: WindowFlag = {
+      name: `${SUPPRESSION_PREFIX}${node.id}_${name}`,
+      partition: union(orderFlags, ranking ? hiddenRows : []),
+      frame: ranking ? [] : union(src?.suppression_flags ?? [], hiddenRows),
+    };
+    const flagged = read.partition.length + read.frame.length > 0;
+    if (flagged) windowFlags[name] = read;
     columns[name] = {
       scalar: NUMERIC_WINDOW.has(w.fn) ? "number" : (src?.scalar ?? "string"),
       ...(physical && { physical_type: physical }),
@@ -337,7 +353,7 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): No
       ...((ranked || (copies && src?.row_identifying)) && { row_identifying: true }),
       sensitivity: src?.sensitivity ?? [],
       role: src?.role === "measure" ? "measure" : "dimension",
-      ...protection(union(axisFlags, src?.suppression_flags ?? [])),
+      ...protection(union(axisFlags, src?.suppression_flags ?? [], flagged ? [read.name] : [])),
       ...guardTaint(
         (!!guard && crossEntity) || !!taintOf?.conditional,
         crossEntity || axisCross || !!taintOf?.cross_entity,
@@ -346,7 +362,10 @@ export function checkWindow(ctx: Ctx, node: WindowNode, input: RelationType): No
     };
   }
   const type = refine(input, { columns, sensitivity: taint(input, refs) }, use, false);
-  return { node, input_types: [input], type };
+  const flags = Object.values(windowFlags).map((f) => f.name);
+  if (type.layer !== "cohort" || !flags.length) return { node, input_types: [input], type };
+  type.suppression_flags = union(type.suppression_flags, flags);
+  return { node, input_types: [input], window_flags: windowFlags, type };
 }
 
 export function checkSortLimit(ctx: Ctx, node: SortLimitNode, input: RelationType): NodeCheck {

@@ -8,8 +8,10 @@ import {
   exprScalar,
   isDate,
   isDateLiteral,
+  orderDomain,
   sameFamily,
   valueBranches,
+  valueRefs,
   type Expr,
   type ExprType,
 } from "./ir.ts";
@@ -313,7 +315,7 @@ function extractDomainValues(e: Expr, ctx: Ctx, allowList = false): string[] | u
   return undefined;
 }
 
-/** Rejects equality/set literals outside a column's closed `ordered_values` domain at compile time. */
+/** Rejects compared values outside a column's closed `ordered_values` domain at check time. */
 function checkClosedDomain(
   ctx: Ctx,
   fail: Fail,
@@ -336,6 +338,49 @@ function checkClosedDomain(
       `字段「${col.title}」的封闭枚举域不包含「${invalid.join("」「")}」`,
       `请从合法取值中选择：${col.ordered_values.join(" / ")}`,
     );
+}
+
+export const sameOrder = (a: string[] | undefined, b: string[] | undefined) =>
+  JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/**
+ * `<` / `<=` / `>` / `>=` over an `ordered_values` column follows its declared order, so the other
+ * side is one of its values or a column of the same order. Text order is never a fallback: a value
+ * derived from such a column cannot be ordered at all.
+ */
+function checkDeclaredOrder(
+  ctx: Ctx,
+  fail: Fail,
+  rel: Scope,
+  e: Extract<Expr, { kind: "binary" }>,
+) {
+  const ordered = (name: string) => own(rel.columns, name)?.ordered_values;
+  if (!orderDomain(e, ordered)) {
+    const derived = [e.left, e.right].flatMap(valueRefs).filter(ordered);
+    if (derived.length)
+      fail(
+        "TYPE_MISMATCH",
+        `有序字段「${[...new Set(derived)].join("、")}」经表达式加工后失去声明顺序，不能比较大小`,
+        "请直接用该字段与它的合法取值或同一取值域的字段比较",
+      );
+    return;
+  }
+  for (const [side, other] of [
+    [e.left, e.right],
+    [e.right, e.left],
+  ] as const) {
+    if (side.kind !== "col") continue;
+    const col = own(rel.columns, side.name);
+    if (!col?.ordered_values) continue;
+    const values = extractDomainValues(other, ctx);
+    if (values) checkClosedDomain(ctx, fail, rel, col, values);
+    else if (other.kind !== "col" || !sameOrder(ordered(other.name), col.ordered_values))
+      return fail(
+        "TYPE_MISMATCH",
+        `字段「${side.name}」按声明的取值顺序比较大小，另一侧必须是它的合法取值或同一取值域的字段`,
+        "请改为与该字段的某个合法取值比较，或与声明了完全相同 ordered_values 的字段比较",
+      );
+  }
 }
 
 /** `listSlot`: the expression is a member of `in_set.values`, the only slot a list param fits. */
@@ -408,7 +453,7 @@ export function checkExpr(
           own(rel.columns, e.right.name),
           extractDomainValues(e.left, ctx),
         );
-    }
+    } else checkDeclaredOrder(ctx, fail, rel, e);
   } else if (e.kind === "unary" && e.op === "not")
     want(kids, (t) => t === "boolean", "「非」运算的参数必须是布尔条件");
   else if (e.kind === "in_set") {

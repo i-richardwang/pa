@@ -7,6 +7,7 @@ import {
   coerceSafeScalar,
   compileDrilldown,
   type DrillLineage,
+  orderColumnSql,
   quoteIdent,
   type Scalar,
   ScalarSchema,
@@ -174,11 +175,12 @@ async function inspectRunRecords(
       ")";
   }
   const projection = columns.map((c) => `d.${quoteIdent(c.key)}`).join(", ");
+  // Records sort as results do: a column with declared values follows their order.
+  const by = (key: string, direction: "asc" | "desc") =>
+    orderColumnSql(`d.${quoteIdent(key)}`, pre.type.columns[key], direction, bind);
   const order = [
-    ...(input.sort_by
-      ? [`d.${quoteIdent(input.sort_by)} ${input.sort_dir ?? "asc"} NULLS LAST`]
-      : []),
-    ...columns.map((c) => `d.${quoteIdent(c.key)} ASC NULLS LAST`),
+    ...(input.sort_by ? [by(input.sort_by, input.sort_dir ?? "asc")] : []),
+    ...columns.map((c) => by(c.key, "asc")),
   ].join(",");
   const conn = await instance.connect();
   const interrupt = () => conn.interrupt();

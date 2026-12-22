@@ -55,7 +55,7 @@ function source(id: string, k: number): SourceSpec {
       org: {
         title: "组织",
         scalar: "string",
-        ...(id === "data_a" && { ordered_values: ["A", "B", "C"] }),
+        ordered_values: ["A", "B", "C"],
       },
       person: {
         title: "主体",

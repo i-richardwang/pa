@@ -699,6 +699,39 @@ test(
       assert.ok(drillPage.columns.some((c) => c.key === "employee_name"));
       assert.ok(drillPage.rows.every((r) => typeof r.employee_name === "string"));
 
+      // An ordered column filters and sorts by its declared order, never as text.
+      const levels = ["初级", "中级", "高级", "专家", "管理"];
+      const fromLevel = (value: string) =>
+        service.queries.runAlgebraicQuery(ADMIN, {
+          metrics: ["active_headcount"],
+          clock: "2026-11",
+          group_by: ["job_level_band"],
+          filters: [{ column: "job_level_band", op: "gte", value }],
+        });
+      assert.deepEqual(
+        plain(ok(await fromLevel("中级")).rows).map((r) => r.job_level_band),
+        levels.slice(1),
+      );
+      assert.deepEqual(codes(await fromLevel("顾问")), ["DOMAIN_VIOLATION"]);
+      const drilledLevels = async (sort_dir: "asc" | "desc") => {
+        const seen: unknown[] = [];
+        for (let offset = 0; offset < drillPage.total_matched; offset += 100) {
+          const page = await service.drilldown.inspectRecords(DETAIL_ANALYST, {
+            run_id: piiRun.run_id,
+            cell_coordinates: { organization_name: "产品与技术事业部" },
+            sort_by: "job_level_band",
+            sort_dir,
+            offset,
+            limit: 100,
+          });
+          for (const row of page.rows)
+            if (row.job_level_band !== seen.at(-1)) seen.push(row.job_level_band);
+        }
+        return seen;
+      };
+      assert.deepEqual(await drilledLevels("asc"), levels);
+      assert.deepEqual(await drilledLevels("desc"), levels.toReversed());
+
       // A cell opens the very records it counts: 9 voluntary leavers, not all 14 leavers.
       const recordsOf = async (metric: string, organization_name: string) => {
         const run = ok(

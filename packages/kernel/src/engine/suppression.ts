@@ -33,6 +33,18 @@ export interface UnionFlag {
   branches: string[][];
 }
 
+/**
+ * The flag of one cohort window value: TRUE when any row the function read is suppressed, so no
+ * value is computed over a hidden row or around one.
+ */
+export interface WindowFlag {
+  name: string;
+  /** Flags read off every row of the partition: where each row stands decides every row's value. */
+  partition: string[];
+  /** Flags read off the rows the value itself comes from: its frame, or the one row it copies. */
+  frame: string[];
+}
+
 const union = <T>(...lists: T[][]): T[] => [...new Set(lists.flat())];
 
 export function flagsOf(columns: Record<string, ColumnType>, names: Iterable<string>): string[] {
