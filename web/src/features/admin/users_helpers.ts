@@ -45,7 +45,6 @@ export function buildUsersQueryParams(input: {
   roleFilter: RoleFilterValue;
   sort: SortState<UserSortKey>;
   page: number;
-  pageSize?: number;
 }): AdminUsersListQuery {
   return {
     ...(input.search ? { search: input.search } : {}),
@@ -53,9 +52,17 @@ export function buildUsersQueryParams(input: {
     sort: input.sort?.key ?? DEFAULT_USER_SORT.key,
     order: input.sort?.dir ?? DEFAULT_USER_SORT.dir,
     page: input.page,
-    page_size: input.pageSize ?? USERS_PAGE_SIZE,
+    page_size: USERS_PAGE_SIZE,
   };
 }
+
+/** The list as the panel first shows it, which the route loads ahead under the same query key. */
+export const DEFAULT_USERS_QUERY = buildUsersQueryParams({
+  search: "",
+  roleFilter: "all",
+  sort: DEFAULT_USER_SORT,
+  page: 1,
+});
 
 export function buildDepartmentNameMap(
   directory: KernelOrgDirectoryView | undefined,

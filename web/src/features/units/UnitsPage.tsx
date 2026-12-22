@@ -11,7 +11,6 @@ import {
   XIcon,
 } from "lucide-react";
 import { Fragment, type ReactElement, useCallback, useMemo, useState } from "react";
-import { resolveDimensionTitle, resolveSourceTitle } from "#/features/studio/dimension_catalog";
 import { errorText } from "#/lib/errors";
 import { TIME_GRAIN_LABELS } from "#/lib/governance";
 import {
@@ -23,6 +22,20 @@ import {
   useArchiveArtifactMutation,
   workspaceQueryOptions,
 } from "#/queries";
+import {
+  filterMetrics,
+  filterOfficialViews,
+  groupByDomain,
+  resolveDimensionTitle,
+  resolveSourceTitle,
+} from "#/shared/catalog";
+import {
+  artifactHasDrift,
+  artifactMetricSummary,
+  artifactModeBadge,
+  filterArtifacts,
+} from "#/shared/saved_view";
+import { PRIVACY_TIER_LABELS } from "#/shared/labels";
 import {
   Badge,
   Button,
@@ -52,15 +65,8 @@ import { PersonalTab } from "./PersonalTab";
 import { QueryState } from "./QueryState";
 import { TermList } from "./TermList";
 import {
-  artifactHasDrift,
-  artifactMetricSummary,
-  artifactModeBadge,
   formatParamSummary,
-  filterArtifacts,
-  filterCertified,
-  filterOfficialViews,
   filterSources,
-  groupByDomain,
   pinSummary,
   UNITS_TABS,
   type UnitsNavigation,
@@ -311,7 +317,7 @@ function CertifiedTab({
     () => ["全部", ...groupByDomain(units.data ?? []).map((g) => g.domain)],
     [units.data],
   );
-  const filtered = useMemo(() => filterCertified(units.data ?? [], keyword), [units.data, keyword]);
+  const filtered = useMemo(() => filterMetrics(units.data ?? [], keyword), [units.data, keyword]);
   const groups = useMemo(() => {
     const all = groupByDomain(filtered);
     return domainFilter === "全部" ? all : all.filter((g) => g.domain === domainFilter);
@@ -655,7 +661,7 @@ function SourcesTab({ keyword }: { keyword: string }): ReactElement {
         <TableHeader>
           <TableRow>
             <TableHead>数据源</TableHead>
-            <TableHead>治理层级</TableHead>
+            <TableHead>隐私层级</TableHead>
             <TableHead>时间粒度</TableHead>
             <TableHead>数据水位</TableHead>
             <TableHead>可用字段</TableHead>
@@ -680,7 +686,7 @@ function SourcesTab({ keyword }: { keyword: string }): ReactElement {
               </TableCell>
               <TableCell>
                 <Badge variant={source.privacy_tier === "strict_anonymous" ? "warning" : "neutral"}>
-                  {source.privacy_tier === "strict_anonymous" ? "强匿名调研域" : "业务分析域"}
+                  {PRIVACY_TIER_LABELS[source.privacy_tier]}
                 </Badge>
               </TableCell>
               <TableCell className="text-secondary">

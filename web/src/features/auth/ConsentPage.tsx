@@ -1,3 +1,4 @@
+import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { ShieldCheckIcon } from "lucide-react";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
@@ -14,7 +15,6 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
-  ViewPageLoading,
 } from "#/ui/index";
 import {
   describeOAuthScope,
@@ -136,7 +136,7 @@ export function ConsentPage({ searchStr, onRedirect }: ConsentPageProps): ReactE
         <div className="flex flex-col gap-5 px-8 pb-8">
           {isChecking ? (
             <div className="flex flex-col items-center gap-3 py-6" role="status">
-              <ViewPageLoading />
+              <LoadingMark decorative />
               <p className="text-secondary text-xs">正在验证授权请求…</p>
             </div>
           ) : verified ? (

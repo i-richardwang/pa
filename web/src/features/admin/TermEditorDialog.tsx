@@ -8,6 +8,7 @@ import {
   useUpdateTermMutation,
   workspaceQueryOptions,
 } from "#/queries";
+import { buildTermMemberOptions, TERM_MEMBER_KIND_LABELS } from "#/shared/terms";
 import {
   Alert,
   AlertTitle,
@@ -30,13 +31,7 @@ import {
   Textarea,
   toastManager,
 } from "#/ui/index";
-import {
-  buildTermMemberOptions,
-  filterTermMemberOptions,
-  formatTermAliases,
-  parseTermAliases,
-  TERM_MEMBER_KIND_LABELS,
-} from "./term_helpers";
+import { filterTermMemberOptions, formatTermAliases, parseTermAliases } from "./term_helpers";
 
 type TermEditorDialogProps = {
   open: boolean;

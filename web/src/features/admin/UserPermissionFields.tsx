@@ -1,7 +1,7 @@
 import type { KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
 import type { GrantableSensitivity } from "@pa/server/console-protocol";
 import type { ReactElement } from "react";
-import { ROLE_LABELS } from "#/features/auth";
+import { ROLE_LABELS } from "#/shared/labels";
 import {
   CheckboxField,
   Hint,

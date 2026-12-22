@@ -202,6 +202,39 @@ describe("MonthPickerDialog", () => {
     expect(input.getAttribute("aria-invalid")).toBeNull();
     expect(changes).toEqual(["2025-11"]);
   });
+
+  test("未选月份时停在默认时点所在年份并标出该月，选定后可恢复默认", () => {
+    const { MonthPickerDialog } = picker;
+    const changes: string[] = [];
+    let open = true;
+    const dialog = (value: string) => (
+      <MonthPickerDialog
+        current="2023-11"
+        label="观察月份"
+        onOpenChange={(next) => {
+          open = next;
+        }}
+        onValueChange={(next) => changes.push(next)}
+        open
+        value={value}
+      />
+    );
+    const { baseElement, rerender } = rtl.render(dialog(""));
+    const view = rtl.within(baseElement);
+    expect(view.getByText("2023年")).toBeTruthy();
+    expect(view.getByRole("button", { name: "11月" }).getAttribute("aria-pressed")).toBe("false");
+    expect(view.queryByRole("button", { name: "恢复默认时点" })).toBeNull();
+    // 数字键盘没有连字符，手机上将无法输入 YYYY-MM。
+    expect(view.getByLabelText("观察月份", { selector: "input" }).getAttribute("inputmode")).toBe(
+      null,
+    );
+
+    rerender(dialog("2022-05"));
+    expect(view.getByText("2022年")).toBeTruthy();
+    rtl.fireEvent.click(view.getByRole("button", { name: "恢复默认时点" }));
+    expect(changes).toEqual([""]);
+    expect(open).toBe(false);
+  });
 });
 
 test("清理 DOM 后 SSR 渲染不依赖浏览器全局对象", async () => {

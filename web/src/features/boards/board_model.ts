@@ -1,22 +1,21 @@
 import {
-  type ArtifactDrift,
   type ArtifactPinModes,
   type ArtifactView,
   type BoardBatchUpgrade,
   type BoardSummary,
   type BoardTileView,
+  GRID_COLUMNS,
   isArtifactFullyLocked,
+  TILE_ROWS,
   type TileLayout,
   type WorkspaceSource,
 } from "@pa/server/console-protocol";
-import type { OrgScope, QueryComparison } from "@pa/kernel/protocol";
+import type { OrgScope } from "@pa/kernel/protocol";
 
-export const GRID_COLUMNS = 12;
-const DEFAULT_TILE = { w: 6, h: 8 } as const;
 export const TILE_HEIGHTS = [
-  { h: 4, label: "紧凑" },
-  { h: 8, label: "标准" },
-  { h: 12, label: "宽大" },
+  { h: TILE_ROWS.compact, label: "紧凑" },
+  { h: TILE_ROWS.standard, label: "标准" },
+  { h: TILE_ROWS.spacious, label: "宽大" },
 ] as const;
 export const TILE_WIDTHS = [
   { w: 3, label: "四分之一宽", short: "1/4" },
@@ -47,11 +46,6 @@ export const SCOPE_OPTIONS: ReadonlyArray<{ value: BoardScope; label: string }> 
   { value: "shared", label: "团队共享" },
 ];
 
-export const PRESET_LABELS: Record<BoardSummary["preset"], string> = {
-  dashboard: "经营看板",
-  report: "定稿汇报",
-};
-
 export function isBoardScope(value: unknown): value is BoardScope {
   return value === "all" || value === "mine" || value === "shared";
 }
@@ -72,26 +66,6 @@ export function tileGridStyle(layout: TileLayout): { gridColumn: string; gridRow
     gridColumn: `${layout.x + 1} / span ${layout.w}`,
     gridRow: `${layout.y + 1} / span ${layout.h}`,
   };
-}
-
-/** A new tile goes beside the bottom-most row's last tile when it fits, else below everything. */
-export function nextTileLayout(
-  tiles: readonly Pick<BoardTileView, "layout">[],
-  size: { w: number; h: number } = DEFAULT_TILE,
-): TileLayout {
-  if (tiles.length === 0) return { x: 0, y: 0, ...size };
-  const bottom = Math.max(...tiles.map((t) => t.layout.y + t.layout.h));
-  const lastRowY = Math.max(...tiles.map((t) => t.layout.y));
-  const lastRow = tiles.filter((t) => t.layout.y === lastRowY);
-  const right = Math.max(...lastRow.map((t) => t.layout.x + t.layout.w));
-  const rowBottom = Math.max(...lastRow.map((t) => t.layout.y + t.layout.h));
-  const blocked = tiles.some(
-    ({ layout: t }) => t.y + t.h > lastRowY && t.x < right + size.w && t.x + t.w > right,
-  );
-  if (!blocked && right + size.w <= GRID_COLUMNS && rowBottom === bottom) {
-    return { x: right, y: lastRowY, ...size };
-  }
-  return { x: 0, y: bottom, ...size };
 }
 
 type Placed = { layout: TileLayout };
@@ -132,8 +106,9 @@ export function settleTiles(tiles: readonly TileInput[]): TileInput[] {
 }
 
 /**
- * Moves or resizes one tile and lets the others settle around it. Landing on rows another tile
- * holds, it takes them when it moved up or sideways and rests beneath them when it moved down.
+ * Moves or resizes one tile and lets the others settle around it. Moved up, it takes the rows it
+ * lands on; moved down, it rests beneath the tiles that start there. Resized or moved along its own
+ * row, it pushes only what starts on that row or below: tiles of upper rows keep their places.
  */
 export function placeTile(
   tiles: readonly TileInput[],
@@ -143,9 +118,13 @@ export function placeTile(
   const tile = tiles.find((t) => t.id === id);
   if (!tile) return settleTiles(tiles);
   const target = fit(layout);
-  const down = target.y > tile.layout.y;
+  const above = ({ layout: l }: TileInput) =>
+    target.y > tile.layout.y
+      ? l.y <= target.y
+      : target.y === tile.layout.y
+        ? l.y < target.y
+        : l.y + l.h <= target.y;
   const others = readingOrder(tiles.filter((t) => t !== tile));
-  const above = ({ layout: l }: TileInput) => (down ? l.y : l.y + l.h) <= target.y;
   return settle([
     ...others.filter(above),
     { ...tile, layout: target },
@@ -153,7 +132,10 @@ export function placeTile(
   ]);
 }
 
-/** Trades places with the previous or next tile in reading order. */
+/**
+ * Trades places with the previous or next tile in reading order. Two tiles of one row swap within
+ * the columns the pair spans, whatever their widths, so shifting back restores the row.
+ */
 export function shiftTile(
   tiles: readonly TileInput[],
   id: string,
@@ -161,15 +143,20 @@ export function shiftTile(
 ): TileInput[] {
   const ordered = readingOrder(tiles);
   const from = ordered.findIndex((t) => t.id === id);
-  const tile = ordered[from];
-  const neighbor = ordered[from + (direction === "prev" ? -1 : 1)];
-  if (!tile || !neighbor) return settleTiles(tiles);
-  const at = (moved: TileInput, { layout: to }: TileInput) => ({
-    ...moved,
-    layout: { ...moved.layout, x: to.x, y: to.y },
-  });
+  const pair = direction === "prev" ? [from - 1, from] : [from, from + 1];
+  const [first, second] = pair.map((i) => ordered[i]);
+  if (from < 0 || !first || !second) return settleTiles(tiles);
+  const [a, b] = [first.layout, second.layout];
+  const firstTo = { x: a.y === b.y ? b.x + b.w - a.w : b.x, y: b.y };
+  const secondTo = { x: a.x, y: a.y };
   return settleTiles(
-    tiles.map((t) => (t === tile ? at(tile, neighbor) : t === neighbor ? at(neighbor, tile) : t)),
+    tiles.map((t) =>
+      t === first
+        ? { ...t, layout: { ...a, ...firstTo } }
+        : t === second
+          ? { ...t, layout: { ...b, ...secondTo } }
+          : t,
+    ),
   );
 }
 
@@ -191,50 +178,27 @@ export function toTileInputs(tiles: readonly BoardTileView[]): TileInput[] {
   });
 }
 
+/**
+ * The layout change that undoes a save: `before` as it was, against the tiles the save left. A tile
+ * the save removed comes back as a new one; an unavailable tile it cleared is gone for good.
+ */
+export function undoTiles(
+  before: readonly BoardTileView[],
+  after: readonly Pick<BoardTileView, "id">[],
+): TileInput[] {
+  const live = new Set(after.map((tile) => tile.id));
+  return toTileInputs(before).flatMap((tile): TileInput[] => {
+    if (tile.id && live.has(tile.id)) return [tile];
+    if (tile.kind === "retain") return [];
+    const { id: _, ...recreated } = tile;
+    return [recreated];
+  });
+}
+
 export function orgScopeFilterLabel(scope: OrgScope | null): string {
   if (!scope || scope.kind === "all") return "全部组织";
   const count = (scope.organizations?.length ?? 0) + (scope.department_ids?.length ?? 0);
   return count === 0 ? "全部组织" : `已选 ${count} 个组织/部门`;
-}
-
-type DriftLine = { label: string; detail: string; drifted: boolean };
-
-/** Logic, closure and vintage drift as reader-facing lines; the clock never counts as drift. */
-export function describeDrift(drift: ArtifactDrift): DriftLine[] {
-  if ("status" in drift) return [{ label: "状态", detail: drift.message, drifted: false }];
-  const lines: DriftLine[] = [
-    {
-      label: "逻辑",
-      detail:
-        drift.logic.status === "following"
-          ? `跟随官方指标 · 当前 ${drift.logic.latest_version}`
-          : drift.logic.status === "drifted"
-            ? `锁定 ${drift.logic.resolved_version} · 官方已升级至 ${drift.logic.latest_version}`
-            : `锁定 ${drift.logic.resolved_version} · 已是最新`,
-      drifted: drift.logic.status === "drifted",
-    },
-    {
-      label: "数据",
-      detail:
-        drift.vintage.status === "drifted"
-          ? `锁定 ${drift.vintage.resolved_vintage} · 已有新发布 ${drift.vintage.current_vintage}`
-          : `读取 ${drift.vintage.resolved_vintage}`,
-      drifted: drift.vintage.status === "drifted",
-    },
-  ];
-  if (drift.closure?.status === "drifted") {
-    lines.push({ label: "依赖", detail: "引用的指标或数据源定义已变化", drifted: true });
-  }
-  return lines;
-}
-
-/** Which pins an upgrade of a drifted view would move; drifted dependencies count as logic. */
-export function driftTargets(drift: ArtifactDrift): { logic: boolean; vintage: boolean } {
-  if ("status" in drift) return { logic: false, vintage: false };
-  return {
-    logic: drift.logic.status === "drifted" || drift.closure?.status === "drifted",
-    vintage: drift.vintage.status === "drifted",
-  };
 }
 
 /** What every tile of an open board is run under; empty fields fall back to the tile's pins. */
@@ -262,29 +226,6 @@ export function artifactBlockReason(
   return null;
 }
 
-/** Empty-state explanation for tile drift comparison; returns null when per-cell deltas exist. */
-export function driftEmptyMessage(
-  data: Pick<
-    QueryComparison,
-    "comparable" | "note" | "overall_delta" | "deltas" | "suppressed_delta_count"
-  >,
-): string | null {
-  if (!data.comparable) {
-    return (
-      data.note ??
-      "锁定版本与最新版本的输出列或维度结构已变化，无法逐格比对（请查看上方结构变化后按需升级）"
-    );
-  }
-  if (data.overall_delta?.length) return null;
-  if (data.deltas.length === 0 && data.suppressed_delta_count > 0) {
-    return "可比单元格均受隐私保护阈值隐藏，暂不展示差值";
-  }
-  if (data.deltas.length === 0) {
-    return "锁定版本与最新版本之间没有可对齐的共同维度行";
-  }
-  return null;
-}
-
 export function tileRunInput(boardId: string, tileId: string, viewport: BoardViewport) {
   return {
     board_id: boardId,
@@ -296,6 +237,10 @@ export function tileRunInput(boardId: string, tileId: string, viewport: BoardVie
   };
 }
 
+/** Why an upgrade may leave the saved view alone and move the tile to a copy of it. */
+export const COPY_ON_UPGRADE =
+  "他人共享、或还用于其他看板与瓦片的视图，会先复制为独立副本再升级，原视图不受影响。";
+
 /** One toast for a batch upgrade: what moved, what was copied first, and what stayed and why. */
 export function batchUpgradeToast({ summary, failures }: BoardBatchUpgrade): {
   type: "success" | "warning" | "error";
@@ -304,7 +249,7 @@ export function batchUpgradeToast({ summary, failures }: BoardBatchUpgrade): {
 } {
   const upgraded =
     summary.copied > 0
-      ? `已升级 ${summary.upgraded} 张视图（其中 ${summary.copied} 张为他人共享视图的副本）`
+      ? `已升级 ${summary.upgraded} 张视图（其中 ${summary.copied} 张已复制为独立副本后升级，原视图不受影响）`
       : `已升级 ${summary.upgraded} 张视图`;
   if (summary.skipped === 0) return { type: "success", title: upgraded };
   return {

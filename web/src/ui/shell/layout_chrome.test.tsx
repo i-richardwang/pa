@@ -206,6 +206,11 @@ describe("ShellChromeProvider 交互", () => {
 
     rtl.fireEvent.keyDown(window, { key: "b", ctrlKey: true });
     expect(view.queryByTitle("打开侧栏")).toBeNull();
+    // 带 Shift 的组合属于浏览器，外壳不响应。
+    rtl.fireEvent.keyDown(window, { key: "K", metaKey: true, shiftKey: true });
+    rtl.fireEvent.keyDown(window, { key: "B", metaKey: true, shiftKey: true });
+    expect(paletteEvents).toEqual([]);
+    expect(view.queryByTitle("打开侧栏")).toBeNull();
     rtl.fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     expect(paletteEvents).toEqual([true]);
     const search = view.getByLabelText("全局搜索");

@@ -20,7 +20,7 @@
 
 ## 组件与交互
 
-`CrystalBoxCard` 组合 CardHeader、CardControls、ChartStage、KpiStage、MatrixStage 和 TableStage。图形编译是从结果到场景的纯函数。重算、基线对比、导出、复制与明细下钻由宿主通过 [CardHost](../packages/result-view/src/card_host.ts) 提供，卡片不直接访问网络或剪贴板，宿主未提供的能力不显示入口。ComparisonView 展示参照结果，CaliberDrawer 展开口径，CardPopup 提供放大阅读。看板瓦片只保留一处标题和外框。
+`CrystalBoxCard` 组合 CardHeader、CardControls、ChartStage、KpiStage、MatrixStage 和 TableStage。图形编译是从结果到场景的纯函数。重算、基线对比、导出、复制与明细下钻由宿主通过 [CardHost](../packages/result-view/src/card_host.ts) 提供，卡片不直接访问网络或剪贴板，宿主未提供的能力不显示入口。ComparisonView 展示参照结果，CaliberDrawer 展开口径，CardPopup 承载查询控件与瓦片口径的浮层。看板瓦片只保留一处标题和外框。
 
 卡片显示什么由 [stage_presentation.ts](../packages/result-view/src/compiler/stage_presentation.ts) 统一判定。读者在卡片内的选择随结果结构保留，分组、指标、单点或多时点、对比方式改变后重新开始。表内搜索与官方基线面板只属于一次运行。
 

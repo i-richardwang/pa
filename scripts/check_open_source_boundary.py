@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 import hashlib
 import json
 import os
@@ -19,18 +20,44 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 FORBIDDEN_DATA_SUFFIXES = {
+    ".arrow",
+    ".bak",
     ".csv",
     ".db",
+    ".db-shm",
+    ".db-wal",
     ".duckdb",
+    ".dump",
+    ".feather",
+    ".jsonl",
+    ".ndjson",
     ".parquet",
+    ".sql",
     ".sqlite",
+    ".sqlite-shm",
+    ".sqlite-wal",
     ".sqlite3",
+    ".sqlite3-shm",
+    ".sqlite3-wal",
     ".tsv",
+    ".wal",
     ".xls",
     ".xlsx",
 }
 
-LOCAL_CONFIG_NAMES = {".env", ".netrc", ".npmrc", ".pypirc"}
+# SQL is source code only as a schema migration; anywhere else it may be a dump.
+MIGRATION_DIRECTORIES = {"server/src/storage/migrations", "server/src/storage/auth_migrations"}
+
+LOCAL_CONFIG_NAMES = {
+    ".env",
+    ".envrc",
+    ".mcp.local.json",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".secrets",
+    "credentials.json",
+}
 
 KEY_STORE_SUFFIXES = {".jks", ".keystore", ".p12", ".pfx"}
 
@@ -42,10 +69,16 @@ FORBIDDEN_REGEXES = {
     "private key": re.compile(
         r"-----BEGIN (?:(?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED) )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----"
     ),
-    "GitHub token": re.compile(r"\b(?:ghp|github_pat)_[A-Za-z0-9_]{20,}\b"),
+    "GitHub token": re.compile(r"\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{20,}\b"),
+    "GitLab token": re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}"),
+    "npm token": re.compile(r"\bnpm_[A-Za-z0-9]{36}\b"),
     "AWS access key": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     "Slack token": re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
-    "absolute home path": re.compile(r"(?<![A-Za-z0-9])/(?:Users|home)/[^/\s]+/"),
+    "absolute home path": re.compile(
+        r"(?<![A-Za-z0-9])/(?:Users|home)/[^/\s]+/"
+        # Source code and JSON write each backslash twice.
+        r"|(?<![A-Za-z0-9])[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s]+[\\/]"
+    ),
 }
 
 
@@ -57,14 +90,50 @@ def repository_files() -> list[str]:
     return sorted(path for path in output.decode().split("\0") if path)
 
 
+BYTE_ORDER_MARKS = (
+    # UTF-32 comes first: its little-endian mark starts with the UTF-16 one.
+    (codecs.BOM_UTF32_LE, "utf-32-le"),
+    (codecs.BOM_UTF32_BE, "utf-32-be"),
+    (codecs.BOM_UTF16_LE, "utf-16-le"),
+    (codecs.BOM_UTF16_BE, "utf-16-be"),
+)
+
+
+def decoded(content: bytes) -> str | None:
+    """The text of a file in any Unicode encoding; None when it is binary."""
+
+    for mark, encoding in BYTE_ORDER_MARKS:
+        if content.startswith(mark):
+            return content[len(mark) :].decode(encoding, errors="replace")
+    if b"\0" not in content:
+        return content.decode("utf-8", errors="replace")
+    # Without a mark, UTF-16 shows as a NUL beside every ASCII letter: after it in little-endian.
+    encoding = "utf-16-le" if content[1::2].count(0) > content[::2].count(0) else "utf-16-be"
+    try:
+        return content[: len(content) // 2 * 2].decode(encoding)
+    except UnicodeDecodeError:
+        return None
+
+
 def visible_text(text: str) -> str:
-    """Scan JSON-style escaped Unicode with the same meaning a reader or parser sees."""
+    """Read `\\uXXXX` and `\\xXX` escapes with the meaning they have to a parser."""
 
     return re.sub(
-        r"\\u([0-9a-fA-F]{4})",
-        lambda match: chr(int(match.group(1), 16)),
+        r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2}))",
+        lambda match: chr(int(match.group(1) or match.group(2), 16)),
         text,
     )
+
+
+def leaks(text: str) -> list[str]:
+    """What `text` gives away, as written or once its escapes are read."""
+
+    readings = (text, visible_text(text))
+    return [
+        label
+        for label, pattern in FORBIDDEN_REGEXES.items()
+        if any(pattern.search(reading) for reading in readings)
+    ]
 
 
 REVIEWED_IMAGES: dict[str, str] = {}
@@ -112,25 +181,20 @@ def file_violations(relative_path: str, path: Path) -> list[str]:
         if reviewed_image(relative_path, content):
             return []
         return [f"{relative_path}: unreviewed screenshot or image"]
-    if suffix in FORBIDDEN_DATA_SUFFIXES:
+    migration = suffix == ".sql" and Path(relative_path).parent.as_posix() in MIGRATION_DIRECTORIES
+    if suffix in FORBIDDEN_DATA_SUFFIXES and not migration:
         return [f"{relative_path}: data-like artifact must not be Git-tracked"]
     if suffix in KEY_STORE_SUFFIXES:
         return [f"{relative_path}: certificate or key store must not be Git-tracked"]
-    # A NUL byte marks a binary file; every other file is scanned as text whatever its suffix.
-    text = None if b"\0" in content else visible_text(content.decode("utf-8", errors="replace"))
+    # Every file that reads as text is scanned, whatever its suffix.
+    text = decoded(content)
     if (
         (name == ".mcp.json" and not (text and plugin_config(relative_path, text)))
         or name in LOCAL_CONFIG_NAMES
         or (name.startswith(".env.") and name != ".env.example")
     ):
         return [f"{relative_path}: local configuration must not be Git-tracked"]
-    if text is None:
-        return []
-    return [
-        f"{relative_path}: contains {label}"
-        for label, pattern in FORBIDDEN_REGEXES.items()
-        if pattern.search(text)
-    ]
+    return [f"{relative_path}: contains {label}" for label in leaks(text or "")]
 
 
 def self_test() -> None:
@@ -147,9 +211,38 @@ def self_test() -> None:
             for kind in ("", "RSA ", "EC ", "DSA ", "OPENSSH ", "ENCRYPTED ")
         ),
         ("private key", "-----BEGIN PGP PRIVATE KEY" + " BLOCK-----"),
+        *(
+            ("GitHub token", prefix + "_" + "a" * 36)
+            for prefix in ("ghp", "gho", "ghu", "ghs", "ghr", "github_pat")
+        ),
+        ("GitLab token", "glpat-" + "a-1_" * 5),
+        ("npm token", "npm_" + "a" * 36),
+        *(
+            ("absolute home path", root + path)
+            for root, path in (
+                ("/Users", "/someone/notes"),
+                ("/home", "/someone/notes"),
+                ("C:", "\\Users\\someone\\notes"),
+                ("d:/Users", "/someone/notes"),
+                ("C:", "\\\\Users\\\\someone\\\\notes"),
+                # A name after a backslash can look like an escape.
+                ("C:", "\\Users\\xabier\\notes"),
+            )
+        ),
     ):
-        assert FORBIDDEN_REGEXES[label].search(example), example
-        assert not FORBIDDEN_REGEXES[label].search("REPLACE_ME")
+        assert leaks(f'"{example}"') == [label], example
+        escaped = "".join(f"\\x{ord(char):02x}" for char in example)
+        assert leaks(escaped) == [label], f"\\x-escaped {example}"
+        assert leaks(escaped.replace("\\x", "\\u00")) == [label], f"\\u-escaped {example}"
+    for harmless in (
+        "REPLACE_ME",
+        "npm_config_registry",
+        "ghx_" + "a" * 36,
+        "glpat-REPLACE_ME",
+        "C:" + "\\Windows\\System32\\",
+        "\\x41\\u0042",
+    ):
+        assert not leaks(harmless), harmless
     assert not FORBIDDEN_REGEXES["private key"].search("-----BEGIN PUBLIC KEY-----")
     assert not FORBIDDEN_REGEXES["private key"].search("-----BEGIN PGP PUBLIC KEY BLOCK-----")
 
@@ -169,7 +262,30 @@ def self_test() -> None:
             assert found(f"leak{suffix}", secret.encode()), f"secret in *{suffix or ' (no suffix)'}"
             assert not found(f"clean{suffix}", b"REPLACE_ME")
         assert found("latin1.txt", b"caf\xe9 " + secret.encode()), "secret beside invalid UTF-8"
-        assert not found("blob.bin", b"\0" + secret.encode()), "binary content is skipped"
+        for encoding in ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"):
+            text = f"发布说明\ntoken = {secret}\n"
+            marked = f"\ufeff{text}".encode(encoding)
+            assert found(f"marked-{encoding}.txt", marked), f"secret in marked {encoding}"
+            assert not found(f"public-{encoding}.txt", "\ufeff发布说明 REPLACE_ME".encode(encoding))
+            if encoding.startswith("utf-16"):
+                plain = text.encode(encoding)
+                assert found(f"plain-{encoding}.txt", plain), f"secret in unmarked {encoding}"
+                assert found(f"cut-{encoding}.txt", plain + b"\n"), "a trailing odd byte is ignored"
+        for binary in (b"\0" + secret.encode(), b"\x7fELF\0\xd8\0\xd8" + secret.encode()):
+            assert not found("blob.bin", binary), "binary content is skipped"
+        for suffix in sorted(FORBIDDEN_DATA_SUFFIXES):
+            assert found(f"export{suffix}", b"public"), f"*{suffix} rejected"
+        for name in sorted(LOCAL_CONFIG_NAMES | {".env.local"}):
+            assert found(name, b"public"), f"{name} rejected"
+        assert not found(".env.example", b"PA_PORT=8788")
+        migration = root / "0001_schema.sql"
+        for content, violations in ((b"CREATE TABLE t(id);", 0), (secret.encode(), 1)):
+            migration.write_bytes(content)
+            for directory_name in MIGRATION_DIRECTORIES:
+                listed = file_violations(f"{directory_name}/{migration.name}", migration)
+                assert len(listed) == violations, (
+                    "a migration is SQL source, scanned like any other"
+                )
         for suffix in sorted(KEY_STORE_SUFFIXES):
             assert found(f"identity{suffix}", b"\0\1"), f"*{suffix} rejected"
         (root / "target.md").write_text("public")

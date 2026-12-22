@@ -495,24 +495,28 @@ export class KernelStore {
     return this.getArtifact(principal, id);
   }
 
-  /** Audit aggregates over `[since, now]`, newest entries first; rows carry identifiers only. */
+  /**
+   * Audit aggregates over `[since, now]`, newest entries first; rows carry identifiers only. The
+   * breakdown of a filtered dimension keeps its other values, so a reader can switch between them.
+   */
   auditOverview(filter: AuditFilter & { limit: number; offset: number }): KernelAuditOverview {
     const { where, args } = auditScope(filter);
     const counts =
       "count(*) AS count, count(*) FILTER (WHERE outcome = 'error') AS errors, coalesce(round(avg(duration_ms)), 0) AS avg_duration_ms";
-    const grouped = <K extends "user_id" | "action">(key: K) =>
-      (
-        this.db
-          .prepare(
-            `SELECT ${key}, ${counts} FROM kernel_audit_log WHERE ${where} GROUP BY ${key} ORDER BY count DESC, ${key}`,
-          )
-          .all(...args) as (AuditCounts & Record<K, string>)[]
-      ).map((g) => ({
+    const grouped = <K extends "user_id" | "action">(key: K) => {
+      const others = auditScope({ ...filter, [key]: undefined });
+      const groups = this.db
+        .prepare(
+          `SELECT ${key}, ${counts} FROM kernel_audit_log WHERE ${others.where} GROUP BY ${key} ORDER BY count DESC, ${key}`,
+        )
+        .all(...others.args) as (AuditCounts & Record<K, string>)[];
+      return groups.map((g) => ({
         ...g,
         count: Number(g.count),
         errors: Number(g.errors),
         avg_duration_ms: Number(g.avg_duration_ms),
       }));
+    };
     const overview = this.db
       .prepare(
         `SELECT ${counts}, count(DISTINCT user_id) AS active_users FROM kernel_audit_log WHERE ${where}`,

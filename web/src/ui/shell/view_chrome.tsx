@@ -1,14 +1,7 @@
-import {
-  applyDocumentTheme,
-  getThemePreference,
-  LoadingMark,
-  setThemePreference,
-  type ThemePreference,
-  useDarkTheme,
-} from "@pa/result-view";
+import { getThemePreference, setThemePreference, type ThemePreference } from "@pa/result-view";
 import { MonitorIcon, MoonIcon, SunIcon } from "lucide-react";
 import type * as React from "react";
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { cn } from "#/lib/cn";
 import { Button } from "#/ui/primitives/button";
 import { CommandKbd } from "#/ui/primitives/command";
@@ -29,108 +22,42 @@ export function HeaderTextAction({
   return <Button className={cn("[&_svg]:size-4", className)} variant="tertiary" {...props} />;
 }
 
-export function ViewPageLoading(): React.ReactElement {
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <LoadingMark />
-    </div>
-  );
-}
-
-const preferenceListeners = new Set<(pref: ThemePreference) => void>();
-
-function notifyPreference(next: ThemePreference): void {
-  for (const listener of preferenceListeners) listener(next);
-}
-
-function useThemePreference(): {
-  preference: ThemePreference;
-  setPreference: (next: ThemePreference) => void;
-  isDark: boolean;
-} {
-  const [preference, setPreferenceState] = useState<ThemePreference>("system");
-  const isDark = useDarkTheme();
-
-  useEffect(() => {
-    const initial = getThemePreference();
-    setPreferenceState(initial);
-    applyDocumentTheme(initial);
-    const listener = (next: ThemePreference) => setPreferenceState(next);
-    preferenceListeners.add(listener);
-    return () => {
-      preferenceListeners.delete(listener);
-    };
-  }, []);
-
-  const setPreference = useCallback((next: ThemePreference) => {
-    setThemePreference(next);
-    notifyPreference(next);
-  }, []);
-
-  return { preference, setPreference, isDark };
-}
-
 const THEME_OPTIONS: ReadonlyArray<{
   value: ThemePreference;
   label: string;
-  shortLabel: string;
+  title: string;
   icon: React.ReactElement;
 }> = [
-  { value: "system", label: "跟随系统", shortLabel: "自动", icon: <MonitorIcon /> },
-  { value: "light", label: "浅色模式", shortLabel: "浅色", icon: <SunIcon /> },
-  { value: "dark", label: "深色模式", shortLabel: "深色", icon: <MoonIcon /> },
+  { value: "system", label: "自动", title: "跟随系统", icon: <MonitorIcon /> },
+  { value: "light", label: "浅色", title: "浅色模式", icon: <SunIcon /> },
+  { value: "dark", label: "深色", title: "深色模式", icon: <MoonIcon /> },
 ];
 
-type ThemeSwitcherProps = {
-  value?: ThemePreference;
-  onValueChange?: (theme: ThemePreference) => void;
-  compact?: boolean;
-  className?: string;
-};
-
-export function ThemeSwitcher({
-  value,
-  onValueChange,
-  compact = false,
-  className,
-}: ThemeSwitcherProps): React.ReactElement {
-  const store = useThemePreference();
-  const current = value ?? store.preference;
-
-  const handleChange = useCallback(
-    (next: ThemePreference) => {
-      if (onValueChange) {
-        onValueChange(next);
-      } else {
-        store.setPreference(next);
-      }
-    },
-    [onValueChange, store.setPreference],
-  );
-
+export function ThemeSwitcher(): React.ReactElement {
+  const [preference, setPreference] = useState(getThemePreference);
   return (
     <ToggleGroup
       aria-label="主题外观"
-      className={className}
       grow
-      size={compact ? "small" : "default"}
       onValueChange={(picked) => {
-        if (picked === "system" || picked === "light" || picked === "dark") {
-          handleChange(picked);
-        }
+        const option = THEME_OPTIONS.find(({ value }) => value === picked);
+        if (!option) return;
+        setThemePreference(option.value);
+        setPreference(option.value);
       }}
-      value={current}
+      size="small"
+      value={preference}
     >
       {THEME_OPTIONS.map((option) => (
         <ToggleGroupItem
-          aria-label={option.label}
+          aria-label={option.title}
           className="gap-1.5 [&_svg]:size-3.5 [&_svg]:shrink-0"
           key={option.value}
-          title={option.label}
+          title={option.title}
           value={option.value}
         >
           {option.icon}
-          <span>{compact ? option.shortLabel : option.label}</span>
+          <span>{option.label}</span>
         </ToggleGroupItem>
       ))}
     </ToggleGroup>

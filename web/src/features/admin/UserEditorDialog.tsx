@@ -3,6 +3,7 @@ import type { AdminUser, GrantableSensitivity, PrincipalView } from "@pa/server/
 import { type FormEvent, type ReactElement, useEffect, useId, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useCreateUserMutation, useUpdateUserAuthMutation } from "#/queries";
+import { ROLE_LABELS } from "#/shared/labels";
 import {
   Alert,
   AlertTitle,
@@ -38,7 +39,6 @@ import {
   guardSelfRoleChange,
   isSelfAccount,
   SELF_ROLE_DEMOTION_HINT,
-  USER_ROLE_LABELS,
   USER_ROLE_OPTIONS,
   type UserRole,
 } from "./users_guard";
@@ -176,7 +176,7 @@ export function CreateUserDialog({
                   value={role}
                 >
                   <SelectTrigger label="角色">
-                    <SelectValue>{USER_ROLE_LABELS[role]}</SelectValue>
+                    <SelectValue>{ROLE_LABELS[role]}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
                     {USER_ROLE_OPTIONS.map((option) => (
@@ -326,7 +326,7 @@ export function EditAuthorizationSheet({
                   value={role}
                 >
                   <SelectTrigger disabled={isSelf} label="账号角色">
-                    <SelectValue>{USER_ROLE_LABELS[role]}</SelectValue>
+                    <SelectValue>{ROLE_LABELS[role]}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
                     {USER_ROLE_OPTIONS.map((option) => (

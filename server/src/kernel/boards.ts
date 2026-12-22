@@ -9,33 +9,38 @@ import {
   type ArtifactView,
   type ClockPin,
   isArtifactFullyLocked,
-  type ResolvedPins,
 } from "../protocol/artifacts.ts";
-import type {
-  BoardBatchUpgrade,
-  BoardPreset,
-  BoardSummary,
-  BoardTileView,
-  BoardView,
-  BoardVisibility,
-  TileDriftComparison,
-  TileLayout,
-  TileRun,
-  TileUpgrade,
+import {
+  type BoardBatchUpgrade,
+  type BoardPreset,
+  type BoardSummary,
+  type BoardTileView,
+  type BoardView,
+  type BoardVisibility,
+  GRID_COLUMNS,
+  nextTileLayout,
+  type TileDriftComparison,
+  type TileLayout,
+  type TileRun,
+  type TileUpgrade,
 } from "../protocol/boards.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { requestedId } from "./audit_service.ts";
 import type { OpenCard } from "./card_access.ts";
 import { kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
-import { type ArtifactRunResult, clockInput } from "./inputs.ts";
+import { type ArtifactRunResult, clockInput, saveArtifactInput, upgradeTarget } from "./inputs.ts";
 import type { KernelArtifactRecord } from "./records.ts";
 import type { KernelService } from "./service.ts";
 import { hasDrift } from "./views.ts";
 
-const GRID_COLUMNS = 12;
+const MAX_TILES = 100;
 const entityId = z.string().min(1).max(200);
 
+const tileSize = {
+  w: z.number().int().min(1).max(GRID_COLUMNS),
+  h: z.number().int().min(1).max(48),
+};
 export const tileLayout = z
   .strictObject({
     x: z
@@ -44,8 +49,7 @@ export const tileLayout = z
       .min(0)
       .max(GRID_COLUMNS - 1),
     y: z.number().int().min(0),
-    w: z.number().int().min(1).max(GRID_COLUMNS),
-    h: z.number().int().min(1).max(48),
+    ...tileSize,
   })
   .refine((l) => l.x + l.w <= GRID_COLUMNS, "瓦片宽度超出 12 列网格，请调整 x 与 w 使 x + w ≤ 12");
 
@@ -68,14 +72,18 @@ export const boardCreateInput = z.strictObject({
     .array(
       z.discriminatedUnion("kind", [z.strictObject(artifactTile), z.strictObject(markdownTile)]),
     )
-    .max(100)
+    .max(MAX_TILES)
     .default([]),
 });
 
-/** `tiles` replaces the whole layout; a tile keeps its identity by passing its existing `id`. */
+/**
+ * `tiles` replaces the whole layout; a tile keeps its identity by passing its existing `id`. A tile
+ * whose view the owner cannot see may only be left out when `clear_unavailable` covers it: `true`
+ * for all of them, or the ids of the ones to drop.
+ */
 export const boardUpdateInput = z.strictObject({
   revision: z.int().positive().optional(),
-  clear_unavailable: z.boolean().optional(),
+  clear_unavailable: z.union([z.boolean(), z.array(entityId).max(MAX_TILES)]).optional(),
   title: title.optional(),
   description: z.string().max(2000).nullable().optional(),
   preset: preset.optional(),
@@ -88,11 +96,25 @@ export const boardUpdateInput = z.strictObject({
         z.strictObject({ id: entityId.optional(), ...markdownTile }),
       ]),
     )
-    .max(100)
+    .max(MAX_TILES)
     .optional(),
 });
 
 export const updateBoardRequest = z.strictObject({ id: entityId, patch: boardUpdateInput });
+
+/** Saves a run as a view and shows it on a board: an existing one at the revision seen, or a new one. */
+export const pinRunInput = z.strictObject({
+  artifact: saveArtifactInput,
+  size: z.strictObject(tileSize),
+  board: z.discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.literal("existing"),
+      id: entityId,
+      revision: z.int().positive(),
+    }),
+    boardCreateInput.omit({ tiles: true }).extend({ kind: z.literal("new") }),
+  ]),
+});
 
 export const boardListInput = z.strictObject({
   scope: z.enum(["all", "mine", "shared"]).default("all"),
@@ -120,7 +142,7 @@ export const tileRunInput = z.strictObject({
 export const tileDriftInput = z.strictObject(tileRef);
 export const tileUpgradeInput = z.strictObject({
   ...tileRef,
-  target: z.enum(["logic", "vintage", "both"]),
+  target: upgradeTarget,
 });
 
 interface BoardRecord {
@@ -143,9 +165,16 @@ type TileRecord = {
   created_at: string;
 } & ({ kind: "artifact"; artifact_id: string } | { kind: "markdown"; markdown_text: string });
 
-type TileInput =
-  | { id?: string; kind: "artifact"; artifact_id: string; layout: TileLayout }
-  | { id?: string; kind: "markdown"; markdown_text: string; layout: TileLayout };
+type TileContent =
+  | { kind: "artifact"; artifact_id: string }
+  | { kind: "markdown"; markdown_text: string };
+type TileInput = TileContent & { id?: string; layout: TileLayout };
+/** A tile to add: what it shows and how large; the board decides where it lands. */
+export type NewTile = TileContent & { size: Pick<TileLayout, "w" | "h"> };
+
+type BoardTarget =
+  | { id: string; revision: number }
+  | Omit<z.input<typeof boardCreateInput>, "tiles">;
 
 export interface KernelBoardServiceOptions {
   db: SqliteDatabase;
@@ -154,18 +183,12 @@ export interface KernelBoardServiceOptions {
 }
 
 /** One artifact's upgrade on one board, run and authorized before any pin moves. */
-interface PreparedUpgrade {
-  artifact: KernelArtifactRecord;
+type PreparedUpgrade = Awaited<ReturnType<KernelService["queries"]["runUpgraded"]>> & {
   /** The tiles of the board that move to the upgraded artifact. */
   tileIds: readonly string[];
-  logic: boolean;
-  vintage: boolean;
-  card: OpenCard;
-  payload: CrystalBoxPayload;
-  resolved_pins: ResolvedPins;
   /** The artifact those tiles show once the upgrade is applied. */
   upgradedId?: string;
-}
+};
 
 const UNAVAILABLE_TILE = "该卡片已归档或当前账号无权访问";
 
@@ -288,7 +311,7 @@ export class KernelBoardService {
       return { value: await this.get(principal, id), audit: { target_id: id } };
     });
   }
-  createRecord(principal: Principal, rawInput: unknown) {
+  private createRecord(principal: Principal, rawInput: unknown) {
     const input = boardCreateInput.parse(rawInput);
     this.checkTiles(principal, input.tiles, input.visibility, input.preset);
     const id = randomUUID();
@@ -320,12 +343,44 @@ export class KernelBoardService {
     envelope: ExecutionEnvelope = {},
   ): Promise<BoardView> {
     const entry = { action: "board_update", target_id: boardId };
-    return this.kernel.audit.audited(principal, envelope, entry, async () => ({
-      value: await this.get(principal, this.updateRecord(principal, boardId, rawInput)),
-    }));
+    return this.kernel.audit.audited(principal, envelope, entry, async () => {
+      const input = boardUpdateInput.parse(rawInput);
+      await this.refuseHiddenLoss(principal, boardId, input);
+      return { value: await this.get(principal, this.updateRecord(principal, boardId, input)) };
+    });
   }
-  updateRecord(principal: Principal, boardId: string, rawInput: unknown) {
-    const input = boardUpdateInput.parse(rawInput);
+
+  /** The owner never loses a tile the board shows as unavailable without having asked to. */
+  private async refuseHiddenLoss(
+    principal: Principal,
+    boardId: string,
+    { tiles, clear_unavailable: clear }: z.output<typeof boardUpdateInput>,
+  ) {
+    const board = this.owned(principal, boardId);
+    if (!tiles || clear === true) return;
+    const cleared = new Set(clear || []);
+    const dropped = (this.tilesOf([board.id]).get(board.id) ?? []).filter(
+      (old) =>
+        old.kind === "artifact" &&
+        !cleared.has(old.id) &&
+        !tiles.some(
+          (t) =>
+            t.id === old.id &&
+            (t.kind === "retain" || (t.kind === "artifact" && t.artifact_id === old.artifact_id)),
+        ),
+    );
+    if (dropped.length === 0) return;
+    const ids = artifactIds(dropped);
+    const visible = await this.kernel.views.describeArtifacts(principal, ids);
+    if (ids.some((id) => !visible.has(id)))
+      throw kernelErrors.conflict("请先刷新看板，或明确清理不可用视图");
+  }
+
+  private updateRecord(
+    principal: Principal,
+    boardId: string,
+    input: z.output<typeof boardUpdateInput>,
+  ) {
     const board = this.owned(principal, boardId);
     const existing = this.tilesOf([board.id]).get(board.id) ?? [];
     const nextVisibility = input.visibility ?? board.visibility;
@@ -343,19 +398,6 @@ export class KernelBoardService {
       if (old?.kind !== "artifact") throw kernelErrors.validation("保留的视图必须属于当前看板");
       return { id: old.id, kind: "artifact", artifact_id: old.artifact_id, layout: t.layout };
     });
-    if (tiles && !input.clear_unavailable) {
-      for (const old of existing) {
-        if (
-          old.kind !== "artifact" ||
-          tiles.some(
-            (t) => t.id === old.id && t.kind === "artifact" && t.artifact_id === old.artifact_id,
-          )
-        )
-          continue;
-        const a = this.kernel.views.findArtifact(principal, old.artifact_id);
-        if (!a || a.archived_at) throw kernelErrors.conflict("请先刷新看板，或明确清理不可用视图");
-      }
-    }
     if (tiles || nextVisibility !== board.visibility || nextPreset !== board.preset)
       this.checkTiles(
         principal,
@@ -396,12 +438,55 @@ export class KernelBoardService {
     });
     return board.id;
   }
-  existingTiles(boardId: string, principal: Principal) {
-    this.owned(principal, boardId);
-    return (this.tilesOf([boardId]).get(boardId) ?? []).map(
-      ({ position: _, created_at: __, ...tile }) => tile,
-    );
+
+  /**
+   * Adds tiles after those a board already shows, or creates the board with them; returns its id.
+   * Run it in the transaction that saves the views it adds.
+   */
+  addTiles(principal: Principal, target: BoardTarget, additions: readonly NewTile[]): string {
+    const tiles: TileInput[] =
+      "id" in target
+        ? (this.tilesOf([target.id]).get(target.id) ?? []).map(
+            ({ position: _, created_at: __, ...tile }) => tile,
+          )
+        : [];
+    if (tiles.length + additions.length > MAX_TILES)
+      throw kernelErrors.validation(`看板最多容纳 ${MAX_TILES} 个瓦片`);
+    for (const { size, ...tile } of additions)
+      tiles.push({ ...tile, layout: nextTileLayout(tiles, size) });
+    return "id" in target
+      ? this.updateRecord(principal, target.id, { revision: target.revision, tiles })
+      : this.createRecord(principal, { ...target, tiles });
   }
+
+  /** Saves one of the caller's runs as a view and shows it on a board: both happen, or neither. */
+  async pinRun(
+    principal: Principal,
+    rawInput: unknown,
+    envelope: ExecutionEnvelope = {},
+  ): Promise<BoardView> {
+    const raw = Object(rawInput) as { artifact?: unknown; board?: unknown };
+    const entry = {
+      action: "board_pin",
+      target_id: requestedId(raw.board, "id"),
+      run_id: requestedId(raw.artifact, "run_id"),
+    };
+    return this.kernel.audit.audited(principal, envelope, entry, async () => {
+      const { artifact, size, board } = pinRunInput.parse(rawInput);
+      const { kind: _, ...target } = board;
+      const save = await this.kernel.views.prepareSave(principal, artifact);
+      const { boardId, audit } = this.kernel.work.atomic(() => {
+        const saved = save();
+        const tile: NewTile = { kind: "artifact", artifact_id: saved.value.id, size };
+        return { boardId: this.addTiles(principal, target, [tile]), audit: saved.audit };
+      });
+      return {
+        value: await this.get(principal, boardId),
+        audit: { ...audit, target_id: boardId },
+      };
+    });
+  }
+
   async archive(
     principal: Principal,
     boardId: string,
@@ -585,11 +670,7 @@ export class KernelBoardService {
         artifact.id,
         envelope,
       );
-      const drift = await this.driftOf(principal, artifact.id);
-      return {
-        value: { tile_id: tile.id, artifact_id: artifact.id, drift, ...compared },
-        audit,
-      };
+      return { value: { tile_id: tile.id, artifact_id: artifact.id, ...compared }, audit };
     });
   }
 
@@ -608,7 +689,8 @@ export class KernelBoardService {
       const { board_id, tile_id, target } = tileUpgradeInput.parse(rawInput);
       const board = this.owned(principal, board_id);
       const { artifact } = this.artifactTile(principal, board_id, tile_id);
-      const change = await this.prepareUpgrade(principal, artifact, [tile_id], target, envelope);
+      const upgrade = await this.kernel.queries.runUpgraded(principal, artifact, target, envelope);
+      const change: PreparedUpgrade = { ...upgrade, tileIds: [tile_id] };
       this.applyUpgrades(principal, board, [change]);
       const { payload } = change;
       const [tile] = await this.describeUpgrade(principal, change);
@@ -659,7 +741,13 @@ export class KernelBoardService {
         if (artifact.id !== artifactId)
           throw kernelErrors.conflict("看板视图在升级期间发生并发修改，请刷新后重试");
         const tileIds = tiles.map((tile) => tile.id);
-        changes.push(await this.prepareUpgrade(principal, artifact, tileIds, "both", budgeted));
+        const upgrade = await this.kernel.queries.runUpgraded(
+          principal,
+          artifact,
+          "both",
+          budgeted,
+        );
+        changes.push({ ...upgrade, tileIds });
       } catch (error) {
         if (!(error instanceof PlatformError)) throw error;
         for (const tile of tiles)
@@ -678,7 +766,7 @@ export class KernelBoardService {
       summary: {
         drifted: drifted.length,
         upgraded: tiles.length,
-        copied: changes.flatMap((c) => (c.upgradedId === c.artifact.id ? [] : c.tileIds)).length,
+        copied: tiles.filter((tile) => tile.copied).length,
         skipped: failures.length,
       },
     };
@@ -698,32 +786,6 @@ export class KernelBoardService {
       if (!row) throw kernelErrors.conflict("看板在升级期间发生并发修改，请刷新后重试");
       for (const change of changes) this.applyUpgrade(principal, board.id, change);
     });
-  }
-
-  /** Runs `artifact` on the pins `target` moves it to, for every tile in `tileIds` that shows it. */
-  private async prepareUpgrade(
-    principal: Principal,
-    artifact: KernelArtifactRecord,
-    tileIds: readonly string[],
-    target: z.output<typeof tileUpgradeInput>["target"],
-    envelope: ExecutionEnvelope,
-  ): Promise<PreparedUpgrade> {
-    const logic = target !== "vintage";
-    const vintage = target !== "logic";
-    const result = await this.kernel.queries.runArtifactCard(
-      principal,
-      {
-        artifact_id: artifact.id,
-        ...(logic && { logic_override: "latest" }),
-        ...(vintage && { vintage_override: "latest" }),
-      },
-      {},
-      envelope,
-    );
-    const payload = ranCard(result, "升级后的卡片无法在当前权限与治理策略下运行，已保持原锁定");
-    const card = await this.kernel.cards.open(principal, payload.run_id);
-    const { resolved_pins } = result;
-    return { artifact, tileIds, logic, vintage, card, payload, resolved_pins };
   }
 
   private applyUpgrade(principal: Principal, boardId: string, change: PreparedUpgrade): void {
@@ -761,11 +823,12 @@ export class KernelBoardService {
 
   private async describeUpgrade(
     principal: Principal,
-    { tileIds, upgradedId, payload, resolved_pins }: PreparedUpgrade,
+    { artifact: from, tileIds, upgradedId, payload, resolved_pins }: PreparedUpgrade,
   ): Promise<TileUpgrade[]> {
     const views = await this.kernel.views.describeArtifacts(principal, [upgradedId!]);
     const artifact = views.get(upgradedId!)!;
-    return tileIds.map((tile_id) => ({ tile_id, artifact, payload, resolved_pins }));
+    const copied = upgradedId !== from.id;
+    return tileIds.map((tile_id) => ({ tile_id, artifact, copied, payload, resolved_pins }));
   }
 
   private summary(

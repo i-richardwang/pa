@@ -1,25 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { type AgentSessionView, classifyPinIntent } from "@pa/server/console-protocol";
+import type { AgentSessionView } from "@pa/server/console-protocol";
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
   applyAgentEvent,
-  applySaveIntent,
   assistantTurn,
   crystallizeAssistPrompt,
-  defaultPinForm,
-  defaultRelativeClock,
   cardLaunch,
   studioTarget,
   targetKey,
   targetSearch,
-  parseLiftParamDrafts,
   parseMetricsParam,
   resolvedPinsBadge,
-  saveArtifactInput,
-  assertionOptions,
-  liftOptions,
-  suggestUnitId,
-  suggestTileSize,
   turnsFromSession,
   userTurn,
   validateStudioSearch,
@@ -155,34 +146,6 @@ describe("studio_model", () => {
     expect(turns[0]?.text).toBe("在职人数");
   });
 
-  test("saveArtifactInput 默认动态追踪，仅在相对时点模式下携带 relative_clock", () => {
-    const form = defaultPinForm(payload);
-    expect(saveArtifactInput("run_1", form)).toEqual({
-      run_id: "run_1",
-      title: "在职人数",
-      visibility: "private",
-      logic_mode: "pinned",
-      vintage_mode: "latest",
-      clock_mode: "relative",
-      relative_clock: { kind: "latest" },
-    });
-    expect(saveArtifactInput("run_1", applySaveIntent(form, "snapshot", payload))).toEqual({
-      run_id: "run_1",
-      title: "在职人数",
-      visibility: "private",
-      logic_mode: "pinned",
-      vintage_mode: "pinned",
-      clock_mode: "fixed",
-    });
-    expect(
-      saveArtifactInput("run_1", {
-        ...form,
-        clock_mode: "relative",
-        relative: { kind: "trailing", count: 12, unit: "month" },
-      }).relative_clock,
-    ).toEqual({ kind: "trailing", count: 12, unit: "month" });
-  });
-
   test("resolvedPinsBadge 以业务状态呈现动态追踪、定格快照与自定义规则", () => {
     const metaStage = {
       trust_badge: "certified" as const,
@@ -218,38 +181,6 @@ describe("studio_model", () => {
         metaStage,
       ),
     ).toEqual({ label: "自定义规则", tone: "neutral" });
-  });
-
-  test("applySaveIntent 与 classifyPinIntent 支持动态追踪与定格快照双意图及自动匹配相对时钟", () => {
-    const certifiedPayload = {
-      ...payload,
-      trust_badge: "certified" as const,
-      clock: { kind: "range" as const, from: "2026-06", to: "2026-11", grain: "month" as const },
-      meta: { clock_points: ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"] },
-    } as unknown as CrystalBoxPayload;
-    expect(defaultRelativeClock(certifiedPayload)).toEqual({
-      kind: "trailing",
-      count: 6,
-      unit: "month",
-    });
-
-    const base = defaultPinForm(certifiedPayload);
-    const dynamic = applySaveIntent(base, "live", certifiedPayload);
-    expect(dynamic.logic_mode).toBe("follow");
-    expect(dynamic.vintage_mode).toBe("latest");
-    expect(dynamic.clock_mode).toBe("relative");
-    expect(dynamic.relative).toEqual({ kind: "trailing", count: 6, unit: "month" });
-    expect(classifyPinIntent(dynamic, "certified")).toBe("live");
-
-    const snapshot = applySaveIntent(dynamic, "snapshot", certifiedPayload);
-    expect(snapshot.logic_mode).toBe("pinned");
-    expect(snapshot.vintage_mode).toBe("pinned");
-    expect(snapshot.clock_mode).toBe("fixed");
-    expect(classifyPinIntent(snapshot, "certified")).toBe("snapshot");
-
-    expect(classifyPinIntent({ ...snapshot, vintage_mode: "latest" }, "certified")).toBe("custom");
-
-    expect(defaultPinForm({ ...payload, trust_badge: "draft" }).logic_mode).toBe("pinned");
     expect(
       resolvedPinsBadge(
         {
@@ -260,57 +191,13 @@ describe("studio_model", () => {
         { trust_badge: "draft", meta: { clock_points: [] } },
       ).label,
     ).toBe("动态追踪");
-    const derivedDynamic = applySaveIntent(defaultPinForm(payload), "live", payload);
-    expect(derivedDynamic.logic_mode).toBe("pinned");
-    expect(derivedDynamic.vintage_mode).toBe("latest");
-    expect(derivedDynamic.clock_mode).toBe("relative");
-    expect(classifyPinIntent(derivedDynamic, "derived")).toBe("live");
-    expect(classifyPinIntent(derivedDynamic, "certified")).toBe("custom");
   });
 
-  test("suggestTileSize 根据标量、宽表与图表自动匹配看板瓦片宽度", () => {
-    const kpi = {
-      ...payload,
-      columns: [
-        { key: "hc", title: "在职人数", scalar: "number", role: "measure", suppressible: true },
-      ],
-      rows: [{ hc: { value: 1200 } }],
-    } as unknown as CrystalBoxPayload;
-    expect(suggestTileSize(kpi)).toEqual({ w: 4, h: 4 });
-
-    const wide = {
-      ...payload,
-      columns: [
-        { key: "org", title: "组织", scalar: "string", role: "dimension", suppressible: false },
-        { key: "m1", title: "人数", scalar: "number", role: "measure", suppressible: true },
-        { key: "m2", title: "FTE", scalar: "number", role: "measure", suppressible: true },
-        { key: "m3", title: "离职率", scalar: "number", role: "measure", suppressible: true },
-        { key: "m4", title: "敬业度", scalar: "number", role: "measure", suppressible: true },
-      ],
-    } as unknown as CrystalBoxPayload;
-    expect(suggestTileSize(wide)).toEqual({ w: 12, h: 8 });
-    expect(suggestTileSize(payload)).toEqual({ w: 6, h: 8 });
+  test("crystallizeAssistPrompt 交代目标指标与需要补齐的认证字段", () => {
     expect(crystallizeAssistPrompt(payload)).toContain("在职人数");
     expect(crystallizeAssistPrompt(payload)).toContain("domain");
     expect(crystallizeAssistPrompt(payload)).toContain("primary_measure");
     expect(crystallizeAssistPrompt(payload)).toContain("certify_metric");
-  });
-
-  test("合成视图与外部非法标识都生成可用的业务标识", () => {
-    for (const unit_id of ["view_deadbeef", "VIEW_DEADBEEF", "42/样例-ID"]) {
-      const suggestion = suggestUnitId({ ...payload, unit_id });
-      expect(suggestion).toMatch(/^[a-z][a-z0-9_]*$/);
-      expect(suggestion).not.toMatch(/^view_[0-9a-f]{8}$/);
-    }
-  });
-  test("assertionOptions 跳过被隐藏单元格并以时点与维度定位行", () => {
-    expect(assertionOptions(payload)[0]).toEqual({
-      id: "headcount_baseline",
-      description: "人数与认证时的取值一致",
-      column: "headcount",
-      row_where: { period_month: "2026-11", org_name: "Org B" },
-      expect: 42,
-    });
   });
 
   test("turnsFromSession 保留 redacted 标记与不可用卡片说明", () => {
@@ -356,113 +243,4 @@ describe("studio_model", () => {
       },
     ]);
   });
-
-  test("parseLiftParamDrafts 校验参数名、类型值转换与可选节点限定", () => {
-    expect(parseLiftParamDrafts([])).toEqual({ ok: true, value: [] });
-    expect(
-      parseLiftParamDrafts([
-        {
-          key: "1",
-          name: "target_city",
-          type: "string",
-          title: "目标城市",
-          valueText: "上海",
-          nodeIdsText: "filter_city, base",
-        },
-        {
-          key: "2",
-          name: "hire_year",
-          type: "year",
-          title: "入职年份",
-          valueText: "2025",
-          nodeIdsText: "",
-        },
-        {
-          key: "3",
-          name: "include_intern",
-          type: "boolean",
-          title: "包含实习生",
-          valueText: "false",
-          nodeIdsText: "",
-        },
-      ]),
-    ).toEqual({
-      ok: true,
-      value: [
-        {
-          name: "target_city",
-          type: "string",
-          title: "目标城市",
-          value: "上海",
-          node_ids: ["filter_city", "base"],
-        },
-        { name: "hire_year", type: "year", title: "入职年份", value: 2025 },
-        { name: "include_intern", type: "boolean", title: "包含实习生", value: false },
-      ],
-    });
-    expect(
-      parseLiftParamDrafts([
-        {
-          key: "1",
-          name: "BadName",
-          type: "string",
-          title: "标题",
-          valueText: "x",
-          nodeIdsText: "",
-        },
-      ]).ok,
-    ).toBe(false);
-    expect(
-      parseLiftParamDrafts([
-        {
-          key: "1",
-          name: "hire_year",
-          type: "year",
-          title: "年份",
-          valueText: "2025.5",
-          nodeIdsText: "",
-        },
-      ]).ok,
-    ).toBe(false);
-    expect(
-      parseLiftParamDrafts([
-        {
-          key: "1",
-          name: "flag",
-          type: "boolean",
-          title: "开关",
-          valueText: "yes",
-          nodeIdsText: "",
-        },
-      ]).ok,
-    ).toBe(false);
-  });
-});
-
-test("提参候选按节点去重并跳过列名、标题和参数引用", () => {
-  const fields = liftOptions({
-    ...payload,
-    hybrid_unit: {
-      ...payload.hybrid_unit,
-      steps: [
-        {
-          id: "filter_1",
-          label: "筛选 2026",
-          op: "filter",
-          from: "base",
-          where: "city = '上海' or city = '上海'",
-        },
-        {
-          id: "filter_2",
-          op: "filter",
-          from: "filter_1",
-          where: "age >= 30 and p2 = param(level)",
-        },
-      ],
-    },
-  });
-  expect(fields.map((f) => [f.nodeIdsText, f.valueText, f.type])).toEqual([
-    ["filter_1", "上海", "string"],
-    ["filter_2", "30", "number"],
-  ]);
 });

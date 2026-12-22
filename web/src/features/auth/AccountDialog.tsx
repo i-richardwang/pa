@@ -2,6 +2,7 @@ import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
 import type { PrincipalView, Role } from "@pa/server/console-protocol";
 import { CheckIcon } from "lucide-react";
 import type { ReactElement } from "react";
+import { ROLE_LABELS } from "#/shared/labels";
 import {
   Avatar,
   Badge,
@@ -15,7 +16,7 @@ import {
   DialogTitle,
   InspectorRow,
 } from "#/ui/index";
-import { ROLE_LABELS, summarizeOrgScope } from "./auth_format";
+import { summarizeOrgScope } from "./auth_format";
 
 type AccountDialogProps = {
   open: boolean;
@@ -33,7 +34,7 @@ function capabilitiesForRole(role: Role): string[] {
   if (role === "viewer") return viewerCapabilities;
   const analystCapabilities = [
     ...viewerCapabilities,
-    "查询已获授权的敏感域指标，经授权后可在控制台查看受控的实名明细",
+    "查询已获授权的敏感域指标，经授权后可在控制台查看实名明细",
   ];
   if (role === "analyst") return analystCapabilities;
   return [
@@ -113,7 +114,7 @@ export function AccountDialog({
               {principal.role === "admin" ? (
                 "管理员默认拥有全部敏感域"
               ) : principal.sensitiveScopes.length === 0 ? (
-                <span className="text-secondary text-2xs">无受限敏感域权限</span>
+                <span className="text-secondary text-2xs">未获授权</span>
               ) : (
                 <div className="flex flex-wrap justify-end gap-1">
                   {principal.sensitiveScopes.map((scope) => (

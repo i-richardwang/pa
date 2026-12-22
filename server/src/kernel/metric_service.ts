@@ -43,6 +43,22 @@ function certifiersOnly(principal: Principal): void {
     throw kernelErrors.forbidden("只有管理员可以将分析认证为官方口径");
 }
 
+/** Every source `unit` reads, itself or through the metrics it calls, however deep. */
+function sourcesOf(ctx: RequestContext, unit: AnalysisUnit): string[] {
+  const sources = new Set<string>();
+  const reached = new Map([[`${unit.id}@${unit.version}`, unit]]);
+  // Iterating a Map also visits what the loop adds to it.
+  for (const reader of reached.values()) {
+    for (const node of reader.nodes) {
+      if ("source" in node) sources.add(node.source);
+      if (node.op !== "call") continue;
+      const callee = ctx.registry.resolve(node.unit_id, node.version);
+      if (callee && readable(ctx, callee)) reached.set(`${callee.id}@${callee.version}`, callee);
+    }
+  }
+  return [...sources];
+}
+
 /** The life of a metric: defined as a personal draft, certified on evidence, inspected, archived. */
 export class MetricService {
   private readonly store: KernelStore;
@@ -322,13 +338,7 @@ export class MetricService {
       upstream: refs(unit).flatMap((ref) => {
         const target = ctx.registry.resolve(ref.unit_id, ref.version);
         if (!target || !readable(ctx, target)) return [];
-        return [
-          {
-            ...ref,
-            title: target.title,
-            sources: [...new Set(target.nodes.flatMap((n) => ("source" in n ? [n.source] : [])))],
-          },
-        ];
+        return [{ ...ref, title: target.title, sources: sourcesOf(ctx, target) }];
       }),
       downstream: affected.map(workspaceUnit),
       official_views: views,

@@ -568,7 +568,7 @@ test("audit export reads a whole scope in one bounded call instead of paging the
     assert.equal(new Set(all.entries.map((e) => e.id)).size, 480);
     assert.ok(all.entries.every((e) => e.user_name === "已注销用户" && e.user_email === ""));
 
-    const pii = await service.audit.exportAuditEntries(admin, { pii_only: true });
+    const pii = await service.audit.exportAuditEntries(admin, { action: "inspect_records" });
     assert.deepEqual([pii.entries.length, pii.total], [30, 30]);
     assert.ok(pii.entries.every((e) => e.action === "inspect_records" && e.outcome === "error"));
     const queried = await service.audit.exportAuditEntries(admin, {

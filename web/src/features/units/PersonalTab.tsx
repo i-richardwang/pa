@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ArchiveIcon, BadgeCheckIcon, PlayIcon } from "lucide-react";
 import { type ReactElement, useState } from "react";
-import { CrystallizeDialog } from "#/features/studio/CrystallizeDialog";
 import { errorText } from "#/lib/errors";
 import {
   certifiedUnitsQueryOptions,
@@ -10,6 +9,7 @@ import {
   useAssetMutation,
   useRunQueryMutation,
 } from "#/queries";
+import { CrystallizeDialog } from "#/shared/CrystallizeDialog";
 import {
   AlertDialog,
   AlertDialogClose,

@@ -408,6 +408,24 @@ async function verifyAgentDefinitionBaselineAndCrystallize(page, baseURL) {
 
   await page.locator('svg[aria-label="指标血缘图"]').waitFor();
   await page.keyboard.press("Escape");
+
+  // A metric reached through the lineage of an official view is shown under its own title.
+  await page.goto("/units?tab=views");
+  const viewTitle = "部门编制达成总览";
+  await button(page, viewTitle).click();
+  const planView = page.getByRole("dialog", { name: viewTitle, exact: true });
+  await button(planView, "在职人数").first().click();
+  const lineage = planView.locator('svg[aria-label="指标血缘图"]');
+  const outside = "年末编制达成率";
+  await button(lineage, outside).hover();
+  await lineage.locator("button.opacity-40").first().waitFor();
+  await button(lineage, outside).click();
+  const metric = page.getByRole("dialog", { name: outside, exact: true });
+  await button(metric, `返回官方视图「${viewTitle}」`).click();
+  await planView.waitFor();
+  await page.keyboard.press("Escape");
+
+  await page.goto("/units");
   await button(page, "区域专题").click();
   const newUnitRow = page.getByRole("row").filter({ hasText: crystallizedUnitTitle });
   await newUnitRow.waitFor();
@@ -827,7 +845,9 @@ async function verifyBoardsAndFreezeCow(page, dashboard, report) {
     .getByText(/2025-11.*2026-10/)
     .first()
     .waitFor();
-  await button(page, "重置").click();
+  await button(page, "观察月：2026-10").click();
+  await button(month, "恢复默认时点").click();
+  await month.waitFor({ state: "hidden" });
   await page.waitForURL((url) => !url.searchParams.has("month"));
 
   const drag = tile.getByRole("button", { name: "拖动 各组织在职人数" });

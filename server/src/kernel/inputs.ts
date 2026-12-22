@@ -182,6 +182,9 @@ export const saveViewInput = z.strictObject({
     })
     .optional(),
 });
+/** Which pins an upgrade moves to latest. */
+export const upgradeTarget = z.enum(["logic", "vintage", "both"]);
+export type UpgradeTarget = z.output<typeof upgradeTarget>;
 /** Artifact replay: pins resolve per saved mode unless overridden; `clock` is a one-off trial clock. */
 export const artifactRunInput = z.strictObject({
   artifact_id: artifactId,
@@ -195,7 +198,6 @@ export const artifactRunInput = z.strictObject({
 export const auditOverviewInput = z.strictObject({
   days: z.coerce.number<number>().int().min(1).max(90).default(30),
   user_id: z.string().min(1).max(300).optional(),
-  pii_only: z.boolean().optional(),
   action: z.string().min(1).max(100).optional(),
   outcome: z.enum(["ok", "error"]).optional(),
   limit: z.coerce.number<number>().int().min(1).max(200).default(50),

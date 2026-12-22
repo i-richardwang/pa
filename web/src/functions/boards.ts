@@ -9,6 +9,7 @@ import {
   boardCreateInput,
   boardListInput,
   type boardUpdateInput,
+  pinRunInput,
   updateBoardRequest,
   tileDriftInput,
   tileRunInput,
@@ -49,6 +50,14 @@ export const updateBoardFn = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<Wire<BoardView>> => {
     const { runtime, principal, envelope } = await access();
     return wire(await runtime.boards.update(principal, data.id, data.patch, envelope));
+  });
+
+/** Saves a run as a view and shows it on a new or existing board, in one transaction. */
+export const pinRunFn = createServerFn({ method: "POST" })
+  .validator(validate(pinRunInput))
+  .handler(async ({ data }): Promise<Wire<BoardView>> => {
+    const { runtime, principal, envelope } = await access();
+    return wire(await runtime.boards.pinRun(principal, data, envelope));
   });
 
 export const archiveBoardFn = createServerFn({ method: "POST" })

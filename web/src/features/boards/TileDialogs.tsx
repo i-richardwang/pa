@@ -1,24 +1,19 @@
+import type { BoardView, WorkspaceUnit } from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import { LayoutGridIcon, PlusIcon } from "lucide-react";
 import { type FormEvent, type ReactElement, useId, useMemo, useState } from "react";
-import {
-  applySaveIntent,
-  defaultPinForm,
-  filterOfficialViews,
-  groupUnitsByDomain,
-  saveArtifactInput,
-  suggestTileSize,
-} from "#/features/studio/studio_model";
 import { errorText } from "#/lib/errors";
 import {
   artifactsQueryOptions,
   certifiedUnitsQueryOptions,
   officialViewsQueryOptions,
   personalMetricsQueryOptions,
+  usePinRunMutation,
   useRunQueryMutation,
-  useSaveArtifactMutation,
 } from "#/queries";
+import { boardPin, filterArtifacts } from "#/shared/saved_view";
+import { filterMetrics, filterOfficialViews, groupByDomain } from "#/shared/catalog";
 import {
   Alert,
   AlertTitle,
@@ -59,22 +54,26 @@ const SEARCH_PLACEHOLDER: Record<PickerTab, string> = {
  * its result), or an existing saved view.
  */
 export function AddArtifactDialog({
+  board,
   open,
   onOpenChange,
-  sharedBoard,
-  reportBoard,
   pending,
   error,
   onAdd,
+  onPinned,
 }: {
+  board: BoardView;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  sharedBoard: boolean;
-  reportBoard: boolean;
   pending: boolean;
   error: string | null;
-  onAdd: (picked: { artifactId: string; size?: { w: number; h: number } }) => void;
+  /** Adds a view that is already saved. */
+  onAdd: (artifactId: string) => void;
+  /** The board after a new view was saved and shown on it. */
+  onPinned: (board: BoardView) => void;
 }): ReactElement {
+  const sharedBoard = board.visibility === "shared";
+  const reportBoard = board.preset === "report";
   const [tab, setTab] = useState<PickerTab>("views");
   const [keyword, setKeyword] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -86,7 +85,7 @@ export function AddArtifactDialog({
   const artifacts = useQuery({ ...artifactsQueryOptions, enabled: open });
 
   const query = useRunQueryMutation();
-  const saveArtifact = useSaveArtifactMutation();
+  const pin = usePinRunMutation();
 
   const loadError =
     errorText(views.error) ??
@@ -100,40 +99,27 @@ export function AddArtifactDialog({
     [views.data, keyword],
   );
   const metricGroups = useMemo(() => {
-    const needle = keyword.trim().toLowerCase();
-    const list = (tab === "personal" ? personal.data : units.data) ?? [];
-    return groupUnitsByDomain(
-      list.filter(
-        (u) =>
-          !needle ||
-          `${u.title} ${u.id} ${u.domain ?? ""} ${u.description ?? ""}`
-            .toLowerCase()
-            .includes(needle),
-      ),
-    );
+    const list: readonly WorkspaceUnit[] = (tab === "personal" ? personal.data : units.data) ?? [];
+    return groupByDomain(filterMetrics(list, keyword));
   }, [tab, units.data, personal.data, keyword]);
-  const visibleArtifacts = useMemo(() => {
-    const needle = keyword.trim().toLowerCase();
-    return (artifacts.data ?? []).filter(
-      (artifact) =>
-        !artifact.archived && (!needle || artifact.title.toLowerCase().includes(needle)),
-    );
-  }, [artifacts.data, keyword]);
+  const visibleArtifacts = useMemo(
+    () => filterArtifacts(artifacts.data ?? [], keyword),
+    [artifacts.data, keyword],
+  );
 
-  /** Runs the pick, saves the card as a view matching the board, and hands it over as a tile. */
+  /** Runs the pick, then saves its card as a view matching the board and shows it there. */
   async function pick(key: string, title: string, launch: RunQueryInput): Promise<void> {
     if (busy) return;
     setBusyId(key);
     setActionError(null);
     try {
       const payload = await query.mutateAsync(launch);
-      const pinForm = applySaveIntent(
-        { ...defaultPinForm(payload), title, visibility: sharedBoard ? "shared" : "private" },
-        reportBoard ? "snapshot" : "live",
-        payload,
-      );
-      const artifact = await saveArtifact.mutateAsync(saveArtifactInput(payload.run_id, pinForm));
-      onAdd({ artifactId: artifact.id, size: suggestTileSize(payload) });
+      const intent = reportBoard ? "snapshot" : "live";
+      const updated = await pin.mutateAsync({
+        ...boardPin(payload, { title, visibility: board.visibility, intent }),
+        board: { kind: "existing", id: board.id, revision: board.revision },
+      });
+      onPinned(updated);
     } catch (reason) {
       setActionError(errorText(reason) ?? `添加「${title}」失败`);
     } finally {
@@ -265,7 +251,7 @@ export function AddArtifactDialog({
                       <div className="px-2.5 pt-2 pb-0.5 font-book text-2xs text-tertiary">
                         {group.domain}
                       </div>
-                      {group.units.map((unit) => (
+                      {group.items.map((unit) => (
                         <button
                           className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-trans-5 disabled:cursor-not-allowed disabled:opacity-50 pa-focus"
                           disabled={busy}
@@ -312,7 +298,7 @@ export function AddArtifactDialog({
                         className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-left hover:bg-trans-5 disabled:cursor-not-allowed disabled:opacity-50 pa-focus"
                         disabled={Boolean(blockReason) || busy}
                         key={artifact.id}
-                        onClick={() => onAdd({ artifactId: artifact.id })}
+                        onClick={() => onAdd(artifact.id)}
                         title={blockReason ?? undefined}
                         type="button"
                       >

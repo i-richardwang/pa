@@ -1,12 +1,6 @@
 import type { KernelOrgDirectoryView, OrgScope } from "@pa/kernel/protocol";
-import { authErrorMessage, authStatusMessage, type Role } from "@pa/server/console-protocol";
+import { authErrorMessage, authStatusMessage } from "@pa/server/console-protocol";
 import { parseAppErrorPayload } from "#/lib/errors";
-
-export const ROLE_LABELS: Record<Role, string> = {
-  admin: "管理员",
-  analyst: "分析师",
-  viewer: "查看者",
-};
 
 const OAUTH_SCOPE_TITLES: Record<string, string> = {
   mcp: "按你的数据权限使用 PA 分析工具",

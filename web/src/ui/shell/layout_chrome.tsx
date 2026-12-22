@@ -119,19 +119,18 @@ export function ListScrollBody({
 export function ListControlBar({
   left,
   right,
-  className,
 }: {
   left?: React.ReactNode;
   right?: React.ReactNode;
-  className?: string;
 }): React.ReactElement {
   return (
-    <div className={cn("shrink-0 bg-surface-primary", className)} data-slot="list-control-bar">
-      <nav className="flex flex-row items-center justify-between gap-2 rounded-xl border-0.5 border-trans-10 bg-surface-secondary p-2.5 dark:border-trans-5">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{left}</div>
-        {right ? <div className="flex shrink-0 items-center gap-2">{right}</div> : null}
-      </nav>
-    </div>
+    <nav
+      className="flex shrink-0 flex-row items-center justify-between gap-2 rounded-xl border-0.5 border-trans-10 bg-surface-secondary p-2.5 dark:border-trans-5"
+      data-slot="list-control-bar"
+    >
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{left}</div>
+      {right ? <div className="flex shrink-0 items-center gap-2">{right}</div> : null}
+    </nav>
   );
 }
 

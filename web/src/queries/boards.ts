@@ -11,12 +11,14 @@ import {
   freezeBoardFn,
   getBoardFn,
   listBoardsFn,
+  pinRunFn,
   runTileFn,
   upgradeTilePinFn,
   updateBoardFn,
 } from "#/functions";
 import { queryKeys } from "./keys_factory";
 
+type PinRunInput = Parameters<typeof pinRunFn>[0]["data"];
 type TileUpgradeInput = Parameters<typeof upgradeTilePinFn>[0]["data"];
 type TileRunInput = Parameters<typeof runTileFn>[0]["data"];
 
@@ -50,11 +52,22 @@ export function useCreateBoardMutation() {
 function useBoardMutation<T, R extends { id: string }>(
   run: (input: T) => Promise<R>,
   {
-    repinsTiles,
+    edits,
+    repinsTiles = false,
     invalidatesArtifacts = false,
-  }: { repinsTiles: boolean; invalidatesArtifacts?: boolean },
+  }: {
+    /** The existing board the write starts from; a refused write re-reads it for the next attempt. */
+    edits: (input: T) => string | undefined;
+    repinsTiles?: boolean;
+    invalidatesArtifacts?: boolean;
+  },
 ) {
   const queryClient = useQueryClient();
+  const refresh = (id: string) =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.boards.lists, refetchType: "all" }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.boards.detail(id) }),
+    ]);
   return useMutation({
     mutationFn: run,
     onSuccess: async (board) => {
@@ -62,12 +75,15 @@ function useBoardMutation<T, R extends { id: string }>(
       if (repinsTiles)
         void queryClient.invalidateQueries({ queryKey: queryKeys.boards.tileRuns(board.id) });
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.boards.lists, refetchType: "all" }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.boards.detail(board.id) }),
+        refresh(board.id),
         ...(invalidatesArtifacts
           ? [queryClient.invalidateQueries({ queryKey: queryKeys.artifacts.all })]
           : []),
       ]);
+    },
+    onError: (_, input) => {
+      const id = edits(input);
+      if (id) void refresh(id);
     },
   });
 }
@@ -75,30 +91,50 @@ function useBoardMutation<T, R extends { id: string }>(
 export function useUpdateBoardMutation() {
   return useBoardMutation(
     (input: { id: string; patch: BoardUpdateInput }) => updateBoardFn({ data: input }),
-    { repinsTiles: false },
+    { edits: ({ id }) => id },
   );
 }
 
-export function useArchiveBoardMutation() {
-  return useBoardMutation((id: string) => archiveBoardFn({ data: { id } }), {
-    repinsTiles: false,
+export function usePinRunMutation() {
+  return useBoardMutation((input: PinRunInput) => pinRunFn({ data: input }), {
+    edits: ({ board }) => (board.kind === "existing" ? board.id : undefined),
+    invalidatesArtifacts: true,
   });
+}
+
+export function useArchiveBoardMutation() {
+  return useBoardMutation((id: string) => archiveBoardFn({ data: { id } }), { edits: (id) => id });
 }
 
 export function useFreezeBoardMutation() {
   return useBoardMutation((id: string) => freezeBoardFn({ data: { id } }), {
+    edits: (id) => id,
     repinsTiles: true,
     invalidatesArtifacts: true,
   });
 }
 
+export function useCloneFreezeBoardMutation() {
+  return useBoardMutation(
+    (data: Parameters<typeof cloneFreezeBoardFn>[0]["data"]) => cloneFreezeBoardFn({ data }),
+    { edits: ({ id }) => id, invalidatesArtifacts: true },
+  );
+}
+
 export function useUpgradeTileMutation() {
   return useBoardMutation(
     async (input: TileUpgradeInput) => {
-      await upgradeTilePinFn({ data: input });
-      return { id: input.board_id };
+      const { copied } = await upgradeTilePinFn({ data: input });
+      return { id: input.board_id, copied };
     },
-    { repinsTiles: true, invalidatesArtifacts: true },
+    { edits: (input) => input.board_id, repinsTiles: true, invalidatesArtifacts: true },
+  );
+}
+
+export function useBatchUpgradeBoardMutation() {
+  return useBoardMutation(
+    async (id: string) => ({ ...(await batchUpgradeBoardFn({ data: { id } })), id }),
+    { edits: (id) => id, repinsTiles: true, invalidatesArtifacts: true },
   );
 }
 
@@ -117,27 +153,5 @@ export function tileDriftQueryOptions(boardId: string, tileId: string) {
     gcTime: 0,
     queryFn: ({ signal }) =>
       compareTileDriftFn({ data: { board_id: boardId, tile_id: tileId }, signal }),
-  });
-}
-
-export function useCloneFreezeBoardMutation() {
-  return useBoardMutation(
-    (data: Parameters<typeof cloneFreezeBoardFn>[0]["data"]) => cloneFreezeBoardFn({ data }),
-    { repinsTiles: false, invalidatesArtifacts: true },
-  );
-}
-export function useBatchUpgradeBoardMutation() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) => batchUpgradeBoardFn({ data: { id } }),
-    onSuccess: (_, id) =>
-      Promise.all(
-        [
-          queryKeys.boards.lists,
-          queryKeys.boards.detail(id),
-          queryKeys.boards.tileRuns(id),
-          queryKeys.artifacts.all,
-        ].map((queryKey) => client.invalidateQueries({ queryKey })),
-      ),
   });
 }

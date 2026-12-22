@@ -316,7 +316,7 @@ export class ViewService {
   }
 
   /** Authorizes the save of one of the caller's cards; the returned write belongs in a transaction. */
-  private async prepareSave(principal: Principal, input: z.output<typeof saveArtifactInput>) {
+  async prepareSave(principal: Principal, input: z.output<typeof saveArtifactInput>) {
     const card = await this.cards.open(principal, input.run_id, { fallbackToCurrent: false });
     const { run, live } = card;
     return () => {
@@ -455,7 +455,15 @@ export class ViewService {
   }
 
   /** Moves `artifact`'s pins to what `card` ran, unless it changed since `artifact` was read. */
-  upgradeArtifact(p: Principal, artifact: KernelArtifactRecord, card: OpenCard) {
+  upgradeArtifact(
+    p: Principal,
+    {
+      artifact,
+      card,
+      logic,
+      vintage,
+    }: { artifact: KernelArtifactRecord; card: OpenCard; logic: boolean; vintage: boolean },
+  ) {
     return this.work.atomic(() => {
       const live = this.store.getArtifact(p, artifact.id);
       if (live.updated_at !== artifact.updated_at || live.archived_at)
@@ -469,7 +477,7 @@ export class ViewService {
         artifact,
         card,
         { visibility: artifact.visibility, preset: "dashboard" },
-        { copyOnWrite: false, logic: true, vintage: true },
+        { copyOnWrite: false, logic, vintage },
       );
     });
   }

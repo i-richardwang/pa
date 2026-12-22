@@ -5,20 +5,19 @@ import type {
 } from "@pa/server/console-protocol";
 import { ReaderCaliber } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDownIcon, PlayIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronDownIcon, PlayIcon } from "lucide-react";
 import { type ReactElement, useMemo, useState } from "react";
-import { driftTargets } from "#/features/boards/board_model";
-import { DriftInspector } from "#/features/boards/DriftInspector";
-import { errorText } from "#/lib/errors";
 import {
   artifactDriftOptions,
   certifiedUnitsQueryOptions,
   inspectMetricQueryOptions,
   useAssetMutation,
+  useUpgradeArtifactMutation,
   workspaceQueryOptions,
 } from "#/queries";
+import { DriftInspector } from "#/shared/DriftInspector";
+import { DriftUpgradeActions, type UpgradeTarget } from "#/shared/DriftUpgradeActions";
 import {
-  Badge,
   Button,
   Field,
   FieldLabel,
@@ -40,20 +39,17 @@ import {
   TableHeader,
   TableRow,
   toastManager,
+  toastMutationFailure,
 } from "#/ui/index";
 import { LineageGraph } from "./LineageGraph";
 import { type LineageTarget, metricLineage } from "./lineage_model";
 import { QueryState } from "./QueryState";
 import { formatParamDefault, type UnitsNavigation } from "./units_model";
 
-function failure(reason: unknown): void {
-  toastManager.add({ type: "error", title: errorText(reason) ?? "操作失败" });
-}
-
 /**
  * One metric in full: its caliber, defaults and regression coverage, and the lineage from the
  * sources it reads to the views and boards built on it. Opened from an official view, it steps
- * through that view's metrics.
+ * through that view's metrics; a metric outside the view is shown under its own title.
  */
 export function MetricDetails({
   id,
@@ -66,10 +62,13 @@ export function MetricDetails({
   navigation: UnitsNavigation;
   close: () => void;
 }): ReactElement {
-  const [selected, setSelected] = useState(id);
+  const [trail, setTrail] = useState([id]);
   const [stepsOpen, setStepsOpen] = useState(false);
   const [source, setSource] = useState<WorkspaceSource>();
-  const ref = view?.metrics.find((r) => r.unit_id === selected);
+  const refOf = (unit?: string) => view?.metrics.find((r) => r.unit_id === unit);
+  const selected = trail.at(-1)!;
+  const ref = refOf(selected);
+  const framing = ref ? view : undefined;
   const query = useQuery(inspectMetricQueryOptions(selected, ref?.version));
   const units = useQuery(certifiedUnitsQueryOptions);
   const workspace = useQuery(workspaceQueryOptions);
@@ -77,11 +76,14 @@ export function MetricDetails({
   const d = query.data;
   const lineage = useMemo(() => d && metricLineage(d, sources ?? []), [d, sources]);
 
+  function visit(next: string[]): void {
+    setTrail(next);
+    setStepsOpen(false);
+  }
   function open(target: LineageTarget): void {
     if (target.kind === "source") setSource(sources?.find((s) => s.id === target.id));
     else if (target.kind === "metric") {
-      setSelected(target.id);
-      setStepsOpen(false);
+      if (target.id !== selected) visit(refOf(target.id) ? [target.id] : [...trail, target.id]);
     } else if (target.kind === "view") navigation.runView(target.id);
     else navigation.openBoard(target.id);
   }
@@ -91,17 +93,28 @@ export function MetricDetails({
     <Sheet onOpenChange={(next) => !next && close()} open>
       <SheetPopup className="sm:max-w-5xl" side="right">
         <SheetHeader>
-          <SheetTitle>{view?.title ?? d?.metric.title ?? "指标详情"}</SheetTitle>
-          {view ? <SheetDescription>{view.description}</SheetDescription> : null}
+          <SheetTitle>{framing?.title ?? d?.metric.title ?? "指标详情"}</SheetTitle>
+          {framing ? <SheetDescription>{framing.description}</SheetDescription> : null}
         </SheetHeader>
         <SheetPanel className="flex flex-col gap-4 text-xs">
-          {view ? (
+          {trail.length > 1 ? (
+            <Button
+              className="self-start"
+              onClick={() => visit(trail.slice(0, -1))}
+              size="xs"
+              variant="tertiary"
+            >
+              <ArrowLeftIcon aria-hidden="true" />
+              {refOf(trail.at(-2)) ? `返回官方视图「${view?.title}」` : "返回上一指标"}
+            </Button>
+          ) : null}
+          {framing ? (
             <div className="flex flex-wrap gap-1.5">
-              {view.metrics.map((m) => (
+              {framing.metrics.map((m) => (
                 <Button
                   aria-pressed={m.unit_id === selected}
                   key={m.as ?? m.unit_id}
-                  onClick={() => setSelected(m.unit_id)}
+                  onClick={() => visit([m.unit_id])}
                   size="xs"
                   variant={m.unit_id === selected ? "primary" : "secondary"}
                 >
@@ -114,7 +127,7 @@ export function MetricDetails({
             <QueryState error={query.error} pending={query.isPending} />
           ) : (
             <>
-              <SheetSection title={view ? d.metric.title : "口径"}>
+              <SheetSection title={framing ? d.metric.title : "口径"}>
                 <div className="space-y-3 text-secondary leading-relaxed">
                   <ReaderCaliber caliber={d.caliber} />
                 </div>
@@ -220,10 +233,8 @@ export function SourceSheet({
         </SheetHeader>
         <SheetPanel className="flex flex-col gap-4 text-xs">
           <SheetSection title="隐私保护">
-            <InspectorRow label="小群体保护">
-              {source.k_anonymity
-                ? `少于 ${source.k_anonymity} 人的分组自动隐藏`
-                : "未设置人数阈值"}
+            <InspectorRow label="最小样本量">
+              {source.k_anonymity ? `少于 ${source.k_anonymity} 人的分组自动隐藏` : "未设置"}
             </InspectorRow>
             <InspectorRow label="可用的分组维度">
               {slices.length > 0 ? slices.join("、") : "不限"}
@@ -317,7 +328,10 @@ export function ArtifactEditor({
                   id: artifact.id,
                   patch: { title: title.trim(), visibility: shared ? "shared" : "private" },
                 },
-                { onSuccess: close, onError: failure },
+                {
+                  onSuccess: close,
+                  onError: (reason) => toastMutationFailure("保存失败", reason),
+                },
               )
             }
             variant="primary"
@@ -330,7 +344,7 @@ export function ArtifactEditor({
   );
 }
 
-/** A saved view against the latest logic and data; its owner may move every lagging pin at once. */
+/** A saved view against the latest logic and data; its owner may move either lagging pin or both. */
 export function ArtifactDriftSheet({
   artifact,
   close,
@@ -339,8 +353,18 @@ export function ArtifactDriftSheet({
   close: () => void;
 }): ReactElement {
   const compare = useQuery(artifactDriftOptions(artifact.id));
-  const change = useAssetMutation();
-  const targets = driftTargets(artifact.drift);
+  const change = useUpgradeArtifactMutation();
+  const upgrade = (target: UpgradeTarget) =>
+    change.mutate(
+      { id: artifact.id, target },
+      {
+        onError: (reason) => toastMutationFailure("升级失败", reason),
+        onSuccess: () => {
+          toastManager.add({ type: "success", title: `已升级视图《${artifact.title}》` });
+          close();
+        },
+      },
+    );
   return (
     <Sheet onOpenChange={(open) => !open && close()} open>
       <SheetPopup className="sm:max-w-3xl" side="right">
@@ -350,42 +374,22 @@ export function ArtifactDriftSheet({
         </SheetHeader>
         <SheetPanel className="flex flex-col gap-5">
           {compare.data ? (
-            <DriftInspector {...compare.data} drift={artifact.drift} />
+            <>
+              <DriftInspector {...compare.data} />
+              {artifact.owner === "self" ? (
+                <DriftUpgradeActions
+                  drift={compare.data.drift}
+                  note="升级会同步更新引用此视图的经营看板；定稿汇报中的副本需在汇报内单独升级。"
+                  onUpgrade={upgrade}
+                  pending={change.isPending ? change.variables.target : null}
+                />
+              ) : (
+                <Hint>只有视图所有者可以在这里升级；在自己的看板中升级时会先复制为独立副本。</Hint>
+              )}
+            </>
           ) : (
             <QueryState error={compare.error} pending={compare.isPending} />
           )}
-          {artifact.owner !== "self" ? (
-            <Hint>只有视图所有者可以在这里升级；在自己的看板中升级时会先复制为你的副本。</Hint>
-          ) : targets.logic || targets.vintage ? (
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <Hint className="mr-auto">
-                升级会同步更新引用此视图的经营看板；定稿汇报中的副本需在汇报内单独升级。
-              </Hint>
-              <Button
-                disabled={!compare.data}
-                loading={change.isPending}
-                onClick={() =>
-                  change.mutate(
-                    { id: artifact.id, action: "upgrade" },
-                    {
-                      onError: failure,
-                      onSuccess: () => {
-                        toastManager.add({
-                          type: "success",
-                          title: `已升级视图《${artifact.title}》`,
-                        });
-                        close();
-                      },
-                    },
-                  )
-                }
-                variant="primary"
-              >
-                <Badge variant="warning">可升级</Badge>
-                升级到最新版本
-              </Button>
-            </div>
-          ) : null}
         </SheetPanel>
       </SheetPopup>
     </Sheet>

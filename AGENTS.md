@@ -22,7 +22,8 @@ PA 是人员分析语义服务。公开仓库只维护通用产品核心与 `dem
 
 - TypeScript 使用 Bun 开发和构建，生产运行时为 Node 24。Python 脚本声明 PEP 723 依赖，通过 `uv run` 执行。
 - 语义成员、数据字段与领域源码路径使用 ASCII snake_case。React 组件使用 PascalCase。
-- 共享色值维护在 `packages/result-view/src/tokens.css` 与 `design_tokens.ts`。结果卡通过 `CardHost` 向宿主借用重算、导出、复制等能力，不直接访问网络或剪贴板。控制台界面使用 `web/src/ui` 的设计系统原语，原生表单控件、分层依赖和协议目录白名单由 `bun run check:architecture` 守护。
+- `web/src` 的功能目录互不导入。两处以上共用的领域模型与组件放在 `web/src/shared/`，它可以使用 `queries`、`ui` 与 `lib`，不得导入 `features` 或 `routes`。
+- 共享色值维护在 `packages/result-view/src/tokens.css` 与 `design_tokens.ts`。结果卡通过 `CardHost` 向宿主借用重算、导出、复制等能力，不直接访问网络或剪贴板。控制台界面使用 `web/src/ui` 的设计系统原语，原生表单控件、分层依赖、跨功能导入和协议目录白名单由 `bun run check:architecture` 守护。
 - React effect 依赖使用稳定引用或原始值。改动交互后先 `bun run build`，再运行 `bun run test:e2e` 通过真实浏览器验证，验收脚本运行的是 `web/dist`。
 - 在仓库根目录运行 `bun run check`。变更语义包或数据生成器后，再用真实生成的 Demo Parquet 运行 `bun run validate-package demo --data-dir data/demo_semantic_data`，并用 `node server/dist/cli/validate_package.js demo --data-dir data/demo_semantic_data` 对照结果。
 - 不修改或复制用户数据，不提交本机配置、密钥、数据库、Parquet、真实查询结果或未经审核的截图。注释与变更清理遵循[代码质量标准](docs/code_quality_standard.md)。

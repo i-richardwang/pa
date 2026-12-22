@@ -157,12 +157,6 @@ export function isUnauthorizedError(error: unknown): boolean {
   return normalized.code === "UNAUTHORIZED" || normalized.status === 401;
 }
 
-export function isConflictError(error: unknown): boolean {
-  if (!error) return false;
-  const normalized = normalizeAppError(error);
-  return normalized.code === "CONFLICT" || normalized.status === 409;
-}
-
 export function errorText(error: unknown): string | null {
   if (!error || isUnauthorizedError(error)) return null;
   return getErrorMessage(error);

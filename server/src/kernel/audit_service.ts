@@ -151,10 +151,9 @@ export class AuditService {
     if (principal.role !== "admin") throw kernelErrors.forbidden("只有管理员可以查看审计用量");
   }
 
-  private scopeOf({ days, pii_only, ...filter }: z.output<typeof auditExportInput>): AuditFilter {
+  private scopeOf({ days, ...filter }: z.output<typeof auditExportInput>): AuditFilter {
     return {
       ...filter,
-      action: pii_only ? "inspect_records" : filter.action,
       since: new Date(this.now().getTime() - days * DAY_MS).toISOString(),
     };
   }

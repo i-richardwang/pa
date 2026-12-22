@@ -154,12 +154,17 @@ export function useCertifyMetricMutation() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (data: Parameters<typeof certifyMetricFn>[0]["data"]) => certifyMetricFn({ data }),
-    onSuccess: () =>
-      Promise.all(
-        [queryKeys.units, queryKeys.personalMetrics, queryKeys.artifacts.all].map((queryKey) =>
-          client.invalidateQueries({ queryKey }),
-        ),
-      ),
+    onSuccess: async (result) => {
+      if (!result.ok) return;
+      await Promise.all(
+        [
+          queryKeys.units,
+          queryKeys.personalMetrics,
+          queryKeys.artifacts.all,
+          queryKeys.workspace,
+        ].map((queryKey) => client.invalidateQueries({ queryKey })),
+      );
+    },
   });
 }
 export type CardLaunch =
@@ -227,19 +232,11 @@ export function useExportCsvMutation() {
   });
 }
 
-export function useAssetMutation() {
+/** Rename, share or archive a personal asset, or change its pins; boards and lists show them all. */
+function useAssetWrite<T>(run: (input: T) => Promise<unknown>) {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: async (
-      input:
-        | { id: string; action: "upgrade" | "archivePersonal" }
-        | Parameters<typeof changeArtifactFn>[0]["data"],
-    ) => {
-      if ("patch" in input) await changeArtifactFn({ data: input });
-      else if (input.action === "archivePersonal")
-        await archivePersonalMetricFn({ data: { id: input.id } });
-      else await upgradeArtifactFn({ data: { id: input.id } });
-    },
+    mutationFn: run,
     onSuccess: () =>
       Promise.all(
         [
@@ -251,6 +248,21 @@ export function useAssetMutation() {
       ),
   });
 }
+export const useAssetMutation = () =>
+  useAssetWrite(
+    async (
+      input:
+        | { id: string; action: "archivePersonal" }
+        | Parameters<typeof changeArtifactFn>[0]["data"],
+    ) => {
+      if ("patch" in input) await changeArtifactFn({ data: input });
+      else await archivePersonalMetricFn({ data: { id: input.id } });
+    },
+  );
+export const useUpgradeArtifactMutation = () =>
+  useAssetWrite((data: Parameters<typeof upgradeArtifactFn>[0]["data"]) =>
+    upgradeArtifactFn({ data }),
+  );
 export const artifactDriftOptions = (id: string) =>
   queryOptions({
     queryKey: queryKeys.artifacts.drift(id),

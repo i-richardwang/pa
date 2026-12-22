@@ -21,6 +21,7 @@ import {
 } from "react";
 import { errorText } from "#/lib/errors";
 import { boardsQueryOptions, useCreateBoardMutation } from "#/queries";
+import { PRESET_LABELS } from "#/shared/labels";
 import {
   Alert,
   AlertTitle,
@@ -60,7 +61,6 @@ import {
   type BoardPresetFilter,
   type BoardScope,
   filterBoards,
-  PRESET_LABELS,
   SCOPE_OPTIONS,
   tileGridStyle,
 } from "./board_model";

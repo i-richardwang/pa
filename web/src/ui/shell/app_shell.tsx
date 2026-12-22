@@ -1,5 +1,4 @@
 import { SHELL_SHORTCUTS } from "./navigation";
-import type { ThemePreference } from "@pa/result-view";
 import type * as React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn } from "#/lib/cn";
@@ -49,8 +48,6 @@ type AppShellProps = {
   title?: string;
   listChrome?: boolean;
   defaultSidebarOpen?: boolean;
-  theme?: ThemePreference;
-  onThemeChange?: (theme: ThemePreference) => void;
   children: React.ReactNode;
 };
 
@@ -70,8 +67,6 @@ export function AppShell({
   title,
   listChrome = false,
   defaultSidebarOpen = true,
-  theme,
-  onThemeChange,
   children,
 }: AppShellProps): React.ReactElement {
   const isAdmin = user.isAdmin ?? user.role === "admin";
@@ -129,7 +124,7 @@ export function AppShell({
         (item) =>
           item.key === event.key.toLowerCase() &&
           item.primaryModifier === primaryModifier &&
-          (primaryModifier || !event.altKey) &&
+          (primaryModifier ? !event.shiftKey : !event.altKey) &&
           (item.withinEditable || !isEditableTarget(event.target)),
       );
       if (!shortcut) return;
@@ -170,9 +165,7 @@ export function AppShell({
           onOpenSettings={onOpenSettings}
           onOpenShortcuts={() => setShortcutsOpen(true)}
           onSignOut={onSignOut}
-          onThemeChange={onThemeChange}
           pathname={pathname}
-          theme={theme}
           user={user}
         />
         <SidebarInset className="min-h-0 bg-app-background">

@@ -103,11 +103,19 @@ test("user administration validates grants against live kernel governance", () =
       const audit = new AuditService(store, () => new Date(), accounts.db);
       for (const action of ["inspect_records", "query"])
         store.audit({ user_id: created.id, action, outcome: "ok" });
-      const entries = audit.getAuditOverview(localAdmin, { pii_only: true, user_id: created.id });
+      const entries = audit.getAuditOverview(localAdmin, {
+        action: "inspect_records",
+        user_id: created.id,
+      });
       assert.equal(entries.recent.length, 1);
       assert.equal(entries.recent[0]?.action, "inspect_records");
       assert.equal(entries.recent[0]?.user_name, created.name);
       assert.equal(entries.by_user[0]?.user_email, created.email);
+      // The breakdown behind the action filter still offers the member's other actions.
+      assert.deepEqual(
+        entries.by_action.map((row) => row.action),
+        ["inspect_records", "query"],
+      );
       await users.updateAuthorization(localAdmin, created.id, {
         role: "analyst",
         orgScope: created.orgScope,

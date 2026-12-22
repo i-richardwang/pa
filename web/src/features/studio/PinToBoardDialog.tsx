@@ -1,18 +1,13 @@
 import type { CrystalBoxPayload } from "@pa/kernel/protocol";
 import type { BoardPreset, BoardVisibility } from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { LayoutDashboardIcon, LockIcon, PlusIcon, RefreshCwIcon } from "lucide-react";
 import { type FormEvent, type ReactElement, useId, useMemo, useState } from "react";
-import { nextTileLayout, PRESET_LABELS, toTileInputs } from "#/features/boards/board_model";
 import { errorText } from "#/lib/errors";
-import {
-  boardQueryOptions,
-  boardsQueryOptions,
-  useCreateBoardMutation,
-  useSaveArtifactMutation,
-  useUpdateBoardMutation,
-} from "#/queries";
+import { boardsQueryOptions, usePinRunMutation } from "#/queries";
+import { PRESET_LABELS } from "#/shared/labels";
+import { boardPin } from "#/shared/saved_view";
 import {
   Alert,
   AlertTitle,
@@ -35,16 +30,10 @@ import {
   ScrollArea,
   toastManager,
 } from "#/ui/index";
-import {
-  applySaveIntent,
-  defaultPinForm,
-  saveArtifactInput,
-  suggestTileSize,
-} from "./studio_model";
 
 /**
- * 一键添加到看板: saves the current exploration card (auto-matching pins & visibility to the
- * chosen board's preset) and pins it directly onto an existing or newly created board.
+ * 一键添加到看板: saves the current exploration card, with pins and visibility matching the chosen
+ * board, and shows it on that existing or new board in one step that succeeds or fails as a whole.
  */
 export function PinToBoardDialog({
   payload,
@@ -88,11 +77,8 @@ function PinToBoardForm({
   onOpenBoard?: (boardId: string) => void;
 }): ReactElement {
   const fieldId = useId();
-  const queryClient = useQueryClient();
   const boards = useQuery(boardsQueryOptions({ scope: "mine" }));
-  const saveArtifact = useSaveArtifactMutation();
-  const createBoard = useCreateBoardMutation();
-  const updateBoard = useUpdateBoardMutation();
+  const pin = usePinRunMutation();
 
   const editableBoards = useMemo(
     () => (boards.data ?? []).filter((b) => b.owner === "self" && !b.archived),
@@ -123,83 +109,31 @@ function PinToBoardForm({
   const intent: "live" | "snapshot" =
     targetPreset === "report" ? "snapshot" : (intentOverride ?? "live");
 
-  const pending = saveArtifact.isPending || createBoard.isPending || updateBoard.isPending;
   const canSubmit =
     Boolean(title.trim()) &&
     (effectiveMode === "new" ? Boolean(newBoardTitle.trim()) : Boolean(activeBoard)) &&
-    !pending;
+    !pin.isPending;
 
   async function handleSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
     if (!canSubmit) return;
     setSubmitError(null);
     try {
-      const pinForm = applySaveIntent(
-        {
-          ...defaultPinForm(payload),
-          title: title.trim(),
-          visibility: targetShared ? "shared" : "private",
-        },
-        intent,
-        payload,
-      );
-      const artifact = await saveArtifact.mutateAsync(saveArtifactInput(payload.run_id, pinForm));
-      const tileSize = suggestTileSize(payload);
-
-      if (effectiveMode === "new") {
-        const created = await createBoard.mutateAsync({
-          title: newBoardTitle.trim(),
-          preset: newBoardPreset,
-          visibility: newBoardVisibility,
-        });
-        await updateBoard.mutateAsync({
-          id: created.id,
-          patch: {
-            tiles: [
-              {
-                kind: "artifact",
-                artifact_id: artifact.id,
-                layout: { x: 0, y: 0, ...tileSize },
-              },
-            ],
-          },
-        });
-        toastManager.add({
-          type: "success",
-          title: `已添加到新看板「${created.title}」`,
-          ...(onOpenBoard && {
-            actionProps: { children: "查看看板", onClick: () => onOpenBoard(created.id) },
-          }),
-        });
-        onDone(created.id);
-        return;
-      }
-
-      if (!activeBoard) return;
-      const fullBoard = await queryClient.fetchQuery(boardQueryOptions(activeBoard.id));
-      const existingTiles = toTileInputs(fullBoard.tiles);
-      await updateBoard.mutateAsync({
-        id: activeBoard.id,
-        patch: {
-          revision: fullBoard.revision,
-          tiles: [
-            ...existingTiles,
-            {
-              kind: "artifact",
-              artifact_id: artifact.id,
-              layout: nextTileLayout(fullBoard.tiles, tileSize),
-            },
-          ],
-        },
+      const visibility: BoardVisibility = targetShared ? "shared" : "private";
+      const pinned = await pin.mutateAsync({
+        ...boardPin(payload, { title: title.trim(), visibility, intent }),
+        board: activeBoard
+          ? { kind: "existing", id: activeBoard.id, revision: activeBoard.revision }
+          : { kind: "new", title: newBoardTitle.trim(), preset: newBoardPreset, visibility },
       });
       toastManager.add({
         type: "success",
-        title: `已添加到看板「${activeBoard.title}」`,
+        title: `已添加到${activeBoard ? "看板" : "新看板"}「${pinned.title}」`,
         ...(onOpenBoard && {
-          actionProps: { children: "查看看板", onClick: () => onOpenBoard(activeBoard.id) },
+          actionProps: { children: "查看看板", onClick: () => onOpenBoard(pinned.id) },
         }),
       });
-      onDone(activeBoard.id);
+      onDone(pinned.id);
     } catch (error) {
       setSubmitError(errorText(error) ?? "添加到看板失败");
     }
@@ -377,7 +311,7 @@ function PinToBoardForm({
         </DialogPanel>
         <DialogFooter>
           <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
-          <Button disabled={!canSubmit} loading={pending} type="submit" variant="primary">
+          <Button disabled={!canSubmit} loading={pin.isPending} type="submit" variant="primary">
             确认添加
           </Button>
         </DialogFooter>

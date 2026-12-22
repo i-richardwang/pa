@@ -68,7 +68,6 @@ describe("users_helpers", () => {
         roleFilter: "analyst",
         sort: { key: "name", dir: "asc" },
         page: 3,
-        pageSize: 10,
       }),
     ).toEqual({
       search: "alice",
@@ -76,7 +75,7 @@ describe("users_helpers", () => {
       sort: "name",
       order: "asc",
       page: 3,
-      page_size: 10,
+      page_size: USERS_PAGE_SIZE,
     });
   });
 

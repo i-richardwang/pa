@@ -1,7 +1,14 @@
 import type { OrgScope, OrgSelection } from "@pa/kernel/protocol";
-import type { BoardTileView, BoardView, BoardVisibility } from "@pa/server/console-protocol";
+import {
+  type BoardTileView,
+  type BoardView,
+  type BoardVisibility,
+  GRID_COLUMNS,
+  nextTileLayout,
+  TILE_ROWS,
+} from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   ArchiveIcon,
   BuildingIcon,
@@ -12,19 +19,26 @@ import {
   TypeIcon,
   XIcon,
 } from "lucide-react";
-import { type FormEvent, type ReactElement, useEffect, useId, useMemo, useState } from "react";
+import {
+  type FormEvent,
+  type ReactElement,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+} from "react";
 import { copyText } from "#/lib/clipboard";
 import { errorText } from "#/lib/errors";
 import {
   boardQueryOptions,
   orgDirectoryQueryOptions,
   useCreateBoardMutation,
-  useCloneFreezeBoardMutation,
   useBatchUpgradeBoardMutation,
-  useFreezeBoardMutation,
   useUpdateBoardMutation,
   workspaceQueryOptions,
 } from "#/queries";
+import { PRESET_LABELS } from "#/shared/labels";
 import {
   Alert,
   AlertTitle,
@@ -54,18 +68,18 @@ import {
   SwitchField,
   Textarea,
   toastManager,
+  toastMutationFailure,
+  toastWithUndo,
   useSetDetailCrumb,
   useSetTitlebarActions,
 } from "#/ui/index";
 import {
   type BoardViewport,
   batchUpgradeToast,
+  COPY_ON_UPGRADE,
   EMPTY_VIEWPORT,
-  GRID_COLUMNS,
   latestWatermarkOf,
-  nextTileLayout,
   orgScopeFilterLabel,
-  PRESET_LABELS,
   placeTile,
   readingOrder,
   settleTiles,
@@ -73,10 +87,12 @@ import {
   type TileInput,
   tileGridStyle,
   toTileInputs,
+  undoTiles,
 } from "./board_model";
 import { ArchiveBoardDialog } from "./ArchiveBoardDialog";
 import { BoardTile, type TileActions } from "./BoardTile";
 import { DriftCompareSheet } from "./DriftCompareSheet";
+import { FreezeBoardDialog } from "./FreezeBoardDialog";
 import { AddArtifactDialog, MarkdownTileDialog } from "./TileDialogs";
 
 type ArtifactTile = Extract<BoardTileView, { kind: "artifact"; available: true }>;
@@ -169,18 +185,12 @@ function BoardCanvas({
   const editable = !present && board.owner === "self" && !board.archived;
   const workspace = useQuery(workspaceQueryOptions);
   const update = useUpdateBoardMutation();
-  const freeze = useFreezeBoardMutation();
+  const undo = useUpdateBoardMutation();
   const [archiveOpen, setArchiveOpen] = useState(false);
-  const clone = useCloneFreezeBoardMutation();
   const batch = useBatchUpgradeBoardMutation();
   const create = useCreateBoardMutation();
-  const [inPlace, setInPlace] = useState(false);
-  const [copyTitle, setCopyTitle] = useState<string>();
   const [upgrading, setUpgrading] = useState(false);
   const [drop, setDrop] = useState<{ x: number; y: number; id: string; tiles: TileInput[] }>();
-  const queryClient = useQueryClient();
-  const failed = (reason: unknown) =>
-    toastManager.add({ type: "error", title: errorText(reason) ?? "操作失败" });
   const [addOpen, setAddOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [markdown, setMarkdown] = useState<{ tile: MarkdownTile | null } | null>(null);
@@ -188,41 +198,53 @@ function BoardCanvas({
   const [freezeOpen, setFreezeOpen] = useState(false);
   const [monthOpen, setMonthOpen] = useState(false);
   const updateError = errorText(update.error);
+  const { reset: resetUpdate } = update;
+  /** Opens a dialog that saves through `update`, without the error an earlier save left behind. */
+  const openEditor = useCallback(
+    (show: () => void) => {
+      resetUpdate();
+      show();
+    },
+    [resetUpdate],
+  );
   const latestWatermark = useMemo(
     () => latestWatermarkOf(workspace.data?.sources),
     [workspace.data?.sources],
   );
+  const asOf = latestWatermark?.slice(0, 7) ?? null;
   const showLatestPreviewToggle = board.preset === "report" || board.has_drift || viewport.latest;
 
-  const title =
-    copyTitle ?? `${board.title.slice(0, 180)} · ${latestWatermark?.slice(0, 7) ?? "最新"} 定稿`;
-  /** Undo runs against the board as it is when clicked, however many edits came after the toast. */
-  function restoreTiles(snapshot: TileInput[]): void {
-    const latest = queryClient.getQueryData(boardQueryOptions(board.id).queryKey) ?? board;
-    const live = new Set(latest.tiles.map((t) => t.id));
-    const tiles = snapshot.map((t) =>
-      t.kind !== "retain" && t.id && !live.has(t.id) ? { ...t, id: undefined } : t,
-    );
+  /**
+   * Undoing restores the layout this render shows, at the revision `updated` produced: once any
+   * later edit moved the board on, the server refuses it instead of overwriting that edit.
+   */
+  function offerUndo(updated: BoardView): void {
+    const patch = { revision: updated.revision, tiles: undoTiles(ordered, updated.tiles) };
+    toastWithUndo({
+      title: "已更新布局",
+      undo: () => undo.mutateAsync({ id: board.id, patch }),
+    });
+  }
+  function saveTiles(tiles: TileInput[], onSaved?: () => void): void {
     update.mutate(
-      { id: board.id, patch: { revision: latest.revision, tiles } },
-      { onError: failed },
+      { id: board.id, patch: { revision: board.revision, tiles } },
+      {
+        onSuccess: (updated) => {
+          onSaved?.();
+          offerUndo(updated);
+        },
+        onError: (reason) => toastMutationFailure("保存看板失败", reason),
+      },
     );
   }
-  function saveTiles(tiles: TileInput[], onSaved?: () => void, clear = false): void {
+  /** Drops unavailable tiles for good; the owner cannot put back a view that is no longer visible. */
+  function clearUnavailable(ids: readonly string[]): void {
+    const tiles = settleTiles(current.filter((tile) => !tile.id || !ids.includes(tile.id)));
     update.mutate(
-      { id: board.id, patch: { revision: board.revision, tiles, clear_unavailable: clear } },
+      { id: board.id, patch: { revision: board.revision, tiles, clear_unavailable: [...ids] } },
       {
-        onSuccess: () => {
-          onSaved?.();
-          if (clear) return;
-          toastManager.add({
-            title: "已更新布局",
-            type: "success",
-            actionProps: { children: "撤销", onClick: () => restoreTiles(current) },
-          });
-        },
-        onError: (reason) =>
-          toastManager.add({ type: "error", title: errorText(reason) ?? "保存看板失败" }),
+        onSuccess: () => toastManager.add({ type: "success", title: "已移出不可用视图" }),
+        onError: (reason) => toastMutationFailure("移出不可用视图失败", reason),
       },
     );
   }
@@ -261,24 +283,27 @@ function BoardCanvas({
     },
     onResize: (tile, w) => saveTiles(placeTile(current, tile.id, { ...tile.layout, w })),
     onMove: (tile, direction) => saveTiles(shiftTile(current, tile.id, direction)),
-    onRemove: (tile) => saveTiles(settleTiles(current.filter((input) => input.id !== tile.id))),
-    onEditText: (tile) => setMarkdown({ tile }),
+    onRemove: (tile) =>
+      tile.kind === "artifact" && !tile.available
+        ? clearUnavailable([tile.id])
+        : saveTiles(settleTiles(current.filter((input) => input.id !== tile.id))),
+    onEditText: (tile) => openEditor(() => setMarkdown({ tile })),
     onCompare: setComparing,
     onOpenInStudio: onOpenArtifactInStudio,
   };
   const preview = drop?.tiles.find((t) => t.id === drop.id)?.layout;
-  const dropped = current.filter((t) => t.kind === "retain").length;
+  const unavailable = current.flatMap((t) => (t.kind === "retain" ? [t.id] : []));
 
   useSetTitlebarActions(
     useMemo(
       () =>
         editable ? (
           <>
-            <HeaderTextAction onClick={() => setAddOpen(true)}>
+            <HeaderTextAction onClick={() => openEditor(() => setAddOpen(true))}>
               <PlusIcon aria-hidden="true" />
               添加视图
             </HeaderTextAction>
-            <HeaderTextAction onClick={() => setMarkdown({ tile: null })}>
+            <HeaderTextAction onClick={() => openEditor(() => setMarkdown({ tile: null }))}>
               <TypeIcon aria-hidden="true" />
               添加文本
             </HeaderTextAction>
@@ -298,7 +323,7 @@ function BoardCanvas({
             </HeaderTextAction>
           </>
         ) : null,
-      [editable, board.preset],
+      [editable, board.preset, openEditor],
     ),
   );
 
@@ -340,8 +365,8 @@ function BoardCanvas({
             <Button
               size="xs"
               variant="tertiary"
-              disabled={!!dropped || create.isPending}
-              title={dropped ? "请先处理不可用视图" : undefined}
+              disabled={unavailable.length > 0 || create.isPending}
+              title={unavailable.length > 0 ? "请先处理不可用视图" : undefined}
               onClick={() =>
                 create.mutate(
                   {
@@ -353,7 +378,10 @@ function BoardCanvas({
                       .flatMap((t) => (t.kind === "retain" ? [] : [t]))
                       .map(({ id: _, ...t }) => t),
                   },
-                  { onSuccess: (b) => onOpenBoard(b.id), onError: failed },
+                  {
+                    onSuccess: (b) => onOpenBoard(b.id),
+                    onError: (reason) => toastMutationFailure("复制看板失败", reason),
+                  },
                 )
               }
             >
@@ -395,16 +423,13 @@ function BoardCanvas({
           <DialogHeader>
             <DialogTitle>升级漂移视图</DialogTitle>
             <DialogDescription>
-              以下视图将升级到最新口径与数据版本；他人共享的视图会先复制为你的副本，原视图不受影响。
+              以下视图将升级到最新口径与数据版本。{COPY_ON_UPGRADE}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
             {board.tiles.map((t) =>
               t.kind === "artifact" && t.available && t.has_drift ? (
-                <p key={t.id}>
-                  {t.artifact.title}
-                  {t.artifact.owner === "shared" ? " · 复制后升级" : ""}
-                </p>
+                <p key={t.id}>{t.artifact.title}</p>
               ) : null,
             )}
           </DialogPanel>
@@ -418,7 +443,7 @@ function BoardCanvas({
                     setUpgrading(false);
                     toastManager.add(batchUpgradeToast(r));
                   },
-                  onError: failed,
+                  onError: (reason) => toastMutationFailure("升级失败", reason),
                 })
               }
               variant="primary"
@@ -429,22 +454,16 @@ function BoardCanvas({
         </DialogPopup>
       </Dialog>
       {board.description ? <p className="text-secondary text-xs">{board.description}</p> : null}
-      {editable && dropped > 0 ? (
+      {editable && unavailable.length > 0 ? (
         <Alert variant="warning">
-          <AlertTitle>有 {dropped} 张视图不可用，已保留位置。</AlertTitle>
+          <AlertTitle>有 {unavailable.length} 张视图不可用，已保留位置。</AlertTitle>
           <Button
+            loading={update.isPending}
+            onClick={() => clearUnavailable(unavailable)}
             size="xs"
-            onClick={() =>
-              saveTiles(settleTiles(current.filter((t) => t.kind !== "retain")), undefined, true)
-            }
           >
             清理不可用视图
           </Button>
-        </Alert>
-      ) : null}
-      {updateError ? (
-        <Alert variant="error">
-          <AlertTitle>{updateError}</AlertTitle>
         </Alert>
       ) : null}
 
@@ -452,7 +471,7 @@ function BoardCanvas({
         <EmptyPanel
           action={
             editable ? (
-              <Button onClick={() => setAddOpen(true)} variant="primary">
+              <Button onClick={() => openEditor(() => setAddOpen(true))} variant="primary">
                 <PlusIcon aria-hidden="true" />
                 添加视图
               </Button>
@@ -488,25 +507,28 @@ function BoardCanvas({
       )}
 
       <AddArtifactDialog
+        board={board}
         error={updateError}
-        onAdd={({ artifactId, size }) =>
+        onAdd={(artifactId) =>
           saveTiles(
             settleTiles([
               ...current,
               {
                 kind: "artifact",
                 artifact_id: artifactId,
-                layout: nextTileLayout(board.tiles, size),
+                layout: nextTileLayout(board.tiles, { w: 6, h: TILE_ROWS.standard }),
               },
             ]),
             () => setAddOpen(false),
           )
         }
         onOpenChange={setAddOpen}
+        onPinned={(updated) => {
+          setAddOpen(false);
+          offerUndo(updated);
+        }}
         open={addOpen}
         pending={update.isPending}
-        reportBoard={board.preset === "report"}
-        sharedBoard={board.visibility === "shared"}
       />
       <BoardSettingsDialog board={board} onOpenChange={setSettingsOpen} open={settingsOpen} />
       <MarkdownTileDialog
@@ -527,7 +549,7 @@ function BoardCanvas({
                   {
                     kind: "markdown",
                     markdown_text: text,
-                    layout: nextTileLayout(board.tiles, { w: 12, h: 3 }),
+                    layout: nextTileLayout(board.tiles, { w: 12, h: TILE_ROWS.compact }),
                   },
                 ]),
             () => setMarkdown(null),
@@ -548,75 +570,20 @@ function BoardCanvas({
         tile={comparing}
       />
       <MonthPickerDialog
+        current={asOf ?? undefined}
         label="观察月份"
         onOpenChange={setMonthOpen}
-        onValueChange={(month) => setViewport({ ...viewport, month })}
+        onValueChange={(month) => setViewport({ ...viewport, month: month || null })}
         open={monthOpen}
         value={viewport.month ?? ""}
       />
-      <Dialog onOpenChange={setFreezeOpen} open={freezeOpen}>
-        <DialogPopup className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>冻结为定稿汇报</DialogTitle>
-            <DialogDescription>
-              每张视图将锁定当前的口径版本、数据发布与观察时点，确保后续随时复现同一份汇报口径。
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel className="grid gap-3 text-xs">
-            <RadioGroup<"clone" | "in_place">
-              onValueChange={(next) => setInPlace(next === "in_place")}
-              value={inPlace ? "in_place" : "clone"}
-            >
-              <RadioField label="另存为定稿汇报副本（推荐）" value="clone" />
-              {!inPlace && (
-                <Input
-                  aria-label="副本标题"
-                  value={title}
-                  maxLength={200}
-                  onChange={(e) => setCopyTitle(e.target.value)}
-                />
-              )}
-              <RadioField label="原地冻结当前看板 · 当前看板将停止自动更新" value="in_place" />
-            </RadioGroup>
-            <p className="text-secondary">按已保存的视图定稿，临时视口设置仅供预览。</p>
-          </DialogPanel>
-          <DialogFooter>
-            <DialogClose render={<Button variant="tertiary" />}>取消</DialogClose>
-            <Button
-              loading={freeze.isPending || clone.isPending}
-              disabled={!inPlace && !title.trim()}
-              onClick={() =>
-                !inPlace
-                  ? clone.mutate(
-                      { id: board.id, title },
-                      {
-                        onSuccess: (b) => {
-                          setFreezeOpen(false);
-                          toastManager.add({
-                            type: "success",
-                            title: "已另存为定稿汇报副本，原经营看板保持不变",
-                          });
-                          onOpenBoard(b.id);
-                        },
-                        onError: failed,
-                      },
-                    )
-                  : freeze.mutate(board.id, {
-                      onSuccess: () => {
-                        setFreezeOpen(false);
-                        toastManager.add({ type: "success", title: "已冻结为定稿汇报" });
-                      },
-                      onError: (reason) =>
-                        toastManager.add({ type: "error", title: errorText(reason) ?? "冻结失败" }),
-                    })
-              }
-              variant="primary"
-            >
-              冻结
-            </Button>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
+      <FreezeBoardDialog
+        asOf={asOf}
+        board={board}
+        onOpenBoard={onOpenBoard}
+        onOpenChange={setFreezeOpen}
+        open={freezeOpen}
+      />
     </div>
   );
 }

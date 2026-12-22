@@ -1,4 +1,3 @@
-import type { ThemePreference } from "@pa/result-view";
 import {
   BlocksIcon,
   ChevronDownIcon,
@@ -94,8 +93,6 @@ type NavWorkspaceProps = {
   onOpenSettings?: () => void;
   onOpenShortcuts?: () => void;
   onSignOut: () => void;
-  theme?: ThemePreference;
-  onThemeChange?: (theme: ThemePreference) => void;
 };
 
 function NavWorkspace({
@@ -105,8 +102,6 @@ function NavWorkspace({
   onOpenSettings,
   onOpenShortcuts,
   onSignOut,
-  theme,
-  onThemeChange,
 }: NavWorkspaceProps): React.ReactElement {
   const displayName = displayNameOf(user);
   const avatarText = initialsOf(user);
@@ -147,7 +142,7 @@ function NavWorkspace({
         </div>
         <PopupSection label="外观">
           <div className="px-1.5 py-1">
-            <ThemeSwitcher compact onValueChange={onThemeChange} value={theme} />
+            <ThemeSwitcher />
           </div>
         </PopupSection>
         {hasSecondaryActions ? (
@@ -268,8 +263,6 @@ type AppSidebarProps = React.ComponentProps<typeof Sidebar> & {
   onOpenSettings?: () => void;
   onOpenShortcuts?: () => void;
   onSignOut: () => void;
-  theme?: ThemePreference;
-  onThemeChange?: (theme: ThemePreference) => void;
 };
 
 export function AppSidebar({
@@ -285,8 +278,6 @@ export function AppSidebar({
   onOpenSettings,
   onOpenShortcuts,
   onSignOut,
-  theme,
-  onThemeChange,
   ...props
 }: AppSidebarProps): React.ReactElement {
   const isAdmin = user.isAdmin ?? user.role === "admin";
@@ -303,8 +294,6 @@ export function AppSidebar({
               onOpenSettings={onOpenSettings}
               onOpenShortcuts={onOpenShortcuts}
               onSignOut={onSignOut}
-              onThemeChange={onThemeChange}
-              theme={theme}
               user={user}
             />
           </div>

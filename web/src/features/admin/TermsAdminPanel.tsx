@@ -11,6 +11,11 @@ import {
   workspaceQueryOptions,
 } from "#/queries";
 import {
+  buildTermMemberOptions,
+  filterBusinessTerms,
+  TERM_MEMBER_KIND_LABELS,
+} from "#/shared/terms";
+import {
   Alert,
   AlertTitle,
   Badge,
@@ -34,13 +39,7 @@ import {
   useSetTitlebarActions,
 } from "#/ui/index";
 import { TermEditorDialog } from "./TermEditorDialog";
-import {
-  buildTermMemberOptions,
-  filterBusinessTerms,
-  formatTermAliases,
-  resolveTermMembers,
-  TERM_MEMBER_KIND_LABELS,
-} from "./term_helpers";
+import { formatTermAliases, resolveTermMembers } from "./term_helpers";
 import { formatAdminDateTime } from "./users_guard";
 
 type TermArchiveFilter = "active" | "archived" | "all";

@@ -484,11 +484,11 @@ test("board tiles follow visibility, wrap at twelve columns and freeze by copy o
     );
     const board = await boards.get(admin, board_id);
     assert.deepEqual(
-      board.tiles.map((t) => [t.layout.x, t.layout.y, t.layout.w]),
+      board.tiles.map(({ layout: { x, y, w, h } }) => [x, y, w, h]),
       [
-        [0, 0, 8],
-        [8, 0, 4],
-        [0, 6, 12],
+        [0, 0, 8, 8],
+        [8, 0, 4, 8],
+        [0, 8, 12, 4],
       ],
     );
     const first = board.tiles[0];

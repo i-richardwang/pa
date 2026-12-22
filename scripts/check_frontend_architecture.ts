@@ -12,10 +12,12 @@ const traverse =
     : (traverseModule as unknown as { default: typeof traverseModule }).default;
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const TEST_FILE_RE = /\.(?:test|spec)\.tsx?$/;
-const DECL_FILE_RE = /\.d\.tsx?$/;
+const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+const SOURCE_EXTENSIONS = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
+const DECL_FILE_RE = /\.d\.[cm]?tsx?$/;
+/** A hex color; `url(#fade)` names an SVG definition instead. */
 const HEX_COLOR_RE =
-  /(?<![0-9a-zA-Z_-])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![0-9a-zA-Z_-])/g;
+  /(?<![0-9a-zA-Z_-]|url\(["']?)#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![0-9a-zA-Z_-])/g;
 
 const NODE_BUILTINS = new Set<string>(
   builtinModules.flatMap((mod) => (mod.startsWith("node:") ? [mod, mod.slice(5)] : [mod])),
@@ -38,6 +40,7 @@ type WebLayer =
   | "ui/barrel"
   | "functions"
   | "queries"
+  | "shared"
   | "features"
   | "routes"
   | "routes/protocol"
@@ -111,8 +114,21 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
     "@pa/kernel/protocol",
     "@pa/server/console-protocol",
   ]),
+  shared: new Set<GuardedTarget>([
+    "shared",
+    "ui/barrel",
+    "ui/shell",
+    "ui/kit",
+    "ui/primitives",
+    "queries",
+    "lib",
+    "@pa/result-view",
+    "@pa/kernel/protocol",
+    "@pa/server/console-protocol",
+  ]),
   features: new Set<GuardedTarget>([
     "features",
+    "shared",
     "ui/barrel",
     "ui/shell",
     "ui/kit",
@@ -126,6 +142,7 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
   routes: new Set<GuardedTarget>([
     "routes",
     "features",
+    "shared",
     "ui/barrel",
     "ui/shell",
     "ui/kit",
@@ -166,18 +183,53 @@ const ALLOWED_TARGETS: Record<WebLayer, ReadonlySet<GuardedTarget>> = {
   "route-tree": new Set<GuardedTarget>(["routes", "routes/protocol"]),
 };
 
-const STRICT_UI_LAYERS = new Set<WebLayer>(["features", "routes", "ui/kit", "ui/shell"]);
+/** Web layers that run on the server; every other layer is loaded by the browser. */
+const SERVER_LAYERS = new Set<WebLayer>(["functions", "routes/protocol", "server-entry"]);
+const PRODUCT_LAYERS = new Set<WebLayer>(["shared", "features", "routes"]);
+const STRICT_UI_LAYERS = new Set<WebLayer>([...PRODUCT_LAYERS, "ui/kit", "ui/shell"]);
 /** Where a result card is drawn outside the console: its controls are the card's own popups. */
 const CARD_SURFACE = "card surface";
 const RESULT_VIEW = "packages/result-view/src/";
 /** The one file of the card package that may draw a native search box, as `SearchField`. */
 const CARD_CONTROL_KIT = `${RESULT_VIEW}components/control_kit.tsx`;
-/** Native inputs the design system replaces wherever product screens and cards are written. */
-const DESIGN_SYSTEM_INPUTS: Record<string, { console: string; card: string }> = {
+/**
+ * Native inputs the design system replaces. `composed` ones may still be drawn by the shared
+ * controls of `ui/kit`, `ui/shell` and the card's control kit; the others only by a primitive.
+ */
+const DESIGN_SYSTEM_INPUTS: Record<string, { console: string; card: string; composed?: true }> = {
   month: { console: "MonthPicker primitive", card: "the card's clock control" },
-  checkbox: { console: 'Checkbox primitive from "#/ui"', card: "CheckRow from control_kit" },
-  search: { console: 'Input primitive from "#/ui"', card: "SearchField from control_kit" },
+  date: { console: "MonthPicker primitive", card: "the card's clock control" },
+  radio: { console: 'Radio primitive from "#/ui"', card: "CheckRow from control_kit" },
+  checkbox: {
+    console: 'Checkbox primitive from "#/ui"',
+    card: "CheckRow from control_kit",
+    composed: true,
+  },
+  search: {
+    console: 'Input primitive from "#/ui"',
+    card: "SearchField from control_kit",
+    composed: true,
+  },
 };
+/** Native elements the design system replaces, with what to use instead. */
+const DESIGN_SYSTEM_ELEMENTS: Record<string, { console: string; card: string }> = {
+  select: { console: 'Select primitive from "#/ui"', card: "a CardPopup control" },
+  details: {
+    console: "Sheet, Dialog, or disclosure primitive",
+    card: "a disclosure button",
+  },
+  textarea: { console: 'Textarea primitive from "#/ui"', card: "a CardPopup control" },
+};
+/** JSX props that carry a color, as CSS or as an SVG presentation attribute. */
+const COLOR_PROPS = new Set([
+  "className",
+  "style",
+  "fill",
+  "stroke",
+  "stopColor",
+  "floodColor",
+  "lightingColor",
+]);
 
 type Violation = {
   file: string;
@@ -212,6 +264,12 @@ function stripSpecifierQuery(specifier: string): string {
         ? queryIdx
         : hashIdx;
   return cut >= 0 ? specifier.slice(0, cut) : specifier;
+}
+
+/** The feature a path under `web/src/features/` belongs to; null outside it. */
+function featureOf(repoRelPath: string): string | null {
+  const [root, src, layer, feature = ""] = repoRelPath.split("/");
+  return root === "web" && src === "src" && layer === "features" ? feature : null;
 }
 
 function classifyWebPath(repoRelPath: string): WebLayer | null {
@@ -249,6 +307,9 @@ function classifyWebPath(repoRelPath: string): WebLayer | null {
   }
   if (repoRelPath.startsWith("web/src/queries/") || repoRelPath === "web/src/queries") {
     return "queries";
+  }
+  if (repoRelPath.startsWith("web/src/shared/") || repoRelPath === "web/src/shared") {
+    return "shared";
   }
   if (repoRelPath.startsWith("web/src/features/") || repoRelPath === "web/src/features") {
     return "features";
@@ -308,55 +369,44 @@ function staticStringValue(node: t.Node | null | undefined): string | null {
   return null;
 }
 
-function isNavigatorObject(node: t.Expression | t.V8IntrinsicIdentifier | t.Super): boolean {
-  if (node.type === "Identifier") return node.name === "navigator";
+/** The name a member expression or an object pattern reads; null when only the runtime knows it. */
+function memberName(node: { computed: boolean }, key: t.Node): string | null {
+  if (!node.computed && key.type === "Identifier") return key.name;
+  return staticStringValue(key);
+}
+
+/** Whether `node` is the global `name`, read bare or off `window`, `self` or `globalThis`. */
+function readsGlobal(node: t.Node | null | undefined, name: string): boolean {
+  if (!node) return false;
+  if (node.type === "Identifier") return node.name === name;
+  if (node.type === "TSAsExpression" || node.type === "TSNonNullExpression") {
+    return readsGlobal(node.expression, name);
+  }
   return (
     (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") &&
-    !node.computed &&
-    node.property.type === "Identifier" &&
-    node.property.name === "navigator"
+    memberName(node, node.property) === name
   );
 }
 
-function isClipboardProperty(node: t.MemberExpression | t.OptionalMemberExpression): boolean {
-  return node.computed
-    ? node.property.type === "StringLiteral" && node.property.value === "clipboard"
-    : node.property.type === "Identifier" && node.property.name === "clipboard";
-}
-
-function isCryptoObject(node: t.Expression | t.V8IntrinsicIdentifier): boolean {
-  if (node.type === "Identifier") return node.name === "crypto";
-  if (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") {
-    if (!node.computed && node.property.type === "Identifier" && node.property.name === "crypto") {
-      return true;
-    }
-    if (
-      node.computed &&
-      node.property.type === "StringLiteral" &&
-      node.property.value === "crypto"
-    ) {
-      return true;
-    }
+/** The line where `pattern` takes `member` out of the global `object`, at any depth; or null. */
+function destructuredLine(
+  pattern: t.Node,
+  fromObject: boolean,
+  object: string,
+  member: string,
+): number | null {
+  if (pattern.type === "AssignmentPattern") {
+    return destructuredLine(pattern.left, fromObject, object, member);
   }
-  return false;
-}
-
-function isRandomUuidProperty(node: t.MemberExpression | t.OptionalMemberExpression): boolean {
-  if (
-    !node.computed &&
-    node.property.type === "Identifier" &&
-    node.property.name === "randomUUID"
-  ) {
-    return true;
+  if (pattern.type !== "ObjectPattern") return null;
+  for (const property of pattern.properties) {
+    if (property.type !== "ObjectProperty") continue;
+    const name = memberName(property, property.key);
+    if (fromObject && name === member) return property.loc?.start.line ?? 1;
+    const line = destructuredLine(property.value, name === object, object, member);
+    if (line !== null) return line;
   }
-  if (
-    node.computed &&
-    node.property.type === "StringLiteral" &&
-    node.property.value === "randomUUID"
-  ) {
-    return true;
-  }
-  return false;
+  return null;
 }
 
 function collectHexLiteralsInAttr(
@@ -440,7 +490,7 @@ function resolveLocalPath(fromFile: string, rawSpecifier: string): string | null
     const clean = stripSpecifierQuery(rawSpecifier.slice(2));
     return posix.normalize(`web/src/${clean}`);
   }
-  if (rawSpecifier.startsWith("./") || rawSpecifier.startsWith("../")) {
+  if (/^\.\.?(?:\/|$)/.test(rawSpecifier)) {
     const clean = stripSpecifierQuery(rawSpecifier);
     return posix.normalize(posix.join(posix.dirname(fromFile), clean));
   }
@@ -453,11 +503,11 @@ function resolveToExistingSourceFile(
 ): string | null {
   if (knownFiles.has(candidateRepoPath)) return candidateRepoPath;
   const candidates = [
-    candidateRepoPath.replace(/\.js$/, ".ts"),
-    `${candidateRepoPath}.ts`,
-    `${candidateRepoPath}.tsx`,
-    `${candidateRepoPath}/index.ts`,
-    `${candidateRepoPath}/index.tsx`,
+    // TypeScript lets an import name the emitted file.
+    candidateRepoPath.replace(/\.([cm]?)js(x?)$/, ".$1ts$2"),
+    ...["", "/index"].flatMap((base) =>
+      SOURCE_EXTENSIONS.map((extension) => `${candidateRepoPath}${base}.${extension}`),
+    ),
   ];
   for (const candidate of candidates) {
     if (knownFiles.has(candidate)) return candidate;
@@ -476,7 +526,11 @@ function analyzeFile(file: string, code: string): ParsedFile {
   const cardSurface = isBrowserPkg || webLayer === "widgets";
   const controlScope = strictUi ? webLayer : cardSurface ? CARD_SURFACE : null;
   /** Product screens and cards: every input and clipboard write goes through a shared primitive. */
-  const productSurface = webLayer === "features" || webLayer === "routes" || cardSurface;
+  const productSurface = (webLayer !== null && PRODUCT_LAYERS.has(webLayer)) || cardSurface;
+  const browserCode = isBrowserPkg || (webLayer !== null && !SERVER_LAYERS.has(webLayer));
+  const closedProtocol = CLOSED_PROTOCOLS.some(({ dir, entry }) =>
+    isProtocolFile(file, dir, entry),
+  );
 
   if (isWeb && !webLayer) {
     violations.push({
@@ -524,13 +578,13 @@ function analyzeFile(file: string, code: string): ParsedFile {
       });
     }
 
-    // Rule 7: Zero node:* or bun:* imports in packages/result-view/src/
-    if (isBrowserPkg && isRuntimeBuiltinSpecifier(specifier)) {
+    // Rule 7: Zero node:* or bun:* imports in code the browser loads
+    if (browserCode && isRuntimeBuiltinSpecifier(specifier)) {
       violations.push({
         file,
         line,
         rule: "no-runtime-builtin-in-browser-package",
-        message: `Browser-safe package cannot import runtime builtin "${specifier}"`,
+        message: `Code the browser loads cannot import runtime builtin "${specifier}"`,
       });
     }
 
@@ -586,6 +640,17 @@ function analyzeFile(file: string, code: string): ParsedFile {
             message: `Layer "${webLayer}" cannot import "${targetLayer}" via "${specifier}"`,
           });
         }
+        // Rule 10: Features know nothing of each other; what two of them need lives in web/src/shared/
+        const feature = featureOf(file);
+        const target = featureOf(localPath);
+        if (feature !== null && target !== null && feature !== target) {
+          violations.push({
+            file,
+            line,
+            rule: "no-cross-feature-import",
+            message: `Feature "${feature}" cannot import feature "${target}" via "${specifier}"; move what both need to web/src/shared/`,
+          });
+        }
       }
       return;
     }
@@ -604,6 +669,46 @@ function analyzeFile(file: string, code: string): ParsedFile {
           });
         }
       }
+    }
+  };
+
+  const guardedReads = [
+    // Rule 4: Zero crypto.randomUUID in browser code except web/src/lib/uuid.ts
+    {
+      applies: (isWeb || isBrowserPkg) && file !== "web/src/lib/uuid.ts",
+      object: "crypto",
+      member: "randomUUID",
+      rule: "no-crypto-random-uuid",
+      message: `Direct crypto.randomUUID() is forbidden in browser code; use randomUuid() from "#/lib/uuid"`,
+    },
+    // Rule 9: Zero bare navigator.clipboard on product screens and cards
+    {
+      applies: productSurface,
+      object: "navigator",
+      member: "clipboard",
+      rule: "no-bare-clipboard",
+      message: `Bare navigator.clipboard is forbidden in "${controlScope}"; use ${isBrowserPkg ? "the host's copyText capability" : 'copyText() from "#/lib/clipboard"'}`,
+    },
+  ];
+
+  // Rule 11: Every import of the guarded sources names its target, so that the rules above see it
+  const recordCall = (target: t.Node | undefined, line: number): void => {
+    const value = staticStringValue(target);
+    if (value !== null) recordSpecifier(value, line);
+    else if (browserCode || closedProtocol) {
+      violations.push({
+        file,
+        line,
+        rule: "no-opaque-import",
+        message: "import() and require() take a string literal, so that the target can be checked",
+      });
+    }
+  };
+  const reportDestructuring = (pattern: t.Node, source: t.Node | null | undefined): void => {
+    for (const { applies, object, member, ...violation } of guardedReads) {
+      if (!applies) continue;
+      const line = destructuredLine(pattern, readsGlobal(source, object), object, member);
+      if (line !== null) violations.push({ file, line, ...violation });
     }
   };
 
@@ -639,76 +744,82 @@ function analyzeFile(file: string, code: string): ParsedFile {
     TSImportType({ node }: NodePath<t.TSImportType>) {
       recordSpecifier(node.argument.value, node.loc?.start.line ?? 1, true);
     },
-    CallExpression(path: NodePath<t.CallExpression>) {
-      const { callee, arguments: args } = path.node;
-      if (callee.type === "Import") {
-        const value = staticStringValue(args[0]);
-        if (value) recordSpecifier(value, path.node.loc?.start.line ?? 1);
-      } else if (callee.type === "Identifier" && callee.name === "require") {
-        const value = staticStringValue(args[0]);
-        if (value) recordSpecifier(value, path.node.loc?.start.line ?? 1);
+    TSExternalModuleReference({ node }: NodePath<t.TSExternalModuleReference>) {
+      const line = node.loc?.start.line ?? 1;
+      recordSpecifier(node.expression.value, line);
+      if (browserCode || closedProtocol) {
+        violations.push({
+          file,
+          line,
+          rule: "no-opaque-import",
+          message: `"import … = require()" is CommonJS; use an import declaration`,
+        });
       }
+    },
+    CallExpression({ node }: NodePath<t.CallExpression>) {
+      const { callee, arguments: args } = node;
+      const line = node.loc?.start.line ?? 1;
+      if (callee.type === "Import") recordCall(args[0], line);
+      else if (callee.type === "Identifier" && callee.name === "require") recordCall(args[0], line);
+    },
+    VariableDeclarator({ node }: NodePath<t.VariableDeclarator>) {
+      reportDestructuring(node.id, node.init);
+    },
+    AssignmentExpression({ node }: NodePath<t.AssignmentExpression>) {
+      reportDestructuring(node.left, node.right);
+    },
+    AssignmentPattern({ node }: NodePath<t.AssignmentPattern>) {
+      reportDestructuring(node.left, node.right);
     },
     JSXOpeningElement(path: NodePath<t.JSXOpeningElement>) {
       if (!controlScope) return;
 
-      // Rule 3: Zero native <select>, <details>, or <input type="month">, in the console and on
-      // every surface a result card is drawn on; product screens and cards also take their
-      // checkboxes and search boxes from the design system
+      // Rule 3: Zero native controls the design system replaces, in the console and on every
+      // surface a result card is drawn on
       if (path.node.name.type === "JSXIdentifier") {
         const tag = path.node.name.name;
         const line = path.node.loc?.start.line ?? 1;
-        if (tag === "select") {
+        const side = cardSurface ? "card" : "console";
+        const element = DESIGN_SYSTEM_ELEMENTS[tag];
+        if (element) {
           violations.push({
             file,
             line,
             rule: "no-native-control",
-            message: `Native <select> is forbidden in "${controlScope}"; use ${cardSurface ? "a CardPopup control" : 'Select primitive from "#/ui/primitives"'}`,
-          });
-        } else if (tag === "details") {
-          violations.push({
-            file,
-            line,
-            rule: "no-native-control",
-            message: `Native <details> is forbidden in "${controlScope}"; use ${cardSurface ? "a disclosure button" : "Sheet, Dialog, or disclosure primitive"}`,
+            message: `Native <${tag}> is forbidden in "${controlScope}"; use ${element[side]}`,
           });
         } else if (tag === "input") {
           for (const attr of path.node.attributes) {
             if (
-              attr.type === "JSXAttribute" &&
-              attr.name.type === "JSXIdentifier" &&
-              attr.name.name === "type"
+              attr.type !== "JSXAttribute" ||
+              attr.name.type !== "JSXIdentifier" ||
+              attr.name.name !== "type"
             ) {
-              const typeVal =
-                attr.value?.type === "StringLiteral"
-                  ? attr.value.value
-                  : attr.value?.type === "JSXExpressionContainer"
-                    ? staticStringValue(attr.value.expression)
-                    : null;
-              const replacement = typeVal ? DESIGN_SYSTEM_INPUTS[typeVal] : undefined;
-              if (
-                replacement &&
-                (typeVal === "month" || (productSurface && file !== CARD_CONTROL_KIT))
-              ) {
-                violations.push({
-                  file,
-                  line: attr.loc?.start.line ?? line,
-                  rule: "no-native-control",
-                  message: `Native <input type="${typeVal}"> is forbidden in "${controlScope}"; use ${cardSurface ? replacement.card : replacement.console}`,
-                });
-              }
+              continue;
             }
+            const type = staticStringValue(
+              attr.value?.type === "JSXExpressionContainer" ? attr.value.expression : attr.value,
+            );
+            const input = type ? DESIGN_SYSTEM_INPUTS[type] : undefined;
+            if (!input || (input.composed && (!productSurface || file === CARD_CONTROL_KIT))) {
+              continue;
+            }
+            violations.push({
+              file,
+              line: attr.loc?.start.line ?? line,
+              rule: "no-native-control",
+              message: `Native <input type="${type}"> is forbidden in "${controlScope}"; use ${input[side]}`,
+            });
           }
         }
       }
 
-      // Rule 5: Zero bare #hex color literals in JSX className or style props
-      if (!strictUi && !isBrowserPkg) return;
+      // Rule 5: Zero bare #hex color literals in JSX className, style or SVG color props
       for (const attr of path.node.attributes) {
         if (
           attr.type === "JSXAttribute" &&
           attr.name.type === "JSXIdentifier" &&
-          (attr.name.name === "className" || attr.name.name === "style")
+          COLOR_PROPS.has(attr.name.name)
         ) {
           collectHexLiteralsInAttr(attr.value, attr.name.name, file, violations);
         }
@@ -718,29 +829,10 @@ function analyzeFile(file: string, code: string): ParsedFile {
       path: NodePath<t.MemberExpression | t.OptionalMemberExpression>,
     ) {
       const { node } = path;
-      const line = node.loc?.start.line ?? 1;
-      // Rule 4: Zero crypto.randomUUID() calls in browser code except web/src/lib/uuid.ts
-      if (
-        (isWeb || isBrowserPkg) &&
-        file !== "web/src/lib/uuid.ts" &&
-        isRandomUuidProperty(node) &&
-        isCryptoObject(node.object)
-      ) {
-        violations.push({
-          file,
-          line,
-          rule: "no-crypto-random-uuid",
-          message: `Direct crypto.randomUUID() is forbidden in browser code; use randomUuid() from "#/lib/uuid"`,
-        });
-      }
-      // Rule 9: Zero bare navigator.clipboard on product screens and cards
-      if (productSurface && isClipboardProperty(node) && isNavigatorObject(node.object)) {
-        violations.push({
-          file,
-          line,
-          rule: "no-bare-clipboard",
-          message: `Bare navigator.clipboard is forbidden in "${controlScope}"; use ${isBrowserPkg ? "the host's copyText capability" : 'copyText() from "#/lib/clipboard"'}`,
-        });
+      for (const { applies, object, member, ...violation } of guardedReads) {
+        if (!applies || memberName(node, node.property) !== member) continue;
+        if (readsGlobal(node.object, object))
+          violations.push({ file, line: node.loc?.start.line ?? 1, ...violation });
       }
     },
   });
@@ -879,6 +971,15 @@ function detectCycles(parsedSources: readonly ParsedFile[]): Violation[] {
   return violations;
 }
 
+/** Every module a bundler would load, tests and declarations aside. */
+function isCheckedSource(name: string): boolean {
+  return (
+    SOURCE_EXTENSIONS.includes(name.slice(name.lastIndexOf(".") + 1)) &&
+    !TEST_FILE_RE.test(name) &&
+    !DECL_FILE_RE.test(name)
+  );
+}
+
 function walkSourceFiles(rootDir: string): string[] {
   const results: string[] = [];
   let entries: string[];
@@ -895,8 +996,7 @@ function walkSourceFiles(rootDir: string): string[] {
       results.push(...walkSourceFiles(abs));
       continue;
     }
-    if (!name.endsWith(".ts") && !name.endsWith(".tsx")) continue;
-    if (TEST_FILE_RE.test(name) || DECL_FILE_RE.test(name)) continue;
+    if (!isCheckedSource(name)) continue;
     const rel = toPosix(relative(REPO_ROOT, abs));
     if (rel === "web/src/routeTree.gen.ts") continue;
     results.push(rel);
@@ -921,11 +1021,16 @@ const CLOSED_PROTOCOLS = [
     packages: ["zod", "@pa/kernel/protocol"],
   },
 ] as const;
+
+function isProtocolFile(file: string, dir: string, entry: string | null): boolean {
+  return file.startsWith(dir) || file === entry;
+}
+
 function protocolViolations(files: readonly ParsedFile[]): Violation[] {
   const known = new Set(files.map((m) => m.file));
   return CLOSED_PROTOCOLS.flatMap(({ rule, dir, entry, packages }) =>
     files
-      .filter((m) => m.file.startsWith(dir) || m.file === entry)
+      .filter((m) => isProtocolFile(m.file, dir, entry))
       .flatMap(({ file, specifiers }) =>
         specifiers.flatMap(({ specifier, line }) => {
           const local = resolveLocalPath(file, specifier);
@@ -1011,6 +1116,10 @@ function assertSelfTest(condition: boolean, label: string): void {
 }
 
 function runSelfTest(): void {
+  const flags = (file: string, code: string, rule: string) =>
+    analyzeFile(file, code).violations.some((v) => v.rule === rule);
+  const clean = (file: string, code: string) => analyzeFile(file, code).violations.length === 0;
+
   // Rule 1: Layer DAG positive & negative
   assertSelfTest(
     analyzeFile(
@@ -1039,6 +1148,7 @@ function runSelfTest(): void {
     "web/src/ui/index.ts",
     "web/src/functions/admin.ts",
     "web/src/queries/admin.ts",
+    "web/src/shared/labels.ts",
     "web/src/features/demo/Page.tsx",
     "web/src/routes/login.tsx",
     "web/src/router.tsx",
@@ -1110,6 +1220,64 @@ function runSelfTest(): void {
       `import { compileGraph } from "@pa/kernel/compiler";`,
     ).violations.some((v) => v.rule === "layer-dag"),
     "lib -> non-protocol @pa/kernel subpath rejected",
+  );
+
+  // Rule 1: the shared layer sits below features and routes, above queries and the design system
+  for (const target of ["#/shared/drift", "#/queries", "#/ui/index", "#/lib/cn", "@pa/result-view"])
+    assertSelfTest(
+      clean("web/src/shared/Panel.tsx", `import { x } from "${target}";`),
+      `shared -> ${target} allowed`,
+    );
+  for (const target of ["#/features/studio", "../features/studio/model", "#/routes/login"])
+    for (const code of [`import { x } from "${target}";`, `import type { X } from "${target}";`])
+      assertSelfTest(
+        flags("web/src/shared/Panel.tsx", code, "layer-dag"),
+        `shared -> ${target} rejected (${code})`,
+      );
+  assertSelfTest(
+    flags("web/src/shared/api.ts", `import { x } from "#/functions/boards";`, "layer-dag"),
+    "shared -> functions rejected",
+  );
+  for (const file of ["web/src/features/demo/Page.tsx", "web/src/routes/login.tsx"])
+    assertSelfTest(
+      clean(file, `import { x } from "#/shared/labels";`),
+      `${file} -> shared allowed`,
+    );
+  for (const file of ["web/src/ui/kit/a.tsx", "web/src/queries/a.ts", "web/src/lib/a.ts"])
+    assertSelfTest(
+      flags(file, `import { x } from "#/shared/labels";`, "layer-dag"),
+      `${file} -> shared rejected`,
+    );
+
+  // Rule 10: Features import each other only through web/src/shared/
+  for (const code of [
+    `import { x } from "#/features/boards";`,
+    `import { x } from "#/features/boards/board_model";`,
+    `import type { X } from "../boards/board_model";`,
+    `export * from "../boards";`,
+    `export const load = () => import("../boards/BoardPage");`,
+    `export const x = require("../boards");`,
+    `export type X = import("../boards").X;`,
+    `import { x } from "..";`,
+  ])
+    assertSelfTest(
+      flags("web/src/features/studio/Page.tsx", code, "no-cross-feature-import"),
+      `cross-feature import rejected: ${code}`,
+    );
+  for (const specifier of [
+    "./chart",
+    "..",
+    "../studio_model",
+    "../../studio/studio_model",
+    "#/features/studio/studio_model",
+  ])
+    assertSelfTest(
+      clean("web/src/features/studio/cards/Page.tsx", `import { x } from "${specifier}";`),
+      `import within one feature allowed: ${specifier}`,
+    );
+  assertSelfTest(
+    clean("web/src/routes/_app/units.tsx", `import { UnitsPage } from "#/features/units";`),
+    "routes -> any feature allowed",
   );
 
   // Rule 2: Direct @base-ui/react imports
@@ -1195,6 +1363,30 @@ function runSelfTest(): void {
     'native <input type="text"> allowed',
   );
 
+  for (const surface of [
+    "web/src/features/demo/Form.tsx",
+    "web/src/shared/Form.tsx",
+    "web/src/ui/kit/Form.tsx",
+    "web/src/ui/shell/Form.tsx",
+    "web/src/widgets/Form.tsx",
+    CARD_CONTROL_KIT,
+  ])
+    for (const control of [
+      `<input type="radio" />`,
+      `<input type="date" />`,
+      `<input type={"radio"} />`,
+      "<textarea />",
+    ])
+      assertSelfTest(
+        flags(surface, `export const A = () => ${control};`, "no-native-control"),
+        `native ${control} rejected (${surface})`,
+      );
+  for (const control of [`<input type="radio" />`, `<input type="date" />`, "<textarea />"])
+    assertSelfTest(
+      clean("web/src/ui/primitives/control.tsx", `export const A = () => ${control};`),
+      `native ${control} allowed inside a primitive`,
+    );
+
   // Rule 4: crypto.randomUUID()
   assertSelfTest(
     analyzeFile(
@@ -1223,6 +1415,28 @@ function runSelfTest(): void {
     "dynamic import of @base-ui/react rejected",
   );
 
+  for (const code of [
+    `export const { randomUUID } = crypto;`,
+    `export const { randomUUID: id } = globalThis.crypto;`,
+    `const { crypto: { randomUUID } } = window;`,
+    `let randomUUID; ({ randomUUID } = crypto);`,
+    `export const id = ({ randomUUID } = crypto) => randomUUID();`,
+    `export const id = crypto["randomUUID"];`,
+  ]) {
+    assertSelfTest(
+      flags("web/src/features/demo/id.ts", code, "no-crypto-random-uuid"),
+      `destructured crypto.randomUUID rejected: ${code}`,
+    );
+    assertSelfTest(clean("web/src/lib/uuid.ts", code), `allowed in lib/uuid.ts: ${code}`);
+  }
+  assertSelfTest(
+    clean(
+      "web/src/features/demo/id.ts",
+      `const { subtle } = crypto; export const { randomUUID } = helpers;`,
+    ),
+    "other members of crypto, and other objects, allowed",
+  );
+
   // Rule 9: Bare navigator.clipboard
   for (const surface of [
     "web/src/features/demo/Copy.tsx",
@@ -1233,6 +1447,10 @@ function runSelfTest(): void {
       `export const copy = (t: string) => navigator.clipboard.writeText(t);`,
       `export const copy = (t: string) => window.navigator?.clipboard?.writeText(t);`,
       `export const clipboard = navigator["clipboard"];`,
+      `const { clipboard } = navigator;`,
+      `const { clipboard: board } = window.navigator;`,
+      `const { navigator: { clipboard } } = window;`,
+      `export const copy = ({ clipboard } = navigator) => clipboard;`,
     ])
       assertSelfTest(
         analyzeFile(surface, code).violations.some((v) => v.rule === "no-bare-clipboard"),
@@ -1251,6 +1469,13 @@ function runSelfTest(): void {
       `import { copyText } from "#/lib/clipboard";\nexport const copy = (t: string) => copyText(t);`,
     ).violations.length === 0,
     "copyText() from lib/clipboard allowed",
+  );
+  assertSelfTest(
+    clean(
+      "web/src/features/demo/Copy.tsx",
+      `const { userAgent } = navigator; export const { clipboard } = props;`,
+    ),
+    "other members of navigator, and other objects, allowed",
   );
 
   // Rule 5: Bare #hex in JSX className/style
@@ -1276,6 +1501,34 @@ function runSelfTest(): void {
     "hex in comment/type ignored and token classes allowed",
   );
 
+  for (const surface of [
+    "web/src/widgets/Chart.tsx",
+    "web/src/shared/Chart.tsx",
+    "web/src/features/demo/Chart.tsx",
+    "packages/result-view/src/components/Chart.tsx",
+  ]) {
+    for (const prop of ["className", "fill", "stroke", "stopColor"])
+      assertSelfTest(
+        flags(surface, `export const B = () => <stop ${prop}="#12ab34" />;`, "no-bare-hex-color"),
+        `bare hex in ${prop} rejected (${surface})`,
+      );
+    assertSelfTest(
+      flags(
+        surface,
+        `export const B = (p: { on: boolean }) => <path fill={p.on ? "#fff" : "none"} />;`,
+        "no-bare-hex-color",
+      ),
+      `bare hex in a fill expression rejected (${surface})`,
+    );
+    assertSelfTest(
+      clean(
+        surface,
+        `export const B = () => <path fill="url(#fade)" id="#abc" stroke="currentColor" />;`,
+      ),
+      `paint server references and tokens allowed (${surface})`,
+    );
+  }
+
   // Rule 6: Relative server/ imports
   assertSelfTest(
     analyzeFile(
@@ -1300,6 +1553,86 @@ function runSelfTest(): void {
     ).violations.some((v) => v.rule === "no-runtime-builtin-in-browser-package"),
     "bun:* in packages/result-view rejected",
   );
+
+  for (const file of [
+    "web/src/lib/a.ts",
+    "web/src/shared/a.ts",
+    "web/src/ui/index.ts",
+    "web/src/ui/primitives/a.tsx",
+    "web/src/ui/kit/a.tsx",
+    "web/src/ui/shell/a.tsx",
+    "web/src/queries/a.ts",
+    "web/src/features/demo/a.ts",
+    "web/src/routes/login.tsx",
+    "web/src/widgets/a.tsx",
+    "web/src/router.tsx",
+  ])
+    for (const builtin of ["node:crypto", "fs/promises", "bun:sqlite", "bun"])
+      assertSelfTest(
+        flags(file, `import "${builtin}";`, "no-runtime-builtin-in-browser-package"),
+        `${builtin} rejected in ${file}`,
+      );
+  for (const file of [
+    "web/src/functions/a.ts",
+    "web/src/routes/mcp.ts",
+    "web/src/server.ts",
+    "web/src/start.ts",
+  ])
+    assertSelfTest(clean(file, `import "node:crypto";`), `node:crypto allowed in ${file}`);
+
+  // Rule 11: Imports whose target cannot be read
+  const opaque = [
+    "export const load = (name: string) => import(name);",
+    'export const load = (name: string) => import("./" + name);',
+    "export const load = (name: string) => require(name);",
+    'import fs = require("fs");',
+  ];
+  for (const file of [
+    "packages/kernel/src/protocol.ts",
+    "packages/kernel/src/protocol/a.ts",
+    "server/src/protocol/a.ts",
+    "packages/result-view/src/a.ts",
+    "web/src/lib/a.ts",
+    "web/src/shared/a.ts",
+    "web/src/features/demo/a.ts",
+    "web/src/widgets/a.ts",
+  ])
+    for (const code of opaque)
+      assertSelfTest(flags(file, code, "no-opaque-import"), `${file} rejects ${code}`);
+  for (const code of opaque)
+    for (const file of ["packages/kernel/src/engine/a.ts", "web/src/functions/a.ts"])
+      assertSelfTest(clean(file, code), `${file} accepts ${code}`);
+  assertSelfTest(
+    clean("web/src/features/demo/a.ts", "export const load = () => import(`./chart`);"),
+    "import() of a literal allowed",
+  );
+  assertSelfTest(
+    flags("web/src/functions/a.ts", 'import x = require("../features/demo");', "layer-dag"),
+    "import = require() is held to the layer DAG",
+  );
+
+  // Every module format is scanned; tests and declarations are not
+  for (const extension of SOURCE_EXTENSIONS)
+    assertSelfTest(
+      isCheckedSource(`module.${extension}`) && !isCheckedSource(`module.test.${extension}`),
+      `*.${extension} scanned, its tests skipped`,
+    );
+  for (const name of ["types.d.ts", "types.d.mts", "types.d.cts", "app.css", "data.json", "README"])
+    assertSelfTest(!isCheckedSource(name), `${name} skipped`);
+  for (const [specifier, target] of [
+    ["./b.js", "web/src/lib/b.ts"],
+    ["./b.mjs", "web/src/lib/b.mts"],
+    ["./b.jsx", "web/src/lib/b.tsx"],
+    ["./b", "web/src/lib/b.cjs"],
+    ["./b", "web/src/lib/b/index.mjs"],
+  ] as const)
+    assertSelfTest(
+      resolveToExistingSourceFile(
+        resolveLocalPath("web/src/lib/a.ts", specifier)!,
+        new Set([target]),
+      ) === target,
+      `"${specifier}" resolves to ${target}`,
+    );
 
   // Every frontend rule also holds inside packages/result-view/src/
   const cardFile = (code: string) =>

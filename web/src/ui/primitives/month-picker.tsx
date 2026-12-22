@@ -2,6 +2,7 @@ import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import type * as React from "react";
 import { useEffect, useState } from "react";
 import { cn } from "#/lib/cn";
+import { Button } from "#/ui/primitives/button";
 import { Dialog, DialogPopup } from "#/ui/primitives/dialog";
 import { Field, FieldLabel } from "#/ui/primitives/field";
 import { Input } from "#/ui/primitives/input";
@@ -126,7 +127,6 @@ function MonthInput({
       <FieldLabel>{label}</FieldLabel>
       <Input
         aria-invalid={draft.length > 0 && !isYearMonth(draft) ? true : undefined}
-        inputMode="numeric"
         onBlur={() => setDraft(value)}
         onChange={(event) => commit(event.target.value)}
         placeholder="2026-08"
@@ -136,6 +136,7 @@ function MonthInput({
   );
 }
 
+/** Picks one month. `current` marks the month shown by default; an empty value stands for it. */
 export function MonthPickerDialog({
   open,
   onOpenChange,
@@ -152,11 +153,12 @@ export function MonthPickerDialog({
   current?: string;
 }): React.ReactElement {
   const selected = parseYearMonth(value);
-  const selectedYear = selected?.year;
-  const [year, setYear] = useState(selectedYear ?? new Date().getFullYear());
+  const defaultMonth = parseYearMonth(current);
+  const shownYear = (selected ?? defaultMonth)?.year ?? new Date().getFullYear();
+  const [year, setYear] = useState(shownYear);
   useEffect(() => {
-    if (open && selectedYear !== undefined) setYear(selectedYear);
-  }, [open, selectedYear]);
+    if (open) setYear(shownYear);
+  }, [open, shownYear]);
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogPopup aria-label={label} className="max-w-[640px] p-4" showCloseButton={false}>
@@ -165,7 +167,7 @@ export function MonthPickerDialog({
         </div>
         <div className="flex justify-center">
           <MonthGrid
-            current={parseYearMonth(current)}
+            current={defaultMonth}
             onSelect={(month) => {
               onValueChange(formatYearMonth({ year, month }));
               onOpenChange(false);
@@ -175,6 +177,20 @@ export function MonthPickerDialog({
             year={year}
           />
         </div>
+        {value ? (
+          <div className="mt-4 flex justify-center">
+            <Button
+              onClick={() => {
+                onValueChange("");
+                onOpenChange(false);
+              }}
+              size="xs"
+              variant="tertiary"
+            >
+              恢复默认时点
+            </Button>
+          </div>
+        ) : null}
       </DialogPopup>
     </Dialog>
   );

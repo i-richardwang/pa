@@ -27,6 +27,7 @@ import {
   inspectRecordsInput,
   rerunCardInput,
   saveArtifactInput,
+  upgradeTarget,
 } from "@pa/server/kernel";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
@@ -270,16 +271,16 @@ export const compareArtifactDriftFn = createServerFn({ method: "POST" })
   .validator(validate(byId))
   .handler(async ({ data }) => {
     const { runtime, principal, envelope } = await access();
-    const { comparison, diff } = await runtime.kernel.queries.compareArtifactDrift(
+    const { comparison, diff, drift } = await runtime.kernel.queries.compareArtifactDrift(
       principal,
       data.id,
       envelope,
     );
-    return wire({ comparison, ...(diff && { diff }) });
+    return wire({ comparison, drift, ...(diff && { diff }) });
   });
 export const upgradeArtifactFn = createServerFn({ method: "POST" })
-  .validator(validate(byId))
+  .validator(validate(byId.extend({ target: upgradeTarget })))
   .handler(async ({ data }) => {
     const { runtime, principal, envelope } = await access();
-    return runtime.kernel.queries.upgradeArtifact(principal, data.id, envelope);
+    return runtime.kernel.queries.upgradeArtifact(principal, data.id, data.target, envelope);
   });

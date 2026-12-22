@@ -2,7 +2,7 @@ import { TIME_GRAIN_LABELS } from "#/lib/governance";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { ROLE_LABELS } from "#/features/auth";
+import { PRIVACY_TIER_LABELS, ROLE_LABELS } from "#/shared/labels";
 import { errorText } from "#/lib/errors";
 import { governanceQueryOptions, workspaceQueryOptions } from "#/queries";
 import {
@@ -104,8 +104,8 @@ export function GovernancePanel(): ReactElement {
                 <TableHead>数据源</TableHead>
                 <TableHead>隐私层级</TableHead>
                 <TableHead>时间粒度</TableHead>
-                <TableHead>匿名阈值</TableHead>
-                <TableHead>安全切片</TableHead>
+                <TableHead>最小样本量</TableHead>
+                <TableHead>可用的分组维度</TableHead>
                 <TableHead>敏感域</TableHead>
                 <TableHead className="text-right">水位</TableHead>
               </TableRow>
@@ -122,13 +122,7 @@ export function GovernancePanel(): ReactElement {
                       </div>
                     </TableCell>
                     <TableCell>
-                      {source ? (
-                        <Badge>
-                          {source.privacy_tier === "strict_anonymous" ? "强匿名" : "标准"}
-                        </Badge>
-                      ) : (
-                        "—"
-                      )}
+                      {source ? <Badge>{PRIVACY_TIER_LABELS[source.privacy_tier]}</Badge> : "—"}
                     </TableCell>
                     <TableCell className="text-secondary">
                       {TIME_GRAIN_LABELS[source?.time_grain ?? ""] ?? "—"}

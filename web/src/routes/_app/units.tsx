@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { type ReactElement, useMemo } from "react";
+import { type ReactElement, useCallback, useMemo } from "react";
 import { isUnitsTab, type UnitsNavigation, UnitsPage, type UnitsTab } from "#/features/units";
 import {
   artifactsQueryOptions,
@@ -68,14 +68,12 @@ function UnitsRoute(): ReactElement {
     }),
     [navigate],
   );
+  const openTab = useCallback(
+    (next: UnitsTab) =>
+      void navigate({ to: "/units", search: next === "certified" ? {} : { tab: next } }),
+    [navigate],
+  );
   return (
-    <UnitsPage
-      term={term}
-      navigation={navigation}
-      onTabChange={(next) =>
-        void navigate({ to: "/units", search: next === "certified" ? {} : { tab: next } })
-      }
-      tab={tab ?? "certified"}
-    />
+    <UnitsPage term={term} navigation={navigation} onTabChange={openTab} tab={tab ?? "certified"} />
   );
 }

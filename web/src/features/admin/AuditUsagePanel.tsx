@@ -41,7 +41,6 @@ import { formatAdminDateTime } from "./users_guard";
 
 type AuditFilters = {
   action?: string;
-  pii_only?: boolean;
   user_id?: string;
   outcome?: "ok" | "error";
   offset: number;
@@ -88,9 +87,9 @@ export function AuditUsagePanel(): ReactElement {
     }
   }
   const error = errorText(overview.error);
-  const hasFilters = Boolean(
-    filters.action || filters.user_id || filters.outcome || filters.pii_only,
-  );
+  const hasFilters = Boolean(filters.action || filters.user_id || filters.outcome);
+  // Reading named records can be filtered for even when nobody did, to confirm exactly that.
+  const actions = new Set(["inspect_records", ...(data?.by_action ?? []).map((row) => row.action)]);
 
   function update(patch: Partial<AuditFilters>): void {
     setFilters((current) => ({ ...current, ...patch, offset: 0 }));
@@ -127,23 +126,15 @@ export function AuditUsagePanel(): ReactElement {
             />
             <ListControlCategory
               aria-label="按动作筛选"
-              onValueChange={(next) =>
-                update({
-                  action: next === ALL_VALUE || next === "inspect_records" ? undefined : next,
-                  pii_only: next === "inspect_records",
-                })
-              }
+              onValueChange={(next) => update({ action: next === ALL_VALUE ? undefined : next })}
               options={[
                 { value: ALL_VALUE, label: "全部动作" },
-                { value: "inspect_records", label: "仅实名下钻" },
-                ...(data?.by_action ?? [])
-                  .filter((row) => row.action !== "inspect_records")
-                  .map((row) => ({
-                    value: row.action,
-                    label: auditActionLabel(row.action),
-                  })),
+                ...[...actions].map((action) => ({
+                  value: action,
+                  label: auditActionLabel(action),
+                })),
               ]}
-              value={filters.pii_only ? "inspect_records" : (filters.action ?? ALL_VALUE)}
+              value={filters.action ?? ALL_VALUE}
             />
             {hasFilters ? (
               <Button onClick={() => setFilters(EMPTY_FILTERS)} size="xs" variant="tertiary">
@@ -179,12 +170,13 @@ export function AuditUsagePanel(): ReactElement {
           <AuditKpiStrip overview={data.overview} />
           <div className="grid gap-5 lg:grid-cols-2">
             <AuditDistribution
-              onOpen={(action) => update({ action, pii_only: false })}
+              onOpen={(action) => update({ action })}
               rows={data.by_action.map((row) => ({
                 ...row,
                 id: row.action,
                 label: auditActionLabel(row.action),
               }))}
+              selected={filters.action}
               title="动作分布"
             />
             <AuditDistribution
@@ -200,6 +192,7 @@ export function AuditUsagePanel(): ReactElement {
                 id: row.user_id,
                 label: row.user_name ?? row.user_email ?? "已注销用户",
               }))}
+              selected={filters.user_id}
               title="成员排行"
             />
           </div>
@@ -242,9 +235,11 @@ function AuditKpiStrip({ overview }: { overview: KernelAuditOverview["overview"]
 function AuditDistribution({
   title,
   rows,
+  selected,
   onOpen,
 }: {
   title: string;
+  selected: string | undefined;
   rows: (AuditCounts & { id: string; label: string })[];
   onOpen: (id: string) => void;
 }): ReactElement {
@@ -271,7 +266,8 @@ function AuditDistribution({
               <TableRow key={row.id}>
                 <TableCell className="max-w-48">
                   <Button
-                    className="h-auto max-w-full truncate px-0 py-0 text-left"
+                    aria-pressed={row.id === selected}
+                    className="h-auto max-w-full truncate px-0 py-0 text-left aria-pressed:font-medium"
                     onClick={() => onOpen(row.id)}
                     size="xs"
                     variant="tertiary"

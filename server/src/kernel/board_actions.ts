@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
-import type { TileLayout } from "../protocol/boards.ts";
-import type { boardUpdateInput, KernelBoardService } from "./boards.ts";
+import { TILE_ROWS } from "../protocol/boards.ts";
+import type { KernelBoardService, NewTile } from "./boards.ts";
 import { kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
 import type { KernelService } from "./service.ts";
@@ -34,19 +34,6 @@ export const boardInput = z
     message: "add_tile 须指定至少一个瓦片",
   });
 
-function layoutFor(existing: { layout: TileLayout }[], input: z.infer<typeof tile>): TileLayout {
-  const w = widths[input.width ?? (input.markdown ? "full" : "1/2")],
-    h = input.markdown ? 2 : 6;
-  const y = Math.max(0, ...existing.map((t) => t.layout.y));
-  const x = Math.max(
-    0,
-    ...existing.filter((t) => t.layout.y + t.layout.h > y).map((t) => t.layout.x + t.layout.w),
-  );
-  return x + w <= 12
-    ? { x, y, w, h }
-    : { x: 0, y: Math.max(...existing.map((t) => t.layout.y + t.layout.h)), w, h };
-}
-
 export async function manageBoard(
   kernel: KernelService,
   p: Principal,
@@ -66,12 +53,7 @@ export async function manageBoard(
     if (board && board.owner !== "self") throw kernelErrors.forbidden("只有看板所有者可以添加瓦片");
     const preset = board?.preset ?? input.preset ?? "dashboard",
       visibility = board?.visibility ?? input.visibility ?? "private";
-    const tiles: z.infer<typeof boardUpdateInput>["tiles"] = board
-      ? boards.existingTiles(board.id, p)
-      : [];
     const additions = input.tiles ?? [];
-    if (tiles.length + additions.length > 100)
-      throw kernelErrors.validation("看板最多容纳 100 个瓦片");
     const saves = new Map<string, () => string>();
     for (const t of additions) {
       if (t.run_id)
@@ -80,17 +62,18 @@ export async function manageBoard(
         boards.checkArtifact(await kernel.views.getArtifact(p, t.view_id), visibility, preset);
     }
     const target = kernel.work.atomic(() => {
-      for (const t of additions) {
-        const layout = layoutFor(tiles, t);
-        if (t.markdown) tiles.push({ kind: "markdown", layout, markdown_text: t.markdown });
-        else {
-          const artifact_id = t.view_id ?? saves.get(t.run_id!)!();
-          tiles.push({ kind: "artifact", layout, artifact_id });
-        }
-      }
-      return board
-        ? boards.updateRecord(p, board.id, { tiles, revision: board.revision })
-        : boards.createRecord(p, { title, description, preset, visibility, tiles });
+      const tiles = additions.map((t): NewTile => {
+        const w = widths[t.width ?? (t.markdown ? "full" : "1/2")];
+        if (t.markdown)
+          return {
+            kind: "markdown",
+            markdown_text: t.markdown,
+            size: { w, h: TILE_ROWS.compact },
+          };
+        const artifact_id = t.view_id ?? saves.get(t.run_id!)!();
+        return { kind: "artifact", artifact_id, size: { w, h: TILE_ROWS.standard } };
+      });
+      return boards.addTiles(p, board ?? { title: title!, description, preset, visibility }, tiles);
     });
     return { value: await boards.get(p, target), audit: { target_id: target } };
   });

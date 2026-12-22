@@ -6,9 +6,11 @@ import { KeyRoundIcon, PlusIcon, ShieldIcon, UserCheckIcon, UserXIcon } from "lu
 import { type ReactElement, useEffect, useMemo, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { usersQueryOptions } from "#/queries";
+import { ROLE_LABELS } from "#/shared/labels";
 import {
   Alert,
   AlertTitle,
+  Avatar,
   Badge,
   EmptyPanel,
   HeaderTextAction,
@@ -18,7 +20,6 @@ import {
   ListSegmentGroup,
   MenuItem,
   PopupSection,
-  RowBadge,
   RowMenu,
   SortableHead,
   type SortState,
@@ -41,14 +42,12 @@ import {
   type RoleFilterValue,
   SELF_BAN_HINT,
   summarizeUserOrgScope,
-  USER_ROLE_LABELS,
 } from "./users_guard";
 import {
   buildDepartmentNameMap,
   buildUsersQueryParams,
   DEFAULT_USER_SORT,
   nextUserSort,
-  USERS_PAGE_SIZE,
   USERS_SEARCH_DEBOUNCE_MS,
   type UserSortKey,
   userInitial,
@@ -91,7 +90,6 @@ export function UsersPanel({
         roleFilter,
         sort,
         page,
-        pageSize: USERS_PAGE_SIZE,
       }),
     [debouncedSearch, roleFilter, sort, page],
   );
@@ -215,7 +213,7 @@ export function UsersPanel({
                   <TableRow key={user.id}>
                     <TableCell>
                       <div className="flex items-center gap-2.5">
-                        <RowBadge>{userInitial(user)}</RowBadge>
+                        <Avatar aria-hidden="true">{userInitial(user)}</Avatar>
                         <div className="flex min-w-0 items-center gap-1.5">
                           <span className="max-w-44 truncate font-book text-primary">
                             {user.name}
@@ -227,7 +225,7 @@ export function UsersPanel({
                     <TableCell className="max-w-56 truncate text-secondary">{user.email}</TableCell>
                     <TableCell>
                       <Badge variant={user.role === "admin" ? "success" : "neutral"}>
-                        {USER_ROLE_LABELS[user.role]}
+                        {ROLE_LABELS[user.role]}
                       </Badge>
                     </TableCell>
                     <TableCell className="max-w-60 whitespace-normal">

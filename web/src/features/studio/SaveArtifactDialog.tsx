@@ -5,6 +5,13 @@ import { type FormEvent, type ReactElement, useId, useState } from "react";
 import { errorText } from "#/lib/errors";
 import { useSaveArtifactMutation } from "#/queries";
 import {
+  applySaveIntent,
+  defaultPinForm,
+  PIN_LABELS,
+  type PinForm,
+  saveArtifactInput,
+} from "#/shared/saved_view";
+import {
   Alert,
   AlertTitle,
   Badge,
@@ -27,13 +34,6 @@ import {
   Textarea,
   toastManager,
 } from "#/ui/index";
-import {
-  applySaveIntent,
-  defaultPinForm,
-  PIN_LABELS,
-  type PinForm,
-  saveArtifactInput,
-} from "./studio_model";
 
 type RelativeKind = "latest" | "trailing_3" | "trailing_6" | "trailing_12";
 

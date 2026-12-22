@@ -4,7 +4,7 @@ import {
   buildTermMemberOptions,
   filterBusinessTerms,
   TERM_MEMBER_KIND_LABELS,
-} from "#/features/admin/term_helpers";
+} from "#/shared/terms";
 import {
   certifiedUnitsQueryOptions,
   visibleTermsQueryOptions,

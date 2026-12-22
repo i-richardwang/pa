@@ -545,6 +545,11 @@ test("every refused request leaves the audit row its action would have", () =>
     const { queries, views, metrics, audit } = service;
     const boards = new KernelBoardService({ db, kernel: service });
     const tile = { board_id: "b", tile_id: "t" };
+    const pin = {
+      artifact: { run_id: "r" },
+      size: { w: 6, h: 8 },
+      board: { kind: "existing", id: "b", revision: 1 },
+    };
     const requests: [string, string | null, string | null, string, () => Promise<unknown>][] = [
       [
         "artifact_run",
@@ -609,6 +614,8 @@ test("every refused request leaves the audit row its action would have", () =>
         "VALIDATION_ERROR",
         () => boards.cloneFreeze(admin, "b", { title: "" }),
       ],
+      ["board_pin", "b", "r", "VALIDATION_ERROR", () => boards.pinRun(admin, { ...pin, size: {} })],
+      ["board_pin", "b", "r", "NOT_FOUND", () => boards.pinRun(admin, pin)],
       ["audit_export", null, null, "FORBIDDEN", () => audit.exportAuditEntries(analystA)],
     ];
     for (const [, , , , request] of requests) await assert.rejects(request());

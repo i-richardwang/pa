@@ -10,6 +10,16 @@ import {
   workspaceQueryOptions,
 } from "#/queries";
 import {
+  assertionOptions,
+  LIFT_PARAM_TYPE_OPTIONS,
+  liftOptions,
+  type LiftParamDraft,
+  type LiftParamScalarType,
+  parseLiftParamDrafts,
+  suggestUnitId,
+} from "./crystallize";
+import { resolveDimensionTitle } from "./catalog";
+import {
   Alert,
   AlertTitle,
   Badge,
@@ -37,16 +47,6 @@ import {
   Textarea,
   toastManager,
 } from "#/ui/index";
-import { resolveDimensionTitle } from "./dimension_catalog";
-import {
-  LIFT_PARAM_TYPE_OPTIONS,
-  type LiftParamDraft,
-  type LiftParamScalarType,
-  parseLiftParamDrafts,
-  assertionOptions,
-  liftOptions,
-  suggestUnitId,
-} from "./studio_model";
 
 const UNIT_ID_PATTERN = /^[a-z][a-z0-9_]*$/;
 

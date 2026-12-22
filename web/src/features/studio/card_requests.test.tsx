@@ -3,7 +3,12 @@ import { dirname, resolve } from "node:path";
 import type { CrystalBoxPayload, ScopedOrgScope } from "@pa/kernel/protocol";
 import type { CardHost } from "@pa/result-view";
 import * as resultView from "@pa/result-view";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  defaultScheduler,
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { Window } from "happy-dom";
 import * as React from "react";
 import type { StudioSearch } from "./studio_model";
@@ -130,7 +135,7 @@ type Request = {
 describe("卡片请求的取消与取代", () => {
   let dom: ReturnType<typeof installHappyDom>;
   let rtl: typeof import("@testing-library/react/pure");
-  let LiveCard: typeof import("./LiveCard").LiveCard;
+  let LiveCard: typeof import("#/shared/LiveCard").LiveCard;
   let StudioPage: typeof import("./StudioPage").StudioPage;
 
   const studioFnPath = resolve(import.meta.dir, "../../functions/studio.ts");
@@ -207,9 +212,11 @@ describe("卡片请求的取消与取代", () => {
       },
     }));
 
+    // Answers reach the page in microtasks, which `act` drains; on a timer they would land after it.
+    notifyManager.setScheduler(queueMicrotask);
     dom = installHappyDom();
     rtl = await import("@testing-library/react/pure");
-    ({ LiveCard } = await import("./LiveCard"));
+    ({ LiveCard } = await import("#/shared/LiveCard"));
     ({ StudioPage } = await import("./StudioPage"));
   });
 
@@ -223,6 +230,7 @@ describe("卡片请求的取消与取代", () => {
   });
 
   afterAll(async () => {
+    notifyManager.setScheduler(defaultScheduler);
     for (const [path, exports] of originals) mock.module(path, () => exports);
     await dom.teardown();
   });
@@ -249,8 +257,8 @@ describe("卡片请求的取消与取代", () => {
           />
         </QueryClientProvider>
       );
-      const view = rtl.render(tree(card("run_a")));
-      await rtl.waitFor(() => expect(host.orgDirectory).toBeDefined());
+      const view = await rtl.act(async () => rtl.render(tree(card("run_a"))));
+      expect(host.orgDirectory).toBeDefined();
       const text = (id: string) => view.getByTestId(id).textContent;
       return {
         view,
@@ -343,8 +351,10 @@ describe("卡片请求的取消与取代", () => {
     }
     async function openPage(initial: StudioSearch, strict = false) {
       const page = inQueryClient(<Page initial={initial} />);
-      const view = rtl.render(strict ? <React.StrictMode>{page}</React.StrictMode> : page);
-      await rtl.waitFor(() => expect(requests.length).toBeGreaterThan(0));
+      const view = await rtl.act(async () =>
+        rtl.render(strict ? <React.StrictMode>{page}</React.StrictMode> : page),
+      );
+      expect(requests.length).toBeGreaterThan(0);
       const title = () => view.queryByRole("heading", { name: /^卡片 / })?.textContent;
       const launch = async (id: string) => {
         const [button] = await view.findAllByRole("button", { name: new RegExp(`官方 ${id}`) });

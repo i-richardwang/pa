@@ -944,6 +944,75 @@ test("crystallize is admin-only, lifts params and gates promotion on live assert
     );
   }));
 
+test("an upstream metric lists every source behind it, including those of the metrics it calls", () =>
+  withKernel(async ({ service }) => {
+    const wrap = async (title: string, unit_id: string, measure: string, next: string) => {
+      const metric = await service.metrics.defineMetric(admin, {
+        title,
+        steps: [
+          { id: "ref", op: "call", unit_id },
+          { id: "out", op: "select", from: "ref", cols: ["org_name", `${measure} as ${next}`] },
+        ],
+      });
+      assert.ok(metric.ok, JSON.stringify(metric));
+      return metric.metric_id;
+    };
+    const composite = await wrap("在职人数封装", "headcount_by_org", "headcount", "wrapped");
+    const root = await wrap("二次封装", composite, "wrapped", "twice");
+    const inspected = await service.metrics.inspectMetric(admin, root);
+    assert.deepEqual(inspected.sources, ["staff"]);
+    assert.deepEqual(
+      inspected.upstream.map((metric) => [metric.unit_id, metric.sources]),
+      [[composite, ["staff"]]],
+    );
+  }));
+
+test("a view upgrades its logic pin, its vintage pin or both, and is compared under fresh drift", () =>
+  withKernel(async ({ service, publish }) => {
+    const save = async () => {
+      const run = ok(await certified(service, admin));
+      return (await service.views.saveArtifact(admin, { run_id: run.run_id })).id;
+    };
+    const ids = { logic: await save(), vintage: await save(), both: await save() };
+    const v2 = await service.metrics.crystallize(admin, {
+      query: { ...HEADCOUNT_V2 },
+      id: "headcount_by_org",
+      title: "在职人数（按组织）",
+      version: "2",
+      assertions: [
+        {
+          id: "org_a_october",
+          description: "Org A 10 月 P5/P6 在职 6 人",
+          clock: { kind: "point", at: "2026-10" },
+          row_where: { org_name: "Org A" },
+          column: "headcount",
+          expect: 6,
+        },
+      ],
+      validation_clock: "2026-10",
+    });
+    assert.ok(v2.ok, JSON.stringify(v2));
+    await publish(VINTAGE_2);
+
+    const after = { logic: ["2", VINTAGE_1], vintage: ["1", VINTAGE_2], both: ["2", VINTAGE_2] };
+    for (const target of ["logic", "vintage", "both"] as const) {
+      const id = ids[target];
+      const statuses = async () => {
+        const { drift } = await service.queries.compareArtifactDrift(admin, id);
+        const { logic, vintage } = availableDrift(drift);
+        return [logic.status, vintage.status];
+      };
+      assert.deepEqual(await statuses(), ["drifted", "drifted"]);
+      await service.queries.upgradeArtifact(admin, id, target);
+      const { logic_pin, vintage_pin } = await service.views.getArtifact(admin, id);
+      assert.deepEqual([logic_pin.unit_version, vintage_pin.publication_version], after[target]);
+      assert.deepEqual(await statuses(), [
+        target === "vintage" ? "drifted" : "current",
+        target === "logic" ? "drifted" : "current",
+      ]);
+    }
+  }));
+
 test("artifact storage pins logic, vintage and clock independently and re-runs pinned vs latest", () =>
   withKernel(async ({ service, publish, db }) => {
     const run = ok(await certified(service, admin));

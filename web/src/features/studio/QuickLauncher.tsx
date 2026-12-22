@@ -1,4 +1,3 @@
-import type { ArtifactView, WorkspaceUnit } from "@pa/server/console-protocol";
 import { LoadingMark } from "@pa/result-view";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -17,6 +16,13 @@ import {
   personalMetricsQueryOptions,
   officialViewsQueryOptions,
 } from "#/queries";
+import { filterMetrics, filterOfficialViews, groupByDomain } from "#/shared/catalog";
+import {
+  artifactHasDrift,
+  artifactMetricSummary,
+  artifactModeBadge,
+  filterArtifacts,
+} from "#/shared/saved_view";
 import {
   Alert,
   AlertTitle,
@@ -27,30 +33,6 @@ import {
   Input,
   ScrollArea,
 } from "#/ui/index";
-import { artifactHasDrift, artifactMetricSummary, artifactModeBadge } from "../units/units_model";
-import { filterOfficialViews, groupUnitsByDomain } from "./studio_model";
-
-function filterUnits(units: readonly WorkspaceUnit[], keyword: string) {
-  const needle = keyword.trim().toLowerCase();
-  if (!needle) return [...units];
-  return units.filter((unit) =>
-    `${unit.title} ${unit.id} ${unit.domain ?? ""} ${unit.description ?? ""}`
-      .toLowerCase()
-      .includes(needle),
-  );
-}
-
-function filterSavedArtifacts(artifacts: readonly ArtifactView[], keyword: string) {
-  const needle = keyword.trim().toLowerCase();
-  return artifacts.filter(
-    (artifact) =>
-      !artifact.archived &&
-      (!needle ||
-        `${artifact.title} ${artifact.description ?? ""} ${artifact.logic_pin.unit_id}`
-          .toLowerCase()
-          .includes(needle)),
-  );
-}
 
 type CatalogTab = "views" | "metrics" | "saved";
 
@@ -97,13 +79,16 @@ export function QuickLauncher({
     () => filterOfficialViews(officialViews.data ?? [], keyword),
     [officialViews.data, keyword],
   );
-  const visibleUnits = useMemo(() => filterUnits(units.data ?? [], keyword), [units.data, keyword]);
+  const visibleUnits = useMemo(
+    () => filterMetrics(units.data ?? [], keyword),
+    [units.data, keyword],
+  );
   const domains = useMemo(
-    () => ["全部", ...groupUnitsByDomain(units.data ?? []).map((g) => g.domain)],
+    () => ["全部", ...groupByDomain(units.data ?? []).map((g) => g.domain)],
     [units.data],
   );
   const groupedUnits = useMemo(() => {
-    const groups = groupUnitsByDomain(visibleUnits);
+    const groups = groupByDomain(visibleUnits);
     return domainFilter === "全部" ? groups : groups.filter((g) => g.domain === domainFilter);
   }, [visibleUnits, domainFilter]);
   const activeArtifacts = useMemo(
@@ -111,7 +96,7 @@ export function QuickLauncher({
     [artifacts.data],
   );
   const visibleArtifacts = useMemo(
-    () => filterSavedArtifacts(activeArtifacts, keyword),
+    () => filterArtifacts(activeArtifacts, keyword),
     [activeArtifacts, keyword],
   );
   const unitTitleById = useMemo(
@@ -267,7 +252,7 @@ export function QuickLauncher({
                   <h2 className="px-2 pt-1.5 pb-0.5 font-book text-2xs text-tertiary">
                     {group.domain}
                   </h2>
-                  {group.units.map((unit) => {
+                  {group.items.map((unit) => {
                     const checked = selectedMetrics.includes(unit.id);
                     return (
                       <div

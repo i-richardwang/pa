@@ -21,6 +21,8 @@ import {
   studioContextQueryOptions,
   useOpenCardMutation,
 } from "#/queries";
+import { CrystallizeDialog } from "#/shared/CrystallizeDialog";
+import { LiveCard } from "#/shared/LiveCard";
 import {
   Alert,
   AlertTitle,
@@ -33,8 +35,6 @@ import {
   toastManager,
 } from "#/ui/index";
 import { AgentChatPanel } from "./AgentChatPanel";
-import { CrystallizeDialog } from "./CrystallizeDialog";
-import { LiveCard } from "./LiveCard";
 import { PinToBoardDialog } from "./PinToBoardDialog";
 import { QuickLauncher } from "./QuickLauncher";
 import { SaveArtifactDialog } from "./SaveArtifactDialog";

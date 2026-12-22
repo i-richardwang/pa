@@ -11,6 +11,32 @@ export interface TileLayout {
   h: number;
 }
 
+export const GRID_COLUMNS = 12;
+/** The three tile heights, in grid rows. */
+export const TILE_ROWS = { compact: 4, standard: 8, spacious: 12 } as const;
+
+/**
+ * Where a new tile lands: beside the last tile of the bottom-most row when it fits there, else at
+ * the left edge. Either way it rests on what its columns already hold, so no other tile moves.
+ */
+export function nextTileLayout(
+  tiles: readonly { layout: TileLayout }[],
+  size: Pick<TileLayout, "w" | "h">,
+): TileLayout {
+  const floor = (x: number) =>
+    Math.max(
+      0,
+      ...tiles.flatMap(({ layout: t }) => (t.x < x + size.w && x < t.x + t.w ? [t.y + t.h] : [])),
+    );
+  const lastRow = Math.max(0, ...tiles.map((t) => t.layout.y));
+  const right = Math.max(
+    0,
+    ...tiles.flatMap(({ layout: t }) => (t.y === lastRow ? [t.x + t.w] : [])),
+  );
+  const x = right + size.w <= GRID_COLUMNS && floor(right) <= lastRow ? right : 0;
+  return { x, y: floor(x), ...size };
+}
+
 export interface BoardSummary {
   revision: number;
   id: string;
@@ -68,6 +94,8 @@ export interface TileDriftComparison {
 export interface TileUpgrade {
   tile_id: string;
   artifact: ArtifactView;
+  /** The tile moved to an independent copy because its view belongs to someone else or is shown by another tile. */
+  copied: boolean;
   payload: CrystalBoxPayload;
   resolved_pins: ResolvedPins;
 }

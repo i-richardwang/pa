@@ -16,9 +16,10 @@ import {
   TriangleAlertIcon,
 } from "lucide-react";
 import { type CSSProperties, type ReactElement, type ReactNode, useState } from "react";
-import { LiveCard, useCardExportCsv } from "#/features/studio";
 import { errorText } from "#/lib/errors";
 import { tileRunQueryOptions } from "#/queries";
+import { LiveCard } from "#/shared/LiveCard";
+import { useCardExportCsv } from "#/shared/use_card_export_csv";
 import {
   Alert,
   AlertTitle,
@@ -198,10 +199,7 @@ function TileFrame({
             ) : null}
             {editable ? (
               <PopupSection>
-                <MenuItem
-                  disabled={tile.kind === "artifact" && !tile.available}
-                  onClick={() => actions.onRemove(tile)}
-                >
+                <MenuItem onClick={() => actions.onRemove(tile)}>
                   <Trash2Icon aria-hidden="true" />
                   移出看板
                 </MenuItem>

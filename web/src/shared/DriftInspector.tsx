@@ -2,6 +2,7 @@ import type { DiffSummary, QueryComparison, QueryComparisonDelta } from "@pa/ker
 import type { ArtifactDrift } from "@pa/server/console-protocol";
 import { formatMeasureDelta, formatMeasureValue, SIGN_TONE } from "@pa/result-view";
 import type { ReactElement } from "react";
+import { describeDrift, driftEmptyMessage } from "./drift";
 import {
   Badge,
   EmptyPanel,
@@ -13,7 +14,6 @@ import {
   TableHeader,
   TableRow,
 } from "#/ui/index";
-import { describeDrift, driftEmptyMessage } from "./board_model";
 
 function deltaKey(entry: QueryComparisonDelta, overall: boolean): string {
   return JSON.stringify([overall, entry.key_values, entry.measure_key, entry.clock_label]);
@@ -116,7 +116,7 @@ export function DriftInspector({
         )}
         {suppressed_delta_count > 0 ? (
           <p className="text-secondary text-2xs">
-            {suppressed_delta_count} 个单元格受隐私保护阈值隐藏，未参与对比。
+            另有 {suppressed_delta_count} 个单元格因最小样本量保护未计算差值。
           </p>
         ) : null}
       </SheetSection>

@@ -38,6 +38,7 @@ import {
   type Scalar,
 } from "@pa/kernel/protocol";
 import { activeOrgFilters, narrowPrincipal, type Principal } from "../platform/principal.ts";
+import type { ArtifactDrift } from "../protocol/artifacts.ts";
 import { type Audited, type AuditService, rejected, requestedId } from "./audit_service.ts";
 import type { CardAccess } from "./card_access.ts";
 import { crystalCsv, csvFilename } from "./card_actions.ts";
@@ -59,6 +60,7 @@ import {
   queryInput,
   rerunCardInput,
   runIdInput,
+  type UpgradeTarget,
 } from "./inputs.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import {
@@ -116,7 +118,10 @@ const candidates = (values: readonly Scalar[]): Audited<Scalar[]> => {
 };
 
 type CardAudit = Audited<CardResult>["audit"];
-type ArtifactComparison = Awaited<ReturnType<typeof comparePinnedToLatest>>;
+type ArtifactComparison = Awaited<ReturnType<typeof comparePinnedToLatest>> & {
+  /** How the pins lag at the time of the comparison. */
+  drift: ArtifactDrift;
+};
 
 interface ArtifactRunOptions {
   org_override?: OrgScope;
@@ -713,22 +718,49 @@ export class QueryExecutionService {
     }
   }
 
-  /** Re-runs the caller's saved view on the latest logic and data, then moves its pins there. */
-  async upgradeArtifact(principal: Principal, id: string, envelope: ExecutionEnvelope = {}) {
+  /** Runs a saved view on the pins `target` moves to latest; the saved pins stay as they are. */
+  async runUpgraded(
+    principal: Principal,
+    artifact: KernelArtifactRecord,
+    target: UpgradeTarget,
+    envelope: ExecutionEnvelope,
+  ) {
+    const logic = target !== "vintage";
+    const vintage = target !== "logic";
+    const result = await this.runArtifactCard(
+      principal,
+      {
+        artifact_id: artifact.id,
+        ...(logic && { logic_override: "latest" }),
+        ...(vintage && { vintage_override: "latest" }),
+      },
+      {},
+      envelope,
+    );
+    if (!result.ok)
+      throw kernelErrors.diagnostics(
+        "升级后的卡片无法在当前权限与治理策略下运行，已保持原锁定",
+        result.diagnostics,
+      );
+    const { payload, resolved_pins } = result;
+    const card = await this.cards.open(principal, payload.run_id);
+    return { artifact, logic, vintage, card, payload, resolved_pins };
+  }
+
+  /** Moves the caller's saved view to the latest logic, the latest data, or both, once it ran there. */
+  async upgradeArtifact(
+    principal: Principal,
+    id: string,
+    target: UpgradeTarget = "both",
+    envelope: ExecutionEnvelope = {},
+  ) {
     const entry = { action: "artifact_upgrade", target_id: id };
     return this.audit.audited(principal, envelope, entry, async () => {
       const artifact = this.views.requireOwnedArtifact(principal, id);
-      const result = await this.runArtifactCard(
-        principal,
-        { artifact_id: id, pin_mode: "latest" },
-        {},
-        envelope,
-      );
-      if (!result.ok) throw kernelErrors.diagnostics("无法升级", result.diagnostics);
-      const { payload } = result;
-      const card = await this.cards.open(principal, payload.run_id);
+      const upgrade = await this.runUpgraded(principal, artifact, target, envelope);
+      const { payload } = upgrade;
       return {
-        value: this.views.upgradeArtifact(principal, artifact, card),
+        value: this.views.upgradeArtifact(principal, upgrade),
         audit: {
           run_id: payload.run_id,
           unit_id: payload.unit_id,
@@ -768,8 +800,9 @@ export class QueryExecutionService {
       Infinity,
     );
     try {
-      const drift = await comparePinnedToLatest(runtime, principal);
-      return { value: drift, audit: auditOf(drift.latest.run_id) };
+      const compared = await comparePinnedToLatest(runtime, principal);
+      const { drift } = await this.views.getArtifact(principal, artifactId);
+      return { value: { ...compared, drift }, audit: auditOf(compared.latest.run_id) };
     } catch (error) {
       if (error instanceof KernelError)
         throw kernelErrors.diagnostics(

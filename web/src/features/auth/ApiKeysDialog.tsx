@@ -1,3 +1,4 @@
+import { LoadingMark } from "@pa/result-view";
 import type { ApiKey } from "@pa/server/console-protocol";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRightIcon, KeyRoundIcon, PlusIcon, Trash2Icon } from "lucide-react";
@@ -15,6 +16,7 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
   AlertTitle,
+  Avatar,
   Badge,
   Button,
   CheckboxField,
@@ -32,7 +34,6 @@ import {
   FieldLabel,
   Form,
   Input,
-  RowBadge,
   Select,
   SelectItem,
   SelectPopup,
@@ -47,7 +48,6 @@ import {
   ToggleGroup,
   ToggleGroupItem,
   toastManager,
-  ViewPageLoading,
 } from "#/ui/index";
 import { formatDateTime } from "./auth_format";
 
@@ -127,9 +127,7 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
             ) : null}
             <McpConfig />
             {keysQuery.isPending && !keys ? (
-              <div className="py-10">
-                <ViewPageLoading />
-              </div>
+              <LoadingMark className="py-10" />
             ) : !keys || keys.length === 0 ? (
               <EmptyPanel icon={<KeyRoundIcon aria-hidden="true" />} text="暂无 API 密钥" />
             ) : (
@@ -151,9 +149,9 @@ export function ApiKeysDialog({ open, onOpenChange }: ApiKeysDialogProps): React
                       <TableRow key={item.id}>
                         <TableCell>
                           <div className="flex items-center gap-3">
-                            <RowBadge>
+                            <Avatar aria-hidden="true">
                               <KeyRoundIcon />
-                            </RowBadge>
+                            </Avatar>
                             <div className="min-w-0">
                               <div className="truncate font-book text-primary">
                                 {item.name || "（未命名）"}
