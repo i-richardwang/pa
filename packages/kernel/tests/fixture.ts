@@ -569,7 +569,7 @@ export const VIEWERS = {
   },
   deptA: {
     viewer_id: "dept_a_manager",
-    org_clauses: [{ orgs: [], dept_ids: [], dept_paths: ["/1/10/"] }],
+    org_clauses: [{ orgs: [], dept_ids: ["10"] }],
     capabilities: { pii_drilldown: false, sensitivities: [] },
   },
   orgB: {

@@ -32,10 +32,7 @@ export interface PopulationCohort {
 }
 
 /** `scoped.clauses` keep only the grants the source can evaluate; a row must pass every clause. */
-export type RlsPlan =
-  | { kind: "all" }
-  | { kind: "none" }
-  | { kind: "scoped"; clauses: Required<OrgClause>[] };
+export type RlsPlan = { kind: "all" } | { kind: "none" } | { kind: "scoped"; clauses: OrgClause[] };
 
 export interface ScanPlan {
   source: SourceSpec;

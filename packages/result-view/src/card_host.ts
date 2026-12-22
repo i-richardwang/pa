@@ -4,8 +4,8 @@ import type {
   CrystalAgentHandoff,
   CrystalDimensionOption,
   KernelOrgDirectoryView,
-  OrgScope,
   Scalar,
+  ScopedOrgScope,
   ViewFilter,
   ViewMetricRef,
   ViewSpec,
@@ -15,6 +15,7 @@ import type {
  * One edit of the view behind a card. A host forwards it unchanged beside the card's `run_id` as
  * the `rerun_card` input, so every field means what it means there: an omitted field keeps the
  * card's own value, and an omitted `compare_to` keeps its comparison while `null` drops it.
+ * `org_scope` replaces the view's whole organization scope; `null` clears it.
  */
 export interface ViewEditPatch {
   clock?: ClockSpec;
@@ -25,7 +26,7 @@ export interface ViewEditPatch {
   compare_to?: "yoy" | "mom" | { filters: ViewFilter[] } | null;
   metrics?: ViewMetricRef[];
   params?: Record<string, unknown>;
-  org_override?: OrgScope;
+  org_scope?: ScopedOrgScope[] | null;
 }
 
 export type CrystalDrillCell = { coordinates: Record<string, Scalar>; clockLabel?: string };

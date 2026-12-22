@@ -107,6 +107,7 @@ function card(run_id: string, org_scope?: ScopedOrgScope): CrystalBoxPayload {
       title: "在职人数",
       space: "official",
       metrics: [{ unit_id: "headcount", version: "1" }],
+      ...(org_scope && { org_scope: [org_scope] }),
     },
     unit_id: "headcount",
     unit_version: "1",
@@ -119,7 +120,6 @@ function card(run_id: string, org_scope?: ScopedOrgScope): CrystalBoxPayload {
     rows: [],
     meta: { clock_points: ["2026-11"] },
     can_drilldown: true,
-    ...(org_scope && { org_scope }),
   } as unknown as CrystalBoxPayload;
 }
 
@@ -178,7 +178,7 @@ describe("卡片请求的取消与取代", () => {
       listPersonalMetricsFn: async () => [],
       listArtifactsFn: async () => [],
       listSourcesFn: async () => ({ sources: [] }),
-      getOrgDirectoryFn: async () => ({ organizations: [], departments: [] }),
+      getOrgDirectoryFn: async () => ({ organizations: ["Org A"], departments: [] }),
       listOfficialViewsFn: async () =>
         ["view_one", "view_two"].map((id) => ({ id, title: `官方 ${id}`, metrics: [] })),
       rerunCardFn: pending("rerunCard"),
@@ -407,13 +407,21 @@ describe("卡片请求的取消与取代", () => {
       const { launch } = await openPage({ run: "run_a" });
       await asked("getCard")[0]!.answer(card("run_a", ORG_A));
       await launch("view_one");
-      expect(asked("runQuery")[0]!.data).toEqual({ from: "view_one", org_override: ORG_A });
+      expect(asked("runQuery")[0]!.data).toEqual({ from: "view_one", org_scope: [ORG_A] });
       await asked("runQuery")[0]!.answer(card("run_one", ORG_A));
-      await rtl.act(async () => host.edit?.({ org_override: { kind: "all" } }));
+      await rtl.act(async () => host.edit?.({ org_scope: null }));
       await asked("rerunCard")[0]!.answer(card("run_wide"));
       expect(address).toEqual({ run: "run_wide" });
       await launch("view_two");
       expect(asked("runQuery")[1]!.data).toEqual({ from: "view_two" });
+    });
+
+    test("共享卡片的组织范围超出当前目录时，发起新查询不继承该范围", async () => {
+      const foreign: ScopedOrgScope = { kind: "scoped", organizations: ["Org Foreign"] };
+      const { launch } = await openPage({ run: "run_shared" });
+      await asked("getCard")[0]!.answer(card("run_shared", foreign));
+      await launch("view_one");
+      expect(asked("runQuery")[0]!.data).toEqual({ from: "view_one" });
     });
 
     test("离开页面中止请求；严格模式的重复挂载仍会打开地址所指的卡片", async () => {

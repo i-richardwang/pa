@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { agentHandoff, agentHandoffPrompt } from "@pa/kernel/protocol";
+import { agentHandoff, agentHandoffPrompt, type CrystalBoxPayload } from "@pa/kernel/protocol";
 import {
   AgentProviderError,
   createOpenAiCompatibleProvider,
@@ -174,7 +174,7 @@ function agentFor(
   options: { surface?: KernelToolSurface; maxSteps?: number } = {},
 ) {
   return new KernelAgentService({
-    surface: options.surface ?? createKernelToolSurface(service),
+    surface: options.surface ?? createKernelToolSurface({ kernel: service }),
     provider,
     db,
     agentContext: (p) => service.cards.agentContext(p),
@@ -182,17 +182,24 @@ function agentFor(
   });
 }
 
-/** The real membrane with each tool's executions counted and its payload optionally rewritten. */
-function instrumented(service: KernelService, payload?: (payload: unknown) => unknown) {
+/** Makes a stored run unopenable for everyone: it now needs a sensitivity nobody is granted. */
+const REVOKE_RUN =
+  "UPDATE kernel_run SET viewer_json=json_set(viewer_json,'$.capabilities.sensitivities',json('[\"revoked\"]')) WHERE id=?";
+
+/** The real membrane with each tool's executions counted and its card optionally rewritten. */
+function instrumented(
+  service: KernelService,
+  payload?: (payload: CrystalBoxPayload) => CrystalBoxPayload,
+) {
   const calls = new Map<string, number>();
-  const surface = createKernelToolSurface(service);
+  const surface = createKernelToolSurface({ kernel: service });
   const wrap = (tool: KernelTool): KernelTool => ({
     ...tool,
     async execute(principal, input) {
       calls.set(tool.name, (calls.get(tool.name) ?? 0) + 1);
       const outcome = await tool.execute(principal, input);
-      return outcome.ok && payload && outcome.payload !== undefined
-        ? { ...outcome, payload: payload(outcome.payload) }
+      return outcome.ok && payload && outcome.card
+        ? { ...outcome, card: { ...outcome.card, payload: payload(outcome.card.payload) } }
         : outcome;
     },
   });
@@ -399,10 +406,7 @@ test("app-only and unknown tools are rejected by name and never executed", () =>
 test("card payloads reach the browser but never the model context or the conversation log", () =>
   withKernel(async ({ service, db }) => {
     const MARKER = "payload-only-7f3c";
-    const { surface } = instrumented(service, (payload) => ({
-      ...(payload as object),
-      private_marker: MARKER,
-    }));
+    const { surface } = instrumented(service, (payload) => ({ ...payload, title: MARKER }));
     const { provider, requests } = scripted([
       () => [call("query", QUERY)],
 
@@ -531,20 +535,6 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     assert.equal(afterResume?.turns[3]?.redacted, undefined);
     assert.equal(afterResume?.turns[3]?.content, "请告诉我需要查询的当前可见组织指标。");
 
-    // Pre-0010 sessions without viewer_json fail closed on both UI and LLM history.
-    const legacy = scripted([() => [say("旧版敏感结论")]]);
-    const legacyEvents = await collect(
-      agentFor(service, db, legacy.provider).respond(analystA, { message: "旧会话" }),
-    );
-    const legacyId = sessionOf(legacyEvents);
-    db.prepare("UPDATE kernel_agent_session SET viewer_json = NULL WHERE id = ?").run(legacyId);
-    db.prepare("UPDATE kernel_agent_turn SET viewer_json = NULL WHERE session_id = ?").run(
-      legacyId,
-    );
-    const legacyView = await agentFor(service, db, legacy.provider).getSession(analystA, legacyId);
-    assert.equal(legacyView?.turns[1]?.redacted, true);
-    assert.equal(legacyView?.turns[1]?.content.includes("旧版敏感结论"), false);
-
     // When a mid-session card becomes unavailable under live governance, that exchange and later turns taint.
     const multi = scripted([
       () => [call("query", QUERY)],
@@ -562,7 +552,7 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     const [run2] = ofType(t2, "done")[0]!.run_ids;
     await collect(multiAgent.respond(analystA, { session_id: multiId, message: "第三轮" }));
     // Invalidate run2 (simulating governance tightening or run expiry).
-    db.prepare("UPDATE kernel_run SET viewer_json=NULL WHERE id=?").run(run2);
+    db.prepare(REVOKE_RUN).run(run2);
     const partial = await multiAgent.getSession(analystA, multiId);
     assert.equal(partial?.turns[1]?.redacted, undefined);
     assert.equal(partial?.turns[1]?.content, "第一轮安全回答。");
@@ -653,7 +643,7 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     assert.ok(rejoinReq3.includes("Org B 独立结果"));
 
     // Invalidate Org A's run while still holding All scope.
-    db.prepare("UPDATE kernel_run SET viewer_json=NULL WHERE id=?").run(rejoinRunA);
+    db.prepare(REVOKE_RUN).run(rejoinRunA);
     const afterExpire = await rejoinAgent.getSession(allOrgs, rejoinId);
     assert.equal(afterExpire?.turns[1]?.redacted, true);
     assert.equal(afterExpire?.turns[3]?.redacted, undefined);
@@ -674,57 +664,6 @@ test("moving a user across orgs redacts prior answers and omits them from LLM hi
     assert.equal(afterRejoinSent.includes("copied_A_result"), false, afterRejoinSent);
     assert.equal(afterRejoinSent.includes(rejoinRunA!), false, afterRejoinSent);
     assert.ok(afterRejoinSent.includes("Org B 独立结果"));
-
-    // Rows written under 0010 (context_turn_ids_json = NULL, with context_turn_id = 0 on the
-    // Org B turn and NULL on the All rejoin turn) MUST fail closed
-    // conservatively once Org A's run fails so unproven rejoin summaries never reach UI or LLM.
-    const migrated = scripted([
-      () => [call("query", QUERY)],
-      () => [say("旧版 Org A：legacy_copied_A")],
-      () => [say("旧版 Org B 独立结果")],
-      () => [say("旧版汇总：引用 legacy_copied_A")],
-    ]);
-    const migratedAgent = agentFor(service, db, migrated.provider);
-    const m1 = await collect(migratedAgent.respond(analystA, { message: "旧查 A" }));
-    const migratedId = sessionOf(m1);
-    const [migratedRunA] = ofType(m1, "done")[0]!.run_ids;
-    await collect(migratedAgent.respond(movedToB, { session_id: migratedId, message: "旧查 B" }));
-    await collect(
-      migratedAgent.respond(allOrgs, { session_id: migratedId, message: "旧汇总 A 和 B" }),
-    );
-    // Rewrite rows to exact 0010 on-disk shape: context_turn_ids_json = NULL, context_turn_id = 0
-    // on the Org B user turn (row index 2), and NULL on all other turns.
-    const migratedTurnRows = db
-      .prepare("SELECT id FROM kernel_agent_turn WHERE session_id = ? ORDER BY id")
-      .all(migratedId) as { id: number }[];
-    assert.equal(migratedTurnRows.length, 6);
-    db.prepare(
-      "UPDATE kernel_agent_turn SET context_turn_ids_json = NULL, context_turn_id = CASE WHEN id = ? THEN 0 ELSE NULL END WHERE session_id = ?",
-    ).run(migratedTurnRows[2]!.id, migratedId);
-    db.prepare("UPDATE kernel_run SET viewer_json=NULL WHERE id=?").run(migratedRunA);
-
-    const migratedView = await migratedAgent.getSession(allOrgs, migratedId);
-    assert.equal(migratedView?.turns[1]?.redacted, true);
-    assert.equal(migratedView?.turns[3]?.redacted, true);
-    assert.equal(migratedView?.turns[5]?.redacted, true);
-    assert.equal(migratedView?.turns[5]?.content.includes("legacy_copied_A"), false);
-
-    const afterMigrated = scripted([() => [say("已按安全边界重新回答")]]);
-    const m4 = await collect(
-      agentFor(service, db, afterMigrated.provider).respond(allOrgs, {
-        session_id: migratedId,
-        message: "旧会话续问",
-      }),
-    );
-    assert.equal(ofType(m4, "error").length, 0, JSON.stringify(m4));
-    assert.equal(afterMigrated.requests.length, 1);
-    const migratedSent = JSON.stringify(afterMigrated.requests[0]!.messages);
-    assert.equal(migratedSent.includes("legacy_copied_A"), false, migratedSent);
-    assert.equal(migratedSent.includes(migratedRunA!), false, migratedSent);
-    assert.deepEqual(
-      afterMigrated.requests[0]!.messages.map((m) => m.role),
-      ["system", "user"],
-    );
 
     // P0-A (orphaned user turn): an unanswered user message under Org A (provider failure) never
     // enters LLM history after moving to Org B.
@@ -793,16 +732,17 @@ test("a card handoff reaches the model as its identifiers only", () =>
       ],
     );
 
+    // A handoff names a run and nothing else: its scope is the run's own view.
     const forgedScope = await collect(
       agent.respond(admin, {
         message,
         handoff: {
           run_id: handoff.run_id,
-          org_override: { kind: "scoped", organizations: ["Unknown"] },
+          org_scope: [{ kind: "scoped", organizations: ["Unknown"] }],
         },
       }),
     );
-    assert.equal(ofType(forgedScope, "error")[0]?.code, "HANDOFF_UNAVAILABLE");
+    assert.equal(ofType(forgedScope, "error")[0]?.code, "VALIDATION_ERROR");
     assert.equal(requests.length, 1);
     const smuggled = await collect(
       agent.respond(admin, { message, handoff: { ...handoff, rows: [{ name: "Person 01" }] } }),
@@ -1300,7 +1240,7 @@ test("silent runs stay hidden on session reopen but still govern history redacti
     assert.equal(db.prepare("SELECT id FROM kernel_run").all().length, 2);
     assert.equal((await agent.getSession(admin, session))?.turns.at(-1)?.redacted, undefined);
     db.prepare(
-      "UPDATE kernel_run SET viewer_json=NULL WHERE id=(SELECT reference_run_id FROM kernel_run_comparison WHERE id=?)",
+      `${REVOKE_RUN.replace("id=?", "id=")}(SELECT reference_run_id FROM kernel_run_comparison WHERE id=?)`,
     ).run(ids[0]);
     assert.equal((await agent.getSession(admin, session))?.turns.at(-1)?.redacted, true);
   }));
@@ -1415,7 +1355,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
       legacyMigrations,
       {
         recursive: true,
-        filter: (path) => !path.includes("0015_content"),
+        filter: (path) => !/\/00(15|16)_/.test(path),
       },
     );
     const legacy = await openSqlite(":memory:");
@@ -1434,8 +1374,13 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
         for (const row of rows(`SELECT * FROM ${table}`)) insert(table, row);
       const turn = rows("SELECT id FROM kernel_agent_turn WHERE role = 'assistant'")[0]!.id;
       // Before 0015 a comparison was written into the run it belonged to, under the run's own id.
-      const { content_key: _, ...run } = base;
-      const compared: typeof base = { ...run, id: cardId, payload_json: JSON.stringify(card) };
+      const { content_key: _, format_version: __, ...run } = base;
+      const compared: typeof base = {
+        ...run,
+        mode: "compose",
+        id: cardId,
+        payload_json: JSON.stringify(card),
+      };
       insert("kernel_run", compared);
       const snapshot = (run: typeof compared, position: number) =>
         insert("kernel_agent_card", {
@@ -1456,7 +1401,7 @@ test("0015 turns in-place comparisons and agent card snapshots into immutable ru
       // The reference run was already reclaimed: only its card snapshot survives.
       snapshot(reference, 1);
 
-      assert.deepEqual(await migrateDatabase(legacy), [15]);
+      assert.deepEqual(await migrateDatabase(legacy), [15, 16]);
       const migrated = (sql: string) => read(legacy, sql);
       const [comparison] = migrated("SELECT * FROM kernel_run_comparison");
       assert.equal(comparison?.id, cardId);
@@ -1664,7 +1609,7 @@ test("a turn that failed before any answer rejoins the next question instead of 
 test("a turn cancelled between tool calls runs no further tool", () =>
   withKernel(async ({ service, db }) => {
     const controller = new AbortController();
-    const surface = createKernelToolSurface(service);
+    const surface = createKernelToolSurface({ kernel: service });
     const executed: string[] = [];
     const cancelling: KernelToolSurface = {
       ...surface,

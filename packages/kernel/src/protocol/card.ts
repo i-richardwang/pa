@@ -13,12 +13,7 @@ import { z } from "zod";
 import { HybridUnitSchema } from "./hybrid_shape.ts";
 import { DiffSummarySchema, type DiffSummary } from "./diff.ts";
 import { ClockSpecSchema, type ClockSpec } from "./clock.ts";
-import {
-  type KernelOrgDirectoryView,
-  KernelOrgDirectoryViewSchema,
-  type ScopedOrgScope,
-  RecordedOrgScopeSchema,
-} from "./org.ts";
+import { type KernelOrgDirectoryView, KernelOrgDirectoryViewSchema } from "./org.ts";
 import type {
   CaliberCard,
   CaliberFormulaRef,
@@ -43,8 +38,6 @@ export interface CrystalBoxPayload {
   title: string;
   description?: string;
   clock: ClockSpec;
-  /** The organization narrowing the card ran under; absent when it covers the whole grant. */
-  org_scope?: ScopedOrgScope;
   publication_version: string;
   effective_watermarks: Record<string, string>;
   columns: OutputColumn[];
@@ -92,6 +85,8 @@ export interface CrystalAgentHandoff {
   unit_id: string;
   unit_version: string;
   clock: ClockSpec;
+  /** The organization narrowing of the card's view, which a query continued from it inherits. */
+  org_scope?: ViewSpec["org_scope"];
   params: Record<string, unknown>;
 }
 
@@ -104,6 +99,7 @@ export function agentHandoff(payload: CrystalBoxPayload): CrystalAgentHandoff {
     unit_id: metric?.unit_id ?? payload.unit_id,
     unit_version: metric?.version ?? payload.unit_version,
     clock: payload.clock,
+    ...(payload.view_spec.org_scope && { org_scope: payload.view_spec.org_scope }),
     params: payload.params,
   };
 }
@@ -116,6 +112,7 @@ export function agentHandoffPrompt(handoff: CrystalAgentHandoff): string {
     `- 卡片：《${handoff.title}》（${TRUST_BADGE_LABEL[handoff.trust_badge]} · ${handoff.unit_id} v${handoff.unit_version}）`,
     `- run_id：${handoff.run_id}`,
     `- 观察时钟：${JSON.stringify(handoff.clock)}`,
+    ...(handoff.org_scope ? [`- 组织范围 org_scope：${JSON.stringify(handoff.org_scope)}`] : []),
     `- 参数：${params}`,
     "切片、分组、趋势或对比请用 query，从上述 run_id 继续。若需改变指标计算结构，请先用 define_metric 定义指标，再用 query 运行。若我尚未说明具体调整，请先向我确认。",
   ].join("\n");
@@ -256,7 +253,6 @@ export const CrystalBoxPayloadSchema: z.ZodType<CrystalBoxPayload> = z.strictObj
   title: z.string(),
   description: z.string().optional(),
   clock: ClockSpecSchema,
-  org_scope: RecordedOrgScopeSchema.optional(),
   publication_version: z.string().min(1),
   effective_watermarks: stringRecord,
   columns: z.array(OutputColumnSchema),

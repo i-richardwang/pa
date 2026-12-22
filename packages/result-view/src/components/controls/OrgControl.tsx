@@ -15,7 +15,9 @@ import type { EditControlProps } from "./control_props.ts";
 const ORG_PAGE = 200;
 
 export function OrgControl({ payload, host, edit }: EditControlProps) {
-  const scope = payload.org_scope;
+  const scope = payload.view_spec.org_scope;
+  // One clause is what this control writes and can edit; several start a new choice.
+  const chosen = scope?.length === 1 ? scope[0] : undefined;
   const directory = host.orgDirectory ?? { organizations: [], departments: [] };
   const [open, setOpen] = useState(false);
   const [orgs, setOrgs] = useState<string[]>([]);
@@ -46,10 +48,10 @@ export function OrgControl({ payload, host, edit }: EditControlProps) {
   const apply = (organizations: string[], department_ids: string[]) => {
     setOpen(false);
     edit({
-      org_override:
+      org_scope:
         organizations.length + department_ids.length > 0
-          ? { kind: "scoped", organizations, department_ids }
-          : { kind: "all" },
+          ? [{ kind: "scoped", organizations, department_ids }]
+          : null,
     });
   };
   return (
@@ -60,8 +62,8 @@ export function OrgControl({ payload, host, edit }: EditControlProps) {
       open={open}
       onOpenChange={(next) => {
         if (next) {
-          setOrgs(scope?.organizations ?? []);
-          setDepts(scope?.department_ids ?? []);
+          setOrgs(chosen?.organizations ?? []);
+          setDepts(chosen?.department_ids ?? []);
           setNeedle("");
         }
         setOpen(next);

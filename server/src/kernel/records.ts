@@ -8,27 +8,15 @@ import type {
   ViewerContext,
   ViewSpec,
 } from "@pa/kernel";
-import type { ScopedOrgScope } from "@pa/kernel/protocol";
 import type { ClockPin, LogicPin, VintagePin } from "../protocol/artifacts.ts";
 
-/** Logic digest, suppression contract and viewport org filters a run executed under. */
+/** The logic digest and suppression contract a run executed under. */
 export interface RunGovernanceSnapshot {
+  /** The shared view of another owner whose private units the run read. */
   artifact_id?: string;
   logic_digest: string;
-  /** `CheckedGraph.suppression` at execution; absent on older rows, so their cards fail closed. */
-  suppression?: SuppressionContract;
-  /** Request-level viewport org filter active during execution; re-applied on card actions. */
-  org_filter?: ScopedOrgScope;
-  /** Additional chained viewport org filters when more than one filter was active. */
-  org_filters?: ScopedOrgScope[];
-}
-
-/** The viewport org filters a run executed under, in the order they were applied. */
-export function savedOrgFilters(governance?: RunGovernanceSnapshot): ScopedOrgScope[] {
-  return [
-    ...(governance?.org_filter ? [governance.org_filter] : []),
-    ...(governance?.org_filters ?? []),
-  ];
+  /** `CheckedGraph.suppression` at execution. */
+  suppression: SuppressionContract;
 }
 
 /** Legacy or invalid persisted unit isolated instead of breaking workspace discovery. */
@@ -54,10 +42,9 @@ export interface KernelRunRecord {
   params: Record<string, unknown>;
   publication_version: string;
   payload: CrystalBoxPayload;
-  /** Viewer scope the payload was produced under; a run recorded without one fails closed. */
-  viewer?: ViewerContext;
-  /** Effective governance and logic digest at execution time; absent on legacy runs (fail closed). */
-  governance?: RunGovernanceSnapshot;
+  /** Viewer scope the payload was produced under: the caller's grant narrowed by the view. */
+  viewer: ViewerContext;
+  governance: RunGovernanceSnapshot;
   created_at: string;
   expires_at: string;
 }

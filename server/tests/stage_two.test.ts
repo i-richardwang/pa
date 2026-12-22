@@ -449,8 +449,8 @@ test("a department sits at the latest path its reader can see, under the configu
 
 test("the shared tool surface audits each model tool and a cancelled query cannot persist a run", () =>
   withKernel(async ({ service, db }) => {
-    const surface = sharedToolSurface(service);
-    assert.equal(sharedToolSurface(service), surface);
+    const surface = sharedToolSurface({ kernel: service });
+    assert.equal(sharedToolSurface({ kernel: service }), surface);
     const tools = surface.modelToolsFor(admin);
     assert.ok(tools.length >= 6);
     for (const tool of tools) {
@@ -471,7 +471,7 @@ test("the shared tool surface audits each model tool and a cancelled query canno
 
 test("a cancellation mid-query interrupts the run instead of reading as a service failure", () =>
   withKernel(async ({ service, db }) => {
-    const tool = sharedToolSurface(service)
+    const tool = sharedToolSurface({ kernel: service })
       .modelToolsFor(admin)
       .find((t) => t.name === "query")!;
     const controller = new AbortController();
@@ -522,7 +522,7 @@ test("the signal of a call's envelope cancels queries and drilldowns alike", () 
 test("a result over the row cap comes back as a repairable diagnostic", () =>
   withKernel(
     async ({ service, db }) => {
-      const tool = sharedToolSurface(service)
+      const tool = sharedToolSurface({ kernel: service })
         .modelToolsFor(admin)
         .find((t) => t.name === "query")!;
       const outcome = await tool.execute(admin, query);

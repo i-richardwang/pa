@@ -17,6 +17,7 @@ import {
 } from "@pa/kernel";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
+import type { AuditRequest } from "../protocol/audit.ts";
 import type { DrilldownColumn, DrilldownPage } from "../protocol/drilldown.ts";
 import { type AuditService, requestedId } from "./audit_service.ts";
 import type { CardAccess } from "./card_access.ts";
@@ -24,6 +25,7 @@ import { KernelRequestError, kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
 import type { KernelRunRecord } from "./records.ts";
 import type { RequestContext } from "./request_context.ts";
+import { WHOLE_GRANT } from "./viewer_adapter.ts";
 
 export const DRILLDOWN_DEFAULT_LIMIT = 25;
 export const DRILLDOWN_MAX_LIMIT = 100;
@@ -101,7 +103,7 @@ async function inspectRunRecords(
     catalog,
     policy: ctx.policy,
     registry: ctx.registry,
-    viewer: ctx.viewer,
+    viewer: ctx.viewerFor(run.view_spec),
     clock: run.clock,
     manifest,
     params: run.params,
@@ -270,8 +272,19 @@ export class DrilldownService {
         throw kernelErrors.validation(
           parsed.error.issues.map((i) => `${i.path.join(".") || "输入"}：${i.message}`).join("；"),
         );
-      const { run, ctx, live, stale } = await this.cards.open(principal, parsed.data.run_id);
-      if (!live.viewer.capabilities.pii_drilldown) throw kernelErrors.pii();
+      const { run_id, cell_coordinates, clock_label, offset, limit, search } = parsed.data;
+      const request: AuditRequest = {
+        kind: "records",
+        view: this.cards.requestOf(principal, run_id).view,
+        cell_coordinates,
+        ...(clock_label !== undefined && { clock_label }),
+        offset,
+        limit,
+        searched: !!search,
+      };
+      this.audit.probing(envelope, request);
+      const { run, ctx, live, stale } = await this.cards.open(principal, run_id);
+      if (!live.viewerFor(WHOLE_GRANT).capabilities.pii_drilldown) throw kernelErrors.pii();
       if (stale) throw kernelErrors.stale(run.publication_version, live.pkg.manifest.vintage);
       const { page, sensitivity } = await this.gate.run(envelope, (signal) =>
         inspectRunRecords(this.instance, ctx, run, parsed.data, signal),
@@ -284,6 +297,7 @@ export class DrilldownService {
           publication_version: run.publication_version,
           sensitivity_tags: sensitivity,
           row_count: page.rows.length,
+          request,
         },
       };
     });

@@ -4,15 +4,14 @@ import {
   formatHybridUnit,
   KernelError,
   narrateGraph,
-  OrgScopeSchema,
   unfold,
   type ViewerContext,
 } from "@pa/kernel";
 import type { KernelOrgDirectoryView } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { GovernanceDirectory } from "../platform/governance.ts";
-import { narrowPrincipal, type Principal } from "../platform/principal.ts";
-import { classifyPinIntent } from "../protocol/artifacts.ts";
+import type { Principal } from "../platform/principal.ts";
+import { classifyPinIntent, pinnedStatus } from "../protocol/artifacts.ts";
 import type { BoardSummary, BoardView } from "../protocol/boards.ts";
 import type { BusinessTerm } from "../protocol/terms.ts";
 import type { OfficialViewSummary, WorkspaceUnit } from "../protocol/workspace.ts";
@@ -30,13 +29,13 @@ import {
   workspaceUnit,
 } from "./discovery.ts";
 import type { ExecutionEnvelope, ExecutionGate } from "./execution.ts";
-import { discoverInput } from "./inputs.ts";
+import { discoverInput, orgScopeInput } from "./inputs.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import type { QueryExecutionService } from "./query_service.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { UnitRepository } from "./unit_repository.ts";
 import type { ViewService } from "./view_service.ts";
-import { policyForViewer, unitVisibleToViewer } from "./viewer_adapter.ts";
+import { policyForViewer, unitVisibleToViewer, WHOLE_GRANT } from "./viewer_adapter.ts";
 import { hasDrift, viewSummary, visibleView } from "./views.ts";
 
 /** What a catalog also lists when the runtime around the kernel provides it. */
@@ -92,7 +91,7 @@ export const lookupInput = z.strictObject({
       z.strictObject({
         column: name,
         sources: ids.optional(),
-        org_scope: OrgScopeSchema.optional(),
+        org_scope: orgScopeInput,
         search,
         limit,
       }),
@@ -274,7 +273,7 @@ export class CatalogService {
           has_drift: hasDrift(drift),
           intent: classifyPinIntent(
             { logic_mode: l.mode, vintage_mode: v.mode, clock_mode: c.mode },
-            l.unit_status,
+            pinnedStatus(l.metrics),
           ),
         }),
       ),
@@ -428,11 +427,13 @@ export class CatalogService {
                   s.safe_slice_dimensions?.includes(column)),
             )
             .map((s) => s.id));
-      const scoped =
-        org_scope?.kind === "scoped"
-          ? this.contexts.on(narrowPrincipal(principal, org_scope), ctx.pkg, ctx.pkg)
-          : ctx;
-      const all = await this.queries.dimensionValues(scoped, source_ids, column, budgeted);
+      const all = await this.queries.dimensionValues(
+        ctx,
+        { org_scope },
+        source_ids,
+        column,
+        budgeted,
+      );
       const matched = all.filter((v) => matches(v, search));
       const values = matched.slice(0, Math.min(100, item.limit ?? 50));
       results.push({
@@ -464,7 +465,8 @@ export class CatalogService {
     options: z.infer<typeof discoverInput>,
   ) {
     const { catalog, manifest } = ctx.pkg;
-    const visible = policyForViewer(catalog, ctx.policy, ctx.analysis);
+    const viewer = ctx.viewerFor(WHOLE_GRANT);
+    const visible = policyForViewer(catalog, ctx.policy, viewer);
     const visibleWatermarks = Object.fromEntries(
       Object.entries(manifest.watermarks).filter(([id]) => Object.hasOwn(visible.sources, id)),
     );
@@ -491,9 +493,9 @@ export class CatalogService {
       published_at: manifest.published_at,
       watermarks: visibleWatermarks,
       viewer: {
-        org_scope: ctx.viewer.org_clauses.length ? ctx.viewer.org_clauses : ("all" as const),
-        sensitivities: ctx.viewer.capabilities.sensitivities,
-        pii_drilldown: ctx.viewer.capabilities.pii_drilldown,
+        org_scope: viewer.org_clauses.length ? viewer.org_clauses : ("all" as const),
+        sensitivities: viewer.capabilities.sensitivities,
+        pii_drilldown: viewer.capabilities.pii_drilldown,
         visibility_note:
           "以下仅列出当前账号可见的组织范围、数据源与认证口径。若用户询问的业务域未在列表中出现，可能是尚未接入，也可能受当前账号敏感域授权限制；请中性提示用户核对权限或数据接入情况，不要断定公司未上传该数据，也不要建议用户手工上传。",
       },

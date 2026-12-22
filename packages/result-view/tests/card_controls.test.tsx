@@ -332,7 +332,13 @@ test("只限定一个部门时，组织范围胶囊写出部门名称", () => {
   const { host } = recorder({ orgDirectory });
   const { container } = render(
     <CrystalBoxCard
-      payload={{ ...pointCard, org_scope: { kind: "scoped", department_ids: ["d2"] } }}
+      payload={{
+        ...pointCard,
+        view_spec: {
+          ...pointCard.view_spec,
+          org_scope: [{ kind: "scoped", department_ids: ["d2"] }],
+        },
+      }}
       host={host}
     />,
   );

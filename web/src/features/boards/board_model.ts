@@ -231,7 +231,7 @@ export function tileRunInput(boardId: string, tileId: string, viewport: BoardVie
     board_id: boardId,
     tile_id: tileId,
     pin_mode: viewport.latest ? ("latest" as const) : ("pinned" as const),
-    ...(viewport.org && { org_override: viewport.org }),
+    ...(viewport.org?.kind === "scoped" && { org_scope: [viewport.org] }),
     ...(viewport.month && { month: viewport.month }),
     ...(viewport.compare && { compare_to: viewport.compare }),
   };

@@ -8,7 +8,7 @@ import { boardMonthClock, KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import type { KernelService } from "../src/kernel/service.ts";
 import type { Principal } from "../src/platform/principal.ts";
-import { type BoardTileView, nextTileLayout } from "../src/protocol/index.ts";
+import { type BoardTileView, type LogicPin, nextTileLayout } from "../src/protocol/index.ts";
 import type { SqliteDatabase } from "../src/storage/sqlite.ts";
 import {
   CATALOG,
@@ -21,7 +21,7 @@ import {
   filteredHeadcount,
 } from "./kernel_fixture.ts";
 
-const { admin, analystA } = PRINCIPALS;
+const { admin, analystA, viewerB } = PRINCIPALS;
 const layout = (x = 0, y = 0, w = 6, h = 4) => ({ x, y, w, h });
 const plain = (rows: KernelRow[]) =>
   rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, c]) => [k, c.value])));
@@ -67,6 +67,8 @@ const auditCount = (db: SqliteDatabase, action: string) =>
     ).n,
   );
 
+const pinnedVersion = (pin: LogicPin) => pin.metrics.map((m) => m.version).join("+");
+
 function artifactTileOf(tiles: BoardTileView[]) {
   const tile = tiles.find((t) => t.kind === "artifact");
   assert.ok(tile?.kind === "artifact");
@@ -94,10 +96,10 @@ test("migration 0009 enforces tile shape and cascades board and session deletion
     assert.equal(rowCount(db, "kernel_board_tile"), 0);
 
     db.prepare(
-      "INSERT INTO kernel_agent_session(id, user_id, title) VALUES ('s1', 'u1', 'S')",
+      "INSERT INTO kernel_agent_session(id, user_id, title, viewer_json) VALUES ('s1', 'u1', 'S', '{}')",
     ).run();
     const turn = db.prepare(
-      "INSERT INTO kernel_agent_turn(session_id, role, content, run_ids_json) VALUES ('s1', ?, 'hi', ?)",
+      "INSERT INTO kernel_agent_turn(session_id, role, content, run_ids_json, context_turn_ids_json) VALUES ('s1', ?, 'hi', ?, '[]')",
     );
     assert.throws(() => turn.run("system", "[]"));
     assert.throws(() => turn.run("user", "not json"));
@@ -454,23 +456,54 @@ test("tile runs only narrow the caller's grant and leave the artifact pins uncha
     ]);
     assert.equal(full.resolved_pins.clock.mode, "fixed");
     const orgB = { kind: "scoped", organizations: ["Org B"] };
-    const narrowed = await run(admin, { org_override: orgB });
+    const narrowed = await run(admin, { org_scope: [orgB] });
     assert.deepEqual(plain(narrowed.payload.rows), [{ org_name: "Org B", headcount: 4 }]);
 
-    const own = await run(analystA, { org_override: { kind: "all" } });
+    const own = await run(analystA);
     assert.deepEqual(plain(own.payload.rows), [{ org_name: "Org A", headcount: 6 }]);
     // Org-grant ∩ department-filter inside Org A narrows cleanly instead of collapsing to 0 rows.
     const inOrgDept = await run(analystA, {
-      org_override: { kind: "scoped", department_ids: ["D11"] },
+      org_scope: [{ kind: "scoped", department_ids: ["D11"] }],
     });
     assert.deepEqual(plain(inOrgDept.payload.rows), [{ org_name: "Org A", headcount: 3 }]);
     const foreignDept = await run(analystA, {
-      org_override: { kind: "scoped", department_ids: ["D20"] },
+      org_scope: [{ kind: "scoped", department_ids: ["D20"] }],
     });
     assert.deepEqual(foreignDept.payload.rows, []);
-    // An override outside the grant intersects to nothing rather than widening it.
-    const outside = await run(analystA, { org_override: orgB });
+    // A viewport outside the grant intersects to nothing: a replay never asks the directory.
+    const outside = await run(analystA, { org_scope: [orgB] });
     assert.deepEqual(outside.payload.rows, []);
+    assert.deepEqual(outside.payload.view_spec.org_scope, [orgB]);
+
+    // A tile whose own view is scoped keeps that scope under every viewport: both clauses hold.
+    const orgA = { kind: "scoped", organizations: ["Org A"] };
+    const scopedRun = await service.queries.runAlgebraicQuery(admin, {
+      metrics: ["headcount_by_org"],
+      clock: "2026-10",
+      org_scope: [orgA],
+    });
+    assert.ok(scopedRun.ok);
+    const scopedBoard = await boards.pinRun(admin, {
+      artifact: { run_id: scopedRun.payload.run_id, visibility: "shared" },
+      size: { w: 6, h: 4 },
+      board: { kind: "new", title: "Org A 看板", visibility: "shared" },
+    });
+    const scopedTile = { board_id: scopedBoard.id, tile_id: scopedBoard.tiles[0]!.id };
+    assert.deepEqual(plain((await boards.runTile(admin, scopedTile)).payload.rows), [
+      { org_name: "Org A", headcount: 6 },
+    ]);
+    const d11 = { kind: "scoped", department_ids: ["D11"] };
+    const layered = await boards.runTile(admin, { ...scopedTile, org_scope: [d11] });
+    assert.deepEqual(plain(layered.payload.rows), [{ org_name: "Org A", headcount: 3 }]);
+    assert.deepEqual(layered.payload.view_spec.org_scope, [orgA, d11]);
+    assert.deepEqual(
+      (await boards.runTile(admin, { ...scopedTile, org_scope: [orgB] })).payload.rows,
+      [],
+    );
+    // Repeating the tile's own clause adds nothing, and another grant sees none of its rows.
+    const repeated = await boards.runTile(admin, { ...scopedTile, org_scope: [orgA] });
+    assert.deepEqual(repeated.payload.view_spec.org_scope, [orgA]);
+    assert.deepEqual((await boards.runTile(viewerB, scopedTile)).payload.rows, []);
 
     const trial = await run(admin, { clock: "2026-11" });
     assert.equal(trial.resolved_pins.clock.mode, "trial");
@@ -478,7 +511,7 @@ test("tile runs only narrow the caller's grant and leave the artifact pins uncha
     assert.deepEqual(artifactRecord(service, admin, artifact), before);
   }));
 
-test("card actions preserve viewport org_filter and historical vintage on board tile runs", () =>
+test("card actions keep the viewport's scope and the historical vintage of board tile runs", () =>
   withKernel(async ({ service, db, dir, publish }) => {
     const boards = new KernelBoardService({ db, kernel: service });
     const certifiedId = await saveArtifact(service, admin, { visibility: "shared" });
@@ -506,11 +539,11 @@ test("card actions preserve viewport org_filter and historical vintage on board 
     });
     const [certTile, derivedTile] = board.tiles;
 
-    // 1. Tile run with org_override -> rerunCard preserves the 1-org filter across clock changes.
+    // 1. A viewport run carries its scope in its view, so a rerun keeps it across clock changes.
     const filtered = await boards.runTile(admin, {
       board_id: board.id,
       tile_id: certTile!.id,
-      org_override: { kind: "scoped", organizations: ["Org B"] },
+      org_scope: [{ kind: "scoped", organizations: ["Org B"] }],
     });
     assert.deepEqual(plain(filtered.payload.rows), [{ org_name: "Org B", headcount: 4 }]);
     const rerun = await service.queries.rerunCard(admin, {
@@ -532,7 +565,7 @@ test("card actions preserve viewport org_filter and historical vintage on board 
     const deptFiltered = await boards.runTile(admin, {
       board_id: board.id,
       tile_id: certTile!.id,
-      org_override: { kind: "scoped", department_ids: ["D11"] },
+      org_scope: [{ kind: "scoped", department_ids: ["D11"] }],
     });
     assert.deepEqual(plain(deptFiltered.payload.rows), [{ org_name: "Org A", headcount: 3 }]);
     const deptRecords = await service.drilldown.inspectRecords(admin, {
@@ -548,7 +581,7 @@ test("card actions preserve viewport org_filter and historical vintage on board 
     const derivedRun = await boards.runTile(admin, {
       board_id: board.id,
       tile_id: derivedTile!.id,
-      org_override: { kind: "scoped", organizations: ["Org A"] },
+      org_scope: [{ kind: "scoped", organizations: ["Org A"] }],
     });
     assert.deepEqual(plain(derivedRun.payload.rows), [{ org_name: "Org A", headcount: 4 }]);
     const compared = await service.queries.compareBaseline(admin, {
@@ -577,7 +610,7 @@ test("card actions preserve viewport org_filter and historical vintage on board 
     const historicalRun = await boards.runTile(admin, {
       board_id: board.id,
       tile_id: certTile!.id,
-      org_override: { kind: "scoped", organizations: ["Org A"] },
+      org_scope: [{ kind: "scoped", organizations: ["Org A"] }],
     });
     assert.equal(historicalRun.payload.publication_version, VINTAGE_1);
     assert.deepEqual(plain(historicalRun.payload.rows), [{ org_name: "Org A", headcount: 6 }]);
@@ -837,7 +870,7 @@ test("tile drift compares pinned and latest runs and only the owner can upgrade 
       ["2", VINTAGE_1],
     );
     const afterLogic = artifactRecord(service, admin, artifact);
-    assert.equal(afterLogic.logic_pin.unit_version, "2");
+    assert.equal(pinnedVersion(afterLogic.logic_pin), "2");
     assert.equal(afterLogic.vintage_pin.publication_version, VINTAGE_1);
 
     await boards.upgradeTilePin(admin, { ...ref, target: "vintage" });
@@ -1141,7 +1174,7 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
       tile_id: upgradeBoard.tiles[0]!.id,
       target: "logic",
     });
-    assert.equal(upgraded.artifact.logic_pin.unit_version, "3");
+    assert.equal(pinnedVersion(upgraded.artifact.logic_pin), "3");
     assert.equal(upgraded.artifact.vintage_pin.publication_version, VINTAGE_SNAP);
     const replayedUpgrade = await boards.runTile(admin, {
       board_id: upgradeBoard.id,
@@ -1161,7 +1194,7 @@ test("compareTileDrift respects independent saved pins, aligns resolved clock an
       tile_id: pkgUpgradeBoard.tiles[0]!.id,
       target: "logic",
     });
-    assert.equal(pkgUpgraded.artifact.logic_pin.unit_version, "2");
+    assert.equal(pinnedVersion(pkgUpgraded.artifact.logic_pin), "2");
     assert.equal(pkgUpgraded.artifact.vintage_pin.publication_version, VINTAGE_SNAP);
     const pkgReplayed = await boards.runTile(admin, {
       board_id: pkgUpgradeBoard.id,
@@ -1237,7 +1270,7 @@ test("P0-B: historical replay checks org ownership against the historical public
       board_id: board.id,
       tile_id: board.tiles[0]!.id,
       pin_mode: "latest",
-      org_override: { kind: "scoped", department_ids: ["D20"] },
+      org_scope: [{ kind: "scoped", department_ids: ["D20"] }],
     });
     assert.deepEqual(liveRun.payload.rows, [
       { org_name: { value: "Org A" }, headcount: { value: 4 } },
@@ -1249,7 +1282,7 @@ test("P0-B: historical replay checks org ownership against the historical public
       board_id: board.id,
       tile_id: board.tiles[0]!.id,
       pin_mode: "pinned",
-      org_override: { kind: "scoped", department_ids: ["D20"] },
+      org_scope: [{ kind: "scoped", department_ids: ["D20"] }],
     });
     assert.deepEqual(histRun.payload.rows, []);
   }));
@@ -1342,17 +1375,17 @@ test("Concurrent upgradeTilePin on the same exclusive artifact rejects lost upda
     );
     const winning = fulfilled[0]!.value.artifact;
     const saved = await service.views.getArtifact(admin, exclusive);
-    assert.equal(saved.logic_pin.unit_version, winning.logic_pin.unit_version);
+    assert.equal(pinnedVersion(saved.logic_pin), pinnedVersion(winning.logic_pin));
     assert.equal(saved.vintage_pin.publication_version, winning.vintage_pin.publication_version);
 
     // Retrying the other upgrade sequentially now merges cleanly so BOTH v2 and VINTAGE_2 land.
-    const nextTarget = saved.logic_pin.unit_version === "2" ? "vintage" : "logic";
+    const nextTarget = pinnedVersion(saved.logic_pin) === "2" ? "vintage" : "logic";
     const merged = await boards.upgradeTilePin(admin, {
       board_id: board.id,
       tile_id: tileId,
       target: nextTarget,
     });
-    assert.equal(merged.artifact.logic_pin.unit_version, "2");
+    assert.equal(pinnedVersion(merged.artifact.logic_pin), "2");
     assert.equal(merged.artifact.vintage_pin.publication_version, VINTAGE_2);
   }));
 

@@ -6,16 +6,14 @@ export interface OrgClause {
   orgs: string[];
   /** Department ids: a row is granted when its `/id1/id2/` path holds the id as a whole segment. */
   dept_ids: string[];
-  /** Canonical `/id1/id2/` subtree prefixes, for grants recorded as paths. */
-  dept_paths?: string[];
 }
 
 export interface ViewerContext {
   viewer_id: string;
   /**
-   * Org authorization in conjunctive normal form: the base grant and each request-level narrowing
-   * are separate clauses, and a row is readable only when every clause admits it. `[]` is
-   * unrestricted.
+   * Org authorization in conjunctive normal form: the base grant and each clause of the view's
+   * `org_scope` are separate clauses, and a row is readable only when every clause admits it. `[]`
+   * is unrestricted.
    */
   org_clauses: OrgClause[];
   capabilities: {

@@ -88,7 +88,7 @@ test("an equal run is one stored value, served without entering the execution ga
       await service.queries.runAlgebraicQuery(admin, { ...query, limit: 1 }),
       await service.queries.runAlgebraicQuery(admin, {
         ...query,
-        org_scope: { kind: "scoped", organizations: ["Org A"] },
+        org_scope: [{ kind: "scoped", organizations: ["Org A"] }],
       }),
       await service.queries.runAlgebraicQuery(analystA, query),
     ];
@@ -294,7 +294,7 @@ test("capacity failures tell the model to wait and a timeout tells it to narrow"
 test("a saturated kernel refuses the queries it cannot admit and serves them once it is free", () =>
   withKernel(
     async ({ service, db }) => {
-      const tool = sharedToolSurface(service)
+      const tool = sharedToolSurface({ kernel: service })
         .modelToolsFor(admin)
         .find((t) => t.name === "query")!;
       const inputs = Array.from({ length: 6 }, (_, i) => ({ ...query, limit: i + 1 }));
@@ -323,7 +323,7 @@ test("a saturated kernel refuses the queries it cannot admit and serves them onc
 test("a query past its time budget is interrupted with a narrowing diagnostic and stores nothing", () =>
   withKernel(
     async ({ service, db }) => {
-      const tool = sharedToolSurface(service)
+      const tool = sharedToolSurface({ kernel: service })
         .modelToolsFor(admin)
         .find((t) => t.name === "query")!;
       const outcomes = await Promise.all(
@@ -341,7 +341,7 @@ test("a query past its time budget is interrupted with a narrowing diagnostic an
 
 test("every action leaves one audit entry naming its channel and target", () =>
   withKernel(async ({ service, db, publish }) => {
-    const surface = sharedToolSurface(service);
+    const surface = sharedToolSurface({ kernel: service });
     const tool = (name: string) =>
       [...surface.modelToolsFor(admin), ...surface.appTools].find((t) => t.name === name)!;
     const boards = new KernelBoardService({ db, kernel: service });

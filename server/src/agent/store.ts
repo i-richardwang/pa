@@ -6,7 +6,8 @@ import { transaction, type SqliteDatabase } from "../storage/sqlite.ts";
 type Row = Record<string, unknown>;
 
 export interface StoredAgentSession extends AgentSessionRecord {
-  viewer_json: string | null;
+  /** The viewer the session was opened under. */
+  viewer_json: string;
 }
 
 // Silent and reference runs must pass live revalidation without reopening a card.
@@ -20,10 +21,11 @@ function decodeReferences(json: string) {
 }
 interface StoredAgentTurn extends AgentTurnRecord {
   card_ids: string[];
+  /** The viewer the turn ran under; the session's when the turn recorded none. */
   viewer_json: string | null;
   tool_summary: string;
-  /** Exact turn ids included in the prompt that produced this turn; `null` when none was recorded. */
-  context_turn_ids: number[] | null;
+  /** Exact turn ids included in the prompt that produced this turn. */
+  context_turn_ids: number[];
 }
 
 const toSession = (row: Row): AgentSessionRecord => ({
@@ -35,7 +37,7 @@ const toSession = (row: Row): AgentSessionRecord => ({
 
 const toStoredSession = (row: Row): StoredAgentSession => ({
   ...toSession(row),
-  viewer_json: typeof row.viewer_json === "string" ? row.viewer_json : null,
+  viewer_json: String(row.viewer_json),
 });
 
 export class AgentSessionStore {
@@ -47,7 +49,7 @@ export class AgentSessionStore {
     this.now = now;
   }
 
-  create(userId: string, title: string, viewerJson: string | null = null): StoredAgentSession {
+  create(userId: string, title: string, viewerJson: string): StoredAgentSession {
     const at = this.now().toISOString();
     const session: StoredAgentSession = {
       id: randomUUID(),
@@ -103,10 +105,7 @@ export class AgentSessionStore {
       created_at: String(row.created_at),
       viewer_json: typeof row.viewer_json === "string" ? row.viewer_json : null,
       tool_summary: String(row.tool_summary ?? ""),
-      context_turn_ids:
-        typeof row.context_turn_ids_json === "string"
-          ? (JSON.parse(row.context_turn_ids_json) as unknown[]).map(Number)
-          : null,
+      context_turn_ids: (JSON.parse(String(row.context_turn_ids_json)) as unknown[]).map(Number),
     }));
   }
 
@@ -117,8 +116,8 @@ export class AgentSessionStore {
     role: AgentTurnRecord["role"],
     content: string,
     runIds: readonly string[],
-    viewerJson: string | null = null,
-    contextTurnIds: readonly number[] | null = null,
+    viewerJson: string,
+    contextTurnIds: readonly number[],
     presented?: ReadonlySet<string>,
     toolSummary?: string,
   ): number {
@@ -136,7 +135,7 @@ export class AgentSessionStore {
           ),
           viewerJson,
           toolSummary ?? null,
-          contextTurnIds ? JSON.stringify(contextTurnIds) : null,
+          JSON.stringify(contextTurnIds),
           at,
           sessionId,
           userId,

@@ -23,11 +23,9 @@ import {
   type CrystalBoxPayload,
   type DiffSummary,
   type QueryComparison,
-  type ScopedOrgScope,
   type ViewSpec,
 } from "@pa/kernel";
 import type { z } from "zod";
-import { activeOrgFilters, narrowPrincipal, type Principal } from "../platform/principal.ts";
 import { readable, rejectArchivedMetric, requireMetric, visibleSources } from "./discovery.ts";
 import {
   type CardResult,
@@ -124,12 +122,8 @@ function implicitGroupBy(ctx: RequestContext, first: ViewSpec["metrics"][number]
   );
 }
 
-function prepareQueryView(
-  ctx: RequestContext,
-  input: Query,
-  base?: ViewSpec,
-  options: QueryOptions = {},
-): ComposedView {
+/** The view a query asks for: `base` under the query's edits, before anything composes it. */
+function queryView(ctx: RequestContext, input: Query, base?: ViewSpec, options: QueryOptions = {}) {
   const sort = typeof input.sort === "string" ? [input.sort] : input.sort;
   const parsed = parseQueryClock(input.clock ?? base?.clock ?? "latest");
   const previous = base && frameOfView(base);
@@ -170,6 +164,7 @@ function prepareQueryView(
           : s,
       ),
       limit: input.limit,
+      org_scope: input.org_scope,
       clock: parsed.kind === "clock" ? parsed.clock : { kind: "latest" },
     },
     implicit,
@@ -197,6 +192,10 @@ function prepareQueryView(
         }
       : { id: newViewId(), title: options.title ?? metricTitle(ctx, frame.metrics) },
   );
+  return { view, parsed };
+}
+
+function composeQueryView(ctx: RequestContext, { view, parsed }: ReturnType<typeof queryView>) {
   if (parsed.kind === "clock") return prepareView(ctx, view, parsed.clock);
   const probe = prepareView(ctx, view, { kind: "latest" });
   return prepareView(
@@ -209,6 +208,29 @@ function prepareQueryView(
       ctx.pkg.manifest,
     ),
   );
+}
+
+function prepareQueryView(
+  ctx: RequestContext,
+  input: Query,
+  base?: ViewSpec,
+  options?: QueryOptions,
+): ComposedView {
+  return composeQueryView(ctx, queryView(ctx, input, base, options));
+}
+
+/** `prepareQueryView` for the view a caller asked for by name, told to the runtime before it composes. */
+function prepareAskedView(
+  { asked }: Pick<QueryRuntime, "asked">,
+  ctx: RequestContext,
+  input: Query,
+  base?: ViewSpec,
+  options?: QueryOptions,
+): ComposedView {
+  const query = queryView(ctx, input, base, options);
+  const { view, parsed } = query;
+  asked(ctx, parsed.kind === "clock" ? { ...view, clock: parsed.clock } : view);
+  return composeQueryView(ctx, query);
 }
 
 function derivation(ctx: RequestContext, ref: ViewSpec["metrics"][number]) {
@@ -272,9 +294,9 @@ type EvaluatedQuery =
     }
   | Extract<CardResult, { ok: false }>;
 
-function orgLabel(p: Principal, departments: Map<string, string>) {
+function orgLabel(scope: ViewSpec["org_scope"], departments: Map<string, string>) {
   return (
-    activeOrgFilters(p)
+    (scope ?? [])
       .map(
         (s) =>
           [
@@ -285,31 +307,28 @@ function orgLabel(p: Principal, departments: Map<string, string>) {
       .join(" ∩ ") || "全部授权组织"
   );
 }
+/** What one caller's query runs on; every member acts for that caller. */
 export interface QueryRuntime {
   /** Structural diff from the unit one run of the caller executed to another's. */
-  diffRuns: (p: Principal, baseRunId: string, runId: string) => Promise<DiffSummary>;
-  orgDirectory: PublicationManager["getOrgDirectory"];
-  inherited: ScopedOrgScope[];
-  resolve: (p: Principal, latest: boolean) => Promise<{ ctx: RequestContext; view?: ViewSpec }>;
+  diffRuns: (baseRunId: string, runId: string) => Promise<DiffSummary>;
+  orgDirectory: () => ReturnType<PublicationManager["getOrgDirectory"]>;
+  /** The context and base view the query starts from, on pinned or latest logic and data. */
+  resolve: (latest: boolean) => Promise<{ ctx: RequestContext; view?: ViewSpec }>;
+  /** Told the view the caller asked for, before anything decides whether it may run. */
+  asked: (ctx: RequestContext, view: ViewSpec) => void;
   /** Runs a composed view as an immutable run; an equal run of the caller is returned as is. */
-  execute: (
-    p: Principal,
-    ctx: RequestContext,
-    composed: ComposedView,
-    diff?: DiffSummary,
-  ) => Promise<CardResult>;
+  execute: (ctx: RequestContext, composed: ComposedView, diff?: DiffSummary) => Promise<CardResult>;
   /** The verified run behind one of the caller's cards, without the comparison a card may carry. */
-  reference: (p: Principal, cardId: string) => Promise<CrystalBoxPayload>;
+  reference: (cardId: string) => Promise<CrystalBoxPayload>;
   maxDeltas?: number;
 }
 
 async function ran(
   { execute }: Pick<QueryRuntime, "execute">,
-  p: Principal,
   ctx: RequestContext,
   composed: ComposedView,
 ) {
-  const result = await execute(p, ctx, composed, viewDerivedDiff(ctx, composed.view_spec));
+  const result = await execute(ctx, composed, viewDerivedDiff(ctx, composed.view_spec));
   if (!result.ok) throw new KernelError(result.diagnostics);
   return result.payload;
 }
@@ -317,14 +336,12 @@ async function ran(
 /** The same view one year or one period earlier, aligned against `payload`. */
 export async function comparePeriod(
   runtime: Pick<QueryRuntime, "execute">,
-  p: Principal,
   ctx: RequestContext,
   payload: CrystalBoxPayload,
   kind: "yoy" | "mom",
 ) {
   const reference = await ran(
     runtime,
-    p,
     ctx,
     prepareQueryView(
       ctx,
@@ -351,23 +368,20 @@ export async function comparePeriod(
  */
 export async function comparePinnedToLatest(
   runtime: QueryRuntime,
-  p: Principal,
   input: Query = {},
   options?: QueryOptions,
 ) {
-  const saved = await runtime.resolve(p, false);
-  const target = prepareQueryView(saved.ctx, input, saved.view, options);
+  const saved = await runtime.resolve(false);
+  const target = prepareAskedView(runtime, saved.ctx, input, saved.view, options);
   const pinned = await ran(
     runtime,
-    p,
     saved.ctx,
     prepareQueryView(saved.ctx, { limit: null }, target.view_spec),
   );
-  const live = await runtime.resolve(p, true);
+  const live = await runtime.resolve(true);
   const clock = frozenClock(pinned.clock, pinned.meta.clock_points);
   const latest = await ran(
     runtime,
-    p,
     live.ctx,
     prepareQueryView(live.ctx, { ...input, clock }, live.view, options),
   );
@@ -375,7 +389,7 @@ export async function comparePinnedToLatest(
     pinned.unit_id !== latest.unit_id ||
     pinned.unit_version !== latest.unit_version ||
     JSON.stringify(pinned.view_spec.metrics) !== JSON.stringify(latest.view_spec.metrics);
-  const diff = changed ? await runtime.diffRuns(p, pinned.run_id, latest.run_id) : undefined;
+  const diff = changed ? await runtime.diffRuns(pinned.run_id, latest.run_id) : undefined;
   return {
     pinned,
     latest,
@@ -391,7 +405,6 @@ export async function comparePinnedToLatest(
 
 export async function evaluateQuery(
   runtime: QueryRuntime,
-  p: Principal,
   input: Query,
   fromSaved: boolean,
   options?: QueryOptions,
@@ -399,25 +412,16 @@ export async function evaluateQuery(
   const { orgDirectory, resolve } = runtime;
   const kind = input.compare_to;
   if (kind === "latest" && !fromSaved) invalid("latest 对比须从已存视图发起");
-  const scope = (s: Query["org_scope"]) => narrowPrincipal(p, s?.kind === "scoped" ? s : undefined);
-  const principal = input.org_scope
-    ? scope(input.org_scope)
-    : narrowPrincipal(p, runtime.inherited);
   if (kind === "latest") {
-    const { pinned, latest, comparison } = await comparePinnedToLatest(
-      runtime,
-      principal,
-      input,
-      options,
-    );
+    const { pinned, latest, comparison } = await comparePinnedToLatest(runtime, input, options);
     return { ok: true, payload: latest, comparison, reference: pinned };
   }
-  const { ctx, view } = await resolve(principal, input.pin_mode === "latest");
-  const target = prepareQueryView(ctx, input, view, options);
-  const payload = await ran(runtime, principal, ctx, target);
+  const { ctx, view } = await resolve(input.pin_mode === "latest");
+  const target = prepareAskedView(runtime, ctx, input, view, options);
+  const payload = await ran(runtime, ctx, target);
   if (!kind) return { ok: true, payload };
   if (kind === "yoy" || kind === "mom")
-    return { ok: true, payload, ...(await comparePeriod(runtime, principal, ctx, payload, kind)) };
+    return { ok: true, payload, ...(await comparePeriod(runtime, ctx, payload, kind)) };
   let reference: CrystalBoxPayload;
   let peerNames: ReturnType<typeof diffFrames>;
   let diff: DiffSummary | DiffSummary[] | undefined;
@@ -425,21 +429,17 @@ export async function evaluateQuery(
   if (kind === "baseline") {
     const result = baselineView(ctx, base);
     diff = result.diff;
-    reference = await ran(runtime, principal, ctx, prepareView(ctx, result.view, payload.clock));
+    reference = await ran(runtime, ctx, prepareView(ctx, result.view, payload.clock));
   } else if (typeof kind === "string") {
-    reference = await runtime.reference(p, kind);
+    reference = await runtime.reference(kind);
   } else {
-    const peerPrincipal = kind.org_scope ? scope(kind.org_scope) : principal;
-    const peerCtx =
-      peerPrincipal === principal
-        ? ctx
-        : (await resolve(peerPrincipal, input.pin_mode === "latest")).ctx;
-    const peerView = prepareQueryView(peerCtx, { ...kind, limit: null }, base);
-    reference = await ran(runtime, peerPrincipal, peerCtx, peerView);
-    const hasDepartments = [principal, peerPrincipal].some((s) =>
-      activeOrgFilters(s).some((f) => f.department_ids?.length),
+    const peerView = prepareQueryView(ctx, { ...kind, limit: null }, base);
+    const peer = peerView.view_spec;
+    reference = await ran(runtime, ctx, peerView);
+    const hasDepartments = [base, peer].some((v) =>
+      v.org_scope?.some((clause) => clause.department_ids?.length),
     );
-    const departments = hasDepartments ? (await orgDirectory(p)).departments : [];
+    const departments = hasDepartments ? (await orgDirectory()).departments : [];
     const names = new Map(departments.map((d) => [d.department_id, d.department_name]));
     const titles = new Map(
       visibleSources(ctx).flatMap((s) => s.columns.map((c) => [c.name, c.title] as const)),
@@ -447,12 +447,12 @@ export async function evaluateQuery(
     peerNames = diffFrames(
       {
         ...frameOfView(base),
-        org_label: orgLabel(principal, names),
+        org_label: orgLabel(base.org_scope, names),
         clock_points: payload.meta.clock_points,
       },
       {
-        ...frameOfView(peerView.view_spec),
-        org_label: orgLabel(peerPrincipal, names),
+        ...frameOfView(peer),
+        org_label: orgLabel(peer.org_scope, names),
         clock_points: reference.meta.clock_points,
       },
       {

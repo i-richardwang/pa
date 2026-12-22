@@ -2,7 +2,7 @@ import { type KernelDiagnostic, KernelError } from "@pa/kernel";
 import type { z } from "zod";
 import { getUserProfiles } from "../core/auth.ts";
 import type { Principal } from "../platform/principal.ts";
-import type { KernelAuditExport, KernelAuditOverview } from "../protocol/audit.ts";
+import type { AuditRequest, KernelAuditExport, KernelAuditOverview } from "../protocol/audit.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { describeKernelError, KernelRequestError, kernelErrors } from "./errors.ts";
 import { actionOf, type ExecutionEnvelope, isAbort } from "./execution.ts";
@@ -46,11 +46,22 @@ export class AuditService {
   private readonly authDb?: SqliteDatabase;
   /** Actions whose outermost boundary has been crossed; boundaries inside it record nothing. */
   private readonly claimed = new WeakSet<ExecutionEnvelope>();
+  /** What each action in flight last asked for, kept for the entry of one that fails. */
+  private readonly probes = new WeakMap<ExecutionEnvelope, AuditRequest>();
   constructor(store: KernelStore, now: () => Date, authDb?: SqliteDatabase) {
     this.store = store;
     this.now = now;
     this.authDb = authDb;
   }
+  /**
+   * Notes what the action behind `envelope` asks for, once it is parsed and before anything decides
+   * whether the caller may have it. An action that then fails is recorded with it, so a refused
+   * probe leaves the same trace as a served one.
+   */
+  probing(envelope: ExecutionEnvelope, request: AuditRequest): void {
+    this.probes.set(actionOf(envelope), request);
+  }
+
   /**
    * The audit boundary of one caller action: it claims the action behind `envelope` and writes its
    * single entry. A boundary reached under an already claimed action only runs.
@@ -93,11 +104,13 @@ export class AuditService {
     const start = performance.now();
     const write = (audit: Partial<KernelAuditEntry>) => {
       if (!due()) return;
+      const probe = audit.outcome === "error" ? this.probes.get(actionOf(envelope)) : undefined;
       this.store.audit({
         outcome: "ok",
         user_id: principal.userId,
         channel: envelope.channel,
         ...entry,
+        ...(probe && { request: probe }),
         ...audit,
         duration_ms: performance.now() - start,
       });

@@ -15,9 +15,9 @@ import {
   type ExecutionMeta,
   executeUnit,
   formatHybridUnit,
+  isSyntheticViewId,
   KernelError,
   type KernelRow,
-  OrgScopeSchema,
   type OutputColumn,
   parseUnit,
   pinUnitCalls,
@@ -34,11 +34,20 @@ import {
   cardContext,
   cardSourceIds,
   MAX_DIMENSION_CANDIDATES,
-  type OrgScope,
   type Scalar,
 } from "@pa/kernel/protocol";
-import { activeOrgFilters, narrowPrincipal, type Principal } from "../platform/principal.ts";
+import { ValidationError } from "../platform/errors.ts";
+import { validateOrgSelection } from "../platform/governance.ts";
+import type { Principal } from "../platform/principal.ts";
 import type { ArtifactDrift } from "../protocol/artifacts.ts";
+import type { AuditedView, AuditRequest } from "../protocol/audit.ts";
+import {
+  askedRequest,
+  comparedRequest,
+  composedRequest,
+  requestedView,
+  runRequest,
+} from "./audit_request.ts";
 import { type Audited, type AuditService, rejected, requestedId } from "./audit_service.ts";
 import type { CardAccess } from "./card_access.ts";
 import { crystalCsv, csvFilename } from "./card_actions.ts";
@@ -74,21 +83,12 @@ import {
   replayedComparison,
   viewDerivedDiff,
 } from "./query.ts";
-import { type KernelArtifactRecord, savedOrgFilters } from "./records.ts";
+import type { KernelArtifactRecord } from "./records.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
-import type { KernelStore } from "./store.ts";
+import { type KernelStore, PAYLOAD_FORMAT_VERSION } from "./store.ts";
 import type { ViewService } from "./view_service.ts";
-import { policyForViewer } from "./viewer_adapter.ts";
-import {
-  executionDigest,
-  isSyntheticViewId,
-  prepareView,
-  viewSummary,
-  visibleView,
-} from "./views.ts";
-
-/** Part of every run's identity: raise it when `CrystalBoxPayload` changes what a run stores. */
-const PAYLOAD_FORMAT_VERSION = 2;
+import { policyForViewer, type ViewScope } from "./viewer_adapter.ts";
+import { executionDigest, prepareView, viewSummary, visibleView } from "./views.ts";
 
 function paramsFrom(raw: unknown): Record<string, unknown> | undefined {
   if (raw === undefined) return undefined;
@@ -112,11 +112,6 @@ function outputSensitivity(checked: CheckedGraph): string[] {
   ].sort();
 }
 
-const candidates = (values: readonly Scalar[]): Audited<Scalar[]> => {
-  const value = values.slice(0, MAX_DIMENSION_CANDIDATES);
-  return { value, audit: { row_count: value.length } };
-};
-
 type CardAudit = Audited<CardResult>["audit"];
 type ArtifactComparison = Awaited<ReturnType<typeof comparePinnedToLatest>> & {
   /** How the pins lag at the time of the comparison. */
@@ -124,7 +119,8 @@ type ArtifactComparison = Awaited<ReturnType<typeof comparePinnedToLatest>> & {
 };
 
 interface ArtifactRunOptions {
-  org_override?: OrgScope;
+  /** Clauses the replay adds to the saved view's own, as a board viewport does. */
+  org_scope?: ViewSpec["org_scope"];
   compare_to?: "yoy" | "mom";
 }
 
@@ -213,41 +209,63 @@ export class QueryExecutionService {
       );
     }
     if (prior && !queryOptions.rerun) {
+      const request = this.cards.requestOf(principal, prior.id);
+      this.audit.probing(envelope, request);
       const { payload } = await this.cards.resolveCard(principal, prior.id, ctx);
       if (Object.values({ ...overrides, ...queryOptions }).every((v) => v === undefined))
         return {
           value: { ok: true, payload, comparison: payload.comparison, ...described(payload) },
-          audit: { run_id: payload.run_id },
+          audit: { run_id: payload.run_id, request },
         };
     }
     const official = preset ? { ...viewSummary(preset), space: "official" as const } : undefined;
-    const resolve = async (p: Principal, latest: boolean) => {
-      if (saved) return this.resolveSaved(p, saved, latest);
+    const resolve = async (latest: boolean) => {
+      if (saved) return this.resolveSaved(principal, saved, latest);
       if (prior) {
         const allowHistorical = !!queryOptions.rerun && !latest;
         return {
-          ctx: await this.cards.contextOf(p, prior, ctx.pkg, { allowHistorical }),
+          ctx: await this.cards.contextOf(principal, prior, ctx.pkg, { allowHistorical }),
           view: prior.view_spec,
         };
       }
-      return { ctx: p === principal ? ctx : this.contexts.on(p, ctx.pkg, ctx.pkg), view: official };
+      return { ctx, view: official };
     };
-    const { runtime, auditOf, refused } = this.runtime(
-      envelope,
-      resolve,
-      savedOrgFilters(prior?.governance),
-    );
+    // Held to the directory once the asked view is on record, so a refusal is audited as asked.
+    const authoring = () => {
+      this.authored(principal, ctx, input.org_scope);
+      if (typeof input.compare_to === "object")
+        this.authored(principal, ctx, input.compare_to?.org_scope);
+    };
+    const { runtime, served, refused } = this.runtime(principal, envelope, resolve, { authoring });
     try {
-      const result = await evaluateQuery(runtime, principal, input, !!saved, queryOptions);
+      const result = await evaluateQuery(runtime, input, !!saved, queryOptions);
       if (!result.ok) return rejected(result.diagnostics, refused());
       const payload = this.compared(result.payload, result.comparison);
       return {
         value: { ok: true, payload, comparison: result.comparison, ...described(payload) },
-        audit: { ...auditOf(result.payload.run_id), run_id: payload.run_id },
+        audit: { ...served(result.payload, result.reference), run_id: payload.run_id },
       };
     } catch (error) {
       if (error instanceof KernelError) return rejected(error.diagnostics, refused());
       throw error;
+    }
+  }
+
+  /**
+   * An organization scope a caller writes names only what their directory shows. Replays never
+   * come here: a saved scope the viewer cannot see admits no rows instead of failing.
+   */
+  private authored(principal: Principal, ctx: RequestContext, scope: ViewSpec["org_scope"] | null) {
+    if (!scope) return;
+    const sources = new Set(visibleSources(ctx).map((s) => s.id));
+    const directory = ctx.pkg.orgDirectory.visibleDirectory(principal, sources);
+    try {
+      for (const clause of scope) validateOrgSelection(clause, directory);
+    } catch (error) {
+      if (!(error instanceof ValidationError)) throw error;
+      throw new KernelError([
+        diagnostic("PARAM_INVALID", "", error.message, "org_scope 只能选择当前可见的组织与部门"),
+      ]);
     }
   }
 
@@ -278,35 +296,53 @@ export class QueryExecutionService {
     return { ctx: runCtx, view: composed.view_spec };
   }
 
-  /** A query runtime that keeps what each run it executes adds to the action's audit entry. */
+  /** `principal`'s query runtime, which keeps what each run adds to the action's audit entry. */
   private runtime(
+    principal: Principal,
     envelope: ExecutionEnvelope,
     resolve: QueryRuntime["resolve"],
-    inherited: QueryRuntime["inherited"] = [],
-    maxDeltas?: number,
+    { authoring, maxDeltas }: { authoring?: () => void; maxDeltas?: number } = {},
   ) {
     const audits = new Map<string, CardAudit>();
+    const requests = new Map<string, AuditedView>();
     let refused: CardAudit;
     const runtime: QueryRuntime = {
-      diffRuns: (...args) => this.views.diffRuns(...args),
-      orgDirectory: (p) => this.publications.getOrgDirectory(p),
-      inherited,
+      diffRuns: (base, run) => this.views.diffRuns(principal, base, run),
+      orgDirectory: () => this.publications.getOrgDirectory(principal),
       resolve,
       maxDeltas,
-      execute: async (p, ctx, composed, diff) => {
-        const { value, audit } = await this.executeCard(p, ctx, composed, diff, envelope);
+      asked: (ctx, view) => {
+        this.audit.probing(envelope, { kind: "view", view: askedRequest(ctx, view) });
+        authoring?.();
+      },
+      execute: async (ctx, composed, diff) => {
+        const { value, audit } = await this.executeCard(principal, ctx, composed, diff, envelope);
         if (value.ok) audits.set(value.payload.run_id, audit);
         else refused = audit;
         return value;
       },
-      reference: async (p, cardId) => {
-        const { run_id } = this.store.getRun(p, cardId);
-        const payload = await this.cards.getCrystalPayload(p, run_id);
-        this.store.leaseRunById(p.userId, run_id, this.leaseEnd());
+      reference: async (cardId) => {
+        const run = this.store.getRun(principal, cardId);
+        requests.set(run.run_id, runRequest(run));
+        const payload = await this.cards.getCrystalPayload(principal, run.run_id);
+        this.store.leaseRunById(principal.userId, run.run_id, this.leaseEnd());
         return payload;
       },
     };
-    return { runtime, auditOf: (runId: string) => audits.get(runId), refused: () => refused };
+    const viewOf = (payload: CrystalBoxPayload) =>
+      requestedView(audits.get(payload.run_id)?.request) ?? requests.get(payload.run_id);
+    return {
+      runtime,
+      /** The audit of the run behind `payload`, asked for against `reference` when it compares. */
+      served: (payload: CrystalBoxPayload, reference?: CrystalBoxPayload): CardAudit => {
+        const view = viewOf(payload);
+        return {
+          ...audits.get(payload.run_id),
+          ...(view && { request: comparedRequest(view, reference && viewOf(reference)) }),
+        };
+      },
+      refused: () => refused,
+    };
   }
 
   private leaseEnd(): string {
@@ -325,10 +361,10 @@ export class QueryExecutionService {
 
   /**
    * Identity of a run as a value: equal keys promise equal payloads, so the key covers everything a
-   * payload is computed from. The id of a view nobody named is random and stays out.
+   * payload is computed from, the view's `org_scope` included. The id of a view nobody named is
+   * random and stays out.
    */
   private contentKey(
-    principal: Principal,
     ctx: RequestContext,
     view: ViewSpec,
     checked: CheckedGraph,
@@ -342,8 +378,7 @@ export class QueryExecutionService {
           this.publications.identityOf(ctx.pkg),
           ctx.policy,
           ctx.historical,
-          ctx.viewer,
-          activeOrgFilters(principal),
+          ctx.viewerFor(view),
           ctx.artifactId ?? null,
           checked.params,
           checked.suppression,
@@ -375,7 +410,14 @@ export class QueryExecutionService {
       : metric.status === "certified"
         ? metric
         : pinUnitCalls(metric, ctx.registry);
-    const unitAudit = {
+    const logic_digest = executionDigest(unit, ctx.registry, catalog, view_spec);
+    const requested = (params: Record<string, unknown>): AuditRequest & { kind: "view" } => ({
+      kind: "view",
+      view: composedRequest(ctx, composed, params, logic_digest),
+    });
+    const probe = requested(composed.params);
+    this.audit.probing(envelope, probe);
+    const version = {
       unit_id: shown.id,
       unit_version: shown.version,
       publication_version: manifest.vintage,
@@ -385,15 +427,16 @@ export class QueryExecutionService {
       catalog,
       policy: ctx.policy,
       registry: ctx.registry,
-      viewer: ctx.analysis,
+      viewer: ctx.analysisFor(view_spec),
       clock,
       manifest,
       params: composed.params,
       require_aggregated: true,
     };
     const check = typeCheck(frame);
-    if (!check.ok) return rejected(check.diagnostics, unitAudit);
+    if (!check.ok) return rejected(check.diagnostics, { ...version, request: probe });
     const { checked } = check;
+    const unitAudit = { ...version, request: requested(checked.params) };
     const served = (payload: CrystalBoxPayload): Audited<CardResult> => ({
       value: { ok: true, payload },
       audit: {
@@ -405,8 +448,7 @@ export class QueryExecutionService {
         row_count: payload.rows.length,
       },
     });
-    const logic_digest = executionDigest(unit, ctx.registry, catalog, view_spec);
-    const content_key = this.contentKey(principal, ctx, view_spec, checked, logic_digest);
+    const content_key = this.contentKey(ctx, view_spec, checked, logic_digest);
     const max_rows = Math.min(envelope.maxRows ?? Infinity, this.limits.maxResultRows);
     if ((this.store.storedRowCount(principal.userId, content_key) ?? 0) > max_rows)
       return rejected([resultTooLarge(checked.output.node.id, max_rows)], unitAudit);
@@ -434,12 +476,11 @@ export class QueryExecutionService {
     if (!run.ok) return rejected(run.diagnostics, unitAudit);
     const { result, overall_row } = run;
     const runId = randomUUID();
+    const viewer = ctx.viewerFor(view_spec);
     const canDrill =
-      !ctx.historical && ctx.viewer.capabilities.pii_drilldown && canDrilldown(result.checked);
+      !ctx.historical && viewer.capabilities.pii_drilldown && canDrilldown(result.checked);
     const out = result.checked.output.type;
     const lineage = out.layer === "cohort" ? out.drill_source : undefined;
-    const filters = activeOrgFilters(principal);
-    const org_scope = filters.at(-1);
     const payload = CrystalBoxPayloadSchema.parse({
       run_id: runId,
       trust_badge: composed.trust_badge,
@@ -450,7 +491,6 @@ export class QueryExecutionService {
       title: view_spec.title,
       description: view_spec.description ?? shown.description,
       clock,
-      ...(org_scope && { org_scope }),
       publication_version: manifest.vintage,
       effective_watermarks: result.meta.effective_watermarks,
       columns: result.columns,
@@ -476,16 +516,11 @@ export class QueryExecutionService {
       params: result.checked.params,
       publication_version: manifest.vintage,
       payload,
-      viewer: {
-        ...ctx.viewer,
-        capabilities: { ...ctx.viewer.capabilities, pii_drilldown: canDrill },
-      },
+      viewer: { ...viewer, capabilities: { ...viewer.capabilities, pii_drilldown: canDrill } },
       governance: {
         logic_digest,
         ...(ctx.artifactId && { artifact_id: ctx.artifactId }),
         suppression: result.checked.suppression,
-        ...(filters[0] && { org_filter: filters[0] }),
-        ...(filters.length > 1 && { org_filters: filters.slice(1) }),
       },
       expires_at,
     });
@@ -541,7 +576,7 @@ export class QueryExecutionService {
         catalog: ctx.pkg.catalog,
         policy: ctx.policy,
         registry: ctx.registry,
-        viewer: ctx.analysis,
+        viewer: ctx.analysisFor(overall.view_spec),
         clock,
         manifest: ctx.pkg.manifest,
         params: overall.params,
@@ -555,8 +590,9 @@ export class QueryExecutionService {
         return undefined;
       return rollup.result.rows[0];
     } catch (error) {
-      if (signal.aborted) throw error;
-      return undefined;
+      // A benchmark governance refuses is simply not shown; anything else is a real failure.
+      if (error instanceof KernelError && !signal.aborted) return undefined;
+      throw error;
     }
   }
 
@@ -575,7 +611,7 @@ export class QueryExecutionService {
       { action: "compare_baseline", run_id: requestedId(rawInput, "run_id") },
       async () => {
         const { run_id } = runIdInput.parse(unwrapJsonInput(rawInput, "input"));
-        const { run, principal: scoped, ctx, stale } = await this.cards.open(principal, run_id);
+        const { run, ctx, stale } = await this.openCard(principal, run_id, envelope);
         if (run.trust_badge !== "derived")
           throw kernelErrors.validation("只有基于官方口径派生的结果可以对比官方基线");
         if (stale)
@@ -585,7 +621,7 @@ export class QueryExecutionService {
         const ref = view.metrics[0]!;
         const parent =
           view.metrics.length === 1 ? requireMetric(ctx, ref.unit_id, ref.version) : composed.unit;
-        const executed = await this.executeCard(scoped, ctx, composed, undefined, envelope);
+        const executed = await this.executeCard(principal, ctx, composed, undefined, envelope);
         if (!executed.value.ok)
           throw kernelErrors.diagnostics(
             "官方基线无法在当前权限与治理策略下运行",
@@ -609,10 +645,21 @@ export class QueryExecutionService {
               { maxDeltas: Infinity },
             ),
           },
-          audit: { ...executed.audit, run_id },
+          audit: {
+            ...executed.audit,
+            run_id,
+            request: comparedRequest(runRequest(run), requestedView(executed.audit?.request)),
+          },
         };
       },
     );
+  }
+
+  /** Opens one of the caller's cards for an action whose audit entry keeps what the card asked. */
+  private async openCard(principal: Principal, cardId: string, envelope: ExecutionEnvelope) {
+    const request = this.cards.requestOf(principal, cardId);
+    this.audit.probing(envelope, request);
+    return { ...(await this.cards.open(principal, cardId)), request };
   }
 
   /** Aggregate CSV of a card the caller may still view; suppressed cells export as the mark. */
@@ -627,7 +674,7 @@ export class QueryExecutionService {
       { action: "export_csv", run_id: requestedId(rawInput, "run_id") },
       async () => {
         const { run_id } = runIdInput.parse(unwrapJsonInput(rawInput, "input"));
-        const { run, checked } = await this.cards.open(principal, run_id);
+        const { run, checked, request } = await this.openCard(principal, run_id, envelope);
         const { payload } = run;
         return {
           value: {
@@ -644,6 +691,7 @@ export class QueryExecutionService {
             sensitivity_tags: outputSensitivity(checked),
             suppressed_cell_count: payload.meta.suppressed_cell_count,
             row_count: payload.rows.length,
+            request,
           },
         };
       },
@@ -675,34 +723,40 @@ export class QueryExecutionService {
     options: ArtifactRunOptions,
     envelope: ExecutionEnvelope,
   ): Promise<Audited<ArtifactRunResult>> {
-    const override =
-      options.org_override !== undefined ? OrgScopeSchema.parse(options.org_override) : undefined;
-    const viewer = override?.kind === "scoped" ? narrowPrincipal(principal, override) : principal;
-    const { runCtx, resolved_pins, composed, diagnostics } = await this.views.resolveArtifact(
-      viewer,
+    const { runCtx, resolved_pins, view, composed, diagnostics } = await this.views.resolveArtifact(
+      principal,
       rawInput,
+      options.org_scope,
     );
+    if (!composed) this.audit.probing(envelope, { kind: "view", view: askedRequest(runCtx, view) });
     const card = composed
-      ? await this.replayedCard(viewer, runCtx, composed, options.compare_to, envelope)
+      ? await this.replayedCard(principal, runCtx, composed, options.compare_to, envelope)
       : rejected(diagnostics);
     return { ...card, value: { ...card.value, resolved_pins } };
   }
 
   private async replayedCard(
-    viewer: Principal,
+    principal: Principal,
     ctx: RequestContext,
     composed: ComposedView,
     compareTo: ArtifactRunOptions["compare_to"],
     envelope: ExecutionEnvelope,
   ): Promise<Audited<CardResult>> {
     const execute = (view: ComposedView, diff?: DiffSummary) =>
-      this.executeCard(viewer, ctx, view, diff, envelope);
+      this.executeCard(principal, ctx, view, diff, envelope);
     const executed = await execute(composed, viewDerivedDiff(ctx, composed.view_spec));
     if (!executed.value.ok || !compareTo) return executed;
+    const view = requestedView(executed.audit?.request);
+    let reference: AuditedView | undefined;
     try {
       const { comparison } = await comparePeriod(
-        { execute: async (_p, _ctx, view, diff) => (await execute(view, diff)).value },
-        viewer,
+        {
+          execute: async (_ctx, view, diff) => {
+            const { value, audit } = await execute(view, diff);
+            reference = requestedView(audit?.request);
+            return value;
+          },
+        },
         ctx,
         executed.value.payload,
         compareTo,
@@ -710,11 +764,17 @@ export class QueryExecutionService {
       const payload = this.compared(executed.value.payload, comparison);
       return {
         value: { ok: true, payload },
-        audit: { ...executed.audit, run_id: payload.run_id },
+        audit: {
+          ...executed.audit,
+          run_id: payload.run_id,
+          ...(view && { request: comparedRequest(view, reference) }),
+        },
       };
     } catch (error) {
-      if (error instanceof KernelError) return executed;
-      throw error;
+      if (!(error instanceof KernelError)) throw error;
+      // The card stands uncompared; the entry says what it asked for, not the refused reference.
+      if (view) this.audit.probing(envelope, { kind: "view", view });
+      return executed;
     }
   }
 
@@ -793,16 +853,16 @@ export class QueryExecutionService {
     envelope: ExecutionEnvelope,
   ): Promise<Audited<ArtifactComparison>> {
     const saved = this.store.getArtifact(principal, artifactId);
-    const { runtime, auditOf } = this.runtime(
+    const { runtime, served } = this.runtime(
+      principal,
       envelope,
-      (p, latest) => this.resolveSaved(p, saved, latest),
-      [],
-      Infinity,
+      (latest) => this.resolveSaved(principal, saved, latest),
+      { maxDeltas: Infinity },
     );
     try {
-      const compared = await comparePinnedToLatest(runtime, principal);
+      const compared = await comparePinnedToLatest(runtime);
       const { drift } = await this.views.getArtifact(principal, artifactId);
-      return { value: { ...compared, drift }, audit: auditOf(compared.latest.run_id) };
+      return { value: { ...compared, drift }, audit: served(compared.latest, compared.pinned) };
     } catch (error) {
       if (error instanceof KernelError)
         throw kernelErrors.diagnostics(
@@ -826,9 +886,8 @@ export class QueryExecutionService {
     const entry = { action: "list_dimension_values" };
     return this.audit.audited(principal, envelope, entry, async () => {
       const input = dimensionValuesInput.parse(unwrapJsonInput(rawInput, "input"));
-      const scope = input.org_override?.kind === "scoped" ? input.org_override : undefined;
-      const ctx = await this.contexts.live(narrowPrincipal(principal, scope));
-      return candidates(await this.dimensionValues(ctx, input.source_ids, input.column, envelope));
+      const ctx = await this.contexts.live(principal);
+      return this.probed(ctx, input, input.source_ids, input.column, envelope);
     });
   }
 
@@ -844,23 +903,47 @@ export class QueryExecutionService {
     };
     return this.audit.audited(principal, envelope, entry, async () => {
       const { run_id, column } = cardDimensionValuesInput.parse(unwrapJsonInput(rawInput, "input"));
-      const { run, principal: scoped, live } = await this.cards.open(principal, run_id);
-      const ctx = this.contexts.on(scoped, live.pkg, live.pkg);
-      const sources = cardSourceIds(run.payload, visibleSources(ctx));
-      return candidates(await this.dimensionValues(ctx, sources, column, envelope));
+      const { run, live } = await this.cards.open(principal, run_id);
+      const sources = cardSourceIds(run.payload, visibleSources(live));
+      return this.probed(live, run.view_spec, sources, column, envelope);
     });
   }
 
-  /** Every governed value of `column` in `ctx`; the action that asks for them records it. */
+  /** `dimensionValues` as an action of its own, recorded with the column it probed. */
+  private async probed(
+    ctx: RequestContext,
+    { org_scope }: ViewScope,
+    sources: readonly string[],
+    column: string,
+    envelope: ExecutionEnvelope,
+  ): Promise<Audited<Scalar[]>> {
+    const request: AuditRequest = {
+      kind: "dimension_values",
+      column,
+      sources: [...sources],
+      ...(org_scope && { org_scope }),
+    };
+    this.audit.probing(envelope, request);
+    const values = await this.dimensionValues(ctx, { org_scope }, sources, column, envelope);
+    const value = values.slice(0, MAX_DIMENSION_CANDIDATES);
+    return { value, audit: { row_count: value.length, request } };
+  }
+
+  /**
+   * Every governed value of `column` that `scope` admits in `ctx`; the action that asks for them
+   * records it.
+   */
   async dimensionValues(
     ctx: RequestContext,
+    scope: ViewScope,
     sourceIds: readonly string[],
     column: string,
     envelope: ExecutionEnvelope,
   ): Promise<Scalar[]> {
+    const viewer = ctx.analysisFor(scope);
     const { catalog, manifest } = ctx.pkg;
-    const visible = policyForViewer(catalog, ctx.policy, ctx.analysis);
-    const granted = new Set(ctx.viewer.capabilities.sensitivities);
+    const visible = policyForViewer(catalog, ctx.policy, viewer);
+    const granted = new Set(viewer.capabilities.sensitivities);
     const sources = [...new Set(sourceIds)]
       .map((id) => ({ id, spec: catalog.sources[id], vis: visible.sources[id] }))
       .filter((entry) => entry.spec?.role !== "entity_survival");
@@ -942,7 +1025,7 @@ export class QueryExecutionService {
           catalog,
           policy: ctx.policy,
           registry: ctx.registry,
-          viewer: ctx.analysis,
+          viewer,
           clock: { kind: "latest" },
           manifest,
           require_aggregated: true,
@@ -983,13 +1066,14 @@ export class QueryExecutionService {
   async rerunCard(
     principal: Principal,
     raw: unknown,
-    options?: { org_override?: OrgScope; hostContext?: boolean },
+    options?: { hostContext?: boolean },
     envelope: ExecutionEnvelope = {},
   ): Promise<QueryResult> {
     const entry = { action: "card_rerun", run_id: requestedId(raw, "run_id") };
     return this.audit.audited(principal, envelope, entry, async () => {
-      const { run_id, params, org_override, group_by, filters, compare_to, ...edits } =
-        rerunCardInput.parse(unwrapJsonInput(raw, "input"));
+      const { run_id, params, group_by, filters, compare_to, ...edits } = rerunCardInput.parse(
+        unwrapJsonInput(raw, "input"),
+      );
       const source = this.store.getRun(principal, run_id);
       return this.evaluate(
         principal,
@@ -1000,7 +1084,6 @@ export class QueryExecutionService {
               ? replayedComparison(source.payload.comparison)
               : (compare_to ?? undefined),
           from: run_id,
-          org_scope: options?.org_override ?? org_override,
           group_by: unwrapJsonInput(group_by, "group_by"),
           filters: unwrapJsonInput(filters, "filters"),
         },

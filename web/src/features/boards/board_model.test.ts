@@ -121,8 +121,14 @@ describe("board_model", () => {
       board_id: "b1",
       tile_id: "t1",
       pin_mode: "latest",
-      org_override: { kind: "scoped", organizations: ["Org A"] },
+      org_scope: [{ kind: "scoped", organizations: ["Org A"] }],
       month: "2026-10",
+    });
+    // A viewport over every organization adds no clause to the tile's own scope.
+    expect(tileRunInput("b1", "t1", { org: { kind: "all" }, month: null, latest: false })).toEqual({
+      board_id: "b1",
+      tile_id: "t1",
+      pin_mode: "pinned",
     });
   });
 

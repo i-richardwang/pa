@@ -22,6 +22,7 @@ import {
   type TimeBinding,
 } from "./temporal.ts";
 import { pointToStartDate } from "../protocol/clock.ts";
+import type { ScopedOrgScope } from "../protocol/org.ts";
 import type { RlsPlan, ScanPlan } from "./check_context.ts";
 import {
   SINGLE_STOCK,
@@ -89,24 +90,29 @@ function columnFromSpec(
   };
 }
 
-const DEPT_PATH_RE = /^\/(?:[^/]+\/)+$/;
 /** A department id is one path segment; an empty or slashed one would match foreign subtrees. */
-export const isDeptId = (id: string): boolean => id !== "" && !id.includes("/");
-/** A canonical `/id1/id2/` subtree; `/` would match every row and `/id1` its namesakes. */
-export const isDeptPath = (path: string): boolean => DEPT_PATH_RE.test(path);
+const isDeptId = (id: string): boolean => id !== "" && !id.includes("/");
+
+/**
+ * One layer of organization narrowing as the clause rows are matched against. An entry that is not
+ * a department id grants nothing.
+ */
+export function clauseOf(scope: ScopedOrgScope): OrgClause {
+  return {
+    orgs: [...new Set((scope.organizations ?? []).filter(Boolean))],
+    dept_ids: [...new Set((scope.department_ids ?? []).filter(isDeptId))],
+  };
+}
 
 /** Malformed department grants: row matching would let each admit departments it does not name. */
 export function orgClauseIssues(viewer: ViewerContext): KernelDiagnostic[] {
-  const malformed = viewer.org_clauses.flatMap((c) => [
-    ...c.dept_ids.filter((id) => !isDeptId(id)),
-    ...(c.dept_paths ?? []).filter((path) => !isDeptPath(path)),
-  ]);
+  const malformed = viewer.org_clauses.flatMap((c) => c.dept_ids.filter((id) => !isDeptId(id)));
   return malformed.map((grant) =>
     diagnostic(
       "PARAM_INVALID",
       "",
-      `查看者的部门授权「${grant}」不是有效的部门编号或部门路径`,
-      "部门编号不含 /，部门路径写作 /上级编号/部门编号/；请联系管理员修正授权",
+      `查看者的部门授权「${grant}」不是有效的部门编号`,
+      "部门编号是不含 / 的单个编号；请联系管理员修正授权",
       "stop_and_explain",
     ),
   );
@@ -122,15 +128,10 @@ export function orgClauseAdmits(
   deptPath: string | null,
 ): boolean {
   if (organization !== null && clause.orgs.includes(organization)) return true;
-  if (deptPath === null) return false;
-  return (
-    clause.dept_ids.some((id) => deptPath.includes(`/${id}/`)) ||
-    (clause.dept_paths ?? []).some((prefix) => deptPath.startsWith(prefix))
-  );
+  return deptPath !== null && clause.dept_ids.some((id) => deptPath.includes(`/${id}/`));
 }
 
-const deptScoped = (clause: Required<OrgClause>) =>
-  clause.dept_ids.length > 0 || clause.dept_paths.length > 0;
+const deptScoped = (clause: OrgClause) => clause.dept_ids.length > 0;
 
 export function rlsFor(viewer: ViewerContext, source: SourceSpec): RlsPlan {
   if (!source.org_scope) return { kind: "none" };
@@ -138,11 +139,7 @@ export function rlsFor(viewer: ViewerContext, source: SourceSpec): RlsPlan {
   const byDept = !!source.org_scope.dept_path_column;
   return {
     kind: "scoped",
-    clauses: viewer.org_clauses.map((c) => ({
-      orgs: c.orgs,
-      dept_ids: byDept ? c.dept_ids : [],
-      dept_paths: byDept ? (c.dept_paths ?? []) : [],
-    })),
+    clauses: viewer.org_clauses.map((c) => ({ orgs: c.orgs, dept_ids: byDept ? c.dept_ids : [] })),
   };
 }
 

@@ -5,8 +5,8 @@ import {
   type CsvExportResult,
   EntityIdSchema,
   type KernelOrgDirectoryView,
-  OrgScopeSchema,
   type Scalar,
+  ViewSpecSchema,
 } from "@pa/kernel/protocol";
 import type {
   AgentSessionRecord,
@@ -109,25 +109,12 @@ export const getOrgDirectoryFn = createServerFn({ method: "GET" })
   });
 
 export const runQueryFn = createServerFn({ method: "POST" })
-  .validator(
-    validate(
-      queryInput
-        .extend({ org_override: OrgScopeSchema.optional() })
-        .refine((v) => !(v.org_override && v.org_scope), "组织范围只能指定一次"),
-    ),
-  )
+  .validator(validate(queryInput))
   .handler(async ({ data }): Promise<Wire<CrystalBoxPayload>> => {
     const { runtime, principal, envelope } = await access();
-    const { org_override, ...query } = data;
     return wire(
-      settled(
-        await runtime.kernel.queries.runAlgebraicQuery(
-          principal,
-          { ...query, org_scope: org_override ?? query.org_scope },
-          undefined,
-          envelope,
-        ),
-      ).payload,
+      settled(await runtime.kernel.queries.runAlgebraicQuery(principal, data, undefined, envelope))
+        .payload,
     );
   });
 export const getCardFn = createServerFn({ method: "GET" })
@@ -189,18 +176,18 @@ export const archiveArtifactFn = createServerFn({ method: "POST" })
   });
 
 export const runArtifactFn = createServerFn({ method: "POST" })
-  .validator(validate(artifactRunInput.extend({ org_override: OrgScopeSchema.optional() })))
+  .validator(validate(artifactRunInput.extend({ org_scope: ViewSpecSchema.shape.org_scope })))
   .handler(
     async ({
       data,
     }): Promise<Wire<{ payload: CrystalBoxPayload; resolved_pins: ResolvedPins }>> => {
       const { runtime, principal, envelope } = await access();
-      const { org_override, ...artifactInput } = data;
+      const { org_scope, ...artifactInput } = data;
       const { payload, resolved_pins } = settled(
         await runtime.kernel.queries.runArtifactCard(
           principal,
           artifactInput,
-          { org_override },
+          { org_scope },
           envelope,
         ),
       );

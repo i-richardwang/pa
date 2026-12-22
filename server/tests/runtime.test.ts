@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { randomBytes } from "node:crypto";
 import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { test } from "node:test";
 import { getMigrations } from "better-auth/db/migration";
 import { readConfig } from "../src/config.ts";
@@ -10,6 +10,16 @@ import { openAuth } from "../src/core/auth.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
 import { openSqlite, transaction } from "../src/storage/sqlite.ts";
 import { clientIp } from "../src/trusted_proxies.ts";
+
+/** A copy of the shipped migrations up to and including number `last`, as a database of that age ran them. */
+async function migrationsThrough(dir: string, last: number) {
+  const path = join(dir, `migrations_${last}`);
+  await cp(resolve("server/src/storage/migrations"), path, {
+    recursive: true,
+    filter: (file) => !file.endsWith(".sql") || Number(basename(file).slice(0, 4)) <= last,
+  });
+  return path;
+}
 
 async function temporary(fn: (dir: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), "pa-runtime-"));
@@ -26,7 +36,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
     try {
       assert.deepEqual(
         await migrateDatabase(db),
-        Array.from({ length: 15 }, (_, i) => i + 1),
+        Array.from({ length: 16 }, (_, i) => i + 1),
       );
       db.exec(
         "INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('fixture','analyst','[]')",
@@ -45,10 +55,10 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
       const migrations = join(dir, "migrations");
       await cp(resolve("server/src/storage/migrations"), migrations, { recursive: true });
       await writeFile(
-        join(migrations, "0016_fixture.sql"),
+        join(migrations, "0017_fixture.sql"),
         "CREATE INDEX user_role ON user_authorization(role);",
       );
-      assert.deepEqual(await migrateDatabase(db, migrations), [16]);
+      assert.deepEqual(await migrateDatabase(db, migrations), [17]);
       assert.equal(
         (
           db.prepare("SELECT count(*) AS n FROM user_authorization WHERE role='analyst'").get() as {
@@ -58,7 +68,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         1,
       );
       await writeFile(
-        join(migrations, "0017_fixture.sql"),
+        join(migrations, "0018_fixture.sql"),
         "CREATE TABLE incomplete(id INTEGER); SELECT * FROM missing_table;",
       );
       await assert.rejects(migrateDatabase(db, migrations));
@@ -66,7 +76,7 @@ test("numbered migrations preserve rows, reject invalid roles and roll back fail
         db.prepare("SELECT name FROM sqlite_master WHERE name='incomplete'").all().length,
         0,
       );
-      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 16);
+      assert.equal(db.prepare("SELECT version FROM schema_migrations").all().length, 17);
     } finally {
       db.close();
     }
@@ -151,16 +161,7 @@ test("0012 upgrades populated 0011 runs and artifacts and validates view JSON", 
   temporary(async (dir) => {
     const db = await openSqlite(":memory:");
     try {
-      const migrations = join(dir, "migrations");
-      await cp(resolve("server/src/storage/migrations"), migrations, {
-        recursive: true,
-        filter: (path) =>
-          !path.endsWith("0012_view_specs.sql") &&
-          !path.includes("0014_personal") &&
-          !path.includes("0015_content") &&
-          !path.endsWith("0013_purify_storage_and_agent_cards.sql"),
-      });
-      assert.equal((await migrateDatabase(db, migrations)).at(-1), 11);
+      assert.equal((await migrateDatabase(db, await migrationsThrough(dir, 11))).at(-1), 11);
       db.exec(`INSERT INTO kernel_run(id,user_id,mode,trust_badge,unit_id,unit_version,publication_version,unit_json,clock_json,params_json,payload_json,expires_at,viewer_json,governance_json)
     VALUES('old','owner','fork','derived','metric','3','v1','{}','{}','{"n":3}','{}','2099','{"viewer_id":"owner"}','{"logic_digest":"d"}');
     INSERT INTO kernel_artifact(id,owner_id,title,logic_pin_json,vintage_pin_json,clock_pin_json) VALUES('a','owner','saved','{"unit_id":"metric"}','{}','{}');`);
@@ -169,7 +170,10 @@ test("0012 upgrades populated 0011 runs and artifacts and validates view JSON", 
           (table) => db.prepare(`SELECT * FROM ${table}`).get() as Record<string, unknown>,
         );
       const before = snapshot();
-      assert.deepEqual(await migrateDatabase(db), [12, 13, 14, 15]);
+      assert.deepEqual(
+        await migrateDatabase(db, await migrationsThrough(dir, 15)),
+        [12, 13, 14, 15],
+      );
       assert.deepEqual(
         snapshot().map((row) => ({ ...row })),
         [
@@ -199,12 +203,7 @@ test("0015 keeps every legacy run and drops only comparisons whose reference is 
   temporary(async (dir) => {
     const db = await openSqlite(":memory:");
     try {
-      const path = join(dir, "migrations");
-      await cp(resolve("server/src/storage/migrations"), path, {
-        recursive: true,
-        filter: (f) => !f.includes("0015_content"),
-      });
-      await migrateDatabase(db, path);
+      await migrateDatabase(db, await migrationsThrough(dir, 14));
       const run = (id: string, user: string, reference?: string) =>
         db
           .prepare(
@@ -227,7 +226,7 @@ test("0015 keeps every legacy run and drops only comparisons whose reference is 
       db.exec(
         "INSERT INTO kernel_audit_log(user_id,action,run_id,outcome) VALUES('a','query','compared','ok')",
       );
-      assert.deepEqual(await migrateDatabase(db), [15]);
+      assert.deepEqual(await migrateDatabase(db, await migrationsThrough(dir, 15)), [15]);
       const all = (sql: string) =>
         (db.prepare(sql).all() as Record<string, unknown>[]).map((row) => ({ ...row }));
       const comparisons = new Map(all("SELECT * FROM kernel_run_comparison").map((c) => [c.id, c]));
@@ -275,16 +274,10 @@ test("0013 migrates legacy grants without retaining dead storage", () =>
   temporary(async (dir) => {
     const db = await openSqlite(":memory:");
     try {
-      const path = join(dir, "migrations");
-      await cp(resolve("server/src/storage/migrations"), path, {
-        recursive: true,
-        filter: (f) =>
-          !f.includes("0015_content") && !f.includes("0014_personal") && !f.includes("0013_purify"),
-      });
-      await migrateDatabase(db, path);
+      await migrateDatabase(db, await migrationsThrough(dir, 12));
       db.exec(`INSERT INTO user_authorization(user_id,role,org_scope_json,sensitive_scopes_json) VALUES
  ('a','admin','{}','[]'),('b','analyst','{}','["restricted_detail","salary","restricted_metrics"]'),('c','viewer','{}','["restricted_metrics"]')`);
-      assert.deepEqual(await migrateDatabase(db), [13, 14, 15]);
+      assert.deepEqual(await migrateDatabase(db, await migrationsThrough(dir, 15)), [13, 14, 15]);
       assert.deepEqual(
         db
           .prepare(
@@ -337,6 +330,250 @@ test("0013 migrates legacy grants without retaining dead storage", () =>
             "SELECT name FROM pragma_table_info('kernel_board') WHERE name='revision' AND dflt_value='1'",
           )
           .get(),
+      );
+    } finally {
+      db.close();
+    }
+  }));
+
+test("0016 leaves only self-proving rows: leaf department grants, views that carry their scope, one logic pin", () =>
+  temporary(async (dir) => {
+    const db = await openSqlite(":memory:");
+    try {
+      await migrateDatabase(db, await migrationsThrough(dir, 15));
+      const viewer = (extra: object = {}) =>
+        JSON.stringify({
+          viewer_id: "u",
+          org_clauses: [{ orgs: ["A"], dept_ids: ["d1"], ...extra }],
+          capabilities: { pii_drilldown: false, sensitivities: [] },
+        });
+      const view = {
+        id: "view_00000000",
+        title: "人数",
+        space: "personal",
+        metrics: [{ unit_id: "m", version: "1" }],
+      };
+      // A view that follows its metric names no version; its pin alone recorded which one ran.
+      const unversioned = { ...view, metrics: [{ unit_id: "m" }] };
+      const governance = (extra: object = {}) =>
+        JSON.stringify({ logic_digest: "d", suppression: { source_k: {}, gates: [] }, ...extra });
+      const departments = { kind: "scoped", department_ids: ["d1"] };
+      const organizations = { kind: "scoped", organizations: ["A"] };
+      const insertRun = db.prepare(
+        "INSERT INTO kernel_run(id,user_id,mode,trust_badge,unit_id,unit_version,publication_version,unit_json,clock_json,payload_json,expires_at,viewer_json,governance_json,view_spec_json,content_key) VALUES(?,'u','view','certified','m','1','v1','{}','{}',?,'2099',?,?,?,?)",
+      );
+      const run = (
+        id: string,
+        stored: { viewer?: string | null; governance?: string | null; view?: object | null },
+      ) =>
+        insertRun.run(
+          id,
+          JSON.stringify({ run_id: id, org_scope: departments, view_spec: view, rows: [] }),
+          stored.viewer === undefined ? viewer() : stored.viewer,
+          stored.governance === undefined ? governance() : stored.governance,
+          stored.view === null ? null : JSON.stringify(stored.view ?? view),
+          `key_${id}`,
+        );
+      // Kept: every snapshot present. `narrowed` ran under two filters the view must now carry.
+      run("narrowed", {
+        governance: governance({ org_filter: departments, org_filters: [organizations] }),
+        view: { ...view, assertions: [] },
+      });
+      run("plain", { viewer: viewer({ dept_paths: [] }) });
+      // Dropped: nothing proves who may reopen them, or under which rules they were computed.
+      run("path_viewer", { viewer: viewer({ dept_paths: ["/1/d1/"] }) });
+      run("no_viewer", { viewer: null });
+      run("no_view", { view: null });
+      run("no_governance", { governance: null });
+      run("no_suppression", { governance: JSON.stringify({ logic_digest: "d" }) });
+      run("path_filter", {
+        governance: governance({ org_filter: { kind: "scoped", department_ids: ["/1/d1/"] } }),
+      });
+      run("path_filters", {
+        governance: governance({
+          org_filters: [organizations, { kind: "scoped", department_ids: ["d1", "/1/d1/"] }],
+        }),
+      });
+      db.exec(`
+        INSERT INTO kernel_run_comparison(id,base_run_id,reference_run_id,comparison_json,created_at) VALUES
+          ('kept_comparison','narrowed','plain','{}','2026'),
+          ('dead_comparison','narrowed','no_viewer','{}','2026');
+        INSERT INTO kernel_agent_session(id,user_id,title,viewer_json) VALUES
+          ('kept','u','t','${viewer({ dept_paths: [] })}'),
+          ('cites_dead_run','u','t','${viewer()}'),
+          ('hides_dead_run','u','t','${viewer()}'),
+          ('cites_dead_comparison','u','t','${viewer()}'),
+          ('no_viewer','u','t',NULL),
+          ('no_context','u','t','${viewer()}');
+        INSERT INTO kernel_agent_turn(id,session_id,role,content,run_ids_json,context_turn_ids_json,viewer_json) VALUES
+          (1,'kept','user','问','[]','[]','${viewer()}'),
+          (2,'kept','assistant','答','["narrowed"]','[1]','${viewer({ dept_paths: [] })}'),
+          (3,'cites_dead_run','assistant','答','["no_view"]','[]','${viewer()}'),
+          (4,'hides_dead_run','assistant','答','[{"hidden":"path_viewer"}]','[]','${viewer()}'),
+          (5,'cites_dead_comparison','assistant','答','["dead_comparison"]','[]','${viewer()}'),
+          (6,'no_viewer','user','问','[]','[]',NULL),
+          (7,'no_context','user','问','[]',NULL,'${viewer()}');
+        INSERT INTO kernel_agent_turn_run(turn_id,run_id,comparison_id) VALUES
+          (2,'narrowed','kept_comparison'),(3,'no_view',NULL),(5,'narrowed','dead_comparison');
+        INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES
+          ('paths','analyst','{"kind":"scoped","organizations":["A"],"department_ids":["/1/10/11/","d1","/2/11/","/","bad/","//"]}'),
+          ('leaves','viewer','{"kind":"scoped","department_ids":["z","a"]}'),
+          ('everything','admin','{"kind":"all"}');
+        INSERT INTO kernel_artifact(id,owner_id,title,logic_pin_json,vintage_pin_json,clock_pin_json,view_spec_json) VALUES
+          ('unit_pin','u','t','{"mode":"pinned","unit_id":"m","unit_version":"2","unit_status":"derived","logic_digest":"x"}','{}','{}','${JSON.stringify(unversioned)}'),
+          ('metric_pin','u','t','{"mode":"follow","unit_id":"m","unit_version":"1","unit_status":"draft","metrics":[{"unit_id":"m","version":"1","status":"draft","title":"人数"}],"params":{"n":1},"logic_digest":"y"}','{}','{}','${JSON.stringify({ ...view, invariants: [] })}'),
+          ('no_view','u','t','{"mode":"pinned","unit_id":"m","unit_version":"1","unit_status":"certified","logic_digest":"x"}','{}','{}',NULL),
+          ('no_digest','u','t','{"mode":"pinned","unit_id":"m","unit_version":"1","unit_status":"certified"}','{}','{}','${JSON.stringify(view)}');
+        INSERT INTO kernel_board(id,owner_id,title) VALUES('board','u','t');
+        INSERT INTO kernel_board_tile(id,board_id,kind,artifact_id,layout_json) VALUES
+          ('kept_tile','board','artifact','unit_pin','{}'),('dead_tile','board','artifact','no_view','{}');
+        INSERT INTO kernel_audit_log(user_id,action,run_id,outcome) VALUES('u','query','no_view','ok');
+      `);
+
+      assert.deepEqual(await migrateDatabase(db), [16]);
+      const all = (sql: string) =>
+        (db.prepare(sql).all() as Record<string, string | number | null>[]).map((row) => ({
+          ...row,
+        }));
+      const ids = (table: string) =>
+        all(`SELECT id FROM ${table} ORDER BY id`).map((row) => row.id);
+      const json = (text: unknown) => JSON.parse(String(text));
+
+      // (a) A path grant becomes the department it ends in; one audit row says how many changed.
+      assert.deepEqual(
+        all("SELECT user_id, org_scope_json FROM user_authorization ORDER BY user_id").map(
+          (row) => [row.user_id, json(row.org_scope_json)],
+        ),
+        [
+          ["everything", { kind: "all" }],
+          ["leaves", { kind: "scoped", department_ids: ["z", "a"] }],
+          ["paths", { kind: "scoped", organizations: ["A"], department_ids: ["11", "d1"] }],
+        ],
+      );
+      const audit = all("SELECT * FROM kernel_audit_log ORDER BY id");
+      assert.deepEqual(
+        audit.map((row) => [row.user_id, row.action, row.outcome, row.row_count, row.request_json]),
+        [
+          ["u", "query", "ok", null, null],
+          ["system", "migration_0016_org_grants", "ok", 1, null],
+        ],
+      );
+      assert.match(String(audit[1]!.created_at), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+
+      // (c) Unprovable runs go, with every comparison and whole session that showed them.
+      assert.deepEqual(ids("kernel_run"), ["narrowed", "plain"]);
+      assert.deepEqual(ids("kernel_run_comparison"), ["kept_comparison"]);
+      assert.deepEqual(ids("kernel_agent_session"), ["kept"]);
+      assert.deepEqual(ids("kernel_agent_turn"), [1, 2]);
+      assert.deepEqual(all("SELECT turn_id, run_id, comparison_id FROM kernel_agent_turn_run"), [
+        { turn_id: 2, run_id: "narrowed", comparison_id: "kept_comparison" },
+      ]);
+      // A kept run's filters move into its view, outermost first, and exist nowhere else.
+      const [narrowed, plain] = all("SELECT * FROM kernel_run ORDER BY id");
+      const scope = [departments, organizations];
+      assert.deepEqual(json(narrowed!.view_spec_json), { ...view, org_scope: scope });
+      assert.deepEqual(json(narrowed!.payload_json), {
+        run_id: "narrowed",
+        view_spec: { ...view, org_scope: scope },
+        rows: [],
+      });
+      assert.deepEqual(json(narrowed!.governance_json), json(governance()));
+      assert.deepEqual(json(plain!.view_spec_json), view);
+      assert.deepEqual(json(plain!.payload_json), { run_id: "plain", view_spec: view, rows: [] });
+      for (const stored of [
+        ...all("SELECT viewer_json FROM kernel_run"),
+        ...all("SELECT viewer_json FROM kernel_agent_session"),
+        ...all("SELECT viewer_json FROM kernel_agent_turn"),
+      ])
+        assert.deepEqual(json(stored.viewer_json), json(viewer()));
+      // Earlier content keys belong to another payload format and no longer address anything.
+      assert.deepEqual(
+        [narrowed, plain].map((row) => [row!.format_version, row!.content_key]),
+        [
+          [3, null],
+          [3, null],
+        ],
+      );
+
+      // (d) A view without its definition or digest goes with its tiles; pins take one shape.
+      assert.deepEqual(ids("kernel_artifact"), ["metric_pin", "unit_pin"]);
+      assert.deepEqual(ids("kernel_board_tile"), ["kept_tile"]);
+      assert.deepEqual(
+        all("SELECT logic_pin_json, view_spec_json FROM kernel_artifact ORDER BY id").map((row) => [
+          json(row.logic_pin_json),
+          json(row.view_spec_json),
+        ]),
+        [
+          [
+            {
+              mode: "follow",
+              metrics: [{ unit_id: "m", version: "1", status: "draft", title: "人数" }],
+              params: { n: 1 },
+              logic_digest: "y",
+            },
+            view,
+          ],
+          [
+            {
+              mode: "pinned",
+              metrics: [{ unit_id: "m", version: "2", status: "derived" }],
+              params: {},
+              logic_digest: "x",
+            },
+            unversioned,
+          ],
+        ],
+      );
+
+      // The rebuilt tables refuse the shapes just removed, and keep their keys and indexes.
+      for (const [table, column] of [
+        ["kernel_run", "viewer_json"],
+        ["kernel_run", "governance_json"],
+        ["kernel_run", "view_spec_json"],
+        ["kernel_agent_session", "viewer_json"],
+        ["kernel_agent_turn", "context_turn_ids_json"],
+        ["kernel_artifact", "view_spec_json"],
+      ])
+        assert.throws(
+          () => db.exec(`UPDATE ${table} SET ${column} = NULL`),
+          /NOT NULL constraint failed/,
+          `${table}.${column}`,
+        );
+      const columns = (table: string) =>
+        all(`SELECT name FROM pragma_table_info('${table}')`).map((row) => row.name);
+      assert.equal(columns("kernel_run").includes("mode"), false);
+      assert.equal(columns("kernel_agent_turn").includes("context_turn_id"), false);
+      assert.deepEqual(all("PRAGMA foreign_key_check"), []);
+      assert.deepEqual(all("SELECT name FROM sqlite_temp_master"), []);
+      db.exec("DELETE FROM kernel_run WHERE id = 'plain'");
+      assert.deepEqual(ids("kernel_run_comparison"), []);
+      db.exec("DELETE FROM kernel_agent_session");
+      assert.deepEqual(ids("kernel_agent_turn"), []);
+      assert.deepEqual(all("SELECT turn_id FROM kernel_agent_turn_run"), []);
+    } finally {
+      db.close();
+    }
+  }));
+
+test("0016 writes no audit row when no grant needed rewriting", () =>
+  temporary(async (dir) => {
+    const db = await openSqlite(":memory:");
+    try {
+      await migrateDatabase(db, await migrationsThrough(dir, 15));
+      db.exec(
+        `INSERT INTO user_authorization(user_id,role,org_scope_json) VALUES('leaves','viewer','{"kind":"scoped","department_ids":["z","a"]}')`,
+      );
+      assert.deepEqual(await migrateDatabase(db), [16]);
+      assert.deepEqual(db.prepare("SELECT id FROM kernel_audit_log").all(), []);
+      assert.deepEqual(
+        JSON.parse(
+          (
+            db.prepare("SELECT org_scope_json FROM user_authorization").get() as {
+              org_scope_json: string;
+            }
+          ).org_scope_json,
+        ),
+        { kind: "scoped", department_ids: ["z", "a"] },
       );
     } finally {
       db.close();

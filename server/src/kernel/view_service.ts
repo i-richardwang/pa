@@ -6,6 +6,7 @@ import {
   type DiffSummary,
   diffUnits,
   KernelError,
+  narrowViewOrg,
   type RelativeClockSpec,
   resolveArtifactClock,
   summarizeDiff,
@@ -19,6 +20,7 @@ import {
   type ArtifactView,
   isArtifactFullyLocked,
   type LogicPin,
+  pinnedLogic,
   pinsForIntent,
   type ResolvedPins,
 } from "../protocol/artifacts.ts";
@@ -35,7 +37,7 @@ import type { KernelArtifactRecord } from "./records.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
 import type { UnitRepository } from "./unit_repository.ts";
-import { digestCurrent, prepareView, viewDrift, viewLogic, visibleView } from "./views.ts";
+import { executionDigest, metricPins, prepareView, viewDrift, visibleView } from "./views.ts";
 
 function relativeClockFrom(raw: unknown): z.infer<typeof relativeClock> | undefined {
   if (raw === undefined) return undefined;
@@ -222,7 +224,7 @@ export class ViewService {
   ): LogicPin {
     return {
       mode,
-      ...viewLogic(this.units.resolverFor(principal, ctx.units), view),
+      metrics: metricPins(this.units.resolverFor(principal, ctx.units), view),
       params: run.params,
       logic_digest: run.governance.logic_digest,
     };
@@ -348,13 +350,10 @@ export class ViewService {
         },
       });
       const registry = this.units.resolverFor(principal, live.units);
+      const { unit_id, unit_version } = pinnedLogic(logic_pin.metrics, view_spec);
       return {
         value: this.artifactView(principal, artifact, { ...live, registry }),
-        audit: {
-          target_id: artifact.id,
-          unit_id: logic_pin.unit_id,
-          unit_version: logic_pin.unit_version,
-        },
+        audit: { target_id: artifact.id, unit_id, unit_version },
       };
     };
   }
@@ -505,10 +504,16 @@ export class ViewService {
   }
 
   /**
-   * Resolves each pin of an artifact and composes its view under them. A view the caller's current
-   * governance no longer admits comes back as diagnostics beside the pins it resolved to.
+   * Resolves each pin of an artifact and composes its view under them, read through each clause of
+   * `narrowing` as well as its own `org_scope`. A view the caller's current governance no longer
+   * admits comes back as diagnostics beside the pins it resolved to. Nothing here checks a clause
+   * against the organization directory: a replay the viewer's grant does not reach reads no rows.
    */
-  async resolveArtifact(principal: Principal, rawInput: unknown) {
+  async resolveArtifact(
+    principal: Principal,
+    rawInput: unknown,
+    narrowing: ViewSpec["org_scope"] = [],
+  ) {
     const input = artifactRunInput.parse(unwrapJsonInput(rawInput, "input"));
     let trialClock: ClockSpec | undefined;
     try {
@@ -520,6 +525,7 @@ export class ViewService {
     }
     const ctx = await this.contexts.live(principal);
     const artifact = this.store.getArtifact(principal, input.artifact_id);
+    const view = narrowing.reduce(narrowViewOrg, artifact.view_spec);
     const { logic_pin: logic, vintage_pin: vintage, clock_pin: clockPin } = artifact;
     const latestLogic = input.logic_override
       ? input.logic_override === "latest"
@@ -538,32 +544,23 @@ export class ViewService {
     const trialOrFixed =
       trialClock ??
       (relativeClock ? undefined : frozenClock(clockPin.clock_spec, clockPin.resolved_points));
-    const pins = (
-      resolved: Pick<LogicPin, "unit_id" | "unit_version">,
-      clock_spec: ClockSpec,
-    ): ResolvedPins => ({
-      logic: {
-        mode: latestLogic ? "follow" : "pinned",
-        unit_id: resolved.unit_id,
-        unit_version: resolved.unit_version,
-      },
-      vintage: {
-        mode: latestVintage ? "latest" : "pinned",
-        publication_version: pkg.manifest.vintage,
-      },
-      clock: { mode: trialClock ? "trial" : relativeClock ? "relative" : "fixed", clock_spec },
-    });
+    const pins = (metrics: LogicPin["metrics"], clock_spec: ClockSpec): ResolvedPins => {
+      const { unit_id, unit_version } = pinnedLogic(metrics, view);
+      return {
+        logic: { mode: latestLogic ? "follow" : "pinned", unit_id, unit_version },
+        vintage: {
+          mode: latestVintage ? "latest" : "pinned",
+          publication_version: pkg.manifest.vintage,
+        },
+        clock: { mode: trialClock ? "trial" : relativeClock ? "relative" : "fixed", clock_spec },
+      };
+    };
     try {
-      let composed = prepareView(
-        runCtx,
-        artifact.view_spec,
-        trialOrFixed ?? { kind: "latest" },
-        latestLogic,
-      );
+      let composed = prepareView(runCtx, view, trialOrFixed ?? { kind: "latest" }, latestLogic);
       if (
         !latestLogic &&
-        logic.logic_digest &&
-        !digestCurrent(logic.logic_digest, composed.unit, registry, pkg.catalog, composed.view_spec)
+        logic.logic_digest !==
+          executionDigest(composed.unit, registry, pkg.catalog, composed.view_spec)
       )
         throw kernelErrors.conflict(
           '视图锁定的分析逻辑闭包已发生漂移，拒绝静默按新口径重放；请用 pin_mode: "latest" 重跑或在看板中升级',
@@ -580,12 +577,12 @@ export class ViewService {
         runCtx.artifactId = artifact.id;
       if (!trialOrFixed && clock.kind !== "latest")
         composed = prepareView(runCtx, composed.view_spec, clock);
-      const resolved_pins = pins(viewLogic(registry, composed.view_spec), clock);
-      return { runCtx, resolved_pins, composed };
+      const resolved_pins = pins(metricPins(registry, composed.view_spec), clock);
+      return { runCtx, resolved_pins, view, composed };
     } catch (error) {
       if (!(error instanceof KernelError)) throw error;
-      const resolved_pins = pins(logic, trialOrFixed ?? clockPin.clock_spec);
-      return { runCtx, resolved_pins, diagnostics: error.diagnostics };
+      const resolved_pins = pins(logic.metrics, trialOrFixed ?? clockPin.clock_spec);
+      return { runCtx, resolved_pins, view, diagnostics: error.diagnostics };
     }
   }
 

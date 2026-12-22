@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
   compileHybridUnit,
+  diagnostic,
   KernelError,
   parsePolicy,
   UnitRegistry,
@@ -14,8 +15,9 @@ import {
   type KernelRow,
   type ViewerContext,
 } from "@pa/kernel";
+import type { CrystalBoxPayload, ScopedOrgScope } from "@pa/kernel/protocol";
 import { parse as parseYaml } from "yaml";
-import { narrowPrincipal, type Principal } from "../src/platform/principal.ts";
+import type { Principal } from "../src/platform/principal.ts";
 import { loadKernelPackage } from "../src/kernel/catalog_loader.ts";
 import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
@@ -838,7 +840,7 @@ test(
             body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
           }),
           p,
-          service,
+          { kernel: service },
           false,
           webDir,
         );
@@ -1429,8 +1431,6 @@ test(
         run_id: run.run_id,
         visibility: "shared",
       });
-      assert.equal(saved.logic_pin.unit_id, "active_fte+active_headcount");
-      assert.equal(saved.logic_pin.unit_version, "1+1");
       assert.deepEqual(
         saved.logic_pin.metrics.map((m) => [m.unit_id, m.version, m.title]),
         [
@@ -1489,8 +1489,6 @@ test(
       assert.ok(comparison.diff?.changed);
       assert.equal(comparison.latest.rows[0]?.people?.value, 0);
       const upgrade = await boards.upgradeTilePin(ADMIN, { ...tile, target: "logic" });
-      assert.equal(upgrade.artifact.logic_pin.unit_id, "active_fte+active_headcount");
-      assert.equal(upgrade.artifact.logic_pin.unit_version, "1+2");
       assert.deepEqual(
         upgrade.artifact.logic_pin.metrics.map((m) => m.version),
         ["1", "2"],
@@ -1531,7 +1529,7 @@ test(
       );
       const personal = await service.views.saveArtifact(ADMIN, { run_id: derived.run_id });
       const metrics = [
-        { unit_id: personal.logic_pin.unit_id, as: "subset" },
+        { unit_id: personal.logic_pin.metrics[0]!.unit_id, as: "subset" },
         { unit_id: "active_headcount" },
       ];
       const view = ok(await service.queries.runAlgebraicQuery(ADMIN, { metrics }));
@@ -1552,7 +1550,7 @@ test(
       const copied = await service.views.saveArtifact(ANALYST_PRODUCT_TECH, {
         run_id: replay.payload.run_id,
       });
-      assert.notEqual(copied.view_spec?.metrics[0]?.unit_id, personal.logic_pin.unit_id);
+      assert.notEqual(copied.view_spec.metrics[0]?.unit_id, personal.logic_pin.metrics[0]!.unit_id);
       assert.ok(
         (await service.queries.runArtifactCard(ANALYST_PRODUCT_TECH, { artifact_id: copied.id }))
           .ok,
@@ -1583,22 +1581,25 @@ test(
 );
 
 test(
-  "rerunCard org_override narrows/resets within caller grant and listDimensionValues stays governed",
+  "rerunCard org_scope narrows and clears within the caller grant and listDimensionValues stays governed",
   { skip: !HAS_DEMO_DATA, timeout: 60_000 },
   () =>
     withDemoService(async ({ service }) => {
-      // Admin narrows active_headcount via org_override, then resets back to full grant.
+      // Admin narrows active_headcount through the view's org_scope, then clears it.
       const narrowed = ok(
         await service.queries.runAlgebraicQuery(ADMIN, {
           metrics: ["active_headcount"],
           clock: "2026-11",
-          org_scope: { kind: "scoped", organizations: ["产品与技术事业部"] },
+          org_scope: [{ kind: "scoped", organizations: ["产品与技术事业部"] }],
         }),
       );
+      assert.deepEqual(narrowed.view_spec.org_scope, [
+        { kind: "scoped", organizations: ["产品与技术事业部"] },
+      ]);
       assert.equal(narrowed.rows.length, 1);
       assert.equal(narrowed.rows[0]?.organization_name?.value, "产品与技术事业部");
 
-      // Without explicit org_override, rerun preserves the saved org narrowing.
+      // A rerun that leaves org_scope alone keeps the view's narrowing.
       const kept = await service.queries.rerunCard(ADMIN, {
         run_id: narrowed.run_id,
         clock: "2026-10",
@@ -1606,27 +1607,26 @@ test(
       assert.ok(kept.ok);
       assert.equal(kept.payload.rows.length, 1);
 
-      // Explicit org_override: { kind: "all" } resets Admin back to full grant.
-      const reset = await service.queries.rerunCard(
-        ADMIN,
-        { run_id: narrowed.run_id },
-        { org_override: { kind: "all" } },
-      );
+      // org_scope: null clears the view's narrowing back to the caller's whole grant.
+      const reset = await service.queries.rerunCard(ADMIN, {
+        run_id: narrowed.run_id,
+        org_scope: null,
+      });
       assert.ok(reset.ok);
       assert.equal(reset.payload.rows.length, 3);
+      assert.equal(reset.payload.view_spec.org_scope, undefined);
 
-      // Scoped viewer passing org_override: { kind: "all" } NEVER escapes their own org grant.
+      // Clearing a view's scope never widens a scoped viewer beyond their own grant.
       const viewerRun = ok(
         await service.queries.runAlgebraicQuery(ANALYST_PRODUCT_TECH, {
           metrics: ["active_headcount"],
           clock: "2026-11",
         }),
       );
-      const viewerReset = await service.queries.rerunCard(
-        ANALYST_PRODUCT_TECH,
-        { run_id: viewerRun.run_id },
-        { org_override: { kind: "all" } },
-      );
+      const viewerReset = await service.queries.rerunCard(ANALYST_PRODUCT_TECH, {
+        run_id: viewerRun.run_id,
+        org_scope: null,
+      });
       assert.ok(viewerReset.ok);
       assert.equal(viewerReset.payload.rows.length, 1);
       assert.equal(viewerReset.payload.rows[0]?.organization_name?.value, "产品与技术事业部");
@@ -1829,6 +1829,64 @@ test(
 );
 
 test(
+  "the overall row is omitted only for a governance refusal; any other failure fails the query",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service, db }) => {
+      const grouped = (clock: string) =>
+        service.queries.runAlgebraicQuery(ADMIN, { metrics: ["active_headcount"], clock });
+      // Each execution opens one connection; the overall row is the last a grouped query opens.
+      const { instance } = service as unknown as {
+        instance: { connect: () => Promise<unknown> };
+      };
+      const connect = instance.connect.bind(instance);
+      let opened = 0;
+      instance.connect = () => {
+        opened += 1;
+        return connect();
+      };
+      const whole = ok(await grouped("2026-11"));
+      assert.equal(whole.rows.length, 3);
+      assert.equal(whole.overall_row?.active_headcount?.value, 2246);
+      const overallAt = opened;
+      assert.ok(overallAt >= 2);
+      const failingWith = (error: Error) => {
+        opened = 0;
+        instance.connect = () => {
+          opened += 1;
+          return opened === overallAt ? Promise.reject(error) : connect();
+        };
+      };
+      try {
+        // Governance declining the benchmark is an answer: the card stands without it.
+        failingWith(
+          new KernelError([diagnostic("PII_UNAUTHORIZED", "", "基准受保护", "无需处理")]),
+        );
+        const declined = ok(await grouped("2026-10"));
+        assert.equal(declined.rows.length, 3);
+        assert.equal(declined.overall_row, undefined);
+
+        // Anything else is a failure of the query, never a card that silently lost its benchmark.
+        failingWith(new Error("disk I/O error"));
+        const runs = () => db.prepare("SELECT id FROM kernel_run").all().length;
+        const before = runs();
+        await assert.rejects(grouped("2026-09"), /disk I\/O error/);
+        assert.equal(runs(), before);
+        assert.deepEqual(
+          Object.values(
+            db
+              .prepare("SELECT action, outcome FROM kernel_audit_log ORDER BY id DESC")
+              .get() as object,
+          ),
+          ["query", "error"],
+        );
+      } finally {
+        instance.connect = connect;
+      }
+    }),
+);
+
+test(
   "nested demo departments drive the directory, subtree grants and intersected narrowing",
   { skip: !HAS_DEMO_DATA },
   () =>
@@ -1862,29 +1920,153 @@ test(
         engineering: ["工程研发", null],
         data: ["数据分析", "engineering"],
       });
-      const headcount = async (p: Principal) =>
-        plain(
-          ok(
-            await service.queries.runAlgebraicQuery(p, {
-              metrics: ["active_headcount"],
-              clock: "2026-11",
-              group_by: ["department_name"],
-            }),
-          ).rows,
-        ).map((r) => [r.department_name, r.active_headcount]);
+      const depts = (...department_ids: string[]): ScopedOrgScope => ({
+        kind: "scoped",
+        department_ids,
+      });
+      const asked = (p: Principal, ...org_scope: ScopedOrgScope[]) =>
+        service.queries.runAlgebraicQuery(p, {
+          metrics: ["active_headcount"],
+          clock: "2026-11",
+          group_by: ["department_name"],
+          ...(org_scope.length && { org_scope }),
+        });
+      const headcount = async (p: Principal, ...org_scope: ScopedOrgScope[]) =>
+        plain(ok(await asked(p, ...org_scope)).rows).map((r) => [
+          r.department_name,
+          r.active_headcount,
+        ]);
       const own = [
         ["工程研发", 590],
         ["数据分析", 164],
       ];
       assert.deepEqual((await headcount(engineering)).toSorted(), own.toSorted());
-      const narrow = (p: Principal, ...department_ids: string[]) =>
-        narrowPrincipal(p, { kind: "scoped", organizations: [], department_ids });
-      assert.deepEqual(await headcount(narrow(engineering, "data", "sales")), [["数据分析", 164]]);
+      assert.deepEqual(await headcount(engineering, depts("data")), [["数据分析", 164]]);
+      // Clauses conjoin: (engineering or design) and product leaves only design, under product.
       assert.deepEqual(
-        await headcount(narrow(narrow(ANALYST_PRODUCT_TECH, "engineering", "design"), "product")),
+        await headcount(ANALYST_PRODUCT_TECH, depts("engineering", "design"), depts("product")),
         [["用户体验", 102]],
       );
-      assert.deepEqual(await headcount(narrow(engineering, "sales")), []);
+      // A scope someone writes names only what their own directory shows.
+      const refused = await asked(engineering, depts("data", "sales"));
+      assert.ok(!refused.ok);
+      assert.deepEqual(
+        refused.diagnostics.map((d) => [d.code, d.message]),
+        [["PARAM_INVALID", "未知部门 ID「sales」"]],
+      );
+    }),
+);
+
+test(
+  "a view carries its own organization scope through saving, pinning, sharing and viewports",
+  { skip: !HAS_DEMO_DATA },
+  () =>
+    withDemoService(async ({ service, boards, db }) => {
+      const scoped = (userId: string, department_ids: string[], allowDrilldown = false) =>
+        principal(userId, {
+          role: "analyst",
+          orgScope: { kind: "scoped", organizations: [], department_ids },
+          allowDrilldown,
+          sensitiveScopes: [],
+        });
+      const depts = (...department_ids: string[]): ScopedOrgScope => ({
+        kind: "scoped",
+        department_ids,
+      });
+      const byDepartment = (payload: CrystalBoxPayload) =>
+        plain(payload.rows)
+          .map((r) => [r.department_name, r.active_headcount])
+          .toSorted();
+      const query = {
+        metrics: ["active_headcount"],
+        clock: "2026-11",
+        group_by: ["department_name"],
+      };
+      const whole = ok(await service.queries.runAlgebraicQuery(ADMIN, query));
+      const product = [depts("product")];
+      const narrowed = ok(
+        await service.queries.runAlgebraicQuery(ADMIN, { ...query, org_scope: product }),
+      );
+      assert.deepEqual(byDepartment(narrowed), [
+        ["产品管理", byDepartment(whole).find(([name]) => name === "产品管理")![1]],
+        ["用户体验", 102],
+      ]);
+
+      // The scope is part of what was asked, never of how it is computed: same logic, other run.
+      assert.notEqual(narrowed.run_id, whole.run_id);
+      const stored = db
+        .prepare(
+          "SELECT content_key, governance_json ->> '$.logic_digest' AS logic FROM kernel_run WHERE id IN (?, ?)",
+        )
+        .all(narrowed.run_id, whole.run_id) as { content_key: string; logic: string }[];
+      assert.equal(new Set(stored.map((run) => run.logic)).size, 1);
+      assert.equal(new Set(stored.map((run) => run.content_key)).size, 2);
+      assert.equal(
+        ok(await service.queries.runAlgebraicQuery(ADMIN, { ...query, org_scope: product })).run_id,
+        narrowed.run_id,
+        "the same view under the same scope is the same content",
+      );
+
+      // What is on screen is what is saved and pinned.
+      const saved = await service.views.saveArtifact(ADMIN, {
+        run_id: narrowed.run_id,
+        visibility: "shared",
+      });
+      assert.deepEqual(saved.view_spec.org_scope, product);
+      const board = await boards.pinRun(ADMIN, {
+        artifact: { run_id: narrowed.run_id, visibility: "shared" },
+        size: { w: 6, h: 4 },
+        board: { kind: "new", title: "产品线", visibility: "shared" },
+      });
+      const [pinnedTile] = board.tiles;
+      assert.ok(pinnedTile?.kind === "artifact" && pinnedTile.available);
+      const pinned = pinnedTile.artifact;
+      assert.deepEqual(pinned.view_spec.org_scope, product);
+      const tile = { board_id: board.id, tile_id: pinnedTile.id };
+      assert.deepEqual(
+        byDepartment((await boards.runTile(ADMIN, tile)).payload),
+        byDepartment(narrowed),
+      );
+
+      // A viewport is one more clause: tile scope and viewport both hold, and neither widens.
+      const viewport = await boards.runTile(ADMIN, { ...tile, org_scope: [depts("design")] });
+      assert.deepEqual(byDepartment(viewport.payload), [["用户体验", 102]]);
+      assert.deepEqual(viewport.payload.view_spec.org_scope, [depts("product"), depts("design")]);
+      const disjoint = await boards.runTile(ADMIN, { ...tile, org_scope: [depts("engineering")] });
+      assert.deepEqual(disjoint.payload.rows, []);
+
+      // Replays never consult the viewer's directory: a scope outside it admits no rows.
+      const designer = scoped("demo_designer", ["design"]);
+      const engineer = scoped("demo_engineer", ["engineering"], true);
+      assert.deepEqual(
+        byDepartment(
+          ok(await service.queries.runArtifactCard(designer, { artifact_id: saved.id })),
+        ),
+        [["用户体验", 102]],
+      );
+      const outside = ok(
+        await service.queries.runArtifactCard(engineer, { artifact_id: saved.id }),
+      );
+      assert.deepEqual(outside.rows, []);
+      assert.deepEqual(outside.view_spec.org_scope, product);
+      assert.deepEqual((await boards.runTile(engineer, tile)).payload.rows, []);
+      // The same scope written by hand is authoring, and is held to the directory.
+      const authored = await service.queries.rerunCard(engineer, {
+        run_id: outside.run_id,
+        org_scope: product,
+      });
+      assert.ok(!authored.ok);
+      assert.equal(authored.diagnostics[0]?.message, "未知部门 ID「product」");
+
+      // Reopening and drilling read the run's own view scope, whoever holds the wider grant.
+      const reopened = await service.cards.getCrystalPayload(ADMIN, narrowed.run_id);
+      assert.deepEqual(byDepartment(reopened), byDepartment(narrowed));
+      const cleared = await service.queries.rerunCard(ADMIN, {
+        run_id: narrowed.run_id,
+        org_scope: null,
+      });
+      assert.ok(cleared.ok);
+      assert.deepEqual(byDepartment(cleared.payload), byDepartment(whole));
     }),
 );
 

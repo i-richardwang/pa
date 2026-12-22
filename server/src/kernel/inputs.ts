@@ -5,8 +5,8 @@ import {
   type CrystalBoxPayload,
   DomainSchema,
   IdentSchema,
+  isSyntheticViewId,
   type KernelDiagnostic,
-  OrgScopeSchema,
   ParamTypeSchema,
   ScalarSchema,
   ViewFilterSchema,
@@ -17,7 +17,6 @@ import { z } from "zod";
 import type { ResolvedPins } from "../protocol/artifacts.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import type { ExecutionGateOptions } from "./execution.ts";
-import { isSyntheticViewId } from "./views.ts";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_RUN_TTL_MS = DAY_MS;
@@ -49,12 +48,17 @@ export const queryFilterInput = z.strictObject({
   value: ScalarSchema.optional(),
   values: z.array(ScalarSchema).min(1).optional(),
 });
+/**
+ * The organization narrowing a request writes into a view: a list of clauses a row must all pass.
+ * Edits replace the view's own list as a whole and `null` clears it; replays add to it.
+ */
+export const orgScopeInput = ViewSpecSchema.shape.org_scope;
 /** One side of a comparison: the slice a query and its peer may each choose. */
 export const querySliceInput = z.strictObject({
   clock: clockShorthandSchema.optional(),
   metrics: z.array(metricRefInput).min(1).optional(),
   filters: z.array(queryFilterInput).optional(),
-  org_scope: OrgScopeSchema.optional(),
+  org_scope: orgScopeInput.nullable().describe("组织范围子句须同时满足，null 清除"),
 });
 export const queryInput = querySliceInput.extend({
   clock: querySliceInput.shape.clock.describe(
@@ -222,7 +226,7 @@ export const rerunCardInput = z.strictObject({
     .nullable()
     .describe("省略时沿用卡片已有的同比、环比、官方基线或切片对照，null 取消对比"),
   pin_mode: queryInput.shape.pin_mode,
-  org_override: OrgScopeSchema.optional(),
+  org_scope: queryInput.shape.org_scope,
   run_id: z.string().min(1),
   clock: z.union([clockInput, z.array(z.string())]).optional(),
   params: paramsInput,
@@ -230,7 +234,7 @@ export const rerunCardInput = z.strictObject({
 export const dimensionValuesInput = z.strictObject({
   source_ids: z.array(ident).min(1).max(20),
   column: ident,
-  org_override: OrgScopeSchema.optional(),
+  org_scope: orgScopeInput,
 });
 export const cardDimensionValuesInput = runIdInput.extend({ column: ident });
 

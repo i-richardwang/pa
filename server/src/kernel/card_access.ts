@@ -4,28 +4,23 @@ import {
   suppressionSubsumes,
   typeCheck,
 } from "@pa/kernel";
-import type { OrgScope } from "@pa/kernel/protocol";
-import { validateOrgSelection } from "../platform/governance.ts";
-import { narrowPrincipal, type Principal } from "../platform/principal.ts";
+import type { Principal } from "../platform/principal.ts";
+import { comparedRequest, runRequest } from "./audit_request.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
 import { KernelRequestError, kernelErrors } from "./errors.ts";
 import type { PublicationManager } from "./publication_manager.ts";
-import { type KernelRunRecord, savedOrgFilters } from "./records.ts";
+import type { KernelRunRecord } from "./records.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
-import { policyForViewer, viewerCovers, viewerSubsumes } from "./viewer_adapter.ts";
-import { digestCurrent } from "./views.ts";
+import { viewerCovers, viewerSubsumes, WHOLE_GRANT } from "./viewer_adapter.ts";
+import { executionDigest } from "./views.ts";
 
 const REVOKED = "当前账号权限或治理政策已变更，请重新运行分析";
 
-type GovernedRun = KernelRunRecord & Required<Pick<KernelRunRecord, "viewer" | "governance">>;
-
 /** What re-admitting a run established. */
 interface Admission {
-  run: GovernedRun;
-  /** The caller under the organization scope the run executed in. */
-  principal: Principal;
-  /** The publication and units the run was re-admitted on, for `principal`. */
+  run: KernelRunRecord;
+  /** The publication and units the run was re-admitted on, for the caller. */
   ctx: RequestContext;
   /** The run's graph as `ctx` admits it now. */
   checked: CheckedGraph;
@@ -33,7 +28,7 @@ interface Admission {
 
 /** One of the caller's cards that passed live authorization. */
 export interface OpenCard extends Admission {
-  /** The caller, unnarrowed, on the live publication. */
+  /** The caller on the live publication. */
   live: RequestContext;
   /** The run predates the live publication. */
   stale: boolean;
@@ -69,7 +64,7 @@ export class CardAccess {
     current: KernelPackage,
     { allowHistorical = true, fallbackToCurrent = false } = {},
   ): Promise<RequestContext> {
-    const artifactId = run.governance?.artifact_id;
+    const artifactId = run.governance.artifact_id;
     const artifact = artifactId ? this.store.getArtifact(principal, artifactId) : undefined;
     const pkg = allowHistorical
       ? await this.publicationOf(run.publication_version, current, fallbackToCurrent)
@@ -89,6 +84,18 @@ export class CardAccess {
         return current;
       throw error;
     }
+  }
+
+  /**
+   * What one of the caller's cards asked for: its run, against its reference when it compares.
+   * Read before the card is re-admitted, so an action the admission refuses still records it.
+   */
+  requestOf(principal: Principal, cardId: string) {
+    const card = this.store.getRun(principal, cardId);
+    const reference = card.reference_run_id
+      ? this.store.getRun(principal, card.reference_run_id)
+      : undefined;
+    return comparedRequest(runRequest(card), reference && runRequest(reference));
   }
 
   /**
@@ -119,8 +126,8 @@ export class CardAccess {
   }
 
   /**
-   * A stored payload is served only while the caller's current scope covers the one it was
-   * produced under, the unit still passes the single admissibility boundary (`typeCheck`) under
+   * A stored payload is served only while the caller's current viewer of the run's view, grant and
+   * `org_scope` together, covers the one it was produced under, the unit still passes the single admissibility boundary (`typeCheck`) under
    * the meet of its own publication's governance and the current one, and that check enforces no
    * suppression the run did not apply. On the run's own publication the logic closure must also be
    * unchanged: an in-place edit of a vintage, such as a rewritten `default_predicate`, voids its
@@ -132,10 +139,9 @@ export class CardAccess {
     current: KernelPackage,
     fallbackToCurrent: boolean,
   ): Promise<Admission> {
-    const principal = narrowPrincipal(caller, savedOrgFilters(run.governance));
-    const ctx = await this.contextOf(principal, run, current, { fallbackToCurrent });
-    const { viewer, governance } = run;
-    if (!viewer || !governance?.suppression || !viewerSubsumes(ctx.viewer, viewer))
+    const ctx = await this.contextOf(caller, run, current, { fallbackToCurrent });
+    const { governance, view_spec } = run;
+    if (!viewerSubsumes(ctx.viewerFor(view_spec), run.viewer))
       throw kernelErrors.forbidden(REVOKED);
     const { catalog, manifest } = ctx.pkg;
     const check = typeCheck({
@@ -143,7 +149,7 @@ export class CardAccess {
       catalog,
       policy: ctx.policy,
       registry: ctx.registry,
-      viewer: ctx.analysis,
+      viewer: ctx.analysisFor(view_spec),
       clock: run.clock,
       manifest,
       params: run.params,
@@ -152,10 +158,10 @@ export class CardAccess {
     if (!check.ok) throw kernelErrors.forbidden(REVOKED, check.diagnostics);
     const voided =
       manifest.vintage === run.publication_version &&
-      !digestCurrent(governance.logic_digest, run.unit, ctx.registry, catalog, run.view_spec);
+      governance.logic_digest !== executionDigest(run.unit, ctx.registry, catalog, view_spec);
     if (voided || !suppressionSubsumes(check.checked.suppression, governance.suppression))
       throw kernelErrors.forbidden(REVOKED);
-    return { run: { ...run, viewer, governance }, principal, ctx, checked: check.checked };
+    return { run, ctx, checked: check.checked };
   }
 
   /** The verified payload of one of the caller's cards, and whether newer data is published. */
@@ -175,18 +181,11 @@ export class CardAccess {
   /** What a conversation may still show: every card and recorded scope judged in one context. */
   async agentContext(principal: Principal) {
     const live = await this.contexts.live(principal);
+    const viewer = live.viewerFor(WHOLE_GRANT);
     return {
-      viewer: live.viewer,
-      covers: (recorded: unknown) => viewerCovers(live.viewer, recorded),
-      resolveCard: async (cardId: string, scope?: OrgScope) => {
-        if (scope?.kind === "scoped") {
-          const { pkg, policy, analysis } = live;
-          const visible = policyForViewer(pkg.catalog, policy, analysis);
-          const sources = new Set(Object.keys(visible.sources));
-          validateOrgSelection(scope, pkg.orgDirectory.visibleDirectory(principal, sources));
-        }
-        return this.resolveCard(principal, cardId, live);
-      },
+      viewer,
+      covers: (recorded: unknown) => viewerCovers(viewer, recorded),
+      resolveCard: (cardId: string) => this.resolveCard(principal, cardId, live),
     };
   }
 }

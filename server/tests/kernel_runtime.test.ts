@@ -1,4 +1,3 @@
-import { KernelStore } from "../src/kernel/store.ts";
 import { strict as assert } from "node:assert";
 import { copyFile, mkdir, readdir, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -6,20 +5,17 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DuckDBInstance } from "@duckdb/node-api";
 import {
-  compileHybridUnit,
-  composeView,
   CrystalBoxPayloadSchema,
   defineCatalog,
   extractPolicy,
   INSTRUCTION_LAYER_HEADINGS,
   KernelError,
-  logicDigest,
-  UnitRegistry,
   type CrystalBoxPayload,
   type KernelRow,
   type OrgClause,
   type ViewerContext,
 } from "@pa/kernel";
+import type { ScopedOrgScope } from "@pa/kernel/protocol";
 import type { Principal } from "../src/platform/principal.ts";
 import { loadKernelPackage, publicationCacheKey } from "../src/kernel/catalog_loader.ts";
 import { formatQueryForAgent } from "../src/kernel/agent_format.ts";
@@ -28,7 +24,6 @@ import { serveKernelMcp } from "../src/kernel/mcp.ts";
 import { KernelService } from "../src/kernel/service.ts";
 import type { CardResult, ArtifactRunResult } from "../src/kernel/inputs.ts";
 import { principalToViewer, recordedViewer, viewerSubsumes } from "../src/kernel/viewer_adapter.ts";
-import { digestCurrent, executionDigest } from "../src/kernel/views.ts";
 import type { ArtifactDrift } from "../src/protocol/index.ts";
 import { migrateDatabase } from "../src/storage/migrator.ts";
 import { openSqlite, type SqliteDatabase } from "../src/storage/sqlite.ts";
@@ -118,7 +113,7 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
   try {
     assert.deepEqual(
       await migrateDatabase(db),
-      Array.from({ length: 15 }, (_, i) => i + 1),
+      Array.from({ length: 16 }, (_, i) => i + 1),
     );
     const tables = (
       db
@@ -198,8 +193,9 @@ test("0007_kernel_v3 adds the kernel tables additively with CHECK and JSON const
   }
 });
 
-test("principalToViewer maps every org layer to one CNF clause and fails closed", () => {
-  const viewer = (p: Principal) => principalToViewer(p, policy);
+test("principalToViewer maps the grant and every view clause to one CNF clause and fails closed", () => {
+  const viewer = (p: Principal, org_scope?: ScopedOrgScope[]) =>
+    principalToViewer(p, policy, { org_scope });
   assert.deepEqual(viewer(admin), {
     viewer_id: "admin",
     org_clauses: [],
@@ -210,167 +206,99 @@ test("principalToViewer maps every org layer to one CNF clause and fails closed"
   assert.deepEqual(viewer(detailD11).org_clauses, [{ orgs: [], dept_ids: ["D11"] }]);
   assert.equal(viewer(detailD11).capabilities.pii_drilldown, true);
   assert.deepEqual(viewer(detailD11).capabilities.sensitivities, []);
-  // A request filter never replaces the base grant: both clauses must admit a row.
-  const widened = viewer({ ...analystA, orgFilter: { kind: "scoped", organizations: ["Org B"] } });
+  // A view's scope never replaces the grant: every clause must admit a row.
+  const widened = viewer(analystA, [{ kind: "scoped", organizations: ["Org B"] }]);
   assert.deepEqual(widened.org_clauses, [
     { orgs: ["Org A"], dept_ids: [] },
     { orgs: ["Org B"], dept_ids: [] },
   ]);
-  const nested = viewer({
-    ...admin,
-    orgScope: { kind: "scoped", department_ids: ["D10"] },
-    orgFilter: { kind: "scoped", department_ids: ["D11", "/1/D20/"] },
-  });
+  const nested = viewer({ ...admin, orgScope: { kind: "scoped", department_ids: ["D10"] } }, [
+    { kind: "scoped", department_ids: ["D11"] },
+    { kind: "scoped", organizations: ["Org A"], department_ids: ["D20"] },
+  ]);
   assert.deepEqual(nested.org_clauses, [
     { orgs: [], dept_ids: ["D10"] },
-    { orgs: [], dept_ids: ["D11"], dept_paths: ["/1/D20/"] },
+    { orgs: [], dept_ids: ["D11"] },
+    { orgs: ["Org A"], dept_ids: ["D20"] },
   ]);
-  // A scoped grant naming nothing, or only a malformed path, admits no row.
+  // A scoped layer naming nothing, or only department paths, admits no row.
   const empty = viewer({ ...analystA, orgScope: { kind: "scoped" } });
   assert.deepEqual(empty.org_clauses, [{ orgs: [], dept_ids: [] }]);
   const malformed = viewer({
     ...analystA,
-    orgScope: { kind: "scoped", department_ids: ["1/10", "/1/10"] },
+    orgScope: { kind: "scoped", department_ids: ["1/10", "/1/10/"] },
   });
   assert.deepEqual(malformed.org_clauses, [{ orgs: [], dept_ids: [] }]);
+  assert.equal(JSON.stringify([nested, malformed]).includes("dept_paths"), false);
 });
 
-test("digestCurrent keeps digests recorded for a lone metric's own graph and its primary-measure projection", () => {
-  const catalog = defineCatalog(CATALOG);
-  const registry = new UnitRegistry();
-  const [base, byOrg] = HEADCOUNT_UNIT.steps;
-  const metric = registry.register(
-    compileHybridUnit({
-      ...HEADCOUNT_UNIT,
-      id: "headcount_and_levels",
-      primary_measure: "headcount",
-      assertions: [],
-      steps: [
-        base,
-        {
-          ...byOrg,
-          measures: {
-            ...byOrg.measures,
-            levels: { op: "count_distinct", column: "job_level", title: "职级数" },
-          },
-        },
-      ],
-    }),
-  );
-  const view = (extra: object = {}) => ({
-    id: "view_0a0a0a0a",
-    title: "人数与职级数",
-    space: "personal" as const,
-    metrics: [{ unit_id: metric.id, version: metric.version }],
-    ...extra,
-  });
-  const unit = (v: ReturnType<typeof view>) => composeView({ view: v, registry, catalog }).unit;
-  const current = (recorded: string, v: ReturnType<typeof view>) =>
-    digestCurrent(recorded, unit(v), registry, catalog, v);
-  const own = logicDigest(metric, registry, catalog);
-  const whole = view();
-  const limited = view({ limit: 1 });
-  for (const recorded of [own, executionDigest(metric, registry, catalog, whole)])
-    assert.equal(current(recorded, whole), true);
-  assert.equal(current(executionDigest(unit(whole), registry, catalog, whole), whole), true);
-  const primary = view({
-    limit: 1,
-    metrics: [{ unit_id: metric.id, version: metric.version, measures: "primary" }],
-  });
-  const narrow = executionDigest(unit(primary), registry, catalog, limited);
-  assert.notEqual(narrow, executionDigest(unit(limited), registry, catalog, limited));
-  assert.equal(current(narrow, limited), true);
-  assert.equal(current(own, limited), false);
-  assert.equal(current(narrow, view({ limit: 2 })), false);
-  assert.equal(current(own, view({ metrics: [{ unit_id: metric.id, as: "people" }] })), false);
-  // A reference that names its measures was recorded after them, so only its own digest stands.
-  assert.equal(current(narrow, primary), true);
-  assert.equal(current(executionDigest(unit(limited), registry, catalog, limited), primary), false);
-  const all = view({ metrics: [{ unit_id: metric.id, version: "1", measures: "all" }] });
-  assert.deepEqual(
-    unit(all).nodes.map((node) => node.id),
-    unit(whole).nodes.map((node) => node.id),
-  );
-});
-
-test("a card names the organization scope it ran under, whichever way it was narrowed and stored", () =>
+test("a card's view carries its organization scope: edits replace it, null clears it, digests ignore it", () =>
   withKernel(async ({ service, db }) => {
-    const orgA = { kind: "scoped" as const, organizations: ["Org A"] };
-    const orgB = { kind: "scoped" as const, organizations: ["Org B"] };
+    const orgA = [{ kind: "scoped" as const, organizations: ["Org A"] }];
     const wide = ok(await certified(service, admin));
-    assert.equal(wide.org_scope, undefined);
+    assert.equal(wide.view_spec.org_scope, undefined);
+    assert.equal("org_scope" in wide, false, "the payload names its scope only inside its view");
     const rerun = async (run_id: string, extra: object) =>
       ok(await service.queries.rerunCard(admin, { run_id, ...extra }));
 
-    const narrowed = await rerun(wide.run_id, { org_override: orgA });
-    assert.deepEqual(narrowed.org_scope, orgA);
-    // An edit that says nothing about the organization keeps the scope, and "all" clears it.
+    const narrowed = await rerun(wide.run_id, { org_scope: orgA });
+    assert.deepEqual(narrowed.view_spec.org_scope, orgA);
+    assert.deepEqual(
+      plain(narrowed.rows).map((r) => r.org_name),
+      ["Org A"],
+    );
+    // An edit that says nothing about the organization keeps the scope, and null clears it.
     const kept = await rerun(narrowed.run_id, { limit: 1 });
-    assert.deepEqual(kept.org_scope, orgA);
-    assert.equal(
-      (await rerun(kept.run_id, { org_override: { kind: "all" } })).org_scope,
-      undefined,
+    assert.deepEqual(kept.view_spec.org_scope, orgA);
+    const cleared = await rerun(kept.run_id, { org_scope: null, limit: null });
+    assert.equal(cleared.view_spec.org_scope, undefined);
+    assert.deepEqual(plain(cleared.rows), plain(wide.rows));
+    // An edit replaces the list as a whole; it never accumulates clauses.
+    const orgB = [{ kind: "scoped" as const, organizations: ["Org B"] }];
+    const replaced = await rerun(narrowed.run_id, { org_scope: orgB });
+    assert.deepEqual(replaced.view_spec.org_scope, orgB);
+    assert.deepEqual(
+      plain(replaced.rows).map((r) => r.org_name),
+      ["Org B"],
     );
     const compared = await rerun(narrowed.run_id, { compare_to: "mom" });
     assert.ok(compared.comparison);
-    assert.deepEqual(compared.org_scope, orgA);
+    assert.deepEqual(compared.view_spec.org_scope, orgA);
 
-    // Two narrowings with equal rows are two runs, each reporting its own scope.
+    // The scope is what was asked, not how it is computed: one logic digest, distinct content.
+    const recorded = [wide, narrowed, replaced].map(
+      (card) =>
+        db
+          .prepare(
+            "SELECT content_key, governance_json ->> '$.logic_digest' AS logic FROM kernel_run WHERE id = ?",
+          )
+          .get(card.run_id) as { content_key: string; logic: string },
+    );
+    assert.equal(new Set(recorded.map((run) => run.logic)).size, 1);
+    assert.equal(new Set(recorded.map((run) => run.content_key)).size, 3);
+    // Two views with equal rows are two runs, each naming its own scope.
     const own = ok(await certified(service, analystA));
     const same = ok(
-      await service.queries.rerunCard(analystA, { run_id: own.run_id, org_override: orgA }),
+      await service.queries.rerunCard(analystA, { run_id: own.run_id, org_scope: orgA }),
     );
     assert.deepEqual(plain(same.rows), plain(own.rows));
     assert.notEqual(same.run_id, own.run_id);
-    assert.deepEqual([own.org_scope, same.org_scope], [undefined, orgA]);
+    assert.deepEqual([own.view_spec.org_scope, same.view_spec.org_scope], [undefined, orgA]);
 
-    // Of several narrowings the card names the innermost; rows stored without it take it from
-    // the governance snapshot recorded beside them.
-    const nested = ok(await certified(service, { ...admin, orgFilter: orgB, orgFilters: [orgA] }));
-    assert.deepEqual(nested.org_scope, orgA);
-    db.prepare(
-      "UPDATE kernel_run SET payload_json = json_remove(payload_json, '$.org_scope')",
-    ).run();
-    for (const [run_id, scope] of [
-      [wide.run_id, undefined],
-      [narrowed.run_id, orgA],
-      [compared.run_id, orgA],
-      [nested.run_id, orgA],
-    ] as const)
-      assert.deepEqual((await service.cards.getCrystalPayload(admin, run_id)).org_scope, scope);
-  }));
-
-test("an artifact recorded before views reads and replays as the view of its metric", () =>
-  withKernel(async ({ service, db }) => {
-    const run = ok(await certified(service, admin));
-    const id = await savePinned(service, admin, run.run_id);
-    const metric = compileHybridUnit(HEADCOUNT_UNIT);
-    const pin = {
-      mode: "pinned",
-      unit_id: metric.id,
-      unit_version: metric.version,
-      unit_status: metric.status,
-      params: {},
-      logic_digest: logicDigest(metric, new UnitRegistry(), defineCatalog(CATALOG)),
-    };
-    db.prepare(
-      "UPDATE kernel_artifact SET view_spec_json = NULL, logic_pin_json = ? WHERE id = ?",
-    ).run(JSON.stringify(pin), id);
-    const artifact = await service.views.getArtifact(admin, id);
-    assert.deepEqual(artifact.view_spec.metrics, [
-      { unit_id: metric.id, version: metric.version, params: {} },
+    // Reopening reads the stored view; the governance snapshot holds no second copy of the scope.
+    const reopened = await service.cards.getCrystalPayload(admin, narrowed.run_id);
+    assert.deepEqual(reopened.view_spec.org_scope, orgA);
+    assert.deepEqual(plain(reopened.rows), plain(narrowed.rows));
+    const stored = db
+      .prepare("SELECT governance_json, viewer_json FROM kernel_run WHERE id = ?")
+      .get(narrowed.run_id) as { governance_json: string; viewer_json: string };
+    assert.deepEqual(Object.keys(JSON.parse(stored.governance_json)).sort(), [
+      "logic_digest",
+      "suppression",
     ]);
-    assert.deepEqual(artifact.logic_pin.metrics, [
-      { unit_id: metric.id, version: metric.version, status: metric.status },
+    assert.deepEqual(JSON.parse(stored.viewer_json).org_clauses, [
+      { orgs: ["Org A"], dept_ids: [] },
     ]);
-    assert.equal(availableDrift(artifact.drift).closure?.status, "current");
-    const replayed = ok(await service.queries.runArtifactCard(admin, { artifact_id: id }));
-    assert.deepEqual(plain(replayed.rows), plain(run.rows));
-    assert.deepEqual(replayed.resolved_pins.logic, {
-      mode: "pinned",
-      unit_id: metric.id,
-      unit_version: metric.version,
-    });
   }));
 
 test("viewerSubsumes proves CNF org coverage and fails closed on anything unprovable", () => {
@@ -394,22 +322,14 @@ test("viewerSubsumes proves CNF org coverage and fails closed on anything unprov
     viewerSubsumes(viewer(orgA), viewer({ orgs: ["Org A", "Org B"], dept_ids: [] })),
     false,
   );
-  // A recorded path prefix is covered by a wider prefix or by a department id on that path.
-  const path = (p: string) => ({ orgs: [], dept_ids: [], dept_paths: [p] });
-  assert.equal(viewerSubsumes(viewer(path("/1/D10/")), viewer(path("/1/D10/D11/"))), true);
-  assert.equal(viewerSubsumes(viewer(path("/1/D10/D11/")), viewer(path("/1/D10/"))), false);
-  assert.equal(
-    viewerSubsumes(viewer({ orgs: [], dept_ids: ["D10"] }), viewer(path("/1/D10/D11/"))),
-    true,
-  );
-  assert.equal(
-    viewerSubsumes(viewer({ orgs: [], dept_ids: ["D1"] }), viewer(path("/1/D10/D11/"))),
-    false,
-  );
-  // A department id cannot be proven inside an organization or a path prefix.
+  // A department id cannot be proven inside an organization or another department.
   assert.equal(viewerSubsumes(viewer(orgA), viewer(d11)), false);
-  assert.equal(viewerSubsumes(viewer(path("/1/D10/")), viewer(d11)), false);
-  // Snapshots recorded under the path-list grant model are not viewers at all.
+  assert.equal(viewerSubsumes(viewer({ orgs: [], dept_ids: ["D10"] }), viewer(d11)), false);
+  // Snapshots recorded under the path-list grant models are not viewers at all.
+  assert.equal(
+    recordedViewer({ ...viewer(), org_clauses: [{ orgs: [], dept_ids: [], dept_paths: ["/1/"] }] }),
+    undefined,
+  );
   assert.equal(
     recordedViewer(
       JSON.stringify({
@@ -1005,7 +925,10 @@ test("a view upgrades its logic pin, its vintage pin or both, and is compared un
       assert.deepEqual(await statuses(), ["drifted", "drifted"]);
       await service.queries.upgradeArtifact(admin, id, target);
       const { logic_pin, vintage_pin } = await service.views.getArtifact(admin, id);
-      assert.deepEqual([logic_pin.unit_version, vintage_pin.publication_version], after[target]);
+      assert.deepEqual(
+        [logic_pin.metrics[0]!.version, vintage_pin.publication_version],
+        after[target],
+      );
       assert.deepEqual(await statuses(), [
         target === "vintage" ? "drifted" : "current",
         target === "logic" ? "drifted" : "current",
@@ -1014,7 +937,7 @@ test("a view upgrades its logic pin, its vintage pin or both, and is compared un
   }));
 
 test("artifact storage pins logic, vintage and clock independently and re-runs pinned vs latest", () =>
-  withKernel(async ({ service, publish, db }) => {
+  withKernel(async ({ service, publish }) => {
     const run = ok(await certified(service, admin));
     const saved = await service.views.saveArtifact(admin, {
       run_id: run.run_id,
@@ -1026,9 +949,6 @@ test("artifact storage pins logic, vintage and clock independently and re-runs p
     assert.match(logic_digest, /^[0-9a-f]{64}$/);
     assert.deepEqual(logicPin, {
       mode: "pinned",
-      unit_id: "headcount_by_org",
-      unit_version: "1",
-      unit_status: "certified",
       metrics: [
         {
           unit_id: "headcount_by_org",
@@ -1059,9 +979,11 @@ test("artifact storage pins logic, vintage and clock independently and re-runs p
     const personal = await service.views.saveArtifact(admin, {
       run_id: draft.run_id,
     });
-    assert.match(personal.logic_pin.unit_id, /^m_[0-9a-f]{8}$/);
-    assert.equal(personal.logic_pin.unit_id, draft.unit_id);
-    assert.equal(personal.logic_pin.unit_status, "draft");
+    assert.deepEqual(
+      personal.logic_pin.metrics.map((m) => [m.unit_id, m.status]),
+      [[draft.unit_id, "draft"]],
+    );
+    assert.match(draft.unit_id, /^m_[0-9a-f]{8}$/);
     assert.equal(availableDrift(personal.drift).logic.status, "current");
 
     const listed = await service.views.listArtifacts(analystA);
@@ -1161,19 +1083,6 @@ test("artifact storage pins logic, vintage and clock independently and re-runs p
     );
     assert.equal(peerRun.trust_badge, "derived");
     assert.ok(peerRun.diff?.changed);
-    // Runs recorded before views hold the derived metric itself; they read as its view.
-    const derivedUnit = db
-      .prepare("SELECT unit_json FROM kernel_unit WHERE id = ?")
-      .get(derivedRun.unit_id) as { unit_json: string };
-    db.prepare(
-      "UPDATE kernel_run SET mode = 'fork', view_spec_json = NULL, unit_json = ?, params_json = ?, payload_json = json_remove(payload_json, '$.view_spec') WHERE id = ?",
-    ).run(derivedUnit.unit_json, JSON.stringify(derivedRun.params), derivedRun.run_id);
-    const legacy = new KernelStore(db).getRun(admin, derivedRun.run_id);
-    assert.deepEqual(legacy.view_spec.metrics, [
-      { unit_id: derivedRun.unit_id, version: derivedRun.unit_version, params: {} },
-    ]);
-    assert.deepEqual(legacy.payload.view_spec, legacy.view_spec);
-    assert.equal(legacy.trust_badge, "derived");
     assert.deepEqual(plain(peerRun.rows), [{ org_name: "Org A", headcount: 4 }]);
   }));
 
@@ -1518,7 +1427,7 @@ async function rpcEnvelope(
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     }),
     p,
-    service,
+    { kernel: service },
     false,
     webDir,
   );
@@ -1650,7 +1559,7 @@ test("serveKernelMcp exposes the model tools, aggregate app tools and the Crysta
     });
     assert.ok(forbidden.error ?? forbidden.result?.isError);
     const saved = await call(admin, "save_view", { action: "save", run_id: runId });
-    assert.equal(saved.structuredContent.view.logic_pin.unit_id, "headcount_by_org");
+    assert.equal(saved.structuredContent.view.logic_pin.metrics[0].unit_id, "headcount_by_org");
     const resource = await rpc(service, admin, webDir, "resources/read", {
       uri: "ui://pa/crystal.html",
     });
@@ -1928,24 +1837,22 @@ test("0008_kernel_v33 upgrades existing 0007 databases additively and fails clos
         )
         .run("legacy_run", admin.userId, VINTAGE_1);
       const upgraded = await migrateDatabase(legacyDb);
-      assert.deepEqual(upgraded, [8, 9, 10, 11, 12, 13, 14, 15]);
-      const cols = (
-        legacyDb.prepare("PRAGMA table_info(kernel_run)").all() as { name: string }[]
-      ).map((c) => c.name);
-      assert.ok(cols.includes("viewer_json"));
+      assert.deepEqual(upgraded, [8, 9, 10, 11, 12, 13, 14, 15, 16]);
+      // A cached run recorded without its viewer cannot be proven safe to reopen: 0016 drops it.
+      assert.deepEqual(legacyDb.prepare("SELECT id FROM kernel_run").all(), []);
     } finally {
       legacyDb.close();
     }
 
-    // Legacy cached run without viewer_json fails closed on read; new runs carry viewer_json & governance_json.
+    // A run always carries the viewer and governance it was computed under.
     const run = ok(await certified(service, admin));
-    db.prepare("UPDATE kernel_run SET viewer_json = NULL, content_key = NULL WHERE id = ?").run(
-      run.run_id,
-    );
-    await rejectsWith(service.cards.getCrystalPayload(admin, run.run_id), 403, "FORBIDDEN");
-    const fresh = ok(await certified(service, admin));
-    assert.notEqual(fresh.run_id, run.run_id);
-    assert.equal((await service.cards.getCrystalPayload(admin, fresh.run_id)).run_id, fresh.run_id);
+    for (const column of ["viewer_json", "governance_json", "view_spec_json"])
+      assert.throws(
+        () => db.prepare(`UPDATE kernel_run SET ${column} = NULL WHERE id = ?`).run(run.run_id),
+        /NOT NULL constraint failed/,
+        column,
+      );
+    assert.equal((await service.cards.getCrystalPayload(admin, run.run_id)).run_id, run.run_id);
   }));
 
 test("un-snapshotted k_anonymity raise blocks cached cards, and mid-flight catalog drift blocks pinned save", () =>
@@ -2027,7 +1934,7 @@ test("upgrading a 0007 database with legacy unpinned certified calls quarantines
           "INSERT INTO kernel_unit(id, version, space, status, owner_id, title, unit_json, assertions_json, created_at) VALUES (?, '1', 'certified', 'certified', 'admin', ?, ?, '[]', '2026-10-01T00:00:00Z')",
         )
         .run(legacyUnit.id, legacyUnit.title, JSON.stringify(legacyUnit));
-      assert.deepEqual(await migrateDatabase(upgradedDb), [8, 9, 10, 11, 12, 13, 14, 15]);
+      assert.deepEqual(await migrateDatabase(upgradedDb), [8, 9, 10, 11, 12, 13, 14, 15, 16]);
       upgradedService = await KernelService.open({
         db: upgradedDb,
         packageDir: join(dir, "package"),

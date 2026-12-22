@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { dirname, resolve } from "node:path";
-import type { CrystalAgentHandoff, CrystalBoxPayload, ScopedOrgScope } from "@pa/kernel/protocol";
+import type { CrystalAgentHandoff, CrystalBoxPayload } from "@pa/kernel/protocol";
 import type { AgentEvent, AgentSessionRecord, AgentSessionView } from "@pa/server/console-protocol";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
@@ -530,11 +530,9 @@ describe("AgentChatPanel 隐藏历史回复与会话切换隔离", () => {
   function Panel({
     initialDraft,
     handoff = null,
-    orgOverride,
   }: {
     initialDraft: string;
     handoff?: CrystalAgentHandoff | null;
-    orgOverride?: ScopedOrgScope;
   }) {
     const [sessionId, setSessionId] = React.useState<string | undefined>(undefined);
     const [draft, setDraft] = React.useState(initialDraft);
@@ -546,7 +544,6 @@ describe("AgentChatPanel 隐藏历史回复与会话切换隔离", () => {
         onDraftChange={setDraft}
         onHandoffClear={() => undefined}
         onSessionChange={setSessionId}
-        orgOverride={orgOverride}
         sessionId={sessionId}
       />
     );
@@ -569,8 +566,7 @@ describe("AgentChatPanel 隐藏历史回复与会话切换隔离", () => {
     sessionsList = [];
     sessionDetails = {};
     const view = renderPanel("", {
-      handoff: HANDOFF,
-      orgOverride: { kind: "scoped", department_ids: ["D1"] },
+      handoff: { ...HANDOFF, org_scope: [{ kind: "scoped", department_ids: ["D1"] }] },
     });
     expect(await view.findByText("在职人数 · 客户成功部")).toBeTruthy();
   });

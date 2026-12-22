@@ -42,7 +42,7 @@ export class KernelService {
     this.gate = new ExecutionGate(options);
     this.work = new UnitOfWork(options.db);
     this.publications = new PublicationManager(options, instance);
-    const store = new KernelStore(options.db, now, () => this.publications.livePackage().units);
+    const store = new KernelStore(options.db, now);
     const units = new UnitRepository(options.db, now, this.work);
     const contexts = new RequestContexts(this.publications, units);
     this.audit = new AuditService(store, now, options.authDb);

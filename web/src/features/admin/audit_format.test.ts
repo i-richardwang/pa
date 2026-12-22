@@ -20,7 +20,17 @@ const entry = (extra: Partial<AuditLogEntry>): AuditLogEntry => ({
 test("审计导出每条记录一行，动作、敏感域与错误码使用控制台名称", () => {
   const rows = auditCsvRows(
     [
-      entry({ user_name: "Alice", user_email: "alice@example.test", run_id: "r1" }),
+      entry({
+        user_name: "Alice",
+        user_email: "alice@example.test",
+        run_id: "r1",
+        request: {
+          kind: "dimension_values",
+          column: "job_level",
+          sources: ["headcount"],
+          org_scope: [{ kind: "scoped", department_ids: ["d1"] }],
+        },
+      }),
       entry({
         id: 2,
         action: "inspect_records",
@@ -34,7 +44,7 @@ test("审计导出每条记录一行，动作、敏感域与错误码使用控�
     (tag) => (tag === "compensation" ? "薪酬" : tag),
   );
   expect(rows).toHaveLength(3);
-  expect(rows[0]).toHaveLength(15);
+  expect(rows[0]).toHaveLength(16);
   expect(rows[1]).toEqual([
     "2026-12-01T00:00:00.000Z",
     "Alice",
@@ -51,6 +61,7 @@ test("审计导出每条记录一行，动作、敏感域与错误码使用控�
     "成功",
     null,
     12,
+    '{"kind":"dimension_values","column":"job_level","sources":["headcount"],"org_scope":[{"kind":"scoped","department_ids":["d1"]}]}',
   ]);
   expect(rows[2]!.slice(3)).toEqual([
     "查看实名明细",
@@ -65,6 +76,7 @@ test("审计导出每条记录一行，动作、敏感域与错误码使用控�
     "请求已取消",
     "ABORTED",
     null,
+    "",
   ]);
   expect(auditError("RESULT_TOO_LARGE")).toBe("结果超过行数上限");
   expect(auditError("TOO_MANY_REQUESTS")).toBe("请求过多");

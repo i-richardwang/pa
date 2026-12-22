@@ -16,14 +16,9 @@ const OrgSelectionSchema = z.strictObject({
 });
 export type OrgSelection = z.infer<typeof OrgSelectionSchema>;
 
-const ScopedOrgScopeSchema = OrgSelectionSchema.extend({ kind: z.literal("scoped") });
+/** One layer of organization narrowing: a row passes when any organization or department it names admits it. */
+export const ScopedOrgScopeSchema = OrgSelectionSchema.extend({ kind: z.literal("scoped") });
 export type ScopedOrgScope = z.infer<typeof ScopedOrgScopeSchema>;
-/** The scope a run reports. A stored narrowing may name departments by path, which requests may not. */
-export const RecordedOrgScopeSchema: z.ZodType<ScopedOrgScope> = z.strictObject({
-  kind: z.literal("scoped"),
-  organizations: z.array(z.string()).optional(),
-  department_ids: z.array(z.string()).optional(),
-});
 export const OrgScopeSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("all") }),
   ScopedOrgScopeSchema,

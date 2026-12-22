@@ -54,9 +54,9 @@ const artifact = {
   updated_at: "2026-12-01T00:00:00Z",
   logic_pin: {
     mode: "pinned",
-    unit_status: "certified",
-    unit_id: "active_headcount",
-    unit_version: "1.0.0",
+    metrics: [{ unit_id: "active_headcount", version: "1.0.0", status: "certified" }],
+    params: {},
+    logic_digest: "d",
   },
   vintage_pin: { mode: "latest", publication_version: "v2", effective_watermarks: {} },
   clock_pin: { mode: "fixed", clock_spec: { kind: "latest" }, resolved_points: ["2026-11"] },
@@ -201,8 +201,13 @@ describe("saved_view", () => {
     };
     expect(artifactModeBadge(rolling).label).toBe("自定义规则");
     expect(
-      artifactModeBadge({ ...rolling, logic_pin: { ...rolling.logic_pin, unit_status: "derived" } })
-        .label,
+      artifactModeBadge({
+        ...rolling,
+        logic_pin: {
+          ...rolling.logic_pin,
+          metrics: [{ unit_id: "active_headcount", version: "1.0.0", status: "derived" }],
+        },
+      }).label,
     ).toBe("动态追踪");
     expect(artifactModeBadge(artifact)).toEqual({ label: "自定义规则", tone: "neutral" });
     expect(

@@ -151,17 +151,24 @@ export function orgDrillBack(
   return undefined;
 }
 
-/** Names a scope of one unit; `departments` lends the names a scope carries only as ids. */
+/**
+ * Names a view's organization scope. One clause is named by its one unit or the count of them;
+ * several, such as a tile's own scope under a board viewport, read as their intersection.
+ * `departments` lends the names a clause carries only as ids.
+ */
 export function orgScopeLabel(
-  scope: ScopedOrgScope | undefined,
+  scope: readonly ScopedOrgScope[] | undefined,
   departments: KernelOrgDirectoryView["departments"] = [],
 ): string {
-  const orgs = scope?.organizations ?? [];
-  const ids = scope?.department_ids ?? [];
-  const total = orgs.length + ids.length;
-  if (total === 0) return "全部可见组织";
-  const only = orgs[0] ?? departments.find((d) => d.department_id === ids[0])?.department_name;
-  return total === 1 && only ? only : `已选 ${total} 个组织范围`;
+  if (!scope?.length) return "全部可见组织";
+  return scope
+    .map(({ organizations: orgs = [], department_ids: ids = [] }) => {
+      const total = orgs.length + ids.length;
+      if (total === 0) return "空范围";
+      const only = orgs[0] ?? departments.find((d) => d.department_id === ids[0])?.department_name;
+      return total === 1 && only ? only : `已选 ${total} 个组织范围`;
+    })
+    .join(" ∩ ");
 }
 
 /** How a filter is edited: membership collapses `eq`/`in` and `neq`/`not_in` by value count. */

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type ClockSpec, type CrystalBoxPayload, OrgScopeSchema } from "@pa/kernel/protocol";
+import type { ClockSpec, CrystalBoxPayload } from "@pa/kernel/protocol";
 import { pointToDate, pointToStartDate, shiftDate } from "@pa/kernel";
 import { z } from "zod";
 import { PlatformError } from "../platform/errors.ts";
@@ -29,7 +29,13 @@ import { requestedId } from "./audit_service.ts";
 import type { OpenCard } from "./card_access.ts";
 import { kernelErrors } from "./errors.ts";
 import type { ExecutionEnvelope } from "./execution.ts";
-import { type ArtifactRunResult, clockInput, saveArtifactInput, upgradeTarget } from "./inputs.ts";
+import {
+  type ArtifactRunResult,
+  clockInput,
+  orgScopeInput,
+  saveArtifactInput,
+  upgradeTarget,
+} from "./inputs.ts";
 import type { KernelArtifactRecord } from "./records.ts";
 import type { KernelService } from "./service.ts";
 import { hasDrift } from "./views.ts";
@@ -124,12 +130,13 @@ export const boardListInput = z.strictObject({
 const tileRef = { board_id: entityId, tile_id: entityId };
 
 /**
- * A viewport run: `org_override` only ever narrows the caller's grant, `clock` is a one-off trial
- * clock, and `pin_mode` / `clock_override` follow artifact run semantics.
+ * A viewport run: each `org_scope` clause is one more condition on the tile's saved view and never
+ * widens it, `clock` is a one-off trial clock, and `pin_mode` / `clock_override` follow artifact
+ * run semantics.
  */
 export const tileRunInput = z.strictObject({
   ...tileRef,
-  org_override: OrgScopeSchema.optional(),
+  org_scope: orgScopeInput,
   pin_mode: z.enum(["pinned", "latest"]).default("pinned"),
   clock_override: z.enum(["fixed", "relative"]).optional(),
   clock: clockInput.optional(),
@@ -639,7 +646,7 @@ export class KernelBoardService {
           ...(input.clock_override && { clock_override: input.clock_override }),
           clock: input.month ? boardMonthClock(artifact.clock_pin, input.month) : input.clock,
         },
-        { org_override: input.org_override, compare_to: input.compare_to },
+        { org_scope: input.org_scope, compare_to: input.compare_to },
         envelope,
       );
       const payload = ranCard(result, "卡片无法在当前权限与治理策略下运行");

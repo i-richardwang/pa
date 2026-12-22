@@ -96,9 +96,10 @@ test("a comparison card opens only while its reference run does", () =>
     assert.ok(compared.ok);
     const { run_id } = compared.payload;
     await service.queries.exportCsv(analystA, { run_id });
-    db.prepare("UPDATE kernel_run SET viewer_json=NULL WHERE id=?").run(
-      compared.payload.comparison!.reference_run_id,
-    );
+    // The reference now reads as recorded under a wider grant than its owner holds.
+    db.prepare(
+      "UPDATE kernel_run SET viewer_json=json_set(viewer_json,'$.org_clauses',json('[]')) WHERE id=?",
+    ).run(compared.payload.comparison!.reference_run_id);
     for (const act of [
       () => service.cards.getCrystalPayload(analystA, run_id),
       () => service.queries.exportCsv(analystA, { run_id }),

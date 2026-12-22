@@ -18,7 +18,7 @@ import { auditExportInput, auditOverviewInput } from "@pa/server/kernel";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { access } from "./access";
-import { byId, validate } from "./inputs";
+import { byId, validate, type Wire, wire } from "./inputs";
 
 export type AuditOverviewQuery = z.input<typeof auditOverviewInput>;
 export type AuditExportQuery = z.input<typeof auditExportInput>;
@@ -72,17 +72,17 @@ export const getGovernanceInfoFn = createServerFn({ method: "GET" })
 
 export const getAuditOverviewFn = createServerFn({ method: "GET" })
   .validator(validate(auditOverviewInput.optional()))
-  .handler(async ({ data }): Promise<KernelAuditOverview> => {
+  .handler(async ({ data }): Promise<Wire<KernelAuditOverview>> => {
     const { runtime, principal } = await access("admin");
-    return runtime.kernel.audit.getAuditOverview(principal, data);
+    return wire(runtime.kernel.audit.getAuditOverview(principal, data));
   });
 
 /** Audit entries of the current filter for CSV export: one bounded read, never paged. */
 export const exportAuditEntriesFn = createServerFn({ method: "GET" })
   .validator(validate(auditExportInput.optional()))
-  .handler(async ({ data }): Promise<KernelAuditExport> => {
+  .handler(async ({ data }): Promise<Wire<KernelAuditExport>> => {
     const { runtime, principal, envelope } = await access("admin");
-    return runtime.kernel.audit.exportAuditEntries(principal, data, envelope);
+    return wire(await runtime.kernel.audit.exportAuditEntries(principal, data, envelope));
   });
 
 // Business terms ---------------------------------------------------------------------------------

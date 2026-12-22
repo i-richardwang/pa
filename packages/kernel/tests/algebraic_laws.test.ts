@@ -151,9 +151,19 @@ test("律 2 · 查询变换保持坐标闭包，只继承仍有效的排序", ()
     "group_by",
     "limit",
     "metrics",
+    "org_scope",
     "sort",
   ]);
   assert.equal(QueryFrameSchema.safeParse(official).success, false);
+  // The organization scope is a coordinate like any other: kept unless replaced, cleared by null.
+  const alpha = [{ kind: "scoped" as const, department_ids: ["d_a"] }];
+  const beta = [{ kind: "scoped" as const, organizations: ["Beta"] }];
+  const scoped = transformFrame(frame, { org_scope: alpha });
+  assert.deepEqual(scoped.org_scope, alpha);
+  assert.deepEqual(transformFrame(scoped, { limit: 3 }).org_scope, alpha);
+  assert.deepEqual(transformFrame(scoped, { org_scope: beta }).org_scope, beta);
+  assert.equal(transformFrame(scoped, { org_scope: null }).org_scope, undefined);
+  assert.deepEqual(frameToViewSpec(scoped, { id: "fresh", title: "新查询" }).org_scope, alpha);
   for (const sort of [undefined, [measure], [dimension], [measure, dimension]]) {
     const base = { ...frame, sort };
     const before = structuredClone(base);
@@ -231,7 +241,12 @@ test("律 3 · 五个变化轴的任意组合都能生成精确标签", () => {
   ] as const) {
     type Observed = Parameters<typeof diffFrames>[0];
     const axes: [string, Partial<Observed>, string, string][] = [
-      ["org_scope", { org_label: "乙部" }, "甲部", "乙部"],
+      [
+        "org_scope",
+        { org_scope: [{ kind: "scoped", organizations: ["乙部"] }], org_label: "乙部" },
+        "甲部",
+        "乙部",
+      ],
       ["filters", { filters }, "无筛选", "职级=P5"],
       ["clock", { clock_points: ["2025-01", "2025-02"] }, "2026-11", "2025-01..2025-02"],
       ["group_by", { group_by: ["level", "org_name"] }, "组织、职级", "职级、组织"],

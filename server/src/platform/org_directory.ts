@@ -113,7 +113,7 @@ export class KernelOrgDirectory {
    * qualifies: selecting the department then grants exactly the subtree row-level security matches.
    */
   visibleDirectory(principal: Principal, sources?: ReadonlySet<string>): KernelOrgDirectoryView {
-    const clauses = orgClauses(principal);
+    const clauses = orgClauses(principal.orgScope);
     const seen = this.observations.filter(
       (o) =>
         (!sources || sources.has(o.source)) &&

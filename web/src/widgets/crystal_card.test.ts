@@ -130,15 +130,16 @@ describe("crystal_card", () => {
     const { lifecycle, host, calls, state, runId } = widget();
     lifecycle.onToolResult(delivery("run_a", "tok_a"));
     const org_scope: ScopedOrgScope = { kind: "scoped", organizations: ["Org A"] };
-    host().edit!({ org_override: org_scope });
+    host().edit!({ org_scope: [org_scope] });
     expect(calls[0]).toMatchObject({
       name: "rerun_card",
-      arguments: { run_id: "run_a", widget_token: "tok_a", org_override: org_scope },
+      arguments: { run_id: "run_a", widget_token: "tok_a", org_scope: [org_scope] },
     });
     expect(state().busy).toBe(true);
-    await calls[0]!.answer(delivery("run_b", "tok_b", { org_scope }));
+    const view_spec = { ...payload.view_spec, org_scope: [org_scope] };
+    await calls[0]!.answer(delivery("run_b", "tok_b", { view_spec }));
     expect(state()).toMatchObject({ busy: false, widgetToken: "tok_b", delivery: 1 });
-    expect(state().payload?.org_scope).toEqual(org_scope);
+    expect(state().payload?.view_spec.org_scope).toEqual([org_scope]);
     expect(runId()).toBe("run_b");
   });
 

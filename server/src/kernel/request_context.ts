@@ -3,17 +3,20 @@ import {
   type GovernancePolicy,
   policyMeet,
   type UnitRegistry,
-  type ViewerContext,
 } from "@pa/kernel";
 import type { Principal } from "../platform/principal.ts";
 import type { KernelPackage } from "./catalog_loader.ts";
 import type { PublicationManager } from "./publication_manager.ts";
 import type { KernelArtifactRecord, QuarantinedUnit } from "./records.ts";
 import type { UnitRepository } from "./unit_repository.ts";
-import { principalToViewer, withoutDrilldown } from "./viewer_adapter.ts";
+import { type Viewers, viewersOf } from "./viewer_adapter.ts";
 
-/** What one caller reads on one publication: its data, governance and resolvable units. */
-export interface RequestContext {
+/**
+ * What one caller reads on one publication: its data, governance and resolvable units. It holds no
+ * viewer of its own: `viewerFor` and `analysisFor` are the only way to one, and each takes the view
+ * being read.
+ */
+export interface RequestContext extends Viewers {
   /** Another owner's saved view whose private units `registry` also resolves. */
   artifactId?: string;
   pkg: KernelPackage;
@@ -21,10 +24,6 @@ export interface RequestContext {
   historical: boolean;
   /** Governance `pkg.catalog` is read under: see `RequestContexts.on`. */
   policy: GovernancePolicy;
-  /** Drilldown-capable viewer derived from the principal. */
-  viewer: ViewerContext;
-  /** Viewer used for analysis; real-name columns never enter aggregate results or `kernel_run`. */
-  analysis: ViewerContext;
   /** Package units `registry` starts from. */
   units: readonly AnalysisUnit[];
   registry: UnitRegistry;
@@ -90,7 +89,6 @@ export class RequestContexts {
   ): RequestContext {
     const historical = pkg !== current;
     const policy = historical ? policyMeet(pkg.policy, current.policy) : pkg.policy;
-    const viewer = principalToViewer(principal, policy);
     const units =
       historical && !latestLogic ? mergedUnits(pkg.units, current.units) : current.units;
     const { registry, quarantined, archivedPersonal } = this.units.loadResolver(principal, units);
@@ -99,8 +97,7 @@ export class RequestContexts {
       pkg,
       historical,
       policy,
-      viewer,
-      analysis: withoutDrilldown(viewer),
+      ...viewersOf(principal, policy),
       units,
       registry: artifact ? this.units.resolverForArtifact(principal, artifact, units) : registry,
       quarantined,

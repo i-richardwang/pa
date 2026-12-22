@@ -2658,7 +2658,7 @@ describe("9 · closed-world axioms", () => {
     const env = {
       viewer: {
         ...VIEWERS.deptA,
-        org_clauses: [{ orgs: ["Org B"], dept_ids: [], dept_paths: ["/1/10/"] }],
+        org_clauses: [{ orgs: ["Org B"], dept_ids: ["10"] }],
       },
     };
     const l = { ...staffAt, id: "l" };

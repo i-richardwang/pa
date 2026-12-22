@@ -6,6 +6,7 @@ import {
   assistantTurn,
   crystallizeAssistPrompt,
   cardLaunch,
+  inheritableOrgScope,
   studioTarget,
   targetKey,
   targetSearch,
@@ -96,11 +97,11 @@ describe("studio_model", () => {
   });
 
   test("目标按当前组织范围发起：运行直接读取，其余重新查询或回放已存视图", () => {
-    const org = { kind: "scoped" as const, organizations: ["产品与技术事业部"] };
+    const org = [{ kind: "scoped" as const, organizations: ["产品与技术事业部"] }];
     expect(cardLaunch({ kind: "run", id: "r1" }, org)).toEqual({ kind: "run", run_id: "r1" });
     expect(cardLaunch({ kind: "artifact", id: "a1" }, org)).toEqual({
       kind: "artifact",
-      input: { artifact_id: "a1", org_override: org },
+      input: { artifact_id: "a1", org_scope: org },
     });
     expect(cardLaunch({ kind: "view", id: "v1" }, null)).toEqual({
       kind: "query",
@@ -113,8 +114,30 @@ describe("studio_model", () => {
     for (const kind of ["unit", "fork"] as const)
       expect(cardLaunch({ kind, id: "u1" }, org)).toEqual({
         kind: "query",
-        input: { metrics: ["u1"], org_override: org },
+        input: { metrics: ["u1"], org_scope: org },
       });
+  });
+
+  test("inheritableOrgScope 只沿用当前目录可见的组织范围，超出目录的共享范围不污染新查询", () => {
+    const dir = {
+      organizations: ["Org A"],
+      departments: [
+        {
+          department_id: "D1",
+          department_name: "研发部",
+          department_id_path: "/D1/",
+          organization: "Org A",
+          parent_id: null,
+        },
+      ],
+    };
+    const visible = [{ kind: "scoped" as const, organizations: ["Org A"], department_ids: ["D1"] }];
+    const foreignOrg = [{ kind: "scoped" as const, organizations: ["Org B"] }];
+    const foreignDept = [{ kind: "scoped" as const, department_ids: ["D99"] }];
+    expect(inheritableOrgScope(visible, dir)).toEqual(visible);
+    expect(inheritableOrgScope(foreignOrg, dir)).toBeNull();
+    expect(inheritableOrgScope(foreignDept, dir)).toBeNull();
+    expect(inheritableOrgScope(visible, undefined)).toBeNull();
   });
 
   test("applyAgentEvent 累积文本、更新工具状态并去重卡片", () => {

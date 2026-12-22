@@ -17,8 +17,8 @@ import {
   grantableSensitivities,
   policyForViewer,
   policySensitivities,
-  principalToViewer,
-  withoutDrilldown,
+  viewersOf,
+  WHOLE_GRANT,
 } from "./viewer_adapter.ts";
 
 type CachedPublication = { fingerprint: PublicationFingerprint; pkg: Promise<KernelPackage> };
@@ -155,20 +155,19 @@ export class PublicationManager {
 
   async viewerContext(principal: Principal) {
     const pkg = await this.snapshot();
-    const viewer = principalToViewer(principal, pkg.policy);
-    return { pkg, policy: pkg.policy, viewer, analysis: withoutDrilldown(viewer) };
+    return { pkg, policy: pkg.policy, ...viewersOf(principal, pkg.policy) };
   }
 
   /** Organizations and departments inside the caller's org grant, from sources it may read. */
   async getOrgDirectory(principal: Principal): Promise<KernelOrgDirectoryView> {
-    const { pkg, analysis } = await this.viewerContext(principal);
-    const visible = policyForViewer(pkg.catalog, pkg.policy, analysis);
+    const { pkg, analysisFor } = await this.viewerContext(principal);
+    const visible = policyForViewer(pkg.catalog, pkg.policy, analysisFor(WHOLE_GRANT));
     return pkg.orgDirectory.visibleDirectory(principal, new Set(Object.keys(visible.sources)));
   }
   /** The `current` publication, its retained history and the governance the caller reads under. */
   async getLiveGovernanceInfo(principal: Principal): Promise<LiveGovernanceInfo> {
-    const { pkg, analysis } = await this.viewerContext(principal);
-    const visible = policyForViewer(pkg.catalog, pkg.policy, analysis);
+    const { pkg, analysisFor } = await this.viewerContext(principal);
+    const visible = policyForViewer(pkg.catalog, pkg.policy, analysisFor(WHOLE_GRANT));
     const sensitivities = policySensitivities(visible);
     return {
       publication_version: pkg.manifest.vintage,

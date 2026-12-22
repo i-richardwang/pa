@@ -117,27 +117,20 @@ const fixtureCapabilities = { pii_drilldown: z.boolean().default(false), sensiti
 /** Org scope as the kernel's own clauses, or as one flat grant where `*` means every organization. */
 const FixtureViewerSchema = z.union([
   z.strictObject({
-    org_clauses: z.array(z.strictObject({ orgs: names, dept_ids: names, dept_paths: names })),
+    org_clauses: z.array(z.strictObject({ orgs: names, dept_ids: names })),
     ...fixtureCapabilities,
   }),
   z
     .strictObject({
       authorized_orgs: z.array(z.string()).default(["*"]),
       authorized_dept_ids: names,
-      authorized_dept_paths: names,
       ...fixtureCapabilities,
     })
-    .transform(({ authorized_orgs, authorized_dept_ids, authorized_dept_paths, ...rest }) => ({
+    .transform(({ authorized_orgs, authorized_dept_ids, ...rest }) => ({
       ...rest,
       org_clauses: authorized_orgs.includes("*")
         ? []
-        : ([
-            {
-              orgs: authorized_orgs,
-              dept_ids: authorized_dept_ids,
-              dept_paths: authorized_dept_paths,
-            },
-          ] satisfies OrgClause[]),
+        : ([{ orgs: authorized_orgs, dept_ids: authorized_dept_ids }] satisfies OrgClause[]),
     })),
 ]);
 const FixtureCaseSchema = z

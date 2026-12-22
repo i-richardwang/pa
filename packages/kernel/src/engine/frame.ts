@@ -9,13 +9,16 @@ export const QueryFrameSchema = ViewSpecSchema.pick({
   metrics: true,
   group_by: true,
   filters: true,
+  org_scope: true,
   clock: true,
   sort: true,
   limit: true,
 });
 type QueryFrame = z.infer<typeof QueryFrameSchema>;
-type QueryFramePatch = Partial<Omit<QueryFrame, "limit">> & {
+/** `limit` and `org_scope` replace the base's as a whole; `null` clears them. */
+type QueryFramePatch = Partial<Omit<QueryFrame, "limit" | "org_scope">> & {
   limit?: number | null;
+  org_scope?: QueryFrame["org_scope"] | null;
   param_edits?: Record<string, unknown>;
 };
 type ViewMeta = Pick<ViewSpec, "id" | "title" | "domain" | "description" | "presentation"> &
@@ -85,6 +88,7 @@ export function transformFrame(
     group_by: nextGroup,
     clock: patch.clock ?? base?.clock,
     filters: filters?.length ? filters : undefined,
+    org_scope: patch.org_scope === undefined ? base?.org_scope : (patch.org_scope ?? undefined),
     sort: sort?.length ? sort : undefined,
     limit: patch.limit === undefined ? base?.limit : (patch.limit ?? undefined),
   });
@@ -130,7 +134,7 @@ export function diffFrames(left: ObservedFrame, right: ObservedFrame, resolvers:
   }
   compare(
     "org_scope",
-    (f) => f.org_label,
+    (f) => f.org_scope ?? [],
     (f) => f.org_label,
   );
   compare(

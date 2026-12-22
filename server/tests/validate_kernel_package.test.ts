@@ -336,7 +336,7 @@ test("validateKernelPackage runs fixtures in static mode, allows invariant/fixtu
         "    description: 扁平写法的部门路径授权不放行其他子树",
         "    unit_id: active_headcount",
         '    clock: { kind: point, at: "2026-11" }',
-        '    viewer: { authorized_orgs: [], authorized_dept_paths: ["/b/"] }',
+        '    viewer: { authorized_orgs: [], authorized_dept_ids: ["b"] }',
         "    expect_row_count: 0",
       ].join("\n"),
     );

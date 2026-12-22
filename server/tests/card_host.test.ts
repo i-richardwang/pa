@@ -43,7 +43,7 @@ test("编辑卡片时省略 compare_to 沿用同比、环比与官方基线，nu
     for (const edit of [
       { sort: "-headcount", limit: 1 },
       { filters: [{ column: "job_level", op: "eq", value: "P5" }] },
-      { org_override: { kind: "scoped", organizations: ["Org A"] } },
+      { org_scope: [{ kind: "scoped", organizations: ["Org A"] }] },
     ])
       assert.equal(compared(await rerun(moved.run_id, edit)).kind, "mom", JSON.stringify(edit));
 
@@ -124,7 +124,7 @@ test("卡片候选值按卡片自己的组织范围与来源读取，敏感列�
     const narrowed = ok(
       await service.queries.rerunCard(admin, {
         run_id: card.run_id,
-        org_override: { kind: "scoped", organizations: ["Org A"] },
+        org_scope: [{ kind: "scoped", organizations: ["Org A"] }],
       }),
     );
     assert.deepEqual(await values(admin, narrowed.run_id, "org_name"), ["Org A"]);
@@ -190,7 +190,7 @@ async function call(
       }),
     }),
     p,
-    service,
+    { kernel: service },
     false,
     webDir,
   );
@@ -230,7 +230,7 @@ test("/mcp 把卡片控件上下文放在 _meta.widget_context：维度、组织
       "D20",
       "D21",
     ]);
-    assert.equal(shown._meta.payload.org_scope, undefined);
+    assert.equal(shown._meta.payload.view_spec.org_scope, undefined);
     assert.deepEqual(context.available_metrics, [
       { id: "headcount_by_org", title: "在职人数（按组织）" },
     ]);
@@ -246,22 +246,22 @@ test("/mcp 把卡片控件上下文放在 _meta.widget_context：维度、组织
     assert.equal(silent._meta.widget_context, undefined);
 
     // An edit answers with the card it produced, which names its own organization scope.
-    const scope = { kind: "scoped", organizations: ["Org A"] };
+    const scope = [{ kind: "scoped", organizations: ["Org A"] }];
     const narrowed = await call(service, admin, webDir, "rerun_card", {
       run_id: shown.structuredContent.run_id,
       widget_token: shown._meta.widget_token,
-      org_override: scope,
+      org_scope: scope,
     });
     assert.equal(narrowed.isError, undefined, JSON.stringify(narrowed));
     const narrowedContext = CardHostContextSchema.parse(narrowed._meta.widget_context);
-    assert.deepEqual(narrowed._meta.payload.org_scope, scope);
+    assert.deepEqual(narrowed._meta.payload.view_spec.org_scope, scope);
     assert.deepEqual(narrowedContext.org_directory.organizations, ["Org A", "Org B"]);
     const widened = await call(service, admin, webDir, "rerun_card", {
       run_id: narrowed.structuredContent.run_id,
       widget_token: narrowed._meta.widget_token,
-      org_override: { kind: "all" },
+      org_scope: null,
     });
-    assert.equal(widened._meta.payload.org_scope, undefined);
+    assert.equal(widened._meta.payload.view_spec.org_scope, undefined);
 
     // The directory is the viewer's own: a scoped analyst is offered only their organization.
     const scoped = await call(service, analystA, webDir, "query", query);

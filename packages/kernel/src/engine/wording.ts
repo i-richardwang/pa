@@ -361,7 +361,6 @@ export function viewerScopeText(rls: Extract<RlsPlan, { kind: "scoped" }>): stri
   const layers = rls.clauses.map((clause) => [
     ...clause.orgs.map((o) => `组织「${o}」`),
     ...clause.dept_ids.map((id) => `部门 ${id} 及其下级`),
-    ...clause.dept_paths.map((p) => `部门子树 ${p}`),
   ]);
   return `按查看者权限限定为${
     layers.every((grants) => grants.length)

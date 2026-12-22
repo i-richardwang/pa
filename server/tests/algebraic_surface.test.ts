@@ -1,11 +1,7 @@
-import { KernelStore } from "../src/kernel/store.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   agentHandoff,
-  logicDigest,
-  defineCatalog,
-  UnitRegistry,
   alignComparison,
   quantitiesCompatible,
   CrystalBoxPayloadSchema,
@@ -19,7 +15,7 @@ import { KernelBoardService } from "../src/kernel/boards.ts";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import { createKernelToolSurface } from "../src/kernel/tools.ts";
 import { HAS_DEMO_DATA, withDemoService } from "./demo_fixture.ts";
-import { CATALOG, HEADCOUNT_UNIT, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
+import { HEADCOUNT_UNIT, PRINCIPALS, withKernel } from "./kernel_fixture.ts";
 
 const { admin, analystA, viewerB } = PRINCIPALS;
 const unit_id = HEADCOUNT_UNIT.id;
@@ -121,7 +117,7 @@ test("catalog search expands term references, inspect is selective and lookup re
         {
           column: "department_id",
           sources: ["staff"],
-          org_scope: { kind: "scoped", organizations: ["Org B"] },
+          org_scope: [{ kind: "scoped", organizations: ["Org B"] }],
         },
       ],
     });
@@ -236,7 +232,7 @@ test("personal metrics are static, immutable and owner-scoped, revisions drift f
       await service.queries.runAlgebraicQuery(admin, {
         from: saved.id,
         compare_to: "latest",
-        org_scope: { kind: "scoped", organizations: ["Org A"] },
+        org_scope: [{ kind: "scoped", organizations: ["Org A"] }],
       }),
     );
     assert.equal(latest.payload.unit_version, "2");
@@ -306,7 +302,7 @@ test("query revalidates run references, inherits narrowing, removes reference li
     const scoped = success(
       await service.queries.runAlgebraicQuery(admin, {
         ...query,
-        org_scope: { kind: "scoped", organizations: ["Org A"] },
+        org_scope: [{ kind: "scoped", organizations: ["Org A"] }],
       }),
     );
     const narrowed = success(
@@ -527,35 +523,15 @@ test("board tiles follow visibility, wrap at twelve columns and freeze by copy o
     );
   }));
 
-test("a run recorded before views reads as the view of its metric and refuses replay once the metric is gone", () =>
+test("a run neither reopens nor replays once its personal metric is gone", () =>
   withKernel(async ({ service, db }) => {
     const metric = success(await service.metrics.defineMetric(admin, draft));
     const original = success(
       await service.queries.runAlgebraicQuery(admin, { ...query, metrics: [metric.metric_id] }),
     ).payload;
-    // 历史行直接保存指标图及其参数，没有 view_spec，摘要只覆盖指标自身。
-    const { unit_json } = db
-      .prepare("SELECT unit_json FROM kernel_unit WHERE id=?")
-      .get(metric.metric_id) as { unit_json: string };
-    const store = new KernelStore(db);
-    const governance = store.getRun(admin, original.run_id).governance!;
-    for (const gate of governance.suppression!.gates)
-      gate.node_id = gate.node_id.replace("m_0_call__", "");
-    db.prepare(
-      "UPDATE kernel_run SET mode='compose', view_spec_json=NULL, unit_json=?, params_json=?, payload_json=json_remove(payload_json,'$.view_spec') WHERE id=?",
-    ).run(unit_json, JSON.stringify(original.params), original.run_id);
-    governance.logic_digest = logicDigest(
-      store.getRun(admin, original.run_id).unit,
-      new UnitRegistry(),
-      defineCatalog(CATALOG),
-    );
-    db.prepare("UPDATE kernel_run SET governance_json=? WHERE id=?").run(
-      JSON.stringify(governance),
-      original.run_id,
-    );
     const recorded = await service.cards.getCrystalPayload(admin, original.run_id);
     assert.deepEqual(recorded.view_spec.metrics, [
-      { unit_id: metric.metric_id, version: metric.version, params: {} },
+      { unit_id: metric.metric_id, version: metric.version },
     ]);
     assert.deepEqual(recorded.rows, original.rows);
     const replay = { from: original.run_id, clock: "2026-11", limit: 1, sort: "-headcount" };
@@ -564,14 +540,20 @@ test("a run recorded before views reads as the view of its metric and refuses re
     await service.cards.getCrystalPayload(admin, rerun.payload.run_id);
 
     db.prepare("DELETE FROM kernel_unit WHERE id=?").run(metric.metric_id);
-    assert.deepEqual(
-      (await service.cards.getCrystalPayload(admin, original.run_id)).rows,
-      original.rows,
-    );
-    const orphaned = await service.queries.runAlgebraicQuery(admin, replay);
-    assert.deepEqual(!orphaned.ok && orphaned.diagnostics.map((d) => d.code), [
-      "REFERENCE_UNKNOWN",
-    ]);
+    // The run holds a reference to its metric, not a copy: without the metric nothing vouches for it.
+    for (const orphaned of [
+      service.cards.getCrystalPayload(admin, original.run_id),
+      service.queries.runAlgebraicQuery(admin, replay),
+    ])
+      await assert.rejects(
+        orphaned,
+        (e) => e instanceof KernelRequestError && e.code === "FORBIDDEN",
+      );
+    const named = await service.queries.runAlgebraicQuery(admin, {
+      ...query,
+      metrics: [metric.metric_id],
+    });
+    assert.deepEqual(!named.ok && named.diagnostics.map((d) => d.code), ["REFERENCE_UNKNOWN"]);
     assert.equal((await service.catalog.browseCatalog(admin)).personal_metrics, undefined);
   }));
 
@@ -673,7 +655,7 @@ test("definition pins calls, certification rejects incorrect assertions, and bas
 
 test("query schema stays compact, disjoint-dimension comparisons fail safe, labels disambiguate and empty lookup rejects", () =>
   withKernel(async ({ service }) => {
-    const surface = createKernelToolSurface(service);
+    const surface = createKernelToolSurface({ kernel: service });
     const queryTool = surface.modelToolsFor(admin).find((t) => t.name === "query")!;
     for (const extra of [{ title: "标题" }, { params: { group_by: [] } }, { certifiedOnly: true }])
       assert.equal(queryTool.inputSchema.safeParse({ ...query, ...extra }).success, false);
@@ -995,7 +977,7 @@ test("fixed grouping, self-healing from and peer labels describe the actual comp
       (e) =>
         e instanceof KernelRequestError && e.code === "NOT_FOUND" && e.message.includes("catalog"),
     );
-    const org = (name: string) => ({ kind: "scoped", organizations: [name] });
+    const org = (name: string) => [{ kind: "scoped", organizations: [name] }];
     const disjoint = success(
       await service.queries.runAlgebraicQuery(admin, {
         ...query,
@@ -1048,14 +1030,14 @@ test("stored comparisons revalidate both live grants and leave their runs immuta
     const scope = { kind: "scoped" as const, organizations: ["Org A"] };
     const restricted = { ...admin, orgScope: scope };
     const allowed = success(
-      await service.queries.runAlgebraicQuery(admin, { ...query, org_scope: scope }),
+      await service.queries.runAlgebraicQuery(admin, { ...query, org_scope: [scope] }),
     ).payload;
     await service.cards.getCrystalPayload(restricted, allowed.run_id);
     const { payload } = success(
       await service.queries.runAlgebraicQuery(admin, {
         ...query,
-        org_scope: scope,
-        compare_to: { org_scope: { kind: "all" } },
+        org_scope: [scope],
+        compare_to: { org_scope: null },
       }),
     );
     const stored = CrystalBoxPayloadSchema.parse(
@@ -1255,7 +1237,7 @@ test("律 8 · 组织收窄与撤销敏感域只缩小可见集，任一侧失�
         );
       }
     }
-    const restricted = { ...query, org_scope: scoped.orgScope };
+    const restricted = { ...query, org_scope: [scoped.orgScope] };
     for (const [current, reference, viewer] of [
       [query, sensitive, revoked],
       [sensitive, query, revoked],
@@ -1312,7 +1294,7 @@ test("Demo 查询换指标与取消分组清理失效排序，官方身份限定
       { clock: "2026-10" },
       { sort: "-active_headcount" },
       { limit: 1 },
-      { org_scope: analystA.orgScope },
+      { org_scope: [{ kind: "scoped", organizations: ["产品与技术事业部"] }] },
     ]) {
       const modified = (await run({ from, ...patch })).view_spec!;
       assert.equal(modified.space, "personal");

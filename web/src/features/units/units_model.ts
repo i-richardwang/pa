@@ -1,4 +1,4 @@
-import type { ArtifactView, WorkspaceSource } from "@pa/server/console-protocol";
+import { type ArtifactView, pinnedLogic, type WorkspaceSource } from "@pa/server/console-protocol";
 import type { ParamDef } from "@pa/kernel/protocol";
 import { matches, resolveDimensionTitle } from "#/shared/catalog";
 import { artifactMetricSummary } from "#/shared/saved_view";
@@ -28,11 +28,12 @@ export function filterSources(sources: readonly WorkspaceSource[], keyword: stri
 export function artifactLogicLabel(
   artifact: Pick<ArtifactView, "logic_pin" | "view_spec">,
 ): string {
-  const { mode, unit_id, unit_version, metrics } = artifact.logic_pin;
+  const { mode, metrics } = artifact.logic_pin;
   const summary = artifactMetricSummary(artifact);
   if (mode === "follow") return `跟随 ${summary}`;
-  if (metrics && metrics.length > 1) return summary;
-  return metrics?.[0]?.title ? `${summary} v${unit_version}` : `${unit_id}@${unit_version}`;
+  if (metrics.length > 1) return summary;
+  const { unit_id, unit_version } = pinnedLogic(metrics, artifact.view_spec);
+  return metrics[0]?.title ? `${summary} v${unit_version}` : `${unit_id}@${unit_version}`;
 }
 
 /** One line per pin, as the console names them. */

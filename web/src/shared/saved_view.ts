@@ -2,6 +2,8 @@ import type { CrystalBoxPayload, RelativeClockSpec } from "@pa/kernel/protocol";
 import {
   type ArtifactView,
   classifyPinIntent,
+  pinnedLogic,
+  pinnedStatus,
   pinsForIntent,
   type SaveIntent,
   TILE_ROWS,
@@ -103,7 +105,12 @@ export function filterArtifacts(artifacts: readonly ArtifactView[], keyword: str
   return artifacts.filter(
     (artifact) =>
       !artifact.archived &&
-      matches(keyword, artifact.title, artifact.description, artifact.logic_pin.unit_id),
+      matches(
+        keyword,
+        artifact.title,
+        artifact.description,
+        pinnedLogic(artifact.logic_pin.metrics, artifact.view_spec).unit_id,
+      ),
   );
 }
 
@@ -111,14 +118,14 @@ export function filterArtifacts(artifacts: readonly ArtifactView[], keyword: str
 export function artifactMetricSummary(
   artifact: Pick<ArtifactView, "logic_pin" | "view_spec">,
 ): string {
-  const { unit_id, metrics } = artifact.logic_pin;
-  if (metrics && metrics.length > 1) {
+  const { metrics } = artifact.logic_pin;
+  if (metrics.length > 1) {
     const names = metrics.map((m) => m.title ?? m.unit_id);
     return names.length === 2
       ? `${names[0]} + ${names[1]}`
       : `${names[0]} 等 ${names.length} 项指标`;
   }
-  return metrics?.[0]?.title ?? unit_id;
+  return metrics[0]?.title ?? pinnedLogic(metrics, artifact.view_spec).unit_id;
 }
 
 /** Reader-facing update mode badge for a saved view (hides raw publication hashes). */
@@ -129,7 +136,7 @@ export function artifactModeBadge(
   return pinIntentBadge(
     classifyPinIntent(
       { logic_mode: logic.mode, vintage_mode: vintage.mode, clock_mode: clock.mode },
-      logic.unit_status,
+      pinnedStatus(logic.metrics),
     ),
     clock.resolved_points,
   );

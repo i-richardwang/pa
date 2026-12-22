@@ -1,41 +1,38 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   parseUnit,
-  ViewDefinitionSchema,
-  type ViewSpec,
-  type AnalysisUnit,
+  TrustBadgeSchema,
+  ViewSpecSchema,
   type ClockSpec,
   type CrystalBoxPayload,
   type QueryComparison,
-  type ParamDef,
   type TrustBadge,
-  type ViewerContext,
 } from "@pa/kernel";
 import { canonical } from "@pa/kernel/protocol";
+import { z } from "zod";
 import type { AuditChannel } from "../platform/audit.ts";
 import type { Principal } from "../platform/principal.ts";
-import type { ClockPin, LogicPin, MetricPin, VintagePin } from "../protocol/artifacts.ts";
-import type { AuditCounts, AuditLogEntry, KernelAuditOverview } from "../protocol/audit.ts";
+import type { ClockPin, LogicPin, VintagePin } from "../protocol/artifacts.ts";
+import type {
+  AuditCounts,
+  AuditLogEntry,
+  AuditRequest,
+  KernelAuditOverview,
+} from "../protocol/audit.ts";
 import type { SqliteDatabase } from "../storage/sqlite.ts";
 import { kernelErrors } from "./errors.ts";
-import {
-  type KernelArtifactRecord,
-  type KernelRunRecord,
-  type RunGovernanceSnapshot,
-  savedOrgFilters,
-} from "./records.ts";
+import type { KernelArtifactRecord, KernelRunRecord, RunGovernanceSnapshot } from "./records.ts";
 import { recordedViewer } from "./viewer_adapter.ts";
-import { metricView } from "./views.ts";
+
+/**
+ * Part of every run's identity and of every stored row: raise it when `CrystalBoxPayload` changes
+ * what a run stores. A row another format wrote is not a run this build can read.
+ */
+export const PAYLOAD_FORMAT_VERSION = 3;
 
 /** A run as it executed, before it is stored under `content_key`. */
-type NewRun = Omit<
-  KernelRunRecord,
-  "run_id" | "reference_run_id" | "created_at" | "viewer" | "governance"
-> & {
+type NewRun = Omit<KernelRunRecord, "run_id" | "reference_run_id" | "created_at"> & {
   content_key: string;
-  viewer: ViewerContext;
-  governance: RunGovernanceSnapshot &
-    Required<Pick<RunGovernanceSnapshot, "logic_digest" | "suppression">>;
 };
 
 export interface KernelAuditEntry {
@@ -55,6 +52,8 @@ export interface KernelAuditEntry {
   outcome: "ok" | "error";
   error_code?: string;
   duration_ms?: number;
+  /** What the action asked the kernel for; kept with the entry, which outlives every run. */
+  request?: AuditRequest;
 }
 
 export interface AuditFilter {
@@ -97,62 +96,67 @@ const auditEntry = (r: Row): AuditLogEntry => ({
   outcome: r.outcome === "error" ? "error" : "ok",
   error_code: text(r.error_code) ?? null,
   duration_ms: r.duration_ms === null || r.duration_ms === undefined ? null : Number(r.duration_ms),
+  ...(text(r.request_json) && { request: JSON.parse(String(r.request_json)) as AuditRequest }),
   created_at: String(r.created_at),
 });
 
-/**
- * Rows written before every run executed a view carry no `view_spec_json`: their view is the one
- * metric they ran, shown whole. Its id derives from the row so repeated reads agree.
- */
-const recordedViewId = (rowId: string) =>
-  `view_${createHash("sha256").update(rowId).digest("hex").slice(0, 8)}`;
-function storedView(row: Row): ViewSpec | undefined {
-  if (!row.view_spec_json) return undefined;
-  // Runs of official views recorded the package's checks beside the view; only the view is read.
-  const {
-    assertions: _tests,
-    invariants: _checks,
-    ...view
-  } = ViewDefinitionSchema.parse(JSON.parse(String(row.view_spec_json)));
-  return view;
+/** A stored JSON column in the one shape this build writes; any other is corrupt, never repaired. */
+function stored<T>(schema: z.ZodType<T>, json: unknown, what: string): T {
+  const parsed = schema.safeParse(JSON.parse(String(json)));
+  if (!parsed.success) throw new Error(`Stored ${what} is malformed`);
+  return parsed.data;
 }
 
-/** Pins written before views pinned each of their metrics name the logic as a whole. */
-type StoredLogicPin = Omit<LogicPin, "metrics"> & Partial<Pick<LogicPin, "metrics">>;
-const recordedMetrics = (pin: StoredLogicPin, view: ViewSpec): MetricPin[] =>
-  view.metrics.map(({ unit_id, version = pin.unit_version }) => ({
-    unit_id,
-    version,
-    status: pin.unit_status,
-  }));
+const LogicPinSchema: z.ZodType<LogicPin> = z.strictObject({
+  mode: z.enum(["follow", "pinned"]),
+  metrics: z
+    .array(
+      z.strictObject({
+        unit_id: z.string().min(1),
+        version: z.string().min(1),
+        status: TrustBadgeSchema,
+        title: z.string().optional(),
+      }),
+    )
+    .min(1),
+  params: z.record(z.string(), z.unknown()),
+  logic_digest: z.string().min(1),
+});
 
-function toArtifact(
-  row: Row,
-  unitParams: (id: string, version: string) => ParamDef[],
-): KernelArtifactRecord {
+const GovernanceSchema: z.ZodType<RunGovernanceSnapshot> = z.strictObject({
+  artifact_id: z.string().min(1).optional(),
+  logic_digest: z.string().min(1),
+  suppression: z.strictObject({
+    source_k: z.record(z.string(), z.number()),
+    gates: z.array(
+      z.strictObject({
+        node_id: z.string(),
+        k: z.number(),
+        having_min_support: z.boolean(),
+        masked_columns: z.array(z.string()),
+      }),
+    ),
+  }),
+});
+
+/** As much of a stored payload as proves it is the card of its row; the rest was checked on write. */
+const PayloadShape = z.looseObject({
+  run_id: z.string().min(1),
+  view_spec: ViewSpecSchema,
+  columns: z.array(z.unknown()),
+  rows: z.array(z.unknown()),
+});
+
+function toArtifact(row: Row): KernelArtifactRecord {
   const id = String(row.id);
-  const title = String(row.title);
-  const pin = JSON.parse(String(row.logic_pin_json)) as StoredLogicPin;
-  const view_spec =
-    storedView(row) ??
-    metricView(
-      recordedViewId(id),
-      {
-        id: pin.unit_id,
-        version: pin.unit_version,
-        title,
-        params: unitParams(pin.unit_id, pin.unit_version),
-      },
-      pin.params,
-    );
   return {
     id,
-    view_spec,
+    view_spec: stored(ViewSpecSchema, row.view_spec_json, `view of artifact ${id}`),
     owner_id: String(row.owner_id),
-    title,
+    title: String(row.title),
     ...(text(row.description) && { description: text(row.description) }),
     visibility: row.visibility === "shared" ? "shared" : "private",
-    logic_pin: { ...pin, metrics: pin.metrics ?? recordedMetrics(pin, view_spec) },
+    logic_pin: stored(LogicPinSchema, row.logic_pin_json, `logic pin of artifact ${id}`),
     vintage_pin: JSON.parse(String(row.vintage_pin_json)) as VintagePin,
     clock_pin: JSON.parse(String(row.clock_pin_json)) as ClockPin,
     archived_at: text(row.archived_at) ?? null,
@@ -161,36 +165,26 @@ function toArtifact(
   };
 }
 
-function decodeRun(row: Row): KernelRunRecord {
+/** The run a row stores, or nothing when another payload format wrote it. */
+function decodeRun(row: Row): KernelRunRecord | undefined {
+  if (Number(row.format_version) !== PAYLOAD_FORMAT_VERSION) return undefined;
   const id = String(row.id);
-  const unit = parseUnit(JSON.parse(String(row.unit_json)));
-  const clock = JSON.parse(String(row.clock_json)) as ClockSpec;
-  const params = JSON.parse(String(row.params_json)) as Record<string, unknown>;
-  const view_spec = storedView(row) ?? metricView(recordedViewId(id), unit, params, clock);
-  const payload = JSON.parse(String(row.payload_json)) as CrystalBoxPayload;
-  const viewer = row.viewer_json ? recordedViewer(String(row.viewer_json)) : undefined;
-  const governance = row.governance_json
-    ? (JSON.parse(String(row.governance_json)) as RunGovernanceSnapshot)
-    : undefined;
-  // Payloads stored before they named their organization scope recorded it in their governance.
-  const org_scope = payload.org_scope ?? savedOrgFilters(governance).at(-1);
+  const viewer = recordedViewer(String(row.viewer_json));
+  const payload = stored(PayloadShape, row.payload_json, `payload of run ${id}`);
+  if (!viewer || payload.run_id !== id) throw new Error(`Stored run ${id} is malformed`);
   return {
     id,
     run_id: id,
-    view_spec,
+    view_spec: stored(ViewSpecSchema, row.view_spec_json, `view of run ${id}`),
     user_id: String(row.user_id),
     trust_badge: row.trust_badge as TrustBadge,
-    unit,
-    clock,
-    params,
+    unit: parseUnit(JSON.parse(String(row.unit_json))),
+    clock: JSON.parse(String(row.clock_json)) as ClockSpec,
+    params: JSON.parse(String(row.params_json)) as Record<string, unknown>,
     publication_version: String(row.publication_version),
-    payload: {
-      ...payload,
-      view_spec: payload.view_spec ?? view_spec,
-      ...(org_scope && { org_scope }),
-    },
-    ...(viewer && { viewer }),
-    ...(governance && { governance }),
+    payload: payload as unknown as CrystalBoxPayload,
+    viewer,
+    governance: stored(GovernanceSchema, row.governance_json, `governance of run ${id}`),
     created_at: String(row.created_at),
     expires_at: String(row.expires_at),
   };
@@ -204,30 +198,11 @@ const RETAINED =
 export class KernelStore {
   private readonly db: SqliteDatabase;
   private readonly now: () => Date;
-  private readonly packageUnits: () => readonly AnalysisUnit[];
 
-  /** `packageUnits` are the units published outside `kernel_unit`, the semantic package's own. */
-  constructor(
-    db: SqliteDatabase,
-    now: () => Date = () => new Date(),
-    packageUnits: () => readonly AnalysisUnit[] = () => [],
-  ) {
+  constructor(db: SqliteDatabase, now: () => Date = () => new Date()) {
     this.db = db;
     this.now = now;
-    this.packageUnits = packageUnits;
   }
-
-  /** Parameters of a metric as registered, the pinned version first, for reading recorded pins. */
-  private unitParams = (id: string, version: string): ParamDef[] => {
-    const row = this.db
-      .prepare(
-        "SELECT unit_json FROM kernel_unit WHERE id = ? ORDER BY version = ? DESC, rowid DESC",
-      )
-      .get(id, version) as Row | undefined | null;
-    if (row) return (JSON.parse(String(row.unit_json)) as Pick<AnalysisUnit, "params">).params;
-    const units = this.packageUnits().filter((u) => u.id === id);
-    return (units.find((u) => u.version === version) ?? units.at(-1))?.params ?? [];
-  };
 
   private nextPurge = 0;
   /** Deletes expired runs no conversation turn references; their comparisons go with them. */
@@ -246,11 +221,12 @@ export class KernelStore {
     if (this.now().getTime() >= this.nextPurge) this.purgeExpiredRuns();
     const inserted = this.db
       .prepare(
-        "INSERT INTO kernel_run(id, user_id, mode, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, viewer_json, governance_json, view_spec_json, content_key, created_at, expires_at) VALUES (?, ?, 'view', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, content_key) WHERE content_key IS NOT NULL DO NOTHING RETURNING id",
+        "INSERT INTO kernel_run(id, user_id, format_version, trust_badge, unit_id, unit_version, publication_version, unit_json, clock_json, params_json, payload_json, viewer_json, governance_json, view_spec_json, content_key, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, content_key) WHERE content_key IS NOT NULL DO NOTHING RETURNING id",
       )
       .get(
         run.id,
         run.user_id,
+        PAYLOAD_FORMAT_VERSION,
         run.trust_badge,
         run.unit.id,
         run.unit.version,
@@ -334,6 +310,7 @@ export class KernelStore {
     const base = own.get(String(compared.base_run_id), principal.userId, now) as Row | undefined;
     if (!base || !own.get(String(compared.reference_run_id), principal.userId, now)) return;
     const run = decodeRun(base);
+    if (!run) return;
     return {
       ...run,
       id: cardId,
@@ -377,7 +354,7 @@ export class KernelStore {
         "SELECT * FROM kernel_artifact WHERE id = ? AND (owner_id = ? OR (visibility = 'shared' AND archived_at IS NULL))",
       )
       .get(id, principal.userId) as Row | undefined | null;
-    return row ? toArtifact(row, this.unitParams) : undefined;
+    return row ? toArtifact(row) : undefined;
   }
 
   getArtifact(principal: Principal, id: string): KernelArtifactRecord {
@@ -423,13 +400,13 @@ export class KernelStore {
         FROM kernel_board b
         JOIN kernel_board_tile t ON t.board_id=b.id
         JOIN kernel_artifact a ON a.id=t.artifact_id
-        JOIN json_each(coalesce(json_extract(a.logic_pin_json,'$.metrics'),json_array(json(a.logic_pin_json)))) m
+        JOIN json_each(a.logic_pin_json,'$.metrics') m
        WHERE b.archived_at IS NULL AND a.archived_at IS NULL
          AND (b.visibility='shared' OR b.owner_id=?)
          AND (a.visibility='shared' OR a.owner_id=?)
          AND json_extract(m.value,'$.unit_id')=?
          AND CASE WHEN json_extract(a.logic_pin_json,'$.mode')='follow' THEN ?
-                  ELSE coalesce(json_extract(m.value,'$.version'),json_extract(m.value,'$.unit_version'))=? END
+                  ELSE json_extract(m.value,'$.version')=? END
        ORDER BY b.title,b.id,view_id`)
       .all(principal.userId, principal.userId, id, Number(latest), version) as {
       id: string;
@@ -446,7 +423,7 @@ export class KernelStore {
           "SELECT * FROM kernel_artifact WHERE archived_at IS NULL AND (owner_id = ? OR visibility = 'shared') AND title LIKE ? ESCAPE '\\' ORDER BY updated_at DESC, id LIMIT 200",
         )
         .all(principal.userId, pattern) as Row[]
-    ).map((row) => toArtifact(row, this.unitParams));
+    ).map(toArtifact);
   }
 
   /** Whether a live board shows the view; `sharedOnly` looks at team-shared boards alone. */
@@ -569,7 +546,7 @@ export class KernelStore {
   audit(entry: KernelAuditEntry): void {
     this.db
       .prepare(
-        "INSERT INTO kernel_audit_log(user_id, action, channel, target_id, run_id, unit_id, unit_version, publication_version, sensitivity_tags_json, suppressed_cell_count, censored_count, row_count, outcome, error_code, duration_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO kernel_audit_log(user_id, action, channel, target_id, run_id, unit_id, unit_version, publication_version, sensitivity_tags_json, suppressed_cell_count, censored_count, row_count, outcome, error_code, duration_ms, request_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         entry.user_id,
@@ -587,6 +564,7 @@ export class KernelStore {
         entry.outcome,
         entry.error_code ?? null,
         entry.duration_ms === undefined ? null : Math.round(entry.duration_ms),
+        entry.request ? JSON.stringify(entry.request) : null,
         this.now().toISOString(),
       );
   }

@@ -9,7 +9,7 @@ import {
 } from "@pa/kernel";
 import type { WorkspaceSource, WorkspaceUnit } from "../protocol/workspace.ts";
 import type { RequestContext } from "./request_context.ts";
-import { policyForViewer, unitVisibleToViewer } from "./viewer_adapter.ts";
+import { policyForViewer, unitVisibleToViewer, WHOLE_GRANT } from "./viewer_adapter.ts";
 
 export function filterBySearch<T>(
   items: T[],
@@ -34,12 +34,11 @@ export function filterBySearch<T>(
   });
 }
 
-export function visibleSources(
-  ctx: Pick<RequestContext, "pkg" | "viewer" | "analysis" | "policy">,
-) {
+export function visibleSources(ctx: Pick<RequestContext, "pkg" | "analysisFor" | "policy">) {
   const { catalog, manifest } = ctx.pkg;
-  const visible = policyForViewer(catalog, ctx.policy, ctx.analysis);
-  const granted = new Set(ctx.viewer.capabilities.sensitivities);
+  const viewer = ctx.analysisFor(WHOLE_GRANT);
+  const visible = policyForViewer(catalog, ctx.policy, viewer);
+  const granted = new Set(viewer.capabilities.sensitivities);
   return Object.values(catalog.sources).flatMap<WorkspaceSource & { default_predicate?: string }>(
     (s) => {
       const p = Object.hasOwn(ctx.policy.sources, s.id) ? ctx.policy.sources[s.id] : undefined;
@@ -110,7 +109,7 @@ export function readable(ctx: RequestContext, u: AnalysisUnit) {
     ctx.pkg.catalog,
     ctx.policy,
     ctx.pkg.manifest,
-    ctx.analysis,
+    ctx.analysisFor(WHOLE_GRANT),
   );
 }
 export function checkMetric(
@@ -123,7 +122,7 @@ export function checkMetric(
     catalog: ctx.pkg.catalog,
     policy: ctx.policy,
     registry: ctx.registry,
-    viewer: ctx.analysis,
+    viewer: ctx.analysisFor(WHOLE_GRANT),
     clock: { kind: "latest" },
     manifest: ctx.pkg.manifest,
     params,
@@ -162,7 +161,7 @@ export function visibleCertified(ctx: RequestContext): AnalysisUnit[] {
     byViewer = new Map();
     certified.set(ctx.registry, byViewer);
   }
-  const key = JSON.stringify(ctx.analysis);
+  const key = JSON.stringify(ctx.analysisFor(WHOLE_GRANT));
   let units = byViewer.get(key);
   if (!units) {
     units = ctx.registry.listCertified().filter((u) => readable(ctx, u));

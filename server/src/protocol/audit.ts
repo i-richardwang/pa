@@ -1,3 +1,57 @@
+import type { Scalar, ViewSpec } from "@pa/kernel/protocol";
+
+/**
+ * A view as an audit entry keeps it: what was asked, resolved far enough to be read without the run
+ * it produced. Never result rows, narrative, titles or a viewer. A view refused before it composed
+ * keeps what had resolved: a metric may lack its version, and the view its `logic_digest`.
+ */
+export interface AuditedView {
+  /** Each metric at the version it resolved to. */
+  metrics: {
+    unit_id: string;
+    version?: string;
+    as?: string;
+    measures?: "primary" | "all";
+  }[];
+  group_by?: string[];
+  filters?: NonNullable<ViewSpec["filters"]>;
+  org_scope?: NonNullable<ViewSpec["org_scope"]>;
+  sort?: NonNullable<ViewSpec["sort"]>;
+  limit?: number;
+  /** The observation points the clock resolved to, `latest` included. */
+  clock_points: string[];
+  params: Record<string, unknown>;
+  logic_digest?: string;
+}
+
+/** What one audited action asked the kernel for. */
+export type AuditRequest =
+  | {
+      kind: "view";
+      view: AuditedView;
+      /**
+       * The side a comparison was measured against, as the fields in which it differs from `view`;
+       * `null` where it has nothing in a field `view` fills.
+       */
+      reference?: { [K in keyof AuditedView]?: AuditedView[K] | null };
+    }
+  | {
+      kind: "records";
+      view: AuditedView;
+      cell_coordinates: Record<string, Scalar>;
+      clock_label?: string;
+      offset: number;
+      limit: number;
+      /** Whether the records were searched; the search text itself is never kept. */
+      searched: boolean;
+    }
+  | {
+      kind: "dimension_values";
+      column: string;
+      sources: string[];
+      org_scope?: NonNullable<ViewSpec["org_scope"]>;
+    };
+
 export interface AuditCounts {
   count: number;
   errors: number;
@@ -25,6 +79,8 @@ export interface AuditLogEntry {
   outcome: "ok" | "error";
   error_code: string | null;
   duration_ms: number | null;
+  /** What the action asked for, readable after the runs it produced have expired. */
+  request?: AuditRequest;
   created_at: string;
 }
 

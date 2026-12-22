@@ -1,5 +1,12 @@
 import { TrustBadgeSchema as trustBadge, type KernelDiagnostic } from "@pa/kernel";
-import { type CardHostContext, DimensionValuesSchema } from "@pa/kernel/protocol";
+import {
+  type BaselineComparison,
+  type CardHostContext,
+  type CrystalBoxPayload,
+  type CsvExportResult,
+  type DimensionValues,
+  DimensionValuesSchema,
+} from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { Principal } from "../platform/principal.ts";
 import {
@@ -38,16 +45,18 @@ export interface KernelToolAnnotations {
 }
 
 /**
- * A tool call result. `text` and `structured` may enter a model context; `payload` and `context`
- * are private to the card UI, the only channel for full cards, candidate values and CSV content.
+ * A tool call result. `text` and `structured` may enter a model context; `card` and `data` are
+ * private to the card UI, the only channel for full cards, candidate values and CSV content.
  */
 export type KernelToolOutcome =
   | {
       ok: true;
       structured: Record<string, unknown>;
       text: string;
-      payload?: unknown;
-      context?: CardHostContext;
+      /** The card the call shows, with what its controls may offer its viewer. */
+      card?: { payload: CrystalBoxPayload; context?: CardHostContext };
+      /** What an open card asked for besides a card. */
+      data?: DimensionValues | BaselineComparison | CsvExportResult;
       referencedRuns?: string[];
     }
   | { ok: false; error: DescribedKernelError };
@@ -61,7 +70,7 @@ export interface KernelTool<I extends z.ZodObject = z.ZodObject> {
   readonly annotations: KernelToolAnnotations;
   readonly inputSchema: I;
   readonly outputSchema: z.ZodType<Record<string, unknown>>;
-  /** Renders the Crystal card resource with the tool's `payload`. */
+  /** Renders the Crystal card resource with the `card` of the tool's outcome. */
   readonly card?: { resourceUri: string; invoking: string; invoked: string };
   /**
    * Validates `input` against `inputSchema` and resolves failures to the steering
@@ -141,27 +150,32 @@ const diagnosed = (diagnostics: KernelDiagnostic[]): KernelToolOutcome => ({
   error: describeDiagnosticsFailure(diagnostics),
 });
 
-function defineTool<I extends z.ZodObject>(
-  tool: Omit<KernelTool<I>, "execute"> & {
-    run: (
-      principal: Principal,
-      input: z.infer<I>,
-      envelope: ExecutionEnvelope,
-    ) => Promise<KernelToolOutcome>;
-  },
-): KernelTool {
-  const { run, ...definition } = tool;
-  return {
-    ...definition,
-    async execute(principal, input, envelope = {}) {
-      try {
-        envelope.signal?.throwIfAborted();
-        return await run(principal, definition.inputSchema.parse(input) as z.infer<I>, envelope);
-      } catch (error) {
-        if (envelope.signal?.aborted) throw error;
-        return { ok: false, error: describeKernelError(error) };
-      }
+/** Defines tools over `kernel`; every call of one leaves an audit entry, a refused one included. */
+function toolDefiner(kernel: KernelService) {
+  return function defineTool<I extends z.ZodObject>(
+    tool: Omit<KernelTool<I>, "execute"> & {
+      run: (
+        principal: Principal,
+        input: z.infer<I>,
+        envelope: ExecutionEnvelope,
+      ) => Promise<KernelToolOutcome>;
     },
+  ): KernelTool {
+    const { run, ...definition } = tool;
+    return {
+      ...definition,
+      execute: (principal, input, envelope = {}) =>
+        auditTool(kernel, principal, envelope, definition.name, async () => {
+          try {
+            envelope.signal?.throwIfAborted();
+            const parsed = definition.inputSchema.parse(input) as z.infer<I>;
+            return await run(principal, parsed, envelope);
+          } catch (error) {
+            if (envelope.signal?.aborted) throw error;
+            return { ok: false, error: describeKernelError(error) };
+          }
+        }),
+    };
   };
 }
 
@@ -188,12 +202,14 @@ export function auditTool(
 }
 
 /** The single tool membrane over `KernelService`; transports and agents only map it. */
-export type SurfaceDeps =
-  | KernelService
-  | { kernel: KernelService; boards?: KernelBoardService; terms?: CatalogDeps["terms"] };
-export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurface {
-  const deps = "kernel" in inputDeps ? inputDeps : { kernel: inputDeps };
+export interface SurfaceDeps {
+  kernel: KernelService;
+  boards?: KernelBoardService;
+  terms?: CatalogDeps["terms"];
+}
+export function createKernelToolSurface(deps: SurfaceDeps): KernelToolSurface {
   const { kernel: service, boards } = deps;
+  const defineTool = toolDefiner(service);
   const modelTools: KernelTool[] = [
     defineTool({
       name: "catalog",
@@ -267,7 +283,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
           ok: true,
           structured,
           text: JSON.stringify(structured),
-          ...(present && { payload: result.payload, context: result.context }),
+          ...(present && { card: { payload: result.payload, context: result.context } }),
         };
       },
     }),
@@ -341,8 +357,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
           ok: true,
           structured: cardSummary(result.payload),
           text: "已按新条件重算卡片。",
-          payload: result.payload,
-          context: result.context,
+          card: { payload: result.payload, context: result.context },
         };
       },
     }),
@@ -365,7 +380,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
             value_count: values.length,
           }),
           text: "已列出筛选候选值。",
-          payload: DimensionValuesSchema.parse({ column: input.column, values }),
+          data: DimensionValuesSchema.parse({ column: input.column, values }),
         };
       },
     }),
@@ -389,7 +404,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
             suppressed_delta_count: comparison.comparison.suppressed_delta_count,
           }),
           text: "已生成官方基线对比。",
-          payload: comparison,
+          data: comparison,
         };
       },
     }),
@@ -411,16 +426,11 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
             row_count: exported.row_count,
           }),
           text: "已生成 CSV 导出。",
-          payload: exported,
+          data: exported,
         };
       },
     }),
   ];
-  for (const tool of [...modelTools, ...appTools]) {
-    const execute = tool.execute;
-    tool.execute = (p, args, envelope = {}) =>
-      auditTool(service, p, envelope, tool.name, () => execute(p, args, envelope));
-  }
   return {
     instructions: KERNEL_AGENT_INSTRUCTIONS,
     modelToolsFor: (principal) =>
@@ -431,8 +441,7 @@ export function createKernelToolSurface(inputDeps: SurfaceDeps): KernelToolSurfa
 
 const shared = new WeakMap<KernelService, CatalogDeps & { surface: KernelToolSurface }>();
 export function sharedToolSurface(deps: SurfaceDeps) {
-  const { kernel, boards, terms } =
-    "kernel" in deps ? deps : { kernel: deps, boards: undefined, terms: undefined };
+  const { kernel, boards, terms } = deps;
   const hit = shared.get(kernel);
   if (hit && hit.boards === boards && hit.terms === terms) return hit.surface;
   const surface = createKernelToolSurface(deps);

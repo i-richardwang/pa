@@ -1,4 +1,4 @@
-import type { CrystalBoxPayload, ScopedOrgScope } from "@pa/kernel/protocol";
+import type { CrystalBoxPayload, KernelOrgDirectoryView, ViewSpec } from "@pa/kernel/protocol";
 import {
   type AgentEvent,
   type AgentSessionView,
@@ -84,9 +84,29 @@ export function targetSearch(target: StudioTarget, session: string | undefined):
     : { ...kept, [target.kind]: target.id };
 }
 
-/** The request that opens a target's card, narrowed as the card it is opened from. */
-export function cardLaunch(target: StudioTarget, org: ScopedOrgScope | null): CardLaunch {
-  const narrowed = org ? { org_override: org } : {};
+/**
+ * The card's organization narrowing, when every entry it names is in the caller's own directory.
+ * A shared card scoped outside the caller's directory can replay, but must not poison a new query
+ * launched from it.
+ */
+export function inheritableOrgScope(
+  scope: ViewSpec["org_scope"] | undefined,
+  directory: KernelOrgDirectoryView | undefined,
+): ViewSpec["org_scope"] | null {
+  if (!scope?.length || !directory) return null;
+  const orgs = new Set(directory.organizations);
+  const depts = new Set(directory.departments.map((d) => d.department_id));
+  const known = scope.every(
+    (clause) =>
+      (clause.organizations ?? []).every((o) => orgs.has(o)) &&
+      (clause.department_ids ?? []).every((id) => depts.has(id)),
+  );
+  return known ? scope : null;
+}
+
+/** The request that opens a target's card under the organization scope of the card it is opened from. */
+export function cardLaunch(target: StudioTarget, org: ViewSpec["org_scope"] | null): CardLaunch {
+  const narrowed = org ? { org_scope: org } : {};
   switch (target.kind) {
     case "run":
       return { kind: "run", run_id: target.id };
@@ -209,8 +229,4 @@ export function resolvedPinsBadge(
     stage.trust_badge,
   );
   return pinIntentBadge(intent, stage.meta.clock_points);
-}
-
-export function handoffRequest(run_id: string, org_override?: ScopedOrgScope) {
-  return { run_id, ...(org_override && { org_override }) };
 }

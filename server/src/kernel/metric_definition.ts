@@ -9,6 +9,7 @@ import { z } from "zod";
 import { compactDiff } from "./agent_format.ts";
 import { readable, rejectArchivedMetric, requireMetric } from "./discovery.ts";
 import type { RequestContext } from "./request_context.ts";
+import { WHOLE_GRANT } from "./viewer_adapter.ts";
 const ident = z.string().regex(IDENT_RE);
 const list = z.union([z.array(z.record(z.string(), z.unknown())), z.string()]);
 export const defineInput = z.strictObject({
@@ -53,7 +54,7 @@ export function compileMetric(
       registry: ctx.registry,
       catalog: ctx.pkg.catalog,
       policy: ctx.policy,
-      viewer: ctx.analysis,
+      viewer: ctx.analysisFor(WHOLE_GRANT),
       manifest: ctx.pkg.manifest,
     },
   );

@@ -49,6 +49,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   api_key_create: "创建 API 密钥",
   api_key_revoke: "撤销 API 密钥",
   audit_export: "导出审计记录",
+  migration_0016_org_grants: "迁移 · 组织授权归一为部门编号",
 };
 
 export function auditActionLabel(action: string): string {
@@ -102,9 +103,13 @@ const AUDIT_CSV_HEADER = [
   "结果",
   "错误码",
   "耗时（毫秒）",
+  "请求",
 ];
 
-/** Header and one row per audit entry for the CSV export; identifiers only, never row contents. */
+/**
+ * Header and one row per audit entry for the CSV export. A row keeps what the action asked for as
+ * JSON, so it reads without the run it produced; never row contents.
+ */
 export function auditCsvRows(
   entries: readonly AuditLogEntry[],
   sensitivityTitle: (tag: string) => string,
@@ -127,6 +132,7 @@ export function auditCsvRows(
       r.outcome === "ok" ? "成功" : auditError(r.error_code),
       r.error_code,
       r.duration_ms,
+      r.request ? JSON.stringify(r.request) : "",
     ]),
   ];
 }

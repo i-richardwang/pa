@@ -10,7 +10,7 @@ export type * from "./check_context.ts";
 // gate and the `typeCheck` entry point. Operator checkers live in `check_rows`, `check_relations`
 // and `check_aggregate`; `typeCheck` is the single admissibility boundary of every server surface.
 
-import { entityKey, orgColumns } from "./catalog.ts";
+import { entityKey, orgColumns, type Publication } from "./catalog.ts";
 import { checkAggregate, checkSurveySummarize, suppressionContract } from "./check_aggregate.ts";
 import { checkAttachSurvival, checkJoin, checkUnion } from "./check_relations.ts";
 import {
@@ -26,9 +26,11 @@ import {
   dedupeDiagnostics,
   nodeInputs,
   validateUnit,
+  type AnalysisUnit,
   type GraphNode,
   type GraphOp,
   type ScanNode,
+  type UnitResolver,
 } from "./ir.ts";
 import {
   anchorSource,
@@ -46,17 +48,17 @@ import {
   orgClauseIssues,
   readSource,
 } from "./source_read.ts";
-import { resolveClock } from "./temporal.ts";
+import { resolveClock, type ClockPoint } from "./temporal.ts";
+import type { ClockSpec } from "../protocol/clock.ts";
 import { KernelError, own, type KernelDiagnostic, type OutputColumn } from "../protocol/types.ts";
 import type { RelationBase, RelationType } from "./types.ts";
 
 export { suppressionSubsumes } from "./check_aggregate.ts";
 export { CLOCK_LABEL, CLOCK_POINT } from "./expr_check.ts";
 export {
+  clauseOf,
   governs,
   implicitScanColumns,
-  isDeptId,
-  isDeptPath,
   orgClauseAdmits,
   rlsFor,
 } from "./source_read.ts";
@@ -193,6 +195,35 @@ const CHECKERS: { [K in Exclude<GraphOp, "call">]: Checker<Extract<GraphNode, { 
   sort_limit: unary(checkSortLimit),
 };
 
+/** The observation points of `clock` over a linked graph: `latest` anchors at its watermark. */
+function clockPoints(
+  linked: NonNullable<ReturnType<typeof linkCalls>>,
+  output: string,
+  clock: ClockSpec,
+  marks: Publication["watermarks"],
+): ClockPoint[] {
+  const anchor = anchorSource(linked, output);
+  const mark =
+    clock.kind === "latest" ? latestWatermark(linked, output, marks) : anchor && own(marks, anchor);
+  return resolveClock(clock, mark || undefined);
+}
+
+/**
+ * The observation points `clock` resolves to for `unit`, as `typeCheck` resolves them before it
+ * decides anything about a viewer. A clock that cannot resolve is a `KernelError`.
+ */
+export function resolveUnitClock(
+  unit: AnalysisUnit,
+  registry: UnitResolver,
+  manifest: Publication,
+  clock: ClockSpec,
+): ClockPoint[] {
+  const diags: KernelDiagnostic[] = [];
+  const linked = linkCalls(unit, registry, diags);
+  if (!linked) throw new KernelError(diags);
+  return clockPoints(linked, unit.output, clock, manifest.watermarks);
+}
+
 /** Static type and governance verification. Every diagnostic is reported before execution. */
 export function typeCheck(input: CheckInput): CheckResult {
   const grants = orgClauseIssues(input.viewer);
@@ -217,13 +248,8 @@ export function typeCheck(input: CheckInput): CheckResult {
   const linked = linkCalls(unit, input.registry, diags);
   if (!linked) return failed();
   const anchor = anchorSource(linked, unit.output);
-  const marks = input.manifest.watermarks;
   try {
-    const mark =
-      input.clock.kind === "latest"
-        ? latestWatermark(linked, unit.output, marks)
-        : anchor && own(marks, anchor);
-    ctx.points = resolveClock(input.clock, mark || undefined);
+    ctx.points = clockPoints(linked, unit.output, input.clock, input.manifest.watermarks);
   } catch (error) {
     if (!(error instanceof KernelError)) throw error;
     diags.push(...error.diagnostics);

@@ -313,10 +313,19 @@ function ArtifactTile({
       actions={actions}
       badges={
         tile.has_drift ? (
-          <Button onClick={() => actions.onCompare(tile)} size="xs" variant="tertiary">
+          <Badge
+            render={
+              <button
+                className="pa-focus cursor-pointer"
+                onClick={() => actions.onCompare(tile)}
+                type="button"
+              />
+            }
+            variant="warning"
+          >
             <GitCompareArrowsIcon aria-hidden="true" />
-            <Badge variant="warning">可升级</Badge>
-          </Button>
+            可升级
+          </Badge>
         ) : null
       }
       canMoveNext={canMoveNext}

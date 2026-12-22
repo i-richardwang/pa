@@ -1,9 +1,4 @@
-import {
-  agentHandoffPrompt,
-  agentHandoff,
-  OrgScopeSchema,
-  type CrystalBoxPayload,
-} from "@pa/kernel/protocol";
+import { agentHandoffPrompt, agentHandoff, type CrystalBoxPayload } from "@pa/kernel/protocol";
 import { z } from "zod";
 import type { KernelTool, KernelToolOutcome, KernelToolSurface } from "../kernel/tools.ts";
 import type { Principal } from "../platform/principal.ts";
@@ -32,9 +27,7 @@ const TURN_REDACTED = "无法在当前权限与治理策略下验证该历史回
 export const agentTurnInput = z.strictObject({
   session_id: z.uuid().optional(),
   message: z.string().trim().min(1).max(4000),
-  handoff: z
-    .strictObject({ run_id: z.string().min(1).max(200), org_override: OrgScopeSchema.optional() })
-    .optional(),
+  handoff: z.strictObject({ run_id: z.string().min(1).max(200) }).optional(),
 });
 export type AgentTurnInput = z.input<typeof agentTurnInput>;
 
@@ -42,10 +35,7 @@ interface AgentContext {
   viewer: unknown;
   covers: (recorded: unknown) => boolean;
   /** Refuses a card the caller is no longer authorized for; `stale` marks an earlier publication. */
-  resolveCard: (
-    id: string,
-    scope?: z.infer<typeof OrgScopeSchema>,
-  ) => Promise<{ payload: CrystalBoxPayload; stale: boolean }>;
+  resolveCard: (id: string) => Promise<{ payload: CrystalBoxPayload; stale: boolean }>;
 }
 export interface KernelAgentServiceOptions {
   surface: KernelToolSurface;
@@ -222,10 +212,8 @@ export class KernelAgentService {
     let prompt = message;
     if (handoff) {
       try {
-        const { payload } = await live.resolveCard(handoff.run_id, handoff.org_override);
+        const { payload } = await live.resolveCard(handoff.run_id);
         prompt += `\n\n${agentHandoffPrompt(agentHandoff(payload))}`;
-        if (handoff.org_override)
-          prompt += `\n本次组织筛选 org_scope：${JSON.stringify(handoff.org_override)}`;
       } catch {
         yield { type: "error", code: "HANDOFF_UNAVAILABLE", message: "卡片不可用，请重新运行分析" };
         yield { type: "done", run_ids: [] };
@@ -328,10 +316,9 @@ export class KernelAgentService {
             if (outcome.ok)
               for (const ref of outcome.referencedRuns ?? [])
                 if (!runIds.includes(ref)) runIds.push(ref);
-            if (runId && outcome.ok && tool?.card && outcome.payload !== undefined) {
+            if (runId && outcome.ok && outcome.card) {
               presented.add(runId);
-
-              yield { type: "card", run_id: runId, payload: outcome.payload as CrystalBoxPayload };
+              yield { type: "card", run_id: runId, payload: outcome.card.payload };
             }
             messages.push({
               role: "tool",
@@ -407,19 +394,12 @@ export class KernelAgentService {
   ): Promise<{ ui: AgentTurnView[]; history: HistoryEntry[] }> {
     const rawTurns = this.store.turns(principal.userId, session.id);
     const clean = new Set<number>();
-    let legacyTainted = false;
     const ui: AgentTurnView[] = [];
     const historyEntries: HistoryEntry[] = [];
     for (const turn of rawTurns) {
-      // A turn carries its exact DAG dependencies; one recorded without them (null
-      // `context_turn_ids`) cannot prove branch provenance across rejoins and therefore stays
-      // monotonically fail-closed once any earlier turn fails.
-      const depsOk =
-        turn.context_turn_ids !== null
-          ? turn.context_turn_ids.every((id) => clean.has(id))
-          : !legacyTainted;
-      const scopeJson = turn.viewer_json ?? session.viewer_json;
-      const scopeOk = depsOk && scopeJson !== null && live.covers(scopeJson);
+      // A turn carries its exact DAG dependencies, so provenance holds across branch rejoins.
+      const depsOk = turn.context_turn_ids.every((id) => clean.has(id));
+      const scopeOk = depsOk && live.covers(turn.viewer_json ?? session.viewer_json);
       const cards: AgentCard[] = [];
       let cardsOk = scopeOk;
       if (cardsOk && turn.run_ids.length > 0) {
@@ -449,12 +429,11 @@ export class KernelAgentService {
         ...base
       } = turn;
       if (!cardsOk) {
-        if (turn.context_turn_ids === null) legacyTainted = true;
         const prev = historyEntries.at(-1);
         if (
           turn.role === "assistant" &&
           prev?.message.role === "user" &&
-          (turn.context_turn_ids === null || turn.context_turn_ids.at(-1) === prev.id)
+          turn.context_turn_ids.at(-1) === prev.id
         ) {
           historyEntries.pop();
           clean.delete(prev.id);

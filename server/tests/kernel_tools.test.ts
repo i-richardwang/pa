@@ -95,7 +95,7 @@ const forkD11D21 = (service: KernelService, p: Principal) =>
 
 test("the tool surface keeps app-only card tools out of every model-visible list", () =>
   withKernel(async ({ service }) => {
-    const surface = createKernelToolSurface(service);
+    const surface = createKernelToolSurface({ kernel: service });
     const names = (tools: readonly { name: string }[]) => tools.map((t) => t.name).toSorted();
     const allTools = [...surface.modelToolsFor(admin), ...surface.appTools];
     assert.deepEqual(names(surface.modelToolsFor(analystA)), [
@@ -487,7 +487,7 @@ async function rpcEnvelope(
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     }),
     p,
-    service,
+    { kernel: service },
     false,
     webDir,
     widgetSecret,
@@ -516,6 +516,82 @@ async function rpc(
   assert.ok(!data.error, JSON.stringify(data.error));
   return data.result;
 }
+
+test("a tool's outcome says what it carries, and every channel reads that instead of the tool's name", () =>
+  withKernel(async ({ service, db, webDir }) => {
+    const surface = createKernelToolSurface({ kernel: service });
+    const tools = [...surface.modelToolsFor(admin), ...surface.appTools];
+    const run = async (name: string, input: unknown) => {
+      const outcome = await tools.find((t) => t.name === name)!.execute(admin, input);
+      assert.ok(outcome.ok, `${name}: ${JSON.stringify(outcome)}`);
+      assert.equal("payload" in outcome, false, name);
+      return outcome;
+    };
+    const query = { metrics: ["headcount_by_org"], clock: "2026-10" };
+    const shown = await run("query", query);
+    const payload = CrystalBoxPayloadSchema.parse(shown.card?.payload);
+    assert.equal(payload.run_id, shown.structured.run_id);
+    assert.deepEqual(shown.card?.context?.org_directory.organizations, ["Org A", "Org B"]);
+    assert.equal(shown.data, undefined);
+    // The same query kept off screen carries no card; the rows still reach the model.
+    const silent = await run("query", { ...query, present: false });
+    assert.deepEqual([silent.card, silent.data], [undefined, undefined]);
+    assert.equal(silent.structured.run_id, payload.run_id);
+    const browsed = await run("catalog", {});
+    assert.deepEqual([browsed.card, browsed.data], [undefined, undefined]);
+
+    const derived = await forkD11D21(service, admin);
+    assert.ok(derived.ok);
+    const rerun = await run("rerun_card", { run_id: payload.run_id, clock: "2026-11" });
+    assert.deepEqual(rerun.card?.payload.meta.clock_points, ["2026-11"]);
+    assert.equal(rerun.data, undefined);
+    const carried = {
+      list_dimension_values: await run("list_dimension_values", {
+        run_id: payload.run_id,
+        column: "org_name",
+      }),
+      compare_baseline: await run("compare_baseline", { run_id: derived.payload.run_id }),
+      export_csv: await run("export_csv", { run_id: payload.run_id }),
+    };
+    for (const [name, outcome] of Object.entries(carried)) {
+      assert.equal(outcome.card, undefined, name);
+      assert.ok(outcome.data, name);
+    }
+    assert.deepEqual(carried.list_dimension_values.data, {
+      column: "org_name",
+      values: ["Org A", "Org B"],
+    });
+    BaselineComparisonSchema.parse(carried.compare_baseline.data);
+    CsvExportResultSchema.parse(carried.export_csv.data);
+
+    // /mcp maps the carrier, whichever tool produced it: a card with its token and context, data
+    // as the widget payload, and a card tool that showed nothing as a suppressed card.
+    const call = (name: string, args: unknown) =>
+      rpc(service, admin, webDir, "tools/call", { name, arguments: args });
+    const overMcp = await call("query", query);
+    assert.deepEqual(overMcp._meta.payload, JSON.parse(JSON.stringify(payload)));
+    assert.equal(typeof overMcp._meta.widget_token, "string");
+    assert.deepEqual(
+      overMcp._meta.widget_context.org_directory,
+      shown.card?.context?.org_directory,
+    );
+    const widget_token = overMcp._meta.widget_token;
+    const values = await call("list_dimension_values", {
+      run_id: payload.run_id,
+      column: "org_name",
+      widget_token,
+    });
+    assert.deepEqual(values._meta, { payload: carried.list_dimension_values.data });
+    assert.deepEqual((await call("query", { ...query, present: false }))._meta, {
+      suppressed_card: true,
+    });
+    assert.equal((await call("catalog", {}))._meta, undefined);
+
+    // One entry per call, under the action it performed; none is filed under the tool's name.
+    assert.deepEqual(audits(db, "tool.query"), []);
+    assert.deepEqual(audits(db, "tool.rerun_card"), []);
+    assert.equal(audits(db, "tool.catalog").length, 2);
+  }));
 
 test("/mcp serves only aggregate app tools gated by cryptographic widget_token and never exposes inspect_records", () =>
   withKernel(async ({ service, webDir }) => {
@@ -692,7 +768,7 @@ test("/mcp serves only aggregate app tools gated by cryptographic widget_token a
 
 test("/mcp steers and audits arguments a tool rejects, beside the schema it advertises", () =>
   withKernel(async ({ service, webDir }) => {
-    const surface = createKernelToolSurface(service);
+    const surface = createKernelToolSurface({ kernel: service });
     const { tools } = await rpc(service, admin, webDir, "tools/list", {});
     for (const { name, inputSchema } of tools as {
       name: string;
@@ -766,7 +842,7 @@ test("/mcp interrupts a call when its client drops the response or the request e
             signal,
           }),
           admin,
-          service,
+          { kernel: service },
           false,
           webDir,
         );

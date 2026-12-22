@@ -230,15 +230,16 @@ test("指标名依次取目录、卡片口径、单指标卡片的标题，最�
   assert.equal(metricTitle({ unit_id: "rate" }, pair), "rate");
 });
 
-test("组织范围标签：未限定、单个组织或部门写名称，其余一律报数", () => {
+test("组织范围标签：未限定、单个组织或部门写名称，其余报数，多层子句写成交集", () => {
   assert.equal(orgScopeLabel(undefined), "全部可见组织");
-  assert.equal(orgScopeLabel({ kind: "scoped" }), "全部可见组织");
-  assert.equal(orgScopeLabel({ kind: "scoped", organizations: ["Org A"] }), "Org A");
+  assert.equal(orgScopeLabel([]), "全部可见组织");
+  assert.equal(orgScopeLabel([{ kind: "scoped" }]), "空范围");
+  assert.equal(orgScopeLabel([{ kind: "scoped", organizations: ["Org A"] }]), "Org A");
   assert.equal(
-    orgScopeLabel({ kind: "scoped", organizations: ["Org A", "Org B"] }),
+    orgScopeLabel([{ kind: "scoped", organizations: ["Org A", "Org B"] }]),
     "已选 2 个组织范围",
   );
-  assert.equal(orgScopeLabel({ kind: "scoped", department_ids: ["d1"] }), "已选 1 个组织范围");
+  assert.equal(orgScopeLabel([{ kind: "scoped", department_ids: ["d1"] }]), "已选 1 个组织范围");
   const departments = [
     {
       department_id: "d1",
@@ -249,14 +250,25 @@ test("组织范围标签：未限定、单个组织或部门写名称，其余�
     },
   ];
   const label = (department_ids: string[], organizations?: string[]) =>
-    orgScopeLabel({ kind: "scoped", organizations, department_ids }, departments);
+    orgScopeLabel([{ kind: "scoped", organizations, department_ids }], departments);
   assert.equal(label(["d1"]), "研发部");
   assert.equal(label(["d9"]), "已选 1 个组织范围");
   assert.equal(label(["d1", "d9"]), "已选 2 个组织范围");
   assert.equal(label(["d1"], ["Org A"]), "已选 2 个组织范围");
   assert.equal(
-    orgScopeLabel({ kind: "scoped", organizations: ["Org A"], department_ids: ["d1"] }),
+    orgScopeLabel([{ kind: "scoped", organizations: ["Org A"], department_ids: ["d1"] }]),
     "已选 2 个组织范围",
+  );
+  // A tile's own scope under a board viewport: every clause must hold.
+  assert.equal(
+    orgScopeLabel(
+      [
+        { kind: "scoped", department_ids: ["d1"] },
+        { kind: "scoped", organizations: ["Org A", "Org B"] },
+      ],
+      departments,
+    ),
+    "研发部 ∩ 已选 2 个组织范围",
   );
 });
 

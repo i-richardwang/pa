@@ -748,15 +748,16 @@ test("组织范围：勾选组织与逐级展开的部门后显式应用，清�
   expect(patches).toEqual([]);
   await click(button(menu, "应用范围"));
   expect(patches).toEqual([
-    { org_override: { kind: "scoped", organizations: ["Org B"], department_ids: ["d2"] } },
+    { org_scope: [{ kind: "scoped", organizations: ["Org B"], department_ids: ["d2"] }] },
   ]);
   cleanup();
 
+  const within = (org_scope: NonNullable<CrystalBoxPayload["view_spec"]["org_scope"]>) => ({
+    ...pointCard,
+    view_spec: { ...pointCard.view_spec, org_scope },
+  });
   const scoped = render(
-    <CrystalBoxCard
-      payload={{ ...pointCard, org_scope: { kind: "scoped", organizations: ["Org A"] } }}
-      host={host}
-    />,
+    <CrystalBoxCard payload={within([{ kind: "scoped", organizations: ["Org A"] }])} host={host} />,
   );
   const narrowed = await openPill(scoped.container, "Org A", "选择组织范围");
   expect(button(narrowed, "Org A").getAttribute("aria-pressed")).toBe("true");
@@ -765,10 +766,30 @@ test("组织范围：勾选组织与逐级展开的部门后显式应用，清�
   await click(button(narrowed, "平台组"));
   await click(button(narrowed, "应用范围"));
   expect(patches.at(-1)).toEqual({
-    org_override: { kind: "scoped", organizations: ["Org A"], department_ids: ["d2"] },
+    org_scope: [{ kind: "scoped", organizations: ["Org A"], department_ids: ["d2"] }],
   });
   await click(button(await openPill(scoped.container, "Org A", "选择组织范围"), "清除组织范围"));
-  expect(patches.at(-1)).toEqual({ org_override: { kind: "all" } });
+  expect(patches.at(-1)).toEqual({ org_scope: null });
+  cleanup();
+
+  // A tile's own scope under a board viewport reads as an intersection; choosing by hand starts
+  // from nothing and replaces every clause with the one chosen.
+  const layered = render(
+    <CrystalBoxCard
+      payload={within([
+        { kind: "scoped", department_ids: ["d2"] },
+        { kind: "scoped", organizations: ["Org A"] },
+      ])}
+      host={host}
+    />,
+  );
+  const both = await openPill(layered.container, "平台组 ∩ Org A", "选择组织范围");
+  expect(button(both, "Org A").getAttribute("aria-pressed")).toBe("false");
+  await click(button(both, "Org B"));
+  await click(button(both, "应用范围"));
+  expect(patches.at(-1)).toEqual({
+    org_scope: [{ kind: "scoped", organizations: ["Org B"], department_ids: [] }],
+  });
   cleanup();
 
   // No directory, no narrowing control.

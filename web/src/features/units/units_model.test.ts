@@ -11,9 +11,9 @@ const artifact = {
   updated_at: "2026-12-01T00:00:00Z",
   logic_pin: {
     mode: "pinned",
-    unit_status: "certified",
-    unit_id: "active_headcount",
-    unit_version: "1.0.0",
+    metrics: [{ unit_id: "active_headcount", version: "1.0.0", status: "certified" }],
+    params: {},
+    logic_digest: "d",
   },
   vintage_pin: { mode: "latest", publication_version: "v2", effective_watermarks: {} },
   clock_pin: { mode: "fixed", clock_spec: { kind: "latest" }, resolved_points: ["2026-11"] },
@@ -37,9 +37,6 @@ describe("units_model", () => {
       ...artifact,
       logic_pin: {
         mode: "follow",
-        unit_id: "org_health_snapshot",
-        unit_version: "1+1+1",
-        unit_status: "certified",
         metrics: [
           { unit_id: "active_headcount", version: "1", status: "certified", title: "在职人数" },
           {

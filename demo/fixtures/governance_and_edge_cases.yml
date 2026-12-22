@@ -34,7 +34,7 @@ cases:
     description: 授权部门子树内唯一入职者晋升后仍留在本部门
     unit_id: hire_cohort_retention
     clock: { kind: point, at: "2026-11" }
-    viewer: { org_clauses: [{ dept_paths: ["/alpha/"] }] }
+    viewer: { org_clauses: [{ dept_ids: ["alpha"] }] }
     params: { hire_year: 2025, group_by: [] }
     column: origin_org_retention_rate
     expect: 1
@@ -80,8 +80,8 @@ cases:
     viewer:
       org_clauses:
         - { orgs: ["AlphaOrg"], dept_ids: ["d_b"] }
-        - { dept_ids: ["d_a1", "d_b"], dept_paths: ["/alpha/d_c/"] }
-        - { dept_paths: ["/alpha/"] }
+        - { dept_ids: ["d_a1", "d_b", "d_c"] }
+        - { dept_ids: ["alpha"] }
     params: { group_by: [] }
     column: active_headcount
     expect: 2

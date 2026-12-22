@@ -35,7 +35,7 @@ import { resolveFixedClock } from "./query.ts";
 import type { RequestContext, RequestContexts } from "./request_context.ts";
 import type { KernelStore } from "./store.ts";
 import type { UnitRepository } from "./unit_repository.ts";
-import { sampleParams } from "./viewer_adapter.ts";
+import { sampleParams, WHOLE_GRANT } from "./viewer_adapter.ts";
 import { viewSummary, visibleView } from "./views.ts";
 
 function certifiersOnly(principal: Principal): void {
@@ -225,7 +225,7 @@ export class MetricService {
         catalog: ctx.pkg.catalog,
         policy: ctx.policy,
         registry: ctx.registry,
-        viewer: ctx.analysis,
+        viewer: ctx.analysisFor(WHOLE_GRANT),
         clock: validationClock,
         manifest: ctx.pkg.manifest,
         sample_params: input.sample_params,
@@ -244,7 +244,7 @@ export class MetricService {
         catalog: ctx.pkg.catalog,
         policy: ctx.policy,
         registry: ctx.registry,
-        viewer: ctx.analysis,
+        viewer: ctx.analysisFor(WHOLE_GRANT),
         manifest: ctx.pkg.manifest,
         require_aggregated: true,
       }),

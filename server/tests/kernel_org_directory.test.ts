@@ -3,9 +3,10 @@ import { rename } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
+import type { ScopedOrgScope } from "@pa/kernel/protocol";
 import { KernelRequestError } from "../src/kernel/errors.ts";
 import type { CardResult } from "../src/kernel/inputs.ts";
-import { narrowPrincipal } from "../src/platform/principal.ts";
+import type { Principal } from "../src/platform/principal.ts";
 import { CATALOG, PRINCIPALS, seal, VINTAGE_1, VINTAGE_2, withKernel } from "./kernel_fixture.ts";
 
 const { admin, analystA, detailD11, viewerB } = PRINCIPALS;
@@ -84,54 +85,61 @@ test("visible directories never reveal organizations or subtrees outside the gra
       organizations: [],
       departments: [{ ...D11, parent_id: null }],
     });
-    const narrowed = await service.publications.getOrgDirectory({
+    const subtree = await service.publications.getOrgDirectory({
       ...admin,
-      orgFilter: { kind: "scoped", department_ids: ["D20"] },
+      orgScope: { kind: "scoped", organizations: [], department_ids: ["D20"] },
     });
-    assert.deepEqual(narrowed, { organizations: [], departments: [D20, D21] });
+    assert.deepEqual(subtree, { organizations: [], departments: [D20, D21] });
+  }));
 
-    // Org-grant ∩ department-filter keeps departments fully owned by the granted organization.
-    const inOrgDept = await service.publications.getOrgDirectory({
-      ...analystA,
-      orgFilter: { kind: "scoped", department_ids: ["D11"] },
-    });
-    assert.deepEqual(inOrgDept, {
-      organizations: [],
-      departments: [{ ...D11, parent_id: null }],
-    });
-    const inOrgRows = rowsOf(
-      await service.queries.runAlgebraicQuery(
-        { ...analystA, orgFilter: { kind: "scoped", department_ids: ["D11"] } },
-        { metrics: ["headcount_by_org"], clock: "2026-10" },
-      ),
-    );
-    assert.deepEqual(inOrgRows, [{ org_name: { value: "Org A" }, headcount: { value: 3 } }]);
+test("a view's organization scope conjoins with the grant and is checked only when written", () =>
+  withKernel(async ({ service }) => {
+    const query = { metrics: ["headcount_by_org"], clock: "2026-10" };
+    const depts = (...department_ids: string[]) => [{ kind: "scoped" as const, department_ids }];
+    const orgs = (...organizations: string[]) => [{ kind: "scoped" as const, organizations }];
+    const run = (principal: Principal, org_scope: ScopedOrgScope[]) =>
+      service.queries.runAlgebraicQuery(principal, { ...query, org_scope });
 
-    // A department outside the granted organization intersects to no row.
-    const foreignDept = rowsOf(
-      await service.queries.runAlgebraicQuery(
-        { ...analystA, orgFilter: { kind: "scoped", department_ids: ["D20"] } },
-        { metrics: ["headcount_by_org"], clock: "2026-10" },
-      ),
-    );
-    assert.deepEqual(foreignDept, []);
-    // A prefix shared with other organizations keeps exactly the granted organization's rows.
-    const sharedRoot = rowsOf(
-      await service.queries.runAlgebraicQuery(
-        { ...analystA, orgFilter: { kind: "scoped", department_ids: ["/1/"] } },
-        { metrics: ["headcount_by_org"], clock: "2026-10" },
-      ),
-    );
-    assert.deepEqual(sharedRoot, [{ org_name: { value: "Org A" }, headcount: { value: 6 } }]);
+    // Org grant ∧ a department of that organization keeps the department's rows.
+    assert.deepEqual(rowsOf(await run(analystA, depts("D11"))), [
+      { org_name: { value: "Org A" }, headcount: { value: 3 } },
+    ]);
+    // Clauses conjoin: Org A ∧ D20 (inside Org B) admits nothing, without consulting any tree.
+    assert.deepEqual(rowsOf(await run(admin, [...orgs("Org A"), ...depts("D20")])), []);
 
-    // Symmetric intersection: department grant ∩ owning org filter preserves the department grant.
-    const deptInOrg = rowsOf(
-      await service.queries.runAlgebraicQuery(
-        { ...detailD11, orgFilter: { kind: "scoped", organizations: ["Org A"] } },
-        { metrics: ["headcount_by_org"], clock: "2026-10" },
-      ),
-    );
-    assert.deepEqual(deptInOrg, [{ org_name: { value: "Org A" }, headcount: { value: 3 } }]);
+    // Writing a scope is authoring: it may name only what the writer's directory shows.
+    for (const [principal, scope] of [
+      [analystA, depts("D20")],
+      [detailD11, orgs("Org A")],
+      [admin, depts("no_such_department")],
+    ] as const) {
+      const refused = await run(principal, scope);
+      assert.ok(!refused.ok);
+      assert.deepEqual(
+        refused.diagnostics.map((d) => d.code),
+        ["PARAM_INVALID"],
+      );
+      assert.match(refused.diagnostics[0]!.message, /^未知(组织|部门 ID)「/);
+    }
+
+    // A replay never asks the viewer's directory: a saved scope outside it admits no rows, and a
+    // saved scope wider than the grant leaves the grant standing.
+    const shared = async (org_scope: ScopedOrgScope[]) => {
+      const result = await run(admin, org_scope);
+      assert.ok(result.ok);
+      const saved = await service.views.saveArtifact(admin, {
+        run_id: result.payload.run_id,
+        visibility: "shared",
+      });
+      assert.deepEqual(saved.view_spec.org_scope, org_scope);
+      return { artifact_id: saved.id };
+    };
+    const foreign = await service.queries.runArtifactCard(analystA, await shared(depts("D20")));
+    assert.ok(foreign.ok);
+    assert.deepEqual(foreign.payload.rows, []);
+    assert.deepEqual(foreign.payload.view_spec.org_scope, depts("D20"));
+    const owning = await service.queries.runArtifactCard(detailD11, await shared(orgs("Org A")));
+    assert.deepEqual(rowsOf(owning), [{ org_name: { value: "Org A" }, headcount: { value: 3 } }]);
   }));
 
 test("department labels come only from the public column org_scope declares", () =>
@@ -221,16 +229,14 @@ test("the audit overview is admin-only and aggregates the kernel audit log", () 
 
 test("a row with no organization under a granted path never passes an organization clause", () =>
   withKernel(async ({ service, dir, publish }) => {
-    const narrowed = narrowPrincipal(analystA, {
-      kind: "scoped",
-      department_ids: ["/1/D10/D11/"],
-    });
+    const org_scope = [{ kind: "scoped" as const, department_ids: ["D11"] }];
     // Baseline: before injecting any unowned row, Org A narrowing to D11 returns 3 real rows.
     assert.deepEqual(
       rowsOf(
-        await service.queries.runAlgebraicQuery(narrowed, {
+        await service.queries.runAlgebraicQuery(analystA, {
           metrics: ["headcount_by_org"],
           clock: "2026-10",
+          org_scope,
         }),
       ),
       [{ org_name: { value: "Org A" }, headcount: { value: 3 } }],
@@ -279,9 +285,10 @@ test("a row with no organization under a granted path never passes an organizati
     // The intersection is decided per row: the null-organization row fails the Org A clause while
     // the three Org A rows under the path still pass both clauses.
     const rows = rowsOf(
-      await service.queries.runAlgebraicQuery(narrowed, {
+      await service.queries.runAlgebraicQuery(analystA, {
         metrics: ["headcount_by_org"],
         clock: "2026-10",
+        org_scope,
       }),
     );
     assert.deepEqual(rows, [{ org_name: { value: "Org A" }, headcount: { value: 3 } }]);
@@ -334,15 +341,15 @@ test("a department grant follows the department id across an organization transf
       conn.closeSync();
       duck.closeSync();
     }
-    const headcount = async (principal: typeof admin, clock: string) =>
+    const headcount = async (principal: Principal, clock: string, org_scope?: ScopedOrgScope[]) =>
       rowsOf(
         await service.queries.runAlgebraicQuery(principal, {
           metrics: ["headcount_by_org"],
           clock,
+          org_scope,
         }),
       );
-    const inD11 = (principal: typeof admin) =>
-      narrowPrincipal(principal, { kind: "scoped", department_ids: ["D11"] });
+    const inD11: ScopedOrgScope[] = [{ kind: "scoped", department_ids: ["D11"] }];
     const underA = [{ org_name: { value: "Org A" }, headcount: { value: 3 } }];
     const underB = [{ org_name: { value: "Org B" }, headcount: { value: 3 } }];
 
@@ -351,10 +358,10 @@ test("a department grant follows the department id across an organization transf
     assert.deepEqual(await headcount(detailD11, "2026-11"), underB);
     // A whole-organization leader drilling into D11 reads exactly its records under that
     // organization, never the department's history under the other one.
-    assert.deepEqual(await headcount(inD11(viewerB), "2026-11"), underB);
-    assert.deepEqual(await headcount(inD11(viewerB), "2026-09"), []);
-    assert.deepEqual(await headcount(inD11(analystA), "2026-09"), underA);
-    assert.deepEqual(await headcount(inD11(analystA), "2026-11"), []);
+    assert.deepEqual(await headcount(viewerB, "2026-11", inD11), underB);
+    assert.deepEqual(await headcount(viewerB, "2026-09", inD11), []);
+    assert.deepEqual(await headcount(analystA, "2026-09", inD11), underA);
+    assert.deepEqual(await headcount(analystA, "2026-11", inD11), []);
 
     // The directory places D11 by period end, so the November snapshot outranks the mid-November
     // event under the old path; a caller who sees only the old home is shown that one, with no

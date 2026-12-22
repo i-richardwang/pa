@@ -425,12 +425,11 @@ class GraphCompiler {
     if (rls.kind !== "scoped") return conds;
     const scope = source.org_scope!;
     const path = scope.dept_path_column && col(scope.dept_path_column);
-    for (const { orgs, dept_ids, dept_paths } of rls.clauses) {
+    for (const { orgs, dept_ids } of rls.clauses) {
       const names = orgs.map((name) => this.b.bind(name)).join(", ");
       const grants = [
         ...(names ? [`${col(scope.org_column)} IN (${names})`] : []),
         ...dept_ids.map((id) => `strpos(${path}, '/' || ${this.b.bind(id)} || '/') > 0`),
-        ...dept_paths.map((prefix) => `starts_with(${path}, ${this.b.bind(prefix)})`),
       ];
       conds.push(grants.length ? `(${grants.join(" OR ")})` : "FALSE");
     }

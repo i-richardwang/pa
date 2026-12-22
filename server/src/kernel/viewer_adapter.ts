@@ -14,14 +14,36 @@ import {
   type Publication,
   type UnitResolver,
   type ViewerContext,
+  type ViewSpec,
 } from "@pa/kernel";
 import { orgClauses, type Principal } from "../platform/principal.ts";
 import type { GrantableSensitivity } from "../protocol/workspace.ts";
 
-export const withoutDrilldown = (viewer: ViewerContext): ViewerContext => ({
+const withoutDrilldown = (viewer: ViewerContext): ViewerContext => ({
   ...viewer,
   capabilities: { ...viewer.capabilities, pii_drilldown: false },
 });
+
+/** What narrows a caller's grant for one read: the organization scope of the view being read. */
+export type ViewScope = Pick<ViewSpec, "org_scope">;
+/** Discovery reads no view, so it sees the caller's whole grant. */
+export const WHOLE_GRANT: ViewScope = Object.freeze({});
+
+/**
+ * The viewers of one caller under one policy. Each read names the view it is for, so that view's
+ * `org_scope` narrows the caller's grant on every path that reaches the kernel.
+ */
+export interface Viewers {
+  /** Drilldown-capable viewer of `view`. */
+  viewerFor(view: ViewScope): ViewerContext;
+  /** Viewer for analysis; real-name columns never enter aggregate results or `kernel_run`. */
+  analysisFor(view: ViewScope): ViewerContext;
+}
+
+export function viewersOf(principal: Principal, policy: GovernancePolicy): Viewers {
+  const viewerFor = (view: ViewScope) => principalToViewer(principal, policy, view);
+  return { viewerFor, analysisFor: (view) => withoutDrilldown(viewerFor(view)) };
+}
 
 /** Every sensitivity domain the policy declares on a source or column. */
 export function policySensitivities(policy: GovernancePolicy): string[] {
@@ -39,11 +61,18 @@ export function grantableSensitivities(policy: GovernancePolicy): GrantableSensi
   }));
 }
 
-/** Maps an authenticated principal onto the kernel viewer; request org filters only add clauses. */
-export function principalToViewer(principal: Principal, policy: GovernancePolicy): ViewerContext {
+/**
+ * The kernel viewer of `view` for an authenticated principal: its grant, narrowed by each clause of
+ * the view's `org_scope`. A clause only ever adds a condition.
+ */
+export function principalToViewer(
+  principal: Principal,
+  policy: GovernancePolicy,
+  view: ViewScope,
+): ViewerContext {
   return {
     viewer_id: principal.userId,
-    org_clauses: orgClauses(principal),
+    org_clauses: orgClauses(principal.orgScope, view.org_scope),
     capabilities: {
       pii_drilldown:
         principal.role === "admin" || (principal.role === "analyst" && principal.allowDrilldown),
@@ -154,11 +183,7 @@ export function unitVisibleToViewer(
 const ViewerContextSchema: z.ZodType<ViewerContext> = z.strictObject({
   viewer_id: z.string(),
   org_clauses: z.array(
-    z.strictObject({
-      orgs: z.array(z.string()),
-      dept_ids: z.array(z.string()),
-      dept_paths: z.array(z.string()).optional(),
-    }),
+    z.strictObject({ orgs: z.array(z.string()), dept_ids: z.array(z.string()) }),
   ),
   capabilities: z.strictObject({
     pii_drilldown: z.boolean(),
@@ -167,8 +192,8 @@ const ViewerContextSchema: z.ZodType<ViewerContext> = z.strictObject({
 });
 
 /**
- * A persisted viewer snapshot, as JSON text or a decoded value. Anything but the current shape,
- * including snapshots recorded under an earlier org-grant model, is absent and so fails closed.
+ * A persisted viewer snapshot, as JSON text or a decoded value. Anything but the current shape is
+ * absent and so fails closed.
  */
 export function recordedViewer(recorded: unknown): ViewerContext | undefined {
   let raw = recorded;
@@ -185,14 +210,9 @@ export function recordedViewer(recorded: unknown): ViewerContext | undefined {
 
 /** Every row `inner` admits is admitted by `outer`, decided on the grants alone. */
 function clauseWithin(inner: OrgClause, outer: OrgClause): boolean {
-  const prefixes = outer.dept_paths ?? [];
   return (
     inner.orgs.every((o) => outer.orgs.includes(o)) &&
-    inner.dept_ids.every((d) => outer.dept_ids.includes(d)) &&
-    (inner.dept_paths ?? []).every(
-      (p) =>
-        prefixes.some((q) => p.startsWith(q)) || outer.dept_ids.some((d) => p.includes(`/${d}/`)),
-    )
+    inner.dept_ids.every((d) => outer.dept_ids.includes(d))
   );
 }
 

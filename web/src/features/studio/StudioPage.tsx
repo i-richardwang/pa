@@ -17,6 +17,7 @@ import { createRequestCoordinator } from "#/lib/request_coordinator";
 import {
   certifiedUnitsQueryOptions,
   officialViewsQueryOptions,
+  orgDirectoryQueryOptions,
   sessionQueryOptions,
   studioContextQueryOptions,
   useOpenCardMutation,
@@ -41,6 +42,7 @@ import { SaveArtifactDialog } from "./SaveArtifactDialog";
 import {
   cardLaunch,
   crystallizeAssistPrompt,
+  inheritableOrgScope,
   resolvedPinsBadge,
   type StudioSearch,
   type StudioTarget,
@@ -130,6 +132,7 @@ export function StudioPage({
   const session = useQuery(sessionQueryOptions);
   const units = useQuery(certifiedUnitsQueryOptions);
   const officialViews = useQuery(officialViewsQueryOptions);
+  const orgDirectory = useQuery(orgDirectoryQueryOptions);
   const isAdmin = session.data?.principal?.role === "admin";
   const agentEnabled = context.data?.agent_enabled ?? false;
   const contextReady = context.data !== undefined;
@@ -183,7 +186,10 @@ export function StudioPage({
     const handle = launches.begin();
     if (!handle) return;
     open.mutate(
-      { launch: cardLaunch(next, card?.org_scope ?? null), signal: handle.signal },
+      {
+        launch: cardLaunch(next, inheritableOrgScope(card?.view_spec.org_scope, orgDirectory.data)),
+        signal: handle.signal,
+      },
       {
         onSuccess: ({ payload, pins }) => {
           if (!launches.isCurrent(handle)) return;
@@ -313,7 +319,6 @@ export function StudioPage({
                   onHandoffClear={() => setDetached(true)}
                   onRestore={card ? () => setDetached(false) : undefined}
                   onSessionChange={(id) => onSearchChange((prev) => ({ ...prev, session: id }))}
-                  orgOverride={card?.org_scope}
                   sessionId={search.session}
                   titles={[...(officialViews.data ?? []), ...(units.data ?? [])].map(
                     (v) => v.title,

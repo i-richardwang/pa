@@ -96,7 +96,7 @@ async function widgetHtml(path: string): Promise<string> {
 // Card UIs read `_meta.payload`, `_meta.widget_token` and `_meta.widget_context`; hosts keep `_meta` out of the model context.
 function toCallResult(
   outcome: KernelToolOutcome,
-  toolName: string,
+  tool: KernelTool,
   widgetTokenFor: (runId: string) => string,
 ) {
   if (!outcome.ok)
@@ -104,28 +104,21 @@ function toCallResult(
       isError: true,
       content: [{ type: "text" as const, text: JSON.stringify(outcome.error) }],
     };
-  const widgetToken =
-    (toolName === "query" || toolName === "rerun_card") &&
-    outcome.payload !== null &&
-    typeof outcome.payload === "object" &&
-    "run_id" in outcome.payload &&
-    typeof (outcome.payload as { run_id: unknown }).run_id === "string"
-      ? widgetTokenFor((outcome.payload as { run_id: string }).run_id)
-      : undefined;
+  const { card, data } = outcome;
+  // A card arrives with the capability its own controls act under.
+  const meta = card
+    ? {
+        payload: card.payload,
+        widget_token: widgetTokenFor(card.payload.run_id),
+        widget_context: card.context,
+      }
+    : data
+      ? { payload: data }
+      : tool.card && { suppressed_card: true };
   return {
     structuredContent: outcome.structured,
     content: [{ type: "text" as const, text: outcome.text }],
-    ...(toolName === "query" &&
-      outcome.payload === undefined && { _meta: { suppressed_card: true } }),
-    ...(outcome.payload !== undefined && {
-      _meta: {
-        payload: outcome.payload,
-        ...(widgetToken !== undefined && {
-          widget_token: widgetToken,
-          widget_context: outcome.context,
-        }),
-      },
-    }),
+    ...(meta && { _meta: meta }),
   };
 }
 
@@ -161,7 +154,7 @@ export function serveKernelMcp(
   webDir: string,
   widgetSecret: string = FALLBACK_WIDGET_SECRET,
 ): Promise<Response> {
-  const kernel = "kernel" in deps ? deps.kernel : deps;
+  const { kernel } = deps;
   const surface = sharedToolSurface(deps);
   return createMcpHandler(() => {
     const server = new McpServer({ name: "pa", version }, { instructions: surface.instructions });
@@ -184,7 +177,7 @@ export function serveKernelMcp(
         _meta: toolMeta(tool, securitySchemes),
       };
       const reply = (outcome: KernelToolOutcome) =>
-        toCallResult(outcome, tool.name, (runId) =>
+        toCallResult(outcome, tool, (runId) =>
           signWidgetToken(
             widgetSecret,
             principal.userId,

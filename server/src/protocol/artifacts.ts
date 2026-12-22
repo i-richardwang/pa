@@ -1,10 +1,11 @@
-import type {
-  ClockBinding,
-  ClockSpec,
-  RelativeClockSpec,
-  TrustBadge,
-  UnitDiff,
-  ViewSpec,
+import {
+  type ClockBinding,
+  type ClockSpec,
+  isSyntheticViewId,
+  type RelativeClockSpec,
+  type TrustBadge,
+  type UnitDiff,
+  type ViewSpec,
 } from "@pa/kernel/protocol";
 
 /** Saved views: their pins, how far the pins lag their upstream, and the intents that set them. */
@@ -18,14 +19,34 @@ export interface MetricPin {
 
 export interface LogicPin {
   mode: "follow" | "pinned";
-  unit_id: string;
-  unit_version: string;
-  unit_status: TrustBadge;
   /** One pin per metric of the view, in the view's order. */
   metrics: MetricPin[];
   params: Record<string, unknown>;
   /** Closure digest when the artifact was saved; drift compares it with today's. */
   logic_digest: string;
+}
+
+/** The trust of pinned logic as a whole: that of its least trusted metric. */
+export function pinnedStatus(pins: readonly Pick<MetricPin, "status">[]): TrustBadge {
+  if (pins.some((m) => m.status === "draft")) return "draft";
+  return pins.some((m) => m.status === "derived") ? "derived" : "certified";
+}
+
+/**
+ * How displays and audits name the logic `pins` hold for `view`: its one metric, a named view's own
+ * id, or its metrics joined.
+ */
+export function pinnedLogic(
+  pins: readonly Pick<MetricPin, "unit_id" | "version">[],
+  view: Pick<ViewSpec, "id">,
+): { unit_id: string; unit_version: string } {
+  const unit_id =
+    pins.length === 1
+      ? pins[0]!.unit_id
+      : isSyntheticViewId(view.id)
+        ? pins.map((m) => m.unit_id).join("+")
+        : view.id;
+  return { unit_id, unit_version: pins.map((m) => m.version).join("+") };
 }
 
 export interface VintagePin {

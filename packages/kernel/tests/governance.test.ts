@@ -641,7 +641,10 @@ describe("axiom 4: dual-layer transfer-safe organization RLS", () => {
     const deptA = await run(VIEWERS.deptA);
     assert.ok(deptA.ok);
     assert.deepEqual(deptA.ok && plain(deptA.result.rows).map((r) => r.org_name), ["Org A"]);
-    assert.match(deptA.ok ? deptA.result.sql : "", /starts_with\(s\."dept_path", \$\d+\)/);
+    assert.match(
+      deptA.ok ? deptA.result.sql : "",
+      /strpos\(s\."dept_path", '\/' \|\| \$\d+ \|\| '\/'\) > 0/,
+    );
     assert.doesNotMatch(deptA.ok ? deptA.result.sql : "", /\/1\/10\//);
     const none = await run({
       ...VIEWERS.deptA,
@@ -704,7 +707,7 @@ describe("axiom 4: dual-layer transfer-safe organization RLS", () => {
     const orgB = [{ snapshot_month: "2026-11-01", org_name: "Org B", n: 1 }];
     assert.deepEqual(await latest({ orgs: ["Org A"], dept_ids: [] }), orgA);
     assert.deepEqual(await latest({ orgs: [], dept_ids: ["10"] }), orgA);
-    assert.deepEqual(await latest({ orgs: [], dept_ids: [], dept_paths: ["/1/20/"] }), orgB);
+    assert.deepEqual(await latest({ orgs: [], dept_ids: ["20"] }), orgB);
     assert.deepEqual(await latest(), orgB);
     assert.deepEqual(
       await latest({ orgs: ["Org A"], dept_ids: [] }, { orgs: [], dept_ids: ["20"] }),
@@ -718,11 +721,9 @@ describe("axiom 4: dual-layer transfer-safe organization RLS", () => {
       check(u, { ...VIEWERS.all, org_clauses: [{ orgs: [], dept_ids: [], ...clause }] });
     for (const dept_id of ["", "/", "1/10", "/1/10/"])
       expectCode(under({ dept_ids: [dept_id] }), "PARAM_INVALID");
-    for (const path of ["", "/", "//", "/1", "1/10/", "/1//10/", "/1/10"])
-      expectCode(under({ dept_paths: [path] }), "PARAM_INVALID");
     // One bad grant refuses the viewer even beside valid ones.
-    expectCode(under({ dept_ids: ["10"], dept_paths: ["/1/10/", "/"] }), "PARAM_INVALID");
-    assert.ok(under({ dept_ids: ["10"], dept_paths: ["/1/10/"] }).ok);
+    expectCode(under({ dept_ids: ["10", "/1/10/"] }), "PARAM_INVALID");
+    assert.ok(under({ dept_ids: ["10"] }).ok);
   });
 
   test("every column above the granted organization level is unreadable across an entity left join", () => {
